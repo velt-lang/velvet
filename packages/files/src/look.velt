@@ -1,0 +1,206 @@
+// files (internal): how a name is found in a folder, and what names there are: `pieceIn`, `namesUnder`.
+
+import { readDirEntriesSync, realpathSync, statSync } from "velt/fs";
+import { nameOf, quoted } from "./name";
+import { Piece } from "./piece";
+import { composed } from "./spelling";
+
+/** Folders in each other. */
+const DEEPEST: i64 = 32;
+
+/** A folder's own names by the ones asked for, and when it had last changed. */
+type Seen = { changed: f64; names: Map<string, string> };
+
+/** A folder, and what is known of it. May go to another thread, with `seen` cloned. */
+export type Kept = {
+  readonly root: string;
+  /** Where all must really lie; null: anywhere. */
+  readonly within: string | null;
+  /** By the paths of the folders on the way. */
+  readonly seen: shared<Mutex<Map<string, Seen>>>;
+};
+
+export function keptOf(root: string, within: string | null): Kept {
+  return { root, within, seen: shared(new Mutex<Map<string, Seen>>(new Map())) };
+}
+
+/** Looks through each folder on the way, as many systems find a file by other capitals too. */
+export function pieceIn(kept: Kept, name: string): Piece | null {
+  let path = kept.root;
+  for (const part of name.split("/")) {
+    const own = ownName(kept, path, part);
+    if (own === null) {
+      return null;
+    }
+    path = `${path}/${own}`;
+  }
+  const size = sizeOf(path);
+  return size < 0 || !isWithin(path, kept.within) ? null : { name, size, path, from: 0 };
+}
+
+/** `part` as it is spelled in `folder`; null: it isn't there. */
+function ownName(kept: Kept, folder: string, part: string): string | null {
+  const changed = changedAt(folder);
+  if (changed < 0.0) {
+    return null;
+  }
+  const [known, own] = kept.seen.with((all: Map<string, Seen>): [bool, string | null] => {
+    const f = all.get(folder);
+    return f !== undefined && f.changed === changed
+      ? [true, f.names.get(part) ?? null]
+      : [false, null];
+  });
+  // What changes in the same moment as it is looked at may not change that time: such a look isn't believed when it finds nothing.
+  if (known && (own !== null || (Date.now() as f64) - changed > SETTLED)) {
+    return own;
+  }
+  const { names } = namesIn(folder);
+  const found = names.get(part) ?? null;
+  kept.seen.with((all: Map<string, Seen>) => {
+    all.set(folder, { changed, names });
+  });
+  return found;
+}
+
+/** Milliseconds: longer than any system's step of a file's time. FAT has 2 s. */
+const SETTLED: f64 = 3000.0;
+
+/** The names in a folder by the one spelling; `twice`: those of which there are two that look the same. */
+function namesIn(folder: string): { names: Map<string, string>; twice: string[] } {
+  const [names, twice] = [new Map<string, string>(), [] as string[]];
+  try {
+    for (const { name } of readDirEntriesSync(folder)) {
+      const n = composed(name);
+      if (names.has(n)) {
+        twice.push(n);
+      }
+      // Of two the one that is spelled so.
+      if (name === n || !names.has(n)) {
+        names.set(n, name);
+      }
+    }
+  } catch {
+    // It went a moment ago.
+  }
+  return { names, twice };
+}
+
+/** Milliseconds; -1: there is no such folder. */
+function changedAt(folder: string): f64 {
+  try {
+    const s = statSync(folder);
+    return s.isDirectory() ? s.mtimeMs : -1.0;
+  } catch {
+    return -1.0;
+  }
+}
+
+/** A file's bytes; -1: there is none. */
+function sizeOf(path: string): i64 {
+  try {
+    const s = statSync(path);
+    return s.isFile() ? s.size as i64 : -1;
+  } catch {
+    return -1;
+  }
+}
+
+/** With `/` between folders on every system, to compare. */
+const realPath = (path: string): string => realpathSync(path).replaceAll("\\", "/");
+
+/** Where a folder really lies; null: there is none. */
+export function realOf(folder: string): string | null {
+  try {
+    return statSync(folder).isDirectory() ? realPath(folder) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isWithin(path: string, folder: string | null): bool {
+  if (folder === null) {
+    return true;
+  }
+  try {
+    return realPath(path).startsWith(folder.endsWith("/") ? folder : `${folder}/`);
+  } catch {
+    return false;
+  }
+}
+
+/** A walk through a folder. `linked`: folders that a link led to, as they really lie: each is walked once, whatever leads there. */
+type Walk = {
+  readonly kept: Kept;
+  readonly under: string;
+  readonly linked: Set<string>;
+  readonly names: string[];
+  readonly wrong: string[];
+};
+
+/** The names that begin with `under`, sorted, and what is wrong with files that can't have one. */
+export function namesUnder(kept: Kept, under: string): { names: string[]; wrong: string[] } {
+  const w: Walk = { kept, under, linked: new Set<string>(), names: [], wrong: [] };
+  // In breadth, so that a folder that links lead to has the shortest of its names, and only what really lies deep is too deep.
+  const todo: Step[] = [{ folder: kept.root, name: "", deep: 0 }];
+  for (let i: i64 = 0; i < (todo.length as i64); i++) {
+    todo.push(...walk(w, todo[i]));
+  }
+  return { names: w.names.sort(), wrong: w.wrong };
+}
+
+/** A folder to look through: where it is, what its files' names begin with, and in how many others it is. */
+type Step = { readonly folder: string; readonly name: string; readonly deep: i64 };
+
+/** Notes what is in one folder, and gives those in it that are to be looked through. */
+function walk(w: Walk, { folder, name, deep }: Step): Step[] {
+  if (deep > DEEPEST) {
+    throw new Error(
+      `files: folders lie more than ${DEEPEST} deep in ${w.kept.root}: ${quoted(name)}`,
+    );
+  }
+  const inner: Step[] = [];
+  const { names, twice } = namesIn(folder);
+  for (const n of twice) {
+    w.wrong.push(
+      `${folder} has two files that are both ${quoted(name + n)}: one of them isn't found`,
+    );
+  }
+  for (const [n, own] of names) {
+    const path = `${folder}/${own}`;
+    // What a Mac puts into a folder that has a picture of its own is as hidden there as what begins with a point.
+    if (n.startsWith(".") || n === "Icon\r") {
+      continue;
+    }
+    const begins = `${name}${n}/`;
+    if (changedAt(path) >= 0.0) {
+      if (
+        (w.under.startsWith(begins) || begins.startsWith(w.under)) && isNew(w, folder, path, own)
+      ) {
+        inner.push({ folder: path, name: begins, deep: deep + 1 });
+      }
+    } else if (
+      (name + n).startsWith(w.under) && sizeOf(path) >= 0 && isWithin(path, w.kept.within)
+    ) {
+      try {
+        w.names.push(nameOf(name + n));
+      } catch (e) {
+        w.wrong.push(`${(e as Error).message.slice(7)}, in ${folder}`);
+      }
+    }
+  }
+  return inner;
+}
+
+/** Whether a folder is to be walked: always one that is no link, and one that a link leads to the first time. */
+function isNew(w: Walk, folder: string, path: string, own: string): bool {
+  const [above, real] = [realOf(folder), realOf(path)];
+  if (above === null || real === null || !isWithin(path, w.kept.within)) {
+    return false;
+  }
+  if (real === `${above}/${own}`) {
+    return true;
+  }
+  const first = !w.linked.has(real) && !`${above}/`.startsWith(`${real}/`);
+  w.linked.add(real);
+  return first;
+}
