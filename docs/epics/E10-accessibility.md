@@ -128,6 +128,10 @@ Goals (release, quiet Mac), to be measured in the first task:
 | A slider moves, the focus moves | 0.1 ms |
 | A list of 100,000 rows scrolls | 0.3 ms a picture |
 
+The last one isn't met where rows are wide: a list of rows with 12 cells each takes 0.65 ms a picture for what is told (release by
+Cranelift, a Linux server), 535 nodes with the page more on both sides, and took 0.32 ms without that page. What could help: rows
+that only move are told a few times a second, and once more at rest, as is done with what is in a custom element.
+
 ## 4. Text, what speaks by itself, focus, 3D
 
 **Text fields.** The adapter holds a copy of the field's text with its lines and the caret and selection, so that it answers
@@ -145,6 +149,9 @@ for the pointer and the focus. For what isn't on the screen there is one functio
 ```tsx
 <Button onPress={() => { copy(link); announce("Link copied"); }}>Copy</Button>
 ```
+
+It is said in the window that has the keyboard, or in the first one. `announce(text, true)` interrupts. In a test without a window
+`stage.window.announced` has what was said.
 
 **Focus.** There are two. The keyboard's is core's `Focus`; the reader is told of every move. The reader's own cursor
 wanders over everything, text too, and moves the keyboard's focus only when it asks to. In a combobox the focus stays in the
@@ -274,7 +281,7 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 |---|---|---|---|---|---|
 | 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 | **done** (#120) |
 | 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 | **done** (#120; version 3 with the keys: #134) |
-| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. Missing: `announce`, lists that make a page more while somebody listens, and a row that doesn't exist yet |
+| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. `announce`, and lists make a page more while somebody listens. Missing: a row that doesn't exist yet, and custom elements (8) |
 | 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **half**: the adapter is written on the branch `a11y/plan`, and has no pull request yet; in the main branch the Mac's functions do nothing |
 | 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 | **done** (#120, the keys: #134); not tried with a real reader |
 | 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 | nothing pushed yet |
