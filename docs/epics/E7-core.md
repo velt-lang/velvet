@@ -261,6 +261,10 @@ types) and nothing for windows. Electron has a style, `app-region: drag`, Tauri 
   without a window has one too, which only notes what it was told: so a component that uses it can be tested and
   photographed. What it gives back is what holds: Wayland lets no program stay on top, so `alwaysOnTop` stays false there.
   Nor does it take `x` and `y`.
+- `titleBar: "overlay"` is for an app that draws its title bar itself. `useWindow().titleButtons` says how much of the top the
+  system's buttons take: `left`, `right` and `height`, in points. Only a Mac has any there, and not in full screen. Windows and
+  Linux keep their ordinary bar above the content, and all three are 0. So the bar's height is `Math.max(height, …)` with one of
+  its own. Buttons that the program draws are not in it: a bar that keeps clear of them would push them inwards.
 
 **What takes the pointer.** An app never lists it. The rule: *what one sees or can press.* An element counts if
 

@@ -283,9 +283,11 @@ void vui_window_set_full_screen(vui_window *w, int32_t on);
 void vui_window_drag(vui_window *w);
 // The pointer's shape over the content, by CSS's name for it; one the OS lacks is its nearest, or its arrow.
 void vui_window_set_cursor(vui_window *w, const char *name);
-// How much of the content's top the title bar's buttons lie over.
-// Where the OS doesn't draw them: how high its own bar would be, as advice for the program's.
-double vui_window_title_bar_height(vui_window *w);
+// How much of the content's top the OS's buttons take, in points: `room[0]` from its left edge, `room[1]` from its right edge,
+// each with the same margin on both sides of them, and `room[2]`: how high the bar is that they stand in. All 0 while none of
+// them lies over the content: with the OS's ordinary bar, with none, in full screen, and where the program draws its own. Another
+// once the window goes to full screen or back (VUI_FULL_SCREEN), and at no other time.
+void vui_window_title_buttons(vui_window *w, double room[3]);
 // Whether the window has a bar, or its buttons, from the OS now. 0 for a `title_bar` of 0: the system gives none, the program draws it.
 int32_t vui_window_has_title_bar(vui_window *w);
 // What the program drew as its title bar, each part as x, y, width, height in points from the content's top left
