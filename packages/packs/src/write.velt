@@ -12,7 +12,8 @@ import {
   sumOf,
 } from "velvet-files";
 import { deflateRaw } from "velt/compress";
-import { existsSync, FileWriter, openWrite, removeSync, renameSync } from "velt/fs";
+import { utf8Decode } from "velt/encoding";
+import { existsSync, FileWriter, openWrite, realpathSync, removeSync, renameSync } from "velt/fs";
 import {
   EDGE,
   End,
@@ -59,7 +60,7 @@ export async function writePack(
   let open = true;
   try {
     const w = new Writer(file);
-    await w.all(from, options);
+    await w.all(path, from, options);
     open = false;
     await file.close();
     renameSync(part, path);
@@ -86,7 +87,7 @@ class Writer {
     this.#file = file;
   }
 
-  async all(from: Files, options: PackOptions): Promise<void> {
+  async all(path: string, from: Files, options: PackOptions): Promise<void> {
     const start: u8[] = [];
     putWord(start, MAGIC);
     putWord(start, VERSION as u64);
@@ -94,6 +95,8 @@ class Writer {
     await this.#fill(EDGE);
     const plain = options.plain ?? ((name: string) => SOUND.test(name));
     const names = from.list();
+    await refuseItself(names, from, `${path}.part`);
+    refuseTwins(names);
     for (const name of names) {
       const piece = await from.look(name);
       if (piece === null) {
@@ -102,9 +105,11 @@ class Writer {
       await this.#thing(piece, plain(name));
     }
     for (const name of options.gone ?? []) {
+      if (options.over !== undefined && options.over.at(name) === null) {
+        throw new Error(`${quoted(name)} is to go, and isn't in ${options.over.place}`);
+      }
       this.#name(name, 0, 0, true);
     }
-    refuseTwins(names);
     await this.#finish(options.over?.known() ?? 0);
   }
 
@@ -145,13 +150,22 @@ class Writer {
     this.#letters.push(...letters);
   }
 
+  #nameOf(e: Entry): string {
+    return utf8Decode(this.#letters.slice(e.name, e.name + e.letters));
+  }
+
   async #finish(over: u64): Promise<void> {
     const entries = this.#entries;
     entries.sort((a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0));
     const table: u8[] = [];
     for (const [i, e] of entries.entries()) {
       if (i > 0 && entries[i - 1].hash === e.hash) {
-        throw new Error("two of its names are the same, or can't be told apart: give one another");
+        const [one, two] = [this.#nameOf(entries[i - 1]), this.#nameOf(e)];
+        throw new Error(
+          one === two
+            ? `${quoted(one)} is in it twice, or both in it and gone`
+            : `${quoted(one)} and ${quoted(two)} can't be told apart: give one another name`,
+        );
       }
       putEntry(table, e);
     }
@@ -191,15 +205,44 @@ class Writer {
   }
 }
 
-/** Names that differ in capitals only would be one file in a folder on many systems. */
+/** A pack among the files it is made of would hold itself, and more of itself each time. `part`: what is being written. */
+async function refuseItself(names: readonly string[], from: Files, part: string): Promise<void> {
+  const real = realpathSync(part);
+  for (const name of names.filter((n) => n.endsWith(".part"))) {
+    const piece = await from.look(name);
+    if (piece !== null && realpathSync(piece.path) === real) {
+      throw new Error("it would lie among the files it is made of: write it elsewhere");
+    }
+  }
+}
+
+/**
+ * Names, and folders on the way to them, that differ in capitals only would be one in a folder on many systems; and nothing can be a file
+ * and a folder.
+ */
 function refuseTwins(names: readonly string[]): void {
-  const seen = new Map<string, string>();
-  for (const name of names) {
+  const [files, folders] = [new Map<string, string>(), new Map<string, string>()];
+  const note = (seen: Map<string, string>, other: Map<string, string>, name: string): void => {
     const low = name.toLowerCase();
-    const twin = seen.get(low);
-    if (twin !== undefined) {
+    const twin = seen.get(low) ?? name;
+    if (twin !== name) {
       throw new Error(`${quoted(twin)} and ${quoted(name)} differ in capitals only`);
     }
+    const both = other.get(low);
+    if (both !== undefined) {
+      throw new Error(`${quoted(both)} and ${quoted(name)}: one is a file, the other a folder`);
+    }
     seen.set(low, name);
+  };
+  let before = "";
+  for (const name of names) {
+    note(files, folders, name);
+    const folder = name.slice(0, name.lastIndexOf("/") + 1);
+    if (folder !== before) {
+      before = folder;
+      for (let end = folder.indexOf("/"); end >= 0; end = folder.indexOf("/", end + 1)) {
+        note(folders, files, folder.slice(0, end));
+      }
+    }
   }
 }
