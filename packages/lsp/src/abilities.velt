@@ -1,0 +1,199 @@
+// lsp (internal): `Abilities`, what a server can do: what it said at the start, and what it has registered since.
+
+import { elementsIn, flagIn, member, textIn, textsIn, wholeIn, wholeOf } from "./read/json";
+import { SemanticLegend } from "./types/decoration";
+import { Units } from "./units";
+
+/** How a server wants to hear of changes. */
+export type Sync = {
+  readonly openClose: bool;
+  /** "none", the "whole" text each time, or its "parts". */
+  readonly change: "none" | "whole" | "parts";
+  readonly save: bool;
+  /** The text comes along when it is saved. */
+  readonly saveText: bool;
+};
+
+/** Characters after which an editor asks by itself. */
+export type Triggers = {
+  readonly completion: string[];
+  readonly signature: string[];
+  /** The same while a signature is shown. */
+  readonly signatureAgain: string[];
+  readonly formatting: string[];
+};
+
+/** The name of what the server says about a method at the start; "": it isn't one that needs saying. */
+function providerOf(method: string): string {
+  switch (method) {
+    case "textDocument/completion":
+      return "completionProvider";
+    case "textDocument/hover":
+      return "hoverProvider";
+    case "textDocument/signatureHelp":
+      return "signatureHelpProvider";
+    case "textDocument/definition":
+      return "definitionProvider";
+    case "textDocument/declaration":
+      return "declarationProvider";
+    case "textDocument/typeDefinition":
+      return "typeDefinitionProvider";
+    case "textDocument/implementation":
+      return "implementationProvider";
+    case "textDocument/references":
+      return "referencesProvider";
+    case "textDocument/documentHighlight":
+      return "documentHighlightProvider";
+    case "textDocument/documentSymbol":
+      return "documentSymbolProvider";
+    case "workspace/symbol":
+      return "workspaceSymbolProvider";
+    case "textDocument/codeAction":
+      return "codeActionProvider";
+    case "workspace/executeCommand":
+      return "executeCommandProvider";
+    case "textDocument/codeLens":
+      return "codeLensProvider";
+    case "textDocument/formatting":
+      return "documentFormattingProvider";
+    case "textDocument/rangeFormatting":
+      return "documentRangeFormattingProvider";
+    case "textDocument/onTypeFormatting":
+      return "documentOnTypeFormattingProvider";
+    case "textDocument/rename":
+      return "renameProvider";
+    case "textDocument/foldingRange":
+      return "foldingRangeProvider";
+    case "textDocument/selectionRange":
+      return "selectionRangeProvider";
+    case "textDocument/semanticTokens":
+      return "semanticTokensProvider";
+    case "textDocument/inlayHint":
+      return "inlayHintProvider";
+    case "textDocument/documentLink":
+      return "documentLinkProvider";
+    case "textDocument/documentColor":
+      return "colorProvider";
+    case "textDocument/linkedEditingRange":
+      return "linkedEditingRangeProvider";
+    case "textDocument/diagnostic":
+      return "diagnosticProvider";
+    default:
+      return "";
+  }
+}
+
+type Registration = {
+  readonly id: string;
+  readonly method: string;
+  readonly options: JsonValue | null;
+};
+
+/** The part of a URI before its first colon. */
+function schemeOf(uri: string): string {
+  return uri.split(":")[0];
+}
+
+/** Whether a registration is for a document in this language. (A filter's `pattern` isn't looked at.) */
+function covers(options: JsonValue | null, uri: string, language: string): bool {
+  const filters = elementsIn(options, "documentSelector");
+  return filters.length === 0 ||
+    filters.some((f) => {
+      const name = f.asString() ?? textIn(f, "language");
+      const scheme = textIn(f, "scheme");
+      const right = name === "" || name === "*" || language === "" || name === language;
+      return right && (scheme === "" || uri === "" || scheme === schemeOf(uri));
+    });
+}
+
+export class Abilities {
+  /** As the server gave it. */
+  readonly said: JsonValue | null;
+  readonly sync: Sync;
+  readonly units: Units;
+  #registered: Registration[] = [];
+
+  /** Of the result of "initialize". */
+  constructor(result: JsonValue | null) {
+    const said = member(result, "capabilities");
+    this.said = said;
+    const sync = member(said, "textDocumentSync");
+    // A mere number is the older form, and means all but the text of what is saved.
+    const [number, save] = [wholeOf(sync), member(sync, "save")];
+    const change = number ?? wholeIn(sync, "change");
+    this.sync = {
+      openClose: number !== null ? number > 0 : flagIn(sync, "openClose"),
+      change: change === 1 ? "whole" : change === 2 ? "parts" : "none",
+      save:
+        number !== null ? number > 0 : save !== null && (save.isObject() || save.asBool() === true),
+      saveText: flagIn(save, "includeText"),
+    };
+    const units = textIn(said, "positionEncoding");
+    this.units = units === "utf-8" ? "utf-8" : units === "utf-32" ? "utf-32" : "utf-16";
+  }
+
+  /** What the server says about a method, `{}` if it says no more than that it can; null: it can't. */
+  about(method: string, uri: string = "", language: string = ""): JsonValue | null {
+    const name = providerOf(method);
+    const said = name === "" ? null : member(this.said, name);
+    if (said !== null && said.asBool() !== false) {
+      return said.isObject() ? said : JsonValue.object();
+    }
+    for (const one of this.#registered) {
+      if (one.method === method && covers(one.options, uri, language)) {
+        return one.options ?? JsonValue.object();
+      }
+    }
+    return null;
+  }
+
+  /** Of "client/registerCapability". */
+  register(params: JsonValue | null): void {
+    for (const e of elementsIn(params, "registrations")) {
+      const id = textIn(e, "id");
+      this.#registered = this.#registered.filter((one) => one.id !== id);
+      this.#registered.push({
+        id,
+        method: textIn(e, "method"),
+        options: member(e, "registerOptions"),
+      });
+    }
+  }
+
+  /** Of "client/unregisterCapability". */
+  unregister(params: JsonValue | null): void {
+    // (The protocol has it misspelt, and keeps it so.)
+    for (const e of elementsIn(params, "unregisterations")) {
+      const id = textIn(e, "id");
+      this.#registered = this.#registered.filter((one) => one.id !== id);
+    }
+  }
+
+  /** The options of all that is registered for a method. */
+  registered(method: string): JsonValue[] {
+    const all: JsonValue[] = [];
+    for (const one of this.#registered) {
+      if (one.method === method && one.options !== null) {
+        all.push(one.options);
+      }
+    }
+    return all;
+  }
+
+  get triggers(): Triggers {
+    const signature = this.about("textDocument/signatureHelp");
+    const typing = this.about("textDocument/onTypeFormatting");
+    const first = textIn(typing, "firstTriggerCharacter");
+    return {
+      completion: textsIn(this.about("textDocument/completion"), "triggerCharacters"),
+      signature: textsIn(signature, "triggerCharacters"),
+      signatureAgain: textsIn(signature, "retriggerCharacters"),
+      formatting: first === "" ? [] : [first, ...textsIn(typing, "moreTriggerCharacter")],
+    };
+  }
+
+  get legend(): SemanticLegend {
+    const legend = member(this.about("textDocument/semanticTokens"), "legend");
+    return { types: textsIn(legend, "tokenTypes"), modifiers: textsIn(legend, "tokenModifiers") };
+  }
+}

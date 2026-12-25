@@ -1,0 +1,159 @@
+// lsp (internal): a server that is a program of its own, spoken to through its pipes.
+
+import { ChildProcess, spawn as start } from "velt/process/child";
+import { Channel, channel } from "velt/sync";
+import { lastThread } from "velvet-threads";
+import { framed } from "./framing";
+import { ended, Incoming } from "./incoming";
+import { Tail } from "./tail";
+import { Reader, Wire } from "./wire";
+
+/** What to start. The app says it: nothing is ever started because of what is in a folder. */
+export type ServerProgram = {
+  /** Its path, or a name to be found in `PATH`. */
+  readonly program: string;
+  readonly args?: readonly string[];
+  /** The folder that it starts in; the app's own where none is given. */
+  readonly cwd?: string;
+  /** Added to the app's own environment. */
+  readonly env?: Map<string, string>;
+};
+
+/** After a server's end so long its last words are waited for, and after its last words its end, in milliseconds. */
+const LAST: i64 = 1000;
+
+export class ProcessWire implements Wire {
+  readonly incoming: Channel<Incoming> = channel<Incoming>();
+  readonly #outgoing: Channel<JsonValue> = channel<JsonValue>();
+  readonly pid: i64 | null;
+  readonly #child: ChildProcess;
+  readonly #tail: shared<Mutex<Tail>> = shared(new Mutex<Tail>(new Tail()));
+
+  /** Starts it. Throws std's `SpawnError` when it can't be started. */
+  constructor(server: ServerProgram) {
+    const child = start(server.program, server.args ?? [], {
+      cwd: server.cwd,
+      env: server.env,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    this.#child = child;
+    this.pid = child.pid as i64;
+    spawn(attend(child, this.incoming, this.#outgoing, this.#tail.clone()), {
+      worker: lastThread(),
+    });
+    spawn(write(child, this.#outgoing), { worker: lastThread() });
+  }
+
+  send(message: JsonValue): void {
+    this.#outgoing.trySend(message);
+  }
+
+  finish(): void {
+    this.#outgoing.close();
+  }
+
+  kill(force: bool): void {
+    try {
+      this.#child.kill(force ? "SIGKILL" : "SIGTERM");
+    } catch (_) {
+      // It is over already, and its handle closed.
+    }
+  }
+
+  said(): string {
+    return this.#tail.with((t) => t.text());
+  }
+}
+
+/** Writes each message, and closes the pipe after the last. */
+async function write(child: ChildProcess, from: Channel<JsonValue>): Promise<void> {
+  try {
+    for (;;) {
+      const message = await from.receive();
+      if (message === null) {
+        break;
+      }
+      await child.write(framed(message.stringify()));
+    }
+    await child.closeStdin();
+  } catch (_) {
+    // It reads no more: that it is gone is told by `attend`.
+    from.close();
+  }
+}
+
+async function readOutput(child: ChildProcess, to: Channel<Incoming>): Promise<void> {
+  const reader = new Reader(to);
+  try {
+    for (;;) {
+      const bytes = await child.readStdoutBytes();
+      if (bytes.length === 0) {
+        return;
+      }
+      reader.take(bytes);
+    }
+  } catch (_) {
+    // A broken pipe has ended.
+  }
+}
+
+async function readErrors(child: ChildProcess, tail: shared<Mutex<Tail>>): Promise<void> {
+  try {
+    for (;;) {
+      const bytes = await child.readStderrBytes();
+      if (bytes.length === 0) {
+        return;
+      }
+      tail.with((t) => t.add(bytes));
+    }
+  } catch (_) {
+    // As above.
+  }
+}
+
+/** How a program ended. */
+class Exit {
+  over: bool = false;
+  code: i64 = -1;
+}
+
+async function untilExit(child: ChildProcess, exit: Exit): Promise<void> {
+  try {
+    exit.code = await child.wait();
+  } catch (_) {
+    // Its code isn't known, but it is no more.
+  }
+  exit.over = true;
+}
+
+/** Reads all that the program writes, notices its end, and then says so as the last message. */
+async function attend(
+  child: ChildProcess,
+  to: Channel<Incoming>,
+  outgoing: Channel<JsonValue>,
+  tail: shared<Mutex<Tail>>,
+): Promise<void> {
+  const exit = new Exit();
+  const exited = untilExit(child, exit);
+  const output = readOutput(child, to);
+  const errors = readErrors(child, tail);
+  await Promise.race([exited, output]);
+  // One without the other: a program that closed its output but goes on is of no use, and one that it started may hold the
+  // pipes open for as long as it likes.
+  await Promise.race([exited, sleep(LAST)]);
+  if (!exit.over) {
+    try {
+      child.kill("SIGKILL");
+    } catch (_) {
+      // It ended just now.
+    }
+    await exited;
+  }
+  await Promise.race([Promise.all([output, errors]), sleep(LAST)]);
+  outgoing.close();
+  child.close();
+  to.trySend(ended(exit.code, `the server ended with code ${exit.code}`));
+  to.close();
+}

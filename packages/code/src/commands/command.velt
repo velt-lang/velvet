@@ -1,0 +1,116 @@
+// code: `Command` and `Commands`, what an editor can do by name, and by which keys. The editor's own and those of extensions are
+// in one table: a palette lists them, and a later one takes a key from an earlier one.
+
+import { Combination, combination, keysLabel, mainModifier, Mods } from "velvet-core";
+
+/** Those that count: not caps lock and its like. */
+const HELD: i32 = Mods.Shift | Mods.Control | Mods.Alt | Mods.Super;
+
+/** Keys as "mod+shift+k", or two after each other, "mod+k mod+c"; `apple`: others where Command is the main one. */
+export type KeyChoice = { readonly keys: string; readonly apple?: string };
+
+/** What `T` can do: an editor. */
+export type Command<T> = {
+  /** As VS Code names it where it has such a one: "editor.action.moveLinesDownAction". */
+  readonly id: string;
+  /** For a palette; without one it isn't listed. */
+  readonly title?: string;
+  readonly keys?: readonly KeyChoice[];
+  /** Whether it can be done now (always). A key goes on to others when it can't. */
+  readonly when?: (editor: T) => bool;
+  readonly run: (editor: T) => unknown;
+};
+
+type Binding<T> = {
+  readonly first: Combination;
+  readonly second: Combination | null;
+  readonly text: string;
+  readonly command: Command<T>;
+};
+
+/** What a key did: nothing here, something, or it waits for the second one of two. */
+export type Pressed = "no" | "done" | "waits";
+
+function same(a: Combination, key: i32, mods: i32): bool {
+  return a.key === key && a.mods === mods;
+}
+
+export class Commands<T> {
+  #all: Command<T>[] = [];
+  #keys: Binding<T>[] = [];
+  /** The first key of two was pressed. */
+  #first: Combination | null = null;
+
+  /** Adds them, before those there are; what it gives takes them away. Throws when a key isn't one. */
+  add(commands: readonly Command<T>[]): () => void {
+    const apple = mainModifier() === Mods.Super;
+    const keys: Binding<T>[] = [];
+    for (const command of commands) {
+      for (const k of command.keys ?? []) {
+        const text = apple ? k.apple ?? k.keys : k.keys;
+        if (text === "") {
+          continue;
+        }
+        const both = text.split(" ");
+        const second = both.length > 1 ? combination(both[1]) : null;
+        keys.push({ first: combination(both[0]), second, text, command });
+      }
+    }
+    this.#all = [...commands, ...this.#all];
+    this.#keys = [...keys, ...this.#keys];
+    return () => {
+      this.#all = this.#all.filter((c) => !commands.includes(c));
+      this.#keys = this.#keys.filter((k) => !keys.includes(k));
+    };
+  }
+
+  /** Each id once: the one that was added last. */
+  get all(): Command<T>[] {
+    const seen = new Set<string>();
+    return this.#all.filter((c) => {
+      const first = !seen.has(c.id);
+      seen.add(c.id);
+      return first;
+    });
+  }
+
+  /** The first keys of a command as the system's menus write them; "": it has none. */
+  label(id: string): string {
+    const k = this.#keys.find((b) => b.command.id === id);
+    return k === undefined ? "" : k.text.split(" ").map((one) => keysLabel(one)).join(" ");
+  }
+
+  /** False when there is none of that name, or it can't be done now. */
+  run(id: string, editor: T): bool {
+    const command = this.#all.find((c) => c.id === id);
+    if (command === undefined || !(command.when?.(editor) ?? true)) {
+      return false;
+    }
+    const _ = command.run(editor);
+    return true;
+  }
+
+  press(key: i32, mods: i32, editor: T): Pressed {
+    const held = mods & HELD;
+    const first = this.#first;
+    this.#first = null;
+    for (const k of this.#keys) {
+      const { second } = k;
+      const hit =
+        first === null
+          ? same(k.first, key, held)
+          : second !== null && same(k.first, first.key, first.mods) && same(second, key, held);
+      if (!hit || !(k.command.when?.(editor) ?? true)) {
+        continue;
+      }
+      if (first === null && second !== null) {
+        this.#first = k.first;
+        return "waits";
+      }
+      const _ = k.command.run(editor);
+      return "done";
+    }
+    // (A second key that means nothing after the first one does nothing: it isn't typed.)
+    return first === null ? "no" : "done";
+  }
+}

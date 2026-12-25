@@ -1,0 +1,364 @@
+// code: `Session`, a document as one edits it: its cursors, and what typing and deleting do at each of them.
+//
+// It knows nothing of how the text looks. What goes up and down, by lines as they are shown, is the view's.
+
+import { Breaks } from "velvet-text";
+import { Change, Edit, Position } from "../text/change";
+import { CodeDocument } from "../text/document";
+import { caretAt, Cursor, Cursors, fromOf, isEmpty, selection, toOf } from "./cursors";
+import { SEPARATORS, wordBack, wordForward } from "./words";
+
+/** An edit at a cursor, and what is selected after it: places in `text`, or from its end when they are left out. */
+export type Typed = {
+  readonly from: i64;
+  readonly to: i64;
+  readonly text: string;
+  /** The caret after it, counted from where `text` begins. Left out: after `text`. */
+  readonly head?: i64;
+  /** The selection's other end, counted so. Left out: nothing is selected. */
+  readonly anchor?: i64;
+};
+
+/** One step of several: letters typed one after the other, or deleted so. "other": a step of its own. */
+export type Kind = "type" | "delete" | "other";
+
+type Listener = () => void;
+
+/** So many places of the cursors can be gone back to. */
+const KEPT = 50;
+
+/** Only signs of ASCII: each is a letter of its own. */
+function plain(text: string): bool {
+  for (let i: i64 = 0; i < (text.length as i64); i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0x80) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export class Session {
+  readonly document: CodeDocument;
+  readOnly: bool = false;
+  /** Signs that end a word. */
+  separators: string = SEPARATORS;
+  #cursors: Cursors = new Cursors([caretAt(0)]);
+  /** What the last step was made of. */
+  #kind: Kind = "other";
+  /** Its own change is being made: `#follow` leaves the cursors alone. */
+  #busy: bool = false;
+  #listeners: Listener[] = [];
+  /** Where the cursors were before, since the last edit. */
+  #before: Cursors[] = [];
+  #after: Cursors[] = [];
+  readonly #stop: () => void;
+
+  constructor(document: CodeDocument) {
+    this.document = document;
+    this.#stop = document.onChange((change) => {
+      this.#follow(change);
+    });
+  }
+
+  /** It ends: the document may go on in others. */
+  end(): void {
+    this.#stop();
+    this.#listeners = [];
+  }
+
+  get cursors(): Cursors {
+    return this.#cursors;
+  }
+
+  /** Other cursors; the next edit is a step of its own. */
+  set cursors(to: Cursors) {
+    const end = this.document.length;
+    const fits = to.all.every(
+      (c) => c.anchor >= 0 && c.head >= 0 && c.anchor <= end && c.head <= end,
+    );
+    const next =
+      fits
+        ? to
+        : to.map(
+          (c) => ({
+            anchor: this.document.within(c.anchor),
+            head: this.document.within(c.head),
+            goal: c.goal,
+          }),
+        );
+    const was = this.#cursors;
+    const same = next.same(was);
+    this.#cursors = next;
+    if (!same) {
+      this.#before.push(was);
+      if (this.#before.length > KEPT) {
+        const _ = this.#before.shift();
+      }
+      this.#after = [];
+      this.seal();
+      this.#tell();
+    }
+  }
+
+  /** The cursors as they were before they moved last, or, not `back`, as they were before that was done. */
+  cursorsBack(back: bool): bool {
+    const to = (back ? this.#before : this.#after).pop();
+    if (to === undefined) {
+      return false;
+    }
+    (back ? this.#after : this.#before).push(this.#cursors);
+    this.#cursors = to;
+    this.seal();
+    this.#tell();
+    return true;
+  }
+
+  /** What is typed next is taken back by itself. */
+  seal(): void {
+    this.#kind = "other";
+    this.document.seal();
+  }
+
+  select(anchor: i64, head: i64): void {
+    this.cursors = new Cursors([selection(anchor, head)]);
+  }
+
+  /** Calls `listener` when the cursors are elsewhere, or the text around them is another. */
+  onCursors(listener: Listener): () => void {
+    this.#listeners.push(listener);
+    return () => {
+      this.#listeners = this.#listeners.filter((l) => l !== listener);
+    };
+  }
+
+  #tell(): void {
+    const all = this.#listeners;
+    for (const l of all) {
+      l();
+    }
+  }
+
+  /** Somebody else changed the text: another editor of it, a formatter. */
+  #follow(change: Change): void {
+    this.#before = [];
+    this.#after = [];
+    if (this.#busy) {
+      return;
+    }
+    this.#cursors = this.#cursors.moved(change.deltas);
+    this.#kind = "other";
+    this.#tell();
+  }
+
+  // — Changes —
+
+  /** What is selected; a line each when there are several. */
+  get selected(): string {
+    return this.#cursors.all.map((c) => this.document.slice(fromOf(c), toOf(c))).join("\n");
+  }
+
+  /**
+   * Makes one edit for each cursor, in their order, none over another. False when nothing may be written, or nothing was.
+   */
+  apply(typed: readonly Typed[], kind: Kind = "other"): bool {
+    if (this.readOnly || typed.length === 0) {
+      return false;
+    }
+    const before = this.#cursors.saved;
+    const next: Cursor[] = [];
+    let by: i64 = 0;
+    const edits: Edit[] = [];
+    for (const t of typed) {
+      const start = t.from + by;
+      const n = t.text.length as i64;
+      const head = start + (t.head ?? n);
+      next.push(selection(t.anchor === undefined ? head : start + t.anchor, head));
+      by += n - (t.to - t.from);
+      edits.push({ from: t.from, to: t.to, text: t.text });
+    }
+    const cursors = new Cursors(next, this.#cursors.main);
+    const join = kind !== "other" && kind === this.#kind;
+    this.#busy = true;
+    try {
+      const change = this.document.edit(edits, { before, after: cursors.saved, join });
+      if (change.deltas.length === 0) {
+        return false;
+      }
+    } finally {
+      this.#busy = false;
+    }
+    this.#kind = kind;
+    this.#cursors = cursors;
+    this.#tell();
+    return true;
+  }
+
+  /** Makes any edits; the cursors stay with the letters around them, or are `after`. */
+  edit(edits: readonly Edit[], after: Cursors | null = null): bool {
+    if (this.readOnly) {
+      return false;
+    }
+    const before = this.#cursors.saved;
+    this.document.seal();
+    this.#busy = true;
+    try {
+      const ends = after ?? this.#guess(edits);
+      const change = this.document.edit(edits, { before, after: ends.saved });
+      if (change.deltas.length === 0) {
+        return false;
+      }
+      this.#cursors = ends;
+    } finally {
+      this.#busy = false;
+    }
+    this.#kind = "other";
+    this.document.seal();
+    this.#tell();
+    return true;
+  }
+
+  /** Where the cursors will be after `edits`. */
+  #guess(edits: readonly Edit[]): Cursors {
+    const none: Position = { line: 0, column: 0 };
+    const sorted = [...edits].sort((a, b) => (a.from - b.from) as f64);
+    return this.#cursors.moved(
+      sorted.map(
+        (e) => ({ from: e.from, to: e.to, text: e.text, start: none, end: none, newlines: 0 }),
+      ),
+    );
+  }
+
+  /** `text` in place of what each cursor selects. */
+  insert(text: string, kind: Kind = "other"): bool {
+    return this.apply(this.#cursors.all.map((c) => ({ from: fromOf(c), to: toOf(c), text })), kind);
+  }
+
+  /**
+   * The clipboard's text. As many lines as there are cursors, copied from as many: each gets its own. `whole`: it is of whole
+   * lines, which go before that of the caret.
+   */
+  paste(text: string, whole: bool = false): bool {
+    const all = this.#cursors.all;
+    const lines = text.split("\n");
+    if (whole && this.#cursors.empty) {
+      const n = text.length as i64;
+      const cursors = this.#cursors;
+      const starts: i64[] = [];
+      const next: Cursor[] = [];
+      for (const c of cursors.all) {
+        const start = this.document.startOf(this.document.lineAt(c.head));
+        if (starts.at(-1) !== start) {
+          starts.push(start);
+        }
+        next.push(caretAt(c.head + n * (starts.length as i64)));
+      }
+      return this.edit(
+        starts.map((at): Edit => ({ from: at, to: at, text })),
+        new Cursors(next, cursors.main),
+      );
+    }
+    if (all.length > 1 && (lines.length === all.length)) {
+      return this.apply(
+        all.map((c, i): Typed => ({ from: fromOf(c), to: toOf(c), text: lines[i] })),
+      );
+    }
+    return this.insert(text);
+  }
+
+  /** Where each cursor would go by `to`, for `remove`. */
+  each(to: (at: i64) => i64): i64[] {
+    return this.#cursors.all.map((c) => to(c.head));
+  }
+
+  /** Deletes what is selected; where nothing is, from the caret to its place in `ends`, one for each cursor. */
+  remove(ends: readonly i64[], kind: Kind = "other"): bool {
+    const { all, empty } = this.#cursors;
+    const typed: Typed[] = [];
+    let end: i64 = 0;
+    for (let i: i64 = 0; i < (all.length as i64); i++) {
+      const c = all[i];
+      const there = isEmpty(c) ? ends[i] : c.anchor;
+      const from = there < c.head ? there : c.head;
+      // (Two carets in one word delete it once.)
+      const start = from < end ? end : from;
+      end = there < c.head ? c.head : there;
+      typed.push({ from: start, to: end < start ? start : end, text: "" });
+    }
+    return this.apply(typed, empty ? kind : "other");
+  }
+
+  undo(): bool {
+    return !this.readOnly && this.#back(true);
+  }
+
+  redo(): bool {
+    return !this.readOnly && this.#back(false);
+  }
+
+  #back(undo: bool): bool {
+    this.#busy = true;
+    let saved: (readonly i64[]) | null = null;
+    try {
+      saved = undo ? this.document.undo() : this.document.redo();
+    } finally {
+      this.#busy = false;
+    }
+    if (saved === null) {
+      return false;
+    }
+    const cursors = saved.length === 0 ? this.#cursors : Cursors.of(saved);
+    this.#cursors = cursors.map(
+      (c) => selection(this.document.within(c.anchor), this.document.within(c.head)),
+    );
+    this.#kind = "other";
+    this.#tell();
+    return true;
+  }
+
+  // — Places —
+
+  /** The letter before `at` begins there; a newline is one. */
+  back(at: i64): i64 {
+    const { line, column } = this.document.positionAt(at);
+    if (column === 0) {
+      return at > 0 ? at - 1 : 0;
+    }
+    const text = this.document.line(line);
+    return plain(text)
+      ? at - 1
+      : at - column + (new Breaks(text).previousGrapheme(column as i32) as i64);
+  }
+
+  /** The letter at `at` ends there. */
+  forward(at: i64): i64 {
+    const { line, column } = this.document.positionAt(at);
+    const text = this.document.line(line);
+    if (column === (text.length as i64)) {
+      return at < this.document.length ? at + 1 : at;
+    }
+    return plain(text)
+      ? at + 1
+      : at - column + (new Breaks(text).nextGrapheme(column as i32) as i64);
+  }
+
+  /** The start of the word before `at`; at a line's start, the end of the line above. */
+  wordBack(at: i64): i64 {
+    const { line, column } = this.document.positionAt(at);
+    return column === 0
+      ? (at > 0 ? at - 1 : 0)
+      : at - column + wordBack(this.document.line(line), column, this.separators);
+  }
+
+  /** The end of the word after `at`; at a line's end, that of the first one in the next. */
+  wordForward(at: i64): i64 {
+    const { line, column } = this.document.positionAt(at);
+    const text = this.document.line(line);
+    if (column < (text.length as i64)) {
+      return at - column + wordForward(text, column, this.separators);
+    }
+    return line + 1 < this.document.lineCount
+      ? at + 1 + wordForward(this.document.line(line + 1), 0, this.separators)
+      : at;
+  }
+}

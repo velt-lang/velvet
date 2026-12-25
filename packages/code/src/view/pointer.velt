@@ -1,0 +1,215 @@
+// code (internal): `Pointing`, what the mouse and fingers select in an editor: letters, words or lines, more carets with Alt, and
+// a block of columns with Shift and Alt or the middle button.
+
+import { elements, Later } from "velvet-core";
+import { caretAt, Cursor, Cursors, fromOf, selection, toOf } from "../edit/cursors";
+import { wordAt } from "../edit/words";
+import { EditorView, scrollerOf } from "./view";
+
+/** How often a selection that is drawn out of the view goes on (s), and by how much of the way out. */
+const STEP: f64 = 1.0 / 60.0;
+const PULL: f64 = 0.15;
+
+/** What the button went down for: letters, words, lines, or all the text. */
+export type Unit = "letter" | "word" | "line" | "all";
+
+export type Down = {
+  readonly clicks: i64;
+  /** The selection goes on from where it began. */
+  readonly extend?: bool;
+  /** One more caret, beside those there are. */
+  readonly more?: bool;
+  /** A block of columns, a caret in each line. */
+  readonly block?: bool;
+  /** In the line numbers: whole lines. */
+  readonly lines?: bool;
+};
+
+export class Pointing {
+  readonly #view: EditorView;
+  readonly #later: Later;
+  #unit: Unit | null = null;
+  #block: bool = false;
+  /** What was selected first, which stays so. */
+  #first: Cursor = caretAt(0);
+  /** The carets beside the one that is drawn. */
+  #others: readonly Cursor[] = [];
+  /** The block's first corner, in points of the text. */
+  #x: f64 = 0.0;
+  #y: f64 = 0.0;
+  /** Where the pointer is in the window. */
+  #px: f64 = 0.0;
+  #py: f64 = 0.0;
+  #pulls: i64 = 0;
+
+  constructor(view: EditorView, later: Later) {
+    this.#view = view;
+    this.#later = later;
+  }
+
+  get busy(): bool {
+    return this.#unit !== null;
+  }
+
+  /** The button went down at a point of the window. */
+  down(x: f64, y: f64, how: Down): void {
+    const view = this.#view;
+    const { session } = view;
+    [this.#px, this.#py] = [x, y];
+    const point = this.#point();
+    const { clicks } = how;
+    this.#unit =
+      how.lines === true || clicks === 3
+        ? "line"
+        : clicks === 2 ? "word" : clicks > 3 ? "all" : "letter";
+    this.#block = how.block === true;
+    this.#others = [];
+    if (this.#block) {
+      [this.#x, this.#y] = [point.x, point.y];
+      if (how.extend === true) {
+        // From the caret there is.
+        const at = view.standing(session.cursors.first.anchor);
+        [this.#x, this.#y] = [at.x, at.y + view.type.lineHeight / 2.0];
+      }
+      this.#draw(false);
+      return;
+    }
+    const { at, upstream } = view.find(point.x, point.y);
+    if (how.extend === true) {
+      this.#first = caretAt(session.cursors.first.anchor);
+      this.#draw(false);
+      return;
+    }
+    this.#first = this.#whole(at);
+    if (how.more === true) {
+      const { all, single } = session.cursors;
+      const others = all.filter((c) => c.head !== at || c.anchor !== at);
+      if (others.length < all.length && !single && clicks === 1) {
+        // A caret that is there already goes.
+        session.cursors = new Cursors(others);
+        this.#unit = null;
+        view.stir();
+        return;
+      }
+      this.#others = others;
+    }
+    this.#put(this.#first);
+    view.upstream = this.#unit === "letter" && upstream;
+    view.stir();
+  }
+
+  move(x: f64, y: f64): void {
+    if (this.#unit !== null) {
+      [this.#px, this.#py] = [x, y];
+      this.#draw(true);
+    }
+  }
+
+  up(): void {
+    this.#unit = null;
+    this.#later.cancel(this.#pulls);
+    this.#pulls = 0;
+  }
+
+  #point(): { x: f64; y: f64 } {
+    const p = this.#view.content;
+    if (p === null || !elements.alive(p)) {
+      return { x: 0.0, y: 0.0 };
+    }
+    const [x, y] = elements.within(p.id, this.#px, this.#py);
+    return { x, y };
+  }
+
+  /** The letter's edge, word or line at `at`. */
+  #whole(at: i64): Cursor {
+    const { document, separators } = this.#view.session;
+    const { line, column } = document.positionAt(at);
+    const start = at - column;
+    switch (this.#unit) {
+      case "word": {
+        const { from, to } = wordAt(document.line(line), column, separators);
+        return selection(start + from, start + to);
+      }
+      case "line":
+        return selection(start, document.within(document.endOf(line) + 1));
+      case "all":
+        return selection(0, document.length);
+    }
+    return caretAt(at);
+  }
+
+  #put(c: Cursor): void {
+    const { session } = this.#view;
+    const n = this.#others.length as i64;
+    session.cursors = n === 0 ? new Cursors([c]) : new Cursors([...this.#others, c], n);
+  }
+
+  /** Selects up to the pointer; `pull`: out of the view it goes on by itself. */
+  #draw(pull: bool): void {
+    const view = this.#view;
+    const { x, y } = this.#point();
+    if (this.#block) {
+      this.#drawBlock(x, y);
+    } else {
+      const { at, upstream } = view.find(x, y);
+      const [first, last] = [this.#first, this.#whole(at)];
+      const back = fromOf(last) < fromOf(first);
+      this.#put(back ? selection(toOf(first), fromOf(last)) : selection(fromOf(first), toOf(last)));
+      view.upstream = this.#unit === "letter" && upstream;
+    }
+    view.stir();
+    if (pull) {
+      this.#pull(x, y);
+    }
+  }
+
+  #drawBlock(x: f64, y: f64): void {
+    const { heights, lines, session } = this.#view;
+    const [a, b] = [heights.lineAt(this.#y), heights.lineAt(y)];
+    const [first, last]: i64[] = a < b ? [a, b] : [b, a];
+    const all: Cursor[] = [];
+    let main: i64 = 0;
+    const [near, far] = [Math.min(this.#x, x), Math.max(this.#x, x)];
+    for (let line = first; line <= last; line = heights.shownFrom(line + 1)) {
+      const { layout } = lines.at(line);
+      const start = session.document.startOf(line);
+      // (A line that ends before the block has nothing in it, but where all do.)
+      if (layout.width < near - 1.0 && first !== last && far > near + 1.0) {
+        continue;
+      }
+      main = line === b ? all.length as i64 : main;
+      all.push(selection(start + layout.columnAt(0, this.#x), start + layout.columnAt(0, x)));
+    }
+    if (all.length > 0) {
+      session.cursors = new Cursors(all, main);
+    }
+  }
+
+  #pull(x: f64, y: f64): void {
+    const view = this.#view;
+    this.#later.cancel(this.#pulls);
+    this.#pulls = 0;
+    const p = view.content;
+    const box = p === null ? null : scrollerOf(p);
+    const s = box === null ? null : elements.scroller(box.id);
+    if (s === null) {
+      return;
+    }
+    const out = (at: f64, axis: { at: f64; view: f64 }, size: f64): f64 =>
+      at < axis.at ? at - axis.at : at > axis.at + size ? at - axis.at - size : 0.0;
+    const [dx, dy] = [out(x, s.x, view.seen.width), out(y, s.y, view.seen.height)];
+    const [left, top] = [s.x.at, s.y.at];
+    s.x.go(left + dx * PULL);
+    s.y.go(top + dy * PULL);
+    if (s.x.at === left && s.y.at === top) {
+      return;
+    }
+    view.touch();
+    const later = this.#later;
+    this.#pulls = later.after(STEP, () => {
+      if (this.busy) {
+        this.#draw(true);
+      }
+    });
+  }
+}

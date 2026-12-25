@@ -1,0 +1,362 @@
+// code (internal): `Typing`, what core asks of a text that one types into: letters, input methods, the system's commands, the
+// clipboard, and what screen readers are told.
+
+import {
+  Box,
+  Clip,
+  CustomText,
+  elements,
+  nextTextId,
+  RowPlace,
+  Rows,
+  TextInput,
+} from "velvet-core";
+import { EditCommand, TextRange } from "velvet-platform";
+import { Clip as Reach, reachOf } from "velvet-scene";
+import { Cursors, fromOf, isEmpty, selection, toOf } from "../edit/cursors";
+import { backFrom, breakLine, indent, linesOf, shift } from "../edit/indenting";
+import { Pairs } from "../edit/pairs";
+import { Session } from "../edit/session";
+import { Edit } from "../text/change";
+import { go, placeFrom } from "./moves";
+import { CARET, EditorView } from "./view";
+
+/** What an input method is told of the text to each side of the caret, and of the selection at most. */
+const AROUND: i64 = 1000;
+const TOLD: i64 = 20000;
+
+/** What was copied last when that was whole lines, of whichever editor: they are pasted as such. */
+let wholeLines = "";
+/** What a key that deletes to an end took away last. */
+let killed = "";
+
+export class Typing implements CustomText {
+  readonly id: i64 = nextTextId();
+  readonly #view: EditorView;
+  placeholder: string = "";
+  readonly multiline: bool = true;
+  /** The document's version at each time the clipboard was asked and hasn't answered. */
+  #asks: i64[] = [];
+  /** What brackets and quotes do beside being written; null: nothing. */
+  pairs: Pairs | null = null;
+
+  constructor(view: EditorView) {
+    this.#view = view;
+  }
+
+  get #session(): Session {
+    return this.#view.session;
+  }
+
+  get readOnly(): bool {
+    return this.#session.readOnly;
+  }
+
+  // — What it is told —
+
+  type(text: string, replace: TextRange | null): void {
+    const s = this.#session;
+    if (s.readOnly) {
+      return;
+    }
+    this.#view.composing = null;
+    if (replace !== null) {
+      s.select(replace.start, replace.end);
+    }
+    if (replace !== null || !this.#paired(text)) {
+      // A word that begins is a step of its own to undo.
+      const { head } = s.cursors.first;
+      if (text !== " " && head > 0 && s.document.slice(head - 1, head) === " ") {
+        s.seal();
+      }
+      const _ = s.insert(text, replace === null ? "type" : "other");
+    }
+    this.#changed();
+  }
+
+  #paired(text: string): bool {
+    const p = this.pairs;
+    return p !== null && (p.type(text) || p.outdent(text));
+  }
+
+  compose(
+    text: string,
+    selected: TextRange,
+    clause: TextRange | null,
+    replace: TextRange | null,
+  ): void {
+    const s = this.#session;
+    if (s.readOnly) {
+      return;
+    }
+    if (replace !== null) {
+      s.select(replace.start, replace.end);
+    }
+    if (text !== "" && !s.cursors.empty) {
+      // It takes the selection's place.
+      const _ = s.insert("");
+    }
+    this.#view.composing = text === "" ? null : { text, to: selected.end };
+  }
+
+  /** What is being composed stays as it is. */
+  finish(): void {
+    const c = this.#view.composing;
+    if (c !== null) {
+      this.#view.composing = null;
+      const _ = this.#session.insert(c.text, "type");
+    }
+  }
+
+  /** Another has the focus. */
+  left(): void {
+    this.finish();
+    // The clipboard's answers go there now.
+    this.#asks = [];
+  }
+
+  wake(on: bool): void {
+    this.#view.focused = on;
+    this.#view.stir();
+  }
+
+  #changed(): void {
+    this.#view.upstream = false;
+    this.#view.reveal();
+  }
+
+  edit(command: EditCommand, clip: Clip, menu: bool): void {
+    this.finish();
+    const s = this.#session;
+    switch (command) {
+      case "copy":
+      case "cut":
+        this.#copy(clip, command === "cut");
+        return;
+      case "paste": {
+        this.#asks.push(s.document.version);
+        const text = clip.ask();
+        if (text !== undefined) {
+          this.paste(text);
+        }
+        return;
+      }
+      case "selectAll":
+        s.select(0, s.document.length);
+        this.#view.stir();
+        return;
+      case "cancel": {
+        // First the other carets go, then what is selected.
+        const { first, single } = s.cursors;
+        s.cursors = new Cursors([single ? selection(first.head, first.head) : first]);
+        this.#view.stir();
+        return;
+      }
+      case "newline":
+        if (this.pairs?.breakLine() ?? breakLine(s)) {
+          this.#changed();
+        }
+        return;
+      case "tab":
+      case "backTab":
+        if (command === "tab" ? indent(s) : shift(s, false)) {
+          this.#changed();
+        }
+        return;
+      case "undo":
+      case "redo":
+        if (command === "undo" ? s.undo() : s.redo()) {
+          this.#changed();
+        }
+        return;
+      case "yank":
+        if (s.insert(killed)) {
+          this.#changed();
+        }
+        return;
+      case "transpose":
+        this.#transpose();
+        return;
+    }
+    if (command.startsWith("delete")) {
+      this.#delete(command.slice(6));
+    } else if (command.startsWith("select")) {
+      go(this.#view, lower(command.slice(6)), true);
+    } else {
+      go(this.#view, command, false);
+    }
+  }
+
+  /** Where nothing is selected, the carets' lines. */
+  #copy(clip: Clip, cut: bool): void {
+    const s = this.#session;
+    const { document, cursors } = s;
+    if (!cursors.empty) {
+      wholeLines = "";
+      clip.set(s.selected);
+      if (cut && s.insert("")) {
+        this.#changed();
+      }
+      return;
+    }
+    const lines = linesOf(document, cursors.all);
+    const text = `${lines.map((l) => document.line(l)).join("\n")}\n`;
+    wholeLines = text;
+    clip.set(text);
+    if (!cut) {
+      return;
+    }
+    const last = document.lineCount - 1;
+    const edits = lines.map((l): Edit => {
+      const [from, to] = [document.startOf(l), document.endOf(l)];
+      // (The last one has no newline after it: the one before it goes.)
+      return l < last
+        ? { from, to: to + 1, text: "" }
+        : { from: from > 0 ? from - 1 : 0, to, text: "" };
+    });
+    if (s.edit(edits)) {
+      this.#changed();
+    }
+  }
+
+  paste(text: string | null): void {
+    const s = this.#session;
+    const asked = this.#asks.shift();
+    if (text === null || asked !== s.document.version) {
+      return;
+    }
+    const clean = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    if (s.paste(clean, clean === wholeLines)) {
+      this.#changed();
+    }
+    // Those asked right after the last one are for right after it.
+    this.#asks = this.#asks.map((v) => v === asked ? s.document.version : v);
+  }
+
+  #delete(where: string): void {
+    const [s, view] = [this.#session, this.#view];
+    const { document } = s;
+    let done = false;
+    if (where === "Back" && (this.pairs?.back() ?? false)) {
+      done = true;
+    } else if (where === "Back") {
+      const ends = s.cursors.all.map((c) => backFrom(s, c.head));
+      done = s.remove(ends, "delete");
+    } else if (where === "Forward") {
+      const ends = s.each((at) => s.forward(at));
+      done = s.remove(ends, "delete");
+    } else if (where === "WordBack" || where === "WordForward") {
+      const ends = s.each((at) => where === "WordBack" ? s.wordBack(at) : s.wordForward(at));
+      done = s.remove(ends);
+    } else {
+      const back = where.endsWith("Start");
+      const { first } = s.cursors;
+      const to = (at: i64): i64 => {
+        // (Not to where the text begins: a whole line goes.)
+        const found =
+          where === "ToLineStart" || where === "ToParagraphStart"
+            ? document.startOf(document.lineAt(at))
+            : placeFrom(view, at, false, lower(where.slice(2))).at;
+        // At that end already: the newline there.
+        return found === at ? (back ? s.back(at) : s.forward(at)) : found;
+      };
+      if (isEmpty(first) && !s.readOnly) {
+        const end = to(first.head);
+        killed = back ? document.slice(end, first.head) : document.slice(first.head, end);
+      }
+      const ends = s.cursors.all.map((c) => to(c.head));
+      done = s.remove(ends);
+    }
+    if (done) {
+      this.#changed();
+    }
+  }
+
+  /** The letters around the caret change places; at a line's end the last two. */
+  #transpose(): void {
+    const s = this.#session;
+    const { head } = s.cursors.first;
+    if (!s.cursors.empty || !s.cursors.single) {
+      return;
+    }
+    const line = s.document.lineAt(head);
+    const middle = head === s.document.endOf(line) ? s.back(head) : head;
+    const [from, to] = [s.back(middle), s.forward(middle)];
+    if (from < s.document.startOf(line) || middle === from || middle === to) {
+      return;
+    }
+    const text = `${s.document.slice(middle, to)}${s.document.slice(from, middle)}`;
+    if (s.apply([{ from, to, text }])) {
+      this.#changed();
+    }
+  }
+
+  // — What it says —
+
+  /** The caret in the window; null when it is scrolled out of view. */
+  get seat(): Box | null {
+    const [view, p] = [this.#view, this.#view.content];
+    if (p === null || !elements.alive(p)) {
+      return null;
+    }
+    const { x, y } = view.standing(this.#session.cursors.first.head, view.upstream);
+    const high = view.type.lineHeight;
+    if (y + high <= view.scrolled || y >= view.scrolled + view.seen.height) {
+      return null;
+    }
+    const part: Reach = { left: x, top: y, right: x + CARET, bottom: y + high };
+    const r = reachOf(elements.placeOf(p.id), part);
+    return { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top };
+  }
+
+  get input(): TextInput | null {
+    const rect = this.seat;
+    if (rect === null) {
+      return null;
+    }
+    const { document, cursors } = this.#session;
+    const [from, to] = [fromOf(cursors.first), toOf(cursors.first)];
+    if (to - from > TOLD) {
+      return { rect };
+    }
+    // (`within` keeps letters of two halves whole.)
+    const start = document.within(from > AROUND ? from - AROUND : 0);
+    const text = document.slice(start, document.within(to + AROUND));
+    return { rect, context: { text, start, selection: { start: from, end: to } } };
+  }
+
+  /** The lines in view, and those where the selection begins and ends. */
+  get told(): readonly Rows[] {
+    const { heights, scrolled, page } = this.#view;
+    const first = heights.lineAt(scrolled);
+    const last = first + page + 1;
+    const all: Rows[] = [{ from: first, to: last < heights.count ? last : heights.count }];
+    for (const { row } of [this.anchorPlace, this.headPlace]) {
+      if (!all.some((r) => row >= r.from && row < r.to)) {
+        all.push({ from: row, to: row + 1 });
+      }
+    }
+    return all.sort((a, b) => (a.from - b.from) as f64);
+  }
+
+  row(row: i64): string {
+    return this.#session.document.line(row);
+  }
+
+  get anchorPlace(): RowPlace {
+    return this.#placeOf(this.#session.cursors.first.anchor);
+  }
+
+  get headPlace(): RowPlace {
+    return this.#placeOf(this.#session.cursors.first.head);
+  }
+
+  #placeOf(at: i64): RowPlace {
+    const { line, column } = this.#session.document.positionAt(at);
+    return { row: line, at: column };
+  }
+}
+
+function lower(name: string): string {
+  return `${name.slice(0, 1).toLowerCase()}${name.slice(1)}`;
+}

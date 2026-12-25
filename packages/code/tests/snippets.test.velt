@@ -1,0 +1,120 @@
+// code: snippets: how they are read, and how one goes through them.
+
+import { describe, expect, it } from "velt/test";
+import { parseSnippet } from "../src/lib";
+import { Desk } from "./desk";
+
+function read(source: string): string {
+  const { text, stops } = parseSnippet(
+    source,
+    (name) => name === "NAME" ? "my_file.test.ts" : name === "EMPTY" ? "" : null,
+  );
+  return `${text}|${stops.map((s) => `${s.index}:${s.from}-${s.to}`).join(" ")}`;
+}
+
+describe("parseSnippet", () => {
+  it("reads stops, what they have, and those in others", () => {
+    expect(read("a$1b${2}c")).toBe("abc|1:1-1 2:2-2 0:3-3");
+    expect(read("f(${1:one}, $0)")).toBe("f(one, )|1:2-5 0:7-7");
+    expect(read("${1:a ${2:b} c}")).toBe("a b c|1:0-5 2:2-3 0:5-5");
+    // One without a text of its own has that of the others of its number.
+    expect(read("$1 = ${1:x}")).toBe("x = x|1:0-1 1:4-5 0:5-5");
+    expect(read("${2:$1} ${1:y}")).toBe("y y|2:0-1 1:0-1 1:2-3 0:3-3");
+    expect(read("${1|one,t\\,wo,three|}!")).toBe("one!|1:0-3 0:4-4");
+    expect(parseSnippet("${1|one,t\\,wo|}").choices.get(1)?.join("+")).toBe("one+t,wo");
+  });
+
+  it("takes what is none for what it is", () => {
+    expect(read("costs $ 5 \\$1 {} ${ ${1")).toBe("costs $ 5 $1 {} ${ ${1|0:22-22");
+    expect(read("a\\\\b\\}")).toBe("a\\b}|0:4-4");
+  });
+
+  it("knows variables, and changes them", () => {
+    expect(read("$NAME ${EMPTY:none} ${OTHER}")).toBe("my_file.test.ts none OTHER|0:26-26");
+    expect(read("${NAME:${1:x}}")).toBe("my_file.test.ts|0:15-15");
+    expect(read("${NAME/(.*)\\..+$/$1/}")).toBe("my_file.test|0:12-12");
+    expect(read("${NAME/^([a-z]+)_(.*?)\\..*$/${1:/upcase}-${2:/capitalize}/}")).toBe(
+      "MY-File|0:7-7",
+    );
+    expect(read("${NAME/[^a-z]+(x)?/${1:?yes:no}/g}")).toBe("mynofilenotestnots|0:18-18");
+    expect(read("${NAME/.*/${0:/pascalcase}/}")).toBe("MyFileTestTs|0:12-12");
+  });
+});
+
+describe("a snippet in an editor", () => {
+  it(
+    "is gone through with Tab, writes in all stops of a number, and is as far in as its line",
+    () => {
+      const d = new Desk("  x");
+      d.document.indent = { spaces: true, size: 2 };
+      d.keys("documentEnd");
+      expect(d.editor.insertSnippet("for (${1:i} of $2) {\n\t$1$0\n}", 1)).toBe(true);
+      expect(d.document.text).toBe("  for (i of ) {\n    i\n  }");
+      d.keys("'one");
+      expect(d.document.text).toBe("  for (one of ) {\n    one\n  }");
+      expect(d.hit("tab")).toBe(true);
+      d.keys("'all");
+      expect(d.hit("shift+tab")).toBe(true);
+      expect(d.editor.session.selected).toBe("one\none");
+      d.keys("'a");
+      const _ = d.hit("tab");
+      expect(d.editor.session.selected).toBe("all");
+      const _2 = d.hit("tab");
+      expect(d.editor.snippets.active).toBe(false);
+      d.keys("'()");
+      expect(d.document.text).toBe("  for (a of all) {\n    a()\n  }");
+      d.stage.dispose();
+    },
+  );
+
+  it("keeps stops apart that touch, and goes back to the one around it", () => {
+    const d = new Desk("");
+    expect(d.editor.insertSnippet("$1$2$3;")).toBe(true);
+    d.keys("'a");
+    const _ = d.hit("tab");
+    d.keys("'b");
+    const _2 = d.hit("shift+tab");
+    expect(d.editor.session.selected).toBe("a");
+    const _3 = d.hit("tab");
+    expect(d.editor.session.selected).toBe("b");
+    expect(d.editor.insertSnippet("<$1>$0")).toBe(true);
+    d.keys("'in");
+    const _4 = d.hit("tab");
+    expect(d.document.text).toBe("a<in>;");
+    expect(d.editor.snippets.active).toBe(true);
+    const _5 = d.hit("tab");
+    d.keys("'c");
+    expect(d.document.text).toBe("a<in>c;");
+    d.stage.dispose();
+  });
+
+  it("lets a stop grow with what is typed in one inside it", () => {
+    const d = new Desk("");
+    expect(d.editor.insertSnippet("${1:f($2)}${3:;}")).toBe(true);
+    const _ = d.hit("tab");
+    d.keys("'arg");
+    const _2 = d.hit("shift+tab");
+    expect(d.editor.session.selected).toBe("f(arg)");
+    const _3 = d.hit("tab tab");
+    expect(d.editor.session.selected).toBe(";");
+    d.stage.dispose();
+  });
+
+  it("is over when the caret leaves it, or with Escape; Tab is a tab again then", () => {
+    const d = new Desk("start ");
+    d.keys("documentEnd");
+    expect(d.editor.insertSnippet("(${1:a}, ${2:b})")).toBe(true);
+    expect(d.editor.snippets.active).toBe(true);
+    d.keys("documentStart");
+    expect(d.editor.snippets.active).toBe(false);
+    d.keys("documentEnd");
+    expect(d.editor.insertSnippet("[${1:a}]")).toBe(true);
+    const _ = d.hit("escape");
+    expect(d.editor.snippets.active).toBe(false);
+    d.keys("documentEnd");
+    const _2 = d.hit("tab");
+    expect(d.document.text.trimEnd()).toBe("start (a, b)[a]");
+    expect(d.document.text.length > "start (a, b)[a]".length).toBe(true);
+    d.stage.dispose();
+  });
+});

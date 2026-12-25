@@ -1,0 +1,96 @@
+// code (internal): `Reader`, a language's grammar as an editor uses it: line by line, with the brackets that it passes. The window's
+// thread has one, and so has the thread that reads the whole document.
+
+import {
+  Grammar,
+  hasBalancedBrackets,
+  kindOf,
+  OTHER,
+  Registry,
+  State,
+  Theme,
+} from "velvet-textmate";
+import { LanguagePack } from "../language/pack";
+
+/** What a line is made of, and what the next one goes on from. */
+export struct ReadLine {
+  /** By twos: where a token begins, and what it is (velvet-textmate's metadata). */
+  readonly tokens: i32[];
+  /** By twos: where a bracket is, and in how many it is. Empty when they weren't asked for. */
+  readonly brackets: i32[];
+  readonly state: State;
+  /** How many brackets are open after it; fewer than none after a "}" too many. */
+  readonly depth: i64;
+}
+
+const NONE: i32[] = [];
+
+export class Reader {
+  readonly grammar: Grammar;
+  readonly #registry: Registry;
+  /** By the letter: 1 for one that opens, -1 for one that closes, 0 for others. */
+  readonly #brackets: i32[] = new Array<i32>(128).fill(0);
+
+  /** Throws when a grammar isn't one, or isn't there. */
+  constructor(pack: LanguagePack) {
+    const files = pack.grammars ?? [];
+    const injected = pack.injected ?? [];
+    this.#registry = new Registry(
+      (scope) => files.find((f) => f.scope === scope)?.text ?? null,
+      (scope) => scope === pack.scope ? injected : [],
+    );
+    const embedded = new Map<string, i32>();
+    let n: i32 = 1;
+    for (const e of pack.embedded ?? []) {
+      n += 1;
+      embedded.set(e.scope, n);
+    }
+    const grammar = this.#registry.grammar(pack.scope ?? "", {
+      language: 1,
+      embedded,
+      balanced: ["*"],
+      unbalanced: pack.unbalanced,
+    });
+    if (grammar === null) {
+      throw new Error(`the language ${pack.id} has no grammar for its scope "${pack.scope ?? ""}"`);
+    }
+    this.grammar = grammar;
+    for (const { open, close } of pack.config?.brackets ?? []) {
+      if (open.length === 1 && close.length === 1 && open < "\x7f" && close < "\x7f") {
+        this.#brackets[open.charCodeAt(0)] = 1;
+        this.#brackets[close.charCodeAt(0)] = -1;
+      }
+    }
+  }
+
+  setTheme(theme: Theme): void {
+    this.#registry.setTheme(theme);
+  }
+
+  /** `places`: whether to say where the brackets are, not only how many are open. */
+  read(text: string, state: State, depth: i64, places: bool): ReadLine {
+    const { tokens, state: after } = this.grammar.tokenizeLine(text, state);
+    let deep = depth;
+    const found: i32[] = places ? [] : NONE;
+    const end = text.length as i64;
+    for (let t: i64 = 0; t < (tokens.length as i64); t += 2) {
+      if (kindOf(tokens[t + 1]) !== OTHER || !hasBalancedBrackets(tokens[t + 1])) {
+        continue;
+      }
+      const to = t + 2 < (tokens.length as i64) ? tokens[t + 2] as i64 : end;
+      for (let i = tokens[t] as i64; i < to; i++) {
+        const c = text.charCodeAt(i) as i64;
+        const by = c > 32 && c < 128 ? this.#brackets[c] : 0;
+        if (by === 0) {
+          continue;
+        }
+        deep -= by < 0 ? 1 : 0;
+        if (places) {
+          found.push(i as i32, deep as i32);
+        }
+        deep += by > 0 ? 1 : 0;
+      }
+    }
+    return { tokens, brackets: found, state: after, depth: deep };
+  }
+}

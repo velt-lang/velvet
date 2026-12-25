@@ -1,0 +1,184 @@
+// code: `<CodeEditor>`, an editor for a `CodeDocument`.
+
+import {
+  component,
+  Later,
+  mainModifier,
+  Mods,
+  PointerButton,
+  Style,
+  ref,
+  UiElement,
+  UiEvent,
+  untrack,
+  useLater,
+} from "velvet-core";
+import { Editor } from "./editor";
+import { Extension, Extensions } from "./extension";
+import { FindWidget } from "./find/widget";
+import { foldAt, inGutter } from "./folding/signs";
+import { LanguagePack, ThemePack } from "./language/pack";
+import { Palette } from "./pick/palette";
+import { CodeDocument } from "./text/document";
+import { EditorColors } from "./view/look";
+import { Typeface } from "./view/typeface";
+
+export type CodeEditorProps = {
+  /** What is edited. Several editors may show one: each has its own carets. */
+  document: CodeDocument;
+  readOnly?: bool;
+  /** The letters: make one and keep it, as each asks the system for four fonts. */
+  type?: Typeface;
+  colors?: EditorColors;
+  /** Its language is the one of these that has the id `document.language`; without it all letters are plain. */
+  languages?: readonly LanguagePack[];
+  /** One of VS Code's; `colors` go over it. */
+  theme?: ThemePack;
+  /** What others add to it. Keep the list: another one is compared with it at each render. */
+  extensions?: readonly Extension[];
+  wordWrap?: bool;
+  /** Beside the text (true). */
+  lineNumbers?: bool;
+  /** What it is, for who can't see it ("Editor"). */
+  label?: string;
+  autoFocus?: bool;
+  /** One of the web addresses in the text is to be opened. Without it none is underlined. */
+  onOpenLink?: (address: string) => void;
+  style?: Style;
+  /** Told of the `Editor`, for commands and carets: of another one with another document, and null when it ends. */
+  onEditor?: (editor: Editor | null) => void;
+};
+
+/**
+ * Its size is never that of its text, which has room for a whole view under its last line: each would make the other larger, at
+ * every layout.
+ */
+const OWN_SIZE: Style = { basis: 0.0, minWidth: 0.0, minHeight: 0.0 };
+
+export const CodeEditor = component<CodeEditorProps>(({ props, onMounted, onUnmounted }) => {
+  const later = useLater();
+  let open = new Editor(props.document, later, props.type);
+  const extended = new Extensions();
+  let [type, wraps] = [props.type, false];
+  let colors: EditorColors | undefined = undefined;
+  let theme: ThemePack | undefined = undefined;
+  const box = ref<UiElement>();
+  onMounted(() => {
+    open.box = box.current;
+  });
+  onUnmounted(() => {
+    extended.end();
+    props.onEditor?.(null);
+    open.end();
+  });
+  props.onEditor?.(open);
+
+  const down = (e: UiEvent): void => {
+    const middle = e.button === PointerButton.Middle;
+    if ((e.button !== PointerButton.Main && !middle) || e.pointerType === "touch") {
+      return;
+    }
+    const { view } = open;
+    const fold = middle ? -1 as i64 : foldAt(view, e.x, e.y);
+    if (
+      e.button === PointerButton.Main &&
+      (e.mods & mainModifier()) !== 0 &&
+      open.openLinkAt(e.x, e.y)
+    ) {
+      return;
+    }
+    e.capture();
+    if (open.toStuck(e.x, e.y)) {
+      return;
+    }
+    if (fold >= 0) {
+      open.folds.toggle([fold]);
+      return;
+    }
+    const [shift, alt] = [(e.mods & Mods.Shift) !== 0, (e.mods & Mods.Alt) !== 0];
+    open.typing.finish();
+    open.pointing.down(e.x, e.y, {
+      clicks: e.clicks as i64,
+      extend: shift,
+      more: alt && !shift,
+      block: middle || (alt && shift),
+      lines: inGutter(view, e.x, e.y),
+    });
+  };
+
+  return () => {
+    if (props.document !== open.session.document) {
+      const { focused } = open.view;
+      open.focus(false);
+      extended.end();
+      open.end();
+      open = new Editor(props.document, later, props.type);
+      open.box = box.current;
+      if (focused) {
+        // Its box has the focus already, and says so to nobody again.
+        open.focus(true);
+      }
+      props.onEditor?.(open);
+      [type, wraps, colors, theme] = [props.type, false, undefined, undefined];
+    }
+    const { session, view, typing, pointing } = open;
+    session.readOnly = props.readOnly ?? false;
+    const { onOpenLink } = props;
+    open.links.open = onOpenLink ?? null;
+    const wordWrap = props.wordWrap ?? false;
+    if (type !== props.type || wraps !== wordWrap) {
+      [type, wraps] = [props.type, wordWrap];
+      view.shape({ type, wordWrap });
+    }
+    const { language } = open.document;
+    open.language = props.languages?.find((l) => l.id === language) ?? null;
+    if (props.theme !== undefined && props.theme !== theme) {
+      theme = props.theme;
+      open.setTheme(props.theme);
+      colors = undefined;
+    }
+    const own = props.colors;
+    if (own !== undefined && own !== colors) {
+      colors = own;
+      open.paint(own);
+    }
+    const wanted = props.extensions ?? [];
+    // (What they read while they are set up is nothing that this render depends on.)
+    untrack(() => extended.follow(open, wanted));
+    const { background } = view.colors;
+    return (
+      <view style={{ grow: 1.0, ...OWN_SIZE, background, ...props.style, direction: "column" }}>
+        <codeBox
+          ref={box}
+          typing={typing}
+          focusable
+          autoFocus={props.autoFocus ?? false}
+          role="textbox"
+          label={props.label ?? "Editor"}
+          style={{ grow: 1.0, ...OWN_SIZE, direction: "row", scroll: "both", cursor: "text" }}
+          onKey={(e) => {
+            if (open.key(e.key, e.mods)) {
+              e.stop();
+            }
+          }}
+          onFocus={() => open.focus(true)}
+          onBlur={() => open.focus(false)}
+          onPointerDown={(e) => down(e)}
+          onPointerMove={(e) => {
+            view.beside = !pointing.busy && inGutter(view, e.x, e.y);
+            pointing.move(e.x, e.y);
+          }}
+          onPointerLeave={() => {
+            view.beside = false;
+          }}
+          onPointerUp={() => pointing.up()}
+        >
+          {(props.lineNumbers ?? true) && <codeGutter key="gutter" view={view} />}
+          <codeText key="text" view={view} />
+        </codeBox>
+        {open.finding.value !== "none" && <FindWidget key="find" editor={open} />}
+        {open.picking.value && <Palette key="palette" editor={open} />}
+      </view>
+    );
+  };
+});

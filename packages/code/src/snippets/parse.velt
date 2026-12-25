@@ -1,0 +1,267 @@
+// code: `parseSnippet`, reads VS Code's (and so the language servers') snippets: "for (const ${1:one} of ${2:all}) {\n\t$0\n}".
+
+import { Transform } from "./transform";
+
+/** A place that Tab goes to: from `from` to `to` in the snippet's text. */
+export struct Stop {
+  /** 1, 2, … in this order, and 0 at last. Several with one number are written in at once. */
+  readonly index: i64;
+  readonly from: i64;
+  readonly to: i64;
+  /** A number of its own, in the order in which they begin, and that of the stop whose text it is in; -1: none. */
+  readonly id: i64;
+  readonly parent: i64;
+}
+
+export type Snippet = {
+  readonly text: string;
+  /** In the order of their places; there is always one with 0. */
+  readonly stops: readonly Stop[];
+  /** What can be chosen at a stop, by its number. */
+  readonly choices: ReadonlyMap<i64, readonly string[]>;
+};
+
+/** What a variable is, by its name: "" when it has none now, null when there is no such one. */
+export type Variables = (name: string) => string | null;
+
+/** What a stop has can name others, which are only known when all was read: so it is read again, no more often than this. */
+const ROUNDS = 5;
+
+export function parseSnippet(source: string, variables: Variables = () => null): Snippet {
+  let values: ReadonlyMap<i64, string> = new Map<i64, string>();
+  let parser = new Parser(source, variables, values);
+  parser.all();
+  for (let i = 0; i < ROUNDS && !parser.settled; i++) {
+    values = parser.found;
+    parser = new Parser(source, variables, values);
+    parser.all();
+  }
+  const stops = [...parser.stops];
+  if (!stops.some((s) => s.index === 0)) {
+    const end = parser.text.length as i64;
+    stops.push({ index: 0, from: end, to: end, id: parser.made, parent: -1 });
+  }
+  stops.sort((a, b) => a.from !== b.from ? a.from - b.from : a.id - b.id);
+  return { text: parser.text, stops, choices: parser.choices };
+}
+
+class Parser {
+  readonly #source: string;
+  readonly #variables: Variables;
+  /** What the stops had in the last round. */
+  readonly #values: ReadonlyMap<i64, string>;
+  #at: i64 = 0;
+  /** The stop whose text is read. */
+  #inside: i64 = -1;
+  /** How many stops began. */
+  made: i64 = 0;
+  text: string = "";
+  stops: Stop[] = [];
+  readonly choices: Map<i64, readonly string[]> = new Map<i64, readonly string[]>();
+  readonly found: Map<i64, string> = new Map<i64, string>();
+
+  constructor(source: string, variables: Variables, values: ReadonlyMap<i64, string>) {
+    this.#source = source;
+    this.#variables = variables;
+    this.#values = values;
+  }
+
+  all(): void {
+    this.#until("");
+  }
+
+  /** Another round would give the same. */
+  get settled(): bool {
+    for (const [index, value] of this.found) {
+      if (this.#values.get(index) !== value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  #sign(ahead: i64 = 0): string {
+    return this.#source.slice(this.#at + ahead, this.#at + ahead + 1);
+  }
+
+  /** Reads up to `end`, which it goes past; "": all. False when that never comes. */
+  #until(end: string): bool {
+    while (this.#at < (this.#source.length as i64)) {
+      const c = this.#sign();
+      if (c === end) {
+        this.#at += 1;
+        return true;
+      }
+      const next = this.#sign(1);
+      if (c === "\\" && (next === "$" || next === "}" || next === "\\")) {
+        this.text += next;
+        this.#at += 2;
+      } else if (c !== "$" || !this.#dollar()) {
+        this.text += c;
+        this.#at += 1;
+      }
+    }
+    return end === "";
+  }
+
+  /** What `regex` matches right here; "": nothing. */
+  #word(regex: RegExp): string {
+    const word = this.#source.slice(this.#at).match(regex)?.[0] ?? "";
+    this.#at += word.length as i64;
+    return word;
+  }
+
+  /** A stop or a variable begins. False: it is a "$" like any other letter, and nothing was read. */
+  #dollar(): bool {
+    const [at, length, count]: i64[] = [
+      this.#at,
+      this.text.length as i64,
+      this.stops.length as i64,
+    ];
+    this.#at += 1;
+    const braced = this.#sign() === "{";
+    this.#at += braced ? 1 : 0;
+    const number = this.#word(/^\d+/);
+    const name = number === "" ? this.#word(/^[A-Za-z_][A-Za-z0-9_]*/) : "";
+    let good = number !== "" || name !== "";
+    if (good && number !== "") {
+      good = this.#stop(parseInt(number, 10) as i64, braced);
+    } else if (good) {
+      good = this.#variable(name, braced);
+    }
+    if (!good) {
+      this.#at = at;
+      this.text = this.text.slice(0, length);
+      this.stops = this.stops.slice(0, count);
+    }
+    return good;
+  }
+
+  #stop(index: i64, braced: bool): bool {
+    const from = this.text.length as i64;
+    const [id, parent]: i64[] = [this.made, this.#inside];
+    this.made += 1;
+    const c = braced ? this.#sign() : "}";
+    this.#at += braced ? 1 : 0;
+    if (c === ":") {
+      this.#inside = id;
+      const whole = this.#until("}");
+      this.#inside = parent;
+      if (!whole) {
+        return false;
+      }
+      if (!this.found.has(index)) {
+        this.found.set(index, this.text.slice(from));
+      }
+    } else if (c === "|") {
+      const all = this.#choice();
+      if (all.length === 0) {
+        return false;
+      }
+      this.choices.set(index, all);
+      this.found.set(index, all[0]);
+      this.text += all[0];
+    } else if (c === "/") {
+      // (What Tab leaves isn't changed: it stays as it was written.)
+      if (this.#transform() === null) {
+        return false;
+      }
+      this.text += this.#values.get(index) ?? "";
+    } else if (c === "}") {
+      this.text += this.#values.get(index) ?? "";
+    } else {
+      return false;
+    }
+    this.stops.push({ index, from, to: this.text.length as i64, id, parent });
+    return true;
+  }
+
+  /** "one,two|}"; none: it isn't that. */
+  #choice(): string[] {
+    const all: string[] = [];
+    let one = "";
+    while (this.#at < (this.#source.length as i64)) {
+      const [c, next] = [this.#sign(), this.#sign(1)];
+      if (c === "\\" && (next === "," || next === "|" || next === "\\")) {
+        one += next;
+        this.#at += 2;
+        continue;
+      }
+      if (c === "|" && next === "}") {
+        this.#at += 2;
+        return [...all, one];
+      }
+      this.#at += 1;
+      if (c === ",") {
+        all.push(one);
+        one = "";
+      } else {
+        one += c;
+      }
+    }
+    return [];
+  }
+
+  #variable(name: string, braced: bool): bool {
+    const value = this.#variables(name);
+    const c = braced ? this.#sign() : "}";
+    this.#at += braced ? 1 : 0;
+    if (c === "}") {
+      // One that nobody knows stands there by its name.
+      this.text += value ?? name;
+      return true;
+    }
+    if (c === "/") {
+      const transform = this.#transform();
+      this.text += transform?.of(value ?? "") ?? "";
+      return transform !== null;
+    }
+    if (c !== ":") {
+      return false;
+    }
+    const [from, count] = [this.text.length as i64, this.stops.length as i64];
+    if (!this.#until("}")) {
+      return false;
+    }
+    if (value !== null && value !== "") {
+      this.text = this.text.slice(0, from) + value;
+      this.stops = this.stops.slice(0, count);
+    }
+    return true;
+  }
+
+  /** "pattern/format/flags}"; null: it isn't that. */
+  #transform(): Transform | null {
+    const parts: string[] = [];
+    let one = "";
+    let deep: i64 = 0;
+    while (this.#at < (this.#source.length as i64)) {
+      const c = this.#sign();
+      this.#at += 1;
+      if (c === "\\") {
+        const next = this.#sign();
+        one += next === "/" ? next : c + next;
+        this.#at += 1;
+      } else if (parts.length === 1 && c === "$" && this.#sign() === "{") {
+        one += "${";
+        this.#at += 1;
+        deep += 1;
+      } else if (parts.length === 1 && c === "}" && deep > 0) {
+        one += c;
+        deep -= 1;
+      } else if (c === "/" && parts.length < 2 && deep === 0) {
+        parts.push(one);
+        one = "";
+      } else if (c === "}" && parts.length === 2) {
+        try {
+          return new Transform(parts[0], parts[1], one);
+        } catch (_) {
+          return null;
+        }
+      } else {
+        one += c;
+      }
+    }
+    return null;
+  }
+}

@@ -1,0 +1,209 @@
+// code (internal): `Snippets`, a snippet while it is filled in: Tab goes from stop to stop, and what is typed at one goes to all of its
+// number. One that is put into another comes back to that when it is done.
+
+import { Cursor, Cursors, fromOf, selection, toOf } from "../edit/cursors";
+import { Session, Typed } from "../edit/session";
+import { Delta, moved } from "../text/change";
+import { parseSnippet, Stop, Variables } from "./parse";
+
+/** A stop in the document. */
+struct Place {
+  /** Which of the cursors it was put in for. */
+  readonly copy: i64;
+  readonly index: i64;
+  readonly from: i64;
+  readonly to: i64;
+  /** As in `Stop`. */
+  readonly id: i64;
+  readonly parent: i64;
+}
+
+/** One that isn't done. */
+class Open {
+  places: Place[];
+  /** The stop it is at. */
+  index: i64;
+  readonly choices: ReadonlyMap<i64, readonly string[]>;
+  from: i64[];
+  to: i64[];
+
+  constructor(
+    places: Place[],
+    choices: ReadonlyMap<i64, readonly string[]>,
+    from: i64[],
+    to: i64[],
+  ) {
+    this.places = places;
+    this.choices = choices;
+    [this.index, this.from, this.to] = [0, from, to];
+  }
+
+  /** The numbers there are, in the order that Tab goes: 1, 2, … and 0. */
+  get order(): i64[] {
+    const all = [...new Set<i64>(this.places.map((p) => p.index))];
+    return all.sort((a, b) => a === 0 ? 1 : b === 0 ? -1 : a - b);
+  }
+
+  follow(deltas: readonly Delta[]): void {
+    const { index } = this;
+    const at = this.places.filter((p) => p.index === index);
+    this.places = this.places.map((p): Place => {
+      // What is typed at a stop is in it and in those around it. What only touches it stays out: before it, or after it.
+      const grows = p.index === index || at.some((a) => this.#isIn(a, p));
+      const after =
+        !grows &&
+        at.some((a) => a.to === p.from && (p.copy > a.copy || (p.copy === a.copy && p.id > a.id)));
+      const from = moved(p.from, deltas, after);
+      const to = moved(p.to, deltas, grows || after);
+      const { copy, id, parent } = p;
+      return { copy, index: p.index, from, to: to < from ? from : to, id, parent };
+    });
+    this.from = this.from.map((f) => moved(f, deltas, false));
+    this.to = this.to.map((t) => moved(t, deltas, true));
+  }
+
+  /** `p` lies in the text of `outer`. */
+  #isIn(p: Place, outer: Place): bool {
+    let up = p.parent;
+    while (up >= 0 && p.copy === outer.copy) {
+      if (up === outer.id) {
+        return true;
+      }
+      up = this.places.find((o) => o.copy === p.copy && o.id === up)?.parent ?? -1;
+    }
+    return false;
+  }
+}
+
+export class Snippets {
+  readonly #session: Session;
+  /** The innermost last. */
+  #open: Open[] = [];
+  /** One is being put in: where the carets are meanwhile says nothing. */
+  #busy: bool = false;
+  readonly #stops: (() => void)[];
+
+  constructor(session: Session) {
+    this.#session = session;
+    this.#stops = [
+      session.document.onChange((change) => {
+        for (const o of this.#open) {
+          o.follow(change.deltas);
+        }
+      }),
+      session.onCursors(() => this.#left()),
+    ];
+  }
+
+  end(): void {
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  get active(): bool {
+    return this.#open.length > 0;
+  }
+
+  /** What can be chosen where it is; none: anything is written there. */
+  get choices(): readonly string[] {
+    const o = this.#open.at(-1);
+    return o === undefined ? [] : o.choices.get(o.index) ?? [];
+  }
+
+  /** Puts one in at each cursor, in place of what is selected. `before`, `after`: so many letters around each go too. */
+  insert(source: string, variables: Variables, before: i64 = 0, after: i64 = 0): bool {
+    const s = this.#session;
+    const { document } = s;
+    const { all } = s.cursors;
+    const { spaces, size } = document.indent;
+    const typed: Typed[] = [];
+    const stops: (readonly Stop[])[] = [];
+    let choices: ReadonlyMap<i64, readonly string[]> = new Map<i64, readonly string[]>();
+    for (const c of all) {
+      const from = document.within(fromOf(c) - before);
+      const line = document.line(document.lineAt(from));
+      const indent = line.slice(0, line.length - line.trimStart().length);
+      // Its lines are as far in as the one that it goes into, and its tabs are the document's steps.
+      const step = spaces ? " ".repeat(size as f64) : "\t";
+      const own = source
+        .replaceAll("\r\n", "\n")
+        .replaceAll("\t", step)
+        .replaceAll("\n", `\n${indent}`);
+      const parsed = parseSnippet(own, variables);
+      typed.push({ from, to: document.within(toOf(c) + after), text: parsed.text });
+      stops.push(parsed.stops);
+      choices = parsed.choices;
+    }
+    this.#busy = true;
+    const done = s.apply(typed);
+    this.#busy = false;
+    if (!done) {
+      return false;
+    }
+    const places: Place[] = [];
+    const [from, to]: [i64[], i64[]] = [[], []];
+    let by: i64 = 0;
+    for (let i: i64 = 0; i < (typed.length as i64); i++) {
+      const start = typed[i].from + by;
+      for (const p of stops[i]) {
+        const { index, id, parent } = p;
+        places.push({ copy: i, index, from: start + p.from, to: start + p.to, id, parent });
+      }
+      const n = typed[i].text.length as i64;
+      from.push(start);
+      to.push(start + n);
+      by += n - (typed[i].to - typed[i].from);
+    }
+    const open = new Open(places, choices, from, to);
+    this.#open.push(open);
+    this.#go(open.order[0]);
+    return true;
+  }
+
+  /** To the next stop, or the one before. False when there is no snippet. */
+  step(forward: bool): bool {
+    const o = this.#open.at(-1);
+    if (o === undefined) {
+      return false;
+    }
+    const { order } = o;
+    const next = (order.indexOf(o.index) as i64) + (forward ? 1 : -1);
+    if (next >= 0 && next < (order.length as i64)) {
+      this.#go(order[next]);
+    }
+    return true;
+  }
+
+  /** It is a text like any other from now on. */
+  leave(): void {
+    this.#open = [];
+  }
+
+  #go(index: i64): void {
+    const o = this.#open.at(-1);
+    if (o === undefined) {
+      return;
+    }
+    o.index = index;
+    const cursors = o.places
+      .filter((p) => p.index === index)
+      .map((p): Cursor => selection(p.from, p.to));
+    if (index === 0) {
+      // The last stop: it is done, and the one around it goes on.
+      const _ = this.#open.pop();
+    }
+    this.#session.cursors = new Cursors(cursors);
+  }
+
+  /** The caret left it: it is done. */
+  #left(): void {
+    if (this.#busy) {
+      return;
+    }
+    const { all } = this.#session.cursors;
+    this.#open = this.#open.filter(
+      (o) => all.every((c) => o.from.some((f, i) => fromOf(c) >= f && toOf(c) <= o.to[i])),
+    );
+  }
+}

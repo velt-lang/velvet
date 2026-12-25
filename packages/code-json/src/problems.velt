@@ -1,0 +1,128 @@
+// code-json: `problemsOf`, all that is said to be wrong with a document: with its text, by the options for its kind, and with
+// its values by its schema. In which order, and what a schema allows, is taken from vscode-json-languageservice (MIT).
+
+import { JsonProblem, JsonSeverity } from "./syntax/errors";
+import { ARRAY, JsonTree, NO, NONE, OBJECT, PROPERTY, YES } from "./syntax/tree";
+import { JsonSchema } from "./schema/schema";
+import { validateJson } from "./schema/validate";
+
+export type JsonLevel = JsonSeverity | "ignore";
+
+export type ProblemOptions = {
+  /** How bad a comment is. "error" when left out. */
+  readonly comments?: JsonLevel;
+  /** How bad a comma before a closing bracket is. "error" when left out. */
+  readonly trailingCommas?: JsonLevel;
+  /** How bad it is that a value doesn't fit the schema. "warning" when left out. */
+  readonly schema?: JsonLevel;
+  /** How bad it is that a schema, or one that it refers to, isn't known. "warning" when left out. */
+  readonly missing?: JsonLevel;
+  /** Whether formats are rules: `ValidateOptions.formats`. */
+  readonly formats?: bool;
+};
+
+/** For files that are read as JSON with comments, as VS Code's settings are. */
+export const WITH_COMMENTS: ProblemOptions = { comments: "ignore", trailingCommas: "ignore" };
+
+/** Whether rule `node` of `tree` has `keyword: true`, or one of its `allOf` has; null when none says. */
+function allows(tree: JsonTree, node: i64, keywords: readonly string[]): bool | null {
+  for (const keyword of keywords) {
+    const said = tree.get(node, keyword);
+    if (tree.is(said, YES) || tree.is(said, NO)) {
+      return tree.is(said, YES);
+    }
+  }
+  const all = tree.get(node, "allOf");
+  for (let i = tree.is(all, ARRAY) ? tree.first(all) : NONE; i >= 0; i = tree.next(i)) {
+    const said = allows(tree, i, keywords);
+    if (said !== null) {
+      return said;
+    }
+  }
+  return null;
+}
+
+/** What `schema` says about the document's text itself: `allowComments` and `allowTrailingCommas`. */
+function allowedBy(schema: JsonSchema, keywords: readonly string[]): bool {
+  if (schema.root < 0) {
+    return false;
+  }
+  const root = schema.rules[schema.root];
+  return allows(schema.trees[root.source], root.node, keywords) ?? false;
+}
+
+/** Where something is said that concerns the schema: at `"$schema"` when that comes first, or at the first sign. */
+function schemaPlace(tree: JsonTree): [i64, i64] {
+  const first = tree.is(tree.root, OBJECT) ? tree.first(tree.root) : NONE;
+  if (tree.is(first, PROPERTY) && tree.key(first) === "$schema") {
+    const at = tree.value(first) < 0 ? first : tree.value(first);
+    return [tree.from(at), tree.to(at)];
+  }
+  return [tree.from(tree.root), tree.from(tree.root) + 1];
+}
+
+/** `address`: that of a schema that was looked for and isn't known. */
+export function problemsOf(
+  tree: JsonTree,
+  schema: JsonSchema | null = null,
+  options: ProblemOptions = {},
+  address: string | null = null,
+): JsonProblem[] {
+  const problems: JsonProblem[] = [];
+  let comments = options.comments ?? "error";
+  let commas = options.trailingCommas ?? "error";
+  const missing = options.missing ?? "warning";
+  if (tree.root >= 0 && missing !== "ignore") {
+    const [from, to] = schemaPlace(tree);
+    const say = (message: string) => {
+      problems.push({
+        from,
+        to,
+        severity: missing as JsonSeverity,
+        code: "schemaResolveError",
+        message,
+      });
+    };
+    if (address !== null && schema === null) {
+      say(`The schema '${address}' is not known.`);
+    }
+    for (const uri of schema?.missing ?? []) {
+      say(`The schema '${uri}', to which this document's schema refers, is not known.`);
+    }
+    for (const message of schema?.problems ?? []) {
+      say(message);
+    }
+  }
+  if (schema !== null) {
+    const level = options.schema ?? "warning";
+    if (level !== "ignore") {
+      problems.push(
+        ...validateJson(tree, schema, {
+          severity: level as JsonSeverity,
+          formats: options.formats,
+        }),
+      );
+    }
+    comments = allowedBy(schema, ["allowComments"]) ? "ignore" : comments;
+    commas = allowedBy(schema, ["allowTrailingCommas", "allowsTrailingCommas"]) ? "ignore" : commas;
+  }
+  for (const e of tree.errors) {
+    if (e.code !== "trailingComma") {
+      problems.push(e);
+    } else if (commas !== "ignore") {
+      problems.push({ ...e, severity: commas as JsonSeverity });
+    }
+  }
+  if (comments !== "ignore") {
+    for (const { from, to } of tree.comments) {
+      problems.push({
+        from,
+        to,
+        severity: comments as JsonSeverity,
+        code: "commentNotPermitted",
+        message: "Comments are not permitted in JSON.",
+      });
+    }
+  }
+  return problems.sort((a, b) => (a.from - b.from) as f64);
+}

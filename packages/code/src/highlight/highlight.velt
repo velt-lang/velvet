@@ -1,0 +1,341 @@
+// code: `Highlight`, which letters of an editor's document are of which kind and colour.
+//
+// The lines in view are read here, before they are painted: from the stop before them, of which another thread tells one for every 64
+// lines (mirror.velt). Where that one hasn't got to yet they are read as if only the lines around them, by their indents, were above
+// them: that is right nearly always, and put right as soon as it is told.
+
+import { Channel, channel } from "velt/sync";
+import {
+  COMMENT,
+  fontStyleOf,
+  foregroundOf,
+  kindOf,
+  SavedState,
+  START,
+  State,
+  STRING,
+  Theme,
+} from "velvet-textmate";
+import { chooseThread } from "velvet-threads";
+import { LanguagePack } from "../language/pack";
+import { Change, Delta, Edit } from "../text/change";
+import { Paints } from "../view/lines";
+import { Run } from "../view/shaped";
+import { EditorView, OWN_INKS } from "../view/view";
+import { Heard, mirror, Told } from "./mirror";
+import { DEPTHS, STYLES, styleOf } from "./palette";
+import { Reader } from "./reader";
+import { movedLine, Stops } from "./stops";
+
+/** So many lines are kept, and so many are read at most before the first one in view. */
+const KEPT: i64 = 1000;
+const FAR: i64 = 200;
+
+const PLAIN: readonly Run[] = [{ start: 0, look: 0, style: 0 }];
+
+/** A line that was read. */
+class Row {
+  /** What it was read from, and what is after it. */
+  readonly start: State;
+  readonly startDepth: i64;
+  readonly end: State;
+  readonly endDepth: i64;
+  readonly tokens: readonly i32[];
+  readonly runs: readonly Run[];
+
+  constructor(
+    start: State,
+    startDepth: i64,
+    end: State,
+    endDepth: i64,
+    tokens: readonly i32[],
+    runs: readonly Run[],
+  ) {
+    this.start = start;
+    this.startDepth = startDepth;
+    this.end = end;
+    this.endDepth = endDepth;
+    this.tokens = tokens;
+    this.runs = runs;
+  }
+}
+
+export class Highlight implements Paints {
+  readonly #view: EditorView;
+  readonly #reader: Reader;
+  /** Where the brackets' inks begin among the editor's. */
+  #brackets: i64 = 0;
+  #rows: Map<i64, Row> = new Map<i64, Row>();
+  readonly #stops: Stops = new Stops();
+  readonly #saved: Map<i32, SavedState> = new Map<i32, SavedState>();
+  readonly #states: Map<i32, State> = new Map<i32, State>();
+  readonly #hears: Channel<Heard> = channel<Heard>();
+  /** Changes that the other thread was sent, but hasn't told of yet. */
+  #sent: (readonly Delta[])[] = [];
+  #heard: i64 = 0;
+  /** All before this line is told. */
+  #known: i64 = 0;
+  /** The line after the last that was read for this picture, and what it goes on from. */
+  #next: i64 = 0;
+  #state: State = START;
+  #depth: i64 = 0;
+  /** Something in this picture is a guess. */
+  #guessed: bool = false;
+  readonly #stop: () => void;
+  /** How many lines were read here (tests). */
+  read: i64 = 0;
+
+  /** Throws when the pack's grammar isn't one. */
+  constructor(view: EditorView, pack: LanguagePack, theme: Theme) {
+    this.#view = view;
+    this.#reader = new Reader(pack);
+    this.setTheme(theme);
+    const { document } = view.session;
+    this.#stop = document.onChange((change) => this.#follow(change));
+    const tells = channel<Told>();
+    const { worker, runs } = chooseThread();
+    const _ = spawn(mirror(pack, document.text, this.#hears, tells, runs), { worker });
+    const _2 = this.#listen(tells);
+  }
+
+  end(): void {
+    this.#stop();
+    this.#hears.close();
+    this.#view.lines.paints = null;
+  }
+
+  /** All lines are read by the other thread too, and nothing is guessed. */
+  get settled(): bool {
+    return this.#sent.length === 0 && this.#known >= this.#view.session.document.lineCount;
+  }
+
+  /** Other colours: the states stay good. */
+  setTheme(theme: Theme): void {
+    this.#reader.setTheme(theme);
+    this.#brackets = OWN_INKS + (theme.palette.length as i64) * (STYLES as i64);
+    this.#rows.clear();
+    this.#view.lines.paints = this;
+    this.#view.touch();
+  }
+
+  // — For a picture —
+
+  begin(): void {
+    this.#next = -1;
+    this.#guessed = false;
+  }
+
+  /** Reads `line` if it isn't as it was read last. Those in view come in their order. */
+  ready(line: i64): void {
+    if (line !== this.#next) {
+      this.#goTo(line);
+    }
+    const row = this.#row(line, this.#state, this.#depth);
+    [this.#next, this.#state, this.#depth] = [line + 1, row.end, row.endDepth];
+  }
+
+  runs(line: i64): readonly Run[] {
+    return this.#rows.get(line)?.runs ?? PLAIN;
+  }
+
+  /** The state at the start of `line`. */
+  #goTo(line: i64): void {
+    const i = this.#stops.before(line);
+    let [at, state, depth] = [0 as i64, START, 0 as i64];
+    if (i >= 0) {
+      [at, state, depth] = [
+        this.#stops.lines[i],
+        this.#stateOf(this.#stops.states[i]),
+        this.#stops.depths[i],
+      ];
+    }
+    if (this.#next > at && this.#next < line) {
+      [at, state, depth] = [this.#next, this.#state, this.#depth];
+    }
+    if (line - at > FAR) {
+      this.#guess(line);
+      return;
+    }
+    for (; at < line; at++) {
+      const row = this.#row(at, state, depth);
+      state = row.end;
+      depth = row.endDepth;
+    }
+    [this.#state, this.#depth] = [state, depth];
+  }
+
+  #guess(line: i64): void {
+    this.#guessed = true;
+    const have = this.#rows.get(line);
+    if (have !== undefined) {
+      [this.#state, this.#depth] = [have.start, have.startDepth];
+      return;
+    }
+    const { document } = this.#view.session;
+    let [state, depth] = [START, 0 as i64];
+    for (const above of this.#view.nesting.above(line)) {
+      const { state: after, depth: deep } = this.#reader.read(
+        document.line(above),
+        state,
+        depth,
+        false,
+      );
+      this.read += 1;
+      state = after;
+      depth = deep;
+    }
+    [this.#state, this.#depth] = [state, depth];
+  }
+
+  #row(line: i64, state: State, depth: i64): Row {
+    const have = this.#rows.get(line);
+    if (have !== undefined && have.start === state && have.startDepth === depth) {
+      return have;
+    }
+    if (this.#rows.size >= KEPT) {
+      this.#rows.clear();
+    }
+    const { document } = this.#view.session;
+    // (A line that the grammar won't read isn't copied for it: it may be of millions.)
+    const long =
+      document.endOf(line) - document.startOf(line) > (this.#reader.grammar.longest as i64);
+    const text = long ? "" : document.line(line);
+    const r = this.#reader.read(text, state, depth, true);
+    this.read += 1;
+    const runs = long ? PLAIN : this.#runsOf(r.tokens, r.brackets, text.length as i64);
+    const row = new Row(state, depth, long ? state : r.state, r.depth, r.tokens, runs);
+    this.#rows.set(line, row);
+    this.#view.lines.repaint(line, line + 1);
+    return row;
+  }
+
+  /** What the tokens look like, those that look alike as one, and the brackets between them. */
+  #runsOf(tokens: readonly i32[], brackets: readonly i32[], length: i64): readonly Run[] {
+    const runs: Run[] = [];
+    let last: i32 = -1;
+    const add = (start: i64, look: i32, style: i32): void => {
+      if (look !== last) {
+        runs.push({ start, look, style });
+        last = look;
+      }
+    };
+    let b: i64 = 0;
+    for (let t: i64 = 0; t < (tokens.length as i64); t += 2) {
+      const metadata = tokens[t + 1];
+      const bits = fontStyleOf(metadata);
+      const look = (OWN_INKS as i32) + foregroundOf(metadata) * STYLES + bits;
+      const style = styleOf(bits);
+      const end = t + 2 < (tokens.length as i64) ? tokens[t + 2] as i64 : length;
+      add(tokens[t] as i64, look, style);
+      for (; b < (brackets.length as i64) && (brackets[b] as i64) < end; b += 2) {
+        const at = brackets[b] as i64;
+        const deep = ((brackets[b + 1] as i64) % DEPTHS + DEPTHS) % DEPTHS;
+        add(at, (this.#brackets + deep) as i32, 0);
+        if (at + 1 < end) {
+          add(at + 1, look, style);
+        }
+      }
+    }
+    return runs;
+  }
+
+  #stateOf(name: i32): State {
+    const known = this.#states.get(name);
+    if (known !== undefined) {
+      return known;
+    }
+    const saved = this.#saved.get(name);
+    const state = saved === undefined ? START : this.#reader.grammar.restore(saved);
+    this.#states.set(name, state);
+    return state;
+  }
+
+  /** What the letter at `at` is in, or the last one of its line at the end of that: for brackets and quotes. */
+  inside(at: i64): "string" | "comment" | null {
+    const { line, column } = this.#view.session.document.positionAt(at);
+    const row = this.#rows.get(line);
+    if (row === undefined) {
+      return null;
+    }
+    const { tokens } = row;
+    let t: i64 = 0;
+    while (t + 2 < (tokens.length as i64) && (tokens[t + 2] as i64) <= column) {
+      t += 2;
+    }
+    const kind = kindOf(tokens[t + 1]);
+    return kind === COMMENT ? "comment" : kind === STRING ? "string" : null;
+  }
+
+  // — Changes —
+
+  #follow(change: Change): void {
+    const { deltas } = change;
+    this.#stops.follow(deltas);
+    const rows = new Map<i64, Row>();
+    const plain = deltas.every((d) => d.newlines === 0 && d.start.line === d.end.line);
+    if (plain) {
+      for (const d of deltas) {
+        const _ = this.#rows.delete(d.start.line);
+      }
+    } else {
+      this.#rows.forEach((row, line) => {
+        const to = deltas.some((d) => d.start.line === line) ? -1 : movedLine(line, deltas);
+        if (to >= 0) {
+          rows.set(to, row);
+        }
+      });
+      this.#rows = rows;
+    }
+    this.#known =
+      deltas.length > 0 && deltas[0].start.line < this.#known ? deltas[0].start.line : this.#known;
+    this.#sent.push(deltas);
+    this.#hears.trySend({
+      edits: deltas.map((d): Edit => ({ from: d.from, to: d.to, text: d.text })),
+    });
+  }
+
+  async #listen(tells: Channel<Told>): Promise<void> {
+    for (let t = await tells.receive(); t !== null; t = await tells.receive()) {
+      this.#hear(t);
+    }
+  }
+
+  #hear(t: Told): void {
+    // What it had heard of is in what it tells; what came since then isn't.
+    this.#sent = this.#sent.slice(t.changes - this.#heard);
+    this.#heard = t.changes;
+    const later = this.#sent;
+    const now = (line: i64): i64 => {
+      let at = line;
+      for (const deltas of later) {
+        at = at < 0 ? -1 : movedLine(at, deltas);
+      }
+      return at;
+    };
+    for (let i: i64 = 0; i < (t.names.length as i64); i++) {
+      this.#saved.set(t.names[i], t.saved[i]);
+    }
+    let first: i64 = -1;
+    for (let i: i64 = 0; i < (t.lines.length as i64); i++) {
+      const line = now(t.lines[i]);
+      if (line >= 0) {
+        this.#stops.put(line, t.states[i], t.depths[i]);
+        first = first < 0 ? line : first;
+      }
+    }
+    if (t.deeper !== 0) {
+      const from = now(t.from);
+      if (from >= 0) {
+        const i = this.#stops.before(from);
+        this.#stops.deepen(this.#stops.lines[i] === from ? i : i + 1, t.deeper);
+        first = first < 0 ? from : first;
+      }
+    }
+    if (later.length === 0) {
+      this.#known = t.known;
+    }
+    if (this.#guessed || (first >= 0 && first < this.#next)) {
+      this.#view.touch();
+    }
+  }
+}

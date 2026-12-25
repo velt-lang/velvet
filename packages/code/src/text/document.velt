@@ -1,0 +1,326 @@
+// code: `CodeDocument`, a text that is edited: what editors show, and what highlighters and language servers hear of.
+
+import { Blocks } from "./blocks";
+import { Change, Delta, Edit, Position, Range } from "./change";
+import { Batch, History, Selections } from "./history";
+import { Indent, indentOf } from "./indent";
+
+export type Eol = "\n" | "\r\n";
+
+export type DocumentOptions = {
+  /** The name of its language: "typescript". "plaintext" when left out. */
+  language?: string;
+  /** Where it is from, as language servers want it: "file:///…". Each document has one of its own when left out. */
+  uri?: string;
+  /** What stands between lines in a text that has only one. */
+  eol?: Eol;
+};
+
+/** What goes with an edit into the list of what can be undone. */
+export type EditOptions = {
+  /** The selections before and after it, which undoing and doing again give back. */
+  before?: Selections;
+  after?: Selections;
+  /** It is more of the step before it, if `seal` wasn't called since: letters typed one after the other. */
+  join?: bool;
+};
+
+type Listener = (change: Change) => void;
+
+/** One without an address of its own gets one, so that a server can tell it from others. */
+const unnamed: shared<Atomic<i64>> = shared(new Atomic<i64>(0));
+
+const BOM = "\ufeff";
+
+/** `text` with "\n" between its lines, whatever stood there. */
+function normal(text: string): string {
+  return text.includes("\r") ? text.replaceAll("\r\n", "\n").replaceAll("\r", "\n") : text;
+}
+
+/** What stands between most of the first lines; `other` when there is but one line. */
+function eolOf(text: string, other: Eol): Eol {
+  let [lines, both]: i64[] = [0, 0];
+  let at = text.indexOf("\n") as i64;
+  while (at >= 0 && lines < 1000) {
+    lines += 1;
+    both += text.charCodeAt(at - 1) === 13 ? 1 : 0;
+    at = text.indexOf("\n", at + 1) as i64;
+  }
+  return lines === 0 ? other : both * 2 > lines ? "\r\n" : "\n";
+}
+
+export class CodeDocument {
+  readonly uri: string;
+  /** Between its lines when it is saved. In here, and in all places, a newline is one unit. */
+  eol: Eol;
+  #blocks: Blocks;
+  #language: string;
+  #version: i64 = 1;
+  #bom: bool;
+  #history: History = new History();
+  #saved: i64;
+  #indent: Indent | null = null;
+  #listeners: Listener[] = [];
+
+  constructor(text: string = "", options: DocumentOptions = {}) {
+    this.uri = options.uri ?? `untitled:${unnamed.add(1) + 1}`;
+    this.#language = options.language ?? "plaintext";
+    this.#bom = text.startsWith(BOM);
+    this.eol = eolOf(text, options.eol ?? "\n");
+    this.#blocks = new Blocks(normal(this.#bom ? text.slice(1) : text));
+    this.#saved = this.#history.mark;
+  }
+
+  get language(): string {
+    return this.#language;
+  }
+
+  /** Counts changes, undone ones too. */
+  get version(): i64 {
+    return this.#version;
+  }
+
+  /** In UTF-16 units, a newline as one. */
+  get length(): i64 {
+    return this.#blocks.length;
+  }
+
+  /** At least 1. */
+  get lineCount(): i64 {
+    return this.#blocks.lineCount;
+  }
+
+  /** All of it, "\n" between its lines. */
+  get text(): string {
+    return this.#blocks.slice(0, this.length);
+  }
+
+  /** All of it as it is saved: with its own newlines, and the byte order mark if it had one. */
+  get saved(): string {
+    const text = this.eol === "\n" ? this.text : this.text.replaceAll("\n", this.eol);
+    return this.#bom ? BOM + text : text;
+  }
+
+  /** Its parts in their order, without a copy of all. */
+  parts(): Generator<string> {
+    return this.#blocks.parts();
+  }
+
+  /** Line `line`, from 0, without its newline; "" for one that isn't there. */
+  line(line: i64): string {
+    return line < 0 || line >= this.lineCount ? "" : this.#blocks.line(line);
+  }
+
+  /** How many cells `line` is in; -1 for one without letters, or that isn't there. */
+  cells(line: i64): i64 {
+    return line < 0 || line >= this.lineCount ? -1 : this.#blocks.cells(line, this.indent.size);
+  }
+
+  /** What is from `from` to `to`. */
+  slice(from: i64, to: i64): string {
+    return this.#blocks.slice(this.within(from), this.within(to));
+  }
+
+  /** `at`, or the nearest place there is. */
+  within(at: i64): i64 {
+    return at < 0 ? 0 : at > this.length ? this.length : at;
+  }
+
+  startOf(line: i64): i64 {
+    return this.#blocks.startOf(line);
+  }
+
+  /** Where line `line` ends, before its newline. */
+  endOf(line: i64): i64 {
+    return line + 1 >= this.lineCount ? this.length : this.#blocks.startOf(line + 1) - 1;
+  }
+
+  lineAt(at: i64): i64 {
+    return this.#blocks.lineAt(this.within(at));
+  }
+
+  positionAt(at: i64): Position {
+    const place = this.within(at);
+    const line = this.#blocks.lineAt(place);
+    return { line, column: place - this.#blocks.startOf(line) };
+  }
+
+  /** Where a position is; the nearest place for one that isn't there. */
+  offsetAt(position: Position): i64 {
+    const { line, column } = position;
+    if (line < 0) {
+      return 0;
+    }
+    const [start, end] = [this.startOf(line), this.endOf(line)];
+    return column < 0 ? start : start + column > end ? end : start + column;
+  }
+
+  rangeOf(from: i64, to: i64): Range {
+    return { start: this.positionAt(from), end: this.positionAt(to) };
+  }
+
+  /** How its lines are indented: found out from the text, unless it was set. */
+  get indent(): Indent {
+    const indent = this.#indent ?? indentOf((line) => this.line(line), this.lineCount);
+    this.#indent = indent;
+    return indent;
+  }
+
+  set indent(indent: Indent) {
+    this.#indent = indent;
+  }
+
+  // — Changes —
+
+  /**
+   * Makes edits at once: each says its place in the text as it is before all of them. They may come in any order; of two
+   * that are over each other the later one is refused.
+   */
+  edit(edits: readonly Edit[], options: EditOptions = {}): Change {
+    const sorted = this.#sorted(edits);
+    const before = options.before ?? [];
+    const back = this.#backOf(sorted);
+    const change = this.#make(sorted, "edit");
+    if (change.deltas.length > 0) {
+      this.#history.add(
+        { edits: sorted, back },
+        before,
+        options.after ?? before,
+        options.join ?? false,
+      );
+      this.#tell(change);
+    }
+    return change;
+  }
+
+  #sorted(edits: readonly Edit[]): Edit[] {
+    const all: Edit[] = [];
+    for (const e of edits) {
+      const [from, to] = [this.within(e.from), this.within(e.to)];
+      if (from < to || (from === to && e.text !== "")) {
+        all.push({ from, to, text: normal(e.text) });
+      }
+    }
+    all.sort((a, b) => a.from !== b.from ? (a.from - b.from) as f64 : (a.to - b.to) as f64);
+    const apart: Edit[] = [];
+    for (const e of all) {
+      const last = apart.at(-1);
+      if (last === undefined || last.to <= e.from) {
+        apart.push(e);
+      }
+    }
+    return apart;
+  }
+
+  /** The edits that take `edits` back, in the text after them. */
+  #backOf(edits: readonly Edit[]): Edit[] {
+    let by: i64 = 0;
+    const back: Edit[] = [];
+    for (const e of edits) {
+      const n = e.text.length as i64;
+      const from = e.from + by;
+      back.push({ from, to: from + n, text: this.#blocks.slice(e.from, e.to) });
+      by += n - (e.to - e.from);
+    }
+    return back;
+  }
+
+  #make(edits: readonly Edit[], by: "edit" | "undo" | "redo"): Change {
+    const deltas: Delta[] = [];
+    for (const e of edits) {
+      const start = this.positionAt(e.from);
+      const end = e.from === e.to ? start : this.positionAt(e.to);
+      let newlines: i64 = 0;
+      for (let at = e.text.indexOf("\n"); at >= 0.0; at = e.text.indexOf("\n", at + 1.0)) {
+        newlines += 1;
+      }
+      deltas.push({ from: e.from, to: e.to, text: e.text, start, end, newlines });
+    }
+    // From the last on: so the places of those before it stay what they are.
+    for (let i: i64 = (edits.length as i64) - 1; i >= 0; i--) {
+      this.#blocks.replace(edits[i].from, edits[i].to, edits[i].text);
+    }
+    if (deltas.length > 0) {
+      this.#version += 1;
+    }
+    return { deltas, version: this.#version, by };
+  }
+
+  /** The next edit is a step of its own: the caret went somewhere else. */
+  seal(): void {
+    this.#history.seal();
+  }
+
+  get canUndo(): bool {
+    return this.#history.canUndo;
+  }
+
+  get canRedo(): bool {
+    return this.#history.canRedo;
+  }
+
+  /** Takes back the last step and gives the selections before it; null when there is none. */
+  undo(): Selections | null {
+    const step = this.#history.undo();
+    if (step === null) {
+      return null;
+    }
+    for (let i: i64 = (step.batches.length as i64) - 1; i >= 0; i--) {
+      this.#tell(this.#make(step.batches[i].back, "undo"));
+    }
+    return step.before;
+  }
+
+  /** Makes the step that was taken back last, and gives the selections after it. */
+  redo(): Selections | null {
+    const step = this.#history.redo();
+    if (step === null) {
+      return null;
+    }
+    for (const b of step.batches) {
+      this.#tell(this.#make(b.edits, "redo"));
+    }
+    return step.after;
+  }
+
+  /** Another text, of which nothing before can come back: the file was read anew. */
+  reset(text: string): void {
+    this.#bom = text.startsWith(BOM);
+    this.eol = eolOf(text, this.eol);
+    const change = this.#make(
+      [{ from: 0, to: this.length, text: normal(this.#bom ? text.slice(1) : text) }],
+      "edit",
+    );
+    this.#history.clear();
+    this.#saved = this.#history.mark;
+    this.#indent = null;
+    this.#tell(change);
+  }
+
+  /** It differs from what was saved last. Undoing back to that makes this false again. */
+  get dirty(): bool {
+    return this.#saved !== this.#history.mark;
+  }
+
+  /** What it is now is saved. */
+  markSaved(): void {
+    this.#saved = this.#history.mark;
+    this.#history.seal();
+  }
+
+  /** Calls `listener` after each change. What it gives takes the listener away. */
+  onChange(listener: Listener): () => void {
+    this.#listeners.push(listener);
+    return () => {
+      this.#listeners = this.#listeners.filter((l) => l !== listener);
+    };
+  }
+
+  #tell(change: Change): void {
+    // (A copy of the list isn't needed: taking one away makes a new one.)
+    const all = this.#listeners;
+    for (const l of all) {
+      l(change);
+    }
+  }
+}

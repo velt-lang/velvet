@@ -1,0 +1,239 @@
+// code: `Folds`, what is folded away in an editor. They go with the text; one whose lines are edited is measured anew, and one
+// that a caret gets into opens.
+
+import { Cursor } from "../edit/cursors";
+import { Change, Delta } from "../text/change";
+import { Hidden } from "../view/heights";
+import { EditorView } from "../view/view";
+import { Fold, FoldSource, IndentFolds } from "./indents";
+
+export class Folds {
+  readonly #view: EditorView;
+  #source: FoldSource;
+  /** Those that are closed, by where they begin. */
+  #closed: Fold[] = [];
+  readonly #stops: (() => void)[];
+
+  constructor(view: EditorView) {
+    this.#view = view;
+    const { session } = view;
+    this.#source = new IndentFolds(session.document);
+    this.#stops = [
+      session.document.onChange((change) => this.#follow(change)),
+      session.onCursors(() => this.#show()),
+    ];
+    view.folds = this;
+  }
+
+  end(): void {
+    for (const stop of this.#stops) {
+      stop();
+    }
+    this.#view.folds = null;
+  }
+
+  /** Who says what can be folded: a language that knows better than the indents do. */
+  get source(): FoldSource {
+    return this.#source;
+  }
+
+  set source(to: FoldSource) {
+    this.#source = to;
+    this.#view.stir();
+  }
+
+  get closed(): readonly Fold[] {
+    return this.#closed;
+  }
+
+  isClosed(line: i64): bool {
+    let [low, high]: i64[] = [0, this.#closed.length as i64];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (this.#closed[middle].from < line) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low < (this.#closed.length as i64) && this.#closed[low].from === line;
+  }
+
+  /** Where the innermost one begins that `line` is in, its first line counted; -1: none. */
+  around(line: i64): i64 {
+    return this.#source.starts(line) ? line : this.#source.parent(line);
+  }
+
+  /** At each line the innermost one that isn't closed yet. */
+  close(lines: readonly i64[]): void {
+    const more: Fold[] = [];
+    for (const line of lines) {
+      let at = this.around(line);
+      while (at >= 0 && this.isClosed(at)) {
+        at = this.#source.parent(at);
+      }
+      if (at >= 0) {
+        more.push({ from: at, to: this.#source.end(at), deep: 0 });
+      }
+    }
+    this.#put([...this.#closed, ...more]);
+  }
+
+  open(lines: readonly i64[]): void {
+    const at = lines.map((line) => this.around(line));
+    this.#put(this.#closed.filter((f) => !at.includes(f.from)));
+  }
+
+  /** Closes the one around each line, or opens it when it is closed. */
+  toggle(lines: readonly i64[]): void {
+    for (const line of lines) {
+      if (this.isClosed(this.around(line))) {
+        this.open([line]);
+      } else {
+        this.close([line]);
+      }
+    }
+  }
+
+  closeAll(): void {
+    this.#put(this.#source.all());
+  }
+
+  openAll(): void {
+    this.#put([]);
+  }
+
+  /** Those that are in `deep` others (0: in none), but for the ones around `lines`. */
+  closeLevel(deep: i64, lines: readonly i64[]): void {
+    const some = this.#source
+      .all()
+      .filter((f) => f.deep === deep && !lines.some((l) => l >= f.from && l <= f.to));
+    this.#put([...this.#closed, ...some]);
+  }
+
+  /** The one around each line with all that are in it. */
+  closeWithin(lines: readonly i64[]): void {
+    const outer = this.#ranges(lines);
+    const some = this.#source
+      .all()
+      .filter((f) => outer.some((o) => f.from >= o.from && f.to <= o.to));
+    this.#put([...this.#closed, ...some]);
+  }
+
+  openWithin(lines: readonly i64[]): void {
+    const outer = this.#ranges(lines);
+    this.#put(this.#closed.filter((f) => !outer.some((o) => f.from >= o.from && f.to <= o.to)));
+  }
+
+  #ranges(lines: readonly i64[]): Fold[] {
+    const all: Fold[] = [];
+    for (const line of lines) {
+      const at = this.around(line);
+      if (at >= 0) {
+        all.push({ from: at, to: this.#source.end(at), deep: 0 });
+      }
+    }
+    return all;
+  }
+
+  /** These are closed from now on. A caret in one goes to the end of the line that stays. */
+  #put(all: readonly Fold[]): void {
+    this.#hide(all);
+    const { heights, session } = this.#view;
+    const { document } = session;
+    const out = (at: i64): i64 => {
+      const line = document.lineAt(at);
+      return heights.isHidden(line) ? document.endOf(heights.shownTo(line)) : at;
+    };
+    const was = session.cursors;
+    session.cursors = was.map(
+      (c): Cursor => ({ anchor: out(c.anchor), head: out(c.head), goal: c.goal }),
+    );
+    if (session.cursors !== was && !session.cursors.same(was)) {
+      this.#view.reveal();
+    }
+  }
+
+  #hide(all: readonly Fold[]): void {
+    let last: i64 = -1;
+    this.#closed = [...all].sort((a, b) => (a.from - b.from) as f64).filter((f) => {
+      const other = f.from !== last;
+      last = f.from;
+      return other;
+    });
+    this.#view.heights.hidden = this.#closed.map(
+      (f): Hidden => ({ from: f.from + 1, to: f.to + 1 }),
+    );
+    this.#view.touch();
+  }
+
+  /** Opens what a caret is in. */
+  #show(): void {
+    const { heights, session } = this.#view;
+    const { document, cursors } = session;
+    // (Somebody else's change: the heights hear of it after this, and then `#follow` looks.)
+    if (this.#closed.length === 0 || heights.count !== document.lineCount) {
+      return;
+    }
+    const lines = cursors.all
+      .map((c) => document.lineAt(c.head))
+      .filter((line) => heights.isHidden(line));
+    if (lines.length > 0) {
+      this.#hide(this.#closed.filter((f) => !lines.some((l) => l > f.from && l <= f.to)));
+    }
+  }
+
+  #follow(change: Change): void {
+    if (this.#closed.length === 0) {
+      return;
+    }
+    let other = false;
+    const next: Fold[] = [];
+    const closed = this.#closed;
+    for (const f of closed) {
+      const { fold, edited } = follow(f, change.deltas);
+      if (fold.from < 0) {
+        other = true;
+        continue;
+      }
+      const to = edited ? this.#source.end(fold.from) : fold.to;
+      other = other || fold.from !== f.from || to !== f.to;
+      if (to > fold.from) {
+        next.push({ from: fold.from, to, deep: 0 });
+      }
+    }
+    if (other) {
+      this.#hide(next);
+      this.#show();
+    }
+  }
+}
+
+struct Followed {
+  /** `from` is -1 when its first line is gone. */
+  readonly fold: Fold;
+  /** Something in it is another, or right after it. */
+  readonly edited: bool;
+}
+
+function follow(f: Fold, deltas: readonly Delta[]): Followed {
+  let { from, to } = f;
+  let edited = false;
+  for (let i = (deltas.length as i64) - 1; i >= 0; i--) {
+    const { start, end, newlines } = deltas[i];
+    if (start.line > to + 1) {
+      continue;
+    }
+    const by = newlines - (end.line - start.line);
+    edited = edited || end.line >= from;
+    if (start.line < from && end.line > from) {
+      return { fold: { from: -1, to: -1, deep: 0 }, edited };
+    }
+    to = end.line <= to ? to + by : start.line;
+    // (What comes before all of its first line pushes that down.)
+    const above =
+      start.line < from || (start.line === from && start.column === 0 && end.column === 0);
+    from += above && end.line <= from ? by : 0;
+  }
+  return { fold: { from, to, deep: 0 }, edited };
+}

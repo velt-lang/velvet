@@ -1,0 +1,205 @@
+// lsp (internal): `Documents`, what the server is told of the texts that are open, and when.
+
+import { Sync } from "./abilities";
+import { Connection } from "./connection";
+import { Diagnostic } from "./types/action";
+import { Range } from "./types/place";
+import { sameUri } from "./uri";
+import { fileParams, rangeJson } from "./write";
+
+/** A change of a text. Its range is of the text as the changes before it left it; null: `text` is all there is now. */
+export type TextChange = { readonly range: Range | null; readonly text: string };
+
+/** The semantic tokens that a document got last, as numbers: the next ones may come as edits of these. */
+export type SentTokens = { readonly id: string; readonly data: i64[] };
+
+/** What was wrong in a document when the server was asked last: it may answer that nothing has changed. */
+export type Pulled = { readonly id: string; readonly diagnostics: Diagnostic[] };
+
+/** A text that the app has open. */
+export class OpenDocument {
+  readonly uri: string;
+  readonly language: string;
+  readonly text: () => string;
+  /** Goes up with each change, whether the server has heard of it or not. */
+  version: i64 = 1;
+  /** Changes that the server hasn't heard of, where it takes them one by one. */
+  parts: TextChange[] = [];
+  /** Whether there is any change that it hasn't heard of. */
+  changed: bool = false;
+  tokens: SentTokens | null = null;
+  pulled: Pulled | null = null;
+
+  constructor(uri: string, language: string, text: () => string) {
+    this.uri = uri;
+    this.language = language;
+    this.text = text;
+  }
+}
+
+/** More changes than this at once are sent as the whole text. */
+const MANY: i64 = 1000;
+
+export class Documents {
+  readonly #open: Map<string, OpenDocument> = new Map();
+  /** So long after a change it is told, in milliseconds, if nothing is asked before. */
+  readonly #delay: i64;
+  /** Null while there is no server that wants to hear anything: then all of it is told once there is one. */
+  #to: Connection | null = null;
+  #sync: Sync | null = null;
+  #timer: bool = false;
+
+  constructor(delay: i64) {
+    this.#delay = delay;
+  }
+
+  get(uri: string): OpenDocument | null {
+    return this.#open.get(uri) ?? null;
+  }
+
+  /** The document's URI as the app writes it: servers may write it in another way. */
+  ownUri(uri: string): string {
+    if (this.#open.has(uri)) {
+      return uri;
+    }
+    for (const own of this.#open.keys()) {
+      if (sameUri(own, uri)) {
+        return own;
+      }
+    }
+    return uri;
+  }
+
+  /** A server is there: it hears of each document as it is now. */
+  attach(to: Connection, sync: Sync): void {
+    this.#to = to;
+    this.#sync = sync;
+    for (const document of this.#open.values()) {
+      this.#tellOpen(document);
+    }
+  }
+
+  detach(): void {
+    this.#to = null;
+    this.#sync = null;
+  }
+
+  open(uri: string, language: string, text: () => string): void {
+    if (this.#open.has(uri)) {
+      this.close(uri);
+    }
+    const document = new OpenDocument(uri, language, text);
+    this.#open.set(uri, document);
+    this.#tellOpen(document);
+  }
+
+  #tellOpen(document: OpenDocument): void {
+    document.parts = [];
+    document.changed = false;
+    document.tokens = null;
+    document.pulled = null;
+    if (this.#to === null || this.#sync?.openClose !== true) {
+      return;
+    }
+    const item = JsonValue.object();
+    item.set("uri", JsonValue.of(document.uri));
+    item.set("languageId", JsonValue.of(document.language));
+    item.set("version", JsonValue.of(document.version as f64));
+    item.set("text", JsonValue.of(document.text()));
+    const params = JsonValue.object();
+    params.set("textDocument", item);
+    this.#to.notify("textDocument/didOpen", params);
+  }
+
+  /** The document's new version. */
+  change(uri: string, changes: readonly TextChange[]): i64 {
+    const document = this.#known(uri);
+    document.version += 1;
+    if (this.#to === null || this.#sync === null || this.#sync.change === "none") {
+      return document.version;
+    }
+    document.changed = true;
+    if (this.#sync.change === "parts" && (document.parts.length as i64) <= MANY) {
+      document.parts.push(...changes);
+    }
+    if (!this.#timer) {
+      this.#timer = true;
+      setTimeout(
+        () => {
+          this.#timer = false;
+          this.flush();
+        },
+        this.#delay,
+      );
+    }
+    return document.version;
+  }
+
+  #known(uri: string): OpenDocument {
+    const document = this.#open.get(uri);
+    if (document === undefined) {
+      throw new Error(`lsp: ${uri} isn't open`);
+    }
+    return document;
+  }
+
+  /** Tells the server of all changes that it hasn't heard of. */
+  flush(): void {
+    for (const document of this.#open.values()) {
+      if (document.changed) {
+        this.#tellChange(document);
+      }
+    }
+  }
+
+  #tellChange(document: OpenDocument): void {
+    const parts = document.parts;
+    document.parts = [];
+    document.changed = false;
+    if (this.#to === null || this.#sync === null) {
+      return;
+    }
+    const changes = JsonValue.array();
+    if (this.#sync.change === "parts" && (parts.length as i64) <= MANY) {
+      for (const { range, text } of parts) {
+        const change = JsonValue.object();
+        if (range !== null) {
+          change.set("range", rangeJson(range));
+        }
+        change.set("text", JsonValue.of(text));
+        changes.push(change);
+      }
+    } else {
+      const change = JsonValue.object();
+      change.set("text", JsonValue.of(document.text()));
+      changes.push(change);
+    }
+    const file = JsonValue.object();
+    file.set("uri", JsonValue.of(document.uri));
+    file.set("version", JsonValue.of(document.version as f64));
+    const params = JsonValue.object();
+    params.set("textDocument", file);
+    params.set("contentChanges", changes);
+    this.#to.notify("textDocument/didChange", params);
+  }
+
+  saved(uri: string): void {
+    const document = this.#known(uri);
+    this.flush();
+    if (this.#to === null || this.#sync?.save !== true) {
+      return;
+    }
+    const params = fileParams(uri);
+    if (this.#sync?.saveText === true) {
+      params.set("text", JsonValue.of(document.text()));
+    }
+    this.#to.notify("textDocument/didSave", params);
+  }
+
+  close(uri: string): void {
+    // (What it changed last is of no use to anybody.)
+    if (this.#open.delete(uri) && this.#sync?.openClose === true) {
+      this.#to?.notify("textDocument/didClose", fileParams(uri));
+    }
+  }
+}

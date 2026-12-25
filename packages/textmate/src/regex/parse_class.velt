@@ -1,0 +1,305 @@
+// textmate (internal): reads a class of characters, `[…]`, as Oniguruma does: nested classes, `&&`, POSIX brackets, and a `-`
+// that is a range in one place and a character in another.
+
+import { CharSet } from "./char_set";
+import { classOf, IGNORE_CASE, isPosix } from "./options";
+import { BACKSLASH, Source } from "./source";
+import { Unicode } from "./unicode";
+
+const CLOSE: i32 = 0x5d;
+const OPEN: i32 = 0x5b;
+const DASH: i32 = 0x2d;
+const CARET: i32 = 0x5e;
+
+/** What was read last. */
+const START: i32 = 0;
+/** One character, which may begin a range. */
+const VALUE: i32 = 1;
+/** The `-` of a range. */
+const RANGE: i32 = 2;
+/** A whole range, or a class in the class. */
+const COMPLETE: i32 = 3;
+
+/** The kinds of tokens in a class. */
+const T_CHAR: i32 = 0;
+const T_CLOSE: i32 = 1;
+const T_DASH: i32 = 2;
+const T_AND: i32 = 3;
+const T_OPEN: i32 = 4;
+const T_SET: i32 = 5;
+
+/** `\p{…}` and `\P{…}`, after the letter: the characters it stands for. */
+export function readProperty(s: Source, unicode: Unicode, not: bool, options: i32): CharSet {
+  s.next();
+  const negated = s.take(CARET) !== not;
+  const start = s.at;
+  while (s.peek() !== 0x7d) {
+    s.next();
+  }
+  const name = s.text(start, s.at);
+  s.next();
+  const set = classOf(unicode, name, options);
+  if (set === null) {
+    return s.fail(`there is no property ${name}`);
+  }
+  return negated ? set.inverted() : set;
+}
+
+/** The set that `\w`, `\d`, `\s`, `\h` and their capitals stand for; null for any other letter. */
+export function typeSet(unicode: Unicode, letter: i32, options: i32): CharSet | null {
+  const low = letter | 0x20;
+  const name =
+    low === 0x77
+      ? "word"
+      : low === 0x64 ? "digit" : low === 0x73 ? "space" : low === 0x68 ? "xdigit" : "";
+  const set = name === "" ? null : classOf(unicode, name, options);
+  return set !== null && letter < 0x60 ? set.inverted() : set;
+}
+
+/** A class, whose `[` was read. */
+export function readClass(s: Source, unicode: Unicode, options: i32): CharSet {
+  return new ClassReader(s, unicode, options).read((options & IGNORE_CASE) !== 0);
+}
+
+class ClassReader {
+  readonly #s: Source;
+  readonly #unicode: Unicode;
+  readonly #options: i32;
+  /** What stands before the last `&&`. */
+  #before: CharSet | null = null;
+  #set = new CharSet();
+  #state: i32 = START;
+  /** The character that may begin a range; -1 after a set. */
+  #from: i32 = 0;
+  /** The token read last. `#code` is a T_CHAR's, `#found` a T_SET's. */
+  #token: i32 = 0;
+  #code: i32 = 0;
+  #found = new CharSet();
+  /** `#code` and `#from` are single bytes past ASCII (`\xff`), which are no character. */
+  #byte: bool = false;
+  #fromByte: bool = false;
+
+  constructor(s: Source, unicode: Unicode, options: i32) {
+    this.#s = s;
+    this.#unicode = unicode;
+    this.#options = options;
+  }
+
+  /** Up to the `]`. Under `(?i)` the outermost class alone is `folded`: other cases come in before its `^` counts, after all else. */
+  read(folded: bool): CharSet {
+    const not = this.#s.take(CARET);
+    this.#next();
+    if (this.#token === T_CLOSE && this.#closesLater()) {
+      this.#token = T_CHAR;
+      this.#code = CLOSE;
+    } else if (this.#token === T_CLOSE) {
+      this.#s.fail("the class is empty");
+    }
+    while (this.#token !== T_CLOSE) {
+      this.#step();
+    }
+    this.#finish();
+    const before = this.#before;
+    const all = before === null ? this.#set : before.and(this.#set);
+    const set = folded ? this.#unicode.folded(all) : all;
+    return not ? set.inverted() : set;
+  }
+
+  /** `[]…]`: there is another `]` to close it. */
+  #closesLater(): bool {
+    for (let i: i64 = 0; this.#s.peek(i) >= 0; i++) {
+      if (this.#s.peek(i) === BACKSLASH) {
+        i++;
+      } else if (this.#s.peek(i) === CLOSE) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Takes in the token that was read, and reads the next. */
+  #step(): void {
+    switch (this.#token) {
+      case T_CHAR:
+        this.#value(this.#code, this.#byte);
+        this.#next();
+        break;
+      case T_SET:
+        if (this.#state === RANGE) {
+          this.#s.fail("a range ends with a class");
+        }
+        this.#finish();
+        this.#set.addAll(this.#found);
+        this.#state = VALUE;
+        this.#from = -1;
+        this.#next();
+        break;
+      case T_OPEN:
+        // `[a-[b]]` is `[b]`: Oniguruma forgets a range that a class ends.
+        if (this.#state !== RANGE) {
+          this.#finish();
+        }
+        this.#set.addAll(new ClassReader(this.#s, this.#unicode, this.#options).read(false));
+        this.#state = COMPLETE;
+        this.#next();
+        break;
+      case T_AND:
+        this.#and();
+        this.#next();
+        break;
+      default:
+        this.#dash();
+        break;
+    }
+  }
+
+  #and(): void {
+    this.#finish();
+    const before = this.#before;
+    this.#before = before === null ? this.#set : before.and(this.#set);
+    this.#set = new CharSet();
+    this.#state = START;
+  }
+
+  /** A `-`: of a range, where a character stands before it and one behind it, else itself. */
+  #dash(): void {
+    const state = this.#state;
+    if (state === RANGE) {
+      this.#value(DASH, false);
+      this.#next();
+      return;
+    }
+    this.#next();
+    if (state !== VALUE || this.#token === T_CLOSE || this.#token === T_AND) {
+      this.#value(DASH, false);
+      return;
+    }
+    if (this.#from < 0) {
+      this.#s.fail("a range begins with a class");
+    }
+    this.#state = RANGE;
+  }
+
+  /** The character `c` is next: by itself, or the end of a range. */
+  #value(c: i32, byte: bool): void {
+    if (this.#state === RANGE) {
+      if (this.#from > c) {
+        this.#s.fail("a range in the class is empty");
+      }
+      // Bytes past ASCII are in no text: a range of bytes ends with ASCII.
+      this.#set.add(
+        this.#from,
+        byte && (this.#fromByte || this.#from < 0x80) ? Math.min(c, 0x7f) as i32 : c,
+      );
+      this.#state = COMPLETE;
+      return;
+    }
+    this.#finish();
+    this.#from = c;
+    this.#fromByte = byte;
+    this.#state = VALUE;
+  }
+
+  /** Takes in the character that has begun no range. */
+  #finish(): void {
+    if (this.#state === VALUE && this.#from >= 0 && !this.#fromByte) {
+      this.#set.add(this.#from, this.#from);
+    }
+    this.#state = COMPLETE;
+  }
+
+  #next(): void {
+    const s = this.#s;
+    if (s.done) {
+      s.fail("the class has no end");
+    }
+    const c = s.next();
+    this.#byte = false;
+    this.#token = T_CHAR;
+    this.#code = c;
+    if (c === CLOSE) {
+      this.#token = T_CLOSE;
+    } else if (c === DASH) {
+      this.#token = T_DASH;
+    } else if (c === OPEN) {
+      this.#open();
+    } else if (c === 0x26 && s.take(0x26)) {
+      this.#token = T_AND;
+    } else if (c === BACKSLASH) {
+      this.#escape(s.next());
+    }
+  }
+
+  #open(): void {
+    const s = this.#s;
+    this.#token = T_OPEN;
+    if (s.peek() !== 0x3a) {
+      return;
+    }
+    const start = s.at;
+    s.next();
+    const not = s.take(CARET);
+    const from = s.at;
+    while (s.peek() >= 0x61 && s.peek() <= 0x7a) {
+      s.next();
+    }
+    const name = s.text(from, s.at);
+    if (isPosix(name) && s.take(0x3a) && s.take(CLOSE)) {
+      const set = classOf(this.#unicode, name, this.#options) ?? new CharSet();
+      this.#found = not ? set.inverted() : set;
+      this.#token = T_SET;
+      return;
+    }
+    s.at = start;
+  }
+
+  #escape(c: i32): void {
+    const s = this.#s;
+    const set = typeSet(this.#unicode, c, this.#options);
+    if (set !== null) {
+      this.#found = set;
+      this.#token = T_SET;
+    } else if ((c === 0x70 || c === 0x50) && s.peek() === 0x7b) {
+      this.#found = readProperty(s, this.#unicode, c === 0x50, this.#options);
+      this.#token = T_SET;
+    } else if ((c === 0x78 || c === 0x6f) && s.take(0x7b)) {
+      this.#numbered(c === 0x78 ? 16 : 8);
+    } else if (c === 0x78) {
+      this.#crude(s.digits(16, 2));
+    } else if (c === 0x75) {
+      this.#code = s.digits(16, 4);
+    } else if (c >= 0x30 && c <= 0x37) {
+      s.at--;
+      this.#crude(s.digits(8, 3));
+    } else {
+      this.#code = s.escaped(c);
+    }
+  }
+
+  /** `\x{41}`, or `\x{41 42}` with several, which are a set. */
+  #numbered(base: i32): void {
+    const s = this.#s;
+    const all = new CharSet();
+    let count: i32 = 0;
+    while (!s.take(0x7d)) {
+      const before = s.at;
+      const c = s.digits(base, 11);
+      if (s.at === before) {
+        s.fail("the character's number has no end");
+      }
+      all.add(c, c);
+      this.#code = c;
+      count++;
+      while (s.take(0x20) || s.take(0x0a)) {}
+    }
+    if (count > 1) {
+      this.#found = all;
+      this.#token = T_SET;
+    }
+  }
+
+  #crude(byte: i32): void {
+    this.#byte = byte >= 0x80 && (byte < 0xc2 || byte > 0xf4);
+    this.#code = this.#byte ? byte : this.#s.crude(byte);
+  }
+}

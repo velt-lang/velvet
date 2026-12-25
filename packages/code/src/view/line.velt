@@ -1,0 +1,277 @@
+// code (internal): `LineLayout`, one line of a document as it is shown: in one row or, wrapped, in several, with what is put
+// into it that isn't in the text (hints, what is being composed).
+//
+// `PlainLine` works by arithmetic alone, for signs of ASCII that are all as wide. `ShapedLine` (shaped.velt) has the
+// system's own layout, for all else. Lengths are points from the left end of the text.
+
+import { wordForward } from "../edit/words";
+
+/** Text shown before the letter at `column` that isn't in the document. */
+export type Insert = {
+  readonly column: i64;
+  readonly text: string;
+  /** Which look it has: a number of the editor's `looks`. */
+  readonly look: i32;
+};
+
+/** Part of a row. */
+export struct Stretch {
+  readonly left: f64;
+  readonly right: f64;
+}
+
+export struct LinePlace {
+  readonly row: i64;
+  readonly x: f64;
+}
+
+export interface LineLayout {
+  readonly text: string;
+  readonly inserts: readonly Insert[];
+  /** At least 1. */
+  readonly rows: i64;
+  /** The widest row's. */
+  readonly width: f64;
+  /** Where row `row` begins and ends in the line. */
+  start(row: i64): i64;
+  end(row: i64): i64;
+  /** Where the caret is at `column`. `upstream`: where a row ends with it, there and not at the next one's start. */
+  placeOf(column: i64, upstream: bool): LinePlace;
+  /** The place nearest to `x`. */
+  columnAt(row: i64, x: f64): i64;
+  /** What the letters from `from` to `to` take of a row: several where directions are mixed. */
+  stretches(row: i64, from: i64, to: i64): Stretch[];
+  /** Where insert `i` is, or the letter `at` in it. */
+  insertPlace(i: i64, at: i64): LinePlace;
+}
+
+/** How lines are wrapped: at `width` points; Infinity: never. */
+export type Wrap = {
+  readonly width: f64;
+  /** Rows after the first begin so many columns further in than the line. */
+  readonly indent: i64;
+};
+
+export const NO_WRAP: Wrap = { width: Infinity, indent: 0 };
+
+const NONE: readonly Insert[] = [];
+
+export class PlainLine implements LineLayout {
+  readonly text: string;
+  readonly inserts: readonly Insert[];
+  readonly advance: f64;
+  readonly rows: i64;
+  readonly width: f64;
+  /** In which cell of the line, counted without wrapping, the caret is at each column; null: in that of its own number. */
+  readonly #cells: i32[] | null;
+  /** Where each row but the first begins; null: there is one. */
+  readonly #breaks: i64[] | null;
+  /** So many cells those begin further in. */
+  readonly #indent: i64;
+
+  constructor(
+    text: string,
+    advance: f64,
+    tab: i64,
+    wrap: Wrap = NO_WRAP,
+    inserts: readonly Insert[] = NONE,
+  ) {
+    this.text = text;
+    this.inserts = inserts;
+    this.advance = advance;
+    const simple = inserts.length === 0 && !text.includes("\t");
+    this.#cells = simple ? null : cellsOf(text, tab, inserts);
+    const n = text.length as i64;
+    const cells = this.#cell(n);
+    const most =
+      wrap.width === Infinity ? cells : Math.max(8.0, Math.floor(wrap.width / advance)) as i64;
+    if (cells <= most) {
+      this.rows = 1;
+      this.#breaks = null;
+      this.#indent = 0;
+      this.width = (cells as f64) * advance;
+      return;
+    }
+    const lead = this.#cell(leading(text)) + wrap.indent;
+    // (Text that begins far to the right would have no room below.)
+    this.#indent = lead * 2 > most ? 0 : lead;
+    this.#breaks = this.#broken(most);
+    this.rows = (this.#breaks.length as i64) + 1;
+    let wide: i64 = 0;
+    for (let r: i64 = 0; r < this.rows; r++) {
+      const end = this.#cell(this.end(r)) - this.#cell(this.start(r)) + (r > 0 ? this.#indent : 0);
+      wide = end > wide ? end : wide;
+    }
+    this.width = (wide as f64) * advance;
+  }
+
+  /** Each letter of a row is one cell from the last: there are no tabs in it, and nothing is put in. */
+  get even(): bool {
+    return this.#cells === null;
+  }
+
+  #cell(column: i64): i64 {
+    return this.#cells === null ? column : this.#cells[column] as i64;
+  }
+
+  /** Where rows of `most` cells begin: after spaces or signs, or in a word that has no room in a row. */
+  #broken(most: i64): i64[] {
+    const n = this.text.length as i64;
+    const breaks: i64[] = [];
+    let start: i64 = 0;
+    let room = most;
+    while (this.#cell(n) - this.#cell(start) > room) {
+      // The last column that fits.
+      let [low, high]: i64[] = [start + 1, n];
+      const from = this.#cell(start);
+      while (low < high) {
+        const middle = (low + high + 1) / 2;
+        if (this.#cell(middle) - from <= room) {
+          low = middle;
+        } else {
+          high = middle - 1;
+        }
+      }
+      let at = low;
+      while (at > start + 1 && !this.#parts(at)) {
+        at -= 1;
+      }
+      if (at === start + 1 && !this.#parts(at)) {
+        at = low;
+      }
+      breaks.push(at);
+      start = at;
+      room = most - this.#indent;
+    }
+    return breaks;
+  }
+
+  /** A row may begin at `column`. */
+  #parts(column: i64): bool {
+    const [before, after] = [this.text.charCodeAt(column - 1), this.text.charCodeAt(column)];
+    if (after === 32 || after === 9) {
+      return false;
+    }
+    return before === 32 ||
+      before === 9 ||
+      (!isLetter(before) && isLetter(after) && before !== 46) ||
+      after === 40 ||
+      after === 123 ||
+      after === 91;
+  }
+
+  start(row: i64): i64 {
+    return row <= 0 || this.#breaks === null ? 0 : this.#breaks[row - 1];
+  }
+
+  end(row: i64): i64 {
+    return this.#breaks === null || row + 1 >= this.rows
+      ? this.text.length as i64
+      : this.#breaks[row];
+  }
+
+  #rowOf(column: i64, upstream: bool): i64 {
+    const breaks = this.#breaks;
+    if (breaks === null) {
+      return 0;
+    }
+    let row: i64 = 0;
+    while (row < breaks.length && (breaks[row] < column || (breaks[row] === column && !upstream))) {
+      row += 1;
+    }
+    return row;
+  }
+
+  placeOf(column: i64, upstream: bool): LinePlace {
+    const row = this.#rowOf(column, upstream);
+    return { row, x: this.xIn(row, column) };
+  }
+
+  /** Where `column` is when it is in `row`, before what is put in there. */
+  xIn(row: i64, column: i64): f64 {
+    const cell = this.#cell(column) - this.#cell(this.start(row)) + (row > 0 ? this.#indent : 0);
+    return (cell as f64) * this.advance;
+  }
+
+  /** Where the letter at `column` is drawn: after what is put in before it. */
+  letterAt(row: i64, column: i64): f64 {
+    let x = this.xIn(row, column);
+    for (const i of this.inserts) {
+      if (i.column === column) {
+        x += i.text.length * this.advance;
+      }
+    }
+    return x;
+  }
+
+  insertPlace(i: i64, at: i64): LinePlace {
+    const { column } = this.inserts[i];
+    const row = this.#rowOf(column, false);
+    let x = this.xIn(row, column) + (at as f64) * this.advance;
+    for (let k: i64 = 0; k < i; k++) {
+      x += this.inserts[k].column === column ? this.inserts[k].text.length * this.advance : 0.0;
+    }
+    return { row, x };
+  }
+
+  columnAt(row: i64, x: f64): i64 {
+    const [start, end] = [this.start(row), this.end(row)];
+    if (this.#cells === null) {
+      const cell = Math.round(x / this.advance) as i64 - (row > 0 ? this.#indent : 0);
+      const at = start + (cell < 0 ? 0 : cell);
+      return at > end ? end : at;
+    }
+    let [low, high]: i64[] = [start, end];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (this.xIn(row, middle + 1) <= x) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    // Of the letter there, the nearer edge.
+    return low < end && x - this.xIn(row, low) > this.xIn(row, low + 1) - x ? low + 1 : low;
+  }
+
+  stretches(row: i64, from: i64, to: i64): Stretch[] {
+    const [start, end] = [this.start(row), this.end(row)];
+    const [a, b] = [from > start ? from : start, to < end ? to : end];
+    return a < b ? [{ left: this.xIn(row, a), right: this.xIn(row, b) }] : [];
+  }
+}
+
+function isLetter(c: f64): bool {
+  return (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    c === 95 ||
+    c === 36 ||
+    (c >= 97 && c <= 122);
+}
+
+/** How many spaces and tabs begin it. */
+export function leading(text: string): i64 {
+  let n: i64 = 0;
+  while (text.charCodeAt(n) === 32 || text.charCodeAt(n) === 9) {
+    n += 1;
+  }
+  return n;
+}
+
+/** The cell of the caret at each column, and at the end. */
+function cellsOf(text: string, tab: i64, inserts: readonly Insert[]): i32[] {
+  const n = text.length as i64;
+  const cells = new Array<i32>(n + 1).fill(0);
+  let cell: i64 = 0;
+  let next: i64 = 0;
+  for (let i: i64 = 0; i < n; i++) {
+    cells[i] = cell as i32;
+    while (next < inserts.length && inserts[next].column <= i) {
+      cell += inserts[next].text.length as i64;
+      next += 1;
+    }
+    cell += text.charCodeAt(i) === 9 ? tab - cell % tab : 1;
+  }
+  cells[n] = cell as i32;
+  return cells;
+}

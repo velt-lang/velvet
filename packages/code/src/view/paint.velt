@@ -1,0 +1,214 @@
+// code (internal): paints the lines in view: the caret's line, what is marked, what is selected, letters and carets, in this order.
+
+import { Color, fade } from "velvet-core";
+import { Scene } from "velvet-scene";
+import { Cursor, Cursors, fromOf, isEmpty, toOf } from "../edit/cursors";
+import { paintDots } from "../folding/signs";
+import { paintLetters, Spot } from "./letters";
+import { LineLayout } from "./line";
+import { Marks } from "./marks";
+import { paintStuck } from "./sticky";
+import { CARET, EditorView } from "./view";
+
+const NOTHING: Color = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+
+/** One line, where it is painted. */
+struct Row {
+  readonly line: i64;
+  readonly start: i64;
+  readonly end: i64;
+  readonly x: f64;
+  readonly top: f64;
+  readonly high: f64;
+  /** How wide the text's element is. */
+  readonly wide: f64;
+}
+
+/** `x`, `y`: the corner of the element that shows the text, which is `wide`. */
+export function paintText(view: EditorView, s: Scene, x: f64, y: f64, wide: f64): void {
+  const seen = s.view;
+  const { heights, lines, session, type, inks, marks, guides, ruler } = view;
+  const { document, cursors } = session;
+  const high = type.lineHeight;
+  paintLine(view, s, x, y, wide);
+  const top = seen.top - y;
+  const first = heights.lineAt(top);
+  const start = document.startOf(first);
+  const cursor = firstCursor(cursors, start);
+  guides.begin(view, first);
+  for (let line = first; line < heights.count; line = heights.shownFrom(line + 1)) {
+    const at = y + heights.top(line);
+    if (at >= seen.bottom) {
+      break;
+    }
+    const { layout, runs } = lines.at(line);
+    const start = document.startOf(line);
+    const end = start + (layout.text.length as i64);
+    const row: Row = { line, start, end, x, top: at, high, wide };
+    const folded = view.folds?.isClosed(line) ?? false;
+    if (folded) {
+      s.rect(x, at, wide, (layout.rows as f64) * high, fade(view.colors.selection, 0.3));
+      paintDots(view, s, x, y, line);
+    }
+    guides.paint(view, s, line, layout.text, x, at, (layout.rows as f64) * high);
+    for (const m of marks) {
+      paintMarks(s, m, layout, row);
+    }
+    paintSelected(view, s, cursors.all, cursor, layout, row);
+    const spot: Spot = {
+      x,
+      y: at,
+      left: seen.left,
+      right: seen.right,
+      top: seen.top,
+      bottom: seen.bottom,
+    };
+    paintLetters(s, type, layout, runs, inks, spot);
+  }
+  if (view.focused && view.lit) {
+    for (let i = cursor; i < (cursors.all.length as i64); i++) {
+      const at = view.standing(cursors.all[i].head, i === cursors.main && view.upstream);
+      if (y + at.y >= seen.bottom) {
+        break;
+      }
+      s.rect(x + at.x, y + at.y, CARET, high, view.colors.caret);
+    }
+  }
+  paintStuck(view, s, x, wide, 0.0);
+  ruler.paint(view, s);
+}
+
+/** The row the caret is in, where nothing is selected. */
+function paintLine(view: EditorView, s: Scene, x: f64, y: f64, wide: f64): void {
+  const { cursors } = view.session;
+  if (!cursors.empty || !view.focused) {
+    return;
+  }
+  const { line, lineEdge } = view.colors;
+  const top = y + view.standing(cursors.first.head, view.upstream).y;
+  const high = view.type.lineHeight;
+  s.rect(x, top, wide, high, line);
+  s.rect(x, top, wide, 1.0, lineEdge);
+  s.rect(x, top + high - 1.0, wide, 1.0, lineEdge);
+}
+
+/** The first cursor that reaches `at` or what is after it. */
+function firstCursor(cursors: Cursors, at: i64): i64 {
+  let [low, high]: i64[] = [0, cursors.all.length as i64];
+  while (low < high) {
+    const middle = (low + high) / 2;
+    if (toOf(cursors.all[middle]) < at) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function paintSelected(
+  view: EditorView,
+  s: Scene,
+  all: readonly Cursor[],
+  first: i64,
+  layout: LineLayout,
+  row: Row,
+): void {
+  const color = view.focused ? view.colors.selection : view.colors.selectionAway;
+  for (let i = first; i < (all.length as i64); i++) {
+    const [from, to] = [fromOf(all[i]), toOf(all[i])];
+    if (from > row.end) {
+      return;
+    }
+    if (isEmpty(all[i]) || to < row.start) {
+      continue;
+    }
+    fill(s, layout, row, from, to, color);
+    if (to > row.end) {
+      // The newline is selected too.
+      const e = layout.placeOf(row.end - row.start, false);
+      const top = row.top + (e.row as f64) * row.high;
+      s.rect(row.x + e.x, top, view.type.advance * 0.6, row.high, color);
+    }
+  }
+}
+
+function fill(s: Scene, layout: LineLayout, row: Row, from: i64, to: i64, color: Color): void {
+  for (let r: i64 = 0; r < layout.rows; r++) {
+    for (const part of layout.stretches(r, from - row.start, to - row.start)) {
+      const top = row.top + (r as f64) * row.high;
+      s.rect(row.x + part.left, top, part.right - part.left, row.high, color);
+    }
+  }
+}
+
+function underline(s: Scene, layout: LineLayout, row: Row, from: i64, to: i64, color: Color): void {
+  for (let r: i64 = 0; r < layout.rows; r++) {
+    for (const part of layout.stretches(r, from - row.start, to - row.start)) {
+      const low = row.top + ((r + 1) as f64) * row.high - 3.0;
+      s.rect(row.x + part.left, low, part.right - part.left, 1.0, color);
+    }
+  }
+}
+
+function paintMarks(s: Scene, marks: Marks, layout: LineLayout, row: Row): void {
+  const { fill: ground, border, under, wave, line } = marks.look;
+  for (let i = marks.firstAt(row.start); i < marks.count; i++) {
+    const [from, to] = [marks.from(i), marks.to(i)];
+    if (from > row.end) {
+      return;
+    }
+    if (to < row.start) {
+      continue;
+    }
+    if (line === true) {
+      s.rect(row.x, row.top, row.wide, (layout.rows as f64) * row.high, ground ?? NOTHING);
+      continue;
+    }
+    if (ground !== undefined) {
+      fill(s, layout, row, from, to, ground);
+    }
+    if (under !== undefined) {
+      underline(s, layout, row, from, to, under);
+    }
+    if (border === undefined && wave === undefined) {
+      continue;
+    }
+    // (An error at the end of a line, or in nothing, is to be seen too: as wide as a letter.)
+    const end = to > from && to > row.start ? to : from + 1;
+    for (let r: i64 = 0; r < layout.rows; r++) {
+      const top = row.top + (r as f64) * row.high;
+      let some = false;
+      for (const part of layout.stretches(r, from - row.start, end - row.start)) {
+        some = true;
+        edge(s, row.x + part.left, top, part.right - part.left, row.high, border, wave);
+      }
+      if (!some && r + 1 === layout.rows && from === row.end) {
+        const e = layout.placeOf(row.end - row.start, false);
+        edge(s, row.x + e.x, top, row.high * 0.4, row.high, border, wave);
+      }
+    }
+  }
+}
+
+function edge(
+  s: Scene,
+  x: f64,
+  y: f64,
+  wide: f64,
+  high: f64,
+  border: Color | undefined,
+  wave: Color | undefined,
+): void {
+  if (border !== undefined) {
+    s.box(x, y, wide, high, fade(border, 0.0), { borderWidth: 1.0, borderColor: border });
+  }
+  if (wave !== undefined) {
+    // Up and down by a point, each two points wide.
+    const low = y + high - 3.0;
+    for (let at = 0.0; at < wide; at += 2.0) {
+      const up = (at / 2.0) % 2.0 === 0.0;
+      s.rect(x + at, up ? low : low + 1.0, Math.min(2.0, wide - at), 1.0, wave);
+    }
+  }
+}

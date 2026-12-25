@@ -1,0 +1,227 @@
+// code: comparing texts: that the changes are the ones a person would name. What is expected here is what VS Code shows too, but
+// where a test says otherwise.
+
+import { currentWorker, workerCount } from "velt/task";
+import { describe, expect, it } from "velt/test";
+import { diffDocuments, diffTexts } from "../src/diff/diff";
+import { Diff } from "../src/diff/hunks";
+import { Letters } from "../src/diff/letters";
+import { Lines } from "../src/diff/lines";
+import { settled } from "../src/diff/shift";
+import { CodeDocument } from "../src/text/document";
+import { flaw, linesBy, shown } from "./diff-texts";
+import { Random } from "./random";
+
+/** The changes in words, after a look at whether they are right at all. */
+function changes(a: string, b: string, ignoreSpace: bool = false): string {
+  const diff = diffTexts(a, b, { ignoreSpace, time: 0.0 });
+  expect(flaw(a, b, diff, ignoreSpace)).toBe("");
+  expect(diff.coarse).toBe(false);
+  return shown(a, b, diff);
+}
+
+/** A function of five lines, with a newline. */
+function code(name: string): string {
+  return `function ${name}() {\n  if (${name}) {\n    ${name}();\n  }\n}\n`;
+}
+
+/** `n` lines, no two of them equal. */
+function unlike(n: i64): string {
+  const lines: string[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    lines.push(`line ${i};`);
+  }
+  return lines.join("\n");
+}
+
+describe("the lines that changed", () => {
+  it("are a whole function when one came between two like it, or went", () => {
+    const [two, three] = [`${code("a")}\n${code("c")}`, `${code("a")}\n${code("b")}\n${code("c")}`];
+    const b = '"\\nfunction b() {\\n  if (b) {\\n    b();\\n  }\\n}\\n"';
+    expect(changes(two, three)).toBe(`5-5 > 5-11 | 5:0 "" > 5:0 ${b}`);
+    expect(changes(three, two)).toBe(`5-11 > 5-5 | 5:0 ${b} > 5:0 ""`);
+  });
+
+  it("begin where the new piece begins, not in the middle of the one like it before", () => {
+    const [a, b, c] = [
+      "  case 1:\n    go();\n    break;\n",
+      "  case 2:\n    wait();\n    break;\n",
+      "  case 3:\n    stop();\n    break;\n",
+    ];
+    expect(changes(`switch (x) {\n${a}${c}}`, `switch (x) {\n${a}${b}${c}}`)).toBe(
+      `4-4 > 4-7 | 4:0 "" > 4:0 ${JSON.stringify(b)}`,
+    );
+  });
+
+  it("are apart when a line between them is the same", () => {
+    expect(changes("a\nb\nc\nd\ne", "a\nB\nc\nD\ne")).toBe(
+      '1-2 > 1-2 | 1:0 "b" > 1:0 "B"\n3-4 > 3-4 | 3:0 "d" > 3:0 "D"',
+    );
+  });
+
+  it("are together when there is but a brace between two long changes", () => {
+    const [a, b] = ["a1\na2\na3\n}\nb1\nb2\nb3", "c1\nc2\nc3\n}\nd1\nd2\nd3"];
+    expect(changes(a, b)).toBe(`0-7 > 0-7 | 0:0 ${JSON.stringify(a)} > 0:0 ${JSON.stringify(b)}`);
+  });
+
+  it("are few when a brace moves to another line", () => {
+    const [a, b] = [
+      "if (a) {\n  go();\n}\nelse {\n  stop();\n}",
+      "if (a) {\n  go();\n} else {\n  stop();\n}",
+    ];
+    expect(changes(a, b)).toBe('2-4 > 2-3 | 2:1 "\\n" > 2:1 " "');
+    expect(changes(b, a)).toBe('2-3 > 2-4 | 2:1 " " > 2:1 "\\n"');
+  });
+
+  it("are found in long texts too, where they are compared another way", () => {
+    const [a, b, c] = [unlike(1000), `${code("one")}\n`, `${code("two")}\n`];
+    const came = JSON.stringify(`\n${code("two")}`);
+    const [before, after] = [`${a}\n${b}${a}\n${b}${a}\nend`, `${a}\n${b}${c}${a}\n${b}${a}\nEnd`];
+    expect(changes(before, after)).toBe(
+      `1005-1005 > 1005-1011 | 1005:0 "" > 1005:0 ${came}\n3012-3013 > 3018-3019 | 3012:0 "e" > 3018:0 "E"`,
+    );
+  });
+});
+
+describe("the letters that changed", () => {
+  it("are whole words", () => {
+    expect(
+      changes("const total = add(a);\nreturn total;", "const amount = add(a);\nreturn amount;"),
+    ).toBe('0-2 > 0-2 | 0:6 "total" > 0:6 "amount", 1:7 "total" > 1:7 "amount"');
+    // "i" and "h", and "t" and "h", are in both words by chance.
+    expect(changes("const width = 10;", "const height = 25;")).toBe(
+      '0-1 > 0-1 | 0:6 "width" > 0:6 "height", 0:14 "10" > 0:15 "25"',
+    );
+  });
+
+  it("are a part of a word of which most is left", () => {
+    expect(changes("the renderers", "the renderer")).toBe('0-1 > 0-1 | 0:12 "s" > 0:12 ""');
+  });
+
+  it("are one piece of a list, with its comma", () => {
+    expect(changes("import { Baz, Bar } from foo;", "import { Baz, Bar, Foo } from foo;")).toBe(
+      '0-1 > 0-1 | 0:17 "" > 0:17 ", Foo"',
+    );
+    expect(changes("import {IBar} from foo;", "import {IArr, IBar} from foo;")).toBe(
+      '0-1 > 0-1 | 0:8 "" > 0:8 "IArr, "',
+    );
+  });
+
+  it("take in up to two equal letters between them", () => {
+    expect(changes("f(a) + b", "g[a] + b")).toBe('0-1 > 0-1 | 0:0 "f(a)" > 0:0 "g[a]"');
+  });
+
+  it("go to the ends of the line when they are long and leave next to nothing there", () => {
+    const [x, y] = ["x".repeat(60), "y".repeat(60)];
+    expect(changes(`- ${x}.`, `- ${y}.`)).toBe(
+      `0-1 > 0-1 | 0:0 ${JSON.stringify(`- ${x}.`)} > 0:0 ${JSON.stringify(`- ${y}.`)}`,
+    );
+    // What is left between two of them belongs to one, not to both.
+    const long = `.${"x".repeat(104)}   ${"y".repeat(104)}`;
+    expect(changes(".   ", long)).toBe(`0-1 > 0-1 | 0:0 ".   " > 0:0 ${JSON.stringify(long)}`);
+  });
+
+  it("are whole characters, and words may have accents: not so in VS Code", () => {
+    expect(changes("x 😀 y", "x 😁 y")).toBe('0-1 > 0-1 | 0:2 "😀" > 0:2 "😁"');
+    expect(changes("😀 a", "😀 b")).toBe('0-1 > 0-1 | 0:3 "a" > 0:3 "b"');
+    expect(changes("say även", "say över")).toBe('0-1 > 0-1 | 0:4 "även" > 0:4 "över"');
+  });
+});
+
+describe("settled", () => {
+  it("joins two changes that meet when one of them is moved", () => {
+    const letters = (text: string) => new Letters(
+      new Lines(text),
+      { first: 0, fromEnd: false, last: 0, toStart: false },
+      false,
+    );
+    // "," after "Bar", and "Foo " after the space: it is ", Foo" after "Bar".
+    const spans = settled(letters("Baz, Bar }"), letters("Baz, Bar, Foo }"), [
+      { oldFrom: 8, oldTo: 8, newFrom: 8, newTo: 9 },
+      { oldFrom: 9, oldTo: 9, newFrom: 10, newTo: 14 },
+    ]);
+    const ranges = spans.map((s) => `${s.oldFrom}-${s.oldTo} > ${s.newFrom}-${s.newTo}`).join();
+    expect(ranges).toBe("8-8 > 8-13");
+  });
+});
+
+describe("white space around lines", () => {
+  const [flat, deep] = ["a();\nb();\nc();", "if (x) {\n  a();\n  b();\n}\nc();"];
+
+  it("is a change", () => {
+    expect(changes(flat, deep)).toBe(
+      '0-2 > 0-4 | 0:0 "" > 0:0 "if (x) {\\n", 0:0 "" > 1:0 "  ", 1:0 "" > 2:0 "  ", 2:0 "" > 3:0 "}\\n"',
+    );
+    expect(changes("a();  \nb();", "a();\n\tb();")).toBe(
+      '0-2 > 0-2 | 0:4 "  " > 0:4 "", 1:0 "" > 1:0 "\\t"',
+    );
+  });
+
+  it("is none when it is to be ignored", () => {
+    expect(changes(flat, deep, true)).toBe(
+      '0-0 > 0-1 | 0:0 "" > 0:0 "if (x) {\\n"\n2-2 > 3-4 | 2:0 "" > 3:0 "}\\n"',
+    );
+    expect(changes("a();  \nb();", "a();\n\tb();", true)).toBe("");
+    expect(changes("", "  ", true)).toBe("");
+    // Inside a line it always is one.
+    expect(changes("  a  b", "a b", true)).toBe('0-1 > 0-1 | 0:3 " " > 0:1 ""');
+  });
+
+  it("goes with a letter put in before it: not so in VS Code", () => {
+    expect(changes("  one", "  →one", true)).toBe('0-1 > 0-1 | 0:2 "" > 0:2 "→"');
+  });
+});
+
+describe("the ends of texts", () => {
+  it("may be empty", () => {
+    expect(changes("", "")).toBe("");
+    expect(changes("", "a\n\nb")).toBe('0-1 > 0-3 | 0:0 "" > 0:0 "a\\n\\nb"');
+    expect(changes("a\n\nb", "")).toBe('0-3 > 0-1 | 0:0 "a\\n\\nb" > 0:0 ""');
+  });
+
+  it("may have a newline, or not", () => {
+    expect(changes("a\nb\n", "a\nb")).toBe('2-3 > 2-2 | 1:1 "\\n" > 1:1 ""');
+    expect(changes("a\nb", "a\nb\n")).toBe('2-2 > 2-3 | 1:1 "" > 1:1 "\\n"');
+    expect(changes("a\nb", "a\nb\nc")).toBe('2-2 > 2-3 | 1:1 "" > 1:1 "\\nc"');
+    expect(changes("b\nc", "a\nb\nc")).toBe('0-0 > 0-1 | 0:0 "" > 0:0 "a\\n"');
+  });
+});
+
+describe("diffDocuments", () => {
+  it("compares what two documents are now", () => {
+    const [a, b] = [new CodeDocument("one\r\ntwo"), new CodeDocument("one\ntwo")];
+    expect(diffDocuments(a, b).hunks.length as i64).toBe(0);
+    const _ = b.edit([{ from: 4, to: 7, text: "2" }]);
+    expect(shown(a.text, b.text, diffDocuments(a, b))).toBe('1-2 > 1-2 | 1:0 "two" > 1:0 "2"');
+  });
+});
+
+describe("the time it may take", () => {
+  it("ends the search, and what was found is still right", () => {
+    // The same few lines in another order: there are many ways to lay them side by side.
+    const random = new Random(1);
+    const [a, b] = [linesBy(random, 1500), linesBy(random, 1500)];
+    const diff = diffTexts(a, b, { time: 1.0 });
+    expect(diff.coarse).toBe(true);
+    expect(flaw(a, b, diff, false)).toBe("");
+  });
+});
+
+/** A comparison, and which thread made it. */
+async function elsewhere(a: string, b: string): Promise<{ worker: i64; diff: Diff }> {
+  return { worker: currentWorker(), diff: diffTexts(a, b) };
+}
+
+describe("another thread", () => {
+  it("compares texts there, with the same result", async () => {
+    if (workerCount() < 2) {
+      console.log("did nothing (there is one thread) compares texts there, with the same result");
+      return;
+    }
+    const [a, b] = [`${code("a")}${code("b")}`, `${code("a")}${code("x")}${code("b")}`];
+    const here = currentWorker();
+    const { worker, diff } = await spawn(elsewhere(a, b), { worker: (here + 1) % workerCount() });
+    expect(worker !== here).toBe(true);
+    expect(shown(a, b, diff)).toBe(shown(a, b, diffTexts(a, b)));
+  });
+});

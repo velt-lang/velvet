@@ -1,0 +1,250 @@
+// code (internal): `Pairs`, what a typed bracket or quote does beside being written: it closes by itself, goes around what is
+// selected, or is typed over; and what Return and Backspace do between two.
+
+import { ClosingPair, LanguageConfig, NO_CONFIG, Pair } from "../language/config";
+import { moved } from "../text/change";
+import { fromOf, isEmpty, toOf } from "./cursors";
+import { Session, Typed } from "./session";
+
+/** One that closed by itself: it is typed over as long as a caret is in it. */
+struct Closed {
+  /** Before the opening one, and before the closing one. */
+  readonly open: i64;
+  readonly close: i64;
+}
+
+/** Says whether a place is in a text or a comment, by the grammar; without one nothing is. */
+export type Inside = (at: i64) => "string" | "comment" | null;
+
+function isWord(c: f64): bool {
+  return (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    c === 95 ||
+    (c >= 97 && c <= 122) ||
+    c > 127;
+}
+
+export class Pairs {
+  readonly #session: Session;
+  config: LanguageConfig = NO_CONFIG;
+  inside: Inside | null = null;
+  #closed: Closed[] = [];
+  readonly #stops: (() => void)[] = [];
+
+  constructor(session: Session) {
+    this.#session = session;
+    this.#stops.push(
+      session.document.onChange((change) => {
+        this.#closed = this.#closed.map(
+          (c): Closed => ({
+            open: moved(c.open, change.deltas, true),
+            close: moved(c.close, change.deltas, true),
+          }),
+        );
+      }),
+      session.onCursors(() => {
+        // Once the caret left it, it is a text like any other.
+        const { all } = this.#session.cursors;
+        this.#closed = this.#closed.filter(
+          (p) => all.some((c) => c.head > p.open && c.head <= p.close),
+        );
+      }),
+    );
+  }
+
+  end(): void {
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  #letter(at: i64): string {
+    return at < 0 ? "" : this.#session.document.slice(at, at + 1);
+  }
+
+  /** `text` was typed: true when it is done here. */
+  type(text: string): bool {
+    if (text.length !== 1) {
+      return false;
+    }
+    return this.#over(text) || this.#around(text) || this.#both(text);
+  }
+
+  /** The closing one is there already, by itself: the caret goes past it. */
+  #over(text: string): bool {
+    const s = this.#session;
+    const { all } = s.cursors;
+    const there = all.every(
+      (c) =>
+        isEmpty(c) && this.#closed.some((p) => p.close === c.head) && this.#letter(c.head) === text,
+    );
+    if (!there || s.readOnly) {
+      return false;
+    }
+    const gone = all.map((c) => c.head);
+    this.#closed = this.#closed.filter((p) => !gone.includes(p.close));
+    s.cursors = s.cursors.map((c) => ({ anchor: c.head + 1, head: c.head + 1, goal: -1.0 }));
+    return true;
+  }
+
+  /** What is selected gets it on both sides, and stays selected. */
+  #around(text: string): bool {
+    const s = this.#session;
+    const pairs: readonly Pair[] =
+      this.config.surrounding ??
+      (this.config.closing ?? []).map((p): Pair => ({ open: p.open, close: p.close }));
+    const pair = pairs.find((p) => p.open === text);
+    if (pair === undefined || s.cursors.all.some((c) => isEmpty(c))) {
+      return false;
+    }
+    return s.apply(
+      s.cursors.all.map((c): Typed => {
+        const inside = s.document.slice(fromOf(c), toOf(c));
+        const [start, end]: i64[] = [1, (inside.length as i64) + 1];
+        const back = c.head < c.anchor;
+        return {
+          from: fromOf(c),
+          to: toOf(c),
+          text: `${pair.open}${inside}${pair.close}`,
+          anchor: back ? end : start,
+          head: back ? start : end,
+        };
+      }),
+    );
+  }
+
+  /** The opening one is written with the closing one, where that is wanted at every caret. */
+  #both(text: string): bool {
+    const s = this.#session;
+    const { all } = s.cursors;
+    // ("/**" and "f(" too: the last sign of a longer one completes it.)
+    const pair = (this.config.closing ?? []).find(
+      (p) =>
+        p.open.endsWith(text) &&
+        all.every((c) => {
+          const n = (p.open.length as i64) - 1;
+          return isEmpty(c) &&
+            (n === 0 || s.document.slice(c.head - n, c.head) === p.open.slice(0, n));
+        }),
+    );
+    if (pair === undefined || !all.every((c) => this.#closes(pair, c.head))) {
+      return false;
+    }
+    const done = s.apply(
+      all.map((c): Typed => ({ from: c.head, to: c.head, text: text + pair.close, head: 1 })),
+      "type",
+    );
+    if (done) {
+      for (const c of s.cursors.all) {
+        this.#closed.push({ open: c.head - (pair.open.length as i64), close: c.head });
+      }
+    }
+    return done;
+  }
+
+  #closes(pair: ClosingPair, at: i64): bool {
+    const [before, after] = [this.#letter(at - 1), this.#letter(at)];
+    if (
+      after !== "" &&
+      after !== "\n" &&
+      after !== "\t" &&
+      !(this.config.closeBefore ?? " ").includes(after)
+    ) {
+      return false;
+    }
+    if (pair.open === pair.close) {
+      // A quote after a letter ends a text or is an apostrophe; after another quote it is the end of that.
+      if (before === pair.open || (before !== "" && isWord(before.charCodeAt(0)))) {
+        return false;
+      }
+    }
+    const where = this.inside?.(at) ?? null;
+    return where === null || !(pair.notIn ?? []).some((n) => n === where);
+  }
+
+  /** Backspace between two that belong together takes both. */
+  back(): bool {
+    const s = this.#session;
+    const { all } = s.cursors;
+    const between = all.every(
+      (c) =>
+        isEmpty(c) &&
+        this.#closed.some(
+          (p) => p.close === c.head && p.open === c.head - 1 && this.#letter(c.head) !== "",
+        ),
+    );
+    return between &&
+      s.apply(all.map((c): Typed => ({ from: c.head - 1, to: c.head + 1, text: "" })), "delete");
+  }
+
+  /** A newline: further in after an opening bracket, and with the closing one in a line of its own. */
+  breakLine(): bool {
+    const s = this.#session;
+    const { document } = s;
+    const { spaces, size } = document.indent;
+    const more = spaces ? " ".repeat(size as f64) : "\t";
+    const brackets = this.config.brackets ?? [];
+    return s.apply(
+      s.cursors.all.map((c): Typed => {
+        const { line, column } = document.positionAt(fromOf(c));
+        const text = document.line(line);
+        const before = text.slice(0, column);
+        const indent = before.slice(0, (before.length as i64) - (before.trimStart().length as i64));
+        const opened = brackets.find((b) => before.trimEnd().endsWith(b.open));
+        if (opened === undefined) {
+          return { from: fromOf(c), to: toOf(c), text: `\n${indent}` };
+        }
+        const start = `\n${indent}${more}`;
+        const closes = this.#letter(toOf(c)) === opened.close;
+        const all = closes ? `${start}\n${indent}` : start;
+        return { from: fromOf(c), to: toOf(c), text: all, head: start.length as i64 };
+      }),
+    );
+  }
+
+  /** A closing bracket that begins its line goes as far out as the line of its opening one. */
+  outdent(text: string): bool {
+    const s = this.#session;
+    const { document } = s;
+    const bracket = (this.config.brackets ?? []).find((b) => b.close === text);
+    if (bracket === undefined || !s.cursors.empty) {
+      return false;
+    }
+    const typed: Typed[] = [];
+    for (const { head } of s.cursors.all) {
+      const { line, column } = document.positionAt(head);
+      if (document.line(line).slice(0, column).trim() !== "") {
+        return false;
+      }
+      const indent = this.#indentOf(line, bracket);
+      if (indent === null) {
+        return false;
+      }
+      typed.push({ from: head - column, to: head, text: indent + text });
+    }
+    return s.apply(typed, "type");
+  }
+
+  /** The indent of the line above `line` with the bracket that is still open there; null: none is near. */
+  #indentOf(line: i64, bracket: Pair): string | null {
+    const { document } = this.#session;
+    let open: i64 = 1;
+    for (let l = line - 1; l >= 0 && l > line - 2000; l--) {
+      const text = document.line(l);
+      for (let i = (text.length as i64) - 1; i >= 0; i--) {
+        const c = text.charAt(i);
+        if (c !== bracket.open && c !== bracket.close) {
+          continue;
+        }
+        if ((this.inside?.(document.startOf(l) + i) ?? null) !== null) {
+          continue;
+        }
+        open += c === bracket.close ? 1 : -1;
+        if (open === 0) {
+          return text.slice(0, (text.length as i64) - (text.trimStart().length as i64));
+        }
+      }
+    }
+    return null;
+  }
+}

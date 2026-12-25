@@ -1,0 +1,372 @@
+// code-json (internal): the properties and values that a schema has for a place. Which keyword gives what follows
+// vscode-json-languageservice (MIT).
+
+import { Check, Looking } from "../schema/check";
+import { JsonPlace, JsonSchema } from "../schema/schema";
+import { quoted } from "../syntax/strings";
+import { ARRAY, JsonTree, NONE, OBJECT, TEXT } from "../syntax/tree";
+import { indexAt, isScalar } from "./place";
+import { JsonCompletionKind, Proposals } from "./proposals";
+import { insertOf, insertOfBody, insertOfProperty, labelOf, labelOfBody, typeOf } from "./snippet";
+
+/** So many lists around a value are written with it. */
+const DEEPEST_LIST: i64 = 5;
+
+type Words = { readonly documentation: string; readonly markdown: bool };
+
+function describe(schema: JsonSchema, id: i64): Words {
+  const markdown = schema.words(id, "markdownDescription");
+  return markdown !== ""
+    ? { documentation: markdown, markdown: true }
+    : { documentation: schema.words(id, "description"), markdown: false };
+}
+
+/** Its properties shouldn't be written any more, or aren't for everybody. */
+function isHidden(schema: JsonSchema, id: i64): bool {
+  return schema.says(id, "deprecationMessage") || schema.says(id, "doNotSuggest");
+}
+
+/** Goes through several lists at once: what `keyword` has for each of the values. */
+class Beside {
+  readonly #place: JsonPlace | null;
+  #item: i64;
+
+  constructor(place: JsonPlace | null) {
+    this.#place = place;
+    this.#item = place === null ? NONE : place.tree.first(place.node);
+  }
+
+  next(): string {
+    const item = this.#item;
+    if (this.#place === null || item < 0) {
+      return "";
+    }
+    const { tree } = this.#place;
+    this.#item = tree.next(item);
+    return tree.string(item);
+  }
+}
+
+/** Calls `each` for every value in `enum`, with what the schema says about that one. */
+function eachValue(
+  schema: JsonSchema,
+  id: i64,
+  each: (tree: JsonTree, node: i64, words: Words, detail: string, sort: string) => void,
+): void {
+  const place = schema.said(id, "enum");
+  if (place === null || !place.tree.is(place.node, ARRAY)) {
+    return;
+  }
+  const all = describe(schema, id);
+  const marked = new Beside(schema.said(id, "markdownEnumDescriptions"));
+  const words = new Beside(schema.said(id, "enumDescriptions"));
+  const details = new Beside(schema.said(id, "enumDetails"));
+  const sorts = new Beside(schema.said(id, "enumSortTexts"));
+  for (let v = place.tree.first(place.node); v >= 0; v = place.tree.next(v)) {
+    const [markdown, own] = [marked.next(), words.next()];
+    const said =
+      markdown !== ""
+        ? { documentation: markdown, markdown: true }
+        : own !== "" ? { documentation: own, markdown: false } : all;
+    each(place.tree, v, said, details.next(), sorts.next());
+  }
+}
+
+// — Properties —
+
+function addProperty(
+  to: Proposals,
+  name: string,
+  insert: string,
+  comma: string,
+  words: Words,
+  detail: string,
+  sort: string,
+): void {
+  to.add({
+    label: name,
+    kind: "property",
+    insert,
+    filter: quoted(name),
+    ...words,
+    detail,
+    sort,
+    again: insert.endsWith(`$1${comma}`),
+  });
+}
+
+/** The names that `propertyNames` lists. */
+function addNames(
+  schema: JsonSchema,
+  id: i64,
+  withValue: bool,
+  comma: string,
+  to: Proposals,
+): void {
+  if (
+    !schema.trees[schema.rules[id].source].is(schema.rules[id].node, OBJECT) || isHidden(schema, id)
+  ) {
+    return;
+  }
+  const add = (name: string, words: Words, detail: string, sort: string) => {
+    if (name !== "") {
+      addProperty(
+        to,
+        name,
+        insertOfProperty(name, null, NONE, withValue, comma),
+        comma,
+        words,
+        detail,
+        sort,
+      );
+    }
+  };
+  eachValue(
+    schema,
+    id,
+    (tree, node, words, detail, sort) => add(tree.string(node), words, detail, sort),
+  );
+  const all = describe(schema, id);
+  const examples = schema.said(id, "examples");
+  if (examples !== null) {
+    const { tree, node } = examples;
+    for (let e = tree.first(node); e >= 0; e = tree.next(e)) {
+      add(tree.string(e), all, "", "");
+    }
+  }
+  add(
+    schema.words(id, "const"),
+    all,
+    schema.words(id, "completionDetail"),
+    schema.words(id, "suggestSortText"),
+  );
+}
+
+/** The properties that `object` may have. */
+export function addProperties(
+  tree: JsonTree,
+  schema: JsonSchema,
+  object: i64,
+  withValue: bool,
+  comma: string,
+  to: Proposals,
+): void {
+  const check = new Check(tree, schema, { focus: tree.from(object), meets: object }).run();
+  for (const m of check.met) {
+    if (m.inverted) {
+      continue;
+    }
+    const rule = schema.rules[m.rule];
+    for (const { name, rule: id } of rule.properties) {
+      const own =
+        id >= 0 && schema.trees[schema.rules[id].source].is(schema.rules[id].node, OBJECT);
+      if (own && !isHidden(schema, id)) {
+        const insert = insertOfProperty(name, schema, id, withValue, comma);
+        const [detail, sort] = [
+          schema.words(id, "completionDetail"),
+          schema.words(id, "suggestSortText"),
+        ];
+        addProperty(to, name, insert, comma, describe(schema, id), detail, sort);
+      }
+    }
+    if (rule.propertyNames >= 0) {
+      addNames(schema, rule.propertyNames, withValue, comma, to);
+    }
+  }
+}
+
+// — Values —
+
+function kindOf(schema: JsonSchema, id: i64, depth: i64 = 0): JsonCompletionKind {
+  return depth === 0 && typeOf(schema, id) === "object" ? "module" : "value";
+}
+
+/** One of `defaultSnippets`. */
+function addSnippet(
+  tree: JsonTree,
+  node: i64,
+  kind: JsonCompletionKind,
+  depth: i64,
+  comma: string,
+  to: Proposals,
+): bool {
+  const body = tree.get(node, "body");
+  const text = tree.get(node, "bodyText");
+  let [label, insert, filter] = [tree.string(tree.get(node, "label")), "", ""];
+  if (body >= 0) {
+    insert = insertOfBody(tree, body, depth) + comma;
+    filter = labelOfBody(tree, body, depth);
+    label = label === "" ? filter : label;
+  } else if (tree.is(text, TEXT)) {
+    let [before, after, step] = ["", "", ""];
+    for (let i: i64 = 0; i < depth; i++) {
+      before += `${step}[\n`;
+      after = `\n${step}]${after}`;
+      step += "\t";
+    }
+    insert = before + step + tree.string(text).replaceAll("\n", `\n${step}`) + after + comma;
+    filter = insert.replaceAll("\n", "");
+    label = label === "" ? insert : label;
+  } else {
+    return false;
+  }
+  const markdown = tree.string(tree.get(node, "markdownDescription"));
+  const documentation = markdown !== "" ? markdown : tree.string(tree.get(node, "description"));
+  to.add({ label, kind, insert, filter, documentation, markdown: markdown !== "" });
+  return true;
+}
+
+/** `default`, `examples` and `defaultSnippets`, or else those of the items: then with the brackets around them. */
+function addDefaults(schema: JsonSchema, id: i64, comma: string, to: Proposals, depth: i64): void {
+  const kind = kindOf(schema, id, depth);
+  let any = false;
+  const add = (tree: JsonTree, node: i64, detail: string) => {
+    any = true;
+    to.add({
+      label: labelOf(tree, node, depth),
+      kind,
+      insert: insertOf(tree, node, depth) + comma,
+      detail,
+    });
+  };
+  const usual = schema.said(id, "default");
+  if (usual !== null) {
+    add(usual.tree, usual.node, "Default value");
+  }
+  const examples = schema.said(id, "examples");
+  if (examples !== null) {
+    for (let e = examples.tree.first(examples.node); e >= 0; e = examples.tree.next(e)) {
+      add(examples.tree, e, "");
+    }
+  }
+  const snippets = schema.said(id, "defaultSnippets");
+  if (snippets !== null) {
+    for (let s = snippets.tree.first(snippets.node); s >= 0; s = snippets.tree.next(s)) {
+      any = addSnippet(snippets.tree, s, kind, depth, comma, to) || any;
+    }
+  }
+  let items = NONE;
+  for (let [at, steps]: i64[] = [id, 0]; at >= 0 && items < 0 && steps < 32; steps++) {
+    items = schema.rules[at].prefix.length > 0 ? NONE : schema.rules[at].items;
+    at = schema.referred(at);
+  }
+  if (!any && items >= 0 && depth < DEEPEST_LIST) {
+    addDefaults(schema, items, comma, to, depth + 1);
+  }
+}
+
+/** The values that rule `id` has, and those of all that it consists of. `seen`: rules that were asked. */
+export function addValues(
+  schema: JsonSchema,
+  id: i64,
+  comma: string,
+  to: Proposals,
+  seen: Set<i64> = new Set(),
+): void {
+  if (id < 0 || seen.has(id)) {
+    return;
+  }
+  seen.add(id);
+  const kind = kindOf(schema, id);
+  const only = schema.said(id, "const");
+  if (only !== null) {
+    to.add({
+      label: labelOf(only.tree, only.node),
+      kind,
+      insert: insertOf(only.tree, only.node) + comma,
+      ...describe(schema, id),
+    });
+  }
+  eachValue(schema, id, (tree, node, words, detail, sort) => {
+    to.add({
+      label: labelOf(tree, node),
+      kind,
+      insert: insertOf(tree, node) + comma,
+      ...words,
+      detail,
+      sort,
+    });
+  });
+  addDefaults(schema, id, comma, to, 0);
+  const type = schema.said(id, "type");
+  if (type !== null && only === null && schema.said(id, "enum") === null) {
+    if (type.tree.is(type.node, TEXT)) {
+      to.types.add(type.tree.string(type.node));
+    }
+    for (let t = type.tree.first(type.node); t >= 0; t = type.tree.next(t)) {
+      to.types.add(type.tree.string(t));
+    }
+  }
+  for (let [at, steps]: i64[] = [id, 0]; at >= 0 && steps < 32; steps++) {
+    const rule = schema.rules[at];
+    for (const list of [rule.allOf, rule.anyOf, rule.oneOf]) {
+      for (const part of list) {
+        addValues(schema, part, comma, to, seen);
+      }
+    }
+    at = schema.referred(at);
+  }
+}
+
+/** The values of a property of `object`: by its name, or else by a pattern, or else as any other one. */
+function addValuesOf(
+  schema: JsonSchema,
+  rule: i64,
+  name: string,
+  comma: string,
+  to: Proposals,
+): void {
+  const { properties, patterns, patternRules, additional } = schema.rules[rule];
+  const own = properties.find((p) => p.name === name);
+  if (own !== undefined) {
+    addValues(schema, own.rule, comma, to);
+    return;
+  }
+  let any = false;
+  for (const [i, pattern] of patterns.entries()) {
+    if (schema.patterns[pattern]?.test(name) ?? false) {
+      any = true;
+      addValues(schema, patternRules[i as i64], comma, to);
+    }
+  }
+  if (!any) {
+    addValues(schema, additional, comma, to);
+  }
+}
+
+/** The values for a property `name` of `holder`, or for an item of it when that is an array. */
+export function addValuesAt(
+  tree: JsonTree,
+  schema: JsonSchema,
+  holder: i64,
+  name: string | null,
+  /** The value that is being written, which says nothing about what may be there. */
+  without: i64,
+  at: i64,
+  comma: string,
+  to: Proposals,
+): void {
+  const looking: Looking = { focus: tree.from(holder), without, meets: holder };
+  for (const m of new Check(tree, schema, looking).run().met) {
+    if (m.inverted) {
+      continue;
+    }
+    const rule = schema.rules[m.rule];
+    if (name !== null) {
+      addValuesOf(schema, m.rule, name, comma, to);
+    } else {
+      if (rule.unique) {
+        const there: Set<string> = new Set();
+        for (let i = tree.first(holder); i >= 0; i = tree.next(i)) {
+          if (isScalar(tree, i)) {
+            there.add(labelOf(tree, i));
+          }
+        }
+        to.hidden = there;
+      }
+      const index = indexAt(tree, holder, at);
+      addValues(schema, index < rule.prefix.length ? rule.prefix[index] : rule.items, comma, to);
+      to.hidden = null;
+    }
+  }
+}

@@ -1,0 +1,455 @@
+// code: `EditorView`, a session as one sees it: which lines are in view, where a place of the text is and what is at a point, and
+// how it is painted. It lies in one of core's scrollers, which gives it the wheel, fingers, bars and keys of that.
+//
+// Points are counted from the top left corner of the element that shows the text; the gutter is another one beside it.
+
+import { elements, Place } from "velvet-core";
+import { NONE } from "velvet-layout";
+import { Scene } from "velvet-scene";
+import { Session } from "../edit/session";
+import { Folds } from "../folding/folds";
+import { Nesting } from "../folding/nesting";
+import { Change } from "../text/change";
+import { Guides } from "./guides";
+import { Heights } from "./heights";
+import { Insert, NO_WRAP, Wrap } from "./line";
+import { Lines } from "./lines";
+import { DARK_COLORS, EditorColors, Ink, ink } from "./look";
+import { Marks } from "./marks";
+import { paintText } from "./paint";
+import { Ruler } from "./ruler";
+import { coverOf, Stuck, stuckAt } from "./sticky";
+import { Typeface } from "./typeface";
+
+/** The first of `EditorView.inks`: plain letters, what an input method composes, and what is put into a line. */
+export const TEXT: i32 = 0;
+export const COMPOSED: i32 = 1;
+export const HINT: i32 = 2;
+export const OWN_INKS: i64 = 3;
+
+/** How wide the caret is. */
+export const CARET: f64 = 2.0;
+/** Free to the right of the caret when it is brought into view, in letters. */
+const AHEAD: f64 = 3.0;
+
+export type ViewOptions = {
+  type?: Typeface;
+  /** Lines go on in another row where there is no more room (false). */
+  wordWrap?: bool;
+  /** The last line can be scrolled up to the top (true). */
+  scrollBeyondLastLine?: bool;
+};
+
+/** A place in the text; `upstream`: at the end of a row, not at the start of the next one. */
+export struct Found {
+  readonly at: i64;
+  readonly upstream: bool;
+}
+
+/** A caret as it stands: `y` is the top of its row. */
+export struct Standing {
+  readonly x: f64;
+  readonly y: f64;
+  readonly line: i64;
+  readonly row: i64;
+}
+
+/** What an input method composes at the main caret: `to` is where the caret is in it. */
+export struct Composing {
+  readonly text: string;
+  readonly to: i64;
+}
+
+/** What a scroller is asked for here; core's own fits. */
+interface Scrolls {
+  readonly place: Place;
+}
+
+export class EditorView {
+  readonly session: Session;
+  readonly lines: Lines;
+  readonly heights: Heights;
+  /** What the line at the top is in. */
+  readonly nesting: Nesting;
+  readonly guides: Guides;
+  readonly ruler: Ruler = new Ruler();
+  /** The first lines of that stay in sight. */
+  sticky: bool = true;
+  stuck: readonly Stuck[] = [];
+  colors: EditorColors = DARK_COLORS;
+  /** What `Run.look` names; the first are `TEXT`, `COMPOSED` and `HINT`. */
+  inks: readonly Ink[] = [];
+  /** The element that shows the text, and the one with the line numbers. */
+  content: Place | null = null;
+  gutter: Place | null = null;
+  /** It has the focus, and the window the keyboard. */
+  focused: bool = false;
+  lit: bool = true;
+  /** What is folded away; null: nothing can be. */
+  folds: Folds | null = null;
+  /** The pointer is beside the text: all arrows of folds are seen. */
+  #beside: bool = false;
+  /** The main caret is at the end of a row. */
+  upstream: bool = false;
+  #type: Typeface;
+  #wordWrap: bool;
+  #beyond: bool;
+  #composing: Composing | null = null;
+  /** The widest line that was seen. */
+  #widest: f64 = 0.0;
+  /** What the elements were told of their sizes. */
+  #size: Sized = { wide: -1.0, high: -1.0, gutter: -1.0 };
+  /** What is in view: the first line, and how much is above the view of what is there. */
+  #top: i64 = 0;
+  #into: f64 = 0.0;
+  #at: f64 = 0.0;
+  #seen: Seen = { width: 0.0, height: 0.0 };
+  #wraps: f64 = -1.0;
+  #reveal: bool = false;
+  /** What it shows is another when these differ. */
+  #version: i64 = 1;
+  #painted: i64 = 0;
+  #marks: readonly Marks[] = [];
+  #arranged: readonly (() => void)[] = [];
+  readonly #stop: () => void;
+
+  constructor(session: Session, options: ViewOptions = {}) {
+    this.session = session;
+    this.#type = options.type ?? new Typeface();
+    this.#wordWrap = options.wordWrap ?? false;
+    this.#beyond = options.scrollBeyondLastLine ?? true;
+    this.lines = new Lines(session.document, this.#type);
+    this.nesting = new Nesting(session.document);
+    this.guides = new Guides(new Nesting(session.document));
+    this.heights = new Heights(session.document.lineCount, this.#type.lineHeight);
+    this.lines.shape(this.#type, session.document.indent.size, NO_WRAP);
+    this.paint(DARK_COLORS, []);
+    this.#stop = session.document.onChange((change) => this.#follow(change));
+  }
+
+  /** It ends; the session doesn't. */
+  end(): void {
+    this.#stop();
+    this.content = null;
+    this.gutter = null;
+  }
+
+  get wordWrap(): bool {
+    return this.#wordWrap;
+  }
+
+  get type(): Typeface {
+    return this.#type;
+  }
+
+  /** Colours, and the inks after the view's own. */
+  paint(colors: EditorColors, inks: readonly Ink[]): void {
+    this.colors = colors;
+    const { text, number } = colors;
+    this.inks = [
+      ink(text),
+      { color: text, style: 0, underline: true, strike: false },
+      ink(number),
+      ...inks,
+    ];
+    this.stir();
+  }
+
+  /** Other letters, or wrapping. */
+  shape(options: ViewOptions): void {
+    this.#type = options.type ?? this.#type;
+    this.#wordWrap = options.wordWrap ?? this.#wordWrap;
+    this.#beyond = options.scrollBeyondLastLine ?? this.#beyond;
+    this.heights.lineHeight = this.#type.lineHeight;
+    this.#wraps = -1.0;
+    this.#widest = 0.0;
+    this.nesting.forget();
+    this.guides.nesting.forget();
+    this.lines.shape(this.#type, this.session.document.indent.size, NO_WRAP);
+    this.touch();
+  }
+
+  // — When it changes —
+
+  /** It looks different, and all is where it was. */
+  stir(): void {
+    this.#version += 1;
+  }
+
+  /** Lines may be elsewhere: it is laid out again. */
+  touch(): void {
+    this.stir();
+    const p = this.content;
+    if (p !== null && elements.alive(p)) {
+      elements.tree.touch(p.id);
+      elements.dirty = true;
+    }
+  }
+
+  /** Brings the main caret into view, in the next frame. */
+  reveal(): void {
+    this.#reveal = true;
+    this.touch();
+  }
+
+  get beside(): bool {
+    return this.#beside;
+  }
+
+  set beside(to: bool) {
+    if (to !== this.#beside) {
+      this.#beside = to;
+      this.stir();
+    }
+  }
+
+  /** What it painted last isn't what it shows. */
+  get stale(): bool {
+    return this.#version !== this.#painted;
+  }
+
+  #follow(change: Change): void {
+    this.lines.follow(change.deltas);
+    this.heights.follow(change.deltas);
+    this.nesting.follow(change.deltas);
+    this.guides.nesting.follow(change.deltas);
+    const marks = this.#marks;
+    for (const m of marks) {
+      m.follow(change.deltas);
+    }
+    for (const { start, end, newlines } of change.deltas) {
+      if (end.line < this.#top) {
+        this.#top += newlines - (end.line - start.line);
+      }
+    }
+    this.touch();
+  }
+
+  /** What is being composed; null: nothing. */
+  get composing(): Composing | null {
+    return this.#composing;
+  }
+
+  set composing(to: Composing | null) {
+    this.#composing = to;
+    const { line, column } = this.session.document.positionAt(this.session.cursors.first.head);
+    const none: Insert[] = [];
+    this.lines.put(line, to === null ? none : [{ column, text: to.text, look: COMPOSED }]);
+    this.reveal();
+  }
+
+  // — Places —
+
+  /** The caret at `at`, whether its line is in view or not. */
+  standing(at: i64, upstream: bool = false): Standing {
+    const { line, column } = this.session.document.positionAt(at);
+    const { layout } = this.lines.at(line);
+    const c = this.#composing;
+    const composed =
+      c !== null && at === this.session.cursors.first.head && layout.inserts.length > 0;
+    const { row, x } =
+      composed ? layout.insertPlace(0, c?.to ?? 0) : layout.placeOf(column, upstream);
+    return { x, y: this.heights.top(line) + (row as f64) * this.#type.lineHeight, line, row };
+  }
+
+  /** The place nearest to a point. */
+  find(x: f64, y: f64): Found {
+    const line = this.heights.lineAt(y);
+    const row = Math.floor((y - this.heights.top(line)) / this.#type.lineHeight) as i64;
+    return this.findIn(line, row, x);
+  }
+
+  /** The same in a row of a line, or the nearest one it has. */
+  findIn(line: i64, row: i64, x: f64): Found {
+    const { layout } = this.lines.at(line);
+    const r = row < 0 ? 0 as i64 : row >= layout.rows ? layout.rows - 1 : row;
+    const column = layout.columnAt(r, x);
+    const upstream = r + 1 < layout.rows && column === layout.end(r);
+    return { at: this.session.document.startOf(line) + column, upstream };
+  }
+
+  /** How many rows are in view. */
+  get page(): i64 {
+    const rows = Math.floor(this.#seen.height / this.#type.lineHeight) as i64;
+    return rows > 1 ? rows : 1;
+  }
+
+  /** How far the text is scrolled up, and how much of it is in view. */
+  get scrolled(): f64 {
+    return this.#at;
+  }
+
+  get seen(): Seen {
+    return this.#seen;
+  }
+
+  // — After a layout —
+
+  /** So wide are the line numbers, with the room around them. */
+  get gutterWidth(): f64 {
+    const digits = `${this.heights.count}`.length;
+    return (Math.max(digits as f64, 3.0) + 4.0) * this.#type.advance;
+  }
+
+  /**
+   * Lays out the lines in view of `scroller`, and keeps the first of them where it is as the heights above it are found. True:
+   * the elements have other sizes.
+   */
+  arrange(scroller: Scrolls): bool {
+    const [p, s] = [this.content, elements.scroller(scroller.place.id)];
+    if (p === null || s === null || !elements.alive(p)) {
+      return false;
+    }
+    const gutter = this.gutter === null ? 0.0 : this.gutterWidth;
+    const width = Math.max(0.0, s.x.view - gutter);
+    this.#seen = { width, height: s.y.view };
+    this.#fit(width);
+    if (s.y.at !== this.#at) {
+      this.#hold(s.y.at);
+    }
+    let at = this.heights.top(this.#top) + this.#into;
+    for (let again = true; again;) {
+      if (this.#reveal) {
+        at = this.#toCaret(at);
+        this.#hold(at);
+      }
+      again = this.#lay(at);
+      at = this.heights.top(this.#top) + this.#into;
+    }
+    const end = this.#beyond ? Math.max(0.0, s.y.view - this.#type.lineHeight) : 0.0;
+    const high = Math.max(this.heights.total + end, s.y.view);
+    const room = this.#wraps < Infinity ? 0.0 : this.#widest + AHEAD * this.#type.advance;
+    const wide = Math.max(width, room);
+    const size = this.#size;
+    if (size.wide !== wide || size.high !== high || size.gutter !== gutter) {
+      this.#size = { wide, high, gutter };
+      this.#tell(p, wide, high, gutter);
+      s.y.at = at;
+      this.#at = at;
+      return true;
+    }
+    s.y.go(at);
+    if (s.y.at !== at) {
+      this.#hold(s.y.at);
+    }
+    this.#at = s.y.at;
+    this.stuck = stuckAt(this, this.#at);
+    const arranged = this.#arranged;
+    for (const told of arranged) {
+      told();
+    }
+    if (this.#reveal) {
+      this.#reveal = false;
+      const { x } = this.standing(this.session.cursors.first.head, this.upstream);
+      const more = AHEAD * this.#type.advance;
+      s.x.go(s.toSee(p.id, false, x + gutter, more, "nearest"));
+    }
+    return false;
+  }
+
+  /** Calls `listener` after each layout: other lines may be in view. */
+  onArranged(listener: () => void): () => void {
+    this.#arranged = [...this.#arranged, listener];
+    return () => {
+      this.#arranged = this.#arranged.filter((l) => l !== listener);
+    };
+  }
+
+  #tell(p: Place, wide: f64, high: f64, gutter: f64): void {
+    elements.setAttribute(p.id, "style", { width: wide, height: high, shrink: 0.0 });
+    const g = this.gutter;
+    if (g !== null && elements.alive(g)) {
+      const style = { width: gutter, height: high, shrink: 0.0, sticks: "left" };
+      elements.setAttribute(g.id, "style", style);
+    }
+  }
+
+  #fit(width: f64): void {
+    const wraps = this.#wordWrap ? Math.max(1.0, width - this.#type.advance) : Infinity;
+    if (wraps === this.#wraps) {
+      return;
+    }
+    this.#wraps = wraps;
+    const wrap: Wrap = wraps === Infinity ? NO_WRAP : { width: wraps, indent: 0 };
+    this.lines.shape(this.#type, this.session.document.indent.size, wrap);
+    this.heights.wrap(this.#wordWrap);
+  }
+
+  #hold(at: f64): void {
+    this.#top = this.heights.lineAt(at);
+    this.#into = at - this.heights.top(this.#top);
+  }
+
+  /** From `at`, no further than the main caret's row needs. */
+  #toCaret(at: f64): f64 {
+    const { head } = this.session.cursors.first;
+    const line = this.session.document.lineAt(head);
+    const _ = this.heights.setRows(line, this.lines.at(line).layout.rows);
+    const { y } = this.standing(head, this.upstream);
+    const least = y + this.#type.lineHeight - this.#seen.height;
+    const above = Math.max(0.0, y - coverOf(this, line));
+    return above < at ? above : least > at ? least : at;
+  }
+
+  /** The lines in view from `at` on are laid out. True when one of them has other rows than it was taken to have. */
+  #lay(at: f64): bool {
+    let other = false;
+    const { paints } = this.lines;
+    paints?.begin();
+    const end = at + this.#seen.height;
+    let line = this.heights.lineAt(at);
+    let y = this.heights.top(line);
+    while (line < this.heights.count && y < end) {
+      paints?.ready(line);
+      const { layout } = this.lines.at(line);
+      other = this.heights.setRows(line, layout.rows) || other;
+      this.#widest = Math.max(this.#widest, layout.width);
+      y += (layout.rows as f64) * this.#type.lineHeight;
+      line = this.heights.shownFrom(line + 1);
+    }
+    return other;
+  }
+
+  // — What is marked —
+
+  /** The sets of ranges it paints, those of a lower level first. */
+  get marks(): readonly Marks[] {
+    return this.#marks;
+  }
+
+  /** Paints them from now on; what it gives takes them away. */
+  addMarks(marks: Marks): () => void {
+    this.#marks = [...this.#marks, marks].sort((a, b) => (a.level - b.level) as f64);
+    this.stir();
+    return () => {
+      this.#marks = this.#marks.filter((m) => m !== marks);
+      this.stir();
+    };
+  }
+
+  // — Painting —
+
+  /** `x`, `y`: the corner of the element that shows the text. */
+  draw(s: Scene, x: f64, y: f64): void {
+    this.#painted = this.#version;
+    paintText(this, s, x, y, this.#size.wide);
+  }
+}
+
+struct Sized {
+  readonly wide: f64;
+  readonly high: f64;
+  readonly gutter: f64;
+}
+
+/** How much of the text is in view, in points. */
+export struct Seen {
+  readonly width: f64;
+  readonly height: f64;
+}
+
+/** The scroller that `place` lies in; null: none. */
+export function scrollerOf(place: Place): Place | null {
+  const parent = elements.alive(place) ? elements.tree.parent[place.id] : NONE;
+  return parent === NONE ? null : elements.named(parent);
+}

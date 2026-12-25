@@ -1,0 +1,211 @@
+// textmate (internal): `Scanner`, which looks for many patterns at once: the match that begins first, and of those that begin at
+// one place the one whose pattern stands first.
+
+import { Pool } from "./pool";
+import { ROW } from "./program";
+import { Text } from "./text";
+
+/** Of `#tables`: no list was made yet. */
+const NOT_MADE: i32 = -1;
+
+export class Scanner {
+  readonly #pool: Pool;
+  /** The patterns' numbers in the pool. */
+  readonly ids: readonly i32[];
+  /** For each byte the class of a character before, and of one after: characters that no pattern tells from each other. */
+  #before: u8[] = [];
+  #next: u8[] = [];
+  #classes: i64 = 0;
+  /** Of each class one symbol. */
+  #beforeSymbols: i64[] = [];
+  #nextSymbols: i64[] = [];
+  /** For each pair of classes where in `#lists` the patterns stand that can match there: their count, then their places in `ids`. */
+  readonly #tables: i32[] = [];
+  readonly #lists: i32[] = [];
+  /** Where the match begins that `find` has found; the pool's matcher has the rest. */
+  at: i32 = -1;
+
+  // What `findAhead` has asked the last time, and what `find` said:
+  #stamp: i32 = -1;
+  #from: i32 = 0;
+  #searchStart: i32 = -1;
+  #textStart: i32 = -1;
+  #found: i32 = -1;
+  /** A pattern has `\G` or `\A` in it. */
+  #asksStart: bool = false;
+  /** A pattern is tried where a search begins, and not at each place after it: then a search from another place is another. */
+  #isTiedToStart: bool = false;
+
+  constructor(pool: Pool, ids: readonly i32[]) {
+    this.#pool = pool;
+    this.ids = ids;
+  }
+
+  /**
+   * As `find`, for a scanner that is asked again and again in one line while others match before it: it answers from what it has
+   * found the last time, where that is still ahead.
+   */
+  findAhead(text: Text, from: i32, searchStart: i32, textStart: i32): i32 {
+    const isKnown =
+      text.stamp === this.#stamp &&
+      this.#from <= from &&
+      (this.#found < 0 || this.at >= from) &&
+      (!this.#asksStart || (searchStart === this.#searchStart && textStart === this.#textStart));
+    if (isKnown) {
+      if (this.#found >= 0) {
+        // Others have matched since: the matcher has their groups.
+        const matcher = this.#pool.matcher;
+        matcher.searchStart = searchStart;
+        matcher.textStart = textStart;
+        this.#pool.matchAt(this.ids[this.#found], text, this.at);
+      }
+      return this.#found;
+    }
+    this.#found = this.find(text, from, searchStart, textStart);
+    this.#stamp = text.stamp;
+    this.#from = this.#isTiedToStart ? 0x7fffffff : from;
+    this.#searchStart = searchStart;
+    this.#textStart = textStart;
+    return this.#found;
+  }
+
+  /**
+   * The place in `ids` of the pattern that matches first from byte `from` on, or -1. `searchStart` is where `\G` matches and
+   * `textStart` where `\A` does, -1 for nowhere.
+   */
+  find(text: Text, from: i32, searchStart: i32, textStart: i32): i32 {
+    if (this.#next.length === 0) {
+      this.#classify();
+    }
+    const pool = this.#pool;
+    pool.matcher.searchStart = searchStart;
+    pool.matcher.textStart = textStart;
+    const [bytes, before, next, tables, lists] = [
+      text.bytes,
+      this.#before,
+      this.#next,
+      this.#tables,
+      this.#lists,
+    ];
+    const classes = this.#classes;
+    const last = text.length as i64;
+    let row = ((from === 0 ? before[ROW - 1] : before[bytes[from - 1]]) as i64) * classes;
+    for (let at = from as i64; at <= last; at++) {
+      const b = bytes[at];
+      const cell = row + (next[b] as i64);
+      row = (before[b] as i64) * classes;
+      let list = tables[cell];
+      if (list < 0) {
+        list = this.#listOf(cell);
+      }
+      const count = lists[list];
+      for (let i = list + 1; i <= list + count; i++) {
+        const id = this.ids[lists[i]];
+        if (
+          pool.canBeIn(id, text) &&
+          pool.isAhead(id, text, at as i32) &&
+          pool.isTriedAt(id, text, at as i32, from) &&
+          pool.matchAt(id, text, at as i32) >= 0
+        ) {
+          this.at = at as i32;
+          return lists[i];
+        }
+      }
+      if (pool.matcher.fuel < 0) {
+        return -1;
+      }
+    }
+    return -1;
+  }
+
+  #classify(): void {
+    const pool = this.#pool;
+    for (const id of this.ids) {
+      pool.ready(id);
+      const source = pool.source[id];
+      this.#asksStart = this.#asksStart || source.includes("\\G") || source.includes("\\A");
+      this.#isTiedToStart = this.#isTiedToStart || pool.once[id] !== 0;
+    }
+    const before = classesOf(this.ids, (id, symbol) => pool.before[id].has(symbol));
+    const next = classesOf(this.ids, (id, symbol) => pool.first[id].has(symbol));
+    this.#beforeSymbols = before.symbols;
+    this.#nextSymbols = next.symbols;
+    this.#before = before.row;
+    this.#next = next.row;
+    // A byte inside a character is where nothing begins: a class of its own.
+    const inside = this.#nextSymbols.length as u8;
+    this.#nextSymbols.push(-1);
+    for (let b: i64 = 0x80; b < 0xc0; b++) {
+      this.#next[b] = inside;
+    }
+    this.#classes = this.#nextSymbols.length;
+    for (let i: i64 = 0; i < this.#classes * this.#beforeSymbols.length; i++) {
+      this.#tables.push(NOT_MADE);
+    }
+  }
+
+  /** Makes the list of the patterns for cell `cell` of the table, in their order. */
+  #listOf(cell: i64): i32 {
+    const pool = this.#pool;
+    const before = this.#beforeSymbols[Math.trunc(cell / this.#classes) as i64];
+    const next = this.#nextSymbols[cell % this.#classes];
+    const start = this.#lists.length as i32;
+    this.#lists.push(0);
+    for (let i: i32 = 0; next >= 0 && i < this.ids.length; i++) {
+      const id = this.ids[i];
+      if (pool.first[id].has(next) && pool.before[id].has(before)) {
+        this.#lists.push(i);
+        this.#lists[start]++;
+      }
+    }
+    this.#tables[cell] = start;
+    return start;
+  }
+}
+
+struct Classes {
+  /** For each byte its class. */
+  row: u8[];
+  /** For each class a symbol that is in it. */
+  symbols: i64[];
+}
+
+/** Puts symbols that `has` answers alike for every pattern into one class: splits the classes, pattern by pattern. */
+function classesOf(ids: readonly i32[], has: (id: i32, symbol: i64) => bool): Classes {
+  const classOf: i32[] = [];
+  for (let s: i64 = 0; s < 130; s++) {
+    classOf.push(0);
+  }
+  let count: i32 = 1;
+  for (const id of ids) {
+    const split: i32[] = [];
+    const seen: i32[] = [];
+    for (let c: i32 = 0; c < count; c++) {
+      split.push(-1);
+      seen.push(-1);
+    }
+    for (let s: i64 = 0; s < 130; s++) {
+      const c = classOf[s];
+      const answer: i32 = has(id, s) ? 1 : 0;
+      if (seen[c] < 0) {
+        seen[c] = answer;
+      } else if (seen[c] !== answer) {
+        if (split[c] < 0) {
+          split[c] = count;
+          count++;
+        }
+        classOf[s] = split[c];
+      }
+    }
+  }
+  const symbols: i64[] = [];
+  const row: u8[] = [];
+  for (let c: i32 = 0; c < count; c++) {
+    symbols.push(classOf.indexOf(c) as i64);
+  }
+  for (let b: i64 = 0; b < ROW; b++) {
+    const symbol: i64 = b < 128 ? b : b < ROW - 1 ? 128 : 129;
+    row.push(classOf[symbol] as u8);
+  }
+  return { row, symbols };
+}

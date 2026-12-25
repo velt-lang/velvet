@@ -1,0 +1,229 @@
+// code (internal): `Heights`, where each line of a document is from its top: with lines that are folded away, lines in several
+// rows, and room between lines for what isn't text (a code lens, a peek, the other side's lines in a diff).
+//
+// Without wrapping it is arithmetic, and costs what there are of folds and gaps: nothing is kept for each line.
+
+import { Delta } from "../text/change";
+import { Wraps } from "./wraps";
+
+/** Lines that aren't shown: from `from` up to, not including, `to`. */
+export struct Hidden {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/** Room above `line`; below the last one when that is the number of lines. */
+export struct Gap {
+  readonly line: i64;
+  readonly height: f64;
+  /** Whose it is. */
+  readonly id: i64;
+}
+
+export class Heights {
+  #lineHeight: f64;
+  #count: i64;
+  #wraps: Wraps | null = null;
+  /** In their order, none over or at another. */
+  #hidden: readonly Hidden[] = [];
+  /** How many rows those before each have. */
+  #hiddenRows: i64[] = [];
+  /** In the order of their lines. */
+  #gaps: readonly Gap[] = [];
+  /** How high those before each are; one in hidden lines has no height. */
+  #gapSums: f64[] = [0.0];
+  #stale: bool = false;
+
+  constructor(count: i64, lineHeight: f64) {
+    this.#count = count;
+    this.#lineHeight = lineHeight;
+  }
+
+  get count(): i64 {
+    return this.#count;
+  }
+
+  get lineHeight(): f64 {
+    return this.#lineHeight;
+  }
+
+  set lineHeight(to: f64) {
+    this.#lineHeight = to;
+  }
+
+  /** Whether lines may have several rows. All are taken to have one again. */
+  wrap(on: bool): void {
+    this.#wraps = on ? new Wraps(this.#count) : null;
+    this.#stale = true;
+  }
+
+  get hidden(): readonly Hidden[] {
+    return this.#hidden;
+  }
+
+  /** In any order; those that meet become one. The first line can't be hidden: there would be nothing to open it at. */
+  set hidden(all: readonly Hidden[]) {
+    const joined: Hidden[] = [];
+    for (const h of [...all].sort((a, b) => (a.from - b.from) as f64)) {
+      const from = h.from < 1 ? 1 as i64 : h.from;
+      const to = h.to > this.#count ? this.#count : h.to;
+      const last = joined.at(-1);
+      if (from >= to) {
+        continue;
+      }
+      if (last !== undefined && from <= last.to) {
+        joined[joined.length - 1] = { from: last.from, to: to > last.to ? to : last.to };
+      } else {
+        joined.push({ from, to });
+      }
+    }
+    this.#hidden = joined;
+    this.#stale = true;
+  }
+
+  get gaps(): readonly Gap[] {
+    return this.#gaps;
+  }
+
+  set gaps(all: readonly Gap[]) {
+    this.#gaps = [...all].sort((a, b) => (a.line - b.line) as f64);
+    this.#stale = true;
+  }
+
+  /** A line was laid out: true when others move by that. */
+  setRows(line: i64, rows: i64): bool {
+    const other = this.#wraps?.set(line, rows) ?? false;
+    this.#stale = this.#stale || other;
+    return other;
+  }
+
+  rows(line: i64): i64 {
+    return this.#wraps?.at(line) ?? 1;
+  }
+
+  /** The document was changed. */
+  follow(deltas: readonly Delta[]): void {
+    for (let i = (deltas.length as i64) - 1; i >= 0; i--) {
+      const { start, end, newlines } = deltas[i];
+      const gone = end.line - start.line;
+      const by = newlines - gone;
+      this.#wraps?.replace(start.line, gone + 1, newlines + 1);
+      this.#count += by;
+      if (by === 0 && gone === 0) {
+        continue;
+      }
+      const to = (line: i64): i64 =>
+        line <= start.line ? line : line > end.line ? line + by : start.line + 1;
+      this.#gaps = this.#gaps.map((g): Gap => ({ ...g, line: to(g.line) }));
+      this.hidden = this.#hidden.map((h): Hidden => ({ from: to(h.from), to: to(h.to) }));
+    }
+    this.#stale = true;
+  }
+
+  #sum(): void {
+    if (!this.#stale) {
+      return;
+    }
+    this.#stale = false;
+    let rows: i64 = 0;
+    this.#hiddenRows = [];
+    const hidden = this.#hidden;
+    for (const h of hidden) {
+      this.#hiddenRows.push(rows);
+      rows += this.#raw(h.to) - this.#raw(h.from);
+    }
+    let high = 0.0;
+    this.#gapSums = [0.0];
+    const gaps = this.#gaps;
+    for (const g of gaps) {
+      high += this.isHidden(g.line) ? 0.0 : g.height;
+      this.#gapSums.push(high);
+    }
+  }
+
+  /** The rows before `line` if none were hidden. */
+  #raw(line: i64): i64 {
+    return this.#wraps?.before(line) ?? line;
+  }
+
+  /** The last of the hidden stretches that begins at `line` or before it; -1: none. */
+  #stretch(line: i64): i64 {
+    let [low, high]: i64[] = [-1, (this.#hidden.length as i64) - 1];
+    while (low < high) {
+      const middle = (low + high + 1) / 2;
+      if (this.#hidden[middle].from <= line) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
+  isHidden(line: i64): bool {
+    const s = this.#stretch(line);
+    return s >= 0 && line < this.#hidden[s].to;
+  }
+
+  /** The next line that is shown, from `line` on; the number of lines when there is none. */
+  shownFrom(line: i64): i64 {
+    const s = this.#stretch(line);
+    return s >= 0 && line < this.#hidden[s].to ? this.#hidden[s].to : line;
+  }
+
+  /** The last line that is shown, up to `line`. */
+  shownTo(line: i64): i64 {
+    const s = this.#stretch(line);
+    return s >= 0 && line < this.#hidden[s].to ? this.#hidden[s].from - 1 : line;
+  }
+
+  /** How many gaps are above `line` or before that. */
+  #gapsTo(line: i64): i64 {
+    let [low, high]: i64[] = [0, this.#gaps.length as i64];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (this.#gaps[middle].line <= line) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+
+  /** Where the first row of `line` begins, under the gaps above it; of a hidden one, where it would. */
+  top(line: i64): f64 {
+    this.#sum();
+    let rows = this.#raw(line);
+    const s = this.#stretch(line);
+    if (s >= 0) {
+      const h = this.#hidden[s];
+      rows -= this.#hiddenRows[s] + this.#raw(line < h.to ? line : h.to) - this.#raw(h.from);
+    }
+    return (rows as f64) * this.#lineHeight + this.#gapSums[this.#gapsTo(line)];
+  }
+
+  /** Where gap `i` begins. */
+  gapTop(i: i64): f64 {
+    const { line } = this.#gaps[i];
+    return this.top(line) - (this.#gapSums[this.#gapsTo(line)] - this.#gapSums[i]);
+  }
+
+  get total(): f64 {
+    return this.top(this.#count);
+  }
+
+  /** The line at `y`: in a gap the one above it, over the first line that, and under the last one that. */
+  lineAt(y: f64): i64 {
+    let [low, high]: i64[] = [0, this.#count - 1];
+    while (low < high) {
+      const middle = (low + high + 1) / 2;
+      if (this.top(middle) <= y) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return this.shownTo(low);
+  }
+}
