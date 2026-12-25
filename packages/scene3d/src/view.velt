@@ -63,6 +63,11 @@ export class View {
   #seen: Seen = new Seen();
   #bound: Bound = new Bound();
   #plainBound: Bound = new Bound();
+  #depthBound: Bound = new Bound();
+  /** How open all places of the picture are, and another number when that is another texture. */
+  #open: Texture | null = null;
+  #openEpoch: i64 = 0;
+  #lens: Mat4 = Mat4.identity;
   /** By what a mirror shows. */
   #glasses: Glassed[] = [];
   /** Another number when the lamps' buffer is another. */
@@ -104,6 +109,7 @@ export class View {
     const end = endless ? this.#reach(position, forward, camera.near) : 0.0;
     const back = turn.inverse();
     const whole = camera.lens((target.width as f64) / (target.height as f64), end);
+    this.#lens = whole;
     const toClip = whole * Mat4.compose(back.rotate(-position), back, ONE);
     const d = this.#view.data;
     [d[LENS], d[LENS + 1]] = [whole.z.z as f32, whole.w.z as f32];
@@ -241,13 +247,41 @@ export class View {
     this.#sky.send();
   }
 
-  /** What every surface's shader reads, for the group 0 of `p`; if it is `bent`, the bones too. */
-  bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler, bent: bool): Bindings {
-    return this.#bindings(this.#bound, p, memory, split, smoothly, bent ? memory.bones : null);
+  /** From what is in front of the camera to the last picture. */
+  get lens(): Mat4 {
+    return this.#lens;
+  }
+
+  /** What ambient occlusion found for this picture, or null: then nothing here holds on to it. */
+  opens(open: Texture | null): void {
+    if (this.#open !== open) {
+      this.#open = open;
+      this.#openEpoch += 1;
+    }
+  }
+
+  /** What every surface's shader reads, for the group 0 of `p`; if it is `bent`, the bones too; `occluded`: `isOccluded`. */
+  bindings(
+    p: Pipeline,
+    memory: Memory,
+    split: Texture,
+    smoothly: Sampler,
+    bent: bool,
+    occluded: bool,
+  ): Bindings {
+    const last = bent ? memory.bones : null;
+    return this.#bindings(this.#bound, p, memory, split, smoothly, last, occluded);
   }
 
   /** The same for one that wears a flat mirror, which shows `glass`. */
-  glassy(glass: Texture, p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler): Bindings {
+  glassy(
+    glass: Texture,
+    p: Pipeline,
+    memory: Memory,
+    split: Texture,
+    smoothly: Sampler,
+    occluded: bool,
+  ): Bindings {
     let have: Glassed | null = null;
     for (const g of this.#glasses) {
       if (g.glass === glass) {
@@ -260,7 +294,7 @@ export class View {
       this.#glasses.push(g);
     }
     g.used = true;
-    return this.#bindings(g.bound, p, memory, split, smoothly, glass);
+    return this.#bindings(g.bound, p, memory, split, smoothly, glass, occluded);
   }
 
   /** Lets go of what is bound with pictures that weren't in the last one: they may be gone. */
@@ -291,10 +325,12 @@ export class View {
     split: Texture,
     smoothly: Sampler,
     last: Resource | null,
+    occluded: bool,
   ): Bindings {
     const shadows = this.#from;
     // Each only grows, so no two sets of buffers have one sum.
-    const epoch = memory.epoch + this.#seen.epoch + this.#lampsEpoch + shadows.epoch;
+    const epoch =
+      memory.epoch + this.#seen.epoch + this.#lampsEpoch + shadows.epoch + this.#openEpoch;
     const have = bound.get(p, epoch);
     if (have !== null) {
       return have;
@@ -316,7 +352,30 @@ export class View {
       shadows.spotMaps,
       shadows.nearer,
     ];
-    return bound.keep(p, p.bind(0, last === null ? all : [...all, last]));
+    const open = this.#open;
+    if (occluded && open !== null) {
+      all.push(open);
+    }
+    if (last !== null) {
+      all.push(last);
+    }
+    return bound.keep(p, p.bind(0, all));
+  }
+
+  /** What a shader of `depthOf` reads, for the group 0 of `p`: the `View` begins with what makes a place one of the picture. */
+  deep(p: Pipeline, memory: Memory, holes: bool, bent: bool): Bindings {
+    const have = this.#depthBound.get(p, memory.epoch + this.#seen.epoch);
+    if (have !== null) {
+      return have;
+    }
+    const all: Resource[] = [this.#view.buffer, memory.objects, this.#seen.buffer];
+    if (holes) {
+      all.push(memory.materials);
+    }
+    if (bent) {
+      all.push(memory.bones);
+    }
+    return this.#depthBound.keep(p, p.bind(0, all));
   }
 
   /** What `PLAIN_SHADER` reads, for the group 0 of `p`. */
@@ -386,6 +445,7 @@ export class View {
     }
     this.#glasses = [];
     this.#plainBound.dispose();
+    this.#depthBound.dispose();
     this.#drawnBound.dispose();
     this.#softBound.dispose();
     this.shadows.dispose();
