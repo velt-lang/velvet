@@ -1,0 +1,227 @@
+// core (internal): `Keyboard`, what a stage does with keys and typed text: who hears of them, and what comes of those that nobody
+// stops.
+
+import { EditCommand, Key, Mods, TextRange } from "velvet-platform";
+import { NONE } from "velvet-layout";
+import { Attention } from "./attention";
+import { around, aroundIn, bubble } from "./dispatch";
+import { Editing } from "./editing";
+import { elements, KEY, PRESS, TEXT } from "./element";
+import { UiEvent } from "./event";
+import { Field, TextInput } from "./field";
+import { Focus } from "./focus";
+import { Layers } from "./layers";
+import { inputIn, stageIn } from "./nested";
+import { Pointer } from "./pointer";
+import { Scrolling } from "./scroll";
+import { Stage } from "./stage";
+import { Touches } from "./touch";
+
+/** The keys that press what has the focus. */
+const PRESSING: i32[] = [Key.Enter, Key.Space];
+
+export class Keyboard {
+  readonly #focus: Focus;
+  readonly #layers: Layers;
+  readonly #pointer: Pointer;
+  readonly #touches: Touches;
+  readonly #scrolling: Scrolling;
+  readonly #attention: Attention;
+  readonly #editing: Editing;
+  /** The app stopped the last key: what else comes of it isn't done. */
+  #mute: bool = false;
+  /** A key that went to a field, until it is known whether that does something with it. */
+  #waiting: { key: i32; mods: i32 } | null = null;
+
+  constructor(
+    focus: Focus,
+    layers: Layers,
+    pointer: Pointer,
+    touches: Touches,
+    scrolling: Scrolling,
+    attention: Attention,
+    editing: Editing,
+  ) {
+    [this.#focus, this.#layers, this.#pointer] = [focus, layers, pointer];
+    [this.#touches, this.#scrolling] = [touches, scrolling];
+    [this.#attention, this.#editing] = [attention, editing];
+  }
+
+  /**
+   * `Stage.keyDown`. `first`: the app's own first element, which hears it when nothing has the focus (components have none of
+   * their own).
+   */
+  down(key: i32, repeat: bool, mods: i32, leaves: bool, first: i32, now: f64): bool {
+    this.#mute = false;
+    this.#focus.keyed();
+    const _ = this.#touches.halt();
+    if (key === Key.Escape && this.#pointer.cancel()) {
+      this.#touches.drop();
+      this.#mute = true;
+      return true;
+    }
+    let focused = this.#user;
+    const nested = stageIn(focused);
+    if (nested !== null) {
+      if (nested.keyDown(key, repeat, mods, true)) {
+        return true;
+      }
+      // (The app may have moved it meanwhile.)
+      focused = this.#user;
+    }
+    const e = new UiEvent();
+    e.key = key;
+    e.repeat = repeat;
+    e.mods = mods;
+    const modal = this.#layers.modal;
+    const from = focused !== NONE ? focused : modal !== NONE ? modal : first;
+    bubble(around(from), KEY, e);
+    if (!e.stopped && modal === NONE) {
+      this.#attention.key(e);
+    }
+    if (e.stopped) {
+      this.#mute = true;
+      return true;
+    }
+    if (key === Key.Escape) {
+      if (repeat) {
+        // One closes one layer, however long it is held.
+        return false;
+      }
+      const leave = new UiEvent();
+      [leave.key, leave.mods] = [key, mods];
+      if (this.#layers.escape(leave)) {
+        return true;
+      }
+    }
+    if (key === Key.Tab) {
+      const back = (mods & Mods.Shift) !== 0;
+      if (leaves && !this.#focus.goesOn(back, modal)) {
+        return false;
+      }
+      this.#focus.move(back, modal);
+      this.#focus.reveal();
+      // (Also when it is the one that Tab came out of: nothing else here takes the focus.)
+      stageIn(this.#focus.id)?.enter(back);
+      return true;
+    }
+    if (elements.fieldIn(focused) !== null) {
+      // What the key means to it comes next, if anything: else it may scroll.
+      this.#waiting = { key, mods };
+      elements.dirty = true;
+    } else if (nested?.typing ?? false) {
+      // The same, in there.
+      return false;
+    } else if (!repeat && focused !== NONE && PRESSING.includes(key)) {
+      const press = new UiEvent();
+      press.mods = mods;
+      return bubble(aroundIn(focused), PRESS, press);
+    } else {
+      return this.#scrolling.key(focused, key, mods, now);
+    }
+    return false;
+  }
+
+  /** Tab came in from around it: to its first element, or its last. */
+  enter(back: bool): void {
+    this.#focus.set(NONE);
+    this.#focus.move(back, this.#layers.modal);
+    this.#focus.reveal();
+  }
+
+  /** A field has the focus. */
+  get typing(): bool {
+    return elements.fieldIn(this.#user) !== null;
+  }
+
+  /** The stage that what has the focus shows: what is typed is for that one. */
+  get #nested(): Stage | null {
+    return stageIn(this.#user);
+  }
+
+  /** What has the focus and is there to be seen, or NONE: a popup may be scrolled away with its anchor. */
+  get #user(): i32 {
+    const id = this.#focus.id;
+    return this.#layers.hides(id) ? NONE : id;
+  }
+
+  /** A key was let go: what comes now isn't that one's. */
+  up(): void {
+    this.#mute = false;
+    this.#nested?.keyUp();
+  }
+
+  /** The key that the field with the focus made nothing of scrolls. */
+  unwait(now: f64): void {
+    const w = this.#waiting;
+    this.#waiting = null;
+    if (w !== null) {
+      const _ = this.#scrolling.key(this.#focus.id, w.key, w.mods, now);
+    }
+  }
+
+  /** The field that has the focus, for what comes from a key: none when the app stopped that. */
+  #typed(): Field | null {
+    this.#waiting = null;
+    return this.#mute ? null : elements.fieldIn(this.#user);
+  }
+
+  /** Text was typed. `replace`: in place of that part of the text. */
+  text(text: string, replace: TextRange | null): void {
+    const field = this.#typed();
+    const nested = this.#mute ? null : this.#nested;
+    if (nested !== null) {
+      nested.text(text, replace);
+      return;
+    }
+    if (field !== null) {
+      field.type(text, replace);
+    } else if (!this.#mute && this.#user !== NONE) {
+      const e = new UiEvent();
+      e.text = text;
+      const _ = bubble(around(this.#user), TEXT, e);
+    }
+  }
+
+  /** An input method composes `text`, all of it each time; empty: it is done, or gave up. */
+  compose(
+    text: string,
+    selection: TextRange,
+    clause: TextRange | null,
+    replace: TextRange | null,
+  ): void {
+    this.#typed()?.compose(text, selection, clause, replace);
+    if (!this.#mute) {
+      this.#nested?.compose(text, selection, clause, replace);
+    }
+  }
+
+  /** What the last key means to an editor. */
+  edit(command: EditCommand): void {
+    this.#typed()?.edit(command, this.#editing.clipboard);
+    if (!this.#mute) {
+      this.#nested?.edit(command);
+    }
+  }
+
+  /** The clipboard's text, for the field that asked for it; null: it has none. */
+  pasted(text: string | null): void {
+    elements.fieldIn(this.#focus.id)?.paste(text);
+    this.#nested?.pasted(text);
+  }
+
+  /** What an input method is to know (`Window.setTextInput`): null while no field has the focus. */
+  get input(): TextInput | null {
+    const nested = this.#nested;
+    if (nested !== null) {
+      return inputIn(this.#focus.id, nested);
+    }
+    const field = elements.fieldIn(this.#focus.id);
+    return field === null || field.readOnly ? null : field.input;
+  }
+
+  /** The field that has the focus (`textInput` is about), as a number that no other has; 0: none. */
+  get editing(): i64 {
+    return elements.fieldIn(this.#focus.id)?.id ?? this.#nested?.editing ?? 0;
+  }
+}
