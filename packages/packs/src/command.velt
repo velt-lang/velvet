@@ -1,7 +1,7 @@
 // packs (internal): what the program `velvet-packs` does with its arguments (tools/velvet-packs.velt).
 
 import { blocksIn, BLOCK, bytesOf, Folder, lineOf, Piece, quoted } from "velvet-files";
-import { existsSync, mkdirSync, openWrite, readDirSync } from "velt/fs";
+import { existsSync, mkdirSync, openWrite, readDirSync, removeSync } from "velt/fs";
 import { changedOver } from "./change";
 import { Pack } from "./pack";
 import { writePack } from "./write";
@@ -130,7 +130,7 @@ type Sum = { things: i64; size: i64; stored: i64 };
 async function list(path: string, under: string, say: (text: string) => void): Promise<i64> {
   const pack = await Pack.open(path);
   const [folders, all]: [Map<string, Sum>, Sum] = [new Map(), { things: 0, size: 0, stored: 0 }];
-  let bad: i64 = 0;
+  let bad = nameless(pack, say);
   say(`${"bytes".padStart(15)} ${"in the pack".padStart(15)}`);
   for (const name of pack.list(under)) {
     try {
@@ -182,13 +182,19 @@ function grouped(n: i64): string {
   return text + out;
 }
 
-async function check(path: string, say: (text: string) => void): Promise<i64> {
-  const pack = await Pack.open(path);
-  const [names, gone] = [pack.list(), pack.gone().length as i64];
-  let bad = pack.count - (names.length as i64) - gone;
+/** Tells how many names of a pack can't be asked for, and gives that. */
+function nameless(pack: Pack, say: (text: string) => void): i64 {
+  const bad = pack.count - (pack.list().length as i64) - (pack.gone().length as i64);
   if (bad > 0) {
     say(`${bad} names in it are none, and can't be found`);
   }
+  return bad;
+}
+
+async function check(path: string, say: (text: string) => void): Promise<i64> {
+  const pack = await Pack.open(path);
+  const names = pack.list();
+  let bad = nameless(pack, say);
   for (const name of names) {
     try {
       await eachPart(pack.at(name), async (_) => {});
@@ -214,7 +220,9 @@ async function unpack(path: string, folder: string, say: (text: string) => void)
   if (existsSync(folder) && readDirSync(folder).length > 0) {
     throw new Error(`${folder} isn't empty`);
   }
-  const names = pack.list();
+  const [names, gone, bad] = [pack.list(), pack.gone(), nameless(pack, say)];
+  const size = names.reduce((sum, n) => sum + (pack.at(n)?.size ?? 0), 0 as i64);
+  say(`${names.length} things, ${grouped(size)} bytes, into ${folder}`);
   for (const name of names) {
     const to = `${folder}/${name}`;
     mkdirSync(to.slice(0, to.lastIndexOf("/")), { recursive: true });
@@ -222,15 +230,30 @@ async function unpack(path: string, folder: string, say: (text: string) => void)
     if (existsSync(to)) {
       throw new Error(`there is a file ${quoted(name)} already`);
     }
-    const file = await openWrite(to);
     try {
-      await eachPart(pack.at(name), async (bytes) => {
-        await file.writeBytes(bytes);
-      });
-    } finally {
-      await file.close();
+      await writeOut(pack.at(name), to);
+    } catch (e) {
+      if (existsSync(to)) {
+        removeSync(to);
+      }
+      throw new Error(`${(e as Error).message}; ${folder} isn't whole`);
     }
   }
-  say(`${folder}: ${names.length} things`);
-  return 0;
+  if (gone.length > 0 || pack.over !== "") {
+    say(
+      `it is an update alone: what it is laid over isn't there, and ${gone.length} names go with it`,
+    );
+  }
+  return bad === 0 ? 0 : 1;
+}
+
+async function writeOut(piece: Piece | null, to: string): Promise<void> {
+  const file = await openWrite(to);
+  try {
+    await eachPart(piece, async (bytes) => {
+      await file.writeBytes(bytes);
+    });
+  } finally {
+    await file.close();
+  }
 }
