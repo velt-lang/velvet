@@ -125,9 +125,9 @@ A file of things that is used many times is a group, and is used as a kind is: `
   world that it makes by itself.
 - **The same places to the last bit on every system,** with whole numbers for chance and only sums, products, roots and Velt's own sine.
   A test compares a sum over all places with one in the source.
-- **Limits,** known before anything is sown: a line a million places and a level its 4 million things, by the box around the area; 256
-  corners and 256 clearings; no edge that meets another. A line that is wrong sows nothing, as a wood without its clearing would stand
-  in the house.
+- **Limits,** known before anything is sown: a line a million places and a level its 4 million things, by the box around the area;
+  the tiles around it count as well, so the smallest line has 144 and some 27,000 fill a level; 256 corners and 256 clearings; no
+  edge that meets another. A line that is wrong sows nothing, as a wood without its clearing would stand in the house.
 - **Measured** (Linux, no graphics card, release by Cranelift, 9 m² each, 2 m apart; median in ms, without what the kind does):
 
   | | 1,000 | 10,000 | 100,000 |
