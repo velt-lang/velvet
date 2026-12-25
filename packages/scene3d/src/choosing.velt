@@ -1,0 +1,172 @@
+// scene3d (internal): `FineTables`, a fine model on the card, and `Choosing`, which has the card choose its pieces for one look at it.
+// What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
+
+import { Bindings, Buffer, BufferUse, ComputePass, Pipeline } from "velvet-gpu";
+import { Plane } from "velvet-math";
+import { CHOOSE, JUDGE, PIECE, ROOM, TELL, WRITE } from "./choosing_shader";
+import { Glance, Levels } from "./levels";
+
+/** An index has 24 bits on every card, and 8 of them are the corner's. */
+export const MOST_CHOSEN: i64 = 65535;
+/** Workgroups that one way of a dispatch may have, and what each does. */
+const WIDE: i64 = 65535;
+const GROUP_SIZE: i64 = 64;
+/** Bytes of `Job` in the shader. */
+const JOB: i64 = 160;
+
+function filled(numbers: readonly u32[], use: i32, called: string): Buffer {
+  const b = new Buffer(Math.max(numbers.length * 4.0, 16.0) as i64, use, called);
+  b.writeU32(numbers);
+  return b;
+}
+
+/** What the choice reads of a model; the same for all who look at it. */
+export class FineTables {
+  readonly groups: Buffer;
+  readonly pieces: Buffer;
+  readonly triangles: Buffer;
+  readonly groupCount: i64;
+  readonly pieceCount: i64;
+
+  constructor(levels: Levels) {
+    const { Storage } = BufferUse;
+    const [groups, pieces] = [levels.groupTable(), levels.pieceTable()];
+    this.groupCount = levels.groups;
+    this.pieceCount = (pieces.length as i64) / PIECE;
+    this.groups = filled(groups, Storage, "scene3d/fine groups");
+    this.pieces = filled(pieces, Storage, "scene3d/fine pieces");
+    this.triangles = filled(levels.triangleTable(), Storage, "scene3d/fine triangles");
+  }
+
+  dispose(): void {
+    this.groups.dispose();
+    this.pieces.dispose();
+    this.triangles.dispose();
+  }
+}
+
+export class Choosing {
+  /** Four numbers for each chosen piece: its object, its first corner, its first triangle, how many. */
+  readonly chosen: Buffer;
+  readonly indices: Buffer;
+  /** Three numbers for a dispatch, then from byte 12 on the five of the draw call. */
+  readonly calls: Buffer;
+  readonly count: Buffer;
+  readonly #room: i64;
+  readonly #job: Buffer;
+  readonly #numbers: f32[] = new Array<f32>(JOB / 4).fill(0.0);
+  readonly #counts: u32[] = [0, 0, 0, 0, 0, 0];
+  #fine: Buffer;
+
+  /** `room`: for so many pieces; `read`: they can be read back (tests). */
+  constructor(room: i64, read: bool = false) {
+    const { Storage, Index, Indirect, Uniform, Read } = BufferUse;
+    const back = read ? Read : 0;
+    this.#room = room < MOST_CHOSEN ? room : MOST_CHOSEN;
+    this.chosen = new Buffer(this.#room * 16, Storage | back, "scene3d/fine chosen");
+    this.indices = new Buffer(
+      this.#room * ROOM * 12,
+      Storage | Index | back,
+      "scene3d/fine indices",
+    );
+    this.calls = new Buffer(32, Storage | Indirect | back, "scene3d/fine calls");
+    this.count = new Buffer(4, Storage | back, "scene3d/fine count");
+    this.#job = new Buffer(JOB, Uniform, "scene3d/fine job");
+    this.#fine = new Buffer(16, Storage, "scene3d/fine judged");
+  }
+
+  /**
+   * Records the choice of what `by` sees of the `count` objects from `first` on in `seen`, all of one model: before the pass that
+   * draws. `reach`: how far their material may move corners.
+   */
+  run(
+    tables: FineTables,
+    objects: Buffer,
+    seen: Buffer,
+    first: i64,
+    count: i64,
+    reach: f64,
+    by: Glance,
+  ): void {
+    this.#send(tables, first, count, reach, by);
+    const judged = count * tables.groupCount;
+    if (this.#fine.size < judged * 4) {
+      this.#fine.dispose();
+      this.#fine = new Buffer(judged * 4, BufferUse.Storage, "scene3d/fine judged");
+    }
+    this.count.writeU32([0]);
+    const job = this.#job;
+    const { chosen, indices, calls } = this;
+    const pass = new ComputePass("scene3d/fine");
+    const [judge, choose] = [made(JUDGE, "judge"), made(CHOOSE, "choose")];
+    const [tell, write] = [made(TELL, "tell"), made(WRITE, "write")];
+    const bound: Bindings[] = [
+      judge.bind(0, [job, objects, seen, tables.groups, this.#fine]),
+      choose.bind(0, [job, objects, seen, tables.pieces, this.#fine, chosen, this.count]),
+      tell.bind(0, [job, this.count, calls]),
+      write.bind(0, [chosen, tables.triangles, indices]),
+    ];
+    over(pass, judge, bound[0], judged);
+    over(pass, choose, bound[1], count * tables.pieceCount);
+    pass.run(tell, [bound[2]], 1);
+    pass.runIndirect(write, [bound[3]], calls);
+    pass.end();
+    for (const b of bound) {
+      b.dispose();
+    }
+  }
+
+  #send(tables: FineTables, first: i64, count: i64, reach: f64, by: Glance): void {
+    const d = this.#numbers;
+    const { left, right, bottom, top, near, far } = by.frustum;
+    plane(d, 0, left);
+    plane(d, 4, right);
+    plane(d, 8, bottom);
+    plane(d, 12, top);
+    plane(d, 16, near);
+    plane(d, 20, far);
+    d[24] = by.eye.x as f32;
+    d[25] = by.eye.y as f32;
+    d[26] = by.eye.z as f32;
+    d[27] = by.perspective ? 1.0 : 0.0;
+    d[28] = by.pixels as f32;
+    d[29] = by.near as f32;
+    d[30] = by.error as f32;
+    d[31] = reach as f32;
+    this.#job.writePart(d, 0, 32);
+    const n = this.#counts;
+    n[0] = count as u32;
+    n[1] = first as u32;
+    n[2] = tables.groupCount as u32;
+    n[3] = tables.pieceCount as u32;
+    n[4] = this.#room as u32;
+    n[5] = WIDE as u32;
+    this.#job.writeU32(n, 128);
+  }
+
+  dispose(): void {
+    for (const b of [this.chosen, this.indices, this.calls, this.count, this.#job, this.#fine]) {
+      b.dispose();
+    }
+  }
+}
+
+function made(text: string, name: string): Pipeline {
+  return Pipeline.compute(text, "main", `scene3d/fine ${name}`);
+}
+
+/** Runs `p` for `n` things, `GROUP_SIZE` a workgroup, in as many rows of workgroups as it takes. */
+function over(pass: ComputePass, p: Pipeline, b: Bindings, n: i64): void {
+  const all = (n + GROUP_SIZE - 1) / GROUP_SIZE;
+  if (all > 0) {
+    const rows = (all + WIDE - 1) / WIDE;
+    pass.run(p, [b], (rows > 1 ? WIDE : all) as i32, rows as i32);
+  }
+}
+
+function plane(d: f32[], at: i64, p: Plane): void {
+  d[at] = p.normal.x as f32;
+  d[at + 1] = p.normal.y as f32;
+  d[at + 2] = p.normal.z as f32;
+  d[at + 3] = p.offset as f32;
+}

@@ -1,0 +1,167 @@
+// scene3d: the card chooses the same pieces of a fine model as the processor does.
+
+import { describe, expect, it } from "velt/test";
+import { FineModel, prepare } from "velvet-fine";
+import { Buffer, BufferUse, submit } from "velvet-gpu";
+import { Frustum, Mat4, Quat, Vec3, vec3 } from "velvet-math";
+import { Camera } from "../src/lib";
+import { Choosing, FineTables } from "../src/choosing";
+import { Glance, Levels, Runs } from "../src/levels";
+import { dentedMesh } from "./dented";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+
+function glance(position: Vec3, error: f64, height: f64 | null = null): Glance {
+  const camera = new Camera({ position, lookAt: HERE, height: height ?? undefined, far: 100.0 });
+  const lens = camera.projection(1.6);
+  const frustum = Frustum.of(lens * camera.view());
+  const pixels = lens.y.y * 500.0;
+  return { frustum, eye: position, pixels, perspective: height === null, near: 0.01, error };
+}
+
+/** Objects as the shaders have them: the matrix's rows, then four numbers more. */
+function table(places: readonly Mat4[]): Buffer {
+  const out: f32[] = [];
+  for (const { x, y, z, w } of places) {
+    out.push(x.x as f32, y.x as f32, z.x as f32, w.x as f32);
+    out.push(x.y as f32, y.y as f32, z.y as f32, w.y as f32);
+    out.push(x.z as f32, y.z as f32, z.z as f32, w.z as f32);
+    out.push(0.0, 0.0, 0.0, 0.0);
+  }
+  const b = new Buffer((out.length as i64) * 4, BufferUse.Storage);
+  b.write(out);
+  return b;
+}
+
+/** "object triangle" of all that the processor chooses, each triangle by its number among those of all pieces. */
+function byProcessor(levels: Levels, places: readonly Mat4[], by: Glance): string[] {
+  const runs = new Runs();
+  const out: string[] = [];
+  for (const [k, place] of places.entries()) {
+    runs.clear();
+    levels.choose(place, 0.0, by, k as i32, runs);
+    for (let r: i64 = 0; r < runs.length; r++) {
+      for (let t = runs.from[r] / 3; t < (runs.from[r] + runs.count[r]) / 3; t++) {
+        out.push(`${k} ${t}`);
+      }
+    }
+  }
+  return out;
+}
+
+type Told = { triangles: string[]; count: i64; calls: u32[]; chosen: u32[]; indices: u32[] };
+
+async function byCard(
+  levels: Levels,
+  places: readonly Mat4[],
+  by: Glance,
+  room: i64,
+): Promise<Told> {
+  const tables = new FineTables(levels);
+  const choosing = new Choosing(room, true);
+  const seen = new Buffer((places.length as i64) * 4 + 8, BufferUse.Storage);
+  // Two of something else stand before them in the list.
+  seen.write([0.0, 0.0, ...places.map((_, i) => i as f32)]);
+  choosing.run(tables, table(places), seen, 2, places.length as i64, 0.0, by);
+  submit();
+  const count = (await choosing.count.readU32Async(1))[0] as i64;
+  const calls = await choosing.calls.readU32Async(8);
+  const n = calls[0] as i64;
+  const chosen = await choosing.chosen.readU32Async(n * 4);
+  const indices = await choosing.indices.readU32Async(n * 384);
+  const triangles: string[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    for (let t: u32 = 0; t < chosen[i * 4 + 3]; t++) {
+      triangles.push(`${chosen[i * 4]} ${chosen[i * 4 + 2] + t}`);
+    }
+  }
+  tables.dispose();
+  choosing.dispose();
+  return { triangles, count, calls, chosen, indices };
+}
+
+let made: FineModel | null = null;
+
+async function model(): Promise<FineModel> {
+  const have = made;
+  if (have !== null) {
+    return have;
+  }
+  const now = await prepare(dentedMesh(120));
+  made = now;
+  return now;
+}
+
+const PLACES: Mat4[] = [
+  Mat4.identity,
+  Mat4.compose(
+    vec3(2.5, 0.3, -4.0),
+    Quat.fromAxisAngle(vec3(1.0, 2.0, 0.5), 1.1),
+    vec3(1.0, 1.0, 1.0),
+  ),
+  Mat4.compose(
+    vec3(-3.0, 0.0, -9.0),
+    Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.4),
+    vec3(2.0, 0.5, 1.3),
+  ),
+];
+
+describe("the card's choice", () => {
+  it("is the processor's, from near and far, in a picture and in a map", async () => {
+    const levels = new Levels(await model());
+    let [least, most] = [Infinity, 0.0];
+    for (const by of [
+      glance(vec3(0.0, 1.0, 2.2), 1.0),
+      glance(vec3(1.0, 0.2, 1.1), 1.0),
+      glance(vec3(3.0, 6.0, 9.0), 1.0),
+      glance(vec3(5.0, 30.0, 40.0), 2.0),
+      glance(vec3(0.0, 20.0, 5.0), 0.3, 12.0),
+    ]) {
+      const want = byProcessor(levels, PLACES, by).sort();
+      const have = (await byCard(levels, PLACES, by, 4096)).triangles.sort();
+      expect(have.length).toBe(want.length);
+      expect(have.join(",") === want.join(",")).toBe(true);
+      [least, most] = [Math.min(least, want.length), Math.max(most, want.length)];
+    }
+    // Of 86,400 the three have: so neither all nor nearly nothing was asked for.
+    expect(least < 10000.0 && most > 50000.0).toBe(true);
+  });
+
+  it(
+    "writes indices that say piece and corner, and three equal ones where a piece has no more",
+    async () => {
+      const fine = await model();
+      const levels = new Levels(fine);
+      const { chosen, indices, calls, count } = await byCard(
+        levels,
+        PLACES,
+        glance(vec3(0.0, 1.0, 2.2), 1.0),
+        4096,
+      );
+      expect(calls.join(" ")).toBe(`${count} 1 1 ${count * 384} 1 0 0 0`);
+      const packed = levels.triangleTable();
+      let wrong = 0;
+      for (let i: i64 = 0; i < count; i++) {
+        for (let t: i64 = 0; t < 128; t++) {
+          const has = t < (chosen[i * 4 + 3] as i64);
+          const c = has ? packed[(chosen[i * 4 + 2] as i64) + t] : 0;
+          for (let k: i64 = 0; k < 3; k++) {
+            const want = i * 256 + (((c >> ((k * 8) as u32)) & 255) as i64);
+            wrong += (indices[(i * 128 + t) * 3 + k] as i64) === want ? 0 : 1;
+          }
+        }
+      }
+      expect(wrong).toBe(0);
+    },
+  );
+
+  it("keeps to the room there is, and says how much it would have taken", async () => {
+    const levels = new Levels(await model());
+    const by = glance(vec3(0.0, 1.0, 2.2), 1.0);
+    const all = new Set<string>((await byCard(levels, PLACES, by, 4096)).triangles);
+    const few = await byCard(levels, PLACES, by, 10);
+    expect(few.calls.join(" ")).toBe(`10 1 1 ${10 * 384} 1 0 0 0`);
+    expect(few.count > 100).toBe(true);
+    expect(few.triangles.every((t) => all.has(t))).toBe(true);
+  });
+});
