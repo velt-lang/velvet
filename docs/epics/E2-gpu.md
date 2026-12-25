@@ -28,8 +28,11 @@ pixel, all in one draw call. `new Textures([…])` is what is bound there. `most
 needs another way. All cards that were asked have them (docs/spikes/texture-arrays); iPhones before the A13 and an unknown share of
 Android's don't.
 - wgpu makes no layout for such a shader: `native/layouts.c` does, from the shader's text. So the length must be a number there, and
-  the groups and bindings too.
-- The array's group can have no uniform buffer (wgpu's rule). Bindings made for one pipeline fit every other with the same array's group.
+  the groups and bindings too, and an `alias` isn't followed.
+- Beside an array every texture of floats is taken for one that can be filtered. A card that can't filter 32-bit floats refuses
+  `R32f`, `Rg32f` and `Rgba32f` there, though they are only loaded.
+- The array's group can have no uniform buffer (wgpu's rule). Bindings made for one pipeline fit every other that uses
+  the same in the array's group, whichever of its functions reads it; but for a buffer that is written.
 - wgpu looks at each texture of an array for each pass, 0.3 to 0.5 us each: many images are better layers of a few large textures.
 
 ## Shaders written in Velt: `@gpu`

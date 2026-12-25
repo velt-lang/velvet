@@ -95,6 +95,7 @@ static wgsl_resource resource_of(wgsl_token space, wgsl_token type) {
   if (is(space, "uniform")) r.kind = WGSL_UNIFORM;
   if (is(type, "sampler")) r.kind = WGSL_SAMPLER;
   if (is(type, "sampler_comparison")) r.kind = WGSL_COMPARISON;
+  r.named = !space.length && r.kind == WGSL_STORAGE && !starts(type, "texture_");
   if (!starts(type, "texture_")) return r;
   char name[64];
   snprintf(name, sizeof name, "%.*s", type.length, type.at);

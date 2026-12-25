@@ -856,7 +856,7 @@ static vgpu_shader *shader_on(WGPUDevice on, const char *code, uint64_t length) 
     snprintf(error, sizeof error, "Shader '' parsing error: nested too deeply\n  \u250c\u2500 wgsl:%d:%d\n", line, column);
     return NULL;
   }
-  wgsl *text = vgpu_array_in(code, length) ? wgsl_read(code, length) : NULL;
+  wgsl *text = vgpu_array_text(code, length);
   const char *wrong = text ? vgpu_array_wrong(text, vgpu_most_in_array()) : NULL;
   if (wrong) {
     fail_text(wrong, NULL);

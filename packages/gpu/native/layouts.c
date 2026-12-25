@@ -6,11 +6,24 @@
 
 enum { MOST_GROUPS = 4 };
 
-int vgpu_array_in(const char *text, size_t length) {
-  static const char word[] = "binding_array";
+static const char word[] = "binding_array";
+static int spoken_of(const char *text, size_t length) {
   for (const char *at = text, *end = text + length; (at = memchr(at, 'b', (size_t)(end - at))); at++)
     if ((size_t)(end - at) >= sizeof word - 1 && !memcmp(at, word, sizeof word - 1)) return 1;
   return 0;
+}
+wgsl *vgpu_array_text(const char *text, size_t length) {
+  if (!spoken_of(text, length)) return NULL; // (nearly always, and cheap)
+  wgsl *s = wgsl_read(text, length);
+  int list = 0, named = 0, there = 0;
+  for (int32_t i = 0; i < s->resources; i++) {
+    list |= s->resource[i].list;
+    named |= s->resource[i].named;
+  }
+  for (int32_t i = 0; i < s->count; i++) there |= s->tokens[i].length == sizeof word - 1 && !memcmp(s->tokens[i].at, word, sizeof word - 1);
+  if (list || (named && there)) return s;
+  wgsl_free(s);
+  return NULL;
 }
 
 const char *vgpu_array_wrong(const wgsl *s, int32_t most) {
@@ -18,6 +31,10 @@ const char *vgpu_array_wrong(const wgsl *s, int32_t most) {
   if (s->error[0]) return s->error;
   for (int32_t i = 0; i < s->resources; i++) {
     const wgsl_resource *r = &s->resource[i];
+    if (r->named) {
+      snprintf(why, sizeof why, "%s: beside an array of textures its type must be written out: an alias isn't followed", r->name);
+      return why;
+    }
     if (!r->list) continue;
     if (r->kind != WGSL_TEXTURE) snprintf(why, sizeof why, "%s: only textures can be in an array", r->name);
     else if (r->list < 0) snprintf(why, sizeof why, "%s: an array of textures needs its length, as a number", r->name);
@@ -80,16 +97,20 @@ WGPUPipelineLayout vgpu_layout_new(const vgpu_functions *w, WGPUDevice d, const 
   for (int32_t i = 0; i < s->resources; i++) {
     const wgsl_resource *r = &s->resource[i];
     if (!used[0][i] && !used[1][i]) continue;
-    if (r->group < 0 || r->group >= MOST_GROUPS || r->binding < 0 || count[r->group] == MOST_BINDINGS) {
+    if (r->group < 0 || r->group >= MOST_GROUPS || r->binding < 0) {
       snprintf(error, size, "%s: a shader with an array of textures needs numbers for @group (0 to %d) and @binding", r->name, MOST_GROUPS - 1);
+      return NULL;
+    }
+    if (count[r->group] == MOST_BINDINGS) {
+      snprintf(error, size, "more than %d bindings in @group(%d)", MOST_BINDINGS, r->group);
       return NULL;
     }
     WGPUBindGroupLayoutEntry *into = &e[r->group][count[r->group]++];
     *into = nothing;
     if (!describe(r, into, &lists[i], error, size)) return NULL;
-    // Textures and samplers beside an array are for both functions, whoever reads them: so the group made for one pipeline
-    // fits every other that has the same there.
-    int both = fragment && has[r->group] && (r->kind == WGSL_TEXTURE || r->kind == WGSL_SAMPLER || r->kind == WGSL_COMPARISON);
+    // What is only read beside an array is for both functions, whoever reads it: so the group made for one pipeline fits every
+    // other that uses the same there. (What is written can't be: not every vertex function may.)
+    int both = fragment && has[r->group] && !r->writes;
     into->visibility = (used[0][i] || both ? stage[0] : 0) | (used[1][i] || both ? stage[1] : 0);
     if (r->group >= groups) groups = r->group + 1;
   }

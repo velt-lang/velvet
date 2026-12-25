@@ -6,8 +6,8 @@
 #include "functions.h"
 #include "wgsl.h"
 
-// Whether the text speaks of an array of textures: only then is all of it read.
-int vgpu_array_in(const char *text, size_t length);
+// The text, read, if it has an array of textures; else NULL, also for one that only speaks of them, in a comment say. To be freed.
+wgsl *vgpu_array_text(const char *text, size_t length);
 // What is wrong with the text, which has an array, for a GPU that takes `most` textures in one; NULL: nothing. Good until this
 // thread's next call.
 const char *vgpu_array_wrong(const wgsl *s, int32_t most);

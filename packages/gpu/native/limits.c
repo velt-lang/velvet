@@ -7,7 +7,13 @@
 
 #include "gpu.h"
 
+// WebGPU promises a shader so much on every GPU. Most have more, but only for who asks.
+enum { SURE_BUFFERS = 8, SURE_TEXTURES = 16 };
+enum { ENOUGH_BUFFERS = 16, ENOUGH_TEXTURES = 64, ENOUGH_IN_ARRAY = 1024 };
+static int32_t most_buffers, most_textures, most_in_array, least;
+
 size_t vgpu_features(const vgpu_functions *w, WGPUAdapter a, WGPUFeatureName wanted[VGPU_USEFUL], int32_t *clock, int *arrays) {
+  most_in_array = 0; // until this device has said it
   // Not every GPU can filter 32-bit floats; without it such a texture is read with textureLoad. The last three make arrays of
   // textures, and only together.
   static const int32_t useful[VGPU_USEFUL] = {WGPUFeatureName_Float32Filterable, WGPUFeatureName_TimestampQuery,
@@ -24,17 +30,11 @@ size_t vgpu_features(const vgpu_functions *w, WGPUAdapter a, WGPUFeatureName wan
   return n;
 }
 
-// WebGPU promises a shader so much on every GPU. Most have more, but only for who asks.
-enum { SURE_BUFFERS = 8, SURE_TEXTURES = 16 };
-enum { ENOUGH_BUFFERS = 16, ENOUGH_TEXTURES = 64, ENOUGH_IN_ARRAY = 1024 };
-static int32_t most_buffers, most_textures, most_in_array, least;
-
 static void more(uint32_t has, uint32_t sure, uint32_t enough, uint32_t *ask) {
   if (has > sure) *ask = has < enough ? has : enough;
 }
 static WGPUNativeLimits *native_of(const WGPULimits *l) { return (WGPUNativeLimits *)(void *)l->nextInChain; }
 void vgpu_limits_ask(const WGPULimits *has, int arrays, WGPULimits *ask) {
-  most_in_array = 0;
   if (least) return;
   if (arrays) {
     uint32_t most = native_of(has)->maxBindingArrayElementsPerShaderStage;
@@ -59,7 +59,8 @@ void vgpu_limits_say(char *error, size_t size) {
                                                               {"StorageBuffers ", "storage buffers"},
                                                               {"UniformBuffers ", "uniform buffers"},
                                                               {"StorageTextures ", "storage textures"},
-                                                              {"Samplers ", "samplers"}};
+                                                              {"Samplers ", "samplers"},
+                                                              {"BindingArrayElements ", "textures in arrays"}};
   static const char type[] = "Too many bindings of type ", limit[] = "limit is ", count[] = "count was ";
   const char *kind = strstr(error, type), *most = kind ? strstr(kind, limit) : NULL, *has = most ? strstr(most, count) : NULL;
   if (!has) return;

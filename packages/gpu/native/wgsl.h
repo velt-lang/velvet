@@ -17,6 +17,7 @@ typedef struct {
   int32_t kind, shape, depth, many;   // `depth`: a texture_depth_*, `many`: a multisampled one
   int32_t list;                       // 0, or how many a binding_array of it has; -1: that isn't a number
   int32_t writes;                     // a buffer that is read_write
+  int32_t named;                      // its type is a name of the shader's own (`alias`), which isn't followed: `kind` means nothing
   char numbers;                       // what is in a texture: 'f', 'u' or 'i'
   char name[64];                      // cut short
 } wgsl_resource;

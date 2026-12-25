@@ -141,14 +141,14 @@ static int within(const slots *a, const slots *b, int32_t g) {
     for (int32_t k = 0; k < b->count && !found; k++) {
       const wgsl_resource *y = &b->at[k];
       found = y->group == g && y->binding == x->binding && y->kind == x->kind && y->shape == x->shape && y->depth == x->depth &&
-              y->many == x->many && y->list == x->list && y->numbers == x->numbers;
+              y->many == x->many && y->list == x->list && y->numbers == x->numbers && y->writes == x->writes;
     }
     if (!found) return 0;
   }
   return 1;
 }
 // Bindings are for the pipeline they were made for. But a group with an array has a layout of ours (layouts.c), and fits all
-// pipelines that have the same there.
+// pipelines that use the same there.
 static int fits_group(const slots *made, const slots *s, int32_t g) {
   int list = made == s;
   for (int32_t i = 0; i < made->count; i++) list |= made->at[i].group == g && made->at[i].list;
