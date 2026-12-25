@@ -19,6 +19,7 @@ import {
   Texture,
   TextureUse,
 } from "velvet-gpu";
+import { Plane } from "velvet-math";
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
@@ -28,8 +29,10 @@ import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
 import { shaderAt } from "./own";
 import { Memory } from "./memory";
+import { Mirror } from "./mirror";
 import { Overlays } from "./overlays";
 import { Pipelines } from "./pipelines";
+import { Glass, Reflection } from "./reflection";
 import {
   ENLARGE_SHADER,
   finishShader,
@@ -229,6 +232,7 @@ class Kit {
   readonly plain: Pipelines;
   readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
   readonly stages: Kept<Stage> = new Kept<Stage>((s: Stage) => s.dispose());
+  readonly reflections: Kept<Reflection> = new Kept<Reflection>((r: Reflection) => r.dispose());
 
   constructor(format: i32, samples: i32, linear: bool) {
     shaderParts();
@@ -249,6 +253,7 @@ class Kit {
   dispose(): void {
     this.views.dispose();
     this.stages.dispose();
+    this.reflections.dispose();
     this.split.dispose();
     this.smoothly.dispose();
   }
@@ -334,6 +339,8 @@ export class Renderer {
   stagesMade: i64 = 0;
   /** And of what effects run in. */
   chainsMade: i64 = 0;
+  /** And how often it drew what a mirror shows. */
+  reflections: i64 = 0;
   #format: i32;
   #samples: i32;
   #linear: bool;
@@ -348,6 +355,8 @@ export class Renderer {
   /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
   #steps: Step[] = [];
   readonly #overlays: Overlays = new Overlays();
+  /** Draws what mirrors show. */
+  #inner: Renderer | null = null;
 
   constructor(options: RendererOptions = {}) {
     this.#linear = options.linear ?? false;
@@ -388,9 +397,63 @@ export class Renderer {
       );
     }
     openGpu();
-    if (gpuLost()) {
-      return;
+    if (!gpuLost()) {
+      this.#into(world, camera, target, null);
     }
+  }
+
+  /**
+   * Draws what `mirror` shows to `camera` in a picture of `width` by `height`, `Mirror.size` times as large, and gives it: a
+   * texture of light as it is (`Rgba16f`, times its alpha, which is how much there is), with smaller images of it. It is
+   * upside down: what the camera sees at (x, y) of its picture is at (x, 1 - y) of this one. The same texture again while the
+   * size stays, and not drawn again if nothing changed. Null when the mirror isn't seen: from behind, or looking away. What
+   * is seen in it is light of `world`, or of `Mirror.world`, without particles.
+   */
+  reflect(world: World, camera: Camera, mirror: Mirror, width: i32, height: i32): Texture | null {
+    const plane = mirror.plane;
+    if (plane === null) {
+      throw new Error("scene3d: a mirror for `reflect` needs its `position` and `normal`");
+    }
+    openGpu();
+    if (gpuLost()) {
+      return null;
+    }
+    world.update();
+    const seen = this.#reflection(this.#ready().reflections, mirror, camera);
+    if (!seen.stand(world, plane, width, height)) {
+      return null;
+    }
+    const part = within(mirror.size, 0.01, 4.0);
+    const side = (n: i32): i32 => Math.max(1.0, Math.round((n as f64) * part)) as i32;
+    const picture = seen.fit(side(width), side(height));
+    const shown = mirror.world ?? world;
+    if (seen.changed(shown)) {
+      const inner =
+        this.#inner ??
+        new Renderer({ linear: true, samples: this.#samples, unready: this.#unready });
+      this.#inner = inner;
+      this.reflections += 1;
+      const begin: Plane = { normal: plane.normal, offset: plane.offset + mirror.overlap };
+      inner.#into(shown, seen.camera, picture.whole, { plane: begin, shadows: null });
+      picture.shrink();
+      submit();
+      seen.drawn(shown, inner.stats.waiting === 0);
+    }
+    return picture.texture;
+  }
+
+  #reflection(all: Kept<Reflection>, mirror: Mirror, eye: Camera): Reflection {
+    for (let i: i64 = 0; i < all.length; i++) {
+      const have = all.at(i);
+      if (have.mirror === mirror && have.eye === eye) {
+        return all.use(i);
+      }
+    }
+    return all.add(new Reflection(mirror, eye));
+  }
+
+  /** `glass`: it is what a mirror shows. */
+  #into(world: World, camera: Camera, target: Texture, glass: Glass | null): void {
     const kit = this.#ready();
     this.#frame += 1;
     const memory = memoryOf(world);
@@ -400,18 +463,24 @@ export class Renderer {
     const around = world.sky;
     memory.sync(world, around);
     const sky = world.background === null ? around : null;
-    const stage = this.#stage(kit, target, world.reads || this.#keepDepth);
+    const reads = glass === null && (world.reads || this.#keepDepth);
+    const stage = this.#stage(kit, target, reads);
     this.#kept = this.#keepDepth ? stage : null;
-    view.prepare(target, stage.light, memory, sky);
-    this.#overlays.gather(
-      world,
-      view,
-      memory,
-      kit.smoothly,
-      stage.depth,
-      stage.number,
-      this.#samples,
-    );
+    view.prepare(target, stage.light, memory, sky, glass);
+    if (glass === null) {
+      this.#overlays.gather(
+        world,
+        view,
+        memory,
+        kit.smoothly,
+        stage.depth,
+        stage.number,
+        this.#samples,
+      );
+    } else {
+      // Not in a mirror: they get ready for where the eye is, and this one is behind it.
+      this.#overlays.forget();
+    }
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
     this.chainsMade += stage.chainsMade - chains;
@@ -438,6 +507,7 @@ export class Renderer {
     if (this.#frame % SWEEP === 0) {
       kit.views.sweep();
       kit.stages.sweep();
+      kit.reflections.sweep();
       stage.sweep();
     }
   }
@@ -777,6 +847,8 @@ export class Renderer {
   dispose(): void {
     this.#kit?.dispose();
     this.#kit = null;
+    this.#inner?.dispose();
+    this.#inner = null;
     this.#kept = null;
     this.#steps.length = 0;
     this.#overlays.forget();
