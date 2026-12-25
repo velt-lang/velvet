@@ -1,0 +1,183 @@
+// scene3d (internal): `Small`, a picture that is drawn smaller than its target and then enlarged, by a function of Velt's that
+// gives each pixel of the target.
+
+import {
+  Blend,
+  Format,
+  GpuPixels,
+  GpuValue,
+  BoundPixels,
+  Pass,
+  PixelOptions,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import {
+  gpu,
+  gpuCode,
+  GpuCode,
+  Texture2D,
+  vec2f,
+  Vec2f,
+  vec2i,
+  vec3f,
+  Vec3f,
+  vec4f,
+  Vec4f,
+} from "velt/gpu";
+
+function squared(x: f32): f32 {
+  return x * x;
+}
+
+/** How bright, and how much of it there is: an edge of either counts. */
+function weight(c: Vec4f): f32 {
+  return c.dot(vec4f(0.3, 0.5, 0.2, 0.5));
+}
+
+/** An edge's direction, whichever side is the brighter one: twice its angle, and how strong it is. */
+function edge(x: f32, y: f32): Vec3f {
+  return vec3f(x * x - y * y, 2.0 * x * y, x * x + y * y);
+}
+
+/** What a pixel `to` away counts for. */
+function counts(to: Vec2f, across: Vec2f, long: f32): f32 {
+  const a = to.dot(across);
+  const b = to.dot(vec2f(-across.y, across.x)) * long;
+  const r = Math.min(a * a + b * b, 4.0);
+  // Close to sinc(x) * sinc(x / 2).
+  const s = squared(1.0 - 0.25 * r);
+  return (1.0 - r) * s * s;
+}
+
+/** A column or row of the picture. */
+function inside(v: i32, last: i32): i32 {
+  return v < 0 ? 0 : v > last ? last : v;
+}
+
+/**
+ * A picture made larger, `size` pixels. Each pixel is a mean of the 12 around its place, as Lanczos weighs them, but drawn out
+ * along the edge that goes through there, so that it is smooth and not a staircase; and never brighter or darker than the 4
+ * next to it, or edges would have a rim.
+ */
+@gpu
+export function enlarged(small: Texture2D, size: Vec2f, pixel: Vec2f): Vec4f {
+  const last = small.size(0) - 1;
+  const at = pixel / size * vec2f(last + 1) - 0.5;
+  const base = vec2i(at.floor());
+  const f = at - at.floor();
+  const [x0, x1] = [inside(base.x - 1, last.x), inside(base.x, last.x)];
+  const [x2, x3] = [inside(base.x + 1, last.x), inside(base.x + 2, last.x)];
+  const [y0, y1] = [inside(base.y - 1, last.y), inside(base.y, last.y)];
+  const [y2, y3] = [inside(base.y + 1, last.y), inside(base.y + 2, last.y)];
+  const c11 = small.load(vec2i(x1, y1), 0);
+  const c12 = small.load(vec2i(x2, y1), 0);
+  const c21 = small.load(vec2i(x1, y2), 0);
+  const c22 = small.load(vec2i(x2, y2), 0);
+  const low = c11.min(c12).min(c21.min(c22));
+  const high = c11.max(c12).max(c21.max(c22));
+  const d = high - low;
+  if (Math.max(d.x, d.y, d.z, d.w) < 0.012) {
+    // Three steps of 255: no edge that anyone sees. Most of a picture is so, and done in a third of the time.
+    return c11.mix(c12, f.x).mix(c21.mix(c22, f.x), f.y);
+  }
+  // The corners aren't needed.
+  const c01 = small.load(vec2i(x1, y0), 0);
+  const c02 = small.load(vec2i(x2, y0), 0);
+  const c10 = small.load(vec2i(x0, y1), 0);
+  const c13 = small.load(vec2i(x3, y1), 0);
+  const c20 = small.load(vec2i(x0, y2), 0);
+  const c23 = small.load(vec2i(x3, y2), 0);
+  const c31 = small.load(vec2i(x1, y3), 0);
+  const c32 = small.load(vec2i(x2, y3), 0);
+  const above = edge(weight(c12 - c10), weight(c21 - c01)).mix(
+    edge(weight(c13 - c11), weight(c22 - c02)),
+    f.x,
+  );
+  const below = edge(weight(c22 - c20), weight(c31 - c11)).mix(
+    edge(weight(c23 - c21), weight(c32 - c12)),
+    f.x,
+  );
+  const e = above.mix(below, f.y);
+  const strong = e.xy.length();
+  // Half the angle; an edge that lies has none to halve.
+  const half = vec2f(strong + e.x, e.y);
+  const across = half.dot(half) > 1e-12 ? half.normalize() : vec2f(0.0, 1.0);
+  // How much all around agrees that there is one edge, and not a corner or noise.
+  const long = 1.0 - 0.5 * (e.z > 1e-5 ? strong / e.z : 0.0);
+  const w01 = counts(vec2f(0.0, -1.0) - f, across, long);
+  const w02 = counts(vec2f(1.0, -1.0) - f, across, long);
+  const w10 = counts(vec2f(-1.0, 0.0) - f, across, long);
+  const w11 = counts(vec2f(0.0, 0.0) - f, across, long);
+  const w12 = counts(vec2f(1.0, 0.0) - f, across, long);
+  const w13 = counts(vec2f(2.0, 0.0) - f, across, long);
+  const w20 = counts(vec2f(-1.0, 1.0) - f, across, long);
+  const w21 = counts(vec2f(0.0, 1.0) - f, across, long);
+  const w22 = counts(vec2f(1.0, 1.0) - f, across, long);
+  const w23 = counts(vec2f(2.0, 1.0) - f, across, long);
+  const w31 = counts(vec2f(0.0, 2.0) - f, across, long);
+  const w32 = counts(vec2f(1.0, 2.0) - f, across, long);
+  const all = w01 + w02 + w10 + w11 + w12 + w13 + w20 + w21 + w22 + w23 + w31 + w32;
+  const sum =
+    c01 * w01 +
+    c02 * w02 +
+    c10 * w10 +
+    c11 * w11 +
+    c12 * w12 +
+    c13 * w13 +
+    c20 * w20 +
+    c21 * w21 +
+    c22 * w22 +
+    c23 * w23 +
+    c31 * w31 +
+    c32 * w32;
+  return (sum / all).clamp(low, high);
+}
+
+export type Enlarged = typeof enlarged;
+
+export const ENLARGED: GpuCode<Enlarged> = gpuCode(enlarged);
+
+function how(format: i32): PixelOptions {
+  return { format, blend: Blend.None, name: "scene3d/enlarge" };
+}
+
+/** Makes the shader without keeping the thread. */
+export function prepareEnlarging(format: i32): Promise<void> {
+  return new GpuPixels(ENLARGED, how(format)).ready();
+}
+
+/** A finished picture smaller than its target. */
+export class Small {
+  readonly texture: Texture;
+  readonly #pixels: GpuPixels<Enlarged>;
+  readonly #bound: BoundPixels;
+  readonly #size: GpuValue<Vec2f> = new GpuValue<Vec2f>(vec2f(1.0, 1.0));
+  /** The target's, that `#size` has. */
+  #width: i32 = 1;
+  #height: i32 = 1;
+
+  constructor(width: i32, height: i32, format: i32) {
+    const use = TextureUse.Target | TextureUse.Sampled;
+    this.texture = Texture.create(width, height, format, use);
+    this.#pixels = new GpuPixels(ENLARGED, how(format));
+    this.#bound = this.#pixels.bind([this.texture, this.#size]);
+  }
+
+  /** Into all of `target`, which `pass` draws into. */
+  draw(pass: Pass, target: Texture): void {
+    if (target.width !== this.#width || target.height !== this.#height) {
+      this.#width = target.width;
+      this.#height = target.height;
+      this.#size.set(vec2f(target.width as f32, target.height as f32));
+    }
+    this.#bound.draw(pass);
+  }
+
+  dispose(): void {
+    this.#bound.dispose();
+    this.#pixels.dispose();
+    this.#size.dispose();
+    this.texture.dispose();
+  }
+}

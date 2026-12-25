@@ -1,17 +1,26 @@
 // heapcount: a function on the graphics card takes no memory of its own when it runs again: with the same arrays, with
-// arrays that change places, with other values. Velt takes some to hand the arguments over as `any`: a block for the
+// arrays that change places, with other values; nor does one that colours pixels, with a struct that changes or stays. Velt takes some to hand the arguments over as `any`: a block for the
 // list and one for each number. A generic class has no other way to them yet.
 
 import {
+  Blend,
+  ComputePass,
+  Format,
   gpu,
   GpuArray,
   GpuCode,
   gpuCode,
   GpuFunction,
+  GpuPixels,
+  GpuValue,
   hasGpu,
+  Pass,
   submit,
+  Texture,
+  TextureUse,
   waitForGpu,
 } from "velvet-gpu";
+import { Texture2D, Vec2f, vec2i, Vec4f, vec4f } from "velt/gpu";
 import { describe, expect, it } from "velt/test";
 import { allocations } from "../src/lib";
 
@@ -23,6 +32,18 @@ function step(next: f32[], now: readonly f32[], by: f32): void {
 }
 
 const STEP: GpuCode<typeof step> = gpuCode(step);
+
+struct Tint {
+  readonly by: Vec4f;
+  readonly more: Vec4f;
+}
+
+@gpu
+function tinted(picture: Texture2D, tint: Tint, pixel: Vec2f): Vec4f {
+  return picture.load(vec2i(pixel), 0) * tint.by + tint.more;
+}
+
+const TINTED: GpuCode<typeof tinted> = gpuCode(tinted);
 
 describe("a function on the graphics card", () => {
   if (!hasGpu()) {
@@ -49,5 +70,91 @@ describe("a function on the graphics card", () => {
       const each: i64 = on === "card" ? 2 : 4;
       expect(`${on}: ${runs()}`).toBe(`${on}: ${100 * 2 * each}`);
     }
+  });
+
+  it("takes no memory for runs that are bound, whatever changes in the arrays", () => {
+    const [f, a, b] = [
+      new GpuFunction(STEP, { on: "card" }),
+      new GpuArray<f32>(100),
+      new GpuArray<f32>(100),
+    ];
+    const [there, back, pass] = [f.bind([b, a, 0.5]), f.bind([a, b, 2.0]), new ComputePass()];
+    pass.end();
+    const runs = (): i64 => {
+      const before = allocations();
+      for (let k = 0; k < 100; k++) {
+        pass.again();
+        there.run(pass);
+        back.run(pass);
+        pass.end();
+        submit();
+      }
+      const taken = allocations() - before;
+      waitForGpu();
+      return taken;
+    };
+    const _ = runs();
+    expect(`${runs()}`).toBe("0");
+  });
+
+  it("takes no memory to colour pixels but what its arguments take", () => {
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const make = (): Texture => Texture.create(4, 4, Format.Rgba8, use);
+    const [from, to, f] = [
+      make(),
+      make(),
+      new GpuPixels(TINTED, { format: Format.Rgba8, blend: Blend.None }),
+    ];
+    const tints: Tint[] = [
+      { by: vec4f(1.0), more: vec4f(0.5) },
+      { by: vec4f(0.5), more: vec4f(0.0) },
+    ];
+    const kept = new GpuValue<Tint>(tints[0]);
+    const options = { color: to };
+    const pass = new Pass(options);
+    pass.end();
+    const bound = f.bind([from, kept]);
+    /** For 100 pictures of two draws; with `change`, of other values each time. */
+    const taken = (change: bool, struct_: bool): i64 => {
+      const before = allocations();
+      for (let k: i64 = 0; k < 100; k++) {
+        if (change && !struct_) {
+          kept.set(tints[k % 2]);
+        }
+        pass.again(options);
+        for (let i: i64 = 0; i < 2; i++) {
+          if (struct_) {
+            f.draw(pass, [from, tints[change ? (k + i) % 2 : i]]);
+          } else {
+            f.draw(pass, [from, kept]);
+          }
+        }
+        pass.end();
+        submit();
+      }
+      const all = allocations() - before;
+      waitForGpu();
+      return all;
+    };
+    const said: string[] = [];
+    for (const [change, struct_] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
+      const _ = taken(change, struct_);
+      said.push(`${taken(change, struct_)}`);
+    }
+    // The list of the arguments is one. To take a struct apart takes one for it, and for each vector and number in it.
+    expect(said.join()).toBe(`${200},${200 + 100 * 12},${200 + 200 * 11},${200 + 200 * 11}`);
+    const before = allocations();
+    for (let k = 0; k < 100; k++) {
+      pass.again(options);
+      bound.draw(pass);
+      pass.end();
+      submit();
+    }
+    expect(`${allocations() - before}`).toBe("0");
   });
 });

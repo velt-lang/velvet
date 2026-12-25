@@ -1,0 +1,348 @@
+// scene3d (tests): the sea and the flags of scenes.velt as functions of Velt's, and small ones that take one thing each.
+
+import {
+  fract,
+  gpu,
+  gpuCode,
+  mix,
+  smoothstep,
+  Sampler,
+  Texture2D,
+  Texture2DArray,
+  Vec2f,
+  vec2f,
+  Vec2i,
+  vec2i,
+  vec3f,
+  Vec3f,
+  vec4f,
+  Vec4f,
+} from "velt/gpu";
+import {
+  lamp,
+  lamps,
+  lit,
+  Pixel,
+  Placed,
+  placed,
+  rgb,
+  Shader,
+  ShaderFunction,
+  ShaderValue,
+  sky,
+  Surface,
+  turned,
+  Vertex,
+} from "../src/lib";
+
+function hash(p: Vec2f): f32 {
+  const q = (p * vec2f(0.1031, 0.1030)).fract();
+  const r = q + q.dot(vec2f(q.y, q.x) + 33.33);
+  return fract((r.x + r.y) * r.x);
+}
+
+function noise(p: Vec2f): f32 {
+  const i = p.floor();
+  const f = p - i;
+  const u = f * f * (vec2f(3.0) - f * 2.0);
+  const low = mix(hash(i), hash(i + vec2f(1.0, 0.0)), u.x);
+  return mix(low, mix(hash(i + vec2f(0.0, 1.0)), hash(i + 1.0), u.x), u.y);
+}
+
+struct Sea {
+  readonly height: f32;
+  readonly deep: Vec4f;
+  readonly foam: Vec4f;
+}
+
+function wave(at: Vec2f, way: Vec2f, long: f32, high: f32, time: f32): Vec3f {
+  const k = 6.2831853 / long;
+  const x = at.dot(way) * k + time * Math.sqrt(9.8 * k);
+  const slope = way * (Math.cos(x) * high * k);
+  return vec3f(Math.sin(x) * high, slope.x, slope.y);
+}
+
+function waves(at: Vec2f, high: f32, time: f32): Vec3f {
+  return wave(at, vec2f(0.8, 0.6), 3.7, high, time) +
+    wave(at, vec2f(-0.28, 0.96), 2.1, high * 0.5, time) +
+    wave(at, vec2f(0.95, -0.3), 0.9, high * 0.16, time);
+}
+
+@gpu
+export function rolls(v: Vertex, my: Sea, time: f32): Vertex {
+  const w = waves(vec2f(v.position.x, v.position.z), my.height, time);
+  return {
+    ...v,
+    position: v.position + vec3f(0.0, w.x, 0.0),
+    custom: vec4f(w.x / my.height, v.custom.y, v.custom.z, v.custom.w),
+  };
+}
+
+@gpu
+export function foams(s: Surface, p: Pixel, my: Sea, time: f32): Surface {
+  const at = vec2f(p.position.x, p.position.z);
+  const w = waves(at, my.height, time);
+  const fine = (noise(at * 9.0 + time) - 0.5) * 0.12;
+  const white = smoothstep(0.75, 1.5, p.custom.x + noise(at * 5.0) * 0.9 - 0.35);
+  return {
+    ...s,
+    normal: vec3f(-w.y + fine, 1.0, -w.z - fine).normalize(),
+    color: vec4f(my.deep.xyz.mix(my.foam.xyz, white), 1.0),
+    roughness: mix(0.08, 0.8, white),
+  };
+}
+
+struct Stripes {
+  readonly one: Vec4f;
+  readonly other: Vec4f;
+}
+
+@gpu
+export function flutters(v: Vertex, time: f32): Vertex {
+  const x = v.uv.x;
+  const t = x * 7.0 - time * 5.0 + v.object.x;
+  return {
+    ...v,
+    position: v.position + vec3f(0.0, -(x * x * 0.08), Math.sin(t) * 0.16 * x),
+    normal: vec3f(-Math.cos(t) * 0.16 * 7.0 * x - Math.sin(t) * 0.16, 0.0, 1.0).normalize(),
+  };
+}
+
+@gpu
+export function striped(s: Surface, p: Pixel, my: Stripes): Surface {
+  return { ...s, color: fract(p.uv.y * 2.5) < 0.5 ? my.one : my.other, roughness: 0.85 };
+}
+
+export const ROLLS: ShaderFunction = gpuCode(rolls);
+export const FOAMS: ShaderFunction = gpuCode(foams);
+export const FLUTTERS: ShaderFunction = gpuCode(flutters);
+export const STRIPED: ShaderFunction = gpuCode(striped);
+
+export const SEA_VALUES: Record<string, ShaderValue> = {
+  height: 0.16,
+  deep: rgb(0x06343f),
+  foam: rgb(0xe8f4f2),
+};
+export const FLAG_VALUES: Record<string, ShaderValue> = {
+  one: rgb(0xd8483a),
+  other: rgb(0xf2e8d5),
+};
+
+export const SEA_IN_VELT = new Shader({
+  name: "sea",
+  values: SEA_VALUES,
+  reach: 0.5,
+  vertex: ROLLS,
+  surface: FOAMS,
+});
+export const FLAG_IN_VELT = new Shader({
+  name: "flag",
+  values: FLAG_VALUES,
+  reach: 0.4,
+  vertex: FLUTTERS,
+  surface: STRIPED,
+});
+
+/** What the text of scenes.velt says, by the engine's own light. */
+@gpu
+export function wet(s: Surface, p: Pixel): Vec3f {
+  const x = p.local.x * 3.0;
+  const plank = fract(x);
+  const grain = 0.55 + 0.45 * noise(vec2f(Math.floor(x) * 7.0, p.local.z * 2.0));
+  const edges = smoothstep(0.0, 0.06, plank) * smoothstep(0.0, 0.06, 1.0 - plank);
+  const water = smoothstep(0.5, 0.56, noise(vec2f(p.local.x, p.local.z) * 1.3 + 4.0));
+  const dry: Surface = {
+    ...s,
+    color: vec4f(s.color.xyz * grain * edges, 1.0),
+    roughness: mix(0.8, 0.35, water),
+  };
+  const around = lit(dry, p) * mix(1.0, 0.45, water);
+  const back = (-p.toEye).reflect(p.normal);
+  const share = 0.04 + 0.96 * Math.pow(1.0 - Math.max(p.normal.dot(p.toEye), 0.0), 5.0);
+  let seen = sky(back, 0.0);
+  for (let i: u32 = 0; i < lamps(p); i++) {
+    const l = lamp(p, i);
+    seen += l.light * Math.pow(Math.max(back.dot(l.way), 0.0), 900.0) * 40.0;
+  }
+  return around + seen * (water * share);
+}
+
+export const WET_IN_VELT = new Shader({ name: "wet", light: gpuCode(wet) });
+
+/** The sky for a direction that is known, and rough: nothing in it but numbers. */
+@gpu
+export function above(s: Surface, p: Pixel): Vec3f {
+  return sky(vec3f(0.0, 1.0, 0.0), 1.0);
+}
+
+@gpu
+export function shining(s: Surface, p: Pixel): Surface {
+  return { ...s, emissive: lit(s, p) };
+}
+
+@gpu
+export function asks(s: Surface, p: Pixel): Vec3f {
+  return lit(s, p) + (lamps(p) as f32) * 0.1;
+}
+
+export const ASKS: ShaderFunction = gpuCode(asks);
+export const ABOVE: ShaderFunction = gpuCode(above);
+export const SHINING: ShaderFunction = gpuCode(shining);
+
+/** A helper of the app's with the name of one of ours, in a vertex and in a pixel. */
+function place(p: Vec3f): Vec3f {
+  return p * 0.5;
+}
+
+function direction(p: Vec3f): Vec3f {
+  return place(p) + place(p);
+}
+
+/** (Named as a function of WGSL's own.) */
+function degrees(x: f32): f32 {
+  return x * 0.5;
+}
+
+@gpu
+export function shrinks(v: Vertex): Vertex {
+  return { ...v, position: place(direction(v.position)) };
+}
+
+@gpu
+export function halves(s: Surface, p: Pixel): Surface {
+  return { ...s, emissive: place(vec3f(degrees(mix(0.5, 1.5, 0.5)))) };
+}
+
+export const SHRINKS: ShaderFunction = gpuCode(shrinks);
+export const HALVES: ShaderFunction = gpuCode(halves);
+
+struct Tilt {
+  readonly by: Vec3f;
+}
+
+/** As the text of matrix.test.velt has it: put where `placed` says, faced as `turned` does. */
+@gpu
+export function follows(v: Vertex, my: Tilt, object: Placed): Vertex {
+  const way = turned(object, my.by);
+  return { ...v, position: placed(object, v.local + my.by), normal: way, custom: vec4f(way, 0.0) };
+}
+
+@gpu
+export function goes(v: Vertex, my: Tilt, object: Placed): Vertex {
+  return { ...v, position: placed(object, v.local + my.by) };
+}
+
+export const FOLLOWS: ShaderFunction = gpuCode(follows);
+export const GOES: ShaderFunction = gpuCode(goes);
+
+/** `foam` is what a value in here is called, too. */
+function glance(t: Texture2D, by: Sampler, at: Vec2f): Vec4f {
+  const foam = t.sampleLevel(by, at, 0.0);
+  return (foam + t.sampleLevel(by, at + 0.5, 0.0)) * 0.5;
+}
+
+/** The same with an array: `table` in here is a colour. */
+function deep(all: readonly f32[]): Vec3f {
+  const table = vec4f(0.0, 1.0, 1.0, 1.0);
+  return vec3f(all[1], all[2], table.x + all[0]);
+}
+
+@gpu
+export function delves(s: Surface, p: Pixel, table: readonly f32[]): Vec3f {
+  return deep(table);
+}
+
+export const DELVES: ShaderFunction = gpuCode(delves);
+
+/** A texture called as a table of the engine's. */
+@gpu
+export function borrows(s: Surface, p: Pixel, lights: Texture2D, repeating: Sampler): Vec3f {
+  return lights.sampleLevel(repeating, p.uv, 0.0).xyz * 0.5;
+}
+
+export const BORROWS: ShaderFunction = gpuCode(borrows);
+
+/** Names the time, and doesn't read it. */
+@gpu
+export function idles(s: Surface, p: Pixel, time: f32): Vec3f {
+  return s.color.xyz;
+}
+
+export const IDLES: ShaderFunction = gpuCode(idles);
+
+@gpu
+export function glances(s: Surface, p: Pixel, foam: Texture2D, repeating: Sampler): Vec3f {
+  return glance(foam, repeating, p.uv).xyz * 0.25;
+}
+
+export const GLANCES: ShaderFunction = gpuCode(glances);
+
+@gpu
+export function reads(
+  s: Surface,
+  p: Pixel,
+  foam: Texture2D,
+  repeating: Sampler,
+  clamped: Sampler,
+  table: readonly f32[],
+): Vec3f {
+  const a = foam.sampleLevel(repeating, p.uv + 1.0, 0.0);
+  const b = foam.sampleLevel(clamped, p.uv, 0.0);
+  return vec3f(a.x * table[1], b.y * table[2], table[0]);
+}
+
+export const READS_ALL: ShaderFunction = gpuCode(reads);
+
+@gpu
+export function lies(s: Surface, p: Pixel, many: Texture2DArray): Vec3f {
+  return many.load(vec2iOf(p.uv), 0, 0).xyz;
+}
+
+function vec2iOf(p: Vec2f): Vec2i {
+  return vec2i(p);
+}
+
+export const LIES: ShaderFunction = gpuCode(lies);
+
+@gpu
+export function lone(s: Surface, p: Pixel, hue: f32): Vec3f {
+  return vec3f(hue);
+}
+
+@gpu
+export function short(s: Surface): Surface {
+  return s;
+}
+
+@gpu
+export function other(p: Pixel, s: Surface): Surface {
+  return s;
+}
+
+@gpu
+export function gives(s: Surface, p: Pixel): Vec4f {
+  return s.color;
+}
+
+@gpu
+export function holes(s: Surface, p: Pixel): Vec3f | null {
+  return p.uv.x > 0.5 ? s.emissive : null;
+}
+
+@gpu
+export function looks(v: Vertex, foam: Texture2D, repeating: Sampler): Vertex {
+  return { ...v, color: foam.sample(repeating, v.uv) };
+}
+
+@gpu
+export function drawn(s: Surface, p: Pixel, object: Placed): Vec3f {
+  return placed(object, p.local);
+}
+
+export const LONE: ShaderFunction = gpuCode(lone);
+export const SHORT: ShaderFunction = gpuCode(short);
+export const OTHER: ShaderFunction = gpuCode(other);
+export const GIVES: ShaderFunction = gpuCode(gives);
+export const HOLES: ShaderFunction = gpuCode(holes);
+export const LOOKS_UP: ShaderFunction = gpuCode(looks);
+export const DRAWN: ShaderFunction = gpuCode(drawn);
