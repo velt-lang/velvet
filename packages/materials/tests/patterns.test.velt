@@ -1,0 +1,333 @@
+// materials: the patterns: the same numbers everywhere, slopes that are right, no edge where they repeat, nothing that shimmers.
+
+import { GpuArray, GpuFunction, hasGpu } from "velvet-gpu";
+import { Vec3f, vec3f, vec3i, Vec4f } from "velt/gpu";
+import { bent, cells, layers, noise } from "../src/lib";
+import { arrow, mixed } from "../src/chance";
+import { describe, expect, it } from "velt/test";
+import { BENT, CELLS, LAYERS, NOISE, PAINT, paint } from "./fields";
+
+const NAMES = ["noise", "layers", "bent", "cells"];
+const WIDE: u32 = 64;
+const NEVER = vec3i(0, 0, 0);
+
+function painted(what: u32, seed: u32 = 7): f32[] {
+  const to = new Array<f32>(64 * 64 * 4).fill(0.0);
+  paint(to, what, WIDE, 0.173, 5, 0.03, seed, 0, WIDE * WIDE);
+  return to;
+}
+
+/** One number for all: another as soon as the last bit of one of them is. */
+function sumOf(all: readonly f32[]): u32 {
+  let sum: u32 = 2166136261;
+  for (const x of all) {
+    // As whole numbers of 2 to the -40th: every bit, but for the last of what is next to 0.
+    const bits = ((x as f64) * 1099511627776.0) as i64;
+    sum = (sum ^ (bits as u32)) * 16777619;
+    sum = (sum ^ ((bits >> 32) as u32)) * 16777619;
+  }
+  return sum;
+}
+
+/** Many places, none of them special, also below 0. */
+function places(count: i64): Vec3f[] {
+  const all: Vec3f[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const k = i as f32;
+    all.push(vec3f(k * 0.317 - 40.0, 23.0 - k * 0.211, k * 0.0931 - 9.0));
+  }
+  return all;
+}
+
+/** The most that `slope` is off from how `value` changes between two places close to each other. */
+function slopeOff(f: (p: Vec3f) => Vec4f): f64 {
+  const h: f32 = 0.004;
+  let most = 0.0;
+  for (const p of places(400)) {
+    const n = f(p);
+    const dx = (f(p + vec3f(h, 0.0, 0.0)).w - f(p - vec3f(h, 0.0, 0.0)).w) / (2.0 * h);
+    const dy = (f(p + vec3f(0.0, h, 0.0)).w - f(p - vec3f(0.0, h, 0.0)).w) / (2.0 * h);
+    const dz = (f(p + vec3f(0.0, 0.0, h)).w - f(p - vec3f(0.0, 0.0, h)).w) / (2.0 * h);
+    const off = vec3f(n.x - dx, n.y - dy, n.z - dz).length() as f64;
+    most = Math.max(most, off);
+  }
+  return most;
+}
+
+/** The number by chance of a cell, as `cells` has it for one that never repeats. */
+function hashOf(cell: Vec3f, seed: u32): u32 {
+  const [x, y, z] = [cell.x as i32, cell.y as i32, cell.z as i32];
+  return mixed(mixed(mixed((x as u32) + mixed(seed)) + (y as u32)) + (z as u32));
+}
+
+describe("the patterns", () => {
+  it("are the same to the last bit on every processor", () => {
+    expect([NOISE, LAYERS, BENT, CELLS].map((w) => sumOf(painted(w))).join()).toBe(
+      "3315611521,3408898991,827339792,3929964227",
+    );
+  });
+
+  it("are nearly the same on the graphics card", async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    const run = new GpuFunction(PAINT, { on: "card" });
+    for (const what of [NOISE, LAYERS, BENT, CELLS] as u32[]) {
+      const there = new GpuArray<f32>(16384 as i64);
+      run.run([there, what, WIDE, 0.173, 5, 0.03, 7, 0, WIDE * WIDE]);
+      const [a, b] = [await there.read(), painted(what)];
+      let far = 0.0;
+      for (let i: i64 = 0; i < b.length; i++) {
+        far = Math.max(far, Math.abs((a[i] - b[i]) as f64));
+      }
+      console.log(`${NAMES[what]}: at most ${far} apart`);
+      // (The slopes of `layers` are as large as 5, and add up what each size is off. A step of an image's byte is 0.004.)
+      expect(far < (what === LAYERS ? 0.0001 : 0.00002)).toBe(true);
+    }
+  });
+
+  it("are others by another seed, and not the same one moved aside", () => {
+    const at = places(200);
+    const apart = (f: (p: Vec3f, seed: u32) => f32, by: f32): f64 => {
+      let sum = 0.0;
+      for (const p of at) {
+        sum += Math.abs((f(p, 8) - f(p + vec3f(by, 0.0, 0.0), 7)) as f64);
+      }
+      return sum / 200.0;
+    };
+    const all: f64[] = [];
+    for (const by of [-1.0, 0.0, 1.0] as f32[]) {
+      all.push(apart((p, seed) => noise(p, seed, NEVER).w, by));
+      all.push(apart((p, seed) => cells(p, seed, NEVER).x, by));
+      all.push(apart((p, seed) => layers(p, 3, 0.0, seed, NEVER).w, by));
+    }
+    expect(all.every((x) => x > 0.08)).toBe(true);
+  });
+
+  it("repeat after `tile` cells, each axis by itself, and not before", () => {
+    const tile = vec3i(4, 8, 0);
+    const same = (f: (p: Vec3f) => f32, by: Vec3f): bool => places(300).every(
+      (p) => Math.abs((f(p) - f(p + by)) as f64) < 0.0002,
+    );
+    for (const f of [
+      (p: Vec3f): f32 => noise(p, 3, tile).w,
+      (p: Vec3f): f32 => layers(p, 4, 0.0, 3, tile).w,
+      (p: Vec3f): f32 => bent(p, 0.3, 0.0, 3, tile).x - p.x,
+      (p: Vec3f): f32 => cells(p, 3, tile).x,
+    ]) {
+      const across = [vec3f(4.0, 0.0, 0.0), vec3f(0.0, 8.0, 0.0), vec3f(-4.0, 16.0, 0.0)];
+      expect(across.map((by) => same(f, by)).join()).toBe("true,true,true");
+      const other = [vec3f(2.0, 0.0, 0.0), vec3f(0.0, 4.0, 0.0), vec3f(0.0, 0.0, 8.0)];
+      expect(other.map((by) => same(f, by)).join()).toBe("false,false,false");
+    }
+    const deep = vec3i(0, 4, 8);
+    for (const f of [
+      (p: Vec3f): f32 => noise(p, 3, deep).w,
+      (p: Vec3f): f32 => cells(p, 3, deep).x,
+    ]) {
+      expect(same(f, vec3f(0.0, 4.0, 8.0))).toBe(true);
+      expect(same(f, vec3f(8.0, 0.0, 0.0)) || same(f, vec3f(0.0, 0.0, 4.0))).toBe(false);
+    }
+  });
+});
+
+describe("noise", () => {
+  it("fills its range, is 0 in the mean, and at the corners of a cell", () => {
+    let [least, most, sum] = [9.0, -9.0, 0.0];
+    const at = places(20000);
+    for (const p of at) {
+      const v = noise(p, 5, NEVER).w as f64;
+      [least, most, sum] = [Math.min(least, v), Math.max(most, v), sum + v];
+    }
+    console.log(`from ${least} to ${most}, mean ${sum / 20000.0}`);
+    expect(least > -1.0 && least < -0.5 && most > 0.5 && most < 1.0).toBe(true);
+    expect(Math.abs(sum / 20000.0) < 0.02).toBe(true);
+    expect(noise(vec3f(-3.0, 4.0, 11.0), 5, NEVER).w).toBe(0.0);
+  });
+
+  it("says its own slope, one size and several", () => {
+    const [one, all] = [
+      slopeOff((p) => noise(p, 5, NEVER)),
+      slopeOff((p) => layers(p, 3, 0.0, 5, NEVER)),
+    ];
+    console.log(`the slope is at most ${one} off, and ${all}`);
+    expect(one < 0.01).toBe(true);
+    expect(all < 0.02).toBe(true);
+  });
+});
+
+describe("layers", () => {
+  it("have no finer size than a pixel, and fade there without a step", () => {
+    const at = places(300);
+    const most = (f: (p: Vec3f) => f32): f64 => {
+      let far = 0.0;
+      for (const p of at) {
+        far = Math.max(far, Math.abs(f(p) as f64));
+      }
+      return far;
+    };
+    const w = (p: Vec3f, count: u32, pixel: f32): f32 => layers(p, count, pixel, 5, NEVER).w;
+    // Four sizes: 1, 2, 4 and 8 to a cell. A pixel of a quarter has the first two whole and the third no more.
+    expect(most((p) => w(p, 4, 0.25) - w(p, 2, 0.0))).toBe(0.0);
+    expect(most((p) => w(p, 4, 1.0))).toBe(0.0);
+    expect(most((p) => w(p, 4, 0.0625) - w(p, 4, 0.0))).toBe(0.0);
+    // Half way between, half of it is left.
+    const half = most((p) => w(p, 1, 0.75) - w(p, 1, 0.0) * 0.5);
+    expect(half < 0.000001).toBe(true);
+  });
+
+  it(
+    "are of different sizes: no fine one is 0 where the large one is, or repeats within the tile",
+    () => {
+      let nothing = 0;
+      for (let x = 0; x < 20; x++) {
+        const n = layers(vec3f(x as f32, 3.0, -2.0), 3, 0.0, 5, NEVER);
+        nothing += Math.abs(n.w as f64) < 0.001 ? 1 : 0;
+      }
+      expect(nothing < 3).toBe(true);
+      const tile = vec3i(4, 4, 4);
+      const fine = (p: Vec3f): f32 => layers(p, 2, 0.0, 5, tile).w - layers(p, 1, 0.0, 5, tile).w;
+      let apart = 0.0;
+      for (const p of places(200)) {
+        apart += Math.abs((fine(p) - fine(p + vec3f(2.0, 0.0, 0.0))) as f64);
+      }
+      expect(apart / 200.0 > 0.02).toBe(true);
+    },
+  );
+
+  it("share no size with a pattern of the next seed", () => {
+    let apart = 0.0;
+    for (const p of places(200)) {
+      const second = layers(p, 2, 0.0, 7, NEVER).w - layers(p, 1, 0.0, 7, NEVER).w;
+      apart += Math.abs((second - noise(p * 2.0 + 0.37, 8, NEVER).w * 0.25) as f64);
+    }
+    expect(apart / 200.0 > 0.02).toBe(true);
+    // Nor does the push that bends have one with `layers` of the same seed.
+    const p = vec3f(3.4, 1.7, 8.2);
+    const n = noise(p, 7, NEVER);
+    expect(bent(p, 1.0, 0.0, 7, NEVER).distance(p + vec3f(n.x, n.y, n.z)) > 0.05).toBe(true);
+  });
+
+  it("change far less from one picture to the next when what is too fine is left out", () => {
+    // A picture whose pixels are 0.4 cells wide, and the same half a pixel aside: how much each pixel changes.
+    const shimmer = (pixel: f32): f64 => {
+      let sum = 0.0;
+      for (let y = 0; y < 40; y++) {
+        for (let x = 0; x < 40; x++) {
+          const p = vec3f((x as f32) * 0.4, (y as f32) * 0.4, 0.2);
+          const aside = p + vec3f(0.2, 0.0, 0.0);
+          const [a, b] = [layers(p, 6, pixel, 5, NEVER), layers(aside, 6, pixel, 5, NEVER)];
+          sum += Math.abs((a.x - b.x) as f64);
+        }
+      }
+      return sum / 1600.0;
+    };
+    const [all, left] = [shimmer(0.0), shimmer(0.4)];
+    console.log(`the slope changes by ${all} with all sizes, by ${left} without the fine ones`);
+    expect(left < all * 0.5).toBe(true);
+  });
+});
+
+describe("bent", () => {
+  it("pushes a place about as far as it is told, and not where a pixel covers a cell", () => {
+    let [sum, most] = [0.0, 0.0];
+    for (const p of places(2000)) {
+      const far = bent(p, 0.5, 0.0, 5, NEVER).distance(p) as f64;
+      [sum, most] = [sum + far, Math.max(most, far)];
+    }
+    console.log(`by 0.5: ${sum / 2000.0} in the mean, ${most} at most`);
+    expect(sum / 2000.0 > 0.35 && sum / 2000.0 < 0.65 && most < 1.25).toBe(true);
+    const p = vec3f(1.3, 2.4, 3.6);
+    expect(bent(p, 0.5, 1.0, 5, NEVER).distance(p)).toBe(0.0);
+    expect(bent(p, 0.5, 0.75, 5, NEVER).distance(p) < bent(p, 0.5, 0.0, 5, NEVER).distance(p)).toBe(
+      true,
+    );
+  });
+});
+
+describe("cells", () => {
+  it("are the nearest two of all points, as a slow search finds them", () => {
+    let far = 0.0;
+    let ends = 0;
+    for (const p of places(3000)) {
+      const base = p.floor();
+      const all: [f64, u32][] = [];
+      for (let a = -2; a <= 2; a++) {
+        for (let b = -2; b <= 2; b++) {
+          for (let c = -2; c <= 2; c++) {
+            const aside = vec3f(a as f32, b as f32, c as f32);
+            const h = hashOf(base + aside, 5);
+            all.push([(aside + 0.5 + arrow(h) * 0.4).distance(p - base) as f64, h]);
+          }
+        }
+      }
+      all.sort((a, b) => a[0] - b[0]);
+      const [one, two] = [Math.min(all[0][0], 1.1), Math.min(all[1][0], 1.1)];
+      ends += all[1][0] > 1.1 ? 1 : 0;
+      const got = cells(p, 5, NEVER);
+      far = Math.max(far, Math.abs(got.x as f64 - one), Math.abs(got.y as f64 - (two - one)));
+      expect(got.z).toBe(((mixed(all[0][1]) >> 8) as f32) / 16777216.0);
+    }
+    console.log(`at most ${far} off; ${ends} have the next farther than it looks`);
+    expect(far < 0.000002 && ends > 0).toBe(true);
+  });
+
+  it("fill their range, and have no step between two places", () => {
+    const at = places(1500);
+    let [near, gap, least, most] = [0.0, 9.0, 9.0, -9.0];
+    const owns: Set<f64> = new Set<f64>();
+    for (const p of at) {
+      const c = cells(p, 5, NEVER);
+      near = Math.max(near, c.x as f64);
+      gap = Math.min(gap, c.y as f64);
+      least = Math.min(least, c.z as f64);
+      most = Math.max(most, c.z as f64);
+      owns.add(c.z as f64);
+      // The way can't change faster than one goes, and the number only where the next is as near.
+      const q = p + vec3f(0.01, 0.0, 0.0);
+      const d = cells(q, 5, NEVER);
+      expect(Math.abs((c.x - d.x) as f64) < 0.0101).toBe(true);
+      expect(Math.abs((c.y - d.y) as f64) < 0.0202).toBe(true);
+      expect(c.z === d.z || c.y < 0.0201).toBe(true);
+    }
+    console.log(
+      `near at most ${near}, gap at least ${gap}, own from ${least} to ${most}, ${owns.size} plates`,
+    );
+    expect(near < 1.3 && gap >= 0.0 && gap < 0.01).toBe(true);
+    expect(least < 0.05 && most > 0.95 && owns.size > 300).toBe(true);
+  });
+
+  it(
+    "go on without a step from one cell to the next along each axis, with plates of their own",
+    () => {
+      const h: f32 = 0.0005;
+      let far = 0.0;
+      let most = 0.0;
+      for (const p of places(6000)) {
+        const c = p.floor();
+        for (const [at, way] of [
+          [vec3f(c.x, p.y, p.z), vec3f(h, 0.0, 0.0)],
+          [vec3f(p.x, c.y, p.z), vec3f(0.0, h, 0.0)],
+          [vec3f(p.x, p.y, c.z), vec3f(0.0, 0.0, h)],
+        ] as [Vec3f, Vec3f][]) {
+          const [a, b] = [cells(at - way, 5, NEVER), cells(at + way, 5, NEVER)];
+          most = Math.max(most, Math.abs((a.x - b.x) as f64), Math.abs((a.y - b.y) as f64));
+          far = Math.max(far, (a.x + a.y) as f64);
+        }
+      }
+      console.log(`at most ${most} from one cell to the next`);
+      expect(most < 0.0025).toBe(true);
+      // What is farther isn't sure to be among the cells that it looks at.
+      console.log(`the next is at most ${far} away`);
+      expect(far < 1.10001).toBe(true);
+      for (const way of [vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0)]) {
+        const owns: Set<f64> = new Set<f64>();
+        for (let k = 0; k < 400; k++) {
+          owns.add(cells(way * ((k as f32) * 0.1) + 0.3, 5, NEVER).z as f64);
+        }
+        expect(owns.size > 25).toBe(true);
+      }
+    },
+  );
+});
