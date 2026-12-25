@@ -3,22 +3,15 @@
 
 import { ARRAY, JsonTree, NO, NONE, OBJECT, TEXT, YES } from "../syntax/tree";
 import { aboutOf } from "./about";
-import {
-  ALL_WORDS,
-  ANY_DRAFT,
-  DRAFT_2019,
-  DRAFT_2020,
-  DRAFT_7,
-  draftAt,
-  NO_FORMAT,
-  Vocabulary,
-} from "./drafts";
+import { apply, watch } from "./apply";
+import { ANY_DRAFT, DRAFT_2019, DRAFT_2020, DRAFT_7, draftAt, NO_FORMAT } from "./drafts";
 import { discriminated } from "./discriminator";
 import { ask, isOfTexts, limit, say, stringsOf } from "./keywords";
 import { patternOf } from "./pattern";
 import { ABOUT_ALL, Named, Rule } from "./rule";
 import { JsonSchema, Scope } from "./schema";
 import { SchemaSource } from "./source";
+import { vocabularyOf } from "./vocabulary";
 import { addressOf, decoded, normal, resolved } from "./uri";
 
 /** A resource of a document. */
@@ -27,7 +20,7 @@ struct Place {
   readonly resource: i64;
 }
 
-class Compiler {
+export class Compiler {
   readonly out: JsonSchema;
   /** Gives the document at an address; null for one that nobody registered. */
   readonly #find: (uri: string) => JsonTree | null;
@@ -52,7 +45,7 @@ class Compiler {
   run(tree: JsonTree, draft: i64): JsonSchema {
     const { out } = this;
     const root = this.#add(out.uri, tree, draft);
-    out.root = this.#rule(root.source, tree.root);
+    out.root = this.rule(root.source, tree.root);
     while (this.#read < out.rules.length) {
       while (this.#read < out.rules.length) {
         this.#fill(this.#read);
@@ -117,7 +110,7 @@ class Compiler {
   // — Rules —
 
   /** The number of the rule at `node`, which is read later if it is new. */
-  #rule(source: i64, node: i64): i64 {
+  rule(source: i64, node: i64): i64 {
     if (node < 0) {
       return NONE;
     }
@@ -167,41 +160,7 @@ class Compiler {
       this.out.problems.push(`$ref '${name}' in '${resource.uri}' can not be resolved.`);
       return NONE;
     }
-    return this.#rule(place.source, node);
-  }
-
-  /** What the schema for schemas of `rule` allows. */
-  #vocabulary(rule: Rule): Vocabulary {
-    const source = this.#sources[rule.source];
-    const plain = rule.draft >= DRAFT_2019 && rule.draft !== ANY_DRAFT ? NO_FORMAT : ALL_WORDS;
-    let said: string | null = null;
-    for (let node = rule.node; node >= 0 && said === null; node = source.tree.parent(node)) {
-      said = source.word(node, "$schema");
-    }
-    if (said === null || draftAt(said) >= 0) {
-      return plain;
-    }
-    const tree = this.#find(normal(said));
-    const list = tree === null ? NONE : tree.get(tree.root, "$vocabulary");
-    if (tree === null || !tree.is(list, OBJECT)) {
-      return plain;
-    }
-    const has = (name: string): bool => {
-      for (let p = tree.first(list); p >= 0; p = tree.next(p)) {
-        if (tree.key(p).endsWith(`/vocab/${name}`)) {
-          // (In 2019-09 the format's own word says whether it is a rule.)
-          return name !== "format" || tree.is(tree.value(p), YES);
-        }
-      }
-      return false;
-    };
-    const applicator = has("applicator");
-    return {
-      applicator,
-      validation: has("validation"),
-      unevaluated: has("unevaluated") || (applicator && rule.draft < DRAFT_2020),
-      format: has("format-assertion") || has("format"),
-    };
+    return this.rule(place.source, node);
   }
 
   // — Reading one —
@@ -215,7 +174,7 @@ class Compiler {
       return;
     }
     const old = rule.draft <= DRAFT_7 && tree.is(tree.get(rule.node, "$ref"), TEXT);
-    const words = old ? NO_FORMAT : this.#vocabulary(rule);
+    const words = old ? NO_FORMAT : vocabularyOf(rule, this.#sources[rule.source], this.#find);
     for (let p = tree.first(rule.node); p >= 0; p = tree.next(p)) {
       const [key, value] = [tree.key(p), tree.value(p)];
       // Up to draft 7 nothing beside a `$ref` counts.
@@ -224,15 +183,15 @@ class Compiler {
       }
       this.#refer(rule, tree, key, value);
       if (words.applicator) {
-        this.#apply(rule, tree, key, value);
+        apply(this, rule, tree, key, value);
       }
       if (words.unevaluated && rule.draft >= DRAFT_2019) {
-        this.#watch(rule, key, value);
+        watch(this, rule, key, value);
       }
       if (words.validation) {
         limit(rule, tree, key, value);
         if (key === "pattern" && tree.is(value, TEXT)) {
-          rule.pattern = this.#pattern(tree.string(value));
+          rule.pattern = this.pattern(tree.string(value));
         }
         ask(rule, tree, key, value);
       }
@@ -250,7 +209,7 @@ class Compiler {
     } else if (key === "$recursiveRef" && rule.draft >= DRAFT_2019) {
       const source = this.#sources[rule.source];
       const resource = source.resources[rule.resource - this.#first[rule.source]];
-      rule.recursiveRef = this.#rule(rule.source, resource.node);
+      rule.recursiveRef = this.rule(rule.source, resource.node);
       if (resource.recursive) {
         this.#recursive = true;
         this.out.winds = true;
@@ -270,92 +229,6 @@ class Compiler {
       rule.dynamicName = name;
       this.#dynamic.add(name);
       this.out.winds = true;
-    }
-  }
-
-  #apply(rule: Rule, tree: JsonTree, key: string, value: i64): void {
-    const one = () =>
-      tree.is(value, OBJECT) || tree.is(value, YES) || tree.is(value, NO)
-        ? this.#rule(rule.source, value)
-        : NONE;
-    switch (key) {
-      case "allOf":
-        rule.allOf = this.#list(rule, tree, value);
-        break;
-      case "anyOf":
-        rule.anyOf = this.#list(rule, tree, value);
-        break;
-      case "oneOf":
-        rule.oneOf = this.#list(rule, tree, value);
-        break;
-      case "not":
-        rule.not = one();
-        break;
-      case "if":
-        rule.if = one();
-        break;
-      case "then":
-        rule.then = one();
-        break;
-      case "else":
-        rule.else = one();
-        break;
-      case "properties":
-        rule.properties = this.#named(rule, tree, value);
-        break;
-      case "patternProperties": {
-        const all = this.#named(rule, tree, value);
-        rule.patterns = all.map((p) => this.#pattern(p.name));
-        rule.patternRules = all.map((p) => p.rule);
-        break;
-      }
-      case "additionalProperties":
-        rule.additional = one();
-        break;
-      case "propertyNames":
-        rule.propertyNames = one();
-        break;
-      case "contains":
-        rule.contains = one();
-        break;
-      case "dependencies":
-      case "dependentSchemas":
-        if (key === "dependencies" || rule.draft >= DRAFT_2019) {
-          const all = this.#named(rule, tree, value).filter((n) => n.rule >= 0);
-          rule.needsRule = [...rule.needsRule, ...all];
-        }
-        break;
-      default:
-        this.#row(rule, tree, key, value);
-    }
-  }
-
-  /** The rules for an array's items: up to 2019-09 a list in `items` is what `prefixItems` is now. */
-  #row(rule: Rule, tree: JsonTree, key: string, value: i64): void {
-    const lists = rule.draft < DRAFT_2020 || rule.draft === ANY_DRAFT;
-    if (key === "prefixItems" && rule.draft >= DRAFT_2020) {
-      rule.prefix = this.#list(rule, tree, value);
-    } else if (key === "items") {
-      if (!tree.is(value, ARRAY)) {
-        rule.items = this.#rule(rule.source, value);
-      } else if (lists) {
-        rule.prefix = this.#list(rule, tree, value);
-      }
-    } else if (key === "additionalItems" && lists) {
-      // It says something only beside a list.
-      if (tree.is(tree.get(rule.node, "items"), ARRAY)) {
-        rule.items = this.#rule(rule.source, value);
-      }
-    }
-  }
-
-  #watch(rule: Rule, key: string, value: i64): void {
-    if (key === "unevaluatedProperties") {
-      rule.unevaluated = this.#rule(rule.source, value);
-      this.out.watches = true;
-    } else if (key === "unevaluatedItems") {
-      rule.unevaluatedItems = this.#rule(rule.source, value);
-      this.out.watches = true;
     }
   }
 
@@ -398,7 +271,7 @@ class Compiler {
     return id;
   }
 
-  #pattern(source: string): i64 {
+  pattern(source: string): i64 {
     const known = this.#patterns.get(source);
     if (known !== undefined) {
       return known;
@@ -413,24 +286,24 @@ class Compiler {
     return id;
   }
 
-  #list(rule: Rule, tree: JsonTree, value: i64): i64[] {
+  list(rule: Rule, tree: JsonTree, value: i64): i64[] {
     const all: i64[] = [];
     if (tree.is(value, ARRAY)) {
       for (let i = tree.first(value); i >= 0; i = tree.next(i)) {
-        all.push(this.#rule(rule.source, i));
+        all.push(this.rule(rule.source, i));
       }
     }
     return all;
   }
 
   /** The schemas in an object, by their names. (In `dependencies` a list of names isn't one: NONE.) */
-  #named(rule: Rule, tree: JsonTree, value: i64): Named[] {
+  named(rule: Rule, tree: JsonTree, value: i64): Named[] {
     const all: Named[] = [];
     if (tree.is(value, OBJECT)) {
       for (let p = tree.first(value); p >= 0; p = tree.next(p)) {
         const inner = tree.value(p);
         const schema = inner >= 0 && !tree.is(inner, ARRAY);
-        all.push({ name: tree.key(p), rule: schema ? this.#rule(rule.source, inner) : NONE });
+        all.push({ name: tree.key(p), rule: schema ? this.rule(rule.source, inner) : NONE });
       }
     }
     return all;
@@ -443,10 +316,10 @@ class Compiler {
     for (const [i, source] of this.#sources.entries()) {
       for (const r of source.resources) {
         for (const name of this.#dynamic) {
-          const _ = this.#rule(i as i64, r.dynamic.get(name) ?? NONE);
+          const _ = this.rule(i as i64, r.dynamic.get(name) ?? NONE);
         }
         if (this.#recursive && r.recursive) {
-          const _ = this.#rule(i as i64, r.node);
+          const _ = this.rule(i as i64, r.node);
         }
       }
     }
@@ -459,10 +332,10 @@ class Compiler {
         for (const name of this.#dynamic) {
           const node = r.dynamic.get(name);
           if (node !== undefined) {
-            dynamic.set(name, this.#rule(i as i64, node));
+            dynamic.set(name, this.rule(i as i64, node));
           }
         }
-        const recursive = this.#recursive && r.recursive ? this.#rule(i as i64, r.node) : NONE;
+        const recursive = this.#recursive && r.recursive ? this.rule(i as i64, r.node) : NONE;
         const scope: Scope = { dynamic, recursive };
         this.out.resources.push(scope);
       }
