@@ -38,13 +38,28 @@ static int again(int *tries) {
   return 1;
 }
 
-static DWORD fill(const wchar_t *name, const char *data, uint64_t size) {
-  HANDLE f;
-  int tries = 0;
-  do {
-    f = CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-  } while (f == INVALID_HANDLE_VALUE && again(&tries));
-  if (f == INVALID_HANDLE_VALUE) return GetLastError();
+// A new file in the same folder. What has a name there already is somebody's: it stays, and the next name is tried.
+static HANDLE make_beside(const char *path, wchar_t **name) {
+  size_t folder = strlen(path);
+  while (folder && path[folder - 1] != '/' && path[folder - 1] != '\\') folder--;
+  char *text = malloc(folder + 64);
+  memcpy(text, path, folder);
+  HANDLE f = INVALID_HANDLE_VALUE;
+  DWORD error = ERROR_FILE_EXISTS;
+  for (int n = 0; f == INVALID_HANDLE_VALUE && error == ERROR_FILE_EXISTS && n < 10000; n++) {
+    snprintf(text + folder, 64, ".velvet-%lu-%d.new", GetCurrentProcessId(), n);
+    *name = vui_wide(text);
+    int tries = 0;
+    do {
+      f = CreateFileW(*name, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    } while (f == INVALID_HANDLE_VALUE && again(&tries));
+    if (f == INVALID_HANDLE_VALUE) error = GetLastError(), free(*name);
+  }
+  free(text);
+  if (f == INVALID_HANDLE_VALUE) SetLastError(error);
+  return f;
+}
+static DWORD fill(HANDLE f, const char *data, uint64_t size) {
   DWORD error = 0;
   while (size && !error) {
     DWORD some = size > 1 << 30 ? 1 << 30 : (DWORD)size, n = 0;
@@ -58,12 +73,11 @@ static DWORD fill(const wchar_t *name, const char *data, uint64_t size) {
   return error;
 }
 int32_t vui_file_replace(const char *path, const void *data, uint64_t size) {
-  size_t n = strlen(path) + sizeof ".new";
-  char *beside = malloc(n);
-  snprintf(beside, n, "%s.new", path);
-  wchar_t *to = vui_wide(path), *from = vui_wide(beside);
-  free(beside);
-  DWORD error = fill(from, data, size);
+  wchar_t *from;
+  HANDLE f = make_beside(path, &from);
+  if (f == INVALID_HANDLE_VALUE) return (int32_t)GetLastError();
+  wchar_t *to = vui_wide(path);
+  DWORD error = fill(f, data, size);
   int tries = 0;
   while (!error && !MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     if (!again(&tries)) error = GetLastError();
