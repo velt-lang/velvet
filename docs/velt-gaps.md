@@ -6,6 +6,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 
 | Gap | What we do | Filed |
 |---|---|---|
+| `velt/gpu` has no vector of `u32`: three parts of a number at once have to be taken one by one. | Three `&` and three casts (`arrow` in `packages/materials`): 32 of the 334 instructions of its noise. | velt #7229 |
 | `{ ...ROUND, duration: 4.0 }`, given to a function, where `ROUND` is a constant of the module with a `"linear" as const` in it: `velt check` of core's tests takes 154 s of processor time instead of 59, and warns of a `catch` in another file because of "mismatched types" here. A small program doesn't show it. | Write the fields out (core's `unseen.velt`). | not yet |
 | JSX passes by the overloads of a function and takes the types of its implementation; a call takes them. | Components of their own: `MultiSelect` and `MultiCombobox` beside `Select` and `Combobox`. | velt #6455 |
 | JSX refuses a component whose props are a union; a call takes it. | The same: `MultiSelect`, `MultiCombobox`. | velt #6456 |
