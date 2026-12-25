@@ -1,0 +1,121 @@
+// gpu (tool): a swap and a filter of particles on the graphics card: as Velt prints the function, and by hand. The texts are
+// kept in swap-texts.velt, so that any Velt can run it. From the root:
+//   source scripts/env.sh; scripts/limit.pl 300 velt run --release --backend cranelift packages/gpu/bench/swap.velt
+
+import {
+  adapterName,
+  Bindings,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Pipeline,
+  submit,
+  takeGpuTimes,
+  timeGpu,
+  waitForGpu,
+} from "../src/lib";
+import { FILTERS, SWAPS, Text } from "./swap-texts";
+
+/** Bodies, 36 bytes each: at, speed, age, life, luck. */
+const COUNT: i64 = 1048576;
+const NUMBERS: i64 = 9;
+const ROUNDS: i64 = 300;
+/** The first ones, which the card may need to wake up, aren't counted. */
+const EARLY: i64 = 20;
+
+type Side = { name: string; pipeline: Pipeline; groups: Bindings[][]; to: Buffer; times: f64[] };
+
+function bodies(): f32[] {
+  const all = new Array<f32>(COUNT * NUMBERS).fill(0.0);
+  let seed: u32 = 7;
+  const next = (): f32 => {
+    seed = seed * 1664525 + 1013904223;
+    return (seed >> 8) as f32 / 16777216.0;
+  };
+  for (let i: i64 = 0; i < COUNT; i++) {
+    for (let k: i64 = 0; k < NUMBERS - 1; k++) {
+      all[i * NUMBERS + k] = next();
+    }
+    // As bits a small whole number, which is all that `luck` is compared by.
+    all[i * NUMBERS + NUMBERS - 1] = 1.0 + next();
+  }
+  return all;
+}
+
+function uniform(numbers: u32[]): Buffer {
+  const b = new Buffer(16, BufferUse.Uniform);
+  b.writeU32(numbers);
+  return b;
+}
+
+const first = bodies();
+const USE = BufferUse.Storage | BufferUse.Read;
+
+/** Each has memory of its own, so that all begin with the same. A swap goes one way and the other by turns. */
+function swaps(t: Text): Side {
+  const pipeline = Pipeline.compute(t.wgsl, "main", t.name);
+  const to = new Buffer(COUNT * NUMBERS * 4, USE);
+  to.write(first);
+  const groups = ([1, 0] as u32[]).map(
+    (up) => [pipeline.bind(0, [to]), pipeline.bind(1, [uniform([up, 0, 0, 0])])],
+  );
+  return { name: t.name, pipeline, groups, to, times: [] };
+}
+
+function filters(t: Text): Side {
+  const pipeline = Pipeline.compute(t.wgsl, "main", t.name);
+  const [from, to] = [new Buffer(COUNT * NUMBERS * 4, USE), new Buffer(COUNT * NUMBERS * 4, USE)];
+  from.write(first);
+  const group = [pipeline.bind(0, [to, from]), pipeline.bind(1, [uniform([0, 0, 0, 0])])];
+  return { name: t.name, pipeline, groups: [group, group], to, times: [] };
+}
+
+/** The sides by turns in one submit, and each time another one first. */
+function measure(what: string, sides: Side[], groups: i32): void {
+  for (let k: i64 = 0; k < ROUNDS + EARLY; k++) {
+    for (let i: i64 = 0; i < sides.length; i++) {
+      const s = sides[(i + k) % sides.length];
+      const pass = new ComputePass(s.name);
+      pass.run(s.pipeline, s.groups[k % 2], groups);
+      pass.end();
+    }
+    submit();
+    waitForGpu();
+    for (const t of takeGpuTimes()) {
+      const s = sides.find((s) => s.name === t.name);
+      if (s !== undefined && k >= EARLY) {
+        s.times.push(t.ms);
+      }
+    }
+  }
+  const right = sides[0].to.read(COUNT * NUMBERS);
+  // (Of a filter that is what it took: its other places stay zero.)
+  const from = what.startsWith("swap") ? first : new Array<f32>(COUNT * NUMBERS).fill(0.0);
+  let moved: i64 = 0;
+  for (let i = NUMBERS - 1; i < right.length; i += NUMBERS) {
+    moved += right[i] !== from[i] ? 1 : 0;
+  }
+  console.log(`${what}, ${moved} of them written`);
+  for (const s of sides) {
+    const t = s.times.toSorted((a, b) => a - b);
+    if (t.length === 0) {
+      console.log(`  ${s.name.padEnd(28)} this card tells no times`);
+      continue;
+    }
+    const got = s.to.read(COUNT * NUMBERS);
+    const other = got.findIndex((x, i) => x !== right[i]);
+    const says = other < 0 ? "same numbers" : `OTHER NUMBERS from ${other} on`;
+    const half = t[(t.length as i64) / 2];
+    console.log(
+      `  ${s.name.padEnd(28)} best ${t[0].toFixed(4)} ms, half ${half.toFixed(4)} ms, ${says}`,
+    );
+  }
+}
+
+function main(): void {
+  console.log(`${timeGpu(true) ? "" : "NO TIMES: "}${adapterName()}`);
+  for (let round = 0; round < 2; round++) {
+    measure("swap, 524,288 pairs", SWAPS.map(swaps), 8192);
+    measure("filter, 1,048,576 bodies", FILTERS.map(filters), 16384);
+  }
+}
