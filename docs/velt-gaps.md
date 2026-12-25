@@ -47,7 +47,7 @@ Costly: a `Map` as a field of a class that components share (`defineInjectable`,
 map, and many a class, of the whole program with the checks for a Proxy that may stand in for it. With one in tooltip.velt's
 `Group`, `apps/hello` grew from 2.8 to 4.5 million lines of VIR, and one method of the 3D engine, which has nothing to do
 with it, from 168 to 2,685 lines. With a list in its place all is as before. By which way the map gets there isn't known:
-keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
+keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.velt` hears of it: a warm
 picture takes memory then.
 
 Costly: a spread of one `Style` over another. Something in our programs may be a Proxy (what a signal holds), whose `get` may
@@ -56,8 +56,8 @@ The kit's `over`, 20 lines, was 9.3 MB of the gallery by Cranelift, and `viewOf`
 with a field or two after it is still 1.4 to 2.0 MB (velt #6744). So `overlaid` in core lays one over another field by field, in
 one place, and the kit uses that.
 
-Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's tests as one
-package, never file by file):
+Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's
+`all.test.velt` whole, never with fewer files in it):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.
