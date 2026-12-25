@@ -218,6 +218,17 @@ program of five lines that calls it without a window. `list`, `join` and `update
   its columns, and the bytes go. On a phone that place is inside the app's package, whose files Android keeps in an archive: there the
   piece must lie in it uncompressed. That is the packs' to see to; a level asks for bytes by name.
 - A small game may ship the text instead, and needs no tool.
+- **Built so far:** `plan.ship(game, { ground, cell })` gives two files and the mistakes, and a game's own program writes them:
+  `garden.head`, loaded whole, and `garden.cells`, all cells one after the other, neighbours near each other. `openShipped(name, { kinds,
+  game, read })` gives the same level as `plan.world`; `read(name, { at, length })` is the game's, `Files.read` say, and a cell is asked
+  for when it is wanted, with its land. What was read and isn't wanted any more is forgotten, and read anew another time.
+  - *In a cell:* for what is sown columns, places as 4 bytes a number from the cell's middle, turns about the upright one in 2. What
+    stands by itself has its place, its id and its own values as JSON, for the kind to read as it reads the text. `stands`, rules, maps
+    and groups are worked out: the game needs no ground for them.
+  - *Told or refused:* a head that is damaged, or built for kinds with other defaults, opens no level, as nothing right could come. A
+    cell that can't be read is told once in `level.wrong` and stands empty, and all others come. Counts and lengths in the files are held
+    against the bytes that are there before anything is made of them.
+  - *Not yet:* reading and its columns on another thread, asking ahead of the way one goes, and trying again when a disk didn't answer.
 
 ## 4. Large worlds
 
