@@ -7,6 +7,7 @@ import { checkOwn, checkShadersWith, movedBy, Shader, shaderAt } from "./own";
 import { shade } from "./shade";
 import { cutPart, glassPart, sentTo } from "./shader_mirror";
 import { givenTo } from "./shader_own";
+import { declared, looksText, taken } from "./shader_images";
 import { Kind } from "./surfaces";
 import { SHADOWS } from "./world";
 
@@ -186,6 +187,14 @@ struct Material {
   bumpy: f32,      // 1: it has a normal map
   clear: f32,      // 1: it isn't in the fog
   away: f32,       // how far things are that its mirror shows
+  color_map: f32,  // the numbers of its images: the page times 256, and the layer
+  normal_map: f32,
+  metal_rough_map: f32,
+  occlusion_map: f32,
+  glow_map: f32,
+  spare_a: f32,
+  spare_b: f32,
+  spare_c: f32,
 }
 struct Light {
   at: vec3f,
@@ -546,51 +555,6 @@ const LEANS = `let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
 /** One that no light falls on, and no shader of the app's asks: nobody needs to know. */
 const NO_LEANS = "let flat_n = vec3f(0.0);\n  let bend = 0.0;";
 
-const PLAIN = `
-fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
-  return Surface(m.color * in.color, m.metal, m.roughness, m.glow, n, 1.0);
-}`;
-
-const MAPPED = `
-@group(2) @binding(0) var color_map: texture_2d<f32>;
-@group(2) @binding(1) var normal_map: texture_2d<f32>;
-@group(2) @binding(2) var metal_rough_map: texture_2d<f32>;
-@group(2) @binding(3) var occlusion_map: texture_2d<f32>;
-@group(2) @binding(4) var glow_map: texture_2d<f32>;
-@group(2) @binding(5) var again: sampler;
-fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
-  let mr = textureSample(metal_rough_map, again, in.uv);
-  let bump = textureSample(normal_map, again, in.uv).xyz * 2.0 - 1.0;
-  var open = 1.0;
-  var glow = m.glow;
-  if (OPEN_MAP) {
-    open = textureSample(occlusion_map, again, in.uv).r;
-  }
-  if (GLOW_MAP) {
-    glow *= textureSample(glow_map, again, in.uv).rgb;
-  }
-  return Surface(m.color * in.color * textureSample(color_map, again, in.uv), m.metal * mr.b, m.roughness * mr.g,
-    glow, BENT, open);
-}
-// A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
-// behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
-fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
-  let px = cross(dpdy(in.at), n);
-  let py = cross(n, dpdx(in.at));
-  let dx = dpdx(in.uv);
-  let dy = dpdy(in.uv);
-  // Rows of pixels go down, so this is against where the image goes right, and where it goes up.
-  var t = -(px * dx.x + py * dy.x) * facing;
-  var b = (px * dx.y + py * dy.y) * facing;
-  if (in.tangent.w != 0.0) {
-    t = in.tangent.xyz * facing;
-    b = cross(n, in.tangent.xyz) * in.tangent.w;
-  }
-  let none = vec3f(0.0);
-  let bumped = direction(direction(t, none) * bump.x + direction(b, none) * bump.y + n * bump.z, n);
-  return select(n, bumped, m.bumpy == 1.0);
-}`;
-
 // At a hole's edge only some of the pixel's samples are covered, as at a triangle's.
 const HOLED = `
 struct P { @location(0) color: vec4f, @builtin(sample_mask) samples: u32 }`;
@@ -612,7 +576,7 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
   const cut = (kind & Kind.Cut) !== 0;
   const shades = (kind & Kind.SoftShadows) !== 0 ? "scene3d/shade_sized" : "scene3d/shade";
   const turned = SURFACE.replace("scene3d/shade", shades)
-    .replace("MAPS", (look & Look.Maps) !== 0 ? MAPPED : PLAIN)
+    .replace("MAPS", looksText((look & Look.Maps) !== 0, kind))
     .replace("LEANS", seen ? LEANS : NO_LEANS)
     .replace("BENT", seen ? "bent(m, n, vec3f(bump.xy * m.bumps, bump.z), in, facing)" : "n")
     .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
@@ -774,12 +738,12 @@ fn lamp(p: Pixel, i: u32) -> Lamp {
 `;
 
 /** What a light sees of a surface with this `casterLook`: how far away it is, and if it has holes, where it isn't. */
-export function casterShader(look: i64): string {
+export function casterShader(look: i64, kind: i64 = 0): string {
   const [holes, mapped] = [(look & Look.Holes) !== 0, (look & Look.Maps) !== 0];
   const bent = (look & Look.Bones) !== 0;
   const own = shaderAt(shaderIn(look));
   if (own !== null) {
-    return ownCaster(own, look);
+    return ownCaster(own, look, kind);
   }
   const p = "@builtin(position) vec4f";
   return `
@@ -795,9 +759,9 @@ fn place(v: u32, i: u32) -> vec4f {
   let p = vec4f(vertices[v].x, vertices[v].y, vertices[v].z, 1.0);
   return lens.to_clip * vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0);
 }
-${holes ? CASTER_HOLES.replace("ALPHA", mapped ? CASTER_MAP : "1.0") : `
+${holes ? CASTER_HOLES.replace("ALPHA", mapped ? `${taken("color_map", "in.image", kind)}.a` : "1.0") : `
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ${p} { return place(v, i); }`}
-${mapped ? CASTER_IMAGES : ""}`;
+${mapped ? declared(1, kind) : ""}`;
 }
 
 const CASTER_HOLES = `
@@ -807,11 +771,12 @@ struct V {
   @location(0) uv: vec2f,
   @location(1) alpha: f32,
   @location(2) @interpolate(flat) hole: f32,
+  @location(3) @interpolate(flat) image: f32,
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let m = materials[u32(objects[u32(seen[i])].material)];
   let c = vertices[v];
-  return V(place(v, i), vec2f(c.u, c.v), m.color.a * unpack4x8unorm(c.color).a, m.hole);
+  return V(place(v, i), vec2f(c.u, c.v), m.color.a * unpack4x8unorm(c.color).a, m.hole, m.color_map);
 }
 @fragment fn fs(in: V) {
   if (in.alpha * ALPHA < in.hole) {
@@ -820,7 +785,7 @@ struct V {
 }`;
 
 /** The same for one with a shader of the app's that moves its corners or says where the holes are. */
-function ownCaster(own: Shader, look: i64): string {
+function ownCaster(own: Shader, look: i64, kind: i64): string {
   const [holes, mapped] = [(look & Look.Holes) !== 0, (look & Look.Maps) !== 0];
   return OWN_CASTER.replace("OBJECT", objectOf((look & Look.Bones) !== 0, holes ? 4 : 3))
     .replace(
@@ -828,9 +793,9 @@ function ownCaster(own: Shader, look: i64): string {
       holes ? "@group(0) @binding(3) var<storage, read> materials: array<Material>;" : "",
     )
     .replace("MOVED", movedBy(own, "at", "n"))
-    .replace("IMAGES", mapped ? CASTER_IMAGES : "")
+    .replace("IMAGES", mapped ? declared(1, kind) : "")
     .replace("PIXELS", holes ? OWN_HOLES : "")
-    .replace("MAP", mapped ? "textureSample(color_map, again, in.uv)" : "1.0")
+    .replace("MAP", mapped ? taken("color_map", "m.color_map", kind) : "1.0")
     .replace("ASKED", own.cuts ? "surface(s, p, values_of(in.material))" : "s")
     .replace("OWN", `${givenTo(own, false)}${own.text(ownGroupOf(look) as i64, false)}`);
 }
@@ -884,11 +849,6 @@ const OWN_HOLES = `
     discard;
   }
 }`;
-const CASTER_MAP = "textureSample(color_map, again, in.uv).a";
-const CASTER_IMAGES = `
-@group(2) @binding(0) var color_map: texture_2d<f32>;
-@group(2) @binding(1) var again: sampler;`;
-
 /** The sky behind everything: a triangle over the picture, as far away as can be. */
 export const SKY_SHADER = `
 #include "scene3d/sky"
