@@ -1,0 +1,87 @@
+// packs (internal): `changedOver`, what an update has to bring: what differs from the pack it is laid over, and what is gone.
+
+import { BLOCK, bytesOf, Files, nameOf, Piece, readBy, ReadOptions } from "velvet-files";
+import { workerCount } from "velt/task";
+import { same } from "./line";
+import { Pack } from "./pack";
+
+export type Change = {
+  /** Only what is new or other than in the base. */
+  readonly files: Files;
+  /** What the base has and the files don't. */
+  readonly gone: string[];
+};
+
+/** Compares by the bytes, on all threads. */
+export async function changedOver(base: Pack, from: Files): Promise<Change> {
+  const [names, pairs] = [new Set<string>(), [] as [Piece, Piece][]];
+  const all = from.list();
+  for (const name of all) {
+    const [now, was] = [from.at(name), base.at(name)];
+    if (now === null || was === null || now.size !== was.size) {
+      names.add(name);
+    } else {
+      pairs.push([now, was]);
+    }
+  }
+  const work: Promise<string[]>[] = [];
+  const count = workerCount();
+  for (let worker: i64 = 0; worker < count; worker++) {
+    work.push(spawn(differing(pairs.filter((_, i) => (i as i64) % count === worker)), { worker }));
+  }
+  for (const some of await Promise.all(work)) {
+    for (const name of some) {
+      names.add(name);
+    }
+  }
+  const there = new Set<string>(all);
+  return { files: new Some(from, names), gone: base.list().filter((name) => !there.has(name)) };
+}
+
+async function differing(pairs: [Piece, Piece][]): Promise<string[]> {
+  const names: string[] = [];
+  for (const [now, was] of pairs) {
+    for (let at: i64 = 0; at < now.size; at += BLOCK) {
+      const length = now.size - at < BLOCK ? now.size - at : BLOCK;
+      const [a, b] = [await bytesOf(now, { at, length }), await bytesOf(was, { at, length })];
+      if (!same(a, b)) {
+        names.push(now.name);
+        break;
+      }
+    }
+  }
+  return names;
+}
+
+/** Some of the things of another. */
+class Some implements Files {
+  readonly place: string;
+  readonly #from: Files;
+  readonly #names: Set<string>;
+
+  constructor(from: Files, names: Set<string>) {
+    this.place = from.place;
+    this.#from = from;
+    this.#names = names;
+  }
+
+  at(name: string): Piece | null {
+    return this.#names.has(nameOf(name)) ? this.#from.at(name) : null;
+  }
+
+  async look(name: string): Promise<Piece | null> {
+    return this.#names.has(nameOf(name)) ? await this.#from.look(name) : null;
+  }
+
+  async read(name: string, options?: ReadOptions): Promise<u8[]> {
+    return await readBy(this, name, options ?? {});
+  }
+
+  list(under?: string): string[] {
+    return [...this.#names].filter((n) => n.startsWith(under ?? "")).sort();
+  }
+
+  takesAway(name: string): bool {
+    return false;
+  }
+}

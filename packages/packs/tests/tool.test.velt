@@ -1,0 +1,209 @@
+// packs: what the program does: packs made anew or from the last one, updates, lists, checks, unpacking.
+import { existsSync, readFileBytesSync, removeSync } from "velt/fs";
+import { afterAll, beforeEach, describe, expect, it } from "velt/test";
+import { BLOCK, Folder, Layers } from "velvet-files";
+import { command } from "../src/command";
+import { Pack } from "../src/lib";
+import { Chance, HERE, put, words } from "./scratch";
+
+const FROM = `${HERE}/files`;
+const GAME = `${HERE}/game.pack`;
+const LARGE = words(3 * BLOCK + 100);
+const NOISE = new Chance(1).bytes(2 * BLOCK);
+
+let said: string[] = [];
+
+async function run(...args: string[]): Promise<i64> {
+  said = [];
+  return await command(args, (text) => {
+    said.push(text);
+  });
+}
+
+/** The pack as it is when nothing is taken from the last. */
+async function anew(...more: string[]): Promise<string> {
+  const path = `${HERE}/anew.pack`;
+  expect(await run("make", FROM, path, "--anew", ...more)).toBe(0);
+  return readFileBytesSync(path).join();
+}
+
+beforeEach(async () => {
+  if (existsSync(HERE)) {
+    removeSync(HERE, { recursive: true });
+  }
+  put("files/levels/large", LARGE);
+  put("files/levels/yard", words(3000));
+  put("files/noise", NOISE);
+  put("files/music/night.flac", words(2000));
+  put("files/none", []);
+  expect(await run("make", FROM, GAME)).toBe(0);
+});
+
+afterAll(() => {
+  removeSync(HERE, { recursive: true });
+});
+
+describe("make", () => {
+  it("says what it made, and takes what is the same from the last pack", async () => {
+    expect(said[0]).toContain("5 things");
+    expect(said[0]).toContain("8 blocks made, 0 kept");
+    const first = readFileBytesSync(GAME).join();
+    expect(await run("make", FROM, GAME)).toBe(0);
+    expect(said[0]).toContain("0 blocks made, 8 kept");
+    expect(readFileBytesSync(GAME).join() === first).toBe(true);
+    expect(await run("make", FROM, GAME, "--anew")).toBe(0);
+    expect(said[0]).toContain("8 blocks made, 0 kept");
+  });
+
+  it("makes only what changed anew, and the same pack as from nothing", async () => {
+    const more = LARGE.slice();
+    more[BLOCK + 5] = 1;
+    more.push(7);
+    put("files/levels/large", more);
+    put("files/a", [1, 2]);
+    removeSync(`${FROM}/none`);
+    expect(await run("make", FROM, GAME)).toBe(0);
+    // The block that changed, the last one, which is longer, and the new thing.
+    expect(said[0]).toContain("3 blocks made, 6 kept");
+    expect(readFileBytesSync(GAME).join() === (await anew())).toBe(true);
+    // Bytes that change and stay as many.
+    put("files/levels/yard", words(3001).slice(1));
+    // One that lies as it is, and only goes on behind its end.
+    put("files/music/night.flac", words(2001));
+    expect(await run("make", FROM, GAME)).toBe(0);
+    expect(said[0]).toContain("2 blocks made, 7 kept");
+    expect(readFileBytesSync(GAME).join() === (await anew())).toBe(true);
+  });
+
+  it("takes nothing from a pack that was made by another wish, or is damaged", async () => {
+    expect(await run("make", FROM, GAME, "--plain", "levels/", "--plain", "music/")).toBe(0);
+    expect(said[0]).toContain("5 blocks made, 3 kept");
+    expect(
+      readFileBytesSync(GAME).join() === (await anew("--plain", "levels/", "--plain", "music/")),
+    ).toBe(true);
+    expect(await run("make", FROM, GAME)).toBe(0);
+    const whole = await anew();
+    expect(readFileBytesSync(GAME).join() === whole).toBe(true);
+    const b = readFileBytesSync(GAME);
+    const at = (await Pack.open(GAME)).at("levels/large")?.from ?? 0;
+    b[at + 3] = b[at + 3] ^ 1;
+    put("game.pack", b);
+    expect(await run("make", FROM, GAME)).toBe(0);
+    expect(said[0]).toContain("1 blocks made, 7 kept");
+    expect(readFileBytesSync(GAME).join() === whole).toBe(true);
+    put("game.pack", b.slice(0, 500));
+    expect(await run("make", FROM, GAME)).toBe(0);
+    expect(said[0]).toContain("is cut off, or was never finished: all is made anew");
+    expect(readFileBytesSync(GAME).join() === whole).toBe(true);
+  });
+
+  it("makes an update of what differs and what is gone", async () => {
+    const more = LARGE.slice();
+    more[2 * BLOCK + 9] = 1;
+    put("files/levels/large", more);
+    put("files/levels/yard", words(2999));
+    put("files/new", [5]);
+    removeSync(`${FROM}/none`);
+    const path = `${HERE}/update.pack`;
+    expect(await run("make", FROM, path, "--over", GAME)).toBe(0);
+    expect(said[0]).toContain("3 of 5 things, 1 gone");
+    const [base, update] = [await Pack.open(GAME), await Pack.open(path)];
+    expect(update.list().join()).toBe("levels/large,levels/yard,new");
+    expect(update.gone().join()).toBe("none");
+    expect(update.over).toBe(base.id);
+    const [both, now] = [new Layers([base, update]), new Folder(FROM)];
+    expect(both.list().join()).toBe(now.list().join());
+    for (const name of now.list()) {
+      const [a, b] = [await both.read(name), await now.read(name)];
+      expect(`${name} ${a.join() === b.join()}`).toBe(`${name} true`);
+    }
+  });
+
+  it("makes none that would miss a file, and says so", async () => {
+    try {
+      put("files/a:b", [1]);
+    } catch {
+      console.log("did nothing (this system has no such files) makes none that would miss a file");
+      return;
+    }
+    if (new Folder(FROM).list().length !== 5) {
+      return;
+    }
+    const before = readFileBytesSync(GAME).join();
+    expect(await run("make", FROM, GAME)).toBe(2);
+    expect(said.join("\n")).toContain('"a:b" is no name');
+    expect(said.join("\n")).toContain("nothing was made");
+    expect(readFileBytesSync(GAME).join() === before).toBe(true);
+  });
+});
+
+describe("list", () => {
+  it("has each thing with its size, and sums by folder, the largest first", async () => {
+    expect(await run("list", GAME)).toBe(0);
+    const text = said.join("\n");
+    expect(text).toContain("786,532");
+    expect(said.findIndex((l) => l.endsWith(" music/night.flac")) > 0).toBe(true);
+    const row = said.find((l) => l.endsWith(" music/night.flac")) ?? "";
+    expect(row.trim().split(/ +/).join()).toBe("2,000,2,000,music/night.flac");
+    const levels = said.findIndex((l) => l.endsWith("levels/ (2)"));
+    expect(levels > 0 && levels < said.findIndex((l) => l.endsWith("music/ (1)"))).toBe(true);
+    expect(said[said.length - 1].endsWith(" all (5)")).toBe(true);
+    expect(await run("list", GAME, "music/")).toBe(0);
+    expect(said.join("\n").includes("yard")).toBe(false);
+  });
+
+  it("says what an update takes away", async () => {
+    removeSync(`${FROM}/none`);
+    expect(await run("make", FROM, `${HERE}/update.pack`, "--over", GAME)).toBe(0);
+    expect(await run("list", `${HERE}/update.pack`)).toBe(0);
+    expect(said.some((l) => l.trim() === "gone none")).toBe(true);
+  });
+});
+
+describe("check", () => {
+  it("reads all, and names what is damaged", async () => {
+    expect(await run("check", GAME)).toBe(0);
+    expect(said.join()).toBe(`${GAME}: 5 things, all good`);
+    const b = readFileBytesSync(GAME);
+    const at = (await Pack.open(GAME)).at("noise")?.from ?? 0;
+    b[at + BLOCK + 1] = b[at + BLOCK + 1] ^ 1;
+    put("game.pack", b);
+    expect(await run("check", GAME)).toBe(1);
+    expect(said[0]).toContain('"noise" can\'t be read');
+    expect(said[1]).toBe(`${GAME}: 5 things, 1 bad`);
+  });
+});
+
+describe("unpack", () => {
+  it("gives the folder again, and only where nothing lies", async () => {
+    const to = `${HERE}/again`;
+    expect(await run("unpack", GAME, to)).toBe(0);
+    const [a, b] = [new Folder(FROM), new Folder(to)];
+    expect(b.list().join()).toBe(a.list().join());
+    for (const name of a.list()) {
+      expect(`${name} ${(await a.read(name)).join() === (await b.read(name)).join()}`).toBe(
+        `${name} true`,
+      );
+    }
+    expect(await run("unpack", GAME, to)).toBe(2);
+    expect(said[0]).toBe(`velvet-packs: ${to} isn't empty`);
+  });
+});
+
+describe("the program", () => {
+  it("says how it is used, and what went wrong", async () => {
+    for (const args of [
+      [],
+      ["make"],
+      ["make", FROM],
+      ["make", FROM, GAME, "--quick"],
+      ["list"],
+      ["pack", GAME],
+    ] as string[][]) {
+      expect(await run(...args)).toBe(2);
+      expect(said[0]).toContain("velvet-packs make <folder> <file.pack>");
+    }
+    expect(await run("check", `${HERE}/none.pack`)).toBe(2);
+    expect(said[0]).toBe(`velvet-packs: packs: ${HERE}/none.pack isn't there`);
+  });
+});

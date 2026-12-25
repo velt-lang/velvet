@@ -1,0 +1,236 @@
+// packs (internal): what the program `velvet-packs` does with its arguments (tools/velvet-packs.velt).
+
+import { blocksIn, BLOCK, bytesOf, Folder, lineOf, Piece, quoted } from "velvet-files";
+import { existsSync, mkdirSync, openWrite, readDirSync } from "velt/fs";
+import { changedOver } from "./change";
+import { Pack } from "./pack";
+import { writePack } from "./write";
+
+const USAGE: string = `velvet-packs make <folder> <file.pack> [--over <base.pack>] [--plain <music/>] [--anew] [--links]
+  a pack of all that is in the folder. What is still the same is taken from the pack that is there
+  --over   only what differs from another pack, over which it is then laid, and what is gone
+  --plain  names that begin so are written as they are, for code that reads them from the file; sounds always are
+  --anew   nothing is taken from the pack that is there: after a change of Velt
+  --links  links may lead out of the folder
+velvet-packs list <file.pack> [<levels/>]
+  what is in it, how large each thing is, and what it takes in the pack
+velvet-packs check <file.pack>
+  reads all of it
+velvet-packs unpack <file.pack> <folder>
+  into a new or an empty folder`;
+
+/** An argument that isn't understood: the usage is said. */
+class Usage extends Error {}
+
+/** Does it, tells `say`, and gives the program's exit code: 1 where something is wrong with a pack, 2 where it couldn't do its work. */
+export async function command(args: readonly string[], say: (text: string) => void): Promise<i64> {
+  try {
+    const [what, ...rest] = args.length === 0 ? [""] : [...args];
+    if (what === "make") {
+      return await make(rest, say);
+    }
+    if (what === "list" && (rest.length === 1 || rest.length === 2)) {
+      return await list(rest[0], rest.length === 2 ? rest[1] : "", say);
+    }
+    if (what === "check" && rest.length === 1) {
+      return await check(rest[0], say);
+    }
+    if (what === "unpack" && rest.length === 2) {
+      return await unpack(rest[0], rest[1], say);
+    }
+    say(USAGE);
+  } catch (e) {
+    say(e instanceof Usage ? USAGE : `velvet-packs: ${(e as Error).message}`);
+  }
+  return 2;
+}
+
+async function make(args: readonly string[], say: (text: string) => void): Promise<i64> {
+  const [paths, begins]: [string[], string[]] = [[], []];
+  let [over, anew, links]: [string, bool, bool] = ["", false, false];
+  for (let i: i64 = 0; i < (args.length as i64); i++) {
+    const a = args[i];
+    if (a === "--anew") {
+      anew = true;
+    } else if (a === "--links") {
+      links = true;
+    } else if ((a === "--over" || a === "--plain") && i + 1 < (args.length as i64)) {
+      i++;
+      if (a === "--over") {
+        over = args[i];
+      } else {
+        begins.push(args[i]);
+      }
+    } else if (a.startsWith("--")) {
+      throw new Usage(a);
+    } else {
+      paths.push(a);
+    }
+  }
+  if (paths.length !== 2) {
+    throw new Usage("two paths");
+  }
+  const [from, to] = [new Folder(paths[0], { links }), paths[1]];
+  const names = from.list();
+  if (from.wrong.length > 0) {
+    for (const w of from.wrong) {
+      say(w);
+    }
+    say("velvet-packs: nothing was made: these would be missing");
+    return 2;
+  }
+  const last = anew ? null : await lastOf(to, say);
+  const plain =
+    begins.length === 0 ? undefined : (name: string) => begins.some((b) => name.startsWith(b));
+  const base = over === "" ? null : await Pack.open(over);
+  const change = base === null ? { files: from, gone: [] } : await changedOver(base, from);
+  const did = await writePack(to, change.files, {
+    over: base ?? undefined,
+    gone: change.gone,
+    last: last ?? undefined,
+    plain,
+  });
+  const things =
+    base === null
+      ? `${names.length} things`
+      : `${change.files.list().length} of ${names.length} things`;
+  const gone = change.gone.length === 0 ? "" : `, ${change.gone.length} gone`;
+  say(
+    `${to}: ${things}${gone}, ${grouped(did.bytes)} bytes; ${did.anew} blocks made, ${did.kept} kept`,
+  );
+  return 0;
+}
+
+/** The pack that is there; null when there is none, or it is no good. */
+async function lastOf(path: string, say: (text: string) => void): Promise<Pack | null> {
+  if (!existsSync(path)) {
+    return null;
+  }
+  try {
+    return await Pack.open(path);
+  } catch (e) {
+    say(`${(e as Error).message}: all is made anew`);
+    return null;
+  }
+}
+
+/** Bytes a thing takes in the pack. */
+function storedOf(piece: Piece): i64 {
+  let stored: i64 = 0;
+  if (piece.blocks !== undefined) {
+    for (let k: i64 = 0; k < blocksIn(piece.size); k++) {
+      stored += lineOf(piece.blocks, k, piece.size).stored;
+    }
+  }
+  return stored;
+}
+
+type Sum = { things: i64; size: i64; stored: i64 };
+
+async function list(path: string, under: string, say: (text: string) => void): Promise<i64> {
+  const pack = await Pack.open(path);
+  const [folders, all]: [Map<string, Sum>, Sum] = [new Map(), { things: 0, size: 0, stored: 0 }];
+  let bad: i64 = 0;
+  say(`${"bytes".padStart(15)} ${"in the pack".padStart(15)}`);
+  for (const name of pack.list(under)) {
+    try {
+      const piece = pack.at(name);
+      if (piece === null) {
+        continue;
+      }
+      const stored = storedOf(piece);
+      const slash = name.indexOf("/", under.length);
+      const folder = slash < 0 ? "" : name.slice(0, slash + 1);
+      const sum = folders.get(folder) ?? { things: 0, size: 0, stored: 0 };
+      for (const s of [sum, all]) {
+        s.things++;
+        s.size += piece.size;
+        s.stored += stored;
+      }
+      folders.set(folder, sum);
+      say(row(piece.size, stored, name));
+    } catch (e) {
+      bad++;
+      say((e as Error).message);
+    }
+  }
+  for (const name of pack.gone().filter((n) => n.startsWith(under))) {
+    say(`${"gone".padStart(31)} ${name}`);
+  }
+  say("");
+  const sums = [...folders].filter(([folder]) => folder !== "");
+  for (const [folder, s] of sums.sort((a, b) => (a[1].stored > b[1].stored ? -1 : 1))) {
+    say(row(s.size, s.stored, `${folder} (${s.things})`));
+  }
+  say(row(all.size, all.stored, `all (${all.things})`));
+  return bad === 0 ? 0 : 1;
+}
+
+const row = (
+  size: i64,
+  stored: i64,
+  name: string,
+): string => `${grouped(size).padStart(15)} ${grouped(stored).padStart(15)} ${name}`;
+
+/** "1,234,567". */
+function grouped(n: i64): string {
+  let [text, out] = [`${n}`, ""];
+  while (text.length > 3) {
+    out = `,${text.slice(-3)}${out}`;
+    text = text.slice(0, -3);
+  }
+  return text + out;
+}
+
+async function check(path: string, say: (text: string) => void): Promise<i64> {
+  const pack = await Pack.open(path);
+  const [names, gone] = [pack.list(), pack.gone().length as i64];
+  let bad = pack.count - (names.length as i64) - gone;
+  if (bad > 0) {
+    say(`${bad} names in it are none, and can't be found`);
+  }
+  for (const name of names) {
+    try {
+      await eachPart(pack.at(name), async (_) => {});
+    } catch (e) {
+      bad++;
+      say((e as Error).message);
+    }
+  }
+  say(`${path}: ${names.length} things, ${bad === 0 ? "all good" : `${bad} bad`}`);
+  return bad === 0 ? 0 : 1;
+}
+
+/** A thing in parts, so that a large one isn't in memory whole. */
+async function eachPart(piece: Piece | null, take: (bytes: u8[]) => Promise<void>): Promise<void> {
+  const [size, step] = [piece?.size ?? 0, 16 * BLOCK];
+  for (let at: i64 = 0; piece !== null && at < size; at += step) {
+    await take(await bytesOf(piece, { at, length: size - at < step ? size - at : step }));
+  }
+}
+
+async function unpack(path: string, folder: string, say: (text: string) => void): Promise<i64> {
+  const pack = await Pack.open(path);
+  if (existsSync(folder) && readDirSync(folder).length > 0) {
+    throw new Error(`${folder} isn't empty`);
+  }
+  const names = pack.list();
+  for (const name of names) {
+    const to = `${folder}/${name}`;
+    mkdirSync(to.slice(0, to.lastIndexOf("/")), { recursive: true });
+    // Two names of a stranger's pack may be one file here.
+    if (existsSync(to)) {
+      throw new Error(`there is a file ${quoted(name)} already`);
+    }
+    const file = await openWrite(to);
+    try {
+      await eachPart(pack.at(name), async (bytes) => {
+        await file.writeBytes(bytes);
+      });
+    } finally {
+      await file.close();
+    }
+  }
+  say(`${folder}: ${names.length} things`);
+  return 0;
+}

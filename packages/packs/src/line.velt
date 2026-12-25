@@ -1,0 +1,172 @@
+// packs (internal): `Line`, which makes the blocks of a pack on all threads and hands them out in their order.
+
+import {
+  AS_IT_IS,
+  BLOCK,
+  blocksIn,
+  bytesOf,
+  DEFLATED,
+  lineOf,
+  Piece,
+  sumOf,
+  unpacked,
+} from "velvet-files";
+import { deflateRaw } from "velt/compress";
+import { workerCount } from "velt/task";
+import { Pack } from "./pack";
+
+/** A block is packed when that saves an eighth of it: less isn't worth the time to unpack it. */
+const WORTH: i64 = 8;
+
+/** Bytes that go to a thread at once, and blocks at most: many small things are read by one. */
+const LOAD: i64 = 4 * BLOCK;
+const MOST_PARTS: i64 = 256;
+
+/** The block of the last pack that may still be the same: its bytes as they lie in the file. */
+type Old = { readonly stored: Piece; readonly packed: bool };
+
+/** What a block is made of. */
+export type Part = {
+  readonly piece: Piece;
+  readonly at: i64;
+  readonly length: i64;
+  readonly plain: bool;
+  readonly old: Old | null;
+};
+
+/** A block as it is written. */
+export type Made = {
+  readonly bytes: u8[];
+  readonly how: i64;
+  readonly sum: u64;
+  /** It is from the last pack. */
+  readonly kept: bool;
+};
+
+/** The parts of a thing, each with its block in the last pack where there is one, made by the same wish. */
+export function partsOf(piece: Piece, plain: bool, last: Pack | null): Part[] {
+  const parts: Part[] = [];
+  const olds = last === null || last.isPlain(piece.name) !== plain ? [] : oldsOf(last, piece);
+  for (let k: i64 = 0; k < blocksIn(piece.size); k++) {
+    const [at, left] = [k * BLOCK, piece.size - k * BLOCK];
+    const length = left < BLOCK ? left : BLOCK;
+    parts.push({ piece, at, length, plain, old: k < (olds.length as i64) ? olds[k] : null });
+  }
+  return parts;
+}
+
+function oldsOf(last: Pack, piece: Piece): Old[] {
+  const olds: Old[] = [];
+  try {
+    const was = last.at(piece.name);
+    if (was === null || was.blocks === undefined) {
+      return [];
+    }
+    let from = was.from;
+    for (let k: i64 = 0; k < blocksIn(was.size); k++) {
+      const { stored, packed } = lineOf(was.blocks, k, was.size);
+      olds.push({ stored: { name: was.name, size: stored, path: was.path, from }, packed });
+      from += stored;
+    }
+    return olds;
+  } catch {
+    // The last pack is wrong there: then all of the thing is made anew.
+    return [];
+  }
+}
+
+/** Hands out what becomes of each part, in order, and has some more made meanwhile. */
+export class Line {
+  readonly #parts: readonly Part[];
+  /** The first part that no thread has yet, and the thread the next load goes to. */
+  #next: i64 = 0;
+  #worker: i64 = 0;
+  #under: Promise<Made[]>[] = [];
+  #ready: Made[] = [];
+  /** How much of `#ready` was handed out. */
+  #given: i64 = 0;
+
+  constructor(parts: readonly Part[]) {
+    this.#parts = parts;
+  }
+
+  async next(): Promise<Made> {
+    if (this.#given === (this.#ready.length as i64)) {
+      const most = workerCount() + 2;
+      while ((this.#under.length as i64) < most && this.#next < (this.#parts.length as i64)) {
+        this.#under.push(spawn(madeOf(this.#load()), { worker: this.#worker }));
+        this.#worker = (this.#worker + 1) % workerCount();
+      }
+      const first = this.#under.shift();
+      if (first === undefined) {
+        throw new Error("more blocks were asked for than there are");
+      }
+      this.#ready = await first;
+      this.#given = 0;
+    }
+    this.#given++;
+    return this.#ready[this.#given - 1];
+  }
+
+  #load(): Part[] {
+    const load: Part[] = [];
+    let bytes: i64 = 0;
+    while (this.#next < (this.#parts.length as i64) && bytes < LOAD && load.length < MOST_PARTS) {
+      const part = this.#parts[this.#next];
+      load.push(part);
+      bytes += part.length;
+      this.#next++;
+    }
+    return load;
+  }
+}
+
+async function madeOf(parts: Part[]): Promise<Made[]> {
+  const all: Made[] = [];
+  for (const p of parts) {
+    const bytes = await bytesOf(p.piece, { at: p.at, length: p.length });
+    const old = p.old === null ? null : await kept(p.old, bytes);
+    all.push(old ?? packed(bytes, p.plain));
+  }
+  return all;
+}
+
+function packed(bytes: u8[], plain: bool): Made {
+  const small = plain ? bytes : deflateRaw(bytes);
+  const saves = !plain && (bytes.length - small.length) * WORTH >= bytes.length;
+  const out = saves ? small : bytes;
+  return {
+    bytes: out,
+    how: saves ? DEFLATED : AS_IT_IS,
+    sum: sumOf(out, 0, out.length as i64),
+    kept: false,
+  };
+}
+
+/** The old block, when it still is what `bytes` would come to; it is compared, no sum is believed. */
+async function kept(old: Old, bytes: readonly u8[]): Promise<Made | null> {
+  try {
+    const stored = await bytesOf(old.stored);
+    const was = old.packed ? unpacked(stored, bytes.length as i64) : stored;
+    if (!same(was, bytes)) {
+      return null;
+    }
+    const how = old.packed ? DEFLATED : AS_IT_IS;
+    return { bytes: stored, how, sum: sumOf(stored, 0, stored.length as i64), kept: true };
+  } catch {
+    // It is damaged, or went: then the block is made anew.
+    return null;
+  }
+}
+
+export function same(a: readonly u8[], b: readonly u8[]): bool {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i: i64 = 0; i < (a.length as i64); i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
