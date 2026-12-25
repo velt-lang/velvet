@@ -11,21 +11,34 @@ fast yet stays text until it is. Steps 3 and 4 are wanted then, each when the th
 
 ## What still stands between
 
-Counted on Velt d68460818: each case as a small function beside the same by hand, as SPIR-V, without what only moves numbers.
-Of 45 cases 24 are the same, those of `clamp`, `mix` and `smoothstep` since velt #6677.
+Counted on Velt 3925e88126: each case as a small function beside the same by hand, as SPIR-V, without what only moves numbers.
+Of 45 cases 39 are the same (20 on d68460818), where the function uses the words of `velt/gpu`. What costs more:
 
-| What | By hand | In Velt | What would mend it |
+| What | By hand | In Velt | What to write instead |
 |---|---|---|---|
-| `pow` where the base is known to be 0 or more | 2 | was 12; less since velt #6676, to be counted anew | what is left is the question whether the exponent is 0 |
-| `pow` with a constant exponent that is odd | 1 | 5 | the same, or a `pow` that is the card's own |
-| `pow` of a vector | 1 | 4 | the card's own |
-| `smoothstep` of vectors | 1 | 7 | the card's own word: there is one for numbers |
-| `step`, 1 / `sqrt` | 1 | 2 | the same |
-| `Math.round` | 1 | 5 | it rounds a half up, as JavaScript does; a word for the card's own |
-| `2 ** x` | 1 | 9 | `exp2` |
+| `Math.pow` with an odd constant, where the compiler doesn't see that the base is 0 or more | 1 | 5 | `pow` of `velt/gpu` |
+| `Math.pow` with an exponent that isn't constant, the base 0 or more | 1 | 3 | the same |
+| `Math.round` | 1 | 5 | `roundEven`, where a half may go either way |
+| `1.0 / Math.sqrt(x)`, `x >= edge ? 1.0 : 0.0` | 1 | 2 | `inverseSqrt`, `step` |
+| `smoothstep` of a vector written out | 1 | 7 | `v.smoothstep(low, high)` |
 | Four bytes of a `u32` as a colour, the bits of a `u32` turned round | 3, 4 | 13, 26 | `unpack4x8unorm`, `reverseBits` |
-| `m.transpose() * v` | 1 | 2 | a vector times a matrix |
-| Numbers of a vector in another order | 0 | 0, and twice the moves | `v.yxwz` |
+| `%` of whole numbers | 1 | 3 | nothing |
+| Parts of a vector in another order | 0 | 0, and two moves more | nothing |
+
+Our own shaders, instructions a pixel, and with the moves:
+
+| | As text | In Velt | Text with moves | Velt with moves |
+|---|---|---|---|---|
+| The sea of the tests | 1,263 | 1,263 | 2,274 | 2,314 |
+| The flag | 1,119 | 1,119 | 2,052 | 2,080 |
+| The wet stage, with the engine's own light | 3,122 | 3,121 | 5,592 | 5,706 |
+| All light on a surface (a trial): sky, up to 26 lamps, shadows | 1,073 | 1,046 | 1,862 | 1,777 |
+
+**What is called many times in a pixel gets values, not a struct.** A function takes a struct apart anew at each call. The soft
+shadow looks at its map 45 times a pixel: with what it needs in structs all light had 243 moves more than with parameters. A
+struct that is handed over once is no harm.
+
+No real card has been measured yet with these.
 
 | Only text can do it | What of ours uses it today |
 |---|---|
@@ -33,7 +46,6 @@ Of 45 cases 24 are the same, those of `clamp`, `mix` and `smoothstep` since velt
 | How fast a number changes between two pixels: `fwidth`, `dpdx`, `dpdy` | the edge of the sun, the edges of holes, bumps without tangents, how far a highlight spreads |
 | What the runs of a group share, and wait for each other | the sorting of particles |
 | An array of a fixed length in a struct | the shadows' eight parts. (Written as eight fields it works.) |
-| `sin`, `round` and the like of a whole vector, `refract` | nobody; number by number it works |
 | `textureGather`, a bias or a gradient for `sample` | nobody |
 | A function whose body is the library's WGSL | `lit`, `sky`, `lamps` and `lamp`: our library puts them in itself |
 
@@ -76,11 +88,10 @@ Not tried: the loop over the lamps, bloom, the finishing pass, bones, and any re
 
 ## What it costs
 
-- **Speed.** 6 to 18 % more instructions in most, 44 % in one. Two causes are known. `Math.pow` also works for numbers below
-  0, which ours never are. A struct whose size is no multiple of 16 is read number by number. Both can be avoided: by
-  multiplying out, by padding. The compiler has no `clamp`, `smoothstep` or `mix` for single numbers, so those are written
-  out. A driver may take much of this out again, or not: 26 instructions too many on the way of a lamp cost up to 10 % on an
-  Intel card, and nothing on the two others. So counting warns; only measuring decides.
+- **Speed.** The trials above had 6 to 18 % more instructions in most, 44 % in one. What made them is mended in Velt since:
+  the table under "What still stands between" is how it is now. A driver may take such things out again, or not: 26 instructions
+  too many on the way of a lamp cost up to 10 % on an Intel card, and nothing on the two others. So counting warns; only
+  measuring decides.
 - **Dependence on a young compiler.** Twice within a day a new version of it wanted another field from `packages/gpu`, and
   nothing built until that was there. Everything stays on the pinned version.
 - **Two ways at once** for as long as it lasts: some functions in text, some in Velt. The text calls the printed functions, so
