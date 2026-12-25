@@ -19,20 +19,18 @@ import {
   Texture,
   TextureUse,
 } from "velvet-gpu";
-import { Mat4, Quat, Vec3 } from "velvet-math";
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
 import { linear, within } from "./color";
-import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
 import { shaderAt } from "./own";
 import { Memory } from "./memory";
+import { Overlays } from "./overlays";
 import { Pipelines } from "./pipelines";
 import {
-  drawnPart,
   ENLARGE_SHADER,
   finishShader,
   ownGroupOf,
@@ -47,7 +45,7 @@ import { aside, casterLook, casterOf, kindOf, plainOf, surfaceOf, Surfaces } fro
 import { prepareSurroundings } from "./surroundings";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
-import { Object3D, World } from "./world";
+import { World } from "./world";
 
 /** The side of the table of `split_at`. */
 const SPLIT: i32 = 64;
@@ -280,13 +278,6 @@ function skyOptions(samples: i32): PipelineOptions {
   };
 }
 
-/** How long the longest of the ways right, up and back is once `m` has made it another. */
-function longest(m: Mat4): f64 {
-  const { x, y, z } = m;
-  const most = Math.max(x.x * x.x + x.y * x.y + x.z * x.z, y.x * y.x + y.y * y.y + y.z * y.z);
-  return Math.sqrt(Math.max(most, z.x * z.x + z.y * z.y + z.z * z.z));
-}
-
 /** What `#plan` got ready. */
 struct Plan {
   /** How many of `#steps`, and how many of these come before the sky. */
@@ -311,41 +302,6 @@ type Step = {
   first: i32;
   count: i32;
 };
-
-/** What a thing that draws itself is told, with what it stands on. */
-class Seeing extends Sight {
-  view: View;
-  memory: Memory;
-  kit: Kit;
-  stage: Stage;
-  soft: bool = false;
-
-  constructor(
-    world: World,
-    eye: Vec3,
-    turn: Quat,
-    place: Mat4,
-    samples: i32,
-    part: string,
-    view: View,
-    memory: Memory,
-    kit: Kit,
-    stage: Stage,
-  ) {
-    super(world, eye, turn, place, samples, part);
-    this.view = view;
-    this.memory = memory;
-    this.kit = kit;
-    this.stage = stage;
-  }
-
-  override bind(p: Pipeline): Bindings {
-    const { memory, kit, stage } = this;
-    return this.view.drawn(p, memory, kit.smoothly, this.soft ? stage.depth : null, stage.number);
-  }
-}
-
-type Overlay = { drawn: Drawn; readonly sight: Seeing };
 
 /**
  * Draws worlds, with any camera, into textures of one format. It keeps what it needs from picture to picture,
@@ -391,11 +347,7 @@ export class Renderer {
   #pass: Pass | null = null;
   /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
   #steps: Step[] = [];
-  /** The first `#drawnCount` of them are this picture's, as with `#steps`. */
-  #drawns: Overlay[] = [];
-  #drawnCount: i64 = 0;
-  /** How many of them read the depth. */
-  #soft: i64 = 0;
+  readonly #overlays: Overlays = new Overlays();
 
   constructor(options: RendererOptions = {}) {
     this.#linear = options.linear ?? false;
@@ -451,7 +403,15 @@ export class Renderer {
     const stage = this.#stage(kit, target, world.reads || this.#keepDepth);
     this.#kept = this.#keepDepth ? stage : null;
     view.prepare(target, stage.light, memory, sky);
-    this.#gather(kit, world, view, memory, stage);
+    this.#overlays.gather(
+      world,
+      view,
+      memory,
+      kit.smoothly,
+      stage.depth,
+      stage.number,
+      this.#samples,
+    );
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
     this.chainsMade += stage.chainsMade - chains;
@@ -600,73 +560,6 @@ export class Renderer {
     return stage.glare(this.#samples, this.#format);
   }
 
-  /** Finds the things that draw themselves and can be seen, and has them get ready. */
-  #gather(kit: Kit, world: World, view: View, memory: Memory, stage: Stage): void {
-    const all = this.#drawns;
-    this.#drawnCount = 0;
-    this.#soft = 0;
-    const { eye, turn, frustum } = view.sight;
-    for (let i: i64 = 0; i < world.drawns; i++) {
-      const drawn = world.drawnAt(i);
-      if (drawn === null) {
-        continue;
-      }
-      const place = world.matrix(world.drawer(i));
-      const { x, y, z } = place.w;
-      // (Not less for a small one: what pulls at things, as weight and wind do, is as strong there.)
-      const larger = Math.max(1.0, longest(place));
-      if (!frustum.touchesSphere({ center: { x, y, z }, radius: drawn.reach * larger })) {
-        continue;
-      }
-      const { soft } = drawn;
-      const n = this.#drawnCount;
-      if (n === (all.length as i64)) {
-        const sight = new Seeing(
-          world,
-          eye,
-          turn,
-          place,
-          this.#samples,
-          "",
-          view,
-          memory,
-          kit,
-          stage,
-        );
-        all.push({ drawn, sight });
-      }
-      all[n].drawn = drawn;
-      const s = all[n].sight;
-      s.world = world;
-      s.eye = eye;
-      s.turn = turn;
-      s.place = place;
-      s.part = drawnPart(soft, this.#samples);
-      s.soft = soft;
-      s.view = view;
-      s.memory = memory;
-      s.kit = kit;
-      s.stage = stage;
-      this.#drawnCount = n + 1;
-      this.#soft += soft ? 1 : 0;
-    }
-    for (let i: i64 = 0; i < this.#drawnCount; i++) {
-      all[i].drawn.prepare(all[i].sight);
-    }
-  }
-
-  /** Has those that are `soft`, or the others, draw themselves into `pass`. */
-  #ownWay(pass: Pass, soft: bool): void {
-    const all = this.#drawns;
-    for (let i: i64 = 0; i < this.#drawnCount; i++) {
-      const { drawn, sight } = all[i];
-      if (sight.soft === soft) {
-        drawn.draw(pass, sight);
-        this.stats.draws += 1;
-      }
-    }
-  }
-
   /** Draws what a light sees. */
   #shade(kit: Kit, map: ShadowMap, world: World, memory: Memory): void {
     const depth = map.target;
@@ -811,12 +704,12 @@ export class Renderer {
       pass.draw(3);
     }
     this.#run(pass, steps, plan.solid, plan.steps);
-    this.#ownWay(pass, false);
+    this.stats.draws += this.#overlays.draw(pass, false);
     pass.end();
-    if (this.#soft > 0) {
+    if (this.#overlays.soft > 0) {
       // Without the depth, as they read it.
       const over = this.#begin({ name: "scene3d/drawn", color: stage.light });
-      this.#ownWay(over, true);
+      this.stats.draws += this.#overlays.draw(over, true);
       over.end();
     }
     chain?.runLight();
@@ -886,8 +779,7 @@ export class Renderer {
     this.#kit = null;
     this.#kept = null;
     this.#steps.length = 0;
-    this.#drawns.length = 0;
-    this.#drawnCount = 0;
+    this.#overlays.forget();
   }
 
   [Symbol.dispose](): void {
