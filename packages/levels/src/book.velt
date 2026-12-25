@@ -1,0 +1,218 @@
+// levels: `Book`, what of a level is other than its file says, thing by thing: a door that was opened, a tree that is gone.
+//
+//   { "book": 1, "things": { "p7aahd": { "open": true, "left": 812.5 }, "k3f9wt": { "gone": true } } }
+//
+// Games are saved with this, so its words stay what they are:
+//   book     the version. A program refuses a newer one, and reads all that are older.
+//   things   by their ids. An entry has a kind's values by their names, only those that differ from the level, and of the words that all
+//            things have:
+//            gone    true: it is there no more, nor what hangs on it
+//            left    when somebody was last near it, by the game's clock in seconds
+//            at, turn, scale   as in a line: it is somewhere else now. Kept, and not used yet
+//            kind    the entry is a whole line: a thing that the level doesn't have. Kept, and not used yet
+//   Whatever else an entry has is kept, and written again.
+//
+// An id is one of the level's, `ruin/door` for one in a group. `=…` is for things that the game puts there, as no file can say it, and
+// `w4n8cb@1240,-715` for what the line `w4n8cb` sows, by its place in whole centimetres; the second of one place ends with `,2`.
+
+import { isId } from "./file-parts";
+import { Limits, LIMITS } from "./limits";
+import { GONE, TAKEN } from "./line";
+import { valueOf } from "./object-text";
+import { Link } from "./things";
+import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
+
+const VERSION: f64 = 1.0;
+
+/**
+ * A table for the whole world, whatever of it is there now. It has only what differs from the level, so a level that was made better reaches
+ * games that are under way. A game saves its `text`, and gives it back by `Book.from`.
+ */
+export class Book {
+  /** By a thing's id: its words and values as JSON by their names. */
+  readonly #entries: Map<string, Map<string, string>> = new Map();
+  /** Whose entries the game has changed since somebody asked. */
+  #changed: Set<string> = new Set();
+  readonly #wrong: Wrongs = new Wrongs();
+
+  /**
+   * The book that `text` is, an earlier one's `text`. Throws a `LevelError` when that is none, or is of a newer version. One entry that is
+   * none is left out, and told in `wrong`: all others count.
+   */
+  static from(text: string, limits: Limits = LIMITS): Book {
+    if (text.length > limits.bytes) {
+      throw new LevelError(`a book of ${text.length} letters: ${limits.bytes} may be`);
+    }
+    let json: JsonValue;
+    try {
+      json = JSON.parseValue(text);
+    } catch (e) {
+      throw new LevelError(`this text is no book: ${said(e)}`);
+    }
+    const version = json.isObject() ? json.get("book")?.asNumber() ?? null : null;
+    const things = json.isObject() ? json.get("things") : null;
+    if (version != null && version > VERSION) {
+      throw new LevelError(`this book is of version ${version}, and this program reads ${VERSION}`);
+    }
+    if (version !== VERSION || things == null || !things.isObject()) {
+      throw new LevelError('this text is no book: it begins { "book": 1, "things": { … } }');
+    }
+    const book = new Book();
+    const ids = things.keys();
+    if (ids.length > limits.things) {
+      throw new LevelError(`a book of ${ids.length} things: ${limits.things} may be`);
+    }
+    for (const id of ids) {
+      book.#read(id, things.get(id), limits);
+    }
+    return book;
+  }
+
+  /** The entries that couldn't be read. */
+  get wrong(): readonly Wrong[] {
+    return this.#wrong.list;
+  }
+
+  /** How many things have an entry. */
+  get count(): i64 {
+    return this.#entries.size as i64;
+  }
+
+  /** What `Book.from` reads, the same for the same book. */
+  get text(): string {
+    const lines = [...this.#entries.keys()].toSorted().map((id) => {
+      const entry = this.#entries.get(id) ?? new Map<string, string>();
+      const parts = [...entry.keys()]
+        .toSorted()
+        .map((name) => `${JSON.stringify(name)}: ${entry.get(name) ?? "null"}`);
+      return `${JSON.stringify(id)}: { ${parts.join(", ")} }`;
+    });
+    const all = lines.length === 0 ? "{}" : `{\n  ${lines.join(",\n  ")}\n}`;
+    return `{ "book": ${VERSION}, "things": ${all} }`;
+  }
+
+  /** Whether the thing is gone for good. */
+  gone(link: Link): bool {
+    return link != null && this.#entries.get(link)?.get(GONE) === "true";
+  }
+
+  /** What is written of the value `name` of a thing; null: nothing, so that the level's counts. */
+  get(link: Link, name: string): JsonValue | null {
+    const text = link == null ? null : this.#entries.get(link)?.get(name) ?? null;
+    return text == null ? null : JSON.parseValue(text);
+  }
+
+  /**
+   * Writes the value `name` of a thing, wherever that is: when it is far away it has it as soon as it comes, and when it is there, in the next
+   * picture. Of one that is gone nothing is written.
+   */
+  set<T>(link: Link, name: string, value: T): void {
+    if (link == null) {
+      return;
+    }
+    checked(link);
+    if (TAKEN.includes(name)) {
+      throw new LevelError(
+        `"${name}" is a word that all things have: only a kind's own values can be written here`,
+      );
+    }
+    if (!this.gone(link)) {
+      this.write(link, name, JSON.stringify(value));
+      const _ = this.#changed.add(link);
+    }
+  }
+
+  /** The thing is gone for good, and what hangs on it with it. */
+  remove(link: Link): void {
+    if (link != null && !this.gone(link)) {
+      checked(link);
+      this.#entries.set(link, new Map([[GONE, "true"]]));
+      const _ = this.#changed.add(link);
+    }
+  }
+
+  /** The thing is as the level says, also one that was gone. */
+  restore(link: Link): void {
+    if (link != null && this.#entries.delete(link)) {
+      const _ = this.#changed.add(link);
+    }
+  }
+
+  /** (This package's own.) The names and values that are written of `id`, as JSON. */
+  of(id: string): ReadonlyMap<string, string> | null {
+    return this.#entries.get(id) ?? null;
+  }
+
+  /** (This package's own.) Writes without a word to anybody. */
+  write(id: string, name: string, json: string): void {
+    const entry = this.#entries.get(id);
+    if (entry != null) {
+      entry.set(name, json);
+    } else {
+      this.#entries.set(id, new Map([[name, json]]));
+    }
+  }
+
+  /** (This package's own.) The level's own value counts again. */
+  forget(id: string, name: string): void {
+    const entry = this.#entries.get(id);
+    if (entry != null && entry.delete(name) && entry.size === 0) {
+      const _ = this.#entries.delete(id);
+    }
+  }
+
+  /** (This package's own.) Whose entries the game has changed since this was asked last. */
+  changes(): ReadonlySet<string> {
+    const changed = this.#changed;
+    if (changed.size > 0) {
+      this.#changed = new Set();
+    }
+    return changed;
+  }
+
+  #read(id: string, entry: JsonValue | null, limits: Limits): void {
+    const tell = (value: string, says: string): void => this.#wrong.add(
+      new Wrong("book", 0, short(id), value, says),
+    );
+    if (!isName(id)) {
+      tell("", "is no id of a thing");
+      return;
+    }
+    if (entry == null || !entry.isObject()) {
+      tell("", "is no object with values");
+      return;
+    }
+    for (const name of entry.keys()) {
+      const text = valueOf(entry, name);
+      if (text.length > limits.thing) {
+        tell(name, `has ${text.length} letters: ${limits.thing} may be`);
+      } else {
+        this.write(id, name, text);
+      }
+    }
+  }
+}
+
+function checked(id: string): void {
+  if (!isName(id)) {
+    throw new LevelError(`"${short(id)}" is no id of a thing`);
+  }
+}
+
+/** Whether an entry may be for this: a thing of the level, one that a line sows, or one of the game's own. */
+function isName(id: string): bool {
+  if (id.startsWith("=")) {
+    return isId(id.slice(1));
+  }
+  const at = id.indexOf("@");
+  const line = at < 0 ? id : id.slice(0, at);
+  return line.split("/").every((part) => isId(part)) && (at < 0 || isPlace(id.slice(at + 1)));
+}
+
+/** `1240,-715`, and `1240,-715,2` for the second there. */
+function isPlace(text: string): bool {
+  const parts = text.split(",");
+  const whole = (p: string, i: i64): bool =>
+    /^(0|-?[1-9][0-9]{0,11})$/.test(p) && (i < 2 || Number(p) > 1.0);
+  return (parts.length === 2 || parts.length === 3) && parts.every((p, i) => whole(p, i as i64));
+}
