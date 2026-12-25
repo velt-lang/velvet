@@ -2,7 +2,7 @@
 
 import { CellLeaver } from "./cell-leaver";
 import { CellMaker } from "./cell-maker";
-import { Plot, Ways } from "./cell-work";
+import { Plot, SownPart, Ways } from "./cell-work";
 import { sumOf } from "./bytes";
 import { Stand } from "./placing";
 import { Kind } from "./kind";
@@ -45,78 +45,15 @@ export function shipPlots<G>(
     const maker = new CellMaker<G>(p, ways);
     while (maker.slice() !== "through") {}
   }
-  const names = kinds.map((k) => k.name);
-  const files: string[] = [];
   const order = plots.toSorted((a, b) => along(a, side) - along(b, side));
   const numbers = new Map<Plot, i64>();
   order.forEach((p, n) => numbers.set(p, n as i64));
-  const fromOf = (line: Line): From => {
-    let file = files.indexOf(line.file) as i64;
-    if (file < 0) {
-      file = files.length as i64;
-      files.push(line.file);
-    }
-    return { file, line: line.line, id: line.id, parent: line.parent };
-  };
+  const writer = new PlotWriter<G>(kinds, ways);
   const pieces: u8[] = [];
   const cells: HeadCell[] = [];
   for (const p of order) {
-    const rounds: PieceRound[] = [];
-    const deepest = p.sown.reduce(
-      (d, s) => (s.depth + 1 > d ? s.depth + 1 : d),
-      p.cell.rounds.length as i64,
-    );
-    for (let depth: i64 = 0; depth < deepest; depth++) {
-      const lines: PieceLine[] = [];
-      for (const line of depth < p.cell.rounds.length ? p.cell.rounds[depth] : []) {
-        const kind = names.indexOf(line.kind) as i64;
-        if (kind < 0 || !kinds[kind].able(line)) {
-          continue;
-        }
-        const stand = ways.places.of(line.id) ?? found(line, ways);
-        if (stand != null) {
-          const own = line.kind === SOW || line.kind === GROUP ? "{}" : `{${ownText(line.json)}}`;
-          const { at, rotation, scale } = stand;
-          lines.push({
-            from: fromOf(line),
-            kind,
-            carries: ways.carries(line),
-            at,
-            rotation,
-            scale,
-            values: own,
-          });
-        }
-      }
-      const sown: PieceSown[] = [];
-      for (const part of p.sown) {
-        if (part.depth !== depth) {
-          continue;
-        }
-        const rows: PieceRows[] = [];
-        for (const [name, all] of part.at) {
-          const { spread } = part;
-          const at = all.filter((i) => spread.stands(i));
-          if (at.length > 0) {
-            rows.push({
-              kind: names.indexOf(name) as i64,
-              x: at.map((i) => spread.x[i]),
-              y: at.map((i) => spread.y[i]),
-              z: at.map((i) => spread.z[i]),
-              rotations: at.map((i) => spread.rotations[i]),
-              scales: at.map((i) => spread.scales[i]),
-              seeds: at.map((i) => spread.all.seeds[i]),
-            });
-          }
-        }
-        if (rows.length > 0) {
-          sown.push({ from: fromOf(part.line), rows });
-        }
-      }
-      rounds.push({ lines, sown });
-    }
-    const bytes = pieceBytes(rounds, middleOf(side, p.cell.grid, p.cell.i, p.cell.k));
     const { grid, i, k, land, x0, z0, x1, z1 } = p.cell;
+    const bytes = pieceBytes(writer.rounds(p), middleOf(side, grid, i, k));
     cells.push({
       grid,
       i,
@@ -139,11 +76,90 @@ export function shipPlots<G>(
   const head: Head = {
     side,
     kinds: kinds.map((k): [string, string] => [k.name, k.defaults]),
-    files,
+    files: writer.files,
     needs,
     cells,
   };
   return { head: headBytes(head), cells: pieces, wrong: told() };
+}
+
+/** Says of each cell what is in it, with the numbers of kinds and files for their names. */
+class PlotWriter<G> {
+  readonly files: string[] = [];
+  readonly #kinds: readonly Kind<G>[];
+  readonly #names: readonly string[];
+  readonly #ways: Ways<G>;
+
+  constructor(kinds: readonly Kind<G>[], ways: Ways<G>) {
+    [this.#kinds, this.#ways] = [kinds, ways];
+    this.#names = kinds.map((k) => k.name);
+  }
+
+  rounds(p: Plot): PieceRound[] {
+    const { rounds } = p.cell;
+    let deepest = rounds.length as i64;
+    for (const s of p.sown) {
+      deepest = s.depth >= deepest ? s.depth + 1 : deepest;
+    }
+    const all: PieceRound[] = [];
+    for (let depth: i64 = 0; depth < deepest; depth++) {
+      const lines: PieceLine[] = [];
+      for (const line of depth < rounds.length ? rounds[depth] : []) {
+        const written = this.#line(line);
+        if (written != null) {
+          lines.push(written);
+        }
+      }
+      const sown = p.sown.filter((s) => s.depth === depth).map((s) => this.#sown(s));
+      all.push({ lines, sown: sown.filter((s) => s.rows.length > 0) });
+    }
+    return all;
+  }
+
+  #from(line: Line): From {
+    let file = this.files.indexOf(line.file) as i64;
+    if (file < 0) {
+      file = this.files.length as i64;
+      this.files.push(line.file);
+    }
+    return { file, line: line.line, id: line.id, parent: line.parent };
+  }
+
+  /** null, and told, when it can't be anywhere. */
+  #line(line: Line): PieceLine | null {
+    const kind = this.#names.indexOf(line.kind) as i64;
+    if (kind < 0 || !this.#kinds[kind].able(line)) {
+      return null;
+    }
+    const stand = this.#ways.places.of(line.id) ?? found(line, this.#ways);
+    if (stand == null) {
+      return null;
+    }
+    const values = line.kind === SOW || line.kind === GROUP ? "{}" : `{${ownText(line.json)}}`;
+    const { at, rotation, scale } = stand;
+    const carries = this.#ways.carries(line);
+    return { from: this.#from(line), kind, carries, at, rotation, scale, values };
+  }
+
+  #sown(part: SownPart): PieceSown {
+    const { spread } = part;
+    const rows: PieceRows[] = [];
+    for (const [name, all] of part.at) {
+      const at = all.filter((i) => spread.stands(i));
+      if (at.length > 0) {
+        rows.push({
+          kind: this.#names.indexOf(name) as i64,
+          x: at.map((i) => spread.x[i]),
+          y: at.map((i) => spread.y[i]),
+          z: at.map((i) => spread.z[i]),
+          rotations: at.map((i) => spread.rotations[i]),
+          scales: at.map((i) => spread.scales[i]),
+          seeds: at.map((i) => spread.all.seeds[i]),
+        });
+      }
+    }
+    return { from: this.#from(part.line), rows };
+  }
 }
 
 /** Where a line that isn't land is, on the ground that is there now. */
