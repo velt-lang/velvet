@@ -1,0 +1,139 @@
+// particles (tests): particles that fly by either shader, over the same numbers: the text (src/step.velt) or the function (src/flying.velt).
+
+import { Bindings, Buffer, BufferUse, ComputePass, GpuArray, Pipeline, Resource } from "velvet-gpu";
+import * as now from "../src/flying";
+import { GRAIN, KIND, OWN, STEP, stepShader } from "../src/step";
+
+/** `Kind` as src/kind.velt writes it, all but for how many there is room, with other numbers from some places on. */
+export function kindOf(parts: [i64, f64[]][]): f32[] {
+  const all = new Array<f32>(KIND).fill(0.0);
+  const own: [i64, f64[]][] = [
+    [0, [0.3, 1.0, 2.0, 5.0]],
+    [4, [0.6, 0.8, 0.0, 0.7]],
+    [8, [0.2, 0.3, 0.1, 0.0]],
+    [12, [0.0, -9.8, 0.0, 0.4]],
+    [16, [0.3, 0.0, -0.2, 0.0]],
+    [20, [0.8, 1.5, 1.0, 0.5]],
+    [32, [7.0]],
+  ];
+  for (const [at, some] of [...own, ...parts]) {
+    for (let k: i64 = 0; k < some.length; k++) {
+      all[at + k] = some[k] as f32;
+    }
+  }
+  return all;
+}
+
+/** A floor, a ball and a box, one of which goes with the object. */
+const SOLIDS: [i64, f64[]][] = [
+  [19, [3.0]],
+  [36, [0.0, 0.0, -0.3, 0.0]],
+  [44, [1.0, 0.7, 0.2, 0.0, 0.4, 0.0, 0.0, 1.0]],
+  [52, [2.0, -0.7, 0.1, 0.0, 0.3, 0.4, 0.3, 1.0]],
+];
+
+export const KINDS: [string, f32[]][] = [
+  ["sparks that jump", kindOf(SOLIDS)],
+  ["dust that dies", kindOf([[11, [1.0]], ...SOLIDS, [22, [0.0]]])],
+  ["snow that stays", kindOf([[11, [2.0]], ...SOLIDS, [22, [2.0]]])],
+  [
+    "rain that comes round",
+    kindOf([
+      [20, [0.0]],
+      [24, [0.6, 0.5, 0.4]],
+    ]),
+  ],
+];
+
+/** The rows of a picture's steps: the emitter goes, turns and grows, and has jumped to where it is in the sixth. */
+function rows(picture: i64, room: i64, many: i64): f32[] {
+  // All that there is room for in twenty steps.
+  const each = room / 20 - 1;
+  const all = new Array<f32>((many + 2) * STEP).fill(0.0);
+  for (let s: i64 = 0; s < many + 2; s++) {
+    const number = picture * many + s;
+    const turn = 0.3 + (number as f64) * 0.02;
+    const [c, n] = [Math.cos(turn) * 1.1, Math.sin(turn) * 1.1];
+    const x = (number as f64) * 0.004 + (picture > 4 && s <= many ? 0.5 : 0.0);
+    const row = [c, 0.0, n, x, 0.0, 1.0, 0.0, 0.1, -n, 0.0, c, 0.0];
+    for (let k: i64 = 0; k < 12; k++) {
+      all[s * STEP + k] = row[k] as f32;
+    }
+    all[s * STEP + 12] = s === 0 ? (picture === 5 ? 1.0 : 0.0) : ((number * each) % room) as f32;
+    all[s * STEP + 13] = each as f32;
+    all[s * STEP + 15] = number as f32;
+  }
+  return all;
+}
+
+/** Of an `f32` each. */
+export function uniform(numbers: readonly f32[]): Buffer {
+  const b = new Buffer((numbers.length as i64) * 4, BufferUse.Uniform);
+  b.write(numbers);
+  return b;
+}
+
+/** Two balls that go through them, and that there are two. */
+function air(length: i64): f32[] {
+  const all = new Array<f32>(length).fill(0.0);
+  const two = [0.2, 0.3, 0.0, 4.0, 1.5, 0.0, 0.5, 2.0, -0.3, 0.4, 0.1, 9.0, 0.0, -2.0, 0.3, 3.0];
+  for (let k: i64 = 0; k < two.length; k++) {
+    all[k] = two[k] as f32;
+  }
+  all[32] = 2.0;
+  return all;
+}
+
+/** What a kind can do: its hits let others be born, its solids go with the object, balls move its air. */
+export type How = { emits: bool; carries: bool; pushed: bool };
+
+/** Room for `room` that fly, and for `born` that their hits let be born, two each. */
+export class Flight {
+  readonly grains: GpuArray<u32>;
+  readonly others: GpuArray<u32>;
+  readonly #step: Pipeline;
+  readonly #reads: (Resource | null)[];
+  readonly #pieces: Bindings;
+  readonly #room: i64;
+  readonly #many: i64;
+
+  /** `many`: steps a picture. */
+  constructor(kind: readonly f32[], how: How, velt: bool, room: i64, born: i64, many: i64) {
+    const { emits, carries, pushed } = how;
+    const [mine, child] = [kind.slice(), kindOf([[24, [0.0, 0.0, 0.0]]])];
+    mine[27] = 2.0;
+    mine[31] = room as f32;
+    child[31] = born as f32;
+    const make = velt ? now.stepShader : stepShader;
+    this.#step = Pipeline.compute(make(emits, carries, pushed), "main", "beside");
+    this.grains = new GpuArray<u32>(new Array<u32>(room * GRAIN).fill(0));
+    this.others = new GpuArray<u32>(new Array<u32>(born * GRAIN).fill(0));
+    const piece = new Buffer(16, BufferUse.Uniform);
+    piece.writeU32([0, room as u32, many as u32, 0]);
+    this.#pieces = this.#step.bind(1, [piece]);
+    const count = new Buffer(16, BufferUse.Storage);
+    count.writeU32([0, 0, 0, 0]);
+    const own = (k: readonly f32[]): Buffer => uniform(velt ? k.slice(0.0, OWN as f64) : k);
+    // (`null`: the rows of each picture.)
+    const all: (Resource | null)[] = [own(mine), this.grains, null];
+    if (velt) {
+      all.push(uniform(mine.slice(OWN as f64)));
+    }
+    if (emits) {
+      all.push(own(child), this.others, count);
+    }
+    if (pushed) {
+      all.push(uniform(air(velt ? 40 : 36)));
+    }
+    [this.#reads, this.#room, this.#many] = [all, room, many];
+  }
+
+  /** The steps of a picture. */
+  fly(picture: i64): void {
+    const table = new GpuArray<f32>(rows(picture, this.#room, this.#many));
+    const all = this.#reads.map((r): Resource => r ?? table);
+    const pass = new ComputePass("beside");
+    pass.run(this.#step, [this.#step.bind(0, all), this.#pieces], ((this.#room + 63) / 64) as i32);
+    pass.end();
+  }
+}
