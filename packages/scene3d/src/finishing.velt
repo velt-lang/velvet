@@ -1,0 +1,335 @@
+// scene3d (internal): the last steps of a picture, functions of Velt's: what is bright for bloom, the light of a pixel made of its
+// samples, the picture made of the light, and the sky behind everything. A function can't read a picture with several samples, nor
+// ask how fast a number changes from pixel to pixel: the few lines of WGSL round each load the samples, ask that, and hand it over.
+
+import {
+  clamp,
+  fract,
+  gpu,
+  gpuCode,
+  GpuCode,
+  GpuParam,
+  gpuText,
+  mat3f,
+  step,
+  Vec2f,
+  vec2f,
+  Vec3f,
+  vec3f,
+  Vec4f,
+  vec4f,
+} from "velt/gpu";
+import { partsAt, SkyLight } from "./sampling";
+
+/** How the picture is finished: `Renderer` writes it. */
+export struct Finish {
+  /** As the target takes it, times its alpha. */
+  readonly back: Vec4f;
+  /** The tone curve, and whether the target takes linear light. */
+  readonly how: Vec4f;
+  /** How much of it, how wide, from what light on. */
+  readonly bloom: Vec4f;
+  /** The background as light. */
+  readonly light: Vec4f;
+}
+
+/** What a pixel has over the light `from`. */
+function over(c: Vec4f, from: f32): Vec3f {
+  const light = c.xyz.clamp(0.0, 6e4);
+  const peak = Math.max(light.x, Math.max(light.y, light.z));
+  // One very bright spot would come and go with every pixel it moves: there is an end to it.
+  return light * (Math.max(Math.min(peak, 64.0) - from, 0.0) / Math.max(peak, 1e-4));
+}
+
+/** Of four pixels side by side. */
+@gpu
+export function bright(a: Vec4f, b: Vec4f, c: Vec4f, d: Vec4f, finish: Finish): Vec4f {
+  const from = finish.bloom.z;
+  return vec4f((over(a, from) + over(b, from) + over(c, from) + over(d, from)) * 0.25, 1.0);
+}
+
+/** How much a sample counts in the mean of its pixel. */
+function weightOf(c: Vec4f, even: bool): f32 {
+  return even ? 1.0 / (1.0 + Math.max(c.x, Math.max(c.y, c.z))) : 1.0;
+}
+
+/** With the background's light where there is nothing, unless that comes later. */
+function filled(mean: Vec4f, finish: Finish, even: bool): Vec4f {
+  const empty = Math.max(1.0 - mean.w, 0.0) * finish.back.w;
+  return even ? mean : mean + vec4f(finish.light.xyz, 1.0) * empty;
+}
+
+@gpu
+export function resolvedOne(a: Vec4f, finish: Finish, even: bool): Vec4f {
+  return filled(a, finish, even);
+}
+
+@gpu
+export function resolvedFour(
+  a: Vec4f,
+  b: Vec4f,
+  c: Vec4f,
+  d: Vec4f,
+  finish: Finish,
+  even: bool,
+): Vec4f {
+  const [i, j, k, l] = [weightOf(a, even), weightOf(b, even), weightOf(c, even), weightOf(d, even)];
+  return filled((a * i + b * j + c * k + d * l) / (i + j + k + l), finish, even);
+}
+
+/** Khronos's PBR Neutral: colours stay what they are, only what is very bright is held back. */
+function neutral(light: Vec3f): Vec3f {
+  const least = Math.min(light.x, Math.min(light.y, light.z));
+  const less: f32 = least < 0.08 ? least - 6.25 * least * least : 0.04;
+  const c = light - less;
+  const peak = Math.max(c.x, Math.max(c.y, c.z));
+  const start: f32 = 0.76;
+  if (peak < start) {
+    return c;
+  }
+  const d = 1.0 - start;
+  const now = 1.0 - d * d / (peak + d - start);
+  const pale = 1.0 - 1.0 / (0.15 * (peak - now) + 1.0);
+  return (c * now / peak).mix(vec3f(now), pale);
+}
+
+/** ACES, as Stephen Hill fitted it: a film's strong contrast. Brightened, so that grey stays about as it is. */
+function film(light: Vec3f): Vec3f {
+  const into = mat3f(
+    vec3f(0.59719, 0.07600, 0.02840),
+    vec3f(0.35458, 0.90834, 0.13383),
+    vec3f(0.04823, 0.01566, 0.83777),
+  );
+  const out = mat3f(
+    vec3f(1.60475, -0.10208, -0.00327),
+    vec3f(-0.53108, 1.10813, -0.07276),
+    vec3f(-0.07367, -0.00605, 1.07602),
+  );
+  const v = into * light / 0.6;
+  return out * ((v * (v + 0.0245786) - 0.000090537) / (v * (v * 0.983729 + 0.4329510) + 0.238081));
+}
+
+function curve(c: Vec3f, tones: f32): Vec3f {
+  const t = tones === 1.0 ? neutral(c) : tones === 2.0 ? film(c) : c;
+  return t.clamp(0.0, 1.0);
+}
+
+/** As the target takes it: sRGB, or linear light where the target makes that of it. */
+function shown(c: Vec3f, linear: f32): Vec3f {
+  if (linear === 1.0) {
+    return c;
+  }
+  return Vec3f.select(c.le(0.0031308), c * 12.92, c.pow(1.0 / 2.4) * 1.055 - 0.055);
+}
+
+/** A sample as a colour, `more` the light spread over it. */
+function curved(s: Vec4f, more: Vec3f, tones: f32): Vec4f {
+  // (What adds light adds to this too, though there is nothing beyond all.)
+  const a = Math.min(s.w, 1.0);
+  return vec4f(curve(s.xyz / Math.max(a, 1e-4) + more, tones) * a, a);
+}
+
+/** Only at edges do the samples differ; the curve is the dear part, so elsewhere it is worked out once. */
+function meanOf(a: Vec4f, b: Vec4f, c: Vec4f, d: Vec4f, more: Vec3f, tones: f32): Vec4f {
+  const first = curved(a, more, tones);
+  if (a.eq(b).all() && a.eq(c).all() && a.eq(d).all()) {
+    return first;
+  }
+  return (first + curved(b, more, tones) + curved(c, more, tones) + curved(d, more, tones)) * 0.25;
+}
+
+/** The colour of the target's pixel at `at`: `sum` over what is behind. */
+function onBack(sum: Vec4f, more: Vec3f, at: Vec2f, finish: Finish): Vec4f {
+  const empty = 1.0 - sum.w;
+  const [back, tones, linear] = [finish.back, finish.how.x, finish.how.y];
+  if (empty >= 1.0 && !more.gt(0.0).any()) {
+    return back;
+  }
+  const glow = curve(more, tones);
+  // Half a step of noise, or a soft sky would show its steps.
+  const noise = (fract(52.9829189 * fract(at.dot(vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  const grain = linear === 1.0 ? 0.0 : noise;
+  if (back.w >= 1.0) {
+    // A whole background is a part of the picture: they mix as light does.
+    const c = sum.xyz + (finish.light.xyz + glow).min(1.0) * empty;
+    return vec4f((shown(c, linear) + grain).clamp(0.0, 1.0), 1.0);
+  }
+  // Else what the UI has there comes through, and it mixes colours. Light in the air covers as much as it shows.
+  const air = shown(glow, linear);
+  const shows = Math.max(air.x, Math.max(air.y, air.z));
+  const under = vec4f(air, shows) + back * (1.0 - shows);
+  const c = (shown(sum.xyz / Math.max(sum.w, 1e-4), linear) + grain).clamp(0.0, 1.0);
+  return vec4f(c, 1.0) * sum.w + under * empty;
+}
+
+/**
+ * Light to picture: each sample by itself, so that an edge against something very bright is smooth too. The colours that come out
+ * are premultiplied and in sRGB, as the UI's are.
+ */
+@gpu
+export function finishedOne(a: Vec4f, more: Vec3f, at: Vec2f, finish: Finish): Vec4f {
+  return onBack(curved(a, more, finish.how.x), more, at, finish);
+}
+
+@gpu
+export function finishedFour(
+  a: Vec4f,
+  b: Vec4f,
+  c: Vec4f,
+  d: Vec4f,
+  more: Vec3f,
+  at: Vec2f,
+  finish: Finish,
+): Vec4f {
+  return onBack(meanOf(a, b, c, d, more, finish.how.x), more, at, finish);
+}
+
+/**
+ * How far the direction `d` is from the sun, on a picture a metre `ahead` of the eye. The sun is round in the picture, also at its
+ * edge, where a ball would look like an egg: so it is measured there.
+ */
+@gpu
+export function offSun(sun: Vec4f, d: Vec3f, ahead: Vec3f): f32 {
+  const deep = sun.xyz.dot(ahead);
+  return (d / Math.max(d.dot(ahead), 1e-4) - sun.xyz / Math.max(deep, 1e-4)).length();
+}
+
+/**
+ * The sky in the direction `d`, with the sun itself, which is only looked at: as a light it is one of the world's. `off`: what
+ * `offSun` says, and `wide` how much that is from one pixel to the next.
+ */
+@gpu
+export function skySeen(sky: SkyLight, d: Vec3f, off: f32, wide: f32, exposure: f32): Vec4f {
+  const much = partsAt(sky, d);
+  const air =
+    sky.zenith.xyz * much.x +
+    sky.horizon.xyz * much.y +
+    sky.ground.xyz * much.z +
+    sky.glow.xyz * much.w;
+  const [size, soft] = [sky.sun.w, sky.sun.w * sky.ground.w];
+  const edge = Math.max(soft, Math.max(wide, 1e-7));
+  // The soft edge is inside, one of a pixel half and half.
+  const inside = clamp((size - off + 0.5 * Math.max(edge - soft, 0.0)) / edge, 0.0, 1.0);
+  const there = step(1e-7, size) * step(0.0, d.y);
+  const sun = sky.glow.xyz * (sky.glow.w * inside * inside * (3.0 - 2.0 * inside) * there);
+  return vec4f(((air + sun) * exposure).min(6e4), 1.0);
+}
+
+/** A function as its entry needs it: the text with all that it uses, its name in that, and what `Finish` is called there. */
+type Step = { readonly text: string; readonly symbol: string; readonly finish: string };
+
+function stepOf<F>(code: GpuCode<F>): Step {
+  return { text: code.text, symbol: code.symbol, finish: structOf(code.params, "finish") };
+}
+
+/** What the struct of the parameter `name` is called in the printed text. */
+function structOf(params: readonly GpuParam[], name: string): string {
+  const type = params.find((p) => p.name === name)?.type;
+  if (type === undefined) {
+    throw new Error(`scene3d: no parameter "${name}"`);
+  }
+  return type.stored;
+}
+
+const BRIGHT = stepOf(gpuCode(bright));
+/** By samples: one, or four. */
+const RESOLVED: readonly Step[] = [stepOf(gpuCode(resolvedOne)), stepOf(gpuCode(resolvedFour))];
+const FINISHED: readonly Step[] = [stepOf(gpuCode(finishedOne)), stepOf(gpuCode(finishedFour))];
+const OFF_SUN = gpuCode(offSun);
+const SKY_SEEN = gpuCode(skySeen);
+
+const TRIANGLE = `@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+/** The light of a picture as it was drawn. */
+function taken(samples: i32): string {
+  const texture = samples > 1 ? "texture_multisampled_2d<f32>" : "texture_2d<f32>";
+  return `@group(0) @binding(1) var taken: ${texture};`;
+}
+
+/** All samples of the pixel `at`. */
+function samplesOf(samples: i32): string {
+  return samples > 1
+    ? [0, 1, 2, 3].map((i) => `textureLoad(taken, at, ${i})`).join(", ")
+    : "textureLoad(taken, at, 0)";
+}
+
+/** The light over the threshold, at half the size. */
+export function bloomFirst(samples: i32): string {
+  // Of each pixel another of its samples: as good here as all, in a quarter of the time.
+  const four = ["0u, 0u", "1u, 0u", "0u, 1u", "1u, 1u"].map(
+    (to, i) => `textureLoad(taken, min(id.xy * 2u + vec2u(${to}), last), ${samples > 1 ? i : 0})`,
+  );
+  return `${BRIGHT.text}
+@group(0) @binding(0) var<uniform> finish: ${BRIGHT.finish};
+${taken(samples)}
+@group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(into);
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  let last = textureDimensions(taken) - 1u;
+  textureStore(into, id.xy, ${BRIGHT.symbol}(${four.join(",\n    ")}, finish));
+}`;
+}
+
+/**
+ * The light of a picture, one sample a pixel. `even`: what is very bright counts less in the mean of a pixel, or edges
+ * against it would be stairs once they are a picture; without, it is the plain mean, over the background's light.
+ */
+export function resolveShader(samples: i32, even: bool): string {
+  const code = RESOLVED[samples > 1 ? 1 : 0];
+  return `${code.text}
+@group(0) @binding(0) var<uniform> finish: ${code.finish};
+${taken(samples)}
+${TRIANGLE}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let at = vec2i(pos.xy);
+  return ${code.symbol}(${samplesOf(samples)}, finish, ${even});
+}`;
+}
+
+/** Light to picture. `bloom`: with the light that is spread around. */
+export function finishShader(samples: i32, bloom: bool): string {
+  const code = FINISHED[samples > 1 ? 1 : 0];
+  // The last step up, from a quarter of the size, is made here: an image of half the size for it costs more.
+  const around = `let uv = pos.xy / vec2f(textureDimensions(taken));
+  let more = mix(textureSampleLevel(near, smoothly, uv, 0.0).rgb, textureSampleLevel(wide, smoothly, uv, 0.0).rgb,
+    finish.bloom.y) * finish.bloom.x;`;
+  return `${code.text}
+@group(0) @binding(0) var<uniform> finish: ${code.finish};
+${taken(samples)}
+${bloom ? SPREAD : ""}
+${TRIANGLE}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let at = vec2i(pos.xy);
+  ${bloom ? around : "let more = vec3f(0.0);"}
+  return ${code.symbol}(${samplesOf(samples)}, more, pos.xy, finish);
+}`;
+}
+
+const SPREAD = `@group(0) @binding(2) var near: texture_2d<f32>;
+@group(0) @binding(3) var wide: texture_2d<f32>;
+@group(0) @binding(4) var smoothly: sampler;`;
+
+/** The sky behind everything: a triangle over the picture, as far away as can be. */
+export function skyShader(): string {
+  return `${gpuText([OFF_SUN.items, SKY_SEEN.items])}
+// ahead: where it looks; w: the exposure
+struct Behind { from_clip: mat4x4f, ahead: vec4f, sky: ${structOf(SKY_SEEN.params, "sky")} }
+@group(0) @binding(0) var<uniform> behind: Behind;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+  return V(vec4f(p, 0.0, 1.0), p);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  let near = behind.from_clip * vec4f(in.at, 1.0, 1.0);
+  let far = behind.from_clip * vec4f(in.at, 0.5, 1.0);
+  let d = normalize(far.xyz / far.w - near.xyz / near.w);
+  let off = ${OFF_SUN.symbol}(behind.sky.sun, d, behind.ahead.xyz);
+  return ${SKY_SEEN.symbol}(behind.sky, d, off, fwidth(off), behind.ahead.w);
+}`;
+}
