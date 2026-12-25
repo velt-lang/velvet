@@ -1,0 +1,199 @@
+// code (internal): reads a whole document on another thread, from a copy that hears of each edit, and tells the state of the grammar at
+// every 64th line. After an edit it reads on from there until a state is what it was: mostly one stop further.
+
+import { Channel } from "velt/sync";
+import { SavedState, START, State } from "velvet-textmate";
+import { LanguagePack } from "../language/pack";
+import { Edit } from "../text/change";
+import { CodeDocument } from "../text/document";
+import { Reader } from "./reader";
+import { movedLine, Stops } from "./stops";
+
+/** So many lines are from one stop to the next. */
+export const STEP: i64 = 64;
+/** So long (ms) it reads before it tells what it has, hears what is new, and lets others on its thread have a turn. */
+const TURN: f64 = 6.0;
+
+/** Edits of one change of the document. */
+export type Heard = { readonly edits: readonly Edit[] };
+
+export type Told = {
+  /** How many changes it had heard of. */
+  readonly changes: i64;
+  /** Stops that are new or others now. */
+  readonly lines: i64[];
+  readonly states: i32[];
+  readonly depths: i64[];
+  /** From line `from` on so many more brackets are open; 0: as many as before. */
+  readonly from: i64;
+  readonly deeper: i64;
+  /** States that weren't told of before, by what they are called in `states`. */
+  readonly names: i32[];
+  readonly saved: SavedState[];
+  /** All before this line is as it was told. */
+  readonly known: i64;
+};
+
+class Mirror {
+  readonly #document: CodeDocument;
+  readonly #reader: Reader;
+  readonly #tells: Channel<Told>;
+  readonly #stops: Stops = new Stops();
+  /** Lines from which on it has to be read, in their order. */
+  #todo: i64[] = [0];
+  #changes: i64 = 0;
+  // What is to be told.
+  #lines: i64[] = [];
+  #states: i32[] = [];
+  #depths: i64[] = [];
+  #names: i32[] = [];
+  #saved: SavedState[] = [];
+  readonly #named: Set<i32> = new Set<i32>();
+  /** The last stretch ended for want of time. */
+  #cut: bool = false;
+
+  constructor(pack: LanguagePack, text: string, tells: Channel<Told>) {
+    this.#document = new CodeDocument(text);
+    this.#reader = new Reader(pack);
+    this.#tells = tells;
+    this.#stops.put(0, START, 0);
+  }
+
+  get idle(): bool {
+    return this.#todo.length === 0;
+  }
+
+  hear({ edits }: Heard): void {
+    const { deltas } = this.#document.edit(edits);
+    this.#stops.follow(deltas);
+    const todo = this.#todo.map((line) => movedLine(line, deltas)).filter((line) => line >= 0);
+    let by: i64 = 0;
+    for (const { start, end, newlines } of deltas) {
+      todo.push(start.line + by);
+      by += newlines - (end.line - start.line);
+    }
+    this.#todo = todo.sort((a, b) => a - b);
+    this.#changes += 1;
+  }
+
+  /** Reads for a while. */
+  read(): void {
+    const until = performance.now() + TURN;
+    this.#cut = false;
+    while (this.#todo.length > 0 && !this.#cut) {
+      const at = this.#stretch(this.#todo[0], until);
+      const left = this.#todo.filter((line) => line >= at && at < this.#document.lineCount);
+      this.#todo = this.#cut && (left.length === 0 || left[0] !== at) ? [at, ...left] : left;
+    }
+    this.#tell(-1, 0);
+  }
+
+  /** Reads from the stop before `from` to where all is as it was, or time is up. Gives the line it got to. */
+  #stretch(from: i64, until: f64): i64 {
+    const stops = this.#stops;
+    let k = stops.before(from);
+    let line = stops.lines[k];
+    let state: State = stops.states[k];
+    let depth = stops.depths[k];
+    const { lineCount } = this.#document;
+    while (line < lineCount) {
+      const next = k + 1 < stops.count ? stops.lines[k + 1] : -1 as i64;
+      if (line === next) {
+        k += 1;
+        if (line > from && stops.states[k] === state) {
+          const deeper = depth - stops.depths[k];
+          if (deeper !== 0) {
+            stops.deepen(k, deeper);
+            this.#tell(line, deeper);
+          }
+          return line;
+        }
+        this.#stop(line, state, depth);
+      } else if (line - stops.lines[k] >= STEP) {
+        this.#stop(line, state, depth);
+        k += 1;
+        if (performance.now() >= until) {
+          this.#cut = true;
+          return line;
+        }
+      }
+      const read = this.#reader.read(this.#document.line(line), state, depth, false);
+      state = read.state;
+      depth = read.depth;
+      line += 1;
+    }
+    return line;
+  }
+
+  #stop(line: i64, state: State, depth: i64): void {
+    this.#stops.put(line, state, depth);
+    this.#lines.push(line);
+    this.#states.push(state);
+    this.#depths.push(depth);
+    if (!this.#named.has(state)) {
+      this.#named.add(state);
+      this.#names.push(state);
+      this.#saved.push(this.#reader.grammar.save(state));
+    }
+  }
+
+  #tell(from: i64, deeper: i64): void {
+    const known = this.#todo.length === 0 ? this.#document.lineCount : this.#todo[0];
+    this.#tells.trySend({
+      changes: this.#changes,
+      lines: this.#lines,
+      states: this.#states,
+      depths: this.#depths,
+      from,
+      deeper,
+      names: this.#names,
+      saved: this.#saved,
+      known,
+    });
+    this.#lines = [];
+    this.#states = [];
+    this.#depths = [];
+    this.#names = [];
+    this.#saved = [];
+  }
+}
+
+/** Goes on until `hears` is closed. `runs`: told when the long part is over, which is the first reading. */
+export async function mirror(
+  pack: LanguagePack,
+  text: string,
+  hears: Channel<Heard>,
+  tells: Channel<Told>,
+  runs: shared<Atomic<i64>>,
+): Promise<void> {
+  let first = true;
+  try {
+    const m = new Mirror(pack, text, tells);
+    for (;;) {
+      if (m.idle) {
+        if (first) {
+          first = false;
+          runs.add(-1);
+        }
+        const heard = await hears.receive();
+        if (heard === null) {
+          break;
+        }
+        m.hear(heard);
+      }
+      for (let more = hears.tryReceive(); more !== null; more = hears.tryReceive()) {
+        m.hear(more);
+      }
+      if (hears.closed) {
+        break;
+      }
+      m.read();
+      await sleep(0);
+    }
+  } finally {
+    if (first) {
+      runs.add(-1);
+    }
+    tells.close();
+  }
+}
