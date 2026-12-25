@@ -1,0 +1,553 @@
+// figure (internal): `Stumble`, the layer of somebody who was bumped into: the feet stand where they are, and take steps to
+// where the body goes, on whatever ground there is, until it has come to rest or can't be caught any more.
+
+import { ANKLE } from "./moves";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import { RagdollPlan } from "velvet-ragdoll";
+import { Pose, PoseLayer } from "velvet-scene3d";
+
+/** Seconds from the bump to the first step, and that a step takes. */
+const NOTICES: f64 = 0.07;
+const SWING: f64 = 0.24;
+/** So many seconds ahead of the body a foot comes down, beside those until it does: it is caught by a foot before it. */
+const AHEAD: f64 = 0.2;
+/** How much slower one gets with a foot down there, in m/s each second, and what of it a way down takes. */
+const BRAKES: f64 = 3.0;
+const DOWNHILL: f64 = 5.9;
+/** Slower than this is standing, in m/s. */
+const STILL: f64 = 0.06;
+/** And faster is a walk. */
+const WALKS: f64 = 0.25;
+/** Who isn't at rest after so many steps falls. */
+const STEPS: i64 = 6;
+/** In metres of somebody of the usual height: the longest step, how high a foot goes, what it can step up to and down to. */
+const LONG: f64 = 0.66;
+const HIGH: f64 = 0.07;
+const [OVER, UNDER]: [f64, f64] = [0.36, 0.42];
+/** Feet are never nearer to each other's side than this. */
+const APART: f64 = 0.12;
+/** A foot so near to where it belongs stays. */
+const NEAR: f64 = 0.05;
+/** The hips go down no further than this for a foot that is far away. */
+const CROUCH: f64 = 0.16;
+/** Seconds in which the clips take over again. */
+const FADE: f64 = 0.25;
+
+/** What there is to see after a step. */
+class Look {
+  /** The ankles in the world, left and right, and how the ground there leans the feet. */
+  readonly feet: Vec3[] = [ZERO, ZERO];
+  readonly tilts: Quat[] = [Quat.none, Quat.none];
+  /** Over which way and how far the body leans, in the world, in radians. */
+  lean: Vec3 = ZERO;
+  /** How far the arms are out, in radians. */
+  arms: f64 = 0.0;
+  /** How much of all this there is. */
+  weight: f64 = 0.0;
+  /** How much a leg that is nearly straight gives: it begins as straight as the clips have it. */
+  gives: f64 = 0.0;
+}
+
+/** Nodes of a leg. */
+type Leg = { thigh: i64; shin: i64; foot: i64 };
+
+/** What it stands on, for a step. */
+export type Ground = { readonly bodies: physics.World; readonly others: physics.QueryOptions };
+
+export class Stumble extends PoseLayer {
+  /** What is left of the bump, in m/s over the ground. The figure goes on with it. */
+  shove: Vec3 = ZERO;
+  /** Where its own legs want to go meanwhile, as fast as that. */
+  goes: Vec3 = ZERO;
+  /** Where the model's root is. */
+  root: Vec3 = ZERO;
+  turn: Quat = Quat.none;
+  readonly #ground: Ground;
+  readonly #size: f64;
+  /** One of the numbers' metres in the world, and in the model. */
+  readonly #metre: f64;
+  /** What counts as so fast as 1.6 m/s does for somebody usual. */
+  readonly #firm: f64;
+  readonly #legs: Leg[];
+  readonly #arms: i64[];
+  readonly #hips: i64;
+  readonly #spine: i64[];
+  readonly #head: i64;
+  /** To its right, and before it, in the model as it was made. */
+  readonly #right: Vec3;
+  #before: Look = new Look();
+  #now: Look = new Look();
+  #on: bool = false;
+  #fresh: bool = false;
+  #over: bool = false;
+  #ending: bool = false;
+  #dropped: bool = false;
+  /** Where the root was in the step before. */
+  #rooted: Vec3 = ZERO;
+  #turned: Quat = Quat.none;
+  #time: f64 = 0.0;
+  /** The foot that is in the air, or -1, where it left the ground, for how long it has been, and how the ground was there. */
+  #swings: i64 = -1;
+  #from: Vec3 = ZERO;
+  #tilted: Quat = Quat.none;
+  #to: Vec3 = ZERO;
+  #aims: Vec3 = ZERO;
+  #leans: Quat = Quat.none;
+  #since: f64 = 0.0;
+  #last: i64 = -1;
+  #landed: i64 = 0;
+  #leaning: Vec3 = ZERO;
+  /** For `#put`, which takes no memory: by foot, where the ankle goes, and where ankle, knee and foot were in the clips. */
+  readonly #places: Vec3[] = [ZERO, ZERO];
+  readonly #ankles: Vec3[] = [ZERO, ZERO];
+  readonly #knees: Vec3[] = [ZERO, ZERO];
+  readonly #turns: Quat[] = [Quat.none, Quat.none];
+  #opening: f64 = 0.0;
+
+  /** `scale`: of the instance. `firm`: from this speed on somebody falls. */
+  constructor(plan: RagdollPlan, ground: Ground, scale: f64, firm: f64) {
+    super();
+    const node = (name: string): i64 => plan.parts[plan.part(name)].node;
+    this.#ground = ground;
+    this.#size = scale;
+    this.#metre = plan.metre * scale;
+    this.#firm = Math.max(firm, 1.0e-3);
+    this.#hips = node("hips");
+    this.#head = node("head");
+    this.#legs = ["left", "right"].map((side): Leg => {
+      const foot = plan.parts.find((p) => p.name === `${side} foot`);
+      return { thigh: node(`${side} thigh`), shin: node(`${side} shin`), foot: foot?.node ?? -1 };
+    });
+    this.#arms = ["left upper arm", "right upper arm"].map((name) => node(name));
+    this.#spine = plan.parts
+      .filter((p) => p.name === "belly" || p.name === "chest")
+      .map((p) => p.node);
+    const own = (n: i64): Vec3 => {
+      const { parent, position } = plan.model.nodes[n];
+      return parent < 0 ? position : own(parent) + turned(plan, parent).rotate(position);
+    };
+    const over = own(this.#legs[1].thigh) - own(this.#legs[0].thigh);
+    this.#right = vec3(over.x, 0.0, over.z).normalized();
+  }
+
+  /** Something of it is seen. */
+  get on(): bool {
+    return this.#on;
+  }
+
+  /** It has come to rest, and the clips take over. */
+  get ending(): bool {
+    return this.#ending;
+  }
+
+  /** It can't be caught any more: there is no ground for the next step, or too many were not enough. */
+  get over(): bool {
+    return this.#over;
+  }
+
+  /** `speed` along `way`, a direction over the ground: on top of what is left of the last one. */
+  start(way: Vec3, speed: f64): void {
+    this.shove = this.shove + way * speed;
+    if (!this.#on || this.#ending) {
+      this.#fresh = this.#fresh || !this.#on;
+      this.#time = 0.0;
+    }
+    this.#on = true;
+    this.#ending = false;
+    this.#over = false;
+    this.#landed = 0;
+  }
+
+  /** It falls: all stays as it is until `stop`, for the doll takes the speed of each part from this step and the last. */
+  drop(): void {
+    this.shove = ZERO;
+    this.#over = false;
+    this.#dropped = true;
+  }
+
+  /** At once: it lies, or is somewhere else. */
+  stop(): void {
+    this.#dropped = false;
+    this.shove = ZERO;
+    this.#on = false;
+    this.#fresh = false;
+    this.#ending = false;
+    this.#over = false;
+    this.#swings = -1;
+    this.#last = -1;
+    this.#landed = 0;
+    this.#leaning = ZERO;
+    this.#opening = 0.0;
+    this.#now.weight = 0.0;
+    this.#now.lean = ZERO;
+    this.#now.arms = 0.0;
+  }
+
+  /** Something it can't push away is in its way: that holds it. */
+  held(): void {
+    this.shove = ZERO;
+  }
+
+  /** The ankle's node, or the shin's: its end is the ankle of a model without feet. */
+  #ankle(i: i64, pose: Pose): Vec3 {
+    const { foot, shin } = this.#legs[i];
+    return pose.modelPlace(foot >= 0 ? foot : shin).position;
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    if (this.#on) {
+      if (dt > 0.0) {
+        this.#step(pose, dt);
+      }
+      if (this.#on) {
+        this.#put(pose, this.#now, this.#now, 1.0);
+      }
+    }
+    [this.#rooted, this.#turned] = [this.root, this.turn];
+  }
+
+  override show(pose: Pose, t: f64): void {
+    if (this.#on) {
+      this.#put(pose, this.#before, this.#now, t);
+    }
+  }
+
+  #step(pose: Pose, dt: f64): void {
+    [this.#before, this.#now] = [this.#now, this.#before];
+    const [was, now] = [this.#before, this.#now];
+    if (this.#fresh) {
+      this.#fresh = false;
+      this.#begin(pose, was);
+    }
+    for (let i = 0; i < 2; i++) {
+      now.feet[i] = was.feet[i];
+      now.tilts[i] = was.tilts[i];
+    }
+    if (this.#dropped) {
+      now.lean = was.lean;
+      now.arms = was.arms;
+      now.weight = was.weight;
+      now.gives = was.gives;
+      return;
+    }
+    this.#time += dt;
+    this.#brake(dt);
+    this.#lean(dt);
+    now.lean = this.#leaning;
+    now.arms = this.#opening;
+    now.gives = Math.min(was.gives + dt / 0.1, 1.0);
+    if (this.#ending) {
+      now.weight = Math.max(was.weight - dt / FADE, 0.0);
+      if (now.weight === 0.0 && was.weight === 0.0) {
+        this.stop();
+      }
+      return;
+    }
+    now.weight = Math.min(was.weight + dt / 0.05, 1.0);
+    if (this.#swings < 0) {
+      this.#choose();
+    }
+    if (this.#swings >= 0) {
+      this.#swing(dt, now);
+    }
+  }
+
+  /** Both feet are where the clips had them; one that was in the air goes on from there. */
+  #begin(pose: Pose, look: Look): void {
+    for (let i = 0; i < 2; i++) {
+      const own = this.#ankle(i as i64, pose);
+      look.feet[i] = this.#rooted + this.#turned.rotate(own * this.#size);
+      look.tilts[i] = Quat.none;
+    }
+    look.weight = 1.0;
+    look.gives = 0.0;
+    const high = look.feet[0].y > look.feet[1].y ? 0 : 1;
+    if (look.feet[high].y - this.#rooted.y > (ANKLE + 0.03) * this.#metre) {
+      this.#lift(high as i64, look.feet[high], look.tilts[high]);
+      this.#time = NOTICES;
+    }
+  }
+
+  /** Where foot `i` belongs when it stands, over the ground at the root's height. */
+  #rest(i: i64): Vec3 {
+    const side = i === 0 ? -1.0 : 1.0;
+    return this.root + this.turn.rotate(this.#right * side) * (0.1 * this.#metre);
+  }
+
+  #lift(i: i64, from: Vec3, tilt: Quat): void {
+    this.#swings = i;
+    this.#since = 0.0;
+    this.#from = from;
+    this.#tilted = tilt;
+    this.#to = from;
+    this.#aims = from;
+    this.#leans = tilt;
+  }
+
+  /** Which foot goes next: the one that is further from where it belongs, but not the same again if the other has to, too. */
+  #choose(): void {
+    if (this.#time < NOTICES) {
+      return;
+    }
+    const calm = this.shove.length() < STILL;
+    if (calm && this.goes.length() > WALKS) {
+      // The walk has steps of its own.
+      this.#end();
+      return;
+    }
+    const [left, right] = [this.#away(0), this.#away(1)];
+    const next: i64 = left > right ? 0 : 1;
+    const less = Math.min(left, right);
+    const i = next === this.#last && less > NEAR ? 1 - next : next;
+    const far = i === next ? Math.max(left, right) : less;
+    if (far > (calm ? NEAR : NEAR + 0.03)) {
+      this.#lift(i, this.#now.feet[i], this.#now.tilts[i]);
+      return;
+    }
+    if (calm) {
+      this.#end();
+    }
+  }
+
+  /** How far foot `i` is from where it should be, in metres of somebody usual. */
+  #away(i: i64): f64 {
+    const left = this.#wants(i) - this.#now.feet[i];
+    // Pushed aside, the foot on that side goes first.
+    const side = this.#rest(i) - this.root;
+    return Math.sqrt(left.x * left.x + left.z * left.z) / this.#metre +
+      (side.dot(this.shove) > 0.0 ? 0.03 : 0.0);
+  }
+
+  #end(): void {
+    this.shove = ZERO;
+    this.#ending = true;
+  }
+
+  /** Where foot `i` would come down now, at the root's height. */
+  #wants(i: i64): Vec3 {
+    const left = this.#swings === i ? Math.max(SWING - this.#since, 0.0) : SWING;
+    const speed = this.shove + this.goes;
+    const calm = this.shove.length() < STILL ? 0.0 : AHEAD;
+    let lead = speed * (left + calm);
+    const [far, most] = [lead.length(), LONG * this.#metre];
+    if (far > most) {
+      lead = lead * (most / far);
+    }
+    let at = this.#rest(i) + lead;
+    // Not through the other leg.
+    const other = this.#now.feet[1 - i];
+    const right = this.turn.rotate(this.#right);
+    const side = i === 0 ? -1.0 : 1.0;
+    const beside = (at - other).dot(right) * side;
+    const least = APART * this.#metre;
+    if (beside < least) {
+      at = at + right * ((least - beside) * side);
+    }
+    return at;
+  }
+
+  #swing(dt: f64, now: Look): void {
+    const i = this.#swings;
+    this.#since += dt;
+    const k = Math.min(this.#since / SWING, 1.0);
+    // (In the end it comes down where it was going.)
+    if (k < 0.55 && !this.#aim(i)) {
+      return;
+    }
+    // Not at once: the next stair may be the better one while it is on its way.
+    const nears = k < 1.0 ? 0.35 : 1.0;
+    this.#to = this.#to + (this.#aims - this.#to) * nears;
+    const soft = k * k * (3.0 - 2.0 * k);
+    const [from, to] = [this.#from, this.#to];
+    const climbs = Math.abs(to.y - from.y);
+    const lift = (HIGH * this.#metre + climbs * 0.45) * Math.sin(Math.PI * k);
+    // Up first and then over, or over and then down: not through the edge of a step.
+    const rises = to.y > from.y ? 1.0 - (1.0 - k) * (1.0 - k) : k * k;
+    const at = from.lerp(to, soft);
+    now.feet[i] = vec3(at.x, from.y + (to.y - from.y) * rises + lift, at.z);
+    now.tilts[i] = this.#tilted.nlerp(this.#leans, soft);
+    if (k >= 1.0) {
+      this.#swings = -1;
+      this.#last = i;
+      this.#landed += 1;
+      if (this.#landed >= STEPS && this.shove.length() > 0.3 * this.#firm / 1.6) {
+        this.#over = true;
+      }
+    }
+  }
+
+  /** Looks for ground where foot `i` is to come down. False: there is none, and it falls. */
+  #aim(i: i64): bool {
+    const { bodies, others } = this.#ground;
+    const m = this.#metre;
+    let wants = this.#wants(i);
+    for (let tries = 0; tries < 3; tries++) {
+      const from = vec3(wants.x, this.root.y + (OVER + 0.5) * m, wants.z);
+      const hit = bodies.raycast(from, -UP, (OVER + 0.5 + 1.5) * m, others);
+      const high = hit === null ? -Infinity : (hit.point.y - this.root.y) / m;
+      if (hit !== null && high <= OVER && high >= -UNDER) {
+        this.#aims = hit.point + UP * (ANKLE * m);
+        this.#leans = hit.normal.y > 0.6 ? Quat.between(UP, hit.normal) : Quat.none;
+        return true;
+      }
+      if (high < -UNDER) {
+        break;
+      }
+      // Something stands there: a shorter step.
+      wants = (wants + this.#rest(i)) * 0.5;
+    }
+    // Who hardly moves leaves the foot where it was.
+    if (this.shove.length() < 0.25 * this.#firm) {
+      this.#aims = this.#from;
+      this.#leans = this.#tilted;
+      return true;
+    }
+    this.#over = true;
+    return false;
+  }
+
+  /** With a foot down before it the body comes to rest: later on a way down, and sooner on one up. */
+  #brake(dt: f64): void {
+    const speed = this.shove.length();
+    if (speed === 0.0 || (this.#landed === 0 && this.#time < NOTICES + SWING)) {
+      return;
+    }
+    const way = this.shove * (1.0 / speed);
+    const m = this.#metre;
+    const from = this.root + way * (0.35 * m) + UP * (OVER * m);
+    const hit = this.#ground.bodies.raycast(from, -UP, (OVER + UNDER) * m, this.#ground.others);
+    const down = hit === null ? 0.0 : (this.root.y - hit.point.y) / (0.35 * m);
+    // Who is hardly moved stands on a slope as on level ground.
+    const counts = Math.min(speed / (0.62 * this.#firm), 1.0);
+    const slower = BRAKES - DOWNHILL * Math.min(Math.max(down, -0.6), 0.9) * counts;
+    this.shove = way * Math.max(speed - slower * dt, 0.0);
+  }
+
+  /** The body leans after the push, and the arms go out: both swing. */
+  #lean(dt: f64): void {
+    const now = this.#before;
+    const speed = this.shove.length();
+    const to = speed > 0.0 ? this.shove * (Math.min(0.24 * speed, 0.36) / speed) : ZERO;
+    const open = Math.min(0.7 * speed, 0.7);
+    const fast = Math.min(dt * 9.0, 1.0);
+    this.#leaning = now.lean + (to - now.lean) * fast;
+    this.#opening = now.arms + (open - now.arms) * Math.min(dt * 7.0, 1.0);
+  }
+
+  /** Puts all that there is to see, `t` of the way from `a` to `b`, on top of what the clips want. */
+  #put(pose: Pose, a: Look, b: Look, t: f64): void {
+    const weight = a.weight + (b.weight - a.weight) * t;
+    if (weight <= 0.0) {
+      return;
+    }
+    const metre = this.#metre / this.#size;
+    const [place, ankles, knees, turns] = [this.#places, this.#ankles, this.#knees, this.#turns];
+    for (let i = 0; i < 2; i++) {
+      const { shin, foot } = this.#legs[i];
+      const own = this.#ankle(i as i64, pose);
+      ankles[i] = own;
+      place[i] = own + (pose.fromWorld(a.feet[i].lerp(b.feet[i], t)) - own) * weight;
+      knees[i] = pose.modelPlace(shin).position;
+      turns[i] = foot >= 0 ? pose.modelPlace(foot).rotation : Quat.none;
+    }
+    const lean = this.#local(pose, a.lean.lerp(b.lean, t)) * weight;
+    const gives = a.gives + (b.gives - a.gives) * t;
+    const arms = (a.arms + (b.arms - a.arms) * t) * weight;
+    this.#bow(pose, lean, arms, place, metre);
+    this.#open(pose, arms);
+    for (let i = 0; i < 2; i++) {
+      this.#reach(pose, i as i64, place[i], ankles[i], knees[i], weight * gives);
+      const { foot } = this.#legs[i];
+      if (foot >= 0) {
+        const tilt = a.tilts[i].nlerp(b.tilts[i], t).turn();
+        const turn = Quat.fromTurn(this.#local(pose, tilt) * weight);
+        pose.setModelPlace(foot, pose.modelPlace(foot).position, turn * turns[i]);
+      }
+    }
+  }
+
+  /** A direction of the world in the model's space. */
+  #local(pose: Pose, way: Vec3): Vec3 {
+    return (pose.fromWorld(way) - pose.fromWorld(ZERO)) * this.#size;
+  }
+
+  /** Hips and back lean, and the hips go down as far as the feet need it. */
+  #bow(pose: Pose, lean: Vec3, arms: f64, feet: readonly Vec3[], metre: f64): void {
+    const axis = UP.cross(lean);
+    const hips = pose.modelPlace(this.#hips);
+    let low = 0.09 * arms * metre;
+    for (let i = 0; i < 2; i++) {
+      const { thigh, shin } = this.#legs[i];
+      const joint = pose.modelPlace(thigh).position;
+      const knee = pose.modelPlace(shin).position;
+      const long = joint.distanceTo(knee) + knee.distanceTo(this.#ankle(i as i64, pose));
+      const over = feet[i] - joint;
+      const [reach, flat] = [long * 0.97, over.x * over.x + over.z * over.z];
+      // So high may the joint be over that foot.
+      const high = Math.sqrt(Math.max(reach * reach - flat, 0.0));
+      low = Math.max(low, Math.min(-over.y - high, CROUCH * metre));
+    }
+    pose.setModelPlace(
+      this.#hips,
+      hips.position - UP * low,
+      Quat.fromTurn(axis * 0.3) * hips.rotation,
+    );
+    const share = 0.7 / (this.#spine.length as f64);
+    for (const n of this.#spine) {
+      const { position, rotation } = pose.modelPlace(n);
+      pose.setModelPlace(n, position, Quat.fromTurn(axis * share) * rotation);
+    }
+    // One goes on looking where one looked.
+    const head = pose.modelPlace(this.#head);
+    pose.setModelPlace(this.#head, head.position, Quat.fromTurn(axis * -0.6) * head.rotation);
+  }
+
+  #open(pose: Pose, by: f64): void {
+    for (let i = 0; i < 2; i++) {
+      const out = this.#right * (i === 0 ? -1.0 : 1.0);
+      const { position, rotation } = pose.modelPlace(this.#arms[i]);
+      const turn = Quat.fromTurn((-UP).cross(out) * by);
+      pose.setModelPlace(this.#arms[i], position, turn * rotation);
+    }
+  }
+
+  /** Turns the two bones of a leg so that its ankle, which the clips have at `was`, is at `to`; the knee stays on its side. */
+  #reach(pose: Pose, i: i64, to: Vec3, was: Vec3, knee: Vec3, gives: f64): void {
+    const { thigh, shin } = this.#legs[i];
+    const [upper, lower] = [pose.modelPlace(thigh), pose.modelPlace(shin)];
+    const start = upper.position;
+    const end = this.#ankle(i, pose);
+    const [a, b] = [start.distanceTo(lower.position), lower.position.distanceTo(end)];
+    const way = to - start;
+    const asked = Math.min(Math.max(way.length(), Math.abs(a - b) + 1.0e-3), (a + b) * 1.5);
+    // Softly up to its whole length: just before that a knee turns fastest.
+    const [begins, whole] = [(a + b) * 0.9, (a + b) * 0.99];
+    const soft = whole - (whole - begins) * Math.exp((begins - asked) / (whole - begins));
+    const near = asked > begins ? asked + (soft - asked) * gives : asked;
+    const far = Math.min(near, (a + b) * 0.9995);
+    const x = way.normalized();
+    const front = UP.cross(this.#right);
+    const bent = knee - (start + was) * 0.5;
+    // (Of a foot that is as high behind as the hips the knee points down.)
+    const pole = (front + UP * x.dot(front)) * (0.2 * a) + bent;
+    const y = (pole - x * pole.dot(x)).normalized();
+    const along = (a * a + far * far - b * b) / (2.0 * far);
+    const out = Math.sqrt(Math.max(a * a - along * along, 0.0));
+    const middle = x * along + y * out;
+    const first = Quat.between(lower.position - start, middle);
+    pose.setModelPlace(thigh, start, first * upper.rotation);
+    const moved = pose.modelPlace(shin);
+    const second = Quat.between(this.#ankle(i, pose) - moved.position, x * far - middle);
+    pose.setModelPlace(shin, moved.position, second * moved.rotation);
+  }
+}
+
+/** How a node is turned in the model's space, as it was made. */
+function turned(plan: RagdollPlan, node: i64): Quat {
+  let own = Quat.none;
+  for (let n = node; n >= 0; n = plan.model.nodes[n].parent) {
+    own = plan.model.nodes[n].rotation * own;
+  }
+  return own.normalized();
+}

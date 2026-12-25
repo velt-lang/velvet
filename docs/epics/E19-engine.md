@@ -169,17 +169,41 @@ const crowd = game.use(new Figures(scene, bodies));
 const anna = crowd.add(kind, { position });
 anna.walk(vec3(1.2, 0.0, 0.0));                     // in a step; it holds
 anna.hit(point, impulse);
+anna.bump(way, 1.1);                                // somebody ran into them: metres a second
 ```
 
 | State | Who moves the body | Goes on when |
 |---|---|---|
 | walking | `Character`, clips | a hit that would make all of it 0.35 m/s faster, one of 1.6 m/s, or a fall faster than 5 m/s |
-| staggering | clips, legs and hips by them alone, the rest with weak muscles that come back | the muscles are back (0.9 s), or the hits of one second were too strong |
+| staggering | after a hit clips, legs and hips by them alone, the rest with weak muscles that come back; after a bump steps | the muscles are back (0.9 s) and the feet at rest, or the hits and bumps of one second were too strong |
 | falling | physics alone | it has been still for 0.7 s on what it lies on, and there is room to stand up |
 | rising | a clip for lying on the back or the front, faded in from how it lies | the clip ends |
 
 `figure.walk(way)`, `figure.hit(point, impulse)`, `figure.fall()`, `figure.rise()`, `figure.moveTo(place)`, `figure.state`,
 `position`, `facing`. The thresholds are options.
+
+**Bumped into** (`bump`): all of them goes that way, and the feet follow. One stands where it is, the other goes to where the body
+will be, on the ground that a ray finds there, until they are at rest. No clip and no doll: a layer before the doll's, for any way,
+any slope and stairs. At `falls` they fall at once; slower, when there is no ground where a foot has to come down, when it goes down so
+steeply that six steps weren't enough, or over something low in the way. A wall holds them up. By the tests:
+
+| Pushed that way | Stay up at | Fall at |
+|---|---|---|
+| level ground, a slope of 10 degrees | 1.5 m/s | 1.6 (`falls`) |
+| 20 degrees down | 1.1 | 1.5 |
+| 30 degrees down | 0.4 | 1.0 |
+| down stairs | 0.4 | 0.9 |
+| up stairs, up or across 20 degrees | 1.4 and more | 1.6 |
+
+`packages/figure/bench/people.velt` on a shared Linux machine, cranelift, medians for one of 20:
+
+| | A step | A picture |
+|---|---|---|
+| stands | 17 µs | 2 µs |
+| walks | 20 | 2 |
+| stumbles | 25 | 8 |
+| staggers from a hit | 141 | 7 |
+| falls | 220 | 7 |
 
 **Room to stand up** is looked for beside the hips, where the movement would begin, then over them, then to eight sides: with
 ground, nothing between that can't be pushed away, and nothing where the person would stand. Without any they stay down and look
@@ -190,7 +214,7 @@ numbers with hands and feet held to the ground by calculation, so there is no da
 are worked out for the bones of any model that a plan knows: the city's people get up by them too. A model's own walk can take
 the place of ours.
 
-Not there yet: nobody stumbles because somebody bumps into them, and nobody crawls out from under a table.
+Not there yet: nobody is bumped into by itself, a game calls `bump`; and nobody crawls out from under a table.
 
 An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the
 hardest part, and nothing before it waits for it.
