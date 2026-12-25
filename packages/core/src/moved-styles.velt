@@ -10,12 +10,26 @@ import { changedSince, tellings } from "velvet-reactive";
 import { NONE } from "velvet-layout";
 import { styleOf } from "./attr";
 import { elements } from "./element";
-import { shownStyle } from "./followed-style";
+import { isFollowed, shownStyle } from "./followed-style";
 import { AttrValue } from "./jsx-runtime";
 import { nodes, TEXT } from "./node";
 import { Shown } from "./shown";
 import { NO_STYLE, Style } from "./style";
 import { setParts } from "./text-parts";
+
+/**
+ * Whether two lists of attributes that say the same have their style from the same object, if one can be changed in place. Else
+ * who keeps the first tag (a component whose children are as before) would show what becomes of an object that isn't given any
+ * more.
+ */
+export function sameSource(names: string[], a: AttrValue[], b: AttrValue[]): bool {
+  const at: i64 = names.indexOf("style");
+  if (at < 0) {
+    return true;
+  }
+  const was = styleOf(a[at]);
+  return was === styleOf(b[at]) || !isFollowed(was);
+}
 
 export class MovedStyles {
   readonly #shown: Shown;
@@ -39,23 +53,44 @@ export class MovedStyles {
   /** `id` is given the style `v`: as an element is to have it. */
   give(id: i32, v: AttrValue): AttrValue {
     const style = styleOf(v);
-    if (style === NO_STYLE) {
-      return v;
+    const now = style === NO_STYLE ? style : shownStyle(style);
+    if (now !== style) {
+      this.#keep(id, now);
+      return now;
     }
-    const now = shownStyle(style);
-    if (now === style) {
-      return v;
+    if (this.#shown.given[id] !== null) {
+      this.#shown.given[id] = style;
     }
-    this.keep(id);
-    return now;
+    return v;
   }
 
-  keep(id: i32): void {
-    if (this.#shown.moves[id]) {
-      return;
+  /** `id` is a text, and the style of a part of it is followed. */
+  keepParts(id: i32): void {
+    this.#keep(id, this.#shown.given[id] ?? this.#styleOf(id));
+  }
+
+  /**
+   * The attributes `id` was given, for those it is given now, `next`, to be compared with. The object it had its style from may
+   * say something else by now, and so may one that takes its place in the same turn: so it is what the element was given that
+   * counts. (The same object again is left to `show`.)
+   */
+  had(id: i32, names: string[], next: AttrValue[]): AttrValue[] {
+    const [old, given] = [this.#shown.values[id], this.#shown.given[id]];
+    const at: i64 = this.#shown.names[id].indexOf("style");
+    const to: i64 = names.indexOf("style");
+    if (given === null || at < 0 || to < 0 || styleOf(old[at]) === styleOf(next[to])) {
+      return old;
     }
-    this.#shown.moves[id] = true;
-    this.#ids.push(id);
+    const all = old.slice();
+    all[at] = given;
+    return all;
+  }
+
+  #keep(id: i32, given: Style): void {
+    if (this.#shown.given[id] === null) {
+      this.#ids.push(id);
+    }
+    this.#shown.given[id] = given;
   }
 
   /** Did something in the state change in place that isn't shown yet? */
@@ -63,27 +98,40 @@ export class MovedStyles {
     return tellings() > this.#seen;
   }
 
-  /** Those that were changed in place are shown. */
-  show(fail: (e: Error) => void): void {
+  /** Those that were changed in place are shown. `fail` hears of one that can't be, and the others are all the same. */
+  show(fail: (id: i32, e: Error) => void): void {
     const since = this.#seen;
     this.#seen = tellings();
     if (this.#ids.length === 0) {
       return;
     }
     this.#tidy();
-    const shown = this.#shown;
-    for (const id of this.#ids) {
+    const ids = this.#ids;
+    for (let i: i64 = 0; i < ids.length; i++) {
+      const id = ids[i];
       if (elements.leaving[id]) {
         continue;
       }
-      const style = this.#styleOf(id);
-      if (style !== NO_STYLE && changedSince(style, since)) {
-        elements.setStyle(id, shownStyle(style));
+      try {
+        this.#showOne(id, since);
+      } catch (e) {
+        fail(id, e as Error);
       }
-      const node = shown.node[id];
-      if (shown.type[id] === TEXT && node !== NONE && shown.turn[id] === nodes.turn[node]) {
-        const _ = setParts(id, nodes.children[node], fail);
-      }
+    }
+  }
+
+  #showOne(id: i32, since: i64): void {
+    const shown = this.#shown;
+    const style = this.#styleOf(id);
+    if (style !== NO_STYLE && changedSince(style, since)) {
+      const now = shownStyle(style);
+      shown.given[id] = now;
+      elements.setStyle(id, now);
+    }
+    const node = shown.node[id];
+    if (shown.type[id] === TEXT && node !== NONE && shown.turn[id] === nodes.turn[node]) {
+      // (What can't be in it was told when it was rendered.)
+      const _ = setParts(id, nodes.children[node], () => {});
     }
   }
 
@@ -97,7 +145,7 @@ export class MovedStyles {
     const shown = this.#shown;
     this.#ids = this.#ids.filter((id) => {
       const there = shown.node[id] !== NONE;
-      shown.moves[id] = there;
+      shown.given[id] = there ? shown.given[id] : null;
       return there;
     });
   }
