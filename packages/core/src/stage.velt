@@ -4,7 +4,7 @@
 import { ATTENTION, Attention } from "./attention";
 import { flush, provide, scope, Scope, unseen } from "velvet-reactive";
 import { across, layout, leftOf, NONE, topOf } from "velvet-layout";
-import { CLEAR, Clip, Corners, fade, Glass, GroupOptions, reachOf, Scene } from "velvet-scene";
+import { CLEAR, Clip, fade, reachOf, Scene } from "velvet-scene";
 import { Cursor, DropPhase, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
 import { AppWindow, WINDOW } from "./app-window";
 import { drawn, inner, linesOf } from "./border";
@@ -39,13 +39,14 @@ import { measure } from "./measure";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
 import { bring, nestedAt, Passing, stageIn } from "./nested";
-import { hasBox, paintBox } from "./paint";
+import { groupOf, hasBox, paintBox } from "./paint";
 import { Pointer } from "./pointer";
 import { renderer } from "./render";
 import { Scrolling, Wheel } from "./scroll";
 import { Touches } from "./touch";
 import { Axis } from "./scroller";
 import { Solid } from "./solid";
+import { Telling } from "./telling";
 import { cutsOff } from "./style";
 
 /** What scrolls may ask for so many further layouts in a frame before it is painted as it is. */
@@ -103,6 +104,7 @@ export class Stage {
   wanted: (() => void) | null = null;
   readonly #attention: Attention = new Attention();
   readonly #editing: Editing = new Editing(inMemory());
+  #telling: Telling | null = null;
   /** The time in seconds, from anywhere (tests have their own). */
   get clock(): () => f64 {
     return this.#later.clock;
@@ -604,7 +606,7 @@ export class Stage {
       look.space = s.pushSpace(m, { moving: look.moving, detail: look.detail }, reach);
     }
     if (groups) {
-      look.group = s.pushGroup(this.#groupOf(look, elements.style[id].radius));
+      look.group = s.pushGroup(groupOf(look, elements.style[id].radius));
     }
     this.#paintBox(id, left, top, w, h, now);
     if (groups) {
@@ -613,24 +615,6 @@ export class Stage {
     if (turns) {
       s.popSpace();
     }
-  }
-
-  #groupOf(l: Look, radius: f64 | Corners | undefined): GroupOptions {
-    const { opacity, blur, brightness, saturate, moving } = l;
-    const behind: Glass | undefined =
-      l.glass
-        ? {
-          x: l.left,
-          y: l.top,
-          width: l.width,
-          height: l.height,
-          radius,
-          blur: l.behindBlur,
-          brightness: l.behindBrightness,
-          saturate: l.behindSaturate,
-        }
-        : undefined;
-    return { opacity, blur, brightness, saturate, moving, behind };
   }
 
   /** `id` where it is laid out, with all in it. */
@@ -1054,10 +1038,8 @@ export class Stage {
     return elements.dump(elements.tree.first[this.root]);
   }
 
-  /**
-   * What a screen reader is told of it. (Private: public, it was a way by names from a tool's object to a `Map`, and each
-   * loop over any map of the program took a block of memory: docs/velt-gaps.md.)
-   */
+  // (Private: public, it was a way by names from a tool's object to a `Map`, and each loop over any map of the program took
+  // a block of memory: docs/velt-gaps.md.)
   get #hearing(): Hearing {
     return new Hearing(this.root, this.#layers, this.#focus, () => this.window.title);
   }
@@ -1072,6 +1054,22 @@ export class Stage {
     return inWindow(this.#hearing.read().boxes());
   }
 
+  /** Somebody listens to the window from now on, or no longer. */
+  listened(on: bool): void {
+    this.#telling?.end();
+    this.#telling = on ? new Telling(this.root, this.#hearing) : null;
+  }
+
+  /** Somebody listens, and there may be something to tell them, now or after the next frame. (Not what only moves.) */
+  get waitsToTell(): bool {
+    return this.#scope.active && (this.#telling?.waits ?? false);
+  }
+
+  /** What is to be handed on to them (`Window.hear`). Null: nothing, or a frame comes first. */
+  told(): (readonly u8[]) | null {
+    return elements.dirty ? null : this.#telling?.update(this.paintings + this.patches) ?? null;
+  }
+
   /** What an author forgot to name, though a reader needs it: `button in dialog "Options"` (for tests). */
   unnamed(): string[] {
     return unnamedIn(this.#hearing.read());
@@ -1083,6 +1081,7 @@ export class Stage {
       return;
     }
     let failed: Error | null = null;
+    this.listened(false);
     try {
       failed = renderer.drop(this.#app);
       elements.free(this.root);

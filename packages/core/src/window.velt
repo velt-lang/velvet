@@ -8,6 +8,7 @@ import { AppWindow } from "./app-window";
 import { Render } from "./component";
 import { elements } from "./element";
 import { TextInput } from "./field";
+import { Frameless } from "./frameless";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
 import { saved } from "./persist";
@@ -149,16 +150,29 @@ async function live(
       const files = new Files(win);
       const [open, plain] = [behind(options.background, true), behind(options.background, false)];
       inTurns(true);
+      const frameless = new Frameless(
+        { open: () => win.open, hear: (bytes) => win.hear(bytes) },
+        stage,
+        (e) => {
+          late.error = e;
+          win.requestFrame();
+        },
+      );
       host.onTurn(() => {
         turned(win, stage, late);
+        if (win.open && late.error === null) {
+          frameless.turned();
+        }
         files.set(stage);
       });
       const ready = options.onReady?.(win, stage);
       try {
-        await events(win, stage, late, files, (at) => {
+        await events(win, stage, late, files, frameless, (at) => {
           try {
             const background = stage.window.transparent ? open : plain;
-            draw(win, surface, stage, renderer, outline, background, at);
+            if (draw(win, surface, stage, renderer, outline, background, at)) {
+              frameless.drawn();
+            }
           } catch (e) {
             if (!(e instanceof DeviceLostError)) {
               throw e;
@@ -170,6 +184,7 @@ async function live(
           }
         });
       } finally {
+        frameless.end();
         host.onTurn(null);
         inTurns(false);
         onSchedule(null);
@@ -252,7 +267,7 @@ export function behind(asked: Color | undefined, transparent: bool): Color {
   return asked ?? (transparent ? CLEAR : WHITE);
 }
 
-/** `at`: when it will be seen. */
+/** `at`: when it will be seen. True: it is on the screen. */
 function draw(
   win: Window,
   surface: Surface,
@@ -261,7 +276,7 @@ function draw(
   outline: Outline,
   background: Color,
   at: f64,
-): void {
+): bool {
   const [w, h] = [Math.round(win.width * win.scale), Math.round(win.height * win.scale)];
   const transparent = stage.window.seesThrough;
   surface.configure(Math.max(w, 1.0) as i32, Math.max(h, 1.0) as i32, { transparent });
@@ -269,7 +284,7 @@ function draw(
   // drawable is held for the drawing only.
   stage.frame(at);
   if (!win.open) {
-    return;
+    return false;
   }
   outline.set(stage, transparent && background.a === 0.0);
   const was = meter.enter(Part.Wait);
@@ -278,12 +293,13 @@ function draw(
   meter.to(target === null ? was : Part.HandOver);
   if (target === null) {
     // Hidden or covered: the next change, or the window's focus, asks again.
-    return;
+    return false;
   }
   r.render(stage.scene, target, background);
   surface.present();
   meter.to(was);
   meter.end(true);
+  return true;
 }
 
 /** Asks for a frame when the stage has something to do then, though no event comes. */
@@ -427,16 +443,21 @@ async function events(
   stage: Stage,
   late: Late,
   files: Files,
+  frameless: Frameless,
   draw: (at: f64) => void,
 ): Promise<void> {
   const alarm = new Alarm(win);
   const typing = new Typing(win);
   let shape: Cursor = "default";
   try {
-    await each(win, stage, late, draw, () => {
+    await each(win, stage, late, frameless, draw, () => {
       alarm.set(stage);
       typing.set(stage);
       files.set(stage);
+      const told = stage.told();
+      if (told !== null) {
+        win.hear(told);
+      }
       if (stage.cursor !== shape) {
         shape = stage.cursor;
         win.setCursor(shape);
@@ -452,6 +473,7 @@ async function each(
   win: Window,
   stage: Stage,
   late: Late,
+  frameless: Frameless,
   draw: (at: f64) => void,
   after: () => void,
 ): Promise<void> {
@@ -473,7 +495,8 @@ async function each(
     ) {
       late.moved = true;
     }
-    if (handle(e, stage) && win.open) {
+    const owed = e.kind === "frame" && frameless.came();
+    if ((handle(e, stage) || owed) && win.open) {
       draw(e.kind === "frame" ? e.time : now());
     }
     meter.end(false);
