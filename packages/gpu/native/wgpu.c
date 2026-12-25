@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "functions.h"
+#include "limits.h"
 #include "os.h"
 #include "wgsl.h"
 
@@ -113,7 +114,6 @@ static void clocks_forget(void);
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
 static uint64_t unsent_bytes; // written or made since the last submit (`unsent`)
-static int32_t most_buffers; // storage buffers of a shader
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
 // Where the errors of this thread's calls go while it looks for them: wgpu reports an error on the thread,
@@ -231,12 +231,8 @@ static int32_t device_new(void) {
   size_t n = 0;
   for (size_t i = 0; i < 2; i++) if (w.AdapterHasFeature(adapter, useful[i])) wanted[n++] = useful[i];
   has_clock = n && wanted[n - 1] == WGPUFeatureName_TimestampQuery;
-  // WebGPU promises 8 storage buffers to a shader; most GPUs have more, but only for who asks.
-  enum { ENOUGH_BUFFERS = 16 };
   WGPULimits has = {0}, ask = WGPU_LIMITS_INIT;
-  if (w.AdapterGetLimits(adapter, &has) == WGPUStatus_Success && has.maxStorageBuffersPerShaderStage > 8)
-    ask.maxStorageBuffersPerShaderStage =
-        has.maxStorageBuffersPerShaderStage < ENOUGH_BUFFERS ? has.maxStorageBuffersPerShaderStage : ENOUGH_BUFFERS;
+  if (w.AdapterGetLimits(adapter, &has) == WGPUStatus_Success) vgpu_limits_ask(&has, &ask);
   // Blocks of 8 and 4 MB to begin with, not 128 and 64: an empty window would hold some 200 MB of the GPU's memory and use one.
   // A library that doesn't know the hint yet passes it by (docs/wgpu-native.md).
   WGPUDeviceExtras small = {.chain = {.sType = (WGPUSType)WGPUSType_DeviceExtras}, .memoryHints = WGPUMemoryHints_MemoryUsage};
@@ -252,7 +248,7 @@ static int32_t device_new(void) {
   WGPULimits limits = {0};
   w.DeviceGetLimits(fresh, &limits);
   largest = limits.maxTextureDimension2D;
-  most_buffers = (int32_t)limits.maxStorageBuffersPerShaderStage;
+  vgpu_limits_got(&limits);
   if (!no_gpu) vgpu_os_watch(adapter_name);
   generation++;
   device = fresh; // before `lost`: `went`
@@ -470,7 +466,6 @@ static int unsent(uint64_t bytes) {
 }
 int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
 
-int32_t vgpu_most_buffers(void) { return most_buffers; }
 static void buffer_let_go(void *whole) {
   vgpu_buffer *b = whole;
   if (b->buffer) w.BufferRelease(b->buffer);
@@ -984,6 +979,7 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
   catch_errors(&c);
   WGPURenderPipeline r = w.DeviceCreateRenderPipeline(s->device, &d);
   if (caught(&c)) {
+    vgpu_limits_say(error, sizeof error);
     if (r) w.RenderPipelineRelease(r);
     return NULL;
   }
@@ -1004,6 +1000,7 @@ static vgpu_pipeline *compute_pipeline(vgpu_shader *s, const char *entry, const 
   catch_errors(&c);
   WGPUComputePipeline p = w.DeviceCreateComputePipeline(s->device, &d);
   if (caught(&c)) {
+    vgpu_limits_say(error, sizeof error);
     if (p) w.ComputePipelineRelease(p);
     return NULL;
   }
@@ -1116,10 +1113,9 @@ static void bindings_let_go(void *whole) {
   b->group = NULL;
 }
 vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count) {
-  enum { MOST_BINDINGS = 16 };
   WGPUBindGroupEntry e[MOST_BINDINGS];
   if (count > MOST_BINDINGS) {
-    fail_text("more than 16 bindings in a group", NULL);
+    snprintf(error, sizeof error, "%d bindings in @group(%d): at most %d", count, group, MOST_BINDINGS);
     return NULL;
   }
   if (gone() || of_before(p->render ? (void *)p->render : (void *)p->compute)) return NULL;
