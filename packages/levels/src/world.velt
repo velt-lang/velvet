@@ -1,0 +1,339 @@
+// levels: `WorldLevel`, a large level of which only what is near is there: it comes and goes a little in each picture.
+
+import { CellLeaver } from "./cell-leaver";
+import { CellMaker } from "./cell-maker";
+import { Plot, Slicing, Ways } from "./cell-work";
+import { Kind } from "./kind";
+import { Level } from "./level";
+import { Placed } from "./placed";
+import { Ground, Places } from "./placing";
+import { Link } from "./things";
+import { Wrong, Wrongs } from "./wrong";
+
+/** What one picture may cost, in milliseconds: for making, and for letting go. One slice of each is done in any case. */
+export type Budget = { readonly make: f64; readonly release: f64 };
+
+/** Land over more squares than this isn't noted in each. */
+const WIDE: f64 = 1024.0;
+
+/** A number for each square: places are at most 1e9 m out, and a side is at least a metre. */
+function squareOf(i: f64, k: f64): i64 {
+  return ((i as i64) << 32) ^ ((k as i64) & 0xffffffff);
+}
+
+/** Lets go of all of a cell at once, when nobody else does anything any more: so there is nothing that it could wait for. */
+function empty<G>(leaver: CellLeaver<G>): void {
+  while (true) {
+    const said = leaver.slice();
+    if (said === "waits") {
+      throw new Error("levels: a cell that is let go waits for one that nobody makes");
+    }
+    if (said === "through") {
+      return;
+    }
+  }
+}
+
+/** So much farther out than it came a cell goes: whoever walks along an edge would else load and drop for ever. */
+const LAG: f64 = 1.2;
+
+export class WorldLevel<G> extends Level {
+  readonly #plots: readonly Plot[];
+  readonly #ways: Ways<G>;
+  readonly #side: f64;
+  readonly #file: string;
+  /** The land over each square of the smallest size, by `squareOf`; and what is over so many that it is asked for each. */
+  readonly #lands: Map<i64, Plot[]> = new Map();
+  readonly #wide: Plot[] = [];
+  /** Mistakes that were told: a cell that comes again has the same. */
+  readonly #said: Set<string> = new Set();
+  readonly #told: Wrongs;
+  /** Where the eye was, and how far it saw, when somebody last looked which cells are near. */
+  #x: f64 = NaN;
+  #z: f64 = NaN;
+  #far: f64 = -1.0;
+  /** What is to come, the nearest last; and what is to go. */
+  #coming: Plot[] = [];
+  #going: Plot[] = [];
+  #maker: CellMaker<G> | null = null;
+  #leaver: CellLeaver<G> | null = null;
+  #gone: bool = false;
+  /** A picture's work is under way: what a kind or the ground calls from inside begins no other, and `dispose` waits until it is through. */
+  #inside: bool = false;
+  #closing: bool = false;
+
+  /** (`LevelPlan.world` makes one.) */
+  constructor(
+    file: string,
+    needs: readonly string[],
+    slices: i64,
+    wrong: Wrongs,
+    game: G,
+    kinds: readonly Kind<G>[],
+    ground: Ground | null,
+    side: f64,
+    plots: readonly Plot[],
+    parents: ReadonlySet<string>,
+  ) {
+    super(file, needs, slices, wrong);
+    [this.#file, this.#plots, this.#side, this.#told] = [file, plots, side, wrong];
+    for (const p of plots) {
+      if (p.cell.land) {
+        this.#spread(p);
+      }
+    }
+    const said = this.#said;
+    this.#ways = new Ways<G>(game, kinds, new Places(ground), slices, parents, (w) => {
+      // (How many others were with it is another number each time.)
+      const text = w.toString().replace(/nor the \d+ others/, "");
+      if (!said.has(text)) {
+        said.add(text);
+        wrong.add(w);
+      }
+    });
+  }
+
+  /**
+   * To be called once a picture, between two steps of the physics: what is at most `far` from `eye` comes, nearest first, and what is a fifth
+   * farther goes. Of both a little is done, as `budget` says. Where nothing comes or goes, this costs next to nothing.
+   */
+  around(eye: { readonly x: f64; readonly z: f64 }, far: f64, budget: Budget): void {
+    if (this.#gone || this.#inside) {
+      return;
+    }
+    this.#inside = true;
+    try {
+      this.#round(eye, far, budget);
+    } finally {
+      this.#inside = false;
+    }
+    if (this.#closing) {
+      this.dispose();
+    }
+  }
+
+  #round(eye: { readonly x: f64; readonly z: f64 }, far: f64, budget: Budget): void {
+    const step = this.#side * 0.125;
+    const near = Math.abs(eye.x - this.#x) < step && Math.abs(eye.z - this.#z) < step;
+    if (!near || far !== this.#far) {
+      this.#look(eye.x, eye.z, far, step);
+    }
+    // (A number that is none is no time at all.)
+    let make = budget.make > 0.0 ? budget.make : 0.0;
+    let release = budget.release > 0.0 ? budget.release : 0.0;
+    let first = true;
+    let did = true;
+    // Either may wait for what the other does: so they take turns, as long as anything is done and there is time.
+    while (first || (did && (make > 0.0 || release > 0.0))) {
+      did = false;
+      if (first || make > 0.0) {
+        const start = performance.now();
+        did = this.#make(make);
+        make -= performance.now() - start;
+      }
+      if (first || release > 0.0) {
+        const start = performance.now();
+        did = this.#leave(release) || did;
+        release -= performance.now() - start;
+      }
+      first = false;
+    }
+  }
+
+  /** Whether all that belongs within `radius` of a place is there and whole: for a door that opens, or somebody who is put there. */
+  ready(x: f64, z: f64, radius: f64): bool {
+    return this.#plots.every((p) => p.state === "whole" || p.cell.distance(x, z) > radius);
+  }
+
+  /**
+   * Whether all land that belongs under a place is there. Where it isn't, whatever moves has to wait, asleep: it would fall through a ground
+   * that is still to come.
+   */
+  holds(x: f64, z: f64): bool {
+    const there = (p: Plot): bool => p.state === "whole" || p.cell.distance(x, z) > 0.0;
+    const side = this.#side;
+    const over = this.#lands.get(squareOf(Math.floor(x / side), Math.floor(z / side)));
+    return (over == null || over.every(there)) && this.#wide.every(there);
+  }
+
+  /** Notes over which squares the land `p` is. */
+  #spread(p: Plot): void {
+    const { x0, z0, x1, z1 } = p.cell;
+    const square = (v: f64): f64 => Math.floor(v / this.#side);
+    if ((square(x1) - square(x0) + 1.0) * (square(z1) - square(z0) + 1.0) > WIDE) {
+      this.#wide.push(p);
+      return;
+    }
+    for (let k = square(z0); k <= square(z1); k += 1.0) {
+      for (let i = square(x0); i <= square(x1); i += 1.0) {
+        const key = squareOf(i, k);
+        const list = this.#lands.get(key);
+        if (list == null) {
+          this.#lands.set(key, [p]);
+        } else {
+          list.push(p);
+        }
+      }
+    }
+  }
+
+  /** Whether anything is still to come or to go, as far as the last `around` said. */
+  get busy(): bool {
+    return this.#coming.length + this.#going.length > 0 ||
+      this.#maker != null ||
+      this.#leaver != null;
+  }
+
+  override get count(): i64 {
+    return (this.#ways.byId.size as i64) + this.#ways.sown;
+  }
+
+  override find(link: Link): Placed | null {
+    return link == null ? null : this.#ways.byId.get(link) ?? null;
+  }
+
+  override tell(link: Link, value: string, says: string): void {
+    const line = link == null ? null : this.#ways.places.of(link)?.line ?? null;
+    this.#told.add(
+      new Wrong(line?.file ?? this.#file, line?.line ?? 0, line?.id ?? "", value, says),
+    );
+  }
+
+  /** Says of each cell whether it is wanted, and what that means for it. */
+  #look(x: f64, z: f64, far: f64, step: f64): void {
+    [this.#x, this.#z, this.#far] = [x, z, far];
+    const kept: Plot[] = [];
+    for (const p of this.#plots) {
+      // (Until the next look the eye goes a step in each direction.)
+      const near = far + step * 1.5;
+      const there = p.state === "whole" || p.state === "coming";
+      p.wanted = p.cell.distance(x, z) <= (there ? near * LAG : near);
+      if (p.wanted) {
+        kept.push(p);
+      }
+    }
+    for (const p of kept) {
+      p.lands.forEach((l) => {
+        l.wanted = true;
+      });
+    }
+    const [coming, going]: [Plot[], Plot[]] = [[], []];
+    for (const p of this.#plots) {
+      if (p.wanted && (p.state === "away" || p.state === "going")) {
+        coming.push(p);
+      } else if (!p.wanted && (p.state === "whole" || p.state === "coming")) {
+        going.push(p);
+      }
+    }
+    const away = (p: Plot): f64 => p.cell.distance(x, z);
+    this.#coming = coming.toSorted((a, b) => away(b) - away(a));
+    // What stands on land before the land.
+    this.#going = going.toSorted((a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0));
+  }
+
+  /** Makes for so long, and one slice at least where there is something to make; false when nothing was done. */
+  #make(budget: f64): bool {
+    const start = performance.now();
+    let did = false;
+    do {
+      const plot = this.#maker == null ? this.#nextComing() : null;
+      const maker = this.#maker ?? (plot == null ? null : new CellMaker<G>(plot, this.#ways));
+      this.#maker = maker;
+      const said = maker?.slice() ?? "waits";
+      if (said === "through") {
+        this.#maker = null;
+      }
+      if (said === "waits") {
+        return did;
+      }
+      did = true;
+    } while (performance.now() - start < budget);
+    return did;
+  }
+
+  /** The nearest cell that can be made: all land that it needs is there, or else that land. */
+  #nextComing(): Plot | null {
+    const coming = this.#coming;
+    for (let i = coming.length as i64 - 1; i >= 0; i--) {
+      const plot = coming[i];
+      const under = plot.lands.find((l) => l.state === "away");
+      const next = under ?? plot;
+      if (next.state === "away" && next.lands.every((l) => l.state === "whole")) {
+        this.#coming = coming.filter((p) => p !== next);
+        return next;
+      }
+    }
+    return null;
+  }
+
+  /** As `#make`, for what goes. */
+  #leave(budget: f64): bool {
+    const start = performance.now();
+    let did = false;
+    do {
+      const plot = this.#leaver == null ? this.#nextGoing() : null;
+      const leaver = this.#leaver ?? (plot == null ? null : new CellLeaver<G>(plot, this.#ways));
+      this.#leaver = leaver;
+      const said = leaver?.slice() ?? "waits";
+      if (said === "through") {
+        this.#leaver = null;
+      }
+      if (said === "waits") {
+        return did;
+      }
+      did = true;
+    } while (performance.now() - start < budget);
+    return did;
+  }
+
+  /** The next cell that can go: a whole one, and land only when nothing stands on it any more. */
+  #nextGoing(): Plot | null {
+    const next = this.#going.find((p) => p.state === "whole" && p.needed === 0);
+    if (next == null) {
+      return null;
+    }
+    this.#going = this.#going.filter((p) => p !== next);
+    return next;
+  }
+
+  /**
+   * Lets all go at once. After that the level is empty, and `around` does nothing. When it is called from inside of `around`, by a kind that
+   * is being made, say, it is done when that is through.
+   */
+  override dispose(): void {
+    if (this.#inside) {
+      this.#closing = true;
+      return;
+    }
+    if (this.#gone) {
+      return;
+    }
+    this.#gone = true;
+    // (Whatever is called from here on may not begin anything.)
+    this.#inside = true;
+    this.#maker?.stop();
+    const told = new Wrongs();
+    const ways = this.#ways;
+    const leaver = this.#leaver;
+    if (leaver != null) {
+      empty(leaver);
+    }
+    const plots = this.#plots.filter((p) => p.state === "whole" || p.state === "coming");
+    for (const p of plots.toSorted(
+      (a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0),
+    )) {
+      const last = new CellLeaver<G>(p, ways);
+      empty(last);
+    }
+    for (const shared of ways.shared.values()) {
+      const made = shared.made;
+      if (made != null) {
+        const _ = ways.finish(
+          new Slicing(made, "it can't be let go", ways.slices, (p) => p.release()),
+          told,
+        );
+      }
+    }
+    ways.tell(told);
+  }
+}
