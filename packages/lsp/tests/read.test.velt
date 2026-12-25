@@ -1,0 +1,404 @@
+// lsp: the several shapes that the protocol allows for one answer become one, and what makes no sense is left out.
+import { describe, expect, it } from "velt/test";
+import { codeActionsOf, codeLensesOf, diagnosticsOf, publishedOf } from "../src/read/action";
+import { completionOf, signatureHelpOf } from "../src/read/completion";
+import {
+  colorsOf,
+  colorTextsOf,
+  inlayHintsOf,
+  linksOf,
+  tokenDataOf,
+  tokensOf,
+  withTokenEdits,
+} from "../src/read/decoration";
+import {
+  foldingOf,
+  highlightsOf,
+  linkedOf,
+  locationsOf,
+  rangeOf,
+  selectionsOf,
+  targetsOf,
+} from "../src/read/place";
+import { documentSymbolsOf, workspaceSymbolsOf } from "../src/read/symbol";
+import { editsOf, hoverOf, renamePlaceOf, workspaceEditOf } from "../src/read/text";
+import { Range, Target } from "../src/types/place";
+
+const json = (text: string): JsonValue => JSON.parseValue(text);
+
+/** The range of one line from `a` to `b`, as JSON and as it is read. */
+const R = (
+  line: i64,
+  a: i64,
+  b: i64,
+): string => `{"start":{"line":${line},"character":${a}},"end":{"line":${line},"character":${b}}}`;
+const range = (line: i64, a: i64, b: i64): Range => ({
+  start: { line, character: a },
+  end: { line, character: b },
+});
+
+/** Values that no answer should be; each reader has to live through them. */
+const NONSENSE = ["null", "3", '"x"', "[]", "{}", "[null,1,[],{}]", '{"items":3,"ranges":{}}'];
+
+describe("places", () => {
+  it("need two whole numbers that aren't negative", () => {
+    expect(rangeOf(json(R(1, 2, 3)))).toEqual(range(1, 2, 3));
+    for (const wrong of ["-1", "null", '"1"', "1e300", "4294967296"]) {
+      const text = `{"start":{"line":${wrong},"character":0},"end":{"line":1,"character":0}}`;
+      expect(rangeOf(json(text))).toBeNull();
+    }
+  });
+
+  it("are the same from a location, a list of them, and links", () => {
+    const one = `{"uri":"file:///a","range":${R(1, 2, 3)}}`;
+    const plain: Target = {
+      uri: "file:///a",
+      range: range(1, 2, 3),
+      whole: range(1, 2, 3),
+      from: null,
+    };
+    expect(targetsOf(json(one))).toEqual([plain]);
+    expect(targetsOf(json(`[${one},${one}]`)).length).toBe(2);
+    const link =
+      `[{"originSelectionRange":${R(9, 0, 1)},"targetUri":"file:///b","targetRange":${R(1, 0, 9)},` +
+      `"targetSelectionRange":${R(1, 4, 5)}}]`;
+    expect(targetsOf(json(link))).toEqual([
+      { uri: "file:///b", range: range(1, 4, 5), whole: range(1, 0, 9), from: range(9, 0, 1) },
+    ]);
+    expect(locationsOf(json(`[${one},{"uri":"file:///b"}]`)).length).toBe(1);
+  });
+
+  it("have kinds", () => {
+    const all = highlightsOf(
+      json(
+        `[{"range":${R(1, 0, 1)}},{"range":${R(2, 0, 1)},"kind":2},{"range":${R(3, 0, 1)},"kind":3}]`,
+      ),
+    );
+    expect(all.map((h) => h.kind).join()).toBe("text,read,write");
+  });
+
+  it("fold, nest and go together", () => {
+    const folds = foldingOf(
+      json(
+        '[{"startLine":1,"endLine":3,"kind":"region","endCharacter":2},{"startLine":4,"endLine":2}]',
+      ),
+    );
+    expect(folds).toEqual([
+      { startLine: 1, endLine: 3, startCharacter: null, endCharacter: 2, kind: "region", text: "" },
+    ]);
+    const around = selectionsOf(
+      json(`[{"range":${R(1, 4, 5)},"parent":{"range":${R(1, 0, 9)}}},{"range":${R(2, 0, 1)}}]`),
+    );
+    expect(around).toEqual([[range(1, 4, 5), range(1, 0, 9)], [range(2, 0, 1)]]);
+    expect(linkedOf(json(`{"ranges":[${R(1, 0, 3)},${R(4, 1, 4)}],"wordPattern":"a+"}`))).toEqual({
+      ranges: [range(1, 0, 3), range(4, 1, 4)],
+      pattern: "a+",
+    });
+  });
+});
+
+describe("texts", () => {
+  it("are the same from MarkupContent, a string, code and lists of them", () => {
+    const say = (contents: string): string => {
+      const h = hoverOf(json(`{"contents":${contents}}`));
+      return h === null ? "none" : `${h.contents.markdown ? "md" : "plain"}: ${h.contents.text}`;
+    };
+    expect(say('{"kind":"markdown","value":"**a**"}')).toBe("md: **a**");
+    expect(say('{"kind":"plaintext","value":"**a**"}')).toBe("plain: **a**");
+    expect(say('"*a*"')).toBe("md: *a*");
+    expect(say('{"language":"velt","value":"let a"}')).toBe("md: ```velt\nlet a\n```");
+    expect(say('[{"language":"velt","value":"a"},"","b"]')).toBe("md: ```velt\na\n```\n\nb");
+    // The code has a fence of its own.
+    expect(say('{"language":"md","value":"```"}')).toBe("md: ````md\n```\n````");
+    expect(say('""')).toBe("none");
+    expect(say("[]")).toBe("none");
+  });
+
+  it("change by either form of a workspace edit", () => {
+    const edit = `{"range":${R(1, 0, 1)},"newText":"ö"}`;
+    const byUri = workspaceEditOf(json(`{"changes":{"file:///a":[${edit}],"file:///b":[]}}`));
+    expect(byUri!.steps.map((s) => `${s.kind} ${s.uri} ${s.edits.length}`).join()).toBe(
+      "edit file:///a 1,edit file:///b 0",
+    );
+    expect(byUri!.steps[0].edits).toEqual([{ range: range(1, 0, 1), text: "ö" }]);
+    expect(byUri!.steps[0].version).toBeNull();
+    const steps =
+      workspaceEditOf(
+        json(
+          `{"changes":{"file:///x":[]},"documentChanges":[` +
+            `{"kind":"create","uri":"file:///n","options":{"overwrite":true}},` +
+            `{"kind":"rename","oldUri":"file:///n","newUri":"file:///m","options":{"ignoreIfExists":true}},` +
+            `{"textDocument":{"uri":"file:///m","version":4},"edits":[${edit}]},` +
+            `{"kind":"delete","uri":"file:///d","options":{"recursive":true}}]}`,
+        ),
+      )!.steps;
+    const said = steps.map(
+      (
+        s,
+      ) => `${s.kind} ${s.uri} ${s.to} ${s.version ?? -1} ${s.overwrite} ${s.lenient} ${s.recursive}`,
+    );
+    expect(said).toEqual([
+      "create file:///n  -1 true false false",
+      "rename file:///n file:///m -1 false true false",
+      "edit file:///m  4 false false false",
+      "delete file:///d  -1 false false true",
+    ]);
+  });
+
+  it("don't change by half an edit", () => {
+    const half =
+      '{"documentChanges":[{"textDocument":{"uri":"file:///a"},"edits":[]},{"kind":"swap"}]}';
+    expect(workspaceEditOf(json(half))).toBeNull();
+    expect(workspaceEditOf(json("null"))).toBeNull();
+    expect(editsOf(json(`[{"newText":"a"},{"range":${R(1, 0, 0)}}]`)).length).toBe(1);
+  });
+
+  it("say what can be renamed in three ways", () => {
+    expect(renamePlaceOf(json(R(1, 0, 3)))).toEqual({ range: range(1, 0, 3), name: null });
+    expect(renamePlaceOf(json(`{"range":${R(1, 0, 3)},"placeholder":"abc"}`))).toEqual({
+      range: range(1, 0, 3),
+      name: "abc",
+    });
+    expect(renamePlaceOf(json('{"defaultBehavior":true}'))).toEqual({ range: null, name: null });
+    expect(renamePlaceOf(json("null"))).toBeNull();
+    expect(renamePlaceOf(json("{}"))).toBeNull();
+  });
+});
+
+describe("completion", () => {
+  it("is the same from a list and from an object with one", () => {
+    const item = '{"label":"a"}';
+    const list = completionOf(json(`[${item},{"kind":3}]`), 7);
+    expect(list.items.length).toBe(1);
+    expect(list.incomplete).toBe(false);
+    expect(list.version).toBe(7);
+    const more = completionOf(json(`{"isIncomplete":true,"items":[${item}]}`), 1);
+    expect(more.incomplete && more.items.length === 1).toBe(true);
+  });
+
+  it("takes what an item doesn't say from its label", () => {
+    const i = completionOf(json('[{"label":"abc","kind":99}]'), 1).items[0];
+    expect([i.text, i.sortText, i.filterText, i.kind].join()).toBe("abc,abc,abc,text");
+    expect(i.insert === null && i.replace === null && !i.snippet).toBe(true);
+  });
+
+  it("reads all of an item", () => {
+    const i =
+      completionOf(
+        json(
+          `[{"label":"map","kind":2,"labelDetails":{"detail":"(f)","description":"array"},"tags":[1],` +
+            `"detail":"fn","documentation":"d","sortText":"0","filterText":"m","insertTextFormat":2,` +
+            `"textEdit":{"newText":"map($1)","insert":${R(1, 2, 3)},"replace":${R(1, 2, 5)}},` +
+            `"additionalTextEdits":[{"range":${R(0, 0, 0)},"newText":"import"}],"commitCharacters":["."],` +
+            `"command":{"title":"t","command":"c","arguments":[1]},"data":{"id":5}}]`,
+        ),
+        1,
+      ).items[0];
+    expect(`${i.kind} ${i.signature} ${i.origin} ${i.detail}`).toBe("method (f) array fn");
+    expect(i.deprecated && i.snippet).toBe(true);
+    expect(`${i.sortText} ${i.filterText} ${i.text}`).toBe("0 m map($1)");
+    expect(i.documentation).toEqual({ text: "d", markdown: false });
+    expect(i.insert).toEqual(range(1, 2, 3));
+    expect(i.replace).toEqual(range(1, 2, 5));
+    expect(i.edits).toEqual([{ range: range(0, 0, 0), text: "import" }]);
+    expect(i.command!.arguments[0].stringify()).toBe("1");
+    expect(i.raw.get("data")!.stringify()).toBe('{"id":5}');
+  });
+
+  it("gives each item what the list says for all", () => {
+    const list = completionOf(
+      json(
+        `{"itemDefaults":{"editRange":${R(1, 2, 3)},"insertTextFormat":2,"commitCharacters":["("],"data":9},` +
+          `"items":[{"label":"a","textEditText":"a()"},{"label":"b","insertText":"no","insertTextFormat":1,` +
+          `"commitCharacters":[],"data":1},{"label":"c","textEdit":{"range":${R(1, 0, 3)},"newText":"C"}}]}`,
+      ),
+      1,
+    );
+    const said = list.items.map(
+      (
+        i,
+      ) => `${i.text} ${i.snippet} ${i.commitCharacters.join("")} ${i.insert!.start.character} ${i.raw.get("data")!.stringify()}`,
+    );
+    expect(said).toEqual(["a() true ( 2 9", "b false  2 1", "C true ( 0 9"]);
+  });
+});
+
+describe("signatures", () => {
+  it("find their parameters by text and by place", () => {
+    const help = signatureHelpOf(
+      json(
+        '{"signatures":[{"label":"f(a: i64, a2: i64)","parameters":[{"label":"a: i64"},{"label":"a2"}]},' +
+          '{"label":"ö(x)","parameters":[{"label":[2,3],"documentation":"d"},{"label":[3,99]}],"activeParameter":1}],' +
+          '"activeSignature":1,"activeParameter":0}',
+      ),
+    )!;
+    expect(help.active).toBe(1);
+    expect(help.parameter).toBe(1);
+    const at = help.signatures.map(
+      (s) => s.parameters.map((p) => s.label.slice(p.start, p.end)).join("|"),
+    );
+    expect(at).toEqual(["a: i64|a2", "x|"]);
+    expect(help.signatures[1].parameters[0].documentation!.text).toBe("d");
+  });
+
+  it("don't point past what is there", () => {
+    const help = signatureHelpOf(
+      json('{"signatures":[{"label":"f()"}],"activeSignature":5,"activeParameter":3}'),
+    )!;
+    expect(help.active).toBe(0);
+    expect(help.parameter).toBe(-1);
+    expect(signatureHelpOf(json('{"signatures":[]}'))).toBeNull();
+  });
+});
+
+describe("diagnostics", () => {
+  it("are read with all they have", () => {
+    const d = diagnosticsOf(
+      json(
+        `[{"range":${R(1, 0, 1)},"severity":2,"code":12,"codeDescription":{"href":"h"},"source":"velt",` +
+          `"message":"m","tags":[1,2],"data":{"k":1},"relatedInformation":[` +
+          `{"location":{"uri":"file:///b","range":${R(2, 0, 1)}},"message":"there"},{"message":"nowhere"}]},` +
+          `{"range":${R(1, 0, 1)},"code":"E1","message":"x"},{"message":"no range"}]`,
+      ),
+    );
+    expect(d.length).toBe(2);
+    expect(`${d[0].severity} ${d[0].code} ${d[0].href} ${d[0].source}`).toBe("warning 12 h velt");
+    expect(d[0].unnecessary && d[0].deprecated).toBe(true);
+    expect(d[0].related).toEqual([{ uri: "file:///b", range: range(2, 0, 1), message: "there" }]);
+    expect(d[0].raw.get("data")!.stringify()).toBe('{"k":1}');
+    expect(`${d[1].severity} ${d[1].code}`).toBe("error E1");
+    expect(d[1].unnecessary || d[1].deprecated).toBe(false);
+  });
+
+  it("are published for a document and a version", () => {
+    const p = publishedOf(json('{"uri":"file:///a","version":3,"diagnostics":[]}'))!;
+    expect(`${p.uri} ${p.version ?? -1}`).toBe("file:///a 3");
+    expect(publishedOf(json('{"diagnostics":[]}'))).toBeNull();
+  });
+});
+
+describe("actions", () => {
+  it("are the same from commands and from actions", () => {
+    const all = codeActionsOf(
+      json(
+        '[{"title":"bare","command":"c","arguments":["x"]},' +
+          '{"title":"fix","kind":"quickfix","isPreferred":true,"edit":{"changes":{}},"command":{"title":"t","command":"d"}},' +
+          '{"title":"no","disabled":{"reason":"why"}},{"kind":"untitled"}]',
+      ),
+    );
+    const said = all.map(
+      (
+        a,
+      ) => `${a.title} ${a.kind} ${a.preferred} ${a.disabled} ${a.edit !== null} ${a.command?.command ?? "-"}`,
+    );
+    expect(said).toEqual([
+      "bare  false  false c",
+      "fix quickfix true  true d",
+      "no  false why false -",
+    ]);
+    const lenses = codeLensesOf(json(`[{"range":${R(1, 0, 0)}},{"command":{}}]`));
+    expect(lenses.length).toBe(1);
+    expect(lenses[0].command).toBeNull();
+  });
+});
+
+describe("symbols", () => {
+  it("are trees, or flat with what they are in", () => {
+    const tree = documentSymbolsOf(
+      json(
+        `[{"name":"A","kind":5,"range":${R(1, 0, 9)},"selectionRange":${R(1, 6, 7)},"children":[` +
+          `{"name":"b","kind":6,"range":${R(2, 0, 9)},"selectionRange":${R(2, 1, 2)}}]}]`,
+      ),
+    );
+    expect(tree[0].kind).toBe("class");
+    expect(tree[0].selection).toEqual(range(1, 6, 7));
+    expect(tree[0].children[0].name).toBe("b");
+    const flat = `[{"name":"b","kind":12,"containerName":"A","location":{"uri":"file:///a","range":${R(2, 0, 9)}}}]`;
+    const [one] = documentSymbolsOf(json(flat));
+    expect(`${one.name} ${one.kind} ${one.container}`).toBe("b function A");
+    expect(one.selection).toEqual(range(2, 0, 9));
+    const [there] = workspaceSymbolsOf(json(flat));
+    expect(`${there.name} ${there.kind} ${there.container} ${there.uri}`).toBe(
+      "b function A file:///a",
+    );
+  });
+});
+
+describe("semantic tokens", () => {
+  it("are counted from the one before", () => {
+    const data = tokenDataOf(json("[1,2,3,0,1, 0,5,2,1,0, 2,1,1,2,4, 9]"));
+    expect(tokensOf(data)).toEqual([
+      { line: 1, start: 2, length: 3, type: 0, modifiers: 1 },
+      { line: 1, start: 7, length: 2, type: 1, modifiers: 0 },
+      { line: 3, start: 1, length: 1, type: 2, modifiers: 4 },
+    ]);
+  });
+
+  it("change by edits, in any order, each of the numbers before all of them", () => {
+    const data: i64[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const edits =
+      '[{"start":9,"deleteCount":1,"data":[0]},{"start":0,"deleteCount":5},{"start":5,"deleteCount":0,"data":[1,1,1,1,1]}]';
+    expect(withTokenEdits(data, json(edits))).toEqual([1, 1, 1, 1, 1, 6, 7, 8, 9, 0]);
+    for (const wrong of [
+      '[{"start":8,"deleteCount":3}]',
+      '[{"start":0,"deleteCount":1}]',
+      '[{"start":0,"deleteCount":6},{"start":5,"deleteCount":4}]',
+    ]) {
+      expect(withTokenEdits(data, json(wrong))).toBeNull();
+    }
+  });
+});
+
+describe("hints, links and colours", () => {
+  it("are read", () => {
+    const at = '{"line":1,"character":2}';
+    const hints = inlayHintsOf(
+      json(
+        `[{"position":${at},"label":": i64","kind":1,"paddingLeft":true},{"position":${at},"label":[` +
+          `{"value":"a","tooltip":"t"},{"value":"b","location":{"uri":"file:///a","range":${R(1, 0, 1)}}}]},{"label":"x"}]`,
+      ),
+    );
+    expect(
+      hints.map((h) => `${h.kind} ${h.parts.map((p) => p.text).join("|")} ${h.paddingLeft}`),
+    ).toEqual(["type : i64 true", "other a|b false"]);
+    expect(hints[1].parts[1].location!.uri).toBe("file:///a");
+    const links = linksOf(
+      json(`[{"range":${R(1, 0, 1)},"target":"https://x"},{"range":${R(2, 0, 1)}}]`),
+    );
+    expect(links.map((l) => l.target ?? "none").join()).toBe("https://x,none");
+    const colors = colorsOf(
+      json(`[{"range":${R(1, 0, 1)},"color":{"red":0.5,"green":7,"blue":1}}]`),
+    );
+    expect(colors[0].color).toEqual({ red: 0.5, green: 0.0, blue: 1.0, alpha: 1.0 });
+    const [as] = colorTextsOf(
+      json(`[{"label":"#fff","textEdit":{"range":${R(1, 0, 1)},"newText":"#fff"}}]`),
+    );
+    expect(`${as.label} ${as.edit!.text} ${as.edits.length}`).toBe("#fff #fff 0");
+  });
+});
+
+describe("nonsense", () => {
+  it("is nothing to any reader", () => {
+    for (const text of NONSENSE) {
+      const v = json(text);
+      const counts = [
+        targetsOf(v).length,
+        locationsOf(v).length,
+        highlightsOf(v).length,
+        foldingOf(v).length,
+        editsOf(v).length,
+        completionOf(v, 1).items.length,
+        diagnosticsOf(v).length,
+        codeActionsOf(v).length,
+        codeLensesOf(v).length,
+        documentSymbolsOf(v).length,
+        workspaceSymbolsOf(v).length,
+        inlayHintsOf(v).length,
+        linksOf(v).length,
+        colorsOf(v).length,
+      ];
+      expect(counts.every((n) => n === 0)).toBe(true);
+      expect(hoverOf(v) === null && signatureHelpOf(v) === null && linkedOf(v) === null).toBe(true);
+    }
+  });
+});
