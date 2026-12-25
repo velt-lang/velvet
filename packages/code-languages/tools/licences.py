@@ -47,8 +47,14 @@ ALSO = {
     'microsoft/vscode-markdown-tm-grammar': ('markdown-basics', 'textmate/markdown.tmbundle'),
 }
 
-# Licences that VS Code's manifests don't name, by repository, as KNOWN has them: each was read there by somebody.
-UNRECORDED = {}
+# A licence that VS Code's manifests don't name, as KNOWN has it. It was read there.
+UNRECORDED = {'Colorsublime/Colorsublime-Themes': 'MIT'}
+
+# Where the commit that VS Code names has no clear licence, a later one that has: the grammar and the eight themes are the same at both.
+READ_AT = {
+    'textmate/groovy.tmbundle': '6f903cacfb2d5397a350eeb73bc36b2c40f3da70',
+    'Colorsublime/Colorsublime-Themes': '35bb2455a2167d5c55afdd537caf71f39ae15723',
+}
 
 ADDRESS = re.compile(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}', re.I)
 
@@ -82,16 +88,18 @@ class Licences:
         for of, repository, commit in named:
             self._line(module, path, of, repository, commit)
 
-    def add_own(self, module, path, repositories):
-        for repository in repositories:
-            self._line(module, path, '', repository, '')
+    def add_own(self, module, path, named):
+        """The same for one that isn't in this VS Code: `named` has its repositories, each with a commit or "" for the one we know."""
+        for repository, commit in named:
+            self._line(module, path, '', repository, commit)
 
     def _line(self, module, path, extension, repository, commit):
         if repository in self._own:
-            name, text, commit = self._own[repository]
+            name, text, known = self._own[repository]
+            commit = commit or known
         else:
             record = self._record(extension, repository)
-            commit = commit or record['component']['git']['commitHash']
+            commit = READ_AT.get(repository) or commit or record['component']['git']['commitHash']
             name, text = self._read(repository, record)
         place = f'licences/{kebab(repository)}.txt'
         self._texts[place] = '\n'.join(line.rstrip() for line in text.strip().split('\n')) + '\n'
