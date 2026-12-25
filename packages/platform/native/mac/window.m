@@ -87,6 +87,7 @@ void vui_push_size(vui_window *w) {
   [self frameAt:link.targetTimestamp every:link.duration];
 }
 - (void)frameAt:(double)time every:(double)interval {
+  w->unseen = !(w->window.occlusionState & NSWindowOcclusionStateVisible);
   vui_event e = vui_event_of(w, VUI_FRAME);
   e.x = time;
   e.y = interval;
@@ -308,6 +309,15 @@ static int32_t phase_of(NSEvent *e) {
 - (void)windowDidEndSheet:(NSNotification *)n {
   w->covered = 0;
   vui_keyboard(w);
+}
+// It came into sight: a picture may have been lost while macOS showed it to nobody.
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+  int seen = (w->window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+  if (w->seen_told < 3) {  // TRIAL
+    w->seen_told++;
+    fprintf(stderr, "start macOS: the window is %s\n", seen ? "in sight" : "NOT in sight");
+  }
+  if (w->unseen && seen) vui_window_request_frame(w);
 }
 - (void)windowDidMove:(NSNotification *)n {
   vui_look_zoomed(w, 0); // dragged away it is no longer
