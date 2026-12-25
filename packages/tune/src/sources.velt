@@ -75,6 +75,11 @@ export class Sources {
   /** What `#find` and `users` found: a value that is written changes nothing of it. */
   readonly #constants: Map<string, string> = new Map<string, string>();
   #next: i64 = 0;
+  /** The files as they were when they were last looked at: reading one again takes a while. */
+  readonly #seen: Map<string, { text: string; tags: Tag[] }> = new Map<string, {
+    text: string;
+    tags: Tag[];
+  }>();
   readonly #users: Map<string, string[]> = new Map<string, string[]>();
 
   /** `folder`: where the app's files are. `copy`: those with the marks, that this program was built from. */
@@ -280,17 +285,20 @@ export class Sources {
     if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
-    const then = insert(known.text, index, item, piece, known);
-    if (then === null) {
-      return `It can't be put there: ${piece.needs.map((n) => n.name).join(", ")} may be something else in ${file}.`;
+    const then = insert(known.text, index, item, piece, { tags: known.tags, code: known.code });
+    if (typeof then === "string") {
+      return `It can't be put into ${file}. ${then}`;
     }
-    const why = this.#save(
-      file,
-      known,
-      index,
-      then.text,
-      (text, i) => insert(text, i, item, piece)?.text ?? null,
-    );
+    // Of the file itself, in which somebody may have written an import that isn't known here: that one is theirs.
+    let needs = then.added;
+    const why = this.#save(file, known, index, then.text, (text, i) => {
+      const made = insert(text, i, item, piece);
+      if (typeof made === "string") {
+        return null;
+      }
+      needs = made.added;
+      return made.text;
+    });
     if (why !== "") {
       return why;
     }
@@ -308,7 +316,9 @@ export class Sources {
       marks: ids.map((i) => `${file}#${i}`),
       before: of,
       nth: own,
-      needs: then.added,
+      needs,
+      known: then.added,
+      end: then.end,
       was: before,
       then: then.text,
     };
@@ -329,6 +339,82 @@ export class Sources {
     return [own, of];
   }
 
+  /** What the file is now; null when it can't be read, as somebody is in the middle of it. `known` needn't be read again. */
+  #file(file: string, known: Known): { text: string; tags: Tag[] } | null {
+    try {
+      const text = readFileSync(`${this.#folder}/${file}`);
+      if (text === known.text) {
+        return { text, tags: known.tags };
+      }
+      const seen = this.#seen.get(file);
+      if (seen !== undefined && seen.text === text) {
+        return seen;
+      }
+      const made = { text, tags: scan(text) };
+      this.#seen.set(file, made);
+      return made;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Whether the file still has the tag as it was written here: all of it, or its own values alone. */
+  stands(mark: string, whole: bool): bool {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    const now = known === null ? null : this.#file(file, known);
+    if (known === null || index < 0 || now === null) {
+      return false;
+    }
+    if (now.text === known.text) {
+      return true;
+    }
+    const as = (text: string, t: Tag): string => text.slice(
+      t.at.from,
+      whole ? t.at.to : t.inside?.from ?? t.at.to,
+    );
+    const own = as(known.text, known.tags[index]);
+    const count = (text: string, tags: Tag[]): i64 =>
+      tags.filter((t) => as(text, t) === own).length as i64;
+    return count(now.text, now.tags) >= count(known.text, known.tags);
+  }
+
+  /** Whether somebody took the tag out of the file: it isn't there as it was written, nor is one that it may have become. */
+  gone(mark: string): bool {
+    const [file, id] = apart(mark);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    const now = known === null ? null : this.#file(file, known);
+    if (known === null || index < 0 || now === null || this.stands(mark, true)) {
+      return false;
+    }
+    const { name } = known.tags[index];
+    const of = (text: string, tags: Tag[]): string[] => tags
+      .filter((t) => t.name === name)
+      .map((t) => text.slice(t.at.from, t.at.to));
+    const [here, there] = [of(known.text, known.tags), of(now.text, now.tags)];
+    return there.length < here.length && there.every((t) => here.includes(t));
+  }
+
+  /** What `add` put in isn't in the file any more: nor is it in what is known of that. */
+  forget(added: Added): void {
+    const [file, id] = apart(added.marks[0]);
+    const known = this.#of(file);
+    const index = known?.index(id) ?? -1;
+    if (known === null || index < 0) {
+      return;
+    }
+    const back =
+      known.text === added.then
+        ? added.was.text
+        : remove(known.text, index, added.known, added.end);
+    if (back !== null) {
+      known.without(back, added.marks.map((m) => apart(m)[1]));
+      this.#users.clear();
+    }
+  }
+
   /** Takes out what `add` put in, and its import. "" when it did, else why not: then it still stands there. */
   take(added: Added): string {
     const [file, id] = apart(added.marks[0]);
@@ -337,13 +423,26 @@ export class Sources {
     if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
+    if (this.gone(added.marks[0])) {
+      this.forget(added);
+      return "";
+    }
     // Nothing was done here since but what was undone: then all is as it was, to the letter.
     const back =
-      known.text === added.then ? added.was.text : remove(known.text, index, added.needs);
+      known.text === added.then
+        ? added.was.text
+        : remove(known.text, index, added.known, added.end);
     if (back === null) {
       return LOST;
     }
-    const why = this.#save(file, known, index, back, (text, i) => remove(text, i, added.needs));
+    // What was imported by somebody else stays, though what is known of the file looks the same.
+    const take = (text: string, i: i64) => remove(text, i, added.needs, added.end);
+    const theirs = added.needs.length !== added.known.length;
+    const then = theirs ? take(known.text, index) : back;
+    if (then === null) {
+      return LOST;
+    }
+    const why = this.#save(file, known, index, then, take);
     if (why === "") {
       known.without(back, added.marks.map((m) => apart(m)[1]));
       this.#users.clear();
@@ -362,6 +461,7 @@ export class Sources {
     then: string,
     make: (text: string, index: i64) => string | null,
   ): string {
+    let aside = "";
     try {
       const path = `${this.#folder}/${file}`;
       if (!existsSync(path)) {
@@ -381,17 +481,25 @@ export class Sources {
         return LOST;
       }
       // In a copy of the file, which has its rights, and then in its place: nobody ever sees half of it.
-      const aside = `${real}.tune`;
+      // Its name is no other program's, and no file's that is there.
+      let turn = 0;
+      while (existsSync(`${real}.${process.pid}-${turn}.tune`)) {
+        turn += 1;
+      }
+      aside = `${real}.${process.pid}-${turn}.tune`;
       copyFileSync(real, aside);
       writeFileSync(aside, next);
       if (readFileSync(real) !== now) {
-        removeSync(aside);
         return "The file was changed just now. Nothing was written.";
       }
       renameSync(aside, real);
       return "";
     } catch (e) {
       return e instanceof Error ? e.message : "It can't be written.";
+    } finally {
+      if (aside !== "" && existsSync(aside)) {
+        removeSync(aside);
+      }
     }
   }
 }
@@ -403,7 +511,11 @@ export type Added = {
   /** Before which of the children that the program itself has there, and behind how many of ours that stand before the same one. */
   readonly before: i64;
   readonly nth: i64;
+  /** What it brought into the file, and into what is known of that. */
   readonly needs: readonly Need[];
+  readonly known: readonly Need[];
+  /** How the tag that it is in ended before. */
+  readonly end: string;
   readonly was: { text: string; ids: string[] };
   readonly then: string;
 };
@@ -415,9 +527,21 @@ function found(known: Known, index: i64, now: string): i64 {
   const { at, place } = known.tags[index];
   const old = known.text.slice(at.from, at.to);
   const tags = scan(now);
-  const all = having(now, tags, old);
-  if (all.length !== 1 || having(known.text, known.tags, old).length !== 1) {
+  const [all, were] = [having(now, tags, old), having(known.text, known.tags, old)];
+  if (all.length !== were.length) {
     return -1;
+  }
+  if (all.length > 1) {
+    // Each of them is still in the same tag: so they are the same ones, in their order.
+    const inside = (text: string, of: Tag[], i: i64): string => {
+      const around = of.find((t) => t.place === of[i].parent);
+      const start = around === undefined ? "" : text.slice(around.at.from, around.inside?.from);
+      return `${of[i].place.split(":")[0]} ${start}`;
+    };
+    const same = all.every(
+      (a, k) => inside(now, tags, a) === inside(known.text, known.tags, were[k]),
+    );
+    return same ? all[were.indexOf(index)] : -1;
   }
   // Or its neighbour was changed to look like it: so it is in the same declaration, and when no tag was added or taken out, it
   // has the same number.

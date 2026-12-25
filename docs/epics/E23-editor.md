@@ -1,6 +1,6 @@
 # E23: a visual editor for scenes and for pages
 
-**Status:** a plan, of which step 1 is being built (`packages/tune`, `scripts/tune.sh`); what was tried is told where it counts.
+**Status:** a plan, of which steps 1 and 4a are being built (`packages/tune`, `scripts/tune.sh`); what was tried is told where it counts.
 
 **In ten lines.**
 1. The editor is tools inside the running app, for development only: press on something, see its values, change them.
@@ -289,7 +289,7 @@ from design programs.
 
 ## Step 4: a component is dragged into the page
 
-**Status:** a plan, nothing of it is built. It stands on step 1 (`packages/tune`) as it is, and on `<Preview>`.
+**Status:** 4a is being built, in `packages/tune`; the rest is a plan.
 
 **What one does:** the panel has a list of components, each as a small picture. One is dragged over the page. A line shows
 between which two things it will stand, and around what box. Let go, it is there in the next picture, chosen, with its values
@@ -351,8 +351,9 @@ it compiles wherever it is put.
 | Its plain values changed in the panel, as those of any tag | A value from the page's state, a `model`, a condition around it |
 | Undo and redo; moving and taking out a tag that is there | A component that isn't in this program: it needs an import that isn't compiled in |
 
-The runtime can already put a child more into a tag and take it out (`Overs.add`). `<Preview>` draws the pictures of the list:
-one for each piece, drawn once when the list is opened, so some 40 small textures and no work after that.
+The runtime can already put a child more into a tag and take it out (`Overs.add`). The list shows the pieces themselves, in
+the light theme. `<Preview>` was tried for them: all previews are laid out again with each change, so with 18 of them a move of the
+pointer took 13.7 ms in place of 3.9 (a debug build), and the line has to follow in each picture.
 
 **What Velt's reload has to do:** nothing for seeing it. When the new code comes, the program has to be told ("new code is in",
 wish 3 of section 2), so that the piece put in by the tools goes in the same moment as the one of the source comes. Until Velt
@@ -364,8 +365,8 @@ build would lack it: so the tools compare the source with the copy as they start
 older files: start scripts/tune.sh".
 
 **Undo:** a step with two sides, as for a value: shown (put in, or taken out) and written (the tag and its import, or neither).
-If somebody changed the new tag by hand meanwhile, undo takes it out of the picture only, and the panel says what still stands
-in the file.
+If somebody changed the new tag by hand meanwhile, undo takes it out of the picture only. The panel says how many things stand in
+the source and aren't seen, or are seen and don't stand there, until that is settled; it looks into the files once a second.
 
 ### The pieces of the work
 
