@@ -42,31 +42,33 @@ another thread. The shipped form is there for its size and its cells, and becaus
 ] }
 ```
 
-What E23 began with holds: JSON, one thing a line, ids that are made once and mean nothing, a value left at its default isn't written;
-an unknown kind or value is kept, and shown as a grey box in development. New, or said more exactly:
+What E23 began with holds: JSON, as every tool knows it and it isn't the slow part; one thing a line, ids that are made once and mean
+nothing, a value left at its default isn't written; an unknown kind or value is kept, and shown as a grey box in development. New, or
+said more exactly:
 
 - **The words that all things have** are `id`, `kind`, `in`, `at`, `turn` (degrees around the upright axis, or three), `scale`,
   `stands`, `land` and `note` (for people, as JSON has no comments; not shipped). A kind's own values may not have these names.
-- **Lines are sorted by id, and joined by id.** Tried with git, two people who each add 20 things and change 20 of 1,000: with new lines
-  at the end git asks a person in 40 of 40 joins, sorted by id in 39, of 5,000 things in 17, with an empty line between any two in 11.
-  Neighbouring lines are one place to git. So sorting alone isn't enough: `velvet-levels join` joins by id, asks only where both changed
-  the same value of the same thing, and git calls it once it is told to, a line of set-up for each checkout. The button on GitHub's page
-  doesn't.
+- **Lines stand as people put them:** what hangs on a thing below it, a new thing after its neighbours or at the end. `write()` never
+  moves one, and to the reader the order means nothing.
+- **Joined by id.** Tried with git, two people who each add 20 things and change 20 of 1,000: it asks a person in 40 of 40 joins, and in
+  39 with lines sorted by id, as neighbouring lines are one place to it. So `velvet-levels join` joins by id in whatever order the lines
+  stand, puts new ones behind the line they stood behind, and asks only where both changed the same value of the same thing. Git calls
+  it once it is told to, a line of set-up for each checkout. Where it isn't set up, as behind the button on GitHub's page, one sees
+  git's own marks, the reader says "garden.level.json:12: two versions that nobody has joined yet: velvet-levels join", and that mends
+  it.
 - **Ids** are six letters or digits of 32 (no `l`, `o`, `0` or `1` to mix up): two people who add 1,000 things each on their own meet
-  once in a thousand times. An id is one in the level with all its parts; reader and tool look for doubles and say where both are.
-  Inside a group any short word will do.
+  once in a thousand times. An id is one in the level with all its parts; the reader says where doubles are. In a group any short word
+  will do.
 - **`in`** hangs a thing on another: its `at` counts from there, turned with it. A ring is an error of the later line.
 - **`stands`** puts it on the ground below its `at`, whose height then counts from the ground. The ground is what has `land`, and how
   high it is the game says, `ground(x, z, from)`, as Lamplight does by a ray. So there are two rounds, all land and then all else, and
   no third: who must stand on something that stands is hung on it by `in`.
 - **`parts`** names more files of the same form beside this one, split by hand where people work apart. A part has no parts.
-- **JSON and no form of our own:** every editor and tool knows it, and it isn't the slow part.
 - **One file and not one for each thing,** as Unreal has: there a change of which only half is committed leaves links to nothing, and a
   person can't read the folder.
 
-**A person reads a file sorted by id badly.** What helps: notes, parts, a search for `"kind": "door"`, and a command that prints a level
-by kind or by place, `velvet-levels list garden --by place`. For real work on a large level that isn't enough: it needs the editor, or
-`list` a way back into the file: step 3 shows which.
+**A long file is still hard to read.** What helps: notes, parts, and a command that prints a level by kind or by place, `velvet-levels
+list garden --by place`. Real work on a large level needs the editor.
 
 ### Groups
 
@@ -95,8 +97,9 @@ go:
 
 - One line says where, of what, how many (one for each 9 m²), how far apart, on how steep ground, and by which painted picture (0 none,
   255 all). `not` are clearings: a middle and a radius.
-- **The tool sows when the game is built.** The function that does it, `sow(rule, ground): Columns`, is the package's and not the
-  tool's: a game may call it while it runs, for grass around the eye or for a world that it makes by itself.
+- **The tool sows when the game is built.** A painted map stays at home then, and isn't shipped. The function that does it, `sow(rule,
+  ground): Columns`, is the package's and not the tool's: a game may call it while it runs, for grass around the eye or for a world that
+  it makes by itself.
 - The same rule gives the same places to the last bit on every system. `velvet-plants` (#316) shows that this holds, with whole numbers
   for chance and only sums, products, roots and Velt's own sine. A test compares a sum over all places with one in the source.
 - Sown things have no id. A tree that must be felled and stay so for one player is named by its line and its place, rounded to a
@@ -255,7 +258,6 @@ with any text editor. In the editor to come, where nothing has to be noticed, a 
   million), depth of groups and what they unfold to, length of a text; numbers must be numbers, names no paths. The shipped form is
   checked in the same way, each count against the bytes there are. A kind must be safe for any value of its type: that is the game's to
   see to, and the documentation says so.
-
 - **Left out on purpose:** code or conditions in a level, changing inner values of a group from outside, two people in one level live,
   several players (they would need ids, one book on the server and the same places everywhere).
 
@@ -263,7 +265,7 @@ with any text editor. In the editor to come, where nothing has to be noticed, a 
 
 | | What they do | What of it went wrong, and what we take from it |
 |---|---|---|
-| Unity: scenes, prefabs | One text file a scene, YAML, with numbers as links; prefabs in prefabs, any inner value can be changed from outside | Its merge tool doesn't get all ([manual](https://docs.unity.com/en-us/engine/current/manual/get-started/project-configuration/version-control/smart-merge)), and Unity's own advice speaks of overrides that land in the wrong place, of conflicts, and of locking files ([blog](https://unity.com/blog/author-scenes-and-prefabs-with-verson-control)). Hence flat lines with ids, which are joined by a simple rule, and groups with a list of values |
+| Unity: scenes, prefabs | One text file a scene, YAML, with numbers as links; prefabs in prefabs, any inner value can be changed from outside | Its merge tool doesn't get all ([manual](https://docs.unity.com/en-us/engine/current/manual/get-started/project-configuration/version-control/smart-merge)), and Unity's own advice speaks of overrides that land in the wrong place, of conflicts, and of locking files ([blog](https://unity.com/blog/author-scenes-and-prefabs-with-verson-control)). Hence flat lines with ids, joined by a simple rule, and groups with a list of values |
 | Unity: Addressables | Content by name, in bundles that are counted | A part of a bundle can't be let go: all of it stays until its last piece is released ([manual](https://docs.unity.com/en-us/com.unity.addressables/4.1.2/manual/memory-assetbundles)). Hence each piece by itself, by name |
 | Unreal: World Partition | Cells made by the engine from one world, by size and middle | Things that refer to each other are put together, and a far reference moves the group to a coarse level ([documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine)). Hence links that load nothing |
 | Unreal: one file per actor | Only in the editor; cooked into the level | Submitting only some of the files leaves references to nothing ([documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/one-file-per-actor-in-unreal-engine)). Hence one file, split by hand |
@@ -277,7 +279,7 @@ is a pull request.
 | Step | What | To see or measure | Tests that hold it | What can't be changed any more after it |
 |---|---|---|---|---|
 | **1. Reader and kinds** | The text, parts, `in`, `kind` and `many`, `Placed`, errors, `write()`, `list`, `join` | `list` prints a level; 10,000 things read and made: ms | Read, written and read again: the same letters. 10,000 random files and as many broken ones, a fixed seed: never an end, never more than the limits. Each error names its place. 1,000 joins by chance: no change lost, asked only for the same value | the words of a line, ids, `kind` and `many` |
-| **2. Lamplight's second island** | `stands`, `land`; the island, its trees, ruin, door, crate, gate, beacon and lights as lines; the rest stays code | The island from its file, played; the lines beside today's code | The same goldens to the last pixel, the pilot's run to the end in the same time | |
+| **2. Lamplight's second island** | `stands`, `land`; the island, its trees, ruin, door, crate, gate, beacon and lights as lines; the bridge and the raft stay code | The island from its file, played; the lines beside today's code | The same goldens to the last pixel, the pilot's run to the end in the same time | |
 | **3. Live** | Watching, comparing by id, `change`, the message over the picture | A tree moved in a text editor beside the running game; from the save to the picture: best and median | 1,000 random changes: the same world as one made anew from the file. Broken halves change nothing | |
 | **4. Groups and sowing** | Group files, `sow`, painted maps | The ruin as a group, three of them; a forest from one line | The same places on three systems, by a sum | how a sown thing is named |
 | **5. The shipped form and cells** | The tool, columns, `around`, slices, the book, links across cells | The table of section 4, flying through 4 × 4 km | Text and shipped form give the same things. Walks by chance: no thing twice, none missing, nothing left on the card or in the physics | that cells aren't in the text |
@@ -285,8 +287,7 @@ is a pull request.
 | **7. Far cells** | Coarse forms | A view over the world, triangles and ms | Goldens near the border | |
 
 - **Step 2 is the proof.** Its ground is asked by a ray today, while the level is being made, and the bridge and the raft ask where
-  *both* islands end. Those two stay code until its neighbours are lines as well. If the goldens can't stay the same, the step says
-  where and why before anything is changed.
+  *both* islands end. Those two stay code until its neighbours are lines as well. If the goldens can't stay the same, it says why first.
 - **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet-plants` are the
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
