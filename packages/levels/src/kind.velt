@@ -46,6 +46,13 @@ export type KindOptions<G, V, P> = {
   change?: (placed: P, thing: Thing<V>) => bool;
 };
 
+/**
+ * Some of the things of a kind that `many` makes are gone, and others have come. Each has a number as long as it stands: at first its
+ * place in the lists of `make`. `gone` are the numbers that are free now, and the `i`th of `come` gets `numbers[i]`: free ones first,
+ * then those behind the last. So nothing else gets another number, and there may be numbers that nobody has.
+ */
+export type Swap<V, P> = (placed: P, gone: readonly i64[], come: Things<V>, numbers: readonly i64[]) => bool;
+
 /** What a kind that `many` makes can do: as `KindOptions`, but its things are made together. */
 export type ManyOptions<G, V, P> = {
   limits?: ValueLimits;
@@ -54,25 +61,37 @@ export type ManyOptions<G, V, P> = {
   make: (game: G, all: Things<V>) => P;
   needs?: (values: V) => readonly string[];
   /**
-   * The `i`th has other values now, or another place. Where one is new or gone, or this is false, all are made anew: of 3,000 that takes
-   * some 6 ms before the kind has made anything, so one that people drag about should take it.
+   * The one with the number `i` has other values now, or another place. Where this is false, that one is gone and has come again.
    */
   change?: (placed: P, i: i64, thing: Thing<V>) => bool;
+  /**
+   * While one edits, things are gone and others have come: true when `placed` took that. `goOn` is called again after it. False, or if it
+   * throws: `placed` is let go as a whole, whatever it has by then, and all are made anew, as they are for a kind without it.
+   */
+  swap?: Swap<V, P>;
 };
 
 /** (This package's own.) Gives `placed` the `i`th of its lines anew, with a place; false when its kind can't, or didn't take it. */
 export type Change = (i: i64, stand: Stand, wrong: Wrongs) => bool;
 
+/** (This package's own.) How a mistake begins that a kind's `swap` threw. */
+export const CANT_SWAP: string = "some of its kind can't come or go";
+
+/** (This package's own.) Lets some of what was made together go, and puts others there; false when the kind can't, or didn't. */
+export type Swapping = (gone: readonly i64[], come: readonly Stand[], rows: readonly Rows[], numbers: readonly i64[], wrong: Wrongs) => bool;
+
 /** (This package's own.) What was made of some lines: of one, or by `many` of all. */
 export type Made = {
   readonly placed: Placed;
   /** What goes wrong with it is told here. */
-  readonly line: Line;
+  line: Line;
   /** How many it has beside those of `stands`: sown, without lines of their own. */
-  readonly sown: i64;
-  /** `change` writes the new ones here. */
-  readonly stands: Stand[];
+  sown: i64;
+  /** By their numbers. `change` writes the new ones here. */
+  readonly stands: Map<i64, Stand>;
   readonly change: Change;
+  /** Null: whenever one is new or gone, all are made anew. */
+  readonly swap: Swapping | null;
   /** What it hangs on was made in an earlier round: land first, then all else, each by how many things it hangs on. */
   readonly round: i64;
 };
@@ -155,7 +174,8 @@ export function kind<G, V, P extends Placed>(
               placed,
               line: lines[i],
               sown: 0,
-              stands: [stand],
+              stands: new Map<i64, Stand>([[0, stand]]),
+              swap: null,
               change: (_, stand, wrong) => {
                 if (change == null) {
                   return false;
@@ -216,7 +236,8 @@ function unseen<G>(name: string, made: (line: Line, making: Making) => void): Ki
               placed: new Placed(),
               line,
               sown: 0,
-              stands: [stand],
+              stands: new Map<i64, Stand>([[0, stand]]),
+              swap: null,
               change: (_i, _s, _w) => true,
               round,
             });
@@ -236,7 +257,7 @@ export function many<G, V, P extends Placed>(
   options: ManyOptions<G, V, P>,
 ): Kind<G> {
   const values = new ValueReader<V>(name, defaults, options.limits ?? {});
-  const { make, needs, change } = options;
+  const { make, needs, change, swap } = options;
   return new Kind<G>(
     name,
     true,
@@ -255,7 +276,7 @@ export function many<G, V, P extends Placed>(
             }
           }
           const rows = making.crops.take(name);
-          const seeds = rows.flatMap((r) => r.seeds);
+          const seeds = seedsOf(rows);
           const count = stands.length + seeds.length;
           if (count === 0) {
             return [];
@@ -282,7 +303,24 @@ export function many<G, V, P extends Placed>(
               placed,
               line: first,
               sown: seeds.length,
-              stands,
+              stands: new Map<i64, Stand>(stands.map((s, i): [i64, Stand] => [i as i64, s])),
+              swap:
+                swap == null
+                  ? null
+                  : (gone, come, rows, numbers, wrong) => {
+                    const [lines, told] = [come.map((s) => s.line), new Wrongs()];
+                    const given = values.columns(lines, told, seedsOf(rows));
+                    const things = thingsOf<V>(come, rows, given);
+                    const line = come.length > 0 ? come[0].line : first;
+                    const took = attempt(
+                      line,
+                      CANT_SWAP,
+                      told,
+                      () => swap(placed, gone, things, numbers),
+                    );
+                    wrong.addAll(told.list);
+                    return took ?? false;
+                  },
               change: (i, stand, wrong) => {
                 if (change == null) {
                   return false;
@@ -356,6 +394,10 @@ function thingOf<V>(stand: Stand, values: V): Thing<V> {
   return { id: line.id, at, rotation, scale, parent: line.parent, land: line.land, values };
 }
 
+function seedsOf(rows: readonly Rows[]): i64[] {
+  return rows.flatMap((r) => r.at.map((i) => r.spread.all.seeds[i]));
+}
+
 /** Those with lines first, then what was sown. */
 function thingsOf<V>(
   stands: readonly Stand[],
@@ -363,15 +405,18 @@ function thingsOf<V>(
   values: Columns<V>,
 ): Things<V> {
   return new Things<V>(
-    stands.map((s) => s.line.id).concat(rows.flatMap((r) => r.x.map((_) => ""))),
-    stands.map((s) => s.at.x).concat(rows.flatMap((r) => r.x)),
-    stands.map((s) => s.at.y).concat(rows.flatMap((r) => r.y)),
-    stands.map((s) => s.at.z).concat(rows.flatMap((r) => r.z)),
-    stands.map((s) => s.rotation).concat(rows.flatMap((r) => r.rotations)),
-    stands.map((s) => s.scale).concat(rows.flatMap((r) => r.scales)),
+    stands.map((s) => s.line.id).concat(rows.flatMap((r) => r.at.map((_) => ""))),
+    stands.map((s) => s.at.x).concat(rows.flatMap((r) => r.at.map((i) => r.spread.x[i]))),
+    stands.map((s) => s.at.y).concat(rows.flatMap((r) => r.at.map((i) => r.spread.y[i]))),
+    stands.map((s) => s.at.z).concat(rows.flatMap((r) => r.at.map((i) => r.spread.z[i]))),
+    stands
+      .map((s) => s.rotation)
+      .concat(rows.flatMap((r) => r.at.map((i) => r.spread.rotations[i]))),
+    stands.map((s) => s.scale).concat(rows.flatMap((r) => r.at.map((i) => r.spread.scales[i]))),
     stands
       .map((s) => s.line.parent)
-      .concat(rows.flatMap((r) => r.x.map((_): Link => r.line.parent))),
+      .concat(rows.flatMap((r) => r.at.map((_): Link => r.line.parent))),
+    // (What is sown is none, and what is and what isn't is never made together.)
     stands.length > 0 && stands[0].line.land,
     values,
   );

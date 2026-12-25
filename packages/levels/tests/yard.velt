@@ -2,7 +2,7 @@
 
 import { kind, Kind, many } from "../src/kind";
 import { Placed } from "../src/placed";
-import { Thing } from "../src/things";
+import { Thing, Things } from "../src/things";
 
 export type Values = { w: f64; look: "wood" | "iron" };
 
@@ -15,6 +15,12 @@ export class Yard {
   /** Middles and heights of the land. */
   readonly land: Map<string, [f64, f64]> = new Map();
   made: i64 = 0;
+  /** How often all ferns were made, how many came or went by themselves, and how often they were asked to go on. */
+  fernsMade: i64 = 0;
+  swapped: i64 = 0;
+  slices: i64 = 0;
+  /** How often somebody asked how high the ground is. */
+  asked: i64 = 0;
   /** What was made together, by a number for each call. */
   readonly beds: Map<i64, readonly Thing<Values>[]> = new Map();
   #calls: i64 = 0;
@@ -55,6 +61,7 @@ export class Yard {
   }
 
   ground(x: f64): f64 | null {
+    this.asked++;
     let high: f64 | null = null;
     for (const [middle, y] of this.land.values()) {
       if (Math.abs(x - middle) < 4.0) {
@@ -95,7 +102,9 @@ export class Yard {
 
 export function saying(t: Thing<Values>, kind: string): string {
   const { at, rotation, scale, values } = t;
-  return `${t.id} ${kind} ${at.x} ${at.y} ${at.z} ${rotation.y} ${scale} on ${t.parent ?? "-"} ${values.w} ${values.look}`;
+  // (What is sown has more than its place for a name where another has the same: which of them has it, says nothing.)
+  const id = t.id.startsWith("~") ? t.id.replace(/\++$/, "") : t.id;
+  return `${id} ${kind} ${at.x} ${at.y} ${at.z} ${rotation.y} ${scale} on ${t.parent ?? "-"} ${values.w} ${values.look}`;
 }
 
 export class Post extends Placed {
@@ -141,6 +150,74 @@ export class Reeds extends Placed {
   }
 }
 
+/** Things that come and go by their numbers; it tells the yard when a number isn't right. */
+export class Ferns extends Placed {
+  readonly yard: Yard;
+  /** By their numbers; null: nobody has this one. */
+  readonly things: (Thing<Values> | null)[] = [];
+  /** How often `goOn` was called since the last came. */
+  #slices: i64 = 0;
+
+  constructor(yard: Yard, things: readonly Thing<Values>[]) {
+    super();
+    this.yard = yard;
+    things.forEach((t) => this.things.push(planted(yard, t, "fern")));
+    yard.fernsMade++;
+  }
+
+  /** One that is made of iron can't come so, and one of 11 throws when all that go are gone. */
+  swap(gone: readonly i64[], come: readonly Thing<Values>[], numbers: readonly i64[]): bool {
+    const { yard, things } = this;
+    for (const n of gone) {
+      const old = n < things.length ? things[n] : null;
+      if (old == null) {
+        yard.faults.push(`${n} is gone and wasn't there`);
+      } else {
+        yard.take(old.id, old.parent);
+        things[n] = null;
+      }
+    }
+    if (come.some((t) => t.values.w === 11.0)) {
+      throw new Error("eleven");
+    }
+    if (come.some((t) => t.values.look === "iron")) {
+      return false;
+    }
+    if (come.length !== numbers.length) {
+      yard.faults.push(`${come.length} have come with ${numbers.length} numbers`);
+    }
+    come.forEach((t, i) => {
+      const n = numbers[i];
+      if (n > things.length || (n < things.length && things[n] != null)) {
+        yard.faults.push(`${n} has come, and it is taken or beyond the end`);
+      } else if (n === things.length) {
+        things.push(planted(yard, t, "fern"));
+      } else {
+        things[n] = planted(yard, t, "fern");
+      }
+    });
+    yard.swapped += come.length + gone.length;
+    this.#slices = 0;
+    return true;
+  }
+
+  override goOn(): bool {
+    this.#slices++;
+    this.yard.slices++;
+    return this.#slices === 3;
+  }
+
+  override release(): bool {
+    const yard = this.yard;
+    this.things.forEach((t) => {
+      if (t != null) {
+        yard.take(t.id, t.parent);
+      }
+    });
+    return true;
+  }
+}
+
 export const KINDS: readonly Kind<Yard>[] = [
   kind("island", PLAIN, {
     limits: { w: [0.0, 13.0] },
@@ -168,27 +245,7 @@ export const KINDS: readonly Kind<Yard>[] = [
   }),
   many("reed", PLAIN, {
     limits: { w: [0.0, 12.0] },
-    make: (yard: Yard, all) => {
-      const things: Thing<Values>[] = [];
-      for (let i: i64 = 0; i < all.count; i++) {
-        const { at, rotation, scale } = all.place(i);
-        const values: Values = { w: all.values.w[i], look: all.values.look[i] };
-        const thing: Thing<Values> = {
-          // (What is sown has no id: it is called by where it stands.)
-          id: all.ids[i] === "" ? yard.nameAt(at.x, at.z) : all.ids[i],
-          at,
-          rotation,
-          scale,
-          parent: all.parents[i],
-          land: all.land,
-          values,
-        };
-        // (Each at once, so that the next one in its place gets another name.)
-        yard.put(thing, "reed");
-        things.push(thing);
-      }
-      return new Reeds(yard, things);
-    },
+    make: (yard: Yard, all) => new Reeds(yard, thingsOf(all).map((t) => planted(yard, t, "reed"))),
     change: (reeds: Reeds, i, t) => {
       if (t.values.look === "iron") {
         return false;
@@ -198,4 +255,28 @@ export const KINDS: readonly Kind<Yard>[] = [
       return true;
     },
   }),
+  // Takes nothing that is other, but some that come and go.
+  many("fern", PLAIN, {
+    limits: { w: [0.0, 12.0] },
+    make: (yard: Yard, all) => new Ferns(yard, thingsOf(all)),
+    swap: (ferns: Ferns, gone, come, numbers) => ferns.swap(gone, thingsOf(come), numbers),
+  }),
 ];
+
+function thingsOf(all: Things<Values>): Thing<Values>[] {
+  const things: Thing<Values>[] = [];
+  for (let i: i64 = 0; i < all.count; i++) {
+    const { at, rotation, scale } = all.place(i);
+    const values: Values = { w: all.values.w[i], look: all.values.look[i] };
+    const [id, parent] = [all.ids[i], all.parents[i]];
+    things.push({ id, at, rotation, scale, parent, land: all.land, values });
+  }
+  return things;
+}
+
+/** Puts `t` into the yard. What is sown has no id: it is called by where it stands. */
+function planted(yard: Yard, t: Thing<Values>, kind: string): Thing<Values> {
+  const named = t.id === "" ? { ...t, id: yard.nameAt(t.at.x, t.at.z) } : t;
+  yard.put(named, kind);
+  return named;
+}

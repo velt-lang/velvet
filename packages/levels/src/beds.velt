@@ -1,20 +1,130 @@
 // levels (internal): `Beds`, what is sown in a level that is followed: by which line, what was made of it, and what has to be made anew.
 
-import { Crop, cropOf, Rows, sameRows } from "./crop";
+import { Crop, cropOf, difference, Rows, sameRows } from "./crop";
 import { Fields } from "./fields";
 import { Made } from "./kind";
 import { Line } from "./line";
-import { Places } from "./placing";
-import { Wrong } from "./wrong";
+import { Places, Stand } from "./placing";
+import { Wrong, Wrongs } from "./wrong";
 
-/** What was made of things that a line has sown, together with those that have lines, if there are any. */
-export type Bed = {
+/** The numbers that those got that came, and whether anything came or is gone. */
+export type Swapped = { readonly numbers: readonly i64[]; readonly other: bool };
+
+/** What was made together: of things that a line has sown, of things with lines of their own, or of both. */
+export class Bed {
   readonly made: Made;
   readonly kind: string;
+  readonly key: string;
   readonly depth: i64;
   /** In which change it was made. */
   readonly turn: i64;
-};
+  /** What of each line that sows stands there, by its id, and the number of each of these things. */
+  readonly #sown: Map<string, { rows: Rows; numbers: readonly i64[] }> = new Map();
+  /** Numbers of things with lines that are gone, and that the kind hasn't been told of. */
+  readonly #out: i64[] = [];
+  /** Numbers that nothing has, and the first one that nothing ever had. */
+  #free: i64[] = [];
+  #next: i64;
+
+  /** `rows`: what is sown of it, which comes behind those with lines. */
+  constructor(key: string, kind: string, depth: i64, turn: i64, made: Made, rows: readonly Rows[]) {
+    [this.key, this.kind, this.depth] = [key, kind, depth];
+    [this.turn, this.made] = [turn, made];
+    let n = made.stands.size as i64;
+    for (const r of rows) {
+      const start = n;
+      this.#sown.set(r.line.id, { rows: r, numbers: r.at.map((_, i) => start + (i as i64)) });
+      n += r.at.length;
+    }
+    this.#next = n;
+  }
+
+  /** The thing with a line that has the number `n` is gone; the kind is told with the next `swap`. */
+  takeOut(n: i64): void {
+    const _ = this.made.stands.delete(n);
+    this.#out.push(n);
+  }
+
+  /**
+   * Brings it to `rows` and lets `come` in, and says their numbers; null when all is to be made anew: the kind can't, or didn't take it, or
+   * more than half is other, or nothing would be left.
+   */
+  swap(come: readonly Stand[], rows: readonly Rows[], wrong: Wrongs): Swapped | null {
+    const swap = this.made.swap;
+    if (swap == null) {
+      return null;
+    }
+    const gone = this.#out.slice();
+    const before = this.made.stands.size + this.made.sown + this.#out.length;
+    const next = rows.map((r): [Rows, readonly i64[]] => {
+      const old = this.#sown.get(r.line.id);
+      if (old == null) {
+        return [r, r.at.map((_): i64 => -1)];
+      }
+      const { gone: its, were } = difference(old.rows, r);
+      its.forEach((i) => gone.push(old.numbers[i]));
+      return [r, were.map((i) => (i < 0 ? -1 : old.numbers[i]))];
+    });
+    for (const [id, old] of this.#sown) {
+      if (!rows.some((r) => r.line.id === id)) {
+        old.numbers.forEach((n) => gone.push(n));
+      }
+    }
+    const fresh = next.map(
+      ([r, numbers]): Rows => ({ ...r, at: r.at.filter((_, i) => numbers[i] < 0) }),
+    );
+    const sown = fresh.reduce((n, r) => n + r.at.length, 0 as i64);
+    const coming = sown + come.length;
+    const left = before - gone.length + coming;
+    if (left === 0 || 2 * (gone.length + coming) > before + left) {
+      return null;
+    }
+    if (gone.length + coming === 0) {
+      this.#take(next);
+      return { numbers: [], other: false };
+    }
+    const free = this.#free.concat(gone);
+    const numbers: i64[] = [];
+    let [taken, end]: [i64, i64] = [0, this.#next];
+    for (let i: i64 = 0; i < coming; i++) {
+      if (taken < free.length) {
+        numbers.push(free[taken]);
+        taken++;
+      } else {
+        numbers.push(end);
+        end++;
+      }
+    }
+    if (!swap(gone, come, fresh, numbers, wrong)) {
+      return null;
+    }
+    this.#out.length = 0;
+    this.#free = free.slice(taken);
+    this.#next = end;
+    come.forEach((s, i) => this.made.stands.set(numbers[i], s));
+    let at = come.length as i64;
+    const all = next.map(([r, old]): [Rows, readonly i64[]] => {
+      const its = old.slice();
+      for (let i: i64 = 0; i < its.length; i++) {
+        if (its[i] < 0) {
+          its[i] = numbers[at];
+          at++;
+        }
+      }
+      return [r, its];
+    });
+    this.#take(all);
+    this.made.sown = rows.reduce((n, r) => n + r.at.length, 0 as i64);
+    return { numbers, other: true };
+  }
+
+  #take(all: readonly (readonly [Rows, readonly i64[]])[]): void {
+    this.#sown.clear();
+    for (const [rows, numbers] of all) {
+      this.#sown.set(rows.line.id, { rows, numbers });
+    }
+  }
+}
 
 /** What is made together: things of a kind that hang equally deep. */
 export function groupKey(land: bool, depth: i64, kind: string): string {
@@ -26,8 +136,9 @@ export class Beds {
   readonly #places: Places;
   /** What each line has sown, by its id; it stands there as long as the line does. */
   readonly #crops: Map<string, Crop> = new Map();
-  /** What was made of it, by `groupKey`. */
+  /** What was made together, by `groupKey`. */
   readonly #made: Map<string, Bed> = new Map();
+  readonly #beds: Map<Made, Bed> = new Map();
   /** Groups for which something else is sown than what stands there, and how many things they hang on. */
   readonly #stale: Map<string, i64> = new Map();
   /** Why a group that was sown isn't there, where no thing with a line of its own says it. */
@@ -57,10 +168,10 @@ export class Beds {
     return this.#fields.of(id) !== this.#crops.get(id)?.from;
   }
 
-  /** `line` has another rule, another place, or other land under it: it sows again. Gives the kinds that this is other for. */
-  sowAgain(line: Line): string[] {
+  /** `line` has another rule, another place, or (`landed`) other land under it: it sows again. Gives the kinds that this is other for. */
+  sowAgain(line: Line, landed: bool): string[] {
     const old = this.#crops.get(line.id);
-    const crop = cropOf(line, this.#fields, this.#places);
+    const crop = cropOf(line, this.#fields, this.#places, landed ? null : old?.spread ?? null);
     this.#crops.set(line.id, crop);
     const names = new Set<string>([...(old?.rows.keys() ?? [])].concat([...crop.rows.keys()]));
     return [...names].filter(
@@ -114,20 +225,25 @@ export class Beds {
     return this.#made.get(key) ?? null;
   }
 
-  set(key: string, bed: Bed): void {
-    this.#made.set(key, bed);
+  add(bed: Bed): void {
+    this.#made.set(bed.key, bed);
+    this.#beds.set(bed.made, bed);
+  }
+
+  /** The bed that `made` is; null when it was made by itself. */
+  of(made: Made): Bed | null {
+    return this.#beds.get(made) ?? null;
   }
 
   /** `made` ends: its group has to be made anew. Gives what it was. */
   end(made: Made): Bed | null {
-    for (const [key, bed] of [...this.#made]) {
-      if (bed.made === made) {
-        const _ = this.#made.delete(key);
-        this.mark(key, bed.depth);
-        return bed;
-      }
+    const bed = this.of(made);
+    if (bed != null) {
+      const _ = this.#beds.delete(made);
+      const _ = this.#made.delete(bed.key);
+      this.mark(bed.key, bed.depth);
     }
-    return null;
+    return bed;
   }
 
   /** Why a group couldn't be made, as far as lines that sow say it; nothing: it could, or is tried again. */
