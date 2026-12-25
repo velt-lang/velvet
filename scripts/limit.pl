@@ -13,7 +13,8 @@ use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IP
 $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait for
 $SIG{PIPE} = 'IGNORE';
 my $windows = $^O =~ /^(?:msys|cygwin)$/; my ($told, $tell); # what limit-windows says, and is told
-my $compilers = 'veltc?|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
+# (velt-compile: veltc's thread, whose name a program that it starts has for a moment, with all of veltc's memory.)
+my $compilers = 'veltc?|velt-compile|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
 my $most = $ENV{VELVET_MEMORY} // 1.5; my $core = $windows && "@ARGV" =~ /-p velvet-core\b/;
 my $large = $core ? 14 : "@ARGV" =~ /-p velvet-(?:core|kit|heapcount)\b|--release\b/ ? 10 : 8;
 my $s = shift; my $helper = $windows && helper(); my $slot = slot();
