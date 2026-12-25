@@ -1,0 +1,220 @@
+// code-json: the parser: values, the places of all there is, errors as VS Code has them, and any text whatsoever.
+
+import { describe, expect, it } from "velt/test";
+import { JsonTree, parseJson } from "../src/lib";
+import { printed } from "../src/syntax/print";
+import { Random } from "./random";
+
+/** Each error as "<what it is over>: <message>". */
+function errors(text: string): string[] {
+  return parseJson(text).errors.map((e) => `${text.slice(e.from, e.to)}: ${e.message}`);
+}
+
+/** What std's strict parser makes of `text`; null when it refuses. */
+function strict(text: string): string | null {
+  try {
+    return JSON.stringify(JSON.parseValue(text));
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Says what is wrong with the places in `tree`; "" when nothing is. */
+function misplaced(tree: JsonTree): string {
+  const length = tree.text.length as i64;
+  for (let i: i64 = 0; i < tree.count; i++) {
+    const [from, to, up] = [tree.from(i), tree.to(i), tree.parent(i)];
+    if (from < 0 || to < from || to > length) {
+      return `${i} is outside of the text`;
+    }
+    if (up >= i || (up < 0 && i > 0)) {
+      return `${i} is in ${up}`;
+    }
+    if (tree.after(i) <= i || tree.after(i) > tree.count) {
+      return `${i} ends at ${tree.after(i)}`;
+    }
+    if (up >= 0 && (from < tree.from(up) || to > tree.to(up) || tree.after(i) > tree.after(up))) {
+      return `${i} is not inside of ${up}`;
+    }
+    if (tree.colon(i) >= 0 && tree.text.charAt(tree.colon(i)) !== ":") {
+      return `${i} has no colon at ${tree.colon(i)}`;
+    }
+    if (tree.comma(i) >= 0 && (tree.text.charAt(tree.comma(i)) !== "," || tree.comma(i) < to)) {
+      return `${i} has no comma at ${tree.comma(i)}`;
+    }
+  }
+  for (const e of tree.errors) {
+    if (e.from < 0 || e.to < e.from || e.to > length) {
+      return `${e.message} is outside of the text`;
+    }
+  }
+  return "";
+}
+
+describe("parseJson", () => {
+  it("reads every value as JSON.parse does, printed and read again it is the same", () => {
+    for (let seed: i64 = 0; seed < 400; seed++) {
+      const text = new Random(seed).value(4);
+      const tree = parseJson(text);
+      expect(tree.errors.length).toBe(0);
+      const value = printed(tree, tree.root);
+      expect(value).toBe(strict(text)!);
+      const lines = printed(tree, tree.root, "  ");
+      const again = parseJson(lines);
+      expect(printed(again, again.root)).toBe(value);
+      expect(misplaced(tree)).toBe("");
+    }
+  });
+
+  it("prints lines as JSON.stringify does", () => {
+    const tree = parseJson('{"a":[1,{"b":[]},{}],"c":{"d":null}}');
+    expect(printed(tree, tree.root, "\t")).toBe(
+      '{\n\t"a": [\n\t\t1,\n\t\t{\n\t\t\t"b": []\n\t\t},\n\t\t{}\n\t],\n\t"c": {\n\t\t"d": null\n\t}\n}',
+    );
+  });
+
+  it("takes comments anywhere, and says where they are", () => {
+    for (let seed: i64 = 0; seed < 200; seed++) {
+      const text = new Random(seed).value(3, true);
+      const tree = parseJson(text);
+      expect(tree.errors.length).toBe(0);
+      expect(misplaced(tree)).toBe("");
+      let bare = text;
+      for (const c of [...tree.comments].reverse()) {
+        bare = bare.slice(0, c.from) + bare.slice(c.to);
+      }
+      expect(printed(tree, tree.root)).toBe(strict(bare)!);
+    }
+  });
+
+  it(
+    "survives any damage, keeps every place inside the text, and sees each error that there is",
+    () => {
+      for (let seed: i64 = 0; seed < 1500; seed++) {
+        const random = new Random(seed);
+        const text = random.damaged(random.value(3, seed % 2 === 0));
+        const tree = parseJson(text);
+        expect(misplaced(tree)).toBe("");
+        const fine =
+          tree.count > 0 &&
+          tree.comments.length === 0 &&
+          !tree.errors.some((e) => e.severity === "error");
+        expect(`${text} ${fine}`).toBe(`${text} ${strict(text) !== null}`);
+      }
+    },
+  );
+
+  it("takes the last of several properties with one name, as JSON.parse does", () => {
+    const tree = parseJson('{"a":1,"b":2,"a":3}');
+    expect([tree.source(tree.get(0, "a")), `${tree.get(0, "c")}`]).toEqual(["3", "-1"]);
+    expect(errors(tree.text)).toEqual(['"a": Duplicate object key', '"a": Duplicate object key']);
+  });
+
+  it("knows the places of keys, colons and commas", () => {
+    const text = '{ "é" : [1 , 2], "b": {} }';
+    const tree = parseJson(text);
+    const first = tree.first(tree.root);
+    expect(tree.source(first)).toBe('"é" : [1 , 2]');
+    expect(tree.source(first + 1)).toBe('"é"');
+    expect(tree.colon(first)).toBe(6);
+    expect(tree.comma(first)).toBe(15);
+    const list = tree.value(first);
+    expect(tree.comma(tree.first(list))).toBe(11);
+    expect(tree.comma(tree.item(list, 1))).toBe(-1);
+    expect(tree.size(list)).toBe(2);
+    const second = tree.next(first);
+    expect(tree.key(second)).toBe("b");
+    expect(tree.comma(second)).toBe(-1);
+    expect(tree.next(second)).toBe(-1);
+    expect(tree.pointer(tree.item(list, 1))).toBe("/é/1");
+  });
+
+  it("finds the innermost node at a place", () => {
+    const tree = parseJson('{"a": [true, 12]}');
+    expect(tree.source(tree.at(8))).toBe("true");
+    expect(tree.source(tree.at(11))).toBe("[true, 12]");
+    expect(tree.source(tree.at(11, true))).toBe("true");
+    expect(tree.kindOf(tree.at(4))).toBe("property");
+    expect(tree.at(17)).toBe(-1);
+    expect(tree.at(17, true)).toBe(0);
+  });
+
+  it("says what is wrong as VS Code does", () => {
+    expect(errors("{ \"a\": 1 \"b\": 2 }")).toEqual(['"b": Expected comma']);
+    expect(errors('{"a": 1,}')).toEqual([",: Trailing comma"]);
+    expect(errors("[1, 2, ]")).toEqual([",: Trailing comma"]);
+    expect(errors("[,1]")).toEqual([",: Value expected"]);
+    expect(errors("{,}")).toEqual([",: Property expected"]);
+    expect(errors("{a: 1}")).toEqual(["a: Property keys must be doublequoted"]);
+    expect(errors('{"a" 1}')).toEqual(["1: Colon expected"]);
+    expect(errors('{"a": }')).toEqual(["}: Value expected"]);
+    expect(errors('{"a": 1')).toEqual(["1: Expected comma or closing brace"]);
+    expect(errors("[1, 2  ")).toEqual(["2: Expected comma or closing bracket"]);
+    expect(errors('["abc')).toEqual([
+      '"abc: Unexpected end of string.',
+      "c: Expected comma or closing bracket",
+    ]);
+    expect(errors('["\\x", "\\u12", "\t"]')).toEqual([
+      '"\\x": Invalid escape character in string.',
+      '"\\u12": Invalid unicode sequence in string.',
+      '"\t": Invalid characters in string. Control characters must be escaped.',
+    ]);
+    expect(errors("[1., 2e]")).toEqual([
+      "1.: Unexpected end of number.",
+      "2e: Unexpected end of number.",
+    ]);
+    expect(errors("1 2")).toEqual(["2: End of file expected."]);
+    expect(errors("nope")).toEqual(["nope: Expected a JSON object, array or literal."]);
+    expect(errors("[1] /* a")).toEqual(["/* a: Unexpected end of comment."]);
+    expect(errors("")).toEqual([]);
+  });
+
+  it("goes on with the next line after a key alone", () => {
+    const tree = parseJson('{\n  "a"\n  "b": 1\n}');
+    expect(tree.size(tree.root)).toBe(2);
+    expect(tree.value(tree.first(tree.root))).toBe(-1);
+    expect(tree.number(tree.get(tree.root, "b"))).toBe(1.0);
+  });
+
+  it("warns once of each key that is there twice, but not of \"//\"", () => {
+    const twice = '{"a": {"a": 1}, "//": 1, "b": 2, "a": 3, "//": 2, "a": 4}';
+    expect(errors(twice)).toEqual([
+      '"a": Duplicate object key',
+      '"a": Duplicate object key',
+      '"a": Duplicate object key',
+    ]);
+    expect(parseJson(twice).errors.map((e) => e.from).sort()).toEqual([1, 33, 50]);
+    expect(errors('{"a": {"a": 1}, "b": {"a": 1}}')).toEqual([]);
+  });
+
+  it("reads numbers of any length", () => {
+    const tree = parseJson("[0, -7, 123456789012345, 12345678901234567890, 1.5, -1e2, 1E400]");
+    const numbers: f64[] = [];
+    for (let i = tree.first(tree.root); i >= 0; i = tree.next(i)) {
+      numbers.push(tree.number(i));
+    }
+    expect(numbers).toEqual([
+      0.0,
+      -7.0,
+      123456789012345.0,
+      12345678901234567890.0,
+      1.5,
+      -100.0,
+      Infinity,
+    ]);
+  });
+
+  it("has a million brackets in one another without harm", () => {
+    const deep = "[".repeat(500000) + '{"a":'.repeat(500000);
+    const tree = parseJson(deep);
+    expect(tree.count).toBe(500000 + 500000 * 3);
+    expect(tree.errors.length).toBe(1);
+  });
+
+  it("passes over a byte order mark", () => {
+    const tree = parseJson('\ufeff{"é": 1}');
+    expect(tree.errors.length).toBe(0);
+    expect(tree.from(tree.root)).toBe(1);
+    expect(tree.key(tree.first(tree.root))).toBe("é");
+  });
+});

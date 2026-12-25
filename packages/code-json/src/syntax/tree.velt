@@ -1,0 +1,281 @@
+// code-json: `JsonTree`, what a text of JSON says and where: one row of a table for each value, key and property.
+//
+// A row's number is its node. They are in the order of the text, a node before what is in it, so `after` alone says what is
+// in a node (all from `node + 1` up to it) and where the next one beside it is. Numbers and strings are read from the text
+// when they are asked for. Nothing here refers back to anything, so a tree can go to another thread.
+
+import { utf8ByteAt, utf8Substring } from "velt/encoding";
+import { JsonProblem } from "./errors";
+import { unescaped } from "./strings";
+
+export const NONE: i64 = -1;
+
+export const OBJECT: u8 = 0;
+export const PROPERTY: u8 = 1;
+export const ARRAY: u8 = 2;
+export const TEXT: u8 = 3;
+export const DIGITS: u8 = 4;
+export const YES: u8 = 5;
+export const NO: u8 = 6;
+export const EMPTY: u8 = 7;
+
+/** A string with a backslash in it. */
+export const ESCAPED: u8 = 1;
+/** A key without quotes. */
+export const BARE: u8 = 2;
+/** A string without its closing quote, or a number that breaks off. */
+export const BROKEN: u8 = 4;
+
+export type JsonKind = "object" | "property" | "array" | "string" | "number" | "boolean" | "null";
+
+const KINDS: readonly JsonKind[] = [
+  "object",
+  "property",
+  "array",
+  "string",
+  "number",
+  "boolean",
+  "boolean",
+  "null",
+];
+
+/** From one place to another, in UTF-16 units. */
+export struct JsonRange {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+export class JsonTree {
+  readonly text: string;
+  readonly kinds: u8[] = [];
+  readonly flags: u8[] = [];
+  readonly starts: i32[] = [];
+  readonly ends: i32[] = [];
+  readonly parents: i32[] = [];
+  readonly afters: i32[] = [];
+  /** A property's colon, NONE without one. */
+  readonly colons: i32[] = [];
+  /** The comma behind a property or an array's item, NONE without one. */
+  readonly commas: i32[] = [];
+  /** Which of `names` a key is, NONE for all else. */
+  readonly keys: i32[] = [];
+  /** In what is not ASCII, the byte where each node begins; else empty. */
+  readonly bytes: i32[] = [];
+  /** Every different key, as it is meant and not as it is written. */
+  readonly names: string[] = [];
+  /** What is wrong with the text itself. Commas before a closing bracket are among them: options may allow those. */
+  readonly errors: JsonProblem[] = [];
+  readonly comments: JsonRange[] = [];
+
+  constructor(text: string) {
+    this.text = text;
+  }
+
+  get count(): i64 {
+    return this.kinds.length as i64;
+  }
+
+  /** The node of the whole value, NONE when there is no value. */
+  get root(): i64 {
+    return this.kinds.length > 0 ? 0 : NONE;
+  }
+
+  kindOf(node: i64): JsonKind {
+    return KINDS[this.kinds[node] as i64];
+  }
+
+  is(node: i64, kind: u8): bool {
+    return node >= 0 && this.kinds[node] === kind;
+  }
+
+  from(node: i64): i64 {
+    return this.starts[node] as i64;
+  }
+
+  to(node: i64): i64 {
+    return this.ends[node] as i64;
+  }
+
+  rangeOf(node: i64): JsonRange {
+    return { from: this.from(node), to: this.to(node) };
+  }
+
+  /** What `node` is in: a value is in its property, a property in its object. NONE for the root. */
+  parent(node: i64): i64 {
+    return this.parents[node] as i64;
+  }
+
+  /** The node after all that is in `node`. */
+  after(node: i64): i64 {
+    return this.afters[node] as i64;
+  }
+
+  /** The first property of an object, or item of an array; NONE when there is none, and of NONE. */
+  first(node: i64): i64 {
+    if (node < 0) {
+      return NONE;
+    }
+    const kind = this.kinds[node];
+    return (kind === OBJECT || kind === ARRAY) && this.after(node) > node + 1 ? node + 1 : NONE;
+  }
+
+  /** The next property or item beside `node`. */
+  next(node: i64): i64 {
+    const [parent, after] = [this.parent(node), this.after(node)];
+    return parent >= 0 && after < this.after(parent) ? after : NONE;
+  }
+
+  /** How many properties or items there are in `node`. */
+  size(node: i64): i64 {
+    let n: i64 = 0;
+    for (let child = this.first(node); child >= 0; child = this.next(child)) {
+      n += 1;
+    }
+    return n;
+  }
+
+  /** Item `index` of an array. */
+  item(node: i64, index: i64): i64 {
+    let left = index;
+    let child = this.first(node);
+    while (child >= 0 && left > 0) {
+      child = this.next(child);
+      left -= 1;
+    }
+    return child;
+  }
+
+  /** The value of a property, NONE for one without. */
+  value(property: i64): i64 {
+    return property >= 0 && this.after(property) > property + 2 ? property + 2 : NONE;
+  }
+
+  /** The key of a property as it is meant. */
+  key(property: i64): string {
+    return this.names[this.keys[property + 1] as i64];
+  }
+
+  isKey(node: i64): bool {
+    return this.keys[node] >= 0;
+  }
+
+  /** The colon's place, and that of the comma behind a property or item; NONE where there is none. */
+  colon(property: i64): i64 {
+    return this.colons[property] as i64;
+  }
+
+  comma(node: i64): i64 {
+    return this.commas[node] as i64;
+  }
+
+  /** The value of `object`'s property `name`: of several the last, as `JSON.parse` has it. */
+  get(object: i64, name: string): i64 {
+    if (!this.is(object, OBJECT)) {
+      return NONE;
+    }
+    let found = NONE;
+    for (let p = this.first(object); p >= 0; p = this.next(p)) {
+      if (this.key(p) === name) {
+        found = this.value(p);
+      }
+    }
+    return found;
+  }
+
+  /** What `node` is in the text. */
+  source(node: i64): string {
+    return this.text.slice(this.from(node), this.to(node));
+  }
+
+  /** Where `node` begins in the text's UTF-8. */
+  byte(node: i64): i64 {
+    return (this.bytes.length > 0 ? this.bytes[node] : this.starts[node]) as i64;
+  }
+
+  /** What a string says; "" for what is none. */
+  string(node: i64): string {
+    if (!this.is(node, TEXT)) {
+      return "";
+    }
+    if (this.isKey(node)) {
+      return this.names[this.keys[node] as i64];
+    }
+    const text = this.source(node);
+    const end = (text.length as i64) - ((this.flags[node] & BROKEN) !== 0 ? 0 : 1);
+    const inner = text.slice(1, end);
+    return (this.flags[node] & ESCAPED) !== 0 ? unescaped(inner) : inner;
+  }
+
+  /** What a number is; NaN for what is none, and for one that breaks off. */
+  number(node: i64): f64 {
+    if (!this.is(node, DIGITS) || (this.flags[node] & BROKEN) !== 0) {
+      return NaN;
+    }
+    const n = this.to(node) - this.from(node);
+    if (n > 15) {
+      return Number(this.source(node));
+    }
+    // Most are short and whole: without a string for each.
+    const start = this.byte(node);
+    const minus = utf8ByteAt(this.text, start as usize) === 45;
+    let whole: i64 = 0;
+    for (let at = start + (minus ? 1 : 0); at < start + n; at++) {
+      const digit = (utf8ByteAt(this.text, at as usize) as i64) - 48;
+      if (digit < 0 || digit > 9) {
+        return Number(utf8Substring(this.text, start as usize, (start + n) as usize));
+      }
+      whole = whole * 10 + digit;
+    }
+    return minus ? -(whole as f64) : (whole as f64);
+  }
+
+  /** Whether a number has a point in it: `1.0` is no integer in draft 4. */
+  hasPoint(node: i64): bool {
+    return this.source(node).includes(".");
+  }
+
+  contains(node: i64, at: i64, withEnd: bool = false): bool {
+    return at >= this.from(node) && (at < this.to(node) || (withEnd && at === this.to(node)));
+  }
+
+  /** The innermost node at `at`, of two that touch there the first; `withEnd`: also one that ends there. NONE outside. */
+  at(at: i64, withEnd: bool = false): i64 {
+    let node = this.root;
+    if (node < 0 || !this.contains(node, at, withEnd)) {
+      return NONE;
+    }
+    while (true) {
+      let inner = NONE;
+      const end = this.after(node);
+      for (let c = node + 1; c < end && this.from(c) <= at; c = this.after(c)) {
+        if (this.contains(c, at, withEnd)) {
+          inner = c;
+          break;
+        }
+      }
+      if (inner < 0) {
+        return node;
+      }
+      node = inner;
+    }
+  }
+
+  /** The keys and indices that lead to `node`: "/scripts/0", as a JSON Pointer has them (RFC 6901). */
+  pointer(node: i64): string {
+    const parts: string[] = [];
+    let child = node;
+    for (let up = this.parent(node); up >= 0; up = this.parent(up)) {
+      if (this.is(up, PROPERTY)) {
+        parts.push(this.key(up).replaceAll("~", "~0").replaceAll("/", "~1"));
+      } else if (this.is(up, ARRAY)) {
+        let index: i64 = 0;
+        for (let c = this.first(up); c >= 0 && c < child; c = this.next(c)) {
+          index += 1;
+        }
+        parts.push(`${index}`);
+      }
+      child = up;
+    }
+    return parts.reverse().map((p) => `/${p}`).join("");
+  }
+}

@@ -1,0 +1,395 @@
+// code-json: `parseJson`, the tree of any text at all: past an error it goes on, so that a document can be helped with
+// while it is typed.
+//
+// Where it goes on and what it says is as in vscode-json-languageservice's parser (MIT), which reads what is in an array
+// by a call within a call. This one keeps the way back in the tree itself, so a million brackets do it no harm.
+
+import { JsonErrorCode, JsonSeverity } from "./errors";
+import { mistakeOf } from "./mistakes";
+import {
+  CLOSE_BRACE,
+  CLOSE_BRACKET,
+  COLON,
+  COMMA,
+  END,
+  FALSE,
+  FINE,
+  LINE_COMMENT,
+  NULL,
+  NUMBER,
+  OPEN_BRACE,
+  OPEN_BRACKET,
+  Scanner,
+  STRING,
+  STRING_ENDS,
+  TRUE,
+  WORD,
+} from "./scan";
+import {
+  ARRAY,
+  BARE,
+  BROKEN,
+  DIGITS,
+  EMPTY,
+  ESCAPED,
+  JsonTree,
+  NO,
+  NONE,
+  OBJECT,
+  PROPERTY,
+  TEXT,
+  YES,
+} from "./tree";
+
+class Parser {
+  readonly tree: JsonTree;
+  readonly #scanner: Scanner;
+  /** Bytes and units are the same. */
+  readonly #ascii: bool;
+  readonly #ids: Map<string, i32> = new Map();
+  /** For each name the property that had it last, and the object that this was in: to find keys that are there twice. */
+  readonly #seen: i32[] = [];
+  readonly #seenIn: i32[] = [];
+  /** Where the last error was: there is one for each place. */
+  #last: i64 = NONE;
+
+  constructor(text: string) {
+    this.tree = new JsonTree(text);
+    this.#scanner = new Scanner(text);
+    this.#ascii = this.#scanner.isAscii;
+  }
+
+  // — Tokens and errors —
+
+  #next(): void {
+    const s = this.#scanner;
+    let token = s.scan();
+    while (true) {
+      if (s.wrong !== FINE) {
+        const [message, code] = mistakeOf(s.wrong);
+        this.#wrong(message, code);
+      }
+      if (token < LINE_COMMENT) {
+        return;
+      }
+      this.tree.comments.push({ from: s.from, to: s.to });
+      token = s.scan();
+    }
+  }
+
+  /** An error at the token; at the text's end, at the last sign there is. */
+  #wrong(message: string, code: JsonErrorCode): void {
+    let [from, to]: i64[] = [this.#scanner.from, this.#scanner.to];
+    if (from === to && from > 0) {
+      const text = this.tree.text;
+      from -= 1;
+      while (from > 0 && text.charAt(from).trim() === "") {
+        from -= 1;
+      }
+      to = from + 1;
+    }
+    this.#say(from, to, message, code, "error");
+  }
+
+  #say(from: i64, to: i64, message: string, code: JsonErrorCode, severity: JsonSeverity): void {
+    if (from !== this.#last) {
+      this.tree.errors.push({ from, to, severity, code, message });
+      this.#last = from;
+    }
+  }
+
+  /** Goes on to a comma or `close`, or the end. */
+  #skipTo(close: u8): void {
+    const s = this.#scanner;
+    while (s.token !== END && s.token !== close && s.token !== COMMA) {
+      this.#next();
+    }
+  }
+
+  // — Nodes —
+
+  /** A node that begins and ends with the token. */
+  #node(kind: u8, parent: i64, flags: u8 = 0): i64 {
+    const [t, s] = [this.tree, this.#scanner];
+    const node = t.kinds.length as i64;
+    t.kinds.push(kind);
+    t.flags.push(flags);
+    t.starts.push(s.from as i32);
+    t.ends.push(s.to as i32);
+    t.parents.push(parent as i32);
+    t.afters.push((node + 1) as i32);
+    t.colons.push(-1);
+    t.commas.push(-1);
+    t.keys.push(-1);
+    if (!this.#ascii) {
+      t.bytes.push(s.fromByte as i32);
+    }
+    return node;
+  }
+
+  /** `node` ends at `to`, and all nodes made since are in it. */
+  #close(node: i64, to: i64): void {
+    this.tree.ends[node] = to as i32;
+    this.tree.afters[node] = this.tree.kinds.length as i32;
+  }
+
+  /** A string, number, true, false or null: reads it. NONE when the token is none of them. */
+  #scalar(parent: i64): i64 {
+    const s = this.#scanner;
+    let kind = TEXT;
+    let flags: u8 = 0;
+    if (s.token === STRING) {
+      flags = (s.escaped ? ESCAPED : 0) | (s.wrong === STRING_ENDS ? BROKEN : 0);
+    } else if (s.token === NUMBER) {
+      kind = DIGITS;
+      flags = s.wrong !== FINE ? BROKEN : 0;
+    } else if (s.token === TRUE) {
+      kind = YES;
+    } else if (s.token === FALSE) {
+      kind = NO;
+    } else if (s.token === NULL) {
+      kind = EMPTY;
+    } else {
+      return NONE;
+    }
+    const node = this.#node(kind, parent, flags);
+    this.#next();
+    return node;
+  }
+
+  /** The key's number among `names`. */
+  #name(key: i64): void {
+    const tree = this.tree;
+    // (`string` reads the text as long as the key has no number.)
+    const name = (tree.flags[key] & BARE) !== 0 ? tree.source(key) : tree.string(key);
+    let id = this.#ids.get(name) ?? -1;
+    if (id < 0) {
+      id = tree.names.length as i32;
+      tree.names.push(name);
+      this.#ids.set(name, id);
+      this.#seen.push(-1);
+      this.#seenIn.push(-1);
+    }
+    tree.keys[key] = id;
+  }
+
+  // — What is in an object or array —
+
+  run(): JsonTree {
+    const [tree, s] = [this.tree, this.#scanner];
+    this.#next();
+    if (s.token === END) {
+      return tree;
+    }
+    let open = this.#open(NONE);
+    if (open < 0 && this.#scalar(NONE) < 0) {
+      this.#wrong("Expected a JSON object, array or literal.", "undefined");
+      return tree;
+    }
+    // Something stands before where we are, so a comma has to come.
+    let needs = false;
+    while (open >= 0) {
+      const inner =
+        tree.kinds[open] === ARRAY ? this.#items(open, needs) : this.#properties(open, needs);
+      if (inner >= 0) {
+        open = inner;
+        needs = false;
+        continue;
+      }
+      // It is closed. If it is a property's value, that ends with it.
+      let up = tree.parent(open);
+      if (tree.is(up, PROPERTY)) {
+        this.#close(up, tree.to(open));
+        up = tree.parent(up);
+      }
+      open = up;
+      needs = true;
+    }
+    if (s.token !== END) {
+      this.#wrong("End of file expected.", "undefined");
+    }
+    return tree;
+  }
+
+  /** The object or array that begins here; NONE when none does. */
+  #open(parent: i64): i64 {
+    const token = this.#scanner.token;
+    if (token !== OPEN_BRACE && token !== OPEN_BRACKET) {
+      return NONE;
+    }
+    const node = this.#node(token === OPEN_BRACE ? OBJECT : ARRAY, parent);
+    this.#next();
+    return node;
+  }
+
+  /** Reads a comma, if there is one, and says so if it stands wrong. True when `close` comes after it. */
+  #comma(last: i64, needs: bool, close: u8): bool {
+    const s = this.#scanner;
+    if (s.token !== COMMA) {
+      if (needs) {
+        this.#wrong("Expected comma", "commaExpected");
+      }
+      return false;
+    }
+    if (!needs) {
+      if (close === CLOSE_BRACKET) {
+        this.#wrong("Value expected", "valueExpected");
+      } else {
+        this.#wrong("Property expected", "propertyExpected");
+      }
+    } else if (last >= 0) {
+      this.tree.commas[last] = s.from as i32;
+    }
+    const [from, to] = [s.from, s.to];
+    this.#next();
+    if (s.token === close && needs) {
+      this.#say(from, to, "Trailing comma", "trailingComma", "error");
+    }
+    return s.token === close;
+  }
+
+  /** The last property or item of `node` up to now, if a comma is the next thing after it. */
+  #lastOf(node: i64): i64 {
+    const tree = this.tree;
+    let last = (tree.kinds.length as i64) - 1;
+    while (last > node && tree.parent(last) !== node) {
+      last = tree.parent(last);
+    }
+    return last > node && tree.commas[last] < 0 ? last : NONE;
+  }
+
+  /** Reads items up to one that is an object or array itself, which it gives, or to the end: NONE. */
+  #items(node: i64, needs: bool): i64 {
+    const s = this.#scanner;
+    let more = needs;
+    while (s.token !== CLOSE_BRACKET && s.token !== END) {
+      if (this.#comma(more ? this.#lastOf(node) : NONE, more, CLOSE_BRACKET)) {
+        continue;
+      }
+      const inner = this.#open(node);
+      if (inner >= 0) {
+        return inner;
+      }
+      if (this.#scalar(node) < 0) {
+        this.#wrong("Value expected", "valueExpected");
+        this.#skipTo(CLOSE_BRACKET);
+      }
+      more = true;
+    }
+    this.#end(node, "Expected comma or closing bracket", "commaOrCloseBracketExpected");
+    return NONE;
+  }
+
+  /** The same with properties: gives the value of one. */
+  #properties(node: i64, needs: bool): i64 {
+    const s = this.#scanner;
+    let more = needs;
+    while (s.token !== CLOSE_BRACE && s.token !== END) {
+      if (this.#comma(more ? this.#lastOf(node) : NONE, more, CLOSE_BRACE)) {
+        continue;
+      }
+      if (s.token === STRING || s.token === WORD) {
+        const inner = this.#property(node);
+        if (inner >= 0) {
+          return inner;
+        }
+      } else {
+        this.#wrong("Property expected", "propertyExpected");
+        this.#skipTo(CLOSE_BRACE);
+      }
+      more = true;
+    }
+    this.#end(node, "Expected comma or closing brace", "commaOrCloseBraceExpected");
+    this.#doubles(node);
+    return NONE;
+  }
+
+  /** The closing bracket or brace of `node`, or the text's end. */
+  #end(node: i64, message: string, code: JsonErrorCode): void {
+    const s = this.#scanner;
+    const there = s.token !== END;
+    if (!there) {
+      this.#wrong(message, code);
+    }
+    this.#close(node, s.to);
+    if (there) {
+      this.#next();
+    }
+  }
+
+  /** Reads one property. Gives its value when that is an object or array, which is still to be read. */
+  #property(object: i64): i64 {
+    const [tree, s] = [this.tree, this.#scanner];
+    const property = this.#node(PROPERTY, object);
+    let key = NONE;
+    if (s.token === WORD) {
+      this.#wrong("Property keys must be doublequoted", "propertyKeysMustBeDoublequoted");
+      key = this.#node(TEXT, property, BARE);
+      this.#next();
+    } else {
+      key = this.#scalar(property);
+    }
+    this.#name(key);
+    this.#close(property, tree.to(key));
+    if (s.token === COLON) {
+      tree.colons[property] = s.from as i32;
+      this.#next();
+    } else {
+      this.#wrong("Colon expected", "colonExpected");
+      if (s.token === STRING && s.newlines > 0) {
+        // The next line has a property of its own: this one is only begun.
+        return NONE;
+      }
+    }
+    const inner = this.#open(property);
+    if (inner >= 0) {
+      return inner;
+    }
+    const value = this.#scalar(property);
+    if (value >= 0) {
+      this.#close(property, tree.to(value));
+      return NONE;
+    }
+    this.#wrong("Value expected", "valueExpected");
+    // It ends with the word that is no value, or else where the next thing begins: who asks there means its value.
+    this.#close(property, s.token === WORD ? s.to : s.from);
+    this.#skipTo(CLOSE_BRACE);
+    return NONE;
+  }
+
+  /** Says which keys of `object` are there twice. "//" may be: in files without comments it is used for them. */
+  #doubles(object: i64): void {
+    const tree = this.tree;
+    for (let p = tree.first(object); p >= 0; p = tree.next(p)) {
+      const name = tree.keys[p + 1] as i64;
+      if (this.#seenIn[name] !== (object as i32)) {
+        this.#seenIn[name] = object as i32;
+        this.#seen[name] = p as i32;
+        continue;
+      }
+      if (tree.names[name] === "//") {
+        continue;
+      }
+      const before = this.#seen[name] as i64;
+      if (before >= 0) {
+        this.#double(before);
+        this.#seen[name] = -1;
+      }
+      this.#double(p);
+    }
+  }
+
+  #double(property: i64): void {
+    this.tree.errors.push({
+      ...this.tree.rangeOf(property + 1),
+      severity: "warning",
+      code: "duplicateKey",
+      message: "Duplicate object key",
+    });
+  }
+}
+
+/** The tree of `text`, whatever it is, with what is wrong in `errors`. */
+export function parseJson(text: string): JsonTree {
+  return new Parser(text).run();
+}
