@@ -130,8 +130,8 @@ Goals (release, quiet Mac), to be measured in the first task:
 
 Where things are is looked at only when it can be another place: after a layout those that it moved, at each picture those that are
 moved, turned or stick to an edge. So a list that scrolls, rows of 12 cells, 535 nodes with the page more on both sides, takes 0.10 ms
-a picture for what is told (release by Cranelift, a Linux server; it was 0.65). One picture in twenty takes 0.38 ms: those that bring
-new rows. What could help there: rows that are far from what is seen are told later.
+a picture for what is told (release by Cranelift, a Linux server; it was 0.65). One picture in twenty takes 0.38 ms, over the goal:
+those that bring new rows. What could help there: rows that are far from what is seen are told later.
 
 ## 4. Text, what speaks by itself, focus, 3D
 
