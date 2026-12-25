@@ -1,0 +1,135 @@
+// textmate (internal): `Pool`, the patterns that share one program: each is compiled once, however often it is asked for.
+
+import { inline } from "velt/compiler";
+import { CharSet } from "./char_set";
+import { compile } from "./compile";
+import { RegexError } from "./error";
+import { firstOf } from "./first";
+import { FINAL_ANYTHING, First, NOTHING } from "./first_set";
+import { Matcher } from "./match";
+import { Tree } from "./node";
+import { LONG, ONCE_IN_SHORT, onceOf } from "./once";
+import { parse } from "./parse";
+import { beforeOf, neededBy } from "./peek";
+import { Program } from "./program";
+import { simplify } from "./simplify";
+import { Text } from "./text";
+import { Unicode } from "./unicode";
+
+export class Pool {
+  readonly unicode = new Unicode();
+  readonly program = new Program();
+  readonly matcher: Matcher;
+  readonly #ids = new Map<string, i32>();
+  // By pattern:
+  readonly source: string[] = [];
+  /** Where its instructions begin; -1 for one that is wrong, and matches nowhere. */
+  readonly start: i32[] = [];
+  /** Its groups, the whole match counted. */
+  readonly groups: i32[] = [];
+  readonly locals: i32[] = [];
+  /** What a match can begin with, what can stand before it (`ENDING`: nothing), and what its line has to have. */
+  readonly first: First[] = [];
+  readonly before: First[] = [];
+  readonly needs: First[] = [];
+  readonly names: string[][] = [];
+  /** At which places it is tried: a number of once.velt. */
+  readonly once: i32[] = [];
+  /** What is wrong with each pattern that couldn't be read. */
+  readonly errors = new Map<i32, RegexError>();
+  #stamp: i32 = 0;
+
+  constructor() {
+    const word = this.unicode.property("word") ?? new CharSet();
+    this.matcher = new Matcher(this.program, this.unicode, this.program.setRow(word));
+  }
+
+  /** The number of the pattern `source`. A wrong one has a number too, and an entry in `errors`. */
+  add(source: string): i32 {
+    const known = this.#ids.get(source);
+    if (known !== undefined) {
+      return known;
+    }
+    const id = this.source.length as i32;
+    this.#ids.set(source, id);
+    this.source.push(source);
+    try {
+      this.#compiled(parse(source, this.unicode));
+    } catch (e) {
+      if (e instanceof RegexError) {
+        this.errors.set(id, e);
+        this.#row(-1, 1, 0, NOTHING, NOTHING, NOTHING, [""], 0);
+      } else {
+        throw e;
+      }
+    }
+    return id;
+  }
+
+  #compiled(t: Tree): void {
+    const needs = neededBy(t, t.root);
+    const once = onceOf(t, !needs.isEmpty);
+    t.root = simplify(t, t.root);
+    const first = firstOf(t, t.root, FINAL_ANYTHING);
+    const before = beforeOf(t, t.root, FINAL_ANYTHING);
+    const made = compile(t, this.program);
+    this.#row(
+      made.start,
+      t.groupNodes.length as i32,
+      made.locals,
+      first,
+      before,
+      needs,
+      t.groupNames,
+      once,
+    );
+  }
+
+  #row(
+    start: i32,
+    groups: i32,
+    locals: i32,
+    first: First,
+    before: First,
+    needs: First,
+    names: string[],
+    once: i32,
+  ): void {
+    this.start.push(start);
+    this.groups.push(groups);
+    this.locals.push(locals);
+    this.first.push(first);
+    this.before.push(before);
+    this.needs.push(needs);
+    this.names.push(names);
+    this.once.push(once);
+  }
+
+  text(line: string): Text {
+    this.#stamp++;
+    return new Text(line, this.#stamp);
+  }
+
+  /** Whether `text` has all the characters that every match of `id` has. */
+  @inline
+  canBeIn(id: i32, text: Text): bool {
+    const needs = this.needs[id];
+    return (needs.low & ~text.has.low) === 0 && (needs.high & ~text.has.high) === 0;
+  }
+
+  /** Whether pattern `id` is tried at byte `at` of `text` in a search from byte `from` on. */
+  @inline
+  isTriedAt(id: i32, text: Text, at: i32, from: i32): bool {
+    const once = this.once[id];
+    if (once === 0 || at === from) {
+      return true;
+    }
+    return once === ONCE_IN_SHORT && text.length >= LONG || text.bytes[at - 1] === 0x0a;
+  }
+
+  /** Matches pattern `id` at byte `at` alone: the end of the match, or -1. */
+  @inline
+  matchAt(id: i32, text: Text, at: i32): i32 {
+    return this.matcher.run(this.start[id], this.groups[id], this.locals[id], text, at);
+  }
+}

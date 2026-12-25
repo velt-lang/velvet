@@ -1,0 +1,202 @@
+// textmate (internal): `Unicode`, the sets of characters with a property, and which characters are one under `(?i)`.
+
+import { utf8ByteAt, utf8Length } from "velt/encoding";
+import { CharSet, LAST } from "./char_set";
+import { FOLDS, PROPERTIES, PROPERTY_NAMES } from "./unicode_tables";
+
+/** Reads the numbers of unicode_tables.velt, one after the other. */
+class Numbers {
+  readonly #text: string;
+  at: usize;
+
+  constructor(text: string, at: usize) {
+    this.#text = text;
+    this.at = at;
+  }
+
+  /** The next byte ends a table, or the text. */
+  get done(): bool {
+    return this.at >= utf8Length(this.#text) || utf8ByteAt(this.#text, this.at) === 0x21;
+  }
+
+  next(): i32 {
+    let value: i32 = 0;
+    let shift: i32 = 0;
+    while (true) {
+      const c = utf8ByteAt(this.#text, this.at) as i32;
+      this.at++;
+      if (c >= 0x41 && c <= 0x5a) {
+        value |= (c - 0x41) << shift;
+      } else if (c >= 0x30 && c <= 0x35) {
+        value |= (c - 0x30 + 26) << shift;
+      } else {
+        return value | digit(c) << shift;
+      }
+      shift += 5;
+    }
+  }
+}
+
+/** The last digit of a number. */
+function digit(c: i32): i32 {
+  if (c >= 0x61) {
+    return c - 0x61;
+  }
+  return c === 0x2d ? 30 : c === 0x5f ? 31 : c - 0x36 + 26;
+}
+
+/** A property's name as it is compared: Oniguruma takes no notice of capitals, spaces, `_` and `-`. */
+function plain(name: string): string {
+  return name.toLowerCase().replaceAll("_", "").replaceAll("-", "").replaceAll(" ", "");
+}
+
+/** One for each pool of patterns, so that no two threads share one. It makes a set when it is first asked for it. */
+export class Unicode {
+  /** Where each property's table begins, by its name. */
+  readonly #tables = new Map<string, i64>();
+  readonly #sets = new Map<string, CharSet>();
+  /** For each character that has another case: where its set begins in `#members`, which has how many first. */
+  readonly #folds = new Map<i32, i32>();
+  readonly #members: i32[] = [];
+
+  constructor() {
+    let at: i64 = 0;
+    for (const names of PROPERTY_NAMES.split(",")) {
+      for (const name of names.split("|")) {
+        this.#tables.set(plain(name), at);
+      }
+      at = PROPERTIES.indexOf("!", at) + 1;
+    }
+    const numbers = new Numbers(FOLDS, 0);
+    let first: i32 = 0;
+    while (!numbers.done) {
+      const count = numbers.next();
+      const start = this.#members.length as i32;
+      this.#members.push(count);
+      first += numbers.next();
+      let c = first;
+      for (let i: i32 = 0; i < count; i++) {
+        if (i > 0) {
+          c += numbers.next();
+        }
+        this.#members.push(c);
+        this.#folds.set(c, start);
+      }
+    }
+  }
+
+  /** The characters with the property `name`, which nobody may change; null where there is none of that name. */
+  property(name: string): CharSet | null {
+    const key = plain(name);
+    const known = this.#sets.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const made = this.#made(key);
+    if (made !== null) {
+      this.#sets.set(key, made);
+    }
+    return made;
+  }
+
+  #made(key: string): CharSet | null {
+    switch (key) {
+      case "any":
+        return CharSet.of(0, LAST);
+      case "ascii":
+        return CharSet.of(0, 0x7f);
+      case "xdigit":
+      case "asciihexdigit":
+        return CharSet.of(0x30, 0x39, 0x41, 0x46, 0x61, 0x66);
+      case "digit":
+        return this.property("Nd");
+      case "assigned":
+        return this.#united("Cn")?.inverted() ?? null;
+      default:
+        return this.#united(categoriesOf(key));
+    }
+  }
+
+  #united(names: string): CharSet | null {
+    const all = new CharSet();
+    for (const name of names.split(",")) {
+      const at = this.#tables.get(plain(name));
+      if (at === undefined) {
+        return null;
+      }
+      const numbers = new Numbers(PROPERTIES, at as usize);
+      const one = new CharSet();
+      let next: i32 = 0;
+      while (!numbers.done) {
+        const from = next + numbers.next();
+        const to = from + numbers.next();
+        one.ranges.push(from, to);
+        next = to + 1;
+      }
+      all.addAll(one);
+    }
+    return all;
+  }
+
+  /** The characters that are the same as `c` under `(?i)`, `c` among them; empty where it has no other case. */
+  same(c: i32): i32[] {
+    const start = this.#folds.get(c);
+    if (start === undefined) {
+      return [];
+    }
+    const first = (start + 1) as i64;
+    return this.#members.slice(first, first + (this.#members[start] as i64));
+  }
+
+  /** `set` with the other cases of all that is in it. */
+  folded(set: CharSet): CharSet {
+    const out = new CharSet();
+    out.addAll(set);
+    let i: i64 = 0;
+    while (i < this.#members.length) {
+      const count = this.#members[i] as i64;
+      let some = false;
+      for (let k: i64 = 1; k <= count; k++) {
+        some = some || set.has(this.#members[i + k]);
+      }
+      for (let k: i64 = 1; some && k <= count; k++) {
+        out.add(this.#members[i + k], this.#members[i + k]);
+      }
+      i += count + 1;
+    }
+    return out;
+  }
+}
+
+/** The categories that a wider one is made of; any other name is itself. */
+function categoriesOf(key: string): string {
+  switch (key) {
+    case "l":
+    case "letter":
+      return "Lu,Ll,Lt,Lm,Lo";
+    case "lc":
+    case "casedletter":
+      return "Lu,Ll,Lt";
+    case "m":
+    case "mark":
+    case "combiningmark":
+      return "Mn,Mc,Me";
+    case "n":
+    case "number":
+      return "Nd,Nl,No";
+    case "p":
+    case "punctuation":
+      return "Pc,Pd,Ps,Pe,Pi,Pf,Po";
+    case "s":
+    case "symbol":
+      return "Sm,Sc,Sk,So";
+    case "z":
+    case "separator":
+      return "Zs,Zl,Zp";
+    case "c":
+    case "other":
+      return "Cc,Cf,Cs,Co,Cn";
+    default:
+      return key;
+  }
+}
