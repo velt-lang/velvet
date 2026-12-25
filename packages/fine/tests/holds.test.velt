@@ -48,6 +48,34 @@ function tryCuts(model: FineModel, seed: i64): { cracks: i64; least: i64; most: 
   return { cracks: bad, least, most };
 }
 
+/** How far the farthest corner of the source is from these triangles. */
+function farthest(model: FineModel, tris: readonly u32[]): f64 {
+  const at = (c: i64) => cornerOf(model.positions, c);
+  let far = 0.0;
+  for (let c: i64 = 0; c < (model.positions.length as i64) / 3; c++) {
+    let near = Infinity;
+    for (let t: i64 = 0; t < (tris.length as i64); t += 3) {
+      const [i, j, k] = [tris[t] as i64, tris[t + 1] as i64, tris[t + 2] as i64];
+      near = Math.min(near, nearestOn(at(c), at(i), at(j), at(k)).distance);
+    }
+    far = Math.max(far, near);
+  }
+  return far;
+}
+
+/** Narrow triangles that stand on a sheet and hang on nothing. */
+function blades(): Mesh {
+  const mesh = hills(16);
+  for (let i: i64 = 0; i < 40; i++) {
+    const [x, z] = [(i % 8) as f64 / 8.0 + 0.05, (i / 8) as f64 / -5.0 - 0.05];
+    const first = (mesh.positions.length as i64) / 3;
+    mesh.positions.push(x as f32, 0.0, z as f32, (x + 0.01) as f32, 0.0, z as f32);
+    mesh.positions.push(x as f32, 1.0, z as f32);
+    mesh.indices.push(first as u32, (first + 1) as u32, (first + 2) as u32);
+  }
+  return mesh;
+}
+
 function count(model: FineModel, error: f64): i64 {
   return (trianglesOf(model, cutAt(model, error)).length as i64) / 3;
 }
@@ -239,30 +267,27 @@ describe("errors and balls", () => {
   });
 
   it("no corner of the source is farther from what is drawn than the error says", async () => {
-    const model = await prepare(ring(40));
-    for (const error of [0.02, 0.08, 0.3, 1.0]) {
-      const cut = cutAt(model, error);
-      let said = 0.0;
-      for (const i of cut) {
-        said = Math.max(said, model.pieces[i].error);
-      }
-      const tris = trianglesOf(model, cut);
-      const at = (c: i64) => vec3(
-        model.positions[c * 3] as f64,
-        model.positions[c * 3 + 1] as f64,
-        model.positions[c * 3 + 2] as f64,
-      );
-      let far = 0.0;
-      for (let c: i64 = 0; c < (model.positions.length as i64) / 3; c++) {
-        let near = Infinity;
-        for (let t: i64 = 0; t < (tris.length as i64); t += 3) {
-          const [i, j, k] = [tris[t] as i64, tris[t + 1] as i64, tris[t + 2] as i64];
-          near = Math.min(near, nearestOn(at(c), at(i), at(j), at(k)).distance);
+    // (Tried, not sure for each mesh: from level to level corners and the triangles' middles are measured, not all that lies between.)
+    for (const mesh of [ring(32), ring(24, true), hills(28), box(9), blades()]) {
+      const model = await prepare(mesh);
+      for (const error of [0.02, 0.1, 0.4, Infinity]) {
+        const cut = cutAt(model, error);
+        let said = 0.0;
+        for (const i of cut) {
+          said = Math.max(said, model.pieces[i].error);
         }
-        far = Math.max(far, near);
+        const far = farthest(model, trianglesOf(model, cut));
+        expect(far <= said + 1e-7).toBe(true);
       }
-      expect(far <= said).toBe(true);
     }
+  });
+
+  it("are closed for a ring that several threads cut", async () => {
+    const model = await prepare(ring(150));
+    for (const error of [0.0, 0.0002, 0.002, 0.02]) {
+      expect(cracks(model.positions, trianglesOf(model, cutAt(model, error)))).toBe(0);
+    }
+    expect(count(model, 0.0)).toBe(45000);
   });
 
   it("have one normal at a seam, when the source has none", async () => {
@@ -288,6 +313,43 @@ describe("errors and balls", () => {
     }
   });
 
+  it("keep a coloured part with corners of its own on a flat wall", async () => {
+    const wall: Mesh = sheet(24, (u, v) => vec3(u, 0.0, -v));
+    const colors: f32[] = [];
+    for (let i: i64 = 0; i < 25 * 25; i++) {
+      colors.push(0.0, 0.0, 1.0, 1.0);
+    }
+    // Six by six squares in the middle are red, and share no corner with the rest.
+    const red = new Map<u32, u32>();
+    for (let t: i64 = 0; t < (wall.indices.length as i64); t++) {
+      const square = t / 6;
+      const [i, j] = [square % 24, square / 24];
+      if (i >= 9 && i < 15 && j >= 9 && j < 15) {
+        const c = wall.indices[t];
+        const own = red.get(c) ?? ((wall.positions.length as i64) / 3) as u32;
+        if (!red.has(c)) {
+          const p = cornerOf(wall.positions, c as i64);
+          wall.positions.push(p.x as f32, p.y as f32, p.z as f32);
+          colors.push(1.0, 0.0, 0.0, 1.0);
+          red.set(c, own);
+        }
+        wall.indices[t] = own;
+      }
+    }
+    wall.colors = colors;
+    const model = await prepare(wall);
+    const tris = trianglesOf(model, cutAt(model, 1e-6));
+    let area = 0.0;
+    for (let t: i64 = 0; t < (tris.length as i64); t += 3) {
+      const [a, b, c] = [tris[t] as i64, tris[t + 1] as i64, tris[t + 2] as i64];
+      const o = cornerOf(model.positions, a);
+      const across = (cornerOf(model.positions, b) - o).cross(cornerOf(model.positions, c) - o);
+      area += model.colors[a * 4] === 1.0 ? across.length() * 0.5 : 0.0;
+    }
+    expect(Math.abs(area - 0.0625) < 1e-6).toBe(true);
+    expect(tris.length / 3 < 300).toBe(true);
+  });
+
   it("counts what an image or a colour slides, also where nothing moves", async () => {
     // A flat sheet: by its places alone two triangles show it.
     const flat = await prepare(sheet(48, (u, v) => vec3(u, 0.0, -v), true));
@@ -300,6 +362,11 @@ describe("errors and balls", () => {
     const waves = await prepare(bent);
     expect(count(flat, 0.0001) < 200).toBe(true);
     expect(count(waves, 0.0001) > 1500).toBe(true);
+    // The same with all its places on a line: a strip of colours.
+    for (let i: i64 = 0; i < (uvs.length as i64); i += 2) {
+      uvs[i + 1] = 0.5;
+    }
+    expect(count(await prepare(bent), 0.0001) > 1500).toBe(true);
     const painted: Mesh = sheet(48, (u, v) => vec3(u, 0.0, -v));
     const colors: f32[] = [];
     for (let i: i64 = 0; i < 49 * 49; i++) {
