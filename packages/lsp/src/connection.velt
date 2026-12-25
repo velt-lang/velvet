@@ -1,0 +1,233 @@
+// lsp (internal): JSON-RPC with one server, from its start to its end: questions with numbers, answers in any order, and what
+// the server asks and tells by itself.
+
+import { AbortError } from "velt/task";
+import { LspError } from "./errors";
+import { Gate } from "./gate";
+import { Incoming } from "./incoming";
+import { Published } from "./types/action";
+import { Wire } from "./wire";
+
+/** What the server gets for a request of its own. */
+export type Reply = {
+  readonly value: JsonValue | null;
+  /** Not "": it is an error, with this code. */
+  readonly error: string;
+  readonly code: i64;
+};
+
+/** Who hears what the server says by itself. */
+export interface Host {
+  /** `published` is there for `textDocument/publishDiagnostics` only. */
+  heard(method: string, params: JsonValue | null, published: Published | null): void;
+  asked(method: string, params: JsonValue | null): Promise<Reply>;
+  /** Something came that is no message. */
+  troubled(text: string): void;
+}
+
+/** A result, and how long the message with it was. */
+export type Answer = { readonly value: JsonValue | null; readonly size: i64 };
+
+/** A request that has no answer yet. */
+class Waiting {
+  answer: Incoming | null = null;
+  readonly gate: Gate = new Gate();
+}
+
+function named(method: string, params: JsonValue | null): JsonValue {
+  const message = JsonValue.object();
+  message.set("jsonrpc", JsonValue.of("2.0"));
+  message.set("method", JsonValue.of(method));
+  if (params !== null) {
+    message.set("params", params);
+  }
+  return message;
+}
+
+export class Connection {
+  readonly #wire: Wire;
+  #host: Host | null;
+  readonly #waiting: Map<i64, Waiting> = new Map();
+  #next: i64 = 1;
+  #end: Incoming | null = null;
+  readonly #ended: Gate = new Gate();
+
+  constructor(wire: Wire, host: Host) {
+    this.#wire = wire;
+    this.#host = host;
+  }
+
+  /** How the server ended; null while it runs. */
+  get end(): Incoming | null {
+    return this.#end;
+  }
+
+  /** The last of what the server wrote for people. */
+  get said(): string {
+    return this.#wire.said();
+  }
+
+  /** Hears the server until it ends. To be called once. */
+  async listen(): Promise<void> {
+    for (;;) {
+      const message = await this.#wire.incoming.receive();
+      if (message === null || message.kind === "ended") {
+        this.#finish(message);
+        return;
+      }
+      // (After `close` gave up on a server, nobody wants to hear it.)
+      if (this.#end === null) {
+        this.#take(message);
+      }
+    }
+  }
+
+  #take(message: Incoming): void {
+    const host = this.#host;
+    if (message.kind === "answer") {
+      const waiting = this.#waiting.get(message.id);
+      // Else it was cancelled, or it took too long.
+      if (waiting !== undefined) {
+        this.#waiting.delete(message.id);
+        waiting.answer = message;
+        waiting.gate.open();
+      }
+    } else if (message.kind === "trouble") {
+      host?.troubled(message.message);
+    } else if (message.kind === "request") {
+      const _ = this.#reply(message);
+    } else {
+      host?.heard(message.method, message.value, message.published);
+    }
+  }
+
+  async #reply(message: Incoming): Promise<void> {
+    const host = this.#host;
+    if (host === null) {
+      return;
+    }
+    const reply = await host.asked(message.method, message.value);
+    const back = JsonValue.object();
+    back.set("jsonrpc", JsonValue.of("2.0"));
+    back.set("id", message.theirs ?? JsonValue.of(null));
+    if (reply.error === "") {
+      back.set("result", reply.value ?? JsonValue.of(null));
+    } else {
+      const error = JsonValue.object();
+      error.set("code", JsonValue.of(reply.code as f64));
+      error.set("message", JsonValue.of(reply.error));
+      back.set("error", error);
+    }
+    this.#wire.send(back);
+  }
+
+  /** Nothing comes any more: whoever waits hears of it. */
+  #finish(message: Incoming | null): void {
+    if (this.#end !== null) {
+      return;
+    }
+    this.#end =
+      message ?? {
+        kind: "ended",
+        id: 0,
+        theirs: null,
+        method: "",
+        value: null,
+        failed: false,
+        code: -1,
+        message: "the server doesn't end",
+        published: null,
+        size: 0,
+      };
+    // (It leads back to us.)
+    this.#host = null;
+    const waiting = [...this.#waiting.values()];
+    this.#waiting.clear();
+    for (const one of waiting) {
+      one.gate.open();
+    }
+    this.#ended.open();
+  }
+
+  notify(method: string, params: JsonValue | null): void {
+    this.#wire.send(named(method, params));
+  }
+
+  /**
+   * Asks, and waits for the answer for at most `ms`. Whoever doesn't want it any more, or doesn't wait longer, has the server told
+   * so. Throws `LspError`, or the signal's `AbortError`.
+   */
+  async request(
+    method: string,
+    params: JsonValue | null,
+    ms: i64,
+    signal: AbortSignal | null,
+  ): Promise<Answer> throws LspError | AbortError {
+    signal?.throwIfAborted();
+    if (this.#end !== null) {
+      throw new LspError("gone", `${method}: ${this.#end.message}`);
+    }
+    const id = this.#next;
+    this.#next += 1;
+    const waiting = new Waiting();
+    this.#waiting.set(id, waiting);
+    const message = named(method, params);
+    message.set("id", JsonValue.of(id as f64));
+    this.#wire.send(message);
+    // (What loses is let go of at once, the timer too.)
+    const first: Promise<void>[] = [waiting.gate.opened, sleep(ms)];
+    if (signal !== null) {
+      first.push(signal.whenAborted());
+    }
+    await Promise.race(first);
+    this.#waiting.delete(id);
+    const answer = waiting.answer;
+    if (answer === null && this.#end === null) {
+      const which = JsonValue.object();
+      which.set("id", JsonValue.of(id as f64));
+      this.notify("$/cancelRequest", which);
+    }
+    signal?.throwIfAborted();
+    if (answer !== null) {
+      if (answer.failed) {
+        throw LspError.answered(method, answer.code, answer.message);
+      }
+      return { value: answer.value, size: answer.size };
+    }
+    if (this.#end !== null) {
+      throw new LspError("gone", `${method}: ${this.#end.message}`);
+    }
+    throw new LspError("timeout", `${method}: no answer in ${ms} ms`);
+  }
+
+  /** Resolves once the server has ended. */
+  ended(): Promise<void> {
+    return this.#ended.opened;
+  }
+
+  async #endedIn(ms: i64): Promise<bool> {
+    if (this.#end === null) {
+      await Promise.race([this.#ended.opened, sleep(ms)]);
+    }
+    return this.#end !== null;
+  }
+
+  /**
+   * Sends what is still to be sent, closes the way to the server, and waits for `ms` that it ends by itself; then it is asked to
+   * end, and after `ms` more it is ended.
+   */
+  async close(ms: i64): Promise<void> {
+    this.#wire.finish();
+    if (await this.#endedIn(ms)) {
+      return;
+    }
+    this.#wire.kill(false);
+    if (await this.#endedIn(ms)) {
+      return;
+    }
+    this.#wire.kill(true);
+    if (!(await this.#endedIn(5000))) {
+      this.#finish(null);
+    }
+  }
+}
