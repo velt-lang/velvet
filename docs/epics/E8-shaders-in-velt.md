@@ -25,7 +25,6 @@ Of 45 cases 24 are the same, those of `clamp`, `mix` and `smoothstep` since velt
 | `2 ** x` | 1 | 9 | `exp2` |
 | Four bytes of a `u32` as a colour, the bits of a `u32` turned round | 3, 4 | 13, 26 | `unpack4x8unorm`, `reverseBits` |
 | `m.transpose() * v` | 1 | 2 | a vector times a matrix |
-| A struct handed over as a value | 0 | 0, and up to twice the moves | the card's own vectors in it (velt #6678) |
 | Numbers of a vector in another order | 0 | 0, and twice the moves | `v.yxwz` |
 
 | Only text can do it | What of ours uses it today |
