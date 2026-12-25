@@ -4,13 +4,11 @@
 import { Later } from "velvet-core";
 import { Session } from "../edit/session";
 import { EditorView } from "../view/view";
-import { guarded, measuring, switchOff } from "./health";
+import { guarded, isOff, measuring } from "./health";
 import { Followed, Recent } from "./recent";
 
 /** For so many pictures at most it waits for one without a letter that nobody has seen yet. */
 const WAITS: i64 = 4;
-/** After so many pictures in a row in which extensions answered to edits by edits, and the user did nothing, that is a loop. */
-const ROUNDS: i64 = 5;
 /** How much of the time between two pictures it may take, and what that time is at most and at least (ms). */
 const SHARE: f64 = 0.25;
 const [LONGEST, SHORTEST]: f64[] = [1000.0 / 60.0, 1000.0 / 240.0];
@@ -38,6 +36,8 @@ export class After {
   readonly #later: Later;
   readonly #recent: Recent;
   #followers: Follower[] = [];
+  /** The first to be told, by its place among them. */
+  #turn: i64 = 0;
   #jobs: (() => void)[] = [];
   /** What `later` gave; 0: nothing waits there. */
   #due: i64 = 0;
@@ -46,14 +46,6 @@ export class After {
   /** The text was changed since the last picture. */
   #unseen: bool = false;
   #waited: i64 = 0;
-  /** Whose edit is being made; "": the user's. */
-  #author: string = "";
-  /** Extensions are being told, and who of them answered by an edit. */
-  #telling: bool = false;
-  #answered: string[] = [];
-  /** How many edits they made meanwhile. */
-  #answers: i64 = 0;
-  #rounds: i64 = 0;
   /** When the last picture was, and how far apart the last ones were. */
   #last: f64 = 0.0;
   #apart: f64[] = [];
@@ -68,6 +60,7 @@ export class After {
     this.#stops = [
       session.document.onChange((change) => {
         this.#unseen = true;
+        this.#byUser();
         if (this.#followers.length > 0) {
           const typed = session.typing ? change.deltas.at(session.cursors.main)?.text ?? "" : "";
           this.#recent.add(change, typed);
@@ -75,6 +68,7 @@ export class After {
         }
       }),
       session.onCursors(() => {
+        this.#byUser();
         if (this.#followers.length > 0) {
           this.#happened(true);
         }
@@ -122,29 +116,17 @@ export class After {
     };
   }
 
-  /** Something that extension `id` does to the text or the carets: it isn't told of that itself. */
-  as(id: string, work: () => bool): bool {
-    const was = this.#author;
-    this.#author = id;
-    try {
-      const done = work();
-      if (done && this.#telling) {
-        this.#answers += 1;
-        this.#answered = [...this.#answered.filter((o) => o !== id), id];
-      }
-      return done;
-    } finally {
-      this.#author = was;
+  #byUser(): void {
+    const { authors } = this.#session.document;
+    if (authors.now === "") {
+      authors.acts();
     }
   }
 
   #happened(carets: bool): void {
-    if (this.#author === "") {
-      this.#rounds = 0;
-      this.#answered = [];
-    }
+    const { now } = this.#session.document.authors;
     for (const f of this.#followers) {
-      f.news = f.news || f.id !== this.#author;
+      f.news = f.news || f.id !== now;
       f.carets = f.carets || carets;
     }
   }
@@ -197,13 +179,19 @@ export class After {
   }
 
   #tell(end: f64): void {
-    const all = this.#followers;
-    this.#answers = 0;
+    const begin = this.#turn < (this.#followers.length as i64) ? this.#turn : 0;
+    const all = [...this.#followers.slice(begin), ...this.#followers.slice(0, begin)];
     let some = false;
-    this.#telling = true;
     for (const f of all) {
-      if (!f.news || (some && measuring.now() >= end)) {
+      // (One before it may have had it switched off, or have closed the editor.)
+      f.news = f.news && !isOff(f.id);
+      if (!f.news || !this.#followers.includes(f)) {
         continue;
+      }
+      if (some && measuring.now() >= end) {
+        // Those that hear nothing now are the first the next time, however long the others take.
+        this.#turn = this.#followers.indexOf(f) as i64;
+        return;
       }
       some = true;
       const { version } = this.#session.document;
@@ -217,26 +205,7 @@ export class After {
         carets,
       };
       const { told } = f;
-      const _ = guarded(f.id, this.#view.focused, () => told(what));
-    }
-    this.#telling = false;
-    this.#count();
-  }
-
-  #count(): void {
-    if (this.#answers === 0) {
-      this.#rounds = 0;
-      this.#answered = [];
-      return;
-    }
-    this.#rounds += 1;
-    if (this.#rounds >= ROUNDS) {
-      const all = this.#answered;
-      this.#rounds = 0;
-      this.#answered = [];
-      for (const id of all) {
-        switchOff(id, "it changed the text again and again, by itself");
-      }
+      const _ = guarded(f.id, "follow", this.#view.focused, () => told(what));
     }
   }
 }

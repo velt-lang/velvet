@@ -22,18 +22,20 @@ not a lock: the app's own code is trusted.
 **How does it go without a trace?** `EditorHost` and `PluginHost` write down each thing that is added, and take all of it away, the last
 one first, each caught for itself. A question that is open is called off, an answer that still comes is dropped, a drag ends where it is.
 Three things stay, and are meant to: edits in the text (undo takes them back), files it wrote, and what it began by itself without telling
-the host (a timer, a process: `onEnd`). A test puts in one of each kind, takes the extension out, and compares: the same picture, and as
+the host (a timer, a process: `onEnd`). Nothing of a host may be kept after that: it would keep the document. In tabs that aren't shown
+extensions go on, and end there too when they are switched off. A test puts in one of each kind, takes the extension out, and compares: the same picture, and as
 many listeners, marks, places, commands and asked ones as before.
 
 **Can one that is slow or throws hold up a letter or a tab?**
 
 | It | What happens |
 |---|---|
-| throws | Caught at each call, said once. After three times in a row it is switched off, and the status bar says so. A command starts it again, here as below |
-| edits each time it hears of an edit | Its own edits aren't told to it. Two that answer each other: after five pictures in a row with such edits and nothing done by the user, both are switched off |
+| throws | Caught at each call. After three times in a row at the same thing, whatever else of it works meanwhile, it is switched off, and the status bar says so. A command starts it again, here as below |
+| edits, or selects, each time it hears of something | What it does itself isn't told to it, in no editor of the document. Two that answer each other, at once or late: after ten turns with nothing done by the user both are switched off. One alone may go on: something outside may want that |
+| leaves a promise to itself, and that fails | **The app ends.** Nothing can catch it. So `host.start(async () => …)` is there for all that takes its time: what fails in it counts as a throw |
 | waits (a server, a disk, another thread) | Nobody waits for it. The others' answers are shown meanwhile |
 | never answers | Its question is called off after 10 s, or as soon as another one takes its place |
-| calculates for long on the window's thread | The letter's picture is out already. The one after it is late. The host measures. **More than 8 ms: it is named** in the status bar, with a command to switch it off. **100 ms or more, three times in ten seconds of use: it is switched off**, and said so. Never in a debug build (a program can't see that it is one, so the app says it: `extensionLimits`), and a call during which the computer slept or the app was behind others doesn't count |
+| calculates for long on the window's thread | The letter's picture is out already. The one after it is late. The host measures. **More than 8 ms, three times in ten seconds: it is named** in the status bar, with a command to switch it off, until a minute went without. **100 ms or more, three times in ten seconds of use: it is switched off**, and said so. Never in a debug build (a program can't see that it is one, so `VELVET_PATIENT=1` says it, or `extensionLimits`), and a call during which the computer slept or the app was behind others doesn't count |
 | never comes back from a call | **The window hangs.** Nothing in the same process can end it. That is what a process of its own is for |
 
 A tab is shown before any extension is set up for a new editor: that happens after its first picture. A tab that was open keeps its
@@ -100,6 +102,8 @@ type EditorHost = {
   /** Ask again: what the answers hang on is another, though the text isn't. */
   readonly again: () => void;
 
+  /** Begins something that takes its time; what it throws is caught. */
+  readonly start: (work: () => Promise<void>) => void;
   readonly onEnd: (undo: () => void) => void;
   readonly over: () => bool;
 };
@@ -116,6 +120,7 @@ type Followed = {
   readonly typed: string;
   readonly carets: bool;
 };
+// (Each `Change` says by `author` which extension made it; "": the user.)
 
 interface Grip {
   /** At once, in the call. False: somebody else changed these letters, or it is over. */
@@ -144,7 +149,8 @@ type Documents = {
 };
 ```
 
-Saving waits for none of them.
+Saving waits for none of them. `changed` can't hang on a picture alone: an editor whose window is covered paints none, and a language server
+must not know an old text. It comes after the picture or after a while, whichever is first.
 
 ### Over the text
 

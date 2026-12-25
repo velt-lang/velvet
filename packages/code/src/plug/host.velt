@@ -4,7 +4,7 @@ import { Command, KeyChoice } from "../commands/command";
 import { fromOf, toOf } from "../edit/cursors";
 import { Editor } from "../editor";
 import { Edit } from "../text/change";
-import { guarded } from "./health";
+import { guarded, guardedWork } from "./health";
 import { ReadText } from "./read-text";
 import { Followed } from "./recent";
 
@@ -26,7 +26,11 @@ export type EditorCommand = {
   readonly run: () => void;
 };
 
-/** (An object of functions and no class: the compiler refuses `host.follow(() => host.edit(…))` where `follow` is a method.) */
+/**
+ * Keep nothing of it after its end (`onEnd`, `over`): it would keep the document too.
+ *
+ * (An object of functions and no class: the compiler refuses `host.follow(() => host.edit(…))` where `follow` is a method.)
+ */
 export type EditorHost = {
   /** To read only. */
   readonly text: ReadText;
@@ -46,6 +50,11 @@ export type EditorHost = {
   readonly follow: (told: (what: Followed) => void) => void;
   /** Commands and their keys: they take a key from the editor's own, and later ones from earlier ones. */
   readonly commands: (all: readonly EditorCommand[]) => void;
+  /**
+   * Begins something that takes its time. What it throws is caught, as everywhere. **Never leave a promise of your own to itself**: one
+   * that fails with nobody to catch it ends the whole app, and nothing here can hinder that.
+   */
+  readonly start: (work: () => Promise<void>) => void;
   /** Called when the extension goes, or the editor. At once, if that was already: it may have waited for something in its setup. */
   readonly onEnd: (undo: () => void) => void;
   /** It is gone: what waited for something needn't go on. */
@@ -64,7 +73,7 @@ export class Hosting {
   constructor(id: string, editor: Editor) {
     this.#id = id;
     this.#editor = editor;
-    const { after, document, session, view } = editor;
+    const { after, document, session, typing, view } = editor;
     this.host = {
       text: document,
       chosen: () => {
@@ -72,18 +81,26 @@ export class Hosting {
         return { from: fromOf(first), to: toOf(first) };
       },
       edit: (edits, version) =>
-        !this.#over && version === document.version && after.as(id, () => session.edit(edits)),
+        !this.#over &&
+        version === document.version &&
+        document.authors.as(id, () => session.edit(edits)),
       select: (from, to) => {
         if (!this.#over) {
-          const _ = after.as(id, () => {
+          // (What an input method composes is text first: its place would be lost.)
+          typing.finish();
+          const was = session.cursors;
+          const _ = document.authors.as(id, () => {
             session.select(from, to);
-            return false;
+            return !session.cursors.same(was);
           });
           view.reveal();
         }
       },
       follow: (told) => this.#onEnd(after.follow(id, told)),
       commands: (all) => this.#commands(all),
+      start: (work) => {
+        const _ = guardedWork(id, work);
+      },
       onEnd: (undo) => this.#onEnd(undo),
       over: () => this.#over,
     };
@@ -91,7 +108,7 @@ export class Hosting {
 
   #commands(all: readonly EditorCommand[]): void {
     const id = this.#id;
-    const { view } = this.#editor;
+    const { document, view } = this.#editor;
     const own = all.map((c): Command<Editor> => {
       const { run, when } = c;
       return {
@@ -102,12 +119,15 @@ export class Hosting {
           let can = true;
           const fine =
             when === undefined ||
-            guarded(id, view.focused, () => {
+            guarded(id, `when ${c.id}`, view.focused, () => {
               can = when();
             });
           return fine && can;
         },
-        run: (_) => guarded(id, view.focused, run),
+        run: (_) => {
+          document.authors.acts();
+          return guarded(id, `run ${c.id}`, view.focused, run);
+        },
       };
     });
     this.#onEnd(this.#editor.commands.add(own));
@@ -115,7 +135,7 @@ export class Hosting {
 
   #onEnd(undo: () => void): void {
     if (this.#over) {
-      const _ = guarded(this.#id, false, undo);
+      const _ = guarded(this.#id, "end", false, undo);
     } else {
       this.#undo.push(undo);
     }
@@ -128,7 +148,7 @@ export class Hosting {
     const all = this.#undo.toReversed();
     this.#undo = [];
     for (const undo of all) {
-      const _ = guarded(this.#id, false, undo);
+      const _ = guarded(this.#id, "end", false, undo);
     }
   }
 }

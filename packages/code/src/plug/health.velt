@@ -16,25 +16,34 @@ export type Trouble = {
 export const troubles: Signal<Trouble[]> = signal<Trouble[]>([]);
 
 /**
- * In ms. `named`: a call that takes longer is told of. `off`: one that does so three times within ten seconds is switched off.
- * Infinity: never, as in a debug build, where all is slow: a program can't find out by itself whether it is one.
+ * In ms. An extension of which three calls within ten seconds took longer than `named` is told of, and longer than `off` it is switched
+ * off. Infinity: never, as in a debug build, where all is slow. A program can't find out by itself whether it is one:
+ * `VELVET_PATIENT=1` says so.
  */
-export const extensionLimits: { named: f64; off: f64 } = { named: 8.0, off: 100.0 };
+export const extensionLimits: { named: f64; off: f64 } =
+  process.env.VELVET_PATIENT === "1"
+    ? { named: Infinity, off: Infinity }
+    : { named: 8.0, off: 100.0 };
 
 /** The clock that calls are measured by, in ms (tests have their own). */
 export const measuring: { now: () => f64 } = { now: () => performance.now() };
 
-/** So often in a row one may throw, and so often be far too slow within `WHILE` ms. */
+/** So often in a row one may throw, and so often be too slow within `WHILE` ms. */
 const MOST: i64 = 3;
 const WHILE: f64 = 10000.0;
+/** After so long without a slow call (ms) one isn't named any more. */
+const FINE: f64 = 60000.0;
 /** Nobody works for so long (ms): the computer slept meanwhile. */
 const SLEPT: f64 = 60000.0;
 
 class Health {
-  /** In a row. */
-  throws: i64 = 0;
-  /** When its calls were far too slow. */
+  /** In a row, by what was called: one thing that works says nothing of another that never does. */
+  readonly throws: Map<string, i64> = new Map<string, i64>();
+  /** When its calls were slow, and when far too slow. */
   slow: f64[] = [];
+  stuck: f64[] = [];
+  /** It is told of for being slow, and nothing worse. */
+  named: bool = false;
 }
 
 const all: Map<string, Health> = new Map<string, Health>();
@@ -73,46 +82,77 @@ export function switchOn(id: string): void {
   }
 }
 
-function threw(id: string, e: unknown): void {
+function threw(id: string, what: string, e: unknown): void {
   console.error(`The extension ${id} failed: ${e}`);
   const h = healthOf(id);
-  h.throws += 1;
-  if (h.throws >= MOST) {
+  const times = (h.throws.get(what) ?? 0) + 1;
+  h.throws.set(what, times);
+  if (times >= MOST) {
     switchOff(id, `it failed ${MOST} times in a row: ${e}`);
+  } else if (what === "setup") {
+    // (It adds nothing to that editor. Switched off and on again it gets another chance.)
+    tell(id, `it couldn't begin: ${e}`, false);
   }
+}
+
+/** Those of the last while, and one more. */
+function more(all: readonly f64[], at: f64): f64[] {
+  return [...all.filter((a) => at - a < WHILE), at];
 }
 
 function took(id: string, start: f64, ms: f64): void {
-  if (ms <= extensionLimits.named || ms > SLEPT) {
+  if (ms > SLEPT) {
     return;
   }
-  tell(id, `it held up the window for ${Math.round(ms)} ms`, false);
-  if (ms < extensionLimits.off) {
+  if (ms <= extensionLimits.named) {
+    const h = all.get(id);
+    if (h !== undefined && h.named && start - (h.slow.at(-1) ?? 0.0) > FINE) {
+      h.named = false;
+      const off = isOff(id);
+      troubles.value = troubles.peek().filter((t) => t.id !== id || off);
+    }
     return;
   }
   const h = healthOf(id);
-  h.slow = [...h.slow.filter((at) => start - at < WHILE), start];
+  h.slow = more(h.slow, start);
   if (h.slow.length >= MOST) {
-    switchOff(id, `it held up the window ${MOST} times, for ${Math.round(ms)} ms at last`);
+    tell(id, `it holds up the window, for ${Math.round(ms)} ms at last`, false);
+    h.named = true;
+  }
+  if (ms >= extensionLimits.off) {
+    h.stuck = more(h.stuck, start);
+    if (h.stuck.length >= MOST) {
+      switchOff(id, `it held up the window ${MOST} times, for ${Math.round(ms)} ms at last`);
+    }
   }
 }
 
-/** Calls something of extension `id`. False: it threw. `used`: the user is in the window, so that its time counts. */
-export function guarded(id: string, used: bool, work: () => void): bool {
+/**
+ * Calls something of extension `id`. False: it threw. `what`: which of its functions, for the count. `used`: the user is in the
+ * window, so that its time counts.
+ */
+export function guarded(id: string, what: string, used: bool, work: () => void): bool {
   const start = measuring.now();
   let fine = true;
   try {
     work();
-    const h = all.get(id);
-    if (h !== undefined) {
-      h.throws = 0;
-    }
+    const _ = all.get(id)?.throws.delete(what);
   } catch (e) {
     fine = false;
-    threw(id, e);
+    threw(id, what, e);
   }
   if (used) {
     took(id, start, measuring.now() - start);
   }
   return fine;
+}
+
+/** The same for what goes on by itself: a promise that fails with nobody to catch it would end the app. */
+export async function guardedWork(id: string, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+    const _ = all.get(id)?.throws.delete("start");
+  } catch (e) {
+    threw(id, "start", e);
+  }
 }
