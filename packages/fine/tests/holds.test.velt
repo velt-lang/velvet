@@ -1,0 +1,199 @@
+// fine: what holds of a prepared model, whatever is drawn of it.
+
+import { describe, expect, it } from "velt/test";
+import { vec3 } from "velvet-math";
+import { cutAt, cutBy, FineModel, Mesh, prepare, trianglesOf } from "../src/lib";
+import { nearestOn } from "../src/nearest";
+import { cracks } from "./closed";
+import { Random } from "./random";
+import { box, hills, ring, sheet } from "./shapes";
+
+/** Pieces of any cut there can be: of each group whose own pieces are all reached it is a chance whether what comes next is taken. */
+function anyCut(model: FineModel, random: Random, often: f64): i64[] {
+  let groups: i64 = 0;
+  for (const p of model.pieces) {
+    groups = p.group >= groups ? p.group + 1 : groups;
+  }
+  const ready = new Array<bool>(groups).fill(true);
+  const taken = new Array<bool>(groups).fill(false);
+  // Groups are numbered from the source up, so what a group is made of comes before it.
+  for (let g: i64 = 0; g < groups; g++) {
+    for (const p of model.pieces) {
+      if (p.group === g && p.made >= 0 && !taken[p.made]) {
+        ready[g] = false;
+      }
+    }
+    taken[g] = ready[g] && random.number() < often;
+  }
+  const out: i64[] = [];
+  for (const [i, p] of model.pieces.entries()) {
+    if ((p.made < 0 || taken[p.made]) && (p.group < 0 || !taken[p.group])) {
+      out.push(i as i64);
+    }
+  }
+  return out;
+}
+
+/** The least and the most triangles of 40 cuts, and their cracks. */
+function tryCuts(model: FineModel, seed: i64): { cracks: i64; least: i64; most: i64 } {
+  const random = new Random(seed);
+  let [bad, least, most]: [i64, i64, i64] = [0, 1 << 40, 0];
+  for (let i: i64 = 0; i < 40; i++) {
+    const tris = trianglesOf(model, anyCut(model, random, random.number(0.3, 1.0)));
+    bad += cracks(model.positions, tris);
+    const n = (tris.length as i64) / 3;
+    least = n < least ? n : least;
+    most = n > most ? n : most;
+  }
+  return { cracks: bad, least, most };
+}
+
+function count(model: FineModel, error: f64): i64 {
+  return (trianglesOf(model, cutAt(model, error)).length as i64) / 3;
+}
+
+describe("every cut", () => {
+  it("of a closed ring is closed", async () => {
+    const tried = tryCuts(await prepare(ring(64)), 1);
+    expect(tried.cracks).toBe(0);
+    expect(tried.least < 1000).toBe(true);
+    expect(tried.most > 5000).toBe(true);
+  });
+
+  it("is closed where the image has a seam", async () => {
+    const model = await prepare(ring(64, true));
+    expect(tryCuts(model, 2).cracks).toBe(0);
+    // And the seam gets simpler too: held as it was, 126 of its edges would be left.
+    expect(count(model, Infinity) < 400).toBe(true);
+  });
+
+  it("of a box with hard edges is closed, and its normals stay its sides'", async () => {
+    const model = await prepare(box(24));
+    expect(tryCuts(model, 3).cracks).toBe(0);
+    const top = trianglesOf(model, cutAt(model, 1e-6));
+    expect(top.length / 3 < 200).toBe(true);
+    for (let t: i64 = 0; t < (top.length as i64); t += 3) {
+      const [a, b, c] = [top[t] as i64, top[t + 1] as i64, top[t + 2] as i64];
+      const at = (list: readonly f32[], i: i64) => vec3(
+        list[i * 3] as f64,
+        list[i * 3 + 1] as f64,
+        list[i * 3 + 2] as f64,
+      );
+      const o = at(model.positions, a);
+      const n = (at(model.positions, b) - o).cross(at(model.positions, c) - o).normalized();
+      for (const k of [a, b, c]) {
+        expect(n.distanceTo(at(model.normals, k)) < 1e-6).toBe(true);
+      }
+    }
+  });
+
+  it("of a sheet is open at the sheet's own edge only", async () => {
+    const model = await prepare(hills(48));
+    const random = new Random(4);
+    // Its edge lies where x is 0 or 1, or z 0 or -1; an open edge has both its ends on one of these.
+    const outer = (a: string, b: string): bool => {
+      const [p, q] = [a.split(","), b.split(",")];
+      return (p[0] === q[0] && (p[0] === "0" || p[0] === "1")) ||
+        (p[2] === q[2] && (p[2] === "0" || p[2] === "-1"));
+    };
+    for (let i = 0; i < 20; i++) {
+      const tris = trianglesOf(model, anyCut(model, random, 0.8));
+      expect(cracks(model.positions, tris, outer)).toBe(0);
+      expect(cracks(model.positions, tris) > 0).toBe(true);
+    }
+  });
+
+  it("chosen from a place is closed", async () => {
+    const model = await prepare(ring(64));
+    const random = new Random(5);
+    for (let i = 0; i < 20; i++) {
+      const eye = random.vector(2.0);
+      const cut = cutBy(
+        model,
+        (error, ball) => error <= 0.02 * Math.max(eye.distanceTo(ball.center()) - ball.r, 0.0),
+      );
+      expect(cracks(model.positions, trianglesOf(model, cut))).toBe(0);
+      expect(cut.length > 1).toBe(true);
+    }
+  });
+});
+
+describe("errors and balls", () => {
+  it("only grow from a level to the next, and hold what is below", async () => {
+    for (const mesh of [ring(64, true), hills(48), box(16)]) {
+      const model = await prepare(mesh);
+      let tops: i64 = 0;
+      for (const p of model.pieces) {
+        expect(p.nextError >= p.error).toBe(true);
+        expect(p.nextError < Infinity ? p.into.holds(p.from) : p.group === -1).toBe(true);
+        tops += p.group < 0 ? 1 : 0;
+        for (const c of p.corners) {
+          const i = (c as i64) * 3;
+          const at = vec3(
+            model.positions[i] as f64,
+            model.positions[i + 1] as f64,
+            model.positions[i + 2] as f64,
+          );
+          expect(at.distanceTo(p.around.center()) <= p.around.r).toBe(true);
+          expect(at.distanceTo(p.from.center()) <= p.from.r).toBe(true);
+        }
+      }
+      expect(tops).toBe(1);
+    }
+  });
+
+  it("no corner of the source is farther from what is drawn than the error says", async () => {
+    const model = await prepare(ring(40));
+    for (const error of [0.02, 0.08, 0.3, 1.0]) {
+      const cut = cutAt(model, error);
+      let said = 0.0;
+      for (const i of cut) {
+        said = Math.max(said, model.pieces[i].error);
+      }
+      const tris = trianglesOf(model, cut);
+      const at = (c: i64) => vec3(
+        model.positions[c * 3] as f64,
+        model.positions[c * 3 + 1] as f64,
+        model.positions[c * 3 + 2] as f64,
+      );
+      let far = 0.0;
+      for (let c: i64 = 0; c < (model.positions.length as i64) / 3; c++) {
+        let near = Infinity;
+        for (let t: i64 = 0; t < (tris.length as i64); t += 3) {
+          const [i, j, k] = [tris[t] as i64, tris[t + 1] as i64, tris[t + 2] as i64];
+          near = Math.min(near, nearestOn(at(c), at(i), at(j), at(k)).distance);
+        }
+        far = Math.max(far, near);
+      }
+      console.log(`${error}: said ${said}, is ${far}, ${tris.length / 3} triangles`);
+      expect(far <= said).toBe(true);
+    }
+  });
+
+  it("counts what an image or a colour slides, also where nothing moves", async () => {
+    // A flat sheet: by its places alone two triangles show it.
+    const flat = await prepare(sheet(48, (u, v) => vec3(u, 0.0, -v), true));
+    const bent: Mesh = sheet(48, (u, v) => vec3(u, 0.0, -v), true);
+    const uvs = bent.uvs ?? [];
+    for (let i: i64 = 0; i < (uvs.length as i64); i += 2) {
+      const [u, v] = [uvs[i] as f64, uvs[i + 1] as f64];
+      uvs[i] = (u + 0.05 * Math.sin(u * 25.0) * Math.sin(v * 25.0)) as f32;
+    }
+    const waves = await prepare(bent);
+    expect(count(flat, 0.0001) < 200).toBe(true);
+    expect(count(waves, 0.0001) > 1500).toBe(true);
+    const painted: Mesh = sheet(48, (u, v) => vec3(u, 0.0, -v));
+    const colors: f32[] = [];
+    for (let i: i64 = 0; i < 49 * 49; i++) {
+      colors.push(i % 49 < 24 ? 0.0 : 1.0, 0.0, 0.0, 1.0);
+    }
+    painted.colors = colors;
+    const two = await prepare(painted);
+    // The line between the two colours is still where it was.
+    for (const c of trianglesOf(two, cutAt(two, 0.002))) {
+      expect(two.colors[(c as i64) * 4] === 0.0 || two.colors[(c as i64) * 4] === 1.0).toBe(true);
+    }
+    expect(count(two, 0.002) > 40).toBe(true);
+    expect(count(two, 0.002) < 1200).toBe(true);
+  });
+});
