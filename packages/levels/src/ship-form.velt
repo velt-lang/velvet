@@ -12,6 +12,7 @@
 
 import { Quat, Vec3 } from "velvet-math";
 import { BytesError, Reader, sumOf, Writer } from "./bytes";
+import { Cell } from "./cells";
 import { isId } from "./file-parts";
 import { Limits } from "./limits";
 
@@ -24,6 +25,8 @@ const START: i64 = 20;
 const NAME: i64 = 1024;
 const [KINDS, CELLS]: [i64, i64] = [4096, 4_000_000];
 const FARTHEST: f64 = 1.0e9;
+/** No box goes farther out than this. */
+export const EDGE: f64 = FARTHEST * 4.0;
 
 /** One cell in the head. */
 export type HeadCell = {
@@ -130,6 +133,9 @@ export function headBytes(head: Head): u8[] {
 
 /** Throws a `BytesError` when these bytes are no head, or say what can't be. */
 export function headFrom(bytes: readonly u8[], limits: Limits): Head {
+  if (bytes.length > limits.bytes) {
+    throw new BytesError(`it has ${bytes.length} bytes, and ${limits.bytes} may be`);
+  }
   const r = new Reader(bytes);
   if (r.left < START || r.whole(8) !== MAGIC) {
     throw new BytesError("these bytes are no shipped level");
@@ -167,9 +173,7 @@ export function headFrom(bytes: readonly u8[], limits: Limits): Head {
     const [grid, land] = [what / 2, what % 2 === 1];
     const [i, k] = [signedFrom(r), signedFrom(r)];
     const box: readonly [f64, f64, f64, f64] = [r.f64(), r.f64(), r.f64(), r.f64()];
-    if (
-      !(box[0] <= box[2] && box[1] <= box[3] && box.every((v) => Math.abs(v) <= FARTHEST * 4.0))
-    ) {
+    if (!(box[0] <= box[2] && box[1] <= box[3] && box.every((v) => Math.abs(v) <= EDGE))) {
       throw new BytesError(`the box of cell ${n} is none`);
     }
     const [at, length] = [r.count(1 << 40), r.count(limits.bytes)];
@@ -264,6 +268,31 @@ export function pieceFrom(
     rounds.push({ lines, sown });
   }
   r.done();
+  return rounds;
+}
+
+/** `pieceFrom` of a cell; that also throws when one of its things is outside of it. */
+export function pieceOf(
+  bytes: readonly u8[],
+  head: Head,
+  c: Pick<HeadCell, "grid" | "i" | "k" | "land" | "box">,
+  limits: Limits,
+): PieceRound[] {
+  const cell = new Cell(c.grid, c.i, c.k, c.land);
+  [cell.x0, cell.z0, cell.x1, cell.z1] = [c.box[0], c.box[1], c.box[2], c.box[3]];
+  const middle = middleOf(head.side, c.grid, c.i, c.k);
+  const inside = (x: f64, z: f64): void => {
+    // What 32 bits leave out is more the farther from the middle it is.
+    const off = Math.max(Math.abs(x - middle[0]), Math.abs(z - middle[1])) * 1.0e-6;
+    if (cell.distance(x, z) > 0.1 + off) {
+      throw new BytesError(`it has a thing at ${x}, ${z}, outside of it`);
+    }
+  };
+  const rounds = pieceFrom(bytes, head, middle, limits);
+  for (const { lines, sown } of rounds) {
+    lines.forEach((l) => inside(l.at.x, l.at.z));
+    sown.forEach((s) => s.rows.forEach((r) => r.x.forEach((x, i) => inside(x, r.z[i]))));
+  }
   return rounds;
 }
 
@@ -370,7 +399,8 @@ function whole(q: Quat): Quat {
 }
 
 function scaleOf(s: f64): f64 {
-  if (!(s >= 1.0 / FARTHEST && s <= FARTHEST)) {
+  // (In 32 bits the least and the most are a little beyond themselves.)
+  if (!(s >= 0.99 / FARTHEST && s <= FARTHEST * 1.01)) {
     throw new BytesError(`it has a thing ${s} times as large`);
   }
   return s;

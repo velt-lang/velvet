@@ -10,9 +10,9 @@ import { Limits, LIMITS } from "./limits";
 import { Line } from "./line";
 import { Sower } from "./placing";
 import { namesOf } from "./plan";
-import { Head, HeadCell, headFrom, middleOf, pieceFrom, PieceRows } from "./ship-form";
+import { Head, HeadCell, headFrom, pieceOf, PieceRows } from "./ship-form";
 import { Thrown } from "./sow";
-import { unload, WorldLevel } from "./world";
+import { WorldLevel } from "./world";
 import { LevelError, said, Wrong, Wrongs } from "./wrong";
 
 export type ShippedOptions<G> = {
@@ -25,12 +25,9 @@ export type ShippedOptions<G> = {
 /** What a level is shipped as: `levels/garden.head` and `levels/garden.cells`. */
 export const [HEAD, CELLS]: [string, string] = [".head", ".cells"];
 
-/** So much farther than the box says a thing may be, for what 32 bits leave out. */
-const NEARLY: f64 = 0.1;
-
 /**
  * Opens a level that `LevelPlan.ship` has made. Throws when its head can't be read, or was made for other kinds: nothing could come. A cell
- * that can't be read later is told in `Level.wrong`, and all others come.
+ * that can't be read later is told in `Level.wrong`, and all others come but those over land that can't be: `WorldLevel.missing`.
  */
 export async function openShipped<G>(
   name: string,
@@ -60,10 +57,12 @@ export async function openShipped<G>(
     byPlot.set(plots[n], c);
     c.lands.forEach((l) => plots[n].lands.push(plots[l]));
   });
+  /** Which cell an id was in last. */
+  const owners = new Map<string, Plot>();
   const fetch = (plot: Plot, ways: Ways<G>): void => {
     const cell = byPlot.get(plot);
     if (cell != null) {
-      const _ = load(name + CELLS, plot, cell, head, ways, read, limits);
+      const _ = load(name + CELLS, plot, cell, head, ways, owners, read, limits);
     }
   };
   return new WorldLevel<G>(
@@ -89,13 +88,17 @@ function plotOf(c: HeadCell): Plot {
   return plot;
 }
 
-/** Reads what is in a cell. When it can't be, that is told, and the cell is there with nothing in it. */
+/**
+ * Reads what is in a cell. When it can't be, that is told, and nothing of it comes. (A thing whose parent isn't in its file is left out
+ * without a word: no text gives such a file, and one that was damaged has another sum.)
+ */
 async function load<G>(
   file: string,
   plot: Plot,
   cell: HeadCell,
   head: Head,
   ways: Ways<G>,
+  owners: Map<string, Plot>,
   read: (name: string, part: { at: i64; length: i64 } | null) => Promise<readonly u8[]>,
   limits: Limits,
 ): Promise<void> {
@@ -109,39 +112,42 @@ async function load<G>(
     if (bytes.length !== length || sumOf(bytes, 0) !== cell.sum) {
       throw new BytesError("it is damaged: its length or its sum is another");
     }
-    fill(plot, bytes, head, ways, limits);
+    fill(plot, cell, bytes, head, ways, owners, limits);
+    plot.loaded = "yes";
   } catch (e) {
-    unload(plot);
     if (!plot.wanted) {
+      plot.loaded = "no";
       return;
     }
+    plot.loaded = "failed";
     const told = new Wrongs();
     const says = `the cell at ${plot.cell.i}, ${plot.cell.k} of grid ${plot.cell.grid} can't be read, and nothing of it is there: ${said(e)}`;
     told.add(new Wrong(file, 0, "", "", says));
     ways.tell(told);
   }
-  plot.loaded = "yes";
 }
 
 function fill<G>(
   plot: Plot,
+  its: HeadCell,
   bytes: readonly u8[],
   head: Head,
   ways: Ways<G>,
+  owners: Map<string, Plot>,
   limits: Limits,
 ): void {
   const { cell } = plot;
-  const rounds = pieceFrom(bytes, head, middleOf(head.side, cell.grid, cell.i, cell.k), limits);
-  const inside = (x: f64, z: f64): void => {
-    if (cell.distance(x, z) > NEARLY) {
-      throw new BytesError(`it has a thing at ${x}, ${z}, outside of it`);
-    }
-  };
   // (All of it first: of a piece with a mistake nothing stands.)
-  for (const { lines, sown } of rounds) {
-    lines.forEach((l) => inside(l.at.x, l.at.z));
-    sown.forEach((s) => s.rows.forEach((r) => r.x.forEach((x, i) => inside(x, r.z[i]))));
+  const rounds = pieceOf(bytes, head, its, limits);
+  for (const { lines } of rounds) {
+    for (const { from } of lines) {
+      const other = owners.get(from.id);
+      if (other != null && other !== plot && other.given.has(from.id)) {
+        throw new BytesError(`${from.id} is in two cells`);
+      }
+    }
   }
+  rounds.forEach((r) => r.lines.forEach((l) => owners.set(l.from.id, plot)));
   rounds.forEach(({ lines, sown }, d) => {
     const depth = d as i64;
     for (const l of lines) {

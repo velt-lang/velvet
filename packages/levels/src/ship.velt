@@ -8,18 +8,24 @@ import { Stand } from "./placing";
 import { Kind } from "./kind";
 import { GROUP, Line, ownText, SOW } from "./line";
 import {
+  EDGE,
   From,
   Head,
   HeadCell,
   headBytes,
+  headFrom,
   middleOf,
   pieceBytes,
   PieceLine,
+  pieceOf,
   PieceRound,
   PieceRows,
   PieceSown,
 } from "./ship-form";
-import { Wrong, Wrongs } from "./wrong";
+import { Limits } from "./limits";
+import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
+
+type Square = Pick<HeadCell, "grid" | "i" | "k" | "land" | "box">;
 
 /** A shipped level: two files. */
 export type Shipped = {
@@ -38,49 +44,139 @@ export function shipPlots<G>(
   kinds: readonly Kind<G>[],
   needs: readonly string[],
   ways: Ways<G>,
+  limits: Limits,
   told: () => readonly Wrong[],
 ): Shipped {
   const lands = plots.filter((p) => p.cell.land);
-  for (const p of lands) {
-    const maker = new CellMaker<G>(p, ways);
-    while (maker.slice() !== "through") {}
+  try {
+    for (const p of lands) {
+      const maker = new CellMaker<G>(p, ways);
+      while (maker.slice() !== "through") {}
+    }
+    const { head, cells } = written(plots, side, kinds, needs, ways, limits);
+    return { head, cells, wrong: told() };
+  } finally {
+    for (const p of lands.filter((l) => l.state === "whole")) {
+      const leaver = new CellLeaver<G>(p, ways);
+      while (leaver.slice() !== "through") {}
+    }
   }
+}
+
+function written<G>(
+  plots: readonly Plot[],
+  side: f64,
+  kinds: readonly Kind<G>[],
+  needs: readonly string[],
+  ways: Ways<G>,
+  limits: Limits,
+): { head: u8[]; cells: u8[] } {
   const order = plots.toSorted((a, b) => along(a, side) - along(b, side));
   const numbers = new Map<Plot, i64>();
   order.forEach((p, n) => numbers.set(p, n as i64));
   const writer = new PlotWriter<G>(kinds, ways);
-  const pieces: u8[] = [];
-  const cells: HeadCell[] = [];
-  for (const p of order) {
-    const { grid, i, k, land, x0, z0, x1, z1 } = p.cell;
-    const bytes = pieceBytes(writer.rounds(p), middleOf(side, grid, i, k));
-    cells.push({
-      grid,
-      i,
-      k,
-      land,
-      box: [x0, z0, x1, z1],
-      at: pieces.length as i64,
-      length: bytes.length as i64,
-      sum: sumOf(bytes, 0),
-      lands: p.lands.map((l) => numbers.get(l) ?? 0),
-    });
-    for (const b of bytes) {
-      pieces.push(b);
-    }
-  }
-  for (const p of lands) {
-    const leaver = new CellLeaver<G>(p, ways);
-    while (leaver.slice() !== "through") {}
-  }
+  const all = order.map((p) => writer.rounds(p));
   const head: Head = {
     side,
     kinds: kinds.map((k): [string, string] => [k.name, k.defaults]),
     files: writer.files,
     needs,
-    cells,
+    cells: [],
   };
-  return { head: headBytes(head), cells: pieces, wrong: told() };
+  const pieces: u8[] = [];
+  const cells = order.map((p, n): HeadCell => {
+    const { grid, i, k, land, x0, z0, x1, z1 } = p.cell;
+    // (What is larger than the world is seen from everywhere anyway.)
+    const edge = (v: f64): f64 => Math.max(-EDGE, Math.min(EDGE, v));
+    const box: readonly [f64, f64, f64, f64] = [edge(x0), edge(z0), edge(x1), edge(z1)];
+    const bytes = readable(all[n], { grid, i, k, land, box }, head, ways, limits);
+    const at = pieces.length as i64;
+    for (const b of bytes) {
+      pieces.push(b);
+    }
+    const lands = p.lands.map((l) => numbers.get(l) ?? 0);
+    const sum = sumOf(bytes, 0);
+    return { grid, i, k, land, box, at, length: bytes.length as i64, sum, lands };
+  });
+  const bytes = headBytes({ ...head, cells });
+  try {
+    const _ = headFrom(bytes, limits);
+  } catch (e) {
+    throw new LevelError(`the level can't be shipped, as its head couldn't be read: ${said(e)}`);
+  }
+  return { head: bytes, cells: pieces };
+}
+
+/** The piece of a cell without what a game couldn't read of it, which is told: found by reading it, as a game does. */
+function readable<G>(
+  rounds: readonly PieceRound[],
+  cell: Square,
+  head: Head,
+  ways: Ways<G>,
+  limits: Limits,
+): u8[] {
+  const middle = middleOf(head.side, cell.grid, cell.i, cell.k);
+  const fault = (some: readonly PieceRound[]): string => {
+    try {
+      const _ = pieceOf(pieceBytes(some, middle), head, cell, limits);
+      return "";
+    } catch (e) {
+      return said(e);
+    }
+  };
+  const bytes = pieceBytes(rounds, middle);
+  const whole = fault(rounds);
+  if (whole === "" && bytes.length <= limits.bytes) {
+    return bytes;
+  }
+  const told = new Wrongs();
+  const tell = (f: From, says: string): void => {
+    const file = head.files[f.file];
+    told.add(
+      new Wrong(
+        file,
+        f.line,
+        short(f.id),
+        "",
+        `it can't be shipped, nor what hangs on it: ${says}`,
+      ),
+    );
+  };
+  const out = new Set<string>();
+  const hangs = (f: From): bool => f.parent != null && out.has(f.parent);
+  const kept = rounds.map(
+    ({ lines, sown }): PieceRound => ({
+      lines: lines.filter((l) => {
+        const says = hangs(l.from) ? "" : fault([{ lines: [l], sown: [] }]);
+        if (says !== "") {
+          tell(l.from, says);
+        }
+        if (says !== "" || hangs(l.from)) {
+          const _ = out.add(l.from.id);
+          return false;
+        }
+        return true;
+      }),
+      sown: sown.filter((s) => {
+        const says = hangs(s.from) ? "" : fault([{ lines: [], sown: [s] }]);
+        if (says !== "") {
+          tell(s.from, says);
+        }
+        return says === "" && !hangs(s.from);
+      }),
+    }),
+  );
+  const rest = fault(kept);
+  const left = pieceBytes(kept, middle);
+  if (rest !== "" || left.length > limits.bytes) {
+    const says = rest === "" ? `it has ${left.length} bytes` : rest;
+    const where = `the cell at ${middle[0]}, ${middle[1]}`;
+    told.add(new Wrong(head.files[0] ?? "", 0, "", "", `${where} can't be shipped: ${says}`));
+    ways.tell(told);
+    return pieceBytes([], middle);
+  }
+  ways.tell(told);
+  return left;
 }
 
 /** Says of each cell what is in it, with the numbers of kinds and files for their names. */
