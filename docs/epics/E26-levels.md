@@ -128,18 +128,20 @@ A file of things that is used many times is a group, and is used as a kind is: `
 - **Limits,** known before anything is sown: a line a million places and a level its 4 million things, by the box around the area;
   the tiles around it count as well, so the smallest line has 144 and some 27,000 fill a level; 256 corners and 256 clearings; no
   edge that meets another. A line that is wrong sows nothing, as a wood without its clearing would stand in the house.
-- **Measured** (Linux, no graphics card, release by Cranelift, 9 m² each, 2 m apart; median in ms, without what the kind does):
+- **Measured** (Linux, no graphics card, release by Cranelift, 9 m² each, 2 m apart; median in ms; the same run again differs by up to a
+  third at 100,000). In the first four rows the kinds do nothing, in the last two each thing is a body of `physics`:
 
   | | 1,000 | 10,000 | 100,000 |
   |---|---|---|---|
-  | `sow` | 0.8 | 5.0 | 41 |
-  | While followed: another seed | 1.1 | 7.2 | 73 |
-  | A clearing dragged | 0.3 | 2.5 | 32 |
-  | The whole wood dragged | 0.3 | 2.4 | 32 |
+  | `sow` | 1.1 | 6.4 | 44 |
+  | While followed: another seed | 1.2 | 8.9 | 103 |
+  | The whole wood dragged | 0.3 | 2.9 | 61 |
+  | A clearing dragged, for a kind with `swap` | 0.07 | 0.36 | 3.5 |
+  | A clearing dragged over bodies, all laid anew | 5.3 | 67 | 952 |
+  | A clearing dragged over bodies, with `swap` | 0.08 | 0.38 | 3.7 |
 
-  By that a clearing is dragged within one picture up to some 50,000. Beyond that the next step is in the kinds: today a `many` of which one thing
-  comes or goes is made anew as a whole, which costs a forest more than all of the above. It would have to be told which went and which
-  came, and then only the tiles around the clearing's old and new place need a look.
+  What a clearing costs is one walk over the wood, as nothing of it is worked out twice while it stays where it is. Were that too much
+  one day, only the tiles around its old and new place need a look.
 - Sown things have no id. A tree that must be felled and stay so for one player is named by its line and its place, rounded to a
   hundredth of a metre: `w4n8cb@41.25,12.10`. Another rule in a later version then loses that entry and hits no other tree.
 - Places from a scan or another program are a file of bytes that a kind names, as it names a model.
@@ -174,7 +176,14 @@ const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, 
   `many` with 5,000 bodies gives them back over several pictures (at 0.8 µs each, 4 ms in one). A test counts bodies, objects and
   memory of the card before a cell came and after it went, for each kind of ours.
 - **While one edits,** `change: (door: Door, thing) => bool` in the options takes other values or another place; without it, or when it
-  gives false, the thing is made anew. Of a `many` one thing that is new or gone makes all of its cell anew.
+  gives false, the thing is made anew.
+- **A `many` lets some come and go** if it says `swap: (forest, gone, come, numbers) => bool`. Each of its things has a number as long as
+  it stands, at first its place in the lists of `make`. `gone` are the numbers that are free now, and the i-th of `come` gets
+  `numbers[i]`, free ones first; nobody else's changes. After it `goOn` is called again until it is through. Without `swap`, when it is
+  false, or when more than half is other, all are made anew; so they are when it throws, and that is told once. A kind that `asks` for
+  others is still made anew when these are other.
+- **The order of a `many` is a level's that was just made,** lines first as they stand and then what is sown. With `swap` it isn't kept
+  while one edits, so nothing in the game may hang on it.
 - **A kind that throws** ends with its own thing: that is told with file, line and id, left out, and let go if `make` was through.
 - **`needs`** names models, images and sounds; names, not paths: where the bytes come from is the packs' concern (#314). Everything a
   cell needs is asked for before any of its things is made. Until there are packs, `level.needs` only lists it.
