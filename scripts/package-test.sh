@@ -33,11 +33,17 @@ packs() {
 is() {
   if [ $code = "$2" ] && grep -qE -- "$3" "$work/said"; then echo "ok   $1"; else echo "FAIL $1: exit $code, not $2"; cat "$work/said"; bad=1; fi
 }
+# The licences in the package that was made last.
+licences() { tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/LICENCES.txt > "$work/said" 2>&1; code=$?; }
 all() {
   bad=0
   packs 2.35 libm.so.6 "" "$version"; is "a good one is packed" 0 'One-1.0.0-linux-x86_64.tar.gz'
   tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/one.desktop > "$work/said" 2>&1
   is "and says what it opens" 0 '^MimeType=audio/x-wav;$'
+  licences; [ $code = 0 ] && ! grep -q "Not as its makers released it" "$work/said"; code=$?
+  is "and of a library as its makers released it nothing else" 0 "^wgpu-native $version, "
+  packs 2.35 libm.so.6 "" "$version-small-blocks"; is "so is one with our own build of the graphics library" 0 'One-1.0.0-linux-x86_64.tar.gz'
+  licences; is "whose licences say what is changed in it" 0 "source of $version with one later change of their own"
   packs 2.36 libm.so.6 "" "$version"; is "one for newer systems isn't" 1 'needs glibc 2.36'
   packs 2.35 libm.so.6 "" "$version" 2.38; is "nor one whose graphics library is" 1 'libwgpu_native.so needs glibc 2.38'
   packs 2.35 libsome.so.1 "" "$version"; is "one with a library that may be missing isn't" 1 'may not have: libsome.so.1'
@@ -62,5 +68,8 @@ without linux.sh 'glibc=2.35' 'glibc=2.40'
 without linux.sh '|| return 0' '; return 0'
 without linux.sh 'names_no_folder' ':'
 without linux.sh 'm4a) ;;' 'm4a) types+="audio/mp4;" ;;'
+without common.sh '%-small-blocks' ''
+without common.sh 'ours=1' 'ours='
+without common.sh '[ -n "$ours" ]' 'true'
 without common.sh '[ "$has" = "$made" ]' 'true'
 exit $missed

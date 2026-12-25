@@ -142,6 +142,7 @@ In one file, `LICENCES.txt`, put together by the script from texts kept in `scri
 - Velvet: MIT or Apache 2.0. Velt's runtime and std: the same, with its `NOTICE` (parts from fdlibm, Arm, TypeScript) and mimalloc (MIT).
 - wgpu-native: MIT or Apache 2.0. Its archive has no licence text in it, and it is made of 67 Rust packages on Linux, 89 on all systems
   together: MIT, Apache 2.0, Zlib, BSD, ISC and Unicode, whose notices must be kept.
+  Where our own build of it goes along (Linux and Windows), the file says so, with the one later change of its makers that is in it.
 - The AppImage's start program: MIT, with libfuse (LGPL) and others inside.
 - Wayland's protocol files (MIT); dr_libs (public domain, only where sound is). FreeType, HarfBuzz and others are opened, not shipped.
 - The app's own: the city's people (MIT, with their `NOTICE.txt`).
