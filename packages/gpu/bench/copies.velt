@@ -1,0 +1,137 @@
+// bench/copies: what it costs to move an image from one texture's layer to another's on the card, with all its smaller sizes, and
+// whether a texture that may be copied from (`TextureUse.Read`) takes more memory or is slower to draw with. From the root:
+//   scripts/limit.pl 120 velt run --release --backend cranelift packages/gpu/bench/copies.velt [times]
+// "asked" is the processor's part of one copy, "done" from there until the card has done it, less what waiting alone takes.
+
+import {
+  adapterName,
+  Blend,
+  Format,
+  generateMips,
+  gpuMemory,
+  Pass,
+  Pipeline,
+  Sampler,
+  Shape,
+  submit,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "../src/lib";
+
+const TIMES = parseInt(process.argv[2] ?? "30") as i64;
+const LAYERS: i32 = 2;
+
+function median(all: f64[]): string {
+  const sorted = all.toSorted((a, b) => a - b);
+  return `${sorted[(sorted.length as i64) / 2].toFixed(3)} (best ${sorted[0].toFixed(3)})`;
+}
+
+function page(side: i32, more: i32): Texture {
+  const use = TextureUse.Sampled | TextureUse.Target | more;
+  const t = Texture.make({
+    width: side,
+    height: side,
+    format: Format.Rgba8Srgb,
+    use,
+    mips: 0,
+    layers: LAYERS,
+  });
+  const row = new Array<u8>((side as i64) * 4).fill(200);
+  for (let layer: i32 = 0; layer < LAYERS; layer++) {
+    const v = t.view({ layer });
+    for (let y: i32 = 0; y < side; y++) {
+      row[(y as i64) * 4] = (y & 255) as u8;
+      v.write(0, y, side, 1, row);
+    }
+    v.dispose();
+  }
+  generateMips(t);
+  submit();
+  waitForGpu();
+  return t;
+}
+
+/** One layer to another texture, level by level. */
+function move(from: Texture, to: Texture): void {
+  for (let mip: i32 = 0; mip < from.mips; mip++) {
+    const [a, b] = [from.view({ mip, layer: 1 }), to.view({ mip, layer: 0 })];
+    b.writeTexture(a);
+    a.dispose();
+    b.dispose();
+  }
+}
+
+const DRAW = `
+@group(0) @binding(0) var image: texture_2d_array<f32>;
+@group(0) @binding(1) var again: sampler;
+struct V { @builtin(position) at: vec4f, @location(0) uv: vec2f }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return V(vec4f(uv * 2.0 - 1.0, 0.0, 1.0), uv);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  var sum = vec4f(0.0);
+  for (var i = 0; i < 8; i++) { sum += textureSample(image, again, in.uv * (1.0 + f32(i)), i & 1); }
+  return sum / 8.0;
+}`;
+
+/** How long the card takes for a large picture that reads `image` eight times a pixel, in ms. */
+function drawn(image: Texture): string {
+  const target = Texture.create(2048, 2048, Format.Rgba8, TextureUse.Target);
+  const pipeline = Pipeline.render(DRAW, { format: Format.Rgba8, blend: Blend.None });
+  const again = new Sampler({ repeat: true, smoothMips: true });
+  const all = image.view({ shape: Shape.Array, layers: LAYERS, mips: image.mips });
+  const bound = pipeline.bind(0, [all, again]);
+  if (!timeGpu(true)) {
+    return "not timed";
+  }
+  const times: f64[] = [];
+  for (let i: i64 = 0; i < TIMES; i++) {
+    const pass = new Pass({
+      name: "copies/draw",
+      color: target,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    });
+    pass.pipeline(pipeline);
+    pass.bind(0, bound);
+    pass.draw(3);
+    pass.end();
+    submit();
+    waitForGpu();
+    for (const t of takeGpuTimes()) {
+      times.push(t.ms);
+    }
+  }
+  timeGpu(false);
+  return times.length === 0 ? "not timed" : median(times);
+}
+
+console.log(`${adapterName()}: ${TIMES} times each, in ms: median (best)`);
+for (const side of [512, 1024, 2048] as i32[]) {
+  waitForGpu();
+  const before = gpuMemory();
+  const plain = page(side, 0);
+  const middle = gpuMemory();
+  const read = page(side, TextureUse.Read);
+  const after = gpuMemory();
+  const [asked, done]: [f64[], f64[]] = [[], []];
+  for (let i: i64 = 0; i < TIMES; i++) {
+    waitForGpu();
+    const empty = performance.now();
+    waitForGpu();
+    const from = performance.now();
+    move(read, plain);
+    const said = performance.now();
+    waitForGpu();
+    asked.push(said - from);
+    done.push(performance.now() - said - (from - empty));
+  }
+  const size = ((side as f64) * (side as f64) * 4.0 * 4.0 / 3.0 / 1048576.0).toFixed(1);
+  console.log(`one image of ${size} MB: asked ${median(asked)}, done ${median(done)}`);
+  const [a, b] = [((middle - before) as f64) / 1048576.0, ((after - middle) as f64) / 1048576.0];
+  console.log(`  memory of ${LAYERS}: ${a.toFixed(1)} MB, with Read ${b.toFixed(1)} MB`);
+  console.log(`  drawn with: ${drawn(plain)}, with Read ${drawn(read)}`);
+}
