@@ -4,6 +4,7 @@
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   openSync,
   readFileBytesSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   statSync,
 } from "velt/fs";
 import { sha256Hex } from "velt/crypto";
-import { replaceFile } from "velvet-platform";
+import { held, replaceFile } from "velvet-platform";
 import { chooseThread } from "velvet-threads";
 
 /** None that is larger is opened. */
@@ -36,6 +37,8 @@ export type WasRead = {
   readonly stamp: Stamp;
   /** Why it can't be opened; "": it can. */
   readonly wrong: string;
+  /** Some of its lines end in "\r\n" and some in "\n". */
+  readonly mixed: bool;
 };
 
 /** What stands in a text for bytes that are none. */
@@ -58,7 +61,7 @@ function loses(path: string, text: string): bool {
 }
 
 function read(path: string): WasRead {
-  const refused = (wrong: string): WasRead => ({ text: "", stamp: NO_FILE, wrong });
+  const refused = (wrong: string): WasRead => ({ text: "", stamp: NO_FILE, wrong, mixed: false });
   try {
     const about = statSync(path);
     if (about.isDirectory() || about.size > LARGE) {
@@ -68,9 +71,13 @@ function read(path: string): WasRead {
     if (loses(path, text)) {
       return refused("it isn't text in UTF-8, and would be damaged when it is saved");
     }
+    const some = text.includes("\r");
+    if (some && /\r([^\n]|$)/.test(text)) {
+      return refused("some of its lines end in a lone \\r, which would be lost when it is saved");
+    }
     // (When and how large as it was before: what is written meanwhile is seen at the next look.)
     const stamp: Stamp = { time: about.mtimeMs, size: about.size as f64, print: printOf(text) };
-    return { text, stamp, wrong: "" };
+    return { text, stamp, wrong: "", mixed: some && /(^|[^\r])\n/.test(text) };
   } catch (e) {
     return refused(`${e}`);
   }
@@ -144,7 +151,8 @@ export type Written = {
 };
 
 function write(path: string, text: string, known: Stamp): Written {
-  const now = look(path, known);
+  // (Read in any case: on some disks two changes within two seconds have the same time.)
+  const now = look(path, known.print === NOWHERE ? known : { ...known, time: -1.0 });
   const print = printOf(text);
   if (now.is === "another" && now.stamp.print !== print) {
     return { is: "another", text: now.text, stamp: now.stamp, wrong: now.wrong };
@@ -168,15 +176,59 @@ function write(path: string, text: string, known: Stamp): Written {
   }
 }
 
+/** `locks`: a folder, the same for all editors; "": none. */
+export type ToWrite = {
+  readonly path: string;
+  readonly text: string;
+  readonly known: Stamp;
+  readonly locks: string;
+};
+
+/** So long an editor waits for another that writes, in ms, and so long between two looks. */
+const PATIENCE = 10000.0;
+const LOOKS = 10;
+
+/**
+ * Nobody else may write the file until this is let go: whoever comes later sees then that it is another. Null: it lasts too long.
+ * The locks are few, and shared by files: they stay, as one that is deleted could be had by two.
+ */
+async function alone(path: string, locks: string): Promise<(() => void) | null> {
+  const end = performance.now() + PATIENCE;
+  const file = existsSync(path) ? realpathSync(path) : path;
+  mkdirSync(locks, { recursive: true });
+  const lock = `${locks}/${sha256Hex(file).slice(0, 2)}`;
+  for (;;) {
+    const letGo = held(lock);
+    if (letGo !== null || performance.now() > end) {
+      return letGo;
+    }
+    await sleep(LOOKS);
+  }
+}
+
 /** Puts `text` in the place of the file, whole or not at all, if that is still what is `known` of it. */
 export async function writing(
-  path: string,
-  text: string,
-  known: Stamp,
+  { path, text, known, locks }: ToWrite,
   runs: shared<Atomic<i64>>,
 ): Promise<Written> {
   try {
-    return write(path, text, known);
+    let letGo: (() => void) | null = null;
+    if (locks !== "") {
+      try {
+        letGo = await alone(path, locks);
+      } catch {
+        // (No lock can be had there. Better saved without one than not at all.)
+        letGo = () => {};
+      }
+      if (letGo === null) {
+        return { is: "wrong", text: "", stamp: known, wrong: "another program is writing it" };
+      }
+    }
+    try {
+      return write(path, text, known);
+    } finally {
+      letGo?.();
+    }
   } finally {
     runs.add(-1);
   }
@@ -195,7 +247,7 @@ export async function lookThere(all: Known[]): Promise<Looked[]> {
 }
 
 /** `writing`, there. */
-export async function writeThere(path: string, text: string, was: Stamp): Promise<Written> {
+export async function writeThere(to: ToWrite): Promise<Written> {
   const { worker, runs } = chooseThread();
-  return await spawn(writing(path, text, was, runs), { worker });
+  return await spawn(writing(to, runs), { worker });
 }

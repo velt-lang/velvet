@@ -3,9 +3,11 @@
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
   readDirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "velt/fs";
@@ -14,6 +16,7 @@ import { describe, expect, it } from "velt/test";
 import { Stage } from "velvet";
 import { CodeDocument } from "velvet-code";
 import { Bench } from "../src/lib";
+import { readThere, writeThere } from "../src/disk";
 import { App, click, hit, until } from "./fixture";
 
 const README = "# Shop\n";
@@ -230,6 +233,56 @@ describe("a file that is saved", () => {
   });
 });
 
+describe("two editors that save a file at once", () => {
+  it("don't both hear that it was written", async () => {
+    const folder = `${tmpdir()}/velvet-workbench-${process.pid}-at-once`;
+    mkdirSync(folder, { recursive: true });
+    const path = `${folder}/a.txt`;
+    writeFileSync(path, "first");
+    let { stamp: known } = await readThere(path);
+    const long = "long ".repeat(100000);
+    for (let i = 0; i < 20; i++) {
+      const both = ["one", "two"].map(
+        (who) => writeThere({ path, text: `${long}${who} ${i}`, known, locks: `${folder}/locks` }),
+      );
+      const [one, two] = [await both[0], await both[1]];
+      expect([one.is, two.is].sort()).toEqual(["another", "written"]);
+      known = one.is === "written" ? one.stamp : two.stamp;
+      expect(readFileSync(path)).toBe(`${long}${one.is === "written" ? "one" : "two"} ${i}`);
+    }
+    rmSync(folder, { recursive: true });
+  });
+
+  it("see a change of the same size in the same moment", async () => {
+    const path = `${tmpdir()}/velvet-workbench-${process.pid}-moment`;
+    writeFileSync(path, "one");
+    const { stamp } = await readThere(path);
+    writeFileSync(path, "two");
+    // As a disk says it that counts in steps of two seconds.
+    const known = { ...stamp, time: statSync(path).mtimeMs };
+    expect((await writeThere({ path, text: "mine", known, locks: "" })).is).toBe("another");
+    expect(readFileSync(path)).toBe("two");
+    rmSync(path);
+  });
+});
+
+describe("lines that end in different ways", () => {
+  it("are told of, and a lone \\r isn't opened", async () => {
+    const app = new App("ends");
+    const { bench } = app;
+    const [mixed, lone] = [app.path("mixed.txt"), app.path("lone.txt")];
+    writeFileSync(mixed, "one\r\ntwo\n");
+    writeFileSync(lone, "one\r\nbar\rred\r\n");
+    expect(await bench.open(app.path("src/parts/window.ts"))).toBe(true);
+    expect(bench.said.value).toBe("");
+    expect(await bench.open(mixed)).toBe(true);
+    expect(bench.said.value).toContain("mixed.txt end in two ways");
+    expect(await bench.open(lone)).toBe(false);
+    expect(bench.said.value).toContain("a lone \\r");
+    app.end();
+  });
+});
+
 describe("a file that others change", () => {
   it(
     "is read anew where nothing was changed here, the caret at its place, and undo goes back",
@@ -301,7 +354,8 @@ describe("a file that others change", () => {
     // (Nobody has looked yet: the save itself does.)
     const saving = bench.save();
     await until(s, () => s.heard().includes("README.md is another on the disk now"));
-    hit(s, "escape");
+    // One Enter in passing loses nothing.
+    hit(s, "enter");
     expect(await saving).toBe(false);
     expect(readFileSync(path)).toBe("Theirs\n");
     const again = bench.save();
@@ -309,6 +363,16 @@ describe("a file that others change", () => {
     click(s, 'button "Save Mine"');
     expect(await again).toBe(true);
     expect(readFileSync(path)).toBe(`x${README}`);
+    const document = documentOf(bench, path);
+    expect(document.text).toBe(`x${README}`);
+    expect(document.dirty).toBe(false);
+    // Theirs can be had again, and after it what was here before.
+    s.edit("undo");
+    expect(document.text).toBe("Theirs\n");
+    s.edit("undo");
+    expect(document.text).toBe(`x${README}`);
+    s.edit("undo");
+    expect(document.text).toBe(README);
     s.dispose();
     app.end();
   });
@@ -393,6 +457,43 @@ describe("a copy that comes back", () => {
       expect(await bench.rest()).toBe("");
       next.end();
     }
+    rmSync(keeps, { recursive: true });
+  });
+
+  it("isn't lost by a tab that was closed before its turn", async () => {
+    const keeps = `${tmpdir()}/velvet-workbench-${process.pid}-keeps-turn`;
+    const one = new App("turn", keeps);
+    const s = one.stage();
+    const names = ["package.json", "README.md"];
+    for (const name of names) {
+      await write(s, one.bench, one.path(name), "x");
+    }
+    expect(await one.bench.rest()).toBe("");
+    s.dispose();
+    one.end();
+    const next = new App("turn", keeps);
+    const { bench } = next;
+    const paths = names.map((n) => next.path(n));
+    const copies = (): i64 =>
+      readDirSync(keeps)
+        .flatMap((f) => readDirSync(`${keeps}/${f}`))
+        .filter((n) => n !== "lock").length;
+    expect(copies()).toBe(2);
+    const coming = bench.restore();
+    // Both are closed while the copies are on their way.
+    for (const path of paths) {
+      const opening = bench.open(path);
+      const _ = bench.close(bench.group.value, path);
+      const _o = await opening;
+      expect(copies()).toBe(2);
+    }
+    await coming;
+    for (const path of paths) {
+      expect(documentOf(bench, path).text.startsWith("x")).toBe(true);
+      expect(bench.group.value.tabs.value).toContain(path);
+    }
+    expect(await bench.rest()).toBe("");
+    next.end();
     rmSync(keeps, { recursive: true });
   });
 

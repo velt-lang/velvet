@@ -11,6 +11,7 @@ import {
   NOWHERE,
   readThere,
   Stamp,
+  ToWrite,
   WasRead,
   writeThere,
   Written,
@@ -38,6 +39,8 @@ class Opened {
   stamp: Stamp;
   other: Other | null = null;
   saving: Promise<string> | null = null;
+  /** Its lines ended in two ways when it was read. */
+  mixed: bool = false;
   /** The document's `state` when its text was the file's. */
   #same: i64;
 
@@ -71,13 +74,22 @@ export class OpenFiles {
 
   /** Where texts that aren't saved have copies; null: nowhere. */
   readonly #keep: Safekeep | null;
+  readonly #locks: string;
   /** (Fields, as the compiler takes every closure of the app for one that goes to another thread else: docs/velt-gaps.md.) */
   readonly #readThere: (path: string) => Promise<WasRead> = readThere;
   readonly #lookThere: (all: Known[]) => Promise<Looked[]> = lookThere;
-  readonly #writeThere: (path: string, text: string, was: Stamp) => Promise<Written> = writeThere;
+  readonly #writeThere: (to: ToWrite) => Promise<Written> = writeThere;
   #looks: bool = false;
+  /** Files whose copies are on their way into them (`bring`): until then nothing here may touch those. */
+  #waits: string[] = [];
 
-  constructor(languageOf: (path: string, first: string) => string, keep: Safekeep | null = null) {
+  /** `locks`: a folder for what keeps two editors from writing one file at once. */
+  constructor(
+    languageOf: (path: string, first: string) => string,
+    keep: Safekeep | null = null,
+    locks: string = "",
+  ) {
+    this.#locks = locks;
     this.#languageOf = languageOf;
     this.#keep = keep;
   }
@@ -89,6 +101,11 @@ export class OpenFiles {
   /** What is on the disk in place of what the text here was made from; null: nothing else, or it isn't known yet. */
   other(path: string): Other | null {
     return this.#open.get(path)?.other ?? null;
+  }
+
+  /** Its lines end in two ways: saved, they will all end in one. */
+  mixed(path: string): bool {
+    return this.#open.get(path)?.mixed ?? false;
   }
 
   /** The paths of those that aren't saved. */
@@ -115,9 +132,9 @@ export class OpenFiles {
   /** Whatever fails is a reason, never thrown: else the file would be on its way for ever. */
   async #read(path: string): Promise<string> {
     try {
-      const { text, stamp, wrong }: WasRead = await this.#readThere(path);
+      const { text, stamp, wrong, mixed }: WasRead = await this.#readThere(path);
       if (wrong === "") {
-        const _ = this.#make(path, text, text, stamp);
+        this.#make(path, text, text, stamp).mixed = mixed;
       }
       return wrong;
     } catch (e) {
@@ -145,7 +162,7 @@ export class OpenFiles {
   /** What isn't saved has a copy soon, and what is has none. */
   #copy(path: string): void {
     const o = this.#open.get(path);
-    if (o !== undefined) {
+    if (o !== undefined && !this.#waits.includes(path)) {
       this.#keep?.changed(path, o.document, o.stamp.print);
     }
   }
@@ -160,6 +177,7 @@ export class OpenFiles {
    */
   async bring({ path, text, print }: Left): Promise<string> {
     const wrong = await this.open(path);
+    this.#waits = this.#waits.filter((p) => p !== path);
     if (wrong !== "" && this.get(path) === null && await this.#isThere(path)) {
       return wrong;
     }
@@ -191,6 +209,11 @@ export class OpenFiles {
       await this.#lookAt([{ path, stamp: o.stamp }]);
     }
     return "";
+  }
+
+  /** Copies of these come soon. */
+  expect(paths: string[]): void {
+    this.#waits = paths;
   }
 
   async #isThere(path: string): Promise<bool> {
@@ -293,8 +316,8 @@ export class OpenFiles {
     const o = this.#open.get(path);
     const other = o?.other ?? null;
     if (o !== undefined && other !== null) {
-      o.other = null;
-      o.stamp = other.stamp;
+      // (Undo has theirs then, however it goes on. One that is no text can't be had.)
+      o.has(other.stamp, other.wrong === "" ? o.document.passOver(other.text) : -1);
       this.#copy(path);
       this.#tell();
     }
@@ -333,7 +356,7 @@ export class OpenFiles {
     const [state, text] = [document.state, document.saved];
     let done: Written = { is: "wrong", text: "", stamp: o.stamp, wrong: "" };
     try {
-      done = await this.#writeThere(path, text, o.stamp);
+      done = await this.#writeThere({ path, text, known: o.stamp, locks: this.#locks });
     } catch (e) {
       return `${e}`;
     }
@@ -358,6 +381,13 @@ export class OpenFiles {
     }
   }
 
+  /** What isn't saved has its copy again, after `giveUp`. */
+  keepAgain(): void {
+    for (const path of this.unsaved) {
+      this.#copy(path);
+    }
+  }
+
   /** What isn't saved needs no copy any more: nobody wants it. */
   giveUp(): void {
     for (const path of this.unsaved) {
@@ -368,7 +398,9 @@ export class OpenFiles {
   /** What isn't saved is lost: ask first. */
   forget(path: string): void {
     const _ = this.#open.delete(path);
-    this.#keep?.drop(path);
+    if (!this.#waits.includes(path)) {
+      this.#keep?.drop(path);
+    }
   }
 }
 
