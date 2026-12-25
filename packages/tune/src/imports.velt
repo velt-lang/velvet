@@ -1,0 +1,150 @@
+// tune (internal): the imports of a file: which there are, bringing one that is missing, and taking it out again.
+
+import { Span } from "./span";
+
+/** A name and the module that it comes from, as "Button" of "velvet-kit". */
+export type Need = { readonly name: string; readonly from: string };
+
+export type Import = {
+  readonly from: string;
+  readonly names: string[];
+  /** Between its braces. */
+  readonly list: Span;
+  readonly end: i64;
+};
+
+/** What `needs` take: the texts to put in, each where it stands now, and which of them weren't there. */
+export type Brought = { readonly puts: { at: Span; text: string }[]; readonly added: Need[] };
+
+/** The longest line that `velt fmt` leaves as it is. */
+const WIDE: i64 = 100;
+
+export function importsOf(text: string, code: string): Import[] {
+  const all: Import[] = [];
+  for (const m of code.matchAll(/^import \{([^}]*)\} from "( *)";/gm)) {
+    const at = m.index as i64;
+    const [open, end] = [at + 8, at + (m[0].length as i64)];
+    const close = open + ((m[1] ?? "").length as i64);
+    const names = text
+      .slice(open, close)
+      .split(",")
+      .map((n) => n.trim())
+      .filter((n) => n !== "");
+    const from = text.slice(end - 2 - ((m[2] ?? "").length as i64), end - 2);
+    all.push({ from, names, list: { from: open, to: close }, end });
+  }
+  return all;
+}
+
+/** An import of these names, in the form of `velt fmt`. */
+function importOf(names: string[], from: string): string {
+  const short = `import { ${names.join(", ")} } from "${from}";`;
+  return short.length <= WIDE
+    ? short
+    : `import {\n${names.map((n) => `  ${n},\n`).join("")}} from "${from}";`;
+}
+
+/** What the lines of `text` end with; of both, what most of them do. */
+export function endOf(text: string): string {
+  const [lines, returns] = [text.split("\n").length, text.split("\r\n").length];
+  return (returns - 1) * 2 > lines - 1 ? "\r\n" : "\n";
+}
+
+/**
+ * Whether `name` may be something else than what is imported by that name: it stands somewhere where it is neither a tag nor called.
+ */
+export function isOther(code: string, imports: Import[], name: string): bool {
+  for (const m of code.matchAll(new RegExp(`(</?|\\w+ +|)\\b${name}\\b(\\(?)`, "g"))) {
+    const at = m.index as i64;
+    if (imports.some((i) => at >= i.list.from - 1 && at < i.list.to)) {
+      continue;
+    }
+    const before = m[1] ?? "";
+    const isTag = before.startsWith("<");
+    const isCall = m[2] === "(" && (before === "" || before.startsWith("return "));
+    if (!isTag && !isCall) {
+      return true;
+    }
+  }
+  return new RegExp(
+    `\\b(const|let|var|function|class|type|enum|struct|interface) +${name}\\b`,
+  ).test(code);
+}
+
+/** What `needs` take at the top of the file; else why they can't be brought. */
+export function bring(text: string, code: string, needs: readonly Need[]): Brought | string {
+  const end = endOf(text);
+  const imports = importsOf(text, code);
+  const puts: { at: Span; text: string }[] = [];
+  const added: Need[] = [];
+  const modules = new Map<string, string[]>();
+  for (const need of needs) {
+    const have = imports.find((i) => i.names.includes(need.name));
+    const uses = new RegExp(`\\b${need.name}\\b`).test(code);
+    if (have === undefined ? uses : have.from !== need.from || isOther(code, imports, need.name)) {
+      return `${need.name} may be something else there.`;
+    }
+    if (have === undefined) {
+      added.push(need);
+      const names = modules.get(need.from) ?? [];
+      names.push(need.name);
+      modules.set(need.from, names);
+    }
+  }
+  const last = imports.at(-1);
+  for (const [from, names] of modules) {
+    const there = imports.find((i) => i.from === from);
+    const own = `import { ${names.join(", ")} } from "${from}";`;
+    if (there !== undefined) {
+      const { list } = there;
+      if (text.slice(list.from, list.to) !== code.slice(list.from, list.to)) {
+        return `There is a comment in the import from "${from}": write ${names.join(", ")} into it yourself.`;
+      }
+      const all = [...there.names];
+      for (const n of names) {
+        const at = all.findIndex((o) => o.toLowerCase() > n.toLowerCase());
+        const _ = all.splice(at < 0 ? all.length : at, 0, n);
+      }
+      const line = code.lastIndexOf("import", there.list.from) as i64;
+      const put = importOf(all, from).replaceAll("\n", end);
+      puts.push({ at: { from: line, to: there.end }, text: put });
+    } else if (last !== undefined) {
+      // Behind what is said of the last one, too.
+      const line = /^[^\r\n]*/.exec(text.slice(last.end))?.[0] ?? "";
+      const at = last.end + (line.length as i64);
+      const put = importOf(names.toSorted(), from).replaceAll("\n", end);
+      puts.push({ at: { from: at, to: at }, text: `${end}${put}` });
+    } else {
+      return `There is no import that this one could stand behind: write ${own} yourself.`;
+    }
+  }
+  return { puts, added };
+}
+
+/** `text` without those of `added` that nothing in it names any more. `codeOf`: a text without its comments and texts. */
+export function without(
+  text: string,
+  added: readonly Need[],
+  codeOf: (text: string) => string,
+): string {
+  let next = text;
+  for (const need of added) {
+    const code = codeOf(next);
+    const have = importsOf(next, code).find(
+      (i) => i.from === need.from && i.names.includes(need.name),
+    );
+    const uses = code.match(new RegExp(`\\b${need.name}\\b`, "g"))?.length ?? 0;
+    if (have === undefined || uses !== 1) {
+      continue;
+    }
+    const line = code.lastIndexOf("import", have.list.from) as i64;
+    const names = have.names.filter((n) => n !== need.name);
+    next =
+      names.length > 0
+        ? next.slice(0, line) +
+          importOf(names, need.from).replaceAll("\n", endOf(next)) +
+          next.slice(have.end)
+        : next.slice(0, line) + next.slice(next.indexOf("\n", have.end) + 1.0);
+  }
+  return next;
+}

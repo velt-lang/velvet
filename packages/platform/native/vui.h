@@ -2,7 +2,8 @@
 // here by the OS's callbacks and read by the Velt side, so no Velt code runs inside them except
 // the turn (`vui_run`'s callback), which runs the executor and the program's handlers.
 //
-// Every function belongs to the process's first thread, except `vui_wake` and those of files (`vui_file_…`).
+// Every function belongs to the process's first thread, except `vui_wake`, `vui_swapped`, `vui_swaps` and
+// those of files (`vui_file_…`).
 #ifndef VUI_H
 #define VUI_H
 
@@ -166,9 +167,14 @@ void vui_end(void);
 typedef void (*vui_turn)(void *context);
 void vui_run(vui_turn turn, void *context);
 void vui_stop(void);
-// Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape).
+// Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape). Before the first `vui_begin` it does
+// nothing; `vui_run` begins with a turn anyway.
 void vui_wake(void *context);
 void *vui_wake_fn(void);
+// `velt dev` has put new code into the program: counts it, and wakes the loop. Safe on any thread, never waits; also when no app runs.
+void vui_swapped(void);
+// How many times that was. On any thread.
+int64_t vui_swaps(void);
 // The clock of a frame's time and of input: seconds, from any moment.
 double vui_now(void);
 // 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).

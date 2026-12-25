@@ -1,0 +1,492 @@
+// What a custom element draws and a reader is to find: a chart that paints its bars itself, and things in it that are elements
+// without a box.
+import {
+  Custom,
+  customElement,
+  CustomPart,
+  customsAround,
+  elements,
+  Painting,
+  Place,
+  rgb,
+  signal,
+  Stage,
+  Tag,
+  UiEvent,
+} from "../src/lib";
+import { Reader } from "velvet-a11y";
+import { describe, expect, it } from "velt/test";
+import { heardText, inWindow, nodeOf } from "../src/heard";
+import { Element } from "../src/jsx-runtime";
+import { compared, looked } from "../src/telling";
+import { find, leavesNothing } from "./help";
+
+type Bar = { name: string; high: f64; press: bool };
+
+/** Where the bars were pressed. */
+const calls: string[] = [];
+
+/** What the last press was about, by its name. */
+let about = "";
+
+const press = (e: UiEvent): void => {
+  about = e.about === null ? "" : elements.label[e.about?.id ?? 0];
+  calls.push(`${e.x} ${e.y}, ${e.offsetX} ${e.offsetY}`);
+};
+
+/** How often a chart was asked. */
+let asked = 0;
+
+/** Bars side by side, each as wide as the others. */
+class Chart extends Custom {
+  bars: Bar[] = [];
+  #new: bool = true;
+  #width: f64 = 0.0;
+  #height: f64 = 0.0;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  override set(name: string, value: any): bool {
+    if (name !== "bars") {
+      return false;
+    }
+    this.bars = value as Bar[];
+    this.#new = true;
+    return true;
+  }
+
+  override changed(): bool {
+    return this.#new;
+  }
+
+  override paint(on: Painting): void {
+    [this.#new, this.#width, this.#height] = [false, on.width, on.height];
+    this.#each((bar, x, y, width, height) => {
+      on.scene.rect(on.x + x, on.y + y, width, height, rgb(0x3366cc));
+    });
+  }
+
+  #each(fn: (bar: Bar, x: f64, y: f64, width: f64, height: f64) => void): void {
+    const wide = this.#width / this.bars.length;
+    this.bars.forEach((bar, i) => {
+      const high = this.#height * bar.high;
+      fn(bar, wide * i, this.#height - high, wide, high);
+    });
+  }
+
+  override parts(): readonly CustomPart[] {
+    asked += 1;
+    const all: CustomPart[] = [];
+    this.#each((bar, x, y, width, height) => {
+      const key = bar.name === "?" ? undefined : bar.name.charCodeAt(0) as i64;
+      const part: CustomPart = { key, label: bar.name, value: bar.high, x, y, width, height };
+      // (A function has to stand in the literal: docs/velt-gaps.md.)
+      all.push(bar.press ? { ...part, onPress: (e) => press(e) } : part);
+    });
+    addFlags(this.place.id, all);
+    return all;
+  }
+}
+
+/** The flags in `id`, and those in them. */
+function addFlags(id: i32, all: CustomPart[]): void {
+  for (let c = elements.tree.first[id]; c >= 0; c = elements.tree.next[c]) {
+    const flag = elements.custom[c];
+    if (flag instanceof Flag && (flag as Flag).at >= 0.0) {
+      const f = flag as Flag;
+      all.push({ place: f.place, x: f.at, y: 5.0, width: 8.0, height: 8.0 });
+    }
+    addFlags(c, all);
+  }
+}
+
+/** Something in a chart: an element that has no box. */
+class Flag extends Custom {
+  at: f64 = 0.0;
+
+  constructor(place: Place) {
+    super(place);
+    expect(customsAround(place.id).at(-1) instanceof Chart).toBe(true);
+  }
+
+  override set(name: string, value: any): bool {
+    if (name !== "at") {
+      return false;
+    }
+    this.at = value as f64;
+    return true;
+  }
+}
+
+const CHART = new Tag("test-chart", (p: Place) => new Chart(p));
+const FLAG = new Tag("test-flag", (p: Place) => new Flag(p), { box: false });
+
+function chart(label: string | null, bars: Bar[], flags: Element[] = []): Element {
+  const names = ["bars", "style"];
+  const values: any[] = [bars, { width: 100.0, height: 50.0 }];
+  if (label !== null) {
+    names.push("role", "label");
+    values.push("img", label);
+  }
+  return customElement(CHART, names, values, [...flags], null);
+}
+
+const flag = (
+  label: string,
+  at: f64,
+  onPress: ((e: UiEvent) => void) | null,
+  inner: Element[] = [],
+): Element => customElement(
+  FLAG,
+  ["label", "at", "onPress"],
+  [label, at, onPress],
+  [...inner],
+  null,
+);
+
+/** Someone who listens to `s`, and its clock. */
+class Listener {
+  readonly s: Stage;
+  readonly reader: Reader = new Reader();
+  now: f64 = 100.0;
+  came: i64 = 0;
+
+  constructor(s: Stage) {
+    this.s = s;
+  }
+
+  /** The next frame, if one is due after `passed` seconds. */
+  frame(passed: f64): bool {
+    this.now += passed;
+    const due = this.s.update();
+    if (due) {
+      this.s.frame();
+    }
+    const bytes = this.s.told() ?? [];
+    this.came = bytes.length;
+    this.reader.take(bytes);
+    return due;
+  }
+
+  /** They heard all that one who begins to listen now hears. */
+  same(): void {
+    expect(heardText(this.reader)).toBe(this.s.heard());
+    expect(inWindow(this.reader.boxes())).toBe(this.s.heardBoxes());
+  }
+}
+
+describe("what a custom element shows", () => {
+  it("is in its node, one for each bar and for each element there, where it is drawn", () => {
+    leavesNothing(() => {
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view style={{ padding: 10.0 }}>
+          {chart(
+            "Sales",
+            [
+              { name: "May", high: 0.5, press: false },
+              { name: "June", high: 1.0, press: true },
+            ],
+            [flag("best", 60.0, press), flag("", 70.0, () => {}), flag("", 80.0, null)],
+          )}
+        </view>
+      ));
+      s.frame();
+      expect(s.heard()).toBe(`img "Sales"
+  button "best"
+  text "May" value 0.5
+  button "June" value 1`);
+      expect(s.heardBoxes()).toBe(`img "Sales" at 10, 10 is 100 x 50
+  button "best" at 70, 15 is 8 x 8
+  text "May" at 10, 35 is 50 x 25
+  button "June" at 60, 10 is 50 x 50`);
+      // One can be pressed, and nobody would know of it.
+      expect(s.unnamed().join()).toBe('button in img "Sales"');
+      expect(s.act("button", "June", "press")).toBe(true);
+      expect(about).toBe("");
+      expect(s.act("button", "best", "press")).toBe(true);
+      // (It has no box to be found by.)
+      expect(about).toBe("best");
+      expect(calls.join("; ")).toBe("85 35, 75 25; 74 19, 64 9");
+      for (const ask of ["focus", "menu", "setNumber"]) {
+        expect(s.act("button", "June", ask as ("focus" | "menu" | "setNumber"))).toBe(false);
+      }
+      expect(s.act("text", "May", "press")).toBe(false);
+      expect(s.act("text", "May", "show")).toBe(true);
+      s.dispose();
+    });
+  });
+
+  it("counts from what is around it when the element itself says nothing", () => {
+    leavesNothing(() => {
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view role="group" label="page" style={{ padding: 10.0 }}>
+          <view style={{ paddingTop: 7.0 }}>
+            {chart(null, [{ name: "May", high: 1.0, press: false }], [flag("best", 60.0, null)])}
+          </view>
+        </view>
+      ));
+      s.frame();
+      expect(s.heardBoxes()).toBe(`group "page" at 0, 0 is 200 x 77
+  group "best" at 70, 22 is 8 x 8
+  text "May" at 10, 17 is 100 x 50`);
+      s.dispose();
+    });
+  });
+
+  it("counts from the one it is in, and is disabled with the chart that draws it", () => {
+    leavesNothing(() => {
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view>
+          {chart("Sales", [], [flag("team", 60.0, null, [flag("best", 65.0, null)])])}
+          {customElement(
+            CHART,
+            ["bars", "style", "role", "label", "disabled"],
+            [
+              [{ name: "June", high: 1.0, press: true }],
+              { width: 100.0, height: 50.0 },
+              "img",
+              "Costs",
+              true,
+            ],
+            [],
+            null,
+          )}
+        </view>
+      ));
+      s.frame();
+      expect(s.heardBoxes()).toBe(`img "Sales" at 0, 0 is 100 x 50
+  group "team" at 60, 5 is 8 x 8
+    group "best" at 65, 5 is 8 x 8
+img "Costs" at 0, 50 is 100 x 50
+  button "June" at 0, 50 is 100 x 50`);
+      expect(s.heard()).toContain('button "June" value 1 disabled');
+      expect(s.act("button", "June", "press")).toBe(false);
+      s.dispose();
+    });
+  });
+
+  it(
+    "is asked for while somebody listens, four times a second at most, and once more at rest",
+    () => {
+      const [high, name, there] = [signal(0.5), signal("best"), signal(true)];
+      leavesNothing(() => {
+        const s = new Stage(200.0, 200.0, 1.0, () => (
+          <view>
+            {chart(
+              "Sales",
+              there.value
+                ? [
+                  { name: "May", high: high.value, press: false },
+                  { name: "June", high: 1.0, press: true },
+                ]
+                : [{ name: "May", high: high.value, press: false }],
+              there.value ? [flag(name.value, 60.0, null)] : [],
+            )}
+          </view>
+        ));
+        const l = new Listener(s);
+        s.clock = () => l.now;
+        s.frame();
+        asked = 0;
+        high.value = 0.6;
+        s.update();
+        s.frame();
+        expect(asked).toBe(0);
+        s.listened(true);
+        l.frame(0.0);
+        l.same();
+        const june = [...l.reader.nodes.keys()].find((n) => l.reader.name(n) === "June") ?? 0;
+        expect(june < 0).toBe(true);
+        expect(s.ask(june, "press")).toBe(true);
+        // A second of frames in which it grows.
+        l.frame(1.0);
+        asked = 0;
+        let updates = 0;
+        for (let i = 0; i < 60; i++) {
+          high.value += 0.005;
+          l.frame(1.0 / 60.0);
+          updates += l.came > 0 ? 1 : 0;
+        }
+        expect(asked >= 4 && asked <= 5).toBe(true);
+        expect(updates <= asked).toBe(true);
+        // Then it stands: one more frame comes for that, and no other.
+        let frames = 0;
+        for (let i = 0; i < 60; i++) {
+          frames += l.frame(1.0 / 60.0) ? 1 : 0;
+        }
+        expect(frames).toBe(1);
+        l.same();
+        // What moves by less than a point is no news, unless it goes on so.
+        const box = s.heardBoxes();
+        high.value += 0.01;
+        l.frame(1.0);
+        expect(l.reader.text().includes(`value ${high.value}`)).toBe(true);
+        expect(inWindow(l.reader.boxes())).toBe(box);
+        high.value += 0.015;
+        l.frame(1.0);
+        l.same();
+        name.value = "worst";
+        l.frame(1.0);
+        l.same();
+        name.value = "";
+        l.frame(1.0);
+        l.same();
+        name.value = "best";
+        l.frame(1.0);
+        l.same();
+        there.value = false;
+        s.update();
+        expect(s.ask(june, "press")).toBe(false);
+        l.frame(1.0);
+        l.same();
+        expect(l.reader.nodes.size).toBe(3);
+        expect(s.ask(june, "press")).toBe(false);
+        s.listened(false);
+        s.dispose();
+      });
+    },
+  );
+
+  it(
+    "is never one thing for another: two with one key, or one with none, are said in a test and not told",
+    () => {
+      const names = signal(["May", "June"]);
+      leavesNothing(() => {
+        const s = new Stage(200.0, 200.0, 1.0, () => (
+          <view>
+            {chart("Sales", names.value.map((name) => ({ name, high: 0.5, press: true })))}
+          </view>
+        ));
+        const l = new Listener(s);
+        s.clock = () => l.now;
+        s.frame();
+        s.listened(true);
+        l.frame(0.0);
+        l.same();
+        calls.length = 0;
+        const wrong = (): string => {
+          try {
+            return s.heard();
+          } catch (e) {
+            return e.message;
+          }
+        };
+        // (The key is the first letter's number, and "?" has none.)
+        for (const [all, says] of [
+          [["May", "March"], 'core: "Sales" gives two parts with the key 77'],
+          [["May", "?"], 'core: "Sales" gives a part with neither a key nor a place'],
+        ] as [string[], string][]) {
+          names.value = all;
+          l.frame(1.0);
+          expect(wrong()).toBe(says);
+          // A reader hears of the first one alone, and that is the one they press.
+          expect(heardText(l.reader)).toBe('img "Sales"\n  button "May" value 0.5');
+          const node = [...l.reader.nodes.keys()].find((n) => n < 0) ?? 0;
+          expect(s.ask(node, "press")).toBe(true);
+          expect(calls.pop()).toBe("25 37.5, 25 37.5");
+        }
+        s.dispose();
+      });
+    },
+  );
+
+  it("can't be pressed once it isn't shown, though that isn't told yet", () => {
+    const at = signal(10.0);
+    let pressed = 0;
+    leavesNothing(() => {
+      const up = (_: UiEvent): void => {
+        pressed += 1;
+      };
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view>{chart("Sales", [], [flag("best", at.value, up)])}</view>
+      ));
+      const l = new Listener(s);
+      s.clock = () => l.now;
+      s.frame();
+      s.listened(true);
+      l.frame(0.0);
+      // (The first change is asked for at once.)
+      at.value = 12.0;
+      l.frame(1.0);
+      const best = [...l.reader.nodes.keys()].find((n) => l.reader.name(n) === "best") ?? 0;
+      expect(s.ask(best, "press")).toBe(true);
+      at.value = -1.0;
+      l.frame(0.01);
+      expect(l.reader.nodes.has(best)).toBe(true);
+      expect(s.ask(best, "press")).toBe(false);
+      l.frame(1.0);
+      l.same();
+      expect(l.reader.nodes.has(best)).toBe(false);
+      expect(pressed).toBe(1);
+      s.dispose();
+    });
+  });
+
+  it(
+    "moves with its element at once, and costs one look for all of it in the frames between",
+    () => {
+      const [left, label] = [signal(10.0), signal<string | null>(null)];
+      leavesNothing(() => {
+        const flags: Element[] = [];
+        for (let i = 0; i < 20; i++) {
+          flags.push(flag(`flag ${i}`, i as f64, null));
+        }
+        const s = new Stage(200.0, 200.0, 1.0, () => (
+          <view style={{ paddingLeft: left.value }}>
+            {chart(label.value, [{ name: "May", high: 1.0, press: false }], flags)}
+          </view>
+        ));
+        const l = new Listener(s);
+        s.clock = () => l.now;
+        s.frame();
+        s.listened(true);
+        l.frame(0.0);
+        l.same();
+        for (const name of [null, "Sales"] as (string | null)[]) {
+          label.value = name;
+          l.frame(1.0);
+          l.same();
+          for (let i = 0; i < 5; i++) {
+            left.value += 10.0;
+            const [before, had] = [compared, looked];
+            l.frame(0.01);
+            expect(compared - before <= 2).toBe(true);
+            // In a chart that is told itself nothing is anywhere else: the window, and the chart.
+            expect(name === null || looked - had <= 2).toBe(true);
+            l.same();
+          }
+        }
+        s.dispose();
+      });
+    },
+  );
+
+  it("is another node when it comes back, and calls nobody who went", () => {
+    const names = signal(["May", "June"]);
+    leavesNothing(() => {
+      const s = new Stage(200.0, 200.0, 1.0, () => (
+        <view>{chart("Sales", names.value.map((name) => ({ name, high: 0.5, press: true })))}</view>
+      ));
+      const l = new Listener(s);
+      s.clock = () => l.now;
+      s.frame();
+      s.listened(true);
+      l.frame(0.0);
+      const may = () => [...l.reader.nodes.keys()].find((n) => l.reader.name(n) === "May") ?? 0;
+      const first = may();
+      names.value = ["August", "May"];
+      l.frame(1.0);
+      expect(may()).toBe(first);
+      names.value = ["August"];
+      l.frame(1.0);
+      names.value = ["May"];
+      l.frame(1.0);
+      l.same();
+      expect(may() < 0 && may() !== first).toBe(true);
+      expect(s.ask(first, "press")).toBe(false);
+      s.dispose();
+    });
+  });
+});
