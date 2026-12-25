@@ -68,7 +68,12 @@ for program in "$@"; do
   for ((run = 1; run <= ${RUNS:-3}; run++)); do
     copy=$work/$program-$run; export VELT_HOME=$work/home-$program-$run; mkdir -p "$copy" "$VELT_HOME"
     git -C "$tree" archive "$commit" | tar -xf - -C "$copy"; ln -s "$tree/third_party" "$copy/third_party"
-    build=(build ${file:+"$file"} --timings ${more[@]+"${more[@]}"}); began=$SECONDS
+    whole=$file
+    case $file in
+      # It only names the files of its tests: `velt test` makes a program of that, and `velt build` wants a main.
+      *.test.velt) whole=${file%.test.velt}-whole.velt; printf 'import "./%s";\nfunction main() {}\n' "$(basename "$file" .velt)" > "$copy/$folder/$whole" ;;
+    esac
+    build=(build ${whole:+"$whole"} --timings ${more[@]+"${more[@]}"}); began=$SECONDS
     step first "${build[@]}"; took=$((SECONDS - began))
     if [ $run = 1 ] || { [ $run = 2 ] && [ $took -lt "${TWICE:-120}" ]; }; then
       ! wanted again || step again "${build[@]}"
