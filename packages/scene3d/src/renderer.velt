@@ -26,7 +26,7 @@ import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
-import { chooseAll, drawnLook } from "./fine";
+import { asChosen, chooseAll, CHOSEN, chosenByCard, drawnLook, reachOf } from "./fine";
 import { nameOf } from "./formats";
 import { Kept } from "./kept";
 import { Runs } from "./levels";
@@ -49,7 +49,7 @@ import {
   surfaceShader,
 } from "./shader";
 import { ShadowMap } from "./shadows";
-import { Page } from "./store";
+import { NO_PART, runSteps, Step } from "./steps";
 import { prepareSurroundings } from "./surroundings";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
@@ -92,6 +92,8 @@ export type RendererOptions = {
   keepDepth?: bool;
   /** Pixels a fine model (`Geometry.fine`) may be off its source: 1 without it, up to twice that in a wide picture's corners. */
   fineError?: f64;
+  /** False: the processor chooses what is drawn of fine models, not the card. */
+  fineOnCard?: bool;
 };
 
 /** What the last `render` did. */
@@ -99,6 +101,7 @@ export type Stats = {
   /** Objects seen, and the draw calls for them. */
   objects: i64;
   draws: i64;
+  /** Without those of fine models that the card chose: only it knows how many. */
   triangles: i64;
   /** Bytes sent to the GPU. */
   sent: i64;
@@ -304,7 +307,10 @@ function surfaceOptions(look: i64, samples: i32): PipelineOptions {
 }
 
 function surfaceOf(look: i64, samples: i32): Recipe {
-  return { shader: surfaceShader(used(look), samples), options: surfaceOptions(look, samples) };
+  return {
+    shader: asChosen(look, surfaceShader(used(look), samples)),
+    options: surfaceOptions(look, samples),
+  };
 }
 
 /** What stands in for a surface whose own shader isn't ready. */
@@ -335,7 +341,7 @@ function casterOf(look: i64): Recipe {
     depthWrite: true,
     name: "scene3d/shadow",
   };
-  return { shader: casterShader(used(look)), options };
+  return { shader: asChosen(look, casterShader(used(look))), options };
 }
 
 /** How long the longest of the ways right, up and back is once `m` has made it another. */
@@ -352,31 +358,6 @@ struct Plan {
   readonly solid: i64;
   readonly triangles: i64;
 }
-
-/** A draw call that is ready: all that could go wrong with it has been done. */
-type Step = {
-  pipeline: Pipeline;
-  frame: Bindings;
-  page: Page;
-  corners: Bindings;
-  images: Bindings | null;
-  /** What a shader of the app's reads, and the group it is in; or null. */
-  own: Bindings | null;
-  ownGroup: i32;
-  indices: i32;
-  index: i32;
-  corner: i32;
-  first: i32;
-  count: i32;
-};
-
-const NO_PART = {
-  indices: 0 as i32,
-  index: 0 as i32,
-  corner: 0 as i32,
-  first: 0 as i32,
-  count: 0 as i32,
-};
 
 /** What a thing that draws itself is told, with what it stands on. */
 class Seeing extends Sight {
@@ -454,6 +435,7 @@ export class Renderer {
   /** `RendererOptions.fineError`: change it as you like. */
   fineError: f64;
   readonly #runs: Runs = new Runs();
+  readonly #fineOnCard: bool;
   #kit: Kit | null = null;
   #frame: i64 = 0;
   /** The same one for all, so that a picture takes no memory. */
@@ -474,6 +456,7 @@ export class Renderer {
     this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
     this.fineError = options.fineError ?? 1.0;
+    this.#fineOnCard = options.fineOnCard ?? true;
     if (this.#samples !== 1 && this.#samples !== 4) {
       throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
     }
@@ -567,9 +550,10 @@ export class Renderer {
     const [looks, casters] = [new Set<i64>(), new Set<i64>()];
     for (const b of world.batches.order) {
       const look = world.batches.look[b];
-      looks.add(drawnLook(world, b));
+      const card = this.#fineOnCard && chosenByCard(world, b, 1);
+      looks.add(drawnLook(world, b, card));
       if (world.hasShadows && (look & Look.Blend) === 0) {
-        casters.add(casterLook(look));
+        casters.add(casterLook(look) + (card ? CHOSEN : 0));
       }
     }
     // All are asked for at once, so that they are made beside each other. A pipeline is made once for the program:
@@ -744,7 +728,7 @@ export class Renderer {
     const waiting = this.stats.waiting;
     const { steps } = this.#plan(kit, world, map.list, memory, map);
     const pass = this.#begin({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
-    this.#run(pass, this.#steps, 0, steps);
+    runSteps(pass, this.#steps, 0, steps);
     pass.end();
     // Something isn't in it yet: again next time.
     map.due = this.stats.waiting !== waiting;
@@ -759,6 +743,7 @@ export class Renderer {
     const [batches, draws] = [world.batches, list.draws];
     let [n, solid, triangles]: [i64, i64, i64] = [0, 0, 0];
     const wait = this.#unready === Unready.Wait;
+    seenBy.fine.begin();
     for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
       const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
       const geometry = world.geometries.items[batches.geometry[b]];
@@ -767,10 +752,11 @@ export class Renderer {
       }
       const look = batches.look[b];
       const caster = seenBy instanceof ShadowMap;
+      const card = this.#fineOnCard && chosenByCard(world, b, count);
       let pipeline =
         caster
-          ? kit.casters.get(casterLook(look), wait)
-          : kit.surfaces.get(drawnLook(world, b), wait);
+          ? kit.casters.get(casterLook(look) | (card ? CHOSEN : 0), wait)
+          : kit.surfaces.get(drawnLook(world, b, card), wait);
       let plain = false;
       if (pipeline === null) {
         this.stats.waiting += 1;
@@ -780,7 +766,12 @@ export class Renderer {
           continue;
         }
       }
-      const spot = geometry.spot(kit.device);
+      const levels = geometry.levels;
+      // (What stands in for a shader that isn't ready takes the processor's choice.)
+      const tables =
+        card && !plain && levels !== null ? levels.tables(geometry.packed, kit.device) : null;
+      const chosen = tables === null ? null : seenBy.fine.of(b, tables, count as i64);
+      const spot = chosen === null ? geometry.spot(kit.device) : null;
       const m = batches.images[b];
       const [holes, bent] = [(look & Look.Holes) !== 0, (look & Look.Bones) !== 0];
       const material = m < 0 || plain ? null : world.materials.items[m];
@@ -790,36 +781,51 @@ export class Renderer {
       const ownGroup = ownGroupOf(drawn);
       const frame =
         seenBy instanceof ShadowMap
-          ? seenBy.bindings(pipeline, memory, holes, bent)
+          ? seenBy.bindings(pipeline, memory, holes, bent, chosen)
           : plain
             ? seenBy.plainly(pipeline, memory, bent)
-            : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
-      const corners = spot.page.bindings(pipeline, bent);
+            : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent, chosen);
+      const corners = tables?.corners(pipeline) ?? spot!.page.bindings(pipeline, bent);
       const images =
         material === null || !mapped ? null : memory.images(material, pipeline, caster);
       const own =
         shader === null
           ? null
           : memory.own((look & Look.Own) !== 0 ? material : null, shader, ownGroup, pipeline);
-      const [page, corner] = [spot.page, spot.corner as i32];
+      const [page, corner] = [spot?.page ?? null, (spot?.corner ?? 0) as i32];
       const runs = this.#runs;
       runs.clear();
-      const levels = geometry.levels;
-      if (levels === null) {
-        runs.add(0, spot.indices as i32, first, count);
-      } else {
+      if (chosen !== null) {
+        const by = seenBy.glance;
+        chosen.run(
+          memory.objects,
+          memory.epoch,
+          seenBy.seen,
+          first as i64,
+          count as i64,
+          reachOf(world, b),
+          by,
+        );
+        runs.add(0, 0, first, count);
+      } else if (levels !== null) {
         chooseAll(world, levels, list.seen, first, count, seenBy.glance, runs);
+      } else {
+        runs.add(0, (spot?.indices ?? 0) as i32, first, count);
       }
       for (let k: i64 = 0; k < runs.length; k++) {
-        const [index, indices] = [spot.index as i32 + runs.from[k], runs.count[k]];
+        const [index, indices] = [(spot?.index ?? 0) as i32 + runs.from[k], runs.count[k]];
         const [begin, objects] = [runs.first[k], runs.objects[k]];
         if (n === (steps.length as i64)) {
-          steps.push({ ...{ pipeline, frame, page, corners, images, own, ownGroup }, ...NO_PART });
+          steps.push({
+            ...{ pipeline, frame, page, chosen, corners, images, own, ownGroup },
+            ...NO_PART,
+          });
         }
         const s = steps[n];
         s.pipeline = pipeline;
         s.frame = frame;
         s.page = page;
+        s.chosen = chosen;
         s.corners = corners;
         s.images = images;
         s.own = own;
@@ -859,14 +865,14 @@ export class Renderer {
       dropDepth: !stage.read,
     });
     const steps = this.#steps;
-    this.#run(pass, steps, 0, plan.solid);
+    runSteps(pass, steps, 0, plan.solid);
     if (behind !== null) {
       // After what hides it, before what it is seen through.
       pass.pipeline(kit.sky);
       pass.bind(0, behind);
       pass.draw(3);
     }
-    this.#run(pass, steps, plan.solid, plan.steps);
+    runSteps(pass, steps, plan.solid, plan.steps);
     this.#ownWay(pass, false);
     pass.end();
     if (this.#soft > 0) {
@@ -909,31 +915,6 @@ export class Renderer {
     const made = new Pass(options);
     this.#pass = made;
     return made;
-  }
-
-  #run(pass: Pass, steps: readonly Step[], from: i64, end: i64): void {
-    for (let i = from; i < end; i++) {
-      const s = steps[i];
-      const before = i > from ? steps[i - 1] : null;
-      const other = before === null || before.pipeline !== s.pipeline;
-      if (other) {
-        pass.pipeline(s.pipeline);
-        pass.bind(0, s.frame);
-      }
-      if (other || before?.page !== s.page) {
-        pass.bind(1, s.corners);
-        pass.indices(s.page.indices);
-      }
-      const images = s.images;
-      if (images !== null && (other || before?.images !== images)) {
-        pass.bind(2, images);
-      }
-      const own = s.own;
-      if (own !== null && (other || before?.own !== own)) {
-        pass.bind(s.ownGroup, own);
-      }
-      pass.drawIndexed(s.indices, s.count, s.index, s.corner, s.first);
-    }
   }
 
   /** Frees its memory now, not when nothing uses it any more; the next `render` makes it again. */
