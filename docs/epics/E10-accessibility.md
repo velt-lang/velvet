@@ -48,7 +48,8 @@ the kit's `RadioGroup`, and who uses them. The old spelling is then an error of 
 <view role="button" label="Red" onPress={() => pick(RED)} style={swatch(RED)} />
 ```
 
-For later: that a reader can ask for row n of a list or table that doesn't exist yet.
+A reader can ask a list or table for row n though that doesn't exist yet: "show it" of the list, with the row, counted from 1
+(`VUI_ASK_SHOW`, b; 0 is the list itself). It is there after the next picture. No adapter asks so yet.
 
 **A table** needs no names of its own: its `count` is its rows, a row's `index` is which one, a row's `count` is its columns
 and a cell's `index` is its column. So rows and columns that don't exist yet are counted too.
@@ -282,7 +283,7 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 |---|---|---|---|---|---|
 | 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 | **done** (#120) |
 | 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 | **done** (#120; version 3 with the keys: #134) |
-| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **half**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. `announce`, and lists make a page more while somebody listens. Missing: a row that doesn't exist yet, and custom elements (8) |
+| 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **done**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. `announce`, and lists make a page more while somebody listens. A list's row that doesn't exist yet can be shown. Not tried with a real reader (9) |
 | 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **half**: the adapter is written on the branch `a11y/plan`, and has no pull request yet; in the main branch the Mac's functions do nothing |
 | 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 | **done** (#120, the keys: #134); not tried with a real reader |
 | 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 | nothing pushed yet |
