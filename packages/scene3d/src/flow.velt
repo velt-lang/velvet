@@ -1,0 +1,263 @@
+// scene3d (internal): which way water goes between shores and round stones, worked out on the processor for a `FlowMap`.
+//
+// The water has a pressure at each place and goes to where there is less, the faster the more it changes: so nothing whirls. What
+// comes into a cell of the map goes out again, but for the places where water comes in or leaves, and nothing goes through a
+// shore. That makes one equation for each cell (a deep one lets more through), solved by conjugate gradients. It is faster in
+// narrow and in shallow places by itself. What it can't show is the whirls behind a stone: it closes up there as it opened before.
+//
+// Only + - * / and square roots, in one order: each system and processor gets the same numbers.
+
+/** A number for each cell, in rows of `width`: how deep the water is, 0 or less on land. */
+export type Bed = {
+  readonly width: i64;
+  readonly height: i64;
+  /** A cell's sides, in metres. */
+  readonly across: f64;
+  readonly down: f64;
+  readonly depth: f64[];
+};
+
+/** How fast it goes to each side in a cell, up to a factor that is the same everywhere. */
+export type Flowing = { readonly x: f64[]; readonly z: f64[]; readonly rounds: i64 };
+
+/** What is left of the error, squared, when it is good enough. */
+const GOOD: f64 = 1e-10;
+
+/** How much two neighbours let through between them for a difference of 1, but for the cells' sides: nothing past land. */
+function through(a: f64, b: f64): f64 {
+  return a > 0.0 && b > 0.0 ? 2.0 * a * b / (a + b) : 0.0;
+}
+
+/**
+ * The equations: for each cell how much it lets through to the right and downwards (0 in the last column and row, so that a row's
+ * end isn't the next one's neighbour), and all it lets through.
+ */
+class Ways {
+  readonly bed: Bed;
+  readonly right: f64[];
+  readonly below: f64[];
+  readonly all: f64[];
+
+  constructor(bed: Bed) {
+    this.bed = bed;
+    const { width, height, across, down, depth } = bed;
+    const n = width * height;
+    this.right = new Array<f64>(n).fill(0.0);
+    this.below = new Array<f64>(n).fill(0.0);
+    this.all = new Array<f64>(n).fill(0.0);
+    const [beside, under] = [down / across, across / down];
+    for (let z: i64 = 0; z < height; z++) {
+      for (let x: i64 = 0; x < width; x++) {
+        const i = z * width + x;
+        if (x + 1 < width) {
+          const k = through(depth[i], depth[i + 1]) * beside;
+          this.right[i] = k;
+          this.all[i] += k;
+          this.all[i + 1] += k;
+        }
+        if (z + 1 < height) {
+          const k = through(depth[i], depth[i + width]) * under;
+          this.below[i] = k;
+          this.all[i] += k;
+          this.all[i + width] += k;
+        }
+      }
+    }
+  }
+
+  /** What leaves each cell when the pressure is `p`, into `out`; gives the sum of `p` times that. */
+  leaving(p: readonly f64[], out: f64[]): f64 {
+    const { width } = this.bed;
+    const [right, below, all] = [this.right, this.below, this.all];
+    const n = p.length as i64;
+    let sum = 0.0;
+    for (let i: i64 = 0; i < n; i++) {
+      let s = all[i] * p[i];
+      if (i >= 1) {
+        s -= right[i - 1] * p[i - 1];
+      }
+      if (i + 1 < n) {
+        s -= right[i] * p[i + 1];
+      }
+      if (i >= width) {
+        s -= below[i - width] * p[i - width];
+      }
+      if (i + width < n) {
+        s -= below[i] * p[i + width];
+      }
+      out[i] = s;
+      sum += s * p[i];
+    }
+    return sum;
+  }
+}
+
+/**
+ * How water goes over `bed` that comes in and leaves by `comes`: so much in each cell, less than 0 where it leaves. In each piece
+ * of water that hangs together that has to come to 0.
+ */
+export function flowing(bed: Bed, comes: readonly f64[]): Flowing {
+  const ways = new Ways(bed);
+  const n = comes.length as i64;
+  const pressure = new Array<f64>(n).fill(0.0);
+  const left = comes.slice();
+  const way = new Array<f64>(n).fill(0.0);
+  const out = new Array<f64>(n).fill(0.0);
+  let [size, error] = [0.0, 0.0];
+  for (let i: i64 = 0; i < n; i++) {
+    way[i] = ways.all[i] > 0.0 ? left[i] / ways.all[i] : 0.0;
+    size += left[i] * way[i];
+    error += left[i] * left[i];
+  }
+  const enough = error * GOOD;
+  // (It takes some two rounds for each cell along a side; a map of nothing but bends takes more.)
+  const most = 20 * (bed.width + bed.height);
+  let rounds: i64 = 0;
+  while (rounds < most && error > enough && size > 0.0) {
+    rounds += 1;
+    const step = size / ways.leaving(way, out);
+    let next = 0.0;
+    error = 0.0;
+    for (let i: i64 = 0; i < n; i++) {
+      pressure[i] += step * way[i];
+      left[i] -= step * out[i];
+      error += left[i] * left[i];
+      next += ways.all[i] > 0.0 ? left[i] * left[i] / ways.all[i] : 0.0;
+    }
+    const keep = next / size;
+    size = next;
+    for (let i: i64 = 0; i < n; i++) {
+      way[i] = (ways.all[i] > 0.0 ? left[i] / ways.all[i] : 0.0) + keep * way[i];
+    }
+  }
+  return { ...speeds(ways, pressure), rounds };
+}
+
+/** What goes through a cell's sides, as a speed in its middle. */
+function speeds(ways: Ways, pressure: readonly f64[]): { x: f64[]; z: f64[] } {
+  const { width, height, across, down, depth } = ways.bed;
+  const n = width * height;
+  const [x, z] = [new Array<f64>(n).fill(0.0), new Array<f64>(n).fill(0.0)];
+  for (let i: i64 = 0; i < n; i++) {
+    if (depth[i] <= 0.0) {
+      continue;
+    }
+    const [column, row] = [i % width, i / width];
+    const right = column + 1 < width ? ways.right[i] * (pressure[i] - pressure[i + 1]) : 0.0;
+    const left = column > 0 ? ways.right[i - 1] * (pressure[i - 1] - pressure[i]) : 0.0;
+    const below = row + 1 < height ? ways.below[i] * (pressure[i] - pressure[i + width]) : 0.0;
+    const above = row > 0 ? ways.below[i - width] * (pressure[i - width] - pressure[i]) : 0.0;
+    // At the map's own edge the water goes on as it came.
+    const [sidesX, sidesZ] = [
+      (column + 1 < width ? 1.0 : 0.0) + (column > 0 ? 1.0 : 0.0),
+      (row + 1 < height ? 1.0 : 0.0) + (row > 0 ? 1.0 : 0.0),
+    ];
+    x[i] = sidesX > 0.0 ? (right + left) / sidesX / (depth[i] * down) : 0.0;
+    z[i] = sidesZ > 0.0 ? (below + above) / sidesZ / (depth[i] * across) : 0.0;
+  }
+  return { x, z };
+}
+
+/** The number of the piece of water that each cell belongs to, from 1; 0: land. */
+export function pieces(bed: Bed): i32[] {
+  const { width, height, depth } = bed;
+  const n = width * height;
+  const piece = new Array<i32>(n).fill(0);
+  const open: i64[] = [];
+  let count: i32 = 0;
+  for (let from: i64 = 0; from < n; from++) {
+    if (depth[from] <= 0.0 || piece[from] !== 0) {
+      continue;
+    }
+    count += 1;
+    piece[from] = count;
+    open.push(from);
+    while (open.length > 0) {
+      const i = open.pop()!;
+      const [x, z] = [i % width, i / width];
+      const beside: [bool, i64][] = [
+        [x > 0, i - 1],
+        [x + 1 < width, i + 1],
+        [z > 0, i - width],
+        [z + 1 < height, i + width],
+      ];
+      for (const [there, k] of beside) {
+        if (there && depth[k] > 0.0 && piece[k] === 0) {
+          piece[k] = count;
+          open.push(k);
+        }
+      }
+    }
+  }
+  return piece;
+}
+
+/**
+ * Foam, 0 to 1: made beside land where the water is fast (1: as fast as `fastest`), and carried on by it, fading within some
+ * `far` metres.
+ */
+export function foaming(
+  bed: Bed,
+  x: readonly f64[],
+  z: readonly f64[],
+  fastest: f64,
+  far: f64,
+): f64[] {
+  const { width, height, across, down, depth } = bed;
+  const n = width * height;
+  const made = new Array<f64>(n).fill(0.0);
+  for (let i: i64 = 0; i < n; i++) {
+    if (depth[i] <= 0.0) {
+      continue;
+    }
+    const [column, row] = [i % width, i / width];
+    const land =
+      (column > 0 && depth[i - 1] <= 0.0) ||
+      (column + 1 < width && depth[i + 1] <= 0.0) ||
+      (row > 0 && depth[i - width] <= 0.0) ||
+      (row + 1 < height && depth[i + width] <= 0.0);
+    const speed = Math.sqrt(x[i] * x[i] + z[i] * z[i]) / fastest;
+    made[i] = land ? (speed < 1.0 ? speed : 1.0) : 0.0;
+  }
+  // Each round it comes a cell farther: as many rounds as `far` has cells.
+  const cell = across < down ? across : down;
+  const rounds = Math.min(Math.ceil(far / cell), 256.0) as i64;
+  const fade = 1.0 - 1.0 / Math.max(rounds as f64, 1.0);
+  let foam = made.slice();
+  for (let r: i64 = 0; r < rounds; r++) {
+    const next = made.slice();
+    for (let i: i64 = 0; i < n; i++) {
+      const speed = Math.sqrt(x[i] * x[i] + z[i] * z[i]);
+      if (depth[i] <= 0.0 || speed <= 0.0) {
+        continue;
+      }
+      const from = between(
+        foam,
+        width,
+        height,
+        (i % width) as f64 - x[i] / speed * cell / across,
+        (i / width) as f64 - z[i] / speed * cell / down,
+      );
+      const came = from * fade;
+      next[i] = came > next[i] ? came : next[i];
+    }
+    foam = next;
+  }
+  return foam;
+}
+
+/** What `of` has at a place between its cells. */
+function between(of: readonly f64[], width: i64, height: i64, x: f64, z: f64): f64 {
+  const [u, v] = [inside(x, width), inside(z, height)];
+  const [a, b] = [Math.floor(u) as i64, Math.floor(v) as i64];
+  const [c, d] = [a + 1 < width ? a + 1 : a, b + 1 < height ? b + 1 : b];
+  const [s, t] = [u - (a as f64), v - (b as f64)];
+  const above = of[b * width + a] * (1.0 - s) + of[b * width + c] * s;
+  const below = of[d * width + a] * (1.0 - s) + of[d * width + c] * s;
+  return above * (1.0 - t) + below * t;
+}
+
+function inside(x: f64, count: i64): f64 {
+  const last = (count - 1) as f64;
+  return x < 0.0 ? 0.0 : x > last ? last : x;
+}
