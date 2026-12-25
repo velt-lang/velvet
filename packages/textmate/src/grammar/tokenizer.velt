@@ -2,6 +2,7 @@
 // that stops a grammar that gets nowhere.
 
 import { utf8Substring } from "velt/encoding";
+import { Matcher } from "../regex/match";
 import { Text } from "../regex/text";
 import { withBackReferences, withGroups } from "./capture_names";
 import { Injections } from "./injections";
@@ -26,6 +27,8 @@ const DEEPEST: i64 = 200;
 /** What it costs, in steps of the matcher, to take a match over, and to read the text of a capture. */
 const TAKEN: i64 = 8;
 const READ_AGAIN: i64 = 20;
+/** The groups of a match, and the scopes of a name, that cost nothing beside that. */
+const MANY: i32 = 32;
 
 /** What the search for the next match has found. */
 struct Found {
@@ -40,6 +43,8 @@ const NOTHING: Found = { rule: NO_RULE, groups: 0, count: 0 };
 
 export class Tokenizer {
   readonly #rules: Rules;
+  /** The one of the rules' patterns: its fuel is what the line may still cost. */
+  readonly #matcher: Matcher;
   readonly #scopes: Scopes;
   readonly #injections: Injections;
   readonly stack = new Stack();
@@ -60,6 +65,7 @@ export class Tokenizer {
 
   constructor(rules: Rules, scopes: Scopes, injections: Injections) {
     this.#rules = rules;
+    this.#matcher = rules.pool.matcher;
     this.#scopes = scopes;
     this.#injections = injections;
     this.#text = rules.pool.text("");
@@ -73,7 +79,7 @@ export class Tokenizer {
     this.#asScopes = asScopes;
     this.#isMerged = !asScopes && !hasRightToLeft(this.#text);
     this.#end = 0;
-    this.#rules.pool.matcher.fuel = fuel;
+    this.#matcher.fuel = fuel;
     this.#depth = 0;
     this.#whiles(isFirst);
     return this.#finish();
@@ -95,11 +101,11 @@ export class Tokenizer {
 
   /** Takes `work` off what the line may cost: all that isn't the matcher's own work. */
   #spend(work: i64): void {
-    this.#rules.pool.matcher.fuel -= work;
+    this.#matcher.fuel -= work;
   }
 
   get #isOut(): bool {
-    return this.#rules.pool.matcher.fuel < 0;
+    return this.#matcher.fuel < 0;
   }
 
   /** The text up to byte `end` that no token has yet is in the scopes `row`. */
@@ -238,8 +244,9 @@ export class Tokenizer {
     let anchor = anchorAt;
     let first = isFirst;
     while (true) {
-      this.#spend(TAKEN + this.#scopes.takeWork());
-      const found = this.#isOut ? NOTHING : this.#next(at, anchor, first, room);
+      this.#matcher.fuel -= TAKEN + this.#scopes.work;
+      this.#scopes.work = 0;
+      const found = this.#matcher.fuel < 0 ? NOTHING : this.#next(at, anchor, first, room);
       if (found.rule === NO_RULE) {
         this.#emit(stack.content[stack.top], length);
         return;
@@ -265,7 +272,9 @@ export class Tokenizer {
         if (kind === BEGIN_END || kind === BEGIN_WHILE) {
           anchor = end;
           const again = hasAdvanced ? 0 : stack.begunAgain();
-          this.#spend(Math.abs(again) as i64 >> 3);
+          if (again !== 0) {
+            this.#spend((Math.abs(again) as i64) >> 3);
+          }
           if (again > 0) {
             stack.top--;
             this.#emit(stack.content[stack.top], length);
@@ -329,7 +338,9 @@ export class Tokenizer {
       }
     } else if (list !== NO_NAME) {
       const lists = this.#rules.nameLists;
-      this.#spend((lists[list] >> 2) as i64);
+      if (lists[list] > MANY) {
+        this.#spend(lists[list] as i64);
+      }
       for (let i: i32 = 1; i <= lists[list]; i++) {
         r = scopes.push(r, lists[list + i]);
       }
@@ -356,7 +367,9 @@ export class Tokenizer {
     const groups = this.#groups;
     const last = groups[found.groups + 1];
     const base = this.stack.content[depth];
-    this.#spend((count >> 3) as i64);
+    if (count > MANY) {
+      this.#spend(count as i64);
+    }
     // The groups that are open, one in the other: their scopes, and where each ends.
     const open: i32[] = [];
     for (let i: i32 = 0; i < count; i++) {
@@ -394,7 +407,7 @@ export class Tokenizer {
     // A copy of the stack is taken below.
     this.#spend(READ_AGAIN + ((stack.top >> 2) as i64));
     if (this.#depth >= DEEPEST) {
-      rules.pool.matcher.fuel = -1;
+      this.#matcher.fuel = -1;
     }
     if (this.#isOut) {
       return;

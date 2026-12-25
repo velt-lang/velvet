@@ -36,6 +36,7 @@ import {
   BRANCH,
   BYTE,
   CALL_AT,
+  COST,
   COUNT,
   CUT,
   DISPATCH,
@@ -75,8 +76,8 @@ import { canBeEmpty, widthOf } from "./width";
 const OWN_LOCALS: i32 = 2;
 /** A repeated piece of more nodes than this, all times together, is counted instead of written out. */
 const WRITTEN_OUT: i64 = 60;
-/** After so many nodes without a loop comes a jump: instructions cost the matcher nothing, but a jump does. */
-const STRAIGHT: i64 = 200;
+/** After so many nodes on its way through a pattern a match comes to a COST of as many steps: most instructions cost nothing by themselves. */
+const STRAIGHT: i32 = 32;
 
 export struct Compiled {
   start: i32;
@@ -105,8 +106,8 @@ class Compiler {
   /** The CALL_ATs whose target isn't known yet, and the group of each. */
   readonly #calls: i32[] = [];
   readonly #callGroups: i32[] = [];
-  /** The nodes that were written since the last jump of STRAIGHT. */
-  #straight: i64 = 0;
+  /** The nodes on the longest way from the last COST, or the begin, to here. */
+  #straight: i32 = 0;
 
   constructor(t: Tree, p: Program) {
     this.#t = t;
@@ -138,6 +139,7 @@ class Compiler {
   }
 
   #groupToCall(g: i32): void {
+    this.#straight = 0;
     if (g === 0) {
       this.#node(this.#t.root, ANYTHING);
     } else {
@@ -153,6 +155,14 @@ class Compiler {
     this.#emit(CALL_AT, 0);
     this.#calls.push(this.#here() - 1);
     this.#callGroups.push(g);
+  }
+
+  /** Before an instruction that goes over `length` characters by itself, of which `each` are worth a step. */
+  #cost(length: i32, each: i32): void {
+    if (length >= 2 * each) {
+      // More than any line has are gone over by none.
+      this.#emit(COST, Math.min(length / each, 5000) as i32);
+    }
   }
 
   #here(): i32 {
@@ -179,6 +189,10 @@ class Compiler {
     const t = this.#t;
     t.effort.spend(1);
     this.#straight++;
+    if (this.#straight > STRAIGHT) {
+      this.#straight = 0;
+      this.#emit(COST, STRAIGHT);
+    }
     const [a, b] = [t.a[n], t.b[n]];
     switch (t.kind[n]) {
       case CHAR:
@@ -193,9 +207,15 @@ class Compiler {
       case ALT:
         this.#alternatives(a, b, after);
         break;
-      case REPEAT:
+      case REPEAT: {
+        const before = this.#straight;
         this.#repeat(n, after);
+        if (b === 0) {
+          // It may be gone past, and with it the COST that is in it.
+          this.#straight = Math.max(before, this.#straight) as i32;
+        }
         break;
+      }
       case GROUP:
         this.#group(n, after);
         break;
@@ -251,6 +271,7 @@ class Compiler {
   #text(text: string, behind: i32): void {
     const start = this.#p.text(text);
     const bytes = this.#textLength(text);
+    this.#cost(bytes, 32);
     if (behind > 0) {
       this.#emit(TEXT_BACK, start, bytes, behind - 1);
     } else if (bytes === 1) {
@@ -298,10 +319,6 @@ class Compiler {
         this.#text(this.#textOf(first + i, run), 0);
         i += run;
         continue;
-      }
-      if (this.#straight > STRAIGHT) {
-        this.#straight = 0;
-        this.#emit(JUMP, this.#here() + 2);
       }
       this.#node(t.kids[first + i], afters[count - 1 - i]);
       i++;
@@ -391,17 +408,22 @@ class Compiler {
     for (const i of holeOf) {
       isUsed[i] = true;
     }
+    const before = this.#straight;
+    let longest = before;
     for (let i: i32 = 0; i < count; i++) {
       at.push(this.#here());
       if (!isUsed[i]) {
         continue;
       }
+      this.#straight = before;
       this.#node(this.#t.kids[first + i], after);
       if (i < count - 1) {
         this.#emit(JUMP, 0);
         ends.push(this.#here() - 1);
       }
+      longest = Math.max(longest, this.#straight) as i32;
     }
+    this.#straight = longest;
     for (let h: i64 = 0; h < holes.length; h++) {
       this.#code[holes[h]] = at[holeOf[h]];
     }
@@ -678,10 +700,12 @@ class Compiler {
     const go = this.#here() - 1;
     if (fixed) {
       if (width.least > 0) {
+        this.#cost(width.least, 8);
         this.#emit(STEP, width.least);
       }
       this.#node(n, FINAL_ANYTHING);
     } else {
+      this.#cost(width.least, 8);
       this.#emit(LIMIT);
       this.#emit(STEP_RANGE, width.least, width.most);
       this.#node(n, ANYTHING);
@@ -706,11 +730,15 @@ class Compiler {
       this.#node(t.a[n], FINAL_ANYTHING);
       this.#emit(CUT, r);
     }
+    const before = this.#straight;
     this.#node(t.b[n], after);
+    const longest = this.#straight;
     this.#emit(JUMP, 0);
     const end = this.#here() - 1;
     this.#land(hole);
+    this.#straight = before;
     this.#node(t.c[n], after);
+    this.#straight = Math.max(longest, this.#straight) as i32;
     this.#land(end);
   }
 }

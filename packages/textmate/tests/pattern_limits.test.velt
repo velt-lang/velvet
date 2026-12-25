@@ -1,0 +1,180 @@
+// textmate: patterns that would end the program, hang it or fill its memory: each is refused, or its search is given up.
+
+import { describe, expect, it } from "velt/test";
+import { Regex, RegexError } from "../src/lib";
+
+/** What is wrong with `pattern`; "nothing" where it can be read. */
+function wrongWith(pattern: string): string {
+  try {
+    new Regex(pattern);
+    return "nothing";
+  } catch (e) {
+    return e instanceof RegexError ? e.message : `another: ${e}`;
+  }
+}
+
+/** `count` times `before`, `inside`, and as often `after`. */
+function nested(count: i64, before: string, inside: string, after: string): string {
+  return before.repeat(count) + inside + after.repeat(count);
+}
+
+describe("a pattern is refused", () => {
+  it("that has too much in each other", () => {
+    expect(wrongWith(nested(1000, "[", "a", "]"))).toBe("nothing");
+    expect(wrongWith(nested(1001, "[", "a", "]"))).toBe("too many classes in classes");
+    expect(wrongWith(`(a)${nested(900, "(?(1)", "a", ")")}`)).toBe("nothing");
+    expect(wrongWith(`(a)${nested(1001, "(?(1)", "a", ")")}`)).toBe("too many groups in groups");
+    // Each makes a node around the one before; this many are gone over by functions that call themselves.
+    expect(wrongWith(`a${"{2,3}".repeat(4900)}`)).toBe("nothing");
+    expect(wrongWith(`a${"{2,3}".repeat(5100)}`)).toBe("too much of the pattern is in each other");
+  });
+
+  it("that has too much one after the other", () => {
+    expect(wrongWith("()".repeat(5000))).toBe("nothing");
+    expect(wrongWith("()".repeat(5001))).toBe("too many groups");
+    expect(wrongWith("a".repeat(500_001))).toBe("the pattern is too long");
+  });
+
+  it("whose numbers are too large", () => {
+    expect(wrongWith("a{300}{300}")).toBe("nothing");
+    expect(wrongWith("a{99999}{99999}")).toBe("a number is too large");
+    expect(wrongWith("(a)\\g<+99999999999>")).toBe("there is no group +99999999999");
+    expect(wrongWith("\\xff\\xff\\xff\\xff")).toBe("there is no such character");
+  });
+
+  it("in which a few characters stand for millions of nodes", () => {
+    // A condition on a name that two groups have stands for two, and has what is in it twice.
+    const twice = (count: i64): string => `(?<a>a)(?<a>b)${nested(count, "(?(<a>)", "x", "y)")}`;
+    expect(wrongWith(twice(8))).toBe("nothing");
+    expect(wrongWith(twice(21))).toBe("the pattern is too much work");
+  });
+});
+
+describe("a pattern is read in no time", () => {
+  it("whose groups call themselves and each other in many places", () => {
+    const calls = "\\g<a>?".repeat(60);
+    expect(new Regex(`(?<a>x${calls})(?:\\g<a>)*`).match("xxx")?.end).toBe(3);
+    // Four deep these are 60 * 60 * 60 * 60 ways.
+    const [a, b] = ["|\\g<a>z".repeat(60), "|\\g<b>z".repeat(60)];
+    expect(new Regex(`(?<a>y${b})(?<b>w${a})?`).match("yw")?.end).toBe(2);
+  });
+
+  it("whose words have a long common beginning", () => {
+    const a = "a".repeat(3000);
+    const r = new Regex(`${a}b|${a}cd|${a}ce`);
+    expect(r.match(`${a}b`)?.end).toBe(3001);
+    expect(r.match(`x${a}ce`)?.end).toBe(3003);
+    expect(r.test(`${a}c`)).toBe(false);
+  });
+
+  it("in which each word is a letter longer than the one before", () => {
+    const words: string[] = [];
+    for (let i = 0; i < 500; i++) {
+      words.push(`${"a".repeat(i)}b`);
+    }
+    const r = new Regex(`^(?:${words.join("|")})$`);
+    expect([0, 1, 60, 499, 500].map((n) => r.test(`${"a".repeat(n)}b`)).join()).toBe(
+      "true,true,true,true,false",
+    );
+  });
+
+  it("whose counts are in each other", () => {
+    let pattern = "(?:a|bc)";
+    for (let i = 0; i < 7; i++) {
+      pattern = `(?:${pattern}{99999}d)`;
+    }
+    expect(new Regex(pattern).test("abc")).toBe(false);
+  });
+});
+
+/** A search that is over in time with a budget of `enough`, and is given up with `budget`, since all that it does is counted. */
+struct Counted {
+  what: string;
+  pattern: string;
+  text: string;
+  enough: i64;
+  budget: i64;
+}
+
+function counted(): Counted[] {
+  const a = "a".repeat(6000);
+  const c = "c".repeat(6000);
+  const behind = "a*(?<=";
+  return [
+    {
+      what: "pieces without a loop, of which none fails",
+      pattern: "a?".repeat(3000),
+      text: "b",
+      enough: 5000,
+      budget: 1000,
+    },
+    {
+      what: "pieces that are gone past",
+      pattern: `(?:${"(?:bbbb?c?d?e?)?".repeat(1000)})`,
+      text: "x",
+      enough: 5000,
+      budget: 500,
+    },
+    {
+      what: "rounds in rounds, of which none fails",
+      pattern: "(?:(?:b?c?){300}){300}",
+      text: "a",
+      enough: 1_000_000,
+      budget: 1000,
+    },
+    {
+      what: "the ends of a group that is in itself",
+      pattern: "(?<n>a\\g<n>?)!|a",
+      text: `${"a".repeat(1000)}b!`,
+      enough: 5_000_000,
+      budget: 100_000,
+    },
+    {
+      what: "the letters of a long word",
+      pattern: `b?${"a".repeat(3000)}!|c`,
+      text: `${a}c!`,
+      enough: 5_000_000,
+      budget: 100_000,
+    },
+    {
+      what: "the way back of a look behind",
+      pattern: "(?<=b[ac]{3000})c|d",
+      text: `${c}d`,
+      enough: 5_000_000,
+      budget: 100_000,
+    },
+    {
+      what: "the way back of a look behind of any length",
+      pattern: "(?<=b[ac]{3000}[ac]?)c|d",
+      text: `${c}d`,
+      enough: 50_000_000,
+      budget: 100_000,
+    },
+    {
+      what: "groups that are forgotten before each try",
+      pattern: `a(?:!|!${"()".repeat(4000)})|z`,
+      text: `${a}z!`,
+      enough: 5_000_000,
+      budget: 100_000,
+    },
+    {
+      what: "looks behind in each other, past whose ends a place is looked at",
+      pattern: `(?<=${behind.repeat(300)}${"^".repeat(500)}${")".repeat(301)}z`,
+      text: "z",
+      enough: 100_000,
+      budget: 6000,
+    },
+  ];
+}
+
+describe("a search is given up that takes too long by", () => {
+  for (const { what, pattern, text, enough, budget } of counted()) {
+    it(what, () => {
+      const r = new Regex(pattern);
+      r.budget = enough;
+      expect(r.test(text)).toBe(true);
+      r.budget = budget;
+      expect(r.test(text)).toBe(false);
+    });
+  }
+});
