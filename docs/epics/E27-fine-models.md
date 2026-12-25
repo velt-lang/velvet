@@ -22,6 +22,16 @@ set of pieces that is drawn: each part of the surface once, at one of its levels
 
 So each piece is asked by itself, on any thread or on the card, without a word to its neighbours.
 
+**Seams.** Corners at one place with other normals or other places in an image are one *point*. What moves is the point, with all its
+corners, and each of them goes to the corner of the other point that lies on its own side of the seam. If one has none there, the point
+stays. So a seam only gets simpler along itself, and never opens.
+
+**What the error counts.** Places alone aren't enough: a level would pop by its light, or its image would slide. So the error, in
+metres, is the largest of three: how far a corner that went is from the new surface; how far the image slides there on the surface; and a
+quarter of the length that was crossed times the change of the normal (the height of a bump that would turn it so far), or of the colour.
+One number says all, and one pixel of it is one pixel of any of them. The step from one level to the next is measured and added to
+what was there, so the sum is never less than what it says for any corner of the source.
+
 ## What the cards allow
 
 Read in the source of wgpu 29 (what our wgpu-native v29.0.1.1 is built from), not tried on cards yet:
@@ -62,13 +72,23 @@ Each is a pull request that is useful alone.
 foreign library. The same bytes on every system: only `+ − × ÷` and square roots, which are exact everywhere; no sines; the threads' results
 are joined by number, not by who is first. It simplifies by moving to one of an edge's own two corners, by the least sum of
 squared distances (quadrics), so all corners of all levels are corners of the source, with their own normals and images' places.
-*Tests:* every cut is closed; errors grow; spheres hold; how far each level is from the source, measured; the bytes' sum.
+*Tests:* every cut is closed; errors grow; spheres hold; how far each level is from the source, measured; a cube with hard edges and
+a surface with a seam in its image; the bytes' sum, the same on each system.
+*Exact:* only as long as no compiler joins `a × b + c` into one step, as others do on arm64. Velt's asks LLVM for no such thing. The
+sum is compared on the Mac before the format settles.
+*Broken input:* an edge with three triangles, flat triangles and open edges are carried: what can't be simplified safely stays as it is.
+Numbers that are none, and corners that don't exist, are an error that names them. There are limits for sizes, and no loop without
+an end: each level must take away a part of the triangles or it is the last.
+*The format* has a version, and all it says is checked when it is read, as a file may come from anybody.
 *Costs:* about twice the source's corners and indices on disk, as each level has half of the one below. Aim: a million triangles in
 4 seconds on 4 threads, and less than 300 bytes of memory a triangle.
 
 **2a. Drawing, chosen by the processor.** With what every card has, a plain draw call for each run of pieces. It proves the picture
 and the choice, and stays as the way back. *Tests:* pictures beside the source's; no pixel of background through a closed model, from
 any distance; picking; shadows.
+*Shadows:* the sun's map may show another level than the picture, and a surface would throw a shadow on itself. So a map's choice is
+finer than its own pixel, by half, and the place that is looked up moves off the surface by what the two errors can be together (it is
+moved by 0.6 of a map's pixel today, `shadowOffset`). A test looks at a lit slope from near to far for dark dots.
 
 **2b. Drawing, chosen by the card.** Compute shaders: objects, then groups in a tree, then pieces: by their error in pixels, what is out of
 the view, what is hidden behind the last picture's depth. What is hidden is asked again after the first draw, against the new
