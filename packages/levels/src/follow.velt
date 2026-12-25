@@ -23,7 +23,9 @@ export async function followLevel<G>(
   limits: Limits = LIMITS,
 ): Promise<FollowedLevel<G>> {
   const plan = await followPlan<G>(name, options, limits);
-  return plan.open(options.game, { ground: options.ground });
+  const level = plan.open(options.game, { ground: options.ground });
+  level.closing = plan;
+  return level;
 }
 
 /** `readLevel` for a level that is followed. With an `options.read` of the game's own it isn't: then `FollowedLevel.change` tells the texts. */
@@ -76,6 +78,8 @@ export class FollowedLevel<G> extends Level {
   readonly #kinds: readonly Kind<G>[];
   readonly #live: Live<G>;
   readonly #grounded: bool;
+  /** (This package's own.) The plan that nobody else has. */
+  closing: FollowedPlan<G> | null = null;
   /** The version of the texts that the game shows. */
   #version: i64 = -1;
   /** The lines as they are written: in the game one that can't be land is none. */
@@ -86,7 +90,7 @@ export class FollowedLevel<G> extends Level {
   #ofFiles: readonly Wrong[] = [];
   readonly #ofLines: Map<string, readonly Wrong[]> = new Map();
   /** What the game told since the last change: with each it looks again. */
-  #told: Wrong[] = [];
+  #told: Wrongs = new Wrongs();
   /** `put` changed something that `step` hasn't said yet. */
   #touched: bool = false;
 
@@ -115,6 +119,7 @@ export class FollowedLevel<G> extends Level {
       return touched;
     }
     this.#over.clear();
+    this.#touched = false;
     this.#all();
     return true;
   }
@@ -124,12 +129,17 @@ export class FollowedLevel<G> extends Level {
     return this.#ofFiles
       .concat([...this.#ofLines.values()].flat())
       .concat(this.#live.wrong)
-      .concat(this.#told);
+      .concat(this.#told.list);
   }
 
   /** What can't be read or made is tried again with the next text. */
   override get trouble(): string {
     return this.#texts.unread !== "" ? this.#texts.unread : this.#live.trouble;
+  }
+
+  /** Whether anybody looks at its files. */
+  get watched(): bool {
+    return this.#texts.watched;
   }
 
   /** (This package's own.) What the last change cost: lines parsed, and things whose place was looked for. */
@@ -161,7 +171,6 @@ export class FollowedLevel<G> extends Level {
     if (json.get("id")?.asString() !== id) {
       return false;
     }
-    this.#touched = true;
     const old = this.#live.line(id) == null ? null : this.#lines.get(id) ?? null;
     if (old == null) {
       // One that was left out, as it hangs on nothing there is: now it may hang elsewhere.
@@ -169,6 +178,7 @@ export class FollowedLevel<G> extends Level {
         return false;
       }
       this.#over.set(id, json.clone());
+      this.#touched = true;
       this.#all();
       return true;
     }
@@ -177,13 +187,15 @@ export class FollowedLevel<G> extends Level {
     if (line == null) {
       return false;
     }
+    // (Kept in any case: the next look at all lines would else find what the file says of this one.)
+    this.#over.set(id, json.clone());
+    this.#touched = true;
     if (alone(old, line)) {
       this.#lines.set(id, line);
       this.#tell(id, told);
-      this.#told = [];
+      this.#told = new Wrongs();
       this.#live.set(line);
     } else {
-      this.#over.set(id, json.clone());
       this.#all();
     }
     return true;
@@ -191,9 +203,16 @@ export class FollowedLevel<G> extends Level {
 
   override tell(link: Link, value: string, says: string): void {
     const line = link == null ? null : this.#live.line(link);
-    this.#told.push(
+    this.#told.add(
       new Wrong(line?.file ?? this.#texts.file, line?.line ?? 0, line?.id ?? "", value, says),
     );
+  }
+
+  /** Lets all things go; the files of a level that `followLevel` gave aren't looked at any more. (Those of a plan are until `close`.) */
+  override dispose(): void {
+    super.dispose();
+    this.closing?.close();
+    this.closing = null;
   }
 
   override inOrder(made: readonly Made[]): readonly Made[] {
@@ -210,7 +229,7 @@ export class FollowedLevel<G> extends Level {
 
   /** Brings the game to what all files say. */
   #all(): void {
-    this.#told = [];
+    this.#told = new Wrongs();
     this.#version = this.#texts.version;
     this.#live.looked = 0;
     const wrong = new Wrongs();
