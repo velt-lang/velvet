@@ -1,6 +1,6 @@
 # E26: levels as data files
 
-**Status:** steps 1 and 2 are built (`packages/levels`, and Lamplight's garden in `apps/game/levels`), the rest is a plan; what was tried
+**Status:** steps 1 to 3 are built (`packages/levels`, and Lamplight's garden in `apps/game/levels`), the rest is a plan; what was tried
 is told where it counts. Decided: levels are data files, code says only how things behave, and pages and small scenes stay in code
 (`E23-editor.md`).
 
@@ -228,22 +228,21 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 
 ## 7. While it is being made
 
-**The aim: a saved file is seen within 0.15 s, whatever the size of the level, and nothing is built for it.** It works from step 3 on
-with any text editor. In the editor to come, where nothing has to be noticed, a dragged value is in the next picture.
+**A saved file is seen within 0.15 s, whatever the size of the level, and nothing is built for it.** It works with any text editor (step
+3). In the editor to come, where nothing has to be noticed, a dragged value is in the next picture.
 
-- In development the files' times are asked ten times a second on another thread (0.85 µs each; Velt has nothing that tells). A file that
-  changed is read there and compared line by line: lines with the same letters aren't parsed, and only what is new, gone or different is
-  handed over, by id. Reading all of 10,000 things and making them takes 63 ms (step 1, on a machine that did other work beside it).
-- A thing with other values gets `change`, else it is let go and made again. What hangs on it goes along. When land changes, what stands
-  on it is put down again.
-- **The game goes on.** A door that was opened stays open, as the book has it. A value that was changed in the file just now counts over
-  the book.
-- A file that can't be read (saved half, a comma too many) changes nothing: the game keeps what it has, and the line is shown over the
-  picture.
-- **A changed kind is code:** that is `velt dev`'s, and slower (E23, section 3). A changed model or image is a `needs` that is new: its
-  things are made again.
-- **For the editor** (E23, step 5): `level.pick(object)` gives the id, `level.put(id, values)` shows a value while one drags without
-  writing it, `level.write()` writes the lines that changed and leaves all others to the letter, unknown values too.
+- `followLevel` in place of `openLevel`, and `level.step()` in each picture. Another thread asks the files' times twenty times a second
+  (Velt has nothing that tells). Lines with the same letters aren't parsed, and all that isn't other is the same object still.
+- A thing with other values gets `change`, else it is let go and made again, with what hangs on it. When land changes, what stands on it
+  is put down again. So **the game's ground counts land alone** (`Thing.land`), or a gate that is moved climbs upon its own beam.
+- **Measured** (Linux, no graphics card): in Lamplight 114 ms from the save to the picture, 126 at 95 %, 40 of them for drawing. One value
+  while somebody drags it, `level.put`: 0.13 ms among 10,000 things, 3 to 4 ms in Lamplight, 8 for its whole island. A new text of 10,000
+  lines keeps the thread that draws for 26 ms: comparing it on the other one is still to come.
+- **Held by a test:** after each of 1,000 changes by chance the same world and the same mistakes as a level made anew.
+- **The game goes on.** What a player did to a thing stays, from step 5 on, by the book, unless the file changes just that value.
+- A file that can't be read (saved half, a comma too many) changes nothing, and `level.trouble` says why: a game shows it.
+- **A changed kind is code:** that is `velt dev`'s, and slower (E23, section 3). A changed model or image is a `needs` that is new.
+- **For the editor** (E23, step 5), still to come: `level.pick(object)` gives the id. `LevelFile.write` leaves all else to the letter.
 
 ## 8. Not locked in
 
