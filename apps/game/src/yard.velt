@@ -1,0 +1,154 @@
+// lamplight (internal): `Yard`, what the kinds of a level's file make their things with, and `Held`, what such a thing has.
+
+import * as physics from "velvet-physics";
+import { Level, LevelPlan, Link, Placed } from "velvet-levels";
+import { Geometry, Material, Object3D, Quat, Vec3, vec3 } from "velvet-scene3d";
+import { Clay } from "./clay";
+import { paint } from "./colors";
+import { Beacon, LightKit, Wisp } from "./lights";
+import { clayMaterial, Crate, crateLook, Machine } from "./machines";
+import { Added, Layer, Stage } from "./stage";
+
+/** The stage with what many things share, and what there is of each sort, in the order of the file. */
+export class Yard {
+  readonly stage: Stage;
+  readonly kit: LightKit = new LightKit();
+  readonly matter: Material = clayMaterial();
+  /** What lies on the ground and lets it through. */
+  readonly soft: Material = new Material({ transparent: true, unlit: true });
+  readonly box: Geometry = crateLook().geometry();
+  readonly wisps: { readonly wisp: Wisp; readonly number: i64 }[] = [];
+  readonly crates: Crate[] = [];
+  readonly machines: Machine[] = [];
+  readonly beacons: { readonly id: string; readonly beacon: Beacon; readonly opens: Link }[] = [];
+  /** The middles of the islands. */
+  readonly islands: { readonly id: string; readonly at: Vec3 }[] = [];
+
+  constructor(stage: Stage) {
+    this.stage = stage;
+  }
+
+  /** Makes a level on the stage, whole: with the dark spots on its ground. */
+  open(plan: LevelPlan<Yard>): Level {
+    const stage = this.stage;
+    const level = plan.open(this, { ground: (x, z, near) => stage.groundOrNone(x, z, near + 9.0) });
+    this.settle();
+    return level;
+  }
+
+  /**
+   * The dark spots under all of its things are one object: they lie flat over each other, and a lamp's glow has to be drawn over all of
+   * them or none. `null` where one was taken out.
+   */
+  readonly #spots: ([Vec3, f64] | null)[] = [];
+  #spotted: Object3D | null = null;
+
+  /** A dark spot under something at `at`, to be seen after `settle`. It gives the number that `clear` wants. */
+  spot(at: Vec3, radius: f64): i64 {
+    this.#spots.push([at, radius]);
+    return this.#spots.length - 1;
+  }
+
+  clear(spot: i64): void {
+    this.#spots[spot] = null;
+  }
+
+  /** Lays the spots on the ground, once all that stands there does: again after each change. */
+  settle(): void {
+    if (this.#spotted != null) {
+      this.stage.world.remove(this.#spotted);
+      this.#spotted = null;
+    }
+    const all: [Vec3, f64][] = [];
+    for (const s of this.#spots) {
+      if (s != null) {
+        all.push(s);
+      }
+    }
+    if (all.length > 0) {
+      this.#spotted = this.shades(all);
+    }
+  }
+
+  /** Dark spots under what stands there, in one object: each with its middle and its radius. */
+  shades(all: readonly [Vec3, f64][]): Object3D {
+    const clay = new Clay();
+    const dark = paint(0x120e30, 0.62);
+    for (const [at, radius] of all) {
+      clay.spot(at, radius, dark, (x, z) => this.stage.ground(x, z, at.y + 0.6) + 0.035);
+    }
+    return this.stage.world.add({ geometry: clay.geometry(), material: this.soft });
+  }
+
+  /** What stops one at a tree: its trunk alone. */
+  trunk(at: Vec3, radius: f64): physics.Body {
+    const middle = at + vec3(0.0, 0.9, 0.0);
+    return this.stage.fixed(physics.Shape.capsule(radius, 1.8), middle, Quat.none, Layer.Thin);
+  }
+}
+
+/** What stands for a thing, or for many: all that was put on the stage for it, to be taken away again. */
+export class Held extends Placed {
+  readonly yard: Yard;
+  /** What a beacon can give power to. */
+  gate: Machine | null = null;
+  /** What else is to be done when it goes. (None of them may hold this itself: a ring through a function is never freed.) */
+  readonly undo: (() => void)[] = [];
+  #added: Added = { objects: [], bodies: [] };
+
+  /** `build` puts it on the stage. When it throws nothing of it stays. */
+  constructor(yard: Yard, build: (held: Held) => void) {
+    super();
+    this.yard = yard;
+    try {
+      this.#added = yard.stage.adding(() => build(this));
+    } catch (e) {
+      this.#undo();
+      throw e;
+    }
+  }
+
+  /** An object of `clay`; `solid`: one bumps into it, too, and `thin`: that, but the camera goes through it. */
+  put(clay: Clay, as: "seen" | "solid" | "thin"): void {
+    if (clay.empty) {
+      return;
+    }
+    const { stage, matter } = this.yard;
+    if (as !== "seen") {
+      const layer = as === "thin" ? Layer.Thin : Layer.Solid;
+      stage.fixed(clay.shape(), vec3(0.0, 0.0, 0.0), Quat.none, layer);
+    }
+    stage.world.add({ geometry: clay.geometry(), material: matter });
+  }
+
+  /** The dark spot under it, or under a part of it; none when it has no size. */
+  shade(at: Vec3, radius: f64): void {
+    if (radius > 0.0) {
+      const spot = this.yard.spot(at, radius);
+      const yard = this.yard;
+      this.undo.push(() => yard.clear(spot));
+    }
+  }
+
+  /** Puts `item` into one of the yard's lists, for as long as this is there. */
+  list<T>(list: T[], item: T): void {
+    list.push(item);
+    this.undo.push(() => {
+      const _ = list.splice(list.indexOf(item), 1);
+    });
+  }
+
+  #undo(): void {
+    for (const undo of this.undo) {
+      undo();
+    }
+    this.undo.length = 0;
+  }
+
+  override release(): bool {
+    this.#undo();
+    this.yard.stage.take(this.#added);
+    this.#added = { objects: [], bodies: [] };
+    return true;
+  }
+}

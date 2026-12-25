@@ -1,0 +1,272 @@
+// levels (internal): a level's text taken apart: what stands before its things, each thing, and what stands after them.
+
+import { Limits } from "./limits";
+import { namesIn } from "./object-text";
+import { Member, Scan } from "./scan";
+import { said, short, Wrong, Wrongs } from "./wrong";
+
+const [COMMA, OPEN_LIST, CLOSE_LIST, OPEN_OBJECT]: [u8, u8, u8, u8] = [44, 91, 93, 123];
+
+/** The number of the text's form that this reader knows, with all below it. */
+const FORM: f64 = 1.0;
+const FORM_NAME: string = "velvet-level ";
+
+/** One line of a file: a thing that can be read and has a name of its own. */
+export type FileThing = {
+  /** Where it begins in the text that was read; 0 for one that was added since. */
+  readonly line: i64;
+  readonly id: string;
+  /** All that it says, `id` too. Only to be read: `LevelFile.set` changes it. */
+  readonly json: JsonValue;
+};
+
+/** One thing's text, with the comma and the space before it; `thing` is null when it can't be read. */
+export type Entry = {
+  readonly gap: string;
+  readonly text: string;
+  readonly thing: FileThing | null;
+};
+
+export type FileParts = {
+  readonly before: string;
+  readonly entries: Entry[];
+  readonly after: string;
+  readonly head: JsonValue | null;
+  readonly wrong: readonly Wrong[];
+};
+
+/** The line, from 1 on, of the first of git's marks for two versions of a place; 0: there is none. */
+export function firstMark(text: string): i64 {
+  let first: i64 = -1;
+  for (const mark of ["<<<<<<<", "|||||||", "=======", ">>>>>>>"]) {
+    const next: i64 = text.indexOf(`\n${mark}`);
+    if (text.startsWith(mark)) {
+      return 1;
+    }
+    if (next >= 0 && (first < 0 || next < first)) {
+      first = next;
+    }
+  }
+  return first < 0 ? 0 : 1 + (text.slice(0, first).split("\n").length as i64);
+}
+
+/** `text` taken apart. Put together again it is the same to the letter, whatever it is. */
+export function readFile(name: string, text: string, limits: Limits): FileParts {
+  const wrong = new Wrongs();
+  const refuse = (line: i64, says: string): FileParts => {
+    wrong.add(new Wrong(name, line, "", "", says));
+    return { before: text, entries: [], after: "", head: null, wrong: wrong.list };
+  };
+  const mark = firstMark(text);
+  if (mark > 0) {
+    return refuse(mark, "two versions that nobody has joined yet: velvet-levels join");
+  }
+  const scan = new Scan(text);
+  if (scan.bytes.length > limits.bytes) {
+    return refuse(0, `has ${scan.bytes.length} bytes, and a level's file at most ${limits.bytes}`);
+  }
+  // Some editors begin a file with a mark of its own, of three bytes.
+  scan.at = text.charCodeAt(0) === 0xfeff ? 3 : 0;
+  scan.space();
+  const reader = new ThingsReader(name, limits, wrong);
+  const start = scan.at;
+  const whole = scan.object(
+    [],
+    (s, key) => key === "things" && !reader.found ? reader.read(s) : s.value(),
+  );
+  if (!reader.found) {
+    return refuse(scan.line, whole ? 'has no list "things"' : scan.fault);
+  }
+  const before = scan.text(0, reader.from);
+  if (!whole) {
+    wrong.add(new Wrong(name, scan.line, "", "", scan.fault));
+    return {
+      before,
+      entries: reader.entries,
+      after: scan.text(reader.to, scan.bytes.length),
+      head: null,
+      wrong: wrong.list,
+    };
+  }
+  const end = scan.at;
+  scan.space();
+  if (!scan.ended) {
+    wrong.add(new Wrong(name, scan.line, "", "", "has something behind its end"));
+  }
+  let head: JsonValue | null = null;
+  try {
+    head = JSON.parseValue(scan.text(start, reader.from) + scan.text(reader.end, end));
+  } catch (e) {
+    wrong.add(new Wrong(name, 1, "", "", said(e)));
+  }
+  const form = head == null ? null : head.get("format");
+  if (head != null && !knows(form)) {
+    const says = form == null ? 'says no "format"' : `has the format ${short(form.stringify())}`;
+    return refuse(1, `${says}, and this program reads "${FORM_NAME}${FORM}"`);
+  }
+  return {
+    before,
+    entries: reader.entries,
+    after: scan.text(reader.to, scan.bytes.length),
+    head,
+    wrong: wrong.list,
+  };
+}
+
+/**
+ * Whether `id` can name a thing: not where it has a space or one of `/`, `@`, `=` and `"`, which say something in a link. (By hand: a
+ * regular expression would take more time than all else that is done for a thing.)
+ */
+function isId(id: string): bool {
+  for (let i: i64 = 0; i < id.length; i++) {
+    const c = id.charCodeAt(i);
+    if (c <= 32 || c === 34 || c === 47 || c === 61 || c === 64) {
+      return false;
+    }
+  }
+  return id.length > 0 && id.length <= 64;
+}
+
+function knows(form: JsonValue | null): bool {
+  const text = form == null ? "" : form.asString() ?? "";
+  const n = text.startsWith(FORM_NAME) ? Number(text.slice(FORM_NAME.length)) : 0.0;
+  return n >= 1.0 && n <= FORM && n === Math.floor(n);
+}
+
+/** Reads the list of things: whatever is broken in it is told, and the next one read. */
+class ThingsReader {
+  readonly entries: Entry[] = [];
+  found: bool = false;
+  /** Behind the "[" of the list. */
+  from: i64 = 0;
+  /** Behind the last thing. */
+  to: i64 = 0;
+  /** At the "]" of the list. */
+  end: i64 = 0;
+  readonly #name: string;
+  readonly #limits: Limits;
+  readonly #wrong: Wrongs;
+  /** The line of each id. */
+  readonly #lines: Map<string, i64> = new Map();
+
+  constructor(name: string, limits: Limits, wrong: Wrongs) {
+    this.#name = name;
+    this.#limits = limits;
+    this.#wrong = wrong;
+  }
+
+  /** Past the list; false when it has no end. */
+  read(scan: Scan): bool {
+    if (scan.here !== OPEN_LIST) {
+      return scan.value();
+    }
+    scan.at++;
+    [this.found, this.from, this.to] = [true, scan.at, scan.at];
+    while (true) {
+      const commas = this.#commas(scan);
+      const first = this.entries.length === 0;
+      if (scan.here === CLOSE_LIST) {
+        if (commas > 0) {
+          this.#tell(scan.line, "", "a comma stands behind the last thing");
+        }
+        this.end = scan.at;
+        scan.at++;
+        return true;
+      }
+      if (scan.ended) {
+        scan.fault = 'the list of things has no "]"';
+        return false;
+      }
+      if (this.entries.length === this.#limits.things) {
+        scan.fault = `has more than ${this.#limits.things} things`;
+        return false;
+      }
+      if (commas !== (first ? 0 : 1)) {
+        this.#tell(
+          scan.line,
+          "",
+          commas === 0
+            ? "a comma is missing before this thing"
+            : "a comma too many stands before this thing",
+        );
+      }
+      this.#entry(scan);
+    }
+  }
+
+  #commas(scan: Scan): i64 {
+    let n: i64 = 0;
+    scan.space();
+    while (scan.here === COMMA) {
+      n++;
+      scan.at++;
+      scan.space();
+    }
+    return n;
+  }
+
+  #entry(scan: Scan): void {
+    const [start, line] = [scan.at, scan.line];
+    const gap = scan.text(this.to, start);
+    if (scan.here !== OPEN_OBJECT) {
+      scan.fault = 'a thing begins with "{"';
+      this.#broken(scan, gap, start, line);
+    } else if (!scan.value()) {
+      this.#broken(scan, gap, start, line);
+    } else {
+      const text = scan.text(start, scan.at);
+      this.entries.push({ gap, text, thing: this.#thing(text, scan.at - start, line) });
+    }
+    this.to = scan.at;
+  }
+
+  #broken(scan: Scan, gap: string, start: i64, line: i64): void {
+    this.#tell(line, "", `this thing can't be read: ${scan.fault}`);
+    scan.skipBroken(start, line);
+    this.entries.push({ gap, text: scan.text(start, scan.at), thing: null });
+  }
+
+  /** What `text` says; null, and told, when it is nothing one can call by a name. */
+  #thing(text: string, bytes: i64, line: i64): FileThing | null {
+    if (bytes > this.#limits.thing) {
+      return this.#tell(
+        line,
+        "",
+        `this thing has ${bytes} bytes, and one may have ${this.#limits.thing}`,
+      );
+    }
+    let json: JsonValue;
+    try {
+      json = JSON.parseValue(text);
+    } catch (e) {
+      return this.#tell(line, "", `this thing can't be read: ${said(e)}`);
+    }
+    const id = json.get("id")?.asString() ?? "";
+    if (!isId(id)) {
+      return this.#tell(line, "", 'this thing has no "id" of 1 to 64 letters and digits');
+    }
+    const other = this.#lines.get(id);
+    if (other != null) {
+      return this.#tell(line, id, `line ${other} has this id already`);
+    }
+    this.#lines.set(id, line);
+    const names = namesIn(text);
+    if (names.length > json.keys().length) {
+      const seen = new Set<string>();
+      let twice = "";
+      for (const n of names) {
+        twice = seen.has(n) ? n : twice;
+        seen.add(n);
+      }
+      this.#wrong.add(
+        new Wrong(this.#name, line, id, twice, "stands there twice: the last one counts"),
+      );
+    }
+    return { line, id, json };
+  }
+
+  #tell(line: i64, id: string, says: string): null {
+    this.#wrong.add(new Wrong(this.#name, line, id, "", says));
+    return null;
+  }
+}

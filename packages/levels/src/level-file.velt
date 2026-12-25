@@ -1,0 +1,173 @@
+// levels: `LevelFile`, the text of a level: its things, and changing them with every other letter left as it was.
+
+import { Entry, FileThing, readFile } from "./file-parts";
+import { Limits, LIMITS } from "./limits";
+import { valueOf, withoutValue, withValue, written } from "./object-text";
+import { LevelError, Wrong } from "./wrong";
+
+/**
+ * A level's text. It knows nothing of kinds: what programs use that list, join or edit levels. What it can't read stays in it to the
+ * letter, and is told in `wrong`.
+ */
+export class LevelFile {
+  readonly name: string;
+  readonly wrong: readonly Wrong[];
+  /** What stands beside the list of things, which is empty in here; null when the file can't be read at all. */
+  readonly head: JsonValue | null;
+  readonly #before: string;
+  readonly #after: string;
+  readonly #entries: Entry[];
+  /** Where each id is in `#entries`; null when that has to be looked up anew. */
+  #places: Map<string, i64> | null = null;
+
+  /** (`parse` makes one.) */
+  constructor(name: string, text: string, limits: Limits) {
+    const parts = readFile(name, text, limits);
+    this.name = name;
+    this.wrong = parts.wrong;
+    this.head = parts.head;
+    this.#before = parts.before;
+    this.#after = parts.after;
+    this.#entries = parts.entries;
+  }
+
+  /** Never throws: a file that is no level has a `wrong` that says so, and no things. `name` is for the messages. */
+  static parse(name: string, text: string, limits: Limits = LIMITS): LevelFile {
+    return new LevelFile(name, text, limits);
+  }
+
+  /** In the order of their lines. */
+  get things(): FileThing[] {
+    const out: FileThing[] = [];
+    for (const e of this.#entries) {
+      if (e.thing != null) {
+        out.push(e.thing);
+      }
+    }
+    return out;
+  }
+
+  get(id: string): FileThing | null {
+    const i = this.#index().get(id);
+    return i == null ? null : this.#entries[i].thing;
+  }
+
+  /** (This package's own.) How the line of `id` is written; "" when there is none. */
+  textOf(id: string): string {
+    const i = this.#index().get(id);
+    return i == null ? "" : this.#entries[i].text;
+  }
+
+  /** (This package's own.) The text around the list of things. */
+  get around(): [string, string] {
+    return [this.#before, this.#after];
+  }
+
+  /** (This package's own.) What stands between the lines `id` and the one before it, or, for a new line, would. */
+  gapBefore(id: string | null): string {
+    const i = id == null ? null : this.#index().get(id);
+    if (i != null) {
+      return this.#entries[i].gap;
+    }
+    // As between the last two, so that a file keeps its way of beginning a line.
+    const n = this.#entries.length;
+    return n > 1 ? this.#entries[n - 1].gap : `,${n > 0 ? this.#entries[0].gap : this.#newline()}`;
+  }
+
+  /** `id` says `json` from now on. Values that stay equal keep their letters and their order, new ones come last. */
+  set(id: string, json: JsonValue): void {
+    const i = this.#index().get(id);
+    const old = i == null ? null : this.#entries[i].thing;
+    if (i == null || old == null) {
+      throw new LevelError(`${this.name}: there is no thing "${id}" to change`);
+    }
+    if (json.get("id")?.asString() !== id) {
+      throw new LevelError(
+        `${this.name}: "${id}" can't get another id: take it out and add it again`,
+      );
+    }
+    let text = this.#entries[i].text;
+    for (const key of old.json.keys()) {
+      if (!json.has(key)) {
+        text = withoutValue(text, key);
+      }
+    }
+    for (const key of json.keys()) {
+      if (valueOf(json, key) !== valueOf(old.json, key)) {
+        const value = json.get(key);
+        text = withValue(text, key, value == null ? "null" : written(value));
+      }
+    }
+    this.#entries[i] = {
+      gap: this.#entries[i].gap,
+      text,
+      thing: { line: old.line, id, json: json.clone() },
+    };
+  }
+
+  /** A new line, behind the one of `after`, or at the end. */
+  add(json: JsonValue, after: string | null = null): void {
+    const id = json.get("id")?.asString() ?? "";
+    if (this.head == null) {
+      throw new LevelError(`${this.name} can't be read, so nothing can be added to it`);
+    }
+    if (id === "" || this.#index().has(id)) {
+      throw new LevelError(`${this.name}: a new thing needs an id that no other has, not "${id}"`);
+    }
+    const behind = after == null ? this.#entries.length - 1 : this.#index().get(after);
+    if (behind == null) {
+      throw new LevelError(`${this.name}: there is no thing "${after}" to put another behind`);
+    }
+    const gap = this.#entries.length === 0 ? this.#newline() : this.gapBefore(null);
+    this.#entries.splice(behind + 1, 0, {
+      gap,
+      text: written(json),
+      thing: { line: 0, id, json: json.clone() },
+    });
+    this.#places = null;
+  }
+
+  remove(id: string): void {
+    const i = this.#index().get(id);
+    if (i == null) {
+      throw new LevelError(`${this.name}: there is no thing "${id}" to take out`);
+    }
+    if (i === 0 && this.#entries.length > 1) {
+      // The comma stands before each but the first.
+      const next = this.#entries[1];
+      this.#entries[1] = { gap: this.#entries[0].gap, text: next.text, thing: next.thing };
+    }
+    const _ = this.#entries.splice(i, 1);
+    this.#places = null;
+  }
+
+  /** The text, with what was changed. */
+  write(): string {
+    const out = [this.#before];
+    for (const e of this.#entries) {
+      out.push(e.gap, e.text);
+    }
+    out.push(this.#after);
+    return out.join("");
+  }
+
+  #newline(): string {
+    return this.#before.includes("\r\n") || this.#after.includes("\r\n") ? "\r\n" : "\n";
+  }
+
+  #index(): Map<string, i64> {
+    const known = this.#places;
+    if (known != null) {
+      return known;
+    }
+    const places = new Map<string, i64>();
+    for (let i: i64 = 0; i < this.#entries.length; i++) {
+      const thing = this.#entries[i].thing;
+      if (thing != null) {
+        places.set(thing.id, i);
+      }
+    }
+    this.#places = places;
+    return places;
+  }
+}
