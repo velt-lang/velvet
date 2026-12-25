@@ -117,9 +117,10 @@ A file of things that is used many times is a group, and is used as a kind is: `
   a forest grows a few forms and shows each many times, and 100,000 different trees would each be built and kept.
 - The line is a thing that nobody sees. `at`, `turn`, `scale` and `in` count for the whole wood, and it may stand in a group with
   `"each": "=thick"`.
-- **The picture** is the game's to read: `map: (name) => Painted | null` beside `kinds` gives width, height and one byte a pixel, 0 none,
-  255 all; so the package knows nothing of PNG. The first row is at the least z. It lies over the box around the area, or over
-  `"over": [x, z, x, z]`, which one wants before one moves a corner. It is asked at once, once for a line that is new.
+- **The picture** is the game's to read: `map: (name) => Painted | null` beside `kinds` gives width, height and one byte a pixel, 0
+  none, 255 all; so the package knows nothing of PNG. The first row is at the least z. It lies over the box around the area, or over
+  `"over": [x, z, x, z]`, which one wants before one moves a corner. It is asked at once, once for a line that is new. Whoever
+  paints while the game runs calls `level.repaint("maps/forest")`.
 - **The tool will sow when the game is built** (step 5). A painted map stays at home then, and isn't shipped. The function that does it,
   `sow(rule, ground): Sown`, is the package's and not the tool's: a game may call it while it runs, for grass around the eye or for a
   world that it makes by itself.
