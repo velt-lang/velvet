@@ -189,7 +189,8 @@ element.
 One that shows a stage of its own (`Custom.stage`, as tune's `<Preview>` does) says nothing more: what is in that stage stands in the
 element that shows it, with its boxes as large as they are seen there. A modal dialog in it shuts out what is below it in that stage,
 not what stands around it. What a reader asks is done in that stage; "focus" gives the element the focus here too, so that the keys
-go there. Is the element disabled, nothing in it can be used.
+go there. Is the element disabled, nothing in it can be used. Missing: an element that is turned and shows a stage has the boxes in
+there where they are, and as large, but not turned.
 
 ## 5. Actions
 
