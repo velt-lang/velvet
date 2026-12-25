@@ -35,7 +35,7 @@ static void close_of(void *of) {
 vfiles_source *vfiles_source_open(const char *path, int64_t from, int64_t length) {
   vfiles_source *source = malloc(sizeof *source);
   part *p = malloc(sizeof *p);
-  vfiles_file *file = source && p && from >= 0 ? vfiles_open(path) : NULL;
+  vfiles_file *file = source && p && from >= 0 ? vfiles_open(path, NULL) : NULL;
   if (!file) {
     free(source);
     free(p);
