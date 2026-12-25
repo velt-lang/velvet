@@ -33,6 +33,9 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | What can be reached by name from an object that is somewhere an `any` changes how its types are kept in the whole program: a public getter that led from `Stage` to a `Map` made every loop over any map take a block of memory. | `Stage` keeps its `Hearing` to itself. | not yet |
 | What more is in a program can change how the rest of it is compiled: which small functions are put inline, and with that how often it takes memory. With the kit's `Table`, on a page without one, each control took two blocks more to be drawn again (`packages/heapcount/tests/controls.test.velt`: a checkbox 131 for 129). Another type in it took them away, and `TreeView` brought them back. | Its three limits for that are 2 higher. | no: no small program |
 | `gpuBlock` says where a struct's numbers lie in a uniform block, but nothing puts them there for a type that is only `T`: a `Ptr` or a `PinnedBuffer` takes C's structs alone, so its numbers go through `any`, a block of memory for each (445 ns for 8). | `GpuValue` does it only when the struct is another; what is drawn in every picture is bound once (`GpuPixels.bind`). | not yet |
+| In a `@gpu` function `Math.pow` asks whether its base is below 0, also where it can't be: 12 instructions for 2. | Multiplied out where the exponent is a small whole number. | velt #6676 |
+| A struct that a `@gpu` function only hands over as a value is taken apart into numbers and put together again. | None: it costs moves only. | velt #6678 |
+| A `@gpu` function can't have the library's WGSL as its body. | `new Shader` puts it in place of what the compiler printed for `lit`, `sky`, `lamps` and `lamp` (scene3d/src/asked.velt), and throws when it doesn't find each once. | |
 
 Not filed, because no small program shows it yet:
 

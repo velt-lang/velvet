@@ -4,7 +4,7 @@ import {
   Bindings,
   Blend,
   Compare,
-  ComputePass,
+  GpuFunction,
   Cull,
   Format,
   gpuGeneration,
@@ -34,25 +34,31 @@ import { Pipelines, Recipe } from "./pipelines";
 import {
   casterShader,
   drawnPart,
-  ENLARGE_SHADER,
   finishShader,
   ownGroupOf,
   plainShader,
   resolveShader,
   shaderParts,
   SKY_SHADER,
-  SPLIT_SHADER,
   surfaceShader,
 } from "./shader";
 import { ShadowMap } from "./shadows";
 import { Page } from "./store";
+import { prepareEnlarging, Small } from "./enlarging";
+import { SPLIT as SPLIT_ALL, SplitAll } from "./sampling";
 import { prepareSurroundings } from "./surroundings";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
 import { Object3D, World } from "./world";
 
-/** The side of the table of `split_at`. */
+/** The side of the table of `splitAt`. */
 const SPLIT: i32 = 64;
+
+/** What fills it. */
+function splitting(): GpuFunction<SplitAll> {
+  return new GpuFunction(SPLIT_ALL, { format: Format.Rgba16f, name: "scene3d/split" });
+}
+
 /** Pictures between two looks for what is no longer used. */
 const SWEEP: i64 = 16;
 /** Pictures without bloom until its textures go. */
@@ -101,25 +107,6 @@ export type Stats = {
   /** Draw calls left out or drawn plainly, as their shaders weren't ready: draw again soon. */
   waiting: i64;
 };
-
-/** A finished picture smaller than its target. */
-class Small {
-  readonly texture: Texture;
-  readonly pipeline: Pipeline;
-  readonly bindings: Bindings;
-
-  constructor(width: i32, height: i32, format: i32) {
-    const use = TextureUse.Target | TextureUse.Sampled;
-    this.texture = Texture.create(width, height, format, use);
-    this.pipeline = Pipeline.render(ENLARGE_SHADER, enlargeOptions(format));
-    this.bindings = this.pipeline.bind(0, [this.texture]);
-  }
-
-  dispose(): void {
-    this.bindings.dispose();
-    this.texture.dispose();
-  }
-}
 
 /** Stages made in this program. */
 let stagesEver: i64 = 0;
@@ -236,12 +223,9 @@ class Kit {
     shaderParts();
     const use = TextureUse.Sampled | TextureUse.Storage;
     this.split = Texture.create(SPLIT, SPLIT, Format.Rgba16f, use);
-    const p = Pipeline.compute(SPLIT_SHADER, "main", "scene3d/split");
-    const bindings = p.bind(0, [this.split]);
-    const pass = new ComputePass("scene3d/split");
-    pass.run(p, [bindings], SPLIT / 8, SPLIT / 8);
-    pass.end();
-    bindings.dispose();
+    const split = splitting();
+    split.run([this.split]);
+    split.dispose();
     this.finish = Pipeline.render(lastShader(samples, linear), finishOptions(format));
     this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
     this.surfaces = new Pipelines((look: i64) => surfaceOf(look, samples));
@@ -263,10 +247,6 @@ function lastShader(samples: i32, linear: bool): string {
 
 function finishOptions(format: i32): PipelineOptions {
   return { format, blend: Blend.None, name: "scene3d/finish" };
-}
-
-function enlargeOptions(format: i32): PipelineOptions {
-  return { format, blend: Blend.None, name: "scene3d/enlarge" };
 }
 
 function skyOptions(samples: i32): PipelineOptions {
@@ -564,8 +544,8 @@ export class Renderer {
       ...(world.sky === null ? [] : prepareSurroundings()),
       Pipeline.renderAsync(lastShader(samples, this.#linear), finishOptions(format)),
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
-      Pipeline.computeAsync(SPLIT_SHADER, "main", "scene3d/split"),
-      ...(this.scale < 1.0 ? [Pipeline.renderAsync(ENLARGE_SHADER, enlargeOptions(format))] : []),
+      splitting().ready(),
+      ...(this.scale < 1.0 ? [prepareEnlarging(format)] : []),
       ...(bloom ? prepareBloom(samples, finishOptions(format)) : []),
     ]);
     if (gpuLost()) {
@@ -641,9 +621,10 @@ export class Renderer {
     }
     if (chain !== null) {
       stage.plain();
-      return chain.glare();
     }
-    return stage.glare(this.#samples, this.#format);
+    const glare = chain?.glare() ?? stage.glare(this.#samples, this.#format);
+    glare.spread(d[9]);
+    return glare;
   }
 
   /** Finds the things that draw themselves and can be seen, and has them get ready. */
@@ -879,9 +860,7 @@ export class Renderer {
         color: target,
         clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
       });
-      enlarge.pipeline(small.pipeline);
-      enlarge.bind(0, small.bindings);
-      enlarge.draw(3);
+      small.draw(enlarge, target);
       enlarge.end();
     }
     submit();
