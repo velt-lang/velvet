@@ -1,0 +1,191 @@
+// scene3d (internal): `Levels`, a fine model's pieces (velvet-fine) as a geometry has them, and which of them a picture shows.
+
+import { FineModel } from "velvet-fine";
+import { Frustum, Mat4, Vec3, ZERO } from "velvet-math";
+
+/** From where, and how well, pieces are looked at: by a camera, or by a light for its shadow map. */
+export struct Glance {
+  readonly frustum: Frustum;
+  readonly eye: Vec3;
+  /** Pixels that a metre has, a metre before the eye; without `perspective`, everywhere. */
+  readonly pixels: f64;
+  readonly perspective: bool;
+  /** Nothing is nearer than this. */
+  readonly near: f64;
+  /** So many pixels may a surface be from where the source has it. */
+  readonly error: f64;
+}
+
+export const NO_GLANCE: Glance = {
+  frustum: Frustum.of(Mat4.identity),
+  eye: ZERO,
+  pixels: 0.0,
+  perspective: false,
+  near: 1.0,
+  error: 1.0,
+};
+
+/** Parts of an index buffer to be drawn, each for one object. The lists stay, so that filling them again takes no memory. */
+export class Runs {
+  length: i64 = 0;
+  /** Triangles of all. */
+  triangles: i64 = 0;
+  readonly from: i32[] = [];
+  readonly count: i32[] = [];
+  /** By run: where in the list of what is seen its objects begin, and how many there are. */
+  readonly first: i32[] = [];
+  readonly objects: i32[] = [];
+
+  clear(): void {
+    this.length = 0;
+    this.triangles = 0;
+  }
+
+  /** One that goes on where the last one ended is part of it. */
+  add(from: i32, count: i32, first: i32, objects: i32): void {
+    this.triangles += (count as i64) / 3 * (objects as i64);
+    const n = this.length;
+    if (
+      n > 0 &&
+      objects === 1 &&
+      this.first[n - 1] === first &&
+      this.from[n - 1] + this.count[n - 1] === from
+    ) {
+      this.count[n - 1] += count;
+      return;
+    }
+    if (n === (this.from.length as i64)) {
+      this.from.push(0);
+      this.count.push(0);
+      this.first.push(0);
+      this.objects.push(0);
+    }
+    this.from[n] = from;
+    this.count[n] = count;
+    this.first[n] = first;
+    this.objects[n] = objects;
+    this.length = n + 1;
+  }
+
+  /** An object whose only run is the last one, from `n` on, and the same as that of the object before it, is drawn with it. */
+  join(n: i64): void {
+    if (this.length !== n + 1 || n === 0) {
+      return;
+    }
+    const same = this.from[n] === this.from[n - 1] && this.count[n] === this.count[n - 1];
+    if (same && this.first[n - 1] + this.objects[n - 1] === this.first[n]) {
+      this.objects[n - 1] += 1;
+      this.length = n;
+    }
+  }
+}
+
+/** Numbers of a ball in the lists. */
+const BALL: i64 = 4;
+
+export class Levels {
+  /** The triangles of all pieces, one after another, by the source's corners. */
+  readonly indices: readonly u32[];
+  /** By piece: where its own begin; and the end of all. */
+  readonly #from: i32[] = [0];
+  /** By piece: the group it was made from, and that which it goes into; -1: none. */
+  readonly #made: i32[] = [];
+  readonly #group: i32[] = [];
+  readonly #around: f32[] = [];
+  /** By group: the ball around all that it is made of, and how far what comes of it may be from the source. */
+  readonly #balls: f32[] = [];
+  readonly #errors: f32[] = [];
+  /** By group: whether what comes of it is good enough, in the picture that is chosen for. */
+  readonly #fine: bool[] = [];
+
+  constructor(model: FineModel) {
+    const indices: u32[] = [];
+    for (const p of model.pieces) {
+      for (const c of p.triangles) {
+        indices.push(p.corners[c]);
+      }
+      this.#from.push(indices.length as i32);
+      this.#made.push(p.made as i32);
+      this.#group.push(p.group as i32);
+      this.#around.push(p.around.x as f32, p.around.y as f32, p.around.z as f32, p.around.r as f32);
+      if (p.group === (this.#errors.length as i64)) {
+        this.#balls.push(p.into.x as f32, p.into.y as f32, p.into.z as f32, p.into.r as f32);
+        this.#errors.push(p.nextError as f32);
+        this.#fine.push(false);
+      }
+    }
+    this.indices = indices;
+  }
+
+  /** The source's own triangles. */
+  static own(model: FineModel): u32[] {
+    const out: u32[] = [];
+    for (const p of model.pieces) {
+      if (p.level > 0) {
+        continue;
+      }
+      for (const c of p.triangles) {
+        out.push(p.corners[c]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Adds to `runs` what `by` sees of an object at `place`, which stands at `first` in the list of what is seen. `reach`: how far
+   * its material may move corners.
+   */
+  choose(place: Mat4, reach: f64, by: Glance, first: i32, runs: Runs): void {
+    const before = runs.length;
+    const long = longest(place);
+    this.#judge(place, long, by);
+    const [from, made, group, fine] = [this.#from, this.#made, this.#group, this.#fine];
+    const around = this.#around;
+    for (let i: i64 = 0; i < (made.length as i64); i++) {
+      const [m, g] = [made[i], group[i]];
+      if ((m >= 0 && !fine[m]) || (g >= 0 && fine[g])) {
+        continue;
+      }
+      const center = placeOf(place, around, i * BALL);
+      if (
+        by.frustum.touchesSphere({ center, radius: around[i * BALL + 3] as f64 * long + reach })
+      ) {
+        runs.add(from[i], from[i + 1] - from[i], first, 1);
+      }
+    }
+    runs.join(before);
+  }
+
+  /** Finds the groups whose error is too small to be seen. As each ball holds those below it, and errors grow, no group is fine
+   * that has one in it which isn't. */
+  #judge(place: Mat4, long: f64, by: Glance): void {
+    const [balls, errors, fine] = [this.#balls, this.#errors, this.#fine];
+    for (let g: i64 = 0; g < (errors.length as i64); g++) {
+      const wrong = errors[g] as f64 * long * by.pixels;
+      let away = 1.0;
+      if (by.perspective) {
+        const to = placeOf(place, balls, g * BALL).distanceTo(by.eye);
+        away = Math.max(to - (balls[g * BALL + 3] as f64) * long, by.near);
+      }
+      fine[g] = wrong <= by.error * away;
+    }
+  }
+}
+
+function placeOf(m: Mat4, balls: readonly f32[], i: i64): Vec3 {
+  return m.transformPoint({ x: balls[i] as f64, y: balls[i + 1] as f64, z: balls[i + 2] as f64 });
+}
+
+/** How long the longest of the ways right, up and back is at most once `m` has made it another. */
+function longest(m: Mat4): f64 {
+  const { x, y, z } = m;
+  const [a, b, c] = [x.xyz().dot(x.xyz()), y.xyz().dot(y.xyz()), z.xyz().dot(z.xyz())];
+  const [ab, bc, ca] = [x.xyz().dot(y.xyz()), y.xyz().dot(z.xyz()), z.xyz().dot(x.xyz())];
+  // The largest a ball can get in any direction, not above it by much: by the rows of the ways' products (Gershgorin).
+  const most = Math.max(
+    a + Math.abs(ab) + Math.abs(ca),
+    b + Math.abs(ab) + Math.abs(bc),
+    c + Math.abs(bc) + Math.abs(ca),
+  );
+  return Math.sqrt(most);
+}

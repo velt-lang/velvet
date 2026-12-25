@@ -1,0 +1,104 @@
+// bench/fine: what fine models cost to draw beside the same as plain meshes: 1, 10 and 100 million triangles in the scene, 2880 by
+// 1800 pixels, 1 and 4 samples, a sun with shadows, the camera moving. From the root:
+//   scripts/limit.pl 600 velt run --release --backend cranelift packages/scene3d/bench/fine.velt [squares a side, 708] [pictures, 40]
+// 708 squares a side are a model of a million triangles; the scenes have 1, 10 and 100 of it.
+//
+// "processor": `render` alone, with the choice in it. "card": all passes of a picture, "-" where it has no clock. Best and median, ms.
+
+import { prepare } from "velvet-fine";
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Camera, Geometry, Light, Material, Renderer, rgb, Sky, vec3, World } from "../src/lib";
+import { dentedMesh } from "../tests/dented";
+
+const SIDE = parseInt(process.argv[2] ?? "708") as i64;
+const PICTURES = parseInt(process.argv[3] ?? "40") as i64;
+/** The first ones make shaders, buffers and lists. */
+const WARM: i64 = 5;
+const TO_SUN = vec3(-0.5, 0.7, 0.6);
+const target = Texture.create(2880, 1800, Format.Bgra8, TextureUse.Target);
+
+function figures(times: f64[]): string {
+  if (times.length === 0) {
+    return "-";
+  }
+  const t = times.toSorted((a, b) => a - b);
+  return `${t[0].toFixed(2)} ${t[Math.floor(t.length / 2.0)].toFixed(2)}`;
+}
+
+/** So many of `geometry` in rows, on a ground. */
+function scene(geometry: Geometry, many: i64): World {
+  const world = new World();
+  world.sky = new Sky({ sun: TO_SUN });
+  const light = Light.sun({ color: rgb(0xfff2dd), shadows: true });
+  world.add({ light, position: TO_SUN, lookAt: vec3(0.0, 0.0, 0.0) });
+  const ground = new Material({ color: rgb(0x9a948a), roughness: 0.9 });
+  world.add({
+    geometry: Geometry.ground(400.0, 400.0),
+    material: ground,
+    position: vec3(0.0, -0.5, 0.0),
+  });
+  const material = new Material({ color: rgb(0xc08040), roughness: 0.5 });
+  const row: i64 = many < 10 ? 1 : many < 100 ? 5 : 10;
+  for (let i: i64 = 0; i < many; i++) {
+    const [x, z] = [(i % row) as f64 - ((row - 1) as f64) * 0.5, (i / row) as f64];
+    world.add({ geometry, material, position: vec3(x * 3.2, 0.0, -z * 3.2) });
+  }
+  return world;
+}
+
+function measure(name: string, geometry: Geometry, many: i64, samples: i32): void {
+  const world = scene(geometry, many);
+  const renderer = new Renderer({ samples });
+  const camera = new Camera({ position: vec3(0.0, 2.0, 4.0) });
+  const [cpu, gpu]: [f64[], f64[]] = [[], []];
+  const timed = timeGpu(true);
+  for (let i: i64 = 0; i < WARM + PICTURES; i++) {
+    const a = (i as f64) * 0.02;
+    camera.position = vec3(Math.sin(a) * 2.0, 2.0, 4.0 - a);
+    camera.lookAt(vec3(0.0, 0.0, -2.0));
+    const start = performance.now();
+    renderer.render(world, camera, target);
+    const took = performance.now() - start;
+    waitForGpu();
+    let sum = 0.0;
+    for (const t of takeGpuTimes()) {
+      sum += t.ms;
+    }
+    if (i >= WARM) {
+      cpu.push(took);
+      if (timed) {
+        gpu.push(sum);
+      }
+    }
+  }
+  timeGpu(false);
+  const { triangles, draws } = renderer.stats;
+  const all = (geometry.triangles * many) as f64 / 1e6;
+  console.log(
+    `${all.toFixed(1).padStart(6)} million | ${name} | ${samples} | ${figures(cpu)} | ${figures(gpu)} | ` +
+      `${(triangles as f64 / 1e6).toFixed(3)} million | ${draws}`,
+  );
+  renderer.dispose();
+}
+
+const start = performance.now();
+const model = await prepare(dentedMesh(SIDE));
+console.log(
+  `prepared ${model.triangles} triangles in ${((performance.now() - start) / 1000.0).toFixed(1)} s`,
+);
+const plain = new Geometry({
+  positions: model.positions.slice(),
+  normals: model.normals.slice(),
+  uvs: model.uvs.slice(),
+  indices: dentedMesh(SIDE).indices,
+});
+const fine = Geometry.fine(model);
+console.log(
+  "scene | drawn as | samples | processor | card | triangles in the last picture | draw calls in it",
+);
+for (const many of [1, 10, 100] as i64[]) {
+  for (const samples of [1, 4] as i32[]) {
+    measure("plain", plain, many, samples);
+    measure("fine ", fine, many, samples);
+  }
+}
