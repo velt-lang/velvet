@@ -12,9 +12,25 @@
 # it alone is tried first, which in a package with one large program takes a fifth of the time. It counts only if it
 # passed with nothing changed, in this same run; whatever it doesn't notice, all the package's tests decide.
 # Where they notice a break without it, the line to put into mutations.txt instead is printed (LINE).
+# A copy with what was built in it takes up to half a GB: each goes when its break is done, all when this is stopped, and
+# what a run that was killed left behind goes when the next one starts.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+for old in "${TMPDIR:-/tmp}"/velvet-breaks.*; do # .<the process that made it>.<any>
+  by=${old%.*}; by=${by##*.}
+  case $by in '' | *[!0-9]*) ;; *) kill -0 "$by" 2> /dev/null || rm -rf "$old" ;; esac
+done
+export ROOT=$PWD WORK; WORK=$(mktemp -d "${TMPDIR:-/tmp}/velvet-breaks.$$.XXXXXX"); trap finish EXIT
+# All that this one started, the first first, so that xargs begins nothing new. (Not on Windows, whose ps can't say it.)
+ours() { ps -axo pid=,ppid= 2> /dev/null | TOP=$$ perl -ane 'push @{$of{$F[1]}}, $F[0]; END { @all = @{$of{$ENV{TOP}} // []};
+  for (my $i = 0; $i < @all; $i++) { print "$all[$i]\n"; push @all, @{$of{$all[$i]} // []} } }'; }
+# Without a trap for the signals themselves: bash would wait for the whole list first.
+finish() {
+  local pid all; all=$(ours)
+  for pid in $all; do kill "$pid" 2> /dev/null; done # limit.pl ends the compilers and tests that it watches
+  for _ in $(seq 100); do kill -0 $all 2> /dev/null || break; sleep 0.1; done
+  rm -rf "$WORK"
+}
 # A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy; also those that
 # didn't build and of which it says nothing (silent.pl).
 short() { perl "$ROOT/scripts/silent.pl" "$1" | perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e'; }
@@ -40,7 +56,7 @@ alone() {
 passes() { printf '%s/alone.%s' "$WORK" "$(printf '%s' "$1" | tr / .)"; }
 # Runs test file $1 alone with nothing changed.
 unbroken() {
-  local p; p=$(passes "$1"); copy "$p.copy"; alone "$p.copy" "$1" "$p.log"
+  local p; p=$(passes "$1"); copy "$p.copy"; alone "$p.copy" "$1" "$p.log"; rm -rf "$p.copy"
   if grep -q '^test result: ok' "$p.log" && grep -q '^ok ' "$p.log" && [ -z "$(failed "$p.log")" ]; then touch "$p"
   else echo "ALONE $1 doesn't pass by itself with nothing changed: for its breaks all tests run" >&2; fi
 }
@@ -153,6 +169,6 @@ for d in "$@"; do
     [ -e "$(passes "$test").log" ] || printf '%s\0' "$test"
   done | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || unbroken "$1"' _
   sed "s#^#$name|${d%/}|#" "$WORK/$name.lines"
-done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || one "$1"' _
+done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || [ ! -d "$WORK" ] || { one "$1"; rm -rf "$WORK/${1%%|*}"; }' _
 stray
 [ ! -e "$WORK/bad" ]
