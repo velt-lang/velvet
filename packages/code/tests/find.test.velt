@@ -1,0 +1,174 @@
+// code: what is found in a document, and ranges that go with its text.
+
+import { rgb } from "velvet-core";
+import { describe, expect, it } from "velt/test";
+import { pairAt } from "../src/edit/brackets";
+import { Inside } from "../src/edit/pairs";
+import { Session } from "../src/edit/session";
+import { Query, QueryOptions } from "../src/find/query";
+import { Search } from "../src/find/search";
+import { C_LIKE } from "../src/language/config";
+import { CodeDocument } from "../src/text/document";
+import { Marks } from "../src/view/marks";
+import { EditorView } from "../src/view/view";
+import { Random } from "./random";
+
+function found(text: string, query: string, options: QueryOptions = {}): string {
+  const f = new Query(query, options).all(new CodeDocument(text));
+  return f.from.map((from, i) => `${from}-${f.to[i]}`).join(" ");
+}
+
+describe("Query", () => {
+  it("finds letters, with capitals or without", () => {
+    expect(found("Aa aA\naa", "aa")).toBe("0-2 3-5 6-8");
+    expect(found("Aa aA\naa", "aa", { matchCase: true })).toBe("6-8");
+    expect(found("a.b axb", "a.b")).toBe("0-3");
+    expect(found("a\nb a\nc", "a\nb")).toBe("0-3");
+    expect(found("ÄÖ äö", "äö")).toBe("0-2 3-5");
+    expect(found("abc", "")).toBe("");
+  });
+
+  it("finds whole words only", () => {
+    expect(found("foo foobar _foo foo.", "foo", { wholeWord: true })).toBe("0-3 16-19");
+  });
+
+  it("finds by a regular expression, line by line", () => {
+    expect(found("a1\nb22\n", "\\d+$", { regex: true })).toBe("1-2 4-6");
+    expect(found("a1\nb22", "^b", { regex: true })).toBe("3-4");
+    expect(found("aab", "x*", { regex: true })).toBe("");
+    expect(new Query("(", { regex: true }).error === "").toBe(false);
+    expect(found("a", "(", { regex: true })).toBe("");
+  });
+
+  it("finds the same in a long document as in one string, wherever its pieces end", () => {
+    const random = new Random(5);
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 20000; i++) {
+      lines.push("ab ".repeat(random.whole(6) as f64) + "needle".slice(random.whole(3)));
+    }
+    const text = lines.join("\n");
+    const f = new Query("needle", { matchCase: true }).all(new CodeDocument(text));
+    const all: i64[] = [];
+    for (
+      let at = text.indexOf("needle") as i64; at >= 0; at = text.indexOf("needle", at + 1) as i64
+    ) {
+      all.push(at);
+    }
+    expect(f.from.join()).toBe(all.join());
+    expect(f.more).toBe(false);
+    const few = new Query("needle").all(new CodeDocument(text), 0, text.length as i64, 10);
+    expect([few.from.length === 10, few.more].join()).toBe("true,true");
+  });
+
+  it("puts another text in place, with the groups of the expression", () => {
+    const q = new Query("(\\w+)=(\\w+)", { regex: true });
+    expect(q.replacement("a=b", "$2=$1\\n")).toBe("b=a\n");
+    expect(new Query("a").replacement("a", "$1\\n")).toBe("$1\\n");
+  });
+});
+
+describe("Marks", () => {
+  it("go with their text, and go when that does", () => {
+    const document = new CodeDocument("one two three");
+    const marks = new Marks({});
+    const _ = document.onChange((change) => marks.follow(change.deltas));
+    marks.put([0, 4, 8], [3, 7, 13]);
+    const show = () => {
+      const all: string[] = [];
+      for (let i: i64 = 0; i < marks.count; i++) {
+        all.push(document.slice(marks.from(i), marks.to(i)));
+      }
+      return all.join("|");
+    };
+    const _2 = document.edit([
+      { from: 4, to: 4, text: "x" },
+      { from: 7, to: 7, text: "y" },
+    ]);
+    expect(document.text).toBe("one xtwoy three");
+    expect(show()).toBe("one|two|three");
+    const _3 = document.edit([{ from: 6, to: 6, text: "-" }]);
+    expect(show()).toBe("one|t-wo|three");
+    const _4 = document.edit([{ from: 3, to: 10, text: "" }]);
+    expect(show()).toBe("one|three");
+  });
+
+  it("are found by what reaches a place, also those in each other", () => {
+    const marks = new Marks({});
+    marks.put([0, 2, 20], [15, 4, 25]);
+    expect([marks.firstAt(10), marks.firstAt(16), marks.firstAt(26)].join()).toBe("0,2,3");
+  });
+});
+
+describe("Search", () => {
+  const open = (text: string) => {
+    const session = new Session(new CodeDocument(text));
+    const view = new EditorView(session);
+    return new Search(view, rgb(0xffff00));
+  };
+
+  it("steps through what it found, around the ends, and says which one it is at", () => {
+    const s = open("a b a b a");
+    s.look("a");
+    expect(s.count).toBe(3);
+    const seen: i64[] = [];
+    for (const forward of [true, true, true, true, false, false]) {
+      const _ = s.step(forward);
+      seen.push(s.at);
+    }
+    // (The caret was before the first one.)
+    expect(seen.join()).toBe("0,1,2,0,2,1");
+    s.look("x");
+    expect(s.step(true)).toBe(false);
+    s.end();
+  });
+
+  it("puts another text in place, one after the other or all at once", () => {
+    const session = new Session(new CodeDocument("a1 a2 a3"));
+    const s = new Search(new EditorView(session), rgb(0xffff00));
+    s.look("a(\\d)", { regex: true });
+    const _ = s.replace("b$1");
+    expect(session.document.text).toBe("a1 a2 a3");
+    const _2 = s.replace("b$1");
+    expect(session.document.text).toBe("b1 a2 a3");
+    expect(s.at).toBe(0);
+    expect(s.replaceAll("$1")).toBe(2);
+    expect(session.document.text).toBe("b1 2 3");
+    const _3 = session.undo();
+    expect(session.document.text).toBe("b1 a2 a3");
+    expect(s.count).toBe(2);
+    s.end();
+  });
+
+  it("looks only where it was told to, and hears of changes", () => {
+    const session = new Session(new CodeDocument("a a a a"));
+    const s = new Search(new EditorView(session), rgb(0xffff00));
+    s.look("a");
+    s.within(2, 5);
+    expect(s.count).toBe(2);
+    s.within();
+    const _ = session.document.edit([{ from: 0, to: 2, text: "" }]);
+    expect(s.count).toBe(3);
+    s.end();
+  });
+});
+
+describe("pairAt", () => {
+  const pair = (text: string, at: i64, inside: Inside | null = null): string => {
+    const p = pairAt(new CodeDocument(text), C_LIKE, at, inside);
+    return p === null ? "" : `${p.open}-${p.close}`;
+  };
+
+  it("finds the other bracket from either, over those between and over lines", () => {
+    expect(pair("f(a[0], (b))", 1)).toBe("1-11");
+    expect(pair("f(a[0], (b))", 12)).toBe("1-11");
+    expect(pair("f(a[0], (b))", 6)).toBe("3-5");
+    expect(pair("{\n  {}\n}", 0)).toBe("0-7");
+    expect(pair("{\n  {}\n}", 8)).toBe("0-7");
+    expect(pair("(a", 0)).toBe("");
+    expect(pair("abc", 1)).toBe("");
+  });
+
+  it("passes over those in texts", () => {
+    expect(pair("(\")\")", 0, (at) => at === 2 ? "string" : null)).toBe("0-4");
+  });
+});

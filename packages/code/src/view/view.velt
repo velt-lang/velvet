@@ -6,14 +6,14 @@
 import { elements, Place } from "velvet-core";
 import { NONE } from "velvet-layout";
 import { Scene } from "velvet-scene";
-import { Cursor, Cursors, fromOf, isEmpty, toOf } from "../edit/cursors";
 import { Session } from "../edit/session";
 import { Change } from "../text/change";
 import { Heights } from "./heights";
-import { paintLetters, Spot } from "./letters";
 import { Insert, NO_WRAP, Wrap } from "./line";
-import { Laid, Lines } from "./lines";
+import { Lines } from "./lines";
 import { DARK_COLORS, EditorColors, Ink, ink } from "./look";
+import { Marks } from "./marks";
+import { paintText } from "./paint";
 import { Typeface } from "./typeface";
 
 /** The first of `EditorView.inks`: plain letters, what an input method composes, and what is put into a line. */
@@ -93,6 +93,7 @@ export class EditorView {
   /** What it shows is another when these differ. */
   #version: i64 = 1;
   #painted: i64 = 0;
+  #marks: readonly Marks[] = [];
   readonly #stop: () => void;
 
   constructor(session: Session, options: ViewOptions = {}) {
@@ -175,6 +176,10 @@ export class EditorView {
   #follow(change: Change): void {
     this.lines.follow(change.deltas);
     this.heights.follow(change.deltas);
+    const marks = this.#marks;
+    for (const m of marks) {
+      m.follow(change.deltas);
+    }
     for (const { start, end, newlines } of change.deltas) {
       if (end.line < this.#top) {
         this.#top += newlines - (end.line - start.line);
@@ -351,101 +356,29 @@ export class EditorView {
     return other;
   }
 
+  // — What is marked —
+
+  /** The sets of ranges it paints, those of a lower level first. */
+  get marks(): readonly Marks[] {
+    return this.#marks;
+  }
+
+  /** Paints them from now on; what it gives takes them away. */
+  addMarks(marks: Marks): () => void {
+    this.#marks = [...this.#marks, marks].sort((a, b) => (a.level - b.level) as f64);
+    this.stir();
+    return () => {
+      this.#marks = this.#marks.filter((m) => m !== marks);
+      this.stir();
+    };
+  }
+
   // — Painting —
 
   /** `x`, `y`: the corner of the element that shows the text. */
   draw(s: Scene, x: f64, y: f64): void {
     this.#painted = this.#version;
-    const view = s.view;
-    const cursors = this.session.cursors;
-    this.#drawLine(s, cursors, x, y);
-    const high = this.#type.lineHeight;
-    let line = this.heights.lineAt(view.top - y);
-    while (line < this.heights.count) {
-      const top = y + this.heights.top(line);
-      if (top >= view.bottom) {
-        break;
-      }
-      const laid = this.lines.at(line);
-      this.#drawSelected(s, cursors, laid, line, x, top);
-      const spot: Spot = {
-        x,
-        y: top,
-        left: view.left,
-        right: view.right,
-        top: view.top,
-        bottom: view.bottom,
-      };
-      paintLetters(s, this.#type, laid.layout, laid.runs, this.inks, spot);
-      line = this.heights.shownFrom(line + 1);
-    }
-    if (!this.focused || !this.lit) {
-      return;
-    }
-    for (let i = this.#firstIn(cursors, view.top - y); i < (cursors.all.length as i64); i++) {
-      const { head } = cursors.all[i];
-      const at = this.standing(head, i === cursors.main && this.upstream);
-      if (y + at.y >= view.bottom) {
-        break;
-      }
-      s.rect(x + at.x, y + at.y, CARET, high, this.colors.caret);
-    }
-  }
-
-  /** The row the caret is in, where nothing is selected. */
-  #drawLine(s: Scene, cursors: Cursors, x: f64, y: f64): void {
-    const { line, lineEdge } = this.colors;
-    if (!cursors.empty || !this.focused) {
-      return;
-    }
-    const at = this.standing(cursors.first.head, this.upstream);
-    const [high, wide] = [this.#type.lineHeight, this.#size.wide];
-    s.rect(x, y + at.y, wide, high, line);
-    s.rect(x, y + at.y, wide, 1.0, lineEdge);
-    s.rect(x, y + at.y + high - 1.0, wide, 1.0, lineEdge);
-  }
-
-  /** The first cursor that may reach into what is below `y`. */
-  #firstIn(cursors: Cursors, y: f64): i64 {
-    const from = this.session.document.startOf(this.heights.lineAt(y));
-    let [low, high]: i64[] = [0, cursors.all.length as i64];
-    while (low < high) {
-      const middle = (low + high) / 2;
-      if (toOf(cursors.all[middle]) < from) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low;
-  }
-
-  #drawSelected(s: Scene, cursors: Cursors, laid: Laid, line: i64, x: f64, top: f64): void {
-    const document = this.session.document;
-    const [start, end] = [document.startOf(line), document.endOf(line)];
-    const color = this.focused ? this.colors.selection : this.colors.selectionAway;
-    const high = this.#type.lineHeight;
-    const { layout } = laid;
-    const all: readonly Cursor[] = cursors.all;
-    for (let i = this.#firstIn(cursors, this.heights.top(line)); i < (all.length as i64); i++) {
-      const [from, to] = [fromOf(all[i]), toOf(all[i])];
-      if (from > end) {
-        break;
-      }
-      if (isEmpty(all[i]) || to < start) {
-        continue;
-      }
-      for (let row: i64 = 0; row < layout.rows; row++) {
-        for (const r of layout.stretches(row, from - start, to - start)) {
-          s.rect(x + r.left, top + (row as f64) * high, r.right - r.left, high, color);
-        }
-      }
-      if (to > end) {
-        // The newline is selected too.
-        const e = layout.placeOf(end - start, false);
-        s.rect(x + e.x, top + (e.row as f64) * high, this.#type.advance * 0.6, high, color);
-      }
-    }
+    paintText(this, s, x, y, this.#size.wide);
   }
 }
 
