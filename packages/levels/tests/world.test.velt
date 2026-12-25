@@ -2,6 +2,8 @@
 
 import { utf8Encode } from "velt/encoding";
 import { describe, expect, it } from "velt/test";
+import { many } from "../src/kind";
+import { Placed } from "../src/placed";
 import { openLevel, readLevel } from "../src/plan";
 import { Budget, WorldLevel } from "../src/world";
 import { Chance } from "./chance";
@@ -39,7 +41,7 @@ async function whole(things: readonly string[]): Promise<Yard> {
 }
 
 /** Things by chance on 200 x 200 m, some of them land, some on others, and three woods. */
-function things(chance: Chance, n: i64): string[] {
+function things(chance: Chance, n: i64, hard: bool = false): string[] {
   const out: string[] = [];
   for (let i: i64 = 0; i < n; i++) {
     const kind = chance.of(["island", "island", "post", "door", "reed", "fern", "fern"]);
@@ -58,7 +60,10 @@ function things(chance: Chance, n: i64): string[] {
     } else if (chance.index(2) === 0) {
       members.push('"stands": true');
     }
-    if (chance.index(3) === 0) {
+    if (hard && chance.index(30) === 0) {
+      // Iron and eleven no fern takes to the others, and thirteen is no post.
+      members.push(chance.of(['"look": "iron"', '"w": 11', '"w": 13']));
+    } else if (chance.index(3) === 0) {
       members.push(`"w": ${chance.index(5)}`);
     }
     out.push(`{ ${members.join(", ")} }`);
@@ -67,7 +72,9 @@ function things(chance: Chance, n: i64): string[] {
     ["u", '{ "fern": 1 }', ""],
     ["v", '{ "fern": 1, "reed": 2 }', ', "seed": 5'],
     ["w", '{ "reed": 1 }', ', "in": "t0"'],
-  ]) {
+    // Narrow ones, that ask the ground beside them.
+    ["x", '{ "fern": 1 }', ', "seed": 9, "slope": 20, "size": [0.05, 0.1]'],
+  ].slice(0, hard ? 4 : 3)) {
     out.push(
       `{ "id": "${id}", "kind": "sow", "area": [[0, 0], [200, 0], [200, 200], [0, 200]], "each": 20, "of": ${of}${more} }`,
     );
@@ -79,6 +86,43 @@ function things(chance: Chance, n: i64): string[] {
 function placeOf(line: string): [f64, f64] {
   const words = line.split(" ");
   return [Number(words[2]), Number(words[4])];
+}
+
+/** What stands by its number, each where it is along x. */
+class Moss extends Placed {
+  readonly #there: Set<f64>;
+  readonly #at: (f64 | null)[] = [];
+
+  constructor(there: Set<f64>, x: readonly f64[]) {
+    super();
+    this.#there = there;
+    for (const v of x) {
+      this.#at.push(v);
+      this.#there.add(v);
+    }
+  }
+
+  swap(gone: readonly i64[], x: readonly f64[], numbers: readonly i64[]): bool {
+    for (const n of gone) {
+      const _ = this.#there.delete(this.#at[n] ?? NaN);
+      this.#at[n] = null;
+    }
+    numbers.forEach((n, i) => {
+      while (this.#at.length <= n) {
+        this.#at.push(null);
+      }
+      this.#at[n] = x[i];
+      this.#there.add(x[i]);
+    });
+    return true;
+  }
+
+  override release(): bool {
+    for (const v of this.#at) {
+      const _ = this.#there.delete(v ?? NaN);
+    }
+    return true;
+  }
 }
 
 describe("a level of cells", () => {
@@ -143,9 +187,65 @@ describe("a level of cells", () => {
       expect(`${yard.there.size} ${yard.faults.join()} ${level.count}`).toBe("0  0");
     }
     expect(most).toBeGreaterThan(100);
-    // Once for each depth, however often they came and went.
-    expect(held).toBeLessThan(8);
+    // Once for each depth, however often they came and went, and by themselves those that something hangs on.
+    expect(held).toBeLessThan(40);
   });
+
+  it(
+    "has it also with things that throw and refuse, any budget, and let go at any moment",
+    async () => {
+      const budget = (chance: Chance): f64 => [0.0, 0.0, 0.05, Infinity][chance.index(4)];
+      for (const seed of [11, 12, 13, 14] as i64[]) {
+        const chance = new Chance(seed);
+        const lines = things(chance, 150, true);
+        const all = (await whole(lines)).text.split("\n");
+        const known = new Set<string>(all);
+        for (let round: i64 = 0; round < 6; round++) {
+          const yard = new Yard();
+          const level = await world(yard, lines);
+          let [x, z] = [100.0, 100.0];
+          const steps = chance.index(400);
+          const where = (): string => `${seed}, round ${round}, at ${x} ${z}`;
+          const go = (): void => {
+            level.around({ x, z }, 40.0, { make: budget(chance), release: budget(chance) });
+            if (yard.faults.length > 0) {
+              throw new Error(`${where()}: ${yard.faults.join()}`);
+            }
+          };
+          for (let n: i64 = 0; n < steps; n++) {
+            if (chance.index(60) === 0) {
+              [x, z] = [chance.index(200) as f64, chance.index(200) as f64];
+            }
+            x += (chance.index(9) as f64) - 4.0;
+            z += (chance.index(9) as f64) - 4.0;
+            go();
+            if (chance.index(30) > 0) {
+              continue;
+            }
+            for (let k: i64 = 0; k < 20000 && (k === 0 || level.busy); k++) {
+              go();
+            }
+            const there = yard.text.split("\n").filter((t) => t !== "");
+            const now = new Set<string>(there);
+            const strange = there.find((t) => !known.has(t));
+            const missing = all.find((t) => {
+              const [a, b] = placeOf(t);
+              return Math.hypot(a - x, b - z) <= 40.0 && !now.has(t);
+            });
+            if (level.busy || strange != null || missing != null) {
+              throw new Error(
+                `${where()}: ${level.busy}, with ${strange ?? "-"}, without ${missing ?? "-"}`,
+              );
+            }
+          }
+          level.dispose();
+          expect(`${where()}: ${yard.there.size} ${yard.faults.join()} ${level.count}`).toBe(
+            `${where()}: 0  0`,
+          );
+        }
+      }
+    },
+  );
 
   const isle = (
     id: string,
@@ -266,11 +366,11 @@ describe("a level of cells", () => {
     for (let round: i64 = 0; round < 3; round++) {
       expect(seen(0.0, 10.0)).toBe("a,good");
       expect(seen(0.0, 45.0)).toBe("a,b,good");
-      // Iron can't come to the others: those of its cell stand by themselves.
+      // Iron can't come to the others: all are made anew with it.
       expect(seen(0.0, 85.0)).toBe("a,b,c,good,iron");
       // Eleven throws when it comes, and all ferns are made anew with it.
       expect(seen(0.0, 125.0)).toBe("a,b,c,d,e,good,iron");
-      expect(level.find("a") === level.find("e") && level.find("a") !== level.find("c")).toBe(true);
+      expect(level.find("a") === level.find("e") && level.find("a") === level.find("c")).toBe(true);
       expect(seen(2000.0, 10.0)).toBe("");
       expect(level.count).toBe(0);
     }
@@ -347,7 +447,7 @@ describe("a level of cells", () => {
     expect(yard.made).toBe(1);
   });
 
-  it("gives back the numbers of those that were refused", async () => {
+  it("counts from the first number again when all are made anew", async () => {
     const yard = new Yard();
     const level = await world(yard, [
       at("a", "fern", 0.0),
@@ -360,7 +460,24 @@ describe("a level of cells", () => {
     expect([...yard.there.keys()].toSorted().join()).toBe("a,b,iron");
     expect(yard.faults.join()).toBe("");
     const ferns = level.find("b");
-    expect(ferns instanceof Ferns ? ferns.things.map((t) => t?.id ?? "-").join() : "").toBe("a,b");
+    expect(ferns instanceof Ferns ? ferns.things.map((t) => t?.id ?? "-").join() : "").toBe(
+      "a,iron,b",
+    );
+  });
+
+  it("refuses a kind that asks what is around it", async () => {
+    const yard = new Yard();
+    const plan = await readLevel<Yard>("l", {
+      kinds: [many("grass", { w: 1.0 }, { asks: ["post"], make: (_: Yard, _all) => new Placed() })],
+      read: async (_, _most) => utf8Encode(text([at("g", "grass", 0.0)])),
+    });
+    let says = "";
+    try {
+      const _ = plan.world(yard);
+    } catch (e) {
+      says = e instanceof Error ? e.message : "";
+    }
+    expect(says).toContain('the kind "grass" asks for what is around it');
   });
 
   it("knows the line of a thing only while that is there", async () => {
@@ -373,5 +490,157 @@ describe("a level of cells", () => {
     expect(level.wrong.map((w) => w.toString()).join("\n")).toBe(
       'l.level.json:2: p: "w" is odd\nl.level.json: "w" was odd',
     );
+  });
+
+  it(
+    "ends its work when things of one kind come and go at once, and lets all go then",
+    async () => {
+      const lines = [at("a", "fern", 0.0), at("b", "fern", 100.0), at("c", "fern", 200.0)];
+      const east = { x: 100.0, z: 0.0 };
+      for (let n: i64 = 0; n < 14; n++) {
+        for (const then of ["all", "end"]) {
+          const yard = new Yard();
+          const level = await world(yard, lines);
+          level.around(HERE, 10.0, ALL);
+          for (let k: i64 = 0; k < n; k++) {
+            level.around(east, 10.0, SLICE);
+          }
+          if (then === "all") {
+            level.around({ x: 200.0, z: 0.0 }, 10.0, ALL);
+            expect(`${n} ${level.busy} ${[...yard.there.keys()].join()}`).toBe(`${n} false c`);
+          }
+          level.dispose();
+          expect(`${n} ${yard.there.size} ${yard.faults.join()}`).toBe(`${n} 0 `);
+        }
+      }
+    },
+  );
+
+  it("takes nothing else along when one thing can't be made at all", async () => {
+    // Moss that is wet throws wherever it is: when it comes to the others, and when all are made with it.
+    const there = new Set<f64>();
+    const kinds = [
+      many(
+        "moss",
+        { w: 1.0 },
+        {
+          make: (there: Set<f64>, all) => {
+            if (all.values.w.includes(9.0)) {
+              throw new Error("wet");
+            }
+            return new Moss(there, [...all.x]);
+          },
+          swap: (moss: Moss, gone, come, numbers) => {
+            if (come.values.w.includes(9.0)) {
+              throw new Error("wet");
+            }
+            return moss.swap(gone, come.x, numbers);
+          },
+        },
+      ),
+    ];
+    const moss = (id: string, x: f64, w: f64): string => at(id, "moss", x, `, "w": ${w}`);
+    const plan = await readLevel<Set<f64>>("l", {
+      kinds,
+      read: async (_, _most) => utf8Encode(
+        text([
+          moss("a", 1.0, 1.0),
+          moss("b", 41.0, 1.0),
+          moss("wet", 81.0, 9.0),
+          moss("c", 82.0, 1.0),
+          moss("d", 121.0, 1.0),
+        ]),
+      ),
+    });
+    const level = plan.world(there, { cell: 16.0 });
+    for (let round: i64 = 0; round < 3; round++) {
+      for (const [far, seen] of [
+        [10.0, "1"],
+        [50.0, "1,41"],
+        [90.0, "1,41"],
+        [130.0, "1,121,41"],
+      ] as [f64, string][]) {
+        level.around(HERE, far, ALL);
+        expect(`${far} ${[...there].map((x) => `${x}`).toSorted().join()}`).toBe(`${far} ${seen}`);
+      }
+      expect(level.find("a") != null && level.find("wet") == null).toBe(true);
+      level.around({ x: 900.0, z: 0.0 }, 10.0, ALL);
+      expect(there.size).toBe(0);
+    }
+    expect(level.wrong.length).toBeLessThan(4);
+  });
+
+  it("has numbers for those that come after some were refused", async () => {
+    const yard = new Yard();
+    const level = await world(yard, [
+      at("a", "fern", 0.0),
+      at("i", "fern", 100.0, ', "look": "iron"'),
+      at("k", "fern", 101.0, ', "look": "iron"'),
+      at("b", "fern", 200.0),
+      at("c", "fern", 300.0),
+    ]);
+    for (const far of [10.0, 110.0, 210.0, 310.0]) {
+      level.around(HERE, far, ALL);
+      expect(yard.faults.join()).toBe("");
+    }
+    expect([...yard.there.keys()].toSorted().join()).toBe("a,b,c,i,k");
+  });
+
+  it("asks a ground that is there also just beside a narrow thing", async () => {
+    // Two lands side by side, whose edge is at x = 16 as their cells' is, and a strip of narrow ferns that ends just before it.
+    const lines = [
+      isle("one", 12.0),
+      isle("two", 20.0),
+      '{ "id": "s", "kind": "sow", "area": [[15.6, -3], [15.9, -3], [15.9, 3], [15.6, 3]], "each": 0.1, "size": [0.04, 0.05], "slope": 20, "of": { "fern": 1 } }',
+    ];
+    const all = await whole(lines);
+    expect(all.there.size).toBeGreaterThan(8);
+    const yard = new Yard();
+    const level = await world(yard, lines);
+    // As far as the ferns, and not as far as the second land.
+    level.around({ x: -27.2, z: 0.0 }, 40.0, ALL);
+    expect(yard.there.size).toBeGreaterThan(1);
+    level.around(HERE, 40.0, ALL);
+    expect(yard.text).toBe(all.text);
+  });
+
+  it("begins nothing inside of its own work, and ends when that is through", async () => {
+    const yard = new Yard();
+    const levels: WorldLevel<Yard>[] = [];
+    let [end, calls]: [bool, i64] = [false, 0];
+    const plan = await readLevel<Yard>("l", {
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(
+        text([
+          isle("i", 0.0),
+          at("p", "post", 1.0, ', "stands": true'),
+          at("q", "post", 2.0, ', "stands": true'),
+        ]),
+      ),
+    });
+    const level = plan.world(yard, {
+      cell: 16.0,
+      ground: (x, z, _near) => {
+        for (const l of levels) {
+          calls++;
+          l.around({ x: 900.0, z: 0.0 }, 10.0, ALL);
+          if (end) {
+            l.dispose();
+          }
+        }
+        return yard.ground(x, z);
+      },
+    });
+    levels.push(level);
+    level.around(HERE, 10.0, ALL);
+    expect(`${calls > 0} ${[...yard.there.keys()].toSorted().join()}`).toBe("true i,p,q");
+    level.around({ x: 900.0, z: 0.0 }, 10.0, ALL);
+    expect(yard.there.size).toBe(0);
+    end = true;
+    level.around(HERE, 10.0, ALL);
+    expect(`${yard.there.size} ${yard.faults.join()} ${level.count}`).toBe("0  0");
+    end = false;
+    level.around(HERE, 10.0, ALL);
+    expect(yard.there.size).toBe(0);
   });
 });
