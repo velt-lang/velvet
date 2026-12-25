@@ -253,9 +253,9 @@ program of five lines that calls it without a window. `list`, `join` and `update
     | Put down, 500 m around: all is there after | 186 ms | 332 ms | 962 ms |
     | Then the thread was held for at most (median) | 1.8 ms | 3.1 ms | 3.5 ms |
 
-  - *A larger world:* the head is loaded whole, and grows with the cells: 50 KB for 2 x 2 km, some 125 MB for 100 x 100 km. Then it has to
+  - *A larger world:* a level looks at all its cells every 8 m, and the head is loaded whole, and grows with the cells: 50 KB for 2 x 2 km, some 125 MB for 100 x 100 km. Then it has to
     be split: a head of heads, with a box, place, length and sum for each square of 64 x 64 cells, whose part is read as a cell is and
-    kept while one is near. The form has a version for that, and `openShipped` stays as it is.
+    kept while one is near, and only the cells of these are looked at. The form has a version for that, and `openShipped` stays as it is.
 
 ## 4. Large worlds
 
@@ -340,7 +340,7 @@ Games are saved with it, so these words stay what they are:
     "w4n8cb@1240,-715": { "of": "plants/oak", "gone": true }
   },
   "added": {
-    "=k7": { "kind": "crate", "at": [4, 0, 2], "stands": true }
+    "=k7": { "kind": "crate", "at": [4, 0, 2], "stands": true, "set": { "full": true } }
   }
 }
 ```
@@ -348,14 +348,14 @@ Games are saved with it, so these words stay what they are:
 | Word | What it says |
 |---|---|
 | `book` | The version. A program reads its own and all older ones, and refuses a newer one with a plain sentence. It goes up only when a program that doesn't know a new word would do something wrong; a word that can be left alone doesn't raise it |
-| `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6 |
+| `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6. All entries go through these when the book is read, so one number for each kind is enough; a kind that the program doesn't know keeps its number and its entries |
 | `things` | What is other about things that the level has, or that its lines sow, by their ids and in the order of these |
 | `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing |
 | `set` | Its values that differ, whole and never merged: a list or an object is written as one. A `null` is a value. In a place of their own, so no word of the book can ever be one of a kind's values |
 | `gone` | `true`: it is there no more, nor what hangs on it |
 | `left` | When somebody was last near it, by the game's clock in seconds: for kinds that say `ages: true` |
 | `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now. `"in": null` says that it hangs on nothing any more. Kept and written again, and **not used yet**: a thing that was carried off has to come with the cell where it lies now |
-| `added` | Things that the level doesn't have, put there by the player: whole lines. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
+| `added` | Things that the level doesn't have, put there by the player: the words of a line, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
 
 - **What a program doesn't know** in the head, in an entry or in `added` it keeps and writes again.
 - **Sown things** have no id. They are called by their line and place, in whole centimetres and as the line sees them, so a wood that is

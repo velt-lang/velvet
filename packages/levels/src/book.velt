@@ -3,12 +3,29 @@
 
 import { Entry, placed } from "./book-entry";
 import { isId } from "./file-parts";
-import { Limits, LIMITS } from "./limits";
 import { valueOf } from "./object-text";
 import { Link } from "./things";
 import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
 
 const VERSION: f64 = 1.0;
+
+/**
+ * How large a book may be: far beyond what a level may be, as whoever plays has made it, and nothing in it may be refused when it is read
+ * again. What would go beyond it is refused where it is written.
+ */
+export type BookLimits = {
+  /** Letters of a whole book, for one that is read. */
+  readonly letters: i64;
+  /** Letters of one value. */
+  readonly value: i64;
+  readonly things: i64;
+};
+
+export const BOOK_LIMITS: BookLimits = {
+  letters: 2 * 1024 * 1024 * 1024 - 1,
+  value: 16 * 1024 * 1024,
+  things: 16_000_000,
+};
 
 /** So many things may have nothing but `left`; then the tenth part that was seen longest ago is forgotten. */
 const SEEN: i64 = 100_000;
@@ -29,19 +46,22 @@ export class Book {
   readonly #wrong: Wrongs = new Wrongs();
   /** How many entries have nothing but `left`. */
   #seen: i64 = 0;
+  /** Entries that can't be read, to the letter: a newer program may know them. */
+  readonly #unread: Map<string, string> = new Map();
   readonly #most: i64;
+  readonly #limits: BookLimits;
 
-  constructor(most: i64 = SEEN) {
-    this.#most = most;
+  constructor(limits: BookLimits = BOOK_LIMITS, most: i64 = SEEN) {
+    [this.#limits, this.#most] = [limits, most];
   }
 
   /**
    * The book that `text` is, an earlier one's `text`. Throws a `LevelError` when that is none, or is of a newer version. One entry that is
-   * none is left out, and told in `wrong`: all others count.
+   * none counts for nothing, is told in `wrong`, and is written again as it was: all others count.
    */
-  static from(text: string, limits: Limits = LIMITS): Book {
-    if (text.length > limits.bytes) {
-      throw new LevelError(`a book of ${text.length} letters: ${limits.bytes} may be`);
+  static from(text: string, limits: BookLimits = BOOK_LIMITS): Book {
+    if (text.length > limits.letters) {
+      throw new LevelError(`a book of ${text.length} letters: ${limits.letters} may be`);
     }
     let json: JsonValue;
     try {
@@ -57,8 +77,8 @@ export class Book {
     if (version !== VERSION || things == null || !things.isObject()) {
       throw new LevelError('this text is no book: it begins { "book": 1, "things": { … } }');
     }
-    const book = new Book();
-    book.#read(json, things, limits);
+    const book = new Book(limits);
+    book.#read(json, things);
     return book;
   }
 
@@ -84,8 +104,12 @@ export class Book {
     }
     const table = (lines: readonly string[]): string =>
       lines.length === 0 ? "{}" : `{\n    ${lines.join(",\n    ")}\n  }`;
+    const things = new Map<string, string>(this.#unread);
+    for (const [id, e] of this.#things) {
+      things.set(id, e.text);
+    }
     parts.push(
-      `"things": ${table(inOrder(this.#things).map(([id, e]) => `${JSON.stringify(id)}: ${e.text}`))}`,
+      `"things": ${table(inOrder(things).map(([id, e]) => `${JSON.stringify(id)}: ${e}`))}`,
     );
     if (this.#added.size > 0) {
       const added = inOrder(this.#added).map(([id, json]) => `${JSON.stringify(id)}: ${json}`);
@@ -123,6 +147,11 @@ export class Book {
     if (typeof value === "number" && json === "null") {
       throw new LevelError(`"${short(name)}" of ${short(link)} can't be written: it is ${value}`);
     }
+    if (json.length > this.#limits.value) {
+      throw new LevelError(
+        `"${short(name)}" of ${short(link)} has ${json.length} letters: ${this.#limits.value} may be`,
+      );
+    }
     if (!this.gone(link)) {
       this.change(link, (e) => {
         e.set.set(name, json);
@@ -131,9 +160,12 @@ export class Book {
     }
   }
 
-  /** The thing is gone for good, and what hangs on it with it. */
+  /** The thing is gone for good, and what hangs on it with it. One that the player had put there leaves nothing behind. */
   remove(link: Link): void {
-    if (link != null && !this.gone(link)) {
+    if (link == null || this.#added.delete(link)) {
+      return;
+    }
+    if (!this.gone(link)) {
       checked(link);
       this.change(link, (e) => {
         e.gone = true;
@@ -159,6 +191,9 @@ export class Book {
   /** (This package's own.) Changes the entry of `id` without a word to anybody; one with nothing in it is none. */
   change(id: string, how: (entry: Entry) => void): void {
     const old = this.#things.get(id);
+    if (old == null && this.#things.size >= this.#limits.things) {
+      throw new LevelError(`a book of ${this.#limits.things} things: more can't be`);
+    }
     const entry = old ?? new Entry();
     const before = entry.seen;
     how(entry);
@@ -214,7 +249,7 @@ export class Book {
     this.#seen -= old.length as i64;
   }
 
-  #read(head: JsonValue, things: JsonValue, limits: Limits): void {
+  #read(head: JsonValue, things: JsonValue): void {
     const tell = (id: string, value: string, says: string): void => this.#wrong.add(
       new Wrong("book", 0, short(id), value, says),
     );
@@ -235,14 +270,15 @@ export class Book {
     const added = head.get("added");
     const own = added?.isObject() ? added.keys() : [];
     const ids = things.keys();
-    if (ids.length + own.length > limits.things) {
-      throw new LevelError(`a book of ${ids.length + own.length} things: ${limits.things} may be`);
+    if (ids.length + own.length > this.#limits.things) {
+      throw new LevelError(
+        `a book of ${ids.length + own.length} things: ${this.#limits.things} may be`,
+      );
     }
     for (const id of own) {
       if (added == null || !id.startsWith("=") || !isId(id.slice(1))) {
         tell(id, "", "is no id of a thing that was added");
-      } else if (valueOf(added, id).length > limits.thing) {
-        tell(id, "", `is longer than ${limits.thing} letters`);
+        this.#added.set(id, added == null ? "null" : valueOf(added, id));
       } else {
         this.#added.set(id, valueOf(added, id));
       }
@@ -251,10 +287,10 @@ export class Book {
       const json = things.get(id);
       if (!isName(id)) {
         tell(id, "", "is no id of a thing");
+        this.#unread.set(id, valueOf(things, id));
       } else if (json == null || !json.isObject()) {
         tell(id, "", "is no object with what is other");
-      } else if (valueOf(things, id).length > limits.thing) {
-        tell(id, "", `is longer than ${limits.thing} letters`);
+        this.#unread.set(id, valueOf(things, id));
       } else {
         this.change(id, (e) => e.read(json, (word, says) => tell(id, word, says)));
       }
