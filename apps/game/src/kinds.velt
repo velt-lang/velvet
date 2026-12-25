@@ -1,0 +1,373 @@
+// lamplight (internal): the kinds of things that a level's file can have, and reading the garden's.
+
+import { existsSync } from "velt/fs";
+import * as physics from "velvet-physics";
+import { Kind, kind, LevelPlan, Link, many, readLevel, Thing } from "velvet-levels";
+import { Quat, Vec3, vec3 } from "velvet-scene3d";
+import { Clay } from "./clay";
+import { Hue, paint } from "./colors";
+import { Beacon, Wisp } from "./lights";
+import { Crate, Door, Machine, Shuttle } from "./machines";
+import { grass, island, mound, pine, rock, tree } from "./scenery";
+import { Held, Yard } from "./yard";
+
+/** Where a thing is, with its turn and its size. */
+type Place = { readonly at: Vec3; readonly rotation: Quat; readonly scale: f64 };
+
+/** What `form` makes, turned and as large as `place` says. */
+function formed(place: Place, form: (clay: Clay) => void): Clay {
+  const clay = new Clay();
+  clay.about(place.at, place.rotation, place.scale);
+  form(clay);
+  return clay;
+}
+
+/** Ground to walk on. */
+function land(yard: Yard, place: Place, form: (clay: Clay) => void): Held {
+  const held = new Held(yard);
+  const clay = formed(place, form);
+  held.show(clay);
+  held.solid(clay);
+  return held;
+}
+
+const ISLAND = kind(
+  "island",
+  { radius: 8.0, depth: 9.0, seed: 1 as i64, wild: 0.1, hilly: 0.16 },
+  { make: (yard: Yard, thing) => land(yard, thing, (c) => island(c, thing.at, thing.values)) },
+);
+
+/** A flat rock with grass on it. */
+const MOUND = kind(
+  "mound",
+  { radius: 2.0, high: 1.0, seed: 1 as i64 },
+  {
+    make: (yard: Yard, thing) => {
+      const { radius, high, seed } = thing.values;
+      return land(yard, thing, (c) => mound(c, thing.at, radius, high, seed));
+    },
+  },
+);
+
+const ROCK = kind(
+  "rock",
+  { size: [1.0, 1.0, 1.0] as [f64, f64, f64], seed: 1 as i64 },
+  {
+    make: (yard: Yard, thing) => {
+      const [x, y, z] = thing.values.size;
+      return land(yard, thing, (c) => rock(c, thing.at, vec3(x, y, z), thing.values.seed));
+    },
+  },
+);
+
+/** A tree with round leaves, `warm` red. `trunk` is the radius of what one bumps into, 0 for nothing; `shade` of the dark below it. */
+const TREE = many(
+  "tree",
+  { size: 1.0, seed: 1 as i64, warm: 0.0, trunk: 0.0, shade: 0.0 },
+  {
+    make: (yard: Yard, all) => {
+      const { size, seed, warm, trunk, shade } = all.values;
+      return grove(
+        yard,
+        all.count,
+        (i) => all.place(i),
+        trunk,
+        shade,
+        (c, i) => tree(c, all.at(i), size[i], seed[i], warm[i]),
+      );
+    },
+  },
+);
+
+const PINE = many(
+  "pine",
+  { size: 1.0, seed: 1 as i64, trunk: 0.0, shade: 0.0 },
+  {
+    make: (yard: Yard, all) => {
+      const { size, seed, trunk, shade } = all.values;
+      return grove(
+        yard,
+        all.count,
+        (i) => all.place(i),
+        trunk,
+        shade,
+        (c, i) => pine(c, all.at(i), size[i], seed[i]),
+      );
+    },
+  },
+);
+
+/** `count` trees in one piece. */
+function grove(
+  yard: Yard,
+  count: i64,
+  place: (i: i64) => Place,
+  trunk: readonly f64[],
+  shade: readonly f64[],
+  form: (clay: Clay, i: i64) => void,
+): Held {
+  const held = new Held(yard);
+  const clay = new Clay();
+  for (let i: i64 = 0; i < count; i++) {
+    const { at, rotation, scale } = place(i);
+    clay.about(at, rotation, scale);
+    form(clay, i);
+    if (trunk[i] > 0.0) {
+      held.has(yard.trunk(at, trunk[i] * scale));
+    }
+    held.shade(at, shade[i] * scale);
+  }
+  held.show(clay);
+  return held;
+}
+
+/** Tufts here and there around its place, on whatever stands there up to `most` over it. */
+const GRASS = kind(
+  "grass",
+  { radius: 7.0, count: 40 as i64, seed: 1 as i64, most: 2.7 },
+  {
+    make: (yard: Yard, thing) => {
+      const { radius, count, seed, most } = thing.values;
+      const held = new Held(yard);
+      const clay = new Clay();
+      grass(yard.stage, clay, thing.at, radius * thing.scale, count, seed, most);
+      held.show(clay);
+      return held;
+    },
+  },
+);
+
+/** Four walls without a roof, open to its z where a door may hang, with a beam over that. */
+const RUIN = kind(
+  "ruin",
+  { shade: 3.4 },
+  {
+    make: (yard: Yard, thing) => {
+      const held = new Held(yard);
+      const [stone, dark] = [paint(Hue.stone), paint(Hue.stoneDark)];
+      const { at, rotation, scale } = thing;
+      // Sunk into the ground, which isn't even.
+      const walls = formed({ at, rotation: Quat.none, scale }, (c) => {
+        c.stand(at - vec3(0.0, 0.3, 0.0), rotation);
+        const wall = (x: f64, z: f64, w: f64, d: f64, h: f64, k: f64) => {
+          c.block(vec3(x, h * 0.5, z), vec3(w, h, d), 0.07, stone.mix(dark, k));
+        };
+        wall(-1.9, 0.0, 0.42, 4.2, 2.5, 0.1);
+        wall(1.9, 0.0, 0.42, 4.2, 2.1, 0.3);
+        wall(0.0, -1.9, 4.2, 0.42, 2.8, 0.2);
+        wall(-1.35, 1.9, 1.1, 0.42, 2.5, 0.0);
+        wall(1.35, 1.9, 1.1, 0.42, 2.5, 0.25);
+      });
+      const beam = formed({ at, rotation: Quat.none, scale }, (c) => {
+        c.stand(at - vec3(0.0, 0.3, 0.0), rotation);
+        c.block(vec3(0.0, 2.66, 1.9), vec3(3.3, 0.36, 0.6), 0.08, stone);
+      });
+      held.solid(beam, true);
+      held.show(beam);
+      held.solid(walls);
+      held.show(walls);
+      held.shade(at, thing.values.shade * scale);
+      return held;
+    },
+  },
+);
+
+/** A machine that goes by itself from the start, or once it is given power. */
+export class Moving extends Held {
+  readonly machine: Machine;
+
+  constructor(yard: Yard, machine: Machine, body: physics.Body) {
+    super(yard);
+    this.machine = machine;
+    this.has(body);
+    yard.machines.push(machine);
+  }
+
+  override release(): bool {
+    dropOf(this.yard.machines, this.machine);
+    return super.release();
+  }
+}
+
+/** Its hinges are at its place; shut, it reaches from there along its x. */
+const DOOR = kind(
+  "door",
+  { width: 1.42, height: 1.92 },
+  {
+    make: (yard: Yard, thing) => {
+      const { width, height } = thing.values;
+      const { at, rotation, scale } = thing;
+      const door = new Door(yard.stage, yard.matter, at, rotation, width * scale, height * scale);
+      return new Moving(yard, door, door.body);
+    },
+  },
+);
+
+/** Bars between two posts, which sink into the ground when they are given power. Low walls beside it: nobody goes round. */
+const GATE = kind(
+  "gate",
+  { shade: 2.6, seconds: 1.6 },
+  {
+    make: (yard: Yard, thing) => {
+      const [at, turn] = [thing.at, thing.rotation];
+      const [stone, dark, metal] = [paint(Hue.stone), paint(Hue.stoneDark), paint(Hue.metal)];
+      const bars = new Clay();
+      for (let i: i64 = 0; i < 5; i++) {
+        bars.pillar(vec3(((i as f64) - 2.0) * 0.44, -1.1, 0.0), 0.07, 0.07, 2.2, 6, metal);
+      }
+      bars.block(vec3(0.0, 0.7, 0.0), vec3(2.1, 0.14, 0.12), 0.03, metal);
+      bars.block(vec3(0.0, -0.4, 0.0), vec3(2.1, 0.14, 0.12), 0.03, metal);
+      const up = at + vec3(0.0, 1.05, 0.0);
+      const portal = new Shuttle(yard.stage, yard.matter, {
+        geometry: bars.geometry(),
+        shape: physics.Shape.box(2.1, 2.2, 0.16),
+        from: up,
+        to: up - vec3(0.0, 2.35, 0.0),
+        travel: thing.values.seconds,
+        once: true,
+        rotation: turn,
+      });
+      const held = new Moving(yard, portal, portal.body);
+      const beam = new Clay();
+      beam.stand(at, turn);
+      beam.block(vec3(0.0, 3.02, 0.0), vec3(3.9, 0.3, 0.56), 0.08, stone);
+      held.solid(beam, true);
+      held.show(beam);
+      const posts = new Clay();
+      posts.stand(at, turn);
+      for (const x of [-1.42, 1.42]) {
+        posts.block(vec3(x, 1.2, 0.0), vec3(0.62, 3.0, 0.62), 0.09, stone);
+        posts.block(vec3(x, 2.78, 0.0), vec3(0.8, 0.2, 0.8), 0.06, dark);
+      }
+      posts.block(vec3(-2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, dark);
+      posts.block(vec3(2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, dark);
+      held.solid(posts);
+      held.show(posts);
+      held.shade(at, thing.values.shade);
+      return held;
+    },
+  },
+);
+
+class Light extends Held {
+  readonly wisp: Wisp;
+
+  constructor(yard: Yard, at: Vec3, number: i64) {
+    super(yard);
+    this.wisp = new Wisp(yard.stage, yard.kit, at, number as f64);
+    yard.wisps.push({ wisp: this.wisp, number });
+  }
+
+  override release(): bool {
+    const at = this.yard.wisps.findIndex((w) => w.wisp === this.wisp);
+    const _ = this.yard.wisps.splice(at, 1);
+    this.wisp.remove();
+    return super.release();
+  }
+}
+
+/** A lost light. `number` says the how many-th it is on the way, from 0 on, all islands together. */
+const LIGHT = kind(
+  "light",
+  { number: 0 as i64 },
+  { make: (yard: Yard, thing) => new Light(yard, thing.at, thing.values.number) },
+);
+
+class Box extends Held {
+  readonly crate: Crate;
+
+  constructor(yard: Yard, thing: Thing<{ size: f64; mass: f64 }>) {
+    super(yard);
+    const size = thing.values.size * thing.scale;
+    const middle = thing.at + vec3(0.0, size * 0.5 + 0.02, 0.0);
+    this.crate = new Crate(
+      yard.stage,
+      yard.matter,
+      yard.box,
+      middle,
+      size,
+      thing.values.mass,
+      thing.rotation,
+    );
+    this.has(this.crate.body);
+    yard.crates.push(this.crate);
+  }
+
+  override release(): bool {
+    dropOf(this.yard.crates, this.crate);
+    return super.release();
+  }
+}
+
+const CRATE = kind(
+  "crate",
+  { size: 1.15, mass: 26.0 },
+  { make: (yard: Yard, thing) => new Box(yard, thing) },
+);
+
+class Lantern extends Held {
+  readonly beacon: Beacon;
+  readonly opens: Link;
+
+  constructor(yard: Yard, thing: Thing<{ wants: i64; opens: Link; shade: f64 }>) {
+    super(yard);
+    const { wants, opens, shade } = thing.values;
+    this.opens = opens;
+    this.beacon = new Beacon(yard.stage, yard.kit, yard.matter, { at: thing.at, wants });
+    this.shade(thing.at, shade);
+    yard.beacons.push({ beacon: this.beacon, opens });
+  }
+
+  override release(): bool {
+    const at = this.yard.beacons.findIndex((b) => b.beacon === this.beacon);
+    const _ = this.yard.beacons.splice(at, 1);
+    this.beacon.remove();
+    return super.release();
+  }
+}
+
+/** It wants so many lights, and then gives power to what it `opens`. */
+const BEACON = kind(
+  "beacon",
+  { wants: 1 as i64, opens: null as Link, shade: 1.6 },
+  { make: (yard: Yard, thing) => new Lantern(yard, thing) },
+);
+
+function dropOf<T>(list: T[], item: T): void {
+  const i = list.indexOf(item);
+  if (i >= 0) {
+    const _ = list.splice(i, 1);
+  }
+}
+
+/**
+ * In the order they are made. Grass asks how high it is where it grows, so what it may grow on comes before it, and what stands on the
+ * bare ground after it.
+ */
+export const KINDS: readonly Kind<Yard>[] = [
+  ISLAND,
+  MOUND,
+  ROCK,
+  RUIN,
+  TREE,
+  PINE,
+  GRASS,
+  DOOR,
+  LIGHT,
+  CRATE,
+  GATE,
+  BEACON,
+];
+
+/**
+ * The garden, to be made with each new run. Its file is `levels/garden.level.json` in the game's folder, which is where the program runs
+ * or, for the tools, below it.
+ */
+export async function readGarden(): Promise<LevelPlan<Yard>> {
+  const folder = existsSync("levels") ? "levels" : "apps/game/levels";
+  const plan = await readLevel<Yard>(`${folder}/garden`, { kinds: KINDS });
+  for (const w of plan.wrong) {
+    console.error(w.toString());
+  }
+  return plan;
+}
