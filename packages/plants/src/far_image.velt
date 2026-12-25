@@ -28,46 +28,99 @@ export type FarImage = {
   readonly top: f64;
 };
 
-/** What a mesh is covered with. */
-type Cloth = { readonly image: LeafImage; readonly tint: Color | null; readonly cut: bool };
+/** A mesh, and what it is covered with. */
+type Cloth = {
+  readonly mesh: MeshData;
+  readonly image: LeafImage;
+  readonly tint: Color | null;
+  readonly cut: bool;
+};
 
-/** A side while it is drawn: for each look how near what is there is, its colour (linear) and which way it faces. */
+const ALL: i64 = WIDE * HIGH * LOOKS * LOOKS;
+
+/** A side while it is drawn: for each look the triangle in front, where on it, and how near that is. */
 class Side {
-  readonly near: f64[] = new Array<f64>(WIDE * HIGH * LOOKS * LOOKS).fill(-Infinity);
-  readonly colors: f64[] = new Array<f64>(WIDE * HIGH * LOOKS * LOOKS * 3).fill(0.0);
-  readonly normals: f64[] = new Array<f64>(WIDE * HIGH * LOOKS * LOOKS * 3).fill(0.0);
+  readonly near: f64[] = new Array<f64>(ALL).fill(-Infinity);
+  /** The first of its three indices; and the number of its mesh. */
+  readonly triangle: i64[] = new Array<i64>(ALL).fill(-1);
+  readonly of: i64[] = new Array<i64>(ALL).fill(0);
+  /** The shares of its second and third corner. */
+  readonly second: f64[] = new Array<f64>(ALL).fill(0.0);
+  readonly third: f64[] = new Array<f64>(ALL).fill(0.0);
+  /** By mesh and triangle: the level of its image. */
+  readonly level: i64[][] = [];
 
-  /** Both as pixels: the mean of the looks. */
-  levels(): { colors: Level; normals: Level } {
+  /** Its colours without light, and which way each pixel faces: the mean of the looks. */
+  levels(cloths: readonly Cloth[], lights: readonly f64[]): { colors: Level; normals: Level } {
     const [colors, normals]: [f64[], f64[]] = [[], []];
     const share = 1.0 / ((LOOKS * LOOKS) as f64);
+    const tints = cloths.map(
+      ({ tint }) => tint === null ? [1.0, 1.0, 1.0] : [light(tint.r), light(tint.g), light(tint.b)],
+    );
     for (let i: i64 = 0; i < WIDE * HIGH; i++) {
-      const [c, n] = [
-        [0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0],
-      ];
+      let [r, g, b, a] = [0.0, 0.0, 0.0, 0.0];
+      let [nx, ny, nz] = [0.0, 0.0, 0.0];
       for (let k: i64 = 0; k < LOOKS * LOOKS; k++) {
         const at = (i / WIDE * LOOKS + k / LOOKS) * WIDE * LOOKS + i % WIDE * LOOKS + k % LOOKS;
-        if (this.near[at] > -Infinity) {
-          c[3] += share;
-          for (let p: i64 = 0; p < 3; p++) {
-            c[p] += this.colors[at * 3 + p] * share;
-            n[p] += (this.normals[at * 3 + p] * 0.5 + 0.5) * share;
-          }
+        const t = this.triangle[at];
+        if (t < 0) {
+          continue;
         }
+        const of = this.of[at];
+        const { mesh, image } = cloths[of];
+        const [wb, wc] = [this.second[at], this.third[at]];
+        const c: Corners = {
+          a: mesh.indices[t] as i64,
+          b: mesh.indices[t + 1] as i64,
+          c: mesh.indices[t + 2] as i64,
+          wa: 1.0 - wb - wc,
+          wb,
+          wc,
+        };
+        const level = this.level[of][t / 3];
+        const [pixels, p] = [image.levels[level], pixelAt(mesh.uvs, c, image.size >> level)];
+        const [shade, tint] = [mixed(mesh.colors, 4, 0, c) * share, tints[of]];
+        r += lights[pixels[p] as i64] * tint[0] * shade;
+        g += lights[pixels[p + 1] as i64] * tint[1] * shade;
+        b += lights[pixels[p + 2] as i64] * tint[2] * shade;
+        a += share;
+        nx += (mixed(mesh.normals, 3, 0, c) * 0.5 + 0.5) * share;
+        ny += (mixed(mesh.normals, 3, 1, c) * 0.5 + 0.5) * share;
+        nz += (mixed(mesh.normals, 3, 2, c) * 0.5 + 0.5) * share;
       }
       // The mean is of light; what is kept is what a file has.
-      const a = c[3];
-      for (let p: i64 = 0; p < 3; p++) {
-        colors.push(a > 0.0 ? seen(c[p] / a) * a : 0.0);
-        normals.push(n[p]);
+      if (a > 0.0) {
+        colors.push(seen(r / a) * a, seen(g / a) * a, seen(b / a) * a, a);
+      } else {
+        colors.push(0.0, 0.0, 0.0, 0.0);
       }
-      colors.push(a);
-      normals.push(a);
+      normals.push(nx, ny, nz, a);
     }
     const [wide, high] = [WIDE, HIGH];
     return { colors: { wide, high, sums: colors }, normals: { wide, high, sums: normals } };
   }
+}
+
+/** A place on a triangle: its corners' numbers, and their shares. */
+struct Corners {
+  readonly a: i64;
+  readonly b: i64;
+  readonly c: i64;
+  readonly wa: f64;
+  readonly wb: f64;
+  readonly wc: f64;
+}
+
+/** There, number `k` of what each corner has `each` of. */
+function mixed(all: readonly f32[], each: i64, k: i64, c: Corners): f64 {
+  return (all[c.a * each + k] as f64) * c.wa +
+    (all[c.b * each + k] as f64) * c.wb +
+    (all[c.c * each + k] as f64) * c.wc;
+}
+
+/** Where in the pixels of an image `size` large that place is. */
+function pixelAt(uvs: readonly f32[], c: Corners, size: i64): i64 {
+  return (texel(mixed(uvs, 2, 1, c), size) * size + texel(mixed(uvs, 2, 0, c), size)) * 4;
 }
 
 /** From light to what a file has (sRGB), and back. */
@@ -105,32 +158,30 @@ export function drawFar(
   for (let i: i64 = 0; i < 256; i++) {
     lights.push(light((i as f64) / 255.0));
   }
+  const cloths: Cloth[] = [{ mesh: wood, image: bark, tint: null, cut: false }];
+  if (leaves !== null && twig !== null) {
+    cloths.push({ mesh: leaves, image: twig, tint, cut: true });
+  }
   const [colors, normals]: [u8[][][], u8[][][]] = [[], []];
   for (let side: i64 = 0; side < SIDES; side++) {
     const s = new Side();
     const turn = (side as f64) / (SIDES as f64) * Math.PI * 2.0;
-    draw(s, wood, { image: bark, tint: null, cut: false }, frame, turn, lights);
-    if (leaves !== null && twig !== null) {
-      draw(s, leaves, { image: twig, tint, cut: true }, frame, turn, lights);
+    for (const [of, cloth] of cloths.entries()) {
+      draw(s, of as i64, cloth, frame, turn);
     }
-    const made = s.levels();
+    const made = s.levels(cloths, lights);
     colors.push(levelsOf(made.colors, SMALLEST));
-    normals.push(levelsOf(made.normals, SMALLEST));
+    normals.push(levelsOf(made.normals, SMALLEST, false));
   }
   return { wide: WIDE, high: HIGH, colors, normals, half, low, top };
 }
 
 type Frame = { readonly half: f64; readonly low: f64; readonly top: f64 };
 
-/** Puts the triangles of `mesh` that are nearer than what is there onto `to`. */
-function draw(
-  to: Side,
-  mesh: MeshData,
-  { image, tint, cut }: Cloth,
-  { half, low, top }: Frame,
-  turn: f64,
-  lights: readonly f64[],
-): void {
+/** Puts the triangles of a mesh, number `of`, that are nearer than what is there onto `to`. */
+function draw(to: Side, of: i64, cloth: Cloth, { half, low, top }: Frame, turn: f64): void {
+  const { mesh, image, cut } = cloth;
+  const chosen: i64[] = new Array<i64>((mesh.indices.length as i64) / 3).fill(0);
   const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
   const [wide, high] = [WIDE * LOOKS, HIGH * LOOKS];
   const [ax, ay] = [(wide as f64) / (2.0 * half), (high as f64) / (top - low)];
@@ -142,9 +193,7 @@ function draw(
     ys.push((top - y) * ay);
     zs.push(x * sin + z * cos);
   }
-  const [tr, tg, tb] =
-    tint === null ? [1.0, 1.0, 1.0] : [light(tint.r), light(tint.g), light(tint.b)];
-  const [uvs, normals, open] = [mesh.uvs, mesh.normals, mesh.colors];
+  const uvs = mesh.uvs;
   for (let i: i64 = 0; i < (mesh.indices.length as i64); i += 3) {
     const [a, b, c] = [
       mesh.indices[i] as i64,
@@ -165,43 +214,48 @@ function draw(
       continue;
     }
     const level = levelFor(image, uvs, a, b, c, Math.abs(whole));
+    chosen[i / 3] = level;
     const [pixels, size] = [image.levels[level], image.size >> level];
+    // The shares of `b` and `c` go evenly over the picture, and all else goes with them.
+    const [bx, by] = [(ys[c] - ys[a]) / whole, (xs[a] - xs[c]) / whole];
+    const [cx, cy] = [(ys[a] - ys[b]) / whole, (xs[b] - xs[a]) / whole];
+    const [za, zb, zc] = [zs[a], zs[b] - zs[a], zs[c] - zs[a]];
+    const [ua, va] = [uvs[a * 2] as f64, uvs[a * 2 + 1] as f64];
+    const [ub, vb] = [(uvs[b * 2] as f64) - ua, (uvs[b * 2 + 1] as f64) - va];
+    const [uc, vc] = [(uvs[c * 2] as f64) - ua, (uvs[c * 2 + 1] as f64) - va];
     for (let y: i64 = from; y <= until; y++) {
-      const py = (y as f64) + 0.5;
+      const [ox, oy] = [0.5 - xs[a], (y as f64) + 0.5 - ys[a]];
+      const [b0, c0] = [ox * bx + oy * by, ox * cx + oy * cy];
+      let inside = false;
       for (let x: i64 = left; x <= right; x++) {
-        const px = (x as f64) + 0.5;
-        const wb = ((px - xs[a]) * (ys[c] - ys[a]) - (xs[c] - xs[a]) * (py - ys[a])) / whole;
-        const wc = ((xs[b] - xs[a]) * (py - ys[a]) - (px - xs[a]) * (ys[b] - ys[a])) / whole;
-        const wa = 1.0 - wb - wc;
-        if (wa < 0.0 || wb < 0.0 || wc < 0.0) {
+        const [wb, wc] = [b0 + (x as f64) * bx, c0 + (x as f64) * cx];
+        if (wb < 0.0 || wc < 0.0 || wb + wc > 1.0) {
+          if (inside) {
+            break;
+          }
           continue;
         }
+        inside = true;
         const at = y * wide + x;
-        const near = zs[a] * wa + zs[b] * wb + zs[c] * wc;
+        const near = za + zb * wb + zc * wc;
         if (near <= to.near[at]) {
           continue;
         }
-        const of = (all: readonly f32[], each: i64, k: i64): f64 =>
-          (all[a * each + k] as f64) * wa +
-          (all[b * each + k] as f64) * wb +
-          (all[c * each + k] as f64) * wc;
-        const [u, v] = [of(uvs, 2, 0), of(uvs, 2, 1)];
-        const [tx, ty] = [texel(u, size), texel(v, size)];
-        const t = (ty * size + tx) * 4;
-        if (cut && pixels[t + 3] < 128) {
-          continue;
+        if (cut) {
+          const [u, v] = [ua + ub * wb + uc * wc, va + vb * wb + vc * wc];
+          if (pixels[(texel(v, size) * size + texel(u, size)) * 4 + 3] < 128) {
+            continue;
+          }
         }
         to.near[at] = near;
-        const shade = of(open, 4, 0);
-        to.colors[at * 3] = lights[pixels[t] as i64] * tr * shade;
-        to.colors[at * 3 + 1] = lights[pixels[t + 1] as i64] * tg * shade;
-        to.colors[at * 3 + 2] = lights[pixels[t + 2] as i64] * tb * shade;
-        for (let k: i64 = 0; k < 3; k++) {
-          to.normals[at * 3 + k] = of(normals, 3, k);
-        }
+        to.triangle[at] = i;
+        to.of[at] = of;
+        to.second[at] = wb;
+        to.third[at] = wc;
       }
     }
   }
+  to.level.push(chosen);
 }
 
 /** The pixel, of `size`, at a place of an image that goes on beyond its edges. */

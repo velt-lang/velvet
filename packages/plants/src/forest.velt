@@ -1,12 +1,12 @@
 // plants: `Forest`, many trees in a world: near ones with all their twigs, far ones as cards, and only a few grown for all of them.
 
 import { gpuGeneration } from "velvet-gpu";
-import { Quat, Vec3, vec3 } from "velvet-math";
-import { Geometry, Material, Object3D, World } from "velvet-scene3d";
+import { Vec3, vec3 } from "velvet-math";
+import { Object3D, World } from "velvet-scene3d";
 import { Cells } from "./cells";
-import { Form } from "./forms";
 import { TreeKind } from "./kind";
 import { Species } from "./species";
+import { CHANGE, FAR, NOT_YET, Planted, Stage } from "./stage";
 
 export type ForestOptions = {
   kinds: readonly TreeKind[];
@@ -41,9 +41,6 @@ export struct Tree {
   readonly stamp: i64;
 }
 
-const NOBODY: Object3D = { index: -1, stamp: 0 };
-/** Seconds that one shape takes to go over into another. */
-const CHANGE: f64 = 0.3;
 /** So much farther than it came near a tree goes back: nobody on the border flickers. */
 const LAG: f64 = 1.1;
 /** What one `update` does at most: trees that begin to change, and cards that are put up. */
@@ -53,56 +50,13 @@ const CARDS: i64 = 2000;
 const STEP: f64 = 1.0;
 /** Seconds that a form nobody shows is kept. */
 const REST: f64 = 10.0;
-/** Levels: with all twigs, without the last, a card, not there yet. */
-const FAR: i64 = 2;
-const NOT_YET: i64 = 3;
-
-/** Wood and leaves of one shape in the world. A card is the first of them alone. */
-struct Shown {
-  readonly wood: Object3D;
-  readonly leaves: Object3D;
-}
-
-const NOTHING: Shown = { wood: NOBODY, leaves: NOBODY };
-
-class Planted {
-  stamp: i64 = 0;
-  species: i64 = 0;
-  form: i64 = 0;
-  position: Vec3 = vec3(0.0, 0.0, 0.0);
-  size: f64 = 1.0;
-  turn: f64 = 0.0;
-  level: i64 = NOT_YET;
-  shown: Shown = NOTHING;
-  /** What throws its still shadow. */
-  shadow: Shown = NOTHING;
-  changing: bool = false;
-  /** The last look it was a part of. */
-  look: i64 = -1;
-}
-
-/** One shape goes, another comes. */
-class Change {
-  readonly tree: i32;
-  readonly from: Shown;
-  readonly level: i64;
-  done: f64 = 0.0;
-
-  constructor(tree: i32, from: Shown, level: i64) {
-    this.tree = tree;
-    this.from = from;
-    this.level = level;
-  }
-}
-
 let stamps: i64 = 0;
 
 export class Forest {
   readonly world: World;
   readonly #species: Species[];
   readonly #kinds: readonly TreeKind[];
-  readonly #still: bool;
-  readonly #casts: bool;
+  readonly #stage: Stage;
   readonly #windy: bool;
   readonly #near: f64;
   readonly #middle: f64;
@@ -114,7 +68,6 @@ export class Forest {
   /** Those that are no card, or were none at the last look. */
   #close: i32[] = [];
   #around: i32[] = [];
-  #changes: Change[] = [];
   #looks: i64 = 0;
   /** Where the eye was then; and whether another look is due wherever it is. */
   #eye: Vec3 = vec3(Infinity, 0.0, 0.0);
@@ -139,8 +92,8 @@ export class Forest {
     this.#middle = Math.max(options.middle ?? 140.0, this.#near);
     this.#windy = wind !== undefined;
     const shadows = options.shadows ?? "still";
-    this.#still = this.#windy && shadows === "still";
-    this.#casts = shadows !== "none" && !this.#still;
+    const still = this.#windy && shadows === "still";
+    this.#stage = new Stage(world, still, shadows !== "none" && !still);
     this.#species = kinds.map((k) => new Species(k, forms, options.seed ?? 1, wind));
     for (const s of this.#species) {
       const _ = s.draw();
@@ -173,6 +126,12 @@ export class Forest {
     return n;
   }
 
+  /** What the tree with this number has in the world now (tests). */
+  objectsOf(index: i64): Object3D[] {
+    const { shown, shadow } = this.#trees[index];
+    return [shown.wood, shown.leaves, shadow.wood, shadow.leaves].filter((o) => o.index >= 0);
+  }
+
   /** Plants a tree of one of the forest's kinds. It is a card at first, and grows its twigs when somebody comes near. */
   add(kind: TreeKind, position: Vec3, options: PlantOptions = {}): Tree {
     const species = this.#kinds.findIndex((k) => k === kind) as i64;
@@ -184,22 +143,22 @@ export class Forest {
     if (form < 0 || form >= forms) {
       throw new RangeError(`plants: form is ${form}, not from 0 to ${forms - 1}`);
     }
+    const planted = this.#species[species];
     let index = this.#free.pop() ?? -1;
     if (index < 0) {
       index = this.#trees.length as i32;
-      this.#trees.push(new Planted());
+      this.#trees.push(new Planted(planted));
     }
     stamps += 1;
     const t = this.#trees[index];
     t.stamp = stamps;
-    t.species = species;
-    t.form = form;
+    t.species = planted;
+    t.forms = planted.forms[form];
     t.position = position;
     t.size = options.size ?? 1.0;
     t.turn = options.turn ?? 0.0;
-    t.level = NOT_YET;
     t.look = -1;
-    this.#largest = Math.max(this.#largest, this.#scaleOf(t));
+    this.#largest = Math.max(this.#largest, t.scale);
     this.#cells.add(index, position.x, position.z);
     this.#count += 1;
     if (!this.#putUp(t)) {
@@ -224,7 +183,7 @@ export class Forest {
       throw new RangeError("plants: this tree isn't in the forest");
     }
     const t = this.#trees[tree.index];
-    this.#clear(tree.index);
+    this.#stage.clear(t);
     this.#cells.remove(tree.index);
     t.stamp = 0;
     this.#free.push(tree.index);
@@ -251,7 +210,8 @@ export class Forest {
     if (this.#device !== gpuGeneration()) {
       this.#lost();
     }
-    this.#fade(seconds);
+    // (Who has changed may have come nearer or gone since.)
+    this.#again = this.#stage.fade(seconds) || this.#again;
     this.#rest(seconds);
     if (this.#makeOne(eye)) {
       this.#again = true;
@@ -274,7 +234,7 @@ export class Forest {
       }
       while (this.#makeOne(eye)) {}
       this.#putUpWaiting(this.#waiting.length as i64);
-      this.#fade(CHANGE);
+      const _ = this.#stage.fade(CHANGE);
       this.#look(eye, true);
       for (const s of this.#species) {
         for (const all of s.forms) {
@@ -305,11 +265,6 @@ export class Forest {
     }
   }
 
-  /** How large it is, in trees of 10 m. */
-  #scaleOf(t: Planted): f64 {
-    return this.#kinds[t.species].rules.height * t.size / 10.0;
-  }
-
   /** Makes one thing for the graphics card, if something is grown or drawn. */
   #makeOne(eye: Vec3): bool {
     for (const s of this.#species) {
@@ -333,7 +288,8 @@ export class Forest {
     }
     const still: i32[] = [];
     let n: i64 = 0;
-    for (const index of this.#waiting) {
+    const waiting = this.#waiting;
+    for (const index of waiting) {
       const t = this.#trees[index];
       if (t.stamp === 0 || t.level !== NOT_YET) {
         continue;
@@ -350,85 +306,11 @@ export class Forest {
 
   /** Its card, if that is drawn. */
   #putUp(t: Planted): bool {
-    if (this.#species[t.species].card === null) {
+    if (t.species.card === null) {
       return false;
     }
-    t.shown = this.#show(t, FAR, false);
-    t.level = FAR;
+    this.#stage.change(t, FAR, true);
     return true;
-  }
-
-  /** Puts a shape of the tree into the world. */
-  #show(t: Planted, level: i64, changing: bool): Shown {
-    const s = this.#species[t.species];
-    if (level === FAR) {
-      const card = s.card;
-      if (card === null) {
-        return NOTHING;
-      }
-      const { geometry, material } = card;
-      const wood = this.world.add({
-        geometry,
-        material,
-        position: t.position,
-        rotation: turned(t.turn),
-        scale: vec3(t.size, t.size, t.size),
-        castsShadow: false,
-      });
-      return { wood, leaves: NOBODY };
-    }
-    const form = s.forms[t.form][level];
-    form.users += 1;
-    const { wood, changing: faded, leaves } = s.dress;
-    return this.#shape(t, form, changing ? faded : wood, leaves, this.#casts);
-  }
-
-  #shape(t: Planted, form: Form, bark: Material, green: Material | null, castsShadow: bool): Shown {
-    const [position, rotation] = [t.position, turned(t.turn)];
-    const scale = vec3(t.size, t.size, t.size);
-    const add = (geometry: Geometry, material: Material): Object3D => this.world.add({
-      geometry,
-      material,
-      position,
-      rotation,
-      scale,
-      castsShadow,
-    });
-    return {
-      wood: form.wood === null ? NOBODY : add(form.wood, bark),
-      leaves: form.leaves === null || green === null ? NOBODY : add(form.leaves, green),
-    };
-  }
-
-  #hide(t: Planted, shown: Shown, level: i64): void {
-    for (const o of [shown.wood, shown.leaves]) {
-      if (o.index >= 0) {
-        this.world.remove(o);
-      }
-    }
-    if (level < FAR) {
-      this.#species[t.species].forms[t.form][level].users -= 1;
-    }
-  }
-
-  /** All that is in the world of a tree goes. */
-  #clear(index: i32): void {
-    const t = this.#trees[index];
-    if (t.changing) {
-      const c = this.#changes.find((o) => o.tree === index);
-      if (c !== undefined) {
-        this.#hide(t, c.from, c.level);
-        this.#changes = this.#changes.filter((o) => o !== c);
-      }
-      t.changing = false;
-    }
-    this.#hide(t, t.shown, t.level);
-    if (t.shadow.wood.index >= 0) {
-      this.#hide(t, t.shadow, 1);
-    }
-    t.shown = NOTHING;
-    t.shadow = NOTHING;
-    t.level = NOT_YET;
   }
 
   /** The graphics card was lost, and with it all images: everybody waits for a new one. */
@@ -437,7 +319,7 @@ export class Forest {
     this.#waiting = [];
     for (const [i, t] of this.#trees.entries()) {
       if (t.stamp !== 0) {
-        this.#clear(i as i32);
+        this.#stage.clear(t);
         this.#waiting.push(i as i32);
       }
     }
@@ -467,7 +349,7 @@ export class Forest {
         t.look = this.#looks;
         this.#walked += 1;
         if (t.level !== NOT_YET && !t.changing) {
-          this.#fit(index, t, eye, atOnce);
+          this.#fit(t, eye, atOnce);
         }
         if (t.level < FAR || t.changing) {
           close.push(index);
@@ -477,7 +359,7 @@ export class Forest {
     this.#close = close;
   }
 
-  #fit(index: i32, t: Planted, eye: Vec3, atOnce: bool): void {
+  #fit(t: Planted, eye: Vec3, atOnce: bool): void {
     const want = this.#wanted(t, eye);
     if (want === t.level) {
       return;
@@ -486,33 +368,16 @@ export class Forest {
     if (level === t.level) {
       return;
     }
-    if (!atOnce && (this.#changes.length as i64) >= CHANGES) {
+    if (!atOnce && this.#stage.changing >= CHANGES) {
       this.#again = true;
       return;
     }
-    const [from, was] = [t.shown, t.level];
-    t.shown = this.#show(t, level, !atOnce);
-    t.level = level;
-    if (this.#still) {
-      this.#throwStill(t);
-    }
-    if (atOnce) {
-      this.#hide(t, from, was);
-      return;
-    }
-    const s = this.#species[t.species];
-    if (was < FAR) {
-      this.world.setMaterial(from.wood, s.dress.changing);
-    }
-    t.changing = true;
-    const change = new Change(index, from, was);
-    this.#changes.push(change);
-    this.#mix(t, change);
+    this.#stage.change(t, level, atOnce);
   }
 
   /** The level for its distance; the one it has, near the border. */
   #wanted(t: Planted, eye: Vec3): i64 {
-    const far = t.position.distanceTo(eye) / this.#scaleOf(t);
+    const far = t.position.distanceTo(eye) / t.scale;
     const level: i64 = far < this.#near ? 0 : far < this.#middle ? 1 : FAR;
     const border = t.level === 0 ? this.#near : this.#middle;
     return level > t.level && far < border * LAG ? t.level : level;
@@ -520,13 +385,12 @@ export class Forest {
 
   /** What there is of that: another level while it grows. */
   #best(t: Planted, want: i64): i64 {
-    const forms = this.#species[t.species].forms[t.form];
     if (want === FAR) {
       return FAR;
     }
-    const [form, middle] = [forms[want], forms[1]];
+    const [form, middle] = [t.forms[want], t.forms[1]];
     // The middle one throws the shadow.
-    const lent = !this.#still || middle.ready;
+    const lent = !this.#stage.still || middle.ready;
     if (!lent) {
       const _ = middle.grow();
     }
@@ -535,62 +399,6 @@ export class Forest {
     }
     const _ = form.grow();
     return want === 0 && t.level === FAR && middle.ready ? 1 : t.level;
-  }
-
-  #throwStill(t: Planted): void {
-    const has = t.shadow.wood.index >= 0;
-    if (t.level < FAR && !has) {
-      const s = this.#species[t.species];
-      const form = s.forms[t.form][1];
-      form.users += 1;
-      t.shadow = this.#shape(t, form, s.dress.stillWood, s.dress.stillLeaves, true);
-    } else if (t.level === FAR && has) {
-      this.#hide(t, t.shadow, 1);
-      t.shadow = NOTHING;
-    }
-  }
-
-  /** Says to both shapes how far the change is. */
-  #mix(t: Planted, change: Change): void {
-    for (const [shown, comes] of [
-      [change.from, 0.0],
-      [t.shown, 1.0],
-    ] as [Shown, f64][]) {
-      for (const o of [shown.wood, shown.leaves]) {
-        if (o.index >= 0) {
-          this.world.setCustom(o, change.done, comes);
-        }
-      }
-    }
-  }
-
-  #fade(seconds: f64): void {
-    if (this.#changes.length === 0) {
-      return;
-    }
-    const still: Change[] = [];
-    for (const c of this.#changes) {
-      const t = this.#trees[c.tree];
-      c.done += seconds / CHANGE;
-      if (c.done < 1.0) {
-        this.#mix(t, c);
-        still.push(c);
-        continue;
-      }
-      this.#hide(t, c.from, c.level);
-      for (const o of [t.shown.wood, t.shown.leaves]) {
-        if (o.index >= 0) {
-          this.world.setCustom(o, 0.0, 0.0);
-        }
-      }
-      if (t.level < FAR) {
-        this.world.setMaterial(t.shown.wood, this.#species[t.species].dress.wood);
-      }
-      t.changing = false;
-      // It may have come nearer or gone since.
-      this.#again = true;
-    }
-    this.#changes = still;
   }
 
   /** Gives back what nobody has shown for a while. */
@@ -606,10 +414,6 @@ export class Forest {
       }
     }
   }
-}
-
-function turned(turn: f64): Quat {
-  return Quat.fromAxisAngle({ x: 0.0, y: 1.0, z: 0.0 }, turn);
 }
 
 /** A form for a place: always the same, and neighbours have others. */
