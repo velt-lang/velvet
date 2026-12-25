@@ -1,0 +1,328 @@
+// plants (internal): how a stem goes over into those that grow on it, without a hole. `open` takes squares out of a tube around a
+// branch and moves the edge of that to where the branch comes out; the edge is the branch's first ring. `part` gives each half of a
+// tube's last ring to one of the two that go on from there; between them they share a seam across the ring.
+
+import { Vec3 } from "velvet-math";
+import { Stem, upright } from "./stems";
+import { BarkPlace, Tube } from "./tube";
+
+const TURN: f64 = 6.283185307179586;
+
+/** Places of a ring between two tubes; `at`: about how far along the new one, in metres. */
+export type Between = { readonly places: Vec3[]; readonly at: f64; readonly open: f64 };
+
+/** How a stem begins on another's surface. */
+export type Joint = {
+  readonly around: i64;
+  /** Places of the other's that are its first ring, against the clock seen from its tip. */
+  readonly edge: i64[];
+  readonly between: Between[];
+  /** Across it, to the first place. */
+  readonly across: Vec3;
+  /** From here on, in metres, it is round. */
+  readonly clear: f64;
+  /** How much light gets to the edge. */
+  readonly open: f64;
+  /** The bark's image of the old stem runs on into the new one; null: it begins anew. */
+  readonly bark: Bark | null;
+};
+
+/** How the bark's image lies on a tube: how often it goes around, and which part of it the first place has, in images. */
+export type Bark = { readonly times: f64; readonly u: f64; readonly v: f64 };
+
+/**
+ * How much light gets into the corner between a branch and its stem. Only a little less: the stem's squares are large, and carry
+ * it far out.
+ */
+const CORNER: f64 = 0.92;
+
+/** How much wider than the branch its opening is. */
+const COLLAR: f64 = 1.35;
+
+/** Squares of an opening, across and along. */
+type Block = { readonly wide: i64; readonly high: i64 };
+
+/**
+ * An opening in `tube`, which is `s`, for `child`. Null where there is no room for one: another is too near, or the branch leaves at
+ * the very end. Then it just stands in the stem, as thin ones do.
+ */
+export function open(tube: Tube, s: Stem, child: Stem): Joint | null {
+  const [axis, a, R] = [s.place(child.at), s.way(child.at), s.radius(child.at)];
+  const d = child.ways[0];
+  const lean = Math.sqrt(Math.max(1.0 - a.dot(d) * a.dot(d), 0.0));
+  if (lean < 0.3) {
+    return null;
+  }
+  const radius = openingOf(s, child);
+  const block = blockFor(radius / R, tube.around);
+  // The ring it is nearest to, and the place on that.
+  let ring: i64 = 0;
+  while (ring < tube.last && tube.rings[ring].at < child.at) {
+    ring += 1;
+  }
+  if (ring > 0 && child.at - tube.rings[ring - 1].at < tube.rings[ring].at - child.at) {
+    ring -= 1;
+  }
+  const r = tube.rings[ring];
+  const turned = Math.atan2(d.dot(r.way.cross(r.x)), d.dot(r.x)) / TURN * (tube.around as f64);
+  const low = ring - block.high / 2;
+  const left = Math.round(turned - (block.wide as f64) * 0.5) as i64;
+  // Where it is, else a little beside: the edge goes to where the branch is all the same.
+  for (const [up, aside] of [
+    [0, 0],
+    [0, 1],
+    [0, -1],
+    [1, 0],
+    [-1, 0],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ] as [i64, i64][]) {
+    const j = tryOpen(tube, child, block, low + up, left + aside, { axis, a, R, d, radius });
+    if (j !== null) {
+      return j;
+    }
+  }
+  return null;
+}
+
+/** As wide as the opening is or a little more, so that its edge moves little; never more than half of the stem. */
+function blockFor(ratio: f64, around: i64): Block {
+  let wide: i64 = 2;
+  while (
+    wide < around / 2 && Math.sin(TURN * 0.5 * (wide as f64) / (around as f64)) * 1.1 < ratio
+  ) {
+    wide += 1;
+  }
+  return { wide, high: 2 };
+}
+
+/** How wide the opening for `child` is in `s`, as a radius. */
+function openingOf(s: Stem, child: Stem): f64 {
+  return Math.min(child.radii[0] * COLLAR, s.radius(child.at) * 0.9);
+}
+
+/** How far apart the rings of `s` are to be around `child`, for its opening. */
+export function apart(s: Stem, child: Stem): f64 {
+  const along = s.way(child.at).dot(child.ways[0]);
+  const lean = Math.sqrt(Math.max(1.0 - along * along, 0.1));
+  return openingOf(s, child) / lean * 1.3;
+}
+
+/** The stem at a branch: a place on its axis, its way and radius; the branch's way, and how wide the opening is. */
+type Spot = {
+  readonly axis: Vec3;
+  readonly a: Vec3;
+  readonly R: f64;
+  readonly d: Vec3;
+  readonly radius: f64;
+};
+
+function tryOpen(tube: Tube, child: Stem, b: Block, low: i64, left: i64, o: Spot): Joint | null {
+  // The rings that lead from another stem to this one aren't round: no opening there.
+  if (low < tube.round || low + b.high >= tube.last) {
+    return null;
+  }
+  for (let j: i64 = 0; j <= b.high; j++) {
+    for (let k: i64 = 0; k <= b.wide; k++) {
+      if (tube.isTaken(low + j, left + k)) {
+        return null;
+      }
+    }
+  }
+  const rim = rimOf(b, low, left);
+  const m = rim.length as i64;
+  // Across the branch, as seen from outside: to the right around the stem, and up along it. The first corner is below, on the left.
+  const [right, up] = [o.a.cross(o.d).normalized(), upright(o.a, o.d)];
+  const corner = TURN * 0.5 * (b.wide as f64) / (m as f64);
+  const x = -up * Math.cos(corner) - right * Math.sin(corner);
+  const y = o.d.cross(x);
+  const [goal, far]: [Vec3[], f64[]] = [[], []];
+  for (let i: i64 = 0; i < m; i++) {
+    const t = (i as f64) / (m as f64) * TURN;
+    const p = o.axis + (x * Math.cos(t) + y * Math.sin(t)) * o.radius;
+    const out = outOf(p, o);
+    far.push(out);
+    goal.push(p + o.d * out);
+  }
+  const most = far.reduce((p, q) => Math.max(p, q), 0.0);
+  const clear = most + child.radii[0] * 1.1;
+  if (clear > child.length * 0.8) {
+    return null;
+  }
+  const before = rim.map(([j, k]) => tube.skin.places[tube.placeAt(j, k)]);
+  rim.forEach(([j, k], i) => tube.move(j, k, goal[i], CORNER));
+  if (!isFair(tube, b, low, left)) {
+    rim.forEach(([j, k], i) => tube.move(j, k, before[i], 1.0));
+    return null;
+  }
+  for (let j: i64 = 0; j <= b.high; j++) {
+    for (let k: i64 = 0; k <= b.wide; k++) {
+      tube.take(low + j, left + k);
+      if (j < b.high && k < b.wide) {
+        tube.leaveOut(low + j, left + k);
+      }
+    }
+  }
+  // One ring on the way out: narrower than the edge, and nearly level.
+  const thick = child.radii[0];
+  const places = far.map((out, i) => {
+    const t = (i as f64) / (m as f64) * TURN;
+    const round = (x * Math.cos(t) + y * Math.sin(t)) * (thick + (o.radius - thick) * 0.3);
+    return o.axis + round + o.d * (out + (clear - out) * 0.45);
+  });
+  return {
+    around: m,
+    edge: rim.map(([j, k]) => tube.placeAt(j, k)),
+    between: [{ places, at: clear * 0.6, open: 0.96 }],
+    across: x,
+    clear,
+    open: CORNER,
+    bark: null,
+  };
+}
+
+/** The places around an opening, as ring and place there: against the clock, seen from outside. */
+function rimOf(b: Block, low: i64, left: i64): [i64, i64][] {
+  const all: [i64, i64][] = [];
+  for (let k: i64 = 0; k < b.wide; k++) {
+    all.push([low, left + k]);
+  }
+  for (let j: i64 = 0; j < b.high; j++) {
+    all.push([low + j, left + b.wide]);
+  }
+  for (let k = b.wide; k > 0; k--) {
+    all.push([low + b.high, left + k]);
+  }
+  for (let j = b.high; j > 0; j--) {
+    all.push([low + j, left]);
+  }
+  return all;
+}
+
+/** How far from `p` along the branch the stem's surface is. */
+function outOf(p: Vec3, o: Spot): f64 {
+  const off = p - o.axis;
+  const [c, w] = [off - o.a * off.dot(o.a), o.d - o.a * o.d.dot(o.a)];
+  const [qa, qb, qc] = [w.dot(w), c.dot(w), c.dot(c) - o.R * o.R];
+  return (Math.sqrt(Math.max(qb * qb - qa * qc, 0.0)) - qb) / qa;
+}
+
+/** Whether the squares around the opening still face outwards, now that its edge has moved, and the bark on them too. */
+function isFair(tube: Tube, b: Block, low: i64, left: i64): bool {
+  for (let j = low - 1; j <= low + b.high; j++) {
+    const [below, above] = [tube.rings[j], tube.rings[j + 1]];
+    for (let k = left - 1; k <= left + b.wide; k++) {
+      const inside = j >= low && j < low + b.high && k >= left && k < left + b.wide;
+      if (inside || tube.isHole(j, k)) {
+        continue;
+      }
+      const [p, q] = [
+        tube.skin.places[tube.placeAt(j, k)],
+        tube.skin.places[tube.placeAt(j, k + 1)],
+      ];
+      const [s, r] = [
+        tube.skin.places[tube.placeAt(j + 1, k)],
+        tube.skin.places[tube.placeAt(j + 1, k + 1)],
+      ];
+      const flat = [
+        tube.onBark(j, k),
+        tube.onBark(j, k + 1),
+        tube.onBark(j + 1, k + 1),
+        tube.onBark(j + 1, k),
+      ];
+      if (!isConvex(flat)) {
+        return false;
+      }
+      const out = (p + q + r + s) * 0.25 - (below.middle + above.middle) * 0.5;
+      for (const n of [
+        (q - p).cross(r - p),
+        (r - p).cross(s - p),
+        (q - p).cross(s - p),
+        (r - q).cross(s - q),
+      ]) {
+        // (Not only the right way round: standing on edge is as bad.)
+        if (n.dot(out) <= n.length() * out.length() * 0.15) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/** Four places of the bark, against the clock: whether each corner turns that way, so that neither way across folds it. */
+function isConvex(p: readonly BarkPlace[]): bool {
+  return p.every((o, i) => {
+    const [a, b] = [p[(i + 1) % 4], p[(i + 3) % 4]];
+    return (a.around - o.around) * (b.along - o.along) -
+      (a.along - o.along) * (b.around - o.around) >
+      0.0;
+  });
+}
+
+/** The same where a stem parts. */
+export const PARTING: f64 = 0.88;
+
+/** `s` parts into the `two` that go on from its end: writes how they begin into `joints`. */
+export function part(
+  tube: Tube,
+  s: Stem,
+  stems: readonly Stem[],
+  two: readonly i64[],
+  joints: (Joint | null)[],
+): void {
+  const [ring, n] = [tube.rings[tube.last], tube.around];
+  const half = n / 2;
+  const d = stems[two[0]].ways[0];
+  const turned = Math.atan2(d.dot(ring.way.cross(ring.x)), d.dot(ring.x)) / TURN * (n as f64);
+  // The first has the half that it goes over.
+  const from = Math.round(turned - (half as f64) * 0.5) as i64;
+  const [p, q] = [
+    tube.skin.places[tube.placeAt(tube.last, from)],
+    tube.skin.places[tube.placeAt(tube.last, from + half)],
+  ];
+  const seam: i64[] = [];
+  for (let i: i64 = 1; i < half; i++) {
+    const t = (i as f64) / (half as f64);
+    // It rises to its middle, as a saddle does.
+    seam.push(tube.skin.place(p.lerp(q, t) + ring.way * (ring.radius * 1.6 * t * (1.0 - t))));
+  }
+  for (const [i, c] of two.entries()) {
+    const edge: i64[] = [];
+    for (let k: i64 = 0; k <= half; k++) {
+      edge.push(tube.placeAt(tube.last, from + k + (i === 0 ? 0 : half)));
+    }
+    edge.push(...(i === 0 ? seam.toReversed() : seam));
+    const first = from + (i === 0 ? 0 : half);
+    joints[c] = goesOn(tube, edge, ring.way, stems[c], tube.barkAt(tube.last, first));
+  }
+}
+
+/** From the edge of a half to a round ring, in a bow that begins along the old stem's way and ends along its own. */
+function goesOn(tube: Tube, edge: i64[], way: Vec3, child: Stem, bark: Bark): Joint {
+  const [o, d, r, n] = [child.places[0], child.ways[0], child.radii[0], edge.length as i64];
+  const from = edge.map((e) => tube.skin.places[e]);
+  const x = upright(from[0] - o, d);
+  const y = d.cross(x);
+  const lean = Math.sqrt(Math.max(1.0 - way.dot(d) * way.dot(d), 0.01));
+  // Far enough that the two no longer touch.
+  const clear = Math.min(Math.max(r * 1.4 / lean, r * 1.3), Math.min(r * 5.0, child.length * 0.6));
+  const between: Between[] = [];
+  for (const t of [0.36, 0.7]) {
+    const places = from.map((p, k) => {
+      const a = (k as f64) / (n as f64) * TURN;
+      const to = o + d * clear + (x * Math.cos(a) + y * Math.sin(a)) * r;
+      // (A bow with more swing would lean over into the other one.)
+      const long = p.distanceTo(to) * 0.55;
+      const [t2, t3] = [t * t, t * t * t];
+      return p * (2.0 * t3 - 3.0 * t2 + 1.0) +
+        way * (long * (t3 - 2.0 * t2 + t)) +
+        to * (3.0 * t2 - 2.0 * t3) +
+        d * (long * (t3 - t2));
+    });
+    between.push({ places, at: clear * t, open: PARTING + (1.0 - PARTING) * t });
+  }
+  return { around: n, edge, between, across: x, clear, open: PARTING, bark };
+}
