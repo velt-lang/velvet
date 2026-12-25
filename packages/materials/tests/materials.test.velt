@@ -1,0 +1,227 @@
+// materials: the four: the same numbers everywhere, no edge in an image, as bright from afar as from near, and moss where it grows.
+
+import { checkShader, gpu, gpuCode, hasGpu } from "velvet-gpu";
+import { rgb } from "velvet-scene3d";
+import { Vec3f, vec3f } from "velt/gpu";
+import {
+  bark,
+  barkAt,
+  boardAt,
+  Made,
+  moss,
+  Moss,
+  mossAt,
+  mossOn,
+  rock,
+  Rock,
+  rockAt,
+  wood,
+  Wood,
+  woodAt,
+  Bark,
+} from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { said, sumOf } from "./sums";
+
+type At = (p: Vec3f, pixel: f32) => Made;
+
+/** Every material for an image of `across` metres; 0: for a shape. */
+function all(across: f64): [string, At][] {
+  const [w, b, r, m] = [wood({}, across), bark({}, across), rock({}, across), moss({}, across)];
+  return [
+    ["wood", (p, pixel) => woodAt(p, pixel, w)],
+    ["boards", (p, pixel) => boardAt(p, pixel, w)],
+    ["bark", (p, pixel) => barkAt(p, pixel, b)],
+    ["rock", (p, pixel) => rockAt(p, pixel, r)],
+    ["moss", (p, pixel) => mossAt(p, pixel, m)],
+    ["moss on rock", (p, pixel) => mossOn(rockAt(p, pixel, r), p, 0.75, pixel, m)],
+  ];
+}
+
+function numbers(m: Made): f32[] {
+  const [c, s] = [m.color, m.slope];
+  return [c.x, c.y, c.z, m.roughness, s.x, s.y, s.z, m.height, m.occlusion];
+}
+
+/** `count` times as many places a square metre, from a corner of it on. */
+function over(count: i64, f: (p: Vec3f) => void): void {
+  for (let i: i64 = 0; i < count * count; i++) {
+    const [x, y] = [(i % count) as f32, (i / count) as f32];
+    f(vec3f((x + 0.5) / (count as f32), (y + 0.5) / (count as f32), 0.0));
+  }
+}
+
+/** All of them, as the graphics card has them. */
+@gpu
+function anything(p: Vec3f, pixel: f32, w: Wood, b: Bark, r: Rock, m: Moss): f32 {
+  const one = boardAt(p, pixel, w);
+  const two = barkAt(p, pixel, b);
+  const three = mossOn(rockAt(p, pixel, r), p, 0.5, pixel, m);
+  return one.height + two.height + three.height;
+}
+
+describe("the materials", () => {
+  it("are the same to the last bit on every processor", () => {
+    const sums = all(0.0).map(([_, at]) => {
+      const row: f32[] = [];
+      over(24, (p) => row.push(...numbers(at(p * 1.7 - 0.8, 0.002))));
+      return sumOf(row);
+    });
+    expect(sums.join()).toBe("462989033,1592002898,3165577020,1876098679,1666992714,2668588360");
+  });
+
+  it("give what a surface can be", () => {
+    for (const [name, at] of all(0.0)) {
+      over(60, (p) => {
+        const m = at(p, 0.001);
+        const [c, s] = [m.color, m.slope];
+        const right =
+          Math.min(c.x, c.y, c.z) >= 0.0 &&
+          Math.max(c.x, c.y, c.z) <= 1.0 &&
+          m.roughness >= 0.05 &&
+          m.roughness <= 1.0 &&
+          m.height <= 0.0 &&
+          m.height > -0.1 &&
+          m.occlusion >= 0.0 &&
+          m.occlusion <= 1.0 &&
+          s.length() < 8.0;
+        expect(`${name} ${right}`).toBe(`${name} true`);
+      });
+    }
+  });
+
+  it("go on over the edge of an image", () => {
+    for (const across of [1.0, 0.6]) {
+      for (const [name, at] of all(across)) {
+        // Only the boards of wood are for an image: a trunk has a middle.
+        if (name === "wood") {
+          continue;
+        }
+        const a = across as f32;
+        let most = 0.0;
+        over(20, (q) => {
+          const p = q * a;
+          for (const by of [vec3f(a, 0.0, 0.0), vec3f(0.0, a, 0.0)]) {
+            most = Math.max(most, (at(p, 0.002).color - at(p + by, 0.002).color).length() as f64);
+          }
+        });
+        console.log(`${name}, ${across} m: at most ${most} apart`);
+        expect(most < 0.02).toBe(true);
+      }
+    }
+  });
+
+  it("are as bright from afar as from near", () => {
+    for (const [name, at] of all(0.0)) {
+      const mean = (pixel: f32): Vec3f => {
+        let sum = vec3f(0.0, 0.0, 0.0);
+        over(120, (p) => sum = sum + at(p * 11.0, pixel).color);
+        return sum * (1.0 / 14400.0);
+      };
+      const [near, far] = [mean(0.0005), mean(0.5)];
+      const by = far.length() / near.length();
+      console.log(`${name}: ${by} times as bright from afar`);
+      expect(by > 0.93 && by < 1.07).toBe(true);
+    }
+  });
+
+  it("have a slope that belongs to their height", () => {
+    for (const [name, at] of all(0.0)) {
+      const h: f32 = 0.0001;
+      // How much of the slope is left when what the height does is taken off, and how much there was.
+      let [off, was] = [0.0, 0.0];
+      over(50, (p) => {
+        const m = at(p, 0.0005);
+        const x =
+          (at(p + vec3f(h, 0.0, 0.0), 0.0005).height - at(p - vec3f(h, 0.0, 0.0), 0.0005).height) /
+          (2.0 * h);
+        const y =
+          (at(p + vec3f(0.0, h, 0.0), 0.0005).height - at(p - vec3f(0.0, h, 0.0), 0.0005).height) /
+          (2.0 * h);
+        off += vec3f(m.slope.x - x, m.slope.y - y, 0.0).length() as f64;
+        was += vec3f(x, y, 0.0).length() as f64;
+      });
+      console.log(`${name}: the slope is ${off / was} of itself off`);
+      expect(off / was < 0.3).toBe(true);
+    }
+  });
+
+  it("are functions that a graphics card takes", () => {
+    const text = gpuCode(anything).text;
+    expect(text.length > 1000).toBe(true);
+    if (hasGpu()) {
+      checkShader(text, "materials");
+    }
+  });
+});
+
+describe("what an app says", () => {
+  it("is taken, and what can't be is refused by its name", () => {
+    const red = rgb(0xff0000);
+    expect(wood({ light: red }).light.x).toBe(1.0);
+    expect(bark({ dark: red }).dark.x).toBe(1.0);
+    const at = vec3f(0.3, 0.2, 0.1);
+    for (const [one, two] of [
+      [woodAt(at, 0.001, wood()), woodAt(at, 0.001, wood({ seed: 2 }))],
+      [barkAt(at, 0.001, bark()), barkAt(at, 0.001, bark({ seed: 2 }))],
+      [rockAt(at, 0.001, rock()), rockAt(at, 0.001, rock({ seed: 2 }))],
+      [mossAt(at, 0.001, moss()), mossAt(at, 0.001, moss({ seed: 2 }))],
+    ] as [Made, Made][]) {
+      expect(one.height === two.height).toBe(false);
+    }
+    expect(said(() => wood({ ring: 0.0 }))).toContain("`ring` of wood is 0");
+    expect(said(() => bark({ stretch: -1.0 }))).toContain("`stretch` of bark is -1");
+    expect(said(() => rock({ size: NaN }))).toContain("`size` of rock is NaN");
+    expect(said(() => moss({}, -2.0))).toContain("`across` of moss is -2");
+  });
+
+  it("makes the cells of an image a little larger or smaller, so that a power of two fits", () => {
+    const times = (size: f64, across: f64): f32 => rock({ size }, across).face.times.x;
+    // 1 metre has 4 of 0.25, 4 of 0.2 and 8 of 0.15; a shape has them as they are.
+    expect(
+      [
+        times(0.25, 1.0),
+        times(0.2, 1.0),
+        times(0.15, 1.0),
+        times(3.0, 1.0),
+        times(0.2, 0.0),
+      ].join(),
+    ).toBe("4,4,8,1,5");
+  });
+
+  it("fits the boards into an image, and leaves them as they are for a shape", () => {
+    expect(
+      `${wood({ board: 0.15 }, 1.0).boards} ${wood({ board: 3.0 }, 1.0).boards} ${wood().boards}`,
+    ).toBe("7 1 0");
+    expect(Math.abs((wood({ board: 0.15 }).board as f64) - 0.15) < 0.000001).toBe(true);
+  });
+});
+
+describe("moss on something", () => {
+  /** How much of a square metre is green. */
+  const green = (up: f32, amount: f64, height: f32 = 0.0): f64 => {
+    const my = moss({ amount });
+    const under: Made = {
+      color: vec3f(1.0, 0.0, 0.0),
+      roughness: 0.5,
+      slope: vec3f(0.0, 0.0, 0.0),
+      height,
+      occlusion: 1.0,
+    };
+    let sum = 0.0;
+    over(60, (p) => sum += mossOn(under, p, up, 0.001, my).color.x < 0.5 ? 1.0 : 0.0);
+    return sum / 3600.0;
+  };
+
+  it("grows on a floor and not on a wall, more the more there is to be", () => {
+    const [floor, slope, wall] = [green(1.0, 0.55), green(0.7, 0.55), green(0.0, 0.55)];
+    console.log(`a floor ${floor}, a slope ${slope}, a wall ${wall}`);
+    expect(floor > 0.7 && slope < floor && slope > 0.05 && wall === 0.0).toBe(true);
+    expect(green(1.0, 0.3) < floor && green(1.0, 1.0) === 1.0 && green(1.0, 0.0) < 0.1).toBe(true);
+    expect(green(-1.0, 1.0)).toBe(0.0);
+  });
+
+  it("grows in deep places first", () => {
+    expect(green(0.7, 0.55, -0.04) > green(0.7, 0.55) + 0.1).toBe(true);
+  });
+});
