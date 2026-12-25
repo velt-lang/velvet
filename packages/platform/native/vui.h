@@ -77,7 +77,8 @@ enum {
   // opens while somebody listens is told too.
   VUI_HEARD = 31,
   // They ask for something, of a node that `can` it. a: a VUI_ASK_…; c, d: its id, the lower and the upper half.
-  // STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
+  // SHOW: b: 0 the node itself; or, of one that has a `count`, which of its rows, from 1: the one whose index is b - 1, also when
+  // it has no node as it isn't there yet. More than there are is refused. STEP: b: 1 up, -1 down. SET_NUMBER: x. SET_TEXT: text. SCROLL: b: a VUI_EDIT_PAGE_UP, PAGE_DOWN, LEFT or RIGHT. NAMED: b: which
   // of its `actions`. SELECT: from x to y, where the caret then is: places in the field's text, as its paragraphs with a \n
   // between each two, in UTF-16. The node may be gone by the time the program reads this.
   // REPLACE: what is from x to y in that text, x <= y, becomes `text`; an empty one takes it out. It is no SET_TEXT, with which
