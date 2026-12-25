@@ -43,7 +43,9 @@ export const Todos = component(({ signal }) => {
    A style is an object of 2 KB, made, compared field by field and freed for each `style={{ … }}` that a render meets.
    For `<view>` and `<text>`, one that never changes is a constant beside the component, `const ROW: Style = { … }` and
    `style={ROW}`: the same object needs no look. 1,000 rows of two styles rendered again take 5.6 ms with them written in
-   the row, 1.7 ms as constants.
+   the row, 1.7 ms as constants. A style that changes in place is one in the state: `style={state.box}` and
+   `state.box.width = 60.0`. Give that object itself: in `{ ...state.box }` what changes inside its border or shadow isn't
+   seen. Nor is a constant that is changed so, as nobody follows it: give another object.
 3. **Who is the same:** same place among its siblings (or same `key`), and same tag or component. Then the
    element or component stays, with its state; else the old one ends and a new one starts. Keyed lists move
    the fewest elements. `null`, `undefined`, `false` and `true` show nothing but keep their place, so

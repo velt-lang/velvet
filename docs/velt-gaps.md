@@ -120,6 +120,8 @@ other signal, is the app's own, followed as a whole and compared with what it he
 loop in which anything ran, and when a handler reads a computed value. So a change is shown whoever made it, and
 apps are written as with SignalX. It costs a look at everything that is followed, 1.7 ms for 10,000 objects of three
 fields, and nothing in an idle window. What differs:
+- A style that is a constant and is changed in place isn't shown, though the render runs for another reason: it is the same
+  object, and is compared only where something follows it. One in the state, `state.box.width = 60.0`, is.
 - Who reads `state.user.name` hears of `state.user.age` too, and who shows a list renders when a field of a row changes.
 - After `const user = state.user` in a setup, the render, and the effects and computed values made after it, hear of any
   change in `user`, whether they use it or not.
