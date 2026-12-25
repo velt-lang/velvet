@@ -1,6 +1,7 @@
 // canvas3d (internal): `<model>`: a glTF file in the world, and the clip that moves it.
 
 import { Place, Ref, signal, Signal } from "velvet-core";
+import { Files } from "velvet-files";
 import { reporter } from "velvet-reactive";
 import { Animator, Model, ModelInstance, Playing } from "velvet-scene3d";
 import { Canvas3D } from "./canvas";
@@ -29,6 +30,23 @@ function goesOn(p: Playing): bool {
     p.weight === 0.0;
 }
 
+let warned = false;
+
+/** Files of the same place and yet another object: most likely made in the tag, and so in each render. */
+function warnOfAnother(before: Files | null, now: Files, path: string): void {
+  if (!warned && before !== null && before.place === now.place) {
+    warned = true;
+    console.warn(
+      `canvas3d: <model src="${path}"> is read again, as its \`from\` is another object of the same place: make it once, not in the tag`,
+    );
+  }
+}
+
+/** (tests) */
+export function hasWarned(): bool {
+  return warned;
+}
+
 /** Named by a `ref` on the tag, it has what a program may want to do itself: `instance` and `animator`. */
 export class ModelElement extends Element3D {
   /**
@@ -38,6 +56,11 @@ export class ModelElement extends Element3D {
   instance: ModelInstance | null = null;
   readonly #dance: Dance = new Dance();
   readonly #fail: (error: Error) => void = reporter();
+  /** What `src` and `from` say; `#otherSource`: since the last time they were followed. */
+  #path: string | null = null;
+  #given: Model | null = null;
+  #from: Files | null = null;
+  #otherSource: bool = false;
   /** The file that is wanted, read or not. */
   #file: Shared | null = null;
   /** The one whose model is in the world. */
@@ -85,10 +108,14 @@ export class ModelElement extends Element3D {
       case "src":
         if (value === undefined || value === null || value instanceof Model) {
           b.drop(name);
-          this.#from(null, value instanceof Model ? value as Model : null);
+          this.#say(null, value instanceof Model ? value as Model : null);
         } else {
-          b.set<string>(name, value, "", (to) => this.#from(to, null));
+          b.set<string>(name, value, "", (to) => this.#say(to, null));
         }
+        return true;
+      case "from":
+        this.#from = value === undefined || value === null ? null : value as Files;
+        this.#otherSource = true;
         return true;
       case "ref":
         this.#name(value === undefined || value === null ? null : value as Ref<ModelElement>);
@@ -155,6 +182,10 @@ export class ModelElement extends Element3D {
     if (this.#rendering) {
       return;
     }
+    if (this.#otherSource) {
+      this.#otherSource = false;
+      this.#follow();
+    }
     const [model, clip, loop] = [this.#otherModel, this.#otherClip, this.#otherLoop];
     const wanted = this.#wanted;
     [this.#otherModel, this.#otherClip, this.#otherLoop] = [false, false, false];
@@ -178,26 +209,39 @@ export class ModelElement extends Element3D {
     }
   }
 
-  #from(path: string | null, model: Model | null): void {
-    const before = this.#file;
-    if (path !== null && path === before?.file.path) {
+  #say(path: string | null, model: Model | null): void {
+    [this.#path, this.#given] = [path, model];
+    this.#otherSource = true;
+    this.#settle();
+  }
+
+  /** Asks for the file that `src` and `from` name together, or takes the model that `src` is. */
+  #follow(): void {
+    const [path, from, before] = [this.#path, this.#from, this.#file];
+    if (path !== null && before !== null && before.isOf(path, from)) {
       return;
     }
-    const file = path === null ? null : take(path);
+    const given = this.#given;
+    if (path === null && before === null && given !== null && given === this.instance?.model) {
+      // A program's own model, which `from` says nothing of.
+      return;
+    }
+    if (path !== null && from !== null && before !== null && before.file.path === path) {
+      warnOfAnother(before.file.files, from, path);
+    }
+    const file = path === null ? null : take(path, from);
     this.#file = file;
     this.#asked += 1;
     this.#read = false;
     if (file !== null) {
       // One that is read already is shown in this picture. Else what was there stays until this one is, and a model that was
-      // said before it in this render isn't shown any more.
+      // said before it isn't shown any more.
       this.#otherModel = file.model !== null;
       this.#wanted = file.model;
       const _ = this.#load(file, this.#asked);
-      this.#settle();
     } else {
       this.#otherModel = true;
-      this.#wanted = model;
-      this.#settle();
+      this.#wanted = this.#given;
     }
     // After the other was taken: that may be the same file's.
     if (before !== null) {

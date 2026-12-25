@@ -1,0 +1,117 @@
+// files (internal): `Piece`, where the bytes of a thing lie, and `bytesOf`, which reads them.
+
+import { CString } from "velt/ffi";
+import { IoError } from "velt/io";
+import { chooseThread } from "velvet-threads";
+import { quoted } from "./name";
+import * as c from "./native";
+
+/** Bytes that are read at once unless more is asked for: a wrong size mustn't fill the memory. */
+const MOST: i64 = 1073741824;
+
+/** Where a thing lies. It is only told, nothing is open: it may be kept, and sent to another thread. */
+export type Piece = {
+  readonly name: string;
+  /** Bytes. */
+  readonly size: i64;
+  /** The file they are in, and from which byte on: for code that reads by itself, such as a player of music. */
+  readonly path: string;
+  readonly from: i64;
+};
+
+/**
+ * What of a thing is read. A way to give a read up, and one to say which is wanted first, come in here when worlds are loaded by
+ * distance: a large read goes in steps, and between two of them it can look.
+ */
+export type ReadOptions = {
+  /** From this byte of the thing on; 0 without it. */
+  at?: i64;
+  /** So many bytes; all that are left without it. */
+  length?: i64;
+  /** More bytes than this are an error, before there is memory for them; 1 GB without it. */
+  most?: i64;
+};
+
+/**
+ * The bytes of a piece, or a part of them. Waiting for the disk holds no thread, but the bytes are copied once, and what is to be done with
+ * them is done, on the thread that calls this: on the one that draws `Files.read` is right. Throws an `IoError` when they can't be read: its
+ * code is ENOENT only when there is no such file. Throws when they aren't all there.
+ */
+export async function bytesOf(piece: Piece, options: ReadOptions = {}): Promise<u8[]> {
+  const at = options.at ?? 0;
+  const length = options.length ?? piece.size - at;
+  if (at < 0 || at > piece.size || length < 0 || length > piece.size - at) {
+    const asked = options.length === undefined ? "none" : `not ${length}`;
+    throw new RangeError(
+      `files: ${quoted(piece.name)} has ${piece.size} bytes, ${asked} from ${at} on`,
+    );
+  }
+  const most = options.most ?? MOST;
+  if (length > most) {
+    throw new RangeError(
+      `files: ${length} bytes of ${quoted(piece.name)} are more than the ${most} allowed`,
+    );
+  }
+  const bytes = await rangeOf(piece.path, piece.from + at, length);
+  if ((bytes.length as i64) !== length) {
+    throw new Error(
+      `files: ${quoted(piece.name)} is cut short: ${bytes.length} bytes of ${length}, in ${piece.path}`,
+    );
+  }
+  return bytes;
+}
+
+/** `bytesOf` on a thread that has little to do, never the one that draws. */
+export async function bytesAside(piece: Piece, options: ReadOptions): Promise<u8[]> {
+  const { worker, runs } = chooseThread();
+  try {
+    return await spawn(bytesOf(piece, options), { worker });
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/**
+ * Bytes of a file from a place on; fewer when it ends before. The one place that reads: the file is open for as long as that takes, also
+ * when nobody waits for it any more.
+ */
+async function rangeOf(path: string, from: i64, length: i64): Promise<u8[]> {
+  if (length === 0) {
+    return [];
+  }
+  // SAFETY: a path that ends with its NUL; what is begun is ended below, once.
+  const job = unsafe { c.vfiles_begin(new CString(path), from, length) };
+  if (job === null) {
+    throw new IoError("ENOMEM", `files: there is no memory for ${length} bytes of ${path}`);
+  }
+  // SAFETY: a job that nobody else uses until this is done.
+  await unsafe { c.vfiles_run$aside(job) };
+  // SAFETY: a live job that has run.
+  const got = unsafe { c.vfiles_got(job) };
+  const bytes = new Array<u8>(got > 0 ? got : 0 as i64).fill(0);
+  // SAFETY: it isn't used after this, and `bytes` has room for all there were.
+  unsafe {
+    c.vfiles_end(job, bytes);
+  }
+  if (got < 0) {
+    throw noBytes(path, got);
+  }
+  return bytes;
+}
+
+/** With a code of its own for each reason: whoever goes on without a file that isn't there must hear of one that can't be read. */
+function noBytes(path: string, why: i64): IoError {
+  switch (why) {
+    case c.NONE:
+      return new IoError("ENOENT", `files: ${path} is no file that is there`);
+    case c.DENIED:
+      return new IoError("EACCES", `files: ${path} may not be read`);
+    case c.MANY:
+      return new IoError(
+        "EMFILE",
+        `files: ${path} can't be opened: the program has too many files open`,
+      );
+    default:
+      return new IoError("EIO", `files: ${path} can't be read`);
+  }
+}
