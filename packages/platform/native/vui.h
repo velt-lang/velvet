@@ -195,8 +195,9 @@ void vui_file_unlock(vui_guard *g);
 // Puts these bytes in the place of the file, or makes it: they are written beside it, forced onto the disk, and given its
 // name. Until then they are in a file that nobody had, `.velvet-<number of the program>-<n>.new`: no other is touched, and
 // only a program that is ended meanwhile leaves it there. Who reads finds the old file or the new one, never half. When it
-// fails the old one is as it was, and nothing is left beside it. One at a time for a `path`: who writes has the lock. In place of a link the file itself is
-// put, and what the link led to stays as it was. It waits for the disk: not for the thread that draws.
+// fails the old one is as it was, and nothing is left beside it. One at a time for a `path`: who writes has the lock. In
+// place of a link the file itself is put, and what the link led to stays as it was. It waits for the disk: not for the
+// thread that draws.
 int32_t vui_file_replace(const char *path, const void *data, uint64_t size);
 // The system's text for `error`, cut to `size` bytes with the 0 at its end.
 void vui_file_error(int32_t error, char *text, int32_t size);
