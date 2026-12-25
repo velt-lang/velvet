@@ -11,7 +11,11 @@ import {
   errorCount,
   Format,
   GpuArray,
+  GpuCode,
+  gpuCode,
   GpuFunction,
+  GpuPixels,
+  GpuValue,
   generateMips,
   gpuLost,
   gpuMemory,
@@ -36,10 +40,15 @@ import {
 } from "../src/lib";
 import { Ptr } from "velt/ffi";
 import { setEnv } from "velt/process";
+import { vec4f } from "velt/gpu";
 import { beforeAll, describe, expect, it } from "velt/test";
 import { BLACK } from "./helpers";
+import { layered, Mix, times } from "./pixels";
 import { MOVE, SPREAD } from "./programs";
 import { dropped, mistakes, pipeline, rects, said, view } from "./mistakes";
+
+const TIMES: GpuCode<typeof times> = gpuCode(times);
+const LAYERED: GpuCode<typeof layered> = gpuCode(layered);
 
 beforeAll(() => {
   setEnv("VELVET_GPU", "none");
@@ -378,6 +387,80 @@ describe("no GPU", () => {
     expect(run(2)).toBe(calls);
   });
 
+  it("shows that bound runs of a function ask for what a pipeline of our own does", () => {
+    const all = [1, 2, 3].map((_) => new GpuArray<f32>(100));
+    const own = Pipeline.compute(`
+struct Values { wide: i32, high: i32, count: u32 }
+@group(0) @binding(0) var<storage, read_write> next: array<f32>;
+@group(0) @binding(1) var<storage, read> now: array<f32>;
+@group(0) @binding(2) var<storage, read> last: array<f32>;
+@group(1) @binding(0) var<uniform> values: Values;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < values.count) { next[id.x] = now[id.x] + last[id.x] * f32(values.wide); }
+}`, "main", "spread");
+    const [arrays, values] = [
+      own.bind(0, [all[0], all[1], all[2]]),
+      own.bind(1, [new Buffer(16, BufferUse.Uniform)]),
+    ];
+    const f = new GpuFunction(SPREAD, { on: "card" });
+    const bound = f.bind([all[0], all[1], all[2], 10, 10]);
+    const asked = (run: (p: ComputePass) => void): string => {
+      const p = new ComputePass("steps");
+      run(p);
+      run(p);
+      p.end();
+      submit();
+      return takeGpuCalls().join("; ");
+    };
+    const _ = asked((p) => bound.run(p));
+    const wanted = asked((p) => p.run(own, [arrays, values], 2));
+    const each = "use pipeline; bind 0; bind 1; dispatch 2 1 1";
+    expect(wanted).toBe(`compute steps; ${each}; ${each}; end; submit`);
+    expect(asked((p) => bound.run(p))).toBe(wanted);
+    bound.dispose();
+    submit();
+    waitForGpu();
+    const before = gpuMemory();
+    f.bind([all[0], all[1], all[2], 10, 10]).dispose();
+    submit();
+    waitForGpu();
+    expect(gpuMemory()).toBe(before);
+  });
+
+  it("leaves nothing on the graphics card when a bind throws", () => {
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const from = Texture.create(8, 8, Format.Rgba16f, use);
+    const mix: Mix = { tint: vec4f(1.0), by: 2.0, times: 1, less: 0, turned: 0 };
+    const f = new GpuPixels(TIMES, { format: Format.Rgba16f });
+    f.bind([from, mix]).dispose();
+    const into = Texture.make({
+      width: 8,
+      height: 8,
+      layers: 2,
+      shape: Shape.Array,
+      format: Format.Rgba16f,
+      use: TextureUse.Storage,
+    });
+    const g = new GpuFunction(LAYERED, { format: Format.Rgba16f });
+    g.bind([into, mix, 1.0]).dispose();
+    from.dispose();
+    into.dispose();
+    waitForGpu();
+    const before = gpuMemory();
+    expect(
+      said(() => {
+        const _ = f.bind([from, mix]);
+      }),
+    ).toContain("disposed");
+    expect(
+      said(() => {
+        const _ = g.bind([into, mix, 1.0]);
+      }),
+    ).toContain("disposed");
+    waitForGpu();
+    expect(gpuMemory()).toBe(before);
+  });
+
   it("computes by a function all the same, on the processor", async () => {
     const [x, left] = [
       [1, 2, 3, 4, 5, 6].map((_) => new GpuArray<f32>(2)),
@@ -411,5 +494,68 @@ describe("no GPU", () => {
     last.setPart(20, [1.0, 1.0]);
     last.setPart(30, [1.0]);
     expect(sent()).toBe("write buffer 40+4; write buffer 80+44");
+  });
+
+  it("shows that a function for pixels asks for what a pipeline of our own does", () => {
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const [from, to] = [
+      Texture.create(8, 8, Format.Rgba16f, use),
+      Texture.create(8, 8, Format.Rgba16f, use),
+    ];
+    const how = { format: Format.Rgba16f, name: "tinted" };
+    const own = Pipeline.render(`
+struct Mix { tint: vec4f, by: f32, times: u32, less: i32, turned: u32 }
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> mix_of: Mix;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return textureLoad(picture, vec2i(at.xy), 0) * mix_of.tint * mix_of.by;
+}`, how);
+    const numbers = new Buffer(32, BufferUse.Uniform);
+    const bindings = own.bind(0, [from, numbers]);
+    const f = new GpuPixels(TIMES, how);
+    const mix: Mix = { tint: vec4f(1.0), by: 2.0, times: 1, less: 0, turned: 0 };
+    const kept = new GpuValue<Mix>(mix);
+    const bound = f.bind([from, kept]);
+    const asked = (draw: (p: Pass) => void): string => {
+      const p = new Pass({ color: to });
+      draw(p);
+      p.end();
+      submit();
+      return takeGpuCalls().join("; ");
+    };
+    const _ = takeGpuCalls();
+    const wanted = asked((p) => {
+      p.pipeline(own);
+      p.bind(0, bindings);
+      p.draw(3);
+    });
+    expect(wanted).toBe("pass 8x8; use pipeline; bind 0; draw 3 1 0 0; end; submit");
+    expect(asked((p) => bound.draw(p))).toBe(wanted);
+    const _1 = asked((p) => f.draw(p, [from, kept]));
+    expect(asked((p) => f.draw(p, [from, kept]))).toBe(wanted);
+    const _2 = asked((p) => f.draw(p, [from, mix]));
+    expect(asked((p) => f.draw(p, [from, mix]))).toBe(wanted);
+    // One write for a value that changed, however many read it.
+    kept.set({ ...mix, by: 3.0 });
+    expect(
+      asked((p) => {
+        bound.draw(p);
+        f.draw(p, [from, kept]);
+      })
+        .split("; ")
+        .filter((c) => c.startsWith("write"))
+        .join(),
+    ).toBe("write buffer 0+32");
+    bound.dispose();
+    submit();
+    waitForGpu();
+    const before = gpuMemory();
+    f.bind([from, mix]).dispose();
+    submit();
+    waitForGpu();
+    expect(gpuMemory()).toBe(before);
   });
 });

@@ -1,0 +1,721 @@
+// gpu: functions that colour the pixels of a pass (`GpuPixels`) or go over a picture (`GpuFunction`), against the same functions
+// on the processor; structs that stay on the graphics card (`GpuValue`); and what is kept between runs, and for how long.
+
+import {
+  Blend,
+  BoundPixels,
+  ComputePass,
+  errorCount,
+  Format,
+  GpuArray,
+  GpuCode,
+  gpuCode,
+  GpuFunction,
+  GpuPixels,
+  GpuPixelsOptions,
+  GpuValue,
+  loseGpuForTest,
+  Pass,
+  Pipeline,
+  reopenGpu,
+  Sampler,
+  Shape,
+  submit,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+import { MOST } from "../src/groups";
+import { Held, heldNow, hold, release, Stamp } from "../src/stamp";
+import { Texture2D, vec2f, vec4f, Vec4f } from "velt/gpu";
+import { describe, expect, it } from "velt/test";
+import { onlyGpuAsync } from "./helpers";
+import { said } from "./mistakes";
+import {
+  both,
+  disc,
+  grown,
+  halved,
+  layered,
+  listed,
+  middle,
+  Mix,
+  pixelless,
+  sampled,
+  tinted,
+  Two,
+} from "./pixels";
+
+const TINTED: GpuCode<typeof tinted> = gpuCode(tinted);
+const SAMPLED: GpuCode<typeof sampled> = gpuCode(sampled);
+const DISC: GpuCode<typeof disc> = gpuCode(disc);
+const BOTH: GpuCode<typeof both> = gpuCode(both);
+const MIDDLE: GpuCode<typeof middle> = gpuCode(middle);
+const LISTED: GpuCode<typeof listed> = gpuCode(listed);
+const LAYERED: GpuCode<typeof layered> = gpuCode(layered);
+const HALVED: GpuCode<typeof halved> = gpuCode(halved);
+const GROWN: GpuCode<typeof grown> = gpuCode(grown);
+
+const SIDE: i32 = 8;
+const WHOLE = { format: Format.Rgba32f, blend: Blend.None };
+const MIX: Mix = { tint: vec4f(1.0, 0.5, 0.25, 2.0), by: 0.75, times: 3, less: -1, turned: 1 };
+
+function floats(use: i32 = 0): Texture {
+  const all = TextureUse.Target | TextureUse.Read | TextureUse.Sampled | use;
+  return Texture.create(SIDE, SIDE, Format.Rgba32f, all);
+}
+
+/** No two of its numbers are the same. */
+function numbers(): f32[] {
+  return new Array<f32>(256).fill(0.0).map((_, i) => (i as f32) * 0.125);
+}
+
+function here(all: f32[]): Texture2D {
+  const colours: Vec4f[] = [];
+  for (let i: i64 = 0; i < all.length; i += 4) {
+    colours.push(vec4f(all[i], all[i + 1], all[i + 2], all[i + 3]));
+  }
+  return Texture2D.of(SIDE, SIDE, colours);
+}
+
+function pass(color: Texture, clear: f64 = 0.0): Pass {
+  return new Pass({ color, clear: { r: clear, g: clear, b: clear, a: clear } });
+}
+
+/** What `f` says for each pixel, one after the other. */
+function each(f: (x: f32, y: f32) => Vec4f): string {
+  const all: f32[] = [];
+  for (let y: i32 = 0; y < SIDE; y++) {
+    for (let x: i32 = 0; x < SIDE; x++) {
+      const c = f((x as f32) + 0.5, (y as f32) + 0.5);
+      all.push(c.x, c.y, c.z, c.w);
+    }
+  }
+  return all.join();
+}
+
+describe("a function for each pixel", () => {
+  onlyGpuAsync("gives what it gives on the processor, whatever it takes", async () => {
+    const [from, to] = [floats(), floats()];
+    from.writeFloats(0, 0, SIDE, SIDE, numbers());
+    const draw = new GpuPixels(TINTED, WHOLE);
+    const p = pass(to);
+    draw.draw(p, [from, 0.5, MIX, true]);
+    p.end();
+    const seen = await to.readFloatsAsync();
+    const picture = here(numbers());
+    expect(seen.join()).toBe(each((x, y) => tinted(picture, 0.5, MIX, true, vec2f(x, y))));
+    expect(seen.filter((n) => n !== 0.5).length > 200).toBe(true);
+  });
+
+  onlyGpuAsync("reads through a sampler of the graphics card", async () => {
+    const [from, to] = [Texture.create(2, 1, Format.Rgba8, TextureUse.Sampled), floats()];
+    from.write(0, 0, 2, 1, [0, 0, 0, 255, 255, 255, 255, 255]);
+    for (const linear of [false, true]) {
+      const p = pass(to);
+      new GpuPixels(SAMPLED, WHOLE).draw(p, [from, new Sampler({ linear })]);
+      p.end();
+      const seen = await to.readFloatsAsync();
+      const between = [0, 1, 2, 3, 4, 5, 6, 7].filter((x) => {
+        const v = seen[(x as i64) * 4];
+        return v > 0.01 && v < 0.99;
+      });
+      expect(between.length > 0).toBe(linear);
+      expect(`${seen[0]} ${seen[28]}`).toBe("0 1");
+    }
+  });
+
+  onlyGpuAsync("leaves the pixels alone for which it gives null", async () => {
+    const to = floats();
+    const p = pass(to, 0.25);
+    new GpuPixels(DISC, WHOLE).draw(p, [vec4f(1.0, 2.0, 3.0, 4.0), 2.0]);
+    p.end();
+    expect((await to.readFloatsAsync()).join()).toBe(
+      each((x, y) => disc(vec4f(1.0, 2.0, 3.0, 4.0), 2.0, vec2f(x, y)) ?? vec4f(0.25)),
+    );
+  });
+
+  onlyGpuAsync("gives a colour to each of several targets", async () => {
+    const [a, b] = [floats(), floats()];
+    const target = { format: Format.Rgba32f, blend: Blend.None };
+    const p = new Pass({ targets: [{ texture: a }, { texture: b }] });
+    new GpuPixels(BOTH, { targets: [target, target] }).draw(p, [0.75]);
+    p.end();
+    const two = (x: f32, y: f32): Two => both(0.75, vec2f(x, y));
+    expect((await a.readFloatsAsync()).join()).toBe(each((x, y) => two(x, y).where));
+    expect((await b.readFloatsAsync()).join()).toBe(each((x, y) => two(x, y).other));
+  });
+
+  onlyGpuAsync(
+    "may take nothing but the pixel, or an array, and draws nothing for an empty one",
+    async () => {
+      const to = floats();
+      const [m, l] = [new GpuPixels(MIDDLE, WHOLE), new GpuPixels(LISTED, WHOLE)];
+      let p = pass(to);
+      m.draw(p, []);
+      p.end();
+      expect((await to.readFloatsAsync()).join()).toBe(each((x, y) => middle(vec2f(x, y))));
+      const table: f32[] = [7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.5];
+      p = pass(to);
+      l.draw(p, [new GpuArray<f32>(table)]);
+      p.end();
+      const wanted = each((x, y) => listed(table, vec2f(x, y)));
+      expect((await to.readFloatsAsync()).join()).toBe(wanted);
+      p = new Pass({ color: to });
+      l.draw(p, [new GpuArray<f32>(0)]);
+      p.end();
+      expect((await to.readFloatsAsync()).join()).toBe(wanted);
+    },
+  );
+
+  onlyGpuAsync(
+    "draws only inside the pass's scissor, several times with other values",
+    async () => {
+      const to = floats();
+      const f = new GpuPixels(DISC, WHOLE);
+      const p = pass(to);
+      for (let k: i32 = 0; k < SIDE; k++) {
+        p.scissor(k, 0, 1, SIDE);
+        f.draw(p, [vec4f((k + 1) as f32), 100.0]);
+      }
+      p.end();
+      expect((await to.readFloatsAsync()).join()).toBe(each((x, _) => vec4f(x + 0.5)));
+    },
+  );
+
+  onlyGpuAsync(
+    "may be bound once: numbers stay, a value and an array have what is in them",
+    async () => {
+      const [from, to] = [floats(), floats()];
+      from.writeFloats(0, 0, SIDE, SIDE, numbers());
+      const kept = new GpuValue<Mix>(MIX);
+      const f = new GpuPixels(TINTED, WHOLE);
+      const [bound, table] = [f.bind([from, 0.5, kept, true]), new GpuArray<f32>(8)];
+      const lines = new GpuPixels(LISTED, WHOLE).bind([table]);
+      const drawn = async (what: BoundPixels): Promise<string> => {
+        const p = pass(to);
+        what.draw(p);
+        p.end();
+        return (await to.readFloatsAsync()).join();
+      };
+      const picture = here(numbers());
+      const wanted = (m: Mix): string => each((x, y) => tinted(picture, 0.5, m, true, vec2f(x, y)));
+      expect(await drawn(bound)).toBe(wanted(MIX));
+      // Another draw of the same function has numbers of its own.
+      const p = pass(to);
+      f.draw(p, [from, 7.0, MIX, true]);
+      p.end();
+      const other: Mix = { ...MIX, by: 4.0 };
+      kept.set(other);
+      expect(await drawn(bound)).toBe(wanted(other));
+      const all: f32[] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+      table.set(all);
+      expect(await drawn(lines)).toBe(each((x, y) => listed(all, vec2f(x, y))));
+      bound.dispose();
+      const last = pass(to);
+      expect(said(() => bound.draw(last))).toContain("disposed");
+      last.end();
+    },
+  );
+
+  onlyGpuAsync(
+    "lets go of a picture that is disposed, and of all when it is disposed itself",
+    async () => {
+      const before = heldNow();
+      const [a, b, to] = [floats(), floats(), floats()];
+      const f = new GpuPixels(TINTED, WHOLE);
+      const p = pass(to);
+      for (const from of [a, b, a]) {
+        f.draw(p, [from, 0.0, MIX, false]);
+      }
+      p.end();
+      submit();
+      expect(`${heldNow() - before}`).toBe("3");
+      // At the place of one of the last submit, with another picture.
+      b.writeFloats(0, 0, SIDE, SIDE, numbers());
+      const q = pass(to);
+      f.draw(q, [b, 0.0, MIX, false]);
+      q.end();
+      const picture = here(numbers());
+      expect((await to.readFloatsAsync()).join()).toBe(
+        each((x, y) => tinted(picture, 0.0, MIX, false, vec2f(x, y))),
+      );
+      a.dispose();
+      expect(`${heldNow() - before}`).toBe("2");
+      f.dispose();
+      expect(`${heldNow() - before}`).toBe("0");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync(
+    "draws what it is given after a draw that threw, not what was there before",
+    async () => {
+      const [a, b, to] = [floats(), floats(), floats()];
+      b.writeFloats(0, 0, SIDE, SIDE, numbers());
+      const [kept, gone] = [new GpuValue<Mix>(MIX), new GpuValue<Mix>(MIX)];
+      const f = new GpuPixels(TINTED, WHOLE);
+      const drawn = async (from: Texture, mix: GpuValue<Mix>): Promise<string> => {
+        submit();
+        const p = pass(to);
+        try {
+          f.draw(p, [from, 0.0, mix, false]);
+        } finally {
+          p.end();
+        }
+        return (await to.readFloatsAsync()).join();
+      };
+      const picture = here(numbers());
+      const wanted = each((x, y) => tinted(picture, 0.0, MIX, false, vec2f(x, y)));
+      expect(await drawn(a, kept) === wanted).toBe(false);
+      gone.dispose();
+      let why = "";
+      try {
+        const _ = await drawn(b, gone);
+      } catch (e) {
+        why = `${e}`;
+      }
+      expect(why).toContain("the GpuValue is disposed");
+      expect(await drawn(b, kept)).toBe(wanted);
+    },
+  );
+
+  onlyGpuAsync(
+    "says that a picture or a sampler is disposed, which it had bound before",
+    async () => {
+      const [from, to, by] = [floats(), floats(), new Sampler()];
+      const f = new GpuPixels(SAMPLED, WHOLE);
+      const g = new GpuPixels(TINTED, WHOLE);
+      const p = pass(to);
+      f.draw(p, [from, by]);
+      g.draw(p, [from, 0.0, MIX, false]);
+      by.dispose();
+      expect(said(() => f.draw(p, [from, by]))).toContain("the sampler is disposed");
+      from.dispose();
+      p.end();
+      submit();
+      const q = pass(to);
+      expect(said(() => f.draw(q, [from, new Sampler()]))).toContain("the texture is disposed");
+      expect(said(() => g.draw(q, [from, 0.0, MIX, false]))).toContain("the texture is disposed");
+      q.end();
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync(
+    "bound once, draws nothing while an array is empty, and then what is in it",
+    async () => {
+      const [to, table] = [floats(), new GpuArray<f32>(0)];
+      const bound = new GpuPixels(LISTED, WHOLE).bind([table]);
+      const drawn = async (): Promise<string> => {
+        const p = pass(to, 0.25);
+        bound.draw(p);
+        p.end();
+        return (await to.readFloatsAsync()).join();
+      };
+      const nothing = each((_x, _y) => vec4f(0.25));
+      const all: f32[] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+      expect(await drawn()).toBe(nothing);
+      table.set(all);
+      expect(await drawn()).toBe(each((x, y) => listed(all, vec2f(x, y))));
+      table.set([]);
+      expect(await drawn()).toBe(nothing);
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync(
+    "is made without keeping the thread, and draws again on another device",
+    async () => {
+      const f = new GpuPixels(MIDDLE, { ...WHOLE, name: "another" });
+      expect(f.made).toBe(false);
+      await f.ready();
+      expect(f.made).toBe(true);
+      loseGpuForTest();
+      reopenGpu();
+      expect(f.made).toBe(false);
+      const to = floats();
+      const p = pass(to);
+      f.draw(p, []);
+      p.end();
+      expect((await to.readFloatsAsync()).join()).toBe(each((x, y) => middle(vec2f(x, y))));
+    },
+  );
+
+  it("says what is wrong with the function, the options or the arguments", () => {
+    const wrong = (make: () => void): string => said(make);
+    // One without the pixel doesn't build: these are the options that it wants then.
+    const why: GpuPixelsOptions<typeof pixelless> =
+      "gpu: the last parameter of a function for GpuPixels has to be the pixel, a Vec2f";
+    expect(`${why}`).toContain("a Vec2f");
+    expect(
+      wrong(() => {
+        const _ = new GpuPixels(BOTH, WHOLE);
+      }),
+    ).toContain("both gives 2 colours, and the options have 1 targets");
+    expect(
+      wrong(() => {
+        const _ = new GpuFunction(LAYERED);
+      }),
+    ).toContain("layered writes the texture into: say its Format");
+    expect(
+      wrong(() => {
+        const _ = new GpuFunction(LAYERED, { on: "processor", format: Format.Rgba16f });
+      }),
+    ).toContain("runs on the graphics card only");
+  });
+});
+
+describe("a function over a picture", () => {
+  onlyGpuAsync(
+    "goes over every pixel of every layer, also of a size that is no multiple of 8",
+    async () => {
+      const use = TextureUse.Storage | TextureUse.Read;
+      const [width, height]: [i32, i32] = [19, 9];
+      const into = Texture.make({
+        width,
+        height,
+        format: Format.Rgba32f,
+        layers: 3,
+        shape: Shape.Array,
+        use,
+      });
+      const f = new GpuFunction(LAYERED, { format: Format.Rgba32f });
+      expect(f.onProcessor).toBe(false);
+      f.run([into, MIX, 2.0]);
+      for (let k: i32 = 0; k < 3; k++) {
+        const seen = await into.view({ layer: k }).readFloatsAsync();
+        const wanted: f32[] = [];
+        for (let y: i32 = 0; y < height; y++) {
+          for (let x: i32 = 0; x < width; x++) {
+            wanted.push(2.0 + (x as f32), 1.0 + (y as f32), 0.5 + (k as f32), 4.0);
+          }
+        }
+        expect(seen.join()).toBe(wanted.join());
+      }
+    },
+  );
+
+  onlyGpuAsync(
+    "keeps what it bound for each step of a glow, and lets go of what is disposed",
+    async () => {
+      waitForGpu();
+      const before = heldNow();
+      const steps: i32 = 5;
+      const by = new Sampler();
+      const f = new GpuFunction(HALVED, { format: Format.Rgba16f });
+      const use = TextureUse.Storage | TextureUse.Sampled | TextureUse.Read;
+      const t = Texture.make({
+        width: 64,
+        height: 64,
+        format: Format.Rgba16f,
+        mips: steps + 1,
+        use,
+      });
+      const levels = [0, 1, 2, 3, 4, 5].map((mip) => t.view({ mip: mip as i32 }));
+      levels[0].writeFloats(0, 0, 64, 64, new Array<f32>(64 * 64 * 4).fill(3.0));
+      for (let k = 0; k < 3; k++) {
+        for (let i: i64 = 1; i <= (steps as i64); i++) {
+          f.run([levels[i], levels[i - 1], by]);
+        }
+        expect(`${heldNow() - before}`).toBe("5");
+      }
+      expect((await levels[5].readFloatsAsync()).join()).toBe(new Array<f32>(16).fill(3.0).join());
+      // It is the picture of two of them.
+      levels[2].dispose();
+      expect(`${heldNow() - before}`).toBe("3");
+      by.dispose();
+      expect(`${heldNow() - before}`).toBe("0");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync("does the steps of a glow in one pass when each is bound, and layers", async () => {
+    const [by, use] = [new Sampler(), TextureUse.Storage | TextureUse.Sampled | TextureUse.Read];
+    const f = new GpuFunction(HALVED, { format: Format.Rgba16f });
+    const first = new Array<f32>(64 * 36 * 4).fill(0.0).map((_, i) => ((i * 7) % 256) as f32);
+    const levels = (): Texture[] => {
+      const t = Texture.make({ width: 64, height: 36, format: Format.Rgba16f, mips: 5, use });
+      const all = [0, 1, 2, 3, 4].map((mip) => t.view({ mip: mip as i32 }));
+      all[0].writeFloats(0, 0, 64, 36, first);
+      return all;
+    };
+    const [one, other] = [levels(), levels()];
+    const bound = [1, 2, 3, 4].map((i) => f.bind([one[i], one[i - 1], by]));
+    const pass = new ComputePass("glow");
+    for (const b of bound) {
+      b.run(pass);
+    }
+    pass.end();
+    for (let i: i64 = 1; i < 5; i++) {
+      f.run([other[i], other[i - 1], by]);
+      const seen = (await one[i].readFloatsAsync()).join();
+      expect(seen).toBe((await other[i].readFloatsAsync()).join());
+      expect(seen).toContain("1");
+    }
+    const make = (): Texture => Texture.make({
+      width: 9,
+      height: 9,
+      layers: 3,
+      shape: Shape.Array,
+      format: Format.Rgba32f,
+      use,
+    });
+    const [a, b] = [make(), make()];
+    const g = new GpuFunction(LAYERED, { format: Format.Rgba32f });
+    const next = new ComputePass();
+    g.bind([a, MIX, 2.0]).run(next);
+    next.end();
+    g.run([b, MIX, 2.0]);
+    const last = (t: Texture): Texture => t.view({ layer: 2 });
+    expect((await last(a).readFloatsAsync()).join()).toBe((await last(b).readFloatsAsync()).join());
+    expect(errorCount()).toBe(0);
+  });
+
+  onlyGpuAsync(
+    "may be bound once: numbers and turns stay, a value and an array are followed",
+    async () => {
+      const [x, more] = [new GpuArray<f32>([1.0, 2.0, 3.0]), new GpuArray<f32>([10.0, 20.0, 30.0])];
+      const kept = new GpuValue<Mix>({ ...MIX, by: 2.0 });
+      const f = new GpuFunction(GROWN, { on: "card" });
+      const bound = f.bind([x, more, kept, 0.5]);
+      const pass = new ComputePass();
+      const run = (): void => {
+        pass.again();
+        try {
+          bound.run(pass);
+        } finally {
+          pass.end();
+        }
+      };
+      pass.end();
+      run();
+      expect((await x.read()).join()).toBe("12.5,24.5,36.5");
+      // A run of the same function has numbers of its own.
+      f.run([x, more, kept, 100.0]);
+      kept.set({ ...MIX, by: 0.0 });
+      more.set([1.0, 2.0, 3.0]);
+      run();
+      expect((await x.read()).join()).toBe("1.5,2.5,3.5");
+      // Two in one pass: the second goes on from the first.
+      kept.set({ ...MIX, by: 2.0 });
+      pass.again();
+      bound.run(pass);
+      bound.run(pass);
+      pass.end();
+      expect((await x.read()).join()).toBe("10.5,17.5,24.5");
+      more.set([1.0]);
+      expect(said(run)).toContain("which need 3 numbers, and an array has 1 now: bind it anew");
+      more.set([]);
+      expect(said(run)).toBe("nothing");
+      more.set([0.0, 0.0, 0.0, 0.0]);
+      x.set([1.0, 1.0, 1.0, 1.0]);
+      expect(said(run)).toContain(
+        "bound for 3 turns, and its array has 4 numbers now: bind it anew",
+      );
+      x.set([1.0, 1.0, 1.0]);
+      expect(said(run)).toBe("nothing");
+      expect((await x.read()).join()).toBe("2.5,2.5,2.5");
+      bound.dispose();
+      expect(said(run)).toContain("the BoundRun is disposed");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync(
+    "bound once, does nothing while an array is empty, and is refused on the processor",
+    async () => {
+      const [x, more] = [new GpuArray<f32>([1.0, 2.0]), new GpuArray<f32>(0)];
+      const mix: Mix = { ...MIX, by: 1.0 };
+      const why = said(() => {
+        const _ = new GpuFunction(GROWN, { on: "card" }).bind([x, more, mix, 0.0]);
+      });
+      expect(why).toContain("more has 0 numbers, and 2 turns need 2");
+      const none = new GpuFunction(GROWN, { on: "card" }).bind([more, x, mix, 0.0]);
+      const pass = new ComputePass();
+      none.run(pass);
+      pass.end();
+      more.set([5.0]);
+      pass.again();
+      expect(said(() => none.run(pass))).toContain("bound for 0 turns");
+      pass.end();
+      const here = new GpuFunction(GROWN, { on: "processor" });
+      expect(
+        said(() => {
+          const _ = here.bind([x, more, mix, 0.0]);
+        }),
+      ).toContain("grown runs on the processor, which has no ComputePass: call run");
+      expect(errorCount()).toBe(0);
+    },
+  );
+
+  onlyGpuAsync("keeps no more than so many, those that were used last", async () => {
+    const before = heldNow();
+    const f = new GpuFunction(HALVED, { format: Format.Rgba16f });
+    const by = new Sampler();
+    const use = TextureUse.Storage | TextureUse.Sampled;
+    const make = (): Texture => Texture.create(4, 4, Format.Rgba16f, use);
+    const [first, from] = [make(), make()];
+    const all: Texture[] = [];
+    f.run([first, from, by]);
+    for (let i: i64 = 0; i < MOST - 1; i++) {
+      all.push(make());
+      f.run([all[i], from, by]);
+    }
+    expect(`${heldNow() - before}`).toBe(`${MOST}`);
+    f.run([first, from, by]);
+    f.run([make(), from, by]);
+    // The first one was used once more: the one after it had to go.
+    all[0].dispose();
+    expect(`${heldNow() - before}`).toBe(`${MOST}`);
+    first.dispose();
+    expect(`${heldNow() - before}`).toBe(`${MOST - 1}`);
+    f.dispose();
+    expect(`${heldNow() - before}`).toBe("0");
+    expect(errorCount()).toBe(0);
+  });
+
+  onlyGpuAsync("refuses a texture that it can't write or read, or that it has twice", async () => {
+    const f = new GpuFunction(HALVED, { format: Format.Rgba16f });
+    const by = new Sampler();
+    const [store, sample] = [TextureUse.Storage, TextureUse.Sampled];
+    const make = (format: i32, use: i32): Texture => Texture.create(4, 4, format, use);
+    const good = make(Format.Rgba16f, store | sample);
+    const run = (a: Texture, b: Texture): string => said(() => f.run([a, b, by]));
+    expect(run(make(Format.Rgba8, store), good)).toContain("into has another Format");
+    expect(run(make(Format.Rgba16f, sample), good)).toContain("into can't be written");
+    expect(run(good, make(Format.Rgba16f, store))).toContain("from can't be read");
+    expect(run(good, good)).toContain("are the same Texture, and into is written");
+    expect(run(make(Format.Rgba16f, store), good)).toBe("nothing");
+    expect(errorCount()).toBe(0);
+  });
+});
+
+class Counted implements Held {
+  gone: i64 = 0;
+
+  dispose(): void {
+    this.gone += 1;
+  }
+}
+
+describe("what is kept", () => {
+  it(
+    "is disposed once: when one of those it was made of is another, or when it is released",
+    () => {
+      const [a, b, c] = [new Stamp(), new Stamp(), new Stamp()];
+      const [one, two] = [new Counted(), new Counted()];
+      const id = hold(one, [a, b]);
+      const other = hold(two, [b, c]);
+      release(id);
+      release(id);
+      a.over();
+      expect(`${one.gone} ${two.gone}`).toBe("1 0");
+      c.over();
+      b.over();
+      release(other);
+      expect(`${one.gone} ${two.gone}`).toBe("1 1");
+      expect(a.now || b.now || c.now).toBe(false);
+    },
+  );
+});
+
+describe("a struct on the graphics card", () => {
+  onlyGpuAsync(
+    "is what it was when each draw was asked for, in every function that takes it",
+    async () => {
+      const [from, a, b, c] = [floats(), floats(), floats(), floats()];
+      from.writeFloats(0, 0, SIDE, SIDE, numbers());
+      const kept = new GpuValue<Mix>(MIX);
+      const [f, g] = [new GpuPixels(TINTED, WHOLE), new GpuPixels(TINTED, { ...WHOLE, name: "g" })];
+      const other: Mix = { tint: vec4f(3.0), by: 1.5, times: 2, less: 1, turned: 0 };
+      const picture = here(numbers());
+      const wanted = (m: Mix): string => each(
+        (x, y) => tinted(picture, 0.0, m, false, vec2f(x, y)),
+      );
+      // Three times, as the second time round takes what the first has made.
+      for (let k = 0; k < 3; k++) {
+        kept.set(MIX);
+        let p = pass(a);
+        f.draw(p, [from, 0.0, kept, false]);
+        p.end();
+        kept.set(other);
+        p = pass(b);
+        f.draw(p, [from, 0.0, kept, false]);
+        p.end();
+        p = pass(c);
+        g.draw(p, [from, 0.0, kept, false]);
+        p.end();
+        submit();
+        expect((await a.readFloatsAsync()).join()).toBe(wanted(MIX));
+        expect((await b.readFloatsAsync()).join()).toBe(wanted(other));
+        expect((await c.readFloatsAsync()).join()).toBe(wanted(other));
+      }
+      kept.dispose();
+      const p = pass(a);
+      expect(said(() => f.draw(p, [from, 0.0, kept, false]))).toContain("the GpuValue is disposed");
+      p.end();
+    },
+  );
+
+  onlyGpuAsync("is bound to a shader in text too, which follows it", async () => {
+    const kept = new GpuValue<Mix>(MIX);
+    const text = `
+struct Mix { tint: vec4f, by: f32, times: u32, less: i32, turned: u32 }
+@group(0) @binding(0) var<uniform> mix_of: Mix;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f { return vec4f(mix_of.by, f32(mix_of.times), f32(mix_of.less), mix_of.tint.z); }`;
+    const p = Pipeline.render(text, WHOLE);
+    expect(said(() => p.bind(0, [kept]))).toContain("learns from a function");
+    const [from, to, more] = [floats(), floats(), floats()];
+    let one = pass(to);
+    new GpuPixels(TINTED, WHOLE).draw(one, [from, 0.0, kept, false]);
+    one.end();
+    const bound = p.bind(0, [kept]);
+    const draw = (into: Texture): void => {
+      one = pass(into);
+      one.pipeline(p);
+      one.bind(0, bound);
+      one.draw(3);
+      one.end();
+    };
+    draw(to);
+    kept.set({ ...MIX, by: 8.0 });
+    draw(more);
+    submit();
+    expect((await to.readFloatsAsync()).slice(0, 4).join()).toBe("0.75,3,-1,0.25");
+    expect((await more.readFloatsAsync()).slice(0, 4).join()).toBe("8,3,-1,0.25");
+  });
+});
+
+// Last, as the mistakes that the GPU finds are counted.
+describe("what the GPU refuses", () => {
+  onlyGpuAsync("refuses what can't be bound each time, and draws again with what can", async () => {
+    const [from, to] = [floats(), floats()];
+    from.writeFloats(0, 0, SIDE, SIDE, numbers());
+    // The function reads a picture of one sample a pixel.
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const wrong = Texture.create(SIDE, SIDE, Format.Rgba8, use, 4);
+    const f = new GpuPixels(TINTED, WHOLE);
+    const p = pass(to);
+    f.draw(p, [from, 0.0, MIX, false]);
+    p.end();
+    for (let k = 0; k < 2; k++) {
+      submit();
+      const q = pass(to);
+      const why = said(() => f.draw(q, [wrong, 0.0, MIX, false]));
+      q.end();
+      expect(why).toContain("the bindings don't fit the shader");
+    }
+    submit();
+    const r = pass(to);
+    f.draw(r, [from, 0.0, MIX, false]);
+    r.end();
+    const picture = here(numbers());
+    expect((await to.readFloatsAsync()).join()).toBe(
+      each((x, y) => tinted(picture, 0.0, MIX, false, vec2f(x, y))),
+    );
+  });
+});
