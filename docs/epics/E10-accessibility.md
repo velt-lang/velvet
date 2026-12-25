@@ -186,6 +186,11 @@ class Chart extends Custom {
 One that has elements without a box in it, as a canvas has meshes, gives their `place` and the box, and all else comes from the
 element.
 
+One that shows a stage of its own (`Custom.stage`, as tune's `<Preview>` does) says nothing more: what is in that stage stands in the
+element that shows it, with its boxes as large as they are seen there. A modal dialog in it shuts out what is below it in that stage,
+not what stands around it. What a reader asks is done in that stage; "focus" gives the element the focus here too, so that the keys
+go there. Is the element disabled, nothing in it can be used.
+
 ## 5. Actions
 
 They come as an event, are run in the turn, and go the way that keys and pointer go. So an app has nothing to add, and what
@@ -275,7 +280,7 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 | 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 | **done** (#109), tried with Orca |
 | 6b | **Linux: fields,** then **6c long lists** and tables | `native/linux` | 6a | 3, 4, 5 | **done** (#113, which came in with #134), tried with Orca |
 | 7 | **The kit:** each component's `heard()` test, and what it shows to be wrong | `packages/kit`; core's layers and `List` | 3 | 8 | **half**: the parts say their role, name and state, and some tests look at single ones; no `heard()` test, as 3 lacks it |
-| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | **half**: `Custom.parts`, `<canvas3d>` and what is in it. Missing: the tree of a stage that a custom element shows in itself (tune's preview) |
+| 8 | **3D and custom elements** | core's `custom`, `packages/canvas3d` | 3 | 7 | **done**: `Custom.parts`, `<canvas3d>` and what is in it, and the stage that a custom element shows (`Custom.stage`, tune's preview). Not tried with a real reader |
 | 9 | **By hand** with VoiceOver, Narrator, NVDA and Orca | – | all | – | not begun |
 
 Tasks 4 to 6 don't wait for core or for each other: the tree written by hand is enough to begin with.
