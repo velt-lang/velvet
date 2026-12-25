@@ -9,8 +9,8 @@ import { DT, Room } from "./help";
 const AHEAD = vec3(0.0, 0.0, -1.0);
 const BACK = vec3(0.0, 0.0, 1.0);
 const ASIDE = vec3(1.0, 0.0, 0.0);
-/** The most a bone may go aside from one picture to the next, as for a hit. */
-const JUMP: f64 = 0.05;
+/** The most a bone may go aside from one picture to the next. */
+const JUMP: f64 = 0.03;
 
 function box(r: Room, size: Vec3, position: Vec3, rotation: Quat = Quat.none): void {
   const shape = physics.Shape.box(size.x, size.y, size.z);
@@ -193,6 +193,11 @@ describe("somebody who is bumped into", () => {
       wrong("from the landing", () => stairs(0.3), AHEAD, [0.4], [1.0, 1.4]),
       wrong("up the stairs", () => stairs(-6.5 * DEEP), BACK, [0.4, 0.9, 1.4], []),
     ];
+    // (Which stair a foot finds may be another one while it is on its way.)
+    for (let i = 0; i < 6; i++) {
+      const z = -6.5 * DEEP + i * 0.05;
+      all.push(wrong(`up from ${z.toFixed(2)}`, () => stairs(z), BACK, [0.6, 0.9, 1.2, 1.5], []));
+    }
     expect(all.join("")).toBe("");
     // Each foot on a stair, not in it nor over it, while it goes up.
     const r = stairs(-6.5 * DEEP);
@@ -262,8 +267,121 @@ describe("somebody who is bumped into", () => {
       }
       expect(() => r.one.bump(AHEAD, NaN)).toThrow("is none");
       expect(() => r.one.bump(AHEAD, -1.0)).toThrow("is none");
+      expect(() => r.one.bump(AHEAD, 1.0e308)).toThrow("is none");
+      expect(() => r.one.bump(AHEAD * 1.0e200, 1.0)).toThrow("is none");
+      const gone = r.people.add(r.one.kind, { position: vec3(3.0, 0.0, 0.0) });
+      expect(r.people.remove(gone)).toBe(true);
+      for (const speed of [0.1, 1.0, 3.0]) {
+        expect(() => gone.bump(AHEAD, speed)).toThrow("was taken out");
+      }
     },
   );
+
+  it("goes along with a floor that moves or turns, and stands there again", () => {
+    const wrongs: string[] = [];
+    for (const [name, moves, turns] of [
+      ["a tram", vec3(0.0, 0.0, 2.0), 0.0],
+      ["a slow one", vec3(0.2, 0.0, 0.0), 0.0],
+      ["a carousel", ZERO, 0.6],
+      ["a lift", vec3(0.0, 1.0, 0.0), 0.0],
+    ] as [string, Vec3, f64][]) {
+      const r = new Room({ position: vec3(2.0, 3.0, 0.0) });
+      const floor = r.bodies.add({
+        type: "kinematic",
+        shape: physics.Shape.box(30.0, 1.0, 30.0),
+        position: vec3(0.0, 2.5, 0.0),
+      });
+      let time = 0.0;
+      const goes = () => {
+        time += DT;
+        const turn = Quat.fromAxisAngle(UP, turns * time);
+        r.bodies.moveTo(floor, vec3(0.0, 2.5, 0.0) + moves * time, turn);
+        r.seen();
+      };
+      for (let i = 0; i < 60; i++) {
+        goes();
+      }
+      r.one.bump(ASIDE, 0.8);
+      const begun = r.steps;
+      let [slid, off] = [0.0, 0.0];
+      const inFloor = (foot: string): Vec3 => {
+        const at = r.bodies.position(floor);
+        return r.bodies
+          .rotation(floor)
+          .inverse()
+          .rotate(r.bone(foot) - at);
+      };
+      const names = ["foot.L", "foot.R"];
+      let was = names.map((n) => inFloor(n));
+      while (r.one.state === "staggering" && r.steps < begun + 200) {
+        goes();
+        const now = names.map((n) => inFloor(n));
+        if (r.steps < begun + 45) {
+          const each = now.map((p, i) => Math.hypot(p.x - was[i].x, p.z - was[i].z));
+          slid = Math.max(slid, Math.min(each[0], each[1]));
+        }
+        off = Math.max(off, ...names.map((n) => (r.bone(n) - r.one.position).length()));
+        was = now;
+      }
+      const took = r.steps - begun;
+      if (took > 80 || slid > 0.004 || off > 0.45 || r.one.state !== "walking") {
+        wrongs.push(`${name}: ${took} steps, slides ${slid.toFixed(4)}, ${off.toFixed(2)} off`);
+      }
+    }
+    expect(wrongs.join("; ")).toBe("");
+  });
+
+  it("falls over nothing in the air: when it is new, was just put there, or drops a little", () => {
+    for (const high of [0.0, 0.1, 0.4, 0.9]) {
+      const at = vec3(5.0, high, 0.0);
+      const [fresh, moved] = [new Room({ position: at }), new Room()];
+      moved.seen();
+      moved.one.moveTo(at);
+      for (const r of [fresh, moved]) {
+        r.one.bump(AHEAD, 1.4);
+        expect(r.until(() => r.one.state !== "staggering", 4.0)).toBe(true);
+        expect(`${high}: ${r.one.state}`).toBe(`${high}: walking`);
+        expect(r.one.position.z).toBeLessThan(-0.2);
+        for (let i = 0; i < 40; i++) {
+          r.seen();
+        }
+        expect(Math.abs(r.bone("foot.L").y - 0.09)).toBeLessThan(0.01);
+      }
+    }
+  });
+
+  it("goes as far for their size when they are small or tall, and slides on no foot", () => {
+    const wrongs: string[] = [];
+    for (const scale of [0.35, 0.5, 0.7, 1.0, 1.5]) {
+      // What is usual for them falls with the root of their height.
+      const usual = Math.sqrt(scale);
+      for (const part of [0.5, 0.94]) {
+        const r = new Room({ scale });
+        r.seen();
+        r.one.bump(ASIDE, 1.6 * usual * part);
+        const names = ["foot.L", "foot.R"];
+        let [was, slid] = [names.map((n) => r.bone(n)), 0.0];
+        for (let i = 0; i < Math.floor(40.0 * usual); i++) {
+          r.seen();
+          const now = names.map((n) => r.bone(n));
+          const each = now.map((p, k) => Math.hypot(p.x - was[k].x, p.z - was[k].z));
+          slid = Math.max(slid, Math.min(each[0], each[1]));
+          was = now;
+        }
+        const _ = r.until(() => r.one.state !== "staggering", 4.0);
+        const far = r.one.position.x / scale;
+        const [least, most] = part < 0.6 ? [0.3, 0.45] : [0.75, 1.0];
+        if (r.one.state !== "walking" || slid > 0.005 * scale || far < least || far > most) {
+          wrongs.push(`${scale}, ${part}: ${r.one.state}, ${far.toFixed(2)}, ${slid.toFixed(4)}`);
+        }
+      }
+      const r = new Room({ scale });
+      r.seen();
+      r.one.bump(ASIDE, 1.65 * usual);
+      expect(r.one.state).toBe("falling");
+    }
+    expect(wrongs.join("; ")).toBe("");
+  });
 
   it("is as firm as its options say", () => {
     const [weak, firm] = [new Room({ falls: 0.8 }), new Room({ falls: 5.0, staggers: 1.0 })];

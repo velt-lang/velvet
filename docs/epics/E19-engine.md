@@ -185,7 +185,9 @@ anna.bump(way, 1.1);                                // somebody ran into them: m
 **Bumped into** (`bump`): all of them goes that way, and the feet follow. One stands where it is, the other goes to where the body
 will be, on the ground that a ray finds there, until they are at rest. No clip and no doll: a layer before the doll's, for any way,
 any slope and stairs. At `falls` they fall at once; slower, when there is no ground where a foot has to come down, when it goes down so
-steeply that six steps weren't enough, or over something low in the way. A wall holds them up. By the tests:
+steeply that six steps weren't enough, or over something low in the way. A wall holds them up. Who is in the air falls over nothing.
+Feet go along with a floor that moves or turns. Smaller people take shorter and quicker steps, and their usual `falls` is lower: it goes with
+the root of their height, so all go equally far for their size. By the tests:
 
 | Pushed that way | Stay up at | Fall at |
 |---|---|---|
