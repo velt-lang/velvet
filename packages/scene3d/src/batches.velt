@@ -11,13 +11,18 @@ const BITS: i64 = 22;
 
 /**
  * The kinds of draw calls in a world: objects with the same geometry, the same kind of pipeline (`Look`)
- * and the same images are one. Materials without images or textures differ only in numbers, so they share it.
+ * and images that a shader can have at the same time are one (images.velt). Materials with textures or buffers of the app's own are
+ * each one; all others differ only in numbers.
  */
 export class Batches {
-  /** Of each batch: its geometry's number, its look, and the material with its images or -1. */
+  /**
+   * Of each batch: its geometry's number, its look, the material with textures of its own or -1, and the set of pages that its
+   * images lie in (images.velt) or -1: also where the shader has all pages at once.
+   */
   readonly geometry: i32[] = [];
   readonly look: i64[] = [];
-  readonly images: i32[] = [];
+  readonly material: i32[] = [];
+  readonly pages: i32[] = [];
   #users: i64[] = [];
   #numbers: Map<i64, i32> = new Map<i64, i32>();
   /** The numbers of looks, kept for good: there are as many as kinds of pipelines. And the last one asked for. */
@@ -31,12 +36,16 @@ export class Batches {
   #own: bool = false;
 
   /** The batch of such objects, which has one more now. */
-  use(geometry: i32, look: i64, material: i32): i32 {
-    const images = (look & (Look.Maps | Look.Own)) !== 0 ? material : -1;
-    const key = keyOf(geometry, this.#numberOf(look), images);
+  use(geometry: i32, look: i64, material: i32, set: i32): i32 {
+    // (Never both in the key: it is told by the look which of them it is.)
+    const own = (look & Look.Own) !== 0 ? material : -1;
+    const pages = (look & Look.Maps) !== 0 ? set : -1;
+    const key = keyOf(geometry, this.#numberOf(look), own < 0 ? pages : own);
     const have = this.#numbers.get(key);
     if (have !== undefined) {
       this.#users[have] += 1;
+      // (One with textures of its own is found by its material, whose images may lie elsewhere now.)
+      this.pages[have] = pages;
       return have;
     }
     let n = this.#free.pop() ?? -1;
@@ -44,12 +53,14 @@ export class Batches {
       n = this.geometry.length as i32;
       this.geometry.push(0);
       this.look.push(0);
-      this.images.push(0);
+      this.material.push(0);
+      this.pages.push(0);
       this.#users.push(0);
     }
     this.geometry[n] = geometry;
     this.look[n] = look;
-    this.images[n] = images;
+    this.material[n] = own;
+    this.pages[n] = pages;
     this.#users[n] = 1;
     this.#numbers.set(key, n);
     this.#sorted = false;
@@ -69,11 +80,16 @@ export class Batches {
     return this.#lastNumber;
   }
 
+  /** What its key has of its images. */
+  #images(n: i32): i32 {
+    return this.material[n] < 0 ? this.pages[n] : this.material[n];
+  }
+
   /** One object less. */
   drop(n: i32): void {
     this.#users[n] -= 1;
     if (this.#users[n] === 0) {
-      this.#numbers.delete(keyOf(this.geometry[n], this.#numberOf(this.look[n]), this.images[n]));
+      this.#numbers.delete(keyOf(this.geometry[n], this.#numberOf(this.look[n]), this.#images(n)));
       this.#free.push(n);
       this.#sorted = false;
     }
@@ -88,13 +104,14 @@ export class Batches {
   get order(): readonly i32[] {
     if (!this.#sorted) {
       this.#sorted = true;
-      const { look, images, geometry } = this;
+      const { look, geometry } = this;
       // (By comparing: a difference of two looks may be more than an i64 holds.)
       this.#order = [...this.#numbers.values()].toSorted((a, b) => {
         if (look[a] !== look[b]) {
           return look[a] < look[b] ? -1.0 : 1.0;
         }
-        return (images[a] !== images[b] ? images[a] - images[b] : geometry[a] - geometry[b]) as f64;
+        const [x, y] = [this.#images(a as i32), this.#images(b as i32)];
+        return (x !== y ? x - y : geometry[a] - geometry[b]) as f64;
       });
       const own = this.#order.map((b) => shaderAt(shaderIn(this.look[b])));
       this.#timed = own.some((s) => s?.timed ?? false);

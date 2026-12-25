@@ -1,0 +1,304 @@
+// scene3d (internal): `Images`, the images of a world's materials by number. A number is a page and a layer of it: a page is a
+// texture with layers, all of one size, or any other texture by itself. On a card with arrays of textures a shader has all pages
+// in one, and materials with different images are one draw call. On others it has five pages at a time, and those materials are
+// one whose images lie in the same five.
+
+import {
+  Format,
+  gpuGeneration,
+  gpuLost,
+  mostInArray,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { hasMaps, IMAGES_AT, Material, MATERIAL, MaterialOptions } from "./material";
+
+/** Images a material has: colour, bumps, metal and roughness, how open, glow; in this order everywhere. */
+export const MAPS: i64 = 5;
+/** Layers a page may have, 2 to the power of `LAYER_BITS`: what every card can do. */
+export const LAYER_BITS: i32 = 8;
+/** What stands for an image that isn't there, on the first page: white, and for bumps none. */
+const WHITE: i32 = 0;
+const FLAT: i32 = 1;
+
+type Page = {
+  /** The texture it is made of, by which it is found; null: nobody's. */
+  key: Texture | null;
+  /** All of it, as a texture with layers. */
+  view: Texture;
+  users: i64;
+};
+
+/** Five pages that some materials' images lie in. */
+export type PageSet = { readonly pages: i32[]; users: i64; readonly stamp: i64 };
+
+let stamps: i64 = 0;
+
+export class Images {
+  /**
+   * Whether a shader has all pages at once. Known once there is an image. When there were more pages than one array takes it
+   * stays false, also when many go, until the pages are made anew: numbers would have to change for it.
+   */
+  listed: bool = false;
+  /** The device that its pages are on. */
+  device: i32 = -1;
+  /** Its materials have images but no pages: those were let go of, or the card was lost when they came. */
+  #missing: bool = false;
+  /** Another number when a page came or went. */
+  version: i64 = 0;
+  /** By material: its five numbers; and its set, or -1: also where a shader has all pages. */
+  readonly numbers: i32[] = [];
+  readonly sets: i32[] = [];
+  /** Materials with an image that was disposed before it was given: what is wrong with it. */
+  readonly broken: Map<i32, string> = new Map<i32, string>();
+  /** By material: `Material.imagesVersion` when they were read. */
+  readonly #versions: i64[] = [];
+  readonly #pages: Page[] = [];
+  readonly #found: Map<Texture, i32> = new Map<Texture, i32>();
+  readonly #free: i32[] = [];
+  readonly #sets: (PageSet | null)[] = [];
+  readonly #setsFound: Map<string, i32> = new Map<string, i32>();
+  readonly #setsFree: i32[] = [];
+  readonly #stamps: Set<i64> = new Set<i64>();
+  /** How many sets went. */
+  setsGone: i64 = 0;
+
+  /** How many pages there are, with those that are free (tests). */
+  get length(): i64 {
+    return this.#pages.length as i64;
+  }
+
+  /** Whether every material is to be read anew before anything is drawn: not while the card is lost. */
+  get stale(): bool {
+    const pages = this.#pages.length > 0;
+    return (this.#missing || (pages && this.device !== gpuGeneration())) && !gpuLost();
+  }
+
+  /**
+   * Takes over which images `m`, material `n`, has, if they are others, and writes their numbers for the shader into its row of
+   * `data`. False: there are more pages than one array takes now, so all objects have to be sorted anew.
+   */
+  take(n: i32, m: Material, data: f32[]): bool {
+    let whole = true;
+    if ((n as i64) >= (this.#versions.length as i64) || this.#versions[n] !== m.imagesVersion) {
+      const none: MaterialOptions = {};
+      whole = this.#read(n, m.imagesLost ? none : m.options, hasMaps(m.options));
+      this.#versions[n] = m.imagesVersion;
+    }
+    const at = (n as i64) * MATERIAL + IMAGES_AT;
+    for (let i: i64 = 0; i < MAPS; i++) {
+      data[at + i] = Math.max(this.numbers[(n as i64) * MAPS + i], 0) as f32;
+    }
+    return whole;
+  }
+
+  /** What a batch has to know of material `n`'s images: its set, or -1 where a shader has all pages. */
+  setOf(n: i32): i32 {
+    return this.sets[n];
+  }
+
+  /** `o`: without any where it has none, or lost them. */
+  #read(n: i32, o: MaterialOptions, some: bool): bool {
+    while ((this.sets.length as i64) <= (n as i64)) {
+      this.sets.push(-1);
+      this.#versions.push(-1);
+      for (let i: i64 = 0; i < MAPS; i++) {
+        this.numbers.push(-1);
+      }
+    }
+    if (some && this.#pages.length === 0) {
+      if (gpuLost()) {
+        this.#missing = true;
+        return true;
+      }
+      this.#begin();
+    }
+    // The new ones first: what stays the same must not go in between.
+    const at = (n as i64) * MAPS;
+    const [had, set] = [this.numbers.slice(at, at + MAPS), this.sets[n]];
+    this.broken.delete(n);
+    if (some) {
+      const all = [o.map, o.normalMap, o.metalRoughMap, o.occlusionMap, o.emissiveMap];
+      for (const [i, t] of all.entries()) {
+        this.numbers[at + (i as i64)] = this.#use(n, t ?? null, i === 1 ? FLAT : WHITE);
+      }
+    } else {
+      this.numbers.fill(-1, at, at + MAPS);
+    }
+    this.sets[n] = this.listed ? -1 : this.#setFor(n);
+    for (const k of had) {
+      this.#drop(k);
+    }
+    this.#dropSet(set);
+    if (this.listed && (this.#pages.length as i64) > (mostInArray() as i64)) {
+      this.listed = false;
+      for (let i: i32 = 0; i < (this.sets.length as i32); i++) {
+        this.sets[i] = this.#setFor(i);
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /** Material `n` is gone. */
+  drop(n: i32): void {
+    const _ = this.#read(n, {}, false);
+    this.#versions[n] = -1;
+  }
+
+  /** The set with number `n`. */
+  set(n: i32): PageSet | null {
+    return this.#sets[n];
+  }
+
+  /** Whether some material has the set with this stamp still. */
+  has(stamp: i64): bool {
+    return this.#stamps.has(stamp);
+  }
+
+  /** Page `n` as a texture with layers. */
+  page(n: i32): Texture {
+    return this.#pages[n].view;
+  }
+
+  /** All pages, for an array: a free place has the first. */
+  all(): Texture[] {
+    return this.#pages.map((p) => p.view);
+  }
+
+  /**
+   * Lets go of all pages: every material is to be read anew, `later` or at once. (A page's view keeps the whole texture on the
+   * card, also when the app has disposed that.)
+   */
+  forget(later: bool): void {
+    this.#missing = later;
+    for (const p of this.#pages) {
+      p.view.dispose();
+    }
+    this.#pages.length = 0;
+    this.#found.clear();
+    this.#free.length = 0;
+    this.#sets.length = 0;
+    this.#setsFound.clear();
+    this.#setsFree.length = 0;
+    this.#stamps.clear();
+    this.setsGone += 1;
+    this.broken.clear();
+    this.numbers.fill(-1);
+    this.sets.fill(-1);
+    this.#versions.fill(-1);
+    this.version += 1;
+  }
+
+  /** The first page. */
+  #begin(): void {
+    const blank = Texture.make({
+      width: 1,
+      height: 1,
+      format: Format.Rgba8,
+      use: TextureUse.Sampled,
+      layers: 2,
+      name: "scene3d/blank",
+    });
+    for (const [i, rgba] of ([
+      [255, 255, 255, 255],
+      [128, 128, 255, 255],
+    ] as u8[][]).entries()) {
+      const layer = blank.view({ layer: i as i32 });
+      layer.write(0, 0, 1, 1, rgba);
+      layer.dispose();
+    }
+    this.#pages.push({ key: null, view: blank, users: 1 });
+    this.listed = mostInArray() > 0;
+    this.device = gpuGeneration();
+    this.version += 1;
+  }
+
+  /** The number of `t`, which has one user more; `none` where it isn't there. */
+  #use(n: i32, t: Texture | null, none: i32): i32 {
+    if (t === null) {
+      return none;
+    }
+    try {
+      const { whole, layer } = t.lies();
+      let page = this.#found.get(whole) ?? -1;
+      if (page < 0) {
+        const view = whole.view({ shape: Shape.Array, layers: whole.layers, mips: whole.mips });
+        const made: Page = { key: whole, view, users: 0 };
+        page = this.#free.pop() ?? (this.#pages.length as i32);
+        if (page === (this.#pages.length as i32)) {
+          this.#pages.push(made);
+        } else {
+          this.#pages[page] = made;
+        }
+        this.#found.set(whole, page);
+        this.version += 1;
+      }
+      this.#pages[page].users += 1;
+      return (page << LAYER_BITS) | layer;
+    } catch (e) {
+      // It may be out of sight: told when something is drawn with it.
+      this.broken.set(n, `${(e as Error).message}`);
+      return none;
+    }
+  }
+
+  #drop(number: i32): void {
+    const n = number >> LAYER_BITS;
+    if (n <= 0) {
+      return;
+    }
+    const page = this.#pages[n];
+    page.users -= 1;
+    if (page.users === 0) {
+      if (page.key !== null) {
+        this.#found.delete(page.key);
+      }
+      page.view.dispose();
+      this.#pages[n] = { key: null, view: this.#pages[0].view, users: 0 };
+      this.#free.push(n);
+      this.version += 1;
+    }
+  }
+
+  /** The set of material `n`'s pages, with one user more; -1 when it has no images. */
+  #setFor(n: i32): i32 {
+    const at = (n as i64) * MAPS;
+    if (this.numbers[at] < 0) {
+      return -1;
+    }
+    const pages = this.numbers.slice(at, at + MAPS).map((k) => k >> LAYER_BITS);
+    const key = pages.join();
+    let k = this.#setsFound.get(key) ?? -1;
+    if (k < 0) {
+      stamps += 1;
+      const made: PageSet = { pages, users: 0, stamp: stamps };
+      k = this.#setsFree.pop() ?? (this.#sets.length as i32);
+      if (k === (this.#sets.length as i32)) {
+        this.#sets.push(made);
+      } else {
+        this.#sets[k] = made;
+      }
+      this.#setsFound.set(key, k);
+      this.#stamps.add(made.stamp);
+    }
+    this.#sets[k]!.users += 1;
+    return k;
+  }
+
+  #dropSet(n: i32): void {
+    const set = n < 0 ? null : this.#sets[n];
+    if (set === null) {
+      return;
+    }
+    set.users -= 1;
+    if (set.users === 0) {
+      this.#setsFound.delete(set.pages.join());
+      this.#sets[n] = null;
+      this.#stamps.delete(set.stamp);
+      this.setsGone += 1;
+      this.#setsFree.push(n);
+    }
+  }
+}
