@@ -29,7 +29,16 @@ static int add(WGPUDevice d, slots *s, WGPUShaderModule m, WGPUStringView name, 
            stage == WGSL_VERTEX ? "@vertex" : stage == WGSL_FRAGMENT ? "@fragment" : "@compute", (int)length, name.data);
     return 0;
   }
-  for (int32_t i = 0; i < m->source->resources; i++) if (used[i]) s->at[s->count++] = m->source->resource[i];
+  uint32_t textures = 0;
+  for (int32_t i = 0; i < m->source->resources; i++) {
+    if (!used[i]) continue;
+    s->at[s->count++] = m->source->resource[i];
+    textures += m->source->resource[i].kind == WGSL_TEXTURE;
+  }
+  if (textures > d->textures) { // (in wgpu's words, which wgpu.c makes plain)
+    none_refuse(d, "Too many bindings of type SampledTextures in a stage, limit is %u, count was %u.", d->textures, textures);
+    return 0;
+  }
   return 1;
 }
 static const char *target_wrong(const WGPUColorTargetState *t) {
@@ -176,7 +185,7 @@ WGPUBindGroup none_DeviceCreateBindGroup(WGPUDevice d, const WGPUBindGroupDescri
   WGPUBindGroup g = none_object(sizeof *g, d);
   g->slots = keep(s);
   g->group = group;
-  for (size_t k = 0; k < p->entryCount; k++) { // 16 at most: wgpu.c
+  for (size_t k = 0; k < p->entryCount; k++) { // MOST_BINDINGS at most: wgpu.c
     const WGPUBindGroupEntry *e = &p->entries[k];
     g->holds[g->count].buffer = e->buffer ? keep(e->buffer) : NULL;
     g->holds[g->count++].view = e->textureView ? keep(e->textureView) : NULL;

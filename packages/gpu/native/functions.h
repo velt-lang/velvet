@@ -29,6 +29,9 @@
   X(DeviceDestroy) X(DeviceAddRef) X(DeviceRelease) X(QueueRelease) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
   X(CommandEncoderResolveQuerySet)
 
+// In one group: the textures of a shader (64 at most) and the rest.
+enum { MOST_BINDINGS = 96 };
+
 typedef struct vgpu_functions {
 #define FIELD(name) WGPUProc##name name;
   FUNCTIONS(FIELD)
