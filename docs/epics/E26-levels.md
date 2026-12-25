@@ -281,11 +281,12 @@ step is a pull request.
 | **6. Saved games** | The book as a file, `version` and `from` | A door that is still open after a new start and with a newer level | Old files kept as test data, one for each version | the book's form |
 | **7. Far cells** | Coarse forms | A view over the world, triangles and ms | Goldens near the border | |
 
-- **Step 2 was the proof.** The garden is fourteen lines and their kinds. Six of nine pictures are the same to the last pixel, the pilot
-  is through in the same 89.43 s, and no golden had to be made anew. In three, 145 to 290 of 144,000 pixels differ, for two causes, each
-  tried by itself: the crate settles half a degree otherwise on an island that is three meshes now, a line each, and was one; and the file
-  has places to a tenth of a millimetre where the code worked them out. Without both, 40 pixels differ by 1 of 255. Bridge, raft and
-  crumbs stay code until both sides of them are lines.
+- **Step 2 was the proof.** The garden is fourteen lines and their kinds. Six of nine pictures are the same to the last pixel, and the
+  pilot is through in the same 89.43 s; one golden has to be made anew, the page's, which shows the crate from near. In three, 145 to 290
+  of 144,000 pixels differ, for two causes, each tried by itself: the crate lies half a degree otherwise on an island that is three meshes
+  now, a line each, and was one (it comes to rest there; on the one it crept for ever); and the file has places to a tenth of a millimetre
+  where the code worked them out. Without both, 40 pixels differ by 1 of 255. Bridge, raft and crumbs stay code until both sides of them
+  are lines.
 - **Read once, made often:** `readLevel` gives a plan whose `open(game, { ground })` makes the level at once; `openLevel` is both in one.
 - **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet-plants` are the
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
