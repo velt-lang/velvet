@@ -132,14 +132,23 @@ static void part_all(vtext_text *t) {
   free(marks);
 }
 
+// The user's, as the first text without one of its own found it: to look through the environment for each text takes a
+// twentieth of laying it out. (HarfBuzz keeps its languages for good, so whichever thread finds it first, it is the same.)
+_Atomic(hb_language_t) vt_users_language;
+
 // HarfBuzz asks the C library for the user's, which knows it only once the program has called `setlocale`.
 static hb_language_t language_of(const char *said) {
   static const char *const names[] = {"LC_ALL", "LC_CTYPE", "LANG"};
+  bool own = said[0];
+  hb_language_t users = own ? NULL : vt_users_language;
+  if (users) return users;
   for (int i = 0; i < 3 && !said[0]; i++) {
     const char *is = getenv(names[i]);
     if (is) said = is;
   }
-  return said[0] ? hb_language_from_string(said, (int)strcspn(said, ".@")) : hb_language_get_default();
+  hb_language_t is = said[0] ? hb_language_from_string(said, (int)strcspn(said, ".@")) : hb_language_get_default();
+  if (!own) vt_users_language = is;
+  return is;
 }
 
 vtext_text *vtext_open(const vtext_source *source) {

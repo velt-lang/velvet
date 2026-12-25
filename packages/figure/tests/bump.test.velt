@@ -1,0 +1,456 @@
+// figure: somebody who is bumped into: they step to stay on their feet, on level ground, slopes, stairs and beside walls and
+// edges; and fall when that is too much for the place where they are.
+
+import { describe, expect, it } from "velt/test";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import * as physics from "velvet-physics";
+import { DT, Room } from "./help";
+
+const AHEAD = vec3(0.0, 0.0, -1.0);
+const BACK = vec3(0.0, 0.0, 1.0);
+const ASIDE = vec3(1.0, 0.0, 0.0);
+/** The most a bone may go aside from one picture to the next. */
+const JUMP: f64 = 0.03;
+
+function box(r: Room, size: Vec3, position: Vec3, rotation: Quat = Quat.none): void {
+  const shape = physics.Shape.box(size.x, size.y, size.z);
+  r.bodies.add({ type: "fixed", shape, position, rotation });
+}
+
+/** So many degrees down along -z. */
+function slope(steep: f64): Room {
+  const r = new Room({ position: vec3(0.0, 1.2, 0.0) });
+  const turn = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -steep * Math.PI / 180.0);
+  box(r, vec3(8.0, 2.0, 40.0), ZERO, turn);
+  return r;
+}
+
+/** Of a stair. */
+const HIGH: f64 = 0.18;
+const DEEP: f64 = 0.29;
+
+/** Down along -z, from a landing before 0; it stands at `z`. */
+function stairs(z: f64): Room {
+  const r = new Room({ position: vec3(0.0, 12.0 * HIGH + 0.05, z) });
+  box(r, vec3(6.0, 12.0 * HIGH, 3.0), vec3(0.0, 6.0 * HIGH, 1.5));
+  for (let i = 1; i < 12; i++) {
+    const high = (12.0 - i) * HIGH;
+    box(r, vec3(6.0, high, DEEP), vec3(0.0, high * 0.5, (0.5 - i) * DEEP));
+  }
+  return r;
+}
+
+/** Something as high as that, so far ahead. */
+function before(high: f64, away: f64): Room {
+  const r = new Room();
+  box(r, vec3(6.0, high, 0.3), vec3(0.0, high * 0.5, -away - 0.15));
+  return r;
+}
+
+/** On a block 3 m high, a quarter of a metre from where it ends ahead. */
+function edge(): Room {
+  const r = new Room({ position: vec3(0.0, 3.0, 0.0) });
+  box(r, vec3(4.0, 3.0, 4.0), vec3(0.0, 1.5, 1.75));
+  return r;
+}
+
+type Told = { fell: bool; went: Vec3; seconds: f64; jumps: string };
+
+/** Stands for a second, or walks, is bumped into, and goes on until it is over. */
+function bumped(r: Room, way: Vec3, speed: f64, walk: Vec3 = ZERO): Told {
+  r.one.walk(walk);
+  for (let i = 0; i < 60; i++) {
+    r.seen();
+  }
+  r.worst = 0.0;
+  const [from, begun] = [r.one.position, r.steps];
+  r.one.bump(way, speed);
+  const _ = r.until(() => r.one.state !== "staggering", 6.0);
+  const [went, seconds] = [r.one.position - from, ((r.steps - begun) as f64) * DT];
+  const state = r.one.state;
+  for (let i = 0; i < 20; i++) {
+    r.seen();
+  }
+  const jumps = r.worst < JUMP ? "" : `${r.which}: ${r.worst.toFixed(3)}`;
+  return { fell: state !== "walking", went, seconds, jumps };
+}
+
+/** "" or what isn't as it should be: who falls is said by speed, and nobody jumps. */
+function wrong(name: string, make: () => Room, way: Vec3, stays: f64[], falls: f64[]): string {
+  let out = "";
+  for (const speed of [...stays, ...falls]) {
+    const { fell, jumps, seconds } = bumped(make(), way, speed);
+    if (fell !== falls.includes(speed)) {
+      out += `${name}: at ${speed} m/s it ${fell ? "falls" : "stays up"} after ${seconds.toFixed(2)} s; `;
+    }
+    out += jumps === "" ? "" : `${name}, ${speed} m/s, ${jumps}; `;
+  }
+  return out;
+}
+
+describe("somebody who is bumped into", () => {
+  it("steps the way they were pushed, whichever that is, and stands again", () => {
+    const all: string[] = [];
+    for (let a = 0.1; a < 6.2; a += 0.785) {
+      const way = vec3(Math.sin(a), 0.0, Math.cos(a));
+      let last = 0.0;
+      for (const speed of [0.4, 0.8, 1.2, 1.55]) {
+        const r = new Room({ facing: 0.7 });
+        const { fell, went, jumps } = bumped(r, way, speed);
+        const far = went.dot(way);
+        // Harder is further, and nobody goes aside.
+        if (fell || jumps !== "" || far < last + 0.05 || (went - way * far).length() > 0.01) {
+          all.push(`${a.toFixed(1)}, ${speed} m/s: ${fell}, ${went}, ${jumps}`);
+        }
+        last = far;
+        for (let i = 0; i < 40; i++) {
+          r.seen();
+        }
+        for (const foot of ["foot.L", "foot.R"]) {
+          const off = (r.bone(foot) - r.one.position).length();
+          if (Math.abs(r.bone(foot).y - 0.09) > 0.01 || off > 0.2 || r.bone("hips").y < 0.9) {
+            all.push(`${a.toFixed(1)}, ${speed} m/s: it doesn't stand`);
+          }
+        }
+      }
+      expect(last).toBeGreaterThan(0.6);
+    }
+    expect(all.join("; ")).toBe("");
+  });
+
+  it("keeps one foot where it is while the other goes, and lifts both in turn", () => {
+    for (const [way, every] of [
+      [AHEAD, 1],
+      [BACK, 1],
+      [ASIDE, 1],
+      [ASIDE, 3],
+    ] as [Vec3, i64][]) {
+      const r = new Room();
+      r.one.animator.every = every;
+      r.seen();
+      r.one.bump(way, 1.4);
+      // (With `every` it begins when the steps that are worked out already are through.)
+      for (let i: i64 = 1; i < every * 2; i++) {
+        r.seen();
+      }
+      const names = ["foot.L", "foot.R"];
+      let was = names.map((n) => r.bone(n));
+      const [lifted, wrong]: [f64[], string[]] = [[0.0, 0.0], []];
+      let steps = 0;
+      // (Without the end, where the clips take over.)
+      while (r.one.state === "staggering" && steps < 50) {
+        r.seen();
+        steps += 1;
+        const now = names.map((n) => r.bone(n));
+        const slid = now.map((p, i) => Math.hypot(p.x - was[i].x, p.z - was[i].z));
+        if (Math.min(slid[0], slid[1]) > 0.003) {
+          wrong.push(`step ${steps}: ${slid.map((s) => s.toFixed(3)).join(" and ")}`);
+        }
+        // Nor do the legs cross.
+        if (now[1].x - now[0].x < 0.08) {
+          wrong.push(`step ${steps}: ${(now[1].x - now[0].x).toFixed(3)} beside each other`);
+        }
+        for (let i = 0; i < 2; i++) {
+          lifted[i] = Math.max(lifted[i], now[i].y - 0.09);
+        }
+        was = now;
+      }
+      expect(wrong.join("; ")).toBe("");
+      expect(Math.min(lifted[0], lifted[1])).toBeGreaterThan(0.05);
+    }
+  });
+
+  it("falls that way when it is hard, and gets up", () => {
+    for (const way of [AHEAD, BACK, ASIDE]) {
+      const r = new Room();
+      r.seen();
+      r.one.bump(way, 1.7);
+      expect(r.one.state).toBe("falling");
+      expect(r.until(() => r.one.state === "rising", 10.0)).toBe(true);
+      expect(r.one.doll.gone).toBe(false);
+      expect(r.one.position.dot(way)).toBeGreaterThan(0.2);
+      expect(r.until(() => r.one.state === "walking", 5.0)).toBe(true);
+      expect(r.worst).toBeLessThan(JUMP);
+    }
+  });
+
+  it("on a way down falls sooner, and on a way up later", () => {
+    const all = [
+      wrong("10 degrees down", () => slope(10.0), AHEAD, [0.5, 1.0, 1.5], []),
+      wrong("20 degrees down", () => slope(20.0), AHEAD, [0.4, 0.8, 1.1], [1.5]),
+      wrong("30 degrees down", () => slope(30.0), AHEAD, [0.4], [1.0, 1.5]),
+      wrong("20 degrees up", () => slope(20.0), BACK, [0.5, 1.0, 1.5], []),
+      wrong("across 20 degrees", () => slope(20.0), ASIDE, [0.5, 1.0, 1.5], []),
+    ];
+    expect(all.join("")).toBe("");
+    const [down, up] = [bumped(slope(15.0), AHEAD, 1.2), bumped(slope(15.0), BACK, 1.2)];
+    expect(down.went.length()).toBeGreaterThan(up.went.length() * 1.3);
+  });
+
+  it("finds the stairs with their feet, and falls down them when it is hard", () => {
+    const all = [
+      wrong("down the stairs", () => stairs(-2.5 * DEEP), AHEAD, [0.4], [0.9, 1.4]),
+      wrong("from the landing", () => stairs(0.3), AHEAD, [0.4], [1.0, 1.4]),
+      wrong("up the stairs", () => stairs(-6.5 * DEEP), BACK, [0.4, 0.9, 1.4], []),
+    ];
+    // (Which stair a foot finds may be another one while it is on its way.)
+    for (let i = 0; i < 6; i++) {
+      const z = -6.5 * DEEP + i * 0.05;
+      all.push(wrong(`up from ${z.toFixed(2)}`, () => stairs(z), BACK, [0.6, 0.9, 1.2, 1.5], []));
+    }
+    expect(all.join("")).toBe("");
+    // Each foot on a stair, not in it nor over it, while it goes up.
+    const r = stairs(-6.5 * DEEP);
+    for (let i = 0; i < 60; i++) {
+      r.seen();
+    }
+    r.one.bump(BACK, 1.4);
+    const wrongs: string[] = [];
+    for (let i = 0; i < 45; i++) {
+      r.seen();
+      for (const foot of ["foot.L", "foot.R"]) {
+        const at = r.bone(foot);
+        const stair = (12.0 - Math.max(Math.ceil(-at.z / DEEP), 0.0)) * HIGH;
+        if (at.y < stair + 0.05) {
+          wrongs.push(`${foot} is ${(at.y - stair).toFixed(3)} over its stair in step ${i}`);
+        }
+      }
+    }
+    expect(wrongs.join("; ")).toBe("");
+  });
+
+  it("falls over an edge, but not when they were hardly moved", () => {
+    expect(wrong("an edge", edge, AHEAD, [0.4], [0.8, 1.4])).toBe("");
+    const r = edge();
+    const _ = bumped(r, AHEAD, 1.5);
+    const __ = r.until(() => r.one.state === "walking", 12.0);
+    expect(r.one.position.y).toBeLessThan(0.05);
+    expect(wrong("away from it", edge, BACK, [0.4, 0.8, 1.4], [])).toBe("");
+  });
+
+  it("is held up by a wall, and falls over something low", () => {
+    expect(wrong("a wall", () => before(2.0, 0.5), AHEAD, [0.5, 1.0, 1.5], [])).toBe("");
+    expect(wrong("a box", () => before(0.5, 0.5), AHEAD, [0.5], [1.1, 1.5])).toBe("");
+    expect(wrong("a kerb", () => before(0.15, 0.4), AHEAD, [0.5, 1.0, 1.5], [])).toBe("");
+  });
+
+  it("goes on walking as before", () => {
+    for (const way of [AHEAD, BACK, ASIDE]) {
+      for (const speed of [0.5, 0.9, 1.4]) {
+        const r = new Room();
+        const { fell, jumps, seconds } = bumped(r, way, speed, AHEAD * 1.3);
+        expect(`${fell} ${jumps}`).toBe("false ");
+        expect(seconds).toBeLessThan(1.2);
+        const at = r.one.position;
+        for (let i = 0; i < 60; i++) {
+          r.seen();
+        }
+        expect((r.one.position - at).distanceTo(AHEAD * 1.3)).toBeLessThan(0.02);
+        expect(r.worst).toBeLessThan(JUMP);
+      }
+    }
+  });
+
+  it(
+    "feels nothing of a touch, adds up what comes in a second, and refuses what is no bump",
+    () => {
+      const r = new Room();
+      r.seen();
+      r.one.bump(AHEAD, 0.2);
+      expect(r.one.state).toBe("walking");
+      r.one.bump(vec3(0.0, 9.0, -0.1), 0.6);
+      expect(r.one.state).toBe("staggering");
+      r.one.bump(AHEAD, 0.9);
+      expect(r.one.state).toBe("falling");
+      for (const way of [ZERO, UP, vec3(NaN, 0.0, 1.0)]) {
+        expect(() => r.one.bump(way, 1.0)).toThrow("is none");
+      }
+      expect(() => r.one.bump(AHEAD, NaN)).toThrow("is none");
+      expect(() => r.one.bump(AHEAD, -1.0)).toThrow("is none");
+      expect(() => r.one.bump(AHEAD, 1.0e308)).toThrow("is none");
+      expect(() => r.one.bump(AHEAD * 1.0e200, 1.0)).toThrow("is none");
+      const gone = r.people.add(r.one.kind, { position: vec3(3.0, 0.0, 0.0) });
+      expect(r.people.remove(gone)).toBe(true);
+      for (const speed of [0.1, 1.0, 3.0]) {
+        expect(() => gone.bump(AHEAD, speed)).toThrow("was taken out");
+      }
+    },
+  );
+
+  /** Bumped into on a floor that goes on so: how long that took, and where on the floor the feet were, step by step. */
+  function carried(moves: Vec3, turns: f64): { steps: i64; feet: Vec3[]; state: string } {
+    const r = new Room({ position: vec3(1.0, 3.0, 0.0) });
+    const floor = r.bodies.add({
+      type: "kinematic",
+      shape: physics.Shape.box(30.0, 1.0, 30.0),
+      position: vec3(0.0, 2.5, 0.0),
+    });
+    let time = 0.0;
+    const goes = () => {
+      time += DT;
+      const turn = Quat.fromAxisAngle(UP, turns * time);
+      r.bodies.moveTo(floor, vec3(0.0, 2.5, 0.0) + moves * time, turn);
+      r.seen();
+    };
+    for (let i = 0; i < 60; i++) {
+      goes();
+    }
+    r.one.bump(ASIDE, 1.2);
+    const begun = r.steps;
+    const feet: Vec3[] = [];
+    while (r.one.state === "staggering" && r.steps < begun + 200) {
+      goes();
+      const back = r.bodies.rotation(floor).inverse();
+      for (const name of ["foot.L", "foot.R"]) {
+        feet.push(back.rotate(r.bone(name) - r.bodies.position(floor)));
+      }
+    }
+    return { steps: r.steps - begun, feet, state: r.one.state };
+  }
+
+  it("steps on a floor that goes sideways, up or down as on one that stands still", () => {
+    const still = carried(ZERO, 0.0);
+    expect(still.state).toBe("walking");
+    for (const moves of [vec3(0.0, 0.0, 2.0), vec3(0.2, 0.0, 0.0), vec3(0.0, 1.0, 0.0)]) {
+      const { steps, feet, state } = carried(moves, 0.0);
+      expect(`${moves}: ${state}, ${steps}`).toBe(`${moves}: walking, ${still.steps}`);
+      const off = Math.max(...feet.map((p, i) => p.distanceTo(still.feet[i])));
+      expect(off).toBeLessThan(0.01);
+    }
+  });
+
+  it("goes round with a floor that turns, and slides on no foot", () => {
+    const { steps, feet, state } = carried(ZERO, 2.0);
+    expect(state).toBe("walking");
+    expect(steps).toBeLessThan(90);
+    // (Without the end, where the clips take over.)
+    let slid = 0.0;
+    for (let i = 2; i < 90; i += 2) {
+      const [left, right] = [feet[i] - feet[i - 2.0], feet[i + 1.0] - feet[i - 1.0]];
+      const each = [left, right].map((d) => Math.hypot(d.x, d.z));
+      slid = Math.max(slid, Math.min(each[0], each[1]));
+    }
+    expect(slid).toBeLessThan(0.004);
+  });
+
+  it("falls over nothing in the air: when it is new, was just put there, or drops a little", () => {
+    for (const high of [0.0, 0.1, 0.4, 0.9]) {
+      const at = vec3(5.0, high, 0.0);
+      const [fresh, moved] = [new Room({ position: at }), new Room()];
+      moved.seen();
+      moved.one.moveTo(at);
+      for (const r of [fresh, moved]) {
+        r.one.bump(AHEAD, 1.4);
+        expect(r.until(() => r.one.state !== "staggering", 4.0)).toBe(true);
+        expect(`${high}: ${r.one.state}`).toBe(`${high}: walking`);
+        expect(r.one.position.z).toBeLessThan(-0.2);
+        for (let i = 0; i < 40; i++) {
+          r.seen();
+        }
+        expect(Math.abs(r.bone("foot.L").y - 0.09)).toBeLessThan(0.01);
+      }
+    }
+  });
+
+  it("goes as far for their size when they are small or tall, and slides on no foot", () => {
+    const wrongs: string[] = [];
+    for (const scale of [0.35, 0.5, 0.7, 1.0, 1.5]) {
+      // What is usual for them falls with the root of their height.
+      const usual = Math.sqrt(scale);
+      for (const part of [0.5, 0.94]) {
+        const r = new Room({ scale });
+        r.seen();
+        r.one.bump(ASIDE, 1.6 * usual * part);
+        const names = ["foot.L", "foot.R"];
+        let [was, slid] = [names.map((n) => r.bone(n)), 0.0];
+        for (let i = 0; i < Math.floor(40.0 * usual); i++) {
+          r.seen();
+          const now = names.map((n) => r.bone(n));
+          const each = now.map((p, k) => Math.hypot(p.x - was[k].x, p.z - was[k].z));
+          slid = Math.max(slid, Math.min(each[0], each[1]));
+          was = now;
+        }
+        const _ = r.until(() => r.one.state !== "staggering", 4.0);
+        const far = r.one.position.x / scale;
+        const [least, most] = part < 0.6 ? [0.3, 0.45] : [0.75, 1.0];
+        if (r.one.state !== "walking" || slid > 0.005 * scale || far < least || far > most) {
+          wrongs.push(`${scale}, ${part}: ${r.one.state}, ${far.toFixed(2)}, ${slid.toFixed(4)}`);
+        }
+      }
+      const r = new Room({ scale });
+      r.seen();
+      r.one.bump(ASIDE, 1.65 * usual);
+      expect(r.one.state).toBe("falling");
+    }
+    expect(wrongs.join("; ")).toBe("");
+  });
+
+  it("is as firm as its options say", () => {
+    const [weak, firm] = [new Room({ falls: 0.8 }), new Room({ falls: 5.0, staggers: 1.0 })];
+    expect(bumped(weak, AHEAD, 0.9).fell).toBe(true);
+    expect(bumped(firm, AHEAD, 1.8).fell).toBe(false);
+    firm.one.bump(AHEAD, 0.5);
+    expect(firm.one.state).toBe("walking");
+  });
+
+  it("can be hit meanwhile, and bumped into while it staggers from a hit", () => {
+    for (const first of [true, false]) {
+      const r = new Room();
+      r.seen();
+      const hit = () => r.one.hit(r.bone("chest"), vec3(0.0, 0.0, 30.0));
+      if (first) {
+        hit();
+      } else {
+        r.one.bump(ASIDE, 0.7);
+      }
+      for (let i = 0; i < 12; i++) {
+        r.seen();
+      }
+      if (first) {
+        r.one.bump(ASIDE, 0.7);
+      } else {
+        hit();
+      }
+      expect(r.one.state).toBe("staggering");
+      expect(r.one.doll.on).toBe(true);
+      expect(r.until(() => r.one.state === "walking", 4.0)).toBe(true);
+      for (let i = 0; i < 40; i++) {
+        r.seen();
+      }
+      expect(r.one.doll.gone).toBe(true);
+      expect(r.one.position.x).toBeGreaterThan(0.15);
+      expect(r.worst).toBeLessThan(JUMP);
+    }
+  });
+
+  it("falls again when it is bumped into while it gets up", () => {
+    const r = new Room();
+    r.one.fall();
+    expect(r.until(() => r.one.state === "rising", 10.0)).toBe(true);
+    r.one.bump(AHEAD, 0.1);
+    expect(r.one.state).toBe("rising");
+    r.one.bump(AHEAD, 0.4);
+    expect(r.one.state).toBe("falling");
+  });
+
+  it(
+    "leaves nothing behind when it is put elsewhere, and steps also when only each third step is worked out",
+    () => {
+      const r = new Room();
+      r.seen();
+      r.one.bump(AHEAD, 1.4);
+      for (let i = 0; i < 15; i++) {
+        r.seen();
+      }
+      r.one.moveTo(vec3(5.0, 0.0, 0.0));
+      r.seen();
+      expect(r.one.state).toBe("walking");
+      expect(r.bone("foot.L").distanceTo(vec3(4.9, 0.09, -0.02))).toBeLessThan(0.02);
+      const far = new Room();
+      far.one.animator.every = 3;
+      expect(bumped(far, ASIDE, 1.2).fell).toBe(false);
+      expect(far.one.animator.every).toBe(3);
+      expect(far.one.position.x).toBeGreaterThan(0.4);
+    },
+  );
+});

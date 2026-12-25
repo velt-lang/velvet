@@ -6,7 +6,6 @@ import {
   Clear,
   Compare,
   ComputePass,
-  Cull,
   Format,
   gpuGeneration,
   gpuLost,
@@ -28,25 +27,23 @@ import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
-import { Look, shaderIn, used } from "./material";
-import { castsOwn, shaderAt } from "./own";
+import { Look, shaderIn } from "./material";
+import { shaderAt } from "./own";
 import { Memory } from "./memory";
-import { Pipelines, Recipe } from "./pipelines";
+import { Pipelines } from "./pipelines";
 import {
-  casterShader,
   drawnPart,
   ENLARGE_SHADER,
   finishShader,
   ownGroupOf,
-  plainShader,
   resolveShader,
   shaderParts,
   SKY_SHADER,
   SPLIT_SHADER,
-  surfaceShader,
 } from "./shader";
 import { ShadowMap } from "./shadows";
 import { Page } from "./store";
+import { aside, casterLook, casterOf, kindOf, plainOf, surfaceOf, Surfaces } from "./surfaces";
 import { prepareSurroundings } from "./surroundings";
 import { Uniforms } from "./uniforms";
 import { View } from "./view";
@@ -229,7 +226,7 @@ class Kit {
   readonly smoothly: Sampler = new Sampler({ smoothMips: true });
   readonly finish: Pipeline;
   readonly sky: Pipeline;
-  readonly surfaces: Pipelines;
+  readonly surfaces: Surfaces;
   readonly casters: Pipelines = new Pipelines(casterOf);
   readonly plain: Pipelines;
   readonly views: Kept<View> = new Kept<View>((v: View) => v.dispose());
@@ -247,7 +244,7 @@ class Kit {
     bindings.dispose();
     this.finish = Pipeline.render(lastShader(samples, linear), finishOptions(format));
     this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
-    this.surfaces = new Pipelines((look: i64) => surfaceOf(look, samples));
+    this.surfaces = new Surfaces(samples);
     this.plain = new Pipelines((look: i64) => plainOf(look, samples));
   }
 
@@ -281,56 +278,6 @@ function skyOptions(samples: i32): PipelineOptions {
     samples,
     name: "scene3d/sky",
   };
-}
-
-function surfaceOptions(look: i64, samples: i32): PipelineOptions {
-  const through = (look & Look.Blend) !== 0;
-  const mirrored = (look & Look.Mirrored) !== 0;
-  return {
-    format: Format.Rgba16f,
-    blend: (look & Look.Adds) !== 0 ? Blend.Add : through ? Blend.Over : Blend.None,
-    depthFormat: Format.Depth32f,
-    depthCompare: Compare.Greater,
-    depthWrite: !through,
-    cull: (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back,
-    samples,
-    name: "scene3d/surface",
-  };
-}
-
-function surfaceOf(look: i64, samples: i32): Recipe {
-  return { shader: surfaceShader(used(look), samples), options: surfaceOptions(look, samples) };
-}
-
-/** What stands in for a surface whose own shader isn't ready. */
-function plainOf(look: i64, samples: i32): Recipe {
-  const shader = plainShader((look & Look.Bones) !== 0);
-  return { shader, options: surfaceOptions(Look.BothSides, samples) };
-}
-
-function aside(recipe: Recipe): Promise<Pipeline> {
-  return Pipeline.renderAsync(recipe.shader, recipe.options);
-}
-
-/** What draws a shadow map: the same for all kinds of materials but those with holes. Bones bend shadows too. */
-function casterLook(look: i64): i64 {
-  const holes = (look & Look.Holes) !== 0;
-  const shader = shaderAt(shaderIn(look));
-  const own = shader !== null && castsOwn(shader, holes) ? ~(Look.Own - 1) : 0;
-  return look & (own | (holes ? Look.Holes | Look.Maps | Look.Bones : Look.Bones));
-}
-
-function casterOf(look: i64): Recipe {
-  const holes = (look & Look.Holes) !== 0;
-  const options: PipelineOptions = {
-    format: Format.None,
-    fragment: holes ? "fs" : undefined,
-    depthFormat: Format.Depth32f,
-    depthCompare: Compare.Greater,
-    depthWrite: true,
-    name: "scene3d/shadow",
-  };
-  return { shader: casterShader(used(look)), options };
 }
 
 /** How long the longest of the ways right, up and back is once `m` has made it another. */
@@ -517,7 +464,8 @@ export class Renderer {
         this.#shade(kit, map, world, memory);
       }
     }
-    const plan = this.#plan(kit, world, view.list, memory, view);
+    const pipelines = kit.surfaces.of(kindOf(world, camera));
+    const plan = this.#plan(kit, world, view.list, memory, view, pipelines);
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
@@ -547,6 +495,7 @@ export class Renderer {
     shaderParts();
     world.update();
     const [format, samples] = [this.#format, this.#samples];
+    const kind = kindOf(world, camera ?? null);
     const [looks, casters] = [new Set<i64>(), new Set<i64>()];
     for (const b of world.batches.order) {
       const look = world.batches.look[b];
@@ -563,7 +512,7 @@ export class Renderer {
         ? [...new Set<i64>([...looks].map((l) => l & Look.Bones))]
         : [];
     await Promise.all([
-      ...[...looks].map((l) => aside(surfaceOf(l, samples))),
+      ...[...looks].map((l) => aside(surfaceOf(l, samples, kind))),
       ...[...casters].map((l) => aside(casterOf(l))),
       ...plain.map((l) => aside(plainOf(l, samples))),
       ...(world.sky === null ? [] : prepareSurroundings()),
@@ -578,7 +527,7 @@ export class Renderer {
     }
     const kit = this.#ready();
     await Promise.all([
-      ...[...looks].map((l) => kit.surfaces.prepare(l)),
+      ...[...looks].map((l) => kit.surfaces.of(kind).prepare(l)),
       ...[...casters].map((l) => kit.casters.prepare(l)),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
@@ -725,7 +674,8 @@ export class Renderer {
       return;
     }
     const waiting = this.stats.waiting;
-    const { steps } = this.#plan(kit, world, map.list, memory, map);
+    const casters = kit.casters;
+    const { steps } = this.#plan(kit, world, map.list, memory, map, casters);
     const pass = this.#begin({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
     this.#run(pass, this.#steps, 0, steps);
     pass.end();
@@ -734,10 +684,15 @@ export class Renderer {
     this.stats.shadows += 1;
   }
 
-  /**
-   * Gets all that `list`'s draw calls need, before the pass is open: into the first of `#steps`.
-   */
-  #plan(kit: Kit, world: World, list: DrawList, memory: Memory, seenBy: View | ShadowMap): Plan {
+  /** Gets all that `list`'s draw calls need, before the pass is open: into the first of `#steps`. */
+  #plan(
+    kit: Kit,
+    world: World,
+    list: DrawList,
+    memory: Memory,
+    seenBy: View | ShadowMap,
+    pipelines: Pipelines,
+  ): Plan {
     const steps = this.#steps;
     const [batches, draws] = [world.batches, list.draws];
     let [n, solid, triangles]: [i64, i64, i64] = [0, 0, 0];
@@ -750,13 +705,15 @@ export class Renderer {
       }
       const look = batches.look[b];
       const caster = seenBy instanceof ShadowMap;
-      let pipeline =
-        caster ? kit.casters.get(casterLook(look), wait) : kit.surfaces.get(look, wait);
+      const drawn = caster ? casterLook(look) : look;
+      let pipeline = pipelines.get(drawn, wait);
       let plain = false;
       if (pipeline === null) {
         this.stats.waiting += 1;
-        plain = !caster && this.#unready === Unready.Plain && (look & Look.Blend) === 0;
-        pipeline = plain ? kit.plain.get(look & Look.Bones, true) : null;
+        pipeline = caster ? null : kit.surfaces.standIn(look);
+        const may = !caster && this.#unready === Unready.Plain && (look & Look.Blend) === 0;
+        plain = may && pipeline === null;
+        pipeline = plain ? kit.plain.get(look & Look.Bones, true) : pipeline;
         if (pipeline === null) {
           continue;
         }
@@ -765,7 +722,6 @@ export class Renderer {
       const m = batches.images[b];
       const [holes, bent] = [(look & Look.Holes) !== 0, (look & Look.Bones) !== 0];
       const material = m < 0 || plain ? null : world.materials.items[m];
-      const drawn = caster ? casterLook(look) : look;
       const mapped = (drawn & Look.Maps) !== 0;
       const shader = plain ? null : shaderAt(shaderIn(drawn));
       const ownGroup = ownGroupOf(drawn);
