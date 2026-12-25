@@ -2,9 +2,17 @@
 // outside, or a computer without power, takes at most the last two seconds with it. The next start finds them.
 //
 //   <folder>/<name>/lock     held by the editor that runs, and by nobody once it is over, however that came
-//   <folder>/<name>/1.copy   a line of JSON that says of which file it is, then the text as it would be saved
+//   <folder>/<name>/1.copy   a line of JSON (`Head`), then the text as it would be saved
 
-import { mkdirSync, readDirSync, readFileSync, rmSync } from "velt/fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readDirSync,
+  readFileSync,
+  rmSync,
+} from "velt/fs";
 import { uuidv4 } from "velt/random/uuid";
 import { held, replaceFile } from "velvet-platform";
 import { lastThread } from "velvet-threads";
@@ -13,17 +21,45 @@ import { CodeDocument } from "velvet-code";
 /** So long after a change it is written, in milliseconds, and so long after the first of many at the latest. */
 const SOON: f64 = 500.0;
 const LATEST: f64 = 2000.0;
+/** So long after one that couldn't be written it is tried again, also when nobody types. */
+const AGAIN: f64 = 3000.0;
 
 const COPY = ".copy";
+/** Only the user may read it: the file it is of may be one that nobody else may read. */
+const PRIVATE = 0o600;
 
-type Head = { readonly path: string };
+/** `print`: of the file as it was when the text was made from it. `time`: when this copy was made. */
+type Head = { readonly path: string; readonly print?: string; readonly time?: f64 };
 
-/** A text that a program had when it ended. */
-export type Left = { readonly path: string; readonly text: string };
+/**
+ * A text that a program had when it ended. `print` is what `changed` was given; "": it isn't known what the file was then.
+ * `older`: so many more copies of this file there are, from before this one. They stay for the next start.
+ */
+export type Left = {
+  readonly path: string;
+  readonly text: string;
+  readonly print: string;
+  readonly older: i64;
+};
+
+type Found = {
+  readonly file: string;
+  readonly folder: string;
+  readonly path: string;
+  readonly text: string;
+  readonly print: string;
+  readonly time: f64;
+};
+
+type Kept = { readonly document: CodeDocument; readonly print: string };
 
 /** (Elsewhere than on the thread that draws: it waits for the disk.) Gives what went wrong, or "". */
 async function put(file: string, text: string): Promise<string> {
   try {
+    if (!existsSync(file)) {
+      // (What takes its place has the same rights.)
+      closeSync(openSync(file, "wx", PRIVATE));
+    }
     replaceFile(file, text);
     return "";
   } catch (e) {
@@ -31,16 +67,8 @@ async function put(file: string, text: string): Promise<string> {
   }
 }
 
-/** Null: it is no copy, or can't be read. It stays then, for whoever can. */
-function read(file: string): Left | null {
-  try {
-    const all = readFileSync(file);
-    const end = all.indexOf("\n");
-    const { path } = JSON.parse<Head>(all.slice(0, end));
-    return end < 0 ? null : { path, text: all.slice(end + 1) };
-  } catch {
-    return null;
-  }
+function folderOf(file: string): string {
+  return file.slice(0, file.lastIndexOf("/"));
 }
 
 function copiesIn(folder: string): string[] {
@@ -48,6 +76,27 @@ function copiesIn(folder: string): string[] {
     return readDirSync(folder).filter((n) => n.endsWith(COPY)).map((n) => `${folder}/${n}`);
   } catch {
     return [];
+  }
+}
+
+/** Null: it is no copy, or can't be read. It stays then, for whoever can. */
+function read(file: string): Found | null {
+  try {
+    const all = readFileSync(file);
+    if (all === "") {
+      // Its program ended before anything was in it.
+      rmSync(file, { force: true });
+      return null;
+    }
+    const end = all.indexOf("\n");
+    if (end < 0) {
+      return null;
+    }
+    const { path, print, time } = JSON.parse<Head>(all.slice(0, end));
+    const text = all.slice(end + 1);
+    return { file, folder: folderOf(file), path, text, print: print ?? "", time: time ?? 0.0 };
+  } catch {
+    return null;
   }
 }
 
@@ -62,14 +111,17 @@ export class Safekeep {
   readonly #holds: Map<string, () => void> = new Map<string, () => void>();
   /** By the path of its file, where each copy is. */
   readonly #copies: Map<string, string> = new Map<string, string>();
-  /** Those that changed since their copy was made. */
-  readonly #changed: Map<string, CodeDocument> = new Map<string, CodeDocument>();
+  /** All that aren't saved, and of these the ones that changed since their copy was made. */
+  readonly #kept: Map<string, Kept> = new Map<string, Kept>();
+  readonly #changed: Set<string> = new Set<string>();
   #first: f64 = -1.0;
-  #timer: Timer | null = null;
+  /** What takes the timer back. (Not the timer: that has a lock in it, and what a component is given may hold none.) */
+  #timer: (() => void) | null = null;
   #writing: Promise<void> | null = null;
   /** Saved or given up while copies were written: theirs go after that. */
   #late: string[] = [];
-  #failed: bool = false;
+  /** Why the last ones couldn't be written; "": they were. */
+  #wrong: string = "";
 
   constructor(folder: string, tell: (why: string) => void) {
     this.#folder = folder;
@@ -77,35 +129,46 @@ export class Safekeep {
   }
 
   /**
-   * The texts that editors left which are over. From now on they are this one's: each copy stays until its file is saved or given
-   * up here. Of two of one file the second stays where it is, for the next start.
+   * The texts that editors left which are over, of each file the newest. From now on they are this one's: each copy stays until its
+   * file is saved or given up here.
    */
   take(): Left[] {
-    const all: Left[] = [];
     let names: string[] = [];
     try {
       names = readDirSync(this.#folder);
     } catch {
       // There is none yet.
     }
+    const found: Found[] = [];
+    const holds = new Map<string, () => void>();
     for (const name of names) {
       const folder = `${this.#folder}/${name}`;
       const letGo = this.#hold(folder);
-      if (letGo === null) {
-        continue;
-      }
-      let mine = false;
-      for (const file of copiesIn(folder)) {
-        const left = read(file);
-        if (left !== null && !this.#copies.has(left.path)) {
-          this.#copies.set(left.path, file);
-          all.push(left);
-          mine = true;
+      if (letGo !== null) {
+        holds.set(folder, letGo);
+        for (const file of copiesIn(folder)) {
+          const one = read(file);
+          if (one !== null) {
+            found.push(one);
+          }
         }
       }
-      if (mine) {
-        this.#holds.set(folder, letGo);
-      } else {
+    }
+    found.sort((a, b) => b.time - a.time);
+    const all: Left[] = [];
+    for (const { file, folder, path, text, print } of found) {
+      if (!this.#copies.has(path)) {
+        this.#copies.set(path, file);
+        const older = found.filter((f) => f.path === path).length as i64 - 1;
+        all.push({ path, text, print, older });
+        const letGo = holds.get(folder);
+        if (letGo !== undefined) {
+          this.#holds.set(folder, letGo);
+        }
+      }
+    }
+    for (const [folder, letGo] of holds) {
+      if (!this.#holds.has(folder)) {
         this.#leave(folder, letGo);
       }
     }
@@ -114,9 +177,10 @@ export class Safekeep {
 
   #hold(folder: string): (() => void) | null {
     try {
-      return held(`${folder}/lock`);
+      // (Without a lock it is one that an editor is making just now.)
+      return existsSync(`${folder}/lock`) ? held(`${folder}/lock`) : null;
     } catch {
-      // A file among the folders, or one that nobody may write in.
+      // Nobody may write in it.
       return null;
     }
   }
@@ -126,31 +190,42 @@ export class Safekeep {
     const empty = copiesIn(folder).length === 0;
     letGo();
     if (empty) {
-      // (Whoever holds it just now finds no copy either, and wants the same.)
+      // (Whoever holds it just now finds no copy either and wants the same, or has made it just now: `#lost`.)
       rmSync(folder, { recursive: true, force: true });
     }
   }
 
-  /** `document` is another now: its copy is made soon, or goes when it is as it was saved. */
-  changed(path: string, document: CodeDocument): void {
+  /**
+   * `document` is another now: its copy is made soon, or goes when it is as it was saved. `print` is of the file that the text was
+   * made from, and comes back with it from `take`.
+   */
+  changed(path: string, document: CodeDocument, print: string = ""): void {
     if (!document.dirty) {
       this.drop(path);
       return;
     }
-    this.#changed.set(path, document);
+    this.#kept.set(path, { document, print });
+    this.#changed.add(path);
     const now = performance.now();
     this.#first = this.#first < 0.0 ? now : this.#first;
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-    }
-    const wait = Math.max(Math.min(SOON, this.#first + LATEST - now), 0.0);
-    this.#timer = setTimeout(
+    this.#writeIn(Math.max(Math.min(SOON, this.#first + LATEST - now), 0.0));
+  }
+
+  #writeIn(wait: f64): void {
+    this.#stopTimer();
+    const timer = setTimeout(
       () => {
         this.#timer = null;
         const _ = this.write();
       },
       Math.ceil(wait) as i64,
     );
+    this.#timer = () => clearTimeout(timer);
+  }
+
+  #stopTimer(): void {
+    this.#timer?.();
+    this.#timer = null;
   }
 
   /** The copy of `path` stays as it is, for the next start: here its text can't be shown. */
@@ -160,6 +235,7 @@ export class Safekeep {
 
   /** It is saved, or given up. */
   drop(path: string): void {
+    const _k = this.#kept.delete(path);
     const _ = this.#changed.delete(path);
     if (this.#writing !== null) {
       this.#late.push(path);
@@ -172,49 +248,93 @@ export class Safekeep {
     }
   }
 
-  /** Resolves when each text that isn't saved has its copy, or can't have one. */
-  async write(): Promise<void> {
+  /**
+   * Resolves when each text that isn't saved has its copy, with "", or can't have one, with the reason. What is changed meanwhile
+   * comes after it.
+   */
+  async write(): Promise<string> {
     while (this.#writing !== null) {
       await this.#writing;
     }
-    if (this.#timer !== null) {
-      clearTimeout(this.#timer);
-      this.#timer = null;
-    }
+    this.#stopTimer();
     this.#first = -1.0;
-    if (this.#changed.size > 0) {
-      this.#writing = this.#writeAll();
-      await this.#writing;
-      // (Not in there: one that fails at once is over before it is known here.)
-      this.#writing = null;
-      this.#dropLate();
+    if (this.#changed.size === 0) {
+      this.#wrong = "";
+      return "";
     }
+    this.#writing = this.#writeAll();
+    await this.#writing;
+    // (Not in there: one that fails at once is over before it is known here.)
+    this.#writing = null;
+    this.#dropLate();
+    if (this.#wrong !== "" && this.#timer === null) {
+      this.#writeIn(AGAIN);
+    }
+    return this.#wrong;
   }
 
   async #writeAll(): Promise<void> {
     const all = [...this.#changed];
     this.#changed.clear();
     let wrong = "";
-    for (const [path, document] of all) {
-      const head: Head = { path };
-      let said = "";
-      try {
-        const file = this.#fileOf(path);
-        const text = `${JSON.stringify(head)}\n${document.saved}`;
-        said = await spawn(put(file, text), { worker: lastThread() });
-      } catch (e) {
-        said = `${e}`;
+    for (const path of all) {
+      let said = await this.#writeOne(path);
+      if (said !== "" && this.#lost(path)) {
+        said = await this.#writeOne(path);
       }
-      if (said !== "" && !this.#late.includes(path)) {
+      if (said !== "" && this.#kept.has(path)) {
         wrong = said;
-        // It is tried again with the next change, and at the end.
-        this.#changed.set(path, document);
+        this.#changed.add(path);
       }
     }
-    if (wrong !== "" && !this.#failed) {
+    if (wrong !== "" && this.#wrong === "") {
       this.#tell(wrong);
     }
-    this.#failed = wrong !== "";
+    this.#wrong = wrong;
+  }
+
+  /** Gives what went wrong, or "". */
+  async #writeOne(path: string): Promise<string> {
+    const kept = this.#kept.get(path);
+    if (kept === undefined) {
+      return "";
+    }
+    try {
+      const file = this.#fileOf(path);
+      const head: Head = { path, print: kept.print, time: Date.now() as f64 };
+      const text = `${JSON.stringify(head)}\n${kept.document.saved}`;
+      return await spawn(put(file, text), { worker: lastThread() });
+    } catch (e) {
+      return `${e}`;
+    }
+  }
+
+  /** Whether the folder of its copy is gone. All that had theirs in it get a new one then. */
+  #lost(path: string): bool {
+    const file = this.#copies.get(path);
+    if (file === undefined || existsSync(folderOf(file))) {
+      return false;
+    }
+    const folder = folderOf(file);
+    for (const [other, its] of [...this.#copies]) {
+      if (folderOf(its) === folder) {
+        const _ = this.#copies.delete(other);
+        if (this.#kept.has(other)) {
+          this.#changed.add(other);
+        }
+      }
+    }
+    this.#holds.get(folder)?.();
+    const _ = this.#holds.delete(folder);
+    if (this.#own === folder) {
+      this.#own = "";
+    }
+    // (This one is written at once, the others with the next turn.)
+    const _c = this.#changed.delete(path);
+    if (this.#changed.size > 0 && this.#timer === null) {
+      this.#writeIn(SOON);
+    }
+    return true;
   }
 
   #dropLate(): void {
@@ -222,7 +342,7 @@ export class Safekeep {
     this.#late = [];
     for (const path of late) {
       // (Written in again since then: that has its own copy soon.)
-      if (!this.#changed.has(path)) {
+      if (!this.#kept.has(path)) {
         this.drop(path);
       }
     }
@@ -238,6 +358,7 @@ export class Safekeep {
       mkdirSync(own, { recursive: true });
       const letGo = held(`${own}/lock`);
       if (letGo === null) {
+        // An editor that starts just now looks whether it is left over: another one, at the next try.
         throw new Error(`${own} is held by another`);
       }
       this.#holds.set(own, letGo);
@@ -249,13 +370,26 @@ export class Safekeep {
     return file;
   }
 
-  /** The app is over. What still has a copy keeps it: the next start finds it. */
-  async end(): Promise<void> {
-    await this.write();
+  /**
+   * Before the app is over: what still has a copy keeps it, and the next start finds it. Gives "", or why something has none; then
+   * nothing is over, and all goes on as before.
+   */
+  async end(): Promise<string> {
+    do {
+      const wrong = await this.write();
+      if (wrong !== "") {
+        return wrong;
+      }
+      // (Something may have been typed while it was written.)
+    } while (this.#changed.size > 0);
+    this.#stopTimer();
     for (const [folder, letGo] of this.#holds) {
       this.#leave(folder, letGo);
     }
     this.#holds.clear();
+    this.#copies.clear();
+    this.#kept.clear();
     this.#own = "";
+    return "";
   }
 }

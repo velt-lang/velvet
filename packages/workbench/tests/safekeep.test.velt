@@ -2,7 +2,8 @@
 // gone when nobody needs them.
 
 import { existsSync, mkdirSync, readDirSync, rmSync, writeFileSync } from "velt/fs";
-import { tmpdir } from "velt/os";
+import { platform, tmpdir } from "velt/os";
+import { exec } from "velt/process/child";
 import { describe, expect, it } from "velt/test";
 import { CodeDocument } from "velvet-code";
 import { Safekeep } from "../src/safekeep";
@@ -30,13 +31,20 @@ function changed(text: string, typed: string): CodeDocument {
   return document;
 }
 
-/** All files under `folder` but the locks. */
+/** How many there are. (Without the locks, and what is beside a copy while it is written.) */
 function copies(folder: string): i64 {
   return existsSync(folder)
     ? readDirSync(folder)
       .flatMap((n) => readDirSync(`${folder}/${n}`))
-      .filter((n) => n !== "lock").length as i64
+      .filter((n) => n.endsWith(".copy")).length as i64
     : 0;
+}
+
+/** A folder that an editor left: a copy of /a in it, made at `time`. */
+function left(folder: string, name: string, text: string, time: i64): void {
+  mkdirSync(`${folder}/${name}`, { recursive: true });
+  writeFileSync(`${folder}/${name}/lock`, "");
+  writeFileSync(`${folder}/${name}/1.copy`, `{"path":"/a","print":"-","time":${time}}\n${text}`);
 }
 
 describe("a text that isn't saved", () => {
@@ -44,7 +52,7 @@ describe("a text that isn't saved", () => {
     await within("next", async (folder) => {
       const first = keeping(folder);
       expect(first.take()).toEqual([]);
-      first.changed("/a/å b.txt", changed("\uFEFFone\r\ntwo\r\n", "// "));
+      first.changed("/a/å b.txt", changed("\uFEFFone\r\ntwo\r\n", "// "), "0123456789abcdef");
       first.changed("/a/c.txt", changed("", "\n\nx"));
       await first.end();
       for (let i = 0; i < 2; i++) {
@@ -52,8 +60,13 @@ describe("a text that isn't saved", () => {
         const next = keeping(folder);
         const left = next.take().sort((a, b) => a.path < b.path ? 1 : -1);
         expect(left).toEqual([
-          { path: "/a/å b.txt", text: "\uFEFF// one\r\ntwo\r\n" },
-          { path: "/a/c.txt", text: "\n\nx" },
+          {
+            path: "/a/å b.txt",
+            text: "\uFEFF// one\r\ntwo\r\n",
+            print: "0123456789abcdef",
+            older: 0,
+          },
+          { path: "/a/c.txt", text: "\n\nx", print: "", older: 0 },
         ]);
         await next.end();
       }
@@ -75,7 +88,7 @@ describe("a text that isn't saved", () => {
       expect(two.take()).toEqual([]);
       expect(copies(folder)).toBe(1);
       await one.end();
-      expect(two.take()).toEqual([{ path: "/a", text: "1a" }]);
+      expect(two.take()).toEqual([{ path: "/a", text: "1a", print: "", older: 0 }]);
       await two.end();
     });
   });
@@ -94,7 +107,7 @@ describe("a text that isn't saved", () => {
       keep.changed("/a", document);
       await keep.end();
       expect(copies(folder)).toBe(1);
-      expect(keeping(folder).take()).toEqual([{ path: "/a", text: "21a" }]);
+      expect(keeping(folder).take()).toEqual([{ path: "/a", text: "21a", print: "", older: 0 }]);
     });
   });
 
@@ -174,4 +187,84 @@ describe("a text that isn't saved", () => {
       await keep.end();
     });
   });
+
+  it("is tried again by itself, and the end says that it isn't kept and ends nothing", async () => {
+    await within("again", async (folder) => {
+      writeFileSync(folder, "a file where the folder should be");
+      const keep = new Safekeep(folder, (_) => {});
+      keep.changed("/a", changed("a", "1"));
+      expect(await keep.end()).not.toBe("");
+      rmSync(folder);
+      const until = performance.now() + 20000.0;
+      while (copies(folder) === 0 && performance.now() < until) {
+        await sleep(5);
+      }
+      expect(copies(folder)).toBe(1);
+      expect(await keep.end()).toBe("");
+      expect(keeping(folder).take().length).toBe(1);
+    });
+  });
+
+  it(
+    "is the newest of its file, whatever the folders are called, and says how many are older",
+    async () => {
+      await within("newest", async (folder) => {
+        left(folder, "a", "old", 1000);
+        left(folder, "b", "new", 3000);
+        left(folder, "c", "older", 2000);
+        const keep = keeping(folder);
+        expect(keep.take()).toEqual([{ path: "/a", text: "new", print: "-", older: 2 }]);
+        keep.drop("/a");
+        const _ = await keep.end();
+        expect(keeping(folder).take()).toEqual([
+          { path: "/a", text: "older", print: "-", older: 1 },
+        ]);
+      });
+    },
+  );
+
+  it(
+    "has a new copy when the folder of the copies was taken away, and so has every other",
+    async () => {
+      await within("lost", async (folder) => {
+        const keep = keeping(folder);
+        const document = changed("a", "1");
+        keep.changed("/a", document);
+        keep.changed("/b", changed("b", "1"));
+        expect(await keep.write()).toBe("");
+        expect(copies(folder)).toBe(2);
+        rmSync(folder, { recursive: true });
+        const _ = document.edit([{ from: 0, to: 0, text: "2" }]);
+        keep.changed("/a", document);
+        expect(await keep.end()).toBe("");
+        const texts = keeping(folder).take().map((l) => l.text).sort();
+        expect(texts).toEqual(["1b", "21a"]);
+      });
+    },
+  );
+
+  it("isn't taken from an editor that has made its folder and not its lock yet", async () => {
+    await within("making", async (folder) => {
+      mkdirSync(`${folder}/new`, { recursive: true });
+      expect(keeping(folder).take()).toEqual([]);
+      expect(existsSync(`${folder}/new`)).toBe(true);
+    });
+  });
+
+  if (platform() !== "win32") {
+    it("may be read by its user alone, also after it is written again", async () => {
+      await within("private", async (folder) => {
+        const keep = keeping(folder);
+        const document = changed("a", "1");
+        for (let i = 0; i < 2; i++) {
+          const _ = document.edit([{ from: 0, to: 0, text: "2" }]);
+          keep.changed("/a", document);
+          expect(await keep.write()).toBe("");
+          const copy = `${folder}/${readDirSync(folder)[0]}/1.copy`;
+          expect((await exec("ls", ["-l", copy])).stdout.slice(0, 10)).toBe("-rw-------");
+        }
+        const _ = await keep.end();
+      });
+    });
+  }
 });
