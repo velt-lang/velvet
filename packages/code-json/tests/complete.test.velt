@@ -1,0 +1,280 @@
+// code-json: completion, mostly in documents that are broken where one writes. "|" is the caret.
+
+import { describe, expect, test } from "velt/test";
+import { completeJson, JsonCompletion, jsonSchema, parseJson } from "../src/lib";
+
+function at(marked: string, schema: string): [string, JsonCompletion[]] {
+  const caret = marked.indexOf("|") as i64;
+  const text = marked.slice(0, caret) + marked.slice(caret + 1);
+  const schemas = [
+    "https://json-schema.org/draft-07/schema",
+    "http://example.com/mine.json",
+    "file:///no.json",
+  ];
+  const ready = schema === "" ? null : jsonSchema(schema);
+  return [text, [...completeJson(parseJson(text), caret, ready, { schemas }).items]];
+}
+
+function labels(marked: string, schema: string = ""): string {
+  return at(marked, schema)[1].map((c) => c.label).join(" ");
+}
+
+function find(marked: string, label: string, schema: string = ""): JsonCompletion {
+  const found = at(marked, schema)[1].find((c) => c.label === label);
+  if (found === undefined) {
+    throw new Error(`no ${label} in ${marked}, only ${labels(marked, schema)}`);
+  }
+  return found;
+}
+
+/** The text when `label` is chosen. */
+function chosen(marked: string, label: string, schema: string = ""): string {
+  const [text, _] = at(marked, schema);
+  const c = find(marked, label, schema);
+  return text.slice(0, c.from) + c.insert + text.slice(c.to);
+}
+
+const PLAIN = `{"type":"object","properties":{
+  "a":{"type":"number","description":"A"},
+  "b":{"type":"string","markdownDescription":"*B*","description":"no"},
+  "cool":{"type":"boolean"}}}`;
+
+describe("properties by a schema", () => {
+  test("what is put in, whatever is missing around it", () => {
+    for (const [marked, label, out] of [
+      ["{|}", "a", '{"a": ${1:0}}'],
+      ["{|}", "b", '{"b": "$1"}'],
+      ["{|}", "cool", '{"cool": $1}'],
+      ['{ "a|}', "a", '{ "a": ${1:0}'],
+      ['{ "|}', "a", '{ "a": ${1:0}'],
+      ["{ a|}", "a", '{ "a": ${1:0}}'],
+      ['{ "b": 1 "a|}', "a", '{ "b": 1 "a": ${1:0}'],
+      ['{ "a": 1,|}', "b", '{ "a": 1,"b": "$1"}'],
+      ['{ |, "a": 1}', "cool", '{ "cool": $1, "a": 1}'],
+      ['{ "a": 1 "b|"}', "b", '{ "a": 1 "b": "$1"}'],
+      ['{ "c|"\n"b": "v"}', "a", '{ "a": ${1:0},\n"b": "v"}'],
+      ['{ c|\n"b": "v"}', "cool", '{ "cool": $1,\n"b": "v"}'],
+      // The value that is there stays.
+      ['{ "c|": 1 }', "a", '{ "a": 1 }'],
+      ["{ |", "a", '{ "a": ${1:0}'],
+    ] as [string, string, string][]) {
+      expect(`${marked} → ${chosen(marked, label, PLAIN)}`).toBe(`${marked} → ${out}`);
+    }
+  });
+
+  test("only those that aren't there yet", () => {
+    expect(labels("{|}", PLAIN)).toBe("a b cool");
+    expect(labels('{ "a": 1,|}', PLAIN)).toBe("b cool");
+    expect(labels('{ "c|"\n"b": "v"}', PLAIN)).toBe("a cool");
+    expect(labels('{ "b|": 1, "a": 2 }', PLAIN)).toBe("b cool");
+  });
+
+  test("none before the brace, behind the object and in comments", () => {
+    for (const marked of ["|{}", "{}|", "{ /* | */ }", "{ // |", "{ // a|\n}", '{ "a": 1 | }']) {
+      expect(labels(marked, PLAIN)).toBe(marked === '{ "a": 1 | }' ? "b cool" : "");
+    }
+    expect(labels("{ /* */ | }", PLAIN)).toBe("a b cool");
+  });
+
+  test("what is said about them", () => {
+    const [a, b] = [find("{|}", "a", PLAIN), find("{|}", "b", PLAIN)];
+    expect([a.kind, a.documentation, `${a.markdown}`, a.filter]).toEqual([
+      "property",
+      "A",
+      "false",
+      '"a"',
+    ]);
+    expect([b.documentation, `${b.markdown}`]).toEqual(["*B*", "true"]);
+    // After a boolean's key its values are to be proposed; inside of a string's quotes there are none.
+    expect([find("{|}", "cool", PLAIN).again, a.again, b.again]).toEqual([true, false, false]);
+  });
+
+  test("the value that a property begins with", () => {
+    const schema = `{"properties":{"object":{"properties":{}},"array":{"items":{}},"nil":{"type":["null","string"]},
+      "one":{"enum":["foo"]},"many":{"enum":["foo","bar"]},"usual":{"default":"http://a/$b"},"usualList":{"default":[]},
+      "usualTrue":{"default":true},"snippet":{"defaultSnippets":[{"body":{"x":"^$1"}}]},
+      "both":{"default":"foo","enum":["foo"]},"example":{"examples":["x"]},"examples":{"examples":["x","y"]},
+      "const":{"const":null},"any":{},"oneOf":{"oneOf":[{}]}}}`;
+    for (const [name, value] of [
+      ["object", ": {$1}"],
+      ["array", ": [$1]"],
+      ["nil", ": ${1:null}"],
+      ["one", ': "${1:foo}"'],
+      ["many", ": $1"],
+      ["usual", ': "${1:http://a/\\$b}"'],
+      ["usualList", ": [$1]"],
+      ["usualTrue", ": ${1:true}"],
+      ["snippet", ': {\n\t"x": $1\n}'],
+      ["both", ": $1"],
+      ["example", ': "${1:x}"'],
+      ["examples", ": $1"],
+      ["const", ": ${1:null}"],
+      ["any", ""],
+      ["oneOf", ": $1"],
+    ] as [string, string][]) {
+      expect(chosen("{|", name, schema)).toBe(`{"${name}"${value}`);
+    }
+  });
+
+  test("those that shouldn't be written aren't proposed", () => {
+    const schema = `{"properties":{"old":{"deprecationMessage":"gone"},"hidden":{"doNotSuggest":true},
+      "shown":{"doNotSuggest":false},"never":false,"b":{"suggestSortText":"1","completionDetail":"first"}}}`;
+    expect(labels("{|}", schema)).toBe("shown b");
+    const b = find("{|}", "b", schema);
+    expect([b.sort, b.detail]).toEqual(["1", "first"]);
+  });
+
+  test("names that propertyNames has", () => {
+    const schema = `{"propertyNames":{"enum":["a","b"],"enumDescriptions":["A"],"description":"all",
+      "examples":["c"],"enumSortTexts":["2","1"]}}`;
+    expect(labels("{|}", schema)).toBe("a b c");
+    expect(chosen("{|}", "a", schema)).toBe('{"a": $1}');
+    const [a, b] = [find("{|}", "a", schema), find("{|}", "b", schema)];
+    expect([a.documentation, a.sort, b.documentation, b.sort]).toEqual(["A", "2", "all", "1"]);
+  });
+
+  test("of the alternatives, those that may still be meant", () => {
+    const schema = `{"oneOf":[
+      {"properties":{"type":{"enum":["house"]},"b":{}},"required":["type"]},
+      {"properties":{"type":{"enum":["flat"]},"c":{}},"required":["type"]}]}`;
+    expect(labels("{|}", schema)).toBe("type b c");
+    expect(labels('{ "type": "flat", |}', schema)).toBe("c");
+    expect(labels('{ "type": |}', schema)).toBe('"house" "flat"');
+    expect(labels('{ "type": "f|', schema)).toBe('"house" "flat"');
+    const required = `{"anyOf":[{"required":["a"],"properties":{"a":{},"b":{}}},{"required":["c"],"properties":{"c":{}}}]}`;
+    expect(labels('{ "a": "", |}', required)).toBe("b");
+    // Behind `not` stands what isn't wanted.
+    expect(labels("{|}", '{"not":{"properties":{"a":{}},"required":["a"]}}')).toBe("");
+  });
+
+  test("by if and then, and by references, also dynamic ones", () => {
+    const schema = `{"properties":{"a":{}},"if":{"properties":{"a":{"const":1}},"required":["a"]},
+      "then":{"properties":{"b":{}}},"else":{"$ref":"#/$defs/c"},"$defs":{"c":{"properties":{"c":{"description":"own"}}}}}`;
+    expect(labels('{"a": 1, |}', schema)).toBe("b");
+    expect(labels('{"a": 2, |}', schema)).toBe("c");
+    const tree = `{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"node":{"$dynamicRef":"#node"}},
+      "$defs":{"node":{"$dynamicAnchor":"node","properties":{"foo":{"type":"string"},"bar":{}}}}}`;
+    expect(labels('{ "node": { | } }', tree)).toBe("foo bar");
+    const circle = `{"$defs":{"a":{"$ref":"#/$defs/b"},"b":{"anyOf":[{"$ref":"#/$defs/a"},{"enum":[1]}]}},"$ref":"#/$defs/a"}`;
+    expect(labels("|", circle)).toBe("1");
+  });
+});
+
+describe("values by a schema", () => {
+  const VALUES = `{"type":"object","properties":{
+    "a":{"enum":["John","Jeff"],"enumDescriptions":["first"],"enumDetails":["d"]},
+    "flag":{"type":"boolean"},"maybe":{"type":["boolean","null"]},"o":{"type":"object"},"l":{"type":"array"},
+    "c":{"type":"array","items":{"enum":[1,2]}},"u":{"uniqueItems":true,"items":{"enum":[1,"x",3]}},
+    "t":{"items":[{"enum":[1]},{"enum":[2]}],"additionalItems":{"enum":[3]}},
+    "d":{"type":"string","enum":["r","g"],"default":"g"}},
+    "patternProperties":{"^x-":{"const":"by pattern"}},"additionalProperties":{"const":"any other"}}`;
+
+  test("what is put in", () => {
+    for (const [marked, label, out] of [
+      ['{ "a": | }', '"Jeff"', '{ "a": "Jeff" }'],
+      ['{ "a": "J| }', '"Jeff"', '{ "a": "Jeff"'],
+      ['{ "a": J| }', '"Jeff"', '{ "a": "Jeff" }'],
+      ['{ "a": "John"|, "b": 1 }', '"Jeff"', '{ "a": "Jeff", "b": 1 }'],
+      ['{ "a": |\n"b": 1 }', '"Jeff"', '{ "a": "Jeff",\n"b": 1 }'],
+      ['{ "a":|', '"Jeff"', '{ "a":"Jeff"'],
+      ['{ "a": |, "b": 1 }', '"Jeff"', '{ "a": "Jeff", "b": 1 }'],
+      ['{ "flag": | }', "true", '{ "flag": true }'],
+      ['{ "maybe": "| }', "null", '{ "maybe": null'],
+      ['{ "o": | }', "{}", '{ "o": {$1} }'],
+      ['{ "l": |', "[]", '{ "l": [$1]'],
+      ['{ "c": [ | ] }', "2", '{ "c": [ 2 ] }'],
+      ['{ "c": [ 1, | ] }', "1", '{ "c": [ 1, 1 ] }'],
+      ['{ "c": [ | 1] }', "2", '{ "c": [ 2, 1] }'],
+    ] as [string, string, string][]) {
+      expect(`${marked} → ${chosen(marked, label, VALUES)}`).toBe(`${marked} → ${out}`);
+    }
+  });
+
+  test("which there are", () => {
+    for (const [marked, all] of [
+      ['{ "a": | }', '"John" "Jeff"'],
+      ['{ "flag": | }', "true false"],
+      ['{ "maybe": | }', "true false null"],
+      ['{ "d": | }', '"r" "g"'],
+      ['{ "u": [1, |] }', '"x" 3'],
+      ['{ "t": [|] }', "1"],
+      ['{ "t": [1, |] }', "2"],
+      ['{ "t": [1, 2, |] }', "3"],
+      ['{ "t": [1, 2| ] }', "2"],
+      ['{ "x-1": | }', '"by pattern"'],
+      ['{ "y": | }', '"any other"'],
+      // Behind the value, and before the colon, there is none.
+      ['{ "a": "John"  | "b": 2 }', "flag maybe o l c u t d"],
+      ['{ "a" |: 1 }', ""],
+    ] as [string, string][]) {
+      expect(`${marked}: ${labels(marked, VALUES)}`).toBe(`${marked}: ${all}`);
+    }
+    const [john, g] = [find('{ "a": | }', '"John"', VALUES), find('{ "d": | }', '"g"', VALUES)];
+    expect([john.documentation, john.detail, g.detail]).toEqual(["first", "d", "Default value"]);
+  });
+
+  test("snippets, defaults and examples, also in the lists around them", () => {
+    const schema = `{"type":"array","items":{"type":"object","defaultSnippets":[
+      {"label":"text","bodyText":"{\\n\\t\\"foo\\": \\"\${1:b}\\"\\n}","description":"said"},
+      {"body":{"key":"^$1","\${1:k}":["\${2:v}"]}}]}}`;
+    expect(labels("|", schema)).toBe('text [{"key":"^","k":["v"]}]');
+    expect(chosen("|", "text", schema)).toBe('[\n\t{\n\t\t"foo": "${1:b}"\n\t}\n]');
+    expect(chosen("|", '[{"key":"^","k":["v"]}]', schema)).toBe(
+      '[\n\t{\n\t\t"key": $1,\n\t\t"${1:k}": [\n\t\t\t"${2:v}"\n\t\t]\n\t}\n]',
+    );
+    expect(find("|", "text", schema).documentation).toBe("said");
+    const usual = '{"default":{"hello":"wor$ld"},"examples":[[],{}]}';
+    expect(chosen("|", '{"hello":"wor$ld"}', usual)).toBe('{\n\t"hello": "wor\\$ld"\n\\}');
+    expect([chosen("|", "[]", usual), chosen("|", "{}", usual)]).toEqual(["[$1]", "{$1}"]);
+  });
+
+  test("the addresses of schemas, whatever the schema", () => {
+    const all = '"https://json-schema.org/draft-07/schema#" "http://example.com/mine.json"';
+    expect(labels('{ "$schema": | }')).toBe(all);
+    expect(labels('{ "$schema": "h|', '{"type":"object"}')).toBe(all);
+    expect(labels('{ "a": { "$schema": | } }')).toBe("");
+  });
+});
+
+describe("without a schema", () => {
+  test("keys of objects in like places", () => {
+    for (const [marked, label, out] of [
+      ['[ { "name": 1, "age": 4 }, { | }', "name", '[ { "name": 1, "age": 4 }, { "name" }'],
+      ['[ { "name": 1, "age": 4 }, { "| }', "age", '[ { "name": 1, "age": 4 }, { "age"'],
+      ['[ { "name": 1, "age": 4 }, { "n|": 1 }', "age", '[ { "name": 1, "age": 4 }, { "age": 1 }'],
+      [
+        '{ "a": { "x": 1 }, "b": { "a": { | } } }',
+        "x",
+        '{ "a": { "x": 1 }, "b": { "a": { "x" } } }',
+      ],
+      ['{ "$sc| }', "$schema", '{ "\\$schema": $1'],
+      ['[ { "$\\\\}": 1 }, { | }', "$\\}", '[ { "$\\\\}": 1 }, { "\\$\\\\\\\\\\}" }'],
+    ] as [string, string, string][]) {
+      expect(chosen(marked, label)).toBe(out);
+    }
+    // A word without its quotes is proposed with them, and the next letter may change it.
+    const { items, incomplete } = completeJson(parseJson("{ wor }"), 5);
+    expect([items.map((c) => c.label).join(" "), `${incomplete}`]).toEqual([
+      '$schema "wor"',
+      "true",
+    ]);
+  });
+
+  test("values of the same key, and the other of true and false", () => {
+    for (const [marked, all] of [
+      ['[ { "name": "John" }, { "name": |', '"John"'],
+      ['[ { "d": { "k": 1, "d": true } }, { "d": |', "{} true false"],
+      ['[ { "d": "foo" }, { "d": "bar" }, { "d": "|" } ]', '"foo" "bar"'],
+      ['[ { "d": "foo" }, { "d": "xoo"  | } ]', ""],
+      ['[ { "l": ["a", [1]] }, { "l": [ | ] } ]', '"a" []'],
+      ['[ "a", "b", | ]', '"a" "b"'],
+      ['[ "a", "b"| ]', '"a"'],
+      ["|", "Empty object Empty array"],
+    ] as [string, string][]) {
+      expect(`${marked}: ${labels(marked)}`).toBe(`${marked}: ${all}`);
+    }
+    expect(chosen('[ { "d": "foo" }, { "d": |\n"e": 1 } ]', '"foo"')).toBe(
+      '[ { "d": "foo" }, { "d": "foo",\n"e": 1 } ]',
+    );
+  });
+});

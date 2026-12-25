@@ -1,0 +1,150 @@
+// code-json (internal): values and properties as the text that completion puts in, a snippet with places for the caret. What
+// is chosen for a property, and when the caret waits there, is taken from vscode-json-languageservice (MIT).
+
+import { printed } from "../syntax/print";
+import { quoted } from "../syntax/strings";
+import { ARRAY, EMPTY, JsonTree, NONE, OBJECT, TEXT } from "../syntax/tree";
+import { JsonPlace, JsonSchema } from "../schema/schema";
+
+const SPECIAL = new RegExp("[\\\\$}]", "g");
+const STOPS = new RegExp("\\$\\{\\d+:([^}]+)\\}|\\$\\d+", "g");
+
+/** `text` with nothing in it that is one of a snippet's signs. */
+export function plain(text: string): string {
+  return text.replace(SPECIAL, "\\$&");
+}
+
+/** `text` as an item of `depth` lists, one in the other: each on lines of its own. */
+function wrapped(text: string, depth: i64): string {
+  let out = text;
+  for (let i: i64 = 0; i < depth; i++) {
+    out = `[\n\t${out.replaceAll("\n", "\n\t")}\n]`;
+  }
+  return out;
+}
+
+/** A value of a schema: `{}` and `[]` with the caret in them. */
+export function insertOf(tree: JsonTree, node: i64, depth: i64 = 0): string {
+  const text = printed(tree, node, "\t");
+  if (depth === 0 && (text === "{}" || text === "[]")) {
+    return text === "{}" ? "{$1}" : "[$1]";
+  }
+  return plain(wrapped(text, depth));
+}
+
+/** How a value is named: on one line. */
+export function labelOf(tree: JsonTree, node: i64, depth: i64 = 0): string {
+  return "[".repeat(depth) + printed(tree, node) + "]".repeat(depth);
+}
+
+/** The body of one of `defaultSnippets`: it has a snippet's signs itself, and a string that begins with "^" goes in without quotes. */
+export function insertOfBody(tree: JsonTree, node: i64, depth: i64 = 0): string {
+  const words = (text: string): string => text.startsWith("^") ? text.slice(1) : quoted(text);
+  return wrapped(printed(tree, node, "\t", words), depth);
+}
+
+/** The body with the words that its places suggest. */
+export function labelOfBody(tree: JsonTree, node: i64, depth: i64 = 0): string {
+  return labelOf(tree, node, depth).replace(STOPS, "$1");
+}
+
+/** A value that may be meant: all of it is selected, to be typed over. */
+function insertOfGuess(place: JsonPlace, node: i64): string {
+  const { tree } = place;
+  if (tree.is(node, TEXT)) {
+    return `"\${1:${plain(quoted(tree.string(node)).slice(1, -1))}}"`;
+  }
+  return tree.is(node, OBJECT) || tree.is(node, ARRAY)
+    ? insertOf(tree, node)
+    : `\${1:${tree.is(node, EMPTY) ? "null" : printed(tree, node)}}`;
+}
+
+/** The first type that rule `id` names. "" when it names none. */
+export function typeOf(schema: JsonSchema, id: i64): string {
+  const place = schema.said(id, "type");
+  if (place === null) {
+    return "";
+  }
+  const { tree, node } = place;
+  return tree.string(tree.is(node, ARRAY) ? tree.first(node) : node);
+}
+
+/** The value that belongs to a property when nothing but its type is known; "" when that isn't known either. */
+function valueByType(schema: JsonSchema, id: i64): string {
+  const type = typeOf(schema, id);
+  const kind =
+    type !== ""
+      ? type
+      : schema.said(id, "properties") !== null
+        ? "object"
+        : schema.said(id, "items") !== null ? "array" : "";
+  switch (kind) {
+    case "boolean":
+      return "$1";
+    case "string":
+      return '"$1"';
+    case "object":
+      return "{$1}";
+    case "array":
+      return "[$1]";
+    case "number":
+    case "integer":
+      return "${1:0}";
+    case "null":
+      return "${1:null}";
+    default: {
+      const one = schema.said(id, "oneOf");
+      return one !== null && one.tree.first(one.node) >= 0 ? "$1" : "";
+    }
+  }
+}
+
+/** The value for a property that follows rule `id`: the only one it can have, or where the caret waits; "" when nothing is known. */
+function valueFor(schema: JsonSchema, id: i64): string {
+  let value = "";
+  let count: i64 = 0;
+  const snippets = schema.said(id, "defaultSnippets");
+  if (snippets !== null && snippets.tree.is(snippets.node, ARRAY)) {
+    const { tree, node } = snippets;
+    count += tree.size(node);
+    const body = count === 1 ? tree.get(tree.first(node), "body") : NONE;
+    value = body >= 0 ? insertOfBody(tree, body) : "";
+  }
+  const guess = (keyword: string) => {
+    const place = schema.said(id, keyword);
+    if (place === null) {
+      return;
+    }
+    const list = keyword === "enum" || keyword === "examples";
+    const size = list ? place.tree.size(place.node) : 1;
+    const first = list ? place.tree.first(place.node) : place.node;
+    if (value === "" && first >= 0 && (size === 1 || keyword === "examples")) {
+      value = insertOfGuess(place, first);
+    }
+    count += size;
+  };
+  guess("enum");
+  guess("const");
+  guess("default");
+  guess("examples");
+  return count === 0 ? valueByType(schema, id) : count > 1 || value === "" ? "$1" : value;
+}
+
+/** A property as it is put in. `withValue`: it has none yet. `rule`: what its value has to follow, NONE when that isn't known. */
+export function insertOfProperty(
+  name: string,
+  schema: JsonSchema | null,
+  rule: i64,
+  withValue: bool,
+  comma: string,
+): string {
+  const key = plain(quoted(name));
+  if (!withValue) {
+    return key;
+  }
+  if (schema === null || rule < 0) {
+    return `${key}: $1${comma}`;
+  }
+  const value = valueFor(schema, rule);
+  return value === "" ? key : `${key}: ${value}${comma}`;
+}
