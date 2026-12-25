@@ -223,11 +223,20 @@ void vui_utf8(uint32_t c, char *into) {
   if (c >= 0x80) into[n++] = (char)(0x80 | (c & 0x3F));
   into[n] = 0;
 }
+static uint32_t symbol(uint32_t mods, void *event) {
+  XKeyEvent e = *(XKeyEvent *)event;
+  char latin[8];
+  KeySym sym = 0;
+  e.state = mods;
+  x_XLookupString(&e, latin, sizeof latin, &sym, NULL);
+  return (uint32_t)sym;
+}
 static void on_key(vui_window *w, XKeyEvent *e) {
   int32_t code = (int32_t)e->keycode - 8; // evdev's, as every X server today has it
   char text[256] = "", latin[8];
   int on = e->type == KeyPress, typed = vui_x11_text_typed(w, e, text, sizeof text);
   if (typed == 2) return;
+  if (on) vui_key_symbols(code, e->state, symbol, e);
   if (on && !typed) {
     KeySym sym = 0;
     x_XLookupString(e, latin, sizeof latin, &sym, NULL);

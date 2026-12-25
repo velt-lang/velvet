@@ -92,6 +92,21 @@ int main(void) {
   HOLDS(x == w->x + 3 && y == w->y + 20);
   *of(w) = was, scale = before;
 
+  // What is printed on a key, by the server's layout.
+  char german[64];
+  snprintf(german, sizeof german, "setxkbmap -display %s de 2>/dev/null", DisplayString(display));
+  if (!system(german)) {
+    vui_told_keyboard(w, 1);
+    settle_all();
+    take_told();
+    vui_event e = {0};
+    send(w, (XEvent){.xkey = {.type = KeyPress, .display = display, .root = root, .keycode = (unsigned)vui_code_of('Y') + 8,
+                              .state = ControlMask, .same_screen = True}});
+    while ((e = vui_next_event()).kind && e.kind != VUI_KEY) {}
+    HOLDS(e.kind == VUI_KEY && e.a == 'Y' && e.x == 'z' && e.y == 'Z' && (e.c & 15) == 2);
+    told[0] = 0;
+  }
+
   // The server goes: each window is told once, and the loop goes on.
   if (x_XSetIOErrorExitHandler) {
     send_to(server, SIGKILL);
