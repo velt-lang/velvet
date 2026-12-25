@@ -3,7 +3,7 @@
 #   --read <log> <velt> <program> <run> <step> <exit code> <seconds>   one line of TSV from what `velt … --timings` printed
 #   --head                                                             the names of its columns
 #   <a.tsv> [b.tsv …]                                                  one table, the compilers below each other for each step
-# In the table are the seconds of the faster run, and by how many percent the slower one took longer. The memory is the most that
+# In the table are the seconds of the best run and the median of all (of two, the slower one); the rest is of the best. The memory is the most that
 # the compiler had taken by the end of the check, of lowering (with the optimizer) and of all; not zig's, clang's or the linker's.
 use strict; use warnings;
 my @columns = qw(velt program run step code seconds cpu check rounds over lower code_s link peak_check peak_lower peak functions cached std_lines our_lines);
@@ -53,15 +53,15 @@ sub table {
       push @{ $rows{$key}{$r{velt}} }, \%r;
     }
   }
-  my @names = ('program', 'step', 'velt', 's', 'apart', 'check', 'rounds', 'over', 'lower', 'code', 'link', 'GB check', 'GB lower', 'GB', 'functions', 'cached', 'std', 'ours');
+  my @names = ('program', 'step', 'velt', 's', 'median', 'check', 'rounds', 'over', 'lower', 'code', 'link', 'GB check', 'GB lower', 'GB', 'functions', 'cached', 'std', 'ours');
   my @out = (\@names);
   for my $key (@order) {
     for my $velt (@velts) {
       my @runs = sort { $a->{seconds} <=> $b->{seconds} } @{ $rows{$key}{$velt} // next };
-      my ($r, $last) = @runs[0, -1];
+      my ($r, $middle) = @runs[0, int(@runs / 2)];
       my $gb = sub { length $r->{$_[0]} ? sprintf('%.2f', $r->{$_[0]} / 1024) : '' };
       push @out, [split(/\t/, $key), $velt, $r->{seconds} . ($r->{code} ? ' REFUSED' : ''),
-        @runs > 1 && $r->{seconds} > 0 ? sprintf('%.0f %%', 100 * ($last->{seconds} / $r->{seconds} - 1)) : '',
+        @runs > 1 ? $middle->{seconds} : '',
         @$r{qw(check rounds over lower code_s link)}, $gb->('peak_check'), $gb->('peak_lower'), $gb->('peak'), @$r{qw(functions cached std_lines our_lines)}];
     }
   }

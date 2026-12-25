@@ -4,8 +4,8 @@
 # (target/build-times-<version>.tsv), to be laid beside another compiler's: scripts/build-times.pl <a.tsv> <b.tsv>.
 #
 # For each program, one after the other: a FIRST build, with an empty VELT_HOME and no target folder; the same AGAIN; one after a
-# changed line of its OWN; one after a changed line of CORE; and `velt check` alone. All of it twice where the first build took less
-# than $TWICE (120) seconds: the table has the faster one, and how far the other was from it.
+# changed line of its OWN; one after a changed line of CORE; and `velt check` alone. The first build $RUNS (3) times, what comes after
+# it twice where that took less than $TWICE (120) seconds and once otherwise. The table has the best and the median.
 #
 # $TREE (this checkout) is the repository whose commit $COMMIT (HEAD) is built, in a copy: nothing is changed in it. The copies and
 # their VELT_HOME are in a folder of our own in $TMPDIR, which goes at the end. The C compiler that Velt would fetch into an empty
@@ -59,17 +59,18 @@ for program in "$@"; do
   line=$(programs | grep "^$program |") || { echo "build-times: no program is called $program" >&2; exit 2; }
   folder=$(part "$line" 2); file=$(part "$line" 3); [ "$file" != - ] || file=
   read -ra more <<< "$(part "$line" 7)"
-  for run in 1 2; do
+  for ((run = 1; run <= ${RUNS:-3}; run++)); do
     copy=$work/$program-$run; export VELT_HOME=$work/home-$program-$run; mkdir -p "$copy" "$VELT_HOME"
     git -C "$tree" archive "$commit" | tar -xf - -C "$copy"; ln -s "$tree/third_party" "$copy/third_party"
     build=(build ${file:+"$file"} --timings ${more[@]+"${more[@]}"}); began=$SECONDS
     step first "${build[@]}"; took=$((SECONDS - began))
-    step again "${build[@]}"
-    change "$copy/$(part "$line" 4)" "$(part "$line" 5)" "$(part "$line" 6)"; step own "${build[@]}"
-    change "$copy/$(part "$core" 1)" "$(part "$core" 2)" "$(part "$core" 3)"; step core "${build[@]}"
-    [ ${#more[@]} -gt 0 ] || step check check ${file:+"$file"} -v
+    if [ $run = 1 ] || { [ $run = 2 ] && [ $took -lt "${TWICE:-120}" ]; }; then
+      step again "${build[@]}"
+      change "$copy/$(part "$line" 4)" "$(part "$line" 5)" "$(part "$line" 6)"; step own "${build[@]}"
+      change "$copy/$(part "$core" 1)" "$(part "$core" 2)" "$(part "$core" 3)"; step core "${build[@]}"
+      [ ${#more[@]} -gt 0 ] || step check check ${file:+"$file"} -v
+    fi
     rm -rf "$copy" "$VELT_HOME"
-    [ $took -lt "${TWICE:-120}" ] || break
   done
 done
 { cat "$out.head"; perl "$here/build-times.pl" --head; cat "$out.part"; } > "$out"; rm "$out.part" "$out.head"

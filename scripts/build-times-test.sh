@@ -50,10 +50,10 @@ one refused.log new kit 1 first 1 309
 is "one that is refused" "$(of code) $(of seconds) $(of check) $(of rounds) $(of lower)$(of functions)" "1 309.0 28.5 2 "
 : > empty.log; one empty.log new kit 1 again 0 0.24
 is "one that says nothing" "$(of seconds) $(of check)$(of rounds)$(of peak)" "0.2 "
-{ perl "$read" --head; perl "$read" --read build.log pin hearth 1 first 0 50; perl "$read" --read build.log pin hearth 2 first 0 40; } > pin.tsv
+{ perl "$read" --head; perl "$read" --read build.log pin hearth 1 first 0 50; perl "$read" --read build.log pin hearth 2 first 0 40; perl "$read" --read build.log pin hearth 3 first 0 41; } > pin.tsv
 { perl "$read" --head; perl "$read" --read refused.log new hearth 1 first 1 60; } > new.tsv
 perl "$read" pin.tsv new.tsv > table.txt
-is "the faster of two runs, and how far the other was" "$(awk '$3 == "pin" { print $1, $2, $4, $5, $6 }' table.txt)" "hearth first 40.0 25 %"
+is "the best of three runs, and the median" "$(awk '$3 == "pin" { print $1, $2, $4, $5 }' table.txt)" "hearth first 40.0 41.0"
 is "another compiler stands below it, and says that it refused" "$(awk 'NR == 3 { print $1, $2, $3, $4, $5 }' table.txt)" "hearth first new 60.0 REFUSED"
-is "memory in GB" "$(awk 'NR == 2 { print $13, $14, $15 }' table.txt)" "2.14 3.00 5.40"
+is "memory in GB" "$(awk 'NR == 2 { print $12, $13, $14 }' table.txt)" "2.14 3.00 5.40"
 exit $bad
