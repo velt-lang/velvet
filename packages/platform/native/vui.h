@@ -30,7 +30,9 @@ enum {
   // The close button: the program decides. Also once for every window when the display server goes (Linux): that one can't
   // be refused, nothing is drawn after it, and the program should save what it can and end.
   VUI_CLOSE = 8,
-  VUI_FRAME = 9,        // the display is ready for a frame asked for; x: its time, y: the interval (s)
+  // The display is ready for a frame asked for; x: its time, y: the interval (s). One more comes, not asked for, when a
+  // window that nobody saw comes into sight.
+  VUI_FRAME = 9,
   VUI_MOUSE_LEAVE = 10, // the pointer left the content
   // The text being composed is now `text` (empty: none), a to b of it selected; the part x to y of
   // it is being converted, c to d of the program's text gives way to it (-1: no such part).
@@ -89,6 +91,7 @@ enum {
   // text, and nothing else in the window counts, has changed since that update, sent or not, and never moves the places. It
   // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
   // typed: it goes into the field and nowhere else, into no log either.
+  // With VUI_ASK_SELECT b says the same, for its places; 0: the adapter doesn't know.
   VUI_ASK = 32
 };
 // As the bits HEARD_CAN_… in native/common/heard.h, and two more.

@@ -1,0 +1,484 @@
+// A text of another package, for a screen reader: they hear what a field would have them hear, and change it the same way.
+
+import { Can, Heard, Reader } from "velvet-a11y";
+import { EditCommand, TextRange } from "velvet-platform";
+import { describe, expect, it } from "velt/test";
+import { heardText, inWindow, nodeOf } from "../src/heard";
+import {
+  Clip,
+  Custom,
+  customElement,
+  elements,
+  LetterPlace,
+  nextTextId,
+  Place,
+  RowBox,
+  RowLine,
+  RowLines,
+  RowPlace,
+  Rows,
+  signal,
+  Stage,
+  Tag,
+  TextClient,
+  TextInput,
+} from "../src/lib";
+import { Paragraphs } from "../src/paragraphs";
+import { Box } from "../src/ref";
+import { TextNodes } from "../src/text-nodes";
+import { find, leavesNothing, Random } from "./help";
+
+/** Letters of one width, all in one line. */
+class Grid implements RowLines {
+  readonly lines: readonly RowLine[] = [{ start: 0, top: 0.0, height: 10.0 }];
+
+  letter(from: i64, to: i64): LetterPlace {
+    return { x: (from as f64) * 5.0, width: ((to - from) as f64) * 5.0 };
+  }
+}
+
+const GRID = new Grid();
+
+/** An editor as small as can be. It tells of the paragraphs in view, and of those with the ends of the selection. */
+class Paper implements TextClient {
+  readonly id: i64 = nextTextId();
+  readOnly: bool = false;
+  readonly input: TextInput | null = null;
+  readonly seat: Box | null = null;
+  readonly placeholder: string = "Write";
+  readonly multiline: bool = true;
+  secret: bool = false;
+  composes: bool = false;
+  edits: i64 = 0;
+  all: string[];
+  /** The paragraphs that are seen, from here on. */
+  top: i64 = 0;
+  view: i64 = 100;
+  anchorPlace: RowPlace = { row: 0, at: 0 };
+  headPlace: RowPlace = { row: 0, at: 0 };
+  awake: string = "";
+  /** How often it was asked what it tells of. */
+  asked: i64 = 0;
+
+  constructor(all: string[]) {
+    this.all = all;
+  }
+
+  get rows(): i64 {
+    return this.all.length;
+  }
+
+  get told(): readonly Rows[] {
+    this.asked += 1;
+    const end = this.top + this.view;
+    const found: Rows[] = [{ from: this.top, to: end < this.rows ? end : this.rows }];
+    for (const { row } of [this.anchorPlace, this.headPlace]) {
+      if (!found.some((r) => row >= r.from && row < r.to)) {
+        found.push({ from: row, to: row + 1 });
+      }
+    }
+    return found.sort((a, b) => (a.from - b.from) as f64);
+  }
+
+  row(row: i64): string {
+    return this.all[row];
+  }
+
+  boxOf(row: i64): RowBox {
+    return { x: 2.0, y: ((row - this.top) as f64) * 10.0, width: 96.0, height: 10.0 };
+  }
+
+  linesOf(row: i64): RowLines | null {
+    return GRID;
+  }
+
+  selectAt(from: RowPlace, to: RowPlace): void {
+    [this.anchorPlace, this.headPlace] = [from, to];
+  }
+
+  replaceAt(from: RowPlace, to: RowPlace, text: string): bool {
+    const came = (
+      this.all[from.row].slice(0, from.at) + text + this.all[to.row].slice(to.at)
+    ).split("\n");
+    const end = came[came.length - 1].length - (this.all[to.row].length - to.at);
+    this.all = [...this.all.slice(0, from.row), ...came, ...this.all.slice(to.row + 1)];
+    this.edits += 1;
+    const head: RowPlace = { row: from.row + came.length - 1, at: end };
+    this.selectAt(head, head);
+    if (this.top >= this.rows) {
+      this.top = this.rows - 1;
+    }
+    return true;
+  }
+
+  type(text: string, replace: TextRange | null): void {
+    const back =
+      this.anchorPlace.row > this.headPlace.row ||
+      (this.anchorPlace.row === this.headPlace.row && this.anchorPlace.at > this.headPlace.at);
+    const [from, to] =
+      back ? [this.headPlace, this.anchorPlace] : [this.anchorPlace, this.headPlace];
+    const _ = this.replaceAt(from, to, text);
+  }
+
+  compose(
+    text: string,
+    selection: TextRange,
+    clause: TextRange | null,
+    replace: TextRange | null,
+  ): void {}
+
+  edit(command: EditCommand, clip: Clip, menu: bool): void {}
+
+  paste(text: string | null): void {}
+
+  wake(on: bool): void {
+    this.awake += on ? "+" : "-";
+  }
+}
+
+class Shows extends Custom {
+  #paper: Paper | null = null;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  override set(name: string, value: any): bool {
+    if (name !== "paper") {
+      return false;
+    }
+    this.#paper = value === undefined ? null : value as Paper;
+    return true;
+  }
+
+  override textClient(): TextClient | null {
+    return this.#paper;
+  }
+}
+
+const SHOWS = new Tag("paper-test", (place) => new Shows(place));
+
+/** An element with `paper` that has the focus, and somebody who listens. */
+class Listening {
+  readonly s: Stage;
+  readonly reader: Reader = new Reader();
+  readonly paper: Paper;
+
+  constructor(paper: Paper, other: Paper = paper) {
+    const which = signal(false);
+    this.paper = paper;
+    this.which = which;
+    this.s = new Stage(
+      100.0,
+      100.0,
+      1.0,
+      () => customElement(
+        SHOWS,
+        ["paper", "focusable", "autoFocus", "role", "label", "style"],
+        [
+          which.value ? other : paper,
+          true,
+          true,
+          "textbox",
+          "Code",
+          { width: 100.0, height: 50.0 },
+        ] as any[],
+        [],
+        null,
+      ),
+    );
+    this.s.frame();
+    this.s.listened(true);
+    this.hear();
+  }
+
+  readonly which: { value: bool };
+
+  /** The next frame: who listens has all that one hears who begins to now. */
+  hear(): void {
+    elements.dirty = true;
+    this.s.update();
+    this.s.frame();
+    this.reader.take(this.s.told() ?? []);
+    expect(heardText(this.reader)).toBe(this.s.heard());
+    expect(inWindow(this.reader.boxes())).toBe(this.s.heardBoxes());
+  }
+
+  get node(): i64 {
+    return nodeOf(find(this.s, "Code"));
+  }
+
+  lines(): Heard[] {
+    const all: Heard[] = [];
+    for (const child of this.reader.nodes.get(this.node)?.children ?? []) {
+      const h = this.reader.nodes.get(child);
+      if (h !== undefined) {
+        all.push(h);
+      }
+    }
+    return all;
+  }
+
+  get text(): string {
+    return this.lines().map((h) => h.text).join("|");
+  }
+
+  /** What is selected, as "paragraph:place", from where that began. */
+  get selected(): string {
+    const [all, own] = [this.reader.nodes, this.reader.nodes.get(this.node)];
+    return own === undefined
+      ? "none"
+      : `${all.get(own.anchor)?.text ?? "?"}:${own.anchorAt} ${all.get(own.caret)?.text ?? "?"}:${own.caretAt}`;
+  }
+
+  replace(x: f64, y: f64, text: string, which: i32 = this.reader.number as i32): bool {
+    return this.s.ask(this.node, "replace", { which, x, y, text });
+  }
+}
+
+const some = (count: i64): string[] => Array.from({ length: count }, (_, i) => `line ${i}`);
+
+describe("a text of another package, for a screen reader", () => {
+  it("is told as it is typed, letter by letter", () => {
+    leavesNothing(() => {
+      const l = new Listening(new Paper(["one", "two"]));
+      const said = [l.text];
+      for (const letter of ["a", "b", "\n", "c"]) {
+        l.s.text(letter);
+        l.hear();
+        said.push(l.text);
+      }
+      expect(said.join(" / ")).toBe("one|two / aone|two / abone|two / ab|one|two / ab|cone|two");
+      expect(l.selected).toBe("cone:1 cone:1");
+      l.s.dispose();
+    });
+  });
+
+  it("is told what is selected, also when nothing else is another", () => {
+    const l = new Listening(new Paper(["one", "two"]));
+    l.paper.selectAt({ row: 0, at: 1 }, { row: 1, at: 2 });
+    l.hear();
+    expect(l.selected).toBe("one:1 two:2");
+    l.s.dispose();
+  });
+
+  it("says where its letters are, and in which line", () => {
+    const l = new Listening(new Paper(["one", "two"]));
+    const [_, two] = l.lines();
+    expect([two.x, two.y, two.width, two.height].join()).toBe("2,10,96,10");
+    expect(two.places.join()).toBe("0,5,5,5,10,5");
+    expect(two.lines.join()).toBe("0");
+    l.s.dispose();
+  });
+
+  it("does what they ask of the text", () => {
+    const l = new Listening(new Paper(["one", "two"]));
+    const can: i32 = l.reader.nodes.get(l.node)?.can ?? 0;
+    expect((can & Can.SetText) !== 0 && (can & Can.Select) !== 0).toBe(true);
+    expect(l.s.ask(l.node, "select", { x: 1.0, y: 5.0 })).toBe(true);
+    l.hear();
+    expect(l.selected).toBe("one:1 two:1");
+    expect(l.replace(2.0, 5.0, "X")).toBe(true);
+    l.hear();
+    expect(l.text).toBe("onXwo");
+    // They heard another text than this one.
+    expect(l.replace(0.0, 1.0, "Y", (l.reader.number as i32) - 1)).toBe(false);
+    expect(l.replace(0.0, 9.0, "Y")).toBe(false);
+    // From the first of several paragraphs to the last.
+    for (const text of ["one\ntwo\nthree", "all\nnew"]) {
+      expect(l.s.ask(l.node, "setText", { text })).toBe(true);
+    }
+    l.hear();
+    expect(l.text).toBe("all|new");
+    l.paper.composes = true;
+    expect(l.replace(0.0, 1.0, "Y")).toBe(false);
+    expect(l.s.ask(l.node, "select", { x: 0.0, y: 1.0 })).toBe(false);
+    l.paper.composes = false;
+    l.paper.readOnly = true;
+    expect(l.replace(0.0, 1.0, "Y")).toBe(false);
+    expect(l.s.ask(l.node, "setText", { text: "no" })).toBe(false);
+    expect(l.text).toBe("all|new");
+    l.s.dispose();
+  });
+
+  it("tells of a part of a long one, and what they ask is counted in that part", () => {
+    const paper = new Paper(some(1000));
+    paper.top = 500;
+    paper.view = 3;
+    const l = new Listening(paper);
+    expect(l.text).toBe("line 0|line 500|line 501|line 502");
+    const was = l.reader.nodes.get(l.node)?.children.slice() ?? [];
+    // Of all of it they heard too little to say what it is to be.
+    expect(l.s.ask(l.node, "setText", { text: "gone" })).toBe(false);
+    expect(paper.rows).toBe(1000);
+    // "line 0" and a newline are before it.
+    expect(l.replace(7.0, 11.0, "LINE")).toBe(true);
+    expect(paper.row(500)).toBe("LINE 500");
+    paper.selectAt({ row: 501, at: 0 }, { row: 501, at: 0 });
+    l.hear();
+    expect(l.text).toBe("LINE 500|line 501|line 502");
+    // Scrolled since they heard it: the same places are in other paragraphs now.
+    paper.top = 501;
+    expect(l.replace(0.0, 1.0, "X")).toBe(false);
+    l.hear();
+    expect(l.text).toBe("line 501|line 502|line 503");
+    // Those that are told still are the same nodes.
+    const now = l.reader.nodes.get(l.node)?.children ?? [];
+    expect(now.slice(0, 2).join()).toBe(was.slice(2).join());
+    l.s.dispose();
+  });
+
+  it("loses nothing that they never heard of: what spans a gap is refused", () => {
+    const paper = new Paper(some(1000));
+    paper.top = 500;
+    paper.view = 3;
+    const l = new Listening(paper);
+    expect(l.text).toBe("line 0|line 500|line 501|line 502");
+    // The newline behind "line 0" stands for 500 paragraphs.
+    expect(l.replace(6.0, 7.0, " ")).toBe(false);
+    expect(l.replace(0.0, 30.0, "")).toBe(false);
+    expect(paper.rows).toBe(1000);
+    // What is typed next would take the place of all that is selected.
+    expect(l.s.ask(l.node, "select", { x: 6.0, y: 7.0 })).toBe(false);
+    expect(l.s.ask(l.node, "select", { x: 7.0, y: 6.0 })).toBe(false);
+    // Between two that stand one after the other it is a newline.
+    expect(l.replace(15.0, 16.0, " ")).toBe(true);
+    expect(paper.row(500)).toBe("line 500 line 501");
+    l.s.dispose();
+  });
+
+  it("has two parts that meet as one", () => {
+    const paper = new Paper(some(1000));
+    paper.top = 1;
+    paper.view = 2;
+    const l = new Listening(paper);
+    expect(l.text).toBe("line 0|line 1|line 2");
+    expect(l.replace(6.0, 7.0, " ")).toBe(true);
+    expect(paper.row(0)).toBe("line 0 line 1");
+    l.s.dispose();
+  });
+
+  it("doesn't select in another paragraph when it was scrolled since they heard it", () => {
+    const paper = new Paper(some(1000));
+    paper.view = 3;
+    const l = new Listening(paper);
+    // (They heard its beginning, which isn't all of it.)
+    expect(l.s.ask(l.node, "setText", { text: "gone" })).toBe(false);
+    expect(paper.rows).toBe(1000);
+    const which = l.reader.number as i32;
+    paper.top = 1;
+    l.hear();
+    expect(l.s.ask(l.node, "select", { which, x: 7.0, y: 9.0 })).toBe(false);
+    paper.top = 0;
+    expect(l.s.ask(l.node, "select", { which: l.reader.number as i32, x: 7.0, y: 9.0 })).toBe(
+      false,
+    );
+    l.hear();
+    expect(l.s.ask(l.node, "select", { which: l.reader.number as i32, x: 7.0, y: 9.0 })).toBe(true);
+    l.hear();
+    expect(l.selected).toBe("line 1:0 line 1:2");
+    l.s.dispose();
+  });
+
+  it("is another one when the element has another", () => {
+    leavesNothing(() => {
+      const l = new Listening(new Paper(["one"]), new Paper(["other", "text"]));
+      l.which.value = true;
+      l.hear();
+      expect(l.text).toBe("other|text");
+      l.which.value = false;
+      l.hear();
+      expect(l.text).toBe("one");
+      l.s.dispose();
+    });
+  });
+
+  it("is forgotten when the element has another, with the nodes of its paragraphs", () => {
+    const l = new Listening(new Paper(["one", "two"]), new Paper(["other"]));
+    const [id, nodes, told] = [find(l.s, "Code"), new TextNodes(), new Paragraphs()];
+    const into: i64[] = [];
+    nodes.fill(id, l.paper, into);
+    nodes.lines(told, 1 as i32, (_) => {});
+    expect(into.map((n) => nodes.at(n)?.row ?? -1).join()).toBe("0,1");
+    l.which.value = true;
+    l.hear();
+    nodes.lines(told, 2 as i32, (_) => {});
+    expect(into.map((n) => nodes.at(n)?.row ?? -1).join()).toBe("-1,-1");
+    expect(nodes.hasLines).toBe(false);
+    l.s.dispose();
+  });
+
+  it("is told that the window has no keyboard when it gets the focus there", () => {
+    const paper = new Paper(["one"]);
+    const s = new Stage(
+      100.0,
+      100.0,
+      1.0,
+      () => customElement(
+        SHOWS,
+        ["paper", "focusable", "label"],
+        [paper, true, "Code"] as any[],
+        [],
+        null,
+      ),
+    );
+    s.frame();
+    s.active = false;
+    expect(s.ask(nodeOf(find(s, "Code")), "focus")).toBe(true);
+    expect(paper.awake).toBe("-");
+    s.active = true;
+    expect(paper.awake).toBe("-+");
+    s.dispose();
+  });
+
+  it("isn't asked for each paragraph what it tells of", () => {
+    const l = new Listening(new Paper(some(80)));
+    l.s.text("a");
+    l.paper.asked = 0;
+    elements.dirty = true;
+    l.s.update();
+    l.s.frame();
+    l.reader.take(l.s.told() ?? []);
+    expect(l.paper.asked <= 2).toBe(true);
+    l.s.dispose();
+  });
+
+  it("comes to the same as for who begins to listen, whatever is done to it", () => {
+    leavesNothing(() => {
+      const random = new Random(5);
+      const paper = new Paper(some(30));
+      paper.view = 4;
+      const l = new Listening(paper, new Paper(["x", "y"]));
+      const place = (): RowPlace => {
+        const row = random.below(paper.rows);
+        return { row, at: random.below(paper.row(row).length + 1) };
+      };
+      for (let i = 0; i < 300; i++) {
+        switch (random.below(7)) {
+          case 0:
+            l.s.text(["a", "\n", "bc\nd", ""][random.below(4)]);
+            break;
+          case 1:
+            paper.top = random.below(paper.rows);
+            break;
+          case 2:
+            paper.selectAt(place(), place());
+            break;
+          case 3:
+            paper.view = random.below(6) + 1;
+            break;
+          case 4:
+            l.which.value = !l.which.value;
+            break;
+          default: {
+            const [x, y] = [random.below(20) as f64, random.below(30) as f64];
+            const done = l.replace(x, y, ["", "q", "r\ns"][random.below(3)]);
+            expect(done && x > y).toBe(false);
+          }
+        }
+        l.hear();
+      }
+      l.s.dispose();
+    });
+  });
+});
