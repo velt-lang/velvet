@@ -1,0 +1,523 @@
+// levels (tests): `sow`, a wood from one rule: where its things stand, what moves them and what doesn't, and rules that can't be.
+
+import { describe, expect, it } from "velt/test";
+import { LIMITS } from "../src/limits";
+import { Corner, Outline } from "../src/outline";
+import { amountAt, Painted } from "../src/painted";
+import { scattered, sow, Sown } from "../src/sow";
+import { checked, SowRule } from "../src/sow-rule";
+import { Chance } from "./chance";
+import { growth } from "./growth";
+
+const FLAT = (_x: f64, _z: f64, _near: f64): f64 | null => 0.0;
+
+function box(x0: f64, z0: f64, x1: f64, z1: f64): Corner[] {
+  return [
+    [x0, z0],
+    [x1, z0],
+    [x1, z1],
+    [x0, z1],
+  ];
+}
+
+const WOOD: SowRule = {
+  area: box(0.0, 0.0, 80.0, 60.0),
+  of: { oak: 3.0, birch: 1.0 },
+  each: 9.0,
+  apart: 2.0,
+  seed: 7,
+};
+
+/** Each thing as a text: its place, and with `whole` all else that is said of it. */
+function texts(s: Sown, whole: bool = true): string[] {
+  return s.x.map(
+    (x, i) =>
+      whole
+        ? `${x} ${s.y[i]} ${s.z[i]} ${s.kinds[s.which[i]]} ${s.turns[i]} ${s.sizes[i]} ${s.seeds[i]}`
+        : `${x} ${s.z[i]}`,
+  );
+}
+
+/** How near the two nearest are, each compared with each. */
+function nearest(s: { readonly x: readonly f64[]; readonly z: readonly f64[] }): f64 {
+  let least = Infinity;
+  for (let i: i64 = 0; i < s.x.length; i++) {
+    for (let k = i + 1; k < s.x.length; k++) {
+      const [dx, dz] = [s.x[i] - s.x[k], s.z[i] - s.z[k]];
+      least = Math.min(least, dx * dx + dz * dz);
+    }
+  }
+  return Math.sqrt(least);
+}
+
+function faults(rule: SowRule, most: i64 = LIMITS.sown): string {
+  const out: string[] = [];
+  const right = checked(rule, most, (value, says) => out.push(`${value} ${says}`));
+  expect(right).toBe(out.length === 0);
+  return out.join("\n");
+}
+
+describe("sow", () => {
+  it("gives the same places to the last bit on every system", () => {
+    const s = sow(
+      { ...WOOD, size: [0.8, 1.3], slope: 30.0, not: [[41.2, 12.0, 6.0]] },
+      (x, z, _near) => x * 0.25 + z * 0.125,
+    );
+    let sum = 0.0;
+    for (let i: i64 = 0; i < s.count; i++) {
+      sum += s.x[i] * 3.0 + s.y[i] * 5.0 + s.z[i] * 7.0 + s.turns[i] + s.sizes[i];
+      sum += ((s.seeds[i] * 10 + s.which[i]) as f64) * 0.5;
+    }
+    expect(`${s.count} ${sum}`).toBe("518 222676.92230727058");
+  });
+
+  it("gives as many as there is room for, all over the area and nowhere else", () => {
+    const s = sow(WOOD, FLAT);
+    // 4,800 m², one for 9.
+    expect(s.count).toBeGreaterThan(505);
+    expect(s.count).toBeLessThan(560);
+    for (let i: i64 = 0; i < s.count; i++) {
+      expect(s.x[i] >= 0.0 && s.x[i] <= 80.0 && s.z[i] >= 0.0 && s.z[i] <= 60.0).toBe(true);
+    }
+    // In each square of 20 m some 44.
+    for (let q: i64 = 0; q < 12; q++) {
+      const [x, z] = [((q % 4) * 20) as f64, ((q / 4) * 20) as f64];
+      const n =
+        s.x.filter((v, i) => v >= x && v < x + 20.0 && s.z[i] >= z && s.z[i] < z + 20.0).length;
+      expect(n).toBeGreaterThan(33);
+      expect(n).toBeLessThan(55);
+    }
+    // Both ways around, and a last corner that is the first again, are the same area.
+    expect(texts(sow({ ...WOOD, area: WOOD.area.toReversed() }, FLAT))).toEqual(texts(s));
+    expect(texts(sow({ ...WOOD, area: WOOD.area.concat([WOOD.area[0]]) }, FLAT))).toEqual(texts(s));
+  });
+
+  it("keeps all apart, whatever the rule", () => {
+    const chance = new Chance(5);
+    let few: i64 = 0;
+    for (let n: i64 = 0; n < 100; n++) {
+      const each = 0.5 + (chance.index(100) as f64) * 0.1;
+      // From nothing to as far as it may be.
+      const apart = (Math.sqrt(each) * (chance.index(101) as f64)) / 100.0;
+      const at = (): f64 => (chance.index(4000) as f64) * 0.01 - 20.0;
+      const area: Corner[] = [
+        [at(), at()],
+        [at(), at()],
+        [at(), at()],
+      ];
+      const rule: SowRule = { area, of: { a: 1.0 }, each, apart, seed: chance.index(1000) };
+      if (faults(rule) !== "") {
+        continue;
+      }
+      const s = scattered(rule);
+      few += s.x.length > 20 ? 1 : 0;
+      const outline = new Outline(area);
+      expect(s.x.every((x, i) => outline.has(x, s.z[i]))).toBe(true);
+      const least = nearest(s);
+      if (!(least >= apart)) {
+        throw new Error(`${least} and not ${apart}, for ${JSON.stringify(rule)}`);
+      }
+    }
+    expect(few).toBeGreaterThan(30);
+  });
+
+  it("is cut out of one pattern: another area moves nothing", () => {
+    const all = new Set<string>(texts(sow({ ...WOOD, area: box(-50.0, -50.0, 90.0, 90.0) }, FLAT)));
+    const chance = new Chance(3);
+    for (let n: i64 = 0; n < 30; n++) {
+      const at = (): f64 => (chance.index(12000) as f64) * 0.01 - 40.0;
+      const rule: SowRule = {
+        ...WOOD,
+        area: [
+          [at(), at()],
+          [at(), at()],
+          [at(), at()],
+        ],
+      };
+      if (faults(rule) !== "") {
+        continue;
+      }
+      const s = texts(sow(rule, FLAT));
+      const outline = new Outline(rule.area);
+      const own = [...all].filter((t) => {
+        const [x, _, z] = t.split(" ");
+        return outline.has(Number(x), Number(z));
+      });
+      expect(s.toSorted()).toEqual(own.toSorted());
+    }
+  });
+
+  it("leaves clearings free, and moves nothing beyond them", () => {
+    const all = sow(WOOD, FLAT);
+    const cleared = sow(
+      {
+        ...WOOD,
+        not: [
+          [41.2, 12.0, 6.0],
+          [70.0, 50.0, 3.0],
+        ],
+      },
+      FLAT,
+    );
+    const out = (x: f64, z: f64): bool =>
+      Math.hypot(x - 41.2, z - 12.0) >= 6.0 && Math.hypot(x - 70.0, z - 50.0) >= 3.0;
+    const t = texts(all);
+    expect(texts(cleared)).toEqual(t.filter((_, i) => out(all.x[i], all.z[i])));
+    expect(all.count - cleared.count).toBeGreaterThan(8);
+  });
+
+  it("gives each kind its share, and with other weights the same places", () => {
+    const area = box(0.0, 0.0, 300.0, 300.0);
+    const s = sow({ ...WOOD, area }, FLAT);
+    const oaks = s.which.filter((w) => s.kinds[w] === "oak").length as f64;
+    const part = oaks / (s.count as f64);
+    expect(part).toBeGreaterThan(0.735);
+    expect(part).toBeLessThan(0.765);
+    const other = sow({ ...WOOD, area, of: { fir: 1.0, birch: 1.0, none: 0.0, oak: 2.0 } }, FLAT);
+    expect(texts(other, false)).toEqual(texts(s, false));
+    expect(other.which.some((w) => other.kinds[w] === "none")).toBe(false);
+    // In whatever order they are written.
+    const turned = sow({ ...WOOD, area, of: { birch: 1.0, oak: 3.0 } }, FLAT);
+    expect(texts(turned)).toEqual(texts(s));
+  });
+
+  it("turns them, and makes them as large and of as many sorts as the rule says", () => {
+    const s = sow({ ...WOOD, size: [0.5, 2.0], sorts: 3 }, FLAT);
+    const plain = sow(WOOD, FLAT);
+    expect(texts(plain, false)).toEqual(texts(s, false));
+    expect(s.turns).toEqual(plain.turns);
+    const [least, most] = [
+      s.sizes.reduce((a, b) => Math.min(a, b), 9.0),
+      s.sizes.reduce((a, b) => Math.max(a, b), 0.0),
+    ];
+    expect(least >= 0.5 && least < 0.52 && most <= 2.0 && most > 1.98).toBe(true);
+    expect([...new Set<i64>(s.seeds)].toSorted().join()).toBe("1,2,3");
+    expect([...new Set<i64>(plain.seeds)].toSorted().join()).toBe("1,2,3,4,5,6,7,8");
+    expect(plain.sizes.every((v) => v === 1.0)).toBe(true);
+    // All around, evenly.
+    for (let q = 0.0; q < 4.0; q += 1.0) {
+      const n = s.turns.filter((t) => Math.floor((t / Math.PI) * 2.0) === q).length as f64;
+      expect(n / (s.count as f64)).toBeGreaterThan(0.2);
+    }
+  });
+
+  it("stands on the ground, and not where it is steep or ends", () => {
+    // Level up to x = 40, from there 45 degrees up to 60, and then nothing.
+    const ground = (x: f64, _z: f64, near: f64): f64 | null =>
+      x > 60.0 ? null : near < 100.0 ? Math.max(0.0, x - 40.0) : null;
+    const all = sow(WOOD, ground);
+    expect(all.x.every((x) => x <= 60.0) && all.x.some((x) => x > 59.0)).toBe(true);
+    expect(all.y.every((y, i) => y === Math.max(0.0, all.x[i] - 40.0))).toBe(true);
+    const flat = sow({ ...WOOD, slope: 44.0 }, ground);
+    expect(flat.x.every((x) => x < 40.5) && flat.x.some((x) => x > 38.0)).toBe(true);
+    // 46 degrees take it, but not where half of it would hang over the edge.
+    const steep = sow({ ...WOOD, slope: 46.0 }, ground);
+    expect(steep.x.every((x) => x < 60.0 - 0.43) && steep.x.some((x) => x > 58.0)).toBe(true);
+    // As steep along z, and across.
+    for (const [a, b] of [
+      [0.0, 1.0],
+      [0.6, 0.8],
+      [-0.8, 0.6],
+    ]) {
+      const hill = (x: f64, z: f64, _near: f64): f64 | null => x * a + z * b;
+      expect(sow({ ...WOOD, slope: 44.9 }, hill).count).toBe(0);
+      expect(sow({ ...WOOD, slope: 45.1 }, hill).count).toBe(sow(WOOD, FLAT).count);
+    }
+    expect(sow(WOOD, ground, 200.0).count).toBe(0);
+    // A height that is no number is no ground.
+    for (const none of [NaN, Infinity]) {
+      const half = sow(WOOD, (x, _z, _near) => (x < 40.0 ? none : 1.0));
+      expect(half.x.every((x) => x >= 40.0) && half.count > 200).toBe(true);
+    }
+  });
+
+  it("stands as thick as a picture is painted", () => {
+    const paint = (width: i64, height: i64, at: (x: i64, z: i64) => i64): Painted => {
+      const bytes: u8[] = [];
+      for (let z: i64 = 0; z < height; z++) {
+        for (let x: i64 = 0; x < width; x++) {
+          bytes.push(at(x, z) as u8);
+        }
+      }
+      return { width, height, bytes };
+    };
+    const all = sow(WOOD, FLAT);
+    expect(texts(sow({ ...WOOD, map: paint(3, 5, (_, _z) => 255) }, FLAT))).toEqual(texts(all));
+    expect(sow({ ...WOOD, map: paint(3, 5, (_, _z) => 0) }, FLAT).count).toBe(0);
+    const half = sow({ ...WOOD, map: paint(1, 1, (_, _z) => 128) }, FLAT);
+    const part = (half.count as f64) / (all.count as f64);
+    expect(part > 0.43 && part < 0.57).toBe(true);
+    // Who stands there has nothing to do with its kind.
+    const oaks = half.which.filter((w) => half.kinds[w] === "oak").length as f64;
+    expect(oaks / (half.count as f64)).toBeGreaterThan(0.65);
+    // Of those there are none is elsewhere.
+    const known = new Set<string>(texts(all));
+    expect(texts(half).every((t) => known.has(t))).toBe(true);
+    // The first row is at the least z, the first pixel at the least x: only the corner at 80, 0.
+    const corner = sow({ ...WOOD, map: paint(8, 6, (x, z) => (x >= 4 && z < 3 ? 255 : 0)) }, FLAT);
+    expect(corner.count).toBeGreaterThan(100);
+    expect(corner.x.every((x) => x > 34.0) && corner.z.every((z) => z < 36.0)).toBe(true);
+    const inner = (s: Sown): i64 => s.x.filter((x, i) => x > 46.0 && s.z[i] < 24.0).length as i64;
+    expect(inner(corner)).toBe(inner(all));
+    // Smooth between its pixels: from nothing on the left to all on the right.
+    const smooth = sow({ ...WOOD, map: paint(2, 1, (x, _z) => x * 255) }, FLAT);
+    const left = smooth.x.filter((x) => x > 25.0 && x < 40.0).length as f64;
+    const right = smooth.x.filter((x) => x > 40.0 && x < 55.0).length as f64;
+    expect(left > 5.0 && right > left * 1.5).toBe(true);
+    // Over a box of its own another corner of the area doesn't stretch it.
+    const over: SowRule = {
+      ...WOOD,
+      map: paint(8, 6, (x, _z) => x * 30),
+      over: [80.0, 60.0, 0.0, 0.0],
+    };
+    const small = sow({ ...over, area: box(0.0, 0.0, 50.0, 60.0) }, FLAT);
+    const large = sow(over, FLAT);
+    expect(small.count).toBeGreaterThan(30);
+    expect(texts(small)).toEqual(texts(large).filter((_, i) => large.x[i] < 50.0));
+    // Beyond it there is nothing.
+    const beyond = sow(
+      { ...WOOD, map: paint(1, 1, (_, _z) => 255), over: [0.0, 0.0, 20.0, 20.0] },
+      FLAT,
+    );
+    expect(beyond.count).toBeGreaterThan(30);
+    expect(beyond.x.every((x) => x <= 20.0) && beyond.z.every((z) => z <= 20.0)).toBe(true);
+  });
+
+  it("reads a picture between the middles of its pixels, and none beside it", () => {
+    const map: Painted = { width: 2, height: 2, bytes: [0, 100, 40, 240] };
+    // Pixels of 10 m by 20 m: their middles are at x 15 and 25, z 10 and 30.
+    const over = { x0: 10.0, z0: 0.0, x1: 30.0, z1: 40.0 };
+    const at = (x: f64, z: f64): f64 => amountAt(map, over, x, z);
+    expect([at(15.0, 10.0), at(25.0, 10.0), at(15.0, 30.0), at(25.0, 30.0)]).toEqual([
+      0.0,
+      100.0,
+      40.0,
+      240.0,
+    ]);
+    expect([at(20.0, 10.0), at(20.0, 30.0), at(15.0, 20.0), at(20.0, 20.0)]).toEqual([
+      50.0,
+      140.0,
+      20.0,
+      95.0,
+    ]);
+    // Up to the edge as in the outer middles, and then nothing.
+    expect([at(10.0, 0.0), at(30.0, 40.0), at(30.0, 0.0)]).toEqual([0.0, 240.0, 100.0]);
+    expect([at(9.9, 40.0), at(30.1, 40.0), at(30.0, -0.1), at(30.0, 40.1)]).toEqual([
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+    ]);
+  });
+
+  it("is another wood with another seed, and another size of its places", () => {
+    const known = new Set<string>(texts(sow(WOOD, FLAT), false));
+    for (const other of [
+      { ...WOOD, seed: 8 as i64 },
+      { ...WOOD, each: 9.1 },
+    ]) {
+      expect(texts(sow(other, FLAT), false).filter((t) => known.has(t)).length).toBe(0);
+    }
+    // A little farther apart moves few.
+    const farther = texts(sow({ ...WOOD, apart: 2.05 }, FLAT), false);
+    const same = farther.filter((t) => known.has(t)).length as f64;
+    expect(same / (farther.length as f64)).toBeGreaterThan(0.6);
+  });
+
+  it("takes time by how many it sows, and by nothing else", () => {
+    const wood = (side: f64, apart: f64) => (): void => {
+      const s = scattered({ ...WOOD, area: box(0.0, 0.0, side, side), apart });
+      expect(s.x.length).toBeGreaterThan(300);
+    };
+    for (const apart of [2.0, 3.0]) {
+      expect(growth(wood(120.0, apart), wood(480.0, apart))).toBeLessThan(60.0);
+    }
+    // A strip across a box a hundred times as large costs its own part, and not the box's.
+    const strip: SowRule = {
+      ...WOOD,
+      area: [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [1210.0, 1200.0],
+        [1200.0, 1200.0],
+      ],
+    };
+    const s = sow(strip, FLAT);
+    expect(s.count > 1150 && s.count < 1450).toBe(true);
+  });
+});
+
+describe("a rule that can't be", () => {
+  it("is told, with what is wrong with it", () => {
+    expect(faults(WOOD)).toBe("");
+    const none = NaN;
+    const cases: readonly (readonly [SowRule, string])[] = [
+      [{ ...WOOD, each: 0.0 }, "each is 0, not from"],
+      [{ ...WOOD, each: none }, "each is NaN"],
+      [{ ...WOOD, each: Infinity }, "each is Infinity"],
+      [{ ...WOOD, apart: -1.0 }, "apart is -1"],
+      [{ ...WOOD, apart: none }, "apart is NaN"],
+      [
+        { ...WOOD, apart: 3.1 },
+        "apart is 3.1, and one for 9 m² can't be so far from the next: 3 at most",
+      ],
+      [{ ...WOOD, slope: 91.0 }, "slope is 91"],
+      [{ ...WOOD, slope: none }, "slope is NaN"],
+      [{ ...WOOD, sorts: 0 }, "sorts is 0"],
+      [{ ...WOOD, sorts: 65 }, "sorts is 65, not from 1 to 64"],
+      [{ ...WOOD, size: [0.0, 1.0] }, "size is 0"],
+      [{ ...WOOD, size: [2.0, 1.0] }, "size is 1, not from 2"],
+      [{ ...WOOD, size: [1.0, Infinity] }, "size is Infinity"],
+      [{ ...WOOD, of: {} }, "of names no kind"],
+      [{ ...WOOD, of: { oak: 0.0 } }, "of names no kind"],
+      [{ ...WOOD, of: { oak: -1.0, fir: 3.0 } }, 'of has -1 for "oak"'],
+      [{ ...WOOD, of: { oak: Infinity } }, 'of has Infinity for "oak"'],
+      [{ ...WOOD, not: [[0.0, 0.0, -1.0]] }, "not has a clearing that is none"],
+      [{ ...WOOD, not: [[none, 0.0, 1.0]] }, "not has a clearing that is none"],
+      [{ ...WOOD, over: [0.0, 0.0, 0.0, 5.0] }, "over is no box"],
+      [{ ...WOOD, over: [0.0, 0.0, none, 5.0] }, "over is no box"],
+      [
+        { ...WOOD, map: { width: 2, height: 2, bytes: [0, 0, 0] } },
+        "map has 2 x 2 pixels and 3 bytes",
+      ],
+      [{ ...WOOD, map: { width: 0, height: 0, bytes: [] } }, "map has 0 x 0 pixels"],
+      [
+        { ...WOOD, map: { width: 1 << 32, height: 1 << 32, bytes: [] } },
+        "map has 4294967296 x 4294967296 pixels",
+      ],
+      [
+        { ...WOOD, map: { width: (1 << 62) + 1, height: 4, bytes: [0, 0, 0, 0] } },
+        "map has 4611686018427387905 x 4 pixels",
+      ],
+      [{ ...WOOD, area: [] }, "area is no list of corners"],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [1.0, none],
+            [5.0, 5.0],
+          ],
+        },
+        "area is no list of corners",
+      ],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [1.0e10, 0.0],
+            [5.0, 5.0],
+          ],
+        },
+        "area is no list of corners",
+      ],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [1.0, 1.0],
+          ],
+        },
+        "area has 2 corners",
+      ],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [9.0, 9.0],
+            [0.0, 0.0],
+          ],
+        },
+        "area has 2 corners",
+      ],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [5.0, 5.0],
+            [9.0, 9.0],
+          ],
+        },
+        "area goes around nothing",
+      ],
+      // A bow, one that comes back to a corner, and one whose corner lies on an edge.
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [9.0, 9.0],
+            [9.0, 0.0],
+            [0.0, 9.0],
+          ],
+        },
+        "area crosses or touches itself: its 1th edge and its 3th",
+      ],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [9.0, 0.0],
+            [5.0, 5.0],
+            [9.0, 9.0],
+            [0.0, 9.0],
+            [5.0, 5.0],
+          ],
+        },
+        "area crosses or touches itself",
+      ],
+      [
+        {
+          ...WOOD,
+          area: [
+            [0.0, 0.0],
+            [9.0, 0.0],
+            [9.0, 9.0],
+            [4.0, 0.0],
+            [0.0, 9.0],
+          ],
+        },
+        "area crosses or touches itself",
+      ],
+      [{ ...WOOD, area: box(0.0, 0.0, 1.0e9, 1.0e9) }, "each is 9: the box around the area has"],
+      [{ ...WOOD, area: box(0.0, 0.0, 1.0e9, 1.0), each: 1.0 }, "each is 1: the box around"],
+    ];
+    for (const [rule, says] of cases) {
+      expect(faults(rule)).toContain(says);
+    }
+    const many = Array.from(
+      { length: 257 },
+      (_, i): readonly [f64, f64, f64] => [i as f64, 0.0, 1.0],
+    );
+    expect(faults({ ...WOOD, not: many })).toBe("not has 257 clearings, and 256 may be");
+    expect(faults({ ...WOOD, not: many.slice(1) })).toBe("");
+    const ring = (n: i64): Corner[] => Array.from({ length: n }, (_, i): Corner => {
+      const a = ((i as f64) * 2.0 * Math.PI) / (n as f64);
+      return [Math.cos(a) * 30.0, Math.sin(a) * 30.0];
+    });
+    expect(faults({ ...WOOD, area: ring(257) })).toBe("area has 257 corners, and 256 may be");
+    expect(faults({ ...WOOD, area: ring(256) })).toBe("");
+    const kinds: Record<string, f64> = {};
+    for (let i: i64 = 0; i < 65; i++) {
+      kinds[`k${i}`] = 1.0;
+    }
+    expect(faults({ ...WOOD, of: kinds })).toBe("of names 65 kinds, and 64 may be");
+  });
+
+  it("is thrown at a game that sows by it", () => {
+    expect(() => sow({ ...WOOD, each: -1.0 }, FLAT)).toThrow('sow: "each" is -1');
+  });
+
+  it("is one of as many places as may be, and none more", () => {
+    // Tiles of 12 m: 7 and 6, and one more on each side.
+    expect(faults(WOOD, 9 * 8 * 16)).toBe("");
+    expect(faults(WOOD, 9 * 8 * 16 - 1)).toContain(
+      "each is 9: the box around the area has 1152 places",
+    );
+  });
+});

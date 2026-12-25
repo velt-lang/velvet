@@ -1,6 +1,6 @@
 # E26: levels as data files
 
-**Status:** steps 1 to 3 are built (`packages/levels`, and Lamplight's garden in `apps/game/levels`), the rest is a plan; what was tried
+**Status:** steps 1 to 4 are built (`packages/levels`, and Lamplight's garden in `apps/game/levels`), the rest is a plan; what was tried
 is told where it counts. Decided: levels are data files, code says only how things behave, and pages and small scenes stay in code
 (`E23-editor.md`).
 
@@ -97,16 +97,49 @@ A file of things that is used many times is a group, and is used as a kind is: `
 
 ```json
 { "id": "w4n8cb", "kind": "sow", "area": [[0, 0], [80, 0], [80, 60], [0, 60]], "of": { "plants/oak": 3, "plants/birch": 1 },
-  "each": 9.0, "apart": 2.5, "slope": 30, "map": "maps/forest", "seed": 7, "not": [[41.2, 12.0, 6.0]] }
+  "each": 9, "apart": 2, "size": [0.8, 1.3], "slope": 30, "map": "maps/forest", "seed": 7, "not": [[41.2, 12.0, 6.0]] }
 ```
 
-- One line says where, of what, how many (one for each 9 m²), how far apart, on how steep ground, and by which painted picture (0 none,
-  255 all). `not` are clearings: a middle and a radius.
-- **The tool sows when the game is built.** A painted map stays at home then, and isn't shipped. The function that does it, `sow(rule,
-  ground): Columns`, is the package's and not the tool's: a game may call it while it runs, for grass around the eye or for a world that
-  it makes by itself.
-- The same rule gives the same places to the last bit on every system. `velvet-plants` (#316) shows that this holds, with whole numbers
-  for chance and only sums, products, roots and Velt's own sine. A test compares a sum over all places with one in the source.
+- One line says where, of what, how many (one for each 9 m²), how far apart, how large (from, to), on how steep ground, and by which
+  painted picture. `not` are clearings: a middle and a radius. Only `area`, `of` and `each` must be there.
+- **All of it is a piece cut out of one pattern.** `seed`, `each` and `apart` say where places are on the whole plane; area, clearings,
+  picture, slope and weights only say which of them count. So a corner that is moved or one clearing more moves no other tree, and
+  another weight changes kinds and not places. **Another `seed` or `each` moves everything**; another `apart` those that are too near now,
+  and some around them.
+- How: the plane is cut into tiles of 16 places, and each throws its own by numbers that come of the seed and of where it is. Tiles have
+  four colours, as a floor may, and a place keeps away from those in its own tile and in tiles of an earlier colour. So a tile hangs on
+  those at most three around it, and what isn't in the area costs nothing. A grid finds who is near: the time goes with the number.
+- **How near they can be:** `apart` times itself is `each` at most. With 9 m² for each, all find a place up to 2 m, 96 of 100 up to 2.24,
+  82 up to 2.5, 57 up to 3. Fewer than 80 are told at the line.
+- **They come to their kinds together with the lines written by hand,** in the same call of `make`, behind them. Only a kind made by
+  `many` can be sown. Each stands on the ground as what `stands` does (not half over an edge, where `slope` is said), is turned by
+  chance, and has the kind's defaults. A value `seed` that the kind has is one of `"sorts"`, 8 unless said otherwise and 64 at most:
+  a forest grows a few forms and shows each many times, and 100,000 different trees would each be built and kept.
+- The line is a thing that nobody sees. `at`, `turn`, `scale` and `in` count for the whole wood, and it may stand in a group with
+  `"each": "=thick"`.
+- **The picture** is the game's to read: `map: (name) => Painted | null` beside `kinds` gives width, height and one byte a pixel, 0 none,
+  255 all; so the package knows nothing of PNG. The first row is at the least z. It lies over the box around the area, or over
+  `"over": [x, z, x, z]`, which one wants before one moves a corner. It is asked at once, once for a line that is new.
+- **The tool will sow when the game is built** (step 5). A painted map stays at home then, and isn't shipped. The function that does it,
+  `sow(rule, ground): Sown`, is the package's and not the tool's: a game may call it while it runs, for grass around the eye or for a
+  world that it makes by itself.
+- **The same places to the last bit on every system,** with whole numbers for chance and only sums, products, roots and Velt's own sine.
+  A test compares a sum over all places with one in the source.
+- **Limits,** known before anything is sown: a line a million places and a level its 4 million things, by the box around the area;
+  the tiles around it count as well, so the smallest line has 144 and some 27,000 fill a level; 256 corners and 256 clearings; no
+  edge that meets another. A line that is wrong sows nothing, as a wood without its clearing would stand in the house.
+- **Measured** (Linux, no graphics card, release by Cranelift, 9 m² each, 2 m apart; median in ms, without what the kind does):
+
+  | | 1,000 | 10,000 | 100,000 |
+  |---|---|---|---|
+  | `sow` | 0.8 | 5.0 | 41 |
+  | While followed: another seed | 1.1 | 7.2 | 73 |
+  | A clearing dragged | 0.3 | 2.5 | 32 |
+  | The whole wood dragged | 0.3 | 2.4 | 32 |
+
+  By that a clearing is dragged within one picture up to some 50,000. Beyond that the next step is in the kinds: today a `many` of which one thing
+  comes or goes is made anew as a whole, which costs a forest more than all of the above. It would have to be told which went and which
+  came, and then only the tiles around the clearing's old and new place need a look.
 - Sown things have no id. A tree that must be felled and stay so for one player is named by its line and its place, rounded to a
   hundredth of a metre: `w4n8cb@41.25,12.10`. Another rule in a later version then loses that entry and hits no other tree.
 - Places from a scan or another program are a file of bytes that a kind names, as it names a model.
