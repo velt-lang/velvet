@@ -181,6 +181,7 @@ static void indirect(WGPUCommandEncoder e, WGPUBuffer b, uint64_t offset, uint64
 }
 void none_RenderPassEncoderDrawIndexedIndirect(WGPURenderPassEncoder p, WGPUBuffer b, uint64_t offset) {
   ready(p);
+  if (!p->indices) none_spoil(p->encoder, "drawing by indices without any");
   indirect(p->encoder, b, offset, 20);
   none_say(p->encoder, "draw indexed by buffer %llu", (unsigned long long)offset);
 }

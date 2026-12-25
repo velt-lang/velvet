@@ -224,7 +224,8 @@ void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_in
 // The same with its five numbers, 32 bits each and in that order, read from `b` (made with VGPU_BUFFER_INDIRECT) at byte
 // `offset`, a multiple of 4, when the GPU gets there: so a shader may have written them.
 // - `base_vertex` and `first_instance` are 0: what a shader sees of another value isn't the same on every system.
-// - No pass both writes a buffer and draws by it: the dispatch that fills it is in a compute pass before.
+// - No pass that draws both writes a buffer and draws by it: the dispatch that fills it is in a compute pass before. (Each
+//   dispatch is by itself: an earlier one of the same pass may write what a later one goes by.)
 // - Nobody checks what the GPU wrote (wgpu's own check is off, as it costs a pass). Whoever writes the numbers keeps them
 //   within the index buffer.
 void vgpu_pass_draw_indexed_indirect(vgpu_buffer *b, int64_t offset);
