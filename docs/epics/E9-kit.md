@@ -496,8 +496,9 @@ Space on one row of them, and say so.
 with `striped`), the arrow of the sort, `size`, the empty text, a line that says it loads.
 
 **For a reader** the roles are there (`grid`, `row`, `columnheader`, `rowheader`, `gridcell`), and all three adapters know
-`count`, `index` and `sorted`: rows and columns out of how many. **Missing:** core's elements can't say those three yet (E10,
-section 1), which comes first and by itself, with a name for that several may be chosen. A reader finds only rows that exist,
+`count`, `index` and `sorted`: rows and columns out of how many. Core says them, so of a million rows each
+is told with its place. **Missing:** while the head has the focus, which title is meant, and a row's name, which is to be its
+cells (both core's). A reader finds only rows that exist,
 30 of a million, unless the keys go on: that it could ask for row n is for later.
 
 **What it may cost** (release, a million rows by 50 columns, about 35 by 12 seen; `apps/bench`, page `table`):
@@ -659,8 +660,11 @@ the first with 4 days. One with names missing is an error that says so. Not said
 headers of three systems, for later.
 
 **For a reader** the month is a `status`, so a new one is told; the days a `grid` of `row`s with `columnheader`s, each a
-`gridcell` called "Thursday 24 December 2026", chosen or not; the parts of the field are `spinbutton`s ("Month, December"; in
-a range "From: Month") in a `group`.
+`gridcell` called "Thursday 24 December 2026", chosen or not; one outside `min` and `max` is `disabled`, one that
+`dayDisabled` takes is called "not available", as it can have the focus. The date field is a `group` that says its date as
+one, "Thursday 24 December 2026", or both ends of a range; its parts are `spinbutton`s ("Month, December"; in a range
+"From: Month"), and the signs between them aren't told. In a `Field` both have its label, its hint and what is wrong.
+While a part is being changed that date is the one from before, as it is for the app.
 
 From core: `Day`, `Days`, `Dates` (which day has the focus, what is chosen, and the keys) and `TypedDate` (a date by its
 parts), both without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on rows, and it is made for many.
@@ -669,6 +673,44 @@ field's box is an `input`.
 
 Not there yet: times of the day, several months side by side, other calendars than the Gregorian one, a choice of months and years by the pointer
 (until then: Shift+Page, or the field), dragging a range, pasting a date.
+
+### `ColorPicker`, `ColorArea`, `ColorSlider`, `ColorField`, `ColorSwatches`
+
+```tsx
+<ColorField model={() => state.tint} label="Tint" alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint} alpha swatches={BRAND} />
+<ColorPicker model={() => state.tint}>
+  <ColorArea />
+  <ColorSlider channel="hue" />
+</ColorPicker>
+<ColorSwatches colors={BRAND} model={() => state.tint} />
+```
+
+- `zero` has none: the names are those of React Aria. The `model` is a `Color`. `onValueChange` tells each move, `onValueCommit` the end
+  of a drag and each key, as in `Slider`; Escape in a drag takes it back.
+- **Grey keeps its hue**, and black its strength too. The parts in one `ColorPicker` share what was chosen last; it counts for as
+  long as the model has the colour that was made of it, also when the app keeps that with 8 bits a part. So an area and a slider
+  that belong together stand in a `ColorPicker`.
+- `ColorField`: digits as people write them, "#36f", "3366ff", "0x3366ff80"; they count at Enter and when the focus goes. What is no colour
+  stays there and is wrong, until it is one, or Escape takes it back. The sample beside them opens the picker, and so does Alt+Down.
+- Each part is 24 points or more to hit, in all sizes.
+- **Drawn by gradients**: white to clear over the hue, clear to black over that. Nothing new in the scene.
+- **From core**: `ColorChoice`, `hexOf`, `readHex`, `sameHex`, without looks.
+
+| Key | `ColorArea` | `ColorSlider` |
+|---|---|---|
+| Right, Left | stronger, weaker by 1 %, with Shift 10 % | up, down, as in `Slider` |
+| Up, Down | brighter, darker, the same steps | the same |
+| Page Up, Page Down | brighter, darker by 10 % | by a large step |
+| Home, End | no strength, all of it | the first, the last |
+
+**For a reader** the area is one `slider`, whose text says both: there is no role for two directions. In a `Field` a picker has its
+label, and its parts keep their names; a part that stands there alone is called as the field. A swatch is a `radio` with its
+`colorLabel`, or its digits.
+
+Not in it: a pipette, a wheel, other notations than digits.
+
+Looks: `colorArea`, `colorTrack`, `colorThumb`, `colorSwatch`; the field is an `input`.
 
 ### 2e: `Accordion`, `ToggleGroup`, `MultiToggleGroup`
 
@@ -703,7 +745,7 @@ neither wrap nor scroll.
 | Enter, Space | opens, closes | on, off |
 
 **For a reader**: a trigger is a `button` with `expanded` in a `heading` of `level`, 3 when not said. A panel is a `region` when it
-has a `label`: that the trigger names it can't be said yet, and a region without a name is noise. A toggle is a `button` with
+has a `label`: one for each panel would be noise, as its heading stands right before it. A toggle is a `button` with
 `checked`: the web's `aria-pressed`.
 
 | `zero` | Here | Why |

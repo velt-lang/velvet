@@ -29,6 +29,8 @@ const MOST: f64 = 8192.0;
 let drawer: Renderer | null = null;
 /** All there are, the oldest first. */
 export const screens: Screen[] = [];
+/** The one that asked for the keys last. */
+let asked: Screen | null = null;
 
 /** The numbers of a painted scene, to know whether the next one is the same picture. */
 class Seen {
@@ -100,6 +102,10 @@ export class Screen {
   #asked: bool = true;
   #ended: bool = false;
   readonly #tall: (height: f64) => void;
+  /** Something in it took the focus by itself, and hasn't the keys yet. */
+  wants: bool = false;
+  /** Its element. */
+  place: Place | null = null;
   /** How often it was painted, and drawn on the card (tests, figures). */
   painted: i64 = 0;
   drawn: i64 = 0;
@@ -116,6 +122,11 @@ export class Screen {
     [this.#width, this.#height, this.#high, this.#tall] = [width, height, height ?? 1.0, tall];
     this.stage = keeping(() => owner.run(() => new Stage(width, height ?? 1.0, 1.0, app)));
     this.stage.clock = clock;
+    // It has the keyboard when its element has the focus: core says so.
+    this.stage.active = false;
+    this.stage.wanted = () => {
+      this.wants = true;
+    };
     // What a component owns ends before its `onUnmounted`, the newest first. A stage whose own scope has ended leaves its
     // elements and its scene behind: so this comes after it, to end it as a whole.
     owner.run(() => {
@@ -151,6 +162,51 @@ export class Screen {
         (elements.turned.length > 0 || elements.recoloured.length > 0 || others()) &&
         this.stage.update(false)
       );
+  }
+
+  /** What is in it wants the keys: it gets them, unless a field somewhere else is typed in. */
+  ask(): void {
+    const { place } = this;
+    if (!this.wants || place === null) {
+      return;
+    }
+    this.wants = false;
+    if (this.#typedElsewhere) {
+      this.stage.leave();
+      return;
+    }
+    // Another one that asked before the page looked: the last has them, as of fields on a page. (Not one in this: it asks for it.)
+    const other = asked;
+    asked = this;
+    const at = other?.place ?? null;
+    if (
+      other !== null &&
+      other !== this &&
+      !other.stage.active &&
+      other.stage.focused !== NONE &&
+      at !== null &&
+      elements.alive(at) &&
+      rootOf(at.id) !== this.stage.root
+    ) {
+      other.stage.leave();
+    }
+    elements.wanted = place;
+    elements.dirty = true;
+  }
+
+  get #typedElsewhere(): bool {
+    for (const [id, field] of elements.fields) {
+      if (!field.focused) {
+        continue;
+      }
+      const root = rootOf(id);
+      // (One on the page counts also while the window isn't in front.)
+      const shown = screens.find((s) => s.stage.root === root);
+      if (shown !== this && (shown?.stage.active ?? true)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** How large its texture is (tests). */
@@ -247,6 +303,7 @@ export class Screen {
   dispose(): void {
     this.#ended = true;
     screens.splice(screens.indexOf(this) as i64, 1);
+    asked = asked === this ? null : asked;
     this.#texture?.dispose();
     this.#texture = null;
     keeping(() => this.stage.dispose());
@@ -274,6 +331,15 @@ function others(): bool {
   return elements.customs.length > screens.length;
 }
 
+/** The root of the stage that `id` is in. */
+function rootOf(id: i32): i32 {
+  let n = id;
+  while (elements.tree.parent[n] !== NONE) {
+    n = elements.tree.parent[n];
+  }
+  return n;
+}
+
 /** How high what a stage shows is, in points. */
 function heightOf(stage: Stage): f64 {
   const t = elements.tree;
@@ -290,18 +356,34 @@ class ScreenElement extends Custom {
 
   override set(name: string, value: any): bool {
     if (name === "screen") {
-      this.#screen = value === undefined ? null : value as Screen;
+      const screen = value === undefined ? null : value as Screen;
+      if (screen !== null) {
+        screen.place = this.place;
+      }
+      this.#screen = screen;
       return true;
     }
     return false;
   }
 
+  override applied(): void {
+    // Not only when it is seen: else it would take the focus when somebody scrolls there, however much later.
+    this.#screen?.ask();
+  }
+
+  /** Keys, the wheel and fingers are for it. */
+  override stage(): Stage | null {
+    return this.#screen?.stage ?? null;
+  }
+
   override ticks(): bool {
-    return this.#screen?.due ?? false;
+    const screen = this.#screen;
+    return screen !== null && (screen.wants || screen.due);
   }
 
   override tick(now: f64, passed: f64): void {
     this.#screen?.bring();
+    this.#screen?.ask();
   }
 
   override changed(): bool {

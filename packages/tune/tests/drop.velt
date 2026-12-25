@@ -1,0 +1,435 @@
+// tune: a component is dragged from the list into the page: where it lands, that it is there in the next picture, what is written,
+// undo, and that nothing beside it is disturbed.
+import { readDirSync, readFileSync, removeSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { Child, component, elements, Key, mainModifier, Mods, signal, Stage } from "velvet";
+import { NONE } from "velvet-layout";
+import { jsx } from "../src/jsx-runtime";
+import { MARK } from "../src/marks";
+import { overs } from "../src/overs";
+import { Tools } from "./help";
+import { Place } from "./place";
+
+const BUTTON = '<Button label="new">\n  New\n</Button>';
+const place = (): Tools => new Tools(() => <Place />, "place.velt");
+
+/** The source with the import that a button needs. */
+const imported = (source: string): string => source.replace(
+  "import { Checkbox, Input,",
+  "import { Button, Checkbox, Input,",
+);
+
+/** `source` with a line more, before the first line that has `mark`. */
+function lineBefore(source: string, mark: string, text: string): string {
+  const lines = source.split("\n");
+  const i = lines.findIndex((l) => l.includes(mark)) as i64;
+  // (Its tag may begin on the line before.)
+  const at = /<\w*$/.test(lines[i - 1]) ? i - 1 : i;
+  const indent = /^ */.exec(lines[at])?.[0] ?? "";
+  return [
+    ...lines.slice(0, at),
+    ...text.split("\n").map((l) => indent + l),
+    ...lines.slice(at),
+  ].join("\n");
+}
+
+function says(t: Tools): string {
+  const all: string[] = [];
+  const look = (id: i32): void => {
+    if (elements.isText[id]) {
+      all.push(elements.text(id));
+    }
+    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+      look(c);
+    }
+  };
+  look(t.find("Tune"));
+  return all.join("|");
+}
+
+describe("a component that is dropped", () => {
+  it("is there in the next picture, chosen, and in the source with its import", () => {
+    const t = place();
+    const [ax] = elements.origin(t.find("a"));
+    const [bx, by] = elements.origin(t.find("b"));
+    t.carry("Button", bx + 5.0, by + 20.0);
+    expect(says(t)).toContain("into Row, place.velt:");
+    expect(says(t)).toContain(", before view");
+    expect(t.file).toBe(t.source);
+    expect(t.find("new")).toBe(t.find("new", t.find("Tune")));
+    t.stage.pointerButton(false, bx + 5.0, by + 20.0, 0);
+    expect(t.stage.update()).toBe(true);
+    t.stage.frame();
+    const x = elements.origin(t.find("new", t.find("row")))[0];
+    expect(ax < x && x < elements.origin(t.find("b"))[0]).toBe(true);
+    expect(t.file).toBe(imported(lineBefore(t.source, 'label="b"', BUTTON)));
+    expect(says(t)).toContain("place.velt:");
+    expect(t.find("#text")).not.toBe(NONE);
+    t.end();
+  });
+
+  it("goes and comes again by undo and redo: picture, tag and import", () => {
+    const t = place();
+    const [x, y] = t.middle("empty");
+    t.drop("Card", x, y);
+    const after = t.file;
+    expect(after).toContain('label="empty"');
+    expect(after).toContain('<Card.Root label="card">');
+    expect(after).toContain("import { Card, Checkbox, Input,");
+    const shown = (): bool => t.find("card", t.find("page")) !== NONE;
+    expect(shown()).toBe(true);
+    // One into the one that was just put in, and its text changed.
+    const inside = t.find("in card", t.find("page"));
+    const [cx, cy] = elements.origin(inside);
+    t.drop("Button", cx + 4.0, cy + elements.tree.height[inside] + 2.0);
+    expect(t.file).toContain('<Button label="new">');
+    expect(t.find("new", t.find("card", t.find("page")))).not.toBe(NONE);
+    const both = t.file;
+    for (const _ of [0, 1]) {
+      t.key(Key.Z, mainModifier());
+      expect(t.file).toBe(after);
+      t.key(Key.Z, mainModifier());
+      expect(t.file).toBe(t.source);
+      expect(shown()).toBe(false);
+      t.key(Key.Z, mainModifier() | Mods.Shift);
+      expect(t.file).toBe(after);
+      expect(shown()).toBe(true);
+      t.key(Key.Z, mainModifier() | Mods.Shift);
+      expect(t.file).toBe(both);
+      expect(t.find("new", t.find("card", t.find("page")))).not.toBe(NONE);
+    }
+    expect(overs.size).toBe(2);
+    t.key(Key.Z, mainModifier());
+    t.key(Key.Z, mainModifier());
+    expect(overs.size).toBe(0);
+    t.end();
+  });
+
+  it("has values that are changed as any other's", () => {
+    const t = place();
+    const [x, y] = t.middle("field");
+    t.drop("Button", x, y - 24.0);
+    t.press("#text");
+    t.stage.text("!");
+    t.key(Key.Enter);
+    expect(t.file).toMatch(/<Button label="new">\s*New!\s*<\/Button>/);
+    expect(elements.text(elements.tree.first[t.find("new", t.find("page"))])).toBe("New!");
+    t.key(Key.Z, mainModifier());
+    t.key(Key.Z, mainModifier());
+    expect(t.file).toBe(t.source);
+    t.end();
+  });
+
+  it("disturbs nothing beside it: what is typed stays, and what comes later has its place", () => {
+    const t = place();
+    t.press("A press chooses");
+    t.press("typed");
+    t.stage.text("mine");
+    t.frame();
+    const field = t.find("typed");
+    const [rx, ry] = elements.origin(t.find("row"));
+    // Before all that is in the page: the gap over the row.
+    t.drop("Button", rx + 3.0, ry - 2.0);
+    expect(t.find("typed")).toBe(field);
+    expect(
+      elements.origin(t.find("new", t.find("page")))[1] < elements.origin(t.find("row"))[1],
+    ).toBe(true);
+    t.press("more");
+    const count = (label: string, id: i32 = t.find("page")): i64 => {
+      let all: i64 = elements.label[id] === label ? 1 : 0;
+      for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+        all += count(label, c);
+      }
+      return all;
+    };
+    expect(`${count("came")} ${count("new")} ${count("in x")}`).toBe("1 1 1");
+    expect(t.find("typed")).toBe(field);
+    t.press("A press chooses");
+    t.press("Undo");
+    expect(t.find("typed")).toBe(field);
+    expect(t.file).toBe(t.source);
+    t.end();
+  });
+
+  it("stands before or behind all of what a map gives, and with Alt in the tag around", () => {
+    const t = place();
+    const [x, y] = elements.origin(t.find("in x"));
+    t.carry("Button", x + 200.0, y + 2.0);
+    expect(says(t)).toContain("into view, place.velt:");
+    expect(says(t)).toContain(', before {["x", "y"].map(');
+    t.up([x + 200.0, y + 2.0]);
+    const made = elements.origin(t.find("new", t.find("page")))[1];
+    expect(made < elements.origin(t.find("in x"))[1]).toBe(true);
+    expect(t.file).toBe(imported(lineBefore(t.source, '{["x", "y"]', BUTTON)));
+    t.press("Undo");
+    const last = t.find("in y");
+    const [lx, ly] = elements.origin(last);
+    const under = ly + elements.tree.height[last] - 2.0;
+    t.drop("Button", lx + 4.0, under);
+    expect(t.file).toBe(imported(lineBefore(t.source, 'label="more"', BUTTON)));
+    t.press("Undo");
+    const [ax, ay] = t.middle("a");
+    t.carry("Button", ax, ay);
+    expect(says(t)).toMatch(/into view, place.velt:\d+, at its end/);
+    t.stage.pointerMoved(ax + 1.0, ay, Mods.Alt);
+    t.frame();
+    expect(says(t)).toContain("into Row");
+    t.key(Key.Escape);
+    t.up([ax, ay]);
+    t.end();
+  });
+
+  it("isn't there after Escape, nor where nothing can stand", () => {
+    const t = place();
+    const [x, y] = t.middle("empty");
+    t.carry("Button", x, y);
+    t.key(Key.Escape);
+    t.up([x, y]);
+    expect(t.find("new", t.find("page"))).toBe(NONE);
+    // On the panel itself.
+    const [px, py] = t.middle("Undo");
+    t.carry("Button", px, py);
+    expect(says(t)).toContain("It can't stand there.");
+    t.up([px, py]);
+    expect(t.file).toBe(t.source);
+    expect(overs.size).toBe(0);
+    t.end();
+  });
+
+  it(
+    "doesn't go into what has its own, but beside it, and not at all among the parts of tabs",
+    () => {
+      const t = place();
+      const page = t.source.slice(0, t.source.indexOf('label="page"')).split("\n").length - 1.0;
+      for (const label of ["boxed", "typed"]) {
+        const [x, y] = t.middle(label);
+        t.carry("Button", x, y);
+        expect(says(t)).toContain(
+          label === "boxed" ? `into view, place.velt:${page}` : "into view, ",
+        );
+        t.key(Key.Escape);
+        t.up([x, y]);
+      }
+      const [x, y] = t.middle("tabs");
+      t.carry("Button", x, y);
+      expect(says(t)).toContain("It can't stand there.");
+      t.up([x, y]);
+      expect(t.file).toBe(t.source);
+      t.end();
+    },
+  );
+
+  it(
+    "leaves what somebody wrote in the file meanwhile, and isn't there when they changed the tag it was for",
+    () => {
+      const t = place();
+      expect(t.older).toBe(false);
+      const [x, y] = t.middle("empty");
+      const other = t.source.replace('label="more"', 'label="more" hidden={false}');
+      t.file = other;
+      expect(t.older).toBe(true);
+      t.drop("Button", x, y);
+      expect(t.find("new", t.find("page"))).not.toBe(NONE);
+      expect(t.file).toContain('label="more" hidden={false}');
+      expect(t.file).toMatch(/label="empty"[^>]*>\s*<Button label="new">/);
+      t.key(Key.Z, mainModifier());
+      expect(t.file).toContain('label="more" hidden={false}');
+      expect(t.file).not.toContain("Button");
+      const changed = t.source.replace('label="empty"', 'label="empty now"');
+      t.file = changed;
+      t.drop("Button", x, y);
+      expect(says(t)).toContain("Nothing was written.");
+      expect(t.find("new", t.find("page"))).toBe(NONE);
+      expect(t.file).toBe(changed);
+      expect(overs.size).toBe(0);
+      t.end();
+    },
+  );
+
+  it("is said to be only in the picture, or only in the file, until that is settled", () => {
+    const t = place();
+    const [x, y] = t.middle("empty");
+    const later = (): void => {
+      t.now += 1.1;
+      t.frame();
+    };
+    // Changed by hand, and then undone: the file keeps it.
+    t.drop("Button", x, y);
+    const theirs = t.file.replace("New", "Theirs");
+    t.file = theirs;
+    later();
+    expect(says(t)).toContain("Not in the source: 1");
+    t.key(Key.Z, mainModifier());
+    expect(t.find("new", t.find("page"))).toBe(NONE);
+    expect(t.file).toBe(theirs);
+    expect(says(t)).toContain("Still in the source: 1");
+    const [ax, ay] = t.middle("in y");
+    t.carry("Card", ax, ay);
+    expect(says(t)).toMatch(/into view, place.velt:\d+, in 2 places, at its end/);
+    t.key(Key.Escape);
+    t.up([ax, ay]);
+    t.drop("Card", ax, ay);
+    expect(says(t)).toContain("Still in the source: 1");
+    expect(says(t)).not.toContain("Not in the source");
+    t.key(Key.Z, mainModifier());
+    // They take it out themselves.
+    t.file = t.source;
+    later();
+    expect(says(t)).not.toContain("Still in the source");
+    // An editor saves its older text over it.
+    t.drop("Button", x, y);
+    t.file = t.source;
+    expect(says(t)).not.toContain("Not in the source");
+    later();
+    expect(says(t)).toContain("Not in the source: 1");
+    t.drop("Card", ax, ay);
+    expect(says(t)).toContain("Not in the source: 1");
+    t.key(Key.Z, mainModifier());
+    t.key(Key.Z, mainModifier());
+    expect(says(t)).not.toContain("Nothing was written.");
+    expect(says(t)).not.toContain("the source: ");
+    expect(t.file).toBe(t.source);
+    expect(overs.size).toBe(0);
+    t.end();
+  });
+
+  it(
+    "is taken back with nothing that somebody wrote: their import, a line elsewhere, a file beside it",
+    () => {
+      const t = place();
+      const [x, y] = t.middle("empty");
+      const beside = `target/tune-tools/src/place.velt.${process.pid}-0.tune`;
+      writeFileSync(beside, "somebody's");
+      const theirs = imported(t.source);
+      t.file = theirs;
+      t.drop("Button", x, y);
+      t.key(Key.Z, mainModifier());
+      expect(t.file.replace(/label="empty"[^]*?\{\["x"/, "")).toBe(
+        theirs.replace(/label="empty"[^]*?\{\["x"/, ""),
+      );
+      // Two of the same, and a line by hand.
+      t.file = t.source;
+      t.drop("Button", x, y);
+      const one = t.file;
+      const made = t.find("new", t.find("page"));
+      const [bx, by] = elements.origin(made);
+      t.drop("Button", bx + 2.0, by + elements.tree.height[made] - 3.0);
+      expect(t.file.split("<Button").length).toBe(3);
+      const line = "// A line of theirs.\n";
+      t.file = `${line}${t.file}`;
+      t.key(Key.Z, mainModifier());
+      expect(t.file).toBe(`${line}${one}`);
+      t.key(Key.Z, mainModifier());
+      expect(t.file).not.toContain("Button");
+      expect(readFileSync(beside)).toBe("somebody's");
+      removeSync(beside);
+      expect(readDirSync("target/tune-tools/src").filter((f) => f.endsWith(".tune")).length).toBe(
+        0,
+      );
+      t.end();
+    },
+  );
+
+  it(
+    "is said to be in the file when an editor saves it back after an undo, and redo takes that one",
+    () => {
+      const t = place();
+      const [x, y] = t.middle("empty");
+      const later = (): void => {
+        t.now += 1.1;
+        t.frame();
+      };
+      t.drop("Button", x, y);
+      const after = t.file;
+      t.key(Key.Z, mainModifier());
+      later();
+      expect(says(t)).not.toContain("the source: ");
+      t.file = after;
+      later();
+      expect(says(t)).toContain("Still in the source: 1");
+      t.key(Key.Z, mainModifier() | Mods.Shift);
+      expect(t.file).toBe(after);
+      expect(says(t)).not.toContain("the source: ");
+      t.key(Key.Z, mainModifier());
+      expect(t.file).toBe(t.source);
+      expect(says(t)).not.toContain("the source: ");
+      t.end();
+    },
+  );
+
+  it(
+    "isn't taken out in place of the app's own that looks the same and was moved, nor with a comment beside it",
+    () => {
+      for (const ours of [
+        ["more", "empty"],
+        ["empty", "more"],
+      ]) {
+        const t = place();
+        const places = ours.map((label) => t.middle(label));
+        // Two alike; then somebody moves the one in "more" before the other.
+        t.drop("Button", places[0][0], places[0][1]);
+        t.drop("Button", places[1][0], places[1][1]);
+        const inMore =
+          /( *)<view\n *label="more"[^]*?<Button[^]*?<\/Button>\n *<\/view>\n/.exec(t.file)?.[0] ??
+          "";
+        expect(inMore).not.toBe("");
+        const own = /\n *<Button[^]*?<\/Button>/.exec(inMore)?.[0] ?? "";
+        const moved = t.file
+          .replace(inMore, inMore.replace(own, ""))
+          .replace('<Input label="typed" />', `<Input label="typed" />${own}`);
+        t.file = moved;
+        t.key(Key.Z, mainModifier());
+        expect(says(t)).toContain("Nothing was written.");
+        expect(t.file).toBe(moved);
+        t.end();
+      }
+      for (const [from, to] of [
+        ["<Button", "{/* mine */}\n        <Button"],
+        ["<Button", "{/* mine */} <Button"],
+        ["</Button>", "</Button> {/* mine */}"],
+        ["</Button>", "</Button>\n        {/* mine */}"],
+      ]) {
+        const t = place();
+        const [ex, ey] = t.middle("empty");
+        t.drop("Button", ex, ey);
+        t.file = t.file.replace(from, to);
+        t.key(Key.Z, mainModifier());
+        expect(t.file).toContain("{/* mine */}");
+        expect(t.file).not.toContain("<Button");
+        t.end();
+      }
+    },
+  );
+
+  it("isn't shown twice when the program has it itself", () => {
+    const many = signal<i64>(2);
+    const Grown = component(
+      () => () => {
+        const all: Child[] = [];
+        for (let i: i64 = 0; i < many.value; i++) {
+          all.push(jsx("view", ["label"], [`own ${i}`], [], `${i}`));
+        }
+        return jsx("view", [MARK], ["z.velt#Z:0"], all, null);
+      },
+    );
+    const s = new Stage(100.0, 100.0, 1.0, () => <Grown />);
+    s.frame();
+    const out = overs.add("z.velt#Z:0", 1, () => <view label="own 2" />);
+    const count = (id: i32): i64 => {
+      let all: i64 = elements.label[id].startsWith("own") ? 1 : 0;
+      for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+        all += count(c);
+      }
+      return all;
+    };
+    const _ = s.update();
+    s.frame();
+    expect(count(s.root)).toBe(3);
+    many.value = 3;
+    const _u = s.update();
+    s.frame();
+    expect(count(s.root)).toBe(3);
+    out();
+    s.dispose();
+  });
+});

@@ -147,7 +147,7 @@ The steps are built by LLVM, as what ships is, and the limits count for that; by
 | 4 Crowd | Two streams through each other, a circle that changes sides, a door for one: overlap under 5 % of a radius, nobody moves any more once all stand |
 | 5 `Part` | With `Character` and plain ones, order in the step, nothing allocated |
 | 6 Lines | Pictures on Linux, looked at |
-| 7 Use | Recommended: the people of `apps/neon`. Its table of ways, its list of things to go round and its own pushing apart go out; crossings become zones. |
+| 7 Use | The people of `apps/neon`: 44 with errands, on ground made from the triangles that are drawn. Its list of things to go round and its own pushing apart are out; its table of ways only says where they are found at first. Whose steps are recorded may come 0.16 m beside the ground, of the 0.28 that it keeps from walls. To try it by hand: `apps/ways` |
 
 **Learned from** (descriptions only, no code): Mikko Mononen's on Recast and Detour (columns, tiles, outlines);
 Cui, Harabor and Grastien, "Compromise-free Pathfinding on a Navigation Mesh" (Polyanya); van den Berg, Guy, Lin and Manocha,

@@ -1,0 +1,279 @@
+// core: `ColorChoice`, a colour that somebody chooses by its hue, how strong and how bright it is, without looks. And a colour
+// as text: `hexOf`, `readHex`.
+
+import { Signal, signal } from "velvet-reactive";
+import { Key, Mods } from "velvet-platform";
+import { Color, rgb } from "velvet-scene";
+import { Define } from "./component";
+import { UiEvent } from "./event";
+import { Model } from "./model";
+
+/** What such a component takes, whatever it looks like. */
+export type ColorChoiceProps = Define.Model<Color> & {
+  /** At first, without a `model`; white when not said. */
+  defaultValue?: Color;
+  /** Each move of a drag, and each key. */
+  onValueChange?: (value: Color) => void;
+  /** Once at the end of a drag, and after each key: a step for an undo. */
+  onValueCommit?: (value: Color) => void;
+  disabled?: bool;
+  /** It has the focus and is read out, but doesn't change. */
+  readOnly?: bool;
+};
+
+/** A colour by its hue (degrees, 0 to 360), its strength and its brightness (0 to 1), and its alpha. */
+export struct Hsv {
+  readonly h: f64;
+  readonly s: f64;
+  readonly v: f64;
+  readonly a: f64;
+}
+
+/** Grey has no hue, and black no strength either: then they are those of `last`. What is brighter than white is as bright as that. */
+export function toHsv(c: Color, last: Hsv): Hsv {
+  const most = Math.max(c.r, c.g, c.b);
+  const by = most - Math.min(c.r, c.g, c.b);
+  if (most <= 0.0) {
+    return { h: last.h, s: last.s, v: 0.0, a: c.a };
+  }
+  if (by <= 0.0) {
+    return { h: last.h, s: 0.0, v: within(most), a: c.a };
+  }
+  const sixth =
+    most === c.r
+      ? (c.g - c.b) / by + (c.g < c.b ? 6.0 : 0.0)
+      : most === c.g ? (c.b - c.r) / by + 2.0 : (c.r - c.g) / by + 4.0;
+  return { h: sixth * 60.0, s: within(by / most), v: within(most), a: c.a };
+}
+
+export function fromHsv(c: Hsv): Color {
+  // How much of each part is there: all of it within 60 degrees of its own hue, none of it beyond 120.
+  const part = (hue: f64): f64 => {
+    const away = Math.abs(c.h - hue) % 360.0;
+    const near = Math.min(away, 360.0 - away);
+    const share = Math.min(Math.max(2.0 - near / 60.0, 0.0), 1.0);
+    return c.v * (1.0 - c.s * (1.0 - share));
+  };
+  return { r: part(0.0), g: part(120.0), b: part(240.0), a: c.a };
+}
+
+/** Whether two are the same once written with 8 bits a part: as digits, say. */
+export function sameHex(a: Color, b: Color): bool {
+  const most = 0.5 / 255.0 + 1e-9;
+  return Math.abs(a.r - b.r) <= most &&
+    Math.abs(a.g - b.g) <= most &&
+    Math.abs(a.b - b.b) <= most &&
+    Math.abs(a.a - b.a) <= most;
+}
+
+function same(a: Color, b: Color): bool {
+  return a.r === b.r && a.g === b.g && a.b === b.b && a.a === b.a;
+}
+
+/** `#3366ff`, and with `alpha` `#3366ff80`. */
+export function hexOf(c: Color, alpha: bool = false): string {
+  const two = (part: f64): string => {
+    const n = Math.round(Math.min(Math.max(part, 0.0), 1.0) * 255.0);
+    return n.toString(16).padStart(2, "0");
+  };
+  return `#${two(c.r)}${two(c.g)}${two(c.b)}${alpha ? two(c.a) : ""}`;
+}
+
+/**
+ * What somebody wrote or pasted: "#36f", "3366ff", "0x3366ff", and with an alpha "#36f8", "#3366ff80". Null when it is no
+ * colour. Without an alpha it has that of `alpha`.
+ */
+export function readHex(text: string, alpha: f64 = 1.0): Color | null {
+  const digits = text.trim().replace(/^(#|0x)/i, "");
+  if (!/^([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(digits)) {
+    return null;
+  }
+  const long = digits.length > 4 ? digits : digits.replace(/./g, "$&$&");
+  const own = long.length === 8 ? (parseInt(long.slice(6), 16) as f64) / 255.0 : alpha;
+  return rgb(parseInt(long.slice(0, 6), 16) as i64, own);
+}
+
+/** How large the area is that the pointer chooses in, and the thumb on it, in points. */
+export struct ColorBoard {
+  readonly width: f64;
+  readonly height: f64;
+  readonly thumb: f64;
+}
+
+/** How far a key goes in the area, and with Shift. */
+const [STEP, LARGE]: [f64, f64] = [0.01, 0.1];
+
+function within(n: f64): f64 {
+  return Math.min(Math.max(n, 0.0), 1.0);
+}
+
+/**
+ * The colour, kept by the parent in a `model`, or by itself when there is none. Made in a setup.
+ *
+ * What was chosen is kept beside it, for grey has no hue: it counts for as long as the colour is the one that was made of it, also
+ * when the app keeps it with 8 bits a part.
+ */
+export class ColorChoice {
+  readonly #own: Signal<Color>;
+  readonly #model: () => Model<Color> | undefined;
+  readonly #changed: (value: Color) => void;
+  readonly #committed: (value: Color) => void;
+  readonly #last: Signal<Hsv>;
+  readonly #held: Signal<bool> = signal(false);
+  /** What was chosen when the button went down, and the colour then. */
+  #before: Hsv;
+  #was: Color;
+  /** How far from the thumb's middle the pointer took it. */
+  #gripX: f64 = 0.0;
+  #gripY: f64 = 0.0;
+
+  constructor(
+    first: Color,
+    model: () => Model<Color> | undefined,
+    changed: (value: Color) => void,
+    committed: (value: Color) => void,
+  ) {
+    this.#own = signal(first);
+    this.#model = model;
+    this.#changed = changed;
+    this.#committed = committed;
+    const none: Hsv = { h: 0.0, s: 0.0, v: 0.0, a: 1.0 };
+    this.#last = signal(none);
+    this.#before = none;
+    this.#was = first;
+  }
+
+  get value(): Color {
+    const model = this.#model();
+    return model === undefined ? this.#own.value : model.value;
+  }
+
+  /** Another one, not by its hue: digits, or one of a few that are offered. */
+  set value(next: Color) {
+    this.hsv = toHsv(next, this.hsv);
+  }
+
+  get hsv(): Hsv {
+    const [now, last] = [this.value, this.#last.value];
+    return sameHex(fromHsv(last), now) ? last : toHsv(now, last);
+  }
+
+  set hsv(next: Hsv) {
+    const [now, to] = [this.value, fromHsv(next)];
+    this.#last.value = next;
+    // (Grey stays the same grey in another hue.)
+    if (!same(now, to)) {
+      this.#put(to);
+    }
+  }
+
+  #put(to: Color): void {
+    const model = this.#model();
+    if (model === undefined) {
+      this.#own.value = to;
+    } else {
+      model.value = to;
+    }
+    this.#changed(to);
+  }
+
+  /** What was begun with the colour `was` is done: once, and only when it is another one now. */
+  commit(was: Color): void {
+    const now = this.value;
+    if (!same(was, now)) {
+      this.#committed(now);
+    }
+  }
+
+  /** The pointer has the thumb of the area. */
+  get held(): bool {
+    return this.#held.value;
+  }
+
+  /** The button went down on the area: the thumb comes there, unless it was the thumb. */
+  down(e: UiEvent, area: ColorBoard): void {
+    if (e.button !== 0) {
+      return;
+    }
+    e.capture();
+    const now = this.hsv;
+    [this.#before, this.#was] = [now, this.value];
+    const [x, y] = [e.offsetX - now.s * area.width, e.offsetY - (1.0 - now.v) * area.height];
+    const took = Math.hypot(x, y) <= area.thumb / 2.0;
+    [this.#gripX, this.#gripY] = took ? [x, y] : [0.0, 0.0];
+    this.#held.value = true;
+    this.#to(e, area);
+  }
+
+  move(e: UiEvent, area: ColorBoard): void {
+    if (this.#held.peek()) {
+      this.#to(e, area);
+    }
+  }
+
+  #to(e: UiEvent, area: ColorBoard): void {
+    if (area.width <= 0.0 || area.height <= 0.0) {
+      return;
+    }
+    const { h, a } = this.hsv;
+    const s = within((e.offsetX - this.#gripX) / area.width);
+    const v = within(1.0 - (e.offsetY - this.#gripY) / area.height);
+    this.hsv = { h, s, v, a };
+  }
+
+  /** The button is up again, not another one. Escape takes it back; but `still`, when it isn't to change any more: then it stays as it is. */
+  up(e: UiEvent, still: bool = false): void {
+    if (!this.#held.peek() || e.button !== 0) {
+      return;
+    }
+    this.#held.value = false;
+    if (e.cancelled && !still) {
+      this.#last.value = this.#before;
+      if (!same(this.#was, this.value)) {
+        this.#put(this.#was);
+      }
+    }
+    this.commit(this.#was);
+  }
+
+  /** The focus is on the area: left and right change the strength, up and down the brightness. `still`: nothing. */
+  key(e: UiEvent, still: bool = false): void {
+    const { h, s, v, a } = this.hsv;
+    const by = (e.mods & Mods.Shift) !== 0 ? LARGE : STEP;
+    let [strong, bright] = [s, v];
+    switch (e.key) {
+      case Key.Right:
+        strong = s + by;
+        break;
+      case Key.Left:
+        strong = s - by;
+        break;
+      case Key.Up:
+        bright = v + by;
+        break;
+      case Key.Down:
+        bright = v - by;
+        break;
+      case Key.PageUp:
+        bright = v + LARGE;
+        break;
+      case Key.PageDown:
+        bright = v - LARGE;
+        break;
+      case Key.Home:
+        strong = 0.0;
+        break;
+      case Key.End:
+        strong = 1.0;
+        break;
+      default:
+        return;
+    }
+    e.stop();
+    if (!still) {
+      const was = this.value;
+      this.hsv = { h, s: within(strong), v: within(bright), a };
+      this.commit(was);
+    }
+  }
+}

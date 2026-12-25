@@ -43,6 +43,12 @@ int main(void) {
   take_told();
   told[0] = 0;
 
+  // Which program it is of, as Wayland is told it.
+  XClassHint of_what = {0};
+  int (*class_of)(Display *, Window, XClassHint *) = dlsym(dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL), "XGetClassHint");
+  HOLDS(class_of(display, of(w)->window, &of_what) && !strcmp(of_what.res_name, program_invocation_short_name) &&
+        !strcmp(of_what.res_class, program_invocation_short_name));
+
   // A side button: the server's state has none, and it is held all the same.
   button(w, ButtonPress, 8, 0);
   motion(w, 30, 0);
