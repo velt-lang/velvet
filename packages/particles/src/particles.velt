@@ -32,11 +32,12 @@ import {
   writeCenter,
   writeColors,
   writeKind,
-  writeStops,
+  writeSizes,
 } from "./kind";
-import { DRESS, Picture, pictureShader } from "./picture";
+import { stepShader } from "./flying";
+import { DRESS, Picture, pictureShader, STOP } from "./showing";
 import { Sorter } from "./sort";
-import { GRAIN, GROUP, KIND, SHAPES, STEP, stepShader } from "./step";
+import { GRAIN, GROUP, KIND, OWN, SHAPES, STEP } from "./step";
 
 /** Little pictures in one texture, row by row. */
 export type Film = {
@@ -141,8 +142,14 @@ type Shown = {
 class Store {
   readonly device: i32 = gpuGeneration();
   readonly grains: Buffer;
-  readonly kind: Buffer = new Buffer(KIND * 4, BufferUse.Uniform);
+  readonly kind: Buffer = new Buffer(OWN * 4, BufferUse.Uniform);
+  /** What they can hit. */
+  readonly hits: Buffer = new Buffer((KIND - OWN) * 4, BufferUse.Uniform);
   readonly dress: Buffer = new Buffer(DRESS * 4, BufferUse.Uniform);
+  /** Their colours and sizes over a life. */
+  readonly stops: Buffer = new Buffer(4 * STOP * 4, BufferUse.Uniform);
+  /** Which of what the app said is in `hits` and `stops`. */
+  said: i64 = -1;
   /** How many were born by hits. */
   readonly born: Buffer = new Buffer(16, BufferUse.Storage);
   readonly pieces: Buffer[] = [
@@ -167,7 +174,7 @@ class Store {
   constructor(capacity: i64, other: Store | null, carries: bool, air: Air | null) {
     this.grains = new Buffer(capacity * GRAIN * 4, BufferUse.Storage, "particles");
     this.#table = new Buffer((WARM + 1) * STEP * 4, BufferUse.Storage);
-    const all: Resource[] = [this.kind, this.grains, this.#table];
+    const all: Resource[] = [this.kind, this.grains, this.#table, this.hits];
     if (other !== null) {
       all.push(other.kind, other.grains, other.born);
     }
@@ -271,7 +278,7 @@ class Store {
       name: "particles",
       ...(how.soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
     });
-    const reads: Resource[] = [this.kind, this.grains, this.dress];
+    const reads: Resource[] = [this.grains, this.dress, this.stops];
     if (texture !== null) {
       reads.push(texture, this.#sampler);
     }
@@ -304,7 +311,8 @@ class Store {
     this.#air?.leave();
     this.#air = null;
     this.#sampler.dispose();
-    for (const b of [this.grains, this.kind, this.dress, this.born, this.#table, ...this.pieces]) {
+    const { grains, kind, hits, dress, stops, born } = this;
+    for (const b of [grains, kind, hits, dress, stops, born, this.#table, ...this.pieces]) {
       b.dispose();
     }
   }
@@ -351,6 +359,9 @@ export class Particles extends Drawn {
   readonly #table: f32[] = new Array<f32>((WARM + 1) * STEP).fill(0.0);
   readonly #numbers: f32[] = new Array<f32>(KIND).fill(0.0);
   readonly #dress: f32[] = new Array<f32>(DRESS).fill(0.0);
+  readonly #stops: f32[] = new Array<f32>(4 * STOP).fill(0.0);
+  /** Counts what the app says (`Store.said`). */
+  #said: i64 = 0;
   /** Those that others' hits let be born: nobody here knows how many. */
   #emitted: bool = false;
 
@@ -545,20 +556,21 @@ export class Particles extends Drawn {
     this.#far = farthest(ways);
     this.#carries = carries(ways.shapes);
     writeKind(this.#numbers, ways);
+    this.#said += 1;
     const color = o.color ?? WHITE;
-    writeColors(d, 0, Array.isArray(color) ? color as Color[] : [color as Color]);
+    writeColors(this.#stops, Array.isArray(color) ? color as Color[] : [color as Color]);
     const size = o.size ?? 0.05;
-    writeStops(d, 16, typeof size === "number" ? [size] : size as f64[]);
+    writeSizes(this.#stops, typeof size === "number" ? [size] : size as f64[]);
     const [turn, film] = [o.turn ?? 0.0, o.image];
-    d[23] = Math.max(o.stretch ?? 0.0, 0.0) as f32;
-    d[28] = least(turn) as f32;
-    d[29] = most(turn) as f32;
-    d[30] = (o.soft ?? 0.0) as f32;
-    d[31] = o.lit ?? false ? 1.0 : 0.0;
-    d[32] = Math.max((film?.columns ?? 1) as f64, 1.0) as f32;
-    d[33] = Math.max((film?.rows ?? 1) as f64, 1.0) as f32;
-    d[35] = Math.max(o.near ?? 0.0, 0.0) as f32;
-    d[34] = film?.over === "life" ? 1.0 : 0.0;
+    d[3] = Math.max(o.stretch ?? 0.0, 0.0) as f32;
+    d[8] = least(turn) as f32;
+    d[9] = most(turn) as f32;
+    d[10] = (o.soft ?? 0.0) as f32;
+    d[11] = o.lit ?? false ? 1.0 : 0.0;
+    d[12] = Math.max((film?.columns ?? 1) as f64, 1.0) as f32;
+    d[13] = Math.max((film?.rows ?? 1) as f64, 1.0) as f32;
+    d[15] = Math.max(o.near ?? 0.0, 0.0) as f32;
+    d[14] = film?.over === "life" ? 1.0 : 0.0;
   }
 
   override prepare(sight: Sight): void {
@@ -577,8 +589,7 @@ export class Particles extends Drawn {
     const steps = this.#clock.due(sight.world.time, this.#o.prewarm ?? 0.0);
     this.#jumped = this.#jumped || this.#clock.paused;
     const center = vec3(place[3], place[7], place[11]);
-    writeCenter(this.#numbers, center, this.capacity);
-    store.kind.write(this.#numbers);
+    this.#tell(store, center);
     const other = this.#o.onHit?.emit;
     if (other !== undefined) {
       other.#ready(center);
@@ -596,8 +607,18 @@ export class Particles extends Drawn {
 
   /** For those that a hit lets be born: their kind has to be there before the others make their steps. */
   #ready(center: Vec3): void {
+    this.#tell(this.#storeNow(), center);
+  }
+
+  /** Sends what says how they fly, and what only the app changes if it did. */
+  #tell(store: Store, center: Vec3): void {
     writeCenter(this.#numbers, center, this.capacity);
-    this.#storeNow().kind.write(this.#numbers);
+    store.kind.writePart(this.#numbers, 0, OWN, 0);
+    if (store.said !== this.#said) {
+      store.said = this.#said;
+      store.hits.writePart(this.#numbers, OWN, KIND - OWN, 0);
+      store.stops.write(this.#stops);
+    }
   }
 
   #go(store: Store, steps: i64): void {
@@ -656,8 +677,8 @@ export class Particles extends Drawn {
     const [o, d] = [this.#o, this.#dress];
     const right = sight.turn.rotate(vec3(1.0, 0.0, 0.0));
     const up = sight.turn.rotate(vec3(0.0, 1.0, 0.0));
-    [d[20], d[21], d[22]] = [right.x as f32, right.y as f32, right.z as f32];
-    [d[24], d[25], d[26], d[27]] = [up.x as f32, up.y as f32, up.z as f32, between as f32];
+    [d[0], d[1], d[2]] = [right.x as f32, right.y as f32, right.z as f32];
+    [d[4], d[5], d[6], d[7]] = [up.x as f32, up.y as f32, up.z as f32, between as f32];
     store.dress.write(d);
     if (!(o.additive ?? false)) {
       store.sort(this.#there(), this.capacity, sight, between);
@@ -687,7 +708,7 @@ export class Particles extends Drawn {
       return;
     }
     const [adds, film] = [this.#o.additive ?? false, this.imageLost ? undefined : this.#o.image];
-    const near = this.#dress[35] > 0.0;
+    const near = this.#dress[15] > 0.0;
     const how: Picture = { part: sight.part, adds, soft, near, image: film !== undefined };
     const shown = store.picture(how, sight.samples, film, this.capacity);
     pass.pipeline(shown.pipeline);

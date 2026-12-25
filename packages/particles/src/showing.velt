@@ -1,0 +1,216 @@
+// particles (internal): how one is drawn: a sheet that faces the eye, or a streak along its way. Functions of Velt's; the short
+// WGSL round them asks the engine for the light, the fog and what is behind, and loads the image.
+
+import {
+  clamp,
+  gpu,
+  gpuCode,
+  gpuText,
+  gpuUniformArray,
+  inverseSqrt,
+  mix,
+  smoothstep,
+  Vec2f,
+  vec2f,
+  Vec3f,
+  vec3f,
+  Vec4f,
+  vec4f,
+} from "velt/gpu";
+import { chance, Grain, named, TURN } from "./flying";
+
+/** One of the four stops over a life. */
+export struct Stop {
+  /** Light, and alpha. */
+  readonly color: Vec4f;
+  readonly size: f32;
+  readonly spareA: f32;
+  readonly spareB: f32;
+  readonly spareC: f32;
+}
+
+/** `f32`s of one. */
+export const STOP: i64 = 8;
+
+export struct Dress {
+  /** Of the camera; w: seconds of its way that a streak shows. */
+  readonly right: Vec4f;
+  /** w: how far the picture is from the step before to the last. */
+  readonly up: Vec4f;
+  /** Radians a second, least and most. */
+  readonly turns: Vec2f;
+  /** Metres before something solid in which it fades. */
+  readonly soft: f32;
+  readonly lit: f32;
+  /** Columns, rows, 1: they are a film over its life; else each has one; metres from the eye in which it fades. */
+  readonly image: Vec4f;
+}
+
+/** `f32`s in it. */
+export const DRESS: i64 = 16;
+
+/** A corner of one. `gone`: 1 for one that isn't drawn. */
+export struct Corner {
+  readonly color: Vec4f;
+  readonly place: Vec3f;
+  readonly gone: u32;
+  readonly uv: Vec2f;
+  readonly image: Vec2f;
+}
+
+const GONE: Corner = {
+  color: vec4f(0.0),
+  place: vec3f(0.0),
+  gone: 1,
+  uv: vec2f(0.0),
+  image: vec2f(0.0),
+};
+
+function direction(v: Vec3f, other: Vec3f): Vec3f {
+  const n = v.dot(v);
+  return n > 1e-30 ? v * inverseSqrt(n) : other;
+}
+
+/**
+ * The corner `v`, 0 to 5, of the particle `g`, which is `at` in this picture. `pixel`: how large one is there; `eye`, `ahead`: the
+ * view's; `near`: it fades near the eye.
+ */
+@gpu
+export function corner(
+  g: Grain,
+  at: Vec3f,
+  v: u32,
+  dress: Dress,
+  stops: readonly Stop[],
+  pixel: f32,
+  eye: Vec4f,
+  ahead: Vec4f,
+  near: bool,
+): Corner {
+  const age = g.age - (1.0 - dress.up.w) / 60.0;
+  const t = age / Math.max(g.life, 1e-6);
+  // One that died in the last step is still on its way there.
+  if (t < 0.0 || t >= 1.0) {
+    return GONE;
+  }
+  const stop = t * 3.0;
+  const k: u32 = stop >= 2.0 ? 2 : (stop as u32);
+  const part = stop - (k as f32);
+  let color = stops[k].color.mix(stops[k + 1].color, part);
+  const half = 0.5 * mix(stops[k].size, stops[k + 1].size, part);
+  // Thinner than a pixel it would flicker: it is as wide as one then, and as much paler.
+  const wide = Math.max(half, pixel * 0.5);
+  let seen = half / wide;
+  if (near) {
+    // Once a corner, and those that are gone are no pixels: in the first quarter they are.
+    const far = eye.w === 1.0 ? (eye.xyz - at).length() : ahead.xyz.dot(at) + ahead.w;
+    const close = far / dress.image.w;
+    if (close <= 0.25) {
+      return GONE;
+    }
+    seen *= smoothstep(0.25, 1.0, close);
+  }
+  color = vec4f(color.xyz, color.w * seen);
+  const uv = vec2f(((0x16 >> v) & 1) as f32, ((0x34 >> v) & 1) as f32) * 2.0 - 1.0;
+  let place = at;
+  const way = (g.at - g.before) * (60.0 * dress.right.w);
+  const long = way.length();
+  if (dress.right.w > 0.0 && long > 1e-6) {
+    const to = way / long;
+    const back = eye.w === 1.0 ? eye.xyz - at : eye.xyz;
+    const side = direction(to.cross(back), dress.right.xyz);
+    place += side * (uv.x * wide) + to * (uv.y * Math.max(long * 0.5, wide));
+  } else {
+    // Each begins turned some way.
+    const turn =
+      chance(g.luck, 8) * TURN + mix(dress.turns.x, dress.turns.y, chance(g.luck, 9)) * age;
+    const [c, s] = [Math.cos(turn), Math.sin(turn)];
+    const q = vec2f(uv.x * c - uv.y * s, uv.x * s + uv.y * c) * wide;
+    place += dress.right.xyz * q.x + dress.up.xyz * q.y;
+  }
+  const many = dress.image.x * dress.image.y;
+  const which = dress.image.z === 1.0 ? t : chance(g.luck, 10);
+  const one = Math.floor(Math.min(which, 0.99999) * many);
+  const cell = vec2f(one % dress.image.x, Math.floor(one / dress.image.x));
+  const image = (cell + vec2f(uv.x, -uv.y) * 0.5 + 0.5) / dress.image.xy;
+  return { color, place, gone: 0, uv, image };
+}
+
+/** How much of one without an image is seen at `uv`: soft and round, or a streak. */
+@gpu
+export function shape(uv: Vec2f, stretch: f32): f32 {
+  if (stretch > 0.0) {
+    const edge = (vec2f(1.0) - uv * uv).max(0.0);
+    return edge.x * edge.y;
+  }
+  const r = Math.max(1.0 - uv.dot(uv), 0.0);
+  return r * r;
+}
+
+/** And of one that is `room` metres before something solid. */
+@gpu
+export function fading(room: f32, soft: f32): f32 {
+  return clamp(room / Math.max(soft, 1e-4), 0.0, 1.0);
+}
+
+const CORNER = gpuCode(corner);
+const SHAPE = gpuCode(shape);
+const FADING = gpuCode(fading);
+
+export struct Picture {
+  readonly part: string;
+  readonly adds: bool;
+  readonly soft: bool;
+  /** It fades near the eye. */
+  readonly near: bool;
+  readonly image: bool;
+}
+
+/** Group 1: the particles, their dress, its stops, an image and its sampler if they have one, and their order if they need it. */
+export function pictureShader(p: Picture): string {
+  const [g, dress, stops] = ["g", "dress", "stops"].map((n) => named(CORNER.params, n));
+  // Those that add their light need no order: the sum is the same.
+  const order =
+    p.adds ? "" : `@group(1) @binding(${p.image ? 5 : 3}) var<storage, read> order: array<vec2u>;`;
+  const film = `@group(1) @binding(3) var film: texture_2d<f32>;
+@group(1) @binding(4) var over: sampler;`;
+  const fade = `let room = room_behind(in.pos, in.at);
+  if (room <= 0.0) {
+    discard;
+  }
+  c.a *= ${FADING.symbol}(room, dress.soft);`;
+  return `#include "${p.part}"
+${gpuText([CORNER.items, SHAPE.items, FADING.items])}
+@group(1) @binding(0) var<storage, read> grains: array<${g.type.stored}>;
+@group(1) @binding(1) var<uniform> dress: ${dress.type.stored};
+@group(1) @binding(2) var<uniform> ${stops.symbol}: ${gpuUniformArray(stops, 4)};
+${p.image ? film : ""}
+${order}
+struct V {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec3f,
+  @location(1) uv: vec2f,
+  @location(2) @interpolate(flat) color: vec4f,
+  @location(3) image: vec2f,
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let used = drawn_all();
+  let g = grains[${p.adds ? "i" : "order[i].y"}];
+  let at = mix(g.before, g.at, dress.up.w);
+  let c = ${CORNER.symbol}(g, at, v, dress, pixel_at(at), view.eye, view.ahead, ${p.near});
+  if (c.gone == 1u) {
+    return V(vec4f(2.0, 2.0, 2.0, 1.0), vec3f(0.0), vec2f(0.0), vec4f(0.0), vec2f(0.0));
+  }
+  var color = c.color;
+  if (dress.lit == 1.0) {
+    color = vec4f(color.rgb * light_at(at), color.a);
+  }
+  return V(view.to_clip * vec4f(c.place, 1.0), c.place, c.uv, color, c.image);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  var c = in.color;
+  ${p.image ? "c *= textureSample(film, over, in.image);" : `c.a *= ${SHAPE.symbol}(in.uv, dress.right.w);`}
+  ${p.soft ? fade : ""}
+  return shown(vec4f(c.rgb * c.a, c.a), in.at, ${p.adds});
+}`;
+}
