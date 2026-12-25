@@ -5,32 +5,22 @@ import {
   codeActionsAside,
   codeLensesAside,
   completionAside,
-  diagnosticsAside,
   documentSymbolsAside,
   foldingAside,
   inlayHintsAside,
   locationsAside,
-  tokensAside,
   workspaceEditAside,
   workspaceSymbolsAside,
 } from "./aside";
 import { Triggers } from "./abilities";
 import { TextChange } from "./documents";
 import { LspError } from "./errors";
-import { Lifecycle, Told } from "./lifecycle";
+import { Lifecycle } from "./lifecycle";
 import { FileChange, SessionOptions, SessionState, Watch } from "./options";
 import { codeActionOf, codeLensOf } from "./read/action";
 import { completionItemOf, signatureHelpOf } from "./read/completion";
-import {
-  colorsOf,
-  colorTextsOf,
-  inlayHintOf,
-  linkOf,
-  linksOf,
-  tokensOf,
-  withTokenEdits,
-} from "./read/decoration";
-import { member, textIn } from "./read/json";
+import { colorsOf, colorTextsOf, inlayHintOf, linkOf, linksOf } from "./read/decoration";
+import { pulledDiagnostics } from "./pull";
 import { highlightsOf, linkedOf, selectionsOf, targetsOf } from "./read/place";
 import { editsOf, hoverOf, renamePlaceOf } from "./read/text";
 import { filesJson } from "./talk";
@@ -62,8 +52,18 @@ import {
 } from "./types/place";
 import { DocumentSymbol, WorkspaceSymbol } from "./types/symbol";
 import { Hover, RenamePlace, TextEdit, WorkspaceEdit } from "./types/text";
+import { allTokens, tokensIn } from "./tokens";
 import { Units } from "./units";
-import { fileParams, placeParams, positionJson, rangeParams } from "./write";
+import {
+  actionParams,
+  commandParams,
+  completionParams,
+  fileParams,
+  placeParams,
+  positionJson,
+  rangeParams,
+  signatureParams,
+} from "./write";
 
 /** How the user lays out code. */
 export type FormattingOptions = {
@@ -250,17 +250,7 @@ export class Session {
     context: CompletionContext = { trigger: "invoked" },
     signal: Signal = null,
   ): Promise<CompletionList> throws LspError | AbortError {
-    const params = placeParams(uri, at);
-    const why = JsonValue.object();
-    const { trigger, character } = context;
-    why.set(
-      "triggerKind",
-      JsonValue.of(trigger === "character" ? 2.0 : trigger === "incomplete" ? 3.0 : 1.0),
-    );
-    if (character !== undefined) {
-      why.set("triggerCharacter", JsonValue.of(character));
-    }
-    params.set("context", why);
+    const params = completionParams(uri, at, context);
     const told = await this.#life.ask("textDocument/completion", params, uri, signal);
     return told === null
       ? { items: [], incomplete: false, version: this.version(uri) ?? 0 }
@@ -308,18 +298,7 @@ export class Session {
     context: SignatureContext = { trigger: "invoked" },
     signal: Signal = null,
   ): Promise<SignatureHelp | null> throws LspError | AbortError {
-    const params = placeParams(uri, at);
-    const why = JsonValue.object();
-    const { trigger, character, again } = context;
-    why.set(
-      "triggerKind",
-      JsonValue.of(trigger === "character" ? 2.0 : trigger === "change" ? 3.0 : 1.0),
-    );
-    if (character !== undefined) {
-      why.set("triggerCharacter", JsonValue.of(character));
-    }
-    why.set("isRetrigger", JsonValue.of(again ?? false));
-    params.set("context", why);
+    const params = signatureParams(uri, at, context);
     const told = await this.#life.ask("textDocument/signatureHelp", params, uri, signal);
     return told === null ? null : signatureHelpOf(told.value);
   }
@@ -432,21 +411,7 @@ export class Session {
     only: readonly string[] = [],
     signal: Signal = null,
   ): Promise<CodeAction[]> throws LspError | AbortError {
-    const params = rangeParams(uri, range);
-    const context = JsonValue.object();
-    const wrong = JsonValue.array();
-    for (const d of diagnostics) {
-      wrong.push(d.raw.value);
-    }
-    context.set("diagnostics", wrong);
-    if (only.length > 0) {
-      const kinds = JsonValue.array();
-      for (const kind of only) {
-        kinds.push(JsonValue.of(kind));
-      }
-      context.set("only", kinds);
-    }
-    params.set("context", context);
+    const params = actionParams(uri, range, diagnostics, only);
     const told = await this.#life.ask("textDocument/codeAction", params, uri, signal);
     if (told === null) {
       return [];
@@ -475,11 +440,7 @@ export class Session {
     command: Command,
     signal: Signal = null,
   ): Promise<JsonValue | null> throws LspError | AbortError {
-    const params = JsonValue.object();
-    params.set("command", JsonValue.of(command.command));
-    if (command.arguments.value.len() > 0) {
-      params.set("arguments", command.arguments.value);
-    }
+    const params = commandParams(command);
     const told = await this.#life.ask("workspace/executeCommand", params, "", signal);
     return told === null ? null : told.value;
   }
@@ -647,43 +608,7 @@ export class Session {
     uri: string,
     signal: Signal = null,
   ): Promise<SemanticToken[]> throws LspError | AbortError {
-    const able = "textDocument/semanticTokens";
-    const sent = this.#life.documents.get(uri)?.tokens ?? null;
-    const full = member(this.#life.about(able, uri), "full");
-    if (sent !== null && full !== null && member(full, "delta")?.asBool() === true) {
-      const params = fileParams(uri);
-      params.set("previousResultId", JsonValue.of(sent.id));
-      const told = await this.#life.ask(`${able}/full/delta`, params, uri, signal, able, "full");
-      const edits = told === null ? null : member(told.value, "edits");
-      if (told !== null && edits !== null) {
-        const data = withTokenEdits(sent.data, edits);
-        if (data !== null) {
-          this.#life.fresh(told);
-          this.#keepTokens(uri, told.value, data);
-          return tokensOf(data);
-        }
-        // They don't fit: all of them, below.
-      } else if (told !== null && told.value !== null) {
-        return await this.#allTokens(told);
-      }
-    }
-    const told = await this.#life.ask(`${able}/full`, fileParams(uri), uri, signal, able, "full");
-    return told === null ? [] : await this.#allTokens(told);
-  }
-
-  async #allTokens(told: Told): Promise<SemanticToken[]> throws LspError {
-    const { data, tokens } = await tokensAside(member(told.value, "data"), told.size);
-    this.#life.fresh(told);
-    this.#keepTokens(told.uri, told.value, data);
-    return tokens;
-  }
-
-  #keepTokens(uri: string, value: JsonValue | null, data: i64[]): void {
-    const document = this.#life.documents.get(uri);
-    if (document !== null) {
-      const id = textIn(value, "resultId");
-      document.tokens = id === "" ? null : { id, data };
-    }
+    return await allTokens(this.#life, uri, signal);
   }
 
   /** The same for a part of a document: for what is seen of a long one first. */
@@ -692,21 +617,7 @@ export class Session {
     range: Range,
     signal: Signal = null,
   ): Promise<SemanticToken[]> throws LspError | AbortError {
-    const able = "textDocument/semanticTokens";
-    const told = await this.#life.ask(
-      `${able}/range`,
-      rangeParams(uri, range),
-      uri,
-      signal,
-      able,
-      "range",
-    );
-    if (told === null) {
-      return [];
-    }
-    const { tokens } = await tokensAside(member(told.value, "data"), told.size);
-    this.#life.fresh(told);
-    return tokens;
+    return await tokensIn(this.#life, uri, range, signal);
   }
 
   async inlayHints(
@@ -822,30 +733,6 @@ export class Session {
     uri: string,
     signal: Signal = null,
   ): Promise<Diagnostic[]> throws LspError | AbortError {
-    const params = fileParams(uri);
-    const name = textIn(this.#life.about("textDocument/diagnostic", uri), "identifier");
-    if (name !== "") {
-      params.set("identifier", JsonValue.of(name));
-    }
-    const before = this.#life.documents.get(uri)?.pulled ?? null;
-    if (before !== null) {
-      params.set("previousResultId", JsonValue.of(before.id));
-    }
-    const told = await this.#life.ask("textDocument/diagnostic", params, uri, signal);
-    if (told === null) {
-      return [];
-    }
-    if (before !== null && textIn(told.value, "kind") === "unchanged") {
-      this.#life.fresh(told);
-      return before.diagnostics;
-    }
-    const all = await diagnosticsAside(member(told.value, "items"), told.size);
-    this.#life.fresh(told);
-    const document = this.#life.documents.get(uri);
-    if (document !== null) {
-      const id = textIn(told.value, "resultId");
-      document.pulled = id === "" ? null : { id, diagnostics: all };
-    }
-    return all;
+    return await pulledDiagnostics(this.#life, uri, signal);
   }
 }
