@@ -1,8 +1,15 @@
 // textmate (internal): `RuleMaker`, which makes a grammar's rules from the files: from its own, and from those that it includes.
 // The order in which it goes through them gives the rules their numbers, so that every thread has the same.
 
+import { GrammarError } from "./error";
 import { NO_LIST, RawGrammar } from "./raw";
 import { BEGIN_END, BEGIN_WHILE, CAPTURE, MATCH, NO_RULE, RULES, Rules } from "./rules";
+
+/** Rules that lead to each other, at most: making them calls itself, and the stack of a thread has an end. In VS Code's own there
+ * are 60 (Markdown). */
+const DEEPEST: i64 = 1000;
+/** Numbers in all lists of rules, at most. */
+const MOST_LISTED: i64 = 20_000_000;
 
 /** The names that `#name` can mean at one place: those of the file, and over them those of rules around that have their own. */
 class Repository {
@@ -49,6 +56,7 @@ export class RuleMaker {
   readonly #byScope = new Map<string, i32>();
   /** Rules of which nothing is left, since all that they include is missing. */
   readonly #isHollow: bool[] = [];
+  #depth: i64 = 0;
 
   constructor(rules: Rules, load: (scope: string) => RawGrammar | null) {
     this.#rules = rules;
@@ -63,7 +71,9 @@ export class RuleMaker {
 
   /** The rule of the grammar's own injection number `i`. */
   injection(i: i64): i32 {
-    return this.#rule(0, this.#files[0].raw.injectionRules[i], this.#files[0].repository);
+    return this.#toInject(
+      this.#rule(0, this.#files[0].raw.injectionRules[i], this.#files[0].repository),
+    );
   }
 
   /** The rule that is the whole file of `scope`, to be injected; NO_RULE where there is no such file. */
@@ -71,7 +81,20 @@ export class RuleMaker {
     const file = this.#fileOf(scope, -1);
     return file < 0
       ? NO_RULE
-      : this.#rule(file, this.#files[file].raw.whole, this.#files[file].repository);
+      : this.#toInject(this.#rule(file, this.#files[file].raw.whole, this.#files[file].repository));
+  }
+
+  /** What is injected is a set of rules. One rule by itself, with a begin, is made one: what is looked for is its begin, not the
+   * end, which would end whatever is on. */
+  #toInject(rule: i32): i32 {
+    const rules = this.#rules;
+    if (rules.kind[rule] !== BEGIN_END && rules.kind[rule] !== BEGIN_WHILE) {
+      return rule;
+    }
+    const set = rules.add();
+    rules.inside[set] = rules.list([rule]);
+    rules.kind[set] = RULES;
+    return set;
   }
 
   #include(raw: RawGrammar, base: i32): i32 {
@@ -96,11 +119,25 @@ export class RuleMaker {
     return file;
   }
 
+  /** The rule that row `row` of a file is. Throws a `GrammarError` where that leads on and on. */
   #rule(file: i32, row: i32, repository: Repository): i32 {
     const known = this.#files[file].made[row];
     if (known !== NO_RULE) {
       return known;
     }
+    this.#depth++;
+    if (this.#depth > DEEPEST) {
+      throw new GrammarError("too many rules lead to each other");
+    }
+    if (this.#rules.lists.length > MOST_LISTED) {
+      throw new GrammarError("the rules have too much in them");
+    }
+    const id = this.#made(file, row, repository);
+    this.#depth--;
+    return id;
+  }
+
+  #made(file: i32, row: i32, repository: Repository): i32 {
     const rules = this.#rules;
     const raw = this.#files[file].raw;
     const id = rules.add();

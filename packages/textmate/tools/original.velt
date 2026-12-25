@@ -1,0 +1,274 @@
+// textmate, a tool: vscode-textmate's own tests, read by this engine: every token with its scopes, and the colours of its 72 files in
+// 14 themes. Their licences are many, so they stay outside the repository: <folder> is the test-cases of a checkout of
+// https://github.com/microsoft/vscode-textmate. From the root:
+//   scripts/limit.pl 300 velt run --release packages/textmate/tools/original.velt <folder>
+
+import { existsSync, readDirSync, readFileSync } from "velt/fs";
+import { dirname, extname, join } from "velt/path";
+import { parseLenient } from "../src/grammar/lenient_json";
+import { RawGrammar } from "../src/grammar/raw";
+import { foregroundOf, Grammar, Registry, START, Theme } from "../src/lib";
+
+interface TokenCase {
+  value: string;
+  scopes: string[];
+}
+
+interface LineCase {
+  line: string;
+  tokens: TokenCase[];
+}
+
+interface Case {
+  desc: string;
+  grammars: string[];
+  grammarPath?: string;
+  grammarScopeName?: string;
+  grammarInjections?: string[];
+  lines: LineCase[];
+}
+
+/** A piece of a line, and its colour in capitals. */
+interface Coloured {
+  content: string;
+  color: string;
+}
+
+/** Each theme's name in the results, its file, and the file that it includes. */
+const THEMES: readonly [string, string, string][] = [
+  ["abyss", "Abyss.tmTheme", ""],
+  ["dark_vs", "dark_vs.json", ""],
+  ["light_vs", "light_vs.json", ""],
+  ["hc_black", "hc_black.json", ""],
+  ["dark_plus", "dark_plus.json", "dark_vs.json"],
+  ["light_plus", "light_plus.json", "light_vs.json"],
+  ["kimbie_dark", "Kimbie_dark.tmTheme", ""],
+  ["monokai", "Monokai.tmTheme", ""],
+  ["monokai_dimmed", "dimmed-monokai.tmTheme", ""],
+  ["quietlight", "QuietLight.tmTheme", ""],
+  ["red", "red.tmTheme", ""],
+  ["solarized_dark", "Solarized-dark.tmTheme", ""],
+  ["solarized_light", "Solarized-light.tmTheme", ""],
+  ["tomorrow_night_blue", "Tomorrow-Night-Blue.tmTheme", ""],
+];
+
+/** Where the lines of `ours` and `theirs` differ first; "" where they don't. */
+function difference(ours: readonly string[], theirs: readonly string[]): string {
+  for (let i: i64 = 0; i < ours.length || i < theirs.length; i++) {
+    const a = i < ours.length ? ours[i] : "nothing";
+    const b = i < theirs.length ? theirs[i] : "nothing";
+    if (a !== b) {
+      return `token ${i}: ours ${a}, theirs ${b}`;
+    }
+  }
+  return "";
+}
+
+function grammarOf(c: Case, folder: string): Grammar | null {
+  const texts = new Map<string, string>();
+  let scope = c.grammarScopeName ?? "";
+  for (const path of c.grammars) {
+    const text = readFileSync(join(folder, path));
+    const own = new RawGrammar(text).scope;
+    texts.set(own, text);
+    if (scope === "" && path === c.grammarPath) {
+      scope = own;
+    }
+  }
+  const [main, injected] = [scope, c.grammarInjections ?? []];
+  return new Registry((s) => texts.get(s) ?? null, (s) => s === main ? injected : []).grammar(
+    scope,
+  );
+}
+
+/** What is different in the tokens of `c`; "" where nothing is. */
+function tokensOf(c: Case, folder: string): string {
+  const grammar = grammarOf(c, folder);
+  if (grammar === null) {
+    return "there is no grammar";
+  }
+  let state = START;
+  for (const [n, { line, tokens }] of c.lines.entries()) {
+    const read = grammar.scopesOfLine(line, state);
+    state = read.state;
+    const ours = read.tokens.map((t, i) => {
+      const next = (i as i64) + 1;
+      const end = next < read.tokens.length ? read.tokens[next].start as i64 : line.length;
+      return `${JSON.stringify(line.slice(t.start as i64, end))} ${t.scopes.join(" ")}`;
+    });
+    const theirs = tokens
+      .filter((t) => line.length === 0 || t.value.length > 0)
+      .map((t) => `${JSON.stringify(t.value)} ${t.scopes.join(" ")}`);
+    const wrong = difference(ours, theirs);
+    if (wrong !== "") {
+      return `line ${n}, ${wrong}`;
+    }
+  }
+  return "";
+}
+
+/** The colour of the last rule without a scope, which vscode-textmate takes for text that no rule is for; "" where there is none. */
+function plainColour(text: string): string {
+  const file = parseLenient(text);
+  const rules = file.get("settings") ?? file.get("tokenColors");
+  let colour = "";
+  for (let i: i64 = 0; rules !== null && i < rules.len(); i++) {
+    const rule = rules.at(i);
+    if (rule !== null && rule.get("scope") === null) {
+      colour = rule.get("settings")?.get("foreground")?.asString() ?? colour;
+    }
+  }
+  return colour.toUpperCase();
+}
+
+/** `all` with neighbours of one colour as one, and colours without an alpha that says nothing. */
+function joined(all: readonly Coloured[]): Coloured[] {
+  const out: Coloured[] = [];
+  for (const { content, color } of all) {
+    const upper = color.toUpperCase();
+    const c = upper.length === 9 && upper.endsWith("FF") ? upper.slice(0, 7) : upper;
+    const last = out.length - 1;
+    if (last >= 0 && out[last].color === c) {
+      out[last] = { content: out[last].content + content, color: c };
+    } else {
+      out.push({ content, color: c });
+    }
+  }
+  return out;
+}
+
+/** The languages of the folder `themes`: which grammar a file has. */
+class ThemedFiles {
+  readonly registry: Registry;
+  readonly #folder: string;
+  readonly #scopes = new Map<string, string>();
+  /** The language of each ending, and of each whole name. */
+  readonly #languages = new Map<string, string>();
+
+  constructor(folder: string) {
+    this.#folder = folder;
+    const paths = new Map<string, string>();
+    const grammars = JSON.parseValue(readFileSync(join(folder, "grammars.json")));
+    for (let i: i64 = 0; i < grammars.len(); i++) {
+      const g = grammars.at(i);
+      const scope = g?.get("scopeName")?.asString() ?? "";
+      const language = g?.get("language")?.asString() ?? "";
+      if (!paths.has(scope)) {
+        paths.set(scope, g?.get("path")?.asString() ?? "");
+      }
+      if (language !== "" && !this.#scopes.has(language)) {
+        this.#scopes.set(language, scope);
+      }
+    }
+    this.registry = new Registry((s) => {
+      const path = paths.get(s);
+      return path === undefined ? null : readFileSync(join(folder, path));
+    });
+    this.#readLanguages();
+  }
+
+  #readLanguages(): void {
+    const languages = JSON.parseValue(readFileSync(join(this.#folder, "languages.json")));
+    for (let i: i64 = 0; i < languages.len(); i++) {
+      const id = languages.at(i)?.get("id")?.asString() ?? "";
+      for (const key of ["extensions", "filenames"]) {
+        const names = languages.at(i)?.get(key) ?? null;
+        for (let k: i64 = 0; names !== null && k < names.len(); k++) {
+          const name = names.at(k)?.asString() ?? "";
+          if (!this.#languages.has(name)) {
+            this.#languages.set(name, id);
+          }
+        }
+      }
+    }
+  }
+
+  grammar(file: string): Grammar | null {
+    const language = this.#languages.get(extname(file)) ?? this.#languages.get(file) ?? "";
+    return this.registry.grammar(this.#scopes.get(language) ?? "");
+  }
+
+  /** The pieces of `file` in the colours of `theme`; `plain` is that of text that no rule is for. */
+  read(file: string, theme: Theme, plain: string): Coloured[] | null {
+    const grammar = this.grammar(file);
+    if (grammar === null) {
+      return null;
+    }
+    const all: Coloured[] = [];
+    let state = START;
+    const text = readFileSync(join(this.#folder, `tests/${file}`));
+    for (const line of text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n")) {
+      const read = grammar.tokenizeLine(line, state);
+      state = read.state;
+      for (let i: i64 = 0; i < read.tokens.length; i += 2) {
+        const end = i + 2 < read.tokens.length ? read.tokens[i + 2] as i64 : line.length;
+        const content = line.slice(read.tokens[i] as i64, end);
+        const c = foregroundOf(read.tokens[i + 1]);
+        if (content !== "") {
+          all.push({ content, color: c === theme.defaults.foreground ? plain : theme.palette[c] });
+        }
+      }
+    }
+    return joined(all);
+  }
+}
+
+/** How many files in how many themes there are, and in how many of them something is different. */
+function compareThemes(folder: string): [i64, i64] {
+  const files = new ThemedFiles(folder);
+  const names = readDirSync(join(folder, "tests")).filter(
+    (n) => existsSync(join(folder, `tests/${n}.result`)),
+  );
+  let [all, wrong] = [0 as i64, 0 as i64];
+  for (const [name, file, include] of THEMES) {
+    const text = readFileSync(join(folder, file));
+    const under = include === "" ? "" : readFileSync(join(folder, include));
+    // They are one file in VS Code by an "include" that the copies here have lost.
+    const source = under === "" ? text : `{ "include": "under",${text.trim().slice(1)}`;
+    const theme = Theme.parse(source, (_) => under === "" ? null : under);
+    const plain =
+      [plainColour(text), under === "" ? "" : plainColour(under), "#000000"].find(
+        (c) => c !== "",
+      ) ??
+      "";
+    files.registry.setTheme(theme);
+    for (const n of names) {
+      const results = JSON.parse<Map<string, Coloured[]>>(
+        readFileSync(join(folder, `tests/${n}.result`)),
+      );
+      const theirs = joined(results.get(name) ?? []);
+      const ours = files.read(n, theme, plain) ?? [];
+      const said = (p: Coloured): string => `${p.color} ${JSON.stringify(p.content.slice(0, 80))}`;
+      const different = difference(ours.map(said), theirs.map(said));
+      all++;
+      if (different !== "") {
+        wrong++;
+        console.log(`${name}, ${n}: ${different}`);
+      }
+    }
+  }
+  return [all, wrong];
+}
+
+function main(): void {
+  const folder = process.argv[process.argv.length - 1];
+  let [all, wrong] = [0, 0];
+  for (const file of ["first-mate/tests.json", "suite1/tests.json", "suite1/whileTests.json"]) {
+    const path = join(folder, file);
+    for (const c of JSON.parse<Case[]>(readFileSync(path))) {
+      const different = tokensOf(c, dirname(path));
+      all++;
+      if (different !== "") {
+        wrong++;
+        console.log(`${file}, ${c.desc}: ${different}`);
+      }
+    }
+  }
+  const [files, others] = compareThemes(join(folder, "themes"));
+  console.log(
+    `${all} tests of tokens, ${wrong} differ; ${files} files in a theme, ${others} differ`,
+  );
+  if (wrong + (others as f64) > 0) {
+    process.exit(1);
+  }
+}

@@ -154,7 +154,7 @@ const folded = encodedFolds(folds());
 const out = `// textmate (internal): the characters that have each property, and those that match each other under \`(?i)\`, as
 // vscode-oniguruma has them. Written by tools/unicode.mjs, which says how a number is spelt: do not edit.
 //
-// Derived from the Unicode Character Database, © Unicode, Inc., Unicode License v3 (https://www.unicode.org/license.txt).
+// Derived from the Unicode Character Database, © Unicode, Inc., Unicode License v3 (licences/unicode.txt).
 
 /** The properties' names, \`,\` between them, \`|\` between the names of one. */
 export const PROPERTY_NAMES: string = ${literal(names.join(","))};
