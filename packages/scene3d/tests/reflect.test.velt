@@ -8,6 +8,7 @@ import {
   Geometry,
   Light,
   Material,
+  MaterialOptions,
   Mirror,
   Object3D,
   Quat,
@@ -118,6 +119,13 @@ function covered(a: readonly f32[]): i64 {
 function floor(): Mirror {
   return new Mirror({ size: 1.0, position: HERE, normal: UP });
 }
+
+/** The boxes on and through the floor in "cuts what reaches through it": where, and how wide. */
+const FEET: f64[][] = [
+  [-2.6, -0.4, 0.8],
+  [0.8, -0.3, 1.0],
+  [0.0, 2.0, 7.0],
+];
 
 /** The two worlds: as it is, with something under the floor, and as a mirror at 0 turns it, without that. */
 function both(shadows: bool = false): [World, World] {
@@ -533,6 +541,153 @@ describe("what a flat mirror shows", () => {
     const [world, _] = both();
     const t = renderer.reflect(world, eye(), mirror, 2880, 8);
     expect([t?.width ?? 0, t?.height ?? 0]).toEqual([8192, 23]);
+  });
+
+  for (const samples of [1, 4] as i32[]) {
+    it(
+      `cuts what reaches through it, and draws that alone in another way, ${samples} sample(s)`,
+      async () => {
+        using renderer = new Renderer({ linear: true, samples });
+        const stone = new Material({ color: rgb(0x9a8f80), roughness: 0.8 });
+        const cube = Geometry.box(1.0, 1.0, 1.0);
+        /** Boxes from `low` to `high`; one in the air, two through the floor, the broad one between the eye and the others. */
+        const put = (world: World, parent: Object3D, cut: bool): void => {
+          for (const [x, z, wide, low, high] of [
+            [-1.0, 0.0, 1.0, 0.4, 1.4],
+            [0.8, -0.3, 1.0, -0.3, 0.8],
+            [0.0, 2.0, 7.0, -1.2, 0.1],
+            // It stands on the floor, so it isn't cut, though the sphere around it reaches through.
+            [-2.6, -0.4, 0.8, 0.0, 1.0],
+          ]) {
+            const from = cut ? Math.max(low, 0.0) : low;
+            world.add({
+              geometry: cube,
+              material: stone,
+              parent,
+              position: vec3(x, (from + high) * 0.5, z),
+              scale: vec3(wide, high - from, 0.7),
+            });
+          }
+          const light = Light.sun({});
+          world.add({ light, parent, rotation: Quat.lookAlong(vec3(-0.3, -0.6, -0.7)) });
+        };
+        const [world, over] = [new World(), new World()];
+        put(world, world.add({}), false);
+        // And one wholly under it, as large.
+        world.add({ geometry: cube, material: stone, position: vec3(0.0, -2.0, 1.0) });
+        put(over, over.add({ scale: vec3(1.0, -1.0, 1.0) }), true);
+        const camera = new Camera({
+          position: vec3(0.6, 1.4, 5.0),
+          lookAt: vec3(0.0, 0.0, 0.0),
+          toneMap: ToneMap.None,
+        });
+        const wanted = await drawn(renderer, over, camera);
+        expect(covered(wanted) > 500).toBe(true);
+        const seen = await shown(renderer, world, camera, floor());
+        let wrong: i64 = 0;
+        for (let y: i64 = 0; y < HIGH; y++) {
+          for (let x: i64 = 0; x < WIDE; x++) {
+            const across = (((x as f64) + 0.5) / (WIDE as f64)) * 2.0 - 1.0;
+            const up = 1.0 - (((y as f64) + 0.5) / (HIGH as f64)) * 2.0;
+            const { origin, direction } = camera.ray(across, up, (WIDE as f64) / (HIGH as f64));
+            const at = origin - direction * (origin.y / direction.y);
+            // Where a box stands nobody sees the floor, and the picture shows the inside of the cut box. (And a pixel beside.)
+            const under = FEET.some(
+              ([x, z, wide]) =>
+                Math.abs(at.x - x) < wide * 0.5 + 0.2 && Math.abs(at.z - z) < 0.35 + 0.2,
+            );
+            if (direction.y < 0.0 && !under) {
+              const [i, k] = [(y * WIDE + x) * 4, ((HIGH - 1 - y) * WIDE + x) * 4];
+              const far = ([0, 1, 2, 3] as i64[]).map(
+                (c) => Math.abs((seen[k + c] - wanted[i + c]) as f64),
+              );
+              // (The picture is upside down, and the four samples of a pixel aren't: at an edge one may differ.)
+              wrong += Math.max(...far) > (samples === 1 ? 0.02 : 0.26) ? 1 : 0;
+            }
+          }
+        }
+        expect(wrong < ROUNDED).toBe(true);
+        pictures(renderer);
+        expect(renderer.reflect(world, eye(), floor(), 40, 30) === null).toBe(false);
+        pictures(renderer);
+        // One call for the boxes in the air and on the floor, one for the two through it; none has that under it.
+        expect(renderer.stats.mirrors.draws).toBe(2);
+        expect(renderer.stats.mirrors.triangles).toBe(4 * 12);
+      },
+    );
+  }
+
+  it("cuts what has holes, and what is seen through, as well", async () => {
+    for (const samples of [1, 4] as i32[]) {
+      using renderer = new Renderer({ linear: true, samples });
+      const card = Geometry.plane(2.0, 2.0);
+      const picture = async (options: MaterialOptions, turn: f64): Promise<f32[]> => {
+        const world = new World();
+        const material = new Material({ ...options, unlit: true, doubleSided: true });
+        // Half of it is under the floor, and leans to the eye there.
+        const rotation = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -0.9);
+        const parent = world.add({ rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn) });
+        world.add({ geometry: card, material, rotation, parent });
+        const camera = new Camera({ position: vec3(0.0, 2.0, 5.0), lookAt: HERE, fov: 0.6 });
+        return await shown(renderer, world, camera, floor());
+      };
+      const seen = async (options: MaterialOptions): Promise<f64[]> => {
+        const all = await picture(options, 0.0);
+        const alpha = (y: i64): f64 => all[((HIGH - 1 - y) * WIDE + WIDE / 2) * 4 + 3] as f64;
+        // Where it goes into the floor is the middle: a little beyond that, and a little before, where its image is.
+        return [alpha(HIGH / 2 - 3), alpha(HIGH / 2 + 3)];
+      };
+      const [holed, through] = [
+        await seen({ color: rgb(0xffffff), alphaTest: 0.5 }),
+        await seen({ color: rgb(0xffffff, 0.5) }),
+      ];
+      expect(holed).toEqual([0.0, 1.0]);
+      // Where no hole is it is as without them, along the cut too, sample by sample: turned, so that the cut slants over
+      // the pixels and goes through some of them.
+      const [full, tested] = [await picture({}, 0.6), await picture({ alphaTest: 0.5 }, 0.6)];
+      expect(others(tested, turned(full), 0.01)).toBe(0);
+      expect(through[0] === 0.0 && Math.abs(through[1] - 0.5) < 0.01).toBe(true);
+    }
+  });
+
+  // (With a projection that begins at the mirror, the usual way to cut, this is red on an M4 and green on Linux's card made
+  // of software: how a card lays a triangle's depth over the screen is its own affair. So a break can't show it everywhere.)
+  it("has thin signs before a wall that faces the eye, as the eye has them", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    // Far away, and the wall goes high above the picture.
+    const across = (world: World, parent: Object3D): void => {
+      const cube = Geometry.box(1.0, 1.0, 1.0);
+      const [dark, red] = [
+        new Material({ color: rgb(0x000000), emissive: rgb(0x000040) }),
+        new Material({ color: rgb(0x000000), emissive: rgb(0xff0000) }),
+      ];
+      const [wall, size] = [vec3(0.0, 20.0, -40.5), vec3(120.0, 40.0, 1.0)];
+      world.add({ geometry: cube, material: dark, parent, position: wall, scale: size });
+      for (let i = 0; i < 8; i++) {
+        const position = vec3((i - 3.5) * 4.3, 2.5 + (i % 3) * 3.7, -39.9975);
+        const scale = vec3(3.0, 3.0, 0.005);
+        world.add({ geometry: cube, material: red, parent, position, scale });
+      }
+    };
+    const [world, over] = [new World(), new World()];
+    across(world, world.add({}));
+    across(over, over.add({ scale: vec3(1.0, -1.0, 1.0) }));
+    for (const x of [0.0, 0.37, -1.3, 2.1]) {
+      const camera = new Camera({
+        position: vec3(x, 1.6, 0.0),
+        lookAt: vec3(x * 0.3, 1.2, -10.0),
+        fov: degrees(58.0),
+        toneMap: ToneMap.None,
+      });
+      const wanted = await drawn(renderer, over, camera);
+      const seen = await shown(renderer, world, camera, floor());
+      let red: i64 = 0;
+      for (let i: i64 = 0; i < (wanted.length as i64); i += 4) {
+        red += wanted[i] > 0.5 ? 1 : 0;
+      }
+      expect(red > 100).toBe(true);
+      expect(others(seen, wanted, 0.1) < ROUNDED).toBe(true);
+    }
   });
 
   it("needs to know its plane", () => {
