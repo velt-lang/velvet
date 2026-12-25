@@ -1,0 +1,379 @@
+// workbench: files, tabs, groups and the palette by the keyboard; and plugins, which take all they added with them.
+
+import { readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { component, signal } from "velvet";
+import { LanguagePack } from "velvet-code";
+import { hasReader } from "velvet-code/highlight/readers";
+import { json } from "velvet-code-languages/json";
+import { typescript } from "velvet-code-languages/typescript";
+import { Plugin, PluginHost } from "../src/lib";
+import { App, click, hit } from "./fixture";
+
+const Shaky = component<{ fails: () => bool }>(
+  ({ props }) => () => {
+    if (props.fails()) {
+      throw new Error("a bad panel");
+    }
+    return <text>steady now</text>;
+  },
+);
+
+describe("the app", () => {
+  it("saves a file with the newlines it came with, and says which tab has changes", async () => {
+    const app = new App("save");
+    const { bench } = app;
+    const path = app.path("src/parts/window.ts");
+    expect(await bench.open(path)).toBe(true);
+    const s = app.stage();
+    s.text("// ");
+    s.frame();
+    expect(s.heard().includes("window.ts, not saved")).toBe(true);
+    expect(bench.close(bench.group.value, path)).toBe(false);
+    hit(s, "mod+s");
+    expect(readFileSync(path)).toBe("// export const wide = 1200;\r\n");
+    expect(s.heard().includes("window.ts, not saved")).toBe(false);
+    hit(s, "mod+w");
+    expect(bench.group.value.tabs.value.length).toBe(0);
+    // The keys work with nothing open too.
+    hit(s, "mod+shift+p");
+    expect(bench.asking.value).toBe(">");
+    s.dispose();
+    app.end();
+  });
+
+  it(
+    "does a command that is chosen in the palette, and gives the keyboard back to the text",
+    async () => {
+      const app = new App("command");
+      const { bench } = app;
+      expect(await bench.open(app.path("src/shop.ts"))).toBe(true);
+      const s = app.stage();
+      hit(s, "mod+shift+p");
+      s.text("split editor");
+      s.frame();
+      hit(s, "enter");
+      expect(bench.asking.value).toBe(null);
+      expect(bench.groups.value.length).toBe(2);
+      s.text("x");
+      s.frame();
+      expect(bench.files.get(app.path("src/shop.ts"))?.line(0)).toBe("x// What a shop sells.");
+      s.dispose();
+      app.end();
+    },
+  );
+
+  it("shows a theme while it is looked at, and goes back when none is chosen", () => {
+    const app = new App("themes");
+    const { bench } = app;
+    const s = app.stage();
+    bench.ask("theme ");
+    s.frame();
+    hit(s, "down");
+    expect(bench.themePack.value.id).toBe("light-modern");
+    hit(s, "escape");
+    expect(bench.themePack.value.id).toBe("dark-modern");
+    bench.ask("theme mono");
+    s.frame();
+    hit(s, "enter");
+    expect(bench.themePack.value.id).toBe("monokai");
+    s.dispose();
+    app.end();
+  });
+
+  it("goes back from commands to files with Backspace, and to commands with a sign", () => {
+    const app = new App("back");
+    const { bench } = app;
+    const s = app.stage();
+    bench.ask(">");
+    s.frame();
+    s.text("split");
+    s.frame();
+    expect(s.heard().includes("Split Editor")).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      s.edit("deleteBack");
+      s.frame();
+    }
+    hit(s, "backspace");
+    expect(s.heard().includes("Go to File")).toBe(true);
+    s.text(">split");
+    s.frame();
+    expect(s.heard().includes("Split Editor")).toBe(true);
+    s.dispose();
+    app.end();
+  });
+
+  it("finds a file by letters of its name, on another thread", async () => {
+    const app = new App("find");
+    const { bench } = app;
+    const s = app.stage();
+    hit(s, "mod+p");
+    s.text("windo");
+    s.frame();
+    const until = performance.now() + 5000.0;
+    while (!s.heard().includes("window.ts") && performance.now() < until) {
+      await sleep(1);
+      s.frame();
+    }
+    hit(s, "enter");
+    expect(bench.group.value.shown.value).toBe(app.path("src/parts/window.ts"));
+    s.dispose();
+    app.end();
+  });
+
+  it("looks for a text in all files, and selects it where it was found", async () => {
+    const app = new App("search");
+    const { bench } = app;
+    const s = app.stage();
+    hit(s, "mod+shift+f");
+    s.text("Price");
+    s.frame();
+    const until = performance.now() + 5000.0;
+    while (!s.heard().includes("6 in 2 files") && performance.now() < until) {
+      await sleep(1);
+      s.frame();
+    }
+    expect(s.heard().includes("6 in 2 files")).toBe(true);
+    expect(await bench.openAt(app.path("src/shop.ts"), 12, 7, 5)).toBe(true);
+    s.frame();
+    s.frame();
+    expect(bench.editor?.session.selected).toBe("price");
+    s.dispose();
+    app.end();
+  });
+
+  it("opens the folders around the file that is shown in the tree", async () => {
+    const app = new App("tree");
+    const { bench } = app;
+    const s = app.stage();
+    expect(s.heard().includes("package.json")).toBe(true);
+    expect(s.heard().includes("price.ts")).toBe(false);
+    expect(await bench.open(app.path("src/shop.ts"))).toBe(true);
+    s.frame();
+    s.frame();
+    expect(s.heard().includes("price.ts")).toBe(true);
+    s.dispose();
+    app.end();
+  });
+
+  it("has a file's tab at once, and its text when it was read, or says why not", async () => {
+    const app = new App("coming");
+    const { bench } = app;
+    const s = app.stage();
+    const group = bench.group.value;
+    const [path, folder] = [app.path("src/shop.ts"), app.path("src")];
+    const opening = bench.openAt(path, 3, 7, 4);
+    // Nothing of the file is there yet.
+    expect(bench.files.get(path)).toBe(null);
+    s.frame();
+    expect(s.heard().includes('tab "shop.ts"')).toBe(true);
+    s.text("typed too early");
+    expect(await opening).toBe(true);
+    s.frame();
+    expect(bench.files.get(path)?.text.startsWith("// What a shop sells.")).toBe(true);
+    expect(group.editor?.session.selected).toBe("clas");
+    // Asked for twice at once it is read once, and there is one of it.
+    const twice = [app.path("package.json"), app.path("package.json")].map((p) => bench.open(p));
+    const document = (await twice[0]) ? bench.files.get(app.path("package.json")) : null;
+    expect(await twice[1]).toBe(true);
+    expect(bench.files.get(app.path("package.json")) === document).toBe(true);
+    expect(await bench.open(folder)).toBe(false);
+    expect(group.tabs.value.includes(folder)).toBe(false);
+    expect(bench.said.value.includes("it is a folder")).toBe(true);
+    // One whose tab is closed before it is there isn't kept.
+    const late = bench.open(app.path("README.md"));
+    expect(bench.close(group, app.path("README.md"))).toBe(true);
+    const _ = await late;
+    expect(bench.files.get(app.path("README.md"))).toBe(null);
+    s.dispose();
+    app.end();
+  });
+
+  it("gives the keyboard to the text of a file or a tab that is clicked", async () => {
+    const app = new App("keys");
+    const { bench } = app;
+    const s = app.stage();
+    const [first, second] = [app.path("package.json"), app.path("README.md")];
+    const typed = async (path: string, letter: string, start: string): Promise<void> => {
+      const until = performance.now() + 10000.0;
+      while (bench.files.get(path) === null && performance.now() < until) {
+        await sleep(1);
+      }
+      s.frame();
+      s.frame();
+      s.text(letter);
+      s.frame();
+      expect(bench.files.get(path)?.text.startsWith(start)).toBe(true);
+    };
+    click(s, 'treeitem "package.json"');
+    await typed(first, "a", "a{");
+    click(s, 'treeitem "README.md"');
+    await typed(second, "b", "b#");
+    click(s, 'tab "package.json');
+    await typed(first, "c", "ac{");
+    // One is asked for while another is still being read.
+    const one = bench.open(app.path("src/price.ts"));
+    s.frame();
+    const other = bench.open(app.path("src/shop.ts"));
+    s.frame();
+    expect((await one) && (await other)).toBe(true);
+    await typed(app.path("src/shop.ts"), "d", "d//");
+    s.dispose();
+    app.end();
+  });
+
+  it("makes the languages of files in sight ready before one is opened", async () => {
+    const app = new App("ahead");
+    const { bench } = app;
+    // (Others than those that the tests before this one have made ready.)
+    const [data, code] = [{ ...json }, { ...typescript }];
+    bench.drop("test.packs");
+    bench.use({ id: "own", name: "Own", setup: (host) => host.languages([data, code]) });
+    const s = app.stage();
+    const ready = async (pack: LanguagePack): Promise<bool> => {
+      const until = performance.now() + 20000.0;
+      while (!hasReader(pack) && performance.now() < until) {
+        await sleep(5);
+        s.frame();
+      }
+      return hasReader(pack);
+    };
+    expect(await ready(data)).toBe(true);
+    expect(hasReader(code)).toBe(false);
+    click(s, 'treeitem "src"');
+    expect(await ready(code)).toBe(true);
+    s.dispose();
+    app.end();
+  });
+
+  it("opens a folder and then a file by clicks in the tree", () => {
+    const app = new App("click");
+    const { bench } = app;
+    const s = app.stage();
+    click(s, '"src"');
+    expect(s.heard().includes("price.ts")).toBe(true);
+    expect(bench.group.value.tabs.value.length).toBe(0);
+    click(s, '"price.ts"');
+    expect(bench.group.value.shown.value).toBe(app.path("src/price.ts"));
+    click(s, '"src"');
+    expect(s.heard().includes("window.ts") || s.heard().includes('"parts"')).toBe(false);
+    click(s, '"README.md"');
+    expect(bench.group.value.shown.value).toBe(app.path("README.md"));
+    s.dispose();
+    app.end();
+  });
+});
+
+describe("a plugin", () => {
+  it("whose panel or command fails takes nothing else with it", async () => {
+    const app = new App("fails");
+    const { bench } = app;
+    const fails = signal(true);
+    bench.use({
+      id: "test.fails",
+      name: "Fails",
+      setup: (host) => {
+        host.panel({
+          id: "test.panel",
+          title: "Shaky",
+          sign: "!",
+          side: "left",
+          view: () => <Shaky fails={() => fails.value} />,
+        });
+        host.commands([
+          {
+            id: "test.fails",
+            title: "Fails",
+            run: () => {
+              throw new Error("a bad command");
+            },
+          },
+        ]);
+      },
+    });
+    expect(await bench.open(app.path("src/shop.ts"))).toBe(true);
+    const s = app.stage();
+    expect(bench.run("test.fails")).toBe(true);
+    expect(bench.said.value.includes("a bad command")).toBe(true);
+    bench.toggle("test.panel");
+    s.frame();
+    s.frame();
+    expect(s.heard().includes("Shaky stopped working")).toBe(true);
+    expect(s.heard().includes("shop.ts")).toBe(true);
+    fails.value = false;
+    click(s, '"Start Shaky again"');
+    expect(s.heard().includes("steady now")).toBe(true);
+    s.dispose();
+    app.end();
+  });
+
+  it("that is switched off while it waits for something adds nothing any more", () => {
+    const app = new App("late");
+    const { bench } = app;
+    const hosts: PluginHost[] = [];
+    bench.use({
+      id: "test.late",
+      name: "Late",
+      setup: (host) => {
+        hosts.push(host);
+      },
+    });
+    bench.drop("test.late");
+    expect(hosts[0].over).toBe(true);
+    // As it would after an `await`.
+    hosts[0].commands([{ id: "test.late", title: "Late", run: () => {} }]);
+    hosts[0].status({ id: "test.late", side: "left", label: "Late", text: () => "late" });
+    expect(bench.run("test.late")).toBe(false);
+    expect(bench.status.all.some((i) => i.id === "test.late")).toBe(false);
+    app.end();
+  });
+
+  it("takes all that it added with it, and one that fails leaves nothing", () => {
+    const app = new App("plugin");
+    const { bench } = app;
+    let ended = 0;
+    const plugin: Plugin = {
+      id: "test.shout",
+      name: "Shout",
+      setup: (host) => {
+        host.commands([
+          {
+            id: "test.shout",
+            title: "Shout",
+            run: (b) => {
+              b.said.value = "HEY";
+            },
+          },
+        ]);
+        host.status({ id: "test.word", side: "left", label: "Word", text: () => "wordy" });
+        host.onEnd(() => {
+          ended += 1;
+        });
+      },
+    };
+    bench.use(plugin);
+    const s = app.stage();
+    expect(bench.run("test.shout")).toBe(true);
+    s.frame();
+    expect(s.heard().includes("HEY")).toBe(true);
+    expect(s.heard().includes("wordy")).toBe(true);
+    bench.drop("test.shout");
+    s.frame();
+    expect(ended).toBe(1);
+    expect(bench.run("test.shout")).toBe(false);
+    expect(s.heard().includes("wordy")).toBe(false);
+    bench.use({
+      id: "test.broken",
+      name: "Broken",
+      setup: (host) => {
+        host.status({ id: "test.half", side: "left", label: "Half", text: () => "halfway" });
+        throw new Error("no");
+      },
+    });
+    s.frame();
+    expect(s.heard().includes("halfway")).toBe(false);
+    expect(bench.plugins.some((p) => p.id === "test.broken")).toBe(false);
+    s.dispose();
+    app.end();
+  });
+});

@@ -1,0 +1,77 @@
+// workbench (internal): `OpenFiles`, the documents of files that were opened: each is there once, however many tabs show it.
+
+import { writeFileSync } from "velt/fs";
+import { Signal, signal } from "velvet";
+import { CodeDocument } from "velvet-code";
+import { chooseThread } from "velvet-threads";
+import { reading, WasRead } from "./reading";
+
+export function nameOf(path: string): string {
+  return path.split("/").at(-1) ?? path;
+}
+
+export class OpenFiles {
+  readonly #open: Map<string, CodeDocument> = new Map<string, CodeDocument>();
+  readonly #coming: Map<string, Promise<string>> = new Map<string, Promise<string>>();
+  /** Goes up when a file is there: who shows files reads it. */
+  readonly arrived: Signal<i64> = signal<i64>(0);
+  /** By a file's path and its first line. */
+  readonly #languageOf: (path: string, first: string) => string;
+
+  constructor(languageOf: (path: string, first: string) => string) {
+    this.#languageOf = languageOf;
+  }
+
+  get(path: string): CodeDocument | null {
+    return this.#open.get(path) ?? null;
+  }
+
+  /** Reads it, where it isn't there yet or on its way. Gives why it can't be opened; "": it is there. */
+  async open(path: string): Promise<string> {
+    if (this.#open.has(path)) {
+      return "";
+    }
+    const coming = this.#coming.get(path);
+    if (coming !== undefined) {
+      return await coming;
+    }
+    const read = this.#read(path);
+    this.#coming.set(path, read);
+    const wrong = await read;
+    const _ = this.#coming.delete(path);
+    return wrong;
+  }
+
+  /** Whatever fails is a reason, never thrown: else the file would be on its way for ever. */
+  async #read(path: string): Promise<string> {
+    try {
+      const { worker, runs } = chooseThread();
+      const { text, wrong }: WasRead = await spawn(reading(path, runs), { worker });
+      if (wrong === "") {
+        const newline = text.indexOf("\n");
+        const first = newline < 0 ? text : text.slice(0, newline);
+        const language = this.#languageOf(path, first);
+        this.#open.set(path, new CodeDocument(text, { language, uri: `file://${path}` }));
+        this.arrived.value = this.arrived.peek() + 1;
+      }
+      return wrong;
+    } catch (e) {
+      return `${e}`;
+    }
+  }
+
+  /** Throws when it can't be written. */
+  save(path: string): void {
+    const document = this.#open.get(path);
+    if (document !== undefined) {
+      // (Not `text`: with the newlines it came with.)
+      writeFileSync(path, document.saved);
+      document.markSaved();
+    }
+  }
+
+  /** What isn't saved is lost: ask first. */
+  forget(path: string): void {
+    const _ = this.#open.delete(path);
+  }
+}

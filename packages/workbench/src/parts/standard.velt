@@ -1,0 +1,220 @@
+// workbench: `standard`, the plugin with the app's first commands, the lists of commands, themes and lines, and the status bar's words.
+
+import { signal } from "velvet";
+import { fuzzy } from "velvet-code";
+import { Bench } from "../bench";
+import { BenchCommand, Pick, Plugin } from "../plugin";
+
+type Scored = { readonly pick: Pick; readonly score: f64 };
+
+/** Those whose titles fit `text`, the best first; without a text as they are. */
+export function fitting(all: readonly Pick[], text: string): Pick[] {
+  if (text === "") {
+    return [...all];
+  }
+  const found: Scored[] = [];
+  for (const pick of all) {
+    const m = fuzzy(text, pick.title);
+    if (m !== null) {
+      found.push({ pick: { ...pick, hits: m.at }, score: m.score });
+    }
+  }
+  return found.sort((a, b) => b.score - a.score).map((s) => s.pick);
+}
+
+/** The app's commands, and those of the editor that was used last. */
+function commandsOf(bench: Bench): Pick[] {
+  const picks: Pick[] = [];
+  const seen = new Set<string>();
+  const add = (id: string, title: string | undefined, hint: string): void => {
+    if (title !== undefined && !seen.has(id)) {
+      seen.add(id);
+      picks.push({ id, title, hint });
+    }
+  };
+  for (const c of bench.commands) {
+    if (c.when?.(bench) ?? true) {
+      add(c.id, c.title, bench.keysOf(c.id));
+    }
+  }
+  const { editor } = bench;
+  if (editor !== null) {
+    for (const c of editor.commands.all) {
+      if (c.when?.(editor) ?? true) {
+        add(c.id, c.title, editor.commands.label(c.id));
+      }
+    }
+  }
+  return picks.sort((a, b) => a.title < b.title ? -1 : 1);
+}
+
+const COMMANDS: readonly BenchCommand[] = [
+  {
+    id: "workbench.action.showCommands",
+    title: "Show All Commands",
+    keys: [{ keys: "mod+shift+p" }, { keys: "f1" }],
+    run: (b) => b.ask(">"),
+  },
+  {
+    id: "workbench.action.gotoLine",
+    title: "Go to Line",
+    keys: [{ keys: "ctrl+g" }],
+    when: (b) => b.editor !== null,
+    run: (b) => b.ask(":"),
+  },
+  {
+    id: "workbench.action.selectTheme",
+    title: "Color Theme",
+    keys: [{ keys: "mod+k mod+t" }],
+    run: (b) => b.ask("theme "),
+  },
+  {
+    id: "workbench.action.files.save",
+    title: "Save",
+    keys: [{ keys: "mod+s" }],
+    run: (b) => b.save(),
+  },
+  {
+    id: "workbench.action.closeActiveEditor",
+    title: "Close Tab",
+    keys: [{ keys: "mod+w" }],
+    when: (b) => b.group.value.shown.value !== "",
+    run: (b) => b.close(b.group.value, b.group.value.shown.value),
+  },
+  {
+    id: "workbench.action.nextEditor",
+    title: "Next Tab",
+    keys: [{ keys: "ctrl+tab" }],
+    run: (b) => b.group.value.step(1),
+  },
+  {
+    id: "workbench.action.previousEditor",
+    title: "Previous Tab",
+    keys: [{ keys: "ctrl+shift+tab" }],
+    run: (b) => b.group.value.step(-1),
+  },
+  {
+    id: "workbench.action.splitEditor",
+    title: "Split Editor",
+    keys: [{ keys: "mod+\\" }],
+    run: (b) => b.split(),
+  },
+];
+
+export const standard: Plugin = {
+  id: "velvet.standard",
+  name: "Standard commands",
+  about: "Saving, tabs, the lists of commands, themes and lines, and where the caret is",
+  setup: (host) => {
+    const { bench } = host;
+    host.commands(COMMANDS);
+    // The app's palette in place of the one that an editor has when it is alone.
+    host.editor({
+      id: "velvet.standard.palette",
+      setup: (editor) => editor.commands.add([
+        {
+          id: "editor.action.quickCommand",
+          keys: [{ keys: "mod+shift+p" }, { keys: "f1" }],
+          run: () => bench.ask(">"),
+        },
+      ]),
+    });
+    host.picker({
+      id: "velvet.commands",
+      title: "Commands",
+      prefix: ">",
+      placeholder: "The name of a command",
+      find: (text, answer) => answer(fitting(commandsOf(bench), text)),
+      choose: ({ id }) => {
+        if (!bench.run(id)) {
+          const _ = bench.editor?.run(id);
+        }
+      },
+    });
+    host.picker({
+      id: "velvet.line",
+      title: "Go to Line",
+      prefix: ":",
+      placeholder: "The number of a line",
+      find: (text, answer) => {
+        const lines = bench.editor?.document.lineCount ?? 0;
+        const line = parseInt(text, 10);
+        const some = !Number.isNaN(line) && line >= 1.0 && line <= (lines as f64);
+        answer([
+          some
+            ? { id: text, title: `Go to line ${text}` }
+            : { id: "", title: `A line from 1 to ${lines}` },
+        ]);
+      },
+      choose: ({ id }) => {
+        const { editor } = bench;
+        if (id !== "" && editor !== null) {
+          const at = editor.document.startOf((parseInt(id, 10) as i64) - 1);
+          editor.session.select(at, at);
+          editor.view.reveal();
+        }
+      },
+    });
+    // While one looks through them the app shows each.
+    const before = signal<string | null>(null);
+    host.picker({
+      id: "velvet.themes",
+      title: "Color Theme",
+      prefix: "theme ",
+      placeholder: "The name of a theme",
+      find: (text, answer) => {
+        const all = bench.themes.all.map(
+          (t): Pick => ({
+            id: t.id,
+            title: t.name,
+            detail: t.type === "light" || t.type === "hcLight" ? "light" : "dark",
+          }),
+        );
+        answer(fitting(all, text));
+      },
+      preview: ({ id }) => {
+        before.value = before.peek() ?? bench.theme.peek();
+        bench.theme.value = id;
+      },
+      choose: ({ id }) => {
+        before.value = null;
+        bench.theme.value = id;
+      },
+      leave: () => {
+        bench.theme.value = before.peek() ?? bench.theme.peek();
+        before.value = null;
+      },
+    });
+    host.status({
+      id: "velvet.position",
+      side: "right",
+      order: 2,
+      label: "Go to Line",
+      command: "workbench.action.gotoLine",
+      text: () => {
+        const { editor } = bench;
+        if (editor === null) {
+          return "";
+        }
+        const { cursors } = editor.session;
+        const { line, column } = editor.document.positionAt(cursors.first.head);
+        return `${line + 1}:${column + 1}`;
+      },
+    });
+    host.status({
+      id: "velvet.language",
+      side: "right",
+      order: 1,
+      label: "Language",
+      text: () => bench.editor?.document.language ?? "",
+    });
+    host.status({
+      id: "velvet.theme",
+      side: "right",
+      order: 0,
+      label: "Color Theme",
+      command: "workbench.action.selectTheme",
+      text: () => bench.themePack.value.name,
+    });
+  },
+};

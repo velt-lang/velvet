@@ -1,0 +1,187 @@
+// workbench: `fileTree`, the plugin with the panel of all files. A folder is read when it is opened.
+
+import { readDirSync, statSync } from "velt/fs";
+import { component, effect, signal, untrack } from "velvet";
+import { TableChosen } from "velvet-kit/choosing";
+import { TreeView } from "velvet-kit/tree";
+import { FileBadge } from "../badge";
+import { Bench } from "../bench";
+import { nameOf } from "../files";
+import { Plugin } from "../plugin";
+import { seen } from "./walk";
+
+/** (A class: a signal looks through objects that are none.) */
+class Node {
+  readonly path: string;
+  readonly name: string;
+  readonly folder: bool;
+  /** Null: it wasn't read yet. */
+  inside: Node[] | null = null;
+
+  constructor(path: string, folder: bool) {
+    [this.path, this.name, this.folder] = [path, nameOf(path), folder];
+  }
+
+  /** Folders first, each by their names. One that can't be read is empty. */
+  read(): void {
+    if (!this.folder || this.inside !== null) {
+      return;
+    }
+    const nodes: Node[] = [];
+    try {
+      for (const name of readDirSync(this.path)) {
+        if (seen(name)) {
+          const path = `${this.path}/${name}`;
+          nodes.push(new Node(path, statSync(path).isDirectory()));
+        }
+      }
+    } catch (e) {
+      console.error(`${this.path} can't be read: ${e}`);
+    }
+    this.inside = nodes.sort(
+      (a, b) => a.folder !== b.folder ? (a.folder ? -1 : 1) : a.name.localeCompare(b.name),
+    );
+  }
+}
+
+const NONE: Node[] = [];
+
+function nodesOf(roots: readonly string[]): Node[] {
+  const all: Node[] = [];
+  for (const root of roots) {
+    try {
+      const node = new Node(root, statSync(root).isDirectory());
+      node.read();
+      all.push(node);
+    } catch (e) {
+      console.error(`${root} can't be read: ${e}`);
+    }
+  }
+  // One folder alone is what the panel is about: what is in it stands there.
+  return all.length === 1 && all[0].folder ? all[0].inside ?? NONE : all;
+}
+
+function each(nodes: readonly Node[], act: (node: Node) => void): void {
+  for (const n of nodes) {
+    act(n);
+    each(n.inside ?? NONE, act);
+  }
+}
+
+/** The files among them. */
+function filesOf(nodes: readonly Node[]): string[] {
+  return nodes.filter((n) => !n.folder).map((n) => n.path);
+}
+
+const FileTree = component<{ bench: Bench }>(({ props }) => {
+  const { bench } = props;
+  const roots = nodesOf(bench.roots);
+  const open = signal<string[]>([]);
+  effect(() => {
+    const opened = open.value;
+    untrack(() => {
+      bench.expect(filesOf(roots));
+      each(roots, (n) => {
+        if (opened.includes(n.path)) {
+          bench.expect(filesOf(n.inside ?? NONE));
+        }
+      });
+    });
+  });
+  const state = signal<{ chosen: TableChosen }>({ chosen: { all: false, keys: [] } });
+  // The file that is shown is chosen, and the folders around it are open.
+  effect(() => {
+    const shown = bench.group.value.shown.value;
+    if (shown !== "") {
+      untrack(() => {
+        const around: string[] = [];
+        each(roots, (n) => {
+          if (n.folder && shown.startsWith(`${n.path}/`)) {
+            n.read();
+            around.push(n.path);
+          }
+        });
+        const before = open.value;
+        open.value = [...before, ...around.filter((p) => !before.includes(p))];
+        state.chosen = { all: false, keys: [shown] };
+      });
+    }
+  });
+  return () => {
+    const t = bench.look.value;
+    const shown = bench.group.value.shown.value;
+    const light = t.name.includes("light");
+    return (
+      <TreeView
+        label="Files"
+        size="sm"
+        items={roots}
+        itemKey={(n) => n.path}
+        itemLabel={(n) => n.name}
+        itemChildren={(n) => n.folder ? n.inside ?? NONE : null}
+        selection="one"
+        model={() => state.chosen}
+        model:expanded={() => open.value}
+        onExpandedChange={(keys) => {
+          // (Before the tree asks what is in them.)
+          each(roots, (n) => {
+            if (keys.includes(n.path)) {
+              n.read();
+            }
+          });
+        }}
+        onItemPress={(n) => {
+          if (!n.folder) {
+            const _ = bench.open(n.path);
+            return;
+          }
+          // The whole row opens a folder and closes it, not its arrow alone.
+          n.read();
+          const now = open.value;
+          open.value = now.includes(n.path) ? now.filter((p) => p !== n.path) : [...now, n.path];
+        }}
+        style={{ grow: 1.0, basis: 0.0, paddingX: 4.0 }}
+        slots={{
+          item: (n) => (
+            <view style={{ direction: "row", align: "center", gap: 7.0 }}>
+              {!n.folder && <FileBadge key="badge" name={n.name} light={light} />}
+              <text
+                style={{
+                  color: n.path === shown || n.folder ? t.text : t.muted,
+                  fontWeight: n.folder ? 500 : 400,
+                }}
+              >
+                {n.name}
+              </text>
+            </view>
+          ),
+        }}
+      />
+    );
+  };
+});
+
+export const fileTree: Plugin = {
+  id: "velvet.file-tree",
+  name: "File tree",
+  about: "All files of the folder, beside the text",
+  setup: (host) => {
+    const { bench } = host;
+    host.panel({
+      id: "velvet.files",
+      title: "Files",
+      sign: "≡",
+      side: "left",
+      view: () => <FileTree bench={bench} />,
+    });
+    host.commands([
+      {
+        id: "workbench.view.explorer",
+        title: "Files",
+        keys: [{ keys: "mod+shift+e" }, { keys: "mod+b" }],
+        run: (b) => b.toggle("velvet.files"),
+      },
+    ]);
+    bench.left.value = "velvet.files";
+  },
+};
