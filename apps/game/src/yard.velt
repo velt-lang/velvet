@@ -1,13 +1,13 @@
 // lamplight (internal): `Yard`, what the kinds of a level's file make their things with, and `Held`, what such a thing has.
 
 import * as physics from "velvet-physics";
-import { Link, Placed } from "velvet-levels";
+import { Level, LevelPlan, Link, Placed } from "velvet-levels";
 import { Geometry, Material, Object3D, Quat, Vec3, vec3 } from "velvet-scene3d";
 import { Clay } from "./clay";
 import { paint } from "./colors";
 import { Beacon, LightKit, Wisp } from "./lights";
 import { clayMaterial, Crate, crateLook, Machine } from "./machines";
-import { Layer, Stage } from "./stage";
+import { Added, Layer, Stage } from "./stage";
 
 /** The stage with what many things share, and what there is of each sort, in the order of the file. */
 export class Yard {
@@ -20,10 +20,20 @@ export class Yard {
   readonly wisps: { readonly wisp: Wisp; readonly number: i64 }[] = [];
   readonly crates: Crate[] = [];
   readonly machines: Machine[] = [];
-  readonly beacons: { readonly beacon: Beacon; readonly opens: Link }[] = [];
+  readonly beacons: { readonly id: string; readonly beacon: Beacon; readonly opens: Link }[] = [];
+  /** The middles of the islands. */
+  readonly islands: Vec3[] = [];
 
   constructor(stage: Stage) {
     this.stage = stage;
+  }
+
+  /** Makes a level on the stage, whole: with the dark spots on its ground. */
+  open(plan: LevelPlan<Yard>): Level {
+    const stage = this.stage;
+    const level = plan.open(this, { ground: (x, z, near) => stage.groundOrNone(x, z, near + 9.0) });
+    this.settle();
+    return level;
   }
 
   /**
@@ -77,61 +87,68 @@ export class Yard {
   }
 }
 
-/** A thing of a level that has objects and bodies, and gives them back. */
+/** What stands for a thing, or for many: all that was put on the stage for it, to be taken away again. */
 export class Held extends Placed {
   readonly yard: Yard;
-  readonly #objects: Object3D[] = [];
-  readonly #bodies: physics.Body[] = [];
-  readonly #spots: i64[] = [];
+  /** What a beacon can give power to. */
+  gate: Machine | null = null;
+  /** What else is to be done when it goes. (None of them may hold this itself: a ring through a function is never freed.) */
+  readonly undo: (() => void)[] = [];
+  #added: Added = { objects: [], bodies: [] };
 
-  constructor(yard: Yard) {
+  /** `build` puts it on the stage. When it throws nothing of it stays. */
+  constructor(yard: Yard, build: (held: Held) => void) {
     super();
     this.yard = yard;
+    try {
+      this.#added = yard.stage.adding(() => build(this));
+    } catch (e) {
+      this.#undo();
+      throw e;
+    }
   }
 
-  /** The object that shows `clay`. */
-  show(clay: Clay): void {
-    if (!clay.empty) {
-      this.#objects.push(
-        this.yard.stage.world.add({ geometry: clay.geometry(), material: this.yard.matter }),
-      );
+  /** An object of `clay`; `solid`: one bumps into it, too, and `thin`: that, but the camera goes through it. */
+  put(clay: Clay, as: "seen" | "solid" | "thin"): void {
+    if (clay.empty) {
+      return;
     }
+    const { stage, matter } = this.yard;
+    if (as !== "seen") {
+      const layer = as === "thin" ? Layer.Thin : Layer.Solid;
+      stage.fixed(clay.shape(), vec3(0.0, 0.0, 0.0), Quat.none, layer);
+    }
+    stage.world.add({ geometry: clay.geometry(), material: matter });
   }
 
   /** The dark spot under it, or under a part of it; none when it has no size. */
   shade(at: Vec3, radius: f64): void {
     if (radius > 0.0) {
-      this.#spots.push(this.yard.spot(at, radius));
+      const spot = this.yard.spot(at, radius);
+      const yard = this.yard;
+      this.undo.push(() => yard.clear(spot));
     }
   }
 
-  /** It is `clay` that one bumps into; `thin`: the camera goes through it. */
-  solid(clay: Clay, thin: bool = false): void {
-    this.has(
-      this.yard.stage.fixed(
-        clay.shape(),
-        vec3(0.0, 0.0, 0.0),
-        Quat.none,
-        thin ? Layer.Thin : Layer.Solid,
-      ),
-    );
+  /** Puts `item` into one of the yard's lists, for as long as this is there. */
+  list<T>(list: T[], item: T): void {
+    list.push(item);
+    this.undo.push(() => {
+      const _ = list.splice(list.indexOf(item), 1);
+    });
   }
 
-  /** `body` is its own, with what shows it. */
-  has(body: physics.Body): void {
-    this.#bodies.push(body);
+  #undo(): void {
+    for (const undo of this.undo) {
+      undo();
+    }
+    this.undo.length = 0;
   }
 
   override release(): bool {
-    for (const body of this.#bodies) {
-      this.yard.stage.remove(body);
-    }
-    for (const object of this.#objects) {
-      this.yard.stage.world.remove(object);
-    }
-    for (const spot of this.#spots) {
-      this.yard.clear(spot);
-    }
+    this.#undo();
+    this.yard.stage.take(this.#added);
+    this.#added = { objects: [], bodies: [] };
     return true;
   }
 }

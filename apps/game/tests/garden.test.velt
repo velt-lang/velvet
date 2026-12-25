@@ -2,13 +2,19 @@
 import { utf8Encode } from "velt/encoding";
 import { LevelPlan, readLevel } from "velvet-levels";
 import { Quat, Vec3, vec3 } from "velvet-scene3d";
+import { readFileSync } from "velt/fs";
 import { describe, expect, it } from "velt/test";
 import { Clay } from "../src/clay";
 import { KINDS, readGarden } from "../src/kinds";
-import { Place } from "../src/level";
+import { paint } from "../src/colors";
+import { Level, Place } from "../src/level";
+import { Beacon } from "../src/lights";
+import { Door } from "../src/machines";
 import { tree } from "../src/scenery";
 import { Stage } from "../src/stage";
-import { Yard } from "../src/yard";
+import { Held, Yard } from "../src/yard";
+
+const NONE: Vec3 = vec3(0.0, 0.0, 0.0);
 
 /** A level with these lines on an island. */
 async function planOf(lines: string): Promise<LevelPlan<Yard>> {
@@ -20,10 +26,6 @@ ${lines}
     kinds: KINDS,
     read: async (_, _most) => utf8Encode(text),
   });
-}
-
-function groundOf(stage: Stage): (x: f64, z: f64, near: f64) => f64 | null {
-  return (x, z, near) => stage.groundOrNone(x, z, near + 9.0);
 }
 
 /** One line of each kind, with nothing said that has a default. */
@@ -46,7 +48,7 @@ describe("the garden's file", () => {
     const plan = await readGarden();
     expect(plan.wrong.length).toBe(0);
     const yard = new Yard(new Stage());
-    const level = plan.open(yard, { ground: groundOf(yard.stage) });
+    const level = yard.open(plan);
     expect(level.wrong.length).toBe(0);
     expect(level.count).toBe(14);
     expect(yard.beacons[0].beacon.at.distanceTo(Place.Garden)).toBeLessThan(9.0);
@@ -61,8 +63,7 @@ describe("each kind of thing", () => {
       expect(plan.wrong.map((w) => w.toString()).join()).toBe("");
       const yard = new Yard(new Stage());
       const { world, bodies } = yard.stage;
-      const level = plan.open(yard, { ground: groundOf(yard.stage) });
-      yard.settle();
+      const level = yard.open(plan);
       expect(level.count).toBe(2);
       // The island alone has one of each.
       expect(world.count).toBeGreaterThan(1);
@@ -86,6 +87,66 @@ describe("each kind of thing", () => {
     }
   });
 
+  it("leaves nothing of what fails half way", () => {
+    const yard = new Yard(new Stage());
+    const { world, bodies } = yard.stage;
+    let said = "";
+    try {
+      const _ = new Held(yard, (held) => {
+        const beacon = new Beacon(yard.stage, yard.kit, yard.matter, { at: NONE, wants: 2 });
+        held.list(yard.beacons, { id: "a", beacon, opens: null });
+        held.list(yard.machines, new Door(yard.stage, yard.matter, NONE, Quat.none, 1.0, 1.0));
+        held.shade(NONE, 1.0);
+        const _ = yard.trunk(NONE, 0.2);
+        throw new Error("half way");
+      });
+    } catch (e) {
+      said = e instanceof Error ? e.message : "";
+    }
+    yard.settle();
+    expect(said).toBe("half way");
+    expect(`${world.count} ${bodies.count} ${yard.beacons.length} ${yard.machines.length}`).toBe(
+      "0 0 0 0",
+    );
+    // And what comes after it is noted again.
+    const post = new Held(yard, (held) => {
+      const clay = new Clay();
+      clay.block(NONE, vec3(1.0, 1.0, 1.0), 0.1, paint(0xffffff));
+      held.put(clay, "solid");
+    });
+    expect(`${world.count} ${bodies.count}`).toBe("1 1");
+    expect(post.release()).toBe(true);
+    expect(`${world.count} ${bodies.count}`).toBe("0 0");
+  });
+
+  it("takes no value that would end the game", async () => {
+    // One line each that did, or that filled the memory.
+    const cases: [string, string][] = [
+      ['"kind": "gate", "seconds": 0', '"seconds" is 0, not from 0.05 to 60'],
+      ['"kind": "gate", "seconds": -1', '"seconds" is -1, not from'],
+      ['"kind": "tree", "shade": 1e300', '"shade" is 1e+300, not from 0 to 30'],
+      ['"kind": "tree", "size": 1e300, "trunk": 0.2', '"size" is 1e+300, not from'],
+      ['"kind": "grass", "count": 1000000000', '"count" is 1000000000, not from 0 to 5000'],
+      ['"kind": "island", "radius": 1000000000', '"radius" is 1000000000, not from 1 to 60'],
+      ['"kind": "beacon", "wants": 50000000', '"wants" is 50000000, not from 1 to 12'],
+      ['"kind": "beacon", "wants": 0', '"wants" is 0, not from'],
+      ['"kind": "rock", "size": [1, 1e30, 1]', '"size" is [1,1e+30,1], not from'],
+      ['"kind": "crate", "mass": 0', '"mass" is 0, not from'],
+    ];
+    for (const [line, says] of cases) {
+      const plan = await planOf(`{ "id": "a", "in": "land", ${line} }`);
+      expect(plan.wrong.length).toBe(1);
+      expect(plan.wrong[0].toString()).toContain(`test.level.json:3: a: ${says}`);
+      const yard = new Yard(new Stage());
+      const level = yard.open(plan);
+      expect(level.count).toBe(2);
+      for (let i = 0; i < 30; i++) {
+        yard.machines.forEach((m) => m.step(1.0 / 60.0));
+        yard.stage.bodies.step(1.0 / 60.0);
+      }
+    }
+  });
+
   it("turns and grows around its place", () => {
     const about = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI * 0.5);
     const at = vec3(3.0, 1.0, -2.0);
@@ -106,5 +167,48 @@ describe("each kind of thing", () => {
       most = Math.max(most, wanted.distanceTo(corner(turned)));
     }
     expect(most).toBeLessThan(1e-5);
+  });
+});
+
+describe("a garden with another file", () => {
+  /** The game's level with the garden's file changed by `edit`. */
+  async function played(edit: (text: string) => string): Promise<Level> {
+    const text = edit(readFileSync("levels/garden.level.json"));
+    const read = async (_: string, _most: i64): Promise<readonly u8[]> => utf8Encode(text);
+    const plan = await readLevel<Yard>("garden", { kinds: KINDS, read: (n, m) => read(n, m) });
+    return new Level(new Stage(), plan);
+  }
+
+  it("has its bridge where the island is", async () => {
+    const [here, there] = [
+      await played((t) => t),
+      await played((t) => t.replace("[19, 1.2, -15]", "[19, 1.2, -13]")),
+    ];
+    const start = (l: Level): Vec3 => l.stage.position(l.bridges[0].planks[0]);
+    expect(start(there).z - start(here).z).toBeGreaterThan(1.5);
+  });
+
+  it("opens only a gate, and that once", async () => {
+    for (const [id, says] of [
+      ["p7aahd", 'is "p7aahd", and that is no gate here'],
+      ["b8xe4m", 'is "b8xe4m", and that is no gate here'],
+      ["nobody", 'is "nobody", and that is no gate here'],
+    ]) {
+      const level = await played((t) => t.replace('"opens": "g5rp9u"', `"opens": "${id}"`));
+      expect(level.powers[1].length).toBe(0);
+      expect(new Set(level.machines).size).toBe(level.machines.length);
+      expect(level.mistakes.map((w) => w.toString()).join()).toContain(
+        `garden.level.json:15: f6jz7v: "opens" ${says}`,
+      );
+    }
+    const two = await played(
+      (t) => t.replace(
+        " }\n] }",
+        ' },\n{ "id": "other", "kind": "beacon", "in": "c84qxe", "stands": true, "opens": "g5rp9u" }\n] }',
+      ),
+    );
+    expect(two.beacons.length).toBe(6);
+    expect(two.powers[1][0] === two.powers[2][0]).toBe(true);
+    expect(new Set(two.machines).size).toBe(two.machines.length);
   });
 });
