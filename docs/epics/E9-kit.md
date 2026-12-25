@@ -664,6 +664,7 @@ headers of three systems, for later.
 `dayDisabled` takes is called "not available", as it can have the focus. The date field is a `group` that says its date as
 one, "Thursday 24 December 2026", or both ends of a range; its parts are `spinbutton`s ("Month, December"; in a range
 "From: Month"), and the signs between them aren't told. In a `Field` both have its label, its hint and what is wrong.
+While a part is being changed that date is the one from before, as it is for the app.
 
 From core: `Day`, `Days`, `Dates` (which day has the focus, what is chosen, and the keys) and `TypedDate` (a date by its
 parts), both without looks. Of the data grid (`core/data-grid`) nothing fits: its focus is on rows, and it is made for many.
