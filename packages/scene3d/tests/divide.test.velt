@@ -1,0 +1,401 @@
+// scene3d: shapes in smaller triangles, whose corners an image may move without a gap.
+
+import { describe, expect, it } from "velt/test";
+import { Geometry, GeometryData, Vec3, vec3 } from "../src/lib";
+import { Parts, shortest, stays } from "../src/divide";
+import { boneAt, boneShare } from "../src/geometry";
+import { Random, round, show } from "./random";
+
+function at(p: readonly f32[], i: i64): Vec3 {
+  return vec3(p[i * 3] as f64, p[i * 3 + 1] as f64, p[i * 3 + 2] as f64);
+}
+
+function corners(g: Geometry): i64 {
+  return (g.positions.length as i64) / 3;
+}
+
+/** To the last bit. (0 and -0 are one place.) */
+function exact(v: Vec3): string {
+  return `${v.x + 0.0} ${v.y + 0.0} ${v.z + 0.0}`;
+}
+
+/** How long its longest side is, how large its surface, what it closes in, and "" or where it is open. */
+type Told = { longest: f64; area: f64; volume: f64; open: string };
+
+function told(g: Geometry): Told {
+  const edges: Map<string, i64> = new Map<string, i64>();
+  let [longest, area, volume] = [0.0, 0.0, 0.0];
+  for (let t: i64 = 0; t < g.triangles; t++) {
+    const p = [0, 1, 2].map((k) => at(g.positions, g.indices[t * 3 + (k as i64)] as i64));
+    area += (p[1] - p[0]).cross(p[2] - p[0]).length() * 0.5;
+    volume += p[0].dot(p[1].cross(p[2])) / 6.0;
+    for (let k: i64 = 0; k < 3; k++) {
+      const [a, b] = [p[k], p[(k + 1) % 3]];
+      longest = Math.max(longest, a.distanceTo(b));
+      // Each side is there once in each direction, to the last bit, or there is a hole.
+      const [there, back] = [`${exact(a)}/${exact(b)}`, `${exact(b)}/${exact(a)}`];
+      edges.set(there, (edges.get(there) ?? 0) + 1);
+      edges.set(back, (edges.get(back) ?? 0) - 1);
+    }
+  }
+  let open = "";
+  for (const [edge, n] of edges) {
+    if (n !== 0) {
+      open = edge;
+    }
+  }
+  return { longest, area, volume, open };
+}
+
+/** A direction as the shader reads it. */
+function unfolded(n: u32): Vec3 {
+  const x = ((n & 65535) as f64 - 32768.0) / 32767.0;
+  const y = ((n >> 16) as f64 - 32768.0) / 32767.0;
+  const z = 1.0 - Math.abs(x) - Math.abs(y);
+  const t = Math.max(-z, 0.0);
+  return vec3(x - (x >= 0.0 ? t : -t), y - (y >= 0.0 ? t : -t), z).normalized();
+}
+
+/** The number of the corner at a place. */
+function cornerAt(g: Geometry, p: Vec3): i64 {
+  for (let i: i64 = 0; i < corners(g); i++) {
+    if (exact(at(g.positions, i)) === exact(p)) {
+      return i;
+    }
+  }
+  throw new Error(`no corner at ${show(p)}`);
+}
+
+/** How many rounds it takes to divide a shape; 20: it may never end. */
+function rounds(shape: Geometry, side: f64): i64 {
+  const [parts, least] = [new Parts(shape), shortest(shape, side)];
+  let n: i64 = 1;
+  while (n < 20 && parts.halve(least * least)) {
+    n += 1;
+  }
+  return n;
+}
+
+/** How much of a corner a bone holds. */
+function held(g: Geometry, corner: i64, bone: i64): f64 {
+  let much = 0.0;
+  for (let k: i64 = 0; k < 4; k++) {
+    much += boneAt(g.bends, corner, k) === bone ? boneShare(g.bends, corner, k) : 0.0;
+  }
+  return much;
+}
+
+/** The places of the image that its corners see, from numbers that a test can count with. */
+function uvs(g: Geometry): [f64, f64][] {
+  // (Packed as bits; a shape without any is asked for by its positions instead.)
+  const out: [f64, f64][] = [];
+  for (let i: i64 = 0; i < corners(g); i++) {
+    out.push([number(g.packed[i * 8 + 4]), number(g.packed[i * 8 + 5])]);
+  }
+  return out;
+}
+
+/** What number has these bits: sign, power of two, the rest. */
+function number(bits: u32): f64 {
+  const power = ((bits >> 23) & 255) as f64;
+  const rest = (bits & 0x7fffff) as f64 / 8388608.0;
+  const size = power === 0.0 ? 0.0 : (1.0 + rest) * 2.0 ** (power - 127.0);
+  return (bits >> 31) === 1 ? -size : size;
+}
+
+/** A closed lump whose corners are anywhere, each triangle with corners of its own. */
+function lump(seed: i64): Geometry {
+  const [r, ball] = [new Random(seed), Geometry.sphere(1.0, 10)];
+  const moved: Map<string, Vec3> = new Map<string, Vec3>();
+  const positions: f32[] = [];
+  for (const i of ball.indices) {
+    const p = at(ball.positions, i as i64);
+    const to = moved.get(exact(p)) ?? p * r.number(0.4, 2.0) + r.vector(0.1);
+    moved.set(exact(p), to);
+    positions.push(to.x as f32, to.y as f32, to.z as f32);
+  }
+  return new Geometry({ positions });
+}
+
+/** How far apart the corners of one place are at most, when an image that repeats has moved those that don't stay. */
+function gap(g: Geometry): f64 {
+  const places: Map<string, Vec3[]> = new Map<string, Vec3[]>();
+  const seen = uvs(g);
+  for (let i: i64 = 0; i < corners(g); i++) {
+    const [u, v] = seen[i];
+    const high = 0.5 + 0.3 * Math.sin(u * Math.PI * 4.0 + 1.0) + 0.2 * Math.cos(v * Math.PI * 6.0);
+    const p = at(g.positions, i);
+    const to = stays(g, i) ? p : p - unfolded(g.packed[i * 8 + 3]) * (high * 0.1);
+    const here = places.get(exact(p));
+    if (here === undefined) {
+      places.set(exact(p), [to]);
+    } else {
+      here.push(to);
+    }
+  }
+  let most = 0.0;
+  for (const all of places.values()) {
+    for (const p of all) {
+      most = Math.max(most, p.distanceTo(all[0]));
+    }
+  }
+  return most;
+}
+
+const SHAPES: [string, Geometry][] = [
+  ["box", Geometry.box(1.0, 2.0, 3.0)],
+  ["sphere", Geometry.sphere(1.0, 12)],
+  ["cylinder", Geometry.cylinder(0.5, 3.0, 16)],
+  ["cone", Geometry.cone(1.0, 3.0, 9)],
+  ["torus", Geometry.torus(1.0, 0.3, 14)],
+];
+
+describe("Geometry.divided", () => {
+  it("has no side that is longer, and is the shape it was", () => {
+    for (const [name, shape] of SHAPES) {
+      const [was, now] = [told(shape), told(Geometry.divided(shape, 0.2))];
+      expect(`${name}: ${now.open}`).toBe(`${name}: `);
+      expect(`${name}: ${now.longest <= 0.2 && now.longest > 0.1}`).toBe(`${name}: true`);
+      expect(`${name}: ${Math.abs(now.area / was.area - 1.0) < 1e-5}`).toBe(`${name}: true`);
+      expect(`${name}: ${Math.abs(now.volume / was.volume - 1.0) < 1e-5}`).toBe(`${name}: true`);
+    }
+  });
+
+  it("opens nowhere, however uneven the triangles are that meet", () => {
+    for (let seed: i64 = 0; seed < 12; seed++) {
+      const shape = lump(seed);
+      expect(`${seed}: ${told(shape).open}`).toBe(`${seed}: `);
+      const now = told(Geometry.divided(shape, 0.17));
+      expect(`${seed}: ${now.open}`).toBe(`${seed}: `);
+      expect(now.longest <= 0.17).toBe(true);
+    }
+  });
+
+  it("leaves a shape alone that is fine enough, and shares corners", () => {
+    const sheet = Geometry.plane(1.0, 1.0);
+    expect(Geometry.divided(sheet, 1.5).triangles).toBe(2);
+    // The diagonal alone is longer: a corner in its middle, for both.
+    const once = Geometry.divided(sheet, 1.1);
+    expect(`${once.triangles} ${corners(once)}`).toBe("4 5");
+    // Then all sides: each of the four sides of the sheet has one more, and so have the four to the middle… until 0.5.
+    const more = Geometry.divided(sheet, 0.51);
+    expect(told(more).longest).toBe(0.5);
+    expect(`${more.triangles} ${corners(more)}`).toBe("16 13");
+  });
+
+  it("knows at its new corners what is between the old ones", () => {
+    const data: GeometryData = {
+      positions: [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+      normals: [0.0, 0.0, 1.0, 0.6, 0.0, 0.8, 0.0, 0.0, 1.0],
+      uvs: [0.0, 0.0, 3.0, 1.0, 0.0, -1.0],
+      tangents: [1.0, 0.0, 0.0, -1.0, 0.8, 0.0, -0.6, -1.0, 1.0, 0.0, 0.0, -1.0],
+      colors: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.2, 1.0, 1.0, 1.0, 1.0],
+      indices: [0, 1, 2],
+    };
+    const g = Geometry.divided(new Geometry(data), 1.7);
+    // The two long sides are halved, the short one isn't.
+    expect(`${g.triangles} ${corners(g)}`).toBe("3 5");
+    expect(show(at(g.positions, 3))).toBe("1 0 0");
+    expect(show(unfolded(g.packed[3 * 8 + 3]))).toBe(show(vec3(0.6, 0.0, 1.8).normalized()));
+    expect(uvs(g)[3].join(" ")).toBe("1.5 0.5");
+    expect(show(unfolded(g.packed[3 * 8 + 6]))).toBe(show(vec3(1.8, 0.0, -0.6).normalized()));
+    // Its side is that of the two it lies between; and 128, 0, 128 with an alpha of 0.6.
+    expect(`${g.packed[3 * 8 + 6] & 1} ${g.packed[3 * 8 + 7].toString(16)}`).toBe("0 99800080");
+    // What was there is as it was.
+    for (let i: i64 = 0; i < 3; i++) {
+      expect(show(at(g.positions, i))).toBe(show(at(data.positions, i)));
+      expect(g.packed[i * 8 + 7]).toBe(new Geometry(data).packed[i * 8 + 7]);
+    }
+  });
+
+  it("hangs new corners on the bones of both ends, and on four at most", () => {
+    const g = Geometry.divided(
+      new Geometry({
+        positions: [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        joints: [1, 2, 3, 0, 4, 5, 1, 0, 9, 0, 0, 0],
+        weights: [0.5, 0.3, 0.2, 0.0, 0.4, 0.35, 0.25, 0.0, 1.0, 0.0, 0.0, 0.0],
+        indices: [0, 1, 2],
+      }),
+      1.7,
+    );
+    // Bones 1 to 5 have 0.75, 0.3, 0.2, 0.4 and 0.35 of 2: the third holds the least and is left out.
+    const held = [0, 1, 2, 3].map((k) => `${boneAt(g.bends, 3, k as i64)}: ${
+      round(boneShare(g.bends, 3, k as i64), 3.0)
+    }`);
+    expect(held.join(", ")).toBe("1: 0.417, 4: 0.222, 5: 0.194, 2: 0.167");
+    expect(g.bones).toBe(10);
+  });
+
+  it("counts both ends by how near they are, however often a side is halved", () => {
+    const [from, to] = [vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0)];
+    const g = Geometry.divided(
+      new Geometry({
+        positions: [0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        normals: [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        tangents: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+        joints: [3, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0],
+        weights: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        indices: [0, 1, 2],
+      }),
+      1.01,
+    );
+    for (let eighth = 1.0; eighth < 8.0; eighth += 1.0) {
+      const i = cornerAt(g, vec3(eighth, 0.0, 0.0));
+      const [much, rest] = [eighth / 8.0, 1.0 - eighth / 8.0];
+      const normal = unfolded(g.packed[i * 8 + 3]);
+      const right = (from * rest + to * much).normalized();
+      expect(`${eighth}: ${normal.distanceTo(right) < 1e-4}`).toBe(`${eighth}: true`);
+      const tangent = unfolded(g.packed[i * 8 + 6]);
+      const lies = (vec3(1.0, 0.0, 0.0) * rest + vec3(0.0, 0.0, -1.0) * much).normalized();
+      expect(`${eighth}: ${tangent.distanceTo(lies) < 1e-4}`).toBe(`${eighth}: true`);
+      expect(`${eighth}: ${round(held(g, i, 3), 3.0)} ${round(held(g, i, 5), 3.0)}`).toBe(
+        `${eighth}: ${round(rest, 3.0)} ${round(much, 3.0)}`,
+      );
+    }
+  });
+
+  it("hangs a corner as firmly as any on the four bones that are kept", () => {
+    const g = Geometry.divided(
+      new Geometry({
+        positions: [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        joints: [1, 2, 3, 0, 4, 5, 1, 0, 9, 0, 0, 0],
+        weights: [0.5, 0.3, 0.2, 0.0, 0.4, 0.35, 0.25, 0.0, 1.0, 0.0, 0.0, 0.0],
+        indices: [0, 1, 2],
+      }),
+      0.9,
+    );
+    // In the middle: bones 1, 4, 5 and 2 with 0.75, 0.4, 0.35 and 0.3 of 1.8. Half of that and half of the first corner's
+    // is 0.4583, 0.2333 (2), 0.1111 (4), 0.1 (3) and 0.0972 (5): without the last, 0.9028.
+    const i = cornerAt(g, vec3(0.5, 0.0, 0.0));
+    const shares = [1, 2, 4, 3, 5].map((bone) => round(held(g, i, bone as i64), 3.0));
+    expect(shares.join(" ")).toBe("0.508 0.258 0.123 0.111 0");
+  });
+
+  it("lets a corner stay that faces no way, as its ends face opposite ones", () => {
+    const leaning = vec3(0.3, 0.5, -0.8).normalized();
+    const n: f32[] = [leaning.x as f32, leaning.y as f32, leaning.z as f32];
+    const g = Geometry.divided(
+      new Geometry({
+        positions: [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        normals: [...n, -n[0], -n[1], -n[2], ...n],
+        indices: [0, 1, 2],
+      }),
+      0.6,
+    );
+    for (let i: i64 = 0; i < corners(g); i++) {
+      const p = at(g.positions, i);
+      // Those to the left of the middle face as the first does, those to the right the other way.
+      const none = Math.abs(p.x - 1.0) < 1e-6;
+      expect(`${show(p)}: ${stays(g, i)}`).toBe(`${show(p)}: ${none}`);
+    }
+  });
+
+  it("ends where numbers are coarse, as nothing is cut finer than they are", () => {
+    // Sides of a few steps of an f32 there: the new corners lie so far off their middles that nothing would get shorter.
+    const positions: f32[] = [
+      4148733.75,
+      -1487659.375,
+      -3860245.75,
+      4148733.0,
+      -1487658.375,
+      -3860243.25,
+      4148732.5,
+      -1487658.875,
+      -3860245.25,
+    ];
+    expect(rounds(new Geometry({ positions }), 0.348) < 10).toBe(true);
+    // And 300 others as small, anywhere up to 8,000 km out.
+    const r = new Random(3);
+    for (let i: i64 = 0; i < 300; i++) {
+      const middle = r.vector(8e6);
+      const step = 2.0 ** (Math.floor(Math.log2(middle.length())) - 23.0);
+      const all: f32[] = [];
+      for (let k: i64 = 0; k < 3; k++) {
+        const p = middle + r.vector(step * 6.0);
+        all.push(p.x as f32, p.y as f32, p.z as f32);
+      }
+      expect(`${i}: ${rounds(new Geometry({ positions: all }), step * 0.5) < 10}`).toBe(
+        `${i}: true`,
+      );
+    }
+    // At 1,000 km a step is a sixteenth of a metre, and no side gets shorter than four.
+    const x: f32 = 1000000.0;
+    const far = new Geometry({ positions: [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 0.0, 1.0] });
+    expect(rounds(far, 0.05) < 10).toBe(true);
+    const g = Geometry.divided(far, 0.05);
+    const places = new Set<string>();
+    for (let i: i64 = 0; i < corners(g); i++) {
+      places.add(exact(at(g.positions, i)));
+    }
+    expect(places.size as i64).toBe(corners(g));
+    expect(told(g).longest).toBe(0.25);
+  });
+
+  it("can be moved by an image without a gap where its parts meet", () => {
+    for (const [name, shape] of SHAPES) {
+      const g = Geometry.divided(shape, 0.2);
+      expect(`${name}: ${gap(g) < 1e-4}`).toBe(`${name}: true`);
+    }
+  });
+
+  it("keeps only those corners where they are that would part", () => {
+    const box = Geometry.divided(Geometry.box(2.0, 2.0, 2.0), 0.3);
+    for (let i: i64 = 0; i < corners(box); i++) {
+      const p = at(box.positions, i);
+      const sides = [p.x, p.y, p.z].filter((x) => Math.abs(x) === 1.0).length;
+      expect(`${show(p)}: ${stays(box, i)}`).toBe(`${show(p)}: ${sides > 1}`);
+    }
+    // A ball's image begins again where it ends, so nothing parts there. At a pole each triangle sees another place of it,
+    // and so do the lines from there to the first ring of the ball as it was.
+    const ball = Geometry.divided(Geometry.sphere(1.0, 16), 0.2);
+    const ring = Math.cos(Math.PI / 8.0) + 1e-6;
+    let still = 0.0;
+    for (let i: i64 = 0; i < corners(ball); i++) {
+      const p = at(ball.positions, i);
+      if (Math.abs(p.y) === 1.0) {
+        expect(stays(ball, i)).toBe(true);
+      } else if (stays(ball, i)) {
+        still = Math.max(still, 1.0 - Math.abs(p.y));
+      }
+    }
+    expect(still > 0.0 && still < 1.0 - ring).toBe(true);
+    // A sheet's rim has nothing that it could leave.
+    const sheet = Geometry.divided(Geometry.ground(1.0, 1.0), 0.3);
+    expect(sheet.indices.some((i) => stays(sheet, i as i64))).toBe(false);
+  });
+
+  it("knows one place by 0 and by -0", () => {
+    // Two sheets that meet at a right angle where x is 0, or -0.
+    const [o, m]: [f32, f32] = [0.0, -0.0];
+    const fold = new Geometry({
+      positions: [o, o, o, 1.0, o, o, o, 1.0, o, m, o, o, m, 1.0, o, m, o, 1.0],
+    });
+    const g = Geometry.divided(fold, 0.6);
+    for (let i: i64 = 0; i < corners(g); i++) {
+      expect(stays(g, i)).toBe(at(g.positions, i).x === 0.0 && at(g.positions, i).z === 0.0);
+    }
+  });
+
+  it("turns its normals by less than a hundredth of a degree, and those of no other shape", () => {
+    for (const [name, shape] of SHAPES) {
+      const g = Geometry.divided(shape, 100.0);
+      expect(corners(g)).toBe(corners(shape));
+      let most = 0.0;
+      for (let i: i64 = 0; i < corners(g); i++) {
+        const [a, b] = [unfolded(shape.packed[i * 8 + 3]), unfolded(g.packed[i * 8 + 3])];
+        most = Math.max(most, a.distanceTo(b));
+        expect(stays(shape, i)).toBe(false);
+      }
+      expect(`${name}: ${most < 1.7e-4}`).toBe(`${name}: true`);
+    }
+    // As it was packed before there were divided ones: up, to the last bit.
+    expect(Geometry.ground(1.0, 1.0).packed[3]).toBe(0xffff8000);
+  });
+
+  it("says no to a side that is none, and to more corners than a GPU takes", () => {
+    const sheet = Geometry.plane(1.0, 1.0);
+    expect(() => Geometry.divided(sheet, 0.0)).toThrow("sides of 0 metres");
+    expect(() => Geometry.divided(sheet, NaN)).toThrow("sides of NaN metres");
+    expect(() => Geometry.divided(sheet, 1e-4)).toThrow("a geometry can have 4194304");
+  });
+});
