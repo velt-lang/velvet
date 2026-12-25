@@ -1,0 +1,180 @@
+// levels (internal): `plotsOf`, a level's things sorted into cells, before any of them is made.
+
+import { Cell, Cells } from "./cells";
+import { Plot, SownPart } from "./cell-work";
+import { Spread } from "./crop";
+import { Fields } from "./fields";
+import { Kind } from "./kind";
+import { Line, SOW } from "./line";
+import { Ground, Places, Stand } from "./placing";
+import { Wrongs } from "./wrong";
+
+/** All that hangs on one thing that hangs on nothing, or for land and all else apart: what comes and goes together. */
+class Tree {
+  readonly lines: [Line, i64][] = [];
+  readonly root: Stand;
+  x0: f64;
+  z0: f64;
+  x1: f64;
+  z1: f64;
+
+  constructor(root: Stand) {
+    this.root = root;
+    [this.x0, this.x1] = [root.at.x, root.at.x];
+    [this.z0, this.z1] = [root.at.z, root.at.z];
+  }
+
+  hold(x: f64, z: f64, reach: f64): void {
+    [this.x0, this.z0] = [Math.min(this.x0, x - reach), Math.min(this.z0, z - reach)];
+    [this.x1, this.z1] = [Math.max(this.x1, x + reach), Math.max(this.z1, z + reach)];
+  }
+}
+
+/**
+ * The cells of a level. `land` and `rest`: its rounds, as `LevelPlan` has them. A thing is where its line says, without a ground: along x and
+ * z that is where it will stand. What is sown by a line that hangs on nothing goes to the cell where it stands, each by itself; else it
+ * comes with what the line hangs on.
+ */
+export function plotsOf<G>(
+  land: readonly (readonly Line[])[],
+  rest: readonly (readonly Line[])[],
+  kinds: readonly Kind<G>[],
+  fields: Fields,
+  side: f64,
+  ground: Ground | null,
+): Plot[] {
+  const sizes = new Map<string, Kind<G>>();
+  for (const k of kinds) {
+    sizes.set(k.name, k);
+  }
+  const cells = new Cells(side);
+  const plots = new Map<Cell, Plot>();
+  const plotOf = (cell: Cell): Plot => {
+    const known = plots.get(cell);
+    if (known != null) {
+      return known;
+    }
+    const plot = new Plot(cell);
+    plots.set(cell, plot);
+    return plot;
+  };
+  const places = new Places(null);
+  // The ids of all things, with that of the one their tree begins with.
+  const roots = new Map<string, string>();
+  for (const [rounds, isLand] of [
+    [land, true],
+    [rest, false],
+  ] as [readonly (readonly Line[])[], bool][]) {
+    const trees = new Map<string, Tree>();
+    const parts: [Tree, SownPart][] = [];
+    for (let depth: i64 = 0; depth < rounds.length; depth++) {
+      places.add(rounds[depth], new Wrongs());
+      for (const line of rounds[depth]) {
+        const stand = places.of(line.id);
+        if (stand == null) {
+          continue;
+        }
+        const root = line.parent == null ? line.id : roots.get(line.parent) ?? line.id;
+        roots.set(line.id, root);
+        let tree = trees.get(root);
+        if (tree == null) {
+          tree = new Tree(places.of(root) ?? stand);
+          trees.set(root, tree);
+        }
+        tree.lines.push([line, depth]);
+        const width = (sizes.get(line.kind)?.size(line) ?? 0.0) * stand.scale;
+        tree.hold(stand.at.x, stand.at.z, width * 0.5);
+        if (line.kind !== SOW) {
+          continue;
+        }
+        const from = fields.of(line.id);
+        const base = places.sower(line);
+        if (from == null || base == null) {
+          continue;
+        }
+        const spread = new Spread(from.all, base, ground);
+        const names = from.all.kinds;
+        const known = names.map((n) => fields.has(n));
+        const widths = names.map((n) => (sizes.get(n)?.size(null) ?? 0.0) * base.scale);
+        const own: SownPart = { line, spread, depth, at: new Map() };
+        for (const i of from.kept) {
+          const kind = from.all.which[i];
+          if (!known[kind]) {
+            continue;
+          }
+          const [x, z] = spread.over(i);
+          const wide = widths[kind] * from.all.sizes[i];
+          if (line.parent != null) {
+            tree.hold(x, z, wide * 0.5);
+            put(own.at, names[kind], i);
+            continue;
+          }
+          const cell = cells.of(x, z, wide, false);
+          cell.hold(x, z, wide * 0.5);
+          const plot = plotOf(cell);
+          let part: SownPart | null = plot.sown.find((s) => s.line === line) ?? null;
+          if (part == null) {
+            part = { line, spread, depth, at: new Map() };
+            plot.sown.push(part);
+          }
+          put(part.at, names[kind], i);
+        }
+        if (own.at.size > 0) {
+          parts.push([tree, own]);
+        }
+      }
+    }
+    const homes = new Map<Tree, Plot>();
+    for (const tree of trees.values()) {
+      const size = Math.max(tree.x1 - tree.x0, tree.z1 - tree.z0);
+      const [x, z] = [(tree.x0 + tree.x1) * 0.5, (tree.z0 + tree.z1) * 0.5];
+      const cell = cells.of(x, z, size, isLand);
+      cell.hold(x, z, size * 0.5);
+      for (const [line, depth] of tree.lines) {
+        cell.add(line, depth);
+      }
+      homes.set(tree, plotOf(cell));
+    }
+    for (const [tree, part] of parts) {
+      homes.get(tree)?.sown.push(part);
+    }
+  }
+  const all = [...plots.values()];
+  meet(all);
+  return all;
+}
+
+function put(lists: Map<string, i64[]>, name: string, i: i64): void {
+  const list = lists.get(name);
+  if (list == null) {
+    lists.set(name, [i]);
+  } else {
+    list.push(i);
+  }
+}
+
+/** Finds for each cell the land that has to be there first. */
+function meet(plots: readonly Plot[]): void {
+  const lands = plots.filter((p) => p.cell.land).toSorted((a, b) => a.cell.x0 - b.cell.x0);
+  const widest = lands.reduce((w, p) => Math.max(w, p.cell.x1 - p.cell.x0), 0.0);
+  for (const plot of plots) {
+    if (plot.cell.land) {
+      continue;
+    }
+    // Those that begin so far left that even the widest ends before it can't be meant.
+    let [low, high]: [i64, i64] = [0, lands.length as i64];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (lands[middle].cell.x0 < plot.cell.x0 - widest) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    for (let i = low; i < lands.length && lands[i].cell.x0 <= plot.cell.x1; i++) {
+      if (lands[i].cell.meets(plot.cell)) {
+        plot.lands.push(lands[i]);
+      }
+    }
+  }
+}
