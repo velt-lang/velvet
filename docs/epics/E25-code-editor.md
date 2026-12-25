@@ -57,3 +57,20 @@ Monaco's own figures aren't measured yet, so nothing here says that this one is 
 **Not in it:** type checkers of our own for TypeScript, CSS and HTML (language servers have them), VS Code's extensions, a debugger, a terminal, git.
 
 **Where it ran:** macOS only so far. It has no code of one system, but Windows and Linux have other fonts and keys and need a run.
+
+## 4. Later, not planned: plugins of others
+
+What an app brings along itself is compiled in: an `Extension` gets the editor and adds commands, marks, widgets and effects. It is as
+trusted as the app. A plugin that a user installs from somebody else is another matter, also when it is written in Velt: safe Velt keeps
+a program from mistakes, but it is no wall against somebody who looks for a way through it. So:
+
+- **Each plugin is a process of its own.** It can crash or hang without the app, and be stopped, updated and started again.
+- **Typed messages with a version** go between the two. A plugin made for another version is refused, or still understood; never
+  misread.
+- **The app starts it and watches it**: one that doesn't answer in time, or takes too much memory, is ended, and the user is told.
+- **A wall for each system** round the process: no files, no network and no other programs, but for what the user agreed to.
+- **Data in, data out, and never a call within a picture.** The editor doesn't wait for a plugin: it draws what it was told last. An
+  effect is described ("sparks here, in this colour") and drawn by the editor.
+
+So that this stays possible, the `Extension` API is made of commands and plain data wherever it can be. Colours, languages and
+snippets are only data, and may come from anybody now.

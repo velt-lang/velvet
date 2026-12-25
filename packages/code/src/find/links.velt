@@ -1,0 +1,140 @@
+// code (internal): `Links`, the web addresses in a text: underlined, and opened with the main key held, by whom the app names.
+
+import { fade, Later } from "velvet-core";
+import { Marks } from "../view/marks";
+import { Near } from "../view/near";
+import { EditorView } from "../view/view";
+
+/** After so long (s) without a change they are looked for again; until then they go with the text. */
+const REST: f64 = 0.5;
+/** In a longer line none is looked for. */
+const LONG: i64 = 20000;
+const ADDRESS = /\b(?:https?|file):\/\/[^\s<>"'`|\\^{}“”‘’、。]+/gi;
+
+export struct Link {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/** Where the addresses in `line` are. A sign that ends a sentence, or a bracket that wasn't opened in one, isn't of it. */
+export function linksIn(line: string): Link[] {
+  const all: Link[] = [];
+  if (!line.includes("://")) {
+    return all;
+  }
+  for (const m of line.matchAll(ADDRESS)) {
+    let text = m[0];
+    for (let again = true; again;) {
+      const last = text.slice(-1);
+      const open = last === ")" ? "(" : last === "]" ? "[" : "";
+      again =
+        ".,;:!?".includes(last) ||
+        (open !== "" && text.split(open).length < text.split(last).length);
+      text = again ? text.slice(0, -1) : text;
+    }
+    const from = m.index as i64;
+    if (!text.endsWith("://")) {
+      all.push({ from, to: from + (text.length as i64) });
+    }
+  }
+  return all;
+}
+
+export class Links {
+  readonly #view: EditorView;
+  readonly #later: Later;
+  readonly #near: Near;
+  readonly marks: Marks;
+  readonly #stops: (() => void)[];
+  #waits: i64 = 0;
+  #open: ((address: string) => void) | null = null;
+
+  constructor(view: EditorView, later: Later) {
+    this.#view = view;
+    this.#later = later;
+    this.marks = new Marks({ under: fade(view.colors.text, 0.6) });
+    this.#near = new Near(view, (from, to) => this.#look(from, to));
+    this.#stops = [view.addMarks(this.marks), view.session.document.onChange((_) => this.#soon())];
+  }
+
+  end(): void {
+    this.#later.cancel(this.#waits);
+    this.#near.end();
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  /** The colours are others now. */
+  paint(): void {
+    this.marks.look = { under: fade(this.#view.colors.text, 0.6) };
+  }
+
+  /** Who opens one. Null: nobody does, and none is underlined. */
+  get open(): ((address: string) => void) | null {
+    return this.#open;
+  }
+
+  set open(to: ((address: string) => void) | null) {
+    const was = this.#open;
+    this.#open = to;
+    if ((was === null) === (to === null)) {
+      return;
+    }
+    if (to === null) {
+      this.#near.forget();
+      this.marks.put([], []);
+    } else {
+      this.#soon();
+    }
+  }
+
+  /** The address at `at`; "": there is none, or nobody to open it. */
+  at(at: i64): string {
+    if (this.#open === null) {
+      return "";
+    }
+    const { document } = this.#view.session;
+    const { line, column } = document.positionAt(at);
+    const text = document.line(line);
+    const found = linksIn(text).find((l) => l.from <= column && l.to >= column);
+    return found === undefined ? "" : text.slice(found.from, found.to);
+  }
+
+  /** Opens the one at `at`; false when there is none. */
+  go(at: i64): bool {
+    const address = this.at(at);
+    const open = this.#open;
+    if (address === "" || open === null) {
+      return false;
+    }
+    open(address);
+    return true;
+  }
+
+  #soon(): void {
+    if (this.#open === null) {
+      return;
+    }
+    const later = this.#later;
+    later.cancel(this.#waits);
+    this.#waits = later.after(REST, () => this.#near.again());
+  }
+
+  #look(first: i64, end: i64): void {
+    const { document } = this.#view.session;
+    const [from, to]: [i64[], i64[]] = [[], []];
+    for (let line = first; line < end; line++) {
+      const start = document.startOf(line);
+      if (document.endOf(line) - start > LONG) {
+        continue;
+      }
+      for (const l of linksIn(document.line(line))) {
+        from.push(start + l.from);
+        to.push(start + l.to);
+      }
+    }
+    this.marks.put(from, to);
+    this.#view.stir();
+  }
+}
