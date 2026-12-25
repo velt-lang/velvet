@@ -6,6 +6,7 @@ import {
   leastGpuForTest,
   loseGpuForTest,
   mostInArray,
+  pipelinesWaitedFor,
   reopenGpu,
   Texture,
   TextureUse,
@@ -20,7 +21,8 @@ import {
   vec3,
   World,
 } from "../src/lib";
-import { describe, expect, it } from "velt/test";
+import { beforeEach, describe, expect, it } from "velt/test";
+import { canCopy } from "../src/copying";
 import { layerChanges, layerIsFull, layerMoves, takeLayer } from "../src/layers";
 import { moveAfterPicture, moveTogether } from "../src/moving";
 import { Canvas } from "./canvas";
@@ -63,6 +65,22 @@ function large(side: i32, more: i64 = 1): Texture {
   layerIsFull(t);
   return t;
 }
+
+/** Until the shader is there that images are moved with, on the card there is now. */
+async function shaders(): Promise<void> {
+  const end = performance.now() + 20000.0;
+  while (!canCopy(Format.Rgba8Srgb)) {
+    if (performance.now() > end) {
+      throw new Error("the shader isn't made");
+    }
+    await new Promise<void>((done) => setTimeout(done, 1));
+  }
+}
+
+// (A test may have left another card.)
+beforeEach(async () => {
+  await shaders();
+});
 
 /** Until nothing is moved any more. */
 function settle(world: World | null): void {
@@ -194,6 +212,25 @@ describe("a page with few images", () => {
       t.dispose();
     }
     world[Symbol.dispose]();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("goes without a picture that waits for a shader", async () => {
+    loseGpuForTest();
+    reopenGpu();
+    const all = [image(0), image(1), image(2)];
+    all[1].dispose();
+    const [waited, before] = [pipelinesWaitedFor(), layerMoves()];
+    // Nothing yet, and it isn't given up.
+    settle(null);
+    expect(layerMoves()).toBe(before);
+    await shaders();
+    settle(null);
+    expect(layerMoves()).toBe(before + 1);
+    expect(imageMemory.held).toBe(2 * ONE);
+    expect(pipelinesWaitedFor()).toBe(waited);
+    all[0].dispose();
+    all[2].dispose();
     expect(imageMemory.held).toBe(0);
   });
 
@@ -484,23 +521,27 @@ describe("worlds whose images are moved", () => {
   });
 
   for (const least of [false, true]) {
-    it(`show each its own in every picture, ${least ? "without arrays" : "as the card is"}`, () => {
-      leastGpuForTest(least);
-      try {
-        loseGpuForTest();
-        reopenGpu();
-        const wrong: string[] = [];
-        for (let seed: i64 = 1; seed <= 8; seed++) {
-          kept = [];
-          wrong.push(run(seed));
+    it(
+      `show each its own in every picture, ${least ? "without arrays" : "as the card is"}`,
+      async () => {
+        leastGpuForTest(least);
+        try {
+          loseGpuForTest();
+          reopenGpu();
+          await shaders();
+          const wrong: string[] = [];
+          for (let seed: i64 = 1; seed <= 8; seed++) {
+            kept = [];
+            wrong.push(run(seed));
+          }
+          expect(wrong.filter((w) => w !== "").join("\n")).toBe("");
+        } finally {
+          leastGpuForTest(false);
+          loseGpuForTest();
+          reopenGpu();
         }
-        expect(wrong.filter((w) => w !== "").join("\n")).toBe("");
-      } finally {
-        leastGpuForTest(false);
-        loseGpuForTest();
-        reopenGpu();
-      }
-    });
+      },
+    );
   }
 
   it("draws no shadow map anew, and sorts nothing, where a shader has all images", () => {
