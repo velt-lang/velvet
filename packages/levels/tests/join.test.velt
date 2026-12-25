@@ -5,10 +5,14 @@ import { join, Joined } from "../src/join";
 import { LevelFile } from "../src/level-file";
 import { sidesOf } from "../src/sides";
 import { Chance } from "./chance";
+import { growth } from "./growth";
 
 const TREE: string = '{ "id": "tree", "kind": "tree", "size": 1, "at": [1, 2, 3] }';
 const DOOR: string = '{ "id": "door", "kind": "door",  "look": "wood" }';
 const LAMP: string = '{ "id": "lamp", "kind": "lamp" }';
+
+/** The place of what a thing hangs on that hangs on none. */
+const NOTHING: i64 = -1;
 
 function text(things: readonly string[], head: string = ""): string {
   return `{ "format": "velvet-level 1", ${head}"things": [\n${things.join(",\n")}\n] }\n`;
@@ -95,6 +99,93 @@ describe("joining", () => {
     const j = joined(text([TREE, DOOR]), text([DOOR]), text([TREE, DOOR, hung]));
     expect(j.text).toBe(text([DOOR, hung]));
     expect(j.told.join()).toBe("nest: it hangs on tree, which was taken out");
+  });
+
+  it("asks when only both together would hang things in a ring", () => {
+    const hang = (
+      id: string,
+      on: string,
+    ): string => `{ "id": "${id}"${on === "" ? "" : `, "in": "${on}"`} }`;
+    const base = text([hang("a", ""), hang("b", ""), hang("c", "b")]);
+    const [ours, theirs] = [
+      base.replace('"id": "a"', '"id": "a", "in": "c"'),
+      base.replace('"id": "b"', '"id": "b", "in": "a"'),
+    ];
+    const j = joined(base, ours, theirs);
+    expect(j.asked.toSorted().join()).toBe('a: "in",b: "in"');
+    expect(sidesOf(j.text)?.ours ?? "").toBe(ours);
+    expect(sidesOf(j.text)?.theirs ?? "").toBe(theirs);
+    // A ring that one of them had is no matter of joining.
+    const ring = text([hang("a", "b"), hang("b", "a")]);
+    expect(
+      joined(
+        text([hang("a", "b"), hang("b", "")]),
+        ring,
+        text([hang("a", "b"), hang("b", ""), LAMP]),
+      ).asked.length,
+    ).toBe(0);
+  });
+
+  it("never makes a ring of two that have none, by chance", () => {
+    const chance = new Chance(5);
+    let asked: i64 = 0;
+    // Each thing may hang on one with a lower number after a shuffle of its own for each version: so each has no ring.
+    const version = (base: i64[], n: i64): i64[] => {
+      const order: i64[] = [];
+      for (let i: i64 = 0; i < n; i++) {
+        order.splice(chance.index(i + 1), 0, i);
+      }
+      return base.map((old, i): i64 => {
+        const place: i64 = order.indexOf(i as i64);
+        if (chance.index(2) === 1 && (old < 0 || order.indexOf(old) < place)) {
+          return old;
+        }
+        return place === 0 ? NOTHING : order[chance.index(place)];
+      });
+    };
+    const write = (parents: i64[]): string => text(
+      parents.map((p, i) => `{ "id": "t${i}"${p < 0 ? "" : `, "in": "t${p}"`} }`),
+    );
+    for (let round: i64 = 0; round < 500; round++) {
+      const n = 2 + chance.index(7);
+      const none: i64[] = [];
+      for (let i: i64 = 0; i < n; i++) {
+        none.push(NOTHING);
+      }
+      const base = version(none, n);
+      const j = joined(write(base), write(version(base, n)), write(version(base, n)));
+      const sides = sidesOf(j.text);
+      for (const side of [sides?.ours ?? "", sides?.theirs ?? ""]) {
+        const file = LevelFile.parse("side", side);
+        expect(file.wrong.length).toBe(0);
+        const parents = file.things.map((t) => t.json.get("in")?.asString() ?? "");
+        // Who goes up from anywhere comes to an end.
+        for (let i: i64 = 0; i < n; i++) {
+          let [at, steps]: [i64, i64] = [i, 0];
+          while (at >= 0 && steps <= n) {
+            at = parents[at] === "" ? NOTHING : (parseInt(parents[at].slice(1)) as i64);
+            steps++;
+          }
+          expect(steps).toBeLessThan(n + 1);
+        }
+      }
+      asked += j.asked.length > 0 ? 1 : 0;
+    }
+    expect(asked).toBeGreaterThan(50);
+  });
+
+  it("takes time by how much there is, not by its square", () => {
+    const made = (n: i64): () => void => {
+      const things: string[] = [];
+      for (let i: i64 = 0; i < n; i++) {
+        things.push(`{ "id": "n${i}" }`);
+      }
+      const [base, ours, theirs] = [text([TREE]), text([DOOR]), text([TREE].concat(things))];
+      return () => {
+        const _ = joined(base, ours, theirs);
+      };
+    };
+    expect(growth(made(1000), made(16_000))).toBeLessThan(80.0);
   });
 
   it("joins what stands around the things as well", () => {
