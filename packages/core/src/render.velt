@@ -37,14 +37,14 @@ import { AttrValue, Child, Children, Element, Many } from "./jsx-runtime";
 import { asking } from "./life";
 import { COMPONENTS, GROUP, nodes, TEXT } from "./node";
 import { Props } from "./props";
-import { styleOf } from "./attr";
 import { sameChild, sameNames, sameValue } from "./same-child";
 import { Ref, UiElement } from "./ref";
-import { Run } from "./letters";
 import { longestRun } from "./runs";
 import { NO_NAMES, NO_VALUES, Shown } from "./shown";
 import { Inside } from "./slots";
-import { NO_STYLE, Style } from "./style";
+import { MovedStyles } from "./moved-styles";
+import { NO_STYLE } from "./style";
+import { setParts } from "./text-parts";
 
 const EMPTY: i32 = -1;
 
@@ -176,6 +176,9 @@ export class Instance {
     this.#made = made;
     try {
       renderer.bring(view, this.element, out);
+      if (renderer.styles.waits) {
+        renderer.showMoved(view);
+      }
     } finally {
       nodes.free(old);
     }
@@ -210,7 +213,7 @@ export class Instance {
       }
     }
     differs = this.#props.take(props) || differs;
-    if (!sameChild(inside.children, children)) {
+    if (!sameChild(inside.children, children, renderer.styles.kept > 0)) {
       inside.children = children;
       differs = true;
     }
@@ -237,6 +240,12 @@ type Named = { ref: Ref<UiElement>; element: UiElement };
 
 class Renderer {
   readonly #shown: Shown = shown;
+  readonly styles: MovedStyles = new MovedStyles(shown);
+  /**
+   * Some tag has a style from the state. (Not whether one of those was changed: what a hook does in the same flush is found out
+   * after all views had their turn.)
+   */
+  #holds: bool = false;
   /** The elements that have a ref: few. */
   readonly #refs: Map<i32, Named> = new Map<i32, Named>();
   /** How often a component rendered (tests, tools). */
@@ -252,8 +261,6 @@ class Renderer {
   #type: i32 = EMPTY;
   #key: string | null = null;
   #text: string = "";
-  /** The parts of the text being read. */
-  #runs: Run[] = [];
   #node: i32 = NONE;
   #list: Many | null = null;
   /** Where the next one starts: texts side by side are one. */
@@ -264,6 +271,7 @@ class Renderer {
     const outer = this.#view;
     this.#view = view;
     this.#gone = false;
+    this.#holds = this.styles.kept > 0;
     try {
       view.within(() => {
         this.#children(element, Array.isArray(out) ? out : [out]);
@@ -272,6 +280,16 @@ class Renderer {
       this.#view = outer;
       this.#gone = !(outer?.active ?? true);
     }
+  }
+
+  /** What was changed in place in the state is shown, whichever view draws first. */
+  showMoved(view: View): void {
+    view.within(
+      () => this.styles.show((id, e) => {
+        const at = this.#around(id);
+        ((at === NONE ? null : this.#shown.instance[at]?.view) ?? view).fail(e);
+      }),
+    );
   }
 
   /**
@@ -578,6 +596,9 @@ class Renderer {
     }
     const children = nodes.children[node];
     this.#attributes(id, nodes.names[node], nodes.values[node]);
+    if (this.#holds && this.#shown.styleAt[id] >= 0) {
+      nodes.markStyle(node);
+    }
     if (type === TEXT) {
       const only: Child = children.length === 1 ? children[0] : null;
       if (typeof only === "string" || typeof only === "number") {
@@ -585,61 +606,15 @@ class Renderer {
         elements.setText(id, `${only}`);
         return;
       }
-      this.#runs = [];
-      const text = this.#textOf(children, []);
-      const plain = this.#runs.every((r) => r.styles.length === 0);
-      elements.setText(id, text, plain ? null : this.#runs);
+      const follows = setParts(id, children, (e) => {
+        this.fail(e);
+      });
+      if (follows) {
+        this.styles.keepParts(id);
+      }
     } else {
       this.#children(id, children);
     }
-  }
-
-  /** The text of `list`, whose parts go to `#runs`; `styles`: those of the `<text>`s it is in there. */
-  #textOf(list: Many, styles: Style[]): string {
-    let all = "";
-    let s = "";
-    const end = () => {
-      if (s !== "") {
-        this.#runs.push({ text: s, styles });
-        all += s;
-        s = "";
-      }
-    };
-    for (let i: i64 = 0; i < list.length; i++) {
-      const c: Child = list[i];
-      if (typeof c === "string") {
-        s += c;
-      } else if (typeof c === "number") {
-        s += `${c}`;
-      } else if (Array.isArray(c)) {
-        end();
-        all += this.#textOf(c, styles);
-      } else if (typeof c === "object" && c !== null) {
-        end();
-        if (nodes.alive(c) && nodes.type[c.id] === TEXT) {
-          all += this.#textOf(nodes.children[c.id], [this.#styleOf(c.id), ...styles]);
-        } else {
-          this.fail(new Error("text: takes text only, or a <text> in it"));
-        }
-      }
-    }
-    end();
-    return all;
-  }
-
-  /** The style of a `<text>` in a `<text>`, which has nothing else: it is no element. */
-  #styleOf(node: i32): Style {
-    const [names, values] = [nodes.names[node], nodes.values[node]];
-    let style = NO_STYLE;
-    for (let i: i64 = 0; i < names.length; i++) {
-      const v = values[i];
-      if (names[i] !== "style") {
-        this.fail(new Error(`text: a <text> in a <text> takes a style only, not "${names[i]}"`));
-      } else {
-        style = styleOf(v);
-      }
-    }
-    return style;
   }
 
   #attributes(id: i32, names: string[], values: AttrValue[]): void {
@@ -657,9 +632,22 @@ class Renderer {
     }
   }
 
+  /** What `values` are compared with: mostly those of the last time. */
+  #given(id: i32, names: string[], values: AttrValue[]): AttrValue[] {
+    const old = this.#shown.values[id];
+    const at = this.#holds ? this.#shown.styleAt[id] : -1;
+    // (The place is of the last time: its number may have been another's since, or it had other attributes.)
+    const same = at >= 0 && at < old.length && at < names.length && names[at] === "style";
+    if (at < 0 || (same && old[at] === values[at])) {
+      return old;
+    }
+    return this.styles.had(id, names, values);
+  }
+
   /** True when one is another now. */
   #attributesOf(id: i32, names: string[], values: AttrValue[]): bool {
-    const [oldNames, old] = [this.#shown.names[id], this.#shown.values[id]];
+    const oldNames = this.#shown.names[id];
+    const old = this.#given(id, names, values);
     this.#shown.names[id] = names;
     this.#shown.values[id] = values;
     if (oldNames.length === 0) {
@@ -721,7 +709,7 @@ class Renderer {
       return;
     }
     try {
-      elements.setAttribute(id, name, value);
+      elements.setAttribute(id, name, name === "style" ? this.styles.give(id, value) : value);
     } catch (e) {
       this.fail(e);
     }
@@ -796,6 +784,10 @@ class Renderer {
       this.#shown.key[id] = null;
       this.#shown.names[id] = NO_NAMES;
       this.#shown.values[id] = NO_VALUES;
+      if (this.#shown.given[id] !== null) {
+        // (Its number may be used again before `MovedStyles` tidies up.)
+        this.#shown.given[id] = NO_STYLE;
+      }
       this.#shown.node[id] = NONE;
       this.#shown.instance[id] = null;
     }

@@ -1,0 +1,165 @@
+// core (internal): the styles in the state, and what is done when one was changed in place.
+//
+// `state.box.width = 60.0` leaves the same object, which the renderer takes for what is shown already: to ask of each style
+// whether it says something else now would be paid for by all that never change. So the tags that were given one that something
+// follows are kept in a list, and the first view that draws after something in the state was found to be different goes through
+// that once. An app that has no style in the state has an empty list. The kit's parts give theirs on as props, which are
+// followed too: so they are in it.
+
+import { changedSince, tellings } from "velvet-reactive";
+import { NONE } from "velvet-layout";
+import { styleOf } from "./attr";
+import { elements } from "./element";
+import { shownStyle } from "./followed-style";
+import { AttrValue } from "./jsx-runtime";
+import { nodes, TEXT } from "./node";
+import { Shown } from "./shown";
+import { NO_STYLE, Style } from "./style";
+import { setParts } from "./text-parts";
+
+/**
+ * Whether two lists of attributes that say the same have the same object as their style. Asked where the first is of a tag that
+ * has a style from the state: who keeps that tag (a component whose children are as before) would else show what becomes of an
+ * object that isn't given any more. (Not found out of a tag that a component was handed and never showed.)
+ */
+export function sameSource(names: string[], a: AttrValue[], b: AttrValue[]): bool {
+  const at: i64 = names.indexOf("style");
+  return at < 0 || styleOf(a[at]) === styleOf(b[at]);
+}
+
+export class MovedStyles {
+  readonly #shown: Shown;
+  /**
+   * The elements that were given one, each once; some may have another by now, or be gone. Their numbers are used again, so there
+   * are never more than there were elements at a time.
+   */
+  #ids: i32[] = [];
+  /** All that moved until then is shown. */
+  #seen: i64 = 0;
+
+  constructor(shown: Shown) {
+    this.#shown = shown;
+  }
+
+  /** How many are kept: none while the app has no style in the state. */
+  get kept(): i64 {
+    return this.#ids.length;
+  }
+
+  /** `id` is given the style `v`: as an element is to have it. */
+  give(id: i32, v: AttrValue): AttrValue {
+    const style = styleOf(v);
+    const now = style === NO_STYLE ? style : shownStyle(style);
+    if (now !== style) {
+      this.#keep(id, now);
+      return now;
+    }
+    if (this.#shown.given[id] !== null) {
+      this.#shown.given[id] = style;
+      // It is compared as any other is from now on.
+      this.#shown.styleAt[id] = -1;
+    }
+    return v;
+  }
+
+  /** `id` is a text, and the style of a part of it is followed. */
+  keepParts(id: i32): void {
+    this.#keep(id, this.#shown.given[id] ?? this.#styleOf(id));
+  }
+
+  /**
+   * The attributes `id` was given, for those it is given now, `next`, to be compared with. The object it had its style from may
+   * say something else by now, and so may one that takes its place in the same turn: so it is what the element was given that
+   * counts. (The same object again is left to `show`.)
+   */
+  had(id: i32, names: string[], next: AttrValue[]): AttrValue[] {
+    const [old, given] = [this.#shown.values[id], this.#shown.given[id]];
+    if (given === null) {
+      return old;
+    }
+    const to: i64 = names.indexOf("style");
+    if (to < 0) {
+      return old;
+    }
+    // (Mostly the names are those of the last time.)
+    const its = this.#shown.names[id];
+    const at: i64 = to < its.length && its[to] === "style" ? to : its.indexOf("style");
+    if (at < 0 || styleOf(old[at]) === styleOf(next[to])) {
+      return old;
+    }
+    const all = old.slice();
+    all[at] = given;
+    return all;
+  }
+
+  #keep(id: i32, given: Style): void {
+    if (this.#shown.given[id] === null) {
+      this.#ids.push(id);
+      // (Those that come later are marked as they are shown.)
+      nodes.markStyle(this.#shown.node[id]);
+    }
+    this.#shown.given[id] = given;
+    // (-1, where only a part of a text has one, stands for none: then `had` has nothing to say.)
+    this.#shown.styleAt[id] = this.#shown.names[id].indexOf("style") as i32;
+  }
+
+  /** Did something in the state change in place that isn't shown yet? */
+  get waits(): bool {
+    return tellings() > this.#seen;
+  }
+
+  /** Those that were changed in place are shown. `fail` hears of one that can't be, and the others are all the same. */
+  show(fail: (id: i32, e: Error) => void): void {
+    const since = this.#seen;
+    this.#seen = tellings();
+    if (this.#ids.length === 0) {
+      return;
+    }
+    this.#tidy();
+    const ids = this.#ids;
+    for (let i: i64 = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (elements.leaving[id]) {
+        continue;
+      }
+      try {
+        this.#showOne(id, since);
+      } catch (e) {
+        fail(id, e as Error);
+      }
+    }
+  }
+
+  #showOne(id: i32, since: i64): void {
+    const shown = this.#shown;
+    const style = this.#styleOf(id);
+    if (style !== NO_STYLE && changedSince(style, since)) {
+      const now = shownStyle(style);
+      shown.given[id] = now;
+      elements.setStyle(id, now);
+    }
+    const node = shown.node[id];
+    if (shown.type[id] === TEXT && node !== NONE && shown.turn[id] === nodes.turn[node]) {
+      // (What can't be in it was told when it was rendered.)
+      const _ = setParts(id, nodes.children[node], () => {});
+    }
+  }
+
+  #styleOf(id: i32): Style {
+    const at: i64 = this.#shown.names[id].indexOf("style");
+    return at < 0 ? NO_STYLE : styleOf(this.#shown.values[id][at]);
+  }
+
+  /** Without those that are gone. */
+  #tidy(): void {
+    const shown = this.#shown;
+    this.#ids = this.#ids.filter((id) => {
+      const there = shown.node[id] !== NONE;
+      if (!there) {
+        shown.given[id] = null;
+        shown.styleAt[id] = -1;
+      }
+      return there;
+    });
+  }
+}
