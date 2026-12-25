@@ -32,20 +32,92 @@ No viewer exists yet, so its interface can change without anybody noticing.
 
 ## A proposal
 
-1. **`OpenDocument`, an interface.** What the bench asks of anything that is open: is it changed, what would be saved (bytes), take what
-   was saved as the state now, undo, redo, tell me when you change. `CodeDocument` is the first, in a thin wrapper. Saving, copies,
-   questions and changed files then work for all.
+1. **`OpenDocument`, an interface**: what the bench asks of anything that is open. Saving, copies, questions and changed files then work for
+   all. `CodeDocument` is the first.
 2. **A tab is a name with a kind**, as `file:…` or `diff:…`, and whoever adds a kind says how it is called and what it opens. The path
    stays what files are found by.
-3. **`Viewer` gets a document and gives a view with a life of its own**: made once for each tab, hidden while another is in sight, ended
-   with the tab. It says which commands and words it adds while it is in sight, and takes the keyboard. The text editor is one of them.
+3. **A view belongs to a tab, a document to its name.** Views are made by plugins (`Viewer`), and the text editor is one of them.
 4. **`bench.chosen`**: what is chosen in whatever is in sight, as plain data (a kind, a name, a place). Outline and inspector read it, and
    live editing needs the same.
 5. **The frame last**: panels in stacks, groups above each other, a view in a window of its own. This is the most work and hinders
    nothing before it.
 
-**When.** Two texts side by side is the first thing here that is no file, so 2 and 3 belong before it, and 1 with them. 4 comes with live
-editing. 5 waits for the editor for apps and games.
+**When.** 1 to 3 before two texts side by side, the first tab that is no file. 4 with live editing. 5 with the editor for apps and games.
 
-**What it costs.** 1 to 3 change what is inside the workbench, and the plugins of today's app hardly at all: none has a viewer. The risk is
-the change of tabs: 0.8 to 1.0 ms now, and it has to stay so, measured before and after.
+### What has to hold
+
+- **One document, several views.** A level shown as a scene and as text side by side is one document: a change in one is in the other in
+  the same picture. So where a file is text, its document stays the `CodeDocument`, and a scene is a view that reads the text and makes
+  ordinary edits in it, as the plan for live editing does with values. Only files that are no text have documents of another kind.
+- **One undo for a change in several documents.** Each document holds its own steps. The bench holds which steps of several belong
+  together (`Bench.together`), and nobody else does. Undo in any of them then takes back all, if in each it is the last step; if not, it
+  takes back the one here and says so. The name is taken now, the thing is built when something needs it.
+- **What isn't in sight costs nothing**: no picture, no timer, no work on another thread. It is told of changes when it comes back, once.
+  A view that holds much may be let go while it is hidden: it gives a small state (a camera, what is chosen, where it was scrolled to), and
+  is made again from that and the document. The bench decides when, by what the views say they hold.
+- **Saving never stops a picture.** The document gives its bytes by a promise, for the state it had when it was asked, and makes them on
+  another thread as far as it can.
+- **Another tab is there in the next picture, for all kinds.** For text it takes 0.8 to 1.0 ms now. Measured before and after, also with a
+  view that was let go: that one may show its frame first and its content later, but the tab changes at once.
+
+### The contract, a draft
+
+```ts
+/** Anything that is open. One for each name, however many tabs show it. */
+interface OpenDocument {
+  /** With its kind: "file:/a/b.ts". */
+  readonly name: string;
+  /** Another number for each state, and the old one again after an undo. */
+  readonly state: i64;
+  /** It isn't what was saved last. */
+  readonly dirty: bool;
+  /** Its file has what was here at `state`. */
+  markSaved(state: i64): void;
+  /** What its file would have in it now, whatever is changed until it comes. */
+  bytes(): Promise<u8[]>;
+  /** Another program has written the file: that is taken as one step, which undo takes back. Gives why it can't be; "": it is. */
+  take(bytes: u8[]): Promise<string>;
+  undo(): bool;
+  redo(): bool;
+  /** Gives what ends it. */
+  onChange(fn: () => void): () => void;
+}
+
+/** Whoever knows a kind of file or tab. */
+type Viewer = {
+  readonly id: string;
+  /** In "Open With". */
+  readonly title: string;
+  /** How well it fits a name: 0, it doesn't. The highest is taken, unless the user chose another. */
+  readonly fits: (name: string) => i64;
+  /** Null: the text's own document, `CodeDocument`. */
+  readonly open: ((name: string, bytes: u8[]) => Promise<OpenDocument>) | null;
+  /** Once for each tab. `state`: what `View.state` gave when an earlier one was let go; "" for a new one. */
+  readonly view: (document: OpenDocument, state: string) => View;
+};
+
+/** What a tab shows. */
+type View = {
+  readonly element: () => Element;
+  /** While it is in sight. */
+  readonly commands: readonly BenchCommand[];
+  readonly status: readonly StatusItem[];
+  /** It has the keyboard now. */
+  readonly focus: () => void;
+  /** In sight or not. Hidden it does nothing until it is shown again. */
+  readonly shown: (now: bool) => void;
+  /** Shows a place in it, as the search and an error know it. False: it has no such place. */
+  readonly reveal: (place: Place) => bool;
+  /** Some letters to make it again from. */
+  readonly state: () => string;
+  /** How much it holds, in bytes, roughly: the bench lets the largest hidden ones go first. */
+  readonly holds: () => i64;
+  readonly end: () => void;
+};
+```
+
+**Open questions.** A tab without a file (a comparison, the running app) has a document that is never dirty, or none: none is simpler for
+its plugin, one is simpler for the bench. Whether functions in such a type are copied or refused where a component is given them
+(`docs/velt-gaps.md`) has to be tried with a small trial before the names are fixed.
+
+**What it costs.** 1 to 3 change what is inside the workbench, and the plugins of today's app hardly at all: none has a viewer.
