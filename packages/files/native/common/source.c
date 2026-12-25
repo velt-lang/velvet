@@ -8,13 +8,15 @@ typedef struct part {
   int64_t from, length;
 } part;
 
+// What is there: a part that says it is longer than its file isn't believed, as what is read of it is counted by this.
 static int64_t size_of(void *of) {
   const part *p = of;
-  if (p->length >= 0) {
-    return p->length;
-  }
   const int64_t size = vfiles_size(p->file);
-  return size < 0 ? -1 : size > p->from ? size - p->from : 0;
+  if (size < 0) {
+    return -1;
+  }
+  const int64_t left = size > p->from ? size - p->from : 0;
+  return p->length >= 0 && p->length < left ? p->length : left;
 }
 static int64_t read_of(void *of, int64_t at, uint8_t *into, int64_t count) {
   const part *p = of;

@@ -48,8 +48,8 @@ _Static_assert(sizeof(vfiles_source) == 4 * sizeof(void *) && offsetof(vfiles_so
                    offsetof(vfiles_source, read) == 2 * sizeof(void *) &&
                    offsetof(vfiles_source, close) == 3 * sizeof(void *),
                "as velvet-sound has it");
-// `length` bytes from byte `from` on, of which nothing else of the file is seen; below 0: all that follow, also those that are written
-// later. NULL: as `vfiles_open`.
+// `length` bytes from byte `from` on, or as many of them as there are, of which nothing else of the file is seen; below 0: all that
+// follow, also those that are written later. NULL: as `vfiles_open`.
 vfiles_source *vfiles_source_open(const char *path, int64_t from, int64_t length);
 // Frees the struct alone, once it was handed over.
 void vfiles_source_free(vfiles_source *source);
