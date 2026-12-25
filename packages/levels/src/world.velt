@@ -45,6 +45,9 @@ export class WorldLevel<G> extends Level {
   #maker: CellMaker<G> | null = null;
   #leaver: CellLeaver<G> | null = null;
   #gone: bool = false;
+  /** A picture's work is under way: what a kind or the ground calls from inside begins no other, and `dispose` waits until it is through. */
+  #inside: bool = false;
+  #closing: bool = false;
 
   /** (`LevelPlan.world` makes one.) */
   constructor(
@@ -57,6 +60,7 @@ export class WorldLevel<G> extends Level {
     ground: Ground | null,
     side: f64,
     plots: readonly Plot[],
+    parents: ReadonlySet<string>,
   ) {
     super(file, needs, slices, wrong);
     [this.#file, this.#plots, this.#side, this.#told] = [file, plots, side, wrong];
@@ -66,8 +70,9 @@ export class WorldLevel<G> extends Level {
       }
     }
     const said = this.#said;
-    this.#ways = new Ways<G>(game, kinds, new Places(ground), slices, (w) => {
-      const text = w.toString();
+    this.#ways = new Ways<G>(game, kinds, new Places(ground), slices, parents, (w) => {
+      // (How many others were with it is another number each time.)
+      const text = w.toString().replace(/nor the \d+ others/, "");
       if (!said.has(text)) {
         said.add(text);
         wrong.add(w);
@@ -80,16 +85,46 @@ export class WorldLevel<G> extends Level {
    * farther goes. Of both a little is done, as `budget` says. Where nothing comes or goes, this costs next to nothing.
    */
   around(eye: { readonly x: f64; readonly z: f64 }, far: f64, budget: Budget): void {
-    if (this.#gone) {
+    if (this.#gone || this.#inside) {
       return;
     }
+    this.#inside = true;
+    try {
+      this.#round(eye, far, budget);
+    } finally {
+      this.#inside = false;
+    }
+    if (this.#closing) {
+      this.dispose();
+    }
+  }
+
+  #round(eye: { readonly x: f64; readonly z: f64 }, far: f64, budget: Budget): void {
     const step = this.#side * 0.125;
     const near = Math.abs(eye.x - this.#x) < step && Math.abs(eye.z - this.#z) < step;
     if (!near || far !== this.#far) {
       this.#look(eye.x, eye.z, far, step);
     }
-    this.#make(budget.make);
-    this.#leave(budget.release);
+    // (A number that is none is no time at all.)
+    let make = budget.make > 0.0 ? budget.make : 0.0;
+    let release = budget.release > 0.0 ? budget.release : 0.0;
+    let first = true;
+    let did = true;
+    // Either may wait for what the other does: so they take turns, as long as anything is done and there is time.
+    while (first || (did && (make > 0.0 || release > 0.0))) {
+      did = false;
+      if (first || make > 0.0) {
+        const start = performance.now();
+        did = this.#make(make);
+        make -= performance.now() - start;
+      }
+      if (first || release > 0.0) {
+        const start = performance.now();
+        did = this.#leave(release) || did;
+        release -= performance.now() - start;
+      }
+      first = false;
+    }
   }
 
   /** Whether all that belongs within `radius` of a place is there and whole: for a door that opens, or somebody who is put there. */
@@ -183,25 +218,24 @@ export class WorldLevel<G> extends Level {
     this.#going = going.toSorted((a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0));
   }
 
-  #make(budget: f64): void {
+  /** Makes for so long, and one slice at least where there is something to make; false when nothing was done. */
+  #make(budget: f64): bool {
     const start = performance.now();
-    while (true) {
-      let maker = this.#maker;
-      if (maker == null) {
-        const plot = this.#nextComing();
-        if (plot == null) {
-          return;
-        }
-        maker = new CellMaker<G>(plot, this.#ways);
-        this.#maker = maker;
-      }
-      if (maker.slice()) {
+    let did = false;
+    do {
+      const plot = this.#maker == null ? this.#nextComing() : null;
+      const maker = this.#maker ?? (plot == null ? null : new CellMaker<G>(plot, this.#ways));
+      this.#maker = maker;
+      const said = maker?.slice() ?? "waits";
+      if (said === "through") {
         this.#maker = null;
       }
-      if (performance.now() - start >= budget) {
-        return;
+      if (said === "waits") {
+        return did;
       }
-    }
+      did = true;
+    } while (performance.now() - start < budget);
+    return did;
   }
 
   /** The nearest cell that can be made: all land that it needs is there, or else that land. */
@@ -219,34 +253,29 @@ export class WorldLevel<G> extends Level {
     return null;
   }
 
-  #leave(budget: f64): void {
+  /** As `#make`, for what goes. */
+  #leave(budget: f64): bool {
     const start = performance.now();
-    while (true) {
-      let leaver = this.#leaver;
-      if (leaver == null) {
-        const plot = this.#nextGoing();
-        if (plot == null) {
-          return;
-        }
-        leaver = new CellLeaver<G>(plot, this.#ways);
-        this.#leaver = leaver;
-      }
-      if (leaver.slice()) {
+    let did = false;
+    do {
+      const plot = this.#leaver == null ? this.#nextGoing() : null;
+      const leaver = this.#leaver ?? (plot == null ? null : new CellLeaver<G>(plot, this.#ways));
+      this.#leaver = leaver;
+      const said = leaver?.slice() ?? "waits";
+      if (said === "through") {
         this.#leaver = null;
       }
-      if (performance.now() - start >= budget) {
-        return;
+      if (said === "waits") {
+        return did;
       }
-    }
+      did = true;
+    } while (performance.now() - start < budget);
+    return did;
   }
 
   /** The next cell that can go: a whole one, and land only when nothing stands on it any more. */
   #nextGoing(): Plot | null {
-    const next = this.#going.find(
-      (p) =>
-        p.state === "whole" &&
-        (!p.cell.land || this.#plots.every((o) => o.state === "away" || !o.lands.includes(p))),
-    );
+    const next = this.#going.find((p) => p.state === "whole" && p.needed === 0);
     if (next == null) {
       return null;
     }
@@ -254,29 +283,34 @@ export class WorldLevel<G> extends Level {
     return next;
   }
 
-  /** Lets all go at once. After that the level is empty, and `around` does nothing. */
+  /**
+   * Lets all go at once. After that the level is empty, and `around` does nothing. When it is called from inside of `around`, by a kind that
+   * is being made, say, it is done when that is through.
+   */
   override dispose(): void {
+    if (this.#inside) {
+      this.#closing = true;
+      return;
+    }
     if (this.#gone) {
       return;
     }
     this.#gone = true;
+    // (Whatever is called from here on may not begin anything.)
+    this.#inside = true;
     this.#maker?.stop();
     const told = new Wrongs();
     const ways = this.#ways;
     const leaver = this.#leaver;
     if (leaver != null) {
-      while (!leaver.slice()) {}
-    }
-    // (What stands once for all cells may be asked by both; now nobody waits for it.)
-    for (const shared of ways.shared.values()) {
-      shared.busy = false;
+      while (leaver.slice() !== "through") {}
     }
     const plots = this.#plots.filter((p) => p.state === "whole" || p.state === "coming");
     for (const p of plots.toSorted(
       (a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0),
     )) {
       const last = new CellLeaver<G>(p, ways);
-      while (!last.slice()) {}
+      while (last.slice() !== "through") {}
     }
     for (const shared of ways.shared.values()) {
       const made = shared.made;

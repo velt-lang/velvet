@@ -239,9 +239,17 @@ program of five lines that calls it without a window. `list`, `join` and `update
   there are never more than things stood at once. Nothing is lost by it in drawing, as `scene3d` looks at each object's sphere by itself,
   whatever its number: of 100,000 the same 14,405 are seen, in one call and 0.5 ms, with numbers mixed or cell by cell. A kind that
   melts many into one shape has no `swap`, and stands once for each cell.
-- **Measured** (Linux, no graphics card, release by Cranelift; 100,000 stones over 4 x 4 km, a body each, 400 m seen, a minute at 50
-  m/s): the dearest of 3,600 pictures cost 1.5 to 2.0 ms in four flights, 99 % at most 1.1, half of them nothing. Standing still:
-  nothing. `holds` is asked for each moving body in each step: 0.04 µs at most.
+- **When a kind throws or refuses:** what it has in common for all cells is let go and made anew in one picture, with the new ones,
+  and without them when that fails too. So one bad thing takes along only those of its kind that come with it in its cell. A game
+  asks `find` anew each time, and keeps nothing of it. What others hang on never goes into what is common: it is made for its cell,
+  or they would lose it then.
+- **Not yet:** a kind that `asks` for what is around it, as Lamplight's grass does for the ruin, is refused in a level of cells. It
+  would have to wait for its neighbours' cells, and be made anew when these are other: a step of its own after the shipped form.
+  That a wood finds no ground anywhere is told only when a level is opened whole.
+- **Measured** (Linux, no graphics card, release by Cranelift; 100,000 stones over 4 x 4 km, a body each, on 2,500 pieces of ground,
+  400 m seen, a minute at 50 m/s): the dearest of 3,600 pictures cost 1.5 to 1.9 ms, 99 % at most 1.1, half of them nothing. A jump
+  right across the world: all is there after 28 to 43 pictures, none dearer than 1.9 ms. Standing still: nothing. `holds` is asked
+  for each moving body in each step: 0.08 µs.
 - **How far out places are exact:** `physics` counts with 64 bits, a card with 32. There two places beside each other are 0.24 mm apart at
   4 km from the middle, 1 mm at 16 km and 8 mm at 131 km. Up to some 16 km nobody sees it. A larger world has to move its middle along
   with the eye; nothing here stands in the way of that, as only the game knows what the card is given.

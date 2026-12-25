@@ -29,6 +29,9 @@ export type Share = {
   counted: bool;
 };
 
+/** What a slice of work says: there is more to do; it is through; or it did nothing, as another cell's work has to go first. */
+export type Said = "more" | "through" | "waits";
+
 /** What a cell has, in the order it was made: things of its own, or a share. */
 export type Step = { readonly made: Made | null; readonly share: Share | null };
 
@@ -36,8 +39,9 @@ export type Step = { readonly made: Made | null; readonly share: Share | null };
 export class Plot {
   readonly cell: Cell;
   readonly sown: SownPart[] = [];
-  /** The land that has to be there before it. */
+  /** The land that has to be there before it; and of land, how many cells that need it aren't away. */
   readonly lands: Plot[] = [];
+  needed: i64 = 0;
   readonly steps: Step[] = [];
   state: "away" | "coming" | "whole" | "going" = "away";
   /** Whether somebody is near enough. */
@@ -60,6 +64,8 @@ export class Ways<G> {
   readonly shares: Map<string, Share[]> = new Map();
   /** How many sown things are there. */
   sown: i64 = 0;
+  /** The ids of all things that others hang on. */
+  readonly #parents: ReadonlySet<string>;
   /** What is there and whole, by the ids of its lines. */
   readonly byId: Map<string, Placed> = new Map();
   readonly #tell: (wrong: Wrong) => void;
@@ -69,8 +75,10 @@ export class Ways<G> {
     kinds: readonly Kind<G>[],
     places: Places,
     slices: i64,
+    parents: ReadonlySet<string>,
     tell: (wrong: Wrong) => void,
   ) {
+    this.#parents = parents;
     [this.game, this.kinds] = [game, kinds];
     [this.places, this.slices, this.#tell] = [places, slices, tell];
   }
@@ -87,6 +95,11 @@ export class Ways<G> {
 
   tell(wrong: Wrongs): void {
     wrong.list.forEach((w) => this.#tell(w));
+  }
+
+  /** Whether something hangs on `line`. */
+  carries(line: Line): bool {
+    return this.#parents.has(line.id);
   }
 
   /** Whether what `line` hangs on is there. */
@@ -112,61 +125,84 @@ export class Ways<G> {
   }
 
   /**
-   * Ends what stands once for all cells and makes it anew, all at once: something of it threw, so nobody knows what of it stands. When that
-   * fails as well, nothing of it stands any more.
+   * Ends what stands once for all cells and makes it anew, all at once: something of it threw, so nobody knows what of it stands. `fresh`: what
+   * was to come just then. When it fails with that, all others are made anew without it, so that one bad thing takes no other cell's along,
+   * only those of its kind that come with it. When these fail as well, nothing of the kind stands any more.
    */
-  renew(kind: Kind<G>, key: string, told: Wrongs): void {
+  renew(kind: Kind<G>, key: string, fresh: Share | null, told: Wrongs): void {
     const shared = this.sharedBy(key);
     const old = shared.made;
     shared.made = null;
     shared.busy = false;
     if (old != null) {
-      const _ = this.finish(
-        new Slicing(old, "it can't be let go", this.slices, (p) => p.release()),
-        told,
-      );
+      this.#release(old, told);
     }
-    const shares = this.shares.get(key) ?? [];
+    const all = this.shares.get(key) ?? [];
+    const made = this.#whole(kind, all, told);
+    if (made != null || all.length === 0) {
+      this.#stands(shared, all, made);
+      return;
+    }
+    const others = all.filter((s) => s !== fresh);
+    const again = others.length < all.length ? this.#whole(kind, others, told) : null;
+    const left = again == null ? [] : others;
+    for (const s of all) {
+      if (!left.includes(s)) {
+        this.count(s, false);
+        s.stands.forEach(({ line }) => {
+          const _ = this.byId.delete(line.id);
+        });
+      }
+    }
+    this.shares.set(key, left);
+    this.#stands(shared, left, again);
+  }
+
+  /** Makes what `shares` have, all slices at once; null, and nothing is left of it, when that fails. */
+  #whole(kind: Kind<G>, shares: readonly Share[], told: Wrongs): Made | null {
     const stands = shares.flatMap((s) => s.stands);
     const rows = shares.flatMap((s) => s.rows);
     const made = stands.length + rows.length === 0 ? null : this.produce(kind, stands, rows, told);
-    const whole =
-      made != null &&
-      this.finish(new Slicing(made, "it can't be made", this.slices, (p) => p.goOn()), told);
-    if (made != null && !whole) {
-      const _ = this.finish(
-        new Slicing(made, "it can't be let go", this.slices, (p) => p.release()),
-        told,
-      );
+    if (
+      made == null ||
+      this.finish(new Slicing(made, "it can't be made", this.slices, (p) => p.goOn()), told)
+    ) {
+      return made;
     }
-    // As `make` has them: those with lines first, then what is sown.
-    let [line, row]: [i64, i64] = [0, stands.length as i64];
+    this.#release(made, told);
+    return null;
+  }
+
+  #release(made: Made, told: Wrongs): void {
+    const _ = this.finish(
+      new Slicing(made, "it can't be let go", this.slices, (p) => p.release()),
+      told,
+    );
+  }
+
+  /** `made` is all that `shares` have: as `make` has them, those with lines first, then what is sown. */
+  #stands(shared: Shared, shares: readonly Share[], made: Made | null): void {
+    let line: i64 = 0;
+    let row = shares.reduce((n, s) => n + (s.stands.length as i64), 0 as i64);
     for (const s of shares) {
-      const [a, b] = [line, row];
-      line += s.stands.length as i64;
-      row += sownIn(s.rows);
       const numbers: i64[] = [];
-      for (let n = a; n < line; n++) {
-        numbers.push(n);
+      for (let i: i64 = 0; i < s.stands.length; i++) {
+        numbers.push(line);
+        line++;
       }
-      for (let n = b; n < row; n++) {
-        numbers.push(n);
+      for (let i: i64 = 0; i < sownIn(s.rows); i++) {
+        numbers.push(row);
+        row++;
       }
       s.numbers = numbers;
       for (const { line } of s.stands) {
-        if (made != null && whole && this.byId.has(line.id)) {
+        if (made != null && this.byId.has(line.id)) {
           this.byId.set(line.id, made.placed);
-        } else if (!whole) {
-          const _ = this.byId.delete(line.id);
         }
       }
     }
-    shared.made = whole ? made : null;
-    shared.restart(whole ? row : 0);
-    if (!whole) {
-      shares.forEach((s) => this.count(s, false));
-      this.shares.set(key, []);
-    }
+    shared.made = made;
+    shared.restart(made == null ? 0 : row);
   }
 
   /** What is sown of `share` is there now, or isn't any more. */

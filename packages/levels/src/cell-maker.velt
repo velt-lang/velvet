@@ -1,8 +1,8 @@
 // levels (internal): `CellMaker`, which makes one cell of a large level, one slice a call.
 
-import { Plot, Share, Slicing, sownIn, SownPart, Ways } from "./cell-work";
-import { Rows } from "./crop";
-import { CANT_SWAP, Kind, Made } from "./kind";
+import { Plot, Said, Share, Slicing, sownIn, SownPart, Ways } from "./cell-work";
+import { groundless, Rows } from "./crop";
+import { Kind, Made } from "./kind";
 import { Line } from "./line";
 import { Stand } from "./placing";
 import { Shared } from "./shared";
@@ -46,25 +46,28 @@ export class CellMaker<G> {
   constructor(plot: Plot, ways: Ways<G>) {
     [this.plot, this.#ways] = [plot, ways];
     plot.state = "coming";
+    plot.lands.forEach((l) => {
+      l.needed++;
+    });
     this.#begin();
   }
 
-  /** Does one slice; true when the cell is whole. */
-  slice(): bool {
+  /** Does one slice. "through": the cell is whole. */
+  slice(): Said {
     const told = new Wrongs();
-    const through = this.#slice(told);
+    const said = this.#slice(told);
     this.#ways.tell(told);
-    if (through) {
+    if (said === "through") {
       this.plot.state = "whole";
     }
-    return through;
+    return said;
   }
 
-  #slice(told: Wrongs): bool {
+  #slice(told: Wrongs): Said {
     const slicing = this.#slicing;
     if (slicing != null) {
       this.#goOn(slicing, told);
-      return false;
+      return "more";
     }
     const { rounds } = this.plot.cell;
     if (this.#stage === "places") {
@@ -75,29 +78,35 @@ export class CellMaker<G> {
         if (this.#ways.holds(line)) {
           this.#place(line, told);
         }
-        return false;
+        return "more";
       }
       this.#stage = "sown";
     }
     if (this.#stage === "sown") {
       if (this.#ask()) {
-        return false;
+        return "more";
+      }
+      for (const { part } of this.#sowing) {
+        if (part.spread.fault !== "") {
+          told.add(groundless(part.line, part.spread));
+        }
       }
       this.#stage = "kinds";
       this.#next = 0;
     }
     while (this.#next < this.#ways.kinds.length) {
-      if (this.#makeNext(this.#ways.kinds[this.#next], told)) {
-        return false;
+      const said = this.#makeNext(this.#ways.kinds[this.#next], told);
+      if (said !== "through") {
+        return said;
       }
       this.#next++;
     }
     this.#depth++;
     if (this.#depth >= rounds.length && this.plot.sown.every((s) => s.depth < this.#depth)) {
-      return true;
+      return "through";
     }
     this.#begin();
-    return false;
+    return "more";
   }
 
   #begin(): void {
@@ -115,6 +124,10 @@ export class CellMaker<G> {
   }
 
   #place(line: Line, told: Wrongs): void {
+    // Out before anything is made: else those after it would have the numbers of others.
+    if (!(this.#ways.kinds.find((k) => k.name === line.kind)?.able(line) ?? true)) {
+      return;
+    }
     const stand = this.#ways.places.find(line, told);
     if (stand == null) {
       return;
@@ -145,15 +158,19 @@ export class CellMaker<G> {
     return false;
   }
 
-  /** Begins the next thing of `kind`, or all that are made together; false when there is none left. */
-  #makeNext(kind: Kind<G>, told: Wrongs): bool {
+  /** Begins the next thing of `kind`, or all that are made together; "through" when there is none left. */
+  #makeNext(kind: Kind<G>, told: Wrongs): Said {
+    const ways = this.#ways;
     const lines = this.#byKind.get(kind.name) ?? [];
-    const stands = (kind.together ? lines : lines.slice(0, 1)).flatMap((l) => {
-      const stand = this.#ways.places.of(l.id);
+    // What others hang on stands by itself: what stands once for all cells may have to be made anew, and they would lose it.
+    const carrying = kind.swaps ? lines.filter((l) => ways.carries(l)) : [];
+    const now = carrying.length > 0 ? carrying : kind.together ? lines : lines.slice(0, 1);
+    const stands = now.flatMap((l) => {
+      const stand = ways.places.of(l.id);
       return stand == null ? [] : [stand];
     });
     const rows: Rows[] = [];
-    if (kind.together) {
+    if (kind.together && carrying.length === 0) {
       for (const { name, part, standing } of this.#sowing) {
         if (name === kind.name && standing.length > 0) {
           rows.push({ line: part.line, spread: part.spread, at: standing });
@@ -161,44 +178,30 @@ export class CellMaker<G> {
       }
     }
     if (stands.length + rows.length === 0) {
-      return false;
+      return "through";
     }
-    if (kind.swaps) {
-      const key = `${this.plot.cell.land} ${this.#depth} ${kind.name}`;
-      const shared = this.#ways.sharedBy(key);
-      if (shared.busy) {
-        // (Another cell's go just now; they are through in some pictures.)
-        return true;
-      }
-      this.#done(kind, lines.length);
-      if (this.#join(kind, key, shared, stands, rows, told)) {
-        return true;
-      }
-    } else {
-      this.#done(kind, kind.together ? lines.length : 1);
+    const key = `${this.plot.cell.land} ${this.#depth} ${kind.name}`;
+    const shared = kind.swaps && carrying.length === 0 ? ways.sharedBy(key) : null;
+    if (shared != null && shared.busy) {
+      return "waits";
     }
-    this.#kind = kind;
-    this.#made = this.#ways.produce(kind, stands, rows, told);
-    if (this.#made != null) {
-      this.#slicing = new Slicing(
-        this.#made,
-        "it can't be made",
-        this.#ways.slices,
-        (p) => p.goOn(),
-      );
-    }
-    return true;
-  }
-
-  /** `n` lines of `kind` have had their turn, and all of it that is sown. */
-  #done(kind: Kind<G>, n: i64): void {
-    this.#byKind.set(kind.name, (this.#byKind.get(kind.name) ?? []).slice(n));
-    if (kind.together) {
+    this.#byKind.set(kind.name, lines.filter((l) => !now.includes(l)));
+    if (rows.length > 0) {
       this.#sowing = this.#sowing.filter((s) => s.name !== kind.name);
     }
+    if (shared != null) {
+      this.#join(kind, key, shared, stands, rows, told);
+      return "more";
+    }
+    this.#kind = kind;
+    this.#made = ways.produce(kind, stands, rows, told);
+    if (this.#made != null) {
+      this.#slicing = new Slicing(this.#made, "it can't be made", ways.slices, (p) => p.goOn());
+    }
+    return "more";
   }
 
-  /** Lets these in where all of their kind are; false when the kind doesn't take them: then they stand by themselves. */
+  /** Lets these in where all of their kind are; when the kind doesn't take them, all are made anew. */
   #join(
     kind: Kind<G>,
     key: string,
@@ -206,7 +209,7 @@ export class CellMaker<G> {
     stands: readonly Stand[],
     rows: readonly Rows[],
     told: Wrongs,
-  ): bool {
+  ): void {
     const ways = this.#ways;
     const share: Share = { key, stands, rows, numbers: [], counted: false };
     const all = ways.shares.get(key) ?? [];
@@ -216,27 +219,20 @@ export class CellMaker<G> {
       shared.made = ways.produce(kind, stands, rows, told);
       if (shared.made == null) {
         this.#share = null;
-        return true;
+        return;
       }
       shared.restart(0);
       share.numbers = shared.take(stands.length + sownIn(rows));
     } else {
       const numbers = shared.take(stands.length + sownIn(rows));
-      const swapping = new Wrongs();
       const swap = made.swap;
-      const took = swap != null && swap([], stands, rows, numbers, swapping);
-      told.addAll(swapping.list);
-      if (!took) {
+      if (swap == null || !swap([], stands, rows, numbers, told)) {
         this.#share = null;
-        shared.give(numbers);
-        if (!swapping.list.some((w) => w.says.startsWith(CANT_SWAP))) {
-          return false;
-        }
         ways.shares.set(key, all.concat([share]));
         this.plot.steps.push({ made: null, share });
-        ways.renew(kind, key, told);
+        ways.renew(kind, key, share, told);
         this.#arrive(share, shared.made);
-        return true;
+        return;
       }
       share.numbers = numbers;
     }
@@ -247,12 +243,13 @@ export class CellMaker<G> {
     if (now != null) {
       this.#slicing = new Slicing(now, "it can't be made", ways.slices, (p) => p.goOn());
     }
-    return true;
+    return;
   }
 
   /** What `share` has is there now; `made`: null when it couldn't be. */
   #arrive(share: Share, made: Made | null): void {
-    if (made != null) {
+    // (Made anew without it, maybe.)
+    if (made != null && (this.#ways.shares.get(share.key) ?? []).includes(share)) {
       share.stands.forEach((s) => this.#ways.byId.set(s.line.id, made.placed));
       this.#ways.count(share, true);
     }
@@ -271,7 +268,7 @@ export class CellMaker<G> {
       const shared = ways.sharedBy(share.key);
       shared.busy = false;
       if (said === "failed") {
-        ways.renew(kind, share.key, told);
+        ways.renew(kind, share.key, share, told);
       }
       this.#arrive(share, shared.made);
     } else if (made != null) {
@@ -290,8 +287,11 @@ export class CellMaker<G> {
     }
   }
 
-  /** The level is let go in the middle of it: what is half made is given back. */
+  /** The level is let go in the middle of it: what stands once for all cells is made whole, and what is this one's alone is given back. */
   stop(): void {
+    while (this.#share != null) {
+      const _ = this.slice();
+    }
     const made = this.#made;
     if (made != null) {
       const told = new Wrongs();
