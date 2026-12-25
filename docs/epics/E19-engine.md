@@ -139,7 +139,8 @@ doll.stop(0.4);                                     // back to the clips, from h
 - A **plan** says which bones get a body, its shape and weight, and how far each joint goes. `humanoid` finds the bones by
   their names (Mixamo's, a Biped's, and others that say what a bone is) and the shapes by the skin; each entry can be changed, and a plan
   can be written by hand for a dog or a crane. If it can't find a bone it says which, and which names it saw.
-  Blender's Rigify calls the whole back `spine`, `spine.001` and so on: finding a chain without names is a later piece.
+  Blender's Rigify calls the whole back `spine`, `spine.001` and so on: there the hips are where the legs hang on it, the chest where the
+  arms do, and what goes on from there is neck and head. Its `DEF-` bones have to hang on each other as in its metarig.
   Limbs are handles of the plan: `plan.limb("left arm")`, which throws if there is none. Ask once and keep it.
 - A `Ragdoll` is a pose layer: in a step it reads the pose that the clips want, for a picture it writes the one that the
   bodies have. Bones without a body (fingers, face) keep moving by the clip; those between two with one, as the upper ones
