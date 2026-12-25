@@ -8,7 +8,7 @@ import { CLEAR, Clip, fade, reachOf, Scene } from "velvet-scene";
 import { Cursor, DropPhase, EditCommand, Key, Mods, TextRange, TouchPhase } from "velvet-platform";
 import { AppWindow, WINDOW } from "./app-window";
 import { drawn, inner, linesOf } from "./border";
-import { around, aroundIn, bubble, call, isOff } from "./dispatch";
+import { around, aroundIn, bubble, call, isIn, isOff } from "./dispatch";
 import { Dropping } from "./dropping";
 import { Customs } from "./customs";
 import {
@@ -24,10 +24,11 @@ import {
   WHEEL,
 } from "./element";
 import { PointerButton, UiEvent } from "./event";
+import { Ask, Wish } from "./asking";
+import { Ears } from "./ears";
 import { Editing, EDITING, inMemory } from "./editing";
 import { Clip as Clipboard, Field, TextInput } from "./field";
 import { Focus } from "./focus";
-import { Hearing, heardText, inWindow, unnamedIn } from "./heard";
 import { Keyboard } from "./keyboard";
 import { Later, LATER } from "./later";
 import { fadedAround, Layers } from "./layers";
@@ -46,7 +47,6 @@ import { Scrolling, Wheel } from "./scroll";
 import { Touches } from "./touch";
 import { Axis } from "./scroller";
 import { Solid } from "./solid";
-import { Telling } from "./telling";
 import { cutsOff } from "./style";
 
 /** What scrolls may ask for so many further layouts in a frame before it is painted as it is. */
@@ -104,7 +104,7 @@ export class Stage {
   wanted: (() => void) | null = null;
   readonly #attention: Attention = new Attention();
   readonly #editing: Editing = new Editing(inMemory());
-  #telling: Telling | null = null;
+  readonly #ears: Ears;
   /** The time in seconds, from anywhere (tests have their own). */
   get clock(): () => f64 {
     return this.#later.clock;
@@ -165,6 +165,13 @@ export class Stage {
     this.#pointer = new Pointer(this.root, this.#focus, this.#layers, window);
     this.#scrolling = new Scrolling(this.root);
     this.#customs = new Customs(this.root);
+    this.#ears = new Ears(
+      this.root,
+      this.#layers,
+      this.#focus,
+      this.#scrolling,
+      () => window.title,
+    );
     this.#dropping = new Dropping(this.#layers);
     this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
     const [mounts, later, editing] = [this.#mounts, this.#later, this.#editing];
@@ -276,7 +283,7 @@ export class Stage {
   #frame(at: f64): Place[] | null {
     const now = this.#now();
     this.#frames += 1;
-    this.#unwait(now);
+    this.#keyboard.unwait(now);
     this.#later.tick(now);
     this.#pointer.tick(now);
     this.#touches.step(now);
@@ -336,7 +343,7 @@ export class Stage {
     }
     if (elements.recoloured.length > 0) {
       elements.recoloured = elements.recoloured.filter(
-        (p) => elements.alive(p) && !this.#has(p.id),
+        (p) => elements.alive(p) && !isIn(p.id, this.root),
       );
     }
     this.paintings += 1;
@@ -451,7 +458,7 @@ export class Stage {
 
   /** One of them is this stage's: what is another's waits for that one's frame. */
   #any(places: Place[]): bool {
-    return places.some((p) => elements.alive(p) && this.#has(p.id));
+    return places.some((p) => elements.alive(p) && isIn(p.id, this.root));
   }
 
   /** Boxes that only have other colours, in the scene painted last. False: that takes a new painting. */
@@ -465,7 +472,7 @@ export class Stage {
       if (!elements.alive(p)) {
         continue;
       }
-      if (!this.#has(p.id)) {
+      if (!isIn(p.id, this.root)) {
         elements.recoloured.push(p);
         continue;
       }
@@ -529,7 +536,7 @@ export class Stage {
         if (look === null || look.noted === this.#frames) {
           continue;
         }
-        if (!this.#has(p.id)) {
+        if (!isIn(p.id, this.root)) {
           elements.turned.push(p);
           continue;
         }
@@ -556,15 +563,6 @@ export class Stage {
       });
     }
     return anew;
-  }
-
-  /** Is `id` in this stage's tree? */
-  #has(id: i32): bool {
-    let n = id;
-    while (elements.tree.parent[n] !== NONE) {
-      n = elements.tree.parent[n];
-    }
-    return n === this.root;
   }
 
   #paint(id: i32, x: f64, y: f64, now: f64): void {
@@ -887,7 +885,7 @@ export class Stage {
   /** Something in it takes files that are let go on it (`onDrop`), so the window does. */
   get takesFiles(): bool {
     for (const id of elements.droppers) {
-      if (this.#has(id) && !isOff(id)) {
+      if (isIn(id, this.root) && !isOff(id)) {
         return true;
       }
     }
@@ -940,18 +938,13 @@ export class Stage {
   keyDown(key: i32, repeat: bool, mods: i32, leaves: bool = false): bool {
     const now = this.#now();
     motions.tell(now);
-    this.#unwait(now);
+    this.#keyboard.unwait(now);
     return this.#keyboard.down(key, repeat, mods, leaves, elements.firstBox(this.#app), now);
   }
 
   /** A key was let go: what comes now isn't that one's. */
   keyUp(): void {
     this.#keyboard.up();
-  }
-
-  /** The key that the field with the focus made nothing of scrolls. */
-  #unwait(now: f64): void {
-    this.#keyboard.unwait(now);
   }
 
   /** Tab came in from the stage around it: to its first element, or its last. */
@@ -1038,41 +1031,47 @@ export class Stage {
     return elements.dump(elements.tree.first[this.root]);
   }
 
-  // (Private: public, it was a way by names from a tool's object to a `Map`, and each loop over any map of the program took
-  // a block of memory: docs/velt-gaps.md.)
-  get #hearing(): Hearing {
-    return new Hearing(this.root, this.#layers, this.#focus, () => this.window.title);
-  }
-
   /** What a screen reader hears of the last frame, a line for each node: `button "Save" focused` (for tests). */
   heard(): string {
-    return heardText(this.#hearing.read());
+    return this.#ears.heard();
   }
 
   /** Where each of these nodes is in the window: `button "Save" at 20, 30 is 80 x 24` (for tests). */
   heardBoxes(): string {
-    return inWindow(this.#hearing.read().boxes());
+    return this.#ears.boxes();
   }
 
   /** Somebody listens to the window from now on, or no longer. */
   listened(on: bool): void {
-    this.#telling?.end();
-    this.#telling = on ? new Telling(this.root, this.#hearing) : null;
+    this.#ears.listened(on);
   }
 
   /** Somebody listens, and there may be something to tell them, now or after the next frame. (Not what only moves.) */
   get waitsToTell(): bool {
-    return this.#scope.active && (this.#telling?.waits ?? false);
+    return this.#scope.active && this.#ears.waits;
   }
 
   /** What is to be handed on to them (`Window.hear`). Null: nothing, or a frame comes first. */
   told(): (readonly u8[]) | null {
-    return elements.dirty ? null : this.#telling?.update(this.paintings + this.patches) ?? null;
+    return elements.dirty ? null : this.#ears.told(this.paintings + this.patches);
   }
 
   /** What an author forgot to name, though a reader needs it: `button in dialog "Options"` (for tests). */
   unnamed(): string[] {
-    return unnamedIn(this.#hearing.read());
+    return this.#ears.unnamed();
+  }
+
+  /**
+   * What a reader asks of a node (`Event`'s `ask`), done as keys and the pointer do it. False: it is refused, as the node is gone,
+   * can't be used, or never could that.
+   */
+  ask(node: i64, ask: Ask, wish: Wish = {}): bool {
+    return this.#ears.ask(node, ask, wish, this.#now());
+  }
+
+  /** The same of the one with this role and name (for tests): `stage.act("button", "Save", "press")`. */
+  act(role: string, name: string, ask: Ask, wish: Wish = {}): bool {
+    return this.#ears.act(role, name, ask, wish, this.#now());
   }
 
   /** Ends the tree: its components and their effects, its elements. */
@@ -1081,7 +1080,7 @@ export class Stage {
       return;
     }
     let failed: Error | null = null;
-    this.listened(false);
+    this.#ears.end();
     try {
       failed = renderer.drop(this.#app);
       elements.free(this.root);
