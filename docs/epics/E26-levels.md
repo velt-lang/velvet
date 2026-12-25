@@ -297,4 +297,4 @@ step is a pull request.
 - **Everything becomes a kind with twenty values,** and the level a bad programming language. What has conditions stays code: the file
   says *which*, not *when*.
 - **The text and the shipped form differ.** So both go through one table of columns, and a test compares them for each level of ours.
-- **The numbers of section 4 are aims.** If 1 ms a picture isn't enough for bodies, `physics` needs a way to take many at once: first measured.
+- **The numbers of section 4 are aims.** If 1 ms a picture isn't enough for bodies, `physics` has to take many at once.
