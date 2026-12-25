@@ -4,7 +4,8 @@
 import { computed, Computed, Signal, signal, Theme, UiElement } from "velvet";
 import { Commands, Editor, Extension, LanguagePack, ThemePack } from "velvet-code";
 import { Ahead } from "./ahead";
-import { OpenFiles } from "./files";
+import { Asked, Question } from "./asked";
+import { nameOf, OpenFiles } from "./files";
 import { Group } from "./group";
 import { Held } from "./held";
 import { PluginHost } from "./host";
@@ -48,6 +49,8 @@ export class Bench {
   readonly bottom: Signal<string> = signal("");
   /** What the palette opened with; null: it is closed. */
   readonly asking: Signal<string | null> = signal<string | null>(null);
+  /** What is asked before something goes on: `asked.ask`. */
+  readonly asked: Asked;
   /** Said once, in the status bar, until something else is. */
   readonly said: Signal<string> = signal("");
   /** Counts what changes with typing and moving carets: what shows such a thing reads it. */
@@ -59,6 +62,8 @@ export class Bench {
   readonly #keep: Safekeep | null;
   #hosts: PluginHost[] = [];
   #serial: i64 = 1;
+  /** The window is to go, and that is being asked or done. */
+  #leaves: bool = false;
 
   constructor(options: BenchOptions) {
     this.roots = options.roots;
@@ -74,6 +79,7 @@ export class Bench {
     this.#keep = keep;
     this.files = new OpenFiles((path, first) => languageOf(path, first) ?? "plaintext", keep);
     this.group = new Held<Group>(this.groups.peek()[0]);
+    this.asked = new Asked(() => this.focus());
     const { theme, themes, languages, stirs } = this;
     this.#ahead = new Ahead(
       (path) => {
@@ -174,7 +180,7 @@ export class Bench {
     const groups = this.groups.peek().filter((g) => g.tabs.peek().includes(path));
     if (wrong !== "") {
       for (const g of groups) {
-        const _ = this.close(g, path);
+        this.#close(g, path);
       }
       this.said.value = `${path} can't be opened: ${wrong}`;
       return false;
@@ -202,8 +208,9 @@ export class Bench {
   async restore(): Promise<void> {
     const keep = this.#keep;
     let back: i64 = 0;
-    for (const { path, text } of keep?.take() ?? []) {
-      const wrong = await this.files.bring(path, text);
+    for (const left of keep?.take() ?? []) {
+      const { path } = left;
+      const wrong = await this.files.bring(left);
       if (wrong !== "") {
         keep?.leave(path);
         this.said.value = `${path} has changes that can't be shown now: ${wrong}. They are kept`;
@@ -220,32 +227,74 @@ export class Bench {
     }
   }
 
-  /** Before `end`: resolves when what isn't saved is safe for the next start. */
-  async rest(): Promise<void> {
-    await this.#keep?.end();
+  /** Before `end`: resolves when what isn't saved is safe for the next start. Gives why it isn't; "": it is. */
+  async rest(): Promise<string> {
+    return this.#keep === null ? "" : await this.#keep.end();
   }
 
-  save(): void {
+  /** Saves the file that is shown. Gives whether that was done; where not, it was said why, or somebody chose so. */
+  async save(): Promise<bool> {
     const path = this.group.value.shown.value;
-    if (this.files.get(path) === null) {
-      return;
-    }
-    try {
-      this.files.save(path);
-      this.said.value = "Saved";
-    } catch (e) {
-      this.said.value = `It can't be saved: ${e}`;
-    }
-    this.stir();
+    return this.files.get(path) !== null && await this.#save(path);
   }
 
-  /** Closes a tab. False: its file has changes that no other tab shows, and stays open. */
-  close(group: Group, path: string): bool {
-    const last = !this.groups.value.some((g) => g !== group && g.tabs.value.includes(path));
-    if (last && (this.files.get(path)?.dirty ?? false)) {
-      this.said.value = "It isn't saved yet: save it first, or undo what was changed";
-      return false;
+  /** Saves all that have changes, up to one that can't be. */
+  async saveAll(): Promise<bool> {
+    for (const path of this.files.unsaved) {
+      if (!(await this.#save(path))) {
+        return false;
+      }
     }
+    return true;
+  }
+
+  async #save(path: string): Promise<bool> {
+    const { files } = this;
+    let wrong = await files.save(path);
+    while (files.other(path) !== null) {
+      if (await this.asked.ask(overOther(path)) !== "over") {
+        return false;
+      }
+      files.keepOurs(path);
+      wrong = await files.save(path);
+    }
+    this.said.value = wrong === "" ? "Saved" : `${nameOf(path)} can't be saved: ${wrong}`;
+    this.stir();
+    return wrong === "";
+  }
+
+  /**
+   * Closes a tab: at once, unless its file has changes that no other tab shows. Then it asks first. Gives whether it was closed.
+   */
+  close(group: Group, path: string): Promise<bool> {
+    if (this.#isLast(group, path) && (this.files.get(path)?.dirty ?? false)) {
+      return this.#closeAsked(group, path);
+    }
+    this.#close(group, path);
+    return Promise.resolve(true);
+  }
+
+  async #closeAsked(group: Group, path: string): Promise<bool> {
+    // Whoever is asked sees what about.
+    this.group.value = group;
+    group.shown.value = path;
+    const chosen = await this.asked.ask(beforeClosing([path]));
+    if (chosen === "save") {
+      // (Written in meanwhile it has changes again.)
+      return await this.#save(path) && await this.close(group, path);
+    }
+    if (chosen === "lose") {
+      this.#close(group, path);
+    }
+    return chosen === "lose";
+  }
+
+  #isLast(group: Group, path: string): bool {
+    return !this.groups.value.some((g) => g !== group && g.tabs.value.includes(path));
+  }
+
+  #close(group: Group, path: string): void {
+    const last = this.#isLast(group, path);
     group.close(path);
     if (last) {
       this.files.forget(path);
@@ -259,7 +308,46 @@ export class Bench {
     if (this.group.value.shown.value === "") {
       this.focus();
     }
-    return true;
+  }
+
+  /**
+   * The window is to go: true, it may at once. Else it is asked what becomes of the texts that aren't saved, and `go` is called when
+   * they are safe, or nobody wants them.
+   */
+  leave(go: () => void): bool {
+    if (this.files.unsaved.length === 0) {
+      return true;
+    }
+    if (!this.#leaves) {
+      const _ = this.#leave(go);
+    }
+    return false;
+  }
+
+  async #leave(go: () => void): Promise<void> {
+    this.#leaves = true;
+    try {
+      // (Saved a moment ago: there may be nothing to ask.)
+      await this.files.settled();
+      while (this.files.unsaved.length > 0) {
+        const chosen = await this.asked.ask(beforeClosing(this.files.unsaved));
+        if (chosen === "lose") {
+          this.files.giveUp();
+          break;
+        }
+        if (chosen !== "save" || !(await this.saveAll())) {
+          return;
+        }
+      }
+      const wrong = await this.rest();
+      if (wrong === "") {
+        go();
+      } else {
+        this.said.value = `The window stays, or something would be lost: ${wrong}`;
+      }
+    } finally {
+      this.#leaves = false;
+    }
   }
 
   /** Another group beside this one, with the same file. */
@@ -322,4 +410,26 @@ export class Bench {
     }
     this.#hosts = [];
   }
+}
+
+/** "save" or "lose". */
+function beforeClosing(paths: readonly string[]): Question {
+  const one = paths.length === 1;
+  return {
+    title: one ? `Save changes to ${nameOf(paths[0])}?` : `Save changes to ${paths.length} files?`,
+    detail: one ? "What you changed is lost if you don't save it." : paths.map(nameOf).join("\n"),
+    answers: [
+      { id: "save", label: one ? "Save" : "Save All", kind: "main" },
+      { id: "lose", label: "Don't Save", kind: "loses" },
+    ],
+  };
+}
+
+/** "over". */
+function overOther(path: string): Question {
+  return {
+    title: `${nameOf(path)} is another on the disk now`,
+    detail: "Something else changed it since you opened it. If you save yours, that is lost.",
+    answers: [{ id: "over", label: "Save Mine", kind: "loses" }],
+  };
 }

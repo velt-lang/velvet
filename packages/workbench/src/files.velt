@@ -1,11 +1,22 @@
-// workbench (internal): `OpenFiles`, the documents of files that were opened: each is there once, however many tabs show it.
+// workbench (internal): `OpenFiles`, the documents of files that were opened: each is there once, however many tabs show it. It knows
+// what each file was when it was read or written last (`Stamp`), so that nothing which others wrote is lost without a word.
 
-import { existsSync, writeFileSync } from "velt/fs";
 import { Signal, signal } from "velvet";
 import { CodeDocument } from "velvet-code";
 import { chooseThread } from "velvet-threads";
-import { reading, WasRead } from "./reading";
-import { Safekeep } from "./safekeep";
+import {
+  Known,
+  Looked,
+  looking,
+  NO_FILE,
+  NOWHERE,
+  reading,
+  Stamp,
+  WasRead,
+  writing,
+  Written,
+} from "./disk";
+import { Left, Safekeep } from "./safekeep";
 
 const BOM = "\uFEFF";
 
@@ -13,16 +24,55 @@ export function nameOf(path: string): string {
   return path.split("/").at(-1) ?? path;
 }
 
+/** The file is another on the disk, and was changed here too. */
+export type Other = {
+  readonly text: string;
+  readonly stamp: Stamp;
+  /** Why its text can't be shown; "": it can. */
+  readonly wrong: string;
+};
+
+/** One that is open. */
+class Opened {
+  readonly document: CodeDocument;
+  /** The file that the text here was made from. */
+  stamp: Stamp;
+  other: Other | null = null;
+  saving: Promise<string> | null = null;
+  /** The document's `state` when its text was the file's. */
+  #same: i64;
+
+  constructor(document: CodeDocument, stamp: Stamp) {
+    this.document = document;
+    this.stamp = stamp;
+    this.#same = document.state;
+  }
+
+  /** The text here is one that the file had, also if that is gone meanwhile. */
+  get untouched(): bool {
+    return this.document.state === this.#same;
+  }
+
+  /** The file has the text that was here at `state`. */
+  has(stamp: Stamp, state: i64 = this.document.state): void {
+    this.stamp = stamp;
+    this.other = null;
+    this.#same = state;
+    this.document.markSaved(state);
+  }
+}
+
 export class OpenFiles {
-  readonly #open: Map<string, CodeDocument> = new Map<string, CodeDocument>();
+  readonly #open: Map<string, Opened> = new Map<string, Opened>();
   readonly #coming: Map<string, Promise<string>> = new Map<string, Promise<string>>();
-  /** Goes up when a file is there: who shows files reads it. */
+  /** Goes up when a file is there, or is another on the disk: who shows files reads it. */
   readonly arrived: Signal<i64> = signal<i64>(0);
   /** By a file's path and its first line. */
   readonly #languageOf: (path: string, first: string) => string;
 
   /** Where texts that aren't saved have copies; null: nowhere. */
   readonly #keep: Safekeep | null;
+  #looks: bool = false;
 
   constructor(languageOf: (path: string, first: string) => string, keep: Safekeep | null = null) {
     this.#languageOf = languageOf;
@@ -30,7 +80,17 @@ export class OpenFiles {
   }
 
   get(path: string): CodeDocument | null {
-    return this.#open.get(path) ?? null;
+    return this.#open.get(path)?.document ?? null;
+  }
+
+  /** What is on the disk in place of what the text here was made from; null: nothing else, or it isn't known yet. */
+  other(path: string): Other | null {
+    return this.#open.get(path)?.other ?? null;
+  }
+
+  /** The paths of those that aren't saved. */
+  get unsaved(): string[] {
+    return [...this.#open].filter(([_, o]) => o.document.dirty).map(([path]) => path);
   }
 
   /** Reads it, where it isn't there yet or on its way. Gives why it can't be opened; "": it is there. */
@@ -53,9 +113,9 @@ export class OpenFiles {
   async #read(path: string): Promise<string> {
     try {
       const { worker, runs } = chooseThread();
-      const { text, wrong }: WasRead = await spawn(reading(path, runs), { worker });
+      const { text, stamp, wrong }: WasRead = await spawn(reading(path, runs), { worker });
       if (wrong === "") {
-        const _ = this.#make(path, text, text);
+        const _ = this.#make(path, text, text, stamp);
       }
       return wrong;
     } catch (e) {
@@ -64,55 +124,247 @@ export class OpenFiles {
   }
 
   /** `like`: whose first line and newlines it has. */
-  #make(path: string, text: string, like: string): CodeDocument {
+  #make(path: string, text: string, like: string, stamp: Stamp): Opened {
     const newline = like.indexOf("\n");
     const first = newline < 0 ? like : like.slice(0, newline);
     const language = this.#languageOf(path, first);
     const eol = first.endsWith("\r") ? "\r\n" : "\n";
     const document = new CodeDocument(text, { language, uri: `file://${path}`, eol });
-    const keep = this.#keep;
-    if (keep !== null) {
+    if (this.#keep !== null) {
       // (By its path: a document that is held by its own listener would never go.)
-      const _ = document.onChange((_) => {
-        const now = this.get(path);
-        if (now !== null) {
-          keep.changed(path, now);
-        }
-      });
+      const _ = document.onChange((_) => this.#copy(path));
     }
-    this.#open.set(path, document);
+    const made = new Opened(document, stamp);
+    this.#open.set(path, made);
+    this.#tell();
+    return made;
+  }
+
+  /** What isn't saved has a copy soon, and what is has none. */
+  #copy(path: string): void {
+    const o = this.#open.get(path);
+    if (o !== undefined) {
+      this.#keep?.changed(path, o.document, o.stamp.print);
+    }
+  }
+
+  #tell(): void {
     this.arrived.value = this.arrived.peek() + 1;
-    return document;
   }
 
   /**
-   * Opens the file with `text` in it, which isn't saved: undo gives what is on the disk. It needn't be there any more. Gives why it
-   * can't be; "": it is there.
+   * Opens the file with the text of a copy in it, which isn't saved: undo gives what is on the disk. It needn't be there any more. If
+   * it is another than the copy was made from, that is `other` then. Gives why it can't be; "": it is there.
    */
-  async bring(path: string, text: string): Promise<string> {
+  async bring({ path, text, print }: Left): Promise<string> {
     const wrong = await this.open(path);
-    if (wrong !== "" && existsSync(path)) {
+    if (wrong !== "" && this.get(path) === null && await this.#isThere(path)) {
       return wrong;
     }
     const marked = text.startsWith(BOM);
-    const document = this.get(path) ?? this.#make(path, marked ? BOM : "", text);
-    if (document.saved === text) {
+    const o = this.#open.get(path) ?? this.#make(path, marked ? BOM : "", text, NO_FILE);
+    const { document } = o;
+    const there = o.stamp.print !== NOWHERE;
+    if (there && !document.dirty && document.saved === text) {
       this.#keep?.drop(path);
-    } else {
-      const _ = document.edit([
-        { from: 0, to: document.length, text: marked ? text.slice(1) : text },
-      ]);
+      return "";
+    }
+    const isAnother = there && print !== o.stamp.print;
+    if (isAnother) {
+      // (The copy goes on saying what it was made from, until somebody has decided.)
+      o.stamp = { time: 0.0, size: 0.0, print };
+    }
+    if (!there) {
+      document.markLost();
+    }
+    // (What was typed before this came is a step of its own, which undo gives back.)
+    document.seal();
+    const _ = document.edit([
+      { from: 0, to: document.length, text: marked ? text.slice(1) : text },
+    ]);
+    document.seal();
+    this.#copy(path);
+    this.#tell();
+    if (isAnother) {
+      await this.#lookAt([{ path, stamp: o.stamp }]);
     }
     return "";
   }
 
-  /** Throws when it can't be written. */
-  save(path: string): void {
-    const document = this.#open.get(path);
-    if (document !== undefined) {
-      // (Not `text`: with the newlines it came with.)
-      writeFileSync(path, document.saved);
-      document.markSaved();
+  async #isThere(path: string): Promise<bool> {
+    const all = await this.#look([{ path, stamp: NO_FILE }]);
+    const found = all.at(0);
+    return found !== undefined && found.is !== "gone";
+  }
+
+  async #look(all: Known[]): Promise<Looked[]> {
+    const { worker, runs } = chooseThread();
+    return await spawn(looking(all, runs), { worker });
+  }
+
+  /**
+   * Looks whether the files are what they were. One that is another is read anew, if nothing was changed here; else it is `other`.
+   * One that is gone isn't saved any more.
+   */
+  async look(): Promise<void> {
+    if (this.#looks) {
+      return;
+    }
+    this.#looks = true;
+    try {
+      const all: Known[] = [];
+      for (const [path, o] of this.#open) {
+        if (o.saving === null) {
+          all.push({ path, stamp: o.other?.stamp ?? o.stamp });
+        }
+      }
+      if (all.length > 0) {
+        await this.#lookAt(all);
+      }
+    } catch (e) {
+      console.error(`The files can't be looked at: ${e}`);
+    } finally {
+      this.#looks = false;
+    }
+  }
+
+  async #lookAt(all: Known[]): Promise<void> {
+    for (const found of await this.#look(all)) {
+      const o = this.#open.get(found.path);
+      const known = all.find((k) => k.path === found.path)?.stamp.print;
+      // (Saved, closed or decided meanwhile: the next look sees it.)
+      if (o !== undefined && o.saving === null && (o.other?.stamp ?? o.stamp).print === known) {
+        this.#found(found, o);
+      }
+    }
+  }
+
+  #found({ path, is, text, stamp, wrong }: Looked, o: Opened): void {
+    switch (is) {
+      case "same":
+        if (o.other === null) {
+          o.stamp = stamp;
+        } else {
+          o.other = { ...o.other, stamp };
+        }
+        return;
+      case "another":
+        if (stamp.print === o.stamp.print) {
+          // As it was before it was another.
+          o.other = null;
+          o.stamp = stamp;
+        } else if (wrong === "" && text === o.document.saved) {
+          o.has(stamp);
+          this.#copy(path);
+        } else if (wrong === "" && o.untouched) {
+          this.#reread(path, o, text, stamp);
+        } else {
+          o.other = { text, stamp, wrong };
+        }
+        break;
+      case "gone":
+        o.other = null;
+        o.stamp = NO_FILE;
+        o.document.markLost();
+        this.#copy(path);
+        break;
+      default:
+        // (Nobody can tell: as when its disk isn't there at the moment.)
+        return;
+    }
+    this.#tell();
+  }
+
+  #reread(path: string, o: Opened, text: string, stamp: Stamp): void {
+    o.document.reread(text);
+    o.has(stamp);
+    this.#copy(path);
+  }
+
+  /** The text on the disk counts, in one step that undo takes back. */
+  reload(path: string): void {
+    const o = this.#open.get(path);
+    const other = o?.other ?? null;
+    if (o !== undefined && other !== null && other.wrong === "") {
+      this.#reread(path, o, other.text, other.stamp);
+      this.#tell();
+    }
+  }
+
+  /** The text here counts, and may be saved over the other one. */
+  keepOurs(path: string): void {
+    const o = this.#open.get(path);
+    const other = o?.other ?? null;
+    if (o !== undefined && other !== null) {
+      o.other = null;
+      o.stamp = other.stamp;
+      this.#copy(path);
+      this.#tell();
+    }
+  }
+
+  /**
+   * Writes the file, if it is still what the text was made from; else that is `other` then. What is typed meanwhile isn't saved. Gives
+   * why it wasn't written; "": it was.
+   */
+  async save(path: string): Promise<string> {
+    const o = this.#open.get(path);
+    if (o === undefined) {
+      return "it isn't open";
+    }
+    while (o.saving !== null) {
+      const _ = await o.saving;
+    }
+    const saving = this.#write(path, o);
+    o.saving = saving;
+    try {
+      return await saving;
+    } finally {
+      o.saving = null;
+      this.#tell();
+    }
+  }
+
+  async #write(path: string, o: Opened): Promise<string> {
+    const { document } = o;
+    if (o.other !== null) {
+      return OTHER;
+    }
+    // (What is typed from now on is a step of its own, and not in the file.)
+    document.seal();
+    // (Not `text`: with the newlines it came with.)
+    const [state, text] = [document.state, document.saved];
+    let done: Written = { is: "wrong", text: "", stamp: o.stamp, wrong: "" };
+    try {
+      const { worker, runs } = chooseThread();
+      done = await spawn(writing(path, text, o.stamp, runs), { worker });
+    } catch (e) {
+      return `${e}`;
+    }
+    if (done.is === "another") {
+      o.other = { text: done.text, stamp: done.stamp, wrong: done.wrong };
+      return OTHER;
+    }
+    if (done.is === "wrong") {
+      return done.wrong;
+    }
+    o.has(done.stamp, state);
+    this.#copy(path);
+    return "";
+  }
+
+  /** Resolves when nothing is being written any more. */
+  async settled(): Promise<void> {
+    for (const [_, o] of [...this.#open]) {
+      while (o.saving !== null) {
+        const _s = await o.saving;
+      }
+    }
+  }
+
+  /** What isn't saved needs no copy any more: nobody wants it. */
+  giveUp(): void {
+    for (const path of this.unsaved) {
       this.#keep?.drop(path);
     }
   }
@@ -123,3 +375,5 @@ export class OpenFiles {
     this.#keep?.drop(path);
   }
 }
+
+const OTHER = "it is another on the disk now";

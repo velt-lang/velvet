@@ -1,0 +1,182 @@
+// workbench (internal): what is done with the files themselves, all of it on another thread, so that the window goes on however large
+// a file or slow the disk is: a file is read, looked at again, and written.
+
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileBytesSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "velt/fs";
+import { sha256Hex } from "velt/crypto";
+import { replaceFile } from "velvet-platform";
+
+/** None that is larger is opened. */
+const LARGE = 200000000;
+
+/** The print of a file that isn't there, and of one whose text nobody could read. */
+export const NOWHERE = "-";
+const UNREAD = "?";
+
+/** A file as it was when somebody looked. When and how large only say whether another look is worth it: `print` is of its text. */
+export type Stamp = { readonly time: f64; readonly size: f64; readonly print: string };
+
+export const NO_FILE: Stamp = { time: 0.0, size: 0.0, print: NOWHERE };
+
+/** The same for the same text only. */
+export function printOf(text: string): string {
+  return sha256Hex(text).slice(0, 16);
+}
+
+export type WasRead = {
+  readonly text: string;
+  readonly stamp: Stamp;
+  /** Why it can't be opened; "": it can. */
+  readonly wrong: string;
+};
+
+/** What stands in a text for bytes that are none. */
+const REPLACED = "\uFFFD";
+
+/**
+ * Whether some bytes of the file at `path`, read as `text`, are no UTF-8. Saved again they would be lost. A file may have the sign
+ * for them as a letter of its own, so where it is found the bytes themselves decide: that is seldom, and costs a second reading.
+ */
+function loses(path: string, text: string): bool {
+  if (!text.includes(REPLACED)) {
+    return false;
+  }
+  try {
+    const _ = new TextDecoder("utf-8", { fatal: true }).decode(readFileBytesSync(path));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function read(path: string): WasRead {
+  const refused = (wrong: string): WasRead => ({ text: "", stamp: NO_FILE, wrong });
+  try {
+    const about = statSync(path);
+    if (about.isDirectory() || about.size > LARGE) {
+      return refused(about.isDirectory() ? "it is a folder" : "it is larger than 200 MB");
+    }
+    const text = readFileSync(path);
+    if (loses(path, text)) {
+      return refused("it isn't text in UTF-8, and would be damaged when it is saved");
+    }
+    // (When and how large as it was before: what is written meanwhile is seen at the next look.)
+    const stamp: Stamp = { time: about.mtimeMs, size: about.size as f64, print: printOf(text) };
+    return { text, stamp, wrong: "" };
+  } catch (e) {
+    return refused(`${e}`);
+  }
+}
+
+/** `runs`: told when it is over. */
+export async function reading(path: string, runs: shared<Atomic<i64>>): Promise<WasRead> {
+  try {
+    return read(path);
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/**
+ * "same": what `stamp` says; "another": its text is another, or none any more, which `wrong` says then; "gone": it isn't there;
+ * "wrong": nobody can tell, and why.
+ */
+export type Looked = {
+  readonly path: string;
+  readonly is: "same" | "another" | "gone" | "wrong";
+  readonly text: string;
+  readonly stamp: Stamp;
+  readonly wrong: string;
+};
+
+function look(path: string, known: Stamp): Looked {
+  const same: Looked = { path, is: "same", text: "", stamp: known, wrong: "" };
+  if (!existsSync(path)) {
+    return known.print === NOWHERE ? same : { ...same, is: "gone", stamp: NO_FILE };
+  }
+  let [time, size] = [0.0, 0.0];
+  try {
+    const about = statSync(path);
+    [time, size] = [about.mtimeMs, about.size as f64];
+  } catch (e) {
+    return { ...same, is: "wrong", wrong: `${e}` };
+  }
+  if (time === known.time && size === known.size) {
+    return same;
+  }
+  const { text, stamp, wrong } = read(path);
+  if (wrong !== "") {
+    return { path, is: "another", text: "", stamp: { time, size, print: UNREAD }, wrong };
+  }
+  // (Somebody may have written the same again, as git does.)
+  return stamp.print === known.print
+    ? { ...same, stamp }
+    : { path, is: "another", text, stamp, wrong: "" };
+}
+
+export type Known = { readonly path: string; readonly stamp: Stamp };
+
+/** Those that aren't what was known of them any more, if only by when they were written. */
+export async function looking(all: Known[], runs: shared<Atomic<i64>>): Promise<Looked[]> {
+  try {
+    return all
+      .map(({ path, stamp }) => look(path, stamp))
+      .filter((l, i) => l.is !== "same" || l.stamp.time !== all[i].stamp.time);
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/** What came of writing. "another": the file isn't what was known any more, nor what is to be written, and stays as it is. */
+export type Written = {
+  readonly is: "written" | "another" | "wrong";
+  readonly text: string;
+  readonly stamp: Stamp;
+  readonly wrong: string;
+};
+
+function write(path: string, text: string, known: Stamp): Written {
+  const now = look(path, known);
+  const print = printOf(text);
+  if (now.is === "another" && now.stamp.print !== print) {
+    return { is: "another", text: now.text, stamp: now.stamp, wrong: now.wrong };
+  }
+  if (now.is === "wrong") {
+    return { is: "wrong", text: "", stamp: known, wrong: now.wrong };
+  }
+  try {
+    let file = path;
+    if (existsSync(path)) {
+      // The file that a link leads to, and not in the link's place; and only one that may be written in.
+      file = realpathSync(path);
+      closeSync(openSync(file, "r+"));
+    }
+    replaceFile(file, text);
+    const about = statSync(file);
+    const stamp: Stamp = { time: about.mtimeMs, size: about.size as f64, print };
+    return { is: "written", text: "", stamp, wrong: "" };
+  } catch (e) {
+    return { is: "wrong", text: "", stamp: known, wrong: `${e}` };
+  }
+}
+
+/** Puts `text` in the place of the file, whole or not at all, if that is still what is `known` of it. */
+export async function writing(
+  path: string,
+  text: string,
+  known: Stamp,
+  runs: shared<Atomic<i64>>,
+): Promise<Written> {
+  try {
+    return write(path, text, known);
+  } finally {
+    runs.add(-1);
+  }
+}
