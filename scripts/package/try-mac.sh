@@ -34,9 +34,11 @@ cc -o "$work/window" "$work/window.c" -framework ApplicationServices
 told() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist"; }
 whole() {
   local of
-  codesign --verify --deep --strict "$app" 2> /dev/null || { echo "its signature doesn't hold"; return 1; }
+  # (The signature last: it misses every file, and would hide whether these are looked for.)
+  [ -s "$app/Contents/Info.plist" ] || { echo "no Info.plist"; return 1; }
   [ -s "$app/Contents/Resources/$(told CFBundleIconFile).icns" ] || { echo "no icon"; return 1; }
-  for of in Velvet Velt wgpu-native; do grep -qx "$of" "$app/Contents/Resources/LICENCES.txt" || { echo "no licence of $of"; return 1; }; done
+  for of in Velvet Velt wgpu-native; do grep -qsx "$of" "$app/Contents/Resources/LICENCES.txt" || { echo "no licence of $of"; return 1; }; done
+  codesign --verify --deep --strict "$app" 2> /dev/null || { echo "its signature doesn't hold"; return 1; }
   runs
 }
 runs() {
