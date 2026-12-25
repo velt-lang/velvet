@@ -59,10 +59,14 @@ void vui_told_place(vui_window *w, double x, double y) {
   vui_os_heard(w, VUI_HEARD_PLACE);
   vui_wake(NULL);
 }
-void vui_told_close(vui_window *w) {
-  vui_push(vui_event_of(w, VUI_CLOSE));
+static void closes(vui_window *w, int32_t lost) {
+  vui_event e = vui_event_of(w, VUI_CLOSE);
+  e.a = lost;
+  vui_push(e);
   vui_wake(NULL);
 }
+void vui_told_close(vui_window *w) { closes(w, 0); }
+void vui_told_lost(vui_window *w) { closes(w, 1); }
 
 static char *copy(const char *s) {
   size_t n = strlen(s) + 1;

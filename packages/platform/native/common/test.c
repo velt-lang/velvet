@@ -40,6 +40,7 @@ void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, doubl
   vui_told_delta(w, x, y, raw_x, raw_y, 0);
 }
 void vui_test_close(vui_window *w) { vui_told_close(w); }
+void vui_test_lose(vui_window *w) { vui_told_lost(w); }
 // What asks every window to close: the session's end.
 void vui_test_quit(void) {
   for (vui_window *w = vui_windows; w; w = w->next) vui_told_close(w);

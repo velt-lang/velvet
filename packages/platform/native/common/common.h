@@ -140,6 +140,8 @@ void vui_told_full(vui_window *w, int on);
 void vui_told_minimised(vui_window *w, int on);
 void vui_told_frame(vui_window *w, double time, double interval);
 void vui_told_close(vui_window *w);
+// The display has gone, and the window with it.
+void vui_told_lost(vui_window *w);
 void vui_told_maximised(vui_window *w, int on);
 // Which of the title bar's parts is at x, y: a VUI_BUTTON_…, VUI_CAPTION, or VUI_BUTTON_NONE for the content.
 enum { VUI_CAPTION = -1 };

@@ -27,8 +27,8 @@ enum {
   // full screen, or on the way there or back
   VUI_RESIZE = 6,
   VUI_FOCUS = 7,        // a: 1 gained, 0 lost
-  // The close button: the program decides. Also once for every window when the display server goes (Linux): that one can't
-  // be refused, nothing is drawn after it, and the program should save what it can and end.
+  // The user closes the window, and the program decides. a: 1 the window is lost already and it can't be refused, as when the display
+  // server has gone: it comes once for every window, nothing is drawn after it, and the program saves what it can and ends.
   VUI_CLOSE = 8,
   // The display is ready for a frame asked for; x: its time, y: the interval (s). One more comes, not asked for, when a
   // window that nobody saw comes into sight.
@@ -392,6 +392,7 @@ int32_t vui_test_pad(void);
 void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
+void vui_test_lose(vui_window *w);
 void vui_test_quit(void);
 // Tests: how many windows there are, opened and not yet destroyed.
 int32_t vui_test_windows(void);

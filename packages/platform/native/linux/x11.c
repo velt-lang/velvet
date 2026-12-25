@@ -155,7 +155,7 @@ static void ended(Display *d, void *none) {
   for (vui_window *w = vui_windows; w; w = w->next) {
     if (w->on != &vui_x11.windows) continue;
     of(w)->handle.shown = 0;
-    vui_told_close(w);
+    vui_told_lost(w);
   }
 }
 

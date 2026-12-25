@@ -512,7 +512,7 @@ static int failed(void) {
   if (gone || !wl_display_get_error(display)) return gone;
   gone = 1;
   fprintf(stderr, "velvet: the Wayland compositor ended the connection: %s\n", strerror(wl_display_get_error(display)));
-  for (vui_window *w = vui_windows; w; w = w->next) if (w->on == &vui_wayland.windows) vui_told_close(w);
+  for (vui_window *w = vui_windows; w; w = w->next) if (w->on == &vui_wayland.windows) vui_told_lost(w);
   return 1;
 }
 static int file(void) { return gone ? -1 : wl_display_get_fd(display); }

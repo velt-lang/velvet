@@ -65,7 +65,7 @@ static void take_told(void) {
   for (vui_event e; (e = vui_next_event()).kind;) {
     size_t n = strlen(told), room = sizeof told - n;
     char *to = told + n;
-    if (e.kind == VUI_CLOSE) snprintf(to, room, "close; ");
+    if (e.kind == VUI_CLOSE) snprintf(to, room, e.a ? "lost; " : "close; ");
     if (e.kind == VUI_MOUSE_BUTTON) snprintf(to, room, "button %d %s; ", e.a, e.b ? "down" : "up");
     if (e.kind == VUI_MOUSE_MOVE) snprintf(to, room, "at %g,%g; ", e.x, e.y);
     if (e.kind == VUI_MOUSE_LEAVE) snprintf(to, room, "left; ");

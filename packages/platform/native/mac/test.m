@@ -202,6 +202,14 @@ void vui_test_close(vui_window *w) {
   }
 }
 
+// (Only the event: the window is still there.)
+void vui_test_lose(vui_window *w) {
+  vui_event e = vui_event_of(w, VUI_CLOSE);
+  e.a = 1;
+  vui_push(e);
+  vui_wake(NULL);
+}
+
 void vui_test_quit(void) {
   @autoreleasepool {
     [NSApp terminate:nil];
