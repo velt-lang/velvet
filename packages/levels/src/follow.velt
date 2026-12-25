@@ -1,13 +1,16 @@
 // levels: `followLevel` and `FollowedLevel`, a level that changes with its text while it is played: for whoever makes one.
 
-import { Kind, Made } from "./kind";
+import { Groups } from "./groups";
+import { groupKind, Kind, Made } from "./kind";
 import { Level } from "./level";
 import { FileThing } from "./file-parts";
+import { LevelFile } from "./level-file";
 import { Limits, LIMITS } from "./limits";
-import { Line, lineOf } from "./line";
+import { Line, lineOf, wrongAt } from "./line";
 import { inOrder, Live } from "./live";
 import { orderOf } from "./order";
-import { LevelOptions, OpenOptions, ReadOptions, tellGroundless, tellKinds } from "./plan";
+import { isWhat } from "./named";
+import { LevelOptions, namesOf, OpenOptions, ReadOptions, tellGroundless, tellKinds } from "./plan";
 import { Texts } from "./texts";
 import { Link } from "./things";
 import { readFiles } from "./whole";
@@ -89,6 +92,12 @@ export class FollowedLevel<G> extends Level {
   readonly #lines: Map<string, Line> = new Map();
   /** Lines that `put` gave and no text has yet. */
   readonly #over: Map<string, JsonValue> = new Map();
+  /** The groups that its files name, and for which texts and names. */
+  #groups: Groups;
+  #groupsAre: string = "";
+  readonly #kindNames: ReadonlySet<string>;
+  /** What is wrong with the groups' files. */
+  #ofGroups: readonly Wrong[] = [];
   /** It was let go. */
   #gone: bool = false;
   /** Mistakes of the files, and by their ids those of single lines. */
@@ -110,9 +119,11 @@ export class FollowedLevel<G> extends Level {
     super(texts.file, [], limits.slices, new Wrongs());
     this.#texts = texts;
     this.#limits = limits;
-    this.#kinds = kinds;
+    this.#kindNames = namesOf(kinds);
+    this.#kinds = kinds.concat([groupKind<G>()]);
+    this.#groups = new Groups([], this.#kindNames, limits, new Wrongs());
     this.#grounded = options.ground != null;
-    this.#live = new Live<G>(this, kinds, game, options.ground ?? null);
+    this.#live = new Live<G>(this, this.#kinds, game, options.ground ?? null);
     this.#all();
   }
 
@@ -211,14 +222,14 @@ export class FollowedLevel<G> extends Level {
   #one(old: Line, json: JsonValue): bool {
     const told = new Wrongs();
     const line = lineOf(old.file, { line: old.line, id: old.id, json }, told);
-    if (line == null || !alone(old, line)) {
+    if (line == null || !alone(old, line) || !this.#groups.same(old, line)) {
       return false;
     }
     this.#live.looked = 0;
     this.#lines.set(old.id, line);
     this.#tell(old.id, told);
     this.#told = new Wrongs();
-    this.#live.set(line);
+    this.#live.set(this.#groups.shown(line));
     return true;
   }
 
@@ -240,7 +251,7 @@ export class FollowedLevel<G> extends Level {
   override tell(link: Link, value: string, says: string): void {
     const line = link == null ? null : this.#live.line(link);
     this.#told.add(
-      new Wrong(line?.file ?? this.#texts.file, line?.line ?? 0, line?.id ?? "", value, says),
+      line == null ? new Wrong(this.#texts.file, 0, "", value, says) : wrongAt(line, value, says),
     );
   }
 
@@ -274,13 +285,16 @@ export class FollowedLevel<G> extends Level {
     const known = new Map<string, Line>();
     const before = new Set<string>(this.#ofLines.keys());
     this.#ofLines.clear();
-    for (const name of this.#texts.names(wrong)) {
+    for (const name of this.#texts.levels(wrong)) {
       const file = this.#texts.get(name);
       if (file == null) {
         wrong.add(new Wrong(name, 0, "", "", "can't be read"));
         continue;
       }
       wrong.addAll(file.wrong);
+      if (!isWhat(file, false, wrong)) {
+        continue;
+      }
       for (const thing of file.things) {
         const line = this.#lineOf(name, thing, before);
         if (line == null) {
@@ -288,15 +302,7 @@ export class FollowedLevel<G> extends Level {
         }
         const other = known.get(line.id);
         if (other != null) {
-          wrong.add(
-            new Wrong(
-              line.file,
-              line.line,
-              line.id,
-              "",
-              `${other.file}:${other.line} has this id already`,
-            ),
-          );
+          wrong.add(wrongAt(line, "", `${other.file}:${other.line} has this id already`));
         } else {
           known.set(line.id, line);
           lines.push(line);
@@ -307,13 +313,39 @@ export class FollowedLevel<G> extends Level {
     for (const line of lines) {
       this.#lines.set(line.id, line);
     }
-    const order = orderOf(lines, this.#limits.hanging, wrong);
+    this.#newGroups(wrong);
+    const order = orderOf(this.#groups.expand(lines, wrong), this.#limits.hanging, wrong);
     tellKinds(order.land.concat(order.rest).flat(), this.#kinds, wrong);
     if (!this.#grounded) {
       tellGroundless(order.rest, wrong);
     }
     this.#ofFiles = wrong.list;
     this.#live.setAll(order);
+  }
+
+  /** Takes the groups as their files are now, unless none of them is another. */
+  #newGroups(wrong: Wrongs): void {
+    const names = this.#texts.groups(wrong);
+    const are = `${this.#texts.grouped} ${names.join()}`;
+    if (are !== this.#groupsAre) {
+      this.#groupsAre = are;
+      const told = new Wrongs();
+      const files: LevelFile[] = [];
+      for (const name of names) {
+        const file = this.#texts.get(name);
+        if (file == null) {
+          told.add(new Wrong(name, 0, "", "", "can't be read"));
+          continue;
+        }
+        told.addAll(file.wrong);
+        if (isWhat(file, true, told)) {
+          files.push(file);
+        }
+      }
+      this.#groups = new Groups(files, this.#kindNames, this.#limits, told);
+      this.#ofGroups = told.list;
+    }
+    wrong.addAll(this.#ofGroups);
   }
 
   /** The line of `thing`: the one there was, where it says the same. */

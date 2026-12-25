@@ -1,0 +1,276 @@
+// levels (internal): `Groups`, files of things that a level uses as it uses a kind: each line of a group becomes what is in it.
+
+import { FileThing } from "./file-parts";
+import { asks, Filling, IN } from "./fill";
+import { LevelFile } from "./level-file";
+import { Limits } from "./limits";
+import { GROUP, Line, lineOf, WORDS, wrongAt } from "./line";
+import { GROUP_ENDING } from "./named";
+import { valueOf } from "./object-text";
+import { short, Wrong, Wrongs } from "./wrong";
+
+/** One group's file, checked. */
+type Group = {
+  readonly file: LevelFile;
+  /** The defaults of its values, as JSON. */
+  readonly defaults: Map<string, string>;
+  readonly things: readonly FileThing[];
+};
+
+/** What came of a line that uses a group. */
+type Used = {
+  readonly use: Line;
+  readonly lines: readonly Line[];
+  readonly wrong: readonly Wrong[];
+};
+
+/** The groups of a level, and what each line that uses one becomes. A line that stayed the same is worked out once. */
+export class Groups {
+  readonly #groups: Map<string, Group> = new Map();
+  readonly #limits: Limits;
+  /** By the ids of the lines that use one. */
+  #used: Map<string, Used> = new Map();
+  /** How many things there may be still. */
+  #room: i64 = 0;
+
+  /**
+   * `files`: those that the level names. What is wrong with them as a whole goes into `wrong`; with their things, `LevelFile` says.
+   * `kinds`: the names of the game's kinds, which no group can have.
+   */
+  constructor(
+    files: readonly LevelFile[],
+    kinds: ReadonlySet<string>,
+    limits: Limits,
+    wrong: Wrongs,
+  ) {
+    this.#limits = limits;
+    for (const file of files) {
+      const { name: at, head } = file;
+      if (head == null) {
+        continue;
+      }
+      const tell = (value: string, says: string): void => wrong.add(
+        new Wrong(at, 1, "", value, says),
+      );
+      const wanted = at.slice(at.lastIndexOf("/") + 1, at.length - GROUP_ENDING.length);
+      const name = head.get("group")?.asString() ?? "";
+      if (name === "") {
+        tell(
+          "group",
+          `is missing, or no text: it says what the group is called, "${short(wanted)}"`,
+        );
+        continue;
+      }
+      if (name !== wanted) {
+        tell(
+          "group",
+          `is ${short(JSON.stringify(name))}, and the file is called as if it were "${short(wanted)}"`,
+        );
+      }
+      if (kinds.has(name) || name === GROUP) {
+        tell(
+          "group",
+          `is ${short(JSON.stringify(name))}, and this game has a kind of that name: the group isn't used`,
+        );
+      } else if (this.#groups.has(name)) {
+        tell(
+          "group",
+          `is ${short(JSON.stringify(name))}, as in ${this.#groups.get(name)?.file.name ?? ""}: this one isn't used`,
+        );
+      } else {
+        this.#groups.set(name, { file, defaults: defaultsOf(head, tell), things: file.things });
+      }
+    }
+  }
+
+  has(kind: string): bool {
+    return this.#groups.has(kind);
+  }
+
+  /** `line` as the game has it: one that uses a group is a thing that nobody sees, for what is in the group to hang on. */
+  shown(line: Line): Line {
+    return this.#groups.has(line.kind) ? { ...line, kind: GROUP } : line;
+  }
+
+  /** Whether what is in the group stays as it is when `line` takes the place of `old`, which uses the same: no value is another. */
+  same(old: Line, line: Line): bool {
+    if (!this.#groups.has(line.kind)) {
+      return true;
+    }
+    const own = (l: Line): string => l.json
+      .keys()
+      .filter((k) => !WORDS.includes(k))
+      .map((k) => `${JSON.stringify(k)}:${valueOf(l.json, k)}`)
+      .toSorted()
+      .join();
+    return own(old) === own(line);
+  }
+
+  /** `lines` with all that the groups among them bring, each behind the line that uses it. */
+  expand(lines: readonly Line[], wrong: Wrongs): readonly Line[] {
+    if (this.#groups.size === 0) {
+      return lines;
+    }
+    this.#room = this.#limits.things - lines.length;
+    const used = new Map<string, Used>();
+    const out: Line[] = [];
+    for (const line of lines) {
+      out.push(this.shown(line));
+      if (this.#groups.has(line.kind)) {
+        const one = this.#usedBy(line);
+        used.set(line.id, one);
+        this.#room -= one.lines.length;
+        for (const l of one.lines) {
+          out.push(l);
+        }
+        wrong.addAll(one.wrong);
+      }
+    }
+    this.#used = used;
+    return out;
+  }
+
+  #usedBy(line: Line): Used {
+    const before = this.#used.get(line.id);
+    if (before != null && before.lines.length <= this.#room && still(before.use, line)) {
+      return before;
+    }
+    const [lines, told]: [Line[], Wrongs] = [[], new Wrongs()];
+    if (!this.#fill(line, [line.kind], lines, told)) {
+      lines.length = 0;
+      const says = `is ${short(JSON.stringify(line.kind))}, and with all that is in it the level had more than ${this.#limits.things} things: it is empty`;
+      told.add(wrongAt(line, "kind", says));
+    }
+    return { use: line, lines, wrong: told.list };
+  }
+
+  /** Puts what `use` brings into `out`. `way`: the groups that lead there, its own last. False: there are too many things. */
+  #fill(use: Line, way: readonly string[], out: Line[], wrong: Wrongs): bool {
+    const group = this.#groups.get(use.kind);
+    if (group == null) {
+      return true;
+    }
+    const filling = new Filling(use.id, valuesOf(use, group.defaults, wrong));
+    const by = `${use.file}:${use.line}${use.by === "" ? "" : `, ${use.by}`}`;
+    const file = group.file.name;
+    for (const thing of group.things) {
+      if (out.length >= this.#room) {
+        return false;
+      }
+      const id = use.id + IN + thing.id;
+      const tell = (value: string, says: string): void => wrong.add(
+        new Wrong(file, thing.line, id, value, says, by),
+      );
+      const named = thing.json.get("kind")?.asString() ?? "";
+      if (named.startsWith("=")) {
+        tell("kind", `is ${short(JSON.stringify(named))}, and what kind it is can't be a value`);
+        continue;
+      }
+      const json = filling.thing(thing.json, tell);
+      const line = lineOf(file, { line: thing.line, id, json }, wrong, by);
+      if (line == null) {
+        continue;
+      }
+      const inside: Line = { ...line, parent: this.#parentOf(use.id, thing.json, line) };
+      if (!this.#groups.has(inside.kind)) {
+        out.push(inside);
+        continue;
+      }
+      const ring = way.indexOf(inside.kind);
+      if (ring >= 0) {
+        const round = way.slice(ring).concat([inside.kind]).map((n) => short(n)).join(" > ");
+        tell("kind", `leads back to the group itself: ${round}`);
+      } else if (way.length >= this.#limits.groups) {
+        tell(
+          "kind",
+          `is the ${way.length + 1}th group in another, and ${this.#limits.groups} may be`,
+        );
+      } else {
+        out.push(this.shown(inside));
+        if (!this.#fill(inside, way.concat([inside.kind]), out, wrong)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** What a thing in a group hangs on: one beside it, one that a value says, or else the line that uses the group. */
+  #parentOf(use: string, json: JsonValue, line: Line): string {
+    if (line.parent == null) {
+      return use;
+    }
+    return asks(json.get("in")?.asString() ?? "") ? line.parent : use + IN + line.parent;
+  }
+}
+
+/** Whether what `old` brought is what `line` brings, too. */
+function still(old: Line, line: Line): bool {
+  return old.json === line.json &&
+    old.line === line.line &&
+    old.file === line.file &&
+    old.kind === line.kind;
+}
+
+/** The names and defaults of a group's values. */
+function defaultsOf(
+  head: JsonValue,
+  tell: (value: string, says: string) => void,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (head.has("parts")) {
+    tell("parts", "stands in a group, which is one file: these are not read");
+  }
+  const values = head.get("values");
+  if (values == null || !values.isObject()) {
+    if (head.has("values")) {
+      tell("values", "is no object with names and defaults");
+    }
+    return out;
+  }
+  for (const key of values.keys()) {
+    if (WORDS.includes(key) || key === "" || key.startsWith("=") || key.startsWith(IN)) {
+      tell(key, "can't be the name of a group's value");
+    } else {
+      out.set(key, valueOf(values, key));
+    }
+  }
+  return out;
+}
+
+/** The values that `use` gives to a group with these `defaults`. */
+function valuesOf(use: Line, defaults: Map<string, string>, wrong: Wrongs): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [key, text] of defaults) {
+    out.set(key, text);
+  }
+  for (const key of use.json.keys()) {
+    if (WORDS.includes(key)) {
+      continue;
+    }
+    const usual = defaults.get(key);
+    const text = valueOf(use.json, key);
+    if (usual == null) {
+      wrong.add(wrongAt(use, key, `is no value of the group "${short(use.kind)}"`));
+    } else if (!alike(usual, text)) {
+      const says = `is ${short(text)}, and the group has ${short(usual)} there, another type: that counts`;
+      wrong.add(wrongAt(use, key, says));
+    } else {
+      out.set(key, text);
+    }
+  }
+  return out;
+}
+
+/** Whether both are of one type of JSON. A link that is null by default may be a text, and the other way around. */
+function alike(usual: string, text: string): bool {
+  const [a, b] = [typeOf(usual), typeOf(text)];
+  return a === b || (a === "null" && b === '"') || (a === '"' && b === "null");
+}
+
+function typeOf(json: string): string {
+  const first = json.charAt(0);
+  return json === "null"
+    ? "null"
+    : first === "t" || first === "f" ? "bool" : '"[{'.includes(first) ? first : "0";
+}
