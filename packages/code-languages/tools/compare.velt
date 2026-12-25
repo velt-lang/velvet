@@ -1,0 +1,178 @@
+// code-languages, a tool: reads all of VS Code's own samples with our languages and themes, and says where a token, its scopes or its
+// colour in a theme is another than in VS Code's results. From the root:
+//   scripts/limit.pl 900 velt run --release packages/code-languages/tools/compare.velt <a checkout of VS Code>
+
+import { Reader } from "velvet-code/highlight/reader";
+import { ThemePack } from "velvet-code/language/pack";
+import { foregroundOf, START, Theme } from "velvet-textmate";
+import { readdirSync, readFileSync } from "velt/fs";
+import { ALL_LANGUAGES } from "../src/all";
+import { languageOf } from "../src/lib";
+import { ALL_THEMES } from "../src/themes/all";
+import { differing, scopesOf } from "./lines";
+
+/** What the results call the themes, by our ids. */
+const THEMES = new Map<string, string>([
+  ["dark_plus", "dark-plus"],
+  ["light_plus", "light-plus"],
+  ["dark_vs", "dark-visual-studio"],
+  ["light_vs", "light-visual-studio"],
+  ["hc_black", "dark-high-contrast"],
+  ["hc_light", "light-high-contrast"],
+  ["dark_modern", "dark-modern"],
+  ["light_modern", "light-modern"],
+  ["2026-dark", "dark-2026"],
+  ["2026-light", "light-2026"],
+]);
+
+/** Differences that are shown for each sample. */
+const SHOWN: i64 = 3;
+
+/** A token of VS Code's results, and where it is. */
+struct Token {
+  line: i64;
+  start: i64;
+  scopes: string;
+  /** By the results' name of the theme: "keyword: #569CD6". */
+  colours: JsonValue;
+}
+
+class Totals {
+  lines: i64 = 0;
+  tokens: i64 = 0;
+  otherLines: i64 = 0;
+  colours: i64 = 0;
+  otherColours: i64 = 0;
+}
+
+/** The results name no lines: a line's tokens are as long as it is. */
+function tokensOf(lines: readonly string[], results: JsonValue): Token[] {
+  const all: Token[] = [];
+  let at: i64 = 0;
+  for (let line: i64 = 0; line < (lines.length as i64); line++) {
+    let start: i64 = 0;
+    while (start < (lines[line].length as i64)) {
+      const token = results.at(at);
+      const colours = token?.get("r") ?? null;
+      if (token === null || colours === null) {
+        throw new Error("the results end before the sample");
+      }
+      all.push({ line, start, scopes: token.get("t")?.asString() ?? "", colours });
+      start += (token.get("c")?.asString() ?? "").length as i64;
+      at++;
+    }
+  }
+  return all;
+}
+
+function themeOf(pack: ThemePack): Theme {
+  const files = pack.files ?? [];
+  return Theme.parse(
+    pack.text,
+    (path) => files.find((f) => f.path === path)?.text ?? null,
+    pack.type,
+  );
+}
+
+function compareScopes(
+  file: string,
+  reader: Reader,
+  lines: readonly string[],
+  tokens: readonly Token[],
+  totals: Totals,
+): void {
+  const theirs = lines.map((_): string[] => []);
+  for (const t of tokens) {
+    theirs[t.line].push(`${t.start} ${t.scopes}`);
+  }
+  const ours = scopesOf(reader, lines);
+  const other = differing(ours, theirs);
+  for (const i of other.slice(0, SHOWN)) {
+    console.log(`${file}:${i + 1}: ${lines[i].slice(0, 200)}`);
+    console.log(`ours\n${ours[i].join("\n")}\ntheirs\n${theirs[i].join("\n")}`);
+  }
+  if (other.length > 0) {
+    console.log(`${file}: ${other.length} of ${lines.length} lines differ`);
+  }
+  totals.lines += lines.length as i64;
+  totals.tokens += tokens.length as i64;
+  totals.otherLines += other.length as i64;
+}
+
+function compareColours(
+  file: string,
+  reader: Reader,
+  lines: readonly string[],
+  tokens: readonly Token[],
+  totals: Totals,
+): void {
+  for (const [name, id] of THEMES) {
+    const pack = ALL_THEMES.find((t) => t.id === id);
+    if (pack === undefined) {
+      throw new Error(`no theme ${id}`);
+    }
+    const theme = themeOf(pack);
+    reader.setTheme(theme);
+    let shown: i64 = 0;
+    let state = START;
+    let read: i32[] = [];
+    let line: i64 = -1;
+    for (const t of tokens) {
+      while (line < t.line) {
+        line++;
+        const next = reader.grammar.tokenizeLine(lines[line], state);
+        [read, state] = [next.tokens, next.state];
+      }
+      let i: i64 = 0;
+      while (i + 2 < (read.length as i64) && (read[i + 2] as i64) <= t.start) {
+        i += 2;
+      }
+      const ours = theme.palette[foregroundOf(read[i + 1])];
+      const theirs = t.colours.get(name)?.asString() ?? "";
+      totals.colours++;
+      if (!theirs.endsWith(` ${ours}`)) {
+        totals.otherColours++;
+        shown++;
+        if (shown <= SHOWN) {
+          console.log(
+            `${file}:${t.line + 1}:${t.start} in ${id}: ours ${ours}, theirs ${theirs} (${t.scopes})`,
+          );
+        }
+      }
+    }
+  }
+}
+
+function main(): void {
+  const folder = `${process.argv[2]}/extensions/vscode-colorize-tests/test`;
+  const totals = new Totals();
+  const seen = new Set<string>();
+  const files = readdirSync(`${folder}/colorize-fixtures`);
+  files.sort();
+  for (const file of files) {
+    const lines = readFileSync(`${folder}/colorize-fixtures/${file}`)
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\r", "\n")
+      .split("\n");
+    const id = languageOf(file, lines[0]);
+    const pack = ALL_LANGUAGES.find((l) => l.id === id);
+    if (pack === undefined) {
+      console.log(`${file}: no language is known for it`);
+      continue;
+    }
+    seen.add(pack.id);
+    const results = readFileSync(`${folder}/colorize-results/${file.replace(".", "_")}.json`);
+    const tokens = tokensOf(lines, JSON.parseValue(results));
+    const reader = new Reader(pack);
+    compareScopes(file, reader, lines, tokens, totals);
+    compareColours(file, reader, lines, tokens, totals);
+    for (const e of reader.grammar.errors) {
+      console.log(`${file} (${pack.id}): a pattern can't be read: ${e}`);
+    }
+  }
+  console.log(`${files.length} samples of ${seen.size} languages`);
+  console.log(`${totals.otherLines} of ${totals.lines} lines differ, with ${totals.tokens} tokens`);
+  console.log(`${totals.otherColours} of ${totals.colours} colours differ`);
+  const without = ALL_LANGUAGES.filter((l) => !seen.has(l.id)).map((l) => l.id);
+  console.log(`no sample: ${without.join(" ")}`);
+}
