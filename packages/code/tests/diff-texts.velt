@@ -1,0 +1,195 @@
+// code (tests): what is wrong with a comparison of two texts, if anything, a comparison in words, and random texts to compare.
+
+import { Position, Range } from "../src/text/change";
+import { CodeDocument } from "../src/text/document";
+import { Diff, DiffHunk, LineRange } from "../src/diff/hunks";
+import { Random } from "./random";
+
+/** What `range` holds. */
+function textIn(doc: CodeDocument, range: Range): string {
+  return doc.slice(doc.offsetAt(range.start), doc.offsetAt(range.end));
+}
+
+/** `original` with the lines of each hunk in place of its own. */
+function byLines(original: CodeDocument, modified: CodeDocument, diff: Diff): string {
+  const lines: string[] = [];
+  let at: i64 = 0;
+  for (const h of diff.hunks) {
+    for (; at < h.original.from; at++) {
+      lines.push(original.line(at));
+    }
+    for (let i = h.modified.from; i < h.modified.to; i++) {
+      lines.push(modified.line(i));
+    }
+    at = h.original.to;
+  }
+  for (; at < original.lineCount; at++) {
+    lines.push(original.line(at));
+  }
+  return lines.join("\n");
+}
+
+/** `original` with the letters of each part in place of its own. */
+function byParts(original: CodeDocument, modified: CodeDocument, diff: Diff): string {
+  const texts: string[] = [];
+  let at: i64 = 0;
+  for (const h of diff.hunks) {
+    for (const p of h.parts) {
+      texts.push(original.slice(at, original.offsetAt(p.original.start)));
+      texts.push(textIn(modified, p.modified));
+      at = original.offsetAt(p.original.end);
+    }
+  }
+  texts.push(original.slice(at, original.length));
+  return texts.join("");
+}
+
+function trimmed(text: string): string {
+  return text.split("\n").map((line) => line.trim()).join("\n");
+}
+
+function before(a: Position, b: Position): bool {
+  return a.line < b.line || (a.line === b.line && a.column < b.column);
+}
+
+/** A place that is there, and not between the halves of a pair. */
+function isPlace(doc: CodeDocument, p: Position): bool {
+  if (p.line < 0 || p.line >= doc.lineCount || p.column < 0) {
+    return false;
+  }
+  const line = doc.line(p.line);
+  const c = line.charCodeAt(p.column);
+  return p.column <= (line.length as i64) && !(c >= 0xdc00 && c < 0xe000);
+}
+
+/** What is wrong with the ranges of one side; "" for nothing. */
+function flawOfSide(
+  doc: CodeDocument,
+  diff: Diff,
+  lines: (h: DiffHunk) => LineRange,
+  parts: (h: DiffHunk) => Range[],
+): string {
+  let line: i64 = 0;
+  let at: Position = { line: 0, column: 0 };
+  for (const [i, h] of diff.hunks.entries()) {
+    const { from, to } = lines(h);
+    if (from < line || to < from || to > doc.lineCount || (i > 0 && from === line)) {
+      return `lines ${from}-${to} after ${line}`;
+    }
+    line = to;
+    for (const r of parts(h)) {
+      if (!isPlace(doc, r.start) || !isPlace(doc, r.end)) {
+        return `a part that isn't there: ${place(r.start)}-${place(r.end)}`;
+      }
+      if (before(r.start, at) || before(r.end, r.start)) {
+        return `a part at ${place(r.start)}-${place(r.end)} after ${place(at)}`;
+      }
+      at = r.end;
+    }
+  }
+  return "";
+}
+
+/** Everything that has to be so for any comparison: "" when it is. */
+export function flaw(a: string, b: string, diff: Diff, ignoreSpace: bool): string {
+  const [original, modified] = [new CodeDocument(a), new CodeDocument(b)];
+  const old = flawOfSide(original, diff, (h) => h.original, (h) => h.parts.map((p) => p.original));
+  const now = flawOfSide(modified, diff, (h) => h.modified, (h) => h.parts.map((p) => p.modified));
+  if (old !== "" || now !== "") {
+    return `original: ${old}; modified: ${now}`;
+  }
+  for (const h of diff.hunks) {
+    if (h.parts.length === 0) {
+      return "a hunk without parts";
+    }
+    if (
+      !ignoreSpace &&
+      h.parts.some((p) => textIn(original, p.original) === textIn(modified, p.modified))
+    ) {
+      return "a part in which nothing changed";
+    }
+  }
+  const [lines, parts] = [byLines(original, modified, diff), byParts(original, modified, diff)];
+  if (ignoreSpace) {
+    return trimmed(lines) !== trimmed(b) ? "lines" : trimmed(parts) !== trimmed(b) ? "parts" : "";
+  }
+  return lines !== b ? "lines" : parts !== b ? "parts" : "";
+}
+
+function place(p: Position): string {
+  return `${p.line}:${p.column}`;
+}
+
+/** Its hunks, one a line: `1-2 > 1-4`, and the parts of each: `1:4 "old" > 1:4 "new"`. */
+export function shown(a: string, b: string, diff: Diff): string {
+  const [original, modified] = [new CodeDocument(a), new CodeDocument(b)];
+  return diff.hunks
+    .map((h) => {
+      const lines = `${h.original.from}-${h.original.to} > ${h.modified.from}-${h.modified.to}`;
+      const parts = h.parts.map((p) => {
+        const [old, now] = [textIn(original, p.original), textIn(modified, p.modified)];
+        return `${place(p.original.start)} ${JSON.stringify(old)} > ${place(p.modified.start)} ${JSON.stringify(now)}`;
+      });
+      return `${lines} | ${parts.join(", ")}`;
+    })
+    .join("\n");
+}
+
+const LINES = [
+  "}",
+  "}",
+  "  }",
+  "",
+  "",
+  "  ",
+  "a",
+  "function first(one, two) {",
+  "function second(one, two) {",
+  "  return first + second;",
+  "\treturn first + second;",
+  "  return first + second;  ",
+  "  const über = [one, two, three];",
+  "  const üben = [one, three];",
+  "  😀😁 x",
+  "  😁😀 x → y",
+  "fooBar(foo, bar, baz);",
+  "fooBar(foo, baz);",
+];
+
+const PIECES = ["a", "foo", " ", "  ", "\n", "}\n", ", ", ";", "😀", "😁", "é", "→", "1", "Bar"];
+
+export function lineBy(random: Random): string {
+  return LINES[random.whole(LINES.length)];
+}
+
+export function linesBy(random: Random, n: i64): string {
+  const lines: string[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    lines.push(lineBy(random));
+  }
+  return lines.join("\n");
+}
+
+/** `text` after some edits: letters, words, lines and stretches of lines. */
+export function editedBy(random: Random, text: string, edits: i64): string {
+  let now = text;
+  for (let i: i64 = 0; i < edits; i++) {
+    const from = random.place(now);
+    const kind = random.whole(4);
+    if (kind === 0) {
+      now = now.slice(0, from) + PIECES[random.whole(PIECES.length)] + now.slice(from);
+    } else if (kind === 1) {
+      const other = random.place(now);
+      const to = other < from ? from : other > from + 12 ? from : other;
+      now = now.slice(0, from) + now.slice(to);
+    } else {
+      const lines = now.split("\n");
+      const at = random.whole(lines.length);
+      const gone = random.whole(3);
+      const came = random.whole(3);
+      const _ = lines.splice(at, gone, ...linesBy(random, came).split("\n"));
+      now = lines.join("\n");
+    }
+  }
+  return now;
+}
