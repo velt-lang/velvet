@@ -52,6 +52,7 @@ The files are those of https://github.com/{VSCODE}, tag {VERSION}, commit {COMMI
 says what src/ has of each language; those in editors/ are Velt's, and those in tools/ are here: one of our own,
 and Java's of an older VS Code, as it was before it was changed under the EPL 2.0. They are unchanged but for white space and
 comments, and one of them, a property list, is JSON here. Who hands on a program with one of them hands on its licence too.
+Java's knows no text blocks: they are read as ordinary strings, and an odd number of quotes in one colours what follows it.
 
 {left_out.LINES}
 """
