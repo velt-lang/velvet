@@ -3,7 +3,7 @@
 import { describe, expect, it } from "velt/test";
 import { Vec3, vec3 } from "velvet-math";
 import { Geometry } from "velvet-scene3d";
-import { BranchOptions, TreeKind, WoodData } from "../src/lib";
+import { BranchOptions, TreeKind, TreeOptions, WoodData } from "../src/lib";
 import { Chance } from "../src/chance";
 import { open } from "../src/joints";
 import { Skin } from "../src/skin";
@@ -70,24 +70,50 @@ function edges(w: WoodData): { loose: [i64, i64][]; wrong: i64 } {
   return { loose, wrong };
 }
 
-/** Rings that are open: how many loose edges there are, by the loops they make. */
-function loops(loose: readonly [i64, i64][]): i64 {
+/** The loops that loose edges make: the middle of each. */
+function loops(w: WoodData, loose: readonly [i64, i64][]): Vec3[] {
+  const [of, where] = [places(w), new Map<i64, Vec3>()];
+  of.forEach((p, corner) => where.set(p, at(w, corner as i64)));
   const next = new Map<i64, i64>();
   for (const [p, q] of loose) {
     expect(next.has(p)).toBe(false);
     next.set(p, q);
   }
-  let n: i64 = 0;
+  const middles: Vec3[] = [];
   while (next.size > 0) {
-    n += 1;
     const [first] = [...next.keys()];
-    let p: i64 | undefined = first;
-    while (p !== undefined && next.has(p)) {
-      const q: i64 | undefined = next.get(p);
+    let [p, sum, n]: [i64, Vec3, f64] = [first, vec3(0.0, 0.0, 0.0), 0.0];
+    for (let q = next.get(p); q !== undefined; q = next.get(p)) {
+      sum = sum + (where.get(p) ?? sum);
+      n += 1.0;
       const _ = next.delete(p);
       p = q;
     }
     expect(p).toBe(first);
+    middles.push(sum * (1.0 / n));
+  }
+  return middles;
+}
+
+/**
+ * How many loops of loose edges are holes. The ring at the foot of a stem has its middle there; an opening that nobody closed has
+ * it at the side of a stem, where nothing begins.
+ */
+function holes(w: WoodData, stems: readonly Stem[], height: f64): i64 {
+  const feet = stems.map((s) => s.places[0]);
+  return loops(w, edges(w).loose).filter(
+    (m) => !feet.some((f) => f.distanceTo(m) < height * 1.0e-5),
+  ).length as i64;
+}
+
+/** Triangles whose image is the wrong way round, as if seen in a mirror. */
+function folded(w: WoodData): i64 {
+  const u = (k: i64): f64 => w.uvs[k * 2] as f64;
+  const v = (k: i64): f64 => w.uvs[k * 2 + 1] as f64;
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (w.indices.length as i64); i += 3) {
+    const [a, b, c] = [w.indices[i] as i64, w.indices[i + 1] as i64, w.indices[i + 2] as i64];
+    n += (u(b) - u(a)) * (v(c) - v(a)) - (u(c) - u(a)) * (v(b) - v(a)) > 1.0e-9 ? 1 : 0;
   }
   return n;
 }
@@ -117,24 +143,54 @@ describe("the wood of a tree", () => {
       for (const [name, kind] of KINDS) {
         for (let seed: i64 = 1; seed <= 6; seed++) {
           const stems = growStems(kind.rules, seed);
-          const { loose, wrong } = edges(woodOf(stems, kind.rules, 0));
-          const open = loops(loose);
-          // Each of the others has its joint.
-          const joined = (stems.length as i64) - open;
-          expect(`${name} ${seed}: ${wrong} wrong, ${joined > 0}`).toBe(
-            `${name} ${seed}: 0 wrong, true`,
-          );
+          const w = woodOf(stems, kind.rules, 0);
+          const said = `${edges(w).wrong} wrong, ${holes(w, stems, kind.rules.height)} holes`;
+          expect(`${name} ${seed}: ${said}`).toBe(`${name} ${seed}: 0 wrong, 0 holes`);
         }
       }
     },
   );
+
+  it("has none either in kinds that nobody planned", () => {
+    const c = new Chance(9);
+    for (let i: i64 = 0; i < 60; i++) {
+      const height = c.number(0.2, 40.0);
+      const branches: BranchOptions[] = [];
+      for (let k: i64 = 0; k < i % 3 + 1; k++) {
+        branches.push({
+          count: c.number(1.0, 14.0),
+          angle: c.number(0.2, 2.5),
+          spread: c.number(0.0, 0.8),
+          length: c.number(0.05, 1.2),
+          clear: c.number(0.0, 0.9),
+          light: c.number(-3.0, 3.0),
+          wild: c.number(0.0, 3.0),
+        });
+      }
+      const kind = new TreeKind({
+        height,
+        trunk: height * c.number(0.002, 0.18),
+        forks: i % 4,
+        forkAt: c.number(0.1, 0.9),
+        forkAngle: c.number(0.2, 1.0),
+        branches,
+      });
+      for (const detail of [0, 1] as i64[]) {
+        const stems = growStems(kind.rules, i);
+        const w = woodOf(stems, kind.rules, detail);
+        const said = `${edges(w).wrong} wrong, ${holes(w, stems, height)} holes`;
+        expect(`${i} ${detail}: ${said}`).toBe(`${i} ${detail}: 0 wrong, 0 holes`);
+      }
+    }
+  });
 
   it("joins branches that are thick for the tree, nearly all of them", () => {
     let [thick, joined]: [i64, i64] = [0, 0];
     for (const [_, kind] of KINDS) {
       for (let seed: i64 = 1; seed <= 6; seed++) {
         const stems = growStems(kind.rules, seed);
-        const ends = loops(edges(woodOf(stems, kind.rules, 0)).loose);
+        const w = woodOf(stems, kind.rules, 0);
+        const ends = loops(w, edges(w).loose).length as i64;
         joined += (stems.length as i64) - ends;
         thick +=
           stems.filter((s) => {
@@ -150,19 +206,15 @@ describe("the wood of a tree", () => {
   });
 
   it("has bark that is nowhere mirrored or folded, and in whole images around", () => {
-    for (const [name, kind] of KINDS) {
-      const w = kind.grow(3).wood;
-      let folded: i64 = 0;
-      for (let i: i64 = 0; i < (w.indices.length as i64); i += 3) {
-        const [a, b, c] = [w.indices[i] as i64, w.indices[i + 1] as i64, w.indices[i + 2] as i64];
-        const [u, v] = [
-          (k: i64): f64 => w.uvs[k * 2] as f64,
-          (k: i64): f64 => w.uvs[k * 2 + 1] as f64,
-        ];
-        const image = (u(b) - u(a)) * (v(c) - v(a)) - (u(c) - u(a)) * (v(b) - v(a));
-        folded += image > 1.0e-9 ? 1 : 0;
+    // The last ones part so low that there is no room for all of the roots.
+    const low = new TreeKind({ height: 9.0, trunk: 0.9, forks: 2, forkAt: 0.1, branches: [] });
+    for (const [
+      name,
+      kind,
+    ] of [...KINDS, ["thick", TreeKind.oak({ trunk: 1.7 })], ["low", low]] as [string, TreeKind][]) {
+      for (const detail of [0, 1] as i64[]) {
+        expect(`${name} ${folded(kind.grow(3, detail).wood)} folded`).toBe(`${name} 0 folded`);
       }
-      expect(`${name} ${folded} folded`).toBe(`${name} 0 folded`);
     }
     // Along a trunk as thick as it is at the foot, an image is as wide as it is high.
     const w = new TreeKind({ height: 10.0, trunk: 0.5, bark: 0.5, branches: [] }).grow(1).wood;
@@ -210,9 +262,9 @@ describe("the wood of a tree", () => {
   it("is the same on every system, to the last bit", () => {
     // These numbers are the promise: whoever changes how a kind grows writes them anew, and all trees of it are others then.
     const want: Record<string, string> = {
-      oak: "2382260056348130024 6362697069445819783",
-      birch: "11496991406740847828 2914729768209340834",
-      spruce: "8811167454116184837 3089145116968371630",
+      oak: "16742071642085095933 2929342379179821159",
+      birch: "2468590344331481438 2914729768209340834",
+      spruce: "15697553351836691648 8120920499160771275",
     };
     for (const [name, kind] of KINDS) {
       const seen = `${sum(kind.grow(7).wood)} ${sum(kind.grow(7, 1).wood)}`;
@@ -351,8 +403,43 @@ describe("a kind of tree", () => {
     expect(() => TreeKind.oak().grow(1, 2)).toThrow("detail is 2");
   });
 
+  it("bounds how many stems there can be: the levels multiply", () => {
+    const many: BranchOptions = { count: 200.0, length: 0.3 };
+    const some: BranchOptions = { count: 30.0, length: 0.3 };
+    const said = (o: TreeOptions): string => {
+      try {
+        const _ = new TreeKind(o);
+        return "";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    const all = "`branches` and `forks` together make up to";
+    expect(said({ height: 5.0, branches: [many, many, many] })).toContain(all);
+    expect(said({ height: 5.0, branches: [some, some, some] })).toBe("");
+    expect(said({ height: 5.0, forks: 3, branches: [some, some, some] })).toContain(all);
+  });
+
+  it("is the same at any height, only larger", () => {
+    const of = (height: f64): WoodData => {
+      const branches: BranchOptions[] = [
+        { count: 9.0, length: 0.4 },
+        { count: 6.0, length: 0.4 },
+      ];
+      return new TreeKind({ height, forks: 1, bark: height * 0.05, branches }).grow(3).wood;
+    };
+    const [small, large] = [of(0.5), of(16.0)];
+    expect(small.indices.length).toBe(large.indices.length);
+    let off = 0.0;
+    for (const [i, x] of small.positions.entries()) {
+      off = Math.max(off, Math.abs((x as f64) * 32.0 - (large.positions[i] as f64)));
+    }
+    expect(off < 1.0e-4).toBe(true);
+  });
+
   it("may have no branches at all", () => {
-    const { loose, wrong } = edges(new TreeKind({ height: 3.0, branches: [] }).grow(1).wood);
-    expect(`${loops(loose)} ${wrong}`).toBe("1 0");
+    const w = new TreeKind({ height: 3.0, branches: [] }).grow(1).wood;
+    const { loose, wrong } = edges(w);
+    expect(`${loops(w, loose).length} ${wrong}`).toBe("1 0");
   });
 });
