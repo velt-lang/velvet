@@ -13,8 +13,10 @@ import {
   writeFileSync,
 } from "velt/fs";
 import { apart, unmarked } from "./marks";
-import { importsOf, insert, Inserted, Need, Piece, remove } from "./insert";
-import { Field, isAlone, Read, read, scan, Span, STYLE, Tag } from "./scan";
+import { bring, importsOf, Need, without } from "./imports";
+import { insert, Inserted, Piece, remove } from "./insert";
+import { Field, isAlone, Kind, Read, read, scan, Span, STYLE, Tag } from "./scan";
+import { Themes } from "./themes";
 
 const SPREAD = `${STYLE}...`;
 const LOST =
@@ -31,13 +33,15 @@ class Known {
   ids: string[];
   /** Without its comments and texts. */
   code: string;
+  themes: Themes;
 
   constructor(text: string) {
     this.text = text;
-    const { tags, code } = read(text);
+    const { tags, code, themes } = read(text);
     this.tags = tags;
     this.ids = tags.map((t) => t.place);
     this.code = code;
+    this.themes = themes;
   }
 
   index(id: string): i64 {
@@ -45,15 +49,16 @@ class Known {
   }
 
   /** `text` is what stands there now: no tag came or went. */
-  now(text: string, { tags, code }: Read = read(text)): void {
+  now(text: string, { tags, code, themes }: Read = read(text)): void {
     [this.text, this.tags, this.code] = [text, tags, code];
+    this.themes = themes;
   }
 
   /** The same, but those in `at` are new, and called `ids`. */
-  with({ text, at, tags, code }: Inserted, ids: string[]): void {
+  with({ text, at, tags, code, themes }: Inserted, ids: string[]): void {
     const old = this.ids.values();
     const own = ids.values();
-    this.now(text, { tags, code });
+    this.now(text, { tags, code, themes });
     this.ids = this.tags.map((t) => {
       const isNew = t.at.from >= at.from && t.at.to <= at.to;
       return (isNew ? own.next().value : old.next().value) ?? "";
@@ -238,6 +243,14 @@ export class Sources {
       );
   }
 
+  /** What gives the theme to that tag, "t" or "theme()"; "" when nothing does, or it isn't sure. */
+  theme(mark: string): string {
+    const [known, tag] = [this.#of(apart(mark)[0]), this.tag(mark)];
+    return known === null || tag === null || tag.place.startsWith("=")
+      ? ""
+      : known.themes.names(tag.at.from).at(0) ?? "";
+  }
+
   /** What is written for one of its values. */
   text(mark: string, field: Field): string {
     const [file, _] = apart(mark);
@@ -254,22 +267,56 @@ export class Sources {
       : known.text.slice(0, tag.at.from).split("\n").length as i64;
   }
 
-  /** Writes `to` where `from` stands as the value `name` of a tag, and nothing else. "" when it did, else why not. */
-  write(mark: string, name: string, from: string, to: string): string {
+  /**
+   * Writes `to` where `from` stands as the value `name` of a tag, with the import that it needs, and nothing else. "" when it did,
+   * else why not. `wrote` is told what it did; `back`: it takes that back, with the import that came.
+   */
+  write(
+    mark: string,
+    name: string,
+    from: string,
+    to: string,
+    wrote: Wrote = new Wrote(),
+    back: bool = false,
+  ): string {
     const [file, id] = apart(mark);
     const known = this.#of(file);
     const index = known?.index(id) ?? -1;
     if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
-    const make = (text: string, i: i64) => change(text, scan(text), i, name, from, to);
-    const then = make(known.text, index);
+    const needs = back ? [] : needsOf(from, to);
+    const own = bring(known.text, known.code, needs);
+    if (typeof own === "string") {
+      return own;
+    }
+    // Of the file itself, in which somebody may have written the import, or named it once more: `added` is of that.
+    let { added } = own;
+    const make = (text: string, i: i64): string | null => {
+      if (back) {
+        const then = change(text, scan(text), i, name, from, to);
+        return then === null ? null : without(then, wrote.added, codeOf);
+      }
+      const { tags, code } = read(text);
+      const brought = bring(text, code, needs);
+      if (typeof brought === "string") {
+        return null;
+      }
+      added = brought.added;
+      return change(text, tags, i, name, from, to, brought.puts);
+    };
+    // Nothing was done here since but what was undone: then all is as it was, to the letter.
+    const then = back && known.text === wrote.then ? wrote.was : make(known.text, index);
     if (then === null) {
       return "The new value can't be written there as it is.";
     }
+    const was = known.text;
     const why = this.#save(file, known, index, then, make);
     if (why === "") {
       known.now(then);
+      if (!back) {
+        [wrote.added, wrote.was, wrote.then] = [added, was, then];
+      }
     }
     return why;
   }
@@ -285,7 +332,7 @@ export class Sources {
     if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
-    const then = insert(known.text, index, item, piece, { tags: known.tags, code: known.code });
+    const then = insert(known.text, index, item, piece, known);
     if (typeof then === "string") {
       return `It can't be put into ${file}. ${then}`;
     }
@@ -529,6 +576,32 @@ export class Sources {
   }
 }
 
+/** What `Sources.write` did, for taking it back. */
+export class Wrote {
+  /** What it brought into the file. */
+  added: readonly Need[] = [];
+  /** What is known of the file, before and after. */
+  was: string = "";
+  then: string = "";
+}
+
+function codeOf(text: string): string {
+  return read(text).code;
+}
+
+/** What has to be imported for `to` and wasn't for `from`. */
+function needsOf(from: string, to: string): Need[] {
+  return ["fade", "rgb"]
+    .filter((f) => to.startsWith(`${f}(`) && !from.startsWith(`${f}(`))
+    .map((name) => ({ name, from: "velvet" }));
+}
+
+/** Whether a value that is one of them can become the other. */
+function isLike(a: Kind, b: Kind): bool {
+  const colors: Kind[] = ["color", "theme"];
+  return a === b || (colors.includes(a) && colors.includes(b));
+}
+
 /** What `Sources.add` did. */
 export type Added = {
   /** The new tags, the outermost first, in the order in which they are written. */
@@ -628,7 +701,7 @@ function sameBytes(bytes: u8[], text: string): bool {
 }
 
 /**
- * `text` with `to` for `from` as the value `name` of its tag `index`. Null when `from` doesn't stand there, or when the
+ * `text` with `to` for `from` as the value `name` of its tag `index`, and with `puts`, which stand before all tags. Null when `from` doesn't stand there, or when the
  * tags of what comes out don't say the same as before but for that one value.
  */
 export function change(
@@ -638,6 +711,7 @@ export function change(
   name: string,
   from: string,
   to: string,
+  puts: { at: Span; text: string }[] = [],
 ): string | null {
   const field = tags[index].fields.find((f) => f.name === name);
   if (field === undefined || field.value.kind === "other") {
@@ -647,7 +721,10 @@ export function change(
   if (text.slice(at.from, at.to) !== from) {
     return null;
   }
-  const next = text.slice(0, at.from) + to + text.slice(at.to);
+  let next = text.slice(0, at.from) + to + text.slice(at.to);
+  for (const p of puts.toSorted((a, b) => (b.at.from - a.at.from) as f64)) {
+    next = next.slice(0, p.at.from) + p.text + next.slice(p.at.to);
+  }
   let after: Tag[] = [];
   try {
     after = scan(next);
@@ -668,7 +745,9 @@ export function change(
       const old = mine ? to : text.slice(x.value.at.from, x.value.at.to);
       // A tag's text may be in another's value, as in `slots={{ … }}`: that one holds it, and is another then.
       const holds = x.value.at.from <= at.from && x.value.at.to >= at.to && !mine;
-      if (x.name !== y.name || x.value.kind !== y.value.kind || (mine && y.value.kind !== kind)) {
+      if (
+        x.name !== y.name || !(mine ? isLike(kind, y.value.kind) : x.value.kind === y.value.kind)
+      ) {
         return null;
       }
       if (!holds && next.slice(y.value.at.from, y.value.at.to) !== old) {
