@@ -1,0 +1,242 @@
+// code (internal): `After`, what extensions are to do and to hear, once the picture is out that shows what happened: so none of them
+// stands between a letter and its picture.
+
+import { Later } from "velvet-core";
+import { Session } from "../edit/session";
+import { EditorView } from "../view/view";
+import { guarded, measuring, switchOff } from "./health";
+import { Followed, Recent } from "./recent";
+
+/** For so many pictures at most it waits for one without a letter that nobody has seen yet. */
+const WAITS: i64 = 4;
+/** After so many pictures in a row in which extensions answered to edits by edits, and the user did nothing, that is a loop. */
+const ROUNDS: i64 = 5;
+/** How much of the time between two pictures it may take, and what that time is at most and at least (ms). */
+const SHARE: f64 = 0.25;
+const [LONGEST, SHORTEST]: f64[] = [1000.0 / 60.0, 1000.0 / 240.0];
+/** Of so many pictures the shortest distance counts. */
+const PICTURES: i64 = 30;
+
+class Follower {
+  readonly id: string;
+  readonly told: (what: Followed) => void;
+  version: i64;
+  /** Something happened that wasn't its own doing. */
+  news: bool = false;
+  carets: bool = false;
+
+  constructor(id: string, told: (what: Followed) => void, version: i64) {
+    this.id = id;
+    this.told = told;
+    this.version = version;
+  }
+}
+
+export class After {
+  readonly #session: Session;
+  readonly #view: EditorView;
+  readonly #later: Later;
+  readonly #recent: Recent;
+  #followers: Follower[] = [];
+  #jobs: (() => void)[] = [];
+  /** What `later` gave; 0: nothing waits there. */
+  #due: i64 = 0;
+  /** There was a picture yet. */
+  #seen: bool = false;
+  /** The text was changed since the last picture. */
+  #unseen: bool = false;
+  #waited: i64 = 0;
+  /** Whose edit is being made; "": the user's. */
+  #author: string = "";
+  /** Extensions are being told, and who of them answered by an edit. */
+  #telling: bool = false;
+  #answered: string[] = [];
+  /** How many edits they made meanwhile. */
+  #answers: i64 = 0;
+  #rounds: i64 = 0;
+  /** When the last picture was, and how far apart the last ones were. */
+  #last: f64 = 0.0;
+  #apart: f64[] = [];
+  readonly #stops: (() => void)[];
+
+  constructor(session: Session, view: EditorView, later: Later) {
+    this.#session = session;
+    this.#view = view;
+    this.#later = later;
+    this.#recent = new Recent(session.document.version);
+    view.painted = () => this.#painted();
+    this.#stops = [
+      session.document.onChange((change) => {
+        this.#unseen = true;
+        if (this.#followers.length > 0) {
+          const typed = session.typing ? change.deltas.at(session.cursors.main)?.text ?? "" : "";
+          this.#recent.add(change, typed);
+          this.#happened(false);
+        }
+      }),
+      session.onCursors(() => {
+        if (this.#followers.length > 0) {
+          this.#happened(true);
+        }
+      }),
+    ];
+  }
+
+  end(): void {
+    this.#later.cancel(this.#due);
+    this.#view.painted = null;
+    this.#jobs = [];
+    this.#followers = [];
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  /** How long it may take for each picture, in ms. */
+  get share(): f64 {
+    let least = LONGEST;
+    for (const a of this.#apart) {
+      least = Math.min(least, a);
+    }
+    return Math.max(least, SHORTEST) * SHARE;
+  }
+
+  /** Does `job` when a picture was painted and no letter waits for one. */
+  soon(job: () => void): void {
+    this.#jobs.push(job);
+    if (this.#seen && !this.#unseen) {
+      this.#wake();
+    }
+  }
+
+  /** Tells `told` from now on. What it gives ends that. */
+  follow(id: string, told: (what: Followed) => void): () => void {
+    const { version } = this.#session.document;
+    if (this.#followers.length === 0) {
+      this.#recent.begin(version);
+    }
+    const f = new Follower(id, told, version);
+    this.#followers = [...this.#followers, f];
+    return () => {
+      this.#followers = this.#followers.filter((o) => o !== f);
+    };
+  }
+
+  /** Something that extension `id` does to the text or the carets: it isn't told of that itself. */
+  as(id: string, work: () => bool): bool {
+    const was = this.#author;
+    this.#author = id;
+    try {
+      const done = work();
+      if (done && this.#telling) {
+        this.#answers += 1;
+        this.#answered = [...this.#answered.filter((o) => o !== id), id];
+      }
+      return done;
+    } finally {
+      this.#author = was;
+    }
+  }
+
+  #happened(carets: bool): void {
+    if (this.#author === "") {
+      this.#rounds = 0;
+      this.#answered = [];
+    }
+    for (const f of this.#followers) {
+      f.news = f.news || f.id !== this.#author;
+      f.carets = f.carets || carets;
+    }
+  }
+
+  #painted(): void {
+    const now = measuring.now();
+    this.#apart.push(now - this.#last);
+    if ((this.#apart.length as i64) > PICTURES) {
+      const _ = this.#apart.shift();
+    }
+    this.#last = now;
+    [this.#seen, this.#unseen] = [true, false];
+    if (this.#jobs.length > 0 || this.#followers.some((f) => f.news)) {
+      this.#wake();
+    }
+  }
+
+  /** (Before the next picture, as that is when core looks what is due.) */
+  #wake(): void {
+    if (this.#due === 0) {
+      const later = this.#later;
+      this.#due = later.after(0.0, () => {
+        this.#due = 0;
+        this.#go();
+      });
+    }
+  }
+
+  #go(): void {
+    if (this.#unseen && this.#waited < WAITS) {
+      // The letter's picture comes first, and calls again.
+      this.#waited += 1;
+      return;
+    }
+    this.#waited = 0;
+    const end = measuring.now() + this.share;
+    while (this.#jobs.length > 0) {
+      const job = this.#jobs.shift();
+      job?.();
+      if (measuring.now() >= end) {
+        break;
+      }
+    }
+    if (measuring.now() < end) {
+      this.#tell(end);
+    }
+    if (this.#jobs.length > 0 || this.#followers.some((f) => f.news)) {
+      this.#wake();
+    }
+  }
+
+  #tell(end: f64): void {
+    const all = this.#followers;
+    this.#answers = 0;
+    let some = false;
+    this.#telling = true;
+    for (const f of all) {
+      if (!f.news || (some && measuring.now() >= end)) {
+        continue;
+      }
+      some = true;
+      const { version } = this.#session.document;
+      const [from, carets] = [f.version, f.carets];
+      [f.news, f.carets, f.version] = [false, false, version];
+      const what: Followed = {
+        from,
+        version,
+        changes: this.#recent.since(from),
+        typed: this.#recent.typedSince(from),
+        carets,
+      };
+      const { told } = f;
+      const _ = guarded(f.id, this.#view.focused, () => told(what));
+    }
+    this.#telling = false;
+    this.#count();
+  }
+
+  #count(): void {
+    if (this.#answers === 0) {
+      this.#rounds = 0;
+      this.#answered = [];
+      return;
+    }
+    this.#rounds += 1;
+    if (this.#rounds >= ROUNDS) {
+      const all = this.#answered;
+      this.#rounds = 0;
+      this.#answered = [];
+      for (const id of all) {
+        switchOff(id, "it changed the text again and again, by itself");
+      }
+    }
+  }
+}

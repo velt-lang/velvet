@@ -1,6 +1,6 @@
 # E25: where extensions plug in
 
-**Status:** agreed on in its decisions (at the end); nothing of it is built. What it says of today is read from the code, not measured.
+**Status:** agreed on in its decisions (at the end); step 1 is built (the host). What it says of today is read from the code, not measured.
 
 **In eight lines.**
 1. An app's plugin (`Plugin`) adds things to the app; its editor extension (`Extension`) adds things to each text editor.
@@ -33,7 +33,7 @@ many listeners, marks, places, commands and asked ones as before.
 | edits each time it hears of an edit | Its own edits aren't told to it. Two that answer each other: after five pictures in a row with such edits and nothing done by the user, both are switched off |
 | waits (a server, a disk, another thread) | Nobody waits for it. The others' answers are shown meanwhile |
 | never answers | Its question is called off after 10 s, or as soon as another one takes its place |
-| calculates for long on the window's thread | The letter's picture is out already. The one after it is late. The host measures. **More than 8 ms: it is named** in the status bar, with a command to switch it off. **100 ms or more, three times in ten seconds of use: it is switched off**, and said so. Never in a debug build, and a call during which the computer slept or the app was behind others doesn't count |
+| calculates for long on the window's thread | The letter's picture is out already. The one after it is late. The host measures. **More than 8 ms: it is named** in the status bar, with a command to switch it off. **100 ms or more, three times in ten seconds of use: it is switched off**, and said so. Never in a debug build (a program can't see that it is one, so the app says it: `extensionLimits`), and a call during which the computer slept or the app was behind others doesn't count |
 | never comes back from a call | **The window hangs.** Nothing in the same process can end it. That is what a process of its own is for |
 
 A tab is shown before any extension is set up for a new editor: that happens after its first picture. A tab that was open keeps its
@@ -71,38 +71,38 @@ type Extension = {
   readonly setup: (host: EditorHost) => void;
 };
 
-/** What an extension is given of one editor. */
-interface EditorHost {
+/** What an extension is given of one editor: an object of functions, as Velt refuses `host.follow(() => host.edit(…))` for a method. */
+type EditorHost = {
   /** To read only: `version`, `uri`, `language`, `length`, `lineCount`, `line`, `slice`, `startOf`, `lineAt`, `positionAt`. */
   readonly text: ReadText;
   /** The main caret and its selection. */
-  readonly chosen: Stretch;
-  /** False, and nothing is done: the text is another than at `version`, or can't be written in. `joined`: more of the step before. */
-  edit(edits: readonly Edit[], version: i64, joined?: bool): bool;
-  select(from: i64, to: i64): void;
+  readonly chosen: () => Selected;
+  /** False, and nothing is done: the text is another than at `version`, or can't be written in. A step of its own for undo. */
+  readonly edit: (edits: readonly Edit[], version: i64) => bool;
+  readonly select: (from: i64, to: i64) => void;
 
   /** Holds these letters, to put others there again and again, as a colour's field does. All of it is one step for undo. */
-  grip(from: i64, to: i64): Grip;
+  readonly grip: (from: i64, to: i64) => Grip;
 
   /**
    * After the picture that shows it, once however much happened: the text is another, or the carets are elsewhere. Not for its own
    * edits alone.
    */
-  follow(told: (what: Followed) => void): void;
+  readonly follow: (told: (what: Followed) => void) => void;
   /** Draws over the text. */
-  layer(layer: Layer): void;
-  commands(all: readonly EditorCommand[]): void;
+  readonly layer: (layer: Layer) => void;
+  readonly commands: (all: readonly EditorCommand[]) => void;
   /** Asked for the lines in sight and some beside them. */
-  places(from: Asks<InText>): void;
-  problems(from: Asks<Problem>): void;
-  cards(from: Asks<Card>): void;
-  offers(from: Asks<Offer>, options?: OfferOptions): void;
+  readonly places: (from: Asks<InText>) => void;
+  readonly problems: (from: Asks<Problem>) => void;
+  readonly cards: (from: Asks<Card>) => void;
+  readonly offers: (from: Asks<Offer>, options?: OfferOptions) => void;
   /** Ask again: what the answers hang on is another, though the text isn't. */
-  again(): void;
+  readonly again: () => void;
 
-  onEnd(undo: () => void): void;
-  readonly over: bool;
-}
+  readonly onEnd: (undo: () => void) => void;
+  readonly over: () => bool;
+};
 ```
 
 ```ts
@@ -416,11 +416,11 @@ build, and an `Editor` or a document inside a `signal`, which is known to fail: 
 
 Each a pull request of its own, measured before and after.
 
-1. The host, `After`, `Round`, and what catches; the app's one extension moved over. Measured.
-2. Places in the text, with a swatch and a number to drag as test extensions. Measured.
+1. The host, `After` and what catches; the app's one extension moved over; the troubled ones in the status bar. Measured.
+2. `Round`, and places in the text, with a swatch and a number to drag as test extensions. Measured.
 3. Problems with their marks, the count and the commands; cards.
 4. Offers and the list, with a provider in the tests that answers late.
-5. `where`, `bench.chosen`, `bench.edit`.
+5. `where`, `bench.chosen`, `bench.edit`, and documents for the app's plugins.
 6. Tabs with a kind, `OpenDocument`, `View`: a piece of its own.
 
 Language servers come after these, as a plugin.
