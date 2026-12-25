@@ -33,8 +33,8 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 | The compiler ends with "VIR verification failed" when a file imports from a module by `import type` alone, and that module takes a value from one with a constant made by a spread (`["x", ...FEW]`). | Such a file doesn't import from "velvet" by type alone: `piecesOf` is in tune's `insert.velt` for that. | velt #6804 |
 | An object of a class given where an object type is wanted ("expected Read, found Known") compiles in one program and is refused in another, by what else is in it. The refusal is meant. | A literal with the fields: `{ tags: known.tags, code: known.code }`. | velt #5160 |
 | As soon as one caller in the program passes a function that can throw, all who pass one that can't give it an adapter on the heap, one at each call: `sender.update(…, look)` took a block of memory for each update. | Core's `heard.velt` catches inside the function it passes, and throws after the call. | velt #6778 |
-| What can be reached by name from an object that is somewhere an `any` changes how its types are kept in the whole program: a public getter that led from `Stage` to a `Map` made every loop over any map take a block of memory. | `Stage` keeps its `Hearing` to itself. | not yet |
 | What more is in a program can change how the rest of it is compiled: which small functions are put inline, and with that how often it takes memory. With the kit's `Table`, on a page without one, each control took two blocks more to be drawn again (`packages/heapcount/tests/controls.test.velt`: a checkbox 131 for 129). Another type in it took them away, and `TreeView` brought them back. | Its three limits for that are 2 higher. | no: no small program |
+| Once `forEach` is called on an `any` somewhere, and an object becomes an `any` whose type leads to a `Map` or a `Set` by names that can be read from outside, every `for … of` over any map or set in the whole program takes a block of memory, one a loop. Core always has the first: reactive's `contents.velt` reads what is in a map that way, and by `keys()`, `entries()` or `next()` it is the same; `for … of` and `Array.from` don't take an `any`. For the second a public getter from `Stage` to a `Map` was enough, and so was a component's prop that is a function with a `Set` as its parameter, which nobody need call. In the same programs an object written out as a field of another in a call, `begin({ clear: { r, g, b, a } })`, was on the heap too: found by a debugger, the reason isn't known. | `Stage` keeps its `Hearing` to itself. What scrolls is a list beside its map (`Scrollers`), as each picture and `stage.due` go through it; scene3d's passes share one constant. heapcount's `with-kit` hears of both. | the loops: mended by velt #6842, with the next pin |
 
 Not filed, because no small program shows it yet:
 
@@ -47,7 +47,7 @@ Costly: a `Map` as a field of a class that components share (`defineInjectable`,
 map, and many a class, of the whole program with the checks for a Proxy that may stand in for it. With one in tooltip.velt's
 `Group`, `apps/hello` grew from 2.8 to 4.5 million lines of VIR, and one method of the 3D engine, which has nothing to do
 with it, from 168 to 2,685 lines. With a list in its place all is as before. By which way the map gets there isn't known:
-keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.test.velt` hears of it: a warm
+keeping the value itself out of `any` and `object` changed nothing. heapcount's `frames.velt` hears of it: a warm
 picture takes memory then.
 
 Costly: a spread of one `Style` over another. Something in our programs may be a Proxy (what a signal holds), whose `get` may
@@ -56,8 +56,8 @@ The kit's `over`, 20 lines, was 9.3 MB of the gallery by Cranelift, and `viewOf`
 with a field or two after it is still 1.4 to 2.0 MB (velt #6744). So `overlaid` in core lays one over another field by field, in
 one place, and the kit uses that.
 
-Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's tests as one
-package, never file by file):
+Costly, and decided for the whole program, so a package's own tests may not show it (run heapcount's
+`all.test.velt` whole, never with fewer files in it):
 
 - **A `[f64, f64]` that a function returns is on the heap** in a program that writes to one somewhere, or casts an `any`
   to a type with one in it, as core does with props (velt #5970). Code that runs in each picture returns a `struct`.

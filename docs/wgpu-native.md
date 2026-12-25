@@ -56,6 +56,14 @@ seen only by the memory: no function of wgpu-native tells the size of its blocks
 fails when an empty window holds more than 40 MB of the card's memory. To see it fail, name the makers' library in
 `VELVET_WGPU_LIB`. No check runs it; it is for whoever compares a round with the last one, and for a new wgpu-native.
 
+## What it means for tests of memory
+
+A test that wants to see that nothing is left can't ask the card. wgpu's allocator (gpu-allocator 0.28) always keeps the last of
+the blocks that many things share, though it is empty, and each new block is twice the size of the one before, up to a limit. With
+small blocks the one it keeps is therefore 8 or 16 MB, whichever empties last. On Windows a city of `apps/neon` with its people,
+made and ended five times, left 248, 257, 248, 257 and 248 MB. The makers' library left 433 MB each time, as its blocks for the
+card are all of one size. So such tests run with `VELVET_GPU=none`, which counts each buffer and texture to the byte.
+
 ## When it goes
 
 With the makers' next release that has #619: `fetch-native.sh` takes theirs on every system again, and `scripts/wgpu-native/` and
