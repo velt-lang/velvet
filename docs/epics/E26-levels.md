@@ -326,6 +326,27 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 - **A saved game is the book as a file,** written as `persist` writes: a new file that takes the old one's name (step 6). What the
   game's own code has to keep stands beside it under a name of its own.
 
+- **Built so far** (`plan.world` and `openShipped`; a level that is opened whole has no book, and a small game that wants one takes
+  `world` and looks infinitely far):
+
+  ```ts
+  const book = saved == null ? new Book() : Book.from(saved);
+  const level = plan.world(game, { ground, book, clock: () => game.seconds });
+  level.book.set(door, "open", true);     // near or far
+  level.book.remove(tree);                // for good, and what hangs on it
+  level.keep();                           // what stands here now has become
+  save(level.book.text);
+  ```
+
+  - A kind says `keep: (placed, values) => values`, for `many` with the number before `values`. It is asked when a cell goes, when what
+    stands once for all cells is made anew, and by `level.keep()`. `ages: true` and `whole` are said beside it.
+  - What the game writes of a thing that is there reaches it in the next picture: by the kind's `change`, or it is made anew with what
+    hangs on it, and with those it was made together with. All of these keep what has become of them. What the game writes counts over
+    what the thing itself would keep.
+  - `restore(link)`: as the level says, whatever has become of the thing. `remove` and `restore` are the two that forget.
+  - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
+  - **Not yet:** saving and reading as a file, `version` and `from` (step 6); entries of sown things, `at` and its companions, `added`.
+
 ### The book's form
 
 Games are saved with it, so these words stay what they are:
