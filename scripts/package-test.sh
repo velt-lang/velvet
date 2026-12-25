@@ -38,6 +38,7 @@ all() {
   packs 2.35 libm.so.6 "" "$version"; is "a good one is packed" 0 'One-1.0.0-linux-x86_64.tar.gz'
   tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/one.desktop > "$work/said" 2>&1
   is "and says what it opens" 0 '^MimeType=audio/x-wav;$'
+  packs 2.35 libm.so.6 "" "$version-small-blocks"; is "so is one with our own build of the graphics library" 0 'One-1.0.0-linux-x86_64.tar.gz'
   packs 2.36 libm.so.6 "" "$version"; is "one for newer systems isn't" 1 'needs glibc 2.36'
   packs 2.35 libm.so.6 "" "$version" 2.38; is "nor one whose graphics library is" 1 'libwgpu_native.so needs glibc 2.38'
   packs 2.35 libsome.so.1 "" "$version"; is "one with a library that may be missing isn't" 1 'may not have: libsome.so.1'
@@ -62,5 +63,6 @@ without linux.sh 'glibc=2.35' 'glibc=2.40'
 without linux.sh '|| return 0' '; return 0'
 without linux.sh 'names_no_folder' ':'
 without linux.sh 'm4a) ;;' 'm4a) types+="audio/mp4;" ;;'
+without common.sh '%-small-blocks' ''
 without common.sh '[ "$has" = "$made" ]' 'true'
 exit $missed
