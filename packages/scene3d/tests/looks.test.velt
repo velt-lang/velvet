@@ -1,0 +1,139 @@
+// scene3d: the numbers that say what kind of pipeline draws something, and the batches made by them.
+
+import { describe, expect, it } from "velt/test";
+import { Batches } from "../src/batches";
+import { Look, lookOf, shaderIn } from "../src/material";
+import { casterLook } from "../src/surfaces";
+import { Material, Shader } from "../src/lib";
+import { Random } from "./random";
+
+const BITS: i64[] = [
+  Look.Blend,
+  Look.Holes,
+  Look.BothSides,
+  Look.Maps,
+  Look.Mirrored,
+  Look.Adds,
+  Look.Bones,
+  Look.Unlit,
+  Look.OpenMap,
+  Look.GlowMap,
+  Look.Own,
+];
+
+describe("a look", () => {
+  it("has a bit of its own for each thing, and none where the shader's number is", () => {
+    // (A new one goes into the list above.)
+    expect(Object.keys(Look).length).toBe(BITS.length);
+    let all: i64 = 0;
+    for (const bit of BITS) {
+      expect(bit > 0 && (bit & (bit - 1)) === 0).toBe(true);
+      expect(all & bit).toBe(0);
+      expect(lookOf(255) & bit).toBe(0);
+      all |= bit;
+    }
+  });
+
+  it("knows its shader, whatever else is said", () => {
+    const all = BITS.reduce((a, b) => a | b, 0 as i64);
+    for (const n of [0, 1, 127, 128, 255] as i64[]) {
+      expect(shaderIn(lookOf(n) | all)).toBe(n);
+      expect(shaderIn(lookOf(n))).toBe(n);
+      // And with bits above the shader's.
+      expect(shaderIn(lookOf(n) | 4294967296)).toBe(n);
+    }
+  });
+});
+
+/** As many shaders as a program can have; the last of them. */
+function all255(): Shader {
+  let last = new Shader({ name: "0", surface: surfaceOf(0) });
+  for (let i: i64 = 1; i < 255; i++) {
+    last = new Shader({ name: `${i}`, surface: surfaceOf(i) });
+  }
+  return last;
+}
+
+function surfaceOf(i: i64): string {
+  return `fn surface(s: Surface, p: Pixel, my: Values) -> Surface { var o = s; o.metalness = ${i}.0; return o; }`;
+}
+
+const LAST = all255();
+
+describe("a shadow's look", () => {
+  it("has of the app's shader what it needs, and nothing of what lies above", () => {
+    const high: i64 = 4294967296;
+    const seen = lookOf(255) | Look.Own | Look.Holes | Look.Maps | Look.Unlit | high;
+    // (That shader says where holes are.)
+    expect(casterLook(seen)).toBe(lookOf(255) | Look.Own | Look.Holes | Look.Maps);
+    expect(casterLook(Look.Unlit | Look.Bones | high)).toBe(Look.Bones);
+  });
+});
+
+describe("batches", () => {
+  it("know the last shader that a program can have", () => {
+    expect(LAST.number).toBe(255);
+    const { look } = new Material({ shader: LAST, alphaTest: 0.5, doubleSided: true });
+    expect(look).toBe(lookOf(255) | Look.Holes | Look.BothSides);
+    expect(() => new Shader({ name: "one more", surface: surfaceOf(300) })).toThrow("255");
+    const batches = new Batches();
+    batches.use(0, look, 0);
+    expect(batches.own && !batches.timed).toBe(true);
+  });
+
+  it("are told apart by 2,000 looks and more, and lie in their order", () => {
+    const [batches, r] = [new Batches(), new Random(11)];
+    const looks: i64[] = [];
+    const numbers: i32[] = [];
+    for (let i: i64 = 0; i < 2000; i++) {
+      // Any bits at all, up to the highest that a number has.
+      const look = (r.index(1 << 31) << 31) | i;
+      looks.push(look);
+      numbers.push(batches.use((i % 7) as i32, look, (i % 5) as i32));
+    }
+    expect(new Set<i32>(numbers).size).toBe(2000);
+    for (const [i, look] of looks.entries()) {
+      // The same again is the same batch, and one with another shape isn't.
+      expect(batches.use((i % 7) as i32, look, (i % 5) as i32)).toBe(numbers[i]);
+    }
+    expect(batches.use(8, looks[0], 0) === numbers[0]).toBe(false);
+    const { order, look } = batches;
+    expect(order.length).toBe(2001);
+    let wrong = 0;
+    for (let i: i64 = 1; i < (order.length as i64); i++) {
+      wrong += look[order[i - 1]] > look[order[i]] ? 1 : 0;
+    }
+    expect(wrong).toBe(0);
+  });
+
+  it("lie by look, then by images, then by shape", () => {
+    const batches = new Batches();
+    const high: i64 = lookOf(255) | Look.Maps;
+    for (const [shape, look, images] of [
+      [3, high, 1],
+      [2, high, 2],
+      [1, Look.Maps, 9],
+      [5, high, 1],
+      [9, 0, 4],
+    ] as [i64, i64, i64][]) {
+      batches.use(shape as i32, look, images as i32);
+    }
+    // (Without images whose they would be isn't asked.)
+    const told = batches.order.map((b) => `${batches.geometry[b]}/${batches.images[b]}`);
+    expect(told.join(" ")).toBe("9/-1 1/9 3/1 5/1 2/2");
+  });
+
+  it("go with their last object, and come back", () => {
+    const batches = new Batches();
+    const look = lookOf(200) | Look.Own;
+    const a = batches.use(1, look, 1);
+    batches.use(1, look, 1);
+    batches.use(1, 0, 1);
+    batches.drop(a);
+    expect(batches.order.length).toBe(2);
+    batches.drop(a);
+    expect(batches.order.length).toBe(1);
+    batches.use(1, look, 1);
+    expect(batches.order.length).toBe(2);
+  });
+});
