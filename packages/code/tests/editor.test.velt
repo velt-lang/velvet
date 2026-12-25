@@ -1,0 +1,269 @@
+// code: an editor as one uses it: keys, the mouse, the wheel, the clipboard, an input method, and what a screen reader hears.
+
+import { Mods, PointerButton, Stage } from "velvet-core";
+import { EditCommand } from "velvet-platform";
+import { describe, expect, it } from "velt/test";
+import { CodeDocument, CodeEditor, Typeface } from "../src/lib";
+
+const [WIDE, HIGH] = [400.0, 200.0];
+/** A row is 20 points high. */
+const TYPE = new Typeface({ size: 13.0, lineHeight: 20.0 });
+const A = TYPE.advance;
+
+/** An editor in a window whose clock stands still, and what is on its clipboard. */
+class Desk {
+  readonly document: CodeDocument;
+  readonly stage: Stage;
+  readonly board: string[] = [""];
+  readonly time: f64[] = [0.0];
+
+  constructor(text: string, options: { wordWrap?: bool; readOnly?: bool } = {}) {
+    const document = new CodeDocument(text);
+    this.document = document;
+    this.stage = new Stage(WIDE, HIGH, 2.0, () => (
+      <view style={{ width: WIDE, height: HIGH }}>
+        <CodeEditor
+          document={document}
+          type={TYPE}
+          wordWrap={options.wordWrap}
+          readOnly={options.readOnly}
+          autoFocus
+        />
+      </view>
+    ));
+    const [board, time] = [this.board, this.time];
+    this.stage.clock = () => time[0];
+    this.stage.clipboard = {
+      set: (text) => {
+        board[0] = text;
+      },
+      ask: () => board[0],
+    };
+    this.stage.frame();
+    this.stage.frame();
+  }
+
+  /** Commands one after the other; what isn't one is typed: "'x". */
+  keys(all: string): void {
+    for (const k of all.split(" ")) {
+      if (k.startsWith("'")) {
+        this.stage.text(k.slice(1));
+      } else {
+        this.stage.edit(k as EditCommand);
+      }
+      this.stage.frame();
+    }
+  }
+
+  /** The line numbers' width in letters: their digits, 3 at least, and the room around them. */
+  get gutter(): f64 {
+    return Math.max(3.0, `${this.document.lineCount}`.length as f64) + 4.0;
+  }
+
+  /** The window's point before letter `column` in the row `row` from the top. */
+  at(row: f64, column: f64): { x: f64; y: f64 } {
+    return { x: (this.gutter + column) * A + 0.5, y: row * 20.0 + 10.0 };
+  }
+
+  press(
+    row: f64,
+    column: f64,
+    mods: i32 = 0,
+    clicks: i32 = 1,
+    button: i32 = PointerButton.Main,
+  ): void {
+    const { x, y } = this.at(row, column);
+    this.stage.pointerMoved(x, y, mods);
+    this.stage.pointerButton(true, x, y, mods, button, clicks);
+    this.stage.frame();
+  }
+
+  lift(row: f64, column: f64, mods: i32 = 0, button: i32 = PointerButton.Main): void {
+    const { x, y } = this.at(row, column);
+    this.stage.pointerMoved(x, y, mods);
+    this.stage.frame();
+    this.stage.pointerButton(false, x, y, mods, button, 1);
+    this.stage.frame();
+  }
+
+  wheel(by: f64): void {
+    const _ = this.stage.scrolled({
+      x: 200.0,
+      y: 100.0,
+      dx: 0.0,
+      dy: -by,
+      precise: true,
+      phase: "wheel",
+      mods: 0,
+      time: this.time[0],
+    });
+    this.stage.frame();
+  }
+
+  /** The caret in the window, in rows and columns; "": out of view. */
+  get caret(): string {
+    const r = this.stage.textInput?.rect;
+    return r === undefined ? "" : `${Math.round(r.y / 20.0)}:${Math.round(r.x / A - this.gutter)}`;
+  }
+}
+
+describe("CodeEditor", () => {
+  it("types, breaks lines with their indent, and takes it back", () => {
+    const d = new Desk("  if (a) {");
+    d.keys("documentEnd newline tab 'b newline '}");
+    expect(d.document.text).toBe("  if (a) {\n    b\n    }");
+    d.keys("deleteBack deleteBack '}");
+    expect(d.document.text).toBe("  if (a) {\n    b\n  }");
+    d.keys("undo undo undo undo undo undo undo undo");
+    expect(d.document.text).toBe("  if (a) {");
+    d.stage.dispose();
+  });
+
+  it("goes up and down to the column it came from, and Home to the text first", () => {
+    const d = new Desk("  a long line\n\n  another one");
+    d.keys("documentStart lineEnd down down");
+    expect(d.caret).toBe("2:13");
+    d.keys("lineStart");
+    expect(d.caret).toBe("2:2");
+    d.keys("lineStart");
+    expect(d.caret).toBe("2:0");
+    d.keys("wordRight selectWordRight '-");
+    expect(d.document.line(2)).toBe("  another-");
+    d.stage.dispose();
+  });
+
+  it("copies and cuts whole lines where nothing is selected, and pastes them above", () => {
+    const d = new Desk("one\ntwo\nthree");
+    d.keys("documentStart right copy down paste");
+    expect(d.document.text).toBe("one\none\ntwo\nthree");
+    expect(d.board[0]).toBe("one\n");
+    expect(d.caret).toBe("2:1");
+    d.keys("documentEnd cut");
+    expect(d.document.text).toBe("one\none\ntwo");
+    d.keys("documentStart selectWordRight copy documentEnd paste");
+    expect(d.document.text).toBe("one\none\ntwoone");
+    d.stage.dispose();
+  });
+
+  it("selects by letters, words and lines with the mouse", () => {
+    const d = new Desk("one two\nthree four\nfive");
+    d.press(0.0, 1.0);
+    d.lift(1.0, 2.0);
+    d.keys("copy");
+    expect(d.board[0]).toBe("ne two\nth");
+    d.press(1.0, 7.0, 0, 2);
+    d.lift(0.0, 5.0);
+    d.keys("copy");
+    expect(d.board[0]).toBe("two\nthree four");
+    d.press(1.0, 3.0, 0, 3);
+    d.lift(1.0, 3.0);
+    d.keys("copy");
+    expect(d.board[0]).toBe("three four\n");
+    d.press(0.0, 3.0);
+    d.lift(0.0, 3.0);
+    d.press(2.0, 2.0, Mods.Shift);
+    d.lift(2.0, 2.0, Mods.Shift);
+    d.keys("copy");
+    expect(d.board[0]).toBe(" two\nthree four\nfi");
+    d.stage.dispose();
+  });
+
+  it("has more carets with Alt, and a block with Shift and Alt; Escape leaves one", () => {
+    const d = new Desk("aaaa\nbbbb\ncc\ndddd");
+    d.press(0.0, 1.0);
+    d.lift(0.0, 1.0);
+    d.press(1.0, 2.0, Mods.Alt);
+    d.lift(1.0, 2.0, Mods.Alt);
+    d.keys("'-");
+    expect(d.document.text).toBe("a-aaa\nbb-bb\ncc\ndddd");
+    d.keys("cancel '+");
+    expect(d.document.text).toBe("a-aaa\nbb-+bb\ncc\ndddd");
+    d.press(0.0, 3.0, 0, 1, PointerButton.Middle);
+    d.lift(3.0, 4.0, 0, PointerButton.Middle);
+    d.keys("deleteBack");
+    expect(d.document.text).toBe("a-aa\nbb-bb\ncc\nddd");
+    d.stage.dispose();
+  });
+
+  it("scrolls, and brings the caret back into view when one types", () => {
+    const d = new Desk("line\n".repeat(1000));
+    d.keys("documentStart");
+    d.wheel(1000.0);
+    expect(d.caret).toBe("");
+    d.press(3.0, 2.0);
+    d.lift(3.0, 2.0);
+    d.keys("'X");
+    expect(d.document.line(53)).toBe("liXne");
+    expect(d.caret).toBe("3:3");
+    d.keys("documentStart");
+    expect(d.caret).toBe("0:0");
+    d.keys("pageDown");
+    expect(d.caret).toBe("9:0");
+    d.keys("documentEnd");
+    expect(d.caret).toBe("9:0");
+    // The last line goes up to the top, no further.
+    d.wheel(90000.0);
+    expect(d.caret).toBe("0:0");
+    d.stage.dispose();
+  });
+
+  it("keeps what is in view where it is when lines come or go above it", () => {
+    const d = new Desk("line\n".repeat(1000));
+    d.wheel(1000.0);
+    d.press(3.0, 2.0);
+    d.lift(3.0, 2.0);
+    const _ = d.document.edit([{ from: 0, to: 0, text: "new\nnew\n" }]);
+    d.stage.frame();
+    expect(d.caret).toBe("3:2");
+    d.keys("'X");
+    expect(d.document.line(55)).toBe("liXne");
+    d.stage.dispose();
+  });
+
+  it("goes by rows where lines are wrapped", () => {
+    const d = new Desk(`${"word ".repeat(20)}\nend`, { wordWrap: true });
+    d.keys("documentStart down down right");
+    expect(d.caret).toBe("2:1");
+    d.keys("lineEnd");
+    expect(d.caret.startsWith("2:")).toBe(true);
+    d.keys("lineStart");
+    expect(d.caret).toBe("2:0");
+    d.keys("documentEnd");
+    expect(d.caret).toBe("3:3");
+    d.stage.dispose();
+  });
+
+  it("shows what an input method composes, and writes it once it is done", () => {
+    const d = new Desk("ab");
+    d.keys("documentStart right");
+    d.stage.compose("´", { start: 1, end: 1 });
+    d.stage.frame();
+    expect(d.caret).toBe("0:2");
+    expect(d.document.text).toBe("ab");
+    d.stage.text("é");
+    d.stage.frame();
+    expect(d.document.text).toBe("aéb");
+    d.stage.compose("ni", { start: 2, end: 2 });
+    d.keys("right");
+    expect(d.document.text).toBe("aénib");
+    d.stage.dispose();
+  });
+
+  it("writes nothing when it is read only, but copies", () => {
+    const d = new Desk("ab", { readOnly: true });
+    d.keys("documentEnd 'x deleteBack newline tab paste cut undo");
+    expect(d.document.text).toBe("ab");
+    expect(d.board[0]).toBe("ab\n");
+    d.stage.dispose();
+  });
+
+  it("tells a screen reader the lines in view and the caret's", () => {
+    const d = new Desk("line\n".repeat(1000));
+    d.keys("documentEnd documentStart");
+    d.wheel(1000.0);
+    const heard = d.stage.heard();
+    expect(heard.includes("textbox \"Editor\"")).toBe(true);
+    expect(heard.length < 400).toBe(true);
+    d.stage.dispose();
+  });
+});
