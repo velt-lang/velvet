@@ -1,0 +1,213 @@
+// lsp: a session with a real server, Velt's own, on a small project in a folder of its own.
+import { existsSync, mkdirSync, rmSync, realpathSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { execSync } from "velt/process/child";
+import { describe, expect, it } from "velt/test";
+import {
+  Diagnostic,
+  LspError,
+  pathToUri,
+  Position,
+  Published,
+  Range,
+  sameUri,
+  Session,
+} from "../src/lib";
+import { crash, runs } from "./running";
+import { until } from "./scripted";
+
+const MANIFEST = `import type { Package } from "velt/package";
+
+export const pkg: Package = { name: "small", version: "0.1.0" };
+`;
+const OTHER = `/** Twice \`n\`. */
+export function double(n: i64): i64 {
+  return n * 2;
+}
+`;
+const MAIN = `import { double } from "./other";
+
+function sizeOf(name: string, n: i64): i64 {
+  return double(n) + (name.length as i64);
+}
+
+const face = "😀"; const size = sizeOf(face, 2);
+console.log(face, size);
+`;
+
+/** Where the `n`-th `word` begins, and `by` further. */
+function placeOf(text: string, word: string, n: i64 = 0, by: i64 = 0): Position {
+  let at = text.indexOf(word) as i64;
+  for (let i: i64 = 0; i < n; i++) {
+    at = text.indexOf(word, at + 1) as i64;
+  }
+  const before = text.slice(0, at).split("\n");
+  return {
+    line: before.length as i64 - 1,
+    character: (before[before.length - 1].length as i64) + by,
+  };
+}
+
+function hasVelt(): bool {
+  try {
+    return execSync("velt", ["--version"]).code === 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** The project's folder, made new. */
+function project(): string {
+  const folder = `${realpathSync(tmpdir())}/velvet-lsp-${pid()}`;
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(`${folder}/src`, { recursive: true });
+  writeFileSync(`${folder}/package.velt`, MANIFEST);
+  writeFileSync(`${folder}/src/other.velt`, OTHER);
+  writeFileSync(`${folder}/src/main.velt`, MAIN);
+  return folder;
+}
+
+const errors = (all: readonly Diagnostic[]): string[] => all
+  .filter((d) => d.severity === "error")
+  .map((d) => d.message);
+
+describe("velt lsp", () => {
+  it("is started, asked, told of changes, killed, started again and ended", async () => {
+    if (!hasVelt()) {
+      console.log(
+        "did nothing (no velt) is started, asked, told of changes, killed, started again and ended",
+      );
+      return;
+    }
+    const folder = project();
+    const uri = pathToUri(`${folder}/src/main.velt`);
+    const states: string[] = [];
+    const published: Published[] = [];
+    let text = MAIN;
+    const session = new Session({
+      server: { program: "velt", args: ["lsp"], cwd: folder },
+      folders: [{ uri: pathToUri(folder), name: "small" }],
+      restartPause: 1,
+      onState: (state) => {
+        states.push(state);
+      },
+      onPublished: (p) => {
+        published.push(p);
+      },
+      onWatch: (_) => {},
+    });
+    /** What was said last of the text as it is now. */
+    const now = async (): Promise<Published> => {
+      const version = session.version(uri);
+      const fits = (p: Published): bool => p.uri === uri && p.version === version;
+      await until("diagnostics", () => published.some(fits));
+      const all = published.filter(fits);
+      return all[all.length - 1];
+    };
+    try {
+      session.start();
+      session.open(uri, "velt", () => text);
+      expect(await session.ready()).toBe(true);
+      expect(session.triggers.completion.includes(".")).toBe(true);
+      expect(errors((await now()).diagnostics)).toEqual([]);
+      await until("it wants to hear of files", () => session.watches.length > 0);
+
+      const hover = await session.hover(uri, placeOf(text, "sizeOf", 1, 1));
+      expect(hover!.contents.text.includes("sizeOf")).toBe(true);
+      const [there] = await session.definition(uri, placeOf(text, "double", 1));
+      expect(sameUri(there.uri, pathToUri(`${folder}/src/other.velt`))).toBe(true);
+      expect(there.range.start).toEqual(placeOf(OTHER, "double"));
+      // Behind the emoji, which counts two.
+      const highlights = await session.highlights(uri, placeOf(text, "size "));
+      expect(highlights.map((h) => h.range.start)).toEqual([
+        placeOf(text, "size "),
+        placeOf(text, "size)"),
+      ]);
+      const references = await session.references(uri, placeOf(text, "double", 1));
+      expect(references.filter((r) => r.uri === uri).length).toBe(2);
+      const help = await session.signatureHelp(uri, placeOf(text, ", 2", 0, 2));
+      expect(help!.signatures[help!.active].label.includes("sizeOf")).toBe(true);
+      expect(help!.parameter).toBe(1);
+      const symbols = await session.documentSymbols(uri);
+      expect(symbols.some((s) => s.name === "sizeOf" && s.kind === "function")).toBe(true);
+      const named = await session.workspaceSymbols("double");
+      expect(named.some((s) => s.name === "double")).toBe(true);
+      const all: Range = { start: { line: 0, character: 0 }, end: { line: 8, character: 0 } };
+      const hints = await session.inlayHints(uri, all);
+      expect(hints.length > 0).toBe(true);
+      const tokens = await session.semanticTokens(uri);
+      const types = session.legend.types;
+      const at = placeOf(text, "sizeOf", 1);
+      const token = tokens.find((t) => t.line === at.line && t.start === at.character)!;
+      expect(`${types[token.type]} ${token.length}`).toBe("function 6");
+      expect((await session.semanticTokensIn(uri, all)).length).toBe(tokens.length);
+      // This server has no such things, and isn't asked.
+      expect(await session.foldingRanges(uri)).toEqual([]);
+      expect(await session.declaration(uri, at)).toEqual([]);
+
+      const rename = await session.rename(uri, placeOf(text, "double", 1), "twice");
+      const edits = rename!.steps.map((s) => `${s.uri.split("/").pop()!} ${s.edits.length}`);
+      expect(edits.sort().join()).toBe("main.velt 2,other.velt 1");
+      let why = "";
+      try {
+        await session.rename(uri, placeOf(text, "double", 1), "1 2");
+      } catch (e) {
+        why = (e as LspError).reason;
+      }
+      expect(why).toBe("server");
+
+      // What is typed is known before the next question.
+      // (In place of the last line: behind it the server knows no members.)
+      text = MAIN.replace("console.log(face, size);\n", "face.");
+      session.change(uri, [{ range: null, text }]);
+      const list = await session.completion(uri, placeOf(text, "face.", 0, 5), {
+        trigger: "character",
+        character: ".",
+      });
+      const item = list.items.find((i) => i.label.startsWith("toUpperCase"));
+      expect(item === undefined).toBe(false);
+      expect((await session.resolveCompletion(item!)).documentation === null).toBe(false);
+      expect(list.version).toBe(2);
+
+      text = MAIN.replace("(face, 2)", '(face,   "two")');
+      session.change(uri, [{ range: null, text }]);
+      const wrong = await now();
+      expect(errors(wrong.diagnostics).length).toBe(1);
+      expect(wrong.diagnostics[0].range.start).toEqual(placeOf(text, '"two"'));
+      await session.codeActions(uri, wrong.diagnostics[0].range, wrong.diagnostics);
+      const layout = await session.formatting(uri, { tabSize: 2, insertSpaces: true });
+      expect(layout.length).toBe(1);
+      expect(layout[0].text.includes('(face, "two")')).toBe(true);
+      text = MAIN;
+      session.change(uri, [{ range: null, text }]);
+      const again = await session.semanticTokens(uri);
+      expect(again).toEqual(tokens);
+      expect(errors((await now()).diagnostics)).toEqual([]);
+
+      // It is killed, and the next one knows the text all the same.
+      const first = session.pid!;
+      crash(first);
+      await until("another server", () => session.state === "ready" && session.pid !== first);
+      expect((await session.hover(uri, placeOf(text, "sizeOf", 1, 1)))!.contents.text).toBe(
+        hover!.contents.text,
+      );
+
+      session.saved(uri);
+      session.close(uri);
+      await until("the last word on the text", () => {
+        const last = published[published.length - 1];
+        return last.uri === uri && last.diagnostics.length === 0 && last.version === null;
+      });
+      const second = session.pid!;
+      await session.stop();
+      expect(states).toEqual(["starting", "ready", "starting", "ready", "stopped"]);
+      expect(runs(second)).toBe(false);
+      expect(session.pid).toBeNull();
+    } finally {
+      await session.stop();
+      rmSync(folder, { recursive: true, force: true });
+      expect(existsSync(folder)).toBe(false);
+    }
+  });
+});

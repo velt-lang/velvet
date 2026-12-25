@@ -1,0 +1,241 @@
+// lsp: questions find their answers, whatever the order, and nothing that a server sends ends the program.
+import { AbortController } from "velt/task";
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Answer, Connection, Host, Reply } from "../src/connection";
+import { LspError } from "../src/errors";
+import { framed } from "../src/framing";
+import { Published } from "../src/types/action";
+import { TransportWire } from "../src/wire";
+import { Scripted, until } from "./scripted";
+
+class Heard implements Host {
+  readonly all: string[] = [];
+  readonly published: Published[] = [];
+
+  heard(method: string, params: JsonValue | null, published: Published | null): void {
+    this.all.push(`${method} ${params?.stringify() ?? "-"}`);
+    if (published !== null) {
+      this.published.push(published);
+    }
+  }
+
+  async asked(method: string, params: JsonValue | null): Promise<Reply> {
+    if (method === "slow") {
+      await until("something was heard", () => this.all.length > 0);
+    }
+    return method === "no"
+      ? { value: null, error: "never", code: -5 }
+      : { value: params, error: "", code: 0 };
+  }
+
+  troubled(text: string): void {
+    this.all.push(`trouble: ${text}`);
+  }
+}
+
+type Set = { server: Scripted; connection: Connection; heard: Heard; listening: Promise<void> };
+
+function set(): Set {
+  const [server, heard] = [new Scripted(), new Heard()];
+  const connection = new Connection(new TransportWire(server), heard);
+  return { server, connection, heard, listening: connection.listen() };
+}
+
+async function over(s: Set): Promise<void> {
+  await s.connection.close(5000);
+  await s.listening;
+  await until("the transport is closed", () => s.server.closed);
+}
+
+/** What the answer is, or why there is none. */
+async function outcome(asked: Promise<Answer, Error>): Promise<string> {
+  try {
+    return (await asked).value?.stringify() ?? "null";
+  } catch (e) {
+    return e instanceof LspError ? `${e.reason} ${e.code} ${e.message}` : (e as Error).name;
+  }
+}
+
+const params = (text: string): JsonValue => JSON.parseValue(text);
+
+describe("a question", () => {
+  it("gets its own answer, in whatever order they come", async () => {
+    const s = set();
+    const all = ["a", "b", "c"].map((m) => outcome(s.connection.request(m, null, 5000, null)));
+    await s.server.last("c");
+    for (const m of ["c", "a", "b"]) {
+      const { id } = await s.server.last(m);
+      s.server.answer(id, `"to ${m}"`);
+    }
+    expect(await Promise.all(all)).toEqual(['"to a"', '"to b"', '"to c"']);
+    await over(s);
+  });
+
+  it("goes out with what it asks, in UTF-8", async () => {
+    const s = set();
+    s.server.answers.set("a", '"€😀"');
+    expect(await outcome(s.connection.request("a", params('{"x":"ö"}'), 5000, null))).toBe('"€😀"');
+    const got = await s.server.last("a");
+    expect(got.all.get("jsonrpc")!.asString()).toBe("2.0");
+    expect(got.params!.stringify()).toBe('{"x":"ö"}');
+    await over(s);
+  });
+
+  it("says why there is no answer", async () => {
+    const s = set();
+    s.server.answers.set("a", "!-7 broken");
+    s.server.answers.set("b", "!-32801 changed");
+    s.server.answers.set("c", "!-32802 busy");
+    expect(await outcome(s.connection.request("a", null, 5000, null))).toBe("server -7 a: broken");
+    expect(await outcome(s.connection.request("b", null, 5000, null))).toBe(
+      "stale -32801 b: changed",
+    );
+    expect(await outcome(s.connection.request("c", null, 5000, null))).toBe(
+      "cancelled -32802 c: busy",
+    );
+    await over(s);
+  });
+
+  it("isn't waited for longer than was said, and the server is told", async () => {
+    const s = set();
+    expect(await outcome(s.connection.request("a", null, 20, null))).toBe(
+      "timeout 0 a: no answer in 20 ms",
+    );
+    const { id } = await s.server.last("a");
+    expect((await s.server.last("$/cancelRequest")).params!.get("id")!.stringify()).toBe(id);
+    // The answer comes after all: nobody hears it.
+    s.server.answer(id, "1");
+    s.server.answers.set("b", "2");
+    expect(await outcome(s.connection.request("b", null, 5000, null))).toBe("2");
+    await over(s);
+  });
+
+  it("can be taken back, before and after it went out", async () => {
+    const s = set();
+    const stop = new AbortController();
+    const asked = outcome(s.connection.request("a", null, 60000, stop.signal));
+    const { id } = await s.server.last("a");
+    stop.abort();
+    expect(await asked).toBe("AbortError");
+    expect((await s.server.last("$/cancelRequest")).params!.get("id")!.stringify()).toBe(id);
+    expect(await outcome(s.connection.request("b", null, 60000, stop.signal))).toBe("AbortError");
+    s.server.answers.set("c", "3");
+    expect(await outcome(s.connection.request("c", null, 5000, null))).toBe("3");
+    expect(s.server.of("b").length).toBe(0);
+    await over(s);
+  });
+
+  it("ends with the server", async () => {
+    const s = set();
+    const begun = performance.now();
+    const asked = outcome(s.connection.request("a", null, 20000, null));
+    await s.server.last("a");
+    s.server.end();
+    expect(await asked).toBe("gone 0 a: the connection was closed");
+    // At once, not when it has waited long enough.
+    expect(performance.now() - begun < 10000.0).toBe(true);
+    await s.connection.ended();
+    expect(await outcome(s.connection.request("b", null, 60000, null))).toBe(
+      "gone 0 b: the connection was closed",
+    );
+    await over(s);
+  });
+
+  it("is answered though its number comes back as a string", async () => {
+    const s = set();
+    const asked = outcome(s.connection.request("a", null, 5000, null));
+    const { id } = await s.server.last("a");
+    s.server.answer(`"${id}"`, "1");
+    expect(await asked).toBe("1");
+    await over(s);
+  });
+});
+
+describe("the server", () => {
+  it("is answered with its own id, and later ones needn't wait for a slow one", async () => {
+    const s = set();
+    s.server.say('{"id":"x-1","method":"slow","params":[1]}');
+    s.server.say('{"id":7,"method":"quick","params":{"a":1}}');
+    s.server.say('{"id":8,"method":"no"}');
+    await until("two answers", () => s.server.got.length === 2);
+    s.server.notify("go", "{}");
+    await until("three answers", () => s.server.got.length === 3);
+    expect(s.server.got.map((g) => g.all.stringify())).toEqual([
+      '{"jsonrpc":"2.0","id":7,"result":{"a":1}}',
+      '{"jsonrpc":"2.0","id":8,"error":{"code":-5,"message":"never"}}',
+      '{"jsonrpc":"2.0","id":"x-1","result":[1]}',
+    ]);
+    await over(s);
+  });
+
+  it("is heard in order", async () => {
+    const s = set();
+    for (let i = 0; i < 50; i++) {
+      s.server.notify("n", `${i}`);
+    }
+    s.server.notify("textDocument/publishDiagnostics", '{"uri":"file:///a","diagnostics":[]}');
+    await until("the last", () => s.heard.published.length === 1);
+    expect(s.heard.all.slice(0, 50)).toEqual(new Array<i64>(50).fill(0).map((_, i) => `n ${i}`));
+    expect(s.heard.published[0].uri).toBe("file:///a");
+    await over(s);
+  });
+
+  it("may send what makes no sense", async () => {
+    const s = set();
+    s.server.bytes(utf8Encode("hello?\n\n"));
+    const deep = `${"[".repeat(5000)}${"]".repeat(5000)}`;
+    const wrong = [
+      "{",
+      "",
+      "3",
+      "[]",
+      "null",
+      "{}",
+      '{"id":null}',
+      '{"id":{}}',
+      '{"id":-1,"result":1}',
+      deep,
+    ];
+    for (const body of wrong) {
+      s.server.say(body);
+    }
+    s.server.bytes([...utf8Encode("Content-Length: 2\r\n\r\n"), 255, 254]);
+    s.server.say('{"method":7,"params":7}');
+    // An answer to nothing, and one with an error that is none.
+    s.server.say('{"id":99,"result":1}');
+    s.server.answers.set("a", "1");
+    expect(await outcome(s.connection.request("a", null, 5000, null))).toBe("1");
+    const asked = outcome(s.connection.request("b", null, 5000, null));
+    const { id } = await s.server.last("b");
+    s.server.say(`{"id":${id},"error":"?"}`);
+    expect(await asked).toBe("server 0 b: an error without a message");
+    const troubles = s.heard.all.filter((t) => t.startsWith("trouble: "));
+    // All but the two with an id that is there, the wrong bytes, and what has a number for a method.
+    expect(troubles.length).toBe(wrong.length - 2 + 2);
+    expect(troubles.every((t) => t.length < 400)).toBe(true);
+    await over(s);
+  });
+
+  it("may put very much into one another", async () => {
+    const s = set();
+    s.server.answers.set("a", `${"[".repeat(900)}${"]".repeat(900)}`);
+    expect((await s.connection.request("a", null, 5000, null)).value!.isArray()).toBe(true);
+    await over(s);
+  });
+
+  it("may send very much at once, in pieces", async () => {
+    const s = set();
+    const text = "ö😀x".repeat(400000);
+    const asked = s.connection.request("a", null, 30000, null);
+    const { id } = await s.server.last("a");
+    const bytes = utf8Encode(framed(`{"id":${id},"result":"${text}"}`));
+    for (let i: i64 = 0; i < (bytes.length as i64); i += 65521) {
+      s.server.bytes(bytes.slice(i, i + 65521));
+    }
+    const answer = await asked;
+    expect(answer.value!.asString()! === text).toBe(true);
+    expect(answer.size > 1000000).toBe(true);
+    await over(s);
+  });
+});
