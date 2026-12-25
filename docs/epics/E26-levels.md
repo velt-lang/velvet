@@ -1,7 +1,7 @@
 # E26: levels as data files
 
-**Status:** a plan. Nothing is built; what was tried is told where it counts. Decided: levels are data files, code says only how things
-behave, and pages and small scenes stay in code (`E23-editor.md`).
+**Status:** step 1 is built (`packages/levels`), the rest is a plan; what was tried is told where it counts. Decided: levels are data
+files, code says only how things behave, and pages and small scenes stay in code (`E23-editor.md`).
 
 **In ten lines.**
 1. A level is a text file with one thing a line: what it is, where it stands, and what is special about it.
@@ -120,40 +120,34 @@ export const OAK = many("plants/oak", { seed: 1 as i64, size: 1.0 }, {
 const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, ...MORE] });
 ```
 
-- **Tried with the pinned Velt:** the values' types come from the defaults, `make` and `needs` are checked against them, kinds with
-  different values stand in one list, and a value that doesn't fit falls back alone while the others count. Not tried: columns; `many`
-  got a list there.
+- **The compiler checks it:** the values' types come from the defaults, `make`, `needs` and `change` are checked against them, and kinds
+  with different values stand in one list. A whole column is read in one go, at 0.11 µs a thing against 3 one by one; only where that
+  fails, things are read one by one, and the value that doesn't fit falls back alone.
 - **No global register** (E19, rule 2): a game hands its kinds over. `yard` is whatever the game gives its things to work with; the
   package knows places and numbers, and nothing of 3D or physics. So a game in 2D has levels, too.
-- **`kind` makes one thing, `many` all of one cell in one call,** as columns: `all.count`, `all.x[i]`, `all.turn[i]`,
-  `all.values.seed[i]`, `all.id(i)`. 50,000 trees are one forest and not 50,000 objects. `kind` stands on `many`, so there is one way
-  inside. Both are in the contract from step 1 on.
-- **Letting go is half of a kind.** What `make` gives is a `Placed`, a class as `Part` is, since Velt's interfaces have no methods that
-  may be left out:
-
-```ts
-export class Placed {
-  /** Other values or another place, while one edits: true when it took them. Else it is let go and made anew. */
-  change(thing: ThingData): bool { return false; }
-  /** What is to stay when it goes: section 5. */
-  keep(book: Entry): void {}
-  /** One slice of giving back its bodies, objects and sounds; true when all is given back. */
-  release(): bool { return true; }
-}
-```
-
-  A `many` with 5,000 bodies gives them back over several pictures (at 0.8 µs each, 4 ms in one). A test counts bodies, objects and
+- **`kind` makes one thing, `many` all of one cell in one call,** as columns: `all.count`, `all.x[i]`, `all.rotations[i]`,
+  `all.values.seed[i]`, `all.ids[i]`. 50,000 trees are one forest and not 50,000 objects.
+- **Places are the world's,** whatever a thing hangs on; `scale` is one number, as an uneven one would shear what hangs on it.
+- **Order:** what a thing hangs on is there: made before it, let go after it, and where it can't be made, nothing that hangs on it is.
+  Among things that hang equally deep, kinds come as the game lists them, and in a kind as the lines stand. What a kind is given it may
+  keep: nobody changes it any more.
+- **Letting go is half of a kind.** What `make` gives is a `Placed`, a class that a kind's own extends: `goOn()` makes one slice more of
+  what `make` began, `release()` gives back one slice of its bodies, objects and sounds, and both say true when nothing is left. A
+  `many` with 5,000 bodies gives them back over several pictures (at 0.8 µs each, 4 ms in one). A test counts bodies, objects and
   memory of the card before a cell came and after it went, for each kind of ours.
+- **While one edits,** `change: (door: Door, thing) => bool` in the options takes other values or another place; without it, or when it
+  gives false, the thing is made anew. Of a `many` one thing that is new or gone makes all of its cell anew.
+- **A kind that throws** ends with its own thing: that is told with file, line and id, left out, and let go if `make` was through.
 - **`needs`** names models, images and sounds; names, not paths: where the bytes come from is the packs' concern (#314). Everything a
-  cell needs is asked for before any of its things is made.
+  cell needs is asked for before any of its things is made. Until there are packs, `level.needs` only lists it.
 - **What is needed may come late or never.** `make` waits for it, for each thing by itself: the others of the cell appear. A kind may
   say `meanwhile`, something plain that stands there until then, which a door that blocks the way should have. When it fails, the level
   says so once, `meanwhile` stays (without one a grey box in development, nothing in a shipped game), and `level.retry()` asks again. A
   game that can't go on without a cell asks `level.ready(place)` and shows its own curtain.
 - **Names of a package's kinds** begin with the package's: `plants/oak`. Two of one name in the list are an error at the start.
 
-**Errors** name the file, the line, the id and the value: `garden.level.json:3: door p7aahd: "look" is "lava", not "wood" or "iron": its
-default counts`. They are a list, `level.wrong`, shown in development. A build ends with them.
+**Errors** name the file, the line, the id and the value: `garden.level.json:3: p7aahd: "look" is "lava": expected one of "wood", "iron":
+its default counts`. They are a list, `level.wrong`, shown in development. A build ends with them.
 
 ## 3. The form one ships
 
@@ -190,7 +184,7 @@ program of five lines that calls it without a window. `list`, `join` and `update
   loads a cell: in Unreal things that refer to each other are put together, and one far reference moves a whole group to a coarse grid.
   Who must act far away writes into the book: `level.book.set(link, "open", true)`, and the door is open when it comes.
 - **What goes on in a cell that is away: nothing.** A kind that needs it is told how long it was away and catches up by calculation:
-  `away` in `ThingData`, seconds of the game's time. A train through the whole world is the game's, not a cell's.
+  `away` in `Thing`, seconds of the game's time. A train through the whole world is the game's, not a cell's.
 - **Far cells** are seen in a coarse form, made by the tool from what kinds give it (`coarse: (v, clay) => …`). The head has its place
   from the start.
 
@@ -215,8 +209,8 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 
 - **The book** is a table by id for the whole world, apart from its things: `{ "p7aahd": { "open": true }, "k3f9wt": "gone" }`. A thing
   writes into it by `keep` when its cell goes and when a game is saved, and finds it in `thing.values` when it is made again.
-- A kind says which of its values may be in there: `keeps: ["open"]`. All else comes from the level again, so a better level reaches old
-  games.
+- A kind says what stays: `keep: (door: Door, values) => ({ ...values, open: door.open })`. Only what differs from the level goes into
+  the book: all else comes from the level again, so a better level reaches old games.
 - What a player added is in the book with all that a line of the text has, and its place now.
 - **A saved game is the book as a file,** with the level's name and version, written as `persist` writes: a new file that takes the old
   one's name. What the game's own code has to keep stands beside it under a name of its own.
@@ -236,9 +230,9 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 **The aim: a saved file is seen within 0.15 s, whatever the size of the level, and nothing is built for it.** It works from step 3 on
 with any text editor. In the editor to come, where nothing has to be noticed, a dragged value is in the next picture.
 
-- In development the files' times are asked ten times a second on another thread (0.85 µs each; Velt has nothing that tells). A file
-  that changed is read there and compared line by line: lines with the same letters aren't parsed, and only what is new, gone or
-  different is handed over, by id. Reading and parsing all of 10,000 things would take some 6 ms, checking their values up to 30.
+- In development the files' times are asked ten times a second on another thread (0.85 µs each; Velt has nothing that tells). A file that
+  changed is read there and compared line by line: lines with the same letters aren't parsed, and only what is new, gone or different is
+  handed over, by id. Reading all of 10,000 things and making them takes 63 ms (step 1, on a machine that did other work beside it).
 - A thing with other values gets `change`, else it is let go and made again. What hangs on it goes along. When land changes, what stands
   on it is put down again.
 - **The game goes on.** A door that was opened stays open, as the book has it. A value that was changed in the file just now counts over
@@ -273,12 +267,12 @@ with any text editor. In the editor to come, where nothing has to be noticed, a 
 
 ## 10. The steps
 
-The package is `packages/levels`, `velvet-levels`, on `velvet-math` and `velvet-threads` alone; the tool is a program in it. Each step
-is a pull request.
+The package is `packages/levels`, `velvet-levels`, on `velvet-math` (and later `velvet-threads`) alone; the tool is a program in it. Each
+step is a pull request.
 
 | Step | What | To see or measure | Tests that hold it | What can't be changed any more after it |
 |---|---|---|---|---|
-| **1. Reader and kinds** | The text, parts, `in`, `kind` and `many`, `Placed`, errors, `write()`, `list`, `join` | `list` prints a level; 10,000 things read and made: ms | Read, written and read again: the same letters. 10,000 random files and as many broken ones, a fixed seed: never an end, never more than the limits. Each error names its place. 1,000 joins by chance: no change lost, asked only for the same value | the words of a line, ids, `kind` and `many` |
+| **1. Reader and kinds** | The text, parts, `in`, `kind` and `many`, `Placed`, errors, `write()`, `list`, `join` | `list` prints a level; 10,000 things read and made: 63 ms | Read, written and read again: the same letters. 10,000 random files and as many broken ones, a fixed seed: never an end, never more than the limits. Each error names its place. 1,000 joins by chance: no change lost, asked only for the same value | the words of a line, ids, `kind` and `many` |
 | **2. Lamplight's second island** | `stands`, `land`; the island, its trees, ruin, door, crate, gate, beacon and lights as lines; the bridge and the raft stay code | The island from its file, played; the lines beside today's code | The same goldens to the last pixel, the pilot's run to the end in the same time | |
 | **3. Live** | Watching, comparing by id, `change`, the message over the picture | A tree moved in a text editor beside the running game; from the save to the picture: best and median | 1,000 random changes: the same world as one made anew from the file. Broken halves change nothing | |
 | **4. Groups and sowing** | Group files, `sow`, painted maps | The ruin as a group, three of them; a forest from one line | The same places on three systems, by a sum | how a sown thing is named |
