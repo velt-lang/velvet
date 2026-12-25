@@ -1,0 +1,547 @@
+// lsp: a session starts its server, starts it again when it ends by itself, tells it of the documents, and answers it.
+import { AbortController } from "velt/task";
+import { describe, expect, it } from "velt/test";
+import { LspError, Published, Session, SessionOptions } from "../src/lib";
+import { Got, Scripted, until } from "./scripted";
+
+const URI = "file:///p/a.velt";
+
+/** A session, all the servers it had, and what was said of its state. */
+class Set {
+  readonly servers: Scripted[] = [];
+  readonly states: string[] = [];
+  readonly session: Session;
+  /** Of the servers that come next. */
+  capabilities: string;
+  /** What the next servers answer to "initialize" in place of that; "": nothing. */
+  refusal: string | null = null;
+
+  constructor(capabilities: string, options: SessionOptions = {}) {
+    this.capabilities = capabilities;
+    this.session = new Session({
+      restartPause: 5,
+      stopTimeout: 2000,
+      changeDelay: 60000,
+      ...options,
+      connect: () => this.#next(),
+      onState: (state, why) => {
+        this.states.push(why === "" ? state : `${state}: ${why}`);
+      },
+    });
+  }
+
+  #next(): Scripted {
+    const server = new Scripted(this.capabilities);
+    if (this.refusal === "") {
+      server.answers.delete("initialize");
+    } else if (this.refusal !== null) {
+      server.answers.set("initialize", this.refusal);
+    }
+    this.servers.push(server);
+    return server;
+  }
+
+  get server(): Scripted {
+    return this.servers[this.servers.length - 1];
+  }
+}
+
+async function ready(capabilities: string, options: SessionOptions = {}): Promise<Set> {
+  const s = new Set(capabilities, options);
+  s.session.start();
+  expect(await s.session.ready()).toBe(true);
+  return s;
+}
+
+/** Why there was no answer. */
+async function reason<T>(asked: Promise<T, Error>): Promise<string> {
+  try {
+    await asked;
+    return "answered";
+  } catch (e) {
+    return e instanceof LspError ? e.reason : (e as Error).name;
+  }
+}
+
+const methods = (all: Got[]): string => all.map((g) => g.method).join();
+
+describe("a session", () => {
+  it("begins and ends as the protocol says", async () => {
+    const s = await ready("{}", {
+      folders: [{ uri: "file:///p", name: "p" }],
+      initializationOptions: JSON.parseValue('{"x":1}'),
+      client: "test",
+      units: ["utf-8", "utf-16"],
+    });
+    s.session.start();
+    await s.server.last("initialized");
+    await s.session.stop();
+    expect(s.states).toEqual(["starting", "ready", "stopped"]);
+    expect(methods(s.server.got)).toBe("initialize,initialized,shutdown,exit");
+    const p = s.server.got[0].params!;
+    expect(p.get("rootUri")!.asString()).toBe("file:///p");
+    expect(p.get("workspaceFolders")!.stringify()).toBe('[{"uri":"file:///p","name":"p"}]');
+    expect(p.get("initializationOptions")!.stringify()).toBe('{"x":1}');
+    expect(p.get("clientInfo")!.get("name")!.asString()).toBe("test");
+    const can = p.get("capabilities")!;
+    expect(can.get("general")!.stringify()).toBe('{"positionEncodings":["utf-8","utf-16"]}');
+    expect(can.get("workspace")!.get("applyEdit")!.asBool()).toBe(false);
+    // Again, with another server.
+    s.session.start();
+    expect(await s.session.ready()).toBe(true);
+    await s.session.stop();
+    await s.session.stop();
+    expect(s.servers.length).toBe(2);
+    expect(s.session.state).toBe("stopped");
+  });
+
+  it("starts a server again that ends by itself, and has it know all documents", async () => {
+    const s = await ready('{"textDocumentSync":2}');
+    let text = "one";
+    s.session.open(URI, "velt", () => text);
+    s.session.open("file:///p/b.velt", "velt", () => "b");
+    await until("both are open", () => s.server.of("textDocument/didOpen").length === 2);
+    s.session.close("file:///p/b.velt");
+    const asked = reason(s.session.request("x", null));
+    await s.server.last("x");
+    // One change is on its way, and one comes while there is no server.
+    s.session.change(URI, [{ range: null, text: "1" }]);
+    s.server.end();
+    expect(await asked).toBe("gone");
+    text = "two";
+    expect(s.session.change(URI, [{ range: null, text }])).toBe(3);
+    await until("a second server", () => s.servers.length === 2);
+    expect(await s.session.ready()).toBe(true);
+    await s.server.last("textDocument/didOpen");
+    const opened = s.server.of("textDocument/didOpen");
+    expect(opened.length).toBe(1);
+    expect(opened[0].params!.get("textDocument")!.stringify()).toBe(
+      `{"uri":"${URI}","languageId":"velt","version":3,"text":"two"}`,
+    );
+    expect(s.states).toEqual(["starting", "ready", "starting: the connection was closed", "ready"]);
+    // The first text has it all: no change is told on top, also not before a question.
+    s.server.answers.set("y", "1");
+    await s.session.request("y", null);
+    await s.session.stop();
+    expect(s.server.of("textDocument/didChange").length).toBe(0);
+  });
+
+  it("gives up on one that ends again and again", async () => {
+    const s = new Set("{}", { restarts: 3 });
+    s.session.start();
+    for (let i = 1; i <= 4; i++) {
+      await until(`server ${i}`, () => s.servers.length === i && s.session.state === "ready");
+      s.server.end();
+      await until("its end is noticed", () => s.session.state !== "ready");
+    }
+    expect(await s.session.ready()).toBe(false);
+    expect(s.states[s.states.length - 1]).toBe("failed: the connection was closed");
+    expect(s.servers.length).toBe(4);
+    expect(await reason(s.session.hover(URI, { line: 0, character: 0 }))).toBe("gone");
+    // Whoever says so may try again.
+    s.session.start();
+    expect(await s.session.ready()).toBe(true);
+    await s.session.stop();
+  });
+
+  it("forgives the ends of one that ran for long", async () => {
+    const s = new Set("{}", { restarts: 1, steadyAfter: 0 });
+    s.session.start();
+    for (let i = 1; i <= 4; i++) {
+      await until(`server ${i}`, () => s.servers.length === i && s.session.state === "ready");
+      s.server.end();
+      await until("its end is noticed", () => s.session.state !== "ready");
+    }
+    expect(await s.session.ready()).toBe(true);
+    await s.session.stop();
+  });
+
+  it("doesn't ask one again that says no", async () => {
+    const s = new Set("{}");
+    s.refusal = "!-32002 no licence";
+    s.session.start();
+    expect(await s.session.ready()).toBe(false);
+    expect(s.states).toEqual(["starting", "failed: initialize: no licence"]);
+    expect(s.servers.length).toBe(1);
+  });
+
+  it("starts one again that says nothing", async () => {
+    const s = new Set("{}", { startTimeout: 20 });
+    s.refusal = "";
+    s.session.start();
+    await until("the second server", () => s.servers.length === 2);
+    s.refusal = null;
+    expect(await s.session.ready()).toBe(true);
+    expect(s.states[1]).toBe("starting: initialize: no answer in 20 ms");
+    await s.session.stop();
+  });
+
+  it("can be stopped while it starts, and in the pause before a new start", async () => {
+    const pause = 20000;
+    const s = new Set("{}", { restartPause: pause });
+    s.refusal = "";
+    s.session.start();
+    await s.server.last("initialize");
+    const asked = reason(s.session.request("x", null));
+    await s.session.stop();
+    expect(await asked).toBe("gone");
+    expect(s.states).toEqual(["starting", "stopped"]);
+    s.refusal = null;
+    s.session.start();
+    expect(await s.session.ready()).toBe(true);
+    s.server.end();
+    await until("the pause", () => s.session.state === "starting");
+    const begun = performance.now();
+    await s.session.stop();
+    // It doesn't sit the pause out.
+    expect(performance.now() - begun < (pause as f64) / 2.0).toBe(true);
+    expect(s.states[s.states.length - 1]).toBe("stopped");
+  });
+
+  it("ends one that doesn't answer any more", async () => {
+    const s = await ready("{}", { stopTimeout: 20 });
+    s.server.answers.delete("shutdown");
+    await s.session.stop();
+    expect(s.session.state).toBe("stopped");
+    expect(s.server.closed).toBe(true);
+  });
+
+  it("says that nothing is there to start", async () => {
+    const states: string[] = [];
+    const session = new Session({
+      onState: (state, why) => {
+        states.push(`${state} ${why}`);
+      },
+    });
+    session.start();
+    expect(await session.ready()).toBe(false);
+    expect(states[1]).toBe(
+      "failed the server can't be started: neither `server` nor `connect` is given",
+    );
+  });
+});
+
+describe("a question", () => {
+  it("waits for the server, but not for ever", async () => {
+    const s = new Set('{"hoverProvider":true}', { timeout: 60000 });
+    s.refusal = "";
+    s.session.start();
+    const asked = reason(s.session.hover(URI, { line: 0, character: 0 }));
+    const { id } = await s.server.last("initialize");
+    const stop = new AbortController();
+    const other = reason(s.session.hover(URI, { line: 0, character: 0 }, stop.signal));
+    stop.abort();
+    expect(await other).toBe("AbortError");
+    s.server.answers.set("textDocument/hover", "null");
+    s.server.answer(id, '{"capabilities":{"hoverProvider":true}}');
+    expect(await asked).toBe("answered");
+    await s.session.stop();
+    const t = new Set("{}", { timeout: 20 });
+    t.refusal = "";
+    t.session.start();
+    expect(await reason(t.session.hover(URI, { line: 0, character: 0 }))).toBe("timeout");
+    await t.session.stop();
+  });
+});
+
+describe("documents", () => {
+  const changed = (
+    g: Got,
+  ): string => `${g.params!.get("textDocument")!.get("version")!.stringify()} ${g.params!.get("contentChanges")!.stringify()}`;
+
+  it("change in parts where the server takes them, all that came since together", async () => {
+    const s = await ready(
+      '{"textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}}}',
+    );
+    let made = 0;
+    s.session.open(URI, "velt", () => {
+      made += 1;
+      return "ab";
+    });
+    expect(s.session.version(URI)).toBe(1);
+    s.session.change(URI, [
+      { range: { start: { line: 0, character: 2 }, end: { line: 0, character: 2 } }, text: "ö" },
+      { range: null, text: "x" },
+    ]);
+    expect(s.session.change(URI, [{ range: null, text: "y" }])).toBe(3);
+    s.server.answers.set("x", "1");
+    await s.session.request("x", null);
+    expect(methods(s.server.got.slice(2))).toBe("textDocument/didOpen,textDocument/didChange,x");
+    expect(changed(s.server.of("textDocument/didChange")[0])).toBe(
+      '3 [{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":2}},"text":"ö"},{"text":"x"},{"text":"y"}]',
+    );
+    expect(made).toBe(1);
+    s.session.saved(URI);
+    s.session.close(URI);
+    s.session.close(URI);
+    await s.session.stop();
+    const saved = s.server.of("textDocument/didSave");
+    expect(saved[0].params!.stringify()).toBe(`{"textDocument":{"uri":"${URI}"},"text":"ab"}`);
+    expect(s.server.of("textDocument/didClose").length).toBe(1);
+  });
+
+  it("change as a whole where it doesn't, and the text is made only then", async () => {
+    const s = await ready('{"textDocumentSync":1}');
+    let [text, made]: [string, i64] = ["", 0];
+    s.session.open(URI, "velt", () => {
+      made += 1;
+      return text;
+    });
+    for (const c of ["a", "b", "c"]) {
+      text += c;
+      s.session.change(URI, [{ range: null, text }]);
+    }
+    expect(made).toBe(1);
+    s.session.flush();
+    s.session.flush();
+    s.session.saved(URI);
+    await s.session.stop();
+    expect(made).toBe(2);
+    expect(s.server.of("textDocument/didChange").map(changed)).toEqual(['4 [{"text":"abc"}]']);
+    // It was saved without its text.
+    expect(s.server.of("textDocument/didSave")[0].params!.has("text")).toBe(false);
+  });
+
+  it("are told soon after a change though nothing is asked", async () => {
+    const s = await ready('{"textDocumentSync":1}', { changeDelay: 5 });
+    s.session.open(URI, "velt", () => "x");
+    s.session.change(URI, [{ range: null, text: "x" }]);
+    await s.server.last("textDocument/didChange");
+    s.session.change(URI, [{ range: null, text: "x" }]);
+    await until("the second", () => s.server.of("textDocument/didChange").length === 2);
+    await s.session.stop();
+  });
+
+  it("aren't told to a server that doesn't want to know", async () => {
+    const s = await ready('{"textDocumentSync":{"openClose":false,"change":0}}');
+    s.session.open(URI, "velt", () => "x");
+    s.session.change(URI, [{ range: null, text: "x" }]);
+    s.session.saved(URI);
+    s.session.close(URI);
+    await s.session.stop();
+    expect(methods(s.server.got)).toBe("initialize,initialized,shutdown,exit");
+  });
+
+  it("have to be open to change", () => {
+    const session = new Session({});
+    let why = "";
+    try {
+      session.change(URI, []);
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    expect(why).toBe(`lsp: ${URI} isn't open`);
+  });
+});
+
+describe("the server's own", () => {
+  it(
+    "diagnostics come with the app's name of the document, and say when they are old",
+    async () => {
+      const all: Published[] = [];
+      const s = await ready('{"textDocumentSync":1}', {
+        onPublished: (p) => {
+          all.push(p);
+        },
+      });
+      const own = "file:///p/%C3%B6%20a.velt";
+      s.session.open(own, "velt", () => "x");
+      s.session.change(own, [{ range: null, text: "x" }]);
+      const publish = (uri: string, version: string) => s.server.notify(
+        "textDocument/publishDiagnostics",
+        `{"uri":"${uri}","diagnostics":[]${version}}`,
+      );
+      publish("file:///p/ö%20a.velt", ',"version":1');
+      publish(own, ',"version":2');
+      publish(own, "");
+      publish("file:///p/other.velt", ',"version":1');
+      await until("all four", () => all.length === 4);
+      expect(all.map((p) => `${p.uri} ${p.version ?? -1} ${p.stale}`)).toEqual([
+        `${own} 1 true`,
+        `${own} 2 false`,
+        `${own} -1 false`,
+        "file:///p/other.velt -1 false",
+      ]);
+      await s.session.stop();
+    },
+  );
+
+  it("messages, progress and refreshes are told", async () => {
+    const all: string[] = [];
+    const s = await ready("{}", {
+      onMessage: (m) => {
+        all.push(`${m.severity} ${m.log} ${m.text}`);
+      },
+      onProgress: (p) => {
+        all.push(`${p.token} ${p.step} ${p.title}|${p.message} ${p.percentage}`);
+      },
+      onRefresh: (what) => {
+        all.push(what);
+      },
+      onTrouble: (text) => {
+        all.push(text);
+      },
+    });
+    s.server.notify("window/showMessage", '{"type":1,"message":"a"}');
+    s.server.notify("window/logMessage", '{"type":3,"message":"b"}');
+    s.server.notify("$/progress", '{"token":7,"value":{"kind":"begin","title":"t"}}');
+    s.server.notify(
+      "$/progress",
+      '{"token":"x","value":{"kind":"report","message":"m","percentage":40}}',
+    );
+    s.server.notify("$/progress", '{"token":"x","value":{"kind":"end"}}');
+    s.server.notify("$/progress", '{"token":"x"}');
+    s.server.notify("telemetry/event", "{}");
+    for (const what of ["semanticTokens", "inlayHint", "codeLens", "diagnostic", "foldingRange"]) {
+      s.server.say(`{"id":"${what}","method":"workspace/${what}/refresh"}`);
+    }
+    s.server.say("{");
+    await until("all", () => all.length === 11);
+    expect(all.slice(0, 10)).toEqual([
+      "error false a",
+      "information true b",
+      "7 begin t| -1",
+      "x report |m 40",
+      "x end | -1",
+      "semanticTokens",
+      "inlayHints",
+      "codeLenses",
+      "diagnostics",
+      "foldingRanges",
+    ]);
+    expect(all[10].startsWith("this isn't JSON")).toBe(true);
+    await s.session.stop();
+  });
+
+  it("the app's own errors don't end it", async () => {
+    const server = new Scripted("{}");
+    const all: string[] = [];
+    const session = new Session({
+      connect: () => server,
+      onState: (state, _) => {
+        throw new Error(state);
+      },
+      onMessage: (m) => {
+        throw new Error(m.text);
+      },
+      configuration: (section, _) => {
+        throw new Error(section);
+      },
+      onTrouble: (text) => {
+        all.push(text);
+        throw new Error("again");
+      },
+    });
+    session.start();
+    expect(await session.ready()).toBe(true);
+    server.notify("window/logMessage", '{"type":3,"message":"m"}');
+    server.say(
+      '{"id":"q","method":"workspace/configuration","params":{"items":[{"section":"s"}]}}',
+    );
+    await until("an answer", () => server.got.some((g) => g.id === '"q"'));
+    const answer = server.got.filter((g) => g.id === '"q"')[0].all;
+    expect(answer.get("error")!.get("code")!.stringify()).toBe("-32603");
+    await session.stop();
+    expect(all).toEqual([
+      "onState: starting",
+      "onState: ready",
+      "window/logMessage: m",
+      "workspace/configuration: s",
+      "onState: stopped",
+    ]);
+  });
+
+  it("requests are answered", async () => {
+    const s = await ready("{}", {
+      folders: [{ uri: "file:///p", name: "p" }],
+      configuration: (section, uri) => section === "a.b" ? JsonValue.of(`${uri}!`) : null,
+      applyEdit: async (edit, label) => label === "good" && edit.steps.length === 1,
+    });
+    const answer = async (method: string, params: string): Promise<string> => {
+      const before = s.server.got.length;
+      s.server.say(`{"id":"q","method":"${method}","params":${params}}`);
+      await until(method, () => s.server.got.length > before);
+      const all = s.server.got[before].all;
+      return (all.get("result") ?? all.get("error"))!.stringify();
+    };
+    await s.server.last("initialized");
+    expect(
+      await answer(
+        "workspace/configuration",
+        '{"items":[{"section":"a.b","scopeUri":"u"},{"section":"c"},{}]}',
+      ),
+    ).toBe('["u!",null,null]');
+    expect(await answer("workspace/workspaceFolders", "null")).toBe(
+      '[{"uri":"file:///p","name":"p"}]',
+    );
+    expect(await answer("window/workDoneProgress/create", '{"token":1}')).toBe("null");
+    expect(await answer("window/showMessageRequest", '{"type":1,"message":"?","actions":[]}')).toBe(
+      "null",
+    );
+    expect(await answer("window/showDocument", '{"uri":"u"}')).toBe('{"success":false}');
+    const edit = '"edit":{"changes":{"file:///p/a":[]}}';
+    expect(await answer("workspace/applyEdit", `{"label":"good",${edit}}`)).toBe(
+      '{"applied":true}',
+    );
+    expect(await answer("workspace/applyEdit", `{${edit}}`)).toBe(
+      '{"applied":false,"failureReason":"it couldn\'t be made"}',
+    );
+    expect(await answer("workspace/applyEdit", "{}")).toBe(
+      '{"applied":false,"failureReason":"the edit makes no sense"}',
+    );
+    expect(await answer("x/y", "{}")).toBe('{"code":-32601,"message":"x/y isn\'t known here"}');
+    await s.session.stop();
+  });
+
+  it("abilities may come and go later, for some languages", async () => {
+    let watched = "";
+    const s = await ready("{}", {
+      onWatch: (all) => {
+        watched = all
+          .map((w) => `${w.base}${w.pattern} ${w.created} ${w.changed} ${w.deleted}`)
+          .join();
+      },
+    });
+    s.session.open(URI, "velt", () => "x");
+    s.session.open("file:///p/a.md", "markdown", () => "x");
+    expect(s.session.can("textDocument/hover")).toBe(false);
+    s.server.say(
+      '{"id":1,"method":"client/registerCapability","params":{"registrations":[' +
+        '{"id":"h","method":"textDocument/hover","registerOptions":{"documentSelector":[{"language":"velt","scheme":"file"}]}},' +
+        '{"id":"w","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[' +
+        '{"globPattern":"**/*.velt"},{"globPattern":{"baseUri":"file:///q","pattern":"*"},"kind":5}]}}]}}',
+    );
+    await until("the watches", () => watched !== "");
+    expect(watched).toBe("**/*.velt true true true,file:///q* true false true");
+    expect(s.session.can("textDocument/hover", URI)).toBe(true);
+    expect(s.session.can("textDocument/hover", "file:///p/a.md")).toBe(false);
+    expect(s.session.can("textDocument/hover")).toBe(true);
+    s.session.filesChanged([
+      { uri: "u", change: "created" },
+      { uri: "v", change: "deleted" },
+    ]);
+    const told = await s.server.last("workspace/didChangeWatchedFiles");
+    expect(told.params!.stringify()).toBe(
+      '{"changes":[{"uri":"u","type":1},{"uri":"v","type":3}]}',
+    );
+    s.server.say(
+      '{"id":2,"method":"client/unregisterCapability","params":{"unregisterations":[' +
+        '{"id":"h","method":"textDocument/hover"},{"id":"w","method":"workspace/didChangeWatchedFiles"}]}}',
+    );
+    await until("no watches", () => watched === "");
+    expect(s.session.can("textDocument/hover", URI)).toBe(false);
+    s.session.configurationChanged(JSON.parseValue('{"a":1}'));
+    const settings = await s.server.last("workspace/didChangeConfiguration");
+    expect(settings.params!.stringify()).toBe('{"settings":{"a":1}}');
+    await s.session.stop();
+  });
+
+  it("counting of characters is as was agreed", async () => {
+    const s = await ready('{"positionEncoding":"utf-8"}', { units: ["utf-8"] });
+    expect(s.session.units).toBe("utf-8");
+    await s.session.stop();
+    const t = await ready("{}");
+    expect(t.session.units).toBe("utf-16");
+    await t.session.stop();
+  });
+});

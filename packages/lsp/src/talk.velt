@@ -1,0 +1,225 @@
+// lsp (internal): `Talk`, what is done with all that a server says and asks by itself.
+
+import { Abilities } from "./abilities";
+import { foldersJson } from "./client";
+import { Host, Reply } from "./connection";
+import { Documents } from "./documents";
+import { FileChange, Progress, Refresh, SessionOptions, Watch } from "./options";
+import { elementsIn, member, textIn, wholeIn, wholeOf } from "./read/json";
+import { workspaceEditOf } from "./read/text";
+import { Published, Severity } from "./types/action";
+
+const METHOD_NOT_FOUND: i64 = -32601;
+
+function answered(value: JsonValue | null): Reply {
+  return { value, error: "", code: 0 };
+}
+
+/** What a refresh is of; null: it is none that we know. */
+function refreshOf(method: string): Refresh | null {
+  switch (method) {
+    case "workspace/semanticTokens/refresh":
+      return "semanticTokens";
+    case "workspace/inlayHint/refresh":
+      return "inlayHints";
+    case "workspace/codeLens/refresh":
+      return "codeLenses";
+    case "workspace/diagnostic/refresh":
+      return "diagnostics";
+    case "workspace/foldingRange/refresh":
+      return "foldingRanges";
+    default:
+      return null;
+  }
+}
+
+/** Of a message's `type`. */
+function severityOf(type: i64): Severity {
+  return type === 1 ? "error" : type === 2 ? "warning" : type === 3 ? "information" : "hint";
+}
+
+/** A token is a number or a string. */
+export function tokenOf(v: JsonValue | null): string {
+  return v === null ? "" : v.asString() ?? v.stringify();
+}
+
+function progressOf(params: JsonValue | null): Progress | null {
+  const value = member(params, "value");
+  const kind = textIn(value, "kind");
+  if (kind !== "begin" && kind !== "report" && kind !== "end") {
+    return null;
+  }
+  return {
+    token: tokenOf(member(params, "token")),
+    step: kind === "begin" ? "begin" : kind === "report" ? "report" : "end",
+    title: textIn(value, "title"),
+    message: textIn(value, "message"),
+    percentage: wholeOf(member(value, "percentage")) ?? -1,
+  };
+}
+
+/** A watcher's pattern is a string, or one under a folder, which is a URI or a folder of the project. */
+function watchOf(v: JsonValue): Watch {
+  const glob = member(v, "globPattern");
+  const base = member(glob, "baseUri");
+  // Bits: 1 created, 2 changed, 4 deleted.
+  const kind = wholeIn(v, "kind", 7);
+  return {
+    pattern: glob?.asString() ?? textIn(glob, "pattern"),
+    base: base?.asString() ?? textIn(base, "uri"),
+    created: (kind & 1) !== 0,
+    changed: (kind & 2) !== 0,
+    deleted: (kind & 4) !== 0,
+  };
+}
+
+/** Of "workspace/didChangeWatchedFiles". */
+export function filesJson(changes: readonly FileChange[]): JsonValue {
+  const all = JsonValue.array();
+  for (const { uri, change } of changes) {
+    const one = JsonValue.object();
+    one.set("uri", JsonValue.of(uri));
+    one.set("type", JsonValue.of(change === "created" ? 1.0 : change === "changed" ? 2.0 : 3.0));
+    all.push(one);
+  }
+  const params = JsonValue.object();
+  params.set("changes", all);
+  return params;
+}
+
+export class Talk implements Host {
+  readonly #options: SessionOptions;
+  readonly #documents: Documents;
+  /** Of the server that is running, or of the last one. */
+  abilities: Abilities = new Abilities(null);
+
+  constructor(options: SessionOptions, documents: Documents) {
+    this.#options = options;
+    this.#documents = documents;
+  }
+
+  /** The files that the server wants to hear of. */
+  get watches(): Watch[] {
+    const all: Watch[] = [];
+    for (const one of this.abilities.registered("workspace/didChangeWatchedFiles")) {
+      all.push(...elementsIn(one, "watchers").map((w) => watchOf(w)));
+    }
+    return all;
+  }
+
+  troubled(text: string): void {
+    try {
+      this.#options.onTrouble?.(text);
+    } catch (_) {
+      // There is nobody left to tell.
+    }
+  }
+
+  heard(method: string, params: JsonValue | null, published: Published | null): void {
+    if (published !== null) {
+      this.#published(published);
+    } else if (method === "window/showMessage" || method === "window/logMessage") {
+      this.#said(params, method === "window/logMessage");
+    } else if (method === "$/progress") {
+      const progress = progressOf(params);
+      if (progress !== null) {
+        this.#options.onProgress?.(progress);
+      }
+    }
+    // What else there is (telemetry, traces, a server's own) is nothing to us, and needs no answer.
+  }
+
+  #published(p: Published): void {
+    const uri = this.#documents.ownUri(p.uri);
+    const document = this.#documents.get(uri);
+    const version = document === null ? null : p.version;
+    const stale = document !== null && version !== null && version < document.version;
+    this.#options.onPublished?.({ uri, diagnostics: p.diagnostics, version, stale });
+  }
+
+  #said(params: JsonValue | null, log: bool): void {
+    const text = textIn(params, "message");
+    this.#options.onMessage?.({ severity: severityOf(wholeIn(params, "type", 4)), text, log });
+  }
+
+  async asked(method: string, params: JsonValue | null): Promise<Reply> {
+    const refresh = refreshOf(method);
+    if (refresh !== null) {
+      this.#options.onRefresh?.(refresh);
+      return answered(null);
+    }
+    switch (method) {
+      case "client/registerCapability":
+        this.abilities.register(params);
+        this.#watched(params, "registrations");
+        return answered(null);
+      case "client/unregisterCapability":
+        this.abilities.unregister(params);
+        this.#watched(params, "unregisterations");
+        return answered(null);
+      case "workspace/configuration":
+        return answered(this.#configuration(params));
+      case "workspace/workspaceFolders": {
+        const folders = foldersJson(this.#options);
+        return answered(folders.len() === 0 ? null : folders);
+      }
+      case "workspace/applyEdit":
+        return await this.#applyEdit(params);
+      case "window/workDoneProgress/create":
+        return answered(null);
+      case "window/showMessageRequest":
+        // The user sees it, and chooses none of its buttons.
+        this.#said(params, false);
+        return answered(null);
+      case "window/showDocument": {
+        const no = JsonValue.object();
+        no.set("success", JsonValue.of(false));
+        return answered(no);
+      }
+      default:
+        return { value: null, error: `${method} isn't known here`, code: METHOD_NOT_FOUND };
+    }
+  }
+
+  /** Says which files are of interest, if these changes are about files. */
+  #watched(params: JsonValue | null, key: string): void {
+    const files = "workspace/didChangeWatchedFiles";
+    if (elementsIn(params, key).some((e) => textIn(e, "method") === files)) {
+      this.#options.onWatch?.(this.watches);
+    }
+  }
+
+  /** One value for each that is asked for, `null` where there is none. */
+  #configuration(params: JsonValue | null): JsonValue {
+    const all = JsonValue.array();
+    for (const item of elementsIn(params, "items")) {
+      const value = this.#options.configuration?.(
+        textIn(item, "section"),
+        textIn(item, "scopeUri"),
+      );
+      all.push(value ?? JsonValue.of(null));
+    }
+    return all;
+  }
+
+  async #applyEdit(params: JsonValue | null): Promise<Reply> {
+    const apply = this.#options.applyEdit;
+    const edit = workspaceEditOf(member(params, "edit"));
+    let applied = false;
+    let why = "";
+    if (apply === undefined) {
+      why = "this client makes no edits by itself";
+    } else if (edit === null) {
+      why = "the edit makes no sense";
+    } else {
+      applied = await apply(edit, textIn(params, "label"));
+      why = applied ? "" : "it couldn't be made";
+    }
+    const value = JsonValue.object();
+    value.set("applied", JsonValue.of(applied));
+    if (why !== "") {
+      value.set("failureReason", JsonValue.of(why));
+    }
+    return answered(value);
+  }
+}
