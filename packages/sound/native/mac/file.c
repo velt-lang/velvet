@@ -3,11 +3,12 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <stddef.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "../os_file.h"
 
 struct vsnd_os_file {
+  vsnd_bytes *bytes; // the caller's
+  AudioFileID known; // reads `bytes`; `file` is around it
   ExtAudioFileRef file;
   int32_t channels; // what is given, 1 or 2
   int32_t has, left, right; // what the file has, and which of them are left and right
@@ -61,14 +62,28 @@ static void sides(vsnd_os_file *f) {
   free(l);
 }
 
-vsnd_os_file *vsnd_os_file_open(const char *path) {
+// What the OS reads the file with. At the end there are fewer, without an error; a read that fails is one, never an end.
+static OSStatus read_some(void *of, SInt64 at, UInt32 want, void *into, UInt32 *got) {
+  const int64_t n = vsnd_bytes_read(((vsnd_os_file *)of)->bytes, at, into, want);
+  *got = n > 0 ? (UInt32)n : 0;
+  return n < 0 ? kAudioFileUnspecifiedError : noErr;
+}
+static SInt64 size_now(void *of) {
+  const int64_t size = vsnd_bytes_size(((vsnd_os_file *)of)->bytes);
+  return size > 0 ? size : 0;
+}
+
+vsnd_os_file *vsnd_os_file_open(vsnd_bytes *bytes) {
   vsnd_os_file *f = calloc(1, sizeof *f);
-  CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
-                                                         (CFIndex)strlen(path), false);
+  if (!f) {
+    return NULL;
+  }
+  f->bytes = bytes;
   AudioStreamBasicDescription is;
   UInt32 size = sizeof is, count = sizeof(SInt64);
   SInt64 frames = 0;
-  if (!f || !url || ExtAudioFileOpenURL(url, &f->file) != noErr ||
+  if (AudioFileOpenWithCallbacks(f, read_some, NULL, size_now, NULL, 0, &f->known) != noErr ||
+      ExtAudioFileWrapAudioFileID(f->known, false, &f->file) != noErr ||
       ExtAudioFileGetProperty(f->file, kExtAudioFileProperty_FileDataFormat, &size, &is) != noErr ||
       ExtAudioFileGetProperty(f->file, kExtAudioFileProperty_FileLengthFrames, &count, &frames) !=
           noErr) {
@@ -103,15 +118,9 @@ vsnd_os_file *vsnd_os_file_open(const char *path) {
       noErr) {
     goto no;
   }
-  CFRelease(url);
   return f;
 no:
-  if (url) {
-    CFRelease(url);
-  }
-  if (f) {
-    vsnd_os_file_close(f);
-  }
+  vsnd_os_file_close(f);
   return NULL;
 }
 
@@ -140,6 +149,10 @@ int32_t vsnd_os_file_seek(vsnd_os_file *f, int64_t frame) {
 void vsnd_os_file_close(vsnd_os_file *f) {
   if (f->file) {
     ExtAudioFileDispose(f->file);
+  }
+  // Closing what is around it leaves it open.
+  if (f->known) {
+    AudioFileClose(f->known);
   }
   free(f->room);
   free(f);
