@@ -15,8 +15,9 @@ import {
 import { apart, unmarked } from "./marks";
 import { bring, importsOf, Need, without } from "./imports";
 import { insert, Inserted, Piece, remove } from "./insert";
-import { Field, isAlone, Kind, Read, read, scan, Span, STYLE, Tag } from "./scan";
+import { Field, isAlone, Read, read, scan, Span, STYLE, Tag } from "./scan";
 import { Themes } from "./themes";
+import { change, Change, needsOf, restyled } from "./writing";
 
 const SPREAD = `${STYLE}...`;
 const LOST =
@@ -251,6 +252,12 @@ export class Sources {
       : known.themes.names(tag.at.from).at(0) ?? "";
   }
 
+  /** All of its style, as it is written: `{ … }`, or a name; "" without one. */
+  styleOf(mark: string): string {
+    const [known, at] = [this.#of(apart(mark)[0]), this.tag(mark)?.style ?? null];
+    return known === null || at === null ? "" : known.text.slice(at.from, at.to);
+  }
+
   /** What is written for one of its values. */
   text(mark: string, field: Field): string {
     const [file, _] = apart(mark);
@@ -279,13 +286,28 @@ export class Sources {
     wrote: Wrote = new Wrote(),
     back: bool = false,
   ): string {
+    const needs = needsOf(from, to);
+    const how: Change = (text, tags, i, puts) => change(text, tags, i, name, from, to, puts);
+    return this.#put(mark, needs, how, wrote, back);
+  }
+
+  /** `write` for all of a tag's style, `{ … }` or a name; "" for none. `value`: what of it is new, for its import. */
+  restyle(mark: string, from: string, to: string, value: string, wrote: Wrote, back: bool): string {
+    const how: Change = (text, tags, i, puts) => restyled(text, tags, i, from, to, puts.slice());
+    const why = this.#put(mark, needsOf("", value), how, wrote, back);
+    // Another tag may have the value of a constant now, or this one no more.
+    this.#users.clear();
+    return why;
+  }
+
+  #put(mark: string, needed: Need[], how: Change, wrote: Wrote, back: bool): string {
     const [file, id] = apart(mark);
     const known = this.#of(file);
     const index = known?.index(id) ?? -1;
     if (known === null || index < 0) {
       return "Its tag isn't known.";
     }
-    const needs = back ? [] : needsOf(from, to);
+    const needs = back ? [] : needed;
     const own = bring(known.text, known.code, needs);
     if (typeof own === "string") {
       return own;
@@ -294,7 +316,7 @@ export class Sources {
     let { added } = own;
     const make = (text: string, i: i64): string | null => {
       if (back) {
-        const then = change(text, scan(text), i, name, from, to);
+        const then = how(text, scan(text), i, []);
         return then === null ? null : without(then, wrote.added, codeOf);
       }
       const { tags, code } = read(text);
@@ -303,7 +325,7 @@ export class Sources {
         return null;
       }
       added = brought.added;
-      return change(text, tags, i, name, from, to, brought.puts);
+      return how(text, tags, i, brought.puts);
     };
     // Nothing was done here since but what was undone: then all is as it was, to the letter.
     const then = back && known.text === wrote.then ? wrote.was : make(known.text, index);
@@ -589,19 +611,6 @@ function codeOf(text: string): string {
   return read(text).code;
 }
 
-/** What has to be imported for `to` and wasn't for `from`. */
-function needsOf(from: string, to: string): Need[] {
-  return ["fade", "rgb"]
-    .filter((f) => to.startsWith(`${f}(`) && !from.startsWith(`${f}(`))
-    .map((name) => ({ name, from: "velvet" }));
-}
-
-/** Whether a value that is one of them can become the other. */
-function isLike(a: Kind, b: Kind): bool {
-  const colors: Kind[] = ["color", "theme"];
-  return a === b || (colors.includes(a) && colors.includes(b));
-}
-
 /** What `Sources.add` did. */
 export type Added = {
   /** The new tags, the outermost first, in the order in which they are written. */
@@ -698,62 +707,4 @@ function sameBytes(bytes: u8[], text: string): bool {
     }
   }
   return true;
-}
-
-/**
- * `text` with `to` for `from` as the value `name` of its tag `index`, and with `puts`, which stand before all tags. Null when `from` doesn't stand there, or when the
- * tags of what comes out don't say the same as before but for that one value.
- */
-export function change(
-  text: string,
-  tags: Tag[],
-  index: i64,
-  name: string,
-  from: string,
-  to: string,
-  puts: { at: Span; text: string }[] = [],
-): string | null {
-  const field = tags[index].fields.find((f) => f.name === name);
-  if (field === undefined || field.value.kind === "other") {
-    return null;
-  }
-  const { at, kind } = field.value;
-  if (text.slice(at.from, at.to) !== from) {
-    return null;
-  }
-  let next = text.slice(0, at.from) + to + text.slice(at.to);
-  for (const p of puts.toSorted((a, b) => (b.at.from - a.at.from) as f64)) {
-    next = next.slice(0, p.at.from) + p.text + next.slice(p.at.to);
-  }
-  let after: Tag[] = [];
-  try {
-    after = scan(next);
-  } catch (_) {
-    return null;
-  }
-  if (after.length !== tags.length) {
-    return null;
-  }
-  for (let i: i64 = 0; i < tags.length; i++) {
-    const [a, b] = [tags[i], after[i]];
-    if (a.name !== b.name || a.place !== b.place || a.fields.length !== b.fields.length) {
-      return null;
-    }
-    for (let k: i64 = 0; k < a.fields.length; k++) {
-      const [x, y] = [a.fields[k], b.fields[k]];
-      const mine = i === index && x === field;
-      const old = mine ? to : text.slice(x.value.at.from, x.value.at.to);
-      // A tag's text may be in another's value, as in `slots={{ … }}`: that one holds it, and is another then.
-      const holds = x.value.at.from <= at.from && x.value.at.to >= at.to && !mine;
-      if (
-        x.name !== y.name || !(mine ? isLike(kind, y.value.kind) : x.value.kind === y.value.kind)
-      ) {
-        return null;
-      }
-      if (!holds && next.slice(y.value.at.from, y.value.at.to) !== old) {
-        return null;
-      }
-    }
-  }
-  return next;
 }
