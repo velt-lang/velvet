@@ -4,7 +4,7 @@ import { utf8Encode } from "velt/encoding";
 import { describe, expect, it } from "velt/test";
 import { sumOf } from "../src/bytes";
 import { Kind, kind } from "../src/kind";
-import { LIMITS } from "../src/limits";
+import { Limits, LIMITS } from "../src/limits";
 import { readLevel } from "../src/plan";
 import { Shipped } from "../src/ship";
 import { Head, headBytes, HeadCell, headFrom } from "../src/ship-form";
@@ -94,6 +94,24 @@ async function open(
   });
 }
 
+/** Lets others have their turn, and what another thread has done come in. */
+function turn(): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(async () => done(), 0);
+  });
+}
+
+/** Until nothing is being read any more. */
+async function read(level: WorldLevel<Yard>): Promise<void> {
+  const start = performance.now();
+  while (level.reading > 0) {
+    if (performance.now() - start > 20000.0) {
+      throw new Error("it is read for ever");
+    }
+    await turn();
+  }
+}
+
 /** Goes on, with what is read coming in between, until nothing is to be done; false: it never ends. */
 async function settle(
   level: WorldLevel<Yard>,
@@ -101,12 +119,15 @@ async function settle(
   z: f64,
   budget: Budget = ALL,
 ): Promise<bool> {
-  for (let n: i64 = 0; n < 5000; n++) {
+  const start = performance.now();
+  while (performance.now() - start < 20000.0) {
     level.around({ x, z }, 40.0, budget);
     if (!level.busy) {
       return true;
     }
-    await Promise.resolve();
+    if (level.reading > 0) {
+      await turn();
+    }
   }
   return false;
 }
@@ -288,9 +309,7 @@ describe("a shipped level", () => {
     }
     // Read, and gone before it is made.
     level.around({ x: 0.0, z: 0.0 }, 40.0, ALL);
-    for (let n: i64 = 0; n < 20; n++) {
-      await Promise.resolve();
-    }
+    await read(level);
     level.around({ x: 5000.0, z: 0.0 }, 40.0, ALL);
     expect(`${yard.there.size} ${reads}`).toBe("0 4");
     expect(await settle(level, 0.0, 0.0)).toBe(true);
@@ -347,9 +366,7 @@ describe("a shipped level", () => {
       for (const go of waiting.splice(0, waiting.length)) {
         go();
       }
-      for (let n: i64 = 0; n < 20; n++) {
-        await Promise.resolve();
-      }
+      await read(level);
     };
     for (let n: i64 = 0; n < 10; n++) {
       level.around({ x: 100.0, z: 100.0 }, 40.0, ALL);
@@ -383,6 +400,136 @@ describe("a shipped level", () => {
     expect(`${yard.there.size} ${level.count} ${yard.faults.join()} ${level.wrong.length}`).toBe(
       "0 0  0",
     );
+  });
+
+  it("can be opened whatever the text may say, and tells what can't be shipped", async () => {
+    const { shipped } = await plan([
+      '{ "id": "large", "kind": "post", "at": [4, 0, 4], "scale": 1e9 }',
+      '{ "id": "small", "kind": "post", "at": [6, 0, 4], "scale": 1e-9 }',
+      '{ "id": "far", "kind": "post", "at": [123456789.25, 0, -987654321.5], "scale": 3e5 }',
+      '{ "id": "p", "kind": "post", "at": [8, 0, 4] }',
+    ]);
+    const yard = new Yard();
+    const level = await open(yard, shipped.head, shipped.cells);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect(level.wrong.map((w) => w.toString()).join()).toBe("");
+    expect([...yard.there.keys()].toSorted().join()).toBe("large,p,small");
+    // (There 32 bits from the middle of its wide cell are some decimetres off.)
+    expect(await settle(level, 123456789.25, -987654321.5)).toBe(true);
+    expect(yard.there.has("far")).toBe(true);
+    expect(level.wrong.length).toBe(0);
+    expect(shipped.wrong.length).toBe(0);
+  });
+
+  it("leaves out what a game couldn't read, with what hangs on it, and says so", async () => {
+    // (Its numbers are longer when they are written out than the limit for a thing.)
+    const long = Array.from({ length: 25 }, (_, _i) => "1e20").join(",");
+    const limits: Limits = { ...LIMITS, thing: 220 };
+    const all = await readLevel<Yard>(
+      "l",
+      {
+        kinds: KINDS,
+        read: async (_, _most) => utf8Encode(
+          text([
+            '{ "id": "p", "kind": "post", "at": [8, 0, 4] }',
+            `{ "id": "b", "kind": "post", "at": [9, 0, 4], "xs": [${long}] }`,
+            '{ "id": "child", "kind": "post", "at": [1, 0, 0], "in": "b" }',
+          ]),
+        ),
+      },
+      limits,
+    );
+    const shipped = all.ship(new Yard(), { cell: 16.0 });
+    const told = shipped.wrong.filter((w) => w.toString().includes("can't be shipped"));
+    expect(told.map((w) => `${w.line} ${w.id}`).join()).toBe("3 b");
+    const yard = new Yard();
+    const level = await open(yard, shipped.head, shipped.cells);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect([...yard.there.keys()].join()).toBe("p");
+    expect(level.wrong.length).toBe(0);
+  });
+
+  it("knows nothing of a cell that went while somebody walked on", async () => {
+    const { shipped } = await plan([
+      '{ "id": "p", "kind": "post", "at": [4, 0, 4] }',
+      '{ "id": "q", "kind": "post", "at": [5, 0, 4] }',
+    ]);
+    const yard = new Yard();
+    const level = await open(yard, shipped.head, shipped.cells);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    for (let n: i64 = 0; n < 40; n++) {
+      level.around({ x: 500.0 + (n as f64) * 100.0, z: 0.0 }, 40.0, SLICE);
+    }
+    expect(`${yard.there.size} ${level.busy}`).toBe("0 false");
+    level.tell("p", "", "is it known?");
+    expect(level.wrong[0].line).toBe(0);
+  });
+
+  it("has no ground where land can't be read, nor what stands on it", async () => {
+    const { shipped } = await plan([
+      '{ "id": "i", "kind": "island", "land": true, "at": [4, 0, 4] }',
+      '{ "id": "p", "kind": "post", "at": [4, 0, 4], "stands": true }',
+      '{ "id": "q", "kind": "post", "at": [40, 0, 4] }',
+    ]);
+    const head = headFrom(shipped.head, LIMITS);
+    const cells = shipped.cells.slice();
+    cells[head.cells.find((c) => c.land)?.at ?? 0] ^= 1;
+    const yard = new Yard();
+    const level = await open(yard, shipped.head, cells);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect([...yard.there.keys()].join()).toBe("q");
+    const at = (
+      x: f64,
+    ): string => `${level.holds(x, 4.0)} ${level.ready(x, 4.0, 2.0)} ${level.missing(x, 4.0, 2.0)}`;
+    expect(at(4.0)).toBe("false false true");
+    expect(at(40.0)).toBe("true true false");
+    expect(level.wrong.length).toBe(1);
+    level.dispose();
+    expect(`${yard.there.size} ${yard.faults.join()}`).toBe("0 ");
+  });
+
+  it("takes little memory for a small head, however wide its land is", async () => {
+    const cells: HeadCell[] = [];
+    for (let n: i64 = 0; n < 2000; n++) {
+      const box: [f64, f64, f64, f64] = [0.0, 0.0, 480.0, 480.0];
+      cells.push({
+        grid: 0,
+        i: n,
+        k: 0,
+        land: true,
+        box,
+        at: 0,
+        length: 0,
+        sum: sumOf([], 0),
+        lands: [],
+      });
+    }
+    const { shipped } = await plan([]);
+    const head = headFrom(shipped.head, LIMITS);
+    const level = await open(new Yard(), headBytes({ ...head, cells }), []);
+    // (2,000 times 31 squares each way: 1.9 millions, all of them noted before.)
+    expect(level.squares).toBeLessThan(120_000);
+    expect(level.holds(100.0, 100.0)).toBe(false);
+    expect(level.holds(-100.0, 100.0)).toBe(true);
+  });
+
+  it("refuses a head larger than a level may be, and an id that two cells have", async () => {
+    const { shipped } = await plan([
+      '{ "id": "p", "kind": "post", "at": [4, 0, 4] }',
+      '{ "id": "q", "kind": "post", "at": [40, 0, 4] }',
+    ]);
+    expect(() => {
+      const _ = headFrom(shipped.head, { ...LIMITS, bytes: (shipped.head.length as i64) - 1 });
+    }).toThrow("bytes");
+    // The second cell's piece with the first one's id.
+    const head = headFrom(shipped.head, LIMITS);
+    const cells = shipped.cells.slice();
+    cells[cells.lastIndexOf(113)] = 112;
+    const yard = new Yard();
+    const level = await open(yard, summed(head, cells), cells);
+    expect(await settle(level, 20.0, 4.0)).toBe(true);
+    expect(`${yard.there.size} ${level.count}`).toBe("1 1");
+    expect(level.wrong.map((w) => w.toString()).join()).toContain("in two cells");
   });
 
   it("ends and leaves nothing behind, whatever is in its files", async () => {
