@@ -1,0 +1,168 @@
+// sound: what is read through an open file that velvet-files hands in: a part of one, and that each is closed again.
+
+import { existsSync, readDirSync, readFileBytesSync, rmSync, writeFileSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { exec } from "velt/process/child";
+import { describe, expect, it } from "velt/test";
+import { Sound } from "../src/lib";
+import { Reader } from "../src/reader";
+
+const HERE = `${tmpdir()}/velvet-sound-${process.pid}-source`;
+
+/** All the samples of a file, or of a part of it. */
+function heard(path: string, from: i64 = 0, length: i64 = -1): f32[] {
+  const r = new Reader(path, from, length);
+  try {
+    const [all, piece]: [f32[], f32[]] = [[], new Array<f32>(4096 * (r.channels as i64)).fill(0.0)];
+    for (let n = r.read(piece, 4096); n > 0; n = r.read(piece, 4096)) {
+      all.push(...piece.slice(0, n * (r.channels as i64)));
+    }
+    return all;
+  } finally {
+    r.close();
+  }
+}
+
+/** A WAV file of 16 bits, one channel. */
+function wave(samples: i64): u8[] {
+  const out: u8[] = [];
+  const put = (n: i64, bytes: i64): void => {
+    for (let k: i64 = 0; k < bytes; k++) {
+      out.push(((n >> (k * 8)) & 255) as u8);
+    }
+  };
+  const word = (s: string): void => {
+    for (let i: i64 = 0; i < 4; i++) {
+      out.push(s.charCodeAt(i) as u8);
+    }
+  };
+  word("RIFF");
+  put(36 + samples * 2, 4);
+  word("WAVE");
+  word("fmt ");
+  for (const [n, bytes] of [
+    [16, 4],
+    [1, 2],
+    [1, 2],
+    [48000, 4],
+    [96000, 4],
+    [2, 2],
+    [16, 2],
+  ] as [i64, i64][]) {
+    put(n, bytes);
+  }
+  word("data");
+  put(samples * 2, 4);
+  for (let i: i64 = 0; i < samples; i++) {
+    put(i * 331 % 20000, 2);
+  }
+  return out;
+}
+
+describe("a sound inside another file", () => {
+  it("is read from its place, and what lies around it isn't", () => {
+    const kinds: [string, u8[]][] = [
+      ["flac", readFileBytesSync("tests/files/sine.flac")],
+      ["mp3", readFileBytesSync("tests/files/sine.mp3")],
+      ["wav", wave(5000)],
+    ];
+    for (const [kind, bytes] of kinds) {
+      const [alone, inside] = [`${HERE}.${kind}`, `${HERE}.pack`];
+      const noise = new Array<u8>(777).fill(0xff);
+      writeFileSync(alone, bytes);
+      writeFileSync(inside, [...noise, ...bytes, ...bytes, ...noise]);
+      const [a, b] = [heard(alone), heard(inside, 777, bytes.length as i64)];
+      expect(a.length > 1000).toBe(true);
+      expect(`${kind} ${b.length} ${b.every((x, i) => x === a[i])}`).toBe(
+        `${kind} ${a.length} true`,
+      );
+      rmSync(alone);
+      rmSync(inside);
+    }
+  });
+
+  it("ends where its part ends, though the file goes on", () => {
+    // Half of it, and behind that the other half: whoever read on would hear all.
+    for (const [kind, bytes] of [
+      ["flac", readFileBytesSync("tests/files/sine.flac")],
+      ["wav", wave(5000)],
+    ] as [string, u8[]][]) {
+      const path = `${HERE}.half`;
+      writeFileSync(path, bytes);
+      const all = heard(path).length;
+      let some: i64 = -1;
+      try {
+        some = heard(path, 0, (bytes.length as i64) / 2).length as i64;
+      } catch (e) {
+        expect((e as Error).message).toContain("broken");
+      }
+      expect(`${kind} ${some < (all as i64) * 6 / 10}`).toBe(`${kind} true`);
+      rmSync(path);
+    }
+  });
+});
+
+describe("a file of sound", () => {
+  it("is closed again, once, whether it was read, refused or is no sound at all", async () => {
+    if (!existsSync("/proc/self/fd")) {
+      console.log("did nothing (this system doesn't tell) is closed again, once");
+      return;
+    }
+    const path = `${HERE}.none`;
+    const damaged = readFileBytesSync("tests/files/sine.flac").slice(0, 30);
+    const open = (): i64 => readDirSync("/proc/self/fd").length as i64;
+    const _ = heard("tests/files/sine.flac");
+    const before = open();
+    for (let i: i64 = 0; i < 20; i++) {
+      for (const name of ["sine.flac", "sine.mp3"]) {
+        const _ = heard(`tests/files/${name}`);
+      }
+      for (const bytes of [
+        [],
+        [1, 2],
+        damaged,
+        new Array<u8>(500).fill(7),
+        wave(10).slice(0, 20),
+      ] as u8[][]) {
+        writeFileSync(path, bytes);
+        await expect(Sound.load(path)).rejects.toThrow("none");
+      }
+    }
+    // One that was closed twice would have closed another's: this one's.
+    expect(open()).toBe(before);
+    expect(heard("tests/files/sine.flac").length > 1000).toBe(true);
+    rmSync(path);
+  });
+
+  if (platform() === "darwin") {
+    it("is known without its name's ending, of each kind that the Mac reads", async () => {
+      const kinds: string[][] = [
+        ["m4af", "aac"],
+        ["adts", "aac"],
+        ["m4af", "alac"],
+        ["caff", "LEI16"],
+        ["AIFF", "BEI16"],
+      ];
+      const failed: string[] = [];
+      for (const [file, data] of kinds) {
+        const path = `${HERE}.sound`;
+        const made = await exec("afconvert", [
+          "-f",
+          file,
+          "-d",
+          data,
+          "tests/files/sine.flac",
+          path,
+        ]);
+        expect(`${file} ${data} ${made.code}`).toBe(`${file} ${data} 0`);
+        try {
+          expect(heard(path).length > 1000).toBe(true);
+        } catch (e) {
+          failed.push(`${file} ${data}: ${(e as Error).message}`);
+        }
+        rmSync(path);
+      }
+      expect(failed.join("; ")).toBe("");
+    });
+  }
+});
