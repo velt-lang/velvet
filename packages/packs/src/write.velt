@@ -1,17 +1,6 @@
 // packs (internal): `writePack`, a pack of all that a `Files` has.
 
-import {
-  AS_IT_IS,
-  BLOCK,
-  bytesOf,
-  DEFLATED,
-  Files,
-  Piece,
-  putWord,
-  quoted,
-  sumOf,
-} from "velvet-files";
-import { deflateRaw } from "velt/compress";
+import { blocksIn, Files, Piece, putWord, quoted } from "velvet-files";
 import { utf8Decode } from "velt/encoding";
 import { existsSync, FileWriter, openWrite, realpathSync, removeSync, renameSync } from "velt/fs";
 import {
@@ -29,43 +18,66 @@ import {
   STEP,
   VERSION,
 } from "./format";
+import { Line, Made, partsOf } from "./line";
 import { Pack } from "./pack";
+import { Stamps } from "./stamps";
 
 export type PackOptions = {
   /** The pack it is laid over: over any other it isn't taken. A mod says none. */
   over?: Pack;
   /** Names it takes away from what it is laid over. */
   gone?: readonly string[];
+  /**
+   * The pack made last, of much the same things: what is still the same in it is taken from there, as packing takes some ten times as long
+   * as to see that. A newer Velt may pack otherwise: then make one without this, or the bytes hang on what was there before.
+   */
+  last?: Pack;
+  /** The files as they were when they were compared with another pack (`changedOver`); without it, as they are when this begins. */
+  since?: Stamps;
   /** What is written as it is, though it could be packed, as other code reads it from its place; without it, sounds. */
   plain?: (name: string) => bool;
+};
+
+/** What a pack came to. */
+export type Written = {
+  readonly things: i64;
+  readonly bytes: i64;
+  /** Blocks that were packed now, and those taken from the last pack. */
+  readonly anew: i64;
+  readonly kept: i64;
 };
 
 /** Sounds are read while they play, by code that knows nothing of blocks. */
 const SOUND = /\.(wav|flac|mp3|ogg|opus|m4a|aac)$/i;
 
-/** A block is packed when that saves an eighth of it: less isn't worth the time to unpack it. */
-const WORTH: i64 = 8;
-
 /**
- * Writes all of `from` into one file. The same things give the same bytes on every system, with the same Velt. The file is there when it
- * is whole: until then it has another name, `.part` at its end.
+ * Writes all of `from` into one file. The same things give the same bytes on every system, with the same Velt. It works on all threads,
+ * and for long: for a tool, not for a game.
+ *
+ * The file is there when it is whole: until then it has a name of its own, with `.part` at its end. One that is left of a program that was
+ * ended may be deleted. It isn't to be the pack of a program that runs: that one's sounds would go on with what lies there now.
  */
 export async function writePack(
   path: string,
   from: Files,
   options: PackOptions = {},
-): Promise<void> {
-  const part = `${path}.part`;
-  const file = await openWrite(part);
-  let open = true;
+): Promise<Written> {
+  const part = partOf(path);
+  let file: FileWriter | null = null;
   try {
+    if (options.over !== undefined && isSame(options.over.place, path)) {
+      throw new Error("it is the pack that it is to be laid over: give it another name");
+    }
+    file = await openWrite(part);
     const w = new Writer(file);
-    await w.all(path, from, options);
-    open = false;
-    await file.close();
+    await w.all(part, from, options);
+    const whole = file;
+    file = null;
+    await whole.close();
     renameSync(part, path);
+    return w.written();
   } catch (e) {
-    if (open) {
+    if (file !== null) {
       await file.close();
     }
     if (existsSync(part)) {
@@ -75,19 +87,34 @@ export async function writePack(
   }
 }
 
+/** A name that nobody else has: two may write one pack at the same time, and a file of the user's may end in `.part`. */
+function partOf(path: string): string {
+  for (;;) {
+    const part = `${path}.${process.pid}-${Math.floor(Math.random() * 1e9)}.part`;
+    if (!existsSync(part)) {
+      return part;
+    }
+  }
+}
+
+function isSame(a: string, b: string): bool {
+  return existsSync(a) && existsSync(b) && realpathSync(a) === realpathSync(b);
+}
+
 class Writer {
   readonly #file: FileWriter;
   #length: i64 = 0;
   #entries: Entry[] = [];
   #blocks: u8[] = [];
   #blockCount: i64 = 0;
+  #kept: i64 = 0;
   #letters: u8[] = [];
 
   constructor(file: FileWriter) {
     this.#file = file;
   }
 
-  async all(path: string, from: Files, options: PackOptions): Promise<void> {
+  async all(part: string, from: Files, options: PackOptions): Promise<void> {
     const start: u8[] = [];
     putWord(start, MAGIC);
     putWord(start, VERSION as u64);
@@ -95,54 +122,49 @@ class Writer {
     await this.#fill(EDGE);
     const plain = options.plain ?? ((name: string) => SOUND.test(name));
     const names = from.list();
-    await refuseItself(names, from, `${path}.part`);
+    await refuseItself(names, from, part);
     refuseTwins(names);
-    for (const name of names) {
-      const piece = await from.look(name);
-      if (piece === null) {
-        throw new Error(`${quoted(name)} went while it was made`);
+    const stamps = options.since ?? new Stamps(from);
+    const things = names.map((name): Thing => thingOf(from, name, plain(name)));
+    const made = new Line(things.flatMap((t) => partsOf(t.piece, t.plain, options.last ?? null)));
+    for (const { piece, plain } of things) {
+      await this.#fill(STEP);
+      this.#name(piece.name, this.#length, piece.size, false, plain);
+      for (let k: i64 = 0; k < blocksIn(piece.size); k++) {
+        await this.#block(await made.next());
       }
-      await this.#thing(piece, plain(name));
     }
+    stamps.check();
     for (const name of options.gone ?? []) {
       if (options.over !== undefined && options.over.at(name) === null) {
         throw new Error(`${quoted(name)} is to go, and isn't in ${options.over.place}`);
       }
-      this.#name(name, 0, 0, true);
+      this.#name(name, 0, 0, true, false);
     }
     await this.#finish(options.over?.known() ?? 0);
   }
 
-  async #thing(piece: Piece, plain: bool): Promise<void> {
-    if (piece.size > MOST_SIZE) {
-      throw new Error(`${quoted(piece.name)} has more than ${MOST_SIZE} bytes`);
-    }
-    await this.#fill(STEP);
-    this.#name(piece.name, this.#length, piece.size, false);
-    for (let at: i64 = 0; at < piece.size; at += BLOCK) {
-      const left = piece.size - at;
-      const bytes = await bytesOf(piece, { at, length: left < BLOCK ? left : BLOCK });
-      const small = plain ? bytes : deflateRaw(bytes);
-      const saves = !plain && (bytes.length - small.length) * WORTH >= bytes.length;
-      await this.#block(saves ? small : bytes, saves ? DEFLATED : AS_IT_IS);
-    }
+  written(): Written {
+    const [all, kept] = [this.#blockCount, this.#kept];
+    return { things: this.#entries.length as i64, bytes: this.#length, anew: all - kept, kept };
   }
 
-  async #block(bytes: u8[], how: i64): Promise<void> {
-    const n = bytes.length as i64;
-    putWord(this.#blocks, (n as u64) | ((how as u64) << 32));
-    putWord(this.#blocks, sumOf(bytes, 0, n));
+  async #block({ bytes, how, sum, kept }: Made): Promise<void> {
+    putWord(this.#blocks, (bytes.length as u64) | ((how as u64) << 32));
+    putWord(this.#blocks, sum);
     this.#blockCount++;
+    this.#kept += kept ? 1 : 0;
     await this.#put(bytes);
   }
 
-  #name(name: string, from: i64, size: i64, gone: bool): void {
+  #name(name: string, from: i64, size: i64, gone: bool, plain: bool): void {
     const letters = lettersOf(name);
     this.#entries.push({
       hash: hashOf(name),
       from,
       size,
       gone,
+      plain,
       block: this.#blockCount,
       name: this.#letters.length as i64,
       letters: letters.length as i64,
@@ -203,6 +225,19 @@ class Writer {
       await this.#put(new Array<u8>(step - over).fill(0));
     }
   }
+}
+
+type Thing = { readonly piece: Piece; readonly plain: bool };
+
+function thingOf(from: Files, name: string, plain: bool): Thing {
+  const piece = from.at(name);
+  if (piece === null) {
+    throw new Error(`${quoted(name)} went while it was made`);
+  }
+  if (piece.size > MOST_SIZE) {
+    throw new Error(`${quoted(name)} has more than ${MOST_SIZE} bytes`);
+  }
+  return { piece, plain };
 }
 
 /** A pack among the files it is made of would hold itself, and more of itself each time. `part`: what is being written. */
