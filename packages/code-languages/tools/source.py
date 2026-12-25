@@ -80,7 +80,7 @@ def written(value, indent=0, used=0):
     return '{\n' + ''.join(lines) + ' ' * indent + '}'
 
 
-def constant(name, kind, value):
+def constant(name, kind, value, of_class=False):
     head = f'export const {name}: {kind} = '
     if isinstance(value, dict):
         # All fields below each other, whether or not they would fit into one line.
@@ -91,7 +91,8 @@ def constant(name, kind, value):
                 fields.append(f'  {k}:\n    {text},\n')
             else:
                 fields.append(f'  {k}: {text},\n')
-        return head + '{\n' + ''.join(fields) + '};\n'
+        before, after = (f'new {kind}(', ')') if of_class else ('', '')
+        return head + before + '{\n' + ''.join(fields) + '}' + after + ';\n'
     return head + written(value, 0, len(head)) + ';\n'
 
 

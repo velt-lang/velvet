@@ -113,7 +113,7 @@ class Writer:
         value = {'scope': grammar.scope, 'text': minified(grammar.raw)}
         self.files[f'src/grammars/{kebab(grammar.scope)}.velt'] = (
             header(f' (internal): the grammar of {grammar.scope}', self.source_of(grammar.path))
-            + imports({PACKS: ['GrammarFile']}) + '\n' + constant(shouted(grammar.scope), 'GrammarFile', value))
+            + imports({PACKS: ['GrammarFile']}) + '\n' + constant(shouted(grammar.scope), 'GrammarFile', value, of_class=True))
 
     def themes(self, checkout):
         texts = {path: checkout.json(path) for _, _, path in self.all.themes}
