@@ -21,6 +21,10 @@ static wchar_t *wide_of(const char *path) {
     return NULL;
   }
   if (wcsncmp(wide, L"\\\\?\\", 4) == 0) {
+    // This form is taken as it stands, and "/" is no stroke between folders in it.
+    for (wchar_t *w = wide; *w; w++) {
+      *w = *w == L'/' ? L'\\' : *w;
+    }
     return wide;
   }
   const DWORD room = GetFullPathNameW(wide, 0, NULL, NULL);
@@ -47,21 +51,51 @@ static wchar_t *wide_of(const char *path) {
   return whole;
 }
 
-vfiles_file *vfiles_open(const char *path) {
+static int32_t reason(const wchar_t *wide, DWORD error) {
+  switch (error) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_INVALID_NAME:
+    case ERROR_BAD_PATHNAME:
+    case ERROR_BAD_NETPATH:
+    case ERROR_BAD_NET_NAME:
+      return VFILES_NONE;
+    case ERROR_ACCESS_DENIED: {
+      // So it says of a folder, too.
+      const DWORD is = GetFileAttributesW(wide);
+      return is != INVALID_FILE_ATTRIBUTES && (is & FILE_ATTRIBUTE_DIRECTORY) ? VFILES_NONE : VFILES_DENIED;
+    }
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+      return VFILES_DENIED;
+    case ERROR_TOO_MANY_OPEN_FILES:
+      return VFILES_MANY;
+    default:
+      return VFILES_FAILS;
+  }
+}
+
+vfiles_file *vfiles_open(const char *path, int32_t *why) {
   wchar_t *wide = wide_of(path);
   vfiles_file *f = malloc(sizeof *f);
   HANDLE file = INVALID_HANDLE_VALUE;
+  int32_t is_not = VFILES_FAILS;
   if (wide && f) {
     // Others may write to it, put another in its place or delete it meanwhile, as on the other systems.
     file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    is_not = file == INVALID_HANDLE_VALUE ? reason(wide, GetLastError()) : 0;
+  }
+  if (!is_not && GetFileType(file) != FILE_TYPE_DISK) {
+    CloseHandle(file);
+    is_not = VFILES_NONE;
   }
   free(wide);
-  if (file == INVALID_HANDLE_VALUE || GetFileType(file) != FILE_TYPE_DISK) {
-    if (file != INVALID_HANDLE_VALUE) {
-      CloseHandle(file);
-    }
+  if (is_not) {
     free(f);
+    if (why) {
+      *why = is_not;
+    }
     return NULL;
   }
   f->file = file;
