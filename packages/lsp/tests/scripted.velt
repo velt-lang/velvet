@@ -1,0 +1,111 @@
+// lsp: a server within the test's own program: it answers as the test says, over a `Transport`.
+import { channel, Channel } from "velt/sync";
+import { utf8Encode } from "velt/encoding";
+import { framed, Framer } from "../src/framing";
+import { Gate } from "../src/gate";
+import { Transport } from "../src/wire";
+
+/** A message that the server got. */
+export type Got = {
+  readonly method: string;
+  /** Of a request or an answer, as JSON; "" of what wants no answer. */
+  readonly id: string;
+  readonly params: JsonValue | null;
+  readonly all: JsonValue;
+};
+
+/** Waits until `ready` says true. It throws after ten seconds, naming what it waited for. */
+export async function until(what: string, ready: () => bool): Promise<void> {
+  const late = performance.now() + 10000.0;
+  while (!ready()) {
+    if (performance.now() > late) {
+      throw new Error(`waited in vain: ${what}`);
+    }
+    await sleep(1);
+  }
+}
+
+export class Scripted implements Transport {
+  /** All that came, in order. */
+  readonly got: Got[] = [];
+  /** What it answers by itself, by method: a result as JSON, or an error as `!code message`. */
+  readonly answers: Map<string, string> = new Map();
+  closed: bool = false;
+  /** While there is one, the server takes nothing. */
+  busy: Gate | null = null;
+  readonly #framer: Framer = new Framer();
+  readonly #out: Channel<u8[]> = channel<u8[]>();
+
+  /** With these capabilities, as JSON. */
+  constructor(capabilities: string = "{}") {
+    this.answers.set("initialize", `{"capabilities":${capabilities}}`);
+    this.answers.set("shutdown", "null");
+  }
+
+  async send(text: string): Promise<void> {
+    await this.busy?.opened;
+    this.#framer.push(utf8Encode(text));
+    for (let body = this.#framer.next(); body !== null; body = this.#framer.next()) {
+      const all = JSON.parseValue(body);
+      const id = all.get("id")?.stringify() ?? "";
+      const method = all.get("method")?.asString() ?? "";
+      this.got.push({ method, id, params: all.get("params"), all });
+      const answer = this.answers.get(method);
+      if (answer !== undefined && id !== "") {
+        this.answer(id, answer);
+      }
+      if (method === "exit") {
+        this.end();
+      }
+    }
+  }
+
+  async receive(): Promise<u8[]> {
+    return (await this.#out.receive()) ?? [];
+  }
+
+  close(): void {
+    this.closed = true;
+    this.#out.close();
+  }
+
+  /** Ends as a program that crashed. */
+  end(): void {
+    this.#out.close();
+  }
+
+  bytes(bytes: u8[]): void {
+    this.#out.trySend(bytes);
+  }
+
+  /** Sends one message. */
+  say(body: string): void {
+    this.bytes(utf8Encode(framed(body)));
+  }
+
+  notify(method: string, params: string): void {
+    this.say(`{"jsonrpc":"2.0","method":"${method}","params":${params}}`);
+  }
+
+  answer(id: string, answer: string): void {
+    if (answer.startsWith("!")) {
+      const [code, ...words] = answer.slice(1).split(" ");
+      const message = JSON.stringify(words.join(" "));
+      this.say(`{"jsonrpc":"2.0","id":${id},"error":{"code":${code},"message":${message}}}`);
+    } else {
+      this.say(`{"jsonrpc":"2.0","id":${id},"result":${answer}}`);
+    }
+  }
+
+  /** The last message with this method; it is waited for. */
+  async last(method: string): Promise<Got> {
+    await until(`the server gets ${method}`, () => this.got.some((g) => g.method === method));
+    const all = this.of(method);
+    return all[all.length - 1];
+  }
+
+  /** All messages so far with this method. */
+  of(method: string): Got[] {
+    return this.got.filter((g) => g.method === method);
+  }
+}

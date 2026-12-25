@@ -1,0 +1,567 @@
+// lsp: each call asks what the protocol says and reads what comes, asks nothing that the server can't do, and gives nothing that
+// was true of an older text.
+import { describe, expect, it } from "velt/test";
+import { FormattingOptions, LspError, Position, Range, Session } from "../src/lib";
+import { Scripted, until } from "./scripted";
+
+const URI = "file:///p/a.velt";
+const AT: Position = { line: 1, character: 2 };
+const RANGE: Range = { start: { line: 1, character: 0 }, end: { line: 1, character: 4 } };
+const R = '{"start":{"line":1,"character":0},"end":{"line":1,"character":4}}';
+const FILE = `"textDocument":{"uri":"${URI}"}`;
+const PLACE = `${FILE},"position":{"line":1,"character":2}`;
+const LAYOUT = '"options":{"tabSize":2,"insertSpaces":true}';
+
+type Both = { session: Session; server: Scripted };
+
+async function open(capabilities: string): Promise<Both> {
+  const server = new Scripted(`{"textDocumentSync":1,${capabilities.slice(1)}`.replace(",}", "}"));
+  const session = new Session({ connect: () => server, changeDelay: 60000 });
+  session.start();
+  session.open(URI, "velt", () => "text");
+  expect(await session.ready()).toBe(true);
+  return { session, server };
+}
+
+/** What `call` gives as text, when the server can `able` and answers `answer`; the parameters have to be `params`. */
+async function asked(
+  method: string,
+  able: string,
+  params: string,
+  answer: string,
+  call: (s: Session) => Promise<string, Error>,
+): Promise<string> {
+  // A server that can't isn't asked.
+  const no = await open("{}");
+  no.server.answers.set(method, answer);
+  await call(no.session);
+  expect(no.server.of(method).length).toBe(0);
+  await no.session.stop();
+
+  const { session, server } = await open(`{${able}}`);
+  server.answers.set(method, answer);
+  const got = await call(session);
+  expect(server.of(method).map((g) => g.params!.stringify())).toEqual([params]);
+  await session.stop();
+  return got;
+}
+
+describe("each call", () => {
+  it("completes", async () => {
+    const got = await asked(
+      "textDocument/completion",
+      '"completionProvider":{}',
+      `{${PLACE},"context":{"triggerKind":2,"triggerCharacter":"."}}`,
+      '{"isIncomplete":true,"items":[{"label":"a"}]}',
+      async (s) => {
+        const list = await s.completion(URI, AT, { trigger: "character", character: "." });
+        return `${list.items.map((i) => i.label).join()} ${list.incomplete} ${list.version}`;
+      },
+    );
+    expect(got).toBe("a true 1");
+  });
+
+  it("asks for more of what it got", async () => {
+    const able =
+      '"completionProvider":{"resolveProvider":true},"codeActionProvider":{"resolveProvider":true},' +
+      '"codeLensProvider":{"resolveProvider":true},"inlayHintProvider":{"resolveProvider":true},' +
+      '"documentLinkProvider":{"resolveProvider":true}';
+    const { session, server } = await open(`{${able}}`);
+    server.answers.set("textDocument/completion", '[{"label":"a","data":1}]');
+    server.answers.set("completionItem/resolve", '{"label":"a","detail":"more"}');
+    const list = await session.completion(URI, AT);
+    expect((await session.resolveCompletion(list.items[0])).detail).toBe("more");
+    expect((await server.last("completionItem/resolve")).params!.stringify()).toBe(
+      '{"label":"a","data":1}',
+    );
+    server.answers.set("textDocument/codeAction", '[{"title":"t","data":2}]');
+    server.answers.set("codeAction/resolve", '{"title":"t","edit":{"changes":{}}}');
+    const [action] = await session.codeActions(URI, RANGE);
+    expect(action.edit).toBeNull();
+    expect((await session.resolveCodeAction(action)).edit === null).toBe(false);
+    server.answers.set("textDocument/codeLens", `[{"range":${R}}]`);
+    server.answers.set("codeLens/resolve", `{"range":${R},"command":{"title":"3","command":"c"}}`);
+    const [lens] = await session.codeLenses(URI);
+    expect((await session.resolveCodeLens(lens)).command!.title).toBe("3");
+    server.answers.set(
+      "textDocument/inlayHint",
+      '[{"position":{"line":1,"character":1},"label":"x"}]',
+    );
+    server.answers.set(
+      "inlayHint/resolve",
+      '{"position":{"line":1,"character":1},"label":"x","tooltip":"t"}',
+    );
+    const [hint] = await session.inlayHints(URI, RANGE);
+    expect((await session.resolveInlayHint(hint)).tooltip!.text).toBe("t");
+    server.answers.set("textDocument/documentLink", `[{"range":${R}}]`);
+    server.answers.set("documentLink/resolve", `{"range":${R},"target":"u"}`);
+    const [link] = await session.documentLinks(URI);
+    expect((await session.resolveLink(link)).target).toBe("u");
+    // What the server makes nothing of stays as it was.
+    server.answers.set("completionItem/resolve", "null");
+    expect((await session.resolveCompletion(list.items[0])).label).toBe("a");
+    await session.stop();
+    // One that has no more to say isn't asked.
+    const no = await open('{"completionProvider":{}}');
+    expect((await no.session.resolveCompletion(list.items[0])).label).toBe("a");
+    expect(no.server.of("completionItem/resolve").length).toBe(0);
+    await no.session.stop();
+  });
+
+  it("explains", async () => {
+    expect(
+      await asked(
+        "textDocument/hover",
+        '"hoverProvider":true',
+        `{${PLACE}}`,
+        `{"contents":"h","range":${R}}`,
+        async (s) => {
+          const h = await s.hover(URI, AT);
+          return `${h?.contents.text ?? "-"} ${h?.range?.end.character ?? -1}`;
+        },
+      ),
+    ).toBe("h 4");
+    expect(
+      await asked(
+        "textDocument/signatureHelp",
+        '"signatureHelpProvider":{}',
+        `{${PLACE},"context":{"triggerKind":3,"isRetrigger":true}}`,
+        '{"signatures":[{"label":"f()"}]}',
+        async (s) =>
+          (await s.signatureHelp(URI, AT, {
+            trigger: "change",
+            again: true,
+          }))?.signatures[0].label ??
+          "-",
+      ),
+    ).toBe("f()");
+  });
+
+  it("leads to other places", async () => {
+    const answer = `{"uri":"file:///b","range":${R}}`;
+    const targets = async (
+      method: string,
+      able: string,
+      call: (s: Session) => Promise<string, Error>,
+    ) => {
+      expect(
+        await asked(`textDocument/${method}`, `"${able}":true`, `{${PLACE}}`, answer, call),
+      ).toBe("file:///b");
+    };
+    await targets(
+      "definition",
+      "definitionProvider",
+      async (s) => (await s.definition(URI, AT)).map((t) => t.uri).join(),
+    );
+    await targets(
+      "declaration",
+      "declarationProvider",
+      async (s) => (await s.declaration(URI, AT)).map((t) => t.uri).join(),
+    );
+    await targets(
+      "typeDefinition",
+      "typeDefinitionProvider",
+      async (s) => (await s.typeDefinition(URI, AT)).map((t) => t.uri).join(),
+    );
+    await targets(
+      "implementation",
+      "implementationProvider",
+      async (s) => (await s.implementation(URI, AT)).map((t) => t.uri).join(),
+    );
+    expect(
+      await asked(
+        "textDocument/references",
+        '"referencesProvider":{}',
+        `{${PLACE},"context":{"includeDeclaration":false}}`,
+        `[${answer}]`,
+        async (s) => (await s.references(URI, AT, false)).map((t) => t.uri).join(),
+      ),
+    ).toBe("file:///b");
+  });
+
+  it("names what is there", async () => {
+    expect(
+      await asked(
+        "textDocument/documentHighlight",
+        '"documentHighlightProvider":true',
+        `{${PLACE}}`,
+        `[{"range":${R},"kind":3}]`,
+        async (s) => (await s.highlights(URI, AT)).map((h) => h.kind).join(),
+      ),
+    ).toBe("write");
+    expect(
+      await asked(
+        "textDocument/documentSymbol",
+        '"documentSymbolProvider":true',
+        `{${FILE}}`,
+        `[{"name":"n","kind":5,"range":${R}}]`,
+        async (s) => (await s.documentSymbols(URI)).map((d) => `${d.kind} ${d.name}`).join(),
+      ),
+    ).toBe("class n");
+    expect(
+      await asked(
+        "workspace/symbol",
+        '"workspaceSymbolProvider":true',
+        '{"query":"q"}',
+        `[{"name":"n","kind":5,"location":{"uri":"u","range":${R}}}]`,
+        async (s) => (await s.workspaceSymbols("q")).map((d) => `${d.uri} ${d.name}`).join(),
+      ),
+    ).toBe("u n");
+  });
+
+  it("acts", async () => {
+    const wrong = `{"range":${R},"message":"m","data":{"k":[1]}}`;
+    const { session, server } = await open(
+      '{"codeActionProvider":true,"executeCommandProvider":{"commands":["c"]},"diagnosticProvider":{"identifier":"i"}}',
+    );
+    server.answers.set(
+      "textDocument/diagnostic",
+      `{"kind":"full","resultId":"1","items":[${wrong}]}`,
+    );
+    const diagnostics = await session.diagnostics(URI);
+    expect(diagnostics.map((d) => d.message).join()).toBe("m");
+    server.answers.set("textDocument/codeAction", '[{"title":"t","command":"c","arguments":[7]}]');
+    const [action] = await session.codeActions(URI, RANGE, diagnostics, ["quickfix"]);
+    expect((await server.last("textDocument/codeAction")).params!.stringify()).toBe(
+      `{${FILE},"range":${R},"context":{"diagnostics":[${wrong}],"only":["quickfix"]}}`,
+    );
+    server.answers.set("workspace/executeCommand", '{"done":1}');
+    expect((await session.execute(action.command!))!.stringify()).toBe('{"done":1}');
+    expect((await server.last("workspace/executeCommand")).params!.stringify()).toBe(
+      '{"command":"c","arguments":[7]}',
+    );
+    // Nothing has changed: what was wrong is so still.
+    server.answers.set("textDocument/diagnostic", '{"kind":"unchanged","resultId":"1"}');
+    expect((await session.diagnostics(URI)).map((d) => d.message).join()).toBe("m");
+    expect(server.of("textDocument/diagnostic").map((g) => g.params!.stringify())).toEqual([
+      `{${FILE},"identifier":"i"}`,
+      `{${FILE},"identifier":"i","previousResultId":"1"}`,
+    ]);
+    await session.stop();
+  });
+
+  it("lays out", async () => {
+    const answer = `[{"range":${R},"newText":"x"}]`;
+    const layout: FormattingOptions = { tabSize: 2, insertSpaces: true };
+    expect(
+      await asked(
+        "textDocument/formatting",
+        '"documentFormattingProvider":true',
+        `{${FILE},${LAYOUT}}`,
+        answer,
+        async (s) => (await s.formatting(URI, layout)).map((e) => e.text).join(),
+      ),
+    ).toBe("x");
+    expect(
+      await asked(
+        "textDocument/rangeFormatting",
+        '"documentRangeFormattingProvider":true',
+        `{${FILE},"range":${R},${LAYOUT}}`,
+        answer,
+        async (s) => (await s.rangeFormatting(URI, RANGE, layout)).map((e) => e.text).join(),
+      ),
+    ).toBe("x");
+    expect(
+      await asked(
+        "textDocument/onTypeFormatting",
+        '"documentOnTypeFormattingProvider":{"firstTriggerCharacter":"}"}',
+        `{${PLACE},"ch":"}",${LAYOUT}}`,
+        answer,
+        async (s) => (await s.onTypeFormatting(URI, AT, "}", layout)).map((e) => e.text).join(),
+      ),
+    ).toBe("x");
+  });
+
+  it("renames", async () => {
+    expect(
+      await asked(
+        "textDocument/rename",
+        '"renameProvider":true',
+        `{${PLACE},"newName":"b"}`,
+        `{"changes":{"u":[{"range":${R},"newText":"b"}]}}`,
+        async (s) =>
+          (await s.rename(URI, AT, "b"))?.steps.map((e) => `${e.uri} ${e.edits[0].text}`).join() ??
+          "-",
+      ),
+    ).toBe("u b");
+    const prepared = async (s: Session): Promise<string> => {
+      const place = await s.prepareRename(URI, AT);
+      return place === null ? "no" : `${place.name ?? "-"} ${place.range?.end.character ?? -1}`;
+    };
+    expect(
+      await asked(
+        "textDocument/prepareRename",
+        '"renameProvider":{"prepareProvider":true}',
+        `{${PLACE}}`,
+        `{"range":${R},"placeholder":"a"}`,
+        prepared,
+      ),
+    ).toBe("a 4");
+    // One that renames, but doesn't say what; and one that doesn't.
+    const some = await open('{"renameProvider":true}');
+    expect(await prepared(some.session)).toBe("- -1");
+    await some.session.stop();
+    const none = await open("{}");
+    expect(await prepared(none.session)).toBe("no");
+    await none.session.stop();
+  });
+
+  it("folds, selects, links and colours", async () => {
+    expect(
+      await asked(
+        "textDocument/foldingRange",
+        '"foldingRangeProvider":true',
+        `{${FILE}}`,
+        '[{"startLine":1,"endLine":2}]',
+        async (s) => (await s.foldingRanges(URI)).map((f) => `${f.startLine}-${f.endLine}`).join(),
+      ),
+    ).toBe("1-2");
+    expect(
+      await asked(
+        "textDocument/selectionRange",
+        '"selectionRangeProvider":true',
+        `{${FILE},"positions":[{"line":1,"character":2}]}`,
+        `[{"range":${R},"parent":{"range":${R}}}]`,
+        async (s) => (await s.selectionRanges(URI, [AT])).map((f) => `${f.length}`).join(),
+      ),
+    ).toBe("2");
+    expect(
+      await asked(
+        "textDocument/linkedEditingRange",
+        '"linkedEditingRangeProvider":true',
+        `{${PLACE}}`,
+        `{"ranges":[${R},${R}]}`,
+        async (s) => `${(await s.linkedRanges(URI, AT))?.ranges.length ?? 0}`,
+      ),
+    ).toBe("2");
+    expect(
+      await asked(
+        "textDocument/inlayHint",
+        '"inlayHintProvider":true',
+        `{${FILE},"range":${R}}`,
+        '[{"position":{"line":1,"character":1},"label":"x"}]',
+        async (s) => (await s.inlayHints(URI, RANGE)).map((h) => h.parts[0].text).join(),
+      ),
+    ).toBe("x");
+    expect(
+      await asked(
+        "textDocument/documentColor",
+        '"colorProvider":true',
+        `{${FILE}}`,
+        `[{"range":${R},"color":{"red":1,"green":0,"blue":0,"alpha":1}}]`,
+        async (s) => (await s.documentColors(URI)).map((c) => `${c.color.red}`).join(),
+      ),
+    ).toBe("1");
+    expect(
+      await asked(
+        "textDocument/colorPresentation",
+        '"colorProvider":true',
+        `{${FILE},"range":${R},"color":{"red":1,"green":0.5,"blue":0,"alpha":1}}`,
+        '[{"label":"#f80"}]',
+        async (s) => (await s.colorTexts(URI, RANGE, {
+          red: 1.0,
+          green: 0.5,
+          blue: 0.0,
+          alpha: 1.0,
+        }))
+          .map((c) => c.label)
+          .join(),
+      ),
+    ).toBe("#f80");
+  });
+});
+
+describe("semantic tokens", () => {
+  const LEGEND = '"legend":{"tokenTypes":["a","b"],"tokenModifiers":["m"]}';
+  const starts = async (s: Session): Promise<string> => (await s.semanticTokens(URI))
+    .map((t) => `${t.start}`)
+    .join();
+
+  it("come whole first, and then what has changed", async () => {
+    const { session, server } = await open(
+      `{"semanticTokensProvider":{${LEGEND},"full":{"delta":true}}}`,
+    );
+    expect(`${session.legend.types.join()} ${session.legend.modifiers.join()}`).toBe("a,b m");
+    server.answers.set(
+      "textDocument/semanticTokens/full",
+      '{"resultId":"1","data":[0,1,1,0,0,0,2,1,0,0]}',
+    );
+    expect(await starts(session)).toBe("1,3");
+    server.answers.set(
+      "textDocument/semanticTokens/full/delta",
+      '{"resultId":"2","edits":[{"start":6,"deleteCount":1,"data":[5]}]}',
+    );
+    expect(await starts(session)).toBe("1,6");
+    expect(await starts(session)).toBe("1,6");
+    // The server may send all of them for once.
+    server.answers.set(
+      "textDocument/semanticTokens/full/delta",
+      '{"resultId":"3","data":[0,9,1,0,0]}',
+    );
+    expect(await starts(session)).toBe("9");
+    // Edits that don't fit: they are asked for anew.
+    server.answers.set(
+      "textDocument/semanticTokens/full/delta",
+      '{"resultId":"4","edits":[{"start":60,"deleteCount":1}]}',
+    );
+    expect(await starts(session)).toBe("1,3");
+    expect(
+      server
+        .of("textDocument/semanticTokens/full/delta")
+        .map((g) => g.params!.get("previousResultId")!.asString()!)
+        .join(),
+    ).toBe("1,2,2,3");
+    expect(server.of("textDocument/semanticTokens/full").length).toBe(2);
+    await session.stop();
+  });
+
+  it("come for a range, or not at all, as the server can", async () => {
+    const { session, server } = await open(
+      `{"semanticTokensProvider":{${LEGEND},"range":true,"full":false}}`,
+    );
+    server.answers.set("textDocument/semanticTokens/range", '{"data":[1,2,3,0,0]}');
+    const [token] = await session.semanticTokensIn(URI, RANGE);
+    expect(token).toEqual({ line: 1, start: 2, length: 3, type: 0, modifiers: 0 });
+    expect(await starts(session)).toBe("");
+    expect(server.of("textDocument/semanticTokens/full").length).toBe(0);
+    await session.stop();
+  });
+});
+
+/** Why there is no answer. */
+async function outcome<T>(asked: Promise<T, Error>): Promise<string> {
+  try {
+    await asked;
+    return "given";
+  } catch (e) {
+    return e instanceof LspError ? e.reason : "?";
+  }
+}
+
+describe("a change", () => {
+  it("is heard before what is asked next", async () => {
+    const { session, server } = await open('{"hoverProvider":true}');
+    server.answers.set("textDocument/hover", "null");
+    session.change(URI, [{ range: null, text: "x" }]);
+    await session.hover(URI, AT);
+    const all = server.got.map((g) => g.method).slice(-2);
+    expect(all).toEqual(["textDocument/didChange", "textDocument/hover"]);
+    await session.stop();
+  });
+});
+
+describe("an answer about an older text", () => {
+  const ALL =
+    '{"hoverProvider":true,"completionProvider":{},"signatureHelpProvider":{},"definitionProvider":true,"referencesProvider":true,' +
+    '"documentHighlightProvider":true,"documentSymbolProvider":true,"codeActionProvider":true,"codeLensProvider":{},' +
+    '"documentFormattingProvider":true,"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,' +
+    '"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"range":true},"inlayHintProvider":true,' +
+    '"documentLinkProvider":{},"colorProvider":true,"linkedEditingRangeProvider":true,"diagnosticProvider":{}}';
+
+  it("is refused where its places would be wrong, and given where it is of use", async () => {
+    const { session, server } = await open(ALL);
+    const wrong = [
+      outcome(session.highlights(URI, AT)),
+      outcome(session.documentSymbols(URI)),
+      outcome(session.codeActions(URI, RANGE)),
+      outcome(session.codeLenses(URI)),
+      outcome(session.formatting(URI, { tabSize: 2, insertSpaces: true })),
+      outcome(session.prepareRename(URI, AT)),
+      outcome(session.rename(URI, AT, "b")),
+      outcome(session.foldingRanges(URI)),
+      outcome(session.selectionRanges(URI, [AT])),
+      outcome(session.semanticTokens(URI)),
+      outcome(session.semanticTokensIn(URI, RANGE)),
+      outcome(session.inlayHints(URI, RANGE)),
+      outcome(session.documentLinks(URI)),
+      outcome(session.documentColors(URI)),
+      outcome(session.colorTexts(URI, RANGE, { red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0 })),
+      outcome(session.linkedRanges(URI, AT)),
+      outcome(session.diagnostics(URI)),
+    ];
+    const right = [
+      outcome(session.hover(URI, AT)),
+      outcome(session.signatureHelp(URI, AT)),
+      outcome(session.definition(URI, AT)),
+      outcome(session.references(URI, AT)),
+    ];
+    const list = session.completion(URI, AT);
+    const questions = () => server.got.filter(
+      (g) => g.id !== "" && g.method.startsWith("textDocument/"),
+    );
+    await until("all are asked", () => questions().length === 22);
+    session.change(URI, [{ range: null, text: "x" }]);
+    for (const { id } of questions()) {
+      server.answer(id, "null");
+    }
+    expect((await Promise.all(wrong)).join()).toBe(new Array<string>(17).fill("stale").join());
+    expect((await Promise.all(right)).join()).toBe("given,given,given,given");
+    expect((await list).version).toBe(1);
+    await session.stop();
+  });
+
+  it("is told from one about a text that was closed and opened again", async () => {
+    const { session, server } = await open('{"foldingRangeProvider":true}');
+    const asked = outcome(session.foldingRanges(URI));
+    const { id } = await server.last("textDocument/foldingRange");
+    session.open(URI, "velt", () => "y");
+    // It has the same version.
+    expect(session.version(URI)).toBe(1);
+    server.answer(id, "[]");
+    expect(await asked).toBe("stale");
+    await session.stop();
+  });
+});
+
+describe("large answers", () => {
+  it("are the same, though they are read elsewhere", async () => {
+    const { session, server } = await open(
+      '{"completionProvider":{},"referencesProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,' +
+        '"codeActionProvider":true,"codeLensProvider":{},"renameProvider":true,"foldingRangeProvider":true,"inlayHintProvider":true,' +
+        '"diagnosticProvider":{},"semanticTokensProvider":{"full":true}}',
+    );
+    const many = (one: string): string => `[${new Array<string>(3000).fill(one).join()}]`;
+    const place = `{"uri":"ö","range":${R}}`;
+    server.answers.set("textDocument/completion", many('{"label":"ö","kind":2,"data":{"a":1}}'));
+    server.answers.set("textDocument/references", many(place));
+    server.answers.set(
+      "textDocument/documentSymbol",
+      many(`{"name":"ö","range":${R},"children":[{"name":"c","range":${R}}]}`),
+    );
+    server.answers.set("workspace/symbol", many(`{"name":"ö","location":${place}}`));
+    server.answers.set("textDocument/codeAction", many('{"title":"ö"}'));
+    server.answers.set("textDocument/codeLens", many(`{"range":${R}}`));
+    server.answers.set(
+      "textDocument/rename",
+      `{"changes":{"u":${many(`{"range":${R},"newText":"ö"}`)}}}`,
+    );
+    server.answers.set("textDocument/foldingRange", many('{"startLine":1,"endLine":2}'));
+    server.answers.set(
+      "textDocument/inlayHint",
+      many('{"position":{"line":1,"character":1},"label":"ö"}'),
+    );
+    server.answers.set(
+      "textDocument/diagnostic",
+      `{"kind":"full","items":${many(`{"range":${R},"message":"ö"}`)}}`,
+    );
+    server.answers.set("textDocument/semanticTokens/full", `{"data":${many("0,1,1,0,0")}}`);
+    const list = await session.completion(URI, AT);
+    expect(list.items.length).toBe(3000);
+    expect(list.items[2999].kind).toBe("method");
+    expect(list.items[2999].raw.value.stringify()).toBe('{"label":"ö","kind":2,"data":{"a":1}}');
+    const counts = [
+      (await session.references(URI, AT)).length,
+      (await session.documentSymbols(URI)).filter((s) => s.children[0].name === "c").length,
+      (await session.workspaceSymbols("")).filter((s) => s.name === "ö").length,
+      (await session.codeActions(URI, RANGE)).filter((s) => s.title === "ö").length,
+      (await session.codeLenses(URI)).length,
+      (await session.rename(URI, AT, "ö"))!.steps[0].edits.length,
+      (await session.foldingRanges(URI)).length,
+      (await session.inlayHints(URI, RANGE)).filter((h) => h.parts[0].text === "ö").length,
+      (await session.diagnostics(URI)).filter((d) => d.message === "ö").length,
+      (await session.semanticTokens(URI)).length,
+    ];
+    expect(counts.every((n) => n === 3000)).toBe(true);
+    await session.stop();
+  });
+});
