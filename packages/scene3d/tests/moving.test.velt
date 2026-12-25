@@ -21,7 +21,7 @@ import {
   World,
 } from "../src/lib";
 import { describe, expect, it } from "velt/test";
-import { layerIsFull, layerMoves, takeLayer } from "../src/layers";
+import { layerChanges, layerIsFull, layerMoves, takeLayer } from "../src/layers";
 import { moveAfterPicture, moveTogether } from "../src/moving";
 import { Canvas } from "./canvas";
 
@@ -58,8 +58,8 @@ function colorOf(i: i64): u8[] {
 const kindOf = (side: i32) => ({ width: side, height: side, format: Format.Rgba8Srgb });
 
 /** One that nobody looks at. */
-function large(side: i32): Texture {
-  const t = takeLayer(kindOf(side))!;
+function large(side: i32, more: i64 = 1): Texture {
+  const t = takeLayer(kindOf(side), more)!;
   layerIsFull(t);
   return t;
 }
@@ -122,7 +122,7 @@ describe("a page with few images", () => {
 
   it("goes only for less, also where a page has room for few: then all rests", () => {
     // Six to a page of 32 MB.
-    const all = Array.from({ length: 30 }, () => large(1024));
+    const all = Array.from({ length: 30 }, (_, i) => large(1024, 30 - (i as i64)));
     const each = imageMemory.held / 30;
     // One in each page, and one more in two.
     const left = all.filter((_, i) => i % 6 === 0 || i === 1 || i === 7);
@@ -131,8 +131,13 @@ describe("a page with few images", () => {
         t.dispose();
       }
     }
-    const before = layerMoves();
-    settle(null);
+    const [before, held] = [layerMoves(), imageMemory.held];
+    for (let i = 0; i < 200; i++) {
+      // One size of an image each time.
+      const _ = moveTogether(1);
+      // The others have room: no page is made for it.
+      expect(imageMemory.held <= held).toBe(true);
+    }
     const moved = layerMoves() - before;
     expect(moved).toBeGreaterThan(0);
     expect(moved).toBeLessThan(8);
@@ -155,7 +160,13 @@ describe("a page with few images", () => {
     expect(imageMemory.held).toBe(10 * ONE);
     const more = Array.from({ length: 6 }, () => takeLayer(kindOf(SIDE)));
     expect(more.every((t) => t !== null)).toBe(true);
+    // The first is not in the page that is emptied, as there was another.
+    const pages = more.map((t) => t!.lies().whole);
+    expect(pages.map((p) => p.layers).join()).toBe("2,8,8,8,8,8");
+    // There is room in the other now, but these aren't filled yet.
+    more[0]?.dispose();
     settle(null);
+    expect(more.slice(1).every((t, i) => t!.lies().whole === pages[i + 1])).toBe(true);
     for (const t of [all[0], ...more]) {
       t?.dispose();
     }
@@ -193,6 +204,10 @@ describe("a page with few images", () => {
     whole.dispose();
     settle(null);
     expect(imageMemory.held).toBe(3 * ONE);
+    // It isn't tried again and again.
+    const changes = layerChanges();
+    settle(null);
+    expect(layerChanges()).toBe(changes);
     all[0].dispose();
     all[2].dispose();
     expect(imageMemory.held).toBe(0);
@@ -233,6 +248,56 @@ describe("a page with few images", () => {
     world.update();
     all[0].dispose();
     late.dispose();
+    world[Symbol.dispose]();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("is forgotten with a lost card, with the smaller one that was made for it", () => {
+    const all = Array.from({ length: 16 }, (_, i) => image(i as i64, 16 - (i as i64)));
+    for (const t of all.slice(1)) {
+      t.dispose();
+    }
+    const _ = moveTogether(1);
+    expect(imageMemory.held).toBe(18 * ONE);
+    loseGpuForTest();
+    reopenGpu();
+    const fresh = image(1);
+    settle(null);
+    expect(imageMemory.held).toBe(ONE);
+    fresh.dispose();
+    all[0].dispose();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("gets none as large as itself", () => {
+    // A page of 32 that a world keeps by an image that was moved twice, with nearly all others used up.
+    const world = new World();
+    const all = Array.from({ length: 34 }, (_, i) => image(i as i64, i === 0 ? 32 : 1));
+    const _ = world.add({ geometry: Geometry.plane(), material: new Material({ map: all[0] }) });
+    world.update();
+    all[31].dispose();
+    settle(null);
+    expect(all[0].lies().whole.layers).toBe(64);
+    for (const t of [...all.slice(4, 31), all[32], all[33]]) {
+      t.dispose();
+    }
+    settle(null);
+    expect(all[3].lies().whole.layers).toBe(8);
+    imageMemory.limit = imageMemory.held;
+    const more = Array.from({ length: 5 }, (_, i) => image(i as i64, 1, i < 4));
+    expect(more[4].lies().whole.layers).toBe(32);
+    for (const t of more.slice(0, 4)) {
+      t.dispose();
+    }
+    imageMemory.limit = 0;
+    const before = layerMoves();
+    settle(null);
+    // Half of the page of 8 is used: it stays, though that and the page of 32 have 5 images. (The page of 64 waits for the world.)
+    expect(layerMoves()).toBe(before);
+    expect(imageMemory.held).toBe(104 * ONE);
+    for (const t of [...all.slice(0, 4), more[4]]) {
+      t.dispose();
+    }
     world[Symbol.dispose]();
     expect(imageMemory.held).toBe(0);
   });
