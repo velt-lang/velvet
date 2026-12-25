@@ -1,6 +1,11 @@
 // files: things by name, of a folder and of folders laid over each other.
 import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  ftruncateSync,
   mkdirSync,
+  openSync,
   readDirSync,
   removeSync,
   renameSync,
@@ -8,7 +13,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "velt/fs";
-import { tmpdir } from "velt/os";
+import { IoError } from "velt/io";
+import { platform, tmpdir } from "velt/os";
+import { exec } from "velt/process/child";
 import { currentWorker, workerCount } from "velt/task";
 import { afterAll, describe, expect, it } from "velt/test";
 import { bytesOf, Files, Folder, Layers, Piece, ReadOptions } from "../src/lib";
@@ -237,6 +244,17 @@ describe("a folder", () => {
     expect(text(await own.read("to/a"))).toBe("a");
     expect(own.at("note") === null).toBe(true);
     expect(own.at("levels/yard.json") === null).toBe(true);
+    linked("links/nowhere", "links/lost");
+    expect(own.list().join()).toBe("in/a,to/a");
+    expect(
+      own.wrong
+        .map((w) => w.slice(HERE.length + 7))
+        .sort()
+        .join(),
+    ).toBe(
+      "levels leads out of the folder,lost is no file that can be read: a link that leads nowhere, or a pipe,note leads out of the folder",
+    );
+    removeSync(`${HERE}/links/lost`);
     const all = new Folder(`${HERE}/links`, { links: true });
     expect(all.list().join()).toBe("in/a,levels/garden.json,levels/yard.json,note,to/a");
     expect(text(await all.read("levels/yard.json"))).toBe("yard");
@@ -339,6 +357,81 @@ describe("a piece", () => {
     const got = await bytesOf(piece);
     expect(got.length).toBe(3000000);
     expect(got.findIndex((b, i) => b !== bytes[(i as i64) + 1])).toBe(-1);
+  });
+});
+
+describe("the bytes of a file", () => {
+  const of = (path: string, size: i64, from: i64 = 0): Piece => ({ name: "it", size, path, from });
+
+  it("are read from beyond 4 GB", async () => {
+    const [path, far]: [string, i64] = [`${HERE}/huge`, 5000000000];
+    try {
+      const fd = openSync(path, "w");
+      ftruncateSync(fd, far as number);
+      closeSync(fd);
+    } catch {
+      console.log("did nothing (this system makes no such file here) are read from beyond 4 GB");
+      return;
+    }
+    appendFileSync(path, "far away");
+    expect(text(await bytesOf(of(path, 8, far)))).toBe("far away");
+    expect(text(await bytesOf(of(path, far + 8), { at: far + 4 }))).toBe("away");
+    removeSync(path);
+  });
+
+  it("are read by a long path, in any script", async () => {
+    const part = "\u6751\u306e\u68ee-\u00e5\u00e4\u00f6-".repeat(6);
+    const name = `long/${part}/${part}/${part}/${part}/a`;
+    try {
+      put(name, "long");
+    } catch {
+      console.log("did nothing (this system makes no such file here) are read by a long path");
+      return;
+    }
+    expect(text(await bytesOf(of(`${HERE}/${name}`, 4)))).toBe("long");
+  });
+
+  it("are told as missing, and as too few, by the file they are to be in", async () => {
+    const path = `${HERE}/base/note.txt`;
+    expect(await wrong(bytesOf(of(path, 4, 2)))).toContain("cut short: 2 bytes of 4");
+    expect(await wrong(bytesOf(of(path, 4, 100)))).toContain("cut short: 0 bytes of 4");
+    for (const none of [`${HERE}/gone`, `${HERE}/base`]) {
+      let code = "";
+      try {
+        await bytesOf(of(none, 4));
+      } catch (e) {
+        code = e instanceof IoError ? (e as IoError).code : "another error";
+      }
+      expect(code).toBe("ENOENT");
+    }
+  });
+
+  if (platform() !== "win32") {
+    it("aren't waited for in a pipe", async () => {
+      const path = `${HERE}/pipe`;
+      const made = await exec("mkfifo", [path]);
+      expect(made.code).toBe(0);
+      const reading = wrong(bytesOf(of(path, 4)));
+      const late = new Promise<string>((done) => setTimeout(() => done("it waits"), 10000.0));
+      expect(await Promise.race([reading, late])).toContain("is no file that can be opened");
+      expect(new Folder(HERE).at("pipe") === null).toBe(true);
+      removeSync(path);
+    });
+  }
+
+  it("don't leave files open", async () => {
+    if (!existsSync("/proc/self/fd")) {
+      console.log("did nothing (this system doesn't tell) don't leave files open");
+      return;
+    }
+    const path = `${HERE}/base/note.txt`;
+    await bytesOf(of(path, 4));
+    const before = readDirSync("/proc/self/fd").length;
+    for (let i: i64 = 0; i < 50; i++) {
+      await bytesOf(of(path, 4));
+      await wrong(bytesOf(of(`${HERE}/base`, 4)));
+    }
+    expect(readDirSync("/proc/self/fd").length).toBe(before);
   });
 });
 
