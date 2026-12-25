@@ -6,7 +6,7 @@ import { cutAt, cutBy, FineModel, Mesh, prepare, trianglesOf } from "../src/lib"
 import { nearestOn } from "../src/nearest";
 import { cracks } from "./closed";
 import { Random } from "./random";
-import { box, hills, ring, sheet } from "./shapes";
+import { box, cornerOf, faceted, hills, ring, sheet } from "./shapes";
 
 /** Pieces of any cut there can be: of each group whose own pieces are all reached it is a chance whether what comes next is taken. */
 function anyCut(model: FineModel, random: Random, often: f64): i64[] {
@@ -63,6 +63,16 @@ describe("every cut", () => {
   it("is closed where the image has a seam", async () => {
     const model = await prepare(ring(64, true));
     expect(tryCuts(model, 2).cracks).toBe(0);
+    // The image goes from 0 to 1 around the ring: a triangle that reached over the seam would have nearly all of it.
+    for (const error of [0.01, 0.03, 0.1, Infinity]) {
+      const tris = trianglesOf(model, cutAt(model, error));
+      let widest = 0.0;
+      for (let k: i64 = 0; k < (tris.length as i64); k++) {
+        const [a, b] = [tris[k] as i64, tris[k % 3 === 2 ? k - 2 : k + 1] as i64];
+        widest = Math.max(widest, Math.abs((model.uvs[a * 2] - model.uvs[b * 2]) as f64));
+      }
+      expect(widest < 0.5).toBe(true);
+    }
     // And the seam gets simpler too: held as it was, 126 of its edges would be left.
     expect(count(model, Infinity) < 400).toBe(true);
   });
@@ -82,9 +92,100 @@ describe("every cut", () => {
       const o = at(model.positions, a);
       const n = (at(model.positions, b) - o).cross(at(model.positions, c) - o).normalized();
       for (const k of [a, b, c]) {
-        expect(n.distanceTo(at(model.normals, k)) < 1e-6).toBe(true);
+        expect(n.distanceTo(cornerOf(model.normals, k)) < 1e-6).toBe(true);
       }
     }
+  });
+
+  it("of a surface with facets is closed, gets simpler and stays as it faces", async () => {
+    const model = await prepare(faceted(ring(48)));
+    expect(tryCuts(model, 6).cracks).toBe(0);
+    const tris = trianglesOf(model, cutAt(model, 0.1));
+    const n = (tris.length as i64) / 3;
+    expect(n < 1500).toBe(true);
+    let alike = 0.0;
+    for (let t: i64 = 0; t < n * 3; t += 3) {
+      const [a, b, c] = [tris[t] as i64, tris[t + 1] as i64, tris[t + 2] as i64];
+      const o = cornerOf(model.positions, a);
+      const across = (cornerOf(model.positions, b) - o).cross(cornerOf(model.positions, c) - o);
+      for (const k of [a, b, c]) {
+        alike += across.normalized().dot(cornerOf(model.normals, k)) / (n as f64 * 3.0);
+      }
+    }
+    expect(alike > 0.9).toBe(true);
+  });
+
+  it("mixes no tangents of two halves that are mirrored", async () => {
+    const n: i64 = 49;
+    const mesh = hills(48);
+    const tangents: f32[] = [];
+    for (let c: i64 = 0; c < n * n; c++) {
+      tangents.push(1.0, 0.0, 0.0, c / n < 24 ? 1.0 : -1.0);
+    }
+    for (let c = 24 * n; c < 25 * n; c++) {
+      const p = cornerOf(mesh.positions, c);
+      mesh.positions.push(p.x as f32, p.y as f32, p.z as f32);
+      tangents.push(1.0, 0.0, 0.0, 1.0);
+    }
+    for (let t: i64 = 23 * 48 * 6; t < 24 * 48 * 6; t++) {
+      const c = mesh.indices[t] as i64;
+      mesh.indices[t] = (c / n === 24 ? c - 24 * n + n * n : c) as u32;
+    }
+    mesh.tangents = tangents;
+    const model = await prepare(mesh);
+    for (const error of [0.001, 0.01, 0.1, Infinity]) {
+      const tris = trianglesOf(model, cutAt(model, error));
+      let mixed = 0;
+      for (let k: i64 = 0; k < (tris.length as i64); k++) {
+        const [a, b] = [tris[k] as i64, tris[k % 3 === 2 ? k - 2 : k + 1] as i64];
+        mixed += model.tangents[a * 4 + 3] === model.tangents[b * 4 + 3] ? 0 : 1;
+      }
+      expect(mixed).toBe(0);
+    }
+    expect(count(model, 0.01) < 2000).toBe(true);
+  });
+
+  it("keeps each side of a slit in an image to itself", async () => {
+    // From one edge to the middle the corners are there twice, as where an image is cut, though here both have the same place in it:
+    // so only who belongs to whom says which one a triangle may have.
+    const slit = sheet(48, (u, v) => vec3(u, 0.05 * Math.sin(u * 20.0 + v * 9.0), -v), true);
+    const uvs = slit.uvs ?? [];
+    const above = new Map<u32, u32>();
+    for (let t: i64 = 24 * 48 * 6; t < (slit.indices.length as i64); t++) {
+      const c = slit.indices[t];
+      if ((c as i64) / 49 === 24 && (c as i64) % 49 < 24) {
+        const have = above.get(c);
+        const own = have ?? ((slit.positions.length as i64) / 3) as u32;
+        if (have === undefined) {
+          const p = cornerOf(slit.positions, c as i64);
+          slit.positions.push(p.x as f32, p.y as f32, p.z as f32);
+          uvs.push(uvs[(c as i64) * 2], uvs[(c as i64) * 2 + 1]);
+          above.set(c, own);
+        }
+        slit.indices[t] = own;
+      }
+    }
+    slit.uvs = uvs;
+    const model = await prepare(slit);
+    let wrong = 0;
+    for (const error of [0.001, 0.002, 0.005, 0.01]) {
+      const tris = trianglesOf(model, cutAt(model, error));
+      for (let t: i64 = 0; t < (tris.length as i64); t += 3) {
+        const three = [tris[t] as i64, tris[t + 1] as i64, tris[t + 2] as i64];
+        let middle = 0.0;
+        for (const c of three) {
+          middle += -cornerOf(model.positions, c).z / 3.0;
+        }
+        for (const c of three) {
+          // The corners that were added are the upper side's, those they were made from the lower one's.
+          const upper = c >= 49 * 49;
+          const lower = c / 49 === 24 && c % 49 < 24;
+          wrong += (upper && middle < 0.48) || (lower && middle > 0.52) ? 1 : 0;
+        }
+      }
+    }
+    expect(count(model, 0.01) < 2000).toBe(true);
+    expect(wrong).toBe(0);
   });
 
   it("of a sheet is open at the sheet's own edge only", async () => {
@@ -128,12 +229,7 @@ describe("errors and balls", () => {
         expect(p.nextError < Infinity ? p.into.holds(p.from) : p.group === -1).toBe(true);
         tops += p.group < 0 ? 1 : 0;
         for (const c of p.corners) {
-          const i = (c as i64) * 3;
-          const at = vec3(
-            model.positions[i] as f64,
-            model.positions[i + 1] as f64,
-            model.positions[i + 2] as f64,
-          );
+          const at = cornerOf(model.positions, c as i64);
           expect(at.distanceTo(p.around.center()) <= p.around.r).toBe(true);
           expect(at.distanceTo(p.from.center()) <= p.from.r).toBe(true);
         }
@@ -165,8 +261,18 @@ describe("errors and balls", () => {
         }
         far = Math.max(far, near);
       }
-      console.log(`${error}: said ${said}, is ${far}, ${tris.length / 3} triangles`);
       expect(far <= said).toBe(true);
+    }
+  });
+
+  it("have one normal at a seam, when the source has none", async () => {
+    const model = await prepare(ring(32, true));
+    for (let i: i64 = 0; i <= 32; i++) {
+      const [a, b] = [cornerOf(model.normals, i * 33), cornerOf(model.normals, i * 33 + 32)];
+      expect(a.distanceTo(b)).toBe(0.0);
+      // Of the triangles on both sides: in the middle between what its neighbours have.
+      const beside = cornerOf(model.normals, i * 33 + 1) + cornerOf(model.normals, i * 33 + 31);
+      expect(a.distanceTo(beside.normalized()) < 0.05).toBe(true);
     }
   });
 
@@ -194,6 +300,9 @@ describe("errors and balls", () => {
       expect(two.colors[(c as i64) * 4] === 0.0 || two.colors[(c as i64) * 4] === 1.0).toBe(true);
     }
     expect(count(two, 0.002) > 40).toBe(true);
+    const spots: Mesh = sheet(48, (u, v) => vec3(u, 0.0, -v));
+    spots.colors = colors.map((_, i) => 0.5 + 0.5 * Math.sin(i as f64 * 0.09) as f32);
+    expect(count(await prepare(spots), 0.0001) > 1500).toBe(true);
     expect(count(two, 0.002) < 1200).toBe(true);
   });
 });
