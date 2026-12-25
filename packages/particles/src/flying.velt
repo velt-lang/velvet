@@ -1,0 +1,520 @@
+// particles (internal): how one is born, moves for a step, and finds out what it hits: functions of Velt's, for the graphics card and for
+// tests on the processor. What a hit lets be born takes places in a ring for several at once, which no function can yet:
+// `stepShader` does that in the few lines of WGSL round the step.
+
+import {
+  gpu,
+  gpuCode,
+  GpuCode,
+  GpuParam,
+  gpuText,
+  gpuUniformArray,
+  inverseSqrt,
+  Mat3f,
+  mat3f,
+  mix,
+  pow,
+  Vec2f,
+  Vec3f,
+  vec3f,
+  Vec4f,
+  vec4f,
+} from "velt/gpu";
+import { GROUP, SHAPES } from "./step";
+
+/** `at` and `before`: after the last step and the one before. Dead when `age` isn't less than `life`. */
+export struct Grain {
+  readonly at: Vec3f;
+  readonly age: f32;
+  readonly before: Vec3f;
+  readonly life: f32;
+  readonly speed: Vec3f;
+  readonly luck: u32;
+}
+
+/** Something to hit. `size.w`: 1 if it goes with the object. */
+export struct Shape {
+  readonly kindAt: Vec4f;
+  readonly size: Vec4f;
+}
+
+export struct Kind {
+  /** Least, most. */
+  readonly life: Vec2f;
+  readonly speed: Vec2f;
+  /** Of the emitter, before it is turned. */
+  readonly way: Vec3f;
+  /** 1 - the cosine of the widest angle to `way`. */
+  readonly spread: f32;
+  /** Of the emitter: half a box, or a radius in x. */
+  readonly room: Vec3f;
+  /** 0 box, 1 ball, 2 disc. */
+  readonly shape: f32;
+  readonly gravity: Vec3f;
+  readonly drag: f32;
+  readonly wind: Vec3f;
+  /** How many it can hit. */
+  readonly shapes: f32;
+  /** Turbulence: metres a second, metres. */
+  readonly swirl: Vec2f;
+  /** 0 dies, 1 bounces, 2 stays. */
+  readonly andThen: f32;
+  readonly bounce: f32;
+  /** Half the room it comes round in; 0: it doesn't. */
+  readonly wrap: Vec3f;
+  /** Of the other kind for each hit. */
+  readonly emits: f32;
+  /** Of that room. */
+  readonly center: Vec3f;
+  readonly capacity: f32;
+  readonly seed: f32;
+  readonly spareA: f32;
+  readonly spareB: f32;
+  readonly spareC: f32;
+}
+
+/** Rows of the object's matrix at the end of a step, and how many are born in it. */
+export struct Step {
+  readonly x: Vec4f;
+  readonly y: Vec4f;
+  readonly z: Vec4f;
+  readonly first: f32;
+  readonly count: f32;
+  readonly spare: f32;
+  readonly number: f32;
+}
+
+/** One of the air's balls. `small`, `over`: 1 / radius², 1 / radius; 0, as its speed: it isn't there. */
+export struct Ball {
+  readonly at: Vec3f;
+  readonly small: f32;
+  readonly speed: Vec3f;
+  readonly over: f32;
+}
+
+const DT: f32 = 0.016666668;
+const PI: f32 = 3.1415927;
+const TURN: f32 = 6.2831855;
+/** The speed of one that stays where it hit something. */
+const STUCK: f32 = 1e20;
+
+function mixed(x: u32): u32 {
+  const s: u32 = x * 747796405 + 2891336453;
+  const w: u32 = ((s >> ((s >> 28) + 4)) ^ s) * 277803737;
+  return (w >> 22) ^ w;
+}
+
+/** A number from 0 to 1 for each `luck` and `n`: the same on every GPU (PCG). */
+export function chance(luck: u32, n: u32): f32 {
+  return ((mixed(luck + n * 2654435769) >> 8) as f32) / 16777216.0;
+}
+
+/** The turn that takes +y to `up`. */
+function turnTo(up: Vec3f): Mat3f {
+  const s: f32 = up.z >= 0.0 ? 1.0 : -1.0;
+  const a = -1.0 / (s + up.z);
+  const b = up.x * up.y * a;
+  return mat3f(
+    vec3f(1.0 + s * up.x * up.x * a, s * b, -s * up.x),
+    up,
+    vec3f(b, s + up.y * up.y * a, -up.y),
+  );
+}
+
+/** Where in the emitter `luck` puts it. */
+function placeIn(k: Kind, luck: u32): Vec3f {
+  const p = vec3f(chance(luck, 3), chance(luck, 4), chance(luck, 5)) * 2.0 - 1.0;
+  const angle = p.x * PI;
+  if (k.shape === 1.0) {
+    const flat = Math.sqrt(Math.max(1.0 - p.y * p.y, 0.0));
+    const far = pow(chance(luck, 5), 0.33333334);
+    return vec3f(Math.cos(angle) * flat, p.y, Math.sin(angle) * flat) * far * k.room.x;
+  }
+  if (k.shape === 2.0) {
+    const far = Math.sqrt(chance(luck, 5));
+    return vec3f(Math.cos(angle), 0.0, Math.sin(angle)) * far * k.room.x;
+  }
+  return p * k.room;
+}
+
+/** One of the kind `k` at `at`, for an emitter turned by `q`. */
+function newborn(k: Kind, luck: u32, at: Vec3f, q: Mat3f): Grain {
+  const round = chance(luck, 1) * TURN;
+  const c = 1.0 - chance(luck, 2) * k.spread;
+  const r = Math.sqrt(Math.max(1.0 - c * c, 0.0));
+  const way = turnTo(k.way) * vec3f(Math.cos(round) * r, c, Math.sin(round) * r);
+  const place = at + q * placeIn(k, luck);
+  return {
+    at: place,
+    age: 0.0,
+    before: place,
+    life: mix(k.life.x, k.life.y, chance(luck, 7)),
+    speed: q * way * mix(k.speed.x, k.speed.y, chance(luck, 6)),
+    luck,
+  };
+}
+
+/**
+ * The one with the number `i` of those that a hit at `at` lets be born, in the step `s` with the number `step`. Its own steps
+ * of this picture come after this: it lets as many pass as there were before it was born.
+ */
+@gpu
+export function sprung(k: Kind, luck: u32, at: Vec3f, up: Vec3f, step: u32, s: u32, i: u32): Grain {
+  const g = newborn(k, mixed(luck ^ (step * 7919 + i)), at, turnTo(up));
+  return { ...g, age: -(s as f32) * DT };
+}
+
+/** Air that whirls: no more flows into a place than out of it. */
+function whirl(swirl: Vec2f, p: Vec3f, t: f32): Vec3f {
+  const q = p / Math.max(swirl.y, 1e-3) * TURN;
+  const large = vec3f(Math.sin(q.y + t), Math.sin(q.z + t * 1.3), Math.sin(q.x + t * 0.7));
+  const small = vec3f(
+    Math.sin(q.z * 2.1 - t * 1.7),
+    Math.sin(q.x * 2.1 + t),
+    Math.sin(q.y * 2.1 - t * 1.1),
+  );
+  return (large + small * 0.5) * swirl.x;
+}
+
+/** Where on its way it gets into a shape, 0 to 1, or more than 1; and the way out of that there. */
+struct Hit {
+  readonly share: f32;
+  readonly up: Vec3f;
+}
+
+const NONE: Hit = { share: 2.0, up: vec3f(0.0, 1.0, 0.0) };
+
+/** Where the shape is: all but its kind. */
+function placeOf(kindAt: Vec4f): Vec3f {
+  return vec3f(kindAt.y, kindAt.z, kindAt.w);
+}
+
+/** The way from `a` to `b` and the shape of that kind at `at`. */
+function met(kind: f32, at: Vec3f, size: Vec3f, a: Vec3f, b: Vec3f): Hit {
+  const d = b - a;
+  if (kind === 0.0) {
+    if (b.y >= at.y) {
+      return NONE;
+    }
+    const share = Math.min(Math.max((a.y - at.y) / Math.max(a.y - b.y, 1e-9), 0.0), 1.0);
+    return { share, up: vec3f(0.0, 1.0, 0.0) };
+  }
+  if (kind === 1.0) {
+    const rel = a - at;
+    const half = rel.dot(d);
+    const long = Math.max(d.dot(d), 1e-12);
+    const c = rel.dot(rel) - size.x * size.x;
+    const root = half * half - long * c;
+    if (root < 0.0 || (c > 0.0 && half >= 0.0)) {
+      return NONE;
+    }
+    const share = Math.max((-half - Math.sqrt(root)) / long, 0.0);
+    const up = (rel + d * share + vec3f(0.0, 1e-9, 0.0)).normalize();
+    return { share: c <= 0.0 ? 0.0 : share, up };
+  }
+  const safe = Vec3f.select(d.abs().lt(1e-9), vec3f(1e-9), d);
+  const one = (at - size - a) / safe;
+  const two = (at + size - a) / safe;
+  const into = one.min(two);
+  const out = one.max(two);
+  const first = Math.max(into.x, Math.max(into.y, into.z));
+  const last = Math.min(out.x, Math.min(out.y, out.z));
+  if (first > last || last < 0.0) {
+    return NONE;
+  }
+  const side = Vec3f.select(
+    into.eq(first),
+    Vec3f.select(safe.lt(0.0), vec3f(1.0), vec3f(-1.0)),
+    vec3f(0.0),
+  );
+  return { share: Math.max(first, 0.0), up: (side + vec3f(0.0, 1e-9, 0.0)).normalize() };
+}
+
+/** The object at a time: rows of its matrix, and what takes a place back into it, which one that is flat hasn't. */
+struct Held {
+  readonly x: Vec4f;
+  readonly y: Vec4f;
+  readonly z: Vec4f;
+  readonly back: Mat3f;
+  readonly solid: bool;
+}
+
+function held(x: Vec4f, y: Vec4f, z: Vec4f): Held {
+  const a = y.xyz.cross(z.xyz);
+  const b = z.xyz.cross(x.xyz);
+  const c = x.xyz.cross(y.xyz);
+  const much = x.xyz.dot(a);
+  const solid = Math.abs(much) > 1e-12;
+  const over: f32 = solid ? 1.0 / much : 0.0;
+  return { x, y, z, back: mat3f(a * over, b * over, c * over), solid };
+}
+
+function into(h: Held, p: Vec3f): Vec3f {
+  return h.back * (p - vec3f(h.x.w, h.y.w, h.z.w));
+}
+
+function outOf(h: Held, p: Vec3f): Vec3f {
+  const q = vec4f(p, 1.0);
+  return vec3f(h.x.dot(q), h.y.dot(q), h.z.dot(q));
+}
+
+/**
+ * The speed `v` of one at `p` once the balls' air has drawn on it for `passed` seconds. `left`: seconds until the last
+ * step; `many`: balls to look at.
+ */
+function drawnOn(
+  balls: readonly Ball[],
+  many: u32,
+  v: Vec3f,
+  p: Vec3f,
+  left: f32,
+  passed: f32,
+): Vec3f {
+  let flow = vec3f(0.0);
+  let curl = vec3f(0.0);
+  for (let i: u32 = 0; i < many; i++) {
+    const [at, small, speed, over] = [balls[i].at, balls[i].small, balls[i].speed, balls[i].over];
+    // Where it was at this step: between two pictures it goes on evenly.
+    const d = p - (at - speed * left);
+    const far = d.dot(d) * small;
+    if (far >= 9.0) {
+      continue;
+    }
+    // The flow around a ball, which no air comes out of or goes into; in the ball it goes along. It ends at 3 radii.
+    const n = d * inverseSqrt(Math.max(d.dot(d), 1e-12));
+    const away = Math.max(far, 1.0);
+    const round = (n * (n.dot(speed) * 3.0) - speed) * (0.5 / (away * Math.sqrt(away)));
+    const edge = 1.0 - far / 9.0;
+    const one = (far < 1.0 ? speed : round) * (edge * edge);
+    flow += one;
+    const q = p * (over * 3.0);
+    curl += vec3f(Math.sin(q.y), Math.sin(q.z), Math.sin(q.x)) * (one.length() * 0.6);
+  }
+  const much = flow.length();
+  if (much <= 0.0) {
+    return v;
+  }
+  // What is faster than the air there is drawn along less: rain falls on.
+  const hold = much / (much + v.length());
+  return (flow + curl).mix(v, Math.exp(-8.0 * hold * passed));
+}
+
+/** One after a step; whether it hit something in it, where, and the way out of that. */
+export struct Moved {
+  readonly g: Grain;
+  readonly at: Vec3f;
+  readonly up: Vec3f;
+  /** 1 or 0. */
+  readonly hit: u32;
+}
+
+/** One that hit nothing. */
+function stay(at: Vec3f, age: f32, before: Vec3f, life: f32, speed: Vec3f, luck: u32): Moved {
+  return { g: { at, age, before, life, speed, luck }, at, up: vec3f(0.0, 1.0, 0.0), hit: 0 };
+}
+
+/**
+ * The step `s` of `many` of the one `was` in the place `slot` of the ring. `carries`: solids go with the object; `balls`: so many
+ * of them move the air.
+ */
+@gpu
+export function stepped(
+  was: Grain,
+  slot: u32,
+  s: u32,
+  many: u32,
+  kinds: readonly Kind[],
+  hits: readonly Shape[],
+  steps: readonly Step[],
+  air: readonly Ball[],
+  carries: bool,
+  balls: u32,
+): Moved {
+  // (Each by itself: a struct is made anew for each change.)
+  let [start, before, speed]: [Vec3f, Vec3f, Vec3f] = [was.at, was.before, was.speed];
+  let [age, life, luck]: [f32, f32, u32] = [was.age, was.life, was.luck];
+  const still = vec3f(0.0, 1.0, 0.0);
+  const capacity = kinds[0].capacity as u32;
+  // How far on in this step it is born: they are spread along the emitter's way.
+  let passed = DT;
+  const nth = (slot + capacity - (steps[s].first as u32)) % capacity;
+  if (nth < (steps[s].count as u32)) {
+    luck = mixed(slot ^ mixed((steps[s].number as u32) ^ mixed(kinds[0].seed as u32)));
+    const share = ((nth as f32) + chance(luck, 0)) / steps[s].count;
+    const from = vec3f(steps[s - 1].x.w, steps[s - 1].y.w, steps[s - 1].z.w);
+    const to = vec3f(steps[s].x.w, steps[s].y.w, steps[s].z.w);
+    const q = mat3f(steps[s].x.xyz, steps[s].y.xyz, steps[s].z.xyz).transpose();
+    const g = newborn(kinds[0], luck, from.mix(to, share), q);
+    [start, before, speed] = [g.at, g.before, g.speed];
+    [age, life] = [g.age, g.life];
+    passed = (1.0 - share) * DT;
+  }
+  if (age >= life) {
+    // It was shown on its last way: from now on it is past that too.
+    return stay(start, life + 1.0, before, life, speed, luck);
+  }
+  if (age < -0.5 * DT) {
+    return stay(start, age + DT, before, life, speed, luck);
+  }
+  age += passed;
+  if (speed.x > STUCK) {
+    before = start;
+    if (carries && speed.x > STUCK * 3.0) {
+      // One that stays on a solid that goes with the object goes on with it. (Where it was before it jumped is after the last
+      // step's.)
+      const from: u32 = s === 1 && steps[0].first === 1.0 ? many + 1 : s - 1;
+      const then = held(steps[from].x, steps[from].y, steps[from].z);
+      if (then.solid) {
+        start = outOf(held(steps[s].x, steps[s].y, steps[s].z), into(then, start));
+      }
+    }
+    return stay(start, age, before, life, speed, luck);
+  }
+  // Its speed is that through the air, which itself moves.
+  speed = speed * Math.exp(-kinds[0].drag * passed) + kinds[0].gravity * passed;
+  if (balls > 0) {
+    speed = drawnOn(air, balls, speed, start, ((many - s) as f32) * DT, passed);
+  }
+  let wind = kinds[0].wind;
+  if (kinds[0].swirl.x > 0.0) {
+    wind += whirl(kinds[0].swirl, start, (((steps[s].number as u32) % 36000) as f32) * DT);
+  }
+  let next = start + (speed + wind) * passed;
+  let share: f32 = 2.0;
+  let up = still;
+  let push = vec3f(0.0);
+  let along = false;
+  const shapes = kinds[0].shapes as u32;
+  if (carries) {
+    // The object at the particle's start in this step, and after it. In its own space the solid stands still, and the particle
+    // has the way of both.
+    const part = passed / DT;
+    const now = held(steps[s].x, steps[s].y, steps[s].z);
+    const then = held(
+      steps[s].x.mix(steps[s - 1].x, part),
+      steps[s].y.mix(steps[s - 1].y, part),
+      steps[s].z.mix(steps[s - 1].z, part),
+    );
+    let place = vec3f(0.0);
+    for (let i: u32 = 0; i < shapes; i++) {
+      const goes = hits[i].size.w === 1.0;
+      if (goes && !(then.solid && now.solid)) {
+        continue;
+      }
+      const a = goes ? into(then, start) : start;
+      const b = goes ? into(now, next) : next;
+      const h = met(hits[i].kindAt.x, placeOf(hits[i].kindAt), hits[i].size.xyz, a, b);
+      if (h.share < share) {
+        share = h.share;
+        up = h.up;
+        along = goes;
+        place = a.mix(b, h.share);
+      }
+    }
+    if (share <= 1.0) {
+      if (along) {
+        next = outOf(now, place);
+        push = (next - outOf(then, place)) / Math.max(passed, 1e-5);
+        up = (now.back.transpose() * up).normalize();
+      } else {
+        next = place;
+      }
+    }
+  } else {
+    for (let i: u32 = 0; i < shapes; i++) {
+      const h = met(hits[i].kindAt.x, placeOf(hits[i].kindAt), hits[i].size.xyz, start, next);
+      if (h.share < share) {
+        share = h.share;
+        up = h.up;
+      }
+    }
+    if (share <= 1.0) {
+      next = start.mix(next, share);
+    }
+  }
+  if (share <= 1.0) {
+    next += up * 1e-3;
+    if (kinds[0].andThen === 0.0) {
+      age = life;
+    } else if (kinds[0].andThen === 1.0) {
+      const whole = speed + wind - push;
+      speed = whole.reflect(up) * kinds[0].bounce + push - wind;
+    } else {
+      speed = vec3f(along ? STUCK * 4.0 : STUCK * 2.0, speed.y, speed.z);
+    }
+  }
+  let back = vec3f(0.0);
+  if (kinds[0].wrap.x > 0.0) {
+    // The same step to both places: it hasn't flown across the room.
+    const size = kinds[0].wrap * 2.0;
+    back = -((next - kinds[0].center) / size + 0.5).floor() * size;
+  }
+  const g: Grain = { at: next + back, age, before: start + back, life, speed, luck };
+  return { g, at: next, up, hit: share <= 1.0 ? 1 : 0 };
+}
+
+const STEPPED = gpuCode(stepped);
+const SPRUNG = gpuCode(sprung);
+
+/** Balls that one air can have. */
+export const BALLS: u32 = 4;
+
+function named(params: readonly GpuParam[], name: string): GpuParam {
+  const param = params.find((p) => p.name === name);
+  if (param === undefined) {
+    throw new Error(`particles: no parameter "${name}"`);
+  }
+  return param;
+}
+
+/** Three bindings more when a hit lets others be born: their kind, their places, and how many there were so far. */
+function births(grain: string): string {
+  return `@group(0) @binding(4) var<uniform> other: ${named(SPRUNG.params, "k").type.stored};
+@group(0) @binding(5) var<storage, read_write> others: array<${grain}>;
+@group(0) @binding(6) var<storage, read_write> born: atomic<u32>;
+fn emit(n: u32, m: ${STEPPED.result?.name ?? ""}, step: u32, s: u32) {
+  let first = atomicAdd(&born, n);
+  for (var i = 0u; i < n; i++) {
+    others[(first + i) % u32(other.capacity)] = ${SPRUNG.symbol}(other, m.g.luck, m.at, m.up, step, s, i);
+  }
+}`;
+}
+
+/** `emits`: a hit lets others be born; `carries`: solids go with the object; `pushed`: balls move the air (`Air`). */
+export function stepShader(emits: bool, carries: bool, pushed: bool = false): string {
+  const [kinds, hits, steps, air] = ["kinds", "hits", "steps", "air"].map(
+    (n) => named(STEPPED.params, n),
+  );
+  const grain = named(STEPPED.params, "was").type.stored;
+  // Without balls there is nothing to bind, and nobody looks at them.
+  const balls =
+    pushed
+      ? `@group(0) @binding(${emits ? 7 : 4}) var<uniform> ${air.symbol}: ${gpuUniformArray(air, BALLS + 1)};`
+      : `var<private> ${air.symbol}: array<${air.type.stored}, 1>;`;
+  return `${gpuText(emits ? [STEPPED.items, SPRUNG.items] : [STEPPED.items])}
+@group(0) @binding(0) var<uniform> ${kinds.symbol}: ${gpuUniformArray(kinds, 1)};
+@group(0) @binding(1) var<storage, read_write> grains: array<${grain}>;
+@group(0) @binding(2) var<storage, read> ${steps.symbol}: array<${steps.type.stored}>;
+@group(0) @binding(3) var<uniform> ${hits.symbol}: ${gpuUniformArray(hits, SHAPES as u32)};
+${emits ? births(grain) : ""}
+${balls}
+struct Piece { first: u32, count: u32, steps: u32, spare: u32 }
+@group(1) @binding(0) var<uniform> piece: Piece;
+@compute @workgroup_size(${GROUP}) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= piece.count) {
+    return;
+  }
+  let slot = piece.first + id.x;
+  var g = grains[slot];
+  for (var s = 1u; s <= piece.steps; s++) {
+    let m = ${STEPPED.symbol}(g, slot, s, piece.steps, ${carries}, ${pushed ? `u32(${air.symbol}[${BALLS}].at.x)` : "0u"});
+    g = m.g;
+    ${emits ? EMIT.replace("KINDS", kinds.symbol).replace("STEPS", steps.symbol) : ""}
+  }
+  grains[slot] = g;
+}`;
+}
+
+const EMIT = `if (m.hit == 1u) {
+      emit(u32(KINDS[0].emits), m, u32(STEPS[s].number), s);
+    }`;
