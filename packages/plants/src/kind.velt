@@ -1,8 +1,12 @@
 // plants: `TreeKind`, what the trees of one kind have in common: the rules by which they grow.
 
 import { degrees } from "velvet-math";
-import { DETAILS, WoodData, woodOf } from "./wood";
+import { Color, WHITE } from "velvet-scene3d";
+import { BarkShape } from "./bark_image";
+import { LeafShape } from "./leaf_image";
+import { cardsOf, LeafPlace, placesOn } from "./leaves";
 import { growStems } from "./stems";
+import { DETAILS, MeshData, woodOf } from "./wood";
 
 /** Those that leave one stem at its sides. Angles in radians. */
 export type BranchOptions = {
@@ -25,6 +29,23 @@ export type BranchOptions = {
   whorl?: i64;
 };
 
+/** Leaves sit on flat cards, each with a picture of a twig full of them. */
+export type LeafOptions = {
+  shape: LeafShape;
+  /** How long a card is, in metres, and how wide, of that. */
+  size: f64;
+  wide?: f64;
+  /** How many metres of a twig are between two. */
+  every: f64;
+  /** How far they turn away from their twig, and how much they hang. */
+  lean?: f64;
+  hang?: f64;
+  /** 1: all lie flat, as on a spruce; 0: they face outwards, each in its own way. */
+  flat?: f64;
+  /** What their colours are multiplied with: autumn. */
+  color?: Color;
+};
+
 export type TreeOptions = {
   /** Metres, about: the crown of a tree that forks may be a little higher or lower. */
   height: f64;
@@ -38,8 +59,11 @@ export type TreeOptions = {
   forkAngle?: f64;
   /** The branches of the trunk, then theirs, then the twigs of those: three at most. */
   branches: BranchOptions[];
-  /** How many metres of bark an image of it shows, around and along. */
+  /** Without it the tree is bare. */
+  leaf?: LeafOptions;
+  /** How many metres of bark an image of it shows, around and along; and what `barkMaterial` draws: "ridges" if nothing is said. */
   bark?: f64;
+  barkShape?: BarkShape;
 };
 
 /** All of `BranchOptions`, with what holds where nothing is said. */
@@ -55,6 +79,18 @@ export type Branching = {
   readonly whorl: i64;
 };
 
+/** All of `LeafOptions`, the same. */
+export type Leafing = {
+  readonly shape: LeafShape;
+  readonly size: f64;
+  readonly wide: f64;
+  readonly every: f64;
+  readonly lean: f64;
+  readonly hang: f64;
+  readonly flat: f64;
+  readonly color: Color;
+};
+
 /** All of `TreeOptions`, the same. */
 export type Rules = {
   readonly height: f64;
@@ -65,14 +101,24 @@ export type Rules = {
   readonly forkAngle: f64;
   readonly branches: readonly Branching[];
   readonly bark: f64;
+  readonly barkShape: BarkShape;
+  readonly leaf: Leafing | null;
 };
 
 /** What some values are changed to: all else stays. */
-export type TreeChanges = { height?: f64; trunk?: f64; wild?: f64; bark?: f64 };
+export type TreeChanges = { height?: f64; trunk?: f64; wild?: f64; bark?: f64; leafColor?: Color };
+
+/** By detail: only each so many-th card of leaves is there, and larger. */
+const CARDS: readonly i64[] = [1, 3];
 
 const MOST_BRANCHES: f64 = 200.0;
 /** More stems than these are millions of triangles, and more than memory soon after: the levels multiply. */
 const MOST_STEMS: f64 = 50000.0;
+/**
+ * Keeps away what fills the memory. It is held against a number from far above (`checkCards`), some twenty times what a tree has: so
+ * this is no word on how many cards are quick to draw.
+ */
+const MOST_CARDS: f64 = 4000000.0;
 const MOST_FORKS: i64 = 4;
 
 function checked(name: string, x: f64, low: f64, high: f64): f64 {
@@ -97,6 +143,19 @@ function branching(b: BranchOptions, i: i64): Branching {
   };
 }
 
+function leafing(l: LeafOptions, height: f64): Leafing {
+  return {
+    shape: l.shape,
+    size: checked("leaf.size", l.size, height * 0.0005, height),
+    wide: checked("leaf.wide", l.wide ?? 1.0, 0.05, 4.0),
+    every: checked("leaf.every", l.every, height * 0.0001, height * 10.0),
+    lean: checked("leaf.lean", l.lean ?? 1.0, 0.0, 10.0),
+    hang: checked("leaf.hang", l.hang ?? 0.2, -5.0, 5.0),
+    flat: checked("leaf.flat", l.flat ?? 0.0, 0.0, 1.0),
+    color: l.color ?? WHITE,
+  };
+}
+
 /** Throws when all levels and partings together could make too many stems. */
 function checkStems(o: TreeOptions): void {
   // As many as there are of the trunk, each with all its branches; growing adds up to a tenth by chance.
@@ -110,6 +169,28 @@ function checkStems(o: TreeOptions): void {
     const n = Math.round(all);
     throw new RangeError(
       `plants: \`branches\` and \`forks\` together make up to ${n} stems: ${MOST_STEMS} at most`,
+    );
+  }
+}
+
+/** Throws when leaves could sit so close that there are too many cards. It counts as if each stem were as long as any can be. */
+function checkCards({ height, forks, branches, leaf }: Rules): void {
+  if (leaf === null) {
+    return;
+  }
+  const last = branches.length as i64;
+  let [stems, length, all] = [Math.pow(2.0, (forks as f64) + 1.0) - 1.0, height, 0.0];
+  for (const [i, b] of branches.entries()) {
+    // By chance, a tenth more of them, and a fifth longer.
+    stems *= b.count * 1.1;
+    length *= b.length * 1.2;
+    if ((i as i64) + 2 >= last) {
+      all += stems * (length / leaf.every + 1.0);
+    }
+  }
+  if (all > MOST_CARDS) {
+    throw new RangeError(
+      `plants: leaf.every is ${leaf.every}, with which there may be ${Math.round(all)} cards of leaves: ${MOST_CARDS} at most`,
     );
   }
 }
@@ -135,7 +216,10 @@ export class TreeKind {
       forkAngle: checked("forkAngle", o.forkAngle ?? degrees(28.0), degrees(10.0), degrees(60.0)),
       branches: o.branches.map((b, i) => branching(b, i as i64)),
       bark: checked("bark", o.bark ?? 0.5, 0.01, 100.0),
+      barkShape: o.barkShape ?? "ridges",
+      leaf: o.leaf === undefined ? null : leafing(o.leaf, height),
     };
+    checkCards(this.rules);
   }
 
   /**
@@ -145,7 +229,14 @@ export class TreeKind {
    */
   grow(seed: i64, detail: i64 = 0): Grown {
     const level = checked("detail", detail as f64, 0.0, (DETAILS - 1) as f64) as i64;
-    return { wood: woodOf(growStems(this.rules, seed), this.rules, level) };
+    const stems = growStems(this.rules, seed);
+    const { leaf } = this.rules;
+    const places = leaf === null ? [] : placesOn(stems, this.rules, leaf, seed);
+    return {
+      wood: woodOf(stems, this.rules, level),
+      leaves: leaf === null || places.length === 0 ? null : cardsOf(places, leaf, CARDS[level]),
+      places,
+    };
   }
 
   /** Broad, its trunk parts early and its branches wind. */
@@ -159,6 +250,14 @@ export class TreeKind {
       forkAt: 0.3,
       forkAngle: degrees(32.0),
       bark: changes.bark ?? 0.6,
+      leaf: {
+        shape: "oak",
+        size: height * 0.045,
+        every: height * 0.0065,
+        lean: 0.9,
+        hang: 0.1,
+        color: changes.leafColor,
+      },
       branches: [
         {
           count: 18.0,
@@ -183,9 +282,18 @@ export class TreeKind {
       trunk: changes.trunk ?? height * 0.014,
       wild: changes.wild ?? 0.22,
       bark: changes.bark ?? 0.4,
+      barkShape: "birch",
+      leaf: {
+        shape: "birch",
+        size: height * 0.027,
+        every: height * 0.0033,
+        lean: 0.7,
+        hang: 0.5,
+        color: changes.leafColor,
+      },
       branches: [
         {
-          count: 22.0,
+          count: 32.0,
           angle: degrees(46.0),
           length: 0.3,
           longest: "middle",
@@ -207,6 +315,17 @@ export class TreeKind {
       trunk: changes.trunk ?? height * 0.016,
       wild: changes.wild ?? 0.04,
       bark: changes.bark ?? 0.4,
+      barkShape: "scales",
+      leaf: {
+        shape: "needles",
+        size: height * 0.046,
+        wide: 0.95,
+        every: height * 0.0034,
+        lean: 0.9,
+        hang: 0.1,
+        flat: 0.85,
+        color: changes.leafColor,
+      },
       branches: [
         {
           count: 80.0,
@@ -236,5 +355,9 @@ export class TreeKind {
 /** A tree, as numbers. */
 export type Grown = {
   /** For `new Geometry(…)`: trunk, branches and twigs, closed where they part, with coordinates for the bark. */
-  wood: WoodData;
+  wood: MeshData;
+  /** The same for its leaves, to be drawn with `leafMaterial(kind)`; null for a kind that has none. */
+  leaves: MeshData | null;
+  /** Where these sit, for things of your own there: fruits, blossoms. */
+  places: LeafPlace[];
 };
