@@ -1,0 +1,442 @@
+// scene3d: shadows whose edge is as wide as their light is large (`Light.size`).
+
+import { describe, expect, it } from "velt/test";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { golden, Picture } from "velvet-golden";
+import {
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Renderer,
+  rgb,
+  Sky,
+  ToneMap,
+  Unready,
+  vec3,
+  Vec3,
+  WHITE,
+  World,
+} from "../src/lib";
+import { shade } from "../src/shade";
+import { surfaceShader } from "../src/shader";
+import { beside, Canvas, pixel, solid } from "./canvas";
+import { pool } from "./pool";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+/** Height of the edge that throws the shadow, and the sun at 45 degrees from the left. */
+const SUN = vec3(-1.0, 1.0, 0.0);
+
+function chalk(): Material {
+  return new Material({ color: WHITE, roughness: 1.0 });
+}
+
+/** A floor, and a plate whose right edge is above x = 0, so high. */
+function edgeOf(high: f64, light: Light, from: Vec3): World {
+  const world = new World();
+  world.add({ geometry: Geometry.ground(60.0, 60.0), material: chalk() });
+  const plate = Geometry.box(3.0, 0.02, 12.0);
+  world.add({ geometry: plate, material: chalk(), position: vec3(-1.5, high, 0.0) });
+  world.add({ light, position: from, lookAt: HERE });
+  return world;
+}
+
+/** From above, x to the right: `side` metres of the floor around `x` in 200 pixels. */
+function above(x: f64, side: f64): Camera {
+  const camera = new Camera({ height: side, toneMap: ToneMap.None, far: 60.0 });
+  camera.position = vec3(x, 30.0, 0.0);
+  camera.lookAt(vec3(x, 0.0, 0.0), vec3(0.0, 0.0, -1.0));
+  return camera;
+}
+
+/** How many metres an edge from dark to light takes in the middle row, from 5 to 95 of 100, as light. */
+function width(p: Picture, side: f64): f64 {
+  const at = (x: i64): f64 => {
+    const c = (p.pixels[(p.height / 2 * p.width + x) * 4] as f64) / 255.0;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const full = at(p.width - 1);
+  // From the light side on: left of the shadow may be the plate itself.
+  let last = p.width - 1;
+  while (last > 0 && at(last) > full * 0.95) {
+    last -= 1;
+  }
+  let first = last;
+  while (first > 0 && at(first) > full * 0.05) {
+    first -= 1;
+  }
+  return ((last - first) as f64) * side / (p.width as f64);
+}
+
+function sunOf(size: f64, shadowDistance: f64 = 60.0): Light {
+  return Light.sun({ intensity: 2.0, shadows: true, shadowDistance, size });
+}
+
+function spotOf(size: f64): Light {
+  return Light.spot({
+    intensity: 60.0,
+    shadows: true,
+    angle: 0.6,
+    softness: 0.1,
+    range: 40.0,
+    size,
+  });
+}
+
+describe("the edge of a shadow", () => {
+  it("is as wide as the sun's size and the way to what throws it say", () => {
+    const canvas = new Canvas(200, 200, 1);
+    const size = 0.03;
+    const wide = [1.0, 1.5, 2.0].map((high) => {
+      // Lengths across a sun at 45 degrees are longer on the floor; from 5 to 95 % of a disc is 0.8 of it.
+      const p = canvas.picture(edgeOf(high, sunOf(size), SUN * 10.0), above(high, 1.0));
+      const far = high * Math.sqrt(2.0);
+      return width(p, 1.0) / (2.0 * far * size * Math.sqrt(2.0) * 0.8);
+    });
+    expect(wide.every((w) => w > 0.95 && w < 1.12) ? "" : `${wide}`).toBe("");
+  });
+
+  it("is as wide as a lamp's size says", () => {
+    const canvas = new Canvas(200, 200, 1);
+    const [size, up] = [0.15, 5.0];
+    const wide = [1.0, 1.5, 2.0].map((high) => {
+      const p = canvas.picture(
+        edgeOf(high, spotOf(size), vec3(-3.0, up, 0.0)),
+        above(3.0 * high / (up - high), 0.6),
+      );
+      // (The lamp is turned to the middle of the floor: that makes it longer, by 1 over the cosine.)
+      const slant = Math.sqrt(up * up + 9.0) / up;
+      return width(p, 0.6) / (2.0 * size * high / (up - high) * 0.8 * slant);
+    });
+    expect(wide.every((w) => w > 0.95 && w < 1.15) ? "" : `${wide}`).toBe("");
+  });
+});
+
+describe("a floor and a ball", () => {
+  it("throw nothing on themselves, however large the light", () => {
+    const camera = new Camera({
+      position: vec3(0.0, 1.7, 5.0),
+      lookAt: vec3(0.0, 0.0, -6.0),
+      toneMap: ToneMap.None,
+    });
+    const canvas = new Canvas(160, 100, 1);
+    for (const ball of [false, true]) {
+      for (const high of [0.02, 0.1, 0.4, 1.2]) {
+        for (const spot of [false, true]) {
+          const all = [true, false].map((shadows) => {
+            const world = new World();
+            const geometry = ball ? Geometry.sphere(2.0, 128) : Geometry.ground(200.0, 200.0);
+            world.add({ geometry, material: chalk() });
+            const to = vec3(Math.cos(high), Math.sin(high), 0.4).normalized();
+            const light = spot ? spotOf(0.2) : sunOf(0.1);
+            light.shadows = shadows;
+            world.add({ light, position: to * 12.0, lookAt: HERE });
+            // As bright as the light is low, or there would be nothing to see.
+            camera.exposure = Math.min(1.2 / Math.sin(high), 20.0);
+            return canvas.picture(world, camera).pixels;
+          });
+          let [many, bright]: [i64, i64] = [0, 0];
+          for (let i = 0; i < all[0].length; i += 4) {
+            const [is, was] = [all[0][i] as i64, all[1][i] as i64];
+            many += was > 60 && was - is > 5 ? 1 : 0;
+            bright += was > 60 ? 1 : 0;
+          }
+          expect(bright > 300 ? "" : `${ball} ${high} ${spot}: ${bright} are lit`).toBe("");
+          expect(`${ball} ${high} ${spot}: ${many}`).toBe(`${ball} ${high} ${spot}: 0`);
+        }
+      }
+    }
+  });
+});
+
+describe("beyond the shadows' distance", () => {
+  it("it is as light as without them, whichever light has the size", () => {
+    // To both sides of the middle of the world, as the sun sees it, and above it and below.
+    for (const [sunSize, spotSize] of [
+      [0.03, 0.0],
+      [0.0, 0.1],
+      [0.03, 0.1],
+    ] as [f64, f64][]) {
+      const all = [true, false].map((shadows) => {
+        const world = new World();
+        world.add({ geometry: Geometry.ground(200.0, 200.0), material: chalk() });
+        const sun = sunOf(sunSize, 6.0);
+        sun.shadows = shadows;
+        world.add({ light: sun, position: SUN, lookAt: HERE });
+        const spot = spotOf(spotSize);
+        spot.shadows = shadows;
+        world.add({ light: spot, position: vec3(0.0, 4.0, -3.0), lookAt: vec3(0.0, 0.0, -3.0) });
+        const camera = new Camera({
+          position: vec3(0.0, 3.0, 4.0),
+          lookAt: vec3(0.0, 0.0, -8.0),
+          toneMap: ToneMap.None,
+        });
+        return new Canvas(160, 100, 1).picture(world, camera).pixels;
+      });
+      let [many, lit]: [i64, i64] = [0, 0];
+      for (let i = 0; i < all[0].length; i += 4) {
+        const [is, was] = [all[0][i] as i64, all[1][i] as i64];
+        many += Math.abs((was - is) as f64) > 2.0 ? 1 : 0;
+        lit += was > 60 ? 1 : 0;
+      }
+      expect(lit > 5000 ? "" : `${lit} are lit`).toBe("");
+      expect(`${sunSize} ${spotSize}: ${many}`).toBe(`${sunSize} ${spotSize}: 0`);
+    }
+  });
+});
+
+describe("a lamp with a size", () => {
+  it("doesn't shine through a thin wall to its bumps", () => {
+    // The lamp is a little behind the side that is looked at; its bumps lean to it, some way or the other.
+    for (const [x, y] of [
+      [128, 38],
+      [128, 218],
+      [38, 128],
+      [218, 128],
+    ] as [i64, i64][]) {
+      const world = new World();
+      const material = new Material({ color: WHITE, roughness: 1.0, normalMap: solid(x, y, 218) });
+      world.add({ geometry: Geometry.box(0.01, 3.0, 3.0), material });
+      world.add({ light: spotOf(0.1), position: vec3(-1.0, 4.0, 3.0), lookAt: HERE });
+      const camera = new Camera({
+        height: 1.0,
+        position: vec3(5.0, 0.0, 0.0),
+        lookAt: HERE,
+        toneMap: ToneMap.None,
+      });
+      const seen = pixel(new Canvas(16).picture(world, camera), 8, 8);
+      expect(`${x} ${y} ${seen}`).toBe(`${x} ${y} 0,0,0,255`);
+    }
+  });
+});
+
+describe("a soft edge", () => {
+  it("stays where it is while the camera moves", () => {
+    const world = new World();
+    world.add({ geometry: Geometry.ground(60.0, 60.0), material: chalk() });
+    for (let i: i64 = 0; i < 9; i++) {
+      const position = vec3((i as f64) * 0.8 - 3.2, 1.0, 0.0);
+      const geometry = Geometry.box(0.1 + (i as f64) * 0.02, 2.0, 0.1);
+      world.add({ geometry, material: chalk(), position });
+    }
+    world.add({ light: sunOf(0.03), position: vec3(-1.0, 1.6, 0.7), lookAt: HERE });
+    // 20 pixels a metre, moved by whole ones.
+    const [canvas, camera] = [new Canvas(160, 160, 1), above(0.0, 8.0)];
+    const first = canvas.picture(world, camera);
+    let dark: i64 = 0;
+    for (let v: i64 = 40; v < 120; v++) {
+      for (let u: i64 = 40; u < 120; u++) {
+        dark += first.pixels[(v * 160 + u) * 4] < 60 ? 1 : 0;
+      }
+    }
+    expect(dark > 300 ? "" : `${dark} in the shadow`).toBe("");
+    for (const [x, y] of [
+      [1, 0],
+      [7, 3],
+      [20, -11],
+      [40, 38],
+    ] as [i64, i64][]) {
+      camera.position = vec3((x as f64) / 20.0, 30.0, (y as f64) / 20.0);
+      const p = canvas.picture(world, camera);
+      let many: i64 = 0;
+      for (let v: i64 = 40; v < 120; v++) {
+        for (let u: i64 = 40; u < 120; u++) {
+          const a = first.pixels[(v * 160 + u) * 4] as f64;
+          const b = p.pixels[((v - y) * 160 + u - x) * 4] as f64;
+          many += Math.abs(a - b) > 3.0 ? 1 : 0;
+        }
+      }
+      expect(`${x} ${y}: ${many}`).toBe(`${x} ${y}: 0`);
+    }
+  });
+});
+
+describe("a world without a light that has a size", () => {
+  it("has the shaders it had", () => {
+    expect(shade(false).includes("edge_")).toBe(false);
+    expect(shade(true).includes("edge_")).toBe(true);
+    expect(surfaceShader(0, 4).includes("shade_sized")).toBe(false);
+    expect(surfaceShader(0, 4, 1).includes("shade_sized")).toBe(true);
+  });
+
+  it("is one whose sized light throws no shadow, or isn't there", () => {
+    const world = new World();
+    const light = sunOf(0.01);
+    const o = world.add({ light });
+    const soft = (): bool => {
+      world.update();
+      return world.throwers.soft;
+    };
+    expect(soft()).toBe(true);
+    light.shadows = false;
+    expect(soft()).toBe(false);
+    light.shadows = true;
+    light.size = 0.0;
+    expect(soft()).toBe(false);
+    light.size = NaN;
+    expect(soft()).toBe(false);
+    light.size = 0.01;
+    expect(soft()).toBe(true);
+    world.remove(o);
+    expect(soft()).toBe(false);
+  });
+
+  it("asks for others once it has one, which `prepare` makes before", async () => {
+    const [world, camera] = [edgeOf(1.0, sunOf(0.01), SUN), above(0.0, 1.0)];
+    const canvas = new Canvas(16);
+    await canvas.renderer.prepare(world);
+    canvas.draw(world, camera);
+    expect(canvas.renderer.held).toBe(0);
+  });
+});
+
+describe("a size that comes while a game runs", () => {
+  it("holds up none when it goes again, though the world was prepared with it", async () => {
+    for (const unready of [Unready.LeaveOut, Unready.Plain]) {
+      const light = sunOf(0.03);
+      const [world, camera] = [edgeOf(1.5, light, SUN * 10.0), above(1.5, 1.0)];
+      const t = Texture.create(64, 64, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+      const renderer = new Renderer({ format: Format.Rgba8, samples: 1, unready });
+      await renderer.prepare(world);
+      renderer.render(world, camera, t);
+      light.size = 0.0;
+      renderer.render(world, camera, t);
+      expect(`${renderer.stats.waiting} ${renderer.stats.draws}`).toBe("2 2");
+      const first = t.read();
+      const end = performance.now() + 20000.0;
+      while (renderer.stats.waiting > 0 && performance.now() < end) {
+        await new Promise<void>((done) => setTimeout(done, 1));
+        renderer.render(world, camera, t);
+      }
+      // It was no plain one: but for the edge, a few pixels wide, it is what its own shader draws.
+      const last = t.read();
+      let many: i64 = 0;
+      for (let i = 0; i < last.length; i += 4) {
+        many += Math.abs((last[i] as f64) - (first[i] as f64)) > 2.0 ? 1 : 0;
+      }
+      expect(many < 64 * 6 ? "" : `${many} differ`).toBe("");
+      expect(`${renderer.stats.waiting} ${renderer.held}`).toBe("0 0");
+    }
+  });
+
+  it(
+    "holds up no picture: shadows are sharp until the shaders are there, and nothing is left out",
+    async () => {
+      for (const unready of [Unready.LeaveOut, Unready.Plain]) {
+        const light = sunOf(0.0);
+        const [world, camera] = [edgeOf(1.5, light, SUN * 10.0), above(1.5, 1.0)];
+        const t = Texture.create(64, 64, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+        const renderer = new Renderer({ format: Format.Rgba8, samples: 1, unready });
+        const next = (): string => {
+          renderer.render(world, camera, t);
+          return `${t.read()}`;
+        };
+        await renderer.prepare(world);
+        const sharp = next();
+        light.size = 0.03;
+        expect(next() === sharp).toBe(true);
+        expect(`${renderer.stats.waiting} ${renderer.stats.draws}`).toBe("2 2");
+        const end = performance.now() + 20000.0;
+        while (renderer.stats.waiting > 0 && performance.now() < end) {
+          await new Promise<void>((done) => setTimeout(done, 1));
+          next();
+        }
+        expect(next() !== sharp).toBe(true);
+        expect(`${renderer.stats.waiting} ${renderer.held}`).toBe("0 0");
+      }
+    },
+  );
+});
+
+/** Out of doors, in the evening: a low sun of a size, or a lamp. */
+function yard(sun: bool, from: Vec3, size: f64 = 0.02, shadowDistance: f64 = 24.0): World {
+  const world = new World();
+  world.sky = new Sky({ sun: from, intensity: sun ? 0.6 : 0.08 });
+  const material = new Material({ color: rgb(0xb8b0a4), roughness: 0.9 });
+  world.add({ geometry: Geometry.ground(80.0, 80.0), material });
+  const light =
+    sun
+      ? Light.sun({ color: rgb(0xfff0d8), shadows: true, shadowDistance, size })
+      : Light.spot({ intensity: 90.0, shadows: true, angle: 0.7, range: 30.0, size: 0.08 });
+  world.add({ light, position: from, lookAt: HERE });
+  return world;
+}
+
+function bar(world: World, a: Vec3, b: Vec3, thick: f64): void {
+  const material = new Material({ color: rgb(0x6a5238), roughness: 0.6 });
+  const long = (b - a).length();
+  const upright = Math.abs(b.y - a.y) > long * 0.5;
+  const geometry = upright ? Geometry.box(thick, long, thick) : Geometry.box(long, thick, thick);
+  world.add({ geometry, material, position: (a + b) * 0.5 });
+}
+
+async function looks(name: string, p: Picture): Promise<void> {
+  expect(await golden(`tests/golden/${name}.png`, p)).toBe("");
+}
+
+describe("pictures", () => {
+  it("a pole on the ground: its shadow is sharp at the foot and soft at the tip", async () => {
+    const both = [true, false].map((sun) => {
+      const world = yard(sun, sun ? vec3(-4.0, 3.2, -1.5) : vec3(-3.0, 4.6, -1.0), 0.04, 100.0);
+      bar(world, vec3(-1.4, 0.0, 0.0), vec3(-1.4, 2.4, 0.0), 0.1);
+      const camera = new Camera({
+        position: vec3(0.5, 2.6, 3.0),
+        lookAt: vec3(0.4, 0.0, 0.3),
+        fov: degrees(48.0),
+      });
+      return new Canvas(420, 320).picture(world, camera);
+    });
+    await looks("penumbra-pole", beside(both));
+  });
+
+  it("a railing with bars of 2 cm on a deck", async () => {
+    const world = yard(true, vec3(-2.0, 2.4, -3.0));
+    for (let i: i64 = 0; i <= 24; i++) {
+      const x = (i as f64) * 0.12 - 1.44;
+      bar(world, vec3(x, 0.0, -0.6), vec3(x, 1.0, -0.6), 0.02);
+    }
+    bar(world, vec3(-1.5, 1.02, -0.6), vec3(1.5, 1.02, -0.6), 0.06);
+    const camera = new Camera({
+      position: vec3(0.5, 1.5, 2.6),
+      lookAt: vec3(0.35, 0.1, 0.0),
+      fov: degrees(42.0),
+    });
+    await looks("penumbra-railing", new Canvas(640, 420).picture(world, camera));
+  });
+
+  it("a pool, where the railing's shadow falls on the deck", async () => {
+    const { world, camera, sun, spots } = pool();
+    for (const o of [sun, ...spots]) {
+      const light = world.light(o);
+      if (light !== null) {
+        light.size = o === sun ? 0.01 : 0.04;
+      }
+    }
+    await looks("pool-soft", new Canvas(720, 450).picture(world, camera));
+  });
+
+  it("the edge of a long rail, seen near, under a low sun", async () => {
+    const world = yard(true, vec3(-1.0, 0.5, -3.0));
+    bar(world, vec3(-20.0, 1.0, -4.0), vec3(20.0, 1.0, -4.0), 0.3);
+    const camera = new Camera({
+      position: vec3(0.0, 0.7, 4.6),
+      lookAt: vec3(0.4, 0.0, 3.1),
+      fov: degrees(40.0),
+    });
+    await looks("penumbra-near", new Canvas(640, 320).picture(world, camera));
+  });
+
+  it("a long rail's shadow through the sun's maps", async () => {
+    const world = yard(true, vec3(-3.0, 2.0, 0.0));
+    const material = new Material({ color: rgb(0x6a5238) });
+    const geometry = Geometry.box(0.12, 0.12, 40.0);
+    world.add({ geometry, material, position: vec3(-1.6, 1.4, -16.0) });
+    const camera = new Camera({
+      position: vec3(0.4, 1.6, 4.0),
+      lookAt: vec3(0.4, 0.0, -3.0),
+      fov: degrees(50.0),
+    });
+    await looks("penumbra-seam", new Canvas(480, 480).picture(world, camera));
+  });
+});
