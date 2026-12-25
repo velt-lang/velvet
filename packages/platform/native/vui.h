@@ -91,6 +91,7 @@ enum {
   // text, and nothing else in the window counts, has changed since that update, sent or not, and never moves the places. It
   // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
   // typed: it goes into the field and nowhere else, into no log either.
+  // With VUI_ASK_SELECT b says the same, for its places; 0: the adapter doesn't know.
   VUI_ASK = 32
 };
 // As the bits HEARD_CAN_… in native/common/heard.h, and two more.

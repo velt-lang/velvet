@@ -964,7 +964,7 @@ static void put_range_box(question *q, const char *all, long from, long to, uint
   free(boxes);
 }
 static int select_text(const object *o, const char *all, long from, long to) {
-  return ask_with(o, VUI_ASK_SELECT, 0, (double)field_to_units(all, from), (double)field_to_units(all, to), NULL);
+  return ask_with(o, VUI_ASK_SELECT, heard_number(o->h->tree), (double)field_to_units(all, from), (double)field_to_units(all, to), NULL);
 }
 // By letters, words or lines. (Where a sentence ends nobody told us: it is the paragraph.) An emoji of several characters
 // is one letter.

@@ -425,12 +425,12 @@ static void fields(void) {
   IS(TEXT("SetSelection", "iii", .number = {1, 8, 14}), "0");
   IS(TEXT("AddSelection", "ii", .number = {0, 1}), "0"); // there is one
   IS(TEXT("RemoveSelection", "i", .number = {0}), "1");
-  IS(queue(), "32 0 of 20 19 to 19; 32 0 of 20 20 to 20; 32 0 of 20 11 to 17; 32 0 of 20 19 to 19");
+  IS(queue(), "32 7 of 20 19 to 19; 32 7 of 20 20 to 20; 32 7 of 20 11 to 17; 32 7 of 20 19 to 19");
   IS(TEXT("SetCaretOffset", ""), "refused");
   IS(TEXT("ScrollSubstringTo", "iiu", .number = {0, 1, 0}), "0"); // it can't be shown
   HOLDS(vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 19, 12, NULL) && vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 3, 3, NULL));
   HOLDS(vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "New"));
-  IS(queue(), "32 0 of 20 19 to 12; 32 0 of 20 3 to 3; 16 0 of 20 0 \"New\"");
+  IS(queue(), "32 7 of 20 19 to 12; 32 7 of 20 3 to 3; 16 0 of 20 0 \"New\"");
 
   // Its notices: the text first, then the caret and the selection. Nobody hears of a paragraph.
   notices();
@@ -561,7 +561,7 @@ static void fields(void) {
   HOLDS(!vui_test_ask(w, LETTER, VUI_ASK_SET_TEXT, 0, 0, 0, "x") &&
         !vui_test_ask(w, LETTER, VUI_ASK_SELECT, 0, 1, 2, NULL));
   IS(TEXT("GetText", "ii", .number = {0, -1}), "\"a\U0001F600b\"");
-  IS(queue(), "32 0 of 20 1 to 3");
+  IS(queue(), "32 7 of 20 1 to 3");
   vui_window_close(w);
   notices();
 }
