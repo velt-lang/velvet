@@ -29,11 +29,18 @@ export function bits(a: i64, b: i64): i64 {
 export function least(a: i64, b: i64): i64 {
   return a < b ? a : b;
 }
+let inside: i64 = 0;
+export function visit(): i64 {
+  inside += 1;
+  const now = inside;
+  inside -= 1;
+  return now;
+}
 export function unseen(): i64 {
   return 7;
 }
 END
-printf 'import "./sums";\nimport "./rest";\nimport "./needs";\n' > "$work/$t/tests/all.test.velt"
+printf 'import "./sums";\nimport "./rest";\nimport "./needs";\nimport "./visits";\nimport "./after";\n' > "$work/$t/tests/all.test.velt"
 cat > "$work/$t/tests/sums.velt" << 'END'
 import { expect, it } from "velt/test";
 import { sum } from "../src/lib";
@@ -54,6 +61,24 @@ describe("rest", () => {
     expect(least(1, 6)).toBe(1);
     expect(least(6, 1)).toBe(1);
   });
+});
+END
+# Whoever comes second finds what the break left behind: in one program that is `after`, too, which by itself sees nothing of it.
+cat > "$work/$t/tests/visits.velt" << 'END'
+import { expect, it } from "velt/test";
+import { visit } from "../src/lib";
+
+it("leaves nothing behind", () => {
+  expect(visit()).toBe(1);
+  expect(visit()).toBe(1);
+});
+END
+cat > "$work/$t/tests/after.velt" << 'END'
+import { expect, it } from "velt/test";
+import { visit } from "../src/lib";
+
+it("begins anew", () => {
+  expect(visit()).toBe(1);
 });
 END
 # Fails by itself, so that nothing it says of a break counts.
@@ -77,6 +102,7 @@ $l | a < b ? a : b | b | b | $t/tests/rest.velt
 $l | a +  | $t/tests/none.velt
 $l | a +  |  | $t/tests/sums.velt
 $l | a +  | "a" + | $t/tests/sums.velt
+$l | inside -= 1; |
 $l | return 7; | return 8; | $t/tests/sums.velt
 $l | return 7; | return 70; // killed
 $l | return 9; | return 8; | $t/tests/sums.velt
@@ -97,6 +123,7 @@ says "and the line that is right is printed" "LINE  $l | a + b | a + a | $t/test
 says "a file that fails unchanged is said to" "ALONE $t/tests/needs.velt doesn't pass by itself with nothing changed: for its breaks all tests run"
 says "and decides nothing" "ok    tiny: \"a + b\" -> \"b + b\" is noticed"
 says "one that names no file gets its line" "LINE  $l | a < b ? a : b | a | $t/tests/rest.velt"
+says "that of the test that failed first, not of one in its wake" "LINE  $l | inside -= 1; |  | $t/tests/visits.velt"
 says "with the system it is for" "LINE  $here $l | a < b ? a : b | b | $t/tests/rest.velt"
 says "a replacement may hold what parts the fields" "ok    tiny: \"a < b ? a : b\" -> \"b | b\" is noticed (by $t/tests/rest.velt alone)"
 says "a path to no file is a part of the code" "STALE tiny: \"a + \" -> \"$t/tests/none.velt\" does not compile"

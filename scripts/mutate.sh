@@ -18,13 +18,15 @@ export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 # A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy; also those that
 # didn't build and of which it says nothing (silent.pl).
 short() { perl "$ROOT/scripts/silent.pl" "$1" | perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e'; }
-# What failed in a log of `velt test`, sorted: "<file>: <test>", or the file alone where it ended before its tests or left
+# What failed in a log of `velt test`, in its order: "<file>: <test>", or the file alone where it ended before its tests or left
 # something behind. Without what only failed to build.
-failed() {
+fails() {
   short "$1" | perl -ne '$f = $1 if /^running (\S+)/; next unless s/^FAILED // && !/ \(build failed\)$/; chomp;
     s/ \((exit code|signal|timed out|still running|no block counts|\d+ blocks not freed|.* before its tests ran).*\)$//;
-    print $_ eq $f ? "$f\n" : "$f: $_\n"' | sort -u
+    print $_ eq $f ? "$f\n" : "$f: $_\n"'
 }
+# The same sorted, to be compared.
+failed() { fails "$1" | sort -u; }
 # The test files that lines of mutations.txt end with. A path to nothing is none: it is a part of the replacement.
 field() { perl -ne 'print "$1\n" if m{ \| *((?:packages|apps)/[^/| ]+/tests/[^| ]+\.velt)$} && -f "$ENV{ROOT}/$1"'; }
 # A copy of the repo in $1, without what was built.
@@ -60,11 +62,12 @@ verdict() {
 # that one program.
 noticer() {
   local program title file
-  failed "$1" | comm -23 - "$3" | sed -n 's/\.velt: /.velt|/p' | while IFS='|' read -r program title; do
+  # (Only the first: in a package with one program that test may spoil what others after it need, and those fail in its wake.)
+  fails "$1" | grep -vxFf "$3" | head -1 | sed -n 's/\.velt: /.velt|/p' | while IFS='|' read -r program title; do
     file=$(cd "$ROOT" && grep -lF "\"${title##* > }\"" "$2"/tests/*.velt)
-    [ -n "$file" ] && [ "$(printf '%s\n' "$file" | wc -l)" -eq 1 ] || continue
-    [ "$file" = "$program" ] && [ "$(cd "$ROOT" && ls "$2"/tests/*.test.velt | wc -l)" -eq 1 ] && continue
-    echo "$file"; break
+    [ -n "$file" ] && [ "$(printf '%s\n' "$file" | wc -l)" -eq 1 ] || break
+    [ "$file" = "$program" ] && [ "$(cd "$ROOT" && ls "$2"/tests/*.test.velt | wc -l)" -eq 1 ] && break
+    echo "$file"
   done
 }
 one() {
@@ -120,7 +123,7 @@ stray() {
     echo "LEFT  $pid, $command: it left its group, so nobody ended it"; kill -KILL "$pid"; touch "$WORK/bad"
   done < <(grep -F "/${WORK##*/}/" <<< "$all")
 }
-export -f one failed short field copy alone passes unbroken verdict noticer
+export -f one failed fails short field copy alone passes unbroken verdict noticer
 [ $# = 0 ] && set -- packages/* apps/*
 case "$(uname -s)" in
   Darwin) os=darwin others='linux|win' ;;
