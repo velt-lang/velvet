@@ -23,6 +23,15 @@ it has: Intel's UHD 630 has 102 textures on Linux, Apple's M4 128, others far mo
 run on every card stays within 16, or has another way there; `leastGpuForTest` makes the card there is such a one. A group has 96
 bindings at most.
 
+**Arrays of textures.** A shader says `var images: binding_array<texture_2d<f32>, 1024>;` and reads `images[n]` with another n in each
+pixel, all in one draw call. `new Textures([…])` is what is bound there. `mostInArray()`: up to 1024, or 0 on a card without them, which
+needs another way. All cards that were asked have them (docs/spikes/texture-arrays); iPhones before the A13 and an unknown share of
+Android's don't.
+- wgpu makes no layout for such a shader: `native/layouts.c` does, from the shader's text. So the length must be a number there, and
+  the groups and bindings too.
+- The array's group can have no uniform buffer (wgpu's rule). Bindings made for one pipeline fit every other with the same array's group.
+- wgpu looks at each texture of an array for each pass, 0.3 to 0.5 us each: many images are better layers of a few large textures.
+
 ## Shaders written in Velt: `@gpu`
 
 `@gpu function move(bodies: Body[], dt: f32, i: u32) { … }` in place of a text in WGSL: ordinary Velt, checked by the compiler

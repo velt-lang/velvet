@@ -36,7 +36,10 @@ enum { VGPU_STENCIL_KEEP = 0, VGPU_STENCIL_ZERO = 1, VGPU_STENCIL_REPLACE = 2, V
        VGPU_STENCIL_INCREMENT = 4, VGPU_STENCIL_DECREMENT = 5, VGPU_STENCIL_INCREMENT_WRAP = 6,
        VGPU_STENCIL_DECREMENT_WRAP = 7 };
 enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
-enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2 };
+// VGPU_BIND_TEXTURES: for a `binding_array<…, N>` of textures, N a number. `resource` is a `vgpu_texture *const *`, read during
+// the call only (the list may go afterwards), `size` how many, `offset` 0. Fewer than N are allowed, and what a shader reads
+// beyond them is undefined; a VGPU_BIND_TEXTURE there is a list of one. None may be NULL or freed. The bindings hold the textures, as they hold a single one.
+enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2, VGPU_BIND_TEXTURES = 3 };
 
 typedef struct vgpu_target {
   int32_t format, blend;
@@ -109,6 +112,7 @@ int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct
 const char *vgpu_adapter_name(void);
 int32_t vgpu_most_buffers(void);     // storage buffers that one shader may have: 8 to 16
 int32_t vgpu_most_textures(void);    // textures that one shader may have in slots: 16 to 64
+int32_t vgpu_most_in_array(void);    // textures that one array in a shader may have: 0 without arrays, else up to 1024
 int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
 // What the next buffer, texture, pass or pipeline that is made is called: in Metal's captures and in errors.

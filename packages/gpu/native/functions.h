@@ -27,7 +27,7 @@
   X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) \
   X(AdapterHasFeature) X(AdapterGetLimits) X(AdapterRelease) X(DeviceGetLimits) \
   X(DeviceDestroy) X(DeviceAddRef) X(DeviceRelease) X(QueueRelease) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
-  X(CommandEncoderResolveQuerySet)
+  X(CommandEncoderResolveQuerySet) X(DeviceCreateBindGroupLayout) X(DeviceCreatePipelineLayout) X(PipelineLayoutRelease)
 
 // In one group: the textures of a shader (64 at most) and the rest.
 enum { MOST_BINDINGS = 96 };

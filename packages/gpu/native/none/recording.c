@@ -133,13 +133,34 @@ void none_RenderPassEncoderSetBindGroup(WGPURenderPassEncoder p, uint32_t i, WGP
   (void)n; (void)offsets;
   set_group(p->encoder, p->group, i, g);
 }
+// Whether all of group `g` that `a` uses is in `b` too, just so.
+static int within(const slots *a, const slots *b, int32_t g) {
+  for (int32_t i = 0; i < a->count; i++) {
+    const wgsl_resource *x = &a->at[i];
+    int found = x->group != g;
+    for (int32_t k = 0; k < b->count && !found; k++) {
+      const wgsl_resource *y = &b->at[k];
+      found = y->group == g && y->binding == x->binding && y->kind == x->kind && y->shape == x->shape && y->depth == x->depth &&
+              y->many == x->many && y->list == x->list && y->numbers == x->numbers;
+    }
+    if (!found) return 0;
+  }
+  return 1;
+}
+// Bindings are for the pipeline they were made for. But a group with an array has a layout of ours (layouts.c), and fits all
+// pipelines that have the same there.
+static int fits_group(const slots *made, const slots *s, int32_t g) {
+  int list = made == s;
+  for (int32_t i = 0; i < made->count; i++) list |= made->at[i].group == g && made->at[i].list;
+  return list && (made == s || (within(made, s, g) && within(s, made, g)));
+}
 // Whether everything the shader uses is bound, by the pipeline's own bindings.
 static void bound(WGPUCommandEncoder e, const slots *s, WGPUBindGroup *groups) {
   for (int32_t i = 0; i < s->count; i++) {
     int32_t g = s->at[i].group;
     if (g < 0) continue;
     if (g >= MOST_GROUPS || !groups[g]) { none_spoil(e, "nothing is bound to @group(%d)", g); return; }
-    if (groups[g]->slots != s || groups[g]->group != g) { none_spoil(e, "@group(%d) has another pipeline's or group's bindings", g); return; }
+    if (groups[g]->group != g || !fits_group(groups[g]->slots, s, g)) { none_spoil(e, "@group(%d) has another pipeline's or group's bindings", g); return; }
   }
 }
 static void ready(WGPURenderPassEncoder p) {
