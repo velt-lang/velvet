@@ -1,0 +1,166 @@
+// scene3d: the images that this package puts on the card itself, as those of a model's file: each a layer of a page, a texture
+// that has many of one size and format. Materials with such images need few draw calls, on every card (images.velt).
+
+import { gpuGeneration, pixelBytes, submit, Texture, TextureUse } from "velvet-gpu";
+import { LAYER_BITS } from "./images";
+
+/** Bytes that a page has at most, unless one image alone has more. */
+const PAGE: i64 = 32 << 20;
+
+/** What the layers of a page have in common. */
+export type LayerKind = { readonly width: i32; readonly height: i32; readonly format: i32 };
+
+type Page = {
+  readonly whole: Texture;
+  readonly kind: string;
+  /** Of each layer: who has it. A material in a world is one, and the texture that was given for it. */
+  readonly users: i64[];
+  /** Layers that nobody has. The last one goes first. */
+  readonly free: i32[];
+  readonly bytes: i64;
+};
+
+/** All of the program: worlds share their models' images. */
+const kinds: Map<string, Page[]> = new Map<string, Page[]>();
+const byTexture: Map<Texture, Page> = new Map<Texture, Page>();
+let device: i32 = -1;
+let bytes: i64 = 0;
+let limit: i64 = 0;
+
+/** How much of the card's memory the images of models may take, and take. (Not textures that an app makes itself.) */
+export const imageMemory = {
+  /** Bytes they take now, with layers that wait for another image. */
+  get held(): i64 {
+    begin();
+    return bytes;
+  },
+  /** Bytes they may take; 0, as it is at first: as many as they need. What is there already stays. */
+  get limit(): i64 {
+    return limit;
+  },
+  set limit(most: i64) {
+    limit = most;
+  },
+};
+
+/** What was there went with another device. */
+function begin(): void {
+  const now = gpuGeneration();
+  if (now !== device) {
+    device = now;
+    bytes = 0;
+    kinds.clear();
+    byTexture.clear();
+  }
+}
+
+/** The bytes of one layer, with its smaller sizes. */
+function bytesOf(kind: LayerKind): i64 {
+  let [w, h, sum] = [kind.width as i64, kind.height as i64, 0 as i64];
+  while (true) {
+    sum += w * h;
+    if (w === 1 && h === 1) {
+      return sum * pixelBytes(kind.format);
+    }
+    w = w > 1 ? w / 2 : 1;
+    h = h > 1 ? h / 2 : 1;
+  }
+}
+
+/**
+ * A layer for an image, with room for all its smaller sizes; what was in it before is still there. `more`: so many of the kind
+ * are about to be asked for, with this one. Null: there is no room for it (`imageMemory.limit`). When the texture is disposed and
+ * no world shows it any more, the layer is another image's.
+ */
+export function takeLayer(kind: LayerKind, more: i64 = 1): Texture | null {
+  begin();
+  const key = `${kind.width} ${kind.height} ${kind.format}`;
+  const all = kinds.get(key) ?? [];
+  let page = all.find((p) => p.free.length > 0) ?? null;
+  if (page === null) {
+    page = pageOf(kind, key, more, (all.at(-1)?.users.length ?? 0) as i64);
+    if (page === null) {
+      return null;
+    }
+    kinds.set(key, [...all, page]);
+  } else {
+    // What is recorded may still show what was in the layer, and what is written goes before it.
+    submit();
+  }
+  const layer = page.free.pop()!;
+  page.users[layer] = 1;
+  const { whole } = page;
+  const made = whole.view({ layer, mips: whole.mips });
+  const [of, from] = [page, device];
+  made.whenGone(() => {
+    if (from === gpuGeneration()) {
+      less(of, layer);
+    }
+  });
+  return made;
+}
+
+/** A new page: twice as large as the `last` of its kind, so at most half is empty as long as only more come. */
+function pageOf(kind: LayerKind, key: string, more: i64, last: i64): Page | null {
+  const each = bytesOf(kind);
+  // As many as a page holds, and as there is room for.
+  let layers = more > last * 2 ? more : last * 2;
+  for (const most of [PAGE / each > 0 ? PAGE / each : 1, 1 << (LAYER_BITS as i64)] as i64[]) {
+    layers = layers < most ? layers : most;
+  }
+  if (limit > 0 && layers > (limit - bytes) / each) {
+    layers = (limit - bytes) / each;
+  }
+  if (layers < 1) {
+    return null;
+  }
+  const { width, height, format } = kind;
+  const use = TextureUse.Sampled | TextureUse.Target;
+  const name = "scene3d/images";
+  const whole = Texture.make({ width, height, format, use, mips: 0, layers: layers as i32, name });
+  const users = new Array<i64>(layers).fill(0);
+  const free: i32[] = [];
+  for (let i = (layers as i32) - 1; i >= 0; i--) {
+    free.push(i);
+  }
+  const made: Page = { whole, kind: key, users, free, bytes: each * layers };
+  byTexture.set(whole, made);
+  bytes += made.bytes;
+  return made;
+}
+
+/** A material of a world shows this layer of `whole`, which may be any texture. */
+export function useLayer(whole: Texture, layer: i32): void {
+  const page = byTexture.get(whole);
+  if (page !== undefined) {
+    page.users[layer] += 1;
+  }
+}
+
+/** And no longer. */
+export function dropLayer(whole: Texture, layer: i32): void {
+  const page = byTexture.get(whole);
+  if (page !== undefined) {
+    less(page, layer);
+  }
+}
+
+function less(page: Page, layer: i32): void {
+  page.users[layer] -= 1;
+  if (page.users[layer] > 0) {
+    return;
+  }
+  page.free.push(layer);
+  if (page.free.length < page.users.length) {
+    return;
+  }
+  const left = (kinds.get(page.kind) ?? []).filter((p) => p !== page);
+  if (left.length > 0) {
+    kinds.set(page.kind, left);
+  } else {
+    kinds.delete(page.kind);
+  }
+  byTexture.delete(page.whole);
+  bytes -= page.bytes;
+  page.whole.dispose();
+}

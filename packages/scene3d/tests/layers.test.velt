@@ -1,0 +1,170 @@
+// scene3d: the images of models as layers of pages: how many bytes they take, who has them, when they go, and what becomes of
+// those there is no room for. Without a GPU, whose stand-in counts each byte.
+
+import { Format, gpuMemory, loseGpuForTest, reopenGpu, Texture } from "velvet-gpu";
+import { setEnv } from "velt/process";
+import { mkdirSync, removeSync, writeFile } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { encodePng } from "velvet-golden";
+import { Geometry, imageMemory, loadGltf, Material, Model, vec3, World } from "../src/lib";
+import { LayerKind, takeLayer } from "../src/layers";
+import { Making } from "./making";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+const kind = (width: i32, height: i32): LayerKind => ({ width, height, format: Format.Rgba8 });
+
+/** Which texture `t` is a layer of, and which, as "<layers> <layer>". */
+function place(t: Texture | null): string {
+  const at = t!.lies();
+  return `${at.whole.layers} ${at.layer}`;
+}
+
+describe("a layer for an image", () => {
+  it("lies in a page twice as large as the last, or as large as many need", () => {
+    const all = Array.from({ length: 7 }, () => takeLayer(kind(16, 8))!);
+    expect(all.map((t) => place(t)).join()).toBe("1 0,2 0,2 1,4 0,4 1,4 2,4 3");
+    // 16 x 8, 8 x 4, 4 x 2, 2 x 1 and one pixel.
+    expect(imageMemory.held).toBe(7 * 171 * 4);
+    const many = Array.from({ length: 20 }, (_, i) => takeLayer(kind(8, 8), 20 - (i as i64))!);
+    expect(new Set<string>(many.map((t) => place(t).split(" ")[0])).size).toBe(1);
+    expect(place(many[19])).toBe("20 19");
+    for (const t of [...all, ...many]) {
+      t.dispose();
+    }
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("is in a page of 256 layers at most, and of 32 MB at most, but alone if it is larger", () => {
+    const small = takeLayer(kind(1, 1), 1000)!;
+    expect(place(small)).toBe("256 0");
+    const large = takeLayer(kind(1024, 1024), 50)!;
+    expect(place(large)).toBe("6 0");
+    const huge = takeLayer(kind(4096, 4096), 2)!;
+    expect(place(huge)).toBe("1 0");
+    for (const t of [small, large, huge]) {
+      t.dispose();
+    }
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("is another image's when it is given back, and no world shows it", () => {
+    const before = gpuMemory();
+    const [a, b] = [takeLayer(kind(4, 4), 2)!, takeLayer(kind(4, 4))!];
+    const world = new World();
+    const o = world.add({ geometry: Geometry.plane(), material: new Material({ map: a }) });
+    const [first, bytes] = [place(a), imageMemory.held];
+    a.dispose();
+    const other = takeLayer(kind(4, 4))!;
+    // (The world shows the first still.)
+    expect(imageMemory.held).toBeGreaterThan(bytes);
+    other.dispose();
+    world.remove(o);
+    const again = takeLayer(kind(4, 4))!;
+    expect(place(again)).toBe(first);
+    again.dispose();
+    b.dispose();
+    expect(imageMemory.held).toBe(0);
+    world[Symbol.dispose]();
+    expect(gpuMemory() - before).toBeLessThan(200);
+  });
+
+  it("goes with a world that is disposed while it shows it", () => {
+    const t = takeLayer(kind(4, 4))!;
+    const world = new World();
+    const _ = world.add({ geometry: Geometry.plane(), material: new Material({ map: t }) });
+    t.dispose();
+    expect(imageMemory.held).toBe(84);
+    world[Symbol.dispose]();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("went with a lost card, and is no longer counted on the next", () => {
+    const old = takeLayer(kind(4, 4), 2)!;
+    loseGpuForTest();
+    reopenGpu();
+    expect(imageMemory.held).toBe(0);
+    const fresh = takeLayer(kind(4, 4), 2)!;
+    old.dispose();
+    expect(imageMemory.held).toBe(168);
+    fresh.dispose();
+    expect(imageMemory.held).toBe(0);
+  });
+});
+
+/** A triangle for each of `sizes`, each with an image as large. */
+function file(sizes: readonly i64[]): u8[] {
+  const m = new Making();
+  m.floats("VEC3", 3, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+  const images = sizes.map((side, i) => {
+    const pixels: u8[] = [];
+    for (let k: i64 = 0; k < side * side; k++) {
+      pixels.push((i as i64) as u8, 9, 9, 255);
+    }
+    const png = encodePng({ width: side, height: side, pixels });
+    return `{"bufferView":${m.piece(png)},"mimeType":"image/png"}`;
+  });
+  const all = <T>(f: (i: number) => string): string => sizes.map((_, i) => f(i)).join();
+  return m.glb(
+    `"images":[${images.join()}],"textures":[${all((i) => `{"source":${i}}`)}],` +
+      `"materials":[${all((i) => `{"normalTexture":{"index":${i}}}`)}],` +
+      `"meshes":[{"primitives":[${all((i) => `{"attributes":{"POSITION":0},"material":${i}}`)}]}],` +
+      '"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]',
+  );
+}
+
+async function loaded(sizes: readonly i64[]): Promise<Model> {
+  const folder = `${tmpdir()}/velvet-scene3d-layers-${pid()}`;
+  mkdirSync(folder);
+  await writeFile(`${folder}/a.glb`, file(sizes));
+  try {
+    return await loadGltf(`${folder}/a.glb`);
+  } finally {
+    removeSync(folder, { recursive: true });
+  }
+}
+
+const maps = (m: Model) => m.nodes[0].parts.map((p) => p.material.options.normalMap);
+
+describe("a file's images", () => {
+  it("of one size are in one page", async () => {
+    const model = await loaded([32, 16, 32, 32]);
+    expect(maps(model).map((t) => place(t ?? null)).join()).toBe("3 0,1 0,3 1,3 2");
+    model.disposeImages();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("wait for room when they may take no more, and are shown when there is some", async () => {
+    // Of 32 pixels a side, with the smaller ones.
+    const one: i64 = 1365 * 4;
+    const first = await loaded([32]);
+    imageMemory.limit = one * 3 + 100;
+    const model = await loaded([32, 32, 32]);
+    expect(model.imagesWaiting).toBe(1);
+    expect(maps(model).map((t) => t === undefined).join()).toBe("false,false,true");
+    expect(imageMemory.held).toBe(one * 3);
+    expect(await model.placeImages()).toBe(false);
+    first.disposeImages();
+    expect(await model.placeImages()).toBe(true);
+    expect(model.imagesWaiting).toBe(0);
+    expect(maps(model).map((t) => t === undefined).join()).toBe("false,false,false");
+    imageMemory.limit = 0;
+    model.disposeImages();
+    expect(imageMemory.held).toBe(0);
+  });
+
+  it("are given up when the model is while they are placed", async () => {
+    imageMemory.limit = 1;
+    const model = await loaded([32]);
+    expect(model.imagesWaiting).toBe(1);
+    imageMemory.limit = 0;
+    const placed = model.placeImages();
+    model.disposeImages();
+    await placed;
+    expect(imageMemory.held).toBe(0);
+  });
+});

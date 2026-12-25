@@ -1,0 +1,119 @@
+// scene3d (internal): `Filled`, a glTF file's images on the card: each a layer (layers.velt), all at once or some with each picture.
+
+import { Format, generateMips, submit, Texture } from "velvet-gpu";
+import { LayerKind, takeLayer } from "../layers";
+import { turnFor } from "./pace";
+import { Images } from "./pictures";
+
+/** Bytes that are written at a time, but whole rows. */
+const BAND: i64 = 1 << 20;
+/** What making the smaller sizes of an image counts for in a turn, in bytes. */
+const HALVING: i64 = 1 << 18;
+
+/** An image, and whether it is a colour. */
+export type Want = { readonly image: i64; readonly isColor: bool };
+
+export class Filled {
+  readonly #images: Images;
+  /** What will be asked for: of those with the same bytes the first. */
+  readonly #wanted: Map<string, Want> = new Map<string, Want>();
+  readonly #made: Map<string, Texture> = new Map<string, Texture>();
+
+  /** `wanted`: as the file has them. */
+  constructor(images: Images, wanted: readonly Want[]) {
+    this.#images = images;
+    for (const w of wanted) {
+      const first: Want = { image: images.first(w.image), isColor: w.isColor };
+      this.#wanted.set(keyOf(first), first);
+    }
+  }
+
+  /** Those that are on the card, each once. */
+  all(): Texture[] {
+    return [...this.#made.values()];
+  }
+
+  /** Lets go of all. */
+  dispose(): void {
+    for (const t of this.#made.values()) {
+      t.dispose();
+    }
+    this.#made.clear();
+  }
+
+  /** The texture of `w`, if it is on the card. */
+  made(w: Want): Texture | null {
+    return this.#made.get(keyOf(w)) ?? null;
+  }
+
+  /** The texture of `w`, made now if it isn't there. Null: there is no room for it. `where`: who asks, for an error. */
+  get(w: Want, where: string): Texture | null {
+    const have = this.#made.get(keyOf(w));
+    if (have !== undefined) {
+      return have;
+    }
+    const { height } = this.#images.get(w.image, where);
+    const made = this.#take(w, where);
+    if (made !== null) {
+      this.#write(w, made, 0, height);
+      generateMips(made);
+      submit();
+    }
+    return made;
+  }
+
+  /** Makes all that are wanted and that there is room for, some with each picture. Their pixels are there already. */
+  async aside(): Promise<void> {
+    for (const w of [...this.#wanted.values()]) {
+      const made = this.#made.has(keyOf(w)) ? null : this.#take(w, "a texture");
+      if (made === null) {
+        continue;
+      }
+      const { width, height } = this.#images.get(w.image, "a texture");
+      const rows = BAND / (width * 4) > 0 ? BAND / (width * 4) : 1;
+      for (let y: i64 = 0; y < height; y += rows) {
+        const count = rows < height - y ? rows : height - y;
+        await turnFor(count * width * 4);
+        this.#write(w, made, y, count);
+      }
+      await turnFor(HALVING);
+      generateMips(made);
+      submit();
+    }
+  }
+
+  #take(w: Want, where: string): Texture | null {
+    const kind = this.#kindOf(w, where);
+    const { width, height } = this.#images.get(w.image, where);
+    let more: i64 = 0;
+    for (const o of this.#wanted.values()) {
+      const same = o.isColor === w.isColor && !this.#made.has(keyOf(o));
+      const size = same ? this.#images.sizeOf(o.image) : null;
+      more += size !== null && size.width === width && size.height === height ? 1 : 0;
+    }
+    const made = takeLayer(kind, more > 1 ? more : 1);
+    if (made !== null) {
+      // (Kept at once: what is done to it now may throw.)
+      this.#made.set(keyOf(w), made);
+    }
+    return made;
+  }
+
+  #kindOf({ image, isColor }: Want, where: string): LayerKind {
+    const { width, height } = this.#images.get(image, where);
+    const format = isColor ? Format.Rgba8Srgb : Format.Rgba8;
+    return { width: width as i32, height: height as i32, format };
+  }
+
+  /** `count` rows from `y` on. */
+  #write({ image }: Want, to: Texture, y: i64, count: i64): void {
+    const { width, height, pixels } = this.#images.get(image, "a texture");
+    const row = width * 4;
+    const part = count === height ? pixels : pixels.slice(y * row, (y + count) * row);
+    to.write(0, y as i32, width as i32, count as i32, part);
+  }
+}
+
+function keyOf({ image, isColor }: Want): string {
+  return `${image} ${isColor}`;
+}

@@ -7,9 +7,11 @@ import { Geometry } from "../geometry";
 import { Light } from "../light";
 import { Mat4, Placement, Quat, Vec3, vec3, Vec4 } from "velvet-math";
 import { Model, ModelNode, ModelPart, ModelSkin } from "../model";
+import { Filled } from "./filled";
 import { AnimationDoc, Doc, LightDoc, NodeDoc, PrimitiveDoc } from "./format";
-import { at as maybe, color, Images, imagesIn, Laid, Paints } from "./materials";
+import { at as maybe, color, imagesIn, Laid, Paints } from "./materials";
 import { Beside, Numbers, pick, Piece, whole } from "./numbers";
+import { Images } from "./pictures";
 
 /** What a file may need to be understood. */
 const KNOWN = [
@@ -81,9 +83,17 @@ export async function loadInto(into: ModelFile): Promise<void> {
     }
   }
   const numbers = numbersOf(doc, own, beside);
-  const images = new Images(doc, numbers, imagesIn(doc, shownMaterials(doc)));
+  const wanted = imagesIn(doc, shownMaterials(doc));
+  const images = new Images(doc, numbers, wanted);
   await images.decodeAside();
-  into.model = modelOf(doc, numbers, images);
+  const filled = new Filled(images, wanted);
+  try {
+    await filled.aside();
+    into.model = modelOf(doc, numbers, images, filled);
+  } catch (e) {
+    filled.dispose();
+    throw e;
+  }
 }
 
 /** What is before the file's name in `path`, with the last `/`. */
@@ -125,19 +135,20 @@ function isBelow(name: string): bool {
 export function parseGltf(file: readonly u8[], beside: Beside = new Map<string, u8[]>()): Model {
   const { doc, own } = open(file);
   const numbers = numbersOf(doc, own, new Map<string, readonly u8[]>(beside));
-  const images = new Images(doc, numbers, imagesIn(doc, shownMaterials(doc)));
-  return modelOf(doc, numbers, images);
-}
-
-/** What the reader makes of the file. Nobody else knows of its images on the GPU: when it throws they are freed. */
-function modelOf(doc: Doc, numbers: Numbers, images: Images): Model {
-  const reader = new Reader(doc, numbers, images);
+  const wanted = imagesIn(doc, shownMaterials(doc));
+  const images = new Images(doc, numbers, wanted);
+  const filled = new Filled(images, wanted);
   try {
-    return reader.model();
+    return modelOf(doc, numbers, images, filled);
   } catch (e) {
-    reader.dispose();
+    filled.dispose();
     throw e;
   }
+}
+
+/** What the reader makes of the file. When it throws, `filled` is to be let go of: nobody else knows of it. */
+function modelOf(doc: Doc, numbers: Numbers, images: Images, filled: Filled): Model {
+  return new Reader(doc, numbers, images, filled).model();
 }
 
 /** The nodes that hang on none, of the scene that is shown. */
@@ -267,6 +278,7 @@ class Reader {
   readonly #doc: Doc;
   readonly #numbers: Numbers;
   readonly #paints: Paints;
+  readonly #filled: Filled;
   readonly #leftOut: Set<string> = new Set<string>();
   /** By the numbers they are made of: meshes may share them. */
   #geometries: Map<string, Geometry> = new Map<string, Geometry>();
@@ -275,7 +287,7 @@ class Reader {
   /** The skins that nodes of the scene have, by the file's numbers. */
   #skins: i64[] = [];
 
-  constructor(doc: Doc, numbers: Numbers, images: Images) {
+  constructor(doc: Doc, numbers: Numbers, images: Images, filled: Filled) {
     this.#doc = doc;
     this.#numbers = numbers;
     const leftOut = this.#leftOut;
@@ -284,14 +296,10 @@ class Reader {
         leftOut.add(e.slice(0, 100));
       }
     }
-    this.#paints = new Paints(doc, images, (what: string) => {
+    this.#filled = filled;
+    this.#paints = new Paints(doc, images, filled, (what: string) => {
       leftOut.add(what);
     });
-  }
-
-  /** Frees the images that were made, when no model came of it. */
-  dispose(): void {
-    this.#paints.dispose();
   }
 
   model(): Model {
@@ -315,7 +323,8 @@ class Reader {
     const used = this.#skins;
     const skins = used.map((i) => this.#skin(i, places));
     const clips = (this.#doc.animations ?? []).map((a, i) => this.#clip(a, i as i64, places));
-    return new Model(nodes, clips, skins, [...this.#leftOut], this.#paints.images());
+    const [images, late] = [this.#filled.all(), this.#paints.late()];
+    return new Model(nodes, clips, skins, [...this.#leftOut], images, late);
   }
 
   #node(n: NodeDoc, i: i64, parent: i64): ModelNode {
