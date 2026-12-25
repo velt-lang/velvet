@@ -15,15 +15,16 @@ set -uo pipefail
 [ $# -gt 0 ] && [ -x "$1" ] || { sed -n '2,5s/^# //p' "$0"; exit 2; }
 velt=$(cd "$(dirname "$1")" && pwd)/${1##*/}; shift
 here=$(cd "$(dirname "$0")" && pwd); tree=$(cd "${TREE:-$here/..}" && pwd); commit=${COMMIT:-HEAD}
-# <program> | <folder> | <file, or - for the package> | <a file of its own> | <text> | <its replacement> | <more for velt build>
+# <program> | <folder> | <file, - for the package> | <file to check, - for the same> | <a file of its own> | <text> | <its
+# replacement> | <more for velt build>. (The table is a file of the kit: what is built is the program that tests it.)
 programs() {
   cat << 'END'
-table | packages/kit | src/table.velt | packages/kit/src/table.velt | const STEP = 10.0; | const STEP = 11.0; |
-hearth | apps/player | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; |
-saltlight | apps/neon | - | apps/neon/src/aura.velt | const LATE = 0.5; | const LATE = 0.6; |
-kit | packages/kit | tests/all.test.velt | packages/kit/src/spinner.velt | const TURN: f64 = 0.8; | const TURN: f64 = 0.9; |
-core | packages/core | tests/all.test.velt | packages/core/tests/solid.velt | const SIDE: f64 = 200.0; | const SIDE: f64 = 201.0; |
-hearth-release | apps/player | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; | --release --backend llvm
+table | packages/kit | tests/table.velt | src/table.velt | packages/kit/src/table.velt | const STEP = 10.0; | const STEP = 11.0; |
+hearth | apps/player | - | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; |
+saltlight | apps/neon | - | - | apps/neon/src/aura.velt | const LATE = 0.5; | const LATE = 0.6; |
+kit | packages/kit | tests/all.test.velt | - | packages/kit/src/spinner.velt | const TURN: f64 = 0.8; | const TURN: f64 = 0.9; |
+core | packages/core | tests/all.test.velt | - | packages/core/tests/solid.velt | const SIDE: f64 = 200.0; | const SIDE: f64 = 201.0; |
+hearth-release | apps/player | - | - | apps/player/src/deck.velt | const AGAIN = 3.0; | const AGAIN = 3.5; | --release --backend llvm
 END
 }
 core='packages/core/src/field.velt | const BLINK: f64 = 0.53; | const BLINK: f64 = 0.54;'
@@ -58,7 +59,8 @@ echo "# velt $version, our $(git -C "$tree" rev-parse --short=8 "$commit"), $(un
 for program in "$@"; do
   line=$(programs | grep "^$program |") || { echo "build-times: no program is called $program" >&2; exit 2; }
   folder=$(part "$line" 2); file=$(part "$line" 3); [ "$file" != - ] || file=
-  read -ra more <<< "$(part "$line" 7)"
+  checked=$(part "$line" 4); [ "$checked" != - ] || checked=$file
+  read -ra more <<< "$(part "$line" 8)"
   for ((run = 1; run <= ${RUNS:-3}; run++)); do
     copy=$work/$program-$run; export VELT_HOME=$work/home-$program-$run; mkdir -p "$copy" "$VELT_HOME"
     git -C "$tree" archive "$commit" | tar -xf - -C "$copy"; ln -s "$tree/third_party" "$copy/third_party"
@@ -66,9 +68,9 @@ for program in "$@"; do
     step first "${build[@]}"; took=$((SECONDS - began))
     if [ $run = 1 ] || { [ $run = 2 ] && [ $took -lt "${TWICE:-120}" ]; }; then
       step again "${build[@]}"
-      change "$copy/$(part "$line" 4)" "$(part "$line" 5)" "$(part "$line" 6)"; step own "${build[@]}"
+      change "$copy/$(part "$line" 5)" "$(part "$line" 6)" "$(part "$line" 7)"; step own "${build[@]}"
       change "$copy/$(part "$core" 1)" "$(part "$core" 2)" "$(part "$core" 3)"; step core "${build[@]}"
-      [ ${#more[@]} -gt 0 ] || step check check ${file:+"$file"} -v
+      [ ${#more[@]} -gt 0 ] || step check check ${checked:+"$checked"} -v
     fi
     rm -rf "$copy" "$VELT_HOME"
   done
