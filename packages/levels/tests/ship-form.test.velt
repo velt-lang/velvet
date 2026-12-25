@@ -1,0 +1,349 @@
+// levels (tests): the form a level is shipped in, written and read, and broken in every way.
+
+import { Quat, Vec3 } from "velvet-math";
+import { describe, expect, it } from "velt/test";
+import { BytesError, sumOf } from "../src/bytes";
+import { Limits, LIMITS } from "../src/limits";
+import {
+  Head,
+  headBytes,
+  HeadCell,
+  headFrom,
+  middleOf,
+  pieceBytes,
+  pieceFrom,
+  PieceLine,
+  PieceRound,
+  PieceRows,
+} from "../src/ship-form";
+import { Chance } from "./chance";
+
+const NUMBER = (chance: Chance, most: f64): f64 =>
+  (chance.index(2000001) as f64) * 1.0e-6 * most - most;
+
+function turn(chance: Chance, upright: bool): Quat {
+  const angle = NUMBER(chance, 3.0);
+  return upright
+    ? Quat.fromEuler(0.0, angle, 0.0)
+    : Quat.fromEuler(NUMBER(chance, 1.0), angle, NUMBER(chance, 1.0));
+}
+
+function headOf(chance: Chance): Head {
+  const cells: HeadCell[] = [];
+  const lands = chance.index(4);
+  let at: i64 = 0;
+  for (let n: i64 = 0; n < lands + chance.index(6); n++) {
+    const [x, z, length] = [NUMBER(chance, 900.0), NUMBER(chance, 900.0), chance.index(5000)];
+    cells.push({
+      grid: chance.index(5),
+      i: chance.index(200) - 100,
+      k: chance.index(200) - 100,
+      land: n < lands,
+      box: [x, z, x + 10.0, z],
+      at,
+      length,
+      sum: (chance.index(1 << 30) as u64) << 33,
+      lands: n < lands || lands === 0 ? [] : [chance.index(lands)],
+    });
+    at += length;
+  }
+  return {
+    side: 64.0,
+    kinds: [
+      ["oak", '{"size":1}'],
+      ["door", "{}"],
+      ["ö", '{"x":[1,null]}'],
+    ],
+    files: ["l.level.json", "ruin.group.json"],
+    needs: chance.index(2) === 0 ? [] : ["models/oak"],
+    cells,
+  };
+}
+
+function roundsOf(chance: Chance): PieceRound[] {
+  let id: i64 = 0;
+  const rounds: PieceRound[] = [];
+  for (let d: i64 = 0; d < 1 + chance.index(3); d++) {
+    const from = () => ({
+      file: chance.index(2),
+      line: chance.index(99999),
+      id: `t${id}/a`,
+      parent: d === 0 ? null : "t0/a",
+    });
+    const place = (): Vec3 => ({
+      x: 96.0 + NUMBER(chance, 40.0),
+      y: NUMBER(chance, 9.0),
+      z: NUMBER(chance, 40.0) - 32.0,
+    });
+    const lines: PieceLine[] = [];
+    for (let n: i64 = 0; n < chance.index(5); n++) {
+      lines.push({
+        from: from(),
+        kind: chance.index(3),
+        carries: chance.index(2) === 0,
+        at: place(),
+        rotation: turn(chance, false),
+        scale: 0.5 + (chance.index(100) as f64) * 0.1,
+        values: chance.of(["{}", '{"size":2,"look":"ä"}']),
+      });
+      id++;
+    }
+    const rows: PieceRows[] = [];
+    for (let k: i64 = 0; k < chance.index(3); k++) {
+      const [n, upright, one] = [chance.index(20), chance.index(2) === 0, chance.index(2) === 0];
+      const all = Array.from({ length: n }, (_, _i) => place());
+      rows.push({
+        kind: k,
+        x: all.map((p) => p.x),
+        y: all.map((p) => p.y),
+        z: all.map((p) => p.z),
+        rotations: all.map((_) => turn(chance, upright)),
+        scales: all.map((_) => (one ? 1.5 : 1.0 + (chance.index(9) as f64) * 0.1)),
+        seeds: all.map((_) => 1 + chance.index(8)),
+      });
+    }
+    rounds.push({ lines, sown: rows.length === 0 ? [] : [{ from: from(), rows }] });
+    id++;
+  }
+  return rounds;
+}
+
+const MIDDLE = middleOf(64.0, 0, 1, -1);
+
+/** Why these are refused, "" when they are read; an error that isn't ours goes through. */
+function fault(work: () => void): string {
+  try {
+    work();
+    return "";
+  } catch (e) {
+    if (e instanceof BytesError) {
+      return e.message;
+    }
+    throw e;
+  }
+}
+
+/** The greatest difference between numbers of both, of which `of` gives those of a thing. */
+function apart(a: readonly f64[], b: readonly f64[]): f64 {
+  expect(a.length).toBe(b.length);
+  return a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0.0);
+}
+
+const turns = (all: readonly Quat[]): f64[] => all.flatMap((q) => [q.x, q.y, q.z, q.w]);
+
+describe("the shipped form", () => {
+  it("counts places from the middle of a cell's square", () => {
+    expect([...MIDDLE]).toEqual([96.0, -32.0]);
+    expect([...middleOf(64.0, 2, 0, -1)]).toEqual([128.0, -128.0]);
+  });
+
+  it("is read as it was written", () => {
+    const chance = new Chance(6);
+    let sown: i64 = 0;
+    for (let n: i64 = 0; n < 300; n++) {
+      const head = headOf(chance);
+      expect(JSON.stringify(headFrom(headBytes(head), LIMITS))).toBe(JSON.stringify(head));
+      const rounds = roundsOf(chance);
+      const read = pieceFrom(pieceBytes(rounds, MIDDLE), head, MIDDLE, LIMITS);
+      expect(read.length).toBe(rounds.length);
+      read.forEach((r, d) => {
+        const was = rounds[d];
+        const said = (l: PieceLine): string => JSON.stringify([
+          `${l.from.file}`,
+          `${l.from.line}`,
+          l.from.id,
+          l.from.parent ?? "",
+          `${l.kind}`,
+          `${l.carries}`,
+          l.values,
+        ]);
+        expect(r.lines.map(said)).toEqual(was.lines.map(said));
+        // Places to 4 micrometres, turns to a twentieth of a thousandth.
+        expect(
+          apart(
+            r.lines.flatMap((l) => [l.at.x, l.at.y, l.at.z, l.scale]),
+            was.lines.flatMap((l) => [l.at.x, l.at.y, l.at.z, l.scale]),
+          ),
+        ).toBeLessThan(4.0e-6);
+        expect(
+          apart(turns(r.lines.map((l) => l.rotation)), turns(was.lines.map((l) => l.rotation))),
+        ).toBeLessThan(5.0e-5);
+        const [a, b] = [r.sown.flatMap((s) => [...s.rows]), was.sown.flatMap((s) => [...s.rows])];
+        expect(a.length).toBe(b.length);
+        a.forEach((rows, i) => {
+          expect(`${rows.kind} ${rows.seeds.join()}`).toBe(`${b[i].kind} ${b[i].seeds.join()}`);
+          for (const [p, q] of [
+            [rows.x, b[i].x],
+            [rows.y, b[i].y],
+            [rows.z, b[i].z],
+            [rows.scales, b[i].scales],
+          ]) {
+            expect(apart(p, q)).toBeLessThan(4.0e-6);
+          }
+          expect(apart(turns(rows.rotations), turns(b[i].rotations))).toBeLessThan(5.0e-5);
+          sown += rows.x.length as i64;
+        });
+      });
+    }
+    expect(sown).toBeGreaterThan(1000);
+  });
+
+  it("takes 18 bytes for a thing that is sown", () => {
+    const n: i64 = 1000;
+    const all = Array.from({ length: n }, (_, i) => i as f64);
+    const rows: PieceRows = {
+      kind: 0,
+      x: all,
+      y: all,
+      z: all,
+      rotations: all.map((v) => Quat.fromEuler(0.0, v, 0.0)),
+      scales: all.map((_) => 1.0),
+      seeds: all.map((_) => 3 as i64),
+    };
+    const from = { file: 0 as i64, line: 2 as i64, id: "w", parent: null };
+    const bytes = pieceBytes([{ lines: [], sown: [{ from, rows: [rows] }] }], MIDDLE);
+    expect(bytes.length).toBeLessThan(17040);
+  });
+
+  it("is refused by name when it says what can't be", () => {
+    const chance = new Chance(2);
+    const head: Head = { ...headOf(chance), cells: [] };
+    const cell: HeadCell = {
+      grid: 0,
+      i: 0,
+      k: 0,
+      land: false,
+      box: [0.0, 0.0, 1.0, 1.0],
+      at: 0,
+      length: 0,
+      sum: 0,
+      lands: [],
+    };
+    const says = (h: Head): string => fault(() => {
+      const _ = headFrom(headBytes(h), LIMITS);
+    });
+    expect(says(head)).toBe("");
+    expect(says({ ...head, side: 0.5 })).toBe("its cells are 0.5 m wide");
+    expect(says({ ...head, cells: [{ ...cell, box: [1.0, 0.0, 0.0, 1.0] }] })).toBe(
+      "the box of cell 0 is none",
+    );
+    expect(says({ ...head, cells: [{ ...cell, lands: [0] }] })).toContain("cell 0 waits");
+    expect(says({ ...head, cells: [{ ...cell, land: true, lands: [0] }] })).toContain(
+      "cell 0 waits",
+    );
+    expect(says({ ...head, cells: [{ ...cell, lands: [1] }] })).toBe("it says 1, and 0 may be");
+    const bytes = headBytes(head);
+    const broken = (at: i64, to: u8): string => {
+      const other = bytes.slice();
+      other[at] = to;
+      return fault(() => {
+        const _ = headFrom(other, LIMITS);
+      });
+    };
+    expect(broken(0, 0)).toBe("these bytes are no shipped level");
+    expect(broken(8, 9)).toBe("it is of version 9, and this program reads 1: build it anew");
+    expect(broken(30, 77)).toBe("it is damaged: its sum is another");
+    expect(
+      fault(() => {
+        const _ = headFrom([1, 2], LIMITS);
+      }),
+    ).toBe("these bytes are no shipped level");
+    const from = { file: 0 as i64, line: 1 as i64, id: "a", parent: null };
+    const line: PieceLine = {
+      from,
+      kind: 0,
+      carries: false,
+      at: { x: 96.0, y: 0.0, z: 0.0 },
+      rotation: Quat.none,
+      scale: 1.0,
+      values: "{}",
+    };
+    const piece = (lines: readonly PieceLine[], limits: Limits = LIMITS): string => fault(() => {
+      const _ = pieceFrom(pieceBytes([{ lines, sown: [] }], MIDDLE), head, MIDDLE, limits);
+    });
+    expect(piece([line])).toBe("");
+    expect(piece([line, line])).toBe("a is there twice");
+    expect(piece([{ ...line, from: { ...from, id: "" } }])).toBe("it has a thing without an id");
+    expect(piece([{ ...line, from: { ...from, file: 2 } }])).toBe("it says 2, and 1 may be");
+    expect(piece([{ ...line, kind: 3 }])).toBe("it names kind 3 of 3");
+    expect(piece([{ ...line, scale: 0.0 }])).toBe("it has a thing 0 times as large");
+    expect(piece([{ ...line, scale: NaN }])).toBe("it has a number that is none");
+    expect(piece([{ ...line, rotation: { x: 0.0, y: 0.0, z: 0.0, w: 0.1 } }])).toBe(
+      "it has a turn that is none",
+    );
+    expect(piece([line, { ...line, from: { ...from, id: "b" } }], { ...LIMITS, things: 1 })).toBe(
+      "it says 2, and 1 may be",
+    );
+  });
+
+  it("counts what is sown among the most things of a level", () => {
+    const head: Head = { ...headOf(new Chance(2)), cells: [] };
+    const one: PieceRows = {
+      kind: 0,
+      x: [96.0],
+      y: [0.0],
+      z: [0.0],
+      rotations: [Quat.none],
+      scales: [1.0],
+      seeds: [1],
+    };
+    const from = { file: 0 as i64, line: 2 as i64, id: "w", parent: null };
+    const bytes = pieceBytes([{ lines: [], sown: [{ from, rows: [one, one] }] }], MIDDLE);
+    for (const [things, says] of [
+      [2, ""],
+      [1, "it says 1, and 0 may be"],
+    ] as [i64, string][]) {
+      expect(
+        fault(() => {
+          const _ = pieceFrom(bytes, head, MIDDLE, { ...LIMITS, things });
+        }),
+      ).toBe(says);
+    }
+  });
+
+  it("never ends a program, nor fills its memory, whoever changed it", () => {
+    const chance = new Chance(31);
+    let [read, refused]: [i64, i64] = [0, 0];
+    for (let n: i64 = 0; n < 10000; n++) {
+      const head = headOf(chance);
+      const isHead = n % 2 === 0;
+      const start: i64 = isHead ? 20 : 0;
+      let bytes = isHead ? headBytes(head) : pieceBytes(roundsOf(chance), MIDDLE);
+      for (let k: i64 = 0; k < 1 + chance.index(3); k++) {
+        const at = start + chance.index((bytes.length as i64) - start);
+        switch (chance.index(4)) {
+          case 0:
+            bytes = bytes.slice(0, at);
+            break;
+          case 1:
+            bytes.push(chance.index(256) as u8);
+            break;
+          default:
+            if (at < bytes.length) {
+              bytes[at] = chance.index(256) as u8;
+            }
+        }
+        if (bytes.length <= 20) {
+          break;
+        }
+      }
+      if (isHead && bytes.length >= 20) {
+        // Whoever means harm puts the sum right again.
+        const sum = sumOf(bytes, 20);
+        for (let i: i64 = 0; i < 8; i++) {
+          bytes[12 + i] = ((sum >> ((i * 8) as u64)) & 255) as u8;
+        }
+      }
+      const says = fault(() => {
+        if (isHead) {
+          const _ = headFrom(bytes, LIMITS);
+        } else {
+          const _ = pieceFrom(bytes, head, MIDDLE, LIMITS);
+        }
+      });
+      read += says === "" ? 1 : 0;
+      refused += says === "" ? 0 : 1;
+    }
+    expect(read > 500 && refused > 3000).toBe(true);
+  });
+});

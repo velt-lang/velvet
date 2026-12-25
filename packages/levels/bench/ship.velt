@@ -1,0 +1,111 @@
+// levels (bench): what a large level is as a game ships it, 2 x 2 km with 100,000 sown things and 5,000 by hand: its bytes, the time to
+// write it, to open its head, and for each cell that comes: velt run --release --backend cranelift bench/ship.velt
+
+import { utf8Encode } from "velt/encoding";
+import { many } from "../src/kind";
+import { Placed } from "../src/placed";
+import { readLevel } from "../src/plan";
+import { openShipped } from "../src/shipped";
+
+const SIDE: i64 = 2000;
+
+function of(times: readonly f64[]): string {
+  const sorted = times.toSorted((a, b) => a - b);
+  const last = sorted[sorted.length - 1];
+  return `best ${sorted[0].toFixed(2)}, median ${sorted[(sorted.length as i64) / 2].toFixed(2)}, worst ${last.toFixed(2)} ms`;
+}
+
+function text(sown: bool, byHand: i64): string {
+  const lines: string[] = [];
+  if (sown) {
+    const area = `[[0, 0], [${SIDE}, 0], [${SIDE}, ${SIDE}], [0, ${SIDE}]]`;
+    lines.push(
+      `{ "id": "w", "kind": "sow", "area": ${area}, "of": { "oak": 3, "birch": 1 }, "each": 40, "size": [0.8, 1.2] }`,
+    );
+  }
+  for (let i: i64 = 0; i < byHand; i++) {
+    const [x, z] = [(i * 7919) % SIDE, (i * 104729) % SIDE];
+    lines.push(
+      `{ "id": "t${i}", "kind": "oak", "at": [${x}.25, 0, ${z}.5], "turn": ${i % 360}, "stands": true, "seed": ${i} }`,
+    );
+  }
+  return `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
+}
+
+async function measure(sown: bool, byHand: i64): Promise<void> {
+  const kinds = ["oak", "birch"].map(
+    (name) => many(
+      name,
+      { seed: 1 as i64, size: 1.0 },
+      { make: (_: i64, _all) => new Placed(), swap: (_: Placed, _g, _c, _n) => true },
+    ),
+  );
+  const source = utf8Encode(text(sown, byHand));
+  const plan = await readLevel<i64>("bench", { kinds, read: async (_, _most) => source });
+  let start = performance.now();
+  const shipped = plan.ship(0, { ground: (x, z, _near) => x * 0.1 + z * 0.05 });
+  const wrote = performance.now() - start;
+  const heads: f64[] = [];
+  const open = () => openShipped<i64>("bench", {
+    kinds,
+    game: 0,
+    read: async (_, part) => {
+      return part == null ? shipped.head : shipped.cells.slice(part.at, part.at + part.length);
+    },
+  });
+  for (let i: i64 = 0; i < 20; i++) {
+    start = performance.now();
+    const level = await open();
+    heads.push(performance.now() - start);
+    level.dispose();
+  }
+  const level = await open();
+  const [cells, reads, rounds]: [f64[], f64[], f64[]] = [[], [], []];
+  // Over the middle, 250 m around the eye, each picture as a game has it.
+  let most: i64 = 0;
+  for (let n: i64 = 0; n < 1500; n++) {
+    const eye = { x: 200.0 + (n as f64), z: 1000.0 };
+    start = performance.now();
+    level.around(eye, 250.0, { make: 1.0, release: 0.5 });
+    const made = performance.now() - start;
+    start = performance.now();
+    await Promise.resolve();
+    const read = performance.now() - start;
+    cells.push(made);
+    reads.push(read);
+    rounds.push(made + read);
+    most = level.count > most ? level.count : most;
+  }
+  // Somebody is put there at once: all cells that are near are asked for in one picture, and are read before the next.
+  const jumps: string[] = [];
+  for (const far of [250.0, 500.0]) {
+    const times: f64[] = [];
+    for (let n: i64 = 0; n < 20; n++) {
+      const fresh = await open();
+      fresh.around({ x: 1000.0, z: 1000.0 }, far, { make: 1.0, release: 0.5 });
+      start = performance.now();
+      for (let i: i64 = 0; i < 50; i++) {
+        await Promise.resolve();
+      }
+      times.push(performance.now() - start);
+      fresh.dispose();
+    }
+    jumps.push(`${far} m: ${of(times)}`);
+  }
+  const things: i64 = sown ? 100000 : byHand;
+  console.log(
+    `${sown ? "sown" : "by hand"}: text ${source.length}, head ${shipped.head.length}, cells ${shipped.cells.length} bytes, ${((shipped.cells.length as f64) / (things as f64)).toFixed(1)} for each of about ${things}; ${shipped.wrong.length} wrong; written in ${wrote.toFixed(0)} ms`,
+  );
+  console.log(`  head opened: ${of(heads)}`);
+  console.log(
+    `  a picture's around: ${of(cells)}; its reading: ${of(reads)}; both: ${of(rounds)}; at most ${most} there`,
+  );
+  console.log(`  reading after a jump, beside the budget: ${jumps.join("; ")}`);
+}
+
+async function main() {
+  await measure(true, 0);
+  await measure(false, 5000);
+}
+
+await main();
