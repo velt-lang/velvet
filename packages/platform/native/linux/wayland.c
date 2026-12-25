@@ -252,18 +252,11 @@ void vui_wayland_pressed(uint32_t serial) {
   vui_wayland_clip_input(serial);
 }
 
-int32_t vui_wayland_mods(void) {
-  static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
-                                      XKB_MOD_NAME_LOGO, XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
-  int32_t mods = 0;
-  for (int i = 0; keys && i < 6; i++) {
-    if (xkb_state_mod_name_is_active(keys, names[i], XKB_STATE_MODS_EFFECTIVE) > 0) mods |= 1 << i;
-  }
-  return mods;
-}
+int32_t vui_wayland_mods(void) { return vui_xkb_mods(keys); }
 static void tell_key(uint32_t code, int32_t action) {
   char text[64] = "";
   if (keys && action) xkb_state_key_get_utf8(keys, code + 8, text, sizeof text);
+  if (action) vui_xkb_prints(code);
   if (typing) vui_told_key(typing, (int32_t)code, action, vui_wayland_mods(), text);
 }
 static void repeat(vui_window *w, int32_t n) {
@@ -282,6 +275,7 @@ static void keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t format, 
     keymap = xkb_keymap_new_from_buffer(xkb, text, strnlen(text, size), XKB_KEYMAP_FORMAT_TEXT_V1,
                                         XKB_KEYMAP_COMPILE_NO_FLAGS);
     keys = keymap ? xkb_state_new(keymap) : NULL;
+    vui_xkb_layout(keymap);
     munmap(text, size);
   }
   close(fd);
@@ -317,6 +311,7 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *k, uint32_t seria
                                uint32_t latched, uint32_t locked, uint32_t group) {
   (void)data; (void)k; (void)serial;
   if (keys) xkb_state_update_mask(keys, depressed, latched, locked, 0, 0, group);
+  vui_xkb_held(depressed | latched | locked, group);
 }
 static void keyboard_repeat(void *data, struct wl_keyboard *k, int32_t rate, int32_t delay) {
   (void)data; (void)k;
