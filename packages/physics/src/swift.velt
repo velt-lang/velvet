@@ -17,15 +17,22 @@ const ROUNDS: i64 = 4;
 /** Less than this isn't sliding on: metres. */
 const CLOSE: f64 = 1.0e-6;
 
+const NO_TIPS: Vec3[] = [];
+
 export class Swift {
   readonly cast: Cast = new Cast();
   #near: i32[] = [];
   #more: i32[] = [];
   /** The body that `#first` found. */
   #who: i32 = 0;
+  /** The cores of a body: whose they are, from where to where they go, and which are a collider's middle. */
+  #of: i32[] = [];
+  #from: Vec3[] = [];
+  #to: Vec3[] = [];
+  #middle: bool[] = [];
 
   /**
-   * Leads body `b` through the last step once more, now with a core in each of its colliders sliding along
+   * Leads body `b` through the last step once more, now with cores in each of its colliders sliding along
    * what it meets: fixed and kinematic bodies, for a bullet all. It keeps its speed: the next step finds the
    * contact and lets it bounce or slide.
    */
@@ -36,49 +43,32 @@ export class Swift {
     if (most <= s.inner[b] * (1.0 - CORE)) {
       return;
     }
-    const before = Frame.of(from, s.turnBefore[b]);
-    const after = Frame.of(to, s.turn[b]);
+    this.#gather(s, b, Frame.of(from, s.turnBefore[b]), Frame.of(to, s.turn[b]), to - from);
+    const count = this.#of.length as i64;
     let shift = ZERO;
     // Where one slides the others go, too, and may meet something there: all look again until none slides on.
     for (let round: i64 = 0; round < ROUNDS; round++) {
       let slid = 0.0;
-      for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
-        const shape = s.shape[c];
-        if (shape === null || !led(s, c)) {
-          continue;
-        }
-        const middle = s.own[c].place(shape.solid.center);
-        const goal = after.place(middle) + shift;
-        const end = this.#lead(s, contacts, c, shape.inner, before.place(middle), goal);
+      for (let i: i64 = 0; i < count; i++) {
+        const goal = this.#to[i] + shift;
+        const end = this.#lead(s, contacts, i, goal);
         slid = Math.max(slid, end.distanceTo(goal));
         shift = shift + end - goal;
       }
-      if (slid < CLOSE || s.next[s.collider[b]] === NONE) {
+      if (slid < CLOSE || count < 2) {
         s.place[b] = to + shift;
         return;
       }
     }
     // They hold each other up: it goes straight on, until the first of them meets something.
     let part = 1.0;
-    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
-      const shape = s.shape[c];
-      if (shape === null || !led(s, c)) {
-        continue;
-      }
-      const middle = s.own[c].place(shape.solid.center);
-      const start = before.place(middle);
-      const way = after.place(middle) - start;
+    for (let i: i64 = 0; i < count; i++) {
+      const [c, start] = [this.#of[i], this.#from[i]];
+      const way = this.#to[i] - start;
       const length = way.length();
       if (length > 0.0) {
-        const hit = this.#first(
-          s,
-          contacts,
-          c,
-          start,
-          shape.inner * CORE,
-          way * (1.0 / length),
-          length,
-        );
+        const r = (s.shape[c]?.inner ?? 0.0) * CORE;
+        const hit = this.#first(s, contacts, c, start, r, way * (1.0 / length), length);
         part = Math.min(part, hit.distance / length);
       }
     }
@@ -86,8 +76,57 @@ export class Swift {
     s.turn[b] = s.turnBefore[b].nlerp(s.turn[b], part);
   }
 
-  /** Where the core of collider `c` gets to from `from` on its way to `to`. */
-  #lead(s: Store, contacts: Contacts, c: i32, inner: f64, from: Vec3, to: Vec3): Vec3 {
+  /**
+   * The cores of body `b`: in each collider the middle and, when it is long, the end that is ahead: a beam that
+   * falls end first was half in the ground before its middle met anything. All ends when it whirls.
+   */
+  #gather(s: Store, b: i32, before: Frame, after: Frame, way: Vec3): void {
+    this.#of.length = 0;
+    this.#from.length = 0;
+    this.#to.length = 0;
+    this.#middle.length = 0;
+    const d = after.turnBack(way.normalized());
+    const whirl = s.spin[b].length() * s.outer[b] * s.ahead;
+    // What hangs on joints would be torn from them, and its contacts look a whole step ahead (contacts.velt).
+    const hangs = s.joint[b] !== NONE;
+    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+      const shape = s.shape[c];
+      if (shape === null || !led(s, c)) {
+        continue;
+      }
+      const center = shape.solid.center;
+      const own = s.own[c].turnBack(d);
+      // An end no further ahead than the ball is wide: the middle sees all in time.
+      let most = shape.inner;
+      let tip = center;
+      for (const p of hangs ? NO_TIPS : shape.tips) {
+        const ahead = (p - center).dot(own);
+        if (whirl > shape.inner) {
+          // Any end may be the one that swings into something.
+          this.#core(c, s.own[c].place(p), before, after, false);
+        } else if (ahead > most) {
+          most = ahead;
+          tip = p;
+        }
+      }
+      if (most > shape.inner) {
+        this.#core(c, s.own[c].place(tip), before, after, false);
+      }
+      this.#core(c, s.own[c].place(center), before, after, true);
+    }
+  }
+
+  #core(c: i32, at: Vec3, before: Frame, after: Frame, middle: bool): void {
+    this.#of.push(c);
+    this.#from.push(before.place(at));
+    this.#to.push(after.place(at));
+    this.#middle.push(middle);
+  }
+
+  /** Where core `n` gets to on its way to `to`. */
+  #lead(s: Store, contacts: Contacts, n: i64, to: Vec3): Vec3 {
+    const [c, from] = [this.#of[n], this.#from[n]];
+    const inner = s.shape[c]?.inner ?? 0.0;
     const b = s.body[c];
     const way = to - from;
     const skin = inner * (1.0 - CORE);
@@ -107,7 +146,13 @@ export class Swift {
         return i === 0 ? to : at + left;
       }
       const into = s.velocity[b].dot(hit.normal);
-      if (i === 0 && hit.distance <= TOUCHING && into < 0.0 && s.kind[this.#who] === FIXED) {
+      if (
+        i === 0 &&
+        this.#middle[n] &&
+        hit.distance <= TOUCHING &&
+        into < 0.0 &&
+        s.kind[this.#who] === FIXED
+      ) {
         // The contacts had a whole step to stop it, but it whirls too fast for them.
         s.velocity[b] = s.velocity[b] - hit.normal * into;
       }
