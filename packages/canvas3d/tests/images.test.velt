@@ -1,0 +1,333 @@
+// canvas3d: the images of the files that `<model>` shows leave the GPU with the last that shows them, and not before.
+// Without a GPU, whose stand-in counts each byte.
+
+import { mkdir, rm, writeFile } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid, setEnv } from "velt/process";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { Ref, ref, Signal, signal, Stage, WHITE } from "velvet-core";
+import { Format, gpuMemory, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import { Renderer } from "velvet-scene";
+import { Geometry, Material, Model, Quat, vec3 } from "velvet-scene3d";
+import { ModelElement } from "../src/lib";
+import { filesInUse, filesRead } from "../src/files";
+
+/** 64 by 64 pixels of one colour. */
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsIty/ZMYywi+hcEKLNO+FgEBAQEBAQEBAQEB" +
+  "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBywIFLoDxdXpc0wAAAABJRU5ErkJggg==";
+/** The corners of a triangle. */
+const CORNERS = "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA";
+/** What an image has on the GPU: its pixels of 4 bytes, and its smaller ones, 32 by 32 and so on. */
+const IMAGE: i64 = 4 * 5461;
+
+const folder = `${tmpdir()}/velvet-canvas3d-images-${pid()}`;
+/** With one image, with two, and none at all. */
+const ONE = `${folder}/one.gltf`;
+const TWO = `${folder}/two.gltf`;
+const NONE = `${folder}/none.gltf`;
+
+function file(material: string): string {
+  return `{"asset":{"version":"2.0"},"buffers":[{"uri":"data:;base64,${CORNERS}","byteLength":36}],` +
+    '"bufferViews":[{"buffer":0,"byteLength":36}],' +
+    '"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],' +
+    `"images":[{"uri":"data:image/png;base64,${PNG}"}],"textures":[{"source":0}],` +
+    `"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}${material}}],` +
+    '"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"nodes":[{"mesh":0}]}';
+}
+
+beforeAll(async () => {
+  setEnv("VELVET_GPU", "none");
+  await mkdir(folder, { recursive: true });
+  await writeFile(ONE, file(""));
+  // (Bumps are no colour: the same pixels, once more.)
+  await writeFile(TWO, file(',"normalTexture":{"index":0}'));
+});
+
+afterAll(async () => {
+  await rm(folder, { recursive: true, force: true });
+});
+
+const BOX = Geometry.box();
+
+/** Two places for a model in a window, each empty while its `src` is null. */
+class Page {
+  readonly first: Signal<string | null> = signal<string | null>(null);
+  readonly second: Signal<string | null> = signal<string | null>(null);
+  /** Another key makes the first one's element anew. */
+  readonly key: Signal<string> = signal("a");
+  readonly casts: Signal<bool> = signal(true);
+  readonly it: Ref<ModelElement> = ref<ModelElement>();
+  readonly stage: Stage;
+  readonly #window: Renderer = new Renderer(Format.Rgba8);
+  readonly #target: Texture = Texture.create(200, 200, Format.Rgba8, TextureUse.Target);
+  readonly #empty: i64;
+
+  constructor() {
+    const { first, second, key, casts, it } = this;
+    const quiet = (_: Error) => {};
+    this.stage = new Stage(200.0, 200.0, 1.0, () => (
+      <canvas3d style={{ width: 200.0, height: 200.0 }}>
+        <mesh geometry={BOX} />
+        {first.value !== null && (
+          <model
+            key={key.value}
+            ref={it}
+            src={first.value}
+            castShadow={casts.value}
+            onError={quiet}
+          />
+        )}
+        {second.value !== null && <model key="second" src={second.value} onError={quiet} />}
+      </canvas3d>
+    ));
+    this.stage.clock = () => 1.0;
+    this.draw();
+    this.#empty = gpuMemory();
+  }
+
+  /** As a window does it: the stage, then what it painted. An image that has gone would throw. */
+  draw(): void {
+    this.stage.update();
+    this.stage.frame();
+    this.#window.render(this.stage.scene, this.#target, WHITE);
+    waitForGpu();
+  }
+
+  /** How many images there are more than with the box alone. (What a shape and a picture need is far less than one.) */
+  now(): i64 {
+    waitForGpu();
+    return Math.round(((gpuMemory() - this.#empty) as f64) / (IMAGE as f64)) as i64;
+  }
+
+  /** The same at the end of the turn, without another picture. */
+  async images(): Promise<i64> {
+    await new Promise<void>((done) => setTimeout(() => done(), 1.0));
+    return this.now();
+  }
+
+  close(): void {
+    this.stage.dispose();
+    this.#window.dispose();
+    this.#target.dispose();
+  }
+
+  /** Draws until so many files were read since `before`, and what they brought is shown. */
+  async read(before: i64, more: i64): Promise<void> {
+    const end = Date.now() + 20000.0;
+    while (filesRead() < before + more && Date.now() < end) {
+      await new Promise<void>((done) => setTimeout(() => done(), 1.0));
+      this.draw();
+    }
+    expect(filesRead() - before).toBe(more);
+    await this.turn();
+  }
+
+  /** Who waits for a file hears of it in the rest of a turn. */
+  async turn(): Promise<void> {
+    await new Promise<void>((done) => setTimeout(() => done(), 1.0));
+    this.draw();
+  }
+}
+
+describe("the images of a <model>'s file", () => {
+  it("go with the last that shows it", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    [page.first.value, page.second.value] = [ONE, ONE];
+    page.draw();
+    await page.read(before, 1);
+    expect(await page.images()).toBe(1);
+    page.first.value = null;
+    page.draw();
+    expect(await page.images()).toBe(1);
+    page.second.value = null;
+    page.draw();
+    expect(await page.images()).toBe(0);
+    page.close();
+  });
+
+  it("go with the last of two canvases, though the first has nothing new to draw", async () => {
+    const [first, last, before] = [new Page(), new Page(), filesRead()];
+    [first.first.value, last.first.value] = [ONE, ONE];
+    first.draw();
+    last.draw();
+    await first.read(before, 1);
+    last.draw();
+    expect(await last.images()).toBe(1);
+    first.first.value = null;
+    first.draw();
+    expect(await last.images()).toBe(1);
+    expect(last.it.current?.instance === null).toBe(false);
+    last.first.value = null;
+    last.draw();
+    expect(await last.images()).toBe(0);
+    first.close();
+    last.close();
+  });
+
+  it("go with the stage", async () => {
+    /** What the GPU holds when a page with a file, or without, has gone. */
+    const after = async (path: string | null): Promise<i64> => {
+      const [page, before] = [new Page(), filesRead()];
+      page.first.value = path;
+      page.draw();
+      await page.read(before, path === null ? 0 : 1);
+      expect(await page.images()).toBe(path === null ? 0 : 2);
+      page.close();
+      await new Promise<void>((done) => setTimeout(() => done(), 1.0));
+      waitForGpu();
+      return gpuMemory();
+    };
+    await after(TWO);
+    const without = await after(null);
+    expect((await after(TWO)) - without < IMAGE / 2).toBe(true);
+  });
+
+  it("stay until the next file's are there, or it can't be read", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    page.first.value = ONE;
+    page.draw();
+    await page.read(before, 1);
+    page.first.value = TWO;
+    page.draw();
+    // It is still shown, though nobody asks for it any more.
+    expect(page.it.current?.instance?.model.nodes.length).toBe(1);
+    expect(page.now()).toBe(1);
+    await page.read(before, 2);
+    expect(await page.images()).toBe(2);
+    page.first.value = NONE;
+    page.draw();
+    expect(page.now()).toBe(2);
+    await page.read(before, 3);
+    expect(await page.images()).toBe(0);
+    page.close();
+    expect(filesInUse()).toBe(0);
+  });
+
+  it(
+    "are there all the time when a file is asked for again before the next one is read",
+    async () => {
+      const [page, before] = [new Page(), filesRead()];
+      page.first.value = ONE;
+      page.draw();
+      await page.read(before, 1);
+      for (const path of [TWO, ONE]) {
+        page.first.value = path;
+        page.draw();
+        expect(page.it.current?.instance === null).toBe(false);
+      }
+      // The other is read all the same, for nobody.
+      await page.read(before, 2);
+      expect(await page.images()).toBe(1);
+      expect(page.it.current?.instance === null).toBe(false);
+      page.first.value = null;
+      page.draw();
+      expect(await page.images()).toBe(0);
+      page.close();
+    },
+  );
+
+  it("go, and come anew, when a file is let go of and asked for again at once", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    page.first.value = ONE;
+    page.draw();
+    await page.read(before, 1);
+    page.first.value = null;
+    page.draw();
+    expect(await page.images()).toBe(0);
+    page.first.value = ONE;
+    page.draw();
+    await page.read(before, 2);
+    expect(await page.images()).toBe(1);
+    expect(page.it.current?.instance === null).toBe(false);
+    page.close();
+  });
+
+  it("stay when a file is let go of by all and asked for again in the same turn", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    page.first.value = ONE;
+    page.draw();
+    await page.read(before, 1);
+    page.first.value = null;
+    page.draw();
+    expect(filesInUse()).toBe(0);
+    page.first.value = ONE;
+    page.draw();
+    expect(await page.images()).toBe(1);
+    page.draw();
+    expect(filesRead() - before).toBe(1);
+    expect(filesInUse()).toBe(1);
+    page.close();
+  });
+
+  it("aren't read anew when another element takes the file in the same picture", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    page.first.value = ONE;
+    page.draw();
+    await page.read(before, 1);
+    page.key.value = "b";
+    page.draw();
+    // It is there in that picture, not in the next.
+    const shown = page.it.current?.instance ?? null;
+    expect(shown === null).toBe(false);
+    await page.turn();
+    expect(filesRead() - before).toBe(1);
+    expect(await page.images()).toBe(1);
+    // And stays as it is, its clip where that was.
+    expect(page.it.current?.instance === shown).toBe(true);
+    page.close();
+  });
+
+  it("don't stay when nobody wants the file by the time it is read", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    page.first.value = TWO;
+    page.draw();
+    page.first.value = null;
+    page.draw();
+    expect(filesInUse()).toBe(0);
+    await page.read(before, 1);
+    expect(await page.images()).toBe(0);
+    page.close();
+  });
+
+  it("stay when only its shadow is another", async () => {
+    const [page, before] = [new Page(), filesRead()];
+    page.first.value = ONE;
+    page.draw();
+    await page.read(before, 1);
+    page.casts.value = false;
+    page.draw();
+    expect(await page.images()).toBe(1);
+    page.first.value = null;
+    page.draw();
+    expect(await page.images()).toBe(0);
+    page.close();
+  });
+
+  it("are the program's own in a model that it made", () => {
+    const map = Texture.create(64, 64, Format.Rgba8Srgb, TextureUse.Sampled);
+    const model = new Model([
+      {
+        name: "box",
+        parent: -1,
+        position: vec3(0.0, 0.0, 0.0),
+        rotation: Quat.none,
+        scale: vec3(1.0, 1.0, 1.0),
+        parts: [{ geometry: Geometry.box(), material: new Material({ map }) }],
+        light: null,
+        skin: -1,
+      },
+    ]);
+    const s = new Stage(100.0, 100.0, 1.0, () => (
+      <canvas3d style={{ width: 100.0, height: 100.0 }}>
+        <model src={model} />
+      </canvas3d>
+    ));
+    s.frame();
+    s.dispose();
+    waitForGpu();
+    const before = gpuMemory();
+    map.dispose();
+    expect(gpuMemory() - before).toBe(-4 * 64 * 64);
+  });
+});
