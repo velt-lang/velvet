@@ -47,8 +47,9 @@ No viewer exists yet, so its interface can change without anybody noticing.
 ### What has to hold
 
 - **One document, several views.** A level shown as a scene and as text side by side is one document: a change in one is in the other in
-  the same picture. So where a file is text, its document stays the `CodeDocument`, and a scene is a view that reads the text and makes
-  ordinary edits in it, as the plan for live editing does with values. Only files that are no text have documents of another kind.
+  the same picture, and says what changed, so that nobody reads all for one letter. So where a file is text, its document stays the
+  `CodeDocument`, and a scene is a view that reads the text and makes ordinary edits in it, as the plan for live editing does with
+  values. Only files that are no text have documents of another kind.
 - **One undo for a change in several documents.** Each document holds its own steps. The bench holds which steps of several belong
   together (`Bench.together`), and nobody else does. Undo in any of them then takes back all, if in each it is the last step; if not, it
   takes back the one here and says so. The name is taken now, the thing is built when something needs it.
@@ -63,7 +64,18 @@ No viewer exists yet, so its interface can change without anybody noticing.
 ### The contract, a draft
 
 ```ts
-/** Anything that is open. One for each name, however many tabs show it. */
+/** What a file would have in it, and the state of the document that it was made from: `markSaved` takes that one, no other. */
+type Written = { readonly state: i64; readonly bytes: u8[] };
+
+/** What became another, as far as it is known. Nothing is given: all of it may be. */
+type Change = {
+  /** In a text: where, how much went, and how much came. */
+  readonly stretch?: { readonly from: i64; readonly gone: i64; readonly came: i64 };
+  /** In anything else: the names of the things that changed, came or went. */
+  readonly ids?: readonly string[];
+};
+
+/** Anything that is open and can be saved. One for each name, however many tabs show it. */
 interface OpenDocument {
   /** With its kind: "file:/a/b.ts". */
   readonly name: string;
@@ -74,13 +86,13 @@ interface OpenDocument {
   /** Its file has what was here at `state`. */
   markSaved(state: i64): void;
   /** What its file would have in it now, whatever is changed until it comes. */
-  bytes(): Promise<u8[]>;
+  bytes(): Promise<Written>;
   /** Another program has written the file: that is taken as one step, which undo takes back. Gives why it can't be; "": it is. */
   take(bytes: u8[]): Promise<string>;
   undo(): bool;
   redo(): bool;
-  /** Gives what ends it. */
-  onChange(fn: () => void): () => void;
+  /** Says what changed where it can: a view of ten thousand things mustn't read them all for one. Gives what ends it. */
+  onChange(fn: (change: Change) => void): () => void;
 }
 
 /** Whoever knows a kind of file or tab. */
@@ -90,10 +102,13 @@ type Viewer = {
   readonly title: string;
   /** How well it fits a name: 0, it doesn't. The highest is taken, unless the user chose another. */
   readonly fits: (name: string) => i64;
-  /** Null: the text's own document, `CodeDocument`. */
-  readonly open: ((name: string, bytes: u8[]) => Promise<OpenDocument>) | null;
-  /** Once for each tab. `state`: what `View.state` gave when an earlier one was let go; "" for a new one. */
-  readonly view: (document: OpenDocument, state: string) => View;
+  /** "text": a `CodeDocument`. "none": there is no file, so nothing is ever unsaved. Else what makes a document of its own kind. */
+  readonly document: "text" | "none" | ((name: string, bytes: u8[]) => Promise<OpenDocument>);
+  /**
+   * Once for each tab. `document`: null where there is no file. `state`: what `View.state` gave when an earlier one was let go; ""
+   * for a new one.
+   */
+  readonly view: (name: string, document: OpenDocument | null, state: string) => View;
 };
 
 /** What a tab shows. */
@@ -116,8 +131,10 @@ type View = {
 };
 ```
 
-**Open questions.** A tab without a file (a comparison, the running app) has a document that is never dirty, or none: none is simpler for
-its plugin, one is simpler for the bench. Whether functions in such a type are copied or refused where a component is given them
-(`docs/velt-gaps.md`) has to be tried with a small trial before the names are fixed.
+**Decided.** A tab without a file (a comparison, the running app) has no document at all: whoever saves or asks then never meets one that
+only pretends to be saved.
+
+**Open.** Whether functions in such a type are copied or refused where a component is given them (`docs/velt-gaps.md`), and how a type
+with "text", "none" or a function in it is written: a small trial comes before the names are fixed.
 
 **What it costs.** 1 to 3 change what is inside the workbench, and the plugins of today's app hardly at all: none has a viewer.
