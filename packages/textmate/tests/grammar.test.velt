@@ -1,0 +1,458 @@
+// textmate: how a grammar's rules are read and run, with small grammars, each for one thing. What vscode-textmate does in the same
+// places is in samples.test.velt.
+
+import { describe, expect, it } from "velt/test";
+import {
+  Grammar,
+  hasBalancedBrackets,
+  kindOf,
+  languageOf,
+  Registry,
+  SavedState,
+  START,
+  State,
+} from "../src/lib";
+
+/** A Registry with grammars of these scopes. */
+function registryOf(files: Map<string, string>, injected: string[] = []): Registry {
+  return new Registry(
+    (scope) => files.get(scope) ?? null,
+    (scope) => scope === "a" ? injected : [],
+  );
+}
+
+/** The grammar `a` with the members `body`. */
+function grammarOf(body: string): Grammar {
+  const g = registryOf(new Map([["a", `{ "scopeName": "a", ${body} }`]])).grammar("a");
+  if (g === null) {
+    throw new Error("no grammar");
+  }
+  return g;
+}
+
+/** The tokens of `lines`: where each starts and its innermost scopes, without the grammar's own. */
+function read(g: Grammar, lines: readonly string[]): string {
+  let state = START;
+  const all: string[] = [];
+  for (const line of lines) {
+    const r = g.scopesOfLine(line, state);
+    all.push(
+      r.tokens.map((t) => `${t.start}${t.scopes.slice(1).map((s) => ` ${s}`).join("")}`).join(", "),
+    );
+    state = r.state;
+  }
+  return all.join(" | ");
+}
+
+describe("a grammar", () => {
+  it("names what a pattern matches, and its groups inside each other", () => {
+    const g = grammarOf(`"patterns": [{ "match": "(a(b))(c)?", "name": "m n", "captures": {
+      "1": { "name": "one" }, "2": { "name": "two" }, "3": { "name": "three" } } }]`);
+    expect(read(g, ["xab"])).toBe("0, 1 m n one, 2 m n one two");
+    expect(read(g, ["abc"])).toBe("0 m n one, 1 m n one two, 2 m n three");
+  });
+
+  it("puts groups into names, without their leading dots", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "(\\\\.\\\\w+) (\\\\w+)", "name": "a.$1.\${2:/downcase}.\${2:/upcase}.$7.$" }]`,
+    );
+    expect(read(g, [".bc De"])).toBe("0 a.bc.de.DE.$7.$");
+  });
+
+  it("goes over a group's text with rules that see its end as the line's", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "<(.*?)>x", "captures": { "1": { "name": "in", "patterns": [
+      { "match": "b$", "name": "last" }, { "match": "^a|\\\\Ab", "name": "never" }, { "match": "b", "name": "b" }] } } }]`,
+    );
+    expect(read(g, ["<bab>x"])).toBe("0, 1 in b, 2 in, 3 in last, 4");
+  });
+
+  it("finds the end that the begin's text asks for", () => {
+    const g = grammarOf(
+      `"patterns": [{ "begin": "<<(\\\\S+)", "end": "^\\\\1$", "name": "doc", "contentName": "text" }]`,
+    );
+    expect(read(g, ["<<A.B", "AxB", "A.B", "y"])).toBe("0 doc | 0 doc text | 0 doc | 0");
+  });
+
+  it("lets the end go first, or last where the rule says so", () => {
+    const rule = `"begin": "\\\\(", "end": "\\\\)", "name": "p", "patterns": [{ "match": "\\\\)\\\\)", "name": "two" }]`;
+    expect(read(grammarOf(`"patterns": [{ ${rule} }]`), ["())x"])).toBe("0 p, 1 p, 2");
+    expect(read(grammarOf(`"patterns": [{ ${rule}, "applyEndPatternLast": 1 }]`), ["())x)y"])).toBe(
+      "0 p, 1 p two, 3 p, 4 p, 5",
+    );
+  });
+
+  it("lets an end made from the text go first, or last where the rule says so", () => {
+    const rule = `"begin": "([\\"'])", "end": "\\\\1", "name": "p", "patterns": [{ "match": "''", "name": "two" }]`;
+    expect(read(grammarOf(`"patterns": [{ ${rule} }]`), ["'''x"])).toBe("0 p, 1 p, 2 p, 3 p");
+    expect(
+      read(grammarOf(`"patterns": [{ ${rule}, "applyEndPatternLast": true }]`), ["'''x"]),
+    ).toBe("0 p, 1 p two, 3 p");
+  });
+
+  it("goes on with a while rule for as long as each line has it", () => {
+    const g = grammarOf(
+      `"patterns": [{ "begin": "^>", "while": "^(>)", "name": "q", "contentName": "c",
+      "whileCaptures": { "1": { "name": "mark" } }, "patterns": [{ "begin": "\\\\[", "end": "\\\\]", "name": "in" }] }]`,
+    );
+    expect(read(g, ["> a[b", "> c", "d]"])).toBe(
+      "0 q, 1 q c, 3 q c in, 4 q c in | 0 q c mark, 1 q c in | 0",
+    );
+  });
+
+  it("takes names from the repository of the rule around before the grammar's", () => {
+    const g = grammarOf(
+      `"repository": { "x": { "match": "x", "name": "outer" }, "y": { "match": "y", "name": "y" } },
+      "patterns": [{ "begin": "<", "end": ">", "patterns": [{ "repository": { "x": { "match": "x", "name": "inner" } },
+        "patterns": [{ "include": "#x" }, { "include": "#y" }, { "include": "#missing" }] }] }, { "include": "#x" }]`,
+    );
+    expect(read(g, ["x<xy>x"])).toBe("0 outer, 1, 2 inner, 3 y, 4, 5 outer");
+  });
+
+  it("includes other grammars, whose $base is this one and whose $self is their own", () => {
+    const files = new Map([
+      [
+        "a",
+        `{ "scopeName": "a", "patterns": [{ "include": "b" }, { "include": "b#z" }, { "include": "none" }, { "match": "x", "name": "x" }] }`,
+      ],
+      [
+        "b",
+        `{ "scopeName": "b", "patterns": [{ "begin": "\\\\(", "end": "\\\\)", "name": "base", "patterns": [{ "include": "$base" }] },
+        { "begin": "\\\\[", "end": "\\\\]", "name": "self", "patterns": [{ "include": "$self" }] }],
+        "repository": { "z": { "match": "z", "name": "z" } } }`,
+      ],
+    ]);
+    const g = registryOf(files).grammar("a");
+    expect(g === null ? "" : read(g, ["x(xz)[x()]"])).toBe(
+      "0 x, 1 base, 2 base x, 3 base z, 4 base, 5 self, 6 self, 7 self base, 8 self base, 9 self",
+    );
+  });
+
+  it("allows \\\\G where a rule has just begun, and \\\\A in the first line alone", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "\\\\Aa", "name": "first" }, { "begin": "b", "end": "e", "patterns": [
+      { "match": "\\\\Gc", "name": "g" }] }]`,
+    );
+    expect(read(g, ["abcce", "a"])).toBe("0 first, 1, 2 g, 3, 4 | 0");
+  });
+
+  it("allows \\G at the start of a line where the one before ended with the begin", () => {
+    const g = grammarOf(
+      `"patterns": [{ "begin": "b\\\\n?", "end": "e", "patterns": [{ "match": "\\\\Gc", "name": "g" }] }]`,
+    );
+    expect(read(g, ["b", "cc", "c"])).toBe("0 | 0 g, 1 | 0 g");
+  });
+
+  it("has \\z at the end of a group's text, and nowhere in a line", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "a\\\\z", "name": "never" }, { "match": "<(.*?)>", "captures": {
+      "1": { "patterns": [{ "match": "a\\\\z", "name": "last" }] } } }]`,
+    );
+    expect(read(g, ["<aa>a"])).toBe("0, 1, 2 last, 3, 4");
+  });
+
+  it("stops where rules get nowhere", () => {
+    const push = grammarOf(
+      `"patterns": [{ "include": "#r" }], "repository": { "r": { "begin": "(?=a)", "end": "b", "name": "r",
+      "patterns": [{ "include": "#r" }] } }`,
+    );
+    expect(read(push, ["xaab", "b"])).toBe("0, 1 r r | 0 r r");
+    const two = grammarOf(`"patterns": [{ "begin": "(?=a)", "end": "$", "name": "r", "patterns": [
+      { "begin": "(?=a)", "end": "$", "name": "s" }] }]`);
+    expect(read(two, ["a"])).toBe("0 r s");
+    const seen = grammarOf(`"patterns": [{ "begin": "b", "end": "(?=c)", "name": "r" }]`);
+    expect(read(seen, ["bxcx"])).toBe("0 r, 1 r, 2");
+    const pop = grammarOf(`"patterns": [{ "begin": "(?=a)", "end": "(?=a)", "name": "r" }]`);
+    expect(read(pop, ["xa"])).toBe("0, 1 r");
+    const match = grammarOf(`"patterns": [{ "match": "(?=a)", "name": "r" }]`);
+    expect(read(match, ["xa"])).toBe("0, 1");
+  });
+
+  it("reads files with comments and too many commas, and property lists", () => {
+    const lenient = `// grammar\n"patterns": [{ "match": "\\"//,]", /* , */ "name": "x", }, ],`;
+    expect(read(grammarOf(lenient), [`a"//,]`])).toBe("0, 1 x");
+    const plist = `<?xml version="1.0"?><!DOCTYPE plist><plist version="1.0"><!-- <a> --><dict><key>scopeName</key><string>a</string>
+      <key>patterns</key><array><dict><key>match</key><string>&lt;&#x62;<![CDATA[&]]></string><key>name</key><string>x</string>
+      </dict></array></dict></plist>`;
+    const g = registryOf(new Map([["a", plist]])).grammar("a");
+    expect(g === null ? "" : read(g, ["a<b&"])).toBe("0, 1 x");
+  });
+
+  it("goes on without a pattern that can't be read, and tells of it", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "(a", "name": "x" }, { "match": "b", "name": "b" }]`,
+    );
+    expect(read(g, ["ab"])).toBe("0, 1 b");
+    expect(g.errors.length).toBe(1);
+    expect(g.errors[0].startsWith("(a: ")).toBe(true);
+  });
+
+  it("counts characters as UTF-16 does", () => {
+    const g = grammarOf(`"patterns": [{ "match": "b", "name": "b" }]`);
+    expect(read(g, ["é😀b!"])).toBe("0, 3 b, 4");
+  });
+});
+
+describe("injections", () => {
+  const host = `"patterns": [{ "match": "ab", "name": "ab" }, { "begin": "'", "end": "'", "name": "string" }]`;
+
+  it("go before the grammar's own rules at the same place only with L:", () => {
+    const rule = `{ "patterns": [{ "match": "a", "name": "in" }] }`;
+    expect(read(grammarOf(`${host}, "injections": { "a": ${rule} }`), ["cab a"])).toBe(
+      "0, 1 ab, 3, 4 in",
+    );
+    expect(read(grammarOf(`${host}, "injections": { "L:a": ${rule} }`), ["cab a"])).toBe(
+      "0, 1 in, 2, 4 in",
+    );
+  });
+
+  it("apply where their selector says", () => {
+    const rule = `{ "patterns": [{ "match": "x", "name": "in" }] }`;
+    const at = (selector: string) => read(
+      grammarOf(`${host}, "injections": { "${selector}": ${rule} }`),
+      ["x'x'"],
+    );
+    expect(at("a string")).toBe("0, 1 string, 2 string in, 3 string");
+    expect(at("a - string")).toBe("0 in, 1 string, 2 string, 3 string");
+    expect(at("string a")).toBe("0, 1 string, 2 string, 3 string");
+    expect(at("b, (string | c) - (d)")).toBe("0, 1 string, 2 string in, 3 string");
+    expect(at("str")).toBe("0, 1 string, 2 string, 3 string");
+  });
+
+  it("see the end of a group's text where rules go over it, and the line's behind it", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "<(.*?)>", "captures": { "1": { "patterns": [{ "match": "z" }] } } }],
+      "injections": { "L:a": { "patterns": [{ "match": "b$", "name": "last" }] } }`,
+    );
+    expect(read(g, ["<ab>c"])).toBe("0, 1, 2 last, 3, 4");
+    expect(read(g, ["<a>b"])).toBe("0, 1, 2, 3 last");
+  });
+
+  it("with L: go before the others, whichever the grammar has first", () => {
+    const rule = (name: string) => `{ "patterns": [{ "match": "x", "name": "${name}" }] }`;
+    const g = grammarOf(
+      `${host}, "injections": { "a": ${rule("plain")}, "R:a": ${rule("last")}, "L:a": ${rule("first")} }`,
+    );
+    expect(read(g, ["x"])).toBe("0 first");
+  });
+
+  it("are looked for anew where \\G or the start of the search has moved", () => {
+    const at = (pattern: string) => read(
+      grammarOf(`"patterns": [{ "begin": "<", "end": ">", "name": "p" }],
+        "injections": { "L:a": { "patterns": [{ "match": "${pattern}", "name": "in" }] } }`),
+      ["<x>x"],
+    );
+    expect(at("\\\\Gx")).toBe("0 p, 1 p in, 2 p, 3");
+    expect(at("(?=x).*")).toBe("0 p, 1 p in");
+  });
+
+  it("come from other grammars too", () => {
+    const files = new Map([
+      ["a", `{ "scopeName": "a", ${host} }`],
+      [
+        "i",
+        `{ "scopeName": "i", "injectionSelector": "L:string", "patterns": [{ "match": "x", "name": "in" }] }`,
+      ],
+    ]);
+    const g = registryOf(files, ["i", "none"]).grammar("a");
+    expect(g === null ? "" : read(g, ["x'x'"])).toBe("0, 1 string, 2 string in, 3 string");
+  });
+});
+
+describe("states", () => {
+  const body = `"patterns": [{ "begin": "/\\\\*", "end": "\\\\*/", "name": "comment" },
+    { "begin": "<<(\\\\w+)", "end": "^\\\\1", "name": "string.$1", "contentName": "text" }]`;
+
+  function after(g: Grammar, lines: readonly string[]): State {
+    let state = START;
+    for (const line of lines) {
+      state = g.tokenizeLine(line, state).state;
+    }
+    return state;
+  }
+
+  it("are the same number where the same rules are on", () => {
+    const g = grammarOf(body);
+    expect(after(g, ["a /* b"])).toBe(after(g, ["", "/* c */ x", "  /* d", "e"]));
+    expect(after(g, ["a", "b"])).toBe(after(g, ["c"]));
+    expect(after(g, ["<<A"]) === after(g, ["<<B"])).toBe(false);
+    expect(after(g, ["/*"]) === after(g, ["<<B"])).toBe(false);
+  });
+
+  it("mean the same in another Registry after save and restore", () => {
+    const one = grammarOf(body);
+    const other = grammarOf(body);
+    after(other, ["<<Z /*", "/* x", "Z"]);
+    const state = after(one, ["a", "<<AB"]);
+    const saved: SavedState = one.save(state);
+    const restored = other.restore(saved);
+    const [ours, theirs] = [one.scopesOfLine("x AB", state), other.scopesOfLine("x AB", restored)];
+    expect(theirs.tokens[0].scopes.join()).toBe("a,string.AB,text");
+    expect(theirs.tokens.map((t) => t.scopes.join()).join()).toBe(
+      ours.tokens.map((t) => t.scopes.join()).join(),
+    );
+    expect(other.scopesOfLine("AB", restored).tokens[0].scopes.join()).toBe("a,string.AB");
+    expect(restored).toBe(after(other, ["<<AB"]));
+    expect(other.restore(one.save(START))).toBe(START);
+  });
+
+  it("are not taken from data that fits none of the grammar's", () => {
+    const g = grammarOf(body);
+    const saved = g.save(after(g, ["<<AB"]));
+    const n = saved.numbers;
+    expect(g.restore({ scope: "b", numbers: n, words: saved.words })).toBe(START);
+    expect(g.restore({ scope: "a", numbers: n.slice(0, n.length - 1), words: saved.words })).toBe(
+      START,
+    );
+    expect(g.restore({ scope: "a", numbers: n, words: [] })).toBe(START);
+    const wrong = n.slice();
+    wrong[n.length - 5] = 99;
+    expect(g.restore({ scope: "a", numbers: wrong, words: saved.words })).toBe(START);
+  });
+});
+
+describe("limits", () => {
+  it("leave a line that is too long plain, and go on after it", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "a", "name": "comment" }, { "begin": "b", "end": "e", "name": "string" }]`,
+    );
+    g.longest = 3;
+    const state = g.tokenizeLine("b", START).state;
+    const long = g.tokenizeLine("aaaa", state);
+    expect(long.isCutShort).toBe(true);
+    expect(long.tokens.length).toBe(2);
+    expect(long.state).toBe(state);
+    expect(g.tokenizeLine("aaa", state).isCutShort).toBe(false);
+  });
+
+  it(
+    "are not met by an injection, or an end made from the text, that is far ahead in a line of many tokens",
+    () => {
+      const g = grammarOf(
+        `"patterns": [{ "begin": "<(.)", "end": "\\\\1(?=>)", "name": "in", "patterns": [
+      { "match": "x", "name": "x" }] }], "injections": { "L:a": { "patterns": [{ "match": "(x)(?= )",
+      "captures": { "1": { "name": "last" } } }] } }`,
+      );
+      g.steps = 60_000;
+      const line = g.scopesOfLine(`<x${"x".repeat(4000)} x>x`, START);
+      expect(line.isCutShort).toBe(false);
+      const last = line.tokens
+        .slice(line.tokens.length - 5)
+        .map((t) => `${t.start} ${t.scopes.slice(1).join(" ")}`);
+      expect(last.join(", ")).toBe("4000 in x, 4001 in last, 4002 in, 4003 in, 4004 ");
+    },
+  );
+
+  it(
+    "are not met by a pattern that would try all its ways, though what it needs is behind it already",
+    () => {
+      const pattern = "(?:\\\\*(?:(?<=\\\\W)|(?=\\\\W)|^))*";
+      for (const last of ["_", "[_|]", "(?=_)", "(?:_|\\\\|)", "(?:_)+"]) {
+        const g = grammarOf(`"patterns": [{ "match": "${pattern}${last}", "name": "x" }]`);
+        g.steps = 10_000;
+        const line = g.scopesOfLine(`_${"*".repeat(60)}`, START);
+        expect(`${last} ${line.isCutShort}`).toBe(`${last} false`);
+        expect(read(g, ["_**_é"])).toBe(last === "(?=_)" ? "0" : "0 x, 1 x, 4");
+      }
+    },
+  );
+
+  it("end a line that takes too many steps", () => {
+    const g = grammarOf(
+      `"patterns": [{ "match": "c", "name": "comment" }, { "match": "(a|aa)+b", "name": "string" }]`,
+    );
+    g.steps = 100_000;
+    const line = g.tokenizeLine(
+      "cbaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      START,
+    );
+    expect(line.isCutShort).toBe(true);
+    expect(kindOf(line.tokens[1])).toBe(1);
+    expect(line.state).toBe(START);
+    expect(g.tokenizeLine("aab", START).isCutShort).toBe(false);
+  });
+});
+
+describe("options", () => {
+  it("give tokens their language, their kind and whether brackets count", () => {
+    const files = new Map([["a", `{ "scopeName": "a", "patterns": [
+      { "match": "c", "name": "comment.x" }, { "match": "s", "name": "my.string" }, { "match": "r", "name": "string.regexp" },
+      { "match": "q", "name": "string.regex" }, { "match": "n", "name": "stringy" }, { "match": "k", "name": "string.key" },
+      { "begin": "\\"", "end": "\\"", "name": "string", "patterns": [{ "match": "e.", "name": "meta.embedded.css" }] },
+      { "match": "f", "name": "meta.embedded.css.fine" }] }`]]);
+    const g = registryOf(files).grammar("a", {
+      language: 3,
+      embedded: new Map<string, i32>([
+        ["meta.embedded.css.fine", 8],
+        ["meta.embedded.css", 7],
+      ]),
+      kinds: new Map<string, i32>([["string.key", 0]]),
+      balanced: ["*"],
+      unbalanced: ["string"],
+    });
+    const at = (text: string, i: i64): string => {
+      const m = g?.tokenizeLine(text, START)?.tokens[2 * i + 1] ?? 0;
+      return `${languageOf(m)} ${kindOf(m)} ${hasBalancedBrackets(m)}`;
+    };
+    expect(at("x", 0)).toBe("3 0 true");
+    expect(at("c", 0)).toBe("3 1 true");
+    expect(at("s", 0)).toBe("3 2 true");
+    expect(at("r", 0)).toBe("3 2 false");
+    expect(at("q", 0)).toBe("3 2 false");
+    expect(at("n", 0)).toBe("3 0 true");
+    expect(at("k", 0)).toBe("3 0 false");
+    expect(at(`"ex"`, 1)).toBe("7 0 false");
+    expect(at("f", 0)).toBe("8 0 true");
+    const plain = grammarOf(`"patterns": []`).tokenizeLine("x", START).tokens[1];
+    expect(hasBalancedBrackets(plain)).toBe(false);
+  });
+
+  it(
+    "leave a line off when time is up, and end up with the same when it is asked for again",
+    () => {
+      const body = `"patterns": [{ "match": "[a-c]+x", "name": "comment" }, { "match": "d(?=e)", "name": "string" },
+      { "begin": "f", "end": "g", "name": "constant", "patterns": [{ "match": "h+", "name": "keyword" }] }]`;
+      const [text, whole, g] = ["abx de fhhg", grammarOf(body), grammarOf(body)];
+      const want = whole.tokenizeLine(text, START).tokens.join();
+      g.until = 0.0;
+      const late = g.tokenizeLine(text, START);
+      expect(g.isLate).toBe(true);
+      expect(late.state).toBe(START);
+      // However late it is, each time brings one pattern more.
+      let times = 1;
+      while (g.isLate && times < 20) {
+        const _ = g.tokenizeLine(text, START);
+        times += 1;
+      }
+      // Three of the outermost, then "h+" and what ends its rule.
+      expect(times).toBe(5);
+      // One that needs no pattern that isn't there is read, however late it is.
+      g.until = Infinity;
+      expect(g.tokenizeLine(text, START).tokens.join()).toBe(want);
+      expect(g.isLate).toBe(false);
+      g.until = 0.0;
+      expect(g.tokenizeLine(text, START).tokens.join()).toBe(want);
+      expect(g.isLate).toBe(false);
+    },
+  );
+});
+
+describe("a Registry", () => {
+  it("has the files that were read before, and asks for each once", () => {
+    const asked: string[] = [];
+    const registry = new Registry((scope) => {
+      asked.push(scope);
+      return scope === "a"
+        ? `{ "scopeName": "a", "patterns": [{ "include": "b" }] }`
+        : scope === "b"
+          ? `{ "scopeName": "b", "patterns": [{ "match": "x", "name": "comment" }] }`
+          : null;
+    });
+    for (const scope of ["b", "none", "a"]) {
+      registry.read(scope);
+    }
+    expect(asked.join()).toBe("b,none,a");
+    expect(registry.grammar("a")?.tokenizeLine("yx", START).tokens.length).toBe(4);
+    expect(asked.join()).toBe("b,none,a");
+  });
+});

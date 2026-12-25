@@ -1,0 +1,788 @@
+// textmate (internal): `Matcher`, which runs a pattern's instructions at one place of a text. It keeps its ways back in an array
+// of its own, not in calls, so no pattern can exhaust the stack.
+
+import { inRanges } from "./char_set";
+import { decode, lengthAt, startBefore } from "./characters";
+import {
+  AT_ASCII_WORD_EDGE,
+  AT_END,
+  AT_LAST_LINE_END,
+  AT_LINE_END,
+  AT_LINE_START,
+  AT_SEARCH,
+  AT_START,
+  AT_WORD_EDGE,
+  NOT_AT_ASCII_WORD_EDGE,
+  NOT_AT_WORD_EDGE,
+} from "./node";
+import {
+  AGAIN,
+  ANCHORS,
+  AT_MARK,
+  BRANCH,
+  BYTE,
+  CALL_AT,
+  COST,
+  COUNT,
+  CUT,
+  DISPATCH,
+  END_BYTE,
+  FAIL,
+  IF_NO_GROUP,
+  IF_STILL,
+  JUMP,
+  LAZY_BRANCH,
+  LIMIT,
+  LOOK_END,
+  MARK,
+  MATCH,
+  NOT,
+  NOT_END,
+  NOTE,
+  ONE,
+  PEEK,
+  PEEK_BACK,
+  Program,
+  RETURN,
+  ROW,
+  SAME,
+  SAVE,
+  SAVE_BOTH,
+  SPAN,
+  SPAN_BACK,
+  SPAN_LAZY,
+  SPLIT,
+  STEP,
+  STEP_RANGE,
+  TEXT,
+  TEXT_BACK,
+  ZERO,
+} from "./program";
+import { Text } from "./text";
+import { Unicode } from "./unicode";
+
+// What a frame of the stack is: the lowest three bits of its first number; the rest is an instruction, or a register.
+/** On at the instruction, at position x. */
+const F_GO: i32 = 0;
+/** The register had the value x. */
+const F_REGISTER: i32 = 1;
+/** A SPAN_BACK ends at x and may go back to y. */
+const F_SPAN: i32 = 2;
+/** A SPAN_LAZY ends at x and may take y more. */
+const F_LAZY: i32 = 3;
+/** A STEP_RANGE stands at x and may go back by y more. */
+const F_STEP: i32 = 4;
+/** The byte at x was y. */
+const F_BYTE: i32 = 5;
+/** The locals began at x, and the free registers at y. */
+const F_LOCALS: i32 = 6;
+
+/** So many can be forgotten for one step before each try. */
+const MANY_GROUPS: i32 = 64;
+/** Registers of all calls of groups in each other; one that calls itself for ever ends here. */
+const MOST_REGISTERS: i32 = 200000;
+
+export class Matcher {
+  readonly #program: Program;
+  readonly #unicode: Unicode;
+  readonly #wordRow: i32;
+  /** The groups, two each, -1 where unset; the locals behind them. */
+  readonly registers: i32[] = [];
+  readonly #stack: i32[] = [];
+  /** The places where a LIMIT has put an `END_BYTE`, and what was there, by turns. */
+  readonly #limits: i32[] = [];
+  /** What the search may still cost: each way back is 1, and so is each round of a loop and some of the characters that
+   * an instruction goes over by itself, or its limit would be none. A match that has nothing left is given up. */
+  fuel: i64 = 0;
+  /** Where the search began, for `\G`, or -1 where it matches nowhere; and where `\A` matches, 0 or -1. */
+  searchStart: i32 = -1;
+  textStart: i32 = 0;
+  /** Where the locals of the group that runs begin, how many there are, and the first register past all. */
+  #base: i32 = 0;
+  #locals: i32 = 0;
+  #free: i32 = 0;
+
+  constructor(program: Program, unicode: Unicode, wordRow: i32) {
+    this.#program = program;
+    this.#unicode = unicode;
+    this.#wordRow = wordRow;
+    for (let i = 0; i < 300; i++) {
+      this.#stack.push(0);
+    }
+  }
+
+  /** Where the match ends that begins at byte `at`; -1 where there is none. Registers 0 and 1 are the whole match. */
+  run(start: i32, groups: i32, locals: i32, text: Text, at: i32): i32 {
+    const regs = this.registers;
+    const base = 2 * groups;
+    if (groups > MANY_GROUPS) {
+      this.fuel -= (groups / MANY_GROUPS) as i64;
+    }
+    while (regs.length < base + locals) {
+      regs.push(0);
+    }
+    for (let i: i32 = 0; i < base; i++) {
+      regs[i] = -1;
+    }
+    regs[0] = at;
+    this.#base = base;
+    this.#locals = locals;
+    this.#free = base + locals;
+    const end = this.#go(start, text, at);
+    regs[1] = end;
+    return end;
+  }
+
+  #room(sp: i64): void {
+    const stack = this.#stack;
+    while (stack.length < sp + 9) {
+      stack.push(0);
+    }
+  }
+
+  #go(start: i32, text: Text, at: i32): i32 {
+    const code = this.#program.code;
+    const rows = this.#program.rows;
+    const literals = this.#program.literals;
+    const bytes = text.bytes;
+    const regs = this.registers;
+    const stack = this.#stack;
+    let pc = start as i64;
+    let pos = at as i64;
+    let sp: i64 = 0;
+    let base = this.#base as i64;
+    let fuel = this.fuel;
+    while (true) {
+      let ok = true;
+      if (sp + 9 > stack.length) {
+        this.#room(sp + 300);
+      }
+      switch (code[pc]) {
+        case MATCH:
+          this.fuel = fuel;
+          return pos as i32;
+        case FAIL:
+          ok = false;
+          break;
+        case BYTE:
+          ok = bytes[pos] as i32 === code[pc + 1];
+          pos++;
+          pc += 2;
+          break;
+        case TEXT: {
+          const from = code[pc + 1] as i64;
+          const count = code[pc + 2] as i64;
+          let i: i64 = 0;
+          // The last byte of a text is in no literal, so this stops there.
+          while (i < count && bytes[pos + i] === literals[from + i]) {
+            i++;
+          }
+          ok = i === count;
+          pos += count;
+          pc += 3;
+          break;
+        }
+        case ONE: {
+          const v = rows[code[pc + 1] + (bytes[pos] as i32)];
+          if (v === 0 || v === 2 && !this.#inRow(code[pc + 1], bytes, pos)) {
+            ok = false;
+          } else {
+            pos += lengthAt(bytes, pos);
+          }
+          pc += 2;
+          break;
+        }
+        case JUMP:
+          fuel--; // A loop may go on for long before it needs a way back,
+          pc = code[pc + 1] as i64;
+          break;
+        case SPLIT:
+          stack[sp] = code[pc + 1] << 3;
+          stack[sp + 1] = pos as i32;
+          sp += 3;
+          pc += 2;
+          break;
+        case BRANCH: {
+          const v = rows[code[pc + 1] + (bytes[pos] as i32)];
+          if (v === 3) {
+            stack[sp] = code[pc + 2] << 3;
+            stack[sp + 1] = pos as i32;
+            sp += 3;
+            pc += 3;
+          } else if (v === 1) {
+            pc += 3;
+          } else {
+            ok = v !== 0;
+            pc = code[pc + 2] as i64;
+          }
+          break;
+        }
+        case LAZY_BRANCH: {
+          const v = rows[code[pc + 1] + (bytes[pos] as i32)];
+          if (v === 1) {
+            pc += 3;
+          } else {
+            ok = v !== 0;
+            if (v === 3) {
+              stack[sp] = ((pc + 3) as i32) << 3;
+              stack[sp + 1] = pos as i32;
+              sp += 3;
+            }
+            pc = code[pc + 2] as i64;
+          }
+          break;
+        }
+        case DISPATCH: {
+          const to = code[pc + 2 + (rows[code[pc + 1] + (bytes[pos] as i32)] as i64)] as i64;
+          ok = to >= 0;
+          pc = to;
+          break;
+        }
+        case SAVE: {
+          const r = code[pc + 1];
+          stack[sp] = r << 3 | F_REGISTER;
+          stack[sp + 1] = regs[r];
+          sp += 3;
+          regs[r] = pos as i32;
+          pc += 2;
+          break;
+        }
+        case SPAN: {
+          const to = this.#span(pc, bytes, pos);
+          fuel -= costOf(bytes, pos, to);
+          ok = to >= 0;
+          pos = to;
+          pc += 4;
+          break;
+        }
+        case SPAN_BACK: {
+          const to = this.#span(pc, bytes, pos);
+          fuel -= costOf(bytes, pos, to);
+          ok = to >= 0;
+          if (ok) {
+            const least = code[pc + 2];
+            const low =
+              least === 0
+                ? pos
+                : least === 1 ? pos + lengthAt(bytes, pos) : forward(bytes, pos, least);
+            if (to > low) {
+              stack[sp] = (pc as i32) << 3 | F_SPAN;
+              stack[sp + 1] = to as i32;
+              stack[sp + 2] = low as i32;
+              sp += 3;
+            }
+            pos = to;
+          }
+          pc += 5;
+          break;
+        }
+        case SPAN_LAZY: {
+          const from = pos;
+          const least = code[pc + 2];
+          let left = code[pc + 3] < 0 ? 0x3fffffff as i32 : code[pc + 3] - least;
+          let count: i32 = 0;
+          while (count < least && this.#isIn(code[pc + 1], bytes, pos)) {
+            pos += lengthAt(bytes, pos);
+            count++;
+          }
+          ok = count === least;
+          // On to the first place where what follows can begin.
+          while (ok && rows[code[pc + 4] + (bytes[pos] as i32)] === 0) {
+            ok = left > 0 && this.#isIn(code[pc + 1], bytes, pos);
+            if (ok) {
+              pos += lengthAt(bytes, pos);
+              left--;
+            }
+          }
+          fuel -= (pos - from) >> 2;
+          if (ok && left > 0) {
+            stack[sp] = (pc as i32) << 3 | F_LAZY;
+            stack[sp + 1] = pos as i32;
+            stack[sp + 2] = left;
+            sp += 3;
+          }
+          pc += 5;
+          break;
+        }
+        case PEEK: {
+          const v = rows[code[pc + 1] + (bytes[pos] as i32)];
+          const is = v === 1 || v === 2 && this.#inRow(code[pc + 1], bytes, pos);
+          ok = is === (code[pc + 2] === 0);
+          pc += 3;
+          break;
+        }
+        case PEEK_BACK: {
+          const is = pos > 0 && this.#isIn(code[pc + 1], bytes, startBefore(bytes, pos));
+          ok = is === (code[pc + 2] === 0);
+          pc += 3;
+          break;
+        }
+        case TEXT_BACK: {
+          const from = code[pc + 1] as i64;
+          const count = code[pc + 2] as i64;
+          let i: i64 = pos >= count ? 0 : count + 1;
+          while (i < count && bytes[pos - count + i] === literals[from + i]) {
+            i++;
+          }
+          ok = (i === count) === (code[pc + 3] === 0);
+          pc += 4;
+          break;
+        }
+        case MARK: {
+          const r = base + (code[pc + 1] as i64);
+          regs[r] = sp as i32;
+          regs[r + 1] = pos as i32;
+          pc += 2;
+          break;
+        }
+        case CUT:
+          sp = this.#cut(sp, regs[base + (code[pc + 1] as i64)] as i64, bytes);
+          pc += 2;
+          break;
+        case LOOK_END: {
+          const r = base + (code[pc + 1] as i64);
+          sp = this.#cut(sp, regs[r] as i64, bytes);
+          pos = regs[r + 1] as i64;
+          pc += 2;
+          break;
+        }
+        case NOT: {
+          const r = base + (code[pc + 1] as i64);
+          regs[r] = sp as i32;
+          regs[r + 1] = pos as i32;
+          stack[sp] = code[pc + 2] << 3;
+          stack[sp + 1] = pos as i32;
+          sp += 3;
+          pc += 3;
+          break;
+        }
+        case NOT_END: {
+          const to = regs[base + (code[pc + 1] as i64)] as i64;
+          while (sp > to) {
+            sp -= 3;
+            this.#undo(sp, bytes);
+          }
+          base = this.#base as i64;
+          ok = false;
+          break;
+        }
+        case STEP:
+          pos = back(bytes, pos, code[pc + 1]);
+          ok = pos >= 0;
+          pc += 2;
+          break;
+        case STEP_RANGE:
+          pos = back(bytes, pos, code[pc + 1]);
+          ok = pos >= 0;
+          if (pos > 0) {
+            stack[sp] = (pc as i32) << 3 | F_STEP;
+            stack[sp + 1] = pos as i32;
+            stack[sp + 2] = code[pc + 2] - code[pc + 1];
+            sp += 3;
+          }
+          pc += 3;
+          break;
+        case LIMIT:
+          stack[sp] = F_BYTE;
+          stack[sp + 1] = pos as i32;
+          stack[sp + 2] = bytes[pos] as i32;
+          sp += 3;
+          this.#limits.push(pos as i32, bytes[pos] as i32);
+          bytes[pos] = END_BYTE as u8;
+          pc++;
+          break;
+        case COST:
+          fuel -= code[pc + 1] as i64;
+          ok = fuel >= 0; // What never fails has to end too,
+          pc += 2;
+          break;
+        case AT_MARK:
+          ok = pos === regs[base + (code[pc + 1] as i64) + 1] as i64;
+          pc += 2;
+          break;
+        case SAME: {
+          const to = this.#same(code[pc + 1], code[pc + 2] !== 0, bytes, pos);
+          fuel -= to < 0 ? (-1 - to) >> 2 : (to - pos) >> 2;
+          ok = to >= 0;
+          pos = to;
+          pc += 3;
+          break;
+        }
+        case CALL_AT: {
+          const free = this.#free as i64;
+          fuel--; // or a group that calls itself.
+          stack[sp] = F_LOCALS;
+          stack[sp + 1] = base as i32;
+          stack[sp + 2] = free as i32;
+          sp += 3;
+          const size = this.#locals as i64;
+          while (regs.length < free + size) {
+            regs.push(0);
+          }
+          regs[free] = (pc + 2) as i32;
+          regs[free + 1] = base as i32;
+          base = free;
+          this.#base = base as i32;
+          this.#free = (free + size) as i32;
+          ok = free < (MOST_REGISTERS as i64);
+          if (!ok) {
+            fuel = -1;
+          }
+          pc = code[pc + 1] as i64;
+          break;
+        }
+        case RETURN: {
+          fuel--; // Each way back in a group deep in others may be followed by all their ends.
+          stack[sp] = F_LOCALS;
+          stack[sp + 1] = base as i32;
+          stack[sp + 2] = this.#free;
+          sp += 3;
+          pc = regs[base] as i64;
+          base = regs[base + 1] as i64;
+          this.#base = base as i32;
+          break;
+        }
+        case ZERO: {
+          const r = base + (code[pc + 1] as i64);
+          stack[sp] = (r as i32) << 3 | F_REGISTER;
+          stack[sp + 1] = regs[r];
+          sp += 3;
+          regs[r] = 0;
+          pc += 2;
+          break;
+        }
+        case COUNT: {
+          const n = regs[base + (code[pc + 1] as i64)];
+          if (n < code[pc + 2]) {
+            pc += 6;
+          } else if (n === code[pc + 3]) {
+            pc = code[pc + 5] as i64;
+          } else {
+            const lazy = code[pc + 4] !== 0;
+            stack[sp] = (lazy ? (pc + 6) as i32 : code[pc + 5]) << 3;
+            stack[sp + 1] = pos as i32;
+            sp += 3;
+            pc = lazy ? code[pc + 5] as i64 : pc + 6;
+          }
+          break;
+        }
+        case AGAIN:
+        case NOTE: {
+          const again = code[pc] === AGAIN;
+          fuel--; // and one that counts its rounds,
+          const r = base + (code[pc + 1] as i64);
+          stack[sp] = (r as i32) << 3 | F_REGISTER;
+          stack[sp + 1] = regs[r];
+          sp += 3;
+          regs[r] = again ? regs[r] + 1 : pos as i32;
+          pc = again ? code[pc + 2] as i64 : pc + 2;
+          ok = fuel >= 0; // as here
+          break;
+        }
+        case IF_STILL:
+          pc = regs[base + (code[pc + 1] as i64)] as i64 === pos ? code[pc + 2] as i64 : pc + 3;
+          break;
+        case IF_NO_GROUP:
+          pc = regs[2 * code[pc + 1] + 1] < 0 ? code[pc + 2] as i64 : pc + 3;
+          break;
+        case SAVE_BOTH: {
+          const r = 2 * code[pc + 1];
+          stack[sp] = r << 3 | F_REGISTER;
+          stack[sp + 1] = regs[r];
+          stack[sp + 3] = (r + 1) << 3 | F_REGISTER;
+          stack[sp + 4] = regs[r + 1];
+          sp += 6;
+          regs[r] = regs[base + (code[pc + 2] as i64)];
+          regs[r + 1] = pos as i32;
+          pc += 3;
+          break;
+        }
+        default:
+          if (this.#limits.length === 0) {
+            ok = this.#anchor(code[pc] - ANCHORS, bytes, pos);
+          } else {
+            fuel -= (this.#limits.length >> 4) as i64;
+            ok = this.#anchorPastLimits(code[pc] - ANCHORS, bytes, pos);
+          }
+          pc++;
+          break;
+      }
+      if (ok) {
+        continue;
+      }
+      // The last way back.
+      fuel--;
+      while (true) {
+        if (sp === 0 || fuel < 0) {
+          this.#giveUp(sp, bytes);
+          this.fuel = fuel;
+          return -1;
+        }
+        sp -= 3;
+        const tag = stack[sp];
+        const kind = tag & 7;
+        if (kind === F_GO) {
+          pc = (tag >> 3) as i64;
+          pos = stack[sp + 1] as i64;
+          break;
+        }
+        if (kind === F_SPAN) {
+          pc = (tag >> 3) as i64;
+          const low = stack[sp + 2] as i64;
+          const row = code[pc + 4] as i64;
+          const from = stack[sp + 1] as i64;
+          pos = startBefore(bytes, from);
+          while (pos > low && rows[row + (bytes[pos] as i64)] === 0) {
+            pos = startBefore(bytes, pos);
+          }
+          fuel -= (from - pos) >> 2;
+          if (pos > low) {
+            stack[sp + 1] = pos as i32;
+            sp += 3;
+          } else if (rows[row + (bytes[pos] as i64)] === 0) {
+            continue;
+          }
+          pc += 5;
+          break;
+        }
+        if (kind === F_LAZY || kind === F_STEP) {
+          pc = (tag >> 3) as i64;
+          const from = stack[sp + 1] as i64;
+          pos = kind === F_LAZY ? this.#more(sp, bytes) : this.#further(sp, bytes);
+          if (kind === F_LAZY) {
+            fuel -= pos < 0 ? (-1 - pos) >> 2 : (pos - from) >> 2;
+          }
+          if (pos < 0) {
+            continue;
+          }
+          if (stack[sp + 2] > 0) {
+            sp += 3;
+          }
+          pc += kind === F_LAZY ? 5 : 3;
+          break;
+        }
+        this.#undo(sp, bytes);
+        base = this.#base as i64;
+      }
+    }
+  }
+
+  /** The end of a SPAN's characters from `pos` on; where there are too few, -1 less the bytes that it went over. */
+  #span(pc: i64, bytes: readonly u8[], pos: i64): i64 {
+    const code = this.#program.code;
+    const rows = this.#program.rows;
+    const row = code[pc + 1] as i64;
+    const [least, most] = [code[pc + 2], code[pc + 3]];
+    let to = pos;
+    if (most < 0 && least <= 1) {
+      while (true) {
+        // A row has 1 for the bytes inside characters too, where all past ASCII are in it.
+        while (rows[row + (bytes[to] as i64)] === 1) {
+          to++;
+        }
+        if (rows[row + (bytes[to] as i64)] === 0 || !this.#inRow(row as i32, bytes, to)) {
+          return to - pos < (least as i64) ? pos - to - 1 : to;
+        }
+        to += lengthAt(bytes, to);
+      }
+    }
+    let count: i32 = 0;
+    while (count !== most && this.#isIn(row as i32, bytes, to)) {
+      to += lengthAt(bytes, to);
+      count++;
+    }
+    return count < least ? pos - to - 1 : to;
+  }
+
+  /** The next stop of the SPAN_LAZY whose frame is at `sp`; where there is none, -1 less the bytes that it went over. */
+  #more(sp: i64, bytes: readonly u8[]): i64 {
+    const code = this.#program.code;
+    const rows = this.#program.rows;
+    const stack = this.#stack;
+    const pc = (stack[sp] >> 3) as i64;
+    let pos = stack[sp + 1] as i64;
+    let left = stack[sp + 2];
+    while (left > 0 && this.#isIn(code[pc + 1], bytes, pos)) {
+      pos += lengthAt(bytes, pos);
+      left--;
+      if (rows[code[pc + 4] + (bytes[pos] as i32)] !== 0) {
+        stack[sp + 1] = pos as i32;
+        stack[sp + 2] = left;
+        return pos;
+      }
+    }
+    return (stack[sp + 1] as i64) - pos - 1;
+  }
+
+  /** The next start of the STEP_RANGE whose frame is at `sp`; -1 where there is none. */
+  #further(sp: i64, bytes: readonly u8[]): i64 {
+    const stack = this.#stack;
+    if (stack[sp + 1] === 0 || stack[sp + 2] === 0) {
+      return -1;
+    }
+    const pos = startBefore(bytes, stack[sp + 1] as i64);
+    stack[sp + 1] = pos as i32;
+    stack[sp + 2]--;
+    return pos;
+  }
+
+  /** Takes back what the frame at `sp` has noted; one that is only a way back is dropped. */
+  #undo(sp: i64, bytes: u8[]): void {
+    const stack = this.#stack;
+    const kind = stack[sp] & 7;
+    if (kind === F_REGISTER) {
+      this.registers[stack[sp] >> 3] = stack[sp + 1];
+    } else if (kind === F_BYTE) {
+      bytes[stack[sp + 1]] = stack[sp + 2] as u8;
+      this.#limits.truncate(this.#limits.length - 2);
+    } else if (kind === F_LOCALS) {
+      this.#base = stack[sp + 1];
+      this.#free = stack[sp + 2];
+    }
+  }
+
+  #giveUp(sp: i64, bytes: u8[]): void {
+    while (sp > 0) {
+      sp -= 3;
+      this.#undo(sp, bytes);
+    }
+  }
+
+  /** Drops the ways back above `to`, and keeps what has to be taken back when an earlier one is gone. */
+  #cut(sp: i64, to: i64, bytes: u8[]): i64 {
+    const stack = this.#stack;
+    let kept = to;
+    for (let i = to; i < sp; i += 3) {
+      const kind = stack[i] & 7;
+      if (kind === F_REGISTER || kind === F_LOCALS) {
+        stack[kept] = stack[i];
+        stack[kept + 1] = stack[i + 1];
+        stack[kept + 2] = stack[i + 2];
+        kept += 3;
+      } else if (kind === F_BYTE) {
+        this.#undo(i, bytes);
+      }
+    }
+    return kept;
+  }
+
+  #isIn(row: i32, bytes: readonly u8[], pos: i64): bool {
+    const v = this.#program.rows[row + (bytes[pos] as i32)];
+    return v === 1 || v === 2 && this.#inRow(row, bytes, pos);
+  }
+
+  /** Looks a character past ASCII up in the set of `row`. */
+  #inRow(row: i32, bytes: readonly u8[], pos: i64): bool {
+    const p = this.#program;
+    const r = (row as i64) >> 8;
+    return inRanges(p.ranges, p.rangeFirst[r] as i64, p.rangeCount[r] as i64, decode(bytes, pos));
+  }
+
+  #isWordEdge(bytes: readonly u8[], pos: i64, ascii: bool): bool {
+    const row = this.#wordRow;
+    const before = pos > 0 && this.#isWord(row, bytes, startBefore(bytes, pos), ascii);
+    return before !== this.#isWord(row, bytes, pos, ascii);
+  }
+
+  #isWord(row: i32, bytes: readonly u8[], pos: i64, ascii: bool): bool {
+    return !(ascii && bytes[pos] >= 0x80) && this.#isIn(row, bytes, pos);
+  }
+
+  /** An anchor sees the text without its limits; but Oniguruma's edge of a word at the start of the text doesn't. */
+  #anchorPastLimits(which: i32, bytes: u8[], pos: i64): bool {
+    if (pos === 0 && which >= AT_WORD_EDGE) {
+      return this.#anchor(which, bytes, pos);
+    }
+    const limits = this.#limits;
+    for (let i = limits.length - 2; i >= 0; i -= 2) {
+      bytes[limits[i]] = limits[i + 1] as u8;
+    }
+    const is = this.#anchor(which, bytes, pos);
+    for (let i: i64 = 0; i < limits.length; i += 2) {
+      bytes[limits[i]] = END_BYTE as u8;
+    }
+    return is;
+  }
+
+  #anchor(which: i32, bytes: readonly u8[], pos: i64): bool {
+    const next = bytes[pos] as i32;
+    switch (which) {
+      case AT_LINE_START:
+        return pos === 0 || bytes[pos - 1] === 0x0a && next !== END_BYTE;
+      case AT_LINE_END:
+        return next === 0x0a || next === END_BYTE;
+      case AT_START:
+        return pos === this.textStart as i64;
+      case AT_END:
+        return next === END_BYTE;
+      case AT_LAST_LINE_END:
+        return next === END_BYTE || next === 0x0a && bytes[pos + 1] as i32 === END_BYTE;
+      case AT_SEARCH:
+        return pos === this.searchStart as i64;
+      case AT_WORD_EDGE:
+        return this.#isWordEdge(bytes, pos, false);
+      case NOT_AT_WORD_EDGE:
+        return !this.#isWordEdge(bytes, pos, false);
+      case AT_ASCII_WORD_EDGE:
+        return this.#isWordEdge(bytes, pos, true);
+      default:
+        return !this.#isWordEdge(bytes, pos, true);
+    }
+  }
+
+  /** The end of group `g`'s text where it stands at `pos` once more. Where it doesn't, or the group is unset, -1 less the
+   * bytes that are the same. */
+  #same(g: i32, ignoreCase: bool, bytes: readonly u8[], pos: i64): i64 {
+    const from = this.registers[2 * g] as i64;
+    const to = this.registers[2 * g + 1] as i64;
+    if (from < 0 || to < 0) {
+      return -1;
+    }
+    let at = pos;
+    let i = from;
+    while (i < to) {
+      if (bytes[at] as i32 === END_BYTE) {
+        return pos - at - 1;
+      }
+      if (ignoreCase) {
+        const c = decode(bytes, i);
+        const d = decode(bytes, at);
+        if (c !== d && !this.#unicode.same(c).includes(d)) {
+          return pos - at - 1;
+        }
+      } else if (bytes[i] !== bytes[at]) {
+        return pos - at - 1;
+      }
+      at += ignoreCase ? lengthAt(bytes, at) : 1;
+      i += ignoreCase ? lengthAt(bytes, i) : 1;
+    }
+    return at;
+  }
+}
+
+/** What a SPAN from `from` costs that ended at `to`: characters past ASCII may each be looked up in a set. */
+function costOf(bytes: readonly u8[], from: i64, to: i64): i64 {
+  const count = to < 0 ? -1 - to : to - from;
+  return count === 0 ? 0 : count >> (bytes[from + count - 1] >= 0x80 ? 1 : 5);
+}
+
+/** `count` characters back from `pos`; -1 where there are fewer. */
+function back(bytes: readonly u8[], pos: i64, count: i32): i64 {
+  let at = pos;
+  for (let i: i32 = 0; i < count; i++) {
+    if (at === 0) {
+      return -1;
+    }
+    at = startBefore(bytes, at);
+  }
+  return at;
+}
+
+/** `count` characters on from `pos`, which are there. */
+function forward(bytes: readonly u8[], pos: i64, count: i32): i64 {
+  let at = pos;
+  for (let i: i32 = 0; i < count; i++) {
+    at += lengthAt(bytes, at);
+  }
+  return at;
+}

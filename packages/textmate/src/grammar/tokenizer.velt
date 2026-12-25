@@ -1,0 +1,437 @@
+// textmate (internal): `Tokenizer`, which runs a grammar's rules over a line. It follows vscode-textmate step by step, also where
+// that stops a grammar that gets nowhere.
+
+import { utf8Substring } from "velt/encoding";
+import { Matcher } from "../regex/match";
+import { Text } from "../regex/text";
+import { withBackReferences, withGroups } from "./capture_names";
+import { Injections } from "./injections";
+import { hasRightToLeft } from "./right_to_left";
+import {
+  BEGIN_END,
+  BEGIN_WHILE,
+  END,
+  HAS_GROUPS,
+  MATCH,
+  NO_NAME,
+  NO_PATTERN,
+  NO_RULE,
+  RULES,
+  Rules,
+} from "./rules";
+import { Scopes } from "./scopes";
+import { Stack } from "./stack";
+
+/** Captures whose text is read with rules, in each other, at most: such rules may find the same text again, and so for ever. */
+const DEEPEST: i64 = 200;
+/** What it costs, in steps of the matcher, to take a match over, and to read the text of a capture. */
+const TAKEN: i64 = 8;
+const READ_AGAIN: i64 = 20;
+/** The groups of a match, and the scopes of a name, that cost nothing beside that. */
+const MANY: i32 = 32;
+
+/** What the search for the next match has found. */
+struct Found {
+  /** The rule, END for the end of the rule that is on, or NO_RULE where nothing matches. */
+  rule: i32;
+  /** Where its groups begin in `#groups`, and how many they are. */
+  groups: i32;
+  count: i32;
+}
+
+const NOTHING: Found = { rule: NO_RULE, groups: 0, count: 0 };
+
+export class Tokenizer {
+  readonly #rules: Rules;
+  /** The one of the rules' patterns: its fuel is what the line may still cost. */
+  readonly #matcher: Matcher;
+  readonly #scopes: Scopes;
+  readonly #injections: Injections;
+  readonly stack = new Stack();
+  /** The line, with its newline. */
+  #line: string = "";
+  #text: Text;
+  /** Start and end of the groups of the matches that are being worked on, in bytes. */
+  readonly #groups: i32[] = [];
+  /** By twos: where a token begins, and its number: what it carries, or its scopes. */
+  #tokens: i32[] = [];
+  /** Tokens are for scopes, and equal ones stay apart. */
+  #asScopes: bool = false;
+  #isMerged: bool = true;
+  /** Where the last token ends. */
+  #end: i32 = 0;
+  /** The captures whose text is being read. */
+  #depth: i64 = 0;
+
+  constructor(rules: Rules, scopes: Scopes, injections: Injections) {
+    this.#rules = rules;
+    this.#matcher = rules.pool.matcher;
+    this.#scopes = scopes;
+    this.#injections = injections;
+    this.#text = rules.pool.text("");
+  }
+
+  /** Goes on with `stack` over `line`, and gives its tokens. `fuel` as the matcher's; it is below 0 at the end where it ran out. */
+  run(line: string, isFirst: bool, asScopes: bool, fuel: i64): i32[] {
+    this.#line = `${line}\n`;
+    this.#text = this.#rules.pool.text(this.#line);
+    this.#tokens = [];
+    this.#asScopes = asScopes;
+    this.#isMerged = !asScopes && !hasRightToLeft(this.#text);
+    this.#end = 0;
+    this.#matcher.fuel = fuel;
+    this.#depth = 0;
+    this.#whiles(isFirst);
+    return this.#finish();
+  }
+
+  /** Without the token that is but the newline; and one at least. */
+  #finish(): i32[] {
+    const tokens = this.#tokens;
+    const last = this.#text.unitAt(this.#text.length) - 1;
+    if (tokens.length > 0 && tokens[tokens.length - 2] === last) {
+      tokens.truncate(tokens.length - 2);
+    }
+    if (tokens.length === 0) {
+      const scopes = this.stack.content[this.stack.top];
+      tokens.push(0, this.#asScopes ? scopes : this.#scopes.emitted[scopes]);
+    }
+    return tokens;
+  }
+
+  /** Takes `work` off what the line may cost: all that isn't the matcher's own work. */
+  #spend(work: i64): void {
+    this.#matcher.fuel -= work;
+  }
+
+  get #isOut(): bool {
+    return this.#matcher.fuel < 0;
+  }
+
+  /** The text up to byte `end` that no token has yet is in the scopes `row`. */
+  #emit(row: i32, end: i32): void {
+    if (this.#end >= end) {
+      return;
+    }
+    const value = this.#asScopes ? row : this.#scopes.emitted[row];
+    const tokens = this.#tokens;
+    if (!(this.#isMerged && tokens.length > 0 && tokens[tokens.length - 1] === value)) {
+      tokens.push(this.#text.unitAt(this.#end), value);
+    }
+    this.#end = end;
+  }
+
+  /** Asks the rules that go on line by line whether they go on in this one, the outermost first; then reads the line. */
+  #whiles(isFirst: bool): void {
+    const stack = this.stack;
+    const rules = this.#rules;
+    let anchor: i32 = stack.atLineEnd[stack.top] !== 0 ? 0 : -1;
+    let at: i32 = 0;
+    let first = isFirst;
+    for (let i: i32 = 0; i <= stack.top; i++) {
+      const rule = stack.rule[i];
+      if (rules.kind[rule] !== BEGIN_WHILE) {
+        continue;
+      }
+      const pattern = stack.end[i] !== NO_PATTERN ? stack.end[i] : rules.end[rule];
+      const scanner = rules.single(pattern);
+      if (scanner.find(this.#text, at, at === anchor ? at : -1, first ? 0 : -1) < 0) {
+        stack.top = i - 1;
+        break;
+      }
+      this.#spend(TAKEN);
+      const found = this.#keep(rule, pattern, 0);
+      this.#emit(stack.content[i], this.#groups[0]);
+      this.#captures(found, rules.endCaptures[rule], i, first);
+      anchor = this.#groups[1];
+      this.#emit(stack.content[i], anchor);
+      if (anchor > at) {
+        at = anchor;
+        first = false;
+      }
+    }
+    this.#read(at, anchor, first, 0);
+  }
+
+  /** Takes over the groups of the match that the matcher has just made, for `rule`. */
+  #keep(rule: i32, pattern: i32, at: i32): Found {
+    const count = this.#rules.pool.groups[pattern];
+    const registers = this.#rules.pool.matcher.registers;
+    const groups = this.#groups;
+    while (groups.length < at + 2 * count) {
+      groups.push(-1);
+    }
+    for (let i: i32 = 0; i < 2 * count; i += 2) {
+      const isSet = registers[i] >= 0 && registers[i + 1] >= 0;
+      groups[at + i] = isSet ? registers[i] : -1;
+      groups[at + i + 1] = isSet ? registers[i + 1] : -1;
+    }
+    return { rule, groups: at, count };
+  }
+
+  /** The next match of a rule from `at` on, or of what ends the rule that is on. */
+  #next(at: i32, anchor: i32, isFirst: bool, room: i32): Found {
+    const rules = this.#rules;
+    const stack = this.stack;
+    const rule = stack.rule[stack.top];
+    const searchStart: i32 = at === anchor ? at : -1;
+    const textStart: i32 = isFirst ? 0 : -1;
+    let found = NOTHING;
+    let foundAt: i32 = 0x7fffffff;
+    const inside = rules.scanner(rule);
+    const which = inside.scanner.find(this.#text, at, searchStart, textStart);
+    if (which >= 0) {
+      foundAt = inside.scanner.at;
+      found = this.#keep(inside.rules[which], inside.scanner.ids[which], room);
+    }
+    const end = stack.end[stack.top];
+    if (end !== NO_PATTERN && rules.kind[rule] === BEGIN_END) {
+      const scanner = rules.single(end);
+      if (
+        scanner.findAhead(this.#text, at, searchStart, textStart) >= 0 &&
+        (scanner.at < foundAt || scanner.at === foundAt && !rules.endLast[rule])
+      ) {
+        foundAt = scanner.at;
+        found = this.#keep(END, end, room);
+      }
+    }
+    return this.#injections.isEmpty
+      ? found
+      : this.#injected(found, foundAt, at, searchStart, textStart, room);
+  }
+
+  /** `found`, which begins at `foundAt`, or the match of an injection that comes before it. */
+  #injected(
+    found: Found,
+    foundAt: i32,
+    at: i32,
+    searchStart: i32,
+    textStart: i32,
+    room: i32,
+  ): Found {
+    const rules = this.#rules;
+    const list = this.#injections.list(this.#scopes, this.stack.content[this.stack.top]);
+    let best = found;
+    let bestAt = foundAt;
+    let isInjected = false;
+    for (let i: i32 = 0; i < this.#injections.count(list); i++) {
+      const scanner = rules.scanner(this.#injections.rule(list, i));
+      const which = scanner.scanner.findAhead(this.#text, at, searchStart, textStart);
+      if (which < 0) {
+        continue;
+      }
+      const start = scanner.scanner.at;
+      if (start < bestAt || start === bestAt && !isInjected && this.#injections.isFirst(list, i)) {
+        best = this.#keep(scanner.rules[which], scanner.scanner.ids[which], room);
+        bestAt = start;
+        isInjected = true;
+      }
+      if (start === at) {
+        break;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Reads the text from byte `at` on with the rules on the stack. `anchor` is where `\G` matches, `room` where `#groups` is free.
+   */
+  #read(from: i32, anchorAt: i32, isFirst: bool, room: i32): void {
+    const stack = this.stack;
+    const rules = this.#rules;
+    const length = this.#text.length;
+    let at = from;
+    let anchor = anchorAt;
+    let first = isFirst;
+    while (true) {
+      this.#matcher.fuel -= TAKEN + this.#scopes.work;
+      this.#scopes.work = 0;
+      const found = this.#matcher.fuel < 0 ? NOTHING : this.#next(at, anchor, first, room);
+      if (found.rule === NO_RULE) {
+        this.#emit(stack.content[stack.top], length);
+        return;
+      }
+      const end = this.#groups[room + 1];
+      const hasAdvanced = end > at;
+      this.#emit(stack.content[stack.top], this.#groups[room]);
+      if (found.rule === END) {
+        const rule = stack.rule[stack.top];
+        stack.setContent(stack.names[stack.top]);
+        this.#captures(found, rules.endCaptures[rule], stack.top, first);
+        this.#emit(stack.content[stack.top], end);
+        if (!hasAdvanced && stack.enter[stack.top] === at) {
+          // The rule was begun and ended here, and would be for ever: it stays on for the rest of the line.
+          this.#emit(stack.content[stack.top], length);
+          return;
+        }
+        anchor = stack.anchor[stack.top];
+        stack.top--;
+      } else {
+        this.#begin(found, at, anchor, first);
+        const kind = rules.kind[found.rule];
+        if (kind === BEGIN_END || kind === BEGIN_WHILE) {
+          anchor = end;
+          const again = hasAdvanced ? 0 : stack.begunAgain();
+          if (again !== 0) {
+            this.#spend((Math.abs(again) as i64) >> 3);
+          }
+          if (again > 0) {
+            stack.top--;
+            this.#emit(stack.content[stack.top], length);
+            return;
+          }
+        } else {
+          stack.top--;
+          if (!hasAdvanced) {
+            // Nothing was taken and nothing begun: the rule around is given up too.
+            stack.top = Math.max(stack.top - 1, 0) as i32;
+            this.#emit(stack.content[stack.top], length);
+            return;
+          }
+        }
+      }
+      if (hasAdvanced) {
+        at = end;
+        first = false;
+      }
+    }
+  }
+
+  /** Puts the rule that was found on the stack, and names the text that it has matched. */
+  #begin(found: Found, at: i32, anchor: i32, isFirst: bool): void {
+    const stack = this.stack;
+    const rules = this.#rules;
+    const rule = found.rule;
+    const end = this.#groups[found.groups + 1];
+    const names = this.#named(
+      stack.content[stack.top],
+      rules.nameList[rule],
+      rules.name(rule),
+      found,
+    );
+    stack.push(rule, at, anchor, end === this.#text.length, names, names);
+    this.#captures(found, rules.beginCaptures[rule], stack.top, isFirst);
+    this.#emit(names, end);
+    if (rules.kind[rule] === MATCH) {
+      return;
+    }
+    stack.setContent(
+      this.#named(names, rules.contentNameList[rule], rules.contentName(rule), found),
+    );
+    if (rules.end[rule] === NO_PATTERN) {
+      const source = withBackReferences(rules.endSource[rule], (g) => this.#groupText(found, g));
+      this.#spend((source.length >> 4) as i64);
+      stack.end[stack.top] = rules.pool.add(source);
+    }
+  }
+
+  /** The scopes `row` with those of a name on them. */
+  #named(row: i32, list: i32, name: string, found: Found): i32 {
+    const scopes = this.#scopes;
+    let r = row;
+    if (list === HAS_GROUPS) {
+      const text = withGroups(name, (g) => this.#groupText(found, g));
+      const names = text.split(" ");
+      this.#spend(((text.length >> 4) + names.length) as i64);
+      for (const n of names) {
+        r = scopes.push(r, scopes.nameId(n));
+      }
+    } else if (list !== NO_NAME) {
+      const lists = this.#rules.nameLists;
+      if (lists[list] > MANY) {
+        this.#spend(lists[list] as i64);
+      }
+      for (let i: i32 = 1; i <= lists[list]; i++) {
+        r = scopes.push(r, lists[list + i]);
+      }
+    }
+    return r;
+  }
+
+  #groupText(found: Found, group: i32): string | null {
+    if (group >= found.count) {
+      return null;
+    }
+    const start = this.#groups[found.groups + 2 * group];
+    const end = this.#groups[found.groups + 2 * group + 1];
+    return end <= start ? "" : utf8Substring(this.#line, start as usize, end as usize);
+  }
+
+  /** Names the groups of a match as `list` says. `depth` is the rule on the stack whose text they are. */
+  #captures(found: Found, list: i32, depth: i32, isFirst: bool): void {
+    const rules = this.#rules;
+    const count = Math.min(rules.lists[list], found.count) as i32;
+    if (count === 0) {
+      return;
+    }
+    const groups = this.#groups;
+    const last = groups[found.groups + 1];
+    const base = this.stack.content[depth];
+    if (count > MANY) {
+      this.#spend(count as i64);
+    }
+    // The groups that are open, one in the other: their scopes, and where each ends.
+    const open: i32[] = [];
+    for (let i: i32 = 0; i < count; i++) {
+      const capture = rules.lists[list + 1 + i];
+      const start = groups[found.groups + 2 * i];
+      const end = groups[found.groups + 2 * i + 1];
+      if (capture === NO_RULE || start === end) {
+        continue;
+      }
+      if (start > last) {
+        break;
+      }
+      while (open.length > 0 && open[open.length - 1] <= start) {
+        this.#emit(open[open.length - 2], open[open.length - 1]);
+        open.truncate(open.length - 2);
+      }
+      const around = open.length > 0 ? open[open.length - 2] : base;
+      this.#emit(around, start);
+      if (rules.over[capture] !== NO_RULE) {
+        this.#over(found, capture, base, start, end, isFirst);
+      } else if (rules.nameList[capture] !== NO_NAME) {
+        open.push(this.#named(around, rules.nameList[capture], rules.name(capture), found), end);
+      }
+    }
+    while (open.length > 0) {
+      this.#emit(open[open.length - 2], open[open.length - 1]);
+      open.truncate(open.length - 2);
+    }
+  }
+
+  /** Reads the text of a group with rules of its own, as if the line ended with it. The line is left off where that is too deep. */
+  #over(found: Found, capture: i32, base: i32, start: i32, end: i32, isFirst: bool): void {
+    const rules = this.#rules;
+    const stack = this.stack;
+    // A copy of the stack is taken below.
+    this.#spend(READ_AGAIN + ((stack.top >> 2) as i64));
+    if (this.#depth >= DEEPEST) {
+      this.#matcher.fuel = -1;
+    }
+    if (this.#isOut) {
+      return;
+    }
+    const over = rules.over[capture];
+    const names = this.#named(base, rules.nameList[capture], rules.name(capture), found);
+    const content = this.#named(
+      names,
+      rules.contentNameList[capture],
+      rules.contentName(capture),
+      found,
+    );
+    const top = stack.top;
+    // A rule with an end of its own may end, and then what is below it on the stack changes.
+    const kept = rules.kind[over] === RULES || rules.kind[over] === MATCH ? null : stack.copy();
+    stack.push(over, start, -1, false, names, content);
+    const cut = rules.pool.cut(this.#text, start, end);
+    this.#depth++;
+    this.#read(start, -1, isFirst, found.groups + 2 * found.count);
+    this.#depth--;
+    this.#text.uncut(cut);
+    if (kept !== null) {
+      stack.restore(kept);
+    }
+    stack.top = top;
+  }
+}
