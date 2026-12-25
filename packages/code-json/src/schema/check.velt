@@ -5,6 +5,7 @@
 // alternative added is taken off it again when another one fits better.
 
 import { ARRAY, DIGITS, JsonTree, NONE, OBJECT, PROPERTY, TEXT } from "../syntax/tree";
+import { Budget } from "./budget";
 import { checkArray } from "./check-array";
 import { checkIf, checkListed, checkNot } from "./check-logic";
 import { checkObject } from "./check-object";
@@ -19,6 +20,7 @@ import {
   NOT_CONST,
   NOT_THAT,
   TOO_DEEP,
+  TOO_MUCH,
   WRONG_TYPE,
 } from "./found";
 import {
@@ -62,6 +64,8 @@ export type Looking = {
   readonly meets?: i64 | "all" | "colors";
   /** Whether formats are rules; when left out, the schema's draft says. */
   readonly formats?: bool;
+  /** How often a value is held against a rule at most: only tests say. */
+  readonly most?: i64;
 };
 
 export class Check {
@@ -76,8 +80,6 @@ export class Check {
   readonly formats: bool | null;
   /** For each name in the document its number in the schema, NONE for one that no rule names. */
   readonly names: i64[] = [];
-  /** The document has a key twice in an object. */
-  readonly doubles: bool;
   readonly #focus: i64;
   readonly #without: i64;
   readonly meets: i64 | "all" | "colors" | null;
@@ -94,6 +96,7 @@ export class Check {
   /** Nobody asks which rules are met. */
   quiet: i64 = 0;
   #tooDeep: bool = false;
+  readonly #budget: Budget;
   readonly #matching: Map<i64, bool> = new Map();
   readonly #memory: Memory = new Memory();
   /** Shared by all that only have a type, or nothing to say. */
@@ -108,7 +111,7 @@ export class Check {
     this.meets = looking.meets ?? null;
     this.formats = looking.formats ?? null;
     this.#bad.bad = true;
-    this.doubles = tree.errors.some((e) => e.code === "duplicateKey");
+    this.#budget = new Budget(tree.count, looking.most ?? null);
     for (const name of tree.names) {
       this.names.push(schema.names.get(name) ?? NONE);
     }
@@ -119,11 +122,22 @@ export class Check {
     if (this.tree.root >= 0 && this.schema.root >= 0) {
       const _ = this.check(this.tree.root, this.schema.root);
     }
+    if (this.#budget.isShort(this.found, this.met)) {
+      this.say(TOO_MUCH, this.tree.root, this.schema.root);
+    }
     return this;
   }
 
   say(what: i64, node: i64, rule: i64, which: i64 = NONE, more: i64 = NONE): void {
     this.found.push({ what, node, rule, which, more, values: NONE });
+    this.settle();
+  }
+
+  /** Outside of all choices what was found stays, whenever the run ends. (To be said after something was found, and after a choice.) */
+  settle(): void {
+    if (this.choices === 0 && this.quiet === 0) {
+      this.#budget.settle(this.found, this.met);
+    }
   }
 
   #meet(node: i64, rule: i64): void {
@@ -136,6 +150,7 @@ export class Check {
       (meets === "colors" ? this.schema.rules[rule].format.startsWith("color") : meets === node);
     if (wanted) {
       this.met.push({ node, rule, inverted: false });
+      this.settle();
     }
   }
 
@@ -156,6 +171,10 @@ export class Check {
 
   /** How `node` fits rule `id`. (What it gives is not to be changed: it may be shared.) */
   check(node: i64, id: i64): Fit {
+    if (!this.#budget.take()) {
+      this.#budget.end(this.found, this.met);
+      return this.good;
+    }
     const rule = this.schema.rules[id];
     if (
       node === this.#without ||
@@ -202,10 +221,14 @@ export class Check {
       return false;
     }
     const n = this.tree.number(node);
+    if (Number.isNaN(n)) {
+      // It breaks off: what it will be isn't known.
+      return true;
+    }
     // Since draft 6 a number like 1.0 is whole. One that is too large for an `f64` counts by how it is written.
     return Number.isInteger(n)
       ? rule.draft > DRAFT_4 || !this.tree.hasPoint(node)
-      : !Number.isFinite(n) && !Number.isNaN(n) && !this.tree.hasPoint(node);
+      : !Number.isFinite(n) && !this.tree.hasPoint(node);
   }
 
   #enter(node: i64, id: i64, rule: Rule, right: bool): Fit {
