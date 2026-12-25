@@ -28,6 +28,7 @@ import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
 import { shaderAt } from "./own";
 import { Memory } from "./memory";
+import { enlargeOptions, Small } from "./small";
 import { Mirror } from "./mirror";
 import { Mirrors, MirrorStats, noMirrors, samplesOf } from "./mirrors";
 import { Overlays } from "./overlays";
@@ -104,25 +105,6 @@ export type Stats = {
   /** What mirrors took besides, since the picture before. */
   mirrors: MirrorStats;
 };
-
-/** A finished picture smaller than its target. */
-class Small {
-  readonly texture: Texture;
-  readonly pipeline: Pipeline;
-  readonly bindings: Bindings;
-
-  constructor(width: i32, height: i32, format: i32) {
-    const use = TextureUse.Target | TextureUse.Sampled;
-    this.texture = Texture.create(width, height, format, use);
-    this.pipeline = Pipeline.render(ENLARGE_SHADER, enlargeOptions(format));
-    this.bindings = this.pipeline.bind(0, [this.texture]);
-  }
-
-  dispose(): void {
-    this.bindings.dispose();
-    this.texture.dispose();
-  }
-}
 
 /** Stages made in this program. */
 let stagesEver: i64 = 0;
@@ -268,10 +250,6 @@ function finishOptions(format: i32): PipelineOptions {
   return { format, blend: Blend.None, name: "scene3d/finish" };
 }
 
-function enlargeOptions(format: i32): PipelineOptions {
-  return { format, blend: Blend.None, name: "scene3d/enlarge" };
-}
-
 function skyOptions(samples: i32): PipelineOptions {
   return {
     format: Format.Rgba16f,
@@ -358,6 +336,8 @@ export class Renderer {
   #mirrors: Mirrors | null = null;
   /** and what draws that. */
   readonly #inner: Renderer[] = [];
+  /** It is one of these. */
+  #inMirror: bool = false;
   /** The mirror that this is the picture of. */
   #glass: Mirror | null = null;
 
@@ -513,9 +493,6 @@ export class Renderer {
     world.update();
     const [format, samples] = [this.#format, this.#samples];
     const kind = kindOf(world, camera ?? null);
-    // What a mirror shows has the finish of a linear renderer, and may be of another kind.
-    const [within, inside] = [samplesOf(world, samples), kindOf(world, null)];
-    const as = Format.Rgba16f;
     const [looks, casters] = [new Set<i64>(), new Set<i64>()];
     for (const b of world.batches.order) {
       const look = world.batches.look[b];
@@ -533,13 +510,6 @@ export class Renderer {
         : [];
     await Promise.all([
       ...[...looks].map((l) => aside(surfaceOf(l, samples, kind))),
-      ...within.flatMap(
-        (n) => [
-          ...[...looks].map((l) => aside(surfaceOf(l, n, inside))),
-          Pipeline.renderAsync(lastShader(n, true), finishOptions(as)),
-          preparePicture(),
-        ],
-      ),
       ...[...casters].map((l) => aside(casterOf(l))),
       ...plain.map((l) => aside(plainOf(l, samples))),
       ...(world.sky === null ? [] : prepareSurroundings()),
@@ -549,6 +519,9 @@ export class Renderer {
       ...(this.scale < 1.0 ? [Pipeline.renderAsync(ENLARGE_SHADER, enlargeOptions(format))] : []),
       ...(bloom ? prepareBloom(samples, finishOptions(format)) : []),
     ]);
+    // (One that draws what a mirror shows draws no mirrors in it.)
+    const within = this.#inMirror ? [] : samplesOf(world, samples);
+    await Promise.all(within.map((n) => this.#prepareWithin(world, n)));
     if (gpuLost()) {
       return;
     }
@@ -558,6 +531,30 @@ export class Renderer {
       ...[...casters].map((l) => kit.casters.prepare(l)),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
+  }
+
+  /** The same for `reflect` with this `mirror`. */
+  async prepareReflect(world: World, mirror: Mirror): Promise<void> {
+    await this.#prepareWithin(mirror.world ?? world, mirror.samples ?? this.#samples);
+  }
+
+  async #prepareWithin(world: World, samples: i32): Promise<void> {
+    await Promise.all([
+      Renderer.#within(this.#inner, samples, this.#unready).prepare(world),
+      preparePicture(),
+    ]);
+  }
+
+  /** Of `all`, what draws a mirror's picture with so many samples; a new one if there is none. */
+  static #within(all: Renderer[], samples: i32, unready: i32): Renderer {
+    const have = all.find((r) => r.#samples === samples);
+    if (have !== undefined) {
+      return have;
+    }
+    const made = new Renderer({ linear: true, samples, unready });
+    made.#inMirror = true;
+    all.push(made);
+    return made;
   }
 
   #ready(): Kit {
@@ -581,11 +578,7 @@ export class Renderer {
     const [inners, own, unready] = [this.#inner, this.#samples, this.#unready];
     const made = new Mirrors((told, world, camera, into, glass) => {
       const samples = told ?? own;
-      let inner = inners.find((r) => r.#samples === samples);
-      if (inner === undefined) {
-        inner = new Renderer({ linear: true, samples, unready });
-        inners.push(inner);
-      }
+      const inner = Renderer.#within(inners, samples, unready);
       inner.#into(world, camera, into, glass);
       const { draws, triangles, shadows, sent, waiting } = inner.stats;
       return { draws, triangles, shadows, sent, waiting };
