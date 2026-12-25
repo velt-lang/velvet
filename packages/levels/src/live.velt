@@ -1,7 +1,9 @@
 // levels (internal): `Live`, what is known of each thing of a level that changes while it is played, so that one change touches only
 // what depends on it.
 
-import { Crop, cropOf, Crops, Rows, sameRows } from "./crop";
+import { Beds, groupKey } from "./beds";
+import { ByDepth } from "./by-depth";
+import { Crops, Rows } from "./crop";
 import { Fields } from "./fields";
 import { Kind, Made } from "./kind";
 import { LeftOut } from "./left-out";
@@ -41,36 +43,6 @@ class Node {
   }
 }
 
-/** Things by how many they hang on, each once. */
-class ByDepth {
-  readonly rounds: string[][] = [];
-  readonly #known: Set<string> = new Set();
-
-  add(id: string, depth: i64): void {
-    if (this.#known.has(id)) {
-      return;
-    }
-    this.#known.add(id);
-    this.reach(depth);
-    this.rounds[depth].push(id);
-  }
-
-  /** There is a round for `depth`, maybe an empty one. */
-  reach(depth: i64): void {
-    while (this.rounds.length <= depth) {
-      this.rounds.push([]);
-    }
-  }
-}
-
-/** What was made of things that a line has sown, together with those that have lines, if there are any. */
-type SownMade = {
-  readonly made: Made;
-  readonly kind: string;
-  readonly depth: i64;
-  readonly turn: i64;
-};
-
 /** The things of a level with what was made of them. */
 export class Live<G> {
   readonly #level: Level;
@@ -81,15 +53,8 @@ export class Live<G> {
   #nodes: Map<string, Node> = new Map();
   /** The ids of things that are made together, by `groupOf`. */
   #groups: Map<string, string[]> = new Map();
-  readonly #fields: Fields;
-  /** What each line has sown, by its id; it stands there as long as the line does. */
-  readonly #crops: Map<string, Crop> = new Map();
-  /** What was made of it, by `groupKey`. */
-  readonly #sown: Map<string, SownMade> = new Map();
-  /** Groups for which something else is sown than what stands there, and how many things they hang on. */
-  readonly #stale: Map<string, i64> = new Map();
-  /** Why a group that was sown isn't there, where no thing with a line of its own says it. */
-  readonly #unsown: Map<string, readonly Wrong[]> = new Map();
+  /** What is sown. */
+  readonly #beds: Beds;
   /** All that should be there and isn't: tried again with each change. */
   readonly #missing: Set<string> = new Set();
   /** What went wrong when things were let go for the last change. */
@@ -107,10 +72,10 @@ export class Live<G> {
     ground: Ground | null,
   ) {
     this.#level = level;
-    this.#fields = fields;
     this.#kinds = kinds;
     this.#game = game;
     this.#places = new Places(ground);
+    this.#beds = new Beds(fields, this.#places);
     for (const k of kinds) {
       this.#byName.set(k.name, k);
     }
@@ -119,15 +84,10 @@ export class Live<G> {
   /** What is wrong with places, values and making, of all things, and how many are left out with another. */
   get wrong(): Wrong[] {
     const out: Wrong[] = [];
-    const unsown = [...this.#unsown.values()].flat();
     for (const node of this.#nodes.values()) {
       const { file, line, by } = node.line;
       const sowing =
-        node.line.kind === SOW && node.made != null
-          ? (this.#crops.get(node.line.id)?.wrong ?? []).concat(
-            unsown.filter((w) => w.id === node.line.id),
-          )
-          : [];
+        node.line.kind === SOW && node.made != null ? this.#beds.wrongOf(node.line.id) : [];
       for (const w of node.placing.concat(node.making).concat(sowing)) {
         // (Its line may have moved since.)
         out.push(
@@ -169,10 +129,7 @@ export class Live<G> {
         return why[why.length - 1].toString();
       }
     }
-    for (const why of this.#unsown.values()) {
-      return why[0].toString();
-    }
-    return "";
+    return this.#beds.trouble;
   }
 
   /** The line of `id` as it is in the game; null when there is no such thing, or none that could be made. */
@@ -237,7 +194,7 @@ export class Live<G> {
         node.line.parent !== old.line.parent
       ) {
         this.#kill(id, dead, seen);
-        const _ = this.#crops.delete(id);
+        this.#beds.forget(id);
         landed = landed || old.land;
       }
       if (node == null) {
@@ -260,7 +217,7 @@ export class Live<G> {
         node.made == null ||
         node.line.stands !== old.line.stands ||
         !same(node.line, old.line) ||
-        (node.line.kind === SOW && this.#fields.of(id) !== this.#crops.get(id)?.from)
+        (node.line.kind === SOW && this.#beds.isOther(id))
       ) {
         dirty.push(id);
       } else {
@@ -290,20 +247,17 @@ export class Live<G> {
     }
     seen.add(made);
     dead.push(made);
-    if (made.sown > 0) {
-      for (const [key, s] of [...this.#sown]) {
-        if (s.made === made) {
-          const _ = this.#sown.delete(key);
-          this.#stale.set(key, s.depth);
-          this.#other.add(s.kind);
-        }
-      }
+    const bed = made.sown > 0 ? this.#beds.end(made) : null;
+    if (bed != null) {
+      this.#other.add(bed.kind);
     }
     for (const s of made.stands) {
       const one = this.#nodes.get(s.line.id);
       if (one != null) {
         if (one.line.kind === SOW) {
-          this.#uproot(one, this.#crops.get(s.line.id), dead, seen);
+          for (const name of this.#beds.kindsOf(s.line.id)) {
+            this.#unroot(name, one.depth, dead, seen);
+          }
         }
         one.made = null;
         this.#other.add(one.line.kind);
@@ -316,54 +270,27 @@ export class Live<G> {
     }
   }
 
-  /** What `crop` of the line `node` has sown can't stay as it is, nor what was made with it. */
-  #uproot(node: Node, crop: Crop | undefined, dead: Made[], seen: Set<Made>): void {
-    for (const name of crop?.rows.keys() ?? []) {
-      this.#unroot(groupKey(false, node.depth, name), node.depth, dead, seen);
+  /** What was made together, if anything was, can't stay as it is. */
+  #unroot(name: string, depth: i64, dead: Made[], seen: Set<Made>): void {
+    const key = groupKey(false, depth, name);
+    this.#beds.mark(key, depth);
+    const bed = this.#beds.at(key);
+    if (bed != null) {
+      this.#end(bed.made, dead, seen);
     }
-  }
-
-  #unroot(key: string, depth: i64, dead: Made[], seen: Set<Made>): void {
-    this.#stale.set(key, depth);
-    const sown = this.#sown.get(key);
-    if (sown != null) {
-      this.#end(sown.made, dead, seen);
-    }
-  }
-
-  /** The line `id` has another rule, another place, or other land under it: what it sows now, and which kinds that is other for. */
-  #sowAgain(id: string, dead: Made[], seen: Set<Made>): bool {
-    const node = this.#nodes.get(id);
-    if (node == null) {
-      return false;
-    }
-    const old = this.#crops.get(id);
-    const crop = cropOf(node.line, this.#fields, this.#places);
-    this.#crops.set(id, crop);
-    let other = false;
-    const names = new Set<string>([...(old?.rows.keys() ?? [])].concat([...crop.rows.keys()]));
-    for (const name of names) {
-      if (!sameRows(old?.rows.get(name) ?? null, crop.rows.get(name) ?? null)) {
-        other = true;
-        this.#unroot(groupKey(false, node.depth, name), node.depth, dead, seen);
-      }
-    }
-    return other;
   }
 
   /** What stands sown in a group now: of lines that are there, in their order. */
   #rowsOf(name: string, depth: i64): Rows[] {
     const sowers: Node[] = [];
-    for (const [id, crop] of this.#crops) {
+    for (const id of this.#beds.lines) {
       const node = this.#nodes.get(id);
-      if (node != null && node.made != null && node.depth === depth && crop.rows.has(name)) {
+      if (node != null && node.made != null && node.depth === depth) {
         sowers.push(node);
       }
     }
-    return sowers.toSorted((a, b) => (a.index - b.index) as f64).flatMap((n) => {
-      const rows = this.#crops.get(n.line.id)?.rows.get(name);
-      return rows == null ? [] : [rows];
-    });
+    const inTurn = sowers.toSorted((a, b) => (a.index - b.index) as f64);
+    return this.#beds.rowsOf(name, inTurn.map((n) => n.line.id));
   }
 
   /** The how many-th change this is. */
@@ -414,7 +341,7 @@ export class Live<G> {
         this.#kill(id, dead, seen);
       }
     }
-    for (const s of [...this.#sown.values()]) {
+    for (const s of this.#beds.all) {
       if (asking.has(s.kind) && s.turn !== this.#turn) {
         this.#end(s.made, dead, seen);
       }
@@ -476,7 +403,11 @@ export class Live<G> {
       }
     }
     for (const id of sowing) {
-      other = this.#sowAgain(id, dead, seen) || other;
+      const node = this.#nodes.get(id);
+      for (const name of node == null ? [] : this.#beds.sowAgain(node.line)) {
+        other = true;
+        this.#unroot(name, node?.depth ?? 0, dead, seen);
+      }
     }
     this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
     return this.#make(land) || other;
@@ -515,7 +446,7 @@ export class Live<G> {
       for (const kind of kinds) {
         const nodes = this.#ready(todo.rounds[depth], kind.name);
         const key = groupKey(land, depth, kind.name);
-        const stale = kind.together && this.#stale.delete(key);
+        const stale = kind.together && this.#beds.unmark(key);
         if (nodes.length === 0 && !stale) {
           continue;
         }
@@ -524,8 +455,8 @@ export class Live<G> {
           if (kind.name === SOW) {
             // They stand there now, and what they sow comes with the kinds after this one.
             for (const node of nodes) {
-              for (const name of this.#crops.get(node.line.id)?.rows.keys() ?? []) {
-                this.#stale.set(groupKey(false, depth, name), depth);
+              for (const name of this.#beds.kindsOf(node.line.id)) {
+                this.#beds.mark(groupKey(false, depth, name), depth);
               }
             }
           }
@@ -536,14 +467,14 @@ export class Live<G> {
           for (const mate of mates) {
             this.#kill(mate, dead, seen);
           }
-          const sown = this.#sown.get(key);
+          const sown = this.#beds.at(key);
           if (sown != null) {
             this.#end(sown.made, dead, seen);
           }
           this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
           this.#gather(todo, land);
-          const _ = this.#stale.delete(key);
-          const _ = this.#unsown.delete(key);
+          const _ = this.#beds.unmark(key);
+          this.#beds.tell(key, []);
           const rows = land ? [] : this.#rowsOf(kind.name, depth);
           any = this.#makeOf(kind.name, this.#ready(mates, kind.name), rows, depth) || any;
         }
@@ -569,7 +500,7 @@ export class Live<G> {
       }
     }
     if (!land) {
-      for (const depth of this.#stale.values()) {
+      for (const depth of this.#beds.depths) {
         todo.reach(depth);
       }
     }
@@ -632,7 +563,7 @@ export class Live<G> {
     for (const m of this.#level.take(made, left, told)) {
       any = true;
       if (m.sown > 0) {
-        this.#sown.set(key, { made: m, kind: name, depth, turn: this.#turn });
+        this.#beds.set(key, { made: m, kind: name, depth, turn: this.#turn });
       }
       for (let i: i64 = 0; i < m.stands.length; i++) {
         const { id } = m.stands[i].line;
@@ -648,9 +579,8 @@ export class Live<G> {
     if (any) {
       this.#other.add(name);
     }
-    const sownWrong = told.list.filter((w) => rows.some((r) => r.line.id === w.id));
-    if (sownWrong.length > 0) {
-      this.#unsown.set(key, sownWrong);
+    if (rows.length > 0) {
+      this.#beds.tell(key, told.list.filter((w) => rows.some((r) => r.line.id === w.id)));
     }
     for (const node of nodes) {
       node.refused = node.made == null;
@@ -660,13 +590,9 @@ export class Live<G> {
   }
 }
 
-/** What is made together: things of a kind that hang equally deep. */
+/** What is made together with `node`. */
 function groupOf(node: Node): string {
   return groupKey(node.land, node.depth, node.line.kind);
-}
-
-function groupKey(land: bool, depth: i64, kind: string): string {
-  return `${land ? "land" : "rest"} ${depth} ${kind}`;
 }
 
 /** Whether two lines say the same of one thing, wherever they stand in their files. */
