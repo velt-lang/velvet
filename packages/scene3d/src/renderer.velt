@@ -26,7 +26,9 @@ import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Drawn, Sight } from "./drawn";
 import { Chain, Effect } from "./effect";
+import { nameOf } from "./formats";
 import { Kept } from "./kept";
+import { Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn, used } from "./material";
 import { castsOwn, shaderAt } from "./own";
@@ -87,6 +89,8 @@ export type RendererOptions = {
   linear?: bool;
   /** Keeps how far away everything is, for a pass of yours after the picture: `Renderer.depth`. Costs nothing if not. */
   keepDepth?: bool;
+  /** How many pixels a fine model (`Geometry.fine`) may be from where its source is: 1 without it. More is faster. */
+  fineError?: f64;
 };
 
 /** What the last `render` did. */
@@ -365,6 +369,14 @@ type Step = {
   count: i32;
 };
 
+const NO_PART = {
+  indices: 0 as i32,
+  index: 0 as i32,
+  corner: 0 as i32,
+  first: 0 as i32,
+  count: 0 as i32,
+};
+
 /** What a thing that draws itself is told, with what it stands on. */
 class Seeing extends Sight {
   view: View;
@@ -438,6 +450,9 @@ export class Renderer {
   /** Of the last picture, if its depth is kept. */
   #kept: Stage | null = null;
   #unready: i32;
+  /** `RendererOptions.fineError`: change it as you like. */
+  fineError: f64;
+  readonly #runs: Runs = new Runs();
   #kit: Kit | null = null;
   #frame: i64 = 0;
   /** The same one for all, so that a picture takes no memory. */
@@ -457,6 +472,7 @@ export class Renderer {
     this.#unready = options.unready ?? Unready.Wait;
     this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
+    this.fineError = options.fineError ?? 1.0;
     if (this.#samples !== 1 && this.#samples !== 4) {
       throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
     }
@@ -503,7 +519,7 @@ export class Renderer {
     const sky = world.background === null ? around : null;
     const stage = this.#stage(kit, target, world.reads || this.#keepDepth);
     this.#kept = this.#keepDepth ? stage : null;
-    view.prepare(target, stage.light, memory, sky);
+    view.prepare(target, stage.light, memory, sky, within(this.fineError, 0.0, 1e6));
     this.#gather(kit, world, view, memory, stage);
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
@@ -782,28 +798,25 @@ export class Renderer {
         shader === null
           ? null
           : memory.own((look & Look.Own) !== 0 ? material : null, shader, ownGroup, pipeline);
-      const [page, indices, index, corner] = [
-        spot.page,
-        spot.indices as i32,
-        spot.index as i32,
-        spot.corner as i32,
-      ];
-      if (n === (steps.length as i64)) {
-        steps.push({
-          pipeline,
-          frame,
-          page,
-          corners,
-          images,
-          own,
-          ownGroup,
-          indices,
-          index,
-          corner,
-          first,
-          count,
-        });
+      const [page, corner] = [spot.page, spot.corner as i32];
+      const runs = this.#runs;
+      runs.clear();
+      const levels = geometry.levels;
+      if (levels === null) {
+        runs.add(0, spot.indices as i32, first, count);
       } else {
+        // Each object has pieces of its own.
+        for (let k = first; k < first + count; k++) {
+          const place = world.matrix(world.objectAt(list.seen[k] as i32));
+          levels.choose(place, seenBy.glance, k, runs);
+        }
+      }
+      for (let k: i64 = 0; k < runs.length; k++) {
+        const [index, indices] = [spot.index as i32 + runs.from[k], runs.count[k]];
+        const [begin, objects] = [runs.first[k], runs.objects[k]];
+        if (n === (steps.length as i64)) {
+          steps.push({ ...{ pipeline, frame, page, corners, images, own, ownGroup }, ...NO_PART });
+        }
         const s = steps[n];
         s.pipeline = pipeline;
         s.frame = frame;
@@ -815,12 +828,12 @@ export class Renderer {
         s.indices = indices;
         s.index = index;
         s.corner = corner;
-        s.first = first;
-        s.count = count;
+        s.first = begin;
+        s.count = objects;
+        n += 1;
       }
-      n += 1;
-      solid += i < list.solid * DRAW ? 1 : 0;
-      triangles += geometry.triangles * (count as i64);
+      solid = i < list.solid * DRAW ? n : solid;
+      triangles += runs.triangles;
     }
     return { steps: n, solid, triangles };
   }
@@ -937,22 +950,6 @@ export class Renderer {
   [Symbol.dispose](): void {
     this.dispose();
   }
-}
-
-/** A format as it is written. */
-function nameOf(format: i32): string {
-  for (const [name, f] of [
-    ["Bgra8", Format.Bgra8],
-    ["Rgba8", Format.Rgba8],
-    ["Bgra8Srgb", Format.Bgra8Srgb],
-    ["Rgba8Srgb", Format.Rgba8Srgb],
-    ["Rgba16f", Format.Rgba16f],
-  ] as [string, i32][]) {
-    if (f === format) {
-      return `Format.${name}`;
-    }
-  }
-  return `format ${format}`;
 }
 
 function memoryOf(world: World): Memory {
