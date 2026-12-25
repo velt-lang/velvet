@@ -28,7 +28,7 @@ import { Holds, Kept, letGo } from "./kept";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
 import { shaderAt } from "./own";
-import { Memory } from "./memory";
+import { Memory, memoryOf } from "./memory";
 import { Mirror } from "./mirror";
 import { Mirrors, MirrorStats, noMirrors, shownIn } from "./mirrors";
 import { nameOf } from "./formats";
@@ -41,6 +41,7 @@ import { ShadowMap } from "./shadows";
 import { Page } from "./store";
 import {
   aside,
+  Casters,
   casterLook,
   casterOf,
   Kind,
@@ -221,7 +222,7 @@ class Kit {
   readonly finish: Pipeline;
   readonly sky: Pipeline;
   readonly surfaces: Surfaces;
-  readonly casters: Pipelines = new Pipelines(casterOf);
+  readonly casters: Casters = new Casters();
   readonly plain: Pipelines;
   readonly views: Kept<View> = new Kept<View>(letGo);
   readonly stages: Kept<Stage> = new Kept<Stage>(letGo);
@@ -464,8 +465,8 @@ export class Renderer {
       this.#reflecting().showAll(world, camera, view, stage.light.width, stage.light.height);
     }
     this.#glass = glass?.mirror ?? null;
-    const kind = kindOf(world, camera);
-    const plan = this.#plan(kit, world, view.list, memory, view, kind);
+    view.list.check(world);
+    const plan = this.#plan(kit, world, view.list, memory, view, kindOf(world, camera));
     this.stats.draws = plan.steps;
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
@@ -522,7 +523,7 @@ export class Renderer {
     await Promise.all([
       ...[...looks].map((l) => aside(surfaceOf(l, samples, kind))),
       ...(mirrored ? [...looks].map((l) => aside(surfaceOf(l, samples, kind | Kind.Cut))) : []),
-      ...[...casters].map((l) => aside(casterOf(l))),
+      ...[...casters].map((l) => aside(casterOf(l, kind))),
       ...plain.map((l) => aside(plainOf(l, samples))),
       ...(world.sky === null ? [] : prepareSurroundings()),
       Pipeline.renderAsync(lastShader(samples, this.#linear), finishOptions(format)),
@@ -536,9 +537,9 @@ export class Renderer {
     }
     const kit = this.#ready();
     await Promise.all([
-      ...[...looks].map((l) => kit.surfaces.of(kind).prepare(l)),
-      ...(mirrored ? [...looks].map((l) => kit.surfaces.of(kind | Kind.Cut).prepare(l)) : []),
-      ...[...casters].map((l) => kit.casters.prepare(l)),
+      ...[...looks].map((l) => kit.surfaces.of(l, kind).prepare(l)),
+      ...(mirrored ? [...looks].map((l) => kit.surfaces.of(l, kind | Kind.Cut).prepare(l)) : []),
+      ...[...casters].map((l) => kit.casters.of(l, kind).prepare(l)),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
   }
@@ -665,7 +666,7 @@ export class Renderer {
       return;
     }
     const waiting = this.stats.waiting;
-    const { steps } = this.#plan(kit, world, map.list, memory, map, 0);
+    const { steps } = this.#plan(kit, world, map.list, memory, map, kindOf(world, null));
     const pass = this.#begin({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
     this.#run(pass, this.#steps, 0, steps);
     pass.end();
@@ -690,9 +691,6 @@ export class Renderer {
     let triangles: i64 = 0;
     const wait = this.#unready === Unready.Wait;
     const caster = seenBy instanceof ShadowMap;
-    const usual = caster ? kit.casters : kit.surfaces.of(kind);
-    // (For what reaches through a mirror; else none asks for it.)
-    const cutting = this.#glass === null || caster ? usual : kit.surfaces.of(kind | Kind.Cut);
     for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
       const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
       const geometry = world.geometries.items[batches.geometry[b]];
@@ -702,7 +700,10 @@ export class Renderer {
       const look = batches.look[b];
       const cut = list.cut[i / DRAW];
       const drawn = caster ? casterLook(look) : look;
-      let pipeline = (cut ? cutting : usual).get(drawn, wait);
+      // (What reaches through a mirror is cut at it; nothing else asks for that kind.)
+      const kindHere = cut && !caster && this.#glass !== null ? kind | Kind.Cut : kind;
+      const made = caster ? kit.casters.of(drawn, kind) : kit.surfaces.of(drawn, kindHere);
+      let pipeline = made.get(drawn, wait);
       let plain = false;
       if (pipeline === null) {
         this.stats.waiting += 1;
@@ -714,7 +715,7 @@ export class Renderer {
           continue;
         }
       }
-      const m = batches.images[b];
+      const m = batches.material[b];
       const worn =
         (drawn & Look.Glass) !== 0 && m >= 0 ? world.materials.items[m]?.mirror ?? null : null;
       if (worn !== null && worn === this.#glass) {
@@ -742,7 +743,7 @@ export class Renderer {
               : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
       const corners = spot.page.bindings(pipeline, bent);
       const images =
-        material === null || !mapped ? null : memory.images(material, pipeline, caster);
+        plain || !mapped ? null : memory.images(world.images, batches.pages[b], pipeline, caster);
       const own =
         shader === null
           ? null
@@ -906,15 +907,4 @@ export class Renderer {
   [Symbol.dispose](): void {
     this.dispose();
   }
-}
-
-function memoryOf(world: World): Memory {
-  const have = world.memory;
-  if (have !== null && have.device === gpuGeneration()) {
-    return have;
-  }
-  have?.dispose();
-  const made = new Memory(world);
-  world.memory = made;
-  return made;
 }

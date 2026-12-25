@@ -1,9 +1,10 @@
 // scene3d (internal): `World`, the objects.
 
 import { Box3, Mat4, ONE, Quat, Ray, UP, Vec3, Vec4, ZERO } from "velvet-math";
-import { inline } from "velt/compiler";
 import { f32x4 } from "velt/simd";
 import { Batches } from "./batches";
+import { Images } from "./images";
+import { larger, row, stretchOf } from "./rows";
 import { lastChange } from "./changes";
 import { Color } from "./color";
 import { Fog } from "./fog";
@@ -11,7 +12,7 @@ import { Drawers } from "./drawers";
 import { Drawn } from "./drawn";
 import { Geometry } from "./geometry";
 import { Light, LIGHT } from "./light";
-import { Look, Material, MATERIAL } from "./material";
+import { Look, Material, MATERIAL, plain } from "./material";
 import { VALUES } from "./own";
 import { Memory } from "./memory";
 import { CastsShadow, Object3D, ObjectOptions } from "./object";
@@ -99,6 +100,8 @@ export class World {
   /** Each object's batch, or -1. */
   readonly batch: i32[] = [];
   readonly batches: Batches = new Batches();
+  /** The images of its materials, by number. */
+  readonly images: Images = new Images();
   readonly geometries: Shared<Geometry> = new Shared<Geometry>();
   readonly materials: Shared<Material> = new Shared<Material>();
   readonly materialData: f32[] = [];
@@ -547,6 +550,14 @@ export class World {
 
   /** Works out where everything is that moved. The renderer does it; again costs nothing. */
   update(): void {
+    if (this.images.stale) {
+      this.images.forget(false);
+      this.version += 1; // (Whoever keeps a list of what is in sight makes it anew.)
+      for (let n: i32 = 0; n < (this.materials.items.length as i32); n++) {
+        this.#read(n);
+      }
+      this.#sortAll();
+    }
     this.#look();
     const moved = this.#moved;
     this.#worked = 0;
@@ -580,9 +591,9 @@ export class World {
 
   /** Frees its memory on the GPU, as the last use of it does; drawn again, it gets new. */
   [Symbol.dispose](): void {
-    const memory = this.memory;
+    this.memory?.dispose();
     this.memory = null;
-    memory?.dispose();
+    this.images.forget(true);
   }
 
   /** The slot of `object`; throws when it isn't here. */
@@ -907,6 +918,9 @@ export class World {
     const [g, m] = [this.#geometry[s], this.#material[s]];
     if (m >= 0) {
       this.materials.drop(m);
+      if (this.materials.items[m] === null) {
+        this.images.drop(m);
+      }
       this.#material[s] = -1;
     }
     if (g >= 0) {
@@ -944,11 +958,22 @@ export class World {
     this.#read(n);
   }
 
+  #sortAll(): void {
+    for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
+      if (this.batch[s] >= 0) {
+        this.#sort(s);
+      }
+    }
+  }
+
   /** Takes a material's numbers over. */
   #read(n: i32): void {
     const m = this.materials.items[n];
     if (m !== null) {
       m.write(this.materialData, (n as i64) * MATERIAL);
+      if (!this.images.take(n, m, this.materialData)) {
+        this.#sortAll();
+      }
       this.#versions[n] = m.version;
       this.#looks[n] = m.look;
       this.#reaches[n] = m.reach as f32;
@@ -983,7 +1008,7 @@ export class World {
     const over = hangs ? this.skins.mirrored[this.#skin[s]] : (this.#state[s] & Is.Mirrored) !== 0;
     const mirrored = over ? Look.Mirrored : 0;
     const look = (hangs ? this.#looks[m] & ~Look.Glass | Look.Bones : this.#looks[m]) | mirrored;
-    const now = this.batches.use(g, look, m);
+    const now = this.batches.use(g, look, m, this.images.setOf(m));
     if (this.batch[s] >= 0) {
       this.batches.drop(this.batch[s]);
     }
@@ -1012,20 +1037,25 @@ export class World {
         continue;
       }
       if (m.version !== this.#versions[n]) {
-        const look = this.#looks[n];
+        const [look, set] = [this.#looks[n], this.images.setOf(n)];
         this.#read(n);
-        turned = turned || look !== this.#looks[n];
+        turned = turned || look !== this.#looks[n] || set !== this.images.setOf(n);
       } else if (m.valuesVersion !== this.#valuesVersions[n]) {
         this.#readValues(n, m);
       }
     }
     if (turned) {
       this.version += 1;
-      const { look } = this.batches;
+      const { look, pages } = this.batches;
       for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
         const b = this.batch[s];
+        const m = this.#material[s];
         if (
-          b >= 0 && (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[this.#material[s]]
+          b >= 0 &&
+          (
+            (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[m] ||
+            ((look[b] & Look.Maps) !== 0 && pages[b] !== this.images.setOf(m))
+          )
         ) {
           this.#sort(s);
           // (A shader may reach farther than the one before.)
@@ -1216,42 +1246,4 @@ export class World {
     shone.length = (many * SHONE) as f64;
     this.lightVersion += 1;
   }
-}
-
-/** The larger of two sizes, whatever their signs; NaN if the second is. */
-function larger(a: f32, b: f32): f32 {
-  const [x, y] = [a < 0.0 ? -a : a, b < 0.0 ? -b : b];
-  return x > y ? x : y;
-}
-
-/** The most a matrix can stretch anything: exact when its axes are at right angles, else a little more. */
-function stretchOf(m: readonly f32[], o: i64): f32 {
-  const [ax, ay, az] = [m[o], m[o + 4], m[o + 8]];
-  const [bx, by, bz] = [m[o + 1], m[o + 5], m[o + 9]];
-  const [cx, cy, cz] = [m[o + 2], m[o + 6], m[o + 10]];
-  const ab = Math.abs((ax * bx + ay * by + az * bz) as f64);
-  const ac = Math.abs((ax * cx + ay * cy + az * cz) as f64);
-  const bc = Math.abs((bx * cx + by * cy + bz * cz) as f64);
-  const a = (ax * ax + ay * ay + az * az) as f64 + ab + ac;
-  const b = (bx * bx + by * by + bz * bz) as f64 + ab + bc;
-  const c = (cx * cx + cy * cy + cz * cz) as f64 + ac + bc;
-  return Math.sqrt(Math.max(a, b, c)) as f32;
-}
-
-let plainOne: Material | null = null;
-
-/** What an object without a material has: shared by all worlds, so nobody gets hold of it. */
-function plain(): Material {
-  const have = plainOne;
-  if (have !== null) {
-    return have;
-  }
-  const made = new Material();
-  plainOne = made;
-  return made;
-}
-
-@inline("always")
-function row(x: f32, y: f32, z: f32, w: f32): f32x4 {
-  return f32x4.splat(x).withLane(1, y).withLane(2, z).withLane(3, w);
 }

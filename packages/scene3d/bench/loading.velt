@@ -1,0 +1,79 @@
+// bench/loading: how long the program's thread is kept while a file with many images is loaded, and by what (docs/epics/E8-3d.md).
+// From the root:
+//   scripts/limit.pl 200 velt run --release --backend cranelift packages/scene3d/bench/loading.velt [images] [side]
+// A timer asks for its turn all the time; the longest it waits is what a picture may come late.
+
+import { mkdirSync, removeSync, writeFile } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { encodePng } from "velvet-golden";
+import { adapterName, waitForGpu } from "velvet-gpu";
+import { imageMemory, loadGltf, parseGltf } from "../src/lib";
+import { Making } from "../tests/making";
+
+const COUNT = parseInt(process.argv[2] ?? "24") as i64;
+const SIDE = parseInt(process.argv[3] ?? "1024") as i64;
+
+function file(): u8[] {
+  const m = new Making();
+  m.floats("VEC3", 3, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+  const numbers = Array.from({ length: COUNT }, (_, i) => i as i64);
+  const images = numbers.map((n) => {
+    const pixels = new Array<u8>(SIDE * SIDE * 4).fill(255);
+    for (let i: i64 = 0; i < SIDE * SIDE; i++) {
+      pixels[i * 4] = (i / SIDE + n * 8) as u8;
+      pixels[i * 4 + 1] = (i % SIDE) as u8;
+    }
+    const png = encodePng({ width: SIDE, height: SIDE, pixels });
+    return `{"bufferView":${m.piece(png)},"mimeType":"image/png"}`;
+  });
+  const all = (f: (n: i64) => string): string => numbers.map((n) => f(n)).join();
+  return m.glb(
+    `"images":[${images.join()}],"textures":[${all((n) => `{"source":${n}}`)}],` +
+      `"materials":[${all((n) => `{"normalTexture":{"index":${n}}}`)}],` +
+      `"meshes":[{"primitives":[${all((n) => `{"attributes":{"POSITION":0},"material":${n}}`)}]}],` +
+      '"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}]',
+  );
+}
+
+/** The waits of a timer that is asked for again and again, in ms, longest first, until `stop`. */
+class Waits {
+  readonly all: f64[] = [];
+  on: bool = true;
+
+  async run(): Promise<void> {
+    let last = performance.now();
+    while (this.on) {
+      await new Promise<void>((done) => setTimeout(done, 1));
+      const now = performance.now();
+      this.all.push(now - last);
+      last = now;
+    }
+    this.all.sort((a, b) => b - a);
+  }
+}
+
+const folder = `${tmpdir()}/velvet-loading-${pid()}`;
+mkdirSync(folder);
+const bytes = file();
+await writeFile(`${folder}/a.glb`, bytes);
+console.log(`${adapterName()}: ${COUNT} images of ${SIDE} x ${SIDE}`);
+for (let round = 0; round < 3; round++) {
+  const waits = new Waits();
+  const waiting = waits.run();
+  const from = performance.now();
+  const model = await loadGltf(`${folder}/a.glb`);
+  const took = performance.now() - from;
+  waits.on = false;
+  await waiting;
+  const held = (imageMemory.held as f64) / 1048576.0;
+  const longest = waits.all.slice(0, 4).map((w) => w.toFixed(1)).join(", ");
+  console.log(`loadGltf ${took.toFixed(0)} ms, ${held.toFixed(1)} MB; longest waits ${longest} ms`);
+  model.disposeImages();
+  waitForGpu();
+}
+const from = performance.now();
+const model = parseGltf(bytes);
+console.log(`parseGltf, all at once: ${(performance.now() - from).toFixed(0)} ms`);
+model.disposeImages();
+removeSync(folder, { recursive: true });

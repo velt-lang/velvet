@@ -1,0 +1,182 @@
+// scene3d (internal): `Filled`, a glTF file's images on the card: each a layer (layers.velt), all at once or some with each picture.
+
+import { Format, generateMips, submit, Texture } from "velvet-gpu";
+import { LayerKind, takeLayer } from "../layers";
+import { turnFor } from "./pace";
+import { Images } from "./pictures";
+
+/** Bytes that are written at a time, but whole rows. */
+const BAND: i64 = 1 << 20;
+/** What an image counts for in a turn beside its bytes, however small it is. */
+const EACH: i64 = 1 << 16;
+
+/** An image, and whether it is a colour. */
+export type Want = { readonly image: i64; readonly isColor: bool };
+
+export class Filled {
+  readonly #images: Images;
+  /** What will be asked for: of those with the same bytes the first. */
+  readonly #wanted: Map<string, Want> = new Map<string, Want>();
+  readonly #made: Map<string, Texture> = new Map<string, Texture>();
+  /** Those with all their pixels. */
+  readonly #whole: Set<string> = new Set<string>();
+  /** `aside` was through: what isn't there now has no room. */
+  #tried: bool = false;
+  #over: bool = false;
+
+  /** `wanted`: as the file has them. */
+  constructor(images: Images, wanted: readonly Want[]) {
+    this.#images = images;
+    for (const w of wanted) {
+      const first: Want = { image: images.first(w.image), isColor: w.isColor };
+      this.#wanted.set(keyOf(first), first);
+    }
+  }
+
+  /** Those that are on the card, each once. */
+  all(): Texture[] {
+    return [...this.#made.values()];
+  }
+
+  /** Lets go of all, and makes no more: `aside` ends before its next piece. */
+  dispose(): void {
+    this.#over = true;
+    for (const [key, t] of this.#made) {
+      // (What is being written is `aside`'s.)
+      if (this.#whole.has(key)) {
+        t.dispose();
+      }
+    }
+  }
+
+  /** Bytes of pixels in the program's memory. */
+  get kept(): i64 {
+    return this.#images.kept;
+  }
+
+  /** The program's memory of the file goes, but for the pixels of what isn't on the card. */
+  leaveFile(): void {
+    this.#images.leaveFile();
+  }
+
+  /**
+   * The texture of `w`; null: there was no room for it. Made now, all of it, if nothing was made `aside`. `where`: who asks, for an
+   * error.
+   */
+  get(w: Want, where: string): Texture | null {
+    const key = keyOf(w);
+    const have = this.#whole.has(key) ? this.#made.get(key) : undefined;
+    if (have !== undefined || this.#tried) {
+      return have ?? null;
+    }
+    const { height } = this.#images.get(w.image, where);
+    const made = this.#take(w, where);
+    if (made !== null) {
+      try {
+        this.#write(w, made, 0, height);
+        this.#finish(w, made);
+      } catch (e) {
+        this.#drop(w, made);
+        throw e;
+      }
+    }
+    return made;
+  }
+
+  /**
+   * Makes all that aren't there and that there is room for, some with each picture. Their pixels are there already. `then` is told of
+   * each as soon as it is whole.
+   */
+  async aside(then: (w: Want, t: Texture) => void): Promise<void> {
+    for (const w of [...this.#wanted.values()]) {
+      const made = this.#over || this.#made.has(keyOf(w)) ? null : this.#take(w, "a texture");
+      if (made === null) {
+        continue;
+      }
+      try {
+        await this.#fill(w, made);
+      } catch (e) {
+        // (The card is lost, say: whoever asks again begins anew with this one.)
+        this.#drop(w, made);
+        throw e;
+      }
+      if (this.#over) {
+        this.#drop(w, made);
+        return;
+      }
+      then(w, made);
+    }
+    this.#tried = true;
+  }
+
+  async #fill(w: Want, made: Texture): Promise<void> {
+    const { width, height } = this.#images.get(w.image, "a texture");
+    const rows = BAND / (width * 4) > 0 ? BAND / (width * 4) : 1;
+    for (let y: i64 = 0; y < height; y += rows) {
+      const count = rows < height - y ? rows : height - y;
+      await turnFor(count * width * 4);
+      if (this.#over) {
+        return;
+      }
+      this.#write(w, made, y, count);
+    }
+    // The smaller sizes read all of it once more.
+    await turnFor(EACH + width * height * 4);
+    if (!this.#over) {
+      this.#finish(w, made);
+    }
+  }
+
+  #drop(w: Want, made: Texture): void {
+    this.#made.delete(keyOf(w));
+    this.#whole.delete(keyOf(w));
+    made.dispose();
+  }
+
+  /** Its smaller sizes. */
+  #finish(w: Want, made: Texture): void {
+    generateMips(made);
+    submit();
+    this.#whole.add(keyOf(w));
+    // The pixels aren't needed any more, unless the image is wanted in the other way too.
+    const other = keyOf({ image: w.image, isColor: !w.isColor });
+    if (!this.#wanted.has(other) || this.#whole.has(other)) {
+      this.#images.leave(w.image);
+    }
+  }
+
+  #take(w: Want, where: string): Texture | null {
+    const kind = this.#kindOf(w, where);
+    const { width, height } = this.#images.get(w.image, where);
+    let more: i64 = 0;
+    for (const o of this.#wanted.values()) {
+      const same = o.isColor === w.isColor && !this.#made.has(keyOf(o));
+      const size = same ? this.#images.sizeOf(o.image) : null;
+      more += size !== null && size.width === width && size.height === height ? 1 : 0;
+    }
+    const made = takeLayer(kind, more > 1 ? more : 1);
+    if (made !== null) {
+      // (Kept at once: what is done to it now may throw.)
+      this.#made.set(keyOf(w), made);
+    }
+    return made;
+  }
+
+  #kindOf({ image, isColor }: Want, where: string): LayerKind {
+    const { width, height } = this.#images.get(image, where);
+    const format = isColor ? Format.Rgba8Srgb : Format.Rgba8;
+    return { width: width as i32, height: height as i32, format };
+  }
+
+  /** `count` rows from `y` on. */
+  #write({ image }: Want, to: Texture, y: i64, count: i64): void {
+    const { width, height, pixels } = this.#images.get(image, "a texture");
+    const row = width * 4;
+    const part = count === height ? pixels : pixels.slice(y * row, (y + count) * row);
+    to.write(0, y as i32, width as i32, count as i32, part);
+  }
+}
+
+function keyOf({ image, isColor }: Want): string {
+  return `${image} ${isColor}`;
+}
