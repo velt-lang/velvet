@@ -1,0 +1,131 @@
+// gpu: how many textures a shader may have, on the GPU there is and on one that has no more than every one.
+import {
+  Buffer,
+  BufferUse,
+  Format,
+  leastGpuForTest,
+  loseGpuForTest,
+  mostTextures,
+  Pipeline,
+  reopenGpu,
+  Resource,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "../src/lib";
+import { vgpu_most_buffers } from "../src/native";
+import { describe, expect, it } from "velt/test";
+import { checkUndrawn, drawn, look, next } from "./helpers";
+import { said } from "./mistakes";
+
+const VERTEX = "@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0); }";
+
+/** `f` of 0 up to `n`. */
+function each(n: i64, f: (i: i64) => string): string[] {
+  const all: string[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    all.push(f(i));
+  }
+  return all;
+}
+
+/** `n` textures from `@binding(first)` on. */
+function declared(n: i64, first: i64): string {
+  return each(n, (i) => `@group(0) @binding(${i + first}) var t${i}: texture_2d<f32>;`).join("\n");
+}
+
+/** What a function that reads `n` textures is refused with: in a fragment shader, made at once. */
+function drawing(n: i64): string {
+  const sum = each(n, (i) => `textureLoad(t${i}, vec2u(0u), 0)`).join(" + ");
+  const wgsl = `${declared(n, 0)}\n${VERTEX}\n@fragment fn fs() -> @location(0) vec4f { return ${sum}; }`;
+  return said(() => {
+    const _ = Pipeline.render(wgsl, { format: Format.Rgba8 });
+  });
+}
+
+/** The same in a compute shader. */
+function computing(n: i64): string {
+  const sum = each(n, (i) => `textureLoad(t${i}, vec2u(0u), 0).r`).join(" + ");
+  const wgsl = `${declared(n, 1)}\n@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1) fn main() { out[0] = ${sum}; }`;
+  return said(() => {
+    const _ = Pipeline.compute(wgsl);
+  });
+}
+
+/** How many there may be, 64 at most: a shader with as many as some cards have takes minutes. */
+function most(): i64 {
+  const n = mostTextures() as i64;
+  if (n < 16 || n > 64) {
+    throw new RangeError(`${n} textures for a shader, not 16 to 64`);
+  }
+  return n;
+}
+
+/** Whether as many as there may be do, and one more is refused with both numbers. */
+function holds(): void {
+  const n = most();
+  const why = `the shader has ${n + 1} textures, and this graphics card lets one have ${n}`;
+  expect(drawing(n)).toBe("nothing");
+  expect(drawing(n + 1)).toContain(why);
+  expect(computing(n)).toBe("nothing");
+  expect(computing(n + 1)).toContain(why);
+  expect(next()).toBe("drawn");
+}
+
+describe("the textures of a shader", () => {
+  it("are 16 to 64, and one more is refused with both numbers", () => {
+    holds();
+  });
+
+  drawn("are each read at a binding of its own, as many as there may be", () => {
+    const n = most();
+    const all: Resource[] = [];
+    for (let i: i64 = 0; i < n; i++) {
+      const t = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+      t.write(0, 0, 1, 1, [(i + 1) as u8, 0, 0, 255]);
+      all.push(t);
+    }
+    const body = each(
+      n,
+      (i) => `out[${i / 4}][${i % 4}] = textureLoad(t${i}, vec2u(0u), 0).r * 255.0;`,
+    );
+    const seen = look(declared(n, 1), body.join(" "), all, n);
+    expect(seen.map((v) => `${Math.round(v as f64)}`).join()).toBe(
+      each(n, (i) => `${i + 1}`).join(),
+    );
+  });
+
+  it("are 16 where the card has no more than every one, beside 8 storage buffers", () => {
+    leastGpuForTest(true);
+    loseGpuForTest();
+    reopenGpu();
+    // SAFETY: the device is open.
+    const [textures, buffers] = [mostTextures(), unsafe { vgpu_most_buffers() }];
+    const [enough, more] = [drawing(16), drawing(17)];
+    leastGpuForTest(false);
+    loseGpuForTest();
+    reopenGpu();
+    expect([textures, buffers]).toEqual([16, 8]);
+    expect(enough).toBe("nothing");
+    expect(more).toContain("the shader has 17 textures, and this graphics card lets one have 16");
+    // And all of it is there again with the next device.
+    holds();
+  });
+});
+
+describe("a group", () => {
+  it("of more bindings than there can be is refused, with its number", () => {
+    const p = Pipeline.compute(`@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1) fn main() { out[0] = 1.0; }`);
+    const linear = new Sampler();
+    const all: Resource[] = [new Buffer(16, BufferUse.Storage)];
+    while (all.length < 97) {
+      all.push(linear);
+    }
+    expect(said(() => p.bind(0, all))).toContain("97 bindings in @group(0): at most 96");
+    expect(next()).toBe("drawn");
+  });
+});
+
+checkUndrawn();

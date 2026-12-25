@@ -23,11 +23,15 @@ WGPUStatus none_AdapterGetInfo(WGPUAdapter a, WGPUAdapterInfo *info) {
 void none_AdapterInfoFreeMembers(WGPUAdapterInfo info) { (void)info; }
 WGPUBool none_AdapterHasFeature(WGPUAdapter a, WGPUFeatureName f) {
   (void)a;
-  return f == WGPUFeatureName_Float32Filterable;
+  return f == WGPUFeatureName_Float32Filterable || f == (WGPUFeatureName)WGPUNativeFeature_TextureBindingArray ||
+         f == (WGPUFeatureName)WGPUNativeFeature_PartiallyBoundBindingArray ||
+         f == (WGPUFeatureName)WGPUNativeFeature_SampledTextureAndStorageBufferArrayNonUniformIndexing;
 }
 WGPUStatus none_AdapterGetLimits(WGPUAdapter a, WGPULimits *l) {
   (void)a;
   l->maxStorageBuffersPerShaderStage = MOST_STORAGE;
+  l->maxSampledTexturesPerShaderStage = MOST_TEXTURES;
+  if (l->nextInChain) ((WGPUNativeLimits *)(void *)l->nextInChain)->maxBindingArrayElementsPerShaderStage = MOST_IN_ARRAY;
   return WGPUStatus_Success;
 }
 void none_AdapterRelease(WGPUAdapter a) { if (last(a)) free(a); }
@@ -37,6 +41,11 @@ WGPUFuture none_AdapterRequestDevice(WGPUAdapter a, const WGPUDeviceDescriptor *
   d->on_lost = p->deviceLostCallbackInfo;
   d->on_error = p->uncapturedErrorCallbackInfo;
   d->queue = none_object(sizeof *d->queue, d);
+  uint32_t asked = p->requiredLimits ? p->requiredLimits->maxSampledTexturesPerShaderStage : WGPU_LIMIT_U32_UNDEFINED;
+  d->textures = asked == WGPU_LIMIT_U32_UNDEFINED ? LEAST_TEXTURES : asked;
+  const WGPUNativeLimits *more = p->requiredLimits ? (const WGPUNativeLimits *)(const void *)p->requiredLimits->nextInChain : NULL;
+  uint32_t in_array = more ? more->maxBindingArrayElementsPerShaderStage : WGPU_LIMIT_U32_UNDEFINED;
+  d->in_array = in_array == WGPU_LIMIT_U32_UNDEFINED ? 0 : in_array;
   const WGPUChainedStruct *x = p->nextInChain;
   while (x && x->sType != (WGPUSType)WGPUSType_DeviceExtras) x = x->next;
   int small = x && ((const WGPUDeviceExtras *)x)->memoryHints == WGPUMemoryHints_MemoryUsage;
@@ -46,9 +55,9 @@ WGPUFuture none_AdapterRequestDevice(WGPUAdapter a, const WGPUDeviceDescriptor *
 }
 WGPUQueue none_DeviceGetQueue(WGPUDevice d) { return d->queue; }
 WGPUStatus none_DeviceGetLimits(WGPUDevice d, WGPULimits *l) {
-  (void)d;
   l->maxTextureDimension2D = MOST_SIDE;
   l->maxStorageBuffersPerShaderStage = MOST_STORAGE;
+  l->maxSampledTexturesPerShaderStage = d->textures;
   return WGPUStatus_Success;
 }
 void none_DeviceDestroy(WGPUDevice d) { d->destroyed = 1; }
