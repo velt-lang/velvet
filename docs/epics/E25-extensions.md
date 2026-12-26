@@ -98,7 +98,7 @@ type EditorHost = {
   readonly places: (from: Asks<InText>) => void;
   readonly problems: (from: Asks<Problem>) => void;
   readonly cards: (from: Asks<Card>) => void;
-  readonly offers: (from: Asks<Offer>, options?: OfferOptions) => void;
+  readonly offers: (from: AsksOffers, options?: OfferOptions) => void;
   /** Ask again: what the answers hang on is another, though the text isn't. */
   readonly again: () => void;
 
@@ -376,7 +376,7 @@ it is let go. In the same call it sends the value on, as `drag` does, so the app
 
 One card at a time, with the parts of all who answered.
 
-### Completion
+### Offers (completion)
 
 ```ts
 type Offer = {
@@ -386,24 +386,55 @@ type Offer = {
   /** What is put in; `label` without it. `snippet`: it has stops for Tab. */
   readonly text?: string;
   readonly snippet?: bool;
-  /** What it takes the place of; the word at the caret without it. */
+  /** What it takes the place of; the word before the caret without them. The caret is in it. */
   readonly from?: i64;
   readonly to?: i64;
-  /** What is typed to find it, and where it stands among those that fit as well. */
+  /** What the letters are compared with, and where it stands among those that fit as well. */
   readonly filter?: string;
   readonly order?: string;
+  /** To be the chosen one when the list opens. */
+  readonly first?: bool;
   /** Made with it in the same step: an import. */
   readonly also?: readonly Edit[];
-  /** More about it, asked when it is the chosen one. */
-  readonly about?: (answer: Answer<CardPart>) => (() => void) | null;
+  /** It was taken, and the step is closed. `again`: then all are asked once more. */
+  readonly taken?: () => void;
+  readonly again?: bool;
 };
 
-/** `signs`: letters after which it is asked, as ".". `partial`: ask again at each letter, as not all were given. */
-type OfferOptions = { readonly signs?: string; readonly partial?: bool };
+type OfferAnswer = (all: readonly Offer[], more: bool, passing?: bool) => void;
+type OfferOptions = { readonly signs?: string; readonly strings?: bool };
+// EditorHost
+readonly offers: (asks: (asked: Asked, answer: OfferAnswer) => (() => void) | null, options?: OfferOptions) => void;
 ```
 
-The list opens with the first answer that has something. Typing goes on in the text all the while. No letter waits for the list: it is
-filtered after the letter's picture, and shown in the next one.
+**Who is asked, and when.** Each extension for itself: nobody waits for another. `asked.from` is where the word at the caret begins, `to` the
+caret. Always after the letter's picture.
+
+- With the first letter of a word: all. In a string only who says `strings`, in a comment nobody. A word that begins with a digit asks nobody.
+- After a sign: who named it in `signs`, wherever it stands but in a comment.
+- By the key (`ctrl+space`, and `mod+i`, on a Mac also `alt+escape`, as the first one mostly changes the keyboard's language there): all.
+- Never by what is deleted, pasted or undone, by somebody else's change, in a text that is read only, or at several carets that don't all
+  have the same letters before them.
+
+**While one types on**, what was given is only filtered, in the letter's own picture as long as that is cheap, else in the next. So two words
+say how an answer stands. `more`: I go on, and call again; nobody asks me meanwhile, and what I say is moved along with the text. `passing`: that
+was all, but only for the letters that are there; then I am asked again at the next letter, and what I said stays until my new answer. Neither
+of them shows a sign of waiting.
+
+- What is deleted filters back. Past the place where the word began the list closes; so it does with the caret elsewhere, out of sight, or
+  without the keyboard, and by Escape. What is still asked is called off then.
+- By how well they fit, then in the order of the extensions, then by `order`, then as given. More than 5,000 of one answer are left out;
+  that is no fault.
+- What comes later never moves the row that is chosen, neither to another offer nor to another place on the screen.
+- An offer whose place isn't at the caret is left out; one with an edit in its own place is taken without that edit. Both are faults. Who
+  throws, or is switched off, takes its rows along, and the others' stay.
+
+**Taking one**: Enter and Tab, before a snippet's stops. What is taken is always one that fits the text as it is, however fast the key
+came. Where it would change nothing the list closes, and the key does what it does without one: Enter is a new line. All that goes in is one
+step for undo, the user's own, and at each caret. `taken` runs when that is closed: an edit of its own is a step of its own.
+
+The list and what is shown beside a row, `later` (more about the chosen one, and an import that a server tells only then), and what a
+screen reader hears come with the next piece.
 
 ### Keys that hold in some place
 
