@@ -348,12 +348,19 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
     becomes `<path>.old`, and the new one takes its name. In between only the older one is there: `readBook` takes it, and tells no
     fault. A test stops a save after each of its steps.
   - **A file that can't be read** never becomes `.old`, or the good one would be gone with the next save. It is put aside as `<path>.broken`:
-    it may be a newer program's. `readBook` takes the older one and says it in `trouble`, for the player.
+    it may be a newer program's. (Only the last such one is kept.) `readBook` takes the older one and says it in `trouble`, for the player.
+  - **A file that another program holds for a moment,** as those that look at each new file do on Windows, is tried again for half a second. When it
+    is held on, a save throws and nothing was moved, or what was moved has its name back. `readBook` then gives no book, though there is
+    an older one: the newest is still there, and whoever went on from the older one would lose it. The player is asked to try again. So it is
+    with all else that says nothing of what is in the file, such as too many open files; only a text that is no book, or a disk that can't
+    read it any more, lets the older one count.
+  - What was made is read back before it takes the place of a good one.
   - `readBook` doesn't throw for what a disk can do. No file at all is a new game (`fresh`); one that is there and can't be read, without an
     older one, gives no book, so a game doesn't begin anew over it without a word. What of a book that was read doesn't count is in
     `book.wrong`.
-  - `saveBook` throws what the system says, such as that there is no room, and the file is as it was. Of two at once the later one
-    counts. Two programs at once are too many for one file.
+  - `saveBook` throws what the system says, such as that there is no room, also when that shows only by a part that was written, and the
+    file is as it was. It throws for a book that is larger than its own limits, before anything is written. Of two at once the later one
+    counts, however the path is written. Two programs at once are too many for one file.
   - The book is as it is at the call. Its text is made there and then, on the thread that draws, and all else on another one. Measured (Linux, release by
     Cranelift, a shared machine, medians of 20): 5 ms for 5,000 things, 120 for 100,000; saved after 10 and 170 ms; read in 9 and 210.
 
