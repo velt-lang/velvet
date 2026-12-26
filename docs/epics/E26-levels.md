@@ -333,8 +333,29 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
   game is saved, and the thing finds it in `thing.values` when it is made again. The game writes by `level.book.set(link, "open", true)`,
   wherever the thing is, also far away.
 - **Only what differs from the level is in it:** all else comes from the level again, so a better level reaches old games.
-- **A saved game is the book as a file,** written as `persist` writes: a new file that takes the old one's name (step 6). What the
-  game's own code has to keep stands beside it under a name of its own.
+- **A saved game is the book as a file,** with what the game's own code has to keep in it as well, `book.own`, any JSON: so both are always
+  of one moment.
+
+  ```ts
+  book.own = JSON.parseValue(`{ "seconds": ${game.seconds} }`);
+  level.keep();
+  await saveBook("saves/first.book", level.book);
+
+  const { book, fresh, older, trouble } = await readBook("saves/first.book", { kinds });
+  ```
+
+  - **Whatever stops a save, one whole book is there.** The new one is written beside the file and flushed to the disk; then the last one
+    becomes `<path>.old`, and the new one takes its name. In between only the older one is there: `readBook` takes it, and tells no
+    fault. A test stops a save after each of its steps.
+  - **A file that can't be read** never becomes `.old`, or the good one would be gone with the next save. It is put aside as `<path>.broken`:
+    it may be a newer program's. `readBook` takes the older one and says it in `trouble`, for the player.
+  - `readBook` doesn't throw for what a disk can do. No file at all is a new game (`fresh`); one that is there and can't be read, without an
+    older one, gives no book, so a game doesn't begin anew over it without a word. What of a book that was read doesn't count is in
+    `book.wrong`.
+  - `saveBook` throws what the system says, such as that there is no room, and the file is as it was. Of two at once the later one
+    counts. Two programs at once are too many for one file.
+  - The book is as it is at the call. Its text is made there and then, on the thread that draws, and all else on another one. Measured (Linux, release by
+    Cranelift, a shared machine, medians of 20): 5 ms for 5,000 things, 120 for 100,000; saved after 10 and 170 ms; read in 9 and 210.
 
 - **Built so far** (`plan.world` and `openShipped`; a level that is opened whole has no book, and a small game that wants one takes
   `world` and looks infinitely far):
@@ -346,7 +367,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
   level.book.set(door, "open", true);     // near or far
   level.book.remove(tree);                // for good, and what hangs on it
   level.keep();                           // what stands here now has become
-  save(level.book.text);
+  await saveBook(path, level.book);
   ```
 
   - A kind says `keep: (placed, values) => values`, for `many` with the number before `values`. It is asked when a cell goes, when what
@@ -360,7 +381,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
   - `level.keep()` goes through all that stands there in one picture: 180 to 240 ms for 20,000 things whose kinds have `keep` (Linux,
     release by Cranelift). For a game that saves by itself it is to go cell by cell, a piece of its own.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
-  - **Not yet:** saving and reading as a file; entries of sown things, `at` and its companions, `added`.
+  - **Not yet:** `keep` over several pictures; entries of sown things, `at` and its companions, `added`.
 
 ### The book's form
 
@@ -384,6 +405,7 @@ Games are saved with it, so these words stay what they are:
 | Word | What it says |
 |---|---|
 | `book` | The version. A program reads its own and all older ones, and refuses a newer one with a plain sentence. It goes up only when a program that doesn't know a new word would do something wrong; a word that can be left alone doesn't raise it |
+| `level` | Which level it is of, as its file is called without folder and ending. When a level of another name is opened with it, that is told, and the word becomes that one's |
 | `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6. All entries go through these when the book is read, so one number for each kind is enough; a kind that the program doesn't know keeps its number and its entries |
 | `past` | In the head: older tables of `kinds`, a list. In an entry: which of them held when its values were written. A program that reads a book with older numbers gives this word to each entry whose kind can't be known yet, one without `of` or with `since`, and to one whose step failed. When the thing is met, or the book is read again, its values go through the steps from that number, and the word goes, as does a table that no entry names. (An entry that names a table which isn't there is put aside to the letter; while there is one the tables keep their places, and `null` stands where one is left free for it.) While an entry has the word nothing of its values counts, and none is written |
 | `things` | What is other about things that the level has, or that its lines sow, by their ids and in the order of these |
@@ -394,6 +416,7 @@ Games are saved with it, so these words stay what they are:
 | `left` | When somebody was last near it, by the game's clock in seconds: for kinds that say `ages: true` |
 | `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now. `"in": null` says that it hangs on nothing any more. Kept and written again, and **not used yet**: a thing that was carried off has to come with the cell where it lies now |
 | `added` | Things that the level doesn't have, put there by the player: the words of a line, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
+| `own` | What the game itself keeps, any JSON: `book.own` |
 
 - **An entry of another version of its kind** isn't mixed with what this program writes: `set` writes nothing of it, and `book.wrong` tells
   that; nor does `keep`, which `level.wrong` tells once for each kind when the level is opened. (An older one goes through the kind's
