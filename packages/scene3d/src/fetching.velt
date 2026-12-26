@@ -12,6 +12,7 @@ import { viewers } from "./viewers";
 import { forgetStands } from "./planned";
 import { Asking, askingNow } from "./asking";
 import { PagedLevels, Put } from "./paged_levels";
+import { endTurn, turn } from "./turns";
 
 /** Pictures from one look at what is asked for to the next. */
 const LOOK: i64 = 4;
@@ -57,6 +58,8 @@ type Need = { readonly page: i64; readonly much: u32 };
 /** A page that may go, and in which picture it was asked for last. */
 type Spare = { readonly book: Book; readonly page: i64; readonly last: i64 };
 type Come = Need & { readonly book: Book; readonly numbers: u32[] };
+/** A page in the pool, and how much what hangs on it was needed when it was asked for last. */
+type Held = Need & { readonly book: Book };
 
 const come: Come[] = [];
 
@@ -98,6 +101,12 @@ export class Book {
   #came: i64[] = [];
   #cameIn: i64[] = [];
   readonly #busy: Set<i64> = new Set<i64>();
+  /** By group: how much too coarse it was when it was asked for last. */
+  #wanted: u32[] = [];
+  /** The pages that went in since somebody waits. */
+  readonly #placed: Set<i64> = new Set<i64>();
+  /** Its reads that go on now. */
+  #turns: i64 = 0;
   /** What it needs next, by the last look. */
   readonly #needs: Need[] = [];
   /** The last picture in which anything of it was asked for. */
@@ -177,6 +186,7 @@ export class Book {
           this.#table = table.clone();
           this.levels.know(table.clone());
           this.#much = new Array<u32>(table.groups).fill(0);
+          this.#wanted = new Array<u32>(table.groups).fill(0);
           this.#asked = new Array<i64>(table.groups).fill(-STAY);
           this.#came = new Array<i64>(table.pages).fill(-STAY);
           this.#askedIn = new Array<i64>(table.groups).fill(-ANSWERS);
@@ -195,6 +205,12 @@ export class Book {
    * looks at it, or too many are open. So it is tried again after a while, which gets longer, and only then given up.
    */
   async #read(what: i64, at: i64, length: i64): Promise<u8[] | null> {
+    await turn();
+    if (this.gone) {
+      endTurn();
+      return null;
+    }
+    this.#turns += 1;
     try {
       const bytes = await this.#files.read(this.#name, { at, length });
       this.#refused.delete(what);
@@ -207,6 +223,16 @@ export class Book {
         this.broken = e as Error;
       }
       return null;
+    } finally {
+      this.#endTurn();
+    }
+  }
+
+  /** (`close` gave back those of a model that is gone.) */
+  #endTurn(): void {
+    if (this.#turns > 0) {
+      this.#turns -= 1;
+      endTurn();
     }
   }
 
@@ -226,6 +252,7 @@ export class Book {
       if (much[g] > 0) {
         this.#asked[g] = now;
         this.#askedIn[g] = answers;
+        this.#wanted[g] = much[g];
         this.#seen = now;
       }
     }
@@ -266,8 +293,11 @@ export class Book {
     this.#lacks = list.length > 0;
   }
 
-  /** Where in `#needs` the page is that is needed most and may be read now; -1: none is. */
-  #next(): i64 {
+  /**
+   * Where in `#needs` the page is that is needed most and may be read now; -1: none is. `least`: what is needed least of a pool that is full of
+   * what is needed, or null.
+   */
+  #next(least: Need | null): i64 {
     const list = this.#needs;
     if (this.broken !== null || this.levels.askedAt < 0) {
       return -1;
@@ -278,21 +308,46 @@ export class Book {
       list.length -= 1;
     }
     let i = (list.length as i64) - 1;
-    while (i >= 0 && this.#refused.size > 0 && (over(list[i].page) || this.#pauses(list[i].page))) {
+    const passes = this.#refused.size > 0 || least !== null;
+    while (i >= 0 && passes && !this.#may(list[i], least)) {
       i -= 1;
     }
     return i;
   }
 
-  /** How much too coarse it is where a page that may come is needed most; 0: none is. */
-  get need(): u32 {
-    const i = this.#next();
+  /** Whether `one` may be read now; `least`: as in `#next`. */
+  #may(one: Need, least: Need | null): bool {
+    const { page } = one;
+    return !this.#busy.has(page) &&
+      !this.levels.has(page) &&
+      !this.#pauses(page) &&
+      (least === null || this.goesBefore(one, least));
+  }
+
+  /** Whether page `one` takes the place of `other`, which is needed less. Only once while somebody waits: it could go on by turns. */
+  goesBefore(one: Need, other: Need): bool {
+    return !this.#placed.has(one.page) && sooner(one, other) < 0.0;
+  }
+
+  /** Whether something it lacks would take the place of `least`: also what is refused for a moment. */
+  presses(least: Need): bool {
+    return this.broken === null && this.#needs.some((n) => this.goesBefore(n, least));
+  }
+
+  /** Somebody begins to wait. */
+  hurries(): void {
+    this.#placed.clear();
+  }
+
+  /** How much too coarse it is where a page that may come is needed most; 0: none is. `least`: as in `#next`. */
+  need(least: Need | null): u32 {
+    const i = this.#next(least);
     return i >= 0 ? this.#needs[i].much : 0;
   }
 
   /** Has the page that is needed most read and checked by another thread. */
-  fetch(): void {
-    const need = this.#needs.splice(this.#next(), 1)[0];
+  fetch(least: Need | null): void {
+    const need = this.#needs.splice(this.#next(least), 1)[0];
     this.#busy.add(need.page);
     reading += 1;
     void this.#fetch(need.page, need.much);
@@ -347,8 +402,28 @@ export class Book {
     if (done === Put.Done) {
       this.#came[n] = now;
       this.#cameIn[n] = answers;
+      if (hurry > 0) {
+        this.#placed.add(n);
+      }
     }
     return done;
+  }
+
+  /** Appends its pages in the pool. */
+  held(to: Held[]): void {
+    const { levels } = this;
+    const most = new Array<u32>(this.#came.length).fill(0);
+    for (let g: i64 = 0; g < (this.#wanted.length as i64); g++) {
+      const [first, end] = levels.pagesOf(g);
+      for (let n = first; n <= end; n++) {
+        most[n] = most[n] > this.#wanted[g] ? most[n] : this.#wanted[g];
+      }
+    }
+    for (let n: i64 = 0; n < (most.length as i64); n++) {
+      if (levels.has(n)) {
+        to.push({ book: this, page: n, much: most[n] });
+      }
+    }
   }
 
   /** Appends its pages that may go: those not asked for in so many `pictures`, nor in so many answers of the card. */
@@ -372,6 +447,9 @@ export class Book {
   close(): void {
     this.gone = true;
     // (Whether they are ever answered or not.)
+    while (this.#turns > 0) {
+      this.#endTurn();
+    }
     reading -= this.#busy.size as i64;
     this.#busy.clear();
     this.levels.dispose();
@@ -413,7 +491,7 @@ function settles(all: readonly u32[], before: i64): bool {
     come.length === 0 &&
     reading === 0 &&
     books.every((b) => !b.waits && !b.levels.crowded && (full || !b.lacks)) &&
-    (!books.some((b) => b.lacks) || spares(0, ANSWERS).length === 0);
+    (!books.some((b) => b.lacks) || (hurry > 0 ? brimful() : spares(0, ANSWERS).length === 0));
 }
 
 /** Pictures from one look to the next: each camera has drawn one of them. */
@@ -532,12 +610,13 @@ export function fetchFine(): void {
     }
   }
   // (As long as nothing finds room one is enough to try with.)
-  const atOnce = now < fullUntil || brimful() ? 0 : fulls > 0 ? 1 : hurry > 0 ? MANY * 2 : READ;
+  const least = tight() ? (held().pop() ?? null) : null;
+  const atOnce = now < fullUntil ? 0 : fulls > 0 ? 1 : hurry > 0 ? MANY * 2 : READ;
   while (reading < atOnce) {
     let best: Book | null = null;
     let most: u32 = 0;
     for (const book of books) {
-      const need = book.need;
+      const need = book.need(least);
       if (need > most) {
         [best, most] = [book, need];
       }
@@ -545,28 +624,65 @@ export function fetchFine(): void {
     if (best === null) {
       break;
     }
-    best.fetch();
+    best.fetch(least);
   }
 }
 
-/** Whether the pool was full since somebody waits, and all in it is needed: what fits is there, and nothing is read that would find no room. */
-function brimful(): bool {
+/** Whether the pool was full since somebody waits, and all in it is needed. */
+function tight(): bool {
   return hurry > 0 && fullUntil >= 0 && spares(0, ANSWERS).length === 0;
+}
+
+/**
+ * Whether what is there is also what is needed most of all: then nothing comes any more. (Where files have pages of several sizes a smaller one
+ * might still fit; a walk finds that out.)
+ */
+function brimful(): bool {
+  if (!tight()) {
+    return false;
+  }
+  const least = held().pop();
+  return least === undefined || !books.some((b) => b.presses(least));
+}
+
+/** What is in the pool, the page that is needed least last. */
+function held(): Held[] {
+  const all: Held[] = [];
+  for (const book of books) {
+    if (book.levels.table !== null) {
+      book.held(all);
+    }
+  }
+  return all.sort(sooner);
 }
 
 function letSomeIn(): void {
   let [some, full, gone] = [false, false, false];
   let may: Spare[] | null = null;
+  let less: Held[] | null = null;
   for (let k: i64 = 0; k < (hurry > 0 ? MANY : PUT) && come.length > 0; k++) {
-    const { book, page, numbers } = come.shift()!;
+    const one = come.shift()!;
+    const { book, page, numbers } = one;
     let done = book.gone ? Put.Off : book.put(page, numbers);
     // One goes for it, or as many as it takes: files may have pages of other sizes. If none may, all is needed: for a while nothing more
     // is read.
     if (done === Put.Full) {
       may = may ?? spares(hurry > 0 ? 0 : STAY, ANSWERS);
       while (done === Put.Full && may!.length > 0) {
-        const one = may!.pop()!;
-        one.book.levels.drop(one.page);
+        const old = may!.pop()!;
+        old.book.levels.drop(old.page);
+        gone = true;
+        done = book.put(page, numbers);
+      }
+    }
+    // While somebody waits, finer pages may be there before the coarser ones they hang on: without these nobody can show them.
+    if (done === Put.Full && hurry > 0) {
+      less = less ?? held();
+      while (
+        done === Put.Full && less!.length > 0 && book.goesBefore(one, less![less!.length - 1])
+      ) {
+        const old = less!.pop()!;
+        old.book.levels.drop(old.page);
         gone = true;
         done = book.put(page, numbers);
       }
@@ -632,6 +748,9 @@ function spares(pictures: i64, late: i64): Spare[] {
 export async function untilFine(draw: () => void, seconds: f64 = 60.0): Promise<bool> {
   const [begun, end] = [now, performance.now() + seconds * 1000.0];
   hurry += 1;
+  for (const b of books) {
+    b.hurries();
+  }
   fullUntil = -1;
   fulls = 0;
   try {
