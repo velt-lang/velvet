@@ -4,6 +4,7 @@ import { Ptr } from "velt/ffi";
 import * as c from "./native";
 import { failure, openGpu } from "./device";
 import { Read } from "./read";
+import { Stamp } from "./stamp";
 import { name } from "./timing";
 import { Compare, Format, pixelBytes, Shape, TextureUse } from "./types";
 
@@ -43,6 +44,8 @@ export class Frame {
  */
 export class Texture {
   #ptr: Ptr<c.vgpu_texture> | null;
+  /** Null until something that is kept has it bound. */
+  #stamp: Stamp | null = null;
   /** Of a surface's frame, and of its views. */
   readonly #frame: Frame | null;
   /** The frame itself, not a view of it. */
@@ -254,6 +257,17 @@ export class Texture {
     return new Read(unsafe { c.vgpu_texture_read_start(p) });
   }
 
+  /** By which bindings that are kept know it (this package only). */
+  get stamp(): Stamp {
+    const have = this.#stamp;
+    if (have !== null) {
+      return have;
+    }
+    const made = new Stamp();
+    this.#stamp = made;
+    return made;
+  }
+
   /** The C object (this package only). */
   get ptr(): Ptr<c.vgpu_texture> {
     const p = this.#ptr;
@@ -267,6 +281,7 @@ export class Texture {
   }
 
   dispose(): void {
+    this.#stamp?.over();
     const p = this.#ptr;
     this.#ptr = null;
     // A frame itself is its surface's, which may be gone.
@@ -310,6 +325,8 @@ export type SamplerOptions = {
 /** How a shader reads between a texture's pixels. */
 export class Sampler {
   #ptr: Ptr<c.vgpu_sampler> | null;
+  /** Null until something that is kept has it bound. */
+  #stamp: Stamp | null = null;
 
   constructor(options: SamplerOptions = {}) {
     openGpu();
@@ -333,6 +350,17 @@ export class Sampler {
     this.#ptr = p;
   }
 
+  /** By which bindings that are kept know it (this package only). */
+  get stamp(): Stamp {
+    const have = this.#stamp;
+    if (have !== null) {
+      return have;
+    }
+    const made = new Stamp();
+    this.#stamp = made;
+    return made;
+  }
+
   /** The C object (this package only). */
   get ptr(): Ptr<c.vgpu_sampler> {
     const p = this.#ptr;
@@ -343,6 +371,7 @@ export class Sampler {
   }
 
   dispose(): void {
+    this.#stamp?.over();
     const p = this.#ptr;
     this.#ptr = null;
     if (p !== null) {
@@ -351,5 +380,52 @@ export class Sampler {
         c.vgpu_sampler_free(p);
       }
     }
+  }
+}
+
+/**
+ * Textures for one `binding_array<texture_2d<f32>, N>` of a shader, N a number of `mostInArray()` at most: `images[n]` there is
+ * the texture n here, and n may differ from pixel to pixel in one draw call. There may be fewer than N, but not none; what a
+ * shader reads beyond them is anything. All have the shape that the shader says, and may differ in size and format. In the
+ * array's `@group` no uniform buffer can be. Lists of numbers and other textures belong before a large array, or in a group of
+ * their own: with one behind it, all N places are filled, and binding a thousand takes 0.1 ms. The bindings made of it hold
+ * them all, so it can be given up after that.
+ */
+export class Textures {
+  readonly #all: Texture[];
+
+  constructor(all: readonly Texture[]) {
+    this.#all = all.slice();
+  }
+
+  get length(): i64 {
+    return this.#all.length as i64;
+  }
+
+  /**
+   * Their C objects in C's own memory, which whoever asks frees (this package only): a struct for C can't point to a list of
+   * Velt's. Throws when one is disposed.
+   */
+  listed(): usize {
+    const all: usize[] = [];
+    for (const [i, t] of this.#all.entries()) {
+      try {
+        all.push(Ptr.addressOf(t.ptr));
+      } catch (e) {
+        throw new Error(`${e.message} (number ${i} of a list)`);
+      }
+    }
+    // SAFETY: asks for memory: for one at least, as none may give null.
+    const list = unsafe { c.malloc((all.length as usize + 1) * 8) };
+    if (list === null) {
+      throw new Error("gpu: no memory for a list of textures");
+    }
+    for (const [i, at] of all.entries()) {
+      // SAFETY: there is room for all of them.
+      unsafe {
+        Ptr.write<usize>(Ptr.cast<usize>(list), i as usize, at);
+      }
+    }
+    return Ptr.addressOf(list);
   }
 }

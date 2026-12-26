@@ -1,0 +1,277 @@
+// plants (internal): `drawFar`, pictures of a whole tree from eight sides, for the cards that stand for it far away. They are drawn
+// here, not by the graphics card: so another thread can do it, nothing waits to be read back, and it is the same on every system.
+
+import { Color } from "velvet-scene3d";
+import { Level, levelsOf } from "./cutout";
+import { LeafImage } from "./leaf_image";
+import { MeshData } from "./skin";
+
+/** From so many sides, evenly around, from the tree's own z on over its x. */
+export const SIDES: i64 = 8;
+/** Pixels of the largest level of each; and how often each pixel is looked at, across and down. */
+const [WIDE, HIGH]: [i64, i64] = [128, 256];
+const LOOKS: i64 = 2;
+const SMALLEST: i64 = 4;
+/** What is left empty around the tree, as a part of it. */
+const EDGE: f64 = 1.04;
+
+export type FarImage = {
+  readonly wide: i64;
+  readonly high: i64;
+  /** By side, then by level: its colours without light (sRGB), cut out by the alpha. */
+  readonly colors: u8[][][];
+  /** The same for the way each pixel faces: x, y and z of the tree, 0 to 255 for -1 to 1. */
+  readonly normals: u8[][][];
+  /** What a side shows: so many metres to the left and right of the trunk's foot, and from `low` to `top`. */
+  readonly half: f64;
+  readonly low: f64;
+  readonly top: f64;
+};
+
+/** A mesh, and what it is covered with. */
+type Cloth = {
+  readonly mesh: MeshData;
+  readonly image: LeafImage;
+  readonly tint: Color | null;
+  readonly cut: bool;
+};
+
+const ALL: i64 = WIDE * HIGH * LOOKS * LOOKS;
+
+/** A side while it is drawn: for each look the triangle in front, where on it, and how near that is. */
+class Side {
+  readonly near: f64[] = new Array<f64>(ALL).fill(-Infinity);
+  /** The first of its three indices; and the number of its mesh. */
+  readonly triangle: i64[] = new Array<i64>(ALL).fill(-1);
+  readonly of: i64[] = new Array<i64>(ALL).fill(0);
+  /** The shares of its second and third corner. */
+  readonly second: f64[] = new Array<f64>(ALL).fill(0.0);
+  readonly third: f64[] = new Array<f64>(ALL).fill(0.0);
+  /** By mesh and triangle: the level of its image. */
+  readonly level: i64[][] = [];
+
+  /** Its colours without light, and which way each pixel faces: the mean of the looks. */
+  levels(cloths: readonly Cloth[], lights: readonly f64[]): { colors: Level; normals: Level } {
+    const [colors, normals]: [f64[], f64[]] = [[], []];
+    const share = 1.0 / ((LOOKS * LOOKS) as f64);
+    const tints = cloths.map(
+      ({ tint }) => tint === null ? [1.0, 1.0, 1.0] : [light(tint.r), light(tint.g), light(tint.b)],
+    );
+    for (let i: i64 = 0; i < WIDE * HIGH; i++) {
+      let [r, g, b, a] = [0.0, 0.0, 0.0, 0.0];
+      let [nx, ny, nz] = [0.0, 0.0, 0.0];
+      for (let k: i64 = 0; k < LOOKS * LOOKS; k++) {
+        const at = (i / WIDE * LOOKS + k / LOOKS) * WIDE * LOOKS + i % WIDE * LOOKS + k % LOOKS;
+        const t = this.triangle[at];
+        if (t < 0) {
+          continue;
+        }
+        const of = this.of[at];
+        const { mesh, image } = cloths[of];
+        const [wb, wc] = [this.second[at], this.third[at]];
+        const c: Corners = {
+          a: mesh.indices[t] as i64,
+          b: mesh.indices[t + 1] as i64,
+          c: mesh.indices[t + 2] as i64,
+          wa: 1.0 - wb - wc,
+          wb,
+          wc,
+        };
+        const level = this.level[of][t / 3];
+        const [pixels, p] = [image.levels[level], pixelAt(mesh.uvs, c, image.size >> level)];
+        const [shade, tint] = [mixed(mesh.colors, 4, 0, c) * share, tints[of]];
+        r += lights[pixels[p] as i64] * tint[0] * shade;
+        g += lights[pixels[p + 1] as i64] * tint[1] * shade;
+        b += lights[pixels[p + 2] as i64] * tint[2] * shade;
+        a += share;
+        nx += (mixed(mesh.normals, 3, 0, c) * 0.5 + 0.5) * share;
+        ny += (mixed(mesh.normals, 3, 1, c) * 0.5 + 0.5) * share;
+        nz += (mixed(mesh.normals, 3, 2, c) * 0.5 + 0.5) * share;
+      }
+      // The mean is of light; what is kept is what a file has.
+      if (a > 0.0) {
+        colors.push(seen(r / a) * a, seen(g / a) * a, seen(b / a) * a, a);
+      } else {
+        colors.push(0.0, 0.0, 0.0, 0.0);
+      }
+      normals.push(nx, ny, nz, a);
+    }
+    const [wide, high] = [WIDE, HIGH];
+    return { colors: { wide, high, sums: colors }, normals: { wide, high, sums: normals } };
+  }
+}
+
+/** A place on a triangle: its corners' numbers, and their shares. */
+struct Corners {
+  readonly a: i64;
+  readonly b: i64;
+  readonly c: i64;
+  readonly wa: f64;
+  readonly wb: f64;
+  readonly wc: f64;
+}
+
+/** There, number `k` of what each corner has `each` of. */
+function mixed(all: readonly f32[], each: i64, k: i64, c: Corners): f64 {
+  return (all[c.a * each + k] as f64) * c.wa +
+    (all[c.b * each + k] as f64) * c.wb +
+    (all[c.c * each + k] as f64) * c.wc;
+}
+
+/** Where in the pixels of an image `size` large that place is. */
+function pixelAt(uvs: readonly f32[], c: Corners, size: i64): i64 {
+  return (texel(mixed(uvs, 2, 1, c), size) * size + texel(mixed(uvs, 2, 0, c), size)) * 4;
+}
+
+/** From light to what a file has (sRGB), and back. */
+function seen(x: f64): f64 {
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1.0 / 2.4) - 0.055;
+}
+
+function light(x: f64): f64 {
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
+/** Draws all sides of a tree: some hundredths of a second, for any thread. */
+export function drawFar(
+  wood: MeshData,
+  leaves: MeshData | null,
+  bark: LeafImage,
+  twig: LeafImage | null,
+  tint: Color,
+): FarImage {
+  let [half, low, top] = [0.01, Infinity, -Infinity];
+  for (const mesh of leaves === null ? [wood] : [wood, leaves]) {
+    const p = mesh.positions;
+    for (let i: i64 = 0; i < (p.length as i64); i += 3) {
+      const [x, y, z] = [p[i] as f64, p[i + 1] as f64, p[i + 2] as f64];
+      half = Math.max(half, Math.sqrt(x * x + z * z));
+      [low, top] = [Math.min(low, y), Math.max(top, y)];
+    }
+  }
+  half *= EDGE;
+  const more = (top - low) * (EDGE - 1.0);
+  top += more;
+  // (Not below: a card's foot is the tree's.)
+  const frame: Frame = { half, low, top };
+  const lights: f64[] = [];
+  for (let i: i64 = 0; i < 256; i++) {
+    lights.push(light((i as f64) / 255.0));
+  }
+  const cloths: Cloth[] = [{ mesh: wood, image: bark, tint: null, cut: false }];
+  if (leaves !== null && twig !== null) {
+    cloths.push({ mesh: leaves, image: twig, tint, cut: true });
+  }
+  const [colors, normals]: [u8[][][], u8[][][]] = [[], []];
+  for (let side: i64 = 0; side < SIDES; side++) {
+    const s = new Side();
+    const turn = (side as f64) / (SIDES as f64) * Math.PI * 2.0;
+    for (const [of, cloth] of cloths.entries()) {
+      draw(s, of as i64, cloth, frame, turn);
+    }
+    const made = s.levels(cloths, lights);
+    colors.push(levelsOf(made.colors, SMALLEST));
+    normals.push(levelsOf(made.normals, SMALLEST, false));
+  }
+  return { wide: WIDE, high: HIGH, colors, normals, half, low, top };
+}
+
+type Frame = { readonly half: f64; readonly low: f64; readonly top: f64 };
+
+/** Puts the triangles of a mesh, number `of`, that are nearer than what is there onto `to`. */
+function draw(to: Side, of: i64, cloth: Cloth, { half, low, top }: Frame, turn: f64): void {
+  const { mesh, image, cut } = cloth;
+  const chosen: i64[] = new Array<i64>((mesh.indices.length as i64) / 3).fill(0);
+  const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
+  const [wide, high] = [WIDE * LOOKS, HIGH * LOOKS];
+  const [ax, ay] = [(wide as f64) / (2.0 * half), (high as f64) / (top - low)];
+  const [xs, ys, zs]: [f64[], f64[], f64[]] = [[], [], []];
+  const p = mesh.positions;
+  for (let i: i64 = 0; i < (p.length as i64); i += 3) {
+    const [x, y, z] = [p[i] as f64, p[i + 1] as f64, p[i + 2] as f64];
+    xs.push((x * cos - z * sin + half) * ax);
+    ys.push((top - y) * ay);
+    zs.push(x * sin + z * cos);
+  }
+  const uvs = mesh.uvs;
+  for (let i: i64 = 0; i < (mesh.indices.length as i64); i += 3) {
+    const [a, b, c] = [
+      mesh.indices[i] as i64,
+      mesh.indices[i + 1] as i64,
+      mesh.indices[i + 2] as i64,
+    ];
+    const whole = (xs[b] - xs[a]) * (ys[c] - ys[a]) - (xs[c] - xs[a]) * (ys[b] - ys[a]);
+    // (Leaves are seen from both sides; of wood what faces away is behind what doesn't.)
+    if (Math.abs(whole) < 1.0e-9 || (!cut && whole > 0.0)) {
+      continue;
+    }
+    const [x0, x1] = [Math.min(xs[a], xs[b], xs[c]), Math.max(xs[a], xs[b], xs[c])];
+    const [y0, y1] = [Math.min(ys[a], ys[b], ys[c]), Math.max(ys[a], ys[b], ys[c])];
+    // Those whose middle may be inside.
+    const [left, right] = [Math.ceil(x0 - 0.5) as i64, Math.floor(x1 - 0.5) as i64];
+    const [from, until] = [Math.ceil(y0 - 0.5) as i64, Math.floor(y1 - 0.5) as i64];
+    if (left > right || from > until) {
+      continue;
+    }
+    const level = levelFor(image, uvs, a, b, c, Math.abs(whole));
+    chosen[i / 3] = level;
+    const [pixels, size] = [image.levels[level], image.size >> level];
+    // The shares of `b` and `c` go evenly over the picture, and all else goes with them.
+    const [bx, by] = [(ys[c] - ys[a]) / whole, (xs[a] - xs[c]) / whole];
+    const [cx, cy] = [(ys[a] - ys[b]) / whole, (xs[b] - xs[a]) / whole];
+    const [za, zb, zc] = [zs[a], zs[b] - zs[a], zs[c] - zs[a]];
+    const [ua, va] = [uvs[a * 2] as f64, uvs[a * 2 + 1] as f64];
+    const [ub, vb] = [(uvs[b * 2] as f64) - ua, (uvs[b * 2 + 1] as f64) - va];
+    const [uc, vc] = [(uvs[c * 2] as f64) - ua, (uvs[c * 2 + 1] as f64) - va];
+    for (let y: i64 = from; y <= until; y++) {
+      const [ox, oy] = [0.5 - xs[a], (y as f64) + 0.5 - ys[a]];
+      const [b0, c0] = [ox * bx + oy * by, ox * cx + oy * cy];
+      let inside = false;
+      for (let x: i64 = left; x <= right; x++) {
+        const [wb, wc] = [b0 + (x as f64) * bx, c0 + (x as f64) * cx];
+        if (wb < 0.0 || wc < 0.0 || wb + wc > 1.0) {
+          if (inside) {
+            break;
+          }
+          continue;
+        }
+        inside = true;
+        const at = y * wide + x;
+        const near = za + zb * wb + zc * wc;
+        if (near <= to.near[at]) {
+          continue;
+        }
+        if (cut) {
+          const [u, v] = [ua + ub * wb + uc * wc, va + vb * wb + vc * wc];
+          if (pixels[(texel(v, size) * size + texel(u, size)) * 4 + 3] < 128) {
+            continue;
+          }
+        }
+        to.near[at] = near;
+        to.triangle[at] = i;
+        to.of[at] = of;
+        to.second[at] = wb;
+        to.third[at] = wc;
+      }
+    }
+  }
+  to.level.push(chosen);
+}
+
+/** The pixel, of `size`, at a place of an image that goes on beyond its edges. */
+function texel(u: f64, size: i64): i64 {
+  return (Math.floor((u - Math.floor(u)) * (size as f64)) as i64) % size;
+}
+
+/** The level of `image` in which a pixel is about as large as a look, for a triangle of `whole` twice its looks. */
+function levelFor(image: LeafImage, uvs: readonly f32[], a: i64, b: i64, c: i64, whole: f64): i64 {
+  const u = (k: i64): f64 => uvs[k * 2] as f64;
+  const v = (k: i64): f64 => uvs[k * 2 + 1] as f64;
+  const part = Math.abs((u(b) - u(a)) * (v(c) - v(a)) - (u(c) - u(a)) * (v(b) - v(a)));
+  let [each, level]: [f64, i64] = [part * ((image.size * image.size) as f64) / whole, 0];
+  while (each > 2.0 && level < (image.levels.length as i64) - 1) {
+    each /= 4.0;
+    level += 1;
+  }
+  return level;
+}

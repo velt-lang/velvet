@@ -64,6 +64,12 @@ small blocks the one it keeps is therefore 8 or 16 MB, whichever empties last. O
 made and ended five times, left 248, 257, 248, 257 and 248 MB. The makers' library left 433 MB each time, as its blocks for the
 card are all of one size. So such tests run with `VELVET_GPU=none`, which counts each buffer and texture to the byte.
 
+## With each new version
+
+`packages/gpu/native/limits.c` reads wgpu's own words for a shader that has too much of something ("Too many bindings of type …,
+limit is …, count was …") and says it plainly. With other words it would pass them on as they are. `packages/gpu/tests/limits.test.velt`
+sees that on a graphics card; with `VELVET_GPU=none` the words are ours, so that run proves nothing here.
+
 ## When it goes
 
 With the makers' next release that has #619: `fetch-native.sh` takes theirs on every system again, and `scripts/wgpu-native/` and

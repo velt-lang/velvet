@@ -75,11 +75,27 @@ static int32_t past(const wgsl *w, int32_t i) {
   return i;
 }
 
+// `binding_array<type, count>`, whose `<` is at `i`: the place of `type`, and in `list` the count.
+static int32_t listed(const wgsl *w, int32_t i, int32_t *list) {
+  int32_t type = i + 1, deep = 0;
+  *list = -1;
+  for (i = type; i < w->count && !is(w->tokens[i], ";"); i++) {
+    if (is(w->tokens[i], ">") && !deep--) break;
+    if (is(w->tokens[i], "<")) deep++;
+    if (deep || !is(w->tokens[i], ",") || i + 2 >= w->count) continue;
+    wgsl_token n = w->tokens[i + 1];
+    if (isdigit((unsigned char)*n.at) && is(w->tokens[i + 2], ">") && atoi(n.at) > 0) *list = atoi(n.at);
+    break;
+  }
+  return type;
+}
+
 static wgsl_resource resource_of(wgsl_token space, wgsl_token type) {
   wgsl_resource r = {.kind = WGSL_STORAGE};
   if (is(space, "uniform")) r.kind = WGSL_UNIFORM;
   if (is(type, "sampler")) r.kind = WGSL_SAMPLER;
   if (is(type, "sampler_comparison")) r.kind = WGSL_COMPARISON;
+  r.named = !space.length && r.kind == WGSL_STORAGE && !starts(type, "texture_");
   if (!starts(type, "texture_")) return r;
   char name[64];
   snprintf(name, sizeof name, "%.*s", type.length, type.at);
@@ -127,14 +143,20 @@ static void declarations(wgsl *w) {
     }
     if (is(t, "var")) {
       wgsl_token space = none;
+      int32_t writes = 0, list = 0;
       i++;
       if (is(AT(i), "<")) {
         space = AT(i + 1);
-        while (i < w->count && !is(AT(i), ">")) i++;
+        while (i < w->count && !is(AT(i), ">")) writes |= is(AT(i++), "read_write");
         i++;
       }
       if (has[0] && has[1]) {
-        wgsl_resource r = resource_of(space, AT(i + 2));
+        int32_t type = i + 2;
+        if (is(AT(type), "binding_array")) type = listed(w, type + 1, &list);
+        wgsl_resource r = resource_of(space, AT(type));
+        r.list = list;
+        r.writes = writes;
+        r.numbers = r.kind == WGSL_TEXTURE && !r.depth && is(AT(type + 1), "<") ? *AT(type + 2).at : 'f';
         snprintf(r.name, sizeof r.name, "%.*s", AT(i).length, AT(i).at);
         r.group = number[0];
         r.binding = number[1];

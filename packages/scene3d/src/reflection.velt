@@ -1,0 +1,193 @@
+// scene3d (internal): `Reflection`, what a flat mirror shows to one camera: its picture, and that again smaller and smaller
+// for what is rough.
+
+import { Bindings, ComputePass, Format, Pipeline, Sampler, Texture, TextureUse } from "velvet-gpu";
+import { Plane, vec3, ZERO } from "velvet-math";
+import { Camera, ToneMap } from "./camera";
+import { within } from "./color";
+import { Mirror } from "./mirror";
+import { behind, shows } from "./mirrored";
+import { REFLECTION_HALF } from "./shader_mirror";
+import { Shadows } from "./shadows";
+import { Watch } from "./watch";
+import { World } from "./world";
+
+/** Images of it, each half as large as the one before. */
+const LEVELS: i32 = 6;
+const NAME = "scene3d/reflection";
+
+/** Makes the shader for the smaller images without keeping the thread. */
+export function preparePicture(): Promise<Pipeline> {
+  return Pipeline.computeAsync(REFLECTION_HALF, "main", NAME);
+}
+
+/** What tells a renderer that it draws a mirror's picture. */
+export type Glass = {
+  /** Nothing behind it is in the picture, */
+  plane: Plane;
+  /** nor what wears it. */
+  mirror: Mirror;
+  /** The shadow maps to use, which are drawn already; null: its own. */
+  shadows: Shadows | null;
+  /** Without the sky, for what has it already where nothing else is. */
+  bare: bool;
+};
+
+/** A picture of one size and its smaller images, all light as it is, with how much is covered as alpha. */
+class Picture {
+  readonly texture: Texture;
+  /** What it is drawn into. */
+  readonly whole: Texture;
+  readonly #views: Texture[] = [];
+  readonly #steps: Bindings[][] = [];
+  readonly #sampler: Sampler = new Sampler({ linear: true });
+  readonly #half: Pipeline;
+  #pass: ComputePass | null = null;
+
+  constructor(width: i32, height: i32) {
+    const longer = Math.max(width, height) as f64;
+    const mips = Math.min(LEVELS, Math.floor(Math.log2(longer)) + 1.0) as i32;
+    const { Target, Sampled, Storage, Read } = TextureUse;
+    const use = Target | Sampled | Storage | Read;
+    this.texture = Texture.make({ width, height, format: Format.Rgba16f, use, mips });
+    for (let i: i32 = 0; i < mips; i++) {
+      this.#views.push(this.texture.view({ mip: i }));
+    }
+    this.whole = this.#views[0];
+    this.#half = Pipeline.compute(REFLECTION_HALF, "main", NAME);
+    for (let i: i64 = 1; i < (mips as i64); i++) {
+      this.#steps.push([this.#half.bind(0, [this.#views[i - 1], this.#sampler, this.#views[i]])]);
+    }
+  }
+
+  /** Records what makes the smaller ones of the first. */
+  shrink(): void {
+    const have = this.#pass;
+    have?.again(NAME);
+    const pass = have ?? new ComputePass(NAME);
+    this.#pass = pass;
+    for (const [i, b] of this.#steps.entries()) {
+      const into = this.#views[i + 1];
+      pass.run(this.#half, b, (into.width + 7) / 8, (into.height + 7) / 8);
+    }
+    pass.end();
+  }
+
+  dispose(): void {
+    for (const s of this.#steps) {
+      s[0].dispose();
+    }
+    for (const v of this.#views) {
+      v.dispose();
+    }
+    this.#sampler.dispose();
+    this.texture.dispose();
+  }
+}
+
+/** Kept while the camera and the mirror are used: with neither changed, its picture is still right. */
+export class Reflection {
+  readonly mirror: Mirror;
+  readonly eye: Camera;
+  /** It has no sky in it. */
+  readonly bare: bool;
+  /** Where the picture is taken from. */
+  readonly camera: Camera = new Camera({ toneMap: ToneMap.None });
+  #picture: Picture | null = null;
+  readonly #watch: Watch = new Watch(false);
+  /** Where the picture begins, and did when it was drawn. */
+  #begin: Plane = Plane.through(ZERO, vec3(0.0, 1.0, 0.0));
+  #drawn: Plane | null = null;
+  /** The mirror's, that it was drawn with. */
+  #version: i64 = 0;
+
+  constructor(mirror: Mirror, eye: Camera, bare: bool) {
+    this.bare = bare;
+    this.mirror = mirror;
+    this.eye = eye;
+  }
+
+  /**
+   * Stands where the mirror, now in `plane`, is seen from by `eye`, a camera of `world`, in a picture so wide and high;
+   * false when it isn't: from behind, or with nothing before it in sight.
+   */
+  stand(world: World, plane: Plane, width: i32, height: i32): bool {
+    const [eye, camera] = [this.eye, this.camera];
+    const from = eye.placeIn(world);
+    const before = plane.distanceTo(from.position);
+    const lens = eye.projection((width as f64) / (height as f64));
+    // Without perspective some of the eye's rays may start before it though the middle one doesn't.
+    const [n, turn] = [plane.normal, from.rotation];
+    const beside =
+      eye.height === null
+        ? 0.0
+        : Math.abs(n.dot(turn.rotate(vec3(1.0 / lens.x.x, 0.0, 0.0)))) +
+          Math.abs(n.dot(turn.rotate(vec3(0.0, 1.0 / lens.y.y, 0.0)))) +
+          n.dot(turn.rotate(vec3(0.0, 0.0, -eye.near)));
+    if (!(before + beside > 0.0)) {
+      return false;
+    }
+    const overlap = within(this.mirror.overlap, 0.0, Infinity);
+    this.#begin = { normal: plane.normal, offset: plane.offset + overlap };
+    const at = behind(from, plane);
+    camera.position = at.position;
+    camera.rotation = at.rotation;
+    camera.fov = eye.fov;
+    camera.height = eye.height;
+    camera.near = eye.near;
+    camera.far = eye.far;
+    return shows(lens, at, plane);
+  }
+
+  /** The picture, so large; what was in another one is gone. */
+  fit(width: i32, height: i32): Picture {
+    const have = this.#picture;
+    if (have !== null && have.whole.width === width && have.whole.height === height) {
+      return have;
+    }
+    have?.dispose();
+    this.#watch.forget();
+    const made = new Picture(width, height);
+    this.#picture = made;
+    return made;
+  }
+
+  /** Nothing behind this is in the picture. */
+  get begin(): Plane {
+    return this.#begin;
+  }
+
+  /** Whether `world` looks other in it now than in its picture. */
+  changed(world: World): bool {
+    // (A mirror and an eye may move so that the camera stays where it was.)
+    const [was, now] = [this.#drawn, this.#begin];
+    return was === null ||
+      this.#version !== this.mirror.version ||
+      was.offset !== now.offset ||
+      was.normal.x !== now.normal.x ||
+      was.normal.y !== now.normal.y ||
+      was.normal.z !== now.normal.z ||
+      this.#watch.changed(world, this.camera);
+  }
+
+  /** Its picture is that of now; `whole` false: something is missing in it. */
+  drawn(world: World, whole: bool): void {
+    this.#drawn = this.#begin;
+    this.#version = this.mirror.version;
+    if (whole) {
+      this.#watch.drawn(world, this.camera);
+    } else {
+      this.#watch.forget();
+    }
+  }
+
+  /** Its picture, if there is one. */
+  get texture(): Texture | null {
+    return this.#picture?.texture ?? null;
+  }
+
+  dispose(): void {
+    this.#picture?.dispose();
+    this.#picture = null;
+  }
+}

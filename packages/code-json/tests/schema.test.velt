@@ -4,6 +4,7 @@
 import { describe, expect, test } from "velt/test";
 import {
   fitsSchema,
+  JsonSchema,
   JsonSchemas,
   jsonSchema,
   parseJson,
@@ -12,6 +13,8 @@ import {
   validateJson,
   WITH_COMMENTS,
 } from "../src/lib";
+import { Check } from "../src/schema/check";
+import { TOO_MUCH } from "../src/schema/found";
 import { Random } from "./random";
 
 /** `<where it is>: <message>` for each problem of `text` by `schema`. */
@@ -20,6 +23,16 @@ function wrong(text: string, schema: string): string[] {
     (p) => `${text.slice(p.from, p.to)}: ${p.message}`,
   );
 }
+
+/** What a run finds, if it may hold a value against a rule `most` times. */
+function found(text: string, schema: JsonSchema, most: i64): string[] {
+  return new Check(parseJson(text), schema, { most })
+    .run()
+    .found.map((f) => `${f.what} ${f.node} ${f.rule} ${f.which} ${f.more}`);
+}
+
+/** What it finds at last when that wasn't enough. */
+const SHORT = `${TOO_MUCH} 0 0 -1 -1`;
 
 describe("what is said, and where", () => {
   test("of each keyword", () => {
@@ -123,6 +136,108 @@ describe("what is said, and where", () => {
   });
 });
 
+describe("a key that is there twice", () => {
+  test("counts as it stands last, if it has a value there", () => {
+    const schema = '{"properties":{"a":{"type":"number"}},"unevaluatedProperties":false}';
+    expect(wrong('{"a":"x","a":1}', schema)).toEqual([]);
+    expect(wrong('{"a":1,"a":"x"}', schema)).toEqual(['"x": Incorrect type. Expected "number".']);
+    expect(wrong('{"a":"x","a":}', schema)).toEqual(['"x": Incorrect type. Expected "number".']);
+    expect(wrong('{"b":1,"b":2}', schema)).toEqual(['"b": Property b is not allowed.']);
+    const kinds = `{"oneOf":[{"properties":{"kind":{"const":"a"}},"required":["y"]},
+      {"properties":{"kind":{"const":"b"},"x":{"type":"string"}}}]}`;
+    expect(wrong('{"kind":"a","kind":"b","x":1}', kinds)).toEqual([
+      '1: Incorrect type. Expected "string".',
+    ]);
+  });
+
+  test("makes two objects no others", () => {
+    const [all, more] = ['{"uniqueItems":true}', ",1,2,3,4,5,6,7,8,9,10,11,12"];
+    for (const rest of ["", more]) {
+      expect(wrong(`[{"a":1,"a":2},{"a":2}${rest}]`, all).length).toBe(1);
+      expect(wrong(`[{"a":1,"a":2},{"a":1}${rest}]`, all)).toEqual([]);
+    }
+  });
+});
+
+test("of a number that breaks off nothing is said", () => {
+  expect(wrong("1.", '{"type":"integer","multipleOf":2,"minimum":5}')).toEqual([]);
+  expect(wrong("1.", '{"allOf":[{"enum":[1]},{"const":1}]}')).toEqual([]);
+  expect(wrong("1.", '{"type":"string"}').length).toBe(1);
+});
+
+describe("what takes too long", () => {
+  test("ends, wherever it is, with nothing said that isn't so", () => {
+    const schema = jsonSchema(
+      `{"allOf":[{"not":{"required":["no"]}},{"if":{"type":"array"},"then":{"contains":{"type":"number","allOf":[{"minimum":0},{"minimum":1}]},"maxContains":2}}],
+      "properties":{"a":{"oneOf":[{"type":"string"},{"$ref":"#"}]},"n":{"type":"null"}},"items":{"anyOf":[{"$ref":"#"},{"type":"null"}]},
+      "patternProperties":{"^k":{"$ref":"#"}},"maxProperties":3,"minimum":2,"unevaluatedProperties":false}`,
+    );
+    const text =
+      '{"n":0,"a":[1,2,{"a":5,"no":1},[3,"x",{"n":1}]],"k":{"a":{"q":1},"k1":[1,"y",2,3],"n":null},"z":1}';
+    const all = found(text, schema, 1000000);
+    expect(all.length as i64).toBeGreaterThan(5);
+    let [most, last]: i64[] = [0, 0];
+    for (let now = found(text, schema, 0); now.at(-1) === SHORT; now = found(text, schema, most)) {
+      const said = now.slice(0, -1);
+      expect(said.filter((f) => !all.includes(f))).toEqual([]);
+      // What was certain stays so.
+      expect(said.length as i64).toBeGreaterThanOrEqual(last);
+      last = said.length as i64;
+      most += 1;
+    }
+    expect(found(text, schema, most)).toEqual(all);
+    expect(most).toBeGreaterThan(30);
+    expect(last).toBeGreaterThan(2);
+  });
+
+  test("is what takes many steps, however few rules there are", () => {
+    const n: i64 = 1000;
+    const all = Array.from({ length: n as number }, (_, i) => `${i}`);
+    const items = `[${all.join(",")}]`;
+    const properties = `{${all.map((i) => `"a${i}":${i}`).join(",")}}`;
+    const long = `"${"abcdefgh".repeat(n * 8)}"`;
+    /** Each of these is looked for among all of them. */
+    const few = (value: string) => all.slice(0, 40).map((i) => `"a${i}"${value}`).join(",");
+    const names = `[${all.map((i) => `"b${i}"`).join(",")}]`;
+    for (const [rule, text] of [
+      ['{"uniqueItems":true}', `[${items},1]`],
+      ['{"minItems":1}', items],
+      ['{"minProperties":1}', properties],
+      [`{"required":${names}}`, "{}"],
+      [`{"dependentRequired":{"a0":[${few("")}]}}`, `{${few(":1")}}`],
+      [`{"const":${items}}`, items],
+      [`{"enum":[${items}]}`, items],
+      ['{"maxLength":1000000}', long],
+      [`{"const":${long}}`, long],
+      [`{"enum":[${long}]}`, long],
+      [`{"enum":[1,[${long}]]}`, `[${long}]`],
+      // (No name fits: each of 40 is tried with each of 40 patterns.)
+      [
+        `{"patternProperties":{${all.slice(0, 40).map((i) => `"^b${i}":{}`).join(",")}}}`,
+        `{${few(":1")}}`,
+      ],
+    ] as [string, string][]) {
+      const three = jsonSchema(`{"allOf":[${rule},${rule},${rule}]}`);
+      expect(`${rule} ${found(text, three, 1900).at(-1)}`).toBe(`${rule} ${SHORT}`);
+      expect(found(text, three, 20000).at(-1)).not.toBe(SHORT);
+    }
+  });
+
+  test("is said at the start, beside what was found", () => {
+    // Each level is checked twice as often as the one around it.
+    const twice = '{"properties":{"c":{"$ref":"#"}}}';
+    const schema = `{"properties":{"n":{"type":"null"}},"allOf":[${twice},${twice}]}`;
+    const text = '{"n":1,"c":'.repeat(40) + "1" + "}".repeat(40);
+    const said = wrong(text, schema);
+    expect(said[0]).toBe(
+      "{: By this schema the document takes too long to be checked to its end: more may be wrong.",
+    );
+    expect(said.length).toBeGreaterThan(1);
+    expect(said.slice(1).every((words) => words.startsWith("1: Incorrect type."))).toBe(true);
+    expect(fitsSchema(parseJson(text), jsonSchema(schema))).toBe(false);
+  });
+});
+
 describe("alternatives", () => {
   test("the one that was meant is told about", () => {
     const schema = `{"oneOf":[
@@ -158,10 +273,10 @@ describe("alternatives", () => {
     for (let i = 0; i < 14; i++) {
       text = `{"c":${text}}`;
     }
-    // By trying each at every level it would be 3 to the power of 14, 5 million: seconds instead of a few thousandths of one.
-    const start = performance.now();
-    expect(wrong(text, schema).length > 0).toBe(true);
-    expect(performance.now() - start < 1500.0).toBe(true);
+    // By trying each at every level it would be 3 to the power of 14, 5 million.
+    const all = found(text, jsonSchema(schema), 1000);
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.at(-1)).not.toBe(SHORT);
   });
 });
 

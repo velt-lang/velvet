@@ -5,10 +5,10 @@
 # doesn't count as time. With VELVET_FIRST=1 it goes before all who wait: for the integrator's full check.
 # A program of the group that takes more than $VELVET_MEMORY (1.5) GB ends it too (exit 125), before the whole machine
 # stands still; a compiler may take 8, for release builds and for the tests of core, the kit and heapcount 10. On Windows
-# it takes more: 10 for every build, 14 for release builds and core's tests, which start there only with 20 GB free. That
-# is until the pinned Velt has #6744 mended, a spread of a style with many optional fields (dev.sh never runs two of those
-# tests at once). Nor may anything the command started be there when it ended: what is still in the group a second later is
-# named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the looking and the ending.
+# it takes more: 10 for every build and for tune.sh's tests, 14 for release builds and core's tests, which start there only
+# with 20 GB free. That is until the pinned Velt has #6744 mended, a spread of a style with many optional fields (dev.sh never
+# runs two of those tests at once). Nor may anything the command started be there when it ended: what is still in the group a
+# second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the looking and the ending.
 use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IPC::Open2; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
 $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait for
 $SIG{PIPE} = 'IGNORE';
@@ -17,7 +17,7 @@ my $windows = $^O =~ /^(?:msys|cygwin)$/; my ($told, $tell); # what limit-window
 my $compilers = 'veltc?|velt-compile|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
 my $most = $ENV{VELVET_MEMORY} // 1.5; my $largest = $windows && "@ARGV" =~ /-p velvet-core\b|--release\b/;
 my $large = $largest ? 14 : "@ARGV" =~ /-p velvet-(?:core|kit|heapcount)\b|--release\b/ ? 10 : 8;
-$large = 10 if $windows && $large < 10 && "@ARGV" =~ /\bvelt build\b/;
+$large = 10 if $windows && $large < 10 && "@ARGV" =~ /\bvelt build\b|\btune\.sh test\b/;
 my $s = shift; my $helper = $windows && helper(); my $slot = slot();
 if ($largest && open my $f, '<', '/proc/meminfo') {
   my ($kb) = map { /^MemFree:\s+(\d+)/ } <$f>;

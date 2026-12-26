@@ -1,0 +1,924 @@
+// code: what may be written at the caret: who is asked and when, what fits, and what is put in, in one step.
+
+import { Stage } from "velvet-core";
+import { afterEach, describe, expect, it } from "velt/test";
+import {
+  Asked,
+  caretAt,
+  CodeDocument,
+  CodeEditor,
+  Cursors,
+  Editor,
+  Extension,
+  Offer,
+  OfferAnswer,
+  OfferOptions,
+  switchOff,
+  switchOn,
+  troubles,
+} from "../src/lib";
+import { extensionLimits } from "../src/plug/health";
+import { offerLimits } from "../src/plug/offers";
+import { Desk } from "./desk";
+import { DARK_PLUS, TYPESCRIPT } from "./packs";
+
+afterEach(() => {
+  [extensionLimits.named, extensionLimits.off] = [Infinity, Infinity];
+  offerLimits.atOnce = 1000;
+  for (const { id } of troubles.peek()) {
+    switchOn(id);
+  }
+});
+
+function pass(d: Desk, seconds: f64 = 0.0): void {
+  d.time[0] += seconds;
+  for (let i = 0; i < 6; i++) {
+    d.stage.frame();
+  }
+}
+
+/** Offers the same names each time, or answers when a test says so. */
+class Names {
+  readonly asked: Asked[] = [];
+  readonly answers: OfferAnswer[] = [];
+  all: readonly Offer[];
+  waits: bool = false;
+  passing: bool = false;
+  off: i64 = 0;
+  readonly of: Extension;
+
+  constructor(id: string, names: string, options: OfferOptions = {}) {
+    this.all = names.split(" ").map((label): Offer => ({ label }));
+    this.of = {
+      id,
+      setup: (host) => host.offers(
+        (asked, answer) => {
+          this.asked.push(asked);
+          this.answers.push(answer);
+          if (!this.waits) {
+            answer(this.all, false, this.passing);
+          }
+          return () => {
+            this.off += 1;
+          };
+        },
+        options,
+      ),
+    };
+  }
+
+  /** What it was asked for, as stretches. */
+  get places(): string {
+    return this.asked.map((a) => `${a.from}-${a.to}`).join();
+  }
+}
+
+/** The labels, the chosen one in brackets; "": nothing is open. */
+function list(d: Desk): string {
+  const l = d.editor.offers.list.peek();
+  return l === null
+    ? ""
+    : l.rows
+      .map(({ offer }, i) => (i as i64) === l.chosen ? `[${offer.label}]` : offer.label)
+      .join(" ");
+}
+
+function type(d: Desk, text: string): void {
+  for (const letter of text) {
+    d.stage.text(letter);
+    d.stage.frame();
+  }
+}
+
+describe("offers", () => {
+  it("are asked for once with the first letter of a word, and only filtered after that", () => {
+    const names = new Names("a", "fold unfold find");
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    d.stage.text("f");
+    // Not between a letter and its picture.
+    expect(names.asked.length).toBe(0);
+    pass(d);
+    expect(names.places).toBe("0-1");
+    expect(list(d)).toBe("[fold] find unfold");
+    d.stage.text("o");
+    // At once, before the picture.
+    expect(list(d)).toBe("[fold] unfold");
+    pass(d);
+    expect(names.asked.length).toBe(1);
+    d.keys("deleteBack");
+    expect(list(d)).toBe("[fold] find unfold");
+    type(d, "x");
+    expect(list(d)).toBe("");
+    // The letters before may have some again.
+    d.keys("deleteBack");
+    expect(list(d)).toBe("[fold] find unfold");
+    // Another word.
+    type(d, " u");
+    pass(d);
+    expect(names.places).toBe("0-1,2-3");
+    expect(list(d)).toBe("[unfold]");
+    d.stage.dispose();
+  });
+
+  it("aren't asked for by a number, a deletion, a paste, an undo, or where nobody may write", () => {
+    const names = new Names("a", "fold");
+    const d = new Desk("ab ", { extensions: [names.of] });
+    pass(d);
+    d.keys("documentEnd");
+    type(d, "1f");
+    pass(d);
+    d.keys("deleteBack deleteBack deleteBack deleteBack");
+    pass(d);
+    d.board[0] = "f";
+    d.keys("documentEnd newline paste");
+    pass(d);
+    d.keys("undo redo");
+    pass(d);
+    // Within a word that stood there.
+    d.editor.session.select(1, 1);
+    type(d, "f");
+    pass(d);
+    expect(names.asked.length).toBe(0);
+    d.stage.dispose();
+    const fixed = new Desk("f", { extensions: [names.of], readOnly: true });
+    pass(fixed);
+    fixed.hit("ctrl+space");
+    pass(fixed);
+    expect(names.asked.length).toBe(0);
+    fixed.stage.dispose();
+  });
+
+  it("come by a sign from who names it, and by the key from all", () => {
+    const [a, b] = [new Names("a", "one"), new Names("b", "two", { signs: ".:" })];
+    const d = new Desk("x", { extensions: [a.of, b.of] });
+    pass(d);
+    d.keys("documentEnd");
+    type(d, ".");
+    pass(d);
+    expect(`${a.places}|${b.places}`).toBe("|2-2");
+    expect(list(d)).toBe("[two]");
+    // The word after it is for the others, too, and what is there stays.
+    type(d, "o");
+    expect(list(d)).toBe("[two]");
+    pass(d);
+    expect(`${a.places}|${b.places}`).toBe("2-3|2-2");
+    expect(list(d)).toBe("one [two]");
+    d.keys("deleteBack");
+    expect(list(d)).toBe("[one] two");
+    // Past where it began.
+    d.keys("deleteBack");
+    expect(list(d)).toBe("");
+    expect(d.hit("ctrl+space")).toBe(true);
+    pass(d);
+    expect(`${a.places}|${b.places}`).toBe("2-3,0-1|2-2,0-1");
+    expect(list(d)).toBe("");
+    d.hit("escape");
+    d.editor.session.select(0, 0);
+    d.hit("mod+i");
+    pass(d);
+    expect(list(d)).toBe("[one] two");
+    d.stage.dispose();
+  });
+
+  it("come from the others after a sign also when its letter is faster than the picture, but not for a number", () => {
+    const [a, b] = [new Names("a", "one"), new Names("b", "two", { signs: "." })];
+    const d = new Desk("x", { extensions: [a.of, b.of] });
+    pass(d);
+    d.keys("documentEnd");
+    d.stage.text(".");
+    d.stage.text("o");
+    pass(d);
+    expect(`${a.places}|${b.places}`).toBe("2-3|2-3");
+    type(d, " x.");
+    pass(d);
+    const [before, signs] = [a.asked.length, b.asked.length];
+    type(d, "5");
+    pass(d);
+    expect(`${a.asked.length - before} ${b.asked.length - signs}`).toBe("0 0");
+    // By a letter it is asked there.
+    d.keys("deleteBack");
+    type(d, "o");
+    pass(d);
+    expect(`${a.asked.length - before} ${b.asked.length - signs}`).toBe("1 0");
+    d.stage.dispose();
+  });
+
+  it("aren't there while an input method composes, which has a list of its own", () => {
+    const names = new Names("a", "fold");
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    d.stage.compose("f", { start: 1, end: 1 });
+    pass(d);
+    expect(names.asked.length).toBe(0);
+    d.stage.text("f");
+    pass(d);
+    expect(list(d)).toBe("[fold]");
+    d.stage.compose("o", { start: 1, end: 1 });
+    pass(d);
+    expect(list(d)).toBe("");
+    // Asked, and composed before the picture.
+    d.stage.compose("", { start: 0, end: 0 });
+    type(d, " ");
+    d.stage.text("f");
+    d.stage.compose("o", { start: 1, end: 1 });
+    pass(d);
+    expect(names.asked.length).toBe(1);
+    d.stage.dispose();
+  });
+
+  it("go with the caret elsewhere, Escape, the keyboard lost and out of sight, and what was asked is called off", () => {
+    const names = new Names("a", "fold");
+    const d = new Desk(`\n${"line\n".repeat(100)}`, { extensions: [names.of] });
+    pass(d);
+    const open = (): void => {
+      d.editor.session.select(0, 0);
+      const _ = d.document.edit([{ from: 0, to: d.document.endOf(0), text: "" }]);
+      type(d, "f");
+      pass(d);
+      expect(list(d)).toBe("[fold]");
+    };
+    open();
+    d.editor.session.select(3, 3);
+    expect(list(d)).toBe("");
+    open();
+    expect(d.hit("escape")).toBe(true);
+    expect(list(d)).toBe("");
+    // Not again in the same word.
+    type(d, "o");
+    pass(d);
+    expect(list(d)).toBe("");
+    open();
+    d.editor.focus(false);
+    expect(list(d)).toBe("");
+    d.editor.focus(true);
+    open();
+    d.wheel(300.0);
+    expect(list(d)).toBe("");
+    d.wheel(-300.0);
+    names.waits = true;
+    d.editor.session.select(0, 0);
+    d.hit("ctrl+space");
+    pass(d);
+    const { off } = names;
+    d.editor.session.select(5, 5);
+    expect(names.off).toBe(off + 1);
+    names.answers.at(-1)?.(names.all, false);
+    pass(d);
+    expect(list(d)).toBe("");
+    d.stage.dispose();
+  });
+
+  it("that come late are put among the others, and the chosen one stays that, in its place", () => {
+    const [a, b, never] = [
+      new Names("a", "fa fb fc fd"),
+      new Names("b", "f"),
+      new Names("c", "fx"),
+    ];
+    [b.waits, never.waits] = [true, true];
+    const d = new Desk("", { extensions: [a.of, b.of, never.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    d.hit("down down");
+    expect(list(d)).toBe("fa fb [fc] fd");
+    // It was asked about "f", and an "a" before that word is none of its letters.
+    const _ = d.document.edit([{ from: 0, to: 0, text: "a " }]);
+    expect(list(d)).toBe("fa fb [fc] fd");
+    b.answers[0]([{ label: "f", from: 0, to: 1 }], true);
+    pass(d);
+    expect(list(d)).toBe("f fa fb [fc] fd");
+    // One row further down the list, so that it is seen where it was.
+    expect(d.editor.offers.list.peek()?.by).toBe(1);
+    // Bit by bit, and it isn't asked again meanwhile.
+    b.answers[0]([{ label: "f", from: 0, to: 1 }, { label: "fcc", from: 0, to: 1 }], false);
+    pass(d);
+    type(d, "c");
+    expect(list(d)).toBe("[fc] fcc");
+    pass(d);
+    expect(b.asked.length).toBe(1);
+    d.stage.dispose();
+  });
+
+  it("are asked for again at each letter by who says that they were for these letters only", () => {
+    const names = new Names("a", "fab fac");
+    names.passing = true;
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    expect(names.places).toBe("0-1");
+    names.waits = true;
+    type(d, "a");
+    pass(d);
+    expect(names.places).toBe("0-1,0-2");
+    // What it said stays till then.
+    expect(list(d)).toBe("[fab] fac");
+    // It is late, for the letters before the last.
+    type(d, "c");
+    names.answers[1](names.all, false, true);
+    pass(d);
+    expect(list(d)).toBe("[fac]");
+    expect(names.places).toBe("0-1,0-2,0-3");
+    // And after more than Round waits for an answer.
+    names.waits = false;
+    names.answers[2](names.all, false, true);
+    pass(d);
+    pass(d, 30.0);
+    d.keys("deleteBack");
+    pass(d);
+    expect(names.places).toBe("0-1,0-2,0-3,0-2");
+    d.stage.dispose();
+  });
+
+  it("keep the row that one went to also in a list that is made anew", () => {
+    const [a, b] = [new Names("a", "fab fac"), new Names("b", "")];
+    b.waits = true;
+    const d = new Desk("", { extensions: [a.of, b.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    const says = (...details: string[]): void => {
+      b.answers[0](details.map((detail): Offer => ({ label: "fac", detail })), true);
+      pass(d);
+    };
+    says("x", "y");
+    d.hit("up");
+    const chosen = (): string => {
+      const l = d.editor.offers.list.peek();
+      const r = l === null ? undefined : l.rows[l.chosen];
+      return `${r?.teller.id} ${r?.offer.label} ${r?.offer.detail}`;
+    };
+    expect(chosen()).toBe("b fac y");
+    says("y", "z");
+    expect(chosen()).toBe("b fac y");
+    // It is gone.
+    says("z");
+    expect(chosen()).toBe("a fab undefined");
+    d.stage.dispose();
+  });
+
+  it("don't come any more after Escape, which does its own thing, too", () => {
+    const names = new Names("a", "fold");
+    names.waits = true;
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    d.editor.find("find");
+    pass(d);
+    d.editor.box?.focus({ focusVisible: false });
+    pass(d);
+    d.hit("ctrl+space");
+    pass(d);
+    expect(names.asked.length).toBe(2);
+    d.hit("escape");
+    expect(d.editor.finding.value).toBe("none");
+    names.answers[1](names.all, false);
+    pass(d);
+    expect(list(d)).toBe("");
+    d.stage.dispose();
+  });
+
+  it("are asked for at several carets only where the same letters stand", () => {
+    const names = new Names("a", "fold");
+    const d = new Desk("x\ny\n", { extensions: [names.of] });
+    pass(d);
+    const carets = (...at: i64[]): void => {
+      d.editor.session.cursors = new Cursors(at.map((a) => caretAt(a)));
+    };
+    carets(1, 3);
+    d.hit("ctrl+space");
+    pass(d);
+    expect(names.asked.length).toBe(0);
+    d.editor.session.select(0, 4);
+    d.keys("deleteBack");
+    d.keys("newline");
+    carets(0, 1);
+    type(d, "f");
+    pass(d);
+    expect(list(d)).toBe("[fold]");
+    d.hit("enter");
+    expect(d.document.text).toBe("fold\nfold");
+    // At very many each letter would cost too much.
+    const { length } = names.asked;
+    const _ = d.document.edit([{ from: 0, to: d.document.length, text: "\n".repeat(30) }]);
+    d.editor.session.cursors = new Cursors(Array.from({ length: 21 }, (_2, i) => caretAt(i as i64)));
+    type(d, "f");
+    pass(d);
+    d.hit("ctrl+space");
+    pass(d);
+    expect(names.asked.length).toBe(length);
+    // Nor does a list stay that was open before they were so many.
+    const _2 = d.document.edit([{ from: 0, to: d.document.length, text: "f\n".repeat(21) }]);
+    for (const [n, there] of [[20, "[fold]"], [21, ""]] as [i64, string][]) {
+      d.editor.session.select(1, 1);
+      d.hit("escape ctrl+space");
+      pass(d);
+      expect(list(d)).toBe("[fold]");
+      d.editor.session.cursors = new Cursors(Array.from({ length: n }, (_3, i) => caretAt((i as i64) * 2 + 1)));
+      expect(list(d)).toBe(there);
+    }
+    d.stage.dispose();
+  });
+
+  it("are in the order in which they fit, then as asked for, with one to begin at", () => {
+    const names = new Names("a", "");
+    names.all = [
+      { label: "beta", order: "2" },
+      { label: "bets", order: "1", first: true },
+      { label: "shown", filter: "bet" },
+      { label: "alpha" },
+    ];
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "b");
+    pass(d);
+    expect(list(d)).toBe("shown [bets] beta");
+    expect(d.editor.offers.list.peek()?.rows[0].at.length).toBe(0);
+    d.hit("up up");
+    expect(list(d)).toBe("shown bets [beta]");
+    d.hit("pageup");
+    expect(list(d)).toBe("[shown] bets beta");
+    d.hit("pagedown");
+    expect(list(d)).toBe("shown bets [beta]");
+    // Chosen by hand it stays, as long as it fits.
+    type(d, "e");
+    expect(list(d)).toBe("shown bets [beta]");
+    type(d, "ts");
+    expect(list(d)).toBe("[bets]");
+    d.stage.dispose();
+  });
+});
+
+describe("offers in a comment or a string", () => {
+  it("are asked for by the key, and in a string by who says so or by a sign", () => {
+    const [plain, names] = [new Names("a", "fold"), new Names("b", "find", { signs: "/", strings: true })];
+    plain.passing = true;
+    const document = new CodeDocument('// a\n"b"\nc\n', { language: "typescript" });
+    const editors: Editor[] = [];
+    let now: f64 = 0.0;
+    const s = new Stage(600.0, 200.0, 1.0, () => (
+      <CodeEditor
+        document={document}
+        languages={[TYPESCRIPT]}
+        theme={DARK_PLUS}
+        extensions={[plain.of, names.of]}
+        autoFocus
+        onEditor={(e) => {
+          if (e !== null) {
+            editors.push(e);
+          }
+        }}
+      />
+    ));
+    s.clock = () => now;
+    const go = (): void => {
+      now += 0.1;
+      for (let i = 0; i < 6; i++) {
+        s.frame();
+      }
+    };
+    for (let i = 0; i < 1000 && editors.at(0)?.highlight?.inside(3) !== "comment"; i++) {
+      go();
+    }
+    const [e] = editors;
+    /** Types it at the end of `line`, or `by` letters before that; how often each was asked. */
+    const asked = (line: i64, by: i64, text: string): string => {
+      const at = document.endOf(line) - by;
+      e.session.select(at, at);
+      const [a, b] = [plain.asked.length, names.asked.length];
+      for (const letter of text) {
+        s.text(letter);
+        go();
+      }
+      return `${plain.asked.length - a} ${names.asked.length - b}`;
+    };
+    expect(asked(2, 0, " f")).toBe("1 1");
+    expect(asked(1, 1, " f")).toBe("0 1");
+    expect(asked(1, 1, "/")).toBe("0 1");
+    expect(asked(0, 0, " f")).toBe("0 0");
+    expect(asked(0, 0, "/")).toBe("0 0");
+    // By the key, and then for each letter as elsewhere.
+    expect(e.run("editor.action.triggerSuggest")).toBe(true);
+    go();
+    const { length } = plain.asked;
+    s.text("f");
+    go();
+    expect(plain.asked.length).toBe(length + 1);
+    expect(e.offers.list.peek()?.rows.length ?? 0).toBe(2);
+    s.dispose();
+  });
+});
+
+describe("an offer that is taken", () => {
+  it("goes in with its edits elsewhere, and one undo takes all of it back", () => {
+    let told = 0;
+    const names = new Names("a", "");
+    names.all = [
+      {
+        label: "useful",
+        also: [{ from: 0, to: 0, text: "import useful;\n" }],
+        taken: () => {
+          told += 1;
+        },
+      },
+    ];
+    const d = new Desk("\nx ", { extensions: [names.of] });
+    pass(d);
+    d.keys("documentEnd");
+    type(d, "us");
+    pass(d);
+    expect(d.hit("tab")).toBe(true);
+    expect(d.document.text).toBe("import useful;\n\nx useful");
+    expect(told).toBe(1);
+    expect(list(d)).toBe("");
+    expect(d.editor.session.cursors.first.head).toBe(d.document.length);
+    type(d, "!");
+    d.keys("undo");
+    expect(d.document.text).toBe("import useful;\n\nx useful");
+    d.keys("undo");
+    expect(d.document.text).toBe("\nx us");
+    d.keys("redo");
+    expect(d.document.text).toBe("import useful;\n\nx useful");
+    d.stage.dispose();
+  });
+
+  it("may have an import before the first word of a file", () => {
+    const names = new Names("a", "");
+    names.all = [{ label: "useful", also: [{ from: 0, to: 0, text: "import useful;\n" }] }];
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    for (let i = 0; i < 3; i++) {
+      type(d, "us");
+      pass(d);
+      d.hit("enter");
+      expect(d.document.text).toBe("import useful;\nuseful");
+      expect(d.editor.session.cursors.first.head).toBe(d.document.length);
+      d.keys("undo");
+      expect(d.document.text).toBe("us");
+      d.keys("undo");
+    }
+    // Also when the word was deleted again, once the list was there.
+    type(d, "us");
+    pass(d);
+    d.keys("deleteBack deleteBack");
+    d.hit("enter");
+    expect(d.document.text).toBe("import useful;\nuseful");
+    d.editor.session.select(0, d.document.length);
+    d.keys("deleteBack");
+    // Also where no letter is yet, and with the newlines of another system.
+    names.all = [{ label: "useful", also: [{ from: 0, to: 0, text: "import useful;\r\n" }] }];
+    for (let i = 0; i < 3; i++) {
+      expect(d.document.text).toBe("");
+      d.hit("ctrl+space");
+      pass(d);
+      d.hit("enter");
+      expect(d.document.text).toBe("import useful;\nuseful");
+      expect(d.editor.session.cursors.first.head).toBe(d.document.length);
+      d.keys("undo");
+    }
+    expect(troubles.peek().length).toBe(0);
+    d.stage.dispose();
+  });
+
+  it("isn't one that begins behind the caret, once so much was deleted", () => {
+    const names = new Names("a", "");
+    names.all = [{ label: "bar", from: 3 }, { label: "fooBar" }];
+    const d = new Desk("foob", { extensions: [names.of] });
+    pass(d);
+    d.keys("documentEnd");
+    d.hit("ctrl+space");
+    pass(d);
+    expect(list(d)).toBe("[fooBar] bar");
+    d.editor.session.select(2, 2);
+    expect(list(d)).toBe("[fooBar]");
+    d.editor.session.select(4, 4);
+    expect(list(d)).toBe("[fooBar] bar");
+    d.keys("deleteBack");
+    expect(list(d)).toBe("[fooBar] bar");
+    // Where it began is gone now, and doesn't come back.
+    d.keys("deleteBack");
+    expect(list(d)).toBe("[fooBar]");
+    type(d, "ob");
+    expect(list(d)).toBe("[fooBar]");
+    d.stage.dispose();
+    // What somebody else writes before the word moves its place along.
+    names.all = [{ label: "bar", from: 1 }];
+    const other = new Desk("xb", { extensions: [names.of] });
+    pass(other);
+    other.keys("documentEnd");
+    other.hit("ctrl+space");
+    pass(other);
+    const _ = other.document.edit([{ from: 0, to: 0, text: "y " }]);
+    expect(list(other)).toBe("[bar]");
+    other.hit("enter");
+    expect(other.document.text).toBe("y xbar");
+    other.stage.dispose();
+  });
+
+  it("reaches to the caret, wherever that went in its word", () => {
+    const names = new Names("a", "foo fold");
+    const d = new Desk("foo", { extensions: [names.of] });
+    pass(d);
+    d.editor.session.select(2, 2);
+    d.hit("ctrl+space");
+    pass(d);
+    expect(list(d)).toBe("[foo] fold");
+    d.editor.session.select(3, 3);
+    expect(list(d)).toBe("[foo]");
+    expect(d.editor.offers.changes).toBe(false);
+    names.all = [{ label: "food" }];
+    d.editor.session.select(2, 2);
+    d.hit("escape ctrl+space");
+    pass(d);
+    d.editor.session.select(3, 3);
+    // There and back again it is the place that was named.
+    d.editor.session.select(2, 2);
+    const { list: open } = d.editor.offers;
+    expect(open.peek()?.rows.map((r) => `${r.teller.behind[r.index]}`).join() ?? "").toBe("0");
+    d.editor.session.select(3, 3);
+    d.hit("enter");
+    expect(d.document.text).toBe("food");
+    d.stage.dispose();
+    // Asked at the word's end, and taken from within it: it is the whole word still.
+    const back = new Desk("foo", { extensions: [names.of] });
+    pass(back);
+    back.editor.session.select(3, 3);
+    back.hit("ctrl+space");
+    pass(back);
+    back.editor.session.select(2, 2);
+    expect(list(back)).toBe("[food]");
+    back.hit("enter");
+    expect(back.document.text).toBe("food");
+    back.stage.dispose();
+  });
+
+  it("takes what is behind the caret only where that is the same as at the first one", () => {
+    const names = new Names("a", "");
+    const d = new Desk("(ab) (ab) (cd)", { extensions: [names.of] });
+    pass(d);
+    for (const snippet of [false, true]) {
+      names.all = [{ label: "new", snippet, from: 1, to: 3 }];
+      d.editor.session.cursors = new Cursors([caretAt(1), caretAt(6), caretAt(11)]);
+      d.hit("ctrl+space");
+      pass(d);
+      d.hit("enter");
+      expect(d.document.text).toBe("(new) (new) (newcd)");
+      d.keys("undo");
+      // And so what is before the word.
+      names.all = [{ label: "[ab]", filter: "(ab", snippet, from: 0, to: 3 }];
+      d.editor.session.cursors = new Cursors([caretAt(3), caretAt(8), caretAt(10)]);
+      d.hit("ctrl+space");
+      pass(d);
+      expect(list(d)).toBe("");
+      const _ = d.document.edit([{ from: 9, to: 14, text: "-ab)" }]);
+      d.editor.session.cursors = new Cursors([caretAt(3), caretAt(8), caretAt(12)]);
+      d.hit("ctrl+space");
+      pass(d);
+      expect(list(d)).toBe("[[ab]]");
+      d.hit("enter");
+      expect(d.document.text).toBe("[ab]) [ab])-[ab])");
+      d.keys("undo undo");
+      expect(d.document.text).toBe("(ab) (ab) (cd)");
+    }
+    // The words are others further on.
+    names.all = [{ label: "abc" }];
+    const _ = d.document.edit([{ from: 0, to: 14, text: "ab ac" }]);
+    d.editor.session.cursors = new Cursors([caretAt(1), caretAt(4)]);
+    d.hit("ctrl+space");
+    pass(d);
+    expect(list(d)).toBe("[abc]");
+    d.editor.session.cursors = new Cursors([caretAt(2), caretAt(5)]);
+    expect(list(d)).toBe("");
+    d.stage.dispose();
+  });
+
+  it("is one step with what a listener of the document makes of it, and one in another belongs to that", () => {
+    const document = new CodeDocument("a");
+    // (By another name, as the compiler refuses `document.together(() => document…)`.)
+    const same = document;
+    const stop = document.onChange((change) => {
+      if (change.deltas[0].text === "x") {
+        const _ = same.edit([{ from: 0, to: 0, text: "y" }]);
+      }
+    });
+    const inner = (): void => same.together(() => {
+      const _ = document.edit([{ from: 0, to: 0, text: "z" }]);
+    });
+    document.together(() => {
+      const _ = same.edit([{ from: 0, to: 0, text: "x" }]);
+      inner();
+      const _3 = same.edit([{ from: 0, to: 0, text: "w" }]);
+    });
+    stop();
+    expect(document.text).toBe("wzyxa");
+    const _ = document.undo();
+    expect(document.text).toBe("a");
+    expect(document.canUndo).toBe(false);
+  });
+
+  it("has the document's newlines, whatever its own are, and the caret right behind it", () => {
+    const names = new Names("a", "");
+    names.all = [{ label: "two", text: "t\r\nw\ro" }];
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "t");
+    pass(d);
+    d.hit("enter");
+    expect(d.document.text).toBe("t\nw\no");
+    expect(d.editor.session.cursors.first.head).toBe(5);
+    // It is written already.
+    d.editor.session.select(1, 1);
+    names.all = [{ label: "t", text: "t\r\nw\ro", to: 5 }];
+    d.hit("ctrl+space");
+    pass(d);
+    expect(list(d)).toBe("[t]");
+    expect(d.editor.offers.changes).toBe(false);
+    d.stage.dispose();
+  });
+
+  it("is one of those that fit the text as it is, however fast the key comes", () => {
+    const names = new Names("a", "fa fb");
+    offerLimits.atOnce = 0;
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    expect(list(d)).toBe("[fa] fb");
+    d.stage.text("b");
+    // So many that they are gone through after the picture.
+    expect(list(d)).toBe("[fa] fb");
+    d.hit("enter");
+    expect(d.document.text).toBe("fb");
+    d.stage.dispose();
+  });
+
+  it("is a new line where it is written already, also with others there", () => {
+    const names = new Names("a", "foo fooBar");
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "foo");
+    pass(d);
+    expect(list(d)).toBe("[foo] fooBar");
+    // The key isn't used up by the list.
+    expect(d.hit("enter")).toBe(false);
+    d.keys("newline");
+    expect(list(d)).toBe("");
+    expect(d.document.text).toBe("foo\n");
+    // With an edit elsewhere it changes something.
+    names.all = [{ label: "foo", also: [{ from: 0, to: 0, text: "x" }] }];
+    type(d, "foo");
+    pass(d);
+    d.hit("enter");
+    expect(d.document.text).toBe("xfoo\nfoo");
+    d.stage.dispose();
+  });
+
+  it("takes the place that it names, also behind the caret, and what was typed since", () => {
+    const names = new Names("a", "", { signs: '"', strings: true });
+    names.all = [{ label: "name", text: '"name": ', filter: '"name', from: 2, to: 8 }];
+    const d = new Desk('{ "node" }', { extensions: [names.of] });
+    pass(d);
+    d.editor.session.select(3, 3);
+    d.hit("ctrl+space");
+    pass(d);
+    expect(list(d)).toBe("[name]");
+    type(d, "n");
+    expect(list(d)).toBe("[name]");
+    d.hit("enter");
+    expect(d.document.text).toBe('{ "name":  }');
+    d.stage.dispose();
+  });
+
+  it("may be a snippet, whose stops come after the list with Tab", () => {
+    const names = new Names("a", "");
+    names.all = [{ label: "for", text: "for (${1:x}) {$2}", snippet: true }, { label: "xyz" }];
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    type(d, "fo");
+    pass(d);
+    d.hit("tab");
+    expect(d.document.text).toBe("for (x) {}");
+    expect(d.editor.session.selected).toBe("x");
+    type(d, "x");
+    pass(d);
+    expect(list(d)).toBe("[xyz]");
+    d.hit("tab");
+    expect(d.document.text).toBe("for (xyz) {}");
+    expect(d.editor.snippets.active).toBe(true);
+    d.hit("tab");
+    expect(d.editor.session.cursors.first.head).toBe(11);
+    d.stage.dispose();
+  });
+
+  it("may have all asked once more, and one that throws is a fault of its own", () => {
+    const [names, bad] = [new Names("a", ""), new Names("bad", "zoo")];
+    names.all = [{ label: "one", text: "one=", again: true }];
+    bad.all = [
+      {
+        label: "zoo",
+        taken: () => {
+          throw new Error("no more");
+        },
+      },
+    ];
+    const d = new Desk("", { extensions: [names.of, bad.of] });
+    pass(d);
+    type(d, "o");
+    pass(d);
+    d.hit("enter");
+    pass(d);
+    expect(d.document.text).toBe("one=");
+    expect(names.places).toBe("0-1,4-4");
+    expect(list(d)).toBe("[one] zoo");
+    d.hit("escape");
+    for (let i = 0; i < 3; i++) {
+      type(d, " z");
+      pass(d);
+      d.hit("enter");
+    }
+    expect(d.document.text).toBe("one= zoo zoo zoo");
+    expect(troubles.peek()[0]?.why.includes("no more") ?? false).toBe(true);
+    d.stage.dispose();
+  });
+});
+
+describe("who offers", () => {
+  it("and throws, or is switched off, takes its rows along and no others", () => {
+    const [good, bad] = [new Names("good", "fold"), new Names("bad", "find")];
+    bad.passing = true;
+    let throws = false;
+    const shaky: Extension = {
+      id: "shaky",
+      setup: (host) => host.offers((_, answer) => {
+        if (throws) {
+          throw new Error("shaky");
+        }
+        answer([{ label: "fish" }], false, true);
+        return null;
+      }),
+    };
+    const d = new Desk("", { extensions: [good.of, bad.of, shaky] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    expect(list(d)).toBe("[fold] find fish");
+    throws = true;
+    type(d, "i");
+    d.keys("deleteBack");
+    pass(d);
+    expect(list(d)).toBe("[fold] find");
+    switchOff("bad", "for a test");
+    pass(d);
+    expect(list(d)).toBe("[fold]");
+    switchOff("good", "for a test");
+    pass(d);
+    expect(list(d)).toBe("");
+    d.stage.dispose();
+  });
+
+  it("names a place that isn't at the caret, or an edit in it, and that is a fault", () => {
+    const names = new Names("a", "");
+    names.all = [
+      { label: "fa", from: 9, to: 9 },
+      { label: "fb", also: [{ from: 0, to: 1, text: "?" }] },
+      { label: "fc" },
+    ];
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    for (let i = 0; i < 2; i++) {
+      type(d, " f");
+      pass(d);
+      expect(list(d)).toBe("[fb] fc");
+    }
+    expect(troubles.peek().length).toBe(0);
+    type(d, " f");
+    pass(d);
+    expect(troubles.peek()[0]?.why.includes("caret") ?? false).toBe(true);
+    d.stage.dispose();
+  });
+
+  it("has no edit in the place of its own offer: that is left out, and a fault", () => {
+    const names = new Names("a", "");
+    const d = new Desk("", { extensions: [names.of] });
+    pass(d);
+    const offer = (): void => {
+      const at = d.document.length + 1;
+      names.all = [{ label: "fb", also: [{ from: at, to: at + 1, text: "?" }, { from: 0, to: 0, text: "x" }] }];
+      type(d, " f");
+      pass(d);
+    };
+    for (let i = 0; i < 2; i++) {
+      offer();
+      expect(list(d)).toBe("[fb]");
+      d.hit("enter");
+    }
+    // The other one is made.
+    expect(d.document.text).toBe("xx fb fb");
+    expect(troubles.peek().length).toBe(0);
+    offer();
+    expect(troubles.peek()[0]?.why.includes("own place") ?? false).toBe(true);
+    d.stage.dispose();
+  });
+});
