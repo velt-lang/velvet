@@ -130,14 +130,22 @@ int64_t vfiles_writer_write(vfiles_writer *w, const uint8_t *bytes, int64_t coun
   }
 }
 static int32_t onto_disk(int fd) {
+  // (Both are asked again when a signal comes in between.)
+  int failed;
 #ifdef F_FULLFSYNC
   // `fsync` leaves it in the disk's own memory on macOS, which a power cut empties. Not every disk can do more.
-  if (fcntl(fd, F_FULLFSYNC) != -1) {
+  do {
+    failed = fcntl(fd, F_FULLFSYNC) == -1;
+  } while (failed && errno == EINTR);
+  if (!failed) {
     return 0;
   }
 #endif
+  do {
+    failed = fsync(fd) != 0;
+  } while (failed && errno == EINTR);
   // (EINVAL: what this is can't be asked for it, such as a folder on some disks in the network.)
-  return fsync(fd) && errno != EINVAL ? reason(errno) : 0;
+  return failed && errno != EINVAL ? reason(errno) : 0;
 }
 int32_t vfiles_writer_flush(vfiles_writer *w) { return onto_disk(w->fd); }
 int32_t vfiles_writer_close(vfiles_writer *w) {
