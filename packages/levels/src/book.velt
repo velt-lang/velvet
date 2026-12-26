@@ -50,6 +50,12 @@ const SEEN: i64 = 100_000;
 export class Book {
   readonly #things: Map<string, Entry> = new Map();
   readonly #versions: BookVersions;
+  #level: string = "";
+  /**
+   * What the game itself wants to keep, any JSON: `{ "seconds": 812, "purse": [3, 1] }`. It is saved with all else, so the two are always of
+   * one moment. The game sets it before it saves, and finds it here when it has read the book.
+   */
+  own: JsonValue = JSON.parseValue("{}");
   #open: bool = false;
   /** What the player has put there, by ids; and what the head has besides. All of it only kept, as JSON. */
   readonly #added: Map<string, string> = new Map();
@@ -67,10 +73,11 @@ export class Book {
   #clock: (() => f64) | null = null;
   readonly #kinds: Versions;
   #tell: (wrong: Wrong) => void = (_) => {};
-  readonly #limits: BookLimits;
+  /** How large it may be. */
+  readonly limits: BookLimits;
 
   constructor(options: BookOptions) {
-    [this.#limits, this.#most] = [options.limits ?? BOOK_LIMITS, options.seen ?? SEEN];
+    [this.limits, this.#most] = [options.limits ?? BOOK_LIMITS, options.seen ?? SEEN];
     this.#kinds = versionsOf(options.kinds);
     this.#versions = new BookVersions(this.#kinds);
   }
@@ -81,24 +88,7 @@ export class Book {
    * written become those of this program, once for all: what is saved from now on has the new versions.
    */
   static from(text: string, options: BookOptions): Book {
-    const limits = options.limits ?? BOOK_LIMITS;
-    if (text.length > limits.letters) {
-      throw new LevelError(`a book of ${text.length} letters: ${limits.letters} may be`);
-    }
-    let json: JsonValue;
-    try {
-      json = JSON.parseValue(text);
-    } catch (e) {
-      throw new LevelError(`this text is no book: ${said(e)}`);
-    }
-    const version = json.isObject() ? json.get("book")?.asNumber() ?? null : null;
-    if (version != null && version > VERSION) {
-      throw new LevelError(`this book is of version ${version}, and this program reads ${VERSION}`);
-    }
-    const things = json.isObject() ? json.get("things") : null;
-    if (version !== VERSION || things == null || !things.isObject()) {
-      throw new LevelError('this text is no book: it begins { "book": 1, "things": { … } }');
-    }
+    const [json, things] = wholeBook(text, options.limits ?? BOOK_LIMITS);
     const book = new Book(options);
     book.#read(json, things);
     return book;
@@ -109,6 +99,11 @@ export class Book {
     return this.#wrong.list;
   }
 
+  /** The level it is of, as its file is called without folder and ending, `garden`; "": none had it yet. */
+  get level(): string {
+    return this.#level;
+  }
+
   /** How many things of the level have an entry. */
   get count(): i64 {
     return this.#things.size as i64;
@@ -117,6 +112,9 @@ export class Book {
   /** What `Book.from` reads, the same for the same book, in the order of the ids. */
   get text(): string {
     const parts = [`"book": ${VERSION}`];
+    if (this.#level !== "") {
+      parts.push(`"level": ${JSON.stringify(this.#level)}`);
+    }
     for (const [name, json] of inOrder(this.#more)) {
       parts.push(`${JSON.stringify(name)}: ${json}`);
     }
@@ -140,6 +138,9 @@ export class Book {
     if (this.#added.size > 0) {
       const added = inOrder(this.#added).map(([id, json]) => `${JSON.stringify(id)}: ${json}`);
       parts.push(`"added": ${table(added)}`);
+    }
+    if (!this.own.isObject() || this.own.keys().length > 0) {
+      parts.push(`"own": ${this.own.stringify()}`);
     }
     return `{ ${parts.join(",\n  ")}\n}\n`;
   }
@@ -196,9 +197,9 @@ export class Book {
         `"${short(name)}" of ${short(link)} can't be written: it has a number that is none`,
       );
     }
-    if (json.length > this.#limits.value) {
+    if (json.length > this.limits.value) {
       throw new LevelError(
-        `"${short(name)}" of ${short(link)} has ${json.length} letters: ${this.#limits.value} may be`,
+        `"${short(name)}" of ${short(link)} has ${json.length} letters: ${this.limits.value} may be`,
       );
     }
     const kind = this.#kindOf(link);
@@ -269,6 +270,7 @@ export class Book {
     clock: () => f64,
     kinds: Versions,
     tell: (wrong: Wrong) => void = (_) => {},
+    level: string = "",
   ): void {
     if (this.#open) {
       throw new LevelError("this book belongs to a level that is open: one has it at a time");
@@ -284,6 +286,14 @@ export class Book {
     }
     this.#open = true;
     [this.#kindOf, this.#clock, this.#tell] = [kindOf, clock, tell];
+    if (level !== "" && this.#level !== "" && this.#level !== level) {
+      const says = `is "${short(this.#level)}", and this one is "${short(level)}": what is written may be of other things`;
+      tell(new Wrong("book", 0, "", "level", says));
+    }
+    if (level !== "") {
+      this.#level = level;
+      const _ = this.#more.delete("level");
+    }
     if (this.#versions.any) {
       for (const [id, e] of [...this.#things]) {
         const kind = kindOf(id);
@@ -453,9 +463,9 @@ export class Book {
   change(id: string, how: (entry: Entry) => void): void {
     const old = this.#things.get(id);
     if (
-      old == null && this.#things.size + this.#unread.size + this.#added.size >= this.#limits.things
+      old == null && this.#things.size + this.#unread.size + this.#added.size >= this.limits.things
     ) {
-      throw new LevelError(`a book of ${this.#limits.things} things: more can't be`);
+      throw new LevelError(`a book of ${this.limits.things} things: more can't be`);
     }
     const entry = old ?? new Entry();
     const before = entry.seen;
@@ -507,10 +517,15 @@ export class Book {
       new Wrong("book", 0, short(id), value, says),
     );
     for (const name of head.keys()) {
-      if (!["book", "kinds", "past", "things", "added"].includes(name)) {
+      if (!["book", "level", "kinds", "past", "things", "added", "own"].includes(name)) {
         this.#more.set(name, valueOf(head, name));
       }
     }
+    this.#level = head.get("level")?.asString() ?? "";
+    if (head.has("level") && this.#level === "") {
+      this.#more.set("level", valueOf(head, "level"));
+    }
+    this.own = head.get("own")?.clone() ?? this.own;
     for (const name of ["kinds", "added"]) {
       if (head.has(name) && !(head.get(name)?.isObject() ?? false)) {
         tell("", name, "is no table: nothing in it counts");
@@ -526,12 +541,6 @@ export class Book {
     }
     const added = head.get("added");
     const own = added?.isObject() ? added.keys() : [];
-    const ids = things.keys();
-    if (ids.length + own.length > this.#limits.things) {
-      throw new LevelError(
-        `a book of ${ids.length + own.length} things: ${this.#limits.things} may be`,
-      );
-    }
     for (const id of own) {
       if (added == null || !id.startsWith("=") || !isId(id.slice(1))) {
         tell(id, "", "is no id of a thing that was added");
@@ -595,4 +604,34 @@ function isName(id: string): bool {
   const at = id.indexOf("@");
   const line = at < 0 ? id : id.slice(0, at);
   return line.split("/").every((part) => isId(part)) && (at < 0 || placed(id.slice(at + 1)));
+}
+
+/**
+ * (This package's own.) A book's text as JSON, and its things; throws when it is none, or of a newer version. (It touches nothing that stands
+ * at a module's top but numbers, so another thread may do it without holding up this one: docs/velt-gaps.md.)
+ */
+export function wholeBook(text: string, limits: BookLimits): [JsonValue, JsonValue] {
+  if (text.length > limits.letters) {
+    throw new LevelError(`a book of ${text.length} letters: ${limits.letters} may be`);
+  }
+  let json: JsonValue;
+  try {
+    json = JSON.parseValue(text);
+  } catch (e) {
+    throw new LevelError(`this text is no book: ${said(e)}`);
+  }
+  const version = json.isObject() ? json.get("book")?.asNumber() ?? null : null;
+  if (version != null && version > VERSION) {
+    throw new LevelError(`this book is of version ${version}, and this program reads ${VERSION}`);
+  }
+  const things = json.isObject() ? json.get("things") : null;
+  if (version !== VERSION || things == null || !things.isObject()) {
+    throw new LevelError('this text is no book: it begins { "book": 1, "things": { … } }');
+  }
+  const added = json.get("added");
+  const count = things.len() + (added != null && added.isObject() ? added.len() : 0);
+  if (count > limits.things) {
+    throw new LevelError(`a book of ${count} things: ${limits.things} may be`);
+  }
+  return [json, things];
 }
