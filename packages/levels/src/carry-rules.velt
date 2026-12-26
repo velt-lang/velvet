@@ -1,0 +1,168 @@
+// levels (internal): `CarryRules`, what of a level can be carried, and where to.
+
+import { CarriedCells } from "./carried-cells";
+import { CarriedLines, wordsTo } from "./carried-lines";
+import { Plot, Ways } from "./cell-work";
+import { Keeper } from "./keeper";
+import { hangingIn, LevelHomes } from "./level-homes";
+import { LIMITS } from "./limits";
+import { fits, SOW } from "./line";
+import { sownName } from "./sown-name";
+import { Lying } from "./things";
+import { short } from "./wrong";
+
+export class CarryRules<G> {
+  readonly #ways: Ways<G>;
+  readonly #keeper: Keeper<G>;
+  readonly #lines: CarriedLines<G>;
+  readonly #homes: LevelHomes<G>;
+  readonly #cells: CarriedCells<G>;
+
+  constructor(
+    ways: Ways<G>,
+    keeper: Keeper<G>,
+    lines: CarriedLines<G>,
+    homes: LevelHomes<G>,
+    cells: CarriedCells<G>,
+  ) {
+    [this.#ways, this.#keeper, this.#lines] = [ways, keeper, lines];
+    [this.#homes, this.#cells] = [homes, cells];
+  }
+
+  /** Why `link` can't be put there; "": it can. */
+  refuses(link: string, to: Lying | null): string {
+    if (sownName(link) != null) {
+      return "it is sown, and has no line of its own: remove it, and put another thing there";
+    }
+    if (this.#keeper.book.gone(link)) {
+      return "it is gone";
+    }
+    const plot = this.#keeper.isAway(link) ? null : this.#homes.of(link);
+    const why = this.#keeper.isAway(link) ? "" : this.#stays(link, plot);
+    if (why !== "" || to == null) {
+      return why;
+    }
+    const parent = to.in ?? null;
+    const held = parent == null ? "" : this.#holds(link, plot, parent);
+    if (held !== "") {
+      return held;
+    }
+    if (!this.#fitsIn(link, parent)) {
+      return `${this.#cells.most} things may lie somewhere else than the level says, and so many do`;
+    }
+    return wrongIn(to);
+  }
+
+  /** Why `link`, which is where the level says, in `plot`, stays there. */
+  #stays(link: string, plot: Plot | null): string {
+    const its = plot == null ? [] : hangingIn(plot, link);
+    if (plot == null || its.length === 0) {
+      return "nobody knows it here, and of a shipped level only what is near is known";
+    }
+    if (plot.cell.land) {
+      return "it is land, and others stand on it";
+    }
+    const lines = new Set<string>(its.map(([l]) => l.id));
+    if (its.some(([l]) => l.kind === SOW) || plot.sown.some((s) => lines.has(s.line.id))) {
+      return "something is sown on it";
+    }
+    const { book } = this.#keeper;
+    const fresh = its.filter(([l]) => book.of(l.id) == null).length as i64;
+    return fresh > book.room ? "the book has no room for it" : "";
+  }
+
+  /** Why `link` can't hang on `parent`. */
+  #holds(link: string, plot: Plot | null, parent: string): string {
+    const name = short(parent);
+    if (sownName(parent) != null) {
+      return `${name} is sown, and nothing hangs on that`;
+    }
+    let depth: i64 = 0;
+    for (let up: string | null = parent; up != null && depth < LIMITS.hanging; up = this.#up(up)) {
+      if (up === link) {
+        return `${name} hangs on it`;
+      }
+      depth++;
+    }
+    const away = this.#keeper.isAway(parent);
+    const on = away ? null : this.#homes.of(parent);
+    if (this.#keeper.book.gone(parent) || (!away && on == null)) {
+      return `nobody knows ${name} here, on which it would hang`;
+    }
+    if (!away && this.#homes.sows(parent)) {
+      return `${name} sows, and nothing hangs on that`;
+    }
+    if (on != null && on.cell.land && this.#isShared(on, parent)) {
+      return `${name} is land that stands once for all cells, and nothing can be hung on one of these`;
+    }
+    if (depth + this.#height(link, plot) > LIMITS.hanging) {
+      return `more than ${LIMITS.hanging} things would hang on each other`;
+    }
+    return "";
+  }
+
+  /** Whether the land `id` of the cell `plot` is made together with others, as nothing hangs on it yet. */
+  #isShared(plot: Plot, id: string): bool {
+    const kind = this.#homes.line(plot, id)?.kind ?? "";
+    return !this.#ways.parents.has(id) &&
+      (this.#ways.kinds.find((k) => k.name === kind)?.swaps ?? false);
+  }
+
+  /** How many hang on each other from `link` on, which is in the level's cell `plot`, or was carried. */
+  #height(link: string, plot: Plot | null): i64 {
+    const { book } = this.#keeper;
+    let [round, height]: [string[], i64] = [[link], 0];
+    while (round.length > 0 && height <= LIMITS.hanging) {
+      const all = new Set<string>(round);
+      const lines = plot?.cell.rounds.flat() ?? [];
+      const inLevel = lines.filter(
+        (l) => l.parent != null && all.has(l.parent) && !this.#keeper.isAway(l.id),
+      );
+      round = round
+        .flatMap((id) => book.hanging(id).filter((o) => this.#keeper.isAway(o)))
+        .concat(inLevel.map((l) => l.id));
+      height++;
+    }
+    return height;
+  }
+
+  /** Whether there may be a cell for `link` when it hangs on `parent`. */
+  #fitsIn(link: string, parent: string | null): bool {
+    const { book } = this.#keeper;
+    if (
+      this.#cells.plots.has(link) ||
+      book.carried().size < this.#cells.most ||
+      (parent != null && this.#keeper.isAway(parent))
+    ) {
+      return true;
+    }
+    let roots: i64 = 0;
+    for (const id of book.carried()) {
+      const on = this.#lines.parentOf(id);
+      const none = !this.#keeper.isAway(id) || (book.of(id)?.bagged ?? true);
+      if (id !== link && !none && (on == null || !this.#keeper.isAway(on))) {
+        roots++;
+      }
+    }
+    return roots < this.#cells.most;
+  }
+
+  /** What `id` hangs on, by the book or by the level. */
+  #up(id: string): string | null {
+    if (this.#keeper.isAway(id)) {
+      return this.#lines.parentOf(id);
+    }
+    const plot = this.#homes.of(id);
+    return plot == null ? null : this.#homes.line(plot, id)?.parent ?? null;
+  }
+}
+
+/** Why nothing can lie as `to` says; "": it can. (By the same rule as a book is read.) */
+function wrongIn(to: Lying): string {
+  for (const [word, json] of wordsTo(to)) {
+    if (!fits(word, JSON.parseValue(json))) {
+      return `"${word}" can't be ${json}`;
+    }
+  }
+  return "";
+}

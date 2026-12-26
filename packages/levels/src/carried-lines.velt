@@ -1,0 +1,185 @@
+// levels (internal): `CarriedLines`, the lines of things that lie somewhere else than the level says: the book has them.
+
+import { LIES } from "./book-entry";
+import { Plot } from "./cell-work";
+import { Keeper } from "./keeper";
+import { LIMITS } from "./limits";
+import { Line, lineOf } from "./line";
+import { Stand } from "./placing";
+import { Lying } from "./things";
+import { Wrong, Wrongs } from "./wrong";
+
+export class CarriedLines<G> {
+  readonly #keeper: Keeper<G>;
+  readonly #tell: (wrong: Wrong) => void;
+
+  constructor(keeper: Keeper<G>, tell: (wrong: Wrong) => void) {
+    [this.#keeper, this.#tell] = [keeper, tell];
+  }
+
+  /** What `id`, which was carried, hangs on by the book. */
+  parentOf(id: string): string | null {
+    return this.#keeper.book.of(id)?.parent ?? null;
+  }
+
+  /**
+   * The one of all that `id` hangs on that hangs on nothing that was carried; null when it is nowhere: in a bag, or in a book that somebody
+   * has damaged, where they hang on each other in a ring, or more than `LIMITS.hanging` in a row.
+   */
+  rootOf(id: string): string | null {
+    let at = id;
+    for (let n: i64 = 0; n < LIMITS.hanging; n++) {
+      if (this.#keeper.book.of(at)?.bagged ?? true) {
+        return null;
+      }
+      const parent = this.parentOf(at);
+      if (parent == null || !this.#keeper.isAway(parent)) {
+        return at;
+      }
+      at = parent;
+    }
+    return null;
+  }
+
+  /** The line of `id`; null, and told, when what the book says of it can't be. */
+  lineOf(id: string): Line | null {
+    const entry = this.#keeper.book.of(id);
+    if (entry == null || !this.#keeper.isAway(id) || entry.bagged) {
+      return null;
+    }
+    const kind = entry.of === "" ? this.#keeper.kindOf(id) : entry.of;
+    if (kind === "") {
+      // (Until somebody has read its level's line.)
+      return null;
+    }
+    const parts = [`"id":${JSON.stringify(id)}`, `"kind":${JSON.stringify(kind)}`];
+    const own = this.#keeper.own(id, kind) ?? new Map<string, string>();
+    for (const [word, json] of [...entry.lies, ...own]) {
+      parts.push(`${JSON.stringify(word)}:${json}`);
+    }
+    const told = new Wrongs();
+    const json = JSON.parseValue(`{${parts.join(",")}}`);
+    const line = lineOf("book", { line: 0, id, json }, told);
+    told.list.forEach((w) => this.#tell(w));
+    return line == null ? null : { ...line, carried: true };
+  }
+
+  /** `id` and all that hangs on it, each round on those before it. (But what is still to be brought there comes by itself.) */
+  tree(id: string): Line[][] {
+    const root = this.lineOf(id);
+    const rounds: Line[][] = [];
+    let round: Line[] = root == null ? [] : [root];
+    const known = new Set<string>([id]);
+    while (round.length > 0 && rounds.length < LIMITS.hanging) {
+      rounds.push(round);
+      const next: Line[] = [];
+      for (const { id } of round) {
+        for (const child of this.#keeper.book.hanging(id)) {
+          const line = known.has(child) || this.#keeper.turns(child) ? null : this.lineOf(child);
+          const _ = known.add(child);
+          if (line != null) {
+            next.push(line);
+          }
+        }
+      }
+      round = next;
+    }
+    return rounds;
+  }
+
+  /** `line`, which hangs on something that was carried, is where that is: the book says so from now on. */
+  along(line: Line, plot: Plot): void {
+    const words = wordsOf(line, plot);
+    this.#keeper.book.change(line.id, (e) => {
+      if (e.of !== "" && e.of !== line.kind) {
+        // (That was of a thing of another kind.)
+        e.clear();
+      }
+      e.of = line.kind;
+      e.lies.clear();
+      words.forEach((json, word) => e.lies.set(word, json));
+    });
+    const _ = this.#keeper.recognise(line);
+    const _ = this.#keeper.learn(line);
+  }
+}
+
+/** Where `line` of the level's cell `plot` is, as the words of a line. */
+export function wordsOf(line: Line, plot: Plot): Map<string, string> {
+  const words = new Map<string, string>();
+  const { at, rotation, scale } = relative(line, plot);
+  // (To a millionth of a millimetre, as a shipped level has only sums of it: there a 1 may come back as 0.9999999999999998.)
+  const near = (v: f64): f64 => Math.round(v * 1.0e9) / 1.0e9 + 0.0;
+  words.set("at", JSON.stringify([near(at.x), near(at.y), near(at.z)]));
+  if (near(rotation.x) !== 0.0 || near(rotation.y) !== 0.0 || near(rotation.z) !== 0.0) {
+    words.set(
+      "turn",
+      JSON.stringify([near(rotation.x), near(rotation.y), near(rotation.z), near(rotation.w)]),
+    );
+  }
+  if (near(scale) !== 1.0) {
+    words.set("scale", JSON.stringify(near(scale)));
+  }
+  if (line.parent != null) {
+    words.set("in", JSON.stringify(line.parent));
+  }
+  if (line.stands) {
+    words.set("stands", "true");
+  }
+  return words;
+}
+
+/** From what it hangs on. (A shipped level has only where a thing is in the world.) */
+function relative(line: Line, plot: Plot): {
+  at: Line["at"];
+  rotation: Line["rotation"];
+  scale: f64;
+} {
+  const given = plot.owners == null || plot.far ? null : plot.now.given.get(line.id) ?? null;
+  if (given == null) {
+    return { at: line.at, rotation: line.rotation, scale: line.scale };
+  }
+  const on: Stand | null = line.parent == null ? null : plot.now.given.get(line.parent) ?? null;
+  if (on == null) {
+    return { at: given.at, rotation: given.rotation, scale: given.scale };
+  }
+  const back = on.rotation.inverse();
+  return {
+    at: back.rotate(given.at - on.at) * (1.0 / on.scale),
+    rotation: (back * given.rotation).normalized(),
+    scale: given.scale / on.scale,
+  };
+}
+
+/** `to` as the words of a line. */
+export function wordsTo(to: Lying): Map<string, string> {
+  const { at, turn, scale, stands } = to;
+  const parent = to.in ?? null;
+  const words = new Map<string, string>();
+  words.set("at", JSON.stringify([at.x, at.y, at.z]));
+  if (turn != null) {
+    const all =
+      typeof turn === "number"
+        ? JSON.stringify(turn)
+        : JSON.stringify([turn.x, turn.y, turn.z, turn.w]);
+    words.set("turn", all);
+  }
+  if (scale != null) {
+    words.set("scale", JSON.stringify(scale));
+  }
+  if (parent != null) {
+    words.set("in", JSON.stringify(parent));
+  }
+  if (stands ?? false) {
+    words.set("stands", "true");
+  }
+  return words;
+}
+
+/** Whether `words` say the same as the book's `lies`. */
+export function sameWords(
+  words: ReadonlyMap<string, string>,
+  lies: ReadonlyMap<string, string>,
+): bool {
+  return LIES.every((word) => words.get(word) === lies.get(word));
+}
