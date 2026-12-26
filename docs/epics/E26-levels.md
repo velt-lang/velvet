@@ -351,7 +351,10 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
     it may be a newer program's. (Only the last such one is kept.) `readBook` takes the older one and says it in `trouble`, for the player.
   - **A file that another program holds for a moment,** as those that look at each new file do on Windows, is tried again for half a second. When it
     is held on, a save throws and nothing was moved, or what was moved has its name back. `readBook` then gives no book, though there is
-    an older one: the newest is still there, and whoever went on from the older one would lose it. The player is asked to try again.
+    an older one: the newest is still there, and whoever went on from the older one would lose it. The player is asked to try again. So it is
+    with all else that says nothing of what is in the file, such as too many open files; only a text that is no book, or a disk that can't
+    read it any more, lets the older one count.
+  - What was made is read back before it takes the place of a good one.
   - `readBook` doesn't throw for what a disk can do. No file at all is a new game (`fresh`); one that is there and can't be read, without an
     older one, gives no book, so a game doesn't begin anew over it without a word. What of a book that was read doesn't count is in
     `book.wrong`.

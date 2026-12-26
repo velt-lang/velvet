@@ -2,11 +2,12 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
+import { cwd } from "velt/process";
 import { utf8Encode } from "velt/encoding";
 import { IoError } from "velt/io";
 import { describe, expect, it } from "velt/test";
 import { Book, BookLimits } from "../src/book";
-import { readBook, readFrom, saveBook, saveOn } from "../src/save-book";
+import { keyOf, readBook, readFrom, saveBook, saveOn } from "../src/save-book";
 import { Disk } from "../src/save-disk";
 import { HERE, KINDS, planOf, thing, Town, ALL } from "./town";
 
@@ -24,6 +25,7 @@ class Odd extends Disk {
   /** What is refused, `rename a.book.new`, and how often. */
   refuses: string = "";
   times: i64 = 0;
+  code: string = "EPERM";
   /** So many bytes it takes in one go, and in all. */
   part: i64 = 1 << 40;
   room: i64 = 1 << 40;
@@ -38,7 +40,7 @@ class Odd extends Disk {
     this.done.push(name);
     if (name === this.refuses && this.times > 0) {
       this.times--;
-      throw new IoError("EPERM", `EPERM: operation not permitted, ${name}`);
+      throw new IoError(this.code, `${this.code}: ${name}`);
     }
   }
   override read(path: string): string {
@@ -206,7 +208,12 @@ describe("a book as a file", () => {
     async () => {
       await inFolder(async (folder) => {
         const path = `${folder}/a.book`;
-        for (const refuses of ["read a.book", "rename a.book", "rename a.book.new"]) {
+        for (const refuses of [
+          "open a.book.new",
+          "read a.book",
+          "rename a.book",
+          "rename a.book.new",
+        ]) {
           rmSync(folder, { recursive: true });
           await saveBook(path, book(1.0));
           await saveBook(path, book(2.0));
@@ -243,38 +250,84 @@ describe("a book as a file", () => {
         const { book: none, fresh, older, trouble } = await readFrom(disk, path, { kinds: KINDS });
         expect(`${none == null} ${fresh} ${older}`).toBe("true false false");
         expect(trouble).toContain("a.book is held by another program, or may not be read: ");
+        // Too many files are open, or there is no memory: that says nothing of the save either.
+        for (const code of ["EMFILE", "ENOMEM", "EWHATEVER"]) {
+          [disk.code, disk.times] = [code, 1000];
+          const { book: none, older, trouble } = await readFrom(disk, path, { kinds: KINDS });
+          expect(`${none == null} ${older}`).toBe("true false");
+          expect(trouble).toContain(`a.book can't be read now: ${code}`);
+          expect(await thrown(() => saveOn(disk, path, book(3.0).text))).toContain(code);
+          expect(`${await found(path)} ${existsSync(`${path}.broken`)}`).toBe("2| false");
+        }
       });
     },
   );
 
-  it("is saved whatever limits it has, and refused when it is over its own", async () => {
+  it(
+    "is the older one where the disk can't read the newest any more, and can be saved again",
+    async () => {
+      await inFolder(async (folder) => {
+        const path = `${folder}/a.book`;
+        await saveBook(path, book(1.0));
+        await saveBook(path, book(2.0));
+        const disk = new Odd();
+        [disk.refuses, disk.times, disk.code] = ["read a.book", 2, "EIO"];
+        const { book: now, older, trouble } = await readFrom(disk, path, { kinds: KINDS });
+        expect(`${now?.get("door", "hits")?.asNumber()} ${older}`).toBe("1 true");
+        expect(trouble).toContain("a.book can't be read: EIO");
+        await saveOn(disk, path, book(3.0).text);
+        expect(await found(path)).toBe("3|");
+        expect(
+          Book.from(readFileSync(`${path}.old`), { kinds: KINDS }).get("door", "hits")?.asNumber(),
+        ).toBe(1.0);
+        expect(existsSync(`${path}.broken`)).toBe(true);
+      });
+    },
+  );
+
+  it("takes no good one's place when it can't be read back", async () => {
     await inFolder(async (folder) => {
       const path = `${folder}/a.book`;
-      const limits: BookLimits = { letters: 100, value: 100, things: 100 };
-      const large = new Book({ kinds: KINDS, limits: { ...limits, letters: 1000 } });
-      for (let n: i64 = 0; n < 10; n++) {
-        large.set(`t${n}`, "hits", 1.0);
-      }
-      await saveBook(path, large);
-      // One with smaller limits comes after it: what is there is a good book all the same.
-      const few = new Book({ kinds: KINDS, limits });
-      few.set("door", "hits", 1.0);
-      await saveBook(path, few);
-      expect(`${existsSync(`${path}.old`)} ${existsSync(`${path}.broken`)}`).toBe("true false");
-      for (let n: i64 = 0; n < 10; n++) {
-        few.set(`t${n}`, "hits", 1.0);
-      }
-      expect(await thrown(() => saveBook(path, few))).toContain("letters, and 100 may be");
-      expect(await found(path)).toBe("1|");
+      await saveBook(path, book(1.0));
+      const disk = new Odd();
+      expect(await thrown(() => saveOn(disk, path, book(2.0).text.slice(0, 40)))).toContain(
+        "is no book",
+      );
+      expect(`${disk.done.length} ${await found(path)}`).toBe("0 1|");
     });
   });
+
+  it(
+    "is put aside when this game can't read it, and refused when it is over its own limits",
+    async () => {
+      await inFolder(async (folder) => {
+        const path = `${folder}/a.book`;
+        const limits: BookLimits = { letters: 100, value: 100, things: 100 };
+        const large = new Book({ kinds: KINDS, limits: { ...limits, letters: 1000 } });
+        for (let n: i64 = 0; n < 10; n++) {
+          large.set(`t${n}`, "hits", 1.0);
+        }
+        await saveBook(path, large);
+        // One with smaller limits comes after it, which can't read that one: what it can read stays the older one.
+        const few = new Book({ kinds: KINDS, limits });
+        few.set("door", "hits", 1.0);
+        await saveBook(path, few);
+        expect(`${existsSync(`${path}.old`)} ${existsSync(`${path}.broken`)}`).toBe("false true");
+        for (let n: i64 = 0; n < 10; n++) {
+          few.set(`t${n}`, "hits", 1.0);
+        }
+        expect(await thrown(() => saveBook(path, few))).toContain("letters, and 100 may be");
+        expect(await found(path)).toBe("1|");
+      });
+    },
+  );
 
   it("is one file however its path is written", async () => {
     await inFolder(async (folder) => {
       const path = `${folder}/a/b.book`;
       const all: Promise<void>[] = [];
       for (let n: i64 = 1; n <= 12; n++) {
-        const way = [path, `${folder}/./a/b.book`, `${folder}//a/c/../b.book`][n % 2];
+        const way = [path, `${folder}/./a/b.book`, `${folder}//a/b.book`][n % 3];
         all.push(saveBook(way, book(n as f64)));
       }
       expect(await found(path)).toBe("12|");
@@ -283,11 +336,17 @@ describe("a book as a file", () => {
         Book.from(readFileSync(`${path}.old`), { kinds: KINDS }).get("door", "hits")?.asNumber(),
       ).toBe(11.0);
     });
+    const here = cwd();
+    expect(keyOf("saves/a.book")).toBe(keyOf(`${here}/x/../saves/a.book`));
+    expect(keyOf("saves\\a.book")).toBe(keyOf("./saves/a.book"));
+    expect(`${keyOf("C:\\saves\\a.book")} ${keyOf("/saves//a.book")}`).toBe(
+      "C:/saves/a.book /saves/a.book",
+    );
     // As Windows writes it: the folder ends with the last of either sign.
     const folders: string[] = [];
     for (const path of ["saves\\first.book", "a/b\\c.book", "a\\b/c.book", "c.book"]) {
       const asked = new Folders();
-      const _ = await thrown(() => saveOn(asked, path, ""));
+      const _ = await thrown(() => saveOn(asked, path, book(1.0).text));
       folders.push(asked.folder);
     }
     expect(folders.join()).toBe("saves\\,a/b\\,a\\b/,");
@@ -335,7 +394,7 @@ describe("a book as a file", () => {
       // A folder is where the file should be.
       const path = `${folder}/a.book`;
       mkdirSync(path);
-      expect((await found(path)).startsWith("none|P can't be read: ")).toBe(true);
+      expect((await found(path)).startsWith("none|P can't be read now: ")).toBe(true);
       writeFileSync(`${folder}/file`, "");
       let says = "";
       try {

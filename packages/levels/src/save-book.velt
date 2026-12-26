@@ -2,9 +2,10 @@
 
 import { utf8Encode } from "velt/encoding";
 import { normalize } from "velt/path";
+import { cwd } from "velt/process";
 import { chooseThread } from "velvet-threads";
-import { Book, BookOptions, wholeBook } from "./book";
-import { Disk, isMissing, isRefused, patiently } from "./save-disk";
+import { Book, BOOK_LIMITS, BookLimits, BookOptions, wholeBook } from "./book";
+import { Disk, isDamaged, isMissing, isRefused, patiently } from "./save-disk";
 import { LevelError, said } from "./wrong";
 
 /** What `readBook` found. */
@@ -38,14 +39,14 @@ const saving: Map<string, Promise<void>> = new Map();
  * that. Of two saves at once the later one counts. Two programs at once are too many for one file.
  */
 export async function saveBook(path: string, book: Book): Promise<void> {
-  const [text, key] = [book.text, keyOf(path)];
-  const most = book.limits.letters;
+  const [text, key, limits] = [book.text, keyOf(path), book.limits];
+  const most = limits.letters;
   if (text.length > most) {
     throw new LevelError(
       `${path} can't be saved: the book has ${text.length} letters, and ${most} may be`,
     );
   }
-  const now = after(saving.get(key) ?? null, path, text);
+  const now = after(saving.get(key) ?? null, path, text, limits);
   saving.set(key, now);
   try {
     await now;
@@ -56,12 +57,19 @@ export async function saveBook(path: string, book: Book): Promise<void> {
   }
 }
 
-/** The same for all ways of writing one path. */
-function keyOf(path: string): string {
-  return normalize(path.replaceAll("\\", "/"));
+/** (This package's own.) The same for all ways of writing one path. */
+export function keyOf(path: string): string {
+  const all = path.replaceAll("\\", "/");
+  // (With a drive before it, or from the top.)
+  return normalize(/^([A-Za-z]:)?\//.test(all) ? all : `${cwd().replaceAll("\\", "/")}/${all}`);
 }
 
-async function after(before: Promise<void> | null, path: string, text: string): Promise<void> {
+async function after(
+  before: Promise<void> | null,
+  path: string,
+  text: string,
+  { letters, value, things }: BookLimits,
+): Promise<void> {
   try {
     await before;
   } catch (_) {
@@ -69,7 +77,7 @@ async function after(before: Promise<void> | null, path: string, text: string): 
   }
   const { worker, runs } = chooseThread();
   try {
-    await spawn(written(path, text), { worker });
+    await spawn(written(path, text, letters, value, things), { worker });
   } catch (e) {
     throw new LevelError(`${path} can't be saved: ${said(e)}`);
   } finally {
@@ -77,19 +85,34 @@ async function after(before: Promise<void> | null, path: string, text: string): 
   }
 }
 
-async function written(path: string, text: string): Promise<void> {
-  await saveOn(new Disk(), path, text);
+async function written(
+  path: string,
+  text: string,
+  letters: i64,
+  value: i64,
+  things: i64,
+): Promise<void> {
+  await saveOn(new Disk(), path, text, { letters, value, things });
 }
 
 /** (This package's own.) Saves `text` on `disk`. When it throws, the file is as it was. */
-export async function saveOn(disk: Disk, path: string, text: string): Promise<void> {
+export async function saveOn(
+  disk: Disk,
+  path: string,
+  text: string,
+  limits: BookLimits = BOOK_LIMITS,
+): Promise<void> {
   const folder = folderOf(path);
+  // (Nothing takes the place of a good book that can't be read back.)
+  const _ = wholeBook(text, limits);
   try {
     if (folder !== "") {
       disk.makeFolder(folder);
     }
-    write(disk, path + NEW, text);
-    const aside = await patiently(() => asideOf(disk, path));
+    // (One that was left from before may be held, too.)
+    const fd = await patiently(() => disk.open(path + NEW));
+    write(disk, fd, text);
+    const aside = await patiently(() => asideOf(disk, path, limits));
     if (aside !== "") {
       await patiently(() => disk.rename(path, aside));
     }
@@ -126,10 +149,9 @@ function folderOf(path: string): string {
   return path.slice(0, (a > b ? a : b) + 1);
 }
 
-/** Writes all of `text`, down to the disk. */
-function write(disk: Disk, path: string, text: string): void {
+/** Writes all of `text`, down to the disk, and closes the file. */
+function write(disk: Disk, fd: number, text: string): void {
   const bytes = utf8Encode(text);
-  const fd = disk.open(path);
   try {
     let done: i64 = 0;
     while (done < bytes.length) {
@@ -146,8 +168,11 @@ function write(disk: Disk, path: string, text: string): void {
   }
 }
 
-/** What the file `path` is called when another takes its name; "": there is none. Throws when it can't be looked at: it may be a good one. */
-function asideOf(disk: Disk, path: string): string {
+/**
+ * What the file `path` is called when another takes its name; "": there is none. Throws when nobody can tell now whether it is a good one. One that
+ * the disk itself can't read any more isn't, or nothing could be saved there ever again.
+ */
+function asideOf(disk: Disk, path: string, limits: BookLimits): string {
   let text: string;
   try {
     text = disk.read(path);
@@ -155,11 +180,13 @@ function asideOf(disk: Disk, path: string): string {
     if (isMissing(e)) {
       return "";
     }
+    if (isDamaged(e)) {
+      return path + BROKEN;
+    }
     throw e;
   }
   try {
-    // (However large: whoever saved it had other limits.)
-    const _ = wholeBook(text, text.length);
+    const _ = wholeBook(text, limits);
     return path + OLD;
   } catch (_) {
     return path + BROKEN;
@@ -169,30 +196,38 @@ function asideOf(disk: Disk, path: string): string {
 type Look = {
   readonly book: Book | null;
   readonly there: bool;
-  /** The system doesn't let anybody read it now. */
-  readonly refused: bool;
+  /** It couldn't be read now, which says nothing of what is in it. */
+  readonly unknown: bool;
   readonly fault: string;
 };
 
 async function look(disk: Disk, path: string, options: BookOptions): Promise<Look> {
+  let text: string;
   try {
-    const text = await patiently(() => disk.read(path));
-    return { book: Book.from(text, options), there: true, refused: false, fault: "" };
+    text = await patiently(() => disk.read(path));
   } catch (e) {
     if (isMissing(e)) {
-      return { book: null, there: false, refused: false, fault: "" };
+      return { book: null, there: false, unknown: false, fault: "" };
     }
-    const refused = isRefused(e);
-    const why = refused ? "is held by another program, or may not be read" : "can't be read";
-    return { book: null, there: true, refused, fault: `${path} ${why}: ${said(e)}` };
+    const why =
+      isDamaged(e)
+        ? "can't be read"
+        : isRefused(e) ? "is held by another program, or may not be read" : "can't be read now";
+    return { book: null, there: true, unknown: !isDamaged(e), fault: `${path} ${why}: ${said(e)}` };
+  }
+  try {
+    return { book: Book.from(text, options), there: true, unknown: false, fault: "" };
+  } catch (e) {
+    const fault = `${path} can't be read: ${said(e)}`;
+    return { book: null, there: true, unknown: false, fault };
   }
 }
 
 /**
  * The book that was saved in the file `path`, or the one before, where that is no book or a save ended in the middle. It never throws for
- * what a disk can do: `trouble` says it, and a game tells the player. Where nothing was saved yet it is a new one. When the system doesn't
- * let the file be read, there is no book, though there is an older one: the newest is still there, and whoever went on from the older one
- * would lose it with the next save. The player is asked to try again. `options` are those of the book, with all kinds of the game.
+ * what a disk can do: `trouble` says it, and a game tells the player. Where nothing was saved yet it is a new one. When the system can't
+ * give the file now, as another program holds it, there is no book, though there is an older one: the newest is still there, and whoever went
+ * on from the older one would lose it with the next saves. The player is asked to try again. `options` are those of the book, with all kinds of the game.
  */
 export async function readBook(path: string, options: BookOptions): Promise<SavedBook> {
   try {
@@ -206,7 +241,7 @@ export async function readBook(path: string, options: BookOptions): Promise<Save
 /** (This package's own.) `readBook` from `disk`. */
 export async function readFrom(disk: Disk, path: string, options: BookOptions): Promise<SavedBook> {
   const now = await look(disk, path, options);
-  if (now.book != null || now.refused) {
+  if (now.book != null || now.unknown) {
     return { book: now.book, fresh: false, older: false, trouble: now.fault };
   }
   const old = await look(disk, path + OLD, options);
