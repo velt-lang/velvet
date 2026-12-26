@@ -1,0 +1,185 @@
+// bench/parts: what each part of a step takes, for large worlds, and what of it several threads could share. From the root:
+//   scripts/limit.pl 300 velt run --release --backend cranelift packages/physics/bench/parts.velt [heaps|pile|dolls] [bodies]
+//
+// It goes through the same parts as `World.step`, each by the clock, and says so when a body ends elsewhere than there.
+
+import { arrive, stopArrived } from "../src/sent";
+import { Quat, Shape, vec3, Vec3, World } from "../src/lib";
+import { Rest } from "../src/rest";
+import { Seams } from "../src/seams";
+import { Solver } from "../src/solver";
+import { DYNAMIC } from "../src/store";
+import { Swift } from "../src/swift";
+import { doll } from "../tests/doll";
+import { Random } from "../tests/help";
+
+const DT: f64 = 1.0 / 60.0;
+const DOWN: Vec3 = vec3(0.0, -9.81, 0.0);
+/** Steps until a scene has fallen together, and steps that count. */
+const FALLS = 90;
+const COUNTS = 40;
+const PARTS = ["pairs", "touching", "seams", "solver", "swift", "boxes", "rest"];
+
+/** A world that is stepped part by part. */
+class Parts {
+  readonly #world: World;
+  readonly #solver: Solver = new Solver();
+  readonly #swift: Swift = new Swift();
+  readonly #seams: Seams = new Seams();
+  readonly #rest: Rest = new Rest();
+  /** By part: its milliseconds in each step. */
+  readonly times: f64[][] = PARTS.map((_): f64[] => []);
+
+  constructor(world: World) {
+    this.#world = world;
+  }
+
+  step(): void {
+    const w = this.#world;
+    const [s, contacts, joints] = [w.store, w.contacts, w.joints];
+    s.ahead = DT;
+    stopArrived(s);
+    let t = performance.now();
+    const took: f64[] = [];
+    const lap = () => {
+      const now = performance.now();
+      took.push(now - t);
+      t = now;
+    };
+    contacts.findPairs(s);
+    lap();
+    contacts.update(s, DT);
+    lap();
+    this.#seams.run(s, contacts);
+    lap();
+    this.#solver.run(s, contacts, joints, DOWN, DT, 4);
+    lap();
+    // (In `World.step` these two take turns, body by body. What is moved by hand isn't in these scenes, so it is the same.)
+    this.#swift.begin(s, contacts);
+    for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
+      const b = s.awake[i];
+      if (s.kind[b] === DYNAMIC) {
+        this.#swift.run(s, contacts, b);
+      } else {
+        arrive(s, b);
+      }
+    }
+    lap();
+    for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
+      const b = s.awake[i];
+      s.settle(b);
+    }
+    lap();
+    this.#rest.run(s, contacts, joints, DT);
+    lap();
+    contacts.events.length = 0;
+    for (const [i, ms] of took.entries()) {
+      this.times[i].push(ms);
+    }
+  }
+}
+
+function ground(w: World): void {
+  w.add({ type: "fixed", shape: Shape.box(900.0, 2.0, 900.0), position: vec3(0.0, -1.0, 0.0) });
+}
+
+/** Heaps of 20 boxes each, that touch none of the others. */
+function heaps(count: i64): World {
+  const w = new World();
+  ground(w);
+  w.reserve(count + 1, count);
+  const [r, box] = [new Random(3), Shape.box(0.5, 0.5, 0.5)];
+  const row = Math.ceil(Math.sqrt((count / 20) as f64)) as i64;
+  for (let i: i64 = 0; i < count; i++) {
+    const heap = i / 20;
+    const [x, z] = [((heap % row) as f64) * 5.0, ((heap / row) as f64) * 5.0];
+    const at = vec3(
+      x + r.number(-0.6, 0.6),
+      0.5 + ((i % 20) as f64) * 0.3,
+      z + r.number(-0.6, 0.6),
+    );
+    w.add({ shape: box, position: at, rotation: r.turn(), canSleep: false });
+  }
+  return w;
+}
+
+/** All in one heap, as wide as high. */
+function pile(count: i64): World {
+  const w = new World();
+  ground(w);
+  w.reserve(count + 1, count);
+  const [r, box] = [new Random(4), Shape.box(0.5, 0.5, 0.5)];
+  const row = Math.ceil(Math.cbrt(count as f64) * 1.4) as i64;
+  for (let i: i64 = 0; i < count; i++) {
+    const [x, z] = [((i % row) as f64) * 0.62, ((i / row % row) as f64) * 0.62];
+    const at = vec3(x + r.number(-0.03, 0.03), 0.3 + ((i / (row * row)) as f64) * 0.56, z);
+    w.add({ shape: box, position: at, rotation: Quat.none, canSleep: false });
+  }
+  return w;
+}
+
+/** Ragdolls of 15 bodies, which fall down beside each other. */
+function dolls(count: i64): World {
+  const w = new World();
+  ground(w);
+  const [r, all] = [new Random(5), count / 15];
+  for (let i: i64 = 0; i < all; i++) {
+    const at = vec3(((i % 20) as f64) * 1.6, 1.2, ((i / 20) as f64) * 1.6);
+    const _ = doll(w, at, r.turn(), 4.0);
+  }
+  return w;
+}
+
+function sum(w: World): f64 {
+  let n = 0.0;
+  w.eachBody((b) => {
+    const [p, q] = [w.position(b), w.rotation(b)];
+    n = n * 0.999 + p.x + p.y * 3.0 + p.z * 7.0 + q.x + q.w;
+  });
+  return n;
+}
+
+const at = (t: readonly f64[], q: f64): f64 => t[Math.floor((t.length - 1.0) * q)];
+
+function measure(name: string, count: i64, make: (count: i64) => World): void {
+  const [w, same] = [make(count), make(count)];
+  const parts = new Parts(w);
+  for (let i = 0; i < FALLS; i++) {
+    parts.step();
+  }
+  parts.times.forEach((t) => {
+    t.length = 0;
+  });
+  for (let i = 0; i < COUNTS; i++) {
+    parts.step();
+  }
+  for (let i = 0; i < FALLS + COUNTS; i++) {
+    same.step(DT);
+  }
+  const steps = parts.times[0].map((_, i) => parts.times.reduce((n, t) => n + t[i], 0.0));
+  const all = steps.toSorted((a, b) => a - b);
+  const { awake, contacts } = w;
+  console.log(
+    `${name}, ${w.count - 1} bodies, ${awake} awake, ${contacts.active.length} pairs: best ${at(all, 0.0).toFixed(2)}, median ${at(all, 0.5).toFixed(2)} ms${sum(w) === sum(same) ? "" : "  NOT AS World.step"}`,
+  );
+  const said = parts.times.map((t, i) => {
+    const sorted = t.toSorted((a, b) => a - b);
+    const share = at(sorted, 0.5) / at(all, 0.5) * 100.0;
+    return `${PARTS[i]} ${at(sorted, 0.0).toFixed(2)}/${at(sorted, 0.5).toFixed(2)} ${share.toFixed(0)}%`;
+  });
+  console.log(`  ${said.join(", ")}`);
+}
+
+const only = process.argv[2] ?? "";
+const size = parseInt(process.argv[3] ?? "0") as i64;
+for (const count of size > 0 ? [size] : [1000, 5000, 20000] as i64[]) {
+  if ("heaps".includes(only)) {
+    measure("heaps of 20", count, heaps);
+  }
+  if ("pile".includes(only)) {
+    measure("one heap", count, pile);
+  }
+}
+if ("dolls".includes(only)) {
+  measure("200 ragdolls", size > 0 ? size : 3000, dolls);
+}
