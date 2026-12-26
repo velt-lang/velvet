@@ -4,13 +4,16 @@ import { Lane } from "./lane";
 import { helperThreads } from "velvet-threads";
 import { Backoff, Channel, channel } from "velt/sync";
 
+/** Whoever waits for a lane looks for it after a moment, then after twice that, up to so many: a few microseconds. Then it rests. */
+const LOOKS: i64 = 1024;
+
 /** What a helper is told when there is work. */
-type Call = {
+struct Call {
   readonly todo: Channel<Lane>;
   readonly back: Channel<Lane>;
   readonly h: f64;
   readonly steps: i64;
-};
+}
 
 /**
  * A lane goes to whoever takes it, and comes back: it is moved, never copied, so nothing is seen by two threads. The caller takes
@@ -25,6 +28,8 @@ export class Helpers {
   readonly #calls: Channel<Call>;
   readonly #todo: Channel<Lane> = channel<Lane>();
   readonly #back: Channel<Lane> = channel<Lane>();
+  /** Lets another thread have this core. (It spins itself for the first few times. One for all steps: each would take memory.) */
+  readonly #rests: Backoff = Backoff.create();
   /** So many lanes are away. */
   #out: i64 = 0;
   /** How many there are. They may all be busy. */
@@ -67,14 +72,19 @@ export class Helpers {
       lane.tryRun(h, steps);
       lanes.push(lane);
     }
-    let waits = Backoff.create();
+    let looks: i64 = 1;
     while ((lanes.length as i64) < count) {
       const lane = this.#back.tryReceive();
-      if (lane == null) {
-        waits.snooze();
-      } else {
+      if (lane != null) {
         lanes.push(lane);
-        waits = Backoff.create();
+        looks = 1;
+      } else if (looks > LOOKS) {
+        this.#rests.snooze();
+      } else {
+        for (let i: i64 = 0; i < looks; i++) {
+          Atomic.spinHint();
+        }
+        looks *= 2;
       }
     }
   }
