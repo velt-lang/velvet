@@ -1,0 +1,302 @@
+// scene3d (internal): `PagedLevels`, a fine model of which only what is needed lies on the card (velvet-fine's `FineTable`). The coarsest
+// pieces always do. The others come page by page, by whoever asks for them (`put`, `drop`): what is drawn is the finest that is there.
+//
+// A group's pieces are drawn only when all of them are there, and all groups that they go on into as well: a group for which that isn't
+// so counts as good enough as it is. So a surface is never open and nothing is there twice, whatever has come so far.
+
+import { f32x4 } from "velt/simd";
+import { Bounds, FineStart, FineTable, Pieces } from "velvet-fine";
+import { Mat4 } from "velvet-math";
+import { lacksMemory, Refusal } from "./card_memory";
+import { FineTables, MOST_CHOSEN } from "./choosing";
+import { GROUP, PIECE } from "./choosing_shader";
+import { Glance, MOST_BYTES, MOST_PAIRS, Runs } from "./levels";
+import { Pool, poolNow } from "./pool";
+
+/** Where among a group's numbers on the card (`Group` in choosing_shader.velt) is whether it is there. */
+const THERE: i64 = 5;
+/** Where a piece lies that isn't there: nobody asks. */
+const NOWHERE: i64 = 0;
+
+/** Which groups the results of each group go into: those of group `g` from `from[g]` up to `from[g + 1]`. */
+type Above = { readonly from: readonly i64[]; readonly groups: readonly i32[] };
+
+export class PagedLevels {
+  readonly start: FineStart;
+  /** The triangles of the coarsest pieces, by the numbers of their corners in the start: what is drawn where the card can't choose. */
+  readonly indices: readonly u32[];
+  /** How often the processor chose from it (tests). */
+  looks: i64 = 0;
+  #table: FineTable | null = null;
+  #above: Above = { from: [0], groups: [] };
+  /** By group: its first piece, and how many go into it. */
+  #first: i64[] = [];
+  #many: i64[] = [];
+  /** By page: where it lies in the pool; -1: nowhere. */
+  #places: i64[] = [];
+  #there: bool[] = [];
+  /** How many pieces there are, the coarsest and those in pages. */
+  #present: i64;
+  #tables: FineTables | null = null;
+  #pool: Pool | null = null;
+  #startAt: i64 = -1;
+  readonly #refusal: Refusal = new Refusal();
+
+  constructor(start: FineStart) {
+    this.start = start;
+    const { corner, triangle, counts } = start.pieces;
+    const out: u32[] = [];
+    for (let i: i64 = 0; i < this.#tops(); i++) {
+      const from = start.trianglesAt + (triangle[i] as i64);
+      for (let t = from; t < from + (counts[i] as i64); t++) {
+        const [n, c] = [start.numbers[t], corner[i] as u32];
+        out.push(c + (n & 255), c + ((n >> 8) & 255), c + (n >> 16));
+      }
+    }
+    this.indices = out;
+    this.#present = this.#tops();
+  }
+
+  #tops(): i64 {
+    return this.start.pieces.into.length as i64;
+  }
+
+  /** The coarsest pieces' corners as shaders read them. */
+  corners(): u32[] {
+    return this.start.numbers.slice(0, this.start.trianglesAt);
+  }
+
+  get bounds(): Bounds {
+    return this.start.bounds;
+  }
+
+  get table(): FineTable | null {
+    return this.#table;
+  }
+
+  /** From now on finer pieces can come. */
+  know(table: FineTable): void {
+    this.dispose();
+    this.#table = table;
+    const { into, made } = table.pieces;
+    const [first, many] = [
+      new Array<i64>(table.groups).fill(-1),
+      new Array<i64>(table.groups).fill(0),
+    ];
+    const above: i32[][] = [];
+    for (let g: i64 = 0; g < table.groups; g++) {
+      above.push([]);
+    }
+    for (let i: i64 = 0; i < (into.length as i64); i++) {
+      const [g, m] = [into[i], made[i]];
+      if (g < 0) {
+        continue;
+      }
+      first[g] = first[g] < 0 ? i : first[g];
+      many[g] += 1;
+      if (m >= 0 && !above[m].includes(g)) {
+        above[m].push(g);
+      }
+    }
+    const [from, groups]: [i64[], i32[]] = [[0], []];
+    for (const list of above) {
+      groups.push(...list);
+      from.push(groups.length as i64);
+    }
+    this.#above = { from, groups };
+    [this.#first, this.#many] = [first, many];
+    this.#places = new Array<i64>(table.pages).fill(-1);
+    this.#there = new Array<bool>(table.groups).fill(false);
+  }
+
+  /** Back to the coarsest pieces alone, as when it has gone far away. */
+  forget(): void {
+    this.dispose();
+    this.#table = null;
+    [this.#above, this.#first, this.#many] = [{ from: [0], groups: [] }, [], []];
+    [this.#places, this.#there] = [[], []];
+  }
+
+  /** Whether page `n` lies on the card. */
+  has(n: i64): bool {
+    return this.#ofNow() && this.#places[n] >= 0;
+  }
+
+  /** Whether group `g` may be drawn finer than what was made of it. */
+  isThere(g: i64): bool {
+    return this.#there[g];
+  }
+
+  /**
+   * Puts page `n` on the card, whose `numbers` its table has checked; false: there is no room in the pool. Between two pictures only, as
+   * for `drop`: what was recorded and not sent would see the change.
+   */
+  put(n: i64, numbers: readonly u32[]): bool {
+    if (this.has(n)) {
+      return true;
+    }
+    const pool = this.#pool;
+    const at = pool === null || !this.#ofNow() ? -1 : pool.put(numbers);
+    if (at < 0) {
+      return false;
+    }
+    this.#places[n] = at;
+    this.#changed(n);
+    return true;
+  }
+
+  /** Takes page `n` off the card. */
+  drop(n: i64): void {
+    if (this.has(n)) {
+      this.#pool!.give(this.#places[n], this.#table!.pageBytes / 4);
+      this.#places[n] = -1;
+      this.#changed(n);
+    }
+  }
+
+  /** Whether what it has on the card is of the device that there is. */
+  #ofNow(): bool {
+    return this.#tables !== null && this.#tables!.device === poolNow()?.device;
+  }
+
+  /** Tells the card where the pieces of page `n` are, and which groups are there now. */
+  #changed(n: i64): void {
+    const [table, tables] = [this.#table!, this.#tables!];
+    const [from, end] = table.piecesOf(n);
+    this.#present += this.#places[n] >= 0 ? end - from : from - end;
+    const out: u32[] = [];
+    for (let i = from; i < end; i++) {
+      this.#putPiece(out, table.pieces, i);
+    }
+    tables.pieces.writeU32(out, from * PIECE * 4);
+    this.#look(tables);
+  }
+
+  /** Finds out which groups are there. Those they go on into have higher numbers. `tables`: is told of those that changed. */
+  #look(tables: FineTables | null): void {
+    const { page } = this.#table!.pieces;
+    const { from, groups } = this.#above;
+    for (let g = (this.#there.length as i64) - 1; g >= 0; g--) {
+      let there = true;
+      const [first, last] = [this.#first[g], this.#first[g] + this.#many[g] - 1];
+      for (let n = page[first]; n <= page[last]; n++) {
+        there = there && this.#places[n] >= 0;
+      }
+      for (let k = from[g]; k < from[g + 1]; k++) {
+        there = there && this.#there[groups[k]];
+      }
+      if (there !== this.#there[g]) {
+        this.#there[g] = there;
+        tables?.groups.writeU32([there ? 1 : 0], (g * GROUP + THERE) * 4);
+      }
+    }
+  }
+
+  /** Appends piece `i` of `p` as the card reads it. */
+  #putPiece(out: u32[], p: Pieces, i: i64): void {
+    for (let k = i * 4; k < i * 4 + 4; k++) {
+      out.push(bits(p.around[k]));
+    }
+    const top = p.page[i] < 0;
+    const place = top ? this.#startAt : this.#places[p.page[i]];
+    const at = place < 0 ? NOWHERE : place;
+    const triangles = at * 8 + (top ? this.start.trianglesAt : 0);
+    // (Without its table nothing is known of the groups.)
+    const known = this.#table !== null;
+    out.push(known ? p.made[i] as u32 : 0xffffffff, p.into[i] as u32);
+    out.push((at + (p.corner[i] as i64)) as u32, (triangles + (p.triangle[i] as i64)) as u32);
+    out.push(p.counts[i] as u32, 0, 0, 0);
+  }
+
+  /** On the card of this `device`, with the coarsest pieces at least; null: it has no room for them. */
+  tables(_packed: readonly u32[], device: i32): FineTables | null {
+    const have = this.#tables;
+    if (have !== null && have.device === device) {
+      return have;
+    }
+    this.dispose();
+    const pool = this.#refusal.holds ? null : poolNow();
+    const at = pool?.put(this.start.numbers) ?? -1;
+    if (pool === null || at < 0) {
+      return null;
+    }
+    [this.#pool, this.#startAt] = [pool, at];
+    const [groups, pieces]: [u32[], u32[]] = [[], []];
+    const table = this.#table;
+    for (let g: i64 = 0; g < (table?.groups ?? 0); g++) {
+      for (let k = g * 4; k < g * 4 + 4; k++) {
+        groups.push(bits(table!.balls[k]));
+      }
+      groups.push(bits(table!.errors[g]), 0, 0, 0);
+    }
+    const all = table?.pieces ?? this.start.pieces;
+    for (let i: i64 = 0; i < (all.into.length as i64); i++) {
+      this.#putPiece(pieces, all, i);
+    }
+    try {
+      this.#tables = new FineTables(
+        { groups, pieces, triangles: pool.buffer, vertices: pool.buffer },
+        device,
+      );
+    } catch (e) {
+      pool.give(at, this.start.numbers.length as i64);
+      this.#startAt = -1;
+      if (!lacksMemory(e)) {
+        throw e;
+      }
+      this.#refusal.note();
+    }
+    return this.#tables;
+  }
+
+  /** As `Levels.fitCard`. */
+  fitCard(count: i64): bool {
+    const [pieces, groups] = [
+      (this.#table?.pieces ?? this.start.pieces).into.length as i64,
+      (this.#table?.groups ?? 0) + 1,
+    ];
+    return count * groups <= MOST_BYTES / 4 &&
+      count * pieces <= MOST_PAIRS &&
+      count * this.#tops() <= MOST_CHOSEN;
+  }
+
+  /** As `Levels.least` and `most`: no more than there are. */
+  least(count: i64): i64 {
+    return count * this.#tops();
+  }
+
+  most(count: i64): i64 {
+    const n = count * this.#present;
+    return n < MOST_CHOSEN ? n : MOST_CHOSEN;
+  }
+
+  /** The processor has the coarsest pieces alone: all of them, for an object that is in sight as a whole. */
+  choose(_place: Mat4, _reach: f64, _by: Glance, first: i32, runs: Runs): void {
+    this.looks += 1;
+    runs.add(0, this.indices.length as i32, first, 1);
+  }
+
+  /** Gives back all it has on the card: the coarsest pieces come again when they are drawn, the others when somebody puts them. */
+  dispose(): void {
+    const pool = this.#pool;
+    if (pool !== null && this.#tables !== null && pool.device === poolNow()?.device) {
+      if (this.#startAt >= 0) {
+        pool.give(this.#startAt, this.start.numbers.length as i64);
+      }
+      for (const at of this.#places) {
+        if (at >= 0) {
+          pool.give(at, this.#table!.pageBytes / 4);
+        }
+      }
+    }
+    this.#tables?.dispose();
+    [this.#tables, this.#pool, this.#startAt] = [null, null, -1];
+    this.#places.fill(-1);
+    this.#there.fill(false);
+    this.#present = this.#tops();
+  }
+}
+
+function bits(x: f32): u32 {
+  return f32x4.splat(x).asU32x4().lane(0);
+}

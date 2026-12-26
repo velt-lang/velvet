@@ -4,10 +4,9 @@
 import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
 import { Asked, asked, lacksMemory, perhaps, picturePlanned, Refusal } from "./card_memory";
 import { Plane } from "velvet-math";
-import { CHOOSE, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
-import { Glance, Levels, MOST_BYTES, Runs } from "./levels";
+import { CHOOSE, GROUP, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
+import { Glance, MOST_BYTES, Runs } from "./levels";
 import { Bound, Seen } from "./seen";
-import { VERTEX } from "./store";
 
 /** An index has 24 bits on every card, and 8 of them are the corner's. */
 export const MOST_CHOSEN: i64 = 65535;
@@ -34,6 +33,14 @@ function holding(numbers: readonly u32[], called: string): Asked {
   return { size, use: BufferUse.Storage, called };
 }
 
+/** What a model has on the card: lists of its own, or for its triangles and corners a buffer that others share. */
+export type Given = {
+  readonly groups: u32[];
+  readonly pieces: u32[];
+  readonly triangles: u32[] | Buffer;
+  readonly vertices: u32[] | Buffer;
+};
+
 /** What the choice reads of a model, and the corners that its pieces are drawn with: the same for all who look at it. */
 export class FineTables {
   readonly groups: Buffer;
@@ -45,38 +52,28 @@ export class FineTables {
   readonly device: i32;
   /** Disposed: whoever still has it lets go of it. */
   gone: bool = false;
+  readonly #own: bool;
   readonly #corners: Map<Pipeline, Bindings> = new Map<Pipeline, Bindings>();
 
-  /** `packed`: the source's corners as shaders read them. Here each piece has its own, one after another. */
-  constructor(levels: Levels, packed: readonly u32[], device: i32) {
-    const [groups, pieces] = [levels.groupTable(), levels.pieceTable()];
-    const triangles = levels.triangleTable();
-    const vertices: u32[] = [];
-    for (const c of levels.own) {
-      const at = (c as i64) * VERTEX;
-      for (let k = at; k < at + VERTEX; k++) {
-        vertices.push(packed[k]);
-      }
-    }
+  constructor(given: Given, device: i32) {
+    const { groups, pieces, triangles, vertices } = given;
     this.device = device;
-    this.groupCount = levels.groups;
+    this.groupCount = (groups.length as i64) / GROUP;
     this.pieceCount = (pieces.length as i64) / PIECE;
-    const made = asked([
-      holding(groups, "scene3d/fine groups"),
-      holding(pieces, "scene3d/fine pieces"),
-      holding(triangles, "scene3d/fine triangles"),
-      holding(vertices, "scene3d/fine corners"),
-    ]);
-    [this.groups, this.pieces, this.triangles, this.vertices] = [
-      made[0],
-      made[1],
-      made[2],
-      made[3],
-    ];
-    this.groups.writeU32(groups);
-    this.pieces.writeU32(pieces);
-    this.triangles.writeU32(triangles);
-    this.vertices.writeU32(vertices);
+    const lists: u32[][] = [groups, pieces];
+    const names = ["scene3d/fine groups", "scene3d/fine pieces"];
+    this.#own = !(triangles instanceof Buffer);
+    if (!(triangles instanceof Buffer) && !(vertices instanceof Buffer)) {
+      lists.push(triangles, vertices);
+      names.push("scene3d/fine triangles", "scene3d/fine corners");
+    }
+    const made = asked(lists.map((l, i) => holding(l, names[i])));
+    for (const [i, l] of lists.entries()) {
+      made[i].writeU32(l);
+    }
+    [this.groups, this.pieces] = [made[0], made[1]];
+    this.triangles = triangles instanceof Buffer ? triangles : made[2];
+    this.vertices = vertices instanceof Buffer ? vertices : made[3];
   }
 
   /** Its corners for the `vertices` of a pipeline's shader. */
@@ -98,8 +95,10 @@ export class FineTables {
     this.#corners.clear();
     this.groups.dispose();
     this.pieces.dispose();
-    this.triangles.dispose();
-    this.vertices.dispose();
+    if (this.#own) {
+      this.triangles.dispose();
+      this.vertices.dispose();
+    }
   }
 }
 

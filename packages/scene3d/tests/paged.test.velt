@@ -1,0 +1,142 @@
+// scene3d: of a fine model in pages the finest is drawn that is there: whole at any time, and in the end what a model is that is all there.
+
+import { describe, expect, it } from "velt/test";
+import { FineModel, FineStart, FineTable, fineToPages, prepare, startBytes } from "velvet-fine";
+import { Picture } from "velvet-golden";
+import { BufferUse, Buffer, gpuGeneration, loseGpuForTest, reopenGpu, submit } from "velvet-gpu";
+import { Mat4 } from "velvet-math";
+import {
+  Camera,
+  finePool,
+  Geometry,
+  Light,
+  Material,
+  Quat,
+  rgb,
+  Sky,
+  vec3,
+  Vec3,
+  World,
+} from "../src/lib";
+import { PagedLevels } from "../src/paged_levels";
+import { forgetPool, poolNow } from "../src/pool";
+import { Canvas } from "./canvas";
+import { dentedMesh } from "./dented";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+const PAGE: i64 = 1 << 15;
+
+let made: FineModel | null = null;
+
+async function model(): Promise<FineModel> {
+  const now = made ?? (await prepare(dentedMesh(160)));
+  made = now;
+  return now;
+}
+
+/** A file, and the geometry of it whose pages are put by hand. */
+class Shelf {
+  readonly bytes: u8[];
+  readonly start: FineStart;
+  readonly table: FineTable;
+  readonly geometry: Geometry;
+  readonly levels: PagedLevels;
+
+  constructor(model: FineModel) {
+    this.bytes = fineToPages(model, PAGE);
+    const length = this.bytes.length as i64;
+    this.start = new FineStart(this.bytes.slice(0, startBytes(this.bytes.slice(0, 128), length)), length);
+    const [from, end] = this.start.table;
+    this.table = new FineTable(this.start, this.bytes.slice(from, end));
+    this.geometry = Geometry.paged(this.start);
+    this.levels = this.geometry.levels as PagedLevels;
+  }
+
+  /** Its table is known and its coarsest pieces are on the card. */
+  open(): void {
+    this.levels.know(this.table);
+    this.levels.tables([], gpuGeneration());
+  }
+
+  put(n: i64): bool {
+    const from = this.table.pageAt(n);
+    return this.levels.put(n, this.table.numbersOf(n, this.bytes.slice(from, from + PAGE)));
+  }
+
+  all(): void {
+    for (let n: i64 = 0; n < this.table.pages; n++) {
+      expect(this.put(n)).toBe(true);
+    }
+  }
+}
+
+function scene(geometry: Geometry): World {
+  const world = new World();
+  world.sky = new Sky({ sun: vec3(-0.5, 0.7, 0.6) });
+  const light = Light.sun({ color: rgb(0xfff2dd), shadows: true });
+  world.add({ light, position: vec3(-0.5, 0.7, 0.6), lookAt: HERE });
+  world.add({
+    geometry: Geometry.ground(60.0, 60.0),
+    material: new Material({ color: rgb(0x9a948a), roughness: 0.9 }),
+    position: vec3(0.0, -0.5, 0.0),
+  });
+  world.add({ geometry, material: new Material({ color: rgb(0xc08040), roughness: 0.5 }) });
+  return world;
+}
+
+function from(position: Vec3): Camera {
+  return new Camera({ position, lookAt: HERE, fov: 0.7, far: 100.0 });
+}
+
+/** Pixels that differ by more than `by` in a colour. */
+function apart(a: Picture, b: Picture, by: f64 = 4.0): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (a.pixels.length as i64); i += 4) {
+    let most = 0.0;
+    for (let k = i; k < i + 3; k++) {
+      most = Math.max(most, Math.abs((a.pixels[k] as f64) - (b.pixels[k] as f64)));
+    }
+    n += most > by ? 1 : 0;
+  }
+  return n;
+}
+
+/** Pixels of `have` that show the red behind it where `want` has none at or beside them. */
+function holes(want: Picture, have: Picture): i64 {
+  const red = (p: Picture, x: i64, y: i64): bool => p.pixels[(y * p.width + x) * 4] > 128;
+  let n: i64 = 0;
+  for (let y: i64 = 1; y < want.height - 1; y++) {
+    for (let x: i64 = 1; x < want.width - 1; x++) {
+      let near = false;
+      for (let k: i64 = 0; k < 9; k++) {
+        near = near || red(want, x + k % 3 - 1, y + k / 3 - 1);
+      }
+      n += red(have, x, y) && !near ? 1 : 0;
+    }
+  }
+  return n;
+}
+
+describe("a fine model in pages", () => {
+  it("is its coarsest pieces at first, and with all pages what it is when all of it is there", async () => {
+    const m = await model();
+    const shelf = new Shelf(m);
+    const whole = Geometry.fine(m);
+    const canvas = new Canvas(200);
+    for (const camera of [from(vec3(0.0, 1.0, 2.0)), from(vec3(0.0, 3.0, 9.0))]) {
+      const want = canvas.picture(scene(whole), camera);
+      shelf.levels.forget();
+      const coarse = canvas.picture(scene(shelf.geometry), camera);
+      expect(apart(want, coarse) > 100).toBe(true);
+      shelf.open();
+      // (Its table alone changes nothing.)
+      expect(apart(coarse, canvas.picture(scene(shelf.geometry), camera))).toBe(0);
+      shelf.all();
+      expect(apart(want, canvas.picture(scene(shelf.geometry), camera))).toBe(0);
+    }
+    const { low, high } = shelf.start.bounds;
+    expect(`${shelf.geometry.boundingBox.min} ${shelf.geometry.boundingBox.max}`).toBe(`${low} ${high}`);
+    shelf.geometry[Symbol.dispose]();
+    expect(poolNow()!.empty).toBe(true);
+  });
+});
