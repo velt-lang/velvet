@@ -1,7 +1,8 @@
 # E26: levels as data files
 
-**Status:** step 1 is built (`packages/levels`), the rest is a plan; what was tried is told where it counts. Decided: levels are data
-files, code says only how things behave, and pages and small scenes stay in code (`E23-editor.md`).
+**Status:** steps 1 and 2 are built (`packages/levels`, and Lamplight's garden in `apps/game/levels`), the rest is a plan; what was tried
+is told where it counts. Decided: levels are data files, code says only how things behave, and pages and small scenes stay in code
+(`E23-editor.md`).
 
 **In ten lines.**
 1. A level is a text file with one thing a line: what it is, where it stands, and what is special about it.
@@ -280,8 +281,12 @@ step is a pull request.
 | **6. Saved games** | The book as a file, `version` and `from` | A door that is still open after a new start and with a newer level | Old files kept as test data, one for each version | the book's form |
 | **7. Far cells** | Coarse forms | A view over the world, triangles and ms | Goldens near the border | |
 
-- **Step 2 is the proof.** Its ground is asked by a ray today, while the level is being made, and the bridge and the raft ask where
-  *both* islands end. Those two stay code until its neighbours are lines as well. If the goldens can't stay the same, it says why first.
+- **Step 2 was the proof.** The garden is fourteen lines and their kinds. The pilot is through in the same 89.43 s, and six of nine
+  pictures are the same to the last pixel. In three, 145 to 290 of 144,000 pixels differ, and the page's golden is new, for two causes,
+  each tried by itself: the crate lies half a degree otherwise on an island that is three meshes now, a line each, and was one (it comes
+  to rest there; on the one it still crept after a minute); and places in the file are rounded to 0.1 mm. Without both the old goldens
+  pass. Bridge, raft and crumbs stay code until both sides of them are lines.
+- **Read once, made often:** `readLevel` gives a plan whose `open(game, { ground })` makes the level at once; `openLevel` is both in one.
 - **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet-plants` are the
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
