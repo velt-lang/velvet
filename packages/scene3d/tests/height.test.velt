@@ -1,0 +1,583 @@
+// scene3d: real depth from an image of heights.
+
+import { describe, expect, it } from "velt/test";
+import { golden, Picture } from "velvet-golden";
+import {
+  Format,
+  generateMips,
+  gpuGeneration,
+  loseGpuForTest,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import {
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  MaterialOptions,
+  Quat,
+  Shader,
+  Sky,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { Look } from "../src/material";
+import { casterShader, surfaceShader } from "../src/shader";
+import { beside, Canvas, picture, pixel, solid } from "./canvas";
+import { Random } from "./random";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+
+/** An image from a function of its place, 0 to 1 both ways, with all smaller sizes. */
+function image(size: i32, format: i32, at: (u: f64, v: f64) => f64[]): Texture {
+  const use = TextureUse.Sampled | TextureUse.Target;
+  const t = Texture.make({ width: size, height: size, format, use, mips: 0 });
+  const pixels: u8[] = [];
+  for (let y: i64 = 0; y < (size as i64); y++) {
+    for (let x: i64 = 0; x < (size as i64); x++) {
+      for (const c of at(((x as f64) + 0.5) / (size as f64), ((y as f64) + 0.5) / (size as f64))) {
+        pixels.push(Math.round(Math.min(Math.max(c, 0.0), 1.0) * 255.0) as u8);
+      }
+    }
+  }
+  t.write(0, 0, size, size, pixels);
+  generateMips(t);
+  return t;
+}
+
+/** Fields of colours, none like another: where one is seen, that place of the image is seen. */
+function fields(): Texture {
+  return image(256, Format.Rgba8, (u, v) => {
+    const [x, y] = [Math.floor(u * 8.0), Math.floor(v * 8.0)];
+    return [x / 7.0, y / 7.0, ((x + y) % 2.0) * 0.8 + 0.1, 1.0];
+  });
+}
+
+/** How many pixels in the middle of two pictures (all but `rim` at each side) differ by more than 40 of 255. */
+function others(a: Picture, b: Picture, rim: i64): i64 {
+  let n: i64 = 0;
+  for (let y = rim; y < a.height - rim; y++) {
+    for (let x = rim; x < a.width - rim; x++) {
+      const i = (y * a.width + x) * 4;
+      let most = 0.0;
+      for (let k: i64 = 0; k < 3; k++) {
+        most = Math.max(most, Math.abs((a.pixels[i + k] as f64) - (b.pixels[i + k] as f64)));
+      }
+      n += most > 40.0 ? 1 : 0;
+    }
+  }
+  return n;
+}
+
+/** The largest difference of two pictures anywhere, of 255. */
+function apart(a: Picture, b: Picture): f64 {
+  let most = 0.0;
+  for (let i: i64 = 0; i < (a.pixels.length as i64); i++) {
+    most = Math.max(most, Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64)));
+  }
+  return most;
+}
+
+/** Rounded stones with cracks between them, for 2 metres: bumps with the height in the alpha, and colours. */
+function stones(): [Texture, Texture] {
+  const SIZE: i64 = 256;
+  const SIDE: i64 = 6;
+  const middles: [f64, f64][] = [];
+  const random = new Random(5);
+  for (let i: i64 = 0; i < SIDE * SIDE; i++) {
+    middles.push([random.number(0.15, 0.85), random.number(0.15, 0.85)]);
+  }
+  const heights: f64[] = [];
+  const which: i64[] = [];
+  for (let y: i64 = 0; y < SIZE; y++) {
+    for (let x: i64 = 0; x < SIZE; x++) {
+      const [u, v] = [(x as f64) / 256.0 * 6.0, (y as f64) / 256.0 * 6.0];
+      const [cx, cy] = [Math.floor(u) as i64, Math.floor(v) as i64];
+      let [near, next, stone]: [f64, f64, i64] = [9.0, 9.0, 0];
+      for (let j = cy - 1; j <= cy + 1; j++) {
+        for (let i = cx - 1; i <= cx + 1; i++) {
+          const n = (j + SIDE) % SIDE * SIDE + (i + SIDE) % SIDE;
+          const far = Math.hypot((i as f64) + middles[n][0] - u, (j as f64) + middles[n][1] - v);
+          if (far < near) {
+            [near, next, stone] = [far, near, n];
+          } else if (far < next) {
+            next = far;
+          }
+        }
+      }
+      const inside = Math.min((next - near) / 0.35, 1.0);
+      heights.push(1.0 - (1.0 - inside) ** 3.0);
+      which.push(stone);
+    }
+  }
+  const at = (x: i64, y: i64): i64 => (y + SIZE) % SIZE * SIZE + (x + SIZE) % SIZE;
+  const place = (u: f64, v: f64): [i64, i64] => [
+    Math.floor(u * 256.0) as i64,
+    Math.floor(v * 256.0) as i64,
+  ];
+  const bumps = image(SIZE as i32, Format.Rgba8, (u, v) => {
+    const [x, y] = place(u, v);
+    // 0.12 metres deep, and two pixels are 1.6 cm.
+    const k = 0.12 / (2.0 * 2.0 / 256.0);
+    const dx = (heights[at(x + 1, y)] - heights[at(x - 1, y)]) * k;
+    const dy = (heights[at(x, y + 1)] - heights[at(x, y - 1)]) * k;
+    const n = vec3(-dx, dy, 1.0).normalized();
+    return [n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, heights[at(x, y)]];
+  });
+  const map = image(SIZE as i32, Format.Rgba8Srgb, (u, v) => {
+    const [x, y] = place(u, v);
+    const i = at(x, y);
+    const light = 0.55 + 0.2 * ((which[i] * 7 % 11) as f64) / 11.0;
+    const worn = light * (0.45 + 0.55 * heights[i]);
+    return [worn, worn * 0.95, worn * 0.86, 1.0];
+  });
+  return [bumps, map];
+}
+
+/** A sheet 8 metres wide, more than LEANING sees, whose image lies on it as `uvs` says; `deep` metres below its place. */
+function sheet(uvs: f32[], deep: f64, scale: Vec3, options: MaterialOptions): World {
+  const world = new World();
+  const geometry = new Geometry({
+    positions: [-4.0, 4.0, 0.0, -4.0, -4.0, 0.0, 4.0, -4.0, 0.0, 4.0, 4.0, 0.0],
+    normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+    uvs,
+    indices: [0, 1, 2, 0, 2, 3],
+  });
+  const material = new Material({ unlit: true, ...options });
+  world.add({ geometry, material, scale, position: vec3(0.0, 0.0, -deep) });
+  return world;
+}
+
+const PLAIN: f32[] = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+const LEANING = new Camera({ position: vec3(1.6, 0.9, 1.7), lookAt: HERE, fov: degrees(40.0) });
+
+describe("a material with heights", () => {
+  it("shows what lies so many metres below, wherever the image goes", () => {
+    const [map, bottom] = [fields(), solid(0, 0, 0)];
+    const turned: f32[] = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+    const sheared: f32[] = [0.1, 0.0, 0.5, 0.7, 1.9, 1.0, 1.5, 0.3];
+    const one = vec3(1.0, 1.0, 1.0);
+    const ways: [string, f32[], Vec3][] = [
+      ["as it is", PLAIN, one],
+      ["the image mirrored", turned, one],
+      ["the image sheared and stretched", sheared, one],
+      ["the object mirrored", PLAIN, vec3(-1.0, 1.0, 1.0)],
+      ["the object stretched", PLAIN, vec3(2.0, 1.0, 1.0)],
+    ];
+    for (const [name, uvs, scale] of ways) {
+      // All of it at the bottom is the sheet, a quarter of a metre lower.
+      const flat = picture(sheet(uvs, 0.0, scale, { map }), LEANING, 96);
+      const lower = picture(sheet(uvs, 0.25, scale, { map }), LEANING, 96);
+      const seen = picture(
+        sheet(uvs, 0.0, scale, { map, heightMap: bottom, heightScale: 0.25 }),
+        LEANING,
+        96,
+      );
+      expect(`${name}: ${others(flat, lower, 8) > 800}`).toBe(`${name}: true`);
+      expect(`${name}: ${others(seen, lower, 8) < 60}`).toBe(`${name}: true`);
+    }
+  });
+
+  it("is flat where the image is white, and half as deep where it is grey", () => {
+    const map = fields();
+    const deep = (level: i64) => picture(
+      sheet(PLAIN, 0.0, vec3(1.0, 1.0, 1.0), {
+        map,
+        heightMap: solid(level, level, level),
+        heightScale: 0.4,
+      }),
+      LEANING,
+      96,
+    );
+    const one = vec3(1.0, 1.0, 1.0);
+    // (Not to the bit: a card may be a little less exact about how an image changes than we ask it to be.)
+    expect(others(deep(255), picture(sheet(PLAIN, 0.0, one, { map }), LEANING, 96), 0) < 10).toBe(
+      true,
+    );
+    const half = picture(sheet(PLAIN, 0.2, one, { map }), LEANING, 96);
+    expect(others(deep(128), half, 8) < 60).toBe(true);
+  });
+
+  it("is a hollow from behind where it is a hill from the front", () => {
+    const one = vec3(1.0, 1.0, 1.0);
+    const behind = new Camera({ position: vec3(1.6, 0.9, -1.7), lookAt: HERE, fov: degrees(40.0) });
+    const map = fields();
+    const seen = (level: i64) => {
+      const heightMap = solid(level, level, level);
+      const more: MaterialOptions = { map, heightMap, heightScale: 0.25, doubleSided: true };
+      return picture(sheet(PLAIN, 0.0, one, more), behind, 96);
+    };
+    // Behind, the bottom is the surface, and the highest places lie a quarter of a metre in.
+    const [flat, deep] = [0.0, -0.25].map(
+      (deep) => picture(sheet(PLAIN, deep, one, { map, doubleSided: true }), behind, 96),
+    );
+    expect(others(seen(0), flat, 0) < 10).toBe(true);
+    expect(others(seen(255), deep, 0) < 60 && others(seen(255), flat, 0) > 800).toBe(true);
+  });
+
+  it("gives an own shader the place of the image that is seen", () => {
+    const surface = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var out = s;
+  let f = floor(fract(p.uv) * 8.0);
+  out.color = vec4f(f.x / 7.0, f.y / 7.0, fract((f.x + f.y) * 0.5) * 1.6, 1.0);
+  return out;
+}`;
+    const shader = new Shader({ name: "squares", surface });
+    const one = vec3(1.0, 1.0, 1.0);
+    const lower = picture(sheet(PLAIN, 0.25, one, { shader }), LEANING, 96);
+    const flat = picture(sheet(PLAIN, 0.0, one, { shader }), LEANING, 96);
+    const options: MaterialOptions = { shader, heightMap: solid(0, 0, 0), heightScale: 0.25 };
+    const seen = picture(sheet(PLAIN, 0.0, one, options), LEANING, 96);
+    expect(others(flat, lower, 0) > 800).toBe(true);
+    expect(others(seen, lower, 0) < 120).toBe(true);
+  });
+
+  it("stays flat where the image doesn't change over the surface", () => {
+    const none: f32[] = [0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3];
+    const line: f32[] = [0.0, 0.2, 0.0, 0.2, 1.0, 0.2, 1.0, 0.2];
+    for (const uvs of [none, line]) {
+      const heights = image(64, Format.R8, (u) => [Math.abs(Math.sin(u * 20.0))]);
+      const options: MaterialOptions = { map: solid(200, 90, 40), heightMap: heights };
+      const one = vec3(1.0, 1.0, 1.0);
+      const p = picture(sheet(uvs, 0.0, one, options), LEANING, 32);
+      const flat = picture(sheet(uvs, 0.0, one, { map: options.map }), LEANING, 32);
+      expect(apart(p, flat)).toBe(0.0);
+    }
+  });
+
+  it("is as without them where all of the depth is less than a pixel", () => {
+    const map = fields();
+    const far = new Camera({ position: vec3(30.0, 20.0, 30.0), lookAt: HERE, fov: degrees(10.0) });
+    const one = vec3(1.0, 1.0, 1.0);
+    const at = (level: i64, heightScale: f64) => {
+      const heightMap = solid(level, level, level);
+      return picture(sheet(PLAIN, 0.0, one, { map, heightMap, heightScale }), far, 96);
+    };
+    // A pixel is 9 cm there.
+    const flat = at(255, 0.04);
+    expect(apart(at(0, 0.04), flat)).toBe(0.0);
+    // Also when it is nearly one: it isn't looked for at all.
+    expect(apart(at(0, 0.08), flat)).toBe(0.0);
+    expect(others(at(0, 0.8), flat, 0) > 50).toBe(true);
+  });
+
+  it("is as deep at a flat angle however the camera is rolled", () => {
+    const [map, one] = [fields(), vec3(1.0, 1.0, 1.0)];
+    const position = vec3(0.0, -4.0, 0.7);
+    const level = new Camera({ position, lookAt: HERE });
+    for (const roll of [0.0, 20.0, 45.0, 70.0]) {
+      const rotation = level.rotation * Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), degrees(roll));
+      const camera = new Camera({ position, rotation, fov: degrees(30.0) });
+      // Three pixels of the picture deep: all of it is to be seen.
+      const flat = picture(sheet(PLAIN, 0.0, one, { map }), camera, 128);
+      const lower = picture(sheet(PLAIN, 0.06, one, { map }), camera, 128);
+      const options: MaterialOptions = { map, heightMap: solid(0, 0, 0), heightScale: 0.06 };
+      const seen = picture(sheet(PLAIN, 0.0, one, options), camera, 128);
+      const [all, left] = [others(flat, lower, 0), others(seen, lower, 0)];
+      expect(`${roll}: ${all > 300 && left * 6 < all} ${all} ${left}`).toBe(
+        `${roll}: true ${all} ${left}`,
+      );
+    }
+  });
+
+  it("shows a flat top up to its far edge", () => {
+    // Bars that are white and red on top, with grooves between them.
+    const top = (v: f64): bool => (v * 32.0) % 1.0 < 0.7;
+    const heights = image(512, Format.R8, (_, v) => [top(v) ? 1.0 : 0.0]);
+    const map = image(
+      512,
+      Format.Rgba8,
+      (_, v) => (top(v) ? [0.5, 0.0, 0.0, 1.0] : [0.0, 0.0, 0.5, 1.0]),
+    );
+    const camera = new Camera({ position: vec3(0.0, -3.0, 0.6), lookAt: HERE, fov: degrees(20.0) });
+    const one = vec3(1.0, 1.0, 1.0);
+    const flat = picture(sheet(PLAIN, 0.0, one, { map }), camera, 160);
+    const seen = picture(
+      sheet(PLAIN, 0.0, one, { map, heightMap: heights, heightScale: 0.15 }),
+      camera,
+      160,
+    );
+    // (Some of the edge is lost by the image alone, which is read smaller there and so softer.)
+    let [tops, lost] = [0, 0];
+    for (let i: i64 = 0; i < (flat.pixels.length as i64); i += 4) {
+      // Red to the last: no edge goes through this pixel.
+      if (flat.pixels[i] > 170 && flat.pixels[i + 2] < 20) {
+        tops += 1;
+        lost += seen.pixels[i + 2] > 60 ? 1 : 0;
+      }
+    }
+    expect(`${tops > 8000 && lost * 100 < tops * 8} ${lost} of ${tops}`).toBe(
+      `true ${lost} of ${tops}`,
+    );
+  });
+
+  it("leaves an own shader its names", () => {
+    const shader = new Shader({ name: "names", functions: `
+fn facing(a: f32) -> f32 { return a; }
+fn height_at(a: vec2f) -> f32 { return a.x; }
+fn along_u(a: f32) -> f32 { return a; }
+fn sunk(a: f32) -> f32 { return a; }
+fn sloped(a: f32) -> f32 { return a; }`, surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var out = s;
+  out.color.r = sloped(sunk(along_u(facing(0.0)))) + height_at(vec2f(1.0));
+  return out;
+}` });
+    const world = sheet(PLAIN, 0.0, vec3(1.0, 1.0, 1.0), { shader, heightMap: solid(0, 0, 0) });
+    expect(picture(world, LEANING, 16).pixels[0] > 200).toBe(true);
+  });
+
+  it("lights the slope of the heights, where no image says the bumps", () => {
+    const world = (options: MaterialOptions): World => {
+      const w = new World();
+      const material = new Material({ roughness: 1.0, ...options });
+      const geometry = Geometry.plane(2.0, 2.0);
+      w.add({ geometry, material });
+      w.add({ light: Light.sun(), position: vec3(3.0, 0.0, 4.0), lookAt: HERE });
+      return w;
+    };
+    const front = new Camera({ height: 1.0, position: vec3(0.0, 0.0, 5.0) });
+    // Up by 0.5 metres over the 2 of its width, so it leans to the left by one in four.
+    const ramp = image(256, Format.Rgba8, (u) => [u, u, u, 1.0]);
+    const n = vec3(-0.25, 0.0, 1.0).normalized();
+    const bumps = image(4, Format.Rgba8, () => [n.x * 0.5 + 0.5, 0.5, n.z * 0.5 + 0.5, 1.0]);
+    const seen = picture(world({ heightMap: ramp, heightScale: 0.5 }), front, 16);
+    const wanted = picture(world({ normalMap: bumps }), front, 16);
+    const flat = picture(world({}), front, 16);
+    const red = (p: Picture) => p.pixels[(8 * 16 + 8) * 4] as f64;
+    expect(`${Math.abs(red(seen) - red(wanted)) <= 3.0}`).toBe("true");
+    expect(red(flat) - red(wanted) > 10.0).toBe(true);
+  });
+
+  it("reads them from the alpha of the bumps when both are one image, and of nobody else's", () => {
+    const map = fields();
+    const bumps = image(
+      64,
+      Format.Rgba8,
+      (u, v) => [0.5 + 0.2 * Math.sin(u * 30.0), 0.5, 0.95, v < 0.5 ? 0.0 : 1.0],
+    );
+    const solidBumps = image(
+      64,
+      Format.Rgba8,
+      (u, _) => [0.5 + 0.2 * Math.sin(u * 30.0), 0.5, 0.95, 1.0],
+    );
+    const heights = image(64, Format.R8, (_, v) => [v < 0.5 ? 0.0 : 1.0]);
+    const of = (options: MaterialOptions): Picture => {
+      const world = sheet(PLAIN, 0.0, vec3(1.0, 1.0, 1.0), { unlit: false, map, ...options });
+      world.sky = Sky.studio();
+      return picture(world, LEANING, 96);
+    };
+    const flat = of({ normalMap: solidBumps });
+    // An alpha that is there for something else says nothing.
+    expect(apart(of({ normalMap: bumps }), flat)).toBe(0.0);
+    const one = of({ normalMap: bumps, heightMap: bumps, heightScale: 0.3 });
+    expect(others(one, flat, 0) > 500).toBe(true);
+    // In two images it is the same, which are put into one.
+    const two = of({ normalMap: solidBumps, heightMap: heights, heightScale: 0.3 });
+    expect(apart(one, two) <= 2.0).toBe(true);
+  });
+
+  it("costs nobody else anything: neither shader nor image has a word of it", () => {
+    for (const look of [0, Look.Maps, Look.Maps | Look.Holes | Look.Bones, Look.Unlit]) {
+      expect(/height|deep_|textureSampleGrad/.test(surfaceShader(look, 4))).toBe(false);
+    }
+    expect(surfaceShader(Look.Maps | Look.Height, 4).includes("deep_uv(m, in")).toBe(true);
+    const shadow = Look.Maps | Look.Holes;
+    expect(casterShader(shadow).includes("height")).toBe(false);
+    expect(new Material({ normalMap: solid(128, 128, 255) }).look & Look.Height).toBe(0);
+    const heightMap = solid(9, 9, 9);
+    expect(new Material({ heightMap }).look).toBe(Look.Maps | Look.Height);
+    expect(new Material({ heightMap, heightScale: 0.0 }).look).toBe(Look.Maps);
+  });
+
+  it(
+    "makes one image of both once for each pair, ahead if asked, and anew when they are set again",
+    async () => {
+      const [map, heights] = [fields(), image(16, Format.R8, () => [0.0])];
+      const options: MaterialOptions = { map, heightMap: heights, heightScale: 0.25, unlit: true };
+      const [a, b] = [new Material(options), new Material(options)];
+      const [world, canvas] = [new World(), new Canvas(96)];
+      const geometry = Geometry.plane(8.0, 8.0);
+      const o = world.add({ geometry, material: a });
+      const other = world.add({ geometry, material: b, position: vec3(0.0, 0.0, -1.0) });
+      const made = (): i64 => world.memory?.heights.made ?? -1;
+      await canvas.renderer.prepare(world, LEANING);
+      expect(made()).toBe(1);
+      const deep = canvas.picture(world, LEANING);
+      expect(made()).toBe(1);
+      // White now: but the engine's own image is as it was, until it is told.
+      const white: u8[] = new Array<u8>(256).fill(255);
+      heights.write(0, 0, 16, 16, white);
+      generateMips(heights);
+      expect(apart(canvas.picture(world, LEANING), deep)).toBe(0.0);
+      a.set({ heightMap: heights });
+      const flat = canvas.picture(world, LEANING);
+      expect(others(flat, deep, 8) > 400).toBe(true);
+      canvas.draw(world, LEANING);
+      expect(made()).toBe(2);
+      // Any other change leaves it.
+      a.set({ roughness: 0.3 });
+      canvas.draw(world, LEANING);
+      expect(made()).toBe(2);
+      // It goes with the last material that has both.
+      const count = (): i64 => {
+        for (let i = 0; i < 20; i++) {
+          canvas.draw(world, LEANING);
+        }
+        return world.memory?.heights.count ?? -1;
+      };
+      world.remove(o);
+      expect(count()).toBe(1);
+      world.remove(other);
+      expect(count()).toBe(0);
+    },
+  );
+
+  it(
+    "makes one for many materials that were told their images by set, as in TSX, and all see it anew",
+    () => {
+      const [map, bumps] = [fields(), solid(128, 128, 255)];
+      const heights = image(16, Format.R8, () => [0.0]);
+      const [world, canvas] = [new World(), new Canvas(96)];
+      const all: Material[] = [];
+      for (let i: i64 = 0; i < 5; i++) {
+        const material = new Material();
+        material.set({ map, normalMap: bumps, heightMap: heights, heightScale: 0.25, unlit: true });
+        // Beside each other: all are seen.
+        const position = vec3(0.0, (i as f64) * 0.5 - 1.0, 0.0);
+        world.add({ geometry: Geometry.plane(4.0, 0.5), material, position });
+        all.push(material);
+      }
+      // Told once more before anything is drawn, the last one last.
+      for (const m of all) {
+        m.set({ heightMap: heights });
+      }
+      const deep = canvas.picture(world, LEANING);
+      expect(world.memory?.heights.made).toBe(1);
+      heights.write(0, 0, 16, 16, new Array<u8>(256).fill(255));
+      generateMips(heights);
+      // One is told: the image is the same for all, so all are flat now.
+      all[1].set({ heightMap: heights });
+      const flat = canvas.picture(world, LEANING);
+      expect(world.memory?.heights.made).toBe(2);
+      // All are told, as by somebody who doesn't know that one is enough: once is enough here too.
+      for (const m of all) {
+        m.set({ heightMap: heights });
+      }
+      canvas.draw(world, LEANING);
+      expect(world.memory?.heights.made).toBe(3);
+      for (const m of all) {
+        m.set({ heightMap: solid(255, 255, 255) });
+      }
+      const white = canvas.picture(world, LEANING);
+      expect(others(deep, white, 0) > 500 && others(flat, white, 0) < 10).toBe(true);
+    },
+  );
+
+  it("keeps what was made ahead until it is drawn", async () => {
+    const [world, canvas] = [new World(), new Canvas(32)];
+    const bumps = solid(128, 128, 255);
+    const of = () => new Material({ normalMap: bumps, heightMap: solid(0, 0, 0) });
+    const first = of();
+    world.add({ geometry: Geometry.plane(4.0, 4.0), material: first });
+    canvas.draw(world, LEANING);
+    // A second one, made ahead and not drawn yet, while the first gets another image.
+    const geometry = Geometry.plane(1.0, 1.0);
+    const o = world.add({ geometry, material: of(), position: vec3(0.0, 0.0, 90.0) });
+    await canvas.renderer.prepare(world, LEANING);
+    expect(world.memory?.heights.made).toBe(2);
+    first.set({ heightMap: solid(9, 9, 9) });
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(3);
+    world.setPosition(o, vec3(0.0, 0.0, 0.1));
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(3);
+  });
+
+  it("is the same one for a material that was away for a while", () => {
+    const [world, canvas, bumps] = [new World(), new Canvas(32), solid(128, 128, 255)];
+    const heights = solid(0, 0, 0);
+    const geometry = Geometry.plane(4.0, 4.0);
+    const [a, b] = [
+      new Material({ normalMap: bumps, heightMap: heights }),
+      new Material({ normalMap: bumps, heightMap: solid(9, 9, 9) }),
+    ];
+    const o = world.add({ geometry, material: a });
+    world.add({ geometry, material: b, position: vec3(0.0, 0.0, 0.1) });
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(2);
+    world.setMaterial(o, new Material());
+    b.set({ heightMap: solid(8, 8, 8) });
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(3);
+    // Back before anybody looked for what is no longer used; and another one with the same two images.
+    world.setMaterial(o, a);
+    const material = new Material({ normalMap: bumps, heightMap: heights });
+    world.add({ geometry, material, position: vec3(0.0, 0.0, 0.2) });
+    canvas.draw(world, LEANING);
+    expect(world.memory?.heights.made).toBe(3);
+  });
+
+  it("is drawn flat after a lost GPU, and deep again with images made anew", () => {
+    const make = (): MaterialOptions => ({ map: fields(), heightMap: solid(0, 0, 0) });
+    const material = new Material({ ...make(), heightScale: 0.25, unlit: true });
+    const world = new World();
+    world.add({ geometry: Geometry.plane(8.0, 8.0), material });
+    const before = picture(world, LEANING, 96);
+    const white = sheet(PLAIN, 0.0, vec3(1.0, 1.0, 1.0), {});
+    const device = gpuGeneration();
+    loseGpuForTest();
+    reopenGpu();
+    expect(gpuGeneration() !== device && material.imagesLost).toBe(true);
+    expect(pixel(picture(world, LEANING, 96), 48, 48)).toBe(
+      pixel(picture(white, LEANING, 96), 48, 48),
+    );
+    material.set(make());
+    expect(apart(picture(world, LEANING, 96), before)).toBe(0.0);
+  });
+
+  it("cracks a wall, a floor and a ball", async () => {
+    const [bumps, map] = stones();
+    const of = (geometry: Geometry, camera: Camera, heightMap: Texture | undefined): Picture => {
+      const world = new World();
+      world.sky = new Sky({ sun: vec3(-0.6, 0.7, 0.5) });
+      const sun = Light.sun({ intensity: 3.0 });
+      world.add({ light: sun, position: vec3(-0.6, 0.7, 0.5), lookAt: HERE });
+      const material = new Material({
+        map,
+        normalMap: bumps,
+        heightMap,
+        heightScale: 0.12,
+        roughness: 0.9,
+      });
+      world.add({ geometry, material });
+      return picture(world, camera, 240, 200);
+    };
+    const wall = new Camera({
+      position: vec3(1.5, 0.5, 1.1),
+      lookAt: vec3(0.0, 0.1, 0.0),
+      fov: degrees(45.0),
+    });
+    const floor = new Camera({
+      position: vec3(0.0, 0.35, 1.8),
+      lookAt: vec3(0.0, 0.0, 0.6),
+      fov: degrees(45.0),
+    });
+    const round = new Camera({ position: vec3(0.0, 0.5, 2.6), lookAt: HERE, fov: degrees(45.0) });
+    const all: [string, Geometry, Camera][] = [
+      ["wall", Geometry.plane(2.0, 2.0), wall],
+      ["floor", Geometry.ground(4.0, 4.0), floor],
+      ["ball", Geometry.sphere(0.9, 48), round],
+    ];
+    for (const [name, geometry, camera] of all) {
+      // Bumps alone, then with the depth they were made of.
+      const both = beside([of(geometry, camera, undefined), of(geometry, camera, bumps)]);
+      expect(await golden(`tests/golden/height-${name}.png`, both)).toBe("");
+    }
+  });
+});

@@ -1,0 +1,266 @@
+// scene3d (internal): depth from an image of heights (`Material.heightMap`): the search in the pixel, and the image it reads.
+//
+// - White is the shape's own surface, black lies `heightScale` metres below. A pixel follows its line of sight in there
+//   until it is under the image's surface, and what it finds is what it shows. The shape and its depth stay as they are.
+// - The height is in the alpha of the image with the bumps, so it takes none of the 16 textures that a shader may have on
+//   every card. (Should such images be compressed on the card one day: the usual formats for bumps, BC5 and EAC, have two
+//   channels and no alpha. Then the height has to go elsewhere, and `deep_height` is all that reads it.)
+// - Only a material with a height has any of this in its shader (`Look.Height`).
+
+import {
+  Bindings,
+  Blend,
+  Format,
+  generateMips,
+  Pass,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+
+import { changed } from "./changes";
+
+/** Steps of a search: so many at most, and so few at least; then it halves the last one so often. */
+const MOST_STEPS: i64 = 10;
+const LEAST_STEPS: i64 = 4;
+const HALVINGS: i64 = 3;
+/** The way is so many pixels long at most, of the size of the image that is read. */
+const LONGEST: i64 = 32;
+
+const SEARCH = `
+// (All of it begins with deep_, as an app's own shader may have any other name.)
+// How the image lies there, found once for a pixel: how its place changes to the next pixel right and down, and which
+// way it goes along the surface, for each metre.
+var<private> deep_right: vec2f;
+var<private> deep_down: vec2f;
+var<private> deep_u: vec3f;
+var<private> deep_v: vec3f;
+var<private> deep_most: f32;  // how many pixels of the image the longest way across this one is
+var<private> deep_side: f32;  // -1: seen from behind, where a hill is a hollow
+fn deep_height(uv: vec2f, level: f32) -> f32 {
+  let h = textureSampleLevel(normal_map, again, uv, level).a;
+  return select(1.0 - h, h, deep_side > 0.0);
+}
+// Where in the image a line of sight ends. \`v\`: to the eye; \`n\`: the surface's way up. (\`m.spare_x\`: how deep, in metres.)
+fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
+  deep_side = side;
+  deep_right = dpdx(in.uv);
+  deep_down = dpdy(in.uv);
+  let right = dpdx(in.at);
+  let down = dpdy(in.at);
+  let px = cross(down, n);
+  let py = cross(n, right);
+  let area = dot(right, px);
+  // (An image that doesn't change over the surface, or a triangle seen from its edge, has no way to go: it stays flat.)
+  if (!(abs(area) > 1e-24)) {
+    return in.uv;
+  }
+  deep_u = (px * deep_right.x + py * deep_down.x) / area;
+  deep_v = (px * deep_right.y + py * deep_down.y) / area;
+  // How many pixels of the picture all of the depth could move something. Where that is less than one nobody sees it: it
+  // has faded out there, and is left out.
+  let nov = dot(n, v);
+  let aside = n * nov - v;
+  // (What a pixel covers of the surface, seen as small as it is from there: however the picture is turned.)
+  let pixel = sqrt(max(abs(area) * max(nov, 0.0), 1e-20));
+  let seen = m.spare_x * length(aside) / pixel;
+  let deep = m.spare_x * smoothstep(1.0, 2.5, seen);
+  // At a flat angle the way gets no longer than at 6 degrees.
+  let way = aside * (deep / max(nov, 0.1));
+  let go = vec2f(dot(deep_u, way), dot(deep_v, way));
+  // The level that a pixel would read, as sharp as its sampler makes it at a slant; and for a long way a coarser one, or
+  // the steps would miss too much. One for all of the way: from step to step there is no next pixel to ask.
+  let size = vec2f(textureDimensions(normal_map, 0));
+  let a = deep_right * size;
+  let b = deep_down * size;
+  // The longest and the shortest way across what the pixel covers of the image.
+  let sum = dot(a, a) + dot(b, b);
+  let both = abs(a.x * b.y - a.y * b.x);
+  deep_most = sqrt(0.5 * (sum + sqrt(max(sum * sum - 4.0 * both * both, 0.0))));
+  let least = both / max(deep_most, 1e-20);
+  let whole = length(go * size);
+  // (A whole one: between two each read would be two.)
+  let level = round(log2(max(max(max(least, deep_most * 0.125), 1.0), whole / ${LONGEST}.0)));
+  if (!(deep > 0.0 && whole > 0.0 && whole < 1e9)) {
+    return in.uv;
+  }
+  // (And no more than two for each pixel of the picture: more can't be seen.)
+  let steps = i32(clamp(ceil(min(whole / exp2(level), 2.0 * seen)), ${LEAST_STEPS}.0, ${MOST_STEPS}.0));
+  let part = 1.0 / f32(steps);
+  // How far over the image's surface the line is: at a step, and at the one before.
+  var before = 1.0 - deep_height(in.uv, level);
+  if (before <= 0.0) {
+    // It is on a highest place: a step may already be over what is behind it.
+    return in.uv;
+  }
+  for (var i = 1; i <= steps; i++) {
+    let at = f32(i) * part;
+    let over = 1.0 - at - deep_height(in.uv + go * at, level);
+    if (over <= 0.0) {
+      // Between the two: nearer by halves, and then where a straight line from one to the other goes through.
+      var low = at - part;
+      var high = at;
+      var above = before;
+      var under = over;
+      for (var k = 0; k < ${HALVINGS}; k++) {
+        let middle = (low + high) * 0.5;
+        let there = 1.0 - middle - deep_height(in.uv + go * middle, level);
+        if (there <= 0.0) {
+          high = middle;
+          under = there;
+        } else {
+          low = middle;
+          above = there;
+        }
+      }
+      return in.uv + go * (high - (high - low) * under / min(under - above, -1e-6));
+    }
+    before = over;
+  }
+  return in.uv + go;
+}
+// The way up that the heights make, for a material without an image of bumps.
+fn deep_slope(m: Material, n: vec3f, bumped: vec3f, uv: vec2f) -> vec3f {
+  if (m.bumpy == 1.0) {
+    return bumped;
+  }
+  let size = vec2f(textureDimensions(normal_map, 0));
+  let level = log2(max(deep_most, 1.0));
+  let next = exp2(level) / size;
+  let here = deep_height(uv, level);
+  let du = (deep_height(uv + vec2f(next.x, 0.0), level) - here) / next.x;
+  let dv = (deep_height(uv + vec2f(0.0, next.y), level) - here) / next.y;
+  return direction(n - (deep_u * du + deep_v * dv) * (m.spare_x * m.bumps), n);
+}`;
+
+/**
+ * The shader of a surface with images, for one with a height. All is read where the line of sight ends, but as sharp as if
+ * it lay on the surface: at a crack's edge the next pixel is somewhere else, and a line would show there.
+ */
+export function sunken(shader: string): string {
+  return shader
+    .replaceAll("textureSample(", "textureSampleGrad(")
+    .replaceAll(", again, in.uv)", ", again, in.uv, deep_right, deep_down)")
+    .replace("let dx = dpdx(in.uv);", "let dx = deep_right;")
+    .replace("let dy = dpdy(in.uv);", "let dy = deep_down;")
+    .replace("fn fs(in: V,", "fn fs(given: V,")
+    .replace(
+      "let m = materials[in.material];",
+      "var in = given;\n  let m = materials[in.material];",
+    )
+    .replace("OBJECT", `${SEARCH}\nOBJECT`);
+}
+
+/** After a surface's `LEANS`: from there on the pixel is where its line of sight ends. */
+export const SINKS = `
+  in.uv = deep_uv(m, in, v, flat_n, select(-in.side, in.side, front));`;
+
+const PACK = `
+@group(0) @binding(0) var bumps: texture_2d<f32>;
+@group(0) @binding(1) var heights: texture_2d<f32>;
+@group(0) @binding(2) var again: sampler;
+struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
+  let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return V(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0), uv);
+}
+@fragment fn fs(in: V) -> @location(0) vec4f {
+  return vec4f(textureSampleLevel(bumps, again, in.uv, 0.0).rgb, textureSampleLevel(heights, again, in.uv, 0.0).r);
+}`;
+
+type Packed = {
+  readonly bumps: Texture | null;
+  readonly heights: Texture;
+  readonly made: Texture;
+  /** The number of changes when it was drawn: whatever was said until then is in it. */
+  version: i64;
+};
+
+/** The images of bumps and heights in one, made once for each pair of them. */
+export class Heights {
+  #all: Packed[] = [];
+  /** How many times one was drawn (tests). */
+  made: i64 = 0;
+
+  /**
+   * `heights`' red in the alpha of `bumps`, or of `flat` without; that texture itself when both are one. It is recorded, not
+   * between a pass's beginning and its end. What an app writes into its own images later isn't in it, until a material with
+   * them has a newer `version`.
+   */
+  of(bumps: Texture | null, heights: Texture, flat: Texture, version: i64): Texture {
+    if (bumps === heights) {
+      return heights;
+    }
+    for (let i: i64 = 0; i < (this.#all.length as i64); i++) {
+      const p = this.#all[i];
+      if (p.bumps === bumps && p.heights === heights) {
+        if (p.version < version) {
+          // Into the image that is there: all materials with these two have it.
+          this.#draw(bumps ?? flat, heights, p.made);
+          p.version = changed();
+        }
+        return p.made;
+      }
+    }
+    const from = bumps ?? flat;
+    const made = Texture.make({
+      width: heights.width > from.width ? heights.width : from.width,
+      height: heights.height > from.height ? heights.height : from.height,
+      format: Format.Rgba8,
+      use: TextureUse.Sampled | TextureUse.Target,
+      mips: 0,
+      name: "scene3d/heights",
+    });
+    this.#draw(from, heights, made);
+    this.#all.push({ bumps, heights, made, version: changed() });
+    return made;
+  }
+
+  #draw(from: Texture, heights: Texture, made: Texture): void {
+    const p = Pipeline.render(PACK, {
+      format: Format.Rgba8,
+      blend: Blend.None,
+      name: "scene3d/heights",
+    });
+    const again = new Sampler({ repeat: true });
+    const b: Bindings = p.bind(0, [from, heights, again]);
+    const color = made.view({ mip: 0 });
+    const pass = new Pass({
+      name: "scene3d/heights",
+      color,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    });
+    pass.pipeline(p);
+    pass.bind(0, b);
+    pass.draw(3);
+    pass.end();
+    generateMips(made);
+    b.dispose();
+    color.dispose();
+    again.dispose();
+    this.made += 1;
+  }
+
+  /** Lets go of those that `used` says no to. */
+  keep(used: (bumps: Texture | null, heights: Texture) => bool): void {
+    const left: Packed[] = [];
+    for (const p of this.#all) {
+      if (used(p.bumps, p.heights)) {
+        left.push(p);
+      } else {
+        p.made.dispose();
+      }
+    }
+    this.#all = left;
+  }
+
+  /** How many there are (tests). */
+  get count(): i64 {
+    return this.#all.length as i64;
+  }
+
+  dispose(): void {
+    this.keep(() => false);
+  }
+}
