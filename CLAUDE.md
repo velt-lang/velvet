@@ -24,6 +24,8 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
 
 ## Velt, where it differs from TypeScript
 - `signal(0)` holds an `f64`; write `signal<i64>(0)`. Float literals need the point where a type is `f64` and could be read as an integer.
+- `i < x as i64` means `(i < x) as i64`: it compiles, without a warning, compares with the unrounded `x` (a loop to 2.5 runs 3 times,
+  not 2) and gives a number, not a `bool`. Write `i < (x as i64)`.
 - Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
 - No cycle collector: objects that refer to each other leak. Trees and graphs are tables of indices (`Elements`, `Tree`, the reactive graph).
 - In code that runs in each picture return a `struct`, never a `[f64, f64]`: in an app with components a pair is on the heap (velt #5970).
