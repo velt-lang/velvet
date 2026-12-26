@@ -258,7 +258,10 @@ type InText = {
 - **Escape** gives back what was there, with all that others made of it, and what the place showed. That counts as the user's, so the
   extension hears of it by the change.
 - `dropped` comes when what was dragged stays: let go, or, after the commands, once the caret is elsewhere or the text has the keyboard no
-  more. Not after Escape, nor when somebody else wrote there, or nobody may write any more. So who sends each value on knows the last one.
+  more. Not after Escape, nor when nothing was put there, somebody else wrote there, or nobody may write any more. So who sends each value on
+  knows the last one. It is told after the picture; but in the call before the text is saved (`Editor.settle()`, which the workbench calls),
+  and before its editor is hidden or ends.
+- A drag goes on when the text loses the keyboard: another window came in front, or a panel took it.
 - A drag isn't begun where nobody may write, and is over when somebody else writes there, or nobody may any more.
 - What a place shows (`color`, `words`) is seen with the letters it goes with, not with the next answer: by what `drag` gives, or
   `grip.put(text, { color })`. It stays until the next answer, and only what the place has is changed: a number gets no swatch.
