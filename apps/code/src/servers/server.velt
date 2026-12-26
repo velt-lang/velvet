@@ -1,0 +1,150 @@
+// code-app: `LanguageServer`, one that runs for the app's folders: when it begins and ends, what it hears, and how it is.
+
+import { Followed, ReadText } from "velvet-code";
+import { Published, Session, SessionOptions } from "velvet-lsp";
+import { Texts } from "./texts";
+
+/** "off": nobody has started it. "gettingReady": it reads the project, and answers nothing yet. "failed": it isn't started again by itself. */
+export type ServerState = "off" | "gettingReady" | "runs" | "failed";
+
+/** So long (ms) after the last of its files was closed it goes on: the next one may come soon. */
+const REST: i64 = 60000;
+/** So long (ms) it may take to end when it is told to, before it is made to. */
+const STOP: i64 = 500;
+/** So long (ms) it may think about a question: what reads a large project first takes minutes. */
+const PATIENCE: i64 = 600000;
+
+export type ServerTells = {
+  /** It is another state, or why. */
+  readonly state: () => void;
+  /** `version`: ours; null: of the text on the disk, as the file isn't open. */
+  readonly published: (uri: string, version: i64 | null, published: Published) => void;
+};
+
+export class LanguageServer {
+  /** The protocol's name of its language. */
+  readonly #language: string;
+  readonly #options: SessionOptions;
+  readonly #catchUp: (uri: string) => i64;
+  readonly #tells: ServerTells;
+  #session: Session | null = null;
+  #texts: Texts | null = null;
+  #rests: (() => void) | null = null;
+  state: ServerState = "off";
+  /** What went wrong; "": nothing. */
+  why: string = "";
+  /** When it was started (ms). */
+  since: f64 = 0.0;
+
+  /** `options`: how it is started, and its folders. */
+  constructor(
+    language: string,
+    options: SessionOptions,
+    catchUp: (uri: string) => i64,
+    tells: ServerTells,
+  ) {
+    [this.#language, this.#options] = [language, options];
+    [this.#catchUp, this.#tells] = [catchUp, tells];
+  }
+
+  /** The system's number of its program; null: none runs. */
+  get pid(): i64 | null {
+    return this.#session?.pid ?? null;
+  }
+
+  /** The last lines that it complained in. */
+  get complaints(): string {
+    return this.#session?.stderr.trim() ?? "";
+  }
+
+  /** With these files. Nothing happens when it runs already. */
+  start(open: readonly ReadText[]): void {
+    if (this.#session !== null) {
+      return;
+    }
+    const session = new Session({
+      ...this.#options,
+      timeout: PATIENCE,
+      stopTimeout: STOP,
+      onState: (state, why) => {
+        if (this.#session === null) {
+          return;
+        }
+        // ("ready" is said to the protocol only: it reads the project now.)
+        this.#become(state === "failed" ? "failed" : "gettingReady", why);
+      },
+      onPublished: (published) => this.#published(published),
+    });
+    const texts = new Texts(session, this.#catchUp);
+    [this.#session, this.#texts] = [session, texts];
+    this.since = performance.now();
+    this.#become("gettingReady", "");
+    for (const document of open) {
+      texts.open(document, this.#language);
+    }
+    session.start();
+  }
+
+  /** It ends, and nobody waits for that. What it said is wrong is taken back by who showed it. */
+  stop(): void {
+    const session = this.#session;
+    this.#rests?.();
+    this.#session = null;
+    this.#texts = null;
+    this.#rests = null;
+    if (session !== null) {
+      const _ = session.stop();
+      this.#become("off", "");
+    }
+  }
+
+  #become(state: ServerState, why: string): void {
+    if (this.state !== state || this.why !== why) {
+      this.state = state;
+      this.why = why;
+      this.#tells.state();
+    }
+  }
+
+  #published(published: Published): void {
+    const texts = this.#texts;
+    if (texts === null) {
+      return;
+    }
+    // (The first that it says of the project: from now on it answers.)
+    this.#become("runs", "");
+    const { uri, version } = published;
+    if (!texts.has(uri)) {
+      this.#tells.published(uri, null, published);
+      return;
+    }
+    const ours = texts.ours(uri, version);
+    if (ours >= 0) {
+      this.#tells.published(uri, ours, published);
+    }
+  }
+
+  // — What it hears —
+
+  opened(document: ReadText): void {
+    this.#rests?.();
+    this.#rests = null;
+    this.#texts?.open(document, this.#language);
+  }
+
+  changed(document: ReadText, what: Followed): void {
+    this.#texts?.change(document, what);
+  }
+
+  saved(uri: string): void {
+    this.#texts?.saved(uri);
+  }
+
+  closed(uri: string): void {
+    this.#texts?.close(uri);
+    if (this.#texts !== null && this.#texts.count === 0) {
+      const timer = setTimeout(() => this.stop(), REST);
+      this.#rests = () => clearTimeout(timer);
+    }
+  }
+}

@@ -1,0 +1,371 @@
+// code-app: `servers`, the plugin with the help of a language's own program: for Velt `velt lsp`. What it says is wrong is shown.
+//
+// Its program is one that the user has, and it is started for a folder only after a yes to that (`Trust`).
+
+import { existsSync, mkdirSync, readFileSync } from "velt/fs";
+import { basename, dirname } from "velt/path";
+import { replaceFile, settingsFolder } from "velvet-platform";
+import { lastThread } from "velvet-threads";
+import { ReadText } from "velvet-code";
+import { Folder, pathToUri, SessionOptions } from "velvet-lsp";
+import { Bench, FileProblems, Plugin, PluginHost, Reading } from "velvet-workbench";
+import { problemsOf } from "./found";
+import { isWithin, programOf, really } from "./program";
+import { LanguageServer } from "./server";
+import { projectOf, Trust } from "./trust";
+
+const LANGUAGE = "velt";
+const NAME = "Velt";
+/** What says that a folder is a package. It isn't told to the server yet. */
+const MANIFEST = "package.velt";
+const ID = "code.servers";
+const PRESS = "code.servers.show";
+/** So many files that aren't open have what is wrong in them shown. */
+const MOST = 500;
+
+/** What the plugin needs of the world: tests have their own. */
+export type World = {
+  /** How a server is started for these folders; a text: why it can't be. */
+  readonly options: (folders: readonly string[]) => SessionOptions | string;
+  /** The answers that were kept, and where new ones go. */
+  readonly trusted: string;
+  readonly keeps: (text: string) => void;
+};
+
+/** Nobody sees this program, so nothing of it may ask anything by itself. */
+function quiet(): Map<string, string> {
+  const env = new Map<string, string>([
+    ["VELT_TOOLCHAIN_AUTO_INSTALL", "0"],
+    ["GIT_TERMINAL_PROMPT", "0"],
+    ["GIT_ASKPASS", "true"],
+    ["SSH_ASKPASS", "true"],
+  ]);
+  if (process.env.GIT_SSH_COMMAND === undefined) {
+    env.set("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+  }
+  return env;
+}
+
+type Chosen = { program?: string; args?: string[] };
+
+/** What the user says of the program in their settings; a text: that can't be read. */
+function chosenIn(file: string): Chosen | string {
+  if (!existsSync(file)) {
+    return {};
+  }
+  try {
+    return JSON.parse<{ velt?: Chosen }>(readFileSync(file)).velt ?? {};
+  } catch (e) {
+    return `${file} can't be read: ${e}`;
+  }
+}
+
+async function keep(file: string, text: string): Promise<string> {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    replaceFile(file, text);
+    return "";
+  } catch (e) {
+    return `${e}`;
+  }
+}
+
+/** The user's home; "/" where nobody says it. */
+function home(): string {
+  return process.env.HOME ?? process.env.USERPROFILE ?? "/";
+}
+
+/** Those that can be named by an address. */
+function named(folders: readonly string[]): Folder[] {
+  const all: Folder[] = [];
+  for (const f of folders) {
+    try {
+      all.push({ uri: pathToUri(f), name: basename(f) });
+    } catch (_) {
+      // (No text of Unicode: no server could be told of it.)
+    }
+  }
+  return all;
+}
+
+/** The user's own: their program, and answers in their settings. */
+export function worldOf(bench: Bench): World {
+  const settings = settingsFolder();
+  const folder = settings === null ? null : `${settings}/velvet-code`;
+  const file = folder === null ? "" : `${folder}/trusted.json`;
+  return {
+    trusted: file !== "" && existsSync(file) ? readFileSync(file) : "",
+    keeps: (text) => {
+      if (file !== "") {
+        const said = async (): Promise<void> => {
+          const wrong = await spawn(keep(file, text), { worker: lastThread() });
+          bench.said.value = wrong === "" ? bench.said.value : `Your answer can't be kept: ${wrong}`;
+        };
+        const _ = said();
+      }
+    },
+    options: (folders) => {
+      const chosen = folder === null ? {} : chosenIn(`${folder}/servers.json`);
+      if (typeof chosen === "string") {
+        return chosen;
+      }
+      const opened = bench.roots.map(really);
+      const name = chosen.program ?? "velt";
+      const program = programOf(name, process.env.PATH ?? "", home(), [...opened, ...folders]);
+      if (program === "") {
+        return `${name} isn't there: neither in PATH nor where such programs are`;
+      }
+      return {
+          server: { program, args: chosen.args ?? ["lsp"], cwd: home(), env: quiet() },
+        folders: named(folders),
+        client: "velvet-code",
+      };
+    },
+  };
+}
+
+class Help {
+  readonly #bench: Bench;
+  readonly #world: World;
+  readonly #trust: Trust;
+  readonly #problems: FileProblems;
+  readonly #reading: Reading;
+  #server: LanguageServer | null = null;
+  /** The project that it runs for. */
+  #project: string = "";
+  /** The project that is asked about; "": none is. */
+  asks: string = "";
+  /** Why none could be started; "": nothing went wrong. */
+  #why: string = "";
+  /** Files of which something is said. */
+  readonly #said: Set<string> = new Set<string>();
+
+  constructor(bench: Bench, world: World, problems: FileProblems, reading: Reading) {
+    [this.#bench, this.#world] = [bench, world];
+    this.#trust = new Trust(world.trusted, world.keeps);
+    [this.#problems, this.#reading] = [problems, reading];
+  }
+
+  /** The project of a file that this is for, as it really is; "": it is for another, or in no opened folder. */
+  #projectOf(path: string): string {
+    if (this.#bench.files.get(path)?.language !== LANGUAGE || basename(path) === MANIFEST) {
+      return "";
+    }
+    const real = really(path);
+    const opened = this.#bench.roots.map(really).find((r) => r !== "" && isWithin(real, r));
+    return opened === undefined ? "" : projectOf(real, opened, MANIFEST);
+  }
+
+  /** The user works in it: its server runs from now on, or they are asked. `pressed`: asked for it, also after a "not now". */
+  begin(path: string, pressed: bool = false): void {
+    const project = this.#server === null ? this.#projectOf(path) : "";
+    if (project === "") {
+      return;
+    }
+    if (this.#trust.holds(project)) {
+      this.#start(project);
+    } else if (pressed || !this.#trust.isLater(project)) {
+      this.asks = project;
+      this.#bench.stir();
+    }
+  }
+
+  #start(project: string): void {
+    const options = this.#world.options([project]);
+    if (typeof options === "string") {
+      this.#why = options;
+      this.#bench.stir();
+      return;
+    }
+    this.#why = "";
+    this.#project = project;
+    const server = new LanguageServer(LANGUAGE, options, this.#reading.catchUp, {
+      state: () => this.#bench.stir(),
+      published: (uri, version, { diagnostics }) => {
+        const known = version !== null || this.#said.has(uri);
+        if (known || this.#said.size < MOST) {
+          const _ = this.#said.add(uri);
+          this.#problems.put(uri, version, problemsOf(diagnostics));
+        }
+      },
+    });
+    this.#server = server;
+    server.start(this.#reading.all().filter((d) => this.#isFor(d)));
+  }
+
+  #isFor({ language, uri }: ReadText): bool {
+    return language === LANGUAGE && this.#project !== "" && this.#projectOf(uri.slice(7)) === this.#project;
+  }
+
+  stop(): void {
+    this.#server?.stop();
+    this.#server = null;
+    this.#project = "";
+    for (const uri of this.#said) {
+      this.#problems.put(uri, null, []);
+    }
+    this.#said.clear();
+    this.#bench.stir();
+  }
+
+  answer(isYes: bool): void {
+    const project = this.asks;
+    this.asks = "";
+    if (project === "") {
+      return;
+    }
+    if (isYes) {
+      this.#trust.add(project);
+      this.#start(project);
+    } else {
+      this.#trust.later(project);
+    }
+  }
+
+  // — What happens in files —
+
+  opened(document: ReadText): void {
+    if (this.#isFor(document)) {
+      this.#server?.opened(document);
+    }
+  }
+
+  get server(): LanguageServer | null {
+    return this.#server;
+  }
+
+  // — What the user sees —
+
+  /** Something it is for is shown. */
+  isShown(): bool {
+    const path = this.#bench.group.value.shown.value;
+    return path !== "" && this.#bench.files.get(path)?.language === LANGUAGE;
+  }
+
+  /** In the status bar. */
+  get words(): string {
+    const server = this.#server;
+    if (this.#why !== "") {
+      return `${NAME}: can't start`;
+    }
+    if (server === null) {
+      return this.isShown() ? `${NAME}: not running` : "";
+    }
+    switch (server.state) {
+      case "gettingReady": {
+        const seconds = Math.floor((performance.now() - server.since) / 1000.0);
+        return seconds < 3.0 ? `${NAME}: getting ready` : `${NAME}: getting ready, ${seconds} s`;
+      }
+      case "failed":
+        return `${NAME}: failed`;
+      default:
+        return NAME;
+    }
+  }
+
+  /** Its entry was pressed. */
+  async press(): Promise<void> {
+    const bench = this.#bench;
+    const server = this.#server;
+    if (server === null) {
+      if (this.#why !== "") {
+        bench.said.value = this.#why;
+      }
+      this.#why = "";
+      this.begin(bench.group.peek().shown.peek(), true);
+      return;
+    }
+    const project = this.#project;
+    const last = server.complaints.split("\n").slice(-3).join("\n");
+    const what = [`For ${project}`, server.why, server.state === "failed" ? last : ""];
+    const chosen = await bench.asked.ask({
+      title: this.words,
+      detail: what.filter((w) => w !== "").join("\n"),
+      answers: [
+        { id: "again", label: "Start Anew", kind: "main" },
+        { id: "stop", label: "Stop" },
+        { id: "untrust", label: "No Longer Trust This Folder" },
+      ],
+    });
+    if (chosen === "" || this.#server !== server) {
+      return;
+    }
+    this.stop();
+    if (chosen === "again") {
+      this.#start(project);
+    } else if (chosen === "untrust") {
+      this.#trust.remove(project);
+      this.#trust.later(project);
+    }
+  }
+}
+
+/** The plugin in a world of its own. */
+export function serversIn(world: (bench: Bench) => World): Plugin {
+  return {
+    id: ID,
+    name: "Language servers",
+    about: "Says what is wrong in Velt's files, by velt's own program for editors",
+    setup: (host) => setup(host, world),
+  };
+}
+
+function setup(host: PluginHost, world: (bench: Bench) => World): void {
+  const { bench } = host;
+  const all: Help[] = [];
+  const problems = host.problems();
+  host.documents((reading) => {
+    const help = new Help(bench, world(bench), problems, reading);
+    all.push(help);
+    return {
+      opened: (document) => help.opened(document),
+      changed: (document, what) => {
+        if (help.server === null) {
+          // (By a letter of the user's, or whatever else changes it: they work in this file.)
+          help.begin(document.uri.slice(7));
+        } else {
+          help.server?.changed(document, what);
+        }
+      },
+      saved: (document, _) => help.server?.saved(document.uri),
+      closed: (uri) => help.server?.closed(uri),
+    };
+  });
+  const help = all[0];
+  host.onEnd(() => help.stop());
+  host.commands([
+    {
+      id: PRESS,
+      title: `${NAME}: Language Server`,
+      when: (_) => help.words !== "",
+      run: (_) => {
+        const _p = help.press();
+      },
+    },
+  ]);
+  host.status({
+    id: ID,
+    side: "right",
+    label: "Language server",
+    command: PRESS,
+    text: () => help.words,
+  });
+  host.notice({
+    id: ID,
+    says: (path) => path !== "" && help.asks !== "" ? `Do you trust the authors of ${help.asks}?` : "",
+    more: `${NAME}'s help may fetch what this folder asks for, and writes velt.lock.json and a target folder into it.`,
+    answers: [{ id: "yes", label: "Trust This Folder" }, { id: "later", label: "Not Now" }],
+    choose: (_, answer) => help.answer(answer === "yes"),
+  });
+  const ticks = setInterval(
+    () => {
+      if (help.server?.state === "gettingReady") {
+        bench.stir();
+      }
+    },
+    1000,
+  );
+  host.onEnd(() => clearInterval(ticks));
+}
+
+export const servers: Plugin = serversIn(worldOf);

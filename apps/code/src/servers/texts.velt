@@ -1,0 +1,94 @@
+// code-app: `Texts`, the documents of a language server as it knows them: each change once, and which of our versions each of its own was.
+
+import { Followed, Position as Place, ReadText } from "velvet-code";
+import { Position, Session, TextChange } from "velvet-lsp";
+
+/** One of the server's versions, and ours. */
+struct Pair {
+  readonly theirs: i64;
+  readonly ours: i64;
+}
+
+/** So many are kept of a text: an answer to an older one is of no use. */
+const PAIRS: i64 = 100;
+
+function told({ column, line }: Place): Position {
+  return { line, character: column };
+}
+
+/** Those of `what` for the protocol, one after the other; null for "all of it is another". */
+function changesOf(what: Followed): TextChange[] | null {
+  if (what.changes === null) {
+    return null;
+  }
+  const all: TextChange[] = [];
+  for (const { deltas } of what.changes) {
+    // (The places of one change are all of the text before it: the last one first, so that none moves another.)
+    for (const { end, start, text } of deltas.toReversed()) {
+      all.push({ range: { start: told(start), end: told(end) }, text });
+    }
+  }
+  return all;
+}
+
+export class Texts {
+  readonly #session: Session;
+  readonly #catchUp: (uri: string) => i64;
+  readonly #pairs: Map<string, Pair[]> = new Map<string, Pair[]>();
+
+  /** `catchUp`: `Reading.catchUp` of who tells it of changes. */
+  constructor(session: Session, catchUp: (uri: string) => i64) {
+    [this.#session, this.#catchUp] = [session, catchUp];
+  }
+
+  get count(): i64 {
+    return this.#pairs.size as i64;
+  }
+
+  has(uri: string): bool {
+    return this.#pairs.has(uri);
+  }
+
+  open(document: ReadText, language: string): void {
+    const { uri } = document;
+    // (What came before it is in the text already.)
+    const ours = this.#catchUp(uri);
+    this.#pairs.set(uri, [{ theirs: 1, ours: ours < 0 ? document.version : ours }]);
+    this.#session.open(uri, language, () => {
+      // (It is asked for whenever a server starts: what isn't told by then would come to it twice.)
+      const _ = this.#catchUp(uri);
+      return document.text;
+    });
+  }
+
+  change(document: ReadText, what: Followed): void {
+    const pairs = this.#pairs.get(document.uri);
+    if (pairs === undefined) {
+      return;
+    }
+    const all = changesOf(what) ?? [{ range: null, text: document.text }];
+    pairs.push({ theirs: this.#session.change(document.uri, all), ours: what.version });
+    if ((pairs.length as i64) > PAIRS) {
+      const _ = pairs.shift();
+    }
+  }
+
+  saved(uri: string): void {
+    if (this.has(uri)) {
+      this.#session.saved(uri);
+    }
+  }
+
+  close(uri: string): void {
+    if (this.#pairs.delete(uri)) {
+      this.#session.close(uri);
+    }
+  }
+
+  /** Our version of a text that the server calls `theirs`; -1: that is too long ago. Null: it doesn't say, so it means the newest. */
+  ours(uri: string, theirs: i64 | null): i64 {
+    const pairs = this.#pairs.get(uri) ?? [];
+    const found = theirs === null ? pairs.at(-1) : pairs.find((p) => p.theirs === theirs);
+    return found?.ours ?? -1;
+  }
+}
