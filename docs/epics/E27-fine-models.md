@@ -89,6 +89,8 @@ any distance; picking; shadows.
 *Shadows:* the sun's map may show another level than the picture, and a surface would throw a shadow on itself. So a map's choice is
 finer than its own pixel, by half, and the place that is looked up moves off the surface by what the two errors can be together (it is
 moved by 0.6 of a map's pixel today, `shadowOffset`). A test looks at a lit slope from near to far for dark dots.
+The sun's far maps take a whole pixel, as the measured errors are far below what a group states as its worst: over their borders the first dots
+came at five pixels (`far_maps.test.velt`). The nearest map and those of spots stay at a third of one.
 
 **2b. Drawing, chosen by the card.** Compute shaders: objects, then groups in a tree, then pieces: by their error in pixels, what is out of
 the view, what is hidden behind the last picture's depth. What is hidden is asked again after the first draw, against the new
@@ -141,3 +143,8 @@ beside the same as plain meshes, with 1 and 4 samples. The large models are made
 1. The corners' size: 32 bytes as now keeps one shader. 16 would halve the memory and need another way to read them. After step 2's figures.
 2. Whether objects far away, of which only the coarsest level is seen, go into the ordinary instanced draw. Probably the best way for forests
    and crowds of stones.
+3. **Shadow maps when pages come.** Each arrival draws all maps anew that show a model of that kind. Only those need it in whose sight the changed
+   groups lie, and while much is loading the far ones may wait and be drawn once for several arrivals.
+4. **The pool by the card.** 128 MB is the same for a phone and for a large desktop, whose view at 2560×1440 needs all of it. A proposal: 64 MB on
+   phones, 128 MB on cards that share the computer's memory below 16 GB, 256 MB above, 512 MB on cards with 8 GB of their own, and never more
+   than the largest buffer the card binds; `finePool` still sets another. Not before a card tells its memory: WebGPU doesn't.
