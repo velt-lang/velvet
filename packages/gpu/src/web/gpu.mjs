@@ -184,10 +184,13 @@ export function gpuHost(device, memory, { copied = false } = {}) {
     pass = recording().beginRenderPass({ label: named(), colorAttachments, depthStencilAttachment });
   };
 
+  let painted = null;
   /** The picture of `s` as it is now, one at a time: what comes while one is on its way isn't shown. */
   const paint = (s) => {
     if (s.painting) return;
     s.painting = true;
+    let done = null;
+    painted = new Promise((go) => (done = go));
     const [{ width, height }, bytesPerRow] = [s, (s.width * 4 + 255) & ~255];
     const to = staging(bytesPerRow * height);
     const own = device.createCommandEncoder();
@@ -203,14 +206,16 @@ export function gpuHost(device, memory, { copied = false } = {}) {
       }
       if (s.width === width && s.height === height) s.context.putImageData(image, 0, 0);
       to.destroy();
+    }, () => {}).then(() => {
       s.painting = false;
-    }, () => (s.painting = false));
+      done();
+    });
   };
 
   const imports = {
     lend: (size) => lend(size),
     open: () => 0,
-    name: (name) => void (label = name),
+    called: (name) => void (label = name),
     gpu_open_none: no("VELVET_GPU=none"),
     gpu_calls: no("takeGpuCalls"),
     gpu_lost: () => (lost ? 1 : 0),
@@ -471,6 +476,8 @@ export function gpuHost(device, memory, { copied = false } = {}) {
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     get errors() { return errors; },
+    /** With `copied`: when the last picture is on the canvas. */
+    get painted() { return painted; },
   };
 }
 

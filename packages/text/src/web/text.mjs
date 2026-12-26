@@ -199,7 +199,7 @@ export function textHost(lend, memory) {
       return give(f.metrics.map((v) => v * size));
     },
     keep: (text, runs, tab) => keep(shape(text, runs.split(";").map((r) => r.split(",").map(Number)), tab)),
-    lines,
+    lines_of: lines,
     narrowest(id, wrap) {
       const { all, ...rest } = things.get(id);
       let [most, x, blank] = [0, 0, 0];
@@ -214,7 +214,7 @@ export function textHost(lend, memory) {
     },
     weight: (id) => things.get(id).all.length * 100,
     free: (id) => void things.delete(id),
-    glyphs: (id) => things.get(id).glyphs.length / 8,
+    glyphs_of: (id) => things.get(id).glyphs.length / 8,
     rows: (id) => things.get(id).rows.length / 6,
     numbers(id) {
       const { glyphs, rows } = things.get(id);
