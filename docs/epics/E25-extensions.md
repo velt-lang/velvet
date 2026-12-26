@@ -229,7 +229,10 @@ type InText = {
   readonly label: string;
   /** It was pressed, or the command for it. (With step 3 it can give a card to open.) */
   readonly press?: () => void;
-  /** Dragged so many points from where the button went down: what its letters are to be. All of one drag is one step for undo. */
+  /**
+   * Dragged so far from where the button went down, in widths of a letter and in lines: what its letters are to be. All of one drag is
+   * one step for undo.
+   */
   readonly drag?: (across: f64, down: f64) => string | null;
 };
 ```
@@ -239,13 +242,15 @@ type InText = {
 - **Lines in sight don't move by themselves.** The lines beside the sight are asked for before they come, so while one scrolls slowly none
   changes in view; and a row that comes above the sight leaves what is in it where it is. Both are tested.
 - One that isn't within one line is left out, and counts as a fault. One whose own letters are changed goes, until the next answer.
-- **Not there yet:** who can't see it hears nothing of it (`label` is kept for that): the text is one element for a reader.
+- **Not there yet:** an extension isn't told what kind of letters it looks at, so it can't leave comments and strings alone by itself:
+  `host.kindAt(at)` comes with step 3.
+- **Nor this:** who can't see it hears nothing of it (`label` is kept for that): the text is one element for a reader.
 - It is kept by its place in the document and not by line and column, so that it moves with a letter typed before it. `Lines` asks for
   those of a line when it lays that out; what an input method composes goes among them.
 - **`over` takes the pointer only with the main key held**, as links do: a number stays text that can be selected. A pointer over one shows a
   line under it while the key is held.
 - **By the keyboard too**: "One More" and "One Less" at the caret (VS Code's keys for the next and the last value, `mod+shift+.` and
-  `mod+shift+,`) call the same `drag`, with the width of a letter for each press, and "Open What Is at the Caret" calls `press`. Presses
+  `mod+shift+,`) call the same `drag`, with the width of a letter for each press, and "Open" calls `press`. Presses
   after each other are one step.
 - While one drags, the editor makes the edits, through a `Grip`, and the place grows and shrinks with its letters. Answers for places that come meanwhile wait
   for the end of the drag. So they do while an input method composes: nothing moves under what is being written.
