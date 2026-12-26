@@ -1,0 +1,154 @@
+// bench/beside: whether long work on another thread stops the picture. Velt has one lock for all that modules keep on the heap: a task
+// that reads such a constant has it until its next `await`, and the thread that draws waits for it (docs/velt-gaps.md). A letter is
+// typed for each picture at 60 a second, in a small file, while each piece of work runs. Counted is from when the picture was due, not
+// from when the program came to it: the wait is before that. From the root:
+//   scripts/limit.pl 300 velt run --release --backend cranelift apps/code/bench/beside.velt
+// The first four are to compare with: what the clock itself is late by, work that reads nothing of a module, and work that reads one
+// list, or one regular expression, of a module once and then nothing more.
+
+import { mkdirSync, rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { Stage } from "velvet";
+import { chooseThread } from "velvet-threads";
+import { Bench, Workbench } from "velvet-workbench";
+import { benchOf, letters } from "../src/app";
+import { wrongIn } from "../src/json/plugin";
+import { scannedThere } from "../src/panel/scanned";
+
+const TAG = `  <view label="A card" style={{ gap: 12.0, width: 200.0, align: "center", background: rgb(0x336699) }}>
+    <text style={{ fontSize: 13.0 }}>Hello</text>
+  </view>
+`;
+const RECORD = `{ "id": 1207, "name": "Person", "active": true, "score": 12.5, "tags": ["one", "two"] },\n`;
+const BEAT: f64 = 1000.0 / 60.0;
+/** How long the works to compare with take (ms). */
+const LONG: f64 = 600.0;
+
+const LIST = ["one", "two", "three"];
+const PATTERN = /^t\w+$/;
+
+function source(lines: i64): string {
+  const parts: string[] = ['import { component } from "velvet";\n'];
+  for (let i: i64 = 0; i * 5 < lines; i++) {
+    parts.push(`const C${i} = component(() => () => (\n${TAG}));\n`);
+  }
+  return parts.join("");
+}
+
+type Reads = "nothing" | "a list" | "a pattern";
+
+async function busy(reads: Reads, word: string, runs: shared<Atomic<i64>>): Promise<i64> {
+  try {
+    let n: i64 = 0;
+    if (reads === "a list") {
+      n += LIST.includes(word) ? 1 : 0;
+    } else if (reads === "a pattern") {
+      n += PATTERN.test(word) ? 1 : 0;
+    }
+    const end = performance.now() + LONG;
+    while (performance.now() < end) {
+      n += 1;
+    }
+    return n;
+  } finally {
+    runs.add(-1);
+  }
+}
+
+async function busyThere(reads: Reads): Promise<void> {
+  const { worker, runs } = chooseThread();
+  const _ = await spawn(busy(reads, "two", runs), { worker });
+}
+
+async function checking(text: string, runs: shared<Atomic<i64>>): Promise<i64> {
+  try {
+    return wrongIn(text, false).length as i64;
+  } finally {
+    runs.add(-1);
+  }
+}
+
+async function checkedThere(text: string): Promise<void> {
+  const { worker, runs } = chooseThread();
+  const _ = await spawn(checking(text, runs), { worker });
+}
+
+function told(name: string, times: f64[], took: f64): void {
+  const t = times.toSorted((a, b) => a - b);
+  const at = (q: f64) => t[Math.floor((t.length - 1.0) * q)].toFixed(1);
+  const late = times.filter((ms) => ms > BEAT).length;
+  console.log(
+    `  ${name.padEnd(36)} ${took.toFixed(0).padStart(5)} ms, ${times.length} pictures: ` +
+      `median ${at(0.5)}  95% ${at(0.95)}  worst ${at(1.0)} ms, ${late} late`,
+  );
+}
+
+/** A letter and its picture for each beat, until `work` is over, and two at least. */
+async function beside(s: Stage, name: string, work: () => Promise<void>): Promise<void> {
+  let over = false;
+  const run = async (): Promise<void> => {
+    await work();
+    over = true;
+  };
+  const start = performance.now();
+  const running = run();
+  const times: f64[] = [];
+  let due = start;
+  while (!over || times.length < 2) {
+    due = Math.max(due + BEAT, performance.now());
+    await sleep(Math.ceil(due - performance.now()) as i64);
+    s.text("x");
+    s.frame();
+    times.push(performance.now() - due);
+  }
+  await running;
+  told(name, times, performance.now() - start);
+}
+
+async function opened(bench: Bench, path: string): Promise<void> {
+  const opens = await bench.open(path);
+  if (!opens || bench.editor === null) {
+    throw new Error("it never opened");
+  }
+}
+
+async function rest(ms: i64): Promise<void> {
+  await sleep(ms);
+}
+
+async function main(): Promise<void> {
+  const folder = `${tmpdir()}/velvet-code-beside-bench-${process.pid}`;
+  mkdirSync(folder, { recursive: true });
+  const long = source(10000);
+  const data = `[${RECORD.repeat(100000)}0]`;
+  writeFileSync(`${folder}/small.velt`, source(50));
+  writeFileSync(`${folder}/long.velt`, long);
+  const bench: Bench = benchOf([folder]);
+  const type = letters();
+  const s = new Stage(1400.0, 900.0, 2.0, () => <Workbench bench={bench} type={type} />);
+  s.frame();
+  await opened(bench, `${folder}/small.velt`);
+  await beside(s, "(warming up)", () => rest(2000));
+  for (let round = 1; round <= 3; round++) {
+    console.log(`round ${round}`);
+    await beside(s, "nothing beside it", () => rest(600));
+    await beside(s, "work that reads nothing", () => busyThere("nothing"));
+    await beside(s, "work that reads a list", () => busyThere("a list"));
+    await beside(s, "work that reads a pattern", () => busyThere("a pattern"));
+    await beside(s, "tags of 10,000 lines", async () => {
+      const { tags } = await scannedThere(long);
+      if (tags.length === 0) {
+        throw new Error("nothing was read");
+      }
+    });
+    await beside(s, "JSON of 9 million letters", () => checkedThere(data));
+  }
+  // Its colours are read from when it is open; what comes after is the same file at rest.
+  await opened(bench, `${folder}/long.velt`);
+  await beside(s, "colours of 10,000 lines, first 1 s", () => rest(1000));
+  await beside(s, "the same, next 4 s", () => rest(4000));
+  await beside(s, "the same, next 1 s", () => rest(1000));
+  s.dispose();
+  bench.end();
+  rmSync(folder, { recursive: true, force: true });
+}
