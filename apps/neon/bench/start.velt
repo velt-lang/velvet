@@ -1,0 +1,284 @@
+// saltlight (bench): what the city's start is made of, from its files to its first picture, and for how long each part keeps the
+// thread, on which the curtain moves. From the root, with the people there (apps/neon/tools/fetch-people.sh):
+//   scripts/limit.pl 300 velt build --release --backend cranelift apps/neon/bench/start.velt -o target/start && target/start [apart] [width height]
+// `apart`: first the people alone, then the city, and before the first picture a very small one: what that takes isn't pixels, but what is
+// made and sent once. With VELVET_GPU=none it counts what the card is told in each part.
+//
+// The system keeps shaders that it has made, by the program's name: only the first run under a new name is a first start.
+
+import {
+  adapterName,
+  Format,
+  gpuDone,
+  gpuTiming,
+  hasGpu,
+  pipelinesWaitedFor,
+  pipelineWait,
+  submit,
+  takeGpuCalls,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Renderer, vec3 } from "velvet-scene3d";
+import { SEED } from "../src/city";
+import { Curtain } from "../src/curtain";
+import { Eye, lens } from "../src/eye";
+import { loadFolk } from "../src/files";
+import { disposeFolk, Folk } from "../src/folk";
+import { growCity } from "../src/grow";
+
+const given = process.argv.slice(2);
+const APART = given.includes("apart");
+const size = given.filter((a) => a !== "apart").map((a) => parseInt(a) as i32);
+const WIDTH = size.length > 1 ? size[0] : 2880;
+const HEIGHT = size.length > 1 ? size[1] : 1800;
+
+const real = hasGpu();
+
+/** The curtain as the app has it, but into a texture: a picture every 16 ms, which also sends off what was recorded meanwhile. */
+class Hung {
+  readonly #curtain: Curtain = new Curtain();
+  readonly #into: Texture = Texture.create(WIDTH, HEIGHT, Format.Bgra8, TextureUse.Target);
+  #waiting: (() => void)[] = [];
+  #last: f64 = performance.now();
+  #stood: f64[] = [];
+  /** Of each beat: how long what others recorded took to send off, how long its own picture took, and the passes of the others. */
+  #sends: [f64, f64, f64][] = [];
+
+  /** (Whoever has it calls this every 16 ms.) */
+  paint(): void {
+    const now = performance.now();
+    this.#stood.push(now - this.#last);
+    this.#last = now;
+    const calls = real ? [] : takeGpuCalls();
+    const before = performance.now();
+    submit();
+    const sent = performance.now();
+    this.#curtain.paint(this.#into, WIDTH, HEIGHT, 2.0);
+    this.#sends.push([
+      sent - before,
+      performance.now() - sent,
+      calls.filter((c) => c.startsWith("pass")).length,
+    ]);
+    for (const go of this.#waiting.splice(0, this.#waiting.length)) {
+      go();
+    }
+  }
+
+  /** Its next picture. */
+  due(): Promise<void> {
+    return new Promise<void>((go) => {
+      this.#waiting.push(go);
+    });
+  }
+
+  /** The longest that it stood since this was last asked, up to now. */
+  stood(): string {
+    const now = performance.now();
+    const most = Math.max(now - this.#last, ...this.#stood);
+    this.#stood = [];
+    return most.toFixed(1);
+  }
+
+  /** The beats that kept the thread longest. */
+  sent(): string {
+    const most = this.#sends.toSorted((a, b) => b[0] + b[1] - a[0] - a[1]).slice(0, 4);
+    this.#sends = [];
+    return most
+      .map(
+        (
+          [others, own, passes],
+        ) => `${others.toFixed(1)}+${own.toFixed(1)}${real ? "" : ` (${passes} passes)`}`,
+      )
+      .join(", ");
+  }
+
+  down(): void {
+    this.#curtain.dispose();
+    this.#into.dispose();
+  }
+}
+
+/** How long each piece of the city's making took, from one wait for a picture to the next, and how far the city was after it. */
+class Pieces {
+  #from: f64 = performance.now();
+  #far: f64 = 0.0;
+  readonly #all: [f64, f64][] = [];
+
+  done(part: f64): void {
+    this.#far = part;
+  }
+
+  async over(due: () => Promise<void>): Promise<void> {
+    this.#all.push([performance.now() - this.#from, this.#far]);
+    await due();
+    this.#from = performance.now();
+  }
+
+  longest(): string {
+    const most = this.#all.toSorted((a, b) => b[0] - a[0]).slice(0, 5);
+    return `the longest pieces ${most.map(([ms, far]) => `${ms.toFixed(1)} up to ${(far * 100.0).toFixed(0)} %`).join(", ")}`;
+  }
+}
+
+/** For how long the thread was away, and how many pipelines it made meanwhile, in how many milliseconds. */
+type Away = { ms: f64; made: i64; making: f64 };
+
+/** The waits of a timer that asks for its turn again and again. */
+class Waits {
+  all: Away[] = [];
+  on: bool = true;
+  #last: f64 = performance.now();
+  #made: i64 = pipelinesWaitedFor();
+  #making: f64 = pipelineWait();
+
+  async run(): Promise<void> {
+    while (this.on) {
+      await new Promise<void>((done) => setTimeout(done, 1));
+      this.#note();
+    }
+  }
+
+  #note(): void {
+    const [now, made, making] = [performance.now(), pipelinesWaitedFor(), pipelineWait()];
+    this.all.push({ ms: now - this.#last, made: made - this.#made, making: making - this.#making });
+    this.#last = now;
+    this.#made = made;
+    this.#making = making;
+  }
+
+  /** The longest since this was last asked, up to now, and forgets them. */
+  longest(): string {
+    this.#note();
+    const most = this.all.toSorted((a, b) => b.ms - a.ms).slice(0, 4);
+    this.all = [];
+    return most
+      .map(
+        (a) =>
+          a.ms.toFixed(1) + (a.made > 0 ? ` (${a.made} pipelines, ${a.making.toFixed(1)})` : ""),
+      )
+      .join(", ");
+  }
+}
+
+/** How often each kind of call was made, and how many bytes were written. */
+function told(): string {
+  if (real) {
+    return "";
+  }
+  const kinds: Map<string, i64> = new Map<string, i64>();
+  for (const line of takeGpuCalls()) {
+    const kind = line.split(" ")[0];
+    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  }
+  return [...kinds]
+    .sort((a, b) => b[1] - a[1] as f64)
+    .map(([k, n]) => `${n} ${k}`)
+    .join(", ");
+}
+
+const waits = new Waits();
+let hung: Hung | null = null;
+let from = performance.now();
+
+function begin(): void {
+  const _ = waits.longest();
+  const _c = hung?.stood();
+  from = performance.now();
+}
+
+function part(name: string, more: string = ""): void {
+  const took = (performance.now() - from).toFixed(1);
+  console.log(
+    `${name}: ${took} ms, the curtain stands ${hung?.stood() ?? "-"}, the thread ${waits.longest()} ms, beats of others' work and its own ${hung?.sent() ?? "-"}${more === "" ? "" : `; ${more}`}`,
+  );
+  const calls = told();
+  if (calls !== "") {
+    console.log(`  ${calls}`);
+  }
+  begin();
+}
+
+/** The passes of what the card did since the last time, the longest first. */
+function passes(): string {
+  const sums: Map<string, [i64, f64]> = new Map<string, [i64, f64]>();
+  let all = 0.0;
+  for (const t of takeGpuTimes()) {
+    const [n, ms] = sums.get(t.name) ?? [0, 0.0];
+    sums.set(t.name, [n + 1, ms + t.ms]);
+    all += t.ms;
+  }
+  const said = [...sums]
+    .sort((a, b) => b[1][1] - a[1][1])
+    .slice(0, 6)
+    .map(([name, [n, ms]]) => `${n} ${name} ${ms.toFixed(1)}`);
+  return `the card ${all.toFixed(1)} ms: ${said.join(", ")}`;
+}
+
+async function main(): Promise<void> {
+  console.log(real ? adapterName() : "no card: calls are counted");
+  const timed = real && timeGpu(true);
+  const beating = waits.run();
+  begin();
+  let people: Folk[] = [];
+  const curtain = new Hung();
+  const due = () => curtain.due();
+  hung = curtain;
+  const beat = setInterval(() => curtain.paint(), 16);
+  if (APART) {
+    people = await loadFolk(async (_) => await due());
+    part("the people's files");
+  }
+  const pieces = new Pieces();
+  const city = await growCity(
+    SEED,
+    44,
+    async (each) => {
+      people = APART ? people : await loadFolk(each);
+      return people;
+    },
+    { done: (part) => pieces.done(part), due: async () => await pieces.over(due) },
+  );
+  part(APART ? "the city" : "the people's files and the city", pieces.longest());
+  const camera = lens(vec3(0.0, 1.7, 8.0), vec3(0.5, 5.5, -20.0), 58.0);
+  const eye = new Eye(city, new Renderer());
+  part("the eye");
+  await eye.prepare(camera, WIDTH, HEIGHT);
+  part("shaders");
+  if (real) {
+    waitForGpu();
+    part("the card does what was sent before");
+    const _ = passes();
+  }
+  const target = Texture.create(WIDTH, HEIGHT, Format.Bgra8, TextureUse.Target);
+  const small = Texture.create(64, 40, Format.Bgra8, TextureUse.Target);
+  const first = ["the first picture", "the second", "the third"];
+  for (const name of APART ? ["a small picture", ...first] : first) {
+    eye.draw(camera, name === "a small picture" ? small : target, 0.0);
+    const s = eye.renderer.stats;
+    part(
+      `${name}, the processor`,
+      `${s.draws} draws, ${s.shadows} shadow maps, ${(s.sent / 1024)} KB of tables`,
+    );
+    if (real) {
+      await gpuDone();
+      part(`${name}, until the card is through`, timed ? passes() : "");
+    }
+    await new Promise<void>((done) => setTimeout(done, 20));
+    begin();
+  }
+  clearInterval(beat);
+  curtain.down();
+  waits.on = false;
+  await beating;
+  console.log(`submits ${gpuTiming().submits}`);
+  small.dispose();
+  target.dispose();
+  eye.dispose();
+  disposeFolk(people);
+}
+
+await main();
