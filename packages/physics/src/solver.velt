@@ -37,7 +37,7 @@ const HOLDS: f64 = 0.999;
 export class Solver {
   /** All awake bodies, and what pushes those that no lane has. */
   readonly #own: Rows = new Rows();
-  readonly #lanes: Lanes = new Lanes();
+  readonly #lanes: Lanes;
   /** Whether the lanes have some in this step. */
   #shared: bool = false;
   /** The length of the small steps when the pushes were found. */
@@ -54,6 +54,16 @@ export class Solver {
   /** What each group weighs, by the one that stands for it. */
   #mass: f64[] = [];
 
+  /** `threads`: so many go through the loops at most. */
+  constructor(threads: i64) {
+    this.#lanes = new Lanes(threads);
+  }
+
+  /** How many parts of the last step's loops could go to other threads. */
+  get lanes(): i64 {
+    return this.#shared ? this.#lanes.all.length as i64 : 0;
+  }
+
   run(s: Store, contacts: Contacts, joints: Joints, gravity: Vec3, dt: f64, steps: i64): void {
     const h = dt / (steps as f64);
     // A longer step takes a longer push.
@@ -65,10 +75,16 @@ export class Solver {
     this.#shared = this.#lanes.split(s, contacts, joints, own);
     this.#prepare(s, contacts, h, scale);
     if (this.#shared) {
-      this.#lanes.run(own, h, steps);
+      this.#lanes.start(!joints.any, h, steps);
     }
-    if (!this.#shared || joints.any) {
+    if (joints.any) {
+      // (It goes over all bodies, also those of the lanes: what these did comes after it.)
       this.#go(joints, h, steps);
+    } else if (!this.#shared) {
+      own.run(h, steps);
+    }
+    if (this.#shared) {
+      this.#lanes.finish(own, h, steps);
     }
     joints.finish(dt);
     this.#store(s, contacts, joints, gravity, h);
@@ -126,6 +142,8 @@ export class Solver {
     const own = this.#own;
     own.clear();
     own.add(ZERO, ZERO, 0.0, Sym3.none, ZERO, ZERO, 1.0, 1.0);
+    // (Not by `add`: this is most of what a body costs that touches nothing.)
+    const { speed, moved, light: lights, easy: easies, gain, keep: keeps } = own;
     for (const b of s.awake) {
       if (s.kind[b] !== DYNAMIC) {
         if ((s.flags[b] & TARGET) !== 0) {
@@ -148,7 +166,12 @@ export class Solver {
       const velocity = s.velocity[b] + s.lent[b] * (1.0 - less);
       const keep = 1.0 / (1.0 + h * s.damping[b]);
       const keepSpin = 1.0 / (1.0 + h * s.spinDamping[b]);
-      own.add(velocity, spin, light * less, easy * less, pull, twist, keep, keepSpin);
+      speed.push(velocity, spin);
+      moved.push(ZERO, ZERO);
+      lights.push(light * less);
+      easies.push(easy * less);
+      gain.push(pull, twist);
+      keeps.push(keep, keepSpin);
       s.force[b] = ZERO;
       s.torque[b] = ZERO;
     }
@@ -271,6 +294,7 @@ export class Solver {
   }
 
   #unload(s: Store, dt: f64): void {
+    const { speed, moved } = this.#own;
     for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
       const b = s.awake[i];
       const k = (i + 1) * 2;
@@ -282,9 +306,9 @@ export class Solver {
         s.turn[b] = s.targetTurn[b];
         continue;
       }
-      const [velocity, spin] = [this.#own.speed[k], this.#own.speed[k + 1]];
-      const place = s.place[b] + capped(this.#own.moved[k], FASTEST * dt);
-      const turned = Quat.fromTurn(this.#own.moved[k + 1]) * s.turn[b];
+      const [velocity, spin] = [speed[k], speed[k + 1]];
+      const place = s.place[b] + capped(moved[k], FASTEST * dt);
+      const turned = Quat.fromTurn(moved[k + 1]) * s.turn[b];
       if (!(velocity.isFinite() && spin.isFinite() && place.isFinite() && turned.isFinite())) {
         // Numbers too large to go on with: it stays where it was, at rest.
         s.velocity[b] = ZERO;

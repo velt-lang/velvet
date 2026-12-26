@@ -1,0 +1,160 @@
+// physics: a step that several threads share comes to the same as on one, to the last bit, whoever comes late or never.
+
+import { workerCount } from "velt/task";
+import { describe, expect, it } from "velt/test";
+import { ColliderOptions, Quat, Shape, vec3, World } from "../src/lib";
+import { doll } from "./doll";
+import { DT, Random } from "./help";
+
+/** Heaps, a few of them large, that something moved by hand goes through; ragdolls between them; what bounces, and what only tells. */
+function yard(seed: i64, threads: i64): World {
+  const w = new World({ threads });
+  const r = new Random(seed);
+  w.add({
+    type: "fixed",
+    shape: Shape.box(90.0, 2.0, 90.0),
+    position: vec3(0.0, -1.0, 0.0),
+    rotation: Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.02),
+  });
+  w.add({
+    type: "kinematic",
+    shape: Shape.box(30.0, 0.2, 0.2),
+    position: vec3(0.0, 0.4, 0.0),
+    angularVelocity: vec3(0.0, 1.5, 0.0),
+  });
+  w.add({
+    type: "fixed",
+    position: vec3(3.0, 1.0, 3.0),
+    colliders: [{ shape: Shape.box(4.0, 2.0, 4.0), trigger: true }],
+  });
+  for (let i: i64 = 0; i < 560; i++) {
+    const heap = i % 40;
+    const [x, z] = [((heap % 7) as f64) * 3.5 - 10.0, ((heap / 7) as f64) * 3.5 - 8.0];
+    const position = vec3(x, 0.5 + ((i / 40) as f64) * 0.5, z) + r.vector(0.5);
+    const restitution = i % 5 === 0 ? 0.6 : 0.0;
+    const kind = i % 4;
+    if (i % 11 === 0) {
+      const colliders: ColliderOptions[] = [
+        { shape: r.shape(kind), position: r.vector(0.3), rotation: r.turn() },
+        { shape: r.shape(2), restitution },
+      ];
+      w.add({ position, rotation: r.turn(), colliders });
+    } else {
+      w.add({ shape: r.shape(kind), position, rotation: r.turn(), restitution });
+    }
+  }
+  for (let k: i64 = 0; k < 3; k++) {
+    const _ = doll(w, vec3((k as f64) * 5.0 - 6.0, 4.0, 1.0), r.turn(), 4.0);
+  }
+  return w;
+}
+
+/** `shared`: in how many steps threads could take part. */
+type Told = { readonly text: string; readonly shared: i64 };
+
+/** All that a game can see of `count` steps: where bodies are and how fast, and what was told, in its order. */
+function told(w: World, count: i64): Told {
+  let [sum, shared]: [f64, i64] = [0.0, 0];
+  const out: string[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    w.step(DT);
+    shared += w.lanes > 0 ? 1 : 0;
+    for (const e of w.events) {
+      sum = sum * 0.999 + ((e.a.index * 7 + e.b.index) as f64) + (e.begin ? 0.5 : 0.0) + e.impulse;
+    }
+    w.eachBody((b) => {
+      const [p, q, v] = [w.position(b), w.rotation(b), w.velocity(b)];
+      sum = sum * 0.999 + p.x + p.y * 3.0 + p.z * 7.0 + q.x + q.w * 2.0 + v.x + v.y;
+    });
+    if (i % 20 === 19) {
+      out.push(`${sum} ${w.awake}`);
+    }
+  }
+  return { text: out.join("\n"), shared };
+}
+
+const STEPS: i64 = 80;
+
+/** Two threads can't help each other here: one draws, the other is for what mustn't wait. */
+const FEW = workerCount() < 3;
+
+/** Keeps a thread busy, for a moment now and then or, with `always`, all the time, until it is told to stop. */
+async function busy(always: bool, seed: i64, stop: shared<Atomic<bool>>): Promise<void> {
+  const r = new Random(seed);
+  const end = performance.now() + 60000.0;
+  while (!stop.load() && performance.now() < end) {
+    const until = performance.now() + (always ? 1.0e9 : r.number(0.0, 0.6));
+    while (performance.now() < until && !stop.load()) {}
+    await new Promise<void>((done) => {
+      setTimeout(() => done(), r.number() < 0.5 ? 0 : 1);
+    });
+  }
+}
+
+async function there(seed: i64, count: i64): Promise<Told> {
+  return told(yard(seed, 4), count);
+}
+
+async function goesOn(w: World, count: i64): Promise<Told> {
+  return told(w, count);
+}
+
+describe("a step that threads share", () => {
+  it("comes to the same with any number of them", () => {
+    for (const seed of [1, 2, 3] as i64[]) {
+      const alone = told(yard(seed, 1), STEPS);
+      expect(alone.shared).toBe(0);
+      for (const threads of [2, 3, 4] as i64[]) {
+        const { text, shared } = told(yard(seed, threads), STEPS);
+        console.log(`seed ${seed} threads ${threads}: ${shared}`);
+        expect(text).toBe(alone.text);
+        expect(FEW || shared > STEPS / 2).toBe(true);
+      }
+    }
+  });
+
+  it("and with some that come late, or never", async () => {
+    if (FEW) {
+      console.log("did nothing (there are too few threads) some that come late");
+      return;
+    }
+    const alone = told(yard(4, 1), STEPS);
+    for (const always of [false, true]) {
+      const stop = shared(new Atomic<bool>(false));
+      const all: Promise<void>[] = [];
+      for (let i: i64 = 1; i < workerCount() - 1; i++) {
+        all.push(spawn(busy(always, i, stop.clone()), { worker: i }));
+      }
+      await new Promise<void>((done) => {
+        setTimeout(() => done(), 5);
+      });
+      const said = told(yard(4, 4), STEPS);
+      stop.store(true);
+      await Promise.all(all);
+      expect(said.text).toBe(alone.text);
+    }
+  });
+
+  it("in two worlds at once, on two threads", async () => {
+    if (FEW) {
+      console.log("did nothing (there are too few threads) two worlds at once");
+      return;
+    }
+    const alone = [5, 6].map((seed) => told(yard(seed as i64, 1), STEPS).text);
+    for (let round = 0; round < 3; round++) {
+      const other = spawn(there(5, STEPS), { worker: 1 });
+      const here = told(yard(6, 4), STEPS);
+      expect([(await other).text, here.text].join()).toBe(alone.join());
+    }
+  });
+
+  it("and in a copy of a world, which goes on by itself", async () => {
+    const [w, same] = [yard(7, 4), yard(7, 1)];
+    expect(told(w, 40).text).toBe(told(same, 40).text);
+    // (The copy is made while it has helpers: it needs some of its own.)
+    const other = spawn(goesOn(w.clone(), 60), { worker: FEW ? 0 : 1 });
+    const here = told(w, 60);
+    const alone = told(same, 60).text;
+    expect([(await other).text, here.text].join()).toBe([alone, alone].join());
+  });
+});

@@ -9,7 +9,10 @@ import { pushes, Rows, Softs } from "./rows";
 import { DYNAMIC, Store } from "./store";
 
 /** Work that others could take, in points that push: with less, one thread is done before they have woken up. */
-export const LEAST: i64 = 400;
+const LEAST: i64 = 1500;
+
+/** And with less of it than one part in so many: a large heap with a few things beside it. */
+const PART: i64 = 8;
 
 /** So many lanes: more than threads, so that a slow one holds nobody up for long. */
 const COUNT: i64 = 12;
@@ -27,6 +30,8 @@ export class Lanes {
   readonly all: Lane[] = [];
   readonly #spare: Lane[] = [];
   #helpers: Helpers | null = null;
+  /** So many threads take part at most. */
+  readonly #threads: i64;
   /** By a body's row: its lane, and which it is there. */
   readonly #lane: i32[] = [];
   readonly #local: i32[] = [];
@@ -38,12 +43,17 @@ export class Lanes {
   /** By a patch, in the order of a step on one thread: its lane. */
   readonly #order: i32[] = [];
 
+  constructor(threads: i64) {
+    this.#threads = threads;
+  }
+
   /**
    * Finds the groups and gives each a lane; false when that isn't worth it. What hangs on joints stays with `own`, the rows of all bodies.
    */
   split(s: Store, contacts: Contacts, joints: Joints, own: Rows): bool {
     // (A look at the number of pairs is all that a small world pays.)
-    if ((contacts.active.length as i64) * 4 < LEAST || !this.#gather(s, contacts, joints, own)) {
+    const small = (contacts.active.length as i64) * 6 < LEAST;
+    if (this.#threads < 2 || small || !this.#gather(s, contacts, joints, own)) {
       return false;
     }
     let [all, largest]: [i64, i64] = [0, 0];
@@ -53,7 +63,8 @@ export class Lanes {
         largest = this.#cost[i] > largest ? this.#cost[i] : largest;
       }
     }
-    if (all - (joints.any ? 0 : largest) < LEAST) {
+    const others = all - (joints.any ? 0 : largest);
+    if (others < LEAST || others * PART < all || this.#others().count === 0) {
       return false;
     }
     this.#share(own, all / COUNT);
@@ -130,6 +141,7 @@ export class Lanes {
           has = 0;
         }
         has += this.#cost[top];
+        this.all[this.all.length - 1].cost = has;
         this.#where[top] = (this.all.length - 1) as i32;
       }
       const lane = this.all[this.#where[top]];
@@ -171,14 +183,40 @@ export class Lanes {
     }
   }
 
-  /** Goes through all lanes, on as many threads as there are, and brings what the bodies do then to `own`. */
-  run(own: Rows, h: f64, steps: i64): void {
-    let helpers = this.#helpers;
-    if (helpers === null) {
-      helpers = new Helpers();
-      this.#helpers = helpers;
+  /** Made when they are worth it for the first time: a small world never has any. */
+  #others(): Helpers {
+    const has = this.#helpers;
+    if (has !== null) {
+      return has;
     }
-    helpers.run(this.all, h, steps);
+    const made = new Helpers(this.#threads - 1);
+    this.#helpers = made;
+    return made;
+  }
+
+  /**
+   * Has other threads begin with the lanes. `keeps`: the largest is kept for the one that calls, as its numbers were written here just
+   * now, and it is what all others would be waited for.
+   */
+  start(keeps: bool, h: f64, steps: i64): void {
+    let own: Lane | undefined = undefined;
+    if (keeps) {
+      let largest: i64 = 0;
+      for (let i: i64 = 1; i < (this.all.length as i64); i++) {
+        largest = this.all[i].cost > this.all[largest].cost ? i : largest;
+      }
+      own = this.all.splice(largest, 1)[0];
+    }
+    this.#others().start(this.all, h, steps);
+    if (own !== undefined) {
+      own.tryRun(h, steps);
+      this.all.push(own);
+    }
+  }
+
+  /** Goes through those that are left, waits for the others, and brings what the bodies do then to `own`. */
+  finish(own: Rows, h: f64, steps: i64): void {
+    this.#others().finish(this.all, h, steps);
     // Each to its place again.
     for (let i: i64 = 0; i < (this.all.length as i64); i++) {
       while (this.all[i].id !== i) {
