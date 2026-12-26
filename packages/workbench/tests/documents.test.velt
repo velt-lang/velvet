@@ -1,0 +1,417 @@
+// workbench: what a plugin of the app hears of the files that are open: in which order, when, and each thing once.
+
+import { rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { CodeDocument, Followed, ReadText, switchOff, switchOn, troubles } from "velvet-code";
+import { extensionLimits } from "velvet-code/plug/health";
+import { flush } from "velvet-reactive";
+import { afterEach, describe, expect, it } from "velt/test";
+import { DocumentTeller, Documents, Reading } from "../src/documents";
+import { App, until } from "./fixture";
+
+afterEach(() => {
+  extensionLimits.named = Infinity;
+  for (const { id } of troubles.peek()) {
+    switchOn(id);
+  }
+});
+
+function open(t: DocumentTeller, name: string, text: string): CodeDocument {
+  const d = new CodeDocument(text, { uri: `file:///${name}` });
+  t.opened(d);
+  return d;
+}
+
+function write(d: CodeDocument, at: i64, text: string): void {
+  const _ = d.edit([{ from: at, to: at, text }]);
+}
+
+/** Waits for something that a timer brings about. */
+async function soon(so: () => bool): Promise<void> {
+  const end = performance.now() + 5000.0;
+  while (!so()) {
+    if (performance.now() > end) {
+      throw new Error("it never came");
+    }
+    await sleep(1);
+  }
+}
+
+/** Does with a text what a language server does: it knows only what it was told. */
+class Server {
+  readonly texts: Map<string, string> = new Map<string, string>();
+  /** All that it heard, in a few words. */
+  readonly heard: string[] = [];
+  readonly readings: Reading[] = [];
+  /** Done in `changed`, after it has the change. */
+  also: ((document: ReadText) => void) | null = null;
+  throws: bool = false;
+
+  hears(reading: Reading): Documents {
+    this.readings.push(reading);
+    return {
+      opened: (d) => {
+        this.heard.push(`opened ${d.uri.at(-1) ?? ""}${d.version}`);
+        this.texts.set(d.uri, d.text);
+      },
+      changed: (d, what) => {
+        this.heard.push(`changed ${what.from}-${what.version}`);
+        this.#change(d, what);
+        this.also?.(d);
+        if (this.throws) {
+          throw new Error("the server is gone");
+        }
+      },
+      saved: (_, version) => {
+        this.heard.push(`saved ${version}`);
+      },
+      closed: (uri) => {
+        this.heard.push(`closed ${uri.at(-1) ?? ""}`);
+        const _ = this.texts.delete(uri);
+      },
+    };
+  }
+
+  #change(d: ReadText, { changes, version }: Followed): void {
+    if (changes === null) {
+      expect(d.version).toBe(version);
+      this.texts.set(d.uri, d.text);
+      return;
+    }
+    let text = this.texts.get(d.uri) ?? "";
+    for (const { deltas } of changes) {
+      for (const { from, text: put, to } of deltas.toReversed()) {
+        text = `${text.slice(0, from as f64)}${put}${text.slice(to as f64)}`;
+      }
+    }
+    this.texts.set(d.uri, text);
+  }
+
+  said(): string {
+    const all = this.heard.join(", ");
+    this.heard.length = 0;
+    return all;
+  }
+}
+
+function serve(t: DocumentTeller, s: Server, id: string = "server"): () => void {
+  return t.add(id, (reading) => s.hears(reading));
+}
+
+describe("the documents that a plugin hears of", () => {
+  it("are told once each, those of before too, and what becomes of them in its order", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    write(a, 3, " two");
+    const _ = serve(t, s);
+    expect(s.said()).toBe(`opened a${a.version}`);
+    const b = open(t, "b", "");
+    expect(s.said()).toBe("opened b1");
+    const from = a.version;
+    write(a, 0, "x");
+    write(a, 1, "y");
+    write(b, 0, "z");
+    // Not at once: a letter waits for nobody.
+    expect(s.said()).toBe("");
+    await soon(() => s.heard.length === 2);
+    expect(s.said()).toBe(`changed ${from}-${from + 2}, changed 1-2`);
+    expect(s.texts.get(a.uri) ?? "").toBe("xyone two");
+    write(a, 0, "-");
+    t.saved(a, from + 2);
+    // (It was written on while it was saved.)
+    expect(s.said()).toBe(`changed ${from + 2}-${from + 3}, saved ${from + 2}`);
+    write(b, 0, "!");
+    t.closed(b.uri);
+    expect(s.said()).toBe("changed 2-3, closed b");
+    write(b, 0, "?");
+    t.closed(b.uri);
+    t.closed(a.uri);
+    expect(s.said()).toBe("closed a");
+  });
+
+  it("are caught up with by who asks, for itself only, and once", async () => {
+    const t = new DocumentTeller();
+    const [s, other] = [new Server(), new Server()];
+    const a = open(t, "a", "one");
+    const _ = serve(t, s);
+    const _2 = serve(t, other, "other");
+    const { catchUp } = s.readings[0];
+    s.said();
+    other.said();
+    write(a, 0, "x");
+    expect(catchUp(a.uri)).toBe(2);
+    expect(s.said()).toBe("changed 1-2");
+    expect(catchUp(a.uri)).toBe(2);
+    expect(other.said()).toBe("");
+    await soon(() => other.heard.length > 0);
+    expect(`${other.said()}|${s.said()}`).toBe("changed 1-2|");
+    expect(catchUp("file:///nowhere")).toBe(-1);
+    t.closed(a.uri);
+    expect(catchUp(a.uri)).toBe(-1);
+  });
+
+  it("may be caught up with, and written in, by who hears of a change", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    const _ = serve(t, s);
+    s.said();
+    const { catchUp } = s.readings[0];
+    s.also = (d) => {
+      // (Not for ever, should it be told the same again.)
+      const _ = s.heard.length < 9 ? catchUp(d.uri) : 0;
+      if (d.length < 6) {
+        write(a, 0, "x");
+      }
+    };
+    write(a, 0, "x");
+    await soon(() => s.heard.length === 3);
+    expect(s.said()).toBe("changed 1-2, changed 2-3, changed 3-4");
+    expect(s.texts.get(a.uri) ?? "").toBe(a.text);
+  });
+
+  it("are the same for a server that starts between a letter and its telling", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    const _ = serve(t, s);
+    write(a, 0, "x");
+    // It asks for the text itself, as it was gone: first it has to know what the text has already.
+    const _2 = s.readings[0].catchUp(a.uri);
+    s.texts.set(a.uri, s.readings[0].all()[0].text);
+    write(a, 0, "y");
+    await soon(() => s.texts.get(a.uri) === "yxone");
+    expect(s.said()).toBe("opened a1, changed 1-2, changed 2-3");
+  });
+
+  it("are read anew where more was changed than is kept", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "");
+    const _ = serve(t, s);
+    s.said();
+    for (let i = 0; i < 500; i++) {
+      write(a, 0, "x");
+    }
+    await soon(() => s.heard.length > 0);
+    expect(s.said()).toBe("changed 1-501");
+    expect(s.texts.get(a.uri) ?? "").toBe("x".repeat(500));
+  });
+
+  it("are read anew by who threw at a change", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    const _ = serve(t, s);
+    s.said();
+    s.throws = true;
+    write(a, 0, "x");
+    const { catchUp } = s.readings[0];
+    expect(catchUp(a.uri)).toBe(2);
+    s.throws = false;
+    // (As if it had thrown before it had the change.)
+    s.texts.set(a.uri, "?");
+    write(a, 0, "y");
+    expect(catchUp(a.uri)).toBe(3);
+    expect(s.texts.get(a.uri) ?? "").toBe("yxone");
+    write(a, 0, "z");
+    s.texts.set(a.uri, "?yxone");
+    expect(catchUp(a.uri)).toBe(4);
+    expect(s.texts.get(a.uri) ?? "").toBe("z?yxone");
+  });
+
+  it(
+    "are nobody's once another one in the list has closed them, or a new one has their name",
+    () => {
+      const t = new DocumentTeller();
+      const s = new Server();
+      const _ = t.add("closes", (_2) => ({ opened: (d) => t.closed(d.uri) }));
+      const end = serve(t, s);
+      const a = open(t, "a", "one");
+      expect(s.said()).toBe("");
+      end();
+      const next = new DocumentTeller();
+      const _3 = serve(next, s);
+      next.opened(a);
+      next.closed(a.uri);
+      open(next, "a", "one");
+      s.said();
+      // The old one was being written meanwhile.
+      next.saved(a, 1);
+      expect(s.said()).toBe("");
+    },
+  );
+
+  it("cost who hears them only while the user is there", () => {
+    const t = new DocumentTeller();
+    const used = [false];
+    t.used = () => used[0];
+    // (Each call takes too long.)
+    extensionLimits.named = -1.0;
+    const a = open(t, "a", "one");
+    const s = new Server();
+    const _ = serve(t, s);
+    for (let i = 0; i < 5; i++) {
+      write(a, 0, "x");
+      const _ = s.readings[0].catchUp(a.uri);
+    }
+    expect(troubles.peek().length).toBe(0);
+    used[0] = true;
+    for (let i = 0; i < 5; i++) {
+      write(a, 0, "x");
+      const _ = s.readings[0].catchUp(a.uri);
+    }
+    expect(troubles.peek().map((o) => o.id).join()).toBe("server");
+  });
+
+  it("are told after a letter's picture, but don't wait for one that never comes", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    const _ = serve(t, s);
+    s.said();
+    const waits = [true];
+    const asked = [0];
+    t.unseen = () => {
+      asked[0] += 1;
+      return waits[0];
+    };
+    write(a, 0, "x");
+    await soon(() => asked[0] > 2);
+    expect(s.said()).toBe("");
+    waits[0] = false;
+    await soon(() => s.heard.length > 0);
+    expect(s.said()).toBe("changed 1-2");
+    waits[0] = true;
+    write(a, 0, "x");
+    await soon(() => s.heard.length > 0);
+    expect(s.said()).toBe("changed 2-3");
+  });
+
+  it("are closed for who is switched off or fails, and opened once it is on again", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    const end = serve(t, s);
+    s.said();
+    switchOff("server", "", true);
+    flush();
+    expect(s.said()).toBe("closed a");
+    write(a, 0, "x");
+    t.saved(a, 2);
+    expect(s.readings[0].catchUp(a.uri)).toBe(-1);
+    const b = open(t, "b", "");
+    t.closed(open(t, "c", "").uri);
+    expect(s.said()).toBe("");
+    switchOn("server");
+    flush();
+    expect(s.said()).toBe("opened a2, opened b1");
+    s.throws = true;
+    const { catchUp } = s.readings[0];
+    for (let i = 0; i < 3; i++) {
+      write(a, 0, "x");
+      const _ = catchUp(a.uri);
+    }
+    // (What it threw at isn't told again, and at the third time it is over at once.)
+    write(b, 0, "x");
+    const _ = catchUp(b.uri);
+    flush();
+    expect(s.said()).toBe("changed 2-3, changed 3-4, changed 4-5, closed a, closed b");
+    end();
+    expect(s.said()).toBe("");
+    // One that begins while it is off hears nothing until then.
+    const late = serve(t, s);
+    expect(s.said()).toBe("");
+    switchOn("server");
+    flush();
+    expect(s.said()).toBe("opened a5, opened b2");
+    late();
+    expect(s.said()).toBe("closed a, closed b");
+  });
+});
+
+describe("a plugin that hears of the app's files", () => {
+  it("hears of each once, saved and changed by others, and closed before its own end", async () => {
+    const app = new App("documents");
+    const s = new Server();
+    const { bench } = app;
+    const stage = app.stage();
+    bench.use({
+      id: "test.server",
+      name: "Server",
+      setup: (host) => {
+        host.onEnd(() => {
+          s.heard.push("end");
+        });
+        host.documents((reading) => s.hears(reading));
+      },
+    });
+    const path = app.path("src/price.ts");
+    const _ = await bench.open(path);
+    bench.split();
+    stage.frame();
+    expect(s.said()).toBe("opened s1");
+    const { unseen } = bench.files.documents;
+    expect(unseen?.() ?? false).toBe(false);
+    stage.text("x");
+    expect(unseen?.() ?? false).toBe(true);
+    stage.frame();
+    expect(unseen?.() ?? true).toBe(false);
+    expect(bench.files.documents.used?.() ?? false).toBe(true);
+    await until(stage, () => s.heard.length > 0);
+    expect(s.said()).toBe("changed 1-2");
+    const _2 = await bench.save();
+    expect(s.said()).toBe("saved 2");
+    // Another program writes just what stands here.
+    stage.text("y");
+    writeFileSync(path, bench.files.get(path)?.text ?? "");
+    await bench.files.look();
+    expect(s.said()).toBe("changed 2-3, saved 3");
+    const [first, second] = [bench.groups.peek()[0], bench.groups.peek()[1]];
+    const _3 = await bench.close(second, path);
+    expect(s.said()).toBe("");
+    writeFileSync(path, "another\n");
+    await bench.files.look();
+    await until(stage, () => s.heard.length > 0);
+    expect(s.said()).toBe("changed 3-4");
+    expect(s.texts.get(`file://${path}`) ?? "").toBe("another\n");
+    const _4 = await bench.close(first, path);
+    expect(s.said()).toBe("closed s");
+    const _5 = await bench.open(app.path("README.md"));
+    s.said();
+    bench.drop("test.server");
+    expect(s.said()).toBe("closed d, end");
+    stage.dispose();
+    app.end();
+  });
+
+  it("has our text when a copy comes back after a crash", async () => {
+    const keeps = `${tmpdir()}/velvet-workbench-${process.pid}-keeps-documents`;
+    const one = new App("comes", keeps);
+    const stage = one.stage();
+    const path = one.path("src/price.ts");
+    const _ = await one.bench.open(path);
+    stage.frame();
+    stage.text("x");
+    expect(await one.bench.rest()).toBe("");
+    stage.dispose();
+    one.end();
+    const next = new App("comes", keeps);
+    const s = new Server();
+    const { bench } = next;
+    bench.use({
+      id: "test.server",
+      name: "Server",
+      setup: (host) => host.documents((reading) => s.hears(reading)),
+    });
+    await bench.restore();
+    const text = bench.files.get(path)?.text ?? "";
+    expect(text.startsWith("x")).toBe(true);
+    const _2 = s.readings[0].catchUp(`file://${path}`);
+    expect(s.said()).toBe("opened s1, changed 1-2");
+    expect(s.texts.get(`file://${path}`) ?? "").toBe(text);
+    next.end();
+    rmSync(keeps, { recursive: true });
+  });
+});

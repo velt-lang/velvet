@@ -139,18 +139,40 @@ The name `settings` is kept free on both hosts. `PluginHost.editor(extension)` s
 An editor's host knows one editor. Who has to know each file once, however many tabs show it or none, asks the app:
 
 ```ts
-/** `PluginHost.documents(told)`. Those that are open already are told of at once. */
+/** `PluginHost.documents((reading) => told)`. Those that are open already are told of in the call. */
 type Documents = {
   readonly opened?: (document: ReadText) => void;
-  /** As `follow`, after the picture of the editors that show it. */
+  /** As `follow`: `what.changes` is null where more was changed than is kept. `typed` and `carets` say nothing here. */
   readonly changed?: (document: ReadText, what: Followed) => void;
-  readonly saved?: (document: ReadText) => void;
+  /** The file has the text of `version` now; the document may be further on. */
+  readonly saved?: (document: ReadText, version: i64) => void;
   readonly closed?: (uri: string) => void;
+};
+
+type Reading = {
+  /** Tells what wasn't told yet of that document, at once, and only to who calls. Gives the version that is told then; -1: it isn't open. */
+  readonly catchUp: (uri: string) => i64;
+  readonly all: () => readonly ReadText[];
 };
 ```
 
-Saving waits for none of them. `changed` can't hang on a picture alone: an editor whose window is covered paints none, and a language server
-must not know an old text. It comes after the picture or after a while, whichever is first.
+- **The order** for one document: `opened`, then `changed` as often as it changes, then `saved` or `closed`. What isn't told yet comes before
+  these two. Each plugin has a mark of its own up to where it was told, which moves on before the call: whoever catches up, writes in the
+  document or throws within `changed` isn't told twice.
+- **`changed` comes 50 ms after the first change that isn't told**, for all documents at once, and never between a letter and its picture; if that
+  picture doesn't come, as in a covered window, after 200 ms. It doesn't hang on the pictures of editors, as a document may be in none.
+- **Who asks a server** calls `catchUp` first, so that the server knows the text that is asked about, and takes the answer for the version that this
+  gives, which may be past the one it was asked about.
+- **Who gives the whole text to somebody who hears of the changes too**, as to a server that starts, calls `catchUp` before it reads the text: that is
+  always the newest, and what wasn't told yet would come once more as a change. `packages/lsp` asks for the text itself when it opens a document,
+  so the function that gives it has to do that; and it has to ask before it empties the changes that wait.
+- **Switched off**, by hand or as it failed, or at the end of the app, a plugin hears `closed` for each, before its own `onEnd`; switched on again
+  `opened` for each. So a server never has a document open twice.
+- **Who throws in `changed`** has another text from then on: the next one comes with `changes: null`, so it reads all again.
+- **What another program wrote** is `changed`, or `saved` where it is just what stands here. A copy that is brought back after a crash is `opened` with what is on the disk, then `changed`.
+- **Not there:** another name for a file that is open. When the app can do that it is `closed` and `opened`, as its `uri` is its name.
+
+Saving waits for none of them.
 
 ### Over the text
 
