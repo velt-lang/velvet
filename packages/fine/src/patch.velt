@@ -1,0 +1,271 @@
+// fine (internal): `Patch`, a group's triangles while they are simplified: its points with the triangles around each, what is held,
+// and how far a place is from the planes of what was there.
+
+import { Vec3, ZERO } from "velvet-math";
+import { placeAt } from "./mesh";
+import { Numbers } from "./numbers";
+
+/** Numbers of a point's planes: the sum of their squares as a matrix, a vector and a number, then their weight. */
+const PLANES: i64 = 11;
+/** The planes that stand on open edges hold them more than what lies beside them. */
+const EDGE: f64 = 2.0;
+
+/** A point with more triangles than this stays: looking at all of them each time would take for ever. */
+const MANY: i32 = 64;
+
+export const NOBODY: i64 = -1;
+
+export class Patch {
+  readonly corners: Numbers = new Numbers();
+  readonly #numbers: Numbers = new Numbers();
+  /** By corner of a triangle, three each: its corner, small. */
+  corner: i32[] = [];
+  /** By corner: its point. */
+  pointOf: i32[] = [];
+  /** By point. */
+  place: Vec3[] = [];
+  /** By point: a corner of a triangle that is there; from each, the next at the same point. */
+  first: i32[] = [];
+  next: i32[] = [];
+  /** By triangle. */
+  gone: bool[] = [];
+  /** By point: other groups have it too; it stays where it is, for that or another reason; it is on an open edge. */
+  others: bool[] = [];
+  held: bool[] = [];
+  open: bool[] = [];
+  /** How many triangles are left. */
+  left: i64 = 0;
+  #planes: f64[] = [];
+  /** By point: how many triangles it had at first. */
+  #around: i32[] = [];
+
+  get points(): i64 {
+    return this.place.length as i64;
+  }
+
+  /** The triangles `tris` of a mesh. A point whose `owner` isn't `group` is another's too. */
+  fill(
+    positions: readonly f32[],
+    points: readonly u32[],
+    tris: readonly u32[],
+    owner: readonly i32[],
+    group: i32,
+  ): void {
+    const n = tris.length as i64;
+    const [corners, numbers] = [this.corners, this.#numbers];
+    corners.clear(n);
+    numbers.clear(n);
+    this.corner = new Array<i32>(n).fill(0);
+    this.pointOf.length = 0;
+    for (let i: i64 = 0; i < n; i++) {
+      const c = corners.of(tris[i] as i64);
+      if (c === (this.pointOf.length as i64)) {
+        this.pointOf.push(numbers.of(points[tris[i]] as i64) as i32);
+      }
+      this.corner[i] = c as i32;
+    }
+    const many = numbers.all.length as i64;
+    this.place = new Array<Vec3>(many).fill(ZERO);
+    this.held = new Array<bool>(many).fill(false);
+    for (let p: i64 = 0; p < many; p++) {
+      const x = numbers.all[p];
+      this.place[p] = placeAt(positions, x);
+      this.held[p] = owner[x] !== group;
+    }
+    this.others = this.held.slice();
+    this.open = new Array<bool>(many).fill(false);
+    this.#around = new Array<i32>(many).fill(0);
+    this.first = new Array<i32>(many).fill(-1);
+    this.next = new Array<i32>(n).fill(-1);
+    this.gone = new Array<bool>(n / 3).fill(false);
+    this.left = n / 3;
+    for (let t: i64 = 0; t < n / 3; t++) {
+      const [a, b, c] = [this.at(t * 3), this.at(t * 3 + 1), this.at(t * 3 + 2)];
+      if (a === b || b === c || c === a) {
+        // It has no surface and no edge of its own.
+        this.gone[t] = true;
+        this.left -= 1;
+        continue;
+      }
+      for (let k = t * 3; k < t * 3 + 3; k++) {
+        this.hang(k, this.at(k));
+        this.#around[this.at(k)] += 1;
+      }
+    }
+    this.#edges(n / 3);
+    this.#flats(n / 3);
+  }
+
+  /** The point at corner `k` of all triangles' corners. */
+  at(k: i64): i64 {
+    return this.pointOf[this.corner[k]] as i64;
+  }
+
+  hang(k: i64, point: i64): void {
+    this.next[k] = this.first[point];
+    this.first[point] = k as i32;
+  }
+
+  /** Of triangles with the edge from `a` to `b` in this direction, how many there are. */
+  #edge(a: i64, b: i64): i64 {
+    // At the end that has fewer triangles, as the other may have thousands.
+    const fromHere = this.#around[a] <= this.#around[b];
+    let n: i64 = 0;
+    for (let k = this.first[fromHere ? a : b] as i64; k >= 0; k = this.next[k] as i64) {
+      const other = this.at(fromHere ? after(k) : after(after(k)));
+      if (!this.gone[k / 3] && other === (fromHere ? b : a)) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  /** Finds open edges, and holds what no simple surface goes through. */
+  #edges(n: i64): void {
+    const ends: i32[] = new Array<i32>(this.points).fill(0);
+    for (let k: i64 = 0; k < n * 3; k++) {
+      if (this.gone[k / 3]) {
+        continue;
+      }
+      const [a, b] = [this.at(k), this.at(after(k))];
+      const [same, other] = [this.#edge(a, b), this.#edge(b, a)];
+      if (same > 1 || other > 1) {
+        this.held[a] = true;
+        this.held[b] = true;
+      } else if (other === 0) {
+        ends[a] += 1;
+        ends[b] += 1;
+      }
+    }
+    for (let p: i64 = 0; p < this.points; p++) {
+      this.open[p] = ends[p] > 0;
+      const odd = (ends[p] !== 0 && ends[p] !== 2) || this.#around[p] > MANY;
+      if (odd || (!this.held[p] && !this.#oneFan(p))) {
+        this.held[p] = true;
+      }
+    }
+  }
+
+  /** Whether the triangles around `p` hang together, each with the next. */
+  #oneFan(p: i64): bool {
+    let many: i64 = 0;
+    let start: i64 = -1;
+    for (let k = this.first[p] as i64; k >= 0; k = this.next[k] as i64) {
+      many += 1;
+      // One that has no neighbour before it is where an open fan begins.
+      if (start < 0 || this.#edge(this.at(after(k)), p) === 0) {
+        start = k;
+      }
+    }
+    let met: i64 = 0;
+    let k = start;
+    while (k >= 0 && met < many) {
+      met += 1;
+      const to = this.at(after(after(k)));
+      let on: i64 = -1;
+      for (let j = this.first[p] as i64; j >= 0; j = this.next[j] as i64) {
+        if (this.at(after(j)) === to) {
+          on = j;
+        }
+      }
+      k = on;
+      if (k === start) {
+        break;
+      }
+    }
+    return met === many;
+  }
+
+  /** Each point begins with the planes of its triangles. */
+  #flats(n: i64): void {
+    this.#planes = new Array<f64>(this.points * PLANES).fill(0.0);
+    for (let t: i64 = 0; t < n; t++) {
+      if (this.gone[t]) {
+        continue;
+      }
+      const [a, b, c] = [this.at(t * 3), this.at(t * 3 + 1), this.at(t * 3 + 2)];
+      const o = this.place[a];
+      const across = (this.place[b] - o).cross(this.place[c] - o);
+      const area = across.length();
+      if (!(area > 0.0)) {
+        continue;
+      }
+      const flat = across * (1.0 / area);
+      this.#plane(a, flat, o, area);
+      this.#plane(b, flat, o, area);
+      this.#plane(c, flat, o, area);
+      for (let k = t * 3; k < t * 3 + 3; k++) {
+        const [p, q] = [this.at(k), this.at(after(k))];
+        if (!this.open[p] || !this.open[q] || this.#edge(q, p) !== 0) {
+          continue;
+        }
+        const along = this.place[q] - this.place[p];
+        const wall = along.cross(flat);
+        const long = wall.length();
+        if (long > 0.0) {
+          this.#plane(p, wall * (1.0 / long), this.place[p], EDGE * long * long);
+          this.#plane(q, wall * (1.0 / long), this.place[p], EDGE * long * long);
+        }
+      }
+    }
+  }
+
+  /** (From the point itself, so that a model far from the origin loses no digits.) */
+  #plane(p: i64, n: Vec3, on: Vec3, weight: f64): void {
+    const q = this.#planes;
+    const i = p * PLANES;
+    const d = -n.dot(on - this.place[0]);
+    q[i] += weight * n.x * n.x;
+    q[i + 1] += weight * n.x * n.y;
+    q[i + 2] += weight * n.x * n.z;
+    q[i + 3] += weight * n.y * n.y;
+    q[i + 4] += weight * n.y * n.z;
+    q[i + 5] += weight * n.z * n.z;
+    q[i + 6] += weight * n.x * d;
+    q[i + 7] += weight * n.y * d;
+    q[i + 8] += weight * n.z * d;
+    q[i + 9] += weight * d * d;
+    q[i + 10] += weight;
+  }
+
+  /** How far the place of `to` is from the planes of both, in the middle of their squares, in metres. */
+  off(from: i64, to: i64): f64 {
+    const v = this.place[to] - this.place[0];
+    const q = this.#planes;
+    const sum = squares(q, from * PLANES, v) + squares(q, to * PLANES, v);
+    const weight = q[from * PLANES + 10] + q[to * PLANES + 10];
+    // (Rounding can take a sum of 0 a little below it.)
+    return weight > 0.0 && sum > 0.0 ? Math.sqrt(sum / weight) : 0.0;
+  }
+
+  /** `to` has the planes of `from` too. */
+  joinPlanes(from: i64, to: i64): void {
+    const q = this.#planes;
+    for (let k: i64 = 0; k < PLANES; k++) {
+      q[to * PLANES + k] += q[from * PLANES + k];
+    }
+  }
+
+  /** What is left, as corners of the mesh. */
+  result(): u32[] {
+    const out: u32[] = [];
+    for (let k: i64 = 0; k < (this.corner.length as i64); k++) {
+      if (!this.gone[k / 3]) {
+        out.push(this.corners.all[this.corner[k]] as u32);
+      }
+    }
+    return out;
+  }
+}
+
+/** The next corner of the same triangle. */
+export function after(k: i64): i64 {
+  return k % 3 === 2 ? k - 2 : k + 1;
+}
+
+function squares(q: readonly f64[], i: i64, v: Vec3): f64 {
+  const x = q[i] * v.x + 2.0 * (q[i + 1] * v.y + q[i + 2] * v.z + q[i + 6]);
+  const y = q[i + 3] * v.y + 2.0 * (q[i + 4] * v.z + q[i + 7]);
+  const z = q[i + 5] * v.z + 2.0 * q[i + 8];
+  return x * v.x + y * v.y + z * v.z + q[i + 9];
+}
