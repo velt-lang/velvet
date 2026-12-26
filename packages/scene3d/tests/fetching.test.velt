@@ -42,8 +42,9 @@ class Drawer implements Files {
   /** Reads so far of pages, and whether these are answered. */
   reads: i64 = 0;
   answers: bool = true;
-  /** Of the pages, which byte is another than it was; -1: none. */
+  /** Of the pages, which byte is another than it was; -1: none. And whether the table is damaged. */
   torn: i64 = -1;
+  tornTable: bool = false;
 
   constructor(bytes: u8[]) {
     this.bytes = bytes;
@@ -69,6 +70,10 @@ class Drawer implements Files {
     const out = this.bytes.slice(at, at + length);
     if (length === PAGE && this.torn >= 0) {
       out[this.torn] = out[this.torn] ^ 1;
+    }
+    // (The start is read from the file's first byte on.)
+    if (this.tornTable && at > 0 && length !== PAGE) {
+      out[9] = out[9] ^ 1;
     }
     return out;
   }
@@ -106,7 +111,10 @@ function from(position: Vec3, lookAt: Vec3 = HERE): Camera {
   return new Camera({ position, lookAt, fov: 0.7, far: 100.0 });
 }
 
-/** Pixels that differ by more than 4 in a colour. */
+/**
+ * Pixels that differ by more than 4 in a colour. One or two may between any two pictures: where two surfaces are equally far either shows, as
+ * the card has its pieces in no certain order.
+ */
 function apart(a: Picture, b: Picture): i64 {
   let n: i64 = 0;
   for (let i: i64 = 0; i < (a.pixels.length as i64); i += 4) {
@@ -148,14 +156,14 @@ describe("a fine model out of a file", () => {
     const far = from(vec3(0.0, 20.0, 60.0));
     // From far away its coarsest pieces will do: nothing else is read.
     const small = new Canvas(32);
-    await untilFine(() => small.draw(world, far));
+    expect(await untilFine(() => small.draw(world, far))).toBe(true);
     expect(`${files.reads} ${pages(geometry)}`).toBe("0 0");
     const near = from(vec3(0.0, 0.5, 1.9));
     const whole = scene(Geometry.fine(await model()));
     const want = canvas.picture(whole, near);
     expect(apart(want, canvas.picture(world, near)) > 100).toBe(true);
-    await untilFine(() => canvas.draw(world, near));
-    expect(apart(want, canvas.picture(world, near))).toBe(0);
+    expect(await untilFine(() => canvas.draw(world, near))).toBe(true);
+    expect(apart(want, canvas.picture(world, near)) <= 2).toBe(true);
     // Part of it is out of sight, or good enough coarser.
     const all = (geometry.levels as PagedLevels).table!.pages;
     expect(pages(geometry) > 5 && pages(geometry) < all).toBe(true);
@@ -163,10 +171,43 @@ describe("a fine model out of a file", () => {
     expect(geometry.broken === null).toBe(true);
     // Its shadow too.
     const [lit, dark] = [scene(geometry, true), scene(Geometry.fine(await model()), true)];
-    await untilFine(() => canvas.draw(lit, near));
-    expect(apart(canvas.picture(dark, near), canvas.picture(lit, near))).toBe(0);
+    expect(await untilFine(() => canvas.draw(lit, near))).toBe(true);
+    expect(apart(canvas.picture(dark, near), canvas.picture(lit, near)) <= 2).toBe(true);
     geometry[Symbol.dispose]();
     expect(hasPool()).toBe(false);
+  });
+
+  it("reads nothing for what is behind the camera", async () => {
+    // A strip 30 long and 2 wide, with waves, and the camera on its middle.
+    const [positions, indices]: [f32[], u32[]] = [[], []];
+    for (let j: i64 = 0; j <= 20; j++) {
+      for (let i: i64 = 0; i <= 600; i++) {
+        const [x, z] = [(i as f64) * 0.05 - 15.0, (j as f64) * 0.1 - 1.0];
+        positions.push(x as f32, (Math.sin(x * 5.0) * Math.cos(z * 4.0) * 0.1) as f32, z as f32);
+        if (i < 600 && j < 20) {
+          const a = (j * 601 + i) as u32;
+          indices.push(a, a + 601, a + 1, a + 1, a + 601, a + 602);
+        }
+      }
+    }
+    const files = new Drawer(fineToPages(await prepare({ positions, indices }), PAGE));
+    const geometry = await Geometry.open(files, "ring");
+    const [world, canvas] = [scene(geometry), new Canvas(200)];
+    const camera = from(vec3(0.0, 0.4, 0.0), vec3(4.0, 0.0, 0.0));
+    expect(await untilFine(() => canvas.draw(world, camera))).toBe(true);
+    const levels = geometry.levels as PagedLevels;
+    const { balls, groups } = levels.table!;
+    let [before, behind]: [i64, i64] = [0, 0];
+    for (let g: i64 = 0; g < groups; g++) {
+      const [x, r] = [balls[g * 4], balls[g * 4 + 3]];
+      if (levels.isThere(g)) {
+        before += x - r > 0.0 ? 1 : 0;
+        behind += x + r < 0.0 ? 1 : 0;
+      }
+    }
+    expect(before > 0).toBe(true);
+    expect(behind).toBe(0);
+    geometry[Symbol.dispose]();
   });
 
   it("holds up no picture when nothing comes, and shows its coarsest", async () => {
@@ -177,6 +218,7 @@ describe("a fine model out of a file", () => {
     const first = canvas.picture(world, near);
     await pictures(40, (_) => canvas.draw(world, near));
     expect(files.reads > 0 && files.reads <= 32).toBe(true);
+    expect(await untilFine(() => canvas.draw(world, near), 0.2)).toBe(false);
     expect(apart(first, canvas.picture(world, near))).toBe(0);
     geometry[Symbol.dispose]();
   });
@@ -227,10 +269,17 @@ describe("a fine model out of a file", () => {
     const geometry = await Geometry.open(files, "ring");
     const [world, near, canvas] = [scene(geometry), from(vec3(0.0, 0.5, 1.9)), new Canvas(160)];
     const first = canvas.picture(world, near);
-    await untilFine(() => canvas.draw(world, near));
+    expect(await untilFine(() => canvas.draw(world, near))).toBe(true);
     expect(geometry.broken?.message ?? "").toContain("sum is another");
     expect(apart(first, canvas.picture(world, near))).toBe(0);
     geometry[Symbol.dispose]();
+    files.tornTable = true;
+    const other = await Geometry.open(files, "ring");
+    const beside = scene(other);
+    expect(await untilFine(() => canvas.draw(beside, near))).toBe(true);
+    expect(other.broken?.message ?? "").toContain("its table's sum is another");
+    expect(apart(first, canvas.picture(beside, near))).toBe(0);
+    other[Symbol.dispose]();
     let why = "";
     try {
       await Geometry.open(files, "cube");
@@ -249,13 +298,13 @@ describe("a fine model out of a file", () => {
     gone[Symbol.dispose]();
     const geometry = await Geometry.open(files, "ring");
     const other = scene(geometry);
-    await untilFine(() => canvas.draw(other, near));
+    expect(await untilFine(() => canvas.draw(other, near))).toBe(true);
     const want = canvas.picture(other, near);
     loseGpuForTest();
     reopenGpu();
     const again = new Canvas(160);
-    await untilFine(() => again.draw(other, near));
-    expect(apart(want, again.picture(other, near))).toBe(0);
+    expect(await untilFine(() => again.draw(other, near))).toBe(true);
+    expect(apart(want, again.picture(other, near)) <= 2).toBe(true);
     geometry[Symbol.dispose]();
     expect(hasPool()).toBe(false);
   });
@@ -264,11 +313,11 @@ describe("a fine model out of a file", () => {
     const files = await drawer();
     const geometry = await Geometry.open(files, "ring");
     const [world, canvas] = [scene(geometry), new Canvas(32)];
-    await untilFine(() => canvas.draw(world, from(vec3(0.0, 0.05, 1.2))));
+    expect(await untilFine(() => canvas.draw(world, from(vec3(0.0, 0.05, 1.2))))).toBe(true);
     expect(pages(geometry) > 0).toBe(true);
     await pictures(1300, (_) => canvas.draw(world, from(vec3(0.0, 20.0, 60.0))));
     expect((geometry.levels as PagedLevels).table === null).toBe(true);
-    await untilFine(() => canvas.draw(world, from(vec3(0.0, 0.05, 1.2))));
+    expect(await untilFine(() => canvas.draw(world, from(vec3(0.0, 0.05, 1.2))))).toBe(true);
     expect(pages(geometry) > 0).toBe(true);
     geometry[Symbol.dispose]();
     expect(hasPool()).toBe(false);
@@ -292,7 +341,6 @@ describe("a fine model out of a file", () => {
     }
     expect(drawn > 5).toBe(true);
     const whole = new Canvas(160).picture(scene(Geometry.fine(await model()), true), near);
-    // (Where two surfaces are equally far, either shows: so between two pictures of a model that is all there, too.)
     expect(apart(whole, canvas.picture(world, near)) <= 2).toBe(true);
     geometry[Symbol.dispose]();
   });

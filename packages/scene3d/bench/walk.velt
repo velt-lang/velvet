@@ -1,0 +1,138 @@
+// bench/walk: a walk past 20 fine models in files of their own (`Geometry.open`), under a sun with shadows, at 2560 by 1440. From the root:
+//   scripts/limit.pl 900 velt run --release --backend cranelift packages/scene3d/bench/walk.velt [squares a side, 708] [pictures, 600] [pool, MB, 128]
+// 708 squares a side are a model of a million triangles; the files take 1.1 GB in the system's folder for such, and go at the end.
+// (With VELVET_MEMORY=6 before it where the card's memory counts as the program's, as with a card in software.)
+//
+// From a folder and from a pack, with pages of 128 and of 256 KB:
+// - "first view": pictures and seconds until all is there that the first view asks for, or the pool is full (`untilFine`), and MB a second;
+// - "walk": `render` alone, best, median and worst in ms, while the camera walks and pages come; what came, in MB a second;
+// - "short of": when it stands at the end, by how much the worst place is coarser than asked: 1 is as fine as asked, 2 twice as wrong. More
+//   than 1 means that the pool is too small for this view.
+
+import { existsSync, mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { Files, Folder } from "velvet-files";
+import { fineToPages, prepare } from "velvet-fine";
+import { Format, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import { Pack, writePack } from "../../packs/src/lib";
+import {
+  Camera,
+  finePool,
+  Geometry,
+  Light,
+  Material,
+  Renderer,
+  rgb,
+  Sky,
+  untilFine,
+  vec3,
+  World,
+} from "../src/lib";
+import { fetched, shortOf } from "../src/fetching";
+import { dentedMesh } from "../tests/dented";
+
+const SIDE = parseInt(process.argv[2] ?? "708") as i64;
+const PICTURES = parseInt(process.argv[3] ?? "600") as i64;
+const POOL = parseFloat(process.argv[4] ?? "128") * 1048576.0;
+const MODELS: i64 = 20;
+const HERE = `${tmpdir()}/velvet-walk-${process.pid}`;
+const target = Texture.create(2560, 1440, Format.Bgra8, TextureUse.Target);
+
+function world(models: readonly Geometry[]): World {
+  const w = new World();
+  w.sky = new Sky({ sun: vec3(-0.5, 0.7, 0.6) });
+  const light = Light.sun({ color: rgb(0xfff2dd), shadows: true });
+  w.add({ light, position: vec3(-0.5, 0.7, 0.6), lookAt: vec3(0.0, 0.0, 0.0) });
+  const ground = new Material({ color: rgb(0x9a948a), roughness: 0.9 });
+  w.add({
+    geometry: Geometry.ground(200.0, 200.0),
+    material: ground,
+    position: vec3(0.0, -0.5, 0.0),
+  });
+  const material = new Material({ color: rgb(0xc08040), roughness: 0.5 });
+  for (const [i, geometry] of models.entries()) {
+    // Two rows, one on each side of the way.
+    const position = vec3(i % 2 === 0 ? -2.0 : 2.0, 0.0, -Math.floor(i / 2.0) * 3.0);
+    w.add({ geometry, material, position });
+  }
+  return w;
+}
+
+async function measure(name: string, files: Files): Promise<void> {
+  const models: Geometry[] = [];
+  for (let i: i64 = 0; i < MODELS; i++) {
+    models.push(await Geometry.open(files, `models/${i}.fine`));
+  }
+  const w = world(models);
+  const renderer = new Renderer();
+  const camera = new Camera({
+    position: vec3(0.0, 1.0, 4.0),
+    lookAt: vec3(0.0, 0.3, -6.0),
+    far: 200.0,
+  });
+  await renderer.prepare(w, camera);
+  let pictures = 0;
+  let before = fetched();
+  let start = performance.now();
+  const second = (bytes: i64, from: f64): string => (
+    (bytes as f64) / 1048576.0 / ((performance.now() - from) / 1000.0)
+  ).toFixed(0);
+  await untilFine(() => {
+    renderer.render(w, camera, target);
+    pictures += 1;
+  });
+  console.log(
+    `${name} | first view | ${pictures} pictures, ${((performance.now() - start) / 1000.0).toFixed(2)} s, ` +
+      `${second(fetched() - before, start)} MB a second | short of ${shortOf().toFixed(2)}`,
+  );
+  const times: f64[] = [];
+  before = fetched();
+  start = performance.now();
+  for (let i: i64 = 0; i < PICTURES; i++) {
+    const z = 4.0 - (i as f64) / (PICTURES as f64) * 30.0;
+    camera.position = vec3(0.0, 1.0, z);
+    camera.lookAt(vec3(0.0, 0.3, z - 10.0));
+    const from = performance.now();
+    renderer.render(w, camera, target);
+    times.push(performance.now() - from);
+    waitForGpu();
+    await new Promise<void>((done) => {
+      setTimeout(done, 0);
+    });
+  }
+  const came = second(fetched() - before, start);
+  times.sort((a, b) => a - b);
+  const [best, middle, worst] = [times[0], times[times.length / 2.0], times[times.length - 1]];
+  console.log(
+    `${name} | walk | render ${best.toFixed(2)} ${middle.toFixed(2)} ${worst.toFixed(2)} ms | ${came} MB a second`,
+  );
+  camera.position = vec3(0.0, 1.0, -8.0);
+  camera.lookAt(vec3(0.0, 0.3, -18.0));
+  await untilFine(() => renderer.render(w, camera, target));
+  console.log(`${name} | at the end | short of ${shortOf().toFixed(2)}`);
+  for (const g of models) {
+    g[Symbol.dispose]();
+  }
+  renderer.dispose();
+}
+
+console.log(`a pool of ${(finePool(POOL) / 1048576.0).toFixed(0)} MB`);
+const model = await prepare(dentedMesh(SIDE));
+try {
+  for (const page of [1 << 17, 1 << 18] as i64[]) {
+    const [folder, pack] = [`${HERE}/${page}`, `${HERE}/${page}.pack`];
+    mkdirSync(`${folder}/models`, { recursive: true });
+    const bytes = fineToPages(model, page);
+    for (let i: i64 = 0; i < MODELS; i++) {
+      writeFileSync(`${folder}/models/${i}.fine`, bytes);
+    }
+    const name = `${page / 1024} KB`;
+    await measure(`${name}, folder`, new Folder(folder));
+    await writePack(pack, new Folder(folder));
+    await measure(`${name}, pack  `, await Pack.open(pack));
+  }
+} finally {
+  if (existsSync(HERE)) {
+    removeSync(HERE, { recursive: true });
+  }
+}
