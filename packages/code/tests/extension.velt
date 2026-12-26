@@ -1,77 +1,708 @@
-// code: extensions come and go with the editor, one by one, and none takes it down.
+// code: extensions come and go with the editor, one by one, and none takes it down or leaves anything behind.
 
-import { signal, Stage } from "velvet-core";
-import { describe, expect, it } from "velt/test";
-import { CodeDocument, CodeEditor, Editor, Extension } from "../src/lib";
+import { signal, Signal, Stage } from "velvet-core";
+import { afterEach, describe, expect, it } from "velt/test";
+import {
+  CodeDocument,
+  CodeEditor,
+  Editor,
+  EditorHost,
+  Extension,
+  Followed,
+  switchOff,
+  switchOn,
+  Trouble,
+  troubles,
+} from "../src/lib";
+import { extensionLimits, measuring } from "../src/plug/health";
+
+const realTime = measuring.now;
+
+/** An editor with extensions that come and go. */
+class Page {
+  readonly document: CodeDocument;
+  readonly wanted: Signal<i64>;
+  readonly stage: Stage;
+  #editor: Editor | null = null;
+
+  /** `sets`: which ones are wanted, by the number in `wanted`. */
+  constructor(sets: Extension[][], text: string = "", language: string = "plaintext") {
+    this.document = new CodeDocument(text, { language });
+    const wanted = signal<i64>(0);
+    this.wanted = wanted;
+    const { document } = this;
+    this.stage = new Stage(300.0, 200.0, 1.0, () => (
+      <CodeEditor
+        document={document}
+        extensions={sets[wanted.value]}
+        autoFocus
+        onEditor={(e) => {
+          this.#editor = e ?? this.#editor;
+        }}
+      />
+    ));
+    this.stage.active = true;
+    this.frames(3);
+  }
+
+  get editor(): Editor {
+    const e = this.#editor;
+    if (e === null) {
+      throw new Error("there is no editor");
+    }
+    return e;
+  }
+
+  frames(n: i64): void {
+    for (let i: i64 = 0; i < n; i++) {
+      this.stage.frame();
+    }
+  }
+}
 
 /** Says in `told` when it comes and when it goes, and has a command. */
 function telling(id: string, told: string[]): Extension {
   return {
     id,
-    setup: (editor) => {
+    setup: (host) => {
       told.push(`+${id}`);
-      const away = editor.commands.add([
-        { id: `${id}.shout`, title: `Shout ${id}`, run: (e) => e.session.insert(`${id}!`) },
-      ]);
-      return () => {
+      host.onEnd(() => {
         told.push(`-${id}`);
-        away();
-      };
+      });
+      host.commands([
+        {
+          id: `${id}.shout`,
+          title: `Shout ${id}`,
+          run: () => {
+            const { to } = host.chosen();
+            const _ = host.edit([{ from: to, to, text: `${id}!` }], host.text.version);
+          },
+        },
+      ]);
     },
   };
 }
+
+/** Keeps all that it hears. */
+function hearing(all: Followed[], id: string = "hears"): Extension {
+  return { id, setup: (host) => host.follow((what) => all.push(what)) };
+}
+
+function troubleOf(id: string): Trouble | null {
+  return troubles.peek().find((t) => t.id === id) ?? null;
+}
+
+afterEach(() => {
+  measuring.now = realTime;
+  [extensionLimits.named, extensionLimits.off] = [Infinity, Infinity];
+  for (const { id } of troubles.peek()) {
+    switchOn(id);
+  }
+});
 
 describe("extensions of an editor", () => {
   it("are set up once, taken away when they are no longer wanted, and all at the end", () => {
     const told: string[] = [];
     const [a, b] = [telling("a", told), telling("b", told)];
-    const many = signal<bool>(true);
-    const [both, one]: Extension[][] = [[a, b], [b]];
-    const editors: Editor[] = [];
-    const document = new CodeDocument("");
-    const s = new Stage(300.0, 200.0, 1.0, () => (
-      <CodeEditor
-        document={document}
-        extensions={many.value ? both : one}
-        onEditor={(e) => {
-          if (e !== null) {
-            editors.push(e);
-          }
-        }}
-      />
-    ));
-    s.frame();
+    const p = new Page([[a, b], [b]]);
     expect(told.join(" ")).toBe("+a +b");
-    expect(editors[0].run("a.shout")).toBe(true);
-    expect(document.text).toBe("a!");
-    many.value = false;
-    s.frame();
+    expect(p.editor.run("a.shout")).toBe(true);
+    expect(p.document.text).toBe("a!");
+    p.wanted.value = 1;
+    p.frames(3);
     expect(told.join(" ")).toBe("+a +b -a");
-    expect(editors[0].run("a.shout")).toBe(false);
-    expect(editors[0].run("b.shout")).toBe(true);
-    s.dispose();
+    expect(p.editor.run("a.shout")).toBe(false);
+    expect(p.editor.run("b.shout")).toBe(true);
+    p.stage.dispose();
     expect(told.join(" ")).toBe("+a +b -a -b");
   });
 
-  it("don't take the editor or each other down", () => {
+  it("come after the first picture, and only for the languages they are for", () => {
+    const told: string[] = [];
+    const [a, b] = [telling("a", told), telling("b", told)];
+    const own: Extension[] = [
+      { ...a, languages: ["json"] },
+      { ...b, languages: ["css", "html"] },
+    ];
+    const document = new CodeDocument("", { language: "json" });
+    const s = new Stage(300.0, 200.0, 1.0, () => (
+      <CodeEditor document={document} extensions={own} />
+    ));
+    s.frame();
+    expect(told.length).toBe(0);
+    s.frame();
+    s.frame();
+    expect(told.join(" ")).toBe("+a");
+    s.dispose();
+  });
+
+  it("leave nothing behind", () => {
+    const all: Followed[] = [];
+    const told: string[] = [];
+    let kept: EditorHost | null = null;
+    const full: Extension = {
+      id: "full",
+      setup: (host) => {
+        kept = host;
+        host.follow((what) => all.push(what));
+        host.commands([{ id: "full.do", keys: [{ keys: "mod+j" }], run: () => {} }]);
+        host.onEnd(() => told.push("1"));
+        host.onEnd(() => {
+          throw new Error("no");
+        });
+        host.onEnd(() => told.push("2"));
+      },
+    };
+    const p = new Page([[], [full]]);
+    const before = p.editor.commands.all.length;
+    p.wanted.value = 1;
+    p.frames(3);
+    expect(p.editor.commands.all.length).toBe(before + 1);
+    p.wanted.value = 0;
+    p.frames(3);
+    expect(p.editor.commands.all.length).toBe(before);
+    // What was added last goes first, and one that throws holds up no other.
+    expect(told.join(" ")).toBe("2 1");
+    p.stage.text("x");
+    p.frames(3);
+    expect(all.length).toBe(0);
+    const host = kept as EditorHost | null;
+    expect(host?.over()).toBe(true);
+    expect(host?.edit([{ from: 0, to: 0, text: "y" }], p.document.version)).toBe(false);
+    host?.onEnd(() => told.push("late"));
+    expect(told.at(-1)).toBe("late");
+    p.stage.dispose();
+  });
+  it("lets go of the editor and its document", () => {
+    const weak: WeakRef<CodeDocument>[] = [];
+    const uses: Extension = {
+      id: "uses",
+      setup: (host) => {
+        host.follow((_) => {
+          const _2 = host.text.length;
+        });
+        host.commands([{ id: "uses.it", run: () => host.select(0, 0) }]);
+      },
+    };
+    for (let i = 0; i < 3; i++) {
+      weak.push(opened(uses));
+    }
+    expect(weak.filter((w) => w.deref() !== undefined).length).toBe(0);
+  });
+});
+
+/** A page that was used and is gone, and its document. */
+function opened(extension: Extension): WeakRef<CodeDocument> {
+  const p = new Page([[extension]], "text");
+  p.stage.text("a");
+  p.frames(3);
+  const weak = new WeakRef(p.document);
+  p.stage.dispose();
+  return weak;
+}
+
+describe("what an extension hears", () => {
+  it("comes after the picture, once however much happened, with all changes", () => {
+    const all: Followed[] = [];
+    const p = new Page([[hearing(all)]], "text");
+    p.stage.text("a");
+    p.stage.text("b");
+    p.stage.frame();
+    // The picture with the letters is out, and nobody was called before it.
+    expect(all.length).toBe(0);
+    p.frames(2);
+    expect(all.length).toBe(1);
+    expect(all[0].typed).toBe("ab");
+    expect(all[0].carets).toBe(true);
+    expect(all[0].version - all[0].from).toBe(2);
+    expect(all[0].changes?.length).toBe(2);
+    expect(p.editor.session.undo()).toBe(true);
+    // (With something else in the same picture it isn't what was typed.)
+    p.stage.text("c");
+    p.frames(2);
+    expect(all.length).toBe(2);
+    expect(all[1].from).toBe(all[0].version);
+    expect(all[1].typed).toBe("");
+    p.editor.session.select(1, 2);
+    p.frames(2);
+    expect(all[2].changes?.length).toBe(0);
+    expect(all[2].version).toBe(all[2].from);
+    p.frames(5);
+    expect(all.length).toBe(3);
+    p.stage.dispose();
+  });
+
+  it("comes to each of them, also when the first takes all the time there is", () => {
+    let now: f64 = 0.0;
+    measuring.now = () => now;
+    const heard: string[] = [];
+    const takes = (id: string): Extension => ({
+      id,
+      setup: (host) => host.follow((_) => {
+        heard.push(id);
+        now += 20.0;
+      }),
+    });
+    const p = new Page([[takes("a"), takes("b"), takes("c")]], "some text");
+    heard.length = 0;
+    for (let i: i64 = 0; i < 6; i++) {
+      p.editor.session.select(0, i + 1);
+      p.stage.frame();
+    }
+    // One in each picture, and news in each of them.
+    expect(heard.join("").includes("abc")).toBe(true);
+    p.stage.dispose();
+  });
+
+  it("isn't told to those that are gone, when one before them closes the editor", () => {
+    const heard: string[] = [];
+    let closes = (): void => {};
+    const first: Extension = {
+      id: "first",
+      setup: (host) => host.follow((_) => {
+        heard.push("first");
+        closes();
+      }),
+    };
+    const second: Extension = {
+      id: "second",
+      setup: (host) => host.follow((_) => heard.push("second")),
+    };
+    const p = new Page([[first, second]]);
+    closes = () => p.editor.after.end();
+    p.stage.text("a");
+    p.frames(3);
+    expect(heard.join()).toBe("first");
+    p.stage.dispose();
+  });
+
+  it("waits while a letter has no picture yet, but not for ever", () => {
+    const all: Followed[] = [];
+    const p = new Page([[hearing(all)]]);
+    p.stage.text("a");
+    p.stage.frame();
+    p.stage.text("b");
+    p.stage.frame();
+    expect(all.length).toBe(0);
+    for (let i = 0; i < 4; i++) {
+      p.stage.text("c");
+      p.stage.frame();
+    }
+    expect(all.length).toBe(1);
+    p.stage.dispose();
+  });
+
+  it("says that all is to be read again when more happened than is kept", () => {
+    const all: Followed[] = [];
+    const p = new Page([[hearing(all)]]);
+    for (let i = 0; i < 500; i++) {
+      const _ = p.document.edit([{ from: 0, to: 0, text: "x" }]);
+    }
+    p.frames(3);
+    expect(all.length).toBe(1);
+    expect(all[0].changes === null).toBe(true);
+    p.stage.dispose();
+  });
+
+  it("isn't what it did itself, and that is one step for undo", () => {
+    const [mine, others]: Followed[][] = [[], []];
+    const done: bool[] = [];
+    const adds: Extension = {
+      id: "adds",
+      setup: (host) => {
+        host.follow((what) => {
+          mine.push(what);
+          const { version } = host.text;
+          // (Compared below: what throws in here is caught.)
+          done.push(host.edit([{ from: 0, to: 0, text: "?" }], version - 1));
+          done.push(host.edit([{ from: 0, to: 0, text: "!" }], version));
+        });
+      },
+    };
+    const p = new Page([[adds, hearing(others)]]);
+    p.stage.text("a");
+    p.frames(6);
+    expect(done.join()).toBe("false,true");
+    expect(p.document.text).toBe("!a");
+    expect(mine.length).toBe(1);
+    expect(others.at(-1)?.version).toBe(p.document.version);
+    const authors = others.flatMap((o) => (o.changes ?? []).map((c) => c.author));
+    expect(authors.join()).toBe(",adds");
+    expect(p.editor.session.undo()).toBe(true);
+    expect(p.document.text).toBe("a");
+    p.stage.dispose();
+  });
+
+  it("ends when two of them answer each other for ever", () => {
+    const answers = (id: string): Extension => ({
+      id,
+      setup: (host) => host.follow((_) => {
+        const _2 = host.edit([{ from: 0, to: 0, text: id }], host.text.version);
+      }),
+    });
+    const p = new Page([[answers("l"), answers("r")]]);
+    p.stage.text("a");
+    p.frames(30);
+    const { length } = p.document.text;
+    expect(length > 4 && length < 20).toBe(true);
+    expect(troubleOf("l")?.off).toBe(true);
+    expect(troubleOf("r")?.off).toBe(true);
+    p.frames(5);
+    expect(p.document.text.length).toBe(length);
+    p.stage.dispose();
+  });
+});
+
+describe("what an extension does", () => {
+  it("leaves what an input method composes where it was", () => {
+    let given: EditorHost | null = null;
+    const keeps: Extension = {
+      id: "keeps",
+      setup: (host) => {
+        given = host;
+      },
+    };
+    const p = new Page([[keeps]], "text");
+    p.stage.compose("ni", { start: 2, end: 2 });
+    p.stage.frame();
+    const host = given as EditorHost | null;
+    host?.select(4, 4);
+    p.stage.frame();
+    expect(p.document.text).toBe("nitext");
+    p.stage.dispose();
+  });
+});
+
+describe("a loop", () => {
+  it("isn't made by one in two editors of a document", () => {
+    const heard: i64[] = [0];
+    const adds: Extension = {
+      id: "adds",
+      setup: (host) => host.follow((_) => {
+        heard[0] += 1;
+        const _2 = host.edit([{ from: 0, to: 0, text: "!" }], host.text.version);
+      }),
+    };
+    const [document, all] = [new CodeDocument(""), [adds]];
+    const s = new Stage(300.0, 200.0, 1.0, () => (
+      <view style={{ width: 300.0, height: 200.0 }}>
+        <CodeEditor document={document} extensions={all} autoFocus />
+        <CodeEditor document={document} extensions={all} />
+      </view>
+    ));
+    for (let i = 0; i < 4; i++) {
+      s.frame();
+    }
+    s.text("a");
+    for (let i = 0; i < 30; i++) {
+      s.frame();
+    }
+    // Each of the two answers the letter, and none the other's answer.
+    expect(heard[0]).toBe(2);
+    expect(document.text).toBe("!!a");
+    expect(troubles.peek().length).toBe(0);
+    s.dispose();
+  });
+
+  it("is one too when they only select, and a slow one is told between them", () => {
+    let now: f64 = 0.0;
+    measuring.now = () => now;
+    const selects = (id: string, at: i64): Extension => ({
+      id,
+      setup: (host) => host.follow((_) => host.select(at, at)),
+    });
+    const slow: Extension = {
+      id: "slow",
+      setup: (host) => host.follow((_) => {
+        now += 20.0;
+      }),
+    };
+    const p = new Page([[slow, selects("l", 1), selects("r", 2)]], "text");
+    p.stage.text("a");
+    p.frames(80);
+    expect(troubleOf("l")?.off).toBe(true);
+    expect(troubleOf("r")?.off).toBe(true);
+    expect(troubleOf("slow") === null).toBe(true);
+    p.stage.dispose();
+  });
+
+  it("is one too when they answer late", async () => {
+    const answers = (id: string): Extension => ({
+      id,
+      setup: (host) => host.follow(
+        (_) => host.start(async () => {
+          await sleep(1);
+          const _2 = host.edit([{ from: 0, to: 0, text: id }], host.text.version);
+        }),
+      ),
+    });
+    const p = new Page([[answers("l"), answers("r")]]);
+    p.stage.text("a");
+    const end = performance.now() + 20000.0;
+    while (troubleOf("l") === null && performance.now() < end) {
+      p.frames(1);
+      await sleep(1);
+    }
+    expect(troubleOf("l")?.off).toBe(true);
+    expect(troubleOf("r")?.off).toBe(true);
+    p.stage.dispose();
+  });
+
+  it("is none when one alone goes on, or when the user does it", () => {
+    let given: EditorHost | null = null;
+    const alone: Extension = {
+      id: "alone",
+      setup: (host) => {
+        given = host;
+      },
+    };
+    const told: string[] = [];
+    const p = new Page([[alone, telling("a", told), telling("b", told)]]);
+    const host = given as EditorHost | null;
+    for (let i = 0; i < 30; i++) {
+      const _ = host?.edit([{ from: 0, to: 0, text: "x" }], p.document.version);
+      p.frames(2);
+    }
+    for (let i = 0; i < 15; i++) {
+      expect(p.editor.run("a.shout")).toBe(true);
+      expect(p.editor.run("b.shout")).toBe(true);
+      p.frames(2);
+    }
+    expect(troubles.peek().length).toBe(0);
+    p.stage.dispose();
+  });
+});
+
+describe("an extension that is ill", () => {
+  it("goes from a hidden editor also when it isn't for the language that is shown", () => {
+    let ends: i64 = 0;
+    const json: Extension = {
+      id: "json",
+      languages: ["json"],
+      setup: (host) => host.onEnd(() => {
+        ends += 1;
+      }),
+    };
+    const one = new CodeDocument("{}", { language: "json" });
+    const two = new CodeDocument("two");
+    const [shown, all] = [signal<i64>(0), [json]];
+    const s = new Stage(300.0, 200.0, 1.0, () => (
+      <CodeEditor document={shown.value === 0 ? one : two} keeps={[one, two]} extensions={all} />
+    ));
+    const frames = (): void => {
+      for (let i = 0; i < 4; i++) {
+        s.frame();
+      }
+    };
+    frames();
+    shown.value = 1;
+    frames();
+    expect(ends).toBe(0);
+    switchOff("json", "a test");
+    frames();
+    expect(ends).toBe(1);
+    s.dispose();
+  });
+
+  it("goes from the editors too that aren't shown", () => {
+    const ends: string[] = [];
+    const uses: Extension = {
+      id: "uses",
+      setup: (host) => {
+        const name = host.text.line(0);
+        host.onEnd(() => ends.push(name));
+      },
+    };
+    const [one, two] = [new CodeDocument("one"), new CodeDocument("two")];
+    const [shown, all] = [signal<i64>(0), [uses]];
+    const s = new Stage(300.0, 200.0, 1.0, () => (
+      <CodeEditor
+        document={shown.value === 0 ? one : two}
+        keeps={[one, two]}
+        extensions={all}
+        autoFocus
+      />
+    ));
+    const frames = (): void => {
+      for (let i = 0; i < 4; i++) {
+        s.frame();
+      }
+    };
+    frames();
+    shown.value = 1;
+    frames();
+    expect(ends.length).toBe(0);
+    switchOff("uses", "a test");
+    frames();
+    expect(ends.toSorted().join()).toBe("one,two");
+    s.dispose();
+  });
+
+  it("doesn't take the editor or others down", () => {
     const told: string[] = [];
     const broken: Extension = {
       id: "broken",
-      setup: () => {
+      setup: (host) => {
+        host.onEnd(() => told.push("gone"));
         throw new Error("no");
       },
     };
-    const all = [broken, telling("good", told)];
-    const document = new CodeDocument("text");
-    const s = new Stage(300.0, 200.0, 1.0, () => (
-      <CodeEditor document={document} extensions={all} autoFocus />
-    ));
-    s.frame();
-    s.text("a ");
-    s.frame();
-    expect(document.text).toBe("a text");
-    expect(told.join(" ")).toBe("+good");
-    s.dispose();
-    expect(told.join(" ")).toBe("+good -good");
+    const p = new Page([[broken, telling("good", told)]], "text");
+    p.stage.text("a ");
+    p.frames(2);
+    expect(p.document.text).toBe("a text");
+    expect(told.join(" ")).toBe("gone +good");
+    // It is told of, and may be tried again.
+    expect(troubleOf("broken")?.off).toBe(false);
+    p.stage.dispose();
   });
+
+  it(
+    "is switched off when it throws three times in a row, and set up again when that is asked",
+    () => {
+      let [calls, bad]: [i64, bool] = [0, true];
+      const all: Followed[] = [];
+      const throws: Extension = {
+        id: "throws",
+        setup: (host) => host.follow((_) => {
+          calls += 1;
+          if (bad) {
+            throw new Error("no");
+          }
+        }),
+      };
+      const p = new Page([[throws, hearing(all)]]);
+      for (let i = 0; i < 6; i++) {
+        p.stage.text("x");
+        p.frames(3);
+        // (Once in between it does what it should.)
+        bad = i !== 1;
+      }
+      expect(p.document.text).toBe("xxxxxx");
+      expect(p.editor.session.cursors.first.head).toBe(6);
+      expect(calls).toBe(6);
+      expect(troubleOf("throws")?.off).toBe(true);
+      expect(troubleOf("throws")?.why.includes("no")).toBe(true);
+      expect(all.length).toBe(6);
+      p.stage.text("x");
+      p.frames(3);
+      expect(calls).toBe(6);
+      bad = false;
+      switchOn("throws");
+      p.frames(3);
+      p.stage.text("x");
+      p.frames(3);
+      expect(calls).toBe(7);
+      p.stage.dispose();
+    },
+  );
+
+  it("is counted for each thing it does: a key that works says nothing of what never does", () => {
+    let calls: i64 = 0;
+    const half: Extension = {
+      id: "half",
+      setup: (host) => {
+        host.commands([
+          { id: "half.do", keys: [{ keys: "mod+j" }], when: () => true, run: () => {} },
+        ]);
+        host.follow((_) => {
+          calls += 1;
+          throw new Error("no");
+        });
+      },
+    };
+    const p = new Page([[half]]);
+    for (let i = 0; i < 6; i++) {
+      p.stage.text("x");
+      p.frames(3);
+      expect(p.editor.run("half.do")).toBe(calls < 3);
+    }
+    expect(calls).toBe(3);
+    expect(troubleOf("half")?.off).toBe(true);
+    p.stage.dispose();
+  });
+
+  it("may fail in what it began and waits for, and the app goes on", async () => {
+    let begun: i64 = 0;
+    const waits: Extension = {
+      id: "waits",
+      setup: (host) => host.follow((_) => {
+        host.start(async () => {
+          begun += 1;
+          await sleep(1);
+          throw new Error("too late");
+        });
+      }),
+    };
+    const p = new Page([[waits]]);
+    const end = performance.now() + 20000.0;
+    while (troubleOf("waits") === null && performance.now() < end) {
+      p.stage.text("x");
+      p.frames(3);
+      await sleep(2);
+    }
+    expect(troubleOf("waits")?.off).toBe(true);
+    expect(begun >= 3).toBe(true);
+    p.stage.dispose();
+  });
+
+  it(
+    "is named when it is slow, and switched off only when it is far too slow again and again",
+    () => {
+      let [now, takes]: [f64, f64] = [0.0, 20.0];
+      measuring.now = () => now;
+      [extensionLimits.named, extensionLimits.off] = [8.0, 100.0];
+      const slow: Extension = {
+        id: "slow",
+        setup: (host) => host.follow((_) => {
+          now += takes;
+        }),
+      };
+      const p = new Page([[slow]]);
+      const type = (times: i64, apart: f64): void => {
+        for (let i: i64 = 0; i < times; i++) {
+          p.stage.text("x");
+          p.frames(3);
+          now += apart;
+        }
+      };
+      // Now and then is nothing: a busy computer does that.
+      type(2, 10.0);
+      now += 11000.0;
+      type(1, 10.0);
+      expect(troubleOf("slow") === null).toBe(true);
+      type(2, 10.0);
+      expect(troubleOf("slow")?.off).toBe(false);
+      expect(troubleOf("slow")?.why).toBe("it holds up the window, for 20 ms at last");
+      // A minute without a slow one, and it is forgotten.
+      takes = 1.0;
+      type(3, 25000.0);
+      expect(troubleOf("slow") === null).toBe(false);
+      type(1, 10.0);
+      expect(troubleOf("slow") === null).toBe(true);
+      takes = 150.0;
+      type(4, 6000.0);
+      expect(troubleOf("slow")?.off ?? false).toBe(false);
+      now += 20000.0;
+      // Two that count, and one during which the computer slept.
+      type(2, 10.0);
+      takes = 1.0e6;
+      type(1, 10.0);
+      expect(troubleOf("slow")?.off ?? false).toBe(false);
+      takes = 150.0;
+      // Two that count, and one while nobody works in the window.
+      type(2, 10.0);
+      p.stage.active = false;
+      const _ = p.document.edit([{ from: 0, to: 0, text: "y" }]);
+      const before = now;
+      p.frames(3);
+      expect(now - before).toBe(150.0);
+      p.stage.active = true;
+      p.frames(3);
+      expect(troubleOf("slow")?.off ?? false).toBe(false);
+      type(1, 10.0);
+      expect(troubleOf("slow")?.off).toBe(true);
+      p.stage.dispose();
+    },
+  );
 });

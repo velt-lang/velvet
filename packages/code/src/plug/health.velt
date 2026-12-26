@@ -1,0 +1,158 @@
+// code: how extensions do: what each of them throws is caught here, and how long each call takes is measured. One that throws again
+// and again, or holds up the window for long, is switched off; one that is slow is only named. `troubles` has them for an app to show.
+
+import { signal, Signal } from "velvet-core";
+
+export type Trouble = {
+  /** The extension's. */
+  readonly id: string;
+  /** What is wrong, for who uses the app. */
+  readonly why: string;
+  /** It is switched off until `switchOn`. */
+  readonly off: bool;
+};
+
+/** One for each extension at most, in the order in which they came. */
+export const troubles: Signal<Trouble[]> = signal<Trouble[]>([]);
+
+/**
+ * In ms. An extension of which three calls within ten seconds took longer than `named` is told of, and longer than `off` it is switched
+ * off. Infinity: never, as in a debug build, where all is slow. A program can't find out by itself whether it is one:
+ * `VELVET_PATIENT=1` says so.
+ */
+export const extensionLimits: { named: f64; off: f64 } =
+  process.env.VELVET_PATIENT === "1"
+    ? { named: Infinity, off: Infinity }
+    : { named: 8.0, off: 100.0 };
+
+/** The clock that calls are measured by, in ms (tests have their own). */
+export const measuring: { now: () => f64 } = { now: () => performance.now() };
+
+/** So often in a row one may throw, and so often be too slow within `WHILE` ms. */
+const MOST: i64 = 3;
+const WHILE: f64 = 10000.0;
+/** After so long without a slow call (ms) one isn't named any more. */
+const FINE: f64 = 60000.0;
+/** Nobody works for so long (ms): the computer slept meanwhile. */
+const SLEPT: f64 = 60000.0;
+
+class Health {
+  /** In a row, by what was called: one thing that works says nothing of another that never does. */
+  readonly throws: Map<string, i64> = new Map<string, i64>();
+  /** When its calls were slow, and when far too slow. */
+  slow: f64[] = [];
+  stuck: f64[] = [];
+  /** It is told of for being slow, and nothing worse. */
+  named: bool = false;
+}
+
+const all: Map<string, Health> = new Map<string, Health>();
+
+function healthOf(id: string): Health {
+  const have = all.get(id);
+  if (have !== undefined) {
+    return have;
+  }
+  const made = new Health();
+  all.set(id, made);
+  return made;
+}
+
+function tell(id: string, why: string, off: bool): void {
+  const was = troubles.peek().find((t) => t.id === id);
+  if (was === undefined || (off && !was.off)) {
+    troubles.value = [...troubles.peek().filter((t) => t.id !== id), { id, why, off }];
+  }
+}
+
+/** Whether it is switched off. (In a render: that is drawn again when it changes.) */
+export function isOff(id: string): bool {
+  return troubles.value.some((t) => t.id === id && t.off);
+}
+
+export function switchOff(id: string, why: string): void {
+  tell(id, why, true);
+}
+
+/** Its troubles are forgotten; where it was switched off it is set up again. */
+export function switchOn(id: string): void {
+  const _ = all.delete(id);
+  if (troubles.peek().some((t) => t.id === id)) {
+    troubles.value = troubles.peek().filter((t) => t.id !== id);
+  }
+}
+
+function threw(id: string, what: string, e: unknown): void {
+  console.error(`The extension ${id} failed: ${e}`);
+  const h = healthOf(id);
+  const times = (h.throws.get(what) ?? 0) + 1;
+  h.throws.set(what, times);
+  if (times >= MOST) {
+    switchOff(id, `it failed ${MOST} times in a row: ${e}`);
+  } else if (what === "setup") {
+    // (It adds nothing to that editor. Switched off and on again it gets another chance.)
+    tell(id, `it couldn't begin: ${e}`, false);
+  }
+}
+
+/** Those of the last while, and one more. */
+function more(all: readonly f64[], at: f64): f64[] {
+  return [...all.filter((a) => at - a < WHILE), at];
+}
+
+function took(id: string, start: f64, ms: f64): void {
+  if (ms > SLEPT) {
+    return;
+  }
+  if (ms <= extensionLimits.named) {
+    const h = all.get(id);
+    if (h !== undefined && h.named && start - (h.slow.at(-1) ?? 0.0) > FINE) {
+      h.named = false;
+      const off = isOff(id);
+      troubles.value = troubles.peek().filter((t) => t.id !== id || off);
+    }
+    return;
+  }
+  const h = healthOf(id);
+  h.slow = more(h.slow, start);
+  if (h.slow.length >= MOST) {
+    tell(id, `it holds up the window, for ${Math.round(ms)} ms at last`, false);
+    h.named = true;
+  }
+  if (ms >= extensionLimits.off) {
+    h.stuck = more(h.stuck, start);
+    if (h.stuck.length >= MOST) {
+      switchOff(id, `it held up the window ${MOST} times, for ${Math.round(ms)} ms at last`);
+    }
+  }
+}
+
+/**
+ * Calls something of extension `id`. False: it threw. `what`: which of its functions, for the count. `used`: the user is in the
+ * window, so that its time counts.
+ */
+export function guarded(id: string, what: string, used: bool, work: () => void): bool {
+  const start = measuring.now();
+  let fine = true;
+  try {
+    work();
+    const _ = all.get(id)?.throws.delete(what);
+  } catch (e) {
+    fine = false;
+    threw(id, what, e);
+  }
+  if (used) {
+    took(id, start, measuring.now() - start);
+  }
+  return fine;
+}
+
+/** The same for what goes on by itself: a promise that fails with nobody to catch it would end the app. */
+export async function guardedWork(id: string, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+    const _ = all.get(id)?.throws.delete("start");
+  } catch (e) {
+    threw(id, "start", e);
+  }
+}

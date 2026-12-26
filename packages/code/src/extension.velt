@@ -1,31 +1,30 @@
-// code: `Extension`, what somebody adds to an editor: commands and keys, marks, folds, what follows the carets. It is given the
-// `Editor`, as an app is, and gives back what takes all of it away again.
+// code: `Extension`, what somebody adds to an editor: commands and keys, and what follows the text and the carets. It is given an
+// `EditorHost`, which takes all of it away again.
 
+import { untrack } from "velvet-core";
 import { Editor } from "./editor";
+import { guarded, isOff } from "./plug/health";
+import { EditorHost, Hosting } from "./plug/host";
 
 export type Extension = {
   /** Its name for all others, as "velvet.power-mode": of two with the same one the first counts. */
   readonly id: string;
-  /** Once for each editor, and again for one with another document. What it gives is called when that ends. */
-  readonly setup: (editor: Editor) => () => void;
+  /** For documents in these languages only, by their ids; in all without it. */
+  readonly languages?: readonly string[];
+  /**
+   * Once for each editor, after its first picture, and again for one with another document. What it adds through `host` goes by itself.
+   * One that throws adds nothing.
+   */
+  readonly setup: (host: EditorHost) => void;
 };
 
 class Running {
   readonly extension: Extension;
-  readonly stop: () => void;
+  readonly host: Hosting;
 
-  constructor(extension: Extension, stop: () => void) {
+  constructor(extension: Extension, host: Hosting) {
     this.extension = extension;
-    this.stop = stop;
-  }
-}
-
-/** One that throws takes neither the editor nor the others with it. */
-function guarded(id: string, work: () => void): void {
-  try {
-    work();
-  } catch (e) {
-    console.error(`The extension ${id} failed: ${e}`);
+    this.host = host;
   }
 }
 
@@ -33,24 +32,48 @@ function guarded(id: string, work: () => void): void {
 export class Extensions {
   #running: Running[] = [];
 
-  /** Sets up those that weren't there, in their order, and stops those that are no longer wanted. */
+  /** Sets up those that weren't there, in their order, and stops those that are no longer wanted, or switched off. */
   follow(editor: Editor, wanted: readonly Extension[]): void {
+    if (wanted.length === 0 && this.#running.length === 0) {
+      return;
+    }
+    const { language } = editor.document;
+    // (Each is asked whether it is off, also one for another language: it may be in a tab that isn't shown, which this render trims.)
+    const fits = wanted.filter((e) => !isOff(e.id) && (e.languages?.includes(language) ?? true));
     const kept: Running[] = [];
     for (const r of this.#running) {
-      if (wanted.includes(r.extension)) {
+      if (fits.includes(r.extension)) {
         kept.push(r);
       } else {
-        guarded(r.extension.id, r.stop);
+        // (What it reads at its end is nothing that this render depends on.)
+        untrack(() => r.host.end());
       }
     }
     this.#running = kept;
-    for (const extension of wanted) {
-      if (!this.#running.some((r) => r.extension.id === extension.id)) {
-        let stop = (): void => {};
-        guarded(extension.id, () => {
-          stop = extension.setup(editor);
+    for (const extension of fits) {
+      const { id, setup } = extension;
+      if (!this.#running.some((r) => r.extension.id === id)) {
+        const host = new Hosting(id, editor);
+        this.#running.push(new Running(extension, host));
+        editor.after.soon(() => {
+          const given = host.host;
+          if (given !== null && !guarded(id, "setup", editor.view.focused, () => setup(given))) {
+            host.end();
+          }
         });
-        this.#running.push(new Running(extension, stop));
+      }
+    }
+  }
+
+  /** Ends those that aren't wanted any more or were switched off: for an editor that isn't shown now. */
+  trim(wanted: readonly Extension[]): void {
+    const gone = this.#running.filter(
+      (r) => !wanted.includes(r.extension) || isOff(r.extension.id),
+    );
+    if (gone.length > 0) {
+      this.#running = this.#running.filter((r) => !gone.includes(r));
+      for (const r of gone) {
+        r.host.end();
       }
     }
   }
@@ -60,7 +83,7 @@ export class Extensions {
     const all = this.#running.toReversed();
     this.#running = [];
     for (const r of all) {
-      guarded(r.extension.id, r.stop);
+      r.host.end();
     }
   }
 }

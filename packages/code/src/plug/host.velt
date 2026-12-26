@@ -1,0 +1,154 @@
+// code: `EditorHost`, what an extension is given of an editor. All that it adds goes through this, and goes again with it.
+
+import { Command, KeyChoice } from "../commands/command";
+import { fromOf, toOf } from "../edit/cursors";
+import { Editor } from "../editor";
+import { Edit } from "../text/change";
+import { guarded, guardedWork } from "./health";
+import { ReadText } from "./read-text";
+import { Followed } from "./recent";
+
+/** From one place in the text to another. */
+export struct Selected {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/** What an extension can do by name, and by which keys. */
+export type EditorCommand = {
+  /** With the extension's name before it: "power-mode.toggle". */
+  readonly id: string;
+  /** For a palette; without one it isn't listed. */
+  readonly title?: string;
+  readonly keys?: readonly KeyChoice[];
+  /** Whether it can be done now (always). A key goes on to others when it can't. */
+  readonly when?: () => bool;
+  readonly run: () => void;
+};
+
+/**
+ * Keep nothing of it after its end (`onEnd`, `over`): it would keep the document too.
+ *
+ * (An object of functions and no class: the compiler refuses `host.follow(() => host.edit(…))` where `follow` is a method.)
+ */
+export type EditorHost = {
+  /** To read only. */
+  readonly text: ReadText;
+  /** What the main caret selects; the same place twice: nothing. */
+  readonly chosen: () => Selected;
+  /**
+   * Makes edits at once, as a step of their own that undo takes back. False, and nothing is done: the text is another than at `version`,
+   * or nobody may write in it.
+   */
+  readonly edit: (edits: readonly Edit[], version: i64) => bool;
+  /** Selects that, and brings it into view. */
+  readonly select: (from: i64, to: i64) => void;
+  /**
+   * Calls `told` when the text is another or the carets are elsewhere: after the picture that shows it, once however much happened. Not
+   * for what this extension did alone.
+   */
+  readonly follow: (told: (what: Followed) => void) => void;
+  /** Commands and their keys: they take a key from the editor's own, and later ones from earlier ones. */
+  readonly commands: (all: readonly EditorCommand[]) => void;
+  /**
+   * Begins something that takes its time. What it throws is caught, as everywhere. **Never leave a promise of your own to itself**: one
+   * that fails with nobody to catch it ends the whole app, and nothing here can hinder that.
+   */
+  readonly start: (work: () => Promise<void>) => void;
+  /** Called when the extension goes, or the editor. At once, if that was already: it may have waited for something in its setup. */
+  readonly onEnd: (undo: () => void) => void;
+  /** It is gone: what waited for something needn't go on. */
+  readonly over: () => bool;
+};
+
+/** (The editor's own.) An extension that was given its host. */
+export class Hosting {
+  /** Null at its end: its functions hold this, and a ring through functions would stay for ever, with the document. */
+  host: EditorHost | null;
+  readonly #id: string;
+  readonly #editor: Editor;
+  #undo: (() => void)[] = [];
+  #over: bool = false;
+
+  constructor(id: string, editor: Editor) {
+    this.#id = id;
+    this.#editor = editor;
+    const { after, document, session, typing, view } = editor;
+    this.host = {
+      text: document,
+      chosen: () => {
+        const { first } = session.cursors;
+        return { from: fromOf(first), to: toOf(first) };
+      },
+      edit: (edits, version) =>
+        !this.#over &&
+        version === document.version &&
+        document.authors.as(id, () => session.edit(edits)),
+      select: (from, to) => {
+        if (!this.#over) {
+          // (What an input method composes is text first: its place would be lost.)
+          typing.finish();
+          const was = session.cursors;
+          const _ = document.authors.as(id, () => {
+            session.select(from, to);
+            return !session.cursors.same(was);
+          });
+          view.reveal();
+        }
+      },
+      follow: (told) => this.#onEnd(after.follow(id, told)),
+      commands: (all) => this.#commands(all),
+      start: (work) => {
+        const _ = guardedWork(id, work);
+      },
+      onEnd: (undo) => this.#onEnd(undo),
+      over: () => this.#over,
+    };
+  }
+
+  #commands(all: readonly EditorCommand[]): void {
+    const id = this.#id;
+    const { document, view } = this.#editor;
+    const own = all.map((c): Command<Editor> => {
+      const { run, when } = c;
+      return {
+        id: c.id,
+        title: c.title,
+        keys: c.keys,
+        when: (_) => {
+          let can = true;
+          const fine =
+            when === undefined ||
+            guarded(id, `when ${c.id}`, view.focused, () => {
+              can = when();
+            });
+          return fine && can;
+        },
+        run: (_) => {
+          document.authors.acts();
+          return guarded(id, `run ${c.id}`, view.focused, run);
+        },
+      };
+    });
+    this.#onEnd(this.#editor.commands.add(own));
+  }
+
+  #onEnd(undo: () => void): void {
+    if (this.#over) {
+      const _ = guarded(this.#id, "end", false, undo);
+    } else {
+      this.#undo.push(undo);
+    }
+  }
+
+  /** What was added last goes first. */
+  end(): void {
+    this.#over = true;
+    this.host = null;
+    const all = this.#undo.toReversed();
+    this.#undo = [];
+    for (const undo of all) {
+      const _ = guarded(this.#id, "end", false, undo);
+    }
+  }
+}
