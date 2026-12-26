@@ -338,7 +338,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
 
   ```ts
   book.own = JSON.parseValue(`{ "seconds": ${game.seconds} }`);
-  level.keep();
+  level.keep();                            // or level.saving(0.5) in each picture until it is true
   await saveBook("saves/first.book", level.book);
 
   const { book, fresh, older, trouble } = await readBook("saves/first.book", { kinds });
@@ -385,10 +385,18 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
   - `restore(link)`: as the level says, whatever has become of the thing. `remove` and `restore` are the two that forget.
   - `remove` notes the time in `left`, so that a bush can bear again: the game looks at `book.left(bush)` and restores it. What is sown on
     a thing goes and comes with it. When it is the line itself that sows, each cell follows when it comes the next time.
-  - `level.keep()` goes through all that stands there in one picture: 180 to 240 ms for 20,000 things whose kinds have `keep` (Linux,
-    release by Cranelift). For a game that saves by itself it is to go cell by cell, a piece of its own.
+  - `level.keep()` goes through all that stands there in one picture: 60 ms for 5,000 things whose kinds have `keep`, 210 for 20,000. For a
+    game that saves by itself there is `level.saving(0.5)`, called in each picture until it says true: half a millisecond each time, 5,000
+    things in 120 pictures, none held up for more than 0.9 ms. Each thing is in the book as it was in one of these pictures. Then the
+    book's text is made in one go, 9 ms for 5,000 entries (`packages/levels/bench/keep.velt`, Linux, release by Cranelift, a shared machine).
+  - A kind that stands once for all cells isn't asked while it takes some more or lets some go: `saving` takes others first, and makes it whole
+    when for thirty pictures nothing else was left; `keep` does it at once. It ends however one goes: 6,100 things, half of them stones that
+    are whole only after three slices, take 150 pictures while one stands, 160 at 5 m/s and 300 at 30 m/s.
+  - What belongs together may be torn apart over pictures: a sword that goes from one chest into another is in both, or in none. A game that
+    moves it writes both by hand in the same moment, `book.set(chest, "has", …)`, which counts over what a thing says of itself; or it
+    calls `keep`.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
-  - **Not yet:** `keep` over several pictures; entries of sown things, `at` and its companions, `added`.
+  - **Not yet:** entries of sown things, `at` and its companions, `added`.
 
 ### The book's form
 
