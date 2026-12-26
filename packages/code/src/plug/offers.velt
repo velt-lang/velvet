@@ -26,13 +26,16 @@ class Teller {
   readonly signs: string;
   readonly strings: bool;
   items: readonly Offer[] = [];
-  /** Where what each takes the place of begins, as the text is now, and how far behind the caret it goes. */
+  /**
+   * Where what each takes the place of begins, as the text is now, and how far behind the caret it goes. Below 0 the caret went past its
+   * end: then it goes to the caret. A beginning of -1: that was deleted, and the offer is none any more.
+   */
   from: i64[] = [];
   behind: i64[] = [];
   /** The `also` of each, moved along. */
   also: (readonly Edit[])[] = [];
-  /** Some have one. */
-  hasAlso: bool = false;
+  /** Some have one, or begin further on in the word than that does: so any letter may move them. */
+  isLoose: bool = false;
   /** It was asked about this word. */
   asked: bool = false;
   /** Its answer is good for the letters of then only. */
@@ -49,7 +52,7 @@ class Teller {
     this.from = [];
     this.behind = [];
     this.also = [];
-    this.hasAlso = false;
+    this.isLoose = false;
     this.passing = false;
   }
 }
@@ -103,6 +106,8 @@ export class Offers {
   #head: i64 = -1;
   /** A sign had them asked: with the first letter after it come those who didn't name it. */
   #sign: bool = false;
+  /** Somebody asked by the key: that holds in a comment too, for as long as the list goes on. */
+  #byKey: bool = false;
   /** Why they are asked after the picture; "": they aren't. */
   #due: "" | "word" | "sign" | "key" | "passing" = "";
   /** The user went to another row than the first. */
@@ -195,7 +200,7 @@ export class Offers {
       deltas[0].from >= this.#from &&
       deltas[0].to <= this.#head &&
       (this.#typed || deltas[0].from > this.#from || deltas[0].text === "") &&
-      !this.#tellers.some((t) => t.hasAlso);
+      !this.#tellers.some((t) => t.isLoose);
   }
 
   #along(deltas: readonly Delta[]): void {
@@ -206,9 +211,11 @@ export class Offers {
     this.#head = moved(old, deltas, true);
     for (const t of this.#tellers) {
       for (let i: i64 = 0; i < (t.items.length as i64); i++) {
-        t.from[i] = t.from[i] === was ? this.#from : moved(t.from[i], deltas, false);
+        const from = t.from[i];
+        const isGone = from < 0 || (from > was && deltas.some((d) => d.from < from && d.to >= from));
+        t.from[i] = isGone ? -1 : from === was ? this.#from : moved(from, deltas, false);
         const { behind } = t;
-        behind[i] = behind[i] === 0 ? 0 : least(moved(old + behind[i], deltas, true) - this.#head);
+        behind[i] = moved(old + behind[i], deltas, true) - this.#head;
         if (t.also[i].length > 0) {
           t.also[i] = t.also[i].map(
             ({ from, text, to }) => ({ from: moved(from, deltas, false), to: moved(to, deltas, false), text }),
@@ -258,7 +265,7 @@ export class Offers {
   #went(by: i64): void {
     for (const { behind } of this.#tellers) {
       for (let i: i64 = 0; i < (behind.length as i64); i++) {
-        behind[i] = least(behind[i] - by);
+        behind[i] -= by;
       }
     }
   }
@@ -359,10 +366,11 @@ export class Offers {
       this.close();
       return;
     }
+    this.#byKey = this.#byKey || why === "key";
     const rest = this.#rest();
     this.#sign = why === "sign" || (this.#sign && !rest);
     const kind = this.#from > 0 || head > 0 ? this.#view.lines.paints?.inside(head > 0 ? head - 1 : 0) ?? null : null;
-    if (!this.#isAlike(head - this.#from) || (why !== "key" && kind === "comment")) {
+    if (!this.#isAlike(head - this.#from) || (!this.#byKey && kind === "comment")) {
       this.close();
       return;
     }
@@ -408,6 +416,7 @@ export class Offers {
     this.#head = -1;
     this.#due = "";
     this.#sign = false;
+    this.#byKey = false;
     [this.#picked, this.#stale] = [false, false];
     this.#round.callOff();
     for (const t of this.#tellers) {
@@ -443,9 +452,11 @@ export class Offers {
         wrong = "an offer whose place isn't at the caret";
         continue;
       }
-      let also: readonly Edit[] = o.also ?? [];
-      // (Without a letter there it would be open which of the two goes first.)
-      const isIn = (e: Edit): bool => e.from <= to && (e.to > from || (e.to === from && from === to));
+      // (The document has one newline for "\r\n".)
+      let also: readonly Edit[] = (o.also ?? []).map(
+        ({ from: a, text, to: b }) => ({ from: a, to: b, text: text.replaceAll("\r\n", "\n") }),
+      );
+      const isIn = (e: Edit): bool => e.from <= to && e.to > from;
       if (also.some(isIn)) {
         wrong = "an offer with an edit at its own place";
         also = also.filter((e) => !isIn(e));
@@ -458,9 +469,9 @@ export class Offers {
       }
       items.push(o);
       teller.from.push(isWord ? this.#from : from);
-      teller.behind.push(least(to - this.#head));
+      teller.behind.push(to - this.#head);
       teller.also.push(also);
-      teller.hasAlso = teller.hasAlso || also.length > 0;
+      teller.isLoose = teller.isLoose || also.length > 0 || (!isWord && from > this.#from);
     }
     teller.items = items;
     this.#refresh(true);
@@ -488,9 +499,13 @@ export class Offers {
       // (Mostly they are all about the same word.)
       let [start, letters]: [i64, string] = [-1, ""];
       for (let i: i64 = 0; i < (t.items.length as i64); i++) {
+        if (t.from[i] < 0 || t.from[i] > head) {
+          // (Its beginning is gone, or the caret went before that.)
+          continue;
+        }
         if (t.from[i] !== start) {
           start = t.from[i];
-          letters = start <= head ? document.slice(start, head) : "";
+          letters = document.slice(start, head);
         }
         const { filter, label } = t.items[i];
         const m = fuzzy(letters, filter ?? label);
@@ -572,7 +587,7 @@ export class Offers {
     }
     const { offer, teller, index } = r;
     const { document, cursors } = this.#view.session;
-    const there = document.slice(teller.from[index], cursors.first.head + teller.behind[index]);
+    const there = document.slice(teller.from[index], cursors.first.head + least(teller.behind[index]));
     return (offer.snippet ?? false) || teller.also[index].length > 0 || (offer.text ?? offer.label) !== there;
   }
 
@@ -583,7 +598,7 @@ export class Offers {
       return;
     }
     const { offer, teller, index } = r;
-    const [from, behind, also] = [teller.from[index], teller.behind[index], teller.also[index]];
+    const [from, behind, also] = [teller.from[index], least(teller.behind[index]), teller.also[index]];
     const [document, session] = [this.#document, this.#view.session];
     const { head } = session.cursors.first;
     const word = head - this.#from;
@@ -594,7 +609,7 @@ export class Offers {
       document.authors.acts();
       document.together(() => {
         if (also.length > 0) {
-          const _ = session.edit(also);
+          const _ = session.editBefore(also);
         }
         done = puts(offer.text ?? offer.label, offer.snippet ?? false, head - from, behind, word);
       });

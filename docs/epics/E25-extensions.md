@@ -430,7 +430,7 @@ of them shows a sign of waiting.
   anew it is the one of the same extension with the same label, detail and text.
 - Escape before anything is shown calls it off, and still does what it otherwise does.
 - An offer whose place isn't at the caret is left out; one with an edit in its own place, or right behind it, is taken
-  without that edit (one may end where the word begins: an import before a file's first word). Both are faults. Who
+  without that edit (one may end where the place begins, and goes before it: an import in a file that is empty yet). Both are faults. Who
   throws, or is switched off, takes its rows along, and the others' stay.
 
 **Taking one**: Enter and Tab, before a snippet's stops. What is taken is always one that fits the text as it is, however fast the key
