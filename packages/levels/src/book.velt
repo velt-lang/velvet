@@ -1,16 +1,13 @@
 // levels: `Book`, what of a level is other than its file says, thing by thing: a door that was opened, a tree that is gone. Its form is in
 // docs/epics/E26-levels.md, section 5: games are saved with it, so its words stay what they are.
 
-import { Entry, placed } from "./book-entry";
+import { ALL, Entry, placed } from "./book-entry";
 import { isId } from "./file-parts";
 import { valueOf } from "./object-text";
 import { Link } from "./things";
 import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
 
 const VERSION: f64 = 1.0;
-
-/** (This package's own.) In place of the name of a value: all of them. */
-export const ALL: string = "";
 
 /**
  * How large a book may be: far beyond what a level may be, as whoever plays has made it, and nothing in it may be refused when it is read
@@ -52,6 +49,9 @@ export class Book {
   /** Entries that can't be read, to the letter: a newer program may know them. */
   readonly #unread: Map<string, string> = new Map();
   readonly #most: i64;
+  /** What an open level knows: of which kind the thing `id` is, "" where nobody can say; and the time. */
+  #kindOf: (id: string) => string = (_) => "";
+  #clock: (() => f64) | null = null;
   readonly #limits: BookLimits;
 
   constructor(limits: BookLimits = BOOK_LIMITS, most: i64 = SEEN) {
@@ -123,7 +123,8 @@ export class Book {
 
   /** Whether the thing is gone for good. */
   gone(link: Link): bool {
-    return link != null && (this.#things.get(link)?.gone ?? false);
+    const entry = link == null ? null : this.#things.get(link) ?? null;
+    return link != null && entry != null && entry.gone && !this.#stranger(link, entry);
   }
 
   /** What is written of the value `name` of a thing; null: nothing, so that the level's counts. */
@@ -139,7 +140,8 @@ export class Book {
 
   /**
    * Writes the value `name` of a thing, wherever that is: when it is far away it has it as soon as it comes, and when it is there, in the next
-   * picture. Of one that is gone nothing is written. Throws for a value that can't be written, such as NaN.
+   * pictures, within the budget. Of one that is gone nothing is written. Throws for a value that can't be written, such as NaN. What was
+   * written of the thing by another version of its kind isn't mixed with this: then nothing is written, and that is told in `wrong`.
    */
   set<T>(link: Link, name: string, value: T): void {
     if (link == null) {
@@ -147,31 +149,42 @@ export class Book {
     }
     checked(link);
     const json = JSON.stringify(value);
-    if (typeof value === "number" && json === "null") {
-      throw new LevelError(`"${short(name)}" of ${short(link)} can't be written: it is ${value}`);
+    if (!same<T>(value, json)) {
+      throw new LevelError(
+        `"${short(name)}" of ${short(link)} can't be written: it has a number that is none`,
+      );
     }
     if (json.length > this.#limits.value) {
       throw new LevelError(
         `"${short(name)}" of ${short(link)} has ${json.length} letters: ${this.#limits.value} may be`,
       );
     }
-    if (!this.gone(link)) {
+    if (!this.gone(link) && this.#opens(link)) {
       this.change(link, (e) => {
+        const _ = e.since.add(name);
+        e.of = this.#kindOf(link) === "" ? e.of : this.#kindOf(link);
         e.set.set(name, json);
       });
       this.#touch(link, name);
     }
   }
 
-  /** The thing is gone for good, and what hangs on it with it. One that the player had put there leaves nothing behind. */
+  /** The thing is gone for good from this moment on (`left`), and what hangs on it with it. One that the player had put there leaves nothing behind. */
   remove(link: Link): void {
     if (link == null || this.#added.delete(link)) {
       return;
     }
     if (!this.gone(link)) {
       checked(link);
+      if (!this.#opens(link)) {
+        return;
+      }
+      const clock = this.#clock;
       this.change(link, (e) => {
+        const _ = e.since.add(ALL);
+        e.of = this.#kindOf(link) === "" ? e.of : this.#kindOf(link);
         e.gone = true;
+        e.left = clock == null ? e.left : clock();
         e.set.clear();
       });
       this.#touch(link, ALL);
@@ -187,6 +200,34 @@ export class Book {
     }
   }
 
+  /** (This package's own.) A level is open that knows these. */
+  attach(kindOf: (id: string) => string, clock: () => f64): void {
+    [this.#kindOf, this.#clock] = [kindOf, clock];
+  }
+
+  /** Whether `entry` is of another kind than the thing that is there now. */
+  #stranger(id: string, entry: Entry): bool {
+    const kind = this.#kindOf(id);
+    return kind !== "" && entry.of !== "" && entry.of !== kind;
+  }
+
+  /** Makes the entry of `id` one of the kind that it is now; false, and told, when what it has is of another version. */
+  #opens(id: string): bool {
+    const entry = this.#things.get(id);
+    if (entry != null && this.#stranger(id, entry)) {
+      this.change(id, (e) => e.become(this.#kindOf(id)));
+    }
+    const known = this.#kindOf(id);
+    const kind = known === "" ? this.#things.get(id)?.of ?? "" : known;
+    const version = this.versionOf(kind);
+    if (version === 1) {
+      return true;
+    }
+    const says = `is of version ${version} of "${short(kind)}", and this program writes 1: nothing is written of it`;
+    this.#wrong.add(new Wrong("book", 0, short(id), "", says));
+    return false;
+  }
+
   /** (This package's own.) What is written of `id`. */
   of(id: string): Entry | null {
     return this.#things.get(id) ?? null;
@@ -195,7 +236,9 @@ export class Book {
   /** (This package's own.) Changes the entry of `id` without a word to anybody; one with nothing in it is none. */
   change(id: string, how: (entry: Entry) => void): void {
     const old = this.#things.get(id);
-    if (old == null && this.#things.size >= this.#limits.things) {
+    if (
+      old == null && this.#things.size + this.#unread.size + this.#added.size >= this.#limits.things
+    ) {
       throw new LevelError(`a book of ${this.#limits.things} things: more can't be`);
     }
     const entry = old ?? new Entry();
@@ -306,6 +349,19 @@ export class Book {
 
 function inOrder<T>(map: ReadonlyMap<string, T>): [string, T][] {
   return [...map].toSorted((a, b) => (a[0] < b[0] ? -1.0 : a[0] > b[0] ? 1.0 : 0.0));
+}
+
+/** Whether `json` can be read as what it was written of: NaN and what has no end are written as null. */
+function same<T>(value: T, json: string): bool {
+  if (typeof value === "number" && json === "null") {
+    return false;
+  }
+  try {
+    const _ = JSON.parse<T>(json);
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function checked(id: string): void {

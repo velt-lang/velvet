@@ -14,9 +14,9 @@ import { Chance } from "./chance";
 const SLICE: Budget = { make: 0.0, release: 0.0 };
 const ALL: Budget = { make: Infinity, release: Infinity };
 
-type State = { open: bool; hits: f64; wide: f64; high: f64; list: f64[] };
+type State = { m: string; open: bool; hits: f64; wide: f64; high: f64; list: f64[] };
 
-const PLAIN: State = { open: false, hits: 0.0, wide: 1.0, high: 1.0, list: [] };
+const PLAIN: State = { m: "", open: false, hits: 0.0, wide: 1.0, high: 1.0, list: [] };
 
 /** One thing of the game, that changes while it stands there. */
 class Unit {
@@ -138,10 +138,11 @@ class Some extends Placed {
 
 function unitsOf(all: Things<State>): Unit[] {
   const units: Unit[] = [];
-  const { open, hits, wide, high, list } = all.values;
+  const { m, open, hits, wide, high, list } = all.values;
   for (let i: i64 = 0; i < all.count; i++) {
     const { at, rotation, scale } = all.place(i);
     const values = {
+      m: m[i],
       open: open[i],
       hits: hits[i],
       wide: wide[i],
@@ -176,6 +177,11 @@ const KINDS: readonly Kind<Town>[] = [
       one.town.changed++;
       return true;
     },
+  }),
+  kind("sign", PLAIN, {
+    needs: (v) => (v.m === "" ? [] : [v.m]),
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
   }),
   // Nothing of it stays by itself.
   kind("post", PLAIN, { make: (town: Town, t) => new One(town, new Unit(t)) }),
@@ -348,6 +354,132 @@ describe("what stays", () => {
     }
   });
 
+  it("asks for what only the book's value needs, or what comes back", async () => {
+    const town = new Town();
+    const asked: string[] = [];
+    const waiting: (() => void)[] = [];
+    const need = (name: string): Promise<void> => {
+      asked.push(name);
+      return new Promise((done) => {
+        waiting.push(() => done());
+      });
+    };
+    const book = new Book();
+    book.remove("b");
+    const lines = [
+      thing("a", "sign", 4.0, ', "m": "red"'),
+      thing("b", "sign", 5.0, ', "m": "blue"'),
+    ];
+    const level = await world(town, lines, { need, book });
+    const come = async (): Promise<void> => {
+      waiting.splice(0, waiting.length).forEach((go) => go());
+      await new Promise<void>((done) => {
+        setTimeout(async () => done(), 0);
+      });
+      level.around(HERE, 40.0, ALL);
+    };
+    level.around(HERE, 40.0, ALL);
+    expect(asked.join()).toBe("red");
+    // Another value while the first model is still on its way.
+    level.book.set("a", "m", "green");
+    level.around(HERE, 40.0, ALL);
+    expect(asked.join()).toBe("red,green");
+    await come();
+    expect(`${town.text} ${town.unit("a").now.m} ${level.busy}`).toBe(
+      "a false 0 1x1 [] green false",
+    );
+    // Gone when its cell was asked.
+    level.book.restore("b");
+    level.around(HERE, 40.0, ALL);
+    expect(asked.join()).toBe("red,green,blue");
+    await come();
+    expect(`${town.there.size} ${level.ready(4.0, 4.0, 9.0)}`).toBe("2 true");
+  });
+
+  it("is written of what stands there now, not of another kind or version", async () => {
+    const saved = `{ "book": 1, "kinds": { "gate": 2 }, "things": {
+      "a": { "of": "post", "gone": true },
+      "b": { "of": "post", "set": { "hits": 3 } },
+      "c": { "of": "gate", "set": { "hits": 3 } } } }`;
+    const lines = [thing("a", "door", 4.0), thing("b", "door", 5.0), thing("c", "gate", 6.0)];
+    const shipped = (await planOf(lines)).ship(new Town(), { cell: 16.0 });
+    for (const whole of [true, false]) {
+      const [town, book] = [new Town(), Book.from(saved)];
+      const level =
+        whole
+          ? await world(town, lines, { book })
+          : await openShipped<Town>("l", {
+            kinds: KINDS,
+            game: town,
+            book,
+            read: async (_, part) =>
+              part == null ? shipped.head : shipped.cells.slice(part.at, part.at + part.length),
+          });
+      // Nobody is near. (Of a shipped level nobody knows yet that a is another kind.)
+      expect(book.gone("a")).toBe(!whole);
+      book.set("b", "open", true);
+      book.set("c", "open", true);
+      const start = performance.now();
+      do {
+        level.around(HERE, 40.0, ALL);
+        await new Promise<void>((done) => {
+          setTimeout(async () => done(), 0);
+        });
+      } while (level.busy && performance.now() - start < 20000.0);
+      expect(book.gone("a")).toBe(false);
+      expect(`${whole}: ${town.text}`).toBe(
+        `${whole}: a false 0 1x1 []; b true 0 1x1 []; c false 0 1x1 []`,
+      );
+      expect(book.text).toContain('"b": { "of": "door", "set": { "open": true } }');
+      expect(book.text).toContain('"c": { "of": "gate", "set": { "hits": 3 } }');
+      expect(book.wrong.map((w) => w.toString()).join()).toContain('c: is of version 2 of "gate"');
+      expect(book.wrong.length).toBe(1);
+    }
+  });
+
+  it("takes what is sown on a thing along, and brings it back", async () => {
+    const town = new Town();
+    const wood =
+      '{ "id": "w", "kind": "sow", "in": "a", "area": [[0, 0], [6, 0], [6, 6], [0, 6]], "each": 4, "of": { "lamp": 1, "bush": 1 } }';
+    const level = (await planOf([thing("a", "door", 4.0), thing("b", "lamp", 5.0), wood])).world(
+      town,
+      { cell: 16.0, ground: (_, _z, _near) => 0.0 },
+    );
+    level.around(HERE, 40.0, ALL);
+    const all = level.count;
+    expect(all).toBeGreaterThan(5);
+    level.book.remove("a");
+    level.around(HERE, 40.0, ALL);
+    expect(`${town.text} ${level.count}`).toBe("b false 0 1x1 [] 1");
+    level.book.restore("a");
+    level.around(HERE, 40.0, ALL);
+    expect(`${level.count} ${level.busy}`).toBe(`${all} false`);
+    level.book.remove("w");
+    level.around(HERE, 40.0, ALL);
+    expect(town.text).toBe("a false 0 1x1 []; b false 0 1x1 []");
+    level.dispose();
+    expect(`${town.text} ${town.faults.join()}`).toBe(" ");
+  });
+
+  it("is brought to one thing in a slice, so that many don't stop a picture", async () => {
+    const town = new Town();
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 50; i++) {
+      lines.push(thing(`g${i}`, "gate", 4.0));
+    }
+    const level = await world(town, lines);
+    level.around(HERE, 40.0, ALL);
+    for (let i: i64 = 0; i < 50; i++) {
+      level.book.set(`g${i}`, "open", true);
+    }
+    for (let n: i64 = 1; n <= 50; n++) {
+      expect(level.busy).toBe(true);
+      level.around(HERE, 40.0, SLICE);
+      expect(town.changed).toBe(n);
+    }
+    expect(level.busy).toBe(false);
+  });
+
   it("tells how long nobody was near, by the game's clock", async () => {
     const town = new Town();
     let now = 100.0;
@@ -367,6 +499,14 @@ describe("what stays", () => {
     level.around(HERE, 40.0, ALL);
     expect(town.unit("a").away).toBe(0.0);
     expect(`${level.book.left("a")} ${level.book.left("b") == null}`).toBe("172.5 true");
+    // When it went, for a bush that bears again after a day; and a clock that says nothing.
+    now = 200.0;
+    level.book.remove("b");
+    expect(level.book.left("b")).toBe(200.0);
+    now = NaN;
+    level.around(AWAY, 40.0, ALL);
+    level.around(HERE, 40.0, ALL);
+    expect(`${level.book.left("a")} ${town.unit("a").away}`).toBe("0 0");
   });
 
   it("counts against another level than it was written for as far as it fits", async () => {
