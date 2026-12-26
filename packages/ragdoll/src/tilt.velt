@@ -1,0 +1,195 @@
+// ragdoll (internal): `Tilt`, lays a clip that is made for level ground on a slope.
+
+import { Ground } from "./footing";
+import { RagdollPlan } from "./plan";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { Stand } from "./stand";
+import { Pose } from "velvet-scene3d";
+
+/** To each side of the model's feet it looks so often how high the ground is, always so much further, in metres. */
+const LOOKS: i64 = 5;
+const FURTHER: f64 = 0.2;
+
+/** So many of them say how steep it is under somebody. */
+const NEAR: i64 = 2;
+
+/** What is steeper than this between two of them is a step or a wall, and nobody lies on it: as a tangent. */
+const STEEPEST: f64 = 0.7;
+
+/** Ground that is no more than this higher or lower than under the feet is level: a clip stays as it is there, to the last bit. */
+const LEVEL: f64 = 0.01;
+
+/** From this part of the time on it stands up straight again; and from this one on it isn't raised any more. */
+const RIGHTS: f64 = 0.4;
+const SINKS: f64 = 0.75;
+
+/** It is raised and let down no faster than this, in metres a second. */
+const RISES: f64 = 1.0;
+
+/** A knee or a hand that the clip has higher than this needs no more over the ground, in metres. */
+const CLEAR: f64 = 0.08;
+
+/** A point of the body: where it is on a node. */
+struct Tip {
+  readonly node: i64;
+  readonly at: Vec3;
+}
+
+/**
+ * Who gets up from a slope lies, kneels and has their hands on it. Their clip has all that on level ground: a hand a metre
+ * uphill would be deep in it. So all of it is turned around the feet until its floor is the slope, and turned back while they
+ * come to their feet. The slope is looked at once, when it begins: nothing that comes later can make it jump.
+ *
+ * Where a slope begins or ends one floor doesn't fit: then all of it is raised by what the deepest limb lacks.
+ */
+export class Tilt {
+  /** Knees, ankles, elbows and wrists, toes and fingertips. */
+  readonly #tips: Tip[] = [];
+  readonly #root: i64;
+  readonly #metre: f64;
+  #ground: Ground | null = null;
+  #lasts: f64 = 0.0;
+  /** Seconds since it began, after the step before and the last. */
+  #before: f64 = 0.0;
+  #since: f64 = 0.0;
+  /** From level to the slope, in the model's space; null: nothing to do, or not looked at yet. */
+  #turn: Quat | null = null;
+  #up: Vec3 = UP;
+  #looked: bool = false;
+  /** How far it is raised after the step before and the last, in the model's units. */
+  #highBefore: f64 = 0.0;
+  #high: f64 = 0.0;
+
+  constructor(plan: RagdollPlan) {
+    this.#root = plan.parts[0].node;
+    this.#metre = plan.metre;
+    for (const end of plan.parts) {
+      if (end.parent >= 0 && plan.parts[end.parent].joint?.kind === "hinge") {
+        this.#tips.push({ node: plan.parts[end.parent].node, at: ZERO });
+        this.#tips.push({ node: end.node, at: ZERO });
+        this.#tips.push({ node: end.node, at: end.shape.position * 2.0 });
+      }
+    }
+  }
+
+  /** From now on for `lasts` seconds on this ground; null: on none, and what is under way ends. */
+  begin(ground: Ground | null, lasts: f64): void {
+    this.#ground = lasts > 0.0 && lasts < Infinity ? ground : null;
+    this.#lasts = lasts;
+    this.#before = 0.0;
+    this.#since = 0.0;
+    this.#turn = null;
+    this.#looked = false;
+    this.#highBefore = 0.0;
+    this.#high = 0.0;
+  }
+
+  /** A step. */
+  advance(pose: Pose, stand: Stand, dt: f64): void {
+    const ground = this.#ground;
+    if (ground === null) {
+      return;
+    }
+    const first = !this.#looked;
+    if (first) {
+      this.#looked = true;
+      this.#up = stand.turn.inverse().rotate(UP);
+      this.#turn = slope(ground, stand, this.#metre);
+    }
+    this.#before = this.#since;
+    this.#since += dt;
+    if (this.#before >= this.#lasts) {
+      this.begin(null, 0.0);
+    }
+    const turn = this.#turn;
+    if (turn === null) {
+      return;
+    }
+    const now = this.#turned(turn, 1.0);
+    let lacks = 0.0;
+    for (const tip of this.#tips) {
+      const { position, rotation } = pose.modelPlace(tip.node);
+      const own = position + rotation.rotate(tip.at);
+      const at = now.rotate(own);
+      const y = ground(stand.at + stand.turn.rotate(at * stand.size));
+      if (y !== null) {
+        const clear = Math.min(own.dot(this.#up), CLEAR * this.#metre);
+        lacks = Math.max(lacks, (y - stand.at.y) / stand.size + clear - at.dot(this.#up));
+      }
+    }
+    const most = first ? Infinity : RISES * this.#metre * dt;
+    this.#highBefore = first ? lacks : this.#high;
+    this.#high = Math.min(Math.max(lacks, this.#highBefore - most), this.#highBefore + most);
+    this.show(pose, 1.0);
+  }
+
+  /** The same for a picture, `t` of the way from the step before to the last. */
+  show(pose: Pose, t: f64): void {
+    const turn = this.#turn;
+    if (turn === null) {
+      return;
+    }
+    const now = this.#turned(turn, t);
+    const high =
+      (this.#highBefore + (this.#high - this.#highBefore) * t) * (1.0 - this.#past(SINKS, t));
+    const { position, rotation } = pose.modelPlace(this.#root);
+    pose.setModelPlace(this.#root, now.rotate(position) + this.#up * high, now * rotation);
+  }
+
+  #turned(turn: Quat, t: f64): Quat {
+    return Quat.none.slerp(turn, 1.0 - this.#past(RIGHTS, t));
+  }
+
+  /** How much of the time after `from`, a part of all of it, is over: 0 to 1, slow at both ends. */
+  #past(from: f64, t: f64): f64 {
+    const part = (this.#before + (this.#since - this.#before) * t) / this.#lasts;
+    const k = Math.min(Math.max((part - from) / (1.0 - from), 0.0), 1.0);
+    return k * k * (3.0 - 2.0 * k);
+  }
+}
+
+/** How steep the ground is on one side of somebody, as a tangent, and how much it goes up or down there. */
+struct Side {
+  readonly steep: f64;
+  readonly most: f64;
+}
+
+function look(ground: Ground, from: Vec3, middle: f64, way: Vec3): Side {
+  let [last, steep, most] = [middle, 0.0, 0.0];
+  const step = way.length();
+  for (let i: i64 = 1; i <= LOOKS; i++) {
+    const y = ground(from + way * (i as f64));
+    if (y === null || Math.abs(y - last) > STEEPEST * step) {
+      break;
+    }
+    last = y;
+    most = Math.max(most, Math.abs(y - middle));
+    if (i <= NEAR) {
+      steep = (y - middle) / (step * (i as f64));
+    }
+  }
+  return { steep, most };
+}
+
+/** The turn from level to the ground under a model, in its own space; null where it is level or no slope. */
+function slope(ground: Ground, stand: Stand, metre: f64): Quat | null {
+  const [from, size] = [stand.at, metre * stand.size];
+  const middle = ground(from);
+  if (middle === null) {
+    return null;
+  }
+  const side = (x: f64, z: f64) => look(ground, from, middle, vec3(x, 0.0, z) * (FURTHER * size));
+  const [right, left, ahead, behind] = [
+    side(1.0, 0.0),
+    side(-1.0, 0.0),
+    side(0.0, 1.0),
+    side(0.0, -1.0),
+  ];
+  const most = Math.max(Math.max(right.most, left.most), Math.max(ahead.most, behind.most));
+  if (most <= LEVEL * size) {
+    return null;
+  }
+  const [x, z] = [(right.steep - left.steep) * 0.5, (ahead.steep - behind.steep) * 0.5];
+  const turn = Quat.between(UP, vec3(-x, 1.0, -z).normalized());
+  return stand.turn.inverse() * turn * stand.turn;
+}
