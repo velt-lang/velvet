@@ -83,7 +83,9 @@ So WebAssembly is 1.5 to 2.7 times slower than a shipped native build, and the l
 5. A file with `declare c` that is loaded but not used counts as needing its library, and one hears of it only when linking, after
    minutes.
 6. Host functions that take `f32[]`, or an address: we copy into a lent piece of memory instead.
-7. C for this target (our own C, text shaping). Where a file is chosen by the target, both must have the same signatures to the letter.
+7. Errors without the absolute paths of the machine that built the module: every file of a dependency is in there with its own, in
+   native release builds too.
+8. C for this target (our own C, text shaping). Where a file is chosen by the target, both must have the same signatures to the letter.
 
 ## To try it
 
