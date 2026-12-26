@@ -2,6 +2,7 @@
 #include "layouts.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { MOST_GROUPS = 4 };
@@ -47,6 +48,12 @@ const char *vgpu_array_wrong(const wgsl *s, int32_t most) {
   return NULL;
 }
 
+// Which resources each of a pipeline's functions uses. (A function that isn't there uses nothing; the pipeline then says so.)
+static void uses(const wgsl *s, const char *vertex, const char *fragment, uint8_t used[2][WGSL_MOST]) {
+  wgsl_uses(s, vertex, strlen(vertex), fragment ? WGSL_VERTEX : WGSL_COMPUTE, used[0]);
+  if (fragment && fragment[0]) wgsl_uses(s, fragment, strlen(fragment), WGSL_FRAGMENT, used[1]);
+}
+
 // One resource, as wgpu would describe it. 0: `error` says what no shader with an array can have.
 static int describe(const wgsl_resource *r, WGPUBindGroupLayoutEntry *e, WGPUBindGroupLayoutEntryExtras *list, char *error, size_t size) {
   static const WGPUTextureViewDimension shapes[] = {WGPUTextureViewDimension_2D, WGPUTextureViewDimension_2DArray,
@@ -83,9 +90,7 @@ WGPUPipelineLayout vgpu_layout_new(const vgpu_functions *w, WGPUDevice d, const 
                                    char *error, size_t size) {
   uint8_t used[2][WGSL_MOST] = {{0}};
   WGPUShaderStage stage[2] = {fragment ? WGPUShaderStage_Vertex : WGPUShaderStage_Compute, WGPUShaderStage_Fragment};
-  // (A function that isn't there uses nothing; the pipeline then says so.)
-  wgsl_uses(s, vertex, strlen(vertex), fragment ? WGSL_VERTEX : WGSL_COMPUTE, used[0]);
-  if (fragment && fragment[0]) wgsl_uses(s, fragment, strlen(fragment), WGSL_FRAGMENT, used[1]);
+  uses(s, vertex, fragment, used);
   WGPUBindGroupLayoutEntry e[MOST_GROUPS][MOST_BINDINGS];
   static const WGPUBindGroupLayoutEntry nothing;
   WGPUBindGroupLayoutEntryExtras lists[WGSL_MOST];
@@ -125,4 +130,51 @@ WGPUPipelineLayout vgpu_layout_new(const vgpu_functions *w, WGPUDevice d, const 
                                        .bindGroupLayoutCount = (size_t)groups, .bindGroupLayouts = made}) : NULL;
   for (int32_t g = 0; g < groups; g++) if (made[g]) w->BindGroupLayoutRelease(made[g]);
   return all;
+}
+
+struct vgpu_arrays {
+  int32_t count;
+  struct { int32_t group, binding, length; } at[];
+};
+// Whether resource `i` is an array with something behind it.
+static int must_be_full(const wgsl *s, uint8_t used[2][WGSL_MOST], int32_t i) {
+  const wgsl_resource *r = &s->resource[i];
+  if (!r->list || (!used[0][i] && !used[1][i])) return 0;
+  for (int32_t k = 0; k < s->resources; k++) {
+    const wgsl_resource *o = &s->resource[k];
+    if ((used[0][k] || used[1][k]) && o->group == r->group && o->binding > r->binding && o->kind != WGSL_SAMPLER && o->kind != WGSL_COMPARISON) return 1;
+  }
+  return 0;
+}
+vgpu_arrays *vgpu_arrays_of(const wgsl *s, const char *vertex, const char *fragment) {
+  if (!s) return NULL;
+  uint8_t used[2][WGSL_MOST] = {{0}};
+  uses(s, vertex, fragment, used);
+  int32_t count = 0;
+  for (int32_t i = 0; i < s->resources; i++) count += must_be_full(s, used, i);
+  if (!count) return NULL;
+  vgpu_arrays *a = malloc(sizeof *a + (size_t)count * sizeof a->at[0]);
+  a->count = 0;
+  for (int32_t i = 0; i < s->resources; i++) {
+    const wgsl_resource *r = &s->resource[i];
+    if (!must_be_full(s, used, i)) continue;
+    a->at[a->count].group = r->group;
+    a->at[a->count].binding = r->binding;
+    a->at[a->count++].length = r->list;
+  }
+  return a;
+}
+uint64_t vgpu_array_places(const vgpu_arrays *a, int32_t group, int32_t binding, uint64_t given) {
+  for (int32_t i = 0; a && i < a->count; i++) {
+    if (a->at[i].group != group || a->at[i].binding != binding) continue;
+    return (uint64_t)a->at[i].length > given ? (uint64_t)a->at[i].length : given;
+  }
+  return given;
+}
+WGPUTextureView *vgpu_array_entry(WGPUBindGroupEntry *e, WGPUBindGroupEntryExtras *list, uint64_t places) {
+  WGPUTextureView *views = malloc(places * sizeof *views);
+  *list = (WGPUBindGroupEntryExtras){.chain = {.sType = (WGPUSType)WGPUSType_BindGroupEntryExtras},
+                                     .textureViews = views, .textureViewCount = places};
+  e->nextInChain = &list->chain;
+  return views;
 }
