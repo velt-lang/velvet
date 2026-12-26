@@ -202,6 +202,14 @@ void vui_test_close(vui_window *w) {
   }
 }
 
+// (Only the event: the window is still there.)
+void vui_test_lose(vui_window *w) {
+  vui_event e = vui_event_of(w, VUI_CLOSE);
+  e.a = 1;
+  vui_push(e);
+  vui_wake(NULL);
+}
+
 void vui_test_quit(void) {
   @autoreleasepool {
     [NSApp terminate:nil];
@@ -238,6 +246,8 @@ static NSWindow *ghost_key;
   VuiWindowDelegate *d = (VuiWindowDelegate *)self.delegate;
   return !d || !d->w->elsewhere; // AppKit asks before there is one
 }
+// Nor whatever lies over it: it is clear, but macOS says that it is covered, and wgpu, which asks here, then gives no picture.
+- (NSWindowOcclusionState)occlusionState { return self.visible ? NSWindowOcclusionStateVisible : 0; }
 - (void)makeKeyAndOrderFront:(id)sender {
   [self orderFront:sender];
   NSNotification *n = [NSNotification notificationWithName:@"ghost" object:self];
@@ -251,7 +261,10 @@ static NSWindow *ghost_key;
 // Whether AppKit would bring it back by this alone is not relied on.
 - (void)orderFront:(id)sender {
   if (!away) {
+    BOOL was = self.visible;
     [super orderFront:sender];
+    // Behind another window it is news to nobody but us: see `occlusionState`.
+    if (!was) [self.delegate windowDidChangeOcclusionState:[NSNotification notificationWithName:@"ghost" object:self]];
   }
 }
 - (void)miniaturize:(id)sender {

@@ -1,28 +1,33 @@
 // canvas3d (internal): the files that `<model>` shows: each is read once, however many show it, and goes with the last.
 
-import { forgetImages, loadInto, Model, ModelFile, World } from "velvet-scene3d";
+import { Files } from "velvet-files";
+import { forgetImages, loadGltf, Model, World } from "velvet-scene3d";
 
 /** A file, and by how many it is used. */
 export class Shared {
-  readonly file: ModelFile;
+  readonly path: string;
+  /** Where that is a name; null: on the disk. */
+  readonly from: Files | null;
+  /** Null: it isn't read yet, or can't be. */
+  model: Model | null = null;
   error: Error | null = null;
-  /** When it is read, or can't be. It brings nothing: `loadInto` says why. */
+  /** When it is read, or can't be. */
   done: Promise<void> | null = null;
   /** An element counts twice: for the file it wants, and for the one it shows, which stays until the wanted one is read. */
   users: i64 = 1;
 
-  constructor(path: string) {
-    this.file = new ModelFile(path);
+  constructor(path: string, from: Files | null) {
+    this.path = path;
+    this.from = from;
   }
 
-  /** Null: it isn't read yet, or can't be. */
-  get model(): Model | null {
-    return this.file.model;
+  isOf(path: string, from: Files | null): bool {
+    return this.path === path && this.from === from;
   }
 }
 
-/** By their paths. */
-const files: Map<string, Shared> = new Map<string, Shared>();
+/** By their paths: under one there may be a file of the disk, and one of each `Files` that has the name. */
+const files: Map<string, Shared[]> = new Map<string, Shared[]>();
 
 /** Those that nobody used any more at some time since the last `freeUnused`. */
 const left: Shared[] = [];
@@ -39,12 +44,13 @@ export function filesRead(): i64 {
 
 /** How many files are in use (tests). */
 export function filesInUse(): i64 {
-  return [...files.values()].filter((f) => f.users > 0).length as i64;
+  return [...files.values()].flat().filter((f) => f.users > 0).length as i64;
 }
 
 async function read(shared: Shared): Promise<void> {
   try {
-    await loadInto(shared.file);
+    const from = shared.from;
+    shared.model = await loadGltf(shared.path, from === null ? {} : { from });
   } catch (e) {
     shared.error = e instanceof Error ? e as Error : new Error(`${e}`);
   }
@@ -57,14 +63,15 @@ async function read(shared: Shared): Promise<void> {
 }
 
 /** To be given back once. */
-export function take(path: string): Shared {
-  const have = files.get(path);
+export function take(path: string, from: Files | null): Shared {
+  const named = files.get(path) ?? [];
+  const have = named.find((s) => s.isOf(path, from));
   if (have !== undefined) {
     have.users += 1;
     return have;
   }
-  const made = new Shared(path);
-  files.set(path, made);
+  const made = new Shared(path, from);
+  files.set(path, [...named, made]);
   made.done = read(made);
   return made;
 }
@@ -106,8 +113,14 @@ function freeUnused(): void {
   for (const s of left) {
     const isRead = s.model !== null || s.error !== null;
     // (One that is still read stays: it may be asked for again until it is there.)
-    if (s.users === 0 && isRead && files.get(s.file.path) === s) {
-      files.delete(s.file.path);
+    const named = files.get(s.path) ?? [];
+    if (s.users === 0 && isRead && named.includes(s)) {
+      const others = named.filter((o) => o !== s);
+      if (others.length > 0) {
+        files.set(s.path, others);
+      } else {
+        files.delete(s.path);
+      }
       s.model?.disposeImages();
     }
   }

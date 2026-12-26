@@ -1,0 +1,145 @@
+// plants (internal): `FarCard`, what stands for a tree far away: a card that turns to the eye around its trunk, with pictures of the
+// tree from eight sides (far_image.velt) that say its colours and which way they face. So the light on it is the world's.
+
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+import { Geometry, Material, Shader } from "velvet-scene3d";
+import { CUT } from "./cutout";
+import { FarImage, SIDES } from "./far_image";
+import { HIDDEN, LIGHT, THROUGH } from "./materials";
+
+/**
+ * How far a corner may be from where the card has it: it turns about its trunk. More for the wider, in few steps, as each makes a
+ * shader (`mostOf` in wind.velt does the same).
+ */
+function reachOf(half: f64): f64 {
+  return 2.0 ** Math.ceil(Math.log2(half * 4.0));
+}
+
+/**
+ * A card stands where the trunk is, in the shadow of its own crown: so it is asked whether light gets to where its leaves are, the
+ * way they face, not quite as far out as the crown is wide.
+ */
+const OUTSIDE = LIGHT.replace(
+  "  for (var i = 0u;",
+  "  var out = p;\n  out.position += s.normal * p.custom.w * 0.6;\n  for (var i = 0u;",
+).replace("lamp(p, i)", "lamp(out, i)");
+
+const shaders: Map<f64, Shader> = new Map<f64, Shader>();
+
+function shaderOf(reach: f64): Shader {
+  const have = shaders.get(reach);
+  if (have !== undefined) {
+    return have;
+  }
+  const made = new Shader({
+    name: "far trees",
+    values: { eye: { x: 0.0, y: 0.0, z: 0.0 } as Vec3, through: THROUGH },
+    textures: { colors: "array", normals: "array" },
+    reach,
+    functions: HIDDEN,
+    vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  let root = place(vec3f(0.0));
+  let x = place(vec3f(1.0, 0.0, 0.0)) - root;
+  let size = length(x);
+  let across = x.xz / size;
+  let off = my.eye.xz - root.xz;
+  let way = off / max(length(off), 1e-4);
+  to.position = root + vec3f(way.y * v.local.x, v.local.y, -way.x * v.local.x) * size;
+  // Where the eye is around the tree, in sides, seen from the tree as it is turned.
+  let sides = atan2(dot(way, across), dot(way, vec2f(-across.y, across.x))) / 6.2831853 * ${SIDES}.0;
+  to.custom = vec4f(sides + ${SIDES}.0, across, abs(v.local.x) * size);
+  return to;
+}`,
+    surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  // Between two sides one goes over into the other, but not for long: two trees at once are none.
+  let side = floor(p.custom.x);
+  let part = smoothstep(0.3, 0.7, p.custom.x - side);
+  let one = i32(side) % ${SIDES};
+  let two = (one + 1) % ${SIDES};
+  let color = mix(textureSample(colors, clamped, p.uv, one), textureSample(colors, clamped, p.uv, two), part);
+  let face = mix(textureSample(normals, clamped, p.uv, one), textureSample(normals, clamped, p.uv, two), part).xyz * 2.0 - 1.0;
+  if (hidden(p)) {
+    discard;
+  }
+  var out = s;
+  out.color = vec4f(color.rgb, color.a);
+  let across = p.custom.yz;
+  out.normal = normalize(vec3f(across.x * face.x - across.y * face.z, face.y, across.y * face.x + across.x * face.z) + vec3f(0.0, 1e-4, 0.0));
+  return out;
+}`,
+    light: OUTSIDE,
+  });
+  shaders.set(reach, made);
+  return made;
+}
+
+function textureOf(name: string, format: i32, image: FarImage, sides: readonly u8[][][]): Texture {
+  const mips = sides[0].length as i32;
+  const texture = Texture.make({
+    name: `plants far ${name}`,
+    width: image.wide as i32,
+    height: image.high as i32,
+    format,
+    use: TextureUse.Sampled,
+    layers: SIDES as i32,
+    mips,
+  });
+  for (const [layer, levels] of sides.entries()) {
+    for (const [mip, pixels] of levels.entries()) {
+      const level = texture.view({ mip: mip as i32, layer: layer as i32 });
+      level.write(0, 0, level.width, level.height, pixels);
+      level.dispose();
+    }
+  }
+  return texture;
+}
+
+export class FarCard {
+  /** As large as the tree it was drawn from, in metres. */
+  readonly geometry: Geometry;
+  readonly material: Material;
+  readonly #textures: Texture[];
+
+  constructor(image: FarImage) {
+    const { half, low, top } = image;
+    const [l, r, b, t] = [-half as f32, half as f32, low as f32, top as f32];
+    this.geometry = new Geometry({
+      positions: [l, b, 0.0, r, b, 0.0, r, t, 0.0, l, t, 0.0],
+      normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+      uvs: [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+      indices: [0, 1, 2, 0, 2, 3],
+    });
+    const colors = textureOf("colours", Format.Rgba8Srgb, image, image.colors);
+    let normals = colors;
+    try {
+      normals = textureOf("normals", Format.Rgba8, image, image.normals);
+    } catch (e) {
+      colors.dispose();
+      throw e;
+    }
+    this.#textures = [colors, normals];
+    this.material = new Material({
+      alphaTest: CUT,
+      doubleSided: true,
+      roughness: 0.9,
+      shader: shaderOf(reachOf(half)),
+      textures: { colors, normals },
+    });
+  }
+
+  /** Where it is looked at from: all cards turn there. */
+  look(eye: Vec3): void {
+    this.material.setValue("eye", eye);
+  }
+
+  dispose(): void {
+    for (const t of this.#textures) {
+      t.dispose();
+    }
+    this.geometry[Symbol.dispose]();
+  }
+}

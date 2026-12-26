@@ -1,0 +1,88 @@
+// lsp (internal): asks for semantic tokens, and keeps the last ones of each document: the next may come as edits of them.
+
+import { AbortError } from "velt/task";
+import { tokensAside } from "./aside";
+import { LspError } from "./errors";
+import { Lifecycle, Told } from "./lifecycle";
+import { tokensOf, withTokenEdits } from "./read/decoration";
+import { member, textIn } from "./read/json";
+import { SemanticToken } from "./types/decoration";
+import { Range } from "./types/place";
+import { fileParams, rangeParams } from "./write";
+
+/** What the ability is called, for all three questions. */
+const ABLE = "textDocument/semanticTokens";
+
+function keep(life: Lifecycle, uri: string, value: JsonValue | null, data: i64[]): void {
+  const document = life.documents.get(uri);
+  if (document !== null) {
+    const id = textIn(value, "resultId");
+    document.tokens = id === "" ? null : { id, data };
+  }
+}
+
+async function whole(life: Lifecycle, told: Told): Promise<SemanticToken[]> throws LspError {
+  const { data, tokens } = await tokensAside(member(told.value, "data"), told.size);
+  life.fresh(told);
+  keep(life, told.uri, told.value, data);
+  return tokens;
+}
+
+/** The tokens by way of what has changed since the last ones; null: that can't be, so all have to be asked for. */
+async function changed(
+  life: Lifecycle,
+  uri: string,
+  signal: AbortSignal | null,
+): Promise<SemanticToken[] | null> throws LspError | AbortError {
+  const sent = life.documents.get(uri)?.tokens ?? null;
+  const full = member(life.about(ABLE, uri), "full");
+  if (sent === null || member(full, "delta")?.asBool() !== true) {
+    return null;
+  }
+  const params = fileParams(uri);
+  params.set("previousResultId", JsonValue.of(sent.id));
+  const told = await life.ask(`${ABLE}/full/delta`, params, uri, signal, ABLE, "full");
+  if (told === null || told.value === null) {
+    return null;
+  }
+  const edits = member(told.value, "edits");
+  if (edits === null) {
+    // The server sent all of them, as it may.
+    return await whole(life, told);
+  }
+  const data = withTokenEdits(sent.data, edits);
+  if (data === null) {
+    return null;
+  }
+  life.fresh(told);
+  keep(life, uri, told.value, data);
+  return tokensOf(data);
+}
+
+export async function allTokens(
+  life: Lifecycle,
+  uri: string,
+  signal: AbortSignal | null,
+): Promise<SemanticToken[]> throws LspError | AbortError {
+  const quick = await changed(life, uri, signal);
+  if (quick !== null) {
+    return quick;
+  }
+  const told = await life.ask(`${ABLE}/full`, fileParams(uri), uri, signal, ABLE, "full");
+  return told === null ? [] : await whole(life, told);
+}
+
+export async function tokensIn(
+  life: Lifecycle,
+  uri: string,
+  range: Range,
+  signal: AbortSignal | null,
+): Promise<SemanticToken[]> throws LspError | AbortError {
+  const told = await life.ask(`${ABLE}/range`, rangeParams(uri, range), uri, signal, ABLE, "range");
+  if (told === null) {
+    return [];
+  }
+  const { tokens } = await tokensAside(member(told.value, "data"), told.size);
+  life.fresh(told);
+  return tokens;
+}

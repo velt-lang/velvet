@@ -1,12 +1,17 @@
 // scene3d (internal): the shaders. Parts first, by the names other shaders `#include` them with.
 
 import { shaderPart } from "velvet-gpu";
-import { sunken, SINKS } from "./height";
+import { bentBy, castFrom, goesDown, keepsOff, sinks, sunken } from "./height";
+import { isOccluded, Kind } from "./kind";
 import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
+import { asChosen, CHOSEN, FRAME_CHOSEN, shines, shinesToo } from "./fine";
 import { Look, lookOf, shaderIn } from "./material";
-import { checkOwn, checkShadersWith, matrixOf, movedBy, Shader, shaderAt } from "./own";
+import { LOOKED_UP, occludedBy, OPEN_AT } from "./occlusion";
+import { checkOwn, checkShadersWith, movedBy, Shader, shaderAt } from "./own";
 import { shade } from "./shade";
-import { Kind } from "./surfaces";
+import { cutPart, glassPart, sentTo } from "./shader_mirror";
+import { givenTo } from "./shader_own";
+import { casterImages, looksText, taken } from "./shader_images";
 import { SHADOWS } from "./world";
 
 /** How surfaces throw light back: glTF's metal/rough model. Nothing here needs a binding. */
@@ -151,7 +156,7 @@ fn sun_at(sky: Sky, d: vec3f, ahead: vec3f) -> vec3f {
 const TABLES = `
 struct View {
   to_clip: mat4x4f,
-  lens: mat4x4f,   // in its first column what makes metres of a depth: its slope and its start (\`room_behind\`)
+  lens: mat4x4f,   // in its first column what makes metres of a depth: its slope and its start (\`room_behind\`), and in w how far behind a mirror its picture begins; in its second the plane that a mirror's picture begins at
   eye: vec4f,      // where it is, w 1; without perspective the direction to it, w 0
   lights: f32,     // how many are for every pixel; and a half more when no sun makes a highlight
   levels: f32,     // of the surroundings' mirror image, less one
@@ -180,11 +185,19 @@ struct Material {
   metal: f32,
   roughness: f32,
   bumps: f32,
-  spare_x: f32,
+  deep: f32,       // how many metres it goes down from its surface
   opaque: f32,
   bumpy: f32,      // 1: it has a normal map
   clear: f32,      // 1: it isn't in the fog
-  spare: f32,
+  away: f32,       // how far things are that its mirror shows
+  color_map: f32,  // the numbers of its images: the page times 256, and the layer
+  normal_map: f32,
+  metal_rough_map: f32,
+  occlusion_map: f32,
+  glow_map: f32,
+  apart: f32,      // how far apart the corners are that its heights move, as a part of the image
+  spare_b: f32,
+  spare_c: f32,
 }
 struct Light {
   at: vec3f,
@@ -198,7 +211,7 @@ struct Light {
   spare: f32,
 }
 // Of a sun: the ways right, up and towards it; then for each map its middle (2), 1 over half its side, how
-// large a pixel is; the lowest place in it and 1 over its depth. Of a spot: rows of the matrix to its map,
+// large a pixel is; the lowest place in it and 1 over its depth; \`w\`: how far ahead each map's part ends. Of a spot: rows of the matrix to its map,
 // then how large a pixel is a metre away. Of a light with a size also how wide an edge is (\`edge_soft\`).
 struct Shadow { x: vec4f, y: vec4f, z: vec4f, w: vec4f, parts: array<vec4f, 8> }
 
@@ -349,6 +362,9 @@ fn pixel_at(at: vec3f) -> f32 {
 }
 // \`c\`: light, times its alpha. \`adds\`: it covers nothing (Blend.Add).
 fn shown(c: vec4f, at: vec3f, adds: bool) -> vec4f {
+  if (dot(view.lens[1].xyz, at) + view.lens[1].w < 0.0) {
+    return vec4f(0.0);  // behind the mirror that shows it; without one nothing is
+  }
   var d = c;
   if (view.fog.w > 0.0) {
     d = fogged(c, at, direction(view.eye.xyz - at * view.eye.w, vec3f(0.0, 0.0, 1.0)), adds);
@@ -367,11 +383,6 @@ fn room_behind(pos: vec4f, at: vec3f) -> f32 {
   let far = select((lens.y - z) / max(lens.x, 1e-9), perspective, view.eye.w == 1.0);
   return far - (dot(view.ahead.xyz, at) + view.ahead.w);
 }`;
-
-/** The name of the part for such a one. */
-export function drawnPart(soft: bool, samples: i32): string {
-  return !soft ? "scene3d/drawn" : samples > 1 ? "scene3d/soft" : "scene3d/soft1";
-}
 
 function drawnText(soft: bool, samples: i32): string {
   const texture = samples > 1 ? "texture_depth_multisampled_2d" : "texture_depth_2d";
@@ -487,9 +498,9 @@ fn lit_by(i: u32, s: Side, at: vec3f, n: vec3f) -> vec3f {
 OBJECT
 PIXEL
 MAPS
-
+OPENNESS
 @fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {
-  let m = materials[in.material];
+  let m = materials[in.material];WORNCUT
   let v = direction(view.eye.xyz - in.at * view.eye.w, vec3f(0.0, 0.0, 1.0));
   LEANS
   let l = LOOKS;
@@ -517,8 +528,8 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
   let s = surface_of(n, v, l.color.rgb, l.metalness, roughness, textureSampleLevel(split, smoothly, vec2f(nov, roughness), 0.0).xy);
 
   let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
-  let back = (view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb;
-  var light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;
+  let back = SENT;
+  SURROUNDED
   // First those that reach all, then the cell's. In one loop: \`lit_by\` has all of the shadows' code in it, and
   // Windows' compiler takes seconds for each place that calls it.
   let for_all = u32(view.lights);
@@ -537,6 +548,11 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
 }
 OWN`;
 
+/** What the surroundings send to a surface, and its own glow. */
+const SURROUNDED = "var light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;";
+/** The first binding of group 0 after those that all kinds have. */
+const FREE: i64 = 14;
+
 /** How a surface stands to the eye. */
 const LEANS = `let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
   // Where the surface bends within a pixel, its highlight is spread, or it would sparkle.
@@ -545,93 +561,57 @@ const LEANS = `let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
 /** One that no light falls on, and no shader of the app's asks: nobody needs to know. */
 const NO_LEANS = "let flat_n = vec3f(0.0);\n  let bend = 0.0;";
 
-const PLAIN = `
-fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
-  return Surface(m.color * in.color, m.metal, m.roughness, m.glow, n, 1.0);
-}`;
-
-const MAPPED = `
-@group(2) @binding(0) var color_map: texture_2d<f32>;
-@group(2) @binding(1) var normal_map: texture_2d<f32>;
-@group(2) @binding(2) var metal_rough_map: texture_2d<f32>;
-@group(2) @binding(3) var occlusion_map: texture_2d<f32>;
-@group(2) @binding(4) var glow_map: texture_2d<f32>;
-@group(2) @binding(5) var again: sampler;
-fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
-  let mr = textureSample(metal_rough_map, again, in.uv);
-  let bump = textureSample(normal_map, again, in.uv).xyz * 2.0 - 1.0;
-  var open = 1.0;
-  var glow = m.glow;
-  if (OPEN_MAP) {
-    open = textureSample(occlusion_map, again, in.uv).r;
-  }
-  if (GLOW_MAP) {
-    glow *= textureSample(glow_map, again, in.uv).rgb;
-  }
-  return Surface(m.color * in.color * textureSample(color_map, again, in.uv), m.metal * mr.b, m.roughness * mr.g,
-    glow, BENT, open);
-}
-// A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
-// behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
-fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
-  let px = cross(dpdy(in.at), n);
-  let py = cross(n, dpdx(in.at));
-  let dx = dpdx(in.uv);
-  let dy = dpdy(in.uv);
-  // Rows of pixels go down, so this is against where the image goes right, and where it goes up.
-  var t = -(px * dx.x + py * dy.x) * facing;
-  var b = (px * dx.y + py * dy.y) * facing;
-  if (in.tangent.w != 0.0) {
-    t = in.tangent.xyz * facing;
-    b = cross(n, in.tangent.xyz) * in.tangent.w;
-  }
-  let none = vec3f(0.0);
-  let bumped = direction(direction(t, none) * bump.x + direction(b, none) * bump.y + n * bump.z, n);
-  return select(n, bumped, m.bumpy == 1.0);
-}`;
-
 // At a hole's edge only some of the pixel's samples are covered, as at a triangle's.
 const HOLED = `
 struct P { @location(0) color: vec4f, @builtin(sample_mask) samples: u32 }`;
 const HOLED_RESULT = `
   let inside = clamp((l.color.a - m.hole) / max(sharp, 1e-3) + 0.5, 0.0, 1.0);
-  return P(done, (1u << u32(round(inside * f32(SAMPLES)))) - 1u);`;
+  return P(done, ((1u << u32(round(inside * f32(SAMPLES)))) - 1u) KEPT);`;
 const WHOLE = `
 struct P { @location(0) color: vec4f }`;
 
 /** The shader of a surface with this `Look`, in a picture of this `Kind`. (In short chains: Velt's check of one doubles with each link.) */
 export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
+  const occluded = isOccluded(look, kind);
+  const free = occluded ? FREE + 1 : FREE;
   const holes = (look & Look.Holes) !== 0;
   const own = shaderAt(shaderIn(look));
   const looks = `looks(m, in, flat_n, select(-in.side, in.side, front))`;
-  const mine = own?.lights ?? false ? "own_shine(l, in.material)" : null;
   const unlit = (look & Look.Unlit) !== 0;
-  const deep = (look & Look.Height) !== 0;
-  const seen = !unlit || own !== null || deep;
+  const seen = !unlit || own !== null || (look & (Look.Height | Look.Raised)) !== 0;
+  const [worn, deep] = [(look & Look.Glass) !== 0, (look & Look.Deep) !== 0];
+  const cut = (kind & Kind.Cut) !== 0;
   const shades = (kind & Kind.SoftShadows) !== 0 ? "scene3d/shade_sized" : "scene3d/shade";
-  const bent = "bent(m, n, vec3f(bump.xy * m.bumps, bump.z), in, facing)";
-  const base = SURFACE.replace("scene3d/shade", shades).replace(
-    "MAPS",
-    (look & Look.Maps) !== 0 ? MAPPED : PLAIN,
-  );
-  const turned = (deep ? sunken(base) : base)
-    .replace("LEANS", seen ? (deep ? LEANS + SINKS : LEANS) : NO_LEANS)
-    .replace("BENT", seen ? (deep ? `deep_slope(m, n, ${bent}, in.uv)` : bent) : "n")
+  const mapped = SURFACE.replace("MAPS", looksText((look & Look.Maps) !== 0, kind));
+  const turned = sunken(mapped.replace("scene3d/shade", shades), look, kind)
+    .replace("LEANS", `${seen ? LEANS + sinks(look) : NO_LEANS}${occluded ? LOOKED_UP : ""}`)
+    .replace("OPENNESS\n", occluded ? `${OPEN_AT.replace("NUMBER", `${FREE}`)}\n` : "\n")
+    .replace("SURROUNDED", occluded ? occludedBy(worn) : SURROUNDED)
+    .replace("BENT", seen ? bentBy(look) : "n")
     .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
     .replace("GLOW_MAP", (look & Look.GlowMap) !== 0 ? "true" : "false");
   const owned = turned
     .replace("MORE", own === null ? "" : OWN_MORE)
     .replace("MOVED", own === null ? "" : movedBy(own, "at", "n"))
     .replace(" BESIDES", own === null ? "" : ", custom, p.xyz, vec2f(o.spare_z, o.spare_w)")
-    .replace("OWN", own === null ? "" : ownSurface(own, ownGroupOf(look)))
+    .replace("OWN", own === null ? "" : ownSurface(own, look))
     .replace("LOOKS", own === null ? looks : `owned(${looks}, in, v, flat_n, bend)`);
   return owned
-    .replace("SHINES", mine ?? "light_from(l, flat_n, bend, v, in.at, in.pos.xy)")
-    .replace("PIXEL", holes ? HOLED : WHOLE)
-    .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
+    .replace("SHINES", shines(look, own?.lights ?? false, occluded))
+    .replace("SENT", sentTo(worn && !occluded))
+    .replace("CUT", cut ? cutPart(samples) : "")
+    .replace("WORN", worn ? "\n  glass_far = m.away;" : "")
+    .replace("PIXEL", `${holes || cut ? HOLED : WHOLE}${worn ? glassPart(free, deep) : ""}`)
+    .replace("OBJECT", objectOf((look & Look.Bones) !== 0, free))
     .replace("UNLIT", unlit ? "true" : "false")
     .replaceAll("ADDS", (look & Look.Adds) !== 0 ? "true" : "false")
-    .replace("RESULT", holes ? HOLED_RESULT.replace("SAMPLES", `${samples}`) : "return P(done);");
+    .replace(
+      "RESULT",
+      holes
+        ? HOLED_RESULT.replace("SAMPLES", `${samples}`)
+        : cut ? "return P(done, kept);" : "return P(done);",
+    )
+    .replace(" KEPT", cut ? " & kept" : "");
 }
 
 /**
@@ -700,31 +680,13 @@ export function ownGroupOf(look: i64): i32 {
   return (look & Look.Maps) !== 0 ? 3 : 2;
 }
 
-/** What both kinds of pipelines have of a shader of the app's. (Its own text is last: a name that is taken is its mistake.) */
-const OWN_TYPES = `
-// A corner on its way: in the world, but for \`local\`, its place in the shape. \`custom\` goes to the pixels.
-struct Vertex { position: vec3f, normal: vec3f, uv: vec2f, color: vec4f, local: vec3f, custom: vec4f, object: vec2f }
-struct Pixel {
-  position: vec3f,
-  normal: vec3f,    // without bumps, to the eye's side
-  tangent: vec4f,
-  uv: vec2f,
-  color: vec4f,
-  local: vec3f,
-  custom: vec4f,
-  toEye: vec3f,
-  distance: f32,
-  screen: vec2f,    // 0 to 1, from the top left
-  object: vec2f,    // World.setCustom
-}
-`;
 const OWN_MORE = `  @location(7) custom: vec4f,
   @location(8) local: vec3f,
   @location(9) @interpolate(flat) object: vec2f,`;
 
-function ownSurface(own: Shader, group: i32): string {
+function ownSurface(own: Shader, look: i64): string {
   const ask = own.cuts ? "surface(s, own_pixel, values_of(in.material))" : "s";
-  return `${OWN_TYPES}
+  return `${givenTo(own, (look & Look.Glass) !== 0, (look & Look.Deep) !== 0)}
 var<private> own_pixel: Pixel;
 var<private> own_bend: f32;
 var<private> own_place: vec2f;
@@ -737,8 +699,8 @@ fn owned(s: Surface, in: V, v: vec3f, n: vec3f, bend: f32) -> Surface {
   own_place = in.pos.xy;
   return ${ask};
 }
-${own.lights ? OWN_LIGHT : ""}${matrixOf(own)}
-${own.text(group as i64, true)}`;
+${own.lights ? shinesToo(look, keepsOff(look, OWN_LIGHT)) : ""}
+${own.text(ownGroupOf(look) as i64, true)}`;
 }
 
 /** What a `light` function may ask us. */
@@ -785,12 +747,13 @@ fn lamp(p: Pixel, i: u32) -> Lamp {
 `;
 
 /** What a light sees of a surface with this `casterLook`: how far away it is, and if it has holes, where it isn't. */
-export function casterShader(look: i64): string {
+export function casterShader(look: i64, kind: i64 = 0): string {
   const [holes, mapped] = [(look & Look.Holes) !== 0, (look & Look.Maps) !== 0];
   const bent = (look & Look.Bones) !== 0;
+  const raised = (look & Look.Raised) !== 0;
   const own = shaderAt(shaderIn(look));
   if (own !== null) {
-    return ownCaster(own, look);
+    return ownCaster(own, look, kind);
   }
   const p = "@builtin(position) vec4f";
   return `
@@ -800,29 +763,31 @@ struct Lens { to_clip: mat4x4f }
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> seen: array<f32>;
 @group(1) @binding(0) var<storage, read> vertices: array<Corner>;
-${objectOf(bent, holes ? 4 : 3)}
+${holes || raised ? MATERIALS : ""}${objectOf(bent, holes || raised ? 4 : 3)}
 fn place(v: u32, i: u32) -> vec4f {
   let o = object_of(v, i);
   let p = vec4f(vertices[v].x, vertices[v].y, vertices[v].z, 1.0);
-  return lens.to_clip * vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0);
+  ${castFrom(look)}
 }
-${holes ? CASTER_HOLES.replace("ALPHA", mapped ? CASTER_MAP : "1.0") : `
+${holes ? CASTER_HOLES.replace("ALPHA", mapped ? `${taken("color_map", "in.image", kind)}.a` : "1.0") : `
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ${p} { return place(v, i); }`}
-${mapped ? CASTER_IMAGES : ""}`;
+${mapped ? casterImages(look, kind) : ""}`;
 }
 
+const MATERIALS = "@group(0) @binding(3) var<storage, read> materials: array<Material>;";
+
 const CASTER_HOLES = `
-@group(0) @binding(3) var<storage, read> materials: array<Material>;
 struct V {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
   @location(1) alpha: f32,
   @location(2) @interpolate(flat) hole: f32,
+  @location(3) @interpolate(flat) image: f32,
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
   let m = materials[u32(objects[u32(seen[i])].material)];
   let c = vertices[v];
-  return V(place(v, i), vec2f(c.u, c.v), m.color.a * unpack4x8unorm(c.color).a, m.hole);
+  return V(place(v, i), vec2f(c.u, c.v), m.color.a * unpack4x8unorm(c.color).a, m.hole, m.color_map);
 }
 @fragment fn fs(in: V) {
   if (in.alpha * ALPHA < in.hole) {
@@ -831,19 +796,17 @@ struct V {
 }`;
 
 /** The same for one with a shader of the app's that moves its corners or says where the holes are. */
-function ownCaster(own: Shader, look: i64): string {
+function ownCaster(own: Shader, look: i64, kind: i64): string {
   const [holes, mapped] = [(look & Look.Holes) !== 0, (look & Look.Maps) !== 0];
-  return OWN_CASTER.replace("OBJECT", objectOf((look & Look.Bones) !== 0, holes ? 4 : 3))
-    .replace(
-      "MATERIALS",
-      holes ? "@group(0) @binding(3) var<storage, read> materials: array<Material>;" : "",
-    )
-    .replace("MOVED", movedBy(own, "at", "n"))
-    .replace("IMAGES", mapped ? CASTER_IMAGES : "")
+  const rows = holes || (look & Look.Raised) !== 0;
+  return OWN_CASTER.replace("OBJECT", objectOf((look & Look.Bones) !== 0, rows ? 4 : 3))
+    .replace("MATERIALS", rows ? MATERIALS : "")
+    .replace("MOVED", `${goesDown(look)}${movedBy(own, "at", "n")}`)
+    .replace("IMAGES", mapped ? casterImages(look, kind) : "")
     .replace("PIXELS", holes ? OWN_HOLES : "")
-    .replace("MAP", mapped ? "textureSample(color_map, again, in.uv)" : "1.0")
+    .replace("MAP", mapped ? taken("color_map", "m.color_map", kind) : "1.0")
     .replace("ASKED", own.cuts ? "surface(s, p, values_of(in.material))" : "s")
-    .replace("OWN", `${OWN_TYPES}${matrixOf(own)}${own.text(ownGroupOf(look) as i64, false)}`);
+    .replace("OWN", `${givenTo(own, false)}${own.text(ownGroupOf(look) as i64, false)}`);
 }
 
 const OWN_CASTER = `
@@ -895,11 +858,6 @@ const OWN_HOLES = `
     discard;
   }
 }`;
-const CASTER_MAP = "textureSample(color_map, again, in.uv).a";
-const CASTER_IMAGES = `
-@group(2) @binding(0) var color_map: texture_2d<f32>;
-@group(2) @binding(1) var again: sampler;`;
-
 /** The sky behind everything: a triangle over the picture, as far away as can be. */
 export const SKY_SHADER = `
 #include "scene3d/sky"
@@ -1182,85 +1140,6 @@ MEAN
 }
 `;
 
-/**
- * A picture made larger. Each pixel is a mean of the 12 around its place, as Lanczos weighs them, but drawn out
- * along the edge that goes through there, so that it is smooth and not a staircase; and never brighter or darker
- * than the 4 next to it, or edges would have a rim.
- */
-export const ENLARGE_SHADER = `
-@group(0) @binding(0) var small: texture_2d<f32>;
-struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
-fn squared(x: f32) -> f32 {
-  return x * x;
-}
-@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
-  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-  return V(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
-}
-// How bright, and how much of it there is: an edge of either counts.
-fn weight(c: vec4f) -> f32 {
-  return dot(c, vec4f(0.3, 0.5, 0.2, 0.5));
-}
-// An edge's direction, whichever side is the brighter one: twice its angle, and how strong it is.
-fn edge(x: f32, y: f32) -> vec3f {
-  return vec3f(x * x - y * y, 2.0 * x * y, x * x + y * y);
-}
-// What a pixel \`to\` away counts for, in \`all\`. (Written out and without arrays: those cost a GPU ten times as much.)
-fn add(c: vec4f, to: vec2f, across: vec2f, long: f32, all: ptr<function, f32>) -> vec4f {
-  let a = dot(to, across);
-  let b = dot(to, vec2f(-across.y, across.x)) * long;
-  let r = min(a * a + b * b, 4.0);
-  // Close to sinc(x) * sinc(x / 2).
-  let s = squared(1.0 - 0.25 * r);
-  let w = (1.0 - r) * s * s;
-  *all += w;
-  return c * w;
-}
-@fragment fn fs(in: V) -> @location(0) vec4f {
-  let last = vec2i(textureDimensions(small)) - 1;
-  let at = in.uv * vec2f(last + 1) - 0.5;
-  let base = vec2i(floor(at));
-  let f = at - floor(at);
-  // The columns and rows, inside the picture; then the pixels, by row and column: the corners aren't needed.
-  let x = clamp(vec4i(-1, 0, 1, 2) + base.x, vec4i(0), vec4i(last.x));
-  let y = clamp(vec4i(-1, 0, 1, 2) + base.y, vec4i(0), vec4i(last.y));
-  let c11 = textureLoad(small, vec2i(x.y, y.y), 0);
-  let c12 = textureLoad(small, vec2i(x.z, y.y), 0);
-  let c21 = textureLoad(small, vec2i(x.y, y.z), 0);
-  let c22 = textureLoad(small, vec2i(x.z, y.z), 0);
-  let low = min(min(c11, c12), min(c21, c22));
-  let high = max(max(c11, c12), max(c21, c22));
-  if (all(high - low < vec4f(0.012))) {
-    // Three steps of 255: no edge that anyone sees. Most of a picture is so, and done in a third of the time.
-    return mix(mix(c11, c12, f.x), mix(c21, c22, f.x), f.y);
-  }
-  let c01 = textureLoad(small, vec2i(x.y, y.x), 0);
-  let c02 = textureLoad(small, vec2i(x.z, y.x), 0);
-  let c10 = textureLoad(small, vec2i(x.x, y.y), 0);
-  let c13 = textureLoad(small, vec2i(x.w, y.y), 0);
-  let c20 = textureLoad(small, vec2i(x.x, y.z), 0);
-  let c23 = textureLoad(small, vec2i(x.w, y.z), 0);
-  let c31 = textureLoad(small, vec2i(x.y, y.w), 0);
-  let c32 = textureLoad(small, vec2i(x.z, y.w), 0);
-  let e = mix(mix(edge(weight(c12 - c10), weight(c21 - c01)), edge(weight(c13 - c11), weight(c22 - c02)), f.x),
-    mix(edge(weight(c22 - c20), weight(c31 - c11)), edge(weight(c23 - c21), weight(c32 - c12)), f.x), f.y);
-  let strong = length(e.xy);
-  // Half the angle; an edge that lies has none to halve.
-  let half = vec2f(strong + e.x, e.y);
-  let across = select(vec2f(0.0, 1.0), normalize(half), dot(half, half) > 1e-12);
-  // How much all around agrees that there is one edge, and not a corner or noise.
-  let long = 1.0 - 0.5 * select(0.0, strong / e.z, e.z > 1e-5);
-  var all = 0.0;
-  let sum = add(c01, vec2f(0.0, -1.0) - f, across, long, &all) + add(c02, vec2f(1.0, -1.0) - f, across, long, &all) +
-    add(c10, vec2f(-1.0, 0.0) - f, across, long, &all) + add(c11, vec2f(0.0, 0.0) - f, across, long, &all) +
-    add(c12, vec2f(1.0, 0.0) - f, across, long, &all) + add(c13, vec2f(2.0, 0.0) - f, across, long, &all) +
-    add(c20, vec2f(-1.0, 1.0) - f, across, long, &all) + add(c21, vec2f(0.0, 1.0) - f, across, long, &all) +
-    add(c22, vec2f(1.0, 1.0) - f, across, long, &all) + add(c23, vec2f(2.0, 1.0) - f, across, long, &all) +
-    add(c31, vec2f(0.0, 2.0) - f, across, long, &all) + add(c32, vec2f(1.0, 2.0) - f, across, long, &all);
-  return clamp(sum / all, low, high);
-}
-`;
-
 let given = false;
 
 /** Gives the parts their names, once. */
@@ -1272,6 +1151,7 @@ export function shaderParts(): void {
     shaderPart("scene3d/sky", SKY);
     shaderPart("scene3d/tables", TABLES);
     shaderPart("scene3d/frame", FRAME);
+    shaderPart(FRAME_CHOSEN, asChosen(CHOSEN, FRAME));
     shaderPart("scene3d/shade", shade(false));
     shaderPart("scene3d/shade_sized", shade(true));
     shaderPart("scene3d/around", AROUND);
@@ -1283,8 +1163,7 @@ export function shaderParts(): void {
 
 function checkFirst(own: Shader): void {
   shaderParts();
-  const textures = own.textures.length + own.buffers.length > 0 ? Look.Own : 0;
-  const look = lookOf(own.number) | textures;
+  const look = lookOf(own.number) | (own.textures.length + own.buffers.length > 0 ? Look.Own : 0);
   checkOwn(own, surfaceShader(look, 4));
   if (own.moves || own.cuts) {
     checkOwn(own, casterShader(look | (own.cuts ? Look.Holes : 0)));

@@ -1,0 +1,289 @@
+// bench/parts: where the graphics card's time goes in a forest: the same 5,000 trees from three places, each time with something
+// left out or done otherwise. The versions take turns, as a card's clock goes up and down: read best and median beside each other.
+// `shadow` is what it costs to draw all of a sun's maps anew (it turns a little in each picture).
+//   scripts/limit.pl 280 velt run --release --backend cranelift packages/plants/bench/parts.velt
+
+import {
+  adapterName,
+  Format,
+  openGpu,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import {
+  Camera,
+  CastsShadow,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Shader,
+  Sky,
+  Vec3,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { drawBark } from "../src/bark_image";
+import { Chance } from "../src/chance";
+import { CUT } from "../src/cutout";
+import { FarCard } from "../src/far";
+import { drawFar } from "../src/far_image";
+import { leavesOf } from "../src/images";
+import { drawLeaves } from "../src/leaf_image";
+import { barkMaterial, leafMaterial, stillShadow, TreeKind } from "../src/lib";
+import { DETAILS } from "../src/wood";
+
+const [TURNS, PICTURES]: [i64, i64] = [4, 12];
+const NEVER: f64 = 1.0e9;
+
+/** Leaves as they took light until now: all that `lit` has, and each light and its shadow once more. */
+const BEFORE = new Shader({ name: "leaves before", values: { through: 0.45 }, reach: 0.0, vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.custom = vec4f(v.normal, 0.0);
+  return to;
+}`, surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var out = s;
+  out.normal = normalize(p.custom.xyz);
+  return out;
+}`, light: `
+fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
+  var sum = lit(s, p);
+  let sheet = s.color.rgb * vec3f(1.0, 1.1, 0.5) * my.through / 3.14159;
+  for (var i = 0u; i < lamps(p); i++) {
+    let l = lamp(p, i);
+    sum += sheet * l.light * max(-dot(s.normal, l.way), 0.0);
+  }
+  return sum;
+}` });
+
+/** Draws nothing, by throwing it away: the still shadows of #331. */
+const UNSEEN = new Shader({ name: "still shadow before", light: `
+fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
+  discard;
+  return vec3f(0.0);
+}` });
+
+/** One kind, with all that any version draws of it. */
+type Stock = {
+  readonly kind: TreeKind;
+  readonly wood: Geometry[];
+  readonly leaves: (Geometry | null)[];
+  readonly card: FarCard;
+  readonly bark: Material;
+  readonly green: Material;
+  readonly before: Material;
+  /** Wood and leaves that are thrown away pixel by pixel. */
+  readonly unseen: Material[];
+};
+
+type Version = {
+  readonly name: string;
+  /** From so many metres on, for a tree of 10 m: the second shape, the third, and the card. */
+  readonly second?: f64;
+  readonly third?: f64;
+  readonly card?: f64;
+  /** What is there: by level, 3 the cards. */
+  readonly levels?: readonly i64[];
+  readonly wood?: bool;
+  readonly leaves?: bool;
+  readonly light?: "before" | "now";
+  /** The shape that throws the shadow: 1 or 2; in the world's pass too, as #331 has it, or seen by lights alone. */
+  readonly twin?: i64;
+  readonly hidden?: bool;
+  readonly shadows?: bool;
+  readonly samples?: i32;
+};
+
+const VERSIONS: Version[] = [
+  { name: "as #331 has it" },
+  { name: "without near trees", levels: [1, 3] },
+  { name: "without middle trees", levels: [0, 3] },
+  { name: "without cards", levels: [0, 1] },
+  { name: "without leaves", leaves: false },
+  { name: "without wood", wood: false },
+  { name: "without twins", twin: 0 },
+  { name: "without shadows", twin: 0, shadows: false },
+  { name: "1 sample", samples: 1 },
+  { name: "1: leaves' light", light: "now" },
+  { name: "2: third shape's shadow", twin: 2 },
+  { name: "3: near 25, cards from 70", second: 25.0, card: 70.0 },
+  { name: "3: near 25, third 45, 70", second: 25.0, third: 45.0, card: 70.0 },
+  { name: "4: twins for lights alone", hidden: true },
+  { name: "1 + 2 + 3", light: "now", twin: 2, second: 25.0, third: 47.5, card: 70.0 },
+  {
+    name: "1 + 2 + 3 + 4",
+    light: "now",
+    twin: 2,
+    second: 25.0,
+    third: 47.5,
+    card: 70.0,
+    hidden: true,
+  },
+];
+
+function stockOf(kind: TreeKind): Stock {
+  const [wood, leaves]: [Geometry[], (Geometry | null)[]] = [[], []];
+  for (let detail: i64 = 0; detail < DETAILS; detail++) {
+    const tree = kind.grow(1, detail);
+    wood.push(new Geometry(tree.wood));
+    leaves.push(tree.leaves === null ? null : new Geometry(tree.leaves));
+  }
+  const near = kind.grow(1);
+  const { barkShape, leaf } = kind.rules;
+  const shape = leaf?.shape ?? "oak";
+  const far = drawFar(
+    near.wood,
+    near.leaves,
+    drawBark(barkShape),
+    drawLeaves(shape),
+    rgb(0xffffff),
+  );
+  return {
+    kind,
+    wood,
+    leaves,
+    card: new FarCard(far),
+    bark: barkMaterial(kind),
+    green: leafMaterial(kind),
+    before: new Material({
+      map: leavesOf(shape),
+      alphaTest: CUT,
+      doubleSided: true,
+      roughness: 0.75,
+      shader: BEFORE,
+    }),
+    unseen: [barkMaterial(kind), leafMaterial(kind)].map(
+      (m) => new Material({ ...stillShadow(m).options, shader: UNSEEN }),
+    ),
+  };
+}
+
+type Scene = { readonly world: World; readonly sun: Object3D; readonly trees: i64 };
+
+/** The forest as one version draws it for an eye. */
+function sceneOf(stock: readonly Stock[], v: Version, eye: Vec3): Scene {
+  const world = new World();
+  const toSun = vec3(-0.6, 0.8, 0.7);
+  world.sky = new Sky({ sun: toSun });
+  const light = Light.sun({ shadows: v.shadows ?? true });
+  const sun = world.add({ light, position: toSun, lookAt: vec3(0.0, 0.0, 0.0) });
+  const grass = new Material({ color: rgb(0x6d7a4c), roughness: 1.0 });
+  world.add({ geometry: Geometry.ground(2530.0, 2530.0), material: grass });
+  const c = new Chance(3);
+  const [second, card] = [v.second ?? 35.0, v.card ?? 140.0];
+  const third = v.third ?? NEVER;
+  const twin = v.twin ?? 1;
+  let trees: i64 = 0;
+  for (let i: i64 = 0; i < 5000; i++) {
+    const position = vec3(c.number(-632.0, 632.0), 0.0, c.number(-632.0, 632.0));
+    const s = stock[Math.floor(c.number(0.0, 4.999)) as i64];
+    const size = c.number(0.8, 1.2);
+    const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), c.number(0.0, 6.28));
+    const scale = vec3(size, size, size);
+    const far = position.distanceTo(eye) / (s.kind.rules.height * size / 10.0);
+    const level: i64 = far < second ? 0 : far >= card ? 3 : far < third ? 1 : 2;
+    if (v.levels !== undefined && !v.levels.includes(level === 2 ? 1 : level)) {
+      continue;
+    }
+    const throws: CastsShadow = v.hidden ?? false ? "only" : true;
+    const add = (geometry: Geometry | null, material: Material, castsShadow: CastsShadow): void => {
+      if (geometry !== null) {
+        const _ = world.add({ geometry, material, position, rotation, scale, castsShadow });
+      }
+    };
+    if (level === 3) {
+      add(s.card.geometry, s.card.material, false);
+      continue;
+    }
+    trees += 1;
+    const green = (v.light ?? "before") === "now" ? s.green : s.before;
+    if (v.wood ?? true) {
+      add(s.wood[level], s.bark, false);
+      if (twin > 0) {
+        add(s.wood[twin], v.hidden ?? false ? stillShadow(s.bark) : s.unseen[0], throws);
+      }
+    }
+    if (v.leaves ?? true) {
+      add(s.leaves[level], green, false);
+      if (twin > 0) {
+        add(s.leaves[twin], v.hidden ?? false ? stillShadow(green) : s.unseen[1], throws);
+      }
+    }
+  }
+  return { world, sun, trees };
+}
+
+function told(all: f64[]): string {
+  const s = all.toSorted((a, b) => a - b);
+  return `${s[0].toFixed(2).padStart(6)} ${s[(s.length as i64) / 2].toFixed(2).padStart(6)}`;
+}
+
+function main() {
+  openGpu();
+  console.log(`${adapterName()}, 1920 x 1080: best and median ms of the card's passes`);
+  const target = Texture.create(1920, 1080, Format.Bgra8, TextureUse.Target);
+  const stock = [
+    TreeKind.oak(),
+    TreeKind.birch(),
+    TreeKind.spruce(),
+    TreeKind.birch({ height: 6.0 }),
+    TreeKind.spruce({ height: 18.0 }),
+  ].map(stockOf);
+  for (const eye of [vec3(0.0, 2.0, 300.0), vec3(150.0, 2.0, 40.0), vec3(-200.0, 12.0, -100.0)]) {
+    for (const s of stock) {
+      s.card.look(eye);
+    }
+    const scenes = VERSIONS.map((v) => sceneOf(stock, v, eye));
+    const passes = VERSIONS.map((_) => new Map<string, f64[]>());
+    timeGpu(true);
+    for (let turn: i64 = 0; turn < TURNS; turn++) {
+      for (const [i, v] of VERSIONS.entries()) {
+        const { world, sun } = scenes[i];
+        const renderer = new Renderer({ samples: v.samples ?? 4 });
+        const camera = new Camera({
+          position: eye,
+          lookAt: eye + vec3(0.0, 0.3, -4.0),
+          fov: degrees(60.0),
+        });
+        for (let k: i64 = 0; k < PICTURES; k++) {
+          const from = vec3(-0.6 + (k as f64) * 0.002, 0.8, 0.7);
+          world.setPlace(sun, from, Quat.lookAlong(-from));
+          renderer.render(world, camera, target);
+          waitForGpu();
+          const sums = new Map<string, f64>();
+          for (const t of takeGpuTimes()) {
+            sums.set(t.name, (sums.get(t.name) ?? 0.0) + t.ms);
+          }
+          // (The first ones wait for shaders, and for the clock.)
+          if (k < 4) {
+            continue;
+          }
+          for (const [name, ms] of sums) {
+            const all = passes[i].get(name) ?? [];
+            all.push(ms);
+            passes[i].set(name, all);
+          }
+        }
+        renderer.dispose();
+      }
+    }
+    timeGpu(false);
+    console.log(`from ${eye.x}, ${eye.y}, ${eye.z}`);
+    for (const [i, v] of VERSIONS.entries()) {
+      let line = `  ${v.name.padEnd(28)} ${`${scenes[i].trees}`.padStart(4)} trees`;
+      for (const [name, all] of passes[i]) {
+        line += `  ${name.slice(8)} ${told(all)}`;
+      }
+      console.log(line);
+    }
+  }
+}

@@ -30,7 +30,7 @@ static void raw(int device, double x, double y, double raw_x, double raw_y) {
 static void turn(void *context) {
   (void)context;
   take_told();
-  if (strstr(told, "close")) vui_stop();
+  if (strstr(told, "close") || strstr(told, "lost")) vui_stop();
 }
 
 int main(void) {
@@ -92,12 +92,27 @@ int main(void) {
   HOLDS(x == w->x + 3 && y == w->y + 20);
   *of(w) = was, scale = before;
 
+  // What is printed on a key, by the server's layout.
+  char german[64];
+  snprintf(german, sizeof german, "setxkbmap -display %s de 2>/dev/null", DisplayString(display));
+  if (!system(german)) {
+    vui_told_keyboard(w, 1);
+    settle_all();
+    take_told();
+    vui_event e = {0};
+    send(w, (XEvent){.xkey = {.type = KeyPress, .display = display, .root = root, .keycode = (unsigned)vui_code_of('Y') + 8,
+                              .state = ControlMask, .same_screen = True}});
+    while ((e = vui_next_event()).kind && e.kind != VUI_KEY) {}
+    HOLDS(e.kind == VUI_KEY && e.a == 'Y' && e.x == 'z' && e.y == 'Z' && (e.c & 15) == 2);
+    told[0] = 0;
+  }
+
   // The server goes: each window is told once, and the loop goes on.
   if (x_XSetIOErrorExitHandler) {
     send_to(server, SIGKILL);
     vui_after(5, NULL, stop_loop, 0);
     vui_run(turn, NULL);
-    TOLD("close; close; ");
+    TOLD("lost; lost; ");
     vui_window_set_title(w, "saved");
     vui_window_set_visible(other, 1);
     vui_window_set_full_screen(w, 1);
@@ -106,7 +121,7 @@ int main(void) {
     HOLDS(!vui_window_open("three", 0, 0, 200, 100, 0, 0));
     prepare();
     take_told();
-    HOLDS(!strstr(told, "close"));
+    HOLDS(!strstr(told, "lost"));
   }
   vui_window_close(other);
   vui_window_close(w);

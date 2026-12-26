@@ -1,0 +1,155 @@
+// scene3d: the camera behind a flat mirror: it sees what the mirror shows, where the eye sees it.
+
+import { Plane } from "velvet-math";
+import { describe, expect, it } from "velt/test";
+import { Camera, Mat4, Placement, Vec3, vec3 } from "../src/lib";
+import { behind, imageOf, shows } from "../src/mirrored";
+import { apart, Random } from "./random";
+
+/** An eye before a mirror, the mirror's camera for it, what both make of a place; whether the picture shows something. */
+type Pair = { mirror: Plane; shown: bool; eye: Mat4; back: Placement; own: Mat4 };
+
+function toClip(lens: Mat4, at: Placement): Mat4 {
+  const turn = at.rotation.inverse();
+  return lens * Mat4.compose(turn.rotate(-at.position), turn, at.scale);
+}
+
+/** Any mirror, and any eye before it, however it leans. */
+function pair(r: Random, perspective: bool): Pair {
+  const mirror = Plane.through(r.vector(2.0), r.vector());
+  let position = r.vector(4.0);
+  if (mirror.distanceTo(position) < 0.0) {
+    position = imageOf(position, mirror);
+  }
+  const camera = new Camera({
+    position,
+    rotation: r.turn(),
+    fov: r.number(0.4, 1.6),
+    height: perspective ? undefined : r.number(2.0, 20.0),
+    far: perspective ? r.number(0.0, 1.0) < 0.5 ? Infinity : 80.0 : 60.0,
+  });
+  const lens = camera.projection(r.number(0.5, 2.2));
+  const back = behind(camera.placeIn(), mirror);
+  return {
+    mirror,
+    shown: shows(lens, back, mirror),
+    eye: toClip(lens, camera.placeIn()),
+    back,
+    own: toClip(lens, back),
+  };
+}
+
+/** `tell` for each of many places whose image the eye has in its picture; gives how many those were. */
+function places(perspective: bool, tell: (p: Pair, own: Mat4, at: Vec3, seen: Vec3) => void): i64 {
+  const r = new Random(perspective ? 5 : 6);
+  let n: i64 = 0;
+  for (let i = 0; i < 1200; i++) {
+    const p = pair(r, perspective);
+    const { own } = p;
+    for (let k = 0; k < 40; k++) {
+      const at = r.vector(20.0);
+      const image = imageOf(at, p.mirror);
+      const seen = p.eye.transformPoint(image);
+      const v = p.eye.times({ x: image.x, y: image.y, z: image.z, w: 1.0 });
+      if (v.w > 0.1 && Math.abs(seen.x) < 1.0 && Math.abs(seen.y) < 1.0) {
+        n += 1;
+        tell(p, own, at, seen);
+      }
+    }
+  }
+  return n;
+}
+
+describe("a mirror's camera", () => {
+  for (const perspective of [true, false]) {
+    const kind = perspective ? "with perspective" : "without perspective";
+
+    it(`sees a thing where the eye sees its image, upside down, ${kind}`, () => {
+      const wrong: string[] = [];
+      const n = places(perspective, (_, own, at, seen) => {
+        const { x, y } = own.transformPoint(at);
+        const said = apart({ x, y, z: 0.0 }, { x: seen.x, y: -seen.y, z: 0.0 });
+        if (said !== "") {
+          wrong.push(said);
+        }
+      });
+      expect(n > 1000).toBe(true);
+      expect(wrong.slice(0, 3)).toEqual([]);
+    });
+
+    it(`says that the picture shows something when it does, ${kind}`, () => {
+      let wrong: i64 = 0;
+      let n: i64 = 0;
+      places(perspective, (p, own, at, _) => {
+        // (Without perspective all rays go one way: to the mirror's front, or its back alone is seen.)
+        const ahead = p.back.rotation.rotate(vec3(0.0, 0.0, -1.0));
+        if (!perspective && ahead.dot(p.mirror.normal) <= 0.0) {
+          return;
+        }
+        n += 1;
+        const { z } = own.transformPoint(at);
+        // (As far as its lens sees.)
+        wrong += p.mirror.distanceTo(at) > 0.0 && z > 0.0 && z <= 1.0 && !p.shown ? 1 : 0;
+      });
+      expect(n > 1000).toBe(true);
+      expect(wrong).toBe(0);
+    });
+  }
+
+  it("says so by the picture's farthest corner, and never to who looks away", () => {
+    const r = new Random(9);
+    const [seen, wrong]: [i64[], string[]] = [[0, 0], []];
+    for (let i = 0; i < 2000; i++) {
+      const perspective = i % 2 === 0;
+      const p = pair(r, perspective);
+      const out = p.own.inverse();
+      if (out === null) {
+        continue;
+      }
+      const { position, rotation } = p.back;
+      let most = -Infinity;
+      for (const [x, y] of [
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, 1.0],
+      ]) {
+        // Where its ray ends, without perspective; where it goes, with.
+        const end = p.mirror.distanceTo(out.transformPoint(vec3(x, y, perspective ? 0.5 : 0.0)));
+        most = Math.max(most, perspective ? end - p.mirror.distanceTo(position) : end);
+      }
+      const towards = rotation.rotate(vec3(0.0, 0.0, -1.0)).dot(p.mirror.normal) > 0.0;
+      const should = most > 0.0 && (perspective || towards);
+      seen[should ? 1 : 0] += 1;
+      if (Math.abs(most) > 1e-6 && p.shown !== should) {
+        wrong.push(`${i}: ${p.shown}, ${most}`);
+      }
+    }
+    expect(seen[0] > 200 && seen[1] > 200).toBe(true);
+    expect(wrong.slice(0, 3)).toEqual([]);
+  });
+
+  it("says when the picture has nothing that is before the mirror", () => {
+    const floor = Plane.through(vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    const up = new Camera({
+      position: vec3(0.0, 2.0, 0.0),
+      lookAt: vec3(0.0, 9.0, -1.0),
+      fov: 0.5,
+    });
+    const down = new Camera({
+      position: vec3(0.0, 2.0, 0.0),
+      lookAt: vec3(0.0, 0.0, -1.0),
+      fov: 0.5,
+    });
+    const said = (c: Camera): bool => shows(c.projection(1.0), behind(c.placeIn(), floor), floor);
+    // Who looks up from a floor sees nothing in it.
+    expect([said(up), said(down)]).toEqual([false, true]);
+    // Without perspective too, though the floor is in the picture's box.
+    const flat = (y: f64): Camera => new Camera({
+      position: vec3(0.0, 2.0, 0.0),
+      lookAt: vec3(0.0, y, -9.0),
+      height: 30.0,
+    });
+    expect([said(flat(3.0)), said(flat(1.0))]).toEqual([false, true]);
+  });
+});

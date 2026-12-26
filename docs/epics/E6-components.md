@@ -43,7 +43,10 @@ export const Todos = component(({ signal }) => {
    A style is an object of 2 KB, made, compared field by field and freed for each `style={{ … }}` that a render meets.
    For `<view>` and `<text>`, one that never changes is a constant beside the component, `const ROW: Style = { … }` and
    `style={ROW}`: the same object needs no look. 1,000 rows of two styles rendered again take 5.6 ms with them written in
-   the row, 1.7 ms as constants.
+   the row, 1.7 ms as constants. A style that changes in place is one in the state: `style={state.box}` and
+   `state.box.width = 60.0`. Give that object itself: in `{ ...state.box }` what changes inside its border or shadow isn't
+   seen. Nor is a constant that is changed so, as nobody follows it: give another object. And a tag that goes from a constant to
+   a style in the state that says the same at that moment doesn't follow it, until it is given one that says something else.
 3. **Who is the same:** same place among its siblings (or same `key`), and same tag or component. Then the
    element or component stays, with its state; else the old one ends and a new one starts. Keyed lists move
    the fewest elements. `null`, `undefined`, `false` and `true` show nothing but keep their place, so
@@ -55,6 +58,11 @@ export const Todos = component(({ signal }) => {
    that passes it on, `onPress={props.onPress}`, runs again for it, as in SignalX. `<Inner {...props} />` passes on
    all that the component is given now, and hears when that is more or less. What stands between its tags isn't among
    them, nor are its `slots` and `ref`: give those on by themselves, `<Inner {...props}>{slots.default?.()}</Inner>`.
+   What a prop holds may be changed in place, `user.name = "Ada"`, and is still seen: so in each turn every object, array and
+   `Map` in the props of all components is compared with what it was, five blocks for an object of three fields, twice in a
+   picture. **What goes to many rows is a struct or an object of a class.** A struct can't change, it is another one then, and
+   isn't looked at (an array in it is); an object of a class keeps its own state, in signals. A literal, `{ from, to }` of a
+   `type`, is fine for one or two.
 5. **Slots:** what stands between a component's tags is `slots.default?.()`; named ones and ones with a value
    are given with `slots={{ row: (n) => … }}`. An absent one is `undefined`.
 6. **Names are SignalX's:** `component(setup, { name })`, `signal` in the context and imported, `onMounted`,

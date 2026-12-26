@@ -133,13 +133,34 @@ void none_RenderPassEncoderSetBindGroup(WGPURenderPassEncoder p, uint32_t i, WGP
   (void)n; (void)offsets;
   set_group(p->encoder, p->group, i, g);
 }
+// Whether all of group `g` that `a` uses is in `b` too, just so.
+static int within(const slots *a, const slots *b, int32_t g) {
+  for (int32_t i = 0; i < a->count; i++) {
+    const wgsl_resource *x = &a->at[i];
+    int found = x->group != g;
+    for (int32_t k = 0; k < b->count && !found; k++) {
+      const wgsl_resource *y = &b->at[k];
+      found = y->group == g && y->binding == x->binding && y->kind == x->kind && y->shape == x->shape && y->depth == x->depth &&
+              y->many == x->many && y->list == x->list && y->numbers == x->numbers && y->writes == x->writes;
+    }
+    if (!found) return 0;
+  }
+  return 1;
+}
+// Bindings are for the pipeline they were made for. But a group with an array has a layout of ours (layouts.c), and fits all
+// pipelines that use the same there.
+static int fits_group(const slots *made, const slots *s, int32_t g) {
+  int list = made == s;
+  for (int32_t i = 0; i < made->count; i++) list |= made->at[i].group == g && made->at[i].list;
+  return list && (made == s || (within(made, s, g) && within(s, made, g)));
+}
 // Whether everything the shader uses is bound, by the pipeline's own bindings.
 static void bound(WGPUCommandEncoder e, const slots *s, WGPUBindGroup *groups) {
   for (int32_t i = 0; i < s->count; i++) {
     int32_t g = s->at[i].group;
     if (g < 0) continue;
     if (g >= MOST_GROUPS || !groups[g]) { none_spoil(e, "nothing is bound to @group(%d)", g); return; }
-    if (groups[g]->slots != s || groups[g]->group != g) { none_spoil(e, "@group(%d) has another pipeline's or group's bindings", g); return; }
+    if (groups[g]->group != g || !fits_group(groups[g]->slots, s, g)) { none_spoil(e, "@group(%d) has another pipeline's or group's bindings", g); return; }
   }
 }
 static void ready(WGPURenderPassEncoder p) {
@@ -173,6 +194,18 @@ void none_RenderPassEncoderDrawIndexed(WGPURenderPassEncoder p, uint32_t n, uint
   if ((uint64_t)first + n > p->indices) none_spoil(p->encoder, "%u indices from %u of %llu", n, first, (unsigned long long)p->indices);
   none_say(p->encoder, "draw indexed %u %u %u %d %u", n, instances, first, base, from);
 }
+// Of numbers that lie in a buffer nothing is known here but where they are.
+static void indirect(WGPUCommandEncoder e, WGPUBuffer b, uint64_t offset, uint64_t size) {
+  if (b->h.device != e->h.device) none_spoil(e, "the buffer is another device's");
+  else if (!(b->usage & WGPUBufferUsage_Indirect)) none_spoil(e, "the buffer is not for BufferUse.Indirect");
+  else if (offset % 4 || !fits(b, offset, size)) none_spoil(e, "no numbers for a call at byte %llu", (unsigned long long)offset);
+}
+void none_RenderPassEncoderDrawIndexedIndirect(WGPURenderPassEncoder p, WGPUBuffer b, uint64_t offset) {
+  ready(p);
+  if (!p->indices) none_spoil(p->encoder, "drawing by indices without any");
+  indirect(p->encoder, b, offset, 20);
+  none_say(p->encoder, "draw indexed by buffer %llu", (unsigned long long)offset);
+}
 void none_RenderPassEncoderEnd(WGPURenderPassEncoder p) { none_say(p->encoder, "end"); }
 static void groups_release(WGPUBindGroup *groups) {
   for (int i = 0; i < MOST_GROUPS; i++) none_BindGroupRelease(groups[i]);
@@ -200,11 +233,19 @@ void none_ComputePassEncoderSetBindGroup(WGPUComputePassEncoder p, uint32_t i, W
   (void)n; (void)offsets;
   set_group(p->encoder, p->group, i, g);
 }
-void none_ComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, uint32_t x, uint32_t y, uint32_t z) {
+static void ready_to_compute(WGPUComputePassEncoder p) {
   if (p->pipeline) bound(p->encoder, p->pipeline->slots, p->group);
   else none_spoil(p->encoder, "computing without a pipeline");
+}
+void none_ComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, uint32_t x, uint32_t y, uint32_t z) {
+  ready_to_compute(p);
   if (x > 65535 || y > 65535 || z > 65535) none_spoil(p->encoder, "%ux%ux%u workgroups: at most 65535 each way", x, y, z);
   none_say(p->encoder, "dispatch %u %u %u", x, y, z);
+}
+void none_ComputePassEncoderDispatchWorkgroupsIndirect(WGPUComputePassEncoder p, WGPUBuffer b, uint64_t offset) {
+  ready_to_compute(p);
+  indirect(p->encoder, b, offset, 12);
+  none_say(p->encoder, "dispatch by buffer %llu", (unsigned long long)offset);
 }
 void none_ComputePassEncoderEnd(WGPUComputePassEncoder p) { none_say(p->encoder, "end"); }
 void none_ComputePassEncoderRelease(WGPUComputePassEncoder p) {

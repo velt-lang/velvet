@@ -1,0 +1,175 @@
+// scene3d (internal): the choice of a fine model's pieces on the card, in WGSL: the same questions as `Levels.choose` asks, in four
+// steps. Each group of each object is asked once whether what comes of it is good enough, and all its pieces read that one answer:
+// so no rounding can open a hole between two levels.
+
+/**
+ * How often pieces are chosen for a picture, until there is room for them: each time coarser, and the last time only the coarsest
+ * there are. Where they fit at once, as nearly always, the others are dispatches of no workgroups.
+ */
+export const TRIES: i64 = 7;
+/**
+ * The error is made no more than so many times as large. It takes that much where the eye is close, as pieces grow fewer slowly there;
+ * and with more it would take long to come back: from here it is a dozen pictures.
+ */
+const MOST_COARSER = 4096.0;
+
+/** Numbers of a group, and of a piece, in their buffers (`Levels.groupTable`, `pieceTable`). */
+export const GROUP: i64 = 8;
+export const PIECE: i64 = 12;
+/** Triangles that each chosen piece has room for in the index buffer; what it has fewer of are three times one corner. */
+export const ROOM: i64 = 128;
+
+const TYPES = `
+struct Job {
+  planes: array<vec4f, 6>,  // what is in sight is in front of all
+  eye: vec4f,               // w: 1 with perspective
+  pixels: f32,              // that a metre has, a metre away
+  near: f32,
+  error: f32,               // in pixels
+  reach: f32,               // how far a shader may move a corner
+  objects: u32,             // how many, and where they begin in \`seen\`
+  first: u32,
+  groups: u32,
+  pieces: u32,
+  room: u32,                // for so many pieces there is room
+  wide: u32,                // workgroups in a row of a dispatch
+  base: u32,                // so many pieces of others come before in the index buffer
+  fresh: u32,               // 1: it begins as fine as is asked, whatever the last picture took
+  again: vec4u,             // workgroups, in a row and rows, of the first step and of the second
+}
+// Of this picture: how many were chosen, how often it was tried, and whether it is told.
+struct Count { chosen: u32, tries: u32, told: u32, spare: u32 }
+struct Object { x: vec4f, y: vec4f, z: vec4f, material: f32, bones: f32, spare_z: f32, spare_w: f32 }
+struct Group { ball: vec4f, error: f32, there: u32, spare_b: f32, spare_c: f32 }
+struct Piece { ball: vec4f, made: u32, group: u32, corner: u32, triangle: u32, triangles: u32, spare_a: u32, spare_b: u32, spare_c: u32 }
+struct Chosen { object: u32, corner: u32, triangle: u32, triangles: u32 }
+const NONE = 0xffffffffu;
+const LAST = ${TRIES - 1}u;
+@group(0) @binding(0) var<uniform> job: Job;`;
+
+const PLACES = `
+@group(0) @binding(1) var<storage, read> objects: array<Object>;
+@group(0) @binding(2) var<storage, read> seen: array<f32>;
+fn placed(o: Object, p: vec3f) -> vec3f {
+  let q = vec4f(p, 1.0);
+  return vec3f(dot(o.x, q), dot(o.y, q), dot(o.z, q));
+}
+// How much longer a ball gets at most: as \`longest\` in levels.velt.
+fn longest(o: Object) -> f32 {
+  let x = vec3f(o.x.x, o.y.x, o.z.x);
+  let y = vec3f(o.x.y, o.y.y, o.z.y);
+  let z = vec3f(o.x.z, o.y.z, o.z.z);
+  let ab = abs(dot(x, y));
+  let bc = abs(dot(y, z));
+  let ca = abs(dot(z, x));
+  return sqrt(max(dot(x, x) + ab + ca, max(dot(y, y) + ab + bc, dot(z, z) + bc + ca)));
+}`;
+
+/** 1. Which groups' errors are too small to be seen. */
+export const JUDGE = `${TYPES}${PLACES}
+@group(0) @binding(3) var<storage, read> groups: array<Group>;
+@group(0) @binding(4) var<storage, read_write> fine: array<u32>;
+@group(0) @binding(5) var<storage, read> coarser: f32;
+@group(0) @binding(6) var<storage, read> count: Count;
+@compute @workgroup_size(64) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = (w.y * job.wide + w.x) * 64u + l;
+  if (i >= job.objects * job.groups) {
+    return;
+  }
+  if (count.tries == LAST) {
+    // The coarsest of all, for which there is room.
+    fine[i] = 1u;
+    return;
+  }
+  // (0 in a new buffer.)
+  let error = job.error * select(max(coarser, 1.0), 1.0, job.fresh == 1u && count.tries == 0u);
+  let o = objects[u32(seen[job.first + i / job.groups])];
+  let g = groups[i % job.groups];
+  let long = longest(o);
+  var away = 1.0;
+  if (job.eye.w == 1.0) {
+    away = max(distance(placed(o, g.ball.xyz), job.eye.xyz) - g.ball.w * long, job.near);
+  }
+  // (What it is made of may not be there: PagedLevels.)
+  fine[i] = select(0u, 1u, g.there == 0u || g.error * long * job.pixels <= error * away);
+}`;
+
+/** 2. Which pieces are of the cut and in sight. */
+export const CHOOSE = `${TYPES}${PLACES}
+@group(0) @binding(3) var<storage, read> pieces: array<Piece>;
+@group(0) @binding(4) var<storage, read> fine: array<u32>;
+@group(0) @binding(5) var<storage, read_write> chosen: array<Chosen>;
+@group(0) @binding(6) var<storage, read_write> count: atomic<u32>;
+@compute @workgroup_size(64) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = (w.y * job.wide + w.x) * 64u + l;
+  if (i >= job.objects * job.pieces) {
+    return;
+  }
+  let k = i / job.pieces;
+  let p = pieces[i % job.pieces];
+  if ((p.made != NONE && fine[k * job.groups + p.made] == 0u) || (p.group != NONE && fine[k * job.groups + p.group] == 1u)) {
+    return;
+  }
+  let number = u32(seen[job.first + k]);
+  let o = objects[number];
+  let center = vec4f(placed(o, p.ball.xyz), 1.0);
+  let radius = p.ball.w * longest(o) + job.reach;
+  for (var j = 0; j < 6; j++) {
+    if (dot(job.planes[j], center) < -radius) {
+      return;
+    }
+  }
+  let slot = atomicAdd(&count, 1u);
+  if (slot < job.room) {
+    chosen[slot] = Chosen(number, p.corner, p.triangle, p.triangles);
+  }
+}`;
+
+/**
+ * 3. How much is to be written and drawn, if there is room for it. If not, nothing of it, and the first two steps are done again, coarser;
+ * the pictures that follow begin so, and go back to finer ones while a quarter of the room is free, not further: or they would be
+ * finer and coarser in turn. Who has room for all it can show, and a shadow map, begin as fine as is asked each time (`Job.fresh`).
+ */
+export const TELL = `${TYPES}
+@group(0) @binding(1) var<storage, read_write> count: Count;
+@group(0) @binding(2) var<storage, read_write> calls: array<u32, 14>;
+@group(0) @binding(3) var<storage, read_write> coarser: f32;
+@compute @workgroup_size(1) fn main() {
+  if (count.told == 1u) {
+    return;
+  }
+  if (count.chosen > job.room && count.tries < LAST) {
+    let much = max(f32(count.chosen) / f32(job.room), 1.1) * (1.0 + 0.5 * f32(count.tries));
+    let before = select(max(coarser, 1.0), 1.0, job.fresh == 1u && count.tries == 0u);
+    coarser = min(before * much, ${MOST_COARSER.toFixed(1)});
+    count.tries += 1u;
+    count.chosen = 0u;
+    calls = array<u32, 14>(0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, job.again.x, job.again.y, 1u, job.again.z, job.again.w, 1u);
+    return;
+  }
+  if (count.tries == 0u && count.chosen * 4u < job.room * 3u) {
+    coarser = max(coarser / select(1.1, 2.0, count.chosen < job.room / 4u), 1.0);
+  }
+  count.told = 1u;
+  let n = min(count.chosen, job.room);
+  // x, y and z of the last step's dispatch; a draw's indices, instances, first index, 0 and 0; the first two steps' dispatches.
+  calls = array<u32, 14>(n, 1u, 1u, n * ${ROOM * 3}u, 1u, job.base * ${ROOM * 3}u, 0u, 0u, 0u, 1u, 1u, 0u, 1u, 1u);
+}`;
+
+/** 4. The indices: each says which of the chosen it belongs to, and which of that one's corners it is. */
+export const WRITE = `${TYPES}
+@group(0) @binding(1) var<storage, read> chosen: array<Chosen>;
+@group(0) @binding(2) var<storage, read> triangles: array<u32>;
+@group(0) @binding(3) var<storage, read_write> indices: array<u32>;
+@compute @workgroup_size(${ROOM}) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) t: u32) {
+  let first = w.x << 8u;
+  var three = vec3u(first);
+  if (t < chosen[w.x].triangles) {
+    let c = triangles[chosen[w.x].triangle + t];
+    three = first + vec3u(c & 255u, (c >> 8u) & 255u, (c >> 16u) & 255u);
+  }
+  let o = ((job.base + w.x) * ${ROOM}u + t) * 3u;
+  indices[o] = three.x;
+  indices[o + 1u] = three.y;
+  indices[o + 2u] = three.z;
+}`;

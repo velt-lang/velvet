@@ -1,0 +1,191 @@
+// lsp (internal): messages in a stream of bytes: a head with "Content-Length: <bytes>", an empty line, and so many bytes of JSON.
+
+import { utf8DecodeLossy, utf8Length } from "velt/encoding";
+
+/** A head that is longer than this is none. */
+const LONGEST_HEAD: i64 = 65536;
+/** Of what isn't a head so much is kept, as one may begin in it. */
+const KEPT: i64 = 256;
+/** A message that says it is longer is none: nobody has the memory for it. */
+const LONGEST: i64 = 1 << 29;
+
+const CR: u8 = 13;
+const LF: u8 = 10;
+
+const NAME = "content-length:";
+/** So far before its end the length stands in a head. */
+const NEAR: i64 = 256;
+
+/** A message with its head, to be sent. */
+export function framed(body: string): string {
+  return `Content-Length: ${utf8Length(body)}\r\n\r\n${body}`;
+}
+
+/**
+ * Cuts what comes in into messages, however it was split on its way. What is no message is passed over up to the next head: some
+ * servers write lines of their own among them.
+ */
+export class Framer {
+  #held: u8[] = [];
+  /** Up to here `#held` is dealt with. */
+  #at: i64 = 0;
+  /** Up to here it was searched for the end of a head. */
+  #searched: i64 = 0;
+  /** The length of the message whose head was read; -1: a head comes next. */
+  #length: i64 = -1;
+  #skipped: i64 = 0;
+  #cut: string = "";
+
+  /** How many bytes were passed over that were part of no message. */
+  get skipped(): i64 {
+    return this.#skipped;
+  }
+
+  /** What was wrong with the length of the message that `next` gave last; "" if nothing. */
+  get cut(): string {
+    return this.#cut;
+  }
+
+  push(bytes: readonly u8[]): void {
+    this.#held.push(...bytes);
+  }
+
+  /** The next message that is all there, as its text; null: more has to come first. */
+  next(): string | null {
+    while (this.#length < 0) {
+      if (!this.#head()) {
+        this.#tidy();
+        return null;
+      }
+    }
+    let end = this.#at + this.#length;
+    const next = this.#headIn(end);
+    this.#cut = "";
+    if (next >= 0) {
+      this.#cut = `a message was said to have ${this.#length} bytes, and the next began after ${next - this.#at}`;
+      end = next;
+    } else if (end > (this.#held.length as i64)) {
+      this.#tidy();
+      return null;
+    }
+    const text = utf8DecodeLossy(this.#held.slice(this.#at, end));
+    this.#at = end;
+    this.#searched = end;
+    this.#length = -1;
+    return text;
+  }
+
+  /**
+   * Where a head begins before `end`, or -1. JSON never has one: in its texts a new line is written as "\\n". So the length was wrong,
+   * and to wait for so many bytes would swallow all that comes.
+   */
+  #headIn(end: i64): i64 {
+    const held = this.#held;
+    const n = Math.min(held.length as f64, end as f64) as i64;
+    for (let i = this.#searched; i < n; i++) {
+      if (held[i] !== LF) {
+        continue;
+      }
+      const next = i + 1 < n && held[i + 1] === CR ? i + 2 : i + 1;
+      if (next >= n) {
+        this.#searched = i;
+        return -1;
+      }
+      if (held[next] === LF) {
+        const at = this.#nameBefore(i);
+        if (at >= 0) {
+          return at;
+        }
+      }
+    }
+    this.#searched = n;
+    return -1;
+  }
+
+  /** Where the length of the head that ends at `end` stands; -1: what ends there is no head. */
+  #nameBefore(end: i64): i64 {
+    const held = this.#held;
+    const first = Math.max(this.#at as f64, (end - NEAR) as f64) as i64;
+    for (let at = end - (NAME.length as i64); at >= first; at--) {
+      let same: i64 = 0;
+      while (
+        same < (NAME.length as i64) && ((held[at + same] | 32) as i64) === NAME.charCodeAt(same)
+      ) {
+        same++;
+      }
+      if (same === (NAME.length as i64)) {
+        const rest = utf8DecodeLossy(held.slice(at + same, end));
+        return /^[ \t]*[0-9]+[ \t\r]*(\n[A-Za-z-]+:[^\n]*)*$/.test(rest) ? at : -1;
+      }
+    }
+    return -1;
+  }
+
+  /** Reads up to the next empty line, and the length if a head ends there. False: there is no empty line yet. */
+  #head(): bool {
+    const held = this.#held;
+    const n = held.length as i64;
+    for (let i = this.#searched; i < n; i++) {
+      if (held[i] !== LF) {
+        continue;
+      }
+      // (Each of the two line ends may be without its CR.)
+      const next = i + 1 < n && held[i + 1] === CR ? i + 2 : i + 1;
+      if (next >= n) {
+        this.#searched = i;
+        return this.#shorten();
+      }
+      if (held[next] === LF) {
+        const start = this.#at;
+        this.#at = next + 1;
+        this.#searched = next + 1;
+        this.#length = this.#lengthIn(start, next + 1);
+        return true;
+      }
+    }
+    this.#searched = n;
+    return this.#shorten();
+  }
+
+  /** The length that the head in these bytes gives, or -1. Counts what else is there as passed over. */
+  #lengthIn(start: i64, end: i64): i64 {
+    const text = utf8DecodeLossy(this.#held.slice(start, end)).toLowerCase();
+    // The last one: before it there may be a line that isn't the head's, or the rest of a message with a wrong length.
+    const from = text.lastIndexOf(NAME) as i64;
+    let length: i64 = -1;
+    if (from >= 0) {
+      const digits = text
+        .slice(from + (NAME.length as i64))
+        .split("\n")[0]
+        .trim();
+      if (digits.length > 0 && digits.length < 12 && /^[0-9]+$/.test(digits)) {
+        length = Number(digits) as i64;
+      }
+    }
+    if (length < 0 || length > LONGEST) {
+      this.#skipped += end - start;
+      return -1;
+    }
+    return length;
+  }
+
+  /** Lets go of most of what can't be a head any more. Always false. */
+  #shorten(): bool {
+    const n = this.#held.length as i64;
+    if (n - this.#at > LONGEST_HEAD) {
+      this.#skipped += n - KEPT - this.#at;
+      this.#at = n - KEPT;
+      this.#searched = this.#at;
+    }
+    return false;
+  }
+
+  /** Lets go of what is dealt with. */
+  #tidy(): void {
+    if (this.#at > 0) {
+      this.#held = this.#held.slice(this.#at);
+      this.#searched -= this.#at;
+      this.#at = 0;
+    }
+  }
+}

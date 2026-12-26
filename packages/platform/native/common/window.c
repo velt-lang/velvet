@@ -59,10 +59,14 @@ void vui_told_place(vui_window *w, double x, double y) {
   vui_os_heard(w, VUI_HEARD_PLACE);
   vui_wake(NULL);
 }
-void vui_told_close(vui_window *w) {
-  vui_push(vui_event_of(w, VUI_CLOSE));
+static void closes(vui_window *w, int32_t lost) {
+  vui_event e = vui_event_of(w, VUI_CLOSE);
+  e.a = lost;
+  vui_push(e);
   vui_wake(NULL);
 }
+void vui_told_close(vui_window *w) { closes(w, 0); }
+void vui_told_lost(vui_window *w) { closes(w, 1); }
 
 static char *copy(const char *s) {
   size_t n = strlen(s) + 1;
@@ -152,10 +156,15 @@ int32_t vui_screens(vui_screen *all, int32_t most) {
 }
 
 static void settle(vui_window *w);
+// It may be seen again. (Where the display's own frame is still to come, as Wayland's, that is the one.)
+static void in_sight(vui_window *w) {
+  if (w->unseen && vui_window_visible(w)) w->on->frame(w);
+}
 static void show(vui_window *w, int visible) {
   w->visible = visible;
   if (!visible) vui_touch_cancel(w);
   w->on->show(w, visible);
+  in_sight(w);
   vui_os_heard(w, VUI_HEARD_SHOWN);
 }
 void vui_window_set_visible(vui_window *w, int32_t visible) {
@@ -213,6 +222,7 @@ void vui_told_full(vui_window *w, int on) {
 void vui_told_minimised(vui_window *w, int on) {
   w->minimised = on;
   if (on) vui_touch_cancel(w);
+  in_sight(w);
   vui_os_heard(w, VUI_HEARD_SHOWN);
   settle(w); // full screen may have been asked for meanwhile
 }
@@ -220,6 +230,15 @@ void vui_told_minimised(vui_window *w, int on) {
 // The system is silent while the window is hidden or the display is off. A program that keeps itself up to
 // date by frames would stand still, so one that is this late (s) comes without it.
 static const double LATE = 0.25;
+static void frame(vui_window *w, double time, double interval, int unseen) {
+  w->frame_asked = 0;
+  w->unseen = unseen;
+  vui_event e = vui_event_of(w, VUI_FRAME);
+  e.x = time;
+  e.y = interval;
+  vui_push(e);
+  vui_turn_now();
+}
 static void late(vui_window *w, int32_t n) {
   (void)n;
   double left = w->asked_at + LATE - vui_now();
@@ -230,7 +249,7 @@ static void late(vui_window *w, int32_t n) {
     w->watched = 1;
     vui_after(left, w, late, 0);
   } else {
-    vui_told_frame(w, vui_now(), LATE);
+    frame(w, vui_now(), LATE, 1);
   }
 }
 void vui_window_request_frame(vui_window *w) {
@@ -243,13 +262,7 @@ void vui_window_request_frame(vui_window *w) {
   vui_after(LATE, w, late, 0);
 }
 void vui_told_frame(vui_window *w, double time, double interval) {
-  if (!w->frame_asked) return;
-  w->frame_asked = 0;
-  vui_event e = vui_event_of(w, VUI_FRAME);
-  e.x = time;
-  e.y = interval;
-  vui_push(e);
-  vui_turn_now();
+  if (w->frame_asked || w->unseen) frame(w, time, interval, 0);
 }
 
 void vui_window_set_cursor(vui_window *w, const char *name) {
@@ -265,8 +278,6 @@ void vui_window_drag(vui_window *w) {
   w->dragged++;
   w->on->drag(w);
 }
-// The height that the OS's own bar would have, as advice for the program's.
-double vui_window_title_bar_height(vui_window *w) { return w->title_bar == 1 ? 32 : 0; }
 void vui_window_set_title_parts(vui_window *w, const double *buttons, const double *captions, int32_t count) {
   size_t of_buttons = 12 * sizeof *w->parts, of_captions = 4 * (size_t)count * sizeof *w->parts;
   free(w->parts);

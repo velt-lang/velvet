@@ -11,11 +11,13 @@ import {
   Sampler,
   Shape,
   Texture,
+  Textures,
   TextureUse,
 } from "velvet-gpu";
-import { Heights } from "./height";
-import { Material, MaterialOptions } from "./material";
-import { Shader, VALUES } from "./own";
+import { Images, MAPS } from "./images";
+import { Look, Material } from "./material";
+import { moveAfterPicture } from "./moving";
+import { casterMaps, Shader, VALUES } from "./own";
 import { Shared } from "./shared";
 import { BONE, Skins } from "./skins";
 import { Sky } from "./sky";
@@ -32,8 +34,8 @@ const MOST: i64 = 1 << 27;
 /** Pictures between two looks for images that are no longer used. */
 const SWEEP: i64 = 16;
 
-/** A material's images, bound for a pipeline. */
-type Images = { version: i64; pipeline: Pipeline; bindings: Bindings };
+/** Five pages of images, or the first of them, bound for a pipeline. */
+type Bound = { readonly pipeline: Pipeline; readonly bindings: Bindings };
 
 /** What a shader of the app's reads, bound for a pipeline: a material's, or that of all without textures. */
 type Owned = {
@@ -58,7 +60,12 @@ function nextEpoch(): i64 {
  */
 export function forgetImages(world: World): void {
   const memory = world.memory;
-  memory?.forgetImages(world.materials);
+  memory?.forgetImages(world.images, world.materials);
+}
+
+/** How many images a shader of this `look` has; `caster`: one that only says how far away things are. */
+export function mapsIn(look: i64, caster: bool): i64 {
+  return caster ? casterMaps(look) : (look & Look.Maps) !== 0 ? MAPS : 0;
 }
 
 /** One a world, whoever draws it, so that what changed goes to the GPU once. */
@@ -83,19 +90,20 @@ export class Memory {
   #clamped: Sampler | null = null;
   #owned: Owned[] = [];
   #standIns: Map<string, Texture> = new Map<string, Texture>();
-  /** By material, as there may be hundreds; each is drawn by one or two pipelines. */
   #drawn: i64 = 0;
   /** `world.materials.gone` at the last look for images. */
   #gone: i64 = 0;
-  #images: Map<Material, Images[]> = new Map<Material, Images[]>();
+  /** On cards without arrays of textures: by the set's stamp, each drawn by one or two pipelines. */
+  #sets: Map<i64, Bound[]> = new Map<i64, Bound[]>();
+  /** All images, for every pipeline that reads some; and `Images.version` when it was made. */
+  #list: Bindings | null = null;
+  #listVersion: i64 = -1;
+  /** `Images.setsGone` at the last look. */
+  #setsGone: i64 = 0;
   #white: Texture = pixel([255, 255, 255, 255]);
-  #flat: Texture = pixel([128, 128, 255, 255]);
   #again: Sampler = new Sampler({ repeat: true, smoothMips: true, anisotropy: 8 });
-  readonly heights: Heights = new Heights();
-  readonly #worn: Shared<Material>;
 
   constructor(world: World) {
-    this.#worn = world.materials;
     // What the world noted was for the memory before this one.
     world.dirty.fill(1);
     world.anyDirty = world.dirty.length > 0;
@@ -280,62 +288,80 @@ export class Memory {
   }
 
   /**
-   * `material`'s images for the group 2 of `pipeline`; `alone`: only the colour's, for a shadow. Throws
-   * when one is disposed.
+   * The images of a batch for the group 2 of `pipeline`, whose materials have those of `set`: all there are, where a shader can
+   * have them. `alone`: only the colour's, for a shadow.
    */
-  images(material: Material, pipeline: Pipeline, alone: bool = false): Bindings {
-    const have = this.#images.get(material) ?? [];
-    for (const i of have) {
-      if (i.pipeline === pipeline) {
-        if (i.version !== material.imagesVersion) {
-          // (Its heights are others, or were written anew.)
-          this.#forgetHeights();
-          const fresh = this.#bind(material, pipeline, alone);
-          i.bindings.dispose();
-          i.bindings = fresh;
-          i.version = material.imagesVersion;
-        }
-        return i.bindings;
+  images(images: Images, set: i32, pipeline: Pipeline, many: i64 = MAPS): Bindings | null {
+    if (images.listed) {
+      const had = this.#list;
+      if (had !== null && this.#listVersion === images.version) {
+        return had;
+      }
+      const made = pipeline.bind(2, [new Textures(images.all()), this.#again]);
+      had?.dispose();
+      this.#list = made;
+      this.#listVersion = images.version;
+      return made;
+    }
+    const pages = images.set(set);
+    if (pages === null) {
+      return null;
+    }
+    const have = this.#sets.get(pages.stamp) ?? [];
+    for (const b of have) {
+      if (b.pipeline === pipeline) {
+        return b.bindings;
       }
     }
-    const bindings = this.#bind(material, pipeline, alone);
-    const made: Images = { version: material.imagesVersion, pipeline, bindings };
-    this.#images.set(material, [...have, made]);
+    const views: Resource[] = [];
+    for (const p of pages.pages.slice(0, many)) {
+      views.push(images.page(p));
+    }
+    const bindings = pipeline.bind(2, [...views, this.#again]);
+    this.#sets.set(pages.stamp, [...have, { pipeline, bindings }]);
     return bindings;
   }
 
   /**
    * `forgetImages` now and then, when called after each picture. It counts by itself, as a renderer that draws two worlds
-   * in turn may always sweep at the same one.
+   * in turn may always sweep at the same one. `whole`: it is no mirror's picture, which is a part of another: what that is
+   * drawn with is chosen already, so no image may be moved in between.
    */
-  sweep(world: World): void {
+  sweep(world: World, whole: bool): void {
+    if (whole) {
+      moveAfterPicture();
+    }
     this.#drawn += 1;
     // (Mostly for nothing: that takes no memory, not even an empty list.)
     if (this.#drawn % SWEEP === 0) {
-      this.forgetImages(world.materials);
+      this.forgetImages(world.images, world.materials);
     }
   }
 
-  /** Lets go of the images of materials that are no longer among `used`, those of its world. */
-  forgetImages(used: Shared<Material>): void {
-    if (this.#gone === used.gone) {
+  /** Lets go of the images that no material among `used` has any more, those of its world. */
+  forgetImages(images: Images, used: Shared<Material>): void {
+    images.tidy();
+    if (this.#listVersion !== images.version) {
+      // (The next picture with an image makes it again.)
+      this.#list?.dispose();
+      this.#list = null;
+    }
+    if (this.#gone === used.gone && this.#setsGone === images.setsGone) {
       return;
     }
     this.#gone = used.gone;
-    const gone: Material[] = [];
-    for (const m of this.#images.keys()) {
-      if (!used.has(m)) {
-        gone.push(m);
+    this.#setsGone = images.setsGone;
+    const gone: i64[] = [];
+    for (const stamp of this.#sets.keys()) {
+      if (!images.has(stamp)) {
+        gone.push(stamp);
       }
     }
-    for (const m of gone) {
-      for (const i of this.#images.get(m) ?? []) {
-        i.bindings.dispose();
+    for (const stamp of gone) {
+      for (const b of this.#sets.get(stamp) ?? []) {
+        b.bindings.dispose();
       }
-      this.#images.delete(m);
-    }
-    if (gone.length > 0) {
-      this.#forgetHeights();
+      this.#sets.delete(stamp);
     }
     // (Without a closure or another array: this is done again and again, mostly for nothing.)
     for (let i = (this.#owned.length as i64) - 1; i >= 0; i--) {
@@ -347,59 +373,15 @@ export class Memory {
     }
   }
 
-  /** The image with a material's bumps, and with its heights if it has some: that is made now if it wasn't yet. */
-  bumps(o: MaterialOptions, version: i64): Texture {
-    const heights = o.heightMap;
-    return heights === undefined
-      ? o.normalMap ?? this.#flat
-      : this.heights.of(o.normalMap ?? null, heights, this.#flat, version);
-  }
-
-  /** Lets go of the images with heights that no material of the world has any more, drawn or not. */
-  #forgetHeights(): void {
-    this.heights.keep((bumps, heights) => {
-      const has = (m: Material): bool => {
-        const o = m.options;
-        return o.heightMap === heights && (o.normalMap ?? null) === bumps;
-      };
-      for (const m of this.#worn.items) {
-        if (m !== null && has(m)) {
-          return true;
-        }
-      }
-      // (And one that is away, but whose bindings are still here: it may come back.)
-      for (const m of this.#images.keys()) {
-        if (has(m)) {
-          return true;
-        }
-      }
-      return false;
-    });
-  }
-
-  #bind(material: Material, pipeline: Pipeline, alone: bool): Bindings {
-    const none: MaterialOptions = {};
-    const o = material.imagesLost ? none : material.options;
-    if (alone) {
-      return pipeline.bind(2, [o.map ?? this.#white, this.#again]);
-    }
-    return pipeline.bind(2, [
-      o.map ?? this.#white,
-      this.bumps(o, material.heightsVersion),
-      o.metalRoughMap ?? this.#white,
-      o.occlusionMap ?? this.#white,
-      o.emissiveMap ?? this.#white,
-      this.#again,
-    ]);
-  }
-
   dispose(): void {
-    for (const images of this.#images.values()) {
-      for (const i of images) {
-        i.bindings.dispose();
+    for (const all of this.#sets.values()) {
+      for (const b of all) {
+        b.bindings.dispose();
       }
     }
-    this.#images.clear();
+    this.#sets.clear();
+    this.#list?.dispose();
+    this.#list = null;
     for (const o of this.#owned) {
       o.bindings.dispose();
     }
@@ -415,9 +397,7 @@ export class Memory {
     this.lights.dispose();
     this.bones.dispose();
     this.surroundings.dispose();
-    this.heights.dispose();
     this.#white.dispose();
-    this.#flat.dispose();
     this.#again.dispose();
   }
 }
@@ -426,4 +406,16 @@ function pixel(rgba: u8[]): Texture {
   const t = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
   t.write(0, 0, 1, 1, rgba);
   return t;
+}
+
+/** `world`'s, on the graphics card there is now. */
+export function memoryOf(world: World): Memory {
+  const have = world.memory;
+  if (have !== null && have.device === gpuGeneration()) {
+    return have;
+  }
+  have?.dispose();
+  const made = new Memory(world);
+  world.memory = made;
+  return made;
 }

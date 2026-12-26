@@ -5,7 +5,9 @@
 // - The height is in the alpha of the image with the bumps, so it takes none of the 16 textures that a shader may have on
 //   every card. (Should such images be compressed on the card one day: the usual formats for bumps, BC5 and EAC, have two
 //   channels and no alpha. Then the height has to go elsewhere, and `deep_height` is all that reads it.)
-// - Only a material with a height has any of this in its shader (`Look.Height`).
+// - A shape made by `Geometry.divided` has corners enough: there these go down, and nothing is searched (`Look.Raised`). Its outline
+//   and its shadow are those of the heights, and no two parts of it come apart: where they meet its corners stay.
+// - Only a material with a height has any of this in its shader (`Look.Height`, `Look.Raised`).
 
 import {
   Bindings,
@@ -20,6 +22,8 @@ import {
 } from "velvet-gpu";
 
 import { changed } from "./changes";
+import { Kind } from "./kind";
+import { Look } from "./material";
 
 /** Steps of a search: so many at most, and so few at least; then it halves the last one so often. */
 const MOST_STEPS: i64 = 10;
@@ -33,7 +37,7 @@ const SOFT: f64 = 0.06;
 /** What is no higher than this isn't in it: the image has only 256 heights, and a place is found as nearly. */
 const ROUGH: f64 = 0.01;
 
-const SEARCH = `
+const LIES = `
 // (All of it begins with deep_, as an app's own shader may have any other name.)
 // How the image lies there, found once for a pixel: how its place changes to the next pixel right and down, and which
 // way it goes along the surface, for each metre.
@@ -42,7 +46,15 @@ var<private> deep_down: vec2f;
 var<private> deep_u: vec3f;
 var<private> deep_v: vec3f;
 var<private> deep_most: f32;  // how many pixels of the image the longest way across this one is
+var<private> deep_image: u32; // the number of the image (images.velt)
 var<private> deep_side: f32;  // -1: seen from behind, where a hill is a hollow
+fn deep_height(uv: vec2f, level: f32) -> f32 {
+  let h = textureSampleLevel(HEIGHTS, again, uv, deep_image & 255u, level).a;
+  return select(1.0 - h, h, deep_side > 0.0);
+}
+`;
+
+const SEARCH = `
 // What was found, for the lights: its place in the image, how far it is under the surface as a part of all the depth (-1: not
 // looked up yet), how far aside of the surface's own place it is seen, and the image's size that was read. And all the depth
 // in metres, as far as shadows in it can be seen: 0 far off, but not where it is seen straight on and moves nothing.
@@ -51,13 +63,10 @@ var<private> deep_low: f32;
 var<private> deep_aside: vec3f;
 var<private> deep_level: f32;
 var<private> deep_all: f32;
-fn deep_height(uv: vec2f, level: f32) -> f32 {
-  let h = textureSampleLevel(normal_map, again, uv, level).a;
-  return select(1.0 - h, h, deep_side > 0.0);
-}
-// Where in the image a line of sight ends. \`v\`: to the eye; \`n\`: the surface's way up. (\`m.spare_x\`: how deep, in metres.)
+// Where in the image a line of sight ends. \`v\`: to the eye; \`n\`: the surface's way up. (\`m.deep\`: how deep, in metres.)
 fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
   deep_side = side;
+  deep_image = u32(m.normal_map);
   deep_right = dpdx(in.uv);
   deep_down = dpdy(in.uv);
   let right = dpdx(in.at);
@@ -77,16 +86,16 @@ fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
   let aside = n * nov - v;
   // (What a pixel covers of the surface, seen as small as it is from there: however the picture is turned.)
   let pixel = sqrt(max(abs(area) * max(nov, 0.0), 1e-20));
-  let seen = m.spare_x * length(aside) / pixel;
-  let deep = m.spare_x * smoothstep(1.0, 2.5, seen);
-  deep_all = m.spare_x * smoothstep(1.0, 2.5, m.spare_x / pixel);
+  let seen = m.deep * length(aside) / pixel;
+  let deep = m.deep * smoothstep(1.0, 2.5, seen);
+  deep_all = m.deep * smoothstep(1.0, 2.5, m.deep / pixel);
   deep_place = in.uv;
   // At a flat angle the way gets no longer than at 6 degrees.
   let way = aside * (deep / max(nov, 0.1));
   let go = vec2f(dot(deep_u, way), dot(deep_v, way));
   // The level that a pixel would read, as sharp as its sampler makes it at a slant; and for a long way a coarser one, or
   // the steps would miss too much. One for all of the way: from step to step there is no next pixel to ask.
-  let size = vec2f(textureDimensions(normal_map, 0));
+  let size = vec2f(textureDimensions(HEIGHTS, 0));
   let a = deep_right * size;
   let b = deep_down * size;
   // The longest and the shortest way across what the pixel covers of the image.
@@ -181,29 +190,118 @@ fn deep_open(n: vec3f, to: vec3f) -> f32 {
     most = max(most, over / part);
   }
   return 1.0 - clamp(most / ${SOFT}, 0.0, 1.0);
-}
+}`;
+
+const SLOPE = `
 // The way up that the heights make, for a material without an image of bumps.
 fn deep_slope(m: Material, n: vec3f, bumped: vec3f, uv: vec2f) -> vec3f {
   if (m.bumpy == 1.0) {
     return bumped;
   }
-  let size = vec2f(textureDimensions(normal_map, 0));
+  let size = vec2f(textureDimensions(HEIGHTS, 0));
   let level = log2(max(deep_most, 1.0));
   let next = exp2(level) / size;
   let here = deep_height(uv, level);
   let du = (deep_height(uv + vec2f(next.x, 0.0), level) - here) / next.x;
   let dv = (deep_height(uv + vec2f(0.0, next.y), level) - here) / next.y;
-  return direction(n - (deep_u * du + deep_v * dv) * (m.spare_x * m.bumps), n);
+  return direction(n - (deep_u * du + deep_v * dv) * (m.deep * m.bumps), n);
 }`;
 
+/** The same numbers as `deep_uv` finds, for a surface that is where it is seen. */
+const LIES_THERE = `
+fn deep_lies(m: Material, in: V, n: vec3f, side: f32) {
+  deep_side = side;
+  deep_image = u32(m.normal_map);
+  deep_right = dpdx(in.uv);
+  deep_down = dpdy(in.uv);
+  let right = dpdx(in.at);
+  let px = cross(dpdy(in.at), n);
+  let py = cross(n, right);
+  let area = dot(right, px);
+  if (abs(area) > 1e-24) {
+    deep_u = (px * deep_right.x + py * deep_down.x) / area;
+    deep_v = (px * deep_right.y + py * deep_down.y) / area;
+  }
+  let size = vec2f(textureDimensions(HEIGHTS, 0));
+  deep_most = max(length(deep_right * size), length(deep_down * size));
+}`;
+
+/** Where a corner goes. It stays where another part of the shape begins, which goes another way (divide.velt). */
+const CORNER = `
+fn deep_corner(at: vec3f, o: Object, c: Corner) -> vec3f {
+  let m = materials[u32(o.material)];
+  // (And one whose image is the same everywhere stays flat, as its pixels would.)
+  if (((c.normal >> 16u) & 1u) == 1u || m.apart <= 0.0) {
+    return at;
+  }
+  let across = mat3x3f(cross(o.y.xyz, o.z.xyz), cross(o.z.xyz, o.x.xyz), cross(o.x.xyz, o.y.xyz));
+  let up = unfold(c.normal) * across * select(1.0, -1.0, dot(o.x.xyz, across[0]) < 0.0);
+  let image = u32(m.normal_map);
+  // As coarse as its corners are.
+  let size = vec2f(textureDimensions(HEIGHTS, 0));
+  let level = log2(max(max(size.x, size.y) * m.apart, 1.0));
+  let h = textureSampleLevel(HEIGHTS, again, vec2f(c.u, c.v), image & 255u, level).a;
+  return at - up * (inverseSqrt(max(dot(up, up), 1e-30)) * m.deep * (1.0 - h));
+}`;
+
+/** WGSL for `deep_corner`, for a shader that has the images in `image`; none for a `Look` whose corners stay. */
+export function corners(look: i64, kind: i64): string {
+  return (look & Look.Raised) === 0 ? "" : CORNER.replaceAll("HEIGHTS", from(kind, "image"));
+}
+
+/** Where a caster's corner `v` of object `o` is, `p` its place in the shape: the end of its `place`. */
+export function castFrom(look: i64): string {
+  const at = "vec3f(dot(o.x, p), dot(o.y, p), dot(o.z, p))";
+  return (look & Look.Raised) === 0
+    ? "return lens.to_clip * vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0);"
+    : `return lens.to_clip * vec4f(deep_corner(${at}, o, vertices[v]), 1.0);`;
+}
+
+/** The step in a vertex shader that has the corner `c` of object `o` at `at`. */
+export function goesDown(look: i64): string {
+  return (look & Look.Raised) === 0 ? "" : "  at = deep_corner(at, o, c);\n";
+}
+
+/** What an app's `light` may ask, `text`, so that a shadow keeps off as in `sunken`: by the way that the surface faces with its bumps. */
+export function keepsOff(look: i64, text: string): string {
+  if ((look & Look.Raised) === 0) {
+    return text;
+  }
+  const shine = "fn own_shine(s: Surface, material: u32) -> vec3f {";
+  return text
+    .replace(shine, `var<private> own_bent: vec3f;\n${shine}\n  own_bent = s.normal;`)
+    .replace("p.normal, there.xyz", "own_bent, there.xyz");
+}
+
+/** Where the heights are, `image`: the variable with their number. */
+function from(kind: i64, image: string): string {
+  return (kind & Kind.Listed) !== 0 ? `image_pages[${image} >> 8u]` : "normal_map";
+}
+
 /**
- * The shader of a surface with images, for one with a height. All is read where the line of sight ends, but as sharp as if
+ * The shader of a surface with this `Look`, in a picture of this `Kind`: as it was, for one without a height. All is read where the line of sight ends, but as sharp as if
  * it lay on the surface: at a crack's edge the next pixel is somewhere else, and a line would show there.
  */
-export function sunken(shader: string): string {
+export function sunken(shader: string, look: i64, kind: i64): string {
+  const heights = from(kind, "deep_image");
+  if ((look & Look.Raised) !== 0) {
+    const text = `${LIES}${LIES_THERE}${SLOPE}`.replaceAll("HEIGHTS", heights);
+    return shader
+      .replace("MOVED", `${goesDown(look)}MOVED`)
+      .replace(
+        // A shadow keeps off the surface by the way that faces: on the steep side of a stone the shape's own way up is far from that,
+        // and the side would be covered with specks of its own shadow. (By its triangle's each one would show.)
+        "lit_by(number, s, at, flat_n)",
+        "lit_by(number, s, at, n)",
+      )
+      .replace("OBJECT", `${text}${corners(look, kind)}\nOBJECT`);
+  }
+  if ((look & Look.Height) === 0) {
+    return shader;
+  }
   return shader
     .replaceAll("textureSample(", "textureSampleGrad(")
-    .replaceAll(", again, in.uv)", ", again, in.uv, deep_right, deep_down)")
+    .replaceAll(" & 255u)", " & 255u, deep_right, deep_down)")
     .replace("let dx = dpdx(in.uv);", "let dx = deep_right;")
     .replace("let dy = dpdy(in.uv);", "let dy = deep_down;")
     .replaceAll("sun_reaches(at, n)", "sun_reaches(deep_in(at, n, to), n) * deep_open(n, to)")
@@ -220,12 +318,23 @@ export function sunken(shader: string): string {
       "let m = materials[in.material];",
       "var in = given;\n  let m = materials[in.material];",
     )
-    .replace("OBJECT", `${SEARCH}\nOBJECT`);
+    .replace("OBJECT", `${`${LIES}${SEARCH}${SLOPE}`.replaceAll("HEIGHTS", heights)}\nOBJECT`);
 }
 
 /** After a surface's `LEANS`: from there on the pixel is where its line of sight ends. */
-export const SINKS = `
+export function sinks(look: i64): string {
+  if ((look & Look.Raised) !== 0) {
+    return "\n  deep_lies(m, in, flat_n, select(-in.side, in.side, front));";
+  }
+  return (look & Look.Height) === 0 ? "" : `
   in.uv = deep_uv(m, in, v, flat_n, select(-in.side, in.side, front));`;
+}
+
+/** WGSL for the way up in a surface's `looks`: that of its bumps, or where it has none that of the heights. */
+export function bentBy(look: i64): string {
+  const bent = "bent(m, n, vec3f(bump.xy * m.bumps, bump.z), in, facing)";
+  return (look & (Look.Height | Look.Raised)) === 0 ? bent : `deep_slope(m, n, ${bent}, in.uv)`;
+}
 
 const PACK = `
 @group(0) @binding(0) var bumps: texture_2d<f32>;
@@ -251,15 +360,17 @@ type Packed = {
 /** The images of bumps and heights in one, made once for each pair of them. */
 export class Heights {
   #all: Packed[] = [];
+  /** What stands for the bumps of a material that has none. */
+  #flat: Texture | null = null;
   /** How many times one was drawn (tests). */
   made: i64 = 0;
 
   /**
-   * `heights`' red in the alpha of `bumps`, or of `flat` without; that texture itself when both are one. It is recorded, not
+   * `heights`' red in the alpha of `bumps`, or of a flat one without; that texture itself when both are one. It is recorded, not
    * between a pass's beginning and its end. What an app writes into its own images later isn't in it, until a material with
    * them has a newer `version`.
    */
-  of(bumps: Texture | null, heights: Texture, flat: Texture, version: i64): Texture {
+  of(bumps: Texture | null, heights: Texture, version: i64): Texture {
     if (bumps === heights) {
       return heights;
     }
@@ -268,13 +379,13 @@ export class Heights {
       if (p.bumps === bumps && p.heights === heights) {
         if (p.version < version) {
           // Into the image that is there: all materials with these two have it.
-          this.#draw(bumps ?? flat, heights, p.made);
+          this.#draw(bumps ?? this.#none(), heights, p.made);
           p.version = changed();
         }
         return p.made;
       }
     }
-    const from = bumps ?? flat;
+    const from = bumps ?? this.#none();
     const made = Texture.make({
       width: heights.width > from.width ? heights.width : from.width,
       height: heights.height > from.height ? heights.height : from.height,
@@ -285,6 +396,17 @@ export class Heights {
     });
     this.#draw(from, heights, made);
     this.#all.push({ bumps, heights, made, version: changed() });
+    return made;
+  }
+
+  #none(): Texture {
+    const have = this.#flat;
+    if (have !== null) {
+      return have;
+    }
+    const made = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+    made.write(0, 0, 1, 1, [128, 128, 255, 255]);
+    this.#flat = made;
     return made;
   }
 
@@ -314,10 +436,10 @@ export class Heights {
   }
 
   /** Lets go of those that `used` says no to. */
-  keep(used: (bumps: Texture | null, heights: Texture) => bool): void {
+  keep(used: (made: Texture) => bool): void {
     const left: Packed[] = [];
     for (const p of this.#all) {
-      if (used(p.bumps, p.heights)) {
+      if (used(p.made)) {
         left.push(p);
       } else {
         p.made.dispose();
@@ -333,5 +455,7 @@ export class Heights {
 
   dispose(): void {
     this.keep(() => false);
+    this.#flat?.dispose();
+    this.#flat = null;
   }
 }

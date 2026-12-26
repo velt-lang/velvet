@@ -75,6 +75,15 @@ void vui_wayland_touch_closed(vui_window *w);
 // wayland_pinch.c
 struct wl_pointer;
 int32_t vui_wayland_mods(void); // wayland.c's
+// keys.c: `vui_key_prints` for a press. `sym` gives the key's symbol with these of X's modifiers, which xkbcommon numbers as X.
+void vui_key_symbols(int32_t code, uint32_t modifiers, uint32_t (*sym)(uint32_t modifiers, void *context), void *context);
+// The same where a compositor tells the layout (or NULL) and what is held; `code` is pressed now.
+struct xkb_keymap;
+void vui_xkb_layout(struct xkb_keymap *layout);
+void vui_xkb_held(uint32_t modifiers, uint32_t group);
+void vui_xkb_prints(uint32_t code);
+struct xkb_state;
+int32_t vui_xkb_mods(struct xkb_state *state); // those of `Mods` in it; NULL: none
 void vui_wayland_pinch_start(struct wl_registry *r, uint32_t name);
 void vui_wayland_pinch(struct wl_pointer *pointer); // the seat's; NULL: it has none any more
 // wayland_clip.c

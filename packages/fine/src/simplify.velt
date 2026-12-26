@@ -1,0 +1,397 @@
+// fine (internal): `Simplifier`, which makes a group's triangles fewer. A point goes to a neighbour's place, the one that costs least
+// first, and what lay between them is gone. So all corners that are left are corners of the source.
+//
+// - What it costs is guessed by planes (patch.velt), and before it is done it is measured: how far every point that went is from
+//   what is there now, and how wrong normals, images and colours are (looks.velt). Found dearer than guessed, it waits its turn.
+// - A point that others have too stays, so this group's outer edge is as it was.
+
+import { Vec3 } from "velvet-math";
+import { Looks, wayInImage, wrong } from "./looks";
+import { nearestOn } from "./nearest";
+import { after, NOBODY, Patch } from "./patch";
+import { dropParts } from "./parts";
+import { Queue } from "./queue";
+import { Went } from "./went";
+
+/** A triangle may turn so far, as the cosine: more would fold the surface over. */
+const TURN: f64 = 0.25;
+/** A triangle's surface, by its longest side squared, may not get less than this: which way a needle faces is chance. */
+const SLIM: f64 = 1.0e-4;
+/** A point to which so many triangles have come goes no further. */
+const MANY: i64 = 64;
+
+/** What is left, and how far it is from what was there, in metres. */
+export type Simpler = { tris: u32[]; error: f64 };
+
+export class Simplifier {
+  readonly #positions: shared<f32[]>;
+  readonly #points: shared<u32[]>;
+  readonly #looks: shared<Looks>;
+  readonly #patch: Patch = new Patch();
+  readonly #queue: Queue = new Queue();
+  /** By point: where it goes to; whether what that costs was measured. */
+  #goal: i32[] = [];
+  #measured: bool[] = [];
+  readonly #went: Went = new Went();
+  /** By point: in which look it was met, how many triangles it shares there. */
+  #mark: i64[] = [];
+  #shares: i64[] = [];
+  /** By point: for which goal it was counted last as a neighbour of both. */
+  #counted: i64[] = [];
+  #count: i64 = 0;
+  #look: i64 = 0;
+  readonly #ring: i64[] = [];
+  /** Corners of the point that goes, and those they become. */
+  readonly #from: i64[] = [];
+  readonly #to: i64[] = [];
+
+  constructor(positions: shared<f32[]>, points: shared<u32[]>, looks: shared<Looks>) {
+    this.#positions = positions;
+    this.#points = points;
+    this.#looks = looks;
+  }
+
+  /** Down to `goal` triangles, or until nothing can go. A point whose `owner` isn't `group` stays. */
+  run(tris: readonly u32[], owner: readonly i32[], group: i32, goal: i64): Simpler {
+    const patch = this.#patch;
+    patch.fill(this.#positions, this.#points, tris, owner, group);
+    const n = patch.points;
+    this.#queue.clear(n);
+    this.#goal = new Array<i32>(n).fill(-1);
+    this.#measured = new Array<bool>(n).fill(false);
+    this.#went.fill(patch);
+    this.#mark = new Array<i64>(n).fill(-1);
+    this.#counted = new Array<i64>(n).fill(-1);
+    this.#shares = new Array<i64>(n).fill(0);
+    this.#look = 0;
+    for (let p: i64 = 0; p < n; p++) {
+      this.#ask(p);
+    }
+    let error = 0.0;
+    while (patch.left > goal) {
+      const cost = this.#queue.least;
+      const p = this.#queue.take();
+      if (p < 0) {
+        break;
+      }
+      const q = this.#goal[p] as i64;
+      // What is around it may have changed since it was asked, `q` may even be gone: not all are asked again where very many meet.
+      if (!this.#around(p) || !this.#fits(p, q)) {
+        this.#ask(p);
+        continue;
+      }
+      if (!this.#measured[p]) {
+        const real = Math.max(cost, this.#measure(p, q));
+        this.#measured[p] = true;
+        if (real > this.#queue.least) {
+          this.#queue.set(p, real);
+          continue;
+        }
+        error = Math.max(error, real);
+      } else {
+        error = Math.max(error, cost);
+      }
+      this.#go(p, q);
+    }
+    if (patch.left > goal) {
+      error = Math.max(error, dropParts(patch, goal));
+    }
+    return { tris: patch.result(), error };
+  }
+
+  /** How many triangles `p` shares with whom it may go to: one along an open edge, else those on both sides. */
+  #share(p: i64): i64 {
+    return this.#patch.open[p] ? 1 : 2;
+  }
+
+  /** Finds where `p` had best go, and puts it into the queue. */
+  #ask(p: i64): void {
+    const patch = this.#patch;
+    if (patch.held[p] || !this.#around(p)) {
+      this.#queue.drop(p);
+      return;
+    }
+    const ring = this.#ring;
+    const share = this.#share(p);
+    let below = -1.0;
+    let last: i64 = -1;
+    // The cheapest first, until one is possible: mostly that is the first.
+    for (let round: i64 = 0; round < (ring.length as i64); round++) {
+      let best: i64 = NOBODY;
+      let least = Infinity;
+      for (let i: i64 = 0; i < (ring.length as i64); i++) {
+        const q = ring[i];
+        if (this.#shares[q] !== share) {
+          continue;
+        }
+        const cost = patch.off(p, q);
+        const later = cost > below || (cost === below && q > last);
+        if (later && (cost < least || (cost === least && q < best))) {
+          best = q;
+          least = cost;
+        }
+      }
+      if (best === NOBODY) {
+        break;
+      }
+      if (this.#fits(p, best)) {
+        this.#goal[p] = best as i32;
+        this.#measured[p] = false;
+        this.#queue.set(p, least);
+        return;
+      }
+      below = least;
+      last = best;
+    }
+    this.#queue.drop(p);
+  }
+
+  /** Lists the neighbours of `p`, and how many triangles each shares with it. False: too many, or none. */
+  #around(p: i64): bool {
+    const patch = this.#patch;
+    this.#look += 1;
+    this.#ring.length = 0;
+    let many: i64 = 0;
+    for (let k = patch.first[p] as i64; k >= 0; k = patch.next[k] as i64) {
+      if (patch.gone[k / 3]) {
+        continue;
+      }
+      many += 1;
+      this.#meet(patch.at(after(k)));
+      this.#meet(patch.at(after(after(k))));
+    }
+    return many > 0 && many <= MANY;
+  }
+
+  #meet(q: i64): void {
+    if (this.#mark[q] !== this.#look) {
+      this.#mark[q] = this.#look;
+      this.#shares[q] = 0;
+      this.#ring.push(q);
+    }
+    this.#shares[q] += 1;
+  }
+
+  /** Whether the surface is still one, not folded and with its seams, when `p` goes to `q`. After `#around(p)`. */
+  #fits(p: i64, q: i64): bool {
+    const patch = this.#patch;
+    // Whoever is a neighbour of both has to be in a triangle with both: or two sheets would be glued together.
+    // (Counted anew for each `q`.)
+    this.#count += 1;
+    let both: i64 = 0;
+    for (let k = patch.first[q] as i64; k >= 0; k = patch.next[k] as i64) {
+      if (patch.gone[k / 3]) {
+        continue;
+      }
+      both += this.#common(patch.at(after(k)), q) + this.#common(patch.at(after(after(k))), q);
+    }
+    if (both !== this.#share(p) || !this.#pair(p, q)) {
+      return false;
+    }
+    const [here, there] = [patch.place[p], patch.place[q]];
+    for (let k = patch.first[p] as i64; k >= 0; k = patch.next[k] as i64) {
+      const [b, c] = [patch.at(after(k)), patch.at(after(after(k)))];
+      if (patch.gone[k / 3] || b === q || c === q) {
+        continue;
+      }
+      const [pb, pc] = [patch.place[b], patch.place[c]];
+      const was = (pb - here).cross(pc - here);
+      const now = (pb - there).cross(pc - there);
+      const [old, fresh] = [was.length(), now.length()];
+      const slim = SLIM * longest(pb - there, pc - there, pc - pb);
+      const wasSlim = old <= SLIM * longest(pb - here, pc - here, pc - pb);
+      if (was.dot(now) < TURN * old * fresh || (fresh <= slim && !wasSlim)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** 1 when `r` is a neighbour of the point looked at, and wasn't counted yet. */
+  #common(r: i64, q: i64): i64 {
+    if (r === q || this.#mark[r] !== this.#look || this.#counted[r] === this.#count) {
+      return 0;
+    }
+    this.#counted[r] = this.#count;
+    return 1;
+  }
+
+  /**
+   * Which corner of `q` each corner of `p` becomes: the one on its side, in a triangle that has both. False when one has none:
+   * a seam would be torn. With normals alone it is the one that faces most as it did.
+   */
+  #pair(p: i64, q: i64): bool {
+    const patch = this.#patch;
+    const [from, to] = [this.#from, this.#to];
+    from.length = 0;
+    to.length = 0;
+    for (let k = patch.first[p] as i64; k >= 0; k = patch.next[k] as i64) {
+      if (patch.gone[k / 3]) {
+        continue;
+      }
+      const [b, c] = [after(k), after(after(k))];
+      const other = patch.at(b) === q ? b : patch.at(c) === q ? c : -1 as i64;
+      if (other < 0) {
+        continue;
+      }
+      const [x, y] = [patch.corner[k] as i64, patch.corner[other] as i64];
+      // (Where a seam ends at `p`, `q` has one on each side: with either the seam only gets shorter, and what that costs is measured.)
+      if (!from.includes(x)) {
+        from.push(x);
+        to.push(y);
+      }
+    }
+    for (let k = patch.first[p] as i64; k >= 0; k = patch.next[k] as i64) {
+      const x = patch.corner[k] as i64;
+      if (patch.gone[k / 3] || from.includes(x)) {
+        continue;
+      }
+      if (!this.#looks.bare) {
+        return false;
+      }
+      from.push(x);
+      to.push(this.#alike(x, q));
+    }
+    return true;
+  }
+
+  /** The corner of `q` whose normal is most like that of corner `x`. */
+  #alike(x: i64, q: i64): i64 {
+    const patch = this.#patch;
+    const n = normalAt(this.#looks.normals, patch.corners.all[x]);
+    let best: i64 = -1;
+    let most = -Infinity;
+    for (let k = patch.first[q] as i64; k >= 0; k = patch.next[k] as i64) {
+      const c = patch.corner[k] as i64;
+      if (patch.gone[k / 3]) {
+        continue;
+      }
+      const like = n.dot(normalAt(this.#looks.normals, patch.corners.all[c]));
+      if (like > most || (like === most && c < best)) {
+        best = c;
+        most = like;
+      }
+    }
+    return best;
+  }
+
+  /** What is wrong, in metres, once `p` has gone to `q`. After `#pair(p, q)`. */
+  #measure(p: i64, q: i64): f64 {
+    const patch = this.#patch;
+    let worst = this.#went.farthest(patch, p, q);
+    const long = patch.place[p].distanceTo(patch.place[q]);
+    const scale = this.#scale(p);
+    for (let i: i64 = 0; i < (this.#from.length as i64); i++) {
+      worst = Math.max(worst, this.#wrongAt(p, q, i, long, scale));
+    }
+    return worst;
+  }
+
+  /** How wrong the looks of the `i`th corner of `p` are, at the triangle around `p` that then shows its place best. */
+  #wrongAt(p: i64, q: i64, i: i64, long: f64, scale: f64): f64 {
+    const patch = this.#patch;
+    const all = patch.corners.all;
+    const [x, y] = [this.#from[i], this.#to[i]];
+    // With normals alone a corner has no side of its own: on a surface with facets each triangle would be one.
+    const bare = this.#looks.bare;
+    let least = Infinity;
+    for (let k = patch.first[p] as i64; k >= 0 && least > 0.0; k = patch.next[k] as i64) {
+      const [kb, kc] = [after(k), after(after(k))];
+      const [b, c] = [patch.at(kb), patch.at(kc)];
+      const other = patch.corner[k] as i64;
+      if (patch.gone[k / 3] || b === q || c === q || (!bare && other !== x)) {
+        continue;
+      }
+      const n = nearestOn(patch.place[p], patch.place[q], patch.place[b], patch.place[c]);
+      if (n.distance < least) {
+        const now = other === x ? y : this.#to[this.#from.indexOf(other)];
+        const [cb, cc] = [all[patch.corner[kb]], all[patch.corner[kc]]];
+        const off = wrong(this.#looks, all[x], all[now], cb, cc, n, long, scale);
+        // (How far its side has drawn back counts too: beside it lies another, which looks different.)
+        least = Math.min(least, Math.max(n.distance, off));
+      }
+    }
+    // Nothing of its side may be left here at all.
+    return least === Infinity ? long : least;
+  }
+
+  /** Metres of the surface around `p` for one of its image. */
+  #scale(p: i64): f64 {
+    if (this.#looks.uvs.length === 0) {
+      return 0.0;
+    }
+    const patch = this.#patch;
+    const all = patch.corners.all;
+    let [surface, image] = [0.0, 0.0];
+    for (let k = patch.first[p] as i64; k >= 0; k = patch.next[k] as i64) {
+      if (patch.gone[k / 3]) {
+        continue;
+      }
+      const [b, c] = [after(k), after(after(k))];
+      const o = patch.place[p];
+      const [ob, oc] = [patch.place[patch.at(b)] - o, patch.place[patch.at(c)] - o];
+      surface += ob.dot(ob) + oc.dot(oc);
+      image += wayInImage(this.#looks.uvs, all[patch.corner[k]], all[patch.corner[b]]);
+      image += wayInImage(this.#looks.uvs, all[patch.corner[k]], all[patch.corner[c]]);
+    }
+    // (By lengths, not by areas: an image's places may all lie on a line, as in a strip of colours.)
+    return image > 0.0 ? Math.sqrt(surface / image) : 0.0;
+  }
+
+  /** `p` goes to `q`. After `#pair(p, q)`. */
+  #go(p: i64, q: i64): void {
+    const patch = this.#patch;
+    this.#went.settle(patch, p, q);
+    let k = patch.first[p] as i64;
+    patch.first[p] = -1;
+    while (k >= 0) {
+      const next = patch.next[k] as i64;
+      if (!patch.gone[k / 3]) {
+        if (patch.at(after(k)) === q || patch.at(after(after(k))) === q) {
+          patch.gone[k / 3] = true;
+          patch.left -= 1;
+        } else {
+          patch.corner[k] = this.#to[this.#from.indexOf(patch.corner[k] as i64)] as i32;
+          patch.hang(k, q);
+        }
+      }
+      k = next;
+    }
+    this.#unhang(q);
+    patch.joinPlanes(p, q);
+    // What the neighbours cost is another now, and what they may do.
+    if (!this.#around(q)) {
+      this.#ask(q);
+      return;
+    }
+    const ring = this.#ring.slice();
+    this.#ask(q);
+    for (const r of ring) {
+      this.#ask(r);
+    }
+  }
+
+  /** Takes the triangles that are gone out of `q`'s chain. */
+  #unhang(q: i64): void {
+    const patch = this.#patch;
+    let k = patch.first[q] as i64;
+    patch.first[q] = -1;
+    while (k >= 0) {
+      const next = patch.next[k] as i64;
+      if (!patch.gone[k / 3]) {
+        patch.hang(k, q);
+      }
+      k = next;
+    }
+  }
+}
+
+/** The square of the longest of a triangle's sides. */
+function longest(a: Vec3, b: Vec3, c: Vec3): f64 {
+  return Math.max(a.dot(a), b.dot(b), c.dot(c));
+}
+
+function normalAt(normals: readonly f32[], corner: i64): Vec3 {
+  const i = corner * 3;
+  return { x: normals[i] as f64, y: normals[i + 1] as f64, z: normals[i + 2] as f64 };
+}

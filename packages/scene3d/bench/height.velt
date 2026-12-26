@@ -1,5 +1,5 @@
 // bench/height: what depth from an image of heights costs the card: a wall that fills the picture, straight on, at a flat
-// angle, and so far off that all of it is less than a pixel deep; without shadows and with a sun that throws them; at 1 and 4 samples, 2880 by 1800 pixels. From the root:
+// angle, and so far off that all of it is less than a pixel deep; and the same with corners that the image moves, 256 by 256 parts; without shadows and with a sun that throws them, in turns; at 1 and 4 samples, 2880 by 1800 pixels. From the root:
 //   scripts/limit.pl 180 velt run --release --backend cranelift packages/scene3d/bench/height.velt
 
 import {
@@ -39,13 +39,31 @@ function waves(): Texture {
 
 const normalMap = waves();
 
-/** Best and median of the pass that draws the world, in ms. */
-function measure(
+/** A wall `side` metres wide in 256 by 256 parts, on which the image is 1 metre wide, too. */
+function divided(side: f64): Geometry {
+  const h = side * 0.5;
+  const positions = [-h, h, 0.0, -h, -h, 0.0, h, -h, 0.0, h, h, 0.0].map((x) => x as f32);
+  const uvs = [0.0, 0.0, 0.0, side, side, side, side, 0.0].map((x) => x as f32);
+  const wall = new Geometry({ positions, uvs, indices: [0, 1, 2, 0, 2, 3] });
+  // (The diagonal is a side, too, and each is halved until none is longer.)
+  return Geometry.divided(wall, side / 256.0 * 1.5);
+}
+
+/** One column: what is drawn, and how long the pass that draws the world took, in ms, each time. */
+type Column = {
+  readonly name: string;
+  readonly world: World;
+  readonly renderer: Renderer;
+  readonly times: f64[];
+};
+
+function column(
+  name: string,
   heightMap: Texture | undefined,
-  camera: Camera,
-  samples: i32,
   shadows: bool,
-): string {
+  side: f64,
+  samples: i32,
+): Column {
   const world = new World();
   const material = new Material({ normalMap, heightMap, heightScale: 0.05, roughness: 0.8 });
   // The image is 1 metre wide on it.
@@ -59,41 +77,68 @@ function measure(
   ] as [f64, f64][]) {
     positions.push(x as f32, y as f32, 0.0);
   }
-  world.add({ geometry: new Geometry({ positions, uvs, indices: [0, 1, 2, 0, 2, 3] }), material });
+  world.add({
+    geometry:
+      side > 0.0 ? divided(side) : new Geometry({ positions, uvs, indices: [0, 1, 2, 0, 2, 3] }),
+    material,
+  });
   world.add({ light: Light.sun({ shadows }), position: vec3(1.0, 2.0, 2.0), lookAt: HERE });
-  const renderer = new Renderer({ samples });
-  renderer.render(world, camera, target);
+  return { name, world, renderer: new Renderer({ samples }), times: [] };
+}
+
+/** Draws all of them in turns, one picture each: whatever else the card does then hits them alike. */
+function measure(all: readonly Column[], camera: Camera): void {
+  for (const c of all) {
+    c.renderer.render(c.world, camera, target);
+  }
   waitForGpu();
   timeGpu(true);
-  const all: f64[] = [];
   for (let i = 0; i < ROUNDS; i++) {
-    renderer.render(world, camera, target);
-    waitForGpu();
-    let sum = 0.0;
-    for (const t of takeGpuTimes()) {
-      sum += t.name === "scene3d/world" ? t.ms : 0.0;
+    for (const c of all) {
+      c.renderer.render(c.world, camera, target);
+      waitForGpu();
+      let sum = 0.0;
+      for (const t of takeGpuTimes()) {
+        sum += t.name === "scene3d/world" ? t.ms : 0.0;
+      }
+      c.times.push(sum);
     }
-    all.push(sum);
   }
   timeGpu(false);
-  const s = all.toSorted((a, b) => a - b);
+}
+
+function told(times: readonly f64[]): string {
+  const s = times.toSorted((a, b) => a - b);
   return `${s[0].toFixed(2)}/${s[Math.floor(s.length / 2.0)].toFixed(2)}`.padStart(16);
 }
 
-const cameras: [string, Camera][] = [
-  ["straight on", new Camera({ position: vec3(0.0, 0.0, 2.0), lookAt: HERE })],
+// (And how large a divided wall has to be to fill the picture there.)
+const cameras: [string, f64, Camera][] = [
+  ["straight on", 8.0, new Camera({ position: vec3(0.0, 0.0, 2.0), lookAt: HERE })],
   // 15 degrees from the wall, and the picture's upper edge still on it.
-  ["at a flat angle", new Camera({ position: vec3(0.0, -4.0, 1.07), lookAt: HERE, fov: 0.45 })],
-  ["far off", new Camera({ position: vec3(0.0, -60.0, 60.0), lookAt: HERE })],
+  [
+    "at a flat angle",
+    80.0,
+    new Camera({ position: vec3(0.0, -4.0, 1.07), lookAt: HERE, fov: 0.45 }),
+  ],
+  ["far off", 300.0, new Camera({ position: vec3(0.0, -60.0, 60.0), lookAt: HERE })],
 ];
-console.log(
-  `best/median, ms ${["bumps alone", "with depth", "bumps, shadows", "depth, shadows"].map((s) => s.padStart(16)).join("")}`,
-);
 for (const samples of [1, 4] as i32[]) {
-  for (const [name, camera] of cameras) {
-    const all = [false, true].map(
-      (shadows) => [undefined, normalMap].map((h) => measure(h, camera, samples, shadows)).join(""),
+  for (const [name, side, camera] of cameras) {
+    const all = [false, true].flatMap(
+      (shadows) => [
+        column("bumps", undefined, shadows, 0.0, samples),
+        column("depth", normalMap, shadows, 0.0, samples),
+        column("moved", normalMap, shadows, side, samples),
+      ],
     );
-    console.log(`${samples} sample(s), ${name.padEnd(16)}${all.join("")}`);
+    if (samples === 1 && name === cameras[0][0]) {
+      const heads = all.map((c, i) => `${c.name}${i > 2 ? ", shadows" : ""}`.padStart(16));
+      console.log(`best/median, ms ${heads.join("").padStart(16 * 6 + 12)}`);
+    }
+    measure(all, camera);
+    console.log(
+      `${samples} sample(s), ${name.padEnd(16)}${all.map((c) => told(c.times)).join("")}`,
+    );
   }
 }

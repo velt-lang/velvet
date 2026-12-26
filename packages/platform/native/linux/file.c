@@ -49,19 +49,24 @@ static int fill(int f, const char *data, uint64_t size) {
   // On the disk before it has the name: after a power cut there is the old file or the new one.
   return fsync(f) ? errno : 0;
 }
+// A new file in the same folder. What has a name there already is somebody's: it stays, and the next name is tried.
+static int make_beside(const char *path, char **name) {
+  const char *end = strrchr(path, '/');
+  int folder = end ? (int)(end - path) + 1 : 0, f = -1, error = EEXIST;
+  for (int n = 0; f < 0 && error == EEXIST && n < 10000; n++) {
+    if (asprintf(name, "%.*s.velvet-%ld-%d.new", folder, path, (long)getpid(), n) < 0) return errno = ENOMEM, -1;
+    while ((f = open(*name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666)) < 0 && errno == EINTR) {}
+    if (f < 0) error = errno, free(*name);
+  }
+  if (f < 0) errno = error;
+  return f;
+}
 int32_t vui_file_replace(const char *path, const void *data, uint64_t size) {
   char *beside;
-  if (asprintf(&beside, "%s.new", path) < 0) return ENOMEM;
   struct stat was;
   int there = !lstat(path, &was) && S_ISREG(was.st_mode), error = 0;
-  // Made anew, not opened: what a program that was ended left there may be anything, a link too.
-  unlink(beside);
-  int f = open(beside, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-  if (f < 0) {
-    error = errno;
-    free(beside);
-    return error;
-  }
+  int f = make_beside(path, &beside);
+  if (f < 0) return errno;
   // Who may read it stays as its user has set it.
   if (there && fchmod(f, was.st_mode & 07777)) error = errno;
   if (!error) error = fill(f, data, size);

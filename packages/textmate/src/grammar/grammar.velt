@@ -1,0 +1,190 @@
+// textmate: `Grammar`, which splits lines into tokens, each with its scopes or with what a theme makes of them.
+
+import { Pool } from "../regex/pool";
+import { Theme } from "../theme/theme";
+import { Injections } from "./injections";
+import { GrammarOptions } from "./options";
+import { RawGrammar } from "./raw";
+import { RuleMaker } from "./rule_maker";
+import { NO_RULE, Rules } from "./rules";
+import { NO_SCOPE, Scopes } from "./scopes";
+import { parseSelectors, Selector } from "./selector";
+import { restoredState, SavedState, savedState, START, State } from "./state";
+import { States } from "./states";
+import { Tokenizer } from "./tokenizer";
+
+/** A line's tokens. */
+export struct Line {
+  /** By twos: where a token starts, as an index in UTF-16, and its metadata (`foregroundOf` and the like). There is one at least. */
+  tokens: i32[];
+  /** What the next line has to be given. */
+  state: State;
+  /** The line was too long, or took too many steps: its rest is one token, and `state` is the one that it was given. */
+  isCutShort: bool;
+}
+
+/** A token with the names of its scopes, the outermost first. */
+export struct ScopedToken {
+  start: i32;
+  scopes: string[];
+}
+
+export struct ScopedLine {
+  tokens: ScopedToken[];
+  state: State;
+  isCutShort: bool;
+}
+
+/** Steps of the matcher that a line may take: a tenth of a second at most (bench/limit). No line of the large files that were
+ * compared with vscode-textmate takes as many. */
+const STEPS: i64 = 5_000_000;
+const LONGEST: i32 = 20_000;
+
+/** Made by a Registry. */
+export class Grammar {
+  readonly scope: string;
+  /** The steps of the matcher that a line may take. */
+  steps: i64 = STEPS;
+  /**
+   * A window's thread has to go on: a line that needs patterns which aren't compiled by this time (`performance.now()`) is left off,
+   * and `isLate` is true. Asked for again with more time it goes on from there; many languages in one take tens of milliseconds.
+   */
+  until: f64 = Infinity;
+  /** Characters in the longest line that is read; longer ones stay plain. */
+  longest: i32 = LONGEST;
+  readonly #scopes: Scopes;
+  readonly #rules: Rules;
+  readonly #states = new States();
+  readonly #tokenizer: Tokenizer;
+  readonly #first: State;
+  readonly #refused: string[] = [];
+
+  /** (internal) `load` gives the files of scopes, `injected` the scopes whose files are injected into this grammar. */
+  constructor(
+    raw: RawGrammar,
+    options: GrammarOptions,
+    theme: Theme,
+    pool: Pool,
+    load: (scope: string) => RawGrammar | null,
+    injected: readonly string[],
+  ) {
+    this.scope = raw.scope;
+    this.#scopes = new Scopes(options, theme);
+    this.#rules = new Rules(pool, this.#scopes);
+    const maker = new RuleMaker(this.#rules, load);
+    const root = maker.root(raw);
+    const injections = new Injections();
+    for (let i: i64 = 0; i < raw.injections.length; i++) {
+      const rule = maker.injection(i);
+      for (const selector of this.#selectors(raw.injections[i])) {
+        injections.add(selector, rule);
+      }
+    }
+    for (const scope of injected) {
+      const file = load(scope);
+      const rule = file === null || file.injectionSelector === "" ? NO_RULE : maker.whole(scope);
+      for (const selector of this.#selectors(
+        rule === NO_RULE ? "" : file?.injectionSelector ?? "",
+      )) {
+        injections.add(selector, rule);
+      }
+    }
+    injections.sort();
+    this.#tokenizer = new Tokenizer(this.#rules, this.#scopes, injections);
+    const scopes = this.#scopes.push(NO_SCOPE, this.#scopes.nameId(raw.scope));
+    this.#first = this.#states.push(START, root, -1, 0, scopes, scopes);
+  }
+
+  /** The selectors in `text`; where it has none that can be read, `errors` says so. */
+  #selectors(text: string): Selector[] {
+    const all = parseSelectors(text);
+    if (all.length === 0 && text.trim() !== "") {
+      this.#refused.push(`${text.slice(0, 100)}: the selector can't be read`);
+    }
+    return all;
+  }
+
+  /** There is no room for what more lines would bring: text and rules can make scopes and patterns without end. */
+  get #isFull(): bool {
+    return this.#scopes.isFull || this.#states.isFull || this.#rules.pool.isFull;
+  }
+
+  /** The line that was read last was left off because of `until`: what it gave isn't its own. */
+  get isLate(): bool {
+    return this.#rules.pool.isLate;
+  }
+
+  /** (internal) Of the Registry: gives all states and scopes the colours of `theme`. */
+  setTheme(theme: Theme): void {
+    this.#scopes.setTheme(theme);
+  }
+
+  /** The tokens of `line`, which has no newline at its end. `state` is that of the line before, START for the first. */
+  tokenizeLine(line: string, state: State): Line {
+    if (line.length > this.longest || this.#isFull) {
+      return { tokens: [0, this.#scopes.outside], state, isCutShort: true };
+    }
+    const tokens = this.#run(line, state, false);
+    return { tokens, state: this.#after(state), isCutShort: this.#isOutOfSteps };
+  }
+
+  /** The same line with the names of its scopes, for an inspector; tokens that look alike are not joined here. */
+  scopesOfLine(line: string, state: State): ScopedLine {
+    if (line.length > this.longest || this.#isFull) {
+      return { tokens: [{ start: 0, scopes: [this.scope] }], state, isCutShort: true };
+    }
+    const pairs = this.#run(line, state, true);
+    const tokens: ScopedToken[] = [];
+    for (let i: i64 = 0; i < pairs.length; i += 2) {
+      tokens.push({ start: pairs[i], scopes: this.#scopes.namesOf(pairs[i + 1]) });
+    }
+    return { tokens, state: this.#after(state), isCutShort: this.#isOutOfSteps };
+  }
+
+  #run(line: string, state: State, asScopes: bool): i32[] {
+    const pool = this.#rules.pool;
+    pool.until = this.until;
+    pool.isLate = false;
+    pool.hasMade = false;
+    this.#rules.checkScanners();
+    this.#tokenizer.stack.load(this.#states, state === START ? this.#first : state);
+    return this.#tokenizer.run(line, state === START, asScopes, this.steps);
+  }
+
+  /** The state behind the line that was just read from `state` on. */
+  #after(state: State): State {
+    return this.#isOutOfSteps ? state : this.#tokenizer.stack.store(this.#states);
+  }
+
+  get #isOutOfSteps(): bool {
+    return this.#rules.pool.matcher.fuel < 0;
+  }
+
+  /** `state` as plain data, for the same grammar in another Registry, maybe on another thread. */
+  save(state: State): SavedState {
+    return savedState(this.scope, state, this.#states, this.#scopes, this.#rules);
+  }
+
+  /** The state that another Registry's grammar of this scope has saved; START where it is none of this grammar's. */
+  restore(saved: SavedState): State {
+    return saved.scope === this.scope
+      ? restoredState(
+        saved,
+        this.#states,
+        this.#scopes,
+        this.#rules,
+        this.#states.rule(this.#first),
+      )
+      : START;
+  }
+
+  /** The patterns that were needed until now and couldn't be read, with what is wrong with each, and selectors of injections. They
+   * match nowhere. */
+  get errors(): string[] {
+    const all: string[] = this.#refused.slice();
+    for (const [id, e] of this.#rules.pool.errors) {
+      all.push(`${this.#rules.pool.source[id]}: ${e.message}`);
+    }
+    return all;
+  }
+}

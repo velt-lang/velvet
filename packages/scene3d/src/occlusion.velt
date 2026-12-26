@@ -1,0 +1,412 @@
+// scene3d (internal): `AmbientOcclusion`, corners that get less of the surroundings' light, worked out from the depth.
+
+import { Bindings, ComputePass, Format, Pipeline, Texture, TextureUse } from "velvet-gpu";
+import { Mat4 } from "velvet-math";
+import { within } from "./color";
+import { COLUMNS, ROWS } from "./lamps";
+import { GLASS_SEEN } from "./shader_mirror";
+import { Uniforms } from "./uniforms";
+
+export type AmbientOcclusionOptions = {
+  /** How dark: 0 not at all, 1 as it is worked out, 2 much darker. */
+  strength?: f64;
+  /** How many metres away something still darkens a place. Less and less towards that. */
+  radius?: f64;
+};
+
+/**
+ * For `Camera.ambientOcclusion`: places near other things get less of the surroundings' light (`World.sky`). The sun, lamps
+ * and what glows stay as they are, and what is seen through neither darkens nor is darkened. Only what is in the picture
+ * counts. Change it as you like.
+ */
+export class AmbientOcclusion {
+  strength: f64;
+  radius: f64;
+
+  constructor(options: AmbientOcclusionOptions = {}) {
+    this.strength = options.strength ?? 1.0;
+    this.radius = options.radius ?? 0.5;
+  }
+
+  /** Whether there is anything to work out (this package only, so all below). */
+  get shows(): bool {
+    return this.#strong() > 0.0 && this.#wide() > 0.0;
+  }
+
+  /** Its numbers for the shaders, for a picture through `lens` that is `width` by `height` where it is worked out. */
+  write(out: f32[], lens: Mat4, perspective: bool, width: i32, height: i32): void {
+    out[0] = lens.z.z as f32;
+    out[1] = lens.w.z as f32;
+    out[2] = perspective ? 1.0 : 0.0;
+    out[3] = this.#strong() as f32;
+    out[4] = (1.0 / lens.x.x) as f32;
+    out[5] = (1.0 / lens.y.y) as f32;
+    out[6] = this.#wide() as f32;
+    // Pixels a metre takes that is a metre away.
+    out[7] = (lens.y.y * (height as f64) * 0.5) as f32;
+    out[8] = width as f32;
+    out[9] = height as f32;
+    out[10] = ((height as f64) * WIDEST) as f32;
+  }
+
+  #strong(): f64 {
+    return within(this.strength, 0.0, 8.0);
+  }
+
+  #wide(): f64 {
+    return within(this.radius, 0.0, 1e6);
+  }
+}
+
+/** The most the radius takes of the picture's height, or something near would cost much more than all else. */
+const WIDEST = 0.125;
+
+/** What both steps read. A depth is linear over the screen on a flat surface, metres aren't: so slopes are the depth's. */
+const HOW = `
+struct How {
+  lens: vec2f,       // makes metres of a depth, as \`View.lens\`
+  perspective: f32,
+  strength: f32,
+  open: vec2f,       // half of what is seen a metre away
+  radius: f32,
+  metre: f32,        // the pixels of one that is a metre away
+  size: vec2f,
+  widest: f32,       // the radius' most, in pixels
+}
+@group(0) @binding(0) var<uniform> how: How;
+@group(0) @binding(1) var depths: texture_depth_2d;
+fn depth_at(at: vec2i) -> f32 {
+  return textureLoad(depths, clamp(at, vec2i(0), vec2i(how.size) - 1), 0);
+}
+fn metres(z: f32) -> f32 {
+  return select((how.lens.y - z) / max(how.lens.x, 1e-9), how.lens.y / max(z + how.lens.x, 1e-9), how.perspective == 1.0);
+}
+// The pixels of a metre that is so far away.
+fn metre_at(far: f32) -> f32 {
+  return how.metre / select(1.0, max(far, 1e-4), how.perspective == 1.0);
+}
+// The radius there, no more of the picture than is allowed.
+fn radius_at(far: f32) -> f32 {
+  return min(how.radius, how.widest / metre_at(far));
+}
+// How the depth changes to the right and down: on either side that which changes less, as the other one may be an edge.
+fn slopes(at: vec2i, z: f32) -> vec2f {
+  let left = z - depth_at(at - vec2i(1, 0));
+  let right = depth_at(at + vec2i(1, 0)) - z;
+  let up = z - depth_at(at - vec2i(0, 1));
+  let down = depth_at(at + vec2i(0, 1)) - z;
+  // (At the picture's rim one side is the pixel itself.)
+  let x = select(left, right, at.x == 0 || (abs(right) < abs(left) && at.x + 1 < i32(how.size.x)));
+  let y = select(up, down, at.y == 0 || (abs(down) < abs(up) && at.y + 1 < i32(how.size.y)));
+  return vec2f(x, y);
+}`;
+
+/**
+ * How open each place is: Jimenez's GTAO. In a plane through the eye's ray it takes how high things rise on both sides,
+ * and what light of an even sky then still comes in is known exactly. Two such planes for a pixel, six places on each side (with four one sees
+ * a grain where a surface goes away from the eye);
+ * which ones goes by a pattern of 4 by 4 pixels, and `SMOOTH_SHADER` takes just as many.
+ */
+export const LOOK_SHADER = `
+${HOW}
+@group(0) @binding(2) var into: texture_storage_2d<r32float, write>;
+const PI = 3.14159265;
+// Where it is from the eye, which looks along -z.
+fn place(at: vec2f, z: f32) -> vec3f {
+  let far = metres(z);
+  let on = (at / how.size * 2.0 - 1.0) * vec2f(1.0, -1.0) * how.open;
+  return vec3f(on * select(1.0, far, how.perspective == 1.0), -far);
+}
+// 0 to 15 for the pixels of a square, those next to each other far apart (Bayer), and that number's bits turned round.
+fn turn_of(at: vec2u) -> vec2f {
+  let x = at.x & 3u;
+  let y = at.y & 3u;
+  let q = x ^ y;
+  let n = ((q & 1u) << 3u) | ((y & 1u) << 2u) | (q & 2u) | (y >> 1u);
+  let m = ((n & 1u) << 3u) | ((n & 2u) << 1u) | ((n & 4u) >> 1u) | (n >> 3u);
+  return (vec2f(f32(n), f32(m)) + 0.5) / 16.0;
+}
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let at = vec2i(id.xy);
+  if (any(vec2f(id.xy) >= how.size)) {
+    return;
+  }
+  let z = depth_at(at);
+  if (z <= 0.0) {
+    textureStore(into, at, vec4f(1.0));
+    return;
+  }
+  let middle = vec2f(at) + 0.5;
+  let here = place(middle, z);
+  let far = metres(z);
+  let radius = radius_at(far);
+  let wide = radius * metre_at(far);
+  if (wide < 1.0) {
+    textureStore(into, at, vec4f(1.0));
+    return;
+  }
+  let slope = slopes(at, z);
+  let right = place(middle + vec2f(1.0, 0.0), z + slope.x) - here;
+  let down = place(middle + vec2f(0.0, 1.0), z + slope.y) - here;
+  let n = normalize(cross(down, right));
+  let v = select(vec3f(0.0, 0.0, 1.0), normalize(-here), how.perspective == 1.0);
+  let turn = turn_of(id.xy);
+  var open = 0.0;
+  var all = 0.0;
+  for (var i = 0; i < 2; i++) {
+    let angle = (f32(i) + turn.x) * PI * 0.5;
+    let way = vec2f(cos(angle), sin(angle));
+    let along = vec3f(way, 0.0) - v * dot(vec3f(way, 0.0), v);
+    let axis = normalize(cross(along, v));
+    let flat_n = n - axis * dot(n, axis);
+    let long = max(length(flat_n), 1e-5);
+    let lean = select(-1.0, 1.0, dot(along, flat_n) >= 0.0) * acos(clamp(dot(flat_n, v) / long, -1.0, 1.0));
+    // As high as the surface itself, ahead and behind.
+    let least = vec2f(cos(lean + PI * 0.5), cos(lean - PI * 0.5));
+    var high = least;
+    for (var k = 0; k < 6; k++) {
+      let part = (f32(k) + turn.y) / 6.0;
+      // More of them close by; none on the pixel itself.
+      let step = way * vec2f(1.0, -1.0) * (part * part * wide + 1.3);
+      for (var side = 0; side < 2; side++) {
+        let on = middle + select(step, -step, side == 1);
+        let there = vec2i(floor(on));
+        if (any(there < vec2i(0)) || any(vec2f(there) >= how.size)) {
+          continue;
+        }
+        let other = depth_at(there);
+        if (other <= 0.0) {
+          continue;
+        }
+        // From the pixel's middle to the place itself as this surface goes: else a tilted floor would darken itself.
+        let to = place(on, max(other + dot(slope, on - vec2f(there) - 0.5), 1e-9)) - here;
+        let away = max(length(to), 1e-6);
+        // Whole up to 0.4 of the radius, then less and less.
+        let much = clamp((1.0 - away / radius) / 0.6, 0.0, 1.0);
+        high[side] = max(high[side], mix(least[side], dot(to, v) / away, much));
+      }
+    }
+    let a = -acos(clamp(high.y, -1.0, 1.0));
+    let b = acos(clamp(high.x, -1.0, 1.0));
+    let up = cos(lean);
+    let across = 2.0 * sin(lean);
+    open += long * (2.0 * up + (a + b) * across - cos(2.0 * a - lean) - cos(2.0 * b - lean)) * 0.25;
+    // What it would be with nothing there. So a pixel in the open is 1, whichever planes it has.
+    all += long * (up + lean * sin(lean));
+  }
+  // Far away it goes out softly, where the radius is a pixel or two.
+  let some = clamp((wide - 1.0) * 0.5, 0.0, 1.0);
+  textureStore(into, at, vec4f(mix(1.0, clamp(open / max(all, 1e-5), 0.0, 1.0), some)));
+}`;
+
+/**
+ * The mean of 4 by 4 pixels, of those on this one's plane. They have each turn of the pattern once, wherever they lie: so
+ * on a surface without an edge nothing of it is left, and nothing crawls when the camera moves. Its middle is the pixel's
+ * upper left corner. Beside it: how far away the pixel is, in two parts as a half float is too coarse, and how far off its
+ * plane a place may be to be the same surface.
+ */
+export const SMOOTH_SHADER = `
+${HOW}
+@group(0) @binding(2) var found: texture_2d<f32>;
+@group(0) @binding(3) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let at = vec2i(id.xy);
+  if (any(vec2f(id.xy) >= how.size)) {
+    return;
+  }
+  let z = depth_at(at);
+  if (z <= 0.0) {
+    textureStore(into, at, vec4f(1.0, 0.0, 0.0, 0.0));
+    return;
+  }
+  let slope = slopes(at, z);
+  let far = metres(z);
+  // (With a third of it, places at edges changed twice as much when the camera moved.)
+  let off = 0.15 * radius_at(far) + 2.0 / metre_at(far);
+  var sum = 0.0;
+  var all = 0.0;
+  for (var y = -2; y < 2; y++) {
+    for (var x = -2; x < 2; x++) {
+      let there = at + vec2i(x, y);
+      if (any(there < vec2i(0)) || any(vec2f(there) >= how.size)) {
+        continue;
+      }
+      let other = depth_at(there);
+      let plane = z + dot(slope, vec2f(f32(x), f32(y)));
+      if (other <= 0.0 || plane <= 0.0) {
+        continue;
+      }
+      let much = clamp(2.0 - abs(metres(other) - metres(plane)) / off, 0.0, 1.0);
+      sum += textureLoad(found, there, 0).x * much;
+      all += much;
+    }
+  }
+  let near = min(far, 6e4);
+  let coarse = unpack2x16float(pack2x16float(vec2f(near, 0.0))).x;
+  textureStore(into, at, vec4f(pow(sum / max(all, 1e-4), how.strength), coarse, near - coarse, min(off, 6e4)));
+}`;
+
+/** What a surface's shader has to find how open its place is; `NUMBER`: the texture's binding. */
+export const OPEN_AT = `
+@group(0) @binding(NUMBER) var openness: texture_2d<f32>;
+// How open the place at this pixel is, for all that is lit there.
+var<private> openness_here: f32 = 1.0;
+// Of the four nearest those on the plane that \`pos\` and its slopes say; where there is none, as on a thin wire, it is open.
+fn openness_at(pos: vec4f, slope: vec2f) -> f32 {
+  let size = vec2f(textureDimensions(openness));
+  // (The full picture's size, from the cells.)
+  let part = size * view.cells.xy / vec2f(${COLUMNS}.0, ${ROWS}.0);
+  let on = pos.xy * part;
+  let base = floor(on);
+  let f = on - base;
+  let lens = view.lens[0];
+  var sum = 1e-4;
+  var all = 1e-4;
+  for (var k = 0; k < 4; k++) {
+    let step = vec2f(f32(k & 1), f32(k >> 1u));
+    let there = clamp(base + step, vec2f(0.0), size - 1.0);
+    let o = textureLoad(openness, vec2i(there), 0);
+    let z = pos.z + dot(slope, (there + 0.5) / part - pos.xy);
+    if (o.a <= 0.0 || z <= 0.0) {
+      continue;
+    }
+    let far = select((lens.y - z) / max(lens.x, 1e-9), lens.y / max(z + lens.x, 1e-9), view.eye.w == 1.0);
+    let near = mix(1.0 - f, f, step);
+    let much = near.x * near.y * clamp(2.0 - abs(o.g + o.b - far) / o.a, 0.0, 1.0);
+    sum += o.r * much;
+    all += much;
+  }
+  return sum / all;
+}
+// The surface that a \`light\` of the app's gets: as open as what stands around it leaves it.
+fn openness_in(s: Surface) -> Surface {
+  var out = s;
+  out.occlusion = min(s.occlusion, openness_here);
+  return out;
+}
+// How much of its reflection is left: a mirror looks one way, and that may be open where the place as a whole isn't (Lagarde).
+fn openness_mirrored(nov: f32, open: f32, roughness: f32) -> f32 {
+  return clamp(pow(nov + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
+}`;
+
+/** What the surroundings send to a surface that is darkened so, and its own glow. */
+const OCCLUDED = `// The image of a model and what stands around it mean the same: the darker one counts.
+  let open = min(l.occlusion, openness_here);
+  // (An app's \`light\` has it in its surface already, and may ask for all of this: then it is no image that says so.)
+  let map = select(l.occlusion, 1.0, l.occlusion == openness_here);
+  let open_back = min(map, openness_mirrored(nov, open, roughness));
+  var light = s.inside * around * open + s.share * BACK + l.emissive;`;
+
+/**
+ * `OCCLUDED` for a surface that wears a mirror, or doesn't. (What a mirror shows has in it already what stands there: only
+ * the sky that is seen beside it gets less. An image of the model's counts for both.)
+ */
+export function occludedBy(worn: bool): string {
+  const seen = `glass_over(back * open_back, ${GLASS_SEEN} * vec4f(vec3f(map), 1.0))`;
+  return OCCLUDED.replace("BACK", worn ? seen : "back * open_back");
+}
+
+/** At the start of its pixels. */
+export const LOOKED_UP = `
+  openness_here = openness_at(in.pos, vec2f(dpdx(in.pos.z), dpdy(in.pos.z)));`;
+
+const NAME = "scene3d/occlusion";
+
+/** What it takes for a picture of one size. */
+export class Occlusion {
+  /** What the world is drawn into first, half as large as the picture and with one sample. */
+  readonly depth: Texture;
+  /** How open each place is, and how far away it is: `OPEN_AT` reads it. */
+  readonly open: Texture;
+  /** Pictures since it was used. */
+  idle: i64 = 0;
+  readonly #found: Texture;
+  readonly #numbers: Uniforms = new Uniforms(12);
+  readonly #look: Pipeline;
+  readonly #smooth: Pipeline;
+  readonly #lookBindings: Bindings[];
+  readonly #smoothBindings: Bindings[];
+  #pass: ComputePass | null = null;
+
+  constructor(width: i32, height: i32) {
+    const [w, h] = [(width + 1) / 2, (height + 1) / 2];
+    const use = TextureUse.Sampled | TextureUse.Storage;
+    this.depth = Texture.create(w, h, Format.Depth32f, TextureUse.Target | TextureUse.Sampled);
+    this.#found = Texture.create(w, h, Format.R32f, use);
+    this.open = Texture.create(w, h, Format.Rgba16f, use);
+    this.#look = Pipeline.compute(LOOK_SHADER, "main", NAME);
+    this.#smooth = Pipeline.compute(SMOOTH_SHADER, "main", NAME);
+    const numbers = this.#numbers.buffer;
+    this.#lookBindings = [this.#look.bind(0, [numbers, this.depth, this.#found])];
+    this.#smoothBindings = [this.#smooth.bind(0, [numbers, this.depth, this.#found, this.open])];
+  }
+
+  /** Sends its numbers; gives how many bytes. */
+  send(how: AmbientOcclusion, lens: Mat4, perspective: bool): i64 {
+    how.write(this.#numbers.data, lens, perspective, this.depth.width, this.depth.height);
+    return this.#numbers.send() ? 48 : 0;
+  }
+
+  /** Works `open` out from `depth`. */
+  run(): void {
+    this.idle = 0;
+    const have = this.#pass;
+    have?.again(NAME);
+    const pass = have ?? new ComputePass(NAME);
+    this.#pass = pass;
+    const [x, y] = [(this.depth.width + 7) / 8, (this.depth.height + 7) / 8];
+    pass.run(this.#look, this.#lookBindings, x, y);
+    pass.run(this.#smooth, this.#smoothBindings, x, y);
+    pass.end();
+  }
+
+  dispose(): void {
+    this.#lookBindings[0].dispose();
+    this.#smoothBindings[0].dispose();
+    this.#numbers.dispose();
+    this.depth.dispose();
+    this.#found.dispose();
+    this.open.dispose();
+  }
+}
+
+/** Makes its shaders without keeping the thread. */
+export function prepareOcclusion(): Promise<Pipeline>[] {
+  return [
+    Pipeline.computeAsync(LOOK_SHADER, "main", NAME),
+    Pipeline.computeAsync(SMOOTH_SHADER, "main", NAME),
+  ];
+}
+
+/** Whether its two shaders are there, for one renderer. */
+export class Occluders {
+  #there: bool = false;
+  #making: bool = false;
+  #broken: Error | null = null;
+
+  /** With `wait` they are made when they are used. Without, false until they were made beside the thread: that begins here. */
+  ready(wait: bool): bool {
+    if (this.#broken !== null) {
+      throw this.#broken;
+    }
+    if (!this.#there && !wait && !this.#making) {
+      this.#making = true;
+      void this.#aside();
+    }
+    return this.#there || wait;
+  }
+
+  async prepare(): Promise<void> {
+    const _ = await Promise.all(prepareOcclusion());
+    this.#there = true;
+  }
+
+  async #aside(): Promise<void> {
+    try {
+      await this.prepare();
+    } catch (e) {
+      // Whoever draws next hears of it, as with `Pipelines`.
+      this.#broken = e as Error;
+    }
+  }
+}

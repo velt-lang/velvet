@@ -6,6 +6,49 @@
 pixel of a picture runs through; they are a new question once step 1 has been measured on real cards. Each step stands by
 itself and may be the last.
 
+**The goal:** a function in Velt is as fast as a shader written by hand, in every case, and nobody needs text. What isn't as
+fast yet stays text until it is. Steps 3 and 4 are wanted then, each when the three cards show the same speed.
+
+## What still stands between
+
+Counted on Velt 3925e88126: each case as a small function beside the same by hand, as SPIR-V, without what only moves numbers.
+Of 45 cases 39 are the same (20 on d68460818), where the function uses the words of `velt/gpu`. What costs more:
+
+| What | By hand | In Velt | What to write instead |
+|---|---|---|---|
+| `Math.pow` with an odd constant, where the compiler doesn't see that the base is 0 or more | 1 | 5 | `pow` of `velt/gpu` |
+| `Math.pow` with an exponent that isn't constant, the base 0 or more | 1 | 3 | the same |
+| `Math.round` | 1 | 5 | `roundEven`, where a half may go either way |
+| `1.0 / Math.sqrt(x)`, `x >= edge ? 1.0 : 0.0` | 1 | 2 | `inverseSqrt`, `step` |
+| `smoothstep` of a vector written out | 1 | 7 | `v.smoothstep(low, high)` |
+| Four bytes of a `u32` as a colour, the bits of a `u32` turned round | 3, 4 | 13, 26 | `unpack4x8unorm`, `reverseBits` |
+| `%` of whole numbers | 1 | 3 | nothing |
+| Parts of a vector in another order | 0 | 0, and two moves more | nothing |
+
+Our own shaders, instructions a pixel, and with the moves:
+
+| | As text | In Velt | Text with moves | Velt with moves |
+|---|---|---|---|---|
+| The sea of the tests | 1,263 | 1,263 | 2,274 | 2,314 |
+| The flag | 1,119 | 1,119 | 2,052 | 2,080 |
+| The wet stage, with the engine's own light | 3,122 | 3,121 | 5,592 | 5,706 |
+| All light on a surface (a trial): sky, up to 26 lamps, shadows | 1,073 | 1,046 | 1,862 | 1,777 |
+
+**What is called many times in a pixel gets values, not a struct.** A function takes a struct apart anew at each call. The soft
+shadow looks at its map 45 times a pixel: with what it needs in structs all light had 243 moves more than with parameters. A
+struct that is handed over once is no harm.
+
+No real card has been measured yet with these.
+
+| Only text can do it | What of ours uses it today |
+|---|---|
+| Read a colour picture with several samples a pixel | the finish, the resolving, bloom's first step |
+| How fast a number changes between two pixels: `fwidth`, `dpdx`, `dpdy` | the edge of the sun, the edges of holes, bumps without tangents, how far a highlight spreads |
+| What the runs of a group share, and wait for each other | the sorting of particles |
+| An array of a fixed length in a struct | the shadows' eight parts. (Written as eight fields it works.) |
+| `textureGather`, a bias or a gradient for `sample` | nobody |
+| A function whose body is the library's WGSL | `lit`, `sky`, `lamps` and `lamp`: our library puts them in itself |
+
 ## What there is
 
 About 1,100 lines of WGSL in strings, in 32 pieces (round 32). They are joined by `#include` and by replacing marks (`LOOKS`, `SHINES`,
@@ -45,11 +88,10 @@ Not tried: the loop over the lamps, bloom, the finishing pass, bones, and any re
 
 ## What it costs
 
-- **Speed.** 6 to 18 % more instructions in most, 44 % in one. Two causes are known. `Math.pow` also works for numbers below
-  0, which ours never are. A struct whose size is no multiple of 16 is read number by number. Both can be avoided: by
-  multiplying out, by padding. The compiler has no `clamp`, `smoothstep` or `mix` for single numbers, so those are written
-  out. A driver may take much of this out again, or not: 26 instructions too many on the way of a lamp cost up to 10 % on an
-  Intel card, and nothing on the two others. So counting warns; only measuring decides.
+- **Speed.** The trials above had 6 to 18 % more instructions in most, 44 % in one. What made them is mended in Velt since:
+  the table under "What still stands between" is how it is now. A driver may take such things out again, or not: 26 instructions
+  too many on the way of a lamp cost up to 10 % on an Intel card, and nothing on the two others. So counting warns; only
+  measuring decides.
 - **Dependence on a young compiler.** Twice within a day a new version of it wanted another field from `packages/gpu`, and
   nothing built until that was there. Everything stays on the pinned version.
 - **Two ways at once** for as long as it lasts: some functions in text, some in Velt. The text calls the printed functions, so
@@ -70,7 +112,7 @@ are measured.
 
 **2. Own shaders and effects for apps.** `new Shader({ surface })` takes a function as well as text; text stays. The engine's
 own surface needs no change for it. *Done when* the sea and the flags of our tests exist both ways with the same picture, and
-the errors name the app's line.
+the errors name the app's line. How it is written: `E8-3d.md`, "Own shaders". Effects still take text. A `light` may ask for the engine's own light.
 
 **3. Shadows, fog, and what small things in the air ask** (about 200 lines).
 

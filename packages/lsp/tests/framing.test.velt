@@ -1,0 +1,123 @@
+// lsp: messages are cut out of a stream of bytes, wherever it was split, and what is no message is passed over.
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { framed, Framer } from "../src/framing";
+
+/** All messages in `bytes`, which come in pieces that end at `cuts`. */
+function read(bytes: u8[], cuts: i64[]): string[] {
+  const framer = new Framer();
+  const got: string[] = [];
+  let from: i64 = 0;
+  for (const cut of [...cuts, bytes.length as i64]) {
+    framer.push(bytes.slice(from, cut));
+    from = cut;
+    for (let text = framer.next(); text !== null; text = framer.next()) {
+      got.push(text);
+    }
+  }
+  return got;
+}
+
+describe("framed", () => {
+  it("counts bytes, not characters", () => {
+    expect(framed("{}")).toBe("Content-Length: 2\r\n\r\n{}");
+    // Two bytes, three and four.
+    expect(framed('"ö€😀"')).toBe('Content-Length: 11\r\n\r\n"ö€😀"');
+  });
+});
+
+describe("Framer", () => {
+  const texts = ['{"a":"ö€😀"}', "{}", "", '{"b":"line\\n\\n"}'];
+  const bytes = utf8Encode(texts.map((t) => framed(t)).join(""));
+
+  it("reads the same however the bytes are cut in two", () => {
+    for (let cut: i64 = 0; cut <= (bytes.length as i64); cut++) {
+      expect(read(bytes, [cut])).toEqual(texts);
+    }
+  });
+
+  it("reads the same byte by byte", () => {
+    const cuts: i64[] = [];
+    for (let cut: i64 = 1; cut < (bytes.length as i64); cut++) {
+      cuts.push(cut);
+    }
+    expect(read(bytes, cuts)).toEqual(texts);
+  });
+
+  it("takes other lines in a head, in any case and order", () => {
+    const type = "Content-Type: application/vscode-jsonrpc; charset=utf-8";
+    const all = `${type}\r\nCONTENT-LENGTH:2\r\n\r\n{}Content-Length:   3  \n${type}\n\n[1]`;
+    expect(read(utf8Encode(all), [])).toEqual(["{}", "[1]"]);
+  });
+
+  it("passes over what is no message, up to the next head", () => {
+    const framer = new Framer();
+    const junk = "Starting up…\n\nready\n";
+    framer.push(utf8Encode(`${junk}${framed("{}")}`));
+    expect(framer.next()).toBe("{}");
+    expect(framer.next()).toBeNull();
+    // (The line that stands right before the head counts as a part of it.)
+    expect(framer.skipped).toBe(utf8Encode("Starting up…\n\n").length as i64);
+  });
+
+  it("finds its way back after a length that is wrong", () => {
+    const short = `Content-Length: 4\r\n\r\n{"id":1}${framed("[2]")}`;
+    expect(read(utf8Encode(short), [])).toEqual(['{"id', "[2]"]);
+    for (const wrong of ["-3", "x", "", "99999999999999999999", "99999999999", "1 2"]) {
+      const all = `Content-Length: ${wrong}\r\n\r\n${framed("[2]")}`;
+      expect(read(utf8Encode(all), [])).toEqual(["[2]"]);
+    }
+  });
+
+  it("sees a length that is too long by the next head, and loses nothing", () => {
+    const type = "Content-Type: x; charset=utf-8";
+    for (const head of ["Content-Length: 99", `CONTENT-LENGTH: 500000000\r\n${type}`]) {
+      const bytes = utf8Encode(`${head}\r\n\r\n{"id":1}${framed('{"id":2}')}${framed("[3]")}`);
+      const cuts: i64[] = [];
+      for (let cut: i64 = 1; cut < (bytes.length as i64); cut++) {
+        cuts.push(cut);
+      }
+      for (const at of [[], cuts] as i64[][]) {
+        expect(read(bytes, at)).toEqual(['{"id":1}', '{"id":2}', "[3]"]);
+      }
+    }
+    const framer = new Framer();
+    framer.push(utf8Encode(`Content-Length: 99\r\n\r\n{}${framed("[3]")}`));
+    expect(framer.next()).toBe("{}");
+    expect(framer.cut).toBe("a message was said to have 99 bytes, and the next began after 2");
+    expect(framer.next()).toBe("[3]");
+    expect(framer.cut).toBe("");
+  });
+
+  it("takes no head for one that stands in a message", () => {
+    const all = [
+      '{"a":\n\n"Content-Length: 5\\r\\n\\r\\n"}',
+      '{"Content-Length: 5":\n\n1}',
+      "\n\n[1]\n\n",
+    ];
+    expect(read(utf8Encode(all.map((t) => framed(t)).join("")), [])).toEqual(all);
+  });
+
+  it("takes the last length where the rest of a message stands before it", () => {
+    const all = 'Content-Length: 1\r\n\r\n{"a":"content-length: 9"}\nContent-Length: 2\r\n\r\n[]';
+    expect(read(utf8Encode(all), [])).toEqual(["{", "[]"]);
+  });
+
+  it("doesn't keep noise without end", () => {
+    const framer = new Framer();
+    const noise = new Array<u8>(1000).fill(120);
+    for (let i = 0; i < 200; i++) {
+      framer.push(noise);
+      expect(framer.next()).toBeNull();
+    }
+    expect(framer.skipped > 100000).toBe(true);
+    framer.push(utf8Encode(`\n${framed("{}")}`));
+    expect(framer.next()).toBe("{}");
+  });
+
+  it("makes text of bytes that are none", () => {
+    const framer = new Framer();
+    framer.push([...utf8Encode("Content-Length: 3\r\n\r\n"), 34, 255, 34]);
+    expect(framer.next()).toBe('"\ufffd"');
+  });
+});

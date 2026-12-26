@@ -4,7 +4,8 @@ import { f32x4 } from "velt/simd";
 import { Frustum, Plane, Vec3 } from "velvet-math";
 import { Look, shaderIn } from "./material";
 import { castsOwn, shaderAt } from "./own";
-import { World } from "./world";
+import { reachesThrough } from "./through";
+import { OBJECT, World } from "./world";
 
 /** Numbers a draw call takes in `DrawList.draws`: its batch, its first place in `seen`, how many. */
 export const DRAW: i64 = 3;
@@ -23,6 +24,10 @@ export class DrawList {
   /** Whether some have a shader of the app's that makes their shadow another, and one of these that reads the time. */
   own: bool = false;
   timed: bool = false;
+  /** By draw call: what it draws reaches through the plane that `fill` was told. */
+  readonly cut: bool[] = [];
+  /** That plane. */
+  #plane: Plane | null = null;
   #found: i32[] = [];
   /** By batch: how many are seen, then where the next one goes. */
   #next: i64[] = [];
@@ -31,8 +36,12 @@ export class DrawList {
   #clearToo: i32[] = [];
   #keysToo: u32[] = [];
 
-  /** Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. */
-  fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3): void {
+  /**
+   * Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. With a `plane` nothing that lies wholly
+   * behind that, and what reaches through it has draw calls of its own.
+   */
+  fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3, plane: Plane | null = null): void {
+    this.#plane = plane;
     this.count = this.#find(world, frustum, world.sphereR, -Infinity);
     const solid = this.#solid(world);
     this.solid = (this.draws.length as i64) / DRAW;
@@ -41,9 +50,24 @@ export class DrawList {
 
   /** Finds what in `frustum` throws a shadow, but for what has a radius below `least`. */
   cast(world: World, frustum: Frustum, least: f64): void {
+    this.#plane = null;
     this.count = this.#find(world, frustum, world.castR, least);
     this.#solid(world);
     this.solid = (this.draws.length as i64) / DRAW;
+  }
+
+  /** For what a camera sees: throws when something in it has an image that was disposed before its material got it. */
+  check(world: World): void {
+    if (world.images.broken.size === 0) {
+      return;
+    }
+    for (let i: i64 = 0; i < this.count; i++) {
+      const m = world.objects[(this.seen[i] as i64) * OBJECT + 12] as i32;
+      const why = world.images.broken.get(m) ?? "";
+      if (why !== "") {
+        throw new Error(why);
+      }
+    }
   }
 
   /** Lists what is in sight in `#found`, and gives how many. `rs`: the spheres' radii. */
@@ -79,52 +103,70 @@ export class DrawList {
     return n;
   }
 
+  /** What tells the objects of one draw call: their batch, and `end` more for those that reach through the plane. */
+  #callOf(world: World, s: i32, end: i64): i64 {
+    const [b, plane] = [world.batch[s] as i64, this.#plane];
+    if (plane === null) {
+      return b;
+    }
+    return reachesThrough(world, s, plane) ? b + end : b;
+  }
+
   /** One draw call for each batch that hides what is behind it; gives where `seen` goes on. */
   #solid(world: World): i64 {
-    const [batches, batch, found] = [world.batches, world.batch, this.#found];
+    const [batches, found, end] = [world.batches, this.#found, world.batches.end];
     const next = this.#next;
-    room(next, batches.end, 0);
+    room(next, this.#plane === null ? end : end * 2, 0);
     next.fill(0);
     for (let i: i64 = 0; i < this.count; i++) {
-      next[batch[found[i]]] += 1;
+      next[this.#callOf(world, found[i], end)] += 1;
     }
     this.draws.length = 0;
+    this.cut.length = 0;
     this.holes = false;
     this.own = false;
     this.timed = false;
     let first: i64 = 0;
-    for (const b of batches.order) {
-      const n = next[b];
-      if (n === 0) {
-        continue;
+    const parts = this.#plane === null ? 1 : 2;
+    // (First all that is drawn as usual: another pipeline in between would cost more.)
+    for (let part = 0; part < parts; part++) {
+      for (const b of batches.order) {
+        const call = (b as i64) + (part as i64) * end;
+        const n = next[call];
+        if (n === 0) {
+          continue;
+        }
+        if ((batches.look[b] & Look.Blend) !== 0) {
+          next[call] = -1;
+          continue;
+        }
+        const holes = (batches.look[b] & Look.Holes) !== 0;
+        // (Both read their materials for a shadow.)
+        this.holes = this.holes || holes || (batches.look[b] & Look.Raised) !== 0;
+        const shader = shaderAt(shaderIn(batches.look[b]));
+        if (shader !== null && castsOwn(shader, holes)) {
+          this.own = true;
+          this.timed = this.timed || shader.timed;
+        }
+        this.draws.push(b, first as i32, n as i32);
+        this.cut.push(part > 0);
+        next[call] = first;
+        first += n;
       }
-      if ((batches.look[b] & Look.Blend) !== 0) {
-        next[b] = -1;
-        continue;
-      }
-      const holes = (batches.look[b] & Look.Holes) !== 0;
-      this.holes = this.holes || holes;
-      const shader = shaderAt(shaderIn(batches.look[b]));
-      if (shader !== null && castsOwn(shader, holes)) {
-        this.own = true;
-        this.timed = this.timed || shader.timed;
-      }
-      this.draws.push(b, first as i32, n as i32);
-      next[b] = first;
-      first += n;
     }
     room(this.seen, this.count, 0.0);
     const seen = this.seen;
     let through: i64 = 0;
     for (let i: i64 = 0; i < this.count; i++) {
       const s = found[i];
-      const at = next[batch[s]];
+      const call = this.#callOf(world, s, end);
+      const at = next[call];
       if (at < 0) {
         found[through] = s;
         through += 1;
       } else {
         seen[at] = s as f32;
-        next[batch[s]] = at + 1;
+        next[call] = at + 1;
       }
     }
     return first;
@@ -154,16 +196,18 @@ export class DrawList {
       keys[i] = depth < 0.0 ? bits : 0x7fffffff ^ (bits & 0x7fffffff);
     }
     this.#sort(n);
-    let last: i32 = -1;
+    const end = world.batches.end;
+    let last: i64 = -1;
     for (let i: i64 = 0; i < n; i++) {
       const s = this.#clear[i];
       this.seen[first + i] = s as f32;
-      const b = world.batch[s];
-      if (b === last) {
+      const call = this.#callOf(world, s, end);
+      if (call === last) {
         this.draws[this.draws.length - 1] += 1;
       } else {
-        this.draws.push(b, (first + i) as i32, 1);
-        last = b;
+        this.draws.push(world.batch[s], (first + i) as i32, 1);
+        this.cut.push(call >= end);
+        last = call;
       }
     }
   }

@@ -1,0 +1,327 @@
+// fine: meshes that are no simple surface, broken or hardly there.
+
+import { describe, expect, it } from "velt/test";
+import { vec3 } from "velvet-math";
+import { cutAt, fineFromBytes, fineToBytes, Mesh, prepare, trianglesOf } from "../src/lib";
+import { Cutter } from "../src/cut";
+import { looksOf } from "../src/looks";
+import { pointsOf } from "../src/mesh";
+import { Patch } from "../src/patch";
+import { Simplifier } from "../src/simplify";
+import { cracks } from "./closed";
+import { Random } from "./random";
+import { cornerOf, hills, ring } from "./shapes";
+
+async function said(mesh: Mesh): Promise<string> {
+  try {
+    await prepare(mesh);
+    return "";
+  } catch (e) {
+    return e.message;
+  }
+}
+
+/** Cracks of the cuts at many errors, and how many triangles the coarsest has. */
+async function tried(mesh: Mesh): Promise<{ cracks: i64; least: i64 }> {
+  const model = await prepare(mesh);
+  let bad: i64 = 0;
+  const errors = model.pieces.map((p) => p.error);
+  errors.sort();
+  for (let i = 0; i < errors.length; i += Math.max(1, Math.floor(errors.length / 20.0))) {
+    bad += cracks(model.positions, trianglesOf(model, cutAt(model, errors[i])));
+  }
+  expect(fineFromBytes(fineToBytes(model)).pieces.length).toBe(model.pieces.length);
+  return { cracks: bad, least: (trianglesOf(model, cutAt(model, 1e30)).length as i64) / 3 };
+}
+
+const [SPOKES, RINGS]: [i64, i64] = [100, 12];
+
+/** A flat square: its middle with 100 spokes, and rings around it, all at whole numbers. */
+function plate(): Mesh {
+  const [positions, indices]: [f32[], u32[]] = [[0.0, 0.0, 0.0], []];
+  for (let r: i64 = 1; r <= RINGS; r++) {
+    for (let i: i64 = 0; i < SPOKES; i++) {
+      // Along the four sides of a square, 25 points each, those of every second ring between the others: so no triangle turns into a
+      // line when a point goes to the middle.
+      const [side, along] = [i / 25, ((i % 25) * 2 - 25 + r % 2) as f64];
+      const [x, y] =
+        side === 0
+          ? [along, -25.0]
+          : side === 1 ? [25.0, along] : side === 2 ? [-along, 25.0] : [-25.0, -along];
+      positions.push((x * (r as f64)) as f32, (y * (r as f64)) as f32, 0.0);
+    }
+  }
+  for (let r: i64 = 0; r < RINGS; r++) {
+    for (let i: i64 = 0; i < SPOKES; i++) {
+      const [a, b] = [1 + r * SPOKES + i, 1 + r * SPOKES + (i + 1) % SPOKES];
+      if (r === 0) {
+        indices.push(0, a as u32, b as u32);
+      } else {
+        const [c, d] = [a - SPOKES, b - SPOKES];
+        indices.push(c as u32, a as u32, b as u32, c as u32, b as u32, d as u32);
+      }
+    }
+  }
+  return { positions, indices };
+}
+
+/** "yes" when these are all of the plate: open at its rim alone, each facing up, and together as large. */
+function isWholePlate(positions: readonly f32[], tris: readonly u32[]): string {
+  const half = 25.0 * (RINGS as f64);
+  const rim = (a: string, b: string): bool => [a, b].every(
+    (p) => p.split(",").some((x) => Math.abs(Number(x)) === half),
+  );
+  if (cracks(positions, tris, rim) !== 0) {
+    return "it has cracks";
+  }
+  let sum = 0.0;
+  for (let t: i64 = 0; t < (tris.length as i64); t += 3) {
+    const o = cornerOf(positions, tris[t] as i64);
+    const x = cornerOf(positions, tris[t + 1] as i64) - o;
+    const size = x.cross(cornerOf(positions, tris[t + 2] as i64) - o).z * 0.5;
+    if (!(size > 0.0)) {
+      return "a triangle lies upside down";
+    }
+    sum += size;
+  }
+  return Math.abs(sum - half * half * 4.0) < 1.0 ? "yes" : `it has ${sum}`;
+}
+
+/** How many triangles are looked at for each of `mesh`, to cut it into pieces and to find its edges. */
+function looksAt(mesh: Mesh): [f64, f64] {
+  const points = pointsOf(mesh.positions);
+  const owner = points.map((_) => 0 as i32);
+  const cutter = new Cutter(shared(mesh.positions.slice()), shared(points.slice()));
+  cutter.cut(mesh.indices);
+  const patch = new Patch();
+  patch.fill(mesh.positions, points, mesh.indices, owner, 0);
+  const n = mesh.indices.length / 3.0;
+  return [cutter.looks as f64 / n, patch.looks as f64 / n];
+}
+
+const CORNERS: f32[] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+describe("what isn't a mesh", () => {
+  it("is refused, by name", async () => {
+    expect(await said({ positions: [0.0, 1.0], indices: [] })).toBe(
+      "fine: 2 numbers are no positions: three make one",
+    );
+    expect(await said({ positions: CORNERS.slice(), indices: [0, 1] })).toBe(
+      "fine: 2 corners don't make triangles",
+    );
+    expect(await said({ positions: CORNERS.slice(), indices: [0, 1, 3] })).toBe(
+      "fine: triangle 0 has corner 3 of 3",
+    );
+    expect(await said({ positions: CORNERS.slice(), uvs: [0.0], indices: [0, 1, 2] })).toBe(
+      "fine: 1 numbers of uvs, not 6",
+    );
+    const none = CORNERS.slice();
+    none[4] = NaN as f32;
+    expect(await said({ positions: none, indices: [0, 1, 2] })).toBe(
+      "fine: corner 1 has NaN in its positions: that can't be",
+    );
+    none[4] = Infinity as f32;
+    expect(await said({ positions: none, indices: [0, 1, 2] })).toContain("Infinity");
+    none[4] = 2.0e15;
+    expect(await said({ positions: none, indices: [0, 1, 2] })).toContain("that can't be");
+    // As large as it may be, and read back.
+    const large = ring(24);
+    for (let i: i64 = 0; i < (large.positions.length as i64); i++) {
+      large.positions[i] *= 6.0e14;
+    }
+    expect((await tried(large)).cracks).toBe(0);
+    const one = await prepare({ positions: CORNERS.slice(), indices: [0, 1, 2] });
+    let why = "";
+    try {
+      cutAt(one, -1.0);
+    } catch (e) {
+      why = e.message;
+    }
+    expect(why).toBe("fine: a model can't be shown with an error of -1");
+  });
+});
+
+describe("a mesh with little in it", () => {
+  it("is a model with little in it", async () => {
+    const nothing = await prepare({ positions: [], indices: [] });
+    expect(nothing.pieces.length).toBe(0);
+    expect(fineFromBytes(fineToBytes(nothing)).pieces.length).toBe(0);
+    const one = await prepare({ positions: CORNERS.slice(), indices: [0, 1, 2] });
+    expect(trianglesOf(one, cutAt(one, 0.0)).join(" ")).toBe("0 1 2");
+    expect(trianglesOf(one, cutAt(one, 1e30)).join(" ")).toBe("0 1 2");
+  });
+
+  it("may have triangles without a surface", async () => {
+    // Every third one is a line, and a whole sheet stands at one place.
+    const flat = ring(40);
+    const n = flat.indices.length as i64;
+    for (let i: i64 = 0; i < n; i += 9) {
+      flat.indices.push(flat.indices[i], flat.indices[i], flat.indices[i + 1]);
+    }
+    const lines = await tried(flat);
+    expect(lines.cracks).toBe(0);
+    // They are gone at the first level, and hold nothing.
+    expect(lines.least <= 128).toBe(true);
+    const point = ring(20);
+    point.positions.fill(0.25);
+    expect((await tried(point)).cracks).toBe(0);
+  });
+});
+
+describe("a mesh that is no simple surface", () => {
+  it("has no cracks where many triangles share an edge", async () => {
+    const random = new Random(7);
+    for (let round = 0; round < 12; round++) {
+      // Any triangles between a few points, each with its back: so each edge is there as often forth as back.
+      const many: i64 = 60 + random.index(300);
+      const [positions, indices]: [f32[], u32[]] = [[], []];
+      for (let i: i64 = 0; i < many; i++) {
+        const p = random.vector();
+        positions.push(p.x as f32, p.y as f32, p.z as f32);
+      }
+      for (let i = 0; i < 1500; i++) {
+        const [a, b, c] = [random.index(many), random.index(many), random.index(many)];
+        indices.push(a as u32, b as u32, c as u32, a as u32, c as u32, b as u32);
+      }
+      expect((await tried({ positions, indices })).cracks).toBe(0);
+    }
+  });
+
+  it("has none where two surfaces meet at a point or an edge", async () => {
+    // A ring twice, the second so far to the side that they touch along a line of points; and one turned inside out.
+    const one = ring(48);
+    const n = (one.positions.length as i64) / 3;
+    const both: Mesh = { positions: one.positions.slice(), indices: one.indices.slice() };
+    for (let i: i64 = 0; i < n; i++) {
+      const [x, y, z] = [one.positions[i * 3], one.positions[i * 3 + 1], one.positions[i * 3 + 2]];
+      // (Some of its points are the first one's.)
+      both.positions.push(Math.floor(y as f64 * 8.0) % 2.0 === 0.0 ? x : x + 0.5, y, z);
+    }
+    for (let i: i64 = 0; i < (one.indices.length as i64); i += 3) {
+      both.indices.push(
+        ((one.indices[i] as i64) + n) as u32,
+        ((one.indices[i + 2] as i64) + n) as u32,
+        ((one.indices[i + 1] as i64) + n) as u32,
+      );
+    }
+    expect((await tried(both)).cracks).toBe(0);
+  });
+
+  it("of loose parts is one model still", async () => {
+    // 600 small rings, none near enough to touch another.
+    const [positions, indices]: [f32[], u32[]] = [[], []];
+    const small = ring(6);
+    for (let k: i64 = 0; k < 600; k++) {
+      const off = vec3((k % 10) as f64 * 4.0, (k / 10 % 10) as f64 * 4.0, (k / 100) as f64 * 4.0);
+      const first = (positions.length as i64) / 3;
+      for (let i: i64 = 0; i < (small.positions.length as i64); i += 3) {
+        positions.push(
+          (small.positions[i] as f64 + off.x) as f32,
+          (small.positions[i + 1] as f64 + off.y) as f32,
+          (small.positions[i + 2] as f64 + off.z) as f32,
+        );
+      }
+      for (const i of small.indices) {
+        indices.push(((i as i64) + first) as u32);
+      }
+    }
+    const { cracks: bad, least } = await tried({ positions, indices });
+    expect(bad).toBe(0);
+    // (A ring can't have fewer than 14 triangles: whole rings went, and that is in the error.)
+    expect(least <= 128).toBe(true);
+  });
+
+  it("loses its small loose parts, not the last one", async () => {
+    // 500 triangles and their backs that hang together and can't get simpler, and rings beside them.
+    const random = new Random(11);
+    const [positions, indices]: [f32[], u32[]] = [[], []];
+    for (let i: i64 = 0; i < 40; i++) {
+      const p = random.vector(5.0);
+      positions.push(p.x as f32, p.y as f32, p.z as f32);
+    }
+    for (let i = 0; i < 500; i++) {
+      const a = random.index(40);
+      const [b, c] = [(a + 1 + random.index(38)) % 40, (a + 39) % 40];
+      indices.push(a as u32, b as u32, c as u32, a as u32, c as u32, b as u32);
+    }
+    const small = ring(4);
+    for (let k: i64 = 0; k < 20; k++) {
+      const first = (positions.length as i64) / 3;
+      for (let i: i64 = 0; i < (small.positions.length as i64); i += 3) {
+        positions.push((small.positions[i] as f64 * 0.01 + (k as f64)) as f32);
+        positions.push(small.positions[i + 1], small.positions[i + 2]);
+      }
+      for (const i of small.indices) {
+        indices.push(((i as i64) + first) as u32);
+      }
+    }
+    const { cracks: bad, least } = await tried({ positions, indices });
+    expect(bad).toBe(0);
+    expect(least > 800 && least <= 1000).toBe(true);
+  });
+
+  it("may have a point with a hundred triangles within a flat surface", async () => {
+    const { positions, indices } = plate();
+    const model = await prepare(plate());
+    for (const error of [0.0, 1e-6, 1e-5, 1e-4]) {
+      expect(isWholePlate(positions, trianglesOf(model, cutAt(model, error)))).toBe("yes");
+    }
+    // And with its middle first in the group, as each point is asked to go to the first of equal ones: so many come to it, and what
+    // is around it has to know that they are gone.
+    const points = pointsOf(positions);
+    const looks = shared(looksOf(plate(), points));
+    const owner = points.map((_) => 0 as i32);
+    const simplifier = new Simplifier(shared(positions.slice()), shared(points), looks);
+    for (const goal of [2000, 1500, 1000, 500, 200] as i64[]) {
+      const { tris, error } = simplifier.run(indices, owner, 0, goal);
+      expect(isWholePlate(positions, tris)).toBe("yes");
+      expect(error < 1e-3 && (tris.length as i64) / 3 <= goal).toBe(true);
+    }
+  });
+
+  it("with a point that 12,000 triangles share is not much more work than another", async () => {
+    // The end of a cylinder.
+    const n: i64 = 12000;
+    const fan: Mesh = { positions: [0.0, 0.0, 0.0], indices: [] };
+    for (let i: i64 = 0; i < n; i++) {
+      const a = (i as f64) / (n as f64) * 2.0 * Math.PI;
+      fan.positions.push(Math.cos(a) as f32, Math.sin(a) as f32, 0.0);
+      fan.indices.push(0, (i + 1) as u32, ((i + 1) % n + 1) as u32);
+    }
+    // Counted, not timed: triangles looked at for each there is, to cut it and to find its edges. A fan takes 6 and 16, the ring 49
+    // and 51. Without the limit in cut.velt the fan's 6 are 17,958, without that in patch.velt its 16 are 36,009.
+    const [cut, held] = looksAt(fan);
+    const [cutRing, heldRing] = looksAt(ring(78));
+    expect(cut < cutRing * 2.0 && held < heldRing * 2.0).toBe(true);
+    const model = await prepare(fan);
+    expect(trianglesOf(model, cutAt(model, 0.0)).length / 3).toBe(12000);
+  });
+
+  it("of single triangles keeps to a piece's 256 corners", async () => {
+    const [positions, indices]: [f32[], u32[]] = [[], []];
+    for (let i: i64 = 0; i < 3000; i++) {
+      positions.push((i % 100) as f32, (i / 100) as f32, (i % 3) as f32);
+      indices.push(i as u32);
+    }
+    const model = await prepare({ positions, indices });
+    let most = 0;
+    for (const p of model.pieces) {
+      most = Math.max(most, p.corners.length);
+    }
+    expect(most <= 256 && most > 200).toBe(true);
+    const all = trianglesOf(model, cutAt(model, 0.0)).map((c) => c as f64);
+    all.sort((a, b) => a - b);
+    expect(all.join(" ")).toBe(indices.join(" "));
+  });
+
+  it("keeps its size far from the origin", async () => {
+    const near = await prepare(hills(40));
+    const far = hills(40);
+    for (let i: i64 = 0; i < (far.positions.length as i64); i += 3) {
+      far.positions[i] += 4096.0;
+    }
+    const model = await prepare(far);
+    const count = (m: typeof near) => trianglesOf(m, cutAt(m, 0.02)).length / 3;
+    expect(Math.abs(count(model) - count(near)) < count(near) * 0.2).toBe(true);
+  });
+});

@@ -1,10 +1,14 @@
 // scene3d (internal): `Geometry`, triangles that objects are drawn with.
 
-import { f32x4 } from "velt/simd";
-import { Box3, Sphere, Vec3, ZERO } from "velvet-math";
+import { FineModel, FineStart, packCorners } from "velvet-fine";
+import { Box3, Plane, Sphere, Vec3, ZERO } from "velvet-math";
 import { within } from "./color";
+import { apart, divide, noteStays } from "./divide";
+import { flatOf } from "./flat";
 import * as shapes from "./shapes";
 import { giveBack, place, Spot, VERTEX } from "./store";
+import { Levels } from "./levels";
+import { PagedLevels } from "./paged_levels";
 import { Triangles } from "./triangles";
 
 /**
@@ -29,13 +33,13 @@ const MOST_CORNERS: i64 = 1 << 22;
 const MOST_INDICES: i64 = 1 << 26;
 
 /** Throws when a geometry of this size is more than a GPU has to take. */
-export function fitsGpu(corners: i64, indices: i64): void {
+export function fitsGpu(corners: i64, indices: i64, where: string = ""): void {
   if (corners > MOST_CORNERS) {
     throw new RangeError(`scene3d: ${corners} corners: a geometry can have ${MOST_CORNERS}`);
   }
   if (indices > MOST_INDICES) {
     const most = MOST_INDICES / 3;
-    throw new RangeError(`scene3d: ${indices / 3} triangles: a geometry can have ${most}`);
+    throw new RangeError(`scene3d: ${indices / 3} triangles${where}: a geometry can have ${most}`);
   }
 }
 
@@ -58,17 +62,29 @@ export class Geometry {
   readonly bones: i64;
   /** By bone: the sphere around the corners that hang on it; a radius of -1: none do (this package only). */
   readonly reaches: readonly f32[];
+  /** Made by `divided`: its corners say which of them stay (this package only). */
+  readonly divided: bool;
+  /** Of such a one: how far apart its corners are in its image, as a part of that (this package only). */
+  readonly apart: f64;
+  /** Of a fine model: what a picture chooses from (this package only). */
+  readonly levels: Levels | PagedLevels | null;
   #spot: Spot | null = null;
   #tree: Triangles | null = null;
+  #flat: Plane | null = null;
+  #asked: bool = false;
 
-  /** Throws, saying what is wrong, when the numbers don't make triangles. */
-  constructor(data: GeometryData) {
+  /** Throws, saying what is wrong, when the numbers don't make triangles. (`divided`, `levels`: this package only.) */
+  constructor(
+    data: GeometryData,
+    divided: bool = false,
+    levels: Levels | PagedLevels | null = null,
+  ) {
     const p = data.positions;
     if (p.length % 3 !== 0) {
       throw new RangeError(`scene3d: ${p.length} numbers are no positions: three make one`);
     }
     const count = (p.length as i64) / 3;
-    fitsGpu(count, (data.indices?.length ?? 0) as i64);
+    fitsGpu(count, (levels === null ? data.indices?.length ?? 0 : levels.indices.length) as i64);
     fits("normals", data.normals, 3, count);
     fits("uvs", data.uvs, 2, count);
     fits("tangents", data.tangents, 4, count);
@@ -90,11 +106,27 @@ export class Geometry {
         throw new RangeError(`scene3d: a triangle has corner ${i} of ${count}`);
       }
     }
+    this.levels = levels;
     this.positions = p;
     this.indices = indices;
-    this.boundingBox = boxOf(p);
-    this.boundingSphere = sphereOf(p, this.boundingBox.center());
-    this.packed = pack(data, data.normals ?? smooth(p, indices), count);
+    if (levels instanceof PagedLevels) {
+      // (Finer pieces stick out of these.)
+      const { low, high, radius } = levels.bounds;
+      this.boundingBox = { min: low, max: high };
+      this.boundingSphere = { center: this.boundingBox.center(), radius };
+    } else {
+      this.boundingBox = boxOf(p);
+      this.boundingSphere = sphereOf(p, this.boundingBox.center());
+    }
+    const normals = data.normals ?? smooth(p, indices);
+    const packed =
+      levels instanceof PagedLevels ? levels.corners() : packCorners({ ...data, normals });
+    if (divided) {
+      noteStays(p, normals, packed);
+    }
+    this.packed = packed;
+    this.divided = divided;
+    this.apart = divided && data.uvs !== undefined ? apart(data.uvs, indices) : 0.0;
     this.bends = joints === undefined || weights === undefined ? [] : hung(joints, weights);
     this.bones = bonesOf(this.bends);
     this.reaches = reachesOf(p, this.bends, this.bones);
@@ -116,6 +148,15 @@ export class Geometry {
     return bone;
   }
 
+  /** The plane it lies in, or null: it isn't flat (this package only). */
+  flat(): Plane | null {
+    if (!this.#asked) {
+      this.#asked = true;
+      this.#flat = flatOf(this.positions, this.indices);
+    }
+    return this.#flat;
+  }
+
   /** Its triangles for a ray, sorted when the first one asks (this package only). */
   tree(): Triangles {
     const have = this.#tree;
@@ -133,7 +174,7 @@ export class Geometry {
     if (have !== null && have.device === device) {
       return have;
     }
-    const made = place(this.packed, this.indices, device, this.bends);
+    const made = place(this.packed, this.levels?.indices ?? this.indices, device, this.bends);
     this.#spot = made;
     return made;
   }
@@ -141,9 +182,65 @@ export class Geometry {
   [Symbol.dispose](): void {
     const spot = this.#spot;
     this.#spot = null;
+    const levels = this.levels;
+    if (levels instanceof PagedLevels) {
+      levels.close();
+    } else {
+      levels?.dispose();
+    }
     if (spot !== null) {
       giveBack(spot);
     }
+  }
+
+  /**
+   * `shape` in smaller triangles, no side of them longer than `side` metres: a shader that moves corners needs some. The
+   * surface stays the one it was, so a round thing doesn't get rounder. Half the length makes four times as many.
+   */
+  static divided(shape: Geometry, side: f64): Geometry {
+    return new Geometry(divide(shape, side), true);
+  }
+
+  /**
+   * A model of very many triangles, prepared by `prepare` of velvet-fine: a picture draws no more of them than it shows, near
+   * parts finer than far ones (`RendererOptions.fineError`). For the rest it is a geometry like any other, but it has no bones.
+   * All of it is on the GPU: so it can have 4 million corners, and all its levels together 22 million triangles. Where two of its
+   * surfaces lie in the same place, either may show, and another in the next picture: the card has its pieces in no certain order.
+   */
+  static fine(model: FineModel): Geometry {
+    const { positions, normals, uvs, tangents, colors } = model;
+    let indices: i64 = 0;
+    for (const p of model.pieces) {
+      indices += p.triangles.length as i64;
+    }
+    // (Before there are copies of a model that is too large.)
+    fitsGpu((positions.length as i64) / 3, indices, " in all its levels");
+    // (In one piece: were a field set later, nobody could give a `Geometry` an object of a type of their own.)
+    const data: GeometryData = {
+      positions: positions.slice(),
+      normals: normals.slice(),
+      uvs: uvs.length > 0 ? uvs.slice() : undefined,
+      tangents: tangents.length > 0 ? tangents.slice() : undefined,
+      colors: colors.length > 0 ? colors.slice() : undefined,
+      indices: Levels.own(model),
+    };
+    return new Geometry(data, false, new Levels(model));
+  }
+
+  /**
+   * A fine model of which only the coarsest pieces are there so far; the others come through its `levels` (this package only). Its corners
+   * and triangles are those of these pieces: a ray finds them, and so does whoever asks for `positions`.
+   */
+  static paged(start: FineStart): Geometry {
+    const levels = new PagedLevels(start);
+    const corners = start.trianglesAt / VERTEX;
+    const positions: f32[] = [];
+    for (let i: i64 = 0; i < corners; i++) {
+      for (let k: i64 = 0; k < 3; k++) {
+        positions.push(f32.fromBits(start.numbers[i * VERTEX + k]));
+      }
+    }
+    return new Geometry({ positions, indices: levels.indices.slice() }, false, levels);
   }
 
   /** A box around the origin. */
@@ -253,62 +350,6 @@ function smooth(p: readonly f32[], indices: readonly u32[]): f32[] {
     }
   }
   return out;
-}
-
-function pack(data: GeometryData, normals: readonly f32[], count: i64): u32[] {
-  const [p, uvs, tangents, colors] = [data.positions, data.uvs, data.tangents, data.colors];
-  const out: u32[] = new Array<u32>(count * VERTEX).fill(0);
-  for (let i: i64 = 0; i < count; i++) {
-    const o = i * VERTEX;
-    out[o] = bits(p[i * 3]);
-    out[o + 1] = bits(p[i * 3 + 1]);
-    out[o + 2] = bits(p[i * 3 + 2]);
-    out[o + 3] = direction(at(normals, i * 3));
-    if (uvs !== undefined) {
-      out[o + 4] = bits(uvs[i * 2]);
-      out[o + 5] = bits(uvs[i * 2 + 1]);
-    }
-    if (tangents !== undefined) {
-      // The lowest bit of a direction says which side; 0 in all of them: there is no tangent.
-      const side: u32 = tangents[i * 4 + 3] < 0.0 ? 0 : 1;
-      out[o + 6] = (direction(at(tangents, i * 4)) & 0xfffffffe) | side;
-    }
-    out[o + 7] = 0xffffffff;
-    if (colors !== undefined) {
-      const [r, g] = [byte(colors[i * 4]), byte(colors[i * 4 + 1])];
-      out[o + 7] = r | (g << 8) | (byte(colors[i * 4 + 2]) << 16) | (byte(colors[i * 4 + 3]) << 24);
-    }
-  }
-  return out;
-}
-
-function bits(x: f32): u32 {
-  return f32x4.splat(x).asU32x4().lane(0);
-}
-
-function byte(x: f32): u32 {
-  return Math.round(within(x as f64, 0.0, 1.0) * 255.0) as u32;
-}
-
-/** A direction in 2 times 16 bits: the octahedron's faces unfolded into a square. Never 0. */
-function direction(v: Vec3): u32 {
-  let n = v.isFinite() ? v.normalized() : ZERO;
-  if (n.dot(n) === 0.0) {
-    n = { x: 0.0, y: 1.0, z: 0.0 };
-  }
-  const k = 1.0 / (Math.abs(n.x) + Math.abs(n.y) + Math.abs(n.z));
-  let [x, y] = [n.x * k, n.y * k];
-  if (n.z < 0.0) {
-    const [a, b] = [x, y];
-    x = (1.0 - Math.abs(b)) * (a < 0.0 ? -1.0 : 1.0);
-    y = (1.0 - Math.abs(a)) * (b < 0.0 ? -1.0 : 1.0);
-  }
-  return part(x) | (part(y) << 16);
-}
-
-/** -1 to 1 as 1 to 65535. */
-function part(x: f64): u32 {
-  return (Math.round(x * 32767.0) + 32768.0) as u32;
 }
 
 /** Bones, two in a number, then how much of each, which make up one together. */

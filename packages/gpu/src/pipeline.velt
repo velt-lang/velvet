@@ -4,14 +4,17 @@ import { byteLength, CString, Ptr, readCString } from "velt/ffi";
 import * as c from "./native";
 import { Buffer } from "./buffer";
 import { DeviceLostError, failure, gpuGeneration, gpuLost, lastError, openGpu } from "./device";
-import { GpuMemory, Stamp } from "./memory";
+import { GpuMemory } from "./memory";
+import { BufferPart } from "./part";
 import { Source } from "./shader";
-import { Sampler, Texture } from "./texture";
+import { Held, Stamp } from "./stamp";
+import { Sampler, Texture, Textures } from "./texture";
 import { name } from "./timing";
 import { Blend, Compare, Cull, Format, PipelineOptions, Stencil, StencilOp } from "./types";
+import { ValueMemory } from "./value";
 
 /** What a shader's `@binding` is given. */
-export type Resource = Buffer | Texture | Sampler | GpuMemory;
+export type Resource = Buffer | BufferPart | Texture | Textures | Sampler | GpuMemory | ValueMemory;
 
 /**
  * A pipeline asked for. `key`: all that makes it what it is. `draw` is null for one that computes, with the
@@ -58,7 +61,10 @@ function faceKey(f: c.vgpu_stencil): string {
 }
 
 function renderOrder(wgsl: string, options: PipelineOptions): Order {
-  const source = new Source(wgsl, options.name ?? "shader");
+  return renderSource(new Source(wgsl, options.name ?? "shader"), options);
+}
+
+function renderSource(source: Source, options: PipelineOptions): Order {
   const vertex = options.vertex ?? "vs";
   const targets: c.vgpu_target[] = [];
   for (const t of options.targets ?? []) {
@@ -264,17 +270,26 @@ export class Pipeline {
     return make(computeSource(source, entry, name));
   }
 
+  /** `render` for a shader whose lines were written elsewhere (this package only). */
+  static renderOf(source: Source, options: PipelineOptions): Pipeline {
+    return make(renderSource(source, options));
+  }
+
+  static async renderOfAsync(source: Source, options: PipelineOptions): Promise<Pipeline> {
+    return await makeAside(renderSource(source, options));
+  }
+
   static async computeOfAsync(source: Source, entry: string, name: string): Promise<Pipeline> {
     return await makeAside(computeSource(source, entry, name));
   }
 
   /**
    * The resources of the shader's `@group(group)`: `resources[i]` is `@binding(i)`. A `GpuArray` may change its length
-   * or its memory after that: what is bound follows it.
+   * or its memory after that, and a `GpuValue` its value: what is bound follows it.
    */
   bind(group: i32, resources: Resource[]): Bindings {
     const ptr = this.bound(group, resources);
-    if (!resources.some((r) => r instanceof GpuMemory)) {
+    if (!resources.some((r) => r instanceof GpuMemory || r instanceof ValueMemory)) {
       return new Bindings(ptr);
     }
     follows += 1;
@@ -285,14 +300,32 @@ export class Pipeline {
 
   /** What `bind` gives, as C has it (this package only). */
   bound(group: i32, resources: Resource[]): Ptr<c.vgpu_bindings> {
+    const lists: usize[] = [];
+    try {
+      return this.#bound(group, resources, lists);
+    } finally {
+      for (const at of lists) {
+        // SAFETY: from `listed`, and C has read it.
+        unsafe {
+          c.free(Ptr.orNull<void>(at));
+        }
+      }
+    }
+  }
+
+  /** `lists`: what is to be freed after it. */
+  #bound(group: i32, resources: Resource[], lists: usize[]): Ptr<c.vgpu_bindings> {
     const entries: c.vgpu_binding[] = [];
     for (let i: i32 = 0; i < resources.length as i32; i++) {
       const r = resources[i];
       let kind: i32 = 0;
       let at: usize = 0;
-      let size: u64 = 0;
+      let [offset, size]: [u64, u64] = [0, 0];
       if (r instanceof Buffer) {
         at = Ptr.addressOf(r.ptr);
+      } else if (r instanceof BufferPart) {
+        at = Ptr.addressOf(r.buffer.ptr);
+        [offset, size] = [r.offset as u64, r.size as u64];
       } else if (r instanceof GpuMemory) {
         const buffer = r.use();
         if (r.length === 0) {
@@ -302,16 +335,23 @@ export class Pipeline {
         }
         at = Ptr.addressOf(buffer.ptr);
         size = (r.length * 4) as u64;
+      } else if (r instanceof ValueMemory) {
+        at = Ptr.addressOf(r.use().ptr);
       } else if (r instanceof Texture) {
         kind = 1;
         at = Ptr.addressOf(r.ptr);
+      } else if (r instanceof Textures) {
+        kind = 3;
+        size = r.length as u64;
+        at = r.listed();
+        lists.push(at);
       } else {
         kind = 2;
         at = Ptr.addressOf(r.ptr);
       }
       // SAFETY: the address of the live object just read, passed on to C as it is.
       const resource = unsafe { Ptr.orNull<void>(at) };
-      entries.push({ slot: i, kind, resource, offset: 0, size });
+      entries.push({ slot: i, kind, resource, offset, size });
     }
     // SAFETY: a live pipeline and resources, each of the kind it says.
     const b = unsafe { c.vgpu_bindings_new(this.#ptr, group, entries, entries.length as i32) };
@@ -327,7 +367,7 @@ export class Pipeline {
   }
 }
 
-/** Bindings with a `GpuArray` among them: how they are now, what they are made anew of, and what each array was then. */
+/** Bindings with a `GpuArray` or `GpuValue` among them: how they are now, what they are made anew of, and what each was then. */
 type Followed = {
   ptr: Ptr<c.vgpu_bindings>;
   pipeline: Pipeline;
@@ -343,7 +383,7 @@ type Followed = {
 const followed: Map<i64, Followed> = new Map<i64, Followed>();
 let follows: i64 = 0;
 
-/** Bindings `id`, made anew when an array has another buffer or length by now. */
+/** Bindings `id`, made anew when an array has another buffer or length by now, or a value another buffer. */
 function renewed(id: i64): Ptr<c.vgpu_bindings> {
   const f = followed.get(id);
   if (f === undefined) {
@@ -355,9 +395,11 @@ function renewed(id: i64): Ptr<c.vgpu_bindings> {
       if (f.pipeline.writes) {
         r.changedThere();
       }
+    } else if (r instanceof ValueMemory) {
+      const _ = r.use();
     }
   }
-  if (f.stamps.every((s) => s.now)) {
+  if (still(f)) {
     return f.ptr;
   }
   const had = f.ptr;
@@ -370,20 +412,43 @@ function renewed(id: i64): Ptr<c.vgpu_bindings> {
   return f.ptr;
 }
 
+function still(f: Followed): bool {
+  let at: i64 = 0;
+  for (const r of f.resources) {
+    const now = stampOf(r);
+    if (now !== null) {
+      if (f.stamps[at] !== now) {
+        return false;
+      }
+      at += 1;
+    }
+  }
+  return true;
+}
+
+/** Of what may lie elsewhere the next time; null for what stays. */
+function stampOf(r: Resource): Stamp | null {
+  if (r instanceof GpuMemory) {
+    return r.stamp;
+  }
+  return r instanceof ValueMemory ? r.stamp : null;
+}
+
 function stampsOf(resources: Resource[]): Stamp[] {
   const all: Stamp[] = [];
   for (const r of resources) {
-    if (r instanceof GpuMemory) {
-      all.push(r.stamp);
+    const now = stampOf(r);
+    if (now !== null) {
+      all.push(now);
     }
   }
   return all;
 }
 
 /** Resources bound to a pipeline's group. They stay alive on the GPU as long as this does. */
-export class Bindings {
+export class Bindings implements Held {
   #ptr: Ptr<c.vgpu_bindings> | null;
-  /** Its number in `followed`, with a `GpuArray` among them; else 0. */
+  /** Its number in `followed`, with a `GpuArray` or `GpuValue` among them; else 0. */
   readonly #follows: i64;
 
   constructor(ptr: Ptr<c.vgpu_bindings>, follows: i64 = 0) {

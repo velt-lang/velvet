@@ -15,7 +15,11 @@ typedef struct vui_window vui_window;
 // the content's top left corner.
 enum {
   VUI_NONE = 0,
-  VUI_KEY = 1,          // a: key (GLFW's codes), b: 0 up, 1 down, 2 repeat, c: mods, d: OS key code
+  // a: key (GLFW's codes), b: 0 up, 1 down, 2 repeat, c: mods, d: OS key code; x, y: what it types in the user's layout alone
+  // and with Shift, whatever else is held, as code points: a dead key its sign, 0 for none or not known. While it types a
+  // character by AltGr both are that, and Control and Alt aren't in mods; a Mac's Option is Alt, and changes neither. (On a
+  // release they mean nothing.)
+  VUI_KEY = 1,
   VUI_TEXT = 2,         // a: a code point typed
   VUI_MOUSE_MOVE = 3,   // x, y; c: mods; z: when, as `vui_now`
   // a: button, b: 0 up, 1 down, c: mods, d: click count; x, y: where; z: when, as `vui_now`
@@ -27,10 +31,12 @@ enum {
   // full screen, or on the way there or back
   VUI_RESIZE = 6,
   VUI_FOCUS = 7,        // a: 1 gained, 0 lost
-  // The close button: the program decides. Also once for every window when the display server goes (Linux): that one can't
-  // be refused, nothing is drawn after it, and the program should save what it can and end.
+  // The user closes the window, and the program decides. a: 1 the window is lost already and it can't be refused, as when the display
+  // server has gone: it comes once for every window, nothing is drawn after it, and the program saves what it can and ends.
   VUI_CLOSE = 8,
-  VUI_FRAME = 9,        // the display is ready for a frame asked for; x: its time, y: the interval (s)
+  // The display is ready for a frame asked for; x: its time, y: the interval (s). One more comes, not asked for, when a
+  // window that nobody saw comes into sight.
+  VUI_FRAME = 9,
   VUI_MOUSE_LEAVE = 10, // the pointer left the content
   // The text being composed is now `text` (empty: none), a to b of it selected; the part x to y of
   // it is being converted, c to d of the program's text gives way to it (-1: no such part).
@@ -89,6 +95,7 @@ enum {
   // text, and nothing else in the window counts, has changed since that update, sent or not, and never moves the places. It
   // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
   // typed: it goes into the field and nowhere else, into no log either.
+  // With VUI_ASK_SELECT b says the same, for its places; 0: the adapter doesn't know.
   VUI_ASK = 32
 };
 // As the bits HEARD_CAN_… in native/common/heard.h, and two more.
@@ -199,10 +206,12 @@ const char *vui_settings_folder(void);
 typedef struct vui_guard vui_guard;
 vui_guard *vui_file_lock(const char *path, int32_t *error);
 void vui_file_unlock(vui_guard *g);
-// Puts these bytes in the place of the file, or makes it: they are written beside it (`path` and ".new"), forced onto the
-// disk, and given its name. Who reads finds the old file or the new one, never half. When it fails the old one is as it was,
-// and nothing is left beside it. One at a time for a `path`: who writes has the lock. In place of a link the file itself is
-// put, and what the link led to stays as it was. It waits for the disk: not for the thread that draws.
+// Puts these bytes in the place of the file, or makes it: they are written beside it, forced onto the disk, and given its
+// name. Until then they are in a file that nobody had, `.velvet-<number of the program>-<n>.new`: no other is touched, and
+// only a program that is ended meanwhile leaves it there. Who reads finds the old file or the new one, never half. When it
+// fails the old one is as it was, and nothing is left beside it. One at a time for a `path`: who writes has the lock. In
+// place of a link the file itself is put, and what the link led to stays as it was. It waits for the disk: not for the
+// thread that draws.
 int32_t vui_file_replace(const char *path, const void *data, uint64_t size);
 // The system's text for `error`, cut to `size` bytes with the 0 at its end.
 void vui_file_error(int32_t error, char *text, int32_t size);
@@ -280,9 +289,11 @@ void vui_window_set_full_screen(vui_window *w, int32_t on);
 void vui_window_drag(vui_window *w);
 // The pointer's shape over the content, by CSS's name for it; one the OS lacks is its nearest, or its arrow.
 void vui_window_set_cursor(vui_window *w, const char *name);
-// How much of the content's top the title bar's buttons lie over.
-// Where the OS doesn't draw them: how high its own bar would be, as advice for the program's.
-double vui_window_title_bar_height(vui_window *w);
+// How much of the content's top the OS's buttons take, in points: `room[0]` from its left edge, `room[1]` from its right edge,
+// each with the same margin on both sides of them, and `room[2]`: how high the bar is that they stand in. All 0 while none of
+// them lies over the content: with the OS's ordinary bar, with none, in full screen, and where the program draws its own. Another
+// once the window goes to full screen or back (VUI_FULL_SCREEN), and at no other time.
+void vui_window_title_buttons(vui_window *w, double room[3]);
 // Whether the window has a bar, or its buttons, from the OS now. 0 for a `title_bar` of 0: the system gives none, the program draws it.
 int32_t vui_window_has_title_bar(vui_window *w);
 // What the program drew as its title bar, each part as x, y, width, height in points from the content's top left
@@ -389,6 +400,7 @@ int32_t vui_test_pad(void);
 void vui_test_pad_set(int32_t pad, int32_t which, double value);
 void vui_test_pad_leave(int32_t pad);
 void vui_test_close(vui_window *w);
+void vui_test_lose(vui_window *w);
 void vui_test_quit(void);
 // Tests: how many windows there are, opened and not yet destroyed.
 int32_t vui_test_windows(void);

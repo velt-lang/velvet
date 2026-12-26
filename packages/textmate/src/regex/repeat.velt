@@ -1,0 +1,175 @@
+// textmate (internal): quantifiers: how often what stands before one is repeated.
+
+import { ATOMIC, GREEDY, LAZY, NO_END, REPEAT, Tree } from "./node";
+import { MOST_TIMES, Source } from "./source";
+
+struct Times {
+  /** -1 where no quantifier stands here. */
+  least: i32;
+  most: i32;
+  /** `{n}`, after which a `?` is a quantifier of its own. */
+  fixed: bool;
+  /** `{5,2}`, which Oniguruma takes for a possessive `{2,5}`. */
+  possessive: bool;
+  /** `{…}`, after which a `+` is a quantifier of its own. */
+  braces: bool;
+}
+
+const NONE: Times = { least: -1, most: 0, fixed: false, possessive: false, braces: false };
+
+/** Reads a quantifier of `node` where there is one, and gives the node it makes; -1 where there is none. */
+export function readRepeat(s: Source, t: Tree, node: i32): i32 {
+  const times = readTimes(s);
+  if (times.least < 0) {
+    return -1;
+  }
+  const lazy = !times.fixed && !times.possessive && s.take(0x3f);
+  const possessive = times.possessive || !lazy && !times.braces && s.take(0x2b);
+  const isTwice = t.kind[node] === REPEAT && times.least === times.most && t.b[node] === t.c[node];
+  if (isTwice && (times.least as i64) * (t.b[node] as i64) > MOST_TIMES) {
+    s.fail("a number is too large");
+  }
+  const repeated = repeat(t, node, times.least, times.most, lazy ? LAZY : GREEDY);
+  return possessive ? t.add(ATOMIC, repeated) : repeated;
+}
+
+function readTimes(s: Source): Times {
+  const c = s.peek();
+  if (c === 0x7b) {
+    return braces(s);
+  }
+  if (c !== 0x2a && c !== 0x2b && c !== 0x3f) {
+    return NONE;
+  }
+  s.next();
+  return {
+    least: c === 0x2b ? 1 : 0,
+    most: c === 0x3f ? 1 : NO_END,
+    fixed: false,
+    possessive: false,
+    braces: false,
+  };
+}
+
+/** `{n}`, `{n,}`, `{,m}` and `{n,m}`; anything else is text. */
+function braces(s: Source): Times {
+  const start = s.at;
+  s.next();
+  const least = s.decimal();
+  let most = least;
+  const comma = s.take(0x2c);
+  if (comma) {
+    most = s.decimal();
+  }
+  if (!s.take(0x7d) || least < 0 && most < 0) {
+    s.at = start;
+    return NONE;
+  }
+  const low = Math.max(least, 0) as i32;
+  if (comma && most >= 0 && low > most) {
+    return { least: most, most: low, fixed: false, possessive: true, braces: true };
+  }
+  return {
+    least: low,
+    most: most < 0 ? NO_END : most,
+    fixed: !comma,
+    possessive: false,
+    braces: true,
+  };
+}
+
+/** The six quantifiers without numbers, as `PLAIN` lists them; -1 for any other. */
+function plainKind(least: i32, most: i32, mode: i32): i32 {
+  const kind: i32 =
+    least === 0 && most === 1 ? 0 : most !== NO_END || least > 1 ? -1 : least === 0 ? 1 : 2;
+  return kind < 0 ? -1 : mode === LAZY ? kind + 3 : kind;
+}
+
+/** `? * + ?? *? +?`: least, most, mode. */
+const PLAIN: readonly i32[] = [0, 1, 0, 0, -1, 0, 1, -1, 0, 0, 1, 1, 0, -1, 1, 1, -1, 1];
+
+const SAME: i32 = -1;
+const INNER: i32 = -2;
+/** `(?:x+)??`. */
+const PLUS_IN_LAZY: i32 = -3;
+
+/**
+ * What a quantifier right on another becomes, which is not always what the two would do: a row for the inner one, a column for
+ * the outer one, a number in `PLAIN`. As Oniguruma's `ReduceTypeTable`.
+ */
+const REDUCED: readonly i32[] = [
+  INNER,
+  1,
+  1,
+  3,
+  4,
+  SAME,
+  INNER,
+  INNER,
+  INNER,
+  PLUS_IN_LAZY,
+  PLUS_IN_LAZY,
+  INNER,
+  1,
+  1,
+  INNER,
+  SAME,
+  PLUS_IN_LAZY,
+  INNER,
+  INNER,
+  4,
+  4,
+  INNER,
+  4,
+  4,
+  INNER,
+  INNER,
+  INNER,
+  INNER,
+  INNER,
+  INNER,
+  SAME,
+  1,
+  2,
+  4,
+  4,
+  INNER,
+];
+
+function repeat(t: Tree, node: i32, least: i32, most: i32, mode: i32): i32 {
+  if (least === 1 && most === 1) {
+    return node;
+  }
+  if (t.kind[node] !== REPEAT) {
+    return t.add(REPEAT, node, least, most, mode);
+  }
+  const outer = plainKind(least, most, mode);
+  const inner = plainKind(t.b[node], t.c[node], t.d[node]);
+  if (outer < 0 || inner < 0) {
+    if (least === most && t.b[node] === t.c[node]) {
+      return t.add(REPEAT, t.a[node], least * t.b[node], least * t.b[node], mode);
+    }
+    // `(?:x*){2,5}`: more than the least number of them adds nothing.
+    const once = (inner === 1 || inner === 2) && most > 1 && mode === GREEDY;
+    return least <= 1 && once
+      ? repeat(t, node, least, 1, mode)
+      : t.add(REPEAT, node, least, once ? least : most, mode);
+  }
+  const reduced = REDUCED[inner * 6 + outer];
+  if (reduced === SAME) {
+    return t.add(REPEAT, node, least, most, mode);
+  }
+  if (reduced === INNER) {
+    return node;
+  }
+  if (reduced === PLUS_IN_LAZY) {
+    return t.add(REPEAT, t.add(REPEAT, t.a[node], 1, NO_END, GREEDY), 0, 1, LAZY);
+  }
+  return t.add(
+    REPEAT,
+    t.a[node],
+    PLAIN[3 * reduced],
+    PLAIN[3 * reduced + 1],
+    PLAIN[3 * reduced + 2],
+  );
+}

@@ -1,0 +1,163 @@
+// plants (internal): `leavesOn`, the leaves of a tree: flat cards at its twigs, each with the picture of a twig full of leaves
+// (leaf_image.velt).
+
+import { Vec3, vec3, ZERO } from "velvet-math";
+import { Chance } from "./chance";
+import { Leafing, Rules } from "./kind";
+import { MeshData } from "./skin";
+import { Stem, upright } from "./stems";
+
+/** Where a card of leaves sits. */
+export type LeafPlace = {
+  /** The foot of the twig on it, and the way that goes, 1 long. */
+  readonly place: Vec3;
+  readonly way: Vec3;
+  /** What its front faces, 1 long, at a right angle to `way`. */
+  readonly front: Vec3;
+  /** How long it is, in metres. */
+  readonly size: f64;
+};
+
+const DOWN: Vec3 = { x: 0.0, y: -1.0, z: 0.0 };
+
+/** The middle of a crown and how far it reaches: what is far inside has less light, and all face away from there. */
+export type Crown = { readonly middle: Vec3; readonly reach: Vec3 };
+
+function crownOf(stems: readonly Stem[], from: i64): Crown {
+  let [low, high] = [vec3(Infinity, Infinity, Infinity), vec3(-Infinity, -Infinity, -Infinity)];
+  for (const s of stems) {
+    if (s.level >= from) {
+      for (const p of s.places) {
+        [low, high] = [low.min(p), high.max(p)];
+      }
+    }
+  }
+  return { middle: (low + high) * 0.5, reach: (high - low) * 0.5 };
+}
+
+/** The places of all cards. They sit on the last level of stems and on the ends of the one before. */
+export function placesOn(stems: readonly Stem[], rules: Rules, l: Leafing, seed: i64): LeafPlace[] {
+  const last = rules.branches.length as i64;
+  const crown = crownOf(stems, last > 1 ? last - 1 : last);
+  const all: LeafPlace[] = [];
+  const chance = new Chance(seed as u64).of(1);
+  for (const [i, s] of stems.entries()) {
+    // The tip of a spruce's trunk has some twigs as well, which reach up to its end.
+    const tip = s.level === 0 && !s.parts && l.flat > 0.5;
+    if (!tip && (s.level < last - 1 || s.level === 0)) {
+      continue;
+    }
+    const of = chance.of(i as i64);
+    // Needles are on branches too, leaves only towards their ends.
+    const bare = s.level === last || l.flat > 0.5 ? 0.12 : 0.5;
+    const n = tip ? 5 : Math.max(Math.round(s.length * (1.0 - bare) / l.every), 1.0) as i64;
+    // A short branch of a spruce, near its top, has short twigs.
+    const short = l.flat > 0.5 ? Math.min(0.65 + s.length / (l.size * 5.0), 1.0) : 1.0;
+    let around = of.number(0.0, 6.28);
+    for (let k: i64 = 0; k < n; k++) {
+      // The last one is at the tip, and goes on from there.
+      const t = n === 1 ? 1.0 : bare + (1.0 - bare) * (k as f64) / ((n - 1) as f64);
+      const at = tip ? Math.max(s.length - l.size * (2.4 - 0.36 * (k as f64)), 0.0) : t * s.length;
+      const [d, x] = [s.way(at), s.side(at)];
+      around += 2.4 + of.number(-0.4, 0.4);
+      const out = x * Math.cos(around) + d.cross(x) * Math.sin(around);
+      const lean = t > 0.999 ? 0.15 : tip ? 0.45 : l.lean;
+      const way = (d + out * lean + DOWN * (tip ? 0.0 : l.hang)).normalized();
+      const place = s.place(at);
+      all.push({
+        place,
+        way,
+        front: frontOf(place, way, crown, l, of),
+        size: l.size * short * of.number(0.8, 1.15),
+      });
+    }
+  }
+  return all;
+}
+
+/** Outwards and up, as leaves look for light, but no two quite alike. */
+function frontOf(p: Vec3, way: Vec3, crown: Crown, l: Leafing, chance: Chance): Vec3 {
+  const out = outwards(p, crown) * (1.0 - l.flat) + vec3(0.0, 0.5 + l.flat * 2.0, 0.0);
+  const wild = (1.0 - l.flat) * 0.9;
+  const any = vec3(
+    chance.number(-wild, wild),
+    chance.number(-wild, wild),
+    chance.number(-wild, wild),
+  );
+  return upright(out + any, way);
+}
+
+/** From the middle of the crown, as if that were a ball. */
+function outwards(p: Vec3, { middle, reach }: Crown): Vec3 {
+  const off = p - middle;
+  // (A little more, as a flat crown has no reach one way.)
+  const more = reach.length() * 0.003 + 1.0e-9;
+  return vec3(off.x / (reach.x + more), off.y / (reach.y + more), off.z / (reach.z + more));
+}
+
+/** The cards as triangles. `each`: only each so many-th, and those larger, so that the crown stays as full. */
+export function cardsOf(all: readonly LeafPlace[], l: Leafing, each: i64): MeshData {
+  const crown = boundsOf(all);
+  const out = emptyMesh();
+  const grow = Math.sqrt(each as f64);
+  for (let i: i64 = 0; i < (all.length as i64); i += each) {
+    const p = all[i];
+    addCard(out, p, p.size * grow, l.wide, (at) => {
+      // The light falls on the crown as on one round thing, not on each card by itself.
+      const off = outwards(at, crown);
+      const deep = Math.min(off.length(), 1.0);
+      const normal = (off + p.front * 0.35 + vec3(0.0, 0.15, 0.0)).normalized();
+      return { normal, open: 0.5 + 0.5 * deep * deep };
+    });
+  }
+  return out;
+}
+
+export function emptyMesh(): MeshData {
+  return { positions: [], normals: [], uvs: [], colors: [], indices: [] };
+}
+
+/** Which way a corner faces for the light, and how much of that gets there. */
+export type Lit = { readonly normal: Vec3; readonly open: f64 };
+
+/** One corner more, with a place on the image. */
+export function addCorner(out: MeshData, at: Vec3, u: f64, v: f64, { normal, open }: Lit): void {
+  const o = open as f32;
+  out.positions.push(at.x as f32, at.y as f32, at.z as f32);
+  out.normals.push(normal.x as f32, normal.y as f32, normal.z as f32);
+  out.uvs.push(u as f32, v as f32);
+  out.colors.push(o, o, o, 1.0 as f32);
+}
+
+/** One card more, `long` metres from its foot to its tip. */
+export function addCard(
+  out: MeshData,
+  { place, way, front }: LeafPlace,
+  long: f64,
+  wide: f64,
+  lit: (at: Vec3) => Lit,
+): void {
+  const [half, right] = [long * wide * 0.5, way.cross(front)];
+  const first = (out.positions.length as i64 / 3) as u32;
+  for (const [u, v] of [
+    [0.0, 1.0],
+    [1.0, 1.0],
+    [1.0, 0.0],
+    [0.0, 0.0],
+  ] as [f64, f64][]) {
+    const at = place + right * ((u * 2.0 - 1.0) * half) + way * ((1.0 - v) * long);
+    addCorner(out, at, u, v, lit(at));
+  }
+  out.indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+}
+
+function boundsOf(all: readonly LeafPlace[]): Crown {
+  if (all.length === 0) {
+    return { middle: ZERO, reach: ZERO };
+  }
+  let [low, high] = [all[0].place, all[0].place];
+  for (const p of all) {
+    [low, high] = [low.min(p.place), high.max(p.place)];
+  }
+  return { middle: (low + high) * 0.5, reach: (high - low) * 0.5 };
+}

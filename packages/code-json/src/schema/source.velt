@@ -1,0 +1,194 @@
+// code-json (internal): `SchemaSource`, a document with schemas in it: which of them have addresses and anchors of their own.
+//
+// A schema with an `$id` is a resource: it has an address, and those in it are relative to that. Only what is a schema
+// counts: an "$id" in an `enum` is a value. So the document is walked through by the keywords that hold schemas.
+
+import { ARRAY, JsonTree, NONE, OBJECT, PROPERTY, TEXT, YES } from "../syntax/tree";
+import { ANY_DRAFT, DRAFT_2019, DRAFT_2020, DRAFT_4, DRAFT_7, draftAt, holds } from "./drafts";
+import { addressOf, normal, resolved } from "./uri";
+
+/** Takes down a name; the first that has it keeps it. */
+function put(names: Map<string, i64>, name: string, node: i64): void {
+  if (name !== "" && !names.has(name)) {
+    names.set(name, node);
+  }
+}
+
+export class Resource {
+  readonly uri: string;
+  /** Its outermost schema. */
+  readonly node: i64;
+  readonly draft: i64;
+  /** The schemas in it that have names: `$anchor`, `$dynamicAnchor`, and `$id: "#name"` before 2019. */
+  readonly anchors: Map<string, i64> = new Map();
+  /** Those with a `$dynamicAnchor`. */
+  readonly dynamic: Map<string, i64> = new Map();
+  /** It has `$recursiveAnchor: true`. */
+  recursive: bool = false;
+
+  constructor(uri: string, node: i64, draft: i64) {
+    this.uri = uri;
+    this.node = node;
+    this.draft = draft;
+  }
+}
+
+/** A schema that is still to be looked at, and the resource it is in. */
+struct Waiting {
+  readonly node: i64;
+  readonly resource: i64;
+}
+
+export class SchemaSource {
+  readonly uri: string;
+  readonly tree: JsonTree;
+  /** The first is the document. */
+  readonly resources: Resource[] = [];
+  /** Which resource begins at a node. */
+  readonly #roots: Map<i64, i64> = new Map();
+
+  /** `draft`: what it is of when it doesn't say. `dialect` gives the draft of a `$schema` that is none of the standard's. */
+  constructor(uri: string, tree: JsonTree, draft: i64, dialect: (uri: string) => i64) {
+    this.uri = normal(uri);
+    this.tree = tree;
+    const root = tree.root;
+    this.#add(new Resource(this.uri, root < 0 ? 0 : root, draft));
+    const waiting: Waiting[] = root < 0 ? [] : [{ node: root, resource: 0 }];
+    for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
+      this.#look(next, waiting, dialect);
+    }
+  }
+
+  #add(resource: Resource): i64 {
+    const id = this.resources.length as i64;
+    this.resources.push(resource);
+    this.#roots.set(resource.node, id);
+    return id;
+  }
+
+  /** The string `keyword` of a schema; null when it has none. */
+  word(schema: i64, keyword: string): string | null {
+    const node = this.tree.get(schema, keyword);
+    return this.tree.is(node, TEXT) ? this.tree.string(node) : null;
+  }
+
+  /** The draft that `schema` names, or else `above`. */
+  #draft(schema: i64, above: i64, dialect: (uri: string) => i64): i64 {
+    const said = this.word(schema, "$schema");
+    if (said === null) {
+      return above;
+    }
+    const known = draftAt(said);
+    const draft = known < 0 ? dialect(said) : known;
+    return draft < 0 ? above : draft;
+  }
+
+  #look(next: Waiting, waiting: Waiting[], dialect: (uri: string) => i64): void {
+    const { tree } = this;
+    const { node } = next;
+    if (!tree.is(node, OBJECT)) {
+      return;
+    }
+    let resource = next.resource;
+    const draft = this.#draft(node, this.resources[resource].draft, dialect);
+    // Up to draft 7 nothing beside a `$ref` counts.
+    if (draft > DRAFT_7 || tree.get(node, "$ref") < 0) {
+      resource = this.#identify(node, resource, draft);
+    } else if (node === tree.root) {
+      this.#redraft(node, draft);
+    }
+    for (let p = tree.first(node); p >= 0; p = tree.next(p)) {
+      const value = tree.value(p);
+      const what = holds(tree.key(p));
+      if (value < 0 || what === "nothing") {
+        continue;
+      }
+      if (what === "one" || (what === "either" && tree.is(value, OBJECT))) {
+        waiting.push({ node: value, resource });
+      } else if (tree.is(value, what === "names" ? OBJECT : ARRAY)) {
+        for (let c = tree.first(value); c >= 0; c = tree.next(c)) {
+          const inner = tree.is(c, PROPERTY) ? tree.value(c) : c;
+          if (inner >= 0) {
+            waiting.push({ node: inner, resource });
+          }
+        }
+      }
+    }
+  }
+
+  /** The document itself is of another draft than was thought. */
+  #redraft(node: i64, draft: i64): void {
+    this.resources[0] = new Resource(this.resources[0].uri, node, draft);
+  }
+
+  /** The resource that `node` is in: a new one if it has an address. Takes down its names. */
+  #identify(node: i64, inside: i64, draft: i64): i64 {
+    let id = draft === DRAFT_4 ? null : this.word(node, "$id");
+    if (id === null && (draft === DRAFT_4 || draft === ANY_DRAFT)) {
+      id = this.word(node, "id");
+    }
+    const old = draft <= DRAFT_7 || draft === ANY_DRAFT;
+    let resource = inside;
+    const { uri, fragment } = addressOf(id ?? "");
+    const root = node === this.tree.root;
+    if (id !== null && uri !== "") {
+      const full = resolved(uri, this.resources[inside].uri);
+      if (root) {
+        this.resources[0] = new Resource(full, node, draft);
+      } else if (full !== this.resources[inside].uri || fragment === null || !old) {
+        resource = this.#add(new Resource(full, node, draft));
+      }
+    } else if (root) {
+      this.#redraft(node, draft);
+    }
+    const at = this.resources[resource];
+    if (old && fragment !== null && fragment !== "" && !fragment.startsWith("/")) {
+      put(at.anchors, fragment, node);
+    }
+    if (draft >= DRAFT_2019) {
+      put(at.anchors, this.word(node, "$anchor") ?? "", node);
+      at.recursive =
+        at.recursive ||
+        (at.node === node && this.tree.is(this.tree.get(node, "$recursiveAnchor"), YES));
+    }
+    if (draft >= DRAFT_2020) {
+      const name = this.word(node, "$dynamicAnchor") ?? "";
+      put(at.anchors, name, node);
+      put(at.dynamic, name, node);
+    }
+    return resource;
+  }
+
+  /** The resource that a schema is in. */
+  resourceOf(schema: i64): i64 {
+    for (let node = schema; node >= 0; node = this.tree.parent(node)) {
+      const id = this.#roots.get(node);
+      if (id !== undefined) {
+        return id;
+      }
+    }
+    return 0;
+  }
+
+  /** The node to which `pointer` leads ("/definitions/a") from `from` on; NONE when there is none. */
+  follow(pointer: string, from: i64): i64 {
+    const { tree } = this;
+    let node = from;
+    for (const part of pointer.split("/").slice(1)) {
+      const name = part.replaceAll("~1", "/").replaceAll("~0", "~");
+      if (tree.is(node, ARRAY)) {
+        const index = Number(name);
+        node =
+          name !== "" && index >= 0.0 && Number.isInteger(index)
+            ? tree.item(node, index as i64)
+            : NONE;
+      } else {
+        node = tree.get(node, name);
+      }
+      if (node < 0) {
+        return NONE;
+      }
+    }
+    return node;
+  }
+}

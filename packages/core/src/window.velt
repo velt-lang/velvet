@@ -1,18 +1,29 @@
 // core (internal): `run`, an app in a window.
 
-import { App, Cursor, now, Rect, swaps, TitleBar, Window, WindowPlace } from "velvet-platform";
+import {
+  App,
+  Cursor,
+  now,
+  Rect,
+  swapped,
+  swaps,
+  TitleBar,
+  Window,
+  WindowPlace,
+} from "velvet-platform";
 import { onSchedule } from "velvet-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "velvet-gpu";
 import { CLEAR, Color, Renderer, WHITE } from "velvet-scene";
+import { onSwap } from "velt/dev";
 import { AppWindow } from "./app-window";
 import { Render } from "./component";
 import { elements } from "./element";
-import { TextInput } from "./field";
 import { Frameless } from "./frameless";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
 import { saved } from "./persist";
 import { Stage } from "./stage";
+import { TextInput } from "./text-client";
 import { showAnew } from "./swap";
 import { endTurn, handle, inTurns } from "./turn";
 
@@ -122,6 +133,8 @@ async function live(
   app: Render,
 ): Promise<void> {
   const renderer = new Renderer();
+  // `velt dev` wakes the window when it has put new code in, else that would show only with the next thing that happens.
+  const forget = onSwap(swapped);
   try {
     // This stays before the stage is made. Making it runs the app's setups, and one may send a spring off: it must know
     // by then that the user wants less motion. No test would notice the other order: the platform forgets what a test
@@ -177,18 +190,23 @@ async function live(
       const ready = options.onReady?.(win, stage);
       // It is awaited once the window is closed. Its error counts now: one that nobody handles ends the program at once, before
       // anything is saved or let go.
-      ready?.catch((e) => {
-        if (win.open && late.error === null) {
-          late.error = e;
-          win.requestFrame();
-        }
-      });
+      if (ready !== undefined) {
+        const _ = failing(ready, (e) => {
+          if (win.open && late.error === null) {
+            late.error = e;
+            win.requestFrame();
+          }
+        });
+      }
       try {
         await events(win, stage, late, files, frameless, (at) => {
           try {
             const background = stage.window.transparent ? open : plain;
-            if (draw(win, surface, stage, renderer, outline, background, at)) {
+            const shown = draw(win, surface, stage, renderer, outline, background, at);
+            if (shown) {
               frameless.drawn();
+            } else if (win.open && frameless.lost()) {
+              win.requestFrame();
             }
           } catch (e) {
             if (!(e instanceof DeviceLostError)) {
@@ -211,13 +229,14 @@ async function live(
       stage.dispose();
     }
   } finally {
+    forget();
     renderer.dispose();
   }
 }
 
 /** What the app in `win` gets of it. A component may ask for something when the window is closed already. */
 function ownOf(win: Window): AppWindow {
-  const { title, alwaysOnTop, transparent, place } = win;
+  const { title, alwaysOnTop, transparent, place, titleButtons } = win;
   return new AppWindow(
     {
       close: () => {
@@ -245,7 +264,7 @@ function ownOf(win: Window): AppWindow {
         }
       },
     },
-    { title, alwaysOnTop, transparent, place },
+    { title, alwaysOnTop, transparent, place, titleButtons },
   );
 }
 
@@ -254,17 +273,29 @@ function ask(win: Window): void {
   win.requestFrame();
 }
 
+/** Tells `say` how `work` fails. (Not by its `catch`, whose error's type `velt check` doesn't find in the package `velvet`.) */
+async function failing(work: Promise<void>, say: (e: Error) => void): Promise<void> {
+  try {
+    await work;
+  } catch (e) {
+    say(e instanceof Error ? e : new Error(`${e}`));
+  }
+}
+
 /** What an event leaves for the end of its turn, and that for the next event. */
 class Late {
   /** What failed at the end of a turn, where nobody can catch it: thrown at the window's next event. */
   error: Error | null = null;
-  /** The window has another place or size: told once a turn, not for each step of the pointer that drags it. */
+  /** Its place, size or full screen is another: told once a turn, not for each step of the pointer that drags it. */
   moved: bool = false;
 
   tellPlace(win: Window, stage: Stage): void {
     if (this.moved) {
       this.moved = false;
       stage.window.setPlace(win.place);
+      if (win.open) {
+        stage.window.setTitleButtons(win.titleButtons);
+      }
     }
   }
 }
@@ -314,7 +345,7 @@ function draw(
   motions.shown(target !== null);
   meter.to(target === null ? was : Part.HandOver);
   if (target === null) {
-    // Hidden or covered: the next change, or the window's focus, asks again.
+    // Hidden or covered: `Frameless` sees to it that it is drawn once it isn't.
     return false;
   }
   r.render(stage.scene, target, background);
@@ -490,6 +521,23 @@ async function events(
   }
 }
 
+/**
+ * The window is closed: whether the app lets it go. If not it has something to ask, so it is brought to where that is seen. One that
+ * is `lost` goes whatever is said: the app is asked all the same, as it may save something then.
+ */
+function letsGo(win: Window, stage: Stage, lost: bool): bool {
+  if (!win.open) {
+    return true;
+  }
+  // What the events before this one did comes first, also what they made that wants to be asked.
+  stage.update(false);
+  if (stage.window.mayClose(lost) || !win.open) {
+    return true;
+  }
+  win.focus();
+  return false;
+}
+
 /** Gives the stage the window's events; `after` each of them, as long as the window is open. */
 async function each(
   win: Window,
@@ -504,7 +552,7 @@ async function each(
     if (late.error !== null) {
       throw late.error;
     }
-    if (e === null || e.kind === "close") {
+    if (e === null || (e.kind === "close" && letsGo(win, stage, e.lost))) {
       if (late.moved) {
         // Moved in this very turn: its last place is the one to keep.
         late.tellPlace(win, stage);

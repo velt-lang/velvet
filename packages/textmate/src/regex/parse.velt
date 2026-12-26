@@ -1,0 +1,615 @@
+// textmate (internal): `parse`, which reads a pattern in Oniguruma's syntax into a `Tree`.
+
+import { CharSet, LAST } from "./char_set";
+import { RegexError } from "./error";
+import {
+  AHEAD,
+  ALT,
+  ANCHOR,
+  AT_ASCII_WORD_EDGE,
+  AT_END,
+  AT_LAST_LINE_END,
+  AT_LINE_END,
+  AT_LINE_START,
+  AT_SEARCH,
+  AT_START,
+  AT_WORD_EDGE,
+  ATOMIC,
+  BACK,
+  BEHIND,
+  CALL,
+  EMPTY,
+  GROUP,
+  IF_GROUP,
+  IF_MATCH,
+  KEEP,
+  LOOK,
+  NEVER,
+  NOT_AHEAD,
+  NOT_AT_ASCII_WORD_EDGE,
+  NOT_AT_WORD_EDGE,
+  NOT_BEHIND,
+  REPEAT,
+  SEQ,
+  Tree,
+} from "./node";
+import { ASCII_WORD, DOT_ALL, EXTENDED, IGNORE_CASE, optionOf } from "./options";
+import { DEEPEST, readClass, readProperty, typeSet } from "./parse_class";
+import { readRepeat } from "./repeat";
+import { BACKSLASH, NO_CHAR, Source } from "./source";
+import { Unicode } from "./unicode";
+
+const OPEN: i32 = 0x28;
+const CLOSE: i32 = 0x29;
+const BAR: i32 = 0x7c;
+const QUESTION: i32 = 0x3f;
+/** The groups of a pattern, at most; one of VS Code's has 912. Each try of a match forgets them all. */
+export const MOST_GROUPS: i64 = 5000;
+/** Characters in a pattern, at most. */
+const LONGEST: i64 = 500_000;
+
+/** Throws a `RegexError` where the pattern is none. */
+export function parse(pattern: string, unicode: Unicode): Tree {
+  if (pattern.length > LONGEST) {
+    throw new RegexError("the pattern is too long", LONGEST);
+  }
+  const p = new Parser(pattern, unicode);
+  return p.pattern();
+}
+
+class Parser {
+  readonly #s: Source;
+  readonly #tree = new Tree();
+  readonly #unicode: Unicode;
+  #options: i32 = 0;
+  #depth: i64 = 0;
+  /** The CALL nodes of names, which may come before their group: node by node, and the name of each. */
+  readonly #calls: i32[] = [];
+  readonly #callNames: string[] = [];
+
+  constructor(pattern: string, unicode: Unicode) {
+    this.#s = new Source(pattern, this.#tree.effort);
+    this.#unicode = unicode;
+  }
+
+  pattern(): Tree {
+    const t = this.#tree;
+    t.root = this.#alternatives();
+    if (!this.#s.done) {
+      this.#s.fail("a ) without its (");
+    }
+    for (let i: i64 = 0; i < this.#calls.length; i++) {
+      t.effort.spend((t.groupNames.length >> 4) as i64);
+      const group = t.groupNames.indexOf(this.#callNames[i], 1);
+      if (group < 0) {
+        this.#s.fail(`there is no group ${this.#callNames[i]}`);
+      }
+      t.a[this.#calls[i]] = group as i32;
+    }
+    for (let i: i64 = 0; i < t.kind.length; i++) {
+      const group = t.a[i];
+      if (
+        (t.kind[i] === CALL || t.kind[i] === BACK || t.kind[i] === IF_GROUP) &&
+        group >= t.groupNodes.length
+      ) {
+        this.#s.fail(`there is no group ${group}`);
+      }
+      if (t.kind[i] === CALL) {
+        t.called[group] = true;
+      }
+      if (t.kind[i] === BACK) {
+        t.isAsked[group] = true;
+      }
+    }
+    return t;
+  }
+
+  /** Up to the end of the group, or of the pattern. */
+  #alternatives(): i32 {
+    const before = this.#options;
+    const all: i32[] = [this.#sequence()];
+    while (this.#s.take(BAR)) {
+      all.push(this.#sequence());
+    }
+    this.#options = before;
+    return this.#tree.list(ALT, all);
+  }
+
+  #sequence(): i32 {
+    const s = this.#s;
+    const all: i32[] = [];
+    while (true) {
+      this.#skip();
+      const c = s.peek();
+      if (c === NO_CHAR || c === BAR || c === CLOSE) {
+        return this.#tree.list(SEQ, all);
+      }
+      let node = this.#one();
+      this.#skip();
+      while (true) {
+        const next = readRepeat(s, this.#tree, node);
+        if (next < 0) {
+          break;
+        }
+        node = next;
+        this.#skip();
+      }
+      if (this.#tree.kind[node] !== EMPTY) {
+        all.push(node);
+      }
+    }
+  }
+
+  /** Passes over comments, and under `(?x)` over white space. */
+  #skip(): void {
+    const s = this.#s;
+    while (true) {
+      const c = s.peek();
+      if (c === OPEN && s.peek(1) === QUESTION && s.peek(2) === 0x23) {
+        while (s.next() !== CLOSE) {
+          s.take(BACKSLASH);
+        }
+      } else if ((this.#options & EXTENDED) === 0) {
+        return;
+      } else if (c === 0x23) {
+        while (!s.done && s.next() !== 0x0a) {}
+      } else if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0c) {
+        s.next();
+      } else {
+        return;
+      }
+    }
+  }
+
+  #one(): i32 {
+    const s = this.#s;
+    const t = this.#tree;
+    const c = s.next();
+    switch (c) {
+      case OPEN:
+        return this.#nested();
+      case 0x5b:
+        // [
+        return t.set(readClass(s, this.#unicode, this.#options));
+      case 0x2e:
+        // .
+        return this.#dot((this.#options & DOT_ALL) !== 0);
+      case 0x5e:
+        // ^
+        return t.add(ANCHOR, AT_LINE_START);
+      case 0x24:
+        // $
+        return t.add(ANCHOR, AT_LINE_END);
+      case 0x2a: // *
+      case 0x2b: // +
+      case QUESTION:
+        return s.fail("nothing to repeat");
+      case BACKSLASH:
+        return this.#escape(s.next());
+      default:
+        return this.#char(c);
+    }
+  }
+
+  #char(c: i32): i32 {
+    const same = (this.#options & IGNORE_CASE) !== 0 ? this.#unicode.same(c) : [];
+    if (same.length === 0) {
+      return this.#tree.set(CharSet.of(c, c));
+    }
+    const set = new CharSet();
+    for (const other of same) {
+      set.add(other, other);
+    }
+    return this.#tree.set(set);
+  }
+
+  #dot(all: bool): i32 {
+    const node = this.#tree.set(all ? CharSet.of(0, LAST) : CharSet.of(0, 0x09, 0x0b, LAST));
+    this.#tree.b[node] = all ? 2 : 1;
+    return node;
+  }
+
+  /** What stands after a backslash. */
+  #escape(c: i32): i32 {
+    const t = this.#tree;
+    const s = this.#s;
+    const word = (this.#options & ASCII_WORD) !== 0;
+    switch (c) {
+      case 0x62:
+        // b
+        return t.add(ANCHOR, word ? AT_ASCII_WORD_EDGE : AT_WORD_EDGE);
+      case 0x42:
+        // B
+        return t.add(ANCHOR, word ? NOT_AT_ASCII_WORD_EDGE : NOT_AT_WORD_EDGE);
+      case 0x41:
+        // A
+        return t.add(ANCHOR, AT_START);
+      case 0x7a:
+        // z
+        return t.add(ANCHOR, AT_END);
+      case 0x5a:
+        // Z
+        return t.add(ANCHOR, AT_LAST_LINE_END);
+      case 0x47:
+        // G
+        return t.add(ANCHOR, AT_SEARCH);
+      case 0x4b:
+        // K
+        return t.add(KEEP);
+      case 0x4e:
+        // N
+        return this.#dot(false);
+      case 0x4f:
+        // O
+        return this.#dot(true);
+      case 0x52:
+        // R
+        return this.#newline();
+      case 0x58:
+        // X
+        return this.#cluster();
+      case 0x79: // y
+      case 0x59:
+        // Y
+        return s.fail("the edges of characters, \\y, are not supported");
+      case 0x6b:
+        // k
+        return s.peek() === 0x3c || s.peek() === 0x27 ? this.#namedBack() : this.#char(c);
+      case 0x67:
+        // g
+        return s.peek() === 0x3c || s.peek() === 0x27 ? this.#call() : this.#char(c);
+      case 0x70: // p
+      case 0x50:
+        // P
+        return s.peek() === 0x7b
+          ? t.set(readProperty(s, this.#unicode, c === 0x50, this.#options))
+          : this.#char(c);
+      default:
+        return this.#character(c);
+    }
+  }
+
+  #character(c: i32): i32 {
+    const s = this.#s;
+    const set = typeSet(this.#unicode, c, this.#options);
+    if (set !== null) {
+      return this.#tree.set(set);
+    }
+    if (c >= 0x31 && c <= 0x39) {
+      s.at--;
+      const start = s.at;
+      const n = s.decimal();
+      if (n <= 9 || n < this.#tree.groupNodes.length) {
+        return this.#tree.add(BACK, n, (this.#options & IGNORE_CASE) !== 0 ? 1 : 0);
+      }
+      s.at = start + 1;
+      if (c >= 0x38) {
+        return this.#char(c);
+      }
+    }
+    if (c >= 0x30 && c <= 0x37) {
+      s.at--;
+      return this.#char(s.crude(s.digits(8, 3)));
+    }
+    if ((c === 0x78 || c === 0x6f) && s.take(0x7b)) {
+      return this.#numbered(c === 0x78 ? 16 : 8);
+    }
+    if (c === 0x78) {
+      return this.#char(s.crude(s.digits(16, 2)));
+    }
+    if (c === 0x75) {
+      return this.#char(s.digits(16, 4));
+    }
+    return this.#char(s.escaped(c));
+  }
+
+  /** `\x{…}`: one character, or several with spaces between them. */
+  #numbered(base: i32): i32 {
+    const s = this.#s;
+    const all: i32[] = [];
+    while (!s.take(0x7d)) {
+      if (s.take(0x20)) {
+        continue;
+      }
+      const before = s.at;
+      const c = s.digits(base, 11);
+      if (s.at === before) {
+        s.fail("the character's number has no end");
+      }
+      all.push(this.#char(c));
+    }
+    return this.#tree.list(SEQ, all);
+  }
+
+  /** `\R`: a newline of any kind; `\r\n` is one. */
+  #newline(): i32 {
+    const t = this.#tree;
+    const both = t.list(SEQ, [t.set(CharSet.of(0x0d, 0x0d)), t.set(CharSet.of(0x0a, 0x0a))]);
+    const one = t.set(CharSet.of(0x0a, 0x0d, 0x85, 0x85, 0x2028, 0x2029));
+    return t.add(ATOMIC, t.list(ALT, [both, one]));
+  }
+
+  /** `\X`: a character with the marks and joiners after it, which is most of what Unicode says of clusters. */
+  #cluster(): i32 {
+    const t = this.#tree;
+    const both = t.list(SEQ, [t.set(CharSet.of(0x0d, 0x0d)), t.set(CharSet.of(0x0a, 0x0a))]);
+    const marks = this.#unicode.property("M") ?? new CharSet();
+    const extending = new CharSet();
+    extending.addAll(marks);
+    extending.add(0x200d, 0x200d);
+    extending.add(0x1f3fb, 0x1f3ff);
+    const more = t.add(REPEAT, t.set(extending), 0, -1, 0);
+    const joined = t.add(
+      REPEAT,
+      t.list(SEQ, [this.#behindJoiner(), this.#dot(true), more]),
+      0,
+      -1,
+      0,
+    );
+    const cluster = t.list(SEQ, [
+      this.#dot(true),
+      t.add(REPEAT, t.set(extending), 0, -1, 0),
+      joined,
+    ]);
+    return t.add(ATOMIC, t.list(ALT, [both, cluster]));
+  }
+
+  #behindJoiner(): i32 {
+    return this.#tree.add(LOOK, this.#tree.set(CharSet.of(0x200d, 0x200d)), BEHIND);
+  }
+
+  /** The name or number in `<…>` or `'…'`. */
+  #name(): string {
+    const s = this.#s;
+    const end = s.next() === 0x3c ? 0x3e : 0x27;
+    const start = s.at;
+    while (s.peek() !== end) {
+      s.next();
+    }
+    s.next();
+    return s.text(start, s.at - 1);
+  }
+
+  /** The number that a name in `\k<…>`, `\g<…>` or `(?(…)` is, counted from here where it has a sign; -1 where it is none. */
+  #numberOf(name: string): i32 {
+    const sign = name.startsWith("-") || name.startsWith("+") ? name.slice(0, 1) : "";
+    const digits = name.slice(sign.length);
+    if (digits === "" || !isNumber(digits)) {
+      return -1;
+    }
+    const n = parseInt(digits, 10) as i32;
+    const next = this.#tree.groupNodes.length as i32;
+    const at = sign === "-" ? next - n : sign === "+" ? next + n - 1 : n;
+    if (at < 0) {
+      this.#s.fail(`there is no group ${name}`);
+    }
+    return at;
+  }
+
+  /** The groups named `name` so far, the last one first. */
+  #named(name: string): i32[] {
+    const names = this.#tree.groupNames;
+    this.#tree.effort.spend((names.length >> 4) as i64);
+    const all: i32[] = [];
+    for (let i = names.length - 1; i > 0; i--) {
+      if (names[i] === name) {
+        all.push(i as i32);
+      }
+    }
+    if (all.length === 0) {
+      this.#s.fail(`there is no group ${name}`);
+    }
+    return all;
+  }
+
+  #namedBack(): i32 {
+    const t = this.#tree;
+    const ignore = (this.#options & IGNORE_CASE) !== 0 ? 1 as i32 : 0 as i32;
+    const name = this.#name();
+    const n = this.#numberOf(name);
+    if (n >= 0) {
+      return t.add(BACK, n, ignore);
+    }
+    const all = this.#named(name).map((g) => t.add(BACK, g, ignore));
+    return all.length === 1 ? all[0] : t.add(ATOMIC, t.list(ALT, all));
+  }
+
+  #call(): i32 {
+    const name = this.#name();
+    const n = this.#numberOf(name);
+    const node = this.#tree.add(CALL, Math.max(n, 0) as i32);
+    if (n < 0) {
+      this.#calls.push(node);
+      this.#callNames.push(name);
+    }
+    return node;
+  }
+
+  /** A group in others, whose `(` was read. */
+  #nested(): i32 {
+    this.#depth++;
+    if (this.#depth >= DEEPEST) {
+      this.#s.fail("too many groups in groups");
+    }
+    const node = this.#group();
+    this.#depth--;
+    return node;
+  }
+
+  #group(): i32 {
+    const s = this.#s;
+    if (!s.take(QUESTION)) {
+      return this.#captured("");
+    }
+    const c = s.next();
+    switch (c) {
+      case 0x3a:
+        // :
+        return this.#rest();
+      case 0x3d:
+        // =
+        return this.#look(AHEAD);
+      case 0x21:
+        // !
+        return this.#look(NOT_AHEAD);
+      case 0x3e:
+        // >
+        return this.#tree.add(ATOMIC, this.#rest());
+      case 0x7e:
+        // ~
+        if (s.peek() === BAR) {
+          s.fail("(?~|…) is not supported");
+        }
+        return this.#absent();
+      case OPEN:
+        return this.#condition();
+      case 0x27:
+        // '
+        s.at--;
+        return this.#captured(this.#name());
+      case 0x3c:
+        // <
+        if (s.take(0x3d)) {
+          return this.#look(BEHIND);
+        }
+        if (s.take(0x21)) {
+          return this.#look(NOT_BEHIND);
+        }
+        s.at--;
+        return this.#captured(this.#name());
+      default:
+        s.at--;
+        return this.#optioned();
+    }
+  }
+
+  /** What is in the group from here on, and its `)`. */
+  #rest(): i32 {
+    const node = this.#alternatives();
+    if (!this.#s.take(CLOSE)) {
+      this.#s.fail("a ( without its )");
+    }
+    return node;
+  }
+
+  /**
+   * `(?~x)`: as much as there is without an x in it. Here it ends before the first x; Oniguruma's would go on to the last
+   * character of that x, which matters to no grammar.
+   */
+  #absent(): i32 {
+    const t = this.#tree;
+    const none = t.add(LOOK, this.#rest(), NOT_AHEAD);
+    return t.add(REPEAT, t.list(SEQ, [none, this.#dot(true)]), 0, -1, 0);
+  }
+
+  #look(which: i32): i32 {
+    return this.#tree.add(LOOK, this.#rest(), which);
+  }
+
+  #captured(name: string): i32 {
+    const t = this.#tree;
+    const n = t.groupNodes.length as i32;
+    if ((n as i64) > MOST_GROUPS) {
+      this.#s.fail("too many groups");
+    }
+    t.groupNodes.push(-1);
+    t.groupNames.push(name);
+    t.called.push(false);
+    t.isAsked.push(false);
+    const node = t.add(GROUP, this.#rest(), n);
+    t.groupNodes[n] = node;
+    return node;
+  }
+
+  /** `(?i-x:…)`, or `(?i)`, which goes on to the end of the group around it, past every `|`. */
+  #optioned(): i32 {
+    const s = this.#s;
+    const before = this.#options;
+    let [options, off] = [before, false];
+    while (true) {
+      const c = s.next();
+      if (c === 0x3a || c === CLOSE) {
+        this.#options = options;
+        const node = c === CLOSE ? this.#alternatives() : this.#rest();
+        this.#options = before;
+        return node;
+      }
+      const option = optionOf(c);
+      if (c === 0x2d) {
+        off = true;
+      } else if (option === 0) {
+        s.fail("there is no such option of a group");
+      } else {
+        options = off ? options & ~option : options | option;
+      }
+    }
+  }
+
+  /** `(?(…)then|else)`, after its second `(`. */
+  #condition(): i32 {
+    const s = this.#s;
+    const t = this.#tree;
+    const groups = this.#conditionGroups();
+    const test = groups.length === 0 ? this.#rest() : -1;
+    let [yes, no] = [t.add(EMPTY), t.add(NEVER)];
+    if (s.peek() !== CLOSE) {
+      yes = this.#sequence();
+      no = t.add(EMPTY);
+      const others: i32[] = [];
+      while (s.take(BAR)) {
+        others.push(this.#sequence());
+      }
+      if (others.length > 0) {
+        no = t.list(ALT, others);
+      }
+    }
+    if (!s.take(CLOSE)) {
+      s.fail("a ( without its )");
+    }
+    if (test >= 0) {
+      return t.add(IF_MATCH, test, yes, no);
+    }
+    let node = no;
+    for (const g of groups) {
+      node = t.add(IF_GROUP, g, yes, node);
+    }
+    return node;
+  }
+
+  /** The groups whose match is asked for, with the `)` after them; none where the condition is a pattern. */
+  #conditionGroups(): i32[] {
+    const s = this.#s;
+    const start = s.at;
+    const c = s.peek();
+    if (c === 0x3c || c === 0x27) {
+      const name = this.#name();
+      const n = this.#numberOf(name);
+      if (!s.take(CLOSE)) {
+        s.fail("a condition without its )");
+      }
+      return n >= 0 ? [n] : this.#named(name);
+    }
+    if (c === 0x2d || c === 0x2b) {
+      s.next();
+    }
+    while (s.peek() >= 0x30 && s.peek() <= 0x39) {
+      s.next();
+    }
+    const n = s.peek() === CLOSE ? this.#numberOf(s.text(start, s.at)) : -1;
+    if (n >= 0) {
+      s.next();
+      return [n];
+    }
+    s.at = start;
+    return [];
+  }
+}
+
+function isNumber(s: string): bool {
+  for (let i: i64 = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) < 0x30 || s.charCodeAt(i) > 0x39) {
+      return false;
+    }
+  }
+  return true;
+}

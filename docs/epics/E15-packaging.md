@@ -95,6 +95,34 @@ target/release/velt-kit build --target $host --lld ../kit/lib/velt/lld --out ../
 velt toolchain link velvet-kit "$PWD/../kit"
 ```
 
+## Making one on a Mac
+
+`scripts/package.sh hello`, then `scripts/package/try-mac.sh target/package/Hello-0.1.0-macos-arm64.dmg`. **Written without a Mac, so no app has been
+packed there yet.** What is still to be seen there:
+
+- It takes the system's linker, as Velt's own can't link a large program for a Mac (velt #4905), and asks it for macOS 11
+  (`MACOSX_DEPLOYMENT_TARGET`). A program that needs a newer one is refused.
+- `try-mac.sh` sees that the program opens a window, on the screen for a moment, but not what is in it: one program sees another's windows
+  only by the user's leave.
+- What an app opens isn't told to macOS until `platform` takes the event for it (task 6).
+- `VELVET_SIGN` names a Developer ID; without it the app is signed for itself only, as `scripts/app.sh` does. That one stays until
+  this one has made a package, and the apps that use it have an `app.txt`.
+
+## Making one on Windows
+
+In Git Bash, `scripts/package.sh hello`, then `scripts/package/try-windows.sh target/package/Hello-0.1.0-windows-x64.zip`. **Written without a
+Windows machine, so no app has been packed there yet.** What is known, and how:
+
+- `scripts/package/pe.pl` puts icon and version into a finished program and makes it one without a console window. A small program
+  so changed was read rightly by Windows' own functions as Wine has them, and by two other tools.
+- A window has the icon of its program (`packages/platform/native/win/window.c`); the test of it passes in Wine.
+- `icons.ps1`, which makes the icon's sizes, was never run.
+- `try-windows.sh` starts the program on a desktop that nobody sees. Whether Windows gives a picture of what the graphics card drew there
+  (`PrintWindow`) is to be seen; if not, somebody must look at a window once.
+- A program without a console has no output. Whether Velt's `console.log` takes that calmly is to be seen too.
+- With `VELVET_PACKAGE_LINKER=system` Visual Studio's linker is taken. A program that then asks for `vcruntime140.dll` is refused, as not every
+  Windows has it; Velt's own linker makes none that does.
+
 ## Size
 
 | MB | Program | Graphics library, stripped | Unpacked | `.tar.gz` | `.AppImage` |
@@ -114,6 +142,7 @@ In one file, `LICENCES.txt`, put together by the script from texts kept in `scri
 - Velvet: MIT or Apache 2.0. Velt's runtime and std: the same, with its `NOTICE` (parts from fdlibm, Arm, TypeScript) and mimalloc (MIT).
 - wgpu-native: MIT or Apache 2.0. Its archive has no licence text in it, and it is made of 67 Rust packages on Linux, 89 on all systems
   together: MIT, Apache 2.0, Zlib, BSD, ISC and Unicode, whose notices must be kept.
+  Where our own build of it goes along (Linux and Windows), the file says so, with the one later change of its makers that is in it.
 - The AppImage's start program: MIT, with libfuse (LGPL) and others inside.
 - Wayland's protocol files (MIT); dr_libs (public domain, only where sound is). FreeType, HarfBuzz and others are opened, not shipped.
 - The app's own: the city's people (MIT, with their `NOTICE.txt`).

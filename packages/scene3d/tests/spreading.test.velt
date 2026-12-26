@@ -1,0 +1,137 @@
+// scene3d: bloom's steps and the enlarging by functions of Velt's, beside the shaders in WGSL that did them before, over the same
+// pictures. The text goes a round after they came, and what compares with it.
+
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  GpuFunction,
+  GpuPixels,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { vec2f } from "velt/gpu";
+import { describe, expect, it } from "velt/test";
+import { ENLARGED } from "../src/enlarging";
+import { ENLARGE_SHADER } from "./enlarge";
+import { BLOOM_DOWN, BLOOM_UP } from "../src/shader";
+import { NARROWED, WIDENED } from "../src/spreading";
+import { Random } from "./random";
+
+const USE = TextureUse.Storage | TextureUse.Sampled | TextureUse.Read | TextureUse.Target;
+
+function picture(
+  width: i32,
+  height: i32,
+  numbers: f32[] | null = null,
+  format: i32 = Format.Rgba16f,
+): Texture {
+  const t = Texture.create(width, height, format, USE);
+  if (numbers !== null) {
+    t.writeFloats(0, 0, width, height, numbers);
+  }
+  return t;
+}
+
+/** Dark, with lights up to 40 in it. */
+function lights(width: i32, height: i32): f32[] {
+  const random = new Random(7);
+  return new Array<f32>((width as i64) * (height as i64) * 4).fill(0.0).map((_) => {
+    const x = random.number();
+    return (x > 0.9 ? (x - 0.9) * 400.0 : x) as f32;
+  });
+}
+
+/** How much of the larger one the farthest two numbers in the same place are apart; and how many there are, not 0. */
+function apart(a: f32[], b: f32[]): [f64, i64] {
+  let [most, some]: [f64, i64] = [a.length === b.length ? 0.0 : Infinity, 0];
+  for (let i: i64 = 0; i < a.length; i++) {
+    const [x, y] = [a[i] as f64, b[i] as f64];
+    const off = Math.abs(x - y) / Math.max(Math.abs(x), 0.01);
+    most = off > most || off !== off ? off : most;
+    some += x === 0.0 ? 0 : 1;
+  }
+  return [most, some];
+}
+
+/** Two steps of a half float: it has 11 bits. */
+const NEAR = 0.002;
+
+describe("bloom's steps", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) bloom's steps by functions beside the text");
+    return;
+  }
+
+  it("are those of the text, down to half the size", async () => {
+    const [from, by] = [picture(54, 38, lights(54, 38)), new Sampler({ linear: true })];
+    const [own, theirs] = [picture(27, 19), picture(27, 19)];
+    const p = Pipeline.compute(BLOOM_DOWN, "main", "beside");
+    const pass = new ComputePass("beside");
+    pass.run(p, [p.bind(0, [from, by, own])], 4, 3);
+    pass.end();
+    new GpuFunction(NARROWED, { format: Format.Rgba16f }).run([from, by, theirs]);
+    const [far, some] = apart(await own.readFloatsAsync(), await theirs.readFloatsAsync());
+    expect(`${some}`).toBe(`${27 * 19 * 4}`);
+    expect(far <= NEAR ? "" : `${far}`).toBe("");
+  });
+
+  it("are those of the text, up to twice the size", async () => {
+    const by = new Sampler({ linear: true });
+    const [near, wide] = [picture(27, 19, lights(27, 19)), picture(13, 9, lights(13, 9))];
+    const [own, theirs] = [picture(27, 19), picture(27, 19)];
+    const numbers = new Buffer(64, BufferUse.Uniform);
+    numbers.write(new Array<f32>(16).fill(0.0).map((_, i) => i === 9 ? 0.7 : 0.1));
+    const p = Pipeline.compute(BLOOM_UP, "main", "beside");
+    const pass = new ComputePass("beside");
+    pass.run(p, [p.bind(0, [numbers, near, wide, by, own])], 4, 3);
+    pass.end();
+    const f = new GpuFunction(WIDENED, { format: Format.Rgba16f });
+    f.run([{ part: 0.7 }, near, wide, by, theirs]);
+    const [far, some] = apart(await own.readFloatsAsync(), await theirs.readFloatsAsync());
+    expect(`${some}`).toBe(`${27 * 19 * 4}`);
+    expect(far <= NEAR ? "" : `${far}`).toBe("");
+  });
+});
+
+describe("a picture made larger", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) the enlarging by a function beside the text");
+    return;
+  }
+
+  it("is that of the text", async () => {
+    const random = new Random(3);
+    // Squares of 5 pixels, so that there are edges, and some noise.
+    const squares = new Array<f32>(64).fill(0.0).map((_) => random.number() as f32);
+    const small = picture(
+      40,
+      30,
+      new Array<f32>(40 * 30 * 4).fill(0.0).map((_, i) => {
+        const at = i as i64;
+        const [x, y] = [at / 4 % 40, at / 160];
+        return squares[y / 5 * 8 + x / 5] * 0.9 + (random.number() as f32) * 0.05;
+      }),
+    );
+    const how = { format: Format.Rgba16f, blend: Blend.None };
+    const [own, theirs] = [picture(64, 48), picture(64, 48)];
+    const p = Pipeline.render(ENLARGE_SHADER, how);
+    const pass = new Pass({ color: own });
+    pass.pipeline(p);
+    pass.bind(0, p.bind(0, [small]));
+    pass.draw(3);
+    pass.end();
+    const other = new Pass({ color: theirs });
+    new GpuPixels(ENLARGED, how).draw(other, [small, vec2f(64.0, 48.0)]);
+    other.end();
+    const [far, some] = apart(await own.readFloatsAsync(), await theirs.readFloatsAsync());
+    expect(`${some}`).toBe(`${64 * 48 * 4}`);
+    expect(far <= NEAR ? "" : `${far}`).toBe("");
+  });
+});

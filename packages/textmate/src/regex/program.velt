@@ -1,0 +1,220 @@
+// textmate (internal): `Program`, what patterns are compiled into: the instructions of all of them in one array, and the tables
+// that the instructions name.
+
+import { utf8Encode } from "velt/encoding";
+import { CharSet } from "./char_set";
+import { First } from "./first_set";
+
+/** The match is found. */
+export const MATCH: i32 = 0;
+export const FAIL: i32 = 1;
+/** The byte `1`. */
+export const BYTE: i32 = 2;
+/** The `2` bytes of `literals` from `1` on. */
+export const TEXT: i32 = 3;
+/** One character of row `1`. */
+export const ONE: i32 = 4;
+export const JUMP: i32 = 5;
+/** Go on, and at `1` if that fails. */
+export const SPLIT: i32 = 6;
+/** By row `1`: fail (0), go on (1), jump to `2` (2), or go on and jump there if that fails (3). */
+export const BRANCH: i32 = 7;
+/** As BRANCH, but at 3 it jumps first. */
+export const LAZY_BRANCH: i32 = 8;
+/** By row `1`: jump to the target of that number behind it; -1 fails. */
+export const DISPATCH: i32 = 9;
+/** The position goes into register `1`. */
+export const SAVE: i32 = 10;
+/** Characters of row `1`, `2` at least and `3` at most (-1: any number), and none is given back. */
+export const SPAN: i32 = 11;
+/** The same, and they are given back one by one, where what follows can begin by row `4`. */
+export const SPAN_BACK: i32 = 12;
+/** The same, taken one by one. */
+export const SPAN_LAZY: i32 = 13;
+/** The next character is in row `1`; not so, where `2` is 1. */
+export const PEEK: i32 = 14;
+/** The character before is in row `1`; not so, where `2` is 1. */
+export const PEEK_BACK: i32 = 15;
+/** The `2` bytes of `literals` from `1` on stand before; not so, where `3` is 1. */
+export const TEXT_BACK: i32 = 16;
+/** Notes the stack in local `1` and the position in the next, for CUT and LOOK_END. */
+export const MARK: i32 = 17;
+/** Drops the ways back since MARK. */
+export const CUT: i32 = 18;
+/** CUT, and back to the position of MARK. */
+export const LOOK_END: i32 = 19;
+/** MARK; where what follows fails, on at `2`. */
+export const NOT: i32 = 20;
+/** What NOT asks for matched: back to where it was, and fail. */
+export const NOT_END: i32 = 21;
+/** Back by `1` characters. */
+export const STEP: i32 = 22;
+/** Back by `1` characters, and up to `2` if that fails. */
+export const STEP_RANGE: i32 = 23;
+/** For all but anchors the text ends here, till the MARK or NOT before it has its end: for a look behind. */
+export const LIMIT: i32 = 24;
+/** `1` steps are taken off. */
+export const COST: i32 = 25;
+/** The position is the one that local `1` has marked. */
+export const AT_MARK: i32 = 26;
+/** The text of group `1`; `2` is 1 under `(?i)`. */
+export const SAME: i32 = 27;
+/** Goes to `1` with locals of its own, till RETURN. */
+export const CALL_AT: i32 = 28;
+export const RETURN: i32 = 29;
+/** Local `1` is 0. */
+export const ZERO: i32 = 30;
+/** By the count in local `1`: under `2` go on; at `3` jump to `5`; between them as SPLIT, the jump first where `4` is 1. */
+export const COUNT: i32 = 31;
+/** Local `1` is one more, and to `2`. */
+export const AGAIN: i32 = 32;
+/** The position goes into local `1`. */
+export const NOTE: i32 = 33;
+/** To `2` where the position is still the one that NOTE has put into local `1`. */
+export const IF_STILL: i32 = 34;
+/** To `2` where group `1` has not matched. */
+export const IF_NO_GROUP: i32 = 35;
+/** Group `1` is from the position in local `2` to here. */
+export const SAVE_BOTH: i32 = 36;
+/** ANCHOR + an `AT_…` of node.velt. */
+export const ANCHORS: i32 = 40;
+
+/** In a row: the character is in it; or it has to be looked up, since some past ASCII are and some aren't. */
+export const IN: u8 = 1;
+export const LOOK_UP: u8 = 2;
+/** The byte that stands behind the last one of a text, and is in none. */
+export const END_BYTE: i32 = 0xff;
+/** Entries in a row, one for each byte. */
+export const ROW: i64 = 256;
+
+export class Program {
+  readonly code: i32[] = [];
+  /** `ROW` entries for each row; instructions name where one begins. */
+  readonly rows: u8[] = [];
+  /** For each row: its first range in `ranges`, and how many it has. */
+  readonly rangeFirst: i32[] = [];
+  readonly rangeCount: i32[] = [];
+  readonly ranges: i32[] = [];
+  readonly literals: u8[] = [];
+  /** The last row made with a hash, for sets and for rows of numbers; `#others` has the one before it, by row, or -1. */
+  readonly #sets = new Map<i64, i32>();
+  readonly #numbers = new Map<i64, i32>();
+  readonly #others: i32[] = [];
+  readonly #texts = new Map<string, i32>();
+
+  /** Where the row of `set` begins. */
+  setRow(set: CharSet): i32 {
+    let hash: i64 = 0;
+    for (const n of set.ranges) {
+      hash = hashOf(hash, n as i64);
+    }
+    const last = this.#sets.get(hash) ?? -1;
+    for (let row = last; row >= 0; row = this.#others[(row as i64) >> 8]) {
+      if (this.#isRowOf(row, set)) {
+        return row;
+      }
+    }
+    const first = (this.ranges.length >> 1) as i32;
+    let wide: u8 = 0;
+    for (let i: i64 = 0; i < set.ranges.length; i += 2) {
+      const [from, to] = [set.ranges[i], set.ranges[i + 1]];
+      if (to > 0x7f) {
+        wide = from <= 0x80 && to >= 0x10ffff ? IN : LOOK_UP;
+      }
+      this.ranges.push(from, to);
+    }
+    const row = this.#row(
+      (symbol) => symbol < 128 ? (set.has(symbol as i32) ? 1 : 0) : symbol === 128 ? wide : 0,
+    );
+    const r = (row as i64) >> 8;
+    this.rangeFirst[r] = first;
+    this.rangeCount[r] = (set.ranges.length >> 1) as i32;
+    this.#others[r] = last;
+    this.#sets.set(hash, row);
+    return row;
+  }
+
+  #isRowOf(row: i32, set: CharSet): bool {
+    const r = (row as i64) >> 8;
+    const first = 2 * (this.rangeFirst[r] as i64);
+    if (2 * (this.rangeCount[r] as i64) !== set.ranges.length) {
+      return false;
+    }
+    for (let i: i64 = 0; i < set.ranges.length; i++) {
+      if (this.ranges[first + i] !== set.ranges[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Where a row begins that has 1 for what is in `first`. */
+  filterRow(first: First): i32 {
+    return this.numberRow((symbol) => first.has(symbol) ? 1 : 0);
+  }
+
+  /** A row of numbers by symbol: ASCII, 128 for all past it, 129 for the end. */
+  numberRow(of: (symbol: i64) => u8): i32 {
+    // It is made at the end of `rows`, and taken away again where there is one like it.
+    const row = this.#row(of);
+    const start = row as i64;
+    let hash: i64 = 0;
+    for (let i: i64 = 0; i <= 128; i++) {
+      hash = hashOf(hash, this.rows[start + i] as i64);
+    }
+    hash = hashOf(hash, this.rows[start + (END_BYTE as i64)] as i64);
+    const last = this.#numbers.get(hash) ?? -1;
+    for (let known = last; known >= 0; known = this.#others[(known as i64) >> 8]) {
+      if (this.#areSame(known as i64, start)) {
+        this.rows.truncate(start);
+        this.rangeFirst.pop();
+        this.rangeCount.pop();
+        this.#others.pop();
+        return known;
+      }
+    }
+    this.#others[start >> 8] = last;
+    this.#numbers.set(hash, row);
+    return row;
+  }
+
+  #areSame(a: i64, b: i64): bool {
+    for (let i: i64 = 0; i < ROW; i++) {
+      if (this.rows[a + i] !== this.rows[b + i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  #row(of: (symbol: i64) => u8): i32 {
+    const start = this.rows.length as i32;
+    const wide = of(128);
+    for (let i: i64 = 0; i < ROW; i++) {
+      this.rows.push(i < 128 ? of(i) : i === END_BYTE as i64 ? of(129) : wide);
+    }
+    this.rangeFirst.push(0);
+    this.rangeCount.push(0);
+    this.#others.push(-1);
+    return start;
+  }
+
+  /** Where the bytes of `text` begin in `literals`. */
+  text(text: string): i32 {
+    const known = this.#texts.get(text);
+    if (known !== undefined) {
+      return known;
+    }
+    const start = this.literals.length as i32;
+    for (const b of utf8Encode(text)) {
+      this.literals.push(b);
+    }
+    this.#texts.set(text, start);
+    return start;
+  }
+}
+
+/** `hash` with `n` in it; it stays far from the end of an i64. */
+function hashOf(hash: i64, n: i64): i64 {
+  return (hash * 31 + n) & 0xffffffffffff;
+}

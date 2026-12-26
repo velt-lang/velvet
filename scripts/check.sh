@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scripts/check.sh [--full]: what a change must pass before it is merged: format, no OS's code outside
 # its place, no file too long, every package's tests (they build and type-check it), the apps' builds.
-# --full: also proves the tests can fail (scripts/mutate.sh, about a minute).
+# --full: also proves the tests can fail (scripts/mutate.sh), and checks the types of whole packages, with what no test and no app
+# reaches (velt check, some half an hour). Whoever makes a round runs that once.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
@@ -34,8 +35,14 @@ step limits scripts/limit-test.sh
 step "what breaks tell" scripts/mutate-test.sh
 step "what doesn't build" scripts/dev-test.sh
 if [ "$(uname -s)" = Linux ]; then step "what isn't packed" scripts/package-test.sh; fi
+step "what is packed for Windows" scripts/package-windows-test.sh
+step "what is packed for a Mac" scripts/package-mac-test.sh
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench gallery
 step "the gallery tuned" scripts/tune.sh test
-[ "${1:-}" = --full ] && step mutations scripts/mutate.sh
+if [ "${1:-}" = --full ]; then
+  # (After tune.sh, which makes files that one of them needs.)
+  step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
+  step mutations scripts/mutate.sh
+fi
 exit $bad

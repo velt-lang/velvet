@@ -256,11 +256,17 @@ types) and nothing for windows. Electron has a style, `app-region: drag`, Tauri 
 - `transparent: true` alone is enough: it takes `titleBar: "none"` with it. Nothing is painted behind the elements then,
   unless `background` says so. Where the system can't show what is behind (Linux without a compositor; it may change while
   the app runs), `background` is painted, or white: else it would be black.
+- `useWindow().beforeClose(() => bool)` is asked when the user closes the window or quits the app; false, and it stays open, for an app
+  that asks first whether something is to be saved. `close()` asks nobody.
 - `useWindow()` gives a small object of core's, not platform's `Window`: `close()`, `minimize()`, `title`, `alwaysOnTop`,
   `transparent`. A window without a frame has no button of the system's, so an app must be able to close it. A stage
   without a window has one too, which only notes what it was told: so a component that uses it can be tested and
   photographed. What it gives back is what holds: Wayland lets no program stay on top, so `alwaysOnTop` stays false there.
   Nor does it take `x` and `y`.
+- `titleBar: "overlay"` is for an app that draws its title bar itself. `useWindow().titleButtons` says how much of the top the
+  system's buttons take: `left`, `right` and `height`, in points. Only a Mac has any there, and not in full screen. Windows and
+  Linux keep their ordinary bar above the content, and all three are 0. So the bar's height is `Math.max(height, …)` with one of
+  its own. Buttons that the program draws are not in it: a bar that keeps clear of them would push them inwards.
 
 **What takes the pointer.** An app never lists it. The rule: *what one sees or can press.* An element counts if
 

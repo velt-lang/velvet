@@ -1,9 +1,11 @@
 // scene3d (internal): `World`, the objects.
 
 import { Box3, Mat4, ONE, Quat, Ray, UP, Vec3, Vec4, ZERO } from "velvet-math";
-import { inline } from "velt/compiler";
 import { f32x4 } from "velt/simd";
 import { Batches } from "./batches";
+import { Grown } from "./grown";
+import { Images } from "./images";
+import { keepSphere, larger, row, stretchOf } from "./rows";
 import { lastChange } from "./changes";
 import { Color } from "./color";
 import { Fog } from "./fog";
@@ -11,15 +13,21 @@ import { Drawers } from "./drawers";
 import { Drawn } from "./drawn";
 import { Geometry } from "./geometry";
 import { Light, LIGHT } from "./light";
-import { Look, Material, MATERIAL } from "./material";
+import { APART_AT, DEEP_AT, GLASSES, Look, Material, MATERIAL, plain } from "./material";
 import { VALUES } from "./own";
 import { Memory } from "./memory";
+import { CastsShadow, Object3D, ObjectOptions } from "./object";
 import { Hit, pick, PickOptions } from "./pick";
+import { coarser, down, raised } from "./raised";
+import { stands } from "./stands";
 import { Shared } from "./shared";
 import { Skin } from "./skin";
 import { Skins } from "./skins";
 import { Sky } from "./sky";
+import { Is, throwing, THROWS } from "./state";
 import { Throwers } from "./throwers";
+
+export { CastsShadow, Object3D, ObjectOptions } from "./object";
 
 /** Numbers an object takes in the GPU's memory (shader.velt `Object`): three rows of its matrix, then more. */
 export const OBJECT: i64 = 16;
@@ -41,57 +49,7 @@ export function limitObjectsForTest(n: i64 | null): void {
 /** Where a place, a turn and a size are kept. */
 const PLACE: i64 = 12;
 
-/** What an object is (bits of `#state`). */
-const Is = {
-  Visible: 1 as i32,
-  /** Visible, and so is all above it. */
-  Shown: 2 as i32,
-  /** To be worked out again. */
-  Moved: 4 as i32,
-  /** Its matrix turns left into right. */
-  Mirrored: 8 as i32,
-  /** It has a light. */
-  Lit: 16 as i32,
-  /** It throws a shadow, if its material isn't seen through. */
-  Casts: 32 as i32,
-  /** Skins have it for a bone. */
-  Bone: 64 as i32,
-  /** Bones bend what is drawn with it. */
-  Bent: 128 as i32,
-};
-
-/**
- * An object of a world. It is a number and a stamp no other object ever has, so once the object is removed,
- * or in another world, using it throws instead of reaching something else.
- */
-export struct Object3D {
-  readonly index: i32;
-  readonly stamp: i64;
-}
-
 let stamps: i64 = 0;
-
-export type ObjectOptions = {
-  /** What it is drawn with; without one it only holds others. */
-  geometry?: Geometry;
-  /** Without one: white, neither rough nor smooth. */
-  material?: Material;
-  light?: Light;
-  /** Another package's, that draws itself: particles. */
-  drawn?: Drawn;
-  /** Bones that bend the geometry, which must have `joints` and `weights`. */
-  skin?: Skin;
-  position?: Vec3;
-  rotation?: Quat;
-  scale?: Vec3;
-  /** Turns its -z to this place in the world, also when it has a `parent`; instead of `rotation`. */
-  lookAt?: Vec3;
-  /** It moves, turns, grows and hides with this one. */
-  parent?: Object3D;
-  visible?: bool;
-  /** Whether it throws a shadow in lights with `shadows` (true without it). What is seen through never does. */
-  castsShadow?: bool;
-};
 
 /**
  * Objects in tables of numbers. Their places are relative to their parents'; what that means in the world is
@@ -118,6 +76,8 @@ export class World {
   /** Each object's batch, or -1. */
   readonly batch: i32[] = [];
   readonly batches: Batches = new Batches();
+  /** The images of its materials, by number. */
+  readonly images: Images = new Images();
   readonly geometries: Shared<Geometry> = new Shared<Geometry>();
   readonly materials: Shared<Material> = new Shared<Material>();
   readonly materialData: f32[] = [];
@@ -156,6 +116,7 @@ export class World {
   #next: i32[] = [];
   #previous: i32[] = [];
   #geometry: i32[] = [];
+  readonly #grown: Grown = new Grown();
   #material: i32[] = [];
   #light: (Light | null)[] = [];
   /** (This package only.) */
@@ -195,6 +156,8 @@ export class World {
   #reaches: f32[] = [];
   /** Whether any did so far: else `#reachOut` has nothing to do. */
   #reaching: bool = false;
+  /** Something in it was once to throw a shadow alone. */
+  #hiding: bool = false;
   #versions: i64[] = [];
   #looks: i64[] = [];
   #seenChange: i64 = -1;
@@ -205,8 +168,9 @@ export class World {
     const s = this.#room();
     stamps += 1;
     this.#stamp[s] = stamps;
+    this.#hiding = this.#hiding || options.castsShadow === "only";
     this.#state[s] =
-      (options.visible ?? true ? Is.Visible : 0) | (options.castsShadow ?? true ? Is.Casts : 0);
+      (options.visible ?? true ? Is.Visible : 0) | throwing(options.castsShadow ?? true);
     this.#count += 1;
     this.#link(s, parent);
     const object: Object3D = { index: s, stamp: stamps };
@@ -355,14 +319,16 @@ export class World {
     }
   }
 
-  castsShadow(object: Object3D): bool {
-    return (this.#state[this.#slot(object)] & Is.Casts) !== 0;
+  castsShadow(object: Object3D): CastsShadow {
+    const state = this.#state[this.#slot(object)];
+    return (state & Is.Unseen) !== 0 ? "only" : (state & Is.Casts) !== 0;
   }
 
-  setCastsShadow(object: Object3D, to: bool): void {
+  setCastsShadow(object: Object3D, to: CastsShadow): void {
     const s = this.#slot(object);
+    this.#hiding = this.#hiding || to === "only";
     const state = this.#state[s];
-    this.#state[s] = to ? state | Is.Casts : state & ~Is.Casts;
+    this.#state[s] = (state & ~THROWS) | throwing(to);
     this.#move(s);
   }
 
@@ -561,6 +527,22 @@ export class World {
 
   /** Works out where everything is that moved. The renderer does it; again costs nothing. */
   update(): void {
+    const { stale } = this.images;
+    if (stale) {
+      this.images.forget(false);
+      for (let n: i32 = 0; n < (this.materials.items.length as i32); n++) {
+        this.#read(n, true);
+      }
+    }
+    const { rows, sets } = this.images.follow(this.materialData);
+    this.materialVersion += rows ? 1 : 0;
+    if (stale || sets) {
+      this.version += 1; // (Whoever keeps a list of what is in sight makes it anew.)
+      this.#sortAll();
+    }
+    if (this.#grown.look(this.geometries.items, this.#geometry, this.changedAt, this.version + 1)) {
+      this.version += 1;
+    }
     this.#look();
     const moved = this.#moved;
     this.#worked = 0;
@@ -580,6 +562,9 @@ export class World {
         this.#bonesMoved = false;
         this.#workBones();
       }
+      if (this.#hiding) {
+        this.#hide();
+      }
       moved.length = 0;
       this.version += 1;
     }
@@ -591,9 +576,9 @@ export class World {
 
   /** Frees its memory on the GPU, as the last use of it does; drawn again, it gets new. */
   [Symbol.dispose](): void {
-    const memory = this.memory;
+    this.memory?.dispose();
     this.memory = null;
-    memory?.dispose();
+    this.images.forget(true);
   }
 
   /** The slot of `object`; throws when it isn't here. */
@@ -825,8 +810,20 @@ export class World {
     const next = this.version + 1;
     for (let s: i32 = 0; s < (this.#workedAt.length as i32); s++) {
       if (this.#workedAt[s] === next && this.#geometry[s] >= 0) {
-        this.sphereR[s] += this.#reaches[this.#material[s]];
+        const m = this.#material[s];
+        this.sphereR[s] +=
+          this.#reaches[m] + down(this.batches.look[this.batch[s]], this.materialData, m);
         this.#cast(s);
+      }
+    }
+  }
+
+  /** Takes from the eyes what only throws a shadow, once lights have its sphere: apart, so a world without such pays nothing. */
+  #hide(): void {
+    const next = this.version + 1;
+    for (let s: i32 = 0; s < (this.changedAt.length as i32); s++) {
+      if (this.changedAt[s] === next && (this.#state[s] & Is.Unseen) !== 0) {
+        this.sphereR[s] = -Infinity as f32;
       }
     }
   }
@@ -862,7 +859,9 @@ export class World {
         this.sphereY[s] = middle.y as f32;
         this.sphereZ[s] = middle.z as f32;
         const shown = (this.#state[s] & Is.Shown) !== 0;
-        const more = this.#reaches[this.#material[s]] as f64;
+        const m = this.#material[s];
+        const look = this.batches.look[this.batch[s]];
+        const more = (this.#reaches[m] + down(look, this.materialData, m)) as f64;
         this.sphereR[s] = (shown ? half.length() * 1.00001 + more : -Infinity) as f32;
         const over = (this.batches.look[this.batch[s]] & Look.Mirrored) !== 0;
         if (over !== this.skins.mirrored[this.#skin[s]]) {
@@ -878,11 +877,11 @@ export class World {
     const skinned = this.#skin[s] >= 0;
     this.#check(skinned ? this.skins.all.items[this.#skin[s]] : null, geometry);
     // The new ones first: what stays the same must not go in between.
-    let [g, m]: [i32, i32] = [-1, -1];
+    let [g, m] = [-1 as i32, -1 as i32];
     if (geometry !== null) {
       g = this.geometries.use(geometry);
       if (this.geometries.fresh) {
-        this.#sphere(g, geometry);
+        keepSphere(this.#spheres, g, geometry);
       }
     }
     const painted = material ?? (geometry === null ? null : plain());
@@ -908,6 +907,9 @@ export class World {
     const [g, m] = [this.#geometry[s], this.#material[s]];
     if (m >= 0) {
       this.materials.drop(m);
+      if (this.materials.items[m] === null) {
+        this.images.drop(m);
+      }
       this.#material[s] = -1;
     }
     if (g >= 0) {
@@ -920,18 +922,6 @@ export class World {
     }
   }
 
-  #sphere(n: i32, geometry: Geometry): void {
-    const [k, sphere] = [(n as i64) * 4, geometry.boundingSphere];
-    while ((this.#spheres.length as i64) < k + 4) {
-      this.#spheres.push(0.0);
-    }
-    this.#spheres[k] = sphere.center.x as f32;
-    this.#spheres[k + 1] = sphere.center.y as f32;
-    this.#spheres[k + 2] = sphere.center.z as f32;
-    // Rounded up, or a corner could stand out. Nothing to draw: nothing to see.
-    this.#spheres[k + 3] = (geometry.triangles === 0 ? -Infinity : sphere.radius * 1.00001) as f32;
-  }
-
   #fresh(n: i32): void {
     while ((this.#versions.length as i64) <= (n as i64)) {
       this.#versions.push(0);
@@ -942,14 +932,26 @@ export class World {
         this.materialData.push(0.0);
       }
     }
-    this.#read(n);
+    this.materialData[(n as i64) * MATERIAL + APART_AT] = 0.0;
+    this.#read(n, false);
   }
 
-  /** Takes a material's numbers over. */
-  #read(n: i32): void {
+  #sortAll(): void {
+    for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
+      if (this.batch[s] >= 0) {
+        this.#sort(s);
+      }
+    }
+  }
+
+  /** Takes a material's numbers over. `packs`: `Images.take`. */
+  #read(n: i32, packs: bool): void {
     const m = this.materials.items[n];
     if (m !== null) {
       m.write(this.materialData, (n as i64) * MATERIAL);
+      if (!this.images.take(n, m, this.materialData, packs)) {
+        this.#sortAll();
+      }
       this.#versions[n] = m.version;
       this.#looks[n] = m.look;
       this.#reaches[n] = m.reach as f32;
@@ -983,8 +985,13 @@ export class World {
     // Where bones bend it, its own place means nothing.
     const over = hangs ? this.skins.mirrored[this.#skin[s]] : (this.#state[s] & Is.Mirrored) !== 0;
     const mirrored = over ? Look.Mirrored : 0;
-    const look = this.#looks[m] | mirrored | (hangs ? Look.Bones : 0);
-    const now = this.batches.use(g, look, m);
+    const worn = raised(this.#looks[m], this.geometries.items[g], hangs);
+    if (worn !== this.#looks[m]) {
+      this.#reaching = true;
+      this.materialVersion += coarser(this.geometries.items[g], this.materialData, m) ? 1 : 0;
+    }
+    const look = (hangs ? worn & ~GLASSES | Look.Bones : worn) | mirrored;
+    const now = this.batches.use(g, look, m, this.images.setOf(m));
     if (this.batch[s] >= 0) {
       this.batches.drop(this.batch[s]);
     }
@@ -1002,7 +1009,7 @@ export class World {
 
   /** Looks for materials and lights that were changed. */
   #look(): void {
-    if (this.#seenChange === lastChange()) {
+    if (this.#seenChange === lastChange() && !this.images.late) {
       return;
     }
     this.#seenChange = lastChange();
@@ -1012,21 +1019,30 @@ export class World {
       if (m === null) {
         continue;
       }
-      if (m.version !== this.#versions[n]) {
-        const look = this.#looks[n];
-        this.#read(n);
-        turned = turned || look !== this.#looks[n];
+      if (m.version !== this.#versions[n] || this.images.waits(n)) {
+        const [look, set] = [this.#looks[n], this.images.setOf(n)];
+        const deep = (n as i64) * MATERIAL + DEEP_AT;
+        const was = this.materialData[deep];
+        this.#read(n, true);
+        turned = turned || was !== this.materialData[deep];
+        turned = turned || look !== this.#looks[n] || set !== this.images.setOf(n);
       } else if (m.valuesVersion !== this.#valuesVersions[n]) {
         this.#readValues(n, m);
       }
     }
     if (turned) {
       this.version += 1;
-      const { look } = this.batches;
+      const { look, pages } = this.batches;
       for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
         const b = this.batch[s];
+        const m = this.#material[s];
         if (
-          b >= 0 && (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[this.#material[s]]
+          b >= 0 &&
+          (
+            // (Also one whose corners go down: they may go deeper than before.)
+            (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[m] ||
+            ((look[b] & Look.Maps) !== 0 && pages[b] !== this.images.setOf(m))
+          )
         ) {
           this.#sort(s);
           // (A shader may reach farther than the one before.)
@@ -1188,28 +1204,9 @@ export class World {
         if ((shone.length as i64) < k + SHONE) {
           shone.push(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0);
         }
-        // (Two lights never have one version, and an aim is as long as its object is large.)
-        const same =
-          shone[k + 7] === (light.version as f64) &&
-          shone[k] === at.x &&
-          shone[k + 1] === at.y &&
-          shone[k + 2] === at.z &&
-          shone[k + 3] === z.x &&
-          shone[k + 4] === z.y &&
-          shone[k + 5] === z.z &&
-          shone[k + 6] === (shadow as f64);
-        if (same) {
-          continue;
+        if (!stands(shone, k, at, z, shadow, light.version)) {
+          light.write(out, at, back, shadow, (many - 1) * LIGHT);
         }
-        shone[k] = at.x;
-        shone[k + 1] = at.y;
-        shone[k + 2] = at.z;
-        shone[k + 3] = z.x;
-        shone[k + 4] = z.y;
-        shone[k + 5] = z.z;
-        shone[k + 6] = shadow as f64;
-        shone[k + 7] = light.version as f64;
-        light.write(out, at, back, shadow, (many - 1) * LIGHT);
       }
     }
     out.length = (many * LIGHT) as f64;
@@ -1217,42 +1214,4 @@ export class World {
     shone.length = (many * SHONE) as f64;
     this.lightVersion += 1;
   }
-}
-
-/** The larger of two sizes, whatever their signs; NaN if the second is. */
-function larger(a: f32, b: f32): f32 {
-  const [x, y] = [a < 0.0 ? -a : a, b < 0.0 ? -b : b];
-  return x > y ? x : y;
-}
-
-/** The most a matrix can stretch anything: exact when its axes are at right angles, else a little more. */
-function stretchOf(m: readonly f32[], o: i64): f32 {
-  const [ax, ay, az] = [m[o], m[o + 4], m[o + 8]];
-  const [bx, by, bz] = [m[o + 1], m[o + 5], m[o + 9]];
-  const [cx, cy, cz] = [m[o + 2], m[o + 6], m[o + 10]];
-  const ab = Math.abs((ax * bx + ay * by + az * bz) as f64);
-  const ac = Math.abs((ax * cx + ay * cy + az * cz) as f64);
-  const bc = Math.abs((bx * cx + by * cy + bz * cz) as f64);
-  const a = (ax * ax + ay * ay + az * az) as f64 + ab + ac;
-  const b = (bx * bx + by * by + bz * bz) as f64 + ab + bc;
-  const c = (cx * cx + cy * cy + cz * cz) as f64 + ac + bc;
-  return Math.sqrt(Math.max(a, b, c)) as f32;
-}
-
-let plainOne: Material | null = null;
-
-/** What an object without a material has: shared by all worlds, so nobody gets hold of it. */
-function plain(): Material {
-  const have = plainOne;
-  if (have !== null) {
-    return have;
-  }
-  const made = new Material();
-  plainOne = made;
-  return made;
-}
-
-@inline("always")
-function row(x: f32, y: f32, z: f32, w: f32): f32x4 {
-  return f32x4.splat(x).withLane(1, y).withLane(2, z).withLane(3, w);
 }

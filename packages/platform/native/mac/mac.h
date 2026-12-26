@@ -64,6 +64,7 @@ struct vui_window {
   CADisplayLink *link;
   double asked_at;  // when a frame was asked for (CACurrentMediaTime); see `watch`
   int watched;
+  int unseen; // its last frame came while macOS showed it to nobody: there was nothing to draw to
   int resizing;
   // Down, as the program was told: keys by the OS's code, mouse buttons by number (input.m).
   uint8_t keys[256], buttons[VUI_BUTTONS];
@@ -156,5 +157,8 @@ void vui_pads_stop(void);
 int32_t vui_mods(NSEventModifierFlags flags);
 int32_t vui_key_of(unsigned short code);
 unsigned short vui_code_of(int32_t key); // the first that gives it; 0xFFFF: none
+// prints.m: what the user's layout has on a key, alone and with Shift, as a VUI_KEY tells it; and what another one has.
+void vui_key_prints(unsigned short code, uint32_t prints[2]);
+void vui_layout_prints(const void *layout, unsigned short code, uint32_t prints[2]);
 
 #endif

@@ -1,0 +1,738 @@
+// lsp (internal): `Session`, all that an editor may ask a language server.
+
+import { AbortError } from "velt/task";
+import {
+  codeActionsAside,
+  codeLensesAside,
+  completionAside,
+  documentSymbolsAside,
+  foldingAside,
+  inlayHintsAside,
+  locationsAside,
+  workspaceEditAside,
+  workspaceSymbolsAside,
+} from "./aside";
+import { Triggers } from "./abilities";
+import { TextChange } from "./documents";
+import { LspError } from "./errors";
+import { Lifecycle } from "./lifecycle";
+import { FileChange, SessionOptions, SessionState, Watch } from "./options";
+import { codeActionOf, codeLensOf } from "./read/action";
+import { completionItemOf, signatureHelpOf } from "./read/completion";
+import { colorsOf, colorTextsOf, inlayHintOf, linkOf, linksOf } from "./read/decoration";
+import { pulledDiagnostics } from "./pull";
+import { highlightsOf, linkedOf, selectionsOf, targetsOf } from "./read/place";
+import { editsOf, hoverOf, renamePlaceOf } from "./read/text";
+import { filesJson } from "./talk";
+import { CodeAction, CodeLens, Command, Diagnostic } from "./types/action";
+import {
+  CompletionContext,
+  CompletionItem,
+  CompletionList,
+  SignatureContext,
+  SignatureHelp,
+} from "./types/completion";
+import {
+  Color,
+  ColorText,
+  DocumentColor,
+  DocumentLink,
+  InlayHint,
+  SemanticLegend,
+  SemanticToken,
+} from "./types/decoration";
+import {
+  FoldingRange,
+  Highlight,
+  LinkedRanges,
+  Location,
+  Position,
+  Range,
+  Target,
+} from "./types/place";
+import { DocumentSymbol, WorkspaceSymbol } from "./types/symbol";
+import { Hover, RenamePlace, TextEdit, WorkspaceEdit } from "./types/text";
+import { allTokens, tokensIn } from "./tokens";
+import { Units } from "./units";
+import {
+  actionParams,
+  commandParams,
+  completionParams,
+  fileParams,
+  placeParams,
+  positionJson,
+  rangeParams,
+  signatureParams,
+} from "./write";
+
+/** How the user lays out code. */
+export type FormattingOptions = {
+  readonly tabSize: i64;
+  readonly insertSpaces: bool;
+  readonly trimTrailingWhitespace?: bool;
+  readonly insertFinalNewline?: bool;
+  readonly trimFinalNewlines?: bool;
+};
+
+type Signal = AbortSignal | null;
+
+/**
+ * A language server and the documents that are open in it.
+ *
+ * ```ts
+ * const session = new Session({
+ *   server: { program: "velt", args: ["lsp"] },
+ *   folders: [{ uri: pathToUri("/work/app"), name: "app" }],
+ *   onPublished: ({ uri, diagnostics }) => show(uri, diagnostics),
+ * });
+ * session.start();
+ * session.open(uri, "velt", () => editor.text);
+ * session.change(uri, [{ range, text: "x" }]);            // after each change of the text
+ * const list = await session.completion(uri, position, { trigger: "invoked" }, stop.signal);
+ * await session.stop();
+ * ```
+ *
+ * All of it belongs to the thread that it was made on; what takes long is done on others.
+ *
+ * Each question:
+ * - waits while the server is starting, and lets it hear of all changes first;
+ * - gives nothing (an empty list, or null) when the server has no such ability (`can`), and doesn't ask it then;
+ * - throws `LspError`, whose `reason` says why, or the `AbortError` of the signal it was given: then the server is told as well;
+ * - throws the reason "stale" when the document has changed before the answer came, as its places are wrong then. An editor asks
+ *   again, or lets it be. `completion`, `signatureHelp`, `hover` and what leads to other places (`definition` and its like,
+ *   `references`, `workspaceSymbols`) are given all the same: they are about the word that was asked about, and stay of use as
+ *   more is typed. A `CompletionList` says its version.
+ */
+export class Session {
+  readonly #life: Lifecycle;
+
+  constructor(options: SessionOptions) {
+    this.#life = new Lifecycle(options);
+  }
+
+  get state(): SessionState {
+    return this.#life.state;
+  }
+
+  /** What `character` of all positions counts, here and back: UTF-16, or what was agreed on (`SessionOptions.units`). */
+  get units(): Units {
+    return this.#life.abilities.units;
+  }
+
+  /** What the server said it can do, as it said it; null before it is ready. */
+  get capabilities(): JsonValue | null {
+    return this.#life.abilities.said;
+  }
+
+  /** The characters after which the server wants to be asked. */
+  get triggers(): Triggers {
+    return this.#life.abilities.triggers;
+  }
+
+  /** What the numbers in a `SemanticToken` mean. */
+  get legend(): SemanticLegend {
+    return this.#life.abilities.legend;
+  }
+
+  /** The files that the server wants to hear of (`filesChanged`). */
+  get watches(): Watch[] {
+    return this.#life.watches;
+  }
+
+  /** The system's number of the server's program; null: none runs, or it isn't one. */
+  get pid(): i64 | null {
+    return this.#life.pid;
+  }
+
+  /** The last 8 KB that the server wrote to its error output, which is where most of them complain. */
+  get stderr(): string {
+    return this.#life.stderr;
+  }
+
+  /** Whether the server answers this method, such as "textDocument/hover", for a document or at all. */
+  can(method: string, uri: string = ""): bool {
+    return this.#life.about(method, uri) !== null;
+  }
+
+  /**
+   * Starts the server; `onState` and `ready` say what comes of it. Nothing happens when it is running already. It runs until
+   * `stop`: a program whose server isn't stopped doesn't end.
+   */
+  start(): void {
+    this.#life.start();
+  }
+
+  /** Resolves once the server is ready (true), or won't be (false). */
+  ready(): Promise<bool> {
+    return this.#life.ready();
+  }
+
+  /**
+   * Ends the server: it is asked to, and if it takes longer than `stopTimeout` it is made to. Resolves once it is gone; the
+   * documents stay open here, so the next server hears of them.
+   */
+  stop(): Promise<void> {
+    return this.#life.stop();
+  }
+
+  /** Ends the server and starts another. */
+  async restart(): Promise<void> {
+    await this.stop();
+    this.start();
+  }
+
+  /**
+   * Opens a text: the server hears of it now, or once it is ready, and so does each later one. `text` gives the text as it is when
+   * it is called: only then is it made. It is called on this thread, also after changes. `language` is the protocol's name of
+   * the language, such as "velt" or "typescript".
+   */
+  open(uri: string, language: string, text: () => string): void {
+    this.#life.documents.open(uri, language, text);
+  }
+
+  /**
+   * To be called after each change of an open text; gives its new version. The server hears of all changes since the last time
+   * together: before the next question, or `changeDelay` after the first. One that only takes whole texts gets the text then.
+   */
+  change(uri: string, changes: readonly TextChange[]): i64 {
+    return this.#life.documents.change(uri, changes);
+  }
+
+  /** The text is in its file now. */
+  saved(uri: string): void {
+    this.#life.documents.saved(uri);
+  }
+
+  close(uri: string): void {
+    this.#life.documents.close(uri);
+  }
+
+  /** The version of an open text, which began at 1; null: it isn't open. */
+  version(uri: string): i64 | null {
+    return this.#life.documents.get(uri)?.version ?? null;
+  }
+
+  /** Tells the server of all changes now. */
+  flush(): void {
+    this.#life.documents.flush();
+  }
+
+  /** Tells the server of files that changed by other hands, those among them that it asked for (`watches`). */
+  filesChanged(changes: readonly FileChange[]): void {
+    this.tell("workspace/didChangeWatchedFiles", filesJson(changes));
+  }
+
+  /** The app's settings changed; `settings` are they, for servers that don't ask for them. */
+  configurationChanged(settings: JsonValue): void {
+    const params = JsonValue.object();
+    params.set("settings", settings);
+    this.tell("workspace/didChangeConfiguration", params);
+  }
+
+  /** Tells the server something that needs no answer, such as what this server alone knows. Nothing happens while it isn't ready. */
+  tell(method: string, params: JsonValue | null): void {
+    this.#life.tell(method, params);
+  }
+
+  /** Asks the server something that there is no call for here. It isn't looked at whether the server can. */
+  async request(
+    method: string,
+    params: JsonValue | null,
+    signal: Signal = null,
+  ): Promise<JsonValue | null> throws LspError | AbortError {
+    return await this.#life.request(method, params, signal);
+  }
+
+  /** What can be typed at a place. */
+  async completion(
+    uri: string,
+    at: Position,
+    context: CompletionContext = { trigger: "invoked" },
+    signal: Signal = null,
+  ): Promise<CompletionList> throws LspError | AbortError {
+    const params = completionParams(uri, at, context);
+    const told = await this.#life.ask("textDocument/completion", params, uri, signal);
+    return told === null
+      ? { items: [], incomplete: false, version: this.version(uri) ?? 0 }
+      : await completionAside(told.value, told.size, told.version);
+  }
+
+  /** The item with what the server left out of the list, such as its documentation: for the one that is chosen or looked at. */
+  async resolveCompletion(
+    item: CompletionItem,
+    signal: Signal = null,
+  ): Promise<CompletionItem> throws LspError | AbortError {
+    const more = await this.#resolved(
+      "completionItem/resolve",
+      "textDocument/completion",
+      item.raw.value,
+      signal,
+    );
+    return (more === null ? null : completionItemOf(more)) ?? item;
+  }
+
+  /** What the server makes of a thing it gave; null: it has no more to say. */
+  async #resolved(
+    method: string,
+    able: string,
+    raw: JsonValue,
+    signal: Signal,
+  ): Promise<JsonValue | null> throws LspError | AbortError {
+    const told = await this.#life.ask(method, raw, "", signal, able, "resolveProvider");
+    return told === null ? null : told.value;
+  }
+
+  async hover(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<Hover | null> throws LspError | AbortError {
+    const told = await this.#life.ask("textDocument/hover", placeParams(uri, at), uri, signal);
+    return told === null ? null : hoverOf(told.value);
+  }
+
+  /** The function whose arguments are being typed. */
+  async signatureHelp(
+    uri: string,
+    at: Position,
+    context: SignatureContext = { trigger: "invoked" },
+    signal: Signal = null,
+  ): Promise<SignatureHelp | null> throws LspError | AbortError {
+    const params = signatureParams(uri, at, context);
+    const told = await this.#life.ask("textDocument/signatureHelp", params, uri, signal);
+    return told === null ? null : signatureHelpOf(told.value);
+  }
+
+  async #targets(
+    method: string,
+    uri: string,
+    at: Position,
+    signal: Signal,
+  ): Promise<Target[]> throws LspError | AbortError {
+    const told = await this.#life.ask(method, placeParams(uri, at), uri, signal);
+    return told === null ? [] : targetsOf(told.value);
+  }
+
+  async definition(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<Target[]> throws LspError | AbortError {
+    return await this.#targets("textDocument/definition", uri, at, signal);
+  }
+
+  async declaration(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<Target[]> throws LspError | AbortError {
+    return await this.#targets("textDocument/declaration", uri, at, signal);
+  }
+
+  async typeDefinition(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<Target[]> throws LspError | AbortError {
+    return await this.#targets("textDocument/typeDefinition", uri, at, signal);
+  }
+
+  async implementation(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<Target[]> throws LspError | AbortError {
+    return await this.#targets("textDocument/implementation", uri, at, signal);
+  }
+
+  /** All places where what is there is used, in the whole project. */
+  async references(
+    uri: string,
+    at: Position,
+    withDeclaration: bool = true,
+    signal: Signal = null,
+  ): Promise<Location[]> throws LspError | AbortError {
+    const params = placeParams(uri, at);
+    const context = JsonValue.object();
+    context.set("includeDeclaration", JsonValue.of(withDeclaration));
+    params.set("context", context);
+    const told = await this.#life.ask("textDocument/references", params, uri, signal);
+    return told === null ? [] : await locationsAside(told.value, told.size);
+  }
+
+  /** The same in this document alone, to be marked. */
+  async highlights(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<Highlight[]> throws LspError | AbortError {
+    const told = await this.#life.ask(
+      "textDocument/documentHighlight",
+      placeParams(uri, at),
+      uri,
+      signal,
+    );
+    if (told === null) {
+      return [];
+    }
+    this.#life.fresh(told);
+    return highlightsOf(told.value);
+  }
+
+  async documentSymbols(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<DocumentSymbol[]> throws LspError | AbortError {
+    const told = await this.#life.ask("textDocument/documentSymbol", fileParams(uri), uri, signal);
+    if (told === null) {
+      return [];
+    }
+    const all = await documentSymbolsAside(told.value, told.size);
+    this.#life.fresh(told);
+    return all;
+  }
+
+  /** Names in the whole project that fit what is typed. */
+  async workspaceSymbols(
+    query: string,
+    signal: Signal = null,
+  ): Promise<WorkspaceSymbol[]> throws LspError | AbortError {
+    const params = JsonValue.object();
+    params.set("query", JsonValue.of(query));
+    const told = await this.#life.ask("workspace/symbol", params, "", signal);
+    return told === null ? [] : await workspaceSymbolsAside(told.value, told.size);
+  }
+
+  /** What can be done about a range. `diagnostics`: what is wrong there, as it was published. `only`: these kinds alone. */
+  async codeActions(
+    uri: string,
+    range: Range,
+    diagnostics: readonly Diagnostic[] = [],
+    only: readonly string[] = [],
+    signal: Signal = null,
+  ): Promise<CodeAction[]> throws LspError | AbortError {
+    const params = actionParams(uri, range, diagnostics, only);
+    const told = await this.#life.ask("textDocument/codeAction", params, uri, signal);
+    if (told === null) {
+      return [];
+    }
+    const all = await codeActionsAside(told.value, told.size);
+    this.#life.fresh(told);
+    return all;
+  }
+
+  /** The action with its edit, if it had none. */
+  async resolveCodeAction(
+    action: CodeAction,
+    signal: Signal = null,
+  ): Promise<CodeAction> throws LspError | AbortError {
+    const more = await this.#resolved(
+      "codeAction/resolve",
+      "textDocument/codeAction",
+      action.raw.value,
+      signal,
+    );
+    return (more === null ? null : codeActionOf(more)) ?? action;
+  }
+
+  /** Has the server do something. What it changes comes by `applyEdit`; what it gives is its own affair, and mostly null. */
+  async execute(
+    command: Command,
+    signal: Signal = null,
+  ): Promise<JsonValue | null> throws LspError | AbortError {
+    const params = commandParams(command);
+    const told = await this.#life.ask("workspace/executeCommand", params, "", signal);
+    return told === null ? null : told.value;
+  }
+
+  async codeLenses(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<CodeLens[]> throws LspError | AbortError {
+    const told = await this.#life.ask("textDocument/codeLens", fileParams(uri), uri, signal);
+    if (told === null) {
+      return [];
+    }
+    const all = await codeLensesAside(told.value, told.size);
+    this.#life.fresh(told);
+    return all;
+  }
+
+  /** The lens with its command, if it had none: for those that are seen. */
+  async resolveCodeLens(
+    lens: CodeLens,
+    signal: Signal = null,
+  ): Promise<CodeLens> throws LspError | AbortError {
+    const more = await this.#resolved(
+      "codeLens/resolve",
+      "textDocument/codeLens",
+      lens.raw.value,
+      signal,
+    );
+    return (more === null ? null : codeLensOf(more)) ?? lens;
+  }
+
+  /** What lays out a document, a range of it, or what was just typed. All ranges are of the text as it is. */
+  async formatting(
+    uri: string,
+    options: FormattingOptions,
+    signal: Signal = null,
+  ): Promise<TextEdit[]> throws LspError | AbortError {
+    return await this.#edits("textDocument/formatting", fileParams(uri), uri, options, signal);
+  }
+
+  async rangeFormatting(
+    uri: string,
+    range: Range,
+    options: FormattingOptions,
+    signal: Signal = null,
+  ): Promise<TextEdit[]> throws LspError | AbortError {
+    return await this.#edits(
+      "textDocument/rangeFormatting",
+      rangeParams(uri, range),
+      uri,
+      options,
+      signal,
+    );
+  }
+
+  /** After `character`, one of `triggers.formatting`, was typed: `at` is behind it. */
+  async onTypeFormatting(
+    uri: string,
+    at: Position,
+    character: string,
+    options: FormattingOptions,
+    signal: Signal = null,
+  ): Promise<TextEdit[]> throws LspError | AbortError {
+    const params = placeParams(uri, at);
+    params.set("ch", JsonValue.of(character));
+    return await this.#edits("textDocument/onTypeFormatting", params, uri, options, signal);
+  }
+
+  async #edits(
+    method: string,
+    params: JsonValue,
+    uri: string,
+    options: FormattingOptions,
+    signal: Signal,
+  ): Promise<TextEdit[]> throws LspError | AbortError {
+    params.set("options", JsonValue.from(options));
+    const told = await this.#life.ask(method, params, uri, signal);
+    if (told === null) {
+      return [];
+    }
+    this.#life.fresh(told);
+    return editsOf(told.value);
+  }
+
+  /** What of a document would be renamed; null: nothing there can be. A server that doesn't say so is taken to agree. */
+  async prepareRename(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<RenamePlace | null> throws LspError | AbortError {
+    const told = await this.#life.ask(
+      "textDocument/prepareRename",
+      placeParams(uri, at),
+      uri,
+      signal,
+      "textDocument/rename",
+      "prepareProvider",
+    );
+    if (told === null) {
+      return this.can("textDocument/rename", uri) ? { range: null, name: null } : null;
+    }
+    this.#life.fresh(told);
+    return renamePlaceOf(told.value);
+  }
+
+  /**
+   * What gives a thing another name, in all files; null: there is nothing to rename. A name that can't be is an `LspError` whose
+   * message says why.
+   */
+  async rename(
+    uri: string,
+    at: Position,
+    name: string,
+    signal: Signal = null,
+  ): Promise<WorkspaceEdit | null> throws LspError | AbortError {
+    const params = placeParams(uri, at);
+    params.set("newName", JsonValue.of(name));
+    const told = await this.#life.ask("textDocument/rename", params, uri, signal);
+    if (told === null) {
+      return null;
+    }
+    const edit = await workspaceEditAside(told.value, told.size);
+    this.#life.fresh(told);
+    return edit;
+  }
+
+  async foldingRanges(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<FoldingRange[]> throws LspError | AbortError {
+    const told = await this.#life.ask("textDocument/foldingRange", fileParams(uri), uri, signal);
+    if (told === null) {
+      return [];
+    }
+    const all = await foldingAside(told.value, told.size);
+    this.#life.fresh(told);
+    return all;
+  }
+
+  /** For each place the ranges around it, from the smallest on: a word, its expression, its statement. */
+  async selectionRanges(
+    uri: string,
+    at: readonly Position[],
+    signal: Signal = null,
+  ): Promise<Range[][]> throws LspError | AbortError {
+    const params = fileParams(uri);
+    const places = JsonValue.array();
+    for (const one of at) {
+      places.push(positionJson(one));
+    }
+    params.set("positions", places);
+    const told = await this.#life.ask("textDocument/selectionRange", params, uri, signal);
+    if (told === null) {
+      return [];
+    }
+    this.#life.fresh(told);
+    return selectionsOf(told.value);
+  }
+
+  /**
+   * The colours of a whole document: `legend` says what the numbers mean. Where the server can, only what has changed since the
+   * last time goes over the wire.
+   */
+  async semanticTokens(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<SemanticToken[]> throws LspError | AbortError {
+    return await allTokens(this.#life, uri, signal);
+  }
+
+  /** The same for a part of a document: for what is seen of a long one first. */
+  async semanticTokensIn(
+    uri: string,
+    range: Range,
+    signal: Signal = null,
+  ): Promise<SemanticToken[]> throws LspError | AbortError {
+    return await tokensIn(this.#life, uri, range, signal);
+  }
+
+  async inlayHints(
+    uri: string,
+    range: Range,
+    signal: Signal = null,
+  ): Promise<InlayHint[]> throws LspError | AbortError {
+    const told = await this.#life.ask(
+      "textDocument/inlayHint",
+      rangeParams(uri, range),
+      uri,
+      signal,
+    );
+    if (told === null) {
+      return [];
+    }
+    const all = await inlayHintsAside(told.value, told.size);
+    this.#life.fresh(told);
+    return all;
+  }
+
+  /** The hint with its tooltip, its edits and where its parts lead to. */
+  async resolveInlayHint(
+    hint: InlayHint,
+    signal: Signal = null,
+  ): Promise<InlayHint> throws LspError | AbortError {
+    const more = await this.#resolved(
+      "inlayHint/resolve",
+      "textDocument/inlayHint",
+      hint.raw.value,
+      signal,
+    );
+    return (more === null ? null : inlayHintOf(more)) ?? hint;
+  }
+
+  async documentLinks(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<DocumentLink[]> throws LspError | AbortError {
+    const told = await this.#life.ask("textDocument/documentLink", fileParams(uri), uri, signal);
+    if (told === null) {
+      return [];
+    }
+    this.#life.fresh(told);
+    return linksOf(told.value);
+  }
+
+  /** The link with its target, if it had none. */
+  async resolveLink(
+    link: DocumentLink,
+    signal: Signal = null,
+  ): Promise<DocumentLink> throws LspError | AbortError {
+    const more = await this.#resolved(
+      "documentLink/resolve",
+      "textDocument/documentLink",
+      link.raw.value,
+      signal,
+    );
+    return (more === null ? null : linkOf(more)) ?? link;
+  }
+
+  async documentColors(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<DocumentColor[]> throws LspError | AbortError {
+    const told = await this.#life.ask("textDocument/documentColor", fileParams(uri), uri, signal);
+    if (told === null) {
+      return [];
+    }
+    this.#life.fresh(told);
+    return colorsOf(told.value);
+  }
+
+  /** The ways to write a colour in place of `range`. */
+  async colorTexts(
+    uri: string,
+    range: Range,
+    color: Color,
+    signal: Signal = null,
+  ): Promise<ColorText[]> throws LspError | AbortError {
+    const params = rangeParams(uri, range);
+    params.set("color", JsonValue.from(color));
+    const able = "textDocument/documentColor";
+    const told = await this.#life.ask("textDocument/colorPresentation", params, uri, signal, able);
+    if (told === null) {
+      return [];
+    }
+    this.#life.fresh(told);
+    return colorTextsOf(told.value);
+  }
+
+  /** The places that change along with the one at `at`. */
+  async linkedRanges(
+    uri: string,
+    at: Position,
+    signal: Signal = null,
+  ): Promise<LinkedRanges | null> throws LspError | AbortError {
+    const told = await this.#life.ask(
+      "textDocument/linkedEditingRange",
+      placeParams(uri, at),
+      uri,
+      signal,
+    );
+    if (told === null) {
+      return null;
+    }
+    this.#life.fresh(told);
+    return linkedOf(told.value);
+  }
+
+  /** What is wrong in a document, from a server that wants to be asked. Others tell it by themselves (`onPublished`). */
+  async diagnostics(
+    uri: string,
+    signal: Signal = null,
+  ): Promise<Diagnostic[]> throws LspError | AbortError {
+    return await pulledDiagnostics(this.#life, uri, signal);
+  }
+}

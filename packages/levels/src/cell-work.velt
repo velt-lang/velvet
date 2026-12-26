@@ -1,0 +1,428 @@
+// levels (internal): `CellMaker` and `CellLeaver`, which make one cell of a large level and let it go, one slice a call.
+
+import { Cell } from "./cells";
+import { Crops, Rows, Spread } from "./crop";
+import { Keeper } from "./keeper";
+import { attempt, Kind, Made } from "./kind";
+import { LeftOut } from "./left-out";
+import { Line } from "./line";
+import { Placed } from "./placed";
+import { Places, Stand } from "./placing";
+import { Shared } from "./shared";
+import { Wants } from "./wants";
+import { Wrong, Wrongs } from "./wrong";
+
+/** What a cell has of what a line sows at one depth: of each kind which places. */
+export type SownPart = {
+  readonly line: Line;
+  readonly spread: Spread;
+  readonly depth: i64;
+  readonly at: Map<string, i64[]>;
+};
+
+/** What of a cell is in something that stands once for all cells. */
+export type Share = {
+  readonly key: string;
+  readonly kind: string;
+  stands: readonly Stand[];
+  rows: readonly Rows[];
+  /** Another list when all of it was made anew. */
+  numbers: readonly i64[];
+  /** What is sown of it counts among what is there: from when it is whole. */
+  counted: bool;
+};
+
+/** What a slice of work says: there is more to do; it is through; or it did nothing, as another cell's work has to go first. */
+export type Said = "more" | "through" | "waits";
+
+/** What a cell has, in the order it was made: things of its own, or a share. */
+export type Step = {
+  readonly made: Made | null;
+  readonly share: Share | null;
+  /** What is sown of `made`, and of which kind. */
+  readonly rows: readonly (Rows & { readonly kind: string })[];
+};
+
+/** Something that waits for what it needs, or with what it hangs on: then without `names`. */
+export type Late = {
+  readonly depth: i64;
+  readonly line: Line | null;
+  readonly sown: SownPart | null;
+  readonly names: (readonly string[]) | null;
+};
+
+/** One thing that stands there: with what it was made, its number in that, and its line. */
+export type Standing = { readonly made: Made; readonly i: i64; readonly line: Line };
+
+/** What a cell has only while somebody is near. */
+export class Near {
+  readonly steps: Step[] = [];
+  /** Of a shipped level: where its lines are, worked out when it was built. */
+  readonly given: Map<string, Stand> = new Map();
+  /** Of a shipped level: the values of its lines as JSON. They are read as each is made, so that a full cell doesn't stop a picture. */
+  readonly values: Map<string, string> = new Map();
+  /** What of it couldn't be made yet, those before others that hang on them. */
+  late: Late[] = [];
+  /** What stands there for some of those, by their ids. It is among `steps` too. */
+  readonly meanwhile: Map<string, Made> = new Map();
+  /** What its things need, once that is `asked` for. */
+  readonly names: Set<string> = new Set();
+  asked: bool = false;
+  /** How many of its lines have said it. */
+  looked: i64 = 0;
+}
+
+/** A cell with what stands of it. A large world has a hundred thousand of them, and somebody is near a hundred: the others are small. */
+export class Plot {
+  readonly cell: Cell;
+  sown: SownPart[] = [];
+  /** The land that has to be there before it; and of land, how many cells that need it aren't away. */
+  readonly lands: Plot[] = [];
+  needed: i64 = 0;
+  /** Of a shipped level: where in the file it is, and its sum. */
+  at: i64 = 0;
+  length: i64 = 0;
+  sum: u64 = 0;
+  /** Of a shipped level: which cell each thing is in, of all that are in memory. It is one table for all cells. */
+  owners: Map<string, Plot> | null = null;
+  /** Whether it is known what is in it; of a shipped level only while it is near. */
+  loaded: "no" | "asked" | "yes" | "failed" = "yes";
+  /** While the level is followed: older cells with some of its things, that have to be gone first; and whether it is one of these. */
+  after: (readonly Plot[]) | null = null;
+  over: bool = false;
+  state: "away" | "coming" | "whole" | "going" = "away";
+  /** Whether somebody is near enough. */
+  wanted: bool = false;
+  #near: Near | null = null;
+
+  constructor(cell: Cell) {
+    this.cell = cell;
+  }
+
+  /** What it has while somebody is near. Whoever looks at all cells asks `far` first. */
+  get now(): Near {
+    const near = this.#near ?? new Near();
+    this.#near = near;
+    return near;
+  }
+
+  /** Whether it has nothing of that. */
+  get far(): bool {
+    return this.#near == null;
+  }
+
+  /** Nobody is near any more. */
+  leave(): void {
+    this.#near = null;
+  }
+
+  /** All that belongs into it stands there. */
+  get whole(): bool {
+    return this.state === "whole" && (this.far || this.now.late.length === 0);
+  }
+}
+
+/** What all cells of a level work with. */
+export class Ways<G> {
+  readonly game: G;
+  /** In the order in which they are made. */
+  readonly kinds: readonly Kind<G>[];
+  readonly places: Places;
+  readonly slices: i64;
+  readonly shared: Map<string, Shared> = new Map();
+  /** What each of these has of each cell. */
+  readonly shares: Map<string, Share[]> = new Map();
+  /** How many sown things are there. */
+  sown: i64 = 0;
+  /** The ids of all things that others hang on. */
+  #parents: Set<string>;
+  /** What is there and whole, by the ids of its lines. */
+  readonly byId: Map<string, Placed> = new Map();
+  readonly #tell: (wrong: Wrong) => void;
+  /** Null: nobody fetches anything, and each kind does it by itself. */
+  readonly wants: Wants | null;
+  /** Null while a level is shipped: nothing has happened in it. */
+  readonly keeper: Keeper<G> | null;
+
+  constructor(
+    game: G,
+    kinds: readonly Kind<G>[],
+    places: Places,
+    slices: i64,
+    parents: Set<string>,
+    tell: (wrong: Wrong) => void,
+    wants: Wants | null = null,
+    keeper: Keeper<G> | null = null,
+  ) {
+    [this.wants, this.keeper] = [wants, keeper];
+    this.#parents = parents;
+    [this.game, this.kinds] = [game, kinds];
+    [this.places, this.slices, this.#tell] = [places, slices, tell];
+  }
+
+  sharedBy(key: string): Shared {
+    const known = this.shared.get(key);
+    if (known != null) {
+      return known;
+    }
+    const fresh = new Shared();
+    this.shared.set(key, fresh);
+    return fresh;
+  }
+
+  tell(wrong: Wrongs): void {
+    wrong.list.forEach((w) => this.#tell(w));
+  }
+
+  get parents(): ReadonlySet<string> {
+    return this.#parents;
+  }
+
+  /** While the level is followed: others hang on these now. */
+  become(parents: Set<string>): void {
+    this.#parents = parents;
+  }
+
+  /** Something hangs on the thing `id`. */
+  carry(id: string): void {
+    this.#parents.add(id);
+  }
+
+  /** Whether something hangs on `line`. */
+  carries(line: Line): bool {
+    return this.#parents.has(line.id);
+  }
+
+  /** `line` of `plot` with what it says. */
+  full(plot: Plot, line: Line): Line {
+    const text = plot.now.values.get(line.id);
+    return text == null ? line : { ...line, json: JSON.parseValue(text) };
+  }
+
+  /** Whether what `line` hangs on is there. */
+  holds(line: Line): bool {
+    return line.parent == null || this.byId.has(line.parent);
+  }
+
+  /** Each thing of `step` that has a line, with what stands for it and its number there. */
+  standing(step: Step): Standing[] {
+    const { made, share } = step;
+    if (made != null) {
+      return [...made.stands].map(([i, { line }]) => ({ made, i, line }));
+    }
+    const all = share == null ? null : this.shared.get(share.key)?.made ?? null;
+    if (share == null || all == null || share.numbers.length < share.stands.length) {
+      return [];
+    }
+    return share.stands.map(({ line }, n) => ({ made: all, i: share.numbers[n], line }));
+  }
+
+  /** Writes into the book what the things of `step` leave behind. */
+  keep(step: Step): void {
+    if (this.keeper?.any ?? false) {
+      for (const { made, i, line } of this.standing(step)) {
+        this.keeper?.keep(made, i, line);
+      }
+    }
+  }
+
+  /** What of the kind `name` is sown needs. */
+  sownNeeds(name: string): readonly string[] {
+    try {
+      return this.kinds.find((k) => k.name === name)?.needs() ?? [];
+    } catch (_) {
+      // (Told where the level was read.)
+      return [];
+    }
+  }
+
+  /** `plot` needs these from now on: what it hasn't asked for yet is asked for. */
+  need(plot: Plot, names: readonly string[]): void {
+    for (const name of names) {
+      if (this.wants != null && !plot.now.names.has(name)) {
+        const _ = plot.now.names.add(name);
+        this.wants.take(name);
+      }
+    }
+  }
+
+  /** Whether all of these are there. */
+  has(names: readonly string[]): bool {
+    return this.wants?.has(names) ?? true;
+  }
+
+  /** Makes some things of a kind together; null, and told, when they can't be. */
+  produce(
+    kind: Kind<G>,
+    stands: readonly Stand[],
+    rows: readonly Rows[],
+    told: Wrongs,
+  ): Made | null {
+    const left = new LeftOut();
+    const crops = new Crops();
+    for (const r of rows) {
+      crops.add(new Map<string, Rows>([[kind.name, r]]));
+    }
+    const batch = kind.read(stands.map((s) => s.line), left, told);
+    const made = batch.make(this.game, { places: this.places, left, wrong: told, crops });
+    return made.length === 0 ? null : made[0];
+  }
+
+  /**
+   * Ends what stands once for all cells and makes it anew, all at once: something of it threw, so nobody knows what of it stands. `fresh`: what
+   * was to come just then. When it fails with that, all others are made anew without it, so that one bad thing takes no other cell's along,
+   * only those of its kind that come with it. When these fail as well, nothing of the kind stands any more.
+   */
+  renew(kind: Kind<G>, key: string, fresh: Share | null, told: Wrongs): void {
+    const shared = this.sharedBy(key);
+    const old = shared.made;
+    // (Else those of other cells would forget what has become of them.)
+    for (const share of old == null ? [] : this.shares.get(key) ?? []) {
+      if (share !== fresh) {
+        this.keep({ made: null, share, rows: [] });
+        const now = share.stands.map((s): Stand => ({ ...s, line: this.#asWritten(s.line) }));
+        share.stands = now;
+      }
+    }
+    shared.made = null;
+    shared.busy = false;
+    if (old != null) {
+      this.#release(old, told);
+    }
+    const all = this.shares.get(key) ?? [];
+    const made = this.#whole(kind, all, told);
+    if (made != null || all.length === 0) {
+      this.#stands(shared, all, made);
+      return;
+    }
+    const others = all.filter((s) => s !== fresh);
+    const again = others.length < all.length ? this.#whole(kind, others, told) : null;
+    const left = again == null ? [] : others;
+    for (const s of all) {
+      if (!left.includes(s)) {
+        this.count(s, false);
+        s.stands.forEach(({ line }) => {
+          const _ = this.byId.delete(line.id);
+        });
+      }
+    }
+    this.shares.set(key, left);
+    this.#stands(shared, left, again);
+  }
+
+  /** `line` with what the book says by now. (One that is gone goes in a moment.) */
+  #asWritten(line: Line): Line {
+    const own = this.keeper?.home(line.id)?.line ?? null;
+    return own == null ? line : this.keeper?.line(own) ?? line;
+  }
+
+  /** Makes what `shares` have, all slices at once; null, and nothing is left of it, when that fails. */
+  #whole(kind: Kind<G>, shares: readonly Share[], told: Wrongs): Made | null {
+    const stands = shares.flatMap((s) => s.stands);
+    const rows = shares.flatMap((s) => s.rows);
+    const made = stands.length + rows.length === 0 ? null : this.produce(kind, stands, rows, told);
+    if (
+      made == null ||
+      this.finish(new Slicing(made, "it can't be made", this.slices, (p) => p.goOn()), told)
+    ) {
+      return made;
+    }
+    this.#release(made, told);
+    return null;
+  }
+
+  #release(made: Made, told: Wrongs): void {
+    const _ = this.finish(
+      new Slicing(made, "it can't be let go", this.slices, (p) => p.release()),
+      told,
+    );
+  }
+
+  /** `made` is all that `shares` have: as `make` has them, those with lines first, then what is sown. */
+  #stands(shared: Shared, shares: readonly Share[], made: Made | null): void {
+    let line: i64 = 0;
+    let row = shares.reduce((n, s) => n + (s.stands.length as i64), 0 as i64);
+    for (const s of shares) {
+      const numbers: i64[] = [];
+      for (let i: i64 = 0; i < s.stands.length; i++) {
+        numbers.push(line);
+        line++;
+      }
+      for (let i: i64 = 0; i < sownIn(s.rows); i++) {
+        numbers.push(row);
+        row++;
+      }
+      s.numbers = numbers;
+      for (const { line } of s.stands) {
+        if (made != null && this.byId.has(line.id)) {
+          this.byId.set(line.id, made.placed);
+        }
+      }
+    }
+    shared.made = made;
+    shared.restart(made == null ? 0 : row);
+  }
+
+  /** What is sown of `share` is there now, or isn't any more. */
+  count(share: Share, there: bool): void {
+    if (share.counted !== there) {
+      share.counted = there;
+      this.sown += there ? sownIn(share.rows) : -sownIn(share.rows);
+    }
+  }
+
+  /** All slices at once; false when it failed. */
+  finish(work: Slicing, told: Wrongs): bool {
+    while (true) {
+      const said = work.slice(told);
+      if (said !== "more") {
+        return said === "through";
+      }
+    }
+  }
+}
+
+/** How many things `rows` have. */
+export function sownIn(rows: readonly Rows[]): i64 {
+  return rows.reduce((n, r) => n + r.at.length, 0 as i64);
+}
+
+/** Calls of `goOn` or `release` until one says that it is through. */
+export class Slicing {
+  readonly #made: Made;
+  readonly #what: string;
+  readonly #work: (placed: Placed) => bool;
+  #left: i64;
+
+  constructor(made: Made, what: string, slices: i64, work: (placed: Placed) => bool) {
+    [this.#made, this.#what, this.#work] = [made, what, work];
+    this.#left = slices;
+  }
+
+  /** One of them: "more" are to come, it is "through", or it "failed", and that is told. */
+  slice(wrong: Wrongs): "more" | "through" | "failed" {
+    const { line, placed } = this.#made;
+    const work = this.#work;
+    const through = attempt(line, this.#what, wrong, () => work(placed));
+    if (through == null) {
+      return "failed";
+    }
+    if (through) {
+      return "through";
+    }
+    this.#left--;
+    if (this.#left > 0) {
+      return "more";
+    }
+    wrong.add(
+      new Wrong(
+        line.file,
+        line.line,
+        line.id,
+        "",
+        `${this.#what}: it isn't through after all its slices`,
+      ),
+    );
+    return "failed";
+  }
+}

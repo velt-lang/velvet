@@ -1,0 +1,420 @@
+// levels (internal): the form a level is shipped in: a head, which is loaded whole, and a piece for each cell, which come when they are near.
+//
+//   head    "velvlevl", version, a sum over all that follows it; the side of the cells; the kinds, each with its name and its defaults;
+//           the text files that mistakes name; what is needed; then the cells: grid, square, land or not, box, place, length and sum of its
+//           piece, and which cells of land have to be there first
+//   piece   the rounds: in each its lines (kind, where from, id, what it hangs on, place, turn, scale, its own values as JSON), then what is
+//           sown: of which line, and for each kind columns
+//
+// Places are counted from the middle of the cell's square, in 32 bits. Heights are worked out, so there is no ground in here, no rule and no
+// painted picture. Each build makes it anew, so an older version is never read. Whoever wrote a file may have meant harm: `Reader` believes
+// no count, and here each number is looked at before it is used.
+
+import { Quat, Vec3 } from "velvet-math";
+import { BytesError, Reader, sumOf, Writer } from "./bytes";
+import { Cell } from "./cells";
+import { isId } from "./file-parts";
+import { Limits } from "./limits";
+
+/** "velvlevl". */
+const MAGIC: i64 = 0x6c76656c766c6576;
+const VERSION: i64 = 1;
+/** Magic, version and sum. */
+const START: i64 = 20;
+/** Texts: of a name, and of what is needed. */
+const NAME: i64 = 1024;
+const [KINDS, CELLS]: [i64, i64] = [4096, 4_000_000];
+const FARTHEST: f64 = 1.0e9;
+/** No box goes farther out than this. */
+export const EDGE: f64 = FARTHEST * 4.0;
+
+/** One cell in the head. */
+export type HeadCell = {
+  readonly grid: i64;
+  readonly i: i64;
+  readonly k: i64;
+  readonly land: bool;
+  /** Around all that is in it: x and z of one corner, then of the other. */
+  readonly box: readonly [f64, f64, f64, f64];
+  /** Where its piece begins, how long it is, and the sum over it. */
+  readonly at: i64;
+  readonly length: i64;
+  readonly sum: u64;
+  /** Which cells have to be there first. */
+  readonly lands: readonly i64[];
+};
+
+export type Head = {
+  readonly side: f64;
+  /** Names and defaults as JSON: a game with others can't read the pieces. */
+  readonly kinds: readonly (readonly [string, string])[];
+  readonly files: readonly string[];
+  readonly needs: readonly string[];
+  readonly cells: readonly HeadCell[];
+};
+
+/** Where a thing comes from: which of the head's files, and which line. */
+export type From = {
+  readonly file: i64;
+  readonly line: i64;
+  readonly id: string;
+  readonly parent: string | null;
+};
+
+export type PieceLine = {
+  readonly from: From;
+  /** Which of the head's kinds. */
+  readonly kind: i64;
+  /** Whether something hangs on it. */
+  readonly carries: bool;
+  readonly at: Vec3;
+  readonly rotation: Quat;
+  readonly scale: f64;
+  /** Its own values, a JSON object. */
+  readonly values: string;
+};
+
+/** Sown things of one kind, as columns. */
+export type PieceRows = {
+  readonly kind: i64;
+  readonly x: readonly f64[];
+  readonly y: readonly f64[];
+  readonly z: readonly f64[];
+  readonly rotations: readonly Quat[];
+  readonly scales: readonly f64[];
+  readonly seeds: readonly i64[];
+};
+
+export type PieceSown = { readonly from: From; readonly rows: readonly PieceRows[] };
+export type PieceRound = {
+  readonly lines: readonly PieceLine[];
+  readonly sown: readonly PieceSown[];
+};
+
+/** The middle of a cell's square: its places are counted from there. */
+export function middleOf(side: f64, grid: i64, i: i64, k: i64): [f64, f64] {
+  let wide = side;
+  for (let g: i64 = 0; g < grid; g++) {
+    wide *= 2.0;
+  }
+  return [((i as f64) + 0.5) * wide, ((k as f64) + 0.5) * wide];
+}
+
+export function headBytes(head: Head): u8[] {
+  const w = new Writer();
+  w.f64(head.side);
+  w.count(head.kinds.length as i64);
+  for (const [name, defaults] of head.kinds) {
+    w.text(name);
+    w.text(defaults);
+  }
+  for (const names of [head.files, head.needs]) {
+    w.count(names.length as i64);
+    names.forEach((n) => w.text(n));
+  }
+  w.count(head.cells.length as i64);
+  for (const c of head.cells) {
+    w.count(c.grid * 2 + (c.land ? 1 : 0));
+    signed(w, c.i);
+    signed(w, c.k);
+    c.box.forEach((v) => w.f64(v));
+    w.count(c.at);
+    w.count(c.length);
+    w.whole(c.sum as i64, 8);
+    w.count(c.lands.length as i64);
+    c.lands.forEach((l) => w.count(l));
+  }
+  const out = new Writer();
+  out.whole(MAGIC, 8);
+  out.whole(VERSION, 4);
+  out.whole(sumOf(w.bytes, 0) as i64, 8);
+  return out.bytes.concat(w.bytes);
+}
+
+/** Throws a `BytesError` when these bytes are no head, or say what can't be. */
+export function headFrom(bytes: readonly u8[], limits: Limits): Head {
+  if (bytes.length > limits.bytes) {
+    throw new BytesError(`it has ${bytes.length} bytes, and ${limits.bytes} may be`);
+  }
+  const r = new Reader(bytes);
+  if (r.left < START || r.whole(8) !== MAGIC) {
+    throw new BytesError("these bytes are no shipped level");
+  }
+  const version = r.whole(4);
+  if (version !== VERSION) {
+    throw new BytesError(
+      `it is of version ${version}, and this program reads ${VERSION}: build it anew`,
+    );
+  }
+  if ((r.whole(8) as u64) !== sumOf(bytes, START)) {
+    throw new BytesError("it is damaged: its sum is another");
+  }
+  const side = r.f64();
+  if (!(side >= 1.0 && side <= 1.0e6)) {
+    throw new BytesError(`its cells are ${side} m wide`);
+  }
+  const kinds: [string, string][] = [];
+  for (let n = r.many(2, KINDS); n > 0; n--) {
+    kinds.push([r.text(NAME), r.text(limits.thing)]);
+  }
+  const names = (most: i64): string[] => {
+    const out: string[] = [];
+    for (let n = r.many(1, most); n > 0; n--) {
+      out.push(r.text(NAME));
+    }
+    return out;
+  };
+  const files = names(limits.parts * 2 + 1);
+  const needs = names(limits.things);
+  const cells: HeadCell[] = [];
+  const count = r.many(46, CELLS);
+  for (let n: i64 = 0; n < count; n++) {
+    const what = r.count(63);
+    const [grid, land] = [what / 2, what % 2 === 1];
+    const [i, k] = [signedFrom(r), signedFrom(r)];
+    const box: readonly [f64, f64, f64, f64] = [r.f64(), r.f64(), r.f64(), r.f64()];
+    if (!(box[0] <= box[2] && box[1] <= box[3] && box.every((v) => Math.abs(v) <= EDGE))) {
+      throw new BytesError(`the box of cell ${n} is none`);
+    }
+    const [at, length] = [r.count(1 << 40), r.count(limits.bytes)];
+    const sum = r.whole(8) as u64;
+    const lands: i64[] = [];
+    for (let m = r.many(1, count); m > 0; m--) {
+      const l = r.count(count - 1);
+      lands.push(l);
+    }
+    cells.push({ grid, i, k, land, box, at, length, sum, lands });
+  }
+  r.done();
+  cells.forEach((c, n) => {
+    // (Land needs none itself: so there is no ring of cells that wait for each other.)
+    if (c.lands.some((l) => !cells[l].land) || (c.land && c.lands.length > 0)) {
+      throw new BytesError(`cell ${n} waits for one that is no land, or is land and waits`);
+    }
+  });
+  return { side, kinds, files, needs, cells };
+}
+
+export function pieceBytes(rounds: readonly PieceRound[], middle: readonly [f64, f64]): u8[] {
+  const w = new Writer();
+  w.count(rounds.length as i64);
+  for (const { lines, sown } of rounds) {
+    w.count(lines.length as i64);
+    for (const l of lines) {
+      w.count(l.kind * 2 + (l.carries ? 1 : 0));
+      putFrom(w, l.from);
+      w.f32(l.at.x - middle[0]);
+      w.f32(l.at.y);
+      w.f32(l.at.z - middle[1]);
+      putTurn(w, l.rotation);
+      w.f32(l.scale);
+      w.text(l.values);
+    }
+    w.count(sown.length as i64);
+    for (const { from, rows } of sown) {
+      putFrom(w, from);
+      w.count(rows.length as i64);
+      rows.forEach((r) => putRows(w, r, middle));
+    }
+  }
+  return w.bytes;
+}
+
+/** How many files and kinds the head of a level names. */
+export type Numbers = { readonly files: i64; readonly kinds: i64 };
+
+/** Throws a `BytesError` when these bytes are no piece of a level with so many files and kinds, or say what can't be. */
+export function pieceFrom(
+  bytes: readonly u8[],
+  numbers: Numbers,
+  middle: readonly [f64, f64],
+  limits: Limits,
+): PieceRound[] {
+  const r = new Reader(bytes);
+  const rounds: PieceRound[] = [];
+  const ids = new Set<string>();
+  let room = limits.things;
+  for (let depths = r.many(2, limits.hanging + 1); depths > 0; depths--) {
+    const lines: PieceLine[] = [];
+    for (let n = r.many(30, room); n > 0; n--) {
+      const what = r.count(KINDS * 2);
+      const kind = known(what / 2, numbers);
+      const from = fromOf(r, numbers);
+      if (ids.has(from.id)) {
+        throw new BytesError(`${from.id} is there twice`);
+      }
+      ids.add(from.id);
+      const at: Vec3 = { x: r.f32() + middle[0], y: r.f32(), z: r.f32() + middle[1] };
+      const rotation = turnFrom(r);
+      lines.push({
+        from,
+        kind,
+        carries: what % 2 === 1,
+        at,
+        rotation,
+        scale: scaleOf(r.f32()),
+        values: r.text(limits.thing),
+      });
+      room--;
+    }
+    const sown: PieceSown[] = [];
+    for (let n = r.many(4, limits.things); n > 0; n--) {
+      const from = fromOf(r, numbers);
+      const rows: PieceRows[] = [];
+      for (let m = r.many(2, KINDS); m > 0; m--) {
+        const its = rowsFrom(r, numbers, middle, room);
+        room -= its.x.length as i64;
+        rows.push(its);
+      }
+      sown.push({ from, rows });
+    }
+    rounds.push({ lines, sown });
+  }
+  r.done();
+  return rounds;
+}
+
+/** `pieceFrom` of a cell; that also throws when one of its things is outside of it. */
+export function pieceOf(
+  bytes: readonly u8[],
+  side: f64,
+  numbers: Numbers,
+  c: Pick<HeadCell, "grid" | "i" | "k" | "land" | "box">,
+  limits: Limits,
+): PieceRound[] {
+  const cell = new Cell(c.grid, c.i, c.k, c.land);
+  [cell.x0, cell.z0, cell.x1, cell.z1] = [c.box[0], c.box[1], c.box[2], c.box[3]];
+  const middle = middleOf(side, c.grid, c.i, c.k);
+  const inside = (x: f64, z: f64): void => {
+    // (For what 32 bits leave out. That is more only where a thing hangs on one 1,000 km away: `ship` tells that it can't be there.)
+    if (cell.distance(x, z) > 0.1) {
+      throw new BytesError(`it has a thing at ${x}, ${z}, outside of it`);
+    }
+  };
+  const rounds = pieceFrom(bytes, numbers, middle, limits);
+  for (const { lines, sown } of rounds) {
+    lines.forEach((l) => inside(l.at.x, l.at.z));
+    sown.forEach((s) => s.rows.forEach((r) => r.x.forEach((x, i) => inside(x, r.z[i]))));
+  }
+  return rounds;
+}
+
+function putRows(w: Writer, r: PieceRows, middle: readonly [f64, f64]): void {
+  const n = r.x.length as i64;
+  w.count(r.kind);
+  w.count(n);
+  r.x.forEach((v) => w.f32(v - middle[0]));
+  r.y.forEach((v) => w.f32(v));
+  r.z.forEach((v) => w.f32(v - middle[1]));
+  // Most stand upright: then two numbers say how they are turned.
+  const upright = r.rotations.every((q) => q.x === 0.0 && q.z === 0.0);
+  w.whole(upright ? 1 : 0, 1);
+  for (const q of r.rotations) {
+    if (upright) {
+      w.part(q.y);
+      w.part(q.w);
+    } else {
+      putTurn(w, q);
+    }
+  }
+  const same = r.scales.every((s) => s === r.scales[0]);
+  w.whole(same ? 1 : 0, 1);
+  (same ? r.scales.slice(0, 1) : r.scales).forEach((s) => w.f32(s));
+  r.seeds.forEach((s) => w.count(s));
+}
+
+function rowsFrom(r: Reader, numbers: Numbers, middle: readonly [f64, f64], room: i64): PieceRows {
+  const kind = known(r.count(KINDS), numbers);
+  const n = r.many(17, room);
+  const column = (off: f64): f64[] => {
+    const out: f64[] = [];
+    for (let i: i64 = 0; i < n; i++) {
+      out.push(r.f32() + off);
+    }
+    return out;
+  };
+  const [x, y, z] = [column(middle[0]), column(0.0), column(middle[1])];
+  const upright = r.whole(1) !== 0;
+  const rotations: Quat[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    if (upright) {
+      const [turn, w] = [r.part(), r.part()];
+      rotations.push(whole({ x: 0.0, y: turn, z: 0.0, w }));
+    } else {
+      rotations.push(turnFrom(r));
+    }
+  }
+  const same = r.whole(1) !== 0 && n > 0;
+  const first = same ? scaleOf(r.f32()) : 1.0;
+  const [scales, seeds]: [f64[], i64[]] = [[], []];
+  for (let i: i64 = 0; i < n; i++) {
+    scales.push(same ? first : scaleOf(r.f32()));
+  }
+  for (let i: i64 = 0; i < n; i++) {
+    seeds.push(r.count(1 << 32));
+  }
+  return { kind, x, y, z, rotations, scales, seeds };
+}
+
+function putFrom(w: Writer, f: From): void {
+  w.count(f.file);
+  w.count(f.line);
+  w.text(f.id);
+  w.text(f.parent ?? "");
+}
+
+function fromOf(r: Reader, numbers: Numbers): From {
+  const file = r.count(numbers.files - 1);
+  const [line, id, parent] = [r.count(1 << 40), r.text(NAME), r.text(NAME)];
+  // (In a group an id has a "/" for each group it is in.)
+  if (!id.split("/").every((part) => isId(part))) {
+    throw new BytesError("it has a thing without an id");
+  }
+  return { file, line, id, parent: parent === "" ? null : parent };
+}
+
+function known(kind: i64, numbers: Numbers): i64 {
+  if (kind >= numbers.kinds) {
+    throw new BytesError(`it names kind ${kind} of ${numbers.kinds}`);
+  }
+  return kind;
+}
+
+function putTurn(w: Writer, q: Quat): void {
+  w.part(q.x);
+  w.part(q.y);
+  w.part(q.z);
+  w.part(q.w);
+}
+
+function turnFrom(r: Reader): Quat {
+  const [x, y, z, w] = [r.part(), r.part(), r.part(), r.part()];
+  return whole({ x, y, z, w });
+}
+
+/** Of length 1 again. */
+function whole(q: Quat): Quat {
+  const length = Math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  if (!(length > 0.9 && length < 1.1)) {
+    throw new BytesError("it has a turn that is none");
+  }
+  return q.normalized();
+}
+
+function scaleOf(s: f64): f64 {
+  // (In 32 bits the least and the most are a little beyond themselves.)
+  if (!(s >= 0.99 / FARTHEST && s <= FARTHEST * 1.01)) {
+    throw new BytesError(`it has a thing ${s} times as large`);
+  }
+  return s;
+}
+
+/** Small numbers of either sign are short: 0, -1, 1, -2 … as 0, 1, 2, 3 … */
+function signed(w: Writer, v: i64): void {
+  w.count(v < 0 ? -v * 2 - 1 : v * 2);
+}
+
+function signedFrom(r: Reader): i64 {
+  const v = r.count(1 << 40);
+  return v % 2 === 1 ? -(v / 2) - 1 : v / 2;
+}
