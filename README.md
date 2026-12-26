@@ -2,6 +2,19 @@
 
 Pictures of `apps/valley` as it grows. All of it is made by code: no model, no image and no sound from elsewhere.
 
+## 3. The walk
+
+What is seen every 60 metres of the way, out of the wood and around the pool. Still to come: grass, better ground, ferns in groups and off the way.
+
+![After 0 metres](valley/3-walk-000.jpg)
+![After 60 metres](valley/3-walk-060.jpg)
+![After 120 metres](valley/3-walk-120.jpg)
+![After 180 metres](valley/3-walk-180.jpg)
+![After 240 metres](valley/3-walk-240.jpg)
+![After 300 metres](valley/3-walk-300.jpg)
+![After 360 metres](valley/3-walk-360.jpg)
+![After 400 metres](valley/3-walk-400.jpg)
+
 ## 2. The stream
 
 It runs down between its stones into the evening sun.
