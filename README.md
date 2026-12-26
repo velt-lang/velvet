@@ -2,6 +2,15 @@
 
 Pictures of `apps/valley` as it grows. All of it is made by code: no model, no image and no sound from elsewhere.
 
+## 8. The lantern lights the way
+
+Smaller, and brighter near the ground; the stone it hangs from is one of the rocks now. The walk is saved: the next start goes on where one was, with the lantern where it was put.
+
+![Carried, after 30 metres](valley/8-carried-30.jpg)
+![Carried, after 300 metres](valley/8-carried-300.jpg)
+![Carried, after 360 metres](valley/8-carried-360.jpg)
+![On the far shore](valley/8-lantern.jpg)
+
 ## 7. The lantern
 
 It hangs over the water on the far shore. One takes it along, it swings with one's steps, and stands where one puts it down.
