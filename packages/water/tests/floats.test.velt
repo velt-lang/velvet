@@ -1,0 +1,428 @@
+// water: what floats lies as deep as its weight says, rights itself, comes to rest and sleeps; what is heavy sinks.
+
+import { describe, expect, it } from "velt/test";
+import { Quat, vec3, Vec3 } from "velvet-math";
+import { Body, BodyOptions, Shape, World } from "velvet-physics";
+import { Floats, FloatsOptions, Water, WaterOptions } from "../src/lib";
+
+const DT = 1.0 / 60.0;
+
+/** A lake, and a world of bodies with it. */
+class Lake {
+  readonly bodies: World;
+  readonly water: Water;
+  readonly floats: Floats;
+
+  constructor(water: WaterOptions = {}, floats: FloatsOptions = {}, threads: i64 = 1) {
+    this.bodies = new World({ threads });
+    this.water = new Water(water);
+    this.floats = new Floats(this.bodies, this.water, floats);
+  }
+
+  run(seconds: f64): void {
+    for (let i: i64 = 0; i < (Math.round(seconds / DT) as i64); i++) {
+      this.water.before(DT);
+      this.floats.before(DT);
+      this.bodies.step(DT);
+    }
+  }
+
+  add(options: BodyOptions): Body {
+    return this.bodies.add(options);
+  }
+}
+
+const near = (a: f64, b: f64, by: f64): bool => Math.abs(a - b) < by;
+
+describe("on still water", () => {
+  it("a box of half its weight floats half under, whatever its size", () => {
+    for (const size of [0.1, 1.0, 5.0]) {
+      const lake = new Lake({ at: vec3(0.0, 3.0, 0.0) });
+      const shape = Shape.box(size * 2.0, size, size * 1.5);
+      const box = lake.add({ shape, density: 500.0, position: vec3(0.0, 3.0 + size * 0.8, 0.0) });
+      lake.run(20.0);
+      expect(near(lake.bodies.position(box).y, 3.0, size * 0.01)).toBe(true);
+      expect(lake.bodies.isAwake(box)).toBe(false);
+      expect(lake.floats.count).toBe(1);
+    }
+  });
+
+  it("each lies as deep as it is heavy, also of several shapes, and what is heavier sinks", () => {
+    const lake = new Lake();
+    const at = (x: f64) => vec3(x, 0.5, 0.0);
+    const light = lake.add({ shape: Shape.box(1.0, 1.0, 1.0), density: 200.0, position: at(0.0) });
+    const heavy = lake.add({ shape: Shape.sphere(0.5), density: 1300.0, position: at(3.0) });
+    // Two logs side by side.
+    const log = Shape.capsule(0.2, 3.0);
+    const lying = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI / 2.0);
+    const raft = lake.add({ position: at(6.0) });
+    for (const x of [-0.25, 0.25]) {
+      const position = vec3(x, 0.0, 0.0);
+      lake.bodies.addCollider(raft, { shape: log, density: 500.0, position, rotation: lying });
+    }
+    lake.run(20.0);
+    expect(near(lake.bodies.position(light).y, 0.3, 0.01)).toBe(true);
+    expect(near(lake.bodies.position(raft).y, 0.0, 0.01)).toBe(true);
+    expect(lake.bodies.position(heavy).y < -20.0).toBe(true);
+    // The deeper it falls the more it is slowed: it ends at one speed.
+    const speed = lake.bodies.velocity(heavy).y;
+    lake.run(1.0);
+    expect(near(lake.bodies.velocity(heavy).y, speed, 0.01) && speed > -6.0).toBe(true);
+  });
+
+  it("a flat one rights itself, and a pole falls over", () => {
+    const lake = new Lake();
+    const upAfter = (shape: Shape, axis: Vec3, turn: f64): Vec3 => {
+      const rotation = Quat.fromAxisAngle(axis, turn);
+      const body = lake.add({ shape, density: 400.0, rotation });
+      lake.run(25.0);
+      const up = lake.bodies.rotation(body).rotate(vec3(0.0, 1.0, 0.0));
+      expect(lake.bodies.isAwake(body)).toBe(false);
+      lake.bodies.remove(body);
+      return up;
+    };
+    expect(upAfter(Shape.box(2.0, 0.3, 2.0), vec3(1.0, 0.0, 0.0), 1.2).y > 0.999).toBe(true);
+    expect(Math.abs(upAfter(Shape.box(0.3, 3.0, 0.3), vec3(1.0, 0.0, 0.0), 0.02).y) < 0.02).toBe(
+      true,
+    );
+  });
+
+  it("carries somebody: lower with a load, and tipped where it lies", () => {
+    const lake = new Lake();
+    const raft = lake.add({ shape: Shape.box(3.0, 0.4, 3.0), density: 300.0 });
+    lake.run(5.0);
+    const empty = lake.bodies.position(raft).y;
+    // 300 kg on 9 square metres: a thirtieth of a metre deeper, more or less, as it sleeps once it hardly moves.
+    const load = lake.add({
+      shape: Shape.box(0.6, 0.5, 1.0),
+      mass: 300.0,
+      position: vec3(0.0, 0.5, 0.0),
+    });
+    lake.run(8.0);
+    expect(near(empty - lake.bodies.position(raft).y, 300.0 / 9000.0, 0.01)).toBe(true);
+    lake.bodies.setPosition(load, vec3(1.0, 0.6, 0.0));
+    lake.run(3.0);
+    expect(lake.bodies.rotation(raft).rotate(vec3(1.0, 0.0, 0.0)).y < -0.02).toBe(true);
+  });
+
+  it(
+    "is woken where it lies on the dry when waves come so high, and by one end that gets wet",
+    () => {
+      const lake = new Lake({ at: vec3(0.0, -0.3, 0.0), size: [10.0, 10.0] });
+      const { bodies } = lake;
+      lake.add({
+        type: "fixed",
+        shape: Shape.box(90.0, 1.0, 90.0),
+        position: vec3(0.0, -0.5, 0.0),
+      });
+      const low = lake.add({
+        shape: Shape.box(0.4, 0.2, 0.4),
+        density: 300.0,
+        position: vec3(0.0, 0.1, 0.0),
+      });
+      // Its middle and most of it lie beside the water.
+      const long = lake.add({ position: vec3(7.0, 0.1, 0.0) });
+      for (const x of [-3.0, 0.0, 3.0]) {
+        const position = vec3(x, 0.0, 0.0);
+        bodies.addCollider(long, { shape: Shape.box(2.9, 0.2, 0.4), density: 300.0, position });
+      }
+      const both = () => `${bodies.isAwake(low)} ${bodies.isAwake(long)}`;
+      lake.run(2.0);
+      expect(both()).toBe("false false");
+      lake.water.waves.set({ height: 0.4 });
+      lake.run(DT);
+      expect(both()).toBe("false false");
+      lake.water.waves.set({ height: 1.2 });
+      lake.run(DT);
+      expect(both()).toBe("true true");
+    },
+  );
+
+  it("feels when its water is another one, and when it is gone", () => {
+    const lake = new Lake();
+    const box = lake.add({ shape: Shape.box(1.0, 1.0, 1.0), density: 500.0 });
+    lake.run(8.0);
+    const sleeps = () => !lake.bodies.isAwake(box);
+    expect(sleeps()).toBe(true);
+    lake.water.level = -0.5;
+    lake.run(10.0);
+    expect(near(lake.bodies.position(box).y, -0.5, 0.01) && sleeps()).toBe(true);
+    lake.water.waves.set({ height: 0.4 });
+    lake.run(5.0);
+    expect(sleeps()).toBe(false);
+    lake.water.waves.set({});
+    lake.run(12.0);
+    expect(near(lake.bodies.position(box).y, -0.5, 0.01) && sleeps()).toBe(true);
+    lake.floats.dispose();
+    lake.bodies.step(DT);
+    expect(sleeps()).toBe(false);
+    expect(lake.floats.count).toBe(0);
+  });
+
+  it("lifts what slept where it comes: when it rises, and when it is there all at once", () => {
+    const lake = new Lake({ at: vec3(0.0, -5.0, 0.0), size: [20.0, 20.0] });
+    const { bodies } = lake;
+    lake.add({ type: "fixed", shape: Shape.box(90.0, 1.0, 90.0), position: vec3(0.0, -0.5, 0.0) });
+    const box = (x: f64) => lake.add({
+      shape: Shape.box(1.0, 1.0, 1.0),
+      density: 500.0,
+      position: vec3(x, 0.5, 0.0),
+    });
+    const [wet, beside] = [box(0.0), box(30.0)];
+    lake.run(2.0);
+    expect(`${bodies.isAwake(wet)} ${bodies.isAwake(beside)}`).toBe("false false");
+    lake.water.level = 3.0;
+    // (Nobody else is woken for it.)
+    lake.run(DT);
+    expect(`${bodies.isAwake(wet)} ${bodies.isAwake(beside)}`).toBe("true false");
+    lake.run(12.0);
+    expect(near(bodies.position(wet).y, 3.0, 0.02)).toBe(true);
+    expect(near(bodies.position(beside).y, 0.5, 0.01) && !bodies.isAwake(beside)).toBe(true);
+    // It sinks, and comes back less high than it was.
+    lake.water.level = -5.0;
+    lake.run(5.0);
+    expect(near(bodies.position(wet).y, 0.5, 0.01) && !bodies.isAwake(wet)).toBe(true);
+    lake.water.level = 1.5;
+    lake.run(12.0);
+    expect(near(bodies.position(wet).y, 1.5, 0.02)).toBe(true);
+    // Another water, where that one slept from the start.
+    const more = new Floats(bodies, new Water({ at: vec3(30.0, 2.0, 0.0), size: [8.0, 8.0] }));
+    for (let i = 0; i < 600; i++) {
+      more.before(DT);
+      bodies.step(DT);
+    }
+    expect(near(bodies.position(beside).y, 2.0, 0.02)).toBe(true);
+  });
+
+  it("what is as light as foam lies still too, and hops nowhere", () => {
+    const kinds: [Shape, f64][] = [
+      [Shape.box(2.0, 0.05, 1.5), 20.0],
+      [Shape.box(2.0, 0.1, 1.5), 20.0],
+      [Shape.box(1.0, 0.05, 1.0), 50.0],
+      [Shape.box(1.0, 0.02, 1.0), 100.0],
+      [Shape.box(6.0, 0.02, 0.3), 20.0],
+      [Shape.sphere(0.3), 5.0],
+      [Shape.capsule(0.05, 3.0), 10.0],
+      [Shape.cylinder(0.5, 0.04), 15.0],
+    ];
+    for (const [shape, density] of kinds) {
+      const lake = new Lake();
+      const rotation = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.3).normalized(), 0.5);
+      const body = lake.add({ shape, density, rotation, position: vec3(0.0, 0.6, 0.0) });
+      lake.run(2.0);
+      let most = 0.0;
+      for (let i = 0; i < 300; i++) {
+        lake.run(DT);
+        most = Math.max(most, lake.bodies.position(body).y);
+      }
+      const done = `${most < shape.outer * 1.2 && most < 0.6} ${lake.bodies.isAwake(body)}`;
+      expect(`${shape.outer} ${done}`).toBe(`${shape.outer} true false`);
+    }
+  });
+
+  it("slows what is out on an arm, and never throws it back", () => {
+    // A heavy ball in the air of a frame, with a light float three metres away.
+    for (const fall of [-2.0, -5.0, -10.0]) {
+      const lake = new Lake({ at: vec3(0.0, -0.4, 0.0) });
+      const body = lake.add({
+        shape: Shape.sphere(0.15),
+        density: 7000.0,
+        position: vec3(0.0, 0.5, 0.0),
+        angularVelocity: vec3(0.0, 0.0, fall / 3.0),
+        gravityScale: 0.0,
+      });
+      const position = vec3(3.0, 0.0, 0.0);
+      lake.bodies.addCollider(body, { shape: Shape.sphere(0.17), density: 50.0, position });
+      let [last, wrong] = [Infinity, 0];
+      for (let i = 0; i < 120; i++) {
+        lake.run(DT);
+        const spin = lake.bodies.angularVelocity(body).length();
+        wrong += spin > last * 1.0001 ? 1 : 0;
+        last = spin;
+      }
+      expect(wrong).toBe(0);
+    }
+    // Many light shapes together take no more than one.
+    const lake = new Lake();
+    const raft = lake.add({ position: vec3(0.0, 0.0, 0.0), velocity: vec3(9.0, 0.0, 0.0) });
+    for (let i = 0; i < 24; i++) {
+      const position = vec3((i % 6) * 0.5, 0.0, Math.floor(i / 6.0) * 0.5);
+      lake.bodies.addCollider(raft, { shape: Shape.box(0.45, 0.2, 0.45), density: 15.0, position });
+    }
+    lake.bodies.setAngularVelocity(raft, vec3(0.0, 8.0, 0.0));
+    let slowest = Infinity;
+    for (let i = 0; i < 60; i++) {
+      lake.run(DT);
+      slowest = Math.min(
+        slowest,
+        lake.bodies.velocity(raft).x,
+        lake.bodies.angularVelocity(raft).y,
+      );
+    }
+    expect(slowest > -0.2).toBe(true);
+  });
+
+  it(
+    "lies as deep with a load as that is heavy, also when it is foam, and tips under one at its edge",
+    () => {
+      for (const [density, thick] of [
+        [20.0, 0.1],
+        [20.0, 0.3],
+        [200.0, 0.2],
+      ]) {
+        const lake = new Lake();
+        const plate = lake.add({ shape: Shape.box(2.0, thick, 2.0), density });
+        const load = lake.add({
+          shape: Shape.box(1.6, 0.1, 1.6),
+          mass: 100.0,
+          position: vec3(0.0, thick * 0.5 + 0.06, 0.0),
+        });
+        lake.run(12.0);
+        const deep = thick * 0.5 - lake.bodies.position(plate).y;
+        const should = (density * thick * 4.0 + 100.0) / 4000.0;
+        expect(near(deep, should, 0.004) ? "" : `${density} ${thick}: ${deep}, not ${should}`).toBe(
+          "",
+        );
+        expect(lake.bodies.isAwake(plate)).toBe(false);
+        lake.bodies.remove(load);
+        lake.bodies.wake(plate);
+        lake.run(8.0);
+        expect(
+          near(thick * 0.5 - lake.bodies.position(plate).y, density * thick / 1000.0, 0.004),
+        ).toBe(true);
+      }
+      // 30 kg of a plate of foam's 80, 60 cm from its middle: by the area's second moment it leans by 1.7 degrees.
+      const lake = new Lake();
+      const plate = lake.add({ shape: Shape.box(2.0, 0.3, 2.0), density: 20.0 });
+      lake.add({ shape: Shape.box(0.3, 0.1, 0.3), mass: 30.0, position: vec3(0.6, 0.21, 0.0) });
+      lake.run(12.0);
+      const lean = -lake.bodies.rotation(plate).rotate(vec3(1.0, 0.0, 0.0)).y;
+      const should = 30.0 * 0.6 / (1000.0 * 2.0 * 8.0 / 12.0);
+      expect(near(lean, should, 0.004) ? "" : `${lean}, not ${should}`).toBe("");
+    },
+  );
+
+  it("turns on the spot as long as nothing slows it", () => {
+    const lake = new Lake({}, { drag: 0.0 });
+    const angularVelocity = vec3(0.0, 2.0, 0.0);
+    const shape = Shape.box(1.0, 0.1, 1.0);
+    const plate = lake.add({ shape, density: 20.0, angularVelocity, angularDamping: 0.0 });
+    lake.run(2.0);
+    expect(near(lake.bodies.angularVelocity(plate).y, 2.0, 0.01)).toBe(true);
+  });
+
+  it("is slowed when it turns where it lies", () => {
+    const lake = new Lake();
+    const angularVelocity = vec3(0.0, 5.0, 0.0);
+    const box = lake.add({ shape: Shape.box(1.0, 1.0, 1.0), density: 500.0, angularVelocity });
+    lake.run(2.0);
+    expect(lake.bodies.angularVelocity(box).y < 0.5).toBe(true);
+  });
+
+  it(
+    "leaves alone what isn't in it: beside a pool, in no water, a trigger, one that is moved by hand",
+    () => {
+      const lake = new Lake({ size: [4.0, 4.0], within: (x, _z) => x < 1.0 });
+      const shape = Shape.box(0.2, 0.2, 0.2);
+      const falls = [vec3(3.0, 0.0, 0.0), vec3(1.5, 0.0, 0.0)].map(
+        (position) => lake.add({ shape, density: 100.0, position }),
+      );
+      const ghost = lake.add({ shape, trigger: true, density: 100.0 });
+      const moved = lake.add({ shape, type: "kinematic", position: vec3(-1.0, 0.0, 0.0) });
+      lake.run(1.0);
+      for (const b of [...falls, ghost]) {
+        expect(near(lake.bodies.velocity(b).y, -9.81, 0.5)).toBe(true);
+      }
+      expect(lake.bodies.position(moved).y).toBe(0.0);
+      expect(lake.floats.count).toBe(0);
+    },
+  );
+
+  it("forgets what was taken out of the world", () => {
+    const lake = new Lake();
+    const shape = Shape.box(0.5, 0.5, 0.5);
+    const all = [0.0, 2.0, 4.0].map(
+      (x) => lake.add({ shape, density: 500.0, position: vec3(x, 0.0, 0.0) }),
+    );
+    lake.run(0.5);
+    expect(lake.floats.count).toBe(3);
+    lake.bodies.remove(all[0]);
+    // (It gets the row of that one.)
+    const other = lake.add({ shape, density: 500.0, position: vec3(9.0, 0.0, 0.0) });
+    lake.run(8.0);
+    expect(lake.floats.count).toBe(3);
+    expect(near(lake.bodies.position(other).y, 0.0, 0.01)).toBe(true);
+  });
+});
+
+describe("in waves", () => {
+  it("rises and falls with them, and never sleeps", () => {
+    const lake = new Lake({ waves: { height: 1.0, length: 30.0 } });
+    const box = lake.add({ shape: Shape.box(0.6, 0.6, 0.6), density: 500.0 });
+    lake.run(10.0);
+    let [off, low, high] = [0.0, 0.0, 0.0];
+    for (let i = 0; i < 600; i++) {
+      lake.run(DT);
+      const { x, y, z } = lake.bodies.position(box);
+      off = Math.max(off, Math.abs(y - lake.water.height(x, z)));
+      [low, high] = [Math.min(low, y), Math.max(high, y)];
+    }
+    expect(off < 0.12 && high - low > 0.4).toBe(true);
+    expect(lake.bodies.isAwake(box)).toBe(true);
+  });
+
+  it("stays calm: thrown in fast, as light as foam, as thin as a sheet, in a storm", () => {
+    const lake = new Lake({ waves: { height: 4.0, length: 9.0 } });
+    const shapes = [
+      Shape.box(3.0, 0.05, 2.0),
+      Shape.sphere(0.4),
+      Shape.capsule(0.05, 4.0),
+      Shape.box(1.0, 1.0, 1.0),
+    ];
+    const all: Body[] = [];
+    for (const [i, shape] of shapes.entries()) {
+      for (const density of [20.0, 500.0]) {
+        const position = vec3(i * 8.0, 4.0, density * 0.1);
+        const velocity = vec3(30.0, -80.0, 0.0);
+        const angularVelocity = vec3(30.0, 5.0, 20.0);
+        all.push(lake.add({ shape, density, position, velocity, angularVelocity }));
+      }
+    }
+    lake.run(6.0);
+    let [fastest, farthest] = [0.0, 0.0];
+    for (let i = 0; i < 1200; i++) {
+      lake.run(DT);
+      for (const b of all) {
+        const { x, y, z } = lake.bodies.position(b);
+        fastest = Math.max(fastest, lake.bodies.velocity(b).length());
+        farthest = Math.max(farthest, Math.abs(y - lake.water.height(x, z)));
+      }
+    }
+    // (From the highest crest into the deepest trough something falls at 9, and rises out of it as fast.)
+    expect(fastest < 14.0).toBe(true);
+    // Never farther off the surface than that is from crest to trough, and half a pole's length.
+    expect(farthest < 6.0 ? "" : `${farthest}`).toBe("");
+  });
+
+  it("the same steps give the same bits, on one thread and on several", () => {
+    const end = (threads: i64): string => {
+      const lake = new Lake({ waves: { height: 0.8, length: 7.0 } }, {}, threads);
+      const shapes = [Shape.box(0.9, 0.5, 0.7), Shape.sphere(0.4), Shape.capsule(0.2, 1.0)];
+      const all: Body[] = [];
+      for (let i: i64 = 0; i < 60; i++) {
+        const position = vec3((i % 8) as f64, 1.0 + ((i / 8) as f64) * 0.8, ((i * 7) % 5) as f64);
+        all.push(lake.add({ shape: shapes[i % 3], density: 300.0, position }));
+      }
+      lake.run(6.0);
+      return all.map((b) => `${lake.bodies.position(b)} ${lake.bodies.rotation(b)}`).join("\n");
+    };
+    const one = end(1);
+    expect(end(1)).toBe(one);
+    expect(end(4)).toBe(one);
+  });
+});
+
+it("refuses a density that is none", () => {
+  expect(() => new Lake({}, { density: -1.0 })).toThrow("water: a density of -1");
+  expect(() => new Lake({}, { drag: NaN })).toThrow("water: a drag of NaN");
+});

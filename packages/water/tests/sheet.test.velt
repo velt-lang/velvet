@@ -1,0 +1,211 @@
+// water: what is drawn is as high as what the game asks, between two steps too, and nothing of it stays.
+
+import { expect, it } from "velt/test";
+import {
+  Camera,
+  Geometry,
+  Light,
+  MaterialOptions,
+  Quat,
+  rgb,
+  vec3,
+  Vec3,
+  World,
+} from "velvet-scene3d";
+import { Canvas } from "../../scene3d/tests/canvas";
+import { Sheet, Water } from "../src/lib";
+
+const [WIDE, TALL]: [i32, i32] = [256, 128];
+/** Metres that the picture shows from its lower to its upper edge. */
+const HIGH = 4.0;
+
+/** A curtain that hangs from the water's level: its upper edge is what the waves lift. */
+function curtain(): Geometry {
+  const [positions, indices]: [f32[], u32[]] = [[], []];
+  const n: i64 = 240;
+  for (let i: i64 = 0; i <= n; i++) {
+    const x = ((i as f64) / (n as f64) - 0.5) * 20.0;
+    positions.push(x as f32, -5.0, 0.0, x as f32, 0.0, 0.0);
+    if (i < n) {
+      const a = (i * 2) as u32;
+      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  }
+  return new Geometry({ positions, indices });
+}
+
+/** How far the drawn edge is off `high(x)` at most, in metres, over the picture's width around `x`. */
+function off(canvas: Canvas, world: World, at: Vec3, high: (x: f64) => f64): f64 {
+  const camera = new Camera({
+    position: at + vec3(0.0, 0.0, 20.0),
+    lookAt: at,
+    height: HIGH,
+    near: 1.0,
+    far: 60.0,
+  });
+  const { pixels } = canvas.picture(world, camera);
+  let most = 0.0;
+  for (let c: i64 = 0; c < (WIDE as i64); c++) {
+    let dark = 0.0;
+    for (let r: i64 = 0; r < (TALL as i64); r++) {
+      dark += 1.0 - (pixels[(r * (WIDE as i64) + c) * 4 + 1] as f64) / 255.0;
+    }
+    const metre = HIGH / (TALL as f64);
+    const x = at.x + ((c as f64) + 0.5 - (WIDE as f64) * 0.5) * metre;
+    most = Math.max(most, Math.abs(at.y + dark * metre - HIGH * 0.5 - high(x)));
+  }
+  return most;
+}
+
+it("is drawn where the game has it, 10 km away and between two steps as well", () => {
+  const canvas = new Canvas(WIDE, TALL);
+  for (const far of [0.0, 10000.0]) {
+    const at = vec3(far, 2.0, -far);
+    const waves = { height: 1.6, length: 6.0 };
+    const [water, late] = [new Water({ at, waves }), new Water({ at, waves })];
+    const world = new World();
+    world.background = rgb(0xffffff);
+    const eye = new Camera({ position: vec3(far + 3.0, 5.0, -far) });
+    const sheet = new Sheet(world, water, eye, {
+      material: { color: rgb(0x000000), unlit: true },
+      geometry: curtain(),
+    });
+    for (let i = 0; i < 10; i++) {
+      water.before(0.05);
+    }
+    sheet.draw(1.0, 0.0);
+    // (A pixel is 3 cm.)
+    expect(off(canvas, world, at, (x) => water.height(x, at.z)) < 0.02).toBe(true);
+    late.before(0.5 - 0.05 * 0.6);
+    sheet.draw(0.4, 0.0);
+    expect(off(canvas, world, at, (x) => late.height(x, at.z)) < 0.02).toBe(true);
+    expect(off(canvas, world, at, (x) => water.height(x, at.z)) > 0.04).toBe(true);
+    world[Symbol.dispose]();
+  }
+});
+
+/** Water that is lit, seen from `up` metres over it, turned by `down`; the sun is over it or, for the side seen from below, under it. */
+function seen(water: Water, up: f64, down: f64, sun: f64 = 1.0): u8[] {
+  const world = new World();
+  world.background = rgb(0x000000);
+  const to = vec3(0.3, sun, -1.0);
+  world.add({
+    light: Light.sun({ color: rgb(0xffffff) }),
+    position: to,
+    lookAt: vec3(0.0, 0.0, 0.0),
+  });
+  const camera = new Camera({
+    position: vec3(40.0, up, 10.0),
+    rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), down),
+    fov: 0.9,
+    near: 0.1,
+    far: 60000.0,
+  });
+  const material = { color: rgb(0x808080), roughness: 0.5, doubleSided: true } as MaterialOptions;
+  const sheet = new Sheet(world, water, camera, { material });
+  const { pixels } = new Canvas(128).picture(world, camera);
+  sheet.dispose();
+  world[Symbol.dispose]();
+  return pixels;
+}
+
+/** Of rows `from` up to `to` of 128: the darkest pixel, and by how much two beside each other differ at most. */
+function rows(pixels: u8[], from: i64, to: i64): [i64, i64] {
+  let [least, step]: [i64, i64] = [255, 0];
+  for (let r = from; r < to; r++) {
+    for (let c: i64 = 0; c < 128; c++) {
+      const at = pixels[(r * 128 + c) * 4 + 1] as i64;
+      least = at < least ? at : least;
+      const next = c < 127 ? pixels[(r * 128 + c + 1) * 4 + 1] as i64 : at;
+      const by = next > at ? next - at : at - next;
+      step = by > step ? by : step;
+    }
+  }
+  return [least, step];
+}
+
+it("goes to the horizon without a seam, and has its waves only near by", () => {
+  const water = new Water({ waves: { height: 1.0, length: 10.0 } });
+  const low = seen(water, 6.0, 0.0);
+  // The horizon is in the middle: over it nothing sticks out, and under it there is no hole.
+  expect(rows(low, 0, 63)[0]).toBe(0);
+  expect(rows(low, 0, 63)[1]).toBe(0);
+  expect(rows(low, 64, 128)[0] > 60).toBe(true);
+  // Its waves are to be seen near by; far away they are smaller than a pixel, and none of the few corners there goes up and down.
+  expect(rows(low, 100, 128)[1] > 8).toBe(true);
+  expect(rows(low, 64, 66)[1] < 6).toBe(true);
+  const [least, step] = rows(seen(water, 2000.0, -1.2), 0, 128);
+  expect(least > 60 && step < 8).toBe(true);
+  expect(rows(seen(new Water(), 6.0, 0.0), 100, 128)[1] < 4).toBe(true);
+});
+
+it("faces down where it is seen from below", () => {
+  const water = new Water({ waves: { height: 1.0, length: 10.0 } });
+  expect(rows(seen(water, -6.0, 0.6, -1.0), 0, 128)[0] > 50).toBe(true);
+  expect(rows(seen(water, -6.0, 0.6, 1.0), 0, 128)[0]).toBe(0);
+});
+
+it("goes with its level, between two steps too, and is gone when it is disposed", () => {
+  const [world, water] = [new World(), new Water({ size: [30.0, 20.0], waves: { height: 0.2 } })];
+  const count = world.count;
+  const sheet = new Sheet(world, water, new Camera());
+  water.level = 1.5;
+  water.before(0.1);
+  sheet.draw(1.0, 0.0);
+  expect(world.position(sheet.object).y).toBe(1.5);
+  sheet.draw(0.4, 0.0);
+  expect(Math.abs(world.position(sheet.object).y - 0.6) < 1.0e-6).toBe(true);
+  water.before(0.1);
+  sheet.draw(0.4, 0.0);
+  expect(world.position(sheet.object).y).toBe(1.5);
+  expect(world.count).toBe(count + 1);
+  sheet.dispose();
+  expect(world.count).toBe(count);
+});
+
+it("has no end when the water has none, and ends where that does, however large", () => {
+  const canvas = new Canvas(64);
+  // Straight down from 60 m: 40 m to each side.
+  const shown = (water: Water, x: f64, z: f64): string => {
+    const world = new World();
+    world.background = rgb(0xffffff);
+    const camera = new Camera({
+      position: vec3(x, 60.0, z),
+      rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -Math.PI / 2.0),
+      height: 80.0,
+      near: 1.0,
+      far: 200.0,
+    });
+    const sheet = new Sheet(world, water, camera, {
+      material: { color: rgb(0x000000), unlit: true },
+    });
+    const { pixels } = canvas.picture(world, camera);
+    const at = (c: i64) => pixels[(32 * 64 + c) * 4] < 128 ? "water" : "none";
+    sheet.dispose();
+    world[Symbol.dispose]();
+    return `${at(2)} ${at(30)} ${at(34)} ${at(61)}`;
+  };
+  const waves = { height: 0.4 };
+  const sea = new Water({ waves });
+  expect(shown(sea, 0.0, 0.0)).toBe("water water water water");
+  expect(shown(sea, 5000.3, -70000.7)).toBe("water water water water");
+  const lake = new Water({ size: [3000.0, 3000.0], waves });
+  expect(shown(lake, 700.0, 100.0)).toBe("water water water water");
+  expect(shown(lake, 1500.0, 0.0)).toBe("water water none none");
+  expect(shown(lake, -1500.0, 1400.0)).toBe("none none water water");
+});
+
+it("doesn't swim when it follows the camera: a corner is where one was", () => {
+  const world = new World();
+  const camera = new Camera();
+  const sheet = new Sheet(world, new Water({ waves: { height: 0.4, length: 25.0 } }), camera);
+  // (Each a sixth of the shortest wave, as 256 of them go to a side.)
+  const cell = 1.5;
+  for (const x of [0.2, 3.7, 812.4, -90000.1]) {
+    camera.position = vec3(x, 2.0, x * 0.7);
+    sheet.draw(1.0, 0.0);
+    const at = world.position(sheet.object);
+    expect(at.x / cell === Math.round(at.x / cell) && Math.abs(at.x - x) <= cell).toBe(true);
+    expect(at.z / cell === Math.round(at.z / cell)).toBe(true);
+  }
+});
