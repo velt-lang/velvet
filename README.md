@@ -2,6 +2,14 @@
 
 Pictures of `apps/valley` as it grows. All of it is made by code: no model, no image and no sound from elsewhere.
 
+## 7. The lantern
+
+It hangs over the water on the far shore. One takes it along, it swings with one's steps, and stands where one puts it down.
+
+![On the far shore](valley/7-lantern.jpg)
+![Carried, after 300 metres](valley/7-carried-300.jpg)
+![Carried, after 360 metres](valley/7-carried-360.jpg)
+
 ## 6. The edge of the water, and sound
 
 A wet strip and pebbles where the water ends; foam only at stones and falls. And the first sounds, made by code as all else: [in the wood](valley/6-wood.m4a), [on the way beside the stream](valley/6-stream.m4a), with the walker's steps.
