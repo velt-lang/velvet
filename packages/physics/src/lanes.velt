@@ -6,7 +6,7 @@ import { Helpers } from "./helpers";
 import { Joints } from "./joints";
 import { Lane } from "./lane";
 import { pushes, Rows, Softs } from "./rows";
-import { DYNAMIC, Store } from "./store";
+import { DYNAMIC, NONE, Store } from "./store";
 
 /** Work that others could take, in points that push: with less, one thread is done before they have woken up. */
 const LEAST: i64 = 1000;
@@ -23,9 +23,8 @@ const EACH: i64 = 3;
 /** What a patch and a body cost beside the points, as points. */
 const PATCH: i64 = 2;
 
-/** No lane: the step's own rows. And none yet. */
-export const OWN: i32 = -1;
-const NEW: i32 = -2;
+/** And a joint: it is solved four times in each small step, and once more for a push at each of its axes. */
+const JOINT: i64 = 40;
 
 export class Lanes {
   readonly groups: Groups = new Groups();
@@ -54,13 +53,11 @@ export class Lanes {
     this.#count = threads > 1 ? threads * each : 1;
   }
 
-  /**
-   * Finds the groups and gives each a lane; false when that isn't worth it. What hangs on joints stays with `own`, the rows of all bodies.
-   */
+  /** Finds the groups and gives each a lane; false when that isn't worth it. `own`: the rows of all bodies. */
   split(s: Store, contacts: Contacts, joints: Joints, own: Rows): bool {
-    // (A look at the number of pairs is all that a small world pays.)
-    const small = (contacts.active.length as i64) * 6 < LEAST;
-    if (small) {
+    // (A look at how many pairs and joints there are is all that a small world pays.)
+    const most = (contacts.active.length as i64) * 6 + joints.count * JOINT;
+    if (most < LEAST) {
       return false;
     }
     if (this.#skips > 0) {
@@ -73,17 +70,17 @@ export class Lanes {
     }
     let [all, largest]: [i64, i64] = [0, 0];
     for (let i: i64 = 1; i < (this.#cost.length as i64); i++) {
-      if (this.#where[i] === NEW && this.groups.top(i as i32) === (i as i32)) {
+      if (own.light[i] > 0.0 && this.groups.top(i as i32) === (i as i32)) {
         all += this.#cost[i];
         largest = this.#cost[i] > largest ? this.#cost[i] : largest;
       }
     }
-    const others = all - (joints.any ? 0 : largest);
+    const others = all - largest;
     if (others < LEAST || others * PART < all || this.#others().count === 0) {
       return false;
     }
     this.#skips = 0;
-    this.#share(own, all / this.#count);
+    this.#share(s, own, joints, all / this.#count);
     return true;
   }
 
@@ -96,7 +93,7 @@ export class Lanes {
     where.length = 0;
     for (let i: i64 = 0; i < count; i++) {
       cost.push(1);
-      where.push(NEW);
+      where.push(NONE);
       if (i > 0 && light[i] === 0.0 && s.kind[s.awake[i - 1]] === DYNAMIC) {
         // So heavy that no push moves it, and yet it may turn: it would be in several groups.
         return false;
@@ -112,20 +109,20 @@ export class Lanes {
       }
     }
     joints.join(groups, light);
+    for (let i: i64 = 0; i < joints.count; i++) {
+      const a = joints.rowA(i);
+      cost[light[a] > 0.0 ? a : joints.rowB(i)] += JOINT;
+    }
     for (let i: i64 = 1; i < count; i++) {
       const top = groups.top(i as i32);
       if (top !== (i as i32)) {
         cost[top] += cost[i];
       }
-      if (light[i] === 0.0) {
-        where[i] = OWN;
-      }
     }
-    joints.stay(groups, light, where, OWN);
     return true;
   }
 
-  #share(own: Rows, most: i64): void {
+  #share(s: Store, own: Rows, joints: Joints, most: i64): void {
     while (this.all.length > 0) {
       const lane = this.all.pop();
       if (lane !== undefined) {
@@ -139,7 +136,7 @@ export class Lanes {
     const count = own.light.length as i64;
     for (let i: i64 = 0; i < count; i++) {
       const still = i > 0 && own.light[i] === 0.0;
-      this.#lane.push(OWN);
+      this.#lane.push(NONE);
       this.#local.push(still ? (this.#byHand.length + 1) as i32 : 0);
       if (still) {
         this.#byHand.push(i as i32);
@@ -148,12 +145,12 @@ export class Lanes {
     let has: i64 = 0;
     for (let i: i64 = 1; i < count; i++) {
       const top = this.groups.top(i as i32);
-      if (this.#where[top] === OWN) {
+      if (own.light[i] === 0.0) {
         continue;
       }
-      if (this.#where[top] === NEW) {
+      if (this.#where[top] === NONE) {
         if (this.all.length === 0 || has > 0 && has + this.#cost[top] > most) {
-          this.#open(own);
+          this.#open(own, joints);
           has = 0;
         }
         has += this.#cost[top];
@@ -165,12 +162,20 @@ export class Lanes {
       this.#local[i] = lane.names.length as i32;
       lane.take(own, i as i32);
     }
+    for (let i: i64 = 0; i < joints.count; i++) {
+      const [a, b] = [joints.rowA(i), joints.rowB(i)];
+      const at = this.#lane[own.light[a] > 0.0 ? a : b];
+      this.all[at].joints.borrow(joints, i, this.#local[a], this.#local[b]);
+    }
+    for (const lane of this.all) {
+      lane.joints.plant(s, lane.rows, lane.names);
+    }
   }
 
   /** One lane more, with what stands and what is moved by hand. */
-  #open(own: Rows): void {
+  #open(own: Rows, joints: Joints): void {
     const lane = this.#spare.pop() ?? new Lane();
-    lane.begin(this.all.length as i64);
+    lane.begin(this.all.length as i64, joints);
     lane.take(own, 0);
     for (const i of this.#byHand) {
       lane.take(own, i);
@@ -190,10 +195,9 @@ export class Lanes {
     scale: f64,
   ): void {
     const at = this.#lane[own.light[a] > 0.0 ? a : b];
-    const rows = at === OWN ? own : this.all[at].rows;
-    const [p, q] = at === OWN ? [a, b] : [this.#local[a], this.#local[b]];
+    const { rows } = this.all[at];
     const before = rows.rows.length;
-    rows.touch(s, contacts, k, p, q, softs, scale);
+    rows.touch(s, contacts, k, this.#local[a], this.#local[b], softs, scale);
     for (let i = before; i < rows.rows.length; i++) {
       this.#order.push(at);
     }
@@ -211,33 +215,24 @@ export class Lanes {
   }
 
   /**
-   * Has other threads begin with the lanes. `keeps`: the largest is kept for the one that calls, as its numbers were written here just
-   * now, and it is what all others would be waited for.
+   * Goes through all lanes, on as many threads as there are, and brings to `own` and `joints` what came of it. The largest is for the one
+   * that calls, as its numbers were written here just now, and it is what all others would be waited for.
    */
-  start(keeps: bool, h: f64, steps: i64): void {
+  run(own: Rows, joints: Joints, h: f64, steps: i64): void {
+    let largest: i64 = 0;
     for (const lane of this.all) {
       lane.h = h;
       lane.steps = steps;
+      largest = lane.cost > this.all[largest].cost ? lane.id : largest;
     }
-    let own: Lane | undefined = undefined;
-    if (keeps) {
-      let largest: i64 = 0;
-      for (let i: i64 = 1; i < (this.all.length as i64); i++) {
-        largest = this.all[i].cost > this.all[largest].cost ? i : largest;
-      }
-      const last = this.all.length - 1;
-      [this.all[largest], this.all[last]] = [this.all[last], this.all[largest]];
-      own = this.all.pop();
-    }
+    const last = this.all.length - 1;
+    [this.all[largest], this.all[last]] = [this.all[last], this.all[largest]];
+    const mine = this.all.pop();
     this.#others().start(this.all);
-    if (own !== undefined) {
-      own.tryRun();
-      this.all.push(own);
+    if (mine !== undefined) {
+      mine.tryRun();
+      this.all.push(mine);
     }
-  }
-
-  /** Goes through those that are left, waits for the others, and brings what the bodies do then to `own`. */
-  finish(own: Rows): void {
     this.#others().finish(this.all);
     // Each to its place again.
     for (let i: i64 = 0; i < (this.all.length as i64); i++) {
@@ -254,10 +249,11 @@ export class Lanes {
     for (const lane of this.all) {
       // What is moved by hand goes on alike in all of them: one says it.
       lane.giveBack(own, lane.id === 0 ? 1 : (this.#byHand.length as i64) + 1);
+      lane.joints.giveBack(joints);
     }
   }
 
-  /** How many patches there are, and the lane of each; -1 for the step's own rows. */
+  /** How many patches there are, and the lane of each. */
   get patches(): i64 {
     return this.#order.length as i64;
   }
