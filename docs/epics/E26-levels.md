@@ -389,8 +389,12 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
     game that saves by itself there is `level.saving(0.5)`, called in each picture until it says true: half a millisecond each time, 5,000
     things in 120 pictures, none held up for more than 0.9 ms. Each thing is in the book as it was in one of these pictures. Then the
     book's text is made in one go, 9 ms for 5,000 entries (`packages/levels/bench/keep.velt`, Linux, release by Cranelift, a shared machine).
-  - A kind that stands once for all cells isn't asked while it takes some more or lets some go: `saving` waits for it, and `keep` makes it
-    whole first.
+  - A kind that stands once for all cells isn't asked while it takes some more or lets some go: `saving` takes others first, and makes it whole
+    when for thirty pictures nothing else was left; `keep` does it at once. It ends however one goes: 6,100 things, half of them stones that
+    are whole only after three slices, take 150 pictures while one stands, 160 at 5 m/s and 300 at 30 m/s.
+  - What belongs together may be torn apart over pictures: a sword that goes from one chest into another is in both, or in none. A game that
+    moves it writes both by hand in the same moment, `book.set(chest, "has", …)`, which counts over what a thing says of itself; or it
+    calls `keep`.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
   - **Not yet:** entries of sown things, `at` and its companions, `added`.
 
