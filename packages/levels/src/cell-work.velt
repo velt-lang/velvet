@@ -2,6 +2,7 @@
 
 import { Cell } from "./cells";
 import { Crops, Rows, Spread } from "./crop";
+import { Keeper } from "./keeper";
 import { attempt, Kind, Made } from "./kind";
 import { LeftOut } from "./left-out";
 import { Line } from "./line";
@@ -22,8 +23,9 @@ export type SownPart = {
 /** What of a cell is in something that stands once for all cells. */
 export type Share = {
   readonly key: string;
-  readonly stands: readonly Stand[];
-  readonly rows: readonly Rows[];
+  readonly kind: string;
+  stands: readonly Stand[];
+  rows: readonly Rows[];
   /** Another list when all of it was made anew. */
   numbers: readonly i64[];
   /** What is sown of it counts among what is there: from when it is whole. */
@@ -34,7 +36,12 @@ export type Share = {
 export type Said = "more" | "through" | "waits";
 
 /** What a cell has, in the order it was made: things of its own, or a share. */
-export type Step = { readonly made: Made | null; readonly share: Share | null };
+export type Step = {
+  readonly made: Made | null;
+  readonly share: Share | null;
+  /** What is sown of `made`, and of which kind. */
+  readonly rows: readonly (Rows & { readonly kind: string })[];
+};
 
 /** Something that waits for what it needs, or with what it hangs on: then without `names`. */
 export type Late = {
@@ -44,20 +51,16 @@ export type Late = {
   readonly names: (readonly string[]) | null;
 };
 
-/** A cell with what stands of it. */
-export class Plot {
-  readonly cell: Cell;
-  readonly sown: SownPart[] = [];
-  /** The land that has to be there before it; and of land, how many cells that need it aren't away. */
-  readonly lands: Plot[] = [];
-  needed: i64 = 0;
+/** One thing that stands there: with what it was made, its number in that, and its line. */
+export type Standing = { readonly made: Made; readonly i: i64; readonly line: Line };
+
+/** What a cell has only while somebody is near. */
+export class Near {
   readonly steps: Step[] = [];
   /** Of a shipped level: where its lines are, worked out when it was built. */
   readonly given: Map<string, Stand> = new Map();
   /** Of a shipped level: the values of its lines as JSON. They are read as each is made, so that a full cell doesn't stop a picture. */
   readonly values: Map<string, string> = new Map();
-  /** Whether it is known what is in it; of a shipped level only while it is near. */
-  loaded: "no" | "asked" | "yes" | "failed" = "yes";
   /** What of it couldn't be made yet, those before others that hang on them. */
   late: Late[] = [];
   /** What stands there for some of those, by their ids. It is among `steps` too. */
@@ -67,17 +70,55 @@ export class Plot {
   asked: bool = false;
   /** How many of its lines have said it. */
   looked: i64 = 0;
+}
+
+/** A cell with what stands of it. A large world has a hundred thousand of them, and somebody is near a hundred: the others are small. */
+export class Plot {
+  readonly cell: Cell;
+  sown: SownPart[] = [];
+  /** The land that has to be there before it; and of land, how many cells that need it aren't away. */
+  readonly lands: Plot[] = [];
+  needed: i64 = 0;
+  /** Of a shipped level: where in the file it is, and its sum. */
+  at: i64 = 0;
+  length: i64 = 0;
+  sum: u64 = 0;
+  /** Of a shipped level: which cell each thing is in, of all that are in memory. It is one table for all cells. */
+  owners: Map<string, Plot> | null = null;
+  /** Whether it is known what is in it; of a shipped level only while it is near. */
+  loaded: "no" | "asked" | "yes" | "failed" = "yes";
+  /** While the level is followed: older cells with some of its things, that have to be gone first; and whether it is one of these. */
+  after: (readonly Plot[]) | null = null;
+  over: bool = false;
   state: "away" | "coming" | "whole" | "going" = "away";
   /** Whether somebody is near enough. */
   wanted: bool = false;
+  #near: Near | null = null;
 
   constructor(cell: Cell) {
     this.cell = cell;
   }
 
+  /** What it has while somebody is near. Whoever looks at all cells asks `far` first. */
+  get now(): Near {
+    const near = this.#near ?? new Near();
+    this.#near = near;
+    return near;
+  }
+
+  /** Whether it has nothing of that. */
+  get far(): bool {
+    return this.#near == null;
+  }
+
+  /** Nobody is near any more. */
+  leave(): void {
+    this.#near = null;
+  }
+
   /** All that belongs into it stands there. */
   get whole(): bool {
-    return this.state === "whole" && this.late.length === 0;
+    return this.state === "whole" && (this.far || this.now.late.length === 0);
   }
 }
 
@@ -94,12 +135,14 @@ export class Ways<G> {
   /** How many sown things are there. */
   sown: i64 = 0;
   /** The ids of all things that others hang on. */
-  readonly #parents: Set<string>;
+  #parents: Set<string>;
   /** What is there and whole, by the ids of its lines. */
   readonly byId: Map<string, Placed> = new Map();
   readonly #tell: (wrong: Wrong) => void;
   /** Null: nobody fetches anything, and each kind does it by itself. */
   readonly wants: Wants | null;
+  /** Null while a level is shipped: nothing has happened in it. */
+  readonly keeper: Keeper<G> | null;
 
   constructor(
     game: G,
@@ -109,8 +152,9 @@ export class Ways<G> {
     parents: Set<string>,
     tell: (wrong: Wrong) => void,
     wants: Wants | null = null,
+    keeper: Keeper<G> | null = null,
   ) {
-    this.wants = wants;
+    [this.wants, this.keeper] = [wants, keeper];
     this.#parents = parents;
     [this.game, this.kinds] = [game, kinds];
     [this.places, this.slices, this.#tell] = [places, slices, tell];
@@ -130,6 +174,15 @@ export class Ways<G> {
     wrong.list.forEach((w) => this.#tell(w));
   }
 
+  get parents(): ReadonlySet<string> {
+    return this.#parents;
+  }
+
+  /** While the level is followed: others hang on these now. */
+  become(parents: Set<string>): void {
+    this.#parents = parents;
+  }
+
   /** Something hangs on the thing `id`. */
   carry(id: string): void {
     this.#parents.add(id);
@@ -142,13 +195,35 @@ export class Ways<G> {
 
   /** `line` of `plot` with what it says. */
   full(plot: Plot, line: Line): Line {
-    const text = plot.values.get(line.id);
+    const text = plot.now.values.get(line.id);
     return text == null ? line : { ...line, json: JSON.parseValue(text) };
   }
 
   /** Whether what `line` hangs on is there. */
   holds(line: Line): bool {
     return line.parent == null || this.byId.has(line.parent);
+  }
+
+  /** Each thing of `step` that has a line, with what stands for it and its number there. */
+  standing(step: Step): Standing[] {
+    const { made, share } = step;
+    if (made != null) {
+      return [...made.stands].map(([i, { line }]) => ({ made, i, line }));
+    }
+    const all = share == null ? null : this.shared.get(share.key)?.made ?? null;
+    if (share == null || all == null || share.numbers.length < share.stands.length) {
+      return [];
+    }
+    return share.stands.map(({ line }, n) => ({ made: all, i: share.numbers[n], line }));
+  }
+
+  /** Writes into the book what the things of `step` leave behind. */
+  keep(step: Step): void {
+    if (this.keeper?.any ?? false) {
+      for (const { made, i, line } of this.standing(step)) {
+        this.keeper?.keep(made, i, line);
+      }
+    }
   }
 
   /** What of the kind `name` is sown needs. */
@@ -158,6 +233,16 @@ export class Ways<G> {
     } catch (_) {
       // (Told where the level was read.)
       return [];
+    }
+  }
+
+  /** `plot` needs these from now on: what it hasn't asked for yet is asked for. */
+  need(plot: Plot, names: readonly string[]): void {
+    for (const name of names) {
+      if (this.wants != null && !plot.now.names.has(name)) {
+        const _ = plot.now.names.add(name);
+        this.wants.take(name);
+      }
     }
   }
 
@@ -191,6 +276,14 @@ export class Ways<G> {
   renew(kind: Kind<G>, key: string, fresh: Share | null, told: Wrongs): void {
     const shared = this.sharedBy(key);
     const old = shared.made;
+    // (Else those of other cells would forget what has become of them.)
+    for (const share of old == null ? [] : this.shares.get(key) ?? []) {
+      if (share !== fresh) {
+        this.keep({ made: null, share, rows: [] });
+        const now = share.stands.map((s): Stand => ({ ...s, line: this.#asWritten(s.line) }));
+        share.stands = now;
+      }
+    }
     shared.made = null;
     shared.busy = false;
     if (old != null) {
@@ -215,6 +308,12 @@ export class Ways<G> {
     }
     this.shares.set(key, left);
     this.#stands(shared, left, again);
+  }
+
+  /** `line` with what the book says by now. (One that is gone goes in a moment.) */
+  #asWritten(line: Line): Line {
+    const own = this.keeper?.home(line.id)?.line ?? null;
+    return own == null ? line : this.keeper?.line(own) ?? line;
   }
 
   /** Makes what `shares` have, all slices at once; null, and nothing is left of it, when that fails. */

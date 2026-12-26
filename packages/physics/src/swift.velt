@@ -1,9 +1,10 @@
 // physics (internal): `Swift`, stops what is so fast that it would pass through things within a step.
 
-import { Box3, Frame, Vec3, ZERO } from "velvet-math";
+import { Box3, Frame, UP, Vec3, ZERO } from "velvet-math";
 import { Cast, NOWHERE, Touch, TOUCHING } from "./cast";
 import { Contacts, meets } from "./contacts";
-import { BULLET, FIXED, KINEMATIC, NONE, Store } from "./store";
+import { Shape } from "./shape";
+import { BULLET, DYNAMIC, FIXED, KINEMATIC, NONE, Store } from "./store";
 
 /** How much of the largest ball that fits into a collider may never enter another one. */
 const CORE: f64 = 0.8;
@@ -30,6 +31,56 @@ export class Swift {
   #from: Vec3[] = [];
   #to: Vec3[] = [];
   #middle: bool[] = [];
+  /** For each body: how far what is moved by hand and near it goes in this step, at most. */
+  #coming: f64[] = [];
+  /** The bodies for which that isn't 0. */
+  #warned: i32[] = [];
+  /** `#coming` of the body that is led. */
+  #comes: f64 = 0.0;
+  /** It is pushed into what stands. */
+  #pressed: bool = false;
+
+  /** Before a step's bodies are led: what is moved by hand tells those near it how far it goes. */
+  begin(s: Store, contacts: Contacts): void {
+    for (const b of this.#warned) {
+      this.#coming[b] = 0.0;
+    }
+    this.#warned.length = 0;
+    while (this.#coming.length < s.kind.length) {
+      this.#coming.push(0.0);
+    }
+    for (const b of s.awake) {
+      const way = s.kind[b] === KINEMATIC ? goes(s, b) : 0.0;
+      if (way > 0.0) {
+        for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+          const o = s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]];
+          this.#coming[o] = Math.max(this.#coming[o], way);
+          this.#warned.push(o);
+        }
+      }
+    }
+  }
+
+  /** Wakes what sleeps where `b`, moved by hand, went through in this step: the contacts see only what is near before it. */
+  wake(s: Store, contacts: Contacts, b: i32): void {
+    if (goes(s, b) === 0.0) {
+      return;
+    }
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const o = s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]];
+      if (s.kind[o] !== DYNAMIC || s.slot[o] !== NONE) {
+        continue;
+      }
+      const [place, turn] = [s.place[o], s.turn[o]];
+      this.run(s, contacts, o);
+      if (s.place[o].distanceTo(place) > 0.0) {
+        // The step comes to it once more, now that it is awake.
+        s.place[o] = place;
+        s.turn[o] = turn;
+        contacts.wake(s, o);
+      }
+    }
+  }
 
   /**
    * Leads body `b` through the last step once more, now with cores in each of its colliders sliding along
@@ -38,9 +89,13 @@ export class Swift {
    */
   run(s: Store, contacts: Contacts, b: i32): void {
     const [from, to] = [s.placeBefore[b], s.place[b]];
-    const most = from.distanceTo(to) + s.spin[b].length() * s.outer[b] * s.ahead;
-    // Slower than its skin is thick: the contacts see it in time.
-    if (most <= s.inner[b] * (1.0 - CORE)) {
+    const most = goes(s, b);
+    // Slower than its skin is thick: the contacts see it in time, if nothing comes to it that is faster.
+    this.#comes = this.#coming[b];
+    const skin = s.inner[b] * (1.0 - CORE);
+    // (Or it is in a press, however slow: that would get it through a ceiling a little in each step.)
+    this.#pressed = this.#comes > 0.0 && deepest(s, contacts, b) < skin * -0.5;
+    if (most + this.#comes <= skin && !this.#pressed) {
       return;
     }
     if (this.#alone(s, contacts, b, from, to)) {
@@ -62,12 +117,19 @@ export class Swift {
       const length = way.length();
       if (length > 0.0) {
         const r = (s.shape[c]?.inner ?? 0.0) * CORE;
-        const hit = this.#first(s, contacts, c, start, r, way * (1.0 / length), length);
+        const hit = this.#first(s, contacts, c, start, r, way * (1.0 / length), length, 1.0);
         part = Math.min(part, hit.distance / length);
       }
     }
     s.place[b] = from.lerp(to, part);
     s.turn[b] = s.turnBefore[b].nlerp(s.turn[b], part);
+  }
+
+  /** Where a point that is at `o` with `rest` of the step left gets to when it goes with body `b`. */
+  #carried(s: Store, b: i32, o: Vec3, rest: f64): Vec3 {
+    const t = 1.0 - rest;
+    const [at, turn] = [s.placeBefore[b].lerp(s.place[b], t), s.turnBefore[b].nlerp(s.turn[b], t)];
+    return Frame.of(s.place[b], s.turn[b]).place(Frame.of(at, turn).placeBack(o));
   }
 
   /** Whether nothing that could stop it stands near its way: asked once for all of it, as most of what flies meets nothing. */
@@ -180,18 +242,22 @@ export class Swift {
     const b = s.body[c];
     const way = to - from;
     const skin = inner * (1.0 - CORE);
-    if (way.dot(way) <= skin * skin) {
+    if (way.length() + this.#comes <= skin && !this.#pressed) {
       return to;
     }
     let at = from;
-    let left = way;
+    // What lies quite still has to look somewhere, too, to see what comes.
+    let left = this.#comes > 0.0 && way.length() < CLOSE ? UP * CLOSE : way;
+    // Which way it was going: its own way, or a lift's from where that took it along.
+    let course: Vec3 = left;
+    let rest = 1.0;
     for (let i: i64 = 0; i < SLIDES; i++) {
       const length = left.length();
       if (length < 1.0e-9) {
         break;
       }
       const d = left * (1.0 / length);
-      const hit = this.#first(s, contacts, c, at, inner * CORE, d, length);
+      const hit = this.#first(s, contacts, c, at, inner * CORE, d, length, rest);
       if (hit.distance >= length) {
         return i === 0 ? to : at + left;
       }
@@ -208,17 +274,64 @@ export class Swift {
       }
       at = at + d * hit.distance;
       left = d * (length - hit.distance);
+      rest *= 1.0 - hit.distance / length;
+      if (s.kind[this.#who] === KINEMATIC) {
+        // On it for the rest of the step: it goes along, and only what leads into it is taken away.
+        const along = this.#carried(s, this.#who, at, rest) - at;
+        const own = left - along;
+        left = along + own - hit.normal * Math.min(own.dot(hit.normal), 0.0);
+        course = left;
+        continue;
+      }
       left = left - hit.normal * left.dot(hit.normal);
       // Back where it came from: a corner.
-      if (left.dot(way) <= 0.0) {
+      if (left.dot(course) <= 0.0) {
         break;
       }
     }
     return at;
   }
 
-  /** What the core, a ball of radius `r`, meets first from `o` along `d`. */
-  #first(s: Store, contacts: Contacts, own: i32, o: Vec3, r: f64, d: Vec3, length: f64): Touch {
+  /**
+   * The same for collider `c` of a body that is moved by hand: seen from it. What lies on a lift goes up with it, and doesn't
+   * begin inside of where the lift has got to: thin things were held there while it went past them.
+   */
+  #moved(
+    s: Store,
+    c: i32,
+    shape: Shape,
+    o: Vec3,
+    r: f64,
+    d: Vec3,
+    length: f64,
+    rest: f64,
+    most: f64,
+  ): Touch {
+    const b = s.body[c];
+    const now = Frame.of(s.place[b], s.turn[b]);
+    const from = this.#carried(s, b, o, rest);
+    const way = o + d * length - from;
+    const far = way.length();
+    if (far < CLOSE) {
+      return NOWHERE;
+    }
+    const part = length / far;
+    const reach = Math.min(length, most) / part;
+    const hit = this.cast.ball(from, r, way * (1.0 / far), reach, shape, now.holding(s.own[c]));
+    return { ...hit, distance: hit.distance * part };
+  }
+
+  /** What the core, a ball of radius `r`, meets first from `o` along `d`; `rest`: so much of the step is left there. */
+  #first(
+    s: Store,
+    contacts: Contacts,
+    own: i32,
+    o: Vec3,
+    r: f64,
+    d: Vec3,
+    length: f64,
+    rest: f64,
+  ): Touch {
     const b = s.body[own];
     const bullet = (s.flags[b] & BULLET) !== 0;
     let best = NOWHERE;
@@ -226,14 +339,18 @@ export class Swift {
     s.standing.near(box.grown(r).swept(d * length), this.#near);
     if (bullet) {
       s.moving.near(box.grown(r).swept(d * length), this.#more);
-      this.#near.push(...this.#more);
-    } else {
-      // Of what moves only what is moved by hand counts, and that is among its contacts if it is near.
-      for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
-        const c = (e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1];
-        if (s.kind[s.body[c]] === KINEMATIC) {
+      for (const c of this.#more) {
+        if (s.kind[s.body[c]] === DYNAMIC) {
           this.#near.push(c);
         }
+      }
+    }
+    // What is moved by hand is among its contacts if it is near. (Where that has been in this step the tree doesn't know: it may
+    // have been told already where it is now.)
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const c = (e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1];
+      if (s.kind[s.body[c]] === KINEMATIC) {
+        this.#near.push(c);
       }
     }
     for (let i: i64 = 0; i < (this.#near.length as i64); i++) {
@@ -243,7 +360,10 @@ export class Swift {
       if (other === b || shape === null || s.trigger[c] || !meets(s, own, c)) {
         continue;
       }
-      const hit = this.cast.ball(o, r, d, Math.min(length, best.distance), shape, s.frame[c]);
+      const hit =
+        s.kind[other] === KINEMATIC
+          ? this.#moved(s, c, shape, o, r, d, length, rest, best.distance)
+          : this.cast.ball(o, r, d, Math.min(length, best.distance), shape, s.frame[c]);
       if (hit.distance < best.distance) {
         best = hit;
         this.#who = other;
@@ -256,4 +376,26 @@ export class Swift {
 /** Whether a collider has a core that never passes a surface. */
 function led(s: Store, c: i32): bool {
   return (s.shape[c]?.inner ?? 0.0) > 0.0 && !s.trigger[c];
+}
+
+/** How deep a body is in what stands, also if that could be moved by hand; below 0. */
+function deepest(s: Store, contacts: Contacts, b: i32): f64 {
+  let least = 0.0;
+  for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+    const k = e >> 1;
+    const o = s.body[(e & 1) === 0 ? contacts.b[k] : contacts.a[k]];
+    if (s.kind[o] === FIXED || s.kind[o] === KINEMATIC && goes(s, o) === 0.0) {
+      for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+        for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
+          least = Math.min(least, contacts.gap[q]);
+        }
+      }
+    }
+  }
+  return least;
+}
+
+/** How far any part of a body goes in this step, at most. */
+function goes(s: Store, b: i32): f64 {
+  return s.placeBefore[b].distanceTo(s.place[b]) + s.spin[b].length() * s.outer[b] * s.ahead;
 }
