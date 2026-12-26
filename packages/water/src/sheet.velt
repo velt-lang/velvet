@@ -1,0 +1,135 @@
+// water: `Sheet`, the picture of a `Water`: its surface as high in each place as the game knows it, in a 3D world.
+
+import { gpu, gpuCode, Vec3f, vec3f, Vec4f, vec4f } from "velt/gpu";
+import { Part } from "velvet-game";
+import { Vec3, vec3, Vec4 } from "velvet-math";
+import {
+  Geometry,
+  Material,
+  MaterialOptions,
+  Object3D,
+  Pixel,
+  rgb,
+  Shader,
+  ShaderFunction,
+  Surface,
+  Vertex,
+  World,
+} from "velvet-scene3d";
+import { Water } from "./water";
+import { swellAt } from "./wave";
+
+export type SheetOptions = {
+  /** What it looks like: colour, roughness, a `mirror`; not its shader, which is the water's. Default: dark and smooth. */
+  material?: MaterialOptions;
+  /** Its shape, flat, with y 0 at the water's level and its middle at `Water.at`; for a pool that isn't square. Default: all of `Water.size`. */
+  geometry?: Geometry;
+  /**
+   * Metres between two corners of that, but never more than 256 to a side. Default: a sixth of the shortest wave, or a single face for water
+   * that is still now: give it for one that gets waves later.
+   */
+  cell?: f64;
+};
+
+/** What the shader has of the waves: three of them, counted from `spot`'s x and y, a place near the camera in the world. */
+struct Swell {
+  readonly first: Vec4f;
+  readonly second: Vec4f;
+  readonly third: Vec4f;
+  readonly spot: Vec4f;
+}
+
+@gpu
+function lifted(v: Vertex, my: Swell): Vertex {
+  const x: f32 = v.position.x - my.spot.x;
+  const z: f32 = v.position.z - my.spot.y;
+  const s = swellAt(my.first, my.second, my.third, x, z);
+  return {
+    ...v,
+    position: vec3f(v.position.x, v.position.y + s.x, v.position.z),
+    normal: vec3f(-s.y, 1.0, -s.z).normalize(),
+    custom: vec4f(x, z, 0.0, 0.0),
+  };
+}
+
+/** In each pixel as steep as it is there, not as the corners around it are. */
+@gpu
+function rippled(s: Surface, p: Pixel, my: Swell): Surface {
+  const at = swellAt(my.first, my.second, my.third, p.custom.x, p.custom.y);
+  const up = vec3f(-at.y, 1.0, -at.z).normalize();
+  // (Seen from below it faces down.)
+  return { ...s, normal: p.normal.y < 0.0 ? -up : up };
+}
+
+const LIFTED: ShaderFunction = gpuCode(lifted);
+const RIPPLED: ShaderFunction = gpuCode(rippled);
+const NONE: Vec4 = { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+/** One for all water. (`reach`: no wave lifts a corner by more metres; else it would vanish at the picture's edge.) */
+const SWELL = new Shader({
+  name: "water",
+  values: { first: NONE, second: NONE, third: NONE, spot: NONE },
+  vertex: LIFTED,
+  surface: RIPPLED,
+  reach: 16.0,
+});
+/** Without an end it is so wide, in metres. */
+const WIDEST = 400.0;
+/** Corners to a side at most. */
+const MOST = 256.0;
+
+/**
+ *     const sheet = game.use(new Sheet(world, lake, { material: { color: rgb(0x07130f), mirror: new Mirror() } }));
+ *     sheet.eye = camera.position;
+ *
+ * An object of the world like any other: it is lit, has shadows and fog, and may wear a mirror. A mirror is flat: under high waves it shows
+ * what still water would.
+ */
+export class Sheet extends Part {
+  /** Near where one looks from: far from the middle of the world the waves are counted from there, so that none gets steps. */
+  eye: Vec3 = vec3(0.0, 0.0, 0.0);
+  readonly object: Object3D;
+  readonly #world: World;
+  readonly #water: Water;
+  readonly #material: Material;
+
+  constructor(world: World, water: Water, options: SheetOptions = {}) {
+    super();
+    this.#world = world;
+    this.#water = water;
+    this.eye = water.at;
+    const look = options.material ?? { color: rgb(0x07130f), roughness: 0.05 };
+    this.#material = new Material({ ...look, shader: SWELL });
+    const [wide, deep] = [Math.min(water.wide, WIDEST), Math.min(water.deep, WIDEST)];
+    const cell = options.cell ?? (water.waves.moves ? water.waves.length * 0.06 : Infinity);
+    const count = (size: f64): i64 => Math.min(Math.max(Math.ceil(size / cell), 1.0), MOST) as i64;
+    this.object = world.add({
+      geometry: options.geometry ?? Geometry.ground(wide, deep, count(wide), count(deep)),
+      material: this.#material,
+      position: vec3(water.at.x, water.level, water.at.z),
+      castsShadow: false,
+    });
+    this.draw(1.0, 0.0);
+  }
+
+  /** For a picture, `t` of the way from the last step but one to the last. */
+  override draw(t: f64, _seconds: f64): void {
+    const { waves, level, at, step } = this.#water;
+    // (Whole metres, which an `f32` has exactly to some thousand kilometres.)
+    const [x, z] = [Math.round(this.eye.x), Math.round(this.eye.z)];
+    const before = (1.0 - t) * step;
+    this.#material.setValue("first", four(waves.from(0, x, z, before)));
+    this.#material.setValue("second", four(waves.from(1, x, z, before)));
+    this.#material.setValue("third", four(waves.from(2, x, z, before)));
+    this.#material.setValue("spot", { x, y: z, z: 0.0, w: 0.0 });
+    this.#world.setPosition(this.object, vec3(at.x, level, at.z));
+  }
+
+  /** It is taken out of its world. */
+  override dispose(): void {
+    this.#world.remove(this.object);
+  }
+}
+
+function four(v: Vec4f): Vec4 {
+  return { x: v.x as f64, y: v.y as f64, z: v.z as f64, w: v.w as f64 };
+}

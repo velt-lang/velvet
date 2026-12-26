@@ -1,0 +1,158 @@
+// water (internal): `Under`, how much of a shape is under water, and where the middle of that is.
+//
+// Water is a plane there. A solid with flat faces is cut face by face: what is left of each makes a slim pyramid with one point that lies ON the
+// plane, and they add up to the part under water. The cut itself would be such a face, too, but seen from a point in its own plane it is
+// flat, and counts nothing: so nobody has to build it.
+
+import { Frame, Vec3, ZERO } from "velvet-math";
+import { Shape } from "velvet-physics";
+
+/** Of eight points around a circle, where each lies: halves of a turn, written out. */
+const AROUND = [
+  1.0,
+  0.7071067811865476,
+  0.0,
+  -0.7071067811865476,
+  -1.0,
+  -0.7071067811865476,
+  0.0,
+  0.7071067811865476,
+];
+/** A capsule as rings from its lower end up: how far each is from the end's middle, along and across, in radii. */
+const ALONG = [-1.0, -0.7071067811865476, 0.0];
+const ACROSS = [0.0, 0.7071067811865476, 1.0];
+/** The volume of that: of the middle, for each metre and squared radius, and of both ends for a cubed one. */
+const MIDDLE = 2.8284271247461903;
+const ENDS = 3.2189514164974606;
+
+/** One for all shapes, one after the other: so it takes no memory. */
+export class Under {
+  /** Cubic metres under water, and their middle in the world. */
+  volume: f64 = 0.0;
+  middle: Vec3 = ZERO;
+  /** The plane in the shape's own frame: `#n · p = #d`, under it where that is less; and the point on it that all is seen from. */
+  #n: Vec3 = ZERO;
+  #d: f64 = 0.0;
+  #from: Vec3 = ZERO;
+  /** What was added up: six times the volume, and 24 times that with the place. */
+  #six: f64 = 0.0;
+  #sum: Vec3 = ZERO;
+  /** Of the face that is being cut: the first corner of what is left, the last one, and how many. */
+  #first: Vec3 = ZERO;
+  #last: Vec3 = ZERO;
+  #count: i64 = 0;
+
+  /** `shape` stands at `place`; the water's surface goes through `at`, and `up` stands on it, 1 long. */
+  look(shape: Shape, place: Frame, at: Vec3, up: Vec3): void {
+    this.volume = 0.0;
+    this.middle = ZERO;
+    if (shape.surface !== null) {
+      return;
+    }
+    this.#n = place.turnBack(up);
+    this.#d = up.dot(at - place.o);
+    const solid = shape.solid;
+    const outer = shape.outer;
+    const over = this.#n.dot(solid.center) - this.#d;
+    if (over >= outer) {
+      return;
+    }
+    if (over <= -outer) {
+      this.volume = solid.volume;
+      this.middle = place.place(solid.center);
+      return;
+    }
+    // (Near the shape, so that little is lost in large numbers.)
+    this.#from = solid.center - this.#n * over;
+    this.#six = 0.0;
+    this.#sum = ZERO;
+    let more = 1.0;
+    const facets = shape.facets;
+    if (facets !== null) {
+      for (let f: i64 = 0; f + 1 < (facets.starts.length as i64); f++) {
+        const from = facets.starts[f] as i64;
+        const to = facets.starts[f + 1] as i64;
+        this.#begin();
+        for (let i = from; i < to; i++) {
+          const next = facets.corners[i + 1 < to ? i + 1 : from];
+          this.#edge(facets.points[facets.corners[i]], facets.points[next]);
+        }
+      }
+    } else if (shape.points.length > 1) {
+      const r = shape.radius;
+      const half = shape.half.y;
+      this.#capsule(r, half);
+      more = solid.volume / (MIDDLE * r * r * 2.0 * half + ENDS * r * r * r);
+    } else {
+      this.#ball(shape.radius, over, place);
+      return;
+    }
+    if (this.#six > 0.0) {
+      this.volume = this.#six / 6.0 * more;
+      this.middle = place.place(this.#sum * (1.0 / (4.0 * this.#six)));
+    }
+  }
+
+  #ball(radius: f64, over: f64, place: Frame): void {
+    const deep = radius - over;
+    this.volume = Math.PI * deep * deep * (3.0 * radius - deep) / 3.0;
+    const down = 0.75 * (2.0 * radius - deep) * (2.0 * radius - deep) / (3.0 * radius - deep);
+    this.middle = place.place(this.#n * -down);
+  }
+
+  #begin(): void {
+    this.#count = 0;
+  }
+
+  /** What is under water of the edge from `a` to `b`: its beginning, and where it goes through the surface. */
+  #edge(a: Vec3, b: Vec3): void {
+    const p = this.#n.dot(a) - this.#d;
+    const q = this.#n.dot(b) - this.#d;
+    if (p < 0.0) {
+      this.#corner(a);
+    }
+    if ((p < 0.0) !== (q < 0.0)) {
+      // (From the same end, whichever face asks: both get the same point.)
+      this.#corner(p < q ? a + (b - a) * (p / (p - q)) : b + (a - b) * (q / (q - p)));
+    }
+  }
+
+  #corner(at: Vec3): void {
+    const p = at - this.#from;
+    if (this.#count === 0) {
+      this.#first = p;
+    } else if (this.#count > 1) {
+      const six = this.#first.dot(this.#last.cross(p));
+      this.#six += six;
+      this.#sum = this.#sum + (this.#first + this.#last + p + this.#from * 4.0) * six;
+    }
+    this.#last = p;
+    this.#count += 1;
+  }
+
+  /** As one with eight sides, which is a tenth slimmer: what is under water is then made as much more as it is all in all. */
+  #capsule(radius: f64, half: f64): void {
+    const rings: i64 = 6;
+    for (let k: i64 = 0; k + 1 < rings; k++) {
+      for (let i: i64 = 0; i < 8; i++) {
+        const a = ringAt(k, i, radius, half);
+        const b = ringAt(k, i + 1, radius, half);
+        const c = ringAt(k + 1, i + 1, radius, half);
+        const d = ringAt(k + 1, i, radius, half);
+        this.#begin();
+        this.#edge(b, a);
+        this.#edge(a, d);
+        this.#edge(d, c);
+        this.#edge(c, b);
+      }
+    }
+  }
+}
+
+/** Corner `i` of ring `k` of a capsule, from its lower end up. */
+function ringAt(k: i64, i: i64, radius: f64, half: f64): Vec3 {
+  const n = k < 3 ? k : 5 - k;
+  const along = half - ALONG[n] * radius;
+  const across = ACROSS[n] * radius;
+  return { x: AROUND[i & 7] * across, y: k < 3 ? -along : along, z: AROUND[(i + 6) & 7] * across };
+}
