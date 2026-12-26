@@ -1,0 +1,254 @@
+// levels: `saveBook` and `readBook`, a book as a file: whatever happens in between, one whole book is on the disk.
+
+import { utf8Encode } from "velt/encoding";
+import { normalize } from "velt/path";
+import { cwd } from "velt/process";
+import { chooseThread } from "velvet-threads";
+import { Book, BOOK_LIMITS, BookLimits, BookOptions, wholeBook } from "./book";
+import { Disk, isDamaged, isMissing, isRefused, patiently } from "./save-disk";
+import { LevelError, said } from "./wrong";
+
+/** What `readBook` found. */
+export type SavedBook = {
+  /** Null: there is something, and none of it can be read. */
+  readonly book: Book | null;
+  /** Nothing was saved yet: the book is a new one. */
+  readonly fresh: bool;
+  /** It is the one that was saved before the last. */
+  readonly older: bool;
+  /** What is wrong with the files, for the player to hear; "": nothing. (What of a book that was read doesn't count: `Book.wrong`.) */
+  readonly trouble: string;
+};
+
+/** Beside the file: the one that is being written, the one before, and the last that was no book. */
+const NEW: string = ".new";
+const OLD: string = ".old";
+const BROKEN: string = ".broken";
+
+/** The last save of each file that is under way, by `keyOf`: the next one waits for it. */
+const saving: Map<string, Promise<void>> = new Map();
+
+/**
+ * Saves `book` in the file `path`, as it is now, and makes its folder where there is none. The one that was there stays beside it as
+ * `<path>.old`; where that is no book that this program reads, a newer program's, say, it is put aside as `<path>.broken`, in place of one that
+ * was put aside before, and the older one stays. What is written is on the disk before it takes the place of the other, so a stop in the
+ * middle, also a power cut, leaves one of the two.
+ *
+ * Only the book's `text` is made on this thread. Throws what the system says, such as that there is no room, or that another program holds
+ * the file for longer than half a second: then the file is as it was. It throws as well for a book that is larger than its limits, as nobody could read
+ * that. Of two saves at once the later one counts. Two programs at once are too many for one file.
+ */
+export async function saveBook(path: string, book: Book): Promise<void> {
+  const [text, key, limits] = [book.text, keyOf(path), book.limits];
+  const most = limits.letters;
+  if (text.length > most) {
+    throw new LevelError(
+      `${path} can't be saved: the book has ${text.length} letters, and ${most} may be`,
+    );
+  }
+  const now = after(saving.get(key) ?? null, path, text, limits);
+  saving.set(key, now);
+  try {
+    await now;
+  } finally {
+    if (saving.get(key) === now) {
+      const _ = saving.delete(key);
+    }
+  }
+}
+
+/** (This package's own.) The same for all ways of writing one path. */
+export function keyOf(path: string): string {
+  const all = path.replaceAll("\\", "/");
+  // (With a drive before it, or from the top.)
+  return normalize(/^([A-Za-z]:)?\//.test(all) ? all : `${cwd().replaceAll("\\", "/")}/${all}`);
+}
+
+async function after(
+  before: Promise<void> | null,
+  path: string,
+  text: string,
+  { letters, value, things }: BookLimits,
+): Promise<void> {
+  try {
+    await before;
+  } catch (_) {
+    // (Whoever began that one hears of it.)
+  }
+  const { worker, runs } = chooseThread();
+  try {
+    await spawn(written(path, text, letters, value, things), { worker });
+  } catch (e) {
+    throw new LevelError(`${path} can't be saved: ${said(e)}`);
+  } finally {
+    runs.add(-1);
+  }
+}
+
+async function written(
+  path: string,
+  text: string,
+  letters: i64,
+  value: i64,
+  things: i64,
+): Promise<void> {
+  await saveOn(new Disk(), path, text, { letters, value, things });
+}
+
+/** (This package's own.) Saves `text` on `disk`. When it throws, the file is as it was. */
+export async function saveOn(
+  disk: Disk,
+  path: string,
+  text: string,
+  limits: BookLimits = BOOK_LIMITS,
+): Promise<void> {
+  const folder = folderOf(path);
+  // (Nothing takes the place of a good book that can't be read back.)
+  const _ = wholeBook(text, limits);
+  try {
+    if (folder !== "") {
+      disk.makeFolder(folder);
+    }
+    // (One that was left from before may be held, too.)
+    const fd = await patiently(() => disk.open(path + NEW));
+    write(disk, fd, text);
+    const aside = await patiently(() => asideOf(disk, path, limits));
+    if (aside !== "") {
+      await patiently(() => disk.rename(path, aside));
+    }
+    try {
+      await patiently(() => disk.rename(path + NEW, path));
+    } catch (e) {
+      if (aside !== "") {
+        try {
+          await patiently(() => disk.rename(aside, path));
+        } catch (_) {
+          // (Then it is there as the older one, or the broken one, and what went wrong first is told.)
+        }
+      }
+      throw e;
+    }
+  } catch (e) {
+    try {
+      disk.remove(path + NEW);
+    } catch (_) {
+      // (There is none, or the next save writes over it.)
+    }
+    throw e;
+  }
+  try {
+    disk.flushFolder(folder === "" ? "." : folder);
+  } catch (_) {
+    // (Not every system can be asked for it. The save is good: at worst the older one is found after a power cut.)
+  }
+}
+
+/** Up to its last `/`, or `\` as Windows writes it. */
+function folderOf(path: string): string {
+  const [a, b] = [path.lastIndexOf("/"), path.lastIndexOf("\\")];
+  return path.slice(0, (a > b ? a : b) + 1);
+}
+
+/** Writes all of `text`, down to the disk, and closes the file. */
+function write(disk: Disk, fd: number, text: string): void {
+  const bytes = utf8Encode(text);
+  try {
+    let done: i64 = 0;
+    while (done < bytes.length) {
+      // (A disk that gets full may take a part, and say so by nothing else.)
+      const took = disk.write(fd, bytes, done);
+      if (took <= 0) {
+        throw new LevelError(`the disk took ${done} of ${bytes.length} bytes`);
+      }
+      done += took;
+    }
+    disk.flush(fd);
+  } finally {
+    disk.close(fd);
+  }
+}
+
+/**
+ * What the file `path` is called when another takes its name; "": there is none. Throws when nobody can tell now whether it is a good one. One that
+ * the disk itself can't read any more isn't, or nothing could be saved there ever again.
+ */
+function asideOf(disk: Disk, path: string, limits: BookLimits): string {
+  let text: string;
+  try {
+    text = disk.read(path);
+  } catch (e) {
+    if (isMissing(e)) {
+      return "";
+    }
+    if (isDamaged(e)) {
+      return path + BROKEN;
+    }
+    throw e;
+  }
+  try {
+    const _ = wholeBook(text, limits);
+    return path + OLD;
+  } catch (_) {
+    return path + BROKEN;
+  }
+}
+
+type Look = {
+  readonly book: Book | null;
+  readonly there: bool;
+  /** It couldn't be read now, which says nothing of what is in it. */
+  readonly unknown: bool;
+  readonly fault: string;
+};
+
+async function look(disk: Disk, path: string, options: BookOptions): Promise<Look> {
+  let text: string;
+  try {
+    text = await patiently(() => disk.read(path));
+  } catch (e) {
+    if (isMissing(e)) {
+      return { book: null, there: false, unknown: false, fault: "" };
+    }
+    const why =
+      isDamaged(e)
+        ? "can't be read"
+        : isRefused(e) ? "is held by another program, or may not be read" : "can't be read now";
+    return { book: null, there: true, unknown: !isDamaged(e), fault: `${path} ${why}: ${said(e)}` };
+  }
+  try {
+    return { book: Book.from(text, options), there: true, unknown: false, fault: "" };
+  } catch (e) {
+    const fault = `${path} can't be read: ${said(e)}`;
+    return { book: null, there: true, unknown: false, fault };
+  }
+}
+
+/**
+ * The book that was saved in the file `path`, or the one before, where that is no book or a save ended in the middle. It never throws for
+ * what a disk can do: `trouble` says it, and a game tells the player. Where nothing was saved yet it is a new one. When the system can't
+ * give the file now, as another program holds it, there is no book, though there is an older one: the newest is still there, and whoever went
+ * on from the older one would lose it with the next saves. The player is asked to try again. `options` are those of the book, with all kinds of the game.
+ */
+export async function readBook(path: string, options: BookOptions): Promise<SavedBook> {
+  try {
+    await saving.get(keyOf(path));
+  } catch (_) {
+    // (Whoever began that save hears of it.)
+  }
+  return readFrom(new Disk(), path, options);
+}
+
+/** (This package's own.) `readBook` from `disk`. */
+export async function readFrom(disk: Disk, path: string, options: BookOptions): Promise<SavedBook> {
+  const now = await look(disk, path, options);
+  if (now.book != null || now.unknown) {
+    return { book: now.book, fresh: false, older: false, trouble: now.fault };
+  }
+  const old = await look(disk, path + OLD, options);
+  const trouble = [now.fault, old.fault].filter((f) => f !== "").join("; ");
+  if (old.book != null) {
+    return { book: old.book, fresh: false, older: true, trouble };
+  }
+  const fresh = !now.there && !old.there;
+  return { book: fresh ? new Book(options) : null, fresh, older: false, trouble };
+}
