@@ -242,8 +242,9 @@ type InText = {
 - **Lines in sight don't move by themselves.** The lines beside the sight are asked for before they come, so while one scrolls slowly none
   changes in view; and a row that comes above the sight leaves what is in it where it is. Both are tested.
 - One that isn't within one line is left out, and counts as a fault. One whose own letters are changed goes, until the next answer.
-- **Not there yet:** an extension isn't told what kind of letters it looks at, so it can't leave comments and strings alone by itself:
-  `host.kindAt(at)` comes with step 3.
+- `host.kindAt(at)` says what a letter is in: "comment", "string" or "other", which it always is without a grammar, and null while nobody knows: colours come
+  after the text, and only for lines in sight. No line is read for it. Who was asked for places and got null is asked again, 0.3 s after such lines
+  have their colours.
 - **Nor this:** who can't see it hears nothing of it (`label` is kept for that), as the text is one element for a reader; and a line in
   which something is shown has no rows and no places of letters for that reader. Both come with step 3, before anything of this is given
   to others.
@@ -340,13 +341,27 @@ type Card = {
   readonly view?: () => Element;
 };
 
-type CardPart = { readonly text: string; /** Code of this language. */ readonly language?: string };
+/** Words, a newline between paragraphs; or code of a language, by its id, in the theme's colours. No Markdown. */
+type CardPart = { readonly text: string; readonly language?: string };
 ```
+
+- `host.cards(asks)` is asked about **one place**: `from` = `to`, the letter that the pointer has rested on for 0.4 s, or the caret by a key
+  (`mod+k mod+i`, VS Code's `editor.action.showHover`). Behind a line's end there is no letter. Each answers a list, mostly of one.
+- It opens with the first who has something to say. The problems there come first, the smallest one's letters are what it stands beside. What others
+  say later goes in by the order of the extensions; the card stays in its place.
+- It stays while the pointer is on its letters, on the card, or for 0.3 s between them; one that a key opened doesn't mind the pointer. It goes with any change of
+  the text, scrolling, a press elsewhere, another tab, and Escape, which does nothing else then. An answer after that is dropped.
+- Opened by a key its words are said to a screen reader, not its code; and Tab goes into it when somebody draws in it.
+- `view` stands in a guard of its own: when it throws, one line is in its place, and that is a fault. While its extension puts letters through a
+  `grip` the card stays where it is, though its letters may move under it.
+- `InText.card` opens one at once when the place is pressed, or by "Open", without anybody being asked. With `press` too, the card counts, and that is
+  a fault.
+- Whoever has Markdown, as a language server, breaks it into such parts. Links and headings come when somebody needs them.
 
 A field in a card changes the text while one drags in it: its extension takes a `grip` at the first move, calls `put` at each, and `done` when
 it is let go. In the same call it sends the value on, as `drag` does, so the app has it without waiting for a picture of the editor.
 
-One card at a time, with the parts of all who answered. It is in a guard of its own, as each panel is.
+One card at a time, with the parts of all who answered.
 
 ### Completion
 
