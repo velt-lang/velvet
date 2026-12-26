@@ -5,7 +5,7 @@
 // so counts as good enough as it is. So a surface is never open and nothing is there twice, whatever has come so far.
 
 import { f32x4 } from "velt/simd";
-import { Bounds, FineStart, FineTable, Pieces } from "velvet-fine";
+import { Bounds, FineStart, FineTable } from "velvet-fine";
 import { gpuGeneration } from "velvet-gpu";
 import { Mat4 } from "velvet-math";
 import { Asking, askingNow } from "./asking";
@@ -38,9 +38,11 @@ export class PagedLevels {
   looks: i64 = 0;
   #table: shared<FineTable> | null = null;
   #above: Above = { from: [0], groups: [] };
-  /** By group: its first piece, and how many go into it. */
-  #first: i64[] = [];
-  #many: i64[] = [];
+  /** By group: the first and the last page with pieces that go into it. */
+  #firstPage: i64[] = [];
+  #lastPage: i64[] = [];
+  /** How many pieces its table has. */
+  #count: i64 = 0;
   /** By page: where it lies in the pool; -1: nowhere. */
   #places: i64[] = [];
   #there: bool[] = [];
@@ -104,7 +106,8 @@ export class PagedLevels {
     this.version += 1;
     PagedLevels.changes += 1;
     this.#table = table;
-    const { into, made } = table.pieces;
+    // (Once: a list that is taken out of what is shared is a copy.)
+    const { into, made, page } = table.pieces;
     const [first, many] = [
       new Array<i64>(table.groups).fill(-1),
       new Array<i64>(table.groups).fill(0),
@@ -130,7 +133,9 @@ export class PagedLevels {
       from.push(groups.length as i64);
     }
     this.#above = { from, groups };
-    [this.#first, this.#many] = [first, many];
+    this.#firstPage = first.map((i) => page[i] as i64);
+    this.#lastPage = first.map((i, g) => page[i + many[g] - 1] as i64);
+    this.#count = into.length as i64;
     this.#places = new Array<i64>(table.pages).fill(-1);
     this.#there = new Array<bool>(table.groups).fill(false);
   }
@@ -140,8 +145,9 @@ export class PagedLevels {
     this.dispose();
     this.#table = null;
     this.#above = { from: [0], groups: [] };
-    this.#first = [];
-    this.#many = [];
+    this.#firstPage = [];
+    this.#lastPage = [];
+    this.#count = 0;
     this.#places = [];
     this.#there = [];
   }
@@ -253,9 +259,7 @@ export class PagedLevels {
 
   /** The first and the last page with pieces that go into `g`. */
   pagesOf(g: i64): [i64, i64] {
-    const { page } = this.#table!.pieces;
-    const first = this.#first[g];
-    return [page[first] as i64, page[first + this.#many[g] - 1] as i64];
+    return [this.#firstPage[g], this.#lastPage[g]];
   }
 
   /** Tells the card where the pieces of pages are that came or went, and which groups are there now: once for all of them. */
@@ -264,12 +268,11 @@ export class PagedLevels {
       return;
     }
     this.#look();
-    const pieces = this.#table!.pieces;
     for (const n of this.#news) {
       const [from, end] = this.#table!.piecesOf(n);
       const out: u32[] = [];
       for (let i = from; i < end; i++) {
-        this.#putPiece(out, pieces, i);
+        this.#putPiece(out, i);
       }
       tables.pieces.writeU32(out, from * PIECE * 4);
     }
@@ -288,20 +291,38 @@ export class PagedLevels {
     }
   }
 
-  /** Appends piece `i` of `p` as the card reads it. */
-  #putPiece(out: u32[], p: Pieces, i: i64): void {
+  /** How many there are, wherever. */
+  get #pieces(): i64 {
+    return this.#table === null ? this.#tops() : this.#count;
+  }
+
+  /** Appends piece `i` as the card reads it. (Number by number out of the table, or each list would be a copy.) */
+  #putPiece(out: u32[], i: i64): void {
+    const [start, t] = [this.start, this.#table];
+    const top = i < this.#tops();
     for (let k = i * 4; k < i * 4 + 4; k++) {
-      out.push(bits(p.around[k]));
+      out.push(bits(t === null ? start.pieces.around[k] : t.pieces.around[k]));
     }
-    const top = p.page[i] < 0;
-    const place = top ? this.#startAt : this.#places[p.page[i]];
+    if (t === null || top) {
+      const at = this.#startAt;
+      const p = start.pieces;
+      // (Without its table nothing is known of the groups.)
+      out.push(t === null ? 0xffffffff : p.made[i] as u32, p.into[i] as u32);
+      out.push(
+        (at + (p.corner[i] as i64)) as u32,
+        (at * 8 + start.trianglesAt + (p.triangle[i] as i64)) as u32,
+      );
+      out.push(p.counts[i] as u32, 0, 0, 0);
+      return;
+    }
+    const place = this.#places[t.pieces.page[i]];
     const at = place < 0 ? NOWHERE : place;
-    const triangles = at * 8 + (top ? this.start.trianglesAt : 0);
-    // (Without its table nothing is known of the groups.)
-    const known = this.#table !== null;
-    out.push(known ? p.made[i] as u32 : 0xffffffff, p.into[i] as u32);
-    out.push((at + (p.corner[i] as i64)) as u32, (triangles + (p.triangle[i] as i64)) as u32);
-    out.push(p.counts[i] as u32, 0, 0, 0);
+    out.push(t.pieces.made[i] as u32, t.pieces.into[i] as u32);
+    out.push(
+      (at + (t.pieces.corner[i] as i64)) as u32,
+      (at * 8 + (t.pieces.triangle[i] as i64)) as u32,
+    );
+    out.push(t.pieces.counts[i] as u32, 0, 0, 0);
   }
 
   /** On the card of this `device`, with the coarsest pieces at least; null: it has no room for them. */
@@ -340,9 +361,8 @@ export class PagedLevels {
       const asked = this.#askedAt < 0 ? 0xffffffff : (this.#askedAt + g) as u32;
       groups.push(bits(table!.errors[g]), 0, asked, 0);
     }
-    const all = table?.pieces ?? this.start.pieces;
-    for (let i: i64 = 0; i < (all.into.length as i64); i++) {
-      this.#putPiece(pieces, all, i);
+    for (let i: i64 = 0; i < this.#pieces; i++) {
+      this.#putPiece(pieces, i);
     }
     this.#groups = groups.slice();
     try {
@@ -369,10 +389,7 @@ export class PagedLevels {
 
   /** As `Levels.fitCard`. */
   fitCard(count: i64): bool {
-    const [pieces, groups] = [
-      (this.#table?.pieces ?? this.start.pieces).into.length as i64,
-      (this.#table?.groups ?? 0) + 1,
-    ];
+    const [pieces, groups] = [this.#pieces, (this.#table?.groups ?? 0) + 1];
     return pieces * PIECE * 4 <= MOST_BYTES &&
       count * groups <= MOST_BYTES / 4 &&
       count * pieces <= MOST_PAIRS &&
