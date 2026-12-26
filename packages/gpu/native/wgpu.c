@@ -13,6 +13,7 @@
 #include "layouts.h"
 #include "limits.h"
 #include "os.h"
+#include "passes.h"
 #include "states.h"
 #include "wgsl.h"
 
@@ -1552,29 +1553,13 @@ void vgpu_pass_scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
   if (!pass) return;
   w.RenderPassEncoderSetScissorRect(pass, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height);
 }
-void vgpu_pass_viewport(double x, double y, double width, double height, double near, double far) {
-  if (!pass) return;
-  w.RenderPassEncoderSetViewport(pass, (float)x, (float)y, (float)width, (float)height, (float)near, (float)far);
-}
-void vgpu_pass_stencil(uint32_t reference) {
-  if (pass) w.RenderPassEncoderSetStencilReference(pass, reference);
-}
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   if (!pass || spoils(b->buffer)) return;
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
                                     b->size ? b->size : 4);
 }
-void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance) {
-  if (!pass) return;
-  w.RenderPassEncoderDraw(pass, (uint32_t)vertices, (uint32_t)instances, (uint32_t)first_vertex,
-                          (uint32_t)first_instance);
-}
-void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
-                            int32_t first_instance) {
-  if (!pass) return;
-  w.RenderPassEncoderDrawIndexed(pass, (uint32_t)indices, (uint32_t)instances, (uint32_t)first_index, base_vertex,
-                                 (uint32_t)first_instance);
-}
+vgpu_opened vgpu_now(void) { return (vgpu_opened){&w, pass, compute}; }
+WGPUBuffer vgpu_good(vgpu_buffer *b) { return spoils(b->buffer) ? NULL : b->buffer; }
 void vgpu_pass_end(void) {
   if (!pass) return;
   w.RenderPassEncoderEnd(pass);
@@ -1593,9 +1578,6 @@ void vgpu_compute_pipeline(vgpu_pipeline *p) {
 }
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b) {
   if (compute && !spoils(b->group)) w.ComputePassEncoderSetBindGroup(compute, (uint32_t)group, b->group, 0, NULL);
-}
-void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z) {
-  if (compute) w.ComputePassEncoderDispatchWorkgroups(compute, (uint32_t)x, (uint32_t)y, (uint32_t)z);
 }
 void vgpu_compute_end(void) {
   if (!compute) return;
