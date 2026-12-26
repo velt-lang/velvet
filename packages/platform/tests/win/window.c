@@ -545,12 +545,20 @@ static void too_long(vui_window *x, int32_t n) {
   vui_stop();
 }
 
+// This program has no icon: the first one of a program is played, and Windows' own is the one that a program gets without.
+static HICON WINAPI play_icon(HINSTANCE of, LPCWSTR name) {
+  if (of) return of == GetModuleHandleW(NULL) && name == MAKEINTRESOURCEW(1) ? (HICON)0x51 : NULL;
+  return (HICON)0x52;
+}
+HICON(WINAPI *__imp_LoadIconW)(HINSTANCE, LPCWSTR) = play_icon;
+
 int main(void) {
   HOLDS(vui_begin() == 0);
   w = vui_window_open("caf\xc3\xa9", 40, 50, 300, 200, 1, 0);
   if (!w) return printf("no window\n"), 1;
   hwnd = vui_window_surface(w);
   HOLDS(IsWindow(hwnd) && !IsWindowVisible(hwnd));
+  HOLDS(GetClassLongPtrW(hwnd, GCLP_HICON) == 0x51);
   wchar_t name[16];
   GetWindowTextW(hwnd, name, 16);
   HOLDS(!wcscmp(name, L"caf\u00e9"));

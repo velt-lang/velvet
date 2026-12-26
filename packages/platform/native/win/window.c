@@ -140,8 +140,10 @@ static int win_open(vui_window *w) {
   static ATOM made;
   HINSTANCE us = GetModuleHandleW(NULL);
   if (!made) {
+    // The program's own, which a package has as its first (scripts/package/pe.pl).
+    HICON icon = LoadIconW(us, MAKEINTRESOURCEW(1));
     WNDCLASSEXW c = {.cbSize = sizeof c, .lpfnWndProc = proc, .hInstance = us, .lpszClassName = L"velvet window",
-                     .hIcon = LoadIconW(NULL, IDI_APPLICATION)};
+                     .hIcon = icon ? icon : LoadIconW(NULL, IDI_APPLICATION)};
     made = RegisterClassExW(&c);
   }
   // On its display first: that one's scale tells how large it is.

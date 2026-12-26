@@ -26,7 +26,13 @@ licences() {
     echo "what is inside it."
     part Velvet; cat "$source/LICENSE-MIT"; echo; cat "$source/LICENSE-APACHE"
     part Velt; cat "$texts/velt.txt"
-    part wgpu-native; cat "$texts/wgpu-native.txt"
+    part wgpu-native
+    if grep -q -e '-small-blocks$' "$source/third_party/bin/VERSION"; then
+      echo "Not as its makers released it: built for Velvet from their source of $has with one later change of their own,"
+      echo "https://github.com/gfx-rs/wgpu-native/pull/619, by which a program can ask for small blocks of memory."
+      echo
+    fi
+    cat "$texts/wgpu-native.txt"
     if grep -q '"velvet-sound"' "$source/apps/$app/package.velt"; then
       part "dr_libs, https://github.com/mackron/dr_libs"; cat "$source/packages/sound/native/common/dr_libs/LICENSE"
     fi
