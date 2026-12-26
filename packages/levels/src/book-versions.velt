@@ -1,0 +1,173 @@
+// levels (internal): `BookVersions`, by which versions of their kinds the values in a book were written: its words `kinds` and `past`, in
+// docs/epics/E26-levels.md, section 5.
+
+import { valueOf } from "./object-text";
+import { versionIn, Versions } from "./versions";
+
+type Table = ReadonlyMap<string, i64>;
+
+/** So many places at most are left free for an entry that names one which isn't there. */
+const FAR: i64 = 1000;
+
+export class BookVersions {
+  /** Where they aren't 1; 0: one that is none, and `#odd` has how it is written. */
+  readonly #kinds: Map<string, i64> = new Map();
+  readonly #odd: Map<string, string> = new Map();
+  /** Older ones, which some entries were written by: their word `past` is a place in here. Null: a place that no entry may name. */
+  readonly #past: (Table | null)[] = [];
+  /** The highest place that an entry names which was put aside for it; null: none was. While there is one no place becomes another's. */
+  #aside: i64 | null = null;
+  /** The program's own. */
+  readonly #ours: Map<string, i64> = new Map();
+
+  constructor(kinds: Versions) {
+    for (const [kind, { version }] of kinds.all) {
+      this.#ours.set(kind, version);
+      this.set(kind, version);
+    }
+  }
+
+  /** By which version what is written of `kind` now is; 0: nobody knows. */
+  of(kind: string): i64 {
+    return this.#kinds.get(kind) ?? 1;
+  }
+
+  /** The same for an entry whose word `past` is `past`. */
+  at(past: i64 | null, kind: string): i64 {
+    return past == null ? this.of(kind) : this.#past[past]?.get(kind) ?? 1;
+  }
+
+  /** Whether an entry's word `past` can be this. */
+  has(past: i64 | null): bool {
+    return past == null || (past >= 0 && past < this.#past.length && this.#past[past] != null);
+  }
+
+  /** An entry stays to the letter with this word, which names no table: none that comes may be there. */
+  putAside(past: i64): void {
+    this.#aside = Math.max((this.#aside ?? -1) as f64, past as f64) as i64;
+  }
+
+  /** The version that this program writes. */
+  ours(kind: string): i64 {
+    return this.#ours.get(kind) ?? 1;
+  }
+
+  /** The kinds of which the book has another version than this program writes, also those that it doesn't know. */
+  get others(): string[] {
+    return [...this.#kinds.keys()].filter((k) => this.of(k) !== this.ours(k));
+  }
+
+  /** Whether any entry may have the word `past`. */
+  get any(): bool {
+    return this.#past.length > 0;
+  }
+
+  /** The kinds of which the book has an older version. */
+  get older(): string[] {
+    return [...this.#ours.keys()].filter((k) => this.reads(k) && this.of(k) < this.ours(k));
+  }
+
+  /** Whether this program reads what is written of `kind` now, as it is or by its steps. */
+  reads(kind: string): bool {
+    return this.of(kind) > 0 && this.of(kind) <= this.ours(kind);
+  }
+
+  /** What is written of `kinds` from now on is this program's. */
+  raise(kinds: readonly string[]): void {
+    for (const kind of kinds) {
+      this.set(kind, this.ours(kind));
+    }
+  }
+
+  /** Notes the versions as they are now, for an entry that stays with them: gives its `past`. */
+  note(): i64 {
+    const same =
+      this.#past.findIndex(
+        (t) =>
+          t != null &&
+          t.size === this.#kinds.size &&
+          [...this.#kinds].every(([k, v]) => t.get(k) === v),
+      ) as i64;
+    if (same >= 0) {
+      return same;
+    }
+    const aside = this.#aside ?? -1;
+    // (One that names a place far away is never reached: a program notes one table at most.)
+    while (this.#past.length <= aside && aside < FAR) {
+      this.#past.push(null);
+    }
+    this.#past.push(new Map(this.#kinds));
+    return this.#past.length - 1;
+  }
+
+  set(kind: string, version: i64): void {
+    if (version !== 1) {
+      this.#kinds.set(kind, version);
+    } else {
+      const _ = this.#kinds.delete(kind);
+    }
+  }
+
+  /** Reads the head's word `kinds`, null where it has none: then all are 1. `tell` hears of each that has a version that is none. */
+  read(kinds: JsonValue | null, tell: (kind: string) => void): void {
+    this.#kinds.clear();
+    for (const kind of kinds?.keys() ?? []) {
+      const version = versionIn(kinds?.get(kind) ?? null);
+      this.set(kind, version ?? 0);
+      if (version == null) {
+        tell(kind);
+        this.#odd.set(kind, kinds == null ? "null" : valueOf(kinds, kind));
+      }
+    }
+  }
+
+  /** Reads the head's word `past`; false when it is no list of tables, and nothing of it is taken. */
+  readPast(list: JsonValue | null): bool {
+    const tables: (Table | null)[] = [];
+    for (let i: i64 = 0; list != null && list.isArray() && i < list.len(); i++) {
+      const json = list.at(i);
+      if (json?.isNull() ?? true) {
+        tables.push(null);
+        continue;
+      }
+      if (json == null || !json.isObject()) {
+        return false;
+      }
+      tables.push(new Map(json.keys().map((k): [string, i64] => [k, versionIn(json.get(k)) ?? 0])));
+    }
+    this.#past.push(...tables);
+    return list != null && list.isArray();
+  }
+
+  /**
+   * The head's words, and which place each of `used`, those that entries have, gets in the list: tables that nobody needs any more are left out.
+   */
+  written(used: ReadonlySet<i64>): { words: string[]; places: Map<i64, i64> } {
+    const table = (t: Table): string => {
+      const parts = [...t.keys()]
+        .toSorted()
+        .map(
+          (
+            k,
+          ) => `${JSON.stringify(k)}: ${t.get(k) === 0 ? this.#odd.get(k) ?? "0" : t.get(k) ?? 1}`,
+        );
+      return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
+    };
+    const words: string[] = [];
+    if (this.#kinds.size > 0) {
+      words.push(`"kinds": ${table(this.#kinds)}`);
+    }
+    const kept = this.#past
+      .map((_, i) => i as i64)
+      .filter((i) => used.has(i) || this.#aside != null);
+    if (kept.length > 0) {
+      words.push(`"past": [${kept
+        .map((i) => {
+          const t = this.#past[i];
+          return t == null ? "null" : table(t);
+        })
+        .join(", ")}]`);
+    }
+    return { words, places: new Map(kept.map((i, n): [i64, i64] => [i, n as i64])) };
+  }
+}

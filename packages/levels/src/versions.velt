@@ -1,0 +1,193 @@
+// levels (internal): `Versions`, which version of its values each kind of a game has, and how older ones become these.
+
+import { LevelFile } from "./level-file";
+import { GROUP, Line, SOW, WORDS, wrongAt } from "./line";
+import { valueOf } from "./object-text";
+import { LevelError, said, Wrong, Wrongs } from "./wrong";
+
+/**
+ * How values that one version of a kind has written become those of the next: the same names and texts, or others. It gets only what is
+ * there: a value that a line or a saved game doesn't say is missing, and what it leaves out is as the level or the default has it.
+ */
+export type Step = (old: JsonValue) => JsonValue;
+
+/** The version of one kind, and the steps to it, each from its number to the next. */
+export class History {
+  readonly version: i64;
+  readonly #steps: readonly Step[];
+
+  /** Throws when a step is missing, or one leads nowhere: told as the game begins, and not when somebody comes with an old saved game. */
+  constructor(kind: string, version: i64, from: Record<string, Step>) {
+    const names = Object.keys(from);
+    if (version < 1) {
+      throw new LevelError(`the kind "${kind}" is of version ${version}: the first is 1`);
+    }
+    const steps: Step[] = [];
+    while (steps.length + 1 < version) {
+      const n = `${steps.length + 1}`;
+      if (!names.includes(n)) {
+        throw new LevelError(
+          `the kind "${kind}" is of version ${version}, and "from" has no step from ${n} to ${steps.length + 2}`,
+        );
+      }
+      steps.push(from[n]);
+    }
+    const odd = names.find((n) => !(Number(n) >= 1.0 && Number(n) < (version as f64)));
+    if (odd != null) {
+      throw new LevelError(
+        `the kind "${kind}" is of version ${version}, and "from" has a step from ${odd}`,
+      );
+    }
+    [this.version, this.#steps] = [version, steps];
+  }
+
+  /** The values `old` of the version `from`, by their names and as JSON, as this version has them. Throws when a step does, or gives no object. */
+  raise(old: ReadonlyMap<string, string>, from: i64): Map<string, string> {
+    const parts = [...old].map(([name, json]) => `${JSON.stringify(name)}:${json}`);
+    let now = JSON.parseValue(`{${parts.join(",")}}`);
+    for (let n = from; n < this.version; n++) {
+      const step = this.#steps[n - 1];
+      try {
+        now = step(now);
+      } catch (e) {
+        throw new LevelError(`the step from version ${n} to ${n + 1} failed: ${said(e)}`);
+      }
+      if (!now.isObject()) {
+        throw new LevelError(`the step from version ${n} to ${n + 1} gave no object`);
+      }
+    }
+    return new Map(now.keys().map((k): [string, string] => [k, valueOf(now, k)]));
+  }
+}
+
+/** No kind can have a higher one. */
+export const NEWEST: i64 = 1_000_000_000;
+
+const FIRST: History = new History("", 1, {});
+
+/** What every kind has, for games of any type. */
+export class Named {
+  readonly name: string;
+  /** (This package's own.) Its version, and the steps to it; null: 1. */
+  readonly history: History | null;
+
+  constructor(name: string, history: History | null) {
+    [this.name, this.history] = [name, history];
+  }
+}
+
+/** All kinds of a game, by their names. */
+export class Versions {
+  readonly #kinds: Map<string, History> = new Map();
+
+  constructor(names: Iterable<string>, histories: ReadonlyMap<string, History> = new Map()) {
+    for (const name of names) {
+      this.#kinds.set(name, histories.get(name) ?? FIRST);
+    }
+  }
+
+  has(kind: string): bool {
+    return this.#kinds.has(kind);
+  }
+
+  /** null: this game has no such kind. */
+  get(kind: string): History | null {
+    return this.#kinds.get(kind) ?? null;
+  }
+
+  get all(): [string, History][] {
+    return [...this.#kinds];
+  }
+}
+
+/** The names of `kinds`, of what is one in every level, and the version that each has. */
+export function versionsOf(kinds: readonly Named[]): Versions {
+  const histories = new Map<string, History>();
+  for (const { name, history } of kinds) {
+    if (history != null) {
+      histories.set(name, history);
+    }
+  }
+  return new Versions([SOW, GROUP].concat(kinds.map((k) => k.name)), histories);
+}
+
+/** A whole number from 1 on; null when `json` is none. */
+export function versionIn(json: JsonValue | null): i64 | null {
+  const n = json?.asNumber() ?? 0.0;
+  return n >= 1.0 && n <= (NEWEST as f64) && Math.floor(n) === n ? n as i64 : null;
+}
+
+/** The versions that one file was written with. */
+export class Dated {
+  readonly #versions: Versions;
+  /** Only those that aren't this game's; 0: one whose lines can't be read. */
+  readonly #other: Map<string, i64> = new Map();
+  /** What the head has of it. */
+  readonly says: string;
+
+  /** `file` says them in its head, `"kinds": { "door": 2 }`; without a word it is 1. */
+  constructor(file: LevelFile, versions: Versions, wrong: Wrongs) {
+    this.#versions = versions;
+    const head = file.head;
+    this.says = head == null ? "" : valueOf(head, "kinds");
+    const kinds = head == null ? null : head.get("kinds");
+    if (head != null && head.has("kinds") && !(kinds?.isObject() ?? false)) {
+      const says = "is no table of kinds with their versions: each counts as 1";
+      wrong.add(new Wrong(file.name, 1, "", "kinds", says));
+    }
+    const table = kinds != null && kinds.isObject() ? kinds : JSON.parseValue("{}");
+    for (const [kind, { version }] of versions.all) {
+      const written = table.has(kind) ? versionIn(table.get(kind)) : 1 as i64;
+      if (written === version) {
+        continue;
+      }
+      const readable = written != null && written < version;
+      this.#other.set(kind, readable ? written ?? 0 : 0);
+      if (!readable) {
+        const says =
+          written == null
+            ? "has a version that is none: its lines are left out"
+            : `is of version ${written} here, and this game knows ${version}: its lines are left out`;
+        wrong.add(new Wrong(file.name, 1, "", kind, says));
+      }
+    }
+  }
+
+  /** `line`, one of this file, with values as this game has them; null when that can't be. Why is told. */
+  line(line: Line, wrong: Wrongs): Line | null {
+    const from = this.#other.get(line.kind);
+    const history = this.#versions.get(line.kind);
+    if (from == null || history == null) {
+      return line;
+    }
+    if (from === 0) {
+      return null;
+    }
+    try {
+      return { ...line, json: raisedJson(line.json, history, from), said: line.json };
+    } catch (e) {
+      wrong.add(wrongAt(line, "", `can't be read: ${said(e)}`));
+      return null;
+    }
+  }
+}
+
+/** `json`, a line of the version `from`, with the values of a kind as they are now; the words that all have stay. */
+export function raisedJson(json: JsonValue, history: History, from: i64): JsonValue {
+  const own = new Map<string, string>();
+  const parts: string[] = [];
+  for (const key of json.keys()) {
+    if (WORDS.includes(key)) {
+      parts.push(`${JSON.stringify(key)}:${valueOf(json, key)}`);
+    } else {
+      own.set(key, valueOf(json, key));
+    }
+  }
+  for (const [key, text] of history.raise(own, from)) {
+    if (WORDS.includes(key)) {
+      throw new LevelError(`a step gave "${key}", which is a word that all things have`);
+    }
+    parts.push(`${JSON.stringify(key)}:${text}`);
+  }
+  return JSON.parseValue(`{${parts.join(",")}}`);
+}

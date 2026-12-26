@@ -1,0 +1,776 @@
+// levels (tests): kinds whose values had other names once: older levels and older books, and what a newer program than this one has written.
+
+import { utf8Encode } from "velt/encoding";
+import { readFileBytes } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { Book } from "../src/book";
+import { followLevel, followPlan } from "../src/follow";
+import { Kind, kind } from "../src/kind";
+import { Placed } from "../src/placed";
+import { readLevel } from "../src/plan";
+import { openShipped } from "../src/shipped";
+import { Link, Thing } from "../src/things";
+import { updateLevel } from "../src/update";
+import { WorldLevel } from "../src/world";
+import { ALL, HERE } from "./town";
+
+type State = "shut" | "open";
+type Door = { state: State; knocks: f64 };
+type Bell = { rings: Link };
+
+class Leaf extends Placed {
+  readonly yard: Yard;
+  readonly id: string;
+  now: Door;
+
+  constructor(yard: Yard, id: string, now: Door) {
+    super();
+    [this.yard, this.id, this.now] = [yard, id, { ...now }];
+    yard.there.set(id, this);
+    yard.told.push(`${id} ${now.state} ${now.knocks}`);
+  }
+
+  override release(): bool {
+    return this.yard.there.delete(this.id);
+  }
+}
+
+class Yard {
+  readonly there: Map<string, Leaf> = new Map();
+  /** All that were ever made, as they came. */
+  readonly told: string[] = [];
+
+  get text(): string {
+    return [...this.there.values()]
+      .map(({ id, now }) => `${id} ${now.state} ${now.knocks}`)
+      .toSorted((a, b) => (a < b ? -1.0 : 1.0))
+      .join("; ");
+  }
+}
+
+/** How often each step was taken. */
+class Taken {
+  first: i64 = 0;
+  second: i64 = 0;
+}
+
+const SHUT: Door = { state: "shut", knocks: 0.0 };
+
+function renamed(old: JsonValue, from: string, to: string): JsonValue {
+  const value = old.get(from);
+  if (value != null) {
+    const _ = old.delete(from);
+    const _ = old.set(to, value);
+  }
+  return old;
+}
+
+/** The kinds of the program as it is by now: `hits` became `knocks`, then `open` became `state`. */
+function kinds(taken: Taken = new Taken()): Kind<Yard>[] {
+  return [
+    kind("door", SHUT, {
+      version: 3,
+      from: {
+        1: (old) => {
+          taken.first++;
+          return renamed(old, "hits", "knocks");
+        },
+        2: (old) => {
+          taken.second++;
+          const open = old.get("open");
+          if (open != null) {
+            if (open.asBool() == null) {
+              throw new Error(`open is ${open.stringify()}`);
+            }
+            const _ = old.delete("open");
+            const _ = old.set("state", JsonValue.of(open.asBool() ?? false ? "open" : "shut"));
+          }
+          return old;
+        },
+      },
+      make: (yard: Yard, t) => new Leaf(yard, t.id, t.values),
+      keep: (leaf: Leaf, _) => leaf.now,
+    }),
+    kind("gate", SHUT, {
+      make: (yard: Yard, t) => new Leaf(yard, t.id, t.values),
+      keep: (leaf: Leaf, _) => leaf.now,
+    }),
+    kind("bell", { rings: null } as Bell, {
+      links: ["rings"],
+      make: (_: Yard, _t) => new Placed(),
+    }),
+  ];
+}
+
+const door = (
+  id: string,
+  more: string = "",
+  what: string = "door",
+): string => `{ "id": "${id}", "kind": "${what}", "at": [4, 0, 4]${more} }`;
+
+const text = (
+  things: readonly string[],
+  head: string = ', "kinds": { "door": 3 }',
+): string => `{ "format": "velvet-level 1"${head}, "things": [\n${things.join(",\n")}\n] }`;
+
+/** The level of `things`, from its text or shipped, with a book and all of it there. */
+async function open(
+  yard: Yard,
+  things: readonly string[],
+  book: Book,
+  shipped: bool,
+  its: readonly Kind<Yard>[] = kinds(),
+  word: string = ', "kinds": { "door": 3 }',
+): Promise<WorldLevel<Yard>> {
+  const plan = await readLevel<Yard>("l", {
+    kinds: its,
+    read: async (_, _most) => utf8Encode(text(things, word)),
+  });
+  if (!shipped) {
+    return plan.world(yard, { book });
+  }
+  const { head, cells } = plan.ship(new Yard());
+  return openShipped<Yard>("l", {
+    kinds: its,
+    game: yard,
+    book,
+    read: async (_, part) => part == null ? head : cells.slice(part.at, part.at + part.length),
+  });
+}
+
+async function go(level: WorldLevel<Yard>): Promise<void> {
+  const start = performance.now();
+  do {
+    level.around(HERE, 40.0, ALL);
+    await new Promise<void>((done) => {
+      setTimeout(async () => done(), 0);
+    });
+  } while (level.busy && performance.now() - start < 20000.0);
+}
+
+describe("a kind whose values had other names", () => {
+  it(
+    "reads levels of each version, and the groups they use, as if they were written today",
+    async () => {
+      for (const n of [1, 2, 3]) {
+        const yard = new Yard();
+        const taken = new Taken();
+        const plan = await readLevel<Yard>(`tests/old/yard-${n}`, {
+          kinds: kinds(taken),
+          read: async (name, _) => readFileBytes(name),
+        });
+        expect(plan.wrong.map((w) => w.toString()).join("\n")).toBe("");
+        const level = plan.open(yard);
+        expect(`${n}: ${yard.text}`).toBe(`${n}: d shut 3; o open 0; p/d shut 5; plain shut 0`);
+        // (The group's own file is of version 1 each time.)
+        expect(`${taken.first} ${taken.second}`).toBe(["4 4", "1 4", "1 1"][n - 1]);
+        level.dispose();
+      }
+    },
+  );
+
+  it(
+    "leaves out only the lines of a kind that a newer program has written, and says so once",
+    async () => {
+      const things = [door("a"), door("b"), door("g", ', "knocks": 2', "gate")];
+      for (const [head, says] of [
+        ['"kinds": { "door": 4 }', '"door" is of version 4 here, and this game knows 3'],
+        ['"kinds": { "gate": 2, "door": 3 }', '"gate" is of version 2 here, and this game knows 1'],
+        ['"kinds": { "door": "3" }', '"door" has a version that is none'],
+        ['"kinds": { "door": 0 }', '"door" has a version that is none'],
+        ['"kinds": { "door": 1.5 }', '"door" has a version that is none'],
+      ]) {
+        const plan = await readLevel<Yard>("l", {
+          kinds: kinds(),
+          read: async (_, _most) => utf8Encode(text(things, `, ${head}`)),
+        });
+        expect(plan.wrong.length).toBe(1);
+        expect(plan.wrong[0].toString()).toBe(`l.level.json:1: ${says}: its lines are left out`);
+        const yard = new Yard();
+        const level = plan.open(yard);
+        expect(yard.text).toBe(says.startsWith('"gate"') ? "a shut 0; b shut 0" : "g shut 2");
+        level.dispose();
+      }
+      const plan = await readLevel<Yard>("l", {
+        kinds: kinds(),
+        read: async (_, _most) => utf8Encode(text(things, ', "kinds": [3]')),
+      });
+      expect(plan.wrong.map((w) => w.toString()).join()).toBe(
+        'l.level.json:1: "kinds" is no table of kinds with their versions: each counts as 1',
+      );
+    },
+  );
+
+  it(
+    "leaves out a line whose step fails, or gives what no line can say, and has all others",
+    async () => {
+      const odd = (to: (old: JsonValue) => JsonValue): Kind<Yard>[] => [
+        kind("door", SHUT, {
+          version: 2,
+          from: { 1: to },
+          make: (yard: Yard, t) => new Leaf(yard, t.id, t.values),
+        }),
+      ];
+      const says = async (to: (old: JsonValue) => JsonValue): Promise<string> => {
+        const plan = await readLevel<Yard>("l", {
+          kinds: odd(to),
+          read: async (_, _most) => utf8Encode(text([door("a", ', "bad": 1'), door("b")], "")),
+        });
+        const yard = new Yard();
+        const level = plan.open(yard);
+        level.dispose();
+        return plan.wrong.map((w) => w.toString()).join("\n");
+      };
+      const failed = "l.level.json:2: a: can't be read: ";
+      expect(
+        await says((old) => {
+          if (old.has("bad")) {
+            throw new Error("so bad");
+          }
+          return old;
+        }),
+      ).toBe(`${failed}the step from version 1 to 2 failed: so bad`);
+      expect(await says((old) => old.has("bad") ? JsonValue.of(7.0) : old)).toBe(
+        `${failed}the step from version 1 to 2 gave no object`,
+      );
+      expect(await says((old) => old.has("bad") ? JSON.parseValue('{ "at": 5 }') : old)).toBe(
+        `${failed}a step gave "at", which is a word that all things have`,
+      );
+      // What it gives is looked at as a line is.
+      expect(
+        await says((old) => old.has("bad") ? JSON.parseValue('{ "knocks": "x" }') : old),
+      ).toContain('a: "knocks" is "x"');
+    },
+  );
+
+  it("is refused as the game begins when a step is missing or leads nowhere", () => {
+    const make = (_: Yard, _t: Thing<Door>): Placed => new Placed();
+    const same = (old: JsonValue): JsonValue => old;
+    expect(() => kind("door", SHUT, { make, version: 3, from: { 1: same } })).toThrow(
+      '"from" has no step from 2 to 3',
+    );
+    expect(() => kind("door", SHUT, { make, version: 2 })).toThrow("no step from 1 to 2");
+    expect(() => kind("door", SHUT, { make, from: { 1: same } })).toThrow("has a step from 1");
+    expect(() => kind("door", SHUT, { make, version: 2, from: { 1: same, x: same } })).toThrow(
+      "has a step from x",
+    );
+    expect(() => kind("door", SHUT, { make, version: 0 })).toThrow("the first is 1");
+    expect(() => kind("door", SHUT, { make, links: ["to"] })).toThrow('no value "to"');
+  });
+
+  it(
+    "writes the files of a level anew, with all else to the letter, and no group's value by guess",
+    async () => {
+      const files = new Map<string, string>([
+        [
+          "l.level.json",
+          `{ "format": "velvet-level 1", "parts": ["p.level.json"], "groups": ["g.group.json", "h.group.json"],
+  "things": [
+    { "id": "a",  "kind": "door", "at": [1.0, 0, 2], "hits":  4, "note": "as it was" },
+    { "id": "u", "kind": "gate",   "knocks": 1 },
+    { "id": "g1", "kind": "g", "often": 2 }
+  ] }
+`,
+        ],
+        [
+          "p.level.json",
+          `{ "things": [\n{ "id": "o", "kind": "door", "open": true }\n], "kinds": { "other": 4, "door": 2 },\n"format": "velvet-level 1" }`,
+        ],
+        [
+          "g.group.json",
+          `{ "format": "velvet-group 1", "group": "g", "values": { "often": 1 }, "things": [\n{ "id": "d", "kind": "door", "hits": "=often" }\n] }`,
+        ],
+        [
+          "h.group.json",
+          `{ "format": "velvet-group 1", "group": "h", "things": [\n{ "id": "d", "kind": "door", "hits": 1 }\n] }`,
+        ],
+      ]);
+      const update = async (): Promise<string> => {
+        const { files: now, wrong } = await updateLevel("l", {
+          kinds: kinds(),
+          read: async (name, _) => utf8Encode(files.get(name) ?? ""),
+        });
+        now.forEach(({ name, text }) => files.set(name, text));
+        return `${now.map((f) => f.name).join()}|${wrong.map((w) => w.toString()).join("\n")}`;
+      };
+      const plan = async (): Promise<string> => {
+        const yard = new Yard();
+        const plan = await readLevel<Yard>("l", {
+          kinds: kinds(),
+          read: async (name, _) => utf8Encode(files.get(name) ?? ""),
+        });
+        const level = plan.open(yard);
+        level.dispose();
+        return `${plan.wrong.length} ${[...yard.told].join("; ")}`;
+      };
+      const before = await plan();
+      const says =
+        'g.group.json:2: d: stays as it is, and all of "door" in this file: "hits" is a value of the group, of which no step can know what it is';
+      expect(await update()).toBe(`l.level.json,p.level.json,h.group.json|${says}`);
+      expect(files.get("l.level.json") ?? "").toBe(
+        `{ "format": "velvet-level 1", "kinds": { "door": 3 }, "parts": ["p.level.json"], "groups": ["g.group.json", "h.group.json"],
+  "things": [
+    { "id": "a",  "kind": "door", "at": [1.0, 0, 2], "note": "as it was", "knocks": 4 },
+    { "id": "u", "kind": "gate",   "knocks": 1 },
+    { "id": "g1", "kind": "g", "often": 2 }
+  ] }
+`,
+      );
+      expect(files.get("p.level.json") ?? "").toBe(
+        `{ "things": [\n{ "id": "o", "kind": "door", "state": "open" }\n], "kinds": { "other": 4, "door": 3 },\n"format": "velvet-level 1" }`,
+      );
+      expect(files.get("h.group.json") ?? "").toContain('"kinds": { "door": 3 }, "group": "h"');
+      expect(await plan()).toBe(before);
+      // Once is enough.
+      expect(await update()).toBe(`|${says}`);
+      // A step that fails changes none of its kind; and a newer file stays as it is.
+      files.set(
+        "p.level.json",
+        text([door("x", ', "open": 5'), door("o", ', "open": true')], ', "kinds": { "door": 2 }'),
+      );
+      expect((await update()).replace(says, "").trim()).toBe(
+        '|p.level.json:2: x: stays as it is, and all of "door" in this file: the step from version 2 to 3 failed: open is 5',
+      );
+      files.set("p.level.json", text([door("o")], ', "kinds": { "door": 4 }'));
+      expect((await update()).replace(says, "").trim()).toBe(
+        `|p.level.json:1: "door" is of a version here that this program doesn't know: 4`,
+      );
+    },
+  );
+
+  it("is followed in a file of an older version, and only what is other is made anew", async () => {
+    let now = text([door("a", ', "hits": 1'), door("b")], "");
+    const [yard, taken] = [new Yard(), new Taken()];
+    const level = await followLevel<Yard>("l", {
+      kinds: kinds(taken),
+      game: yard,
+      read: async (_, _most) => utf8Encode(now),
+    });
+    expect(yard.text).toBe("a shut 1; b shut 0");
+    const b = yard.there.get("b");
+    now = text([door("a", ', "hits": 2'), door("b")], "");
+    expect(level.change("l.level.json", now)).toBe(true);
+    expect(yard.text).toBe("a shut 2; b shut 0");
+    // (All lines are looked at when one is new: those that say the same are the same.)
+    now = text([door("a", ', "hits": 2'), door("b"), door("c", ', "open": true')], "");
+    expect(level.change("l.level.json", now)).toBe(true);
+    expect(yard.text).toBe("a shut 2; b shut 0; c open 0");
+    expect(yard.there.get("b") === b).toBe(true);
+    // Two at first, one that was other, one that is new.
+    expect(taken.first).toBe(4);
+    // The head says that it is of the second version from now on.
+    now = text(
+      [door("a", ', "knocks": 9'), door("b"), door("c", ', "open": true')],
+      ', "kinds": { "door": 2 }',
+    );
+    expect(level.change("l.level.json", now)).toBe(true);
+    expect(yard.text).toBe("a shut 9; b shut 0; c open 0");
+    expect(level.wrong.length).toBe(0);
+    // Only the head is other, and each line has the same letters.
+    const lines = [door("a", ', "knocks": 9'), door("b"), door("c", ', "open": true')];
+    expect(level.change("l.level.json", text(lines, ', "kinds": { "door": 4 }'))).toBe(true);
+    expect(`${yard.text} ${level.wrong.length}`).toBe(" 1");
+    expect(level.change("l.level.json", text(lines, ', "kinds": { "door": 2 }'))).toBe(true);
+    expect(`${yard.text} ${level.wrong.length}`).toBe("a shut 9; b shut 0; c open 0 0");
+    expect(level.change("l.level.json", text(lines))).toBe(true);
+    expect(yard.text).toBe("a shut 9; b shut 0; c shut 0");
+    expect(level.wrong.map((w) => w.value).join()).toBe("open");
+    level.dispose();
+  });
+});
+
+const BOOK = `{ "book": 1,
+  "things": {
+    "a": { "of": "door", "set": { "hits": 4, "open": true } },
+    "b": { "of": "door", "gone": true },
+    "u": { "set": { "hits": 7 } }
+  }
+}
+`;
+
+describe("a book that an older program has written", () => {
+  it("goes through the steps once, and is written with the new version", async () => {
+    for (const shipped of [false, true]) {
+      const taken = new Taken();
+      let [yard, book] = [new Yard(), Book.from(BOOK, { kinds: kinds(taken) })];
+      const things = [door("a"), door("b"), door("c"), door("u")];
+      let level = await open(yard, things, book, shipped, kinds(taken));
+      await go(level);
+      expect(yard.text).toBe("a open 4; c shut 0; u shut 7");
+      expect(`${taken.first} ${taken.second}`).toBe("2 2");
+      level.dispose();
+      const saved = book.text;
+      expect(saved).toBe(`{ "book": 1,
+  "kinds": { "door": 3 },
+  "things": {
+    "a": { "of": "door", "set": { "knocks": 4, "state": "open" } },
+    "b": { "of": "door", "gone": true },
+    "u": { "of": "door", "set": { "knocks": 7 } }
+  }
+}
+`);
+      [yard, book] = [new Yard(), Book.from(saved, { kinds: kinds(taken) })];
+      level = await open(yard, things, book, shipped, kinds(taken));
+      await go(level);
+      expect(yard.text).toBe("a open 4; c shut 0; u shut 7");
+      expect(`${taken.first} ${taken.second} ${book.text === saved}`).toBe("2 2 true");
+      expect(`${level.wrong.length} ${book.wrong.length}`).toBe("0 0");
+      level.dispose();
+    }
+  });
+
+  it(
+    "notes by which version a value was written whose kind nobody knows yet, until somebody meets the thing",
+    async () => {
+      // The first program: u is far away in a shipped level, and the game writes of it.
+      const [yard, book] = [new Yard(), Book.from(BOOK, { kinds: kinds() })];
+      let level = await open(yard, [door("a"), door("u")], book, true);
+      const noted = `{ "book": 1,
+  "kinds": { "door": 3 },
+  "past": [{}],
+  "things": {
+    "a": { "of": "door", "set": { "knocks": 4, "state": "open" } },
+    "b": { "of": "door", "gone": true },
+    "u": { "set": { "hits": 7 }, "past": 0 }
+  }
+}
+`;
+      expect(book.text).toBe(noted);
+      expect(book.get("u", "hits") == null).toBe(true);
+      // Nothing of this program is mixed with it.
+      book.set("u", "knocks", 1.0);
+      expect(`${book.wrong.length} ${book.text === noted}`).toBe("1 true");
+      level.dispose();
+      // It is saved so, and read again.
+      const again = Book.from(noted, { kinds: kinds() });
+      level = await open(yard, [door("a"), door("u")], again, true);
+      expect(again.text).toBe(noted);
+      await go(level);
+      expect(yard.text).toBe("a open 4; u shut 7");
+      expect(again.text).toContain('"u": { "of": "door", "set": { "knocks": 7 } }');
+      expect(again.text).not.toContain("past");
+      again.set("u", "knocks", 8.0);
+      await go(level);
+      expect(yard.text).toBe("a open 4; u shut 8");
+      level.dispose();
+    },
+  );
+
+  it("takes only what the game wrote since of a thing that is a door by now", async () => {
+    const saved = `{ "book": 1, "things": {
+      "s": { "of": "gate", "set": { "hits": 2, "open": true }, "since": ["hits"] },
+      "t": { "of": "door", "set": { "hits": 3, "open": true }, "since": ["hits"] } } }`;
+    for (const shipped of [false, true]) {
+      const [yard, book] = [new Yard(), Book.from(saved, { kinds: kinds() })];
+      const level = await open(yard, [door("s"), door("t")], book, shipped);
+      // (One table for both.)
+      expect(book.text.includes('"past": [{}],')).toBe(shipped);
+      await go(level);
+      expect(yard.text).toBe("s shut 2; t open 3");
+      expect(book.text).toBe(`{ "book": 1,
+  "kinds": { "door": 3 },
+  "things": {
+    "s": { "of": "door", "set": { "knocks": 2 } },
+    "t": { "of": "door", "set": { "knocks": 3, "state": "open" } }
+  }
+}
+`);
+      level.dispose();
+    }
+  });
+
+  it("keeps an entry whose step fails to the letter, with its version, and tells it", async () => {
+    const saved = `{ "book": 1, "kinds": { "door": 2 }, "things": {
+      "a": { "of": "door", "set": { "knocks": 4, "open": "half" } },
+      "c": { "of": "door", "set": { "open": true } } } }`;
+    for (const shipped of [false, true]) {
+      let [yard, book] = [new Yard(), Book.from(saved, { kinds: kinds() })];
+      let level = await open(yard, [door("a"), door("c")], book, shipped);
+      await go(level);
+      expect(yard.text).toBe("a shut 0; c open 0");
+      expect(book.wrong.map((w) => w.toString()).join()).toBe(
+        'book: a: can\'t be read, and stays as it is: the step from version 2 to 3 failed: open is "half"',
+      );
+      expect(book.wrong.length).toBe(1);
+      const leaf = yard.there.get("a");
+      if (leaf != null) {
+        leaf.now = { state: "open", knocks: 1.0 };
+      }
+      level.keep();
+      const kept = `{ "book": 1,
+  "kinds": { "door": 3 },
+  "past": [{ "door": 2 }],
+  "things": {
+    "a": { "of": "door", "set": { "knocks": 4, "open": "half" }, "past": 0 },
+    "c": { "of": "door", "set": { "state": "open" } }
+  }
+}
+`;
+      expect(book.text).toBe(kept);
+      level.dispose();
+      // A later program can do it.
+      const mended = [
+        kind("door", SHUT, {
+          version: 3,
+          from: { 1: (old) => old, 2: (old) => renamed(old, "open", "was") },
+          make: (yard: Yard, t) => new Leaf(yard, t.id, t.values),
+        }),
+      ];
+      [yard, book] = [new Yard(), Book.from(kept, { kinds: mended })];
+      level = await open(yard, [door("a"), door("c")], book, shipped, mended);
+      expect(book.text).toContain('"a": { "of": "door", "set": { "knocks": 4, "was": "half" } }');
+      expect(book.text).not.toContain("past");
+      level.dispose();
+      // And one that is restored is as the level says.
+      [yard, book] = [new Yard(), Book.from(kept, { kinds: kinds() })];
+      book.remove("a");
+      level = await open(yard, [door("a"), door("c")], book, shipped);
+      await go(level);
+      expect(yard.text).toBe("c open 0");
+      expect(book.text).toContain('"set": { "knocks": 4, "open": "half" }, "past": 0');
+      level.dispose();
+    }
+  });
+
+  it("comes back as it was from an older program that opened it and saved it again", async () => {
+    // The door as the second program had it.
+    const second = [
+      kind(
+        "door",
+        { open: false, knocks: 0.0 },
+        {
+          version: 2,
+          from: { 1: (old) => renamed(old, "hits", "knocks") },
+          make: (yard: Yard, t) => new Leaf(yard, t.id, { ...SHUT, knocks: t.values.knocks }),
+          keep: (leaf: Leaf, _) => ({ open: true, knocks: leaf.now.knocks + 1.0 }),
+        },
+      ),
+    ];
+    const saved = `{ "book": 1,
+  "kinds": { "door": 3 },
+  "past": [{}, { "door": 2 }],
+  "things": {
+    "a": { "of": "door", "set": { "hits": 1, "open": true }, "past": 0 },
+    "b": { "of": "door", "set": { "knocks": 2, "open": true }, "past": 1 },
+    "c": { "of": "door", "set": { "knocks": 3, "state": "open" } },
+    "u": { "set": { "hits": 4 }, "past": 0 },
+    "v": { "set": { "knocks": 5 }, "past": 1 },
+    "w": { "set": { "state": "open" } }
+  }
+}
+`;
+    const ids = ["a", "b", "c", "u", "v", "w"];
+    for (const shipped of [false, true]) {
+      for (const near of [false, true]) {
+        const book = Book.from(saved, { kinds: second });
+        const level = await open(
+          new Yard(),
+          ids.map((id) => door(id)),
+          book,
+          shipped,
+          second,
+          ', "kinds": { "door": 2 }',
+        );
+        if (near) {
+          await go(level);
+          level.keep();
+        }
+        book.set("c", "knocks", 9.0);
+        // (Nothing that this program can't read is given out, nor what may be so.)
+        for (const [id, name] of [
+          ["a", "hits"],
+          ["b", "knocks"],
+          ["c", "state"],
+          ["u", "hits"],
+          ["w", "state"],
+        ]) {
+          expect(`${id} ${book.get(id, name) == null}`).toBe(`${id} true`);
+        }
+        level.dispose();
+        // (Whoever meets a thing notes of which kind it is.)
+        const met = ["u", "v", "w"].reduce(
+          (text, id) => text.replace(`"${id}": { "set"`, `"${id}": { "of": "door", "set"`),
+          saved,
+        );
+        expect(book.text).toBe(near ? met : saved);
+        const [yard, again] = [new Yard(), Book.from(book.text, { kinds: kinds() })];
+        const third = await open(yard, ids.map((id) => door(id)), again, shipped);
+        await go(third);
+        expect(yard.text).toBe("a open 1; b open 2; c open 3; u shut 4; v shut 5; w open 0");
+        expect(`${again.wrong.length} ${again.text.includes("past")}`).toBe("0 false");
+        third.dispose();
+      }
+    }
+  });
+
+  it("dates what is written before any level is open by the kinds that it was given", async () => {
+    const book = new Book({ kinds: kinds() });
+    book.set("a", "knocks", 6.0);
+    expect(book.text).toContain('"kinds": { "door": 3 }');
+    const taken = new Taken();
+    const again = Book.from(book.text, { kinds: kinds(taken) });
+    again.set("n", "state", "open");
+    expect(`${again.get("a", "knocks")?.asNumber()} ${again.wrong.length}`).toBe("6 0");
+    const older = Book.from(BOOK, { kinds: kinds(taken) });
+    expect(`${older.get("a", "knocks")?.asNumber()} ${older.get("u", "hits") == null}`).toBe(
+      "4 true",
+    );
+    expect(`${taken.first} ${taken.second}`).toBe("1 1");
+    const yard = new Yard();
+    const level = await open(yard, [door("a"), door("n")], again, true);
+    await go(level);
+    expect(yard.text).toBe("a shut 6; n open 0");
+    level.dispose();
+  });
+
+  it("is of the same kinds as the level that has it", async () => {
+    const other = [
+      kind("door", SHUT, { make: (yard: Yard, t: Thing<Door>) => new Leaf(yard, t.id, t.values) }),
+    ];
+    for (const [its, says] of [
+      [other, 'the level has "door" of version 3, and its book has version 1'],
+      [kinds().slice(1), 'the level has "door" of version 3, and its book doesn\'t know it'],
+    ] as [Kind<Yard>[], string][]) {
+      const book = new Book({ kinds: its });
+      let told = "";
+      try {
+        const _ = await open(new Yard(), [door("a")], book, false);
+      } catch (e) {
+        told = `${e}`;
+      }
+      expect(told).toContain(says);
+    }
+  });
+
+  it("isn't used where it names versions that aren't in it, and stays to the letter", () => {
+    const text = `{ "book": 1,
+  "past": [{ "door": 1 }],
+  "things": {
+    "a": {"of":"door","set":{"hits":1},"past":1},
+    "b": { "of": "door", "set": { "hits": 1 }, "past": 0 }
+  }
+}
+`;
+    const book = Book.from(text, { kinds: [] });
+    expect(`${book.count} ${book.wrong.map((w) => w.toString()).join()}`).toBe(
+      '1 book: a: "past" names versions that aren\'t in the book: nothing of it counts',
+    );
+    expect(book.text).toBe(text);
+    // A program that notes versions of its own and saves it again: what was put aside still names no table, and stays.
+    const damaged = `{ "book": 1, "past": [{ "door": 2 }], "things": {
+      "a": { "set": { "hits": 1 }, "past": 2 }, "u": { "set": { "hits": 4 } } } }`;
+    let now = damaged;
+    for (let n: i64 = 0; n < 3; n++) {
+      const again = Book.from(now, { kinds: kinds() });
+      expect(`${again.count} ${again.wrong.length}`).toBe("1 1");
+      now = again.text;
+      expect(now).toContain('"past": [{ "door": 2 }, null, null, {}]');
+      expect(now).toContain('"a": {"set":{"hits":1},"past":2}');
+      expect(now).toContain('"u": { "set": { "hits": 4 }, "past": 3 }');
+    }
+    for (const past of ['"x"', "-1", "0.5", "null"]) {
+      const none = Book.from(
+        text.replace(`"past": 1 }`, `"past": ${past} }`).replace('"past":1}', `"past":${past}}`),
+        { kinds: kinds() },
+      );
+      expect(`${none.count} ${none.wrong.length} ${none.get("a", "knocks") == null}`).toBe(
+        "1 1 true",
+      );
+      expect(none.text).toContain(`"a": {"of":"door","set":{"hits":1},"past":${past}}`);
+    }
+    const odd = Book.from('{ "book": 1, "past": [7], "things": { "a": { "gone": true } } }', {
+      kinds: kinds(),
+    });
+    expect(`${odd.gone("a")} ${odd.wrong.length}`).toBe("true 1");
+    expect(odd.text).toContain('"past": [7]');
+  });
+});
+
+describe("a link", () => {
+  it(
+    "is told when it names nothing, in a level that is read and in one that is followed",
+    async () => {
+      const bell = (to: string): string => `{ "id": "b", "kind": "bell", "rings": ${to} }`;
+      let now = text([door("a"), bell('"nobody"')]);
+      const plan = await followPlan<Yard>("l", {
+        kinds: kinds(),
+        read: async (_, _most) => utf8Encode(now),
+      });
+      const level = plan.open(new Yard());
+      const says = 'l.level.json:3: b: "rings" is "nobody", and there is no such thing';
+      expect(level.wrong.map((w) => w.toString()).join()).toBe(says);
+      const world = plan.world(new Yard());
+      expect(world.wrong.map((w) => w.toString()).join()).toBe(says);
+      for (const [to, wrong] of [
+        ['"a"', 0],
+        ["null", 0],
+        ['"none"', 1],
+        ['""', 0],
+        ['"a@12,5"', 0],
+        ['"c@12,5"', 1],
+      ] as [string, i64][]) {
+        now = text([door("a"), bell(to)]);
+        expect(plan.change("l.level.json", now)).toBe(true);
+        const _ = level.step();
+        const _ = world.step();
+        expect(`${to} ${level.wrong.length} ${world.wrong.length}`).toBe(`${to} ${wrong} ${wrong}`);
+      }
+      level.dispose();
+      world.dispose();
+    },
+  );
+
+  it(
+    "says of a shipped level what kind the thing far away is, so that the game can write of it",
+    async () => {
+      const things = [door("a"), door("u"), '{ "id": "b", "kind": "bell", "rings": "a" }'];
+      const [yard, book] = [new Yard(), Book.from(BOOK, { kinds: kinds() })];
+      const level = await open(yard, things, book, true);
+      book.set("a", "knocks", 9.0);
+      book.set("u", "knocks", 9.0);
+      expect(book.text).toContain('"a": { "of": "door", "set": { "knocks": 9, "state": "open" } }');
+      expect(book.wrong.length).toBe(1);
+      await go(level);
+      expect(yard.text).toBe("a open 9; u shut 7");
+      level.dispose();
+    },
+  );
+
+  it("may name what this game can't make, and then nobody knows its kind", async () => {
+    const things = [
+      door("x", "", "dragon"),
+      door("a"),
+      '{ "id": "b", "kind": "bell", "rings": "x" }',
+    ];
+    const [yard, book] = [new Yard(), new Book({ kinds: kinds() })];
+    const level = await open(yard, things, book, true);
+    await go(level);
+    expect(yard.text).toBe("a shut 0");
+    level.dispose();
+  });
+});
+
+describe("a shipped level", () => {
+  it(
+    "is refused by a game whose kind has another version, though its values are called the same",
+    async () => {
+      const plan = await readLevel<Yard>("l", {
+        kinds: kinds(),
+        read: async (_, _most) => utf8Encode(text([door("a")])),
+      });
+      const { head } = plan.ship(new Yard());
+      const older = kind("door", SHUT, { make: (yard: Yard, t) => new Leaf(yard, t.id, t.values) });
+      let says = "";
+      try {
+        const _ = await openShipped<Yard>("l", {
+          kinds: [older].concat(kinds().slice(1)),
+          game: new Yard(),
+          read: async (_, _part) => head,
+        });
+      } catch (e) {
+        says = `${e}`;
+      }
+      expect(says).toContain('was built for another "door" than this game has: build it anew');
+    },
+  );
+});
