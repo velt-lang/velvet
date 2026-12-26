@@ -218,6 +218,25 @@ program of five lines that calls it without a window. `list`, `join` and `update
   its columns, and the bytes go. On a phone that place is inside the app's package, whose files Android keeps in an archive: there the
   piece must lie in it uncompressed. That is the packs' to see to; a level asks for bytes by name.
 - A small game may ship the text instead, and needs no tool.
+- **Built so far:** `plan.ship(game, { ground, cell })` gives two files and the mistakes, and a game's own program writes them:
+  `garden.head`, loaded whole, and `garden.cells`, all cells one after the other, neighbours near each other. `openShipped(name, { kinds,
+  game, read })` gives the same level as `plan.world`; `read(name, { at, length })` is the game's, `Files.read` say, and a cell is asked
+  for when it is wanted, with its land. What was read and isn't wanted any more is forgotten, and read anew another time.
+  - *In a cell:* for what is sown columns, places as 4 bytes a number from the cell's middle, turns about the upright one in 2. What
+    stands by itself has its place, its id and its own values as JSON, for the kind to read as it reads the text. `stands`, rules, maps
+    and groups are worked out: the game needs no ground for them.
+  - *Told or refused:* a head that is damaged, or built for kinds with other defaults, opens no level, as nothing right could come. A
+    cell that can't be read is told once in `level.wrong`, and nothing of it comes, nor of the cells over it where it is land: nothing
+    stands without its ground. There `holds` and `ready` stay false, and `level.missing(x, z, radius)` says that waiting doesn't help.
+    It is read again when somebody has been away. Counts and lengths in the files are held against the bytes that are there before
+    anything is made of them.
+  - *`ship` reads back what it writes,* as a game does: a thing that couldn't be read is told with its file and line and left out.
+  - *Not yet:* reading and its columns on another thread, asking ahead of the way one goes, and trying again when a disk didn't answer.
+  - *Measured* (Linux, release by Cranelift, `packages/levels/bench/ship.velt`; 2 x 2 km, cells of 64 m, files that are in memory
+    already): some 100,000 sown things of different sizes are 2.1 MB, 21 bytes each, with a head of 50 KB; 5,000 placed by hand are 244
+    KB, 49 bytes each, from 516 KB of text, with a head of 16 KB. A head is opened in 0.4 ms (median of 20). In a flight that sees 250 m,
+    with 1 and 0.5 ms a picture, the dearest of 1,500 pictures cost 1.5 ms, reading and all. **But reading isn't in the budget yet:**
+    whoever is put somewhere at once pays for all that is near in one picture, 1.5 ms with 250 m and 5.0 ms with 500 m, beside it.
 
 ## 4. Large worlds
 

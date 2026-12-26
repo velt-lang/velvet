@@ -1,0 +1,285 @@
+// levels: `shipLevel`, a level as a game ships it: with all heights worked out, cut into cells.
+
+import { CellLeaver } from "./cell-leaver";
+import { CellMaker } from "./cell-maker";
+import { Plot, SownPart, Ways } from "./cell-work";
+import { sumOf } from "./bytes";
+import { Stand } from "./placing";
+import { Kind } from "./kind";
+import { GROUP, Line, ownText, SOW } from "./line";
+import {
+  EDGE,
+  From,
+  Head,
+  HeadCell,
+  headBytes,
+  headFrom,
+  middleOf,
+  pieceBytes,
+  PieceLine,
+  pieceOf,
+  PieceRound,
+  PieceRows,
+  PieceSown,
+} from "./ship-form";
+import { Limits } from "./limits";
+import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
+
+type Square = Pick<HeadCell, "grid" | "i" | "k" | "land" | "box">;
+
+/** A shipped level: two files. */
+export type Shipped = {
+  /** Loaded whole. */
+  readonly head: readonly u8[];
+  /** All cells one after the other, those near each other near each other: read in parts. */
+  readonly cells: readonly u8[];
+  /** The mistakes in its files, and what couldn't be put anywhere: a build ends with them. */
+  readonly wrong: readonly Wrong[];
+};
+
+/** (This package's own.) Writes `plots`. Only the land is made for it, as the ground is asked how high it is. */
+export function shipPlots<G>(
+  plots: readonly Plot[],
+  side: f64,
+  kinds: readonly Kind<G>[],
+  needs: readonly string[],
+  ways: Ways<G>,
+  limits: Limits,
+  told: () => readonly Wrong[],
+): Shipped {
+  const lands = plots.filter((p) => p.cell.land);
+  try {
+    for (const p of lands) {
+      const maker = new CellMaker<G>(p, ways);
+      while (maker.slice() !== "through") {}
+    }
+    const { head, cells } = written(plots, side, kinds, needs, ways, limits);
+    return { head, cells, wrong: told() };
+  } finally {
+    for (const p of lands.filter((l) => l.state === "whole")) {
+      const leaver = new CellLeaver<G>(p, ways);
+      while (leaver.slice() !== "through") {}
+    }
+  }
+}
+
+function written<G>(
+  plots: readonly Plot[],
+  side: f64,
+  kinds: readonly Kind<G>[],
+  needs: readonly string[],
+  ways: Ways<G>,
+  limits: Limits,
+): { head: u8[]; cells: u8[] } {
+  const order = plots.toSorted((a, b) => along(a, side) - along(b, side));
+  const numbers = new Map<Plot, i64>();
+  order.forEach((p, n) => numbers.set(p, n as i64));
+  const writer = new PlotWriter<G>(kinds, ways);
+  const all = order.map((p) => writer.rounds(p));
+  const head: Head = {
+    side,
+    kinds: kinds.map((k): [string, string] => [k.name, k.defaults]),
+    files: writer.files,
+    needs,
+    cells: [],
+  };
+  const pieces: u8[] = [];
+  const cells = order.map((p, n): HeadCell => {
+    const { grid, i, k, land, x0, z0, x1, z1 } = p.cell;
+    // (What is larger than the world is seen from everywhere anyway.)
+    const edge = (v: f64): f64 => Math.max(-EDGE, Math.min(EDGE, v));
+    const box: readonly [f64, f64, f64, f64] = [edge(x0), edge(z0), edge(x1), edge(z1)];
+    const bytes = readable(all[n], { grid, i, k, land, box }, head, ways, limits);
+    const at = pieces.length as i64;
+    for (const b of bytes) {
+      pieces.push(b);
+    }
+    const lands = p.lands.map((l) => numbers.get(l) ?? 0);
+    const sum = sumOf(bytes, 0);
+    return { grid, i, k, land, box, at, length: bytes.length as i64, sum, lands };
+  });
+  const bytes = headBytes({ ...head, cells });
+  try {
+    const _ = headFrom(bytes, limits);
+  } catch (e) {
+    throw new LevelError(`the level can't be shipped, as its head couldn't be read: ${said(e)}`);
+  }
+  return { head: bytes, cells: pieces };
+}
+
+/** The piece of a cell without what a game couldn't read of it, which is told: found by reading it, as a game does. */
+function readable<G>(
+  rounds: readonly PieceRound[],
+  cell: Square,
+  head: Head,
+  ways: Ways<G>,
+  limits: Limits,
+): u8[] {
+  const middle = middleOf(head.side, cell.grid, cell.i, cell.k);
+  const fault = (some: readonly PieceRound[]): string => {
+    try {
+      const _ = pieceOf(pieceBytes(some, middle), head, cell, limits);
+      return "";
+    } catch (e) {
+      return said(e);
+    }
+  };
+  const bytes = pieceBytes(rounds, middle);
+  const whole = fault(rounds);
+  if (whole === "" && bytes.length <= limits.bytes) {
+    return bytes;
+  }
+  const told = new Wrongs();
+  const tell = (f: From, says: string): void => {
+    const file = head.files[f.file];
+    told.add(
+      new Wrong(
+        file,
+        f.line,
+        short(f.id),
+        "",
+        `it can't be shipped, nor what hangs on it: ${says}`,
+      ),
+    );
+  };
+  const out = new Set<string>();
+  const hangs = (f: From): bool => f.parent != null && out.has(f.parent);
+  const kept = rounds.map(
+    ({ lines, sown }): PieceRound => ({
+      lines: lines.filter((l) => {
+        const says = hangs(l.from) ? "" : fault([{ lines: [l], sown: [] }]);
+        if (says !== "") {
+          tell(l.from, says);
+        }
+        if (says !== "" || hangs(l.from)) {
+          const _ = out.add(l.from.id);
+          return false;
+        }
+        return true;
+      }),
+      sown: sown.filter((s) => {
+        const says = hangs(s.from) ? "" : fault([{ lines: [], sown: [s] }]);
+        if (says !== "") {
+          tell(s.from, says);
+        }
+        return says === "" && !hangs(s.from);
+      }),
+    }),
+  );
+  const rest = fault(kept);
+  const left = pieceBytes(kept, middle);
+  if (rest !== "" || left.length > limits.bytes) {
+    const says = rest === "" ? `it has ${left.length} bytes` : rest;
+    const where = `the cell at ${middle[0]}, ${middle[1]}`;
+    told.add(new Wrong(head.files[0] ?? "", 0, "", "", `${where} can't be shipped: ${says}`));
+    ways.tell(told);
+    return pieceBytes([], middle);
+  }
+  ways.tell(told);
+  return left;
+}
+
+/** Says of each cell what is in it, with the numbers of kinds and files for their names. */
+class PlotWriter<G> {
+  readonly files: string[] = [];
+  readonly #kinds: readonly Kind<G>[];
+  readonly #names: readonly string[];
+  readonly #ways: Ways<G>;
+
+  constructor(kinds: readonly Kind<G>[], ways: Ways<G>) {
+    [this.#kinds, this.#ways] = [kinds, ways];
+    this.#names = kinds.map((k) => k.name);
+  }
+
+  rounds(p: Plot): PieceRound[] {
+    const { rounds } = p.cell;
+    let deepest = rounds.length as i64;
+    for (const s of p.sown) {
+      deepest = s.depth >= deepest ? s.depth + 1 : deepest;
+    }
+    const all: PieceRound[] = [];
+    for (let depth: i64 = 0; depth < deepest; depth++) {
+      const lines: PieceLine[] = [];
+      for (const line of depth < rounds.length ? rounds[depth] : []) {
+        const written = this.#line(line);
+        if (written != null) {
+          lines.push(written);
+        }
+      }
+      const sown = p.sown.filter((s) => s.depth === depth).map((s) => this.#sown(s));
+      all.push({ lines, sown: sown.filter((s) => s.rows.length > 0) });
+    }
+    return all;
+  }
+
+  #from(line: Line): From {
+    let file = this.files.indexOf(line.file) as i64;
+    if (file < 0) {
+      file = this.files.length as i64;
+      this.files.push(line.file);
+    }
+    return { file, line: line.line, id: line.id, parent: line.parent };
+  }
+
+  /** null, and told, when it can't be anywhere. */
+  #line(line: Line): PieceLine | null {
+    const kind = this.#names.indexOf(line.kind) as i64;
+    if (kind < 0 || !this.#kinds[kind].able(line)) {
+      return null;
+    }
+    const stand = this.#ways.places.of(line.id) ?? found(line, this.#ways);
+    if (stand == null) {
+      return null;
+    }
+    const values = line.kind === SOW || line.kind === GROUP ? "{}" : `{${ownText(line.json)}}`;
+    const { at, rotation, scale } = stand;
+    const carries = this.#ways.carries(line);
+    return { from: this.#from(line), kind, carries, at, rotation, scale, values };
+  }
+
+  #sown(part: SownPart): PieceSown {
+    const { spread } = part;
+    const rows: PieceRows[] = [];
+    for (const [name, all] of part.at) {
+      const at = all.filter((i) => spread.stands(i));
+      if (at.length > 0) {
+        rows.push({
+          kind: this.#names.indexOf(name) as i64,
+          x: at.map((i) => spread.x[i]),
+          y: at.map((i) => spread.y[i]),
+          z: at.map((i) => spread.z[i]),
+          rotations: at.map((i) => spread.rotations[i]),
+          scales: at.map((i) => spread.scales[i]),
+          seeds: at.map((i) => spread.all.seeds[i]),
+        });
+      }
+    }
+    return { from: this.#from(part.line), rows };
+  }
+}
+
+/** Where a line that isn't land is, on the ground that is there now. */
+function found<G>(line: Line, ways: Ways<G>): Stand | null {
+  const told = new Wrongs();
+  const stand = ways.places.find(line, told);
+  ways.tell(told);
+  if (stand != null) {
+    ways.places.put(stand);
+  }
+  return stand;
+}
+
+/** The how many-th a cell is on a way over the ground that keeps neighbours together: the bits of both squares in turn. */
+function along(p: Plot, side: f64): f64 {
+  const [x, z] = middleOf(side, p.cell.grid, p.cell.i, p.cell.k);
+  const [i, k] = [Math.floor(x / side) + 1.0e6, Math.floor(z / side) + 1.0e6];
+  let [n, bit]: [f64, f64] = [0.0, 1.0];
+  let [a, b] = [Math.max(0.0, i) as i64, Math.max(0.0, k) as i64];
+  for (let s: i64 = 0; s < 24; s++) {
+    n += bit * (((a & 1) + 2 * (b & 1)) as f64);
+    a = a >> 1;
+    b = b >> 1;
+    bit *= 4.0;
+  }
+  return n;
+}
