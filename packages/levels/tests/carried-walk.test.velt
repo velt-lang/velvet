@@ -1,0 +1,397 @@
+// levels (tests): while somebody walks about, things are carried off, felled, put into bags and given back, by chance: it is always the same as a
+// level that is made anew with that book.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Vec3 } from "velvet-math";
+import { Book, BOOK_LIMITS, BookLimits } from "../src/book";
+import { FollowedPlan, followPlan } from "../src/follow";
+import { openShipped } from "../src/shipped";
+import { Lying } from "../src/things";
+import { WorldLevel } from "../src/world";
+import { Chance } from "./chance";
+import { ALL, KINDS, planOf, SLICE, Town } from "./town";
+
+type Eye = { x: f64; z: f64 };
+
+const PLACES: readonly Eye[] = [
+  { x: 0.0, z: 0.0 },
+  { x: 500.0, z: 0.0 },
+];
+
+const ground = (x: f64, z: f64, _near: f64): f64 => x * 0.5 + z * 0.25;
+
+const textOf = (
+  lines: readonly string[],
+): string => `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
+
+const PLAIN = ["door", "gate", "lamp", "bush", "bush", "reed", "reed", "post", "isle"];
+
+/** With models that come late or not at all, land that stands once for all cells, and what is sown on a thing. */
+const WILD = PLAIN.concat(["sign", "sign", "flag", "flag", "moor", "sow"]);
+
+/** One of the level: near one of the two places, or on one before it. */
+function line(chance: Chance, i: i64, before: readonly string[], wild: bool): string {
+  // (Nothing hangs on a line that sows.)
+  const parent = (): string => {
+    const on = chance.index(i);
+    return before[on].includes('"sow"') ? "" : `, "in": "t${on}"`;
+  };
+  const name = chance.of(wild ? WILD : PLAIN);
+  if (name === "sow") {
+    const on = i > 0 ? parent() : "";
+    return `{ "id": "t${i}", "kind": "sow", "area": [[0, 0], [6, 0], [6, 6], [0, 6]], "each": 9, "seed": ${i}, "of": { "bush": 1 }${on} }`;
+  }
+  const kind = name === "moor" ? "isle" : name;
+  const words = [`"id": "t${i}"`, `"kind": "${kind}"`, `"hits": ${chance.index(5)}`];
+  const hangs = kind !== "isle" && i > 0 && chance.index(3) === 0;
+  const near = (): string => `[${chance.index(5) - 2}, 1, ${chance.index(5) - 2}]`;
+  if (hangs) {
+    const on = parent();
+    words.push(`"at": ${near()}${on}`);
+  } else {
+    const x = chance.index(2) * 500 + chance.index(30) - 15;
+    words.push(`"at": [${x}, 0, ${chance.index(30) - 15}]`);
+    words.push(kind === "isle" ? '"land": true' : '"stands": true');
+  }
+  if (kind === "sign" || kind === "flag") {
+    words.push(`"m": "${chance.of(["a", "b", "c", "d"])}"`);
+  }
+  if (chance.index(3) === 0) {
+    words.push(`"turn": ${chance.index(8) * 45}`);
+  }
+  const text = `{ ${words.join(", ")} }`;
+  return name === "moor" ? text.replace('"isle"', '"bush"') : text;
+}
+
+/** What things need: it comes when the walk says so, or fails, and is counted. */
+class Store {
+  readonly used: Map<string, i64> = new Map();
+  #coming: [string, (ok: bool) => void][] = [];
+
+  need(name: string): Promise<void> {
+    return new Promise((done, fail) => {
+      this.#coming.push([
+        name,
+        (ok) => {
+          if (ok) {
+            this.used.set(name, (this.used.get(name) ?? 0) + 1);
+            done();
+          } else {
+            fail(new Error(`${name} isn't there`));
+          }
+        },
+      ]);
+    });
+  }
+
+  leave(name: string): void {
+    this.used.set(name, (this.used.get(name) ?? 0) - 1);
+  }
+
+  /** All that is on its way is there, or some of it fails. */
+  come(ok: (name: string) => bool): void {
+    const all = this.#coming;
+    this.#coming = [];
+    all.forEach(([name, done]) => done(ok(name)));
+  }
+
+  /** What is still used, or was given back too often. */
+  get left(): string {
+    return [...this.used]
+      .filter(([_, n]) => n !== 0)
+      .map(([name, n]) => `${name} ${n}`)
+      .join();
+  }
+}
+
+/**
+ * Another text: a line less, another value or another kind. (Not that in a shipped level: it knows only from when somebody was near that a
+ * thing is another by now, and one that is made anew has forgotten it.)
+ */
+function edited(lines: readonly string[], chance: Chance, form: Form): string[] {
+  const i = chance.index(lines.length);
+  const what = chance.index(form === "shipped" ? 2 : 3) * (form === "shipped" ? 2 : 1);
+  const hung = lines.some((l) => l.includes(`"in": "t${i}"`));
+  return lines.flatMap((l, n) => {
+    if (n !== i) {
+      return [l];
+    }
+    if (what === 0 && !hung && lines.length > 5) {
+      return [];
+    }
+    return what === 1 && !l.includes('"land"') && !l.includes('"sow"')
+      ? [l.replace(/"kind": "[a-z]+"/, `"kind": "${chance.of(["door", "bush", "reed"])}"`)]
+      : [l.replace(/"hits": \d+/, `"hits": ${chance.index(9)}`)];
+  });
+}
+
+type Form = "text" | "shipped" | "followed";
+
+/** The level in one of its forms, and what tells it another text. */
+async function open(
+  town: Town,
+  lines: readonly string[],
+  form: Form,
+  book: Book,
+  store: Store,
+): Promise<[WorldLevel<Town>, FollowedPlan<Town> | null]> {
+  const need = (name: string): Promise<void> => store.need(name);
+  const leave = (name: string): void => store.leave(name);
+  if (form === "followed") {
+    const plan = await followPlan<Town>("l", {
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(textOf(lines)),
+    });
+    return [plan.world(town, { ground, book, cell: 16.0, need, leave }), plan];
+  }
+  const plan = await planOf(lines);
+  if (form === "text") {
+    return [plan.world(town, { ground, book, cell: 16.0, need, leave }), null];
+  }
+  const { head, cells } = plan.ship(new Town(), { ground, cell: 16.0 });
+  const level = await openShipped<Town>("l", {
+    kinds: KINDS,
+    game: town,
+    book,
+    ground,
+    need,
+    leave,
+    read: async (_, part) => part == null ? head : cells.slice(part.at, part.at + part.length),
+  });
+  return [level, null];
+}
+
+/** Until all is there or gone. */
+async function settle(level: WorldLevel<Town>, eye: Eye, store: Store): Promise<void> {
+  const start = performance.now();
+  level.retry();
+  do {
+    store.come((_) => true);
+    level.around(eye, 100.0, ALL);
+    await new Promise<void>((done) => {
+      setTimeout(async () => done(), 0);
+    });
+  } while (level.busy && performance.now() - start < 20000.0);
+}
+
+/** One thing that a game does with things. */
+function act(
+  level: WorldLevel<Town>,
+  town: Town,
+  count: i64,
+  chance: Chance,
+  posts: ReadonlySet<string>,
+): string {
+  const one = (): string => `t${chance.index(count)}`;
+  const id = one();
+  const near = (): f64 => (chance.index(30) - 15) as f64;
+  const at = (x: f64, y: f64, z: f64): Vec3 => ({ x, y, z });
+  const what = chance.index(9);
+  if (what < 5 && (town.there.get(id)?.land ?? true)) {
+    // (Of land what is written comes true when it comes the next time.)
+    return "nothing";
+  }
+  switch (what) {
+    case 0:
+      level.book.remove(id);
+      return `remove ${id}`;
+    case 1:
+      level.book.restore(id);
+      return `restore ${id}`;
+    case 2:
+      return `bag ${id} ${level.move(id, null)}`;
+    case 3:
+      level.book.set(id, "hits", chance.index(9) as f64);
+      return `set ${id}`;
+    case 4: {
+      const unit = town.there.get(id);
+      // (Of a post nothing stays.)
+      if (unit != null && !posts.has(id)) {
+        unit.now.open = !unit.now.open;
+      }
+      return `open ${id}`;
+    }
+    case 5:
+    case 6: {
+      const on = one();
+      const to: Lying = { at: at(chance.index(3) as f64, 1.0, 1.0), in: on, turn: 45.0 };
+      return `hang ${id} on ${on} ${level.move(id, to)}`;
+    }
+    default: {
+      const x = (chance.index(2) * 500) as f64 + near();
+      const to: Lying = { at: at(x, 0.0, near()), stands: chance.index(2) === 0, turn: near() };
+      return `put ${id} at ${x} ${level.move(id, to)}`;
+    }
+  }
+}
+
+async function walk(seed: i64, form: Form, wild: bool = false): Promise<string> {
+  const chance = new Chance(seed);
+  const count = 6 + chance.index(20);
+  let lines: string[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    lines.push(line(chance, i, lines, wild));
+  }
+  const post = (l: string): bool => l.includes('"post"');
+  const posts = new Set<string>(lines.flatMap((l, i) => post(l) ? [`t${i}`] : []));
+  const town = new Town();
+  const [store, others] = [new Store(), new Store()];
+  // (Sometimes few cells may be there for what is carried, and sometimes something was gone that is another thing by now.)
+  const limits: BookLimits = { ...BOOK_LIMITS, carried: wild && chance.index(4) === 0 ? 3 : 1000 };
+  const old =
+    wild ? `"t${chance.index(count)}": { "of": "gate", "gone": true, "set": { "hits": 7 } }` : "";
+  const first = Book.from(`{ "book": 1, "things": { ${old} } }`, { kinds: KINDS, limits });
+  let [level, plan] = await open(town, lines, form, first, store);
+  let eye = PLACES[0];
+  await settle(level, eye, store);
+  const did: string[] = [];
+  for (let step: i64 = 0; step < 14; step++) {
+    for (let n = chance.index(4); n >= 0; n--) {
+      did.push(act(level, town, count, chance, posts));
+      for (let k = chance.index(6); k > 0; k--) {
+        level.around(eye, 100.0, SLICE);
+      }
+      if (wild && chance.index(3) === 0) {
+        store.come((name) => name !== "a");
+        await new Promise<void>((done) => {
+          setTimeout(async () => done(), 0);
+        });
+      }
+    }
+    if (chance.index(3) === 0) {
+      eye = PLACES[chance.index(2)];
+      did.push(`go ${eye.x}`);
+    }
+    if (plan != null && chance.index(2) === 0) {
+      lines = edited(lines, chance, form);
+      const _ = plan.change("l.level.json", textOf(lines));
+      const _ = level.step();
+      did.push("edit");
+    }
+    if (wild && plan == null && chance.index(4) === 0) {
+      // A game that goes on with a better level.
+      lines = edited(lines, chance, form);
+      level.keep();
+      const saved = level.book.text;
+      level.dispose();
+      const _ = town.there.size === 0 || town.faults.push("something is left");
+      const now = await open(town, lines, form, Book.from(saved, { kinds: KINDS, limits }), store);
+      level = now[0];
+      did.push("better");
+    }
+    if (chance.index(2) === 0) {
+      await settle(level, eye, store);
+      level.keep();
+      const again = new Town();
+      const book = Book.from(level.book.text, { kinds: KINDS, limits });
+      const [other] = await open(again, lines, form === "followed" ? "text" : form, book, others);
+      await settle(other, eye, others);
+      if (
+        [level, other].some((l) => l.wrong.some((w) => w.says.includes("the others stand nowhere")))
+      ) {
+        // (Which have no room hangs on who came first.)
+        const faults = town.faults.concat(again.faults).join();
+        const busy = level.busy || other.busy;
+        other.dispose();
+        if (faults !== "" || busy) {
+          return `${form} ${seed}: ${faults} ${busy}\n${did.join("; ")}`;
+        }
+        continue;
+      }
+      const [here, there] = [town.places, again.places];
+      other.dispose();
+      if (here !== there || town.faults.length + again.faults.length > 0 || level.busy) {
+        const only = (a: string, b: string): string => a
+          .split("\n")
+          .filter((l) => !b.split("\n").includes(l))
+          .join("\n");
+        return `${form} ${seed}: ${lines.join("\n")}\n${did.join("; ")}\nbusy ${level.busy}\nHERE ${only(here, there)}\nANEW ${only(there, here)}\n${town.faults.join()} | ${again.faults.join()}\n${level.book.text}`;
+      }
+    }
+  }
+  level.dispose();
+  store.come((_) => true);
+  others.come((_) => true);
+  await new Promise<void>((done) => {
+    setTimeout(async () => done(), 0);
+  });
+  const left = `${town.faults.join()}${town.there.size === 0 ? "" : "some stand"}${store.left}${others.left}`;
+  return left === "" ? "" : `${form} ${seed}: ${left} ${did.join("; ")}`;
+}
+
+/** Walks in which something happened that hardly ever does: each has shown a fault once, in one of the forms. */
+const RARE: readonly i64[] = [
+  74,
+  77,
+  96,
+  105,
+  123,
+  126,
+  170,
+  241,
+  249,
+  266,
+  762,
+  783,
+  857,
+  868,
+  931,
+  936,
+  1166,
+  1362,
+  1466,
+  1613,
+  1698,
+  1870,
+  2474,
+  3531,
+  4045,
+  4176,
+  4261,
+  4264,
+  4734,
+  5851,
+  9006,
+  10393,
+  12079,
+  21233,
+  24343,
+  24484,
+  24640,
+];
+
+/** Likewise of the wild ones. */
+const WILD_RARE: readonly i64[] = [
+  183,
+  292,
+  326,
+  555,
+  845,
+  999,
+  1191,
+  2787,
+  4787,
+  6826,
+  9034,
+  10_908,
+];
+
+describe("things that are carried by chance", () => {
+  for (const form of ["text", "shipped", "followed"] as const) {
+    it(`stand as in a level made anew: ${form}`, async () => {
+      for (let seed: i64 = 0; seed < 60; seed++) {
+        expect(await walk(seed, form)).toBe("");
+      }
+      for (let seed: i64 = 0; seed < 60; seed++) {
+        expect(await walk(seed, form, true)).toBe("");
+      }
+      for (const seed of RARE) {
+        expect(await walk(seed, form)).toBe("");
+      }
+      for (const seed of WILD_RARE) {
+        expect(await walk(seed, form, true)).toBe("");
+      }
+    });
+  }
+});
