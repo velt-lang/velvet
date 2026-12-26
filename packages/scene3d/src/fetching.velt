@@ -38,6 +38,7 @@ let reading: i64 = 0;
 let bytesRead: i64 = 0;
 const books: Book[] = [];
 
+type Need = { readonly page: i64; readonly much: u32 };
 type Come = { readonly book: Book; readonly page: i64; readonly numbers: u32[] };
 
 const come: Come[] = [];
@@ -48,8 +49,7 @@ export class Book {
   /** Why no finer pieces come any more, or null. */
   broken: Error | null = null;
   gone: bool = false;
-  /** The picture before which the last look began, and whether that found something that could come. */
-  looked: i64 = -1;
+  /** Whether the last look found something that could come. */
   lacks: bool = false;
   readonly #files: Files;
   readonly #name: string;
@@ -64,6 +64,8 @@ export class Book {
   /** By page: which came when, and which are read now. */
   #came: i64[] = [];
   readonly #busy: Set<i64> = new Set<i64>();
+  /** What it needs next, by the last look. */
+  readonly #needs: Need[] = [];
   /** The last picture in which anything of it was asked for. */
   #seen: i64 = 0;
 
@@ -115,8 +117,8 @@ export class Book {
     this.#opening = false;
   }
 
-  /** Takes what the card noted for it in the pictures before picture `at`. */
-  told(much: u32[], at: i64): void {
+  /** Takes what the card noted for it since the last time. */
+  told(much: u32[]): void {
     this.#much = much;
     for (let g: i64 = 0; g < (much.length as i64); g++) {
       if (much[g] > 0) {
@@ -124,8 +126,7 @@ export class Book {
         this.#seen = now;
       }
     }
-    this.looked = at;
-    this.lacks = this.#next() !== null;
+    this.#sort();
   }
 
   /** As `shortOf`, of this model. */
@@ -139,40 +140,48 @@ export class Book {
     return most;
   }
 
-  /** The page that is needed most and may come, and how much; or null. */
-  next(): [i64, u32] | null {
-    return this.#next();
-  }
-
-  #next(): [i64, u32] | null {
+  /** Finds the pages that are needed and may come, the one that is needed most last. */
+  #sort(): void {
     const { levels } = this;
-    let [best, most]: [i64, u32] = [-1, 0];
-    if (this.broken !== null || levels.table === null) {
-      return null;
-    }
-    for (let g = (this.#much.length as i64) - 1; g >= 0; g--) {
-      const much = this.#much[g];
-      if (
-        much <= most || levels.isThere(g) || !levels.above(g).every((a) => levels.isThere(a as i64))
-      ) {
-        continue;
-      }
-      const [first, last] = levels.pagesOf(g);
-      for (let n = first; n <= last; n++) {
-        if (!levels.has(n) && !this.#busy.has(n)) {
-          [best, most] = [n, much];
-          break;
+    const list = this.#needs;
+    list.length = 0;
+    if (this.broken === null && levels.table !== null) {
+      for (let g: i64 = 0; g < (this.#much.length as i64); g++) {
+        const much = this.#much[g];
+        if (much === 0 || !levels.mayCome(g)) {
+          continue;
+        }
+        const [first, last] = levels.pagesOf(g);
+        for (let n = last; n >= first; n--) {
+          if (!levels.has(n) && !this.#busy.has(n)) {
+            list.push({ page: n, much });
+          }
         }
       }
+      list.sort((a, b) => a.much as f64 - (b.much as f64));
     }
-    return best < 0 ? null : [best, most];
+    this.lacks = list.length > 0;
   }
 
-  /** Has another thread read page `n` and check it. */
-  fetch(n: i64): void {
-    this.#busy.add(n);
+  /** How much too coarse it is where a page that may come is needed most; 0: none is. */
+  get need(): u32 {
+    const list = this.#needs;
+    // (A page may be in it twice, for two groups.)
+    while (
+      list.length > 0 &&
+      (this.#busy.has(list[list.length - 1].page) || this.levels.has(list[list.length - 1].page))
+    ) {
+      list.length -= 1;
+    }
+    return list.length > 0 && this.broken === null ? list[list.length - 1].much : 0;
+  }
+
+  /** Has the page that is needed most read and checked by another thread. */
+  fetch(): void {
+    const { page } = this.#needs.pop()!;
+    this.#busy.add(page);
     reading += 1;
-    void this.#fetch(n);
+    void this.#fetch(page);
   }
 
   async #fetch(n: i64): Promise<void> {
@@ -197,13 +206,6 @@ export class Book {
     if (this.#busy.delete(n)) {
       reading -= 1;
     }
-  }
-
-  /** Whether more pictures are needed until all it shows is as fine as it can be. */
-  get restless(): bool {
-    return this.waits ||
-      this.levels.crowded ||
-      (this.levels.askedAt >= 0 && (this.lacks || this.looked < now - LOOK));
   }
 
   /** Puts page `n` on the card; gives one of `Put`. */
@@ -244,6 +246,8 @@ export class Book {
     this.levels.dispose();
     // (There is room again.)
     fullUntil = -1;
+    fulls = 0;
+    changedAt = now;
     const i = books.indexOf(this);
     if (i >= 0) {
       books.splice(i, 1);
@@ -253,6 +257,28 @@ export class Book {
 
 let looking: bool = false;
 let lookedAt: i64 = 0;
+/** What the last look found, and before which picture it began. */
+let found: u32[] = [];
+let foundAt: i64 = -1;
+/** The last picture after which pages came or went. */
+let changedAt: i64 = 0;
+/** All that the pictures up to this one show is as fine as it can be. */
+let settledAt: i64 = -1;
+
+/**
+ * Whether nothing is to come any more. Two looks in a row have to find the same after the last change: with one alone nobody knows whether it saw
+ * the pictures that were drawn since.
+ */
+function settles(all: readonly u32[], before: i64): bool {
+  const same = all.length === found.length && all.every((much, i) => much === found[i]);
+  // (What finds no room is as good as there; whoever waits for it tries some more times.)
+  const full = fulls >= (hurry > 0 ? 3 : 1);
+  return same &&
+    before > changedAt &&
+    come.length === 0 &&
+    reading === 0 &&
+    books.every((b) => !b.waits && !b.levels.crowded && (full || !b.lacks));
+}
 
 /** Reads back what the card noted for all of them. */
 async function look(asking: Asking): Promise<void> {
@@ -264,9 +290,13 @@ async function look(asking: Asking): Promise<void> {
     for (const { book, at: first } of from) {
       // (Its place may be another's by now.)
       if (first >= 0 && !book.gone && book.levels.askedAt === first && book.levels.table !== null) {
-        book.told(all.slice(first, first + book.levels.table!.groups), at);
+        book.told(all.slice(first, first + book.levels.table!.groups));
       }
     }
+    if (settles(all, foundAt)) {
+      settledAt = now;
+    }
+    [found, foundAt] = [all, at];
   } catch {
     // The card is lost: whoever looks next sees.
   }
@@ -319,18 +349,17 @@ export function fetchFine(): void {
   }
   while (reading < READ && now >= fullUntil) {
     let best: Book | null = null;
-    let [page, most]: [i64, u32] = [-1, 0];
+    let most: u32 = 0;
     for (const book of books) {
-      const next = book.next();
-      if (next !== null && next[1] > most) {
-        best = book;
-        [page, most] = next;
+      const need = book.need;
+      if (need > most) {
+        [best, most] = [book, need];
       }
     }
     if (best === null) {
       break;
     }
-    best.fetch(page);
+    best.fetch();
   }
 }
 
@@ -351,11 +380,14 @@ function letSomeIn(): void {
     fullUntil = now + (hurry > 0 ? 2 * LOOK : FULL);
   }
   fulls = some ? 0 : full ? fulls + 1 : fulls;
+  changedAt = some ? now : changedAt;
 }
 
 /** Whether something is on its way that will change a picture: then another one is worth drawing though nothing moves (`Watch`). */
 export function restless(): bool {
-  return now >= fullUntil && (come.length > 0 || books.some((b) => b.restless));
+  return books.some(
+    (b) => b.waits || b.levels.crowded || (b.levels.askedAt >= 0 && now > settledAt),
+  );
 }
 
 let asks: f64 = 0.0;
@@ -393,7 +425,7 @@ export async function untilFine(draw: () => void, seconds: f64 = 60.0): Promise<
   fulls = 0;
   try {
     // (What the first picture asks for is looked at after it.)
-    while (now < begun + LOOK + 2 || restless() || reading > 0 || (now < fullUntil && fulls < 3)) {
+    while (now < begun + LOOK + 2 || restless() || reading > 0) {
       if (performance.now() > end) {
         return false;
       }
