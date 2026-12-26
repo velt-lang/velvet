@@ -1,7 +1,7 @@
 // scene3d (internal): the shaders. Parts first, by the names other shaders `#include` them with.
 
 import { shaderPart } from "velvet-gpu";
-import { bentBy, sinks, sunken } from "./height";
+import { bentBy, castFrom, goesDown, keepsOff, sinks, sunken } from "./height";
 import { isOccluded, Kind } from "./kind";
 import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
 import { asChosen, CHOSEN, FRAME_CHOSEN, shines, shinesToo } from "./fine";
@@ -11,7 +11,7 @@ import { checkOwn, checkShadersWith, movedBy, Shader, shaderAt } from "./own";
 import { shade } from "./shade";
 import { cutPart, glassPart, sentTo } from "./shader_mirror";
 import { givenTo } from "./shader_own";
-import { declared, looksText, taken } from "./shader_images";
+import { casterImages, looksText, taken } from "./shader_images";
 import { SHADOWS } from "./world";
 
 /** How surfaces throw light back: glTF's metal/rough model. Nothing here needs a binding. */
@@ -195,7 +195,7 @@ struct Material {
   metal_rough_map: f32,
   occlusion_map: f32,
   glow_map: f32,
-  spare_a: f32,
+  apart: f32,      // how far apart the corners are that its heights move, as a part of the image
   spare_b: f32,
   spare_c: f32,
 }
@@ -578,7 +578,7 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
   const own = shaderAt(shaderIn(look));
   const looks = `looks(m, in, flat_n, select(-in.side, in.side, front))`;
   const unlit = (look & Look.Unlit) !== 0;
-  const seen = !unlit || own !== null || (look & Look.Height) !== 0;
+  const seen = !unlit || own !== null || (look & (Look.Height | Look.Raised)) !== 0;
   const [worn, deep] = [(look & Look.Glass) !== 0, (look & Look.Deep) !== 0];
   const cut = (kind & Kind.Cut) !== 0;
   const shades = (kind & Kind.SoftShadows) !== 0 ? "scene3d/shade_sized" : "scene3d/shade";
@@ -699,7 +699,7 @@ fn owned(s: Surface, in: V, v: vec3f, n: vec3f, bend: f32) -> Surface {
   own_place = in.pos.xy;
   return ${ask};
 }
-${own.lights ? shinesToo(look, OWN_LIGHT) : ""}
+${own.lights ? shinesToo(look, keepsOff(look, OWN_LIGHT)) : ""}
 ${own.text(ownGroupOf(look) as i64, true)}`;
 }
 
@@ -750,6 +750,7 @@ fn lamp(p: Pixel, i: u32) -> Lamp {
 export function casterShader(look: i64, kind: i64 = 0): string {
   const [holes, mapped] = [(look & Look.Holes) !== 0, (look & Look.Maps) !== 0];
   const bent = (look & Look.Bones) !== 0;
+  const raised = (look & Look.Raised) !== 0;
   const own = shaderAt(shaderIn(look));
   if (own !== null) {
     return ownCaster(own, look, kind);
@@ -762,19 +763,20 @@ struct Lens { to_clip: mat4x4f }
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> seen: array<f32>;
 @group(1) @binding(0) var<storage, read> vertices: array<Corner>;
-${objectOf(bent, holes ? 4 : 3)}
+${holes || raised ? MATERIALS : ""}${objectOf(bent, holes || raised ? 4 : 3)}
 fn place(v: u32, i: u32) -> vec4f {
   let o = object_of(v, i);
   let p = vec4f(vertices[v].x, vertices[v].y, vertices[v].z, 1.0);
-  return lens.to_clip * vec4f(dot(o.x, p), dot(o.y, p), dot(o.z, p), 1.0);
+  ${castFrom(look)}
 }
 ${holes ? CASTER_HOLES.replace("ALPHA", mapped ? `${taken("color_map", "in.image", kind)}.a` : "1.0") : `
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ${p} { return place(v, i); }`}
-${mapped ? declared(1, kind) : ""}`;
+${mapped ? casterImages(look, kind) : ""}`;
 }
 
+const MATERIALS = "@group(0) @binding(3) var<storage, read> materials: array<Material>;";
+
 const CASTER_HOLES = `
-@group(0) @binding(3) var<storage, read> materials: array<Material>;
 struct V {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
@@ -796,13 +798,11 @@ struct V {
 /** The same for one with a shader of the app's that moves its corners or says where the holes are. */
 function ownCaster(own: Shader, look: i64, kind: i64): string {
   const [holes, mapped] = [(look & Look.Holes) !== 0, (look & Look.Maps) !== 0];
-  return OWN_CASTER.replace("OBJECT", objectOf((look & Look.Bones) !== 0, holes ? 4 : 3))
-    .replace(
-      "MATERIALS",
-      holes ? "@group(0) @binding(3) var<storage, read> materials: array<Material>;" : "",
-    )
-    .replace("MOVED", movedBy(own, "at", "n"))
-    .replace("IMAGES", mapped ? declared(1, kind) : "")
+  const rows = holes || (look & Look.Raised) !== 0;
+  return OWN_CASTER.replace("OBJECT", objectOf((look & Look.Bones) !== 0, rows ? 4 : 3))
+    .replace("MATERIALS", rows ? MATERIALS : "")
+    .replace("MOVED", `${goesDown(look)}${movedBy(own, "at", "n")}`)
+    .replace("IMAGES", mapped ? casterImages(look, kind) : "")
     .replace("PIXELS", holes ? OWN_HOLES : "")
     .replace("MAP", mapped ? taken("color_map", "m.color_map", kind) : "1.0")
     .replace("ASKED", own.cuts ? "surface(s, p, values_of(in.material))" : "s")
