@@ -211,8 +211,8 @@ knows its kinds, how large they are and how high its ground is. So the package h
 program of five lines that calls it without a window. `list`, `join` and `update` need no kinds, and are the package's program,
 `velvet-levels`.
 
-- **The head**, loaded whole: format, the cells with their boxes, sizes and needs, the ids of all things that a link names or whose kind
-  uses `keep`, with their cells, and the coarse forms (section 4). Goal: under 1 MB for 100,000 things, of which few are linked.
+- **The head**, loaded whole: format, the cells with their boxes, sizes and needs, the ids of all things that a link names, with their
+  kinds, and the coarse forms (section 4). Goal: under 1 MB for 100,000 things, of which few are linked.
 - **A cell's piece:** for each kind the number of things, then each value as a column: places as 4 bytes a number from the cell's
   middle, turns in 2, whole numbers as small as they go, texts once in a table. Goal: 20 bytes for a tree, 2 MB for 100,000. No names of
   values and no checks: the head has a sum over the kinds' types, and a game whose kinds are others refuses it and says which.
@@ -295,7 +295,8 @@ program of five lines that calls it without a window. `list`, `join` and `update
   4 km from the middle, 1 mm at 16 km and 8 mm at 131 km. Up to some 16 km nobody sees it. A larger world has to move its middle along
   with the eye; nothing here stands in the way of that, as only the game knows what the card is given.
 - **`stands`, across cells:** the tool works the height out, so a shipped cell needs no ground from its neighbour.
-- **A link** is an id. `level.find(link)` gives the `Placed`, or null while its cell isn't there, and the type says so. A link never
+- **A link** is an id. A kind says which of its values are links, `links: ["opens"]`, a text or a list of them: one that names nothing
+  is told when the level is read. `level.find(link)` gives the `Placed`, or null while its cell isn't there, and the type says so. A link never
   loads a cell: in Unreal things that refer to each other are put together, and one far reference moves a whole group to a coarse grid.
   Who must act far away writes into the book: `level.book.set(link, "open", true)`, and the door is open when it comes.
 - **What goes on in a cell that is away: nothing.** A kind that needs it is told how long it was away and catches up by calculation:
@@ -339,7 +340,8 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
   `world` and looks infinitely far):
 
   ```ts
-  const book = saved == null ? new Book() : Book.from(saved);
+  const kinds = [door, tree, …];           // all of the game: what is in a book is theirs, and of their versions
+  const book = saved == null ? new Book({ kinds }) : Book.from(saved, { kinds });
   const level = plan.world(game, { ground, book, clock: () => game.seconds });
   level.book.set(door, "open", true);     // near or far
   level.book.remove(tree);                // for good, and what hangs on it
@@ -358,7 +360,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
   - `level.keep()` goes through all that stands there in one picture: 180 to 240 ms for 20,000 things whose kinds have `keep` (Linux,
     release by Cranelift). For a game that saves by itself it is to go cell by cell, a piece of its own.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
-  - **Not yet:** saving and reading as a file, `version` and `from` (step 6); entries of sown things, `at` and its companions, `added`.
+  - **Not yet:** saving and reading as a file; entries of sown things, `at` and its companions, `added`.
 
 ### The book's form
 
@@ -383,7 +385,7 @@ Games are saved with it, so these words stay what they are:
 |---|---|
 | `book` | The version. A program reads its own and all older ones, and refuses a newer one with a plain sentence. It goes up only when a program that doesn't know a new word would do something wrong; a word that can be left alone doesn't raise it |
 | `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6. All entries go through these when the book is read, so one number for each kind is enough; a kind that the program doesn't know keeps its number and its entries |
-| `past` | *Settled, and written from step 6 on.* In the head: older tables of `kinds`, a list. In an entry: which of them held when its values were written. A program that reads a book with older numbers gives this word to each entry whose kind can't be known yet, one without `of` or with `since`. When the thing is met its values go through the steps from that number, and the word goes, as does a table that no entry names. An entry that has one keeps it. Today's program keeps both as they are |
+| `past` | In the head: older tables of `kinds`, a list. In an entry: which of them held when its values were written. A program that reads a book with older numbers gives this word to each entry whose kind can't be known yet, one without `of` or with `since`, and to one whose step failed. When the thing is met, or the book is read again, its values go through the steps from that number, and the word goes, as does a table that no entry names. (An entry that names a table which isn't there is put aside to the letter; while there is one the tables keep their places, and `null` stands where one is left free for it.) While an entry has the word nothing of its values counts, and none is written |
 | `things` | What is other about things that the level has, or that its lines sow, by their ids and in the order of these |
 | `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing, and what the game writes begins a new one |
 | `since` | What the game wrote while nobody could say of which kind the thing is by now, as its cell of a shipped level hadn't been read: the names of the values, `["open"]`, or `"all"` when it was removed. It counts for whatever kind stands there when somebody meets the thing, however often the level changed. Then the word goes, and `of` is the kind that is there |
@@ -395,8 +397,8 @@ Games are saved with it, so these words stay what they are:
 
 - **An entry of another version of its kind** isn't mixed with what this program writes: `set` writes nothing of it, and `book.wrong` tells
   that; nor does `keep`, which `level.wrong` tells once for each kind when the level is opened. (An older one goes through the kind's
-  steps first, from step 6 on.) While a book has any such kind, nothing is `set` of a thing whose kind nobody knows yet: with step 6 the head
-  of a shipped level has to say the kind of each thing that a link names, or a new version of one kind would stop all switches from afar. `gone` is no
+  steps first.) While a book has any such kind, nothing is `set` of a thing whose kind nobody knows yet. So the head
+  of a shipped level says the kind of each thing that a link names, or a newer version of one kind would stop all switches from afar. `gone` is no
   value and holds for every version: `remove` writes it beside the values that are there, and `restore` takes only it back.
 - **A game can't write what it can't read:** a value with NaN or without end, one that is too long, and one thing more than a book may
   have are refused where they are written. Entries that can't be read count among them.
@@ -424,10 +426,37 @@ Games are saved with it, so these words stay what they are:
 
 - **`"velvet-level 1"`** is the text's format. A reader takes its own number and all below it; a higher one is refused with a plain
   sentence.
-- **A kind has a number of its own** when its values were renamed, `version: 2, from: { 1: (old) => … }`, a step from each to the next,
-  on JSON. The file says in its head which numbers it was written with, `"kinds": { "door": 2 }`. Old lines are read by the steps, and
-  `velvet-levels update` writes them anew. Saved games go through the same steps.
-- **The shipped form has no past:** it is made anew by each build, and never read by another version of the game.
+- **A kind has a number of its own** when its values were renamed or mean something else, and a step from each number to the next:
+
+  ```ts
+  kind("door", { state: "shut", knocks: 0.0 }, {
+    version: 3,
+    from: {
+      1: (old) => renamed(old, "hits", "knocks"),
+      2: (old) => stateOf(old),              // { "open": true } becomes { "state": "open" }
+    },
+    links: ["opens"],
+    …
+  ```
+
+  - The head of each file, of a level, a part or a group, says which numbers its lines were written with: `"kinds": { "door": 2 }`.
+    Without the word it is 1. So whoever writes a new file by hand for a kind of version 3 says so in it.
+  - A step gets the values that a line or a book says, as JSON, and nothing else: no `at`, no `id`. What isn't there is missing, and a
+    step shouldn't put it there: a book has only what differs from the level, and a value that a step adds would count over the level's.
+  - What it gives is looked at as what a line says. When it throws, gives no object, or gives a word that all things have, that line is
+    left out and told. In a book the entry stays as it is (`past`, section 5).
+  - Lines of a newer number than the program's are left out, those of that kind alone, and it is told once for each file.
+  - A step that is missing is told when the kinds are given, not when somebody comes with an old saved game. So the steps stay for good.
+  - `updateLevel(name, { kinds })` gives the text of each file as it would be written today, all else in it to the letter: for a program
+    of the game's own that writes them, as only that knows the steps. (`velvet-levels`, the tool, doesn't.) Where a line of a group has a
+    value of the group, `"=height"`, no step can know what it is: that is told, and the kind keeps its number in that file.
+  - Saved games go through the same steps, once: when `Book.from` reads them. What is saved then has the new numbers. So a book is given the
+    kinds when it is made, all of the game, and nothing is ever written in it without a version; a level takes only a book that has the
+    same ones.
+  - A program that is older than a book leaves alone what it can't read, and says so: a save of version 3 that version 2 opens and saves
+    again is the same text for version 3.
+- **The shipped form has no past:** it is made anew by each build, and never read by another version of the game. Its head has the version
+  of each kind, and a game with another one refuses it in words.
 
 ## 7. While it is being made
 
@@ -451,7 +480,7 @@ Games are saved with it, so these words stay what they are:
   dragged is dragged in a level that is opened whole. Held by a test: 240 changes by chance to four levels while somebody walks and half
   of the work is under way, each time the same as a level made anew.
   Among 100,000 things and 5,000 lines on 4 x 4 km another line, or a clearing, is there 80 ms after the text is told, and one picture; another
-  seed after 24 (`packages/levels/bench/live.velt`, medians of 20). Those 80 ms are one go: `step()` holds its picture for so long.
+  seed after 24 pictures (`packages/levels/bench/live.velt`, medians of 20). Those 80 ms are one go: `step()` holds its picture for so long.
 - A file that can't be read (saved half) changes nothing, and `level.trouble` says why. A changed kind is code, and `velt dev`'s (E23).
 - **For the editor** (E23, step 5): while one drags, `level.put(id, json)` with all that the line says, in each picture; on letting go
   `LevelFile.set` and `write`, which leave all else to the letter, and the file is saved. Beside a text: `level.change(file, text)` at
