@@ -28,6 +28,7 @@ Written as in SignalX (https://github.com/signalxjs/core): setup returns `() => 
   not 2) and gives a number, not a `bool`. Write `i < (x as i64)`.
 - Structs are written as object literals with a known type; `new` is for classes; `instanceof` works on classes only.
 - No cycle collector: objects that refer to each other leak. Trees and graphs are tables of indices (`Elements`, `Tree`, the reactive graph).
+  A function holds all it captures: one that is put into an object (`sorting.show = …`) must not capture what holds that object; give it only the part it uses.
 - In code that runs in each picture return a `struct`, never a `[f64, f64]`: in an app with components a pair is on the heap (velt #5970).
 - A union can't tell function types apart: every function in JSX is one type (`Fn`), and `IntrinsicElements` gives the exact one.
 - A closure given to C can't change what it captures: use `shared(new Mutex(…))`.
