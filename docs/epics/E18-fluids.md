@@ -72,7 +72,7 @@ lake.height(x, z);                                           // where the surfac
 - **Floating:** each body's shapes are cut at the surface, which is a plane under one shape. What is under water lifts, at the middle of
   what is under, and water slows it: by its speed, the square of that, and by the waves that it makes when it bobs. A box rights
   itself, a heavy one sinks, a loose raft carries somebody. On still water all of it falls asleep. (For that the physics has
-  `applySteadyForce`: `applyForce` keeps a body awake.)
+  `applySteadyForce`: `applyForce` keeps a body awake.) The lift is that of the end of the step, so foam lies as still as an oak.
 - **Drawn** as an ordinary object with a material whose shader is the water's: so it has shadows, fog and lamps as all else has, and may
   wear a flat mirror. To come: foam where the ripples are steep; the ground under shallow water and foam at the shore, which need a map
   of the depth.
