@@ -114,7 +114,8 @@ the rows and writes back what they did (step 3). With that quarter four threads 
 1. **The solver's loops, by groups** (built). Rows, points, pushes and the bodies' speeds go into lanes, whole groups each, as even as they come; `#accelerate`,
    `#warm`, `#solve` and `#move` run there. Gives heaps up to 1.6 with 4 threads.
 2. **Joints in lanes** (built), also the exact ones, whose trees never leave a group. Gives ragdolls up to 2.6. This is what people in a game are.
-3. **Rows made and written back in the lanes.** The bodies' numbers they read would have to be shared: only if 1 and 2 show that it is worth it.
+3. **Rows made and written back in the lanes.** Not now: that part is a quarter of the solver in heaps, which would go from 1.8 times to 2.2 at
+   most, and under a tenth with ragdolls; and the bodies' numbers it reads would have to be shared.
 4. **Where pairs touch:** each lane finds with a `Collide` of its own, from one shared table of shapes; the contacts take what was found in today's
    order, as that decides about waking and events. The only step that helps one large heap.
 
