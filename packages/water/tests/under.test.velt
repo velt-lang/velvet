@@ -1,0 +1,131 @@
+// water: how much of a shape is under water, and where its middle is.
+
+import { expect, it } from "velt/test";
+import { Frame, Quat, vec3, Vec3 } from "velvet-math";
+import { Shape } from "velvet-physics";
+import { Under } from "../src/under";
+
+const SHAPES: [string, Shape][] = [
+  ["box", Shape.box(1.0, 0.4, 2.2)],
+  ["ball", Shape.sphere(0.7)],
+  ["capsule", Shape.capsule(0.3, 1.1)],
+  ["cylinder", Shape.cylinder(0.4, 1.3, 12)],
+  [
+    "wedge",
+    Shape.hull([
+      vec3(-1.0, 0.0, -0.5),
+      vec3(1.0, 0.0, -0.5),
+      vec3(1.0, 0.0, 0.5),
+      vec3(-1.0, 0.0, 0.5),
+      vec3(1.0, 0.8, -0.5),
+      vec3(1.0, 0.8, 0.5),
+    ]),
+  ],
+];
+const TURNS = [
+  Quat.none,
+  Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), 0.4),
+  Quat.fromAxisAngle(vec3(0.4, 0.7, -0.5).normalized(), 1.9),
+];
+const UPS = [vec3(0.0, 1.0, 0.0), vec3(0.2, 1.0, -0.1).normalized()];
+
+/** By counting small cells of the box around it: what is in the shape and under the plane. */
+function counted(shape: Shape, place: Frame, at: Vec3, up: Vec3): [f64, Vec3] {
+  const { min: low, max: high } = shape.bounds(place);
+  const n = 48;
+  const size = high - low;
+  let [count, sum] = [0.0, vec3(0.0, 0.0, 0.0)];
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      for (let k = 0; k < n; k++) {
+        const [x, y, z] = [size.x * (i + 0.5) / n, size.y * (j + 0.5) / n, size.z * (k + 0.5) / n];
+        const p = low + vec3(x, y, z);
+        if (up.dot(p - at) < 0.0 && holds(shape, place.placeBack(p))) {
+          count += 1.0;
+          sum = sum + p;
+        }
+      }
+    }
+  }
+  return [size.x * size.y * size.z * count / (n * n * n), sum * (1.0 / Math.max(count, 1.0))];
+}
+
+function holds(shape: Shape, p: Vec3): bool {
+  const facets = shape.facets;
+  if (facets !== null) {
+    return facets.normals.every((n, f) => n.dot(p) <= facets.offsets[f]);
+  }
+  const y = Math.max(-shape.half.y, Math.min(shape.half.y, p.y));
+  return p.distanceTo(vec3(0.0, y, 0.0)) <= shape.radius;
+}
+
+it("is what one counts, for each shape, however it lies", () => {
+  const under = new Under();
+  for (const [name, shape] of SHAPES) {
+    for (const turn of TURNS) {
+      for (const up of UPS) {
+        // (Far from the origin: a place counts there as well as here.)
+        const place = Frame.of(vec3(4000.0, 2.0, -900.0), turn);
+        for (const over of [-0.35, 0.02, 0.3]) {
+          const at = place.o + up * over;
+          under.look(shape, place, at, up);
+          const [volume, middle] = counted(shape, place, at, up);
+          const whole = shape.solid.volume;
+          const off = Math.abs(under.volume - volume) / whole;
+          const far = under.middle.distanceTo(middle) * volume / whole / shape.outer;
+          // (A capsule has eight sides here.)
+          const most = name === "capsule" ? 0.025 : 0.015;
+          expect(off < most && far < most ? "" : `${name} ${over}: ${off} ${far}`).toBe("");
+        }
+      }
+    }
+  }
+});
+
+it("adds up to the whole with what is over the water", () => {
+  const [under, over] = [new Under(), new Under()];
+  for (const [name, shape] of SHAPES) {
+    for (const turn of TURNS) {
+      const place = Frame.of(vec3(1.0, 2.0, 3.0), turn);
+      const [at, up] = [place.o + vec3(0.0, 0.1, 0.0), UPS[1]];
+      under.look(shape, place, at, up);
+      over.look(shape, place, at, -up);
+      const { volume, center } = shape.solid;
+      // (A capsule's eight sides are half off where it is cut along them.)
+      const most = name === "capsule" ? 2.0e-3 : 1.0e-9;
+      expect(Math.abs(under.volume + over.volume - volume) / volume < most).toBe(true);
+      const middle = (under.middle * under.volume + over.middle * over.volume) * (1.0 / volume);
+      expect(middle.distanceTo(place.place(center)) < most).toBe(true);
+    }
+  }
+});
+
+it("cuts out as much as goes under when it sinks a little", () => {
+  const under = new Under();
+  for (const [name, shape] of SHAPES) {
+    for (const turn of TURNS) {
+      const place = Frame.of(vec3(1.0, 2.0, 3.0), turn);
+      const [at, up, by] = [place.o + vec3(0.0, 0.07, 0.0), UPS[1], 1.0e-4];
+      under.look(shape, place, at + up * by, up);
+      const more = under.volume;
+      under.look(shape, place, at + up * -by, up);
+      const area = (more - under.volume) / (2.0 * by);
+      under.look(shape, place, at, up);
+      expect(
+        Math.abs(under.area - area) < area * 1.0e-3 ? "" : `${name} ${under.area} ${area}`,
+      ).toBe("");
+    }
+  }
+});
+
+it("is all or nothing far from the surface, and nothing for what has no inside", () => {
+  const under = new Under();
+  const [shape, up] = [Shape.box(1.0, 1.0, 1.0), UPS[0]];
+  under.look(shape, Frame.none, vec3(0.0, 9.0, 0.0), up);
+  expect(Math.abs(under.volume - 1.0) + under.middle.length() < 1.0e-12).toBe(true);
+  under.look(shape, Frame.none, vec3(0.0, -9.0, 0.0), up);
+  expect(under.volume).toBe(0.0);
+  const mesh = Shape.mesh([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0, 2, 1]);
+  under.look(mesh, Frame.none, vec3(0.0, 9.0, 0.0), up);
+  expect(under.volume).toBe(0.0);
+});

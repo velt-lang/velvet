@@ -1,0 +1,162 @@
+// water: `Waves`, long waves as a sum of three, whose height anybody can ask for at any place.
+
+import { vec4f, Vec4f } from "velt/gpu";
+import { Vec3, vec3 } from "velvet-math";
+import {
+  ASIDE_2,
+  ASIDE_3,
+  AWAY_2,
+  AWAY_3,
+  HIGH_1,
+  HIGH_2,
+  HIGH_3,
+  LONG_2,
+  LONG_3,
+  sineOf,
+  steepnessOf,
+} from "./wave";
+
+export type WavesOptions = {
+  /** From the lowest trough to the highest crest, in metres. Default: 0, still water. */
+  height?: f64;
+  /** From crest to crest of the longest, in metres. Default: 8. */
+  length?: f64;
+  /** Where the wind goes; only its direction counts. Default: along x. */
+  wind?: Vec3;
+};
+
+/** How many there are. */
+export const WAVES: i64 = 3;
+/** Of the longest one's length, and of half the height. */
+const LENGTHS = [1.0, LONG_2 as f64, LONG_3 as f64];
+const PARTS = [HIGH_1 as f64, HIGH_2 as f64, HIGH_3 as f64];
+/** The way each goes, turned out of the wind's. */
+const AWAY = [1.0, AWAY_2 as f64, AWAY_3 as f64];
+const ASIDE = [0.0, ASIDE_2 as f64, ASIDE_3 as f64];
+/** Metres a second, each second: what makes a long wave faster than a short one. */
+const PULL = 9.81;
+
+/**
+ *     const waves = new Waves({ height: 0.3, length: 9.0, wind: vec3(1.0, 0.0, 0.4) });
+ *     waves.advance(1.0 / 60.0);
+ *     const high = waves.heightAt(x, z);     // over the water's level
+ *
+ * The same calls give the same bits on every system.
+ */
+export class Waves {
+  /** By wave: its turns for each metre of x and z, its half height, how fast it turns, and which turn it is in at x 0 and z 0. */
+  readonly #alongX: f64[] = [0.0, 0.0, 0.0];
+  readonly #alongZ: f64[] = [0.0, 0.0, 0.0];
+  readonly #half: f64[] = [0.0, 0.0, 0.0];
+  readonly #speed: f64[] = [0.0, 0.0, 0.0];
+  readonly #turn: f64[] = [0.0, 0.31, 0.67];
+  #height: f64 = 0.0;
+  #length: f64 = 0.0;
+  #wind: Vec4f = vec4f(1.0, 0.0, 1.0, 0.0);
+  /** Another number when they are other waves than before, not when time goes by. */
+  version: i64 = 0;
+
+  constructor(options: WavesOptions = {}) {
+    this.set(options);
+  }
+
+  /** Other waves from now on; what isn't said is as in a new one. */
+  set(options: WavesOptions): void {
+    const height = checked("height", options.height ?? 0.0, 0.0);
+    const length = checked("length", options.length ?? 8.0, 1.0e-3);
+    const { x, z } = options.wind ?? vec3(1.0, 0.0, 0.0);
+    const far = Math.sqrt(x * x + z * z);
+    if (!(far > 0.0 && far < Infinity)) {
+      throw new RangeError("water: a wind has to go somewhere, along x or z");
+    }
+    const [wx, wz] = [x / far, z / far];
+    for (let i: i64 = 0; i < WAVES; i++) {
+      const turns = 1.0 / (length * LENGTHS[i]);
+      this.#alongX[i] = (wx * AWAY[i] - wz * ASIDE[i]) * turns;
+      this.#alongZ[i] = (wx * ASIDE[i] + wz * AWAY[i]) * turns;
+      this.#half[i] = height * 0.5 * PARTS[i];
+      this.#speed[i] = Math.sqrt(PULL * turns / (2.0 * Math.PI));
+    }
+    [this.#height, this.#length] = [height, length];
+    this.#wind = vec4f(wx as f32, wz as f32, (1.0 / length) as f32, (height * 0.5) as f32);
+    this.version += 1;
+  }
+
+  /** From the lowest trough to the highest crest. */
+  get height(): f64 {
+    return this.#height;
+  }
+
+  get length(): f64 {
+    return this.#length;
+  }
+
+  /** Whether there are any. */
+  get moves(): bool {
+    return this.#height > 0.0;
+  }
+
+  /** Lets `seconds` go by. */
+  advance(seconds: f64): void {
+    for (let i: i64 = 0; i < WAVES; i++) {
+      // (They run where the wind goes: so a place's turn goes back.)
+      const turn = this.#turn[i] - this.#speed[i] * seconds;
+      this.#turn[i] = turn - Math.floor(turn);
+    }
+  }
+
+  /** How high the water is over its level there. */
+  heightAt(x: f64, z: f64): f64 {
+    let sum = 0.0;
+    for (let i: i64 = 0; i < WAVES; i++) {
+      sum += sineOf(this.#at(i, x, z)) as f64 * this.#half[i];
+    }
+    return sum;
+  }
+
+  /** How it rises there with x and z: metres for a metre; y is 0. */
+  slopeAt(x: f64, z: f64): Vec3 {
+    let sx = 0.0;
+    let sz = 0.0;
+    for (let i: i64 = 0; i < WAVES; i++) {
+      const steep = steepnessOf(this.#at(i, x, z)) as f64 * this.#half[i];
+      sx += steep * this.#alongX[i];
+      sz += steep * this.#alongZ[i];
+    }
+    return { x: sx, y: 0.0, z: sz };
+  }
+
+  /** The turn that wave `i` is in, 0 to 1. (In an `f64`: 10 km away it still knows a hundredth of a millimetre.) */
+  #at(i: i64, x: f64, z: f64): f32 {
+    const turns = this.#alongX[i] * x + this.#alongZ[i] * z + this.#turn[i];
+    return (turns - Math.floor(turns)) as f32;
+  }
+
+  /** For `swellAt`: what stays while time goes by. */
+  get wind(): Vec4f {
+    return this.#wind;
+  }
+
+  /** For `swellAt`: which turns they are in at `x`, `z`, so many seconds ago; the fourth number is `last`. */
+  turnsAt(x: f64, z: f64, before: f64 = 0.0, last: f64 = 0.0): Vec4f {
+    return vec4f(
+      this.#ago(0, x, z, before),
+      this.#ago(1, x, z, before),
+      this.#ago(2, x, z, before),
+      last as f32,
+    );
+  }
+
+  #ago(i: i64, x: f64, z: f64, before: f64): f32 {
+    const turns =
+      this.#alongX[i] * x + this.#alongZ[i] * z + this.#turn[i] + this.#speed[i] * before;
+    return (turns - Math.floor(turns)) as f32;
+  }
+}
+
+function checked(what: string, value: f64, least: f64): f64 {
+  if (!(value >= least && value < Infinity)) {
+    throw new RangeError(`water: waves of ${what} ${value}`);
+  }
+  return value;
+}
