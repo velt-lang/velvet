@@ -1,6 +1,6 @@
 // physics (internal): `Swift`, stops what is so fast that it would pass through things within a step.
 
-import { Box3, Frame, Vec3, ZERO } from "velvet-math";
+import { Box3, Frame, UP, Vec3, ZERO } from "velvet-math";
 import { Cast, NOWHERE, Touch, TOUCHING } from "./cast";
 import { Contacts, meets } from "./contacts";
 import { Shape } from "./shape";
@@ -31,6 +31,17 @@ export class Swift {
   #from: Vec3[] = [];
   #to: Vec3[] = [];
   #middle: bool[] = [];
+  #moving: bool = false;
+  /** `#coming` of the body that is led. */
+  #comes: f64 = -1.0;
+
+  /** Before a step's bodies are led: looks whether anything is moved by hand. */
+  begin(s: Store): void {
+    this.#moving = false;
+    for (let i: i64 = 0; i < (s.awake.length as i64) && !this.#moving; i++) {
+      this.#moving = s.kind[s.awake[i]] === KINEMATIC;
+    }
+  }
 
   /**
    * Leads body `b` through the last step once more, now with cores in each of its colliders sliding along
@@ -40,8 +51,13 @@ export class Swift {
   run(s: Store, contacts: Contacts, b: i32): void {
     const [from, to] = [s.placeBefore[b], s.place[b]];
     const most = from.distanceTo(to) + s.spin[b].length() * s.outer[b] * s.ahead;
-    // Slower than its skin is thick: the contacts see it in time.
-    if (most <= s.inner[b] * (1.0 - CORE)) {
+    // Slower than its skin is thick: the contacts see it in time. But an arm that turns also hits what lies still.
+    const slow = most <= s.inner[b] * (1.0 - CORE);
+    if (slow && !this.#moving) {
+      return;
+    }
+    this.#comes = this.#coming(s, contacts, b);
+    if (slow && most + this.#comes <= s.inner[b] * (1.0 - CORE)) {
       return;
     }
     if (this.#alone(s, contacts, b, from, to)) {
@@ -71,6 +87,19 @@ export class Swift {
     s.turn[b] = s.turnBefore[b].nlerp(s.turn[b], part);
   }
 
+  /** How far what is near it and moved by hand goes in this step, at most: a lift comes to what lies still. -1: none is near. */
+  #coming(s: Store, contacts: Contacts, b: i32): f64 {
+    let most = -1.0;
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const o = s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]];
+      if (s.kind[o] === KINEMATIC) {
+        const turns = s.spin[o].length() * s.outer[o] * s.ahead;
+        most = Math.max(most, s.placeBefore[o].distanceTo(s.place[o]) + turns);
+      }
+    }
+    return most;
+  }
+
   /** Where a point that is at `o` with `rest` of the step left gets to when it goes with body `b`. */
   #carried(s: Store, b: i32, o: Vec3, rest: f64): Vec3 {
     const t = 1.0 - rest;
@@ -80,13 +109,8 @@ export class Swift {
 
   /** Whether nothing that could stop it stands near its way: asked once for all of it, as most of what flies meets nothing. */
   #alone(s: Store, contacts: Contacts, b: i32, from: Vec3, to: Vec3): bool {
-    if ((s.flags[b] & BULLET) !== 0) {
+    if ((s.flags[b] & BULLET) !== 0 || this.#comes >= 0.0) {
       return false;
-    }
-    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
-      if (s.kind[s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]]] === KINEMATIC) {
-        return false;
-      }
     }
     const box: Box3 = { min: from, max: from };
     s.standing.near(box.grown(s.outer[b]).swept(to - from), this.#near);
@@ -188,13 +212,14 @@ export class Swift {
     const b = s.body[c];
     const way = to - from;
     const skin = inner * (1.0 - CORE);
-    if (way.dot(way) <= skin * skin) {
+    if (way.length() + Math.max(this.#comes, 0.0) <= skin) {
       return to;
     }
     let at = from;
-    let left = way;
+    // What lies quite still has to look somewhere, too, to see what comes.
+    let left = this.#comes > 0.0 && way.length() < CLOSE ? UP * CLOSE : way;
     // Which way it was going: its own way, or a lift's from where that took it along.
-    let course = way;
+    let course = left;
     let rest = 1.0;
     for (let i: i64 = 0; i < SLIDES; i++) {
       const length = left.length();
@@ -285,13 +310,13 @@ export class Swift {
     if (bullet) {
       s.moving.near(box.grown(r).swept(d * length), this.#more);
       this.#near.push(...this.#more);
-    } else {
-      // Of what moves only what is moved by hand counts, and that is among its contacts if it is near.
-      for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
-        const c = (e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1];
-        if (s.kind[s.body[c]] === KINEMATIC) {
-          this.#near.push(c);
-        }
+    }
+    // Of what moves only what is moved by hand counts for the others, and that is among the contacts if it is near.
+    // For a bullet, too: what goes past it while it lies still isn't near its way.
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const c = (e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1];
+      if (s.kind[s.body[c]] === KINEMATIC) {
+        this.#near.push(c);
       }
     }
     for (let i: i64 = 0; i < (this.#near.length as i64); i++) {
