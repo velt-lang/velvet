@@ -2,8 +2,10 @@
 // a tag from everything else. What it isn't sure of is an error, and nothing is done with the file then. It goes when Velt says
 // where a tag is (docs/epics/E23-editor.md, the appendix).
 
+import { HERE, Patterns } from "./patterns";
 import { Span } from "./span";
-import { themeColorOf, Themes } from "./themes";
+import { themeColorIn, Themes } from "./themes";
+import { beginsBehind, declares } from "./words";
 
 export { Span } from "./span";
 
@@ -63,36 +65,6 @@ export class Unsure extends Error {}
 
 const OPENS = "([{";
 const CLOSES = ")]}";
-/** After one of these words an expression begins. */
-const BEFORE = [
-  "return",
-  "case",
-  "yield",
-  "await",
-  "typeof",
-  "in",
-  "of",
-  "else",
-  "do",
-  "void",
-  "delete",
-];
-const DECLARES = ["const", "let", "var", "function", "class"];
-
-// (Constants, as a regular expression in a function is compiled anew at each call, and these are asked for each value: docs/velt-gaps.md.)
-const ENTITY = /&(\w+|#\w+);/;
-const NO_TEXT = /[\n>}]/;
-const NUMBER = /^-?\d+(\.\d+)?$/;
-const QUOTED = /^"[^"\\\n]*"$/;
-const COLOR = /^rgb\(0x[0-9a-fA-F]{6}(, [\d.]+)?\)$/;
-const SHARE = /^([A-Za-z_][\w.]*) \* (\d+(\.\d+)?)$/;
-const NAMED = /^["']?([A-Za-z_]\w*)["']?\s*:\s*/;
-const AS_CONST = /\bconst $/;
-const AS_IMPORT = /\bimport \{[^}]*$/;
-const AS_STYLE = /\bstyle=\{$/;
-const AS_SPREAD = /\.\.\.$/;
-const AS_FIELD = /[\w)\]]\??\.$/;
-
 /** Of a name. Beyond ASCII all are taken for one: `größe`. */
 function isLetter(c: string): bool {
   return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$" || c > "\u007F";
@@ -111,6 +83,7 @@ type Open = { place: string; fields: Field[]; style: Span | null; spread: i64 };
 
 class Scanner {
   readonly #s: string;
+  readonly #patterns: Patterns;
   #i: i64 = 0;
   readonly tags: Tag[] = [];
   /** The declaration at the top of the file that it is in, and how many tags that had. */
@@ -124,8 +97,9 @@ class Scanner {
   /** Where each declaration at the top of the file begins. */
   readonly starts: i64[] = [];
 
-  constructor(source: string) {
+  constructor(source: string, patterns: Patterns) {
     this.#s = source;
+    this.#patterns = patterns;
   }
 
   #at(i: i64): string {
@@ -257,10 +231,10 @@ class Scanner {
         begins = false;
       } else if (isLetter(c)) {
         const word = this.#word();
-        if (this.#depth === 0 && DECLARES.includes(word)) {
+        if (this.#depth === 0 && declares(word)) {
           this.#declare();
         }
-        begins = BEFORE.includes(word);
+        begins = beginsBehind(word);
       } else if (isDigit(c)) {
         while (isLetter(this.#at(this.#i)) || isDigit(this.#at(this.#i))) {
           this.#i += 1;
@@ -423,7 +397,7 @@ class Scanner {
         this.#i = close + 1;
         this.quiet.push({ from, to: close });
         const text = this.#s.slice(from, close);
-        const plain = !hasEntity(text) && !text.includes("\n");
+        const plain = !this.#patterns.entity.test(text) && !text.includes("\n");
         fields.push({ name, value: { kind: plain ? "text" : "other", at: { from, to: close } } });
       } else if (quote === "{") {
         const inside = this.#braces();
@@ -454,11 +428,11 @@ class Scanner {
   /** What `name` is, and of an object each of its fields. */
   #value(name: string, at: Span, fields: Field[]): void {
     if (this.#at(at.from) === "{" && name === "style") {
-      for (const f of fieldsOf(this.#s, at)) {
+      for (const f of fieldsOf(this.#s, at, this.#patterns)) {
         fields.push({ name: `${name}.${f.name}`, value: f.value });
       }
     } else {
-      fields.push({ name, value: valueOf(this.#s, at) });
+      fields.push({ name, value: valueIn(this.#s, at, this.#patterns) });
     }
   }
 
@@ -498,7 +472,7 @@ class Scanner {
         }
         this.#i += 1;
         if (alone) {
-          const text = textIn(this.#s, { from, to });
+          const text = textIn(this.#s, { from, to }, this.#patterns);
           if (text !== null) {
             fields.push({ name: TEXT, value: { kind: "text", at: text } });
           }
@@ -527,11 +501,6 @@ class Scanner {
 /** What the text between a tag and its end is called. */
 export const TEXT = "#text";
 
-/** `&amp;`, `&#38;`: letters that stand for another. */
-function hasEntity(s: string): bool {
-  return ENTITY.test(s);
-}
-
 /** Without the white space at its ends. */
 function trimmed(s: string, at: Span): Span {
   let [from, to] = [at.from, at.to];
@@ -545,29 +514,34 @@ function trimmed(s: string, at: Span): Span {
 }
 
 /** The text between two tags, when it is one line and nothing else. */
-function textIn(s: string, at: Span): Span | null {
+function textIn(s: string, at: Span, patterns: Patterns): Span | null {
   const { from, to } = trimmed(s, at);
   const text = s.slice(from, to);
   // (Velt takes no `>` and no `}` there, and says so.)
-  return text === "" || NO_TEXT.test(text) || hasEntity(text) ? null : { from, to };
+  const isText = text !== "" && !patterns.noText.test(text) && !patterns.entity.test(text);
+  return isText ? { from, to } : null;
 }
 
 /** What a piece of code is, when it is a value as it stands. */
 export function valueOf(s: string, at: Span): Value {
+  return valueIn(s, at, HERE);
+}
+
+function valueIn(s: string, at: Span, patterns: Patterns): Value {
   const code = s.slice(at.from, at.to);
-  if (NUMBER.test(code)) {
+  if (patterns.number.test(code)) {
     return { kind: "number", at };
   }
   if (code === "true" || code === "false") {
     return { kind: "flag", at };
   }
-  if (QUOTED.test(code)) {
+  if (patterns.quoted.test(code)) {
     return { kind: "text", at: { from: at.from + 1, to: at.to - 1 } };
   }
-  if (COLOR.test(code)) {
+  if (patterns.color.test(code)) {
     return { kind: "color", at };
   }
-  const share = SHARE.exec(code);
+  const share = patterns.share.exec(code);
   if (share !== null && parseFloat(share[2] ?? "0") > 0.0) {
     const of = share[1] ?? "";
     return { kind: "share", at: { from: at.from + (of.length as i64) + 3, to: at.to }, of };
@@ -576,7 +550,7 @@ export function valueOf(s: string, at: Span): Value {
 }
 
 /** The fields of an object that is written there, `{ … }`; those of an object in it aren't told apart. */
-function fieldsOf(s: string, at: Span): Field[] {
+function fieldsOf(s: string, at: Span, patterns: Patterns): Field[] {
   const all: Field[] = [];
   let i = at.from + 1;
   const end = at.to - 1;
@@ -587,9 +561,9 @@ function fieldsOf(s: string, at: Span): Field[] {
     const last = codeEnd(s, from, to) ?? from;
     const piece = s.slice(from, last);
     // (Its name may be in quotes.)
-    const m = NAMED.exec(piece);
+    const m = patterns.named.exec(piece);
     if (m !== null) {
-      const value = valueOf(s, { from: from + (m[0].length as i64), to: last });
+      const value = valueIn(s, { from: from + (m[0].length as i64), to: last }, patterns);
       all.push({ name: m[1] ?? "", value });
     } else if (piece !== "") {
       // `...line`, or a short form.
@@ -686,17 +660,17 @@ function pieceEnd(s: string, from: i64, end: i64, whole: bool = false): i64 {
 }
 
 /** The constants that are an object as it stands, and whose name is declared once in the file. */
-function constants(s: string, code: string): Tag[] {
+function constants(s: string, code: string, patterns: Patterns): Tag[] {
   const all: Tag[] = [];
   for (const m of code.matchAll(/\bconst ([A-Za-z_]\w*)(: \w+)? = \{/g)) {
     const [name, begin] = [m[1] ?? "", m.index as i64];
     const from = begin + (m[0].length as i64) - 1;
-    if (!isAlone(code, name)) {
+    if (!isAlone(code, name, patterns)) {
       continue;
     }
     const to = pieceEnd(s, from + 1, s.length as i64, true) + 1;
     const fields: Field[] = [];
-    for (const { name: own, value } of fieldsOf(s, { from, to })) {
+    for (const { name: own, value } of fieldsOf(s, { from, to }, patterns)) {
       fields.push({ name: `${STYLE}${own}`, value });
     }
     all.push({
@@ -722,18 +696,18 @@ export const STYLE = "style.";
  * Whether `name` means one thing wherever it stands in `code`: it is declared or imported once, and all else that has it is a
  * style of a tag (`style={name}`, `...name`) or a field of something (`t.name`, `name.gap`). So no parameter has that name.
  */
-export function isAlone(code: string, name: string): bool {
+export function isAlone(code: string, name: string, patterns: Patterns): bool {
   let [declared, all]: [i64, i64] = [0, 0];
   for (const m of code.matchAll(new RegExp(`\\b${name}\\b`, "g"))) {
     const at = m.index as i64;
     const [before, behind] = [code.slice(0, at), code.slice(at + (name.length as i64))];
-    if (AS_CONST.test(before) || AS_IMPORT.test(before)) {
+    if (patterns.asConst.test(before) || patterns.asImport.test(before)) {
       declared += 1;
     } else if (
       !(
-        (AS_STYLE.test(before) && behind.startsWith("}")) ||
-        AS_SPREAD.test(before) ||
-        AS_FIELD.test(before) ||
+        (patterns.asStyle.test(before) && behind.startsWith("}")) ||
+        patterns.asSpread.test(before) ||
+        patterns.asField.test(before) ||
         behind.startsWith(".")
       )
     ) {
@@ -748,7 +722,8 @@ export type Read = { readonly tags: Tag[]; readonly code: string; readonly theme
 
 /** All tags of `source`, in the order they are written, and then the constants with a style. Throws `Unsure`. */
 export function read(source: string): Read {
-  const s = new Scanner(source);
+  const patterns = new Patterns();
+  const s = new Scanner(source, patterns);
   const tags = s.all();
   const places = new Set<string>();
   for (const t of tags) {
@@ -774,18 +749,20 @@ export function read(source: string): Read {
     end = to;
   }
   const code = parts.join("") + source.slice(end);
-  const themes = new Themes(source, code, s.starts);
+  const themes = new Themes(source, code, s.starts, patterns);
   for (const t of tags) {
     for (let i: i64 = 0; i < t.fields.length; i++) {
       const { name, value } = t.fields[i];
       const color =
-        value.kind === "other" ? themeColorOf(source.slice(value.at.from, value.at.to)) : null;
+        value.kind === "other"
+          ? themeColorIn(source.slice(value.at.from, value.at.to), patterns)
+          : null;
       if (color !== null && themes.has(color, t.at.from)) {
         t.fields[i] = { name, value: { kind: "theme", at: value.at } };
       }
     }
   }
-  return { tags: [...tags, ...constants(source, code)], code, themes };
+  return { tags: [...tags, ...constants(source, code, patterns)], code, themes };
 }
 
 export function scan(source: string): Tag[] {

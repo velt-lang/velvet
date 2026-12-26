@@ -2,6 +2,7 @@
 // name a component has asked for the theme.
 
 import { endOf, importsOf, isOther, Put } from "./imports";
+import { HERE, Patterns } from "./patterns";
 
 /** The colours to choose from: grounds and what stands on them, and the six hues, each a fill, what is on that, and as text. */
 export const GROUNDS: string[] = [
@@ -18,25 +19,49 @@ export const TEXTS: string[] = HUES.map((h) => `${h}Text`);
 export const FILLS: string[] = HUES.map((h) => h);
 export const ONS: string[] = HUES.map((h) => `on${h.slice(0, 1).toUpperCase()}${h.slice(1)}`);
 
-/** All that a theme has. */
-const ROLES: string[] = [
-  ...GROUNDS,
-  ...TEXTS,
-  ...FILLS,
-  ...ONS,
-  "edge",
-  "focus",
-  "shadow",
-  "scrim",
-];
+/** Whether a theme has it: one of those above, or of the few that aren't to be chosen. (No list of the module: `Patterns` says why.) */
+export function isRole(name: string): bool {
+  switch (name) {
+    case "background":
+    case "surface":
+    case "raised":
+    case "sunken":
+    case "line":
+    case "text":
+    case "muted":
+    case "edge":
+    case "focus":
+    case "shadow":
+    case "scrim":
+      return true;
+    default:
+      return isHue(name) ||
+        (name.endsWith("Text") && isHue(name.slice(0, -4))) ||
+        isOn(name);
+  }
+}
 
-// (Constants, as a regular expression in a function is compiled anew at each call, and these are asked for each value: docs/velt-gaps.md.)
-const ROLE = /^(fade\()?([A-Za-z_]\w*(?:\(\))?)\.(\w+)(?:, (\d+(?:\.\d+)?)\))?$/;
-const AS_CONST = /\bconst $/;
-const AS_FUNCTION = /\bfunction $/;
-const AS_FIELD = /(^|[^.])\.$/;
-const AS_ARGUMENT = /\w\($/;
-const IS_ARROW = /^\)\s*(=>|:|\{)/;
+function isHue(name: string): bool {
+  switch (name) {
+    case "primary":
+    case "neutral":
+    case "info":
+    case "success":
+    case "warning":
+    case "error":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** `onPrimary`. */
+function isOn(name: string): bool {
+  const first = name.slice(2, 3);
+  return name.startsWith("on") &&
+    first !== first.toLowerCase() &&
+    isHue(`${first.toLowerCase()}${name.slice(3)}`);
+}
 
 export type ThemeColor = {
   /** What gives the theme there: "t", "theme()". */
@@ -48,13 +73,18 @@ export type ThemeColor = {
 
 /** What `code` says; null when it is no colour of a theme, or more than that. */
 export function themeColorOf(code: string): ThemeColor | null {
-  const m = ROLE.exec(code);
+  return themeColorIn(code, HERE);
+}
+
+/** `themeColorOf`, for a task on another thread. */
+export function themeColorIn(code: string, patterns: Patterns): ThemeColor | null {
+  const m = patterns.role.exec(code);
   if (m === null) {
     return null;
   }
   // (What isn't there is "" here, not undefined.)
   const [fades, of, role, covers] = [m[1] ?? "", m[2] ?? "", m[3] ?? "", m[4] ?? ""];
-  return (fades === "") === (covers === "") && ROLES.includes(role) ? { of, role, covers } : null;
+  return (fades === "") === (covers === "") && isRole(role) ? { of, role, covers } : null;
 }
 
 export function writtenTheme({ of, role, covers }: ThemeColor): string {
@@ -67,6 +97,7 @@ type Name = { readonly at: i64; readonly gives: string };
 export class Themes {
   readonly #code: string;
   readonly #starts: i64[];
+  readonly #patterns: Patterns;
   /** Whether `useTheme` and `fade` are what they are called. */
   readonly #asks: bool;
   readonly #components: bool;
@@ -75,9 +106,10 @@ export class Themes {
   readonly #names: Map<i64, Name[]> = new Map<i64, Name[]>();
 
   /** `code`: `text` without its comments and texts. `starts`: where each declaration at the top of the file begins. */
-  constructor(text: string, code: string, starts: i64[]) {
+  constructor(text: string, code: string, starts: i64[], patterns: Patterns) {
     this.#code = code;
     this.#starts = starts;
+    this.#patterns = patterns;
     const imports = importsOf(text, code);
     const comes = (name: string, from: string): bool =>
       imports.some((i) => i.from === from && i.names.includes(name)) &&
@@ -109,7 +141,7 @@ export class Themes {
     if (block === -1) {
       return "This component's setup has no block to ask for the theme in.";
     }
-    if (!isFree(code, HOOK)) {
+    if (!isFree(code, HOOK, this.#patterns)) {
       return `Something is called ${HOOK} in this component.`;
     }
     // At the end of the bracket's line: a comment that stands there is of what it is behind.
@@ -131,7 +163,7 @@ export class Themes {
       return text;
     }
     const [a, b] = [line.index as i64, (line.index + line[0].length) as i64];
-    return isFree(code.slice(0, a) + code.slice(b), HOOK)
+    return isFree(code.slice(0, a) + code.slice(b), HOOK, this.#patterns)
       ? text.slice(0, from + a) + text.slice(from + b)
       : text;
   }
@@ -146,7 +178,7 @@ export class Themes {
     const [themes, hooks]: Name[][] = [[], []];
     for (const m of code.matchAll(/\bconst ([A-Za-z_]\w*) = useTheme\(\)(\(\))?;/g)) {
       const [name, at] = [m[1] ?? "", from + (m.index as i64)];
-      if (!isOne(code, name)) {
+      if (!isOne(code, name, this.#patterns)) {
         continue;
       }
       if ((m[2] ?? "") !== "") {
@@ -156,7 +188,7 @@ export class Themes {
       hooks.push({ at, gives: `${name}()` });
       for (const t of code.matchAll(new RegExp(`\\bconst ([A-Za-z_]\\w*) = ${name}\\(\\);`, "g"))) {
         const [own, there] = [t[1] ?? "", from + (t.index as i64)];
-        if (isOne(code, own) && there > at && isIn(this.#code, at, there)) {
+        if (isOne(code, own, this.#patterns) && there > at && isIn(this.#code, at, there)) {
           themes.push({ at: there, gives: own });
         }
       }
@@ -208,11 +240,11 @@ function closing(code: string, from: i64): i64 {
 }
 
 /** Whether nothing is called `name` in `code`, but a field of something, or an attribute. */
-function isFree(code: string, name: string): bool {
+function isFree(code: string, name: string, patterns: Patterns): bool {
   for (const m of code.matchAll(new RegExp(`\\b${name}\\b`, "g"))) {
     const at = m.index as i64;
     const before = code.slice(at > 3 ? at - 3 : 0, at);
-    if (!AS_FIELD.test(before) && !code.slice(at + (name.length as i64)).startsWith("={")) {
+    if (!patterns.asMember.test(before) && !code.slice(at + (name.length as i64)).startsWith("={")) {
       return false;
     }
   }
@@ -237,25 +269,25 @@ function isIn(code: string, from: i64, to: i64): bool {
 }
 
 /** Whether `name` is one thing wherever it stands in `code`: declared once, and else asked for something, called, or handed on. */
-function isOne(code: string, name: string): bool {
+function isOne(code: string, name: string, patterns: Patterns): bool {
   let declared: i64 = 0;
   for (const m of code.matchAll(new RegExp(`\\b${name}\\b`, "g"))) {
     const at = m.index as i64;
     const before = code.slice(at > 12 ? at - 12 : 0, at);
     const behind = code.slice(at + (name.length as i64), at + (name.length as i64) + 12);
-    if (AS_CONST.test(before)) {
+    if (patterns.asConst.test(before)) {
       declared += 1;
     } else if (
-      AS_FUNCTION.test(before) ||
+      patterns.asFunction.test(before) ||
       !(
         // A field of something else, or an attribute: `props.theme`, `theme={DARK}`.
-        AS_FIELD.test(before) ||
+        patterns.asMember.test(before) ||
         behind.startsWith("={") ||
         // Its own: `t.primary`, `theme()`.
         behind.startsWith(".") ||
         behind.startsWith("()") ||
         // `ring(t)`, but not `(t) => …`, nor `function ring(t) {`.
-        (AS_ARGUMENT.test(before) && behind.startsWith(")") && !IS_ARROW.test(behind))
+        (patterns.asArgument.test(before) && behind.startsWith(")") && !patterns.isArrow.test(behind))
       )
     ) {
       return false;
