@@ -1,21 +1,13 @@
 // tune (internal): `Sources`, the files of the app that is tuned: what is written there, and changing one value of it. It changes
 // nothing that it isn't sure of, and says why.
 
-import {
-  copyFileSync,
-  existsSync,
-  readFileBytesSync,
-  readDirEntriesSync,
-  readFileSync,
-  realpathSync,
-  removeSync,
-  renameSync,
-  writeFileSync,
-} from "velt/fs";
+import { readDirEntriesSync } from "velt/fs";
 import { apart, unmarked } from "./marks";
+import { Disk } from "./disk";
 import { bring, importsOf, Need, Put, without } from "./imports";
 import { insert, Inserted, Piece, remove } from "./insert";
 import { Field, isAlone, Read, read, scan, Span, STYLE, Tag } from "./scan";
+import { Replacing } from "./replacing";
 import { HOOKED, themeColorOf, Themes } from "./themes";
 import { change, Change, needsOf, restyled, Written } from "./writing";
 
@@ -75,9 +67,15 @@ class Known {
   }
 }
 
+/** A file as it is, whoever wrote it. */
+type Seen = { text: string; tags: Tag[] };
+
 export class Sources {
   readonly #folder: string;
   readonly #copy: string;
+  readonly #disk: Disk;
+  readonly #replacing: Replacing;
+  #refused: bool = false;
   readonly #known: Map<string, Known> = new Map<string, Known>();
   /** What `#find` and `users` found: a value that is written changes nothing of it. */
   readonly #constants: Map<string, string> = new Map<string, string>();
@@ -85,16 +83,20 @@ export class Sources {
   #asked: { mark: string; themes: Themes; why: string } | null = null;
   #next: i64 = 0;
   /** The files as they were when they were last looked at: reading one again takes a while. */
-  readonly #seen: Map<string, { text: string; tags: Tag[] }> = new Map<string, {
-    text: string;
-    tags: Tag[];
-  }>();
+  readonly #seen: Map<string, Seen> = new Map<string, Seen>();
   readonly #users: Map<string, string[]> = new Map<string, string[]>();
 
   /** `folder`: where the app's files are. `copy`: those with the marks, that this program was built from. */
-  constructor(folder: string, copy: string) {
+  constructor(folder: string, copy: string, disk: Disk = new Disk()) {
+    this.#disk = disk;
+    this.#replacing = new Replacing(disk);
     this.#folder = folder;
     this.#copy = copy;
+  }
+
+  /** Whether what wasn't written last was refused by the file system: nothing was changed, and it may go another time. */
+  get refused(): bool {
+    return this.#refused;
   }
 
   #of(file: string): Known | null {
@@ -103,7 +105,7 @@ export class Sources {
       return have;
     }
     try {
-      const made = new Known(unmarked(readFileSync(`${this.#copy}/${file}`)));
+      const made = new Known(unmarked(this.#disk.read(`${this.#copy}/${file}`)));
       this.#known.set(file, made);
       return made;
     } catch (_) {
@@ -115,8 +117,13 @@ export class Sources {
   get older(): bool {
     return filesIn(this.#copy, "").some((file) => {
       const path = `${this.#folder}/${file}`;
-      return !existsSync(path) ||
-        readFileSync(path) !== unmarked(readFileSync(`${this.#copy}/${file}`));
+      try {
+        return !this.#disk.exists(path) ||
+          this.#disk.read(path) !== unmarked(this.#disk.read(`${this.#copy}/${file}`));
+      } catch (_) {
+        // Somebody holds it: that says nothing of what is in it.
+        return false;
+      }
     });
   }
 
@@ -329,6 +336,7 @@ export class Sources {
 
   /** `value`: what is written, for the line in the component that may have to come with it. */
   #put(mark: string, needed: Need[], value: string, how: Change, wrote: Wrote, back: bool): string {
+    this.#refused = false;
     const [file, id] = apart(mark);
     const known = this.#of(file);
     const index = known?.index(id) ?? -1;
@@ -405,6 +413,7 @@ export class Sources {
    * why nothing was written. `again`: it was there before, and is called as it was.
    */
   add(mark: string, item: i64, piece: Piece, again: Added | null = null): Added | string {
+    this.#refused = false;
     const [file, id] = apart(mark);
     const known = this.#of(file);
     const index = known?.index(id) ?? -1;
@@ -475,22 +484,26 @@ export class Sources {
     return [own, of];
   }
 
-  /** What the file is now; null when it can't be read, as somebody is in the middle of it. `known` needn't be read again. */
-  #file(file: string, known: Known): { text: string; tags: Tag[] } | null {
+  /** What the file is now; null when it isn't there. `known` needn't be read again. */
+  #file(file: string, known: Known): Seen | null {
+    const [path, seen] = [`${this.#folder}/${file}`, this.#seen.get(file)];
+    if (!this.#disk.exists(path)) {
+      return null;
+    }
     try {
-      const text = readFileSync(`${this.#folder}/${file}`);
+      const text = this.#disk.read(path);
       if (text === known.text) {
         return { text, tags: known.tags };
       }
-      const seen = this.#seen.get(file);
       if (seen !== undefined && seen.text === text) {
         return seen;
       }
-      const made = { text, tags: scan(text) };
+      const made: Seen = { text, tags: scan(text) };
       this.#seen.set(file, made);
       return made;
     } catch (_) {
-      return null;
+      // Somebody holds it. Nothing says that it is another now than it was when it was last looked at.
+      return seen ?? { text: known.text, tags: known.tags };
     }
   }
 
@@ -569,6 +582,7 @@ export class Sources {
 
   /** Takes out what `add` put in, and its import. "" when it did, else why not: then it still stands there. */
   take(added: Added): string {
+    this.#refused = false;
     const [file, id] = apart(added.marks[0]);
     const known = this.#of(file);
     const index = known?.index(id) ?? -1;
@@ -613,46 +627,22 @@ export class Sources {
     then: string,
     make: (text: string, index: i64) => string | null,
   ): string {
-    let aside = "";
-    try {
-      const path = `${this.#folder}/${file}`;
-      if (!existsSync(path)) {
-        return `There is no ${path}.`;
-      }
-      const real = realpathSync(path);
-      const now = readFileSync(real);
-      if (!sameBytes(readFileBytesSync(real), now)) {
-        return "The file has letters that aren't UTF-8.";
-      }
-      let next: string | null = then;
-      if (now !== known.text) {
+    const why = this.#replacing.run(
+      `${this.#folder}/${file}`,
+      (now) => {
+        if (now === known.text) {
+          return then;
+        }
         const there = found(known, index, now);
-        next = there < 0 ? null : make(now, there);
-      }
-      if (next === null) {
-        return LOST;
-      }
-      // In a copy of the file, which has its rights, and then in its place: nobody ever sees half of it.
-      // Its name is no other program's, and no file's that is there.
-      let turn = 0;
-      while (existsSync(`${real}.${process.pid}-${turn}.tune`)) {
-        turn += 1;
-      }
-      aside = `${real}.${process.pid}-${turn}.tune`;
-      copyFileSync(real, aside);
-      writeFileSync(aside, next);
-      if (readFileSync(real) !== now) {
-        return "The file was changed just now. Nothing was written.";
-      }
-      renameSync(aside, real);
-      return "";
-    } catch (e) {
-      return e instanceof Error ? e.message : "It can't be written.";
-    } finally {
-      if (aside !== "" && existsSync(aside)) {
-        removeSync(aside);
-      }
+        return there < 0 ? null : make(now, there);
+      },
+      LOST,
+    );
+    this.#refused = this.#replacing.refused;
+    if (why === "") {
+      const _ = this.#seen.delete(file);
     }
+    return why;
   }
 }
 
@@ -753,18 +743,4 @@ function filesIn(folder: string, inside: string): string[] {
     }
   }
   return all;
-}
-
-/** Whether `text` written as UTF-8 is `bytes`: else writing it would change more than one means to. */
-function sameBytes(bytes: u8[], text: string): bool {
-  const again = new TextEncoder().encode(text);
-  if (again.length !== bytes.length) {
-    return false;
-  }
-  for (let i: i64 = 0; i < bytes.length; i++) {
-    if (again[i] !== bytes[i]) {
-      return false;
-    }
-  }
-  return true;
 }

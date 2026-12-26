@@ -1,0 +1,367 @@
+// tune: a file that can't be written for a moment, or at all: what is seen, what is in the file, what can be undone and what the panel
+// says never disagree.
+import { readDirSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { elements, Key, Later, mainModifier, Mods } from "velvet";
+import { NONE } from "velvet-layout";
+import { Disk } from "../src/disk";
+import { Turns } from "../src/turns";
+import { Styles, Themeless } from "./added";
+import { Tools } from "./help";
+import { Page } from "./page";
+import { Place } from "./place";
+
+const HELD = "somebody holds it";
+
+/** Refuses at one place of a writing, so many times. */
+class Refusing extends Disk {
+  where: string = "";
+  times: i64 = 0;
+  refused: i64 = 0;
+  #copied: bool = false;
+
+  #at(place: string): void {
+    if (this.where === place && this.times > 0) {
+      this.times -= 1;
+      this.refused += 1;
+      throw new Error(HELD);
+    }
+  }
+
+  override read(path: string): string {
+    // (Nobody holds the copy that the program was built from.)
+    if (path.includes("/copy/")) {
+      return super.read(path);
+    }
+    this.#at("read");
+    if (this.#copied) {
+      this.#copied = false;
+      this.#at("read again");
+    }
+    return super.read(path);
+  }
+
+  override copy(from: string, to: string): void {
+    this.#at("copy");
+    super.copy(from, to);
+    this.#copied = true;
+  }
+
+  override write(path: string, text: string): void {
+    if (this.where === "write" && this.times > 0) {
+      // (A disk may be full in the middle of it.)
+      super.write(path, text.slice(0, 9));
+      this.#copied = false;
+    }
+    this.#at("write");
+    super.write(path, text);
+  }
+
+  override swap(from: string, to: string): void {
+    this.#at("swap");
+    super.swap(from, to);
+  }
+
+  override remove(path: string): void {
+    this.#at("remove");
+    super.remove(path);
+  }
+}
+
+const PLACES = ["read", "copy", "write", "read again", "swap"];
+
+/** A page, a change of it, and whether that is seen. */
+type Kind = {
+  readonly name: string;
+  readonly open: (disk: Disk) => Tools;
+  readonly change: (t: Tools) => void;
+  readonly seen: (t: Tools) => bool;
+};
+
+const VALUE: Kind = {
+  name: "a value",
+  open: (disk) => {
+    const t = new Tools(() => <Page />, "page.velt", disk);
+    t.press("one");
+    return t;
+  },
+  change: (t) => t.drag("Drag style.width", 30.0),
+  seen: (t) => elements.tree.width[t.find("one")] === 20.0,
+};
+const ADDED: Kind = {
+  name: "a value that is added",
+  open: (disk) => {
+    const app = () => (
+      <view style={{ grow: 1.0 }}>
+        <Styles />
+        <Themeless />
+      </view>
+    );
+    const t = new Tools(app, "added.velt", disk);
+    t.press("written");
+    return t;
+  },
+  change: (t) => t.press("Add background"),
+  seen: (t) => elements.style[t.find("written")].background !== undefined,
+};
+const PIECE: Kind = {
+  name: "a component",
+  open: (disk) => new Tools(() => <Place />, "place.velt", disk),
+  change: (t) => {
+    const [x, y] = t.middle("empty");
+    t.drop("Button", x, y);
+  },
+  seen: (t) => t.find("new", t.find("page")) !== NONE,
+};
+
+function says(t: Tools): string {
+  const all: string[] = [];
+  const look = (id: i32): void => {
+    if (elements.isText[id]) {
+      all.push(elements.text(id));
+    }
+    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
+      look(c);
+    }
+  };
+  look(t.find("Tune"));
+  return all.join("|");
+}
+
+const undo = (t: Tools): void => t.key(Key.Z, mainModifier());
+const redo = (t: Tools): void => t.key(Key.Z, mainModifier() | Mods.Shift);
+/** Longer than anything is tried again. */
+const wait = (t: Tools): void => {
+  for (let i = 0; i < 40; i++) {
+    t.frame();
+  }
+};
+
+/** What is seen and what is in the file, whether anything is said of a refusal, and what the panel counts. */
+function state(t: Tools, kind: Kind): string {
+  const [text, counts] = [says(t), /(Not|Still) in the source: \d+/.exec(says(t))?.[0] ?? ""];
+  const file = t.file === t.source ? "as it was" : "changed";
+  const told = text.includes(HELD) ? "told" : text.includes("Nothing was written") ? "lost" : "";
+  return [kind.seen(t) ? "seen" : "not seen", file, told, counts].join(", ");
+}
+
+const BEFORE = "not seen, as it was, , ";
+const AFTER = "seen, changed, , ";
+
+describe("a file that somebody holds", () => {
+  it("for a moment is written all the same, and nothing is said of it", () => {
+    for (const kind of [VALUE, ADDED, PIECE]) {
+      for (const place of PLACES) {
+        const disk = new Refusing();
+        const t = kind.open(disk);
+        const once = (what: string, go: (t: Tools) => void, then: string): void => {
+          [disk.where, disk.times, disk.refused] = [place, 1, 0];
+          go(t);
+          wait(t);
+          const is = `${state(t, kind)}; ${disk.refused}`;
+          expect(`${kind.name}, ${place}, ${what}: ${is}`).toBe(
+            `${kind.name}, ${place}, ${what}: ${then}; 1`,
+          );
+        };
+        once("done", kind.change, AFTER);
+        const after = t.file;
+        once("undone", undo, BEFORE);
+        once("done again", redo, AFTER);
+        expect(t.file).toBe(after);
+        t.end();
+      }
+    }
+  });
+
+  it("for good leaves an undo where it was: the next press is the same one", () => {
+    for (const kind of [VALUE, ADDED, PIECE]) {
+      for (const place of PLACES) {
+        const disk = new Refusing();
+        const t = kind.open(disk);
+        const is = (what: string, then: string): void => {
+          expect(`${kind.name}, ${place}, ${what}: ${state(t, kind)}`).toBe(
+            `${kind.name}, ${place}, ${what}: ${then}`,
+          );
+        };
+        kind.change(t);
+        const after = t.file;
+        is("done", AFTER);
+        [disk.where, disk.times] = [place, 1000000];
+        undo(t);
+        // It is tried once for a picture at the most, and not told yet.
+        expect(place === "read" || disk.refused <= 3).toBe(true);
+        is("undone, at first", AFTER);
+        wait(t);
+        is("undone", "seen, changed, told, ");
+        undo(t);
+        wait(t);
+        is("undone twice", "seen, changed, told, ");
+        expect(t.file).toBe(after);
+        disk.times = 0;
+        undo(t);
+        is("undone at last", BEFORE);
+        disk.times = 1000000;
+        redo(t);
+        wait(t);
+        is("done again", "not seen, as it was, told, ");
+        disk.times = 0;
+        redo(t);
+        is("done again at last", AFTER);
+        expect(t.file).toBe(after);
+        undo(t);
+        undo(t);
+        is("at the beginning", BEFORE);
+        t.end();
+      }
+    }
+  });
+
+  it("when something is changed is said, and undo and redo go on from there", () => {
+    for (const kind of [VALUE, ADDED, PIECE]) {
+      for (const place of PLACES) {
+        const disk = new Refusing();
+        const t = kind.open(disk);
+        const is = (what: string, then: string): void => {
+          expect(`${kind.name}, ${place}, ${what}: ${state(t, kind)}`).toBe(
+            `${kind.name}, ${place}, ${what}: ${then}`,
+          );
+        };
+        [disk.where, disk.times] = [place, 1000000];
+        kind.change(t);
+        wait(t);
+        // A component doesn't stand where it couldn't be written; a value stays, as one sees what one dragged.
+        const piece = kind === PIECE;
+        is(
+          "done",
+          piece ? "not seen, as it was, told, " : "seen, as it was, told, Not in the source: 1",
+        );
+        // There is nothing to be taken out of the file.
+        undo(t);
+        wait(t);
+        is("undone", piece ? "not seen, as it was, told, " : BEFORE);
+        disk.times = 0;
+        if (piece) {
+          kind.change(t);
+        } else {
+          redo(t);
+        }
+        is("at last", AFTER);
+        t.end();
+      }
+    }
+  });
+
+  it("holds up what comes after it, in its order", () => {
+    const disk = new Refusing();
+    const t = VALUE.open(disk);
+    const width = (): f64 => elements.tree.width[t.find("one")];
+    VALUE.change(t);
+    const one = t.file;
+    t.drag("Drag style.width", 30.0);
+    expect(`${width()} ${t.file === one}`).toBe("30 false");
+    [disk.where, disk.times] = ["swap", 8];
+    undo(t);
+    undo(t);
+    redo(t);
+    expect(width()).toBe(30.0);
+    wait(t);
+    expect(`${width()} ${t.file === one} ${disk.times}`).toBe("20 true 0");
+    // Each has all of its time, however long the one before it took.
+    [disk.where, disk.times] = ["swap", 1000000];
+    undo(t);
+    redo(t);
+    for (let i = 0; i < 30; i++) {
+      t.frame();
+    }
+    disk.times = 0;
+    wait(t);
+    expect(`${width()} ${t.file !== one}`).toBe("30 true");
+    t.end();
+  });
+
+  it("is named for as long as something isn't in it, whatever goes well after it", () => {
+    const disk = new Refusing();
+    const t = VALUE.open(disk);
+    [disk.where, disk.times] = ["swap", 1000000];
+    VALUE.change(t);
+    wait(t);
+    disk.times = 0;
+    t.press("box too");
+    t.drag("Drag style.width", 30.0);
+    expect(state(t, VALUE)).toBe("seen, changed, told, Not in the source: 1");
+    // The first one is taken back: nothing is left to be named.
+    undo(t);
+    expect(state(t, VALUE)).toBe("seen, as it was, told, Not in the source: 1");
+    undo(t);
+    expect(state(t, VALUE)).toBe(BEFORE);
+    // One that stays as it was in both isn't in the way of the next.
+    redo(t);
+    [disk.where, disk.times] = ["swap", 1000000];
+    undo(t);
+    wait(t);
+    expect(state(t, VALUE)).toBe("seen, changed, told, ");
+    disk.times = 0;
+    redo(t);
+    expect(state(t, VALUE)).toBe(AFTER);
+    t.end();
+  });
+
+  it("isn't tried any more once the tools have gone", () => {
+    const later = new Later();
+    later.clock = () => 0.0;
+    const turns = new Turns(later);
+    turns.take(() => false);
+    expect(later.due < Infinity).toBe(true);
+    turns.end();
+    expect(later.due).toBe(Infinity);
+  });
+
+  it("leaves no copy beside it, also when that is held", () => {
+    const held = new Held();
+    const t = VALUE.open(held);
+    const copies = (): i64 =>
+      readDirSync(`${t.folder}/src`).filter((f) => f.includes(`.${process.pid}-`)).length as i64;
+    held.holds = true;
+    VALUE.change(t);
+    expect(copies()).toBe(1);
+    held.holds = false;
+    wait(t);
+    expect(`${state(t, VALUE)} ${copies()}`).toBe(`${AFTER} 0`);
+    t.end();
+  });
+
+  it("is no reason to say that something isn't in it", () => {
+    const disk = new Refusing();
+    const t = PIECE.open(disk);
+    PIECE.change(t);
+    [disk.where, disk.times] = ["read", 1000000];
+    for (let i = 0; i < 3; i++) {
+      t.now += 1.1;
+      t.frame();
+    }
+    expect(disk.refused > 2).toBe(true);
+    expect(state(t, PIECE).endsWith(", ")).toBe(true);
+    disk.times = 0;
+    expect(state(t, PIECE)).toBe(AFTER);
+    t.end();
+  });
+});
+
+/** Neither gives the file its new text nor lets go of the copy. */
+class Held extends Disk {
+  holds: bool = false;
+
+  override swap(from: string, to: string): void {
+    if (this.holds) {
+      throw new Error(HELD);
+    }
+    super.swap(from, to);
+  }
+
+  override remove(path: string): void {
+    if (this.holds) {
+      throw new Error(HELD);
+    }
+    super.remove(path);
+  }
+}

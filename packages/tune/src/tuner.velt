@@ -6,6 +6,7 @@ import {
   Element,
   elements,
   hexOf,
+  Later,
   LIGHT,
   Place,
   Signal,
@@ -16,7 +17,7 @@ import {
 import { NONE } from "velvet-layout";
 import { Addable, addableTo, withField } from "./adding";
 import { colorOf } from "./colors";
-import { History } from "./history";
+import { History, Refusal, Step } from "./history";
 import { Piece } from "./insert";
 import { Landing, landingAt } from "./landing";
 import { Marked, marksAround, shownAs } from "./marked";
@@ -25,6 +26,7 @@ import { Overs, Themed, Times } from "./overs";
 import { Field, Kind, STYLE, Tag, TEXT } from "./scan";
 import { Added, Sources, Wrote } from "./sources";
 import { HOOKED, themeColorOf } from "./themes";
+import { Turns } from "./turns";
 import { valueOf } from "./values";
 
 /** One value of what is chosen, for a line of the panel. */
@@ -58,6 +60,7 @@ export class Tuner {
   readonly #sources: Sources;
   readonly #overs: Overs;
   readonly #history: History = new History();
+  readonly #turns: Turns;
   /** Counts what changed: who shows any of this reads it. */
   readonly #turn: Signal<i64> = signal<i64>(0);
   /** What is chosen, and the marked tags around it, from the inside out. */
@@ -81,11 +84,37 @@ export class Tuner {
   /** The app was built from other files than those that were there when the tools started. */
   readonly older: bool;
 
-  constructor(sources: Sources, overs: Overs, pieces: Dropped[] = []) {
+  constructor(sources: Sources, overs: Overs, later: Later, pieces: Dropped[] = []) {
+    this.#turns = new Turns(later);
     this.#sources = sources;
     this.#overs = overs;
     this.#pieces = pieces;
     this.older = sources.older;
+  }
+
+  /** What waits for a file isn't done any more. */
+  end(): void {
+    this.#turns.end();
+  }
+
+  /** `go` is done in its turn, and asked again while a file refuses; then the files are looked at. */
+  #take(go: (last: bool) => bool): void {
+    this.#turns.take((last) => {
+      if (!go(last)) {
+        return false;
+      }
+      this.look();
+      this.#changed();
+      return true;
+    });
+  }
+
+  #do(step: Step): void {
+    this.#take((last) => this.#history.do(step, last));
+  }
+
+  #told(why: string): Refusal {
+    return { why, again: why !== "" && this.#sources.refused };
   }
 
   #changed(): void {
@@ -323,23 +352,34 @@ export class Tuner {
     this.#changed();
   }
 
-  /** It is let go where `over` said: it stands there, is chosen, and is written. False: it isn't there. */
-  drop(): bool {
+  /** It is let go where `over` said: there it stands once it is written, and is chosen. `then` hears of it. */
+  drop(then: () => void = () => {}): void {
     const [landing, piece] = [
       this.#landing,
       this.#dragged < 0 ? null : this.#pieces[this.#dragged],
     ];
     this.leave();
     if (landing === null || piece === null) {
-      return false;
+      return;
     }
     const { mark, item } = landing;
-    const added = this.#sources.add(mark, item, piece.written);
-    if (typeof added === "string") {
-      this.#history.problem = added;
-      this.#changed();
-      return false;
-    }
+    this.#take((last) => {
+      const added = this.#sources.add(mark, item, piece.written);
+      if (typeof added !== "string") {
+        this.#put(landing, piece, added as Added);
+        then();
+        return true;
+      }
+      if (this.#sources.refused && !last) {
+        return false;
+      }
+      this.#history.failed(added);
+      return true;
+    });
+  }
+
+  /** `added` is written: it is shown, and is a step. */
+  #put({ mark, item, says }: Landing, piece: Dropped, added: Added): void {
     // (So that no name of it is another's: what its tags are called in the list, and what in the page.)
     const names = new Map<string, string>();
     piece.marks.forEach((m, i) => names.set(m, added.marks[i]));
@@ -356,27 +396,24 @@ export class Tuner {
     };
     show(true);
     this.#history.did({
-      says: `${piece.name} ${landing.says}`,
+      says: `${piece.name} ${says}`,
       show,
       write: (done) => {
         if (!done) {
           const why = this.#sources.take(it.added);
           it.written = why !== "";
-          return why;
+          return this.#told(why);
         }
         // (It may be there still, as it couldn't be taken out.)
         const again =
           it.written ? it.added : this.#sources.add(mark, item, piece.written, it.added);
         if (typeof again === "string") {
-          return again;
+          return this.#told(again);
         }
         [it.added, it.written] = [again, true];
-        return "";
+        return this.#told("");
       },
     });
-    this.look();
-    this.#changed();
-    return true;
   }
 
   /** While one drags: it is seen, and not yet written. */
@@ -408,13 +445,11 @@ export class Tuner {
       return;
     }
     const wrote = new Wrote();
-    this.#history.do({
+    this.#do({
       says: `${name} ${before} to ${text}`,
       show: (done) => this.show(mark, name, done ? text : before),
       write: (done) => this.#write(mark, name, done ? text : before, wrote, !done),
     });
-    this.look();
-    this.#changed();
   }
 
   /** What the tag that is chosen can have and doesn't; `rows`: what it has. */
@@ -440,7 +475,7 @@ export class Tuner {
       return;
     }
     const [field, key, wrote] = [`${STYLE}${name}`, `${mark} ${STYLE}${name}`, new Wrote()];
-    this.#history.do({
+    this.#do({
       says: `${name} ${value} added`,
       show: (done) => {
         if (done) {
@@ -455,32 +490,32 @@ export class Tuner {
       },
       write: (done) => {
         const [was, is] = done ? [from, to] : [to, from];
-        const why = this.#sources.restyle(mark, was, is, value, wrote, !done);
-        return why === "" ? "" : `${why} To write it yourself: style ${is}, ${this.#line(mark)}.`;
+        // (Taken back without ever having been written.)
+        const why =
+          this.#sources.styleOf(mark) === is
+            ? ""
+            : this.#sources.restyle(mark, was, is, value, wrote, !done);
+        return this.#told(
+          why === "" ? "" : `${why} To write it yourself: style ${is}, ${this.#line(mark)}.`,
+        );
       },
     });
-    this.look();
-    this.#changed();
   }
 
-  #write(mark: string, name: string, text: string, wrote: Wrote, back: bool): string {
+  #write(mark: string, name: string, text: string, wrote: Wrote, back: bool): Refusal {
     const from = this.#written(mark, name);
     const why = from === text ? "" : this.#sources.write(mark, name, from, text, wrote, back);
-    return why === "" ? "" : `${why} To write it yourself: ${name} ${text}, ${this.#line(mark)}.`;
+    return this.#told(
+      why === "" ? "" : `${why} To write it yourself: ${name} ${text}, ${this.#line(mark)}.`,
+    );
   }
 
   undo(): void {
-    if (this.#history.undo()) {
-      this.look();
-      this.#changed();
-    }
+    this.#take((last) => this.#history.undo(last));
   }
 
   redo(): void {
-    if (this.#history.redo()) {
-      this.look();
-      this.#changed();
-    }
+    this.#take((last) => this.#history.redo(last));
   }
 
   /** How many values and components are seen and don't stand in the source. */
@@ -527,6 +562,9 @@ export class Tuner {
           left += 1;
         }
       }
+    }
+    if (missing + left === 0) {
+      this.#history.agrees();
     }
     if (missing !== this.#missing || left !== this.#left) {
       [this.#missing, this.#left] = [missing, left];
