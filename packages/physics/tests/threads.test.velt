@@ -2,9 +2,10 @@
 
 import { workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
-import { ColliderOptions, Quat, Shape, vec3, World } from "../src/lib";
+import { Body, ColliderOptions, Joint, JointOptions, Quat, Shape, vec3, World } from "../src/lib";
 import { doll } from "./doll";
 import { DT, Random } from "./help";
+import { Joints } from "../src/joints";
 import { Lane } from "../src/lane";
 import { Lanes } from "../src/lanes";
 import { Rows } from "../src/rows";
@@ -61,15 +62,88 @@ function yard(seed: i64, threads: i64, dolls: i64 = 3): World {
   return w;
 }
 
-/** `shared`: in how many steps threads could take part. */
-type Told = { readonly text: string; readonly shared: i64 };
+/**
+ * Chains of all kinds of joints, some solved exactly, some closed to rings, some on what is moved by hand, with motors, limits and what
+ * breaks; and ragdolls, whose drives `pull` has at work.
+ */
+function chains(seed: i64, threads: i64): { world: World; drives: Joint[] } {
+  const [w, r] = [new World({ threads }), new Random(seed)];
+  const floor = Shape.box(90.0, 2.0, 90.0);
+  w.add({ type: "fixed", shape: floor, position: vec3(0.0, -1.0, 0.0) });
+  const wheel = w.add({
+    type: "kinematic",
+    shape: Shape.box(6.0, 0.2, 0.2),
+    position: vec3(0.0, 2.0, 0.0),
+    angularVelocity: vec3(0.0, 2.0, 0.0),
+  });
+  const drives: Joint[] = [];
+  for (let k: i64 = 0; k < 16; k++) {
+    const [x, z] = [((k % 4) as f64) * 3.0 - 6.0, ((k / 4) as f64) * 3.0 - 5.0];
+    const [at, exact] = [vec3(x, 1.5 + ((k % 3) as f64), z), k % 3 === 0];
+    if (k % 2 === 0) {
+      drives.push(...doll(w, at, r.turn(), 4.0, 1.0, k % 4 === 0).links.map((l) => l.joint));
+      continue;
+    }
+    const all: Body[] = [];
+    for (let i: i64 = 0; i < 7; i++) {
+      const position = at + vec3(0.0, (i as f64) * 0.6, 0.0);
+      all.push(w.add({ shape: r.shape(i % 3), position, rotation: r.turn() }));
+    }
+    for (let i: i64 = 1; i < 7; i++) {
+      const anchor = at + vec3(0.0, (i as f64) * 0.6 - 0.3, 0.0);
+      const [own, axis] = [{ a: all[i - 1], b: all[i], anchor, exact }, r.direction()];
+      const kinds: JointOptions[] = [
+        { ...own, kind: "hinge", axis, min: -0.6, max: 0.9, motorSpeed: 3.0, motorForce: 20.0 },
+        { ...own, kind: "ball", max: 0.7, twistMin: -0.4, twistMax: 0.4, breakForce: 9000.0 },
+        { ...own, kind: "slider", axis, min: -0.3, max: 0.3, motorSpeed: 1.0, motorForce: 50.0 },
+        { ...own, kind: "spring", frequency: 3.0, damping: 0.3, length: 0.5 },
+        { ...own, kind: "fixed", breakTorque: 2000.0 },
+      ];
+      const _ = w.addJoint(kinds[(i + k) % 5]);
+    }
+    if (k % 4 === 1) {
+      const _ = w.addJoint({ kind: "ball", a: all[6], b: all[0], anchor: at, exact });
+    }
+    if (k % 6 === 3) {
+      const _ = w.addJoint({ kind: "ball", a: wheel, b: all[0], anchor: at, exact: true });
+    }
+  }
+  return { world: w, drives };
+}
+
+/** Every third drive swings to and fro from the 20th step on. */
+function pull(w: World, drives: readonly Joint[], i: i64): void {
+  for (const [n, j] of drives.entries()) {
+    if (n % 3 === 0 && i >= 20) {
+      if (i === 20) {
+        w.setDrive(j, { frequency: 6.0, most: 60.0 });
+      }
+      const t = (i as f64) * 0.1;
+      const spin = vec3(Math.cos(t) * 3.0, 0.0, 0.0);
+      w.setTarget(j, Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.sin(t) * 0.5), spin);
+    }
+  }
+}
+
+/** `shared`: in how many steps threads could take part. `broke`: how many joints did. */
+type Told = { readonly text: string; readonly shared: i64; readonly broke: i64 };
 
 /** All that a game can see of `count` steps: where bodies are and how fast, and what was told, in its order. */
-function told(w: World, count: i64, lasts: (i: i64) => f64 = (_) => DT): Told {
-  let [sum, shared]: [f64, i64] = [0.0, 0];
+function told(
+  w: World,
+  count: i64,
+  lasts: (i: i64) => f64 = (_) => DT,
+  drives: readonly Joint[] = [],
+): Told {
+  let [sum, shared, broke]: [f64, i64, i64] = [0.0, 0, 0];
   const out: string[] = [];
   for (let i: i64 = 0; i < count; i++) {
+    pull(w, drives, i);
     w.step(lasts(i));
+    for (const j of w.broken) {
+      sum = sum * 0.999 + (j.index as f64);
+      broke += 1;
+    }
     shared += w.lanes > 0 ? 1 : 0;
     for (const e of w.events) {
       sum = sum * 0.999 + ((e.a.index * 7 + e.b.index) as f64) + (e.begin ? 0.5 : 0.0) + e.impulse;
@@ -82,7 +156,7 @@ function told(w: World, count: i64, lasts: (i: i64) => f64 = (_) => DT): Told {
       out.push(`${sum} ${w.awake}`);
     }
   }
-  return { text: out.join("\n"), shared };
+  return { text: out.join("\n"), shared, broke };
 }
 
 const STEPS: i64 = 80;
@@ -163,17 +237,16 @@ class Wrong extends Rows {
 describe("a step that threads share", () => {
   it("throws where it was asked for, once all lanes are back", () => {
     for (const threads of [2, 4] as i64[]) {
-      const lanes = new Lanes(threads);
+      const [lanes, joints] = [new Lanes(threads), new Joints()];
       for (let round = 0; round < 20; round++) {
         lanes.all.length = 0;
         for (let i: i64 = 0; i < 9; i++) {
           const lane = i === 4 ? new Lane(new Wrong()) : new Lane();
-          lane.begin(i);
+          lane.begin(i, joints);
           lanes.all.push(lane);
         }
         const own = new Rows();
-        lanes.start(round % 2 === 0, DT, 4);
-        expect(() => lanes.finish(own)).toThrow("nothing goes on");
+        expect(() => lanes.run(own, joints, DT, 4)).toThrow("nothing goes on");
         expect(lanes.all.map((l) => l.id).join()).toBe("0,1,2,3,4,5,6,7,8");
       }
     }
@@ -202,6 +275,21 @@ describe("a step that threads share", () => {
     }
   });
 
+  it("with all kinds of joints, solved in turn or at once", () => {
+    for (const seed of [1, 2] as i64[]) {
+      const { world, drives } = chains(seed, 1);
+      const alone = told(world, STEPS, uneven, drives);
+      for (const threads of [2, 4] as i64[]) {
+        const c = chains(seed, threads);
+        const { text, shared, broke } = told(c.world, STEPS, uneven, c.drives);
+        expect(text).toBe(alone.text);
+        // (Else nothing here would say that a joint breaks in a lane as it should.)
+        expect(broke > 0).toBe(true);
+        expect(FEW || shared > STEPS / 2).toBe(true);
+      }
+    }
+  });
+
   it("and with some that come late, or never", async () => {
     if (FEW) {
       console.log("did nothing (there are too few threads) some that come late");
@@ -215,6 +303,28 @@ describe("a step that threads share", () => {
       await crowd.end();
       expect(said.text).toBe(alone.text);
     }
+  });
+
+  it("which gives up when nobody comes, and tries again later", async () => {
+    if (FEW) {
+      console.log("did nothing (there are too few threads) gives up when nobody comes");
+      return;
+    }
+    const w = yard(3, 4, 0);
+    const crowd = new Crowd();
+    await crowd.begin(true);
+    expect(told(w, 30).shared).toBe(8);
+    await crowd.end();
+    // (600 steps on: heaps that lie still by then would be too small. One try, and then again only after as many: on a machine with much
+    // else to do nobody may come to the first ones.)
+    let shared: i64 = 0;
+    for (let tries = 0; tries < 8 && shared <= 5; tries++) {
+      for (let i = 0; i < 600; i++) {
+        w.step(1.0e-6);
+      }
+      shared = told(w, 10).shared;
+    }
+    expect(shared > 5).toBe(true);
   });
 
   it("also when one comes so late that it is a longer step's turn", async () => {

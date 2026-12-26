@@ -1,0 +1,205 @@
+// valley: the pool: the raft swims where it was left and carries whoever steps onto it, stones fall in, and nothing of it is in the way of
+// the pilot. Without a graphics card.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { Quat, vec3, Vec3 } from "velvet-scene3d";
+import { Land } from "../src/land";
+import { Pool } from "../src/pool";
+import { FROM, mooring, THICK } from "../src/raft";
+import { Scene } from "../src/scene";
+import { onWay, POOL, toPool, toStream, toWay, wayLong } from "../src/shape";
+import { Walk } from "../src/walk";
+
+const DT = 1.0 / 60.0;
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+const LAND = new Land();
+/** Some metres from the water, on the south side. */
+const SHORE = vec3(70.0, 0.0, 93.0);
+
+/** Somebody at the pool, without what grows. */
+class Visit {
+  readonly scene: Scene = new Scene(LAND, true);
+  readonly walk: Walk = new Walk(LAND, [], []);
+  readonly pool: Pool;
+
+  constructor() {
+    this.pool = new Pool(this.scene, this.walk);
+  }
+
+  /** Puts them there, looking towards `to`. */
+  stand(at: Vec3, to: Vec3): void {
+    const yaw = Math.atan2(at.x - to.x, at.z - to.z);
+    this.walk.goOn(at, { yaw, pitch: 0.0, led: false, along: 0.0 });
+  }
+
+  /** So many seconds; `speed`: they walk ahead with that. */
+  run(seconds: f64, speed: f64 = 0.0): void {
+    for (let i = 0; i < Math.round(seconds / DT); i++) {
+      this.pool.step(DT);
+      this.walk.step(DT);
+      if (speed > 0.0) {
+        const { yaw } = this.walk.me;
+        this.walk.body.move(vec3(-Math.sin(yaw) * speed, 0.0, -Math.cos(yaw) * speed), DT);
+      }
+    }
+  }
+}
+
+describe("the raft", () => {
+  it("swims beside the shore, and lies still there", () => {
+    const { at } = mooring(LAND);
+    expect(LAND.at(at.x, at.z)).toBeLessThan(-0.2);
+    const visit = new Visit();
+    const still = visit.pool.raft.at.y;
+    visit.run(0.5);
+    // From the first moment on: else it would make waves for nobody's sake.
+    expect(Math.abs(visit.pool.raft.at.y - still)).toBeLessThan(0.0005);
+    visit.run(10.0);
+    const { at: now, rotation } = visit.pool.raft;
+    expect(Math.hypot(now.x - at.x, now.z - at.z)).toBeLessThan(0.3);
+    // A little less than half of a trunk is under water, and it is level.
+    expect(now.y > 0.0 && now.y < THICK * 0.4 ? "" : `${now.y}`).toBe("");
+    expect(rotation.rotate(vec3(0.0, 1.0, 0.0)).y).toBeGreaterThan(0.999);
+    expect(visit.walk.solid.isAwake(visit.walk.solid.bodyAt(0 as i32))).toBe(false);
+  });
+
+  it("carries whoever steps onto it from the shore, and glides on with them", () => {
+    const visit = new Visit();
+    const { at } = visit.pool.raft;
+    // From where it is dry, straight to it.
+    const out = FROM.way * -1.0;
+    let far = 1.0;
+    while (LAND.at(at.x + out.x * far, at.z + out.z * far) < 0.05) {
+      far += 0.1;
+    }
+    visit.stand(at + out * (far + 0.3), at);
+    let boarded = -1.0;
+    for (let t = 0.0; t < 12.0 && boarded < 0.0; t += DT) {
+      visit.run(DT, 1.7);
+      boarded = visit.pool.aboard ? t : -1.0;
+    }
+    expect(boarded >= 0.0).toBe(true);
+    visit.run(0.5, 1.2);
+    const [raft, me] = [visit.pool.raft.at, visit.walk.body.position];
+    visit.run(6.0);
+    const [later, then] = [visit.pool.raft.at, visit.walk.body.position];
+    expect(visit.pool.aboard).toBe(true);
+    // It swims with them on it, over deeper water, and they went as far as it did.
+    expect(then.y > 0.02 && then.y < 0.25 ? "" : `${then.y}`).toBe("");
+    const [went, rode] = [later - raft, then - me];
+    expect(Math.hypot(went.x, went.z)).toBeGreaterThan(0.1);
+    expect(Math.hypot(went.x - rode.x, went.z - rode.z)).toBeLessThan(0.25);
+  });
+
+  it("is no faster for ten jumps on it than for one run", () => {
+    const visit = new Visit();
+    const { solid, body } = visit.walk;
+    visit.pool.raft = { at: vec3(POOL.x, 0.0095, POOL.z), rotation: Quat.none };
+    visit.walk.led = false;
+    body.position = vec3(POOL.x, 0.14, POOL.z);
+    visit.run(1.0);
+    expect(visit.pool.aboard).toBe(true);
+    const raft = solid.bodyAt(body.ground!.index);
+    const fast = (jump: Vec3): f64 => {
+      let [most, landed] = [0.0, 0];
+      const step = (way: Vec3): void => {
+        visit.pool.step(DT);
+        body.move(way, DT);
+        solid.step(DT);
+        const v = solid.velocity(raft);
+        most = Math.max(most, Math.hypot(v.x, v.z));
+      };
+      for (let i = 0; i < 10; i++) {
+        // (In its middle again, and standing.)
+        body.position = solid.position(raft) + vec3(0.0, 0.14, 0.0);
+        for (let k = 0; k < 10; k++) {
+          step(vec3(0.0, 0.0, 0.0));
+        }
+        landed += body.jump(2.0) ? 1 : 0;
+        for (let k = 0; k < 35; k++) {
+          step(jump);
+        }
+      }
+      expect(landed).toBeGreaterThan(5);
+      return most;
+    };
+    expect(fast(vec3(0.0, 0.0, 0.0))).toBeLessThan(0.05);
+    // With a run of 1 m/s, of which it gets a third.
+    expect(fast(vec3(1.0, 0.0, 0.0))).toBeLessThan(0.4);
+  });
+
+  it("can be put where it swims, and nowhere else", () => {
+    const { pool } = new Visit();
+    const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 1.0);
+    pool.raft = { at: vec3(POOL.x, 0.0, POOL.z), rotation };
+    expect(pool.raft.at.x).toBeCloseTo(POOL.x, 2);
+    pool.raft = { at: vec3(-180.0, 20.0, -120.0), rotation };
+    pool.raft = { at: vec3(NaN, 0.0, POOL.z), rotation };
+    expect(pool.raft.at.x).toBeCloseTo(POOL.x, 2);
+  });
+
+  it("lies far from the way", () => {
+    const { at } = mooring(LAND);
+    expect(toWay(at.x, at.z)).toBeGreaterThan(4.0);
+  });
+});
+
+describe("a stone", () => {
+  it("flies where one looks, splashes once, and sinks", () => {
+    const visit = new Visit();
+    const heard: f64[] = [];
+    const places: Vec3[] = [];
+    visit.pool.onSplash = (at, hard) => {
+      heard.push(hard);
+      places.push(at);
+    };
+    visit.stand(SHORE, vec3(SHORE.x, 0.0, 0.0));
+    visit.run(0.5);
+    expect(visit.pool.throwStone()).toBe(true);
+    // Not the next one in the same moment.
+    expect(visit.pool.throwStone()).toBe(false);
+    visit.run(6.0);
+    expect(heard.length).toBe(1.0);
+    expect(heard[0] > 0.4 && heard[0] <= 1.0).toBe(true);
+    const far = Math.hypot(places[0].x - SHORE.x, places[0].z - SHORE.z);
+    expect(far > 6.0 && far < 20.0 ? "" : `${far}`).toBe("");
+    // As many as one likes: they are always the same eight.
+    const count = visit.walk.solid.count;
+    for (let i = 0; i < 20; i++) {
+      visit.run(0.4);
+      expect(visit.pool.throwStone()).toBe(true);
+    }
+    expect(visit.pool.thrown).toBe(21);
+    expect(visit.walk.solid.count - count).toBe(7);
+  });
+
+  it("is found at the water only", () => {
+    const visit = new Visit();
+    const [x, z] = onWay(20.0);
+    visit.stand(vec3(x, 0.0, z), vec3(POOL.x, 0.0, POOL.z));
+    visit.run(0.5);
+    expect(visit.pool.throwStone()).toBe(false);
+  });
+});
+
+it("is a pool in the pool alone: the stream's bed and the way have none of its water", () => {
+  const { water } = new Scene(LAND, true);
+  expect(water.covers(POOL.x, POOL.z)).toBe(true);
+  for (let at = 0.0; at < wayLong(); at += 2.0) {
+    const [x, z] = onWay(at);
+    expect(water.covers(x, z)).toBe(false);
+  }
+  let wrong = 0;
+  for (let i = 0; i < 4000; i++) {
+    const x = POOL.x + (i * 0.754877666 % 1.0 - 0.5) * 140.0;
+    const z = POOL.z + (i * 0.569840291 % 1.0 - 0.5) * 140.0;
+    // (But for the last metres of the stream, which are as low as the pool.)
+    wrong += water.covers(x, z) && toPool(x, z) > 3.0 && toStream(x, z) > 3.5 ? 1 : 0;
+  }
+  expect(wrong).toBe(0);
+});

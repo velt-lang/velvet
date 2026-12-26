@@ -16,7 +16,8 @@
 # Where they notice a break without it, the line to put into mutations.txt instead is printed (LINE).
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'if [ -n "${KEEP:-}" ]; then echo "KEPT  $WORK"; else rm -rf "$WORK"; fi' EXIT
+# Named whole: macOS' mktemp doesn't look at $TMPDIR by itself.
+export ROOT=$PWD WORK; WORK=${TMPDIR:-/tmp}; WORK=$(mktemp -d "${WORK%/}/tmp.XXXXXX") || exit 1; trap 'if [ -n "${KEEP:-}" ]; then echo "KEPT  $WORK"; else rm -rf "$WORK"; fi' EXIT
 # A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy; also those that
 # didn't build and of which it says nothing (silent.pl).
 short() { perl "$ROOT/scripts/silent.pl" "$1" | perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e'; }

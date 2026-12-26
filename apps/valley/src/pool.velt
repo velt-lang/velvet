@@ -1,0 +1,267 @@
+// valley (internal): `Pool`, what goes on in the pool: a raft that floats and carries whoever steps onto it, stones that are thrown in, and
+// the rings of these, of wading legs and of the stream that runs in. The water itself, and how it looks, is the `Scene`'s.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Body, Shape, World as Bodies } from "velvet-physics";
+import { Geometry, Material, Object3D } from "velvet-scene3d";
+import { Floats } from "velvet-water";
+import { boulder, Stone } from "./boulder";
+import { mooring, raftIn, RaftPlace, raftSeen, swims } from "./raft";
+import { rocky } from "./rocks";
+import { Scene } from "./scene";
+import { onStream, toPool, toStream } from "./shape";
+import { Walk } from "./walk";
+
+/** So many thrown stones there are at a time; then the first is thrown again. */
+const STONES: i64 = 8;
+const PEBBLE: Stone = { seed: 8, wide: vec3(1.0, 0.75, 0.9), sides: 11, layered: 0.2 };
+/** Of a stone, in metres, and how fast it leaves the hand. */
+const SIZE: f64 = 0.065;
+const THROWN: f64 = 11.0;
+/** Who comes onto the raft with a run and kicks off from the ground gives it so much of their speed. */
+const KICKED: f64 = 0.35;
+/** One finds stones so near the water. */
+const [SHORE, BANK]: [f64, f64] = [16.0, 5.0];
+/** Between two throws, in seconds. */
+const AGAIN: f64 = 0.35;
+/** Wading: how thick a leg is, how far it goes to the front and back, how high it is lifted, and metres for a step with both. */
+const [LEG, REACHES, LIFTED, STRIDE]: [f64, f64, f64, f64] = [0.11, 0.24, 0.12, 1.5];
+/** Below so many metres of it nothing more of a leg shows on the water. */
+const SHOWS: f64 = 0.045;
+/** Whoever is in deeper stirs nothing: their legs are far below. */
+const DEEPEST: f64 = 1.6;
+
+export class Pool {
+  readonly #scene: Scene;
+  readonly #walk: Walk;
+  readonly #bodies: Bodies;
+  readonly #floats: Floats;
+  readonly #raft: Body;
+  readonly #raftSeen: Object3D;
+  /** Those that were thrown, and what one sees of each; how many ever were. */
+  readonly #stones: Body[] = [];
+  readonly #stonesSeen: Object3D[] = [];
+  /** Whether each is still in the air. */
+  readonly #flies: bool[] = [];
+  #thrown: i64 = 0;
+  #since: f64 = AGAIN;
+  readonly #form: Shape;
+  readonly #geometry: Geometry;
+  readonly #material: Material = rocky();
+  /** Where the stream comes in, and how often it has. */
+  readonly #mouth: Vec3;
+  #comes: i64 = 0;
+  /** How far the legs are in their step, and where one was. */
+  #step: f64 = 0.0;
+  #was: Vec3;
+  /** Whether somebody stood on the raft at the last step. */
+  #aboard: bool = false;
+  /** Hears where something fell in, and how hard, 0 to 1. */
+  onSplash: (at: Vec3, hard: f64) => void = (_, _h) => {};
+
+  constructor(scene: Scene, walk: Walk) {
+    this.#scene = scene;
+    this.#walk = walk;
+    this.#bodies = walk.solid;
+    this.#floats = new Floats(this.#bodies, scene.water, { ripples: scene.ripples });
+    this.#raft = raftIn(this.#bodies, mooring(scene.land));
+    this.#raftSeen = raftSeen(scene.world);
+    const { positions } = boulder(PEBBLE, 2);
+    const corners: Vec3[] = [];
+    for (let i: i64 = 0; i < (positions.length as i64); i += 3) {
+      const [x, y, z] = [positions[i] as f64, positions[i + 1] as f64, positions[i + 2] as f64];
+      corners.push(vec3(x, y, z) * SIZE);
+    }
+    this.#form = Shape.hull(corners);
+    const seen = boulder(PEBBLE, 8);
+    this.#geometry = new Geometry({
+      positions: seen.positions,
+      normals: seen.normals,
+      indices: seen.indices,
+    });
+    // From the stream's end back to where its own sheet is over.
+    let part = 1.0;
+    while (part > 0.9 && toPool(...onStream(part)) < -5.0) {
+      part -= 0.002;
+    }
+    const [x, z] = onStream(part);
+    this.#mouth = vec3(x, 0.0, z);
+    this.#was = walk.body.position;
+    this.#settle();
+  }
+
+  /** The raft lies still before anybody sees it: a body falls for a step until the water has it, and would make waves. */
+  #settle(): void {
+    for (let i = 0; i < 90; i++) {
+      this.#floats.before(1.0 / 60.0);
+      this.#bodies.step(1.0 / 60.0);
+    }
+  }
+
+  /** Where the raft is; setting it puts it there. One that couldn't be there is left where it is. */
+  get raft(): RaftPlace {
+    return { at: this.#bodies.position(this.#raft), rotation: this.#bodies.rotation(this.#raft) };
+  }
+
+  set raft(to: RaftPlace) {
+    if (swims(to.at)) {
+      this.#bodies.setPosition(this.#raft, to.at);
+      this.#bodies.setRotation(this.#raft, to.rotation.normalized());
+      this.#bodies.setVelocity(this.#raft, vec3(0.0, 0.0, 0.0));
+      this.#bodies.wake(this.#raft);
+      this.#settle();
+    }
+  }
+
+  /** Whether somebody stands on it. */
+  get aboard(): bool {
+    const ground = this.#walk.body.ground;
+    return ground !== null && ground.index === this.#raft.index;
+  }
+
+  /** How many stones were thrown. */
+  get thrown(): i64 {
+    return this.#thrown;
+  }
+
+  /** In each step of the game, before the walk's own. */
+  step(seconds: f64): void {
+    this.#scene.step(seconds);
+    this.#since += seconds;
+    this.#fall();
+    this.#wade();
+    this.#board();
+    this.#comeIn();
+    this.#floats.before(seconds);
+  }
+
+  /** Somebody bends down for a stone and throws it where they look. False when there is none about, or the last one has only just gone. */
+  throwStone(): bool {
+    const { position, rotation } = this.#walk.seen;
+    const { x, z } = this.#walk.body.position;
+    if (this.#since < AGAIN || (toPool(x, z) > SHORE && toStream(x, z) > BANK)) {
+      return false;
+    }
+    this.#since = 0.0;
+    const from = position + rotation.rotate(vec3(0.24, -0.10, -0.45));
+    const velocity = rotation.rotate(vec3(-0.25, 1.6, -THROWN)) + this.#walk.body.velocity;
+    const i = this.#thrown % STONES;
+    this.#thrown += 1;
+    if (i === (this.#stones.length as i64)) {
+      this.#stones.push(this.#newStone(from, velocity));
+      this.#stonesSeen.push(this.#newSeen());
+      this.#flies.push(true);
+    } else {
+      this.#bodies.remove(this.#stones[i]);
+      this.#stones[i] = this.#newStone(from, velocity);
+      this.#flies[i] = true;
+    }
+    return true;
+  }
+
+  #newStone(position: Vec3, velocity: Vec3): Body {
+    return this.#bodies.add({
+      shape: this.#form,
+      density: 2600.0,
+      friction: 0.7,
+      restitution: 0.2,
+      position,
+      velocity,
+      angularVelocity: vec3(-9.0, 2.0, 1.0),
+    });
+  }
+
+  #newSeen(): Object3D {
+    const scale = vec3(SIZE, SIZE, SIZE);
+    return this.#scene.world.add({ geometry: this.#geometry, material: this.#material, scale });
+  }
+
+  /** What has just met the water throws up a ring, the higher the faster it was. */
+  #fall(): void {
+    const water = this.#scene.water;
+    for (let i: i64 = 0; i < (this.#stones.length as i64); i++) {
+      if (!this.#flies[i]) {
+        continue;
+      }
+      const p = this.#bodies.position(this.#stones[i]);
+      if (p.y < water.level + SIZE && water.covers(p.x, p.z)) {
+        this.#flies[i] = false;
+        const hard = Math.min(this.#bodies.velocity(this.#stones[i]).length() / 14.0, 1.0);
+        this.#scene.ripples.press(p.x, p.z, 0.2 + 0.14 * hard, 0.08 + 0.12 * hard);
+        this.onSplash(p, hard);
+      }
+    }
+  }
+
+  /** Two legs, one after the other, as far as they are in the water. */
+  #wade(): void {
+    const body = this.#walk.body;
+    const p = body.position;
+    const [dx, dz] = [p.x - this.#was.x, p.z - this.#was.z];
+    this.#was = p;
+    const { water, ripples } = this.#scene;
+    const deep = body.onGround && water.covers(p.x, p.z) ? water.level - p.y : 0.0;
+    const far = Math.hypot(dx, dz);
+    this.#step = (this.#step + far / STRIDE) % 1.0;
+    const [ux, uz] = far > 1.0e-4 ? [dx / far, dz / far] : [0.0, 0.0];
+    for (let leg: i64 = 0; leg < 2; leg++) {
+      const turn = (this.#step + (leg as f64) * 0.5) * 2.0 * Math.PI;
+      const [on, side] = [Math.sin(turn) * REACHES, leg === 0 ? 0.11 : -0.11];
+      // (It is lifted while it goes to the front.)
+      const under = deep - (far > 1.0e-4 ? Math.max(Math.cos(turn), 0.0) * LIFTED : 0.0);
+      const [x, z] = [p.x + ux * on - uz * side, p.z + uz * on + ux * side];
+      ripples.stir(leg, x, z, LEG, deep > DEEPEST ? 0.0 : Math.min(Math.max(under, 0.0), SHOWS));
+    }
+  }
+
+  /**
+   * Whoever comes onto the raft with a run pushes it off: it gets a part of their speed, and no more however often they jump on it. (Whether somebody stands on it is what the walk's last step found, as this one's is yet to come.)
+   */
+  #board(): void {
+    const now = this.aboard;
+    if (now && !this.#aboard) {
+      const v = this.#walk.body.velocity;
+      const fast = Math.hypot(v.x, v.z);
+      if (fast > 0.0) {
+        const way = vec3(v.x / fast, 0.0, v.z / fast);
+        const own = this.#bodies.mass(this.#raft);
+        const more = fast * KICKED - this.#bodies.velocity(this.#raft).dot(way);
+        this.#bodies.applyImpulse(this.#raft, way * (Math.max(more, 0.0) * own));
+      }
+    }
+    this.#aboard = now;
+  }
+
+  /** The stream runs in: small waves again and again, over its width. */
+  #comeIn(): void {
+    this.#comes += 1;
+    if (this.#comes % 5 === 0) {
+      const lot = (this.#comes as f64) * 0.618034;
+      const [a, b] = [lot % 1.0 * 2.0 - 1.0, lot * 0.7548777 % 1.0 * 2.0 - 1.0];
+      const strong = 0.5 + 0.5 * (lot * 0.3819660 % 1.0);
+      this.#scene.ripples.press(
+        this.#mouth.x + a * 1.3,
+        this.#mouth.z + b * 1.3,
+        0.3,
+        0.05 * strong,
+      );
+    }
+  }
+
+  /** For a picture `t` of the way from the last step but one to the last. */
+  draw(t: f64): void {
+    const world = this.#scene.world;
+    const raft = this.#bodies.between(this.#raft, t);
+    world.setPlace(this.#raftSeen, raft.position, raft.rotation);
+    for (let i: i64 = 0; i < (this.#stones.length as i64); i++) {
+      const at = this.#bodies.between(this.#stones[i], t);
+      world.setPlace(this.#stonesSeen[i], at.position, at.rotation);
+      // (Its shader asks how high the ground is, for the earth at its foot: it has none.)
+      world.setCustom(this.#stonesSeen[i], at.position.y - 1.0, 1.0);
+    }
+  }
+
+  dispose(): void {
+    this.#floats.dispose();
+  }
+}

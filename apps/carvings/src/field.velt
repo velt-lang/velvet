@@ -1,0 +1,180 @@
+// carvings (internal): `Field`, the ground, the way through it, and where the stones stand beside it.
+
+import { vec3f, vec3i } from "velt/gpu";
+import { Files } from "velvet-files";
+import { Texture } from "velvet-gpu";
+import { layers } from "velvet-materials";
+import { Quat, UP, Vec3, vec3 } from "velvet-math";
+import { Camera, Fog, Geometry, Light, Material, rgb, Sky, World } from "velvet-scene3d";
+import { fileOf } from "./making";
+import { SAND, sand } from "./sand";
+import { STONES } from "./stones";
+
+/** Half as wide as the ground, and squares of it from side to side. */
+const WIDE: f64 = 170.0;
+const SQUARES: i64 = 240;
+/** Places along the way, and on each side of it: how far they are from it. */
+const PLACES: i64 = 58;
+const ROWS: readonly f64[] = [4.0, 9.5, 16.0, 24.0];
+/** Stones of size 1 are so far from each other at least. */
+const CLEAR: f64 = 3.0;
+const SUN: Vec3 = { x: -0.62, y: 0.42, z: 0.5 };
+
+export type Place = {
+  readonly at: Vec3;
+  readonly turn: Quat;
+  readonly size: f64;
+  readonly stone: i64;
+};
+
+/** How high the ground is. */
+export function ground(x: f64, z: f64): f64 {
+  const p = vec3f((x * 0.035) as f32, 0.0, (z * 0.035) as f32);
+  return layers(p, 3, 0.0, 77, vec3i(0, 0, 0)).w as f64 * 3.4;
+}
+
+/** The way, which goes round: at `t` from 0 to 1, on the ground. */
+export function way(t: f64): Vec3 {
+  const a = t * 2.0 * Math.PI;
+  const r = 62.0 + 13.0 * Math.sin(a * 3.0) + 6.0 * Math.sin(a * 7.0 + 1.0);
+  const [x, z] = [Math.sin(a) * r, Math.cos(a) * r];
+  return vec3(x, ground(x, z), z);
+}
+
+/** From 0 to 1, the same for the same `n`. */
+function chance(n: i64): f64 {
+  const x = Math.sin(n as f64 * 12.9898 + 4.1414) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function flat(a: Vec3, b: Vec3): f64 {
+  return Math.hypot(a.x - b.x, a.z - b.z);
+}
+
+/** Where the stones stand: always the same. */
+export function places(): Place[] {
+  const all: Place[] = [];
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < PLACES; i++) {
+    for (const [k, far] of ROWS.entries()) {
+      for (const side of [-1.0, 1.0]) {
+        n += 1;
+        const t = (i as f64 + chance(n) * 0.6 + k * 0.5) / (PLACES as f64);
+        const [here, next] = [way(t), way(t + 1.0e-3)];
+        const ahead = vec3(next.x - here.x, 0.0, next.z - here.z).normalized();
+        const out = ahead.cross(UP) * (side * (far + chance(n + 1000) * 2.0));
+        const size = (0.8 + chance(n + 2000) * 0.7) * (1.0 + (k as f64) * 0.22);
+        const [x, z] = [here.x + out.x, here.z + out.z];
+        // (A little into the ground, which isn't level.)
+        const at = vec3(x, ground(x, z) - 0.12 * size, z);
+        if (all.every((p) => flat(p.at, at) > CLEAR * 0.55 * (p.size + size))) {
+          const turn = Quat.fromAxisAngle(UP, chance(n + 3000) * 2.0 * Math.PI);
+          all.push({ at, turn, size, stone: (all.length as i64) % (STONES.length as i64) });
+        }
+      }
+    }
+  }
+  return all;
+}
+
+export class Field {
+  readonly world: World = new World();
+  readonly camera: Camera = new Camera({ fov: 1.0, near: 0.05, far: 600.0 });
+  readonly places: readonly Place[] = places();
+  /** How many stones stand there now. */
+  standing: i64 = 0;
+  readonly #files: Files;
+  readonly #material: Material = new Material({ roughness: 0.82 });
+  readonly #ground: Material = new Material({ roughness: 0.95 });
+  #images: Texture[] = [];
+  readonly #stones: Geometry[] = [];
+  #gone: bool = false;
+
+  constructor(files: Files) {
+    this.#files = files;
+    const { world } = this;
+    world.sky = new Sky({
+      zenith: rgb(0x5f86b8),
+      horizon: rgb(0xf0d9b8),
+      ground: rgb(0x8a7558),
+      glow: rgb(0xffc98a),
+      sun: SUN,
+      intensity: 0.8,
+    });
+    world.fog = new Fog({ visibility: 260.0, start: 25.0 });
+    world.add({
+      light: Light.sun({
+        color: rgb(0xffe2b8),
+        intensity: 3.2,
+        shadows: true,
+        shadowDistance: 90.0,
+      }),
+      position: SUN,
+      lookAt: vec3(0.0, 0.0, 0.0),
+    });
+    world.add({ geometry: groundMesh(), material: this.#ground, position: vec3(0.0, 0.0, 0.0) });
+  }
+
+  /** Before each picture: the ground's images, the first time and when the card was lost. */
+  ready(): void {
+    if (this.#images.length === 0 || this.#ground.imagesLost) {
+      this.#images = [...sand()];
+      const [map, heightMap] = this.#images;
+      this.#ground.set({ map, heightMap, heightScale: 0.02 });
+    }
+  }
+
+  /** Puts stone `stone` wherever one of it stands; its file is there. */
+  async put(stone: i64): Promise<void> {
+    const geometry = await Geometry.open(this.#files, fileOf(stone));
+    if (this.#gone) {
+      geometry[Symbol.dispose]();
+      return;
+    }
+    this.#stones.push(geometry);
+    for (const p of this.places) {
+      if (p.stone === stone) {
+        const { at: position, turn: rotation, size } = p;
+        const scale = vec3(size, size, size);
+        this.world.add({ geometry, material: this.#material, position, rotation, scale });
+        this.standing += 1;
+      }
+    }
+  }
+
+  /** The first of the stones whose file is damaged, and why; null: none is. */
+  get broken(): string | null {
+    return this.#stones.find((s) => s.broken !== null)?.broken?.message ?? null;
+  }
+
+  dispose(): void {
+    this.#gone = true;
+    for (const s of this.#stones) {
+      s[Symbol.dispose]();
+    }
+    this.#stones.length = 0;
+    for (const i of this.#images) {
+      i.dispose();
+    }
+    this.#images.length = 0;
+  }
+}
+
+function groundMesh(): Geometry {
+  const [positions, uvs, indices]: [f32[], f32[], u32[]] = [[], [], []];
+  const n = SQUARES + 1;
+  for (let j: i64 = 0; j < n; j++) {
+    for (let i: i64 = 0; i < n; i++) {
+      const x = (i as f64 / (SQUARES as f64) * 2.0 - 1.0) * WIDE;
+      const z = (j as f64 / (SQUARES as f64) * 2.0 - 1.0) * WIDE;
+      positions.push(x as f32, ground(x, z) as f32, z as f32);
+      uvs.push((x / SAND) as f32, (z / SAND) as f32);
+      if (i < SQUARES && j < SQUARES) {
+        const a = (j * n + i) as u32;
+        const b = a + (n as u32);
+        indices.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+  }
+  return new Geometry({ positions, uvs, indices });
+}

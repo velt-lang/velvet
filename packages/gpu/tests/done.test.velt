@@ -1,0 +1,155 @@
+// gpu: a wait for the GPU that leaves the thread to others, and the shader of smaller images made before one is needed.
+
+import { describe, expect, it } from "velt/test";
+import { vgpu_unsent } from "../src/native";
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  DeviceLostError,
+  Format,
+  generateMips,
+  gpuDone,
+  gpuTiming,
+  loseGpuForTest,
+  Pipeline,
+  pipelinesWaitedFor,
+  readyMips,
+  reopenGpu,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "../src/lib";
+
+const COUNTS = `
+@group(0) @binding(0) var<storage, read_write> all: array<u32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  var x = id.x;
+  for (var i = 0u; i < 40000u; i++) { x = x * 1664525u + 1013904223u; }
+  all[id.x] = x | 1u;
+}`;
+
+/** Records work that takes a software card some hundred milliseconds, `times` over, into `all`. */
+function work(all: Buffer, times: i64 = 1): void {
+  const p = Pipeline.compute(COUNTS, "main", "counts");
+  const pass = new ComputePass("counts");
+  const b = p.bind(0, [all]);
+  for (let i: i64 = 0; i < times; i++) {
+    pass.run(p, [b], 1024);
+  }
+  pass.end();
+}
+
+/** What `gpuDone` says when the card goes `when`, with work for it that is `times` as long. There is a card again after it. */
+async function heard(when: string, times: i64): Promise<string> {
+  if (when === "before") {
+    loseGpuForTest();
+  } else {
+    work(new Buffer(65536 * 4, BufferUse.Storage), times);
+  }
+  let said = "";
+  const waits = gpuDone().then(
+    () => {
+      said = "done";
+    },
+    (e) => {
+      said = e instanceof DeviceLostError ? "lost" : `${e}`;
+    },
+  );
+  if (when !== "before") {
+    loseGpuForTest();
+  }
+  if (when === "and another is there") {
+    reopenGpu();
+  }
+  const from = performance.now();
+  while (said === "" && performance.now() - from < 20000.0) {
+    await sleep(1);
+  }
+  reopenGpu();
+  if (said !== "") {
+    await waits;
+  }
+  return said;
+}
+
+describe("gpuDone", () => {
+  it("comes back when all is done, and lets others have the thread meanwhile", async () => {
+    const all = new Buffer(65536 * 4, BufferUse.Storage | BufferUse.Read);
+    waitForGpu();
+    const from = performance.now();
+    work(all);
+    waitForGpu();
+    const long = performance.now() - from;
+    work(all);
+    // Asked for before: when all is done this is there, but for a moment until it is heard.
+    let there = false;
+    const read = all.readU32Async(65536).then((x) => {
+      there = x.every((n) => (n & 1) === 1);
+    });
+    let turns = 0;
+    const beat = setInterval(
+      () => {
+        turns += 1;
+      },
+      1,
+    );
+    await gpuDone();
+    clearInterval(beat);
+    const done = performance.now();
+    while (!there && performance.now() - done < 20000.0) {
+      await sleep(1);
+    }
+    const late = performance.now() - done;
+    await read;
+    expect(there).toBe(true);
+    expect(late < Math.max(long / 4.0, 20.0) ? "" : `${late} ms late of ${long}`).toBe("");
+    // (A quick card is through before anybody else has a turn.)
+    expect(turns >= (long > 100.0 ? 5 : 0) ? "" : `${turns} turns in ${long} ms`).toBe("");
+    all.dispose();
+  });
+
+  it("says that the GPU went away, before it or while it waits", async () => {
+    for (const when of ["before", "meanwhile", "and another is there"]) {
+      let said = await heard(when, 1);
+      // A quick card may be through before it is taken away, and "done" is true then: it gets more to do, until it isn't.
+      for (let times: i64 = 4; said === "done" && when !== "before" && times <= 1024; times *= 4) {
+        said = await heard(when, times);
+      }
+      expect(`${when}: ${said}`).toBe(`${when}: lost`);
+    }
+    await gpuDone();
+  });
+
+  it("sends off what was recorded, and what was only written", async () => {
+    // SAFETY: reads a number, here and below.
+    const waiting = () => unsafe { vgpu_unsent() };
+    const all = new Buffer(64, BufferUse.Storage);
+    all.write([1.0]);
+    expect(waiting()).toBe(64 + 4);
+    await gpuDone();
+    expect(waiting()).toBe(0);
+    const before = gpuTiming().submits;
+    work(new Buffer(65536 * 4, BufferUse.Storage));
+    await gpuDone();
+    expect(gpuTiming().submits - before).toBe(1);
+    all.write([1.0]);
+    await gpuDone();
+    expect(waiting()).toBe(0);
+    all.dispose();
+  });
+});
+
+describe("readyMips", () => {
+  it("leaves nothing for generateMips to wait for", async () => {
+    for (const format of [Format.Rgba8, Format.Rgba8Srgb]) {
+      await readyMips(format);
+      const use = TextureUse.Target | TextureUse.Sampled;
+      const t = Texture.make({ width: 8, height: 8, format, use, mips: 0 });
+      const before = pipelinesWaitedFor();
+      generateMips(t);
+      expect(pipelinesWaitedFor() - before).toBe(0);
+      t.dispose();
+    }
+  });
+});

@@ -1,6 +1,6 @@
 # E19: a step of the physics on several threads
 
-A plan, with the figures it rests on (`packages/physics/bench/parts.velt`). Built: step 1.
+A plan, with the figures it rests on (`packages/physics/bench/parts.velt`). Built: steps 1 and 2.
 
 ## Where the time goes
 
@@ -62,16 +62,17 @@ Nothing is copied: a lane's lists stay in it.
 - **Which threads:** `velvet-threads` chooses, as for all else: never the one that draws, nor the last. A world stepped on another thread takes
   those that are left. With one or two cores there is no helper.
 
-## Step 1, as built
+## Steps 1 and 2, as built
 
 | File | What it is |
 |---|---|
 | `rows.velt` | the numbers of the loops, and the loops: what they always were |
 | `groups.velt` | which bodies hang together |
 | `lanes.velt`, `lane.velt` | gives whole groups to lanes, as even as they come; says whether that is worth it |
+| `joints.velt` | a lane has `Joints` of its own, which borrow what the step solves of its groups, plant their trees, and say back how hard they pushed |
 | `helpers.velt` | tasks on other threads that sleep until a world calls them |
 
-The caller does what hangs on joints, or else the largest lane, then all lanes that no helper has begun, and waits for those under way. Who
+The caller does the largest lane, then all that no helper has begun, and waits for those under way. Who
 touched is told in the order of a step on one thread, whoever worked it out.
 
 The solver at a game's pace, a step in 16 ms, heaps of 20; medians in milliseconds:
@@ -89,7 +90,20 @@ The solver at a game's pace, a step in 16 ms, heaps of 20; medians in millisecon
 Eight threads give 0.75 ms in place of 0.82 there: so 4 are asked for at most. One, three or six lanes for each thread are alike there, so slow
 cores hold nobody up. Below some 150 bodies in heaps nothing is shared.
 
-What keeps it at 1.8 times: a quarter of the solver is still done by the caller alone, before and after the loops. It finds the groups, makes
+Ragdolls of 15 bodies, on the same Linux machine; with 4 threads not measured yet:
+
+| Ragdolls | 1 thread | 2 | 3 |
+|---|---|---|---|
+| 2 | 0.28 | not shared | |
+| 5 | 0.69 | 0.52 | 0.47 |
+| 10 | 1.29 | 0.89 | 0.74 |
+| 20 | 2.57 | 1.67 | 1.38 |
+| 100 | 12.9 | 8.4 | 6.4 |
+
+With every other thread busy no helper comes, and to share a step costs 4 to 6 % for nothing. So after 8 such steps in a row a world shares
+none for 600 steps, and then tries once: 1,300 steps of 1,000 bodies beside busy threads take 5,177 ms with `threads: 4`, 5,176 with 1.
+
+What keeps heaps at 1.8 times: a quarter of the solver is still done by the caller alone, before and after the loops. It finds the groups, makes
 the rows and writes back what they did (step 3). With that quarter four threads can give 2.2 at most.
 
 `WorldOptions.threads` says how many threads take part at most, 4 without it; 1 is none but the caller. Two helpers of a world that sleep take
@@ -98,9 +112,10 @@ the rows and writes back what they did (step 3). With that quarter four threads 
 ## Steps
 
 1. **The solver's loops, by groups** (built). Rows, points, pushes and the bodies' speeds go into lanes, whole groups each, as even as they come; `#accelerate`,
-   `#warm`, `#solve` and `#move` run there. A group with joints stays on the caller's lane. Gives heaps up to 1.6 with 4 threads.
-2. **Joints in lanes,** also the exact ones, whose trees never leave a group. Gives ragdolls up to 2.6. This is what people in a game are.
-3. **Rows made and written back in the lanes.** The bodies' numbers they read would have to be shared: only if 1 and 2 show that it is worth it.
+   `#warm`, `#solve` and `#move` run there. Gives heaps up to 1.6 with 4 threads.
+2. **Joints in lanes** (built), also the exact ones, whose trees never leave a group. Gives ragdolls up to 2.6. This is what people in a game are.
+3. **Rows made and written back in the lanes.** Not now: that part is a quarter of the solver in heaps, which would go from 1.8 times to 2.2 at
+   most, and under a tenth with ragdolls; and the bodies' numbers it reads would have to be shared.
 4. **Where pairs touch:** each lane finds with a `Collide` of its own, from one shared table of shapes; the contacts take what was found in today's
    order, as that decides about waking and events. The only step that helps one large heap.
 
