@@ -1,6 +1,6 @@
 # E19: a step of the physics on several threads
 
-A plan, with the figures it rests on. Built so far: the bench alone (`packages/physics/bench/parts.velt`).
+A plan, with the figures it rests on (`packages/physics/bench/parts.velt`). Built: step 1.
 
 ## Where the time goes
 
@@ -44,9 +44,13 @@ lanes of numbers behind a `Mutex` each, helpers asleep on a channel, the caller 
 and 0.33 on four (medians of 400), 0.11 ms takes 0.085 and 0.067, and with 0.012 ms it is slower. Waking helpers costs 10 to 25 µs.
 Nothing is copied: a lane's lists stay in it.
 
+- An object that nobody else holds is *moved* through a channel. So the lanes need no `Mutex`: whoever takes one has it alone, and gives
+  it back. That is how it is built.
 - An object in `shared` can be read by all threads without a copy, with the objects in it and their methods: a table of shapes.
-- What is missing: an object in `shared` can't have a field that is a list of `Mutex`. The compiler then says that *no* field of it exists.
-  Way round: a `shared<Mutex<…>>` for each lane.
+- What is missing: a task takes a small block of memory each time it goes to sleep on a channel, and gives it back when it wakes. It is the
+  only memory that a shared step takes, one for each helper.
+- What to mind: a task that looks at anything of a module holds a lock for the whole program until its next `await`. So helpers are given all
+  they need, and a world has its own; they end with it (`[Symbol.dispose]`), and a cloned world makes its own (`clone`).
 
 ## Rules
 
@@ -54,13 +58,30 @@ Nothing is copied: a lane's lists stay in it.
   other's numbers: what stands or is moved by hand belongs to both, and no push changes it.
 - **Nobody waits for a busy thread.** The caller takes every lane that no helper has begun; it only waits for those under way.
 - **A small world asks no thread.** Below some number of rows (to be measured; by the trial some 50 µs of loops) all is as today.
-- **No memory in a step** once it runs steadily, on no thread.
+- **No memory in a step** once it runs steadily, on no thread, but for what Velt takes to let a helper sleep.
 - **Which threads:** `velvet-threads` chooses, as for all else: never the one that draws, nor the last. A world stepped on another thread takes
   those that are left. With one or two cores there is no helper.
 
+## Step 1, as built
+
+| File | What it is |
+|---|---|
+| `rows.velt` | the numbers of the loops, and the loops: what they always were |
+| `groups.velt` | which bodies hang together |
+| `lanes.velt`, `lane.velt` | gives whole groups to lanes, as even as they come; says whether that is worth it |
+| `helpers.velt` | tasks on other threads that sleep until a world calls them |
+
+The caller does what hangs on joints, or else the largest lane, then all lanes that no helper has begun, and waits for those under way. Who
+touched is told in the order of a step on one thread, whoever worked it out.
+
+FIGURES
+
+`WorldOptions.threads` says how many threads take part at most, 4 without it; 1 is none but the caller. Two helpers of a world that sleep take
+1.5 KB. They are made when a step is worth it for the first time.
+
 ## Steps
 
-1. **The solver's loops, by groups.** Rows, points, pushes and the bodies' speeds go into lanes, whole groups each, as even as they come; `#accelerate`,
+1. **The solver's loops, by groups** (built). Rows, points, pushes and the bodies' speeds go into lanes, whole groups each, as even as they come; `#accelerate`,
    `#warm`, `#solve` and `#move` run there. A group with joints stays on the caller's lane. Gives heaps up to 1.6 with 4 threads.
 2. **Joints in lanes,** also the exact ones, whose trees never leave a group. Gives ragdolls up to 2.6. This is what people in a game are.
 3. **Rows made and written back in the lanes.** The bodies' numbers they read would have to be shared: only if 1 and 2 show that it is worth it.
