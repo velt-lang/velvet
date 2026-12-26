@@ -6,11 +6,12 @@
 
 import { f32x4 } from "velt/simd";
 import { Bounds, FineStart, FineTable, Pieces } from "velvet-fine";
+import { Buffer } from "velvet-gpu";
 import { Mat4 } from "velvet-math";
 import { lacksMemory, Refusal } from "./card_memory";
 import { FineTables, MOST_CHOSEN } from "./choosing";
 import { GROUP, PIECE } from "./choosing_shader";
-import { Glance, MOST_BYTES, MOST_PAIRS, Runs } from "./levels";
+import { Glance, longest, MOST_BYTES, MOST_PAIRS, Runs } from "./levels";
 import { Pool, poolNow } from "./pool";
 
 /** Where among a group's numbers on the card (`Group` in choosing_shader.velt) is whether it is there. */
@@ -25,9 +26,11 @@ export class PagedLevels {
   readonly start: FineStart;
   /** The triangles of the coarsest pieces, by the numbers of their corners in the start: what is drawn where the card can't choose. */
   readonly indices: readonly u32[];
+  /** Somebody came so near that its coarsest pieces aren't good enough, and its table isn't there. */
+  nearer: bool = false;
   /** How often the processor chose from it (tests). */
   looks: i64 = 0;
-  #table: FineTable | null = null;
+  #table: shared<FineTable> | null = null;
   #above: Above = { from: [0], groups: [] };
   /** By group: its first piece, and how many go into it. */
   #first: i64[] = [];
@@ -70,13 +73,14 @@ export class PagedLevels {
     return this.start.bounds;
   }
 
-  get table(): FineTable | null {
+  get table(): shared<FineTable> | null {
     return this.#table;
   }
 
   /** From now on finer pieces can come. */
-  know(table: FineTable): void {
+  know(table: shared<FineTable>): void {
     this.dispose();
+    this.nearer = false;
     this.#table = table;
     const { into, made } = table.pieces;
     const [first, many] = [
@@ -118,6 +122,35 @@ export class PagedLevels {
     this.#many = [];
     this.#places = [];
     this.#there = [];
+  }
+
+  /** What the card asked for, for whoever reads it (fetching.velt); null: nothing is on the card, or its table isn't there. */
+  get asked(): Buffer | null {
+    return this.#ofNow() ? this.#tables!.asked : null;
+  }
+
+  /** Groups that have to be there before `g` can. */
+  above(g: i64): readonly i32[] {
+    return this.#above.groups.slice(this.#above.from[g], this.#above.from[g + 1]);
+  }
+
+  /** The first and the last page with pieces that go into `g`. */
+  pagesOf(g: i64): [i64, i64] {
+    const { page } = this.#table!.pieces;
+    const first = this.#first[g];
+    return [page[first] as i64, page[first + this.#many[g] - 1] as i64];
+  }
+
+  /** Looks whether an object at `place` is so near that finer pieces are needed than there can be without the table. */
+  look(place: Mat4, by: Glance): void {
+    const { low, high, radius } = this.bounds;
+    const long = longest(place);
+    let away = 1.0;
+    if (by.perspective) {
+      const to = place.transformPoint((low + high) * 0.5).distanceTo(by.eye);
+      away = Math.max(to - radius * long, by.near);
+    }
+    this.nearer = this.nearer || this.start.error * long * by.pixels > by.error * away;
   }
 
   /** Whether page `n` lies on the card. */
@@ -238,7 +271,13 @@ export class PagedLevels {
     }
     try {
       this.#tables = new FineTables(
-        { groups, pieces, triangles: pool.buffer, vertices: pool.buffer },
+        {
+          groups,
+          pieces,
+          triangles: pool.buffer,
+          vertices: pool.buffer,
+          asks: this.#table !== null,
+        },
         device,
       );
     } catch (e) {

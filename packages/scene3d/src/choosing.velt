@@ -1,10 +1,28 @@
 // scene3d (internal): `FineTables`, a fine model on the card, and `Choosing`, which has the card choose its pieces for one look at it.
 // What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
 
-import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  gpuGeneration,
+  Pipeline,
+  Resource,
+} from "velvet-gpu";
 import { Asked, asked, lacksMemory, perhaps, picturePlanned, Refusal } from "./card_memory";
 import { Plane } from "velvet-math";
-import { CHOOSE, GROUP, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
+import {
+  CHOOSE,
+  GROUP,
+  JUDGE,
+  JUDGE_ASKING,
+  PIECE,
+  ROOM,
+  TELL,
+  TRIES,
+  WRITE,
+} from "./choosing_shader";
 import { Glance, MOST_BYTES, Runs } from "./levels";
 import { Bound, Seen } from "./seen";
 
@@ -39,6 +57,8 @@ export type Given = {
   readonly pieces: u32[];
   readonly triangles: u32[] | Buffer;
   readonly vertices: u32[] | Buffer;
+  /** Whether the card notes which groups are too coarse. */
+  readonly asks?: bool;
 };
 
 /** What the choice reads of a model, and the corners that its pieces are drawn with: the same for all who look at it. */
@@ -47,6 +67,8 @@ export class FineTables {
   readonly pieces: Buffer;
   readonly triangles: Buffer;
   readonly vertices: Buffer;
+  /** By group: how much too coarse it was since somebody wrote zeros into it (`JUDGE_ASKING`). Null: nobody asks. */
+  readonly asked: Buffer | null = null;
   readonly groupCount: i64;
   readonly pieceCount: i64;
   readonly device: i32;
@@ -67,7 +89,16 @@ export class FineTables {
       lists.push(triangles, vertices);
       names.push("scene3d/fine triangles", "scene3d/fine corners");
     }
-    const made = asked(lists.map((l, i) => holding(l, names[i])));
+    const all = lists.map((l, i) => holding(l, names[i]));
+    const asks = given.asks ?? false;
+    if (asks) {
+      const size = this.groupCount > 0 ? this.groupCount * 4 : 4 as i64;
+      all.push({ size, use: BufferUse.Storage | BufferUse.Read, called: "scene3d/fine asked" });
+    }
+    const made = asked(all);
+    if (asks) {
+      this.asked = made[made.length - 1];
+    }
     for (const [i, l] of lists.entries()) {
       made[i].writeU32(l);
     }
@@ -95,6 +126,7 @@ export class FineTables {
     this.#corners.clear();
     this.groups.dispose();
     this.pieces.dispose();
+    this.asked?.dispose();
     if (this.#own) {
       this.triangles.dispose();
       this.vertices.dispose();
@@ -255,14 +287,17 @@ export class Choosing {
     const { tables } = this;
     this.#send(first, count, reach, by);
     this.count.writeU32(NOTHING);
-    const { judge, choose, tell, write } = this.#steps;
+    const { choose, tell, write } = this.#steps;
+    const judge = tables.asked === null ? this.#steps.judge : this.#steps.ask;
     // Both only grow.
     if (this.#boundTo !== epoch + seen.epoch || this.#wrote !== this.#indices) {
       this.#unbind();
       const [job, fine, list, count] = [this.#job, this.#fine, seen.buffer, this.count];
-      this.#judge.push(
-        judge.bind(0, [job, objects, list, tables.groups, fine, this.#coarser, count]),
-      );
+      const read: Resource[] = [job, objects, list, tables.groups, fine, this.#coarser, count];
+      if (tables.asked !== null) {
+        read.push(tables.asked!);
+      }
+      this.#judge.push(judge.bind(0, read));
       this.#choose.push(
         choose.bind(0, [job, objects, list, tables.pieces, fine, this.chosen, this.count]),
       );
@@ -534,6 +569,7 @@ export class Choosings {
 
 type Steps = {
   readonly judge: Pipeline;
+  readonly ask: Pipeline;
   readonly choose: Pipeline;
   readonly tell: Pipeline;
   readonly write: Pipeline;
@@ -550,6 +586,7 @@ function steps(): Steps {
     choose: made(TEXTS[1]),
     tell: made(TEXTS[2]),
     write: made(TEXTS[3]),
+    ask: made(TEXTS[4]),
   };
 }
 
@@ -558,6 +595,7 @@ const TEXTS: readonly [string, string][] = [
   [CHOOSE, "choose"],
   [TELL, "tell"],
   [WRITE, "write"],
+  [JUDGE_ASKING, "ask"],
 ];
 
 /** Has the pipelines made beside the thread, so that the first picture isn't late. */
