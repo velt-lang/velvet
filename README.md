@@ -2,6 +2,14 @@
 
 Pictures of `apps/valley` as it grows. All of it is made by code: no model, no image and no sound from elsewhere.
 
+## 6. The edge of the water, and sound
+
+A wet strip and pebbles where the water ends; foam only at stones and falls. And the first sounds, made by code as all else: [in the wood](valley/6-wood.m4a), [on the way beside the stream](valley/6-stream.m4a), with the walker's steps.
+
+![Down the stream](valley/6-stream.jpg)
+![Up the stream](valley/6-upstream.jpg)
+![After 180 metres](valley/6-walk-180.jpg)
+
 ## 5. Water
 
 The stream was dry in places; now it runs from its spring to the pool, over a bed one sees where it is shallow, and breaks at stones. The way is trodden. The last picture is what the window shows while the valley is made: the sun goes over the hills as the work goes on.
