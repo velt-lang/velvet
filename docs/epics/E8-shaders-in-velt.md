@@ -114,6 +114,12 @@ are measured.
 own surface needs no change for it. *Done when* the sea and the flags of our tests exist both ways with the same picture, and
 the errors name the app's line. How it is written: `E8-3d.md`, "Own shaders". Effects still take text. A `light` may ask for the engine's own light.
 
+**Beside these, the particles** (about 300 lines). Written: `packages/particles/src/flying.velt` has the step, `showing.velt` how they
+are drawn. One function is the step for all kinds: solids that go with the object and balls that push the air are a `bool` and a
+number, constants in the entry point, so that a driver leaves out what isn't asked for. Two things stay WGSL round it: the loop
+over a picture's steps with the places for those that a hit lets be born (`atomicAdd` for several at once), and what the engine is
+asked: light, fog, what is behind. The sorting stays text. `bench/functions.velt` holds both against the text, pair by pair.
+
 **3. Shadows, fog, and what small things in the air ask** (about 200 lines).
 
 **4. The surface itself** (about 480 lines): materials, the lamps' loop, corners with bones, the shadows' casters. Last, as each

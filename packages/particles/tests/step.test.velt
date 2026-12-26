@@ -1,19 +1,11 @@
-// particles: their step written once in Velt: called, run on the processor and run on the graphics card, and beside the
-// shader in WGSL that ships, over the same numbers. What the particles do is looked at, too.
+// particles: their step, a function of Velt's, called on the processor and run on the graphics card by the shader that ships, over
+// the same numbers. What the particles do is looked at, too.
 
-import {
-  Buffer,
-  BufferUse,
-  ComputePass,
-  GpuArray,
-  GpuFunction,
-  GpuFunctionOptions,
-  hasGpu,
-  Pipeline,
-} from "velvet-gpu";
+import { Buffer, BufferUse, ComputePass, GpuArray, hasGpu, Pipeline } from "velvet-gpu";
 import { describe, expect, it } from "velt/test";
-import { stepShader } from "../src/step";
-import { ADVANCE, advance, GRAIN, KIND, STEP } from "./step";
+import { stepShader } from "../src/flying";
+import { GRAIN, KIND, OWN, STEP } from "../src/step";
+import { advance } from "./step";
 
 const ROOM: u32 = 600;
 /** So many calls of so many steps, with so many born in each step. */
@@ -87,9 +79,9 @@ const DUST = kindOf([
 
 /** The rows of a call: the emitter goes along x and is turned a little around y. */
 function rows(call: u32): f32[] {
-  const all = new Array<f32>(((MANY + 1) * STEP) as i64).fill(0.0);
+  const all = new Array<f32>(((MANY + 1) as i64) * STEP).fill(0.0);
   for (let s: u32 = 0; s <= MANY; s++) {
-    const [at, number] = [(s * STEP) as i64, call * MANY + s];
+    const [at, number] = [(s as i64) * STEP, call * MANY + s];
     const [cos, sin] = [Math.cos(0.3), Math.sin(0.3)];
     const row = [cos, 0.0, sin, (number as f64) * 0.002, 0.0, 1.0, 0.0, 0.5, -sin, 0.0, cos, 0.0];
     for (let k: i64 = 0; k < 12; k++) {
@@ -102,7 +94,7 @@ function rows(call: u32): f32[] {
   return all;
 }
 
-const nobody = (): u32[] => new Array<u32>((ROOM * GRAIN) as i64).fill(0);
+const nobody = (): u32[] => new Array<u32>((ROOM as i64) * GRAIN).fill(0);
 
 function called(kind: readonly f32[]): u32[] {
   const grains = nobody();
@@ -112,27 +104,20 @@ function called(kind: readonly f32[]): u32[] {
   return grains;
 }
 
-async function ran(kind: f32[], options: GpuFunctionOptions): Promise<u32[]> {
-  const [grains, what] = [new GpuArray<u32>(nobody()), new GpuArray<f32>(kind)];
-  const step = new GpuFunction(ADVANCE, options);
-  for (let c: u32 = 0; c < CALLS; c++) {
-    step.run([grains, what, new GpuArray<f32>(rows(c)), 0, ROOM, MANY, ROOM]);
-  }
-  return await grains.read();
-}
-
 /** By the shader that ships. */
 async function shaded(kind: f32[]): Promise<u32[]> {
   const what = kind.slice();
   what[31] = ROOM as f32;
   const step = Pipeline.compute(stepShader(false, false), "main", "beside");
-  const [grains, block] = [new GpuArray<u32>(nobody()), new Buffer(KIND * 4, BufferUse.Uniform)];
-  block.write(what);
+  const [grains, own] = [new GpuArray<u32>(nobody()), new Buffer(OWN * 4, BufferUse.Uniform)];
+  own.writePart(what, 0, OWN, 0);
+  const hits = new Buffer((KIND - OWN) * 4, BufferUse.Uniform);
+  hits.writePart(what, OWN, KIND - OWN, 0);
   const piece = new Buffer(16, BufferUse.Uniform);
   piece.writeU32([0, ROOM, MANY, 0]);
   const pieces = step.bind(1, [piece]);
   for (let c: u32 = 0; c < CALLS; c++) {
-    const all = step.bind(0, [block, grains, new GpuArray<f32>(rows(c))]);
+    const all = step.bind(0, [own, grains, new GpuArray<f32>(rows(c)), hits]);
     const pass = new ComputePass("beside");
     pass.run(step, [all, pieces], (ROOM as i32 + 63) / 64);
     pass.end();
@@ -154,14 +139,14 @@ type One = { at: f64[]; before: f64[]; speed: f64[]; age: f64; life: f64; luck: 
 function list(grains: readonly u32[]): One[] {
   const all: One[] = [];
   for (let i: i64 = 0; i < (ROOM as i64); i++) {
-    const n = (k: i64): f64 => f32.fromBits(grains[i * (GRAIN as i64) + k]) as f64;
+    const n = (k: i64): f64 => f32.fromBits(grains[i * GRAIN + k]) as f64;
     all.push({
       at: [n(0), n(1), n(2)],
       before: [n(4), n(5), n(6)],
       speed: [n(8), n(9), n(10)],
       age: n(3),
       life: n(7),
-      luck: grains[i * (GRAIN as i64) + 11],
+      luck: grains[i * GRAIN + 11],
     });
   }
   return all;
@@ -197,23 +182,15 @@ function apart(a: One[], b: One[]): string {
     : `${far} elsewhere, ${quick} from elsewhere or as fast, ${other} others`;
 }
 
-describe("the particles' step as a function", () => {
+describe("the particles' step", () => {
   for (const [name, kind] of [
     ["sparks", SPARKS],
     ["rain", RAIN],
     ["snow", SNOW],
     ["dust", DUST],
   ] as [string, f32[]][]) {
-    it(`is the same on the processor, called or run: ${name}`, async () => {
-      expect((await ran(kind, { on: "processor" })).join()).toBe(called(kind).join());
-    });
-
-    onlyGpuAsync(`is that of the shader: ${name}`, async () => {
+    onlyGpuAsync(`is the same on the graphics card and the processor: ${name}`, async () => {
       expect(apart(list(await shaded(kind)), list(called(kind)))).toBe("");
-    });
-
-    onlyGpuAsync(`is nearly the same on the graphics card: ${name}`, async () => {
-      expect(apart(list(await ran(kind, { on: "card" })), list(called(kind)))).toBe("");
     });
   }
 
@@ -294,7 +271,7 @@ describe("the particles' step as a function", () => {
     ];
     for (let n: i64 = 0; n < 2; n++) {
       for (let k: i64 = 0; k < two[n].length; k++) {
-        grains[n * (GRAIN as i64) + k] = two[n][k].toBits();
+        grains[n * GRAIN + k] = two[n][k].toBits();
       }
     }
     const table = rows(0);
