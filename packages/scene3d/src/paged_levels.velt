@@ -6,17 +6,21 @@
 
 import { f32x4 } from "velt/simd";
 import { Bounds, FineStart, FineTable, Pieces } from "velvet-fine";
+import { gpuGeneration } from "velvet-gpu";
 import { Mat4 } from "velvet-math";
 import { lacksMemory, Refusal } from "./card_memory";
 import { FineTables, MOST_CHOSEN } from "./choosing";
 import { GROUP, PIECE } from "./choosing_shader";
 import { Glance, MOST_BYTES, MOST_PAIRS, Runs } from "./levels";
-import { Pool, poolNow } from "./pool";
+import { leavePool, Pool, poolNow } from "./pool";
 
 /** Where among a group's numbers on the card (`Group` in choosing_shader.velt) is whether it is there. */
 const THERE: i64 = 5;
 /** Where a piece lies that isn't there: nobody asks. */
 const NOWHERE: i64 = 0;
+
+/** What became of a page: it is there; there is no room in the pool; or the model itself isn't on the card, as before its first picture. */
+export const Put = { Done: 0 as i32, Full: 1 as i32, Off: 2 as i32 };
 
 /** Which groups the results of each group go into: those of group `g` from `from[g]` up to `from[g + 1]`. */
 type Above = { readonly from: readonly i64[]; readonly groups: readonly i32[] };
@@ -41,6 +45,17 @@ export class PagedLevels {
   #pool: Pool | null = null;
   #startAt: i64 = -1;
   readonly #refusal: Refusal = new Refusal();
+  /** The pool that had no room for the coarsest pieces, and its `given` then. */
+  #full: Pool | null = null;
+  #fullAt: i64 = 0;
+  /** The groups as the card has them; and what it doesn't know yet: pages that came or went, and whether groups have to be looked at. */
+  #groups: u32[] = [];
+  readonly #news: Set<i64> = new Set<i64>();
+  #stale: bool = false;
+  /** Another number when other pieces are there: whatever shows it is another picture then (`World.update`). */
+  version: i64 = 0;
+  /** The same of all models together. */
+  static changes: i64 = 0;
 
   constructor(start: FineStart) {
     this.start = start;
@@ -127,71 +142,110 @@ export class PagedLevels {
 
   /** Whether group `g` may be drawn finer than what was made of it. */
   isThere(g: i64): bool {
+    this.#look();
     return this.#there[g];
   }
 
   /**
-   * Puts page `n` on the card, whose `numbers` its table has checked; false: there is no room in the pool. Between two pictures only, as
-   * for `drop`: what was recorded and not sent would see the change.
+   * Puts page `n` on the card, whose `numbers` its table has checked; gives one of `Put`. Between two pictures only, as for `drop`: what
+   * was recorded and not sent would see the change. The next picture sees it.
    */
-  put(n: i64, numbers: readonly u32[]): bool {
-    if (this.has(n)) {
-      return true;
+  put(n: i64, numbers: readonly u32[]): i32 {
+    if (!this.#ofNow()) {
+      return Put.Off;
     }
-    const pool = this.#pool;
-    const at = pool === null || !this.#ofNow() ? -1 : pool.put(numbers);
+    if (this.#places[n] >= 0) {
+      return Put.Done;
+    }
+    const at = this.#pool!.put(numbers);
     if (at < 0) {
-      return false;
+      return Put.Full;
     }
+    const [from, end] = this.#table!.piecesOf(n);
     this.#places[n] = at;
+    this.#present += end - from;
     this.#changed(n);
-    return true;
+    return Put.Done;
   }
 
   /** Takes page `n` off the card. */
   drop(n: i64): void {
     if (this.has(n)) {
+      const [from, end] = this.#table!.piecesOf(n);
       this.#pool!.give(this.#places[n], this.#table!.pageBytes / 4);
       this.#places[n] = -1;
+      this.#present -= end - from;
       this.#changed(n);
     }
   }
 
   /** Whether what it has on the card is of the device that there is. */
   #ofNow(): bool {
-    return this.#tables !== null && this.#tables!.device === poolNow()?.device;
+    return this.#tables !== null && this.#tables!.device === gpuGeneration();
   }
 
-  /** Tells the card where the pieces of page `n` are, and which groups are there now. */
   #changed(n: i64): void {
-    const [table, tables] = [this.#table!, this.#tables!];
-    const [from, end] = table.piecesOf(n);
-    this.#present += this.#places[n] >= 0 ? end - from : from - end;
-    const out: u32[] = [];
-    for (let i = from; i < end; i++) {
-      this.#putPiece(out, table.pieces, i);
-    }
-    tables.pieces.writeU32(out, from * PIECE * 4);
-    this.#look(tables);
+    this.#news.add(n);
+    this.#stale = true;
+    this.version += 1;
+    PagedLevels.changes += 1;
   }
 
-  /** Finds out which groups are there. Those they go on into have higher numbers. `tables`: is told of those that changed. */
-  #look(tables: FineTables | null): void {
-    const { page } = this.#table!.pieces;
+  /** Finds out which groups are there. Those they go on into have higher numbers. */
+  #look(): void {
+    if (!this.#stale) {
+      return;
+    }
+    this.#stale = false;
+    const [there, places] = [this.#there, this.#places];
     const { from, groups } = this.#above;
-    for (let g = (this.#there.length as i64) - 1; g >= 0; g--) {
-      let there = true;
-      const [first, last] = [this.#first[g], this.#first[g] + this.#many[g] - 1];
-      for (let n = page[first]; n <= page[last]; n++) {
-        there = there && this.#places[n] >= 0;
+    for (let g = (there.length as i64) - 1; g >= 0; g--) {
+      const [first, last] = this.pagesOf(g);
+      let all = true;
+      for (let n = first; n <= last; n++) {
+        all = all && places[n] >= 0;
       }
       for (let k = from[g]; k < from[g + 1]; k++) {
-        there = there && this.#there[groups[k]];
+        all = all && there[groups[k]];
       }
-      if (there !== this.#there[g]) {
-        this.#there[g] = there;
-        tables?.groups.writeU32([there ? 1 : 0], (g * GROUP + THERE) * 4);
+      there[g] = all;
+    }
+  }
+
+  /** The first and the last page with pieces that go into `g`. */
+  pagesOf(g: i64): [i64, i64] {
+    const { page } = this.#table!.pieces;
+    const first = this.#first[g];
+    return [page[first] as i64, page[first + this.#many[g] - 1] as i64];
+  }
+
+  /** Tells the card where the pieces of pages are that came or went, and which groups are there now: once for all of them. */
+  #tell(tables: FineTables): void {
+    if (this.#news.size === 0) {
+      return;
+    }
+    this.#look();
+    const pieces = this.#table!.pieces;
+    for (const n of this.#news) {
+      const [from, end] = this.#table!.piecesOf(n);
+      const out: u32[] = [];
+      for (let i = from; i < end; i++) {
+        this.#putPiece(out, pieces, i);
       }
+      tables.pieces.writeU32(out, from * PIECE * 4);
+    }
+    this.#news.clear();
+    let [first, last]: [i64, i64] = [-1, -1];
+    for (let g: i64 = 0; g < (this.#there.length as i64); g++) {
+      const [now, at] = [this.#there[g] ? 1 : 0, g * GROUP + THERE];
+      if ((this.#groups[at] as f64) !== now) {
+        this.#groups[at] = now as u32;
+        [first, last] = [first < 0 ? g : first, g];
+      }
+    }
+    if (first >= 0) {
+      const from = first * GROUP;
+      tables.groups.writeU32Part(this.#groups, from, (last + 1) * GROUP - from);
     }
   }
 
@@ -215,17 +269,27 @@ export class PagedLevels {
   tables(_packed: readonly u32[], device: i32): FineTables | null {
     const have = this.#tables;
     if (have !== null && have.device === device) {
+      this.#tell(have);
       return have;
     }
-    this.dispose();
+    if (have !== null) {
+      this.dispose();
+    }
     const pool = this.#refusal.holds ? null : poolNow();
-    const at = pool?.put(this.start.numbers) ?? -1;
-    if (pool === null || at < 0) {
+    if (pool === null || (pool === this.#full && pool.given === this.#fullAt)) {
       return null;
     }
+    const at = pool.put(this.start.numbers);
+    if (at < 0) {
+      [this.#full, this.#fullAt] = [pool, pool.given];
+      return null;
+    }
+    this.#full = null;
     [this.#pool, this.#startAt] = [pool, at];
     const [groups, pieces]: [u32[], u32[]] = [[], []];
     const table = this.#table;
+    // (Pages that somebody put before: none, as it wasn't on the card.)
+    this.#news.clear();
     for (let g: i64 = 0; g < (table?.groups ?? 0); g++) {
       for (let k = g * 4; k < g * 4 + 4; k++) {
         groups.push(bits(table!.balls[k]));
@@ -236,6 +300,7 @@ export class PagedLevels {
     for (let i: i64 = 0; i < (all.into.length as i64); i++) {
       this.#putPiece(pieces, all, i);
     }
+    this.#groups = groups.slice();
     try {
       this.#tables = new FineTables(
         { groups, pieces, triangles: pool.buffer, vertices: pool.buffer },
@@ -258,7 +323,8 @@ export class PagedLevels {
       (this.#table?.pieces ?? this.start.pieces).into.length as i64,
       (this.#table?.groups ?? 0) + 1,
     ];
-    return count * groups <= MOST_BYTES / 4 &&
+    return pieces * PIECE * 4 <= MOST_BYTES &&
+      count * groups <= MOST_BYTES / 4 &&
       count * pieces <= MOST_PAIRS &&
       count * this.#tops() <= MOST_CHOSEN;
   }
@@ -279,10 +345,16 @@ export class PagedLevels {
     runs.add(0, this.indices.length as i32, first, 1);
   }
 
+  /** `dispose`, by the geometry that goes: with the last of them the pool goes. */
+  close(): void {
+    this.dispose();
+    leavePool();
+  }
+
   /** Gives back all it has on the card: the coarsest pieces come again when they are drawn, the others when somebody puts them. */
   dispose(): void {
     const pool = this.#pool;
-    if (pool !== null && this.#tables !== null && pool.device === poolNow()?.device) {
+    if (pool !== null && pool.device === gpuGeneration()) {
       if (this.#startAt >= 0) {
         pool.give(this.#startAt, this.start.numbers.length as i64);
       }
@@ -298,6 +370,10 @@ export class PagedLevels {
     this.#startAt = -1;
     this.#places.fill(-1);
     this.#there.fill(false);
+    this.#news.clear();
+    this.#stale = false;
+    this.version += this.#present > this.#tops() ? 1 : 0;
+    PagedLevels.changes += 1;
     this.#present = this.#tops();
   }
 }
