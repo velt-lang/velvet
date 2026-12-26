@@ -1,0 +1,152 @@
+// valley (internal): the raft: six trunks and two bars across, which somebody left at the far shore, where it is shallow. How it looks, what it is for
+// the physics, and where it lies at first.
+
+import { gpu, gpuCode, vec3f, vec3i, vec4f } from "velt/gpu";
+import { layers } from "velvet-materials";
+import { Body, ColliderOptions, Shape, World as Bodies } from "velvet-physics";
+import {
+  Geometry,
+  Material,
+  Object3D,
+  Pixel,
+  Quat,
+  rgb,
+  Shader,
+  ShaderFunction,
+  Surface,
+  vec3,
+  Vec3,
+  World,
+} from "velvet-scene3d";
+import { Land } from "./land";
+import { toPool } from "./shape";
+
+const TRUNKS: i64 = 6;
+/** Of a trunk, in metres: how thick from its middle, and how long. */
+export const THICK: f64 = 0.12;
+const LONG: f64 = 3.0;
+/** Dry spruce: a little more than half of it is out of the water when somebody stands on it. */
+const DENSITY: f64 = 450.0;
+/** It lies where the water is so deep: it just swims there, and one gets onto it with one step. */
+const DEEP: f64 = 0.17;
+/** From here, where the way ends and the lantern hangs, straight to the water: there the shore is low. */
+export const FROM = { x: 90.0, z: 96.0, way: vec3(-0.685, 0.0, -0.728).normalized() };
+
+export type RaftPlace = { readonly at: Vec3; readonly rotation: Quat };
+
+/** Across the raft, for each trunk and for the bars: where, and along what they lie. */
+const ALONG: Quat = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), Math.PI / 2.0);
+const ACROSS: Quat = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI / 2.0);
+
+function trunkAt(i: i64): Vec3 {
+  // (No trunk is as long as the next one, so they aren't laid side by side as pencils.)
+  const aside = [0.05, -0.09, 0.02, 0.11, -0.04, 0.07][i];
+  return vec3(aside, 0.0, ((i as f64) - ((TRUNKS - 1) as f64) * 0.5) * THICK * 2.0);
+}
+
+/** Where it lies before anybody moved it. */
+export function mooring(land: Land): RaftPlace {
+  const { x, z, way } = FROM;
+  let far = 0.0;
+  while (far < 40.0 && land.at(x + way.x * far, z + way.z * far) > -DEEP) {
+    far += 0.1;
+  }
+  const edge = vec3(x + way.x * far, 0.0, z + way.z * far);
+  // Its trunks lie along the shore: down from there is out into the pool.
+  const down = land.up(edge.x, edge.z);
+  const out = vec3(down.x, 0.0, down.z).normalized();
+  return {
+    at: edge + out * ((TRUNKS as f64) * THICK) + vec3(0.0, 0.03, 0.0),
+    rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.atan2(out.x, out.z)),
+  };
+}
+
+/** Whether a raft may be there, as it is read from a file: in the pool or at its edge. */
+export function swims(at: Vec3): bool {
+  return at.isFinite() && toPool(at.x, at.z) < 3.0 && Math.abs(at.y) < 1.5;
+}
+
+/** Puts it into the physics. */
+export function raftIn(bodies: Bodies, { at, rotation }: RaftPlace): Body {
+  const trunk = Shape.cylinder(THICK, LONG, 12);
+  const colliders: ColliderOptions[] = [];
+  for (let i: i64 = 0; i < TRUNKS; i++) {
+    colliders.push({
+      shape: trunk,
+      position: trunkAt(i),
+      rotation: ALONG,
+      density: DENSITY,
+      friction: 0.8,
+    });
+  }
+  return bodies.add({ colliders, position: at, rotation });
+}
+
+/** Bark along the trunks, worn pale on top, and rings where they are cut. `p.local.y`: along the trunk, as the cylinder has it. */
+@gpu
+function wooden(s: Surface, p: Pixel): Surface {
+  const pixel: f32 = p.distance * 0.0011;
+  const at = p.local;
+  const grain = layers(
+    vec3f(at.x * 26.0, at.y * 2.2, at.z * 26.0),
+    3,
+    pixel * 26.0,
+    3,
+    vec3i(0, 0, 0),
+  );
+  const patch = layers(
+    vec3f(at.x * 5.0, at.y * 1.6, at.z * 5.0),
+    3,
+    pixel * 5.0,
+    4,
+    vec3i(0, 0, 0),
+  );
+  const bark = vec3f(0.050, 0.036, 0.026).mix(vec3f(0.215, 0.170, 0.125), 0.45 + grain.w * 1.5);
+  const bare = vec3f(0.250, 0.205, 0.150).mix(vec3f(0.400, 0.345, 0.265), 0.5 + grain.w * 1.2);
+  const top: f32 = Math.min(Math.max((p.normal.y - 0.35) * 1.6 + patch.w * 2.2, 0.0), 1.0);
+  const side = bark.mix(bare, top * 0.8);
+  const out: f32 = Math.sqrt(at.x * at.x + at.z * at.z);
+  const ring: f32 = Math.sin((out + patch.w * 0.012) * 420.0) * 0.5 + 0.5;
+  const cut = vec3f(0.300, 0.215, 0.130).mix(vec3f(0.420, 0.320, 0.205), ring);
+  // (An end is where a trunk of 3 m is over; the bars have none that one sees.)
+  const end: f32 = Math.abs(at.y) > 1.4995 ? 1.0 : 0.0;
+  // Dark where it is wet: to a hand above the water.
+  const wet: f32 = 1.0 - 0.55 * Math.min(Math.max((0.07 - p.position.y) * 25.0, 0.0), 1.0);
+  const bumps = vec3f(grain.x, 0.0, grain.z) * (0.10 * (1.0 - end));
+  const along = bumps - p.normal * bumps.dot(p.normal);
+  return {
+    ...s,
+    color: vec4f(side.mix(cut, end) * wet, 1.0),
+    roughness: 0.92 - 0.45 * (1.0 - wet),
+    normal: (p.normal - along).normalize(),
+  };
+}
+
+const WOODEN: ShaderFunction = gpuCode(wooden);
+
+/** Puts it where one sees it; whoever has it moves it. */
+export function raftSeen(world: World): Object3D {
+  const all = world.add({});
+  const material = new Material({
+    color: rgb(0xffffff),
+    shader: new Shader({ name: "valley/raft", surface: WOODEN }),
+  });
+  const trunk = Geometry.cylinder(THICK, LONG, 28);
+  for (let i: i64 = 0; i < TRUNKS; i++) {
+    // (Each turned about itself, or their bark would be one and the same.)
+    const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), (i as f64) * 1.3);
+    world.add({
+      geometry: trunk,
+      material,
+      parent: all,
+      position: trunkAt(i),
+      rotation: ALONG * turn,
+    });
+  }
+  const bar = Geometry.cylinder(0.035, (TRUNKS as f64) * THICK * 2.0 - 0.05, 12);
+  for (const x of [-1.05, 1.05]) {
+    const position = vec3(x, THICK + 0.02, 0.0);
+    world.add({ geometry: bar, material, parent: all, position, rotation: ACROSS });
+  }
+  return all;
+}
