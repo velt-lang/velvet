@@ -2,6 +2,15 @@
 
 Pictures of `apps/valley` as it grows. All of it is made by code: no model, no image and no sound from elsewhere.
 
+## 4. Ground, ferns and rocks
+
+Old leaves, grey earth and needles below the spruces; ferns in groups beside the way; rocks broken in uneven beds, with stones at their feet; spruces that are green in the shade.
+
+![After 120 metres](valley/4-walk-120.jpg)
+![After 180 metres](valley/4-walk-180.jpg)
+![The stream](valley/4-stream.jpg)
+![The shore](valley/4-shore.jpg)
+
 ## 3. The walk
 
 What is seen every 60 metres of the way, out of the wood and around the pool. Still to come: grass, better ground, ferns in groups and off the way.
