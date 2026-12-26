@@ -1,0 +1,17 @@
+# Water, to look at
+
+3840 x 2160, drawn on Linux in software.
+
+`water/`: a pond of the tool `packages/water/tools/look.velt` of the branch `water/ripples`, with a flat mirror.
+
+- `rings.png`: three stones, one after the other.
+- `wake.png`: a raft that somebody pushed off.
+- `floating.png`: things that were dropped in: each lies as deep as it is heavy. The heaviest crate is under, and its ring is left.
+
+`valley/`: the valley's pool, by `apps/valley/tools/pool.velt` of the branch `game/valley-water`.
+
+- `raft.png`: the raft at the far shore, beside the lantern's light.
+- `stone.png`: a thrown stone has just gone down.
+- `wade.png`: somebody wades (one doesn't see who: the game has no body for them).
+- `ride.png`: what one sees who stands on the raft as it glides out.
+- `mouth.png`: where the stream runs in.
