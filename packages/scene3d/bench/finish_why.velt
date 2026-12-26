@@ -1,0 +1,201 @@
+// bench/finish_why: which difference makes the finish with bloom dearer as a function than as text: one of them undone at a time in what
+// Velt prints, all drawn in turns and held against the text of the same turn. A trial, never merged.
+//   source scripts/env.sh; ROUNDS=400 scripts/limit.pl 600 velt run --release --backend cranelift packages/scene3d/bench/finish_why.velt
+
+import {
+  adapterName,
+  Blend,
+  Format,
+  Pass,
+  Pipeline,
+  Resource,
+  Sampler,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import * as now from "../src/finishing";
+import { finishShader, shaderParts } from "../src/shader";
+import { light, numbers, uniform } from "../tests/last_steps";
+
+const ROUNDS: i64 = Math.floor(Number(process.env.ROUNDS ?? "200")) as i64;
+const WARM: i64 = ROUNDS > 80 ? 20 : ROUNDS / 4;
+const PASSES: i64 = ROUNDS > 80 && process.env.SMALL === undefined ? 6 : 1;
+/** `SMALL=1` for a card in software. */
+const [W, H]: i32[] = process.env.SMALL === undefined ? [2880, 1800] : [960, 600];
+
+/** `text` with `from` in place of `to`: it has to be there. */
+function changed(text: string, from: RegExp, to: string): string {
+  const out = text.replace(from, to);
+  if (out === text) {
+    throw new Error(`nothing like ${from.source} in it`);
+  }
+  return out;
+}
+
+/** The curve of the light in the air before the early return, as the text has it. */
+function early(text: string): string {
+  const line = /  let glow: vec3<f32> = (curve_\w+)\(more, tones\);\n/.exec(text);
+  if (line === null) {
+    throw new Error("no glow");
+  }
+  return changed(
+    text.replace(line[0], ""),
+    /  if \(\(empty >= 1\.0f\) &&/,
+    `${line[0]}  if ((empty >= 1.0f) &&`,
+  );
+}
+
+/** sRGB or linear light by a `select`, as the text has it. */
+function chosen(text: string): string {
+  return changed(
+    changed(
+      text,
+      /  if \(linear == 1\.0f\) \{\n    return c;\n  \}\n  return select\(/,
+      "  return select(select(",
+    ),
+    /c <= vec3<f32>\(0\.0031308f\)\);/,
+    "c <= vec3<f32>(0.0031308f)), c, linear == 1.0f);",
+  );
+}
+
+/** Every function reads the uniform block where it is; none gets it handed over. */
+function inPlace(text: string): string {
+  const all = text.replaceAll(/, finish: Finish_\w+\)/g, ")").replaceAll(/, finish\)/g, ")");
+  if (all === text) {
+    throw new Error("no finish handed over");
+  }
+  return all;
+}
+
+/** The tone curve as one variable that is written, not two. */
+function flat(text: string): string {
+  return changed(
+    text,
+    /  var t_1: vec3<f32>;\n  if \(tones == 1\.0f\) \{\n    t_1 = (\w+)\(c\);\n  \} else \{\n    var t: vec3<f32>;\n    if \(tones == 2\.0f\) \{\n      t = (\w+)\(c\);\n    \} else \{\n      t = c;\n    \}\n    t_1 = t;\n  \}\n  let t_2: vec3<f32> = t_1;\n/,
+    "  var t_2 = c;\n  if (tones == 1.0f) {\n    t_2 = $1(c);\n  } else if (tones == 2.0f) {\n    t_2 = $2(c);\n  }\n",
+  );
+}
+
+/** The curve and the target are asked of the uniform block at each use; nothing of it is carried through the shader. */
+function atUse(text: string): string {
+  const read = inPlace(text)
+    .replaceAll(/\btones == /g, "finish.how.x == ")
+    .replaceAll(/\blinear == /g, "finish.how.y == ")
+    .replaceAll(/\bback\.w\b/g, "finish.back.w")
+    .replaceAll(/\bback \* /g, "finish.back * ")
+    .replaceAll(/return back;/g, "return finish.back;");
+  return changed(read, /  let t: vec4<f32> = finish\.back;\n[^]*?let linear: f32 = t_2;\n/, "")
+    .replaceAll(/, tones: f32/g, "")
+    .replaceAll(/, linear: f32/g, "")
+    .replaceAll(/, (tones|linear|finish\.how\.x)\)/g, ")");
+}
+
+/** The text with the curve read once, at the top, and handed to whoever needs it: as the function has it. */
+function once(text: string): string {
+  let all = changed(text, /fn curve\(c: vec3f\)/, "fn curve(c: vec3f, tones: f32)");
+  all = changed(all, /if \(finish\.how\.x == 1\.0\)/, "if (tones == 1.0)");
+  all = changed(all, /if \(finish\.how\.x == 2\.0\)/, "if (tones == 2.0)");
+  all = changed(
+    all,
+    /fn curved\(s: vec4f, more: vec3f\)/,
+    "fn curved(s: vec4f, more: vec3f, tones: f32)",
+  );
+  all = changed(all, /max\(a, 1e-4\) \+ more\)/, "max(a, 1e-4) + more, tones)");
+  all = changed(
+    all,
+    /fn mean\(at: vec2i, more: vec3f\)/,
+    "fn mean(at: vec2i, more: vec3f, tones: f32)",
+  );
+  all = all.replaceAll(/curved\((\w), more\)/g, "curved($1, more, tones)");
+  all = changed(
+    all,
+    /let sum = mean\(vec2i\(pos\.xy\), more\);/,
+    "let tones = finish.how.x;\n  let sum = mean(vec2i(pos.xy), more, tones);",
+  );
+  return changed(all, /let glow = curve\(more\);/, "let glow = curve(more, tones);");
+}
+
+/** The text with the curve of the light in the air behind the early return: as the function has it. */
+function late(text: string): string {
+  const less = changed(text, /  let glow = curve\(more\);\n/, "");
+  return changed(
+    less,
+    /(  if \(empty >= 1\.0 && [^]*?return back;\n  \}\n)/,
+    "$1  let glow = curve(more);\n",
+  );
+}
+
+function at(sorted: readonly f64[], part: f64): f64 {
+  return sorted[Math.floor((sorted.length - 1.0) * part)];
+}
+
+function main(): void {
+  if (!timeGpu(true)) {
+    console.log("this card can't tell the time");
+    return;
+  }
+  shaderParts();
+  const [own, velt] = [finishShader(4, true), now.finishShader(4, true)];
+  const kinds: [string, string][] = [
+    ["text", own],
+    ["function", velt],
+    ["function, glow early", early(velt)],
+    ["function, select", chosen(velt)],
+    ["function, block in place", inPlace(velt)],
+    ["function, one variable", flat(velt)],
+    ["function, all four", early(chosen(inPlace(flat(velt))))],
+    ["function, read at use", atUse(velt)],
+    ["text, glow late", late(own)],
+    ["text, curve read once", once(own)],
+    // (The same text by another pipeline: what is the same to the letter shares one.)
+    ["text, a comment more", `${own}\n// Another.`],
+  ];
+  console.log(`${adapterName()}, ${W} by ${H}, ${ROUNDS} pictures of each`);
+  const taken = light(W, H, 4);
+  const [near, wide] = [light(W / 4, H / 4, 1, 1), light(W / 8, H / 8, 1, 2)];
+  const color = Texture.create(W, H, Format.Bgra8, TextureUse.Target);
+  const all = kinds.map(
+    ([name, text]) => Pipeline.render(text, { format: Format.Bgra8, blend: Blend.None, name }),
+  );
+  for (const tones of (process.env.TONES === "1" ? [1.0] : [1.0, 2.0]) as f32[]) {
+    const how = uniform(numbers(1.0, tones, 0.0, 0.04));
+    const bound: Resource[] = [how, taken, near, wide, new Sampler({ linear: true })];
+    const bindings = all.map((p) => p.bind(0, bound));
+    const times: f64[][] = kinds.map((_): f64[] => []);
+    for (let i: i64 = 0; i < WARM + ROUNDS; i++) {
+      for (let j: i64 = 0; j < kinds.length; j++) {
+        // Another one first in every picture, there and back.
+        const k = ((i % 2 === 0 ? j : kinds.length - 1 - j) + i / 2) % kinds.length;
+        for (let n: i64 = 0; n < PASSES; n++) {
+          const pass = new Pass({ color });
+          pass.pipeline(all[k]);
+          pass.bind(0, bindings[k]);
+          pass.draw(3);
+          pass.end();
+        }
+        waitForGpu();
+        let sum = 0.0;
+        for (const t of takeGpuTimes()) {
+          sum += t.ms;
+        }
+        if (i >= WARM) {
+          times[k].push(sum / (PASSES as f64));
+        }
+      }
+    }
+    console.log(tones === 1.0 ? "neutral" : "film");
+    for (const [k, [name]] of kinds.entries()) {
+      const sorted = times[k].toSorted((a, b) => a - b);
+      const pairs = times[k]
+        .map((ms, i) => (ms / times[0][i] - 1.0) * 100.0)
+        .toSorted((a, b) => a - b);
+      const by = `${at(pairs, 0.5).toFixed(2)} % (${at(pairs, 0.25).toFixed(2)} to ${at(pairs, 0.75).toFixed(2)})`;
+      console.log(
+        `  ${name.padEnd(24)} best ${sorted[0].toFixed(4)}, median ${at(sorted, 0.5).toFixed(4)} ms, pair by pair ${by}`,
+      );
+    }
+  }
+}
