@@ -1,7 +1,7 @@
 // water: `Floats`, by which the bodies of a physics world float in water, or sink.
 
 import { Part } from "velvet-game";
-import { Vec3, ZERO } from "velvet-math";
+import { UP, Vec3, ZERO } from "velvet-math";
 import { Body, Collider, World } from "velvet-physics";
 import { Under } from "./under";
 import { Water } from "./water";
@@ -21,8 +21,10 @@ const FAST = 0.55;
  * less, which is the shorter the smaller it is. For moving and for turning.
  */
 const [BOBS, ROCKS]: [f64, f64] = [0.55, 0.7];
-/** It never takes more than this of a speed in a step, however light the body: or it would push it back. */
+/** All together takes no more than this part of a speed in a step, wherever it is and however light the body: or it would push it back. */
 const MOST = 0.4;
+/** The bodies are asked again who sleeps under water when it has risen by so many metres. */
+const RISEN = 0.01;
 
 /**
  *     game.use(new Floats(bodies, lake));
@@ -33,7 +35,7 @@ const MOST = 0.4;
  *
  * On still water what floats comes to rest and falls asleep, and costs next to nothing from then on. Waves keep it awake. Water that comes,
  * rises, falls or gets other waves wakes what lies where it may reach from then on; but a crest that runs up a shore doesn't wake what fell
- * asleep there since. The water is flat under one shape, as steep as the wave there: a long raft that is to bend over waves is made of several.
+ * asleep there since, nor what was put there asleep. The water is flat under one shape, as steep as the wave there: a long raft that is to bend over waves is made of several.
  */
 export class Floats extends Part {
   readonly density: f64;
@@ -44,15 +46,23 @@ export class Floats extends Part {
   /** What was in the water when it was looked at last, and by a body's row its stamp, or 0 when it isn't among them. */
   readonly #wet: Body[] = [];
   readonly #listed: i64[] = [];
-  /** Of the water, when the bodies were last told of a change: `version` and `waves.version`. */
-  #level: i64 = -1;
+  /** Of the water, when the bodies were last asked: its level, and `waves.version`. And its `version` a step ago. */
+  #level: f64 = -Infinity;
   #waves: i64 = -1;
+  #version: i64 = -1;
   // Of the body that is being looked at.
-  /** Kilograms a second that may still slow it in this step (`MOST`). */
-  #brake: f64 = 0.0;
+  #touched: bool = false;
+  /** What is left of `MOST`. */
+  #left: f64 = 0.0;
   #volume: f64 = 0.0;
   #force: Vec3 = ZERO;
   #torque: Vec3 = ZERO;
+  // How the lift changes while the body moves: newtons for a metre that it sinks, that times how fast it does, and the same for turning,
+  // with what comes of its spin alone.
+  #stiff: f64 = 0.0;
+  #rising: f64 = 0.0;
+  #tilting: Vec3 = ZERO;
+  #spinning: Vec3 = ZERO;
 
   constructor(bodies: World, water: Water, options: FloatsOptions = {}) {
     super();
@@ -75,12 +85,15 @@ export class Floats extends Part {
     const w = this.#bodies;
     const water = this.#water;
     // What sleeps has to feel that the water is another one, or never still.
-    const other = water.version !== this.#level || water.waves.version !== this.#waves;
-    const rouse = other || water.waves.moves;
-    if (other) {
-      this.#level = water.version;
-      this.#waves = water.waves.version;
+    const waves = water.waves.version !== this.#waves;
+    const rouse = waves || water.waves.moves || water.version !== this.#version;
+    this.#version = water.version;
+    if (waves || water.level > this.#level + RISEN) {
       this.#reach();
+    }
+    if (waves || water.level > this.#level + RISEN || water.level < this.#level) {
+      this.#level = water.level;
+      this.#waves = water.waves.version;
     }
     let i: i64 = 0;
     while (i < (this.#wet.length as i64)) {
@@ -103,7 +116,7 @@ export class Floats extends Part {
     });
   }
 
-  /** Wakes what sleeps where the water is, up to its highest crest: only asked when it is another one, as it goes through all bodies. */
+  /** Wakes what sleeps where the water is, up to its highest crest. It goes through all bodies, so only when the water has come or risen. */
   #reach(): void {
     const high = this.#water.level + this.#water.waves.height * 0.5;
     const w = this.#bodies;
@@ -112,13 +125,22 @@ export class Floats extends Part {
 
   #rouse(body: Body, high: f64): void {
     const w = this.#bodies;
-    if (w.type(body) !== "dynamic" || w.isAwake(body)) {
-      return;
+    if (w.type(body) === "dynamic" && !w.isAwake(body) && w.bounds(body).min.y < high) {
+      this.#touched = false;
+      w.eachCollider(body, (c) => this.#touch(c, high));
+      if (this.#touched) {
+        w.wake(body);
+      }
     }
-    const { min, max } = w.bounds(body);
-    if (min.y < high && this.#water.covers((min.x + max.x) * 0.5, (min.z + max.z) * 0.5)) {
-      w.wake(body);
-    }
+  }
+
+  /** Whether the water gets to one shape of it. */
+  #touch(collider: Collider, high: f64): void {
+    const w = this.#bodies;
+    const shape = w.shape(collider);
+    const center = w.colliderPlace(collider, 1.0).place(shape.solid.center);
+    this.#touched =
+      this.#touched || (center.y - shape.outer < high && this.#water.covers(center.x, center.z));
   }
 
   /** Nothing floats any more: what slept on the water falls. */
@@ -160,12 +182,36 @@ export class Floats extends Part {
     this.#volume = 0.0;
     this.#force = ZERO;
     this.#torque = ZERO;
-    this.#brake = w.mass(body) * MOST / dt;
+    this.#left = MOST;
+    this.#stiff = 0.0;
+    this.#rising = 0.0;
+    this.#tilting = ZERO;
+    this.#spinning = ZERO;
     w.eachCollider(body, (c) => this.#add(body, c, dt));
     if (this.#volume > 0.0) {
-      w.applySteadyForce(body, this.#force, this.#torque);
+      this.#apply(body, dt);
     }
     return this.#volume > 0.0;
+  }
+
+  /**
+   * The lift is that of where the body will be at the end of the step, not of where it is: something thin and light would be thrown out else, as
+   * it rises by more than it is deep in one step. At rest both are the same.
+   */
+  #apply(body: Body, dt: f64): void {
+    const w = this.#bodies;
+    const mass = w.mass(body);
+    const weight = w.gravity * (mass * w.gravityScale(body));
+    const soft = this.#stiff * dt * dt / mass;
+    const rest: Vec3 = { x: 0.0, y: this.#rising * dt, z: 0.0 };
+    const force = this.#force + weight - rest;
+    const calm = 1.0 / (1.0 + soft);
+    // (Only up and down: along the water nothing pulls it back.)
+    const lift = { x: force.x, y: force.y * calm, z: force.z } as Vec3;
+    const spin = w.angularVelocity(body).length();
+    const turned = spin > 0.0 ? w.spinBy(body, this.#spinning).length() * dt * dt / spin : 0.0;
+    const torque = (this.#torque - this.#tilting * dt) * (1.0 / (1.0 + Math.max(soft, turned)));
+    w.applySteadyForce(body, lift - weight, torque);
   }
 
   /** What the water does to one shape of it. */
@@ -195,25 +241,41 @@ export class Floats extends Part {
     this.#volume += under.volume;
     // As heavy as the water that would be there.
     const heavy = this.density * under.volume;
+    const mass = w.mass(body);
     const spin = w.angularVelocity(body);
     const arm = under.middle - w.centerOfMass(body);
     const speed = w.velocity(body) + spin.cross(arm);
+    const fast = speed.length();
     const size = 2.0 * shape.inner;
     const pull = w.gravity.length();
     // (Less and less as it goes under whole: then it makes none.)
     const cut = Math.min(4.0 * (1.0 - under.volume / shape.solid.volume), 1.0);
     const waves = Math.sqrt(pull / size) * cut;
-    const slows = this.drag * (SLOW + BOBS * waves + FAST * speed.length() / size);
-    const brake = Math.min(heavy * slows, this.#brake);
-    this.#brake -= brake;
+    // How easily that place gives way, along its speed: the more the longer the arm.
+    const way = fast > 0.0 ? speed * (1.0 / fast) : UP;
+    const lever = arm.cross(way);
+    const ease = 1.0 / mass + lever.dot(w.spinBy(body, lever));
+    const slows = this.drag * (SLOW + BOBS * waves + FAST * fast / size);
+    const brake = Math.min(heavy * slows, this.#left / (ease * dt));
+    this.#left = Math.max(this.#left - brake * ease * dt, 0.0);
     const force = w.gravity * (-heavy * w.gravityScale(body)) - speed * brake;
     // A long shape is slowed at its ends as well: by as much as the water in its place is heavy to turn.
-    const turns = Math.min(this.drag * (SLOW + ROCKS * waves), MOST * w.mass(body) / (heavy * dt));
-    const stiff =
-      shape.solid.inertia.times(place.turnBack(spin)) *
-      (this.density * under.volume / shape.solid.volume * turns);
+    const inertia = place.turn(shape.solid.inertia.times(place.turnBack(spin)));
+    const stiff = inertia * (this.density * under.volume / shape.solid.volume);
+    const turning = spin.length();
+    const eases = turning > 0.0 ? w.spinBy(body, stiff).length() / turning : 0.0;
+    const turns =
+      eases > 0.0 ? Math.min(this.drag * (SLOW + ROCKS * waves), this.#left / (eases * dt)) : 0.0;
+    this.#left = Math.max(this.#left - turns * eases * dt, 0.0);
     this.#force = this.#force + force;
-    this.#torque = this.#torque + arm.cross(force) - place.turn(stiff);
+    this.#torque = this.#torque + arm.cross(force) - stiff * turns;
+    const lifts = this.density * pull * w.gravityScale(body) * under.area;
+    const over = arm.cross(UP);
+    const own = inertia * (lifts / shape.solid.volume);
+    this.#stiff += lifts;
+    this.#rising += lifts * speed.y;
+    this.#tilting = this.#tilting + over * (lifts * speed.y) + own;
+    this.#spinning = this.#spinning + over * (lifts * over.dot(spin)) + own;
   }
 }
 
