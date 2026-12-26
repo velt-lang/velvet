@@ -7,6 +7,7 @@
 
 import { Files } from "velvet-files";
 import { FineStart, FineTable, startBytes } from "velvet-fine";
+import { Asking, askingNow } from "./asking";
 import { PagedLevels, Put } from "./paged_levels";
 
 /** Pictures from one look at what is asked for to the next. */
@@ -54,7 +55,7 @@ export class Book {
   readonly #length: i64;
   #table: shared<FineTable> | null = null;
   #opening: bool = false;
-  #looking: bool = false;
+
   /** By group: how much too coarse it was when somebody looked last, and in which picture it was asked for last. */
   #much: u32[] = [];
   #asked: i64[] = [];
@@ -74,10 +75,7 @@ export class Book {
 
   /** Whether something of it is on its way. */
   get waits(): bool {
-    return this.#opening ||
-      this.#looking ||
-      this.#busy.size > 0 ||
-      (this.levels.nearer && this.broken === null);
+    return this.#opening || this.#busy.size > 0 || (this.levels.nearer && this.broken === null);
   }
 
   /** After a picture. */
@@ -90,14 +88,9 @@ export class Book {
       }
       return;
     }
-    if (now - this.#seen > FAR && this.#busy.size === 0 && !this.#looking) {
+    if (now - this.#seen > FAR && this.#busy.size === 0) {
       levels.forget();
       this.#table = null;
-      return;
-    }
-    if (!this.#looking && now - this.looked >= LOOK && levels.asked !== null) {
-      this.#looking = true;
-      void this.#look();
     }
   }
 
@@ -120,30 +113,17 @@ export class Book {
     this.#opening = false;
   }
 
-  /** Reads back what the card asked for. */
-  async #look(): Promise<void> {
-    const at = now;
-    try {
-      const asked = this.levels.asked!;
-      const read = asked.readU32Async(this.#much.length as i64);
-      // (After the copy, which has been sent.)
-      asked.writeU32(new Array<u32>(this.#much.length).fill(0));
-      const much = await read;
-      if (!this.gone && much.length === this.#much.length) {
-        this.#much = much;
-        for (let g: i64 = 0; g < (much.length as i64); g++) {
-          if (much[g] > 0) {
-            this.#asked[g] = now;
-            this.#seen = now;
-          }
-        }
-        this.looked = at;
-        this.lacks = this.#next() !== null;
+  /** Takes what the card noted for it in the pictures before picture `at`. */
+  told(much: u32[], at: i64): void {
+    this.#much = much;
+    for (let g: i64 = 0; g < (much.length as i64); g++) {
+      if (much[g] > 0) {
+        this.#asked[g] = now;
+        this.#seen = now;
       }
-    } catch {
-      // The card is lost, or what was asked went with a model that is gone: whoever looks next sees.
     }
-    this.#looking = false;
+    this.looked = at;
+    this.lacks = this.#next() !== null;
   }
 
   /** As `shortOf`, of this model. */
@@ -221,7 +201,7 @@ export class Book {
   get restless(): bool {
     return this.waits ||
       this.levels.crowded ||
-      (this.levels.asked !== null && (this.lacks || this.looked < now - LOOK));
+      (this.levels.askedAt >= 0 && (this.lacks || this.looked < now - LOOK));
   }
 
   /** Puts page `n` on the card; gives one of `Put`. */
@@ -238,7 +218,7 @@ export class Book {
    */
   oldest(any: bool): [i64, i64] | null {
     const { levels } = this;
-    let [page, since]: [i64, i64] = [-1, any ? now : now - STAY];
+    let [page, since]: [i64, i64] = [-1, any ? now : now - (hurry > 0 ? 2 * LOOK : STAY)];
     const last = this.#came.slice();
     for (let g: i64 = 0; g < (this.#asked.length as i64); g++) {
       const [first, end] = levels.pagesOf(g);
@@ -267,6 +247,28 @@ export class Book {
       books.splice(i, 1);
     }
   }
+}
+
+let looking: bool = false;
+let lookedAt: i64 = 0;
+
+/** Reads back what the card noted for all of them. */
+async function look(asking: Asking): Promise<void> {
+  const at = now;
+  [looking, lookedAt] = [true, now];
+  const from = books.map((b) => ({ book: b, at: b.levels.askedAt }));
+  try {
+    const all = await asking.read();
+    for (const { book, at: first } of from) {
+      // (Its place may be another's by now.)
+      if (first >= 0 && !book.gone && book.levels.askedAt === first && book.levels.table !== null) {
+        book.told(all.slice(first, first + book.levels.table!.groups), at);
+      }
+    }
+  } catch {
+    // The card is lost: whoever looks next sees.
+  }
+  looking = false;
 }
 
 async function tableOf(start: u8[], length: i64, bytes: u8[]): Promise<FineTable> {
@@ -307,6 +309,12 @@ export function fetchFine(): void {
   for (let i = books.length - 1; i >= 0; i--) {
     books[i].tick();
   }
+  if (!looking && now >= lookedAt + LOOK && books.some((b) => b.levels.askedAt >= 0)) {
+    const asking = askingNow();
+    if (asking !== null) {
+      void look(asking);
+    }
+  }
   while (reading < READ && now >= fullUntil) {
     let best: Book | null = null;
     let [page, most]: [i64, u32] = [-1, 0];
@@ -332,7 +340,7 @@ function letSomeIn(): void {
       if (makeRoom(false)) {
         book.put(page, numbers);
       } else {
-        fullUntil = now + FULL;
+        fullUntil = now + (hurry > 0 ? 2 * LOOK : FULL);
       }
     }
     book.done(page);
@@ -375,6 +383,7 @@ function makeRoom(any: bool): bool {
 export async function untilFine(draw: () => void, seconds: f64 = 60.0): Promise<bool> {
   const [begun, end] = [now, performance.now() + seconds * 1000.0];
   hurry += 1;
+  fullUntil = -1;
   try {
     // (What the first picture asks for is looked at after it.)
     while (now < begun + LOOK + 2 || restless() || reading > 0) {
