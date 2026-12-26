@@ -2,9 +2,9 @@
 
 import { describe, expect, it } from "velt/test";
 import { Files, Piece, ReadOptions } from "velvet-files";
-import { FineModel, fineToPages, prepare } from "velvet-fine";
+import { FineModel, FineStart, fineToPages, prepare, startBytes } from "velvet-fine";
 import { Picture } from "velvet-golden";
-import { loseGpuForTest, reopenGpu } from "velvet-gpu";
+import { gpuGeneration, loseGpuForTest, reopenGpu } from "velvet-gpu";
 import {
   Camera,
   finePool,
@@ -16,10 +16,11 @@ import {
   untilFine,
   vec3,
   Vec3,
+  Watch,
   World,
 } from "../src/lib";
 import { PagedLevels } from "../src/paged_levels";
-import { forgetPool, poolNow } from "../src/pool";
+import { hasPool } from "../src/pool";
 import { Canvas } from "./canvas";
 import { dentedMesh } from "./dented";
 
@@ -165,7 +166,7 @@ describe("a fine model out of a file", () => {
     await untilFine(() => canvas.draw(lit, near));
     expect(apart(canvas.picture(dark, near), canvas.picture(lit, near))).toBe(0);
     geometry[Symbol.dispose]();
-    expect(poolNow()!.empty).toBe(true);
+    expect(hasPool()).toBe(false);
   });
 
   it("holds up no picture when nothing comes, and shows its coarsest", async () => {
@@ -175,7 +176,7 @@ describe("a fine model out of a file", () => {
     const [world, near, canvas] = [scene(geometry), from(vec3(0.0, 0.5, 1.9)), new Canvas(160)];
     const first = canvas.picture(world, near);
     await pictures(40, (_) => canvas.draw(world, near));
-    expect(files.reads > 0 && files.reads <= 16).toBe(true);
+    expect(files.reads > 0 && files.reads <= 32).toBe(true);
     expect(apart(first, canvas.picture(world, near))).toBe(0);
     geometry[Symbol.dispose]();
   });
@@ -184,9 +185,8 @@ describe("a fine model out of a file", () => {
     "keeps to its pool, and doesn't swing when a camera goes to and fro where it is full",
     async () => {
       const files = await drawer();
-      const room: i64 = 12;
+      const room: i64 = 24;
       finePool((room * PAGE) as f64 + 16384.0);
-      forgetPool();
       const geometry = await Geometry.open(files, "ring");
       const [world, canvas] = [scene(geometry), new Canvas(160)];
       const walk = (i: i64): void => {
@@ -198,7 +198,7 @@ describe("a fine model out of a file", () => {
       const before = files.reads;
       await pictures(300, walk);
       // (Some are read and find no room, whenever it is tried again.)
-      expect(files.reads - before <= 5 * 16).toBe(true);
+      expect(files.reads - before <= 5 * 32).toBe(true);
       const kept = (): string => {
         const levels = geometry.levels as PagedLevels;
         return [...new Array<i64>(levels.table!.pages).fill(0).keys()]
@@ -208,16 +208,16 @@ describe("a fine model out of a file", () => {
       const held = kept();
       await pictures(100, walk);
       expect(kept()).toBe(held);
-      // From the other side others are needed: what isn't asked for any more goes.
-      await pictures(
-        400,
-        (_) => canvas.draw(world, from(vec3(1.0, 0.3, -1.0), vec3(1.0, 0.0, 0.0))),
-      );
-      expect(kept() === held).toBe(false);
-      expect(pages(geometry)).toBe(room);
+      // It goes out of sight and another one comes: what isn't asked for any more goes for that.
+      const other = await Geometry.open(files, "ring");
+      world.add({ geometry: other, material: new Material(), position: vec3(20.0, 0.0, 0.0) });
+      const there = from(vec3(20.0, 0.5, 1.9), vec3(20.0, 0.0, 0.0));
+      await pictures(400, (_) => canvas.draw(world, there));
+      expect(pages(other) > 15).toBe(true);
+      expect(pages(geometry) + pages(other) <= room).toBe(true);
       geometry[Symbol.dispose]();
+      other[Symbol.dispose]();
       finePool(1e12);
-      forgetPool();
     },
   );
 
@@ -257,7 +257,7 @@ describe("a fine model out of a file", () => {
     await untilFine(() => again.draw(other, near));
     expect(apart(want, again.picture(other, near))).toBe(0);
     geometry[Symbol.dispose]();
-    expect(poolNow()!.empty).toBe(true);
+    expect(hasPool()).toBe(false);
   });
 
   it("is what it was far away when nothing of it was asked for in a long time", async () => {
@@ -271,6 +271,53 @@ describe("a fine model out of a file", () => {
     await untilFine(() => canvas.draw(world, from(vec3(0.0, 0.05, 1.2))));
     expect(pages(geometry) > 0).toBe(true);
     geometry[Symbol.dispose]();
-    expect(poolNow()!.empty).toBe(true);
+    expect(hasPool()).toBe(false);
+  });
+
+  it("is drawn on until all has come, by whoever draws only what changed", async () => {
+    const files = await drawer();
+    const geometry = await Geometry.open(files, "ring");
+    const [world, near] = [scene(geometry, true), from(vec3(0.0, 0.5, 1.9))];
+    const [canvas, watch] = [new Canvas(160), new Watch()];
+    let drawn = 0;
+    const deadline = performance.now() + 60000.0;
+    // Nothing moves. It isn't told that anything is read.
+    while (watch.changed(world, near) && performance.now() < deadline) {
+      canvas.draw(world, near);
+      watch.drawn(world, near);
+      drawn += 1;
+      await new Promise<void>((done) => {
+        setTimeout(done, 1);
+      });
+    }
+    expect(drawn > 5).toBe(true);
+    const whole = new Canvas(160).picture(scene(Geometry.fine(await model()), true), near);
+    // (Where two surfaces are equally far, either shows: so between two pictures of a model that is all there, too.)
+    expect(apart(whole, canvas.picture(world, near)) <= 2).toBe(true);
+    geometry[Symbol.dispose]();
+  });
+
+  it("makes room for the coarsest pieces of a model that comes", async () => {
+    const files = await drawer();
+    // For one model's coarsest pieces and four pages, and nothing beside.
+    const start = new FineStart(
+      files.bytes.slice(0, startBytes(files.bytes.slice(0, 128), files.bytes.length as i64)),
+      files.bytes.length as i64,
+    );
+    finePool(Math.ceil(start.numbers.length / 8.0) * 32.0 + (PAGE as f64) * 4.0);
+    const one = await Geometry.open(files, "ring");
+    const [canvas, near] = [new Canvas(120), from(vec3(0.0, 0.5, 1.9))];
+    const world = scene(one);
+    await pictures(120, (_) => canvas.draw(world, near));
+    expect(pages(one)).toBe(4);
+    const two = await Geometry.open(files, "ring");
+    world.add({ geometry: two, material: new Material(), position: vec3(0.0, 0.0, -3.0) });
+    await pictures(3, (_) => canvas.draw(world, near));
+    const levels = two.levels as PagedLevels;
+    expect(levels.crowded).toBe(false);
+    expect(levels.tables([], gpuGeneration()) !== null).toBe(true);
+    one[Symbol.dispose]();
+    two[Symbol.dispose]();
+    finePool(1e12);
   });
 });

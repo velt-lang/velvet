@@ -7,12 +7,17 @@
 
 import { Files } from "velvet-files";
 import { FineStart, FineTable, startBytes } from "velvet-fine";
-import { PagedLevels } from "./paged_levels";
+import { PagedLevels, Put } from "./paged_levels";
 
 /** Pictures from one look at what is asked for to the next. */
 const LOOK: i64 = 4;
-/** Pages that are put on the card after one picture, and pages that are read at a time. */
-const [PUT, READ]: [i64, i64] = [8, 16];
+/**
+ * Pages are let in together, so many pictures apart: each time all shadows and mirrors that show the model are drawn anew. And so many at a
+ * time, of 128 KB each: 30 MB a second at 60 pictures.
+ */
+const [APART, PUT]: [i64, i64] = [8, 32];
+/** Pages that are read, or wait to be let in, at a time. */
+const READ: i64 = 32;
 /** Pictures that a page stays without being asked for, and that nothing is read once the pool was full. */
 const [STAY, FULL]: [i64, i64] = [60, 60];
 /** Pictures without anything asked for, until a model is what it was far away. */
@@ -21,6 +26,10 @@ const FAR: i64 = 1200;
 /** Pictures drawn so far, by all cameras. */
 let now: i64 = 0;
 let fullUntil: i64 = -1;
+/** The last picture after which pages were let in. */
+let letIn: i64 = -APART;
+/** Somebody waits (`untilFine`): what has come is let in after each picture. */
+let hurry: i64 = 0;
 /** Pages that are being read, or wait to be put. */
 let reading: i64 = 0;
 const books: Book[] = [];
@@ -195,19 +204,28 @@ export class Book {
     }
   }
 
-  /** Puts page `n` on the card; false: there is no room. */
-  put(n: i64, numbers: readonly u32[]): bool {
+  /** Whether more pictures are needed until all it shows is as fine as it can be. */
+  get restless(): bool {
+    return this.waits ||
+      this.levels.crowded ||
+      (this.levels.asked !== null && (this.lacks || this.looked < now - LOOK));
+  }
+
+  /** Puts page `n` on the card; gives one of `Put`. */
+  put(n: i64, numbers: readonly u32[]): i32 {
     const done = this.levels.put(n, numbers);
-    if (done) {
+    if (done === Put.Done) {
       this.#came[n] = now;
     }
     return done;
   }
 
-  /** The page that was longest not asked for and may go, the finest of these; and since when. */
-  oldest(): [i64, i64] | null {
+  /**
+   * The page that was longest not asked for and may go, the finest of these; and since when. `any`: also one that was asked for just now.
+   */
+  oldest(any: bool): [i64, i64] | null {
     const { levels } = this;
-    let [page, since]: [i64, i64] = [-1, now - STAY];
+    let [page, since]: [i64, i64] = [-1, any ? now : now - STAY];
     const last = this.#came.slice();
     for (let g: i64 = 0; g < (this.#asked.length as i64); g++) {
       const [first, end] = levels.pagesOf(g);
@@ -265,17 +283,13 @@ export function fetchFine(): void {
   if (books.length === 0 && come.length === 0) {
     return;
   }
-  for (let k: i64 = 0; k < PUT && come.length > 0; k++) {
-    const { book, page, numbers } = come.shift()!;
-    if (!book.gone && !book.put(page, numbers)) {
-      // One goes for it. If none may, all is needed: for a while nothing more is read.
-      if (makeRoom()) {
-        book.put(page, numbers);
-      } else {
-        fullUntil = now + FULL;
-      }
-    }
-    book.done(page);
+  // (A model without its coarsest pieces comes first, whatever goes for it.)
+  if (books.some((b) => b.levels.crowded)) {
+    makeRoom(true);
+  }
+  if (come.length > 0 && (hurry > 0 || now >= letIn + APART)) {
+    letIn = now;
+    letSomeIn();
   }
   for (let i = books.length - 1; i >= 0; i--) {
     books[i].tick();
@@ -297,12 +311,40 @@ export function fetchFine(): void {
   }
 }
 
-/** Lets go of the page that was longest not asked for; false: all are needed. */
-function makeRoom(): bool {
+function letSomeIn(): void {
+  for (let k: i64 = 0; k < PUT && come.length > 0; k++) {
+    const { book, page, numbers } = come.shift()!;
+    // One goes for it. If none may, all is needed: for a while nothing more is read.
+    if (!book.gone && book.put(page, numbers) === Put.Full) {
+      if (makeRoom(false)) {
+        book.put(page, numbers);
+      } else {
+        fullUntil = now + FULL;
+      }
+    }
+    book.done(page);
+  }
+}
+
+/** Whether something is on its way that will change a picture: then another one is worth drawing though nothing moves (`Watch`). */
+export function restless(): bool {
+  return now >= fullUntil && (come.length > 0 || books.some((b) => b.restless));
+}
+
+let asks: f64 = 0.0;
+
+/** For `Watch`, which compares numbers: another one each time while `restless`. */
+export function restlessness(): f64 {
+  asks += restless() ? 1.0 : 0.0;
+  return asks;
+}
+
+/** Lets go of the page that was longest not asked for; false: all are needed. `any`: one goes in any case. */
+function makeRoom(any: bool): bool {
   let from: Book | null = null;
-  let [page, since]: [i64, i64] = [-1, now];
+  let [page, since]: [i64, i64] = [-1, now + 1];
   for (const book of books) {
-    const old = book.oldest();
+    const old = book.oldest(any);
     if (old !== null && old[1] < since) {
       from = book;
       [page, since] = old;
@@ -318,18 +360,16 @@ function makeRoom(): bool {
  */
 export async function untilFine(draw: () => void): Promise<void> {
   const begun = now;
-  // (What the first picture asks for is looked at after it.)
-  while (true) {
-    draw();
-    await new Promise<void>((done) => {
-      setTimeout(done, 1);
-    });
-    const full = now < fullUntil;
-    const ready = books.every(
-      (b) => !b.waits && (b.levels.table === null || (b.looked > begun && !b.lacks)),
-    );
-    if (now > begun + 1 && come.length === 0 && (ready || full)) {
-      return;
+  hurry += 1;
+  try {
+    // (What the first picture asks for is looked at after it.)
+    while (now < begun + LOOK + 2 || restless() || reading > 0) {
+      draw();
+      await new Promise<void>((done) => {
+        setTimeout(done, 1);
+      });
     }
+  } finally {
+    hurry -= 1;
   }
 }
