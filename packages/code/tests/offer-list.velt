@@ -1,0 +1,390 @@
+// code: the list of what may be written at the caret, as it is seen and heard, and what is said of a single row later.
+
+import { AppWindow, Stage } from "velvet-core";
+import { afterEach, describe, expect, it } from "velt/test";
+import { Extension, Offer, OfferAnswer, OfferMore, switchOn, troubles } from "../src/lib";
+import { extensionLimits } from "../src/plug/health";
+import { piecesOf } from "../src/plug/offer-list";
+import { Desk } from "./desk";
+
+afterEach(() => {
+  [extensionLimits.named, extensionLimits.off] = [Infinity, Infinity];
+  for (const { id } of troubles.peek()) {
+    switchOn(id);
+  }
+});
+
+function pass(d: Desk, seconds: f64 = 0.0): void {
+  d.time[0] += seconds;
+  for (let i = 0; i < 6; i++) {
+    d.stage.frame();
+  }
+}
+
+function type(d: Desk, text: string): void {
+  for (const letter of text) {
+    d.stage.text(letter);
+    d.stage.frame();
+  }
+}
+
+/** Offers what a test says, and tells more about each only when a test does. */
+class Shop {
+  all: readonly Offer[] = [];
+  readonly asked: string[] = [];
+  readonly tells: ((more: OfferMore) => void)[] = [];
+  readonly answers: OfferAnswer[] = [];
+  off: i64 = 0;
+  readonly of: Extension;
+
+  constructor() {
+    this.of = {
+      id: "shop",
+      setup: (host) => host.offers((_, answer) => {
+        this.answers.push(answer);
+        answer(this.all, true);
+        return null;
+      }),
+    };
+  }
+
+  /** One that tells more when it is asked. */
+  slow(label: string, more: Offer = { label }): Offer {
+    return {
+      ...more,
+      label,
+      later: (answer) => {
+        this.asked.push(label);
+        this.tells.push(answer);
+        return () => {
+          this.off += 1;
+        };
+      },
+    };
+  }
+}
+
+/** The rows that a reader finds, the chosen one in brackets. */
+function rows(d: Desk): string {
+  return d.stage.heard()
+    .split("\n")
+    .filter((l) => l.includes("option \""))
+    .map((l) => {
+      const name = l.match(/option "([^"]*)"/)?.[1] ?? "";
+      return l.includes("selected") && !l.includes("not selected") ? `[${name}]` : name;
+    })
+    .join("|");
+}
+
+/** Where the list is, and how high. */
+function box(d: Desk): { x: f64; y: f64; wide: f64; high: f64 } {
+  const line = d.stage.heardBoxes().split("\n").find((l) => l.includes("What may be written here")) ?? "";
+  const n = (line.match(/ at (-?[\d.]+), (-?[\d.]+) is ([\d.]+) x ([\d.]+)/)?.slice(1) ?? [])
+    .map((f) => parseFloat(f ?? "0"));
+  return n.length < 4 ? { x: -1.0, y: -1.0, wide: 0.0, high: 0.0 } : { x: n[0], y: n[1], wide: n[2], high: n[3] };
+}
+
+const IMPORT = { from: 0 as i64, to: 0 as i64, text: "import a;\n" };
+
+describe("the list of offers", () => {
+  it("is below the word, and above it where there is no room, for as long as it is open", () => {
+    const shop = new Shop();
+    shop.all = "a ab abc abcd abcde".split(" ").map((label): Offer => ({ label }));
+    const d = new Desk("\n".repeat(30), { extensions: [shop.of] });
+    pass(d);
+    type(d, "  a");
+    pass(d);
+    expect(rows(d)).toBe("[a]|ab|abc|abcd|abcde");
+    // (The window is narrower than the list would like.)
+    expect(box(d).x >= 0.0 && box(d).x + box(d).wide <= 400.0).toBe(true);
+    expect(box(d).y > d.at(0.0, 2.0).y).toBe(true);
+    d.hit("escape");
+    expect(rows(d)).toBe("");
+    d.editor.session.select(d.document.startOf(8), d.document.startOf(8));
+    pass(d);
+    type(d, "a");
+    pass(d);
+    const at = d.at(8.0, 0.0).y;
+    const high = box(d).high;
+    expect(box(d).y + high < at).toBe(true);
+    // Fewer rows would have room below.
+    type(d, "bcde");
+    pass(d);
+    expect(rows(d)).toBe("[abcde]");
+    expect(box(d).high < high).toBe(true);
+    expect(box(d).y + box(d).high < at).toBe(true);
+    // It goes along with its word.
+    const was = box(d).y;
+    d.wheel(20.0);
+    pass(d);
+    expect(Math.round(was - box(d).y)).toBe(20);
+    d.stage.dispose();
+  });
+
+  it("shows twelve rows, the chosen one among them, and that stays in its place when others come before it", () => {
+    const shop = new Shop();
+    const many = Array.from({ length: 30 }, (_, i): Offer => ({ label: `a${10 + i}` }));
+    shop.all = many;
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "a");
+    pass(d);
+    const seen = (): string[] => rows(d).split("|");
+    expect(`${seen().length} ${seen()[0]}`).toBe("12 [a10]");
+    d.hit("pagedown down");
+    pass(d);
+    expect(`${seen().length} ${seen()[11]}`).toBe("12 [a23]");
+    d.hit("up up");
+    pass(d);
+    expect(seen()[9]).toBe("[a21]");
+    const before = Array.from({ length: 3 }, (_, i): Offer => ({ label: `a0${i}` }));
+    shop.answers[0]([...before, ...many], false);
+    pass(d);
+    expect(seen()[9]).toBe("[a21]");
+    d.stage.dispose();
+  });
+
+  it("takes a row that is pressed, and the text keeps the keyboard", () => {
+    const shop = new Shop();
+    shop.all = [{ label: "ab" }, { label: "ac" }];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "a");
+    pass(d);
+    const line = d.stage.heardBoxes().split("\n").find((l) => l.includes("option \"ac\"")) ?? "";
+    const n = (line.match(/ at (-?[\d.]+), (-?[\d.]+) /)?.slice(1) ?? []).map((f) => parseFloat(f ?? "0"));
+    d.stage.pointerMoved(n[0] + 20.0, n[1] + 5.0, 0);
+    d.stage.pointerButton(true, n[0] + 20.0, n[1] + 5.0, 0);
+    d.stage.pointerButton(false, n[0] + 20.0, n[1] + 5.0, 0);
+    pass(d);
+    expect(d.document.text).toBe("ac");
+    expect(rows(d)).toBe("");
+    type(d, "!");
+    expect(d.document.text).toBe("ac!");
+    d.stage.dispose();
+  });
+
+  it("is said when it opens, then each row that one goes to, and while one types only what that comes to", () => {
+    const shop = new Shop();
+    shop.all = [
+      { label: "fab", kind: "function", detail: "() => void" },
+      { label: "fac" },
+      { label: "xf" },
+    ];
+    const d = new Desk("", { extensions: [shop.of] });
+    const said: string[] = [];
+    const window = new AppWindow({
+      close: () => {},
+      minimize: () => {},
+      setTitle: (_) => {},
+      setAlwaysOnTop: (on) => on,
+      drag: () => {},
+      announce: (text, _) => {
+        said.push(text);
+      },
+    });
+    const other = new Stage(10.0, 10.0, 1.0, () => <view />, window);
+    pass(d);
+    type(d, "f");
+    pass(d);
+    expect(said.join("|")).toBe("3 offers: fab, function, () => void");
+    d.hit("down");
+    expect(said.at(-1) ?? "").toBe("fac");
+    d.hit("up");
+    said.length = 0;
+    type(d, "ac");
+    pass(d);
+    expect(said.length).toBe(0);
+    pass(d, 1.0);
+    expect(said.join("|")).toBe("fac");
+    other.dispose();
+    d.stage.dispose();
+  });
+
+  it("has what a snippet lets one choose, at the stop where that is", () => {
+    const shop = new Shop();
+    shop.all = [{ label: "let", text: "let ${1|a,b,c|}: ${2:x};", snippet: true }];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "l");
+    pass(d);
+    d.hit("enter");
+    pass(d);
+    expect(d.document.text).toBe("let a: x;");
+    expect(rows(d)).toBe("[a]|b|c");
+    d.hit("down enter");
+    pass(d);
+    expect(d.document.text).toBe("let b: x;");
+    expect(rows(d)).toBe("");
+    // Its stops go on, and back there it is again, with what stands there.
+    d.hit("tab");
+    expect(d.editor.session.selected).toBe("x");
+    d.hit("shift+tab");
+    pass(d);
+    expect(rows(d)).toBe("a|[b]|c");
+    // Taken as it is it goes on at once.
+    d.hit("tab");
+    pass(d);
+    expect(`${rows(d)}${d.editor.session.selected}`).toBe("x");
+    d.hit("shift+tab");
+    pass(d);
+    type(d, "!");
+    expect(rows(d)).toBe("");
+    expect(d.document.text).toBe("let !: x;");
+    d.stage.dispose();
+  });
+
+  it("marks the letters that fit", () => {
+    const show = (at: i64[]): string => piecesOf("getName", at)
+      .map((p) => p.fits ? `[${p.text}]` : p.text)
+      .join("");
+    expect(show([])).toBe("getName");
+    expect(show([0, 1, 3])).toBe("[ge]t[N]ame");
+    expect(show([6])).toBe("getNam[e]");
+  });
+});
+
+describe("what is said of a row later", () => {
+  it("is asked once it is the chosen one for a moment, and stands beside the list", () => {
+    const shop = new Shop();
+    shop.all = [shop.slow("fa"), shop.slow("fb"), { label: "fc" }];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    expect(shop.asked.length).toBe(0);
+    // Passed by.
+    d.hit("down");
+    pass(d, 0.2);
+    expect(shop.asked.join()).toBe("fb");
+    expect(d.stage.heard().includes("About the chosen one")).toBe(false);
+    shop.tells[0]({ about: [{ text: "what fb is" }], detail: "long" });
+    pass(d);
+    expect(d.stage.heard().includes("what fb is")).toBe(true);
+    expect(rows(d)).toBe("fa|[fb, long]|fc");
+    d.hit("up");
+    pass(d);
+    expect(d.stage.heard().includes("what fb is")).toBe(false);
+    d.hit("down");
+    pass(d, 0.2);
+    // It is known, so nobody is asked for it again.
+    expect(d.stage.heard().includes("what fb is")).toBe(true);
+    expect(shop.asked.join()).toBe("fb");
+    d.hit("up");
+    pass(d, 0.2);
+    expect(shop.asked.join()).toBe("fb,fa");
+    d.hit("escape");
+    expect(shop.off).toBe(1);
+    shop.tells[1]({ about: [{ text: "late" }] });
+    pass(d);
+    expect(d.stage.heard().includes("late")).toBe(false);
+    d.stage.dispose();
+  });
+
+  it("may bring an import after the row was taken: in the same step, and only asked once", () => {
+    const shop = new Shop();
+    shop.all = [shop.slow("fa")];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    d.hit("enter");
+    // It waits for nobody.
+    expect(d.document.text).toBe("fa");
+    expect(shop.asked.length).toBe(1);
+    shop.tells[0]({ also: [IMPORT] });
+    pass(d);
+    expect(d.document.text).toBe("import a;\nfa");
+    expect(d.editor.session.cursors.first.head).toBe(d.document.length);
+    d.keys("undo");
+    expect(d.document.text).toBe("f");
+    d.keys("redo");
+    expect(d.document.text).toBe("import a;\nfa");
+    d.stage.dispose();
+  });
+
+  it("is a step of its own when a letter was typed in between, and nothing after five seconds", () => {
+    const shop = new Shop();
+    shop.all = [shop.slow("fa")];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "f");
+    pass(d);
+    // Asked before it is taken: that question goes on.
+    pass(d, 0.2);
+    expect(shop.asked.length).toBe(1);
+    d.hit("enter");
+    type(d, "!");
+    expect(shop.off).toBe(0);
+    shop.tells[0]({ also: [IMPORT] });
+    pass(d);
+    expect(shop.asked.length).toBe(1);
+    expect(d.document.text).toBe("import a;\nfa!");
+    d.keys("undo");
+    expect(d.document.text).toBe("fa!");
+    d.keys("undo");
+    expect(d.document.text).toBe("fa");
+    type(d, " f");
+    pass(d);
+    d.hit("enter");
+    expect(d.document.text).toBe("fa fa");
+    pass(d, 6.0);
+    expect(shop.off).toBe(1);
+    shop.tells[1]({ also: [IMPORT] });
+    pass(d);
+    expect(d.document.text).toBe("fa fa");
+    d.stage.dispose();
+  });
+
+  it("goes in with the row when it is known by then, and makes Enter more than a new line", () => {
+    const shop = new Shop();
+    shop.all = [shop.slow("fa")];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    type(d, "fa");
+    pass(d);
+    pass(d, 0.2);
+    // It is written, and nothing is known that would go with it.
+    expect(d.editor.offers.changes).toBe(false);
+    shop.tells[0]({ also: [IMPORT] });
+    pass(d);
+    expect(d.editor.offers.changes).toBe(true);
+    d.hit("enter");
+    expect(d.document.text).toBe("import a;\nfa");
+    d.keys("undo");
+    expect(d.document.text).toBe("fa");
+    d.stage.dispose();
+  });
+
+  it("is a fault of its extension when it throws, or has an edit at the row's own place", () => {
+    const shop = new Shop();
+    shop.all = [
+      {
+        label: "fa",
+        later: (_) => {
+          throw new Error("no idea");
+        },
+      },
+    ];
+    const d = new Desk("", { extensions: [shop.of] });
+    pass(d);
+    for (let i = 0; i < 2; i++) {
+      type(d, " f");
+      pass(d);
+      d.hit("enter");
+    }
+    expect(d.document.text).toBe(" fa fa");
+    shop.all = [shop.slow("fa")];
+    for (let i = 0; i < 3; i++) {
+      type(d, " f");
+      pass(d);
+      d.hit("enter");
+      const { length } = d.document;
+      shop.tells[i]({ also: [{ from: length - 2, to: length - 1, text: "?" }] });
+      pass(d);
+    }
+    expect(d.document.text).toBe(" fa fa fa fa fa");
+    expect(troubles.peek()[0]?.why.includes("own place") ?? false).toBe(true);
+    d.stage.dispose();
+  });
+});

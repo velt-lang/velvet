@@ -1,0 +1,207 @@
+// code (internal): `Laters`, what is asked about a single offer once it is the chosen one, or taken: words about it, and an import that
+// its extension finds out only then.
+
+import { Later, signal, Signal } from "velvet-core";
+import { Session } from "../edit/session";
+import { Edit, moved } from "../text/change";
+import { CodeDocument, normal } from "../text/document";
+import { After } from "./after";
+import { guarded } from "./health";
+import { Offer, OfferMore } from "./offer";
+
+/** So long (s) it is the chosen one before it is asked, and so long one that was taken is waited for. */
+const REST: f64 = 0.1;
+const PATIENCE: f64 = 5.0;
+
+class One {
+  readonly offer: Offer;
+  readonly id: string;
+  /** The text that its places are of, and what it takes the place of in that. */
+  readonly version: i64;
+  readonly from: i64;
+  readonly to: i64;
+  more: OfferMore | null = null;
+  cancel: (() => void) | null = null;
+  /** The text's `state` after it was taken; -1: it wasn't. */
+  taken: i64 = -1;
+  /** It is being taken, so that it outlives the list. */
+  held: bool = false;
+  over: bool = false;
+
+  constructor(offer: Offer, id: string, version: i64, from: i64, to: i64) {
+    [this.offer, this.id] = [offer, id];
+    [this.version, this.from, this.to] = [version, from, to];
+  }
+}
+
+export class Laters {
+  /** What is known of the chosen one; null: nothing yet. */
+  readonly about: Signal<OfferMore | null> = signal<OfferMore | null>(null);
+  readonly #session: Session;
+  /** (By itself, as the compiler refuses `session.document.joining(() => session…)`.) */
+  readonly #document: CodeDocument;
+  readonly #later: Later;
+  readonly #tells: After;
+  #all: readonly One[] = [];
+  #chosen: Offer | null = null;
+  #waits: i64 = 0;
+
+  constructor(session: Session, later: Later, tells: After) {
+    [this.#session, this.#later, this.#tells] = [session, later, tells];
+    this.#document = session.document;
+  }
+
+  /** `offer` of extension `id` is the chosen one, from a list for the text of `version`. */
+  choose(offer: Offer, id: string, version: i64, from: i64, to: i64): void {
+    if (offer === this.#chosen) {
+      return;
+    }
+    const later = this.#later;
+    later.cancel(this.#waits);
+    this.#waits = 0;
+    this.#chosen = offer;
+    const more = this.#all.find((o) => o.offer === offer)?.more ?? null;
+    if (this.about.peek() !== more) {
+      this.about.value = more;
+    }
+    if (offer.later !== undefined && more === null) {
+      this.#waits = later.after(REST, () => {
+        this.#waits = 0;
+        const _ = this.#ask(offer, id, version, from, to);
+      });
+    }
+  }
+
+  /** The list is closed: who hasn't answered needn't, but for one that was taken. */
+  close(): void {
+    this.#later.cancel(this.#waits);
+    this.#waits = 0;
+    this.#chosen = null;
+    for (const o of this.#all) {
+      if (o.taken < 0 && !o.held) {
+        this.#end(o);
+      }
+    }
+    this.#all = this.#all.filter((o) => !o.over);
+    if (this.about.peek() !== null) {
+      this.about.value = null;
+    }
+  }
+
+  end(): void {
+    for (const o of this.#all) {
+      this.#end(o);
+    }
+    this.#all = [];
+    this.close();
+  }
+
+  #end(o: One): void {
+    const { cancel } = o;
+    o.over = true;
+    o.cancel = null;
+    if (cancel !== null && o.more === null) {
+      const _ = guarded(o.id, "call off", false, cancel);
+    }
+  }
+
+  #ask(offer: Offer, id: string, version: i64, from: i64, to: i64): One | null {
+    const { later } = offer;
+    const had = this.#all.find((o) => o.offer === offer);
+    if (had !== undefined || later === undefined) {
+      return had ?? null;
+    }
+    const one = new One(offer, id, version, from, to);
+    this.#all = [...this.#all, one];
+    const tells = this.#tells;
+    let cancel: (() => void) | null = null;
+    const fine = guarded(id, "later", false, () => {
+      cancel = later((more) => tells.soon(() => this.#told(one, more)));
+    });
+    one.cancel = cancel;
+    if (!fine) {
+      one.over = true;
+      this.#all = this.#all.filter((o) => o !== one);
+    }
+    return fine ? one : null;
+  }
+
+  #told(one: One, more: OfferMore): void {
+    if (one.over || one.more !== null) {
+      return;
+    }
+    one.more = more;
+    if (one.taken >= 0) {
+      this.#join(one);
+      this.#drop(one);
+    } else if (this.#chosen === one.offer) {
+      this.about.value = more;
+    }
+  }
+
+  #drop(one: One): void {
+    one.over = true;
+    this.#all = this.#all.filter((o) => o !== one);
+  }
+
+  /** Its edits elsewhere, in the text as it is now; none: it has none, or that text is too long ago. */
+  #alsoOf({ from, id, more, to, version }: One): readonly Edit[] {
+    const changes = this.#tells.since(version);
+    const all = more?.also ?? [];
+    if (changes === null || all.length === 0) {
+      return [];
+    }
+    const own = all.filter((e) => e.from > to || e.to <= from);
+    // (Counted by itself: to be asked and give a bad answer isn't the same as to throw.)
+    const _ = guarded(id, "later answer", false, () => {
+      if (own.length < all.length) {
+        throw new Error("an offer with an edit at its own place");
+      }
+    });
+    return own.map((e): Edit => {
+      let [a, b] = [e.from, e.to];
+      for (const { deltas } of changes) {
+        [a, b] = [moved(a, deltas, false), moved(b, deltas, false)];
+      }
+      return { from: a, to: b, text: normal(e.text) };
+    });
+  }
+
+  /** What `offer` said so far, for the step in which it is taken now. */
+  ready(offer: Offer): readonly Edit[] {
+    const one = this.#all.find((o) => o.offer === offer);
+    return one === undefined || one.more === null ? [] : this.#alsoOf(one);
+  }
+
+  /** It is about to be taken: a question that is under way goes on after the list. True: it has answered. */
+  hold(offer: Offer): bool {
+    const one = this.#all.find((o) => o.offer === offer);
+    if (one !== undefined && one.more === null) {
+      one.held = true;
+    }
+    return one !== undefined && one.more !== null;
+  }
+
+  /** It was taken, and hasn't said yet what goes with it: that is waited for. */
+  took(offer: Offer, id: string, version: i64, from: i64, to: i64): void {
+    const one = this.#ask(offer, id, version, from, to);
+    if (one !== null) {
+      one.taken = this.#document.state;
+      const later = this.#later;
+      const _ = later.after(PATIENCE, () => {
+        this.#end(one);
+        this.#drop(one);
+      });
+    }
+  }
+
+  #join(one: One): void {
+    const also = this.#alsoOf(one);
+    const session = this.#session;
+    if (also.length > 0) {
+      this.#document.joining(one.taken, () => {
+        const _ = session.edit(also);
+      });
+    }
+  }
+}

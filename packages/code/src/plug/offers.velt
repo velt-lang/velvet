@@ -1,7 +1,8 @@
 // code: `Offers`, what may be written at the caret: who is asked for it and when, which of it fits the letters that are there, and what
 // happens when one is taken.
 
-import { Later, signal, Signal } from "velvet-core";
+import { announce, Box, Later, signal, Signal } from "velvet-core";
+import { fromOf, toOf } from "../edit/cursors";
 import { startOfWord } from "../edit/words";
 import { fuzzy } from "../pick/fuzzy";
 import { Change, Delta, Edit, moved } from "../text/change";
@@ -11,6 +12,7 @@ import { After } from "./after";
 import { Asked } from "./asks";
 import { guarded } from "./health";
 import { AsksOffers, Offer, OfferOptions } from "./offer";
+import { Laters } from "./offer-later";
 import { Round } from "./round";
 
 /** No more are taken of one answer. (No fault: a language server gives what it has.) */
@@ -38,6 +40,10 @@ class Teller {
   isLoose: bool = false;
   /** It was asked about this word. */
   asked: bool = false;
+  /** The text that its last answer is of, and the word in that. */
+  version: i64 = 0;
+  start: i64 = 0;
+  end: i64 = 0;
   /** Its answer is good for the letters of then only. */
   passing: bool = false;
 
@@ -93,6 +99,12 @@ export type Puts = (text: string, snippet: bool, before: i64, after: i64, word: 
 
 export class Offers {
   readonly list: Signal<Offered | null> = signal<Offered | null>(null);
+  /** What is asked about one of them. */
+  readonly laters: Laters;
+  readonly #later: Later;
+  /** What was said last, and the time until what is chosen now is said. */
+  #heard: string = "";
+  #says: i64 = 0;
   readonly #view: EditorView;
   /** (By itself, as the compiler refuses `session.document.together(() => session…)`.) */
   readonly #document: CodeDocument;
@@ -102,6 +114,8 @@ export class Offers {
   #adds: i64 = 0;
   /** Where the word begins that was asked about; -1: nothing was. */
   #from: i64 = -1;
+  /** A snippet's own choices are shown: for as long as nothing moves. */
+  #picks: bool = false;
   /** Where the caret was when that was looked at last. */
   #head: i64 = -1;
   /** A sign had them asked: with the first letter after it come those who didn't name it. */
@@ -131,6 +145,8 @@ export class Offers {
     const { session } = view;
     const { document } = session;
     this.#document = document;
+    this.#later = later;
+    this.laters = new Laters(session, later, tells);
     this.#version = document.version;
     this.#round = new Round<Offer>(
       document,
@@ -155,6 +171,7 @@ export class Offers {
 
   end(): void {
     this.close();
+    this.laters.end();
     this.#round.end();
     this.#tellers = [];
     for (const stop of this.#stops) {
@@ -235,7 +252,13 @@ export class Offers {
     const [changed, typed] = [this.#changed, this.#typed];
     this.#changed = false;
     this.#typed = false;
-    if (this.#busy || this.#tellers.length === 0) {
+    if (this.#busy) {
+      return;
+    }
+    if (this.#picks) {
+      this.close();
+    }
+    if (this.#tellers.length === 0) {
       return;
     }
     const { cursors } = this.#view.session;
@@ -417,8 +440,13 @@ export class Offers {
     this.#due = "";
     this.#sign = false;
     this.#byKey = false;
+    this.#picks = false;
     [this.#picked, this.#stale] = [false, false];
     this.#round.callOff();
+    this.laters.close();
+    this.#later.cancel(this.#says);
+    this.#says = 0;
+    this.#heard = "";
     for (const t of this.#tellers) {
       t.forget();
       t.asked = false;
@@ -443,6 +471,7 @@ export class Offers {
     }
     teller.forget();
     teller.passing = passing;
+    [teller.version, teller.start, teller.end] = [asked.version, asked.from, asked.to];
     let wrong = "";
     const items: Offer[] = [];
     for (const o of all.slice(0, MOST)) {
@@ -542,7 +571,65 @@ export class Offers {
       this.#picked = false;
     }
     const by = was !== null && stays && late ? was.by + chosen - was.chosen : 0;
-    this.list.value = new Offered(rows, chosen, by);
+    this.#open(new Offered(rows, chosen, by), false);
+  }
+
+  #open(next: Offered, went: bool): void {
+    const isNew = this.list.peek() === null;
+    this.list.value = next;
+    const { offer, teller } = next.rows[next.chosen];
+    const { end, id, start, version } = teller;
+    this.laters.choose(offer, id, version, offer.from ?? start, offer.to ?? end);
+    if (isNew) {
+      const n = next.rows.length;
+      this.#say(offer, `${n} ${n === 1 ? "offer" : "offers"}: `);
+    } else if (went) {
+      this.#say(offer, "");
+    } else {
+      // (While one types on, only where that comes to rest.)
+      const later = this.#later;
+      later.cancel(this.#says);
+      this.#says = later.after(REST, () => {
+        this.#says = 0;
+        this.#say(offer, "");
+      });
+    }
+  }
+
+  /** For who can't see the list: the text keeps the keyboard, so nothing else says it. */
+  #say({ detail, kind, label }: Offer, before: string): void {
+    const words = [label, kind ?? "", detail ?? ""].filter((w) => w !== "").join(", ");
+    if (words !== this.#heard) {
+      this.#heard = words;
+      announce(`${before}${words}`);
+    }
+  }
+
+  /** Where the list goes: beside the word's first letter, wherever that is by now. Null: it isn't in sight. */
+  get place(): Box | null {
+    const from = this.#picks ? fromOf(this.#view.session.cursors.first) : this.#from;
+    return from < 0 ? null : this.#view.boxOf(from, from, from);
+  }
+
+  /** What a snippet lets one choose from at the stop that is selected, the one that stands there first. */
+  pick(choices: readonly string[]): void {
+    this.close();
+    const teller = new Teller(0, "", {});
+    teller.items = choices.map((label): Offer => ({ label }));
+    const rows = choices.map((_, i) => new Row(teller, i as i64, 0.0, []));
+    const { first } = this.#view.session.cursors;
+    const at = choices.indexOf(this.#document.slice(fromOf(first), toOf(first))) as i64;
+    this.#picks = true;
+    this.#open(new Offered(rows, at < 0 ? 0 : at, 0), false);
+  }
+
+  /** Row `at` is the chosen one: it was pressed. */
+  choose(at: i64): void {
+    const l = this.list.peek();
+    if (l !== null && at >= 0 && at < (l.rows.length as i64)) {
+      this.#picked = true;
+      this.#open(new Offered(l.rows, at, l.by), true);
+    }
   }
 
   /** Another row is the chosen one: `by` further on. Beyond an end it is the other end's, but for more than one at once. */
@@ -559,7 +646,7 @@ export class Offers {
       to = to < 0 ? 0 : to >= n ? n - 1 : to;
     }
     this.#picked = true;
-    this.list.value = new Offered(l.rows, to, l.by);
+    this.#open(new Offered(l.rows, to, l.by), true);
   }
 
   // — Taking one —
@@ -585,9 +672,16 @@ export class Offers {
       return false;
     }
     const { offer, teller, index } = r;
+    if (this.#picks) {
+      const { first } = this.#view.session.cursors;
+      return offer.label !== this.#document.slice(fromOf(first), toOf(first));
+    }
     const { document, cursors } = this.#view.session;
     const there = document.slice(teller.from[index], cursors.first.head + least(teller.behind[index]));
-    return (offer.snippet ?? false) || teller.also[index].length > 0 || textOf(offer) !== there;
+    return (offer.snippet ?? false) ||
+      teller.also[index].length > 0 ||
+      this.laters.ready(offer).length > 0 ||
+      textOf(offer) !== there;
   }
 
   /** The chosen one is put in, by `puts`, in one step for undo. */
@@ -597,7 +691,16 @@ export class Offers {
       return;
     }
     const { offer, teller, index } = r;
-    const [from, behind, also] = [teller.from[index], least(teller.behind[index]), teller.also[index]];
+    if (this.#picks) {
+      this.close();
+      const _ = this.#view.session.insert(offer.label);
+      this.#view.reveal();
+      return;
+    }
+    const [from, behind] = [teller.from[index], least(teller.behind[index])];
+    const also = [...teller.also[index], ...this.laters.ready(offer)];
+    const { end, id, start, version } = teller;
+    const hasMore = this.laters.hold(offer);
     const [document, session] = [this.#document, this.#view.session];
     const { head } = session.cursors.first;
     const word = head - this.#from;
@@ -618,7 +721,11 @@ export class Offers {
     this.#view.reveal();
     const { again, taken } = offer;
     if (!done) {
+      this.laters.end();
       return;
+    }
+    if (!hasMore) {
+      this.laters.took(offer, id, version, offer.from ?? start, offer.to ?? end);
     }
     if (taken !== undefined) {
       const _ = guarded(teller.id, "taken", true, taken);
@@ -629,6 +736,8 @@ export class Offers {
   }
 }
 
+/** So long (s) one doesn't type before the chosen one is said. */
+const REST: f64 = 0.5;
 /** A word isn't looked for further back than this. */
 const LONG: i64 = 1000;
 
