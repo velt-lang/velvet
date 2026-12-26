@@ -24,6 +24,7 @@ import { Sight } from "./lamps";
 import { LIGHT, SUN } from "./light";
 import { DrawList } from "./list";
 import { Memory } from "./memory";
+import { WIDEST } from "./penumbra";
 import { Bound, Seen } from "./seen";
 import { Uniforms } from "./uniforms";
 import { SHADOWS, World } from "./world";
@@ -138,8 +139,7 @@ export class ShadowMap {
     if (this.#fresh(world, place)) {
       return;
     }
-    const near = Math.min(0.02, place.far * 0.01);
-    const lens = Mat4.perspective(2.0 * Math.atan(place.size), 1.0, near, place.far);
+    const lens = Mat4.perspective(2.0 * Math.atan(place.size), 1.0, nearOf(place), place.far);
     this.toClip = lens * turned(place.turn, place.eye);
     this.list.cast(world, Frustum.of(this.toClip), 0.0);
     this.#compare(world);
@@ -270,11 +270,12 @@ export class Shadows {
     }
     const { x, y, z } = axes(turn);
     const d = this.#table.data;
-    column(d, 0, { x: x.x, y: x.y, z: x.z, w: world.shadowOffsets[1] });
+    column(d, 0, { x: x.x, y: x.y, z: x.z, w: world.throwers.offsets[1] });
     column(d, 4, { x: y.x, y: y.y, z: y.z, w: 0.0 });
     column(d, 8, { x: z.x, y: z.y, z: z.z, w: 0.0 });
     const ahead = sight.turn.rotate(vec3(0.0, 0.0, -1.0));
-    let from = sight.near;
+    const tangent = Math.tan(Math.min(world.throwers.sizes[1], 1.4));
+    let [from, finest] = [sight.near, 0.0];
     for (let i: i64 = 0; i < CASCADES; i++) {
       const to = split(sight, far, ((i + 1) as f64) / (CASCADES as f64));
       const { middle, radius } = around(sight, from, to);
@@ -289,9 +290,18 @@ export class Shadows {
       // The shader has the way to a map in parts, as the first is the same for all.
       const [k, m] = [16 + i * 8, map.toClip];
       const deep = Math.sqrt(m.x.z * m.x.z + m.y.z * m.y.z + m.z.z * m.z.z);
+      const pixel = 2.0 * size / (SUN_SIDE as f64);
       const [ex, ey] = [snap(c.dot(x)), snap(c.dot(y))];
-      column(d, k, { x: ex, y: ey, z: 1.0 / size, w: 2.0 * size / (SUN_SIDE as f64) });
-      column(d, k + 4, { x: -m.w.z / deep, y: deep, z: 0.0, w: 0.0 });
+      column(d, k, { x: ex, y: ey, z: 1.0 / size, w: pixel });
+      // Of a sun with a size: how many pixels its shadow's edge takes to a side for each 1 of depth, and at most. That
+      // is as many metres in all the maps, or it would jump where they meet.
+      finest = i === 0 ? pixel : finest;
+      column(d, k + 4, {
+        x: -m.w.z / deep,
+        y: deep,
+        z: tangent / (deep * pixel),
+        w: WIDEST * finest / pixel,
+      });
     }
   }
 
@@ -308,8 +318,10 @@ export class Shadows {
       this.epoch += 1;
       this.#share(CASCADES, room, all);
     }
+    const large = world.throwers.sizes[shadow];
     // Wider than the light by what the sum reaches; a light as wide as half the world has no map that is.
-    const wide = Math.min(Math.tan(Math.min(place.size, 1.4)) * 1.02, 6.0);
+    const more = large > 0.0 ? 1.0 + 2.2 * WIDEST / (SPOT_SIDE as f64) : 1.02;
+    const wide = Math.min(Math.tan(Math.min(place.size, 1.4)) * more, 6.0);
     const map = this.maps[CASCADES + n];
     map.spot(world, { eye: place.eye, turn: place.turn, size: wide, far: place.far });
     const [d, k, m] = [this.#table.data, (shadow - 1) * SHADOW, map.toClip];
@@ -318,7 +330,11 @@ export class Shadows {
     column(d, k + 8, { x: m.x.z, y: m.y.z, z: m.z.z, w: m.w.z });
     column(d, k + 12, { x: m.x.w, y: m.y.w, z: m.z.w, w: m.w.w });
     d[k + 16] = (2.0 * wide / (SPOT_SIDE as f64)) as f32;
-    d[k + 17] = world.shadowOffsets[shadow] as f32;
+    d[k + 17] = world.throwers.offsets[shadow] as f32;
+    // As for a sun. The depth in the map is so much over the distance, and a bit (`Mat4.perspective`).
+    const over = nearOf(place) / (1.0 - nearOf(place) / place.far);
+    d[k + 18] = (large / (over * (d[k + 16] as f64))) as f32;
+    d[k + 19] = WIDEST as f32;
   }
 
   /** Gives each map from `first` on a layer of `all`. */
@@ -332,6 +348,16 @@ export class Shadows {
     }
   }
 
+  /** Something isn't in one of them yet, as its shader isn't ready. */
+  get lacks(): bool {
+    for (const map of this.maps) {
+      if (map.used && map.due) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   dispose(): void {
     for (const m of this.maps) {
       m.dispose();
@@ -341,6 +367,11 @@ export class Shadows {
     this.nearer.dispose();
     this.#table.dispose();
   }
+}
+
+/** From where on a spot's map shows things. */
+function nearOf(spot: Place): f64 {
+  return Math.min(0.02, spot.far * 0.01);
 }
 
 function layers(side: i32, count: i64): Texture {

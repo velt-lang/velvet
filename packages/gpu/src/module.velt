@@ -1,11 +1,19 @@
 // gpu (internal): `Module`, the text of a shader that runs a function of Velt's (`GpuCode`): what the compiler printed,
-// and around it the buffers, the block of values and the entry point. All names of ours begin with `gpu_`.
+// and around it what is bound, the blocks of values and the entry point. All names of ours begin with `gpu_`.
 
-import { GpuBlock, gpuBlock, GpuItem, GpuParam } from "velt/gpu";
+import { Format } from "./types";
+import { GpuBlock, gpuBlock, GpuItem, GpuLoop, GpuParam, gpuPassed, GpuType } from "velt/gpu";
 
 /** Invocations of a workgroup, and workgroups in a row at most: what every device can do. */
 export const GROUP: i64 = 64;
 export const ROW: i64 = 65535;
+/** The sides of a workgroup that works on a picture. */
+export const TILE: i32 = 8;
+
+/** What the entry points are called. */
+export const MAIN = "gpu_main";
+export const CORNERS = "gpu_corners";
+export const PIXELS = "gpu_pixels";
 
 /** `count` comes with the values: a workgroup is always whole, and what is beyond it must not run. */
 const COUNT: GpuParam = {
@@ -16,6 +24,7 @@ const COUNT: GpuParam = {
   perRun: 0,
   index: false,
   uniform: false,
+  measured: false,
   type: {
     name: "u32",
     stored: "u32",
@@ -23,6 +32,7 @@ const COUNT: GpuParam = {
     align: 4,
     stride: 4,
     sameInMemory: true,
+    missingBytes: 0,
     fields: [],
   },
 };
@@ -33,34 +43,81 @@ export struct Place {
   line: u32;
 }
 
+/** A uniform block: of one struct, or of all numbers. */
+export type Values = {
+  block: GpuBlock;
+  /** Where its struct stands among the parameters; -1: it is the block of the numbers. */
+  param: i64;
+};
+
+/** What the text around the function depends on. */
+export type Around = {
+  /** Of a function that computes; one without colours pixels, and its last parameter is the pixel. */
+  loop: GpuLoop | null;
+  result: GpuType | null;
+  /** The pixels of the textures that it writes; `Format.None` if it writes none. */
+  format: i32;
+};
+
 export class Module {
   readonly text: string;
-  /** Bound at 0, 1, … of group 0. The block has a group of its own: it changes when they don't. */
-  readonly buffers: GpuParam[];
-  /** The values, then the count. */
-  readonly block: GpuBlock;
+  /** Bound at 0, 1, … of group 0: arrays, textures and samplers. */
+  readonly bound: GpuParam[];
+  /**
+   * The block of the numbers with the count of the turns behind them, if there is one of these, then one for each struct.
+   * What computes has them in a group of their own, as they change when the others don't, and arrays that change places
+   * would else be bound anew for each value. What draws has them behind the others in group 0: one thing less to bind.
+   */
+  readonly values: Values[] = [];
+  readonly group: i32;
   /** Of the text's lines, the first of what is Velt's, and the places of those. */
   readonly #first: i64;
   readonly #places: (Place | null)[] = [];
 
-  /** `params` of the function that the text calls `symbol`; its last one, behind them, is the number of the turn. */
-  constructor(symbol: string, params: readonly GpuParam[], items: readonly GpuItem[]) {
-    this.buffers = params.filter((p) => p.kind === "buffer");
-    this.block = gpuBlock([...params.filter((p) => p.kind === "value"), COUNT]);
-    const lines: string[] = ["struct gpu_Block {"];
-    for (const { param } of this.block.fields) {
-      lines.push(`  gpu_${fieldOf(param)}: ${param.type.stored},`);
+  /** `params` of the function that the text calls `symbol`. */
+  constructor(
+    symbol: string,
+    params: readonly GpuParam[],
+    items: readonly GpuItem[],
+    around: Around,
+  ) {
+    const { loop, format } = around;
+    this.bound = params.filter((p) => p.kind !== "value");
+    this.group = loop !== null && this.bound.length > 0 ? 1 : 0;
+    // Who draws doesn't pass the pixel.
+    const given = loop === null ? params.slice(0, -1) : params.slice();
+    const numbers = given.filter((p) => p.kind === "value" && p.type.fields.length === 0);
+    const picture = loop !== null && loop.row !== null;
+    if (loop !== null && !picture) {
+      numbers.push(COUNT);
     }
-    lines.push("}");
+    const lines: string[] = [];
     let at = 0;
-    for (const b of this.buffers) {
-      const access = b.written ? "read_write" : "read";
-      lines.push(
-        `@group(0) @binding(${at}) var<storage, ${access}> ${b.symbol}: array<${b.type.stored}>;`,
-      );
+    for (const b of this.bound) {
+      lines.push(`@group(0) @binding(${at}) ${declared(b, format)};`);
       at += 1;
     }
-    lines.push("@group(1) @binding(0) var<uniform> gpu_block: gpu_Block;", "");
+    /** What the entry point passes for each parameter; "" for what is bound. */
+    const passed: string[] = given.map((_) => "");
+    if (numbers.length > 0) {
+      const block = gpuBlock(numbers);
+      this.#add(lines, block, "gpu_block", -1);
+      for (const f of block.fields) {
+        const i = given.findIndex((p) => p.symbol === f.param.symbol);
+        if (i >= 0) {
+          passed[i] = f.value;
+        }
+      }
+    }
+    for (let i: i64 = 0; i < given.length; i++) {
+      if (given[i].kind === "value" && given[i].type.fields.length > 0) {
+        const name = `gpu_block_${i}`;
+        const block = gpuBlock([given[i]], name);
+        passed[i] = block.fields[0].value;
+        this.#add(lines, block, name, i);
+      }
+    }
+    lines.push("");
     this.#first = lines.length;
     for (const i of items) {
       const text = i.text.trimEnd().split("\n");
@@ -71,18 +128,25 @@ export class Module {
       lines.push("");
       this.#places.push(null);
     }
-    const passed = params.filter((p) => p.kind === "value").map((p) => argument(p));
-    passed.push("gpu_index");
-    lines.push(
-      `@compute @workgroup_size(${GROUP})`,
-      "fn gpu_main(@builtin(global_invocation_id) gpu_id: vec3<u32>) {",
-      `  let gpu_index = gpu_id.y * ${ROW * GROUP}u + gpu_id.x;`,
-      "  if (gpu_index < gpu_block.gpu_count) {",
-      `    ${symbol}(${passed.join(", ")});`,
-      "  }",
-      "}",
-    );
+    const all = passed.filter((p) => p !== "");
+    if (loop === null) {
+      lines.push(...drawing(symbol, all, around.result));
+    } else if (picture) {
+      lines.push(...overPicture(symbol, all, loop, this.bound, params[loop.count as i64]));
+    } else {
+      lines.push(...overArray(symbol, all));
+    }
     this.text = lines.join("\n");
+  }
+
+  #add(lines: string[], block: GpuBlock, name: string, param: i64): void {
+    const before = this.group === 0 ? this.bound.length : 0;
+    const at = `@group(${this.group}) @binding(${before + this.values.length})`;
+    lines.push(
+      ...`struct ${name}_type {\n${block.members}}`.split("\n"),
+      `${at} var<uniform> ${name}: ${name}_type;`,
+    );
+    this.values.push({ block, param });
   }
 
   /** Where line `line` (from 1) of the text stands in Velt; null for a line of ours. */
@@ -92,14 +156,97 @@ export class Module {
   }
 }
 
-/** (A parameter may be called `count`, too: that is why each field says whose it is.) */
-function fieldOf(p: GpuParam): string {
-  return p.symbol === COUNT.symbol ? "count" : `of_${p.symbol}`;
+function declared(p: GpuParam, format: i32): string {
+  if (p.kind !== "buffer") {
+    return `var ${p.symbol}: ${p.type.name.replace("{format}", storageName(format))}`;
+  }
+  const access = p.written ? "read_write" : "read";
+  return `var<storage, ${access}> ${p.symbol}: array<${p.type.stored}>`;
 }
 
-function argument(p: GpuParam): string {
-  const field = `gpu_block.gpu_${fieldOf(p)}`;
-  return p.type.name === "bool" ? `${field} != 0u` : field;
+/** A run for each turn. */
+function overArray(symbol: string, passed: string[]): string[] {
+  return [
+    `@compute @workgroup_size(${GROUP})`,
+    `fn ${MAIN}(@builtin(global_invocation_id) gpu_id: vec3<u32>) {`,
+    `  let gpu_index = gpu_id.y * ${ROW * GROUP}u + gpu_id.x;`,
+    "  if (gpu_index < gpu_block.gpu_count) {",
+    `    ${symbol}(${[...passed, "gpu_index"].join(", ")});`,
+    "  }",
+    "}",
+  ];
+}
+
+/** A run for each pixel of `into`. */
+function overPicture(
+  symbol: string,
+  passed: string[],
+  loop: GpuLoop,
+  bound: GpuParam[],
+  into: GpuParam,
+): string[] {
+  const place = ["gpu_id.x", "gpu_id.y"];
+  if (loop.layer !== null) {
+    place.push("gpu_id.z");
+  }
+  const call = `${symbol}(${[...passed, ...place].join(", ")});`;
+  // What a run beside the picture writes into it goes nowhere. Anything else would get it.
+  const more = bound.some((p) => p.written && p.symbol !== into.symbol);
+  const inside = `if (all(gpu_id.xy < textureDimensions(${into.symbol})))`;
+  return [
+    `@compute @workgroup_size(${TILE}, ${TILE})`,
+    `fn ${MAIN}(@builtin(global_invocation_id) gpu_id: vec3<u32>) {`,
+    more ? `  ${inside} { ${call} }` : `  ${call}`,
+    "}",
+  ];
+}
+
+/** One triangle over the whole picture, and a run for each pixel of it. */
+function drawing(symbol: string, passed: string[], result: GpuType | null): string[] {
+  const call = `${symbol}(${[...passed, "gpu_at.xy"].join(", ")})`;
+  const lines = [
+    "@vertex",
+    `fn ${CORNERS}(@builtin(vertex_index) gpu_i: u32) -> @builtin(position) vec4<f32> {`,
+    "  return vec4<f32>(vec2<f32>(f32((gpu_i << 1u) & 2u), f32(gpu_i & 2u)) * 2.0 - 1.0, 0.0, 1.0);",
+    "}",
+    "@fragment",
+  ];
+  const entry = `fn ${PIXELS}(@builtin(position) gpu_at: vec4<f32>)`;
+  if (result === null || !severalIn(result)) {
+    const type = result?.name ?? "vec4<f32>";
+    lines.push(`${entry} -> @location(0) ${type} {`, `  return ${call};`, "}");
+    return lines;
+  }
+  const { members, give } = gpuPassed(result, { output: "gpu_Images", result: "gpu_got" });
+  lines.push(
+    `${entry} -> gpu_Images {`,
+    `  let gpu_got = ${call};`,
+    `  return ${give};`,
+    "}",
+    ...`struct gpu_Images {\n${members}}`.split("\n"),
+  );
+  return lines;
+}
+
+/** Is it a struct of the program's, with an image for each field? (A vector has fields too, and is WGSL's own.) */
+export function severalIn(type: GpuType): bool {
+  return type.fields.length > 0 && !type.name.endsWith(">");
+}
+
+/** What a shader calls the pixels of a texture that it writes; "" for those that not every device can write. */
+export function storageName(format: i32): string {
+  switch (format) {
+    case Format.Rgba8:
+      return "rgba8unorm";
+    case Format.Rgba16f:
+      return "rgba16float";
+    case Format.R32f:
+      return "r32float";
+    case Format.Rgba32f:
+      return "rgba32float";
+    default:
+      return "";
+  }
 }
 
 /** Workgroups across and down for `count` runs. */

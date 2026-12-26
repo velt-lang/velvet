@@ -1,0 +1,258 @@
+// plants (internal): `Tube`, the rings of one stem and the squares between them, some of which are open for a branch.
+
+import { Vec3 } from "velvet-math";
+import { Bark, Joint } from "./joints";
+import { Skin } from "./skin";
+import { Stem, upright } from "./stems";
+
+const TURN: f64 = 6.283185307179586;
+
+/** A ring: its places, from `first` on in the skin's list or, for one that is another stem's, one by one. */
+class Ring {
+  readonly places: i64[];
+  /** On its stem, in metres, and what is there: the middle, the way, the direction of the first place, the radius. */
+  readonly at: f64;
+  readonly middle: Vec3;
+  readonly way: Vec3;
+  readonly x: Vec3;
+  readonly radius: f64;
+  /** By place: how far around it is, in parts of a turn, how far along in metres, and how much light gets there. */
+  readonly turned: f64[] = [];
+  readonly along: f64[] = [];
+  readonly open: f64[] = [];
+  /** By place: an opening has it. */
+  readonly taken: bool[] = [];
+
+  constructor(places: i64[], at: f64, middle: Vec3, way: Vec3, x: Vec3, radius: f64, open: f64) {
+    this.places = places;
+    this.at = at;
+    this.middle = middle;
+    this.way = way;
+    this.x = x;
+    this.radius = radius;
+    const n = places.length as i64;
+    for (let k: i64 = 0; k < n; k++) {
+      this.turned.push((k as f64) / (n as f64));
+      this.along.push(at);
+      this.open.push(open);
+      this.taken.push(false);
+    }
+  }
+}
+
+/** A place on the bark, laid flat. */
+export struct BarkPlace {
+  readonly around: f64;
+  readonly along: f64;
+}
+
+type Kept = { readonly place: Vec3; readonly turned: f64; readonly along: f64; readonly open: f64 };
+
+export class Tube {
+  readonly skin: Skin;
+  readonly rings: Ring[] = [];
+  /** Corners around it. */
+  readonly around: i64;
+  /** From this ring on there may be openings: what is before it leads here from another stem, or is the foot. */
+  round: i64 = 1;
+  readonly #bark: Bark;
+  /** How many metres of bark are one image. */
+  readonly #size: f64;
+  /** Squares without a surface, by ring and place. */
+  readonly #holes: Set<i64> = new Set<i64>();
+  /** Where the direction of the first place was last. */
+  #x: Vec3;
+  /** The end of a tube that closes, or -1. */
+  #tip: i64 = -1;
+  #tipAt: f64 = 0.0;
+
+  constructor(skin: Skin, around: i64, x: Vec3, bark: Bark, size: f64) {
+    this.skin = skin;
+    this.around = around;
+    this.#x = x;
+    this.#bark = bark;
+    this.#size = size;
+  }
+
+  /** How far the last ring is, in metres. */
+  get reached(): f64 {
+    return this.rings.at(-1)?.at ?? 0.0;
+  }
+
+  get last(): i64 {
+    return (this.rings.length as i64) - 1;
+  }
+
+  /** A ring at `at` metres of `s`, `wide` times as wide as that is there. It turns no more than the stem does. */
+  ring(s: Stem, at: f64, wide: f64, open: f64): void {
+    const [middle, way, radius] = [s.place(at), s.way(at), s.radius(at) * wide];
+    const x = upright(this.#x, way);
+    this.#x = x;
+    const y = way.cross(x);
+    const places: i64[] = [];
+    for (let k: i64 = 0; k < this.around; k++) {
+      const a = (k as f64) / (this.around as f64) * TURN;
+      places.push(this.skin.place(middle + (x * Math.cos(a) + y * Math.sin(a)) * radius));
+    }
+    this.rings.push(new Ring(places, at, middle, way, x, radius, open));
+  }
+
+  /** The rings that lead from another stem's surface to this one's own. */
+  join(j: Joint, s: Stem): void {
+    const start = this.rings.length as i64;
+    this.rings.push(new Ring(j.edge, 0.0, s.places[0], s.ways[0], j.across, s.radii[0], j.open));
+    for (const between of j.between) {
+      const places = between.places.map((p) => this.skin.place(p));
+      this.rings.push(
+        new Ring(places, between.at, s.places[0], s.ways[0], j.across, s.radii[0], between.open),
+      );
+    }
+    this.#x = j.across;
+    this.ring(s, j.clear, 1.0, 1.0);
+    this.round = this.last;
+    this.#spread(start, j.clear);
+  }
+
+  /**
+   * From the edge at `start` to the last ring some ways are longer than others. The bark is spread evenly along each: it begins
+   * and ends at the same part of its image all around.
+   */
+  #spread(start: i64, clear: f64): void {
+    for (let k: i64 = 0; k < this.around; k++) {
+      const far: f64[] = [0.0];
+      for (let j = start + 1; j <= this.last; j++) {
+        const step = this.skin.places[this.placeAt(j, k)].distanceTo(
+          this.skin.places[this.placeAt(j - 1, k)],
+        );
+        far.push(far[j - start - 1] + step);
+      }
+      const all = far[this.last - start];
+      for (let j = start; j <= this.last; j++) {
+        this.rings[j].along[k] = all > 0.0 ? far[j - start] / all * clear : 0.0;
+      }
+    }
+  }
+
+  /** Which part of the bark's image place `k` of `ring` has, for a tube that goes on from there. */
+  barkAt(ring: i64, k: i64): Bark {
+    const { times, u, v } = this.#bark;
+    return {
+      times,
+      u: u + (k as f64) / (this.around as f64) * times,
+      v: v - this.rings[ring].at / this.#size,
+    };
+  }
+
+  tip(s: Stem): void {
+    this.#tip = this.skin.place(s.places[s.last]);
+    this.#tipAt = s.length;
+  }
+
+  placeAt(ring: i64, k: i64): i64 {
+    return this.rings[ring].places[this.#round(k)];
+  }
+
+  #round(k: i64): i64 {
+    return ((k % this.around) + this.around) % this.around;
+  }
+
+  #key(ring: i64, k: i64): i64 {
+    return ring * 1024 + this.#round(k);
+  }
+
+  /** Where on the bark a place is: how far around, in turns that go on past the seam, and how far along. */
+  onBark(ring: i64, k: i64): BarkPlace {
+    const [r, i] = [this.rings[ring], this.#round(k)];
+    return { around: r.turned[i] + ((k - i) as f64) / (this.around as f64), along: r.along[i] };
+  }
+
+  isTaken(ring: i64, k: i64): bool {
+    return this.rings[ring].taken[this.#round(k)];
+  }
+
+  take(ring: i64, k: i64): void {
+    this.rings[ring].taken[this.#round(k)] = true;
+  }
+
+  isHole(ring: i64, k: i64): bool {
+    return this.#holes.has(this.#key(ring, k));
+  }
+
+  /** The square above place `k` of `ring` has no surface. */
+  leaveOut(ring: i64, k: i64): void {
+    const _ = this.#holes.add(this.#key(ring, k));
+  }
+
+  /** Moves a place on the surface to `p`; the bark stays where it was: only what is seen at the place is another part of it. */
+  move(ring: i64, k: i64, p: Vec3, open: f64): void {
+    const [r, i] = [this.rings[ring], this.#round(k)];
+    this.skin.places[r.places[i]] = p;
+    // It goes on facing as the stem does there. Of all that meets at the edge of an opening the mean would lean to the branch, and
+    // the stem's large squares would carry that far out; so all of the bend is on the branch's side.
+    this.skin.face(r.places[i], upright(p - r.middle, r.way));
+    const out = p - r.middle;
+    const [y, usual] = [r.way.cross(r.x), (i as f64) / (this.around as f64)];
+    const now = Math.atan2(out.dot(y), out.dot(r.x)) / TURN;
+    // The nearest to where it was, whatever side of the seam it is on.
+    const off = now - usual;
+    r.turned[i] = usual + (off - Math.round(off));
+    r.along[i] = r.at + out.dot(r.way);
+    r.open[i] = open;
+  }
+
+  /** What `move` changes of a corner. */
+  at(ring: i64, k: i64): Kept {
+    const [r, i] = [this.rings[ring], this.#round(k)];
+    const { turned, along, open } = r;
+    return {
+      place: this.skin.places[r.places[i]],
+      turned: turned[i],
+      along: along[i],
+      open: open[i],
+    };
+  }
+
+  /** As if it had never been moved. */
+  putBack(ring: i64, k: i64, kept: Kept): void {
+    const [r, i] = [this.rings[ring], this.#round(k)];
+    this.skin.places[r.places[i]] = kept.place;
+    this.skin.unface(r.places[i]);
+    r.turned[i] = kept.turned;
+    r.along[i] = kept.along;
+    r.open[i] = kept.open;
+  }
+
+  /** Makes the triangles. */
+  cover(): void {
+    let below = this.#corners(0);
+    for (let j: i64 = 1; j <= this.last; j++) {
+      const above = this.#corners(j);
+      for (let k: i64 = 0; k < this.around; k++) {
+        if (!this.isHole(j - 1, k)) {
+          this.skin.square(below[k], below[k + 1], above[k + 1], above[k]);
+        }
+      }
+      below = above;
+    }
+    if (this.#tip >= 0) {
+      for (let k: i64 = 0; k < this.around; k++) {
+        const u = this.#bark.u + ((k as f64) + 0.5) / (this.around as f64) * this.#bark.times;
+        const top = this.skin.corner(this.#tip, u, this.#bark.v - this.#tipAt / this.#size, 1.0);
+        this.skin.triangle(below[k], below[k + 1], top);
+      }
+    }
+  }
+
+  /** Of a ring, one more than places: the last is where the first is, at the image's other edge. */
+  #corners(ring: i64): i64[] {
+    const r = this.rings[ring];
+    const out: i64[] = [];
+    for (let k: i64 = 0; k <= this.around; k++) {
+      const i = k % this.around;
+      const u = this.#bark.u + (r.turned[i] + (k === this.around ? 1.0 : 0.0)) * this.#bark.times;
+      // An image's v goes down, and trees grow up.
+      out.push(this.skin.corner(r.places[i], u, this.#bark.v - r.along[i] / this.#size, r.open[i]));
+    }
+    return out;
+  }
+}

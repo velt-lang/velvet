@@ -56,10 +56,11 @@ What core promises:
   frames coming: a page that stands still costs nothing.
 - `hit(x, y)` says which element is there: itself, or one of its own without a box. Presses, hovers and bubbling
   then go as for every element.
-- `textClient()` gives a `TextClient` (`packages/core/src/text-client.velt`) when one types into the element: while it has the focus
-  that gets text, input methods, the system's edit commands and the clipboard, as an `<input>` does, after `onKey`, which may stop
-  them. Its `told` says which paragraphs a screen reader hears of; `packages/code` is the example. It may give another one later:
-  that one isn't told that the element has the focus already, so whoever changes it says so.
+- `textClient()` gives a `TextClient` (`packages/core/src/text-client.velt`) when one types into the element: while it
+  has the focus that gets text, input methods, the system's edit commands and the clipboard, as an `<input>` does, after
+  `onKey`, which may stop them. Its `told` says which paragraphs a screen reader hears of; `packages/code` is the
+  example. It may give another one later: that one isn't told that the element has the focus already, so whoever
+  changes it says so.
 
 ## Not made yet, agreed here
 

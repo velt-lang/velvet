@@ -1,0 +1,593 @@
+// levels (tests): kinds: their values, where their things are, in which order they are made and let go, and what is told of mistakes.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Kind, kind, many } from "../src/kind";
+import { Level, LevelOptions, openLevel } from "../src/level";
+import { LIMITS } from "../src/limits";
+import { Placed } from "../src/placed";
+import { Link, Thing, Things } from "../src/things";
+import { said } from "../src/wrong";
+import { Chance } from "./chance";
+
+/** The game: what happened in it, and what stands there. */
+class Yard {
+  readonly said: string[] = [];
+  readonly there: string[] = [];
+}
+
+type DoorValues = { opens: Link; seconds: f64; look: "wood" | "iron" };
+
+class Door extends Placed {
+  readonly thing: Thing<DoorValues>;
+  readonly #yard: Yard;
+
+  constructor(yard: Yard, thing: Thing<DoorValues>) {
+    super();
+    this.thing = thing;
+    this.#yard = yard;
+    if (thing.id === "bad1") {
+      throw new Error("no hinges");
+    }
+    yard.there.push(thing.id);
+    yard.said.push(`+${thing.id}`);
+  }
+
+  override goOn(): bool {
+    if (this.thing.id === "bad2") {
+      throw new Error("no handle");
+    }
+    return true;
+  }
+
+  override release(): bool {
+    if (this.thing.id === "bad3") {
+      throw new Error("jammed");
+    }
+    this.#yard.there.splice(this.#yard.there.indexOf(this.thing.id), 1);
+    this.#yard.said.push(`-${this.thing.id}`);
+    return true;
+  }
+}
+
+/** Is made and let go in slices, a tree in each. */
+class Forest extends Placed {
+  readonly all: Things<OakValues>;
+  readonly #yard: Yard;
+  #n: i64 = 0;
+
+  constructor(yard: Yard, all: Things<OakValues>) {
+    super();
+    this.all = all;
+    this.#yard = yard;
+  }
+
+  override goOn(): bool {
+    this.#yard.said.push(`+${this.all.ids[this.#n]}`);
+    this.#n++;
+    return this.#n === this.all.count;
+  }
+
+  override release(): bool {
+    this.#n--;
+    this.#yard.said.push(`-${this.all.ids[this.#n]}`);
+    return this.#n === 0;
+  }
+}
+
+type OakValues = { seed: i64; size: f64 };
+
+const DOOR = kind("door", { opens: null, seconds: 1.2, look: "wood" } as DoorValues, {
+  needs: (v) => {
+    if (v.seconds < 0.0) {
+      throw new Error("no time");
+    }
+    return [`models/door-${v.look}`];
+  },
+  make: (yard: Yard, thing) => new Door(yard, thing),
+  change: (door: Door, thing) => door.thing.id === thing.id,
+});
+const OAK = many("plants/oak", { seed: 1, size: 1.0 } as OakValues, {
+  make: (yard: Yard, all) => new Forest(yard, all),
+});
+const KINDS: readonly Kind<Yard>[] = [DOOR, OAK];
+
+type Files = Record<string, string>;
+
+function reader(files: Files): (name: string) => Promise<readonly u8[]> {
+  return async (name) => {
+    const text = files[name];
+    if (text == null) {
+      throw new Error("no such file");
+    }
+    return utf8Encode(text);
+  };
+}
+
+/** How a level is opened that has `files` instead of a disk. */
+function from(yard: Yard, files: Files, kinds: readonly Kind<Yard>[] = KINDS): LevelOptions<Yard> {
+  const read = reader(files);
+  return { game: yard, kinds, read: (name) => read(name) };
+}
+
+function text(things: string, head: string = ""): string {
+  return `{ "format": "velvet-level 1", ${head}"things": [\n${things}\n] }`;
+}
+
+async function opened(
+  yard: Yard,
+  things: string,
+  kinds: readonly Kind<Yard>[] = KINDS,
+): Promise<Level> {
+  return await openLevel(
+    "levels/garden",
+    from(yard, { "levels/garden.level.json": text(things) }, kinds),
+  );
+}
+
+function wrongs(level: Level): string {
+  return level.wrong.map((w) => w.toString()).join("\n");
+}
+
+function door(level: Level, id: string): Door {
+  const d = level.find(id);
+  if (d instanceof Door) {
+    return d;
+  }
+  throw new Error(`${id} is no door`);
+}
+
+class Endless extends Placed {
+  override goOn(): bool {
+    return false;
+  }
+
+  override release(): bool {
+    return false;
+  }
+}
+
+const STONES = many(
+  "stones",
+  {},
+  {
+    make: (_: Yard, all): Placed => {
+      throw new Error(`${all.count} are too many`);
+    },
+  },
+);
+const ENDLESS = kind("endless", {}, { make: (_: Yard, _t) => new Endless() });
+
+describe("things", () => {
+  it("get the values of their line, and the defaults", async () => {
+    const yard = new Yard();
+    const level = await opened(yard, `{ "id": "a", "kind": "door", "look": "iron", "opens": "b" },
+{ "id": "b", "kind": "door", "at": [1, 2, 3], "scale": 2 },
+{ "id": "o1", "kind": "plants/oak", "seed": 7 },
+{ "id": "o2", "kind": "plants/oak", "size": 0.5, "at": [4, 5, 6], "note": "old", "stands": true, "land": false }`);
+    expect(wrongs(level)).toBe("");
+    const [a, b] = [door(level, "a"), door(level, "b")];
+    expect(
+      `${a.thing.values.look} ${a.thing.values.seconds} ${a.thing.at.x} ${a.thing.scale}`,
+    ).toBe("iron 1.2 0 1");
+    expect(
+      `${b.thing.values.look} ${b.thing.at.z} ${b.thing.scale} ${b.thing.parent ?? "none"}`,
+    ).toBe("wood 3 2 none");
+    expect(level.find(a.thing.values.opens) === b).toBe(true);
+    const forest = level.find("o2");
+    expect(forest === level.find("o1")).toBe(true);
+    if (forest instanceof Forest) {
+      const { count, ids, values, scales } = forest.all;
+      expect(
+        `${count} ${ids.join()} ${values.seed.join()} ${values.size.join()} ${forest.all.at(1).y} ${scales.join()}`,
+      ).toBe("2 o1,o2 7,1 1,0.5 5 1,1");
+    } else {
+      throw new Error("no forest");
+    }
+    expect(level.count).toBe(4);
+    expect(level.needs.join()).toBe("models/door-iron,models/door-wood");
+    expect(level.find("none") == null && level.find(null) == null).toBe(true);
+    level.dispose();
+    level.dispose();
+    expect(yard.said.join()).toBe("+a,+b,+o1,+o2,-o2,-o1,-b,-a");
+    expect(level.count === 0 && level.find("a") == null).toBe(true);
+  });
+
+  it("may say null, which is a value and not nothing", async () => {
+    const lamp = kind(
+      "lamp",
+      { opens: "door" as Link },
+      {
+        make: (yard: Yard, thing) => {
+          yard.said.push(`${thing.id} ${thing.values.opens ?? "nothing"}`);
+          return new Placed();
+        },
+      },
+    );
+    const yard = new Yard();
+    const level = await opened(
+      yard,
+      '{ "id": "a", "kind": "lamp", "opens": null },\n{ "id": "b", "kind": "lamp", "in": null, "stands": null }',
+      [lamp],
+    );
+    expect(yard.said.join()).toBe("a nothing,b door");
+    expect(wrongs(level)).toBe(
+      'levels/garden.level.json:3: b: "stands" is null, not true or false',
+    );
+  });
+
+  it("stand where what they hang on says", async () => {
+    const level = await opened(
+      new Yard(),
+      `{ "id": "c", "kind": "door", "in": "b", "at": [0, 0, 1], "turn": 90 },
+{ "id": "b", "kind": "door", "in": "a", "at": [1, 0, 0], "scale": 3 },
+{ "id": "a", "kind": "door", "at": [10, 1, 0], "turn": [0, 90, 0], "scale": 2 }`,
+    );
+    const [b, c] = [door(level, "b").thing, door(level, "c").thing];
+    // A quarter turn takes x to -z, and z to x.
+    expect(b.at.distanceTo({ x: 10.0, y: 1.0, z: -2.0 })).toBeLessThan(1e-12);
+    expect(c.at.distanceTo({ x: 16.0, y: 1.0, z: -2.0 })).toBeLessThan(1e-12);
+    expect(c.scale).toBe(6.0);
+    expect(
+      c.rotation.rotate({ x: 1.0, y: 0.0, z: 0.0 }).distanceTo({ x: -1.0, y: 0.0, z: 0.0 }),
+    ).toBeLessThan(1e-12);
+    expect(c.parent).toBe("b");
+  });
+
+  it("come after what they hang on and go before it, by chance", async () => {
+    const chance = new Chance(3);
+    for (let round: i64 = 0; round < 200; round++) {
+      const n = 1 + chance.index(30);
+      const parents: i64[] = [];
+      const lines: string[] = [];
+      for (let i: i64 = 0; i < n; i++) {
+        parents.push(chance.index(3) === 0 ? -1 : chance.index(i + 1) - 1);
+        const hangs = parents[i] < 0 ? "" : `, "in": "t${parents[i]}"`;
+        lines.push(`{ "id": "t${i}", "kind": "${chance.of(["door", "plants/oak"])}"${hangs} }`);
+      }
+      // The lines in any order.
+      for (let i = n - 1; i > 0; i--) {
+        const j = chance.index(i + 1);
+        const line = lines[i];
+        lines[i] = lines[j];
+        lines[j] = line;
+      }
+      const yard = new Yard();
+      const level = await opened(yard, lines.join(",\n"));
+      level.dispose();
+      expect(wrongs(level)).toBe("");
+      expect(yard.said.length).toBe(2.0 * (n as f64));
+      for (let i: i64 = 0; i < n; i++) {
+        if (parents[i] >= 0) {
+          const [own, on] = [`t${i}`, `t${parents[i]}`];
+          expect(yard.said.indexOf(`+${on}`)).toBeLessThan(yard.said.indexOf(`+${own}`));
+          expect(yard.said.indexOf(`-${own}`)).toBeLessThan(yard.said.indexOf(`-${on}`));
+        }
+      }
+    }
+  });
+});
+
+describe("a mistake", () => {
+  it("in a value leaves the default, and says where it is", async () => {
+    const level = await opened(
+      new Yard(),
+      `{ "id": "a", "kind": "door", "look": "lava", "seconds": 3 },
+{ "id": "b", "kind": "door", "opens": 4, "seconds": "x", "lock": 1 },
+{ "id": "o1", "kind": "plants/oak", "seed": 1.5, "size": 2 },
+{ "id": "o2", "kind": "plants/oak", "size": 1e999, "seed": 9 }`,
+    );
+    const at = "levels/garden.level.json";
+    expect(wrongs(level)).toBe(
+      [
+        `${at}:3: b: "lock" is no value of the kind "door"`,
+        `${at}:2: a: "look" is "lava": expected one of "wood", "iron": its default counts`,
+        `${at}:3: b: "opens" is 4: expected string: its default counts`,
+        `${at}:3: b: "seconds" is "x": expected number: its default counts`,
+        `${at}:4: o1: "seed" is 1.5: expected i64: its default counts`,
+        `${at}:5: o2: "size" is null: expected number: its default counts`,
+      ].join("\n"),
+    );
+    expect(`${door(level, "a").thing.values.look} ${door(level, "a").thing.values.seconds}`).toBe(
+      "wood 3",
+    );
+    const forest = level.find("o1");
+    expect(
+      forest instanceof Forest ? forest.all.values.seed.join() + forest.all.values.size.join() : "",
+    ).toBe("1,92,1");
+  });
+
+  it("in a word that all have counts as if it weren't there", async () => {
+    const level = await opened(
+      new Yard(),
+      `{ "id": "a", "kind": "door", "at": [1, 2], "turn": "left", "scale": 0, "in": 7, "stands": 1, "land": "no" },
+{ "id": "b", "kind": "door", "at": [1, 1e999, 2], "turn": [1, 2], "scale": -1 },
+{ "id": "c" }`,
+    );
+    const all = wrongs(level);
+    for (const says of [
+      ':2: a: "at" is [1,2], not three numbers',
+      ':2: a: "turn" is "left", not a number of degrees, or three',
+      ':2: a: "scale" is 0, not a number above 0',
+      ':2: a: "in" is 7, not the id of a thing',
+      ':2: a: "stands" is 1, not true or false',
+      ':2: a: "land" is "no", not true or false',
+      ':3: b: "at" is [1,null,2], not three numbers',
+      ':3: b: "turn" is [1,2], not',
+      ':3: b: "scale" is -1, not',
+      ':4: c: "kind" is missing, or no text',
+    ]) {
+      expect(all).toContain(says);
+    }
+    expect(level.wrong.length).toBe(10);
+    expect(`${level.count} ${door(level, "a").thing.at.x} ${door(level, "b").thing.scale}`).toBe(
+      "2 0 1",
+    );
+  });
+
+  it("in what a thing hangs on leaves it out, and what hangs on it", async () => {
+    const level = await opened(new Yard(), `{ "id": "a", "kind": "door", "in": "none" },
+{ "id": "b", "kind": "door", "in": "a" },
+{ "id": "r1", "kind": "door", "in": "r2" },
+{ "id": "r2", "kind": "door", "in": "r3" },
+{ "id": "r3", "kind": "door", "in": "r1" },
+{ "id": "tail", "kind": "door", "in": "r2" },
+{ "id": "self", "kind": "door", "in": "self" },
+{ "id": "ok", "kind": "door" }`);
+    const all = wrongs(level);
+    for (const says of [
+      ':2: a: "in" is "none", and there is no such thing',
+      ':3: b: "in" is "a", which was left out',
+      ':6: r3: "in" leads back to this thing itself, in a ring',
+      ':4: r1: "in" is "r2", which was left out',
+      ':5: r2: "in" is "r3", which was left out',
+      ':7: tail: "in" is "r2", which was left out',
+      ':8: self: "in" leads back to this thing itself, in a ring',
+    ]) {
+      expect(all).toContain(says);
+    }
+    expect(level.wrong.length).toBe(7);
+    expect(level.count === 1 && level.find("ok") != null).toBe(true);
+  });
+
+  it("is a row of things on things that has no end", async () => {
+    const lines = ['{ "id": "t0", "kind": "door" }'];
+    for (let i: i64 = 1; i < 70; i++) {
+      lines.push(`{ "id": "t${i}", "kind": "door", "in": "t${i - 1}" }`);
+    }
+    const level = await opened(new Yard(), lines.join(",\n"));
+    expect(level.count).toBe(65);
+    expect(wrongs(level)).toContain(
+      ':67: t65: "in" is the 65th in a row to hang on another, and 64 may',
+    );
+    expect(level.wrong.length).toBe(5);
+  });
+
+  it("is a place that no number reaches, or a size of nothing", async () => {
+    const row = (scale: string, at: string): string => [0, 1, 2, 3, 4]
+      .map((i) => {
+        return `{ "id": "t${i}", "kind": "door", "scale": ${scale}, "at": [${at}, 0, 0]${i === 0 ? "" : `, "in": "t${i - 1}"`} }`;
+      })
+      .join(",\n");
+    for (const [scale, at, stays] of [
+      ["1e100", "1e300", 0],
+      ["1e4", "1", 2],
+      ["1e-4", "0", 2],
+    ] as [string, string, i64][]) {
+      const level = await opened(new Yard(), row(scale, at));
+      expect(level.count).toBe(stays);
+      expect(level.wrong.length).toBe((5 - stays) as f64);
+      expect(level.wrong[0].says).toContain("nothing can be there");
+      expect(level.wrong[0].line).toBe(2 + stays);
+      if (stays < 4) {
+        expect(level.wrong[1].says).toContain("which was left out");
+      }
+    }
+  });
+
+  it("with a long name for a kind or what it hangs on is told shortly", async () => {
+    const long = "k".repeat(5000);
+    const level = await opened(
+      new Yard(),
+      `{ "id": "a", "kind": "${long}\\u001b[2J" },\n{ "id": "b", "kind": "door", "in": "${long}" },\n{ "id": "c", "kind": "\\n\\u001b[2J" }`,
+    );
+    expect(level.wrong.length).toBe(3);
+    for (const w of level.wrong) {
+      expect(w.toString().length).toBeLessThan(200);
+      expect(w.toString().includes("\u001b") || w.toString().includes("\n")).toBe(false);
+    }
+  });
+
+  it("is a kind the game doesn't know: told once", async () => {
+    const level = await opened(
+      new Yard(),
+      '{ "id": "a", "kind": "gate" },\n{ "id": "b", "kind": "gate" },\n{ "id": "c", "kind": "door", "in": "a", "at": [1, 0, 0] }',
+    );
+    expect(wrongs(level)).toBe(
+      `levels/garden.level.json:2: a: "kind" is "gate", which this game doesn't know, and it has 1 more of it
+levels/garden.level.json:2: a: the thing that hangs on it is left out with it`,
+    );
+    expect(level.count).toBe(0);
+  });
+
+  it("of the game's own code ends with the thing it is about", async () => {
+    const yard = new Yard();
+    const files: Files = { "levels/garden.level.json": text(`{ "id": "bad1", "kind": "door" },
+{ "id": "bad2", "kind": "door" },
+{ "id": "bad3", "kind": "door" },
+{ "id": "bad4", "kind": "door", "seconds": -1 },
+{ "id": "good", "kind": "door" },
+{ "id": "s1", "kind": "stones" },
+{ "id": "s2", "kind": "stones" },
+{ "id": "e", "kind": "endless" }`) };
+    const options = from(yard, files, [DOOR, STONES, ENDLESS]);
+    const level = await openLevel("levels/garden", options, { ...LIMITS, slices: 50 });
+    expect(yard.there.join()).toBe("bad3,good");
+    expect(level.count).toBe(2);
+    level.dispose();
+    expect(yard.there.join()).toBe("bad3");
+    const at = "levels/garden.level.json";
+    expect(wrongs(level)).toBe(
+      [
+        `${at}:5: bad4: what it needs can't be told: no time`,
+        `${at}:2: bad1: it can't be made: no hinges`,
+        `${at}:3: bad2: it can't be made: no handle`,
+        `${at}:7: s1: it can't be made, nor the 1 others of "stones" with it: 2 are too many`,
+        `${at}:9: e: it can't be made: it isn't through after 50 slices`,
+        `${at}:9: e: it can't be let go: it isn't through after 50 slices`,
+        `${at}:4: bad3: it can't be let go: jammed`,
+      ].join("\n"),
+    );
+  });
+
+  it("leaves out what hangs on its thing, whatever it was", async () => {
+    // Each of these can't be there, for another reason; on each hang a door, an oak on that door, and one oak that is alone.
+    const cases: [string, string][] = [
+      ['"kind": "gate"', 'is "gate", which'],
+      ['"kind": "door", "seconds": -1', "what it needs can't be told"],
+      ['"kind": "stones"', "too many"],
+      ['"kind": "endless"', "after 50 slices"],
+    ];
+    for (const [what, says] of cases) {
+      const yard = new Yard();
+      const files: Files = { "levels/garden.level.json": text(`{ "id": "x", ${what} },
+{ "id": "lamp", "kind": "door", "in": "x", "look": "iron" },
+{ "id": "o1", "kind": "plants/oak", "in": "lamp", "seed": 1 },
+{ "id": "o2", "kind": "plants/oak", "in": "good", "seed": 2 },
+{ "id": "o3", "kind": "plants/oak", "in": "x", "seed": 3 },
+{ "id": "good", "kind": "door" }`) };
+      const options = from(yard, files, [DOOR, OAK, STONES, ENDLESS]);
+      const level = await openLevel("levels/garden", options, { ...LIMITS, slices: 50 });
+      expect(yard.said.join()).toBe("+good,+o2");
+      expect(level.count).toBe(2);
+      // Where it is known before anything is made, nothing is asked for what won't be there.
+      if (what.includes("gate") || what.includes("seconds")) {
+        expect(level.needs.join()).toBe("models/door-wood");
+      }
+      const forest = level.find("o2");
+      expect(forest instanceof Forest ? forest.all.values.seed.join() : "").toBe("2");
+      expect(wrongs(level)).toContain(says);
+      expect(wrongs(level)).toContain(
+        "levels/garden.level.json:2: x: the 3 things that hang on it are left out with it",
+      );
+    }
+  });
+
+  it("in the list of kinds is an error at the start", async () => {
+    const make = (_: Yard, _t: Thing<{ at: f64 }>) => new Placed();
+    let says = "";
+    try {
+      const _ = kind("lamp", { at: 1.0 }, { make });
+    } catch (e) {
+      says = said(e);
+    }
+    expect(says).toContain('the kind "lamp" can\'t have a value "at"');
+    try {
+      const _ = kind("lamp", { far: Infinity }, { make: (_: Yard, _t) => new Placed() });
+    } catch (e) {
+      says = said(e);
+    }
+    expect(says).toContain(
+      'the defaults of the kind "lamp" can\'t be written in a file: expected number',
+    );
+    try {
+      const _ = await opened(new Yard(), "", [DOOR, OAK, DOOR]);
+    } catch (e) {
+      says = said(e);
+    }
+    expect(says).toBe('two kinds are called "door"');
+  });
+});
+
+describe("a level's parts", () => {
+  it("are read from beside it, and ids are one in all of them", async () => {
+    const files: Files = {
+      "levels/garden.level.json": text(
+        '{ "id": "a", "kind": "door", "in": "p" }',
+        '"parts": ["ruin.level.json", "none.level.json", "../secret.level.json", "/etc/x.level.json", "ruin.txt", 3, "garden.level.json", "ruin.level.json"], ',
+      ),
+      "levels/ruin.level.json": text(
+        '{ "id": "p", "kind": "door" },\n{ "id": "a", "kind": "door" }',
+        '"parts": ["more.level.json"], ',
+      ),
+      "levels/more.level.json": text('{ "id": "m", "kind": "door" }'),
+      "secret.level.json": text('{ "id": "s", "kind": "door" }'),
+    };
+    const level = await openLevel("levels/garden", from(new Yard(), files));
+    expect(level.count).toBe(2);
+    const all = wrongs(level);
+    for (const says of [
+      "levels/none.level.json: can't be read: no such file",
+      'levels/garden.level.json:1: "parts" has "../secret.level.json", which is no name',
+      '"parts" has "/etc/x.level.json"',
+      '"parts" has "ruin.txt"',
+      '"parts" has 3',
+      'levels/ruin.level.json:1: "parts" stands in a file that is a part itself',
+      "levels/ruin.level.json:3: a: levels/garden.level.json:2 has this id already",
+    ]) {
+      expect(all).toContain(says);
+    }
+    expect(level.wrong.length).toBe(7);
+  });
+
+  it("may be missing altogether, and are limited", async () => {
+    const none = await openLevel("levels/none", from(new Yard(), {}));
+    expect(wrongs(none)).toBe("levels/none.level.json: can't be read: no such file");
+    const files: Files = {
+      "g.level.json": text(
+        '{ "id": "a", "kind": "door" }',
+        '"parts": ["b.level.json", "c.level.json"], ',
+      ),
+      "b.level.json": text('{ "id": "b", "kind": "door" },\n{ "id": "b2", "kind": "door" }'),
+    };
+    const level = await openLevel("g", from(new Yard(), files), { ...LIMITS, parts: 1, things: 2 });
+    expect(wrongs(level)).toContain("names 2 files, and only the first 1 are read");
+    expect(wrongs(level)).toContain("b.level.json:3: has more than 1 things");
+    expect(level.count).toBe(2);
+    const odd = await openLevel("g", {
+      game: new Yard(),
+      kinds: KINDS,
+      read: async (_) => (_ === "g.level.json" ? ([0xff, 0xfe] as u8[]) : ([] as u8[])),
+    });
+    expect(wrongs(odd)).toContain(
+      "g.level.json: can't be read: line 1 has letters that aren't UTF-8",
+    );
+  });
+
+  it("count together, and none is read that is too much", async () => {
+    const part = text('{ "id": "a", "kind": "door" }');
+    const names = ["b", "c", "d"].map((n) => `"${n}.level.json"`).join();
+    const files: Files = {
+      "g.level.json": text("", `"parts": [${names}], `),
+      "b.level.json": part,
+      "c.level.json": part.replace('"a"', '"c"'),
+      "d.level.json": part.replace('"a"', '"d"'),
+    };
+    const asked: string[] = [];
+    const read = reader(files);
+    const options = (): LevelOptions<Yard> => ({
+      game: new Yard(),
+      kinds: KINDS,
+      read: (name, most) => {
+        asked.push(`${name} ${most}`);
+        return read(name);
+      },
+    });
+    const few = await openLevel("g", options(), { ...LIMITS, things: 2 });
+    expect(few.count).toBe(2);
+    expect(asked.length).toBe(3);
+    expect(wrongs(few)).toBe(
+      "d.level.json: isn't read, nor what comes after it: the level has 2 things already",
+    );
+    asked.length = 0;
+    const [head, each] = [files["g.level.json"].length as i64, part.length as i64];
+    const small = await openLevel("g", options(), { ...LIMITS, bytes: head + each + 5 });
+    expect(small.count).toBe(1);
+    expect(asked.join()).toBe(
+      `g.level.json ${head + each + 5},b.level.json ${each + 5},c.level.json 5,d.level.json 0`,
+    );
+    expect(wrongs(small)).toContain(
+      `c.level.json: can't be read: it has ${each} bytes, and the level may have 5 more`,
+    );
+  });
+});

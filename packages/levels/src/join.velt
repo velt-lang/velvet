@@ -1,0 +1,277 @@
+// levels: `join`, which makes one level's text of two that began as the same, thing by thing.
+
+import { LevelFile } from "./level-file";
+import { same, valueOf, valueText, withoutValue, withValue } from "./object-text";
+import { Member, Scan } from "./scan";
+import { ringsOf } from "./rings";
+import { plain, short } from "./wrong";
+
+export type Joined = {
+  readonly text: string;
+  /** What a person has to choose, `k3f9wt: "size"`: in `text` both stand there between git's marks. */
+  readonly asked: readonly string[];
+  /** What was settled, and somebody may want to know. */
+  readonly told: readonly string[];
+};
+
+/** One object in both versions: the same where nobody has to be asked. */
+type Pair = { readonly ours: string; readonly theirs: string; readonly asked: readonly string[] };
+
+/** A line of the result, with what stands before it. */
+type Item = { readonly gap: string; readonly id: string; readonly pair: Pair };
+
+/**
+ * `ours` with all that was changed in `theirs` since `base`. The lines keep the order of `ours`; a new one of `theirs` comes behind the
+ * line that it stood behind there. Somebody is asked only where both gave the same value of the same thing something else. A thing that
+ * one took out and the other changed stays, and is told.
+ *
+ * Without a `base` nobody can tell what is new from what the other took out: then all that stands in either stays.
+ */
+export function join(base: LevelFile | null, ours: LevelFile, theirs: LevelFile): Joined {
+  const unreadable = [ours, theirs]
+    .concat(base == null ? [] : [base])
+    .filter((f) => f.wrong.length > 0);
+  if (unreadable.length > 0) {
+    // By git's marks around all of it nothing is lost.
+    const nl = newlineOf(ours.write());
+    const text = marks(onLines(ours.write(), nl), onLines(theirs.write(), nl), nl) + nl;
+    return { text, asked: unreadable.flatMap((f) => f.wrong.map((w) => w.toString())), told: [] };
+  }
+  const told: string[] = [];
+  const items = withoutRings(itemsOf(base, ours, theirs, told), ours, theirs);
+  tellLoose(base, items, told);
+  const around = joinAround(base, ours, theirs);
+  const asked = around.asked.map((key) => plain(`"${short(key)}" of the level`));
+  for (const item of items) {
+    asked.push(...item.pair.asked.map((key) => plain(`${item.id}: "${short(key)}"`)));
+  }
+  return { text: textOf(around, items, newlineOf(ours.write())), asked, told: told.map(plain) };
+}
+
+/** The lines of the result, in order. */
+function itemsOf(
+  base: LevelFile | null,
+  ours: LevelFile,
+  theirs: LevelFile,
+  told: string[],
+): Item[] {
+  const kept: Item[] = [];
+  const places = new Set<string>();
+  for (const { id, json } of ours.things) {
+    const [old, other] = [base?.get(id) ?? null, theirs.get(id)];
+    const text = ours.textOf(id);
+    if (other == null && old != null) {
+      if (same(json, old.json)) {
+        continue;
+      }
+      told.push(`${id}: theirs took it out and ours changed it: it stays`);
+    }
+    const pair =
+      other == null ? agreed(text) : joinObject(base?.textOf(id) ?? "", text, theirs.textOf(id));
+    kept.push({ gap: ours.gapBefore(id), id, pair });
+    places.add(id);
+  }
+  // What only they have, by the line it comes behind.
+  const behind = new Map<string, Item[]>();
+  let last = "";
+  for (const { id, json } of theirs.things) {
+    if (places.has(id)) {
+      last = id;
+      continue;
+    }
+    const old = base?.get(id) ?? null;
+    if (ours.get(id) != null || (old != null && same(json, old.json))) {
+      continue;
+    }
+    if (old != null) {
+      told.push(`${id}: ours took it out and theirs changed it: it stays`);
+    }
+    const item: Item = { gap: ours.gapBefore(null), id, pair: agreed(theirs.textOf(id)) };
+    const list = behind.get(last);
+    if (list == null) {
+      behind.set(last, [item]);
+    } else {
+      list.push(item);
+    }
+  }
+  const out = (behind.get("") ?? []).slice();
+  for (const item of kept) {
+    out.push(item);
+    out.push(...(behind.get(item.id) ?? []));
+  }
+  return out;
+}
+
+/**
+ * Each hung one thing on another, and only together it is a ring: then somebody has to choose, and each version keeps what it hung.
+ * A ring that one of them had already is no matter of joining.
+ */
+function withoutRings(items: readonly Item[], ours: LevelFile, theirs: LevelFile): Item[] {
+  const out = items.slice();
+  const places = new Map<string, i64>(items.map((item, i): [string, i64] => [item.id, i as i64]));
+  /** Whether `file` had this ring by itself. */
+  const had = (file: LevelFile, ring: i64[]): bool => ring.every((i, k) => {
+    const text = file.textOf(out[i].id);
+    return text !== "" && parentIn(text) === out[ring[((k as i64) + 1) % ring.length]].id;
+  });
+  let found = true;
+  while (found) {
+    found = false;
+    for (const side of [out.map((i) => i.pair.ours), out.map((i) => i.pair.theirs)]) {
+      const parents = side.map((text): i64 => {
+        const at = places.get(parentIn(text));
+        return at == null ? NOTHING : at;
+      });
+      for (const i of ringsOf(parents).filter((r) => !had(ours, r) && !had(theirs, r)).flat()) {
+        const { gap, id, pair } = out[i];
+        const [mine, other] = [ours.textOf(id), theirs.textOf(id)];
+        if (
+          mine === "" ||
+          other === "" ||
+          pair.asked.includes("in") ||
+          parentIn(mine) === parentIn(other)
+        ) {
+          continue;
+        }
+        const both = {
+          ours: taking(pair.ours, "in", mine),
+          theirs: taking(pair.theirs, "in", other),
+          asked: pair.asked.concat(["in"]),
+        };
+        out[i] = { gap, id, pair: both };
+        found = true;
+      }
+    }
+  }
+  return out;
+}
+
+const NOTHING: i64 = -1;
+
+/** What the thing `text` hangs on; "" for nothing. */
+function parentIn(text: string): string {
+  return JSON.parseValue(text).get("in")?.asString() ?? "";
+}
+
+/** One hung something on a thing that the other took out: neither's mistake, but the level leaves it out. */
+function tellLoose(base: LevelFile | null, items: readonly Item[], told: string[]): void {
+  const there = new Set<string>(items.map((i) => i.id));
+  for (const { id, pair } of items) {
+    const parent = parentIn(pair.ours);
+    if (!there.has(parent) && base?.get(parent) != null) {
+      told.push(`${id}: it hangs on ${parent}, which was taken out`);
+    }
+  }
+}
+
+function agreed(text: string): Pair {
+  return { ours: text, theirs: text, asked: [] };
+}
+
+/** Joins two texts of one object, value by value; `base` is "" when there is none. */
+function joinObject(base: string, ours: string, theirs: string): Pair {
+  const [old, a, b] = [
+    JSON.parseValue(base === "" ? "{}" : base),
+    JSON.parseValue(ours),
+    JSON.parseValue(theirs),
+  ];
+  if (same(a, old)) {
+    return agreed(theirs);
+  }
+  if (same(b, old) || same(a, b)) {
+    return agreed(ours);
+  }
+  const asked: string[] = [];
+  let out = ours;
+  for (const key of new Set<string>(a.keys().concat(b.keys()))) {
+    const [was, mine, other] = [valueOf(old, key), valueOf(a, key), valueOf(b, key)];
+    if (mine === other || other === was) {
+      continue;
+    }
+    if (mine === was) {
+      out = taking(out, key, theirs);
+    } else {
+      asked.push(key);
+    }
+  }
+  let second = out;
+  for (const key of asked) {
+    second = taking(second, key, theirs);
+  }
+  return { ours: out, theirs: second, asked };
+}
+
+/** `text` with the value `key` as `from` has it, or without it as well. */
+function taking(text: string, key: string, from: string): string {
+  const value = valueText(from, key);
+  return value == null ? withoutValue(text, key) : withValue(text, key, value);
+}
+
+/** What stands around the things: in `before` up to the "[" of their list, in `after` from behind the last one. */
+type Around = { readonly before: Pair; readonly after: Pair; readonly asked: readonly string[] };
+
+function joinAround(base: LevelFile | null, ours: LevelFile, theirs: LevelFile): Around {
+  const whole = (f: LevelFile): string => f.around[0].replace("\uFEFF", "") + f.around[1];
+  const pair = joinObject(base == null ? "" : whole(base), whole(ours), whole(theirs));
+  const [a, b] = [cut(pair.ours), cut(pair.theirs)];
+  const start = ours.around[0].startsWith("\uFEFF") ? "\uFEFF" : "";
+  return {
+    before: { ours: start + a[0], theirs: start + b[0], asked: [] },
+    after: { ours: a[1], theirs: b[1], asked: [] },
+    asked: pair.asked,
+  };
+}
+
+/** `text` in two, behind the "[" of its things. */
+function cut(text: string): [string, string] {
+  const scan = new Scan(text);
+  const members: Member[] = [];
+  const _ = scan.object(members, (s, _) => s.value());
+  const at = (members.find((m) => m.key === "things")?.from ?? 0) + 1;
+  return [scan.text(0, at), scan.text(at, scan.bytes.length)];
+}
+
+function newlineOf(text: string): string {
+  return text.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function marks(ours: string, theirs: string, nl: string): string {
+  return ["<<<<<<< ours", ours, "=======", theirs, ">>>>>>> theirs"].join(nl);
+}
+
+/** `text` without the newline it begins or ends with: between marks each has a line of its own. */
+function onLines(text: string, nl: string): string {
+  const from = text.startsWith(nl) ? nl.length : 0;
+  return text.slice(
+    from,
+    text.endsWith(nl) && text.length > from ? text.length - nl.length : text.length,
+  );
+}
+
+function textOf(around: Around, items: readonly Item[], nl: string): string {
+  const out: string[] = [];
+  // Whether marks were just written: what follows needs a line of its own then.
+  let marked = false;
+  const write = (gap: string, pair: Pair, comma: string): void => {
+    const start = marked && !gap.startsWith(nl) ? nl + gap : gap;
+    marked = pair.ours !== pair.theirs;
+    if (marked) {
+      const line =
+        out.length === 0 || start.includes(nl)
+          ? start.slice(0, start.lastIndexOf(nl) + nl.length)
+          : start + nl;
+      out.push(
+        out.length === 0 ? "" : line,
+        marks(onLines(pair.ours, nl) + comma, onLines(pair.theirs, nl) + comma, nl),
+      );
+    } else {
+      out.push(start, pair.ours, comma);
+    }
+  };
+  write("", around.before, "");
+  for (let i: i64 = 0; i < items.length; i++) {
+    write(items[i].gap.replace(",", ""), items[i].pair, i + 1 < items.length ? "," : "");
+  }
+  write("", around.after, "");
+  return out.join("") + (marked ? nl : "");
+}

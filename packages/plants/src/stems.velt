@@ -1,0 +1,301 @@
+// plants (internal): `Stem`, a line that something grew along, and `growStems`, all lines of a tree. No surface yet: wood.velt.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Chance } from "./chance";
+import { Branching, Rules } from "./kind";
+
+/** The golden angle, by which each branch turns on from the last: none ever stands above another. */
+const GOLDEN: f64 = 2.399963229728653;
+const TURN: f64 = 6.283185307179586;
+const UP: Vec3 = { x: 0.0, y: 1.0, z: 0.0 };
+
+/** The area that a stem as long as the tree is high would add by the leaves on it, against 1 for its tip. */
+const LEAVES: f64 = 30.0;
+/** Shorter than this part of the tree's height nothing grows. */
+const SHORTEST: f64 = 0.002;
+
+export class Stem {
+  /** 0: the trunk and what it parts into. */
+  readonly level: i64;
+  /** Its number in the tree's list, and at which length of that it begins; -1: it is the trunk. */
+  readonly parent: i64;
+  readonly at: f64;
+  /** It goes on from the end of its parent, which parted there. */
+  readonly forked: bool;
+  /** A place every `step` metres, the way from each to the next, and a direction across it that turns no more than it must. */
+  readonly places: Vec3[] = [];
+  readonly ways: Vec3[] = [];
+  readonly across: Vec3[] = [];
+  readonly step: f64;
+  /** At each place. */
+  radii: f64[] = [];
+  /** Those that begin on it: first the two it parts into, then its branches. */
+  readonly children: i64[] = [];
+  /** It ends where two others go on. */
+  parts: bool = false;
+
+  constructor(level: i64, parent: i64, at: f64, forked: bool, step: f64) {
+    this.level = level;
+    this.parent = parent;
+    this.at = at;
+    this.forked = forked;
+    this.step = step;
+  }
+
+  get last(): i64 {
+    return (this.places.length as i64) - 1;
+  }
+
+  get length(): f64 {
+    return this.step * (this.last as f64);
+  }
+
+  /** How far `s` metres are between the place before them and the next. */
+  #between(s: f64): [i64, f64] {
+    const k = Math.min(Math.max(s / this.step, 0.0), this.last as f64);
+    const i = Math.min(Math.floor(k), (this.last - 1) as f64);
+    return [i as i64, k - i];
+  }
+
+  /** The place at `s` metres. */
+  place(s: f64): Vec3 {
+    const [i, t] = this.#between(s);
+    return this.places[i].lerp(this.places[i + 1], t);
+  }
+
+  radius(s: f64): f64 {
+    const [i, t] = this.#between(s);
+    return this.radii[i] + (this.radii[i + 1] - this.radii[i]) * t;
+  }
+
+  /** The way it goes there: at a place the mean of before and after. */
+  way(s: f64): Vec3 {
+    const [i, t] = this.#between(s);
+    if (t < 1.0e-9 && i > 0) {
+      return (this.ways[i - 1] + this.ways[i]).normalized();
+    }
+    return this.ways[t > 1.0 - 1.0e-9 && i + 1 < this.last ? i + 1 : i];
+  }
+
+  /** The direction across it, at a right angle to `way(s)`. */
+  side(s: f64): Vec3 {
+    const [i, t] = this.#between(s);
+    const d = this.way(s);
+    return upright(this.across[t > 0.5 ? i + 1 : i], d);
+  }
+}
+
+/** `v` without what of it goes along `d`, 1 long; any direction across `d` if nothing is left. */
+export function upright(v: Vec3, d: Vec3): Vec3 {
+  const rest = v - d * v.dot(d);
+  if (rest.dot(rest) > 1.0e-12) {
+    return rest.normalized();
+  }
+  const other = Math.abs(d.x) < 0.6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+  return (other - d * other.dot(d)).normalized();
+}
+
+/** How many pieces a stem has that is so long, in parts of the tree's height: each level has a length of its own for them. */
+function pieces(level: i64, length: f64): i64 {
+  const [each, least, most]: [f64, f64, f64] =
+    level === 0
+      ? [0.04, 6.0, 30.0]
+      : level === 1 ? [0.02, 5.0, 12.0] : level === 2 ? [0.025, 3.0, 5.0] : [0.02, 2.0, 2.0];
+  return Math.min(Math.max(Math.round(length / each), least), most) as i64;
+}
+
+/** How long a branch at `t` of its stem is, of the longest. */
+function profile(longest: "low" | "middle" | "even", t: f64): f64 {
+  if (longest === "low") {
+    return 1.03 - t;
+  }
+  const off = (t - 0.35) / 0.75;
+  return longest === "middle" ? 0.3 + 0.7 * Math.max(1.0 - off * off, 0.0) : 1.0 - 0.45 * t;
+}
+
+class Grower {
+  readonly rules: Rules;
+  readonly stems: Stem[] = [];
+  /** How long a stem of each level is at most: one so long has all its branches. */
+  readonly #full: f64[] = [];
+
+  constructor(rules: Rules) {
+    this.rules = rules;
+    let full = rules.height;
+    this.#full.push(full);
+    for (const b of rules.branches) {
+      full *= b.length;
+      this.#full.push(full);
+    }
+  }
+
+  /** A stem from `from`, going `way`, and all that grows on it. `forks`: how often it still parts. */
+  stem(
+    parent: i64,
+    at: f64,
+    forked: bool,
+    from: Vec3,
+    way: Vec3,
+    across: Vec3,
+    length: f64,
+    level: i64,
+    forks: i64,
+    chance: Chance,
+  ): void {
+    const n = pieces(level, length / this.rules.height);
+    const s = new Stem(level, parent, at, forked, length / (n as f64));
+    const own = this.stems.length as i64;
+    this.stems.push(s);
+    if (parent >= 0) {
+      this.stems[parent].children.push(own);
+    }
+    const bends = level === 0 ? 0.35 : this.rules.branches[level - 1].light;
+    const wild = level === 0 ? this.rules.wild : this.rules.branches[level - 1].wild;
+    this.#march(s, from, way.normalized(), across, n, bends, wild, chance);
+    if (level === 0 && forks > 0) {
+      this.#part(s, own, forks, chance);
+    }
+    if (level < (this.rules.branches.length as i64)) {
+      this.#branch(s, own, this.rules.branches[level], chance);
+    }
+  }
+
+  #march(
+    s: Stem,
+    from: Vec3,
+    way: Vec3,
+    across: Vec3,
+    n: i64,
+    light: f64,
+    wild: f64,
+    chance: Chance,
+  ): void {
+    let [place, d] = [from, way];
+    let x = upright(across, d);
+    // Steps by chance add up as the root of how many there are.
+    const [push, up] = [wild / Math.sqrt(n as f64), light / (n as f64)];
+    for (let i: i64 = 0; i <= n; i++) {
+      s.places.push(place);
+      s.across.push(x);
+      if (i === n) {
+        return;
+      }
+      if (i > 0) {
+        const aside = vec3(
+          chance.number(-push, push),
+          chance.number(-push, push),
+          chance.number(-push, push),
+        );
+        d = (d + aside + UP * up).normalized();
+        x = upright(x, d);
+      }
+      s.ways.push(d);
+      place = place + d * s.step;
+    }
+  }
+
+  /** It ends, and two go on. */
+  #part(s: Stem, own: i64, forks: i64, chance: Chance): void {
+    s.parts = true;
+    const [d, x] = [s.ways[s.last - 1], s.across[s.last]];
+    const y = d.cross(x);
+    const around = chance.number(0.0, TURN);
+    const aside = x * Math.cos(around) + y * Math.sin(around);
+    const left = this.rules.height - s.places[s.last].y;
+    for (const side of [1.0, -1.0]) {
+      const angle = this.rules.forkAngle * chance.number(0.75, 1.2);
+      const way = d * Math.cos(angle) + aside * (side * Math.sin(angle));
+      // The last ones go up to the top of the tree; those before part on their way there.
+      const length = forks > 1 ? left * chance.number(0.35, 0.5) : left * chance.number(0.85, 1.1);
+      const of = chance.of(side > 0.0 ? 1000 : 1001);
+      this.stem(
+        own,
+        s.length,
+        true,
+        s.places[s.last],
+        way,
+        aside,
+        Math.max(length, s.step),
+        0,
+        forks - 1,
+        of,
+      );
+    }
+  }
+
+  #branch(s: Stem, own: i64, b: Branching, chance: Chance): void {
+    const share = Math.min(s.length / this.#full[s.level], 1.0);
+    const count = Math.round(b.count * share * chance.number(0.9, 1.1)) as i64;
+    // What goes on from a parting has no clear foot of its own.
+    const clear = s.level === 0 && s.forked ? 0.12 : b.clear;
+    const end = s.parts ? 0.85 : 0.97;
+    let around = chance.number(0.0, TURN);
+    for (let i: i64 = 0; i < count; i++) {
+      const of = chance.of(i);
+      const [ring, inRing] = [i / b.whorl, i % b.whorl];
+      const rings = (count + b.whorl - 1) / b.whorl;
+      const t = clear + (end - clear) * ((ring as f64) + of.number(0.35, 0.65)) / (rings as f64);
+      around =
+        b.whorl === 1
+          ? around + GOLDEN
+          : around + TURN / (b.whorl as f64) + (inRing === 0 ? GOLDEN : 0.0);
+      const at = t * s.length;
+      const [d, x] = [s.way(at), s.side(at)];
+      const a = around + of.number(-0.2, 0.2);
+      const out = x * Math.cos(a) + d.cross(x) * Math.sin(a);
+      const angle = b.angle + of.number(-b.spread, b.spread);
+      const whole = s.level === 0 ? this.rules.height : s.length;
+      const length = whole * b.length * profile(b.longest, t) * of.number(0.8, 1.15);
+      if (length > this.rules.height * SHORTEST) {
+        this.stem(
+          own,
+          at,
+          false,
+          s.place(at),
+          d * Math.cos(angle) + out * Math.sin(angle),
+          d,
+          length,
+          s.level + 1,
+          0,
+          of,
+        );
+      }
+    }
+  }
+
+  /**
+   * From the tips inwards: the area of a stem is that of all it carries together, as Leonardo found. Then all are made
+   * larger or smaller alike, so that the trunk is as thick as it is to be.
+   */
+  thicken(): void {
+    const foot: f64[] = new Array<f64>(this.stems.length as i64).fill(0.0);
+    for (let i = (this.stems.length as i64) - 1; i >= 0; i--) {
+      const s = this.stems[i];
+      for (let k: i64 = 0; k <= s.last; k++) {
+        const here = (k as f64) * s.step;
+        let area = s.parts ? 0.0 : 1.0 + LEAVES * (s.length - here) / this.rules.height;
+        for (const c of s.children) {
+          const child = this.stems[c];
+          area += child.forked || child.at > here ? foot[c] : 0.0;
+        }
+        s.radii.push(Math.sqrt(area));
+      }
+      foot[i] = s.radii[0] * s.radii[0];
+    }
+    const scale = this.rules.trunk / this.stems[0].radii[0];
+    for (const s of this.stems) {
+      s.radii = s.radii.map((r) => r * scale);
+    }
+  }
+}
+
+/** The lines of a tree: each stem before those that grow on it, the trunk first. */
+export function growStems(rules: Rules, seed: i64): Stem[] {
+  const g = new Grower(rules);
+  const chance = new Chance(seed as u64).of(0);
+  const x = vec3(1.0, 0.0, 0.0);
+  const length = rules.forks > 0 ? rules.height * rules.forkAt : rules.height;
+  g.stem(-1, 0.0, false, vec3(0.0, 0.0, 0.0), UP, x, length, 0, rules.forks, chance);
+  g.thicken();
+  return g.stems;
+}

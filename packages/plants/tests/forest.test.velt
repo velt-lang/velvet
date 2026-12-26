@@ -1,0 +1,288 @@
+// plants: `Forest`: who is a tree and who a card, that a large one costs no more, and that all it takes is given back. Without a
+// graphics card.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { loseGpuForTest, reopenGpu, takeGpuCalls } from "velvet-gpu";
+import { Vec3, vec3, World } from "velvet-scene3d";
+import { Forest, ForestOptions, Tree, TreeKind } from "../src/lib";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+const BIRCH = TreeKind.birch({ height: 10.0 });
+const HERE = vec3(0.0, 0.0, 0.0);
+
+function forestOf(more: Partial<ForestOptions> = {}): Forest {
+  return new Forest(new World(), { kinds: [BIRCH], forms: 1, ...more });
+}
+
+/** Pictures with nothing between them, until `done`: other threads work beside it. */
+async function until(forest: Forest, eye: Vec3, done: () => bool): Promise<void> {
+  const end = performance.now() + 20000.0;
+  while (!done()) {
+    expect(performance.now() < end ? "" : "it took too long").toBe("");
+    forest.update(eye, 0.02);
+    await sleep(1);
+  }
+}
+
+/** Near, middle, cards. */
+function levels(f: Forest): string {
+  const [near, middle] = [f.shownAt(0), f.shownAt(1)];
+  return `${near} ${middle} ${f.count - near - middle}`;
+}
+
+describe("a forest", () => {
+  it("has trees with twigs near the eye, simpler ones behind them, and cards beyond", async () => {
+    const f = forestOf();
+    for (const z of [10.0, 30.0, 60.0, 130.0, 160.0, 900.0]) {
+      const _ = f.add(BIRCH, vec3(0.0, 0.0, z));
+    }
+    await f.ready(HERE);
+    expect(levels(f)).toBe("2 2 2");
+    // Wood and leaves, or a card.
+    expect(f.world.count).toBe(10);
+    await f.ready(vec3(0.0, 0.0, 900.0));
+    expect(levels(f)).toBe("1 0 5");
+    f.dispose();
+  });
+
+  it("goes by how large a tree is", async () => {
+    const f = forestOf();
+    const _ = [
+      f.add(BIRCH, vec3(60.0, 0.0, 0.0), { size: 2.0 }),
+      f.add(BIRCH, vec3(-60.0, 0.0, 0.0), { size: 0.4 }),
+    ];
+    await f.ready(HERE);
+    expect(levels(f)).toBe("1 0 1");
+    f.dispose();
+  });
+
+  it(
+    "changes one shape for another over a while, and nobody on the border goes to and fro",
+    async () => {
+      const f = forestOf();
+      // (The second one is there for the middle shape to be grown.)
+      const _ = [f.add(BIRCH, vec3(0.0, 0.0, 30.0)), f.add(BIRCH, vec3(0.0, 0.0, 80.0))];
+      await f.ready(HERE);
+      expect(levels(f)).toBe("1 1 0");
+      // 38 m is beyond 35, but not by a tenth.
+      f.update(vec3(0.0, 0.0, -8.0), 0.02);
+      expect(levels(f)).toBe("1 1 0");
+      const away = vec3(0.0, 0.0, -10.0);
+      f.update(away, 0.02);
+      expect(levels(f)).toBe("0 2 0");
+      expect(f.world.count).toBe(6);
+      f.update(away, 0.2);
+      expect(f.world.count).toBe(6);
+      f.update(away, 0.2);
+      expect(f.world.count).toBe(4);
+      f.update(vec3(0.0, 0.0, -6.0), 0.02);
+      expect(levels(f)).toBe("0 2 0");
+      f.update(vec3(0.0, 0.0, -4.0), 0.02);
+      expect(levels(f)).toBe("1 1 0");
+      f.dispose();
+    },
+  );
+
+  it("looks at the trees around the eye alone, and at nobody while that rests", async () => {
+    const f = forestOf();
+    for (let i: i64 = 0; i < 10000; i++) {
+      const _ = f.add(BIRCH, vec3((i % 100) as f64 * 40.0, 0.0, (i / 100) as f64 * 40.0));
+    }
+    const eye = vec3(2000.0, 0.0, 2000.0);
+    await f.ready(eye);
+    expect(f.count).toBe(10000);
+    f.update(eye + vec3(2.0, 0.0, 0.0), 0.02);
+    // Within 140 m stand 38 of them; a few more are in the same squares.
+    expect(f.walked >= 38 && f.walked < 120 ? "" : `${f.walked}`).toBe("");
+    f.update(eye + vec3(2.5, 0.0, 0.0), 0.5);
+    f.update(eye + vec3(2.5, 0.0, 0.0), 0.5);
+    f.update(eye + vec3(2.5, 0.0, 0.0), 0.02);
+    expect(f.walked).toBe(0);
+    f.dispose();
+  });
+
+  it("changes no more than forty at a time", async () => {
+    const f = forestOf();
+    for (let i: i64 = 0; i < 100; i++) {
+      const _ = f.add(BIRCH, vec3((i % 10) as f64, 0.0, (i / 10) as f64));
+    }
+    await f.ready(HERE);
+    expect(levels(f)).toBe("100 0 0");
+    const away = vec3(5000.0, 0.0, 0.0);
+    const left: i64[] = [];
+    for (let i: i64 = 0; i < 6; i++) {
+      f.update(away, 0.16);
+      left.push(f.shownAt(0));
+    }
+    expect(left.join(" ")).toBe("60 60 20 20 0 0");
+    f.dispose();
+  });
+
+  it("gives back the forms that nobody shows, and grows them again", async () => {
+    const f = forestOf();
+    const _ = f.add(BIRCH, HERE);
+    await f.ready(HERE);
+    expect(f.formsKept).toBe(1);
+    const away = vec3(5000.0, 0.0, 0.0);
+    f.update(away, 0.02);
+    f.update(away, 0.5);
+    f.update(away, 5.0);
+    expect(f.formsKept).toBe(1);
+    f.update(away, 6.0);
+    expect(f.formsKept).toBe(0);
+    await until(f, HERE, () => f.shownAt(0) === 1);
+    expect(f.formsKept > 0).toBe(true);
+    f.dispose();
+  });
+
+  it("doesn't forget what has just grown, however long the window was hidden", async () => {
+    const f = forestOf();
+    const _ = f.add(BIRCH, HERE);
+    await until(f, HERE, () => f.world.count > 0);
+    // Now both shapes grow, or wait to be made.
+    for (let i: i64 = 0; i < 400 && f.shownAt(0) === 0; i++) {
+      f.update(HERE, 12.0);
+      await sleep(1);
+    }
+    expect(f.shownAt(0)).toBe(1);
+    f.dispose();
+  });
+
+  it("can do without cards, and with the farthest eye", async () => {
+    const f = forestOf({ middle: Infinity });
+    const _ = [f.add(BIRCH, HERE), f.add(BIRCH, vec3(1.0e6, 0.0, -1.0e6))];
+    await f.ready(HERE);
+    expect(levels(f)).toBe("1 1 0");
+    f.dispose();
+    expect(() => forestOf({ middle: NaN })).toThrow("middle NaN");
+  });
+
+  it("throws still shadows in the wind with shapes of their own, that aren't seen", async () => {
+    for (const [shadows, objects, casting] of [
+      ["still", 4, 2],
+      ["moving", 2, 2],
+      ["none", 2, 0],
+    ] as ["still" | "moving" | "none", i64, i64][]) {
+      const world = new World();
+      const f = new Forest(world, { kinds: [BIRCH], forms: 1, wind: vec3(3.0, 0.0, 0.0), shadows });
+      const _ = f.add(BIRCH, HERE);
+      await f.ready(HERE);
+      let casts: i64 = 0;
+      for (const o of f.objectsOf(0)) {
+        casts += world.castsShadow(o) ? 1 : 0;
+      }
+      expect(`${shadows} ${world.count} ${casts}`).toBe(`${shadows} ${objects} ${casting}`);
+      // A card throws none.
+      await f.ready(vec3(5000.0, 0.0, 0.0));
+      expect(world.count).toBe(1);
+      f.dispose();
+    }
+  });
+});
+
+describe("a tree of a forest", () => {
+  it("goes at once when it is felled, also while it changes", async () => {
+    const f = forestOf({ wind: vec3(1.0, 0.0, 0.0) });
+    const [a, b] = [f.add(BIRCH, HERE), f.add(BIRCH, vec3(3.0, 0.0, 0.0))];
+    await f.ready(HERE);
+    f.update(vec3(5000.0, 0.0, 0.0), 0.02);
+    f.update(vec3(5000.0, 0.0, 0.0), 0.1);
+    f.remove(a);
+    expect([f.has(a), f.has(b), f.count === 1].join(" ")).toBe("false true true");
+    // What goes, wood and leaves, and what comes: a card.
+    expect(f.world.count).toBe(3);
+    expect(() => f.remove(a)).toThrow("isn't in the forest");
+    // The other one ends its change, and nobody asks for what the felled one had.
+    f.update(vec3(5000.0, 0.0, 0.0), 0.3);
+    expect(f.world.count).toBe(1);
+    const c = f.add(BIRCH, HERE);
+    expect([f.has(a), f.has(c)].join(" ")).toBe("false true");
+    f.dispose();
+    expect(f.world.count).toBe(0);
+    expect(f.formsKept).toBe(0);
+  });
+
+  it("stands as soon as its card is drawn, however early it was planted", async () => {
+    const f = forestOf();
+    const trees: Tree[] = [];
+    for (let i: i64 = 0; i < 5000; i++) {
+      trees.push(f.add(BIRCH, vec3(1000.0 + ((i % 70) as f64) * 9.0, 0.0, (i / 70) as f64 * 9.0)));
+    }
+    f.remove(trees[7]);
+    expect(f.world.count).toBe(0);
+    // Not all in one picture.
+    await until(f, HERE, () => f.world.count > 0);
+    expect(f.world.count).toBe(2000);
+    f.update(HERE, 0.02);
+    f.update(HERE, 0.02);
+    expect(f.world.count).toBe(4999);
+    f.dispose();
+  });
+
+  it("is of a kind and a form that the forest has", () => {
+    const f = forestOf({ forms: 2 });
+    expect(() => f.add(TreeKind.oak(), HERE)).toThrow("isn't one of the forest's");
+    expect(() => f.add(BIRCH, HERE, { form: 2 })).toThrow("form is 2");
+    expect(() => f.setWind(HERE)).toThrow("without `wind`");
+    expect(() => forestOf({ forms: 0 })).toThrow("1 to 64 forms");
+    expect(() => f.add(BIRCH, HERE, { size: NaN })).toThrow("size NaN");
+    expect(() => f.add(BIRCH, HERE, { size: 0.0 })).toThrow("size 0");
+    expect(() => f.add(BIRCH, HERE, { turn: Infinity })).toThrow("turned by Infinity");
+    expect(() => f.add(BIRCH, vec3(0.0, NaN, 0.0))).toThrow("at 0, NaN, 0");
+    expect(f.count).toBe(0);
+    f.dispose();
+  });
+
+  it("comes again after the graphics card was lost", async () => {
+    const f = forestOf();
+    const _ = [f.add(BIRCH, HERE), f.add(BIRCH, vec3(900.0, 0.0, 0.0))];
+    await f.ready(HERE);
+    expect(f.world.count).toBe(3);
+    loseGpuForTest();
+    reopenGpu();
+    f.update(HERE, 0.02);
+    expect(f.world.count).toBe(0);
+    await until(f, HERE, () => f.shownAt(0) === 1 && f.world.count === 3);
+    // While a game waits for it nobody calls `update`.
+    loseGpuForTest();
+    reopenGpu();
+    takeGpuCalls();
+    await f.ready(HERE);
+    expect(f.shownAt(0) === 1 && f.world.count === 3).toBe(true);
+    // The card for far away has two textures, and they are made anew.
+    expect(takeGpuCalls().filter((c) => c.includes("plants far")).length > 0).toBe(true);
+    f.dispose();
+  });
+
+  it("waits while there is no graphics card, and nothing throws", async () => {
+    const f = forestOf();
+    const _ = f.add(BIRCH, HERE);
+    loseGpuForTest();
+    // Its pictures are drawn meanwhile: that needs none.
+    await until(f, HERE, () => f.waits);
+    f.update(HERE, 0.02);
+    await f.ready(HERE);
+    expect(f.world.count).toBe(0);
+    reopenGpu();
+    await f.ready(HERE);
+    expect(levels(f)).toBe("1 0 0");
+    f.dispose();
+  });
+
+  it("isn't made any more for a forest that went while somebody waited for it", async () => {
+    const f = forestOf();
+    const _ = f.add(BIRCH, HERE);
+    const waits = f.ready(HERE);
+    f.dispose();
+    takeGpuCalls();
+    await waits;
+    f.update(HERE, 0.02);
+    expect(takeGpuCalls().filter((c) => c.includes("plants far")).join()).toBe("");
+    expect(`${f.world.count} ${f.formsKept}`).toBe("0 0");
+    expect(() => f.add(BIRCH, HERE)).toThrow("is disposed");
+  });
+});

@@ -1,0 +1,393 @@
+// levels (tests): a level's text read, changed and written, and what is said of mistakes in it.
+
+import { utf8Decode, utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { LevelFile } from "../src/level-file";
+import { LIMITS } from "../src/limits";
+import { said, Wrong } from "../src/wrong";
+import { Chance, levelText, thingText } from "./chance";
+import { growth } from "./growth";
+
+const GARDEN: string = `{ "format": "velvet-level 1", "level": "garden", "things": [
+{ "id": "c84qxe", "kind": "island", "at": [19, 1.20, -15], "seed": 29 },
+{ "id": "k3f9wt", "kind": "tree", "in": "c84qxe",   "size": 1.15 },
+{ "id": "p7aahd", "kind": "door", "opens": "k3f9wt" }
+] }
+`;
+
+function parse(text: string): LevelFile {
+  return LevelFile.parse("garden.level.json", text);
+}
+
+/** What is wrong in a level with these lines between the first and the last. */
+function wrongIn(things: string): string {
+  return parse(`{ "format": "velvet-level 1", "things": [\n${things}\n] }`)
+    .wrong.map((w) => w.toString())
+    .join("\n");
+}
+
+function value(text: string): JsonValue {
+  return JSON.parseValue(text);
+}
+
+function thrown(work: () => void): string {
+  try {
+    work();
+    return "nothing";
+  } catch (e) {
+    return said(e);
+  }
+}
+
+describe("a level's text", () => {
+  it("is read into things with their lines", () => {
+    const file = parse(GARDEN);
+    expect(file.wrong.length).toBe(0);
+    expect(file.things.map((t) => `${t.line} ${t.id}`).join()).toBe("2 c84qxe,3 k3f9wt,4 p7aahd");
+    expect(file.get("k3f9wt")?.json.get("size")?.asNumber() ?? 0.0).toBe(1.15);
+    expect(file.head?.get("level")?.asString() ?? "").toBe("garden");
+    expect(file.write()).toBe(GARDEN);
+  });
+
+  it("keeps all other letters when a value changes", () => {
+    const file = parse(GARDEN);
+    const tree = value(
+      '{ "id": "k3f9wt", "kind": "tree", "size": 2, "note": "ä", "at": [1, 2.5, 3] }',
+    );
+    file.set("k3f9wt", tree);
+    expect(file.write()).toBe(
+      GARDEN.replace(
+        ' "in": "c84qxe",   "size": 1.15 }',
+        '   "size": 2, "note": "ä", "at": [1, 2.5, 3] }',
+      ),
+    );
+    // An equal value isn't written anew, however it was spelled.
+    const again = parse(GARDEN);
+    again.set("c84qxe", value('{"seed":29,"at":[19,1.2,-15],"kind":"island","id":"c84qxe"}'));
+    expect(again.write()).toBe(GARDEN);
+    // Of two of one name the last counts, so that is the one that changes.
+    const twice = parse(
+      '{ "format": "velvet-level 1", "things": [{ "id": "a", "size": 1, "size": 2 }] }',
+    );
+    twice.set("a", value('{ "id": "a", "size": 3 }'));
+    expect(twice.write()).toContain('"size": 1, "size": 3 }');
+    // Null is a value, too.
+    const none = parse(
+      '{ "format": "velvet-level 1", "things": [{ "id": "a", "opens": "b", "x": null }] }',
+    );
+    none.set("a", value('{ "id": "a", "opens": null, "x": null, "list": [null, { "y": null }] }'));
+    expect(none.write()).toContain(
+      '{ "id": "a", "opens": null, "x": null, "list": [null, { "y": null }] }',
+    );
+    // A name may be written with signs that stand for a letter.
+    const signs = parse(
+      '{ "format": "velvet-level 1", "things": [{ "id": "a", "si\\u007ae": 1 }] }',
+    );
+    signs.set("a", value('{ "id": "a", "size": 2 }'));
+    expect(signs.write()).toBe(
+      '{ "format": "velvet-level 1", "things": [{ "id": "a", "si\\u007ae": 2 }] }',
+    );
+  });
+
+  it("puts a new line behind another, and takes lines out", () => {
+    const file = parse(GARDEN);
+    file.add(value('{"id":"new111","kind":"lamp"}'), "c84qxe");
+    file.add(value('{"id":"new222"}'));
+    const lines = GARDEN.split("\n");
+    lines.splice(2, 0, '{ "id": "new111", "kind": "lamp" },');
+    lines[4] += ",";
+    lines.splice(5, 0, '{ "id": "new222" }');
+    expect(file.write()).toBe(lines.join("\n"));
+    file.remove("new111");
+    file.remove("new222");
+    expect(file.write()).toBe(GARDEN);
+    file.remove("c84qxe");
+    expect(file.write()).toBe(GARDEN.split("\n").toSpliced(1, 1).join("\n"));
+    file.remove("k3f9wt");
+    file.remove("p7aahd");
+    expect(file.things.length).toBe(0);
+    file.add(value('{"id":"first1"}'));
+    expect(parse(file.write()).things.map((t) => t.id).join()).toBe("first1");
+  });
+
+  it("writes new lines as the file has them", () => {
+    const file = parse(GARDEN.replaceAll("\n", "\r\n"));
+    file.add(value('{"id":"new222"}'));
+    expect(file.write().replaceAll("\r\n", "").includes("\n")).toBe(false);
+    const empty = parse('{ "format": "velvet-level 1",\r\n"things": [] }');
+    empty.add(value('{"id":"a"}'));
+    empty.add(value('{"id":"b"}'));
+    expect(empty.write()).toBe(
+      '{ "format": "velvet-level 1",\r\n"things": [\r\n{ "id": "a" },\r\n{ "id": "b" }] }',
+    );
+  });
+
+  it("refuses changes that make no sense", () => {
+    const file = parse(GARDEN);
+    expect(thrown(() => file.set("none", value("{}")))).toContain('no thing "none"');
+    expect(thrown(() => file.set("k3f9wt", value('{"id":"other"}')))).toContain(
+      "can't get another id",
+    );
+    expect(thrown(() => file.add(value('{"id":"k3f9wt"}')))).toContain("an id that no other has");
+    expect(thrown(() => file.add(value('{"kind":"x"}')))).toContain("an id that no other has");
+    expect(thrown(() => file.add(value('{"id":"y"}'), "none"))).toContain('no thing "none"');
+    expect(thrown(() => file.remove("none"))).toContain('no thing "none"');
+    expect(thrown(() => parse("{").add(value('{"id":"y"}')))).toContain("can't be read");
+    expect(file.write()).toBe(GARDEN);
+  });
+});
+
+describe("mistakes in a level's text", () => {
+  it("are told with their place, and the other things are read", () => {
+    const cases: [string, string][] = [
+      [
+        '{ "id": "a" },\n{ "id": "b", "at": [1,,2] }',
+        `:3: this thing can't be read: Unexpected token`,
+      ],
+      [
+        '{ "id": "a },\n{ "id": "b" }',
+        ":2: this thing can't be read: a text in quotes doesn't end on its line",
+      ],
+      [
+        '{ "id": "a", "at": [1, 2 },\n{ "id": "b" }',
+        ':2: this thing can\'t be read: "}" stands where "]" was expected',
+      ],
+      [
+        '{ "id": "a", "at": 1,\n{ "id": "b" }',
+        ':2: this thing can\'t be read: "]" stands where "}" was expected',
+      ],
+      ['{ "id": "a" }\n{ "id": "b" }', ":3: a comma is missing before this thing"],
+      ['{ "id": "a" },\n,{ "id": "b" }', ":3: a comma too many stands before this thing"],
+      [',{ "id": "a" }', ":2: a comma too many stands before this thing"],
+      ['{ "id": "a" },\n', ":4: a comma stands behind the last thing"],
+      ['7,\n{ "id": "b" }', ':2: this thing can\'t be read: a thing begins with "{"'],
+      ['{ "kind": "door" }', ':2: this thing has no "id" of 1 to 64 letters and digits'],
+      ['{ "id": "a/b" }', ':2: this thing has no "id" of 1 to 64 letters and digits'],
+      ['{ "id": "a" },\n{ "id": "a" }', ":3: a: line 2 has this id already"],
+      [
+        '{ "id": "a", "size": 1, "size": 2 }',
+        ':2: a: "size" stands there twice: the last one counts',
+      ],
+      [`{ "id": "a", "at": ${"[".repeat(64)}${"]".repeat(64)} }`, "more than 64 deep"],
+    ];
+    for (const [things, says] of cases) {
+      const all = wrongIn(things);
+      expect(all).toContain(`garden.level.json${says.startsWith(":") ? says : ":2: "}`);
+      expect(all).toContain(says);
+      expect(all.split("\n").length === 1 ? "" : all).toBe("");
+    }
+    const file = parse(
+      '{ "format": "velvet-level 1", "things": [\n{ "id": "a", "at": [1 },\n{ "id": "b" },\n{ "id": "c" } ] }',
+    );
+    expect(file.things.map((t) => `${t.line} ${t.id}`).join()).toBe("3 b,4 c");
+  });
+
+  it("that are quotes left open end with their line, each of them", () => {
+    const file = parse(
+      '{ "format": "velvet-level 1", "things": [\n{ "id": "a", "x": "1 },\n{ "id": "b", "y": "2 },\n{ "id": "c" }\n] }',
+    );
+    expect(file.wrong.map((w) => `${w.line} ${w.says}`).join("\n")).toBe(
+      [2, 3]
+        .map((n) => `${n} this thing can't be read: a text in quotes doesn't end on its line`)
+        .join("\n"),
+    );
+    expect(file.things.map((t) => t.id).join()).toBe("c");
+  });
+
+  it("of the whole file leave no things", () => {
+    const cases: [string, string][] = [
+      ["", "garden.level.json:1: the file ends where"],
+      ["[]", '"[" stands where "{" was expected'],
+      ['{ "format": "velvet-level 1" }', 'has no list "things"'],
+      ['{ "format": "velvet-level 1", "things": 3 }', 'has no list "things"'],
+      [
+        '{ "things": [{ "id": "a" }] }',
+        'says no "format", and this program reads "velvet-level 1"',
+      ],
+      [
+        '{ "format": "velvet-level 2", "things": [{ "id": "a" }] }',
+        'has the format "velvet-level 2", and this',
+      ],
+      [
+        '{ "format": "velvet-group 1", "things": [{ "id": "a" }] }',
+        'has the format "velvet-group 1", and this',
+      ],
+      ['{ "format" "velvet-level 1", "things": [] }', 'stands where ":" was expected'],
+      [
+        '{ format: "velvet-level 1", "things": [] }',
+        '"f" stands where a name in quotes was expected',
+      ],
+      [
+        `${GARDEN.split("\n").slice(0, 2).join("\n")}\n<<<<<<< HEAD\n=======\n>>>>>>> x\n] }`,
+        ":3: two versions that nobody has joined yet",
+      ],
+    ];
+    for (const [text, says] of cases) {
+      const file = parse(text);
+      expect(file.wrong.map((w) => w.toString()).join("\n")).toContain(says);
+      expect(file.things.length).toBe(0);
+      expect(file.write()).toBe(text);
+    }
+    expect(parse(`${GARDEN}x`).wrong[0].toString()).toBe(
+      "garden.level.json:6: has something behind its end",
+    );
+    expect(
+      parse('{ "format": "velvet-level 1", "things": [\n{ "id": "a" }\n').wrong[0].toString(),
+    ).toContain('has no "]"');
+  });
+
+  it("are no more than a thousand and one", () => {
+    const wrong =
+      parse(`{ "format": "velvet-level 1", "things": [${"\n{},".repeat(3000)}{}] }`).wrong;
+    expect(wrong.length).toBe(1001);
+    expect(wrong[1000].says).toContain("more mistakes than are told here");
+  });
+
+  it("are told in time by the size of the file, also for one thing with many names", () => {
+    const made = (n: i64): () => void => {
+      const names: string[] = [];
+      for (let i: i64 = 0; i < n; i++) {
+        names.push(`"n${i}": 1`);
+      }
+      const all = `{ "format": "velvet-level 1", "things": [{ "id": "a", ${names.join(", ")}, "n${n - 1}": 2 }] }`;
+      expect(parse(all).wrong[0].toString()).toContain(`a: "n${n - 1}" stands there twice`);
+      return () => {
+        const _ = parse(all);
+      };
+    };
+    expect(growth(made(1000), made(16_000))).toBeLessThan(80.0);
+  });
+
+  it("say nothing that does something in a terminal, and are short", () => {
+    const long = "x".repeat(5000);
+    const file = parse(
+      `{ "format": "velvet-level 1", "things": [{ "id": "a", "${long}": 1, "${long}": 2 }] }`,
+    );
+    expect(file.wrong[0].toString().length).toBeLessThan(200);
+    const w = new Wrong("f", 1, "a", "v\u001b[2J", "one\ntwo \u009b\u202e ä 😀");
+    expect(w.toString()).toBe('f:1: a: "v\uFFFD[2J" one\uFFFDtwo \uFFFD\uFFFD ä 😀');
+  });
+
+  it("are files larger than a level may be", () => {
+    const text = GARDEN;
+    const of = (limits: typeof LIMITS): string => LevelFile.parse("g", text, limits)
+      .wrong.map((w) => w.toString())
+      .join();
+    expect(of({ ...LIMITS, bytes: 100 })).toContain("a level's file at most 100");
+    expect(of({ ...LIMITS, things: 2 })).toContain("has more than 2 things");
+    expect(of({ ...LIMITS, things: 3 })).toBe("");
+    expect(of({ ...LIMITS, thing: 70 })).toContain(
+      "g:2: this thing has 71 bytes, and one may have 70",
+    );
+  });
+});
+
+/** `text` with one place broken: letters taken out, put in, doubled, or its end cut off. */
+function broken(chance: Chance, text: string): string {
+  const at = chance.index(text.length as i64 + 1);
+  const some = at + chance.index(12);
+  const signs = [
+    '"',
+    "{",
+    "}",
+    "[",
+    "]",
+    ",",
+    ":",
+    "\n",
+    "\\",
+    "ä",
+    "<<<<<<<",
+    "\n=======",
+    "1e999",
+    "\u0000",
+  ];
+  switch (chance.index(4)) {
+    case 0:
+      return text.slice(0, at) + text.slice(some);
+    case 1:
+      return text.slice(0, at) + chance.of(signs) + text.slice(at);
+    case 2:
+      return text.slice(0, some) + text.slice(at);
+    default:
+      return text.slice(0, at);
+  }
+}
+
+describe("ten thousand texts by chance", () => {
+  it("come back to the letter, and change where they were changed", () => {
+    const chance = new Chance(1);
+    for (let i: i64 = 0; i < 10_000; i++) {
+      const text = levelText(chance, 6);
+      const file = parse(text);
+      if (file.wrong.length > 0 || file.write() !== text) {
+        throw new Error(`the ${i}th: ${file.wrong.map((w) => w.toString()).join()}\n${text}`);
+      }
+      const ids = file.things.map((t) => t.id);
+      if (ids.length === 0) {
+        continue;
+      }
+      // Each thing says what is wanted afterwards, and what wasn't changed has the letters it had.
+      const id = chance.of(ids);
+      const wanted = new Map<string, string>(
+        file.things.map((t): [string, string] => [t.id, t.json.stringify()]),
+      );
+      if (chance.index(3) === 0) {
+        file.remove(id);
+        const _ = wanted.delete(id);
+      }
+      const fresh = JSON.parseValue(thingText(chance, "new"));
+      const after = chance.index(2) === 0 || file.things.length === 0 ? null : file.things[0].id;
+      file.add(fresh, after);
+      wanted.set("new", fresh.stringify());
+      if (file.get(id) != null) {
+        const other = JSON.parseValue(thingText(chance, id));
+        file.set(id, other);
+        wanted.set(id, other.stringify());
+      }
+      const back = parse(file.write());
+      const got = back.things.map((t) => sorted(t.json)).toSorted().join("\n");
+      const want = [...wanted.values()]
+        .map((t) => sorted(JSON.parseValue(t)))
+        .toSorted()
+        .join("\n");
+      if (back.wrong.length > 0 || got !== want) {
+        throw new Error(
+          `the ${i}th: ${back.wrong.map((w) => w.toString()).join()}\n${text}\n${file.write()}`,
+        );
+      }
+    }
+  });
+
+  it("never end the program when they are broken", () => {
+    const chance = new Chance(2);
+    let faulty: i64 = 0;
+    let saved: i64 = 0;
+    for (let i: i64 = 0; i < 10_000; i++) {
+      let text = levelText(chance, 6);
+      for (let n = chance.index(3); n >= 0; n--) {
+        text = broken(chance, text);
+      }
+      // As a file has it: a half of a pair of letters can't be in one.
+      text = utf8Decode(utf8Encode(text));
+      const file = parse(text);
+      if (file.write() !== text) {
+        throw new Error(`the ${i}th isn't the same:\n${text}`);
+      }
+      faulty += file.wrong.length > 0 ? 1 : 0;
+      saved += file.wrong.length > 0 && file.things.length > 0 ? 1 : 0;
+    }
+    // Most are broken, and in many of these other things could still be read.
+    expect(faulty).toBeGreaterThan(7000);
+    expect(saved).toBeGreaterThan(2000);
+  });
+});
+
+/** The values of `json` in the order of their names. */
+function sorted(json: JsonValue): string {
+  return json
+    .keys()
+    .toSorted()
+    .map((k) => `${k}=${json.get(k)?.stringify() ?? ""}`)
+    .join(";");
+}

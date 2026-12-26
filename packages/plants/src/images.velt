@@ -1,0 +1,157 @@
+// plants: `prepareImages`, and (internal) the images of leaves and bark on the graphics card, kept for all kinds that have them.
+
+import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
+import { chooseThread } from "velvet-threads";
+import { BarkShape, drawBark } from "./bark_image";
+import { Rules, TreeKind } from "./kind";
+import { drawLeaves, LeafImage, LeafShape } from "./leaf_image";
+
+/** What was drawn, by its shape. There are six at most, a third of a megabyte each, so they stay. */
+const leaves: Map<LeafShape, LeafImage> = new Map<LeafShape, LeafImage>();
+const barks: Map<BarkShape, LeafImage> = new Map<BarkShape, LeafImage>();
+
+/** How often one was drawn. */
+let drawings: i64 = 0;
+
+/** For tests: `prepareImages` is worth something only if nothing is drawn after it. */
+export function imagesDrawn(): i64 {
+  return drawings;
+}
+
+/** The same on the graphics card. */
+const textures: Map<string, Texture> = new Map<string, Texture>();
+/** Which device these are on: when that is lost, all of them are too. */
+let device: i32 = -1;
+
+/** Those that other threads draw now. */
+const drawing: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+
+/**
+ * Draws the pictures of leaves and bark that these kinds have, on other threads. To be awaited before the first `leafMaterial` and
+ * `barkMaterial` of a kind, while a game loads: they draw what isn't there yet themselves, which stops the app for up to some
+ * tenths of a second. What is there, or being drawn for another who asked, isn't drawn again.
+ */
+export async function prepareImages(kinds: readonly TreeKind[]): Promise<void> {
+  await Promise.all(kinds.flatMap((kind) => asked(kind.rules)));
+}
+
+/** What is still to be drawn for a kind, under way. */
+function asked({ leaf, barkShape }: Rules): Promise<void>[] {
+  const all: Promise<void>[] = [];
+  if (leaf !== null && !leaves.has(leaf.shape)) {
+    all.push(once(`leaves ${leaf.shape}`, () => leavesAside(leaf.shape)));
+  }
+  if (!barks.has(barkShape)) {
+    all.push(once(`bark ${barkShape}`, () => barkAside(barkShape)));
+  }
+  return all;
+}
+
+/** The pixels a kind has, once they are drawn. */
+export async function imagesFor(rules: Rules): Promise<{
+  bark: LeafImage;
+  twig: LeafImage | null;
+}> {
+  await Promise.all(asked(rules));
+  const { leaf, barkShape } = rules;
+  return {
+    bark: barks.get(barkShape) ?? drawBark(barkShape),
+    twig: leaf === null ? null : (leaves.get(leaf.shape) ?? drawLeaves(leaf.shape)),
+  };
+}
+
+/** The one that is under way under that name, or `begin`. */
+function once(name: string, begin: () => Promise<void>): Promise<void> {
+  const have = drawing.get(name);
+  if (have !== undefined) {
+    return have;
+  }
+  const made = begin().finally(() => {
+    const _ = drawing.delete(name);
+  });
+  drawing.set(name, made);
+  return made;
+}
+
+async function leavesAside(shape: LeafShape): Promise<void> {
+  const { worker, runs } = chooseThread();
+  try {
+    leaves.set(shape, await spawn(leavesThere(shape), { worker }));
+    drawings += 1;
+  } finally {
+    runs.add(-1);
+  }
+}
+
+async function barkAside(shape: BarkShape): Promise<void> {
+  const { worker, runs } = chooseThread();
+  try {
+    barks.set(shape, await spawn(barkThere(shape), { worker }));
+    drawings += 1;
+  } finally {
+    runs.add(-1);
+  }
+}
+
+async function leavesThere(shape: LeafShape): Promise<LeafImage> {
+  return drawLeaves(shape);
+}
+
+async function barkThere(shape: BarkShape): Promise<LeafImage> {
+  return drawBark(shape);
+}
+
+export function leavesOf(shape: LeafShape): Texture {
+  return textureOf(`leaves ${shape}`, () => {
+    const have = leaves.get(shape);
+    if (have !== undefined) {
+      return have;
+    }
+    const image = drawLeaves(shape);
+    leaves.set(shape, image);
+    drawings += 1;
+    return image;
+  });
+}
+
+export function barkOf(shape: BarkShape): Texture {
+  return textureOf(`bark ${shape}`, () => {
+    const have = barks.get(shape);
+    if (have !== undefined) {
+      return have;
+    }
+    const image = drawBark(shape);
+    barks.set(shape, image);
+    drawings += 1;
+    return image;
+  });
+}
+
+/** The one there is of that name, or a new one with all levels of `image`. */
+function textureOf(name: string, image: () => LeafImage): Texture {
+  const now = gpuGeneration();
+  if (device !== now) {
+    textures.clear();
+    device = now;
+  }
+  const have = textures.get(name);
+  if (have !== undefined) {
+    return have;
+  }
+  const { size, levels } = image();
+  const texture = Texture.make({
+    name: `plants ${name}`,
+    width: size as i32,
+    height: size as i32,
+    format: Format.Rgba8Srgb,
+    use: TextureUse.Sampled,
+    mips: levels.length as i32,
+  });
+  for (const [mip, pixels] of levels.entries()) {
+    const level = texture.view({ mip: mip as i32 });
+    level.write(0, 0, level.width, level.height, pixels);
+    level.dispose();
+  }
+  textures.set(name, texture);
+  return texture;
+}

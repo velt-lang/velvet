@@ -1,0 +1,139 @@
+// levels (internal): where things are in the world, and which come first: what a thing hangs on is always made before it.
+
+import { Quat, Vec3 } from "velvet-math";
+import { Line } from "./line";
+import { short, Wrong, Wrongs } from "./wrong";
+
+/** How far out a thing may be, in metres, and how many times as large or small: beyond that a card and a body can't count. */
+const FARTHEST: f64 = 1.0e9;
+
+/** A thing with its place in the world. */
+export type Stand = {
+  readonly line: Line;
+  readonly at: Vec3;
+  readonly rotation: Quat;
+  readonly scale: f64;
+};
+
+/** Not looked at yet; left out; and on the way that is being followed. Any other number says how many things it hangs on in a row. */
+const [UNKNOWN, OUT, ON_THE_WAY]: [i64, i64, i64] = [-1, -2, -3];
+
+/**
+ * The things in rounds: those that hang on nothing, then what hangs on them, and so on; in each in the order of `lines`. A thing that
+ * hangs on nothing there is, or in a ring, or where no number reaches, is told and left out, and with it what hangs on it: where it
+ * would be, nobody knows. `lines` has each id once.
+ */
+export function rounds(lines: readonly Line[], hanging: i64, wrong: Wrongs): Stand[][] {
+  const depths = depthsOf(lines, hanging, wrong);
+  const out: Stand[][] = [];
+  const stands = new Map<string, Stand>();
+  const byDepth: i64[][] = [];
+  for (let i: i64 = 0; i < lines.length; i++) {
+    const depth = depths[i];
+    while (byDepth.length <= depth) {
+      byDepth.push([]);
+    }
+    if (depth >= 0) {
+      byDepth[depth].push(i);
+    }
+  }
+  for (const round of byDepth) {
+    const made: Stand[] = [];
+    for (const i of round) {
+      const line = lines[i];
+      const parent = line.parent == null ? undefined : stands.get(line.parent);
+      if (line.parent != null && parent == null) {
+        wrong.add(
+          new Wrong(line.file, line.line, line.id, "in", `is "${line.parent}", which was left out`),
+        );
+        continue;
+      }
+      const stand =
+        parent == null
+          ? { line, at: line.at, rotation: line.rotation, scale: line.scale }
+          : hung(line, parent);
+      if (!possible(stand)) {
+        const says = `it would be ${stand.scale} times as large, at ${stand.at.x}, ${stand.at.y}, ${stand.at.z}: nothing can be there`;
+        wrong.add(new Wrong(line.file, line.line, line.id, "", says));
+        continue;
+      }
+      stands.set(line.id, stand);
+      made.push(stand);
+    }
+    out.push(made);
+  }
+  return out;
+}
+
+/** Written so that NaN isn't. */
+function possible(s: Stand): bool {
+  const far = Math.max(Math.abs(s.at.x), Math.abs(s.at.y), Math.abs(s.at.z));
+  return far <= FARTHEST && s.scale <= FARTHEST && s.scale >= 1.0 / FARTHEST;
+}
+
+function hung(line: Line, on: Stand): Stand {
+  return {
+    line,
+    at: on.at + on.rotation.rotate(line.at * on.scale),
+    rotation: (on.rotation * line.rotation).normalized(),
+    scale: on.scale * line.scale,
+  };
+}
+
+function depthsOf(lines: readonly Line[], hanging: i64, wrong: Wrongs): i64[] {
+  const places = new Map<string, i64>();
+  for (let i: i64 = 0; i < lines.length; i++) {
+    places.set(lines[i].id, i);
+  }
+  const depths = lines.map((_): i64 => UNKNOWN);
+  const leaveOut = (i: i64, says: string): void => {
+    wrong.add(new Wrong(lines[i].file, lines[i].line, lines[i].id, "in", says));
+    depths[i] = OUT;
+  };
+  for (let i: i64 = 0; i < lines.length; i++) {
+    // Up from thing to thing until one is known, then back down.
+    const way: i64[] = [];
+    let at = i;
+    let depth: i64 = -1;
+    while (depths[at] === UNKNOWN) {
+      const parent = lines[at].parent;
+      if (parent == null) {
+        depths[at] = 0;
+        break;
+      }
+      const next = places.get(parent);
+      if (next == null) {
+        leaveOut(at, `is ${short(JSON.stringify(parent))}, and there is no such thing`);
+        break;
+      }
+      depths[at] = ON_THE_WAY;
+      way.push(at);
+      at = next;
+    }
+    if (depths[at] === ON_THE_WAY) {
+      const ring = way.slice(way.indexOf(at));
+      const last = ring.reduce((a, b) => (a > b ? a : b), 0 as i64);
+      leaveOut(last, "leads back to this thing itself, in a ring");
+    }
+    // What is below the thing that was left out of a ring is reached by going on from it, around the ring.
+    const from = way.findIndex((w) => depths[w] === OUT);
+    const order =
+      from < 0
+        ? way.toReversed()
+        : way
+          .slice(0, from)
+          .toReversed()
+          .concat(way.slice(from + 1).toReversed());
+    for (const w of order) {
+      depth = depths[places.get(lines[w].parent ?? "") ?? w];
+      if (depth === OUT || depth === ON_THE_WAY) {
+        leaveOut(w, `is "${lines[w].parent}", which was left out`);
+      } else if (depth + 1 > hanging) {
+        leaveOut(w, `is the ${hanging + 1}th in a row to hang on another, and ${hanging} may`);
+      } else {
+        depths[w] = depth + 1;
+      }
+    }
+  }
+  return depths;
+}

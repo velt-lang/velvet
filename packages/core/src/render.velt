@@ -35,16 +35,16 @@ import { elements } from "./element";
 import { Fn, UiEvent } from "./event";
 import { AttrValue, Child, Children, Element, Many } from "./jsx-runtime";
 import { asking } from "./life";
-import { COMPONENTS, GROUP, Node, nodes, TEXT } from "./node";
-import { Props, sameProps } from "./props";
-import { sameLists, styleOf } from "./attr";
+import { COMPONENTS, GROUP, nodes, TEXT } from "./node";
+import { Props } from "./props";
+import { styleOf } from "./attr";
+import { sameChild, sameNames, sameValue } from "./same-child";
 import { Ref, UiElement } from "./ref";
 import { Run } from "./letters";
 import { longestRun } from "./runs";
 import { NO_NAMES, NO_VALUES, Shown } from "./shown";
 import { Inside } from "./slots";
-import { Layer } from "./layer";
-import { NO_STYLE, sameStyle, Style } from "./style";
+import { NO_STYLE, Style } from "./style";
 
 const EMPTY: i32 = -1;
 
@@ -125,6 +125,11 @@ export class Instance {
           }
         });
       }
+      if (!own.active) {
+        // It ended the stage it is in: there is nothing any more to show it in.
+        this.#render = null;
+        return;
+      }
       const id = this.element;
       const view = new View(() => {
         shown.instance[id]?.draw();
@@ -162,6 +167,11 @@ export class Instance {
       });
     });
     renderer.renders += 1;
+    if (!view.active) {
+      // It ended itself: `forget` has been here.
+      nodes.free(made);
+      return;
+    }
     const old = this.#made;
     this.#made = made;
     try {
@@ -223,118 +233,6 @@ export class Instance {
   }
 }
 
-/** Do they say the same? The component goes on with `a`, the old ones, then. */
-function sameChild(a: Child, b: Child): bool {
-  if (typeof a === "string") {
-    return typeof b === "string" && a === b;
-  }
-  if (typeof a === "number") {
-    return typeof b === "number" && a === b;
-  }
-  if (a === undefined || b === undefined) {
-    // Not as good as `null`: a slot that isn't there.
-    return a === undefined && b === undefined;
-  }
-  if (typeof a === "boolean" || a === null) {
-    return typeof b === "boolean" || b === null;
-  }
-  if (Array.isArray(a)) {
-    return Array.isArray(b) && sameList(a, b);
-  }
-  if (typeof b !== "object" || b === null || Array.isArray(b)) {
-    return false;
-  }
-  if (a.id === b.id && a.turn === b.turn) {
-    return true;
-  }
-  return sameNode(a, b);
-}
-
-function sameList(a: Many, b: Many): bool {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i: i64 = 0; i < a.length; i++) {
-    if (!sameChild(a[i], b[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameNode(a: Node, b: Node): bool {
-  const [x, y] = [a.id, b.id];
-  if (!nodes.alive(a) || nodes.type[x] !== nodes.type[y] || nodes.key[x] !== nodes.key[y]) {
-    return false;
-  }
-  if (!sameValues(nodes.names[x], nodes.values[x], nodes.names[y], nodes.values[y])) {
-    return false;
-  }
-  if (
-    nodes.type[x] >= COMPONENTS &&
-    !(sameProps(nodes.props[x], nodes.props[y]) && sameChild(nodes.inside[x], nodes.inside[y]))
-  ) {
-    return false;
-  }
-  return sameList(nodes.children[x], nodes.children[y]);
-}
-
-function sameValue(a: AttrValue, b: AttrValue): bool {
-  if (typeof a === "string") {
-    return typeof b === "string" && a === b;
-  }
-  if (typeof a === "number") {
-    return typeof b === "number" && a === b;
-  }
-  if (typeof a === "boolean") {
-    return typeof b === "boolean" && a === b;
-  }
-  if (typeof a === "function") {
-    return typeof b === "function" && a === b;
-  }
-  if (a === null || a === undefined) {
-    return b === null || b === undefined;
-  }
-  if (a instanceof Ref) {
-    return b instanceof Ref && a === b;
-  }
-  if (a instanceof Layer || b instanceof Layer) {
-    return a instanceof Layer && b instanceof Layer && a === b;
-  }
-  if (a instanceof Given || b instanceof Given) {
-    return a instanceof Given && b instanceof Given && Object.is(a.value, b.value);
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    // They are written anew at each render.
-    return sameLists(a, b);
-  }
-  return typeof b === "object" && b !== null && !(b instanceof Ref) && sameStyle(a, b);
-}
-
-function sameNames(a: string[], b: string[]): bool {
-  if (a.length !== b.length) {
-    return false;
-  }
-  for (let i: i64 = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameValues(names: string[], a: AttrValue[], others: string[], b: AttrValue[]): bool {
-  if (!sameNames(names, others)) {
-    return false;
-  }
-  for (let i: i64 = 0; i < a.length; i++) {
-    if (!sameValue(a[i], b[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 type Named = { ref: Ref<UiElement>; element: UiElement };
 
 class Renderer {
@@ -345,6 +243,11 @@ class Renderer {
   renders: i64 = 0;
   /** Whose elements are being brought up to date: hears of errors on the way. */
   #view: View | null = null;
+  /**
+   * That one has ended meanwhile: a setup, a render or a cleanup disposed of the stage, and maybe made another. The numbers of its
+   * elements are free then, or that one's already: nobody may go on with them. (`bring` asks anew: it may be inside that of another stage.)
+   */
+  #gone: bool = false;
   // The child `#look` looked at last.
   #type: i32 = EMPTY;
   #key: string | null = null;
@@ -360,12 +263,14 @@ class Renderer {
   bring(view: View, element: i32, out: Child): void {
     const outer = this.#view;
     this.#view = view;
+    this.#gone = false;
     try {
       view.within(() => {
         this.#children(element, Array.isArray(out) ? out : [out]);
       });
     } finally {
       this.#view = outer;
+      this.#gone = !(outer?.active ?? true);
     }
   }
 
@@ -385,6 +290,7 @@ class Renderer {
   drop(id: i32): Error | null {
     const failed = this.#shown.instance[id]?.scope.end() ?? null;
     this.#forget(elements.free(id));
+    this.#gone = this.#gone || !(this.#view?.active ?? true);
     return failed;
   }
 
@@ -471,7 +377,7 @@ class Renderer {
     let c = elements.firstIn(parent);
     let keys = false;
     let at: i64 = 0;
-    while (at < list.length) {
+    while (at < list.length && !this.#gone) {
       this.#look(list, at);
       if (this.#type === EMPTY) {
         at = this.#next;
@@ -484,6 +390,9 @@ class Renderer {
         }
         const next = elements.after(c);
         this.#end(c);
+        if (this.#gone) {
+          return;
+        }
         c = next;
       }
       const next = this.#next;
@@ -500,12 +409,12 @@ class Renderer {
       }
       at = next;
     }
-    while (c !== NONE) {
+    while (c !== NONE && !this.#gone) {
       const next = elements.after(c);
       this.#end(c);
       c = next;
     }
-    if (keys) {
+    if (keys && !this.#gone) {
       checkKeys(list);
     }
   }
@@ -559,7 +468,7 @@ class Renderer {
     }
     // First what goes, so that what comes finds its place (a ref, a name) free.
     for (let i: i64 = 0; i <= oldEnd; i++) {
-      if (old[i] !== NONE) {
+      if (old[i] !== NONE && !this.#gone) {
         this.#end(old[i]);
       }
     }
@@ -574,7 +483,7 @@ class Renderer {
       }
     }
     let made = false;
-    for (let i: i64 = 0; i < at.length; i++) {
+    for (let i: i64 = 0; i < at.length && !this.#gone; i++) {
       this.#look(list, at[i]);
       if (found[i] === NONE) {
         made = true;
@@ -586,7 +495,7 @@ class Renderer {
       }
       this.#show(found[i], at[i]);
     }
-    if (made) {
+    if (made && !this.#gone) {
       checkKeys(list);
     }
   }
@@ -838,7 +747,9 @@ class Renderer {
   /** Ends `id` and all in it. */
   #end(id: i32): void {
     this.#endIn(id);
-    this.#forget(elements.leave(id) ?? elements.free(id));
+    if (!this.#gone) {
+      this.#forget(elements.leave(id) ?? elements.free(id));
+    }
   }
 
   /** Ends the outermost components in `id`: those in them end with them, inner ones first. */
@@ -852,7 +763,7 @@ class Renderer {
       return;
     }
     const t = elements.tree;
-    for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+    for (let c = t.first[id]; c !== NONE && !this.#gone; c = t.next[c]) {
       this.#endIn(c);
     }
   }

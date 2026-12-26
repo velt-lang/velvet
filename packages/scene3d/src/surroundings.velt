@@ -1,36 +1,27 @@
 // scene3d (internal): `Surroundings`, a sky as the shader needs it to light things.
 
-import {
-  Buffer,
-  BufferUse,
-  ComputePass,
-  Format,
-  Pipeline,
-  Shape,
-  Texture,
-  TextureUse,
-} from "velvet-gpu";
-import { SURROUNDINGS_SHADER } from "./shader";
-import { SHAPE, Sky, SKY } from "./sky";
+import { Format, GpuFunction, GpuFunctionOptions, Shape, Texture, TextureUse } from "velvet-gpu";
+import { MIRROR, MirrorAll, SCATTER, ScatterAll, skyLight } from "./sampling";
+import { SHAPE, Sky } from "./sky";
 
 /** The side of the sharpest image of the sky, and how many there are, each half as large and blurrier. */
 const SIDE: i32 = 128;
 const LEVELS: i32 = 6;
 const SOFT: i32 = 16;
 
-const NAME = "scene3d/surroundings";
+const HOW: GpuFunctionOptions = { format: Format.Rgba16f, name: "scene3d/surroundings" };
 
 /** Makes the shaders of `Surroundings` without keeping the thread. */
-export function prepareSurroundings(): Promise<Pipeline>[] {
-  return ["mirror", "scatter"].map((entry) => {
-    return Pipeline.computeAsync(SURROUNDINGS_SHADER, entry, NAME);
-  });
+export function prepareSurroundings(): Promise<void>[] {
+  return [new GpuFunction(MIRROR, HOW).ready(), new GpuFunction(SCATTER, HOW).ready()];
 }
 
 /** Two cubes around a world: what a mirror shows, by roughness, and what a matt surface gets. */
 export class Surroundings {
   readonly mirrored: Texture;
   readonly scattered: Texture;
+  readonly #mirror: GpuFunction<MirrorAll> = new GpuFunction(MIRROR, HOW);
+  readonly #scatter: GpuFunction<ScatterAll> = new GpuFunction(SCATTER, HOW);
   /** How often its images were worked out (tests). */
   made: i64 = 0;
   /** The numbers at `SHAPE` of the sky they are of. */
@@ -68,31 +59,21 @@ export class Surroundings {
       return;
     }
     this.made += 1;
-    const mirror = Pipeline.compute(SURROUNDINGS_SHADER, "mirror", NAME);
-    const scatter = Pipeline.compute(SURROUNDINGS_SHADER, "scatter", NAME);
-    for (let level: i32 = 0; level < LEVELS; level++) {
-      const roughness = (level as f64) / ((LEVELS - 1) as f64);
-      compute(mirror, this.mirrored, level, roughness, data);
+    const light = skyLight(data);
+    for (let mip: i32 = 0; mip < LEVELS; mip++) {
+      const into = this.mirrored.view({ mip, layers: 6, shape: Shape.Array });
+      this.#mirror.run([into, light, (mip as f32) / ((LEVELS - 1) as f32)]);
+      into.dispose();
     }
-    compute(scatter, this.scattered, 0, 0.0, data);
+    const into = this.scattered.view({ layers: 6, shape: Shape.Array });
+    this.#scatter.run([into, light]);
+    into.dispose();
   }
 
   dispose(): void {
     this.mirrored.dispose();
     this.scattered.dispose();
+    this.#mirror.dispose();
+    this.#scatter.dispose();
   }
-}
-
-function compute(p: Pipeline, cube: Texture, mip: i32, roughness: f64, sky: readonly f32[]): void {
-  const job = new Buffer((SKY + 4) * 4, BufferUse.Uniform);
-  job.write([roughness as f32, 0.0, 0.0, 0.0, ...sky]);
-  const into = cube.view({ mip, layers: 6, shape: Shape.Array });
-  const bindings = p.bind(0, [job, into]);
-  const pass = new ComputePass(NAME);
-  const groups = Math.ceil((into.width as f64) / 8.0) as i32;
-  pass.run(p, [bindings], groups, groups, 6);
-  pass.end();
-  bindings.dispose();
-  into.dispose();
-  job.dispose();
 }

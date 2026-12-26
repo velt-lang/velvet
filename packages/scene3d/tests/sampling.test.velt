@@ -1,0 +1,159 @@
+// scene3d: a sky's images and the table of angles, worked out by functions of Velt's: beside the shaders in WGSL that did it
+// before, over the same numbers, and beside the functions themselves on the processor. The text goes a round after they came,
+// and what compares with it.
+
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  Format,
+  GpuFunction,
+  hasGpu,
+  Pipeline,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { vec3 } from "velvet-math";
+import { vec2f, vec3f, Vec3f } from "velt/gpu";
+import { describe, expect, it } from "velt/test";
+import { rgb } from "../src/color";
+import {
+  MIRROR,
+  mirrored,
+  SCATTER,
+  scattered,
+  SkyLight,
+  skyLight,
+  SPLIT,
+  splitAt,
+} from "../src/sampling";
+import { shaderParts, SPLIT_SHADER, SURROUNDINGS_SHADER } from "../src/shader";
+import { Sky } from "../src/sky";
+
+const USE = TextureUse.Storage | TextureUse.Read;
+const sky = new Sky({
+  zenith: rgb(0x3060c0),
+  horizon: rgb(0xe0c0a0),
+  sun: vec3(0.5, 0.4, -0.7),
+  glowSize: 0.2,
+});
+
+function cube(side: i32): Texture {
+  return Texture.make({
+    width: side,
+    height: side,
+    format: Format.Rgba16f,
+    layers: 6,
+    shape: Shape.Array,
+    use: USE,
+  });
+}
+
+/** By the text: `entry` of the surroundings' shader. */
+function byText(entry: string, into: Texture, roughness: f64): void {
+  shaderParts();
+  const p = Pipeline.compute(SURROUNDINGS_SHADER, entry, "beside");
+  const job = new Buffer(96, BufferUse.Uniform);
+  job.write([roughness as f32, 0.0, 0.0, 0.0, ...sky.data]);
+  const pass = new ComputePass("beside");
+  const groups = (into.width + 7) / 8;
+  pass.run(p, [p.bind(0, [job, into])], groups, groups, 6);
+  pass.end();
+}
+
+async function sides(t: Texture): Promise<f32[]> {
+  const all: f32[] = [];
+  for (let layer: i32 = 0; layer < 6; layer++) {
+    all.push(...await t.view({ layer }).readFloatsAsync());
+  }
+  return all;
+}
+
+/** The farthest that two numbers in the same place are, and how many differ. */
+function apart(a: f32[], b: f32[]): [f64, i64] {
+  let [most, count]: [f64, i64] = [a.length === b.length ? 0.0 : Infinity, 0];
+  for (let i: i64 = 0; i < a.length; i++) {
+    const off = Math.abs((a[i] as f64) - (b[i] as f64));
+    most = off > most || off !== off ? off : most;
+    count += off === 0.0 ? 0 : 1;
+  }
+  return [most, count];
+}
+
+/** One step of a half float at 1 is 0.001, below it less. */
+const STEP = 0.001;
+
+describe("a sky's images", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) a sky's images by functions beside the text");
+    return;
+  }
+
+  it("are those of the text, what mirrors show for each roughness", async () => {
+    const f = new GpuFunction(MIRROR, { format: Format.Rgba16f });
+    for (const roughness of [0.0, 0.2, 0.6, 1.0] as f32[]) {
+      const [own, theirs] = [cube(16), cube(16)];
+      byText("mirror", own, roughness as f64);
+      f.run([theirs, skyLight(sky.data), roughness]);
+      const [a, b] = [await sides(own), await sides(theirs)];
+      const [far, count] = apart(a, b);
+      console.log(
+        `roughness ${roughness.toFixed(1)}: ${count} of ${a.length} differ, farthest ${far}`,
+      );
+      expect(far <= STEP).toBe(true);
+      // They are images, and no two sides are alike.
+      expect(a.filter((v) => v > 0.01).length > 1000).toBe(true);
+    }
+  });
+
+  it("are those of the text, what comes from all sides", async () => {
+    const [own, theirs] = [cube(8), cube(8)];
+    byText("scatter", own, 0.0);
+    new GpuFunction(SCATTER, { format: Format.Rgba16f }).run([theirs, skyLight(sky.data)]);
+    const [far, count] = apart(await sides(own), await sides(theirs));
+    console.log(`scattered: ${count} differ, farthest ${far}`);
+    expect(far <= STEP).toBe(true);
+  });
+
+  it("have the table of angles as it was", async () => {
+    shaderParts();
+    const make = (): Texture => Texture.create(64, 64, Format.Rgba16f, USE);
+    const [own, theirs] = [make(), make()];
+    const p = Pipeline.compute(SPLIT_SHADER, "main", "beside");
+    const pass = new ComputePass("beside");
+    pass.run(p, [p.bind(0, [own])], 8, 8);
+    pass.end();
+    new GpuFunction(SPLIT, { format: Format.Rgba16f }).run([theirs]);
+    const [a, b] = [await own.readFloatsAsync(), await theirs.readFloatsAsync()];
+    const [far, count] = apart(a, b);
+    console.log(`the table: ${count} of ${a.length} differ, farthest ${far}`);
+    expect(far <= STEP).toBe(true);
+    // And one place of it on the processor: 10 across, 40 down.
+    const here = splitAt(10.5 / 64.0, 40.5 / 64.0);
+    const at: i64 = (40 * 64 + 10) * 4;
+    expect(
+      Math.abs((here.x - b[at]) as f64) < 0.002 && Math.abs((here.y - b[at + 1]) as f64) < 0.002,
+    ).toBe(true);
+  });
+
+  it("are the same on the processor, asked for one direction", async () => {
+    const light: SkyLight = skyLight(sky.data);
+    const [sharp, soft] = [cube(8), cube(8)];
+    new GpuFunction(MIRROR, { format: Format.Rgba16f }).run([sharp, light, 0.4]);
+    new GpuFunction(SCATTER, { format: Format.Rgba16f }).run([soft, light]);
+    const [a, b] = [await sides(sharp), await sides(soft)];
+    // The side to +z (the fifth), pixel 2, 5: x to the right, y up.
+    const at: i64 = (4 * 64 + 5 * 8 + 2) * 4;
+    const p = vec2f(2.5 / 8.0 * 2.0 - 1.0, 5.5 / 8.0 * 2.0 - 1.0);
+    const n: Vec3f = vec3f(p.x, -p.y, 1.0).normalize();
+    const [m, s] = [mirrored(light, 0.4, n), scattered(light, n)];
+    const near = (x: f32, y: f32): bool => Math.abs((x - y) as f64) < 0.002;
+    expect(
+      near(m.x, a[at]) && near(m.y, a[at + 1]) && near(m.z, a[at + 2]) && near(m.w, a[at + 3]),
+    ).toBe(true);
+    expect(
+      near(s.x, b[at]) && near(s.y, b[at + 1]) && near(s.z, b[at + 2]) && near(s.w, b[at + 3]),
+    ).toBe(true);
+  });
+});
