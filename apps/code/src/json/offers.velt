@@ -1,0 +1,115 @@
+// code-app: what may be written at a place of a JSON file, without a schema: the names and values that the file has in like places.
+
+import { AsksOffers, EditorHost, Offer, OfferKind } from "velvet-code";
+import { completeJson, JsonCompletion, JsonCompletionKind, parseJson } from "velvet-code-json";
+import { chooseThread } from "velvet-threads";
+import { Looker } from "../looker";
+
+/** One that fits. (An `Offer` may hold functions, which stay on a thread.) */
+export type Fitting = {
+  readonly is: JsonCompletion;
+  /** What it takes the place of ends here. */
+  readonly to: i64;
+  /** What goes in behind it: the colon of a name that has none yet. */
+  readonly rest: string;
+};
+
+export type Found = {
+  readonly all: readonly Fitting[];
+  /** Another letter may bring others. */
+  readonly isPassing: bool;
+};
+
+/** In a longer text nothing is offered: it is read anew for each word, which takes 20 ms on another thread for one of this length. */
+const LONG: i64 = 1000000;
+/** So many at most: a long list may have as many values, and nobody goes through them. */
+const MOST = 1000;
+
+function kindOf(kind: JsonCompletionKind): OfferKind {
+  return kind === "property" ? "property" : kind === "module" ? "module" : "value";
+}
+
+/** The first letter from `at` on that is no space; "": the text ends. */
+function next(text: string, at: i64): string {
+  let i = at;
+  while (i < (text.length as i64) && " \t\r\n".includes(text.charAt(i))) {
+    i++;
+  }
+  return i < (text.length as i64) ? text.charAt(i) : "";
+}
+
+/** What a name goes on with, which takes the letters up to `to`; "": that is there. A comma where another name follows. */
+function restOf(text: string, to: i64): string {
+  const after = next(text, to);
+  return after === ":" ? "" : after === '"' ? ": $1," : ": $1";
+}
+
+/** The letters from `from` to `to` are a string with both of its quotes. */
+function isWhole(text: string, from: i64, to: i64): bool {
+  return to - from > 1 && text.charAt(from) === '"' && text.charAt(to - 1) === '"';
+}
+
+/** What may be written at `at` in `text`. */
+export function fitting(text: string, at: i64): Found {
+  const { incomplete, items } = completeJson(parseJson(text), at);
+  if (items.length > 0 && items[0].to === at && isWhole(text, items[0].from, at)) {
+    // (The user has just closed it.)
+    return { all: [], isPassing: false };
+  }
+  const all = items.slice(0, MOST).map((is): Fitting => {
+    // (One without its last quote is read to the end of the line: the brackets there are none of it.)
+    const isOpen = text.charAt(is.from) === '"' && !isWhole(text, is.from, is.to);
+    const to = isOpen ? at : is.to;
+    // (Some come with their colon.)
+    const rest = is.kind === "property" && !is.insert.includes(":") ? restOf(text, to) : "";
+    return { is, to, rest };
+  });
+  return { all, isPassing: incomplete };
+}
+
+function offerOf({ is, rest, to }: Fitting): Offer {
+  const text = `${is.insert}${rest}`;
+  return {
+    label: is.label,
+    kind: kindOf(is.kind),
+    text,
+    // (Else it is written as it is, and Enter is a new line where it stands already.)
+    snippet: text.includes("$") || text.includes("\\"),
+    from: is.from,
+    to,
+    filter: is.filter,
+    // After a name come the values that it has elsewhere.
+    again: rest !== "",
+  };
+}
+
+async function reading(text: string, at: i64, runs: shared<Atomic<i64>>): Promise<Found> {
+  try {
+    return fitting(text, at);
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/** `fitting`, on another thread than the one that draws. */
+async function readThere(text: string, at: i64): Promise<Found> {
+  const { worker, runs } = chooseThread();
+  return await spawn(reading(text, at, runs), { worker });
+}
+
+/** An editor's offers. (Asked once for each word, so the text of that moment counts, whatever is typed before its turn.) */
+export function offersOf(host: EditorHost): AsksOffers {
+  const looker = new Looker<Found>(
+    host.text,
+    (text, asked) => readThere(text, asked.to),
+    host.start,
+    true,
+  );
+  return (asked, answer) => {
+    if (host.text.length > LONG) {
+      answer([], false);
+      return null;
+    }
+    return looker.ask(asked, ({ all, isPassing }) => answer(all.map(offerOf), false, isPassing));
+  };
+}
