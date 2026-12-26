@@ -396,10 +396,14 @@ type Offer = {
   readonly first?: bool;
   /** Made with it in the same step: an import. */
   readonly also?: readonly Edit[];
+  /** More about it, that takes its time to find out: asked when it was the chosen one for 0.1 s, and when it is taken before that. */
+  readonly later?: (answer: (more: OfferMore) => void) => (() => void) | null;
   /** It was taken, and the step is closed. `again`: then all are asked once more. */
   readonly taken?: () => void;
   readonly again?: bool;
 };
+
+type OfferMore = { readonly about?: readonly CardPart[]; readonly detail?: string; readonly also?: readonly Edit[] };
 
 type OfferAnswer = (all: readonly Offer[], more: bool, passing?: bool) => void;
 type OfferOptions = { readonly signs?: string; readonly strings?: bool };
@@ -439,8 +443,19 @@ step for undo, the user's own, and at each caret; letters of its place that aren
 only where they are the same as at the first caret. What a
 listener of the document changes in that moment is of the same step; what extensions make of it comes after the picture, in steps of their own. `taken` runs when that is closed: an edit of its own is a step of its own.
 
-The list and what is shown beside a row, `later` (more about the chosen one, and an import that a server tells only then), and what a
-screen reader hears come with the next piece.
+**What a row says later** stands beside the list, drawn by a card's own parts. Nobody is asked twice for a row, and who is only passed by isn't
+asked. Taking one never waits: its text goes in at once, and an `also` that comes later is moved along with the text and joins that step. If a
+letter was typed since it is a step of its own. It is dropped after 5 s, when something was undone since, when somebody wrote in what it would
+replace, and when its extension is gone. Where nothing is known yet that would go with a word that is written
+already, Enter is a new line.
+
+**The list** has 12 rows, below the word or, without room, above it, where it stays for as long as it is open. It goes along when the text is
+scrolled, and the wheel goes through its rows. A row that is pressed is taken; the text keeps the keyboard all the while. A snippet's own choices (`${1|a,b|}`) are shown in it at the
+stop where they are, until something else is typed; there Enter keeps what is selected, and is no new line.
+
+**A screen reader** hears how many there are and the chosen one, with its kind and detail; then each row that one goes to. While one types only
+what that comes to, after half a second. **Not there yet:** that something more is known of a row, and that the list has more rows than the twelve
+that are seen.
 
 ### Keys that hold in some place
 
