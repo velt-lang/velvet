@@ -377,6 +377,7 @@ Games are saved with it, so these words stay what they are:
 |---|---|
 | `book` | The version. A program reads its own and all older ones, and refuses a newer one with a plain sentence. It goes up only when a program that doesn't know a new word would do something wrong; a word that can be left alone doesn't raise it |
 | `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6. All entries go through these when the book is read, so one number for each kind is enough; a kind that the program doesn't know keeps its number and its entries |
+| `past` | *Settled, and written from step 6 on.* In the head: older tables of `kinds`, a list. In an entry: which of them held when its values were written. A program that reads a book with older numbers gives this word to each entry whose kind can't be known yet, one without `of` or with `since`. When the thing is met its values go through the steps from that number, and the word goes, as does a table that no entry names. An entry that has one keeps it. Today's program keeps both as they are |
 | `things` | What is other about things that the level has, or that its lines sow, by their ids and in the order of these |
 | `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing, and what the game writes begins a new one |
 | `since` | What the game wrote while nobody could say of which kind the thing is by now, as its cell of a shipped level hadn't been read: the names of the values, `["open"]`, or `"all"` when it was removed. It counts for whatever kind stands there when somebody meets the thing, however often the level changed. Then the word goes, and `of` is the kind that is there |
@@ -386,8 +387,11 @@ Games are saved with it, so these words stay what they are:
 | `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now. `"in": null` says that it hangs on nothing any more. Kept and written again, and **not used yet**: a thing that was carried off has to come with the cell where it lies now |
 | `added` | Things that the level doesn't have, put there by the player: the words of a line, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
 
-- **An entry of another version of its kind** isn't mixed with what this program writes. An older one goes through the kind's steps first
-  (step 6; until then, and for a newer one always, nothing is written of it, and that is told in `book.wrong`).
+- **An entry of another version of its kind** isn't mixed with what this program writes: `set` writes nothing of it, and `book.wrong` tells
+  that; nor does `keep`, which `level.wrong` tells once for each kind when the level is opened. (An older one goes through the kind's
+  steps first, from step 6 on.) While a book has any such kind, nothing is `set` of a thing whose kind nobody knows yet: with step 6 the head
+  of a shipped level has to say the kind of each thing that a link names, or a new version of one kind would stop all switches from afar. `gone` is no
+  value and holds for every version: `remove` writes it beside the values that are there, and `restore` takes only it back.
 - **A game can't write what it can't read:** a value with NaN or without end, one that is too long, and one thing more than a book may
   have are refused where they are written. Entries that can't be read count among them.
 - **Numbers:** a whole number is exact up to 2^53. A larger one, such as somebody else's id, is written as a text.
@@ -396,9 +400,12 @@ Games are saved with it, so these words stay what they are:
   moved as a whole keeps its felled trees. `line@x,z`; the second of one name ends with `,2`. Who looks one up takes the nearest within 2
   cm of that line, as a shipped level has its places in 32 bits. A wood that is painted or sown otherwise forgets them. The names are
   settled, looking them up comes with step 6.
-- **Values that belong together:** a kind names them, `whole: [["wide", "high"]]`, and when one of them differs all are written. So a step
-  from an old version to a new one, `wide` and `high` to `size`, has both. What it doesn't name, a step has to do without.
-- **A value that no longer fits** falls back alone to the level's own, and that is told.
+- **Values that belong together:** a kind names them, `whole: [["wide", "high"]]`, and when one of them differs all are written; when the
+  game has written one of them from afar, the others come beside it as soon as the thing is met. A step from an old version to a new one
+  gets what is there: a value that is missing is the level's own.
+- **A value that no longer fits** falls back alone to the level's own, and that is told. It stays in the book until another is written: a
+  later level may take it again.
+- **One level at a time** has a book: a second one that is opened with it is refused. It is free again when the first is let go.
 - **Who may change an entry:** `set`, `remove` and `restore`, and `keep` of a thing that stands there whole. A cell that is half made, a
   thing that waits for what it needs, what stands there meanwhile, a cell that couldn't be read: their entries stay to the letter.
 - **What `keep` gives** is compared as the line's value is read, so nothing counts as changed that isn't. A number without end can't be
