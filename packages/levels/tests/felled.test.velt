@@ -21,6 +21,8 @@ class Forest {
   readonly there: Map<string, string> = new Map();
   readonly #two: Map<string, string> = new Map();
   readonly faults: string[] = [];
+  /** The most numbers that a kind which stands once for all cells ever had. */
+  most: i64 = 0;
 
   come(kind: string, all: Things<Size>, i: i64): [string, string] {
     const link = all.link(i) ?? "";
@@ -72,6 +74,9 @@ class Trees extends Placed {
   }
 
   swap(gone: readonly i64[], come: Things<Size>, numbers: readonly i64[]): bool {
+    if (this.#slices > 0) {
+      this.#forest.faults.push("asked while it isn't whole");
+    }
     gone.forEach((n) => {
       const tree = this.#trees[n];
       if (tree != null) {
@@ -86,6 +91,7 @@ class Trees extends Placed {
       this.#trees[numbers[i]] = this.#forest.come(this.#kind, come, i);
     }
     this.#slices = 2;
+    this.#forest.most = Math.max(this.#forest.most as f64, this.#trees.length as f64) as i64;
     return true;
   }
 
@@ -111,6 +117,11 @@ const KINDS: Kind<Forest>[] = [
     swap: (t: Trees, gone, come, numbers) => t.swap(gone, come, numbers),
   }),
   many("fern", { size: 1.0 } as Size, { make: (f: Forest, all) => new Trees(f, "fern", all) }),
+  many("pine", { size: 1.0 } as Size, {
+    needs: (_) => ["pine"],
+    make: (f: Forest, all) => new Trees(f, "pine", all),
+    swap: (t: Trees, gone, come, numbers) => t.swap(gone, come, numbers),
+  }),
   kind("hill", { size: 1.0 } as Size, { make: (_: Forest, _t) => new Placed() }),
 ];
 
@@ -305,7 +316,19 @@ describe("a tree that is felled", () => {
       const chance = new Chance(31);
       for (let round: i64 = 0; round < 24; round++) {
         const shipped = round % 2 === 1;
-        const lines = [wood('{ "oak": 2, "fern": 1 }')];
+        const second = wood(
+          '{ "oak": 1, "fern": 1 }',
+          ', "at": [7.3, 0, -11.2], "seed": 5',
+        ).replace('"w"', '"v"');
+        // (A fern with a line of its own, on which an oak hangs: they come one after the other.)
+        const on =
+          '{ "id": "f", "kind": "fern", "at": [20, 0, 20] }, { "id": "o", "kind": "oak", "in": "f", "at": [1, 0, 0] }';
+        const lines = [
+          wood('{ "oak": 2, "fern": 1 }'),
+          second,
+          on,
+          on.replaceAll('"f"', '"f2"').replace('"o"', '"o2"').replace("[20, 0, 20]", "[52, 0, 20]"),
+        ];
         const [forest, its] = [new Forest(), book()];
         const level = await open(forest, lines, its, shipped);
         const known = new Set<string>();
@@ -335,7 +358,7 @@ describe("a tree that is felled", () => {
         const next = await open(fresh, lines, Book.from(its.text, { kinds: KINDS }), shipped);
         await go(next, HERE);
         expect(`${round} ${forest.text}`).toBe(`${round} ${fresh.text}`);
-        expect(`${round} ${forest.there.size + 1} ${level.count}`).toBe(
+        expect(`${round} ${forest.there.size + 2} ${level.count}`).toBe(
           `${round} ${next.count} ${next.count}`,
         );
         level.dispose();
@@ -381,4 +404,121 @@ describe("a tree that is felled", () => {
       expect(`${forest.there.size} ${forest.faults.join()}`).toBe("0 ");
     },
   );
+
+  it("doesn't take one for felled of which only something else is written", async () => {
+    const [forest, its] = [new Forest(), book()];
+    const level = await open(forest, [wood('{ "oak": 1 }')], its, false);
+    await go(level, HERE);
+    const [link, all] = [[...forest.there.keys()][3], forest.there.size];
+    level.dispose();
+    its.set(link, "size", 2.0);
+    const again = await open(forest, [wood('{ "oak": 1 }')], its, false);
+    await go(again, HERE);
+    expect(forest.there.size).toBe(all);
+    again.dispose();
+  });
+
+  it("is found only when it is whole", async () => {
+    const [forest, its] = [new Forest(), book()];
+    const level = await open(forest, [wood('{ "oak": 1 }')], its, false);
+    let half: i64 = 0;
+    for (let n: i64 = 0; n < 1000 && (n === 0 || level.busy); n++) {
+      level.around(HERE, 100.0, SLICE);
+      const links = [...forest.there.keys()];
+      half += links.some((l) => level.find(l) == null) ? 1 : 0;
+    }
+    expect(half).toBeGreaterThan(0);
+    expect([...forest.there.keys()].every((l) => level.find(l) != null)).toBe(true);
+    expect(level.find("w@1,1") == null && level.find("nobody@1,1") == null).toBe(true);
+    level.dispose();
+  });
+
+  it("gives its number back, however often one is felled and grows again", async () => {
+    const [forest, its] = [new Forest(), book()];
+    const level = await open(forest, [wood('{ "oak": 1 }')], its, false);
+    await go(level, HERE);
+    const [all, links] = [forest.there.size as i64, [...forest.there.keys()]];
+    for (let n: i64 = 0; n < 200; n++) {
+      its.remove(links[n % all]);
+      level.around(HERE, 100.0, ALL);
+      its.restore(links[n % all]);
+      level.around(HERE, 100.0, ALL);
+    }
+    expect(`${forest.there.size} ${forest.most}`).toBe(`${all} ${all}`);
+    level.dispose();
+    expect(forest.faults.join()).toBe("");
+  });
+
+  it("comes once where it grows again before the wood has all that it needs", async () => {
+    const forest = new Forest();
+    const plan = await readLevel<Forest>("l", {
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(
+        text([wood('{ "oak": 1 }'), wood('{ "pine": 1 }').replace('"w"', '"p"')]),
+      ),
+    });
+    const its = book();
+    const waiting: (() => void)[] = [];
+    const level = plan.world(forest, {
+      book: its,
+      need: (_) => new Promise((done) => {
+        waiting.push(() => done());
+      }),
+    });
+    level.around(HERE, 100.0, ALL);
+    // (Both woods throw the same places.)
+    const oaks = [...forest.there.keys()];
+    const link = oaks[5].replace("w@", "p@");
+    for (let n: i64 = 0; n < 2; n++) {
+      its.remove(link);
+      level.around(HERE, 100.0, ALL);
+      its.restore(link);
+      level.around(HERE, 100.0, ALL);
+    }
+    waiting.forEach((go) => go());
+    await go(level, HERE);
+    expect(`${forest.there.size} ${forest.there.has(link)} ${forest.faults.join()}`).toBe(
+      `${oaks.length * 2} true `,
+    );
+    level.dispose();
+  });
+
+  it("waits while something that goes with it isn't whole", async () => {
+    // (Ferns are made together for their cell, those with a line and sown ones. An oak hangs on one, and oaks stand once for all cells.)
+    const pair = (
+      n: i64,
+      x: f64,
+    ): string => `{ "id": "f${n}", "kind": "fern", "at": [${x}, 0, 20] }, { "id": "o${n}", "kind": "oak", "in": "f${n}", "at": [1, 0, 0] }`;
+    const [forest, its] = [new Forest(), book()];
+    const level = await open(
+      forest,
+      [wood('{ "fern": 1 }'), pair(1, 20.0), pair(2, 52.0)],
+      its,
+      false,
+    );
+    level.around({ x: 20.0, z: 20.0 }, 5.0, ALL);
+    const beside =
+      [...forest.there.keys()].find((l) => {
+        const n = sownName(l);
+        return n != null && n.x > 17.0 && n.x < 31.0 && n.z > 17.0 && n.z < 31.0;
+      }) ??
+      "";
+    expect(`${forest.there.has("o1")} ${forest.there.has("o2")} ${beside !== ""}`).toBe(
+      "true false true",
+    );
+    level.around({ x: 36.0, z: 20.0 }, 20.0, ALL);
+    // The other pair goes again, and the oaks aren't whole before two slices more.
+    for (let n: i64 = 0; n < 1000 && forest.there.has("o2"); n++) {
+      level.around({ x: 20.0, z: 20.0 }, 5.0, SLICE);
+    }
+    its.remove(beside);
+    for (let n: i64 = 0; n < 1000 && (n === 0 || level.busy); n++) {
+      level.around({ x: 20.0, z: 20.0 }, 5.0, SLICE);
+    }
+    expect(`${forest.there.has(beside)} ${forest.there.has("o1")} ${forest.there.has("o2")}`).toBe(
+      "false true false",
+    );
+    level.dispose();
+    expect(forest.faults.join()).toBe("");
+  });
 });
