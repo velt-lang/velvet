@@ -21,7 +21,7 @@ import {
 } from "../src/lib";
 import { askingNow } from "../src/asking";
 import { refuseForTest } from "../src/card_memory";
-import { lastLook } from "../src/fetching";
+import { lastLook, shortOf } from "../src/fetching";
 import { PagedLevels } from "../src/paged_levels";
 import { hasPool } from "../src/pool";
 import { Canvas } from "./canvas";
@@ -55,6 +55,7 @@ class Drawer implements Files {
   refuses: i64 = 0;
   /** What begins here can never be read. */
   bad: i64 = -1;
+  tries: i64 = 0;
 
   constructor(bytes: u8[]) {
     this.bytes = bytes;
@@ -71,13 +72,14 @@ class Drawer implements Files {
   async read(_name: string, options?: ReadOptions): Promise<u8[]> {
     const at = options?.at ?? 0;
     const length = options?.length ?? (this.bytes.length as i64) - at;
-    if (length === PAGE) {
+    if (length % PAGE === 0) {
       this.reads += 1;
       if (!this.answers) {
         await new Promise<void>((_) => {});
       }
     }
     if (this.bad >= 0 && at === this.bad) {
+      this.tries += 1;
       throw new Error("a bad place");
     }
     if (this.refuses > 0) {
@@ -106,6 +108,19 @@ class Drawer implements Files {
 
 async function drawer(): Promise<Drawer> {
   return new Drawer(fineToPages(await model(), PAGE));
+}
+
+/** A finer ring, of 351 pages. */
+async function large(): Promise<Drawer> {
+  return new Drawer(fineToPages(await prepare(dentedMesh(320)), PAGE));
+}
+
+/** One side of it, for a picture of 120 pixels: some 70 pages, of which the other side needs 55 too. `turn`: so far around it. */
+function across(side: f64, turn: f64 = 0.0): Camera {
+  const at = (far: f64, y: f64): Vec3 => {
+    return vec3(Math.cos(turn) * side * far, y, Math.sin(turn) * side * far);
+  };
+  return new Camera({ position: at(3.5, 0.5), lookAt: at(1.4, 0.0), fov: 0.3, far: 100.0 });
 }
 
 /** (A sun's map is a picture too, and asks for what it shows.) */
@@ -587,10 +602,9 @@ describe("a fine model out of a file", () => {
   it(
     "isn't done while pages lie there that will go, and asks after what moved meanwhile",
     async () => {
-      const files = await drawer();
-      const [left, right] = [vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0)];
-      const views = [from(vec3(-1.6, 0.5, 1.0), left), from(vec3(1.6, 0.5, 1.0), right)];
-      const [canvas, watch] = [new Canvas(160), new Watch()];
+      const files = await large();
+      const views = [across(-1.0), across(1.0)];
+      const [canvas, watch] = [new Canvas(120), new Watch()];
       // Draws only what changed, until it rests.
       const rest = async (world: World, view: Camera): Promise<bool> => {
         const deadline = performance.now() + 40000.0;
@@ -606,9 +620,9 @@ describe("a fine model out of a file", () => {
         }
         return true;
       };
-      // A pool that one side fills; and one with room for all, whose answer is under way while the camera jumps.
+      // A pool with room for either side, not for both; and one with room for all, whose answer is under way while the camera jumps.
       for (const [pool, late] of [
-        [PAGE as f64 * 14.0, false],
+        [PAGE as f64 * 80.0, false],
         [1.0e12, true],
       ] as [f64, bool][]) {
         finePool(pool);
@@ -629,6 +643,7 @@ describe("a fine model out of a file", () => {
           askingNow()!.late = null;
         }
         expect(await rest(world, views[1])).toBe(true);
+        expect(shortOf()).toBe(1.0);
         const settled = canvas.picture(world, views[1]);
         expect(await untilFine(() => canvas.draw(world, views[1]), 30.0)).toBe(true);
         expect(apart(settled, canvas.picture(world, views[1])) <= 2).toBe(true);
@@ -695,17 +710,19 @@ describe("a fine model out of a file", () => {
       files.bad = (geometry.levels as PagedLevels).table!.pageAt(20);
       expect(await untilFine(() => canvas.draw(world, near), 15.0)).toBe(true);
       expect(geometry.broken?.message ?? "").toBe("a bad place");
+      // (That others could be read doesn't count for it.)
+      expect(files.tries).toBe(6);
       expect(pages(geometry) > 10).toBe(true);
       geometry[Symbol.dispose]();
     },
   );
 
   it("holds models with pages of two sizes in one full pool", async () => {
-    const [small, large] = [await drawer(), new Drawer(fineToPages(await model(), PAGE * 2))];
+    const [small, double] = [await drawer(), new Drawer(fineToPages(await model(), PAGE * 2))];
     finePool(PAGE as f64 * 16.0);
     const near = from(vec3(0.0, 0.5, 1.9));
     const canvas = new Canvas(160);
-    const [a, b] = [await Geometry.open(small, "ring"), await Geometry.open(large, "ring")];
+    const [a, b] = [await Geometry.open(small, "ring"), await Geometry.open(double, "ring")];
     const [first, second] = [scene(a), scene(b)];
     expect(await untilFine(() => canvas.draw(first, near), 15.0)).toBe(true);
     expect(pages(a) >= 12).toBe(true);
@@ -717,11 +734,9 @@ describe("a fine model out of a file", () => {
   });
 
   it("comes to rest for each of six cameras that draw by turns", async () => {
-    const geometry = await Geometry.open(await drawer(), "ring");
-    const [world, canvas] = [scene(geometry), new Canvas(48)];
-    const views = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map((a) => {
-      return from(vec3(Math.sin(a) * 2.0, 0.5, Math.cos(a) * 2.0));
-    });
+    const geometry = await Geometry.open(await large(), "ring");
+    const [world, canvas] = [scene(geometry), new Canvas(120)];
+    const views = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map((a) => across(1.0, a));
     const watches = views.map((_) => new Watch());
     const deadline = performance.now() + 40000.0;
     let some = true;
@@ -733,10 +748,10 @@ describe("a fine model out of a file", () => {
           canvas.draw(world, view);
           watches[i].drawn(world, view);
         }
+        await new Promise<void>((done) => {
+          setTimeout(done, 1);
+        });
       }
-      await new Promise<void>((done) => {
-        setTimeout(done, 1);
-      });
     }
     expect(some).toBe(false);
     geometry[Symbol.dispose]();
@@ -745,7 +760,7 @@ describe("a fine model out of a file", () => {
   it(
     "takes no more of the list of what is lacking when the card has no memory for its table",
     async () => {
-      const geometry = await Geometry.open(await drawer(), "ring");
+      const geometry = await Geometry.open(await large(), "ring");
       const [world, canvas, near] = [scene(geometry), new Canvas(32), from(vec3(0.0, 0.05, 1.2))];
       const levels = geometry.levels as PagedLevels;
       while (levels.table === null) {
