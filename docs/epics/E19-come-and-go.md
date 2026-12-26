@@ -1,6 +1,6 @@
 # E19: solid things that come and go in a large level
 
-A plan, with the figures it rests on (`packages/physics/bench/come.velt`). Nothing of it is built yet.
+A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below; nothing of it is built yet.
 
 Good enough is: at 10 m/s no picture is more than 1 ms dearer than the median because something came or went.
 
@@ -57,14 +57,23 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
 
 1. **Tiles without seams.** A height field is told how the ground goes on beyond its rim: one row more on each side, which is not solid and only says which edges are real. So each
    tile is made by itself, the same whoever comes first, and a true cliff at a rim stays one. Without that row all is as today. Goes first: it is a fault.
-2. **What waits.** `World.hold(body)`: it is put to sleep where it is, with its speed kept, nothing wakes it, and `release` lets it go on. One rule for levels: before a cell's ground goes, what lies on it
-   and isn't of that cell is held; when the ground is back it is let go. `World.eachOn(body, …)` says what that is. A game holds what would go to where nothing is yet (`level.holds`).
+2. **What waits.** Two cases, kept apart:
+   - What the *level* put there goes with its cell, and the level's book keeps where it was. It is gone, not held.
+   - What the *game* put there, or somebody carried there, is held where it is: `World.hold(body)` puts it to sleep with its speed kept, nothing wakes it, and `World.release(body)`
+     lets it go on when its ground is back. `World.eachOn(body, …)` says what lies on something.
+
+   To be settled there, each with a test: what hangs together by joints is held as a whole or not at all (a cart and its horse); what is held stands like a wall for whatever touches it;
+   what happens when the game removes or moves it meanwhile; whether two may hold the same body (a count, or one owner); a save made meanwhile. The player is never held by itself: the game asks
+   `level.holds` before it goes on.
 3. **Shapes made aside.** `Shape.meshAside`, `hullAside` and `heightFieldAside`: a promise, on the thread that `velvet-threads` chooses, the same to the last bit. Little code; it is there so that
    everybody does it, and does it right.
-4. **Many at once:** `addStill(shapes, positions, rotations)` and `removeAll(bodies)`, as the levels package has them in columns. For comfort: by the figures a hundred single ones cost 0.2 ms.
+4. **Many at once**, only if the levels package gets simpler by it: `addStill(shapes, positions, rotations)` and `removeAll(bodies)`. By the figures a picture gains nothing: a hundred single ones cost 0.2 ms.
    How many a picture takes is the levels' budget already, so the physics gets no limit of its own.
 
+5. **Smaller meshes.** A mesh takes 209 bytes a triangle, as its corners are kept three times in f64, though they come as f32. Each once, in f32, with indices: if the bits stay the same and a step with bodies
+   on a mesh gets no dearer than 1 to 2 %.
+
 Not now:
-- *Prepared meshes in a file.* Made on another thread 10,000 triangles take 9 ms, and nobody waits for that. A file would save work, not a hitch.
+- *Prepared meshes in a file.* Made on another thread 10,000 triangles take 9 ms, and nobody waits for that. A file would save work, not a hitch. The place for it stays open: a shape comes from a
+  promise, whoever fulfils it.
 - *A million triangles.* It takes 1.5 s and 209 MB. A coarser one for collisions is right, out of the file that `velvet-fine` prepares, if that can give one level by itself.
-  By the way: a mesh takes 209 bytes a triangle, as its corners are kept three times in f64, though they come as f32. Indices and f32 would take about a third with the same bits; what that costs a step has to be measured.
