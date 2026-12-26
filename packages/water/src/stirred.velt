@@ -1,0 +1,170 @@
+// water (internal): `Stirred`, what stirs the ripples: what fell in since the last step, and what is in the water.
+
+import { GpuArray } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+
+/** So many things may be in the water at a time. */
+const THINGS: i64 = 64;
+/** What moved or sank by less since it last counted, in metres, doesn't count yet. */
+const LEAST = 0.002;
+/** Nothing goes deeper than this part of how wide it is: it would throw the water up. */
+const DEEPEST = 0.6;
+
+export class Stirred {
+  /** Presses that one step takes at most. */
+  static readonly MOST: i64 = 160;
+  /** Presses to come, four numbers each: where in metres, how wide, how much the water rises. */
+  readonly #x: f64[] = [];
+  readonly #z: f64[] = [];
+  readonly #wide: f64[] = [];
+  readonly #rise: f64[] = [];
+  /** What is in the water, and as what it counted last. */
+  readonly #id: i64[] = [];
+  readonly #atX: f64[] = [];
+  readonly #atZ: f64[] = [];
+  readonly #radius: f64[] = [];
+  readonly #depth: f64[] = [];
+  readonly #numbers: f32[] = new Array<f32>((Stirred.MOST * 4) as f64).fill(0.0);
+
+  /** How many presses wait. */
+  get count(): i64 {
+    return this.#x.length as i64;
+  }
+
+  /** Nobody saw the presses. What is in the water still is. */
+  clear(): void {
+    this.#x.length = 0;
+    this.#z.length = 0;
+    this.#wide.length = 0;
+    this.#rise.length = 0;
+  }
+
+  press(x: f64, z: f64, radius: f64, depth: f64): void {
+    const most = radius * DEEPEST;
+    this.#push(x, z, radius, -Math.max(Math.min(depth, most), -most));
+  }
+
+  stir(id: i64, x: f64, z: f64, radius: f64, depth: f64): void {
+    let i = this.#id.indexOf(id) as i64;
+    const deep = Math.min(depth, radius * DEEPEST);
+    if (!(deep > 0.0 && radius < Infinity && x - x === 0.0 && z - z === 0.0)) {
+      if (i >= 0) {
+        this.#push(this.#atX[i], this.#atZ[i], this.#radius[i], this.#depth[i]);
+        this.#forget(i);
+      }
+      return;
+    }
+    if (i < 0) {
+      if ((this.#id.length as i64) >= THINGS && !this.#makeRoom(radius * radius * deep)) {
+        return;
+      }
+      i = this.#id.length as i64;
+      this.#id.push(id);
+      this.#atX.push(x);
+      this.#atZ.push(z);
+      this.#radius.push(radius);
+      this.#depth.push(0.0);
+    }
+    const moved = Math.abs(x - this.#atX[i]) + Math.abs(z - this.#atZ[i]);
+    if (moved + Math.abs(deep - this.#depth[i]) + Math.abs(radius - this.#radius[i]) < LEAST) {
+      return;
+    }
+    if (this.#depth[i] > 0.0) {
+      this.#push(this.#atX[i], this.#atZ[i], this.#radius[i], this.#depth[i]);
+    }
+    this.#push(x, z, radius, -deep);
+    this.#atX[i] = x;
+    this.#atZ[i] = z;
+    this.#radius[i] = radius;
+    this.#depth[i] = deep;
+  }
+
+  leave(first: i64, end: i64): void {
+    for (let i = (this.#id.length as i64) - 1; i >= 0; i--) {
+      if (this.#id[i] >= first && this.#id[i] < end) {
+        this.#push(this.#atX[i], this.#atZ[i], this.#radius[i], this.#depth[i]);
+        this.#forget(i);
+      }
+    }
+  }
+
+  /** The least of all goes for one that is as large as `size`, if it is smaller. */
+  #makeRoom(size: f64): bool {
+    let least = Infinity;
+    let at: i64 = -1;
+    for (let i: i64 = 0; i < (this.#id.length as i64); i++) {
+      const has = this.#radius[i] * this.#radius[i] * this.#depth[i];
+      if (has < least) {
+        least = has;
+        at = i;
+      }
+    }
+    if (least >= size) {
+      return false;
+    }
+    this.#forget(at);
+    return true;
+  }
+
+  #forget(i: i64): void {
+    const last = (this.#id.length as i64) - 1;
+    for (const list of [this.#atX, this.#atZ, this.#radius, this.#depth]) {
+      list[i] = list[last];
+      list.length = last as f64;
+    }
+    this.#id[i] = this.#id[last];
+    this.#id.length = last as f64;
+  }
+
+  /** Of too many the weakest is left out. */
+  #push(x: f64, z: f64, wide: f64, rise: f64): void {
+    if (!(wide > 0.0 && wide < Infinity && rise !== 0.0 && x - x === 0.0 && z - z === 0.0)) {
+      return;
+    }
+    if ((this.#x.length as i64) < Stirred.MOST) {
+      this.#x.push(x);
+      this.#z.push(z);
+      this.#wide.push(wide);
+      this.#rise.push(rise);
+      return;
+    }
+    let least = Math.abs(rise);
+    let at: i64 = -1;
+    for (let i: i64 = 0; i < Stirred.MOST; i++) {
+      if (Math.abs(this.#rise[i]) < least) {
+        least = Math.abs(this.#rise[i]);
+        at = i;
+      }
+    }
+    if (at >= 0) {
+      this.#x[at] = x;
+      this.#z[at] = z;
+      this.#wide[at] = wide;
+      this.#rise[at] = rise;
+    }
+  }
+
+  /** Writes them for a grid of `size` metres around `middle`, those that reach into it, and forgets them. Gives how many. */
+  write(into: GpuArray<f32>, middle: Vec3, size: f64, cell: f64): i64 {
+    const half = size * 0.5;
+    let count: i64 = 0;
+    for (let i: i64 = 0; i < (this.#x.length as i64); i++) {
+      const x = this.#x[i] - middle.x + half;
+      const z = this.#z[i] - middle.z + half;
+      // (Narrower than two cells it would fall between them.)
+      const wide = Math.max(this.#wide[i], cell * 2.0);
+      if (x > -wide && z > -wide && x < size + wide && z < size + wide) {
+        this.#numbers[count * 4] = (x / cell) as f32;
+        this.#numbers[count * 4 + 1] = (z / cell) as f32;
+        this.#numbers[count * 4 + 2] = (wide / cell) as f32;
+        this.#numbers[count * 4 + 3] = this.#rise[i] as f32;
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      into.set(this.#numbers);
+    }
+    this.clear();
+    return count;
+  }
+}
