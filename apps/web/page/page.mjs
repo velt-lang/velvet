@@ -1,5 +1,5 @@
-// web: the page: asks for the card, then runs the program on its canvas. `?app` or `?box` is the program; `&copied`: gpu.mjs;
-// `&quiet`: without the line of figures at the bottom.
+// web: the page: asks for the card, then runs the program on its canvas. `?app`, `?plain`, `?cube` or `?box` is the program;
+// `&copied`: gpu.mjs; `&quiet`: without the line of figures at the bottom.
 import { loadVelt } from "./velt_web.mjs";
 import { gpuHost, lending, openDevice } from "./gpu.mjs";
 import { textHost } from "./text.mjs";
@@ -78,14 +78,18 @@ async function run() {
     width: () => canvas.clientWidth,
     height: () => canvas.clientHeight,
     density: () => devicePixelRatio,
+    // (For grow.velt.)
+    things: () => gpu.things,
+    memory: () => memory().buffer.byteLength,
     events,
     cursor: (name) => void (canvas.style.cursor = name),
     drawn(ms) {
       told.times.first ??= since();
       told.drawn += 1;
+      // (The first by itself: it makes what the others use.)
+      if (told.drawn === 1) return void (told.firstTook = ms);
       told.sum += ms;
-      told.longest = told.drawn > 1 ? Math.max(told.longest, ms) : 0;
-      if (told.drawn === 1) told.firstTook = ms;
+      told.longest = Math.max(told.longest, ms);
     },
     async frame() {
       await gpu.painted;
@@ -107,12 +111,16 @@ async function run() {
 /** What card and browser this is, and how long things took: one line at the bottom, anew each second. */
 function figures(size) {
   const line = document.body.appendChild(document.createElement("div"));
+  const others = document.body.appendChild(document.createElement("div"));
+  for (const [name, what] of [["app", "Controls"], ["plain", "Core alone"], ["cube", "3D"], ["box", "Boxes"]]) {
+    others.append(Object.assign(document.createElement("a"), { href: `?${name}`, textContent: what }), " ");
+  }
   const browser = navigator.userAgentData?.brands?.at(-1);
   const name = browser ? `${browser.brand} ${browser.version}` : navigator.userAgent.split(" ").at(-1);
   setInterval(() => {
     const ms = (v) => `${v.toFixed(1)} ms`;
     line.textContent = `${told.card} · ${name} · module ${(size / 1e6).toFixed(2)} MB · first picture ${Math.round(told.times.first ?? 0)} ms after ` +
-      `the page began (its first turn ${ms(told.times.started - told.times.compiled)}) · a picture ${ms(told.sum / Math.max(told.drawn, 1))} (longest ${ms(told.longest)}) of processor, ${told.drawn} drawn · ` +
+      `the page began (its first turn ${ms(told.times.started - told.times.compiled)}) · a picture ${ms(told.sum / Math.max(told.drawn - 1, 1))} (longest ${ms(told.longest)}) of processor, ${told.drawn} drawn · ` +
       `${(told.memory().buffer.byteLength / 1e6).toFixed(1)} MB · ${told.gpu.errors} errors`;
   }, 1000);
 }
