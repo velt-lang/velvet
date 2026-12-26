@@ -1,0 +1,595 @@
+// scene3d (internal): `FineTables`, a fine model on the card, and `Choosing`, which has the card choose its pieces for one look at it.
+// What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
+
+import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
+import { Asked, asked, lacksMemory, perhaps, picturePlanned, Refusal } from "./card_memory";
+import { Plane } from "velvet-math";
+import { CHOOSE, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
+import { Glance, Levels, MOST_BYTES, Runs } from "./levels";
+import { Bound, Seen } from "./seen";
+import { VERTEX } from "./store";
+
+/** An index has 24 bits on every card, and 8 of them are the corner's. */
+export const MOST_CHOSEN: i64 = 65535;
+/** Workgroups that one way of a dispatch may have, and what each does. */
+const WIDE: i64 = 65535;
+const GROUP_SIZE: i64 = 64;
+/** Where in `Choosing.calls` the draw call's numbers begin, in bytes. */
+export const DRAW_AT: i64 = 12;
+/** Plans without a batch until its choice goes. */
+const IDLE: i64 = 60;
+const NOTHING: readonly u32[] = [0, 0, 0, 0];
+/** Where in `Choosing.calls` the numbers of the first two steps' dispatches are, for another try. */
+const [JUDGE_AT, CHOOSE_AT]: [i64, i64] = [32, 44];
+/** Bytes of the indices of a chosen piece. */
+export const PIECE_BYTES: i64 = ROOM * 12;
+const WRITTEN: i32 = BufferUse.Storage | BufferUse.Index | BufferUse.Read;
+/** Bytes of `Job` in the shader, and of a `Piece`, the largest thing that one of its lists is made of. */
+const JOB: i64 = 176;
+const LARGEST: f64 = 48.0;
+
+/** A buffer for these numbers. */
+function holding(numbers: readonly u32[], called: string): Asked {
+  const size = Math.max(numbers.length * 4.0, LARGEST) as i64;
+  return { size, use: BufferUse.Storage, called };
+}
+
+/** What the choice reads of a model, and the corners that its pieces are drawn with: the same for all who look at it. */
+export class FineTables {
+  readonly groups: Buffer;
+  readonly pieces: Buffer;
+  readonly triangles: Buffer;
+  readonly vertices: Buffer;
+  readonly groupCount: i64;
+  readonly pieceCount: i64;
+  readonly device: i32;
+  /** Disposed: whoever still has it lets go of it. */
+  gone: bool = false;
+  readonly #corners: Map<Pipeline, Bindings> = new Map<Pipeline, Bindings>();
+
+  /** `packed`: the source's corners as shaders read them. Here each piece has its own, one after another. */
+  constructor(levels: Levels, packed: readonly u32[], device: i32) {
+    const [groups, pieces] = [levels.groupTable(), levels.pieceTable()];
+    const triangles = levels.triangleTable();
+    const vertices: u32[] = [];
+    for (const c of levels.own) {
+      const at = (c as i64) * VERTEX;
+      for (let k = at; k < at + VERTEX; k++) {
+        vertices.push(packed[k]);
+      }
+    }
+    this.device = device;
+    this.groupCount = levels.groups;
+    this.pieceCount = (pieces.length as i64) / PIECE;
+    const made = asked([
+      holding(groups, "scene3d/fine groups"),
+      holding(pieces, "scene3d/fine pieces"),
+      holding(triangles, "scene3d/fine triangles"),
+      holding(vertices, "scene3d/fine corners"),
+    ]);
+    [this.groups, this.pieces, this.triangles, this.vertices] = [
+      made[0],
+      made[1],
+      made[2],
+      made[3],
+    ];
+    this.groups.writeU32(groups);
+    this.pieces.writeU32(pieces);
+    this.triangles.writeU32(triangles);
+    this.vertices.writeU32(vertices);
+  }
+
+  /** Its corners for the `vertices` of a pipeline's shader. */
+  corners(p: Pipeline): Bindings {
+    const have = this.#corners.get(p);
+    if (have !== undefined) {
+      return have;
+    }
+    const made = p.bind(1, [this.vertices]);
+    this.#corners.set(p, made);
+    return made;
+  }
+
+  dispose(): void {
+    this.gone = true;
+    for (const b of this.#corners.values()) {
+      b.dispose();
+    }
+    this.#corners.clear();
+    this.groups.dispose();
+    this.pieces.dispose();
+    this.triangles.dispose();
+    this.vertices.dispose();
+  }
+}
+
+/**
+ * The index buffer that the card writes, for all kinds of draw call in a pass one after another. It is large, and written anew for
+ * each pass right before it: so all cameras and maps have the same one.
+ */
+let written: Buffer | null = null;
+let writtenOn: i32 = -1;
+/** How many `Choosing` there are: with the last one it goes. */
+let choosings: i64 = 0;
+
+/** Of the index buffer, and of what a `Choosing` has. (A model's tables have their own: `Levels`.) */
+const refusal: Refusal = new Refusal();
+
+/**
+ * With room for so many pieces, and for half as many again if that is no more than `limit`: or it would be made anew in each picture
+ * while more and more comes into sight. When the card has no memory for that, for as many as asked for; or else for as many as
+ * before, or null.
+ */
+function indicesFor(pieces: i64, limit: i64): Buffer | null {
+  const device = gpuGeneration();
+  const before = roomNow();
+  if (before >= pieces) {
+    return written;
+  }
+  const more = pieces + pieces / 2;
+  // (What is recorded with the old one keeps it.)
+  forget();
+  for (const n of [more < limit ? more : limit, pieces, before]) {
+    const made = n > 0 ? perhaps(n * PIECE_BYTES, WRITTEN, "scene3d/fine indices") : null;
+    if (made !== null) {
+      [written, writtenOn] = [made, device];
+      break;
+    }
+  }
+  if (roomNow() < pieces) {
+    refusal.note();
+  }
+  return written;
+}
+
+/** For how many pieces the index buffer has room as it is. */
+function roomNow(): i64 {
+  return written !== null && writtenOn === gpuGeneration() ? written!.size / PIECE_BYTES : 0;
+}
+
+function forget(): void {
+  written?.dispose();
+  written = null;
+}
+
+/** One look's choice of one model's pieces, picture after picture. */
+export class Choosing {
+  /** Four numbers for each chosen piece: its object, its first corner, its first triangle, how many. */
+  readonly chosen: Buffer;
+  /** Where its indices go: the buffer, how many pieces of others come before, and for how many of its own there is room. */
+  #indices: Buffer | null = null;
+  #base: i64 = 0;
+  #room: i64 = 0;
+  #fresh: bool = false;
+  /** Three numbers for a dispatch, then from byte `DRAW_AT` on the five of the draw call. */
+  readonly calls: Buffer;
+  readonly count: Buffer;
+  /** What its draw calls bind in group 0: in the picture, or in the map, */
+  readonly bound: Bound = new Bound();
+  /** and in the pass before the picture that draws only depths. (A `Bound` for each, as one keeps what goes with one epoch.) */
+  readonly deep: Bound = new Bound();
+  readonly tables: FineTables;
+  /** The last plan that had it (`Choosings`). */
+  used: i64 = 0;
+  /** Placed, and not run since. */
+  #due: bool = false;
+  readonly #job: Buffer;
+  readonly #fine: Buffer;
+  readonly #coarser: Buffer;
+  readonly #numbers: f32[] = new Array<f32>(32).fill(0.0);
+  readonly #counts: u32[] = new Array<u32>(12).fill(0);
+  /** (Kept: to look them up by their texts takes memory.) */
+  readonly #steps: Steps = steps();
+  #pass: ComputePass | null = null;
+  /** What the four steps bind, one list each, for the buffers they were made for. */
+  #judge: Bindings[] = [];
+  #choose: Bindings[] = [];
+  #tell: Bindings[] = [];
+  #write: Bindings[] = [];
+  #boundTo: i64 = -1;
+  #wrote: Buffer | null = null;
+
+  /** For up to `objects` of a model, and `most` pieces of all of them. */
+  constructor(tables: FineTables, objects: i64, most: i64) {
+    const { Storage, Indirect, Uniform, Read } = BufferUse;
+    this.tables = tables;
+    const list = Math.max((most as f64) * 16.0, LARGEST) as i64;
+    const judged = objects * (tables.groupCount + 1) * 4;
+    const made = asked([
+      { size: list, use: Storage | Read, called: "scene3d/fine chosen" },
+      { size: 56, use: Storage | Indirect | Read, called: "scene3d/fine calls" },
+      { size: 16, use: Storage | Read, called: "scene3d/fine count" },
+      { size: JOB, use: Uniform, called: "scene3d/fine job" },
+      { size: judged, use: Storage, called: "scene3d/fine judged" },
+      { size: 4, use: Storage, called: "scene3d/fine coarser" },
+    ]);
+    [this.chosen, this.calls, this.count] = [made[0], made[1], made[2]];
+    [this.#job, this.#fine, this.#coarser] = [made[3], made[4], made[5]];
+    choosings += 1;
+  }
+
+  /** The buffer its indices are in, after `place`. */
+  get indices(): Buffer {
+    return this.#indices!;
+  }
+
+  /** Where its part of the index buffer ends, in pieces. */
+  get end(): i64 {
+    return this.#base + this.#room;
+  }
+
+  /** Its part of the index buffer for the pass that is planned. `fresh`: it begins as fine as is asked, whatever the last pass took. */
+  place(indices: Buffer, base: i64, room: i64, fresh: bool = false): void {
+    this.#fresh = fresh;
+    [this.#indices, this.#base, this.#room] = [indices, base, room];
+    this.#due = true;
+  }
+
+  /** Whether so many pieces fit into its list. */
+  lists(pieces: i64): bool {
+    return this.chosen.size >= pieces * 16;
+  }
+
+  /** Whether it has room for as many objects. */
+  holds(objects: i64): bool {
+    return this.#fine.size >= objects * (this.tables.groupCount + 1) * 4;
+  }
+
+  /**
+   * Records the choice of what `by` sees of the `count` objects from `first` on in `seen`, all of one model: before the pass that
+   * draws. `reach`: how far their material may move corners; `epoch`: another number when `objects` is another. Once for a plan:
+   * all passes that draw it have the same pieces, and the numbers that it begins with are written before the first of them.
+   */
+  run(
+    objects: Buffer,
+    epoch: i64,
+    seen: Seen,
+    first: i64,
+    count: i64,
+    reach: f64,
+    by: Glance,
+  ): void {
+    if (!this.#due) {
+      return;
+    }
+    this.#due = false;
+    const { tables } = this;
+    this.#send(first, count, reach, by);
+    this.count.writeU32(NOTHING);
+    const { judge, choose, tell, write } = this.#steps;
+    // Both only grow.
+    if (this.#boundTo !== epoch + seen.epoch || this.#wrote !== this.#indices) {
+      this.#unbind();
+      const [job, fine, list, count] = [this.#job, this.#fine, seen.buffer, this.count];
+      this.#judge.push(
+        judge.bind(0, [job, objects, list, tables.groups, fine, this.#coarser, count]),
+      );
+      this.#choose.push(
+        choose.bind(0, [job, objects, list, tables.pieces, fine, this.chosen, this.count]),
+      );
+      this.#tell.push(tell.bind(0, [job, this.count, this.calls, this.#coarser]));
+      this.#write.push(write.bind(0, [job, this.chosen, tables.triangles, this.indices]));
+      [this.#boundTo, this.#wrote] = [epoch + seen.epoch, this.#indices];
+    }
+    const pass = this.#pass ?? new ComputePass("scene3d/fine");
+    if (this.#pass !== null) {
+      pass.again("scene3d/fine");
+    }
+    this.#pass = pass;
+    over(pass, judge, this.#judge, count * tables.groupCount);
+    over(pass, choose, this.#choose, count * tables.pieceCount);
+    pass.run(tell, this.#tell, 1);
+    for (let i: i64 = 1; i < TRIES; i++) {
+      pass.runIndirect(judge, this.#judge, this.calls, JUDGE_AT);
+      pass.runIndirect(choose, this.#choose, this.calls, CHOOSE_AT);
+      pass.run(tell, this.#tell, 1);
+    }
+    pass.runIndirect(write, this.#write, this.calls);
+    pass.end();
+  }
+
+  #send(first: i64, count: i64, reach: f64, by: Glance): void {
+    const d = this.#numbers;
+    const { left, right, bottom, top, near, far } = by.frustum;
+    plane(d, 0, left);
+    plane(d, 4, right);
+    plane(d, 8, bottom);
+    plane(d, 12, top);
+    plane(d, 16, near);
+    plane(d, 20, far);
+    d[24] = by.eye.x as f32;
+    d[25] = by.eye.y as f32;
+    d[26] = by.eye.z as f32;
+    d[27] = by.perspective ? 1.0 : 0.0;
+    d[28] = by.pixels as f32;
+    d[29] = by.near as f32;
+    d[30] = by.error as f32;
+    d[31] = reach as f32;
+    this.#job.writePart(d, 0, 32);
+    const n = this.#counts;
+    n[0] = count as u32;
+    n[1] = first as u32;
+    n[2] = this.tables.groupCount as u32;
+    n[3] = this.tables.pieceCount as u32;
+    n[4] = this.#room as u32;
+    n[5] = WIDE as u32;
+    n[6] = this.#base as u32;
+    n[7] = this.#fresh ? 1 : 0;
+    const [judged, chosen] = [
+      groupsFor(count * this.tables.groupCount),
+      groupsFor(count * this.tables.pieceCount),
+    ];
+    n[8] = inRow(judged) as u32;
+    n[9] = rowsOf(judged) as u32;
+    n[10] = inRow(chosen) as u32;
+    n[11] = rowsOf(chosen) as u32;
+    this.#job.writeU32(n, 128);
+  }
+
+  #unbind(): void {
+    for (const list of [this.#judge, this.#choose, this.#tell, this.#write]) {
+      for (const b of list) {
+        b.dispose();
+      }
+      list.length = 0;
+    }
+  }
+
+  dispose(): void {
+    this.#unbind();
+    this.bound.dispose();
+    this.deep.dispose();
+    for (const b of [this.chosen, this.calls, this.count, this.#job, this.#fine, this.#coarser]) {
+      b.dispose();
+    }
+    choosings -= 1;
+    if (choosings === 0) {
+      forget();
+    }
+  }
+}
+
+/**
+ * The number of a draw call of what isn't seen through: batch `b`, and whether it is what a mirror cuts (`DrawList.cut`). There is one
+ * at most for each in a list, but two for a batch.
+ */
+export function callOf(b: i32, cut: bool): i32 {
+  return b * 2 + (cut ? 1 : 0);
+}
+
+/** Something to be drawn: `count` objects of draw call `call` (`callOf`), whose model has these `tables`. */
+export type Wanted = { call: i32; count: i64; tables: FineTables | null; least: i64; most: i64 };
+
+/** Which part of what they can use the first `n` of `wanted` get. */
+function partOf(wanted: readonly Wanted[], n: i64, limit: i64): f64 {
+  let sum = 0.0;
+  for (let i: i64 = 0; i < n; i++) {
+    sum += wanted[i].most as f64;
+  }
+  return Math.min(1.0, limit as f64 / Math.max(sum, 1.0));
+}
+
+/** The choices of one camera, or of one map: one for each kind of draw call with a fine model. */
+export class Choosings {
+  /** By their draw calls, in no order. (Lists, as going through a map takes memory.) */
+  readonly #calls: i32[] = [];
+  readonly #all: Choosing[] = [];
+  /** The same for what the processor chose. */
+  readonly #runCalls: i32[] = [];
+  readonly #runs: Runs[] = [];
+  #plan: i64 = 0;
+  readonly #still: bool;
+
+  /** `still`: what is drawn with them may stay as it is for long, so none of it is coarser for what was there before. */
+  constructor(still: bool = false) {
+    this.#still = still;
+  }
+
+  /** Another picture or map is planned, all passes of it. Those that weren't used for long go, and those whose model is disposed. */
+  begin(): void {
+    this.#plan += 1;
+    if (!this.#still) {
+      picturePlanned();
+    }
+    for (let i = (this.#all.length as i64) - 1; i >= 0; i--) {
+      if (this.#all[i].tables.gone || this.#all[i].used + IDLE < this.#plan) {
+        this.#all[i].dispose();
+        this.#all.splice(i, 1);
+        this.#calls.splice(i, 1);
+      }
+    }
+    for (let i = (this.#runs.length as i64) - 1; i >= 0; i--) {
+      if (this.#runs[i].used + IDLE < this.#plan) {
+        this.#runs.splice(i, 1);
+        this.#runCalls.splice(i, 1);
+      }
+    }
+  }
+
+  /**
+   * What the processor chose for draw call `call` in what is planned: once for all passes that draw it. `Runs.fresh`: nothing yet, and it
+   * is the caller's to fill.
+   */
+  runsOf(call: i32): Runs {
+    let i: i64 = 0;
+    while (i < (this.#runs.length as i64) && this.#runCalls[i] !== call) {
+      i += 1;
+    }
+    if (i === (this.#runs.length as i64)) {
+      this.#runCalls.push(call);
+      this.#runs.push(new Runs());
+    }
+    const runs = this.#runs[i];
+    if (runs.used !== this.#plan) {
+      runs.clear();
+      runs.used = this.#plan;
+    }
+    return runs;
+  }
+
+  /**
+   * Parts an index buffer for `limit` pieces among the first `n` of `wanted`: each gets as many as it can use, or its share, and at
+   * least what its coarsest pieces take. Who gets none, as there isn't that much, or as the card has no memory for it, has no
+   * `at` in this pass: the processor chooses for it.
+   */
+  share(wanted: readonly Wanted[], n: i64, most: i64): void {
+    // (Not asked for again in each picture when there was none.)
+    const limit = refusal.holds && roomNow() < most ? roomNow() : most;
+    const base = this.#sum(wanted, n, limit);
+    const indices = base === 0 ? null : indicesFor(base, limit);
+    if (indices !== null) {
+      this.#place(wanted, n, indices, roomNow() < base ? roomNow() : limit);
+    }
+  }
+
+  /** How much of `limit` they get together. */
+  #sum(wanted: readonly Wanted[], n: i64, limit: i64): i64 {
+    const part = partOf(wanted, n, limit);
+    let base: i64 = 0;
+    for (let i: i64 = 0; i < n; i++) {
+      base += this.#roomOf(wanted[i], part, limit - base);
+    }
+    return base;
+  }
+
+  #place(wanted: readonly Wanted[], n: i64, indices: Buffer, limit: i64): void {
+    const part = partOf(wanted, n, limit);
+    let base: i64 = 0;
+    for (let i: i64 = 0; i < n; i++) {
+      const w = wanted[i];
+      const room = this.#roomOf(w, part, limit - base);
+      const c = room > 0 ? this.#of(w, w.tables!) : null;
+      if (c !== null) {
+        c.place(indices, base, room, this.#still || (room >= w.most && w.most < MOST_CHOSEN));
+        c.used = this.#plan;
+        base += room;
+      }
+    }
+  }
+
+  #roomOf(w: Wanted, part: f64, left: i64): i64 {
+    const share = Math.max(Math.floor(w.most as f64 * part), w.least as f64) as i64;
+    return w.least > left ? 0 : share < left ? share : left;
+  }
+
+  /** That of draw call `call` for what is planned; null: the processor chooses. */
+  at(call: i32): Choosing | null {
+    for (let i: i64 = 0; i < (this.#calls.length as i64); i++) {
+      if (this.#calls[i] === call) {
+        return this.#all[i].used === this.#plan ? this.#all[i] : null;
+      }
+    }
+    return null;
+  }
+
+  #of(w: Wanted, tables: FineTables): Choosing | null {
+    const { call, count, most } = w;
+    let i: i64 = 0;
+    while (i < (this.#calls.length as i64) && this.#calls[i] !== call) {
+      i += 1;
+    }
+    const some = i < (this.#calls.length as i64);
+    if (some) {
+      const have = this.#all[i];
+      if (have.tables === tables && have.holds(count) && have.lists(most)) {
+        return have;
+      }
+    }
+    if (refusal.holds) {
+      return null;
+    }
+    // Twice as many as now where there were fewer, so that it isn't made anew for each one more; but no more than a binding holds.
+    const holds = MOST_BYTES / 4 / (tables.groupCount + 1);
+    const objects = some && count * 2 <= holds ? count * 2 : count;
+    const lists = some && most * 2 <= MOST_CHOSEN ? most * 2 : most;
+    let made: Choosing;
+    try {
+      made = new Choosing(tables, objects, lists);
+    } catch (e) {
+      if (!lacksMemory(e)) {
+        throw e;
+      }
+      refusal.note();
+      return null;
+    }
+    if (some) {
+      this.#all[i].dispose();
+      this.#all[i] = made;
+    } else {
+      this.#calls.push(call);
+      this.#all.push(made);
+    }
+    return made;
+  }
+
+  dispose(): void {
+    for (const c of this.#all) {
+      c.dispose();
+    }
+    this.#all.length = 0;
+    this.#calls.length = 0;
+    this.#runs.length = 0;
+    this.#runCalls.length = 0;
+  }
+}
+
+type Steps = {
+  readonly judge: Pipeline;
+  readonly choose: Pipeline;
+  readonly tell: Pipeline;
+  readonly write: Pipeline;
+};
+
+function steps(): Steps {
+  const made = ([text, name]: [string, string]) => Pipeline.compute(
+    text,
+    "main",
+    `scene3d/fine ${name}`,
+  );
+  return {
+    judge: made(TEXTS[0]),
+    choose: made(TEXTS[1]),
+    tell: made(TEXTS[2]),
+    write: made(TEXTS[3]),
+  };
+}
+
+const TEXTS: readonly [string, string][] = [
+  [JUDGE, "judge"],
+  [CHOOSE, "choose"],
+  [TELL, "tell"],
+  [WRITE, "write"],
+];
+
+/** Has the pipelines made beside the thread, so that the first picture isn't late. */
+export function prepareChoosing(): Promise<Pipeline>[] {
+  return TEXTS.map(([text, name]) => Pipeline.computeAsync(text, "main", `scene3d/fine ${name}`));
+}
+
+/** Workgroups for `n` things; and how they go into rows, as one way of a dispatch has `WIDE` at the most. */
+function groupsFor(n: i64): i64 {
+  return (n + GROUP_SIZE - 1) / GROUP_SIZE;
+}
+
+function inRow(all: i64): i64 {
+  return all < WIDE ? all : WIDE;
+}
+
+function rowsOf(all: i64): i64 {
+  return (all + WIDE - 1) / WIDE;
+}
+
+/** Runs `p` for `n` things. */
+function over(pass: ComputePass, p: Pipeline, b: Bindings[], n: i64): void {
+  const all = groupsFor(n);
+  if (all > 0) {
+    pass.run(p, b, inRow(all) as i32, rowsOf(all) as i32);
+  }
+}
+
+function plane(d: f32[], at: i64, p: Plane): void {
+  d[at] = p.normal.x as f32;
+  d[at + 1] = p.normal.y as f32;
+  d[at + 2] = p.normal.z as f32;
+  d[at + 3] = p.offset as f32;
+}

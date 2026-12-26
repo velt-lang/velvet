@@ -27,8 +27,9 @@ void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_in
 }
 void vgpu_pass_draw_indexed_indirect(vgpu_buffer *b, int64_t offset) {
   vgpu_opened o = vgpu_now();
+  if (!o.pass) return;
   WGPUBuffer buffer = vgpu_good(b);
-  if (o.pass && buffer) o.w->RenderPassEncoderDrawIndexedIndirect(o.pass, buffer, (uint64_t)offset);
+  if (buffer) o.w->RenderPassEncoderDrawIndexedIndirect(o.pass, buffer, (uint64_t)offset);
 }
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z) {
   vgpu_opened o = vgpu_now();
@@ -36,6 +37,7 @@ void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z) {
 }
 void vgpu_compute_dispatch_indirect(vgpu_buffer *b, int64_t offset) {
   vgpu_opened o = vgpu_now();
+  if (!o.compute) return;
   WGPUBuffer buffer = vgpu_good(b);
-  if (o.compute && buffer) o.w->ComputePassEncoderDispatchWorkgroupsIndirect(o.compute, buffer, (uint64_t)offset);
+  if (buffer) o.w->ComputePassEncoderDispatchWorkgroupsIndirect(o.compute, buffer, (uint64_t)offset);
 }
