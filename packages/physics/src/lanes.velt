@@ -1,0 +1,272 @@
+// physics (internal): `Lanes`, shares a step's groups of bodies out over several threads.
+
+import { Contacts } from "./contacts";
+import { Groups } from "./groups";
+import { Helpers } from "./helpers";
+import { Joints } from "./joints";
+import { Lane } from "./lane";
+import { pushes, Rows, Softs } from "./rows";
+import { DYNAMIC, Store } from "./store";
+
+/** Work that others could take, in points that push: with less, one thread is done before they have woken up. */
+const LEAST: i64 = 1000;
+
+/** And with less of it than one part in so many: a large heap with a few things beside it. */
+const PART: i64 = 8;
+
+/** Where it wasn't worth it, it is looked at again after so many steps: to look costs a step 1 to 2 %. */
+const SKIPS: i64 = 20;
+
+/** So many lanes for each thread: more than one, so that a slow thread holds nobody up for long. */
+const EACH: i64 = 3;
+
+/** What a patch and a body cost beside the points, as points. */
+const PATCH: i64 = 2;
+
+/** No lane: the step's own rows. And none yet. */
+export const OWN: i32 = -1;
+const NEW: i32 = -2;
+
+export class Lanes {
+  readonly groups: Groups = new Groups();
+  /** Those in use, by their numbers, and those that aren't. */
+  readonly all: Lane[] = [];
+  readonly #spare: Lane[] = [];
+  #helpers: Helpers | null = null;
+  /** So many threads take part at most. */
+  readonly #threads: i64;
+  readonly #count: i64;
+  #skips: i64 = 0;
+  /** By a body's row: its lane, and which it is there. */
+  readonly #lane: i32[] = [];
+  readonly #local: i32[] = [];
+  /** By a body's row: what its contacts cost; for the one that stands for a group what all of it costs, and its lane. */
+  readonly #cost: i64[] = [];
+  readonly #where: i32[] = [];
+  /** The rows of what is moved by hand: each lane has them. */
+  readonly #byHand: i32[] = [];
+  /** By a patch, in the order of a step on one thread: its lane. */
+  readonly #order: i32[] = [];
+
+  /** `each`: so many lanes for each of the `threads`. */
+  constructor(threads: i64, each: i64 = EACH) {
+    this.#threads = threads;
+    this.#count = threads > 1 ? threads * each : 1;
+  }
+
+  /**
+   * Finds the groups and gives each a lane; false when that isn't worth it. What hangs on joints stays with `own`, the rows of all bodies.
+   */
+  split(s: Store, contacts: Contacts, joints: Joints, own: Rows): bool {
+    // (A look at the number of pairs is all that a small world pays.)
+    const small = (contacts.active.length as i64) * 6 < LEAST;
+    if (small) {
+      return false;
+    }
+    if (this.#skips > 0) {
+      this.#skips -= 1;
+      return false;
+    }
+    this.#skips = SKIPS;
+    if (!this.#gather(s, contacts, joints, own)) {
+      return false;
+    }
+    let [all, largest]: [i64, i64] = [0, 0];
+    for (let i: i64 = 1; i < (this.#cost.length as i64); i++) {
+      if (this.#where[i] === NEW && this.groups.top(i as i32) === (i as i32)) {
+        all += this.#cost[i];
+        largest = this.#cost[i] > largest ? this.#cost[i] : largest;
+      }
+    }
+    const others = all - (joints.any ? 0 : largest);
+    if (others < LEAST || others * PART < all || this.#others().count === 0) {
+      return false;
+    }
+    this.#skips = 0;
+    this.#share(own, all / this.#count);
+    return true;
+  }
+
+  /** Which bodies hang together, and what each group costs; false when some can't be told apart. */
+  #gather(s: Store, contacts: Contacts, joints: Joints, own: Rows): bool {
+    const [groups, cost, where, light] = [this.groups, this.#cost, this.#where, own.light];
+    const count = light.length as i64;
+    groups.begin(count);
+    cost.length = 0;
+    where.length = 0;
+    for (let i: i64 = 0; i < count; i++) {
+      cost.push(1);
+      where.push(NEW);
+      if (i > 0 && light[i] === 0.0 && s.kind[s.awake[i - 1]] === DYNAMIC) {
+        // So heavy that no push moves it, and yet it may turn: it would be in several groups.
+        return false;
+      }
+    }
+    for (const k of contacts.active) {
+      if (pushes(contacts, k)) {
+        const [a, b] = [rowOf(s, contacts.a[k]), rowOf(s, contacts.b[k])];
+        if (light[a] > 0.0 && light[b] > 0.0) {
+          groups.join(a, b);
+        }
+        cost[light[a] > 0.0 ? a : b] += PATCH + (contacts.points[contacts.patch[k]] as i64);
+      }
+    }
+    joints.join(groups, light);
+    for (let i: i64 = 1; i < count; i++) {
+      const top = groups.top(i as i32);
+      if (top !== (i as i32)) {
+        cost[top] += cost[i];
+      }
+      if (light[i] === 0.0) {
+        where[i] = OWN;
+      }
+    }
+    joints.stay(groups, light, where, OWN);
+    return true;
+  }
+
+  #share(own: Rows, most: i64): void {
+    while (this.all.length > 0) {
+      const lane = this.all.pop();
+      if (lane !== undefined) {
+        this.#spare.push(lane);
+      }
+    }
+    this.#lane.length = 0;
+    this.#local.length = 0;
+    this.#order.length = 0;
+    this.#byHand.length = 0;
+    const count = own.light.length as i64;
+    for (let i: i64 = 0; i < count; i++) {
+      const still = i > 0 && own.light[i] === 0.0;
+      this.#lane.push(OWN);
+      this.#local.push(still ? (this.#byHand.length + 1) as i32 : 0);
+      if (still) {
+        this.#byHand.push(i as i32);
+      }
+    }
+    let has: i64 = 0;
+    for (let i: i64 = 1; i < count; i++) {
+      const top = this.groups.top(i as i32);
+      if (this.#where[top] === OWN) {
+        continue;
+      }
+      if (this.#where[top] === NEW) {
+        if (this.all.length === 0 || has > 0 && has + this.#cost[top] > most) {
+          this.#open(own);
+          has = 0;
+        }
+        has += this.#cost[top];
+        this.all[this.all.length - 1].cost = has;
+        this.#where[top] = (this.all.length - 1) as i32;
+      }
+      const lane = this.all[this.#where[top]];
+      this.#lane[i] = this.#where[top];
+      this.#local[i] = lane.names.length as i32;
+      lane.take(own, i as i32);
+    }
+  }
+
+  /** One lane more, with what stands and what is moved by hand. */
+  #open(own: Rows): void {
+    const lane = this.#spare.pop() ?? new Lane();
+    lane.begin(this.all.length as i64);
+    lane.take(own, 0);
+    for (const i of this.#byHand) {
+      lane.take(own, i);
+    }
+    this.all.push(lane);
+  }
+
+  /** Makes the rows of contact `k`, whose bodies have the rows `a` and `b`, where they belong. */
+  touch(
+    s: Store,
+    contacts: Contacts,
+    own: Rows,
+    k: i32,
+    a: i32,
+    b: i32,
+    softs: Softs,
+    scale: f64,
+  ): void {
+    const at = this.#lane[own.light[a] > 0.0 ? a : b];
+    const rows = at === OWN ? own : this.all[at].rows;
+    const [p, q] = at === OWN ? [a, b] : [this.#local[a], this.#local[b]];
+    const before = rows.rows.length;
+    rows.touch(s, contacts, k, p, q, softs, scale);
+    for (let i = before; i < rows.rows.length; i++) {
+      this.#order.push(at);
+    }
+  }
+
+  /** Made when they are worth it for the first time: a small world never has any. */
+  #others(): Helpers {
+    const has = this.#helpers;
+    if (has !== null) {
+      return has;
+    }
+    const made = new Helpers(this.#threads - 1);
+    this.#helpers = made;
+    return made;
+  }
+
+  /**
+   * Has other threads begin with the lanes. `keeps`: the largest is kept for the one that calls, as its numbers were written here just
+   * now, and it is what all others would be waited for.
+   */
+  start(keeps: bool, h: f64, steps: i64): void {
+    for (const lane of this.all) {
+      lane.h = h;
+      lane.steps = steps;
+    }
+    let own: Lane | undefined = undefined;
+    if (keeps) {
+      let largest: i64 = 0;
+      for (let i: i64 = 1; i < (this.all.length as i64); i++) {
+        largest = this.all[i].cost > this.all[largest].cost ? i : largest;
+      }
+      const last = this.all.length - 1;
+      [this.all[largest], this.all[last]] = [this.all[last], this.all[largest]];
+      own = this.all.pop();
+    }
+    this.#others().start(this.all);
+    if (own !== undefined) {
+      own.tryRun();
+      this.all.push(own);
+    }
+  }
+
+  /** Goes through those that are left, waits for the others, and brings what the bodies do then to `own`. */
+  finish(own: Rows): void {
+    this.#others().finish(this.all);
+    // Each to its place again.
+    for (let i: i64 = 0; i < (this.all.length as i64); i++) {
+      while (this.all[i].id !== i) {
+        const at = this.all[i].id;
+        [this.all[i], this.all[at]] = [this.all[at], this.all[i]];
+      }
+    }
+    for (const lane of this.all) {
+      if (lane.fault !== "") {
+        throw new Error(lane.fault);
+      }
+    }
+    for (const lane of this.all) {
+      // What is moved by hand goes on alike in all of them: one says it.
+      lane.giveBack(own, lane.id === 0 ? 1 : (this.#byHand.length as i64) + 1);
+    }
+  }
+
+  /** How many patches there are, and the lane of each; -1 for the step's own rows. */
+  get patches(): i64 {
+    return this.#order.length as i64;
+  }
+
+  laneOf(patch: i64): i32 {
+    return this.#order[patch];
+  }
+}
+
+function rowOf(s: Store, collider: i32): i32 {
+  return s.slot[s.body[collider]] + 1;
+}

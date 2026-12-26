@@ -1,0 +1,115 @@
+// physics (internal): `Helpers`, other threads that take part in a step of one world.
+
+import { Lane } from "./lane";
+import { helperThreads } from "velvet-threads";
+import { Backoff, Channel, channel } from "velt/sync";
+
+/** Whoever waits for a lane looks for it after a moment, then after twice that, up to so many: a few microseconds. Then it rests. */
+const LOOKS: i64 = 1024;
+
+/** What a helper is told when there is work. */
+struct Call {
+  readonly todo: Channel<Lane>;
+  readonly back: Channel<Lane>;
+}
+
+/**
+ * A lane goes to whoever takes it, and comes back: it is moved, never copied, so nothing is seen by two threads. The caller takes
+ * lanes as well, all that no helper has begun: it never waits for a thread that is busy with something else, and where no helper
+ * ever comes it does all by itself. A helper that comes too late finds nothing, or lanes of a later step, which are as good.
+ *
+ * They are tasks that sleep until they are called, and end when this goes with its world. (They mustn't look at anything of a
+ * module: who does that holds up the whole program until its next `await`.)
+ */
+export class Helpers {
+  readonly #most: i64;
+  readonly #calls: Channel<Call>;
+  readonly #todo: Channel<Lane> = channel<Lane>();
+  readonly #back: Channel<Lane> = channel<Lane>();
+  /** Lets another thread have this core. (It spins itself for the first few times. One for all steps: each would take memory.) */
+  readonly #rests: Backoff = Backoff.create();
+  /** So many lanes are away. */
+  #out: i64 = 0;
+  /** How many there are. They may all be busy. */
+  readonly count: i64;
+
+  constructor(most: i64) {
+    this.#most = most;
+    const threads = helperThreads(most);
+    this.count = threads.length as i64;
+    this.#calls = channel<Call>(this.count > 0 ? this.count : 1);
+    for (const worker of threads) {
+      spawn(helps(this.#calls), { worker });
+    }
+  }
+
+  /** Calls them for `lanes`, which are gone from there until `finish`. */
+  start(lanes: Lane[]): void {
+    this.#out = lanes.length as i64;
+    while (lanes.length > 0) {
+      const lane = lanes.pop();
+      if (lane !== undefined) {
+        const _ = this.#todo.trySend(lane);
+      }
+    }
+    for (let i: i64 = 0; i < this.count && i < this.#out; i++) {
+      // (Full: they haven't come to the last one yet.)
+      const _ = this.#calls.trySend({ todo: this.#todo, back: this.#back });
+    }
+  }
+
+  /** Does what no helper has begun, waits for what they have, and puts all into `lanes`, in another order. */
+  finish(lanes: Lane[]): void {
+    const count = (lanes.length as i64) + this.#out;
+    this.#out = 0;
+    while (true) {
+      const lane = this.#todo.tryReceive();
+      if (lane == null) {
+        break;
+      }
+      lane.tryRun();
+      lanes.push(lane);
+    }
+    let looks: i64 = 1;
+    while ((lanes.length as i64) < count) {
+      const lane = this.#back.tryReceive();
+      if (lane != null) {
+        lanes.push(lane);
+        looks = 1;
+      } else if (looks > LOOKS) {
+        this.#rests.snooze();
+      } else {
+        for (let i: i64 = 0; i < looks; i++) {
+          Atomic.spinHint();
+        }
+        looks *= 2;
+      }
+    }
+  }
+
+  /** A world that is copied has helpers of its own. */
+  clone(): Helpers {
+    return new Helpers(this.#most);
+  }
+
+  [Symbol.dispose](): void {
+    this.#calls.close();
+  }
+}
+
+async function helps(calls: Channel<Call>): Promise<void> {
+  while (true) {
+    const call = await calls.receive();
+    if (call == null) {
+      return;
+    }
+    while (true) {
+      const lane = call.todo.tryReceive();
+      if (lane == null) {
+        break;
+      }
+      lane.tryRun();
+      const _ = call.back.trySend(lane);
+    }
+  }
+}
