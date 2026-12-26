@@ -1,0 +1,110 @@
+// scene3d (internal): the WGSL of shadows whose edge is as wide as their light is large (`Light.size`).
+//
+// - What covers a place is looked for in a disc around it; how far above the place that is, and how large the light
+//   is, say how wide the edge is there. Then the place is looked up all over a disc as wide (PCSS).
+// - The discs lie still in the light's own directions, around the place itself: no noise, nothing of the screen. So
+//   the edges stay where they are while the camera moves.
+// - Only a world that has such a light has this in its shaders (shader.velt `shade`).
+
+/** Places to look for what covers one, and to look it up at. */
+const FINDS: i64 = 16;
+const LOOKS: i64 = 32;
+
+/** So many pixels of the finest map is the widest edge to each side: farther apart the looks would miss thin things. */
+export const WIDEST = 32.0;
+
+/** `line` for each of `count` places of a sunflower's seeds in a disc of 1; `power` 0.5: evenly spread, 1: closer inside. */
+function seeds(count: i64, power: f64, line: (at: string) => string): string {
+  const all: string[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const far = (((i as f64) + 0.5) / (count as f64)) ** power;
+    const turn = (i as f64) * 2.399963;
+    all.push(
+      line(`vec2f(${(Math.cos(turn) * far).toFixed(5)}, ${(Math.sin(turn) * far).toFixed(5)})`),
+    );
+  }
+  return all.join("\n  ");
+}
+
+/** `line` for each of `count` places around a disc of 1. */
+function rim(count: i64, line: (at: string) => string): string {
+  const all: string[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const turn = (i as f64) * 2.0 * Math.PI / (count as f64);
+    all.push(line(`vec2f(${Math.cos(turn).toFixed(5)}, ${Math.sin(turn).toFixed(5)})`));
+  }
+  return all.join("\n    ");
+}
+
+/** For `shade`, beside its `soft` and `look`. */
+export const PENUMBRA = `
+// What one look for what covers a place tells: how wide that makes the edge, times how much it counts; how much it
+// counts; how many pixels away nothing is; whether something is. \`wide\`: pixels of edge for each 1 of depth. (For a
+// spot too: its depth is 1 over the distance.)
+fn edge_find(map: texture_depth_2d_array, place: vec2f, layer: i32, depth: f32, slope: vec2f, wide: f32, by: vec2f) -> vec4f {
+  let last = vec2f(textureDimensions(map)) - 1.0;
+  let pixel = clamp(floor(place + by), vec2f(0.0), last);
+  let off = pixel + 0.5 - place;
+  let z = textureLoad(map, vec2i(pixel), layer, 0);
+  let far = length(off);
+  if (z <= depth + dot(off / (last + 1.0), slope)) {
+    return vec4f(0.0, 0.0, far, 0.0);
+  }
+  // What is too far to the side to be before the light here blurs other places: a pole's top isn't to blur its foot. It
+  // counts a little, as there may be more of it nearer, between the looks.
+  let edge = (z - depth) * wide;
+  let much = clamp(max(edge, EDGE_LEAST) + 1.0 - far, 0.001, 1.0);
+  return vec4f(edge * much, much, 1e9, 1.0);
+}
+// \`look\`, so far from the place, but not beyond the map, where the depth would go on and the map wouldn't.
+fn edge_look(map: texture_depth_2d_array, by: vec2f, layer: i32, uv: vec2f, depth: f32, slope: vec2f) -> f32 {
+  let half = 0.5 / f32(textureDimensions(map).x);
+  return look(map, clamp(uv + by, vec2f(half), vec2f(1.0 - half)), layer, uv, depth, slope);
+}
+fn edge_both(a: vec4f, b: vec4f) -> vec4f {
+  return vec4f(a.xy + b.xy, min(a.z, b.z), max(a.w, b.w));
+}
+// As wide as \`soft\` is.
+const EDGE_LEAST = 2.5;
+// \`soft\` for a light with a size. \`size\`: the edge's pixels for each 1 of depth, and the most there may be.
+fn edge_soft(map: texture_depth_2d_array, uv: vec2f, layer: i32, depth: f32, slope: vec2f, size: vec2f) -> f32 {
+  if (size.x <= 0.0) {
+    return soft(map, uv, layer, depth, slope);
+  }
+  let side = f32(textureDimensions(map).x);
+  let place = uv * side;
+  var found = vec4f(0.0, 0.0, 1e9, 0.0);
+  // One by one, as in \`soft\`.
+  ${seeds(FINDS, 0.8, (at) => `found = edge_both(found, edge_find(map, place, layer, depth, slope, size.x, ${at} * size.y * 1.2));`)}
+  if (found.w == 0.0) {
+    return 1.0;
+  }
+  let edge = min(found.x / found.y, size.y);
+  if (edge <= EDGE_LEAST) {
+    return soft(map, uv, layer, depth, slope);
+  }
+  let r = edge / side;
+  if (found.z > edge) {
+    // Nothing open was seen so near. If there is nothing at the rim either, all of it is dark.
+    var open = 0.0;
+    ${rim(8, (at) => `open += edge_look(map, ${at} * r, layer, uv, depth, slope);`)}
+    if (open == 0.0) {
+      return 0.0;
+    }
+  }
+  var lit = 0.0;
+  ${seeds(LOOKS, 0.5, (at) => `lit += edge_look(map, ${at} * r, layer, uv, depth, slope);`)}
+  return lit / ${LOOKS}.0;
+}
+// The first of the sun's maps that has a place.
+fn edge_map(place: vec3f, out: vec3f) -> i32 {
+  for (var i = 0; i < CASCADES - 1; i++) {
+    let map = shadows[0].parts[2 * i];
+    let p = place + out;
+    let q = abs((p.xy - map.xy) * map.z);
+    if (max(q.x, q.y) < 0.995 && p.z >= shadows[0].parts[2 * i + 1].x) {
+      return i;
+    }
+  }
+  return CASCADES - 1;
+}`;

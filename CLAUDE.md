@@ -4,7 +4,7 @@ A GPU platform for apps and games in Velt, written in TSX, on macOS, Windows and
 
 ## Commands
 - `source scripts/env.sh` first, in every shell: it selects the pinned compiler (`VELT_TOOLCHAIN=velvet`). The installed default `velt` can't read our manifests.
-- `scripts/check.sh` before every merge (minutes on a busy machine; `LIMIT=400` gives each package longer). `--full` also proves the tests can fail. If it says that a break no longer matches the code, bring that line of `mutations.txt` up to date.
+- `scripts/check.sh` before every merge (minutes on a busy machine; `LIMIT=400` gives each package longer). `--full` also proves the tests can fail and checks the types of whole packages; a round needs it once. If it says that a break no longer matches the code, bring that line of `mutations.txt` up to date.
 - `scripts/dev.sh test|build|check [package …]` for some packages; `VELVET_GOLDEN=write velt test` in a package keeps the golden images that are missing or look different, and fails: open and look at each one, then run the tests without it.
 - A new checkout: `scripts/fetch-native.sh`, then `velt install`, and `git config core.hooksPath scripts/hooks`: it refuses to push commits with a private address.
 - Work in debug. For speed figures use `velt build --release --backend cranelift` (seconds); LLVM release builds are for shipping (docs/spikes/RESULTS.md, S4).

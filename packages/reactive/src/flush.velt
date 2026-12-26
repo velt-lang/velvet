@@ -1,0 +1,220 @@
+// reactive (internal): the flush: when what waits runs, in which order, and what becomes of its errors.
+
+import { tidy, within } from "./ends";
+import { CLEAN, DIRTY, EFFECT, FREE, g, VIEW } from "./graph";
+import { lookNow } from "./looks";
+import { handlerAt } from "./offers";
+import { mark, runEffect } from "./runs";
+import { NONE } from "./tables";
+
+/** How often there may be something more to run in one flush: a limit for what is made anew each time (`MAX_RUNS` is for one node). */
+const MAX_ROUNDS: i64 = 100000;
+
+/** `id`, a source, changed: marks what depends on it, and asks for a flush. */
+export function changed(id: i32): void {
+  unpark();
+  mark(id, DIRTY);
+  if (g.depth === 0 && !g.flushing && waits()) {
+    ask();
+  }
+}
+
+/** `id`, a view, has to run again, whatever it read. */
+export function invalidate(id: i32): void {
+  unpark();
+  if (g.state[id] === CLEAN) {
+    g.views.push(id);
+  }
+  g.state[id] = DIRTY;
+  if (g.depth === 0 && !g.flushing) {
+    ask();
+  }
+}
+
+/** What the limit of a flush stopped gets another try, now that something is different. */
+function unpark(): void {
+  if (g.flushing) {
+    return;
+  }
+  move(g.parked, g.queue);
+  move(g.parkedViews, g.views);
+}
+
+/** Puts all of `from` behind what is in `to`. */
+function move(from: i32[], to: i32[]): void {
+  for (const id of from) {
+    to.push(id);
+  }
+  from.length = 0;
+}
+
+function waits(): bool {
+  return g.queue.length > 0 || g.views.length > 0;
+}
+
+function ask(): void {
+  if (g.scheduled) {
+    return;
+  }
+  const schedule = g.schedule;
+  if (schedule !== null) {
+    g.scheduled = true;
+    schedule();
+  }
+}
+
+/** Gives an error to the handler around `id`, else to the flush. Never throws. */
+export function report(id: i32, error: Error): void {
+  let failed = error;
+  const handler = handlerAt(id);
+  if (handler !== null) {
+    try {
+      within(NONE, () => {
+        handler(error);
+      });
+      return;
+    } catch (e) {
+      failed = e;
+    }
+  }
+  g.failed = g.failed ?? failed;
+  if (!g.flushing) {
+    ask();
+  }
+}
+
+/** `error` is what `dispose` gave: for the handler around it, the flush under way, or the caller. */
+export function tell(id: i32, error: Error): void {
+  if (g.parent === NONE && !g.flushing && handlerAt(id) === null) {
+    throw error;
+  }
+  report(id, error);
+}
+
+/** Runs `fn`, asking for one flush after all its writes rather than at the first. */
+export function batch<T>(fn: () => T): T {
+  g.depth += 1;
+  try {
+    return fn();
+  } finally {
+    g.depth -= 1;
+    if (g.depth === 0 && !g.flushing && waits()) {
+      ask();
+    }
+  }
+}
+
+/**
+ * Runs the effects whose sources changed, then the views, the outer ones before those in them, and
+ * so on with what those change; how many ran. An error goes to the `onError` around what threw it;
+ * one without is thrown, the first of them, when all have run.
+ *
+ * `whole` false: what views did to objects and arrays is left to the next flush, and `unseen()` says so.
+ */
+export function flush(whole: bool = true): i64 {
+  if (g.flushing) {
+    return 0;
+  }
+  g.flushing = true;
+  g.scheduled = false;
+  g.ran = 0;
+  g.flushes += 1;
+  g.endless = false;
+  // Times all views that waited had their turn, and times effects made effects run since a view did.
+  let rounds: i64 = 0;
+  let waves: i64 = 0;
+  let views: i64 = 0; // up to where the views have their turn before those that came in since
+  if (g.toLook || !g.told) {
+    lookNow();
+  }
+  for (;;) {
+    if (g.toLook && g.queueAt === g.queue.length) {
+      lookNow();
+    }
+    while (g.queueAt < g.queue.length && !g.endless && waves <= MAX_ROUNDS) {
+      waves += 1;
+      const end = g.queue.length;
+      while (g.queueAt < end) {
+        const id = g.queue[g.queueAt];
+        g.queueAt += 1;
+        // An effect disposed since it was queued is CLEAN; so is a new one with its index.
+        if (g.kind[id] !== EFFECT || g.state[id] === CLEAN) {
+          continue;
+        }
+        if (waitingAbove(id) !== NONE) {
+          g.later.push(id);
+        } else {
+          runEffect(id);
+        }
+      }
+    }
+    if (g.viewsAt === views && g.views.length > views) {
+      rounds += 1;
+      views = g.views.length;
+    }
+    if (g.queueAt < g.queue.length || g.endless || rounds > MAX_ROUNDS) {
+      // They still wait, and follow what they read; but each flush going round again helps nobody.
+      for (let i = g.queueAt; i < g.queue.length; i++) {
+        g.parked.push(g.queue[i]);
+      }
+      move(g.later, g.parked);
+      for (let i = g.viewsAt; i < g.views.length; i++) {
+        g.parkedViews.push(g.views[i]);
+      }
+      g.failed = g.failed ?? new Error("flush: effects keep changing what they read");
+      break;
+    }
+    if (g.viewsAt === views) {
+      if (g.toLook || (whole && g.drew)) {
+        // An effect, one of the views or a setup in it may have changed an object.
+        lookNow();
+        continue;
+      }
+      break;
+    }
+    const id = g.views[g.viewsAt];
+    const above = waitingAbove(id);
+    if (above !== NONE) {
+      // That one alone, then the effects that waited for it: they come before `id`.
+      runEffect(above);
+    } else {
+      g.viewsAt += 1;
+      if (g.kind[id] === VIEW && g.state[id] !== CLEAN) {
+        runEffect(id);
+      }
+    }
+    waves = 0;
+    move(g.later, g.queue);
+  }
+  g.queue.length = 0;
+  g.views.length = 0;
+  g.queueAt = 0;
+  g.viewsAt = 0;
+  g.flushing = false;
+  tidy();
+  const failed = g.failed;
+  if (failed !== null) {
+    g.failed = null;
+    throw failed;
+  }
+  return g.ran;
+}
+
+/** `fn` is called when effects wait to run: it arranges for `flush()` to be called soon. */
+export function onSchedule(fn: (() => void) | null): void {
+  g.schedule = fn;
+  g.scheduled = false;
+}
+
+/** The outermost view around `id` that waits: it has to run first. */
+function waitingAbove(id: i32): i32 {
+  let above: i32 = NONE;
+  if (g.kind[id] !== FREE) {
+    for (let n = g.owner[id]; n !== NONE; n = g.owner[n]) {
+      if (g.kind[n] === VIEW && g.state[n] !== CLEAN) {
+        above = n;
+      }
+    }
+  }
+  return above;
+}

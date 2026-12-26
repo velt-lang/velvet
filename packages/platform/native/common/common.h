@@ -140,6 +140,8 @@ void vui_told_full(vui_window *w, int on);
 void vui_told_minimised(vui_window *w, int on);
 void vui_told_frame(vui_window *w, double time, double interval);
 void vui_told_close(vui_window *w);
+// The display has gone, and the window with it.
+void vui_told_lost(vui_window *w);
 void vui_told_maximised(vui_window *w, int on);
 // Which of the title bar's parts is at x, y: a VUI_BUTTON_…, VUI_CAPTION, or VUI_BUTTON_NONE for the content.
 enum { VUI_CAPTION = -1 };
@@ -162,6 +164,8 @@ void vui_told_keyboard(vui_window *w, int has);
 // `text`: what it types by itself, in UTF-8, or NULL. It is left out with Control, Alt or Super in `mods`, as a shortcut's:
 // where AltGr comes as Control and Alt, the OS side takes those two out of `mods` first.
 void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text);
+// Before it, for a press: `x` and `y` of its VUI_KEY, until the next press of that key. 0 and 0 as long as nobody says it.
+void vui_key_prints(int32_t code, uint32_t alone, uint32_t shifted);
 void vui_told_text(vui_window *w, const char *text); // that no key of ours typed: an emoji panel's
 void vui_told_button(vui_window *w, int32_t button, int32_t down, double x, double y, int32_t mods, int32_t clicks);
 // `none_down`: no button is, as the system knows. While the pointer is locked it tells nothing.

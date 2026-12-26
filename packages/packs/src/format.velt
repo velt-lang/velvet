@@ -1,0 +1,130 @@
+// packs (internal): the form of a pack, and its limits. All numbers have their small end first.
+//
+//   64 bytes     MAGIC, the version, nothing
+//   the things   each from a multiple of 64 bytes on, in blocks one behind the other (blocks.velt of velvet-files)
+//   the table    40 bytes for each name, by the names' hashes; 16 for each block; the names' letters
+//   64 bytes     MAGIC, the version, the file's length, where the table is and how long, how many names and blocks, the pack this one
+//                is laid over, and a sum of the table and all of this, by which the pack is known
+//
+// The end is written last, so a file that was cut off anywhere has none.
+
+import { nameOf, putWord, sumOf, word } from "velvet-files";
+import { utf8Encode } from "velt/encoding";
+import { fnv1a64 } from "velt/hash";
+
+/** "velvpack". */
+export const MAGIC: u64 = 0x6b636170766c6576;
+export const VERSION: i64 = 1;
+/** Bytes of the start, and of the end. */
+export const EDGE: i64 = 64;
+/** Things begin at multiples of this: what a graphics card or a SIMD load wants of a place. */
+export const STEP: i64 = 64;
+/** Bytes of a name's line in the table. */
+export const ENTRY: i64 = 40;
+
+export const MOST_NAMES: i64 = 4000000;
+/** Bytes: 512 MB. */
+export const MOST_TABLE: i64 = 536870912;
+/** Bytes of one thing: 1 TB. */
+export const MOST_SIZE: i64 = 1099511627776;
+
+const HALF: u64 = 0xffffffff;
+/** Above a thing's size. */
+const GONE: u64 = 1 << 63;
+const PLAIN: u64 = 1 << 62;
+
+export type Entry = {
+  readonly hash: u64;
+  /** The first byte in the file. */
+  readonly from: i64;
+  readonly size: i64;
+  /** It isn't there, and takes away what this pack is laid over has. */
+  readonly gone: bool;
+  /** It was to be written as it is, though it might have been packed. */
+  readonly plain: bool;
+  /** Which of all blocks is its first. */
+  readonly block: i64;
+  /** Where its name's letters begin among all, and how many bytes they are. */
+  readonly name: i64;
+  readonly letters: i64;
+};
+
+export function hashOf(name: string): u64 {
+  return fnv1a64(name);
+}
+
+export function putEntry(out: u8[], e: Entry): void {
+  putWord(out, e.hash);
+  putWord(out, e.from as u64);
+  putWord(out, (e.size as u64) | (e.gone ? GONE : 0) | (e.plain ? PLAIN : 0));
+  putWord(out, (e.block as u64) | ((e.letters as u64) << 32));
+  putWord(out, e.name as u64);
+}
+
+/** The line at byte `at` of the table, as it is there: nothing of it is checked. */
+export function entryAt(table: readonly u8[], at: i64): Entry {
+  const [size, places] = [word(table, at + 16), word(table, at + 24)];
+  return {
+    hash: word(table, at),
+    from: word(table, at + 8) as i64,
+    size: (size & (PLAIN - 1)) as i64,
+    gone: (size & GONE) !== 0,
+    plain: (size & PLAIN) !== 0,
+    block: (places & HALF) as i64,
+    letters: (places >> 32) as i64,
+    name: word(table, at + 32) as i64,
+  };
+}
+
+export type End = {
+  readonly version: i64;
+  readonly length: i64;
+  readonly table: i64;
+  readonly tableLength: i64;
+  readonly names: i64;
+  readonly blocks: i64;
+  readonly over: u64;
+  readonly id: u64;
+};
+
+/** The end of a pack with this table; its `id` is worked out here. */
+export function endOf(table: readonly u8[], e: End): u8[] {
+  const out: u8[] = [];
+  putWord(out, MAGIC);
+  putWord(out, e.version as u64);
+  putWord(out, e.length as u64);
+  putWord(out, e.table as u64);
+  putWord(out, e.tableLength as u64);
+  putWord(out, (e.names as u64) | ((e.blocks as u64) << 32));
+  putWord(out, e.over);
+  putWord(out, idOf(table, out));
+  return out;
+}
+
+/** The sum of a table and the first seven words of its pack's end. */
+export function idOf(table: readonly u8[], end: readonly u8[]): u64 {
+  return sumOf(table, 0, table.length as i64, sumOf(end, 0, EDGE - 8));
+}
+
+/** What the last 64 bytes of a file say, as it is there; null when they aren't a pack's. */
+export function readEnd(b: readonly u8[]): End | null {
+  if ((b.length as i64) !== EDGE || word(b, 0) !== MAGIC) {
+    return null;
+  }
+  const counts = word(b, 40);
+  return {
+    version: word(b, 8) as i64,
+    length: word(b, 16) as i64,
+    table: word(b, 24) as i64,
+    tableLength: word(b, 32) as i64,
+    names: (counts & HALF) as i64,
+    blocks: (counts >> 32) as i64,
+    over: word(b, 48),
+    id: word(b, 56),
+  };
+}
+
+/** A name's letters. Throws when it is none. */
+export function lettersOf(name: string): u8[] {
+  return utf8Encode(nameOf(name));
+}

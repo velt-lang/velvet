@@ -1,0 +1,197 @@
+// levels (internal): all lines of a level, from its file and the parts that file names.
+
+import { readFileBytes, statSync } from "velt/fs";
+import { decoded } from "./decode";
+import { Groups } from "./groups";
+import { LevelFile } from "./level-file";
+import { Limits } from "./limits";
+import { Line, lineOf, SOW, wrongAt } from "./line";
+import { ENDING, groupsOf, isWhat, partsOf } from "./named";
+import { said, Wrong, Wrongs } from "./wrong";
+
+/** Gives the bytes of a file by its name, and throws when it can't, or when they are more than `most`. */
+export type Read = (name: string, most: i64) => Promise<readonly u8[]>;
+
+/** From the disk, from where the program runs. */
+export async function fromDisk(name: string, most: i64): Promise<readonly u8[]> {
+  const size = statSync(name).size as i64;
+  if (size > most) {
+    throw new Error(`it has ${size} bytes, and the level may have ${most} more`);
+  }
+  return await readFileBytes(name);
+}
+
+/**
+ * The lines of the level `name`: its own, then those of its parts, which are beside it. Of two things with one id the later one is told
+ * and left out. The limits are the whole level's: what goes over them isn't read. A line that uses a group brings what is in it. `kinds`:
+ * the names of the game's kinds, as far as they are known.
+ */
+export async function readLines(
+  name: string,
+  read: Read,
+  limits: Limits,
+  wrong: Wrongs,
+  kinds: ReadonlySet<string> = new Set([SOW]),
+): Promise<readonly Line[]> {
+  const folder = name.slice(0, name.lastIndexOf("/") + 1);
+  const files = [name + ENDING];
+  const lines: Line[] = [];
+  const levels: LevelFile[] = [];
+  const known = new Map<string, Line>();
+  let [bytes, things] = [limits.bytes, limits.things];
+  for (let i: i64 = 0; i < files.length; i++) {
+    const [text, size] = await open(files[i], read, bytes, wrong);
+    bytes -= size;
+    if (text == null) {
+      continue;
+    }
+    const file = LevelFile.parse(files[i], text, { ...limits, things });
+    wrong.addAll(file.wrong);
+    if (!isWhat(file, false, wrong)) {
+      continue;
+    }
+    levels.push(file);
+    things -= file.things.length as i64;
+    addLines(file, lines, known, wrong);
+    if (i === 0) {
+      for (const part of partsOf(file, limits, wrong)) {
+        if (!files.includes(folder + part)) {
+          files.push(folder + part);
+        }
+      }
+    } else if (file.head?.has("parts") ?? false) {
+      wrong.add(
+        new Wrong(
+          file.name,
+          1,
+          "",
+          "parts",
+          "stands in a file that is a part itself: these are not read",
+        ),
+      );
+    }
+    if (things === 0 && i + 1 < files.length) {
+      wrong.add(
+        new Wrong(
+          files[i + 1],
+          0,
+          "",
+          "",
+          `isn't read, nor what comes after it: the level has ${limits.things} things already`,
+        ),
+      );
+      break;
+    }
+  }
+  const groups = new Map<string, LevelFile | null>();
+  await readGroups(levels, folder, groups, read, bytes, limits, wrong);
+  const all: LevelFile[] = [];
+  for (const file of groups.values()) {
+    if (file != null) {
+      wrong.addAll(file.wrong);
+      if (isWhat(file, true, wrong)) {
+        all.push(file);
+      }
+    }
+  }
+  return new Groups(all, kinds, limits, wrong).expand(lines, wrong);
+}
+
+/** Reads the groups that `levels` name, and that they name, into `groups`: null for one that can't be. What names them is told once. */
+async function readGroups(
+  levels: readonly LevelFile[],
+  folder: string,
+  groups: Map<string, LevelFile | null>,
+  read: Read,
+  most: i64,
+  limits: Limits,
+  wrong: Wrongs,
+): Promise<void> {
+  let bytes = most;
+  while (true) {
+    const told = new Wrongs();
+    const names = groupsOf(levels, folder, (n) => groups.get(n) ?? null, limits, told);
+    const missing = names.filter((n) => !groups.has(n));
+    if (missing.length === 0) {
+      wrong.addAll(told.list);
+      return;
+    }
+    for (const name of missing) {
+      const [text, size] = await open(name, read, bytes, wrong);
+      bytes -= size;
+      groups.set(name, text == null ? null : LevelFile.parse(name, text, limits));
+    }
+  }
+}
+
+function addLines(file: LevelFile, lines: Line[], known: Map<string, Line>, wrong: Wrongs): void {
+  for (const thing of file.things) {
+    const line = lineOf(file.name, thing, wrong);
+    if (line == null) {
+      continue;
+    }
+    const other = known.get(line.id);
+    if (other != null) {
+      wrong.add(wrongAt(line, "", `${other.file}:${other.line} has this id already`));
+    } else {
+      known.set(line.id, line);
+      lines.push(line);
+    }
+  }
+}
+
+/** The text of a file, null when it can't be read, and how many bytes were. */
+async function open(
+  name: string,
+  read: Read,
+  most: i64,
+  wrong: Wrongs,
+): Promise<[string | null, i64]> {
+  let size: i64 = 0;
+  try {
+    const bytes = await read(name, most);
+    size = bytes.length;
+    if (size > most) {
+      throw new Error(`it has ${size} bytes, and the level may have ${most} more`);
+    }
+    return [decoded(bytes), size];
+  } catch (e) {
+    wrong.add(new Wrong(name, 0, "", "", `can't be read: ${said(e)}`));
+    return [null, size < most ? size : most];
+  }
+}
+
+/** The files of the level `name`, itself, its parts and its groups, for one that is followed: those that can be read. */
+export async function readFiles(
+  name: string,
+  given: Read | undefined,
+  limits: Limits,
+): Promise<LevelFile[]> {
+  const read = given ?? fromDisk;
+  const folder = name.slice(0, name.lastIndexOf("/") + 1);
+  const names = [name + ENDING];
+  const files: LevelFile[] = [];
+  let bytes = limits.bytes;
+  for (let i: i64 = 0; i < names.length; i++) {
+    const [text, size] = await open(names[i], read, bytes, new Wrongs());
+    bytes -= size;
+    if (text == null) {
+      continue;
+    }
+    const file = LevelFile.parse(names[i], text, limits);
+    files.push(file);
+    if (i === 0) {
+      names.push(
+        ...partsOf(file, limits, new Wrongs()).map((p) => folder + p).filter((p) => p !== names[0]),
+      );
+    }
+  }
+  const groups = new Map<string, LevelFile | null>();
+  await readGroups(files, folder, groups, read, bytes, limits, new Wrongs());
+  for (const file of groups.values()) {
+    if (file != null) {
+      files.push(file);
+    }
+  }
+  return files;
+}

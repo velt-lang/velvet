@@ -1,0 +1,456 @@
+// levels: `followLevel` and `FollowedLevel`, a level that changes with its text while it is played: for whoever makes one.
+
+import { Fields } from "./fields";
+import { Groups } from "./groups";
+import { Kind, Made, withUnseen } from "./kind";
+import { Level } from "./level";
+import { FileThing } from "./file-parts";
+import { LevelFile } from "./level-file";
+import { Limits, LIMITS } from "./limits";
+import { Line, lineOf, wrongAt } from "./line";
+import { inOrder, Live } from "./live";
+import { orderOf } from "./order";
+import { isWhat } from "./named";
+import {
+  LevelOptions,
+  namesOf,
+  OpenOptions,
+  ReadOptions,
+  sowable,
+  tellGroundless,
+  tellKinds,
+} from "./plan";
+import { Maps } from "./rule-text";
+import { Texts } from "./texts";
+import { Link } from "./things";
+import { readFiles } from "./whole";
+import { Wrong, Wrongs } from "./wrong";
+
+/**
+ * Opens the level `name` as `openLevel` does, and follows its files: whoever saves one sees it in the running game at once. It costs
+ * memory for each thing, and a thread looks at the files: a game that is given to people calls `openLevel`.
+ */
+export async function followLevel<G>(
+  name: string,
+  options: LevelOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<FollowedLevel<G>> {
+  const plan = await followPlan<G>(name, options, limits);
+  const level = plan.open(options.game, { ground: options.ground });
+  level.closing = plan;
+  return level;
+}
+
+/**
+ * `readLevel` for a level that is followed. With an `options.read` of the game's own it isn't watched: then `FollowedLevel.change`
+ * tells the texts.
+ */
+export async function followPlan<G>(
+  name: string,
+  options: ReadOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<FollowedPlan<G>> {
+  const files = await readFiles(name, options.read, limits);
+  const texts = new Texts(name, files, limits);
+  if (options.read == null) {
+    texts.watch();
+  }
+  return new FollowedPlan<G>(texts, options.kinds, options.map ?? null, limits);
+}
+
+/** A level whose texts are followed, and that can be made as often as one likes: each time as it is written by then. */
+export class FollowedPlan<G> {
+  readonly #texts: Texts;
+  readonly #kinds: readonly Kind<G>[];
+  readonly #maps: Maps | null;
+  readonly #limits: Limits;
+
+  /** (`followPlan` makes one.) */
+  constructor(texts: Texts, kinds: readonly Kind<G>[], maps: Maps | null, limits: Limits) {
+    this.#maps = maps;
+    this.#texts = texts;
+    this.#kinds = kinds;
+    this.#limits = limits;
+  }
+
+  open(game: G, options: OpenOptions = {}): FollowedLevel<G> {
+    this.#texts.take();
+    return new FollowedLevel<G>(this.#texts, this.#kinds, this.#maps, game, options, this.#limits);
+  }
+
+  /** As `FollowedLevel.change`, for all levels that were opened: each has it with its next `step`. */
+  change(file: string, text: string): bool {
+    return this.#texts.change(file, text);
+  }
+
+  /** The files aren't looked at any more. */
+  close(): void {
+    this.#texts.close();
+  }
+}
+
+/** A level that changes with its text. What isn't other stays as it is, and is the same object still. */
+export class FollowedLevel<G> extends Level {
+  readonly #texts: Texts;
+  readonly #limits: Limits;
+  readonly #kinds: readonly Kind<G>[];
+  readonly #live: Live<G>;
+  /** What its lines sow. */
+  readonly #fields: Fields;
+  readonly #grounded: bool;
+  /** (This package's own.) The plan that nobody else has. */
+  closing: FollowedPlan<G> | null = null;
+  /** The version of the texts that the game shows. */
+  #version: i64 = -1;
+  /** The lines as they are written: in the game one that can't be land is none. */
+  readonly #lines: Map<string, Line> = new Map();
+  /** Lines that `put` gave and no text has yet. */
+  readonly #over: Map<string, JsonValue> = new Map();
+  /** The groups that its files name, and for which texts and names. */
+  #groups: Groups;
+  #groupsAre: string = "";
+  readonly #kindNames: ReadonlySet<string>;
+  /** What is wrong with the groups' files. */
+  #ofGroups: readonly Wrong[] = [];
+  /** It was let go. */
+  #gone: bool = false;
+  /** Mistakes of the files, and by their ids those of single lines. */
+  #ofFiles: readonly Wrong[] = [];
+  readonly #ofLines: Map<string, readonly Wrong[]> = new Map();
+  /** What the game told since the last change: with each it looks again. */
+  #told: Wrongs = new Wrongs();
+  /** A change is under way: the game is asked for this and that, and may not begin another. */
+  #busy: bool = false;
+  /** `put` changed something that `step` hasn't said yet. */
+  #touched: bool = false;
+
+  /** (`followLevel` and `FollowedPlan.open` make one.) */
+  constructor(
+    texts: Texts,
+    kinds: readonly Kind<G>[],
+    maps: Maps | null,
+    game: G,
+    options: OpenOptions,
+    limits: Limits,
+  ) {
+    super(texts.file, [], limits.slices, new Wrongs());
+    this.#texts = texts;
+    this.#limits = limits;
+    this.#kindNames = namesOf(kinds);
+    this.#kinds = withUnseen(kinds, null);
+    this.#fields = new Fields(sowable(kinds), maps, limits, true);
+    this.#groups = new Groups([], this.#kindNames, limits, new Wrongs());
+    this.#grounded = options.ground != null;
+    this.#live = new Live<G>(this, this.#kinds, this.#fields, game, options.ground ?? null);
+    this.#all();
+  }
+
+  override step(): bool {
+    if (!this.#begins()) {
+      return false;
+    }
+    try {
+      return this.#stepped();
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /** Whether a change can begin now. Whoever gets true sets `#busy` back when it is through. */
+  #begins(): bool {
+    const may = !this.#gone && !this.#busy;
+    this.#busy = this.#busy || may;
+    return may;
+  }
+
+  #stepped(): bool {
+    this.#texts.take();
+    if (this.#version === this.#texts.version) {
+      const touched = this.#touched;
+      this.#touched = false;
+      return touched;
+    }
+    this.#touched = false;
+    this.#newest();
+    return true;
+  }
+
+  /** All mistakes there are now. */
+  override get wrong(): readonly Wrong[] {
+    return this.#ofFiles
+      .concat([...this.#ofLines.values()].flat())
+      .concat(this.#fields.wrong)
+      .concat(this.#live.wrong)
+      .concat(this.#told.list);
+  }
+
+  /** What can't be read or made is tried again with the next text. */
+  override get trouble(): string {
+    return this.#texts.unread !== "" ? this.#texts.unread : this.#live.trouble;
+  }
+
+  /** Whether anybody looks at its files. */
+  get watched(): bool {
+    return this.#texts.watched;
+  }
+
+  /** (This package's own.) What the last change cost: lines parsed, and things whose place was looked for. */
+  get cost(): { parsed: i64; looked: i64 } {
+    return { parsed: this.#texts.parsed, looked: this.#live.looked };
+  }
+
+  /**
+   * The text of `file` is another: the level is as it says when this returns. False when it can't be read, as one that is only half
+   * written: then nothing changes, and `trouble` says why; nor for a file that the level doesn't name yet: tell its own file first.
+   * Nor when it is called from inside a change, by what a kind, the ground or a picture is asked for; `put` and `repaint` neither.
+   */
+  change(file: string, text: string): bool {
+    if (!this.#begins()) {
+      return false;
+    }
+    try {
+      const read = this.#texts.change(file, text);
+      if (read) {
+        this.#newest();
+      }
+      return read;
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /**
+   * The thing `id` says `json` from now on, all of it, as in `LevelFile.set`: for one that is being dragged. It costs what depends on
+   * this thing, however many others there are. The next `step` says that something changed. No file is
+   * written, and the next text counts over it. False when there is no such thing.
+   */
+  put(id: string, json: JsonValue): bool {
+    if (!this.#begins()) {
+      return false;
+    }
+    try {
+      return this.#putIn(id, json);
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /** A text that another level of the same plan has brought in is older than what is done now. */
+  #catchUp(): void {
+    if (this.#version !== this.#texts.version) {
+      this.#touched = true;
+      this.#newest();
+    }
+  }
+
+  #putIn(id: string, json: JsonValue): bool {
+    this.#catchUp();
+    this.#live.looked = 0;
+    this.#texts.parsed = 0;
+    if (json.get("id")?.asString() !== id) {
+      return false;
+    }
+    if (lineOf("", { line: 0, id, json }, new Wrongs()) == null) {
+      // (One that says no kind, half typed: the thing stays as it was.)
+      return false;
+    }
+    const old = this.#live.line(id) == null ? null : this.#lines.get(id) ?? null;
+    if (old == null) {
+      // One that was left out, as it hangs on nothing there is: now it may hang elsewhere.
+      if (!this.#texts.has(id)) {
+        return false;
+      }
+      this.#over.set(id, json.clone());
+      this.#touched = true;
+      this.#all();
+      return true;
+    }
+    // (Kept in any case: the next look at all lines would else find what the file says of this one.)
+    this.#over.set(id, json.clone());
+    this.#touched = true;
+    if (!this.#one(old, json.clone())) {
+      this.#all();
+    }
+    return true;
+  }
+
+  /**
+   * The painted picture `name` is another, or is there now: the game is asked for it again, `map`, and what is sown by it is as it says when
+   * this returns. The next `step` says that something changed. False when no line that sows names it. Nobody looks at the pictures by
+   * itself: which files they come from only the game knows.
+   */
+  repaint(name: string): bool {
+    if (!this.#begins()) {
+      return false;
+    }
+    try {
+      this.#catchUp();
+      const known = this.#fields.repaint(name);
+      if (known) {
+        this.#touched = true;
+        this.#all();
+      }
+      return known;
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /** `old` says `json` now. False, and nothing is done, when all others have to be looked at as well. */
+  #one(old: Line, json: JsonValue): bool {
+    const told = new Wrongs();
+    const line = lineOf(old.file, { line: old.line, id: old.id, json }, told);
+    if (
+      line == null || !alone(old, line) || !this.#groups.same(old, line) || !this.#fields.one(line)
+    ) {
+      return false;
+    }
+    this.#live.looked = 0;
+    this.#lines.set(old.id, line);
+    this.#tell(old.id, told);
+    this.#told = new Wrongs();
+    this.#live.set(this.#groups.shown(line));
+    return true;
+  }
+
+  /** Brings the game to the newest texts: by the one thing that is other, if it was only that. */
+  #newest(): void {
+    const only = this.#texts.only;
+    const next = this.#version + 1 === this.#texts.version && this.#over.size === 0;
+    if (only != null && next && this.#live.line(only.thing.id) != null) {
+      const old = this.#lines.get(only.thing.id);
+      // (Noted before: what a kind or the ground is asked for may bring in the next text.)
+      this.#version = this.#texts.version;
+      if (old != null && old.file === only.file && this.#one(old, only.thing.json)) {
+        return;
+      }
+    }
+    this.#over.clear();
+    this.#all();
+  }
+
+  override tell(link: Link, value: string, says: string): void {
+    const line = link == null ? null : this.#live.line(link);
+    this.#told.add(
+      line == null ? new Wrong(this.#texts.file, 0, "", value, says) : wrongAt(line, value, says),
+    );
+  }
+
+  /** Lets all things go; the files of a level that `followLevel` gave aren't looked at any more. (Those of a plan are until `close`.) */
+  override dispose(): void {
+    super.dispose();
+    this.#gone = true;
+    this.closing?.close();
+    this.closing = null;
+  }
+
+  override inOrder(made: readonly Made[]): readonly Made[] {
+    return inOrder(made);
+  }
+
+  #tell(id: string, told: Wrongs): void {
+    if (told.list.length > 0) {
+      this.#ofLines.set(id, told.list);
+    } else {
+      const _ = this.#ofLines.delete(id);
+    }
+  }
+
+  /** Brings the game to what all files say. */
+  #all(): void {
+    this.#told = new Wrongs();
+    this.#version = this.#texts.version;
+    this.#live.looked = 0;
+    const wrong = new Wrongs();
+    const lines: Line[] = [];
+    const known = new Map<string, Line>();
+    const before = new Set<string>(this.#ofLines.keys());
+    this.#ofLines.clear();
+    for (const name of this.#texts.levels(wrong)) {
+      const file = this.#texts.get(name);
+      if (file == null) {
+        wrong.add(new Wrong(name, 0, "", "", "can't be read"));
+        continue;
+      }
+      wrong.addAll(file.wrong);
+      if (!isWhat(file, false, wrong)) {
+        continue;
+      }
+      for (const thing of file.things) {
+        const line = this.#lineOf(name, thing, before);
+        if (line == null) {
+          continue;
+        }
+        const other = known.get(line.id);
+        if (other != null) {
+          wrong.add(wrongAt(line, "", `${other.file}:${other.line} has this id already`));
+        } else {
+          known.set(line.id, line);
+          lines.push(line);
+        }
+      }
+    }
+    this.#lines.clear();
+    for (const line of lines) {
+      this.#lines.set(line.id, line);
+    }
+    this.#newGroups(wrong);
+    const all = this.#groups.expand(lines, wrong);
+    this.#fields.take(all);
+    const order = orderOf(all, this.#limits.hanging, wrong);
+    tellKinds(order.land.concat(order.rest).flat(), this.#kinds, wrong);
+    if (!this.#grounded) {
+      tellGroundless(order.rest, wrong);
+    }
+    this.#ofFiles = wrong.list;
+    this.#live.setAll(order);
+  }
+
+  /** Takes the groups as their files are now, unless none of them is another. */
+  #newGroups(wrong: Wrongs): void {
+    const names = this.#texts.groups(wrong);
+    const are = `${this.#texts.grouped} ${names.join()}`;
+    if (are !== this.#groupsAre) {
+      this.#groupsAre = are;
+      const told = new Wrongs();
+      const files: LevelFile[] = [];
+      for (const name of names) {
+        const file = this.#texts.get(name);
+        if (file == null) {
+          told.add(new Wrong(name, 0, "", "", "can't be read"));
+          continue;
+        }
+        told.addAll(file.wrong);
+        if (isWhat(file, true, told)) {
+          files.push(file);
+        }
+      }
+      this.#groups = new Groups(files, this.#kindNames, this.#limits, told);
+      this.#ofGroups = told.list;
+    }
+    wrong.addAll(this.#ofGroups);
+  }
+
+  /** The line of `thing`: the one there was, where it says the same. */
+  #lineOf(file: string, thing: FileThing, before: Set<string>): Line | null {
+    const { line, id } = thing;
+    const over = this.#over.get(id);
+    const json = over ?? thing.json;
+    const old = this.#lines.get(id);
+    if (old != null && old.json === json && old.file === file && !before.has(id)) {
+      return old.line === line ? old : { ...old, line };
+    }
+    const told = new Wrongs();
+    const next = lineOf(file, { line, id, json }, told);
+    this.#tell(id, told);
+    return next;
+  }
+}
+
+/** Whether `line` can take the place of `old` without a look at all others: only its own values and place are new. */
+function alone(old: Line, line: Line): bool {
+  return old.kind === line.kind &&
+    old.parent === line.parent &&
+    old.land === line.land &&
+    old.stands === line.stands;
+}

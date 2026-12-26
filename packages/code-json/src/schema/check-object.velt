@@ -1,0 +1,139 @@
+// code-json (internal): a schema's rules for objects.
+
+import { NONE } from "../syntax/tree";
+import { Check } from "./check";
+import { FEW_PROPERTIES, Fit, MANY_PROPERTIES, MISSING, NEEDS_OTHER, NOT_ALLOWED } from "./found";
+import { Rule } from "./rule";
+
+/** The value of the property `name` of `object`; NONE without one. */
+function valueOf(c: Check, object: i64, name: string): i64 {
+  const wanted = c.schema.names.get(name) ?? NONE;
+  let found = NONE;
+  for (let p = c.tree.first(object); p >= 0; p = c.tree.next(p)) {
+    if (c.names[c.tree.keys[p + 1] as i64] === wanted && c.tree.value(p) >= 0) {
+      found = c.tree.value(p);
+    }
+  }
+  return found;
+}
+
+/** Property `p` has to follow rule `inner`. */
+function follow(c: Check, p: i64, id: i64, inner: i64, fit: Fit): void {
+  if (inner < 0) {
+    return;
+  }
+  if (c.schema.rules[inner].never) {
+    fit.bad = true;
+    c.say(NOT_ALLOWED, p + 1, id);
+    return;
+  }
+  fit.addPart(c.part(c.tree.value(p), inner));
+}
+
+/** `start`: from there on in `c.seen` is what was seen of this object. */
+export function checkObject(c: Check, node: i64, id: i64, rule: Rule, fit: Fit, start: i64): void {
+  const { tree } = c;
+  const patterned = rule.patterns.length > 0;
+  let count: i64 = 0;
+  let required: i64 = 0;
+  const { watches } = c.schema;
+  for (let p = tree.first(node); p >= 0; p = tree.next(p)) {
+    count += 1;
+    if (tree.value(p) < 0 || tree.isHidden(p)) {
+      continue;
+    }
+    const key = tree.keys[p + 1] as i64;
+    const name = c.names[key];
+    let known = false;
+    if (name >= 0) {
+      required += rule.requires.has(name) ? 1 : 0;
+      const inner = rule.byName.get(name);
+      if (inner !== undefined) {
+        known = true;
+        follow(c, p, id, inner, fit);
+      }
+    }
+    if (patterned) {
+      for (let i: i64 = 0; i < rule.patterns.length; i++) {
+        if (c.matches(rule.patterns[i], key)) {
+          known = true;
+          follow(c, p, id, rule.patternRules[i], fit);
+        }
+      }
+    }
+    if (!known && rule.additional >= 0) {
+      known = true;
+      follow(c, p, id, rule.additional, fit);
+    }
+    if (known && watches) {
+      c.seen.push(p);
+    }
+  }
+  c.spend(count * ((rule.patterns.length as i64) + 1));
+  if (required < (rule.requires.size as i64)) {
+    fit.bad = true;
+    // (Each name is looked for among all properties.)
+    c.spend(count * (rule.required.length as i64));
+    for (let i: i64 = 0; i < rule.required.length; i++) {
+      if (valueOf(c, node, rule.required[i]) < 0) {
+        c.say(MISSING, node, id, i);
+      }
+    }
+  }
+  if (rule.needs.length > 0 || rule.needsRule.length > 0) {
+    checkNeeds(c, node, id, rule, fit);
+  }
+  if (rule.unevaluated >= 0) {
+    checkRest(c, node, id, rule, fit, start);
+  }
+  if (count > rule.maxProperties) {
+    fit.bad = true;
+    c.say(MANY_PROPERTIES, node, id);
+  }
+  if (count < rule.minProperties) {
+    fit.bad = true;
+    c.say(FEW_PROPERTIES, node, id);
+  }
+  if (rule.propertyNames >= 0) {
+    for (let p = tree.first(node); p >= 0; p = tree.next(p)) {
+      fit.add(c.part(p + 1, rule.propertyNames));
+    }
+  }
+}
+
+/** What properties ask of others beside them. */
+function checkNeeds(c: Check, node: i64, id: i64, rule: Rule, fit: Fit): void {
+  const size = c.tree.size(node);
+  c.spend(size * ((rule.needs.length + rule.needsRule.length) as i64));
+  for (let i: i64 = 0; i < rule.needs.length; i++) {
+    const { name, others } = rule.needs[i];
+    if (valueOf(c, node, name) < 0) {
+      continue;
+    }
+    c.spend(size * (others.length as i64));
+    for (let k: i64 = 0; k < others.length; k++) {
+      if (c.tree.get(node, others[k]) < 0) {
+        fit.bad = true;
+        c.say(NEEDS_OTHER, node, id, i, k);
+      } else {
+        fit.values += 1;
+      }
+    }
+  }
+  for (const n of rule.needsRule) {
+    if (valueOf(c, node, n.name) >= 0) {
+      fit.addPart(c.check(node, n.rule));
+    }
+  }
+}
+
+/** `unevaluatedProperties`: for those that no rule for this object saw. */
+function checkRest(c: Check, node: i64, id: i64, rule: Rule, fit: Fit, start: i64): void {
+  const seen = new Set(c.seen.slice(start));
+  for (let p = c.tree.first(node); p >= 0; p = c.tree.next(p)) {
+    if (c.tree.value(p) >= 0 && !c.tree.isHidden(p) && !seen.has(p)) {
+      follow(c, p, id, rule.unevaluated, fit);
+      c.seen.push(p);
+    }
+  }
+}

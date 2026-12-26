@@ -1,0 +1,497 @@
+// plants: `Forest`, many trees in a world: near ones with all their twigs, far ones as cards, and only a few grown for all of them.
+
+import { gpuGeneration, gpuLost } from "velvet-gpu";
+import { Vec3, vec3 } from "velvet-math";
+import { Object3D, World } from "velvet-scene3d";
+import { Cells } from "./cells";
+import { TreeKind } from "./kind";
+import { Species } from "./species";
+import { CHANGE, COARSE, FAR, NOT_YET, Planted, Stage } from "./stage";
+
+export type ForestOptions = {
+  /** Each takes 2.7 MB on the graphics card for its pictures from afar, a broad one 5.3. */
+  kinds: readonly TreeKind[];
+  /** How many trees of each kind are grown, each to be shown many times (3). */
+  forms?: i64;
+  /** Another number, other trees. */
+  seed?: i64;
+  /** As in `TreeLook`; a forest without it stays still. */
+  wind?: Vec3;
+  /**
+   * What shadows they throw: "still" ones (unless said otherwise), from a simpler shape that nobody sees, which stand still in the wind
+   * too; "moving" ones by all that is no card, which are drawn anew in each picture; or "none".
+   */
+  shadows?: "still" | "moving" | "none";
+  /**
+   * Up to so many metres from the eye there are shadows: the `shadowDistance` of the sun (100, as there). A tree throws one from farther
+   * away too, as far as that gets by a sun 17 degrees high; one that stands lower needs more.
+   */
+  shadowsTo?: f64;
+  /**
+   * Up to so many metres a tree 10 m high has all its twigs (25), and up to so many it is a tree and no card (70; `Infinity`:
+   * always, and then all trees are looked at). In between it loses its twigs in two steps.
+   */
+  near?: f64;
+  middle?: f64;
+};
+
+export type PlantOptions = {
+  /**
+   * How many times as large as it grew. A single giant costs all: from as far as it is a tree and no card, the forest looks at
+   * everybody around the eye, also after it was felled.
+   */
+  size?: f64;
+  /** Around its trunk, in radians. */
+  turn?: f64;
+  /** Which of the kind's forms: 0 to `forms - 1`. Without it, one that hangs on its place. */
+  form?: i64;
+};
+
+/** A tree of a forest: a number, and a stamp that no other tree ever has. */
+export struct Tree {
+  readonly index: i32;
+  readonly stamp: i64;
+}
+
+/** So much farther than it came near a tree goes back: nobody on the border flickers. */
+const LAG: f64 = 1.1;
+/** What one `update` does at most: trees that begin to change, and cards that are put up. */
+const CHANGES: i64 = 40;
+const CARDS: i64 = 2000;
+/** How many times as long as a tree is high its shadow may be, and still not end while one looks at it. */
+const LONG: f64 = 3.3;
+/** Metres the eye may go before anybody looks which trees are near, and the cards turn. */
+const STEP: f64 = 1.0;
+/** Seconds that a form nobody shows is kept. */
+const REST: f64 = 10.0;
+let stamps: i64 = 0;
+
+export class Forest {
+  readonly world: World;
+  readonly #species: Species[];
+  readonly #kinds: readonly TreeKind[];
+  readonly #stage: Stage;
+  readonly #windy: bool;
+  readonly #near: f64;
+  readonly #middle: f64;
+  /** Metres, whatever the tree. */
+  readonly #shadowsTo: f64;
+  readonly #moving: bool;
+  readonly #trees: Planted[] = [];
+  readonly #free: i32[] = [];
+  readonly #cells: Cells = new Cells();
+  /** Trees without a card, as that isn't drawn yet. */
+  #waiting: i32[] = [];
+  /** Those that are no card, or were none at the last look. */
+  #close: i32[] = [];
+  #around: i32[] = [];
+  #looks: i64 = 0;
+  /** Where the eye was then; and whether another look is due wherever it is. */
+  #eye: Vec3 = vec3(Infinity, 0.0, 0.0);
+  #again: bool = true;
+  /** The largest tree there was, in heights of 10 m. */
+  #largest: f64 = 0.0;
+  #count: i64 = 0;
+  #walked: i64 = 0;
+  #device: i32 = gpuGeneration();
+  #gone: bool = false;
+
+  constructor(world: World, options: ForestOptions) {
+    const { kinds, wind } = options;
+    const forms = options.forms ?? 3;
+    if (kinds.length === 0 || !(forms >= 1 && forms <= 64)) {
+      throw new RangeError(
+        `plants: a forest needs kinds, and 1 to 64 forms of each: ${kinds.length} and ${forms}`,
+      );
+    }
+    this.world = world;
+    this.#kinds = [...kinds];
+    const [near, middle] = [options.near ?? 25.0, options.middle ?? 70.0];
+    this.#near = within("near", near);
+    this.#middle = Math.max(within("middle", middle), near);
+    this.#windy = wind !== undefined;
+    const shadows = options.shadows ?? "still";
+    this.#stage = new Stage(world, shadows === "moving");
+    this.#moving = shadows === "moving";
+    this.#shadowsTo = shadows === "none" ? 0.0 : within("shadowsTo", options.shadowsTo ?? 100.0);
+    this.#species = kinds.map((k) => new Species(k, forms, options.seed ?? 1, wind));
+    for (const s of this.#species) {
+      s.draw();
+    }
+  }
+
+  /** How many trees it has. */
+  get count(): i64 {
+    return this.#count;
+  }
+
+  /** How many trees the last `update` looked at (tests): it must not grow with the forest. */
+  get walked(): i64 {
+    return this.#walked;
+  }
+
+  /** How many of them are more than a card now, by detail (0: with all twigs). */
+  shownAt(detail: i64): i64 {
+    return this.#close.filter((t) => this.#trees[t].level === detail).length as i64;
+  }
+
+  /** How many of the forms, near and from the middle distance, take memory now. */
+  get formsKept(): i64 {
+    let n: i64 = 0;
+    for (const s of this.#species) {
+      for (const all of s.forms) {
+        n += all.filter((f) => f.wood !== null).length as i64;
+      }
+    }
+    return n;
+  }
+
+  /** Whether pictures for a card are there that isn't made yet (tests). */
+  get waits(): bool {
+    return this.#species.some((s) => s.drawn);
+  }
+
+  /** What the tree with this number has in the world now (tests). */
+  objectsOf(index: i64): Object3D[] {
+    const { shown, shadow } = this.#trees[index];
+    return [shown.wood, shown.leaves, shadow.wood, shadow.leaves].filter((o) => o.index >= 0);
+  }
+
+  /** Plants a tree of one of the forest's kinds. It is a card at first, and grows its twigs when somebody comes near. */
+  add(kind: TreeKind, position: Vec3, options: PlantOptions = {}): Tree {
+    if (this.#gone) {
+      throw new Error("plants: the forest is disposed");
+    }
+    const species = this.#kinds.findIndex((k) => k === kind) as i64;
+    if (species < 0) {
+      throw new TypeError("plants: this kind isn't one of the forest's `kinds`");
+    }
+    const forms = this.#species[species].forms.length as i64;
+    const form = options.form ?? byPlace(position, forms);
+    if (form < 0 || form >= forms) {
+      throw new RangeError(`plants: form is ${form}, not from 0 to ${forms - 1}`);
+    }
+    const planted = this.#species[species];
+    const [size, turn] = [options.size ?? 1.0, options.turn ?? 0.0];
+    if (!(size > 0.0 && size < 1.0e6 && Number.isFinite(turn) && position.isFinite())) {
+      throw new RangeError(
+        `plants: a tree of size ${size}, turned by ${turn}, at ${position.x}, ${position.y}, ${position.z}`,
+      );
+    }
+    let index = this.#free.pop() ?? -1;
+    if (index < 0) {
+      index = this.#trees.length as i32;
+      this.#trees.push(new Planted(planted));
+    }
+    stamps += 1;
+    const t = this.#trees[index];
+    t.stamp = stamps;
+    t.species = planted;
+    t.forms = planted.forms[form];
+    t.position = position;
+    t.size = size;
+    t.turn = turn;
+    t.look = -1;
+    this.#largest = Math.max(this.#largest, t.scale);
+    this.#cells.add(index, position.x, position.z);
+    this.#count += 1;
+    if (!this.#putUp(t)) {
+      this.#waiting.push(index);
+    }
+    this.#again = true;
+    return { index, stamp: stamps };
+  }
+
+  /** Whether `tree` stands in it still. */
+  has(tree: Tree): bool {
+    const i = tree.index as i64;
+    return i >= 0 &&
+      i < (this.#trees.length as i64) &&
+      tree.stamp !== 0 &&
+      this.#trees[i].stamp === tree.stamp;
+  }
+
+  /** Fells a tree: it is gone at once. */
+  remove(tree: Tree): void {
+    if (!this.has(tree)) {
+      throw new RangeError("plants: this tree isn't in the forest");
+    }
+    const t = this.#trees[tree.index];
+    this.#stage.clear(t);
+    this.#cells.remove(tree.index);
+    t.stamp = 0;
+    this.#free.push(tree.index);
+    this.#count -= 1;
+  }
+
+  /** The wind turns, for a forest that was made with one. */
+  setWind(wind: Vec3): void {
+    if (!this.#windy) {
+      throw new TypeError("plants: this forest was made without `wind`: it stands still");
+    }
+    for (const s of this.#species) {
+      s.blow(wind);
+    }
+  }
+
+  /**
+   * To be called before each picture: who is near `eye` gets twigs, who isn't becomes a card. `seconds` since the last time. It
+   * looks at the trees around the eye alone, and does a little of what is due at a time, so it takes as long in a forest of a
+   * thousand trees as in one of fifty thousand.
+   */
+  update(eye: Vec3, seconds: f64): void {
+    this.#walked = 0;
+    // (Without a graphics card nothing can be made: all goes on with the next one.)
+    if (this.#gone || gpuLost()) {
+      return;
+    }
+    this.#checkDevice();
+    for (const s of this.#species) {
+      // (Only if there is no card, and none on its way.)
+      s.draw();
+    }
+    // (Who has changed may have come nearer or gone since.)
+    this.#again = this.#stage.fade(seconds) || this.#again;
+    this.#rest(seconds);
+    if (this.#makeOne(eye)) {
+      this.#again = true;
+    }
+    this.#putUpWaiting(CARDS);
+    if (this.#again || this.#eye.distanceTo(eye) >= STEP) {
+      this.#look(eye, false);
+    }
+  }
+
+  /**
+   * Until all that is seen from `eye` is there as it should be, or it is disposed, or the graphics card is lost: for a loading
+   * screen, or after a jump.
+   */
+  async ready(eye: Vec3): Promise<void> {
+    while (!this.#gone && !gpuLost()) {
+      this.#checkDevice();
+      const pending: Promise<void>[] = [];
+      for (const s of this.#species) {
+        s.draw();
+        const drawing = s.drawing;
+        if (drawing !== null) {
+          pending.push(drawing);
+        }
+      }
+      while (this.#makeOne(eye)) {}
+      this.#putUpWaiting(this.#waiting.length as i64);
+      const _ = this.#stage.fade(CHANGE);
+      this.#look(eye, true);
+      for (const s of this.#species) {
+        for (const all of s.forms) {
+          for (const form of all) {
+            const growing = form.growing;
+            if (growing !== null) {
+              pending.push(growing);
+            }
+          }
+        }
+      }
+      if (pending.length === 0) {
+        return;
+      }
+      await Promise.all(pending);
+    }
+  }
+
+  /** Takes all its trees out of the world, and gives its memory back. It takes no others after that. */
+  dispose(): void {
+    this.#gone = true;
+    for (const [i, t] of this.#trees.entries()) {
+      if (t.stamp !== 0) {
+        this.remove({ index: i as i32, stamp: t.stamp });
+      }
+    }
+    for (const s of this.#species) {
+      s.dispose();
+    }
+  }
+
+  /** Makes one thing for the graphics card, if something is grown or drawn. */
+  #makeOne(eye: Vec3): bool {
+    for (const s of this.#species) {
+      if (s.make(eye)) {
+        return true;
+      }
+      for (const all of s.forms) {
+        for (const form of all) {
+          if (form.make()) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  #putUpWaiting(most: i64): void {
+    if (this.#waiting.length === 0) {
+      return;
+    }
+    const still: i32[] = [];
+    let n: i64 = 0;
+    const waiting = this.#waiting;
+    for (const index of waiting) {
+      const t = this.#trees[index];
+      if (t.stamp === 0 || t.level !== NOT_YET) {
+        continue;
+      }
+      if (n >= most || !this.#putUp(t)) {
+        still.push(index);
+      } else {
+        n += 1;
+      }
+    }
+    this.#again = this.#again || n > 0;
+    this.#waiting = still;
+  }
+
+  /** Its card, if that is drawn. */
+  #putUp(t: Planted): bool {
+    if (t.species.card === null) {
+      return false;
+    }
+    this.#stage.change(t, FAR, true);
+    return true;
+  }
+
+  /** When the graphics card was lost, all images went with it: everybody waits for a new one. */
+  #checkDevice(): void {
+    if (this.#device === gpuGeneration()) {
+      return;
+    }
+    this.#device = gpuGeneration();
+    this.#waiting = [];
+    for (const [i, t] of this.#trees.entries()) {
+      if (t.stamp !== 0) {
+        this.#stage.clear(t);
+        this.#waiting.push(i as i32);
+      }
+    }
+    for (const s of this.#species) {
+      s.lost();
+      s.draw();
+    }
+    this.#again = true;
+  }
+
+  /** Whoever is near enough, or was: has it the level it should have? */
+  #look(eye: Vec3, atOnce: bool): void {
+    this.#again = false;
+    this.#eye = eye;
+    this.#looks += 1;
+    for (const s of this.#species) {
+      s.card?.look(eye);
+    }
+    const shadows = this.#shadowsTo + LONG * 10.0 * this.#largest;
+    const wide = Math.max(this.#middle * this.#largest, this.#shadowsTo > 0.0 ? shadows : 0.0);
+    this.#cells.around(eye.x, eye.z, wide, this.#around);
+    const close: i32[] = [];
+    for (const all of [this.#around, this.#close]) {
+      for (const index of all) {
+        const t = this.#trees[index];
+        if (t.stamp === 0 || t.look === this.#looks) {
+          continue;
+        }
+        t.look = this.#looks;
+        this.#walked += 1;
+        if (t.level !== NOT_YET && !t.changing) {
+          this.#fit(t, eye, atOnce);
+        }
+        if (t.level < FAR || t.changing || t.shaded) {
+          close.push(index);
+        }
+      }
+    }
+    this.#close = close;
+  }
+
+  #fit(t: Planted, eye: Vec3, atOnce: bool): void {
+    const far = t.position.distanceTo(eye);
+    const level = this.#best(t, this.#wanted(t, far / t.scale));
+    if (level !== t.level) {
+      if (atOnce || this.#stage.changing < CHANGES) {
+        this.#stage.change(t, level, atOnce);
+      } else {
+        this.#again = true;
+      }
+    }
+    // What throws one itself needs no other.
+    const own = this.#moving && t.level < FAR;
+    const long = LONG * 10.0 * t.scale;
+    const shaded =
+      !own && this.#shadowsTo > 0.0 && far < (this.#shadowsTo + long) * (t.shaded ? LAG : 1.0);
+    if (!shaded || t.shaded || this.#has(t, COARSE)) {
+      this.#stage.shade(t, shaded);
+    }
+  }
+
+  /** The level for its distance, in metres for a tree of 10 m; the one it has, near the border. */
+  #wanted(t: Planted, far: f64): i64 {
+    // (Without an end there is no half way.)
+    const between =
+      this.#middle === Infinity ? this.#near * 2.0 : (this.#near + this.#middle) * 0.5;
+    const borders = [this.#near, between, this.#middle];
+    const level = borders.filter((b) => far >= b).length as i64;
+    return level > t.level && far < borders[t.level] * LAG ? t.level : level;
+  }
+
+  /** What there is of that: while it grows the next simpler one that is ready, if that is more than there is now. */
+  #best(t: Planted, want: i64): i64 {
+    if (want === FAR || want === t.level || this.#has(t, want)) {
+      return want;
+    }
+    for (let level = want + 1; level < t.level && level < FAR; level++) {
+      if (t.forms[level].ready) {
+        return level;
+      }
+    }
+    return t.level;
+  }
+
+  /** Whether one of its forms can be shown; if not it begins to grow. */
+  #has(t: Planted, level: i64): bool {
+    const form = t.forms[level];
+    if (form.ready) {
+      return true;
+    }
+    form.grow();
+    // (What went wrong a moment ago isn't begun again yet: then somebody has to ask later, also while the eye rests.)
+    this.#again = this.#again || !form.busy;
+    return false;
+  }
+
+  /** Gives back what nobody has shown for a while. */
+  #rest(seconds: f64): void {
+    for (const s of this.#species) {
+      for (const all of s.forms) {
+        for (const form of all) {
+          form.idle = form.users > 0 || form.busy ? 0.0 : form.idle + seconds;
+          if (form.idle > REST) {
+            form.forget();
+          }
+        }
+      }
+    }
+  }
+}
+
+/** A form for a place: always the same, and neighbours have others. */
+function byPlace(p: Vec3, forms: i64): i64 {
+  const mixed = Math.sin(p.x * 12.9898 + p.z * 78.233) * 43758.5453;
+  return Math.floor((mixed - Math.floor(mixed)) * (forms as f64)) as i64 % forms;
+}
+
+/** A distance; `Infinity` is one. */
+function within(name: string, metres: f64): f64 {
+  if (!(metres >= 0.0)) {
+    throw new RangeError(
+      `plants: ${name} of a forest is ${metres}, and has to be metres, 0 or more`,
+    );
+  }
+  return metres;
+}

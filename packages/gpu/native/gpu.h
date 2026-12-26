@@ -36,7 +36,11 @@ enum { VGPU_STENCIL_KEEP = 0, VGPU_STENCIL_ZERO = 1, VGPU_STENCIL_REPLACE = 2, V
        VGPU_STENCIL_INCREMENT = 4, VGPU_STENCIL_DECREMENT = 5, VGPU_STENCIL_INCREMENT_WRAP = 6,
        VGPU_STENCIL_DECREMENT_WRAP = 7 };
 enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
-enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2 };
+// VGPU_BIND_TEXTURES: for a `binding_array<…, N>` of textures, N a number. `resource` is a `vgpu_texture *const *`, read during
+// the call only (the list may go afterwards), `size` how many, `offset` 0. Fewer than N are allowed, and what a shader reads
+// beyond them is undefined; a VGPU_BIND_TEXTURE there is a list of one. None may be NULL or freed. The bindings hold the
+// textures, as they hold a single one.
+enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2, VGPU_BIND_TEXTURES = 3 };
 
 typedef struct vgpu_target {
   int32_t format, blend;
@@ -108,6 +112,8 @@ const char *vgpu_error(void);        // the last failure, "" when none; valid un
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
 int32_t vgpu_most_buffers(void);     // storage buffers that one shader may have: 8 to 16
+int32_t vgpu_most_textures(void);    // textures that one shader may have in slots: 16 to 64
+int32_t vgpu_most_in_array(void);    // textures that the arrays of one shader may have together: 0 without arrays, else up to 1024
 int64_t vgpu_memory(void);           // bytes of GPU memory this process holds now, 0 when not known
 
 // What the next buffer, texture, pass or pipeline that is made is called: in Metal's captures and in errors.
@@ -221,11 +227,21 @@ void vgpu_pass_index(vgpu_buffer *b, int32_t wide); // wide: 32-bit indices, els
 void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance);
 void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
                             int32_t first_instance);
+// The same with its five numbers, 32 bits each and in that order, read from `b` (made with VGPU_BUFFER_INDIRECT) at byte
+// `offset`, a multiple of 4, when the GPU gets there: so a shader may have written them.
+// - `base_vertex` and `first_instance` are 0: what a shader sees of another value isn't the same on every system.
+// - No pass that draws both writes a buffer and draws by it: the dispatch that fills it is in a compute pass before. (Each
+//   dispatch is by itself: an earlier one of the same pass may write what a later one goes by.)
+// - Nobody checks what the GPU wrote (wgpu's own check is off, as it costs a pass). Whoever writes the numbers keeps them
+//   within the index buffer.
+void vgpu_pass_draw_indexed_indirect(vgpu_buffer *b, int64_t offset);
 void vgpu_pass_end(void);
 void vgpu_compute_begin(void);
 void vgpu_compute_pipeline(vgpu_pipeline *p);
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b);
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z);
+// The same with x, y and z read from `b`, as above, at most 65535 each.
+void vgpu_compute_dispatch_indirect(vgpu_buffer *b, int64_t offset);
 void vgpu_compute_end(void);
 // 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
 int32_t vgpu_submit(void);
@@ -238,6 +254,8 @@ void *vgpu_test_layer(void);
 int32_t vgpu_test_gives_up(void *layer);
 int32_t vgpu_test_opaque(void *layer); // whether it hides what is behind it (-1: not known)
 int32_t vgpu_test_remove(void); // the system takes the device away; 0: that can't be asked of it here
+// Test support: called before opening (or `vgpu_reopen`), the next device gives no more than WebGPU promises on every card.
+void vgpu_test_least(int32_t on);
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
 vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);

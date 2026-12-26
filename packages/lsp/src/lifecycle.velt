@@ -1,0 +1,345 @@
+// lsp (internal): `Lifecycle`, a session but for its questions: it starts the server, starts it again when it ends by itself,
+// has it hear of the documents, and ends it.
+
+import { AbortError } from "velt/task";
+import { Abilities } from "./abilities";
+import { initializeParams } from "./client";
+import { Connection } from "./connection";
+import { Documents, OpenDocument } from "./documents";
+import { LspError, saidBy } from "./errors";
+import { Gate } from "./gate";
+import { SessionOptions, SessionState, Watch } from "./options";
+import { ProcessWire } from "./process";
+import { Talk } from "./talk";
+import { TransportWire, Wire } from "./wire";
+
+/** A pause as long as this before a new start grows no more, in milliseconds. */
+const LONGEST_PAUSE: i64 = 16000;
+
+/** What the server answered, and about which version of which document. */
+export type Told = {
+  readonly value: JsonValue | null;
+  readonly size: i64;
+  readonly uri: string;
+  /** Null: it isn't open. */
+  readonly document: OpenDocument | null;
+  readonly version: i64;
+};
+
+/** How one run of the server ended. */
+type Ending = {
+  readonly why: string;
+  /** Another start would end the same way. */
+  readonly hopeless: bool;
+  /** For how long it was ready, in milliseconds. */
+  readonly ready: f64;
+};
+
+/** With so many messages that a server hasn't taken nothing more is asked of it. */
+const MOST: i64 = 200;
+
+export class Lifecycle {
+  readonly #options: SessionOptions;
+  readonly documents: Documents;
+  readonly #talk: Talk;
+  #state: SessionState = "stopped";
+  /** Opened each time the state changes. */
+  #turn: Gate = new Gate();
+  #connection: Connection | null = null;
+  /** From `start` to the end of the last server; null: nothing runs. */
+  #life: Promise<void> | null = null;
+  #stopping: bool = false;
+  #stop: Gate = new Gate();
+  /** It was started while it was stopping: to be done once it has stopped. */
+  #again: bool = false;
+  /** What the last server wrote for people, once it is gone. */
+  #said: string = "";
+
+  constructor(options: SessionOptions) {
+    this.#options = options;
+    this.documents = new Documents(options.changeDelay ?? 100);
+    this.#talk = new Talk(options, this.documents);
+  }
+
+  get state(): SessionState {
+    return this.#state;
+  }
+
+  get abilities(): Abilities {
+    return this.#talk.abilities;
+  }
+
+  get watches(): Watch[] {
+    return this.#talk.watches;
+  }
+
+  /** Null: it isn't a program, or none runs. */
+  get pid(): i64 | null {
+    return this.#connection?.pid ?? null;
+  }
+
+  /** The last 8 KB that the server wrote to its error output, which is where most of them complain. */
+  get stderr(): string {
+    return this.#connection?.said ?? this.#said;
+  }
+
+  /** What the server says about a method; null: it can't. */
+  about(method: string, uri: string): JsonValue | null {
+    return this.#talk.abilities.about(method, uri, this.documents.get(uri)?.language ?? "");
+  }
+
+  #say(state: SessionState, why: string): void {
+    this.#state = state;
+    const turn = this.#turn;
+    this.#turn = new Gate();
+    turn.open();
+    try {
+      this.#options.onState?.(state, why);
+    } catch (e) {
+      this.#talk.troubled(`onState: ${saidBy(e)}`);
+    }
+  }
+
+  /**
+   * Starts the server; `onState` and `ready` say what comes of it. Nothing happens when it is running already; while it is stopping it
+   * starts once that is done. It runs until `stop`: a program whose server isn't stopped doesn't end.
+   */
+  start(): void {
+    if (this.#life === null) {
+      this.#stopping = false;
+      this.#stop = new Gate();
+      this.#life = this.#live();
+    } else if (this.#stopping) {
+      this.#again = true;
+    }
+  }
+
+  /** Resolves once the server is ready (true), or won't be (false). */
+  async ready(): Promise<bool> {
+    while (this.#state === "starting") {
+      await this.#turn.opened;
+    }
+    return this.#state === "ready";
+  }
+
+  /**
+   * Ends the server: it is asked to, and if it takes longer than `stopTimeout` it is made to. Resolves once it is gone; the
+   * documents stay open here, so the next server hears of them.
+   */
+  async stop(): Promise<void> {
+    const life = this.#life;
+    this.#again = false;
+    if (life === null) {
+      return;
+    }
+    if (!this.#stopping) {
+      this.#stopping = true;
+      this.#stop.open();
+      const connection = this.#connection;
+      if (connection !== null) {
+        await this.#end(connection, this.#state === "ready");
+      }
+    }
+    await life;
+  }
+
+  async restart(): Promise<void> {
+    await this.stop();
+    this.start();
+  }
+
+  async #end(connection: Connection, polite: bool): Promise<void> {
+    const ms = this.#options.stopTimeout ?? 3000;
+    if (polite) {
+      this.documents.detach();
+      try {
+        await connection.request("shutdown", null, ms, null);
+      } catch (_) {
+        // It ends without having said yes.
+      }
+      connection.notify("exit", null);
+    }
+    await connection.close(ms);
+  }
+
+  async #live(): Promise<void> {
+    const most = this.#options.restarts ?? 5;
+    let ends: i64 = 0;
+    this.#say("starting", "");
+    for (;;) {
+      const { why, hopeless, ready } = await this.#run();
+      if (this.#stopping) {
+        break;
+      }
+      ends = ready > ((this.#options.steadyAfter ?? 180000) as f64) ? 1 : ends + 1;
+      if (hopeless || ends > most) {
+        this.#life = null;
+        this.#say("failed", why);
+        return;
+      }
+      let pause = this.#options.restartPause ?? 1000;
+      for (let i: i64 = 1; i < ends && pause < LONGEST_PAUSE; i++) {
+        pause = pause * 2;
+      }
+      this.#say("starting", why);
+      await Promise.race([sleep(pause), this.#stop.opened]);
+      if (this.#stopping) {
+        break;
+      }
+    }
+    this.#life = null;
+    this.#say("stopped", "");
+    if (this.#again) {
+      this.#again = false;
+      this.start();
+    }
+  }
+
+  #wire(): Wire {
+    const { server, connect } = this.#options;
+    if (connect !== undefined) {
+      return new TransportWire(connect());
+    }
+    if (server !== undefined) {
+      return new ProcessWire(server);
+    }
+    throw new Error("neither `server` nor `connect` is given");
+  }
+
+  /** One server, from its start to its end. */
+  async #run(): Promise<Ending> {
+    let connection: Connection;
+    try {
+      connection = new Connection(this.#wire(), this.#talk);
+    } catch (e) {
+      return { why: `the server can't be started: ${saidBy(e)}`, hopeless: true, ready: 0.0 };
+    }
+    this.#connection = connection;
+    this.#said = "";
+    const listening = connection.listen();
+    let hopeless = false;
+    let why = "";
+    let since = 0.0;
+    try {
+      const ms = this.#options.startTimeout ?? 60000;
+      const { value } = await connection.request(
+        "initialize",
+        initializeParams(this.#options),
+        ms,
+        null,
+      );
+      this.#talk.abilities = new Abilities(value);
+      connection.notify("initialized", JsonValue.object());
+      since = performance.now();
+    } catch (e) {
+      // It says no, or it ended, or it says nothing.
+      hopeless = e instanceof LspError && e.reason === "server";
+      why = saidBy(e);
+    }
+    if (why !== "") {
+      await connection.close(this.#options.stopTimeout ?? 3000);
+    } else if (!this.#stopping) {
+      this.documents.attach(connection, this.#talk.abilities.sync);
+      this.#say("ready", "");
+    }
+    await listening;
+    this.documents.detach();
+    this.#said = connection.said;
+    this.#connection = null;
+    const ending = connection.end?.message ?? "the server ended";
+    return {
+      why: why === "" ? ending : why,
+      hopeless,
+      ready: since > 0.0 ? performance.now() - since : 0.0,
+    };
+  }
+
+  /** Tells the server something that needs no answer, such as what this server alone knows. Nothing happens while it isn't ready. */
+  tell(method: string, params: JsonValue | null): void {
+    if (this.#state === "ready" && !this.#stopping) {
+      this.#connection?.notify(method, params);
+    }
+  }
+
+  /** Waits for the server, for at most `ms`. It has heard of all changes then. */
+  async #untilReady(
+    method: string,
+    ms: i64,
+    signal: AbortSignal | null,
+  ): Promise<Connection> throws LspError | AbortError {
+    const late = performance.now() + (ms as f64);
+    while (this.#state === "starting" && !this.#stopping) {
+      const left = Math.ceil(late - performance.now()) as i64;
+      if (left <= 0) {
+        throw new LspError("timeout", `${method}: the server isn't ready after ${ms} ms`);
+      }
+      const first: Promise<void>[] = [this.#turn.opened, this.#stop.opened, sleep(left)];
+      if (signal !== null) {
+        first.push(signal.whenAborted());
+      }
+      await Promise.race(first);
+      signal?.throwIfAborted();
+    }
+    const connection = this.#connection;
+    if (this.#state !== "ready" || this.#stopping || connection === null) {
+      throw new LspError("gone", `${method}: there is no server`);
+    }
+    if (connection.waiting > MOST) {
+      throw new LspError("timeout", `${method}: the server doesn't take what it is sent`);
+    }
+    this.documents.flush();
+    return connection;
+  }
+
+  /**
+   * Asks the server something that this package has no call for. It hears of all changes first. Throws `LspError`, or the
+   * signal's `AbortError`.
+   */
+  async request(
+    method: string,
+    params: JsonValue | null,
+    signal: AbortSignal | null = null,
+  ): Promise<JsonValue | null> throws LspError | AbortError {
+    const ms = this.#options.timeout ?? 30000;
+    const connection = await this.#untilReady(method, ms, signal);
+    return (await connection.request(method, params, ms, signal)).value;
+  }
+
+  /**
+   * Asks about a document, or about none for "". Null: the server can't answer such questions, so it wasn't asked. `able` is the
+   * method whose ability counts, `needs` what has to be true in what the server says about it.
+   */
+  async ask(
+    method: string,
+    params: JsonValue,
+    uri: string,
+    signal: AbortSignal | null,
+    able: string = method,
+    needs: string = "",
+  ): Promise<Told | null> throws LspError | AbortError {
+    const ms = this.#options.timeout ?? 30000;
+    const connection = await this.#untilReady(method, ms, signal);
+    const about = this.about(able, uri);
+    if (about === null) {
+      return null;
+    }
+    if (needs !== "") {
+      const need = about.get(needs);
+      if (need === null || need.isNull() || need.asBool() === false) {
+        return null;
+      }
+    }
+    const document = this.documents.get(uri);
+    const version = document?.version ?? 0;
+    const { value, size } = await connection.request(method, params, ms, signal);
+    return { value, size, uri, document, version };
+  }
+
+  /** Throws "stale" when the document isn't any more what it was when this was asked. */
+  fresh(told: Told): void throws LspError {
+    const now = this.documents.get(told.uri);
+    if (now !== told.document || (now?.version ?? 0) !== told.version) {
+      throw new LspError("stale", "the document has changed since this was asked");
+    }
+  }
+}

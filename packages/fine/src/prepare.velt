@@ -1,0 +1,236 @@
+// fine: `prepare`, which makes a fine model of a mesh, on all threads. The same mesh gives the same model everywhere: the work is
+// parted by numbers, not by who is free, and nothing is used that computers round differently.
+
+import { workerCount } from "velt/task";
+import { Ball, ballAround, ballOf, roundedUp } from "./ball";
+import { Cutter } from "./cut";
+import { groupsOf } from "./groups";
+import { Looks, looksOf } from "./looks";
+import { checkMesh, Mesh, pointsOf } from "./mesh";
+import { FineModel, Piece } from "./model";
+import { Numbers } from "./numbers";
+import { Simplifier } from "./simplify";
+import { halve, middlesOf } from "./spread";
+
+/** Triangles that are cut into pieces at once, by one thread. */
+const PART: i64 = 32768;
+/** A group is simpler for good when no more than so much of it is left; else its pieces are tried again among others. */
+const SIMPLER: f64 = 0.85;
+/** Levels: each has less than the one before, so this is far more than any model needs. */
+const LEVELS: i64 = 64;
+
+/** A piece while it is not known yet what it goes into. */
+type Raw = {
+  readonly tris: u32[];
+  readonly around: Ball;
+  readonly error: f64;
+  readonly from: Ball;
+  readonly level: i64;
+  readonly made: i64;
+};
+
+/** What became of a group: its pieces, none when it didn't get simpler. */
+type Made = { readonly pieces: u32[][]; readonly error: f64 };
+
+/** Throws, saying what is wrong, when `mesh` isn't one. The model has lists of its own: `mesh` may be changed meanwhile. */
+export async function prepare(mesh: Mesh): Promise<FineModel> {
+  checkMesh(mesh);
+  const points = pointsOf(mesh.positions);
+  const looks = looksOf(mesh, points);
+  // (What is shared with the threads can't be given away again.)
+  const own = {
+    positions: mesh.positions.slice(),
+    normals: looks.normals.slice(),
+    uvs: looks.uvs.slice(),
+    tangents: (mesh.tangents ?? []).slice(),
+    colors: looks.colors.slice(),
+  };
+  const triangles = (mesh.indices.length as i64) / 3;
+  const [positions, sharedPoints] = [shared(mesh.positions.slice()), shared(points)];
+  const sharedLooks = shared(looks);
+  let waiting: Raw[] = [];
+  for (const tris of await firstPieces(mesh.indices, positions, sharedPoints)) {
+    const around = ballOf(positions, tris, 0, tris.length as i64);
+    waiting.push({ tris, around, error: 0.0, from: around, level: 0, made: -1 });
+  }
+  const pieces: Piece[] = [];
+  let groups: i64 = 0;
+  for (let level: i64 = 1; level < LEVELS && waiting.length > 1; level++) {
+    const lists = groupsOf(waiting.map((w) => w.tris), waiting.map((w) => w.from), sharedPoints);
+    const made = await simplerGroups(waiting, lists, positions, sharedPoints, sharedLooks);
+    const next: Raw[] = [];
+    let some = false;
+    for (let g: i64 = 0; g < (lists.length as i64); g++) {
+      const { pieces: fewer, error } = made[g];
+      const old = lists[g].map((i) => waiting[i]);
+      if (fewer.length === 0) {
+        next.push(...old);
+        continue;
+      }
+      some = true;
+      const into = ballAround(old.map((o) => o.from));
+      let nextError = error;
+      for (const o of old) {
+        nextError = Math.max(nextError, o.error + error);
+      }
+      nextError = roundedUp(nextError);
+      for (const o of old) {
+        pieces.push(finished(o, into, nextError, groups));
+      }
+      for (const tris of fewer) {
+        const around = ballOf(positions, tris, 0, tris.length as i64);
+        next.push({ tris, around, error: nextError, from: into, level, made: groups });
+      }
+      groups += 1;
+    }
+    waiting = next;
+    if (!some) {
+      break;
+    }
+  }
+  for (const w of waiting) {
+    pieces.push(finished(w, w.from, Infinity, -1));
+  }
+  return { ...own, pieces, triangles };
+}
+
+function finished(raw: Raw, into: Ball, nextError: f64, group: i64): Piece {
+  const own = new Numbers();
+  own.clear(raw.tris.length as i64);
+  const triangles: u8[] = [];
+  for (const c of raw.tris) {
+    triangles.push(own.of(c as i64) as u8);
+  }
+  const corners = own.all.map((c) => c as u32);
+  const { around, error, from, level, made } = raw;
+  return { corners, triangles, around, error, from, nextError, into, level, group, made };
+}
+
+/** The source's triangles in pieces. */
+async function firstPieces(
+  indices: readonly u32[],
+  positions: shared<f32[]>,
+  points: shared<u32[]>,
+): Promise<u32[][]> {
+  const n = (indices.length as i64) / 3;
+  const order: u32[] = new Array<u32>(n).fill(0);
+  for (let i: i64 = 0; i < n; i++) {
+    order[i] = i as u32;
+  }
+  const starts: i64[] = [];
+  if (n > 0) {
+    halve(order, middlesOf(positions, indices), 0, n, PART, starts);
+  }
+  starts.push(n);
+  const parts: u32[][] = [];
+  for (let k: i64 = 0; k + 1 < (starts.length as i64); k++) {
+    const tris: u32[] = [];
+    for (let i = starts[k]; i < starts[k + 1]; i++) {
+      const t = (order[i] as i64) * 3;
+      tris.push(indices[t], indices[t + 1], indices[t + 2]);
+    }
+    parts.push(tris);
+  }
+  const out: u32[][][] = parts.map((_): u32[][] => []);
+  const all = shared(parts);
+  const next = shared(new Atomic<i64>(0));
+  const work: Promise<[i64, u32[][]][]>[] = [];
+  for (let w: i64 = 0; w < workerCount(); w++) {
+    work.push(spawn(cutParts(all.clone(), next.clone(), positions.clone(), points.clone())));
+  }
+  for (const some of await Promise.all(work)) {
+    for (const [k, pieces] of some) {
+      out[k] = pieces;
+    }
+  }
+  return out.flat();
+}
+
+async function cutParts(
+  parts: shared<u32[][]>,
+  next: shared<Atomic<i64>>,
+  positions: shared<f32[]>,
+  points: shared<u32[]>,
+): Promise<[i64, u32[][]][]> {
+  const cutter = new Cutter(positions.clone(), points.clone());
+  const out: [i64, u32[][]][] = [];
+  while (true) {
+    const k = next.add(1);
+    if (k >= (parts.length as i64)) {
+      return out;
+    }
+    out.push([k, cutter.cut(parts[k])]);
+  }
+}
+
+async function simplerGroups(
+  waiting: readonly Raw[],
+  lists: readonly (readonly i64[])[],
+  positions: shared<f32[]>,
+  points: shared<u32[]>,
+  looks: shared<Looks>,
+): Promise<Made[]> {
+  // By point: the one group that has it, or -2.
+  const owner: i32[] = new Array<i32>(points.length as i64).fill(-1);
+  const groups: u32[][] = [];
+  for (let g: i64 = 0; g < (lists.length as i64); g++) {
+    const tris: u32[] = [];
+    for (const i of lists[g]) {
+      for (const c of waiting[i].tris) {
+        tris.push(c);
+        const p = points[c];
+        owner[p] = owner[p] === -1 || owner[p] === (g as i32) ? g as i32 : -2;
+      }
+    }
+    groups.push(tris);
+  }
+  const out: Made[] = groups.map((_): Made => ({ pieces: [], error: 0.0 }));
+  const [all, owners] = [shared(groups), shared(owner)];
+  const next = shared(new Atomic<i64>(0));
+  const work: Promise<[i64, Made][]>[] = [];
+  for (let w: i64 = 0; w < workerCount(); w++) {
+    work.push(
+      spawn(
+        simplifyGroups(
+          all.clone(),
+          owners.clone(),
+          next.clone(),
+          positions.clone(),
+          points.clone(),
+          looks.clone(),
+        ),
+      ),
+    );
+  }
+  for (const some of await Promise.all(work)) {
+    for (const [g, made] of some) {
+      out[g] = made;
+    }
+  }
+  return out;
+}
+
+async function simplifyGroups(
+  groups: shared<u32[][]>,
+  owner: shared<i32[]>,
+  next: shared<Atomic<i64>>,
+  positions: shared<f32[]>,
+  points: shared<u32[]>,
+  looks: shared<Looks>,
+): Promise<[i64, Made][]> {
+  const simplifier = new Simplifier(positions.clone(), points.clone(), looks.clone());
+  const cutter = new Cutter(positions.clone(), points.clone());
+  const out: [i64, Made][] = [];
+  while (true) {
+    const g = next.add(1);
+    if (g >= (groups.length as i64)) {
+      return out;
+    }
+    const tris = groups[g];
+    const had = (tris.length as i64) / 3;
+    const { tris: left, error } = simplifier.run(tris, owner, g as i32, had / 2);
+    const have = (left.length as i64) / 3;
+    const simpler = have > 0 && (have as f64) <= SIMPLER * (had as f64);
+    out.push([g, { pieces: simpler ? cutter.cut(left) : [], error }]);
+  }
+}

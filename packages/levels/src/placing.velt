@@ -1,0 +1,164 @@
+// levels (internal): `Places`, where things are in the world.
+
+import { Quat, Vec3 } from "velvet-math";
+import { Line, wrongAt } from "./line";
+import { said, Wrongs } from "./wrong";
+
+/** How far out a thing may be, in metres, and how many times as large or small: beyond that a card and a body can't count. */
+const FARTHEST: f64 = 1.0e9;
+
+/** A thing with its place in the world. */
+export type Stand = {
+  readonly line: Line;
+  readonly at: Vec3;
+  readonly rotation: Quat;
+  readonly scale: f64;
+};
+
+/** How high the ground is at `x` and `z`, looked for around the height `near`; null where there is none. */
+export type Ground = (x: f64, z: f64, near: f64) => f64 | null;
+
+/** From where a line sows: its own place without its height, which each thing has above its own ground instead. */
+export type Sower = {
+  readonly at: Vec3;
+  readonly rotation: Quat;
+  readonly scale: f64;
+  readonly lift: f64;
+};
+
+/** Where things are in the world, worked out for one level that is being made. */
+export class Places {
+  readonly #stands: Map<string, Stand> = new Map();
+  readonly #ground: Ground | null;
+
+  /** Without `ground` nothing stands on it: each is where its `at` says. */
+  constructor(ground: Ground | null) {
+    this.#ground = ground;
+  }
+
+  /** Where `id` is; null when it was left out. */
+  of(id: string): Stand | null {
+    return this.#stands.get(id) ?? null;
+  }
+
+  /**
+   * Finds the places of a round, all of whose parents were given before. What would be where no number reaches is told and left out, and
+   * with it what hangs on it.
+   */
+  add(round: readonly Line[], wrong: Wrongs): void {
+    for (const line of round) {
+      const stand = this.find(line, wrong);
+      if (stand != null) {
+        this.put(stand);
+      }
+    }
+  }
+
+  /** Where `line` is by what it hangs on now, without keeping it; null, and told, when it can't be anywhere. */
+  find(line: Line, wrong: Wrongs): Stand | null {
+    const parent = line.parent == null ? null : this.of(line.parent);
+    if (line.parent != null && parent == null) {
+      wrong.add(wrongAt(line, "in", `is "${line.parent}", which was left out`));
+      return null;
+    }
+    const stand = this.#grounded(hung(line, line.at, parent), parent, wrong);
+    if (possible(stand)) {
+      return stand;
+    }
+    const { at, scale } = stand;
+    const says = `it would be ${scale} times as large, at ${at.x}, ${at.y}, ${at.z}: nothing can be there`;
+    wrong.add(wrongAt(line, "", says));
+    return null;
+  }
+
+  /** Null: nothing stands on the ground. */
+  get ground(): Ground | null {
+    return this.#ground;
+  }
+
+  /** From where `line` sows; null when what it hangs on is nowhere. */
+  sower(line: Line): Sower | null {
+    const parent = line.parent == null ? null : this.of(line.parent);
+    if (line.parent != null && parent == null) {
+      return null;
+    }
+    const flat: Vec3 = { x: line.at.x, y: 0.0, z: line.at.z };
+    const { at, rotation, scale } = hung(line, flat, parent);
+    return { at, rotation, scale, lift: line.at.y * (parent?.scale ?? 1.0) };
+  }
+
+  /** How early `line` is made: land first, then all else, in both by how many things it hangs on. */
+  round(line: Line): i64 {
+    let depth: i64 = line.land ? 0 : 1000;
+    let at = line.parent;
+    while (at != null) {
+      depth++;
+      at = this.of(at)?.line.parent ?? null;
+    }
+    return depth;
+  }
+
+  put(stand: Stand): void {
+    this.#stands.set(stand.line.id, stand);
+  }
+
+  forget(id: string): void {
+    const _ = this.#stands.delete(id);
+  }
+
+  /** `stand` on the ground, where its line wants that: its height counts from there. */
+  #grounded(stand: Stand, parent: Stand | null, wrong: Wrongs): Stand {
+    const { line, rotation, scale } = stand;
+    const ground = this.#ground;
+    if (!line.stands || ground == null) {
+      return stand;
+    }
+    // Without its own height, which would lead off to the side on something that leans.
+    const { x, y, z } = hung(line, { x: line.at.x, y: 0.0, z: line.at.z }, parent).at;
+    let height: f64 | null = null;
+    try {
+      height = ground(x, z, y);
+    } catch (e) {
+      const says = `is true, and how high the ground is can't be told: ${said(e)}: it is where its place says`;
+      wrong.add(wrongAt(line, "stands", says));
+      return stand;
+    }
+    if (height == null) {
+      wrong.add(
+        wrongAt(line, "stands", "is true, and there is no ground: it is where its place says"),
+      );
+      return stand;
+    }
+    return { line, at: { x, y: height + line.at.y * (parent?.scale ?? 1.0), z }, rotation, scale };
+  }
+}
+
+/** Whether both are at one place, turned and as large the same. */
+export function together(a: Stand, b: Stand): bool {
+  const [p, q] = [a.rotation, b.rotation];
+  const turned = p.x === q.x && p.y === q.y && p.z === q.z && p.w === q.w;
+  return turned &&
+    a.scale === b.scale &&
+    a.at.x === b.at.x &&
+    a.at.y === b.at.y &&
+    a.at.z === b.at.z;
+}
+
+/** Written so that NaN isn't. */
+function possible(s: Stand): bool {
+  const far = Math.max(Math.abs(s.at.x), Math.abs(s.at.y), Math.abs(s.at.z));
+  return far <= FARTHEST && s.scale <= FARTHEST && s.scale >= 1.0 / FARTHEST;
+}
+
+/** `line` with `at` in the world, where it counts from `on`. */
+function hung(line: Line, at: Vec3, on: Stand | null): Stand {
+  if (on == null) {
+    return { line, at, rotation: line.rotation, scale: line.scale };
+  }
+  return {
+    line,
+    at: on.at + on.rotation.rotate(at * on.scale),
+    rotation: (on.rotation * line.rotation).normalized(),
+    scale: on.scale * line.scale,
+  };
+}

@@ -1,0 +1,176 @@
+// scene3d (internal): `Overlays`, the things in a picture that draw themselves (`Drawn`), and what they are told.
+
+import { Bindings, Pass, Pipeline, Sampler, Texture } from "velvet-gpu";
+import { Mat4, Quat, Vec3 } from "velvet-math";
+import { Drawn, prepareAll, Sight } from "./drawn";
+import { Memory } from "./memory";
+import type { Glass } from "./reflection";
+import { View } from "./view";
+import { World } from "./world";
+
+/** How long the longest of the ways right, up and back is once `m` has made it another. */
+function longest(m: Mat4): f64 {
+  const { x, y, z } = m;
+  const most = Math.max(x.x * x.x + x.y * x.y + x.z * x.z, y.x * y.x + y.y * y.y + y.z * y.z);
+  return Math.sqrt(Math.max(most, z.x * z.x + z.y * z.y + z.z * z.z));
+}
+
+/**
+ * For what faces the camera of a mirror that faces `normal`, turned as `turn`: with its top above, as the one who looks has it.
+ * That camera is turned over (`behind`): right for a floor's mirror, but not for a wall's. (The mirror alone decides: by how
+ * the eye is turned, things would be upside down from somewhere on.)
+ */
+function upright(turn: Quat, normal: Vec3): Quat {
+  return normal.y * normal.y > 0.5 ? turn : turn * HALF_ROUND;
+}
+
+/** What a thing that draws itself is told, with what it stands on. */
+class Seeing extends Sight {
+  view: View;
+  memory: Memory;
+  smoothly: Sampler;
+  /** What is solid in the picture, and the number of what it is made in. */
+  depth: Texture;
+  made: i64;
+  soft: bool = false;
+
+  constructor(
+    world: World,
+    eye: Vec3,
+    turn: Quat,
+    stands: Vec3,
+    place: Mat4,
+    samples: i32,
+    view: View,
+    memory: Memory,
+    smoothly: Sampler,
+    depth: Texture,
+    made: i64,
+  ) {
+    super(world, eye, turn, stands, place, samples, "");
+    this.view = view;
+    this.memory = memory;
+    this.smoothly = smoothly;
+    this.depth = depth;
+    this.made = made;
+  }
+
+  override bind(p: Pipeline): Bindings {
+    return this.view.drawn(p, this.memory, this.smoothly, this.soft ? this.depth : null, this.made);
+  }
+}
+
+/** The name of the part for one that is `soft`, or isn't. */
+function drawnPart(soft: bool, samples: i32): string {
+  return !soft ? "scene3d/drawn" : samples > 1 ? "scene3d/soft" : "scene3d/soft1";
+}
+
+/** Half a turn about the way that it looks. */
+const HALF_ROUND: Quat = { x: 0.0, y: 0.0, z: 1.0, w: 0.0 };
+
+type Overlay = { drawn: Drawn; readonly sight: Seeing };
+
+/** They stay from picture to picture, so that none makes any. */
+export class Overlays {
+  /** How many of this picture's read the depth. */
+  soft: i64 = 0;
+  /** The first `#count` of them are this picture's; the others wait. */
+  #all: Overlay[] = [];
+  #count: i64 = 0;
+
+  /**
+   * Finds those that can be seen, and has them get ready. `depth`, `made`: of what the picture is made in, which has
+   * so many `samples`. `glass`: it is what a mirror shows.
+   */
+  gather(
+    world: World,
+    view: View,
+    memory: Memory,
+    smoothly: Sampler,
+    depth: Texture,
+    made: i64,
+    samples: i32,
+    glass: Glass | null,
+  ): void {
+    const all = this.#all;
+    this.#count = 0;
+    this.soft = 0;
+    const { eye, frustum } = view.sight;
+    const own = view.sight.turn;
+    const turn = glass === null ? own : upright(own, glass.plane.normal);
+    const stands = glass?.eye ?? eye;
+    const most = glass?.mirror.particles ?? true ? world.drawns : 0;
+    for (let i: i64 = 0; i < most; i++) {
+      const drawn = world.drawnAt(i);
+      if (drawn === null) {
+        continue;
+      }
+      const place = world.matrix(world.drawer(i));
+      const { x, y, z } = place.w;
+      // (Not less for a small one: what pulls at things, as weight and wind do, is as strong there.)
+      const larger = Math.max(1.0, longest(place));
+      const radius = drawn.reach * larger;
+      if (!frustum.touchesSphere({ center: { x, y, z }, radius })) {
+        continue;
+      }
+      if (glass !== null && glass.plane.distanceTo({ x, y, z }) < -radius) {
+        continue;
+      }
+      const { soft } = drawn;
+      const n = this.#count;
+      if (n === (all.length as i64)) {
+        const sight = new Seeing(
+          world,
+          eye,
+          turn,
+          stands,
+          place,
+          samples,
+          view,
+          memory,
+          smoothly,
+          depth,
+          made,
+        );
+        all.push({ drawn, sight });
+      }
+      all[n].drawn = drawn;
+      const s = all[n].sight;
+      s.world = world;
+      s.eye = eye;
+      s.turn = turn;
+      s.stands = stands;
+      s.place = place;
+      s.part = drawnPart(soft, samples);
+      s.soft = soft;
+      s.view = view;
+      s.memory = memory;
+      s.smoothly = smoothly;
+      s.depth = depth;
+      s.made = made;
+      this.#count = n + 1;
+      this.soft += soft ? 1 : 0;
+    }
+    prepareAll(all, this.#count);
+  }
+
+  /** Has those that are `soft`, or the others, draw themselves into `pass`; gives how many. */
+  draw(pass: Pass, soft: bool): i64 {
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const { drawn, sight } = this.#all[i];
+      if (sight.soft === soft) {
+        drawn.draw(pass, sight);
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  /** Lets go of all. */
+  forget(): void {
+    this.#all.length = 0;
+    this.#count = 0;
+    this.soft = 0;
+  }
+}

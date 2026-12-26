@@ -1,0 +1,226 @@
+// plants (internal): `Stage`, what the trees of a forest have in the world: a card, or wood and leaves of a form and perhaps a still
+// shadow; and how one shape goes over into another.
+
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { CastsShadow, Geometry, Material, Object3D, World } from "velvet-scene3d";
+import { Form } from "./forms";
+import { Species } from "./species";
+import { DETAILS } from "./wood";
+
+/** Levels: 0 with all twigs, 1 and 2 with ever fewer, then a card, and not there yet. */
+export const FAR: i64 = DETAILS;
+export const NOT_YET: i64 = DETAILS + 1;
+/** The form that throws a still shadow, whatever is seen. */
+export const COARSE: i64 = DETAILS - 1;
+/** Seconds that one shape takes to go over into another. */
+export const CHANGE: f64 = 0.3;
+
+const NOBODY: Object3D = { index: -1, stamp: 0 };
+
+/** Wood and leaves of one shape in the world. A card is the first of them alone. */
+struct Shown {
+  readonly wood: Object3D;
+  readonly leaves: Object3D;
+}
+
+const NOTHING: Shown = { wood: NOBODY, leaves: NOBODY };
+
+export class Planted {
+  /** 0: it is felled, and its place in the forest is free. */
+  stamp: i64 = 0;
+  species: Species;
+  /** Its form by level. */
+  forms: readonly Form[];
+  position: Vec3 = vec3(0.0, 0.0, 0.0);
+  size: f64 = 1.0;
+  turn: f64 = 0.0;
+  level: i64 = NOT_YET;
+  shown: Shown = NOTHING;
+  /** What throws its still shadow. */
+  shadow: Shown = NOTHING;
+  changing: bool = false;
+  /** The last look it was a part of. */
+  look: i64 = -1;
+
+  constructor(species: Species) {
+    this.species = species;
+    this.forms = species.forms[0];
+  }
+
+  get shaded(): bool {
+    return this.shadow.wood.index >= 0;
+  }
+
+  /** How large it is, in trees of 10 m. */
+  get scale(): f64 {
+    return this.species.kind.rules.height * this.size / 10.0;
+  }
+}
+
+/** One shape goes, another comes. */
+class Change {
+  readonly tree: Planted;
+  readonly from: Shown;
+  readonly level: i64;
+  done: f64 = 0.0;
+
+  constructor(tree: Planted) {
+    this.tree = tree;
+    this.from = tree.shown;
+    this.level = tree.level;
+  }
+}
+
+export class Stage {
+  readonly world: World;
+  /** Whether what is seen of a tree throws its shadow itself. */
+  readonly #casts: bool;
+  #changes: Change[] = [];
+
+  constructor(world: World, casts: bool) {
+    this.world = world;
+    this.#casts = casts;
+  }
+
+  /** How many trees change now. */
+  get changing(): i64 {
+    return this.#changes.length as i64;
+  }
+
+  /** Shows a tree at another level: its form has to be ready. `atOnce`: without a while in which it has both. */
+  change(t: Planted, level: i64, atOnce: bool): void {
+    const change = new Change(t);
+    t.shown = this.#show(t, level, !atOnce);
+    t.level = level;
+    if (atOnce) {
+      this.#hide(t, change.from, change.level);
+      return;
+    }
+    if (change.level < FAR) {
+      this.world.setMaterial(change.from.wood, t.species.dress.changing);
+    }
+    t.changing = true;
+    this.#changes.push(change);
+    this.#mix(change);
+  }
+
+  /** Whether a tree throws a still shadow: by the coarse form, which nobody else sees, and which has to be ready. */
+  shade(t: Planted, on: bool): void {
+    if (on === t.shaded) {
+      return;
+    }
+    if (on) {
+      const { stillWood, stillLeaves } = t.species.dress;
+      t.shadow = this.#shape(t, t.forms[COARSE], stillWood, stillLeaves, "only");
+    } else {
+      this.#hide(t, t.shadow, COARSE);
+      t.shadow = NOTHING;
+    }
+  }
+
+  /** All changes go on; true when one is over. */
+  fade(seconds: f64): bool {
+    if (this.#changes.length === 0) {
+      return false;
+    }
+    const [all, still]: [Change[], Change[]] = [this.#changes, []];
+    for (const c of all) {
+      c.done += seconds / CHANGE;
+      if (c.done < 1.0) {
+        this.#mix(c);
+        still.push(c);
+      } else {
+        this.#end(c);
+      }
+    }
+    this.#changes = still;
+    return still.length < all.length;
+  }
+
+  /** Takes all that a tree has out of the world. */
+  clear(t: Planted): void {
+    if (t.changing) {
+      const c = this.#changes.find((o) => o.tree === t);
+      if (c !== undefined) {
+        this.#hide(t, c.from, c.level);
+      }
+      this.#changes = this.#changes.filter((o) => o.tree !== t);
+      t.changing = false;
+    }
+    this.#hide(t, t.shown, t.level);
+    this.shade(t, false);
+    t.shown = NOTHING;
+    t.level = NOT_YET;
+  }
+
+  #show(t: Planted, level: i64, changing: bool): Shown {
+    if (level === FAR) {
+      const card = t.species.card;
+      const wood = card === null ? NOBODY : this.#put(t, card.geometry, card.material, false);
+      return { wood, leaves: NOBODY };
+    }
+    const { wood, changing: faded, leaves } = t.species.dress;
+    return this.#shape(t, t.forms[level], changing ? faded : wood, leaves, this.#casts);
+  }
+
+  /** Wood and leaves of a form, which has one user more. */
+  #shape(
+    t: Planted,
+    form: Form,
+    bark: Material,
+    green: Material | null,
+    casts: CastsShadow,
+  ): Shown {
+    form.users += 1;
+    return {
+      wood: form.wood === null ? NOBODY : this.#put(t, form.wood, bark, casts),
+      leaves:
+        form.leaves === null || green === null ? NOBODY : this.#put(t, form.leaves, green, casts),
+    };
+  }
+
+  #put(t: Planted, geometry: Geometry, material: Material, castsShadow: CastsShadow): Object3D {
+    return this.world.add({
+      geometry,
+      material,
+      position: t.position,
+      rotation: Quat.fromAxisAngle({ x: 0.0, y: 1.0, z: 0.0 }, t.turn),
+      scale: vec3(t.size, t.size, t.size),
+      castsShadow,
+    });
+  }
+
+  #hide(t: Planted, shown: Shown, level: i64): void {
+    for (const o of [shown.wood, shown.leaves]) {
+      if (o.index >= 0) {
+        this.world.remove(o);
+      }
+    }
+    if (level < FAR) {
+      t.forms[level].users -= 1;
+    }
+  }
+
+  /** Says to both shapes how far the change is (`HIDDEN` in materials.velt). */
+  #mix(c: Change): void {
+    this.#tell(c.from, c.done, 0.0);
+    this.#tell(c.tree.shown, c.done, 1.0);
+  }
+
+  #tell(shown: Shown, done: f64, comes: f64): void {
+    for (const o of [shown.wood, shown.leaves]) {
+      if (o.index >= 0) {
+        this.world.setCustom(o, done, comes);
+      }
+    }
+  }
+
+  #end({ tree, from, level }: Change): void {
+    this.#hide(tree, from, level);
+    this.#tell(tree.shown, 0.0, 0.0);
+    if (tree.level < FAR) {
+      this.world.setMaterial(tree.shown.wood, tree.species.dress.wood);
+    }
+    tree.changing = false;
+  }
+}

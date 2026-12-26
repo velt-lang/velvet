@@ -29,9 +29,39 @@ static int add(WGPUDevice d, slots *s, WGPUShaderModule m, WGPUStringView name, 
            stage == WGSL_VERTEX ? "@vertex" : stage == WGSL_FRAGMENT ? "@fragment" : "@compute", (int)length, name.data);
     return 0;
   }
-  for (int32_t i = 0; i < m->source->resources; i++) if (used[i]) s->at[s->count++] = m->source->resource[i];
+  uint32_t textures = 0, listed = 0;
+  for (int32_t i = 0; i < m->source->resources; i++) {
+    if (!used[i]) continue;
+    s->at[s->count++] = m->source->resource[i];
+    const wgsl_resource *r = &m->source->resource[i];
+    if (r->list) listed += (uint32_t)r->list;
+    else textures += r->kind == WGSL_TEXTURE;
+  }
+  if (textures > d->textures) { // (in wgpu's words, which wgpu.c makes plain)
+    none_refuse(d, "Too many bindings of type SampledTextures in a stage, limit is %u, count was %u.", d->textures, textures);
+    return 0;
+  }
+  if (listed > d->in_array) {
+    none_refuse(d, "Too many bindings of type BindingArrayElements in a stage, limit is %u, count was %u.", d->in_array, listed);
+    return 0;
+  }
   return 1;
 }
+// Of a pipeline whose layout isn't wgpu's own, it is asked for; what counts is still what the shader says.
+WGPUBindGroupLayout none_DeviceCreateBindGroupLayout(WGPUDevice d, const WGPUBindGroupLayoutDescriptor *p) {
+  int list = 0, uniform = 0;
+  for (size_t i = 0; i < p->entryCount; i++) {
+    list |= p->entries[i].nextInChain != NULL;
+    uniform |= p->entries[i].buffer.type == WGPUBufferBindingType_Uniform;
+  }
+  if (list && uniform) none_refuse(d, "Bind groups may not contain both a binding array and a uniform buffer");
+  return list && uniform ? NULL : none_object(sizeof(struct WGPUBindGroupLayoutImpl), d);
+}
+WGPUPipelineLayout none_DeviceCreatePipelineLayout(WGPUDevice d, const WGPUPipelineLayoutDescriptor *p) {
+  (void)p;
+  return none_object(sizeof(struct WGPUPipelineLayoutImpl), d);
+}
+void none_PipelineLayoutRelease(WGPUPipelineLayout l) { if (last(l)) free(l); }
 static const char *target_wrong(const WGPUColorTargetState *t) {
   int32_t f = none_find(t->format);
   if (!none_formats[f].bytes || none_formats[f].depth) return "no colour format";
@@ -118,7 +148,20 @@ static int by_constant(const slots *s) {
   for (int32_t i = 0; i < s->count; i++) if (s->at[i].group < 0 || s->at[i].binding < 0) return 1;
   return 0;
 }
+static const WGPUBindGroupEntryExtras *list_of(const WGPUBindGroupEntry *e) { return (const WGPUBindGroupEntryExtras *)(const void *)e->nextInChain; }
 // Why the resource can't be what the shader says it is, or NULL.
+static const char *view_misfit(WGPUTextureView view, const wgsl_resource *r) {
+  static const WGPUTextureViewDimension shapes[] = {WGPUTextureViewDimension_2D, WGPUTextureViewDimension_2DArray,
+                                                    WGPUTextureViewDimension_Cube, WGPUTextureViewDimension_CubeArray, 0};
+  WGPUTexture t = view->texture;
+  if (!(t->usage & (r->kind == WGSL_TEXTURE ? WGPUTextureUsage_TextureBinding : WGPUTextureUsage_StorageBinding))) {
+    return r->kind == WGSL_TEXTURE ? "the texture is not for TextureUse.Sampled" : "the texture is not for TextureUse.Storage";
+  }
+  if (view->dimension != shapes[r->shape]) return "the texture's shape is not the shader's";
+  if ((t->samples > 1) != r->many) return "one of texture and shader has several samples, the other hasn't";
+  if (r->depth && !FORMAT(t->format).depth) return "the shader has a depth texture there";
+  return NULL;
+}
 static const char *misfit(const WGPUBindGroupEntry *e, const wgsl_resource *r) {
   switch (r->kind) {
     case WGSL_STORAGE:
@@ -136,20 +179,19 @@ static const char *misfit(const WGPUBindGroupEntry *e, const wgsl_resource *r) {
       if (e->sampler->compares != (r->kind == WGSL_COMPARISON)) return "one of sampler and shader compares, the other doesn't";
       return NULL;
   }
-  static const WGPUTextureViewDimension shapes[] = {WGPUTextureViewDimension_2D, WGPUTextureViewDimension_2DArray,
-                                                    WGPUTextureViewDimension_Cube, WGPUTextureViewDimension_CubeArray, 0};
-  if (!e->textureView) return "the shader has a texture there";
-  WGPUTexture t = e->textureView->texture;
-  if (!(t->usage & (r->kind == WGSL_TEXTURE ? WGPUTextureUsage_TextureBinding : WGPUTextureUsage_StorageBinding))) {
-    return r->kind == WGSL_TEXTURE ? "the texture is not for TextureUse.Sampled" : "the texture is not for TextureUse.Storage";
+  if (e->textureView) return view_misfit(e->textureView, r); // (for an array too: a list of one)
+  if (!r->list) return "the shader has a texture there";
+  const WGPUBindGroupEntryExtras *list = list_of(e);
+  if (!list) return "the shader has an array of textures there";
+  if (list->textureViewCount > (size_t)r->list) return "more textures than the shader's array has";
+  for (size_t i = 0; i < list->textureViewCount; i++) {
+    const char *why = view_misfit(list->textureViews[i], r);
+    if (why) return why;
   }
-  if (e->textureView->dimension != shapes[r->shape]) return "the texture's shape is not the shader's";
-  if ((t->samples > 1) != r->many) return "one of texture and shader has several samples, the other hasn't";
-  if (r->depth && !FORMAT(t->format).depth) return "the shader has a depth texture there";
   return NULL;
 }
 static WGPUDevice owner(const WGPUBindGroupEntry *e) {
-  return e->buffer ? e->buffer->h.device : e->sampler ? e->sampler->h.device : e->textureView->h.device;
+  return e->buffer ? e->buffer->h.device : e->sampler ? e->sampler->h.device : (e->textureView ? e->textureView : *list_of(e)->textureViews)->h.device;
 }
 WGPUBindGroup none_DeviceCreateBindGroup(WGPUDevice d, const WGPUBindGroupDescriptor *p) {
   if (!none_alive(d) || !p->layout) return NULL;
@@ -176,10 +218,16 @@ WGPUBindGroup none_DeviceCreateBindGroup(WGPUDevice d, const WGPUBindGroupDescri
   WGPUBindGroup g = none_object(sizeof *g, d);
   g->slots = keep(s);
   g->group = group;
-  for (size_t k = 0; k < p->entryCount; k++) { // 16 at most: wgpu.c
+  for (size_t k = 0; k < p->entryCount; k++) { // MOST_BINDINGS at most: wgpu.c
     const WGPUBindGroupEntry *e = &p->entries[k];
     g->holds[g->count].buffer = e->buffer ? keep(e->buffer) : NULL;
-    g->holds[g->count++].view = e->textureView ? keep(e->textureView) : NULL;
+    g->holds[g->count].view = e->textureView ? keep(e->textureView) : NULL;
+    if (list_of(e)) {
+      size_t many = g->holds[g->count].many = list_of(e)->textureViewCount;
+      g->holds[g->count].list = malloc(many * sizeof(WGPUTextureView));
+      for (size_t i = 0; i < many; i++) g->holds[g->count].list[i] = keep(list_of(e)->textureViews[i]);
+    }
+    g->count++;
   }
   return g;
 }
@@ -189,6 +237,8 @@ void none_BindGroupRelease(WGPUBindGroup g) {
   for (int32_t i = 0; i < g->count; i++) {
     if (g->holds[i].buffer) none_BufferRelease(g->holds[i].buffer);
     if (g->holds[i].view) none_TextureViewRelease(g->holds[i].view);
+    for (size_t k = 0; k < g->holds[i].many; k++) none_TextureViewRelease(g->holds[i].list[k]);
+    free(g->holds[i].list);
   }
   free(g);
 }

@@ -1,0 +1,208 @@
+// levels: `sow`, a wood from one rule: the same places to the last bit on every system.
+
+import { part } from "./chance";
+import { LIMITS } from "./limits";
+import { Outline } from "./outline";
+import { amountAt } from "./painted";
+import { Pattern } from "./pattern";
+import { Ground } from "./placing";
+import { checked, mapBox, SowRule } from "./sow-rule";
+import { LevelError } from "./wrong";
+
+/** What was sown, as columns: each list is `count` long. */
+export type Sown = {
+  readonly count: i64;
+  /** The names in the rule's `of`, by the alphabet; and for each thing the how many-th of them it is. */
+  readonly kinds: readonly string[];
+  readonly which: readonly i64[];
+  readonly x: readonly f64[];
+  readonly y: readonly f64[];
+  readonly z: readonly f64[];
+  /** Around the upright axis, in radians. */
+  readonly turns: readonly f64[];
+  readonly sizes: readonly f64[];
+  /** Which of the rule's `sorts`, from 1 on. */
+  readonly seeds: readonly i64[];
+};
+
+/** (This package's own.) What a rule says before anybody asks the ground, and before a look at its clearings and its picture: `Sown` without a height. */
+export type Thrown = {
+  readonly kinds: readonly string[];
+  readonly which: i64[];
+  readonly x: f64[];
+  readonly z: f64[];
+  readonly turns: f64[];
+  readonly sizes: f64[];
+  readonly seeds: i64[];
+  /** What the chances of each come of: another for each place there can be, and the same as long as the place is. */
+  readonly keys: u64[];
+  /** Its clearings and its picture have chosen already. */
+  readonly chosen: bool;
+  /** As `steepest` says it. */
+  readonly steep: f64;
+  /** How many of 100 places that the rule wants there is room for. */
+  readonly room: f64;
+};
+
+/** (This package's own.) What a rule sows: which of all that was thrown stay, in the order of these. */
+export type Scattered = { readonly all: Thrown; readonly kept: readonly i64[] };
+
+/** The how many-th number of a place says what: each a chance of its own, so that one never changes with another. */
+const [KIND, MAP, TURN, SIZE, SORT]: [i64, i64, i64, i64, i64] = [0, 1, 2, 3, 4];
+
+/** How far around a place the ground is asked for how steep it is: three points of a circle, x and z. */
+export const AROUND: f64 = 0.5;
+const HALF_ROOT: f64 = 0.8660254037844386;
+
+/**
+ * Sows by `rule`, on the ground that `ground` says, as for what `stands` in a level; `near` is the height it is looked for around. Where
+ * it says null nothing stands. A level's lines of the kind `sow` do the same; a game may call it while it runs, for a world that it makes
+ * by itself. Throws a `LevelError` for a rule that can't be, and for one of more than a million places.
+ */
+export function sow(rule: SowRule, ground: Ground, near: f64 = 0.0): Sown {
+  const _ = checked(rule, LIMITS.sown, (value, says) => {
+    throw new LevelError(`sow: "${value}" ${says}`);
+  });
+  const { all, kept } = scattered(rule);
+  const [which, x, y, z]: [i64[], f64[], f64[], f64[]] = [[], [], [], []];
+  const [turns, sizes, seeds]: [f64[], f64[], i64[]] = [[], [], []];
+  for (const i of kept) {
+    const height = heightAt(ground, all.x[i], all.z[i], near, all.steep);
+    if (height != null) {
+      which.push(all.which[i]);
+      x.push(all.x[i]);
+      y.push(height);
+      z.push(all.z[i]);
+      turns.push(all.turns[i]);
+      sizes.push(all.sizes[i]);
+      seeds.push(all.seeds[i]);
+    }
+  }
+  return { count: x.length, kinds: all.kinds, which, x, y, z, turns, sizes, seeds };
+}
+
+/** (This package's own.) All that `rule`, which is `checked`, says but for the ground. */
+export function scattered(rule: SowRule): Scattered {
+  return kept(thrown(rule, true), rule);
+}
+
+/** Says of a place, by its key, whether it is in no clearing, and among as many as the picture has there. Null: all are. */
+function chooserOf(rule: SowRule): ((x: f64, z: f64, key: u64) => bool) | null {
+  const { map } = rule;
+  const clearings = rule.not ?? [];
+  if (clearings.length === 0 && map == null) {
+    return null;
+  }
+  const over = mapBox(rule, new Outline(rule.area));
+  return (x, z, key) => {
+    for (const [cx, cz, r] of clearings) {
+      if ((x - cx) * (x - cx) + (z - cz) * (z - cz) < r * r) {
+        return false;
+      }
+    }
+    return map == null || part(key, MAP) * 255.0 < amountAt(map, over, x, z);
+  };
+}
+
+/** (This package's own.) `all`, which `rule` has thrown, without what stands in a clearing, and as thick as its picture is painted. */
+export function kept(all: Thrown, rule: SowRule): Scattered {
+  const chosen = all.chosen ? null : chooserOf(rule);
+  if (chosen == null) {
+    return { all, kept: all.x.map((_, i) => i as i64) };
+  }
+  const out: i64[] = [];
+  for (let i: i64 = 0; i < all.x.length; i++) {
+    if (chosen(all.x[i], all.z[i], all.keys[i])) {
+      out.push(i);
+    }
+  }
+  return { all, kept: out };
+}
+
+/**
+ * (This package's own.) All that `rule` says but for its clearings, its picture and the ground. `choose`: for these two as well, for whoever
+ * won't change them: then nothing takes memory that they leave out.
+ */
+export function thrown(rule: SowRule, choose: bool): Thrown {
+  const outline = new Outline(rule.area);
+  const pattern = new Pattern(rule.seed ?? 1, rule.each, rule.apart ?? 0.0, outline);
+  // (By the alphabet: in whatever order they are written, the same places have the same kinds.)
+  const kinds = Object.keys(rule.of).toSorted();
+  const ends: f64[] = [];
+  let sum = 0.0;
+  for (const name of kinds) {
+    sum += rule.of[name];
+    ends.push(sum);
+  }
+  const [low, high] = rule.size ?? [1.0, 1.0];
+  const sorts = rule.sorts ?? 8;
+  const out: Thrown = {
+    kinds,
+    which: [],
+    x: [],
+    z: [],
+    turns: [],
+    sizes: [],
+    seeds: [],
+    keys: [],
+    steep: steepest(rule.slope),
+    room: pattern.room,
+    chosen: choose,
+  };
+  const stays = choose ? chooserOf(rule) : null;
+  pattern.each((x, z, seed) => {
+    if (stays != null && !stays(x, z, seed)) {
+      return;
+    }
+    const chosen = part(seed, KIND) * sum;
+    let kind: i64 = 0;
+    while (kind < ends.length - 1 && chosen >= ends[kind]) {
+      kind++;
+    }
+    out.which.push(kind);
+    out.keys.push(seed);
+    out.x.push(x);
+    out.z.push(z);
+    out.turns.push(part(seed, TURN) * 2.0 * Math.PI);
+    out.sizes.push(low + part(seed, SIZE) * (high - low));
+    out.seeds.push(1 + (Math.floor(part(seed, SORT) * (sorts as f64)) as i64));
+  });
+  return out;
+}
+
+/**
+ * The square of how far ground of `slope` degrees rises in a metre. (Sine and cosine are Velt's own code and no system's, so the last
+ * digit is the same everywhere, and who stands just at the limit does so on all.)
+ */
+function steepest(slope: f64 | undefined): f64 {
+  if (slope == null || slope >= 90.0) {
+    return Infinity;
+  }
+  const angle = (slope * Math.PI) / 180.0;
+  const rise = Math.sin(angle) / Math.cos(angle);
+  return rise * rise;
+}
+
+/**
+ * (This package's own.) How high the ground is at `x` and `z`; null where there is none, one that is no number, or a steeper one than `steep`. How steep it is
+ * three points around say, and where one of them has no ground it is an edge: nothing stands half over it.
+ */
+export function heightAt(ground: Ground, x: f64, z: f64, near: f64, steep: f64): f64 | null {
+  const height = ground(x, z, near);
+  // (Written so that NaN isn't one.)
+  if (height == null || !(Math.abs(height) < Infinity)) {
+    return null;
+  }
+  if (steep === Infinity) {
+    return height;
+  }
+  const a = ground(x, z + AROUND, height);
+  const b = ground(x - AROUND * HALF_ROOT, z - AROUND * 0.5, height);
+  const c = ground(x + AROUND * HALF_ROOT, z - AROUND * 0.5, height);
+  if (a == null || b == null || c == null) {
+    return null;
+  }
+  const alongX = (c - b) / (2.0 * AROUND * HALF_ROOT);
+  const alongZ = (a - (b + c) * 0.5) / (1.5 * AROUND);
+  return alongX * alongX + alongZ * alongZ <= steep ? height : null;
+}

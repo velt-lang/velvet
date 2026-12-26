@@ -1,0 +1,165 @@
+// levels (internal): `Texts`, the newest texts of a level that is followed: its own file and its parts.
+
+import { FileThing, isGroup } from "./file-parts";
+import { LevelFile } from "./level-file";
+import { Limits } from "./limits";
+import { Watch } from "./watch";
+import { ENDING, GROUP_ENDING, groupsOf, partsOf } from "./named";
+import { Wrongs } from "./wrong";
+
+export class Texts {
+  /** The level's own file. */
+  readonly file: string;
+  /** Another number when a text is another. */
+  version: i64 = 0;
+  /** Another number when the text of a group is another. */
+  grouped: i64 = 0;
+  /** For each file whose newest text isn't in here, why. */
+  readonly #unread: Map<string, string> = new Map();
+  /** How many lines were parsed for the newest text. */
+  parsed: i64 = 0;
+  readonly #folder: string;
+  readonly #limits: Limits;
+  readonly #files: Map<string, LevelFile> = new Map();
+  /** The texts of `#files`. */
+  readonly #written: Map<string, string> = new Map();
+  /** The one thing that the newest version has other than the one before it, with its file; null when more is other. */
+  only: { readonly file: string; readonly thing: FileThing } | null = null;
+  #watch: Watch | null = null;
+
+  constructor(name: string, files: readonly LevelFile[], limits: Limits) {
+    this.file = name + ENDING;
+    this.#folder = name.slice(0, name.lastIndexOf("/") + 1);
+    this.#limits = limits;
+    for (const f of files) {
+      this.#files.set(f.name, f);
+      this.#written.set(f.name, f.write());
+    }
+  }
+
+  /** Why the newest text of a file isn't in here, of the first of them; "" when all are. */
+  get unread(): string {
+    for (const why of this.#unread.values()) {
+      return why;
+    }
+    return "";
+  }
+
+  /** The names of all files that it reads. */
+  names(): string[] {
+    return this.levels().concat(this.groups());
+  }
+
+  /** The names of its own file and of its parts; what is wrong with those of the parts goes into `wrong`. */
+  levels(wrong: Wrongs = new Wrongs()): string[] {
+    const own = this.#files.get(this.file);
+    const parts = own == null ? [] : partsOf(own, this.#limits, wrong).map((p) => this.#folder + p);
+    return [...new Set<string>([this.file].concat(parts))];
+  }
+
+  /** The names of its groups' files, also of those that aren't here yet. */
+  groups(wrong: Wrongs = new Wrongs()): string[] {
+    const levels: LevelFile[] = [];
+    for (const name of this.levels()) {
+      const file = this.#files.get(name);
+      if (file != null && !isGroup(file.head)) {
+        levels.push(file);
+      }
+    }
+    const files = this.#files;
+    return groupsOf(levels, this.#folder, (n) => files.get(n) ?? null, this.#limits, wrong);
+  }
+
+  /** Null for one that couldn't be read yet. */
+  get(name: string): LevelFile | null {
+    return this.#files.get(name) ?? null;
+  }
+
+  /** Whether the level or a part has a thing `id`. */
+  has(id: string): bool {
+    return this.levels().some((n) => this.#files.get(n)?.get(id) != null);
+  }
+
+  /**
+   * The text of `name` is another. False, and `unread` says why, when it can't be read: then the older one stays. False as well for a
+   * file that isn't one of the level's, or not yet.
+   */
+  change(name: string, text: string): bool {
+    this.parsed = 0;
+    if (!this.names().includes(name)) {
+      return false;
+    }
+    const old = this.#files.get(name);
+    const thing = old?.patch(this.#written.get(name) ?? "", text, this.#limits) ?? null;
+    if (thing != null) {
+      const _ = this.#unread.delete(name);
+      this.parsed = 1;
+      this.only = { file: name, thing };
+      this.#written.set(name, text);
+      this.#count(name);
+      return true;
+    }
+    const next =
+      old == null ? LevelFile.parse(name, text, this.#limits) : old.again(text, this.#limits);
+    this.parsed = next.parsed;
+    // (A mistake that names a value leaves the line readable.)
+    const broken = next.wrong.find((w) => w.value === "");
+    if (broken != null) {
+      this.#unread.set(name, broken.toString());
+      return false;
+    }
+    const _ = this.#unread.delete(name);
+    this.#files.set(name, next);
+    this.#written.set(name, text);
+    this.only = null;
+    this.#count(name);
+    const names = this.names();
+    // What is named no more is forgotten, and read anew when it is again.
+    for (const old of [...this.#files.keys()].concat([...this.#unread.keys()])) {
+      if (!names.includes(old)) {
+        const _ = this.#files.delete(old);
+        const _ = this.#written.delete(old);
+        const _ = this.#unread.delete(old);
+      }
+    }
+    this.#watch?.look(names);
+    return true;
+  }
+
+  #count(name: string): void {
+    this.version++;
+    this.grouped += name.endsWith(GROUP_ENDING) ? 1 : 0;
+  }
+
+  /** Looks at the files on the disk from now on. */
+  watch(): void {
+    this.#watch = new Watch(this.#limits.bytes);
+    this.#watch?.look(this.names());
+  }
+
+  /** Takes in what was saved since the last time. */
+  take(): void {
+    const saved = this.#watch?.take() ?? [];
+    for (const { file, text, fault } of saved) {
+      if (!this.names().includes(file)) {
+        // (Its line went in the same moment.)
+        continue;
+      }
+      if (fault !== "") {
+        this.#unread.set(file, `${file}: can't be read: ${fault}`);
+      } else if (this.#written.get(file) !== text || this.#unread.has(file)) {
+        // (What an editor has shown already, or was read at the start, is nothing new.)
+        const _ = this.change(file, text);
+      }
+    }
+  }
+
+  get watched(): bool {
+    return this.#watch != null;
+  }
+
+  close(): void {
+    this.#watch?.close();
+    this.#watch = null;
+  }
+}

@@ -89,13 +89,14 @@ static int is_mp3(const uint8_t *b) {
   return !memcmp(b, "ID3", 3) || (b[0] == 0xff && (b[1] & 0xe6) == 0xe2);
 }
 
-vsnd_file *vsnd_file_open(const char *path) {
+vsnd_file *vsnd_file_open(const vsnd_source *from) {
   uint8_t head[4] = {0};
   vsnd_file *f = calloc(1, sizeof *f);
   if (!f) {
+    from->close(from->of);
     return NULL;
   }
-  f->bytes = vsnd_bytes_open(path);
+  f->bytes = vsnd_bytes_open(from);
   f->size = f->bytes ? vsnd_bytes_size(f->bytes) : 0;
   if (f->size < (int64_t)sizeof head || vsnd_bytes_read(f->bytes, 0, head, sizeof head) != sizeof head) {
     vsnd_file_close(f);
@@ -126,7 +127,7 @@ vsnd_file *vsnd_file_open(const char *path) {
   }
   // A tag may stand before other kinds too; but what begins as one of ours does and is damaged is nobody's.
   if (!f->flac && !f->open && memcmp(head, "fLaC", 4) && (head[0] != 0xff || !is_mp3(head))) {
-    f->os = vsnd_os_file_open(path);
+    f->os = vsnd_os_file_open(f->bytes);
     if (f->os) {
       f->has = vsnd_os_file_channels(f->os);
       f->rate = vsnd_os_file_rate(f->os);

@@ -5,16 +5,15 @@
 // is met alone first: a jump on the first island, a crate and a door on the second, things that turn and tip on
 // the third, weight on a plate on the fourth; the tower asks for all of it.
 
+import * as levels from "velvet-levels";
 import * as physics from "velvet-physics";
-import { Geometry, Material, Object3D, Quat, Vec3, vec3 } from "velvet-scene3d";
+import { Object3D, Quat, Vec3, vec3 } from "velvet-scene3d";
 import { Clay } from "./clay";
 import { Hue, paint } from "./colors";
-import { Beacon, Crumbs, LightKit, Wisp } from "./lights";
+import { Beacon, Crumbs, Wisp } from "./lights";
 import {
   Bridge,
-  clayMaterial,
   Crate,
-  crateLook,
   Door,
   Machine,
   Plate,
@@ -25,8 +24,9 @@ import {
   Wheel,
   SAG,
 } from "./machines";
-import { island, IslandOptions, mound, pine, rock, tree, tuft } from "./scenery";
-import { Chance, yawed } from "./space";
+import { Garden, Held, Yard } from "./yard";
+import { grass, island, IslandOptions, mound, on, pine, rock, tree } from "./scenery";
+import { yawed } from "./space";
 import { Layer, Stage } from "./stage";
 
 const NONE: Vec3 = { x: 0.0, y: 0.0, z: 0.0 };
@@ -43,6 +43,9 @@ export const Place = {
 /** The rocks that are too high for a jump alone. */
 export const GARDEN_LEDGE: Vec3 = Place.Garden + vec3(5.2, 0.0, 2.2);
 export const QUARRY_LEDGE: Vec3 = Place.Quarry + vec3(-4.4, 0.0, -2.6);
+
+/** How far the garden may be from the islands beside it, middle to middle: what goes across is made in full. */
+const CROSSING: f64 = 60.0;
 
 /** Of the tower: how high its top is over the ground, and how far out the steps around it are. */
 const TOP: f64 = 13.0;
@@ -75,12 +78,6 @@ function crossed(reach: f64, wide: f64): physics.ColliderOptions[] {
   ];
 }
 
-/** The place on the ground at `x`, `z` from an island's middle. */
-function on(stage: Stage, island: Vec3, x: f64, z: f64, over: f64 = 0.0): Vec3 {
-  const [px, pz] = [island.x + x, island.z + z];
-  return vec3(px, stage.ground(px, pz, island.y + 9.0) + over, pz);
-}
-
 /** Where an island ends along `way`: the last of its grass. */
 function rim(stage: Stage, island: Vec3, way: Vec3): Vec3 {
   let last = island;
@@ -93,27 +90,6 @@ function rim(stage: Stage, island: Vec3, way: Vec3): Vec3 {
     last = vec3(p.x, y, p.z);
   }
   return last;
-}
-
-/** Grass here and there. */
-function grass(
-  stage: Stage,
-  clay: Clay,
-  island: Vec3,
-  radius: f64,
-  count: i64,
-  seed: i64,
-  most: f64 = 2.7,
-): void {
-  const chance = new Chance(seed);
-  for (let i: i64 = 0; i < count; i++) {
-    const [a, r] = [chance.number(0.0, 6.283), Math.sqrt(chance.number(0.02, 0.82)) * radius];
-    const at = on(stage, island, Math.sin(a) * r, Math.cos(a) * r);
-    // Not on roofs and steps.
-    if (at.y < island.y + most) {
-      tuft(clay, at, seed * 100 + i);
-    }
-  }
 }
 
 export class Level {
@@ -134,37 +110,58 @@ export class Level {
   readonly stones: Shuttle[] = [];
   readonly lifts: Shuttle[] = [];
   readonly crumbs: Crumbs;
+  /** How often the garden became another while it was followed. */
+  changes: i64 = 0;
   /** Below this nothing comes back. */
   readonly floor: f64 = -14.0;
   readonly #stage: Stage;
   readonly #windows: Object3D[] = [];
-  readonly #kit: LightKit = new LightKit();
-  readonly #matter: Material = clayMaterial();
-  /** What lies on the ground and lets it through. */
-  readonly #soft: Material;
-  readonly #box: Geometry;
+  readonly #yard: Yard;
+  /** What is made of files. */
+  readonly #file: levels.Level;
+  /** Where the garden's machines, lights, crates and beacons begin among all, and how many there are of each. */
+  #beds: [i64, i64, i64, i64] = [0, 0, 0, 0];
+  #planted: [i64, i64, i64, i64] = [0, 0, 0, 0];
+  /** The middle of the garden's island, for what goes across to it. */
+  readonly #garden: Vec3 | null;
 
-  constructor(stage: Stage) {
+  constructor(stage: Stage, garden: Garden) {
     this.#stage = stage;
-    this.crumbs = new Crumbs(stage, this.#kit);
-    this.#soft = new Material({ transparent: true, unlit: true });
-    this.#box = crateLook().geometry();
+    this.#yard = new Yard(stage);
+    this.crumbs = new Crumbs(stage, this.#yard.kit);
     this.#lands();
+    this.#file = this.#yard.open(garden);
+    this.#garden = this.#middle();
     this.#landing();
-    this.#garden();
+    this.#second();
     this.#quarry();
-    this.#yard();
+    this.#fourth();
     this.#tower();
   }
 
   // The parts that all islands have.
+
+  /** Where the garden's island is, its file says; null when it is too far off for anything to go across. */
+  #middle(): Vec3 | null {
+    if (this.#yard.islands.length === 0) {
+      return Place.Garden;
+    }
+    const { id, at } = this.#yard.islands[0];
+    const far = Math.max(at.distanceTo(Place.Landing), at.distanceTo(Place.Quarry));
+    if (far <= CROSSING) {
+      return at;
+    }
+    const says = `is ${far.toFixed(0)} m from an island beside it, and ${CROSSING} may be bridged: nothing goes across`;
+    this.#file.tell(id, "at", says);
+    return null;
+  }
 
   /** The land of an island, to walk on; `raise` adds hills and rocks to it. */
   #land(at: Vec3, o: IslandOptions, raise: (clay: Clay) => void = (_) => {}): void {
     const clay = new Clay();
     island(clay, at, o);
     raise(clay);
-    this.#stage.world.add({ geometry: clay.geometry(), material: this.#matter });
+    this.#stage.world.add({ geometry: clay.geometry(), material: this.#yard.matter });
     this.#stage.fixed(clay.shape(), NONE);
   }
 
@@ -178,7 +175,7 @@ export class Level {
     over(beam);
     if (!beam.empty) {
       this.#stage.fixed(beam.shape(), NONE, Quat.none, Layer.Thin);
-      this.#stage.world.add({ geometry: beam.geometry(), material: this.#matter });
+      this.#stage.world.add({ geometry: beam.geometry(), material: this.#yard.matter });
     }
     const clay = new Clay();
     solid(clay);
@@ -186,32 +183,29 @@ export class Level {
       this.#stage.fixed(clay.shape(), NONE);
     }
     soft(clay);
-    this.#stage.world.add({ geometry: clay.geometry(), material: this.#matter });
+    this.#stage.world.add({ geometry: clay.geometry(), material: this.#yard.matter });
   }
 
-  /** Dark spots under what stands there, and other colour on the ground. */
+  /** Dark spots under what stands there. */
   #spots(all: readonly [Vec3, f64][]): void {
-    const clay = new Clay();
-    const dark = paint(0x120e30, 0.62);
-    for (const [at, radius] of all) {
-      clay.spot(at, radius, dark, (x, z) => this.#stage.ground(x, z, at.y + 0.6) + 0.035);
-    }
-    this.#stage.world.add({ geometry: clay.geometry(), material: this.#soft });
+    const _ = this.#yard.shades(all);
   }
 
   #wisp(at: Vec3): void {
-    this.wisps.push(new Wisp(this.#stage, this.#kit, at, this.wisps.length as f64));
+    this.wisps.push(new Wisp(this.#stage, this.#yard.kit, at, this.wisps.length as f64));
   }
 
   #beacon(at: Vec3, wants: i64, powers: Machine[]): void {
-    this.beacons.push(new Beacon(this.#stage, this.#kit, this.#matter, { at, wants }));
+    this.beacons.push(new Beacon(this.#stage, this.#yard.kit, this.#yard.matter, { at, wants }));
     this.powers.push(powers);
     this.machines.push(...powers);
   }
 
   #crate(at: Vec3, size: f64, mass: f64, yaw: f64 = 0.0): void {
     const middle = at + vec3(0.0, size * 0.5 + 0.02, 0.0);
-    this.crates.push(new Crate(this.#stage, this.#matter, this.#box, middle, size, mass, yaw));
+    this.crates.push(
+      new Crate(this.#stage, this.#yard.matter, this.#yard.box, middle, size, mass, yawed(yaw)),
+    );
   }
 
   /** Crumbs from one place to another, `high` over the line between them in the middle. */
@@ -231,10 +225,6 @@ export class Level {
       mound(c, Place.Landing + vec3(1.4, 0.0, -1.6), 1.7, 0.75, 3);
       rock(c, Place.Landing + vec3(-5.0, 0.0, -2.0), vec3(1.0, 0.9, 0.8), 4);
       rock(c, Place.Landing + vec3(-4.1, 0.0, -3.1), vec3(0.5, 0.4, 0.5), 5);
-    });
-    this.#land(Place.Garden, { radius: 9.6, depth: 10.0, seed: 29, wild: 0.07 }, (c) => {
-      mound(c, GARDEN_LEDGE, 2.3, 2.45, 8);
-      rock(c, Place.Garden + vec3(7.6, 0.0, -1.4), vec3(1.0, 0.8, 0.9), 9);
     });
     this.#land(Place.Quarry, { radius: 8.6, depth: 9.5, seed: 41 }, (c) => {
       mound(c, QUARRY_LEDGE, 2.1, 2.6, 14);
@@ -270,9 +260,9 @@ export class Level {
         grass(stage, c, at, 7.4, 46, 3);
       },
     );
-    this.#trunk(b1, 0.25);
-    this.#trunk(b2, 0.2);
-    this.#trunk(b3, 0.2);
+    const _ = this.#yard.trunk(b1, 0.25);
+    const _ = this.#yard.trunk(b2, 0.2);
+    const _ = this.#yard.trunk(b3, 0.2);
     this.#wisp(on(stage, at, 1.4, -1.6, 1.0));
     const beacon = on(stage, at, 2.6, -5.8);
     this.#spots([
@@ -283,14 +273,24 @@ export class Level {
       [beacon, 1.6],
       [on(stage, at, -4.8, -2.3), 1.7],
     ]);
-    // Three stones that rise out of the deep once there is light.
-    const way = (Place.Garden - at).normalized();
+    const across = this.#garden == null ? null : this.#stones(this.#garden);
+    this.#beacon(beacon, 1, [...this.stones]);
+    this.#trail(on(stage, at, -1.2, 2.6), on(stage, at, 0.4, 0.4), 3);
+    if (across != null) {
+      this.#trail(across.from, across.to, 5, 0.35);
+    }
+  }
+
+  /** Three stones that rise out of the deep once there is light, from the landing to `garden`; it gives from where to where. */
+  #stones(garden: Vec3): { from: Vec3; to: Vec3 } {
+    const [stage, at] = [this.#stage, Place.Landing];
+    const way = (garden - at).normalized();
     const near = rim(stage, at, way) + way * 1.7;
-    const far = rim(stage, Place.Garden, -way) - way * 1.7;
+    const far = rim(stage, garden, -way) - way * 1.7;
     for (let i: i64 = 0; i < 3; i++) {
       const to = near.lerp(far, (i as f64) * 0.5) + vec3(0.0, 0.05, 0.0);
       this.stones.push(
-        new Shuttle(this.#stage, this.#matter, {
+        new Shuttle(this.#stage, this.#yard.matter, {
           geometry: slab(1.05, 0.5).geometry(),
           shape: slab(1.05, 0.5).shape(),
           from: to - vec3(0.0, 9.0 + (i as f64) * 1.5, 0.0),
@@ -300,116 +300,87 @@ export class Level {
         }),
       );
     }
-    this.#beacon(beacon, 1, [...this.stones]);
-    this.#trail(on(stage, at, -1.2, 2.6), on(stage, at, 0.4, 0.4), 3);
-    this.#trail(near, far, 5, 0.35);
+    return { from: near, to: far };
   }
 
-  /** What stops one at a tree: its trunk alone. */
-  #trunk(at: Vec3, radius: f64): void {
-    const middle = at + vec3(0.0, 0.9, 0.0);
-    this.#stage.fixed(physics.Shape.capsule(radius, 1.8), middle, Quat.none, Layer.Thin);
-  }
-
-  #garden(): void {
-    const stage = this.#stage;
-    const at = Place.Garden;
-    const [t1, t2, t3] = [
-      on(stage, at, -2.4, 6.6),
-      on(stage, at, 6.4, 3.4),
-      on(stage, at, -7.4, -2.6),
-    ];
-    // A small ruin without a roof, a light in it.
-    const ruin = on(stage, at, -3.6, -3.4);
-    this.#put(
-      (c) => {
-        c.place(ruin - vec3(0.0, 0.3, 0.0), 0.5);
-        const [stone, dark] = [paint(Hue.stone), paint(Hue.stoneDark)];
-        const wall = (x: f64, z: f64, w: f64, d: f64, h: f64, k: f64) => {
-          c.block(vec3(x, h * 0.5, z), vec3(w, h, d), 0.07, stone.mix(dark, k));
-        };
-        wall(-1.9, 0.0, 0.42, 4.2, 2.5, 0.1);
-        wall(1.9, 0.0, 0.42, 4.2, 2.1, 0.3);
-        wall(0.0, -1.9, 4.2, 0.42, 2.8, 0.2);
-        wall(-1.35, 1.9, 1.1, 0.42, 2.5, 0.0);
-        wall(1.35, 1.9, 1.1, 0.42, 2.5, 0.25);
-        c.place(NONE);
-      },
-      (c) => {
-        tree(c, t1, 1.15, 31, 0.9);
-        pine(c, t2, 0.75, 32);
-        tree(c, t3, 0.9, 33);
-        grass(stage, c, at, 8.8, 60, 7);
-      },
-      (c) => {
-        c.place(ruin - vec3(0.0, 0.3, 0.0), 0.5);
-        c.block(vec3(0.0, 2.66, 1.9), vec3(3.3, 0.36, 0.6), 0.08, paint(Hue.stone));
-      },
-    );
-    this.#trunk(t1, 0.27);
-    this.#trunk(t3, 0.2);
-    const hinge = ruin + yawed(0.5).rotate(vec3(-0.7, 0.0, 1.9));
-    this.machines.push(new Door(this.#stage, this.#matter, hinge, 0.5, 1.42, 1.92));
-    this.#wisp(ruin + yawed(0.5).rotate(vec3(0.0, 0.95, -0.7)));
-    this.#wisp(on(stage, at, 5.4, 2.0, 1.25));
-    this.#crate(on(stage, at, 0.6, 3.2), 1.15, 26.0, 0.2);
-    // The gate to the bridge: it sinks into the ground.
-    const way = (Place.Quarry - at).normalized();
-    const side = vec3(-way.z, 0.0, way.x);
-    const gate = at + way * 8.0;
-    const foot = vec3(gate.x, this.#stage.ground(gate.x, gate.z, at.y + 5.0), gate.z);
-    const yaw = Math.atan2(-way.x, -way.z);
-    const bars = new Clay();
-    for (let i: i64 = 0; i < 5; i++) {
-      const x = ((i as f64) - 2.0) * 0.44;
-      bars.pillar(vec3(x, -1.1, 0.0), 0.07, 0.07, 2.2, 6, paint(Hue.metal));
+  /** Puts what the garden's file has among all there is, on the way from the first island to the third: in place of what was there. */
+  #plant(): void {
+    const yard = this.#yard;
+    const beacons: Beacon[] = [];
+    const powers: Machine[][] = [];
+    const machines = yard.machines.slice();
+    for (const { id, beacon, opens } of yard.beacons) {
+      const what = this.#file.find(opens);
+      const gate = what instanceof Held ? what.gate : null;
+      if (gate == null) {
+        const says = opens == null ? "is nothing" : `is "${opens}", and that is no gate here`;
+        this.#file.tell(id, "opens", `${says}: nobody gets on by this beacon`);
+      } else if (!machines.includes(gate)) {
+        machines.push(gate);
+      }
+      beacons.push(beacon);
+      powers.push(gate == null ? [] : [gate]);
     }
-    bars.block(vec3(0.0, 0.7, 0.0), vec3(2.1, 0.14, 0.12), 0.03, paint(Hue.metal));
-    bars.block(vec3(0.0, -0.4, 0.0), vec3(2.1, 0.14, 0.12), 0.03, paint(Hue.metal));
-    const up = foot + vec3(0.0, 1.05, 0.0);
-    const portal = new Shuttle(this.#stage, this.#matter, {
-      geometry: bars.geometry(),
-      shape: physics.Shape.box(2.1, 2.2, 0.16),
-      from: up,
-      to: up - vec3(0.0, 2.35, 0.0),
-      travel: 1.6,
-      once: true,
-      rotation: yawed(yaw),
-    });
-    this.#put(
-      (c) => {
-        c.place(foot, yaw);
-        for (const x of [-1.42, 1.42]) {
-          c.block(vec3(x, 1.2, 0.0), vec3(0.62, 3.0, 0.62), 0.09, paint(Hue.stone));
-          c.block(vec3(x, 2.78, 0.0), vec3(0.8, 0.2, 0.8), 0.06, paint(Hue.stoneDark));
-        }
-        // Low walls beside it: nobody goes round.
-        c.block(vec3(-2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, paint(Hue.stoneDark));
-        c.block(vec3(2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, paint(Hue.stoneDark));
-        c.place(NONE);
-      },
-      (_) => {},
-      (c) => {
-        c.place(foot, yaw);
-        c.block(vec3(0.0, 3.02, 0.0), vec3(3.9, 0.3, 0.56), 0.08, paint(Hue.stone));
-      },
-    );
-    const beacon = on(stage, at, way.x * 5.6 + side.x * 2.5, way.z * 5.6 + side.z * 2.5);
-    this.#beacon(beacon, 2, [portal]);
-    this.#spots([
-      [t1, 2.2],
-      [t3, 1.8],
-      [t2, 1.2],
-      [ruin, 3.4],
-      [beacon, 1.6],
-      [foot, 2.6],
-    ]);
-    // It hangs from the edges, and the lights over it like it.
-    const from = rim(stage, at, way) + way * 0.3;
-    const to = rim(stage, Place.Quarry, -way) - way * 0.3;
-    this.bridges.push(new Bridge(this.#stage, this.#matter, from, to));
+    if (beacons.length === 0) {
+      this.#file.tell(null, "", "it has no beacon: nobody gets on from there");
+    }
+    // By their numbers: the light behind the door is made after the other, as it hangs on the ruin.
+    const wisps = yard.wisps.toSorted((a, b) => (a.number - b.number) as f64).map((w) => w.wisp);
+    const [m, w, c, b] = this.#beds;
+    const had = this.#planted;
+    this.machines.splice(m, had[0], ...machines);
+    this.wisps.splice(w, had[1], ...wisps);
+    this.crates.splice(c, had[2], ...yard.crates);
+    this.beacons.splice(b, had[3], ...beacons);
+    this.powers.splice(b, had[3], ...powers);
+    this.#planted = [machines.length, wisps.length, yard.crates.length, beacons.length];
+  }
+
+  /**
+   * Brings the garden to what its file says by now, when it is followed: true when anything is other. The bridge and the stones stay
+   * where they are until one begins again.
+   */
+  follow(): bool {
+    if (!this.#file.step()) {
+      return false;
+    }
+    this.#yard.settle();
+    this.#plant();
+    this.changes++;
+    return true;
+  }
+
+  /** Why the newest garden isn't there, with file and line, or "". */
+  get trouble(): string {
+    return this.#file.trouble;
+  }
+
+  /** What somebody who works on the garden's file has to know now: why the newest isn't there, or else the first mistake in it; or "". */
+  get word(): string {
+    const wrong = this.#file.wrong;
+    if (this.trouble !== "" || wrong.length === 0) {
+      return this.trouble;
+    }
+    return wrong.length === 1
+      ? wrong[0].toString()
+      : `${wrong[0].toString()} (and ${wrong.length - 1} more)`;
+  }
+
+  /** What stands there is in its file; here is what goes from there to the next island. */
+  #second(): void {
+    this.#beds = [this.machines.length, this.wisps.length, this.crates.length, this.beacons.length];
+    this.#plant();
+    const at = this.#garden;
+    if (at == null) {
+      return;
+    }
+    // The bridge hangs from the edges, and the lights over it like it.
+    const way = (Place.Quarry - at).normalized();
+    const from = rim(this.#stage, at, way) + way * 0.3;
+    const to = rim(this.#stage, Place.Quarry, -way) - way * 0.3;
+    this.bridges.push(new Bridge(this.#stage, this.#yard.matter, from, to));
     this.#trail(from, to, 6, -SAG);
-    this.#trail(on(stage, at, -5.5, 4.4), on(stage, at, -1.0, 3.6), 3);
+    this.#trail(on(this.#stage, at, -5.5, 4.4), on(this.#stage, at, -1.0, 3.6), 3);
   }
 
   #quarry(): void {
@@ -420,7 +391,7 @@ export class Level {
     const islet = at + vec3(19.6, 0.4, -1.8);
     this.#land(islet, { radius: 2.2, depth: 4.2, seed: 43 });
     const arms = cross(4.9, 1.7);
-    const turning = new Wheel(this.#stage, this.#matter, {
+    const turning = new Wheel(this.#stage, this.#yard.matter, {
       geometry: arms.geometry(),
       colliders: crossed(4.9, 1.7),
       position: hub,
@@ -441,17 +412,17 @@ export class Level {
         grass(stage, c, at, 7.8, 44, 13);
       },
     );
-    this.#trunk(t1, 0.2);
-    this.#trunk(t2, 0.22);
+    const _ = this.#yard.trunk(t1, 0.2);
+    const _ = this.#yard.trunk(t2, 0.22);
     const tip = on(stage, at, -1.4, -2.2, 1.12);
-    new SeeSaw(this.#stage, this.#matter, tip, Math.PI * 0.45, 5.2, 1.5);
+    new SeeSaw(this.#stage, this.#yard.matter, tip, Math.PI * 0.45, 5.2, 1.5);
     this.#wisp(on(stage, at, -4.6, -2.8, 1.3));
     const way = (Place.Yard - at).normalized();
     const side = vec3(-way.z, 0.0, way.x);
     const beacon = on(stage, at, way.x * 5.6 - side.x * 2.0, way.z * 5.6 - side.z * 2.0);
     const from = rim(stage, at, way) + way * 1.55;
     const to = rim(stage, Place.Yard, -way) - way * 1.55;
-    const ferry = new Shuttle(this.#stage, this.#matter, {
+    const ferry = new Shuttle(this.#stage, this.#yard.matter, {
       geometry: raft(2.8, 2.8).geometry(),
       shape: physics.Shape.box(2.8, 0.3, 2.8),
       from: from - vec3(0.0, 0.15, 0.0),
@@ -474,7 +445,7 @@ export class Level {
     this.#trail(from.lerp(to, 0.2), from.lerp(to, 0.8), 4, 0.5);
   }
 
-  #yard(): void {
+  #fourth(): void {
     const stage = this.#stage;
     const at = Place.Yard;
     // Left a cell behind a gate that a plate holds open; right a shed whose door is full of crates.
@@ -501,8 +472,8 @@ export class Level {
         grass(stage, c, at, 8.8, 40, 17, 1.0);
       },
     );
-    this.#trunk(t1, 0.28);
-    this.#trunk(t2, 0.2);
+    const _ = this.#yard.trunk(t1, 0.28);
+    const _ = this.#yard.trunk(t2, 0.2);
     const front = cell + yawed(turnCell).rotate(vec3(0.0, 0.0, 1.5));
     const bars = new Clay();
     for (let i: i64 = 0; i < 6; i++) {
@@ -511,7 +482,7 @@ export class Level {
     bars.block(vec3(0.0, 0.9, 0.0), vec3(3.0, 0.14, 0.12), 0.03, paint(Hue.metal));
     bars.block(vec3(0.0, -0.8, 0.0), vec3(3.0, 0.14, 0.12), 0.03, paint(Hue.metal));
     const shut = front + vec3(0.0, 1.5, 0.0);
-    const gate = new Shuttle(this.#stage, this.#matter, {
+    const gate = new Shuttle(this.#stage, this.#yard.matter, {
       geometry: bars.geometry(),
       shape: physics.Shape.box(3.0, 3.1, 0.16),
       from: shut,
@@ -524,7 +495,7 @@ export class Level {
     // Who comes from the raft and runs straight on pushes the crate onto the plate, and sees what it does.
     const come = (at - Place.Quarry).normalized();
     const spot = on(stage, at, come.x * 0.8, come.z * 0.8, 0.05);
-    this.plates.push(new Plate(stage, this.#matter, spot, 1.15));
+    this.plates.push(new Plate(stage, this.#yard.matter, spot, 1.15));
     this.plated.push(gate);
     this.#crate(
       on(stage, at, come.x * -2.8, come.z * -2.8),
@@ -547,7 +518,7 @@ export class Level {
     const side = vec3(-way.z, 0.0, way.x);
     const beacon = on(stage, at, way.x * 6.4 + side.x * 2.4, way.z * 6.4 + side.z * 2.4);
     const hub = at.lerp(Place.Tower, 0.0) + way * 15.0 + vec3(0.0, 0.7, 0.0);
-    const turning = new Wheel(this.#stage, this.#matter, {
+    const turning = new Wheel(this.#stage, this.#yard.matter, {
       geometry: cross(4.6, 1.8).geometry(),
       colliders: crossed(4.6, 1.8),
       position: hub,
@@ -644,16 +615,16 @@ export class Level {
       this.#windows.push(
         stage.world.add({
           geometry: glass,
-          material: this.#kit.asleep,
+          material: this.#yard.kit.asleep,
           position: at + vec3(Math.sin(a) * far, high, Math.cos(a) * far),
           rotation: yawed(a),
           castsShadow: false,
         }),
       );
     }
-    this.#trunk(trees[0], 0.3);
-    this.#trunk(trees[1], 0.22);
-    this.#trunk(trees[2], 0.2);
+    const _ = this.#yard.trunk(trees[0], 0.3);
+    const _ = this.#yard.trunk(trees[1], 0.22);
+    const _ = this.#yard.trunk(trees[2], 0.2);
     // Two of the steps move: one up and down, one in and out.
     const wood = raft(2.0, 1.8);
     const look = wood.geometry();
@@ -663,7 +634,7 @@ export class Level {
     ] as [f64, Vec3][]) {
       const p = this.stair(i);
       this.lifts.push(
-        new Shuttle(this.#stage, this.#matter, {
+        new Shuttle(this.#stage, this.#yard.matter, {
           geometry: look,
           shape: physics.Shape.box(2.0, 0.3, 1.8),
           from: p - vec3(0.0, 0.15, 0.0) + off,
@@ -681,7 +652,7 @@ export class Level {
     this.#wisp(this.stair(4.0) + vec3(0.0, 1.0, 0.0));
     this.#wisp(this.stair(8.0) + vec3(0.0, 1.0, 0.0));
     this.beacons.push(
-      new Beacon(this.#stage, this.#kit, this.#matter, {
+      new Beacon(this.#stage, this.#yard.kit, this.#yard.matter, {
         at: top + vec3(0.0, 0.0, 0.0),
         wants: 3,
         size: 2.6,
@@ -705,13 +676,22 @@ export class Level {
     }
   }
 
+  /** What is wrong in the garden's file. */
+  get mistakes(): readonly levels.Wrong[] {
+    return this.#file.wrong;
+  }
+
+  get stage(): Stage {
+    return this.#stage;
+  }
+
   /** Beacon `k` burns: what it moves begins to, and a window of the tower is lit. */
   wake(k: i64): void {
     for (const m of this.powers[k]) {
       m.power(true);
     }
     if (k < this.#windows.length) {
-      this.#stage.world.setMaterial(this.#windows[k], this.#kit.crumbs);
+      this.#stage.world.setMaterial(this.#windows[k], this.#yard.kit.crumbs);
     }
   }
 

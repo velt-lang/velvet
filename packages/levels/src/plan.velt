@@ -1,0 +1,384 @@
+// levels: `readLevel`, `LevelPlan` and `openLevel`: from a level's file to its things in the game.
+
+import { Crops } from "./crop";
+import { Fields, Sowable } from "./fields";
+import { Batch, Kind, withUnseen } from "./kind";
+import { LeftOut } from "./left-out";
+import { Level } from "./level";
+import { Limits, LIMITS } from "./limits";
+import { GROUP, Line, SOW, wrongAt } from "./line";
+import { Order, orderOf } from "./order";
+import { Ground, Places } from "./placing";
+import { ENDING } from "./named";
+import { Maps } from "./rule-text";
+import { fromDisk, Read, readLines } from "./whole";
+import { Plot, Ways } from "./cell-work";
+import { plotsOf } from "./plots";
+import { Shipped, shipPlots } from "./ship";
+import { Supply, WorldLevel } from "./world";
+import { LevelError, short, Wrong, Wrongs } from "./wrong";
+
+export type ReadOptions<G> = {
+  /** Each kind that the level has. In this order they are made, among things that hang equally deep on others. */
+  kinds: readonly Kind<G>[];
+  /**
+   * The bytes of a file by its name, `levels/garden.level.json`. The level takes `most` of them at most: whoever can tell before reading
+   * throws. Without it: from the disk, from where the program runs.
+   */
+  read?: Read;
+  /**
+   * The painted picture that a line of the kind `sow` names, `"map": "maps/forest"`: how thick a wood stands where. Null: there is none.
+   * It is asked at once, when the text is read, and once for each line that is new; where a picture takes time, get it before. When one is
+   * painted anew while the level is followed: `FollowedLevel.repaint`.
+   */
+  map?: Maps;
+};
+
+export type OpenOptions = {
+  /**
+   * How high the ground is at `x` and `z`, for what `stands` on it; null where there is none. `near` is the height it is looked for
+   * around: that of what the thing hangs on, or 0. All `land` is there when it is asked. Only that may count: while a level is
+   * followed all the rest stands there as well, and a gate would climb upon itself.
+   */
+  ground?: Ground;
+};
+
+export type WorldOptions = OpenOptions & Supply & {
+  /** The side of a cell in metres (64): so much comes and goes together. */
+  cell?: f64;
+};
+
+export type LevelOptions<G> = ReadOptions<G> & OpenOptions & {
+  /** What the kinds are given to make their things with. */
+  game: G;
+};
+
+/**
+ * Reads the level whose text is in `<name>.level.json`, with its parts. A mistake in the file never makes it throw: it is told in
+ * `LevelPlan.wrong`, and the level has all but what the mistake is about, and what hangs on that.
+ */
+export async function readLevel<G>(
+  name: string,
+  options: ReadOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<LevelPlan<G>> {
+  const kinds = namesOf(options.kinds);
+  const wrong = new Wrongs();
+  const lines = await readLines(name, options.read ?? fromDisk, limits, wrong, kinds);
+  const fields = new Fields(sowable(options.kinds), options.map ?? null, limits, false);
+  fields.take(lines);
+  wrong.addAll(fields.wrong);
+  return new LevelPlan<G>(
+    name + ENDING,
+    orderOf(lines, limits.hanging, wrong),
+    withUnseen(options.kinds, fields),
+    fields,
+    limits,
+    wrong,
+  );
+}
+
+/** (This package's own.) What of `kinds` counts for lines that sow. */
+export function sowable<G>(kinds: readonly Kind<G>[]): Map<string, Sowable> {
+  const out = new Map<string, Sowable>();
+  for (const { name, together, needs } of kinds) {
+    out.set(name, { together, needs });
+  }
+  return out;
+}
+
+/** (This package's own.) The names of `kinds`, and of what is one in every level; throws when two are called the same. */
+export function namesOf<G>(kinds: readonly Kind<G>[]): Set<string> {
+  const names = new Set<string>([SOW]);
+  for (const k of kinds) {
+    if (names.has(k.name)) {
+      throw new LevelError(
+        k.name === SOW
+          ? `no kind can be called "${SOW}": lines of it sow others`
+          : `two kinds are called "${k.name}"`,
+      );
+    }
+    names.add(k.name);
+  }
+  return names;
+}
+
+/** `readLevel` and `LevelPlan.open` in one: for a level that is made once. */
+export async function openLevel<G>(
+  name: string,
+  options: LevelOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<Level> {
+  const { game, ground } = options;
+  const plan = await readLevel<G>(name, options, limits);
+  return plan.open(game, { ground });
+}
+
+/** Lines that are made one round after the other, and what was read of them, in the order in which it is made. */
+type Part<G> = {
+  readonly rounds: readonly (readonly Line[])[];
+  readonly batches: readonly Batch<G>[];
+};
+
+/** A level that is read and checked, and can be made as often as one likes, each time at once: for a game that begins again. */
+export class LevelPlan<G> {
+  /** What its things need, each name once. */
+  readonly needs: readonly string[];
+  /** The mistakes in the files. What goes wrong when a level is made is that level's: `Level.wrong` has both. */
+  readonly wrong: readonly Wrong[];
+  readonly #file: string;
+  readonly #land: Part<G>;
+  readonly #rest: Part<G>;
+  readonly #limits: Limits;
+
+  readonly #kinds: readonly Kind<G>[];
+  readonly #fields: Fields;
+
+  /** (`readLevel` makes one.) */
+  constructor(
+    file: string,
+    order: Order,
+    kinds: readonly Kind<G>[],
+    fields: Fields,
+    limits: Limits,
+    wrong: Wrongs,
+  ) {
+    this.#file = file;
+    const reading = new Reading<G>(kinds, fields, wrong);
+    this.#land = reading.part(order.land);
+    this.#rest = reading.part(order.rest);
+    reading.end();
+    this.needs = [...reading.needs];
+    this.wrong = wrong.list;
+    this.#limits = limits;
+    [this.#kinds, this.#fields] = [kinds, fields];
+  }
+
+  /** What is wrong before anything is made: in the files, and that nothing says how high the ground is. */
+  #known(ground: Ground | null): Wrongs {
+    const wrong = new Wrongs();
+    wrong.addAll(this.wrong);
+    if (ground == null) {
+      tellGroundless(this.#rest.rounds, wrong);
+    }
+    return wrong;
+  }
+
+  /**
+   * For a large level: nothing of it is there at first, and `WorldLevel.around` makes what is near and lets go of what is far, a little in
+   * each picture. All else is as `open` says it. What hangs on something comes with it, and all land under a cell comes before it.
+   */
+  world(game: G, options: WorldOptions = {}): WorldLevel<G> {
+    const ground = options.ground ?? null;
+    const wrong = this.#known(ground);
+    const side = options.cell ?? 64.0;
+    const { plots, parents, kinds } = this.#cut(side, ground);
+    return new WorldLevel<G>(
+      this.#file,
+      this.needs,
+      this.#limits.slices,
+      wrong,
+      game,
+      kinds,
+      ground,
+      side,
+      plots,
+      parents,
+      options.need ?? null,
+      options.leave ?? null,
+      options.book ?? null,
+      options.clock ?? null,
+    );
+  }
+
+  /**
+   * The level as a game ships it, for `openShipped`: a program of the game's own calls this when the game is built. `options` are those of
+   * `world`; all land is made in `game` for it, to ask how high the ground is, and let go again. What it writes it reads as a game does: a
+   * thing that couldn't be read is told in `Shipped.wrong` and left out, with what hangs on it.
+   */
+  ship(game: G, options: WorldOptions = {}): Shipped {
+    const ground = options.ground ?? null;
+    const wrong = this.#known(ground);
+    const side = options.cell ?? 64.0;
+    const { plots, parents, kinds } = this.#cut(side, ground);
+    const ways = new Ways<G>(
+      game,
+      kinds,
+      new Places(ground),
+      this.#limits.slices,
+      parents,
+      (w) => wrong.add(w),
+    );
+    return shipPlots<G>(plots, side, kinds, this.needs, ways, this.#limits, () => wrong.list);
+  }
+
+  /** Its things in cells, the ids of those that others hang on, and all kinds that are in it. */
+  #cut(side: f64, ground: Ground | null): {
+    plots: Plot[];
+    parents: Set<string>;
+    kinds: Kind<G>[];
+  } {
+    if (!(side >= 1.0 && side <= 1.0e6)) {
+      throw new LevelError(`cells of ${side} m: a side is from 1 m to 1,000 km`);
+    }
+    const [land, rest] = [this.#land.rounds, this.#rest.rounds];
+    const parents = new Set<string>();
+    for (const line of land.concat(rest).flat()) {
+      if (line.parent != null) {
+        parents.add(line.parent);
+      }
+      const names = [line.kind].concat(this.#fields.of(line.id)?.all.kinds ?? []);
+      const asking = this.#kinds.find((k) => k.asks != null && names.includes(k.name));
+      if (asking != null) {
+        throw new LevelError(
+          `the kind "${asking.name}" asks for what is around it, and in a level of cells that may not be there: it can't be in one yet`,
+        );
+      }
+    }
+    const plots = plotsOf<G>(land, rest, this.#kinds, this.#fields, side, ground);
+    // (What a line sows is in the cells already: the line itself is only there for others to hang on.)
+    const kinds = withUnseen(this.#kinds.filter((k) => k.name !== SOW && k.name !== GROUP), null);
+    return { plots, parents, kinds };
+  }
+
+  /**
+   * Makes all its things. First all land, so that the rest can stand on it. Of both what hangs on nothing is made first, then what hangs
+   * on that, and so on; in each round kind after kind, as `kinds` had them, and within a kind as the lines stand. They are let go the
+   * other way around. Each call makes the same anew, whatever went wrong in one before.
+   */
+  open(game: G, options: OpenOptions = {}): Level {
+    const ground = options.ground ?? null;
+    const [wrong, left] = [this.#known(ground), new LeftOut()];
+    const places = new Places(ground);
+    const crops = new Crops();
+    const level = new Level(this.#file, this.needs, this.#limits.slices, wrong);
+    for (const { rounds, batches } of [this.#land, this.#rest]) {
+      // The places of all of them before one is made: nothing stands on what isn't land.
+      rounds.forEach((round) => places.add(round, wrong));
+      for (const batch of batches) {
+        const _ = level.take(batch.make(game, { places, left, wrong, crops }), left);
+      }
+    }
+    left.tell(wrong);
+    return level;
+  }
+}
+
+/** Reads the values of all lines, kind by kind. */
+class Reading<G> {
+  readonly needs: Set<string> = new Set();
+  readonly #kinds: readonly Kind<G>[];
+  readonly #fields: Fields;
+  readonly #names: Set<string>;
+  readonly #wrong: Wrongs;
+  readonly #left: LeftOut = new LeftOut();
+  readonly #unknown: Map<string, Line[]> = new Map();
+  /** Where all would be without a ground: what is nowhere then is so with one, and is a mistake of the file. */
+  readonly #places: Places = new Places(null);
+
+  constructor(kinds: readonly Kind<G>[], fields: Fields, wrong: Wrongs) {
+    this.#kinds = kinds;
+    this.#fields = fields;
+    for (const n of fields.needs) {
+      this.needs.add(n);
+    }
+    this.#names = new Set<string>(kinds.map((k) => k.name));
+    this.#wrong = wrong;
+  }
+
+  part(rounds: readonly (readonly Line[])[]): Part<G> {
+    const kinds = this.#kinds;
+    const kept: Line[][] = [];
+    const batches: Batch<G>[] = [];
+    for (const round of rounds) {
+      this.#places.add(round, this.#wrong);
+      const lines = round.filter((l) => this.#places.of(l.id) != null);
+      kept.push(lines);
+      const byKind = new Map<string, Line[]>();
+      const sown = new Set<string>();
+      for (const line of lines) {
+        if (!this.#left.allows(line)) {
+          continue;
+        }
+        if (this.#names.has(line.kind)) {
+          put(byKind, line.kind, line);
+          // What it sows is made with those of its kind that have lines, also where there are none of these.
+          for (const name of this.#fields.of(line.id)?.all.kinds ?? []) {
+            sown.add(name);
+          }
+        } else {
+          put(this.#unknown, line.kind, line);
+          this.#left.add(line);
+        }
+      }
+      for (const k of kinds) {
+        const its = byKind.get(k.name) ?? [];
+        if (its.length > 0 || (k.together && sown.has(k.name))) {
+          const batch = k.read(its, this.#left, this.#wrong);
+          batches.push(batch);
+          for (const n of batch.needs) {
+            this.needs.add(n);
+          }
+        }
+      }
+    }
+    return { rounds: kept, batches };
+  }
+
+  /** Tells what is known only when all is read. */
+  end(): void {
+    tellUnknown(this.#unknown, this.#wrong);
+    this.#left.tell(this.#wrong);
+  }
+}
+
+function put<T>(lists: Map<string, T[]>, key: string, item: T): void {
+  const list = lists.get(key);
+  if (list == null) {
+    lists.set(key, [item]);
+  } else {
+    list.push(item);
+  }
+}
+
+/** (This package's own.) Tells, once, that things want to stand on a ground that the game says nothing of. */
+export function tellGroundless(rounds: readonly (readonly Line[])[], wrong: Wrongs): void {
+  const standing = rounds.flatMap((round) => round.filter((l) => l.stands));
+  if (standing.length > 0) {
+    const more = standing.length > 1 ? `, nor the ${standing.length - 1} others that want to` : "";
+    const says = `is true, and the game doesn't say where the ground is: it can't${more}, and is where its place says`;
+    wrong.add(wrongAt(standing[0], "stands", says));
+  }
+  const sowing = rounds.flatMap((round) => round.filter((l) => l.kind === SOW));
+  if (sowing.length > 0) {
+    const says =
+      "sows on the ground, and the game doesn't say where that is: all stands as high as this line";
+    wrong.add(wrongAt(sowing[0], "", says));
+  }
+}
+
+/** (This package's own.) Tells of `lines`, each after what it hangs on, whose kind isn't in `kinds`: once for each such kind. */
+export function tellKinds<G>(
+  lines: readonly Line[],
+  kinds: readonly Kind<G>[],
+  wrong: Wrongs,
+): void {
+  const names = new Set<string>(kinds.map((k) => k.name));
+  const unknown = new Map<string, Line[]>();
+  const left = new LeftOut();
+  for (const line of lines) {
+    if (left.allows(line) && !names.has(line.kind)) {
+      left.add(line);
+      put(unknown, line.kind, line);
+    }
+  }
+  tellUnknown(unknown, wrong);
+}
+
+function tellUnknown(unknown: Map<string, Line[]>, wrong: Wrongs): void {
+  for (const [name, list] of unknown) {
+    const more = list.length > 1 ? `, and it has ${list.length - 1} more of it` : "";
+    const says = `is ${short(JSON.stringify(name))}, which this game doesn't know${more}`;
+    wrong.add(wrongAt(list[0], "kind", says));
+  }
+}

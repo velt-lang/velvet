@@ -12,7 +12,7 @@
 7. After step 3 things in a 3D scene are moved, turned and scaled with handles; after step 5 a level is built that way.
 8. An app that is shipped has nothing of it inside.
 9. It needs a few things from the Velt compiler, two for step 1, after its version 0.7.0. Till then we mark tags by hand.
-10. **The owner decides:** whether to begin; pages or 3D first (we advise pages, see 7); may Lamplight's level be a file?
+10. **The owner decides:** whether to begin; pages or 3D first (we advise pages, see 7); may Lamplight's level be a file? (Decided since: yes, `E26-levels.md`.)
 
 ```
  ┌ Tree ───────────┬ light · 360 ───────┬ dark · 360 ────────┬ Values ───────────────────┐
@@ -63,27 +63,15 @@ Counted with Velt's own parser, on round 33:
 
 ```json
 { "format": "velvet-level 1", "things": [
-{ "id": "k3f9", "kind": "tree", "at": [1.5, 0, -3.2], "seed": 7 },
-{ "id": "p7aa", "kind": "door", "at": [4, 0, 2], "turn": 90, "opens": "k3f9" }
+{ "id": "k3f9wt", "kind": "tree", "at": [1.5, 0, -3.2], "seed": 7 },
+{ "id": "p7aahd", "kind": "door", "at": [4, 0, 2], "turn": 90, "opens": "k3f9wt" }
 ] }
 ```
-```ts
-const Door = kind("door", { opens: null as Id | null, seconds: 1.2 }, (level, thing) => new DoorPart(level, thing));
-```
 
-- **A kind** is a name, its values with their defaults, and what makes it, in Velt. The panel is made from the defaults' types.
-  Each field is read by itself and checked, as `persist` does (`E7-settings.md`). An unknown kind is kept in the file and shown
-  as a grey box.
-- **An id** is a short random word made once, when the thing is. Nothing else ever gets it, and its place in the list means
-  nothing. Others name it by that, so renaming and moving break no link. (Godot had to add such ids later, in 4.6.)
-- **A value left at its default isn't in the file.** So a better default reaches all who never touched it.
-- **`at`** is from the parent (`in`), or with `"stands": true` from the ground below: what Lamplight's `on(…)` does today.
-- **One thing a line,** in an order that never changes by itself, so git shows one line for one change and joins two people's
-  work.
-- **A level made by code** writes the same file through the same `kind`s: `level.write()`. It can be made again or edited, not
-  both: the first change by hand asks, and then the file is the truth.
-- **A saved game** is the same form against a level: `{ "level": "yard", "things": [{ "id": "p7aa", "open": true }], "gone":
-  ["k3f9"], "new": [] }`. Each kind says which of its values are saved.
+How it goes on is in `E26-levels.md`: kinds and their values, ids, places, groups, saved games, the form that is shipped, and a changed
+file seen at once. For the editor it matters that a kind's panel is made from the types of its defaults, that a value left at its default
+isn't in the file, that an unknown kind is kept and shown as a grey box, and that a level made by code can be made again or edited, not
+both: the first change by hand asks, and then the file is the truth.
 
 ## 2. Reading and writing the source
 
@@ -259,7 +247,7 @@ Choosing, panel, override, undo and writing are the same code for both, so 3D lo
 | **2. New code live** (needs 3 to 5 from Velt) | A changed component mounts again with its signals; examples beside components | A component edited in a text editor, seen without a restart | Yes: it is E11's core |
 | **3. Scenes** | The same panel for `<canvas3d>`; handles to move, turn, scale; grid; constants such as materials | A small room in tags, a new scene for the showcase, furnished by mouse | Yes: small scenes in apps |
 | **4. Build pages** | Tags of the kit added, taken out, reordered; sizes and gaps dragged on the page; all props from the types | A settings page made by mouse, its code read aloud | Yes: that is a page editor |
-| **5. Levels** | The level's file, `kind`, play and stop; Lamplight's second island moved into it first, all of it if that is good | The island rebuilt, played, stopped, played | Yes: a level editor |
+| **5. Levels** | On steps 1 to 3 of `E26-levels.md`: the panel, placing, play and stop, for Lamplight's second island first | The island rebuilt, played, stopped, played | Yes: a level editor |
 | **6. More hands** | Groups as kinds, several chosen, files with previews, particles and sky by hand | A new island nobody wrote code for | |
 
 Each step has tests as everything here has: a stage without a window, events sent, the file compared letter by letter. A limit

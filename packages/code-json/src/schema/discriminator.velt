@@ -1,0 +1,99 @@
+// code-json (internal): finds what tells the alternatives of `anyOf` and `oneOf` apart: a property that is a string and has
+// other values in each, as `kind` or `type` has. Then only those that fit are checked, and an error is about what was meant.
+// (The rule is that of vscode-json-languageservice.)
+
+import { ARRAY, NONE, TEXT } from "../syntax/tree";
+import { Discriminator } from "./rule";
+import { JsonSchema } from "./schema";
+
+/** The rule itself, or the first that its `$ref`s lead to and that says something of `properties` or items. */
+function meant(schema: JsonSchema, id: i64, items: bool): i64 {
+  let at = id;
+  for (let steps = 0; at >= 0 && steps < 32; steps++) {
+    const rule = schema.rules[at];
+    if (items ? rule.prefix.length > 0 : rule.properties.length > 0) {
+      return at;
+    }
+    at = rule.ref;
+  }
+  return NONE;
+}
+
+/** The strings that rule `id` allows by `const` or `enum`; empty when it doesn't say. */
+function allowed(schema: JsonSchema, id: i64): string[] {
+  const all: string[] = [];
+  if (id < 0) {
+    return all;
+  }
+  const one = schema.said(id, "const");
+  if (one !== null) {
+    return one.tree.is(one.node, TEXT) ? [one.tree.string(one.node)] : all;
+  }
+  const list = schema.said(id, "enum");
+  if (list !== null && list.tree.is(list.node, ARRAY)) {
+    const { tree, node } = list;
+    for (let i = tree.first(node); i >= 0; i = tree.next(i)) {
+      if (!tree.is(i, TEXT)) {
+        return [];
+      }
+      all.push(tree.string(i));
+    }
+  }
+  return all;
+}
+
+/** By `name` or, without one, by item `index`: null when an alternative doesn't say. */
+function by(
+  schema: JsonSchema,
+  from: readonly i64[],
+  alternatives: readonly i64[],
+  name: string,
+  index: i64,
+): Discriminator | null {
+  const rules: Map<string, i64[]> = new Map();
+  for (const [i, id] of from.entries()) {
+    const rule = schema.rules[id];
+    const inner =
+      name === ""
+        ? index < rule.prefix.length ? rule.prefix[index] : NONE
+        : rule.properties.find((p) => p.name === name)?.rule ?? NONE;
+    const values = allowed(schema, inner);
+    if (values.length === 0) {
+      return null;
+    }
+    for (const value of values) {
+      const known = rules.get(value) ?? [];
+      rules.set(value, known.includes(alternatives[i]) ? known : [...known, alternatives[i]]);
+    }
+  }
+  return new Discriminator(name === "" ? NONE : schema.names.get(name) ?? NONE, index, rules);
+}
+
+export function discriminated(
+  schema: JsonSchema,
+  alternatives: readonly i64[],
+): Discriminator | null {
+  if (alternatives.length < 2) {
+    return null;
+  }
+  const objects = alternatives.map((id) => meant(schema, id, false));
+  if (objects.every((id) => id >= 0)) {
+    for (const p of schema.rules[objects[0]].properties) {
+      const found = by(schema, objects, alternatives, p.name, 0);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  const arrays = alternatives.map((id) => meant(schema, id, true));
+  if (arrays.every((id) => id >= 0)) {
+    for (let i: i64 = 0; i < schema.rules[arrays[0]].prefix.length; i++) {
+      const found = by(schema, arrays, alternatives, "", i);
+      if (found !== null) {
+        return found;
+      }
+    }
+  }
+  return null;
+}

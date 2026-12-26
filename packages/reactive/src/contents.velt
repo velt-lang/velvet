@@ -3,18 +3,26 @@
 //
 // A `Slot` is one object, array, `Map` or `Set` that something follows, or one inside such a one. They
 // refer to each other by index, so an object that contains itself is no cycle here and no endless walk.
-// `look` compares each once with what it held, and tells whoever follows it or one around it.
+// `look` compares each once with what it held, and tells whoever follows it or one around it. That is in every turn and
+// for all that is followed, so what can't change isn't in here: a struct is another one then, and whatever holds it
+// has another value. Only a struct with an object, an array or the like in it has a slot, for the sake of those.
 
 import { attempt } from "./attempt";
 import { Dep } from "./dep";
-import { CONTENT, contentsOf, deafen, looked, NONE, unlooked } from "./graph";
+import { contentsOf } from "./edges";
+import { CONTENT, NONE } from "./graph";
+import { looked, unlooked } from "./looks";
+import { deafen } from "./runs";
 import { Compared } from "./typed";
+import { kindOf as typeKind } from "velt/reflect";
 
 const LEAF: u8 = 0;
 const LIST: u8 = 1;
 const OBJECT: u8 = 2;
 const MAP: u8 = 3;
 const SET: u8 = 4;
+/** A struct with something in it that may change; itself it can't, it is another then. */
+const STRUCT: u8 = 5;
 
 /** What a proxy of ours, and nothing else, has. */
 export const OURS = "__signal";
@@ -34,6 +42,10 @@ class Slot {
   walk: i64 = 0;
   /** A list whose type is known. */
   typed: Compared | null = null;
+  /** When it, or something in it, was last found to be different: by the count of `tells`. */
+  told: i64 = 0;
+  /** What `copied` made of it since then. It stays as long as the thing is followed, also when nobody shows it any more. */
+  copy: any = null;
 
   constructor(thing: any, kind: u8) {
     this.thing = thing;
@@ -52,7 +64,7 @@ class Slot {
           break;
         }
         const n: i64 = thing.length as i64;
-        if (n > 0 && (typed?.fixed ?? false) && kindOf(thing[0]) === LEAF) {
+        if (n > 0 && (typed?.fixed ?? false) && typeKind(thing[0]) === "class") {
           // Of a class: they keep their own state, all of them.
           break;
         }
@@ -61,6 +73,7 @@ class Slot {
         }
         break;
       }
+      case STRUCT:
       case OBJECT:
         this.names = Object.keys(thing as object);
         for (const name of this.names) {
@@ -76,6 +89,9 @@ class Slot {
 
   /** Is something else in it than at the last `read`? What is in that is not looked at. */
   differs(): bool {
+    if (this.kind === STRUCT) {
+      return false;
+    }
     const typed = this.typed;
     if (typed !== null) {
       compared += 1;
@@ -100,10 +116,12 @@ class Slot {
       if (names.length !== n) {
         return true;
       }
+      const had = this.names;
       for (let i: i64 = 0; i < n; i++) {
-        const [name, was]: [string, any] = [this.names[i], values[i]];
+        // (Each by itself: a tuple of the two would be a block for each field, in every turn.)
+        const was: any = values[i];
         // Another name in its place shows as `undefined`, unless that is what it held.
-        if (!same(thing[name], was) || (was === undefined && name !== names[i])) {
+        if (!same(thing[had[i]], was) || (was === undefined && had[i] !== names[i])) {
           return true;
         }
       }
@@ -138,6 +156,8 @@ let followed: i32[] = [];
 let walks: i64 = 0;
 /** How many slots the last one came by. */
 let met: i64 = 0;
+/** How often something was found to be different. */
+let tells: i64 = 0;
 /** How many values were compared so far (tests). */
 export let compared: i64 = 0;
 
@@ -153,15 +173,71 @@ function kindOf(v: any): u8 {
   if (Array.isArray(v)) {
     return LIST;
   }
-  if (v[OURS] === true) {
-    // It tells by itself.
-    return LEAF;
+  // (Not by `v.constructor`, which takes a dozen blocks to tell.)
+  switch (typeKind(v)) {
+    case "object":
+    case "record":
+      return OBJECT;
+    case "struct":
+      return changeable(v) ? STRUCT : LEAF;
+    case "proxy":
+      // An object signal and a component's model tell by themselves, and nobody else's says what is in it.
+      return LEAF;
+    default:
+      // Any other object of a class keeps its own state, a `Signal` too.
+      return v instanceof Map ? MAP : v instanceof Set ? SET : LEAF;
   }
-  if (v.constructor === Object) {
-    return OBJECT;
+}
+
+/** What is in a struct: numbers and texts alone, */
+const PURE: u8 = 0;
+/** or something that keeps its own state too, an object of a class or a function, */
+const OBJECTS: u8 = 1;
+/** or something that may change unseen. */
+const CONTENTS: u8 = 2;
+
+/**
+ * Structs of numbers and texts alone, by their value: a theme has forty fields, and is read in each render of what has a
+ * look. No others: a copy in here would keep what is in it. Forgotten when they are too many: each date of a calendar is one.
+ */
+let pure: Set<any> = new Set<any>();
+const MOST_PURE: i64 = 500;
+
+/** May something in `v`, a struct, change without it being another? */
+function changeable(v: any): bool {
+  if (pure.has(v)) {
+    return false;
   }
-  // Any other object of a class keeps its own state, a `Signal` too.
-  return v instanceof Map ? MAP : v instanceof Set ? SET : LEAF;
+  if (places.has(v)) {
+    return true;
+  }
+  const inside = insideOf(v);
+  if (inside === PURE) {
+    if ((pure.size as i64) >= MOST_PURE) {
+      pure = new Set<any>();
+    }
+    pure.add(v);
+  }
+  return inside === CONTENTS;
+}
+
+/** The last of the three above that something in the struct `v` is. */
+function insideOf(v: any): u8 {
+  const view = v as Record<string, any>;
+  let most: u8 = PURE;
+  for (const name of Object.keys(v as object)) {
+    const x: any = view[name];
+    if (typeof x === "function") {
+      most = OBJECTS;
+    } else if (typeof x === "object" && x !== null) {
+      const inside = typeKind(x) === "struct" ? insideOf(x) : isContent(x) ? CONTENTS : OBJECTS;
+      if (inside === CONTENTS) {
+        return CONTENTS;
+      }
+      most = inside > most ? inside : most;
+    }
+  }
+  return most;
 }
 
 /** The slot of `v`, made if need be and then in `made`, still to be read; `NONE` for a leaf. */
@@ -307,13 +383,19 @@ function tell(ids: i32[]): void {
     }
   }
   const told: bool[] = slots.map(() => false);
+  tells += 1;
   const todo = ids.slice();
   for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
     if (told[id]) {
       continue;
     }
     told[id] = true;
-    slots[id]?.dep?.changed();
+    const slot = slots[id];
+    if (slot !== null) {
+      slot.told = tells;
+      slot.copy = null;
+      slot.dep?.changed();
+    }
     for (let e = first[id]; e !== NONE; e = next[e]) {
       todo.push(around[e]);
     }
@@ -517,6 +599,36 @@ export function spotOf(read: () => any, shown: any): Spot | null {
   }
   // The only one that can't be tried is taken on trust.
   return unsure.length === 1 ? unsure[0] : null;
+}
+
+/** How many structs of numbers and texts are known (tests). */
+export function pureNow(): i64 {
+  return pure.size as i64;
+}
+
+/** Until now: for `changedSince`, later. */
+export function tellings(): i64 {
+  return tells;
+}
+
+/** Was `v`, or something in it, changed in place since `tellings` said `then`? Not when nothing follows it: nobody knows. */
+export function changedSince(v: any, then: i64): bool {
+  if (tells <= then) {
+    return false;
+  }
+  const id = places.get(v);
+  return id !== undefined && (slots[id]?.told ?? 0) > then;
+}
+
+/** What `make` makes of `v`, once until something in it is different; `v` itself when nothing follows it. */
+export function copied(v: any, make: (v: any) => any): any {
+  const id = places.size === 0 ? undefined : places.get(v);
+  const slot = id === undefined ? null : slots[id];
+  if (slot === null) {
+    return v;
+  }
+  slot.copy = slot.copy ?? make(v);
+  return slot.copy;
 }
 
 /** How many are remembered: none, once nothing follows any (tests). */

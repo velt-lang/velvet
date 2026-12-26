@@ -1,0 +1,308 @@
+// scene3d (internal): a shape in smaller triangles, for what moves its corners; and which of them have to stay.
+
+import { f32x4, u32x4 } from "velt/simd";
+import { Vec3, vec3 } from "velvet-math";
+import { boneAt, boneShare, fitsGpu, Geometry, GeometryData } from "./geometry";
+import { VERTEX } from "./store";
+
+/** `shape` with no side of a triangle longer than `side`: the same surface, with corners between its own. */
+export function divide(shape: Geometry, side: f64): GeometryData {
+  if (!(side > 0.0)) {
+    throw new RangeError(`scene3d: no shape has sides of ${side} metres`);
+  }
+  const [parts, least] = [new Parts(shape), shortest(shape, side)];
+  while (parts.halve(least * least)) {
+    // Each time the long sides are half as long.
+  }
+  return parts.done();
+}
+
+/**
+ * `side`, or four steps of an f32 where `shape` is farthest from 0, if that is longer. A new corner lies up to half a step off
+ * the middle in each direction: with sides as short as that nothing would get shorter, and dividing never end.
+ */
+export function shortest(shape: Geometry, side: f64): f64 {
+  let far = 0.0;
+  for (const x of shape.positions) {
+    far = Math.max(far, Math.abs(x as f64));
+  }
+  return Math.max(side, 4.0 * 2.0 ** (Math.floor(Math.log2(far)) - 23.0));
+}
+
+/** A shape while it is divided. */
+export class Parts {
+  readonly #positions: f32[];
+  readonly #normals: f32[] = [];
+  readonly #uvs: f32[] = [];
+  /** Empty: it has none. So are the two below. */
+  readonly #tangents: f32[] = [];
+  readonly #colors: f32[] = [];
+  readonly #joints: u32[] = [];
+  readonly #weights: f32[] = [];
+  #indices: u32[];
+  /** By the two ends of a side: the corner in its middle. */
+  #middles: Map<i64, i64> = new Map<i64, i64>();
+
+  constructor(shape: Geometry) {
+    this.#positions = shape.positions.slice();
+    this.#indices = shape.indices.slice();
+    const { packed, bends } = shape;
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const o = i * VERTEX;
+      push(this.#normals, unfold(packed[o + 3]));
+      this.#uvs.push(number(packed[o + 4]), number(packed[o + 5]));
+      if (packed[o + 6] !== 0) {
+        push(this.#tangents, unfold(packed[o + 6] & 0xfffffffe));
+        this.#tangents.push((packed[o + 6] & 1) === 1 ? 1.0 : -1.0);
+      }
+      for (let k: i64 = 0; k < 4; k++) {
+        const byte = (packed[o + 7] >> ((k * 8) as u32)) & 255;
+        this.#colors.push(((byte as f64) / 255.0) as f32);
+        if (bends.length > 0) {
+          const bone = boneAt(bends, i, k);
+          this.#joints.push((bone < 0 ? 0 : bone) as u32);
+          this.#weights.push(boneShare(bends, i, k) as f32);
+        }
+      }
+    }
+  }
+
+  get #count(): i64 {
+    return (this.#positions.length as i64) / 3;
+  }
+
+  /** Halves each side that is longer; false: there was none. `most`: that length times itself. */
+  halve(most: f64): bool {
+    const [old, before] = [this.#indices, this.#count];
+    this.#indices = [];
+    this.#middles.clear();
+    for (let t: i64 = 0; t < (old.length as i64); t += 3) {
+      const [a, b, c] = [old[t] as i64, old[t + 1] as i64, old[t + 2] as i64];
+      this.#cut(
+        a,
+        b,
+        c,
+        this.#middle(a, b, most),
+        this.#middle(b, c, most),
+        this.#middle(c, a, most),
+      );
+    }
+    return this.#count > before;
+  }
+
+  /** A triangle, by the middles of its sides; -1: that side is short enough. */
+  #cut(a: i64, b: i64, c: i64, ab: i64, bc: i64, ca: i64): void {
+    const long = (ab < 0 ? 0 : 1) + (bc < 0 ? 0 : 1) + (ca < 0 ? 0 : 1);
+    if (long === 0) {
+      this.#triangle(a, b, c);
+    } else if (long === 3) {
+      this.#triangle(a, ab, ca);
+      this.#triangle(ab, b, bc);
+      this.#triangle(ca, bc, c);
+      this.#triangle(ab, bc, ca);
+    } else if (long === 1 ? ab < 0 : ca >= 0) {
+      // Turned until the only long side is the first, or the only short one the last.
+      this.#cut(b, c, a, bc, ca, ab);
+    } else if (long === 1) {
+      this.#triangle(a, ab, c);
+      this.#triangle(ab, b, c);
+    } else {
+      this.#triangle(ab, b, bc);
+      this.#triangle(a, ab, bc);
+      this.#triangle(a, bc, c);
+    }
+  }
+
+  #triangle(a: i64, b: i64, c: i64): void {
+    this.#indices.push(a as u32, b as u32, c as u32);
+  }
+
+  /**
+   * The corner in the middle of a side, or -1. All of it follows from the two ends alone, whichever comes first: so
+   * triangles that meet there agree, also where each has corners of its own, and nothing opens between them.
+   */
+  #middle(a: i64, b: i64, most: f64): i64 {
+    const [p, q] = [at(this.#positions, a, 3), at(this.#positions, b, 3)];
+    const d = p - q;
+    if (d.dot(d) <= most) {
+      return -1;
+    }
+    const key = a < b ? (a << 32) | b : (b << 32) | a;
+    const have = this.#middles.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const made = this.#count;
+    fitsGpu(made + 1, this.#indices.length as i64);
+    this.#middles.set(key, made);
+    push(this.#positions, (p + q) * 0.5);
+    // (Not made 1 long, here and below: then the next middle would count one of its ends for more than it is.)
+    push(this.#normals, (at(this.#normals, a, 3) + at(this.#normals, b, 3)) * 0.5);
+    mean(this.#uvs, a, b, 2);
+    mean(this.#colors, a, b, 4);
+    if (this.#tangents.length > 0) {
+      push(this.#tangents, (at(this.#tangents, a, 4) + at(this.#tangents, b, 4)) * 0.5);
+      // (Which side it is on can't be halved: that of the corner that was there first.)
+      this.#tangents.push(this.#tangents[(a < b ? a : b) * 4 + 3]);
+    }
+    if (this.#joints.length > 0) {
+      this.#hang(a, b);
+    }
+    return made;
+  }
+
+  /** Hangs a new corner on the bones of both, or on the four of them that hold the most. */
+  #hang(a: i64, b: i64): void {
+    const all: [u32, f64][] = [];
+    for (const corner of [a, b]) {
+      for (let k = corner * 4; k < corner * 4 + 4; k++) {
+        const [bone, much] = [this.#joints[k], this.#weights[k] as f64];
+        const i = all.findIndex((e) => e[0] === bone) as i64;
+        if (i >= 0) {
+          all[i] = [bone, all[i][1] + much];
+        } else if (much > 0.0) {
+          all.push([bone, much]);
+        }
+      }
+    }
+    // (Those that hold alike by their number, or it would matter which end came first.)
+    all.sort((x, y) => (y[1] !== x[1] ? y[1] - x[1] : (x[0] as f64) - (y[0] as f64)));
+    let sum = 0.0;
+    for (let k: i64 = 0; k < 4 && k < (all.length as i64); k++) {
+      sum += all[k][1];
+    }
+    for (let k: i64 = 0; k < 4; k++) {
+      const [bone, much]: [u32, f64] = k < (all.length as i64) ? all[k] : [0, 0.0];
+      this.#joints.push(bone);
+      // All it hangs on is 1 again, or it would count for less than another corner at the next middle.
+      this.#weights.push((much / sum) as f32);
+    }
+  }
+
+  done(): GeometryData {
+    const [tangents, joints] = [this.#tangents, this.#joints];
+    return {
+      positions: this.#positions,
+      normals: this.#normals,
+      uvs: this.#uvs,
+      tangents: tangents.length > 0 ? tangents : undefined,
+      colors: this.#colors,
+      joints: joints.length > 0 ? joints : undefined,
+      weights: joints.length > 0 ? this.#weights : undefined,
+      indices: this.#indices,
+    };
+  }
+}
+
+/** A normal shorter than this is what rounding left of two that face opposite ways: it says nothing. */
+const NO_WAY = 1e-3;
+
+/** How far apart two places of an image are still the same. */
+const SAME = 1e-5;
+
+/**
+ * Notes in `packed` which corners have to stay when an image moves the others along their normals: where parts of a
+ * shape meet, there are two corners at one place, and if they face different ways or see different places of the image
+ * each would go its own way, and a gap open. One that faces no way at all stays too. It is the lowest bit of the normal's
+ * second half, so that no corner takes more memory: a direction that is off by a five-hundredth of a degree.
+ */
+export function noteStays(positions: readonly f32[], normals: readonly f32[], packed: u32[]): void {
+  const count = (positions.length as i64) / 3;
+  // The first corner at the same place; and by the first ones, whether all there are alike.
+  const first = new Array<i64>(count).fill(-1);
+  const parted = new Array<bool>(count).fill(false);
+  // By what a place's numbers make: the last first one, and by that the one before it.
+  const last: Map<u64, i64> = new Map<u64, i64>();
+  const before = new Array<i64>(count).fill(-1);
+  for (let i: i64 = 0; i < count; i++) {
+    const key = keyOf(positions, i);
+    let f = last.get(key) ?? -1;
+    while (f >= 0 && !samePlace(positions, f, i)) {
+      f = before[f];
+    }
+    if (f < 0) {
+      before[i] = last.get(key) ?? -1;
+      last.set(key, i);
+      first[i] = i;
+      parted[i] = at(normals, i, 3).length() < NO_WAY;
+      continue;
+    }
+    first[i] = f;
+    parted[f] = parted[f] || !alike(packed, f * VERTEX, i * VERTEX);
+  }
+  for (let i: i64 = 0; i < count; i++) {
+    const n = packed[i * VERTEX + 3];
+    // (Its halves are 1 to 65535, so there is an even number near the least too.)
+    const y = Math.max(((n >> 16) & 0xfffe) as f64, 2.0) as u32;
+    packed[i * VERTEX + 3] = (n & 65535) | ((y | (parted[first[i]] ? 1 : 0)) << 16);
+  }
+}
+
+/** Whether a corner of a divided shape stays where it is (this package only). */
+export function stays(shape: Geometry, corner: i64): bool {
+  return shape.divided && ((shape.packed[corner * VERTEX + 3] >> 16) & 1) === 1;
+}
+
+function keyOf(p: readonly f32[], i: i64): u64 {
+  let key: u64 = 0;
+  for (let k = i * 3; k < i * 3 + 3; k++) {
+    // (0 and -0 are one place and have different bits: adding 0 makes them one.)
+    key =
+      (
+        key ^
+        (f32x4
+          .splat(p[k] + 0.0)
+          .asU32x4()
+          .lane(0) as u64)
+      ) *
+      (6364136223846793005 as u64);
+    key = key ^ (key >> 32);
+  }
+  return key;
+}
+
+function samePlace(p: readonly f32[], a: i64, b: i64): bool {
+  return p[a * 3] === p[b * 3] && p[a * 3 + 1] === p[b * 3 + 1] && p[a * 3 + 2] === p[b * 3 + 2];
+}
+
+/** Whether they face the same way, and see the same place of an image that repeats. */
+function alike(packed: readonly u32[], a: i64, b: i64): bool {
+  if (packed[a + 3] !== packed[b + 3]) {
+    return false;
+  }
+  for (const k of [4, 5] as i64[]) {
+    const d = (number(packed[a + k]) as f64) - (number(packed[b + k]) as f64);
+    if (!(Math.abs(d - Math.round(d)) < SAME)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function at(p: readonly f32[], i: i64, each: i64): Vec3 {
+  return vec3(p[i * each] as f64, p[i * each + 1] as f64, p[i * each + 2] as f64);
+}
+
+/** Puts at the end of a list what is between two corners of it. */
+function mean(of: f32[], a: i64, b: i64, each: i64): void {
+  for (let k: i64 = 0; k < each; k++) {
+    of.push((((of[a * each + k] as f64) + (of[b * each + k] as f64)) * 0.5) as f32);
+  }
+}
+
+function push(to: f32[], v: Vec3): void {
+  to.push(v.x as f32, v.y as f32, v.z as f32);
+}
+
+function number(bits: u32): f32 {
+  return u32x4.splat(bits).asF32x4().lane(0);
+}
+
+/** A direction as it is packed (`unfold` in shader.velt). */
+function unfold(n: u32): Vec3 {
+  const x = (((n & 65535) as f64) - 32768.0) / 32767.0;
+  const y = (((n >> 16) as f64) - 32768.0) / 32767.0;
+  const z = 1.0 - Math.abs(x) - Math.abs(y);
+  const t = Math.max(-z, 0.0);
+  return vec3(x - (x >= 0.0 ? t : -t), y - (y >= 0.0 ? t : -t), z).normalized();
+}

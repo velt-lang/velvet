@@ -1,0 +1,123 @@
+// lsp (internal): what comes from the server, read on another thread: plain data, whose JSON values share one text.
+
+import { saidBy } from "./errors";
+import { publishedOf } from "./read/action";
+import { member, textIn } from "./read/json";
+import { Published } from "./types/action";
+
+export type Incoming = {
+  /**
+   * "answer" to a request of ours, "request" of the server's, "notice" that wants no answer, "trouble": what came is no message,
+   * "ended": nothing comes any more.
+   */
+  readonly kind: "answer" | "request" | "notice" | "trouble" | "ended";
+  /** Of an answer: the number of our request. */
+  readonly id: i64;
+  /** Of a request: the server's own id, a number or a string, to be given back as it is. */
+  readonly theirs: JsonValue | null;
+  readonly method: string;
+  /** An answer's result, or what a request or notice is about. */
+  readonly value: JsonValue | null;
+  /** Of an answer: it is an error, with this code and message. Of an end: the program's exit code, or -1. */
+  readonly failed: bool;
+  readonly code: i64;
+  readonly message: string;
+  /** Of `textDocument/publishDiagnostics`: they may be thousands, so they are read there too. */
+  readonly published: Published | null;
+  /** How long the message was, in UTF-16 units: what is large is read on another thread too. */
+  readonly size: i64;
+};
+
+/** JSON nested deeper than this is refused: the ranges around a place are one in the other. */
+const DEEPEST: i64 = 1024;
+
+/** Of what is no message so much is told. */
+const SHOWN: i64 = 200;
+
+function plain(
+  kind: "answer" | "request" | "notice" | "trouble" | "ended",
+  code: i64,
+  message: string,
+): Incoming {
+  return {
+    kind,
+    id: 0,
+    theirs: null,
+    method: "",
+    value: null,
+    failed: false,
+    code,
+    message,
+    published: null,
+    size: 0,
+  };
+}
+
+export function ended(code: i64, message: string): Incoming {
+  return plain("ended", code, message);
+}
+
+export function trouble(message: string): Incoming {
+  return plain("trouble", 0, message);
+}
+
+function notOurs(why: string, text: string): Incoming {
+  const start = text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
+  return trouble(`${why}: ${start}`);
+}
+
+/** The number of a request of ours: servers in languages without number types may send it back as a string. */
+function numberOf(id: JsonValue): i64 {
+  const text = id.asString();
+  const n = text === null ? id.asNumber() ?? -1.0 : Number(text);
+  // (NaN is neither.)
+  return n >= 0.0 && n < 9007199254740992.0 && n === Math.floor(n) ? n as i64 : -1;
+}
+
+function answerOf(id: JsonValue, v: JsonValue, size: i64): Incoming {
+  const error = member(v, "error");
+  return {
+    kind: "answer",
+    id: numberOf(id),
+    theirs: null,
+    method: "",
+    value: member(v, "result"),
+    failed: error !== null,
+    code: (member(error, "code")?.asNumber() ?? 0.0) as i64,
+    message: textIn(error, "message", "an error without a message"),
+    published: null,
+    size,
+  };
+}
+
+/** Reads one message. Whatever it is, this throws nothing. */
+export function incomingOf(text: string): Incoming {
+  let v: JsonValue;
+  try {
+    v = JSON.parseValue(text, { maxDepth: DEEPEST });
+  } catch (e) {
+    return notOurs(`this isn't JSON (${saidBy(e)})`, text);
+  }
+  const id = member(v, "id");
+  const method = textIn(v, "method");
+  const size = text.length as i64;
+  if (method === "") {
+    return id === null
+      ? notOurs("this is neither a question nor an answer", text)
+      : answerOf(id, v, size);
+  }
+  const params = member(v, "params");
+  const publishes = id === null && method === "textDocument/publishDiagnostics";
+  return {
+    kind: id === null ? "notice" : "request",
+    id: 0,
+    theirs: id,
+    method,
+    value: params,
+    failed: false,
+    code: 0,
+    message: "",
+    published: publishes ? publishedOf(params) : null,
+    size,
+  };
+}

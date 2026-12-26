@@ -1,0 +1,166 @@
+// textmate (internal): `RawGrammar`, a grammar as its file says it: a row for each rule. It is read once, and all grammars that
+// include it share it.
+
+import { MOST_GROUPS } from "../regex/parse";
+import { parseLenient } from "./lenient_json";
+
+/** Of a list: the file has none. */
+export const NO_LIST: i32 = -1;
+
+export class RawGrammar {
+  readonly scope: string;
+  readonly injectionSelector: string;
+  // By rule; "" where the file says nothing:
+  readonly name: string[] = [];
+  readonly contentName: string[] = [];
+  readonly match: string[] = [];
+  readonly begin: string[] = [];
+  readonly end: string[] = [];
+  readonly whileSource: string[] = [];
+  readonly include: string[] = [];
+  /** It has a `begin`, even an empty one. */
+  readonly hasBegin: bool[] = [];
+  readonly endLast: bool[] = [];
+  // Lists, each a place in `lists`, or NO_LIST:
+  readonly patterns: i32[] = [];
+  readonly captures: i32[] = [];
+  readonly beginCaptures: i32[] = [];
+  readonly endCaptures: i32[] = [];
+  readonly whileCaptures: i32[] = [];
+  readonly repository: (Map<string, i32> | null)[] = [];
+  /** Lists of rules: how many, then their rows. In a list of captures the group stands before each row. */
+  readonly lists: i32[] = [];
+  /** The rule `$self`, whose name is the scope. */
+  readonly root: i32;
+  /** The file itself as a rule, which is what an injected grammar is. */
+  readonly whole: i32;
+  /** The selectors of the grammar's own injections, and the rule of each. */
+  readonly injections: string[] = [];
+  readonly injectionRules: i32[] = [];
+
+  /** Throws a `JsonError` where `text` is no JSON. */
+  constructor(text: string) {
+    const json = parseLenient(text);
+    this.scope = textOf(json, "scopeName");
+    this.injectionSelector = textOf(json, "injectionSelector");
+    this.whole = this.#rule(json);
+    this.root = this.#row();
+    this.name[this.root] = this.scope;
+    this.patterns[this.root] = this.patterns[this.whole];
+    const injections = json.get("injections");
+    for (const selector of injections?.keys() ?? []) {
+      const rule = injections?.get(selector) ?? null;
+      if (rule !== null) {
+        this.injections.push(selector);
+        this.injectionRules.push(this.#rule(rule));
+      }
+    }
+  }
+
+  #row(): i32 {
+    this.name.push("");
+    this.contentName.push("");
+    this.match.push("");
+    this.begin.push("");
+    this.end.push("");
+    this.whileSource.push("");
+    this.include.push("");
+    this.hasBegin.push(false);
+    this.endLast.push(false);
+    this.patterns.push(NO_LIST);
+    this.captures.push(NO_LIST);
+    this.beginCaptures.push(NO_LIST);
+    this.endCaptures.push(NO_LIST);
+    this.whileCaptures.push(NO_LIST);
+    this.repository.push(null);
+    return (this.name.length - 1) as i32;
+  }
+
+  #rule(json: JsonValue): i32 {
+    const r = this.#row();
+    this.name[r] = textOf(json, "name");
+    this.contentName[r] = textOf(json, "contentName");
+    this.match[r] = textOf(json, "match");
+    this.begin[r] = textOf(json, "begin");
+    this.end[r] = textOf(json, "end");
+    this.whileSource[r] = textOf(json, "while");
+    this.include[r] = textOf(json, "include");
+    this.hasBegin[r] = json.has("begin");
+    // Some grammars write 1 for true.
+    const last = json.get("applyEndPatternLast");
+    this.endLast[r] = last !== null && (last.asBool() === true || (last.asNumber() ?? 0) !== 0);
+    this.patterns[r] = this.#patternsOf(json.get("patterns"));
+    this.captures[r] = this.#capturesOf(json.get("captures"));
+    this.beginCaptures[r] = this.#capturesOf(json.get("beginCaptures"));
+    this.endCaptures[r] = this.#capturesOf(json.get("endCaptures"));
+    this.whileCaptures[r] = this.#capturesOf(json.get("whileCaptures"));
+    const repository = json.get("repository");
+    if (repository !== null && repository.isObject()) {
+      const map = new Map<string, i32>();
+      const keys = repository.keys();
+      for (let i: i64 = 0; i < keys.length; i++) {
+        const rule = repository.at(i);
+        if (rule !== null) {
+          map.set(keys[i], this.#rule(rule));
+        }
+      }
+      this.repository[r] = map;
+    }
+    return r;
+  }
+
+  #patternsOf(json: JsonValue | null): i32 {
+    if (json === null || !json.isArray()) {
+      return NO_LIST;
+    }
+    const rows: i32[] = [];
+    for (let i: i64 = 0; i < json.len(); i++) {
+      const rule = json.at(i);
+      if (rule !== null) {
+        rows.push(this.#rule(rule));
+      }
+    }
+    return this.#list(rows.length as i32, rows);
+  }
+
+  /** The rules of captures in the order of their groups: an object by number, or an array. Groups that no pattern has are left out. */
+  #capturesOf(json: JsonValue | null): i32 {
+    if (json === null || !json.isObject() && !json.isArray()) {
+      return NO_LIST;
+    }
+    const keys = json.isObject() ? json.keys() : [];
+    const all: i32[] = [];
+    // Keys that are numbers come first, and in their order.
+    for (let i: i64 = 0; i < json.len(); i++) {
+      const group = json.isArray() ? i : groupOf(keys[i]);
+      const rule = group < 0 || group > MOST_GROUPS ? null : json.at(i);
+      if (rule !== null) {
+        all.push(group as i32, this.#rule(rule));
+      }
+    }
+    return this.#list((all.length >> 1) as i32, all);
+  }
+
+  #list(count: i32, rows: readonly i32[]): i32 {
+    const start = this.lists.length as i32;
+    this.lists.push(count);
+    for (const r of rows) {
+      this.lists.push(r);
+    }
+    return start;
+  }
+}
+
+/** The text at `key`; "" where there is none. */
+function textOf(json: JsonValue, key: string): string {
+  return json.get(key)?.asString() ?? "";
+}
+
+/** The group that `key` is the number of; -1 where it is none, as `01` and `1st` aren't. */
+function groupOf(key: string): i64 {
+  if (key.length > 6) {
+    return -1;
+  }
+  const n = parseInt(key, 10);
+  return !Number.isNaN(n) && `${n}` === key ? n as i64 : -1;
+}

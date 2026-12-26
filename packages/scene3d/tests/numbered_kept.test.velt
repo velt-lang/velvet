@@ -1,0 +1,234 @@
+// scene3d: what a world does with its images by number when they change, go or come late: on the card there is, and on one
+// without arrays of textures.
+
+import {
+  Format,
+  gpuMemory,
+  leastGpuForTest,
+  loseGpuForTest,
+  reopenGpu,
+  Shape,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "velvet-gpu";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Renderer,
+  rgb,
+  Shader,
+  ToneMap,
+  Unready,
+  vec3,
+  World,
+} from "../src/lib";
+import { beforeEach, describe, expect, it } from "velt/test";
+import { Canvas, solid } from "./canvas";
+
+const EYE = new Camera({
+  height: 4.0,
+  position: vec3(0.0, 0.0, 5.0),
+  near: 0.1,
+  far: 10.0,
+  toneMap: ToneMap.None,
+});
+
+/** One with a texture of its own: each material with it is a batch by itself. */
+const TINTED = new Shader({
+  name: "tinted",
+  textures: { tint: "2d" },
+  surface: `fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+    var o = s;
+    o.color = s.color * textureSampleLevel(tint, repeating, vec2f(0.5), 0.0);
+    return o;
+  }`,
+});
+
+/** The next card: with no more than every one has, or as it is. */
+function card(least: bool): void {
+  leastGpuForTest(least);
+  loseGpuForTest();
+  reopenGpu();
+}
+
+// Whatever became of the one before it.
+beforeEach(() => card(false));
+
+/** The colour in the middle of the picture. */
+function middle(c: Canvas, w: World): string {
+  const p = c.picture(w, EYE);
+  const i = (p.height / 2 * p.width + p.width / 2) * 4;
+  return p.pixels.slice(i, i + 3).join();
+}
+
+const plane = (): Geometry => Geometry.plane(4.0, 4.0);
+
+function tinted(map: Texture): Material {
+  return new Material({
+    map,
+    unlit: true,
+    shader: TINTED,
+    textures: { tint: solid(255, 255, 255) },
+  });
+}
+
+describe("a material with a texture of the app's own", () => {
+  it("shows another image when it gets one", () => {
+    for (const least of [true, false]) {
+      card(least);
+      const [w, c, m] = [new World(), new Canvas(8), tinted(solid(255, 0, 0))];
+      w.add({ geometry: plane(), material: m });
+      expect(middle(c, w)).toBe("255,0,0");
+      m.set({ map: solid(0, 255, 0) });
+      expect(middle(c, w)).toBe("0,255,0");
+    }
+  });
+
+  it("goes on when there are more pages than an array takes", () => {
+    const [w, c] = [new World(), new Canvas(8)];
+    w.add({ geometry: plane(), material: tinted(solid(255, 0, 0)) });
+    expect(middle(c, w)).toBe("255,0,0");
+    for (let i = 0; i < 1025; i++) {
+      const material = new Material({ map: solid(9, 9, 9), unlit: true });
+      w.add({ geometry: plane(), material, position: vec3(100.0, 0.0, 0.0) });
+    }
+    expect(middle(c, w)).toBe("255,0,0");
+    expect(w.images.listed).toBe(false);
+  });
+
+  it("goes on when the next card has no arrays", () => {
+    const [w, m] = [new World(), tinted(solid(255, 0, 0))];
+    w.add({ geometry: plane(), material: m });
+    expect(middle(new Canvas(8), w)).toBe("255,0,0");
+    card(true);
+    const c = new Canvas(8);
+    // Its images went with the card.
+    expect(middle(c, w)).toBe("255,255,255");
+    m.set({ map: solid(0, 255, 0), textures: { tint: solid(255, 255, 255) } });
+    expect(middle(c, w)).toBe("0,255,0");
+    card(false);
+  });
+});
+
+describe("a world's first image", () => {
+  it("keeps nothing else out of the picture while shaders are made", async () => {
+    const target = Texture.create(8, 8, Format.Rgba8, TextureUse.Target);
+    const r = new Renderer({ format: Format.Rgba8, unready: Unready.LeaveOut });
+    const w = new World();
+    w.add({ light: Light.sun({ intensity: 3.0 }) });
+    for (const doubleSided of [false, true]) {
+      w.add({ geometry: plane(), material: new Material({ color: rgb(0xff0000), doubleSided }) });
+    }
+    await r.prepare(w);
+    r.render(w, EYE, target);
+    const drawn = r.stats.draws;
+    const material = new Material({ map: solid(0, 255, 0) });
+    w.add({ geometry: plane(), material, position: vec3(100.0, 0.0, 0.0) });
+    r.render(w, EYE, target);
+    expect(`${r.stats.waiting} wait, ${r.stats.draws} drawn`).toBe(`0 wait, ${drawn} drawn`);
+  });
+
+  it("may come while the card is lost", () => {
+    const [w, map] = [new World(), solid(0, 255, 0)];
+    loseGpuForTest();
+    w.add({ geometry: plane(), material: new Material({ map, unlit: true }) });
+    reopenGpu();
+    expect(middle(new Canvas(8), w)).toBe("255,255,255");
+  });
+});
+
+describe("a world that goes", () => {
+  /** Shows a layer of a page of 1 MB, and gives all of it up. */
+  function round(c: Canvas): void {
+    const w = new World();
+    const page = Texture.make({
+      width: 256,
+      height: 256,
+      format: Format.Rgba8,
+      use: TextureUse.Sampled,
+      layers: 4,
+    });
+    const layer = page.view({ layer: 2 });
+    w.add({ geometry: plane(), material: new Material({ map: layer, unlit: true }) });
+    c.draw(w, EYE);
+    layer.dispose();
+    page.dispose();
+    w[Symbol.dispose]();
+  }
+
+  it("leaves none of its images on the card", () => {
+    const c = new Canvas(8);
+    // (The second still makes what stays, whatever the images are.)
+    round(c);
+    round(c);
+    // (A card gives back what a picture used once it is done with that picture.)
+    waitForGpu();
+    const before = gpuMemory();
+    if (before === 0) {
+      console.log("did nothing (GPU memory isn't known) leaves none of its images on the card");
+      return;
+    }
+    for (let i = 0; i < 4; i++) {
+      round(c);
+    }
+    waitForGpu();
+    expect(gpuMemory() - before).toBeLessThan(1048576);
+  });
+
+  it("has its images again when it is drawn after that", () => {
+    const [w, c] = [new World(), new Canvas(8)];
+    w.add({ geometry: plane(), material: new Material({ map: solid(0, 255, 0), unlit: true }) });
+    expect(middle(c, w)).toBe("0,255,0");
+    w[Symbol.dispose]();
+    expect(w.images.length).toBe(0);
+    expect(middle(c, w)).toBe("0,255,0");
+  });
+
+  it("has them in their places, though their pages have other numbers then", () => {
+    card(true);
+    const [w, c] = [new World(), new Canvas(8)];
+    const colors = [solid(255, 0, 0), solid(0, 255, 0), solid(0, 0, 255)];
+    const all = colors.map((map) => new Material({ map, unlit: true }));
+    for (const [i, material] of all.entries()) {
+      const position = vec3((i as f64) * 1.2 - 1.2, 0.0, 0.0);
+      w.add({ geometry: Geometry.plane(1.0, 4.0), material, position });
+    }
+    c.draw(w, EYE);
+    // The first one's is the last now, and would be the first again.
+    all[0].set({ map: solid(255, 255, 0) });
+    const before = c.picture(w, EYE).pixels;
+    w[Symbol.dispose]();
+    expect(c.picture(w, EYE).pixels).toEqual(before);
+  });
+});
+
+describe("a layer", () => {
+  it("is found in a view of some layers, and in a cube", () => {
+    const [w, c] = [new World(), new Canvas(8)];
+    const all = Texture.make({
+      width: 1,
+      height: 1,
+      format: Format.Rgba8,
+      use: TextureUse.Sampled,
+      layers: 12,
+    });
+    // (Red only in the layer that is meant.)
+    const show = (which: i32, map: Texture): string => {
+      for (let i: i32 = 0; i < 12; i++) {
+        all.view({ layer: i }).write(0, 0, 1, 1, [i === which ? 255 : 0, 0, 0, 255]);
+      }
+      const o = w.add({ geometry: plane(), material: new Material({ map, unlit: true }) });
+      const seen = middle(c, w);
+      w.remove(o);
+      return seen;
+    };
+    expect(show(7, all.view({ layer: 7 }))).toBe("255,0,0");
+    const some = all.view({ layer: 4, layers: 4, shape: Shape.Array });
+    expect(show(6, some.view({ layer: 2 }))).toBe("255,0,0");
+    const cube = all.view({ layer: 6, layers: 6, shape: Shape.Cube });
+    expect(show(11, cube.view({ layer: 5 }))).toBe("255,0,0");
+  });
+});

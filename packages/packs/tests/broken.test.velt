@@ -1,0 +1,176 @@
+// packs: files broken by chance. None may end the program, take long or fill the memory, nor give bytes that aren't right.
+import { readFileBytesSync, removeSync } from "velt/fs";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { Folder, LINE, sumOf, word } from "velvet-files";
+import { EDGE, ENTRY } from "../src/format";
+import { Pack, writePack } from "../src/lib";
+import { Chance, HERE, put, seal, setWord, words } from "./scratch";
+
+const RUNS: i64 = 3500;
+const SOUND = words(900);
+const NOISE = new Chance(5).bytes(300);
+put("small/a", SOUND);
+put("small/b/noise", NOISE);
+put("small/c", []);
+put("small/note", words(70));
+/** The pack that is broken, where its table begins, and there the blocks. */
+let WHOLE: u8[] = [];
+let TABLE: i64 = 0;
+let BLOCKS: i64 = 0;
+
+beforeAll(async () => {
+  const path = `${HERE}/small.pack`;
+  await writePack(path, new Folder(`${HERE}/small`), { gone: ["old"] });
+  WHOLE = readFileBytesSync(path);
+  TABLE = word(WHOLE, (WHOLE.length as i64) - EDGE + 24) as i64;
+  BLOCKS = TABLE + 5 * ENTRY;
+});
+
+afterAll(() => {
+  removeSync(HERE, { recursive: true });
+});
+
+/** A number somebody would try, or any. */
+function odd(c: Chance): u64 {
+  const one: u64 = 1;
+  switch (c.below(6)) {
+    case 0:
+      return 0;
+    case 1:
+      return one << (c.below(64) as u64);
+    case 2:
+      return (one << (c.below(63) as u64 + 1)) - 1;
+    case 3:
+      return 0 - (c.below(100) as u64);
+    case 4:
+      return c.below((WHOLE.length as i64) * 2) as u64;
+    default:
+      return (c.below(0x7fffffff) as u64) * (c.below(0x7fffffff) as u64);
+  }
+}
+
+/** Opens and reads all. "": it was refused by name; else what came out. Throws when a message isn't ours. */
+async function through(b: u8[]): Promise<{ read: i64; refused: i64; bad: string }> {
+  const path = put("broken.pack", b);
+  let [read, refused, bad]: [i64, i64, string] = [0, 0, ""];
+  const ours = (e: Error): void => {
+    refused++;
+    if (!e.message.startsWith("packs: ") && !e.message.startsWith("files: ")) {
+      bad = e.message;
+    }
+  };
+  try {
+    const pack = await Pack.open(path);
+    const names = pack.list();
+    names.push(...pack.gone());
+    if (names.length > 5) {
+      bad = `${names.length} names`;
+    }
+    for (const name of [...names, "a", "b/noise", "note"]) {
+      try {
+        if (pack.at(name) !== null) {
+          const got = await pack.read(name);
+          read++;
+          if (got.length > 1000) {
+            bad = `${got.length} bytes`;
+          }
+        }
+      } catch (e) {
+        ours(e as Error);
+      }
+    }
+  } catch (e) {
+    ours(e as Error);
+  }
+  return { read, refused, bad };
+}
+
+describe("a broken pack", () => {
+  it("never gives other bytes than went in, whatever happened to it by accident", async () => {
+    const c = new Chance(11);
+    let [refused, wrong]: [i64, string] = [0, ""];
+    for (let run: i64 = 0; run < RUNS; run++) {
+      const b = WHOLE.slice();
+      const at = c.below(b.length as i64);
+      switch (c.below(4)) {
+        case 0:
+          b.truncate(at);
+          break;
+        case 1:
+          b[at] = b[at] ^ ((1 as u8) << (c.below(8) as u8));
+          break;
+        case 2:
+          for (let i = at; i < at + 40 && i < (b.length as i64); i++) {
+            b[i] = c.below(256) as u8;
+          }
+          break;
+        default:
+          b.push(...c.bytes(1 + c.below(200)));
+      }
+      const path = put("broken.pack", b);
+      try {
+        const pack = await Pack.open(path);
+        const names = pack.list().join();
+        const [a, noise] = [await pack.read("a"), await pack.read("b/noise")];
+        if (
+          names !== "a,b/noise,c,note" || a.join() !== SOUND.join() || noise.join() !== NOISE.join()
+        ) {
+          wrong = `run ${run} gave something else`;
+        }
+      } catch {
+        refused++;
+      }
+    }
+    expect(wrong).toBe("");
+    // What isn't refused was changed where nothing lies.
+    expect(refused > RUNS * 8 / 10 && refused < RUNS).toBe(true);
+  });
+
+  it(
+    "is refused or read, when somebody wrote the sums anew after changing what it says of itself",
+    async () => {
+      const c = new Chance(12);
+      let [read, refused, bad]: [i64, i64, string] = [0, 0, ""];
+      for (let run: i64 = 0; run < RUNS; run++) {
+        const b = WHOLE.slice();
+        for (let n = 1 + c.below(3); n > 0; n--) {
+          // A number of the table or the end, whole or in part.
+          const words = ((b.length as i64) - TABLE) / 8;
+          const at = TABLE + c.below(words) * 8;
+          const half = c.below(2) === 0 ? word(b, at) & 0xffffffff : 0;
+          setWord(b, at, half === 0 ? odd(c) : half | (odd(c) << 32));
+        }
+        setWord(b, (b.length as i64) - EDGE, word(WHOLE, 0));
+        seal(b);
+        const did = await through(b);
+        read += did.read;
+        refused += did.refused;
+        bad = did.bad === "" ? bad : `run ${run}: ${did.bad}`;
+      }
+      expect(bad).toBe("");
+      expect(read > RUNS / 10 && refused > RUNS / 2).toBe(true);
+    },
+  );
+
+  it("unpacks no more than it says, when somebody wrote what is to be unpacked", async () => {
+    const c = new Chance(13);
+    let [read, refused, bad]: [i64, i64, string] = [0, 0, ""];
+    for (let run: i64 = 0; run < RUNS; run++) {
+      const b = WHOLE.slice();
+      // The first block is the packed one, of "a".
+      const size = (word(b, BLOCKS) & 0xffffffff) as i64;
+      for (let n = 1 + c.below(4); n > 0; n--) {
+        b[EDGE + c.below(size)] = c.below(256) as u8;
+      }
+      setWord(b, BLOCKS + 8, sumOf(b, EDGE, EDGE + size));
+      seal(b);
+      const did = await through(b);
+      read += did.read;
+      refused += did.refused;
+      bad = did.bad === "" ? bad : `run ${run}: ${did.bad}`;
+    }
+    expect(bad).toBe("");
+    expect(read >= RUNS * 4 && refused > RUNS).toBe(true);
+    expect(LINE).toBe(16);
+  });
+});

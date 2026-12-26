@@ -1,0 +1,175 @@
+// plants: `leafMaterial` and `barkMaterial`, what a kind is drawn with.
+
+import { Vec3, ZERO } from "velvet-math";
+import { Color, Material, Shader } from "velvet-scene3d";
+import { barkOf, leavesOf } from "./images";
+import { TreeKind } from "./kind";
+import { CUT } from "./cutout";
+import { LeafShape } from "./leaf_image";
+import { mostOf, SWAY, TreeLook, windValues } from "./wind";
+
+/**
+ * How leaves take light. A card is turned to the eye's side by the engine, as a sheet of paper is; but a crown is to look like one
+ * round thing, so each keeps the way up that it has from there, whichever side is seen. And what falls on the far side of a leaf
+ * partly comes through.
+ */
+const SURFACE = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  if (hidden(p)) {
+    discard;
+  }
+  var out = s;
+  out.normal = normalize(p.custom.xyz);
+  return out;
+}`;
+export const LIGHT = `
+fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
+  // A leaf is no mirror: so all is said here with one look at each light and its shadow, where \`lit\` would be another.
+  var sum = s.color.rgb * sky(s.normal, 1.0) * s.occlusion;
+  let front = s.color.rgb / 3.14159;
+  // Green light comes through best, blue hardly.
+  let back = front * vec3f(1.0, 1.1, 0.5) * my.through;
+  for (var i = 0u; i < lamps(p); i++) {
+    let l = lamp(p, i);
+    let faces = dot(s.normal, l.way);
+    sum += l.light * select(back * -faces, front * faces, faces > 0.0);
+  }
+  return sum;
+}`;
+export const THROUGH: f64 = 0.45;
+
+/**
+ * While a forest changes one shape of a tree for another both are there, and each pixel has one of the two. An object's own numbers
+ * (`World.setCustom`) say how far that is, 0 to 1, and with a 1 that it is the one that comes. Those nobody gave any are there.
+ */
+export const HIDDEN = `
+fn hidden(p: Pixel) -> bool {
+  let any = fract(sin(dot(p.screen, vec2f(12989.8, 78233.0))) * 43758.5);
+  return (any < p.object.x) != (p.object.y > 0.5);
+}`;
+/** Wood that changes: only as long as that takes, as the graphics card draws what may have holes more slowly. */
+const FADED = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  if (hidden(p)) {
+    discard;
+  }
+  return s;
+}`;
+
+const LEAVES = new Shader({
+  name: "leaves",
+  values: { through: THROUGH },
+  reach: 0.0,
+  functions: HIDDEN,
+  vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.custom = vec4f(v.normal, 0.0);
+  return to;
+}`,
+  surface: SURFACE,
+  light: LIGHT,
+});
+
+/** In the wind: by how far a corner may move, as that is a part of a shader. */
+const blown: Map<f64, Shader> = new Map<f64, Shader>();
+const bent: Map<f64, Shader> = new Map<f64, Shader>();
+const bentFaded: Map<f64, Shader> = new Map<f64, Shader>();
+
+function blownLeaves(height: f64, reach: f64): Shader {
+  const have = blown.get(reach);
+  if (have !== undefined) {
+    return have;
+  }
+  // (The foot of a card is where the image ends: that stays at its twig.)
+  const made = new Shader({
+    name: "leaves in the wind",
+    values: { through: THROUGH, ...windValues(height, ZERO) },
+    reach,
+    functions: `${SWAY}${HIDDEN}`,
+    vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.custom = vec4f(v.normal, 0.0);
+  to.position = swayed(v, my, 1.0 - v.uv.y);
+  return to;
+}`,
+    surface: SURFACE,
+    light: LIGHT,
+  });
+  blown.set(reach, made);
+  return made;
+}
+
+function bentWood(height: f64, reach: f64, faded: bool): Shader {
+  const all = faded ? bentFaded : bent;
+  const have = all.get(reach);
+  if (have !== undefined) {
+    return have;
+  }
+  const made = new Shader({
+    name: "wood in the wind",
+    values: windValues(height, ZERO),
+    reach,
+    functions: faded ? `${SWAY}${HIDDEN}` : SWAY,
+    vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.position = swayed(v, my, 0.0);
+  return to;
+}`,
+    surface: faded ? FADED : undefined,
+  });
+  all.set(reach, made);
+  return made;
+}
+
+const FADED_WOOD = new Shader({ name: "wood that changes", functions: HIDDEN, surface: FADED });
+
+/**
+ * For `Grown.leaves` of a kind: a picture of its leaves, cut out, seen from both sides. Throws for a kind without leaves. The first
+ * of a shape has that picture drawn, unless `prepareImages` was awaited before. After the graphics card was lost and opened anew,
+ * ask for another: a material keeps what the old one had.
+ */
+export function leafMaterial(kind: TreeKind, { wind }: TreeLook = {}): Material {
+  const { height, leaf } = kind.rules;
+  if (leaf === null) {
+    throw new TypeError("plants: this kind of tree has no leaves");
+  }
+  return greenMaterial(leaf.shape, leaf.color, height, wind);
+}
+
+/** Leaves of a shape, on something so high. */
+export function greenMaterial(
+  shape: LeafShape,
+  color: Color,
+  height: f64,
+  wind: Vec3 | undefined,
+): Material {
+  return new Material({
+    map: leavesOf(shape),
+    color,
+    alphaTest: CUT,
+    doubleSided: true,
+    roughness: 0.75,
+    shader: wind === undefined ? LEAVES : blownLeaves(height, mostOf(height)),
+    values: wind === undefined ? {} : windValues(height, wind),
+  });
+}
+
+/** For `Grown.wood` of a kind: bark drawn by code, as the leaves are. Any material with a `map` will do as well. */
+export function barkMaterial(kind: TreeKind, look: TreeLook = {}): Material {
+  return woodMaterial(kind, look.wind, false);
+}
+
+/** `faded`: for a tree that changes (`HIDDEN`). */
+export function woodMaterial(kind: TreeKind, wind: Vec3 | undefined, faded: bool): Material {
+  const { barkShape, height } = kind.rules;
+  const map = barkOf(barkShape);
+  if (wind === undefined) {
+    return new Material({ map, roughness: 0.95, shader: faded ? FADED_WOOD : undefined });
+  }
+  const values = windValues(height, wind);
+  const shader = bentWood(height, mostOf(height), faded);
+  return new Material({ map, roughness: 0.95, shader, values });
+}

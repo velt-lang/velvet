@@ -21,13 +21,16 @@
   X(CommandEncoderCopyTextureToBuffer) X(CommandEncoderCopyBufferToBuffer) X(CommandEncoderFinish) \
   X(CommandEncoderRelease) X(CommandBufferRelease) X(QueueSubmit) X(RenderPassEncoderSetPipeline) \
   X(RenderPassEncoderSetBindGroup) X(RenderPassEncoderSetScissorRect) X(RenderPassEncoderSetIndexBuffer) \
-  X(RenderPassEncoderDraw) X(RenderPassEncoderDrawIndexed) X(RenderPassEncoderEnd) \
+  X(RenderPassEncoderDraw) X(RenderPassEncoderDrawIndexed) X(RenderPassEncoderDrawIndexedIndirect) X(RenderPassEncoderEnd) \
   X(RenderPassEncoderRelease) X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup) \
-  X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
+  X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderDispatchWorkgroupsIndirect) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease) \
   X(TextureAddRef) X(RenderPassEncoderSetViewport) X(RenderPassEncoderSetStencilReference) \
   X(AdapterHasFeature) X(AdapterGetLimits) X(AdapterRelease) X(DeviceGetLimits) \
   X(DeviceDestroy) X(DeviceAddRef) X(DeviceRelease) X(QueueRelease) X(QueueOnSubmittedWorkDone) X(DeviceCreateQuerySet) X(QuerySetRelease) \
-  X(CommandEncoderResolveQuerySet)
+  X(CommandEncoderResolveQuerySet) X(DeviceCreateBindGroupLayout) X(DeviceCreatePipelineLayout) X(PipelineLayoutRelease)
+
+// In one group: the textures of a shader (64 at most) and the rest.
+enum { MOST_BINDINGS = 96 };
 
 typedef struct vgpu_functions {
 #define FIELD(name) WGPUProc##name name;

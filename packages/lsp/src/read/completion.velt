@@ -1,0 +1,213 @@
+// lsp (internal): reads completions and signatures.
+
+import {
+  CompletionItem,
+  CompletionKind,
+  CompletionList,
+  Parameter,
+  Signature,
+  SignatureHelp,
+} from "../types/completion";
+import { Range } from "../types/place";
+import { Raw } from "../types/raw";
+import { commandOf } from "./action";
+import {
+  elements,
+  elementsIn,
+  flagIn,
+  hasTag,
+  member,
+  textIn,
+  textsIn,
+  wholeIn,
+  wholeOf,
+} from "./json";
+import { rangeIn, rangeOf } from "./place";
+import { editsOf, markupIn } from "./text";
+
+/** By the protocol's number, from 1 on. */
+const KINDS: readonly CompletionKind[] = [
+  "text",
+  "method",
+  "function",
+  "constructor",
+  "field",
+  "variable",
+  "class",
+  "interface",
+  "module",
+  "property",
+  "unit",
+  "value",
+  "enum",
+  "keyword",
+  "snippet",
+  "color",
+  "file",
+  "reference",
+  "folder",
+  "enumMember",
+  "constant",
+  "struct",
+  "event",
+  "operator",
+  "typeParameter",
+];
+
+function kindOf(n: i64): CompletionKind {
+  return n >= 1 && n <= (KINDS.length as i64) ? KINDS[n - 1] : "text";
+}
+
+/** What `CompletionList.itemDefaults` says for the items that don't say it themselves. */
+class Defaults {
+  readonly insert: Range | null;
+  readonly replace: Range | null;
+  readonly snippet: bool;
+  readonly commitCharacters: string[];
+  readonly data: JsonValue | null;
+
+  constructor(v: JsonValue | null) {
+    const place = member(v, "editRange");
+    const range = rangeOf(place);
+    this.insert = range ?? rangeIn(place, "insert");
+    this.replace = range ?? rangeIn(place, "replace");
+    this.snippet = wholeIn(v, "insertTextFormat", 1) === 2;
+    this.commitCharacters = textsIn(v, "commitCharacters");
+    this.data = member(v, "data");
+  }
+}
+
+function itemOf(v: JsonValue, defaults: Defaults): CompletionItem | null {
+  const label = textIn(v, "label");
+  if (label === "") {
+    return null;
+  }
+  const edit = member(v, "textEdit");
+  const range = rangeIn(edit, "range");
+  const plain = textIn(v, "insertText", label);
+  // The default range has a text of its own to go with it.
+  const byDefault = edit === null && defaults.insert !== null;
+  const text =
+    edit !== null ? textIn(edit, "newText") : byDefault ? textIn(v, "textEditText", label) : plain;
+  const more = member(v, "labelDetails");
+  // (A copy: a change of it doesn't show in the list that it came from.)
+  let raw = v;
+  if (defaults.data !== null && !v.has("data")) {
+    raw = v.clone();
+    raw.set("data", defaults.data);
+  }
+  return {
+    label,
+    signature: textIn(more, "detail"),
+    origin: textIn(more, "description"),
+    kind: kindOf(wholeIn(v, "kind")),
+    deprecated: flagIn(v, "deprecated") || hasTag(v, "tags", 1.0),
+    preselect: flagIn(v, "preselect"),
+    detail: textIn(v, "detail"),
+    documentation: markupIn(v, "documentation"),
+    sortText: textIn(v, "sortText", label),
+    filterText: textIn(v, "filterText", label),
+    text,
+    snippet: wholeIn(v, "insertTextFormat", defaults.snippet ? 2 : 1) === 2,
+    insert: byDefault ? defaults.insert : range ?? rangeIn(edit, "insert"),
+    replace: byDefault ? defaults.replace : range ?? rangeIn(edit, "replace"),
+    edits: editsOf(member(v, "additionalTextEdits")),
+    commitCharacters:
+      member(v, "commitCharacters") === null
+        ? defaults.commitCharacters
+        : textsIn(v, "commitCharacters"),
+    command: commandOf(member(v, "command")),
+    raw: new Raw(raw),
+  };
+}
+
+/** An item by itself, as `completionItem/resolve` gives it. */
+export function completionItemOf(v: JsonValue): CompletionItem | null {
+  return itemOf(v, new Defaults(null));
+}
+
+/** `CompletionList | CompletionItem[] | null`. */
+export function completionOf(v: JsonValue | null, version: i64): CompletionList {
+  const list = v !== null && v.isObject() ? v : null;
+  const defaults = new Defaults(member(list, "itemDefaults"));
+  const items: CompletionItem[] = [];
+  for (const e of list === null ? elements(v) : elementsIn(list, "items")) {
+    const item = itemOf(e, defaults);
+    if (item !== null) {
+      items.push(item);
+    }
+  }
+  return { items, incomplete: flagIn(list, "isIncomplete"), version };
+}
+
+/** Whether a character, by its UTF-16 unit, may be a part of a name. */
+function isWord(c: f64): bool {
+  const n = c as i64;
+  const letter = (n | 32) >= 97 && (n | 32) <= 122;
+  return letter || (n >= 48 && n <= 57) || n === 95 || n === 36 || n > 127;
+}
+
+/** Where `name` stands in `label` as a word of its own, from `after` on, or -1: the "a" of "max(a)" is the second one. */
+function wordAt(label: string, name: string, after: i64): i64 {
+  let at = label.indexOf(name, after) as i64;
+  while (at >= 0) {
+    const end = at + (name.length as i64);
+    const joined =
+      (at > 0 && isWord(label.charCodeAt(at - 1)) && isWord(name.charCodeAt(0))) ||
+      (
+        end < (label.length as i64) &&
+        isWord(label.charCodeAt(end)) &&
+        isWord(name.charCodeAt(name.length - 1))
+      );
+    if (!joined) {
+      return at;
+    }
+    at = label.indexOf(name, at + 1) as i64;
+  }
+  return -1;
+}
+
+/** Where a parameter's label stands in its signature's: it is that text, searched from `after` on, or two numbers. */
+function parameterOf(v: JsonValue, label: string, after: i64): Parameter {
+  const documentation = markupIn(v, "documentation");
+  const name = member(v, "label");
+  const text = name === null ? null : name.asString();
+  if (text !== null) {
+    const at = text === "" ? -1 : wordAt(label, text, after);
+    return at < 0
+      ? { start: 0, end: 0, documentation }
+      : { start: at, end: at + (text.length as i64), documentation };
+  }
+  const start = wholeOf(name === null ? null : name.at(0)) ?? 0;
+  const end = wholeOf(name === null ? null : name.at(1)) ?? 0;
+  const fits = start <= end && end <= (label.length as i64);
+  return fits ? { start, end, documentation } : { start: 0, end: 0, documentation };
+}
+
+function signatureOf(v: JsonValue): Signature {
+  const label = textIn(v, "label");
+  const parameters: Parameter[] = [];
+  let after: i64 = 0;
+  for (const e of elementsIn(v, "parameters")) {
+    const one = parameterOf(e, label, after);
+    after = one.end > 0 ? one.end : after;
+    parameters.push(one);
+  }
+  return { label, documentation: markupIn(v, "documentation"), parameters };
+}
+
+/** Null when there is no signature to show. */
+export function signatureHelpOf(v: JsonValue | null): SignatureHelp | null {
+  const all = elementsIn(v, "signatures");
+  if (all.length === 0) {
+    return null;
+  }
+  // What is out of range counts as the first.
+  const asked = wholeIn(v, "activeSignature");
+  const active = asked < (all.length as i64) ? asked : 0;
+  const signatures = all.map((e) => signatureOf(e));
+  const count = signatures[active].parameters.length as i64;
+  const parameter =
+    wholeOf(member(all[active], "activeParameter")) ?? wholeIn(v, "activeParameter");
+  return { signatures, active, parameter: count === 0 ? -1 : parameter < count ? parameter : 0 };
+}

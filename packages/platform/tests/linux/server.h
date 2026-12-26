@@ -47,7 +47,7 @@ __attribute__((unused)) static void start_xvfb(void) {
   char fd[12], name[16] = ":";
   if (pipe(number)) exit(1);
   snprintf(fd, sizeof fd, "%d", number[1]);
-  start_server((char *[]){"Xvfb", "-displayfd", fd, "-screen", "0", "800x600x24", "-nolisten", "tcp", NULL}, number[1]);
+  start_server((char *[]){"Xvfb", "-displayfd", fd, "-screen", "0", "800x600x24", "-noreset", "-nolisten", "tcp", NULL}, number[1]);
   close(number[1]);
   // It writes its number once it takes programs in, and closes the pipe if it can't. The line's end comes by itself: who
   // reads once may get a part of the number, which is another server's.
@@ -65,7 +65,7 @@ static void take_told(void) {
   for (vui_event e; (e = vui_next_event()).kind;) {
     size_t n = strlen(told), room = sizeof told - n;
     char *to = told + n;
-    if (e.kind == VUI_CLOSE) snprintf(to, room, "close; ");
+    if (e.kind == VUI_CLOSE) snprintf(to, room, e.a ? "lost; " : "close; ");
     if (e.kind == VUI_MOUSE_BUTTON) snprintf(to, room, "button %d %s; ", e.a, e.b ? "down" : "up");
     if (e.kind == VUI_MOUSE_MOVE) snprintf(to, room, "at %g,%g; ", e.x, e.y);
     if (e.kind == VUI_MOUSE_LEAVE) snprintf(to, room, "left; ");

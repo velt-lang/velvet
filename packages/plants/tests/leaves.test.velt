@@ -1,0 +1,369 @@
+// plants: leaves and bark: where the cards sit, that a crown stays as full from afar, and that a seed gives the same everywhere.
+
+import { describe, expect, it } from "velt/test";
+import { errorCount, loseGpuForTest, reopenGpu, Texture } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+import {
+  BarkShape,
+  BranchOptions,
+  barkMaterial,
+  leafMaterial,
+  LeafOptions,
+  LeafPlace,
+  LeafShape,
+  MeshData,
+  prepareImages,
+  TreeKind,
+} from "../src/lib";
+import { drawBark } from "../src/bark_image";
+import { CUT } from "../src/cutout";
+import { drawLeaves, LeafImage } from "../src/leaf_image";
+import { imagesDrawn } from "../src/images";
+import { growStems, Stem } from "../src/stems";
+import { sum } from "./sum";
+
+const KINDS: [string, TreeKind][] = [
+  ["oak", TreeKind.oak()],
+  ["birch", TreeKind.birch()],
+  ["spruce", TreeKind.spruce()],
+];
+const SHAPES: LeafShape[] = ["oak", "birch", "needles", "fern", "ivy"];
+const BARKS: BarkShape[] = ["ridges", "birch", "scales"];
+
+function leavesOf(kind: TreeKind, seed: i64, detail: i64 = 0): MeshData {
+  const { leaves } = kind.grow(seed, detail);
+  if (leaves === null) {
+    throw new Error("it has no leaves");
+  }
+  return leaves;
+}
+
+/** How far a place is from the middle line of a stem. */
+function away(p: Vec3, s: Stem): f64 {
+  let least = Infinity;
+  for (let i: i64 = 0; i < s.last; i++) {
+    const [a, b] = [s.places[i], s.places[i + 1]];
+    const t = Math.min(Math.max((p - a).dot(b - a) / (b - a).dot(b - a), 0.0), 1.0);
+    least = Math.min(least, p.distanceTo(a + (b - a) * t));
+  }
+  return least;
+}
+
+/** The area of all triangles. */
+function areaOf(m: MeshData): f64 {
+  let all = 0.0;
+  const at = (i: i64): Vec3 => {
+    const k = (m.indices[i] as i64) * 3;
+    return { x: m.positions[k] as f64, y: m.positions[k + 1] as f64, z: m.positions[k + 2] as f64 };
+  };
+  for (let i: i64 = 0; i < (m.indices.length as i64); i += 3) {
+    const [a, b, c] = [at(i), at(i + 1), at(i + 2)];
+    all += (b - a).cross(c - a).length() * 0.5;
+  }
+  return all;
+}
+
+/** The part of a level that is leaf, and not cut away. */
+function covered(image: LeafImage, level: i64): f64 {
+  const pixels = image.levels[level];
+  let n: i64 = 0;
+  for (let i: i64 = 3; i < (pixels.length as i64); i += 4) {
+    n += (pixels[i] as f64) / 255.0 > CUT ? 1 : 0;
+  }
+  return (n as f64) * 4.0 / (pixels.length as f64);
+}
+
+function sumOf(image: LeafImage): string {
+  let h: u64 = 14695981039346656037;
+  for (const level of image.levels) {
+    for (const v of level) {
+      h = (h ^ (v as u64)).wrappingMul(1099511628211);
+    }
+  }
+  return `${h}`;
+}
+
+describe("the leaves of a tree", () => {
+  it("sit on its twigs, and face away from the way they go", () => {
+    for (const [name, kind] of KINDS) {
+      const stems = growStems(kind.rules, 2);
+      const least = (kind.rules.branches.length as i64) - 1;
+      // (And the tip of a spruce's trunk.)
+      const top = (s: Stem): bool => s.level === 0 && name === "spruce";
+      const twigs = stems.filter((s) => s.level >= least || top(s));
+      const { places } = kind.grow(2);
+      expect(places.length > 1000).toBe(true);
+      let [off, bent]: [i64, i64] = [0, 0];
+      for (let i: i64 = 0; i < (places.length as i64); i += 23) {
+        const p = places[i];
+        off += twigs.some((s) => away(p.place, s) < 1.0e-6) ? 0 : 1;
+        const right = Math.abs(p.way.dot(p.front)) < 1.0e-9;
+        bent += right && Math.abs(p.front.length() - 1.0) < 1.0e-9 ? 0 : 1;
+      }
+      expect(`${name}: ${off} off, ${bent} bent`).toBe(`${name}: 0 off, 0 bent`);
+    }
+  });
+
+  it("are at the very tip of a spruce, and small on its short branches", () => {
+    const kind = TreeKind.spruce();
+    for (const seed of [1, 2, 3] as i64[]) {
+      const [trunk] = growStems(kind.rules, seed);
+      const tip = trunk.places[trunk.last];
+      const { places } = kind.grow(seed);
+      const near = places.filter((p) => p.place.distanceTo(tip) < 0.9);
+      expect(near.length >= 2 && near.some((p) => p.way.y > 0.95)).toBe(true);
+      const mean = (all: LeafPlace[]): f64 =>
+        all.reduce((sum, p) => sum + p.size, 0.0) / all.length;
+      const high = kind.rules.height;
+      const [up, down] = [
+        places.filter((p) => p.place.y > high * 0.88),
+        places.filter((p) => p.place.y < high * 0.5),
+      ];
+      expect(mean(up) < mean(down) * 0.92 ? "" : `${mean(up)} of ${mean(down)}`).toBe("");
+    }
+  });
+
+  it("are fewer and larger for the middle distance: the crown stays as full", () => {
+    for (const [name, kind] of KINDS) {
+      const [near, far] = [leavesOf(kind, 5), leavesOf(kind, 5, 1)];
+      const fewer = far.indices.length * 2.9 < near.indices.length;
+      const full = areaOf(far) / areaOf(near);
+      expect(`${name} ${fewer} ${full > 0.97 && full < 1.03}`).toBe(`${name} true true`);
+    }
+  });
+
+  it("leave the wood as it was", () => {
+    const branches: BranchOptions[] = [{ count: 9.0, length: 0.4 }];
+    const leaf: LeafOptions = { shape: "oak", size: 0.3, every: 0.1 };
+    const [bare, green] = [
+      new TreeKind({ height: 5.0, branches }).grow(3),
+      new TreeKind({ height: 5.0, branches, leaf }).grow(3),
+    ];
+    expect(bare.leaves === null && bare.places.length === 0).toBe(true);
+    expect(green.places.length > 0).toBe(true);
+    expect(sum(green.wood)).toBe(sum(bare.wood));
+  });
+
+  it("are there at any height, and as many", () => {
+    for (const height of [0.1, 1.0, 150.0]) {
+      for (const [name, small, usual] of [
+        ["oak", TreeKind.oak({ height }), TreeKind.oak()],
+        ["birch", TreeKind.birch({ height }), TreeKind.birch()],
+        ["spruce", TreeKind.spruce({ height }), TreeKind.spruce()],
+      ] as [string, TreeKind, TreeKind][]) {
+        const part = small.grow(3).places.length / usual.grow(3).places.length;
+        const same = part > 0.98 && part < 1.02;
+        expect(`${name} ${height} ${same}`).toBe(`${name} ${height} true`);
+      }
+    }
+  });
+
+  it("are null where there is no twig for them", () => {
+    const leaf: LeafOptions = { shape: "oak", size: 0.3, every: 0.1 };
+    expect(new TreeKind({ height: 5.0, branches: [], leaf }).grow(1).leaves === null).toBe(true);
+    const none: BranchOptions[] = [{ count: 0.0, length: 0.4 }];
+    expect(new TreeKind({ height: 5.0, branches: none, leaf }).grow(1).leaves === null).toBe(true);
+  });
+
+  it("may be twice as many as on the oak", () => {
+    const { rules } = TreeKind.oak();
+    const { height, trunk, forks, forkAt, branches } = rules;
+    const kind = (every: f64): TreeKind => new TreeKind({
+      height,
+      trunk,
+      forks,
+      forkAt,
+      branches: branches.map((b): BranchOptions => ({ count: b.count, length: b.length })),
+      leaf: { shape: "oak", size: 0.3, every },
+    });
+    const every = rules.leaf?.every ?? 0.0;
+    const [usual, twice] = [
+      kind(every).grow(1).places.length,
+      kind(every / 2.0).grow(1).places.length,
+    ];
+    expect(twice > usual * 1.7 ? "" : `${usual}, then ${twice}`).toBe("");
+  });
+
+  it("are the same on every system, to the last bit", () => {
+    // As with the wood: whoever changes how leaves grow writes these anew.
+    const want: Record<string, string> = {
+      oak: "1333090573837616398 8536181040912892183",
+      birch: "5764530524856376594 605784871224500314",
+      spruce: "14732420397855854131 14678641095558534679",
+    };
+    for (const [name, kind] of KINDS) {
+      const seen = `${sum(leavesOf(kind, 7))} ${sum(leavesOf(kind, 7, 1))}`;
+      expect(`${name} ${seen}`).toBe(`${name} ${want[name]}`);
+    }
+  });
+
+  it("say which value makes none, and which makes too many", () => {
+    const branches: BranchOptions[] = [
+      { count: 100.0, length: 1.0 },
+      { count: 10.0, length: 1.0 },
+    ];
+    const grown = (leaf: LeafOptions): string => {
+      try {
+        const _ = new TreeKind({ height: 100.0, branches, leaf }).grow(1);
+        return "";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(grown({ shape: "oak", size: 0.0, every: 1.0 })).toContain("leaf.size is 0");
+    expect(grown({ shape: "oak", size: 1.0, every: NaN })).toContain("leaf.every is NaN");
+    expect(grown({ shape: "oak", size: 1.0, every: 0.01 })).toContain(
+      "cards of leaves: 4000000 at",
+    );
+    expect(grown({ shape: "oak", size: 1.0, every: 1.0 })).toBe("");
+  });
+});
+
+/** How many pixels of a picture that show something hang together with none of the largest piece. */
+function apart(pixels: readonly u8[], size: i64): i64 {
+  const seen = new Array<bool>(size * size).fill(false);
+  let [all, largest]: [i64, i64] = [0, 0];
+  for (let from: i64 = 0; from < size * size; from++) {
+    if (seen[from] || pixels[from * 4 + 3] < 128) {
+      continue;
+    }
+    seen[from] = true;
+    const piece: i64[] = [from];
+    for (let k: i64 = 0; k < (piece.length as i64); k++) {
+      const [x, y] = [piece[k] % size, piece[k] / size];
+      for (let to: i64 = 0; to < 9; to++) {
+        const [nx, ny] = [x + to % 3 - 1, y + to / 3 - 1];
+        const next = ny * size + nx;
+        const inside = nx >= 0 && ny >= 0 && nx < size && ny < size;
+        if (inside && !seen[next] && pixels[next * 4 + 3] >= 128) {
+          seen[next] = true;
+          piece.push(next);
+        }
+      }
+    }
+    const n = piece.length as i64;
+    all += n;
+    largest = n > largest ? n : largest;
+  }
+  return all - largest;
+}
+
+describe("the picture of a twig", () => {
+  it("keeps as much of its leaves in each smaller level", () => {
+    for (const shape of SHAPES) {
+      const image = drawLeaves(shape);
+      const whole = covered(image, 0);
+      expect(whole > 0.1 && whole < 0.7).toBe(true);
+      expect(image.levels.length).toBe(7);
+      for (let level: i64 = 1; level < (image.levels.length as i64); level++) {
+        // Of the smallest ones a pixel is a large part.
+        const pixel = 4.0 / (image.levels[level].length as f64);
+        const off = Math.abs(covered(image, level) - whole);
+        const kept = off <= Math.max(whole * 0.07, pixel);
+        expect(`${shape} ${level} ${kept}`).toBe(`${shape} ${level} true`);
+      }
+    }
+  });
+
+  it("hangs together: no leaf sits on nothing", () => {
+    for (const shape of SHAPES) {
+      const { size, levels } = drawLeaves(shape);
+      expect(`${shape} ${apart(levels[0], size)}`).toBe(`${shape} 0`);
+    }
+  });
+
+  it("has no dark edge: where it is empty it has the colour of the leaf beside it", () => {
+    for (const shape of SHAPES) {
+      const [pixels] = drawLeaves(shape).levels;
+      let dark: i64 = 0;
+      for (let i: i64 = 0; i < (pixels.length as i64); i += 4) {
+        dark += pixels[i + 3] === 0 && pixels[i + 1] < 60 ? 1 : 0;
+      }
+      expect(`${shape} ${dark}`).toBe(`${shape} 0`);
+    }
+  });
+
+  it("is the same on every system", () => {
+    const said = [
+      ...SHAPES.map((s) => sumOf(drawLeaves(s))),
+      ...BARKS.map((s) => sumOf(drawBark(s))),
+    ];
+    expect(said.join(" ")).toBe(
+      "10654664619874466544 3260425451582171930 15923281944835131091 11137869309920619522 16101914376491009245 17774610790816241360 16279646077659915210 8252874527915308081",
+    );
+  });
+});
+
+describe("bark", () => {
+  it("goes on beyond each edge of its picture where it began at the other", () => {
+    for (const shape of BARKS) {
+      const { size, levels } = drawBark(shape);
+      const [pixels] = levels;
+      // The steps from one row or column to the next: that around the edge is like most others.
+      const step = (from: i64, to: i64, across: bool): f64 => {
+        let all = 0.0;
+        for (let k: i64 = 0; k < size; k++) {
+          const [a, b] =
+            across
+              ? [(k * size + from) * 4, (k * size + to) * 4]
+              : [(from * size + k) * 4, (to * size + k) * 4];
+          all += Math.abs((pixels[a] as f64) - (pixels[b] as f64));
+        }
+        return all / (size as f64);
+      };
+      for (const across of [true, false]) {
+        let sum = 0.0;
+        for (let i: i64 = 0; i + 1 < size; i++) {
+          sum += step(i, i + 1, across);
+        }
+        const even = step(size - 1, 0, across) <= sum / (size as f64) * 2.0;
+        expect(`${shape} ${across} ${even}`).toBe(`${shape} ${across} true`);
+      }
+    }
+  });
+
+  it("has a material, and so have leaves; a kind that has none says so", () => {
+    const before = errorCount();
+    const _ = [barkMaterial(TreeKind.oak()), leafMaterial(TreeKind.oak())];
+    expect(errorCount()).toBe(before);
+    const bare = new TreeKind({ height: 5.0, branches: [] });
+    expect(() => leafMaterial(bare)).toThrow("has no leaves");
+  });
+});
+
+describe("the images on the graphics card", () => {
+  it("are one for all kinds of a shape, and new ones after the card was lost", () => {
+    const [a, b] = [TreeKind.oak(), TreeKind.oak({ height: 5.0 })];
+    const of = (kind: TreeKind): [Texture | undefined, Texture | undefined] => [
+      barkMaterial(kind).options.map,
+      leafMaterial(kind).options.map,
+    ];
+    const [bark, green] = of(a);
+    expect(of(b)[0] === bark && of(b)[1] === green && bark !== green).toBe(true);
+    loseGpuForTest();
+    reopenGpu();
+    const [bark2, green2] = of(a);
+    expect(bark2 === bark || green2 === green).toBe(false);
+    expect(of(b)[0] === bark2 && of(b)[1] === green2).toBe(true);
+  });
+
+  it("are there at once when they were prepared", async () => {
+    // (Birch and spruce are asked for by no test before.)
+    const [birch, spruce] = [TreeKind.birch(), TreeKind.spruce()];
+    const before = imagesDrawn();
+    // Two who ask for the same at once, and one of them twice.
+    const [one, two] = [prepareImages([birch, spruce, birch]), prepareImages([spruce])];
+    await Promise.all([one, two]);
+    const drawn = imagesDrawn();
+    expect(drawn - before).toBe(4);
+    const _ = [
+      barkMaterial(birch),
+      leafMaterial(birch),
+      barkMaterial(spruce),
+      leafMaterial(spruce),
+    ];
+    expect(imagesDrawn() - drawn).toBe(0);
+    await prepareImages([birch]);
+    expect(imagesDrawn() - drawn).toBe(0);
+  });
+});

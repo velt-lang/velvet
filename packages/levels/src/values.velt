@@ -1,0 +1,192 @@
+// levels (internal): `ValueReader`, a kind's own values out of its lines, as whole columns or thing by thing.
+
+import { Line, WORDS, wrongAt } from "./line";
+import { valueOf } from "./object-text";
+import { Columns } from "./things";
+import { LevelError, said, short, Wrongs } from "./wrong";
+
+/**
+ * Reads values of the type `V`. A thousand things are read and checked in one go, 25 times as fast as one by one; only where that
+ * fails it goes thing by thing, says which value doesn't fit, and takes the default for it.
+ */
+export class ValueReader<V> {
+  readonly #kind: string;
+  readonly #keys: string[];
+  /** The defaults as JSON, one for each of `#keys`. */
+  readonly #defaults: string[];
+  readonly #limits: Map<string, readonly [f64, f64]> = new Map();
+
+  constructor(kind: string, defaults: V, limits: Record<string, readonly [f64, f64]>) {
+    const json = JSON.parseValue(JSON.stringify(defaults));
+    this.#kind = kind;
+    this.#keys = json.keys();
+    this.#defaults = this.#keys.map((k) => valueOf(json, k));
+    const taken = this.#keys.find((k) => WORDS.includes(k));
+    if (taken != null) {
+      throw new LevelError(
+        `the kind "${kind}" can't have a value "${taken}": all things have one of this name`,
+      );
+    }
+    for (const key of Object.keys(limits)) {
+      const [least, most] = limits[key];
+      if (!json.has(key) || !within(json.get(key), least, most)) {
+        throw new LevelError(
+          `the kind "${kind}" has limits for "${key}", and its default isn't a number within them`,
+        );
+      }
+      this.#limits.set(key, [least, most]);
+    }
+    const fault = this.#fault(this.#object(this.#defaults));
+    if (fault !== "") {
+      throw new LevelError(
+        `the defaults of the kind "${kind}" can't be written in a file: ${fault}`,
+      );
+    }
+  }
+
+  /**
+   * For each value a list, with an entry for each of `lines`, and then for each of `seeds`, which are things that no line says anything
+   * of: they have the defaults, and the seed where the kind has such a value.
+   */
+  columns(lines: readonly Line[], wrong: Wrongs, seeds: readonly i64[] = []): Columns<V> {
+    const texts = this.#texts(lines, wrong);
+    const all = (): string => this.#object(
+      this.#keys.map((key, k) => {
+        const own = texts.map((t) => t[k]);
+        return `[${own.concat(this.#sown(key, this.#defaults[k], seeds)).join(",")}]`;
+      }),
+    );
+    try {
+      return JSON.parse<Columns<V>>(all());
+    } catch (_) {
+      this.#mend(lines, texts, wrong);
+      return JSON.parse<Columns<V>>(all());
+    }
+  }
+
+  /** `value` as JSON by names, always written the same way. */
+  written(value: V): Map<string, string> {
+    const json = JSON.parseValue(JSON.stringify(value));
+    return new Map(this.#keys.map((k): [string, string] => [k, valueOf(json, k)]));
+  }
+
+  /** Whether the value `name` may be `json`. */
+  fits(name: string, json: string): bool {
+    const limits = this.#limits.get(name);
+    return this.#keys.includes(name) &&
+      (limits == null || within(JSON.parseValue(json), limits[0], limits[1])) &&
+      this.#fault(
+        this.#object(this.#keys.map((k, i) => (k === name ? json : this.#defaults[i]))),
+      ) ===
+        "";
+  }
+
+  #sown(key: string, usual: string, seeds: readonly i64[]): string[] {
+    if (key !== "seed" || !/^-?\d+$/.test(usual)) {
+      return seeds.map((_) => usual);
+    }
+    // Within what the kind allows: from its least on, and around where that is less than there are seeds.
+    const limits = this.#limits.get(key);
+    const [least, most] =
+      limits == null ? [1.0, 1.0e9] : [Math.ceil(limits[0]), Math.floor(limits[1])];
+    const first = Math.max(least, Math.min(1.0, most));
+    const texts = new Map<i64, string>();
+    return seeds.map((s) => {
+      const known = texts.get(s);
+      if (known != null) {
+        return known;
+      }
+      const text = most < first ? usual : `${first + (((s - 1) as f64) % (most - first + 1.0))}`;
+      texts.set(s, text);
+      return text;
+    });
+  }
+
+  /** The values of each of `lines`. */
+  list(lines: readonly Line[], wrong: Wrongs): V[] {
+    const texts = this.#texts(lines, wrong);
+    const all = (): string => `[${texts.map((t) => this.#object(t)).join(",")}]`;
+    try {
+      return JSON.parse<V[]>(all());
+    } catch (_) {
+      this.#mend(lines, texts, wrong);
+      return JSON.parse<V[]>(all());
+    }
+  }
+
+  /** For each line the JSON of each value, the default where it says nothing. What this kind doesn't have is told. */
+  #texts(lines: readonly Line[], wrong: Wrongs): string[][] {
+    return lines.map((line) => {
+      for (const key of line.json.keys()) {
+        if (!WORDS.includes(key) && !this.#keys.includes(key)) {
+          wrong.add(wrongAt(line, key, `is no value of the kind "${this.#kind}"`));
+        }
+      }
+      return this.#keys.map((key, k) => {
+        if (!line.json.has(key)) {
+          return this.#defaults[k];
+        }
+        const text = valueOf(line.json, key);
+        const limits = this.#limits.get(key);
+        if (limits == null || within(line.json.get(key), limits[0], limits[1])) {
+          return text;
+        }
+        const says = `is ${short(text)}, not from ${limits[0]} to ${limits[1]}: its default counts`;
+        wrong.add(wrongAt(line, key, says));
+        return this.#defaults[k];
+      });
+    });
+  }
+
+  /** Puts the default into `texts` for each value that doesn't fit, and tells it. */
+  #mend(lines: readonly Line[], texts: string[][], wrong: Wrongs): void {
+    for (let i: i64 = 0; i < lines.length; i++) {
+      if (this.#fault(this.#object(texts[i])) === "") {
+        continue;
+      }
+      for (let k: i64 = 0; k < this.#keys.length; k++) {
+        const alone = this.#defaults.slice();
+        alone[k] = texts[i][k];
+        const fault = this.#fault(this.#object(alone));
+        if (fault !== "") {
+          wrong.add(
+            wrongAt(
+              lines[i],
+              this.#keys[k],
+              `is ${short(texts[i][k])}: ${fault}: its default counts`,
+            ),
+          );
+          texts[i][k] = this.#defaults[k];
+        }
+      }
+    }
+  }
+
+  #object(texts: readonly string[]): string {
+    return `{${texts.map((t, k) => `${JSON.stringify(this.#keys[k])}:${t}`).join(",")}}`;
+  }
+
+  /** Why `text` is no `V`; "" when it is one. */
+  #fault(text: string): string {
+    try {
+      const _ = JSON.parse<V>(text);
+      return "";
+    } catch (e) {
+      return said(e).split(" at $")[0];
+    }
+  }
+}
+
+/** Whether `value` is no number, which is told elsewhere, or lies between the two; for a list, each in it. */
+function within(value: JsonValue | null, least: f64, most: f64): bool {
+  if (value != null && value.isArray()) {
+    for (let i: i64 = 0; i < value.len(); i++) {
+      if (!within(value.at(i), least, most)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  const n = value?.asNumber() ?? null;
+  return n == null || (n >= least && n <= most);
+}

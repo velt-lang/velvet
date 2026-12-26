@@ -1,0 +1,145 @@
+// levels (internal): what the program `velvet-levels` does with its arguments (tools/velvet-levels.velt).
+
+import { readFileBytesSync, writeFileSync } from "velt/fs";
+import { decoded } from "./decode";
+import { join, Joined } from "./join";
+import { LevelFile } from "./level-file";
+import { LIMITS } from "./limits";
+import { SOW, wrongAt } from "./line";
+import { By, listed } from "./list";
+import { orderOf } from "./order";
+import { Places, Stand } from "./placing";
+import { ruleOf } from "./rule-text";
+import { sidesOf } from "./sides";
+import { fromDisk, readLines } from "./whole";
+import { said, Wrongs } from "./wrong";
+
+const USAGE: string = `velvet-levels list <level> [--by kind|place]
+  what stands in levels/garden.level.json, its parts and groups, for levels/garden, and what is wrong in it
+velvet-levels join <file>
+  a file that git left with its marks: joined thing by thing
+velvet-levels join <base> <ours> <theirs>
+  what was changed in theirs since base, put into ours. Git calls it by itself once it is told to:
+  in .gitattributes: *.level.json merge=velvet-levels and *.group.json merge=velvet-levels
+  and once in each checkout: git config merge.velvet-levels.driver "velvet-levels join %O %A %B"`;
+
+/** Does it, tells `say`, and gives the program's exit code: 1 where a person has something to do, 2 where it couldn't do its work. */
+export async function command(args: readonly string[], say: (text: string) => void): Promise<i64> {
+  const what = args.length === 0 ? "" : args[0];
+  try {
+    if (what === "list" && (args.length === 2 || (args.length === 4 && args[2] === "--by"))) {
+      const by = args.length === 4 ? args[3] : "kind";
+      if (by === "kind" || by === "place") {
+        return await list(args[1], by, say);
+      }
+    }
+    if (what === "join" && args.length === 2) {
+      return joinMarked(args[1], say);
+    }
+    if (what === "join" && args.length === 4) {
+      const base = textIn(args[1]);
+      const [ours, theirs] = [
+        LevelFile.parse("ours", textIn(args[2])),
+        LevelFile.parse("theirs", textIn(args[3])),
+      ];
+      // Git gives an empty file where both have made it anew.
+      return finish(
+        args[2],
+        join(base.trim() === "" ? null : LevelFile.parse("base", base), ours, theirs),
+        say,
+      );
+    }
+  } catch (e) {
+    say(`velvet-levels: ${said(e)}`);
+    return 2;
+  }
+  say(USAGE);
+  return 2;
+}
+
+async function list(name: string, by: By, say: (text: string) => void): Promise<i64> {
+  const wrong = new Wrongs();
+  const lines = await readLines(name, fromDisk, LIMITS, wrong);
+  for (const line of lines) {
+    if (line.kind === SOW) {
+      // (What the picture says and where the ground is only the game knows; so a white one will do.)
+      const white = { width: 1 as i64, height: 1 as i64, bytes: [255 as u8] };
+      const _ = ruleOf(
+        line,
+        (_) => white,
+        LIMITS.sown,
+        (value, says) => wrong.add(wrongAt(line, value, says)),
+      );
+    }
+  }
+  const { land, rest } = orderOf(lines, LIMITS.hanging, wrong);
+  // Without a ground: only the game knows how high it is.
+  const places = new Places(null);
+  const stands: Stand[] = [];
+  for (const round of land.concat(rest)) {
+    places.add(round, wrong);
+    for (const line of round) {
+      const stand = places.of(line.id);
+      if (stand != null) {
+        stands.push(stand);
+      }
+    }
+  }
+  say(listed(name, stands, by));
+  for (const w of wrong.list) {
+    say(w.toString());
+  }
+  return wrong.list.length > 0 ? 1 : 0;
+}
+
+function joinMarked(file: string, say: (text: string) => void): i64 {
+  const sides = sidesOf(textIn(file));
+  if (sides == null) {
+    say(`${file}: git's marks in it don't belong together, one may have been taken out`);
+    return 2;
+  }
+  if (sides.ours === sides.theirs) {
+    say(`${file}: there is nothing to join`);
+    return 0;
+  }
+  const base = sides.base == null ? null : LevelFile.parse("base", sides.base);
+  const [ours, theirs] = [
+    LevelFile.parse("ours", sides.ours),
+    LevelFile.parse("theirs", sides.theirs),
+  ];
+  const wrong = [ours, theirs].concat(base == null ? [] : [base]).flatMap((f) => f.wrong.slice());
+  if (wrong.length > 0) {
+    // As it is it has more than anything that could be written: also what both began with, where git put that in.
+    say(
+      `${file} is left as it is until these are put right. The lines are counted in each version by itself:`,
+    );
+    wrong.forEach((w) => say(w.toString()));
+    return 1;
+  }
+  if (base == null) {
+    say(
+      `${file}: what one of the two took out stands there again: git didn't write what both began with`,
+    );
+  }
+  return finish(file, join(base, ours, theirs), say);
+}
+
+/** The text of `file`. Never another than its bytes say: it is written again. */
+function textIn(file: string): string {
+  try {
+    return decoded(readFileBytesSync(file));
+  } catch (e) {
+    throw new Error(`${file}: ${said(e)}`);
+  }
+}
+
+function finish(file: string, joined: Joined, say: (text: string) => void): i64 {
+  writeFileSync(file, joined.text);
+  for (const t of joined.told) {
+    say(t);
+  }
+  for (const a of joined.asked) {
+    say(`to be settled by hand: ${a}`);
+  }
+  return joined.asked.length > 0 ? 1 : 0;
+}

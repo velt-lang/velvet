@@ -10,7 +10,11 @@
 #include <time.h>
 
 #include "functions.h"
+#include "layouts.h"
+#include "limits.h"
 #include "os.h"
+#include "passes.h"
+#include "states.h"
 #include "wgsl.h"
 
 static vgpu_functions w;
@@ -51,7 +55,7 @@ struct vgpu_read {
   int32_t generation;
 };
 struct vgpu_sampler { held held; WGPUSampler sampler; };
-struct vgpu_shader { held held; WGPUShaderModule module; WGPUDevice device; };
+struct vgpu_shader { held held; WGPUShaderModule module; WGPUDevice device; wgsl *text; }; // `text`: of one with an array, or NULL
 struct vgpu_pipeline { held held; WGPURenderPipeline render; WGPUComputePipeline compute; };
 struct vgpu_bindings { held held; WGPUBindGroup group; };
 struct vgpu_surface {
@@ -113,7 +117,6 @@ static void clocks_forget(void);
 static const WGPUPassTimestampWrites *clocked(WGPUPassTimestampWrites *into, const char *name);
 static uint32_t largest; // side of a texture
 static uint64_t unsent_bytes; // written or made since the last submit (`unsent`)
-static int32_t most_buffers; // storage buffers of a shader
 static char lost_why[1024]; // under `losing`
 static pthread_mutex_t losing = PTHREAD_MUTEX_INITIALIZER;
 // Where the errors of this thread's calls go while it looks for them: wgpu reports an error on the thread,
@@ -225,18 +228,13 @@ static int32_t device_new(void) {
     snprintf(driver_name, sizeof driver_name, "%.*s", (int)info.vendor.length, info.vendor.data);
     w.AdapterInfoFreeMembers(info);
   }
-  // Not every GPU can filter 32-bit floats; without it such a texture is read with textureLoad.
-  static const WGPUFeatureName useful[] = {WGPUFeatureName_Float32Filterable, WGPUFeatureName_TimestampQuery};
-  WGPUFeatureName wanted[2];
-  size_t n = 0;
-  for (size_t i = 0; i < 2; i++) if (w.AdapterHasFeature(adapter, useful[i])) wanted[n++] = useful[i];
-  has_clock = n && wanted[n - 1] == WGPUFeatureName_TimestampQuery;
-  // WebGPU promises 8 storage buffers to a shader; most GPUs have more, but only for who asks.
-  enum { ENOUGH_BUFFERS = 16 };
-  WGPULimits has = {0}, ask = WGPU_LIMITS_INIT;
-  if (w.AdapterGetLimits(adapter, &has) == WGPUStatus_Success && has.maxStorageBuffersPerShaderStage > 8)
-    ask.maxStorageBuffersPerShaderStage =
-        has.maxStorageBuffersPerShaderStage < ENOUGH_BUFFERS ? has.maxStorageBuffersPerShaderStage : ENOUGH_BUFFERS;
+  WGPUFeatureName wanted[VGPU_USEFUL];
+  int arrays;
+  size_t n = vgpu_features(&w, adapter, wanted, &has_clock, &arrays);
+  WGPUNativeLimits more = WGPU_NATIVE_LIMITS_INIT, ask_more = WGPU_NATIVE_LIMITS_INIT;
+  WGPULimits has = {.nextInChain = (void *)&more}, ask = WGPU_LIMITS_INIT;
+  ask.nextInChain = (void *)&ask_more;
+  if (w.AdapterGetLimits(adapter, &has) == WGPUStatus_Success) vgpu_limits_ask(&has, arrays, &ask);
   // Blocks of 8 and 4 MB to begin with, not 128 and 64: an empty window would hold some 200 MB of the GPU's memory and use one.
   // A library that doesn't know the hint yet passes it by (docs/wgpu-native.md).
   WGPUDeviceExtras small = {.chain = {.sType = (WGPUSType)WGPUSType_DeviceExtras}, .memoryHints = WGPUMemoryHints_MemoryUsage};
@@ -252,7 +250,7 @@ static int32_t device_new(void) {
   WGPULimits limits = {0};
   w.DeviceGetLimits(fresh, &limits);
   largest = limits.maxTextureDimension2D;
-  most_buffers = (int32_t)limits.maxStorageBuffersPerShaderStage;
+  vgpu_limits_got(&limits);
   if (!no_gpu) vgpu_os_watch(adapter_name);
   generation++;
   device = fresh; // before `lost`: `went`
@@ -388,24 +386,9 @@ int64_t vgpu_memory(void) {
   return device ? vgpu_os_memory(w.DeviceGetNativeMetalDevice(device)) : 0;
 }
 
-static const struct { WGPUTextureFormat format; uint32_t bytes; } formats[] = {
-    [VGPU_FORMAT_NONE] = {WGPUTextureFormat_Undefined, 0},
-    [VGPU_FORMAT_BGRA8] = {WGPUTextureFormat_BGRA8Unorm, 4},
-    [VGPU_FORMAT_RGBA8] = {WGPUTextureFormat_RGBA8Unorm, 4},
-    [VGPU_FORMAT_R8] = {WGPUTextureFormat_R8Unorm, 1},
-    [VGPU_FORMAT_RGBA16F] = {WGPUTextureFormat_RGBA16Float, 8},
-    [VGPU_FORMAT_DEPTH32F] = {WGPUTextureFormat_Depth32Float, 4},
-    [VGPU_FORMAT_BGRA8_SRGB] = {WGPUTextureFormat_BGRA8UnormSrgb, 4},
-    [VGPU_FORMAT_RGBA8_SRGB] = {WGPUTextureFormat_RGBA8UnormSrgb, 4},
-    [VGPU_FORMAT_R16F] = {WGPUTextureFormat_R16Float, 2},
-    [VGPU_FORMAT_RG16F] = {WGPUTextureFormat_RG16Float, 4},
-    [VGPU_FORMAT_R32F] = {WGPUTextureFormat_R32Float, 4},
-    [VGPU_FORMAT_RG32F] = {WGPUTextureFormat_RG32Float, 8},
-    [VGPU_FORMAT_RGBA32F] = {WGPUTextureFormat_RGBA32Float, 16},
-    [VGPU_FORMAT_DEPTH24_STENCIL8] = {WGPUTextureFormat_Depth24PlusStencil8, 0}}; // no layout anyone may read
-enum { FORMATS = sizeof formats / sizeof *formats, SHAPES = VGPU_SHAPE_CUBE + 1, BLENDS = VGPU_BLEND_MULTIPLY + 1,
+enum { FORMATS = VGPU_FORMAT_DEPTH24_STENCIL8 + 1, SHAPES = VGPU_SHAPE_CUBE + 1, BLENDS = VGPU_BLEND_MULTIPLY + 1,
        COMPARES = VGPU_COMPARE_NEVER + 1, STENCILS = VGPU_STENCIL_DECREMENT_WRAP + 1, CULLS = VGPU_CULL_FRONT + 1 };
-static WGPUTextureFormat format_of(int32_t f) { return formats[f].format; }
+static WGPUTextureFormat format_of(int32_t f) { return vgpu_formats[f].format; }
 
 static char next_name[64];
 // Cut between two characters: half a one ends the process.
@@ -470,7 +453,6 @@ static int unsent(uint64_t bytes) {
 }
 int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
 
-int32_t vgpu_most_buffers(void) { return most_buffers; }
 static void buffer_let_go(void *whole) {
   vgpu_buffer *b = whole;
   if (b->buffer) w.BufferRelease(b->buffer);
@@ -548,7 +530,7 @@ static vgpu_texture *wrap(vgpu_texture t, int32_t width, int32_t height, int32_t
 static uint64_t bytes_of(const vgpu_texture_desc *p) {
   if (p->width < 1 || p->height < 1 || p->layers < 1 || p->samples < 1) return 0;
   if ((uint32_t)p->width > largest || (uint32_t)p->height > largest) return 0;
-  uint32_t pixel = formats[p->format].bytes ? formats[p->format].bytes : 4;
+  uint32_t pixel = vgpu_formats[p->format].bytes ? vgpu_formats[p->format].bytes : 4;
   uint64_t one = (uint64_t)p->width * (uint64_t)p->height * (uint64_t)p->layers * (uint64_t)p->samples * pixel;
   return p->mips > 1 ? one + one / 3 : one;
 }
@@ -607,7 +589,7 @@ static WGPUTexelCopyTextureInfo first_of(vgpu_texture *t, int32_t x, int32_t y) 
 }
 int32_t vgpu_texture_write(vgpu_texture *t, int32_t x, int32_t y, int32_t width, int32_t height, const void *data,
                            int32_t bytes_per_row) {
-  if (!formats[t->format].bytes) {
+  if (!vgpu_formats[t->format].bytes) {
     fail_text("this format can't be written", NULL);
     return 1;
   }
@@ -625,7 +607,7 @@ int32_t vgpu_texture_write_halves(vgpu_texture *t, int32_t x, int32_t y, int32_t
                                   const float *data, uint64_t count) {
   _Float16 *half = malloc(count * sizeof *half);
   for (uint64_t i = 0; i < count; i++) half[i] = (_Float16)data[i];
-  int32_t failed = vgpu_texture_write(t, x, y, width, height, half, width * (int32_t)formats[t->format].bytes);
+  int32_t failed = vgpu_texture_write(t, x, y, width, height, half, width * (int32_t)vgpu_formats[t->format].bytes);
   free(half);
   return failed;
 }
@@ -749,7 +731,7 @@ vgpu_read *vgpu_buffer_read_start(vgpu_buffer *b, uint64_t offset, uint64_t size
   return read_begun(r, &c);
 }
 vgpu_read *vgpu_texture_read_start(vgpu_texture *t) {
-  uint32_t row = (uint32_t)t->width * formats[t->format].bytes, padded = (row + 255) & ~255u;
+  uint32_t row = (uint32_t)t->width * vgpu_formats[t->format].bytes, padded = (row + 255) & ~255u;
   if (!row) {
     fail_text("this format can't be read back", NULL);
     return NULL;
@@ -825,19 +807,6 @@ void vgpu_read_free(vgpu_read *r) {
   else r->abandoned = 1;
 }
 
-static WGPUCompareFunction compare_of(int32_t c) {
-  switch (c) {
-    case VGPU_COMPARE_LESS: return WGPUCompareFunction_Less;
-    case VGPU_COMPARE_LESS_EQUAL: return WGPUCompareFunction_LessEqual;
-    case VGPU_COMPARE_GREATER: return WGPUCompareFunction_Greater;
-    case VGPU_COMPARE_GREATER_EQUAL: return WGPUCompareFunction_GreaterEqual;
-    case VGPU_COMPARE_EQUAL: return WGPUCompareFunction_Equal;
-    case VGPU_COMPARE_NOT_EQUAL: return WGPUCompareFunction_NotEqual;
-    case VGPU_COMPARE_NEVER: return WGPUCompareFunction_Never;
-  }
-  return WGPUCompareFunction_Always;
-}
-
 static void sampler_let_go(void *whole) {
   vgpu_sampler *s = whole;
   if (s->sampler) w.SamplerRelease(s->sampler);
@@ -855,7 +824,7 @@ vgpu_sampler *vgpu_sampler_new(const vgpu_sampler_desc *p) {
   WGPUSamplerDescriptor d = {
       .addressModeU = a, .addressModeV = a, .addressModeW = a, .magFilter = f, .minFilter = f,
       .mipmapFilter = p->smooth_mips ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest, .lodMaxClamp = 32,
-      .compare = p->compare ? compare_of(p->compare - 1) : WGPUCompareFunction_Undefined,
+      .compare = p->compare ? vgpu_compare_of(p->compare - 1) : WGPUCompareFunction_Undefined,
       .maxAnisotropy = (uint16_t)p->anisotropy};
   if (taken()) return NULL;
   catcher c;
@@ -878,27 +847,38 @@ static void shader_let_go(void *whole) {
   w.ShaderModuleRelease(s->module);
   w.DeviceRelease(s->device);
   s->module = NULL;
+  if (s->text) wgsl_free(s->text);
+  s->text = NULL;
 }
 // On any thread.
-static vgpu_shader *shader_on(WGPUDevice on, const char *wgsl, uint64_t length) {
+static vgpu_shader *shader_on(WGPUDevice on, const char *code, uint64_t length) {
   int32_t line, column;
-  if (wgsl_deep(wgsl, length, &line, &column)) { // naga would run out of stack, which ends the process
+  if (wgsl_deep(code, length, &line, &column)) { // naga would run out of stack, which ends the process
     snprintf(error, sizeof error, "Shader '' parsing error: nested too deeply\n  \u250c\u2500 wgsl:%d:%d\n", line, column);
     return NULL;
   }
-  WGPUShaderSourceWGSL src = {.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {wgsl, length}};
+  wgsl *text = vgpu_array_text(code, length);
+  const char *wrong = text ? vgpu_array_wrong(text, vgpu_most_in_array()) : NULL;
+  if (wrong) {
+    fail_text(wrong, NULL);
+    wgsl_free(text);
+    return NULL;
+  }
+  WGPUShaderSourceWGSL src = {.chain = {.sType = WGPUSType_ShaderSourceWGSL}, .code = {code, length}};
   WGPUShaderModuleDescriptor d = {.nextInChain = &src.chain};
   catcher c;
   catch_errors(&c);
   WGPUShaderModule m = w.DeviceCreateShaderModule(on, &d);
   if (caught(&c)) {
     if (m) w.ShaderModuleRelease(m);
+    if (text) wgsl_free(text);
     return NULL;
   }
   vgpu_shader *out = calloc(1, sizeof *out);
   out->held.let_go = shader_let_go;
   out->module = m;
   out->device = on;
+  out->text = text;
   w.DeviceAddRef(on);
   return out;
 }
@@ -908,21 +888,6 @@ vgpu_shader *vgpu_shader_new(const char *wgsl, uint64_t length) {
   return s;
 }
 void vgpu_shader_free(vgpu_shader *s) { free_held(s); }
-
-static WGPUBlendComponent component(WGPUBlendFactor from, WGPUBlendFactor to) {
-  return (WGPUBlendComponent){WGPUBlendOperation_Add, from, to};
-}
-
-static WGPUStencilFaceState face_of(const vgpu_stencil *f) {
-  static const WGPUStencilOperation ops[] = {
-      [VGPU_STENCIL_KEEP] = WGPUStencilOperation_Keep, [VGPU_STENCIL_ZERO] = WGPUStencilOperation_Zero,
-      [VGPU_STENCIL_REPLACE] = WGPUStencilOperation_Replace, [VGPU_STENCIL_INVERT] = WGPUStencilOperation_Invert,
-      [VGPU_STENCIL_INCREMENT] = WGPUStencilOperation_IncrementClamp,
-      [VGPU_STENCIL_DECREMENT] = WGPUStencilOperation_DecrementClamp,
-      [VGPU_STENCIL_INCREMENT_WRAP] = WGPUStencilOperation_IncrementWrap,
-      [VGPU_STENCIL_DECREMENT_WRAP] = WGPUStencilOperation_DecrementWrap};
-  return (WGPUStencilFaceState){compare_of(f->compare), ops[f->fail], ops[f->depth_fail], ops[f->pass]};
-}
 
 static int unknown_face(const vgpu_stencil *f) {
   return unknown(f->compare, COMPARES, "Compare") || unknown(f->fail, STENCILS, "StencilOp") ||
@@ -941,6 +906,17 @@ static vgpu_pipeline *pipeline_held(vgpu_pipeline *p) {
   if (p) hold(p, pipeline_let_go);
   return p;
 }
+// Fills in the layout where wgpu can't make it itself (layouts.h). 0: it can't be, and `vgpu_error` says why.
+static int laid_out(vgpu_shader *s, const char *vertex, const char *fragment, WGPUPipelineLayout *into) {
+  if (!s->text) return 1;
+  catcher c;
+  catch_errors(&c);
+  *into = vgpu_layout_new(&w, s->device, s->text, vertex, fragment, error, sizeof error);
+  if (!caught(&c) && *into) return 1;
+  vgpu_limits_say(error, sizeof error);
+  if (*into) w.PipelineLayoutRelease(*into);
+  return 0;
+}
 static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const char *fragment,
                                       const vgpu_pipeline_desc *p, const vgpu_target *targets, int32_t count,
                                       const char *name) {
@@ -951,22 +927,18 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
       unknown(p->cull, CULLS, "Cull") || unknown_face(&p->front) || unknown_face(&p->back)) {
     return NULL;
   }
-  WGPUBlendComponent over = component(WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha);
-  WGPUBlendComponent add = component(WGPUBlendFactor_One, WGPUBlendFactor_One);
-  WGPUBlendState blends[] = {{over, over}, {over, over}, {add, add},
-                             {component(WGPUBlendFactor_Dst, WGPUBlendFactor_OneMinusSrcAlpha), over}};
   WGPUColorTargetState colors[MAX_TARGETS];
   for (int32_t i = 0; i < count; i++) {
     colors[i] = (WGPUColorTargetState){.format = format_of(targets[i].format),
-                                       .blend = targets[i].blend ? &blends[targets[i].blend] : NULL,
+                                       .blend = vgpu_blend_of(targets[i].blend),
                                        .writeMask = targets[i].write ? WGPUColorWriteMask_All : WGPUColorWriteMask_None};
   }
   WGPUFragmentState fs = {.module = s->module, .entryPoint = view(fragment), .targetCount = (size_t)count,
                           .targets = colors};
   WGPUDepthStencilState ds = {.format = format_of(p->depth_format),
                               .depthWriteEnabled = p->depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False,
-                              .depthCompare = compare_of(p->depth_compare), .stencilFront = face_of(&p->front),
-                              .stencilBack = face_of(&p->back), .stencilReadMask = p->stencil_read,
+                              .depthCompare = vgpu_compare_of(p->depth_compare), .stencilFront = vgpu_face_of(&p->front),
+                              .stencilBack = vgpu_face_of(&p->back), .stencilReadMask = p->stencil_read,
                               .stencilWriteMask = p->stencil_write, .depthBias = p->depth_bias,
                               .depthBiasSlopeScale = p->depth_bias_slope};
   WGPURenderPipelineDescriptor d = {
@@ -980,10 +952,13 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
       .depthStencil = p->depth_format ? &ds : NULL,
       .multisample = {.count = (uint32_t)p->samples, .mask = 0xffffffff},
       .fragment = count || fragment[0] ? &fs : NULL};
+  if (!laid_out(s, vertex, fragment, &d.layout)) return NULL;
   catcher c;
   catch_errors(&c);
   WGPURenderPipeline r = w.DeviceCreateRenderPipeline(s->device, &d);
+  if (d.layout) w.PipelineLayoutRelease(d.layout);
   if (caught(&c)) {
+    vgpu_limits_say(error, sizeof error);
     if (r) w.RenderPipelineRelease(r);
     return NULL;
   }
@@ -1000,10 +975,13 @@ vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char 
 }
 static vgpu_pipeline *compute_pipeline(vgpu_shader *s, const char *entry, const char *name) {
   WGPUComputePipelineDescriptor d = {.label = view(name), .compute = {.module = s->module, .entryPoint = view(entry)}};
+  if (!laid_out(s, entry, NULL, &d.layout)) return NULL;
   catcher c;
   catch_errors(&c);
   WGPUComputePipeline p = w.DeviceCreateComputePipeline(s->device, &d);
+  if (d.layout) w.PipelineLayoutRelease(d.layout);
   if (caught(&c)) {
+    vgpu_limits_say(error, sizeof error);
     if (p) w.ComputePipelineRelease(p);
     return NULL;
   }
@@ -1115,33 +1093,35 @@ static void bindings_let_go(void *whole) {
   if (b->group) w.BindGroupRelease(b->group);
   b->group = NULL;
 }
-vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count) {
-  enum { MOST_BINDINGS = 16 };
-  WGPUBindGroupEntry e[MOST_BINDINGS];
-  if (count > MOST_BINDINGS) {
-    fail_text("more than 16 bindings in a group", NULL);
-    return NULL;
-  }
-  if (gone() || of_before(p->render ? (void *)p->render : (void *)p->compute)) return NULL;
-  memset(e, 0, sizeof e);
-  for (int32_t i = 0; i < count; i++) {
-    e[i].binding = (uint32_t)entries[i].slot;
-    if (entries[i].kind == VGPU_BIND_BUFFER) {
-      vgpu_buffer *b = entries[i].resource;
-      if (of_before(b->buffer)) return NULL;
-      if (!b->size) {
-        snprintf(error, sizeof error, "@binding(%d) is an empty buffer: a shader can't have one", entries[i].slot);
-        return NULL;
-      }
-      e[i].buffer = b->buffer;
-      e[i].offset = entries[i].offset;
-      e[i].size = entries[i].size ? entries[i].size : b->size - entries[i].offset;
-    } else if (entries[i].kind == VGPU_BIND_TEXTURE) {
-      if (of_before(e[i].textureView = ((vgpu_texture *)entries[i].resource)->view)) return NULL;
-    } else {
-      if (of_before(e[i].sampler = ((vgpu_sampler *)entries[i].resource)->sampler)) return NULL;
+// One entry of a group; `list` is for one with an array. 0: it can't be, and `vgpu_error` says why.
+static int bound(const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntryExtras *list) {
+  e->binding = (uint32_t)b->slot;
+  if (b->kind == VGPU_BIND_BUFFER) {
+    vgpu_buffer *of = b->resource;
+    if (of_before(of->buffer)) return 0;
+    if (!of->size) {
+      snprintf(error, sizeof error, "@binding(%d) is an empty buffer: a shader can't have one", b->slot);
+      return 0;
     }
+    e->buffer = of->buffer;
+    e->offset = b->offset;
+    e->size = b->size ? b->size : of->size - b->offset;
+    return 1;
   }
+  if (b->kind == VGPU_BIND_TEXTURE) return !of_before(e->textureView = ((vgpu_texture *)b->resource)->view);
+  if (b->kind == VGPU_BIND_SAMPLER) return !of_before(e->sampler = ((vgpu_sampler *)b->resource)->sampler);
+  if (!b->size) {
+    snprintf(error, sizeof error, "@binding(%d) is an empty list of textures: a shader can't have one", b->slot);
+    return 0;
+  }
+  WGPUTextureView *views = malloc(b->size * sizeof *views);
+  *list = (WGPUBindGroupEntryExtras){.chain = {.sType = (WGPUSType)WGPUSType_BindGroupEntryExtras},
+                                     .textureViews = views, .textureViewCount = b->size};
+  e->nextInChain = &list->chain;
+  for (uint64_t i = 0; i < b->size; i++) if (of_before(views[i] = ((vgpu_texture *const *)b->resource)[i]->view)) return 0;
+  return 1;
+}
+static WGPUBindGroup bind_group(vgpu_pipeline *p, int32_t group, const WGPUBindGroupEntry *e, int32_t count) {
   catcher c;
   catch_errors(&c);
   WGPUBindGroupLayout layout = p->render ? w.RenderPipelineGetBindGroupLayout(p->render, (uint32_t)group)
@@ -1149,10 +1129,24 @@ vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_bin
   WGPUBindGroupDescriptor d = {.layout = layout, .entryCount = (size_t)count, .entries = e};
   WGPUBindGroup g = w.DeviceCreateBindGroup(device, &d);
   w.BindGroupLayoutRelease(layout);
-  if (caught(&c)) {
-    if (g) w.BindGroupRelease(g);
+  if (!caught(&c)) return g;
+  if (g) w.BindGroupRelease(g);
+  return NULL;
+}
+vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_binding *entries, int32_t count) {
+  WGPUBindGroupEntry e[MOST_BINDINGS];
+  WGPUBindGroupEntryExtras lists[MOST_BINDINGS];
+  if (count > MOST_BINDINGS) {
+    snprintf(error, sizeof error, "%d bindings in @group(%d): at most %d", count, group, MOST_BINDINGS);
     return NULL;
   }
+  if (gone() || of_before(p->render ? (void *)p->render : (void *)p->compute)) return NULL;
+  memset(e, 0, sizeof e);
+  int32_t n = 0;
+  while (n < count && bound(&entries[n], &e[n], &lists[n])) n++;
+  WGPUBindGroup g = n == count ? bind_group(p, group, e, count) : NULL;
+  for (int32_t i = 0; i < count; i++) if (e[i].nextInChain) free((void *)lists[i].textureViews);
+  if (!g) return NULL;
   vgpu_bindings *out = malloc(sizeof *out);
   out->group = g;
   hold(out, bindings_let_go);
@@ -1559,29 +1553,13 @@ void vgpu_pass_scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
   if (!pass) return;
   w.RenderPassEncoderSetScissorRect(pass, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height);
 }
-void vgpu_pass_viewport(double x, double y, double width, double height, double near, double far) {
-  if (!pass) return;
-  w.RenderPassEncoderSetViewport(pass, (float)x, (float)y, (float)width, (float)height, (float)near, (float)far);
-}
-void vgpu_pass_stencil(uint32_t reference) {
-  if (pass) w.RenderPassEncoderSetStencilReference(pass, reference);
-}
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   if (!pass || spoils(b->buffer)) return;
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
                                     b->size ? b->size : 4);
 }
-void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance) {
-  if (!pass) return;
-  w.RenderPassEncoderDraw(pass, (uint32_t)vertices, (uint32_t)instances, (uint32_t)first_vertex,
-                          (uint32_t)first_instance);
-}
-void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
-                            int32_t first_instance) {
-  if (!pass) return;
-  w.RenderPassEncoderDrawIndexed(pass, (uint32_t)indices, (uint32_t)instances, (uint32_t)first_index, base_vertex,
-                                 (uint32_t)first_instance);
-}
+vgpu_opened vgpu_now(void) { return (vgpu_opened){&w, pass, compute}; }
+WGPUBuffer vgpu_good(vgpu_buffer *b) { return spoils(b->buffer) ? NULL : b->buffer; }
 void vgpu_pass_end(void) {
   if (!pass) return;
   w.RenderPassEncoderEnd(pass);
@@ -1600,9 +1578,6 @@ void vgpu_compute_pipeline(vgpu_pipeline *p) {
 }
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b) {
   if (compute && !spoils(b->group)) w.ComputePassEncoderSetBindGroup(compute, (uint32_t)group, b->group, 0, NULL);
-}
-void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z) {
-  if (compute) w.ComputePassEncoderDispatchWorkgroups(compute, (uint32_t)x, (uint32_t)y, (uint32_t)z);
 }
 void vgpu_compute_end(void) {
   if (!compute) return;

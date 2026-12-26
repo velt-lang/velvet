@@ -1,0 +1,114 @@
+// lamplight (tool): how long it takes from saving the garden's file to the picture that shows it, at 60 pictures a second, drawn off the
+// screen; and what a picture costs in which one value changes, as while somebody drags. It works on a copy of the file. From the root:
+//   scripts/limit.pl 120 velt run --release --backend cranelift apps/game/tools/follow.velt
+import { followLevel, followPlan } from "velvet-levels";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Renderer, vec3 } from "velvet-scene3d";
+import { existsSync, mkdirSync, readFileSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { KINDS } from "../src/kinds";
+import { Play } from "../src/play";
+import { Stage } from "../src/stage";
+import { Yard } from "../src/yard";
+
+const DT: f64 = 1.0 / 60.0;
+const STILL = { way: vec3(0.0, 0.0, 0.0), jump: false, hold: false };
+
+function say(name: string, times: readonly f64[]): void {
+  const t = times.toSorted((a, b) => a - b);
+  const at = (part: f64): string => t[Math.floor((t.length as f64) * part) as i64].toFixed(2);
+  console.log(`${name.padEnd(44)} best ${at(0.0)}, median ${at(0.5)}, 95 % ${at(0.95)} ms`);
+}
+
+function until(time: f64): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(async () => resolve(), Math.max(time - performance.now(), 0.0));
+  });
+}
+
+async function saving(folder: string, text: string): Promise<void> {
+  const plan = await followPlan<Yard>(`${folder}/garden`, { kinds: KINDS });
+  const play = new Play(plan);
+  const use = TextureUse.Target;
+  const target = Texture.create(320 as i32, 200 as i32, Format.Rgba8, use);
+  const renderer = new Renderer({ format: Format.Rgba8 });
+  const [times, steps, pictures]: [f64[], f64[], f64[]] = [[], [], []];
+  let [saved, next] = [-1.0, performance.now()];
+  let height = 0.0;
+  while (times.length < 100) {
+    // Somewhere between two pictures, and never at the same place.
+    if (saved < 0.0) {
+      height = 2.0 + ((times.length * 37) % 100) as f64 * 0.01;
+      await until(performance.now() + ((times.length * 61) % 170) as f64);
+      saved = performance.now();
+      writeFileSync(
+        `${folder}/garden.level.json`,
+        text.replace('"radius": 2.3', `"radius": ${height}`),
+      );
+      next = Math.max(next, performance.now());
+    }
+    const [changes, start] = [play.level.changes, performance.now()];
+    play.step(STILL, DT);
+    const stepped = performance.now();
+    play.draw(1.0, DT);
+    renderer.render(play.stage.world, play.camera, target);
+    pictures.push(performance.now() - stepped);
+    if (play.level.changes !== changes) {
+      times.push(performance.now() - saved);
+      steps.push(stepped - start);
+      saved = -1.0;
+    }
+    next += 1000.0 / 60.0;
+    await until(next);
+  }
+  plan.close();
+  say("from the save to the picture", times);
+  say("of that, the step that changes the garden", steps);
+  say("and drawing a picture", pictures);
+}
+
+async function dragging(text: string): Promise<void> {
+  const yard = new Yard(new Stage());
+  const level = await followLevel<Yard>("levels/garden", {
+    game: yard,
+    kinds: KINDS,
+    ground: (x, z, near) => yard.stage.groundOrNone(x, z, near + 9.0, 16 as i32),
+  });
+  for (const [name, id, key] of [
+    ["the crate", "b8xe4m", "size"],
+    ["a tree", "k3f9wt", "size"],
+    ["the grass", "e9ty2a", "radius"],
+    ["the gate", "g5rp9u", "seconds"],
+    ["the ruin, with its door and a light", "r2m6vs", "shade"],
+    ["the mound, land with what stands on it", "m5hw3k", "high"],
+    ["the whole island", "c84qxe", "hilly"],
+  ]) {
+    const line = text.split("\n").find((l) => l.includes(`"id": "${id}"`)) ?? "";
+    const json = JSON.parseValue(line.endsWith(",") ? line.slice(0, line.length - 1) : line);
+    const times: f64[] = [];
+    for (let i = 0; i < 600; i++) {
+      const _ = json.set(key, JSON.parseValue(`${1.0 + (i % 50) * 0.01}`));
+      const t = performance.now();
+      const _ = level.put(id, json);
+      yard.settle();
+      times.push(performance.now() - t);
+    }
+    say(`dragging ${name}`, times);
+  }
+}
+
+async function main() {
+  const text = readFileSync(
+    existsSync("levels") ? "levels/garden.level.json" : "apps/game/levels/garden.level.json",
+  );
+  const folder = `${tmpdir()}/lamplight-follow-${pid()}`;
+  mkdirSync(folder, { recursive: true });
+  try {
+    writeFileSync(`${folder}/garden.level.json`, text);
+    await saving(folder, text);
+  } finally {
+    removeSync(folder, { recursive: true });
+  }
+  await dragging(text);
+}

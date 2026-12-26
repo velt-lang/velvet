@@ -1,0 +1,342 @@
+// scene3d (internal): `Levels`, a fine model's pieces (velvet-fine) as a geometry has them, and which of them a picture shows.
+
+import { f32x4 } from "velt/simd";
+import { FineModel } from "velvet-fine";
+import { lacksMemory, Refusal } from "./card_memory";
+import { FineTables, Given, MOST_CHOSEN } from "./choosing";
+import { Frustum, Mat4, Vec3, ZERO } from "velvet-math";
+import { VERTEX } from "./store";
+
+/** From where, and how well, pieces are looked at: by a camera, or by a light for its shadow map. */
+export struct Glance {
+  readonly frustum: Frustum;
+  readonly eye: Vec3;
+  /** Pixels that a metre has, a metre before the eye; without `perspective`, everywhere. */
+  readonly pixels: f64;
+  readonly perspective: bool;
+  /** Nothing is nearer than this. */
+  readonly near: f64;
+  /** So many pixels may a surface be from where the source has it. */
+  readonly error: f64;
+}
+
+export const NO_GLANCE: Glance = {
+  frustum: Frustum.of(Mat4.identity),
+  eye: ZERO,
+  pixels: 0.0,
+  perspective: false,
+  near: 1.0,
+  error: 1.0,
+};
+
+/** Parts of an index buffer to be drawn, each for one object. The lists stay, so that filling them again takes no memory. */
+export class Runs {
+  length: i64 = 0;
+  /** Triangles of all. */
+  triangles: i64 = 0;
+  /** The last plan that had it (`Choosings`). */
+  used: i64 = 0;
+  /** Nobody has filled it since `clear`: whoever does says so, as nothing may be seen at all. */
+  fresh: bool = true;
+  readonly from: i32[] = [];
+  readonly count: i32[] = [];
+  /** By run: where in the list of what is seen its objects begin, and how many there are. */
+  readonly first: i32[] = [];
+  readonly objects: i32[] = [];
+
+  clear(): void {
+    this.length = 0;
+    this.triangles = 0;
+    this.fresh = true;
+  }
+
+  /** One that goes on where the last one ended is part of it. */
+  add(from: i32, count: i32, first: i32, objects: i32): void {
+    this.triangles += (count as i64) / 3 * (objects as i64);
+    const n = this.length;
+    if (
+      n > 0 &&
+      objects === 1 &&
+      this.first[n - 1] === first &&
+      this.from[n - 1] + this.count[n - 1] === from
+    ) {
+      this.count[n - 1] += count;
+      return;
+    }
+    if (n === (this.from.length as i64)) {
+      this.from.push(0);
+      this.count.push(0);
+      this.first.push(0);
+      this.objects.push(0);
+    }
+    this.from[n] = from;
+    this.count[n] = count;
+    this.first[n] = first;
+    this.objects[n] = objects;
+    this.length = n + 1;
+  }
+
+  /** An object whose only run is the last one, from `n` on, and the same as that of the object before it, is drawn with it. */
+  join(n: i64): void {
+    if (this.length !== n + 1 || n === 0) {
+      return;
+    }
+    const same = this.from[n] === this.from[n - 1] && this.count[n] === this.count[n - 1];
+    if (same && this.first[n - 1] + this.objects[n - 1] === this.first[n]) {
+      this.objects[n - 1] += 1;
+      this.length = n;
+    }
+  }
+}
+
+/** What fits into one binding of every GPU. */
+export const MOST_BYTES: i64 = 1 << 27;
+/** Pieces of all objects that one choice may go through: a dispatch that takes a second may cost the device on Windows. */
+export const MOST_PAIRS: i64 = 1 << 27;
+/** Numbers of a ball in the lists. */
+const BALL: i64 = 4;
+
+export class Levels {
+  /** The triangles of all pieces, one after another, by the source's corners. */
+  readonly indices: readonly u32[];
+  /** By piece: where its own begin; and the end of all. */
+  readonly #from: i32[] = [0];
+  /** By piece: the group it was made from, and that which it goes into; -1: none. */
+  readonly #made: i32[] = [];
+  readonly #group: i32[] = [];
+  readonly #around: f32[] = [];
+  /** By piece: how many corners; and all triangles, by their piece's own corners. */
+  readonly #corners: i32[] = [];
+  readonly #triangles: u32[] = [];
+  readonly #own: u32[] = [];
+  #tables: FineTables | null = null;
+  /** Its own: other models may be smaller. */
+  readonly #refusal: Refusal = new Refusal();
+  /** Pieces that go into no group, and those of the source itself. */
+  #tops: i64 = 0;
+  #sources: i64 = 0;
+  /** By group: the ball around all that it is made of, and how far what comes of it may be from the source. */
+  readonly #balls: f32[] = [];
+  readonly #errors: f32[] = [];
+  /** By group: whether what comes of it is good enough, in the picture that is chosen for. */
+  readonly #fine: bool[] = [];
+
+  /** How often the processor chose from it, each time for one object (tests). */
+  looks: i64 = 0;
+
+  constructor(model: FineModel) {
+    const indices: u32[] = [];
+    for (const p of model.pieces) {
+      for (const c of p.triangles) {
+        indices.push(p.corners[c]);
+      }
+      const t = p.triangles;
+      for (let i: i64 = 0; i < (t.length as i64); i += 3) {
+        this.#triangles.push((t[i] as u32) | ((t[i + 1] as u32) << 8) | ((t[i + 2] as u32) << 16));
+      }
+      this.#tops += p.group < 0 ? 1 : 0;
+      this.#sources += p.made < 0 ? 1 : 0;
+      this.#corners.push(p.corners.length as i32);
+      for (const c of p.corners) {
+        this.#own.push(c);
+      }
+      this.#from.push(indices.length as i32);
+      this.#made.push(p.made as i32);
+      this.#group.push(p.group as i32);
+      this.#around.push(p.around.x as f32, p.around.y as f32, p.around.z as f32, p.around.r as f32);
+      if (p.group === (this.#errors.length as i64)) {
+        this.#balls.push(p.into.x as f32, p.into.y as f32, p.into.z as f32, p.into.r as f32);
+        this.#errors.push(p.nextError as f32);
+        this.#fine.push(false);
+      }
+    }
+    this.indices = indices;
+  }
+
+  /** The source's own triangles. */
+  static own(model: FineModel): u32[] {
+    const out: u32[] = [];
+    for (const p of model.pieces) {
+      if (p.level > 0) {
+        continue;
+      }
+      for (const c of p.triangles) {
+        out.push(p.corners[c]);
+      }
+    }
+    return out;
+  }
+
+  get groups(): i64 {
+    return this.#errors.length as i64;
+  }
+
+  /** On the card of this `device`; made when it is first asked for. `packed`: the source's corners, as shaders read them. */
+  tables(packed: readonly u32[], device: i32): FineTables | null {
+    const have = this.#tables;
+    if (have !== null && have.device === device) {
+      return have;
+    }
+    this.dispose();
+    if (this.#refusal.holds) {
+      return null;
+    }
+    try {
+      this.#tables = new FineTables(this.given(packed), device);
+    } catch (e) {
+      if (!lacksMemory(e)) {
+        throw e;
+      }
+      this.#refusal.note();
+    }
+    return this.#tables;
+  }
+
+  /** Whether what the card needs to choose for `count` objects fits into its buffers, and at least their coarsest pieces do. */
+  fitCard(count: i64): bool {
+    const [pieces, groups] = [this.#made.length as i64, this.groups + 1];
+    return (this.#own.length as i64) <= MOST_BYTES / 32 &&
+      count * groups <= MOST_BYTES / 4 &&
+      count * pieces <= MOST_PAIRS &&
+      count * this.#tops <= MOST_CHOSEN;
+  }
+
+  /** How many pieces go into nothing coarser: as many as `count` objects show at the least; and about as many as they show at most. */
+  least(count: i64): i64 {
+    return count * this.#tops;
+  }
+
+  most(count: i64): i64 {
+    const n = count * (this.#sources > this.#tops ? this.#sources : this.#tops);
+    return n < MOST_CHOSEN ? n : MOST_CHOSEN;
+  }
+
+  /** Gives back what it has on the card. */
+  dispose(): void {
+    this.#tables?.dispose();
+    this.#tables = null;
+  }
+
+  /** What the card gets. `packed`: the source's corners as shaders read them. Here each piece has its own, one after another. */
+  given(packed: readonly u32[]): Given {
+    const vertices: u32[] = [];
+    for (const c of this.#own) {
+      const at = (c as i64) * VERTEX;
+      for (let k = at; k < at + VERTEX; k++) {
+        vertices.push(packed[k]);
+      }
+    }
+    const [groups, pieces] = [this.groupTable(), this.pieceTable()];
+    return { groups, pieces, triangles: this.#triangles.slice(), vertices };
+  }
+
+  /** The numbers of the source's corners that each piece's own are, one piece after another. */
+  get own(): readonly u32[] {
+    return this.#own;
+  }
+
+  /** The groups as the card reads them (choosing_shader.velt `Group`). */
+  groupTable(): u32[] {
+    const out: u32[] = [];
+    for (let g: i64 = 0; g < this.groups; g++) {
+      for (let k = g * BALL; k < (g + 1) * BALL; k++) {
+        out.push(bits(this.#balls[k]));
+      }
+      // (1: it is there.)
+      out.push(bits(this.#errors[g]), 1, 0, 0);
+    }
+    return out;
+  }
+
+  /** The pieces (`Piece` there): each has corners of its own, one piece's after another's. */
+  pieceTable(): u32[] {
+    const out: u32[] = [];
+    let corners: i64 = 0;
+    for (let i: i64 = 0; i < (this.#made.length as i64); i++) {
+      for (let k = i * BALL; k < (i + 1) * BALL; k++) {
+        out.push(bits(this.#around[k]));
+      }
+      const [from, end] = [this.#from[i], this.#from[i + 1]];
+      out.push(
+        this.#made[i] as u32,
+        this.#group[i] as u32,
+        corners as u32,
+        (from / 3) as u32,
+        ((end - from) / 3) as u32,
+        0,
+        0,
+        0,
+      );
+      corners += this.#corners[i] as i64;
+    }
+    return out;
+  }
+
+  /** The triangles: a piece's own corners, 8 bits each. */
+  triangleTable(): readonly u32[] {
+    return this.#triangles;
+  }
+
+  /**
+   * Adds to `runs` what `by` sees of an object at `place`, which stands at `first` in the list of what is seen. `reach`: how far
+   * its material may move corners.
+   */
+  choose(place: Mat4, reach: f64, by: Glance, first: i32, runs: Runs): void {
+    this.looks += 1;
+    const before = runs.length;
+    const long = longest(place);
+    this.#judge(place, long, by);
+    const [from, made, group, fine] = [this.#from, this.#made, this.#group, this.#fine];
+    const around = this.#around;
+    for (let i: i64 = 0; i < (made.length as i64); i++) {
+      const [m, g] = [made[i], group[i]];
+      if ((m >= 0 && !fine[m]) || (g >= 0 && fine[g])) {
+        continue;
+      }
+      const center = placeOf(place, around, i * BALL);
+      if (
+        by.frustum.touchesSphere({ center, radius: around[i * BALL + 3] as f64 * long + reach })
+      ) {
+        runs.add(from[i], from[i + 1] - from[i], first, 1);
+      }
+    }
+    runs.join(before);
+  }
+
+  /** Finds the groups whose error is too small to be seen. As each ball holds those below it, and errors grow, no group is fine
+   * that has one in it which isn't. */
+  #judge(place: Mat4, long: f64, by: Glance): void {
+    const [balls, errors, fine] = [this.#balls, this.#errors, this.#fine];
+    for (let g: i64 = 0; g < (errors.length as i64); g++) {
+      const wrong = errors[g] as f64 * long * by.pixels;
+      let away = 1.0;
+      if (by.perspective) {
+        const to = placeOf(place, balls, g * BALL).distanceTo(by.eye);
+        away = Math.max(to - (balls[g * BALL + 3] as f64) * long, by.near);
+      }
+      fine[g] = wrong <= by.error * away;
+    }
+  }
+}
+
+function placeOf(m: Mat4, balls: readonly f32[], i: i64): Vec3 {
+  return m.transformPoint({ x: balls[i] as f64, y: balls[i + 1] as f64, z: balls[i + 2] as f64 });
+}
+
+/** How long the longest of the ways right, up and back is at most once `m` has made it another. */
+function longest(m: Mat4): f64 {
+  const { x, y, z } = m;
+  const [a, b, c] = [x.xyz().dot(x.xyz()), y.xyz().dot(y.xyz()), z.xyz().dot(z.xyz())];
+  const [ab, bc, ca] = [x.xyz().dot(y.xyz()), y.xyz().dot(z.xyz()), z.xyz().dot(x.xyz())];
+  // The largest a ball can get in any direction, not above it by much: by the rows of the ways' products (Gershgorin).
+  const most = Math.max(
+    a + Math.abs(ab) + Math.abs(ca),
+    b + Math.abs(ab) + Math.abs(bc),
+    c + Math.abs(bc) + Math.abs(ca),
+  );
+  return Math.sqrt(most);
+}
+
+function bits(x: f32): u32 {
+  return f32x4.splat(x).asU32x4().lane(0);
+}

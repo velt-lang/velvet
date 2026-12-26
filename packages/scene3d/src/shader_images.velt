@@ -1,0 +1,80 @@
+// scene3d (internal): the shaders' part that reads a material's images, by their numbers (images.velt).
+
+import { mostInArray } from "velvet-gpu";
+import { Kind } from "./kind";
+
+const PLAIN = `
+fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
+  return Surface(m.color * in.color, m.metal, m.roughness, m.glow, n, 1.0);
+}`;
+
+const MAPPED = `
+IMAGES
+fn looks(m: Material, in: V, n: vec3f, facing: f32) -> Surface {
+  let mr = TAKE(metal_rough_map);
+  let bump = TAKE(normal_map).xyz * 2.0 - 1.0;
+  var open = 1.0;
+  var glow = m.glow;
+  if (OPEN_MAP) {
+    open = TAKE(occlusion_map).r;
+  }
+  if (GLOW_MAP) {
+    glow *= TAKE(glow_map).rgb;
+  }
+  return Surface(m.color * in.color * TAKE(color_map), m.metal * mr.b, m.roughness * mr.g,
+    glow, BENT, open);
+}
+// A bump's direction in the world. Without tangents they come from how the image lies on the surface. Seen from
+// behind (\`facing\` -1) all of it is turned round, not only \`n\`: a hill is a hollow there.
+fn bent(m: Material, n: vec3f, bump: vec3f, in: V, facing: f32) -> vec3f {
+  let px = cross(dpdy(in.at), n);
+  let py = cross(n, dpdx(in.at));
+  let dx = dpdx(in.uv);
+  let dy = dpdy(in.uv);
+  // Rows of pixels go down, so this is against where the image goes right, and where it goes up.
+  var t = -(px * dx.x + py * dy.x) * facing;
+  var b = (px * dx.y + py * dy.y) * facing;
+  if (in.tangent.w != 0.0) {
+    t = in.tangent.xyz * facing;
+    b = cross(n, in.tangent.xyz) * in.tangent.w;
+  }
+  let none = vec3f(0.0);
+  let bumped = direction(direction(t, none) * bump.x + direction(b, none) * bump.y + n * bump.z, n);
+  return select(n, bumped, m.bumpy == 1.0);
+}`;
+
+/** The images of a material, in the order of its numbers (images.velt). */
+const IMAGES = ["color_map", "normal_map", "metal_rough_map", "occlusion_map", "glow_map"];
+
+/** The first `count` of them for a shader, in group 2: all pages, or a page for each. */
+export function declared(count: i64, kind: i64): string {
+  if ((kind & Kind.Listed) !== 0) {
+    // (Its length is the pipelines', not how many there are.)
+    return `
+@group(2) @binding(0) var image_pages: binding_array<texture_2d_array<f32>, ${mostInArray()}>;
+@group(2) @binding(1) var again: sampler;`;
+  }
+  const each = IMAGES.slice(0, count).map(
+    (name, i) => `@group(2) @binding(${i}) var ${name}: texture_2d_array<f32>;`,
+  );
+  return `\n${each.join("\n")}\n@group(2) @binding(${count}) var again: sampler;`;
+}
+
+/** What image `name` has at `in.uv`; `number`: WGSL for where it is. */
+export function taken(name: string, number: string, kind: i64): string {
+  return (kind & Kind.Listed) !== 0
+    ? `textureSample(image_pages[u32(${number}) >> 8u], again, in.uv, u32(${number}) & 255u)`
+    : `textureSample(${name}, again, in.uv, u32(${number}) & 255u)`;
+}
+
+/** What a surface looks like before light falls on it: by its numbers, and with images by these too. */
+export function looksText(mapped: bool, kind: i64): string {
+  if (!mapped) {
+    return PLAIN;
+  }
+  let text = MAPPED.replace("IMAGES", declared(IMAGES.length as i64, kind));
+  for (const name of IMAGES) {
+    text = text.replace(`TAKE(${name})`, taken(name, `m.${name}`, kind));
+  }
+  return text;
+}

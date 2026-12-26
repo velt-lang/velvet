@@ -1,0 +1,227 @@
+// scene3d: materials' images by number: a thousand materials in few draw calls, on a card with arrays of textures and on one
+// without, and the same picture; what goes when, and what an image that is gone does.
+
+import {
+  Format,
+  leastGpuForTest,
+  loseGpuForTest,
+  mostInArray,
+  reopenGpu,
+  Shape,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Camera, Geometry, Light, Material, Object3D, ToneMap, vec3, World } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { Canvas } from "./canvas";
+
+const SIDE: i64 = 32;
+
+/** One pixel of a colour that tells `i`. */
+function colorOf(i: i64): u8[] {
+  return [(i % 32 * 8) as u8, (i / 32 * 8) as u8, 60, 255];
+}
+
+/** An image for each of `count` materials: layers of a few textures, or each by itself. */
+function images(count: i64, layered: bool): Texture[] {
+  const all: Texture[] = [];
+  const [format, use] = [Format.Rgba8Srgb, TextureUse.Sampled];
+  if (!layered) {
+    for (let i: i64 = 0; i < count; i++) {
+      const t = Texture.create(1, 1, format, use);
+      t.write(0, 0, 1, 1, colorOf(i));
+      all.push(t);
+    }
+    return all;
+  }
+  for (let from: i64 = 0; from < count; from += 256) {
+    const page = Texture.make({
+      width: 1,
+      height: 1,
+      format,
+      use,
+      layers: 256,
+      shape: Shape.Array,
+    });
+    for (let i = from; i < from + 256 && i < count; i++) {
+      const layer = page.view({ layer: (i - from) as i32 });
+      layer.write(0, 0, 1, 1, colorOf(i));
+      all.push(layer);
+    }
+  }
+  return all;
+}
+
+type Shown = { world: World; canvas: Canvas; materials: Material[]; objects: Object3D[] };
+
+/** `count` squares beside each other, each with a material and an image of its own. */
+function squares(count: i64, layered: bool): Shown {
+  const [world, canvas] = [new World(), new Canvas((SIDE * 2) as i32)];
+  const geometry = Geometry.plane(1.0, 1.0);
+  const [materials, objects]: [Material[], Object3D[]] = [[], []];
+  for (const [i, map] of images(count, layered).entries()) {
+    const material = new Material({ map, unlit: true });
+    materials.push(material);
+    const half = (SIDE as f64) / 2.0;
+    const position = vec3(
+      (i as i64 % SIDE) as f64 + 0.5 - half,
+      half - 0.5 - ((i as i64 / SIDE) as f64),
+      0.0,
+    );
+    objects.push(world.add({ geometry, material, position }));
+  }
+  return { world, canvas, materials, objects };
+}
+
+const EYE = new Camera({
+  height: SIDE as f64,
+  position: vec3(0.0, 0.0, 5.0),
+  near: 0.1,
+  far: 10.0,
+  toneMap: ToneMap.None,
+});
+
+/** Runs `f` on a card with no more than every one has. */
+function least<T>(f: () => T): T {
+  leastGpuForTest(true);
+  loseGpuForTest();
+  reopenGpu();
+  try {
+    return f();
+  } finally {
+    leastGpuForTest(false);
+    loseGpuForTest();
+    reopenGpu();
+  }
+}
+
+/** The picture of `count` squares, and with how many draw calls. */
+function drawn(count: i64, layered: bool): { picture: u8[]; draws: i64 } {
+  const s = squares(count, layered);
+  const picture = s.canvas.picture(s.world, EYE).pixels;
+  return { picture, draws: s.canvas.renderer.stats.draws };
+}
+
+const listed = mostInArray() > 0;
+
+describe("a thousand materials with an image each", () => {
+  const many = drawn(1000, true);
+
+  it("are one draw call where a shader has all images at once", () => {
+    if (listed) {
+      expect(many.draws).toBe(1);
+    }
+    // Each square shows its own: in the middle of the first, of one in the midst, and of the last.
+    for (const i of [0, 333, 999] as i64[]) {
+      const at = ((i / SIDE * 2) * SIDE * 2 + i % SIDE * 2) * 4;
+      expect(
+        many.picture
+          .slice(at, at + 4)
+          .map((v, k) => Math.abs((v as f64) - (colorOf(i)[k] as f64)) <= 1.0),
+      ).toEqual([true, true, true, true]);
+    }
+  });
+
+  it("are one for each page where it hasn't, and the same picture", () => {
+    const few = least(() => drawn(1000, true));
+    expect(few.draws).toBe(4);
+    expect(few.picture).toEqual(many.picture);
+  });
+
+  it("are the same picture when each image is a texture by itself", () => {
+    const [alone, apart] = [drawn(1000, false), least(() => drawn(1000, false))];
+    expect(alone.picture).toEqual(many.picture);
+    expect(apart.picture).toEqual(many.picture);
+    expect(apart.draws).toBe(1000);
+    if (listed) {
+      expect(alone.draws).toBe(1);
+    }
+  });
+
+  it("are drawn too when there are more pages than an array takes", () => {
+    // (On a card with arrays 1024 at most, and the first is ours.)
+    const { world, canvas, objects } = squares(1023, false);
+    canvas.draw(world, EYE);
+    expect(world.images.listed).toBe(listed);
+    const more = squares(1, false);
+    const map = images(1, false)[0];
+    world.setMaterial(objects[5], new Material({ map, unlit: true }));
+    const last = world.add({ geometry: Geometry.plane(1.0, 1.0), material: more.materials[0] });
+    canvas.draw(world, EYE);
+    expect(world.images.listed).toBe(false);
+    expect(canvas.renderer.stats.draws).toBeGreaterThan(1000);
+    world.remove(last);
+  });
+});
+
+describe("an image", () => {
+  it("leaves its page with the last material that has it, and another takes its place", () => {
+    const { world, canvas, materials, objects } = squares(3, false);
+    canvas.draw(world, EYE);
+    // Ours, and three.
+    expect(world.images.length).toBe(4);
+    const [first, second] = [materials[0].options.map, materials[1].options.map];
+    materials[0].set({ map: second });
+    canvas.draw(world, EYE);
+    const [a, b] = [world.images.numbers[0], world.images.numbers[5]];
+    expect(a).toBe(b);
+    materials[1].set({ map: first });
+    canvas.draw(world, EYE);
+    expect(world.images.length).toBe(4);
+    for (const o of objects) {
+      world.remove(o);
+    }
+    canvas.draw(world, EYE);
+    // Free places stay, for the next.
+    world.add({ geometry: Geometry.plane(1.0, 1.0), material: materials[2] });
+    canvas.draw(world, EYE);
+    expect(world.images.length).toBe(4);
+  });
+
+  it("that is gone is told when its material is in sight, and not before", () => {
+    const { world, canvas, materials, objects } = squares(3, false);
+    canvas.draw(world, EYE);
+    const gone = images(1, false)[0];
+    gone.dispose();
+    world.setPosition(objects[1], vec3(0.0, 1000.0, 0.0));
+    materials[1].set({ map: gone });
+    canvas.draw(world, EYE);
+    expect(canvas.renderer.stats.objects).toBe(2);
+    world.setPosition(objects[1], vec3(0.0, 0.0, 0.0));
+    expect(() => canvas.draw(world, EYE)).toThrow("the texture is disposed");
+    materials[1].set({ map: undefined });
+    canvas.draw(world, EYE);
+    expect(canvas.renderer.stats.objects).toBe(3);
+  });
+
+  it("that is gone stops no picture that has only its shadow", () => {
+    const world = new World();
+    const geometry = Geometry.plane(1.0, 1.0);
+    const gone = images(1, false)[0];
+    gone.dispose();
+    world.add({ geometry: Geometry.plane(4.0, 4.0), position: vec3(0.0, 0.0, -3.0) });
+    // Behind the camera, but between the light and what it sees.
+    const material = new Material({ map: gone, alphaTest: 0.5 });
+    const caster = world.add({ geometry, material, position: vec3(0.0, 0.0, 6.0) });
+    const light = Light.sun({ shadows: true });
+    world.add({ light, position: vec3(0.0, 0.0, 9.0), lookAt: vec3(0.0, 0.0, 0.0) });
+    const canvas = new Canvas(16);
+    canvas.draw(world, EYE);
+    expect(canvas.renderer.stats.shadows).toBeGreaterThan(0);
+    expect(canvas.renderer.stats.objects).toBe(1);
+    world.setPosition(caster, vec3(0.0, 0.0, 0.0));
+    expect(() => canvas.draw(world, EYE)).toThrow("the texture is disposed");
+  });
+
+  it("is a new one after the card was lost, and white until then", () => {
+    const { world, canvas, materials } = squares(1, true);
+    canvas.draw(world, EYE);
+    loseGpuForTest();
+    reopenGpu();
+    const again = new Canvas((SIDE * 2) as i32);
+    const at = (p: u8[]): string => p.slice(0, 3).join();
+    expect(at(again.picture(world, EYE).pixels)).toBe("255,255,255");
+    materials[0].set({ map: images(8, true)[7] });
+    expect(at(again.picture(world, EYE).pixels) === "255,255,255").toBe(false);
+  });
+});

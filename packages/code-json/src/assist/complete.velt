@@ -1,0 +1,171 @@
+// code-json: `completeJson`, what may be written at a place of a document, which needn't be whole there.
+//
+// Where a property and where a value belongs, and what is replaced, follows vscode-json-languageservice (MIT).
+
+import { JsonSchema } from "../schema/schema";
+import { quoted } from "../syntax/strings";
+import { ARRAY, JsonTree, NONE, OBJECT, PROPERTY } from "../syntax/tree";
+import { addAlike, addKeys } from "./complete-alike";
+import { addProperties, addValues, addValuesAt } from "./complete-schema";
+import { commaAfter, isInComment, isScalar, wordBefore } from "./place";
+import { JsonCompletion, Proposals } from "./proposals";
+import { insertOfProperty, plain } from "./snippet";
+
+export type CompleteOptions = {
+  /** The addresses that a document's `"$schema"` may have: `JsonSchemas.uris`. */
+  readonly schemas?: readonly string[];
+};
+
+export type JsonCompletions = {
+  readonly items: readonly JsonCompletion[];
+  /** Another letter may bring others: ask again instead of only picking out of these. */
+  readonly incomplete: bool;
+};
+
+/** The values of `"$schema"`. */
+function addSchemas(uris: readonly string[], comma: string, to: Proposals): void {
+  for (const uri of uris) {
+    if (uri.startsWith("http://") || uri.startsWith("https://")) {
+      const label = quoted(uri.startsWith("https://json-schema.org/draft-") ? `${uri}#` : uri);
+      to.add({ label, kind: "module", insert: plain(label) + comma });
+    }
+  }
+}
+
+function completeKeys(
+  tree: JsonTree,
+  schema: JsonSchema | null,
+  object: i64,
+  /** The property whose key is being written; NONE for a new one. */
+  current: i64,
+  word: string,
+  at: i64,
+  to: Proposals,
+): void {
+  for (let p = tree.first(object); p >= 0; p = tree.next(p)) {
+    if (p !== current) {
+      to.skip(tree.key(p));
+    }
+  }
+  const withValue = current < 0 || tree.value(current) < 0;
+  const comma = withValue ? commaAfter(tree.text, to.to) : "";
+  if (schema !== null) {
+    addProperties(tree, schema, object, withValue, comma, to);
+    return;
+  }
+  addKeys(tree, object, to);
+  if (word !== "" && tree.text.charAt(at - (word.length as i64) - 1) !== '"') {
+    to.add({
+      label: quoted(word),
+      kind: "property",
+      insert: insertOfProperty(word, null, NONE, false, comma),
+    });
+    to.incomplete = true;
+  }
+}
+
+function completeValues(
+  tree: JsonTree,
+  schema: JsonSchema | null,
+  node: i64,
+  at: i64,
+  schemas: readonly string[],
+  to: Proposals,
+): void {
+  const written = isScalar(tree, node) ? node : NONE;
+  const holder = written >= 0 ? tree.parent(written) : node;
+  const end = written >= 0 ? tree.to(written) : at;
+  if (holder < 0) {
+    if (written < 0 && tree.root >= 0) {
+      // (VS Code proposes a second value here.)
+      return;
+    }
+    if (schema !== null) {
+      addValues(schema, schema.root, "", to);
+    } else {
+      addAlike(tree, NONE, at, "", to);
+    }
+    return;
+  }
+  if (tree.is(holder, PROPERTY)) {
+    const value = tree.value(holder);
+    // Behind the value, or before the colon.
+    if (at <= tree.colon(holder) || tree.colon(holder) < 0 || (value >= 0 && at > tree.to(value))) {
+      return;
+    }
+  } else if (!tree.is(holder, ARRAY)) {
+    return;
+  }
+  const comma = commaAfter(tree.text, end);
+  const object = tree.is(holder, PROPERTY) ? tree.parent(holder) : NONE;
+  const name = object >= 0 ? tree.key(holder) : null;
+  if (schema !== null) {
+    addValuesAt(tree, schema, object >= 0 ? object : holder, name, written, at, comma, to);
+  } else {
+    addAlike(tree, holder, at, comma, to);
+  }
+  if (name === "$schema" && object === tree.root) {
+    addSchemas(schemas, comma, to);
+  }
+  if (to.types.has("boolean")) {
+    to.add({ label: "true", insert: `true${comma}` });
+    to.add({ label: "false", insert: `false${comma}` });
+  }
+  if (to.types.has("null")) {
+    to.add({ label: "null", insert: `null${comma}` });
+  }
+}
+
+/** What fits at `at`: by the schema if there is one, or else what the document has in like places. */
+export function completeJson(
+  tree: JsonTree,
+  at: i64,
+  schema: JsonSchema | null = null,
+  options: CompleteOptions = {},
+): JsonCompletions {
+  const { text } = tree;
+  if (isInComment(tree, at)) {
+    return { items: [], incomplete: false };
+  }
+  let node = tree.at(at, true);
+  const last = text.charAt(at - 1);
+  if (
+    at > 0 &&
+    (tree.is(node, OBJECT) || tree.is(node, ARRAY)) &&
+    at === tree.to(node) &&
+    last === (tree.is(node, OBJECT) ? "}" : "]")
+  ) {
+    node = tree.parent(node);
+  }
+  const word = wordBefore(text, at);
+  const start = at - (word.length as i64);
+  const to =
+    isScalar(tree, node)
+      ? new Proposals(tree.from(node), tree.to(node))
+      : new Proposals(start > 0 && text.charAt(start - 1) === '"' ? start - 1 : start, at);
+  let [object, current]: i64[] = [node, NONE];
+  if (node >= 0 && tree.isKey(node)) {
+    current = tree.parent(node);
+    object = tree.parent(current);
+  }
+  if (tree.is(object, OBJECT)) {
+    // Before its brace nothing belongs to it.
+    if (tree.from(object) === at) {
+      return { items: [], incomplete: false };
+    }
+    completeKeys(tree, schema, object, current, word, at, to);
+  }
+  if (current < 0) {
+    completeValues(tree, schema, node, at, options.schemas ?? [], to);
+  }
+  if (to.items.length === 0) {
+    const comma = commaAfter(text, isScalar(tree, node) ? tree.to(node) : at);
+    if (to.types.has("object")) {
+      to.add({ label: "{}", kind: "module", insert: `{$1}${comma}`, detail: "New object" });
+    }
+    if (to.types.has("array")) {
+      to.add({ label: "[]", insert: `[$1]${comma}`, detail: "New array" });
+    }
+  }
+  return { items: to.items, incomplete: to.incomplete };
+}

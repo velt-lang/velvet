@@ -1,0 +1,160 @@
+// scene3d (internal): `Stage`, the textures that a picture of one size is made in, and what its extras take.
+
+import {
+  Bindings,
+  Blend,
+  Compare,
+  Format,
+  Pipeline,
+  PipelineOptions,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Glare } from "./bloom";
+import { Chain, Effect } from "./effect";
+import { Small } from "./enlarging";
+import { Holds, Kept, letGo } from "./kept";
+import { Occlusion } from "./occlusion";
+import { Uniforms } from "./uniforms";
+
+/** Pictures without bloom, or without ambient occlusion, until its textures go. */
+const IDLE: i64 = 60;
+
+export function finishOptions(format: i32): PipelineOptions {
+  return { format, blend: Blend.None, name: "scene3d/finish" };
+}
+
+export function skyOptions(samples: i32): PipelineOptions {
+  return {
+    format: Format.Rgba16f,
+    blend: Blend.None,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.GreaterEqual,
+    samples,
+    name: "scene3d/sky",
+  };
+}
+
+/** Stages made in this program. */
+let stagesEver: i64 = 0;
+
+/** What a picture of one size is made in. */
+export class Stage implements Holds {
+  readonly read: bool;
+  /** Its own for good. */
+  readonly number: i64;
+  /** Of effects, made so far. */
+  chainsMade: i64 = 0;
+  readonly light: Texture;
+  readonly depth: Texture;
+  readonly uniforms: Uniforms = new Uniforms(16);
+  readonly bindings: Bindings;
+  #glare: Glare | null = null;
+  #occlusion: Occlusion | null = null;
+  #small: Small | null = null;
+  readonly #chains: Kept<Chain> = new Kept<Chain>(letGo);
+
+  /** `read`: something reads its depth. */
+  constructor(width: i32, height: i32, samples: i32, finish: Pipeline, read: bool) {
+    const use = TextureUse.Target;
+    this.read = read;
+    stagesEver += 1;
+    this.number = stagesEver;
+    this.light = Texture.create(width, height, Format.Rgba16f, use | TextureUse.Sampled, samples);
+    const deep = read ? use | TextureUse.Sampled : use;
+    this.depth = Texture.create(width, height, Format.Depth32f, deep, samples);
+    this.bindings = finish.bind(0, [this.uniforms.buffer, this.light]);
+  }
+
+  /** What bloom takes, made when it is first asked for. */
+  glare(samples: i32, format: i32): Glare {
+    const have = this.#glare;
+    if (have !== null) {
+      return have;
+    }
+    const made = new Glare(this.light, this.uniforms.buffer, samples, finishOptions(format));
+    this.#glare = made;
+    return made;
+  }
+
+  /** What ambient occlusion takes, made when it is first asked for. */
+  occlusion(): Occlusion {
+    const have = this.#occlusion;
+    if (have !== null) {
+      return have;
+    }
+    const made = new Occlusion(this.light.width, this.light.height);
+    this.#occlusion = made;
+    return made;
+  }
+
+  /** A picture without it. */
+  open(): void {
+    const o = this.#occlusion;
+    if (o !== null) {
+      o.idle += 1;
+      if (o.idle > IDLE) {
+        o.dispose();
+        this.#occlusion = null;
+      }
+    }
+  }
+
+  /** What the app's `effects` run in, for a target of `format`; null without any. */
+  chain(effects: readonly Effect[], samples: i32, format: i32): Chain | null {
+    if (effects.length === 0) {
+      return null;
+    }
+    // (Cameras with one size of picture may each have others.)
+    const all = this.#chains;
+    for (let i: i64 = 0; i < all.length; i++) {
+      if (all.at(i).is(effects)) {
+        return all.use(i);
+      }
+    }
+    this.chainsMade += 1;
+    return all.add(new Chain(effects, this.light, samples, this.uniforms, finishOptions(format)));
+  }
+
+  /** Lets go of what was not used for long. */
+  sweep(): void {
+    this.#chains.sweep();
+  }
+
+  /** What the picture is before it is enlarged, made when it is first asked for. */
+  small(format: i32): Small {
+    const have = this.#small;
+    if (have !== null) {
+      return have;
+    }
+    const made = new Small(this.light.width, this.light.height, format);
+    this.#small = made;
+    return made;
+  }
+
+  /** A picture without bloom. */
+  plain(): void {
+    const g = this.#glare;
+    if (g !== null) {
+      g.idle += 1;
+      if (g.idle > IDLE) {
+        g.dispose();
+        this.#glare = null;
+      }
+    }
+  }
+
+  dispose(): void {
+    this.#glare?.dispose();
+    this.#glare = null;
+    this.#occlusion?.dispose();
+    this.#occlusion = null;
+    this.#small?.dispose();
+    this.#small = null;
+    this.#chains.dispose();
+    this.bindings.dispose();
+    this.uniforms.dispose();
+    this.light.dispose();
+    this.depth.dispose();
+  }
+}

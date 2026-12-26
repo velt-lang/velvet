@@ -1,0 +1,310 @@
+// ragdoll (internal): `Footing`, keeps arms and legs over the ground while the clips take over from the bodies.
+
+import { PartShape, RagdollPlan } from "./plan";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { Stand } from "./stand";
+import { Pose } from "velvet-scene3d";
+
+/** How high the ground is under a point of the world, in its y; null: there is none that counts. */
+export type Ground = (at: Vec3) => f64 | null;
+
+/** From here on, as a part of the fade that is left, it lets go: the clips know where they stand. */
+const LETS_GO: f64 = 0.25;
+
+/** How far a bone that would be in the ground goes outwards for as much as it is lifted. */
+const OUTWARDS: f64 = 1.5;
+
+/** So fast the ground under a limb may rise or sink, in metres a second: over a step's edge it does so at once. */
+const RISES: f64 = 1.5;
+
+/** An arm swings no faster than this, in radians a second. */
+const SWINGS: f64 = 18.0;
+
+/** An arm that swings is there when no more than this is left, in radians. */
+const THERE: f64 = 0.03;
+
+/** From here on a leg lies across, as a part of its length. */
+const ACROSS: f64 = 0.15;
+
+/** An arm or a leg: two bones, and a hand or a foot. The nodes, and how thick the lower bone is; `side`: from the hips to it, as the model is made. */
+type Reach = {
+  upper: i64;
+  lower: i64;
+  end: i64;
+  shape: PartShape;
+  thick: f64;
+  side: Vec3;
+  /** It hangs on something else than the first part. */
+  arm: bool;
+};
+
+/**
+ * Between how somebody lies and how a clip has them each bone turns by itself, the shortest way. For somebody who lies on
+ * their own legs that way leads through the floor: the bodies are gone, and nothing else knows of one. So each bone that
+ * would get into the ground is swung up onto it, first the upper, then the lower one, and the deeper it would be the
+ * further outwards: a leg that has to get from the front to the back is drawn around sideways, as one does it. An arm often
+ * stands on its hand: it is lifted by the elbow.
+ */
+export class Footing {
+  readonly #limbs: Reach[] = [];
+  readonly #metre: f64;
+  #ground: Ground | null = null;
+  /** By limb, first the knee, then the ankle: how high the ground is after the last step, in the model's units, and how far over it they stay. */
+  readonly #high: f64[] = [];
+  readonly #over: f64[] = [];
+  /** The first after the step before, and where the two are held after the last. */
+  readonly #highBefore: f64[] = [];
+  readonly #held: Vec3[] = [];
+  /** By leg: which way round it goes, this time. */
+  readonly #out: Vec3[] = [];
+  #begun: bool = false;
+  /** By bone of an arm: where it points after the last step and the one before, and whether it was held back. */
+  readonly #way: Vec3[] = [];
+  readonly #wayBefore: Vec3[] = [];
+  readonly #slow: bool[] = [];
+  readonly #slowBefore: bool[] = [];
+  /** How much of the fade was left after the step before, and how many steps like the last one are left. */
+  #left: f64 = 1.0;
+  #steps: f64 = Infinity;
+  /** The second step or a later one: there is a way to come from. */
+  #moves: bool = false;
+
+  constructor(plan: RagdollPlan) {
+    const { parts } = plan;
+    this.#metre = plan.metre;
+    for (const end of parts) {
+      const lower = end.parent < 0 ? parts[0] : parts[end.parent];
+      if (lower.joint?.kind !== "hinge") {
+        continue;
+      }
+      const thick = lower.shape.size.x * (lower.shape.kind === "box" ? 0.5 : 1.0);
+      const upper = parts[lower.parent].node;
+      const across = placed(plan, upper) - placed(plan, parts[0].node);
+      const side = vec3(across.x, 0.0, across.z).normalized();
+      this.#limbs.push({
+        upper,
+        lower: lower.node,
+        end: end.node,
+        shape: end.shape,
+        thick,
+        side,
+        arm: parts[lower.parent].parent !== 0,
+      });
+      this.#out.push(side);
+      this.#high.push(0.0, 0.0);
+      this.#over.push(0.0, 0.0);
+      this.#held.push(ZERO, ZERO);
+      this.#highBefore.push(0.0, 0.0);
+      this.#way.push(UP, UP);
+      this.#wayBefore.push(UP, UP);
+      this.#slow.push(false, false);
+      this.#slowBefore.push(false, false);
+    }
+  }
+
+  /** From now on over this ground; null: over none. */
+  begin(ground: Ground | null): void {
+    this.#ground = ground;
+    this.#begun = false;
+    this.#slow.fill(false);
+    this.#slowBefore.fill(false);
+  }
+
+  /** A step of the fade, of which `left` is left, 1 to 0. */
+  advance(pose: Pose, stand: Stand, left: f64, dt: f64): void {
+    const ground = this.#ground;
+    if (ground === null) {
+      return;
+    }
+    const up = stand.turn.inverse().rotate(UP);
+    if (!this.#begun) {
+      for (let i: i64 = 0; i < (this.#limbs.length as i64); i++) {
+        const l = this.#limbs[i];
+        this.#held[i * 2] = pose.modelPlace(l.lower).position;
+        this.#held[i * 2 + 1] = pose.modelPlace(l.end).position;
+        // One that lies across goes round on that side: against its own way there would be none.
+        const lies =
+          this.#held[i * 2] + this.#held[i * 2 + 1] - pose.modelPlace(l.upper).position * 2.0;
+        this.#out[i] = lies.dot(l.side) < -ACROSS * lies.length() ? l.side * -1.0 : l.side;
+      }
+    }
+    const most = RISES * this.#metre * dt;
+    for (let n: i64 = 0; n < (this.#held.length as i64); n++) {
+      const at = this.#held[n];
+      // Where they were held in the last step: under where the fade has them there may be other ground.
+      const y = ground(stand.at + stand.turn.rotate(at * stand.size));
+      // None is far below.
+      const own = at.dot(up);
+      const high =
+        y === null || !Number.isFinite(y) ? own - this.#metre : (y - stand.at.y) / stand.size;
+      if (this.#begun) {
+        // What comes from far below is under the limb at once: until there it holds nothing up.
+        const was = this.#high[n];
+        const from = Math.max(was, Math.min(high, own - this.#over[n]));
+        this.#highBefore[n] = from;
+        this.#high[n] = Math.min(Math.max(high, was - most), from + most);
+      } else {
+        // No higher than it lies, or it would jump.
+        this.#high[n] = Math.min(high, own);
+        this.#highBefore[n] = this.#high[n];
+        this.#over[n] = Math.min(Math.max(own - high, 0.0), this.#limbs[n / 2].thick);
+      }
+    }
+    this.#steps = this.#begun && this.#left > left ? left / (this.#left - left) : Infinity;
+    this.#left = left;
+    this.#moves = this.#begun;
+    this.#begun = true;
+    this.#all(pose, stand, left, 1.0, dt);
+  }
+
+  /** The same for a picture, `t` of the way from the step before to the last. */
+  show(pose: Pose, stand: Stand, left: f64, t: f64): void {
+    if (this.#ground !== null && this.#begun) {
+      this.#all(pose, stand, left, t, 0.0);
+    }
+  }
+
+  #all(pose: Pose, stand: Stand, left: f64, t: f64, dt: f64): void {
+    const up = stand.turn.inverse().rotate(UP);
+    const part = Math.min(left / LETS_GO, 1.0);
+    for (let i: i64 = 0; i < (this.#limbs.length as i64); i++) {
+      this.#hold(pose, this.#limbs[i], up, i, part, t, dt);
+    }
+  }
+
+  #hold(pose: Pose, l: Reach, up: Vec3, i: i64, part: f64, t: f64, dt: f64): void {
+    const [n, out] = [i * 2, this.#out[i]];
+    const [under, underEnd] = [this.#highAt(n, t), this.#highAt(n + 1, t)];
+    const [upper, lower, end] = [
+      pose.modelPlace(l.upper),
+      pose.modelPlace(l.lower),
+      pose.modelPlace(l.end),
+    ];
+    const hip = upper.position;
+    const [thigh, shin] = [lower.position - hip, end.position - lower.position];
+    const [needs, needsEnd] = [under + this.#over[n], underEnd + this.#over[n + 1]];
+    // An arm that stands on its hand is lifted by its elbow, and the forearm stays as it is: tipped over it would fall to any
+    // side. A leg is turned as a whole, and its knee stays bent as it is, if it can.
+    const above = l.arm ? Math.max(needs, needsEnd - shin.dot(up)) : needs;
+    const first =
+      l.arm
+        ? this.#swung(n, thigh, up, out, above - hip.dot(up), part, t, dt)
+        : lifted(thigh, up, out, above - hip.dot(up), part);
+    const knee = hip + first.rotate(thigh);
+    const left = needsEnd - knee.dot(up);
+    const second =
+      l.arm
+        ? this.#swung(n + 1, shin, up, out, left, part, t, dt)
+        : lifted(first.rotate(shin), up, out, left, part) * first;
+    const ankle = knee + second.rotate(shin);
+    if (dt > 0.0) {
+      this.#held[n] = knee;
+      this.#held[n + 1] = ankle;
+    }
+    let turn = end.rotation;
+    // The toes. (Twice: then another corner may be the lowest.)
+    for (let k = 0; k < 2; k++) {
+      const low = lowest(l.shape, turn, up);
+      turn = lifted(low, up, out, underEnd - ankle.dot(up), part) * turn;
+    }
+    pose.setModelPlace(l.upper, hip, first * upper.rotation);
+    pose.setModelPlace(l.lower, knee, second * lower.rotation);
+    pose.setModelPlace(l.end, ankle, turn);
+  }
+
+  /**
+   * The turn that brings `bone` of an arm up to `needs`, `turned` first; but it swings no faster than an arm does: one that
+   * crosses over to its own side has a moment in which it could go either way. On its way from one to the other it is over
+   * the ground, too. `dt` is 0 for a picture.
+   */
+  #swung(n: i64, bone: Vec3, up: Vec3, out: Vec3, needs: f64, part: f64, t: f64, dt: f64): Quat {
+    const turn = lifted(bone, up, out, needs, part);
+    if (dt === 0.0) {
+      if (!this.#slow[n] && !this.#slowBefore[n]) {
+        return turn;
+      }
+      return over(bone, this.#wayBefore[n].lerp(this.#way[n], t), up, out, needs, part);
+    }
+    const goal = turn.rotate(bone).normalized();
+    const was = this.#way[n];
+    this.#wayBefore[n] = was;
+    this.#slowBefore[n] = this.#slow[n];
+    // It swings evenly and gets slower before it is there, which is at the end of the fade at the latest.
+    const angle = angleOf(was, goal);
+    const most = Math.max(Math.min(SWINGS * dt, angle * 0.5), 2.0 * angle / (this.#steps + 1.0));
+    const held = this.#slow[n] || turn.w < 1.0 - 1.0e-9;
+    this.#slow[n] = this.#moves && held && angle > (this.#slow[n] ? THERE : SWINGS * dt);
+    if (!this.#slow[n]) {
+      this.#way[n] = goal;
+      return turn;
+    }
+    const all = over(bone, toward(was, goal, most, up), up, out, needs, part);
+    this.#way[n] = all.rotate(bone).normalized();
+    return all;
+  }
+
+  #highAt(n: i64, t: f64): f64 {
+    return this.#highBefore[n] + (this.#high[n] - this.#highBefore[n]) * t;
+  }
+}
+
+/** The turn that brings `bone` to the direction `way`, and from there over the ground. */
+function over(bone: Vec3, way: Vec3, up: Vec3, out: Vec3, needs: f64, part: f64): Quat {
+  const turn = Quat.between(bone, way);
+  return lifted(turn.rotate(bone), up, out, needs, part) * turn;
+}
+
+function angleOf(a: Vec3, b: Vec3): f64 {
+  return Math.acos(Math.min(Math.max(a.dot(b), -1.0), 1.0));
+}
+
+/** From the direction `was` by the angle `most` to `goal`; around `up` where they are opposite. (For the tests, too.) */
+export function toward(was: Vec3, goal: Vec3, most: f64, up: Vec3): Vec3 {
+  const across = was.cross(goal);
+  const flat = across.dot(across) > 1.0e-12 ? across : up - was * up.dot(was);
+  return Quat.fromAxisAngle(flat.normalized(), Math.min(most, angleOf(was, goal))).rotate(was);
+}
+
+/** Where a node is in the model's own pose. */
+function placed(plan: RagdollPlan, node: i64): Vec3 {
+  const { nodes } = plan.model;
+  let at = ZERO;
+  for (let n = node; n >= 0; n = nodes[n].parent) {
+    const { position, rotation, scale } = nodes[n];
+    at = position + rotation.rotate(at.scale(scale));
+  }
+  return at;
+}
+
+/** The turn that brings the tip of `bone` up to `needs` over its beginning, `part` of the way; none if it is there. */
+function lifted(bone: Vec3, up: Vec3, out: Vec3, needs: f64, part: f64): Quat {
+  const long = bone.length();
+  const now = bone.dot(up);
+  const lacks = (Math.min(needs, long * 0.99) - now) * part;
+  if (!(lacks > 0.0)) {
+    return Quat.none;
+  }
+  const high = now + lacks;
+  const flat = (bone - up * now + out * (lacks * OUTWARDS)).normalized();
+  return Quat.between(bone, flat * Math.sqrt(long * long - high * high) + up * high);
+}
+
+/** The lowest corner of a part that is turned so, seen from its bone. */
+function lowest(shape: PartShape, turn: Quat, up: Vec3): Vec3 {
+  const { size, position, rotation } = shape;
+  if (shape.kind !== "box") {
+    const half = shape.kind === "capsule" ? size.y * 0.5 : 0.0;
+    const line = turn.rotate(rotation.rotate(vec3(0.0, half, 0.0)));
+    return turn.rotate(position) + line * (line.dot(up) > 0.0 ? -1.0 : 1.0) - up * size.x;
+  }
+  const own = turn * rotation;
+  return turn.rotate(position) +
+    down(own.rotate(vec3(size.x * 0.5, 0.0, 0.0)), up) +
+    down(own.rotate(vec3(0.0, size.y * 0.5, 0.0)), up) +
+    down(own.rotate(vec3(0.0, 0.0, size.z * 0.5)), up);
+}
+
+/** `line` or its opposite: the one that leads down. */
+function down(line: Vec3, up: Vec3): Vec3 {
+  return line * (line.dot(up) > 0.0 ? -1.0 : 1.0);
+}

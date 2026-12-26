@@ -1,0 +1,167 @@
+// scene3d (internal): what the pipelines of surfaces, and of their shadows, are made of; and `Surfaces`, those of each kind.
+
+import { Blend, Compare, Cull, Format, Pipeline, PipelineOptions } from "velvet-gpu";
+import { Camera } from "./camera";
+import { asChosen } from "./fine";
+import { Kind } from "./kind";
+import { Look, used } from "./material";
+import { Pipelines, Recipe } from "./pipelines";
+import { casterShader, plainShader, surfaceShader } from "./shader";
+import { World } from "./world";
+
+/** The kind that `world` is drawn with, after its `update`, as `camera` sees it. */
+export function kindOf(world: World, camera: Camera | null): i64 {
+  // (Without surroundings there is no light that it could darken.)
+  const occlusion = world.sky !== null && (camera?.ambientOcclusion?.shows ?? false);
+  return (world.throwers.soft ? Kind.SoftShadows : 0) |
+    (occlusion ? Kind.Occlusion : 0) |
+    (world.images.listed ? Kind.Listed : 0);
+}
+
+/**
+ * All kinds that it may be drawn with while only numbers of `camera` change: ambient occlusion can be faded in and out, and
+ * neither end is to wait for its shaders.
+ */
+export function kindsOf(world: World, camera: Camera | null): i64[] {
+  const kind = kindOf(world, camera);
+  const fades = world.sky !== null && (camera?.ambientOcclusion ?? null) !== null;
+  return fades ? [kind | Kind.Occlusion, kind & ~Kind.Occlusion] : [kind];
+}
+
+/** What of `kind` counts for `look`: where images come from, only when it has some. Others keep their pipelines then. */
+function kindFor(look: i64, kind: i64): i64 {
+  return (look & Look.Maps) !== 0 ? kind : kind & ~Kind.Listed;
+}
+
+/** The pipelines of surfaces: for each kind those that its pictures needed. */
+export class Surfaces {
+  readonly #samples: i32;
+  #kinds: Map<i64, Pipelines> = new Map<i64, Pipelines>();
+  /** The last one asked for: mostly the next one too. */
+  #lastKind: i64 = -1;
+  #last: Pipelines | null = null;
+
+  constructor(samples: i32) {
+    this.#samples = samples;
+  }
+
+  /** Those that `look` is drawn by in a picture of kind `all`. */
+  of(look: i64, all: i64): Pipelines {
+    const kind = kindFor(look, all);
+    const last = this.#last;
+    if (last !== null && kind === this.#lastKind) {
+      return last;
+    }
+    const samples = this.#samples;
+    const made =
+      this.#kinds.get(kind) ?? new Pipelines((look: i64) => surfaceOf(look, samples, kind));
+    this.#kinds.set(kind, made);
+    this.#lastKind = kind;
+    this.#last = made;
+    return made;
+  }
+
+  /**
+   * What stands in for one of another kind until it is made: that of no kind, if there is one, or else that for soft
+   * shadows, which draws sharp ones rightly too. So when a light gets a size while a game runs, or the last one with a
+   * size goes, nothing is left out. `kind` is what is wanted: where its images come from has to be the same, and what is to be cut
+   * is cut. (Not any kind: others may need what such a picture doesn't have.)
+   */
+  standIn(look: i64, kind: i64): Pipeline | null {
+    const same = kindFor(look, kind) & (Kind.Listed | Kind.Cut);
+    const none = this.#kinds.get(same)?.ready(look) ?? null;
+    return none ?? this.#kinds.get(same | Kind.SoftShadows)?.ready(look) ?? null;
+  }
+
+  /** `Pipelines.held`, of all kinds. */
+  get held(): i64 {
+    let sum: i64 = 0;
+    for (const p of this.#kinds.values()) {
+      sum += p.held;
+    }
+    return sum;
+  }
+}
+
+/** The pipelines of what draws only depths: which kind a picture has counts only by where images come from. */
+export class Depths {
+  readonly #slots: Pipelines;
+  readonly #listed: Pipelines;
+
+  constructor(recipe: (look: i64, kind: i64) => Recipe) {
+    this.#slots = new Pipelines((look: i64) => recipe(look, 0));
+    this.#listed = new Pipelines((look: i64) => recipe(look, Kind.Listed));
+  }
+
+  of(look: i64, kind: i64): Pipelines {
+    return (kindFor(look, kind) & Kind.Listed) !== 0 ? this.#listed : this.#slots;
+  }
+
+  /** `Pipelines.held`, of both. */
+  get held(): i64 {
+    return this.#listed.held + this.#slots.held;
+  }
+}
+
+/** The side of its triangles that isn't drawn. */
+function cullOf(look: i64): i32 {
+  const mirrored = (look & Look.Mirrored) !== 0;
+  return (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back;
+}
+
+function surfaceOptions(look: i64, samples: i32): PipelineOptions {
+  const through = (look & Look.Blend) !== 0;
+  return {
+    format: Format.Rgba16f,
+    blend: (look & Look.Adds) !== 0 ? Blend.Add : through ? Blend.Over : Blend.None,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: !through,
+    cull: cullOf(look),
+    samples,
+    name: "scene3d/surface",
+  };
+}
+
+/** `kind`: of `Kind`. */
+export function surfaceOf(look: i64, samples: i32, kind: i64): Recipe {
+  return {
+    shader: asChosen(look, surfaceShader(used(look), samples, kind)),
+    options: surfaceOptions(look, samples),
+  };
+}
+
+/** What stands in for a surface whose own shader isn't ready. */
+export function plainOf(look: i64, samples: i32): Recipe {
+  const shader = plainShader((look & Look.Bones) !== 0);
+  return { shader, options: surfaceOptions(Look.BothSides, samples) };
+}
+
+/** Makes one beside the thread. */
+export function aside(recipe: Recipe): Promise<Pipeline> {
+  return Pipeline.renderAsync(recipe.shader, recipe.options);
+}
+
+/** `kind`: of `Kind`, of which only `Listed` counts; for `casterOf` too. */
+export function depthOf(look: i64, kind: i64): Recipe {
+  return deep(look, kind, cullOf(look), "scene3d/depth");
+}
+
+export function casterOf(look: i64, kind: i64): Recipe {
+  return deep(look, kind, Cull.None, "scene3d/shadow");
+}
+
+/** Draws nothing but how far away things are. */
+function deep(look: i64, kind: i64, cull: i32, name: string): Recipe {
+  const holes = (look & Look.Holes) !== 0;
+  const options: PipelineOptions = {
+    format: Format.None,
+    fragment: holes ? "fs" : undefined,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: true,
+    cull,
+    name,
+  };
+  return { shader: asChosen(look, casterShader(used(look), kind)), options };
+}
