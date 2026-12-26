@@ -5,7 +5,7 @@ import { Part } from "velvet-game";
 import { Format, GpuArray, GpuFunction, hasGpu, Texture, TextureUse } from "velvet-gpu";
 import { Frustum, Vec3, vec3 } from "velvet-math";
 import { Camera, World } from "velvet-scene3d";
-import { Pull, pull, shown } from "./ripple";
+import { EDGE, Pull, pull, shown } from "./ripple";
 import { Stirred } from "./stirred";
 import { Water } from "./water";
 
@@ -23,10 +23,12 @@ export type RipplesOptions = {
 /** Ripples go on in steps of their own, so many a second, and no more than these for one picture: a pause is left out. */
 const RATE = 60.0;
 const MOST = 4.0;
-/** Cells to a side of the shore's map. */
+/** Cells to a side of the shore's map, which has all of the water. */
 const SHORE: i64 = 512;
 /** After so many times `fade` without anything new it is still. */
 const STILL = 1.6;
+/** Each who asks for numbers of his own gets so many, from this on: nobody else will think of one of these. */
+const NUMBERS: i64 = 1099511627776;
 
 /**
  *     const ripples = game.use(new Ripples(world, lake, camera));
@@ -38,7 +40,8 @@ const STILL = 1.6;
  * Nobody but the eye has them: `Water.height` knows nothing of them, nothing is read back, and a program without a graphics card goes on
  * without them. They cost nothing as long as nothing stirs the water, it is out of the camera's sight, or no time goes by.
  *
- * Put it into the game after the `Water`, and before what draws that.
+ * Put it into the game after the `Water`, and before `Floats` and what draws the water. The shore of a pool with `within` is known to a 512th
+ * of its size: in a lake of 3 km ripples end up to 6 m from the shore, or go as far onto the land.
  */
 export class Ripples extends Part {
   /** Height, slope along x and z, and foam: for a shader of one's own. Its middle is at `middle`; null without a graphics card. */
@@ -67,6 +70,10 @@ export class Ripples extends Part {
   #quiet: f64 = 0.0;
   /** Seconds that went by and have had no step. */
   #due: f64 = 0.0;
+  /** Seconds of the last step. */
+  #dt: f64 = 0.0;
+  /** So many have numbers of their own. */
+  #ranges: i64 = 0;
   /** Which `t` the texture has. */
   #shown: f64 = -1.0;
   /** Steps so far (benches, tests). */
@@ -103,16 +110,20 @@ export class Ripples extends Part {
 
   /** Something falls in at `x`, `z` and is gone: `radius` metres around it goes `depth` metres down. Less than 0: something comes up. */
   press(x: f64, z: f64, radius: f64, depth: f64): void {
-    this.#stirred.press(x, z, radius, depth);
+    if (this.texture !== null) {
+      this.#stirred.press(x, z, radius, depth);
+    }
   }
 
   /**
    * Something is in the water at `x`, `z`, `radius` wide and `depth` deep: call it in each step while it is, and once with a depth of 0 when it
    * is out. It pushes the water away where it is and leaves it where it was, so it makes a wake as it moves and nothing while it stands. `id`
-   * tells it from others; of more than 64 the largest count.
+   * tells it from others; of more than 64 near the camera the largest count.
    */
   stir(id: i64, x: f64, z: f64, radius: f64, depth: f64): void {
-    this.#stirred.stir(id, x, z, radius, depth);
+    if (this.texture !== null) {
+      this.#stirred.stir(id, x, z, radius, depth);
+    }
   }
 
   /** All with an `id` from `first` up to `end`, but not that, are out of the water. */
@@ -120,8 +131,28 @@ export class Ripples extends Part {
     this.#stirred.leave(first, end);
   }
 
+  /** The first of 2 ** 40 numbers for `stir` that nobody else gets, for a part that has many things. */
+  numbers(): i64 {
+    this.#ranges += 1;
+    return this.#ranges * NUMBERS;
+  }
+
+  /** Makes what it needs on the graphics card without keeping the thread, while a program loads: else what falls in first does. */
+  async ready(): Promise<void> {
+    if (this.texture !== null) {
+      this.#make();
+      await this.#step!.ready();
+      await this.#show!.ready();
+    }
+  }
+
   /** In a step: time goes by for them. */
   override before(dt: f64): void {
+    this.#dt = dt;
+    if (this.texture !== null) {
+      const cell = this.size / (this.#cells as f64);
+      this.#stirred.look(this.#around(), this.size, (EDGE as f64) * cell);
+    }
     this.#due = Math.min(this.#due + dt, MOST / RATE);
   }
 
@@ -129,7 +160,6 @@ export class Ripples extends Part {
   override draw(t: f64, _seconds: f64): void {
     const into = this.texture;
     if (into === null) {
-      this.#stirred.clear();
       return;
     }
     if (!this.#seen()) {
@@ -138,7 +168,7 @@ export class Ripples extends Part {
       this.#lives = false;
       return;
     }
-    if (this.#stirred.count === 0 && !this.#lives) {
+    if (!this.#lives && !this.#stirred.any) {
       this.middle = this.#around();
       this.#due = 0.0;
       return;
@@ -152,10 +182,14 @@ export class Ripples extends Part {
     }
     if (this.#quiet > this.#fade * STILL) {
       this.#lives = false;
-    } else if (this.#lives && (ran || t !== this.#shown)) {
-      this.#shown = t;
+      return;
+    }
+    // (Steps of the game may be longer or shorter than those of the ripples.)
+    const part = Math.min(Math.max((this.#due + t * this.#dt) * RATE, 0.0), 1.0);
+    if (this.#lives && (ran || part !== this.#shown)) {
+      this.#shown = part;
       const size = this.size / (this.#cells as f64);
-      this.#show!.run([into, this.#now!, Math.min(Math.max(t, 0.0), 1.0) as f32, size as f32]);
+      this.#show!.run([into, this.#now!, part as f32, size as f32]);
     }
   }
 

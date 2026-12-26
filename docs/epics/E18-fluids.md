@@ -73,7 +73,8 @@ lake.height(x, z);                                           // where the surfac
 - **Ripples:** `press` for a stone, `stir` for a foot or an oar, and what floats by itself. A thing pushes the water away where it is and
   gives it back where it was: so what moves makes a wake, and what stands makes nothing. They come back from the shore, also of a pool
   that isn't round, and not from the grid's edge. No step while all is still, paused or out of sight; after a pause no more than four; a
-  height has a limit, so no source blows them up. Without a graphics card the water is just without them.
+  height has a limit, so no source blows them up; and all goes back to its level in some seconds, also in a closed pool that it rains into.
+  Of what is in the water only that near the camera counts, 64 things at most. Without a graphics card the water is just without them.
 - **Floating:** each body's shapes are cut at the surface, which is a plane under one shape. What is under water lifts, at the middle of
   what is under, and water slows it: by its speed, the square of that, and by the waves that it makes when it bobs. A box rights
   itself, a heavy one sinks, a loose raft carries somebody. On still water all of it falls asleep. (For that the physics has
