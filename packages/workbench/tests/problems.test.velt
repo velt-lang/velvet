@@ -1,0 +1,220 @@
+// workbench: what plugins say is wrong in files: where it is while one types, saves and closes, how much there is, and the way to it.
+
+import { describe, expect, it } from "velt/test";
+import { App, click, hit, until } from "./fixture";
+import { CodeDocument, Editor, Extension, FileProblem, Problem, ProblemKind } from "velvet-code";
+import { Bench, FileProblems, problems } from "../src/lib";
+import { ProblemTable } from "../src/problems";
+
+function at(
+  line: i64,
+  column: i64,
+  length: i64,
+  kind: ProblemKind = "error",
+  message: string = "wrong",
+): FileProblem {
+  return { start: { line, column }, end: { line, column: column + length }, kind, message };
+}
+
+/** What the errors of an editor are about. */
+function errors(e: Editor | null): string {
+  const set = e?.problems.marks.sets[3];
+  const all: string[] = [];
+  if (e !== null && set !== undefined) {
+    for (let i: i64 = 0; i < set.count; i++) {
+      all.push(`${set.from(i)}${e.document.slice(set.from(i), set.to(i))}`);
+    }
+  }
+  return all.join(" ");
+}
+
+function count(t: ProblemTable): string {
+  return `${t.total.errors} ${t.total.warnings}`;
+}
+
+function setOf(bench: Bench, id: string = "test.compiler"): FileProblems {
+  const all: FileProblems[] = [];
+  bench.use({
+    id,
+    name: "Compiler",
+    setup: (host) => {
+      all.push(host.problems());
+    },
+  });
+  return all[0];
+}
+
+const URI = "file:///a.ts";
+
+/** A document that is open, as it would be with `text` on the disk. */
+function open(t: ProblemTable, text: string): CodeDocument {
+  const d = new CodeDocument(text, { uri: URI, version: t.versionOf(URI) });
+  t.opened(d);
+  return d;
+}
+
+/** Where the errors are, once it is closed: the first of them, as it is gone to. */
+function first(t: ProblemTable): string {
+  const found = t.elsewhere("");
+  return found === null ? "" : `${found.start.line}:${found.start.column}`;
+}
+
+describe("ProblemTable", () => {
+  it("has places that go with the text, and stay when it is saved and closed", () => {
+    const t = new ProblemTable();
+    const [set, end] = t.add();
+    set.put(URI, null, [at(1, 2, 3), at(5, 0, 90, "warning")]);
+    expect(`${count(t)} ${first(t)}`).toBe("1 1 1:2");
+    const d = open(t, "one\ntwo three\n");
+    expect(`${count(t)} ${first(t)}`).toBe("1 1 1:2");
+    const _ = d.edit([{ from: 0, to: 0, text: "new\n\n" }]);
+    expect(first(t)).toBe("3:2");
+    d.markSaved();
+    t.closed(d);
+    expect(`${count(t)} ${first(t)}`).toBe("1 1 3:2");
+    end();
+    expect(count(t)).toBe("0 0");
+    // It is over: nothing it says counts any more.
+    set.put(URI, null, [at(0, 0, 1)]);
+    expect(count(t)).toBe("0 0");
+  });
+
+  it("has nothing of a text that was thrown away, or that nobody has", () => {
+    const t = new ProblemTable();
+    const [set, _] = t.add();
+    const d = open(t, "one\n");
+    const old = d.version;
+    const _2 = d.edit([{ from: 0, to: 0, text: "x" }]);
+    set.put(URI, d.version, [at(0, 1, 3)]);
+    expect(count(t)).toBe("1 0");
+    // Of the text on the disk, which isn't the one here.
+    set.put(URI, null, [at(0, 0, 3)]);
+    expect(count(t)).toBe("0 0");
+    set.put(URI, d.version, [at(0, 1, 3)]);
+    const left = d.version;
+    t.closed(d);
+    expect(count(t)).toBe("0 0");
+    set.put(URI, left, [at(0, 1, 3)]);
+    expect(count(t)).toBe("0 0");
+    // Opened again its numbers go on: those of the text before name none of it.
+    const again = open(t, "one\n");
+    expect(again.version > left).toBe(true);
+    set.put(URI, old, [at(0, 0, 3)]);
+    expect(count(t)).toBe("0 0");
+    set.put(URI, again.version + 1, [at(0, 0, 3)]);
+    expect(count(t)).toBe("0 0");
+    set.put(URI, again.version, [at(0, 0, 3)]);
+    expect(count(t)).toBe("1 0");
+  });
+
+  it("moves along what is said of an older text", () => {
+    const t = new ProblemTable();
+    const [set, _] = t.add();
+    const d = open(t, "one two\nthree four\nfive");
+    const { version } = d;
+    const _2 = d.edit([
+      { from: 0, to: 3, text: "1" },
+      { from: 4, to: 4, text: "a\nbc" },
+      { from: 14, to: 18, text: "" },
+    ]);
+    const _3 = d.edit([{ from: 0, to: 0, text: "\n" }]);
+    expect(d.text).toBe("\n1 a\nbctwo\nthree \nfive");
+    // "two", of "four" that is gone, "five", and one beyond its line's end.
+    for (const [p, where] of [
+      [at(0, 4, 3), "2:2"],
+      [at(1, 6, 2), ""],
+      [at(2, 1, 2), "4:1"],
+      [at(1, 90, 5), "3:6"],
+    ] as [FileProblem, string][]) {
+      set.put(URI, version, [p]);
+      expect(first(t)).toBe(where);
+    }
+  });
+
+  it("counts all that it was given, and shows the first ones", () => {
+    const t = new ProblemTable();
+    const [set, _] = t.add();
+    const [other, _2] = t.add();
+    const d = open(t, "one\n".repeat(6000));
+    const all: FileProblem[] = [];
+    for (let line: i64 = 5999; line >= 0; line--) {
+      all.push(at(line, 0, 3));
+    }
+    set.put(URI, d.version, all);
+    other.put(URI, d.version, [at(0, 0, 3), { ...at(1, 0, 3), unused: true }]);
+    expect(`${count(t)} ${first(t)}`).toBe("6001 0 0:0");
+    t.closed(d);
+    expect(`${count(t)} ${first(t)}`).toBe("6001 0 0:0");
+  });
+});
+
+describe("the app's problems", () => {
+  it("are shown in each editor of a file, counted once, and one gets to them", async () => {
+    const app = new App("problems");
+    const { bench } = app;
+    bench.use(problems);
+    const s = app.stage();
+    const set = setOf(bench);
+    const [shop, price] = [app.path("src/shop.ts"), app.path("src/price.ts")];
+    set.put(`file://${price}`, null, [at(0, 7, 4, "error", "no such type\nas that")]);
+    s.frame();
+    expect(s.heard().includes("1 error")).toBe(true);
+    const _ = bench.open(shop);
+    await until(s, () => bench.editor !== null);
+    // This text has none: so it goes to the file that has.
+    click(s, 'button "Problems"');
+    await until(s, () => bench.editor?.document.uri === `file://${price}`);
+    expect(bench.editor?.session.cursors.first.head).toBe(7);
+    s.frame();
+    expect(s.heard().includes("no such type")).toBe(true);
+    expect(s.heard().includes("as that")).toBe(false);
+    bench.split();
+    await until(s, () => bench.groups.peek().every((g) => g.editor !== null));
+    const editors = bench.groups.peek().map((g) => g.editor);
+    expect(editors.map(errors).join("|")).toBe("7type|7type");
+    expect(s.heard().includes("1 error")).toBe(true);
+    s.text("//");
+    s.frame();
+    expect(editors.map(errors).join("|")).toBe("9type|9type");
+    // In a tab that isn't shown they go on being what they are.
+    bench.group.peek().show(shop);
+    s.frame();
+    set.put(`file://${price}`, editors[0]?.document.version ?? 0, [at(0, 0, 2)]);
+    bench.group.peek().show(price);
+    s.frame();
+    s.frame();
+    expect(errors(bench.group.peek().editor)).toBe("0//");
+    bench.drop("test.compiler");
+    s.frame();
+    expect(editors.map(errors).join("|")).toBe("|");
+    expect(s.heard().includes("1 error")).toBe(false);
+    s.dispose();
+    app.end();
+  });
+
+  it("are counted with what extensions say, once for a file however many editors show it", async () => {
+    const app = new App("asked-problems");
+    const { bench } = app;
+    bench.use(problems);
+    const says: Extension = {
+      id: "says",
+      setup: (host) => host.problems((_, answer) => {
+        const one = (from: i64): Problem => ({ from, to: from + 1, kind: "warning", message: "m" });
+        answer([one(0), one(3)], false);
+        return null;
+      }),
+    };
+    bench.use({ id: "says", name: "Says", setup: (host) => host.editor(says) });
+    const s = app.stage();
+    const _ = bench.open(app.path("src/price.ts"));
+    await until(s, () => s.heard().includes("2 warnings"));
+    bench.split();
+    await until(s, () => bench.groups.peek().every((g) => (g.editor?.problems.any ?? false)));
+    expect(s.heard().includes("2 warnings")).toBe(true);
+    // The key goes to the next one in the text.
+    hit(s, "f8");
+    expect(bench.editor?.session.cursors.first.head).toBe(3);
+    s.dispose();
+    app.end();
+  });
+});

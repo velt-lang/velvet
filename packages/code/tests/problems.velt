@@ -1,0 +1,230 @@
+// code: what is wrong in a text: marks that go with it, who says so and when, and how one gets from one to the next.
+
+import { AppWindow, Stage } from "velvet-core";
+import { afterEach, describe, expect, it } from "velt/test";
+import {
+  Answer,
+  Asked,
+  CodeDocument,
+  Extension,
+  Problem,
+  ProblemKind,
+  switchOn,
+  troubles,
+} from "../src/lib";
+import { extensionLimits } from "../src/plug/health";
+import { Placed, ProblemMarks } from "../src/plug/problem-marks";
+import { Desk } from "./desk";
+
+afterEach(() => {
+  [extensionLimits.named, extensionLimits.off] = [Infinity, Infinity];
+  for (const { id } of troubles.peek()) {
+    switchOn(id);
+  }
+});
+
+function pass(d: Desk, seconds: f64): void {
+  d.time[0] += seconds;
+  for (let i = 0; i < 6; i++) {
+    d.stage.frame();
+  }
+}
+
+/** Says that each "bad" is an error, each "odd" a warning, "note" a note, and "dead" isn't needed. */
+class Checker {
+  asked: Asked[] = [];
+  /** Nobody is answered: the answers wait here. */
+  waits: bool = false;
+  readonly answers: Answer<Problem>[] = [];
+  called: i64 = 0;
+
+  readonly of: Extension;
+
+  constructor(id: string = "checker") {
+    this.of = {
+      id,
+      setup: (host) => host.problems((asked, answer) => {
+        this.asked.push(asked);
+        if (this.waits) {
+          this.answers.push(answer);
+          return () => {
+            this.called += 1;
+          };
+        }
+        answer(checked(host.text.text), false);
+        return null;
+      }),
+    };
+  }
+}
+
+function checked(text: string): Problem[] {
+  const all: Problem[] = [];
+  for (const m of text.matchAll(/bad|odd|note|dead/g)) {
+    const [word, from] = [m[0], m.index as i64];
+    const kind: ProblemKind = word === "bad" ? "error" : word === "odd" ? "warning" : "note";
+    const to = from + (word.length as i64);
+    all.push({ from, to, kind, message: `${word} at ${from}`, unused: word === "dead" });
+  }
+  return all;
+}
+
+/** What the marks are about: the dead, the notes, the odd and the bad ones. */
+function marked(d: Desk): string {
+  const { document, problems } = d.editor;
+  return problems.marks.sets
+    .map((set) => {
+      const all: string[] = [];
+      for (let i: i64 = 0; i < set.count; i++) {
+        all.push(`${set.from(i)}${document.slice(set.from(i), set.to(i))}`);
+      }
+      return all.join(",");
+    })
+    .join("|");
+}
+
+describe("problems", () => {
+  it("are asked for once the text rests, and go with it until then", () => {
+    const c = new Checker();
+    const d = new Desk("a bad one\nand an odd one, note it\ndead", { extensions: [c.of] });
+    pass(d, 0.0);
+    expect(marked(d)).toBe("34dead|26note|17odd|2bad");
+    expect(`${c.asked[0].from} ${c.asked[0].to}`).toBe("0 38");
+    const { said } = d.editor.problems;
+    expect(`${said.errors} ${said.warnings}`).toBe("1 1");
+    d.keys("documentStart 'bad");
+    expect(marked(d)).toBe("37dead|29note|20odd|5bad");
+    pass(d, 0.2);
+    expect(c.asked.length).toBe(1);
+    pass(d, 0.2);
+    expect(c.asked.length).toBe(2);
+    expect(marked(d)).toBe("37dead|29note|20odd|0bad,5bad");
+    // One whose letters are taken out goes at once.
+    const _ = d.document.edit([{ from: 4, to: 9, text: "" }]);
+    expect(marked(d)).toBe("32dead|24note|15odd|0bad");
+    d.stage.dispose();
+  });
+
+  it("are moved along when they come late, and nobody is asked for a tab that isn't shown", () => {
+    const c = new Checker();
+    c.waits = true;
+    const d = new Desk("a bad one", { extensions: [c.of] });
+    pass(d, 0.0);
+    d.keys("documentStart 'so");
+    c.answers[0](checked("a bad one"), true);
+    pass(d, 0.0);
+    expect(marked(d)).toBe("|||4bad");
+    d.editor.leave();
+    expect(c.called).toBe(1);
+    c.answers[0]([], false);
+    pass(d, 1.0);
+    expect(marked(d)).toBe("|||4bad");
+    d.stage.dispose();
+  });
+
+  it("that aren't in the text are left out, and are a fault of who said them", () => {
+    const wrong: Extension = {
+      id: "wrong",
+      setup: (host) => host.problems((_, answer) => {
+        const one = (from: i64, to: i64): Problem => ({ from, to, kind: "error", message: "?" });
+        answer([one(0, 1), one(3, 2), one(-1, 2), one(2, 4), one(3, 3)], false);
+        return null;
+      }),
+    };
+    const d = new Desk("abc", { extensions: [wrong] });
+    pass(d, 0.0);
+    expect(marked(d)).toBe("|||0a,3");
+    for (let i = 0; i < 2; i++) {
+      expect(troubles.peek().length).toBe(0);
+      d.keys("'x");
+      pass(d, 0.4);
+    }
+    expect(troubles.peek()[0]?.why.includes("isn't in the text")).toBe(true);
+    d.stage.dispose();
+  });
+
+  it("are gone through by F8 and round, the worst is said, and what isn't needed is passed by", () => {
+    const [c, other] = [new Checker(), new Checker("other")];
+    const text = "dead odd\nbad note";
+    const d = new Desk(text, { extensions: [c.of, other.of] });
+    d.keys("documentStart");
+    pass(d, 0.0);
+    // Both say the same, and both are kept.
+    expect(d.editor.problems.said.errors).toBe(2);
+    expect(d.editor.problems.here?.message).toBe("dead at 0");
+    const seen: i64[] = [];
+    for (const k of ["f8", "f8", "alt+f8", "f8", "shift+f8", "shift+alt+f8"]) {
+      expect(d.hit(k)).toBe(true);
+      seen.push(d.editor.session.cursors.first.head);
+    }
+    expect(seen.join()).toBe("5,9,13,5,13,9");
+    expect(d.editor.problems.here?.message).toBe("bad at 9");
+    d.stage.dispose();
+    const none = new Desk(text);
+    expect(none.hit("f8")).toBe(false);
+    none.stage.dispose();
+  });
+
+  it("say it for who can't see it", () => {
+    const c = new Checker();
+    const d = new Desk("a bad one", { extensions: [c.of] });
+    d.keys("documentStart");
+    pass(d, 0.0);
+    // (It is said in a real window, where there is one, whichever stage it is of.)
+    const said: string[] = [];
+    const window = new AppWindow({
+      close: () => {},
+      minimize: () => {},
+      setTitle: (_) => {},
+      setAlwaysOnTop: (on) => on,
+      drag: () => {},
+      announce: (text, _) => {
+        said.push(text);
+      },
+    });
+    const other = new Stage(10.0, 10.0, 1.0, () => <view />, window);
+    const _ = d.hit("f8");
+    expect(said.join()).toBe("bad at 2");
+    other.dispose();
+    d.stage.dispose();
+  });
+
+  it("need no picture where nothing is another", () => {
+    const c = new Checker();
+    const d = new Desk("a bad one\nand more", { extensions: [c.of] });
+    pass(d, 0.0);
+    const set = d.editor.problems.marks.sets[3];
+    const { version } = set;
+    d.keys("documentEnd 'x");
+    pass(d, 0.4);
+    expect(c.asked.length).toBe(2);
+    expect(set.version).toBe(version);
+    d.stage.dispose();
+  });
+});
+
+describe("ProblemMarks", () => {
+  it("keep who said what, whatever goes and comes", () => {
+    const m = new ProblemMarks();
+    const one = (key: i64, from: i64, message: string, kind: ProblemKind): Placed =>
+      new Placed(key, { kind, message }, from, from + 2);
+    expect(m.put(1, [one(1, 10, "b", "error"), one(1, 0, "a", "error")])).toBe(true);
+    expect(m.put(2, [one(2, 10, "c", "warning"), one(2, 5, "d", "error")])).toBe(true);
+    expect(m.put(1, [one(1, 0, "a", "error"), one(1, 10, "b", "error")])).toBe(false);
+    expect(m.put(1, [one(1, 0, "a", "error"), one(1, 10, "other", "error")])).toBe(true);
+    expect(`${m.at(11)?.message} ${m.at(6)?.message} ${m.at(1)?.message}`).toBe("other d a");
+    m.follow([
+      {
+        from: 0,
+        to: 3,
+        text: "",
+        start: { line: 0, column: 0 },
+        end: { line: 0, column: 3 },
+        newlines: 0,
+      },
+    ]);
+    expect(`${m.at(8)?.message} ${m.at(3)?.message} ${m.at(0)?.message}`).toBe("other d undefined");
+    expect(m.put(1, [])).toBe(true);
+    expect(`${m.at(8)?.message} ${m.tally(0).errors} ${m.tally(0).warnings}`).toBe("c 1 1");
+  });
+});

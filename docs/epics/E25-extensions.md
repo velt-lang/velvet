@@ -207,8 +207,7 @@ The same shape for all four, so it is written once (`Round`), with its tests: wh
 - An answer is one only while nobody has asked for something newer, but for problems and places, where the last one stays till then.
 - A place outside of the text is left out, and counts as a fault of who gave it.
 
-Errors also come unasked, and for files that nobody has open: `PluginHost.problems` gives a set to put them in,
-`put(uri, version, all)`, by file. The editors show those of their text, moved along as above, and the status bar counts all.
+Errors also come unasked, and for files that nobody has open: `PluginHost.problems()` gives a set to put them in, by file (Problems, below).
 
 ### Something in the text
 
@@ -282,8 +281,47 @@ type Problem = {
 };
 ```
 
-A wave under the letters and a mark at the right edge (`Marks` paints both already), the message in a card, the count in the status bar, and
-commands for the next one and the one before.
+A wave under the letters, for errors and warnings a mark at the right edge, the message in a card, the count in the status bar, and commands
+for the next one and the one before.
+
+`EditorHost.problems(asks)`, for what one text tells:
+
+- Asked for all of it, when it has rested for 0.3 s, once after the setup, and by `again`. A tab that isn't shown asks nobody; one that is
+  shown again asks at once if its text is another than at the last question. The last answer goes with the text until the next one, and a
+  problem whose letters were all taken out goes at once.
+- One may go over several lines. One of no letters (`from` = `to`) is seen as wide as one. One that isn't in the text is left out, and is a fault.
+- Of more than 5,000 the first ones are shown. That is no fault, and all are counted.
+- `unused` has paler letters only: no wave, nothing at the edge, not counted, not gone to.
+- Several may say something of the same letters: all is kept, and the worst is on top.
+
+`PluginHost.problems()`, for what is found in files, open or not:
+
+```ts
+/** One plugin's, from one source: a compiler, or a linter. It goes with the plugin. */
+type FileProblems = {
+  readonly put: (uri: string, version: i64 | null, all: readonly FileProblem[]) => void;
+};
+
+/** As `Problem`, but by `start` and `end`, lines and columns from 0, in place of `from` and `to`: nobody can count in a text that isn't open. */
+type FileProblem = { readonly start: Position; readonly end: Position; /* kind, message, source, code, unused */ };
+```
+
+- A column counts UTF-16 units, as a language server does if nothing else was agreed. Whoever has others turns them round first.
+- `put` takes the place of what the same set had for the file; an empty list takes it away.
+- **`version` is a number**: that text of the open document. It is moved along by what was changed since. More than 200 changes ago, or ahead of
+  the text: nothing is shown until the next one. A document that is opened again goes on with its numbers, so a late answer never fits another
+  text by chance. A server that leaves the number out gets the one it was sent last, from its client.
+- **`null`**: the text on the disk. Settled when it is put: an open document without changes is that text, and it is moved along from there. One
+  with changes that aren't saved shows nothing of it.
+- A place beyond a line's end, or the text's, is at that end and is no fault: the file may be another by now.
+- They hang on the document and not on an editor. So a file in two editors has them once, one in a hidden tab keeps its places, and one that is
+  closed has them still, where they are by then; but not when its changes were thrown away.
+
+The commands are VS Code's: `editor.action.marker.next` (`alt+f8`) and `.prev`, in this text, and round. `f8` does the same until there is one
+for all files, as it is there. Where it goes the message is said to a screen reader too.
+
+In the status bar: "2 errors, 1 warning" of all files, each file once. Pressed it goes to the next one here, or if there is none to the first one of
+another file. Beside it the worst message at the caret, in one line: so who works by keys reads it without a card. **Not there yet:** a list of all.
 
 ### Cards
 
