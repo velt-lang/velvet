@@ -123,8 +123,8 @@ type Followed = {
 // (Each `Change` says by `author` which extension made it; "": the user.)
 
 interface Grip {
-  /** At once, in the call. False: somebody else changed these letters, or it is over. */
-  put(text: string): bool;
+  /** At once, in the call, and what the extension's places about them show then. False: somebody else changed these letters, or it is over. */
+  put(text: string, shows?: { color?: Color; words?: string }): bool;
   /** As it is now. Also when the card goes, or the extension. */
   done(): void;
   /** As it was before: Escape. */
@@ -224,16 +224,18 @@ type InText = {
   readonly color?: Color;
   /** Words: a hint. */
   readonly words?: string;
-  /** For who can't see it, and beside the pointer. */
+  /** What it is, for who can't see it, without its value: that is said after it. */
   readonly label: string;
   /** It was pressed, or the command for it. (With step 3 it can give a card to open.) */
   readonly press?: () => void;
   /**
    * Dragged so far from where the button went down, in widths of a letter and in lines: what its letters are to be. All of one drag is
    * one step for undo, with what other extensions make of it. `was`: its letters when it was taken hold of; they may be others than when
-   * this was answered, so count from those.
+   * this was answered, so count from those. With `color` or `words` it shows those from then on, until the next answer.
    */
-  readonly drag?: (across: f64, down: f64, was: string) => string | null;
+  readonly drag?: (across: f64, down: f64, was: string) => string | { text: string; color?: Color; words?: string } | null;
+  /** What `drag` gave stays: it was let go, or after the commands something else begins. */
+  readonly dropped?: () => void;
 };
 ```
 
@@ -245,16 +247,24 @@ type InText = {
 - `host.kindAt(at)` says what a letter is in: "comment", "string" or "other", which it always is without a grammar, and null while nobody knows: colours come
   after the text, and only for lines in sight. No line is read for it. Who was asked for places and got null is asked again, 0.3 s after such lines
   have their colours.
-- **Nor this:** who can't see it hears nothing of it (`label` is kept for that), as the text is one element for a reader; and a line in
-  which something is shown has no rows and no places of letters for that reader. Both come with step 3, before anything of this is given
-  to others.
+- **Who can't see it** hears "Can be opened" once for a line, when the caret is at something that can; and with "Open", "One More" and "One
+  Less" what it is and its letters as they are now. A line in which something is shown has its rows and letters for a screen reader, without
+  what isn't in the text.
 - **Nor this:** words at the end of a line don't count for how wide the text is, so they may be cut off at the edge.
 - What lies outside of the lines that were asked for is left out. More than 5,000 for one question, and words with a newline or a control
   letter, are a fault.
 - While letters are held, by a drag or a `grip`, all that extensions change is one step. So a grip has to be ended; and letters that are put
   back as they were take with them what others changed meanwhile.
-- **Escape** gives back what was there, with all that others made of it. That counts as the user's, so the extension hears of it.
-- A drag isn't begun where nobody may write, and is over when somebody else writes there.
+- **Escape** gives back what was there, with all that others made of it, and what the place showed. That counts as the user's, so the
+  extension hears of it by the change.
+- `dropped` comes when what was dragged stays: let go, or, after the commands, once the caret is elsewhere or the text has the keyboard no
+  more. Not after Escape, nor when nothing was put there, somebody else wrote there, or nobody may write any more. So who sends each value on
+  knows the last one. It is told after the picture; but in the call before the text is saved (`Editor.settle()`, which the workbench calls),
+  and before its editor is hidden or ends.
+- A drag goes on when the text loses the keyboard: another window came in front, or a panel took it.
+- A drag isn't begun where nobody may write, and is over when somebody else writes there, or nobody may any more.
+- What a place shows (`color`, `words`) is seen with the letters it goes with, not with the next answer: by what `drag` gives, or
+  `grip.put(text, { color })`. It stays until the next answer, and only what the place has is changed: a number gets no swatch.
 - A number in a link that is pressed and not dragged opens the link.
 - It is kept by its place in the document and not by line and column, so that it moves with a letter typed before it. `Lines` asks for
   those of a line when it lays that out; what an input method composes goes among them.

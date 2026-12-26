@@ -1,12 +1,13 @@
 // code (internal): `Handles`, what the pointer and commands do with the places that extensions show in a text.
 
-import { elements } from "velvet-core";
+import { announce, elements } from "velvet-core";
 import { Marks } from "../view/marks";
 import { stuckUnder } from "../view/sticky";
+import { After } from "./after";
 import { Held } from "./grip";
 import { Card } from "./card";
 import { guarded } from "./health";
-import { InText } from "./in-text";
+import { Dragged, InText } from "./in-text";
 import { Found, Places } from "./places";
 
 /** So far (points) the pointer goes before it drags. */
@@ -30,23 +31,36 @@ function canPress(item: InText): bool {
 
 export class Handles {
   readonly #places: Places;
+  readonly #tells: After;
   #drag: Drag | null = null;
+  /** The commands change this one, until something else begins. */
+  #stepped: Found | null = null;
+  /** One of which is to be told that it stays, after the picture or before that by `settle`. */
+  #due: Found | null = null;
+  /** The line of which was said that something in it can be opened; -1: none. */
+  #said: i64 = -1;
+  /** It is looked at after the picture, where the caret is. */
+  #looks: bool = false;
   /** A line under what the pointer would take. */
   readonly #marks: Marks;
-  readonly #stop: () => void;
+  readonly #stops: (() => void)[];
 
-  constructor(places: Places) {
+  constructor(places: Places, tells: After) {
     this.#places = places;
+    this.#tells = tells;
     const { view } = places;
     this.#marks = new Marks({ under: view.colors.text });
-    this.#stop = view.addMarks(this.#marks);
+    this.#stops = [view.addMarks(this.#marks), view.session.onCursors(() => this.#moved())];
   }
 
   end(): void {
     this.drop();
     this.#places.held?.done();
     this.#places.held = null;
-    this.#stop();
+    this.#stepped = null;
+    for (const stop of this.#stops) {
+      stop();
+    }
   }
 
   /** The colours are others now. */
@@ -72,18 +86,25 @@ export class Handles {
     const row = Math.floor((down - heights.top(line)) / type.lineHeight) as i64;
     const { layout } = lines.at(line);
     const { inserts } = layout;
+    const [start, end] = [session.document.startOf(line), session.document.endOf(line)];
+    let n: i64 = 0;
     for (let i: i64 = 0; i < (inserts.length as i64); i++) {
       const { of: item, text } = inserts[i];
-      const [a, b] = [layout.insertPlace(i, 0), layout.insertPlace(i, text.length as i64)];
-      if (item !== undefined && a.row === row && across >= a.x && across < b.x) {
-        return this.#places.found((o) => o === item);
+      if (item === undefined) {
+        continue;
       }
+      const [a, b] = [layout.insertPlace(i, 0), layout.insertPlace(i, text.length as i64)];
+      if (a.row === row && across >= a.x && across < b.x) {
+        // (The layout may have that of an earlier answer: a line isn't laid out again for what looks the same.)
+        const now = this.#places.of(start, end).at(n as f64)?.of;
+        return this.#places.found((o) => o === now);
+      }
+      n += 1;
     }
     if (!main) {
       return null;
     }
-    const start = session.document.startOf(line);
-    for (const s of this.#places.overs(start, session.document.endOf(line))) {
+    for (const s of this.#places.overs(start, end)) {
       const all = layout.stretches(row, s.from - start, s.to - start);
       if (all.some((r) => across >= r.left && across < r.right)) {
         return s;
@@ -94,18 +115,26 @@ export class Handles {
 
   /** The button went down. True: something here takes the pointer until `up`. */
   down(x: f64, y: f64, main: bool): bool {
-    const what = this.#at(x, y, main);
-    if (what === null || (!canPress(what.item) && !this.#canDrag(what.item))) {
+    const under = this.#at(x, y, main);
+    if (under === null || (!canPress(under.item) && !this.#canDrag(under.item))) {
       return false;
     }
     this.drop();
-    this.#places.held?.done();
-    this.#places.held = null;
+    this.rest();
+    const what = this.#still(under);
+    if (what === null) {
+      return false;
+    }
     // (Held from now on, not from the first move: something may be written before it in between.)
     this.#places.held = this.#canDrag(what.item) ? this.#hold(what) : null;
     this.#drag = new Drag(what, x, y);
     this.#places.busy = true;
     return true;
+  }
+
+  /** Where it is now: whoever was told that another one stays may have written before it. */
+  #still({ item }: Found): Found | null {
+    return this.#places.found((o) => o === item);
   }
 
   #canDrag(item: InText): bool {
@@ -131,8 +160,8 @@ export class Handles {
     if (!d.moves) {
       return true;
     }
-    if (held.over || !this.#places.has(id)) {
-      // Somebody else wrote there, or whose it was is gone: nothing is put there any more, so nobody is asked for it.
+    if (held.over || !this.#places.has(id) || this.#places.view.session.readOnly) {
+      // Somebody else wrote there, nobody may any more, or whose it was is gone: nothing is put there, so nobody is asked for it.
       this.drop();
       return true;
     }
@@ -146,7 +175,7 @@ export class Handles {
   /** The button went up. True: letters were pressed that can only be dragged, and weren't, so that it is a press on the text. */
   up(x: f64, y: f64): bool {
     const d = this.#drag;
-    this.drop();
+    this.#letGo();
     if (d === null || d.moves) {
       return false;
     }
@@ -179,6 +208,27 @@ export class Handles {
     this.#places.held?.leave();
     this.drop();
     return true;
+  }
+
+  /** What is dragged stays as it is, and whose it is is told of that. */
+  #letGo(): void {
+    const d = this.#drag;
+    const { held } = this.#places;
+    const stays = held !== null && !held.over && held.changed;
+    this.drop();
+    if (d !== null && stays) {
+      this.#dropped(d.what);
+    }
+  }
+
+  /** What was put there stays. */
+  #dropped({ id, item }: Found): void {
+    const { dropped } = item;
+    const { session } = this.#places.view;
+    if (dropped !== undefined && !session.readOnly && this.#places.has(id)) {
+      session.document.authors.acts();
+      const _ = guarded(id, "dropped", true, dropped);
+    }
   }
 
   /** (The user does this, whatever it brings about.) */
@@ -221,19 +271,22 @@ export class Handles {
   }
 
   /** The letters that are held are what `drag` says. */
-  #put(id: string, drag: () => string | null): void {
-    let text: string | null = null;
+  #put(id: string, drag: () => string | Dragged | null): void {
+    let to: Dragged | null = null;
     // (The user does this, whatever it brings about.)
     this.#places.view.session.document.authors.acts();
     const fine = guarded(id, "drag", true, () => {
-      text = drag();
-      if (/[\r\n]/.test(text ?? "")) {
+      const said = drag();
+      to = typeof said === "string" ? { text: said } : said;
+      if (/[\r\n]/.test(to?.text ?? "")) {
         throw new Error("a place is in one line");
       }
     });
-    const to = text as string | null;
-    if (fine && to !== null) {
-      const _ = this.#places.held?.put(to);
+    const all = to as Dragged | null;
+    if (fine && all !== null) {
+      const { color, text, words } = all;
+      const plain = color === undefined && words === undefined;
+      const _ = this.#places.held?.grip.put(text, plain ? undefined : { color, words });
     }
   }
 
@@ -249,25 +302,119 @@ export class Handles {
 
   /** As if it were dragged by the width of `by` letters. Steps after each other are one for undo. */
   step(by: i64): bool {
-    const what = this.#places.atCaret((i) => this.#canDrag(i));
-    const drag = what?.item.drag;
-    if (what === null || drag === undefined || this.#drag !== null) {
+    const found = this.#places.atCaret((i) => this.#canDrag(i));
+    if (found === null || this.#drag !== null) {
       return false;
     }
     let held = this.#places.held;
-    if (held === null || held.over || held.from !== what.from || held.to !== what.to) {
-      held?.done();
+    const goesOn =
+      held !== null && !held.over && held.from === found.from && held.to === found.to;
+    if (!goesOn) {
+      this.rest();
+    }
+    const what = this.#still(found);
+    const drag = what?.item.drag;
+    if (what === null || drag === undefined) {
+      return false;
+    }
+    if (held === null || !goesOn) {
       held = this.#hold(what, true);
       this.#places.held = held;
     }
+    this.#stepped = what;
     const { was } = what;
     this.#put(what.id, () => drag(by as f64, 0.0, was));
     this.#places.view.reveal();
+    this.#say(what.item.label, held.from, held.to);
     return true;
+  }
+
+  /** What it is, and its letters now: who can't see it hears what became of it. */
+  #say(label: string, from: i64, to: i64): void {
+    announce(`${label}: ${this.#places.view.session.document.slice(from, to)}`);
+  }
+
+  /** What the commands changed stays as it is: something else begins. (What the pointer has goes on.) */
+  rest(): void {
+    const isDragged = this.#drag !== null;
+    if (isDragged) {
+      return;
+    }
+    const what = this.#stepped;
+    const { held } = this.#places;
+    this.#stepped = null;
+    this.#places.held = null;
+    if (held === null) {
+      return;
+    }
+    const stays = !held.over && held.changed;
+    held.done();
+    if (what !== null && stays) {
+      // (Not between a letter and its picture.)
+      this.#told();
+      this.#due = what;
+      this.#tells.soon(() => this.#told());
+    }
+  }
+
+  #told(): void {
+    const what = this.#due;
+    this.#due = null;
+    if (what !== null) {
+      this.#dropped(what);
+    }
+  }
+
+  /** The same, and it is told in the call: the text is to be saved. */
+  settle(): void {
+    this.rest();
+    this.#told();
+  }
+
+  /** It isn't shown any more, or ends: that is so for what the pointer has, too. */
+  hide(): void {
+    this.#letGo();
+    this.settle();
   }
 
   open(): bool {
     const what = this.#places.atCaret(canPress);
-    return what !== null && this.#press(what.id, what.item);
+    if (what === null) {
+      return false;
+    }
+    this.#say(what.item.label, what.from, what.to);
+    return this.#press(what.id, what.item);
+  }
+
+  /** The caret is elsewhere, or the text around it is another. */
+  #moved(): void {
+    if (this.#looks || this.#places.empty) {
+      return;
+    }
+    // (By then all have heard of a change: the caret has gone with it before what is held does.)
+    this.#looks = true;
+    this.#tells.soon(() => {
+      this.#looks = false;
+      const { held, view } = this.#places;
+      const { head } = view.session.cursors.first;
+      if (this.#stepped !== null && (held === null || head < held.from || head > held.to)) {
+        this.settle();
+      }
+      this.#tell();
+    });
+  }
+
+  /** Says once for a line that something at the caret can be opened. */
+  #tell(): void {
+    const { focused, session } = this.#places.view;
+    const line = session.document.lineAt(session.cursors.first.head);
+    if (line === this.#said) {
+      return;
+    }
+    this.#said = -1;
+    if (focused && this.canOpen) {
+      this.#said = line;
+      announce("Can be opened");
+    }
   }
 }
