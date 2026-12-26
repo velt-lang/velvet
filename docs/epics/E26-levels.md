@@ -409,8 +409,8 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
       hangs on it take a new place by `change`; else they go and come again. So a kind whose `change` can't take a place says false for one.
     - A `turn` or `scale` that isn't said is what it was, the same number by what it hangs on then. With `stands` the height counts from the ground there; a shipped level needs the game's
       `ground` for that, as its own things have their heights in the file.
-    - **False, and told why,** for land, for what is sown or has something sown on it, for what is gone, for a place that is none, and for what
-      would hang on itself. Of a shipped level only what is near is known: what lies far away can be carried when it was carried before.
+    - **False, and told why,** for land, for what is sown or has something sown on it, for what is gone, for a place that is none, for what
+      would hang on itself or as the 65th in a row, on land that stands once for all cells (a `many` with `swap`), and where the book has no room for it. Of a shipped level only what is near is known: what lies far away can be carried when it was carried before.
     - What hangs on a thing that is removed stands nowhere, keeps its entry, and is there again when that thing is given back.
     - Each that hangs on nothing that was carried is a cell of its own, with all that hangs on it, so it comes and goes as the level's cells
       do. What hangs on a thing of the level comes after that one's cell and goes before it.
@@ -491,8 +491,10 @@ Games are saved with it, so these words stay what they are:
   thing that waits for what it needs, what stands there meanwhile, a cell that couldn't be read: their entries stay to the letter.
 - **What `keep` gives** is compared as the line's value is read, so nothing counts as changed that isn't. A number without end can't be
   written: that is told, and the old value stays.
-- **A damaged book:** a place that is none counts as if it weren't there, so the thing is where the level says; things that hang on each other in a
-  ring, or on what nobody knows, stand nowhere. No more than 100,000 cells come of what was carried (`BookLimits.carried`).
+- **A damaged book, or a stranger's:** a place that is none counts as if it weren't there, so the thing is where the level says; things that hang on each other in a
+  ring, on what nobody knows, or more than 64 in a row, stand nowhere. No more than 100,000 cells come of what was carried (`BookLimits.carried`):
+  what is beyond that comes when there is room.
+- **`own` in a book of a newer program** isn't used and stays as it is; the thing has what the level says, and comes with the kind's defaults where no line is at hand.
 - **Growth:** `left` alone is kept for 100,000 things, those seen last. The others are as if nobody had ever been there: a bush that
   forgets is better than a game that can't be saved.
 - **The clock** is the game's and goes on over saves. One that has gone backwards gives 0, no negative time, and one that says no number says 0.
