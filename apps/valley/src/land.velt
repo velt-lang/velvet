@@ -1,0 +1,151 @@
+// valley (internal): `Land`, the ground as triangles of a metre: the one thing that is drawn, that carries bodies, and that says where
+// something stands. A height between two corners is that of the triangle, so nobody floats and nobody sinks.
+
+import { Geometry, GeometryData, Vec3, vec3 } from "velvet-scene3d";
+import { Shape } from "velvet-physics";
+import { heightOf, REACH, soft, streamAt, toPool, toStream, toWay } from "./shape";
+import { Under } from "./under";
+
+/** Metres from corner to corner, and triangles' corners along a side of the land. */
+const STEP: f64 = 1.0;
+const SIDE: i64 = (REACH * 2.0 / STEP) as i64 + 1;
+/** Metres along a tile's side. */
+export const TILE: i64 = 64;
+/** How far the edge of a tile hangs down, so that no light shows between one that is coarse and one that is fine. */
+const SKIRT: f64 = 1.5;
+
+/** A tile's place: its middle. */
+export type Tile = { readonly x: f64; readonly z: f64; readonly column: i64; readonly row: i64 };
+
+export class Land {
+  readonly #heights: f32[] = [];
+
+  constructor() {
+    for (let j: i64 = 0; j < SIDE; j++) {
+      for (let i: i64 = 0; i < SIDE; i++) {
+        this.#heights.push(heightOf((i as f64) * STEP - REACH, (j as f64) * STEP - REACH) as f32);
+      }
+    }
+  }
+
+  #corner(i: i64, j: i64): f64 {
+    const [a, b] = [i < 0 ? 0 : i < SIDE ? i : SIDE - 1, j < 0 ? 0 : j < SIDE ? j : SIDE - 1];
+    return this.#heights[b * SIDE + a] as f64;
+  }
+
+  /** How high the ground is at a place. Past the land's edge it goes on as it was there. */
+  at(x: f64, z: f64): f64 {
+    const most = (SIDE - 1) as f64;
+    const u = Math.min(Math.max((x + REACH) / STEP, 0.0), most);
+    const v = Math.min(Math.max((z + REACH) / STEP, 0.0), most);
+    const [i, j] = [
+      Math.min(Math.floor(u), most - 1.0) as i64,
+      Math.min(Math.floor(v), most - 1.0) as i64,
+    ];
+    const [s, t] = [u - (i as f64), v - (j as f64)];
+    // As `Shape.heightField` has them: a cell is cut from its lower right to its upper left.
+    if (s + t <= 1.0) {
+      const a = this.#corner(i, j);
+      return a + (this.#corner(i + 1, j) - a) * s + (this.#corner(i, j + 1) - a) * t;
+    }
+    const c = this.#corner(i + 1, j + 1);
+    return c + (this.#corner(i, j + 1) - c) * (1.0 - s) + (this.#corner(i + 1, j) - c) * (1.0 - t);
+  }
+
+  /** Where the ground faces, over two metres. */
+  up(x: f64, z: f64): Vec3 {
+    return vec3(
+      this.at(x - 1.0, z) - this.at(x + 1.0, z),
+      2.0,
+      this.at(x, z - 1.0) - this.at(x, z + 1.0),
+    ).normalized();
+  }
+
+  tiles(): Tile[] {
+    const count = (SIDE - 1) / TILE;
+    const all: Tile[] = [];
+    for (let row: i64 = 0; row < count; row++) {
+      for (let column: i64 = 0; column < count; column++) {
+        const middle = (n: i64): f64 => ((n * TILE + TILE / 2) as f64) * STEP - REACH;
+        all.push({ x: middle(column), z: middle(row), column, row });
+      }
+    }
+    return all;
+  }
+
+  /** A tile for bodies: its middle is at (0, 0). */
+  solid(tile: Tile): Shape {
+    const heights: f32[] = [];
+    for (let j: i64 = 0; j <= TILE; j++) {
+      for (let i: i64 = 0; i <= TILE; i++) {
+        heights.push(this.#corner(tile.column * TILE + i, tile.row * TILE + j) as f32);
+      }
+    }
+    const width = (TILE as f64) * STEP;
+    return Shape.heightField({ columns: TILE + 1, rows: TILE + 1, heights, width, depth: width });
+  }
+
+  /** A tile to look at, its middle at (0, 0), with a corner every `each` metres. `under`: what fell on it. */
+  seen(tile: Tile, each: i64 = 1, under: Under | null = null): Geometry {
+    const data = {
+      positions: [] as f32[],
+      normals: [] as f32[],
+      uvs: [] as f32[],
+      colors: [] as f32[],
+      indices: [] as u32[],
+    };
+    const n = TILE / each;
+    const put = (i: i64, j: i64, down: f64): void => {
+      const [a, b] = [tile.column * TILE + i * each, tile.row * TILE + j * each];
+      const [x, z] = [(a as f64) * STEP - REACH, (b as f64) * STEP - REACH];
+      const up = this.up(x, z);
+      data.positions.push(
+        (x - tile.x) as f32,
+        (this.#corner(a, b) - down) as f32,
+        (z - tile.z) as f32,
+      );
+      data.normals.push(up.x as f32, up.y as f32, up.z as f32);
+      data.uvs.push(0.0, 0.0);
+      data.colors.push(...marks(x, z, this.#corner(a, b)), under?.at(x, z) ?? 0.0);
+    };
+    for (let j: i64 = 0; j <= n; j++) {
+      for (let i: i64 = 0; i <= n; i++) {
+        put(i, j, 0.0);
+      }
+    }
+    const at = (i: i64, j: i64): u32 => (j * (n + 1) + i) as u32;
+    for (let j: i64 = 0; j < n; j++) {
+      for (let i: i64 = 0; i < n; i++) {
+        data.indices.push(at(i, j), at(i, j + 1), at(i + 1, j));
+        data.indices.push(at(i + 1, j + 1), at(i + 1, j), at(i, j + 1));
+      }
+    }
+    // The skirt, all around: each piece of the edge once more, lower.
+    const edge = (from: (k: i64) => [i64, i64]): void => {
+      for (let k: i64 = 0; k < n; k++) {
+        const [a, b] = [from(k), from(k + 1)];
+        const first = (data.positions.length as i64) / 3;
+        put(a[0], a[1], SKIRT);
+        put(b[0], b[1], SKIRT);
+        const [p, q] = [at(a[0], a[1]), at(b[0], b[1])];
+        data.indices.push(p, q, first as u32, q, (first + 1) as u32, first as u32);
+      }
+    };
+    edge((k) => [n - k, 0]);
+    edge((k) => [k, n]);
+    edge((k) => [0, k]);
+    edge((k) => [n, n - k]);
+    return new Geometry(data as GeometryData);
+  }
+}
+
+/** What the ground's shader is told of a place: how damp it is, how trodden, and how near the water's height. */
+function marks(x: f64, z: f64, high: f64): f32[] {
+  const water = Math.min(toStream(x, z), Math.max(toPool(x, z), 0.0));
+  const damp = 1.0 - soft(1.0, 13.0, water);
+  const trodden = 1.0 - soft(0.2, 1.7, toWay(x, z));
+  // (Beside the stream it is that one's water, elsewhere the pool's.)
+  const above = toStream(x, z) < 7.0 && toPool(x, z) > 2.0 ? high - streamAt(x, z) : high;
+  const wet = 1.0 - Math.min(Math.max(above / 0.6, 0.0), 1.0);
+  return [damp as f32, trodden as f32, wet as f32];
+}

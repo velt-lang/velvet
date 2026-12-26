@@ -1,0 +1,164 @@
+// valley: `show`, the walk in a window.
+
+import { Part, StatsOverlay } from "velvet-devtools";
+import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
+import { Loop } from "velvet-game";
+import { App, Event, Key, Window } from "velvet-platform";
+import { Renderer, vec3 } from "velvet-scene3d";
+import { Mixer } from "velvet-sound";
+import { Curtain } from "./curtain";
+import { Ears } from "./ears";
+import { eyeOf } from "./eye";
+import { Journal } from "./journal";
+import { Land } from "./land";
+import { Scene } from "./scene";
+import { Walk } from "./walk";
+
+export type ShowOptions = {
+  width?: f64;
+  height?: f64;
+  visible?: bool;
+  /** Draws into a texture and not into the window, which may then be hidden: for tests. */
+  offscreen?: bool;
+  /** Without what grows and without rocks: for tests. */
+  bare?: bool;
+  /** The file in which it is kept where one is; without it each start begins in the wood. */
+  journal?: string | null;
+  /** With no sound: for tests. */
+  silent?: bool;
+  /** What of the valley is there now. */
+  told?: (what: string) => void;
+  /** After each picture. */
+  shown?: (win: Window, walk: Walk) => void;
+};
+
+/** Opens a window with the valley in it, until it is closed. */
+export async function show(app: App, options: ShowOptions = {}): Promise<void> {
+  const win = app.openWindow({
+    title: "Valley",
+    width: options.width ?? 1440.0,
+    height: options.height ?? 900.0,
+    minWidth: 320.0,
+    minHeight: 200.0,
+    visible: options.visible ?? true,
+  });
+  app.useGamepads();
+  const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
+  const surface = options.offscreen === true ? null : new Surface(win.surfaceHandle);
+  const told = options.told ?? ((_) => {});
+  // (Pictures are asked for while it loads.)
+  const beat = setInterval(() => win.requestFrame(), 16);
+  const curtain = new Curtain();
+  // How much of the time what is done took, at a first start. The window is asked for its events between two pieces of work.
+  const done = async (part: f64, what: string): Promise<void> => {
+    if (surface !== null) {
+      const [width, height] = [pixels(win.width), pixels(win.height)];
+      surface.configure(width, height);
+      const target = surface.acquire();
+      if (target !== null) {
+        curtain.paint(target, width, height, part);
+        surface.present();
+      }
+    }
+    if (what !== "") {
+      told(what);
+    }
+    await sleep(0);
+  };
+  await done(0.0, "");
+  const land = new Land();
+  await done(0.08, "the land");
+  const scene = new Scene(land, options.bare ?? false);
+  await done(0.2, "what grows on it");
+  const walk = new Walk(scene.land, scene.stones, scene.wood);
+  const journal = new Journal(options.journal ?? null);
+  const _ = await journal.open(walk, scene.lantern);
+  await done(0.25, "what is solid");
+  // (Heard as soon as one sees something: until then the mixer has no device.)
+  const mixer = new Mixer();
+  const ears = new Ears(mixer, scene.under, (x, z) => land.at(x, z));
+  await done(0.3, "what one hears");
+  const renderer = new Renderer();
+  const camera = eyeOf(walk.seen);
+  await scene.rocks({ told: (part) => done(0.3 + 0.35 * part, "") });
+  told("the rocks");
+  await scene.ready(camera.position);
+  await done(0.75, "the wood");
+  await renderer.prepare(scene.world, camera);
+  await done(1.0, "the shaders");
+  curtain.dispose();
+  clearInterval(beat);
+  const stats = new StatsOverlay({ world: () => renderer.stats, redraw: () => win.requestFrame() });
+  const shown = options.shown ?? ((_, _w) => {});
+  let own: Texture | null = null;
+  const loop = new Loop({
+    step: (dt, _loop) => {
+      walk.step(dt);
+      ears.hear(walk);
+      journal.step(dt, walk, scene.lantern);
+      if (walk.input.pressed("use")) {
+        scene.lantern.use(walk.seen);
+      }
+    },
+    draw: (t, seconds) => {
+      try {
+        const [width, height] = [pixels(win.width), pixels(win.height)];
+        surface?.configure(width, height);
+        if (surface === null && own === null) {
+          own = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+        }
+        const target = surface === null ? own : surface.acquire();
+        if (target === null) {
+          return false;
+        }
+        const pose = walk.draw(t, seconds);
+        camera.position = pose.position;
+        camera.rotation = pose.rotation;
+        ears.draw(pose.position, pose.rotation.rotate(vec3(0.0, 0.0, -1.0)));
+        stats.part(Part.World);
+        scene.lantern.draw(pose, seconds);
+        scene.draw(pose.position, seconds);
+        renderer.render(scene.world, camera, target);
+        stats.draw(target, win.scale);
+        surface?.present();
+        stats.end(true);
+        shown(win, walk);
+        return true;
+      } catch (e) {
+        if (!(e instanceof DeviceLostError)) {
+          throw e;
+        }
+        // All that is drawn with makes itself again.
+        reopenGpu();
+        own = null;
+        return false;
+      }
+    },
+  });
+  const event = (e: Event): void => {
+    if (stats.event(e)) {
+      return;
+    }
+    walk.input.feed(e);
+    if (e.kind === "mouseButton" && e.pressed && !win.pointerLocked && win.focused) {
+      win.lockPointer(true);
+    }
+    if (e.kind === "key" && e.pressed && e.key === Key.Escape) {
+      win.lockPointer(false);
+    }
+  };
+  mixer.start({ silent: options.silent ?? false });
+  try {
+    await loop.run(win, event);
+  } finally {
+    await journal.save(walk, scene.lantern);
+    ears.dispose();
+    mixer.stop();
+    stats.dispose();
+    renderer.dispose();
+    scene.dispose();
+    own?.dispose();
+    surface?.dispose();
+    win.close();
+  }
+}
