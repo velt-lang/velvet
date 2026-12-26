@@ -15,6 +15,8 @@ import { Round } from "./round";
 
 /** No more are taken of one answer. (No fault: a language server gives what it has.) */
 const MOST: i64 = 5000;
+/** At more carets than this nobody is asked: each letter would move all places by each of them. */
+const CARETS: i64 = 20;
 /** So many are gone through before the letter's picture; more of them after it. */
 export const offerLimits: { atOnce: i64 } = { atOnce: 1000 };
 
@@ -24,11 +26,15 @@ class Teller {
   readonly signs: string;
   readonly strings: bool;
   items: readonly Offer[] = [];
-  /** What each takes the place of, as the text is now. */
+  /** Where what each takes the place of begins, as the text is now, and how far behind the caret it goes. */
   from: i64[] = [];
-  to: i64[] = [];
+  behind: i64[] = [];
   /** The `also` of each, moved along. */
   also: (readonly Edit[])[] = [];
+  /** Some have one. */
+  hasAlso: bool = false;
+  /** It was asked about this word. */
+  asked: bool = false;
   /** Its answer is good for the letters of then only. */
   passing: bool = false;
 
@@ -41,8 +47,9 @@ class Teller {
   forget(): void {
     this.items = [];
     this.from = [];
-    this.to = [];
+    this.behind = [];
     this.also = [];
+    this.hasAlso = false;
     this.passing = false;
   }
 }
@@ -78,8 +85,8 @@ export class Offered {
   }
 }
 
-/** One edit, or a snippet, at each caret. */
-export type Puts = (text: string, snippet: bool, before: i64, after: i64) => bool;
+/** One edit, or a snippet, at each caret. `word`: so many letters before it are the word that is being typed. */
+export type Puts = (text: string, snippet: bool, before: i64, after: i64, word: i64) => bool;
 
 export class Offers {
   readonly list: Signal<Offered | null> = signal<Offered | null>(null);
@@ -92,6 +99,10 @@ export class Offers {
   #adds: i64 = 0;
   /** Where the word begins that was asked about; -1: nothing was. */
   #from: i64 = -1;
+  /** Where the caret was when that was looked at last. */
+  #head: i64 = -1;
+  /** A sign had them asked: with the first letter after it come those who didn't name it. */
+  #sign: bool = false;
   /** Why they are asked after the picture; "": they aren't. */
   #due: "" | "word" | "sign" | "key" | "passing" = "";
   /** The user went to another row than the first. */
@@ -103,6 +114,8 @@ export class Offers {
   /** The text's version when it was heard of last, and whether the caret was elsewhere before that. */
   #version: i64 = 0;
   #early: bool = false;
+  /** The text was changed since the caret was looked at. */
+  #changed: bool = false;
   /** A letter was typed with the last change. */
   #typed: bool = false;
   readonly #stops: (() => void)[];
@@ -165,8 +178,9 @@ export class Offers {
 
   #follow({ deltas, version }: Change): void {
     this.#typed = this.#view.session.typing;
+    this.#changed = true;
     this.#version = version;
-    if (this.#from >= 0) {
+    if (this.#from >= 0 && !this.#isInWord(deltas)) {
       this.#along(deltas);
     }
     if (this.#early) {
@@ -175,14 +189,26 @@ export class Offers {
     }
   }
 
+  /** Only the letters of the word before the caret are others: no place moves by that but the caret, and edits that are behind it. */
+  #isInWord(deltas: readonly Delta[]): bool {
+    return deltas.length === 1 &&
+      deltas[0].from >= this.#from &&
+      deltas[0].to <= this.#head &&
+      (this.#typed || deltas[0].from > this.#from || deltas[0].text === "") &&
+      !this.#tellers.some((t) => t.hasAlso);
+  }
+
   #along(deltas: readonly Delta[]): void {
     const was = this.#from;
     // (What is typed where the word begins is of it; what somebody else puts there is before it.)
     this.#from = moved(was, deltas, !this.#typed);
+    const old = this.#head;
+    this.#head = moved(old, deltas, true);
     for (const t of this.#tellers) {
       for (let i: i64 = 0; i < (t.items.length as i64); i++) {
         t.from[i] = t.from[i] === was ? this.#from : moved(t.from[i], deltas, false);
-        t.to[i] = moved(t.to[i], deltas, true);
+        const { behind } = t;
+        behind[i] = behind[i] === 0 ? 0 : least(moved(old + behind[i], deltas, true) - this.#head);
         if (t.also[i].length > 0) {
           t.also[i] = t.also[i].map(
             ({ from, text, to }) => ({ from: moved(from, deltas, false), to: moved(to, deltas, false), text }),
@@ -199,7 +225,8 @@ export class Offers {
       this.#early = true;
       return;
     }
-    const typed = this.#typed;
+    const [changed, typed] = [this.#changed, this.#typed];
+    this.#changed = false;
     this.#typed = false;
     if (this.#busy || this.#tellers.length === 0) {
       return;
@@ -207,15 +234,46 @@ export class Offers {
     const { cursors } = this.#view.session;
     const { head } = cursors.first;
     if (this.#from >= 0) {
-      if (cursors.empty && head >= this.#from && this.#wordAt(head) === this.#from) {
+      const goesOn = cursors.empty &&
+        (cursors.all.length as i64) <= CARETS &&
+        head >= this.#from &&
+        this.#wordAt(head) === this.#from &&
+        this.#isAlike(head - this.#from);
+      if (goesOn) {
+        if (!changed) {
+          this.#went(head - this.#head);
+        }
+        this.#head = head;
         this.#goOn();
         return;
       }
       this.close();
     }
-    if (typed && cursors.empty) {
+    if (typed && cursors.empty && (cursors.all.length as i64) <= CARETS) {
       this.#begin(head);
     }
+  }
+
+  /** The caret went so far through its word: the places stay where they are. */
+  #went(by: i64): void {
+    for (const { behind } of this.#tellers) {
+      for (let i: i64 = 0; i < (behind.length as i64); i++) {
+        behind[i] = least(behind[i] - by);
+      }
+    }
+  }
+
+  /** The word before each caret is the same, of `n` letters: for others nothing could be put in at each. */
+  #isAlike(n: i64): bool {
+    const { all, first, single } = this.#view.session.cursors;
+    const { head } = first;
+    const letters = single ? "" : this.#document.slice(head - n, head);
+    return single ||
+      all.every(
+        (c) => c.head >= n &&
+          this.#document.slice(c.head - n, c.head) === letters &&
+          this.#wordAt(c.head) === c.head - n,
+      );
   }
 
   /** Where the word before `at` begins; `at`: there is none. */
@@ -239,9 +297,14 @@ export class Offers {
     }
   }
 
+  /** After the sign a word has begun: those who weren't asked for that are now. */
+  #rest(): bool {
+    return this.#sign && this.#head > this.#from && !/\d/.test(this.#document.slice(this.#from, this.#from + 1));
+  }
+
   /** More of the word, or less. */
   #goOn(): void {
-    if (this.#due === "" && this.#tellers.some((t) => t.passing)) {
+    if (this.#due === "" && (this.#rest() || this.#tellers.some((t) => t.passing))) {
       this.#ask(this.#from, "passing");
     }
     this.#stale = this.list.peek() !== null || this.#tellers.some((t) => t.items.length > 0);
@@ -267,7 +330,7 @@ export class Offers {
   ask(): void {
     this.close();
     const { cursors, readOnly } = this.#view.session;
-    if (this.#tellers.length > 0 && cursors.empty && !readOnly) {
+    if (this.#tellers.length > 0 && cursors.empty && !readOnly && (cursors.all.length as i64) <= CARETS) {
       this.#ask(this.#wordAt(cursors.first.head), "key");
     }
   }
@@ -275,6 +338,7 @@ export class Offers {
   /** After the picture, for the letters that are there by then. */
   #ask(from: i64, why: "word" | "sign" | "key" | "passing"): void {
     this.#from = from;
+    this.#head = this.#view.session.cursors.first.head;
     const waits = this.#due !== "";
     this.#due = why;
     if (!waits) {
@@ -290,40 +354,45 @@ export class Offers {
     }
     const { document, cursors } = this.#view.session;
     const { head } = cursors.first;
-    if (why === "passing") {
-      for (const t of this.#tellers.filter((o) => o.passing)) {
-        t.passing = false;
-        this.#round.askOne(t.key, this.#from, head);
-      }
+    if (this.#view.composing !== null) {
+      // (An input method has a list of its own there. What it writes in the end may begin a word.)
+      this.close();
       return;
     }
-    // (For letters that not all carets have, nothing could be put in at each.)
-    const letters = document.slice(this.#from, head);
-    const n = head - this.#from;
-    const same = cursors.all.every(
-      (c) => c.head >= n && document.slice(c.head - n, c.head) === letters && this.#wordAt(c.head) === c.head - n,
-    );
+    const rest = this.#rest();
+    this.#sign = why === "sign" || (this.#sign && !rest);
     const kind = this.#from > 0 || head > 0 ? this.#view.lines.paints?.inside(head > 0 ? head - 1 : 0) ?? null : null;
-    if (!same || (why !== "key" && kind === "comment")) {
+    if (!this.#isAlike(head - this.#from) || (why !== "key" && kind === "comment")) {
       this.close();
       return;
     }
-    const sign = head > 0 ? document.slice(head - 1, head) : "";
-    const asked = this.#tellers.filter(
-      (t) => why === "key" || (why === "sign" ? t.signs.includes(sign) : kind !== "string" || t.strings),
-    );
-    if (asked.length === 0) {
-      this.close();
-      return;
-    }
+    const sign = this.#from > 0 ? document.slice(this.#from - 1, this.#from) : "";
+    const isWord = (t: Teller): bool => kind !== "string" || t.strings;
+    const asked = this.#tellers.filter((t) => {
+      if (why === "passing") {
+        return t.passing || (rest && !t.asked && isWord(t));
+      }
+      return why === "key" || (why === "sign" ? t.signs.includes(sign) : isWord(t));
+    });
     for (const t of asked) {
+      [t.asked, t.passing] = [true, false];
       this.#round.askOne(t.key, this.#from, head);
+    }
+    if (!this.#tellers.some((t) => t.asked)) {
+      this.close();
+    } else if (this.#rest()) {
+      // (The letter came before the sign's question.)
+      this.#ask(this.#from, "passing");
     }
   }
 
   /** The caret was scrolled out of sight, or it isn't. */
   #seen(): void {
     if (this.list.peek() === null) {
+      return;
+    }
+    if (this.#view.composing !== null) {
+      this.close();
       return;
     }
     const { scrolled, seen, session, upstream } = this.#view;
@@ -336,11 +405,14 @@ export class Offers {
   /** Nothing is open or asked any more, until another word begins, or somebody asks. */
   close(): void {
     this.#from = -1;
+    this.#head = -1;
     this.#due = "";
+    this.#sign = false;
     [this.#picked, this.#stale] = [false, false];
     this.#round.callOff();
     for (const t of this.#tellers) {
       t.forget();
+      t.asked = false;
     }
     if (this.list.peek() !== null) {
       this.list.value = null;
@@ -372,9 +444,11 @@ export class Offers {
         continue;
       }
       let also: readonly Edit[] = o.also ?? [];
-      if (also.some((e) => e.to >= from && e.from <= to)) {
+      // (Without a letter there it would be open which of the two goes first.)
+      const isIn = (e: Edit): bool => e.from <= to && (e.to > from || (e.to === from && from === to));
+      if (also.some(isIn)) {
         wrong = "an offer with an edit at its own place";
-        also = also.filter((e) => e.to < from || e.from > to);
+        also = also.filter((e) => !isIn(e));
       }
       for (const { deltas } of changes) {
         [from, to] = [moved(from, deltas, false), moved(to, deltas, true)];
@@ -384,8 +458,9 @@ export class Offers {
       }
       items.push(o);
       teller.from.push(isWord ? this.#from : from);
-      teller.to.push(to);
+      teller.behind.push(least(to - this.#head));
       teller.also.push(also);
+      teller.hasAlso = teller.hasAlso || also.length > 0;
     }
     teller.items = items;
     this.#refresh(true);
@@ -437,10 +512,14 @@ export class Offers {
 
   #show(rows: readonly Row[], late: bool): void {
     const was = this.list.peek();
-    const old = was === null ? null : was.rows[was.chosen].offer;
+    const old = was === null ? null : was.rows[was.chosen];
     let chosen: i64 = -1;
     if (was !== null && (late || this.#picked)) {
-      chosen = rows.findIndex((r) => r.offer === old) as i64;
+      chosen = rows.findIndex((r) => r.offer === old?.offer) as i64;
+      if (chosen < 0 && old !== null) {
+        // (Who answers anew mostly makes all of them anew.)
+        chosen = rows.findIndex((r) => isSame(r, old)) as i64;
+      }
     }
     const stays = chosen >= 0;
     if (!stays) {
@@ -480,6 +559,11 @@ export class Offers {
     return l === null ? null : l.rows[l.chosen];
   }
 
+  /** Something is asked, and nothing is shown: it may come yet. */
+  get waits(): bool {
+    return this.#from >= 0 && this.list.peek() === null;
+  }
+
   /** The chosen one would change something: it isn't just what stands there. */
   get changes(): bool {
     const r = this.#now();
@@ -487,7 +571,8 @@ export class Offers {
       return false;
     }
     const { offer, teller, index } = r;
-    const there = this.#view.session.document.slice(teller.from[index], teller.to[index]);
+    const { document, cursors } = this.#view.session;
+    const there = document.slice(teller.from[index], cursors.first.head + teller.behind[index]);
     return (offer.snippet ?? false) || teller.also[index].length > 0 || (offer.text ?? offer.label) !== there;
   }
 
@@ -498,9 +583,10 @@ export class Offers {
       return;
     }
     const { offer, teller, index } = r;
-    const [from, to, also] = [teller.from[index], teller.to[index], teller.also[index]];
+    const [from, behind, also] = [teller.from[index], teller.behind[index], teller.also[index]];
     const [document, session] = [this.#document, this.#view.session];
     const { head } = session.cursors.first;
+    const word = head - this.#from;
     this.close();
     this.#busy = true;
     let done = false;
@@ -510,7 +596,7 @@ export class Offers {
         if (also.length > 0) {
           const _ = session.edit(also);
         }
-        done = puts(offer.text ?? offer.label, offer.snippet ?? false, head - from, to - head);
+        done = puts(offer.text ?? offer.label, offer.snippet ?? false, head - from, behind, word);
       });
     } finally {
       this.#busy = false;
@@ -531,6 +617,17 @@ export class Offers {
 
 /** A word isn't looked for further back than this. */
 const LONG: i64 = 1000;
+
+/** It says the same, from the same extension. */
+function isSame(a: Row, b: Row): bool {
+  const [x, y] = [a.offer, b.offer];
+  return a.teller === b.teller && x.label === y.label && x.detail === y.detail && x.text === y.text;
+}
+
+/** 0 for what is below that: the end of a place is never before the caret. */
+function least(n: i64): i64 {
+  return n > 0 ? n : 0;
+}
 
 /** By how well they fit, then as their extensions stand, and then as those say. */
 function order(a: Row, b: Row): f64 {

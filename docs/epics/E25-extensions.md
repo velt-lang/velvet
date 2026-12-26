@@ -411,10 +411,11 @@ readonly offers: (asks: (asked: Asked, answer: OfferAnswer) => (() => void) | nu
 caret. Always after the letter's picture.
 
 - With the first letter of a word: all. In a string only who says `strings`, in a comment nobody. A word that begins with a digit asks nobody.
-- After a sign: who named it in `signs`, wherever it stands but in a comment.
+- After a sign: who named it in `signs`, wherever it stands but in a comment. With the first letter of the word after it all others, too; the
+  rows that are there stay.
 - By the key (`ctrl+space`, and `mod+i`, on a Mac also `alt+escape`, as the first one mostly changes the keyboard's language there): all.
-- Never by what is deleted, pasted or undone, by somebody else's change, in a text that is read only, or at several carets that don't all
-  have the same letters before them.
+- Never by what is deleted, pasted or undone, by somebody else's change, in a text that is read only, at several carets that don't all have
+  the same letters before them, or at more than 20. While an input method composes the list is closed: it has one of its own there.
 
 **While one types on**, what was given is only filtered, in the letter's own picture as long as that is cheap, else in the next. So two words
 say how an answer stands. `more`: I go on, and call again; nobody asks me meanwhile, and what I say is moved along with the text. `passing`: that
@@ -425,13 +426,18 @@ of them shows a sign of waiting.
   without the keyboard, and by Escape. What is still asked is called off then.
 - By how well they fit, then in the order of the extensions, then by `order`, then as given. More than 5,000 of one answer are left out;
   that is no fault.
-- What comes later never moves the row that is chosen, neither to another offer nor to another place on the screen.
-- An offer whose place isn't at the caret is left out; one with an edit in its own place is taken without that edit. Both are faults. Who
+- What comes later never moves the row that is chosen, neither to another offer nor to another place on the screen. In a list that was made
+  anew it is the one of the same extension with the same label, detail and text.
+- Escape before anything is shown calls it off, and still does what it otherwise does.
+- An offer whose place isn't at the caret is left out; one with an edit in its own place, or right behind it, is taken
+  without that edit (one may end where the word begins: an import before a file's first word). Both are faults. Who
   throws, or is switched off, takes its rows along, and the others' stay.
 
 **Taking one**: Enter and Tab, before a snippet's stops. What is taken is always one that fits the text as it is, however fast the key
 came. Where it would change nothing the list closes, and the key does what it does without one: Enter is a new line. All that goes in is one
-step for undo, the user's own, and at each caret. `taken` runs when that is closed: an edit of its own is a step of its own.
+step for undo, the user's own, and at each caret; letters of its place that aren't of the word go
+only where they are the same as at the first caret. What a
+listener of the document changes in that moment is of the same step; what extensions make of it comes after the picture, in steps of their own. `taken` runs when that is closed: an edit of its own is a step of its own.
 
 The list and what is shown beside a row, `later` (more about the chosen one, and an import that a server tells only then), and what a
 screen reader hears come with the next piece.
