@@ -421,7 +421,22 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
       400 m seen. With 1,000 carried the level is open after 71 ms, 57 without any, and all is there 8.8 ms later instead of 8.5; with 10,000 after 252 ms
       and 40. To carry one: 0.1 to 0.3 ms until it is there with its lid, 1.3 to 2.3 while 10,000 are elsewhere. The first one in a level from its text
       costs 4 ms more: then a table is made of where all things are.
-  - **Not yet:** `added`, and a kind's own word that it moves about; the book's text in parts, a picture at a time (each entry could keep its text until it is other).
+  - **The game can put things there** that the level doesn't have:
+
+    ```ts
+    const crate = level.add("crate", { at: hand, turn: 30 }, { full: true });   // "=7": a link may name it
+    level.move(crate, { at: { x: 0.0, y: 0.5, z: 0.0 }, in: cart });
+    level.book.remove(crate);                                                   // for good, and what hangs on it
+    ```
+
+    - From then on it is as all others: it is saved, comes and goes, says what has become of it, takes what the game writes, and is carried.
+      `level.book.added` has the ids of all.
+    - Values that aren't said are the kind's defaults. A value that doesn't fit, a kind that the level hasn't, and a place where nothing can be are refused
+      as by `move`: `null`, and told why.
+    - No other thing gets the id of one that is gone. `restore` does nothing for these, as the level says nothing of them.
+    - What of the level's own hangs on one that is removed is gone as well; the other way round what the game has put on a thing of the level stands nowhere while
+      that is gone, and is back with it.
+  - **Not yet:** a kind's own word that it moves about; the book's text in parts, a picture at a time (each entry could keep its text until it is other).
 
 ### The book's form
 
@@ -437,8 +452,9 @@ Games are saved with it, so these words stay what they are:
     "w4n8cb@1240,-715": { "of": "plants/oak", "gone": true }
   },
   "added": {
-    "=k7": { "kind": "crate", "at": [4, 0, 2], "stands": true, "set": { "full": true } }
-  }
+    "=7": { "kind": "crate", "at": [4, 0, 2], "stands": true, "set": { "full": true } }
+  },
+  "next": 8
 }
 ```
 
@@ -456,7 +472,8 @@ Games are saved with it, so these words stay what they are:
 | `left` | When somebody was last near it, by the game's clock in seconds: for kinds that say `ages: true` |
 | `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now, and hangs on what `in` says, or on nothing. `"at": null`: it is in no place, but in a bag. The others count only beside `at`. `turn` may be a rotation's four numbers. What hung on the thing has such words of its own: it came along |
 | `own` | In an entry with `at`: what the level said of the thing's values, so that it can come where its line isn't at hand. The line counts over it as soon as somebody meets it, and `set` over both |
-| `added` | Things that the level doesn't have, put there by the player: the words of a line, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
+| `added` | Things that the level doesn't have, put there by the game: the words of a line, with `"at": null` for one in a bag, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. One without a kind or a place is kept to the letter and stands nowhere |
+| `next` | The number of the next of these: so none ever gets the id of one that is gone. Where it is missing or too small, one more than the highest that is there |
 | `own`, in the head | What the game itself keeps, any JSON: `book.own` |
 
 - **An entry of another version of its kind** isn't mixed with what this program writes: `set` writes nothing of it, and `book.wrong` tells
