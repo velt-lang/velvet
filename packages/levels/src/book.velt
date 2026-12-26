@@ -6,7 +6,7 @@ import { BookVersions } from "./book-versions";
 import { isId } from "./file-parts";
 import { valueOf } from "./object-text";
 import { Link } from "./things";
-import { Versions } from "./versions";
+import { Named, Versions, versionsOf } from "./versions";
 import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
 
 const VERSION: f64 = 1.0;
@@ -29,6 +29,17 @@ export const BOOK_LIMITS: BookLimits = {
   things: 16_000_000,
 };
 
+export type BookOptions = {
+  /**
+   * All kinds of the game, those of every level that will have this book: what is written in it is theirs, and of the versions that they have
+   * now.
+   */
+  readonly kinds: readonly Named[];
+  readonly limits?: BookLimits;
+  /** So many things may have nothing but the time when somebody was last there: 100,000. */
+  readonly seen?: i64;
+};
+
 /** So many things may have nothing but `left`; then the tenth part that was seen longest ago is forgotten. */
 const SEEN: i64 = 100_000;
 
@@ -38,9 +49,8 @@ const SEEN: i64 = 100_000;
  */
 export class Book {
   readonly #things: Map<string, Entry> = new Map();
-  readonly #versions: BookVersions = new BookVersions();
-  /** The level it is of, as its file is called without folder and ending; "": it was in none yet. */
-  level: string = "";
+  readonly #versions: BookVersions;
+  #level: string = "";
   /**
    * What the game itself wants to keep, any JSON: `{ "seconds": 812, "purse": [3, 1] }`. It is saved with all else, so the two are always of
    * one moment. The game sets it before it saves, and finds it here when it has read the book.
@@ -61,37 +71,24 @@ export class Book {
   /** What an open level knows: of which kind the thing `id` is, "" where nobody can say; and the time. */
   #kindOf: (id: string) => string = (_) => "";
   #clock: (() => f64) | null = null;
-  #histories: Versions = new Versions([]);
+  readonly #kinds: Versions;
   #tell: (wrong: Wrong) => void = (_) => {};
   readonly #limits: BookLimits;
 
-  constructor(limits: BookLimits = BOOK_LIMITS, most: i64 = SEEN) {
-    [this.#limits, this.#most] = [limits, most];
+  constructor(options: BookOptions) {
+    [this.#limits, this.#most] = [options.limits ?? BOOK_LIMITS, options.seen ?? SEEN];
+    this.#kinds = versionsOf(options.kinds);
+    this.#versions = new BookVersions(this.#kinds);
   }
 
   /**
    * The book that `text` is, an earlier one's `text`. Throws a `LevelError` when that is none, or is of a newer version. One entry that is
-   * none counts for nothing, is told in `wrong`, and is written again as it was: all others count.
+   * none counts for nothing, is told in `wrong`, and is written again as it was: all others count. Values that older versions of the kinds have
+   * written become those of this program, once for all: what is saved from now on has the new versions.
    */
-  static from(text: string, limits: BookLimits = BOOK_LIMITS): Book {
-    if (text.length > limits.letters) {
-      throw new LevelError(`a book of ${text.length} letters: ${limits.letters} may be`);
-    }
-    let json: JsonValue;
-    try {
-      json = JSON.parseValue(text);
-    } catch (e) {
-      throw new LevelError(`this text is no book: ${said(e)}`);
-    }
-    const version = json.isObject() ? json.get("book")?.asNumber() ?? null : null;
-    if (version != null && version > VERSION) {
-      throw new LevelError(`this book is of version ${version}, and this program reads ${VERSION}`);
-    }
-    const things = json.isObject() ? json.get("things") : null;
-    if (version !== VERSION || things == null || !things.isObject()) {
-      throw new LevelError('this text is no book: it begins { "book": 1, "things": { … } }');
-    }
-    const book = new Book(limits);
+  static from(text: string, options: BookOptions): Book {
+    const [json, things] = wholeBook(text, options.limits ?? BOOK_LIMITS);
+    const book = new Book(options);
     book.#read(json, things);
     return book;
   }
@@ -99,6 +96,11 @@ export class Book {
   /** What of it couldn't be read. */
   get wrong(): readonly Wrong[] {
     return this.#wrong.list;
+  }
+
+  /** The level it is of, as its file is called without folder and ending, `garden`; "": none had it yet. */
+  get level(): string {
+    return this.#level;
   }
 
   /** How many things of the level have an entry. */
@@ -109,8 +111,8 @@ export class Book {
   /** What `Book.from` reads, the same for the same book, in the order of the ids. */
   get text(): string {
     const parts = [`"book": ${VERSION}`];
-    if (this.level !== "") {
-      parts.push(`"level": ${JSON.stringify(this.level)}`);
+    if (this.#level !== "") {
+      parts.push(`"level": ${JSON.stringify(this.#level)}`);
     }
     for (const [name, json] of inOrder(this.#more)) {
       parts.push(`${JSON.stringify(name)}: ${json}`);
@@ -160,9 +162,13 @@ export class Book {
   get(link: Link, name: string): JsonValue | null {
     const entry = this.#counting(link);
     const text = entry?.set.get(name) ?? null;
-    return link == null || entry == null || text == null || !this.ours(link, entry.of)
-      ? null
-      : JSON.parseValue(text);
+    if (link == null || entry == null || text == null) {
+      return null;
+    }
+    const kind = entry.of === "" ? this.#kindOf(link) : entry.of;
+    const readable =
+      kind === "" ? this.others.length === 0 && entry.past == null : this.ours(link, kind);
+    return readable ? JSON.parseValue(text) : null;
   }
 
   /** When somebody was last near the thing, by the game's clock; null: never, or its kind doesn't say `ages`. */
@@ -257,104 +263,94 @@ export class Book {
     this.#touch(link, ALL);
   }
 
-  /**
-   * (This package's own.) A level is open that knows these. Values that older versions of its kinds have written become those of this program,
-   * once for all: what is saved from now on has the new versions. `tell` hears of those that can't.
-   */
+  /** (This package's own.) A level is open that has these. `tell` hears of values that can't be read when somebody meets their thing. */
   attach(
     kindOf: (id: string) => string,
     clock: () => f64,
-    kinds: Versions = new Versions([]),
+    kinds: Versions,
     tell: (wrong: Wrong) => void = (_) => {},
     level: string = "",
   ): void {
     if (this.#open) {
       throw new LevelError("this book belongs to a level that is open: one has it at a time");
     }
+    for (const [kind, { version }] of kinds.all) {
+      const own = this.#kinds.get(kind)?.version;
+      if (own !== version) {
+        const has = own == null ? "doesn't know it" : `has version ${own}`;
+        throw new LevelError(
+          `the level has "${short(kind)}" of version ${version}, and its book ${has}: both are given the same kinds`,
+        );
+      }
+    }
     this.#open = true;
-    [this.#kindOf, this.#clock, this.#histories, this.#tell] = [kindOf, clock, kinds, tell];
-    if (level !== "" && this.level !== "" && this.level !== level) {
-      const says = `is "${short(this.level)}", and this one is "${short(level)}": what is written may be of other things`;
+    [this.#kindOf, this.#clock, this.#tell] = [kindOf, clock, tell];
+    if (level !== "" && this.#level !== "" && this.#level !== level) {
+      const says = `is "${short(this.#level)}", and this one is "${short(level)}": what is written may be of other things`;
       tell(new Wrong("book", 0, "", "level", says));
     }
-    this.level = level === "" ? this.level : level;
-    const older = this.#versions.meet(kinds);
+    this.#level = level === "" ? this.#level : level;
+    if (this.#versions.any) {
+      for (const [id, e] of [...this.#things]) {
+        const kind = kindOf(id);
+        if (e.past != null && kind !== "" && this.#versions.reads(kind)) {
+          this.meet(id, kind);
+        }
+      }
+    }
+  }
+
+  /** Brings all values to this program's versions, or notes by which they are written where nobody knows their kind yet. */
+  #bring(): void {
+    const older = this.#versions.older;
     if (older.length === 0 && !this.#versions.any) {
       return;
     }
     for (const [id, e] of [...this.#things]) {
-      if (e.set.size > 0) {
-        this.#bring(id, e);
+      if (e.set.size === 0) {
+        continue;
+      }
+      if (e.of !== "" && e.since.size === 0) {
+        this.#raise(id, e, e.of);
+      } else if (e.past == null && older.length > 0) {
+        this.#note(id);
       }
     }
     this.#versions.raise(older);
   }
 
-  /** Brings the values of `id` to this program's versions, or notes by which they are written where nobody knows its kind yet. */
-  #bring(id: string, entry: Entry): void {
-    const [versions, kind] = [this.#versions, this.#kindOf(id)];
-    if (kind !== "" && entry.since.size > 0 && entry.of !== kind) {
-      this.change(id, (e) => e.become(kind));
-    }
-    const known = kind !== "" && (entry.of === "" || entry.since.size > 0);
-    const sure = known ? kind : entry.since.size === 0 ? entry.of : "";
-    // (What the game has written before it opened a level is this program's.)
-    const early = this.#changed.get(id) ?? new Set<string>();
-    const old = new Map([...entry.set].filter(([name]) => !early.has(name)));
-    if (old.size === 0) {
-      return;
-    }
-    if (sure !== "") {
-      this.#raise(id, entry, sure, old);
-    } else if (entry.past == null) {
-      const past = versions.note();
-      const lost = [...early].filter((name) => entry.set.has(name));
-      this.change(id, (e) => {
-        e.past = past;
-        lost.forEach((name) => {
-          const _ = e.set.delete(name);
-        });
-      });
-      const says = "was written before a level was open, beside older values: it is lost";
-      lost.forEach((name) => this.#fault(id, name, says));
-    }
+  #note(id: string): void {
+    const past = this.#versions.note();
+    this.change(id, (e) => {
+      e.past = past;
+    });
   }
 
-  /** `old`, some of the values of `id`, go through the steps of `kind`; when one fails the entry stays with its number. */
-  #raise(id: string, entry: Entry, kind: string, old: ReadonlyMap<string, string>): void {
-    const [versions, history] = [this.#versions, this.#histories.get(kind)];
+  /** The values of `id` go through the steps of `kind`; when one fails the entry stays with its number. */
+  #raise(id: string, entry: Entry, kind: string): void {
+    const [versions, history] = [this.#versions, this.#kinds.get(kind)];
     const from = versions.at(entry.past, kind);
-    if (history == null || from < 1 || from > history.version) {
-      return;
-    }
-    if (from === history.version) {
-      this.change(id, (e) => {
-        e.past = null;
-      });
+    // (Where the book has a newer number nothing of the kind is touched: an entry without a word of its own would count as of that.)
+    if (history == null || !versions.reads(kind) || from < 1 || from > history.version) {
       return;
     }
     try {
-      const now = history.raise(old, from);
+      const now = history.raise(entry.set, from);
       this.change(id, (e) => {
-        const others = [...e.set].filter(([name]) => !old.has(name));
         e.set.clear();
         e.past = null;
         now.forEach((json, name) => e.set.set(name, json));
-        others.forEach(([name, json]) => e.set.set(name, json));
       });
     } catch (e) {
-      this.#fault(id, "", `can't be read, and stays as it is: ${said(e)}`);
+      this.#fault(id, `can't be read, and stays as it is: ${said(e)}`);
       if (entry.past == null) {
-        const past = versions.note();
-        this.change(id, (e) => {
-          e.past = past;
-        });
+        this.#note(id);
       }
     }
   }
 
-  #fault(id: string, value: string, says: string): void {
-    const wrong = new Wrong("book", 0, short(id), value, says);
+  #fault(id: string, says: string): void {
+    const wrong = new Wrong("book", 0, short(id), "", says);
     this.#wrong.add(wrong);
     this.#tell(wrong);
   }
@@ -373,7 +369,7 @@ export class Book {
       e.of = kind;
     });
     if (entry.past != null) {
-      this.#raise(id, entry, kind, new Map(entry.set));
+      this.#raise(id, entry, kind);
     }
     if (written && entry.since.size > 0) {
       const ours = this.ours(id, kind);
@@ -384,7 +380,7 @@ export class Book {
   /** (This package's own.) Whether what is written of `id`, which is of the kind `kind`, is by this program's version of it. */
   ours(id: string, kind: string): bool {
     const [entry, versions] = [this.#things.get(id), this.#versions];
-    return (!versions.met || versions.of(kind) === versions.ours(kind)) &&
+    return versions.of(kind) === versions.ours(kind) &&
       (entry?.past == null || (entry.of !== "" && entry.of !== kind));
   }
 
@@ -521,7 +517,10 @@ export class Book {
         this.#more.set(name, valueOf(head, name));
       }
     }
-    this.level = head.get("level")?.asString() ?? "";
+    this.#level = head.get("level")?.asString() ?? "";
+    if (head.has("level") && this.#level === "") {
+      this.#more.set("level", valueOf(head, "level"));
+    }
     this.own = head.get("own")?.clone() ?? this.own;
     for (const name of ["kinds", "added"]) {
       if (head.has(name) && !(head.get(name)?.isObject() ?? false)) {
@@ -530,9 +529,8 @@ export class Book {
       }
     }
     const kinds = head.get("kinds");
-    if (kinds != null && kinds.isObject()) {
-      this.#versions.read(kinds, (kind) => tell("", kind, "has a version that is none"));
-    }
+    const table = kinds != null && kinds.isObject() ? kinds : null;
+    this.#versions.read(table, (kind) => tell("", kind, "has a version that is none"));
     if (head.has("past") && !this.#versions.readPast(head.get("past"))) {
       tell("", "past", "is no list of tables: what was written by these versions isn't used");
       this.#more.set("past", valueOf(head, "past"));
@@ -553,7 +551,12 @@ export class Book {
         this.#added.set(id, valueOf(added, id));
       }
     }
-    for (const id of ids) {
+    this.#readThings(things, tell);
+    this.#bring();
+  }
+
+  #readThings(things: JsonValue, tell: (id: string, value: string, says: string) => void): void {
+    for (const id of things.keys()) {
       const json = things.get(id);
       if (!isName(id)) {
         tell(id, "", "is no id of a thing");
@@ -563,7 +566,9 @@ export class Book {
         this.#unread.set(id, valueOf(things, id));
       } else {
         this.change(id, (e) => e.read(json, (word, says) => tell(id, word, says)));
-        if (!this.#versions.has(this.#things.get(id)?.past ?? null)) {
+        const past = this.#things.get(id)?.past ?? null;
+        if (past != null && !this.#versions.has(past)) {
+          this.#versions.putAside(past);
           tell(id, "past", "names versions that aren't in the book: nothing of it counts");
           this.change(id, (e) => e.clear());
           this.#unread.set(id, valueOf(things, id));
@@ -601,4 +606,29 @@ function isName(id: string): bool {
   const at = id.indexOf("@");
   const line = at < 0 ? id : id.slice(0, at);
   return line.split("/").every((part) => isId(part)) && (at < 0 || placed(id.slice(at + 1)));
+}
+
+/**
+ * (This package's own.) A book's text as JSON, and its things; throws when it is none, or of a newer version. (It touches nothing that stands
+ * at a module's top but numbers, so another thread may do it without holding up this one: docs/velt-gaps.md.)
+ */
+export function wholeBook(text: string, limits: BookLimits): [JsonValue, JsonValue] {
+  if (text.length > limits.letters) {
+    throw new LevelError(`a book of ${text.length} letters: ${limits.letters} may be`);
+  }
+  let json: JsonValue;
+  try {
+    json = JSON.parseValue(text);
+  } catch (e) {
+    throw new LevelError(`this text is no book: ${said(e)}`);
+  }
+  const version = json.isObject() ? json.get("book")?.asNumber() ?? null : null;
+  if (version != null && version > VERSION) {
+    throw new LevelError(`this book is of version ${version}, and this program reads ${VERSION}`);
+  }
+  const things = json.isObject() ? json.get("things") : null;
+  if (version !== VERSION || things == null || !things.isObject()) {
+    throw new LevelError('this text is no book: it begins { "book": 1, "things": { … } }');
+  }
+  return [json, things];
 }
