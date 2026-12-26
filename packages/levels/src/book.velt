@@ -4,6 +4,7 @@
 import { ALL, Entry, MOVED, placed } from "./book-entry";
 import { BookVersions } from "./book-versions";
 import { isId } from "./file-parts";
+import { number } from "./line";
 import { valueOf } from "./object-text";
 import { sownName, SownNames } from "./sown-name";
 import { Link } from "./things";
@@ -60,7 +61,11 @@ export class Book {
    */
   own: JsonValue = JSON.parseValue("{}");
   #open: bool = false;
-  /** What the player has put there, by ids; and what the head has besides. All of it only kept, as JSON. */
+  /** Things that the game has put there have entries among all others; by their ids. */
+  readonly #put: Set<string> = new Set();
+  /** The number of the next of these: none has the id of one that is gone, as a quest may still name that. */
+  #next: i64 = 1;
+  /** Of these what can't be read, by ids; and what the head has besides. All of it only kept, as JSON. */
   readonly #added: Map<string, string> = new Map();
   readonly #more: Map<string, string> = new Map();
   /** All entries of things that a line sows, by that line, with what their ids say. */
@@ -114,7 +119,12 @@ export class Book {
 
   /** How many things of the level have an entry. */
   get count(): i64 {
-    return this.#things.size as i64;
+    return this.#things.size - this.#put.size;
+  }
+
+  /** The things that the game has put there (`WorldLevel.add`), by their ids: `=7`. */
+  get added(): string[] {
+    return [...this.#put];
   }
 
   /** What `Book.from` reads, the same for the same book, in the order of the ids. */
@@ -137,15 +147,20 @@ export class Book {
     const table = (lines: readonly string[]): string =>
       lines.length === 0 ? "{}" : `{\n    ${lines.join(",\n    ")}\n  }`;
     const things = new Map<string, string>(this.#unread);
+    const added = new Map<string, string>(this.#added);
     for (const [id, e] of this.#things) {
-      things.set(id, e.text(places));
+      const all = this.#put.has(id) ? added : things;
+      all.set(id, e.text(places, this.#put.has(id)));
     }
     parts.push(
       `"things": ${table(inOrder(things).map(([id, e]) => `${JSON.stringify(id)}: ${e}`))}`,
     );
-    if (this.#added.size > 0) {
-      const added = inOrder(this.#added).map(([id, json]) => `${JSON.stringify(id)}: ${json}`);
-      parts.push(`"added": ${table(added)}`);
+    if (added.size > 0) {
+      const lines = inOrder(added).map(([id, json]) => `${JSON.stringify(id)}: ${json}`);
+      parts.push(`"added": ${table(lines)}`);
+    }
+    if (this.#next > 1) {
+      parts.push(`"next": ${this.#next}`);
     }
     if (!this.own.isObject() || this.own.keys().length > 0) {
       parts.push(`"own": ${this.own.stringify()}`);
@@ -159,8 +174,16 @@ export class Book {
     return link == null || entry == null || this.#stranger(link, entry) ? null : entry;
   }
 
+  /** Of which kind the thing `id` is, as far as anybody knows; else "". */
+  #kindNow(id: string): string {
+    return this.#put.has(id) ? this.#things.get(id)?.of ?? "" : this.#kindOf(id);
+  }
+
   /** Whether the thing is gone for good. */
   gone(link: Link): bool {
+    if (link != null && isAdded(link)) {
+      return !this.#put.has(link);
+    }
     return this.#counting(link)?.gone ?? false;
   }
 
@@ -174,7 +197,7 @@ export class Book {
     if (link == null || entry == null || text == null) {
       return null;
     }
-    const kind = entry.of === "" ? this.#kindOf(link) : entry.of;
+    const kind = entry.of === "" ? this.#kindNow(link) : entry.of;
     const readable =
       kind === "" ? this.others.length === 0 && entry.past == null : this.ours(link, kind);
     return readable ? JSON.parseValue(text) : null;
@@ -196,6 +219,9 @@ export class Book {
       return;
     }
     checked(link);
+    if (isAdded(link) && !this.#put.has(link)) {
+      return;
+    }
     if (name === ALL) {
       throw new LevelError(`a value of ${short(link)} can't be written without a name`);
     }
@@ -210,7 +236,7 @@ export class Book {
         `"${short(name)}" of ${short(link)} has ${json.length} letters: ${this.limits.value} may be`,
       );
     }
-    const kind = this.#kindOf(link);
+    const kind = this.#kindNow(link);
     // (One that is gone may be another thing by now, where nobody can say what stands there.)
     const unsure = kind === "" && (this.#things.get(link)?.of ?? "") !== "";
     if ((!this.gone(link) || (unsure && !this.#lately(link))) && this.#opens(link)) {
@@ -227,13 +253,17 @@ export class Book {
 
   /** The thing is gone for good from this moment on (`left`), and what hangs on it with it. One that the player had put there leaves nothing behind. */
   remove(link: Link): void {
-    if (link == null || this.#added.delete(link) || link.startsWith("=")) {
+    if (link == null || this.#added.delete(link)) {
       return;
     }
-    if (!this.gone(link) || (this.#kindOf(link) === "" && !this.#lately(link))) {
+    if (isAdded(link)) {
+      this.#takeAway(link);
+      return;
+    }
+    if (!this.gone(link) || (this.#kindNow(link) === "" && !this.#lately(link))) {
       checked(link);
       this.#renew(link);
-      const [kind, clock, keeps] = [this.#kindOf(link), this.#clock, this.#other(link) != null];
+      const [kind, clock, keeps] = [this.#kindNow(link), this.#clock, this.#other(link) != null];
       this.change(link, (e) => {
         if (kind === "" && e.of !== "") {
           const _ = e.since.add(ALL);
@@ -250,12 +280,24 @@ export class Book {
     }
   }
 
+  /** One that the game had put there is no more, and what hangs on it neither. */
+  #takeAway(id: string): void {
+    if (this.#put.delete(id)) {
+      this.change(id, (e) => e.clear());
+      this.#touch(id, ALL);
+      for (const other of this.hanging(id)) {
+        this.remove(other);
+      }
+    }
+  }
+
   /**
    * The thing is as the level says, whatever has become of it, and also one that was gone. (Values that another version of its kind has written
    * stay: only that it is gone is taken back.)
    */
   restore(link: Link): void {
-    if (link == null) {
+    if (link == null || isAdded(link)) {
+      // (Of what the game has put there the level says nothing.)
       return;
     }
     checked(link);
@@ -421,13 +463,13 @@ export class Book {
 
   /** Whether `entry` is of another kind than the thing that is there now. */
   #stranger(id: string, entry: Entry): bool {
-    const kind = this.#kindOf(id);
+    const kind = this.#kindNow(id);
     return kind !== "" && entry.of !== "" && entry.of !== kind;
   }
 
   /** Makes the entry of `id` one of the kind that it is now. */
   #renew(id: string): void {
-    const [entry, kind] = [this.#things.get(id), this.#kindOf(id)];
+    const [entry, kind] = [this.#things.get(id), this.#kindNow(id)];
     if (entry == null || kind === "") {
       return;
     }
@@ -439,7 +481,7 @@ export class Book {
 
   /** Whether the values of `id` are, or may be, of another version than this program writes: why; null when they aren't. */
   #other(id: string): string | null {
-    const [kind, versions] = [this.#kindOf(id), this.#versions];
+    const [kind, versions] = [this.#kindNow(id), this.#versions];
     const past = this.#things.get(id)?.past ?? null;
     if (past != null) {
       return "has values here of an older version of its kind, and they can't be read yet";
@@ -495,6 +537,24 @@ export class Book {
       words.forEach((json, word) => e.lies.set(word, json));
     });
     this.#touch(id, MOVED);
+  }
+
+  /** (This package's own.) Puts one more thing there, with these values as JSON: its id. */
+  put(
+    kind: string,
+    words: ReadonlyMap<string, string>,
+    values: ReadonlyMap<string, string>,
+  ): string {
+    const id = `=${this.#next}`;
+    this.change(id, (e) => {
+      e.of = kind;
+      words.forEach((json, word) => e.lies.set(word, json));
+      values.forEach((json, name) => e.set.set(name, json));
+    });
+    this.#next++;
+    const _ = this.#put.add(id);
+    this.#touch(id, MOVED);
+    return id;
   }
 
   /** Notes where the thing `id` was found before, and where it is now. */
@@ -590,7 +650,7 @@ export class Book {
       new Wrong("book", 0, short(id), value, says),
     );
     for (const name of head.keys()) {
-      if (!["book", "level", "kinds", "past", "things", "added", "own"].includes(name)) {
+      if (!["book", "level", "kinds", "past", "things", "added", "next", "own"].includes(name)) {
         this.#more.set(name, valueOf(head, name));
       }
     }
@@ -619,11 +679,38 @@ export class Book {
         tell(id, "", "is no id of a thing that was added");
         this.#added.set(id, added == null ? "null" : valueOf(added, id));
       } else {
-        this.#added.set(id, valueOf(added, id));
+        this.#readAdded(id, added, tell);
       }
+    }
+    // (Whatever it says, no id that is there comes again.)
+    const next = number(head.get("next")) ?? 1.0;
+    this.#next = next >= 1.0 && next < 1.0e15 ? next as i64 : 1;
+    for (const id of own) {
+      const n = /^=\d{1,15}$/.test(id) ? Number(id.slice(1)) as i64 : 0;
+      this.#next = n >= this.#next ? n + 1 : this.#next;
     }
     this.#readThings(things, tell);
     this.#bring();
+  }
+
+  /** One without a kind or a place is kept to the letter: a newer program may know it. */
+  #readAdded(
+    id: string,
+    all: JsonValue,
+    tell: (id: string, value: string, says: string) => void,
+  ): void {
+    const json = all.get(id);
+    const said = new Entry();
+    if (json != null && json.isObject()) {
+      said.read(json, (_, _s) => {}, true);
+    }
+    if (json == null || said.of === "" || !said.carried) {
+      tell(id, "", "says no kind, or not where it is: it stands nowhere");
+      this.#added.set(id, valueOf(all, id));
+      return;
+    }
+    const _ = this.#put.add(id);
+    this.change(id, (e) => e.read(json, (word, says) => tell(id, word, says), true));
   }
 
   #readThings(things: JsonValue, tell: (id: string, value: string, says: string) => void): void {
@@ -666,8 +753,13 @@ function same<T>(value: T, json: string): bool {
   }
 }
 
+/** Whether `id` is one of a thing that the game has put there. */
+export function isAdded(id: string): bool {
+  return id.startsWith("=") && isId(id.slice(1));
+}
+
 function checked(id: string): void {
-  if (!isName(id)) {
+  if (!isName(id) && !isAdded(id)) {
     throw new LevelError(`"${short(id)}" is no id of a thing`);
   }
 }
