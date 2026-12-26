@@ -133,12 +133,13 @@ static int32_t onto_disk(int fd) {
   // (Both are asked again when a signal comes in between.)
   int failed;
 #ifdef F_FULLFSYNC
-  // `fsync` leaves it in the disk's own memory on macOS, which a power cut empties. Not every disk can do more.
+  // `fsync` leaves it in the disk's own memory on macOS, which a power cut empties. Not every disk knows more.
   do {
     failed = fcntl(fd, F_FULLFSYNC) == -1;
   } while (failed && errno == EINTR);
-  if (!failed) {
-    return 0;
+  // (Any other error is told here: the system may say it only once, and `fsync` then says that all is well.)
+  if (!failed || (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY)) {
+    return failed ? reason(errno) : 0;
   }
 #endif
   do {
