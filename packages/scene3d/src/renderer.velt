@@ -24,13 +24,14 @@ import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Chain, Effect } from "./effect";
 import { prepareEnlarging, Small } from "./enlarging";
+import { prepareFar } from "./far";
 import { Kept } from "./kept";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
 import { shaderAt } from "./own";
 import { Memory } from "./memory";
 import { Mirror } from "./mirror";
-import { Mirrors, MirrorStats, noMirrors, shownIn } from "./mirrors";
+import { Mirrors, MirrorStats, noMirrors, shownIn, Within } from "./mirrors";
 import { nameOf } from "./formats";
 import { Overlays } from "./overlays";
 import { Pipelines } from "./pipelines";
@@ -396,7 +397,7 @@ export class Renderer {
    * texture of light as it is (`Rgba16f`, times its alpha, which is how much there is), with smaller images of it. It is
    * upside down: what the camera sees at (x, y) of its picture is at (x, 1 - y) of this one. The same texture again while the
    * size stays, and not drawn again if nothing changed. Null when the mirror isn't seen: from behind, or looking away. What
-   * is seen in it is light of `world`, or of `Mirror.world`, without particles.
+   * is seen in it is light of `world`, or of `Mirror.world`.
    */
   reflect(world: World, camera: Camera, mirror: Mirror, width: i32, height: i32): Texture | null {
     const plane = mirror.plane;
@@ -417,7 +418,7 @@ export class Renderer {
       false,
       width,
       height,
-    )?.texture ??
+    )?.light ??
       null;
   }
 
@@ -432,22 +433,12 @@ export class Renderer {
     const around = world.sky;
     memory.sync(world, around);
     const sky = world.background === null && !(glass?.bare ?? false) ? around : null;
-    const reads = glass === null && (world.reads || this.#keepDepth);
+    const own = glass === null && this.#keepDepth;
+    const deep = (glass?.far ?? null) !== null;
+    const reads = own || deep || ((glass?.mirror.particles ?? true) && world.reads);
     const stage = this.#stage(kit, target, reads);
     this.#kept = this.#keepDepth ? stage : null;
     view.prepare(target, stage.light, memory, sky, glass);
-    // Not in a mirror: they get ready for where the eye is, and that one's camera is behind it.
-    if (glass === null) {
-      this.#overlays.gather(
-        world,
-        view,
-        memory,
-        kit.smoothly,
-        stage.depth,
-        stage.number,
-        this.#samples,
-      );
-    }
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
     this.chainsMade += stage.chainsMade - chains;
@@ -463,6 +454,9 @@ export class Renderer {
     if (glass === null && world.batches.glass) {
       this.#reflecting().showAll(world, camera, view, stage.light.width, stage.light.height);
     }
+    // After the mirrors: things that draw themselves get ready anew for each of these pictures, which are sent by now.
+    const [{ smoothly }, { depth, number }] = [kit, stage];
+    this.#overlays.gather(world, view, memory, smoothly, depth, number, this.#samples, glass);
     this.#glass = glass?.mirror ?? null;
     const kind = kindOf(world, camera);
     const plan = this.#plan(kit, world, view.list, memory, view, kind);
@@ -470,6 +464,7 @@ export class Renderer {
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
     this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
+    glass?.far?.run(view.numbers, stage.depth, this.#samples);
     // (By itself: `velt check` of all of heapcount says else that the sum may replace `stats`.)
     const all = memory.sent + view.sent - sent + more;
     this.stats.sent = all;
@@ -495,7 +490,7 @@ export class Renderer {
     world.update();
     await Promise.all([
       this.#prepareOwn(world, camera ?? null, false),
-      ...shownIn(world, this.#samples).map((s) => this.#prepareWithin(s.world, s.samples)),
+      ...shownIn(world, this.#samples).map((s) => this.#prepareWithin(s)),
     ]);
   }
 
@@ -550,15 +545,19 @@ export class Renderer {
       return;
     }
     const shown = mirror.world ?? world;
-    await this.#prepareWithin(shown, mirror.samples ?? this.#samples);
+    const [samples, deep] = [mirror.samples ?? this.#samples, mirror.depth];
+    await this.#prepareWithin({ world: shown, samples, deep });
   }
 
-  async #prepareWithin(world: World, samples: i32): Promise<void> {
+  async #prepareWithin({ world, samples, deep }: Within): Promise<void> {
     world.update();
     const inner = Renderer.#within(this.#inner, samples, this.#unready);
-    const picture = preparePicture();
+    const [picture, far] = [preparePicture(), deep ? prepareFar(samples) : null];
     await inner.#prepareOwn(world, null, true);
     await picture;
+    if (far !== null) {
+      await far;
+    }
   }
 
   /** Of `all`, what draws a mirror's picture with so many samples; a new one if there is none. */

@@ -2,10 +2,11 @@
 // for what is rough.
 
 import { Bindings, ComputePass, Format, Pipeline, Sampler, Texture, TextureUse } from "velvet-gpu";
-import { Plane, vec3, ZERO } from "velvet-math";
+import { Plane, Vec3, vec3, ZERO } from "velvet-math";
 import { Camera, ToneMap } from "./camera";
 import { within } from "./color";
 import { Mirror } from "./mirror";
+import { Far } from "./far";
 import { behind, shows } from "./mirrored";
 import { REFLECTION_HALF } from "./shader_mirror";
 import { Shadows } from "./shadows";
@@ -29,35 +30,61 @@ export type Glass = {
   mirror: Mirror;
   /** The shadow maps to use, which are drawn already; null: its own. */
   shadows: Shadows | null;
+  /** Where the eye is that looks into it. */
+  eye: Vec3;
+  /** So many metres of what is behind the mirror are in it too: `plane` is as far behind that. */
+  overlap: f64;
+  /** Takes how far things are; null: nobody asks. */
+  far: Far | null;
   /** Without the sky, for what has it already where nothing else is. */
   bare: bool;
 };
 
-/** A picture of one size and its smaller images, all light as it is, with how much is covered as alpha. */
+/**
+ * A picture of one size and its smaller images, all light as it is, with how much is covered as alpha. With `Mirror.depth` a
+ * second layer has how far things are: in the same texture, as a surface may read no more of them.
+ */
 class Picture {
   readonly texture: Texture;
+  /** The light alone, if there is more. */
+  readonly #light: Texture | null;
+  readonly far: Far | null;
   /** What it is drawn into. */
   readonly whole: Texture;
   readonly #views: Texture[] = [];
   readonly #steps: Bindings[][] = [];
+  /** What each of those writes. */
+  readonly #into: Texture[] = [];
   readonly #sampler: Sampler = new Sampler({ linear: true });
   readonly #half: Pipeline;
   #pass: ComputePass | null = null;
 
-  constructor(width: i32, height: i32) {
+  constructor(width: i32, height: i32, deep: bool) {
     const longer = Math.max(width, height) as f64;
     const mips = Math.min(LEVELS, Math.floor(Math.log2(longer)) + 1.0) as i32;
     const { Target, Sampled, Storage, Read } = TextureUse;
     const use = Target | Sampled | Storage | Read;
-    this.texture = Texture.make({ width, height, format: Format.Rgba16f, use, mips });
-    for (let i: i32 = 0; i < mips; i++) {
-      this.#views.push(this.texture.view({ mip: i }));
+    const layers: i32 = deep ? 2 : 1;
+    this.texture = Texture.make({ width, height, format: Format.Rgba16f, use, mips, layers });
+    for (let layer: i32 = 0; layer < layers; layer++) {
+      for (let mip: i32 = 0; mip < mips; mip++) {
+        this.#views.push(this.texture.view({ mip, layer }));
+      }
     }
     this.whole = this.#views[0];
+    this.#light = deep ? this.texture.view({ mips }) : null;
+    this.far = deep ? new Far(this.#views[mips]) : null;
     this.#half = Pipeline.compute(REFLECTION_HALF, "main", NAME);
-    for (let i: i64 = 1; i < (mips as i64); i++) {
-      this.#steps.push([this.#half.bind(0, [this.#views[i - 1], this.#sampler, this.#views[i]])]);
+    for (let i: i64 = 1; i < (this.#views.length as i64); i++) {
+      if (i % (mips as i64) !== 0) {
+        this.#into.push(this.#views[i]);
+        this.#steps.push([this.#half.bind(0, [this.#views[i - 1], this.#sampler, this.#views[i]])]);
+      }
     }
+  }
+
+  get light(): Texture {
+    return this.#light ?? this.texture;
   }
 
   /** Records what makes the smaller ones of the first. */
@@ -67,13 +94,15 @@ class Picture {
     const pass = have ?? new ComputePass(NAME);
     this.#pass = pass;
     for (const [i, b] of this.#steps.entries()) {
-      const into = this.#views[i + 1];
+      const into = this.#into[i];
       pass.run(this.#half, b, (into.width + 7) / 8, (into.height + 7) / 8);
     }
     pass.end();
   }
 
   dispose(): void {
+    this.far?.dispose();
+    this.#light?.dispose();
     for (const s of this.#steps) {
       s[0].dispose();
     }
@@ -97,6 +126,7 @@ export class Reflection {
   readonly #watch: Watch = new Watch(false);
   /** Where the picture begins, and did when it was drawn. */
   #begin: Plane = Plane.through(ZERO, vec3(0.0, 1.0, 0.0));
+  #overlap: f64 = 0.0;
   #drawn: Plane | null = null;
   /** The mirror's, that it was drawn with. */
   #version: i64 = 0;
@@ -128,6 +158,7 @@ export class Reflection {
       return false;
     }
     const overlap = within(this.mirror.overlap, 0.0, Infinity);
+    this.#overlap = overlap;
     this.#begin = { normal: plane.normal, offset: plane.offset + overlap };
     const at = behind(from, plane);
     camera.position = at.position;
@@ -142,14 +173,21 @@ export class Reflection {
   /** The picture, so large; what was in another one is gone. */
   fit(width: i32, height: i32): Picture {
     const have = this.#picture;
-    if (have !== null && have.whole.width === width && have.whole.height === height) {
+    const { depth } = this.mirror;
+    const same = have !== null && have.whole.width === width && have.whole.height === height;
+    if (have !== null && same && (have.far !== null) === depth) {
       return have;
     }
     have?.dispose();
     this.#watch.forget();
-    const made = new Picture(width, height);
+    const made = new Picture(width, height, depth);
     this.#picture = made;
     return made;
+  }
+
+  /** What that is behind the mirror. */
+  get overlap(): f64 {
+    return this.#overlap;
   }
 
   /** Nothing behind this is in the picture. */
@@ -161,6 +199,7 @@ export class Reflection {
   changed(world: World): bool {
     // (A mirror and an eye may move so that the camera stays where it was.)
     const [was, now] = [this.#drawn, this.#begin];
+    this.#watch.drawns = this.mirror.particles;
     return was === null ||
       this.#version !== this.mirror.version ||
       was.offset !== now.offset ||
@@ -179,6 +218,11 @@ export class Reflection {
     } else {
       this.#watch.forget();
     }
+  }
+
+  /** Its light alone, for an app. */
+  get light(): Texture | null {
+    return this.#picture?.light ?? null;
   }
 
   /** Its picture, if there is one. */
