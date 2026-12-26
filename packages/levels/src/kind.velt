@@ -21,6 +21,7 @@ export type ValueLimits = Record<string, readonly [f64, f64]>;
  * For a kind that asks more than its own line and place: grass, how high it is at sixty places around. The names of the kinds that it
  * looks at besides land. While a level is followed it is made anew when any land or any of these is other. They have to come before it
  * among the kinds, and may hang on no more than it does. What asks such a kind in its turn has to name what that one asks as well.
+ * A level of cells (`LevelPlan.world`) refuses such a kind for now: what it asks may be in a cell that isn't there.
  */
 export type Asks = readonly string[];
 
@@ -40,6 +41,11 @@ export type KindOptions<G, V, P> = {
    * fetches them yet, so `make` still opens its files by itself.
    */
   needs?: (values: V) => readonly string[];
+  /**
+   * How wide its thing is, in metres, for a level of cells (`LevelPlan.world`): 2 without it. One that is larger than it says comes too
+   * late and goes too early.
+   */
+  size?: (values: V) => f64;
   /**
    * Its line has other values now, or another place, while one edits: true when `placed` took them. Else it is made anew.
    */
@@ -61,12 +67,18 @@ export type ManyOptions<G, V, P> = {
   make: (game: G, all: Things<V>) => P;
   needs?: (values: V) => readonly string[];
   /**
+   * How wide its thing is, in metres, for a level of cells (`LevelPlan.world`): 2 without it. One that is larger than it says comes too
+   * late and goes too early.
+   */
+  size?: (values: V) => f64;
+  /**
    * The one with the number `i` has other values now, or another place. Where this is false, that one is gone and has come again.
    */
   change?: (placed: P, i: i64, thing: Thing<V>) => bool;
   /**
-   * While one edits, things are gone and others have come: true when `placed` took that. `goOn` is called again after it. False, or if it
-   * throws: `placed` is let go as a whole, whatever it has by then, and all are made anew, as they are for a kind without it.
+   * While one edits, or as cells of a large level come and go, things are gone and others have come: true when `placed` took that. `goOn` is
+   * called again after it. False, or if it throws: `placed` is let go as a whole, whatever it has by then, and all are made anew, as they are for a
+   * kind without it. That costs a whole picture: a thing that it can't take is better left out by the kind, and told.
    */
   swap?: Swap<V, P>;
 };
@@ -111,6 +123,9 @@ export type Batch<G> = {
   readonly make: (game: G, making: Making) => Made[];
 };
 
+/** How wide a thing is of which nobody says it, in metres. */
+const USUAL: f64 = 2.0;
+
 /** One kind for games of the type `G`. Only it knows the type of its values, so kinds with different ones stand in one list. */
 export class Kind<G> {
   readonly name: string;
@@ -122,6 +137,12 @@ export class Kind<G> {
   readonly read: (lines: readonly Line[], left: LeftOut, wrong: Wrongs) => Batch<G>;
   /** (This package's own.) What one needs that has all the defaults: one that is sown. */
   readonly needs: () => readonly string[];
+  /** (This package's own.) How wide the thing of a line is, without the line's `scale`; null: one that is sown. */
+  readonly size: (line: Line | null) => f64;
+  /** (This package's own.) Whether the thing of a line can say what it needs: one that can't is left out, and told when the file is read. */
+  readonly able: (line: Line) => bool;
+  /** (This package's own.) It lets some of what was made together come and go. */
+  readonly swaps: bool;
 
   /** (`kind` and `many` make one.) */
   constructor(
@@ -130,12 +151,18 @@ export class Kind<G> {
     asks: Asks | null,
     read: (lines: readonly Line[], left: LeftOut, wrong: Wrongs) => Batch<G>,
     needs: () => readonly string[] = () => [],
+    size: (line: Line | null) => f64 = (_) => USUAL,
+    swaps: bool = false,
+    able: (line: Line) => bool = (_) => true,
   ) {
     this.name = name;
     this.together = together;
     this.asks = asks;
     this.read = read;
     this.needs = needs;
+    this.size = size;
+    this.swaps = swaps;
+    this.able = able;
   }
 }
 
@@ -150,57 +177,66 @@ export function kind<G, V, P extends Placed>(
 ): Kind<G> {
   const values = new ValueReader<V>(name, defaults, options.limits ?? {});
   const { make, needs, change } = options;
-  return new Kind<G>(name, false, options.asks ?? null, (all, left, wrong) => {
-    const { lines, names } = needsOf(all, values, needs, left, wrong);
-    const list = values.list(lines, wrong);
-    return {
-      needs: names,
-      make: (game, making) => {
-        const out: Made[] = [];
-        for (let i: i64 = 0; i < lines.length; i++) {
-          const stand = placeOf(lines[i], making);
-          if (stand == null) {
-            continue;
+  return new Kind<G>(
+    name,
+    false,
+    options.asks ?? null,
+    (all, left, wrong) => {
+      const { lines, names } = needsOf(all, values, needs, left, wrong);
+      const list = values.list(lines, wrong);
+      return {
+        needs: names,
+        make: (game, making) => {
+          const out: Made[] = [];
+          for (let i: i64 = 0; i < lines.length; i++) {
+            const stand = placeOf(lines[i], making);
+            if (stand == null) {
+              continue;
+            }
+            const thing = thingOf(stand, list[i]);
+            const placed = attempt(
+              lines[i],
+              "it can't be made",
+              making.wrong,
+              () => make(game, thing),
+            );
+            if (placed != null) {
+              out.push({
+                placed,
+                line: lines[i],
+                sown: 0,
+                stands: new Map<i64, Stand>([[0, stand]]),
+                swap: null,
+                change: (_, stand, wrong) => {
+                  if (change == null || !allSay([stand.line], values, needs)) {
+                    return false;
+                  }
+                  const [line, told] = [stand.line, new Wrongs()];
+                  const thing = thingOf(stand, values.list([line], told)[0]);
+                  const took = attempt(
+                    line,
+                    "it can't be changed",
+                    told,
+                    () => change(placed, thing),
+                  );
+                  wrong.addAll(told.list);
+                  return took ?? false;
+                },
+                round: making.places.round(stand.line),
+              });
+            } else {
+              making.left.add(lines[i]);
+            }
           }
-          const thing = thingOf(stand, list[i]);
-          const placed = attempt(
-            lines[i],
-            "it can't be made",
-            making.wrong,
-            () => make(game, thing),
-          );
-          if (placed != null) {
-            out.push({
-              placed,
-              line: lines[i],
-              sown: 0,
-              stands: new Map<i64, Stand>([[0, stand]]),
-              swap: null,
-              change: (_, stand, wrong) => {
-                if (change == null || !allSay([stand.line], values, needs)) {
-                  return false;
-                }
-                const [line, told] = [stand.line, new Wrongs()];
-                const thing = thingOf(stand, values.list([line], told)[0]);
-                const took = attempt(
-                  line,
-                  "it can't be changed",
-                  told,
-                  () => change(placed, thing),
-                );
-                wrong.addAll(told.list);
-                return took ?? false;
-              },
-              round: making.places.round(stand.line),
-            });
-          } else {
-            making.left.add(lines[i]);
-          }
-        }
-        return out;
-      },
-    };
-  });
+          return out;
+        },
+      };
+    },
+    () => needs == null ? [] : needs(defaults),
+    sizeBy<V>(values, defaults, options.size),
+    false,
+    (line) => allSay([line], values, needs),
+  );
 }
 
 /**
@@ -346,6 +382,9 @@ export function many<G, V, P extends Placed>(
       };
     },
     () => needs == null ? [] : needs(defaults),
+    sizeBy<V>(values, defaults, options.size),
+    swap != null,
+    (line) => allSay([line], values, needs),
   );
 }
 
@@ -402,6 +441,25 @@ function allSay<V>(
   needs: ((values: V) => readonly string[]) | undefined,
 ): bool {
   return needsOf(lines, values, needs, new LeftOut(), new Wrongs()).lines.length === lines.length;
+}
+
+/** How wide things of a kind are, by its option `size`. */
+function sizeBy<V>(
+  values: ValueReader<V>,
+  defaults: V,
+  size: ((values: V) => f64) | undefined,
+): (line: Line | null) => f64 {
+  if (size == null) {
+    return (_) => USUAL;
+  }
+  return (line) => {
+    try {
+      const width = size(line == null ? defaults : values.list([line], new Wrongs())[0]);
+      return width >= 0.0 && width < Infinity ? width : USUAL;
+    } catch (_) {
+      return USUAL;
+    }
+  };
 }
 
 function thingOf<V>(stand: Stand, values: V): Thing<V> {
