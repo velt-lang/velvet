@@ -90,9 +90,20 @@ The solver at a game's pace, a step in 16 ms, heaps of 20; medians in millisecon
 Eight threads give 0.75 ms in place of 0.82 there: so 4 are asked for at most. One, three or six lanes for each thread are alike there, so slow
 cores hold nobody up. Below some 150 bodies in heaps nothing is shared.
 
-RAGDOLLS
+Ragdolls of 15 bodies, on the same Linux machine; with 4 threads not measured yet:
 
-What keeps it at 1.8 times: a quarter of the solver is still done by the caller alone, before and after the loops. It finds the groups, makes
+| Ragdolls | 1 thread | 2 | 3 |
+|---|---|---|---|
+| 2 | 0.28 | not shared | |
+| 5 | 0.69 | 0.52 | 0.47 |
+| 10 | 1.29 | 0.89 | 0.74 |
+| 20 | 2.57 | 1.67 | 1.38 |
+| 100 | 12.9 | 8.4 | 6.4 |
+
+With every other thread busy no helper comes, and to share a step costs 4 to 6 % for nothing. So after 8 such steps in a row a world shares
+none for 600 steps, and then tries once: 1,300 steps of 1,000 bodies beside busy threads take 5,177 ms with `threads: 4`, 5,176 with 1.
+
+What keeps heaps at 1.8 times: a quarter of the solver is still done by the caller alone, before and after the loops. It finds the groups, makes
 the rows and writes back what they did (step 3). With that quarter four threads can give 2.2 at most.
 
 `WorldOptions.threads` says how many threads take part at most, 4 without it; 1 is none but the caller. Two helpers of a world that sleep take
