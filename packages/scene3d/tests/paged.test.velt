@@ -22,7 +22,7 @@ import {
 import { Choosing } from "../src/choosing";
 import { Glance } from "../src/levels";
 import { PagedLevels, Put } from "../src/paged_levels";
-import { hasPool } from "../src/pool";
+import { hasPool, poolNow } from "../src/pool";
 import { Seen } from "../src/seen";
 import { Canvas } from "./canvas";
 import { dentedMesh } from "./dented";
@@ -42,7 +42,7 @@ async function model(): Promise<FineModel> {
 class Shelf {
   readonly bytes: u8[];
   readonly start: FineStart;
-  readonly table: FineTable;
+  readonly table: shared<FineTable>;
   readonly geometry: Geometry;
   readonly levels: PagedLevels;
 
@@ -54,14 +54,14 @@ class Shelf {
       length,
     );
     const [from, end] = this.start.table;
-    this.table = new FineTable(this.start, this.bytes.slice(from, end));
-    this.geometry = Geometry.paged(this.start);
-    this.levels = this.geometry.levels as PagedLevels;
+    this.table = shared(new FineTable(this.start, this.bytes.slice(from, end)));
+    this.levels = new PagedLevels(this.start);
+    this.geometry = Geometry.paged(this.levels);
   }
 
   /** Its table is known and its coarsest pieces are on the card. */
   open(): void {
-    this.levels.know(this.table);
+    this.levels.know(this.table.clone());
     this.levels.tables([], gpuGeneration());
   }
 
@@ -194,7 +194,11 @@ describe("a fine model in pages", () => {
       const other = new Shelf(m);
       const canvas = new Canvas(120);
       const camera = from(vec3(0.0, 1.0, 3.0));
+      const tries = poolNow()!.asked;
       const have = canvas.picture(scene(other.geometry), camera);
+      canvas.draw(scene(other.geometry), camera);
+      // (It isn't tried again before something was given back.)
+      expect(poolNow()!.asked - tries).toBe(1);
       expect(other.levels.looks > 0).toBe(true);
       shelf.close();
       finePool(1e12);
@@ -286,6 +290,39 @@ describe("a fine model in pages", () => {
     shelf.put(last);
     shelf.levels.tables([], gpuGeneration());
     expect(apart(want, { width: 160, height: 160, pixels: canvas.target.read() })).toBe(0);
+    shelf.close();
+  });
+
+  it("lets a group come only after those that its results go into", async () => {
+    const shelf = new Shelf(await model());
+    shelf.open();
+    const { groups } = shelf.table;
+    const may = (): i64[] => {
+      const out: i64[] = [];
+      for (let g: i64 = 0; g < groups; g++) {
+        if (shelf.levels.mayCome(g)) {
+          out.push(g);
+        }
+      }
+      return out;
+    };
+    // At first those alone that hang on nothing but the coarsest pieces; then with each that has come the next ones, and no other.
+    expect(may().length > 0 && may().length < groups / 4).toBe(true);
+    let left = groups;
+    for (let next = may(); next.length > 0; next = may()) {
+      expect(next.length <= left).toBe(true);
+      left -= next.length;
+      for (const g of next) {
+        const [first, last] = shelf.levels.pagesOf(g);
+        for (let n = first; n <= last; n++) {
+          shelf.put(n);
+        }
+        expect(shelf.levels.isThere(g)).toBe(true);
+      }
+    }
+    for (let g: i64 = 0; g < groups; g++) {
+      expect(shelf.levels.isThere(g)).toBe(true);
+    }
     shelf.close();
   });
 

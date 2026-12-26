@@ -1,12 +1,31 @@
 // scene3d (internal): `FineTables`, a fine model on the card, and `Choosing`, which has the card choose its pieces for one look at it.
 // What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
 
-import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  gpuGeneration,
+  Pipeline,
+  Resource,
+} from "velvet-gpu";
 import { Asked, asked, lacksMemory, perhaps, picturePlanned, Refusal } from "./card_memory";
 import { Plane } from "velvet-math";
-import { CHOOSE, GROUP, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
+import {
+  CHOOSE,
+  GROUP,
+  JUDGE,
+  JUDGE_ASKING,
+  PIECE,
+  ROOM,
+  TELL,
+  TRIES,
+  WRITE,
+} from "./choosing_shader";
 import { Glance, MOST_BYTES, Runs } from "./levels";
 import { Bound, Seen } from "./seen";
+import { viewed, viewerNumber } from "./viewers";
 
 /** An index has 24 bits on every card, and 8 of them are the corner's. */
 export const MOST_CHOSEN: i64 = 65535;
@@ -39,6 +58,8 @@ export type Given = {
   readonly pieces: u32[];
   readonly triangles: u32[] | Buffer;
   readonly vertices: u32[] | Buffer;
+  /** Where the card notes which groups are too coarse. */
+  readonly asked?: Buffer;
 };
 
 /** What the choice reads of a model, and the corners that its pieces are drawn with: the same for all who look at it. */
@@ -47,6 +68,8 @@ export class FineTables {
   readonly pieces: Buffer;
   readonly triangles: Buffer;
   readonly vertices: Buffer;
+  /** Where the card notes how much too coarse groups are (`JUDGE_ASKING`, asking.velt). Null: nobody asks. */
+  readonly asked: Buffer | null;
   readonly groupCount: i64;
   readonly pieceCount: i64;
   readonly device: i32;
@@ -68,6 +91,7 @@ export class FineTables {
       names.push("scene3d/fine triangles", "scene3d/fine corners");
     }
     const made = asked(lists.map((l, i) => holding(l, names[i])));
+    this.asked = given.asked ?? null;
     for (const [i, l] of lists.entries()) {
       made[i].writeU32(l);
     }
@@ -217,6 +241,9 @@ export class Choosing {
     return this.#base + this.#room;
   }
 
+  /** How often it chooses, once `place` has said where: 1 when all must fit. */
+  tries: i64 = TRIES;
+
   /** Its part of the index buffer for the pass that is planned. `fresh`: it begins as fine as is asked, whatever the last pass took. */
   place(indices: Buffer, base: i64, room: i64, fresh: bool = false): void {
     this.#fresh = fresh;
@@ -255,14 +282,17 @@ export class Choosing {
     const { tables } = this;
     this.#send(first, count, reach, by);
     this.count.writeU32(NOTHING);
-    const { judge, choose, tell, write } = this.#steps;
+    const { choose, tell, write } = this.#steps;
+    const judge = tables.asked === null ? this.#steps.judge : this.#steps.ask;
     // Both only grow.
     if (this.#boundTo !== epoch + seen.epoch || this.#wrote !== this.#indices) {
       this.#unbind();
       const [job, fine, list, count] = [this.#job, this.#fine, seen.buffer, this.count];
-      this.#judge.push(
-        judge.bind(0, [job, objects, list, tables.groups, fine, this.#coarser, count]),
-      );
+      const read: Resource[] = [job, objects, list, tables.groups, fine, this.#coarser, count];
+      if (tables.asked !== null) {
+        read.push(tables.asked!);
+      }
+      this.#judge.push(judge.bind(0, read));
       this.#choose.push(
         choose.bind(0, [job, objects, list, tables.pieces, fine, this.chosen, this.count]),
       );
@@ -278,7 +308,7 @@ export class Choosing {
     over(pass, judge, this.#judge, count * tables.groupCount);
     over(pass, choose, this.#choose, count * tables.pieceCount);
     pass.run(tell, this.#tell, 1);
-    for (let i: i64 = 1; i < TRIES; i++) {
+    for (let i: i64 = 1; i < this.tries; i++) {
       pass.runIndirect(judge, this.#judge, this.calls, JUDGE_AT);
       pass.runIndirect(choose, this.#choose, this.calls, CHOOSE_AT);
       pass.run(tell, this.#tell, 1);
@@ -356,8 +386,18 @@ export function callOf(b: i32, cut: bool): i32 {
   return b * 2 + (cut ? 1 : 0);
 }
 
-/** Something to be drawn: `count` objects of draw call `call` (`callOf`), whose model has these `tables`. */
-export type Wanted = { call: i32; count: i64; tables: FineTables | null; least: i64; most: i64 };
+/**
+ * Something to be drawn: `count` objects of draw call `call` (`callOf`), whose model has these `tables`. `sure`: there can't be more than
+ * `most`; else that is about how many.
+ */
+export type Wanted = {
+  call: i32;
+  count: i64;
+  tables: FineTables | null;
+  least: i64;
+  most: i64;
+  sure?: bool;
+};
 
 /** Which part of what they can use the first `n` of `wanted` get. */
 function partOf(wanted: readonly Wanted[], n: i64, limit: i64): f64 {
@@ -378,6 +418,7 @@ export class Choosings {
   readonly #runs: Runs[] = [];
   #plan: i64 = 0;
   readonly #still: bool;
+  readonly #viewer: i64 = viewerNumber();
 
   /** `still`: what is drawn with them may stay as it is for long, so none of it is coarser for what was there before. */
   constructor(still: bool = false) {
@@ -388,6 +429,10 @@ export class Choosings {
   begin(): void {
     this.#plan += 1;
     if (!this.#still) {
+      // (Some make another camera for each picture: these don't draw by turns.)
+      if (this.#plan > 1) {
+        viewed(this.#viewer);
+      }
       picturePlanned();
     }
     for (let i = (this.#all.length as i64) - 1; i >= 0; i--) {
@@ -461,6 +506,7 @@ export class Choosings {
       if (c !== null) {
         c.place(indices, base, room, this.#still || (room >= w.most && w.most < MOST_CHOSEN));
         c.used = this.#plan;
+        c.tries = (w.sure ?? false) && room >= w.most && w.most < MOST_CHOSEN ? 1 : TRIES;
         base += room;
       }
     }
@@ -534,6 +580,7 @@ export class Choosings {
 
 type Steps = {
   readonly judge: Pipeline;
+  readonly ask: Pipeline;
   readonly choose: Pipeline;
   readonly tell: Pipeline;
   readonly write: Pipeline;
@@ -550,6 +597,7 @@ function steps(): Steps {
     choose: made(TEXTS[1]),
     tell: made(TEXTS[2]),
     write: made(TEXTS[3]),
+    ask: made(TEXTS[4]),
   };
 }
 
@@ -558,6 +606,7 @@ const TEXTS: readonly [string, string][] = [
   [CHOOSE, "choose"],
   [TELL, "tell"],
   [WRITE, "write"],
+  [JUDGE_ASKING, "ask"],
 ];
 
 /** Has the pipelines made beside the thread, so that the first picture isn't late. */
