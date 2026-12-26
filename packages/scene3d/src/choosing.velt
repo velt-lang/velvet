@@ -2,7 +2,7 @@
 // What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
 
 import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
-import { Asked, asked, isShort, lacksMemory, passPlanned } from "./card_memory";
+import { Asked, asked, lacksMemory, perhaps, picturePlanned, Refusal } from "./card_memory";
 import { Plane } from "velvet-math";
 import { CHOOSE, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
 import { Glance, Levels, MOST_BYTES } from "./levels";
@@ -112,23 +112,34 @@ let writtenOn: i32 = -1;
 /** How many `Choosing` there are: with the last one it goes. */
 let choosings: i64 = 0;
 
+/** Of the index buffer, and of what a `Choosing` has. (A model's tables have their own: `Levels`.) */
+const refusal: Refusal = new Refusal();
+
 /**
  * With room for so many pieces, and for half as many again if that is no more than `limit`: or it would be made anew in each picture
- * while more and more comes into sight. Throws when the card has none.
+ * while more and more comes into sight. When the card has no memory for that, for as many as asked for; or else for as many as
+ * before, or null.
  */
-function indicesFor(pieces: i64, limit: i64): Buffer {
-  const have = written;
+function indicesFor(pieces: i64, limit: i64): Buffer | null {
   const device = gpuGeneration();
-  if (have !== null && writtenOn === device && have.size >= pieces * PIECE_BYTES) {
-    return have;
+  const before = roomNow();
+  if (before >= pieces) {
+    return written;
   }
   const more = pieces + pieces / 2;
-  const bytes = (more < limit ? more : limit) * PIECE_BYTES;
   // (What is recorded with the old one keeps it.)
   forget();
-  const made = new Buffer(bytes, WRITTEN, "scene3d/fine indices");
-  [written, writtenOn] = [made, device];
-  return made;
+  for (const n of [more < limit ? more : limit, pieces, before]) {
+    const made = n > 0 ? perhaps(n * PIECE_BYTES, WRITTEN, "scene3d/fine indices") : null;
+    if (made !== null) {
+      [written, writtenOn] = [made, device];
+      break;
+    }
+  }
+  if (roomNow() < pieces) {
+    refusal.note();
+  }
+  return written;
 }
 
 /** For how many pieces the index buffer has room as it is. */
@@ -196,6 +207,11 @@ export class Choosing {
   /** The buffer its indices are in, after `place`. */
   get indices(): Buffer {
     return this.#indices!;
+  }
+
+  /** Where its part of the index buffer ends, in pieces. */
+  get end(): i64 {
+    return this.#base + this.#room;
   }
 
   /** Its part of the index buffer for the pass that is planned. `fresh`: it begins as fine as is asked, whatever the last pass took. */
@@ -325,6 +341,15 @@ export class Choosing {
 /** Something to be drawn: `count` objects of batch `b`, whose model has these `levels`. */
 export type Wanted = { b: i32; count: i64; tables: FineTables | null; least: i64; most: i64 };
 
+/** Which part of what they can use the first `n` of `wanted` get. */
+function partOf(wanted: readonly Wanted[], n: i64, limit: i64): f64 {
+  let sum = 0.0;
+  for (let i: i64 = 0; i < n; i++) {
+    sum += wanted[i].most as f64;
+  }
+  return Math.min(1.0, limit as f64 / Math.max(sum, 1.0));
+}
+
 /** The choices of one camera, or of one map: one for each kind of draw call with a fine model. */
 export class Choosings {
   /** By their batches, in no order. (Lists, as going through a map takes memory.) */
@@ -341,7 +366,9 @@ export class Choosings {
   /** Another pass is planned. Those that weren't used for long go, and those whose model is disposed. */
   begin(): void {
     this.#plan += 1;
-    passPlanned();
+    if (!this.#still) {
+      picturePlanned();
+    }
     for (let i = (this.#all.length as i64) - 1; i >= 0; i--) {
       if (this.#all[i].tables.gone || this.#all[i].used + IDLE < this.#plan) {
         this.#all[i].dispose();
@@ -358,39 +385,35 @@ export class Choosings {
    */
   share(wanted: readonly Wanted[], n: i64, most: i64): void {
     // (Not asked for again in each picture when there was none.)
-    const limit = isShort() && roomNow() < most ? roomNow() : most;
-    let sum = 0.0;
-    for (let i: i64 = 0; i < n; i++) {
-      sum += wanted[i].most as f64;
+    const limit = refusal.holds && roomNow() < most ? roomNow() : most;
+    const base = this.#sum(wanted, n, limit);
+    const indices = base === 0 ? null : indicesFor(base, limit);
+    if (indices !== null) {
+      this.#place(wanted, n, indices, roomNow() < base ? roomNow() : limit);
     }
-    const part = Math.min(1.0, limit as f64 / Math.max(sum, 1.0));
+  }
+
+  /** How much of `limit` they get together. */
+  #sum(wanted: readonly Wanted[], n: i64, limit: i64): i64 {
+    const part = partOf(wanted, n, limit);
     let base: i64 = 0;
     for (let i: i64 = 0; i < n; i++) {
       base += this.#roomOf(wanted[i], part, limit - base);
     }
-    if (base === 0) {
-      return;
-    }
-    try {
-      const indices = indicesFor(base, limit);
-      base = 0;
-      for (let i: i64 = 0; i < n; i++) {
-        const w = wanted[i];
-        const room = this.#roomOf(w, part, limit - base);
-        if (room > 0) {
-          const c = this.#of(w, w.tables!);
-          if (c === null) {
-            continue;
-          }
-          c.place(indices, base, room, this.#still || (room >= w.most && w.most < MOST_CHOSEN));
-          c.used = this.#plan;
-          base += room;
-        }
-      }
-    } catch (e) {
-      // What has its place already keeps it, the rest goes the other way.
-      if (!lacksMemory(e)) {
-        throw e;
+    return base;
+  }
+
+  #place(wanted: readonly Wanted[], n: i64, indices: Buffer, limit: i64): void {
+    const part = partOf(wanted, n, limit);
+    let base: i64 = 0;
+    for (let i: i64 = 0; i < n; i++) {
+      const w = wanted[i];
+      const room = this.#roomOf(w, part, limit - base);
+      const c = room > 0 ? this.#of(w, w.tables!) : null;
+      if (c !== null) {
+        c.place(indices, base, room, this.#still || (room >= w.most && w.most < MOST_CHOSEN));
+        c.used = this.#plan;
+        base += room;
       }
     }
   }
@@ -423,13 +446,23 @@ export class Choosings {
         return have;
       }
     }
-    if (isShort()) {
+    if (refusal.holds) {
       return null;
     }
     // Twice as many as now where there were fewer, so that it isn't made anew for each one more; but no more than a binding holds.
     const holds = MOST_BYTES / 4 / (tables.groupCount + 1);
     const objects = some && count * 2 <= holds ? count * 2 : count;
-    const made = new Choosing(tables, objects, some && most * 2 <= MOST_CHOSEN ? most * 2 : most);
+    const lists = some && most * 2 <= MOST_CHOSEN ? most * 2 : most;
+    let made: Choosing;
+    try {
+      made = new Choosing(tables, objects, lists);
+    } catch (e) {
+      if (!lacksMemory(e)) {
+        throw e;
+      }
+      refusal.note();
+      return null;
+    }
     if (some) {
       this.#all[i].dispose();
       this.#all[i] = made;
