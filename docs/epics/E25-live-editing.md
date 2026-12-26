@@ -82,7 +82,9 @@ The last row is a limit that is told, never a guess: a wrong value on the screen
    behind. No file is touched.
 3. *Let go.* One step for undo. **Nothing is saved**: the value stays put over the app's until the user saves, as in any editor.
    With the setting "save when a drag ends", off without it, the file is saved once then, if it had no other changes that weren't
-   saved when the drag began: those are the user's to save.
+   saved when the drag began: those are the user's to save. "One More" and "One Less" by the keyboard never save, as they don't end at
+   a moment. The setting needs two things of the editor: that an extension is told when a drag ends (step 3 of `E25-extensions.md`),
+   and that it can see whether a document is saved (step 5 there). Until both are there, there is no such setting.
 4. *Escape.* The old letters are back, `take` goes to the app, and nothing is saved.
 5. *The user saves, and the reload comes.* The program now gives the value itself, and what was put over it goes. That may not be seen: no picture in
    between has the old value.
