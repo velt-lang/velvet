@@ -1,4 +1,5 @@
-// valley (internal): `brook`, the stream's water: a sheet between the banks that falls with them, and ripples that it carries down.
+// valley (internal): `brook`, the stream's water: a sheet between the banks that falls with them, and ripples that it carries down. Where it runs into the
+// pool it fades out.
 
 import { gpu, gpuCode, vec3f, vec3i, vec4f } from "velt/gpu";
 import { layers } from "velvet-materials";
@@ -15,12 +16,13 @@ import {
 } from "velvet-scene3d";
 import { Land } from "./land";
 import { RockPlace } from "./rocks";
-import { REACH, streamAt, toPool, toStream } from "./shape";
+import { REACH, soft, streamAt, toPool, toStream } from "./shape";
 
 /** Metres between two corners. */
 const STEP: f64 = 0.5;
 
-/** `p.uv`: which way the water goes there, down the hill. `p.color`: how deep it is, and how near a stone is that stands in it, 0 to 1. */
+/** `p.uv`: which way the water goes there, down the hill. `p.color`: how deep it is, and how near a stone is that stands in it, 0 to 1; and how much of it
+ * there is, 1 but for the last metres. */
 @gpu
 function flows(s: Surface, p: Pixel, time: f32): Surface {
   const pixel: f32 = p.distance * 0.0011;
@@ -54,7 +56,7 @@ function flows(s: Surface, p: Pixel, time: f32): Surface {
   const color = water.mix(vec3f(0.62, 0.66, 0.66), white * 0.8);
   return {
     ...s,
-    color: vec4f(color, 1.0),
+    color: vec4f(color, p.color.z),
     roughness: 0.05 + 0.5 * white,
     normal: (p.normal - slope).normalize(),
   };
@@ -62,21 +64,27 @@ function flows(s: Surface, p: Pixel, time: f32): Surface {
 
 const FLOWS: ShaderFunction = gpuCode(flows);
 
+/** So far outside the pool's shore it begins to fade, and so far in it nothing is left of it: before it is lower than the pool. */
+const [FADES, GONE]: [f64, f64] = [4.0, -2.0];
+
+/** How much of the stream's water there is at a place. At its mouth no bank hides its sides, so they fade as well. */
+export function streamLeft(x: f64, z: f64): f64 {
+  const shore = toPool(x, z);
+  const side = 1.0 - soft(1.6, 3.1, toStream(x, z));
+  return soft(GONE, FADES, shore) * (side + (1.0 - side) * soft(2.0, 7.0, shore));
+}
+
 /** `stones`: those that lie in it break the water. */
 export function brook(world: World, land: Land, stones: readonly RockPlace[]): void {
-  const [positions, normals, uvs, colors, indices]: [f32[], f32[], f32[], f32[], u32[]] = [
-    [],
-    [],
-    [],
-    [],
-    [],
-  ];
+  const [positions, normals, uvs, colors]: [f32[], f32[], f32[], f32[]] = [[], [], [], []];
+  // What is seen through is another object, and only that.
+  const [whole, fading]: [u32[], u32[]] = [[], []];
   const inside = stones.filter((r) => r.size > 0.12 && toStream(r.at.x, r.at.z) < 3.4);
   const numbers = new Map<i64, u32>();
   const side = (REACH * 2.0 / STEP) as i64;
   const at = (i: i64): f64 => (i as f64) * STEP - REACH;
   const wetAt = (i: i64, j: i64): bool =>
-    toStream(at(i), at(j)) < 3.4 && toPool(at(i), at(j)) > -5.0;
+    toStream(at(i), at(j)) < 3.4 && toPool(at(i), at(j)) > GONE - 1.0;
   const corner = (i: i64, j: i64): u32 => {
     const key = j * (side + 1) + i;
     const have = numbers.get(key);
@@ -103,7 +111,12 @@ export function brook(world: World, land: Land, stones: readonly RockPlace[]): v
       const far = Math.hypot(r.at.x - x, r.at.z - z) - r.size;
       broken = Math.max(broken, 1.0 - Math.max(far, 0.0) / 0.55);
     }
-    colors.push((streamAt(x, z) - land.at(x, z)) as f32, broken as f32, 0.0, 1.0);
+    colors.push(
+      (streamAt(x, z) - land.at(x, z)) as f32,
+      broken as f32,
+      streamLeft(x, z) as f32,
+      1.0,
+    );
     numbers.set(key, n);
     return n;
   };
@@ -117,18 +130,22 @@ export function brook(world: World, land: Land, stones: readonly RockPlace[]): v
           corner(i + 1, j),
           corner(i + 1, j + 1),
         ];
-        indices.push(a, b, c, d, c, b);
+        const near = toPool(at(i), at(j)) < 9.0;
+        (near ? fading : whole).push(a, b, c, d, c, b);
       }
     }
   }
-  world.add({
-    geometry: new Geometry({ positions, normals, uvs, colors, indices }),
-    material: new Material({
-      color: rgb(0xffffff),
-      shader: new Shader({ name: "valley/brook", surface: FLOWS }),
-    }),
-    castsShadow: false,
-  });
+  const shader = new Shader({ name: "valley/brook", surface: FLOWS });
+  for (const [indices, transparent] of [
+    [whole, false],
+    [fading, true],
+  ] as [u32[], bool][]) {
+    world.add({
+      geometry: new Geometry({ positions, normals, uvs, colors, indices }),
+      material: new Material({ color: rgb(0xffffff), transparent, shader }),
+      castsShadow: false,
+    });
+  }
 }
 
 function toStreamAbout(x: f64, z: f64): bool {
