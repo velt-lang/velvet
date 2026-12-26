@@ -168,7 +168,8 @@ type Reading = {
   so the function that gives it has to do that; and it has to ask before it empties the changes that wait.
 - **Switched off**, by hand or as it failed, or at the end of the app, a plugin hears `closed` for each, before its own `onEnd`; switched on again
   `opened` for each. So a server never has a document open twice.
-- **What another program wrote** is `changed`. A copy that is brought back after a crash is `opened` with what is on the disk, then `changed`.
+- **Who throws in `changed`** has another text from then on: the next one comes with `changes: null`, so it reads all again.
+- **What another program wrote** is `changed`, or `saved` where it is just what stands here. A copy that is brought back after a crash is `opened` with what is on the disk, then `changed`.
 - **Not there:** another name for a file that is open. When the app can do that it is `closed` and `opened`, as its `uri` is its name.
 
 Saving waits for none of them.

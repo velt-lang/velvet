@@ -8,18 +8,19 @@ import { effect, Scope, scope, unowned, untrack } from "velvet-reactive";
 
 /**
  * For each document `opened` comes first, then `changed` as often as it changes, then `saved` or `closed`; before these two all is told
- * that wasn't yet. Whoever is switched off, by hand or as it failed, or ends with the app, hears `closed` for each, and `opened` when it is
- * switched on again. A file that is moved while it is open is closed and opened: its `uri` is its name.
+ * that wasn't yet. Whoever is switched off, by hand or as it failed, hears `closed` for each and nothing more, and `opened` for each when it
+ * is switched on again; `closed` for each comes at the end of the app too. (The app can't give an open file another name yet. When it can, that is closed and opened: its `uri` is its name.)
  */
 export type Documents = {
   /** Those that are open already at once. */
   readonly opened?: (document: ReadText) => void;
   /**
    * A moment after it, never between a letter and its picture: `document` is what it is now, which is `what.version`. Null for
-   * `what.changes`: more than are kept, so read all of it, within this call. `typed` and `carets` say nothing here.
+   * `what.changes`: more than are kept, or this threw at the last ones, so read all of it, within this call. `typed` and `carets` say
+   * nothing here.
    */
   readonly changed?: (document: ReadText, what: Followed) => void;
-  /** The file has the text of `version` now: the document may be further on. (What another program wrote is `changed`.) */
+  /** The file has the text of `version` now: the document may be further on. (Another text that another program wrote is `changed`.) */
   readonly saved?: (document: ReadText, version: i64) => void;
   readonly closed?: (uri: string) => void;
 };
@@ -62,6 +63,8 @@ class Reader {
   told: Documents = {};
   /** By their `uri`, up to which version it was told of each. None while it is off. */
   readonly known: Map<string, i64> = new Map<string, i64>();
+  /** Those of which it doesn't have the text that it was told of, as it threw at that. */
+  readonly lost: Set<string> = new Set<string>();
   /** It was switched off. */
   off: bool = false;
 
@@ -81,6 +84,8 @@ export class DocumentTeller {
   #scope: Scope | null = null;
   /** A letter was typed that has no picture yet. */
   unseen: (() => bool) | null = null;
+  /** The user is in the window, so that a call's time counts. Null: nobody can tell, and it does. */
+  used: (() => bool) | null = null;
 
   // — What happens —
 
@@ -102,14 +107,15 @@ export class DocumentTeller {
   /** The file has the text that the document had at `version`. */
   saved(document: CodeDocument, version: i64): void {
     const o = this.#open.get(document.uri);
-    if (o === undefined) {
+    // (Closed while it was written, and opened again, it is another one of the same name.)
+    if (o === undefined || o.document !== document) {
       return;
     }
     for (const r of this.#readers) {
       this.#tell(r, o);
       const { saved } = r.told;
       if (saved !== undefined && r.known.has(document.uri)) {
-        const _ = guarded(r.id, "saved", true, () => saved(document, version));
+        const _ = guarded(r.id, "saved", this.#counts, () => saved(document, version));
       }
     }
   }
@@ -194,6 +200,10 @@ export class DocumentTeller {
 
   // — Telling —
 
+  get #counts(): bool {
+    return this.used?.() ?? true;
+  }
+
   #openAll(r: Reader): void {
     for (const o of [...this.#open.values()]) {
       this.#tellOpened(r, o);
@@ -206,29 +216,33 @@ export class DocumentTeller {
     }
   }
 
-  #tellOpened(r: Reader, { document }: Open): void {
-    if (r.off) {
+  #tellOpened(r: Reader, o: Open): void {
+    const { document } = o;
+    // (One before it may have closed the file when it heard of it.)
+    if (r.off || this.#open.get(document.uri) !== o) {
       return;
     }
     // (What is in its text already isn't told as a change.)
     r.known.set(document.uri, document.version);
     const { opened } = r.told;
-    if (opened !== undefined) {
-      const _ = guarded(r.id, "opened", true, () => opened(document));
+    if (opened !== undefined && !guarded(r.id, "opened", this.#counts, () => opened(document))) {
+      const _ = r.lost.add(document.uri);
     }
   }
 
   #tellClosed(r: Reader, uri: string): void {
     const { closed } = r.told;
+    const _ = r.lost.delete(uri);
     if (r.known.delete(uri) && closed !== undefined) {
-      const _ = guarded(r.id, "closed", true, () => closed(uri));
+      const _ = guarded(r.id, "closed", this.#counts, () => closed(uri));
     }
   }
 
   #tell(r: Reader, { document, recent }: Open): void {
     const { uri, version } = document;
     const from = r.known.get(uri);
-    if (from === undefined || from === version) {
+    // (Switched off just now, it hears of that with the next flush.)
+    if (from === undefined || from === version || untrack(() => isOff(r.id))) {
       return;
     }
     // (Before the call: it may catch up or write something in it, or throw.)
@@ -238,11 +252,13 @@ export class DocumentTeller {
       const what: Followed = {
         from,
         version,
-        changes: recent.since(from),
+        changes: r.lost.delete(uri) ? null : recent.since(from),
         typed: "",
         carets: false,
       };
-      const _ = guarded(r.id, "changed", true, () => changed(document, what));
+      if (!guarded(r.id, "changed", this.#counts, () => changed(document, what))) {
+        const _ = r.lost.add(uri);
+      }
     }
   }
 

@@ -1,13 +1,16 @@
 // workbench: what a plugin of the app hears of the files that are open: in which order, when, and each thing once.
 
-import { writeFileSync } from "velt/fs";
+import { rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
 import { CodeDocument, Followed, ReadText, switchOff, switchOn, troubles } from "velvet-code";
+import { extensionLimits } from "velvet-code/plug/health";
 import { flush } from "velvet-reactive";
 import { afterEach, describe, expect, it } from "velt/test";
 import { DocumentTeller, Documents, Reading } from "../src/documents";
 import { App, until } from "./fixture";
 
 afterEach(() => {
+  extensionLimits.named = Infinity;
   for (const { id } of troubles.peek()) {
     switchOn(id);
   }
@@ -156,7 +159,8 @@ describe("the documents that a plugin hears of", () => {
     s.said();
     const { catchUp } = s.readings[0];
     s.also = (d) => {
-      const _ = catchUp(d.uri);
+      // (Not for ever, should it be told the same again.)
+      const _ = s.heard.length < 9 ? catchUp(d.uri) : 0;
       if (d.length < 6) {
         write(a, 0, "x");
       }
@@ -195,6 +199,72 @@ describe("the documents that a plugin hears of", () => {
     expect(s.texts.get(a.uri) ?? "").toBe("x".repeat(500));
   });
 
+  it("are read anew by who threw at a change", async () => {
+    const t = new DocumentTeller();
+    const s = new Server();
+    const a = open(t, "a", "one");
+    const _ = serve(t, s);
+    s.said();
+    s.throws = true;
+    write(a, 0, "x");
+    const { catchUp } = s.readings[0];
+    expect(catchUp(a.uri)).toBe(2);
+    s.throws = false;
+    // (As if it had thrown before it had the change.)
+    s.texts.set(a.uri, "?");
+    write(a, 0, "y");
+    expect(catchUp(a.uri)).toBe(3);
+    expect(s.texts.get(a.uri) ?? "").toBe("yxone");
+    write(a, 0, "z");
+    s.texts.set(a.uri, "?yxone");
+    expect(catchUp(a.uri)).toBe(4);
+    expect(s.texts.get(a.uri) ?? "").toBe("z?yxone");
+  });
+
+  it(
+    "are nobody's once another one in the list has closed them, or a new one has their name",
+    () => {
+      const t = new DocumentTeller();
+      const s = new Server();
+      const _ = t.add("closes", (_2) => ({ opened: (d) => t.closed(d.uri) }));
+      const end = serve(t, s);
+      const a = open(t, "a", "one");
+      expect(s.said()).toBe("");
+      end();
+      const next = new DocumentTeller();
+      const _3 = serve(next, s);
+      next.opened(a);
+      next.closed(a.uri);
+      open(next, "a", "one");
+      s.said();
+      // The old one was being written meanwhile.
+      next.saved(a, 1);
+      expect(s.said()).toBe("");
+    },
+  );
+
+  it("cost who hears them only while the user is there", () => {
+    const t = new DocumentTeller();
+    const used = [false];
+    t.used = () => used[0];
+    // (Each call takes too long.)
+    extensionLimits.named = -1.0;
+    const a = open(t, "a", "one");
+    const s = new Server();
+    const _ = serve(t, s);
+    for (let i = 0; i < 5; i++) {
+      write(a, 0, "x");
+      const _ = s.readings[0].catchUp(a.uri);
+    }
+    expect(troubles.peek().length).toBe(0);
+    used[0] = true;
+    for (let i = 0; i < 5; i++) {
+      write(a, 0, "x");
+      const _ = s.readings[0].catchUp(a.uri);
+    }
+    expect(troubles.peek().map((o) => o.id).join()).toBe("server");
+  });
+
   it("are told after a letter's picture, but don't wait for one that never comes", async () => {
     const t = new DocumentTeller();
     const s = new Server();
@@ -231,19 +301,22 @@ describe("the documents that a plugin hears of", () => {
     write(a, 0, "x");
     t.saved(a, 2);
     expect(s.readings[0].catchUp(a.uri)).toBe(-1);
-    open(t, "b", "");
+    const b = open(t, "b", "");
     t.closed(open(t, "c", "").uri);
     expect(s.said()).toBe("");
     switchOn("server");
     flush();
     expect(s.said()).toBe("opened a2, opened b1");
     s.throws = true;
+    const { catchUp } = s.readings[0];
     for (let i = 0; i < 3; i++) {
       write(a, 0, "x");
-      const _ = s.readings[0].catchUp(a.uri);
+      const _ = catchUp(a.uri);
     }
+    // (What it threw at isn't told again, and at the third time it is over at once.)
+    write(b, 0, "x");
+    const _ = catchUp(b.uri);
     flush();
-    // (What it threw at isn't told again.)
     expect(s.said()).toBe("changed 2-3, changed 3-4, changed 4-5, closed a, closed b");
     end();
     expect(s.said()).toBe("");
@@ -252,7 +325,7 @@ describe("the documents that a plugin hears of", () => {
     expect(s.said()).toBe("");
     switchOn("server");
     flush();
-    expect(s.said()).toBe("opened a5, opened b1");
+    expect(s.said()).toBe("opened a5, opened b2");
     late();
     expect(s.said()).toBe("closed a, closed b");
   });
@@ -285,17 +358,23 @@ describe("a plugin that hears of the app's files", () => {
     expect(unseen?.() ?? false).toBe(true);
     stage.frame();
     expect(unseen?.() ?? true).toBe(false);
+    expect(bench.files.documents.used?.() ?? false).toBe(true);
     await until(stage, () => s.heard.length > 0);
     expect(s.said()).toBe("changed 1-2");
     const _2 = await bench.save();
     expect(s.said()).toBe("saved 2");
+    // Another program writes just what stands here.
+    stage.text("y");
+    writeFileSync(path, bench.files.get(path)?.text ?? "");
+    await bench.files.look();
+    expect(s.said()).toBe("changed 2-3, saved 3");
     const [first, second] = [bench.groups.peek()[0], bench.groups.peek()[1]];
     const _3 = await bench.close(second, path);
     expect(s.said()).toBe("");
     writeFileSync(path, "another\n");
     await bench.files.look();
     await until(stage, () => s.heard.length > 0);
-    expect(s.said()).toBe("changed 2-3");
+    expect(s.said()).toBe("changed 3-4");
     expect(s.texts.get(`file://${path}`) ?? "").toBe("another\n");
     const _4 = await bench.close(first, path);
     expect(s.said()).toBe("closed s");
@@ -305,5 +384,34 @@ describe("a plugin that hears of the app's files", () => {
     expect(s.said()).toBe("closed d, end");
     stage.dispose();
     app.end();
+  });
+
+  it("has our text when a copy comes back after a crash", async () => {
+    const keeps = `${tmpdir()}/velvet-workbench-${process.pid}-keeps-documents`;
+    const one = new App("comes", keeps);
+    const stage = one.stage();
+    const path = one.path("src/price.ts");
+    const _ = await one.bench.open(path);
+    stage.frame();
+    stage.text("x");
+    expect(await one.bench.rest()).toBe("");
+    stage.dispose();
+    one.end();
+    const next = new App("comes", keeps);
+    const s = new Server();
+    const { bench } = next;
+    bench.use({
+      id: "test.server",
+      name: "Server",
+      setup: (host) => host.documents((reading) => s.hears(reading)),
+    });
+    await bench.restore();
+    const text = bench.files.get(path)?.text ?? "";
+    expect(text.startsWith("x")).toBe(true);
+    const _2 = s.readings[0].catchUp(`file://${path}`);
+    expect(s.said()).toBe("opened s1, changed 1-2");
+    expect(s.texts.get(`file://${path}`) ?? "").toBe(text);
+    next.end();
+    rmSync(keeps, { recursive: true });
   });
 });
