@@ -2,6 +2,7 @@
 // What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
 
 import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
+import { Asked, asked, isShort, lacksMemory, passPlanned } from "./card_memory";
 import { Plane } from "velvet-math";
 import { CHOOSE, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
 import { Glance, Levels, MOST_BYTES } from "./levels";
@@ -27,10 +28,10 @@ const WRITTEN: i32 = BufferUse.Storage | BufferUse.Index | BufferUse.Read;
 const JOB: i64 = 176;
 const LARGEST: f64 = 48.0;
 
-function filled(numbers: readonly u32[], use: i32, called: string): Buffer {
-  const b = new Buffer(Math.max(numbers.length * 4.0, LARGEST) as i64, use, called);
-  b.writeU32(numbers);
-  return b;
+/** A buffer for these numbers. */
+function holding(numbers: readonly u32[], called: string): Asked {
+  const size = Math.max(numbers.length * 4.0, LARGEST) as i64;
+  return { size, use: BufferUse.Storage, called };
 }
 
 /** What the choice reads of a model, and the corners that its pieces are drawn with: the same for all who look at it. */
@@ -42,12 +43,14 @@ export class FineTables {
   readonly groupCount: i64;
   readonly pieceCount: i64;
   readonly device: i32;
+  /** Disposed: whoever still has it lets go of it. */
+  gone: bool = false;
   readonly #corners: Map<Pipeline, Bindings> = new Map<Pipeline, Bindings>();
 
   /** `packed`: the source's corners as shaders read them. Here each piece has its own, one after another. */
   constructor(levels: Levels, packed: readonly u32[], device: i32) {
-    const { Storage } = BufferUse;
     const [groups, pieces] = [levels.groupTable(), levels.pieceTable()];
+    const triangles = levels.triangleTable();
     const vertices: u32[] = [];
     for (const c of levels.own) {
       const at = (c as i64) * VERTEX;
@@ -58,10 +61,22 @@ export class FineTables {
     this.device = device;
     this.groupCount = levels.groups;
     this.pieceCount = (pieces.length as i64) / PIECE;
-    this.groups = filled(groups, Storage, "scene3d/fine groups");
-    this.pieces = filled(pieces, Storage, "scene3d/fine pieces");
-    this.triangles = filled(levels.triangleTable(), Storage, "scene3d/fine triangles");
-    this.vertices = filled(vertices, Storage, "scene3d/fine corners");
+    const made = asked([
+      holding(groups, "scene3d/fine groups"),
+      holding(pieces, "scene3d/fine pieces"),
+      holding(triangles, "scene3d/fine triangles"),
+      holding(vertices, "scene3d/fine corners"),
+    ]);
+    [this.groups, this.pieces, this.triangles, this.vertices] = [
+      made[0],
+      made[1],
+      made[2],
+      made[3],
+    ];
+    this.groups.writeU32(groups);
+    this.pieces.writeU32(pieces);
+    this.triangles.writeU32(triangles);
+    this.vertices.writeU32(vertices);
   }
 
   /** Its corners for the `vertices` of a pipeline's shader. */
@@ -76,6 +91,7 @@ export class FineTables {
   }
 
   dispose(): void {
+    this.gone = true;
     for (const b of this.#corners.values()) {
       b.dispose();
     }
@@ -96,18 +112,28 @@ let writtenOn: i32 = -1;
 /** How many `Choosing` there are: with the last one it goes. */
 let choosings: i64 = 0;
 
-/** With room for so many pieces. Throws when the card has none. */
-function indicesFor(pieces: i64): Buffer {
+/**
+ * With room for so many pieces, and for half as many again if that is no more than `limit`: or it would be made anew in each picture
+ * while more and more comes into sight. Throws when the card has none.
+ */
+function indicesFor(pieces: i64, limit: i64): Buffer {
   const have = written;
-  const [device, bytes] = [gpuGeneration(), pieces * PIECE_BYTES];
-  if (have !== null && writtenOn === device && have.size >= bytes) {
+  const device = gpuGeneration();
+  if (have !== null && writtenOn === device && have.size >= pieces * PIECE_BYTES) {
     return have;
   }
+  const more = pieces + pieces / 2;
+  const bytes = (more < limit ? more : limit) * PIECE_BYTES;
   // (What is recorded with the old one keeps it.)
   forget();
   const made = new Buffer(bytes, WRITTEN, "scene3d/fine indices");
   [written, writtenOn] = [made, device];
   return made;
+}
+
+/** For how many pieces the index buffer has room as it is. */
+function roomNow(): i64 {
+  return written !== null && writtenOn === gpuGeneration() ? written!.size / PIECE_BYTES : 0;
 }
 
 function forget(): void {
@@ -151,16 +177,18 @@ export class Choosing {
   constructor(tables: FineTables, objects: i64, most: i64) {
     const { Storage, Indirect, Uniform, Read } = BufferUse;
     this.tables = tables;
-    this.chosen = new Buffer(
-      Math.max((most as f64) * 16.0, LARGEST) as i64,
-      Storage | Read,
-      "scene3d/fine chosen",
-    );
-    this.calls = new Buffer(56, Storage | Indirect | Read, "scene3d/fine calls");
-    this.count = new Buffer(16, Storage | Read, "scene3d/fine count");
-    this.#job = new Buffer(JOB, Uniform, "scene3d/fine job");
-    this.#fine = new Buffer(objects * (tables.groupCount + 1) * 4, Storage, "scene3d/fine judged");
-    this.#coarser = new Buffer(4, Storage, "scene3d/fine coarser");
+    const list = Math.max((most as f64) * 16.0, LARGEST) as i64;
+    const judged = objects * (tables.groupCount + 1) * 4;
+    const made = asked([
+      { size: list, use: Storage | Read, called: "scene3d/fine chosen" },
+      { size: 56, use: Storage | Indirect | Read, called: "scene3d/fine calls" },
+      { size: 16, use: Storage | Read, called: "scene3d/fine count" },
+      { size: JOB, use: Uniform, called: "scene3d/fine job" },
+      { size: judged, use: Storage, called: "scene3d/fine judged" },
+      { size: 4, use: Storage, called: "scene3d/fine coarser" },
+    ]);
+    [this.chosen, this.calls, this.count] = [made[0], made[1], made[2]];
+    [this.#job, this.#fine, this.#coarser] = [made[3], made[4], made[5]];
     choosings += 1;
   }
 
@@ -292,7 +320,7 @@ export class Choosing {
 }
 
 /** Something to be drawn: `count` objects of batch `b`, whose model has these `levels`. */
-export type Wanted = { b: i32; count: i64; tables: FineTables; least: i64; most: i64 };
+export type Wanted = { b: i32; count: i64; tables: FineTables | null; least: i64; most: i64 };
 
 /** The choices of one camera, or of one map: one for each kind of draw call with a fine model. */
 export class Choosings {
@@ -301,11 +329,12 @@ export class Choosings {
   readonly #all: Choosing[] = [];
   #plan: i64 = 0;
 
-  /** Another pass is planned. Those that weren't used for long go. */
+  /** Another pass is planned. Those that weren't used for long go, and those whose model is disposed. */
   begin(): void {
     this.#plan += 1;
+    passPlanned();
     for (let i = (this.#all.length as i64) - 1; i >= 0; i--) {
-      if (this.#all[i].used + IDLE < this.#plan) {
+      if (this.#all[i].tables.gone || this.#all[i].used + IDLE < this.#plan) {
         this.#all[i].dispose();
         this.#all.splice(i, 1);
         this.#batches.splice(i, 1);
@@ -318,7 +347,9 @@ export class Choosings {
    * least what its coarsest pieces take. Who gets none, as there isn't that much, or as the card has no memory for it, has no
    * `at` in this pass: the processor chooses for it.
    */
-  share(wanted: readonly Wanted[], n: i64, limit: i64): void {
+  share(wanted: readonly Wanted[], n: i64, most: i64): void {
+    // (Not asked for again in each picture when there was none.)
+    const limit = isShort() && roomNow() < most ? roomNow() : most;
     let sum = 0.0;
     for (let i: i64 = 0; i < n; i++) {
       sum += wanted[i].most as f64;
@@ -332,20 +363,26 @@ export class Choosings {
       return;
     }
     try {
-      const indices = indicesFor(base);
+      const indices = indicesFor(base, limit);
       base = 0;
       for (let i: i64 = 0; i < n; i++) {
         const w = wanted[i];
         const room = this.#roomOf(w, part, limit - base);
         if (room > 0) {
-          const c = this.#of(w);
+          const c = this.#of(w, w.tables!);
+          if (c === null) {
+            continue;
+          }
           c.place(indices, base, room);
           c.used = this.#plan;
           base += room;
         }
       }
-    } catch {
-      // No memory: what has its place already keeps it, the rest goes the other way.
+    } catch (e) {
+      // What has its place already keeps it, the rest goes the other way.
+      if (!lacksMemory(e)) {
+        throw e;
+      }
     }
   }
 
@@ -364,8 +401,8 @@ export class Choosings {
     return null;
   }
 
-  #of(w: Wanted): Choosing {
-    const { b, tables, count, most } = w;
+  #of(w: Wanted, tables: FineTables): Choosing | null {
+    const { b, count, most } = w;
     let i: i64 = 0;
     while (i < (this.#batches.length as i64) && this.#batches[i] !== b) {
       i += 1;
@@ -376,6 +413,9 @@ export class Choosings {
       if (have.tables === tables && have.holds(count) && have.lists(most)) {
         return have;
       }
+    }
+    if (isShort()) {
+      return null;
     }
     // Twice as many as now where there were fewer, so that it isn't made anew for each one more; but no more than a binding holds.
     const holds = MOST_BYTES / 4 / (tables.groupCount + 1);
