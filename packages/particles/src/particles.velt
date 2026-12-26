@@ -12,6 +12,7 @@ import {
   gpuGeneration,
   Pass,
   Pipeline,
+  PipelineOptions,
   Resource,
   Sampler,
   Texture,
@@ -37,7 +38,7 @@ import {
 } from "./kind";
 import { Numbers, sendNumbers } from "./numbers";
 import { DRESS, Picture, pictureShader } from "./picture";
-import { Sorter } from "./sort";
+import { readySorter, Sorter } from "./sort";
 import { GRAIN, GROUP, KIND, SHAPES, STEP, stepShader } from "./step";
 
 /** Little pictures in one texture, row by row. */
@@ -294,13 +295,7 @@ class Store {
     if (all.length >= 8) {
       all.shift()?.bindings.dispose();
     }
-    const pipeline = Pipeline.render(pictureShader(how), {
-      format: Format.Rgba16f,
-      blend: how.adds ? Blend.Add : Blend.Over,
-      samples,
-      name: "particles",
-      ...(how.soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
-    });
+    const pipeline = Pipeline.render(pictureShader(how), pictureOptions(how, samples));
     const reads: Resource[] = [this.kind, this.grains, this.#dress];
     if (texture !== null) {
       reads.push(texture, this.#sampler);
@@ -341,6 +336,16 @@ class Store {
     this.#long = null;
     this.numbers.dispose();
   }
+}
+
+function pictureOptions(how: Picture, samples: i32): PipelineOptions {
+  return {
+    format: Format.Rgba16f,
+    blend: how.adds ? Blend.Add : Blend.Over,
+    samples,
+    name: "particles",
+    ...(how.soft ? {} : { depthFormat: Format.Depth32f, depthCompare: Compare.Greater }),
+  };
 }
 
 function stepOf(emits: bool, carries: bool, pushed: bool): Pipeline {
@@ -594,6 +599,34 @@ export class Particles extends Drawn {
     d[34] = film?.over === "life" ? 1.0 : 0.0;
   }
 
+  override async ready(part: string, samples: i32): Promise<void> {
+    const other = this.#o.onHit?.emit;
+    await Promise.all([
+      this.#readyOwn(part, samples, this.soft),
+      ...(other === undefined ? [] : [other.#readyOwn(part, samples, this.soft)]),
+    ]);
+  }
+
+  /** `ready` for these alone, drawn as `soft` as whoever emits them. */
+  async #readyOwn(part: string, samples: i32, soft: bool): Promise<void> {
+    const how = this.#how(part, soft);
+    const o = this.#o;
+    const step = stepShader(o.onHit?.emit !== undefined, this.#carries, o.air !== undefined);
+    const [steps, shows] = [
+      Pipeline.computeAsync(step, "main", "particles/step"),
+      Pipeline.renderAsync(pictureShader(how), pictureOptions(how, samples)),
+    ];
+    if (!how.adds) {
+      await readySorter();
+    }
+    const _ = await Promise.all([steps, shows]);
+  }
+
+  #how(part: string, soft: bool): Picture {
+    const image = this.#o.image !== undefined && !this.imageLost;
+    return { part, adds: this.#o.additive ?? false, soft, near: this.#dress[35] > 0.0, image };
+  }
+
   override prepare(sight: Sight): void {
     if (this.#by !== 0) {
       throw new TypeError(
@@ -724,9 +757,9 @@ export class Particles extends Drawn {
     if (there.count === 0) {
       return;
     }
-    const [adds, film] = [this.#o.additive ?? false, this.imageLost ? undefined : this.#o.image];
-    const near = this.#dress[35] > 0.0;
-    const how: Picture = { part: sight.part, adds, soft, near, image: film !== undefined };
+    const how = this.#how(sight.part, soft);
+    const { adds } = how;
+    const film = how.image ? this.#o.image : undefined;
     const shown = store.picture(how, sight.samples, film, this.capacity);
     pass.pipeline(shown.pipeline);
     pass.bind(0, sight.bind(shown.pipeline));
