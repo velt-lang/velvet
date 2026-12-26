@@ -16,6 +16,7 @@ import {
   writeThere,
   Written,
 } from "./disk";
+import { ProblemTable } from "./problems";
 import { Left, Safekeep } from "./safekeep";
 
 const BOM = "\uFEFF";
@@ -72,6 +73,8 @@ export class OpenFiles {
   /** By a file's path and its first line. */
   readonly #languageOf: (path: string, first: string) => string;
 
+  /** What is said to be wrong in them, and in others. */
+  readonly problems: ProblemTable;
   /** Where texts that aren't saved have copies; null: nowhere. */
   readonly #keep: Safekeep | null;
   readonly #locks: string;
@@ -80,6 +83,9 @@ export class OpenFiles {
   readonly #lookThere: (all: Known[]) => Promise<Looked[]> = lookThere;
   readonly #writeThere: (to: ToWrite) => Promise<Written> = writeThere;
   #looks: bool = false;
+  /** When it was looked last, and when the time before that (ms). */
+  #looked: f64 = 0.0;
+  #before: f64 = 0.0;
   /** Files whose copies are on their way into them (`bring`): until then nothing here may touch those. */
   #waits: string[] = [];
 
@@ -88,7 +94,9 @@ export class OpenFiles {
     languageOf: (path: string, first: string) => string,
     keep: Safekeep | null = null,
     locks: string = "",
+    problems: ProblemTable = new ProblemTable(),
   ) {
+    this.problems = problems;
     this.#locks = locks;
     this.#languageOf = languageOf;
     this.#keep = keep;
@@ -148,7 +156,10 @@ export class OpenFiles {
     const first = newline < 0 ? like : like.slice(0, newline);
     const language = this.#languageOf(path, first);
     const eol = first.endsWith("\r") ? "\r\n" : "\n";
-    const document = new CodeDocument(text, { language, uri: `file://${path}`, eol });
+    const uri = `file://${path}`;
+    const version = this.problems.versionOf(uri);
+    const document = new CodeDocument(text, { language, uri, version, eol });
+    this.problems.opened(document);
     if (this.#keep !== null) {
       // (By its path: a document that is held by its own listener would never go.)
       const _ = document.onChange((_) => this.#copy(path));
@@ -196,6 +207,7 @@ export class OpenFiles {
     }
     if (!there) {
       document.markLost();
+      this.problems.saved(document, -1);
     }
     // (What was typed before this came is a step of its own, which undo gives back.)
     document.seal();
@@ -231,6 +243,7 @@ export class OpenFiles {
       return;
     }
     this.#looks = true;
+    [this.#before, this.#looked] = [this.#looked, performance.now()];
     try {
       const all: Known[] = [];
       for (const [path, o] of this.#open) {
@@ -275,17 +288,20 @@ export class OpenFiles {
           o.stamp = stamp;
         } else if (wrong === "" && text === o.document.saved) {
           o.has(stamp);
+          this.problems.saved(o.document, o.document.version);
           this.#copy(path);
         } else if (wrong === "" && o.untouched) {
           this.#reread(path, o, text, stamp);
         } else {
           o.other = { text, stamp, wrong };
+          this.problems.saved(o.document, -1);
         }
         break;
       case "gone":
         o.other = null;
         o.stamp = NO_FILE;
         o.document.markLost();
+        this.problems.saved(o.document, -1);
         this.#copy(path);
         break;
       default:
@@ -297,6 +313,7 @@ export class OpenFiles {
 
   #reread(path: string, o: Opened, text: string, stamp: Stamp): void {
     o.document.reread(text);
+    this.problems.reread(o.document, this.#before);
     o.has(stamp);
     this.#copy(path);
   }
@@ -318,6 +335,7 @@ export class OpenFiles {
     if (o !== undefined && other !== null) {
       // (Undo has theirs then, however it goes on. One that is no text can't be had.)
       o.has(other.stamp, other.wrong === "" ? o.document.passOver(other.text) : -1);
+      this.problems.saved(o.document, -1);
       this.#copy(path);
       this.#tell();
     }
@@ -353,7 +371,7 @@ export class OpenFiles {
     // (What is typed from now on is a step of its own, and not in the file.)
     document.seal();
     // (Not `text`: with the newlines it came with.)
-    const [state, text] = [document.state, document.saved];
+    const [state, text, version] = [document.state, document.saved, document.version];
     let done: Written = { is: "wrong", text: "", stamp: o.stamp, wrong: "" };
     try {
       done = await this.#writeThere({ path, text, known: o.stamp, locks: this.#locks });
@@ -362,12 +380,14 @@ export class OpenFiles {
     }
     if (done.is === "another") {
       o.other = { text: done.text, stamp: done.stamp, wrong: done.wrong };
+      this.problems.saved(document, -1);
       return OTHER;
     }
     if (done.is === "wrong") {
       return done.wrong;
     }
     o.has(done.stamp, state);
+    this.problems.saved(document, version);
     this.#copy(path);
     return "";
   }
@@ -397,7 +417,11 @@ export class OpenFiles {
 
   /** What isn't saved is lost: ask first. */
   forget(path: string): void {
+    const document = this.get(path);
     const _ = this.#open.delete(path);
+    if (document !== null) {
+      this.problems.closed(document);
+    }
     if (!this.#waits.includes(path)) {
       this.#keep?.drop(path);
     }

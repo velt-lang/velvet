@@ -11,11 +11,27 @@ export type MarkLook = {
   /** A line under them, or a wavy one. */
   readonly under?: Color;
   readonly wave?: Color;
+  /** The letters are paler: this lies over them, half seen through. */
+  readonly veil?: Color;
   /** The whole line, from edge to edge. */
   readonly line?: bool;
   /** In the ruler beside the scroll bar. */
   readonly ruler?: Color;
 };
+
+/** From one place in a text to another. */
+export struct Carried {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/** Where a stretch is after `deltas`; `from` is -1 when all of its letters are gone. (An empty one has none, and stays.) */
+export function carried(from: i64, to: i64, deltas: readonly Delta[]): Carried {
+  const [start, end] = [moved(from, deltas, from < to), moved(to, deltas, false)];
+  return start < end || from === to
+    ? { from: start, to: end < start ? start : end }
+    : { from: -1, to: -1 };
+}
 
 export class Marks {
   #look: MarkLook;
@@ -23,9 +39,11 @@ export class Marks {
   readonly level: i32;
   #from: i64[] = [];
   #to: i64[] = [];
+  /** What each one is about, by a number of its owner's; empty: nobody said. */
+  #names: i64[] = [];
   /** How far those up to each one reach: they may be in each other. */
   #reach: i64[] = [];
-  /** Counts its changes. */
+  /** Counts when there are others, or they are in other lines. */
   version: i64 = 0;
 
   constructor(look: MarkLook, level: i32 = 0) {
@@ -54,13 +72,22 @@ export class Marks {
     return this.#to[i];
   }
 
-  /** Others in place of those there are: pairs of places, by where they begin. */
-  put(from: readonly i64[], to: readonly i64[]): void {
+  /** What the owner said with `put`; -1: nothing. */
+  name(i: i64): i64 {
+    return i < (this.#names.length as i64) ? this.#names[i] : -1;
+  }
+
+  /**
+   * Others in place of those there are: pairs of places, by where they begin. `names`: a number for each, by which the owner knows it
+   * again, as some go when the text is edited.
+   */
+  put(from: readonly i64[], to: readonly i64[], names: readonly i64[] = []): void {
     if (from.length === 0 && this.#from.length === 0) {
       return;
     }
     this.#from = [...from];
     this.#to = [...to];
+    this.#names = [...names];
     this.#sum();
   }
 
@@ -89,23 +116,70 @@ export class Marks {
 
   /** The document was changed. One whose text is gone goes too, unless it was empty before. */
   follow(deltas: readonly Delta[]): void {
-    if (
-      deltas.length === 0 ||
-      this.#reach.length === 0 ||
-      this.#reach[this.count - 1] < deltas[0].from
-    ) {
+    if (deltas.length === 0) {
       return;
     }
-    const [from, to]: [i64[], i64[]] = [[], []];
-    for (let i: i64 = 0; i < this.count; i++) {
-      const [a, b] = [this.#from[i], this.#to[i]];
-      const [start, end] = [moved(a, deltas, a < b), moved(b, deltas, false)];
-      if (start < end || a === b) {
-        from.push(start);
-        to.push(end < start ? start : end);
-      }
+    const start = this.firstAt(deltas[0].from);
+    const { count } = this;
+    if (start >= count) {
+      return;
     }
-    [this.#from, this.#to] = [from, to];
-    this.#sum();
+    // (In place, and by an addition for each behind the change: there may be thousands, and this is done for each letter.)
+    const past = deltas[deltas.length - 1].to;
+    let [by, lines]: [i64, bool] = [0, false];
+    for (const d of deltas) {
+      by += (d.text.length as i64) - (d.to - d.from);
+      lines = lines || d.newlines > 0 || d.end.line > d.start.line;
+    }
+    let n = start;
+    let sorted = true;
+    let far = start > 0 ? this.#reach[start - 1] : 0;
+    for (let i = start; i < count; i++) {
+      let [from, to] = [this.#from[i], this.#to[i]];
+      if (from > past) {
+        from += by;
+        to += by;
+      } else {
+        const at = carried(from, to, deltas);
+        if (at.from < 0) {
+          continue;
+        }
+        [from, to] = [at.from, at.to];
+      }
+      sorted = sorted && (n === 0 || from >= this.#from[n - 1]);
+      far = to > far ? to : far;
+      this.#from[n] = from;
+      this.#to[n] = to;
+      this.#reach[n] = far;
+      if (i < (this.#names.length as i64)) {
+        this.#names[n] = this.#names[i];
+      }
+      n += 1;
+    }
+    if (n < count) {
+      this.#from.length = n as f64;
+      this.#to.length = n as f64;
+      this.#reach.length = n as f64;
+      this.#names.length = this.#names.length > 0 ? n as f64 : 0.0;
+    }
+    this.version += lines || n < count ? 1 : 0;
+    if (!sorted) {
+      this.#sort();
+    }
+  }
+
+  /** (Two that began at one place, or in what was taken out: one with letters goes behind what was put there, and an empty one stays.) */
+  #sort(): void {
+    const [from, to, names] = [this.#from, this.#to, this.#names];
+    const order: i64[] = [];
+    for (let i: i64 = 0; i < this.count; i++) {
+      order.push(i);
+    }
+    order.sort((a, b) => from[a] - from[b]);
+    this.put(
+      order.map((i) => from[i]),
+      order.map((i) => to[i]),
+      names.length > 0 ? order.map((i) => names[i]) : [],
+    );
   }
 }

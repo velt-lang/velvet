@@ -15,6 +15,8 @@ export type DocumentOptions = {
   language?: string;
   /** Where it is from, as language servers want it: "file:///…". Each document has one of its own when left out. */
   uri?: string;
+  /** The number of its first text (1). One that is opened again goes on where it was, so that a number names one text only. */
+  version?: i64;
   /** What stands between lines in a text that has only one. */
   eol?: Eol;
 };
@@ -118,6 +120,7 @@ export class CodeDocument implements ReadText {
 
   constructor(text: string = "", options: DocumentOptions = {}) {
     this.uri = options.uri ?? `untitled:${unnamed.add(1) + 1}`;
+    this.#version = options.version ?? 1;
     this.#language = options.language ?? "plaintext";
     this.#bom = text.startsWith(BOM);
     this.eol = eolOf(text, options.eol ?? "\n");
@@ -234,15 +237,20 @@ export class CodeDocument implements ReadText {
     const sorted = this.#sorted(edits);
     const before = options.before ?? [];
     const back = this.#backOf(sorted);
-    const change = this.#make(sorted, "edit");
-    if (change.deltas.length > 0) {
-      this.#history.add(
-        { edits: sorted, back },
-        before,
-        options.after ?? before,
-        options.join ?? false,
-        this.authors.now === "",
-      );
+    const was = this.state;
+    const step =
+      sorted.length === 0
+        ? was
+        : this.#history.add(
+          sorted,
+          back,
+          before,
+          options.after ?? before,
+          options.join ?? false,
+          this.authors.now === "",
+        );
+    const change = this.#make(sorted, "edit", was, this.state, step);
+    if (sorted.length > 0) {
       this.#tell(change);
     }
     return change;
@@ -280,7 +288,13 @@ export class CodeDocument implements ReadText {
     return back;
   }
 
-  #make(edits: readonly Edit[], by: "edit" | "undo" | "redo"): Change {
+  #make(
+    edits: readonly Edit[],
+    by: "edit" | "undo" | "redo",
+    was: i64,
+    state: i64,
+    step: i64,
+  ): Change {
     const deltas: Delta[] = [];
     for (const e of edits) {
       const start = this.positionAt(e.from);
@@ -298,7 +312,7 @@ export class CodeDocument implements ReadText {
     if (deltas.length > 0) {
       this.#version += 1;
     }
-    return { deltas, version: this.#version, by, author: this.authors.now };
+    return { deltas, version: this.#version, by, author: this.authors.now, was, state, step };
   }
 
   /** The next edit is a step of its own: the caret went somewhere else. */
@@ -335,7 +349,8 @@ export class CodeDocument implements ReadText {
       return null;
     }
     for (let i: i64 = (step.batches.length as i64) - 1; i >= 0; i--) {
-      this.#tell(this.#make(step.batches[i].back, "undo"));
+      const { back, state, was } = step.batches[i];
+      this.#tell(this.#make(back, "undo", state, was, step.mark));
     }
     return step.before;
   }
@@ -346,8 +361,9 @@ export class CodeDocument implements ReadText {
     if (step === null) {
       return null;
     }
-    for (const b of step.batches) {
-      this.#tell(this.#make(b.edits, "redo"));
+    const first = step.batches[0].was;
+    for (const { edits, state, was } of step.batches) {
+      this.#tell(this.#make(edits, "redo", was, state, first));
     }
     return step.after;
   }
@@ -356,11 +372,15 @@ export class CodeDocument implements ReadText {
   reset(text: string): void {
     this.#bom = text.startsWith(BOM);
     this.eol = eolOf(text, this.eol);
+    const was = this.state;
+    this.#history.clear();
     const change = this.#make(
       [{ from: 0, to: this.length, text: normal(this.#bom ? text.slice(1) : text) }],
       "edit",
+      was,
+      this.state,
+      was,
     );
-    this.#history.clear();
     this.#saved = this.#history.mark;
     this.#indent = null;
     this.#tell(change);
@@ -390,10 +410,10 @@ export class CodeDocument implements ReadText {
     }
     const back = this.#backOf(edits);
     this.seal();
-    this.#history.add({ edits, back }, [], [], false, true);
+    const _ = this.#history.add(edits, back, [], [], false, true);
     const state = this.state;
     this.seal();
-    this.#history.add({ edits: back, back: edits }, [], [], false, true);
+    const _2 = this.#history.add(back, edits, [], [], false, true);
     this.seal();
     return state;
   }

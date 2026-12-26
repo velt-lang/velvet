@@ -1,0 +1,252 @@
+// code: `ProblemMarks`, the problems of one text, whoever says them: marks that go with it when it is edited, and what each is about.
+
+import { Color, fade } from "velvet-core";
+import { Delta } from "../text/change";
+import { EditorColors } from "../view/look";
+import { MarkLook, Marks } from "../view/marks";
+import { ProblemKind } from "./problem";
+
+/** What is said of a place, wherever that is by now. */
+export type Words = {
+  readonly kind: ProblemKind;
+  readonly message: string;
+  readonly source?: string;
+  readonly code?: string;
+  readonly unused?: bool;
+};
+
+/** One where it is now. `key`: whose it is. */
+export class Placed {
+  readonly key: i64;
+  readonly words: Words;
+  readonly from: i64;
+  readonly to: i64;
+
+  constructor(key: i64, words: Words, from: i64, to: i64) {
+    [this.key, this.words, this.from, this.to] = [key, words, from, to];
+  }
+}
+
+export struct Tally {
+  readonly errors: i64;
+  readonly warnings: i64;
+}
+
+export const NO_TALLY: Tally = { errors: 0, warnings: 0 };
+
+/** So many of each one are shown in a text: the first ones. */
+export const MOST_PROBLEMS: i64 = 5000;
+
+/** The sets, by how bad they are. */
+const [UNUSED, NOTE, WARNING, ERROR]: i64[] = [0, 1, 2, 3];
+
+function rankOf(w: Words): i64 {
+  return w.unused === true
+    ? UNUSED
+    : w.kind === "error" ? ERROR : w.kind === "warning" ? WARNING : NOTE;
+}
+
+export function tallyOf(all: readonly Words[]): Tally {
+  let [errors, warnings]: i64[] = [0, 0];
+  for (const w of all) {
+    const rank = rankOf(w);
+    errors += rank === ERROR ? 1 : 0;
+    warnings += rank === WARNING ? 1 : 0;
+  }
+  return { errors, warnings };
+}
+
+function isSame(a: Placed, b: Placed): bool {
+  const [v, w] = [a.words, b.words];
+  return a.from === b.from &&
+    a.to === b.to &&
+    rankOf(v) === rankOf(w) &&
+    v.message === w.message &&
+    v.source === w.source &&
+    v.code === w.code;
+}
+
+export class ProblemMarks {
+  /** The worst last, so that it is painted over the others. */
+  readonly sets: readonly Marks[];
+  /** What the marks' names stand for, and whose each is. */
+  #words: Words[] = [];
+  #keys: i64[] = [];
+  /** `tally`, and how many marks there were when it was counted; -1: it is to be counted. */
+  #tally: Tally = NO_TALLY;
+  #counted: i64 = -1;
+
+  constructor() {
+    const levels: i32[] = [2, 3, 4, 5];
+    this.sets = levels.map((level) => new Marks({}, level));
+  }
+
+  paint(colors: EditorColors): void {
+    const wavy = (color: Color): MarkLook => ({ wave: color, ruler: color });
+    this.sets[UNUSED].look = { veil: fade(colors.background, 0.45) };
+    this.sets[NOTE].look = { wave: colors.noted };
+    this.sets[WARNING].look = wavy(colors.doubtful);
+    this.sets[ERROR].look = wavy(colors.wrong);
+  }
+
+  follow(deltas: readonly Delta[]): void {
+    for (const set of this.sets) {
+      set.follow(deltas);
+    }
+  }
+
+  /** Those of `key`, as they are now. */
+  placed(key: i64): Placed[] {
+    return this.all.filter((p) => p.key === key);
+  }
+
+  /** All of them, each with its own key. */
+  get all(): Placed[] {
+    const all: Placed[] = [];
+    for (const set of this.sets) {
+      for (let i: i64 = 0; i < set.count; i++) {
+        const name = set.name(i);
+        all.push(new Placed(this.#keys[name], this.#words[name], set.from(i), set.to(i)));
+      }
+    }
+    return all;
+  }
+
+  /** `all` in place of what `key` has. False: that is what is there, and nothing is to be painted. */
+  put(key: i64, all: readonly Placed[]): bool {
+    const own = byPlace(all.map((p) => new Placed(key, p.words, p.from, p.to)));
+    const was = byPlace(this.placed(key));
+    if (own.length === was.length && own.every((p, i) => isSame(p, was[i]))) {
+      return false;
+    }
+    this.replace([...this.all.filter((p) => p.key !== key), ...own]);
+    return true;
+  }
+
+  /** These in place of all there are, each with its key. */
+  replace(all: readonly Placed[]): void {
+    const sorted = byPlace(all);
+    this.#words = sorted.map((p) => p.words);
+    this.#keys = sorted.map((p) => p.key);
+    this.#counted = -1;
+    const [from, to, names]: [i64[][], i64[][], i64[][]] = [
+      [[], [], [], []],
+      [[], [], [], []],
+      [[], [], [], []],
+    ];
+    for (let i: i64 = 0; i < (sorted.length as i64); i++) {
+      const rank = rankOf(sorted[i].words);
+      from[rank].push(sorted[i].from);
+      to[rank].push(sorted[i].to);
+      names[rank].push(i);
+    }
+    for (let rank: i64 = 0; rank < (this.sets.length as i64); rank++) {
+      this.sets[rank].put(from[rank], to[rank], names[rank]);
+    }
+  }
+
+  /** Whether letters that one of them is about are taken out. */
+  loses(deltas: readonly Delta[]): bool {
+    for (const { from, to } of deltas) {
+      if (from === to) {
+        continue;
+      }
+      for (const set of this.sets) {
+        for (let i = set.firstAt(from); i < set.count && set.from(i) < to; i++) {
+          if (set.to(i) > from) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /** How many there are of those whose key is above 0. (Asked for at each letter: it is counted when one came or went.) */
+  get tally(): Tally {
+    let marks: i64 = 0;
+    for (const set of this.sets) {
+      marks += set.count;
+    }
+    if (marks !== this.#counted) {
+      this.#counted = marks;
+      this.#tally = { errors: this.#count(ERROR), warnings: this.#count(WARNING) };
+    }
+    return this.#tally;
+  }
+
+  #count(rank: i64): i64 {
+    const set = this.sets[rank];
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < set.count; i++) {
+      n += this.#keys[set.name(i)] > 0 ? 1 : 0;
+    }
+    return n;
+  }
+
+  /** What is said of the letters around `at`, the worst first; null: nothing. */
+  at(at: i64): Words | null {
+    for (let rank = ERROR; rank >= UNUSED; rank--) {
+      const set = this.sets[rank];
+      for (let i = set.firstAt(at); i < set.count && set.from(i) <= at; i++) {
+        if (set.to(i) >= at) {
+          return this.#words[set.name(i)];
+        }
+      }
+    }
+    return null;
+  }
+
+  /** The next one after `at`, or the one before it, and round; the worst where several begin. Null: there is none. */
+  next(at: i64, forward: bool): Placed | null {
+    let [near, round]: (Placed | null)[] = [null, null];
+    // (The worst set first: another one at the same place isn't nearer.)
+    for (const set of this.sets.slice(NOTE as f64).toReversed()) {
+      for (let i: i64 = 0; i < set.count; i++) {
+        const from = set.from(i);
+        const isAhead = forward ? from > at : from < at;
+        const isNear = isAhead && isNearer(from, near?.from ?? -1, forward);
+        const isRound = isNearer(from, round?.from ?? -1, forward);
+        if (isNear || isRound) {
+          const name = set.name(i);
+          const one = new Placed(this.#keys[name], this.#words[name], from, set.to(i));
+          near = isNear ? one : near;
+          round = isRound ? one : round;
+        }
+      }
+    }
+    return near ?? round;
+  }
+
+  /** The first of the errors, or of the warnings, whose key is above 0; -1: there is none. */
+  first(errors: bool): i64 {
+    const set = this.sets[errors ? ERROR : WARNING];
+    for (let i: i64 = 0; i < set.count; i++) {
+      if (this.#keys[set.name(i)] > 0) {
+        return set.from(i);
+      }
+    }
+    return -1;
+  }
+}
+
+/** Whether one comes to `at` before it comes to `than` (-1: none yet). */
+function isNearer(at: i64, than: i64, forward: bool): bool {
+  return than < 0 || (forward ? at < than : at > than);
+}
+
+/** Below 0: `a` comes before `b`, by where they begin and then by how bad they are, so that the same ones are in the same order. */
+function order(a: Placed, b: Placed): i64 {
+  return a.from !== b.from ? a.from - b.from : rankOf(a.words) - rankOf(b.words);
+}
+
+/** In their order. (Mostly they are so already.) */
+export function byPlace(all: readonly Placed[]): Placed[] {
+  const own = [...all];
+  for (let i: i64 = 1; i < (own.length as i64); i++) {
+    if (order(own[i], own[i - 1]) < 0) {
+      return own.sort((a, b) => order(a, b) as f64);
+    }
+  }
+  return own;
+}
