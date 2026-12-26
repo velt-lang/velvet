@@ -1,0 +1,77 @@
+// gpu: a wait for the GPU that leaves the thread to others, and the shader of smaller images made before one is needed.
+
+import { describe, expect, it } from "velt/test";
+import {
+  Buffer,
+  BufferUse,
+  ComputePass,
+  DeviceLostError,
+  Format,
+  generateMips,
+  gpuDone,
+  loseGpuForTest,
+  Pipeline,
+  pipelinesWaitedFor,
+  readyMips,
+  reopenGpu,
+  Texture,
+  TextureUse,
+} from "../src/lib";
+
+const COUNTS = `
+@group(0) @binding(0) var<storage, read_write> all: array<u32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  var x = id.x;
+  for (var i = 0u; i < 2000u; i++) { x = x * 1664525u + 1013904223u; }
+  all[id.x] = x | 1u;
+}`;
+
+describe("gpuDone", () => {
+  it("comes back when all is done, and lets others have the thread meanwhile", async () => {
+    const all = new Buffer(65536 * 4, BufferUse.Storage | BufferUse.Read);
+    const p = Pipeline.compute(COUNTS, "main", "counts");
+    const pass = new ComputePass("counts");
+    pass.run(p, [p.bind(0, [all])], 1024);
+    pass.end();
+    let turns = 0;
+    const beat = setInterval(
+      () => {
+        turns += 1;
+      },
+      0,
+    );
+    await gpuDone();
+    clearInterval(beat);
+    expect(turns > 0).toBe(true);
+    // (It was recorded only: it submitted that.)
+    expect((await all.readU32Async(65536)).every((x) => (x & 1) === 1)).toBe(true);
+    all.dispose();
+  });
+
+  it("says that the GPU went away", async () => {
+    loseGpuForTest();
+    let said = "";
+    try {
+      await gpuDone();
+    } catch (e) {
+      said = e instanceof DeviceLostError ? "lost" : `${e}`;
+    }
+    reopenGpu();
+    expect(said).toBe("lost");
+    await gpuDone();
+  });
+});
+
+describe("readyMips", () => {
+  it("leaves nothing for generateMips to wait for", async () => {
+    for (const format of [Format.Rgba8, Format.Rgba8Srgb]) {
+      await readyMips(format);
+      const use = TextureUse.Target | TextureUse.Sampled;
+      const t = Texture.make({ width: 8, height: 8, format, use, mips: 0 });
+      const before = pipelinesWaitedFor();
+      generateMips(t);
+      expect(pipelinesWaitedFor() - before).toBe(0);
+      t.dispose();
+    }
+  });
+});
