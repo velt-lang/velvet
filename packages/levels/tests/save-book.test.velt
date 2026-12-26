@@ -1,0 +1,191 @@
+// levels (tests): a book as a file: whatever stops a save, one whole book is there.
+
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { Book } from "../src/book";
+import { readBook, saveBook, stepsOf } from "../src/save-book";
+import { HERE, planOf, thing, Town, ALL } from "./town";
+
+const book = (hits: f64): Book => {
+  const b = new Book();
+  b.set("door", "hits", hits);
+  return b;
+};
+
+/** What `readBook` finds: how many hits, whether it is a new one or an older one, and what is told. */
+async function found(path: string): Promise<string> {
+  const { book, fresh, older, trouble } = await readBook(path);
+  const hits = book?.get("door", "hits")?.asNumber() ?? -1.0;
+  return `${book == null ? "none" : `${hits}`}${fresh ? " fresh" : ""}${older ? " older" : ""}|${trouble.replaceAll(path, "P")}`;
+}
+
+/** Runs `test` in a folder of its own, that is gone afterwards. */
+async function inFolder(test: (folder: string) => Promise<void>): Promise<void> {
+  const folder = mkdtempSync(`${tmpdir()}/velvet-save-`);
+  try {
+    await test(folder);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+
+describe("a book as a file", () => {
+  it("is there again, and the one before beside it", async () => {
+    await inFolder(async (folder) => {
+      const path = `${folder}/games/first/a.book`;
+      expect(await found(path)).toBe("-1 fresh|");
+      await saveBook(path, book(1.0));
+      expect(await found(path)).toBe("1|");
+      expect(existsSync(`${path}.old`)).toBe(false);
+      await saveBook(path, book(2.0));
+      await saveBook(path, book(3.0));
+      expect(await found(path)).toBe("3|");
+      expect(Book.from(readFileSync(`${path}.old`)).get("door", "hits")?.asNumber()).toBe(2.0);
+      expect(`${existsSync(`${path}.new`)} ${existsSync(`${path}.broken`)}`).toBe("false false");
+    });
+  });
+
+  it(
+    "is a whole one after a stop anywhere in the middle, and that is no fault to tell",
+    async () => {
+      await inFolder(async (folder) => {
+        const said: string[] = [];
+        const steps = stepsOf("", "").length as i64;
+        for (let done: i64 = 0; done <= steps; done++) {
+          const path = `${folder}/${done}.book`;
+          await saveBook(path, book(1.0));
+          await saveBook(path, book(2.0));
+          stepsOf(path, book(3.0).text).slice(0, done).forEach((step) => step());
+          said.push(await found(path));
+          // The game goes on and saves again.
+          await saveBook(path, book(4.0));
+          expect(await found(path)).toBe("4|");
+          expect(
+            Book.from(readFileSync(`${path}.old`)).get("door", "hits")?.asNumber() ?? 0.0,
+          ).toBeGreaterThan(1.0);
+        }
+        expect(said.join(" ")).toBe("2| 2| 2| 2 older| 3| 3|");
+        // The very first one, stopped before it was through, was never there.
+        const path = `${folder}/first.book`;
+        stepsOf(path, book(3.0).text).slice(0, 2).forEach((step) => step());
+        expect(await found(path)).toBe("-1 fresh|");
+      });
+    },
+  );
+
+  it(
+    "is the older one where the last can't be read, and that never takes the place of a good one",
+    async () => {
+      await inFolder(async (folder) => {
+        const path = `${folder}/a.book`;
+        await saveBook(path, book(1.0));
+        await saveBook(path, book(2.0));
+        for (const [bad, says] of [
+          ["", "P can't be read: this text is no book"],
+          [readFileSync(path).slice(0, 30), "P can't be read: this text is no book"],
+          [
+            '{ "book": 2, "things": {} }',
+            "P can't be read: this book is of version 2, and this program reads 1",
+          ],
+        ]) {
+          writeFileSync(path, bad);
+          const now = await found(path);
+          expect(now.startsWith(`1 older|${says}`)).toBe(true);
+          // What the game saves then is there, the good one stays, and the bad one is put aside for whoever can read it.
+          await saveBook(path, book(5.0));
+          expect(await found(path)).toBe("5|");
+          expect(readFileSync(`${path}.broken`)).toBe(bad);
+          expect(Book.from(readFileSync(`${path}.old`)).get("door", "hits")?.asNumber()).toBe(1.0);
+        }
+        writeFileSync(path, "x");
+        writeFileSync(`${path}.old`, "y");
+        const now = await found(path);
+        expect(now.startsWith("none|P can't be read: ")).toBe(true);
+        expect(now).toContain("; P.old can't be read: ");
+      });
+    },
+  );
+
+  it("says what the disk says, and never throws for it when it is read", async () => {
+    await inFolder(async (folder) => {
+      // A folder is where the file should be.
+      const path = `${folder}/a.book`;
+      mkdirSync(path);
+      expect((await found(path)).startsWith("none|P can't be read: ")).toBe(true);
+      writeFileSync(`${folder}/file`, "");
+      let says = "";
+      try {
+        await saveBook(`${folder}/file/a.book`, book(1.0));
+      } catch (e) {
+        says = `${e}`;
+      }
+      expect(says).toContain("a.book can't be saved: ");
+      // The next save isn't kept from it by that.
+      await saveBook(`${folder}/b.book`, book(1.0));
+      expect(await found(`${folder}/b.book`)).toBe("1|");
+      renameSync(`${folder}/b.book`, `${folder}/b.book.old`);
+      expect(await found(`${folder}/b.book`)).toBe("1 older|");
+    });
+  });
+
+  it("has the last of many saves at once, each as it was when it began", async () => {
+    await inFolder(async (folder) => {
+      const path = `${folder}/a.book`;
+      const b = book(0.0);
+      const all: Promise<void>[] = [];
+      for (let n: i64 = 1; n <= 20; n++) {
+        b.set("door", "hits", n as f64);
+        all.push(saveBook(path, b));
+      }
+      b.set("door", "hits", 99.0);
+      expect(await found(path)).toBe("20|");
+      await Promise.all(all);
+      expect(Book.from(readFileSync(`${path}.old`)).get("door", "hits")?.asNumber()).toBe(19.0);
+    });
+  });
+
+  it("keeps what is the game's own, and says when it is of another level", async () => {
+    const town = new Town();
+    const level = (await planOf([thing("door", "door", 4.0)])).world(town);
+    level.around(HERE, 40.0, ALL);
+    town.unit("door").now.open = true;
+    level.keep();
+    level.book.own = JSON.parseValue('{ "seconds": 812, "purse": [3, null] }');
+    level.dispose();
+    await inFolder(async (folder) => {
+      const path = `${folder}/a.book`;
+      await saveBook(path, level.book);
+      const { book } = await readBook(path);
+      const again = book ?? new Book();
+      expect(again.text).toBe(`{ "book": 1,
+  "level": "l",
+  "things": {
+    "door": { "of": "door", "left": 0, "set": { "open": true } }
+  },
+  "own": {"seconds":812,"purse":[3,null]}
+}
+`);
+      expect(again.own.get("seconds")?.asNumber()).toBe(812.0);
+      const same = (await planOf([])).world(new Town(), { book: again });
+      expect(same.wrong.length).toBe(0);
+      same.dispose();
+      const other = Book.from(again.text.replace('"level": "l"', '"level": "cave"'));
+      const next = (await planOf([])).world(new Town(), { book: other });
+      expect(next.wrong.map((w) => w.toString()).join()).toBe(
+        'book: "level" is "cave", and this one is "l": what is written may be of other things',
+      );
+      expect(other.level).toBe("l");
+      next.dispose();
+    });
+    expect(new Book().text).toBe('{ "book": 1,\n  "things": {}\n}\n');
+  });
+});
