@@ -53,7 +53,9 @@ Two small programs without a window, the real runtime of `tune` in one of them, 
 Measured for each: from the edit in the document to (1) the message in the app, (2) the app's picture drawn, (3) that picture on the
 editor's GPU. Best, median, 95 %, and in how many of the moves it was the next picture, or the one after.
 
-- **Good enough:** (2) within the next picture in 95 % of the moves, (3) within two: 33 ms at 60 pictures a second.
+- **The goal, as measured below:** from the edit to the picture drawn in the app, 16 to 17 ms in the median while values stream in step with 60 pictures
+  a second, and always within 33 ms; (3) within 33 ms too. A value that comes when the app has been still is to be drawn at once, not at the
+  next beat: 7.5 ms in the median. (Before the trial it said "(2) within the next picture in 95 % of the moves", which the wait for the beat rules out.)
 - **If B fails** at the full size: half the size while one drags, the full picture when one lets go. If that fails too: A, and C
   as a question.
 
@@ -87,8 +89,8 @@ draws at a beat of 60 a second, as a window does, so a value waits for up to 16.
 
 What the figures don't say: (3) ends when the picture is on the editor's GPU. Until it is seen, the editor's own next picture is still to come, up to
 16.7 ms more. The app draws off the screen in all of them. Half is 1200 × 900 pixels, whole 2400 × 1800. Not measured yet: a picture made
-smaller by the app's card, the editor busy with the colours of a large file, Windows and Linux. That is to be done before the tab (step 4 below); the
-panel (step 2) needs only A.
+smaller by the app's card, the editor busy with the colours of a large file, Windows and Linux. **Decided:** those come before the tab (step 4
+below). The panel (step 2) needs only A, and begins after the cards of `E25-extensions.md`. No shared texture.
 
 ## How a value in the text finds its place in the running app
 
