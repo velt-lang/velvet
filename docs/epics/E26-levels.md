@@ -416,7 +416,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
       do. What hangs on a thing of the level comes after that one's cell and goes before it.
     - A better level reaches it: its new values count for what was carried too, but not over what was changed since. In a shipped level that is so
       from when somebody was where the level has the thing. What the level hung on it since comes along. Where the
-      level has another kind of thing by that name, that one stands. A thing that the level has no more stays where it was carried, and that is told.
+      level has another kind of thing by that name, that one stands, in a shipped level likewise from then on. A thing that the level has no more stays where it was carried, and that is told.
     - **Measured** (`packages/levels/bench/carried.velt`, Linux, release by Cranelift, a shared machine; medians): 95,000 trees and 10,000 crates with a lid on 4 x 4 km,
       400 m seen. With 1,000 carried the level is open after 81 ms, 60 without any, and all is there 10.4 ms later instead of 9.4; with 10,000 after 320 ms
       and 53. To carry one: 0.1 to 0.3 ms until it is there with its lid, 1.6 to 2.8 while 10,000 are elsewhere. The first one in a level from its text
