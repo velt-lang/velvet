@@ -1,4 +1,4 @@
-// ragdoll (internal): `Footing`, keeps the legs over the ground while the clips take over from the bodies.
+// ragdoll (internal): `Footing`, keeps arms and legs over the ground while the clips take over from the bodies.
 
 import { PartShape, RagdollPlan } from "./plan";
 import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
@@ -17,17 +17,29 @@ const OUTWARDS: f64 = 1.5;
 /** So fast the ground under a limb may rise or sink, in metres a second: over a step's edge it does so at once. */
 const RISES: f64 = 1.5;
 
+/** An arm swings no faster than this, in radians a second. */
+const SWINGS: f64 = 18.0;
+
 /** From here on a leg lies across, as a part of its length. */
 const ACROSS: f64 = 0.15;
 
-/** A leg: two bones and a foot. The nodes, and how thick the lower bone is; `side`: from the hips to it, as the model is made. */
-type Reach = { upper: i64; lower: i64; end: i64; shape: PartShape; thick: f64; side: Vec3 };
+/** An arm or a leg: two bones, and a hand or a foot. The nodes, and how thick the lower bone is; `side`: from the hips to it, as the model is made. */
+type Reach = {
+  upper: i64;
+  lower: i64;
+  end: i64;
+  shape: PartShape;
+  thick: f64;
+  side: Vec3;
+  arm: bool;
+};
 
 /**
  * Between how somebody lies and how a clip has them each bone turns by itself, the shortest way. For somebody who lies on
  * their own legs that way leads through the floor: the bodies are gone, and nothing else knows of one. So each bone that
  * would get into the ground is swung up onto it, first the upper, then the lower one, and the deeper it would be the
- * further outwards: a leg that has to get from the front to the back is drawn around sideways, as one does it.
+ * further outwards: a leg that has to get from the front to the back is drawn around sideways, as one does it. An arm often
+ * stands on its hand: it is lifted by the elbow.
  */
 export class Footing {
   readonly #limbs: Reach[] = [];
@@ -42,26 +54,44 @@ export class Footing {
   /** By leg: which way round it goes, this time. */
   readonly #out: Vec3[] = [];
   #begun: bool = false;
+  /** By bone of an arm: where it points after the last step and the one before, and whether it was held back. */
+  readonly #way: Vec3[] = [];
+  readonly #wayBefore: Vec3[] = [];
+  readonly #slow: bool[] = [];
+  readonly #slowBefore: bool[] = [];
+  /** The second step or a later one: there is a way to come from. */
+  #moves: bool = false;
 
   constructor(plan: RagdollPlan) {
     const { parts } = plan;
     this.#metre = plan.metre;
     for (const end of parts) {
       const lower = end.parent < 0 ? parts[0] : parts[end.parent];
-      // (Arms hang on the chest.)
-      if (lower.joint?.kind !== "hinge" || parts[lower.parent].parent !== 0) {
+      if (lower.joint?.kind !== "hinge") {
         continue;
       }
       const thick = lower.shape.size.x * (lower.shape.kind === "box" ? 0.5 : 1.0);
       const upper = parts[lower.parent].node;
       const across = placed(plan, upper) - placed(plan, parts[0].node);
       const side = vec3(across.x, 0.0, across.z).normalized();
-      this.#limbs.push({ upper, lower: lower.node, end: end.node, shape: end.shape, thick, side });
+      this.#limbs.push({
+        upper,
+        lower: lower.node,
+        end: end.node,
+        shape: end.shape,
+        thick,
+        side,
+        arm: parts[lower.parent].parent !== 0,
+      });
       this.#out.push(side);
       this.#high.push(0.0, 0.0);
       this.#over.push(0.0, 0.0);
       this.#held.push(ZERO, ZERO);
       this.#highBefore.push(0.0, 0.0);
+      this.#way.push(UP, UP);
+      this.#wayBefore.push(UP, UP);
+      this.#slow.push(false, false);
+      this.#slowBefore.push(false, false);
     }
   }
 
@@ -111,26 +141,27 @@ export class Footing {
         this.#over[n] = Math.min(Math.max(own - high, 0.0), this.#limbs[n / 2].thick);
       }
     }
+    this.#moves = this.#begun;
     this.#begun = true;
-    this.#all(pose, stand, left, 1.0, true);
+    this.#all(pose, stand, left, 1.0, dt);
   }
 
   /** The same for a picture, `t` of the way from the step before to the last. */
   show(pose: Pose, stand: Stand, left: f64, t: f64): void {
     if (this.#ground !== null && this.#begun) {
-      this.#all(pose, stand, left, t, false);
+      this.#all(pose, stand, left, t, 0.0);
     }
   }
 
-  #all(pose: Pose, stand: Stand, left: f64, t: f64, steps: bool): void {
+  #all(pose: Pose, stand: Stand, left: f64, t: f64, dt: f64): void {
     const up = stand.turn.inverse().rotate(UP);
     const part = Math.min(left / LETS_GO, 1.0);
     for (let i: i64 = 0; i < (this.#limbs.length as i64); i++) {
-      this.#hold(pose, this.#limbs[i], up, i, part, t, steps);
+      this.#hold(pose, this.#limbs[i], up, i, part, t, dt);
     }
   }
 
-  #hold(pose: Pose, l: Reach, up: Vec3, i: i64, part: f64, t: f64, steps: bool): void {
+  #hold(pose: Pose, l: Reach, up: Vec3, i: i64, part: f64, t: f64, dt: f64): void {
     const [n, out] = [i * 2, this.#out[i]];
     const [under, underEnd] = [this.#highAt(n, t), this.#highAt(n + 1, t)];
     const [upper, lower, end] = [
@@ -140,14 +171,24 @@ export class Footing {
     ];
     const hip = upper.position;
     const [thigh, shin] = [lower.position - hip, end.position - lower.position];
-    const first = lifted(thigh, up, out, under + this.#over[n] - hip.dot(up), part);
+    const [needs, needsEnd] = [under + this.#over[n], underEnd + this.#over[n + 1]];
+    // An arm that stands on its hand is lifted by its elbow, and the forearm stays as it is: tipped over it would fall to any
+    // side. A leg is turned as a whole, and its knee stays bent as it is, if it can.
+    const above = l.arm ? Math.max(needs, needsEnd - shin.dot(up)) : needs;
+    const first = this.#slowly(
+      n,
+      thigh,
+      lifted(thigh, up, out, above - hip.dot(up), part),
+      l.arm,
+      t,
+      dt,
+    );
     const knee = hip + first.rotate(thigh);
-    // The knee stays bent as it is, if it can.
-    const goes = first.rotate(shin);
-    const needs = underEnd + this.#over[n + 1] - knee.dot(up);
-    const second = lifted(goes, up, out, needs, part) * first;
+    const goes = l.arm ? Quat.none : first;
+    const reach = lifted(goes.rotate(shin), up, out, needsEnd - knee.dot(up), part) * goes;
+    const second = this.#slowly(n + 1, shin, reach, l.arm, t, dt);
     const ankle = knee + second.rotate(shin);
-    if (steps) {
+    if (dt > 0.0) {
       this.#held[n] = knee;
       this.#held[n + 1] = ankle;
     }
@@ -160,6 +201,35 @@ export class Footing {
     pose.setModelPlace(l.upper, hip, first * upper.rotation);
     pose.setModelPlace(l.lower, knee, second * lower.rotation);
     pose.setModelPlace(l.end, ankle, turn);
+  }
+
+  /**
+   * `turn` for `bone`, but no faster than an arm swings. One that crosses over to its own side has a moment in which it could go
+   * either way. (Both ways are over the ground, and so is the shortest one between them.) `dt` is 0 for a picture.
+   */
+  #slowly(n: i64, bone: Vec3, turn: Quat, arm: bool, t: f64, dt: f64): Quat {
+    if (!arm) {
+      return turn;
+    }
+    const slows = this.#slow[n] || this.#slowBefore[n];
+    if (dt === 0.0) {
+      return slows ? Quat.between(bone, this.#wayBefore[n].lerp(this.#way[n], t)) : turn;
+    }
+    const goal = turn.rotate(bone).normalized();
+    const was = this.#way[n];
+    const most = SWINGS * dt;
+    const angle = Math.acos(Math.min(Math.max(was.dot(goal), -1.0), 1.0));
+    const held = turn.w < 1.0 - 1.0e-9 || this.#slow[n];
+    this.#wayBefore[n] = was;
+    this.#slowBefore[n] = this.#slow[n];
+    this.#slow[n] = this.#moves && held && angle > most;
+    if (!this.#slow[n]) {
+      this.#way[n] = goal;
+      return turn;
+    }
+    const axis = was.cross(goal).normalized();
+    this.#way[n] = Quat.fromAxisAngle(axis, most).rotate(was);
+    return Quat.between(bone, this.#way[n]);
   }
 
   #highAt(n: i64, t: f64): f64 {
