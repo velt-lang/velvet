@@ -6,7 +6,11 @@ drawn by the browser's own WebGPU. No shader was changed. The code is `apps/web`
 `src/web/*.mjs` in gpu and text (platform and media have a `native_web.velt` that says no to nearly everything).
 
 What was looked at: Chromium 159 without a window on Linux, where a program (SwiftShader) stands in for the graphics card.
-**Not looked at:** a real card, another browser, a phone or tablet. So the figures are the processor's; none is the card's.
+And on Windows with an NVIDIA card, Chrome 159 and Edge, also without a window: no error on any page.
+
+**Open: nobody has seen it in a window yet.** Without one these browsers show no WebGPU canvas on the page, it stays white, though
+the pictures are drawn; read back (`&copied`) they are right. Here a page of plain JavaScript without Velvet stays as white; on the
+Windows machine that hasn't been tried. Not looked at either: Firefox, Safari, a phone or tablet. No figure is the card's own time.
 
 ## What runs
 
@@ -43,6 +47,17 @@ presses, types and rolls. A call from Velt into the page costs about 0.1 µs, an
 Building the six controls takes about 6 minutes, 5 of them in `llc`. The **whole kit doesn't get through LLVM in 15 GB** of memory:
 39,756 functions, 1.16 GB of its text. Whoever imports from the kit's index gets all of it, on every system: a tiny native app grows
 from 30.7 to 73.7 MB. That is the first thing to mend, and it helps every app.
+
+On Windows with the NVIDIA card, while other work ran beside it, so roughly:
+
+| | Core alone | Six controls | 3D |
+|---|---|---|---|
+| First picture, Chrome, ms | 412, 423 | 3091, 3092, as the browser's first page | 446, 512 |
+| First picture, Edge, ms | 455 | 498 | 516 |
+| First turn, ms | 155 to 172 | 144, 159 | 49 to 83 |
+| Processor a picture in Chrome, middle (longest), ms | 0.5 (3.5) | 0.7 (4.3) | 0.4 (0.9) |
+
+A Chrome that has just begun says for about 3 s that there is no card; the page asks again for 10 s before it gives up.
 
 ### Work that goes to other threads today
 

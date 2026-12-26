@@ -22,10 +22,18 @@ const BLENDS = [undefined, { color: OVER, alpha: OVER }, { color: mix("one", "on
 const MOST = 256 << 20;
 const PAGE = 65536;
 
-/** The card, with all that it allows; throws where the browser has none. */
-export async function openDevice() {
+/**
+ * The card, with all that it allows; throws where the browser has none. A browser that has just begun says "none" until the
+ * process that has its card runs (seen in Chrome on Windows, for 3 s), so it is asked again for `patience` ms.
+ */
+export async function openDevice(patience = 10000) {
   if (!navigator.gpu) throw new Error("this browser has no WebGPU, or the page isn't secure (https, or localhost)");
-  const adapter = await navigator.gpu.requestAdapter();
+  const until = performance.now() + patience;
+  let adapter = await navigator.gpu.requestAdapter();
+  while (!adapter && performance.now() < until) {
+    await new Promise((go) => setTimeout(go, 100));
+    adapter = await navigator.gpu.requestAdapter();
+  }
   if (!adapter) throw new Error("this browser gives no graphics card");
   const requiredLimits = {};
   for (const name of ["maxStorageBuffersPerShaderStage", "maxSampledTexturesPerShaderStage", "maxBufferSize",
