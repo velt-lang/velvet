@@ -3,6 +3,7 @@
 import { Box3, Frame, Vec3, ZERO } from "velvet-math";
 import { Cast, NOWHERE, Touch, TOUCHING } from "./cast";
 import { Contacts, meets } from "./contacts";
+import { Shape } from "./shape";
 import { BULLET, FIXED, KINEMATIC, NONE, Store } from "./store";
 
 /** How much of the largest ball that fits into a collider may never enter another one. */
@@ -62,12 +63,19 @@ export class Swift {
       const length = way.length();
       if (length > 0.0) {
         const r = (s.shape[c]?.inner ?? 0.0) * CORE;
-        const hit = this.#first(s, contacts, c, start, r, way * (1.0 / length), length);
+        const hit = this.#first(s, contacts, c, start, r, way * (1.0 / length), length, 1.0);
         part = Math.min(part, hit.distance / length);
       }
     }
     s.place[b] = from.lerp(to, part);
     s.turn[b] = s.turnBefore[b].nlerp(s.turn[b], part);
+  }
+
+  /** Where a point that is at `o` with `rest` of the step left gets to when it goes with body `b`. */
+  #carried(s: Store, b: i32, o: Vec3, rest: f64): Vec3 {
+    const t = 1.0 - rest;
+    const [at, turn] = [s.placeBefore[b].lerp(s.place[b], t), s.turnBefore[b].nlerp(s.turn[b], t)];
+    return Frame.of(s.place[b], s.turn[b]).place(Frame.of(at, turn).placeBack(o));
   }
 
   /** Whether nothing that could stop it stands near its way: asked once for all of it, as most of what flies meets nothing. */
@@ -185,13 +193,14 @@ export class Swift {
     }
     let at = from;
     let left = way;
+    let rest = 1.0;
     for (let i: i64 = 0; i < SLIDES; i++) {
       const length = left.length();
       if (length < 1.0e-9) {
         break;
       }
       const d = left * (1.0 / length);
-      const hit = this.#first(s, contacts, c, at, inner * CORE, d, length);
+      const hit = this.#first(s, contacts, c, at, inner * CORE, d, length, rest);
       if (hit.distance >= length) {
         return i === 0 ? to : at + left;
       }
@@ -208,6 +217,14 @@ export class Swift {
       }
       at = at + d * hit.distance;
       left = d * (length - hit.distance);
+      rest *= 1.0 - hit.distance / length;
+      if (s.kind[this.#who] === KINEMATIC) {
+        // On it for the rest of the step: it goes along, and only what leads into it is taken away.
+        const along = this.#carried(s, this.#who, at, rest) - at;
+        const own = left - along;
+        left = along + own - hit.normal * Math.min(own.dot(hit.normal), 0.0);
+        continue;
+      }
       left = left - hit.normal * left.dot(hit.normal);
       // Back where it came from: a corner.
       if (left.dot(way) <= 0.0) {
@@ -217,8 +234,46 @@ export class Swift {
     return at;
   }
 
-  /** What the core, a ball of radius `r`, meets first from `o` along `d`. */
-  #first(s: Store, contacts: Contacts, own: i32, o: Vec3, r: f64, d: Vec3, length: f64): Touch {
+  /**
+   * The same for collider `c` of a body that is moved by hand: seen from it. What lies on a lift goes up with it, and doesn't
+   * begin inside of where the lift has got to: thin things were held there while it went past them.
+   */
+  #moved(
+    s: Store,
+    c: i32,
+    shape: Shape,
+    o: Vec3,
+    r: f64,
+    d: Vec3,
+    length: f64,
+    rest: f64,
+    most: f64,
+  ): Touch {
+    const b = s.body[c];
+    const now = Frame.of(s.place[b], s.turn[b]);
+    const from = this.#carried(s, b, o, rest);
+    const way = o + d * length - from;
+    const far = way.length();
+    if (far < CLOSE) {
+      return NOWHERE;
+    }
+    const part = length / far;
+    const reach = Math.min(length, most) / part;
+    const hit = this.cast.ball(from, r, way * (1.0 / far), reach, shape, now.holding(s.own[c]));
+    return { ...hit, distance: hit.distance * part };
+  }
+
+  /** What the core, a ball of radius `r`, meets first from `o` along `d`; `rest`: so much of the step is left there. */
+  #first(
+    s: Store,
+    contacts: Contacts,
+    own: i32,
+    o: Vec3,
+    r: f64,
+    d: Vec3,
+    length: f64,
+    rest: f64,
+  ): Touch {
     const b = s.body[own];
     const bullet = (s.flags[b] & BULLET) !== 0;
     let best = NOWHERE;
@@ -243,7 +298,10 @@ export class Swift {
       if (other === b || shape === null || s.trigger[c] || !meets(s, own, c)) {
         continue;
       }
-      const hit = this.cast.ball(o, r, d, Math.min(length, best.distance), shape, s.frame[c]);
+      const hit =
+        s.kind[other] === KINEMATIC
+          ? this.#moved(s, c, shape, o, r, d, length, rest, best.distance)
+          : this.cast.ball(o, r, d, Math.min(length, best.distance), shape, s.frame[c]);
       if (hit.distance < best.distance) {
         best = hit;
         this.#who = other;
