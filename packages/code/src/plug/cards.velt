@@ -81,28 +81,32 @@ export class Cards {
   #question: Question | null = null;
   /** The key was pressed, and the caret isn't in sight yet. */
   #wanted: bool = false;
+  /** Where the caret was then. */
+  #head: i64 = 0;
   /** For the pointer to rest, or to find its way. */
   #waits: i64 = 0;
   /** It is on its way: the card goes if it doesn't get there. */
   #leaves: bool = false;
   #inside: bool = false;
-  /** How far the text was scrolled when it opened. */
+  /** How far the text was scrolled when the pointer came to rest, or somebody was asked: it is about what was there. */
   #down: f64 = 0.0;
   #across: f64 = 0.0;
   /** Counts those that opened. */
   serial: i64 = 0;
   /** Gives it the keyboard, while it is there. */
   enters: (() => void) | null = null;
-  /** Whether somebody puts letters through a grip just now. */
-  readonly #puts: () => bool;
+  /** Whether there is more in it than one sees, so that it can be scrolled. */
+  more: (() => bool) | null = null;
+  /** The extension that puts letters through a grip just now; null: none does. */
+  readonly #putter: () => string | null;
   readonly #stops: (() => void)[];
 
-  constructor(view: EditorView, later: Later, tells: After, problems: Problems, puts: () => bool) {
+  constructor(view: EditorView, later: Later, tells: After, problems: Problems, putter: () => string | null) {
     this.#view = view;
     this.#later = later;
     this.#problems = problems;
     this.#tells = tells;
-    this.#puts = puts;
+    this.#putter = putter;
     const { document } = view.session;
     this.#round = new Round<Card>(
       document,
@@ -113,13 +117,18 @@ export class Cards {
     );
     this.#stops = [
       document.onChange((change) => this.#changed(change)),
-      view.onArranged(() => {
-        const { across, scrolled } = view;
-        if (this.shown.peek() !== null && (scrolled !== this.#down || across !== this.#across)) {
-          const _ = this.close();
+      view.session.onCursors(() => {
+        const { head } = view.session.cursors.first;
+        if (this.shown.peek() === null && this.awaited && head !== this.#head) {
+          this.#callOff();
         }
+      }),
+      view.onArranged(() => {
         if (this.#wanted) {
+          // (What scrolls now brings the caret into sight.)
           this.#askThere();
+        } else {
+          this.#scrolled();
         }
       }),
     ];
@@ -155,7 +164,7 @@ export class Cards {
     }
     this.#at = at;
     const shown = this.shown.peek();
-    if (shown === null && this.#byKey) {
+    if (shown === null && this.awaited) {
       // (The key asked, and the pointer has nothing to do with that.)
       return;
     }
@@ -175,7 +184,7 @@ export class Cards {
     this.#at = -1;
     if (this.shown.peek() !== null) {
       this.#leave();
-    } else if (!this.#byKey) {
+    } else if (!this.awaited) {
       this.#callOff();
     }
   }
@@ -195,12 +204,13 @@ export class Cards {
   }
 
   /** Somebody asked by the key, and an answer may still come. */
-  get #byKey(): bool {
+  get awaited(): bool {
     return this.#wanted || (this.#round.open && (this.#question?.byKey ?? false));
   }
 
   #rest(seconds: f64): void {
     if (this.#at >= 0) {
+      this.#here();
       this.#wait(seconds, () => this.#ask(new Question(this.#at, false)));
     }
   }
@@ -246,12 +256,28 @@ export class Cards {
     return this.#view.letterAt(across, down);
   }
 
+  #here(): void {
+    [this.#down, this.#across] = [this.#view.scrolled, this.#view.across];
+  }
+
+  /** Other letters are under the pointer now, or none: the card goes, and so does the question for one. */
+  #scrolled(): void {
+    const isOpen = this.shown.peek() !== null || this.#question !== null || this.#waits !== 0;
+    const { across, scrolled } = this.#view;
+    if (isOpen && (scrolled !== this.#down || across !== this.#across)) {
+      const _ = this.close();
+      // (Its next move asks, wherever it is then.)
+      this.#at = -1;
+    }
+  }
+
   // — Asking —
 
   /** What is said of the letters at the caret, once they are in sight. */
   ask(): void {
     const _ = this.close();
     this.#wanted = true;
+    this.#head = this.#view.session.cursors.first.head;
     this.#view.reveal();
   }
 
@@ -269,6 +295,7 @@ export class Cards {
   #ask(question: Question): void {
     const _ = this.close();
     this.#question = question;
+    this.#here();
     const { at } = question;
     const words = this.#problems.marks.around(at);
     if (words.length > 0) {
@@ -289,6 +316,7 @@ export class Cards {
   open(id: string, card: Card): void {
     const _ = this.close();
     this.#question = new Question(card.from, true);
+    this.#here();
     this.#say(PRESSED, id, [card]);
   }
 
@@ -346,10 +374,7 @@ export class Cards {
     if (place === null) {
       return;
     }
-    if (shown === null) {
-      [this.#down, this.#across] = [this.#view.scrolled, this.#view.across];
-      this.serial += 1;
-    }
+    this.serial += shown === null ? 1 : 0;
     this.shown.value = new Shown(place, byKey, all, from, to);
     const words = cards.map(wordsOf).filter((w) => w !== "").join(". ");
     if (byKey && words !== "") {
@@ -357,10 +382,12 @@ export class Cards {
     }
   }
 
-  /** It was opened by a key, and there is something in it to work with. */
+  /** It was opened by a key, and there is something in it to work with, or to scroll to. */
   get canEnter(): bool {
     const shown = this.shown.peek();
-    return shown !== null && shown.byKey && shown.all.some((s) => s.card.view !== undefined);
+    return shown !== null &&
+      shown.byKey &&
+      (shown.all.some((s) => s.card.view !== undefined) || (this.more?.() ?? false));
   }
 
   // — Its end —
@@ -376,6 +403,13 @@ export class Cards {
     return was;
   }
 
+  /** Nobody waits for an answer any more. A card that is shown stays. */
+  forget(): void {
+    if (this.shown.peek() === null) {
+      this.#callOff();
+    }
+  }
+
   #callOff(): void {
     this.#stay();
     this.#wanted = false;
@@ -383,10 +417,11 @@ export class Cards {
     this.#round.callOff();
   }
 
-  /** The text is another: only a field in the card may do that, through its grip. */
+  /** The text is another: only who has a field in the card may do that, through a grip. */
   #changed({ deltas }: Change): void {
     const shown = this.shown.peek();
-    if (shown !== null && this.#puts() && shown.all.some((s) => s.card.view !== undefined)) {
+    const putter = this.#putter();
+    if (shown !== null && shown.all.some((s) => s.id === putter && s.card.view !== undefined)) {
       this.#round.callOff(); // (what comes now is for the text before)
       // (Other letters in place of all of them are what it is about then.)
       const [from, to] = [moved(shown.from, deltas, false), moved(shown.to, deltas, false)];

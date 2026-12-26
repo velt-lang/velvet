@@ -351,8 +351,11 @@ type CardPart = { readonly text: string; readonly language?: string };
   say later goes in by the order of the extensions; the card stays in its place.
 - It stays while the pointer is on its letters, on the card, or for 0.3 s between them; one that a key opened doesn't mind the pointer. It goes with any change of
   the text, scrolling, a press elsewhere, another tab, and Escape, which does nothing else then. An answer after that is dropped.
-- Opened by a key its words are said to a screen reader, not its code; and Tab goes into it when somebody draws in it.
-- `view` stands in a guard of its own: when it throws, one line is in its place, and that is a fault. While its extension puts letters through a
+- While nobody has answered yet, scrolling calls the question off too. What a key asked is also called off when the caret goes elsewhere, and by
+  Escape, which then still does what it otherwise does: nothing is seen yet that it could close.
+- Opened by a key its words are said to a screen reader, not its code; and Tab goes into it when somebody draws in it, or
+  when it has more than one sees. In there the arrows and the page keys scroll it; Tab goes on to code that is wider than it, to scroll that.
+- `view` stands in a guard of its own: when it throws, one line is in its place, and that is a fault. While that extension, and no other, puts letters through a
   `grip` the card stays where it is, though its letters may move under it.
 - `InText.card` opens one at once when the place is pressed, or by "Open", without anybody being asked. With `press` too, the card counts, and that is
   a fault.
