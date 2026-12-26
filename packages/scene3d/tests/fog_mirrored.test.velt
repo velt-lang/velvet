@@ -1,0 +1,162 @@
+// scene3d: fog in what a flat mirror shows: from the eye to the mirror, and from there on, each once.
+
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import {
+  Camera,
+  Fog,
+  FogOptions,
+  Geometry,
+  Light,
+  Material,
+  Mirror,
+  Quat,
+  Renderer,
+  rgb,
+  ToneMap,
+  Unready,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { Sheet } from "./sheet";
+
+const [WIDE, HIGH]: [i64, i64] = [60, 40];
+/** Where a white wall faces the eye over a floor at 0. */
+const BACK = -6.0;
+
+function eye(flat: bool): Camera {
+  const [position, lookAt] = [vec3(0.0, 2.0, 5.0), vec3(0.0, 0.0, 0.0)];
+  const camera = new Camera({ position, lookAt, fov: 0.5, toneMap: ToneMap.None });
+  camera.height = flat ? 2.0 : null;
+  return camera;
+}
+
+/**
+ * The light in the picture's middle, which sees the floor there and in it the wall, or a sheet before it that draws itself.
+ * `worn`: the floor itself is in the fog, too.
+ */
+async function middle(
+  fog: FogOptions | null,
+  flat: bool,
+  samples: i32,
+  worn: bool,
+  soft: bool | null,
+  overlap: f64 = 0.0,
+): Promise<f64> {
+  using renderer = new Renderer({ linear: true, samples });
+  const world = new World();
+  world.fog = fog === null ? null : new Fog({ ...fog, color: rgb(0x000000) });
+  const mirror = new Mirror({ size: 1.0, overlap });
+  const floor = new Material({ metalness: 1.0, roughness: 0.0, mirror, fog: worn });
+  world.add({ geometry: Geometry.ground(8.0, 8.0), material: floor });
+  if (soft === null) {
+    const white = new Material({ color: rgb(0xffffff), unlit: true });
+    const position = vec3(0.0, 0.0, BACK - 0.5);
+    world.add({ geometry: Geometry.box(40.0, 40.0, 1.0), material: white, position });
+  } else {
+    world.add({
+      drawn: new Sheet(9.0, [1.0, 1.0, 1.0, 1.0], soft),
+      position: vec3(0.0, 0.0, BACK),
+    });
+  }
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, use);
+  renderer.render(world, eye(flat), target);
+  const all = await target.readFloatsAsync();
+  target.dispose();
+  return all[(HIGH / 2 * WIDE + WIDE / 2) * 4] as f64;
+}
+
+/** What `fog` leaves of light that goes from `a` to `b`, in 4,000 steps; `free`: metres at its start without any. */
+function left(fog: FogOptions, a: Vec3, b: Vec3, free: f64): f64 {
+  const [way, n] = [b - a, 4000];
+  const long = way.length();
+  // As the engine has it: as thick as the whole way is on average, but not over the free metres.
+  let sum = 0.0;
+  for (let i = 0; i < n; i++) {
+    const y = a.y + way.y * ((i + 0.5) / n);
+    sum += Math.exp(-(y - (fog.base ?? 0.0)) / (fog.height ?? Infinity)) / n;
+  }
+  return Math.exp(-3.0 / (fog.visibility ?? 200.0) * sum * Math.max(long - free, 0.0));
+}
+
+const FOGS: FogOptions[] = [
+  { visibility: 30.0 },
+  { visibility: 12.0, height: 0.7 },
+  { visibility: 15.0, height: 2.0, base: 0.5, start: 8.0 },
+];
+
+describe("fog in a flat mirror", () => {
+  it("begins at the mirror for what that shows, whoever sees it", async () => {
+    for (const flat of [false, true]) {
+      for (const samples of [1, 4] as i32[]) {
+        const clear = await middle(null, flat, samples, false, null);
+        expect(clear > 0.5).toBe(true);
+        for (const [i, fog] of FOGS.entries()) {
+          const c = eye(flat);
+          const [ahead, from] = [c.rotation.rotate(vec3(0.0, 0.0, -1.0)), c.position];
+          // (The pixel beside the middle, a hair off it.)
+          const at = from + ahead * (from.y / -ahead.y);
+          const wall = at + vec3(ahead.x, -ahead.y, ahead.z) * ((BACK - at.z) / ahead.z);
+          const near = (at - from).length();
+          const rest = Math.max((fog.start ?? 0.0) - near, 0.0);
+          const wanted = left(fog, at, wall, rest);
+          const is = (await middle(fog, flat, samples, false, null)) / clear;
+          const how = `fog ${i}, ${samples} samples, ${flat ? "flat" : "deep"}: ${is} for ${wanted}`;
+          expect(Math.abs(is - wanted) < 0.02 ? "" : how).toBe("");
+          // With the floor in it, too, the way to there comes besides.
+          const both = (await middle(fog, flat, samples, true, null)) / clear;
+          const all = wanted * left(fog, from, at, fog.start ?? 0.0);
+          expect(
+            Math.abs(both - all) < 0.02 ? "" : `${how}; with the floor's ${both} for ${all}`,
+          ).toBe("");
+        }
+      }
+    }
+  });
+
+  it("is ready after prepareReflect, and nothing is missing when it comes or goes", async () => {
+    const world = new World();
+    const material = new Material({ color: rgb(0xffffff), unlit: true });
+    world.add({ geometry: Geometry.box(1.0, 1.0, 1.0), material, position: vec3(0.0, 1.0, 0.0) });
+    const [position, normal] = [vec3(0.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)];
+    const [camera, mirror] = [eye(false), new Mirror({ position, normal })];
+    const target = Texture.create(8, 8, Format.Rgba16f, TextureUse.Target);
+    // What was drawn in the mirror, and what of it isn't drawn as it is to be yet.
+    const seen = (renderer: Renderer): i64[] => {
+      expect(renderer.reflect(world, camera, mirror, 40, 30) === null).toBe(false);
+      renderer.render(new World(), camera, target);
+      const { draws, waiting } = renderer.stats.mirrors;
+      return [draws, waiting];
+    };
+    for (const first of [new Fog({ visibility: 9.0 }), null]) {
+      const other = first === null ? new Fog({ visibility: 9.0 }) : null;
+      using fresh = new Renderer({ linear: true, samples: 1, unready: Unready.LeaveOut });
+      world.fog = first;
+      await fresh.prepareReflect(world, mirror);
+      expect(seen(fresh)).toEqual([1, 0]);
+      world.fog = other;
+      expect(seen(fresh)[0]).toBe(1);
+    }
+    target.dispose();
+  });
+
+  it("is so for what draws itself, and with an overlap", async () => {
+    for (const fog of FOGS) {
+      const wanted =
+        (await middle(fog, false, 4, false, null)) / (await middle(null, false, 4, false, null));
+      for (const soft of [false, true]) {
+        const is =
+          (await middle(fog, false, 4, false, soft)) / (await middle(null, false, 4, false, soft));
+        expect(Math.abs(is - wanted) < 0.02 ? "" : `${is} for ${wanted}, ${soft}`).toBe("");
+      }
+      const over =
+        (await middle(fog, false, 4, false, null, 3.0)) /
+        (await middle(null, false, 4, false, null, 3.0));
+      expect(Math.abs(over - wanted) < 0.01 ? "" : `${over} for ${wanted} with an overlap`).toBe(
+        "",
+      );
+    }
+  });
+});
