@@ -39,7 +39,7 @@ case "$(uname -s)" in
     }
     if [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
       command -v xvfb-run > /dev/null || { echo "memory: no display, and no xvfb-run to make one" >&2; exit 2; }
-      exec xvfb-run -a -s "-screen 0 1280x800x24" "$PWD/scripts/memory.sh" "$@"
+      exec xvfb-run -a -s "-screen 0 1280x800x24 -noreset" "$PWD/scripts/memory.sh" "$@"
     fi ;;
   *) echo "memory: nobody has written yet how to ask $(uname -s) (look, in this file)" >&2; exit 2 ;;
 esac
