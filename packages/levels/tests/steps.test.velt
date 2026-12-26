@@ -10,6 +10,7 @@ import { Placed } from "../src/placed";
 import { readLevel } from "../src/plan";
 import { openShipped } from "../src/shipped";
 import { Link, Thing } from "../src/things";
+import { updateLevel } from "../src/update";
 import { WorldLevel } from "../src/world";
 import { ALL, HERE } from "./town";
 
@@ -26,6 +27,7 @@ class Leaf extends Placed {
     super();
     [this.yard, this.id, this.now] = [yard, id, { ...now }];
     yard.there.set(id, this);
+    yard.told.push(`${id} ${now.state} ${now.knocks}`);
   }
 
   override release(): bool {
@@ -35,6 +37,8 @@ class Leaf extends Placed {
 
 class Yard {
   readonly there: Map<string, Leaf> = new Map();
+  /** All that were ever made, as they came. */
+  readonly told: string[] = [];
 
   get text(): string {
     return [...this.there.values()]
@@ -252,6 +256,86 @@ describe("a kind whose values had other names", () => {
     expect(() => kind("door", SHUT, { make, version: 0 })).toThrow("the first is 1");
     expect(() => kind("door", SHUT, { make, links: ["to"] })).toThrow('no value "to"');
   });
+
+  it(
+    "writes the files of a level anew, with all else to the letter, and no group's value by guess",
+    async () => {
+      const files = new Map<string, string>([
+        [
+          "l.level.json",
+          `{ "format": "velvet-level 1", "parts": ["p.level.json"], "groups": ["g.group.json", "h.group.json"],
+  "things": [
+    { "id": "a",  "kind": "door", "at": [1.0, 0, 2], "hits":  4, "note": "as it was" },
+    { "id": "u", "kind": "gate",   "knocks": 1 },
+    { "id": "g1", "kind": "g", "often": 2 }
+  ] }
+`,
+        ],
+        [
+          "p.level.json",
+          `{ "things": [\n{ "id": "o", "kind": "door", "open": true }\n], "kinds": { "other": 4, "door": 2 },\n"format": "velvet-level 1" }`,
+        ],
+        [
+          "g.group.json",
+          `{ "format": "velvet-group 1", "group": "g", "values": { "often": 1 }, "things": [\n{ "id": "d", "kind": "door", "hits": "=often" }\n] }`,
+        ],
+        [
+          "h.group.json",
+          `{ "format": "velvet-group 1", "group": "h", "things": [\n{ "id": "d", "kind": "door", "hits": 1 }\n] }`,
+        ],
+      ]);
+      const update = async (): Promise<string> => {
+        const { files: now, wrong } = await updateLevel("l", {
+          kinds: kinds(),
+          read: async (name, _) => utf8Encode(files.get(name) ?? ""),
+        });
+        now.forEach(({ name, text }) => files.set(name, text));
+        return `${now.map((f) => f.name).join()}|${wrong.map((w) => w.toString()).join("\n")}`;
+      };
+      const plan = async (): Promise<string> => {
+        const yard = new Yard();
+        const plan = await readLevel<Yard>("l", {
+          kinds: kinds(),
+          read: async (name, _) => utf8Encode(files.get(name) ?? ""),
+        });
+        const level = plan.open(yard);
+        level.dispose();
+        return `${plan.wrong.length} ${[...yard.told].join("; ")}`;
+      };
+      const before = await plan();
+      const says =
+        'g.group.json:2: d: stays as it is, and all of "door" in this file: "hits" is a value of the group, of which no step can know what it is';
+      expect(await update()).toBe(`l.level.json,p.level.json,h.group.json|${says}`);
+      expect(files.get("l.level.json") ?? "").toBe(
+        `{ "format": "velvet-level 1", "kinds": { "door": 3 }, "parts": ["p.level.json"], "groups": ["g.group.json", "h.group.json"],
+  "things": [
+    { "id": "a",  "kind": "door", "at": [1.0, 0, 2], "note": "as it was", "knocks": 4 },
+    { "id": "u", "kind": "gate",   "knocks": 1 },
+    { "id": "g1", "kind": "g", "often": 2 }
+  ] }
+`,
+      );
+      expect(files.get("p.level.json") ?? "").toBe(
+        `{ "things": [\n{ "id": "o", "kind": "door", "state": "open" }\n], "kinds": { "other": 4, "door": 3 },\n"format": "velvet-level 1" }`,
+      );
+      expect(files.get("h.group.json") ?? "").toContain('"kinds": { "door": 3 }, "group": "h"');
+      expect(await plan()).toBe(before);
+      // Once is enough.
+      expect(await update()).toBe(`|${says}`);
+      // A step that fails changes none of its kind; and a newer file stays as it is.
+      files.set(
+        "p.level.json",
+        text([door("x", ', "open": 5'), door("o", ', "open": true')], ', "kinds": { "door": 2 }'),
+      );
+      expect(await update()).toContain(
+        '|p.level.json:2: x: stays as it is, and all of "door" in this file: the step from version 2 to 3 failed: open is 5',
+      );
+      files.set("p.level.json", text([door("o")], ', "kinds": { "door": 4 }'));
+      expect(await update()).toContain(
+        `|p.level.json:1: "door" is of a version here that this program doesn't know: 4`,
+      );
+    },
+  );
 
   it("is followed in a file of an older version, and only what is other is made anew", async () => {
     let now = text([door("a", ', "hits": 1'), door("b")], "");
