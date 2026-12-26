@@ -1,0 +1,167 @@
+// bench/panel: how soon a value that is dragged in the panel is answered (M1 of docs/epics/E25-live-editing.md): 300 moves of the
+// pointer, one for each picture at 60 a second. A move counts as answered when the next picture has it, in the text and in the panel.
+// Then undo and redo of the whole drag (M4), and what a letter costs with the panel and without. In a small file, in one of 10,000 lines,
+// and in that one while its colours are still being read. From the root:
+//   scripts/limit.pl 300 velt run --release --backend cranelift apps/code/bench/panel.velt
+
+import { mkdirSync, rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { Stage } from "velvet";
+import { Bench, Workbench } from "velvet-workbench";
+import { benchOf, letters } from "../src/app";
+import { scanned } from "../src/panel/scanned";
+
+const TAG = `  <view label="A card" style={{ gap: 12.0, width: 200.0, align: "center", background: rgb(0x336699) }}>
+    <text style={{ fontSize: 13.0 }}>Hello</text>
+  </view>
+`;
+const MOVES = 300;
+const BEAT: f64 = 1000.0 / 60.0;
+
+/** `lines` or a few more. */
+function source(lines: i64): string {
+  const parts: string[] = ['import { component } from "velvet";\n'];
+  for (let i: i64 = 0; i * 5 < lines; i++) {
+    parts.push(`const C${i} = component(() => () => (\n${TAG}));\n`);
+  }
+  return parts.join("");
+}
+
+function line(name: string, times: f64[]): void {
+  const t = times.toSorted((a, b) => a - b);
+  const at = (q: f64) => t[Math.floor((t.length - 1.0) * q)].toFixed(2);
+  console.log(
+    `  ${name.padEnd(34)} best ${at(0.0)}  median ${at(0.5)}  95% ${at(0.95)}  worst ${at(1.0)} ms`,
+  );
+}
+
+/** The middle of what is called so. */
+function middle(s: Stage, name: string): [f64, f64] | null {
+  const heard = s.heardBoxes().split("\n").find((l) => l.includes(`"${name}" at `)) ?? "";
+  const m = heard.match(/ at (-?[\d.]+), (-?[\d.]+) is ([\d.]+) x ([\d.]+)/);
+  if (m === null) {
+    return null;
+  }
+  const n = m.slice(1).map((f) => parseFloat(f ?? "0"));
+  return [n[0] + n[2] / 2.0, n[1] + n[3] / 2.0];
+}
+
+async function until(s: Stage, what: string, so: () => bool): Promise<void> {
+  const end = performance.now() + 20000.0;
+  while (!so()) {
+    if (performance.now() > end) {
+      throw new Error(`it never came: ${what}`);
+    }
+    await sleep(1);
+    s.frame();
+  }
+}
+
+async function measure(name: string, folder: string, file: string, panel: bool, rests: bool): Promise<void> {
+  const bench: Bench = benchOf([folder]);
+  const type = letters();
+  const s = new Stage(1400.0, 900.0, 2.0, () => <Workbench bench={bench} type={type} />);
+  s.frame();
+  const _ = await bench.open(`${folder}/${file}`);
+  await until(s, "the text", () => bench.editor !== null);
+  const { editor } = bench;
+  if (editor === null) {
+    return;
+  }
+  const { document, session } = editor;
+  const at = document.text.indexOf("gap:") as i64;
+  session.select(at, at);
+  if (panel) {
+    bench.toggle("code.tagValues");
+    await until(s, "the panel", () => middle(s, "Drag gap of view") !== null);
+  }
+  if (rests) {
+    const end = performance.now() + 3000.0;
+    while (performance.now() < end) {
+      s.frame();
+      await sleep(4);
+    }
+  }
+  console.log(name);
+  if (panel) {
+    const [x, y] = middle(s, "Drag gap of view") ?? [0.0, 0.0];
+    s.pointerMoved(x, y, 0);
+    s.pointerButton(true, x, y, 0);
+    const times: f64[] = [];
+    let answered = 0;
+    let beat = performance.now();
+    for (let i = 1; i <= MOVES; i++) {
+      beat += BEAT;
+      await sleep(Math.max(0.0, beat - performance.now()));
+      const now = performance.now();
+      s.pointerMoved(x + (i as f64) * 3.0, y, 0);
+      s.frame();
+      times.push(performance.now() - now);
+      const value = `${12 + i}.0`;
+      const inText = document.slice(at, at + 5 + (value.length as i64)) === `gap: ${value}`;
+      answered += inText && s.heard().includes(`"gap of view" text "${value}"`) ? 1 : 0;
+    }
+    s.pointerButton(false, x + (MOVES as f64) * 3.0, y, 0);
+    s.frame();
+    console.log(`  in the next picture: ${answered} of ${MOVES} moves`);
+    line("from the move to its picture", times);
+    const [undone, redone]: [f64[], f64[]] = [[], []];
+    let right = 0;
+    for (let i = 0; i < 30; i++) {
+      const a = performance.now();
+      const _2 = session.undo();
+      s.frame();
+      undone.push(performance.now() - a);
+      right += s.heard().includes('"gap of view" text "12.0"') ? 1 : 0;
+      const b = performance.now();
+      const _3 = session.redo();
+      s.frame();
+      redone.push(performance.now() - b);
+      right += s.heard().includes(`"gap of view" text "${12 + MOVES}.0"`) ? 1 : 0;
+    }
+    console.log(`  undo and redo in the next picture: ${right} of 60`);
+    line("undo of the whole drag", undone);
+    line("redo", redone);
+  }
+  // In the label, which the panel shows too.
+  const inLabel = document.text.indexOf("A card") as i64;
+  session.select(inLabel, inLabel);
+  s.frame();
+  const typed: f64[] = [];
+  for (let i = 0; i < 300; i++) {
+    const a = performance.now();
+    s.text("x");
+    s.frame();
+    typed.push(performance.now() - a);
+  }
+  line("a letter typed", typed);
+  s.dispose();
+  bench.end();
+}
+
+async function main(): Promise<void> {
+  const folder = `${tmpdir()}/velvet-code-panel-bench-${process.pid}`;
+  mkdirSync(folder, { recursive: true });
+  const long = source(10000);
+  writeFileSync(`${folder}/small.velt`, source(50));
+  writeFileSync(`${folder}/long.velt`, long);
+  const reads: f64[] = [];
+  for (let i = 0; i < 20; i++) {
+    const a = performance.now();
+    const { tags } = scanned(long);
+    reads.push(performance.now() - a);
+    if (tags.length === 0) {
+      throw new Error("nothing was read");
+    }
+  }
+  console.log("10,000 lines");
+  line("read, on the other thread", reads);
+  for (let round = 0; round < 2; round++) {
+    await measure("small file, panel", folder, "small.velt", true, true);
+    await measure("small file, no panel", folder, "small.velt", false, true);
+    await measure("10,000 lines, panel", folder, "long.velt", true, true);
+    await measure("10,000 lines, no panel", folder, "long.velt", false, true);
+    await measure("10,000 lines, colours being read, panel", folder, "long.velt", true, false);
+  }
+  rmSync(folder, { recursive: true, force: true });
+}
