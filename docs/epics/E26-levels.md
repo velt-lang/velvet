@@ -443,8 +443,9 @@ Games are saved with it, so these words stay what they are:
 - **Numbers:** a whole number is exact up to 2^53. A larger one, such as somebody else's id, is written as a text.
 - **What a program doesn't know** in the head, in an entry or in `added` it keeps and writes again.
 - **Sown things** have no id. They are called by their line and place, in whole centimetres and as the line sees them, so a wood that is
-  moved as a whole keeps its felled trees. `line@x,z`; the second of one name ends with `,2`. Who looks one up takes the nearest within 2
-  cm of that line, as a shipped level has its places in 32 bits. A wood that is painted or sown otherwise forgets them where its places are
+  moved as a whole keeps its felled trees. `line@x,z`; the second of one name ends with `,2`. A name means one of all places that were
+  sown, whether something stands there or not: those that are called so, then the nearest within 2 cm, as a shipped level has its places in
+  32 bits. A wood that is painted or sown otherwise forgets them where its places are
   others.
   - A kind of many gets the name by `all.link(i)`, `level.find` takes it, and `level.book.remove(all.link(i))` fells the tree: it goes in the next
     pictures, or doesn't come where its cell isn't there yet. `restore` lets it grow again.
