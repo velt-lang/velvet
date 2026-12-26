@@ -1,25 +1,13 @@
 // gpu: `GpuFunction`, a function of Velt's that runs on the graphics card (`@gpu`) or on the processor.
 
 import { entryValue } from "velt/reflect";
-import { Arg } from "./argument";
 import { BoundRun } from "./boundrun";
-import { Buffer } from "./buffer";
-import { gpuGeneration, hasCard } from "./device";
-import { GpuMemory } from "./memory";
-import { groupsOf, MAIN, Module, TILE } from "./module";
-import { ComputePass } from "./pass";
-import { Pipeline } from "./pipeline";
+import { CardFunction, GpuArguments } from "./card_function";
+import { hasCard } from "./device";
 import { callHere } from "./processor";
-import { formatOf, put, Runs } from "./runs";
-import { Texture } from "./texture";
+import { put } from "./runs";
 import { ValueMemory } from "./value";
 import { GpuCode, GpuParam } from "velt/gpu";
-
-/**
- * What `run` takes for a function of type `F`: all its parameters. Written out, for up to twelve; with more it is `never`, and
- * no call of `run` compiles. (Velt has no tuples of any length yet, velt #943 and #934. Then `run(x, speed, dt)` will do.)
- */
-export type GpuArguments<F> = F extends ((p1: infer P1) => void) ? [Arg<P1>] : F extends ((p1: infer P1, p2: infer P2) => void) ? [Arg<P1>, Arg<P2>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, p11: infer P11) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>, Arg<P11>] : F extends ((p1: infer P1, p2: infer P2, p3: infer P3, p4: infer P4, p5: infer P5, p6: infer P6, p7: infer P7, p8: infer P8, p9: infer P9, p10: infer P10, p11: infer P11, p12: infer P12) => void) ? [Arg<P1>, Arg<P2>, Arg<P3>, Arg<P4>, Arg<P5>, Arg<P6>, Arg<P7>, Arg<P8>, Arg<P9>, Arg<P10>, Arg<P11>, Arg<P12>] : never;
 
 export type GpuFunctionOptions = {
   /** What captures and times (`takeGpuTimes`) call it: its name in Velt without this. */
@@ -75,60 +63,34 @@ export type GpuFunctionOptions = {
  * arrays and textures in that are disposed, also when nobody has it any longer.
  *
  * One with a texture needs a graphics card: `run` never does it on the processor. A test or a program that wants a pixel of
- * it there calls the function itself, with `Texture2D.of(…)`.
+ * it there calls the function itself, with `Texture2D.of(…)`. `CardFunction` is for such.
  */
 export class GpuFunction<F> {
   readonly name: string;
-  readonly #runs: Runs;
+  readonly #card: CardFunction<F>;
   /** In `run`'s order. */
   readonly #params: GpuParam[];
   readonly #call: F;
-  /** Which of the parameters counts the turns, and whether it is a picture, of how many layers: one or all. */
-  readonly #counts: i64;
-  readonly #picture: bool;
-  readonly #layered: bool;
   /** It takes textures. */
   readonly #cardOnly: bool;
   readonly #on: "card" | "processor" | undefined;
-  #device: i32 = -1;
-  #pipeline: Pipeline | null = null;
-  #pass: ComputePass | null = null;
   /** What the function takes on the processor. */
   #here: any[] = [];
 
   /** `code`: what `gpuCode(f)` gives. */
   constructor(code: GpuCode<F>, options: GpuFunctionOptions = {}) {
-    const called = code.name;
-    this.name = options.name ?? called;
-    this.#call = code.call;
-    this.#on = options.on;
-    const loop = code.loop;
-    if (loop === null) {
-      throw new TypeError(
-        `gpu: ${called} has no loop whose turns could run at once: write one in it, over an array (i < x.length) or up to a number that it is given`,
-      );
-    }
-    this.#counts = loop.count as i64;
-    this.#picture = loop.row !== null;
-    this.#layered = loop.layer !== null;
-    if (code.result !== null) {
-      throw new TypeError(
-        `gpu: ${called} returns a ${code.result.name}, which nobody would get: write it into an array`,
-      );
-    }
-    this.#params = code.params;
+    const { name, format, on } = options;
     this.#cardOnly = code.params.some((p) => p.kind === "texture" || p.kind === "sampler");
-    if (this.#cardOnly && options.on === "processor") {
+    if (this.#cardOnly && on === "processor") {
       throw new TypeError(
-        `gpu: ${called} takes a texture, and runs on the graphics card only: call the function itself with Texture2D.of(…)`,
+        `gpu: ${code.name} takes a texture, and runs on the graphics card only: call the function itself with Texture2D.of(…)`,
       );
     }
-    const format = formatOf(called, code.params, options.format);
-    const module = new Module(code.symbol, code.params, code.items, { loop, result: null, format });
-    if (module.bound.length === 0) {
-      throw new TypeError(`gpu: ${called} has no array to write to: nothing would come of it`);
-    }
-    this.#runs = new Runs(this.name, module, code.params, format);
+    this.#card = new CardFunction(code, { name, format });
+    this.name = this.#card.name;
+    this.#call = code.call;
+    this.#on = on;
+    this.#params = code.params;
   }
 
   /**
@@ -137,17 +99,14 @@ export class GpuFunction<F> {
    * rejects. Nothing is to be made where it runs on the processor.
    */
   async ready(): Promise<void> {
-    if (this.onProcessor) {
-      return;
+    if (!this.onProcessor) {
+      await this.#card.ready();
     }
-    this.#runs.fits();
-    const p = await Pipeline.computeOfAsync(this.#runs.source(), MAIN, this.name);
-    this.#take(p);
   }
 
   /** The shader is there: `run` waits for nothing. */
   get made(): bool {
-    return this.onProcessor || this.#pipeline !== null && this.#device === gpuGeneration();
+    return this.onProcessor || this.#card.made;
   }
 
   /** It runs on the processor: it was told to, or there is no graphics card. */
@@ -172,23 +131,18 @@ export class GpuFunction<F> {
    * turns is an error. It takes no memory but two to four small blocks for the arguments.
    */
   run(args: GpuArguments<F>): void {
-    const [all, runs]: [any, Runs] = [args, this.#runs];
-    const _ = runs.counted(all);
-    const by = entryValue(all, this.#counts);
-    const count = this.#picture ? -1 : by instanceof GpuMemory ? by.length : turns(by);
+    if (!this.onProcessor) {
+      this.#card.run(args);
+      return;
+    }
+    const all: any = args;
     try {
-      if (!runs.take(count, all) || count === 0) {
-        return;
-      }
-      if (this.onProcessor) {
+      if (this.#card.begin(all) !== 0) {
         this.#compute(all);
-      } else {
-        const [x, y, z] = this.#groupsFor(by, count);
-        this.#record(x, y, z);
       }
     } finally {
       // So that an array isn't kept by who ran with it last, or tried to.
-      runs.leave();
+      this.#card.runs.leave();
     }
   }
 
@@ -213,57 +167,12 @@ export class GpuFunction<F> {
         `gpu: ${this.name} runs on the processor, which has no ComputePass: call run`,
       );
     }
-    const [all, runs]: [any, Runs] = [args, this.#runs];
-    const _ = runs.counted(all);
-    const by = entryValue(all, this.#counts);
-    const count = this.#picture ? -1 : by instanceof GpuMemory ? by.length : turns(by);
-    const own: Buffer[] = [];
-    try {
-      const _1 = runs.take(count, all);
-      const p = this.#ready();
-      const [x, y, z] = this.#groupsFor(by, count);
-      const { bound, values } = runs.module;
-      const [given, others] = [runs.fixed(own), bound.length];
-      const arrays = bound.filter((b) => b.kind === "buffer");
-      return new BoundRun(
-        this.name,
-        p,
-        values.length === 0 ? [given] : [given.slice(0, others), given.slice(others)],
-        {
-          count,
-          by: by instanceof GpuMemory ? by : null,
-          arrays: runs.arrays.slice(),
-          needed: arrays.map((b) => count < 0 ? 0 : count * (b.perRun as i64)),
-          x,
-          y,
-          z,
-        },
-        own,
-      );
-    } catch (e) {
-      // Nobody else has them.
-      for (const b of own) {
-        b.dispose();
-      }
-      throw e;
-    } finally {
-      runs.leave();
-    }
-  }
-
-  /** How many workgroups: for `count` turns, or for the pixels of the picture `by`. */
-  #groupsFor(by: any, count: i64): [i32, i32, i32] {
-    if (by instanceof Texture) {
-      const layers = this.#layered ? by.layers : 1;
-      return [(by.width + TILE - 1) / TILE, (by.height + TILE - 1) / TILE, layers];
-    }
-    const [x, y] = groupsOf(count);
-    return [x as i32, y as i32, 1];
+    return this.#card.bind(args);
   }
 
   /** Here and now. */
   #compute(args: any): void {
-    const [values, given] = [this.#here, this.#runs.arrays];
+    const [values, given] = [this.#here, this.#card.runs.arrays];
     let arrays: i64 = 0;
     for (let i: i64 = 0; i < this.#params.length; i++) {
       if (this.#params[i].kind === "buffer") {
@@ -276,7 +185,7 @@ export class GpuFunction<F> {
     }
     callHere(this.#call, values);
     values.length = 0;
-    const bound = this.#runs.module.bound;
+    const bound = this.#card.runs.module.bound;
     for (let i: i64 = 0; i < arrays; i++) {
       if (bound[i].written) {
         given[i].changedHere();
@@ -284,47 +193,8 @@ export class GpuFunction<F> {
     }
   }
 
-  #record(x: i32, y: i32, z: i32): void {
-    const p = this.#ready();
-    const bound = this.#runs.bind(p);
-    let pass = this.#pass;
-    if (pass === null) {
-      pass = new ComputePass(this.name);
-      this.#pass = pass;
-    } else {
-      pass.again(this.name);
-    }
-    pass.run(p, bound, x, y, z);
-    pass.end();
-    this.#runs.changed();
-  }
-
-  #ready(): Pipeline {
-    const have = this.#pipeline;
-    if (have !== null && this.#device === gpuGeneration()) {
-      return have;
-    }
-    this.#runs.fits();
-    const p = Pipeline.computeOf(this.#runs.source(), MAIN, this.name);
-    this.#take(p);
-    return p;
-  }
-
-  #take(p: Pipeline): void {
-    if (this.#pipeline !== p) {
-      this.#runs.again();
-      this.#pipeline = p;
-      this.#device = gpuGeneration();
-    }
-  }
-
   /** Frees what it keeps for its runs. It can still run, and makes that again. The shader lasts as long as the program. */
   dispose(): void {
-    this.#runs.forget();
+    this.#card.dispose();
   }
-}
-
-/** How many turns a loop from 0 up to `n` has: a `u32` or an `i32`, as Velt lets nothing else count a `@gpu` loop. Below 0: none. */
-function turns(n: any): i64 {
-  return typeof n === "number" ? Math.max(n as f64, 0.0) as i64 : 0;
 }
