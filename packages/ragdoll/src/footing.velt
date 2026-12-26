@@ -11,6 +11,12 @@ export type Ground = (at: Vec3) => f64 | null;
 /** From here on, as a part of the fade that is left, it lets go: the clips know where they stand. */
 const LETS_GO: f64 = 0.25;
 
+/** The same for the time after the fade, in which the ground may be higher than where the clip has it. */
+const LEAVES: f64 = 0.25;
+
+/** Ground that is no higher than this over the model's feet, in metres, is level: there the clips are right as they are. */
+const LEVEL: f64 = 0.01;
+
 /** How far a bone that would be in the ground goes outwards for as much as it is lifted. */
 const OUTWARDS: f64 = 1.5;
 
@@ -38,12 +44,22 @@ type Reach = {
   arm: bool;
 };
 
+/** How high a limb is over the model's feet as the clips have it: knee, ankle, and the lowest corner of the foot. */
+struct Clear {
+  readonly knee: f64;
+  readonly ankle: f64;
+  readonly toes: f64;
+}
+
 /**
  * Between how somebody lies and how a clip has them each bone turns by itself, the shortest way. For somebody who lies on
  * their own legs that way leads through the floor: the bodies are gone, and nothing else knows of one. So each bone that
  * would get into the ground is swung up onto it, first the upper, then the lower one, and the deeper it would be the
  * further outwards: a leg that has to get from the front to the back is drawn around sideways, as one does it. An arm often
  * stands on its hand: it is lifted by the elbow.
+ *
+ * After that the clip goes on as on level ground. In a slope the ground is higher uphill: for as long as `begin` is told, a
+ * limb stays as far over it there as the clip has it over the floor.
  */
 export class Footing {
   readonly #limbs: Reach[] = [];
@@ -68,6 +84,10 @@ export class Footing {
   #steps: f64 = Infinity;
   /** The second step or a later one: there is a way to come from. */
   #moves: bool = false;
+  /** Seconds in which it goes on: in all, and what is left of them after the step before and the last. */
+  #stays: f64 = 0.0;
+  #restBefore: f64 = 0.0;
+  #rest: f64 = 0.0;
 
   constructor(plan: RagdollPlan) {
     const { parts } = plan;
@@ -102,20 +122,30 @@ export class Footing {
     }
   }
 
-  /** From now on over this ground; null: over none. */
-  begin(ground: Ground | null): void {
+  /** From now on over this ground, null: over none; after the fade, too, until `stays` seconds from now are over. */
+  begin(ground: Ground | null, stays: f64): void {
     this.#ground = ground;
+    this.#stays = Number.isFinite(stays) ? Math.max(stays, 0.0) : 0.0;
+    this.#rest = this.#stays;
+    this.#restBefore = this.#stays;
     this.#begun = false;
     this.#slow.fill(false);
     this.#slowBefore.fill(false);
   }
 
-  /** A step of the fade, of which `left` is left, 1 to 0. */
+  /** It has something to do after the fade, or had in the last step, whose pictures are still to come. */
+  get stays(): bool {
+    return this.#ground !== null && this.#restBefore > 0.0;
+  }
+
+  /** A step of the fade, of which `left` is left, 1 to 0; or one after it. */
   advance(pose: Pose, stand: Stand, left: f64, dt: f64): void {
     const ground = this.#ground;
     if (ground === null) {
       return;
     }
+    this.#restBefore = this.#rest;
+    this.#rest = Math.max(this.#rest - dt, 0.0);
     const up = stand.turn.inverse().rotate(UP);
     if (!this.#begun) {
       for (let i: i64 = 0; i < (this.#limbs.length as i64); i++) {
@@ -150,26 +180,81 @@ export class Footing {
         this.#over[n] = Math.min(Math.max(own - high, 0.0), this.#limbs[n / 2].thick);
       }
     }
+    const fades = left > 0.0 || this.#left > 0.0;
     this.#steps = this.#begun && this.#left > left ? left / (this.#left - left) : Infinity;
     this.#left = left;
     this.#moves = this.#begun;
     this.#begun = true;
-    this.#all(pose, stand, left, 1.0, dt);
+    this.#all(pose, stand, left, 1.0, dt, fades);
   }
 
   /** The same for a picture, `t` of the way from the step before to the last. */
   show(pose: Pose, stand: Stand, left: f64, t: f64): void {
     if (this.#ground !== null && this.#begun) {
-      this.#all(pose, stand, left, t, 0.0);
+      this.#all(pose, stand, left, t, 0.0, left > 0.0);
     }
   }
 
-  #all(pose: Pose, stand: Stand, left: f64, t: f64, dt: f64): void {
+  #all(pose: Pose, stand: Stand, left: f64, t: f64, dt: f64, fades: bool): void {
     const up = stand.turn.inverse().rotate(UP);
     const part = Math.min(left / LETS_GO, 1.0);
+    const rest = this.#restBefore + (this.#rest - this.#restBefore) * t;
+    const stays = rest > 0.0 && part < 1.0;
+    const holds = stays ? Math.min(rest / (this.#stays * LEAVES), 1.0) : 0.0;
     for (let i: i64 = 0; i < (this.#limbs.length as i64); i++) {
-      this.#hold(pose, this.#limbs[i], up, i, part, t, dt);
+      const l = this.#limbs[i];
+      const clear: Clear = stays ? clearOf(pose, l, up) : { knee: 0.0, ankle: 0.0, toes: 0.0 };
+      if (fades) {
+        this.#hold(pose, l, up, i, part, t, dt);
+      }
+      if (stays) {
+        this.#raise(pose, l, up, i, clear, part, holds, t);
+      }
+      if (dt > 0.0 && !fades) {
+        this.#held[i * 2] = pose.modelPlace(l.lower).position;
+        this.#held[i * 2 + 1] = pose.modelPlace(l.end).position;
+      }
     }
+  }
+
+  /**
+   * Where the ground is higher than the model's feet, a limb is lifted until it is as far over it as the clip has it over the
+   * floor (`clear`). `part` is what `#hold` still does, `holds` how much of this. On level ground it does nothing at all.
+   */
+  #raise(pose: Pose, l: Reach, up: Vec3, i: i64, clear: Clear, part: f64, holds: f64, t: f64): void {
+    const [n, out, level] = [i * 2, this.#out[i], LEVEL * this.#metre];
+    const [high, highEnd] = [this.#highAt(n, t) - level, this.#highAt(n + 1, t) - level];
+    if (high <= 0.0 && highEnd <= 0.0) {
+      return;
+    }
+    const [under, underEnd] = [Math.max(high, 0.0), Math.max(highEnd, 0.0)];
+    // While `#hold` lets go: no further than it held them, or they would jump.
+    const over = this.#over[n] * part + l.thick * (1.0 - part);
+    const overEnd = this.#over[n + 1] * part + l.thick * (1.0 - part);
+    const needs = under + Math.min(clear.knee, over);
+    const needsEnd = underEnd + Math.min(clear.ankle, overEnd);
+    const [upper, lower, end] = [
+      pose.modelPlace(l.upper),
+      pose.modelPlace(l.lower),
+      pose.modelPlace(l.end),
+    ];
+    const hip = upper.position;
+    const [thigh, shin] = [lower.position - hip, end.position - lower.position];
+    const above = l.arm ? Math.max(needs, needsEnd - shin.dot(up)) : needs;
+    const first = lifted(thigh, up, out, above - hip.dot(up), holds);
+    const knee = hip + first.rotate(thigh);
+    const along = l.arm ? shin : first.rotate(shin);
+    const tipped = lifted(along, up, out, needsEnd - knee.dot(up), holds);
+    const second = l.arm ? tipped : tipped * first;
+    const ankle = knee + second.rotate(shin);
+    let turn = end.rotation;
+    const toes = underEnd + Math.min(clear.toes, 0.0) - ankle.dot(up);
+    for (let k = 0; k < 2; k++) {
+      turn = lifted(lowest(l.shape, turn, up), up, out, toes, holds) * turn;
+    }
+    pose.setModelPlace(l.upper, hip, first * upper.rotation);
+    pose.setModelPlace(l.lower, knee, second * lower.rotation);
+    pose.setModelPlace(l.end, ankle, turn);
   }
 
   #hold(pose: Pose, l: Reach, up: Vec3, i: i64, part: f64, t: f64, dt: f64): void {
@@ -263,6 +348,13 @@ export function toward(was: Vec3, goal: Vec3, most: f64, up: Vec3): Vec3 {
   const across = was.cross(goal);
   const flat = across.dot(across) > 1.0e-12 ? across : up - was * up.dot(was);
   return Quat.fromAxisAngle(flat.normalized(), Math.min(most, angleOf(was, goal))).rotate(was);
+}
+
+function clearOf(pose: Pose, l: Reach, up: Vec3): Clear {
+  const { position, rotation } = pose.modelPlace(l.end);
+  const ankle = position.dot(up);
+  const knee = pose.modelPlace(l.lower).position.dot(up);
+  return { knee, ankle, toes: ankle + lowest(l.shape, rotation, up).dot(up) };
 }
 
 /** Where a node is in the model's own pose. */
