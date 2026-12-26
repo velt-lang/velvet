@@ -1,9 +1,10 @@
 // layout: a lifted node is laid out by itself, and those around it as if it weren't there.
-import { layout, layoutLifted, LayoutStyle, NONE, points, Tree } from "../src/lib";
+import { layout, layoutLifted, LayoutStyle, NONE, percent, points, Tree } from "../src/lib";
 import { Case, read, wrap } from "./cases";
 import { describe, expect, it } from "velt/test";
 
 const [WIDE, HIGH]: [f64, f64] = [150.0, 120.0];
+const NO_LIMIT = new LayoutStyle().minWidth;
 
 function within(t: Tree, id: i32, inside: i32): bool {
   let n = id;
@@ -29,7 +30,7 @@ describe("a lifted node", () => {
   it("is laid out alone, and the others without it, also after changes", () => {
     const path = "tests/cases.txt";
     const [lifted, without, alone] = [read(path), read(path), read(path)];
-    let [compared, inside, cut]: i64[] = [0, 0, 0];
+    let [compared, inside, cut, narrow]: i64[] = [0, 0, 0, 0];
     for (let n = 0; n < lifted.length; n++) {
       const [a, b, c] = [lifted[n], without[n], alone[n]];
       const count: i64 = a.ids.length;
@@ -66,8 +67,27 @@ describe("a lifted node", () => {
           }
         } else {
           cut += 1;
-          expect(a.tree.width[k]).toBe(Math.min(WIDE, c.tree.width[k]));
-          expect(a.tree.height[k]).toBe(Math.min(HIGH, c.tree.height[k]));
+          expect(`${a.name}: ${a.tree.width[k]}`).toBe(
+            `${a.name}: ${Math.min(WIDE, c.tree.width[k])}`,
+          );
+          if (c.tree.width[k] <= WIDE) {
+            expect(a.tree.height[k]).toBe(Math.min(HIGH, c.tree.height[k]));
+          } else {
+            // As high as it is when its style says that width.
+            narrow += 1;
+            const own = c.tree.style[k];
+            const was = [own.width, own.minWidth, own.maxWidth];
+            [own.width, own.minWidth, own.maxWidth] = [points(WIDE), NO_LIMIT, NO_LIMIT];
+            c.tree.setStyle(k, own);
+            c.tree.touch(k); // (It was changed in place.)
+            layout(c.tree, plain, WIDE, HIGH, measured(c));
+            expect(`${a.name}: ${a.tree.height[k]}`).toBe(
+              `${a.name}: ${Math.min(HIGH, c.tree.height[k])}`,
+            );
+            [own.width, own.minWidth, own.maxWidth] = [was[0], was[1], was[2]];
+            c.tree.setStyle(k, own);
+            c.tree.touch(k);
+          }
         }
         // A word of each text is another now.
         for (const id of a.ids) {
@@ -82,7 +102,7 @@ describe("a lifted node", () => {
         }
       }
     }
-    expect(compared > 1000 && inside > 1000 && cut > 10).toBe(true);
+    expect(compared > 1000 && inside > 1000 && cut > 10 && narrow > 10).toBe(true);
   });
 
   it("that changes lays out nothing around it", () => {
@@ -114,5 +134,82 @@ describe("a lifted node", () => {
     t.lift(up, false);
     layout(t, root, 100.0, 100.0, () => [width, 10.0]);
     expect(t.height[box]).toBe(10.0);
+  });
+
+  /** A layer that would like to be `like` wide, and in it a text of `letters`, 10 by 20 each. */
+  const texted = (like: f64, letters: f64) => {
+    const t = new Tree();
+    const [root, up, text] = [t.create(), t.create(), t.create()];
+    t.measured[text] = true;
+    t.insert(root, up);
+    t.insert(up, text);
+    t.lift(up, true);
+    const s = new LayoutStyle();
+    s.maxWidth = points(like);
+    t.setStyle(up, s);
+    let asked: i64 = 0;
+    const measure = (_: i32, width: f64): [f64, f64] => {
+      asked += 1;
+      const all = letters * 10.0;
+      const row =
+        width < 0.0 || width >= all ? all : Math.max(10.0, Math.floor(width / 10.0) * 10.0);
+      return [row, Math.ceil(all / row) * 20.0];
+    };
+    const lay = (mostWide: f64, mostHigh: f64): string => {
+      asked = 0;
+      t.visits = 0;
+      t.touch(text);
+      layoutLifted(t, up, 1000.0, 1000.0, mostWide, mostHigh, measure);
+      return `${t.width[up]} ${t.height[up]}, ${t.width[text]} ${t.height[text]}`;
+    };
+    return { t, up, lay, asked: () => asked };
+  };
+
+  it("that gets less width than it wants is as high as its text needs there", () => {
+    const { lay } = texted(380.0, 60.0);
+    expect(lay(1000.0, 1000.0)).toBe("380 40, 380 40");
+    expect(lay(180.0, 1000.0)).toBe("180 80, 180 80");
+    // Its new height is cut too.
+    expect(lay(180.0, 70.0)).toMatch(/^180 70, /);
+    expect(lay(380.0, 1000.0)).toBe("380 40, 380 40");
+  });
+
+  it("is as high as its style says, however narrow it gets", () => {
+    const { t, up, lay } = texted(380.0, 60.0);
+    const s = new LayoutStyle();
+    [s.width, s.height] = [points(380.0), points(50.0)];
+    t.setStyle(up, s);
+    expect(lay(180.0, 1000.0)).toMatch(/^180 50, /);
+  });
+
+  it("whose height is cut has it for the shares of its height", () => {
+    const { t, up, lay } = texted(380.0, 60.0);
+    const [half, s] = [t.create(), new LayoutStyle()];
+    [s.width, s.height] = [points(10.0), percent(50.0)];
+    t.setStyle(half, s);
+    t.insert(up, half);
+    const _ = lay(180.0, 70.0);
+    expect(`${t.height[up]} ${t.height[half]}`).toBe("70 35");
+  });
+
+  it("is laid out once, cut or not", () => {
+    const { t, lay, asked } = texted(380.0, 60.0);
+    const _ = lay(1000.0, 1000.0);
+    const [visits, texts] = [t.visits, asked()];
+    expect(visits > 0 && texts > 0).toBe(true);
+    const _ = lay(380.0, 1000.0);
+    expect(`${t.visits} ${asked()}`).toBe(`${visits} ${texts}`);
+    const _ = lay(180.0, 1000.0);
+    expect(t.visits).toBe(visits);
+  });
+
+  it("is where its insets say with the size that it gets", () => {
+    const { t, up, lay } = texted(380.0, 60.0);
+    const s = new LayoutStyle();
+    [s.width, s.height] = [points(380.0), points(50.0)];
+    [s.right, s.bottom] = [points(0.0), points(0.0)];
+    t.setStyle(up, s);
+    const _ = lay(180.0, 30.0);
+    expect(`${t.x[up]} ${t.y[up]}`).toBe("820 970");
   });
 });
