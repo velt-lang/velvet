@@ -1,0 +1,55 @@
+// fine: who reads a model's table on another thread, as scene3d does, leaves the app's own thread alone.
+
+import { workerCount } from "velt/task";
+import { expect, it } from "velt/test";
+import { fineToPages, FineStart, FineTable, prepare, startBytes } from "../src/lib";
+import { ring } from "./shapes";
+
+/** As every app has some: a constant that Velt keeps behind its one lock, as an array of objects is. Its own thread reads it all the time. */
+const MINE: readonly { n: i64 }[] = [{ n: 1 }, { n: 2 }, { n: 3 }];
+
+/** Reads it again and again for a tenth of a second, longer than a tick of any clock. (One of four million triangles takes 7 ms.) */
+async function read(start: u8[], length: i64, bytes: u8[]): Promise<i64> {
+  const from = performance.now();
+  let groups: i64 = 0;
+  while (performance.now() - from < 100.0) {
+    groups = new FineTable(new FineStart(start, length), bytes).groups;
+  }
+  return groups;
+}
+
+it("the app's own thread goes on while a table is read", async () => {
+  if (workerCount() < 3) {
+    return; // There is no other thread for it.
+  }
+  const file = fineToPages(await prepare(ring(96)));
+  const length = file.length as i64;
+  const start = file.slice(0, startBytes(file.slice(0, 128), length));
+  const [at, end] = new FineStart(start, length).table;
+  const table = file.slice(at, end);
+  const said: string[] = [];
+  // Three tries, as a busy machine may take a thread away for a while: one that has to wait does so in each.
+  for (let tries = 0; tries < 3; tries++) {
+    let over = false;
+    let [still, turns]: [f64, i64] = [0.0, 0];
+    const from = performance.now();
+    let last = from;
+    const done = spawn(read(start, length, table), { worker: 1 }).finally(() => {
+      over = true;
+    });
+    while (!over) {
+      await sleep(1);
+      turns += MINE[turns % 3].n;
+      const now = performance.now();
+      still = Math.max(still, now - last);
+      last = now;
+    }
+    const all = performance.now() - from;
+    expect((await done) > 0).toBe(true);
+    if (still < all * 0.4) {
+      return;
+    }
+    said.push(`${still.toFixed(1)} of ${all.toFixed(1)} ms`);
+  }
+  expect(said.join(", ")).toBe("less than 0.4 of it");
+});
