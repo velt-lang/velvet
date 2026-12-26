@@ -39,6 +39,8 @@ enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
 // VGPU_BIND_TEXTURES: for a `binding_array<…, N>` of textures, N a number. `resource` is a `vgpu_texture *const *`, read during
 // the call only (the list may go afterwards), `size` how many, `offset` 0. Fewer than N are allowed, and what a shader reads
 // beyond them is undefined; a VGPU_BIND_TEXTURE there is a list of one. None may be NULL or freed. The bindings hold the textures, as they hold a single one.
+// All N are filled where something other than a sampler has a higher @binding in the group, and that costs time at each bind (0.1 ms
+// for a thousand): what else a shader reads is better put before a large array, or in a group of its own.
 enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2, VGPU_BIND_TEXTURES = 3 };
 
 typedef struct vgpu_target {
