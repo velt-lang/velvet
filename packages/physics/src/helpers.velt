@@ -1,0 +1,96 @@
+// physics (internal): `Helpers`, other threads that take part in a step of one world.
+
+import { Lane } from "./lane";
+import { helperThreads } from "velvet-threads";
+import { Backoff, Channel, channel } from "velt/sync";
+
+/** What a helper is told when there is work. */
+type Call = {
+  readonly todo: Channel<Lane>;
+  readonly back: Channel<Lane>;
+  readonly h: f64;
+  readonly steps: i64;
+};
+
+/**
+ * A lane goes to whoever takes it, and comes back: it is moved, never copied, so nothing is seen by two threads. The caller takes
+ * lanes as well, all that no helper has begun: it never waits for a thread that is busy with something else, and where no helper
+ * ever comes it does all by itself. A helper that comes too late finds nothing, or lanes of a later step, which are as good.
+ *
+ * They are tasks that sleep until they are called, and end when this goes with its world. (They mustn't look at anything of a
+ * module: who does that holds up the whole program until its next `await`.)
+ */
+export class Helpers {
+  readonly #calls: Channel<Call>;
+  readonly #todo: Channel<Lane> = channel<Lane>();
+  readonly #back: Channel<Lane> = channel<Lane>();
+  readonly #count: i64;
+
+  constructor() {
+    const threads = helperThreads();
+    this.#count = threads.length as i64;
+    this.#calls = channel<Call>(this.#count > 0 ? this.#count : 1);
+    for (const worker of threads) {
+      spawn(helps(this.#calls), { worker });
+    }
+  }
+
+  /** Runs all of `lanes`, here and there; they are in it again afterwards, in another order. */
+  run(lanes: Lane[], h: f64, steps: i64): void {
+    const count = lanes.length as i64;
+    while (lanes.length > 0) {
+      const lane = lanes.pop();
+      if (lane !== undefined) {
+        const _ = this.#todo.trySend(lane);
+      }
+    }
+    for (let i: i64 = 0; i < this.#count && i + 1 < count; i++) {
+      // (Full: they haven't come to the last one yet.)
+      const _ = this.#calls.trySend({ todo: this.#todo, back: this.#back, h, steps });
+    }
+    while (true) {
+      const lane = this.#todo.tryReceive();
+      if (lane == null) {
+        break;
+      }
+      lane.tryRun(h, steps);
+      lanes.push(lane);
+    }
+    let waits = Backoff.create();
+    while ((lanes.length as i64) < count) {
+      const lane = this.#back.tryReceive();
+      if (lane == null) {
+        waits.snooze();
+      } else {
+        lanes.push(lane);
+        waits = Backoff.create();
+      }
+    }
+  }
+
+  /** A world that is copied has helpers of its own. */
+  clone(): Helpers {
+    return new Helpers();
+  }
+
+  [Symbol.dispose](): void {
+    this.#calls.close();
+  }
+}
+
+async function helps(calls: Channel<Call>): Promise<void> {
+  while (true) {
+    const call = await calls.receive();
+    if (call == null) {
+      return;
+    }
+    while (true) {
+      const lane = call.todo.tryReceive();
+      if (lane == null) {
+        break;
+      }
+      lane.tryRun(call.h, call.steps);
+      const _ = call.back.trySend(lane);
+    }
+  }
+}

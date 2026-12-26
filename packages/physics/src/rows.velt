@@ -1,0 +1,463 @@
+// physics (internal): `Rows`, the numbers a step goes through again and again: what bodies do, and the patches that push them.
+//
+// It asks nobody for anything while it runs: so groups of bodies that touch no others can each have their own, on any thread
+// (lanes.velt), and come to the same to the last bit.
+
+import { Contacts, TRIGGER } from "./contacts";
+import { tangents } from "./found";
+import { Vec3, ZERO } from "velvet-math";
+import { Soft } from "./soft";
+import { NONE, Store } from "./store";
+import { Sym3 } from "./sym3";
+import { Trees } from "./trees";
+
+/** What two that overlap are pushed apart with at most, in metres a second. */
+const PUSH: f64 = 3.0;
+
+/** Slower than this nothing bounces: it would tremble for ever. */
+const BOUNCE: f64 = 1.0;
+
+const NAN: f64 = 0.0 / 0.0;
+
+/** Rounds in which the points of a patch share what makes them bounce. */
+const SHARES: i32 = 4;
+
+/** A patch of a contact: two bodies, and what doesn't change during a step. */
+export struct Row {
+  readonly a: i32;
+  readonly b: i32;
+  /** Its points. */
+  readonly from: i32;
+  readonly to: i32;
+  /** How its points give while they are in each other. */
+  readonly soft: Soft;
+  readonly lightA: f64;
+  readonly lightB: f64;
+  readonly n: Vec3;
+  readonly friction: f64;
+  /** Rubbing works on the middle of the points, along `u` and `v`; from the bodies' middles to there. */
+  readonly u: Vec3;
+  readonly v: Vec3;
+  readonly toA: Vec3;
+  readonly toB: Vec3;
+  readonly uu: f64;
+  readonly uv: f64;
+  readonly vv: f64;
+  readonly twist: f64;
+  /** Some of its points come in fast, or did just now: it is given again what stopped it. */
+  readonly hits: bool;
+  /** How much of that it gets back. */
+  readonly back: f64;
+}
+
+export struct Point {
+  /** What a push along the normal turns: the arm times the normal, and what spin that gives. */
+  readonly armA: Vec3;
+  readonly armB: Vec3;
+  readonly spinA: Vec3;
+  readonly spinB: Vec3;
+  readonly gap: f64;
+  readonly mass: f64;
+  /** How fast it came together at the beginning (less than 0), and how far it is from the middle. */
+  readonly speed: f64;
+  readonly far: f64;
+}
+
+/** How contacts give in this step's small steps, where both can move and where one can't. */
+export struct Softs {
+  readonly moving: Soft;
+  readonly fixed: Soft;
+}
+
+/** Whether contact `k` can push. */
+export function pushes(contacts: Contacts, k: i32): bool {
+  return (contacts.state[k] & TRIGGER) === 0 && contacts.patch[k] !== NONE;
+}
+
+export class Rows {
+  /** What the bodies do, two rows each: speed and spin; how far each has moved and turned in this step. The first two are of all that stands. */
+  readonly speed: Vec3[] = [];
+  readonly moved: Vec3[] = [];
+  readonly light: f64[] = [];
+  readonly easy: Sym3[] = [];
+  /** What gravity and forces add each small step, and what damping leaves. */
+  readonly gain: Vec3[] = [];
+  readonly keep: f64[] = [];
+
+  readonly rows: Row[] = [];
+  readonly points: Point[] = [];
+  readonly push: f64[] = [];
+  /** The hardest push of the step. */
+  readonly most: f64[] = [];
+  /** What each row pushed in all small steps together. */
+  readonly whole: f64[] = [];
+  readonly rubU: f64[] = [];
+  readonly rubV: f64[] = [];
+  readonly twist: f64[] = [];
+  /** Which patch each row is, and the contact of each contact's first. */
+  readonly patch: i32[] = [];
+  readonly contact: i32[] = [];
+  /** What the points of the patch at hand lack in speed. */
+  #lacks: f64[] = [];
+
+  clear(): void {
+    this.speed.length = 0;
+    this.moved.length = 0;
+    this.light.length = 0;
+    this.easy.length = 0;
+    this.gain.length = 0;
+    this.keep.length = 0;
+    this.rows.length = 0;
+    this.points.length = 0;
+    this.push.length = 0;
+    this.most.length = 0;
+    this.whole.length = 0;
+    this.rubU.length = 0;
+    this.rubV.length = 0;
+    this.twist.length = 0;
+    this.patch.length = 0;
+    this.contact.length = 0;
+  }
+
+  /** One body more. */
+  add(
+    velocity: Vec3,
+    spin: Vec3,
+    light: f64,
+    easy: Sym3,
+    pull: Vec3,
+    twist: Vec3,
+    keep: f64,
+    keepSpin: f64,
+  ): void {
+    this.speed.push(velocity, spin);
+    this.moved.push(ZERO, ZERO);
+    this.light.push(light);
+    this.easy.push(easy);
+    this.gain.push(pull, twist);
+    this.keep.push(keep, keepSpin);
+  }
+
+  /** The rows of contact `k`, whose bodies are `a` and `b` here. `scale`: what is left of its pushes of the step before. */
+  touch(s: Store, contacts: Contacts, k: i32, a: i32, b: i32, softs: Softs, scale: f64): void {
+    const [speed, points] = [this.speed, this.points];
+    const [mA, mB] = [this.light[a], this.light[b]];
+    const [iA, iB] = [this.easy[a], this.easy[b]];
+    const [cA, cB] = [s.place[s.body[contacts.a[k]]], s.place[s.body[contacts.b[k]]]];
+    const [vA, wA, vB, wB] = [speed[a * 2], speed[a * 2 + 1], speed[b * 2], speed[b * 2 + 1]];
+    for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+      const n = contacts.normal[p];
+      const count = contacts.points[p];
+      let middle = contacts.place[p * 4];
+      for (let i: i32 = 1; i < count; i++) {
+        middle = middle + contacts.place[p * 4 + i];
+      }
+      middle = middle * (1.0 / (count as f64));
+      const from = points.length as i32;
+      const fixed = mA === 0.0 || mB === 0.0;
+      let fast = 0.0;
+      let given = 0.0;
+      for (let q = p * 4; q < p * 4 + count; q++) {
+        const place = contacts.place[q];
+        const [armA, armB] = [(place - cA).cross(n), (place - cB).cross(n)];
+        const [spinA, spinB] = [iA.times(armA), iB.times(armB)];
+        const speed = (vB - vA).dot(n) + wB.dot(armB) - wA.dot(armA);
+        fast = Math.min(fast, speed);
+        points.push({
+          armA,
+          armB,
+          spinA,
+          spinB,
+          gap: contacts.gap[q],
+          mass: 1.0 / (mA + mB + armA.dot(spinA) + armB.dot(spinB)),
+          speed,
+          far: place.distanceTo(middle),
+        });
+        this.push.push(contacts.push[q] * scale);
+        given += contacts.push[q] * scale;
+        this.most.push(0.0);
+      }
+      const [toA, toB] = [middle - cA, middle - cB];
+      const { u, v } = tangents(n);
+      const [uA, uB, wa, wb] = [toA.cross(u), toB.cross(u), toA.cross(v), toB.cross(v)];
+      const [iuA, iuB] = [iA.times(uA), iB.times(uB)];
+      const kuu = mA + mB + uA.dot(iuA) + uB.dot(iuB);
+      const kvv = mA + mB + wa.dot(iA.times(wa)) + wb.dot(iB.times(wb));
+      const kuv = wa.dot(iuA) + wb.dot(iuB);
+      const det = 1.0 / Math.max(kuu * kvv - kuv * kuv, 1.0e-300);
+      const around = n.dot(iA.times(n)) + n.dot(iB.times(n));
+      this.rows.push({
+        a,
+        b,
+        from,
+        to: from + count,
+        soft: fixed ? softs.fixed : softs.moving,
+        lightA: mA,
+        lightB: mB,
+        n,
+        friction: contacts.friction[k],
+        u,
+        v,
+        toA,
+        toB,
+        uu: kvv * det,
+        uv: -kuv * det,
+        vv: kuu * det,
+        twist: count > 1 && around > 0.0 ? 1.0 / around : 0.0,
+        hits: fast <= -BOUNCE || given * (mA + mB) > BOUNCE,
+        back: contacts.restitution[k],
+      });
+      this.whole.push(0.0);
+      this.rubU.push(contacts.rub[p].dot(u) * scale);
+      this.rubV.push(contacts.rub[p].dot(v) * scale);
+      this.twist.push(count > 1 ? contacts.twist[p] * scale : 0.0);
+      this.patch.push(p);
+      this.contact.push(k);
+    }
+  }
+
+  /** All small steps of a step whose bodies hang on no joints, and what bounces. */
+  run(h: f64, steps: i64): void {
+    for (let i: i64 = 0; i < steps; i++) {
+      this.accelerate();
+      this.warm();
+      this.solve(h, true);
+      this.move(h);
+      this.solve(h, false);
+    }
+    this.bounce();
+  }
+
+  accelerate(): void {
+    const [speed, gain, keep] = [this.speed, this.gain, this.keep];
+    for (let i: i64 = 2; i < (speed.length as i64); i++) {
+      speed[i] = (speed[i] + gain[i]) * keep[i];
+    }
+  }
+
+  move(h: f64): void {
+    const [speed, moved] = [this.speed, this.moved];
+    for (let i: i64 = 2; i < (speed.length as i64); i++) {
+      moved[i] = moved[i] + speed[i] * h;
+    }
+  }
+
+  /** Gives the pushes of the small step before again. */
+  warm(): void {
+    const [speed, points, easy] = [this.speed, this.points, this.easy];
+    for (let i: i64 = 0; i < (this.rows.length as i64); i++) {
+      const r = this.rows[i];
+      const [a, b] = [r.a * 2, r.b * 2];
+      let along = 0.0;
+      let wA = speed[a + 1];
+      let wB = speed[b + 1];
+      for (let q = r.from; q < r.to; q++) {
+        const p = points[q];
+        const push = this.push[q];
+        along += push;
+        wA = wA - p.spinA * push;
+        wB = wB + p.spinB * push;
+      }
+      const rub = r.u * this.rubU[i] + r.v * this.rubV[i];
+      const round = r.n * this.twist[i];
+      const total = rub + r.n * along;
+      speed[a] = speed[a] - total * r.lightA;
+      speed[b] = speed[b] + total * r.lightB;
+      speed[a + 1] = wA - easy[r.a].times(r.toA.cross(rub) + round);
+      speed[b + 1] = wB + easy[r.b].times(r.toB.cross(rub) + round);
+    }
+  }
+
+  /** Goes through the contacts one after the other; with `trees`, of the joints, only those of bodies that are in one. */
+  solve(h: f64, spring: bool, trees: Trees | null = null): void {
+    const [speed, moved, easy] = [this.speed, this.moved, this.easy];
+    const [rows, points, pushes] = [this.rows, this.points, this.push];
+    const perStep = 1.0 / h;
+    for (let i: i64 = 0; i < (rows.length as i64); i++) {
+      const r = rows[i];
+      if (trees !== null && !trees.has(r.a) && !trees.has(r.b)) {
+        continue;
+      }
+      const [a, b] = [r.a * 2, r.b * 2];
+      const n = r.n;
+      if (r.hits && r.to > r.from + 1) {
+        this.#level(r, h);
+      }
+      let vA = speed[a];
+      let wA = speed[a + 1];
+      let vB = speed[b];
+      let wB = speed[b + 1];
+      // Rubbing first: what is solved last holds best, and that must be the pushes.
+      let total = 0.0;
+      let reach = 0.0;
+      for (let q = r.from; q < r.to; q++) {
+        total += pushes[q];
+        reach += pushes[q] * points[q].far;
+      }
+      const slip = vB + wB.cross(r.toB) - vA - wA.cross(r.toA);
+      const [su, sv] = [slip.dot(r.u), slip.dot(r.v)];
+      const [oldU, oldV, oldT] = [this.rubU[i], this.rubV[i], this.twist[i]];
+      let u = oldU - (r.uu * su + r.uv * sv);
+      let v = oldV - (r.uv * su + r.vv * sv);
+      const most = r.friction * total;
+      const square = u * u + v * v;
+      if (square > most * most) {
+        const k = most / Math.sqrt(square);
+        u *= k;
+        v *= k;
+      }
+      const mostT = r.friction * reach;
+      const t = Math.max(-mostT, Math.min(mostT, oldT - r.twist * (wB - wA).dot(n)));
+      this.rubU[i] = u;
+      this.rubV[i] = v;
+      this.twist[i] = t;
+      const rub = r.u * (u - oldU) + r.v * (v - oldV);
+      const round = n * (t - oldT);
+      vA = vA - rub * r.lightA;
+      vB = vB + rub * r.lightB;
+      wA = wA - easy[r.a].times(r.toA.cross(rub) + round);
+      wB = wB + easy[r.b].times(r.toB.cross(rub) + round);
+
+      const across = moved[b] - moved[a];
+      const shift = across.dot(n);
+      const [turnA, turnB] = [moved[a + 1], moved[b + 1]];
+      const soft = r.soft;
+      let along = 0.0;
+      for (let q = r.from; q < r.to; q++) {
+        const p = points[q];
+        const gap = p.gap + shift + turnB.dot(p.armB) - turnA.dot(p.armA);
+        const speedNow = (vB - vA).dot(n) + wB.dot(p.armB) - wA.dot(p.armA);
+        const old = pushes[q];
+        let push = 0.0;
+        if (gap > 0.0) {
+          // Not there yet: it may come as near as it is.
+          push = old - p.mass * (speedNow + gap * perStep);
+        } else if (spring) {
+          const back = Math.max(soft.rate * gap, -PUSH);
+          push = old - p.mass * soft.mass * (speedNow + back) - soft.push * old;
+        } else {
+          push = old - p.mass * speedNow;
+        }
+        push = push > 0.0 ? push : 0.0;
+        pushes[q] = push;
+        this.most[q] = push > this.most[q] ? push : this.most[q];
+        const more = push - old;
+        vA = vA - n * (more * r.lightA);
+        vB = vB + n * (more * r.lightB);
+        wA = wA - p.spinA * more;
+        wB = wB + p.spinB * more;
+        along += push;
+      }
+      speed[a] = vA;
+      speed[a + 1] = wA;
+      speed[b] = vB;
+      speed[b + 1] = wB;
+      if (!spring) {
+        this.whole[i] += along;
+      }
+    }
+  }
+
+  /** What came together fast enough gets back its part of that speed. */
+  bounce(): void {
+    const points = this.points;
+    for (let i: i64 = 0; i < (this.rows.length as i64); i++) {
+      const r = this.rows[i];
+      const { back } = r;
+      if (back <= 0.0 || !r.hits) {
+        continue;
+      }
+      for (let round = 0; round < SHARES; round++) {
+        this.#lacks.length = 0;
+        for (let q = r.from; q < r.to; q++) {
+          const p = points[q];
+          const comes = p.speed <= -BOUNCE && this.most[q] > 0.0;
+          this.#lacks.push(comes ? -(this.#coming(r, p) + back * p.speed) : NAN);
+        }
+        this.whole[i] += this.#share(r);
+        for (let q = r.from; q < r.to; q++) {
+          const p = points[q];
+          if (p.speed <= -BOUNCE && this.most[q] > 0.0) {
+            const more = -p.mass * (this.#coming(r, p) + back * p.speed);
+            this.whole[i] += this.#kick(r, q, more);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Pushes at all points alike, by what they lack in `#lacks` in the mean (not a number: that one is left out):
+   * one after the other they would make what falls flat turn. Gives what it pushed.
+   */
+  #share(r: Row): f64 {
+    const [points, lacks] = [this.points, this.#lacks];
+    let lack = 0.0;
+    let count = 0.0;
+    let turnA = ZERO;
+    let turnB = ZERO;
+    for (let q = r.from; q < r.to; q++) {
+      const own = lacks[q - r.from];
+      if (own === own) {
+        lack += own;
+        count += 1.0;
+        turnA = turnA + points[q].spinA;
+        turnB = turnB + points[q].spinB;
+      }
+    }
+    let gain = count * count * (r.lightA + r.lightB);
+    for (let q = r.from; q < r.to; q++) {
+      const own = lacks[q - r.from];
+      if (own === own) {
+        gain += turnA.dot(points[q].armA) + turnB.dot(points[q].armB);
+      }
+    }
+    let pushed = 0.0;
+    for (let q = r.from; q < r.to; q++) {
+      const own = lacks[q - r.from];
+      if (own === own && gain > 0.0) {
+        pushed += this.#kick(r, q, lack / gain);
+      }
+    }
+    return pushed;
+  }
+
+  /**
+   * For what comes in fast: stops it as a whole, before its points are looked at one by one. And in the small
+   * step after it takes back as a whole what is given again of the push that stopped it.
+   */
+  #level(r: Row, h: f64): void {
+    const moved = this.moved;
+    const shift = (moved[r.b * 2] - moved[r.a * 2]).dot(r.n);
+    const [turnA, turnB] = [moved[r.a * 2 + 1], moved[r.b * 2 + 1]];
+    this.#lacks.length = 0;
+    for (let q = r.from; q < r.to; q++) {
+      const p = this.points[q];
+      const gap = p.gap + shift + turnB.dot(p.armB) - turnA.dot(p.armA);
+      const lack = -(this.#coming(r, p) + Math.max(gap, 0.0) / h);
+      this.#lacks.push(lack > 0.0 || this.push[q] > 0.0 ? lack : NAN);
+    }
+    this.#share(r);
+  }
+
+  /** How fast the bodies part at a point now. */
+  #coming(r: Row, p: Point): f64 {
+    const [a, b, speed] = [r.a * 2, r.b * 2, this.speed];
+    return (speed[b] - speed[a]).dot(r.n) + speed[b + 1].dot(p.armB) - speed[a + 1].dot(p.armA);
+  }
+
+  /** Pushes `more` at point `q`, but never so that it would pull; gives what it did push. */
+  #kick(r: Row, q: i32, more: f64): f64 {
+    const [a, b, speed, p] = [r.a * 2, r.b * 2, this.speed, this.points[q]];
+    const old = this.push[q];
+    const push = Math.max(old + more, 0.0);
+    const by = push - old;
+    this.push[q] = push;
+    this.most[q] = Math.max(this.most[q], push);
+    speed[a] = speed[a] - r.n * (by * r.lightA);
+    speed[b] = speed[b] + r.n * (by * r.lightB);
+    speed[a + 1] = speed[a + 1] - p.spinA * by;
+    speed[b + 1] = speed[b + 1] + p.spinB * by;
+    return by;
+  }
+}
