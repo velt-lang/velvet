@@ -10,6 +10,9 @@
 struct vfiles_file {
   HANDLE file;
 };
+struct vfiles_writer {
+  HANDLE file;
+};
 
 // `path` as the system takes it, to be freed; NULL: it can't be so. A long one is made whole and gets the mark that lifts the limit of
 // 260 letters, which every older program still has.
@@ -67,9 +70,15 @@ static int32_t reason(const wchar_t *wide, DWORD error) {
     }
     case ERROR_SHARING_VIOLATION:
     case ERROR_LOCK_VIOLATION:
+    case ERROR_USER_MAPPED_FILE:
+    case ERROR_WRITE_PROTECT:
       return VFILES_DENIED;
     case ERROR_TOO_MANY_OPEN_FILES:
       return VFILES_MANY;
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+    case ERROR_DISK_QUOTA_EXCEEDED:
+      return VFILES_FULL;
     default:
       return VFILES_FAILS;
   }
@@ -129,4 +138,61 @@ int64_t vfiles_read(vfiles_file *f, int64_t at, uint8_t *into, int64_t count) {
 void vfiles_close(vfiles_file *f) {
   CloseHandle(f->file);
   free(f);
+}
+
+// Where something is written: a folder that has the name is in the way.
+static int32_t refusal(DWORD error) { return error == ERROR_ACCESS_DENIED ? VFILES_DENIED : reason(NULL, error); }
+
+vfiles_writer *vfiles_writer_open(const char *path, int32_t *why) {
+  wchar_t *wide = wide_of(path);
+  vfiles_writer *w = malloc(sizeof *w);
+  HANDLE file = INVALID_HANDLE_VALUE;
+  int32_t is_not = VFILES_FAILS;
+  if (wide && w) {
+    // Others may read it, and delete it, but not write into it as well.
+    file = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    is_not = file == INVALID_HANDLE_VALUE ? refusal(GetLastError()) : 0;
+  }
+  if (!is_not && GetFileType(file) != FILE_TYPE_DISK) {
+    CloseHandle(file);
+    is_not = VFILES_DENIED;
+  }
+  free(wide);
+  if (is_not) {
+    free(w);
+    if (why) {
+      *why = is_not;
+    }
+    return NULL;
+  }
+  w->file = file;
+  return w;
+}
+int64_t vfiles_writer_write(vfiles_writer *w, const uint8_t *bytes, int64_t count) {
+  DWORD n = 0;
+  const DWORD some = count < 1 << 26 ? (DWORD)count : 1 << 26;
+  return WriteFile(w->file, bytes, some, &n, NULL) ? (int64_t)n : refusal(GetLastError());
+}
+int32_t vfiles_writer_flush(vfiles_writer *w) {
+  return FlushFileBuffers(w->file) ? 0 : refusal(GetLastError());
+}
+int32_t vfiles_writer_close(vfiles_writer *w) {
+  const int32_t why = CloseHandle(w->file) ? 0 : refusal(GetLastError());
+  free(w);
+  return why;
+}
+int32_t vfiles_rename(const char *from, const char *to) {
+  wchar_t *old = wide_of(from), *name = wide_of(to);
+  int32_t why = VFILES_FAILS;
+  if (old && name) {
+    why = MoveFileExW(old, name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : refusal(GetLastError());
+  }
+  free(old);
+  free(name);
+  return why;
+}
+int32_t vfiles_folder_flush(const char *path) {
+  // Nobody can ask for it: `vfiles_rename` waits for its own.
+  (void)path;
+  return 0;
 }

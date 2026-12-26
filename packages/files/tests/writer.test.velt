@@ -1,0 +1,127 @@
+// files: a file that is written part by part, and one that takes another's name.
+import { existsSync, mkdirSync, readFileSync, removeSync, writeFileSync } from "velt/fs";
+import { IoError } from "velt/io";
+import { utf8Encode } from "velt/encoding";
+import { platform, tmpdir } from "velt/os";
+import { exec } from "velt/process/child";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { flushFolder, renameFile, Writer } from "../src/lib";
+
+const HERE = `${tmpdir()}/velvet-writer-${process.pid}`;
+
+beforeAll(() => mkdirSync(HERE));
+afterAll(() => removeSync(HERE, { recursive: true }));
+
+/** The code of what `work` throws; "": nothing. */
+function code(work: () => void): string {
+  try {
+    work();
+    return "";
+  } catch (e) {
+    return e instanceof IoError ? e.code : `${e}`;
+  }
+}
+
+/** Begins `path` anew with `text`, down to the disk. */
+function write(path: string, text: string): void {
+  const file = new Writer(path);
+  try {
+    expect(file.write(utf8Encode(text))).toBe(utf8Encode(text).length as i64);
+    file.flush();
+  } finally {
+    file.close();
+  }
+}
+
+describe("a file that is written", () => {
+  it("has only the new bytes where a longer one was, each part behind the other", () => {
+    const path = `${HERE}/parts`;
+    write(path, "a text that is longer than the next one");
+    const file = new Writer(path);
+    expect(file.write(utf8Encode("one "))).toBe(4);
+    expect(file.write(utf8Encode("not this, two"), 10)).toBe(3);
+    expect(file.write([])).toBe(0);
+    file.flush();
+    // Others may read it meanwhile.
+    expect(readFileSync(path)).toBe("one two");
+    file.close();
+    file.close();
+    expect(readFileSync(path)).toBe("one two");
+    expect(
+      code(() => {
+        const _ = file.write(utf8Encode("late"));
+      }),
+    ).not.toBe("");
+  });
+
+  it("isn't begun where its folder isn't there, nor where a folder has its name", () => {
+    expect(code(() => write(`${HERE}/none/a`, "a"))).toBe("ENOENT");
+    mkdirSync(`${HERE}/folder`);
+    expect(code(() => write(`${HERE}/folder`, "a"))).toBe("EACCES");
+  });
+
+  if (platform() !== "win32") {
+    it(
+      "isn't waited for where a pipe has its name, whether somebody reads that or nobody",
+      async () => {
+        const path = `${HERE}/pipe`;
+        const _ = await exec("mkfifo", [path]);
+        expect(code(() => write(path, "a"))).toBe("EACCES");
+        const script = `exec 3<>'${path}'; touch '${path}.read'; while [ ! -e '${path}.done' ]; do sleep 0.01; done`;
+        const reader = exec("sh", ["-c", script]);
+        const end = performance.now() + 20000.0;
+        while (!existsSync(`${path}.read`) && performance.now() < end) {
+          await sleep(5);
+        }
+        const said = code(() => write(path, "a"));
+        writeFileSync(`${path}.done`, "");
+        const _done = await reader;
+        expect(said).toBe("EACCES");
+      },
+    );
+  }
+
+  if (existsSync("/dev/full")) {
+    it("says so when the disk has no room", () => {
+      const file = new Writer("/dev/full");
+      expect(
+        code(() => {
+          const _ = file.write(utf8Encode("a"));
+        }),
+      ).toBe("ENOSPC");
+      file.close();
+    });
+  }
+
+  it("takes another's name, in the place of whoever had it", () => {
+    const [from, to] = [`${HERE}/new`, `${HERE}/old`];
+    write(from, "new");
+    write(to, "old");
+    renameFile(from, to);
+    flushFolder(HERE);
+    expect(readFileSync(to)).toBe("new");
+    expect(existsSync(from)).toBe(false);
+    // From nothing: what is there stays.
+    expect(code(() => renameFile(from, to))).toBe("ENOENT");
+    expect(readFileSync(to)).toBe("new");
+    // Over a folder: both stay.
+    mkdirSync(`${HERE}/full/of`, { recursive: true });
+    expect(code(() => renameFile(to, `${HERE}/full`))).toBe("EACCES");
+    expect(readFileSync(to)).toBe("new");
+    expect(existsSync(`${HERE}/full/of`)).toBe(true);
+    expect(code(() => flushFolder(`${HERE}/none`))).toBe(platform() === "win32" ? "" : "ENOENT");
+  });
+
+  it("may have a name of any letters, and a long path", () => {
+    const long = `${HERE}/${"långt/".repeat(6)}${"a long name of a folder/".repeat(10)}`;
+    expect(long.length).toBeGreaterThan(260);
+    mkdirSync(long, { recursive: true });
+    for (const folder of [`${HERE}/`, long]) {
+      const [from, to] = [`${folder}spår ☂ 夜.new`, `${folder}spår ☂ 夜`];
+      write(from, "här");
+      renameFile(from, to);
+      expect(readFileSync(to)).toBe("här");
+      expect(existsSync(from)).toBe(false);
+    }
+  });
+});

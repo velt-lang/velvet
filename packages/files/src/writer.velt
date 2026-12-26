@@ -1,0 +1,101 @@
+// files: `Writer`, a file that is written from its beginning, `renameFile` and `flushFolder`. For what must be on the disk before the program goes on,
+// such as a saved game; for all else `writeFile` of velt/fs is right.
+
+import { CString, NativeHandle } from "velt/ffi";
+import { IoError } from "velt/io";
+import * as c from "./native";
+
+/**
+ * A file that is begun anew. All of it waits for the disk: not on the thread that draws, and on one thread at a time. What goes wrong is an
+ * `IoError` with the codes that velt/fs has: ENOENT, EACCES (also while another program has the file), EMFILE, ENOSPC, EIO.
+ */
+export class Writer {
+  readonly path: string;
+  readonly #file: NativeHandle<c.vfiles_writer>;
+  /** What closing it said. */
+  readonly #closed: shared<Atomic<i64>> = shared(new Atomic<i64>(0));
+
+  /** What was in the file is gone. Its folder must be there. */
+  constructor(path: string) {
+    const why: i32[] = [0];
+    // SAFETY: a path that ends with its NUL, and `why` takes one number.
+    const file = unsafe { c.vfiles_writer_open(new CString(path), why) };
+    if (file === null) {
+      throw failed(`${path} can't be begun`, why[0] as i64);
+    }
+    this.path = path;
+    const closed = this.#closed.clone();
+    this.#file = new NativeHandle<c.vfiles_writer>(file, (w) => {
+      // SAFETY: it came from `vfiles_writer_open`, and the handle lets go once.
+      closed.store(unsafe { c.vfiles_writer_close(w) } as i64);
+    });
+  }
+
+  /** Writes `bytes` from `from` on, behind what is there. How many it took: a disk that gets full may take a part, so ask again for the rest. */
+  write(bytes: readonly u8[], from: i64 = 0): i64 {
+    const some = from === 0 ? bytes : bytes.slice(from);
+    const file = this.#file;
+    // SAFETY: a file that is open, and as many bytes as there are.
+    const took = unsafe { c.vfiles_writer_write(file, some, some.length as i64) };
+    if (took < 0) {
+      throw failed(`${this.path} can't be written`, took);
+    }
+    return took;
+  }
+
+  /** What was written is on the disk when this returns, also after a power cut. */
+  flush(): void {
+    const file = this.#file;
+    // SAFETY: a file that is open.
+    const why = unsafe { c.vfiles_writer_flush(file) };
+    if (why !== 0) {
+      throw failed(`${this.path} can't be put on the disk`, why as i64);
+    }
+  }
+
+  /** Closes it. It is closed also when this throws: then something of it may not be on the disk. */
+  close(): void {
+    this.#file.dispose();
+    const why = this.#closed.load();
+    if (why !== 0) {
+      throw failed(`${this.path} can't be closed`, why);
+    }
+  }
+}
+
+/**
+ * Gives the file `from` the name `to`, in place of a file that has it: who opens `to` finds the one or the other, whole. When it throws, both
+ * are as they were: EACCES where another program holds one of them, which on Windows many do for a moment, so try again.
+ */
+export function renameFile(from: string, to: string): void {
+  // SAFETY: two paths that end with their NULs.
+  const why = unsafe { c.vfiles_rename(new CString(from), new CString(to)) };
+  if (why !== 0) {
+    throw failed(`${from} can't get the name ${to}`, why as i64);
+  }
+}
+
+/** The names in `folder` are on the disk when this returns: those of files that were made, renamed or deleted there. */
+export function flushFolder(folder: string): void {
+  // SAFETY: a path that ends with its NUL.
+  const why = unsafe { c.vfiles_folder_flush(new CString(folder)) };
+  if (why !== 0) {
+    throw failed(`the names in ${folder} can't be put on the disk`, why as i64);
+  }
+}
+
+/** With the codes of velt/fs, so that whoever used that before goes on as they were. */
+function failed(what: string, why: i64): IoError {
+  switch (why) {
+    case c.NONE:
+      return new IoError("ENOENT", `files: ${what}: there is no such file or folder`);
+    case c.DENIED:
+      return new IoError("EACCES", `files: ${what}: it isn't allowed, or another program has it`);
+    case c.MANY:
+      return new IoError("EMFILE", `files: ${what}: the program has too many files open`);
+    case c.FULL:
+      return new IoError("ENOSPC", `files: ${what}: there is no room on the disk`);
+    default:
+      return new IoError("EIO", `files: ${what}: the disk fails`);
+  }
+}
