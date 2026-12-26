@@ -1,0 +1,169 @@
+// water (bench): what ripples cost for a picture, on the card and on the processor, best and median of 400 in ms. From the root:
+//   scripts/limit.pl 300 velt run --release --backend cranelift packages/water/bench/ripples.velt
+// Each picture has one step and writes what the shaders read, as at 60 pictures a second. In the busy one 40 things wade at once.
+// Then a whole picture of 2880 x 1800 (or `ripples <width> <height> <pictures>`) full of water with a mirror: without ripples, with a few rings, and with
+// rings all over it. Those take turns, picture by picture. "world" is the pass that draws the water, "all" the whole picture and the ripples.
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Mirror,
+  Renderer,
+  rgb,
+  Sky,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { Ripples, Sheet, Water } from "../src/lib";
+
+const DT = 1.0 / 60.0;
+const WARM: i64 = 60;
+const COUNT: i64 = 400;
+
+function say(all: f64[]): string {
+  all.sort((a, b) => a - b);
+  return `${all[0].toFixed(4)} ${all[COUNT / 2].toFixed(4)}`;
+}
+
+function run(cells: i64, things: i64): void {
+  const world = new World();
+  const water = new Water({ size: [16.0, 16.0], within: (x, z) => x * x + z * z < 60.0 });
+  const camera = new Camera({ position: vec3(0.0, 4.0, 0.01), lookAt: vec3(0.0, 0.0, 0.0) });
+  const ripples = new Ripples(world, water, camera, { cells });
+  const [step, shown, own]: [f64[], f64[], f64[]] = [[], [], []];
+  for (let i: i64 = 0; i < WARM + COUNT; i++) {
+    const t0 = performance.now();
+    for (let k: i64 = 0; k < things; k++) {
+      const a = (k as f64) * 0.7 + (i as f64) * 0.01;
+      ripples.stir(k, Math.cos(a) * 5.0, Math.sin(a) * 5.0, 0.2, 0.05);
+    }
+    ripples.before(DT);
+    ripples.draw(1.0, DT);
+    const t1 = performance.now();
+    waitForGpu();
+    let [a, b] = [0.0, 0.0];
+    for (const p of takeGpuTimes()) {
+      a += p.name === "water/ripples" ? p.ms : 0.0;
+      b += p.name === "water/ripples shown" ? p.ms : 0.0;
+    }
+    if (i >= WARM) {
+      step.push(a);
+      shown.push(b);
+      own.push(t1 - t0);
+    }
+  }
+  const steps = ripples.steps;
+  console.log(
+    `${cells} x ${cells}, ${things} things | step ${say(step)} | shown ${say(shown)} | processor ${say(own)} | ${steps} steps`,
+  );
+  ripples.dispose();
+}
+
+/** Water with a mirror, a few posts in it, and somebody who looks down on it: it fills the picture. */
+class Side {
+  readonly name: string;
+  readonly drops: i64;
+  readonly #world: World = new World();
+  readonly #camera: Camera = new Camera({
+    position: vec3(0.0, 3.0, 6.0),
+    lookAt: vec3(0.0, 0.0, 0.0),
+    fov: 0.7,
+  });
+  readonly #renderer: Renderer = new Renderer({ format: Format.Rgba8 });
+  readonly #water: Water = new Water();
+  readonly #ripples: Ripples | null;
+  readonly #sheet: Sheet;
+  readonly #passes: f64[] = [];
+  readonly #all: f64[] = [];
+
+  /** `drops`: that fall in for each picture; -1: without ripples. `depth`: the mirror's. */
+  constructor(name: string, drops: i64, depth: bool) {
+    this.name = name;
+    this.drops = drops;
+    const world = this.#world;
+    const sun = vec3(-0.75, 0.6, -0.55);
+    world.sky = new Sky({ sun });
+    world.add({
+      light: Light.sun({ color: rgb(0xffe6c4) }),
+      position: sun,
+      lookAt: vec3(0.0, 0.0, 0.0),
+    });
+    for (let i: i64 = 0; i < 9; i++) {
+      const position = vec3((i % 3 - 1) as f64 * 1.5, 0.2, (i / 3 - 1) as f64 * 1.5);
+      const material = new Material({ color: rgb(0xa8733f), roughness: 0.8 });
+      world.add({ geometry: Geometry.box(0.3, 0.8, 0.3), material, position });
+    }
+    this.#ripples = drops < 0 ? null : new Ripples(world, this.#water, this.#camera);
+    this.#sheet = new Sheet(world, this.#water, this.#camera, {
+      ripples: this.#ripples ?? undefined,
+      material: { color: rgb(0x0a1a16), roughness: 0.04, mirror: new Mirror({ depth }) },
+    });
+  }
+
+  picture(i: i64, target: Texture, counts: bool): void {
+    this.#water.before(DT);
+    this.#ripples?.before(DT);
+    for (let k: i64 = 0; k < this.drops; k++) {
+      const a = ((i * 7 + k * 13) % 97) as f64;
+      const b = ((i * 11 + k * 29) % 89) as f64;
+      this.#ripples?.press(a / 97.0 * 8.0 - 4.0, b / 89.0 * 8.0 - 4.0, 0.25, 0.1);
+    }
+    this.#ripples?.draw(1.0, DT);
+    this.#sheet.draw(1.0, DT);
+    this.#renderer.render(this.#world, this.#camera, target);
+    waitForGpu();
+    let [pass, all] = [0.0, 0.0];
+    for (const p of takeGpuTimes()) {
+      pass += p.name === "scene3d/world" ? p.ms : 0.0;
+      all += p.ms;
+    }
+    if (counts) {
+      this.#passes.push(pass);
+      this.#all.push(all);
+    }
+  }
+
+  tell(): void {
+    const middle = (all: f64[]): string => {
+      all.sort((a, b) => a - b);
+      return `${all[0].toFixed(3)} ${all[Math.floor(all.length / 2.0)].toFixed(3)}`;
+    };
+    console.log(`${this.name} | world ${middle(this.#passes)} | all ${middle(this.#all)}`);
+  }
+}
+
+function pictures(width: i32, height: i32, count: i64): void {
+  const target = Texture.create(width, height, Format.Rgba8, TextureUse.Target);
+  const sides = [
+    new Side("water without ripples", -1, false),
+    new Side("ripples, all still", 0, false),
+    new Side("ripples, a drop for each picture", 1, false),
+    new Side("ripples, 12 drops for each picture", 12, false),
+    new Side("the mirror with depth: all still", 0, true),
+    new Side("the same, a drop for each picture", 1, true),
+    new Side("the same, 12 drops for each picture", 12, true),
+  ];
+  for (let i: i64 = 0; i < count; i++) {
+    for (const s of sides) {
+      s.picture(i, target, i >= count / 5);
+    }
+  }
+  console.log(`${width} x ${height}`);
+  for (const s of sides) {
+    s.tell();
+  }
+}
+
+timeGpu(true);
+run(256, 1);
+run(256, 40);
+run(512, 1);
+run(512, 40);
+pictures(
+  parseInt(process.argv[2] ?? "2880") as i32,
+  parseInt(process.argv[3] ?? "1800") as i32,
+  parseInt(process.argv[4] ?? "200") as i64,
+);

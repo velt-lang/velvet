@@ -1,0 +1,234 @@
+// water: a step of the ripples on the processor: rings are round, die, come back from a shore and not from the grid's edge, and never blow up.
+
+import { describe, expect, it } from "velt/test";
+import { vec4f } from "velt/gpu";
+import { GpuArray, gpuCode, GpuFunction, hasGpu } from "velvet-gpu";
+import { Pull, pull } from "../src/ripple";
+
+const N: i64 = 96;
+const PLAIN: Pull = {
+  cells: N as i32,
+  shiftX: 0,
+  shiftZ: 0,
+  presses: 0,
+  pace: 0.25,
+  keep: 0.995,
+  ends: vec4f(-1.0e6, -1.0e6, 1.0e6, 1.0e6),
+  shores: 0,
+  scaleX: 1.0,
+  scaleZ: 1.0,
+  fromX: 0.0,
+  fromZ: 0.0,
+};
+
+class Grid {
+  now: f32[] = new Array<f32>((N * N * 2) as f64).fill(0.0);
+  next: f32[] = new Array<f32>((N * N * 2) as f64).fill(0.0);
+  shore: f32[] = [1.0];
+
+  step(p: Pull, presses: f32[] = []): void {
+    const count = ((presses.length as i64) / 4) as i32;
+    pull(
+      this.next,
+      this.now,
+      this.shore,
+      count > 0 ? presses : [0.0],
+      { ...p, presses: count },
+      (N * N) as u32,
+    );
+    [this.now, this.next] = [this.next, this.now];
+  }
+
+  run(p: Pull, steps: i64): void {
+    for (let i: i64 = 0; i < steps; i++) {
+      this.step(p);
+    }
+  }
+
+  at(x: i64, z: i64): f64 {
+    return this.now[(z * N + x) * 2] as f64;
+  }
+
+  /** The highest or lowest of all that has water. */
+  most(): f64 {
+    let most = 0.0;
+    for (let i: i64 = 0; i < N * N; i++) {
+      const h = this.now[i * 2] as f64;
+      most = h !== 1000.0 ? Math.max(most, Math.abs(h)) : most;
+    }
+    return most;
+  }
+}
+
+/** Something in the middle, 4 cells around, that goes 0.1 deep. */
+const DROP: f32[] = [48.0, 48.0, 4.0, -0.1];
+
+describe("a ring", () => {
+  it("is round, gets wider as fast as it says, and dies", () => {
+    const g = new Grid();
+    g.step(PLAIN, DROP);
+    expect(Math.abs(g.at(48, 48) + 0.1) < 0.01).toBe(true);
+    g.run(PLAIN, 40);
+    // Half a cell a step: its crest is about 20 cells out, along the axes and across.
+    const crest = (dx: f64, dz: f64): [f64, f64] => {
+      let [best, at] = [-Infinity, 0.0];
+      for (let r = 8.0; r < 30.0; r += 0.25) {
+        const [x, z] = [47.5 + dx * r, 47.5 + dz * r];
+        const [i, k] = [Math.floor(x), Math.floor(z)];
+        const [fx, fz] = [x - i, z - k];
+        const h =
+          (g.at(i as i64, k as i64) * (1.0 - fx) + g.at((i as i64) + 1, k as i64) * fx) *
+            (1.0 - fz) +
+          (
+            g.at(i as i64, (k as i64) + 1) * (1.0 - fx) + g.at((i as i64) + 1, (k as i64) + 1) * fx
+          ) *
+            fz;
+        [best, at] = h > best ? [h, r] : [best, at];
+      }
+      return [best, at];
+    };
+    const [along, far] = crest(1.0, 0.0);
+    const [across, out] = crest(Math.SQRT1_2, Math.SQRT1_2);
+    expect(far > 16.0 && far < 23.0 && Math.abs(far - out) <= 0.75).toBe(true);
+    expect(Math.abs(along - across) < along * 0.08).toBe(true);
+    const early = g.most();
+    g.run(PLAIN, 600);
+    expect(g.most() < early * 0.03).toBe(true);
+  });
+});
+
+describe("the water around it", () => {
+  it("takes what comes to the grid's edge, and nothing comes back", () => {
+    const g = new Grid();
+    g.step({ ...PLAIN, keep: 1.0 }, DROP);
+    g.run({ ...PLAIN, keep: 1.0 }, 60);
+    const before = g.most();
+    // (Out at 48 cells after 100 steps; back in the middle after 200 if it came back.)
+    g.run({ ...PLAIN, keep: 1.0 }, 140);
+    expect(g.most() < before * 0.1).toBe(true);
+  });
+
+  it("throws it back at a shore, of the lake's end and of the map, and has nothing on land", () => {
+    const wall = (p: Pull, shore: f32[]): f64[] => {
+      const g = new Grid();
+      g.shore = shore;
+      g.step(p, DROP);
+      g.run(p, 60);
+      // Between the drop and the shore, where the ring has gone by: only what comes back is there.
+      let back = 0.0;
+      for (let x: i64 = 54; x < 58; x++) {
+        back = Math.max(back, g.at(x, 48));
+      }
+      return [back, g.at(70, 48)];
+    };
+    const [open, there] = wall(PLAIN, [1.0]);
+    const [end, land] = wall({ ...PLAIN, ends: vec4f(-9.0, -9.0, 64.0, 999.0) }, [1.0]);
+    // The same as a map of 3 by 3, of which the last column is land: each of its cells is 32 of ours.
+    const map: f32[] = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+    const third: f32 = 1.0 / 32.0;
+    const [mapped, dry] = wall({ ...PLAIN, shores: 3, scaleX: third, scaleZ: third }, map);
+    expect(end < 0.05 && end > Math.abs(open) * 3.0 && Math.abs(end - mapped) < 1.0e-6).toBe(true);
+    expect(Math.abs(there) < 1.0 && land === 1000.0 && dry === 1000.0).toBe(true);
+  });
+
+  it("stays where it is in the world when the grid moves", () => {
+    const [a, b] = [new Grid(), new Grid()];
+    for (const g of [a, b]) {
+      g.step(PLAIN, DROP);
+      g.run(PLAIN, 20);
+    }
+    a.step(PLAIN);
+    b.step({ ...PLAIN, shiftX: 5, shiftZ: -3 });
+    let off = 0.0;
+    for (let z: i64 = 30; z < 66; z++) {
+      for (let x: i64 = 30; x < 66; x++) {
+        off = Math.max(off, Math.abs(a.at(x, z) - b.at(x - 5, z + 3)));
+      }
+    }
+    expect(off < 1.0e-6 && a.most() > 0.005).toBe(true);
+    // Far away it is as if it had never been.
+    b.step({ ...PLAIN, shiftX: 200 });
+    expect(b.most()).toBe(0.0);
+  });
+});
+
+it("never blows up: pushed as hard as it goes, in each step, at the fastest pace", () => {
+  const g = new Grid();
+  const p: Pull = { ...PLAIN, pace: 0.5, keep: 1.0 };
+  for (let i = 0; i < 400; i++) {
+    const at = (30.0 + (i * 7) % 30.0) as f32;
+    g.step(p, [at, 48.0, 3.0, (i % 2 === 0 ? 1.0e6 : -1.0e6) as f32, 48.0, at, 0.6, 1.0e30]);
+  }
+  expect(g.most() <= 0.5).toBe(true);
+  g.run({ ...p, keep: 0.99 }, 1200);
+  expect(g.most() < 0.01).toBe(true);
+});
+
+it(
+  "keeps its level in a closed pool that it rains into for a minute, and rings are as high as ever",
+  () => {
+    // 32 by 32 cells, whose edges are all shore.
+    const pool: Pull = { ...PLAIN, ends: vec4f(32.0, 32.0, 64.0, 64.0) };
+    const g = new Grid();
+    for (let i: i64 = 0; i < 4000; i++) {
+      g.step(pool, [(36 + i * 7 % 24) as f32, (36 + i * 11 % 23) as f32, 2.0, -0.03]);
+    }
+    let level = 0.0;
+    for (let z: i64 = 32; z < 64; z++) {
+      for (let x: i64 = 32; x < 64; x++) {
+        level += g.at(x, z) / 1024.0;
+      }
+    }
+    expect(level > -0.05 ? "" : `${level}`).toBe("");
+    // The same drop into this and into still water does the same to both.
+    const [calm, as] = [new Grid(), new Grid()];
+    as.now = g.now.slice();
+    for (let i = 0; i < 30; i++) {
+      const drop = i === 0 ? DROP : [];
+      calm.step(pool, drop);
+      g.step(pool, drop);
+      as.step(pool);
+    }
+    let off = 0.0;
+    for (let x: i64 = 32; x < 64; x++) {
+      off = Math.max(off, Math.abs(g.at(x, 48) - as.at(x, 48) - calm.at(x, 48)));
+    }
+    expect(off < 1.0e-4 && calm.most() > 0.01).toBe(true);
+    expect(calm.at(20, 48) === 1000.0 && calm.at(48, 70) === 1000.0).toBe(true);
+    // And it calms down, though nothing gets out.
+    for (let i = 0; i < 300; i++) {
+      calm.step({ ...pool, keep: 0.96 });
+    }
+    const level2 = calm.at(48, 48);
+    let rough = 0.0;
+    for (let x: i64 = 32; x < 64; x++) {
+      rough = Math.max(rough, Math.abs(calm.at(x, 40) - level2));
+    }
+    expect(rough < 1.0e-4 ? "" : `${rough}`).toBe("");
+  },
+);
+
+it("is on the card what it is on the processor", async () => {
+  if (!hasGpu()) {
+    return;
+  }
+  const step = new GpuFunction(gpuCode(pull));
+  const g = new Grid();
+  const p: Pull = { ...PLAIN, shiftX: 1, shores: 3, scaleX: 0.03125, scaleZ: 0.03125 };
+  g.shore = [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0];
+  let [now, next] = [new GpuArray<f32>(g.now), new GpuArray<f32>(g.next)];
+  const [shore, presses] = [new GpuArray<f32>(g.shore), new GpuArray<f32>(DROP)];
+  for (let i = 0; i < 50; i++) {
+    const count = i % 10 === 0 ? 1 : 0;
+    g.step(p, count > 0 ? DROP : []);
+    step.run([next, now, shore, presses, { ...p, presses: count }, (N * N) as u32]);
+    [now, next] = [next, now];
+  }
+  const there = new Array<f32>((N * N * 2) as f64).fill(0.0);
+  await now.read(there);
+  let off = 0.0;
+  for (let i: i64 = 0; i < N * N * 2; i++) {
+    off = Math.max(off, Math.abs((there[i] - g.now[i]) as f64));
+  }
+  expect(off < 1.0e-5 && g.most() > 0.01).toBe(true);
+});
