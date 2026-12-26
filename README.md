@@ -14,4 +14,4 @@
 - `stone.png`: a thrown stone has just gone down.
 - `wade.png`: somebody wades (one doesn't see who: the game has no body for them).
 - `ride.png`: what one sees who stands on the raft as it glides out.
-- `mouth.png`: where the stream runs in.
+- `mouth.png`, `bank.png`, `over.png`: where the stream runs in, from the pool, from its bank and from above (branch `valley/shore`).
