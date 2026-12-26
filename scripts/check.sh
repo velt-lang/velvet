@@ -34,6 +34,7 @@ step "file sizes are checked" scripts/file-sizes-test.sh
 step limits scripts/limit-test.sh
 step "what breaks tell" scripts/mutate-test.sh
 step "what doesn't build" scripts/dev-test.sh
+step "traps are told of" scripts/bare-traps-test.sh
 if [ "$(uname -s)" = Linux ]; then step "what isn't packed" scripts/package-test.sh; fi
 step "what is packed for Windows" scripts/package-windows-test.sh
 step "what is packed for a Mac" scripts/package-mac-test.sh
