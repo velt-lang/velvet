@@ -75,6 +75,9 @@ lake.height(x, z);                                           // where the surfac
   that isn't round, and not from the grid's edge. No step while all is still, paused or out of sight; after a pause no more than four; a
   height has a limit, so no source blows them up; and all goes back to its level in some seconds, also in a closed pool that it rains into.
   Of what is in the water only that near the camera counts, 64 things at most. Without a graphics card the water is just without them.
+- **Streams:** `Stream` draws water that runs, from rules of the land: how high it stands, how far a place is from its middle, how high the ground is.
+  It carries its ripples down, has foam where it falls and where stones break it, and is lost in a lake: it spreads out, slows down, and only
+  its waves are seen there, less and less. The game doesn't feel it: no current yet.
 - **Floating:** each body's shapes are cut at the surface, which is a plane under one shape. What is under water lifts, at the middle of
   what is under, and water slows it: by its speed, the square of that, and by the waves that it makes when it bobs. A box rights
   itself, a heavy one sinks, a loose raft carries somebody. On still water all of it falls asleep. (For that the physics has
