@@ -1,6 +1,6 @@
 // levels (internal): `CellMaker`, which makes one cell of a large level, one slice a call.
 
-import { Plot, Said, Share, Slicing, sownIn, SownPart, Ways } from "./cell-work";
+import { Late, Plot, Said, Share, Slicing, sownIn, SownPart, Ways } from "./cell-work";
 import { groundless, Rows } from "./crop";
 import { Kind, Made } from "./kind";
 import { Line } from "./line";
@@ -31,6 +31,9 @@ class Sowing {
 export class CellMaker<G> {
   readonly plot: Plot;
   readonly #ways: Ways<G>;
+  /** What it goes through: all of the cell, or what was late. */
+  readonly #rounds: readonly (readonly Line[])[];
+  readonly #sown: readonly SownPart[];
   #depth: i64 = 0;
   #stage: "places" | "sown" | "kinds" = "places";
   /** The next line, or the next kind. */
@@ -43,12 +46,30 @@ export class CellMaker<G> {
   #kind: Kind<G> | null = null;
   #share: Share | null = null;
 
+  /** Of a cell that is there already it makes what was late: some of that may be again. */
   constructor(plot: Plot, ways: Ways<G>) {
     [this.plot, this.#ways] = [plot, ways];
+    if (plot.state === "whole") {
+      const late = plot.late;
+      plot.late = [];
+      const rounds: Line[][] = [];
+      for (const { depth, line } of late) {
+        while (rounds.length <= depth) {
+          rounds.push([]);
+        }
+        if (line != null) {
+          rounds[depth].push(line);
+        }
+      }
+      this.#rounds = rounds;
+      this.#sown = late.flatMap((l) => l.sown == null ? [] : [l.sown]);
+    } else {
+      [this.#rounds, this.#sown] = [plot.cell.rounds, plot.sown];
+      plot.lands.forEach((l) => {
+        l.needed++;
+      });
+    }
     plot.state = "coming";
-    plot.lands.forEach((l) => {
-      l.needed++;
-    });
     this.#begin();
   }
 
@@ -69,7 +90,7 @@ export class CellMaker<G> {
       this.#goOn(slicing, told);
       return "more";
     }
-    const { rounds } = this.plot.cell;
+    const rounds = this.#rounds;
     if (this.#stage === "places") {
       const lines = this.#depth < rounds.length ? rounds[this.#depth] : [];
       if (this.#next < lines.length) {
@@ -77,6 +98,8 @@ export class CellMaker<G> {
         this.#next++;
         if (this.#ways.holds(line)) {
           this.#place(line, told);
+        } else if (this.#waits(line)) {
+          this.plot.late.push({ depth: this.#depth, line, sown: null, names: null });
         }
         return "more";
       }
@@ -102,7 +125,7 @@ export class CellMaker<G> {
       this.#next++;
     }
     this.#depth++;
-    if (this.#depth >= rounds.length && this.plot.sown.every((s) => s.depth < this.#depth)) {
+    if (this.#depth >= rounds.length && this.#sown.every((s) => s.depth < this.#depth)) {
       return "through";
     }
     this.#begin();
@@ -114,31 +137,96 @@ export class CellMaker<G> {
     this.#next = 0;
     this.#byKind = new Map();
     this.#sowing = [];
-    for (const part of this.plot.sown) {
-      if (part.depth === this.#depth && this.#ways.holds(part.line)) {
-        for (const [name, at] of part.at) {
+    const depth = this.#depth;
+    for (const part of this.#sown) {
+      if (part.depth !== depth) {
+        continue;
+      }
+      const holds = this.#ways.holds(part.line);
+      if (!holds && this.#waits(part.line)) {
+        this.plot.late.push({ depth, line: null, sown: part, names: null });
+      }
+      for (const [name, at] of holds ? part.at : new Map<string, i64[]>()) {
+        const names = this.#ways.sownNeeds(name);
+        if (this.#ways.has(names)) {
           this.#sowing.push(new Sowing(part, name, at));
+        } else {
+          const sown: SownPart = { ...part, at: new Map([[name, at]]) };
+          this.plot.late.push({ depth, line: null, sown, names });
         }
       }
     }
   }
 
-  #place(line: Line, told: Wrongs): void {
+  /** Whether what `line` hangs on is still to come. */
+  #waits(line: Line): bool {
+    const { parent } = line;
+    return parent != null && this.plot.late.some((l) => l.line?.id === parent);
+  }
+
+  #place(found: Line, told: Wrongs): void {
+    const line = this.#ways.full(this.plot, found);
     // Out before anything is made: else those after it would have the numbers of others.
-    if (!(this.#ways.kinds.find((k) => k.name === line.kind)?.able(line) ?? true)) {
+    const kind = this.#ways.kinds.find((k) => k.name === line.kind);
+    const names = kind == null ? [] : kind.names(line);
+    if (names == null) {
       return;
     }
-    const stand = this.plot.given.get(line.id) ?? this.#ways.places.find(line, told);
+    const given = this.plot.given.get(line.id) ?? null;
+    const stand = given == null ? this.#ways.places.find(line, told) : { ...given, line };
     if (stand == null) {
       return;
     }
     this.#ways.places.put(stand);
+    if (!this.#ways.has(names)) {
+      this.plot.late.push({ depth: this.#depth, line, sown: null, names });
+      if (kind != null && !this.plot.meanwhile.has(line.id)) {
+        this.#standIn(kind, stand, told);
+      }
+      return;
+    }
     const list = this.#byKind.get(line.kind);
     if (list == null) {
       this.#byKind.set(line.kind, [line]);
     } else {
       list.push(line);
     }
+  }
+
+  /** Puts there what the kind has for the time until `stand` can be made. */
+  #standIn(kind: Kind<G>, stand: Stand, told: Wrongs): void {
+    const ways = this.#ways;
+    const meanwhile = kind.meanwhile;
+    const made = meanwhile == null ? null : meanwhile(ways.game, stand, told);
+    if (made == null) {
+      return;
+    }
+    const what = "what stands there meanwhile can't be made";
+    if (ways.finish(new Slicing(made, what, ways.slices, (p) => p.goOn()), told)) {
+      this.plot.meanwhile.set(stand.line.id, made);
+      this.plot.steps.push({ made, share: null });
+    } else {
+      this.#release(made, told);
+    }
+  }
+
+  /** What stood there for `line` goes: now it is made itself. */
+  #endStandIn(line: Line, told: Wrongs): void {
+    const { meanwhile, steps } = this.plot;
+    const made = meanwhile.get(line.id);
+    if (made != null) {
+      const _ = meanwhile.delete(line.id);
+      const _ = steps.splice(steps.findIndex((s) => s.made === made), 1);
+      this.#release(made, told);
+    }
+  }
+
+  #release(made: Made, told: Wrongs): void {
+    const slices = this.#ways.slices;
+    const _ = this.#ways.finish(
+      new Slicing(made, "it can't be let go", slices, (p) => p.release()),
+      told,
+    );
   }
 
   /** Asks where some of what is sown can stand; false when all is known. */
@@ -193,6 +281,7 @@ export class CellMaker<G> {
       this.#join(kind, key, shared, stands, rows, told);
       return "more";
     }
+    now.forEach((l) => this.#endStandIn(l, told));
     this.#kind = kind;
     this.#made = ways.produce(kind, stands, rows, told);
     if (this.#made != null) {
@@ -273,10 +362,7 @@ export class CellMaker<G> {
       this.#arrive(share, shared.made);
     } else if (made != null) {
       if (said === "failed") {
-        const _ = ways.finish(
-          new Slicing(made, "it can't be let go", ways.slices, (p) => p.release()),
-          told,
-        );
+        this.#release(made, told);
         return;
       }
       this.plot.steps.push({ made, share: null });
@@ -295,11 +381,7 @@ export class CellMaker<G> {
     const made = this.#made;
     if (made != null) {
       const told = new Wrongs();
-      const slices = this.#ways.slices;
-      const _ = this.#ways.finish(
-        new Slicing(made, "it can't be let go", slices, (p) => p.release()),
-        told,
-      );
+      this.#release(made, told);
       this.#ways.tell(told);
     }
   }

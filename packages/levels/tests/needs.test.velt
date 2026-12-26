@@ -1,0 +1,592 @@
+// levels (tests): cells whose things need models and sounds, which come late, or never, or while everybody is gone already.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Kind, kind, many } from "../src/kind";
+import { LIMITS } from "../src/limits";
+import { Placed } from "../src/placed";
+import { LevelPlan, readLevel } from "../src/plan";
+import { headFrom } from "../src/ship-form";
+import { openShipped } from "../src/shipped";
+import { Budget, WorldLevel } from "../src/world";
+import { Chance } from "./chance";
+
+const SLICE: Budget = { make: 0.0, release: 0.0 };
+const ALL: Budget = { make: Infinity, release: Infinity };
+
+/** What a thing needs, by names with a comma between them. */
+type Values = { m: string };
+
+/** What stands there by its id, "~" and the id for what stands there meanwhile; and what went wrong. */
+class Site {
+  readonly there: Set<string> = new Set();
+  readonly faults: string[] = [];
+  readonly stock: Stock;
+  /** How often things were made. */
+  made: i64 = 0;
+
+  constructor(stock: Stock) {
+    this.stock = stock;
+  }
+
+  get text(): string {
+    return [...this.there].toSorted().join();
+  }
+}
+
+/** Who fetches: what is asked for waits here until the test lets it come. */
+class Stock {
+  readonly asked: string[] = [];
+  readonly left: string[] = [];
+  /** What is there. */
+  readonly has: Set<string> = new Set();
+  readonly waiting: Map<string, (good: bool) => void> = new Map();
+
+  need(name: string): Promise<void> {
+    this.asked.push(name);
+    return new Promise((done, fail) => {
+      this.waiting.set(name, (good) => {
+        if (good) {
+          done();
+        } else {
+          fail(new Error("no such file"));
+        }
+      });
+    });
+  }
+
+  leave(name: string): void {
+    this.left.push(name);
+    if (!this.has.delete(name)) {
+      throw new Error(`${name} is let go of and isn't there`);
+    }
+  }
+
+  /** `name` comes, or it is said that it can't. */
+  async come(name: string, good: bool = true): Promise<void> {
+    const go = this.waiting.get(name);
+    if (go == null) {
+      throw new Error(`nobody asked for ${name}`);
+    }
+    const _ = this.waiting.delete(name);
+    if (good) {
+      const _ = this.has.add(name);
+    }
+    go(good);
+    await turn();
+  }
+}
+
+function turn(): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(async () => done(), 0);
+  });
+}
+
+class Box extends Placed {
+  readonly #site: Site;
+  readonly #ids: readonly string[];
+
+  constructor(
+    site: Site,
+    ids: readonly string[],
+    needs: string,
+    parents: readonly (string | null)[],
+  ) {
+    super();
+    [this.#site, this.#ids] = [site, ids];
+    for (const name of namesIn(needs)) {
+      if (!site.stock.has.has(name)) {
+        site.faults.push(`${ids.join()} is made without ${name}`);
+      }
+    }
+    for (const p of parents) {
+      if (p != null && !site.there.has(p)) {
+        site.faults.push(`${ids.join()} is made without ${p}`);
+      }
+    }
+    for (const id of ids) {
+      if (site.there.has(id)) {
+        site.faults.push(`${id} is made twice`);
+      }
+      const _ = site.there.add(id);
+    }
+    site.made++;
+  }
+
+  override release(): bool {
+    for (const id of this.#ids) {
+      if (!this.#site.there.delete(id)) {
+        this.#site.faults.push(`${id} goes twice`);
+      }
+    }
+    return true;
+  }
+}
+
+function namesIn(m: string): string[] {
+  return m === "" ? [] : m.split(",");
+}
+
+const PLAIN: Values = { m: "" };
+const KINDS: readonly Kind<Site>[] = [
+  kind("isle", PLAIN, {
+    size: (_) => 8.0,
+    needs: (v) => namesIn(v.m),
+    make: (site: Site, t) => new Box(site, [t.id], t.values.m, [t.parent]),
+  }),
+  kind("box", PLAIN, {
+    needs: (v) => namesIn(v.m),
+    make: (site: Site, t) => new Box(site, [t.id], t.values.m, [t.parent]),
+  }),
+  kind("door", PLAIN, {
+    needs: (v) => namesIn(v.m),
+    make: (site: Site, t) => new Box(site, [t.id], t.values.m, [t.parent]),
+    meanwhile: (site: Site, t) => new Box(site, [`~${t.id}`], "", [t.parent]),
+  }),
+  many(
+    "tree",
+    { m: "bark" },
+    {
+      needs: (v) => namesIn(v.m),
+      make: (site: Site, all) => {
+        const ids: string[] = [];
+        for (let i: i64 = 0; i < all.count; i++) {
+          const { at } = all.place(i);
+          ids.push(all.ids[i] === "" ? `t${at.x.toFixed(2)},${at.z.toFixed(2)}` : all.ids[i]);
+        }
+        return new Box(site, ids, all.values.m.filter((m) => m !== "").join(), all.parents);
+      },
+    },
+  ),
+];
+
+const HERE = { x: 0.0, z: 0.0 };
+const AWAY = { x: 5000.0, z: 0.0 };
+
+async function planOf(things: readonly string[]): Promise<LevelPlan<Site>> {
+  const text = `{ "format": "velvet-level 1", "things": [\n${things.join(",\n")}\n] }`;
+  return readLevel<Site>("l", { kinds: KINDS, read: async (_, _most) => utf8Encode(text) });
+}
+
+/** A level of these things, with what it needs waiting in `site.stock`. */
+async function world(site: Site, things: readonly string[]): Promise<WorldLevel<Site>> {
+  const { stock } = site;
+  const plan = await planOf(things);
+  return plan.world(site, {
+    cell: 16.0,
+    ground: (_, _z, _near) => 0.0,
+    need: (name) => stock.need(name),
+    leave: (name) => stock.leave(name),
+  });
+}
+
+function thing(id: string, kind: string, x: f64, more: string = ""): string {
+  return `{ "id": "${id}", "kind": "${kind}", "at": [${x}, 0, 4]${more} }`;
+}
+
+describe("what a cell needs", () => {
+  it("is waited for by what needs it alone, and by what hangs on that", async () => {
+    const site = new Site(new Stock());
+    const level = await world(site, [
+      thing("a", "box", 4.0),
+      thing("b", "box", 5.0, ', "m": "iron,glass"'),
+      thing("c", "box", 1.0, ', "in": "b"'),
+      thing("d", "box", 1.0, ', "in": "c"'),
+      thing("e", "box", 7.0),
+    ]);
+    level.around(HERE, 40.0, ALL);
+    expect(site.stock.asked.join()).toBe("iron,glass");
+    expect(`${site.text} ${level.busy} ${level.ready(4.0, 4.0, 2.0)}`).toBe("a,e true false");
+    expect(`${level.find("b") == null} ${level.find("a") == null}`).toBe("true false");
+    await site.stock.come("iron");
+    level.around(HERE, 40.0, ALL);
+    expect(site.text).toBe("a,e");
+    await site.stock.come("glass");
+    expect(level.busy).toBe(true);
+    level.around(HERE, 40.0, ALL);
+    expect(`${site.text} ${level.busy} ${level.ready(4.0, 4.0, 2.0)}`).toBe("a,b,c,d,e false true");
+    expect(`${level.count} ${level.missing(4.0, 4.0, 2.0)}`).toBe("5 false");
+    level.around(AWAY, 40.0, ALL);
+    expect(`${site.text}: ${site.stock.left.toSorted().join()}`).toBe(": glass,iron");
+    expect(site.faults.join()).toBe("");
+  });
+
+  it("is made within the budget when it comes", async () => {
+    const site = new Site(new Stock());
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 20; i++) {
+      lines.push(thing(`b${i}`, "box", 4.0, ', "m": "iron"'));
+    }
+    const level = await world(site, lines);
+    level.around(HERE, 40.0, ALL);
+    await site.stock.come("iron");
+    let pictures: i64 = 0;
+    while (level.busy && pictures < 1000) {
+      const before = site.made;
+      level.around(HERE, 40.0, SLICE);
+      expect(site.made - before).toBeLessThanOrEqual(1);
+      pictures++;
+    }
+    expect(site.made).toBe(20);
+    expect(pictures).toBeGreaterThan(20);
+  });
+
+  it(
+    "has something plain there meanwhile, until the thing itself is made or its cell goes",
+    async () => {
+      const site = new Site(new Stock());
+      const level = await world(site, [
+        thing("d", "door", 4.0, ', "m": "wood"'),
+        thing("k", "box", 1.0, ', "in": "d"'),
+      ]);
+      level.around(HERE, 40.0, ALL);
+      expect(`${site.text} ${level.find("d") == null}`).toBe("~d true");
+      level.around(AWAY, 40.0, ALL);
+      expect(`${site.text} ${level.busy}`).toBe(" false");
+      level.around(HERE, 40.0, ALL);
+      expect(`${site.text} ${site.stock.asked.join()}`).toBe("~d wood");
+      await site.stock.come("wood");
+      level.around(HERE, 40.0, ALL);
+      expect(`${site.text} ${level.find("d") == null}`).toBe("d,k false");
+      level.dispose();
+      expect(`${site.text} ${site.faults.join()} ${site.stock.left.join()}`).toBe("  wood");
+    },
+  );
+
+  it("is asked for once for all cells, and let go of once, after the last", async () => {
+    const site = new Site(new Stock());
+    const level = await world(site, [
+      thing("a", "box", 4.0, ', "m": "iron"'),
+      thing("b", "box", 104.0, ', "m": "iron"'),
+      thing("c", "box", 106.0, ', "m": "iron"'),
+    ]);
+    level.around(HERE, 60.0, ALL);
+    await site.stock.come("iron");
+    level.around({ x: 55.0, z: 0.0 }, 60.0, ALL);
+    expect(site.text).toBe("a,b,c");
+    level.around({ x: 104.0, z: 0.0 }, 60.0, ALL);
+    expect(`${site.text} ${site.stock.left.length}`).toBe("b,c 0");
+    level.around(AWAY, 60.0, ALL);
+    expect(`${site.stock.asked.join()} ${site.stock.left.join()}`).toBe("iron iron");
+    // Gone before it has come: it is let go of when it does.
+    level.around(HERE, 60.0, ALL);
+    level.around(AWAY, 60.0, ALL);
+    expect(site.stock.left.length).toBe(1);
+    await site.stock.come("iron");
+    expect(`${site.stock.asked.length} ${site.stock.left.length} ${site.stock.has.size}`).toBe(
+      "2 2 0",
+    );
+  });
+
+  it("is told once when it can't be had, and asked for again when the game says so", async () => {
+    const site = new Site(new Stock());
+    const level = await world(site, [
+      thing("a", "box", 4.0),
+      thing("d", "door", 5.0, ', "m": "wood"'),
+    ]);
+    level.around(HERE, 40.0, ALL);
+    await site.stock.come("wood", false);
+    level.around(HERE, 40.0, ALL);
+    const state = (): string => `${site.text} ${level.busy} ${level.ready(4.0, 4.0, 2.0)} ${level.missing(4.0, 4.0, 2.0)} ${level.wrong.length}`;
+    expect(state()).toBe("a,~d false false true 1");
+    expect(level.wrong[0].toString()).toContain("wood can't be had");
+    level.retry();
+    expect(state()).toBe("a,~d true false false 1");
+    await site.stock.come("wood", false);
+    expect(state()).toBe("a,~d false false true 1");
+    level.retry();
+    await site.stock.come("wood");
+    level.around(HERE, 40.0, ALL);
+    expect(state()).toBe("a,d false true false 1");
+    level.dispose();
+    expect(`${site.text} ${site.faults.join()} ${site.stock.left.join()}`).toBe("  wood");
+  });
+
+  it("is let go of only when it was there", async () => {
+    const site = new Site(new Stock());
+    const level = await world(site, [thing("a", "box", 4.0, ', "m": "iron,wood"')]);
+    level.around(HERE, 40.0, ALL);
+    await site.stock.come("iron");
+    await site.stock.come("wood", false);
+    level.around(AWAY, 40.0, ALL);
+    expect(`${site.stock.left.join()} ${level.wrong.length}`).toBe("iron 1");
+  });
+
+  it("is made of what came while its cell was about to go, when somebody comes back", async () => {
+    const site = new Site(new Stock());
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 40; i++) {
+      lines.push(thing(`a${i}`, "box", 4.0), thing(`b${i}`, "box", 36.0));
+    }
+    // (The cells go in the order of the file.)
+    lines.push(thing("late", "box", 20.0, ', "m": "iron"'));
+    const level = await world(site, lines);
+    level.around(HERE, 60.0, ALL);
+    expect(site.there.size).toBe(80);
+    // One slice each: the first of the cells is still going.
+    level.around(AWAY, 60.0, SLICE);
+    await site.stock.come("iron");
+    level.around(AWAY, 60.0, SLICE);
+    level.around(AWAY, 60.0, SLICE);
+    expect(site.there.size).toBeGreaterThan(70);
+    level.around(HERE, 60.0, ALL);
+    expect(`${site.there.has("late")} ${site.there.size} ${level.ready(20.0, 4.0, 40.0)}`).toBe(
+      "true 81 true",
+    );
+  });
+
+  it("goes on when the game's own need or leave throws at once", async () => {
+    const site = new Site(new Stock());
+    const plan = await planOf([thing("a", "box", 4.0, ', "m": "x,y,z"'), thing("b", "box", 5.0)]);
+    let good = false;
+    const left: string[] = [];
+    const level = plan.world(site, {
+      cell: 16.0,
+      need: (name) => {
+        if (!good) {
+          throw new Error("no such table");
+        }
+        const _ = site.stock.has.add(name);
+        return Promise.resolve();
+      },
+      leave: (name) => {
+        left.push(name);
+        throw new Error("never heard of it");
+      },
+    });
+    level.around(HERE, 40.0, ALL);
+    await turn();
+    expect(`${site.text} ${level.busy} ${level.missing(4.0, 4.0, 2.0)} ${level.wrong.length}`).toBe(
+      "b false true 3",
+    );
+    good = true;
+    for (let n: i64 = 1; n < 3; n++) {
+      level.retry();
+      level.around(HERE, 40.0, ALL);
+      await turn();
+      level.around(HERE, 40.0, ALL);
+      expect(`${site.text} ${level.ready(4.0, 4.0, 2.0)}`).toBe("a,b true");
+      level.around(AWAY, 40.0, ALL);
+      expect(`${site.text} ${left.length}`).toBe(` ${n * 3}`);
+    }
+    expect(level.wrong.length).toBe(6);
+  });
+
+  it("holds back what stands on land that waits", async () => {
+    const site = new Site(new Stock());
+    const level = await world(site, [
+      thing("i", "isle", 4.0, ', "land": true, "m": "rock"'),
+      thing("a", "box", 5.0),
+    ]);
+    level.around(HERE, 40.0, ALL);
+    expect(`${site.text} ${level.holds(4.0, 4.0)} ${level.busy}`).toBe(" false true");
+    await site.stock.come("rock", false);
+    level.around(HERE, 40.0, ALL);
+    expect(`${site.text} ${level.missing(5.0, 4.0, 1.0)} ${level.busy}`).toBe(" true false");
+    level.retry();
+    await site.stock.come("rock");
+    level.around(HERE, 40.0, ALL);
+    expect(`${site.text} ${level.holds(4.0, 4.0)}`).toBe("a,i true");
+  });
+
+  it("holds for what is sown as well", async () => {
+    const site = new Site(new Stock());
+    const area = '"area": [[0, 0], [20, 0], [20, 20], [0, 20]]';
+    const level = await world(site, [
+      thing("a", "box", 4.0),
+      `{ "id": "w", "kind": "sow", ${area}, "each": 20, "of": { "tree": 1 } }`,
+    ]);
+    level.around(HERE, 40.0, ALL);
+    expect(`${site.text} ${site.stock.asked.join()}`).toBe("a bark");
+    await site.stock.come("bark");
+    level.around(HERE, 40.0, ALL);
+    expect(site.there.size).toBeGreaterThan(10);
+    expect(`${site.faults.join()} ${level.ready(4.0, 4.0, 9.0)}`).toBe(" true");
+  });
+
+  it("brings all in the end, wherever one goes and whatever comes when", async () => {
+    for (const seed of [1, 2, 3, 4] as i64[]) {
+      const chance = new Chance(seed);
+      const lines: string[] = [];
+      for (let i: i64 = 0; i < 80; i++) {
+        const kind = chance.of(["isle", "box", "door", "tree"]);
+        const m = chance.of(["", "a", "b", "c", "a,c", "d"]);
+        const hangs = i > 0 && chance.index(3) === 0;
+        const more = `${hangs ? `, "in": "t${chance.index(i)}"` : ""}${kind === "isle" && !hangs ? ', "land": true' : ""}, "m": "${m}"`;
+        lines.push(thing(`t${i}`, kind, chance.index(hangs ? 6 : 300) as f64, more));
+      }
+      const site = new Site(new Stock());
+      const { stock } = site;
+      const level = await world(site, lines);
+      let x = 100.0;
+      for (let n: i64 = 0; n < 1500; n++) {
+        x = chance.index(60) === 0 ? chance.index(300) as f64 : x + (chance.index(7) as f64) - 3.0;
+        level.around({ x, z: 0.0 }, 40.0, chance.index(3) === 0 ? ALL : SLICE);
+        const names = [...stock.waiting.keys()];
+        if (names.length > 0 && chance.index(5) === 0) {
+          await stock.come(chance.of(names), chance.index(3) > 0);
+        }
+        if (chance.index(40) === 0) {
+          level.retry();
+        }
+        if (site.faults.length > 0) {
+          throw new Error(`${seed}, step ${n}: ${site.faults.join()}`);
+        }
+      }
+      // From here on all comes.
+      const start = performance.now();
+      while ((level.busy || !level.ready(x, 0.0, 40.0)) && performance.now() - start < 20000.0) {
+        level.retry();
+        for (const name of [...stock.waiting.keys()]) {
+          await stock.come(name);
+        }
+        level.around({ x, z: 0.0 }, 40.0, ALL);
+      }
+      expect(`${seed} ${level.ready(x, 0.0, 40.0)} ${level.busy}`).toBe(`${seed} true false`);
+      expect([...site.there].filter((t) => t.startsWith("~")).length).toBe(0);
+      const all = new Site(new Stock());
+      const whole = await world(all, lines);
+      whole.around({ x, z: 0.0 }, 40.0, ALL);
+      const began = performance.now();
+      while (whole.busy && performance.now() - began < 10000.0) {
+        for (const name of [...all.stock.waiting.keys()]) {
+          await all.stock.come(name);
+        }
+        whole.around({ x, z: 0.0 }, 40.0, ALL);
+      }
+      const missing = [...all.there].filter((t) => !site.there.has(t));
+      expect(`${seed}: ${missing.join()}`).toBe(`${seed}: `);
+      expect(all.there.size).toBeGreaterThan(5);
+      level.dispose();
+      for (const name of [...stock.waiting.keys()]) {
+        await stock.come(name);
+      }
+      expect(`${site.text} ${site.faults.join()} ${stock.has.size}`).toBe("  0");
+    }
+  });
+});
+
+describe("a shipped level that is read", () => {
+  it(
+    "asks for few cells at once, the nearest first, and those ahead before those behind",
+    async () => {
+      const lines: string[] = [];
+      for (let i: i64 = 0; i < 60; i++) {
+        lines.push(thing(`b${i}`, "box", (i as f64) * 16.0 + 8.0));
+      }
+      const plan = await planOf(lines);
+      const shipped = plan.ship(new Site(new Stock()), { cell: 16.0 });
+      const head = headFrom(shipped.head, LIMITS);
+      const asked: i64[] = [];
+      const waiting: (() => void)[] = [];
+      const site = new Site(new Stock());
+      const level = await openShipped<Site>("l", {
+        kinds: KINDS,
+        game: site,
+        read: async (_, part) => {
+          if (part == null) {
+            return shipped.head;
+          }
+          asked.push(head.cells.find((c) => c.at === part.at)?.i ?? -1);
+          await new Promise<void>((done) => {
+            waiting.push(() => done());
+          });
+          return shipped.cells.slice(part.at, part.at + part.length);
+        },
+      });
+      const eye = { x: 488.0, z: 4.0 };
+      for (let n: i64 = 0; n < 5; n++) {
+        level.around(eye, 400.0, ALL);
+      }
+      expect(asked[0]).toBe(30);
+      // (Of the two that are sixteenth on either side one has to wait.)
+      expect(`${asked.length} ${asked.every((i) => i >= 14 && i <= 46)}`).toBe("32 true");
+      // Now somebody goes to the right.
+      eye.x += 3.0;
+      level.around(eye, 400.0, ALL);
+      expect(asked.length).toBe(32);
+      const start = performance.now();
+      waiting.splice(0, 32).forEach((go) => go());
+      while (level.reading > 0) {
+        await turn();
+        expect(performance.now() - start).toBeLessThan(20000.0);
+      }
+      asked.length = 0;
+      for (let n: i64 = 0; n < 5; n++) {
+        eye.x += 1.0;
+        level.around(eye, 400.0, ALL);
+      }
+      expect(site.there.size).toBe(32);
+      // The first one behind, 14, is nearer than the first one ahead: 259 and 269 m.
+      expect(asked.slice(0, 5).join()).toBe("47,48,49,14,50");
+    },
+  );
+
+  it("isn't kept waiting by reads that nobody wants any more", async () => {
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 120; i++) {
+      lines.push(thing(`b${i}`, "box", (i as f64) * 16.0 + 8.0));
+    }
+    const plan = await planOf(lines);
+    const shipped = plan.ship(new Site(new Stock()), { cell: 16.0 });
+    let asked: i64 = 0;
+    const level = await openShipped<Site>("l", {
+      kinds: KINDS,
+      game: new Site(new Stock()),
+      read: async (_, part) => {
+        if (part == null) {
+          return shipped.head;
+        }
+        asked++;
+        // A disk that never answers.
+        return new Promise<u8[]>((_) => {});
+      },
+    });
+    level.around({ x: 400.0, z: 4.0 }, 300.0, ALL);
+    level.around({ x: 400.0, z: 4.0 }, 300.0, ALL);
+    expect(asked).toBe(32);
+    level.around({ x: 1500.0, z: 4.0 }, 300.0, ALL);
+    expect(asked).toBe(64);
+  });
+
+  it("takes nothing in that comes from the other thread after it was let go", async () => {
+    const lines = [thing("a", "box", 4.0, ', "m": "iron"'), thing("b", "box", 40.0)];
+    const plan = await planOf(lines);
+    const shipped = plan.ship(new Site(new Stock()), { cell: 16.0 });
+    let reads: i64 = 0;
+    const site = new Site(new Stock());
+    const { stock } = site;
+    const level = await openShipped<Site>("l", {
+      kinds: KINDS,
+      game: site,
+      need: (name) => stock.need(name),
+      leave: (name) => stock.leave(name),
+      read: async (_, part) => {
+        if (part == null) {
+          return shipped.head;
+        }
+        reads++;
+        return shipped.cells.slice(part.at, part.at + part.length);
+      },
+    });
+    level.around(HERE, 60.0, ALL);
+    // The bytes are there, and the other thread has them. (What it gives back comes only when this one has nothing to do.)
+    for (let n: i64 = 0; n < 20; n++) {
+      await Promise.resolve();
+    }
+    expect(`${reads} ${level.reading}`).toBe("2 2");
+    level.dispose();
+    const start = performance.now();
+    while (level.reading > 0) {
+      await turn();
+      expect(performance.now() - start).toBeLessThan(20000.0);
+    }
+    level.around(HERE, 60.0, ALL);
+    level.tell("a", "", "is it known?");
+    expect(`${site.made} ${stock.asked.length} ${level.count} ${level.wrong[0].line}`).toBe(
+      "0 0 0 0",
+    );
+    expect(level.known).toBe(0);
+  });
+});
