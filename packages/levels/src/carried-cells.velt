@@ -1,0 +1,431 @@
+// levels (internal): `CarriedCells`, the cells of things that were carried: each that hangs on nothing that was carried has one, with all that
+// hangs on it, beside those of the level.
+
+import { CarriedLines } from "./carried-lines";
+import { CellList } from "./cell-list";
+import { Cell } from "./cells";
+import { Plot, Ways } from "./cell-work";
+import { Keeper } from "./keeper";
+import { hangingIn, LevelHomes } from "./level-homes";
+import { LIMITS } from "./limits";
+import { Line } from "./line";
+import { Places } from "./placing";
+import { Wrong, Wrongs } from "./wrong";
+
+/** So many cells they may have, where the book's limits don't say it. */
+const MOST: i64 = 100_000;
+
+export class CarriedCells<G> {
+  readonly #ways: Ways<G>;
+  readonly #keeper: Keeper<G>;
+  readonly #lines: CarriedLines<G>;
+  readonly #homes: LevelHomes<G>;
+  readonly #list: CellList;
+  readonly #tell: (wrong: Wrong) => void;
+  /** By the id of the thing that hangs on nothing carried; and in which of them each thing is. */
+  readonly plots: Map<string, Plot> = new Map();
+  readonly inside: Map<string, Plot> = new Map();
+  /** All that were carried since the level is open, or before that: one that is given back has to come where the level has it. */
+  readonly away: Set<string> = new Set();
+  /** Things that have no cell yet, and are to get one now, or when somebody has seen what they hang on. */
+  readonly todo: Set<string> = new Set();
+  readonly lost: Set<string> = new Set();
+  /** Those for which there was no room. */
+  readonly #full: Set<string> = new Set();
+  /** That some hang on each other in a ring was told. */
+  #told: bool = false;
+  /** Those of `todo` that are looked at next, the first one last. */
+  #waiting: string[] = [];
+  /** Cells that are over, and in which something may stand yet. */
+  ended: Plot[] = [];
+
+  constructor(
+    ways: Ways<G>,
+    keeper: Keeper<G>,
+    lines: CarriedLines<G>,
+    homes: LevelHomes<G>,
+    list: CellList,
+    tell: (wrong: Wrong) => void,
+  ) {
+    [this.#ways, this.#keeper, this.#list] = [ways, keeper, list];
+    [this.#lines, this.#homes] = [lines, homes];
+    this.#tell = tell;
+  }
+
+  /** The cell in which the thing `id` is now, whether it stands there or not. */
+  at(id: string): Plot | null {
+    return this.inside.get(id) ?? this.#keeper.home(id)?.plot ?? null;
+  }
+
+  /** Ends the cells of these, and gives those in which something stands. */
+  drop(roots: readonly string[]): Plot[] {
+    const waits: Plot[] = [];
+    for (const root of roots) {
+      const plot = this.plots.get(root) ?? null;
+      if (plot == null) {
+        continue;
+      }
+      const _ = this.plots.delete(root);
+      for (const { id } of plot.cell.rounds.flat()) {
+        const _ = this.inside.delete(id);
+      }
+      if (plot.state !== "away") {
+        waits.push(plot);
+        this.ended.push(plot);
+      }
+      this.#list.end(plot);
+    }
+    return waits;
+  }
+
+  /** All of the cell of `root` is made anew. */
+  again(root: string): void {
+    const _ = this.drop([root]);
+    const _ = this.todo.add(root);
+  }
+
+  /** The book says more of the thing `id` than when its cell was cut. */
+  refresh(id: string): void {
+    const root = this.inside.get(id)?.cell.rounds[0][0].id ?? this.#lines.rootOf(id);
+    if (root != null && this.plots.has(root)) {
+      this.again(root);
+    }
+  }
+
+  /** The thing `id` isn't one of theirs any more: what was put on it since hangs on one of the level now. */
+  rehang(id: string): void {
+    const _ = this.todo.delete(id);
+    for (const o of this.#keeper.book.hanging(id)) {
+      const _ = this.lost.delete(o);
+      const _ = this.todo.add(o);
+    }
+  }
+
+  /** The thing `id` isn't one of theirs any more: its cell ends, and comes anew without it. Gives those in which something stands. */
+  without(id: string): Plot[] {
+    this.rehang(id);
+    const plot = this.inside.get(id) ?? null;
+    if (plot == null) {
+      return [];
+    }
+    const root = plot.cell.rounds[0][0].id;
+    if (root !== id) {
+      const _ = this.todo.add(root);
+    }
+    return this.drop([root]);
+  }
+
+  /** Makes a cell for one that has none; false when there is none for which it can be now. */
+  settle(): bool {
+    let looked = this.todo.size === 0;
+    while (true) {
+      const id = this.#waiting.pop() ?? null;
+      if (id != null) {
+        if (this.todo.has(id) && this.#settled(id)) {
+          return true;
+        }
+      } else if (looked && this.#free > 0) {
+        // (Only as many as there is room for: there may be a hundred thousand.)
+        const [free, some]: [i64, string[]] = [this.#free, []];
+        for (const next of this.#full) {
+          some.push(next);
+          if (some.length >= free) {
+            break;
+          }
+        }
+        for (const next of some) {
+          const _ = this.#full.delete(next);
+          const _ = this.todo.add(next);
+        }
+        looked = false;
+      } else if (looked) {
+        return false;
+      } else {
+        // (A list of its own: there may be ten thousand, and each is looked at once.)
+        looked = true;
+        this.#waiting = [...this.todo].toReversed();
+      }
+    }
+  }
+
+  /** Whether anything was done for `id`. */
+  #settled(id: string): bool {
+    const parent = this.#lines.parentOf(id);
+    const away = this.#keeper.isAway(id);
+    const root = away ? this.#lines.rootOf(id) : null;
+    if (root !== id || this.plots.has(id)) {
+      const _ = this.todo.delete(id);
+      if (root != null && root !== id && this.misses(root, id)) {
+        this.again(root);
+        return true;
+      }
+      if (root == null && away && !this.#told && !this.bagged(id)) {
+        // (Once: a book from a stranger may have a hundred thousand.)
+        this.#told = true;
+        const says = `hangs on something that hangs on it, or more than ${LIMITS.hanging} hang on each other: neither it nor any other such thing stands anywhere`;
+        this.#tell(new Wrong("book", 0, id, "in", says));
+      }
+      return false;
+    }
+    const on = parent == null ? null : this.#homes.of(parent);
+    if (parent != null && on == null) {
+      const _ = this.todo.delete(id);
+      const _ = this.lost.add(id);
+      return false;
+    }
+    if (parent != null && on != null && on.cell.land && this.#isShared(parent, on)) {
+      // (Land isn't made anew while others stand on it: when it comes again it stands by itself.)
+      this.#ways.carry(parent);
+      const _ = this.todo.delete(id);
+      const _ = this.lost.add(id);
+      return false;
+    }
+    if (parent != null && !this.carries(parent)) {
+      return false;
+    }
+    const _ = this.todo.delete(id);
+    if (this.plots.size >= this.most) {
+      // (`#tell` says the same sentence once.)
+      const says = `has more than ${this.most} things that were carried: the others stand nowhere`;
+      this.#tell(new Wrong("book", 0, "", "", says));
+      const _ = this.#full.add(id);
+      return false;
+    }
+    const plot = this.cut(id, on);
+    if (plot == null) {
+      return false;
+    }
+    this.take(id, plot);
+    return true;
+  }
+
+  /** Whether the cell of `root` has been cut without `id`, that hangs on it by now. */
+  misses(root: string, id: string): bool {
+    return this.plots.has(root) &&
+      this.inside.get(id) !== this.plots.get(root) &&
+      this.#lines.tree(root).some((r) => r.some((l) => l.id === id));
+  }
+
+  /** Whether it hangs on something in a bag, or is in one. */
+  bagged(id: string): bool {
+    let at: string | null = id;
+    for (let n: i64 = 0; n < LIMITS.hanging && at != null; n++) {
+      const entry = this.#keeper.book.of(at);
+      if (entry == null || entry.gone || entry.bagged) {
+        return true;
+      }
+      at = this.#lines.parentOf(at);
+    }
+    return false;
+  }
+
+  /** Something hangs on `parent` from now on: so that has to stand by itself. False while it doesn't. */
+  carries(parent: string): bool {
+    const ways = this.#ways;
+    ways.carry(parent);
+    const plot = this.#keeper.home(parent)?.plot ?? null;
+    if (plot == null || plot.far) {
+      return true;
+    }
+    if (this.#isShared(parent, plot)) {
+      this.#keeper.renew(parent);
+    }
+    return !this.#keeper.news().has(parent);
+  }
+
+  /** Whether the thing `id` stands in `plot`, and in one with those of other cells. */
+  #isShared(id: string, plot: Plot): bool {
+    return !plot.far &&
+      plot.now.steps.some((s) => s.share?.stands.some((t) => t.line.id === id) ?? false);
+  }
+
+  /** How many cells there may be. */
+  get most(): i64 {
+    return this.#keeper.book.limits.carried ?? MOST;
+  }
+
+  /** While the level is followed: what was told may be told again, and what found no room may find some. */
+  renew(): void {
+    this.#told = false;
+  }
+
+  /** How many of those that had no room have some now. */
+  get #free(): i64 {
+    const free = this.most - this.plots.size - this.todo.size;
+    return free < this.#full.size ? free : this.#full.size;
+  }
+
+  /** Whether some are still to get their cell. */
+  get busy(): bool {
+    return this.todo.size > 0 || this.#free > 0;
+  }
+
+  /** The cell of `id` as the book has it now, which isn't one of the level yet; `on` is the one that has what it hangs on. */
+  cut(id: string, on: Plot | null): Plot | null {
+    const rounds = this.#lines.tree(id);
+    if (rounds.length === 0) {
+      return null;
+    }
+    const places = new Places(null);
+    const [root] = rounds[0];
+    const square = (v: f64): i64 => Math.floor(v / this.#list.side) as i64;
+    const cell = new Cell(0, square(root.at.x), square(root.at.z), false);
+    rounds.forEach((round, depth) => {
+      for (const line of round) {
+        cell.add(line, depth as i64);
+      }
+      if (on == null) {
+        this.hold(cell, round, places);
+      }
+    });
+    if (on != null) {
+      [cell.x0, cell.z0, cell.x1, cell.z1] = [on.cell.x0, on.cell.z0, on.cell.x1, on.cell.z1];
+    }
+    const plot = new Plot(cell);
+    plot.booked = true;
+    plot.lands.push(...new Set<Plot>((on == null ? [] : [on]).concat(this.#list.lands(cell))));
+    return plot;
+  }
+
+  /** Makes room in `cell` for `round`; what is nowhere is told, and gets none. */
+  hold(cell: Cell, round: readonly Line[], places: Places): void {
+    const told = new Wrongs();
+    for (const line of round) {
+      const stand = places.find(line, told);
+      if (stand != null) {
+        places.put(stand);
+        const size = this.#ways.kinds.find((k) => k.name === line.kind)?.size(line) ?? 0.0;
+        cell.hold(stand.at.x, stand.at.z, size * stand.scale * 0.5);
+      }
+    }
+    this.#ways.tell(told);
+  }
+
+  /** `plot` is the cell of `id` from now on. */
+  take(id: string, plot: Plot): void {
+    const lines = plot.cell.rounds.flat();
+    // (What had a cell of its own may hang on one of these by now, which was the level's until then.)
+    const _ = this.drop(lines.map((l) => l.id).filter((l) => l !== id && this.plots.has(l)));
+    for (const line of lines) {
+      this.inside.set(line.id, plot);
+      const _ = this.away.add(line.id);
+      if (line.parent != null) {
+        this.#ways.carry(line.parent);
+      }
+    }
+    this.ended = this.ended.filter((p) => p.state !== "away");
+    const before = this.ended.filter(
+      (p) => p.cell.rounds.some((r) => r.some((l) => this.inside.get(l.id) === plot)),
+    );
+    for (const { id } of lines) {
+      // (Or in a cell of the level, where it was another thing by the text before.)
+      const stands = this.#keeper.home(id)?.plot ?? null;
+      if (stands != null && stands.over && stands.state !== "away" && !before.includes(stands)) {
+        before.push(stands);
+      }
+    }
+    plot.after = before.length === 0 ? null : before;
+    this.plots.set(id, plot);
+    this.#list.add(plot);
+  }
+
+  /** Writes `tree` into the lines of `plot`; how deep the first is there. */
+  add(tree: readonly (readonly Line[])[], plot: Plot): i64 {
+    const { cell } = plot;
+    const parent = tree.length === 0 ? null : tree[0][0].parent;
+    const first = cell.rounds.findIndex((r) => r.some((l) => l.id === parent)) as i64 + 1;
+    const places = new Places(null);
+    if (plot.lands.every((l) => l.cell.land)) {
+      cell.rounds.slice().forEach((r) => this.hold(cell, r, places));
+    }
+    tree.forEach((round, d) => {
+      for (const line of round) {
+        cell.add(line, first + (d as i64));
+        this.inside.set(line.id, plot);
+        this.#ways.carry(line.parent ?? "");
+      }
+      if (plot.lands.every((l) => l.cell.land)) {
+        this.hold(cell, round, places);
+      }
+    });
+    for (const land of this.#list.lands(cell).filter((l) => !plot.lands.includes(l))) {
+      plot.lands.push(land);
+      land.needed += plot.state === "away" ? 0 : 1;
+    }
+    return first;
+  }
+
+  /** `id` and what hangs on it in `from` isn't there any more: their ids. `own`: that is a cell of theirs, and not one of the level. */
+  leave(id: string, from: Plot | undefined, own: bool): string[] {
+    if (from == null) {
+      return [];
+    }
+    const its = hangingIn(from, id).map(([l]) => l.id).filter((i) => own || this.at(i) === from);
+    for (const i of its) {
+      this.#keeper.leave(i, from);
+    }
+    if (!own) {
+      return its;
+    }
+    for (const i of its) {
+      const _ = this.inside.delete(i);
+    }
+    const goes = new Set<string>(its);
+    const { cell } = from;
+    if (this.plots.get(id) === from) {
+      const _ = this.plots.delete(id);
+    }
+    cell.rounds = cell.rounds
+      .map((r) => r.filter((l) => !goes.has(l.id)))
+      .filter((r) => r.length > 0);
+    if (!from.far) {
+      from.now.late = from.now.late.filter((l) => l.line == null || !goes.has(l.line.id));
+    }
+    if (cell.rounds.length === 0) {
+      this.ended.push(from);
+      this.#list.end(from);
+    }
+    return its;
+  }
+
+  /** Whether something of the level's cell `plot` stands in one of these that is over: that has to go before. */
+  stands(plot: Plot): bool {
+    if (this.ended.every((p) => p.state === "away")) {
+      return false;
+    }
+    return plot.cell.rounds.some(
+      (r) => r.some((l) => {
+        const at = this.#keeper.home(l.id)?.plot ?? null;
+        return at != null && at !== plot && at.booked && at.over && at.state !== "away";
+      }),
+    );
+  }
+
+  /** Whose cells stand on any of `out`, as they were made: by the book some of them may be elsewhere already. */
+  standing(out: ReadonlySet<string>): string[] {
+    const ids: string[] = [];
+    for (const [id, plot] of this.plots) {
+      const parent = plot.cell.rounds.length === 0 ? null : plot.cell.rounds[0][0].parent;
+      if (parent != null && out.has(parent)) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * What hangs on any of `out` in another cell than `from` goes before them, and comes again after them. True while some of it stands
+   * there.
+   */
+  held(out: ReadonlySet<string>, from: Plot | null): bool {
+    const others = this.standing(out).filter((o) => this.plots.get(o) !== from);
+    const _ = this.drop(others);
+    others.forEach((o) => {
+      const _ = this.todo.add(o);
+    });
+    const on = (p: Plot): bool => p.cell.rounds.some(
+      (r) => r.some((l) => l.parent != null && out.has(l.parent)),
+    );
+    return this.ended.some((p) => p !== from && p.state !== "away" && on(p));
+  }
+}

@@ -1,0 +1,100 @@
+// levels (bench): a level of 95,000 trees and 10,000 crates on 4 x 4 km, of which many crates were carried somewhere else: how long it takes to
+// open it and until all within 400 m is there, and what it costs to carry one, with a lid on it:
+// velt run --release --backend cranelift bench/carried.velt
+
+import { utf8Encode } from "velt/encoding";
+import { Book } from "../src/book";
+import { kind, many } from "../src/kind";
+import { Placed } from "../src/placed";
+import { readLevel } from "../src/plan";
+
+const HERE = { x: 2000.0, z: 2000.0 };
+const ALL = { make: Infinity, release: Infinity };
+const NONE = { make: 0.0, release: 0.0 };
+
+type Of = { full: bool };
+
+const KINDS = [
+  // Takes another place as it stands, and has to be made anew for one.
+  kind("crate", { full: false } as Of, {
+    make: (_: i64, _t) => new Placed(),
+    change: (_: Placed, _t) => true,
+    keep: (_, v) => v,
+  }),
+  kind("chest", { full: false } as Of, { make: (_: i64, _t) => new Placed(), keep: (_, v) => v }),
+  many("oak", { full: false } as Of, {
+    make: (_: i64, _all) => new Placed(),
+    swap: (_: Placed, _g, _c, _n) => true,
+  }),
+];
+
+function of(times: readonly f64[]): string {
+  const sorted = times.toSorted((a, b) => a - b);
+  const n = sorted.length as i64;
+  return n === 0 ? "none" : `best ${sorted[0].toFixed(2)}, median ${sorted[n / 2].toFixed(2)}, worst ${sorted[n - 1].toFixed(2)} ms`;
+}
+
+const lines = [
+  '{ "id": "w", "kind": "sow", "area": [[0, 0], [4000, 0], [4000, 4000], [0, 4000]], "of": { "oak": 1 }, "each": 168 }',
+];
+for (let i: i64 = 0; i < 10_000; i++) {
+  const [x, z] = [(i * 7919) % 4000, (i * 104_729) % 3989];
+  lines.push(
+    `{ "id": "c${i}", "kind": "${i % 2 === 0 ? "crate" : "chest"}", "at": [${x}, 0, ${z}] }`,
+    `{ "id": "l${i}", "kind": "crate", "in": "c${i}", "at": [0, 1, 0] }`,
+  );
+}
+const text = `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
+const read = async (_: string, _most: i64): Promise<readonly u8[]> => utf8Encode(text);
+const ground = (_: f64, _z: f64, _near: f64): f64 => 0.0;
+const plan = await readLevel<i64>("l", { kinds: KINDS, read: async (n, m) => read(n, m) });
+
+for (const carried of [0, 1000, 10_000] as i64[]) {
+  let saved = "";
+  {
+    // (All that are carried go to other places at random, a tenth of them to where one looks.)
+    const level = plan.world(0, { ground });
+    for (let i: i64 = 0; i < carried; i++) {
+      const near = i % 20 < 2;
+      const [x, z] = near
+        ? [1800 + (i * 31) % 400, 1800 + (i * 17) % 400]
+        : [(i * 6007) % 4000, (i * 5003) % 4000];
+      const _ = level.move(`c${i}`, { at: { x: x as f64, y: 0.0, z: z as f64 }, turn: 30.0 });
+    }
+    saved = level.book.text;
+    level.dispose();
+  }
+  const [opens, starts]: [f64[], f64[]] = [[], []];
+  const moves = new Map<string, f64[]>([["crate", []], ["chest", []]]);
+  let count: i64 = 0;
+  for (let n: i64 = 0; n < 10; n++) {
+    const book = Book.from(saved, { kinds: KINDS });
+    let start = performance.now();
+    const level = plan.world(0, { ground, book });
+    opens.push(performance.now() - start);
+    start = performance.now();
+    level.around(HERE, 400.0, ALL);
+    starts.push(performance.now() - start);
+    count = level.count;
+    const done: i64[] = [0, 0];
+    for (let i: i64 = 0; i < 10_000; i++) {
+      if (done[i % 2] >= 20 || level.find(`c${i}`) == null) {
+        continue;
+      }
+      done[i % 2]++;
+      const begun = performance.now();
+      const _ = level.move(`c${i}`, { at: { x: 2000.0 + (done[0] as f64), y: 0.0, z: 2000.0 } });
+      while (level.busy) {
+        level.around(HERE, 400.0, NONE);
+      }
+      moves.get(i % 2 === 0 ? "crate" : "chest")?.push(performance.now() - begun);
+    }
+    level.dispose();
+  }
+  console.log(
+    `${carried} carried, a book of ${saved.length} letters: opened in ${of(opens)}; ${count} there after ${of(starts)}`,
+  );
+  for (const [kind, times] of moves) {
+    console.log(`  to carry one ${kind} with a lid, until it is there: ${of(times)}`);
+  }
+}
