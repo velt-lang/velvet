@@ -5,7 +5,8 @@ import { readDirEntriesSync } from "velt/fs";
 import { apart, unmarked } from "./marks";
 import { Disk } from "./disk";
 import { bring, importsOf, Need, Put, without } from "./imports";
-import { insert, Inserted, Piece, remove } from "./insert";
+import { insert, Piece, remove } from "./insert";
+import { found, Known } from "./known";
 import { Field, isAlone, Read, read, scan, Span, STYLE, Tag } from "./scan";
 import { Replacing } from "./replacing";
 import { HOOKED, themeColorOf, Themes } from "./themes";
@@ -15,57 +16,6 @@ const SPREAD = `${STYLE}...`;
 const USE_THEME: Need = { name: "useTheme", from: "velvet-kit" };
 const LOST =
   "The file was changed, and it isn't sure any more which tag this is. Nothing was written.";
-
-/** A file as it was when the copy with the marks was made, but for what was changed here since. */
-class Known {
-  text: string;
-  tags: Tag[];
-  /**
-   * What the running program calls each of them: its place when the copy was made, and "+1", "+2" … for one that was put in here.
-   * So a mark stays the same tag, however many come before it.
-   */
-  ids: string[];
-  /** Without its comments and texts. */
-  code: string;
-  themes: Themes;
-
-  constructor(text: string) {
-    this.text = text;
-    const { tags, code, themes } = read(text);
-    this.tags = tags;
-    this.ids = tags.map((t) => t.place);
-    this.code = code;
-    this.themes = themes;
-  }
-
-  index(id: string): i64 {
-    return this.ids.indexOf(id) as i64;
-  }
-
-  /** `text` is what stands there now: no tag came or went. */
-  now(text: string, { tags, code, themes }: Read = read(text)): void {
-    [this.text, this.tags, this.code] = [text, tags, code];
-    this.themes = themes;
-  }
-
-  /** The same, but those in `at` are new, and called `ids`. */
-  with({ text, at, tags, code, themes }: Inserted, ids: string[]): void {
-    const old = this.ids.values();
-    const own = ids.values();
-    this.now(text, { tags, code, themes });
-    this.ids = this.tags.map((t) => {
-      const isNew = t.at.from >= at.from && t.at.to <= at.to;
-      return (isNew ? own.next().value : old.next().value) ?? "";
-    });
-  }
-
-  /** The same, but those called `ids` are gone. */
-  without(text: string, ids: string[]): void {
-    const left = this.ids.filter((id) => !ids.includes(id));
-    this.now(text);
-    this.ids = left;
-  }
-}
 
 /** A file as it is, whoever wrote it. */
 type Seen = { text: string; tags: Tag[] };
@@ -99,6 +49,16 @@ export class Sources {
     return this.#refused;
   }
 
+  /** It was so because there is no such file. */
+  get missing(): bool {
+    return this.#replacing.missing;
+  }
+
+  /** Nothing is tried again. */
+  rest(): void {
+    this.#replacing.rest();
+  }
+
   #of(file: string): Known | null {
     const have = this.#known.get(file);
     if (have !== undefined) {
@@ -117,13 +77,14 @@ export class Sources {
   get older(): bool {
     return filesIn(this.#copy, "").some((file) => {
       const path = `${this.#folder}/${file}`;
+      // Somebody may hold it: that says nothing of what is in it.
+      let another = false;
       try {
-        return !this.#disk.exists(path) ||
+        another =
+          !this.#disk.exists(path) ||
           this.#disk.read(path) !== unmarked(this.#disk.read(`${this.#copy}/${file}`));
-      } catch (_) {
-        // Somebody holds it: that says nothing of what is in it.
-        return false;
-      }
+      } catch (_) {}
+      return another;
     });
   }
 
@@ -232,6 +193,33 @@ export class Sources {
       return -1;
     }
     return outer.items.findIndex((i) => i.at.from <= tag.at.from && i.at.to >= tag.at.to) as i64;
+  }
+
+  /** The things in the tag `mark` from the `item`th on, by names that they keep when tags are put in before them or taken out. */
+  behind(mark: string, item: i64): string[] {
+    const [known, tag] = [this.#of(apart(mark)[0]), this.tag(mark)];
+    if (known === null || tag === null) {
+      return [];
+    }
+    // (What isn't a tag neither comes nor goes here: it is told by how many of those are behind it.)
+    let others: i64 = 0;
+    return tag.items
+      .toReversed()
+      .map((it) => {
+        const at =
+          it.kind === "tag" ? known.tags.findIndex((t) => t.at.from === it.at.from) as i64 : -1;
+        others += at < 0 ? 1 : 0;
+        return at < 0 ? `other ${others}` : known.ids[at];
+      })
+      .toReversed()
+      .slice(item);
+  }
+
+  /** Where one has to be put in that tag to stand before the first of those `behind` it that is still there; else at the end. */
+  itemBefore(mark: string, behind: string[]): i64 {
+    const all = this.behind(mark, 0);
+    const at = all.findIndex((name) => behind.includes(name)) as i64;
+    return at < 0 ? all.length as i64 : at;
   }
 
   /** What to call it: a tag by its name, else how it begins. */
@@ -529,6 +517,24 @@ export class Sources {
     return count(now.text, now.tags) >= count(known.text, known.tags);
   }
 
+  /** Whether the file still has a value that is known to be in it, in that tag or in one that it may have become. */
+  keeps(mark: string, name: string): bool {
+    const [file, tag] = [apart(mark)[0], this.tag(mark)];
+    const known = this.#of(file);
+    const field = tag?.fields.find((f) => f.name === name);
+    const now = known === null ? null : this.#file(file, known);
+    if (known === null || tag === null || field === undefined || now === null) {
+      return false;
+    }
+    const as = (text: string, f: Field): string => text.slice(f.value.at.from, f.value.at.to);
+    const own = as(known.text, field);
+    const count = (text: string, tags: Tag[]): i64 =>
+      tags.filter(
+        (t) => t.name === tag.name && t.fields.some((f) => f.name === name && as(text, f) === own),
+      ).length as i64;
+    return count(now.text, now.tags) >= count(known.text, known.tags);
+  }
+
   /** Whether somebody took the tag out of the file: it isn't there as it was written, nor is one that it may have become. */
   gone(mark: string): bool {
     const [file, id] = apart(mark);
@@ -685,51 +691,6 @@ function asWritten(text: string, tags: Tag[], i: i64): string {
   const around = tags.find((t) => t.place === parent);
   const start = around === undefined ? "" : text.slice(around.at.from, around.inside?.from);
   return `${place.split(":")[0]} ${start}${text.slice(at.from, at.to)}`;
-}
-
-/** Which tag of `now`, that somebody else wrote in, the known one `index` is; -1 when that isn't sure. */
-function found(known: Known, index: i64, now: string): i64 {
-  // It is where the whole of its old text stands, if that is in one place only; and it was in no other before, or that one may be
-  // the only one left.
-  const { at, place } = known.tags[index];
-  const old = known.text.slice(at.from, at.to);
-  const tags = scan(now);
-  const [all, were] = [having(now, tags, old), having(known.text, known.tags, old)];
-  if (all.length !== were.length) {
-    return -1;
-  }
-  if (all.length > 1) {
-    // No tag came or went, and each of them has its number and its parent: so they are the same ones. If one was moved, another
-    // may be the app's own.
-    const same =
-      tags.length === known.tags.length &&
-      all.every((a, k) => {
-        const [here, there] = [tags[a], known.tags[were[k]]];
-        return here.place === there.place && here.parent === there.parent;
-      });
-    return same ? all[were.indexOf(index)] : -1;
-  }
-  // Or its neighbour was changed to look like it: so it is in the same declaration, and when no tag was added or taken out, it
-  // has the same number.
-  const there = tags[all[0]].place;
-  if (there.split(":")[0] !== place.split(":")[0]) {
-    return -1;
-  }
-  if (tags.length === known.tags.length && there !== place) {
-    return -1;
-  }
-  return all[0];
-}
-
-/** Which of `tags` are written as `old`, all of them. */
-function having(text: string, tags: Tag[], old: string): i64[] {
-  const all: i64[] = [];
-  for (let i: i64 = 0; i < tags.length; i++) {
-    if (text.slice(tags[i].at.from, tags[i].at.to) === old) {
-      all.push(i);
-    }
-  }
-  return all;
 }
 
 /** The source files in `folder` and the folders in it, as they are called from there. */

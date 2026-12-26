@@ -2,71 +2,14 @@
 // says never disagree.
 import { readDirSync } from "velt/fs";
 import { describe, expect, it } from "velt/test";
-import { elements, Key, Later, mainModifier, Mods } from "velvet";
+import { elements } from "velvet";
 import { NONE } from "velvet-layout";
 import { Disk } from "../src/disk";
-import { Turns } from "../src/turns";
 import { Styles, Themeless } from "./added";
 import { Tools } from "./help";
 import { Page } from "./page";
 import { Place } from "./place";
-
-const HELD = "somebody holds it";
-
-/** Refuses at one place of a writing, so many times. */
-class Refusing extends Disk {
-  where: string = "";
-  times: i64 = 0;
-  refused: i64 = 0;
-  #copied: bool = false;
-
-  #at(place: string): void {
-    if (this.where === place && this.times > 0) {
-      this.times -= 1;
-      this.refused += 1;
-      throw new Error(HELD);
-    }
-  }
-
-  override read(path: string): string {
-    // (Nobody holds the copy that the program was built from.)
-    if (path.includes("/copy/")) {
-      return super.read(path);
-    }
-    this.#at("read");
-    if (this.#copied) {
-      this.#copied = false;
-      this.#at("read again");
-    }
-    return super.read(path);
-  }
-
-  override copy(from: string, to: string): void {
-    this.#at("copy");
-    super.copy(from, to);
-    this.#copied = true;
-  }
-
-  override write(path: string, text: string): void {
-    if (this.where === "write" && this.times > 0) {
-      // (A disk may be full in the middle of it.)
-      super.write(path, text.slice(0, 9));
-      this.#copied = false;
-    }
-    this.#at("write");
-    super.write(path, text);
-  }
-
-  override swap(from: string, to: string): void {
-    this.#at("swap");
-    super.swap(from, to);
-  }
-
-  override remove(path: string): void {
-    this.#at("remove");
-    super.remove(path);
-  }
-}
+import { HELD, redo, Refusing, says, undo, wait } from "./refusing";
 
 const PLACES = ["read", "copy", "write", "read again", "swap"];
 
@@ -114,34 +57,14 @@ const PIECE: Kind = {
   seen: (t) => t.find("new", t.find("page")) !== NONE,
 };
 
-function says(t: Tools): string {
-  const all: string[] = [];
-  const look = (id: i32): void => {
-    if (elements.isText[id]) {
-      all.push(elements.text(id));
-    }
-    for (let c = elements.tree.first[id]; c !== NONE; c = elements.tree.next[c]) {
-      look(c);
-    }
-  };
-  look(t.find("Tune"));
-  return all.join("|");
-}
-
-const undo = (t: Tools): void => t.key(Key.Z, mainModifier());
-const redo = (t: Tools): void => t.key(Key.Z, mainModifier() | Mods.Shift);
-/** Longer than anything is tried again. */
-const wait = (t: Tools): void => {
-  for (let i = 0; i < 40; i++) {
-    t.frame();
-  }
-};
-
 /** What is seen and what is in the file, whether anything is said of a refusal, and what the panel counts. */
 function state(t: Tools, kind: Kind): string {
   const [text, counts] = [says(t), /(Not|Still) in the source: \d+/.exec(says(t))?.[0] ?? ""];
   const file = t.file === t.source ? "as it was" : "changed";
-  const told = text.includes(HELD) ? "told" : text.includes("Nothing was written") ? "lost" : "";
+  const told =
+    text.includes(HELD)
+      ? "told"
+      : /Nothing was written|To write it yourself/.test(text) ? "lost" : "";
   return [kind.seen(t) ? "seen" : "not seen", file, told, counts].join(", ");
 }
 
@@ -266,10 +189,22 @@ describe("a file that somebody holds", () => {
     expect(width()).toBe(30.0);
     wait(t);
     expect(`${width()} ${t.file === one} ${disk.times}`).toBe("20 true 0");
+    // However often it was tried, it is one step.
+    [disk.where, disk.times] = ["swap", 3];
+    t.drag("Drag style.width", 30.0);
+    wait(t);
+    expect(`${width()} ${disk.times}`).toBe("30 0");
+    undo(t);
+    undo(t);
+    expect(`${width()} ${t.file === t.source}`).toBe("10 true");
+    redo(t);
+    redo(t);
+    undo(t);
+    expect(`${width()} ${t.file === one}`).toBe("20 true");
     // Each has all of its time, however long the one before it took.
     [disk.where, disk.times] = ["swap", 1000000];
     undo(t);
-    redo(t);
+    t.drag("Drag style.width", 30.0);
     for (let i = 0; i < 30; i++) {
       t.frame();
     }
@@ -306,28 +241,52 @@ describe("a file that somebody holds", () => {
     t.end();
   });
 
-  it("isn't tried any more once the tools have gone", () => {
-    const later = new Later();
-    later.clock = () => 0.0;
-    const turns = new Turns(later);
-    turns.take(() => false);
-    expect(later.due < Infinity).toBe(true);
-    turns.end();
-    expect(later.due).toBe(Infinity);
+  it("is named by the one that is left, when another of them was taken back", () => {
+    const disk = new Refusing();
+    const t = VALUE.open(disk);
+    const hint = (): string => /To write it yourself: style.width \d+/.exec(says(t))?.[0] ?? "";
+    [disk.where, disk.times] = ["swap", 1000000];
+    VALUE.change(t);
+    wait(t);
+    const first = hint();
+    t.press("box too");
+    t.drag("Drag style.width", 90.0);
+    wait(t);
+    expect(first !== "" && hint() !== "" && hint() !== first).toBe(true);
+    disk.times = 0;
+    undo(t);
+    expect(`${hint()}, ${state(t, VALUE)}`).toBe(
+      `${first}, seen, as it was, told, Not in the source: 1`,
+    );
+    t.end();
   });
 
   it("leaves no copy beside it, also when that is held", () => {
-    const held = new Held();
-    const t = VALUE.open(held);
-    const copies = (): i64 =>
-      readDirSync(`${t.folder}/src`).filter((f) => f.includes(`.${process.pid}-`)).length as i64;
-    held.holds = true;
-    VALUE.change(t);
-    expect(copies()).toBe(1);
-    held.holds = false;
-    wait(t);
-    expect(`${state(t, VALUE)} ${copies()}`).toBe(`${AFTER} 0`);
-    t.end();
+    for (const place of ["swap", "write"]) {
+      const held = new Held();
+      const t = VALUE.open(held);
+      const copies = (): i64 =>
+        readDirSync(`${t.folder}/src`).filter((f) => f.includes(`.${process.pid}-`)).length as i64;
+      held.holds = place;
+      VALUE.change(t);
+      expect(copies()).toBe(1);
+      t.frame();
+      t.frame();
+      expect(copies()).toBe(1);
+      held.holds = "";
+      wait(t);
+      expect(`${place}: ${state(t, VALUE)} ${copies()}`).toBe(`${place}: ${AFTER} 0`);
+      // Nor when it is given up.
+      held.holds = place;
+      undo(t);
+      for (let i = 0; i < 20; i++) {
+        t.frame();
+      }
+      held.lets = true;
+      wait(t);
+      expect(`${place}: ${state(t, VALUE)} ${copies()}`).toBe(`${place}: seen, changed, told,  0`);
+      t.end();
+    }
   });
 
   it("is no reason to say that something isn't in it", () => {
@@ -347,19 +306,29 @@ describe("a file that somebody holds", () => {
   });
 });
 
-/** Neither gives the file its new text nor lets go of the copy. */
+/** Doesn't go on at one place, nor lets go of the copy, unless it `lets`. */
 class Held extends Disk {
-  holds: bool = false;
+  holds: string = "";
+  lets: bool = false;
 
-  override swap(from: string, to: string): void {
-    if (this.holds) {
+  #at(place: string): void {
+    if (this.holds === place) {
       throw new Error(HELD);
     }
+  }
+
+  override write(path: string, text: string): void {
+    this.#at("write");
+    super.write(path, text);
+  }
+
+  override swap(from: string, to: string): void {
+    this.#at("swap");
     super.swap(from, to);
   }
 
   override remove(path: string): void {
-    if (this.holds) {
+    if (this.holds !== "" && !this.lets) {
       throw new Error(HELD);
     }
     super.remove(path);
