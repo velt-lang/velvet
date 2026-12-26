@@ -1,0 +1,313 @@
+// water: `Ripples`, rings and wakes on a `Water`, for the eye alone: a grid on the graphics card that travels with the camera.
+
+import { gpuCode, vec4f } from "velt/gpu";
+import { Part } from "velvet-game";
+import { Format, GpuArray, GpuFunction, hasGpu, Texture, TextureUse } from "velvet-gpu";
+import { Frustum, Vec3, vec3 } from "velvet-math";
+import { Camera, World } from "velvet-scene3d";
+import { EDGE, Pull, pull, shown } from "./ripple";
+import { Stirred } from "./stirred";
+import { Water } from "./water";
+
+export type RipplesOptions = {
+  /** Metres to a side of what has ripples, around the camera. Default: 20. */
+  size?: f64;
+  /** Cells to a side of that, 64 to 1024: a power of two. Default: 256. */
+  cells?: i64;
+  /** Metres a second that a ring gets wider; what the cells can't follow is slower. Default: 1.2. */
+  speed?: f64;
+  /** Seconds after which a ripple is hardly to be seen. Default: 5. */
+  fade?: f64;
+};
+
+/** Ripples go on in steps of their own, so many a second, and no more than these for one picture: a pause is left out. */
+const RATE = 60.0;
+const MOST = 4.0;
+/** Cells to a side of the shore's map, which has all of the water. */
+const SHORE: i64 = 512;
+/** After so many times `fade` without anything new it is still. */
+const STILL = 1.6;
+/** Each who asks for numbers of his own gets so many, from this on: nobody else will think of one of these. */
+const NUMBERS: i64 = 1099511627776;
+
+/**
+ *     const ripples = game.use(new Ripples(world, lake, camera));
+ *     game.use(new Floats(bodies, lake, { ripples }));                    // what floats stirs it
+ *     game.use(new Sheet(world, lake, camera, { ripples }));
+ *     ripples.press(x, z, 0.3, 0.1);                                      // a stone, a drop
+ *     ripples.stir(id, foot.x, foot.z, 0.12, depth);                      // a foot, in each step while it is in the water
+ *
+ * Nobody but the eye has them: `Water.height` knows nothing of them, nothing is read back, and a program without a graphics card goes on
+ * without them. They cost nothing as long as nothing stirs the water, it is out of the camera's sight, or no time goes by.
+ *
+ * Put it into the game after the `Water`, and before `Floats` and what draws the water. The shore of a pool with `within` is known to a 512th
+ * of its size: in a lake of 3 km ripples end up to 6 m from the shore, or go as far onto the land.
+ */
+export class Ripples extends Part {
+  /** Height, slope along x and z, and foam: for a shader of one's own. Its middle is at `middle`; null without a graphics card. */
+  readonly texture: Texture | null;
+  /** Metres to a side. */
+  readonly size: f64;
+  /** What it stood around when it was drawn last. */
+  middle: Vec3;
+  readonly #world: World;
+  readonly #water: Water;
+  readonly #camera: Camera;
+  readonly #cells: i64;
+  readonly #pace: f64;
+  readonly #keep: f64;
+  readonly #fade: f64;
+  readonly #stirred: Stirred = new Stirred();
+  #step: GpuFunction<typeof pull> | null = null;
+  #show: GpuFunction<typeof shown> | null = null;
+  #now: GpuArray<f32> | null = null;
+  #next: GpuArray<f32> | null = null;
+  #shore: GpuArray<f32> | null = null;
+  #presses: GpuArray<f32> | null = null;
+  #shores: i64 = 0;
+  /** Whether there are any, and for how many seconds nothing was new. */
+  #lives: bool = false;
+  #quiet: f64 = 0.0;
+  /** Seconds that went by and have had no step. */
+  #due: f64 = 0.0;
+  /** Seconds of the last step. */
+  #dt: f64 = 0.0;
+  /** So many have numbers of their own. */
+  #ranges: i64 = 0;
+  /** Which `t` the texture has. */
+  #shown: f64 = -1.0;
+  /** Steps so far (benches, tests). */
+  steps: i64 = 0;
+
+  constructor(world: World, water: Water, camera: Camera, options: RipplesOptions = {}) {
+    super();
+    this.#world = world;
+    this.#water = water;
+    this.#camera = camera;
+    this.size = checked("size", options.size ?? 20.0);
+    const cells = options.cells ?? 256;
+    if (cells < 64 || cells > 1024 || (cells & (cells - 1)) !== 0) {
+      throw new RangeError(`water: ripples of ${cells} cells to a side`);
+    }
+    this.#cells = cells;
+    const cell = this.size / (cells as f64);
+    const part = checked("speed", options.speed ?? 1.2) / RATE / cell;
+    this.#pace = Math.min(part * part, 0.45);
+    this.#fade = checked("fade", options.fade ?? 5.0);
+    this.#keep = Math.max(1.0 - 6.0 / (this.#fade * RATE), 0.0);
+    this.middle = water.at;
+    const wide = cells as i32;
+    this.texture =
+      hasGpu()
+        ? Texture.create(wide, wide, Format.Rgba16f, TextureUse.Sampled | TextureUse.Storage)
+        : null;
+  }
+
+  /** Whether there are any now. */
+  get lives(): bool {
+    return this.#lives;
+  }
+
+  /** Something falls in at `x`, `z` and is gone: `radius` metres around it goes `depth` metres down. Less than 0: something comes up. */
+  press(x: f64, z: f64, radius: f64, depth: f64): void {
+    if (this.texture !== null) {
+      this.#stirred.press(x, z, radius, depth);
+    }
+  }
+
+  /**
+   * Something is in the water at `x`, `z`, `radius` wide and `depth` deep: call it in each step while it is, and once with a depth of 0 when it
+   * is out. It pushes the water away where it is and leaves it where it was, so it makes a wake as it moves and nothing while it stands. `id`
+   * tells it from others; of more than 64 near the camera the largest count. `before`: it was in the water already, if this is the first that is
+   * heard of it, and so it makes nothing by coming in.
+   */
+  stir(id: i64, x: f64, z: f64, radius: f64, depth: f64, before: bool = false): void {
+    if (this.texture !== null) {
+      this.#stirred.stir(id, x, z, radius, depth, before);
+    }
+  }
+
+  /** All with an `id` from `first` up to `end`, but not that, are out of the water. */
+  leave(first: i64, end: i64): void {
+    this.#stirred.leave(first, end);
+  }
+
+  /** The first of 2 ** 40 numbers for `stir` that nobody else gets, for a part that has many things. */
+  numbers(): i64 {
+    this.#ranges += 1;
+    return this.#ranges * NUMBERS;
+  }
+
+  /** Makes what it needs on the graphics card without keeping the thread, while a program loads: else what falls in first does. */
+  async ready(): Promise<void> {
+    if (this.texture !== null) {
+      this.#make();
+      await this.#step!.ready();
+      await this.#show!.ready();
+    }
+  }
+
+  /** In a step: time goes by for them. */
+  override before(dt: f64): void {
+    this.#dt = dt;
+    if (this.texture !== null) {
+      const cell = this.size / (this.#cells as f64);
+      this.#stirred.look(this.#around(), this.size, (EDGE as f64) * cell);
+    }
+    this.#due = Math.min(this.#due + dt, MOST / RATE);
+  }
+
+  /** For a picture: takes the steps that are due, and writes what the picture reads. */
+  override draw(t: f64, _seconds: f64): void {
+    const into = this.texture;
+    if (into === null) {
+      return;
+    }
+    if (!this.#seen()) {
+      // (What happens there meanwhile nobody saw: it is still when one looks again.)
+      this.#stirred.clear();
+      this.#lives = false;
+      return;
+    }
+    if (!this.#lives && !this.#stirred.any) {
+      this.middle = this.#around();
+      this.#due = 0.0;
+      return;
+    }
+    let steps = Math.floor(this.#due * RATE + 0.01);
+    this.#due = Math.max(this.#due - steps / RATE, 0.0);
+    const ran = steps > 0.0;
+    while (steps > 0.0) {
+      this.#run();
+      steps -= 1.0;
+    }
+    if (this.#quiet > this.#fade * STILL) {
+      this.#lives = false;
+      return;
+    }
+    // (Steps of the game may be longer or shorter than those of the ripples.)
+    const part = Math.min(Math.max((this.#due + t * this.#dt) * RATE, 0.0), 1.0);
+    if (this.#lives && (ran || part !== this.#shown)) {
+      this.#shown = part;
+      const size = this.size / (this.#cells as f64);
+      this.#show!.run([into, this.#now!, part as f32, size as f32]);
+    }
+  }
+
+  /** Lets go of what it has on the graphics card. */
+  override dispose(): void {
+    this.#lives = false;
+    for (const a of [this.#now, this.#next, this.#shore, this.#presses]) {
+      a?.dispose();
+    }
+    this.#now = null;
+    this.#next = null;
+    this.#shore = null;
+    this.#presses = null;
+    this.#step?.dispose();
+    this.#show?.dispose();
+    this.texture?.dispose();
+  }
+
+  /** Where the camera is, by whole cells. */
+  #around(): Vec3 {
+    const cell = this.size / (this.#cells as f64);
+    const eye = this.#camera.placeIn(this.#world).position;
+    return vec3(Math.round(eye.x / cell) * cell, 0.0, Math.round(eye.z / cell) * cell);
+  }
+
+  /** Whether some of what they are on may be in the picture. */
+  #seen(): bool {
+    const water = this.#water;
+    const half = this.size * 0.5;
+    const eye = this.#camera.placeIn(this.#world).position;
+    const [w, d] = [water.wide * 0.5, water.deep * 0.5];
+    const high = water.waves.height * 0.5 + 0.5;
+    const min = vec3(
+      Math.max(eye.x - half, water.at.x - w),
+      water.level - high,
+      Math.max(eye.z - half, water.at.z - d),
+    );
+    const max = vec3(
+      Math.min(eye.x + half, water.at.x + w),
+      water.level + high,
+      Math.min(eye.z + half, water.at.z + d),
+    );
+    if (min.x >= max.x || min.z >= max.z) {
+      return false;
+    }
+    // (As wide as pictures get: nobody tells how wide this one is.)
+    return Frustum.of(this.#camera.projection(3.0) * this.#camera.view(this.#world)).touchesBox({
+      min,
+      max,
+    });
+  }
+
+  #run(): void {
+    this.#make();
+    const [now, next, shore] = [this.#now!, this.#next!, this.#shore!];
+    const cell = this.size / (this.#cells as f64);
+    const middle = this.#around();
+    const far = this.#cells as f64;
+    // (What was still begins with nothing: as if it came from outside the grid.)
+    const moved = (to: f64, from: f64): i32 =>
+      Math.max(Math.min(this.#lives ? Math.round((to - from) / cell) : far, far), -far) as i32;
+    const [shiftX, shiftZ] = [moved(middle.x, this.middle.x), moved(middle.z, this.middle.z)];
+    const count = this.#stirred.write(this.#presses!, middle, this.size, cell);
+    this.#quiet = count > 0 ? 0.0 : this.#quiet + 1.0 / RATE;
+    const { at, wide, deep } = this.#water;
+    const [x0, z0] = [middle.x - this.size * 0.5, middle.z - this.size * 0.5];
+    const inCells = (metres: f64): f32 => Math.max(Math.min(metres / cell, 1.0e6), -1.0e6) as f32;
+    const [scaleX, scaleZ] = [(SHORE as f64) / wide, (SHORE as f64) / deep];
+    const p: Pull = {
+      cells: this.#cells as i32,
+      shiftX,
+      shiftZ,
+      presses: count as i32,
+      pace: this.#pace as f32,
+      keep: this.#keep as f32,
+      ends: vec4f(
+        inCells(at.x - wide * 0.5 - x0),
+        inCells(at.z - deep * 0.5 - z0),
+        inCells(at.x + wide * 0.5 - x0),
+        inCells(at.z + deep * 0.5 - z0),
+      ),
+      shores: this.#shores as i32,
+      scaleX: (scaleX * cell) as f32,
+      scaleZ: (scaleZ * cell) as f32,
+      fromX: ((x0 - at.x + wide * 0.5) * scaleX) as f32,
+      fromZ: ((z0 - at.z + deep * 0.5) * scaleZ) as f32,
+    };
+    this.#step!.run([next, now, shore, this.#presses!, p, (this.#cells * this.#cells) as u32]);
+    [this.#now, this.#next] = [next, now];
+    this.middle = middle;
+    this.#lives = true;
+    this.steps += 1;
+  }
+
+  /** Only once something stirs it. */
+  #make(): void {
+    if (this.#now !== null) {
+      return;
+    }
+    this.#step = new GpuFunction(gpuCode(pull), { name: "water/ripples" });
+    this.#show = new GpuFunction(gpuCode(shown), {
+      name: "water/ripples shown",
+      format: Format.Rgba16f,
+    });
+    const zeros = new Array<f32>((this.#cells * this.#cells * 2) as f64).fill(0.0);
+    this.#now = new GpuArray<f32>(zeros);
+    this.#next = new GpuArray<f32>(zeros);
+    this.#presses = new GpuArray<f32>(new Array<f32>((Stirred.MOST * 4) as f64).fill(0.0));
+    const map = this.#water.shore(SHORE);
+    this.#shores = map === null ? 0 : SHORE;
+    this.#shore = new GpuArray<f32>(map ?? [1.0]);
+  }
+}
+
+function checked(what: string, value: f64): f64 {
+  if (!(value > 0.0 && value < Infinity)) {
+    throw new RangeError(`water: ripples of a ${what} of ${value}`);
+  }
+  return value;
+}

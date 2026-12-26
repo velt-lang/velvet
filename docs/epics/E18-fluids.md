@@ -59,8 +59,9 @@ smoke.step(seconds);
 
 ```ts
 const lake = game.use(new Water({ at: vec3(0.0, 1.2, 0.0), size: [60.0, 60.0], waves: { height: 0.2, length: 6.0, wind } }));
-game.use(new Floats(bodies, lake));                          // whatever body comes into it floats, or sinks
-const sheet = game.use(new Sheet(world, lake, camera, { material }));  // its picture, for who draws one
+const ripples = game.use(new Ripples(world, lake, camera));  // rings and wakes, for who wants them
+game.use(new Floats(bodies, lake, { ripples }));             // whatever body comes into it floats, or sinks, and stirs them
+const sheet = game.use(new Sheet(world, lake, camera, { material, ripples }));  // its picture, for who draws one
 lake.height(x, z);                                           // where the surface is, for the game
 ```
 
@@ -69,15 +70,20 @@ lake.height(x, z);                                           // where the surfac
   on the processor, and the card counts places from one near the camera, so 10 km away nothing is lost. Ripples and wakes are a grid
   on the card that travels with the camera, and only for the eye: bodies draw into it, but don't feel it. How large its cells are is
   said in metres and hangs not on the lake's size.
+- **Ripples:** `press` for a stone, `stir` for a foot or an oar, and what floats by itself. A thing pushes the water away where it is and
+  gives it back where it was: so what moves makes a wake, and what stands makes nothing. They come back from the shore, also of a pool
+  that isn't round, and not from the grid's edge. No step while all is still, paused or out of sight; after a pause no more than four; a
+  height has a limit, so no source blows them up; and all goes back to its level in some seconds, also in a closed pool that it rains into.
+  Of what is in the water only that near the camera counts, 64 things at most. Without a graphics card the water is just without them.
 - **Floating:** each body's shapes are cut at the surface, which is a plane under one shape. What is under water lifts, at the middle of
   what is under, and water slows it: by its speed, the square of that, and by the waves that it makes when it bobs. A box rights
   itself, a heavy one sinks, a loose raft carries somebody. On still water all of it falls asleep. (For that the physics has
   `applySteadyForce`: `applyForce` keeps a body awake.) The lift is that of the end of the step, so foam lies as still as an oak.
 - **Drawn** as an ordinary object with a material whose shader is the water's: so it has shadows, fog and lamps as all else has, and may
-  wear a flat mirror. To come: foam where the ripples are steep; the ground under shallow water and foam at the shore, which need a map
+  wear a flat mirror. Foam where the ripples are steep. To come: the ground under shallow water and foam at the shore, which need a map
   of the depth.
-- **Aim:** 256 × 256 cells of ripples under 0.3 ms on the card; 100 floating boxes under 0.5 ms a step: 0.08 on a
-  shared Linux server (Cranelift), 100 capsules 0.25; asleep 7 millionths of a ms for each.
+- **Aim:** 256 × 256 cells of ripples under 0.3 ms on a small laptop's card (`bench/ripples.velt`; not measured on one yet); 100 floating
+  boxes under 0.5 ms a step: 0.08 on a shared Linux server (Cranelift), 100 capsules 0.25; asleep 7 millionths of a ms for each.
 
 ## 3. Liquid (`packages/liquid`)
 

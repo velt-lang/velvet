@@ -2,7 +2,8 @@
 
 import { Part } from "velvet-game";
 import { UP, Vec3, ZERO } from "velvet-math";
-import { Body, Collider, World } from "velvet-physics";
+import { Body, Collider, Shape, World } from "velvet-physics";
+import { Ripples } from "./ripples";
 import { Under } from "./under";
 import { Water } from "./water";
 
@@ -11,6 +12,8 @@ export type FloatsOptions = {
   density?: f64;
   /** How much the water slows what goes through it: 1 as water does, 0 not at all. Default: 1. */
   drag?: f64;
+  /** What floats and what falls in stirs these. */
+  ripples?: Ripples;
 };
 
 /** What is under water loses so much of its speed a second when it is slow, and so much more for each metre a second, over its size. */
@@ -21,6 +24,8 @@ const FAST = 0.55;
  * less, which is the shorter the smaller it is. For moving and for turning.
  */
 const [BOBS, ROCKS]: [f64, f64] = [0.55, 0.7];
+/** For the ripples each shape has a number, so many for each body. */
+const SHAPES: i64 = 4096;
 /** All together takes no more than this part of a speed in a step, wherever it is and however light the body: or it would push it back. */
 const MOST = 0.4;
 /** The bodies are asked again who sleeps under water when it has risen by so many metres. */
@@ -64,6 +69,9 @@ export class Floats extends Part {
   readonly #bodies: World;
   readonly #water: Water;
   readonly #under: Under = new Under();
+  readonly #ripples: Ripples | null;
+  /** Its shapes' numbers for them begin here. */
+  readonly #first: i64;
   /** What was in the water when it was looked at last, and by a body's row its stamp, or 0 when it isn't among them. */
   readonly #wet: Body[] = [];
   readonly #last: Last[] = [];
@@ -73,7 +81,11 @@ export class Floats extends Part {
   #waves: i64 = -1;
   #version: i64 = -1;
   // Of the body that is being looked at.
+  /** The number of its shape that comes next. */
+  #shape: i64 = 0;
   #touched: bool = false;
+  /** It was in the water before this step. */
+  #before: bool = false;
   /** What is left of `MOST`. */
   #left: f64 = 0.0;
   #volume: f64 = 0.0;
@@ -90,6 +102,8 @@ export class Floats extends Part {
     super();
     this.#bodies = bodies;
     this.#water = water;
+    this.#ripples = options.ripples ?? null;
+    this.#first = options.ripples?.numbers() ?? 0;
     this.density = checked("density", options.density ?? 1000.0);
     this.drag = checked("drag", options.drag ?? 1.0);
   }
@@ -167,14 +181,22 @@ export class Floats extends Part {
 
   /** Nothing floats any more: what slept on the water falls. */
   override dispose(): void {
-    for (const body of this.#wet) {
+    for (let i: i64 = 0; i < (this.#wet.length as i64); i++) {
+      const body = this.#wet[i];
       if (this.#bodies.has(body)) {
         this.#bodies.wake(body);
       }
+      this.#leaves(body, 0);
     }
     this.#wet.length = 0;
     this.#last.length = 0;
     this.#listed.length = 0;
+  }
+
+  /** Its shapes from the `from`th on stir nothing any more. */
+  #leaves(body: Body, from: i64): void {
+    const first = this.#first + (body.index as i64) * SHAPES;
+    this.#ripples?.leave(first + from, first + SHAPES);
   }
 
   #stamp(body: Body): i64 {
@@ -190,6 +212,7 @@ export class Floats extends Part {
     if (this.#listed[body.index] === body.stamp) {
       this.#listed[body.index] = 0;
     }
+    this.#leaves(body, 0);
     const last = this.#wet.pop()!;
     const its = this.#last.pop()!;
     if (i < (this.#wet.length as i64)) {
@@ -204,6 +227,8 @@ export class Floats extends Part {
     if (w.type(body) !== "dynamic") {
       return false;
     }
+    this.#shape = 0;
+    this.#before = i >= 0;
     this.#volume = 0.0;
     this.#force = ZERO;
     this.#torque = ZERO;
@@ -213,6 +238,8 @@ export class Floats extends Part {
     this.#tilting = ZERO;
     this.#spinning = ZERO;
     w.eachCollider(body, (c) => this.#add(body, c, dt));
+    // (It may have had more.)
+    this.#leaves(body, this.#shape);
     if (this.#volume > 0.0) {
       this.#apply(body, i, dt);
     }
@@ -286,19 +313,30 @@ export class Floats extends Part {
     if (shape.surface !== null || w.isTrigger(collider)) {
       return;
     }
+    const id = this.#first + (body.index as i64) * SHAPES + this.#shape;
+    this.#shape += 1;
     const place = w.colliderPlace(collider, 1.0);
     const center = place.place(shape.solid.center);
     if (!water.covers(center.x, center.z)) {
+      this.#ripples?.stir(id, center.x, center.z, 0.0, 0.0);
       return;
     }
     const high = water.height(center.x, center.z);
     if (center.y - high >= shape.outer) {
+      this.#ripples?.stir(id, center.x, center.z, 0.0, 0.0);
       return;
     }
     const slope = water.waves.slopeAt(center.x, center.z);
     const up: Vec3 = { x: -slope.x, y: 1.0, z: -slope.z };
     const under = this.#under;
     under.look(shape, place, { x: center.x, y: high, z: center.z }, up.normalized());
+    if (this.#ripples !== null) {
+      // As wide as it is more or less, and as deep as what it pushes away there. The deeper it is under, the less is seen of it.
+      const wide = Math.sqrt(shape.inner * shape.outer) * 1.1;
+      const sunk = (high - center.y - shape.outer) / (2.0 * wide);
+      const deep = under.volume / (wide * wide * 1.6) * Math.min(Math.max(1.0 - sunk, 0.0), 1.0);
+      this.#ripples!.stir(id, center.x, center.z, wide, deep, this.#before);
+    }
     if (!(under.volume > 0.0)) {
       return;
     }
@@ -319,7 +357,9 @@ export class Floats extends Part {
     const way = fast > 0.0 ? speed * (1.0 / fast) : UP;
     const lever = arm.cross(way);
     const ease = 1.0 / mass + lever.dot(w.spinBy(body, lever));
-    const slows = this.drag * (SLOW + BOBS * waves + FAST * fast / size);
+    // A raft glides far, and hardly sinks: it is long along the water, and thin up and down. (And only what bobs makes waves by it.)
+    const long = lengthOf(shape, place.turnBack(way));
+    const slows = this.drag * (SLOW + BOBS * waves * Math.abs(way.y) + FAST * fast / long);
     const brake = Math.min(heavy * slows, this.#left / (ease * dt));
     this.#left = Math.max(this.#left - brake * ease * dt, 0.0);
     const force = w.gravity * (-heavy * w.gravityScale(body)) - speed * brake;
@@ -344,6 +384,13 @@ export class Floats extends Part {
     this.#tilting = this.#tilting + over * (lifts * speed.y) + own;
     this.#spinning = this.#spinning + over * (lifts * over.dot(spin)) + own;
   }
+}
+
+/** How long a shape is along `way`, more or less: as long as a box of which as much lies as far out. */
+function lengthOf(shape: Shape, way: Vec3): f64 {
+  const { inertia, volume } = shape.solid;
+  const all = (inertia.xx + inertia.yy + inertia.zz) * 0.5 - way.dot(inertia.times(way));
+  return Math.sqrt(Math.max(12.0 * all / volume, shape.inner * shape.inner));
 }
 
 function checked(what: string, value: f64): f64 {

@@ -1,6 +1,6 @@
 // water: `Sheet`, the picture of a `Water`: its surface as high in each place as the game knows it, in a 3D world.
 
-import { gpu, gpuCode, Vec3f, vec3f, Vec4f, vec4f } from "velt/gpu";
+import { gpu, gpuCode, Sampler, Texture2D, vec2f, Vec3f, vec3f, Vec4f, vec4f } from "velt/gpu";
 import { Part } from "velvet-game";
 import { Vec3, vec3, Vec4 } from "velvet-math";
 import {
@@ -17,6 +17,7 @@ import {
   Vertex,
   World,
 } from "velvet-scene3d";
+import { Ripples } from "./ripples";
 import { Water } from "./water";
 import { LONG_2, shownOf, swellAt } from "./wave";
 
@@ -30,10 +31,16 @@ export type SheetOptions = {
    * that is still now: give it for one that gets waves later.
    */
   cell?: f64;
+  /** Rings and wakes, which are drawn with it. Give a `Mirror` of the material `depth` then: a ripple moves what
+   * floats there by little, and a wood behind the lake by much. */
+  ripples?: Ripples;
 };
 
 /** How wide a pixel is a metre away, more or less, as the shader isn't told of the camera's lens. */
 const PIXEL: f32 = 0.0011;
+
+/** No ripple is lit as if it were steeper, however steep it is. */
+const STEEPEST: f32 = 0.25;
 
 /** What the shader has of the water. */
 struct Swell {
@@ -41,7 +48,7 @@ struct Swell {
   readonly wind: Vec4f;
   /** `Waves.turnsAt` the spot; and last how far from there the waves lift it, in metres: 0 is everywhere. */
   readonly turns: Vec4f;
-  /** A place near the camera in x and y: all is counted from there. */
+  /** A place near the camera in x and y: all is counted from there. In z 1 over the metres of the ripples' grid, whose middle it is then, or 0. */
   readonly spot: Vec4f;
   /** Where the water ends, from there: its least x and z, and its greatest. */
   readonly ends: Vec4f;
@@ -82,8 +89,32 @@ function rippled(s: Surface, p: Pixel, my: Swell): Surface {
   return { ...s, normal: p.toEye.y < 0.0 ? -up : up, roughness: Math.min(rough, 1.0) };
 }
 
+/** The same with the ripples, whose texture has its middle at the spot. */
+@gpu
+function ringed(s: Surface, p: Pixel, my: Swell, ripples: Texture2D, clamped: Sampler): Surface {
+  const plain = rippled(s, p, my);
+  const at = vec2f(p.custom.x, p.custom.y) * my.spot.z + 0.5;
+  if (my.spot.z === 0.0 || at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0) {
+    return plain;
+  }
+  const r = ripples.sampleLevel(clamped, at, 0.0);
+  const steep: f32 = Math.sqrt(r.y * r.y + r.z * r.z);
+  // (Steeper than so many metres for each metre it would throw the eye down into the water, where a mirror has nothing to show.)
+  const less: f32 = 1.0 / Math.sqrt(1.0 + steep * steep / (STEEPEST * STEEPEST));
+  const n = plain.normal;
+  const side: f32 = n.y < 0.0 ? -1.0 : 1.0;
+  const up = (n * side / Math.max(n.y * side, 0.05) - vec3f(r.y, 0.0, r.z) * less).normalize();
+  return {
+    ...plain,
+    normal: up * side,
+    color: vec4f(plain.color.xyz.mix(vec3f(0.7, 0.75, 0.75), r.w * 0.7), plain.color.w),
+    roughness: plain.roughness + (0.6 - plain.roughness) * r.w,
+  };
+}
+
 const LIFTED: ShaderFunction = gpuCode(lifted);
 const RIPPLED: ShaderFunction = gpuCode(rippled);
+const RINGED: ShaderFunction = gpuCode(ringed);
 const NONE: Vec4 = { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
 /** One for all water. (`reach`: no wave lifts a corner by more metres; else it would vanish at the picture's edge.) */
 const SWELL = new Shader({
@@ -91,6 +122,14 @@ const SWELL = new Shader({
   values: { wind: NONE, turns: NONE, spot: NONE, ends: NONE },
   vertex: LIFTED,
   surface: RIPPLED,
+  reach: 16.0,
+});
+const RINGS = new Shader({
+  name: "water with ripples",
+  values: { wind: NONE, turns: NONE, spot: NONE, ends: NONE },
+  textures: { ripples: "2d" },
+  vertex: LIFTED,
+  surface: RINGED,
   reach: 16.0,
 });
 /** Metres to a side that have waves at most: of what is wider a part follows the camera, as wide as its faces allow. */
@@ -115,6 +154,7 @@ export class Sheet extends Part {
   readonly #water: Water;
   readonly #camera: Camera;
   readonly #material: Material;
+  readonly #ripples: Ripples | null;
   /** The sheet follows the camera by so many metres at a time; 0: it lies still. */
   readonly #cell: f64;
   /** How far around the camera it has waves; 0: everywhere. */
@@ -128,7 +168,13 @@ export class Sheet extends Part {
     this.#water = water;
     this.#camera = camera;
     const look = options.material ?? { color: rgb(0x07130f), roughness: 0.05 };
-    this.#material = new Material({ ...look, shader: SWELL });
+    const ripples = options.ripples ?? null;
+    const texture = ripples?.texture ?? null;
+    this.#ripples = texture === null ? null : ripples;
+    this.#material =
+      texture === null
+        ? new Material({ ...look, shader: SWELL })
+        : new Material({ ...look, shader: RINGS, textures: { ripples: texture } });
     const given = options.geometry ?? null;
     const cell = options.cell ?? (water.waves.moves ? water.waves.length * 0.06 : Infinity);
     const wavy = Math.min(WAVY, MOST * cell);
@@ -158,14 +204,20 @@ export class Sheet extends Part {
   override draw(t: f64, _seconds: f64): void {
     const { waves, at, step, wide, deep } = this.#water;
     const eye = this.#camera.placeIn(this.#world).position;
-    // (Whole metres, which an `f32` has exactly to some thousand kilometres.)
-    const x = Math.round(eye.x);
-    const z = Math.round(eye.z);
+    const ripples = this.#ripples;
+    const middle = ripples !== null && ripples.lives ? ripples.middle : null;
+    // (The ripples stay where they were while time stands, and nobody sees them from far away.)
+    const rings =
+      middle !== null &&
+      Math.max(Math.abs(eye.x - middle.x), Math.abs(eye.z - middle.z)) < ripples!.size;
+    // (Whole metres, which an `f32` has exactly to some thousand kilometres; so it has the ripples' middle, by its cells.)
+    const x = rings ? middle!.x : Math.round(eye.x);
+    const z = rings ? middle!.z : Math.round(eye.z);
     const material = this.#material;
     const cell = this.#cell;
     material.setValue("wind", four(waves.wind));
     material.setValue("turns", four(waves.turnsAt(x, z, (1.0 - t) * step, this.#reach)));
-    material.setValue("spot", { x, y: z, z: 0.0, w: 0.0 });
+    material.setValue("spot", { x, y: z, z: rings ? 1.0 / ripples!.size : 0.0, w: 0.0 });
     const [w, d] = [this.#cut ? wide * 0.5 : Infinity, this.#cut ? deep * 0.5 : Infinity];
     material.setValue("ends", {
       x: Math.max(at.x - w - x, -NO_END),
