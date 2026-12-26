@@ -1,14 +1,153 @@
 // scene3d (internal): what is other for a fine model (velvet-fine) than for a plain geometry when it is drawn: which triangles, and
 // where its light is asked.
 
-import { Glance, Levels, Runs } from "./levels";
-import { FINE } from "./material";
+import { Pipeline } from "velvet-gpu";
+import { Choosing, Choosings, FineTables, PIECE_BYTES, prepareChoosing, Wanted } from "./choosing";
+import { within } from "./color";
+import { Glance, Levels, MOST_BYTES, Runs } from "./levels";
+import { DRAW, DrawList } from "./list";
+import { FINE, Look, shaderIn } from "./material";
+import { Memory } from "./memory";
+import { casterLook } from "./own";
+import { RendererOptions } from "./renderer";
+import { Seen } from "./seen";
 import { World } from "./world";
 
-/** What draws batch `b`: by its look, and that of a fine model by a shader of its own. */
-export function drawnLook(world: World, b: i32): i64 {
+/** As `FINE`, with it: the card chose the pieces, so a corner's number says which of the chosen it belongs to, and which it is there. */
+export const CHOSEN: i64 = FINE << 1;
+
+/** What draws batch `b`: by its look, and that of a fine model by a shader of its own. `card`: the card chooses. */
+export function drawnLook(world: World, b: i32, card: bool): i64 {
   const fine = (world.geometries.items[world.batches.geometry[b]]?.levels ?? null) !== null;
-  return world.batches.look[b] | (fine ? FINE : 0);
+  return world.batches.look[b] | (fine ? FINE : 0) | (card ? CHOSEN : 0);
+}
+
+/** For how many pieces a pass has room on the card; 0: the processor chooses. */
+export function piecesFor(options: RendererOptions): i64 {
+  const bytes =
+    (options.fineOnCard ?? true)
+      ? within(options.fineMemory ?? 100e6, 0.0, MOST_BYTES as f64)
+      : 0.0;
+  return (bytes / (PIECE_BYTES as f64)) as i64;
+}
+
+/** What the objects of `world` are drawn with, and what their shadows are. `card`: where it can, the card chooses. */
+export function looksOf(world: World, card: bool): { looks: Set<i64>; casters: Set<i64> } {
+  const [looks, casters] = [new Set<i64>(), new Set<i64>()];
+  for (const b of world.batches.order) {
+    const look = world.batches.look[b];
+    const chosen = card && forCard(world, b);
+    // (Also as the processor chooses it: a draw call may go from one way to the other, and back.)
+    looks.add(drawnLook(world, b, false));
+    looks.add(drawnLook(world, b, chosen));
+    if (world.hasShadows && (look & Look.Blend) === 0) {
+      casters.add(casterLook(look));
+      casters.add(casterLook(look) | (chosen ? CHOSEN : 0));
+    }
+  }
+  return { looks, casters };
+}
+
+/** Has made beside the thread what the card chooses with, if one of `looks` needs it. */
+export function prepareFine(looks: Set<i64>): Promise<Pipeline>[] {
+  return [...looks].some((l) => (l & CHOSEN) !== 0) ? prepareChoosing() : [];
+}
+
+/** Has the card choose, before the pass, for the `count` objects of batch `b` from `first` on in `seen`. */
+export function cardChooses(
+  world: World,
+  b: i32,
+  chosen: Choosing,
+  memory: Memory,
+  seen: Seen,
+  first: i32,
+  count: i32,
+  by: Glance,
+): void {
+  const { objects, epoch } = memory;
+  chosen.run(objects, epoch, seen, first as i64, count as i64, reachOf(world, b), by);
+}
+
+/** What the card is to choose in the pass that is planned; the list stays, so that filling it again takes no memory. */
+const wanted: Wanted[] = [];
+
+/**
+ * Parts the room for `limit` pieces among the kinds of draw call in `list` for which the card can choose. Not what is seen through,
+ * whose order counts, and not what is too large for one of its buffers.
+ */
+export function planFine(
+  world: World,
+  list: DrawList,
+  into: Choosings,
+  device: i32,
+  limit: i64,
+): void {
+  into.begin();
+  if (limit === 0) {
+    return;
+  }
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < list.solid * DRAW; i += DRAW) {
+    const [b, count] = [list.draws[i], list.draws[i + 2] as i64];
+    const geometry = world.geometries.items[world.batches.geometry[b]];
+    const levels = geometry?.levels ?? null;
+    if (geometry === null || levels === null || !levels.fitCard(count)) {
+      continue;
+    }
+    const tables = levels.tables(geometry.packed, device);
+    if (tables === null) {
+      continue;
+    }
+    const [least, most] = [levels.least(count), levels.most(count)];
+    if (n === (wanted.length as i64)) {
+      wanted.push({ b, count, tables, least, most });
+    }
+    const w = wanted[n];
+    w.b = b;
+    w.count = count;
+    w.tables = tables;
+    w.least = least;
+    w.most = most;
+    n += 1;
+  }
+  into.share(wanted, n, limit);
+  // (What is disposed goes, also if this list is never filled again.)
+  for (let i: i64 = 0; i < n; i++) {
+    wanted[i].tables = null;
+  }
+}
+
+/** Whether the card can choose for an object of batch `b`: for what is made before the first picture. */
+function forCard(world: World, b: i32): bool {
+  const levels = world.geometries.items[world.batches.geometry[b]]?.levels ?? null;
+  return levels !== null && (world.batches.look[b] & Look.Blend) === 0 && levels.fitCard(1);
+}
+
+/** The name of the shaders' part `scene3d/frame` for these. */
+export const FRAME_CHOSEN = "scene3d/frame of the chosen";
+
+/** A shader's `text` for what the card chose: its list of the chosen lies where else the objects' numbers are. */
+export function asChosen(look: i64, text: string): string {
+  if ((look & CHOSEN) === 0) {
+    return text;
+  }
+  return text
+    .replaceAll('"scene3d/frame"', `"${FRAME_CHOSEN}"`)
+    .replaceAll("seen: array<f32>", "seen: array<vec4u>")
+    .replaceAll("u32(seen[i])", "seen[v >> 8u].x")
+    .replaceAll("vertices[v]", "vertices[seen[v >> 8u].y + (v & 255u)]");
+}
+
+/** How far the materials of batch `b` may move corners: the farthest of all in the world, as one batch may have several. */
+export function reachOf(world: World, b: i32): f64 {
+  if (shaderIn(world.batches.look[b]) === 0) {
+    return 0.0;
+  }
+  let most = 0.0;
+  for (let m: i64 = 0; m < (world.materials.items.length as i64); m++) {
+    most = Math.max(most, world.materials.items[m]?.reach ?? 0.0);
+  }
+  return most;
 }
 
 /** Fills `runs` with what `by` sees of the `count` objects that stand at `first` in `seen`: each has pieces of its own. */

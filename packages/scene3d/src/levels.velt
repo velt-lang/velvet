@@ -1,6 +1,9 @@
 // scene3d (internal): `Levels`, a fine model's pieces (velvet-fine) as a geometry has them, and which of them a picture shows.
 
+import { f32x4 } from "velt/simd";
 import { FineModel } from "velvet-fine";
+import { lacksMemory, Refusal } from "./card_memory";
+import { FineTables, MOST_CHOSEN } from "./choosing";
 import { Frustum, Mat4, Vec3, ZERO } from "velvet-math";
 
 /** From where, and how well, pieces are looked at: by a camera, or by a light for its shadow map. */
@@ -80,6 +83,10 @@ export class Runs {
   }
 }
 
+/** What fits into one binding of every GPU. */
+export const MOST_BYTES: i64 = 1 << 27;
+/** Pieces of all objects that one choice may go through: a dispatch that takes a second may cost the device on Windows. */
+const MOST_PAIRS: i64 = 1 << 27;
 /** Numbers of a ball in the lists. */
 const BALL: i64 = 4;
 
@@ -92,6 +99,16 @@ export class Levels {
   readonly #made: i32[] = [];
   readonly #group: i32[] = [];
   readonly #around: f32[] = [];
+  /** By piece: how many corners; and all triangles, by their piece's own corners. */
+  readonly #corners: i32[] = [];
+  readonly #triangles: u32[] = [];
+  readonly #own: u32[] = [];
+  #tables: FineTables | null = null;
+  /** Its own: other models may be smaller. */
+  readonly #refusal: Refusal = new Refusal();
+  /** Pieces that go into no group, and those of the source itself. */
+  #tops: i64 = 0;
+  #sources: i64 = 0;
   /** By group: the ball around all that it is made of, and how far what comes of it may be from the source. */
   readonly #balls: f32[] = [];
   readonly #errors: f32[] = [];
@@ -103,6 +120,16 @@ export class Levels {
     for (const p of model.pieces) {
       for (const c of p.triangles) {
         indices.push(p.corners[c]);
+      }
+      const t = p.triangles;
+      for (let i: i64 = 0; i < (t.length as i64); i += 3) {
+        this.#triangles.push((t[i] as u32) | ((t[i + 1] as u32) << 8) | ((t[i + 2] as u32) << 16));
+      }
+      this.#tops += p.group < 0 ? 1 : 0;
+      this.#sources += p.made < 0 ? 1 : 0;
+      this.#corners.push(p.corners.length as i32);
+      for (const c of p.corners) {
+        this.#own.push(c);
       }
       this.#from.push(indices.length as i32);
       this.#made.push(p.made as i32);
@@ -129,6 +156,102 @@ export class Levels {
       }
     }
     return out;
+  }
+
+  get groups(): i64 {
+    return this.#errors.length as i64;
+  }
+
+  /** On the card of this `device`; made when it is first asked for. `packed`: the source's corners, as shaders read them. */
+  tables(packed: readonly u32[], device: i32): FineTables | null {
+    const have = this.#tables;
+    if (have !== null && have.device === device) {
+      return have;
+    }
+    this.dispose();
+    if (this.#refusal.holds) {
+      return null;
+    }
+    try {
+      this.#tables = new FineTables(this, packed, device);
+    } catch (e) {
+      if (!lacksMemory(e)) {
+        throw e;
+      }
+      this.#refusal.note();
+    }
+    return this.#tables;
+  }
+
+  /** Whether what the card needs to choose for `count` objects fits into its buffers, and at least their coarsest pieces do. */
+  fitCard(count: i64): bool {
+    const [pieces, groups] = [this.#made.length as i64, this.groups + 1];
+    return (this.#own.length as i64) <= MOST_BYTES / 32 &&
+      count * groups <= MOST_BYTES / 4 &&
+      count * pieces <= MOST_PAIRS &&
+      count * this.#tops <= MOST_CHOSEN;
+  }
+
+  /** How many pieces go into nothing coarser: as many as `count` objects show at the least; and about as many as they show at most. */
+  least(count: i64): i64 {
+    return count * this.#tops;
+  }
+
+  most(count: i64): i64 {
+    const n = count * (this.#sources > this.#tops ? this.#sources : this.#tops);
+    return n < MOST_CHOSEN ? n : MOST_CHOSEN;
+  }
+
+  /** Gives back what it has on the card. */
+  dispose(): void {
+    this.#tables?.dispose();
+    this.#tables = null;
+  }
+
+  /** The numbers of the source's corners that each piece's own are, one piece after another. */
+  get own(): readonly u32[] {
+    return this.#own;
+  }
+
+  /** The groups as the card reads them (choosing_shader.velt `Group`). */
+  groupTable(): u32[] {
+    const out: u32[] = [];
+    for (let g: i64 = 0; g < this.groups; g++) {
+      for (let k = g * BALL; k < (g + 1) * BALL; k++) {
+        out.push(bits(this.#balls[k]));
+      }
+      out.push(bits(this.#errors[g]), 0, 0, 0);
+    }
+    return out;
+  }
+
+  /** The pieces (`Piece` there): each has corners of its own, one piece's after another's. */
+  pieceTable(): u32[] {
+    const out: u32[] = [];
+    let corners: i64 = 0;
+    for (let i: i64 = 0; i < (this.#made.length as i64); i++) {
+      for (let k = i * BALL; k < (i + 1) * BALL; k++) {
+        out.push(bits(this.#around[k]));
+      }
+      const [from, end] = [this.#from[i], this.#from[i + 1]];
+      out.push(
+        this.#made[i] as u32,
+        this.#group[i] as u32,
+        corners as u32,
+        (from / 3) as u32,
+        ((end - from) / 3) as u32,
+        0,
+        0,
+        0,
+      );
+      corners += this.#corners[i] as i64;
+    }
+    return out;
+  }
+
+  /** The triangles: a piece's own corners, 8 bits each. */
+  triangleTable(): readonly u32[] {
+    return this.#triangles;
   }
 
   /**
@@ -188,4 +311,8 @@ function longest(m: Mat4): f64 {
     c + Math.abs(bc) + Math.abs(ca),
   );
   return Math.sqrt(most);
+}
+
+function bits(x: f32): u32 {
+  return f32x4.splat(x).asU32x4().lane(0);
 }
