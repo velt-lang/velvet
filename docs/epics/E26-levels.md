@@ -438,6 +438,12 @@ Games are saved with it, so these words stay what they are:
   use: one dragged 6 ms, with another value 14; another place in the group itself, so in all: 69.
 - **Held by a test:** after each of 1,000 changes by chance the same world and mistakes as a level made anew. From step 5
   on what a player did stays, by the book, unless the file changes just that value.
+- **A level of cells is followed as well:** `followPlan(…)` and its `world(game, { ground, cell })`, `level.step()` in each picture. Cell by
+  cell the newest text is held against what is there: one in which nothing is other stays as it is, object by object; one with
+  anything other goes and comes anew within the budget, and with it what stands on land that is other. A clearing or a moved tree is one
+  cell or two, another seed is all of them. What has become of things stays by `keep`. There is no `put` for it yet: a thing that is
+  dragged is dragged in a level that is opened whole. Held by a test: 240 changes by chance to four levels while somebody walks and half
+  of the work is under way, each time the same as a level made anew.
 - A file that can't be read (saved half) changes nothing, and `level.trouble` says why. A changed kind is code, and `velt dev`'s (E23).
 - **For the editor** (E23, step 5): while one drags, `level.put(id, json)` with all that the line says, in each picture; on letting go
   `LevelFile.set` and `write`, which leave all else to the letter, and the file is saved. Beside a text: `level.change(file, text)` at
