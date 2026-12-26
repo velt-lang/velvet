@@ -40,7 +40,7 @@ So the processor alone takes 10 ms for the first picture. What was over that was
 
 It isn't shadow maps: this city draws none in its first picture.
 
-The 50 ms while the people are read may be the three pipelines of `generateMips`: one of them took 11 to 25 ms of the longest wait there on Linux's software card. The bench says for each long wait how many pipelines were made in it.
+The 50 ms while the people are read were not the three pipelines of `generateMips`, as was thought first: without them it is the same on the Mac. (On a machine that has kept no shaders they may count, as the six do.)
 
 ## The plan
 
@@ -50,7 +50,7 @@ Each by itself. The first two need no figure: a pipeline that is made while the 
    picture with it waits, as before. The city's first picture waits for no pipeline now: 60 to 70 ms less on Linux's software card.
 2. **Built.** `readyMips` makes the shader of `generateMips` for a format beside the thread; reading a glTF file waits for it before its first image, and the city before it paints its own.
 3. **Dropped.** `prepare` could put the shaders' texts together with a turn between, and send what is seen in pieces, by the measure that images have (`turnFor`). But all 25 MB with everything else of the processor's part take 22 ms on
-   the Mac, and the texts 18.
+   the Mac, and while the shaders are made the curtain stands no longer than from one of its beats to the next.
 4. **Built.** `gpuDone`, beside `waitForGpu`: resolves when the card has done all that it was given, and leaves the thread to others. `raise` uses it, so the curtain is drawn meanwhile.
 
 The first picture stays the same to the last bit, and who doesn't call `prepare` sees nothing of it. The tests count without a card what is told between two turns: no pipeline, and no more bytes than a piece has.
