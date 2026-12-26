@@ -314,6 +314,9 @@ type FileProblem = { readonly start: Position; readonly end: Position; /* kind, 
 - **`null`**: the text on the disk. Settled when it is put: an open document without changes is that text, and it is moved along from there. One
   with changes that aren't saved shows nothing of it.
 - A place beyond a line's end, or the text's, is at that end and is no fault: the file may be another by now.
+- What a change took away is there again when an undo brings back the text that it was said of, without waiting for who said it.
+- Others write an open file: a list of the text on the disk that came after the file was last looked at is of the new text already, and is placed
+  in that. An older one moves along.
 - They hang on the document and not on an editor. So a file in two editors has them once, one in a hidden tab keeps its places, and one that is
   closed has them still, where they are by then; but not when its changes were thrown away.
 
