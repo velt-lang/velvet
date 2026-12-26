@@ -52,4 +52,5 @@ void vui_test_accent(int32_t rgb) { play(&accent, rgb); }
 
 int32_t vui_main_modifier(void) { return 2; } // Control
 int32_t vui_draws_title_buttons(void) { return 0; }
+void vui_window_title_buttons(vui_window *w, double room[3]) { (void)w, room[0] = room[1] = room[2] = 0; }
 int32_t vui_window_has_title_bar(vui_window *w) { return w->title_bar != 2 && w->on->has_bar(w); }

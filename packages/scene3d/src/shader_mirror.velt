@@ -1,0 +1,118 @@
+// scene3d (internal): the shaders of flat mirrors.
+
+import { Shader } from "./own";
+
+/** Half as large: the mean of 16 pixels around each, those in the middle counting most, so that nothing small flickers. */
+export const REFLECTION_HALF = `
+@group(0) @binding(0) var larger: texture_2d<f32>;
+@group(0) @binding(1) var smoothly: sampler;
+@group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(into);
+  if (id.x >= size.x || id.y >= size.y) {
+    return;
+  }
+  let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
+  let d = 0.75 / vec2f(textureDimensions(larger));
+  let sum = textureSampleLevel(larger, smoothly, uv + vec2f(-d.x, -d.y), 0.0) + textureSampleLevel(larger, smoothly, uv + vec2f(d.x, -d.y), 0.0) +
+    textureSampleLevel(larger, smoothly, uv + vec2f(-d.x, d.y), 0.0) + textureSampleLevel(larger, smoothly, uv + d, 0.0);
+  textureStore(into, id.xy, sum * 0.25);
+}`;
+
+/**
+ * `Kind.Cut`: a pixel of what is behind the mirror isn't there. What lies in it, as the bottom of a box on a floor, is, or
+ * there would be a hole at its foot; and as rounding would decide that, it begins a millimetre behind the mirror. `kept` has
+ * a bit for each sample: at an edge a pixel's middle may be behind the mirror while a part of it isn't.
+ */
+export function cutPart(samples: i32): string {
+  const before = "  let before = dot(view.lens[1].xyz, in.at) + view.lens[1].w + 0.001;";
+  if (samples === 1) {
+    return `
+${before}
+  let kept = select(0u, 1u, before >= 0.0);
+  if (kept == 0u) {
+    discard;
+  }`;
+  }
+  // (Where the four are in a pixel is the same on each card.)
+  return `
+${before}
+  let slope = vec2f(dpdx(before), dpdy(before)) / 16.0;
+  let four = vec4f(dot(slope, vec2f(-2.0, -6.0)), dot(slope, vec2f(6.0, -2.0)), dot(slope, vec2f(-6.0, 2.0)), dot(slope, vec2f(2.0, 6.0)));
+  let kept = dot(select(vec4u(0u), vec4u(1u, 2u, 4u, 8u), four + before >= vec4f(0.0)), vec4u(1u));
+  if (kept == 0u) {
+    discard;
+  }`;
+}
+
+/** What is sent back off a surface along the eye's ray: by the sky, but where a mirror that it wears has something. */
+export function sentTo(worn: bool): string {
+  const sky =
+    "(view.tints * textureSampleLevel(mirrored, smoothly, reflect(-v, n), roughness * view.levels)).rgb";
+  return worn ? `glass_over(${sky}, glass_seen(at, v, n, flat_n, roughness))` : sky;
+}
+
+/**
+ * What a surface that wears a mirror reads of it (after `scene3d/around`). Its picture is `glass`, at `binding` of group 0:
+ * nobody but `glass_at` reads it, and its number is written nowhere else. With all its own images and four of the app's
+ * such a surface reads 15 textures, of the 16 that every card has.
+ */
+export function glassPart(binding: i64): string {
+  return `
+@group(0) @binding(${binding}) var glass: texture_2d<f32>;
+// How far away things are that the mirror shows; \`fs\` says it.
+var<private> glass_far: f32;
+// What the mirror's picture has at a place of the world that the eye sees there turned over; \`wide\`: over so many metres.
+// Times how much there is (a).
+fn glass_at(image: vec3f, wide: f32) -> vec4f {
+  let to = view.to_clip * vec4f(image, 1.0);
+  let size = vec2f(textureDimensions(glass));
+  // It is upside down, as is the picture's own y: so they are the same.
+  let uv = to.xy / max(to.w, 1e-6) * 0.5 + 0.5;
+  let tall = length(vec3f(view.to_clip[0].y, view.to_clip[1].y, view.to_clip[2].y));
+  let pixel = max(to.w, 1e-6) * 2.0 / (tall * size.y);
+  return textureSampleLevel(glass, smoothly, uv, max(log2(wide / pixel), 0.0));
+}
+// The light that comes to \`at\` along \`way\`, off a flat surface that faces \`n\`.
+fn glass_along(at: vec3f, n: vec3f, way: vec3f, wide: f32) -> vec4f {
+  // Nothing comes from below it: such a way is thrown up again.
+  let up = way - n * (2.0 * min(dot(way, n), 0.0));
+  let to = up * glass_far;
+  return glass_at(at + to - n * (2.0 * dot(to, n)), wide);
+}
+fn glass_over(sky: vec3f, seen: vec4f) -> vec3f {
+  return sky * (1.0 - seen.a) + seen.rgb;
+}
+// What a surface as rough as this sends to the eye of what the mirror shows. \`n\`: with its bumps; \`flat_n\`: the mirror's own.
+fn glass_seen(at: vec3f, v: vec3f, n: vec3f, flat_n: vec3f, roughness: f32) -> vec4f {
+  let a = squared(roughness);
+  if (a < 0.004) {
+    return glass_along(at, flat_n, reflect(-v, n), 0.0);
+  }
+  // Eight of the tiny mirrors that a rough surface is made of, at places that stay with the surface: so nothing crawls and
+  // there is no grain; what lies between them the smaller images fill in.
+  let x = across(n);
+  let y = cross(n, x);
+  var sum = vec4f(0.0);
+  for (var i = 0; i < 8; i++) {
+    let p = (f32(i) + 0.5) / 8.0;
+    let lean = a * sqrt(p / (1.0 - p));
+    let turn = f32(i) * 2.3999632;
+    let m = normalize(n + (x * cos(turn) + y * sin(turn)) * lean);
+    sum += glass_along(at, flat_n, reflect(-v, m), 1.2 * a * glass_far);
+  }
+  return sum / 8.0;
+}
+`;
+}
+
+/** For a shader of the app's own, if it asks; `worn`: the surface wears a mirror. */
+export function reflectedPart(own: Shader, worn: bool): string {
+  return !own.reflects ? "" : `
+// What the flat mirror that the surface wears shows in a direction from there, as one that rough sees it: light, times how much
+// there is (a). 0 without a mirror, or when that isn't in the picture.
+fn reflected(p: Pixel, way: vec3f, roughness: f32) -> vec4f {
+  return ${worn ? "glass_along(p.position, p.normal, way, 1.7 * squared(roughness) * glass_far)" : "vec4f(0.0)"};
+}
+`;
+}

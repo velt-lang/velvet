@@ -1,0 +1,201 @@
+// scene3d (internal): `Mirrors`, what flat mirrors show, for one renderer.
+
+import { Format, gpuGeneration, submit, Texture, TextureUse } from "velvet-gpu";
+import { Plane } from "velvet-math";
+import { Camera } from "./camera";
+import { within } from "./color";
+import { placed } from "./flat";
+import { DRAW } from "./list";
+import { Look } from "./material";
+import { Mirror } from "./mirror";
+import { Glass, Reflection } from "./reflection";
+import { Reflections } from "./reflections";
+import { Shadows } from "./shadows";
+import { View } from "./view";
+import { World } from "./world";
+
+/** The longer side of a mirror's picture at the most: what each card can do. */
+const LARGEST = 8192.0;
+
+/** What was drawn for flat mirrors, and sent. */
+export type MirrorStats = {
+  pictures: i64;
+  draws: i64;
+  triangles: i64;
+  shadows: i64;
+  sent: i64;
+  /** Of `Stats.waiting`, those in mirrors. */
+  waiting: i64;
+};
+
+export function noMirrors(): MirrorStats {
+  return { pictures: 0, draws: 0, triangles: 0, shadows: 0, sent: 0, waiting: 0 };
+}
+
+/** What a picture took; `Stats` of the renderer has it. */
+type Took = {
+  readonly draws: i64;
+  readonly triangles: i64;
+  readonly shadows: i64;
+  readonly sent: i64;
+  readonly waiting: i64;
+};
+
+/** Draws a world, light as it is, as the mirror of `glass` shows it; `samples` null: as many as the renderer. */
+type Draws = (samples: i32 | null, world: World, camera: Camera, into: Texture, glass: Glass) => Took;
+
+/** What the mirrors worn in `world` show, and with how many samples; those of a renderer with `own`. */
+export function shownIn(world: World, own: i32): { world: World; samples: i32 }[] {
+  const all: { world: World; samples: i32 }[] = [];
+  const { order, look, images } = world.batches;
+  for (const b of order) {
+    const mirror =
+      (look[b] & Look.Glass) !== 0 ? world.materials.items[images[b]]?.mirror ?? null : null;
+    if (mirror !== null) {
+      const [shown, samples] = [mirror.world ?? world, mirror.samples ?? own];
+      if (!all.some((s) => s.world === shown && s.samples === samples)) {
+        all.push({ world: shown, samples });
+      }
+    }
+  }
+  return all;
+}
+
+/** Their pictures, kept as long as they are used. */
+export class Mirrors {
+  readonly #device: i32 = gpuGeneration();
+  readonly #draw: Draws;
+  readonly #reflections: Reflections = new Reflections();
+  /** Of the picture being made. */
+  readonly #shown: Reflection[] = [];
+  /** What one shows that isn't drawn. */
+  #blank: Texture | null = null;
+  /** Since it was last handed over. */
+  readonly #stats: MirrorStats = noMirrors();
+
+  constructor(draw: Draws) {
+    this.#draw = draw;
+  }
+
+  /** What it has went with a lost GPU. */
+  get lost(): bool {
+    return this.#device !== gpuGeneration();
+  }
+
+  /** A picture was made: gives `to` what was drawn for it. */
+  ended(to: MirrorStats): void {
+    const from = this.#stats;
+    [to.pictures, to.draws, to.triangles] = [from.pictures, from.draws, from.triangles];
+    [to.shadows, to.sent, to.waiting] = [from.shadows, from.sent, from.waiting];
+    [from.pictures, from.draws, from.triangles] = [0 as i64, 0 as i64, 0 as i64];
+    [from.shadows, from.sent, from.waiting] = [0 as i64, 0 as i64, 0 as i64];
+    this.#reflections.ended();
+  }
+
+  /** Draws what `mirror`, now in `plane`, shows to `camera`; `shadows`: the eye's; `worn`: for what wears it. Null: it isn't seen. */
+  show(
+    world: World,
+    camera: Camera,
+    mirror: Mirror,
+    plane: Plane,
+    shadows: Shadows | null,
+    worn: bool,
+    width: i32,
+    height: i32,
+  ): Reflection | null {
+    const shown = mirror.world ?? world;
+    // What wears it has its own world's sky, and that as rough as it is.
+    const bare = worn && shown === world;
+    if (!worn) {
+      this.#reflections.tidy();
+    }
+    const seen = this.#reflections.of(mirror, camera, bare);
+    if (!seen.stand(world, plane, width, height)) {
+      return null;
+    }
+    const part = within(mirror.size, 0.01, 4.0);
+    const most = Math.min(part, LARGEST / (Math.max(width, height) as f64));
+    const side = (n: i32): i32 => Math.max(1.0, Math.round((n as f64) * most)) as i32;
+    const picture = seen.fit(side(width), side(height));
+    if (seen.changed(shown)) {
+      const given = mirror.ownShadows || shown !== world ? null : shadows;
+      const took = this.#draw(mirror.samples, shown, seen.camera, picture.whole, {
+        plane: seen.begin,
+        mirror,
+        bare,
+        shadows: given,
+      });
+      const m = this.#stats;
+      m.pictures += 1;
+      m.draws += took.draws;
+      m.triangles += took.triangles;
+      m.shadows += took.shadows;
+      m.sent += took.sent;
+      m.waiting += took.waiting;
+      picture.shrink();
+      submit();
+      seen.drawn(shown, took.waiting === 0 && !(given?.lacks ?? false));
+    }
+    return seen;
+  }
+
+  /** Draws what the mirrors show that are worn by something in the picture. */
+  showAll(world: World, camera: Camera, view: View, width: i32, height: i32): void {
+    this.#shown.length = 0;
+    const [batches, { draws, seen }] = [world.batches, view.list];
+    for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
+      const [b, first] = [draws[i], draws[i + 1]];
+      if ((batches.look[b] & Look.Glass) === 0) {
+        continue;
+      }
+      const mirror = world.materials.items[batches.images[b]]?.mirror ?? null;
+      if (mirror === null || this.#of(mirror) !== null) {
+        continue;
+      }
+      const flat = world.geometries.items[batches.geometry[b]]?.flat() ?? null;
+      const told = mirror.plane;
+      if (told === null && flat === null) {
+        throw new Error("scene3d: a mirror on what isn't flat needs its `position` and `normal`");
+      }
+      const object = world.objectAt(seen[first] as i32);
+      const plane = told ?? (flat === null ? null : placed(flat, world.matrix(object)));
+      if (plane === null) {
+        continue;
+      }
+      const shadows = view.shadows;
+      const r = this.show(world, camera, mirror, plane, shadows, true, width, height);
+      if (r !== null) {
+        this.#shown.push(r);
+      }
+    }
+  }
+
+  /** (No closure: this is done for each picture.) */
+  #of(mirror: Mirror): Reflection | null {
+    for (const r of this.#shown) {
+      if (r.mirror === mirror) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /** What a surface that wears `mirror` shows: nothing if that isn't drawn, as in a mirror's picture, where none is. */
+  shownBy(mirror: Mirror): Texture {
+    const seen = this.#of(mirror)?.texture ?? null;
+    if (seen !== null) {
+      return seen;
+    }
+    const blank = this.#blank ?? Texture.create(1, 1, Format.Rgba16f, TextureUse.Sampled);
+    this.#blank = blank;
+    return blank;
+  }
+
+  /** Frees its pictures; they are made again when needed. */
+  dispose(): void {
+    this.#reflections.dispose();
+    this.#shown.length = 0;
+    this.#blank?.dispose();
+    this.#blank = null;
+  }
+}

@@ -1,0 +1,261 @@
+// levels (internal): `Scan`, which finds where the values of a JSON text begin and end, and checks no more of them than that.
+
+import { utf8Decode, utf8Encode } from "velt/encoding";
+
+const NEWLINE: u8 = 10;
+const QUOTE: u8 = 34;
+const COMMA: u8 = 44;
+const COLON: u8 = 58;
+const BACKSLASH: u8 = 92;
+const [OPEN_LIST, CLOSE_LIST]: [u8, u8] = [91, 93];
+const [OPEN_OBJECT, CLOSE_OBJECT]: [u8, u8] = [123, 125];
+
+/** How deep lists and objects may stand in each other. */
+const DEEPEST: i64 = 64;
+
+function isSpace(c: u8): bool {
+  return c === 32 || c === NEWLINE || c === 13 || c === 9;
+}
+
+/** One member of an object: where its name begins, and its value from `from` up to `to`. */
+export type Member = {
+  readonly key: string;
+  readonly start: i64;
+  readonly from: i64;
+  readonly to: i64;
+};
+
+/** Goes through a text. It works on bytes: a place in a text with an umlaut would be counted from its start each time. */
+export class Scan {
+  readonly bytes: readonly u8[];
+  at: i64 = 0;
+  /** The line of `at`, from 1 on. */
+  line: i64 = 1;
+  /** Why it couldn't go on. */
+  fault: string = "";
+
+  constructor(text: string) {
+    this.bytes = utf8Encode(text);
+  }
+
+  get ended(): bool {
+    return this.at >= this.bytes.length;
+  }
+
+  /** The byte here; 0 at the end, which no text of JSON has. */
+  get here(): u8 {
+    return this.at < this.bytes.length ? this.bytes[this.at] : 0;
+  }
+
+  /** The text from one place to another. Both must be beside a sign of JSON, never within a letter of several bytes. */
+  text(from: i64, to: i64): string {
+    return utf8Decode(this.bytes.slice(from, to));
+  }
+
+  space(): void {
+    while (this.at < this.bytes.length && isSpace(this.bytes[this.at])) {
+      this.#step();
+    }
+  }
+
+  /** Past `c` and the space before it; false when something else stands there. */
+  take(c: u8): bool {
+    this.space();
+    if (this.here !== c) {
+      const there = this.ended ? "the file ends" : `"${this.#sign()}" stands`;
+      return this.#fail(`${there} where "${String.fromCharCode(c as f64)}" was expected`);
+    }
+    this.at++;
+    return true;
+  }
+
+  /** Past the value that begins here. */
+  value(): bool {
+    const c = this.here;
+    if (c === QUOTE) {
+      return this.#string();
+    }
+    if (c === OPEN_LIST || c === OPEN_OBJECT) {
+      return this.#nested();
+    }
+    const from = this.at;
+    while (this.at < this.bytes.length && !this.#endsWord(this.bytes[this.at])) {
+      this.at++;
+    }
+    return this.at > from ||
+      this.#fail(
+        this.ended ? "the file ends too early" : `a value is missing before "${this.#sign()}"`,
+      );
+  }
+
+  /**
+   * Past the object that begins here, with its members put into `out`: also those before a fault. `value` goes past the value of a
+   * member, where that is more than `Scan.value`.
+   */
+  object(out: Member[], value: (scan: Scan, key: string) => bool): bool {
+    if (!this.take(OPEN_OBJECT)) {
+      return false;
+    }
+    this.space();
+    if (this.here === CLOSE_OBJECT) {
+      this.at++;
+      return true;
+    }
+    while (true) {
+      this.space();
+      const start = this.at;
+      if (this.here !== QUOTE) {
+        return this.#fail(
+          this.ended
+            ? "the file ends too early"
+            : `"${this.#sign()}" stands where a name in quotes was expected`,
+        );
+      }
+      if (!this.#string()) {
+        return false;
+      }
+      const key = this.#name(start);
+      if (key == null || !this.take(COLON)) {
+        return false;
+      }
+      this.space();
+      const from = this.at;
+      if (!value(this, key)) {
+        return false;
+      }
+      out.push({ key, start, from, to: this.at });
+      this.space();
+      if (this.here !== COMMA) {
+        return this.take(CLOSE_OBJECT);
+      }
+      this.at++;
+    }
+  }
+
+  /**
+   * From a thing that begins at `start` and can't be read, to where it is likely to end: before the next line that begins as another
+   * thing does, or ends the list.
+   */
+  skipBroken(start: i64, line: i64): void {
+    [this.at, this.line] = [start, line];
+    while (!this.ended) {
+      const newline = this.here === NEWLINE;
+      this.#step();
+      if (newline) {
+        const [at, before] = [this.at, this.line];
+        this.space();
+        if (this.here === OPEN_OBJECT || this.here === CLOSE_LIST) {
+          [this.at, this.line] = [at, before];
+          break;
+        }
+      }
+    }
+    // Back over the space, and over the comma that belongs between the two.
+    this.#back(start);
+    if (this.bytes[this.at - 1] === COMMA) {
+      this.at--;
+      this.#back(start);
+    }
+  }
+
+  #back(start: i64): void {
+    while (this.at > start + 1 && isSpace(this.bytes[this.at - 1])) {
+      this.at--;
+      this.line -= this.bytes[this.at] === NEWLINE ? 1 : 0;
+    }
+  }
+
+  #step(): void {
+    this.line += this.bytes[this.at] === NEWLINE ? 1 : 0;
+    this.at++;
+  }
+
+  #endsWord(c: u8): bool {
+    return isSpace(c) ||
+      c === COMMA ||
+      c === COLON ||
+      c === QUOTE ||
+      c === OPEN_LIST ||
+      c === CLOSE_LIST ||
+      c === OPEN_OBJECT ||
+      c === CLOSE_OBJECT;
+  }
+
+  #string(): bool {
+    this.at++;
+    while (this.at < this.bytes.length) {
+      const c = this.bytes[this.at];
+      if (c === QUOTE) {
+        this.at++;
+        return true;
+      }
+      if (c < 32) {
+        break;
+      }
+      this.at += c === BACKSLASH ? 2 : 1;
+    }
+    this.at = this.ended ? this.bytes.length : this.at;
+    return this.#fail("a text in quotes doesn't end on its line");
+  }
+
+  /** The name that stands in quotes from `start` to here; null when it is none. */
+  #name(start: i64): string | null {
+    // Nearly every name is as it is written, and to parse it would take as long as all the rest of a line.
+    let plain = true;
+    for (let i = start; i < this.at; i++) {
+      plain = plain && this.bytes[i] !== BACKSLASH;
+    }
+    if (plain) {
+      return this.text(start + 1, this.at - 1);
+    }
+    try {
+      return JSON.parse<string>(this.text(start, this.at));
+    } catch (_) {
+      const _ = this.#fail(`${this.text(start, this.at)} is no name`);
+      return null;
+    }
+  }
+
+  #nested(): bool {
+    // What each of the lists and objects that are open here has to end with.
+    const open: u8[] = [];
+    while (this.at < this.bytes.length) {
+      const c = this.bytes[this.at];
+      if (c === QUOTE) {
+        if (!this.#string()) {
+          return false;
+        }
+        continue;
+      }
+      if (c === OPEN_LIST || c === OPEN_OBJECT) {
+        if (open.length === DEEPEST) {
+          return this.#fail(`lists and objects stand in each other more than ${DEEPEST} deep`);
+        }
+        open.push(c === OPEN_LIST ? CLOSE_LIST : CLOSE_OBJECT);
+      } else if (c === CLOSE_LIST || c === CLOSE_OBJECT) {
+        const wanted = open[open.length - 1];
+        if (c !== wanted) {
+          return this.#fail(
+            `"${this.#sign()}" stands where "${String.fromCharCode(wanted as f64)}" was expected`,
+          );
+        }
+        const _ = open.pop();
+      }
+      this.#step();
+      if (open.length === 0) {
+        return true;
+      }
+    }
+    return this.#fail(`"${String.fromCharCode(open[open.length - 1] as f64)}" is missing`);
+  }
+
+  /** What stands here, for a message: a letter of several bytes isn't cut apart. */
+  #sign(): string {
+    return this.here < 128 ? String.fromCharCode(this.here as f64) : "a letter";
+  }
+
+  #fail(why: string): bool {
+    this.fault = why;
+    return false;
+  }
+}

@@ -239,10 +239,22 @@ int32_t vui_window_has_title_bar(vui_window *w) {
 void vui_window_set_title_parts(vui_window *w, const double *buttons, const double *captions, int32_t count) {
   (void)w, (void)buttons, (void)captions, (void)count; // AppKit draws and minds its own
 }
-double vui_window_title_bar_height(vui_window *w) {
+void vui_window_title_buttons(vui_window *w, double room[3]) {
   @autoreleasepool {
-    // With no title bar AppKit still counts one, unseen.
-    BOOL none = [w->window standardWindowButton:NSWindowCloseButton].hidden;
-    return none ? 0 : NSHeight(w->view.bounds) - NSHeight(w->window.contentLayoutRect);
+    room[0] = room[1] = room[2] = 0;
+    NSWindow *window = w->window;
+    // The ordinary bar is above the content, and in full screen AppKit has the buttons in a window of its own.
+    if (!(window.styleMask & NSWindowStyleMaskFullSizeContentView) || w->full) return;
+    NSRect all = NSZeroRect;
+    NSWindowButton which[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+    for (int i = 0; i < 3; i++) {
+      NSButton *button = [window standardWindowButton:which[i]];
+      if (button && !button.hidden) all = NSUnionRect(all, [w->view convertRect:button.bounds fromView:button]);
+    }
+    if (NSIsEmptyRect(all)) return;
+    double wide = NSWidth(w->view.bounds);
+    if (NSMidX(all) < wide / 2) room[0] = NSMinX(all) + NSMaxX(all);
+    else room[1] = 2 * wide - NSMinX(all) - NSMaxX(all);
+    room[2] = NSHeight(w->view.bounds) - NSHeight(window.contentLayoutRect);
   }
 }
