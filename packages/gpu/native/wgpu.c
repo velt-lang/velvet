@@ -452,7 +452,7 @@ static int unsent(uint64_t bytes) {
 }
 void vgpu_send_written(void) {
   w.QueueSubmit(queue, 0, NULL);
-  unsent_bytes = 0;
+  unsent_bytes = 0; // that sent it
 }
 int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
 
