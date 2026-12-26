@@ -1,0 +1,357 @@
+// code: the card beside the letters: when it opens and goes, whose words are in it, and what a field in it does to the text.
+
+import { afterEach, describe, expect, it } from "velt/test";
+import { signal, Stage } from "velvet-core";
+import {
+  Answer,
+  Asked,
+  Card,
+  CodeDocument,
+  CodeEditor,
+  Editor,
+  EditorHost,
+  Extension,
+  InText,
+  switchOn,
+  troubles,
+} from "../src/lib";
+import { extensionLimits } from "../src/plug/health";
+import { Desk } from "./desk";
+import { DARK_PLUS, TYPESCRIPT } from "./packs";
+
+afterEach(() => {
+  [extensionLimits.named, extensionLimits.off] = [Infinity, Infinity];
+  for (const { id } of troubles.peek()) {
+    switchOn(id);
+  }
+});
+
+function pass(d: Desk, seconds: f64): void {
+  d.time[0] += seconds;
+  for (let i = 0; i < 6; i++) {
+    d.stage.frame();
+  }
+}
+
+/** The pointer goes to letter `column` of the row, and rests there. */
+function rest(d: Desk, row: f64, column: f64, seconds: f64 = 0.5): void {
+  const { x, y } = d.at(row, column);
+  d.stage.pointerMoved(x + 2.0, y, 0);
+  pass(d, seconds);
+}
+
+/** Says of each word that it is one. */
+class Dictionary {
+  readonly asked: Asked[] = [];
+  readonly answers: Answer<Card>[] = [];
+  waits: bool = false;
+  host: EditorHost | null = null;
+  readonly of: Extension;
+
+  constructor(id: string, more: (card: Card) => Card = (card) => card) {
+    this.of = {
+      id,
+      setup: (host) => {
+        this.host = host;
+        host.cards((asked, answer) => {
+          this.asked.push(asked);
+          const { text } = host;
+          let [from, to] = [asked.from, asked.from];
+          while (from > 0 && /\w/.test(text.slice(from - 1, from))) {
+            from -= 1;
+          }
+          while (/\w/.test(text.slice(to, to + 1))) {
+            to += 1;
+          }
+          if (this.waits) {
+            this.answers.push(answer);
+          } else if (to > from) {
+            answer([more({ from, to, parts: [{ text: `${id}: ${text.slice(from, to)}` }] })], false);
+          } else {
+            answer([], false);
+          }
+          return null;
+        });
+      },
+    };
+  }
+}
+
+/** The words in the card, one after the other; "": there is none. */
+function card(d: Desk): string {
+  return (d.editor.cards.shown.peek()?.all ?? [])
+    .map((s) => s.card.parts.map((p) => p.text).join(" "))
+    .join("|");
+}
+
+describe("a card", () => {
+  it("opens where the pointer rests, and goes when it leaves both the letters and the card", () => {
+    const words = new Dictionary("a");
+    const d = new Desk("some words\n\n\n\n\nlast", { extensions: [words.of] });
+    pass(d, 0.0);
+    rest(d, 0.0, 6.0, 0.2);
+    expect(card(d)).toBe("");
+    pass(d, 0.3);
+    expect(card(d)).toBe("a: words");
+    expect(words.asked.map((a) => `${a.from}-${a.to}`).join()).toBe("6-6");
+    expect(d.stage.heard().includes("a: words")).toBe(true);
+    // On another letter of the word it stays, and nobody is asked again.
+    rest(d, 0.0, 8.0, 1.0);
+    expect(card(d)).toBe("a: words");
+    // Behind the line's end there is no letter.
+    rest(d, 0.0, 14.0, 0.2);
+    expect(card(d)).toBe("a: words");
+    pass(d, 0.2);
+    expect(card(d)).toBe("");
+    pass(d, 1.0);
+    expect(words.asked.length).toBe(1);
+    // On its way to the card, and on that.
+    rest(d, 5.0, 1.0);
+    expect(card(d)).toBe("a: last");
+    const { cards } = d.editor;
+    const place = cards.shown.peek()?.place;
+    expect(place === undefined).toBe(false);
+    d.stage.pointerMoved((place?.x ?? 0.0) + 4.0, (place?.y ?? 0.0) - 8.0, 0);
+    pass(d, 1.0);
+    expect(card(d)).toBe("a: last");
+    d.stage.pointerMoved(390.0, 190.0, 0);
+    pass(d, 1.0);
+    expect(card(d)).toBe("");
+    d.stage.dispose();
+  });
+
+  it("has first what is wrong there, and then what each extension says, in their order", () => {
+    const [a, b] = [new Dictionary("a"), new Dictionary("b")];
+    a.waits = true;
+    const wrong: Extension = {
+      id: "wrong",
+      setup: (host) => host.problems((_, answer) => {
+        const said = { source: "velt", code: "E1" };
+        answer(
+          [
+            { from: 0, to: 10, kind: "warning", message: "all of it" },
+            { from: 5, to: 10, kind: "error", message: "no such word", ...said },
+          ],
+          false,
+        );
+        return null;
+      }),
+    };
+    const d = new Desk("some words", { extensions: [a.of, b.of, wrong] });
+    pass(d, 0.0);
+    d.editor.session.select(7, 7);
+    expect(d.hit("mod+k mod+i")).toBe(true);
+    pass(d, 0.0);
+    expect(card(d)).toBe("no such word (velt E1) all of it|b: words");
+    // Who is late comes in between, and its place in the window stays.
+    const place = d.editor.cards.shown.peek()?.place;
+    a.answers[0]([{ from: 5, to: 10, parts: [{ text: "a: late" }] }], false);
+    pass(d, 0.0);
+    expect(card(d)).toBe("no such word (velt E1) all of it|a: late|b: words");
+    expect(d.editor.cards.shown.peek()?.place === place).toBe(true);
+    // Opened by the key it doesn't mind the pointer.
+    rest(d, 5.0, 1.0, 2.0);
+    expect(card(d) === "").toBe(false);
+    d.stage.dispose();
+  });
+
+  it("goes with a letter, with scrolling and with Escape, which does nothing else then", () => {
+    const words = new Dictionary("a");
+    const d = new Desk("some words\n".repeat(100), { extensions: [words.of] });
+    pass(d, 0.0);
+    const open = (): void => {
+      expect(d.hit("mod+k mod+i")).toBe(true);
+      pass(d, 0.0);
+      expect(card(d)).toBe("a: words");
+    };
+    d.editor.session.select(5, 10);
+    open();
+    d.hit("escape");
+    expect(card(d)).toBe("");
+    expect(d.editor.session.selected).toBe("words");
+    d.editor.find("find");
+    d.stage.frame();
+    d.stage.frame();
+    d.editor.box?.focus({ focusVisible: false });
+    d.stage.frame();
+    open();
+    d.hit("escape");
+    expect(`${card(d)}${d.editor.finding.value}`).toBe("find");
+    open();
+    d.wheel(40.0);
+    expect(card(d)).toBe("");
+    d.wheel(-40.0);
+    open();
+    d.keys("'x");
+    expect(card(d)).toBe("");
+    // An answer for the text before that opens nothing.
+    words.waits = true;
+    d.editor.session.select(2, 2);
+    d.hit("mod+k mod+i");
+    pass(d, 0.0);
+    d.keys("'y");
+    words.answers[0]([{ from: 0, to: 4, parts: [{ text: "late" }] }], false);
+    pass(d, 0.0);
+    expect(card(d)).toBe("");
+    d.stage.dispose();
+  });
+
+  it("that isn't in the text is a fault, and one with nothing in it isn't shown", () => {
+    const odd: Extension = {
+      id: "odd",
+      setup: (host) => host.cards((_, answer) => {
+        answer([{ from: 0, to: 99, parts: [{ text: "?" }] }, { from: 0, to: 1, parts: [] }], false);
+        return null;
+      }),
+    };
+    const d = new Desk("some", { extensions: [odd] });
+    pass(d, 0.0);
+    for (let i = 0; i < 3; i++) {
+      d.hit("mod+k mod+i");
+      pass(d, 0.0);
+      expect(card(d)).toBe("");
+    }
+    expect(troubles.peek()[0]?.why.includes("isn't in the text")).toBe(true);
+    d.stage.dispose();
+  });
+
+  it("may have a field, which puts letters through a grip in one step while the card stays", () => {
+    let host: EditorHost | null = null;
+    const field = new Dictionary("a", (card) => ({
+      ...card,
+      view: () => (
+        <view
+          role="button"
+          label="Longer"
+          focusable
+          onPress={() => {
+            const grip = host?.grip(card.from, card.to);
+            for (const text of ["x", "xy", "longer"]) {
+              grip?.put(text);
+            }
+            grip?.done();
+          }}
+        />
+      ),
+    }));
+    const d = new Desk("some words", { extensions: [field.of] });
+    pass(d, 0.0);
+    host = field.host;
+    d.editor.session.select(7, 7);
+    d.hit("mod+k mod+i");
+    pass(d, 0.0);
+    // By the keyboard: into the card, to its button, and pressed.
+    expect(d.hit("tab tab enter")).toBe(true);
+    pass(d, 0.0);
+    expect(d.document.text).toBe("some longer");
+    expect(card(d)).toBe("a: words");
+    d.hit("escape");
+    expect(card(d)).toBe("");
+    expect(d.editor.view.focused).toBe(true);
+    expect(d.editor.session.undo()).toBe(true);
+    expect(d.document.text).toBe("some words");
+    d.stage.dispose();
+  });
+
+  it("goes on without a field that throws", () => {
+    const bad = new Dictionary("bad", (card) => ({
+      ...card,
+      view: () => {
+        throw new Error("no field");
+      },
+    }));
+    const d = new Desk("some words", { extensions: [bad.of] });
+    pass(d, 0.0);
+    for (let i = 0; i < 2; i++) {
+      d.hit("mod+k mod+i");
+      pass(d, 0.0);
+      expect(card(d)).toBe("bad: some");
+      expect(d.stage.heard().includes("This doesn't work")).toBe(true);
+      expect(troubles.peek().length).toBe(0);
+      d.hit("escape");
+    }
+    // The third time it is switched off, and its card goes with it.
+    d.hit("mod+k mod+i");
+    pass(d, 0.0);
+    expect(card(d)).toBe("");
+    expect(troubles.peek()[0]?.why.includes("no field")).toBe(true);
+    d.stage.dispose();
+  });
+
+  it("opens from a swatch that is pressed, or by the command, and nobody is asked", () => {
+    const words = new Dictionary("a");
+    const swatch: Extension = {
+      id: "swatch",
+      setup: (host) => host.places((_, answer) => {
+        const one: InText = {
+          id: "s",
+          from: 3,
+          to: 10,
+          side: "before",
+          color: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+          label: "A colour",
+          card: () => ({ from: 3, to: 10, parts: [{ text: "its field" }] }),
+        };
+        answer([one], false);
+        return null;
+      }),
+    };
+    const d = new Desk("a: #ff0000;", { extensions: [swatch, words.of] });
+    pass(d, 0.0);
+    d.press(0.0, 3.5);
+    d.lift(0.0, 3.5);
+    expect(card(d)).toBe("its field");
+    d.hit("escape");
+    d.editor.session.select(5, 5);
+    expect(d.editor.run("editor.action.placeOpen")).toBe(true);
+    expect(card(d)).toBe("its field");
+    expect(words.asked.length).toBe(0);
+    d.stage.dispose();
+  });
+});
+
+describe("what a letter is in", () => {
+  it("is known once its line has its colours, and who was asked for places before is asked again", () => {
+    const kinds: string[] = [];
+    let host: EditorHost | null = null;
+    const asks: Extension = {
+      id: "asks",
+      setup: (given) => {
+        host = given;
+        given.places((_, answer) => {
+          kinds.push([0, 10, 20].map((at) => given.kindAt(at as i64) ?? "?").join());
+          answer([], false);
+          return null;
+        });
+      },
+    };
+    const text = `const a = "text"; // and more\n`;
+    const document = new CodeDocument(text, { language: "typescript" });
+    let now: f64 = 0.0;
+    const with = signal<bool>(false);
+    const s = new Stage(600.0, 200.0, 1.0, () => (
+      <CodeEditor
+        document={document}
+        languages={with.value ? [TYPESCRIPT] : []}
+        theme={DARK_PLUS}
+        extensions={[asks]}
+      />
+    ));
+    s.clock = () => now;
+    const go = (seconds: f64): void => {
+      now += seconds;
+      for (let i = 0; i < 6; i++) {
+        s.frame();
+      }
+    };
+    go(0.0);
+    // Without a grammar nobody will ever know more.
+    expect(kinds.join("|")).toBe("other,other,other");
+    with.value = true;
+    go(1.0);
+    expect(host?.kindAt(0) ?? "").toBe("other");
+    expect(host?.kindAt(12) ?? "").toBe("string");
+    expect(host?.kindAt(22) ?? "").toBe("comment");
+    s.dispose();
+  });
+});

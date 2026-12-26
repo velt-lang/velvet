@@ -1,0 +1,363 @@
+// code: `Cards`, the one card that an editor may show: what is said of the letters under the pointer once that rests, or of those at
+// the caret when somebody asks. The editor's own word, a problem's, comes first, and then its extensions'.
+
+import { announce, Box, elements, Later, signal, Signal } from "velvet-core";
+import { Change, moved } from "../text/change";
+import { EditorView } from "../view/view";
+import { After } from "./after";
+import { Asked, Asks } from "./asks";
+import { Card, CardPart } from "./card";
+import { guarded } from "./health";
+import { Words } from "./problem-marks";
+import { Problems } from "./problems";
+import { Round } from "./round";
+
+/** The pointer rests so long (s), and has so long for its way from the letters to the card. */
+const REST: f64 = 0.4;
+const WAY: f64 = 0.3;
+/** So much of what stands in it is said when it is opened by a key. */
+const SAID: i64 = 300;
+
+/** What one says. */
+export class Said {
+  /** 0: the editor itself. */
+  readonly key: i64;
+  /** "": the editor's own. */
+  readonly id: string;
+  readonly card: Card;
+
+  constructor(key: i64, id: string, card: Card) {
+    [this.key, this.id, this.card] = [key, id, card];
+  }
+}
+
+/** The card that is shown. */
+export class Shown {
+  /** Where the letters were in the window when it opened: it stays there. */
+  readonly place: Box;
+  readonly byKey: bool;
+  readonly all: readonly Said[];
+  readonly from: i64;
+  readonly to: i64;
+
+  constructor(place: Box, byKey: bool, all: readonly Said[], from: i64, to: i64) {
+    [this.place, this.byKey, this.all] = [place, byKey, all];
+    [this.from, this.to] = [from, to];
+  }
+}
+
+class Teller {
+  readonly key: i64;
+  readonly id: string;
+
+  constructor(key: i64, id: string) {
+    [this.key, this.id] = [key, id];
+  }
+}
+
+export class Cards {
+  readonly shown: Signal<Shown | null> = signal<Shown | null>(null);
+  readonly #view: EditorView;
+  readonly #later: Later;
+  readonly #problems: Problems;
+  readonly #round: Round<Card>;
+  readonly #tells: After;
+  #tellers: readonly Teller[] = [];
+  #adds: i64 = 0;
+  /** The letter that the pointer is on; -1: on none. */
+  #at: i64 = -1;
+  /** What was asked last: about that place, and whether by the key. */
+  #asked: i64 = -1;
+  #byKey: bool = false;
+  #waits: i64 = 0;
+  #inside: bool = false;
+  /** How far the text was scrolled when it opened. */
+  #scrolled: f64 = 0.0;
+  /** Counts those that opened. */
+  serial: i64 = 0;
+  /** Gives it the keyboard, while it is there. */
+  enters: (() => void) | null = null;
+  /** Whether somebody puts letters through a grip just now. */
+  readonly #puts: () => bool;
+  readonly #stops: (() => void)[];
+
+  constructor(view: EditorView, later: Later, tells: After, problems: Problems, puts: () => bool) {
+    this.#view = view;
+    this.#later = later;
+    this.#problems = problems;
+    this.#tells = tells;
+    this.#puts = puts;
+    const { document } = view.session;
+    this.#round = new Round<Card>(
+      document,
+      tells,
+      later,
+      () => view.focused,
+      (key, asked, all, changes) => this.#take(key, asked, all, changes),
+    );
+    this.#stops = [
+      document.onChange((change) => this.#changed(change)),
+      view.onArranged(() => {
+        if (this.shown.peek() !== null && view.scrolled !== this.#scrolled) {
+          const _ = this.close();
+        }
+      }),
+    ];
+  }
+
+  end(): void {
+    const _ = this.close();
+    this.#round.end();
+    this.#tellers = [];
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  add(id: string, asks: Asks<Card>): () => void {
+    this.#adds += 1;
+    const teller = new Teller(this.#adds, id);
+    this.#tellers = [...this.#tellers, teller];
+    const stop = this.#round.add(id, teller.key, asks, false);
+    return () => {
+      stop();
+      this.#tellers = this.#tellers.filter((t) => t !== teller);
+    };
+  }
+
+  // — The pointer —
+
+  /** The pointer is at a point of the window, with no button down. */
+  hover(x: f64, y: f64): void {
+    const at = this.#letterAt(x, y);
+    if (at === this.#at) {
+      return;
+    }
+    this.#at = at;
+    const shown = this.shown.peek();
+    if (shown !== null && at >= shown.from && at < most(shown.to, shown.from + 1)) {
+      this.#stay();
+      return;
+    }
+    if (shown !== null) {
+      this.#leave();
+      return;
+    }
+    this.#wait(REST, () => {
+      if (this.#at >= 0) {
+        this.#ask(this.#at, false);
+      }
+    });
+  }
+
+  /** It is elsewhere, maybe on the card. */
+  left(): void {
+    this.#at = -1;
+    if (this.shown.peek() !== null) {
+      this.#leave();
+    } else {
+      this.#stop();
+    }
+  }
+
+  /** It is on the card, or left it. */
+  inside(on: bool): void {
+    if (this.shown.peek() === null) {
+      // (It went, and tells that the pointer left it.)
+      return;
+    }
+    this.#inside = on;
+    if (on) {
+      this.#stay();
+    } else {
+      this.#leave();
+    }
+  }
+
+  /** (One that was asked for by the key stays: the pointer has nothing to do with it.) */
+  #leave(): void {
+    if (this.shown.peek()?.byKey ?? false) {
+      return;
+    }
+    this.#wait(WAY, () => {
+      if (!this.#inside) {
+        const _ = this.close();
+      }
+    });
+  }
+
+  #stay(): void {
+    this.#later.cancel(this.#waits);
+    this.#waits = 0;
+  }
+
+  #wait(seconds: f64, then: () => void): void {
+    const later = this.#later;
+    later.cancel(this.#waits);
+    this.#waits = later.after(seconds, () => {
+      this.#waits = 0;
+      then();
+    });
+  }
+
+  /** The letter at a point; -1: there is none, as behind a line's end. */
+  #letterAt(x: f64, y: f64): i64 {
+    const p = this.#view.content;
+    if (p === null || !elements.alive(p)) {
+      return -1;
+    }
+    const [across, down] = elements.within(p.id, x, y);
+    return this.#view.letterAt(across, down);
+  }
+
+  // — Asking —
+
+  /** What is said of the letters at the caret, once they are in sight. */
+  ask(): void {
+    const _ = this.close();
+    const { version } = this.#view.session.document;
+    this.#view.reveal();
+    this.#tells.soon(() => {
+      if (version === this.#view.session.document.version) {
+        this.#ask(this.#view.session.cursors.first.head, true);
+      }
+    });
+  }
+
+  #ask(at: i64, byKey: bool): void {
+    [this.#asked, this.#byKey] = [at, byKey];
+    const words = this.#problems.marks.around(at);
+    if (words.length > 0) {
+      const parts = words.map((p): CardPart => ({ text: sentence(p.words) }));
+      // (Beside the smallest of them: another may go over half of the text.)
+      let { from, to } = words[0];
+      for (const p of words) {
+        [from, to] = p.to - p.from < to - from ? [p.from, p.to] : [from, to];
+      }
+      this.#show(new Said(0, "", { from, to, parts }));
+    }
+    if (!this.#round.empty) {
+      this.#round.ask(at, at);
+    }
+  }
+
+  /** Shows a card that nobody was asked for: that of a swatch that was pressed. */
+  open(id: string, card: Card): void {
+    const _ = this.close();
+    [this.#asked, this.#byKey] = [card.from, true];
+    this.#show(new Said(1, id, card));
+  }
+
+  #take(
+    key: i64,
+    asked: Asked | null,
+    all: readonly Card[],
+    changes: (readonly Change[]) | null,
+  ): void {
+    if (asked === null) {
+      const shown = this.shown.peek();
+      if (shown !== null && shown.all.some((s) => s.key === key)) {
+        const _ = this.close();
+      }
+      return;
+    }
+    const teller = this.#tellers.find((t) => t.key === key);
+    if (teller === undefined || asked.from !== this.#asked || changes === null || changes.length > 0) {
+      return;
+    }
+    const { length } = this.#view.session.document;
+    let wrong = false;
+    for (const card of all) {
+      if (card.from < 0 || card.to < card.from || card.to > length) {
+        wrong = true;
+      } else if (card.parts.length > 0 || card.view !== undefined) {
+        this.#show(new Said(key, teller.id, card));
+      }
+    }
+    const _ = guarded(teller.id, "cards", false, () => {
+      if (wrong) {
+        throw new Error("a card for a place that isn't in the text");
+      }
+    });
+  }
+
+  /** One more of them says something: what stands there already stays where it is. */
+  #show(said: Said): void {
+    const shown = this.shown.peek();
+    if (shown === null) {
+      const { from, to } = said.card;
+      const place = this.#view.boxOf(from, to);
+      if (place !== null) {
+        this.#scrolled = this.#view.scrolled;
+        this.serial += 1;
+        this.shown.value = new Shown(place, this.#byKey, [said], from, to);
+        if (this.#byKey) {
+          announce(wordsOf(said.card));
+        }
+      }
+      return;
+    }
+    const others = shown.all.filter((s) => s.key !== said.key || s.card === said.card);
+    const [from, to] = [least(shown.from, said.card.from), most(shown.to, said.card.to)];
+    const all = [...others, said].sort((a, b) => (a.key - b.key) as f64);
+    this.shown.value = new Shown(shown.place, shown.byKey, all, from, to);
+  }
+
+  /** It was opened by a key, and there is something in it to work with. */
+  get canEnter(): bool {
+    const shown = this.shown.peek();
+    return shown !== null && shown.byKey && shown.all.some((s) => s.card.view !== undefined);
+  }
+
+  // — Its end —
+
+  /** False: there is none. */
+  close(): bool {
+    this.#stop();
+    const was = this.shown.peek() !== null;
+    if (was) {
+      this.shown.value = null;
+    }
+    this.#inside = false;
+    return was;
+  }
+
+  /** Nobody is waited for any more. */
+  #stop(): void {
+    this.#stay();
+    this.#asked = -1;
+    this.#round.callOff();
+  }
+
+  /** The text is another: only a field in the card may do that, through its grip. */
+  #changed({ deltas }: Change): void {
+    const shown = this.shown.peek();
+    if (shown !== null && this.#puts() && shown.all.some((s) => s.card.view !== undefined)) {
+      // (Other letters in place of all of them are what it is about then.)
+      const [from, to] = [moved(shown.from, deltas, false), moved(shown.to, deltas, false)];
+      this.shown.value = new Shown(shown.place, shown.byKey, shown.all, from, most(from, to));
+      return;
+    }
+    const _ = this.close();
+  }
+}
+
+function least(a: i64, b: i64): i64 {
+  return a < b ? a : b;
+}
+
+function most(a: i64, b: i64): i64 {
+  return a > b ? a : b;
+}
+
+/** "it isn't there (velt E12)" */
+function sentence({ code, message, source }: Words): string {
+  const by = [source ?? "", code ?? ""].filter((s) => s !== "").join(" ");
+  return by === "" ? message : `${message} (${by})`;
+}
+
+/** What a reader says of it: its words, not its code. */
+function wordsOf(card: Card): string {
+  const all = card.parts.filter((p) => p.language === undefined).map((p) => p.text).join(". ");
+  return all.length > SAID ? `${all.slice(0, SAID as f64).trimEnd()}…` : all;
+}
