@@ -15,6 +15,7 @@ import {
   Sampler,
   Texture,
 } from "velvet-gpu";
+import { blurShader, copyShader, halveShader, NONE } from "./blurring";
 import { both, Clip } from "./clip";
 import { Canvas, Pool } from "./pool";
 
@@ -58,59 +59,6 @@ export function planBlur(part: Clip, sigma: f64): BlurPlan {
     sigma: Math.sqrt(Math.max(0.0, sigma * sigma / (step * step) - done)),
   };
 }
-
-const BLUR_SHADER = `
-struct How {
-  // The source's pixel under the target's corner, and how many of them a pixel of the target takes.
-  start: vec4f,
-  // The middles of the source's outermost pixels.
-  edges: vec4f,
-  // One pixel along the blur, and its width.
-  along: vec4f,
-  // How much of the target is drawn, and its size.
-  room: vec4f,
-}
-@group(0) @binding(0) var<uniform> how: How;
-@group(0) @binding(1) var image: texture_2d<f32>;
-@group(0) @binding(2) var filtering: sampler;
-struct V { @builtin(position) pos: vec4f, @location(0) at: vec2f }
-@vertex fn vs(@builtin(vertex_index) v: u32) -> V {
-  let p = vec2f(f32(v & 1u), f32(v >> 1u)) * how.room.xy;
-  let q = p / how.room.zw;
-  return V(vec4f(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0), how.start.xy + p * how.start.z);
-}
-fn look(at: vec2f) -> vec4f {
-  let q = clamp(at, how.edges.xy, how.edges.zw) / vec2f(textureDimensions(image));
-  return textureSampleLevel(image, filtering, q, 0.0);
-}
-@fragment fn halve(in: V) -> @location(0) vec4f {
-  let d = 0.75;
-  return 0.25 * (look(in.at + vec2f(-d, -d)) + look(in.at + vec2f(d, -d)) + look(in.at + vec2f(-d, d)) + look(in.at + vec2f(d, d)));
-}
-@fragment fn copy(in: V) -> @location(0) vec4f { return look(in.at); }
-@fragment fn blur(in: V) -> @location(0) vec4f {
-  let sigma = how.along.z;
-  if (sigma < ${NONE}) {
-    return look(in.at);
-  }
-  let by = -0.5 / (sigma * sigma);
-  let far = ceil(sigma * 3.0);
-  var sum = look(in.at);
-  var all = 1.0;
-  // Two pixels at a look, by looking between them.
-  for (var i = 1.0; i <= far; i += 2.0) {
-    let a = exp(by * i * i);
-    let b = exp(by * (i + 1.0) * (i + 1.0));
-    let at = how.along.xy * (i + b / (a + b));
-    sum += (a + b) * (look(in.at + at) + look(in.at - at));
-    all += 2.0 * (a + b);
-  }
-  return sum / all;
-}
-`;
-
-/** A blur of less can't be seen, and the shader leaves it out. */
-const NONE: f64 = 0.05;
 
 /** Small enough to be precise, and wide enough for the colours of a slow gradient. */
 const FORMAT: i32 = Format.Rgba16f;
@@ -159,7 +107,7 @@ export class Blurs {
   readonly #places: Place[] = [];
   #used: i64 = 0;
   #bound: i64 = 0;
-  /** What the next pass is told (`How` in the shader). */
+  /** What the next pass is told (`How`). */
   readonly #how: f32[] = new Array<f32>(16).fill(0.0);
   /** The one that is begun again and again. */
   #pass: Pass | null = null;
@@ -169,9 +117,9 @@ export class Blurs {
     this.#pool = pool;
     this.#sampler = sampler;
     const options = { format: FORMAT, strip: true, blend: Blend.None, name: "blur" };
-    this.#halve = Pipeline.render(BLUR_SHADER, { ...options, fragment: "halve" });
-    this.#blur = Pipeline.render(BLUR_SHADER, { ...options, fragment: "blur" });
-    this.#copy = Pipeline.render(BLUR_SHADER, { ...options, format, fragment: "copy" });
+    this.#halve = Pipeline.render(halveShader(), options);
+    this.#blur = Pipeline.render(blurShader(), options);
+    this.#copy = Pipeline.render(copyShader(), { ...options, format });
   }
 
   /**

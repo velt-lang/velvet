@@ -1,0 +1,93 @@
+// scene: the passes of a blur by functions of Velt's, beside the shader in WGSL that did them before, over the same picture: each
+// number of what they draw. The text goes a round after the functions came, and this test with it.
+
+import {
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  hasGpu,
+  Pass,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import { blurShader, copyShader, halveShader } from "../src/blurring";
+import { BLUR_SHADER } from "./blur_text";
+
+const [W, H]: i32[] = [90, 70];
+
+/** Squares of any colour, some brighter than white. */
+function picture(): Texture {
+  const t = Texture.create(W, H, Format.Rgba16f, TextureUse.Sampled);
+  const all: f32[] = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const square = Math.floor(x / 7) * 31 + Math.floor(y / 5) * 17;
+      for (let k = 0; k < 4; k++) {
+        all.push((Math.sin(square * (k + 1.3)) * 0.8 + 0.8) as f32);
+      }
+    }
+  }
+  t.writeFloats(0, 0, W, H, all);
+  return t;
+}
+
+/** What `fragment` of `text` makes of the picture, told `numbers`. */
+async function drawn(
+  text: string,
+  fragment: string,
+  image: Texture,
+  numbers: f64[],
+): Promise<f32[]> {
+  const how = new Buffer(64, BufferUse.Uniform);
+  how.write(numbers.map((n) => n as f32));
+  const p = Pipeline.render(text, {
+    format: Format.Rgba32f,
+    strip: true,
+    blend: Blend.None,
+    fragment,
+  });
+  const target = Texture.create(W, H, Format.Rgba32f, TextureUse.Target | TextureUse.Read);
+  const pass = new Pass({ color: target, clear: { r: 9.0, g: 9.0, b: 9.0, a: 9.0 } });
+  pass.pipeline(p);
+  pass.bind(0, p.bind(0, [how, image, new Sampler()]));
+  pass.draw(4);
+  pass.end();
+  return await target.readFloatsAsync();
+}
+
+describe("a blur by functions", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) a blur by functions beside the text");
+    return;
+  }
+  const room = [40.0, 30.0, W as f64, H as f64];
+  // (Inside squares that the passes would else see more of.)
+  const edges = [9.5, 8.5, 38.5, 28.5];
+  for (const [name, text, step, along] of [
+    ["halve", halveShader(), 2.0, [0.0, 0.0, 0.0, 0.0]],
+    ["copy", copyShader(), 1.0, [0.0, 0.0, 0.0, 0.0]],
+    ["blur", blurShader(), 1.0, [1.0, 0.0, 2.7, 0.0]],
+    ["blur", blurShader(), 1.0, [0.0, 1.0, 0.4, 0.0]],
+    ["blur", blurShader(), 1.0, [1.0, 0.0, 0.01, 0.0]],
+  ] as [string, string, f64, f64[]][]) {
+    it(`does what the text does: ${name}, ${along.join(" ")}`, async () => {
+      const [image, numbers] = [picture(), [3.0, 2.0, step, 0.0, ...edges, ...along, ...room]];
+      const own = await drawn(BLUR_SHADER, name, image, numbers);
+      const theirs = await drawn(text, "fs", image, numbers);
+      let [others, most]: [i64, f64] = [0, 0.0];
+      for (let i: i64 = 0; i < own.length; i++) {
+        const off = Math.abs((own[i] as f64) - (theirs[i] as f64));
+        others += off === 0.0 ? 0 : 1;
+        most = off > most || off !== off ? off : most;
+      }
+      console.log(`${others} of ${own.length} numbers are others, farthest ${most}`);
+      expect(new Set<f32>(own).size > 50).toBe(true);
+      // Up to 1.6 bright, and a sampler has 256 steps between two pixels: with the last bit of a place it may take the next.
+      expect(most <= 1.6 / 256.0 ? "" : `${most}`).toBe("");
+    });
+  }
+});

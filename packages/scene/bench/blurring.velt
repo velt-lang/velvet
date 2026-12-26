@@ -1,0 +1,126 @@
+// bench/blurring: the passes of a blur by functions of Velt's beside the text that did them before, pair by pair.
+//   source scripts/env.sh; ROUNDS=800 scripts/limit.pl 600 velt run --release --backend cranelift packages/scene/bench/blurring.velt
+// Each runs as text, as a function and as the same text again, in turns there and back, so that a card that gets warm counts for
+// all alike. "text again" is the error of the method: a difference that isn't above it says nothing.
+
+import {
+  adapterName,
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  Pass,
+  Pipeline,
+  Sampler,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { blurShader, copyShader, halveShader } from "../src/blurring";
+import { BLUR_SHADER } from "../tests/blur_text";
+
+const W: i32 = 2880;
+const H: i32 = 1800;
+/** Pictures of each; `ROUNDS=4` for a card in software. */
+const ROUNDS: i64 = Math.floor(Number(process.env.ROUNDS ?? "200")) as i64;
+/** The first ones make pipelines. */
+const WARM: i64 = ROUNDS > 80 ? 20 : ROUNDS / 4;
+/** Passes a picture: one alone can be too short for a card's clock. */
+const PASSES: i64 = ROUNDS > 80 ? 6 : 1;
+
+function at(sorted: readonly f64[], part: f64): f64 {
+  return sorted[Math.floor((sorted.length - 1.0) * part)];
+}
+
+/** The middle and the middle half of how much longer each picture took than the text's beside it. */
+function pairs(own: readonly f64[], other: readonly f64[]): string {
+  const all = other.map((ms, i) => (ms / own[i] - 1.0) * 100.0).toSorted((a, b) => a - b);
+  return `${at(all, 0.5).toFixed(2)} % (${at(all, 0.25).toFixed(2)} to ${at(all, 0.75).toFixed(2)})`;
+}
+
+/** Runs the kinds in turns, and says how long the card took for each beside the first. */
+function measure(title: string, pass: (kind: i64) => void): void {
+  const names = ["text", "a function", "text again"];
+  const times: f64[][] = names.map((_): f64[] => []);
+  for (let i: i64 = 0; i < WARM + ROUNDS; i++) {
+    for (let j: i64 = 0; j < names.length; j++) {
+      const k = i % 2 === 0 ? j : names.length - 1 - j;
+      for (let n: i64 = 0; n < PASSES; n++) {
+        pass(k);
+      }
+      waitForGpu();
+      let sum = 0.0;
+      for (const t of takeGpuTimes()) {
+        sum += t.ms;
+      }
+      if (i >= WARM) {
+        times[k].push(sum / (PASSES as f64));
+      }
+    }
+  }
+  console.log(title);
+  for (const [k, name] of names.entries()) {
+    const sorted = times[k].toSorted((a, b) => a - b);
+    const ms = `best ${sorted[0].toFixed(4)}, median ${at(sorted, 0.5).toFixed(4)} ms`;
+    console.log(`  ${name.padEnd(12)} ${ms}, pair by pair ${pairs(times[0], times[k])}`);
+  }
+}
+
+/** Another colour in each pixel: cards keep a plain picture packed, and read it for nothing. */
+function noise(): Texture {
+  const use = TextureUse.Sampled | TextureUse.Target;
+  const image = Texture.create(W, H, Format.Rgba16f, use);
+  const p = Pipeline.render(
+    `@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let n = (u32(at.x) + u32(at.y) * 4096u) * 747796405u + 2891336453u;
+  return unpack4x8unorm(((n >> ((n >> 28u) + 4u)) ^ n) * 277803737u);
+}`,
+    { format: Format.Rgba16f, blend: Blend.None },
+  );
+  const pass = new Pass({ color: image });
+  pass.pipeline(p);
+  pass.draw(3);
+  pass.end();
+  return image;
+}
+
+/** The whole of a large picture, by `fragment` of the text and by the function's shader. */
+function drawn(title: string, fragment: string, velt: string, step: f64, along: f64[]): void {
+  const image = noise();
+  const [w, h] = [(W as f64) / step, (H as f64) / step];
+  const color = Texture.create(w as i32, h as i32, Format.Rgba16f, TextureUse.Target);
+  const how = new Buffer(64, BufferUse.Uniform);
+  const edges = [0.5, 0.5, (W as f64) - 0.5, (H as f64) - 0.5];
+  how.write([0.0, 0.0, step, 0.0, ...edges, ...along, w, h, w, h].map((n) => n as f32));
+  const options = { format: Format.Rgba16f, strip: true, blend: Blend.None };
+  const all = [
+    Pipeline.render(BLUR_SHADER, { ...options, fragment }),
+    Pipeline.render(velt, options),
+    Pipeline.render(BLUR_SHADER, { ...options, fragment }),
+  ];
+  const bindings = all.map((p) => p.bind(0, [how, image, new Sampler()]));
+  measure(title, (k) => {
+    const pass = new Pass({ color });
+    pass.pipeline(all[k]);
+    pass.bind(0, bindings[k]);
+    pass.draw(4);
+    pass.end();
+  });
+}
+
+function main(): void {
+  if (!timeGpu(true)) {
+    console.log("this card can't tell the time");
+    return;
+  }
+  console.log(`${adapterName()}, ${W} by ${H}, ${ROUNDS} pictures of each`);
+  drawn("half the size", "halve", halveShader(), 2.0, [0.0, 0.0, 0.0, 0.0]);
+  drawn("blurred across", "blur", blurShader(), 1.0, [1.0, 0.0, 2.7, 0.0]);
+  drawn("blurred down", "blur", blurShader(), 1.0, [0.0, 1.0, 2.7, 0.0]);
+  drawn("copied", "copy", copyShader(), 1.0, [0.0, 0.0, 0.0, 0.0]);
+}
