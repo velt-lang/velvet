@@ -2,6 +2,7 @@
 
 import { Crops, cropOf, Rows } from "./crop";
 import { Fields } from "./fields";
+import { Staying } from "./keeper";
 import { LeftOut } from "./left-out";
 import { GROUP, Line, SOW, wrongAt } from "./line";
 import { Placed } from "./placed";
@@ -53,7 +54,16 @@ export type KindOptions<G, V, P> = {
    */
   size?: (values: V) => f64;
   /**
-   * Its line has other values now, or another place, while one edits: true when `placed` took them. Else it is made anew.
+   * What stays of it when its cell goes, and when a game is saved: `values` as they are now. Only what differs from the level is written
+   * (`WorldLevel.book`), and `make` gets it when the thing comes again. It must not change anything.
+   */
+  keep?: (placed: P, values: V) => V;
+  /** Names of values that belong together: when one of them stays, all do, `[["wide", "high"]]`. */
+  whole?: readonly (readonly string[])[];
+  /** Something goes on with it while nobody is near: `Thing.away` says for how long that was. */
+  ages?: bool;
+  /**
+   * Its line has other values now, or another place, while one edits or by the book: true when `placed` took them. Else it is made anew.
    */
   change?: (placed: P, thing: Thing<V>) => bool;
 };
@@ -78,6 +88,15 @@ export type ManyOptions<G, V, P> = {
    */
   size?: (values: V) => f64;
   /**
+   * What stays of the one with the number `i` when its cell goes, and when a game is saved: `values` as they are now. Only what differs from the level is written
+   * (`WorldLevel.book`), and `make` gets it when the thing comes again. It must not change anything.
+   */
+  keep?: (placed: P, i: i64, values: V) => V;
+  /** Names of values that belong together: when one of them stays, all do, `[["wide", "high"]]`. */
+  whole?: readonly (readonly string[])[];
+  /** Something goes on with it while nobody is near: `Thing.away` says for how long that was. */
+  ages?: bool;
+  /**
    * The one with the number `i` has other values now, or another place. Where this is false, that one is gone and has come again.
    */
   change?: (placed: P, i: i64, thing: Thing<V>) => bool;
@@ -98,6 +117,9 @@ export const CANT_SWAP: string = "some of its kind can't come or go";
 /** (This package's own.) Lets some of what was made together go, and puts others there; false when the kind can't, or didn't. */
 export type Swapping = (gone: readonly i64[], come: readonly Stand[], rows: readonly Rows[], numbers: readonly i64[], wrong: Wrongs) => bool;
 
+/** (This package's own.) All values of the `i`th now, as JSON by their names; null: its kind keeps none, or it threw and that is told. */
+export type Kept = (i: i64, line: Line, wrong: Wrongs) => ReadonlyMap<string, string> | null;
+
 /** (This package's own.) What was made of some lines: of one, or by `many` of all. */
 export type Made = {
   readonly placed: Placed;
@@ -108,6 +130,7 @@ export type Made = {
   /** By their numbers. `change` writes the new ones here. */
   readonly stands: Map<i64, Stand>;
   readonly change: Change;
+  readonly keep: Kept;
   /** Null: whenever one is new or gone, all are made anew. */
   readonly swap: Swapping | null;
   /** What it hangs on was made in an earlier round: land first, then all else, each by how many things it hangs on. */
@@ -132,6 +155,15 @@ export type Batch<G> = {
 /** (This package's own.) Makes what stands for a thing until that can be made; null, and told, when that throws. */
 export type Meanwhile<G> = (game: G, stand: Stand, wrong: Wrongs) => Made | null;
 
+/** Of lines that sow or use a group. */
+const NOTHING_STAYS: Staying = {
+  values: (_) => new Map(),
+  fits: (_, _j) => false,
+  whole: [],
+  ages: false,
+  keeps: false,
+};
+
 /** How wide a thing is of which nobody says it, in metres. */
 const USUAL: f64 = 2.0;
 
@@ -154,6 +186,8 @@ export class Kind<G> {
   readonly names: (line: Line) => (readonly string[]) | null;
   /** (This package's own.) Makes what stands there until that has come; null: nothing does. */
   readonly meanwhile: Meanwhile<G> | null;
+  /** (This package's own.) What of its things stays. */
+  readonly staying: Staying;
   /** (This package's own.) It lets some of what was made together come and go. */
   readonly swaps: bool;
 
@@ -169,6 +203,7 @@ export class Kind<G> {
     names: (line: Line) => (readonly string[]) | null = (_) => [],
     defaults: string = "{}",
     meanwhile: Meanwhile<G> | null = null,
+    staying: Staying = NOTHING_STAYS,
   ) {
     this.name = name;
     this.together = together;
@@ -179,6 +214,7 @@ export class Kind<G> {
     this.swaps = swaps;
     this.names = names;
     this.meanwhile = meanwhile;
+    this.staying = staying;
     this.defaults = defaults;
   }
 }
@@ -193,7 +229,7 @@ export function kind<G, V, P extends Placed>(
   options: KindOptions<G, V, P>,
 ): Kind<G> {
   const values = new ValueReader<V>(name, defaults, options.limits ?? {});
-  const { make, needs, change } = options;
+  const { make, needs, change, keep } = options;
   return new Kind<G>(
     name,
     false,
@@ -239,6 +275,8 @@ export function kind<G, V, P extends Placed>(
                   wrong.addAll(told.list);
                   return took ?? false;
                 },
+                keep: (_, line, wrong) =>
+                  keep == null ? null : keptBy<V>(values, line, wrong, (v) => keep(placed, v)),
                 round: making.places.round(stand.line),
               });
             } else {
@@ -255,6 +293,7 @@ export function kind<G, V, P extends Placed>(
     (line) => namesFor(line, values, needs),
     JSON.stringify(defaults),
     meanwhileBy<G, V>(values, options.meanwhile),
+    stayingBy<V>(values, options, options.keep != null),
   );
 }
 
@@ -294,6 +333,7 @@ function unseen<G>(name: string, made: (line: Line, making: Making) => void): Ki
               stands: new Map<i64, Stand>([[0, stand]]),
               swap: null,
               change: (_i, _s, _w) => true,
+              keep: (_, _l, _w) => null,
               round,
             });
             made(line, making);
@@ -312,7 +352,7 @@ export function many<G, V, P extends Placed>(
   options: ManyOptions<G, V, P>,
 ): Kind<G> {
   const values = new ValueReader<V>(name, defaults, options.limits ?? {});
-  const { make, needs, change, swap } = options;
+  const { make, needs, change, swap, keep } = options;
   return new Kind<G>(
     name,
     true,
@@ -394,6 +434,8 @@ export function many<G, V, P extends Placed>(
                 wrong.addAll(told.list);
                 return took ?? false;
               },
+              keep: (i, line, wrong) =>
+                keep == null ? null : keptBy<V>(values, line, wrong, (v) => keep(placed, i, v)),
               round: making.places.round(first),
             },
           ];
@@ -405,6 +447,8 @@ export function many<G, V, P extends Placed>(
     swap != null,
     (line) => namesFor(line, values, needs),
     JSON.stringify(defaults),
+    null,
+    stayingBy<V>(values, options, options.keep != null),
   );
 }
 
@@ -495,8 +539,35 @@ function meanwhileBy<G, V>(
         stands: new Map(),
         swap: null,
         change: (_, _s, _w) => false,
+        keep: (_, _l, _w) => null,
         round: 0,
       };
+  };
+}
+
+/** What `keep` says of one thing, as JSON. */
+function keptBy<V>(
+  values: ValueReader<V>,
+  line: Line,
+  wrong: Wrongs,
+  keep: (values: V) => V,
+): ReadonlyMap<string, string> | null {
+  const now = values.list([line], new Wrongs())[0];
+  return attempt(line, "what of it stays can't be told", wrong, () => values.written(keep(now)));
+}
+
+/** What of a kind's things stays, by its options `keep`, `whole` and `ages`. */
+function stayingBy<V>(
+  values: ValueReader<V>,
+  options: { readonly whole?: readonly (readonly string[])[]; readonly ages?: bool },
+  keeps: bool,
+): Staying {
+  return {
+    values: (line) => values.written(values.list([line], new Wrongs())[0]),
+    fits: (name, json) => values.fits(name, json),
+    whole: options.whole ?? [],
+    ages: options.ages ?? false,
+    keeps,
   };
 }
 
@@ -521,7 +592,8 @@ function sizeBy<V>(
 
 function thingOf<V>(stand: Stand, values: V): Thing<V> {
   const { line, at, rotation, scale } = stand;
-  return { id: line.id, at, rotation, scale, parent: line.parent, land: line.land, values };
+  const { id, parent, land, away } = line;
+  return { id, at, rotation, scale, parent, land, away: away ?? 0.0, values };
 }
 
 function seedsOf(rows: readonly Rows[]): i64[] {
@@ -549,5 +621,6 @@ function thingsOf<V>(
     // (What is sown is none, and what is and what isn't is never made together.)
     stands.length > 0 && stands[0].line.land,
     values,
+    stands.map((s) => s.line.away ?? 0.0),
   );
 }
