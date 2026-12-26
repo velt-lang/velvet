@@ -19,6 +19,8 @@ import {
   Watch,
   World,
 } from "../src/lib";
+import { askingNow } from "../src/asking";
+import { lastLook } from "../src/fetching";
 import { PagedLevels } from "../src/paged_levels";
 import { hasPool } from "../src/pool";
 import { Canvas } from "./canvas";
@@ -45,6 +47,8 @@ class Drawer implements Files {
   /** Of the pages, which byte is another than it was; -1: none. And whether the table is damaged. */
   torn: i64 = -1;
   tornTable: bool = false;
+  /** So many reads are refused from now on, as a system does for a moment. */
+  refuses: i64 = 0;
 
   constructor(bytes: u8[]) {
     this.bytes = bytes;
@@ -66,6 +70,10 @@ class Drawer implements Files {
       if (!this.answers) {
         await new Promise<void>((_) => {});
       }
+    }
+    if (this.refuses > 0) {
+      this.refuses -= 1;
+      throw new Error("the file is busy");
     }
     const out = this.bytes.slice(at, at + length);
     if (length === PAGE && this.torn >= 0) {
@@ -256,7 +264,7 @@ describe("a fine model out of a file", () => {
       const before = files.reads;
       await pictures(300, walk);
       // (Some are read and find no room, whenever it is tried again.)
-      expect(files.reads - before <= 5 * 32).toBe(true);
+      expect(files.reads - before <= 12).toBe(true);
       const kept = (): string => {
         const levels = geometry.levels as PagedLevels;
         return [...new Array<i64>(levels.table!.pages).fill(0).keys()]
@@ -437,5 +445,103 @@ describe("a fine model out of a file", () => {
     );
     expect(apart(want, canvas.picture(world, near)) <= 2).toBe(true);
     geometry[Symbol.dispose]();
+  });
+
+  it("comes to rest with more models than there is room for, looked at or not", async () => {
+    const files = await drawer();
+    const length = files.bytes.length as i64;
+    const start = new FineStart(
+      files.bytes.slice(0, startBytes(files.bytes.slice(0, 128), length)),
+      length,
+    );
+    const size = Math.ceil(start.numbers.length / 8.0) * 32.0;
+    const [canvas, near] = [new Canvas(120), from(vec3(0.0, 0.5, 1.9))];
+    // Six pages and the coarsest pieces of one. Another is in sight for a single picture, and never again.
+    finePool(size + (PAGE as f64) * 6.0);
+    const [one, two] = [await Geometry.open(files, "ring"), await Geometry.open(files, "ring")];
+    const world = scene(one);
+    expect(await untilFine(() => canvas.draw(world, near), 15.0)).toBe(true);
+    const both = scene(one);
+    both.add({ geometry: two, material: new Material(), position: vec3(0.0, 0.0, -3.0) });
+    canvas.draw(both, near);
+    await pictures(100, (_) => canvas.draw(world, near));
+    // One went for it, no more.
+    expect(pages(one) >= 5).toBe(true);
+    const reads = files.reads;
+    await pictures(100, (_) => canvas.draw(world, near));
+    expect(files.reads - reads <= 4).toBe(true);
+    expect(await untilFine(() => canvas.draw(world, near), 15.0)).toBe(true);
+    one[Symbol.dispose]();
+    two[Symbol.dispose]();
+    // Room for the coarsest pieces of two, and three in sight: the third is drawn without.
+    finePool(size * 2.0);
+    const all = [
+      await Geometry.open(files, "ring"),
+      await Geometry.open(files, "ring"),
+      await Geometry.open(files, "ring"),
+    ];
+    const three = new World();
+    for (const [i, geometry] of all.entries()) {
+      three.add({ geometry, material: new Material(), position: vec3(0.0, 0.0, i * -3.0) });
+    }
+    expect(await untilFine(() => canvas.draw(three, near), 15.0)).toBe(true);
+    for (const g of all) {
+      g[Symbol.dispose]();
+    }
+    finePool(1e12);
+  });
+
+  it(
+    "comes to rest when the card answers many pictures late and the pool is too small",
+    async () => {
+      const files = await drawer();
+      finePool((PAGE as f64) * 12.0);
+      const geometry = await Geometry.open(files, "ring");
+      const [world, near, canvas] = [scene(geometry), from(vec3(0.0, 0.5, 1.9)), new Canvas(64)];
+      canvas.draw(world, near);
+      askingNow()!.late = async () => {
+        const until = lastLook()[1] + 20;
+        while (lastLook()[1] < until) {
+          await new Promise<void>((done) => {
+            setTimeout(done, 1);
+          });
+        }
+      };
+      expect(await untilFine(() => canvas.draw(world, near), 30.0)).toBe(true);
+      askingNow()!.late = null;
+      expect(pages(geometry) >= 11).toBe(true);
+      geometry[Symbol.dispose]();
+      finePool(1e12);
+    },
+  );
+
+  it("tries a file again that is refused for a moment, and gives up in the end", async () => {
+    const files = await drawer();
+    const [near, canvas] = [from(vec3(0.0, 0.5, 1.9)), new Canvas(160)];
+    const geometry = await Geometry.open(files, "ring");
+    const world = scene(geometry);
+    // The table twice, then pages.
+    files.refuses = 2;
+    expect(await untilFine(() => canvas.draw(world, near), 15.0)).toBe(true);
+    expect(pages(geometry) > 10).toBe(true);
+    expect(geometry.broken === null).toBe(true);
+    geometry[Symbol.dispose]();
+    const other = await Geometry.open(files, "ring");
+    const beside = scene(other);
+    // (With its table there it is pages that are refused.)
+    const deadline = performance.now() + 15000.0;
+    while ((other.levels as PagedLevels).table === null && performance.now() < deadline) {
+      await pictures(1, (_) => canvas.draw(beside, near));
+    }
+    files.refuses = 4;
+    expect(await untilFine(() => canvas.draw(beside, near), 15.0)).toBe(true);
+    expect(pages(other) > 10 && other.broken === null).toBe(true);
+    other[Symbol.dispose]();
+    const never = await Geometry.open(files, "ring");
+    files.refuses = 1000000;
+    const last = scene(never);
+    expect(await untilFine(() => canvas.draw(last, near), 15.0)).toBe(true);
+    expect(never.broken?.message ?? "").toBe("the file is busy");
+    never[Symbol.dispose]();
   });
 });
