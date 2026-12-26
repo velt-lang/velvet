@@ -1,18 +1,28 @@
 #!/usr/bin/env bash
-# scripts/no-views.sh: no array of a program with velvet-gpu and velvet-scene3d may be a view of another. One cast of an `any` to an
-# `f32[]` anywhere in it, and each access to any `f32[]` looks whether that is one: World.update of 10,000 objects took twice as long
-# (velt #7696; packages/gpu/src/held.velt has the way round). It shows in no test, but in the names of the built program.
+# scripts/no-views.sh: velvet-gpu and velvet-scene3d don't bring it about that an array may be a view of another. One cast of an `any` to
+# an `f32[]` anywhere in a program, and each access to any `f32[]` looks whether that is one: World.update of 10,000 objects took twice as
+# long (velt #7696; packages/gpu/src/held.velt has the way round). It shows in no test, but in the names of the built program.
+# (The apps with a <canvas3d> have such views still, by a rule of Velt's about `Proxy`: docs/velt-gaps.md.)
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-scripts/limit.pl "${LIMIT:-600}" velt build --release --backend cranelift packages/scene3d/bench/objects.velt -o "$work/objects" > "$work/said" 2>&1 \
-  || { cat "$work/said"; exit 1; }
-objects=("$work"/*.o "$work"/*.obj)
-# (World.update is in it: these are the files with the names.)
-cat "${objects[@]}" 2> /dev/null > "$work/all"
-grep -qa 'WorldM6update' "$work/all" || { echo "no names of functions in the built program: $(ls "$work")"; exit 1; }
-views=$(grep -aoE 'arrayViewSyncAt_T[A-Za-z0-9_]+' "$work/all" | sort -u)
-if [ -n "$views" ]; then
-  echo "these arrays may be views (the type is behind _T and its length): somewhere an any is cast to one, or to an object with one"
-  echo "$views"; exit 1
-fi
+# <name> <folder> <file>: the kinds of array of that program that may be views, a line each.
+views() {
+  mkdir "$work/$1"
+  (cd "$2" && "$OLDPWD/scripts/limit.pl" "${LIMIT:-600}" velt build --release --backend cranelift "$3" -o "$work/$1/out") > "$work/$1/said" 2>&1 \
+    || { cat "$work/$1/said" >&2; return 1; }
+  cat "$work/$1"/*.o "$work/$1"/*.obj 2> /dev/null | grep -aoE 'arrayViewSyncAt_T[A-Za-z0-9_]+' | sort -u
+  return 0
+}
+bad=0
+printf 'const held: any[] = [[1.0 as f32] as f32[]];\nconst n = held[0] as f32[];\nconsole.log(n[0]);\n' > "$work/cast.velt"
+cast=$(views cast . "$work/cast.velt") || exit 1
+if ! grep -q '_T3f32$' <<< "$cast"; then echo "a program with the cast shows no view: Velt names them otherwise now, so this tells nothing"; exit 1; fi
+# Any at all, where there are no components.
+found=$(views objects . packages/scene3d/bench/objects.velt) || exit 1
+if [ -n "$found" ]; then echo "gpu and scene3d (bench/objects.velt): an any is cast to one of these, or to an object with one:"; echo "$found"; bad=1; fi
+# With components there is a Proxy, and a field that isn't private is a cast too. (Core has some of its own, by its styles.)
+found=$(views hello apps/hello src/main.velt) || exit 1
+found=$(grep -E '_T3(f32|u32)$' <<< "$found")
+if [ -n "$found" ]; then echo "a program with components (apps/hello):"; echo "$found"; bad=1; fi
+exit $bad
