@@ -389,7 +389,8 @@ Games are saved with it, so these words stay what they are:
 
 - **An entry of another version of its kind** isn't mixed with what this program writes: `set` writes nothing of it, and `book.wrong` tells
   that; nor does `keep`, which `level.wrong` tells once for each kind when the level is opened. (An older one goes through the kind's
-  steps first, from step 6 on.) While a book has any such kind, nothing is `set` of a thing whose kind nobody knows yet. `gone` is no
+  steps first, from step 6 on.) While a book has any such kind, nothing is `set` of a thing whose kind nobody knows yet: with step 6 the head
+  of a shipped level has to say the kind of each thing that a link names, or a new version of one kind would stop all switches from afar. `gone` is no
   value and holds for every version: `remove` writes it beside the values that are there, and `restore` takes only it back.
 - **A game can't write what it can't read:** a value with NaN or without end, one that is too long, and one thing more than a book may
   have are refused where they are written. Entries that can't be read count among them.
