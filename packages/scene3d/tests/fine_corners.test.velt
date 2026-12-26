@@ -1,0 +1,136 @@
+// scene3d: fine models under ambient occlusion and in mirrors, where one camera has several passes or a batch several draw calls.
+
+import { describe, expect, it } from "velt/test";
+import { Picture } from "velvet-golden";
+import {
+  AmbientOcclusion,
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Mirror,
+  RendererOptions,
+  rgb,
+  Sky,
+  vec3,
+  Vec3,
+  World,
+} from "../src/lib";
+import { Canvas } from "./canvas";
+import { Dented, dented } from "./dented";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+const TO_SUN = vec3(-0.5, 0.7, 0.6);
+/** Made once: preparing it takes a while in a debug build. */
+let made: Dented | null = null;
+
+async function ring(): Promise<Dented> {
+  const have = made;
+  if (have !== null) {
+    return have;
+  }
+  const now = await dented(160);
+  made = now;
+  return now;
+}
+
+/** Three of them on a ground, close to it and to each other; `mirror`: the ground wears it. */
+function scene(geometry: Geometry, mirror: Mirror | undefined = undefined): World {
+  const world = new World();
+  world.sky = new Sky({ sun: TO_SUN });
+  const light = Light.sun({ color: rgb(0xfff2dd), shadows: true });
+  world.add({ light, position: TO_SUN, lookAt: HERE });
+  const ground = new Material({ color: rgb(0x9a948a), roughness: mirror === undefined ? 0.9 : 0.1, mirror });
+  const plane = Geometry.ground(60.0, 60.0);
+  world.add({ geometry: plane, material: ground, position: vec3(0.0, -0.5, 0.0) });
+  const material = new Material({ color: rgb(0xc08040), roughness: 0.5 });
+  // One stands on the ground, one is over it, and one goes through it.
+  for (const position of [vec3(0.0, 0.0, 0.0), vec3(1.6, 0.6, -0.8), vec3(-1.7, -0.5, -0.5)]) {
+    world.add({ geometry, material, position });
+  }
+  return world;
+}
+
+function from(position: Vec3, ambientOcclusion?: AmbientOcclusion): Camera {
+  return new Camera({ position, lookAt: HERE, ambientOcclusion });
+}
+
+/** How many pixels differ by more than `by` in a colour. */
+function apart(a: Picture, b: Picture, by: f64): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (a.pixels.length as i64); i += 4) {
+    let most = 0.0;
+    for (let k = i; k < i + 3; k++) {
+      most = Math.max(most, Math.abs((a.pixels[k] as f64) - (b.pixels[k] as f64)));
+    }
+    n += most > by ? 1 : 0;
+  }
+  return n;
+}
+
+const PROCESSOR: RendererOptions = { fineOnCard: false };
+
+describe("a fine model with ambient occlusion", () => {
+  it("is the same picture whether the card or the processor chooses", async () => {
+    const { fine } = await ring();
+    const world = scene(fine);
+    const [card, processor] = [new Canvas(200), new Canvas(200, 200, 4, PROCESSOR)];
+    for (const eye of [vec3(0.0, 1.5, 3.0), vec3(6.0, 3.0, 9.0), vec3(0.0, 1.5, 3.0)]) {
+      const camera = from(eye, new AmbientOcclusion({ strength: 2.0 }));
+      const [a, b] = [card.picture(world, camera), processor.picture(world, camera)];
+      // (The limits of fine.test.velt, and why there are some.)
+      expect(apart(a, b, 4.0)).toBe(0);
+      expect(apart(a, b, 1.0) <= 4).toBe(true);
+      expect(apart(a, b, 0.0) <= 40).toBe(true);
+      expect(card.renderer.stats.triangles).toBe(2);
+      expect(processor.renderer.stats.triangles > 1000).toBe(true);
+      // It is there at all.
+      expect(apart(a, card.picture(world, from(eye)), 4.0) > 300).toBe(true);
+    }
+  });
+
+  it("has the darkness that its source has, and no dots, also where there is little room", async () => {
+    const { fine, plain } = await ring();
+    const usual = new Canvas(200);
+    const camera = from(vec3(0.0, 1.5, 3.0), new AmbientOcclusion({ strength: 2.0 }));
+    const want = usual.picture(scene(plain), camera);
+    for (const options of [{}, PROCESSOR, { fineMemory: 700.0 * 1536.0 }] as RendererOptions[]) {
+      const have = new Canvas(200, 200, 4, options).picture(scene(fine), camera);
+      expect(apart(want, have, 24.0) <= 80).toBe(true);
+    }
+  });
+
+  it("is chosen once for a camera, by the processor too", async () => {
+    const { model } = await ring();
+    const fine = Geometry.fine(model);
+    const world = scene(fine);
+    // (Without the sun: its map is drawn from a choice of its own.)
+    const sunless = new World();
+    sunless.sky = world.sky;
+    sunless.add({ geometry: fine, material: new Material() });
+    const canvas = new Canvas(64, 64, 4, PROCESSOR);
+    const camera = from(vec3(0.0, 1.5, 3.0), new AmbientOcclusion());
+    for (const n of [1, 2, 3]) {
+      canvas.draw(sunless, camera);
+      expect(fine.levels!.looks).toBe(n);
+    }
+    // And only a part of it is drawn, once, in the picture.
+    expect(canvas.renderer.stats.triangles < fine.triangles).toBe(true);
+  });
+});
+
+it("shows a fine model in a mirror, one that goes through it too, whoever chooses", async () => {
+  const { fine, plain } = await ring();
+  const [card, processor] = [new Canvas(200), new Canvas(200, 200, 4, PROCESSOR)];
+  for (const how of [undefined, new AmbientOcclusion({ strength: 2.0 })]) {
+    const camera = from(vec3(0.0, 1.2, 4.0), how);
+    const [a, b] = [
+      card.picture(scene(fine, new Mirror()), camera),
+      processor.picture(scene(fine, new Mirror()), camera),
+    ];
+    expect(card.renderer.stats.mirrors.pictures).toBe(1);
+    expect(apart(a, b, 8.0)).toBe(0);
+    const want = card.picture(scene(plain, new Mirror()), camera);
+    expect(apart(want, a, 24.0) <= 120).toBe(true);
+  }
+});
