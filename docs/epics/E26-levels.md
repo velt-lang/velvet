@@ -253,6 +253,9 @@ program of five lines that calls it without a window. `list`, `join` and `update
     | Put down, 500 m around: all is there after | 186 ms | 332 ms | 962 ms |
     | Then the thread was held for at most (median) | 1.8 ms | 3.1 ms | 3.5 ms |
 
+  - *A full cell stops a picture:* one with 10,000 lines, a hundred times the usual, holds the thread for 18 ms when it is taken in, and
+    its dearest picture costs 53 ms (medians of 10), as a `many` gets all that a cell has of it in one go. Smaller cells help; giving it in
+    parts is for the last part of this step.
   - *A larger world:* the head is loaded whole, and grows with the cells: 50 KB for 2 x 2 km, some 125 MB for 100 x 100 km. Then it has to
     be split: a head of heads, with a box, place, length and sum for each square of 64 x 64 cells, whose part is read as a cell is and
     kept while one is near. The form has a version for that, and `openShipped` stays as it is.
