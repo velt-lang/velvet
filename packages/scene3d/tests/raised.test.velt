@@ -1,0 +1,386 @@
+// scene3d: on a divided shape an image of heights moves the corners, as on paper.
+
+import { describe, expect, it } from "velt/test";
+import { golden, Picture } from "velvet-golden";
+import { Format, leastGpuForTest, loseGpuForTest, mostInArray, reopenGpu } from "velvet-gpu";
+import { Plane } from "velvet-math";
+import {
+  AmbientOcclusion,
+  Camera,
+  degrees,
+  Geometry,
+  GeometryData,
+  Light,
+  Material,
+  MaterialOptions,
+  Quat,
+  Shader,
+  Skin,
+  Sky,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { divide, stays } from "../src/divide";
+import { APART_AT, Look, MATERIAL } from "../src/material";
+import { casterShader, surfaceShader } from "../src/shader";
+import { reachesThrough } from "../src/through";
+import { beside, Canvas, picture, solid } from "./canvas";
+import { apart, fields, image, others, stones } from "./stones";
+import { bentData, inverses, tube } from "./tube";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+const FROM = vec3(2.0, 1.4, 2.6);
+const CAMERA = new Camera({ position: FROM, lookAt: HERE, fov: degrees(45.0) });
+/** The same, and corners get less light. */
+const OPEN = new Camera({
+  position: FROM,
+  lookAt: HERE,
+  fov: degrees(45.0),
+  ambientOcclusion: new AmbientOcclusion(),
+});
+
+/** How high each place is: hills as wide as half the image, which goes on beside itself. */
+function hill(u: f64, v: f64): f64 {
+  return 0.5 + 0.5 * Math.sin(u * 2.0 * Math.PI) * Math.cos(v * 2.0 * Math.PI);
+}
+
+/** `data` with its corners `deep` metres down where the image is 0. The normals are to be 1 long. */
+function sunk(
+  data: GeometryData,
+  kept: Geometry,
+  deep: f64,
+  high: (u: f64, v: f64) => f64,
+): Geometry {
+  const [p, n, uv] = [data.positions.slice(), data.normals ?? [], data.uvs ?? []];
+  for (let i: i64 = 0; i < (p.length as i64) / 3; i++) {
+    const down = stays(kept, i) ? 0.0 : deep * (1.0 - high(uv[i * 2] as f64, uv[i * 2 + 1] as f64));
+    for (let k: i64 = 0; k < 3; k++) {
+      p[i * 3 + k] = ((p[i * 3 + k] as f64) - (n[i * 3 + k] as f64) * down) as f32;
+    }
+  }
+  return new Geometry({ ...data, positions: p });
+}
+
+/** `shape`, divided, as its numbers in the world: `scale`d, mirrored ones with their triangles turned round. */
+function inWorld(shape: Geometry, side: f64, scale: Vec3): GeometryData {
+  const data = divide(shape, side);
+  const [p, n, order] = [data.positions, data.normals ?? [], (data.indices ?? []).slice()];
+  for (let i: i64 = 0; i < (p.length as i64); i += 3) {
+    const at = vec3(p[i] as f64, p[i + 1] as f64, p[i + 2] as f64);
+    const way = vec3(n[i] as f64, n[i + 1] as f64, n[i + 2] as f64);
+    const to = vec3(way.x / scale.x, way.y / scale.y, way.z / scale.z).normalized();
+    [p[i], p[i + 1], p[i + 2]] = [
+      (at.x * scale.x) as f32,
+      (at.y * scale.y) as f32,
+      (at.z * scale.z) as f32,
+    ];
+    [n[i], n[i + 1], n[i + 2]] = [to.x as f32, to.y as f32, to.z as f32];
+  }
+  for (let i: i64 = 0; scale.x * scale.y * scale.z < 0.0 && i < (order.length as i64); i += 3) {
+    [order[i], order[i + 1]] = [order[i + 1], order[i]];
+  }
+  return { ...data, positions: p, normals: n, indices: order };
+}
+
+/** A sun and a floor that shadows fall on. */
+function lit(): World {
+  const world = new World();
+  const to = vec3(-0.9, 1.2, 0.7);
+  world.sky = new Sky({ sun: to });
+  world.add({ light: Light.sun({ shadows: true }), position: to, lookAt: HERE });
+  world.add({ geometry: Geometry.ground(12.0, 12.0), position: vec3(0.0, -1.3, 0.0) });
+  return world;
+}
+
+/** Compares shapes with heights to the same ones moved on paper; `only`: the names of those that are looked at. */
+function compare(canvas: Canvas, camera: Camera, only: (name: string) => bool): void {
+  const [map, heightMap] = [fields(), image(256, Format.R8, (u, v) => [hill(u, v)])];
+  const one = vec3(1.0, 1.0, 1.0);
+  const holes = image(64, Format.Rgba8, (u, v) => [u, v, 0.5, (u * 8.0) % 1.0 < 0.3 ? 0.0 : 1.0]);
+  const moves = new Shader({ name: "aside", reach: 0.5, vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+var out = v;
+out.position.x += 0.4 * v.position.y;
+return out;
+}` });
+  const both: MaterialOptions = { doubleSided: true };
+  const cases: [string, Geometry, Vec3, MaterialOptions][] = [
+    ["a wall", Geometry.plane(2.0, 2.0), one, both],
+    ["a wall, stretched", Geometry.plane(1.0, 1.0), vec3(2.0, 1.5, 3.0), both],
+    ["a wall, mirrored", Geometry.plane(2.0, 2.0), vec3(-1.0, 1.0, 1.0), both],
+    ["a wall with holes", Geometry.plane(2.0, 2.0), one, { ...both, map: holes, alphaTest: 0.5 }],
+    ["a wall with a shader", Geometry.plane(2.0, 2.0), one, { ...both, shader: moves }],
+    [
+      "a wall with both",
+      Geometry.plane(2.0, 2.0),
+      one,
+      { ...both, shader: moves, map: holes, alphaTest: 0.5 },
+    ],
+    ["a box", Geometry.box(1.4, 1.4, 1.4), one, {}],
+    ["a box, mirrored and stretched", Geometry.box(1.0, 1.0, 1.0), vec3(1.5, -1.2, 1.4), {}],
+    ["a ball", Geometry.sphere(0.9, 24), one, {}],
+  ];
+  for (const [name, shape, scale, more] of cases.filter((c) => only(c[0]))) {
+    const paint: MaterialOptions = { map, unlit: true, ...more };
+    const world = lit();
+    const material = new Material({ ...paint, heightMap, heightScale: 0.3 });
+    const kept = Geometry.divided(shape, 0.05);
+    world.add({ geometry: kept, material, scale });
+    const is = canvas.picture(world, camera);
+    const [should, flat] = [0.3, 0.0].map((deep) => {
+      const other = lit();
+      const geometry = sunk(inWorld(shape, 0.05, scale), kept, deep, hill);
+      other.add({ geometry, material: new Material(paint) });
+      return canvas.picture(other, camera);
+    });
+    const [off, all] = [others(is, should, 0), others(flat, should, 0)];
+    expect(`${name}: ${off * 12 < all && all > 400} ${off} of ${all}`).toBe(
+      `${name}: true ${off} of ${all}`,
+    );
+  }
+}
+
+describe("a divided shape with heights", () => {
+  it("has its corners where they are on paper, and throws that shadow", () => {
+    compare(new Canvas(200, 160), CAMERA, () => true);
+  });
+
+  it(
+    "does so in the depth that says how open a corner is, and on a card without arrays of textures",
+    () => {
+      const only = (name: string): bool => ["a box", "a wall with both", "a wall"].includes(name);
+      compare(new Canvas(200, 160), OPEN, only);
+      leastGpuForTest(true);
+      try {
+        loseGpuForTest();
+        reopenGpu();
+        expect(mostInArray()).toBe(0);
+        compare(new Canvas(200, 160), OPEN, only);
+      } finally {
+        leastGpuForTest(false);
+        loseGpuForTest();
+        reopenGpu();
+      }
+    },
+  );
+
+  it("goes down from where its bones put it", () => {
+    const heightMap = image(256, Format.R8, (u, v) => [hill(u, v)]);
+    const data = tube(4, 0.5);
+    const uvs: f32[] = [];
+    for (let i: i64 = 0; i < (data.positions.length as i64); i += 3) {
+      uvs.push(data.positions[i], data.positions[i + 1] * 0.5);
+    }
+    const shape = new Geometry({ ...data, uvs });
+    const [fine, kept] = [divide(shape, 0.06), Geometry.divided(shape, 0.06)];
+    const paint: MaterialOptions = { map: fields(), unlit: true };
+    const [canvas, world] = [new Canvas(200, 160), lit()];
+    const camera = new Camera({ position: vec3(1.0, 3.0, 8.0), lookAt: vec3(0.0, 1.4, 0.0) });
+    const bones = [world.add({})];
+    for (let i = 0; i < 3; i++) {
+      bones.push(world.add({ position: vec3(0.0, 1.0, 0.0), parent: bones[i] }));
+    }
+    for (const b of bones) {
+      world.setRotation(b, Quat.fromAxisAngle(vec3(0.3, 0.2, 1.0).normalized(), 0.4));
+    }
+    const material = new Material({ ...paint, heightMap, heightScale: 0.25 });
+    world.add({ geometry: kept, material, skin: new Skin(bones, inverses(4)) });
+    const is = canvas.picture(world, camera);
+    const g = bentData(world, bones, false, fine);
+    const [should, flat] = [0.25, 0.0].map((deep) => {
+      const other = lit();
+      const now: GeometryData = { ...g, uvs: fine.uvs };
+      other.add({ geometry: sunk(now, kept, deep, hill), material: new Material(paint) });
+      return canvas.picture(other, camera);
+    });
+    const [off, all] = [others(is, should, 0), others(flat, should, 0)];
+    expect(`${off * 10 < all && all > 300} ${off} of ${all}`).toBe(`true ${off} of ${all}`);
+  });
+
+  it("reads its image as coarse as its corners are", () => {
+    // Lines of one pixel: at a corner either could be, in between both are.
+    const lines = image(256, Format.R8, (u) => [Math.floor(u * 256.0) % 2.0]);
+    const paint: MaterialOptions = { map: fields(), unlit: true };
+    const at = (options: MaterialOptions, z: f64, side: f64): Picture => {
+      const world = new World();
+      const geometry = Geometry.divided(Geometry.plane(2.0, 2.0), side);
+      world.add({
+        geometry,
+        material: new Material({ ...paint, ...options }),
+        position: vec3(0.0, 0.0, z),
+      });
+      return picture(world, CAMERA, 128);
+    };
+    for (const side of [0.05, 0.11, 0.3]) {
+      const seen = at({ heightMap: lines, heightScale: 0.6 }, 0.0, side);
+      const [middle, top] = [at({}, -0.3, side), at({}, 0.0, side)];
+      expect(`${side}: ${others(top, middle, 0) > 800}`).toBe(`${side}: true`);
+      // (Half of all heights is one of 255 off the middle: an edge of a field may be another pixel.)
+      expect(`${side}: ${others(seen, middle, 0) < 60}`).toBe(`${side}: true`);
+    }
+  });
+
+  it(
+    "is drawn where its corners come into sight, and its shadow follows when it gets deeper",
+    () => {
+      const canvas = new Canvas(96);
+      const world = lit();
+      const geometry = Geometry.divided(Geometry.ground(0.6, 0.6), 0.1);
+      const black = solid(0, 0, 0);
+      const material = new Material({ color: { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, unlit: true });
+      material.set({ heightMap: black, heightScale: 0.001 });
+      world.add({ geometry, material, position: vec3(0.0, 1.0, 0.0) });
+      // It sees nothing of where the shape itself is.
+      const low = new Camera({
+        position: vec3(0.0, 0.0, 3.0),
+        lookAt: vec3(0.0, -1.0, 0.0),
+        fov: degrees(30.0),
+      });
+      // (Its shadow is seen as well, and isn't red.)
+      const red = (p: Picture): i64 => {
+        let n: i64 = 0;
+        for (let i: i64 = 0; i < (p.pixels.length as i64); i += 4) {
+          n += p.pixels[i] > 200 && p.pixels[i + 1] < 60 ? 1 : 0;
+        }
+        return n;
+      };
+      expect(red(canvas.picture(world, low))).toBe(0);
+      material.set({ heightScale: 2.0 });
+      const deep = canvas.picture(world, low);
+      expect(red(deep) > 100).toBe(true);
+      // As if it had been so deep from the beginning, with its shadow.
+      expect(apart(deep, new Canvas(96).picture(world, low))).toBe(0.0);
+    },
+  );
+
+  it("throws another shadow with another image, though nothing moves", () => {
+    const [canvas, world] = [new Canvas(96), lit()];
+    const material = new Material({ heightMap: solid(0, 0, 0), heightScale: 0.9 });
+    const geometry = Geometry.divided(Geometry.ground(1.0, 1.0), 0.2);
+    world.add({ geometry, material });
+    const deep = canvas.picture(world, CAMERA);
+    material.set({ heightMap: solid(230, 230, 230) });
+    const now = canvas.picture(world, CAMERA);
+    expect(others(now, deep, 0) > 100).toBe(true);
+    expect(apart(now, new Canvas(96).picture(world, CAMERA))).toBe(0.0);
+  });
+
+  it(
+    "goes by the coarsest shape that a material is on, and not by one of a material before",
+    () => {
+      const world = new World();
+      const at = (n: i64): f64 => world.materialData[n * MATERIAL + APART_AT] as f64;
+      const fine = Geometry.divided(Geometry.plane(), 0.1);
+      const coarse = Geometry.divided(Geometry.plane(), 0.4);
+      const heightMap = solid(9, 9, 9);
+      const [a, b] = [new Material({ heightMap }), new Material({ heightMap })];
+      world.add({ geometry: fine, material: a });
+      expect(at(0) > 0.05 && at(0) < 0.1).toBe(true);
+      const o = world.add({ geometry: coarse, material: a });
+      const other = world.add({ geometry: fine, material: a });
+      expect(at(0) > 0.2 && at(0) < 0.4).toBe(true);
+      for (const gone of [o, other]) {
+        world.remove(gone);
+      }
+      world.setMaterial(world.add({ geometry: coarse, material: b }), a);
+      // `b` is gone, and who comes in its row knows nothing of it.
+      world.add({ geometry: fine, material: new Material({ heightMap }) });
+      expect(at(1) > 0.05 && at(1) < 0.1).toBe(true);
+    },
+  );
+
+  it("may reach through a mirror that the shape itself stands before", () => {
+    const [world, black] = [new World(), solid(0, 0, 0)];
+    const geometry = Geometry.divided(Geometry.ground(1.0, 1.0), 0.2);
+    const add = (heightScale: f64): i32 => {
+      const material = new Material({ heightMap: black, heightScale });
+      return world.add({ geometry, material, position: vec3(0.0, 0.1, 0.0) }).index;
+    };
+    const [none, deep] = [add(0.0), add(0.5)];
+    world.update();
+    const plane: Plane = { normal: vec3(0.0, 1.0, 0.0), offset: 0.0 };
+    expect(reachesThrough(world, none, plane)).toBe(false);
+    expect(reachesThrough(world, deep, plane)).toBe(true);
+  });
+
+  it("gives a wall, a box and a ball their outline and their shadow", async () => {
+    const [bumps, map] = stones();
+    const of = (shape: Geometry, options: MaterialOptions, position: Vec3): Picture => {
+      const world = lit();
+      const material = new Material({
+        map,
+        normalMap: bumps,
+        heightScale: 0.12,
+        roughness: 0.9,
+        ...options,
+      });
+      world.add({ geometry: shape, material });
+      return picture(world, new Camera({ position, lookAt: HERE, fov: degrees(48.0) }), 240, 200);
+    };
+    const all: [string, Geometry, Vec3][] = [
+      ["wall", Geometry.plane(2.0, 2.0), vec3(2.7, 0.7, 1.1)],
+      ["box", Geometry.box(1.3, 1.3, 1.3), vec3(1.8, 1.4, 2.3)],
+      ["ball", Geometry.sphere(0.95, 48), vec3(1.8, 1.4, 2.3)],
+    ];
+    for (const [name, shape, from] of all) {
+      // Bumps alone, the depth in its pixels, and its corners moved.
+      const deep: MaterialOptions = { heightMap: bumps };
+      const fine = Geometry.divided(shape, 0.025);
+      const three = beside([of(shape, {}, from), of(shape, deep, from), of(fine, deep, from)]);
+      expect(await golden(`tests/golden/raised-${name}.png`, three)).toBe("");
+    }
+  });
+
+  it("has no specks of its own shadow on the steep sides of its stones", async () => {
+    const [bumps, map] = stones();
+    const world = new World();
+    const to = vec3(-1.0, 0.45, 0.6);
+    world.sky = new Sky({ sun: to });
+    world.add({ light: Light.sun({ intensity: 3.0, shadows: true }), position: to, lookAt: HERE });
+    const material = new Material({
+      map,
+      normalMap: bumps,
+      heightMap: bumps,
+      heightScale: 0.12,
+      roughness: 0.9,
+    });
+    const [ground, ball] = [Geometry.ground(4.0, 4.0), Geometry.sphere(0.8, 64)];
+    world.add({
+      geometry: Geometry.divided(ground, 0.03),
+      material,
+      position: vec3(0.0, -0.9, 0.0),
+    });
+    world.add({ geometry: Geometry.divided(ball, 0.02), material });
+    const camera = new Camera({
+      position: vec3(0.6, 0.7, 2.6),
+      lookAt: vec3(0.0, -0.25, 0.0),
+      fov: degrees(45.0),
+    });
+    expect(await golden("tests/golden/raised-low-sun.png", picture(world, camera, 480, 340))).toBe(
+      "",
+    );
+  });
+
+  it("takes neither a search in its pixels nor a word in anybody else's shaders", () => {
+    for (const look of [
+      0,
+      Look.Maps,
+      Look.Maps | Look.Holes | Look.Bones,
+      Look.Maps | Look.Height,
+    ]) {
+      expect(surfaceShader(look, 4).includes("deep_corner")).toBe(false);
+      expect(casterShader(look).includes("deep_")).toBe(false);
+    }
+    const raised = surfaceShader(Look.Maps | Look.Raised, 4);
+    expect(raised.includes("deep_corner(at, o, c)")).toBe(true);
+    expect(/deep_uv|textureSampleGrad/.test(raised)).toBe(false);
+    // One material on a divided and a plain shape: each by its own way.
+    const world = new World();
+    const material = new Material({ heightMap: solid(9, 9, 9) });
+    world.add({ geometry: Geometry.divided(Geometry.plane(), 0.3), material });
+    world.add({ geometry: Geometry.plane(), material });
+    const looks = world.batches.order.map((b) => world.batches.look[b]);
+    expect(looks).toEqual([Look.Maps | Look.Height, Look.Maps | Look.Raised]);
+  });
+});
