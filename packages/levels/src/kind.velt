@@ -1,10 +1,12 @@
 // levels: `kind` and `many`, how code says what a kind of thing is.
 
+import { Crops, cropOf, Rows } from "./crop";
+import { Fields } from "./fields";
 import { LeftOut } from "./left-out";
-import { GROUP, Line, wrongAt } from "./line";
+import { GROUP, Line, SOW, wrongAt } from "./line";
 import { Placed } from "./placed";
 import { Places, Stand } from "./placing";
-import { Columns, Thing, Things } from "./things";
+import { Columns, Link, Thing, Things } from "./things";
 import { ValueReader } from "./values";
 import { said, Wrongs } from "./wrong";
 
@@ -64,6 +66,10 @@ export type Change = (i: i64, stand: Stand, wrong: Wrongs) => bool;
 /** (This package's own.) What was made of some lines: of one, or by `many` of all. */
 export type Made = {
   readonly placed: Placed;
+  /** What goes wrong with it is told here. */
+  readonly line: Line;
+  /** How many it has beside those of `stands`: sown, without lines of their own. */
+  readonly sown: i64;
   /** `change` writes the new ones here. */
   readonly stands: Stand[];
   readonly change: Change;
@@ -72,7 +78,13 @@ export type Made = {
 };
 
 /** (This package's own.) What the lines that are made say of where they are, and who takes down what goes wrong: anew for each level. */
-export type Making = { readonly places: Places; readonly left: LeftOut; readonly wrong: Wrongs };
+export type Making = {
+  readonly places: Places;
+  readonly left: LeftOut;
+  readonly wrong: Wrongs;
+  /** What was sown for the kinds that come now. */
+  readonly crops: Crops;
+};
 
 /** (This package's own.) Lines whose values are read. They can be made as often as one likes: nothing is kept of it here. */
 export type Batch<G> = {
@@ -89,6 +101,8 @@ export class Kind<G> {
   readonly asks: Asks | null;
   /** (This package's own.) Reads the values of lines that are all of this kind. */
   readonly read: (lines: readonly Line[], left: LeftOut, wrong: Wrongs) => Batch<G>;
+  /** (This package's own.) What one needs that has all the defaults: one that is sown. */
+  readonly needs: () => readonly string[];
 
   /** (`kind` and `many` make one.) */
   constructor(
@@ -96,11 +110,13 @@ export class Kind<G> {
     together: bool,
     asks: Asks | null,
     read: (lines: readonly Line[], left: LeftOut, wrong: Wrongs) => Batch<G>,
+    needs: () => readonly string[] = () => [],
   ) {
     this.name = name;
     this.together = together;
     this.asks = asks;
     this.read = read;
+    this.needs = needs;
   }
 }
 
@@ -137,6 +153,8 @@ export function kind<G, V, P extends Placed>(
           if (placed != null) {
             out.push({
               placed,
+              line: lines[i],
+              sown: 0,
               stands: [stand],
               change: (_, stand, wrong) => {
                 if (change == null) {
@@ -165,10 +183,25 @@ export function kind<G, V, P extends Placed>(
   });
 }
 
-/** (This package's own.) The lines that use a group: nothing to see, and there for what is in the group to hang on. */
-export function groupKind<G>(): Kind<G> {
+/**
+ * (This package's own.) `kinds` of a game with those that a file has besides: lines that use a group, and lines that sow. There is
+ * nothing to see of them; what is in the group hangs on the first. With `fields` a line that sows does it when it is made: it comes
+ * before all kinds, so that they find what is sown.
+ */
+export function withUnseen<G>(kinds: readonly Kind<G>[], fields: Fields | null): Kind<G>[] {
+  const sows = unseen<G>(SOW, (line, making) => {
+    if (fields != null) {
+      const crop = cropOf(line, fields, making.places);
+      making.wrong.addAll(crop.wrong);
+      making.crops.add(crop.rows);
+    }
+  });
+  return [sows].concat(kinds).concat([unseen<G>(GROUP, (_, _m) => {})]);
+}
+
+function unseen<G>(name: string, made: (line: Line, making: Making) => void): Kind<G> {
   return new Kind<G>(
-    GROUP,
+    name,
     false,
     null,
     (lines, _left, _wrong) => ({
@@ -181,10 +214,13 @@ export function groupKind<G>(): Kind<G> {
             const round = making.places.round(line);
             out.push({
               placed: new Placed(),
+              line,
+              sown: 0,
               stands: [stand],
               change: (_i, _s, _w) => true,
               round,
             });
+            made(line, making);
           }
         }
         return out;
@@ -201,60 +237,75 @@ export function many<G, V, P extends Placed>(
 ): Kind<G> {
   const values = new ValueReader<V>(name, defaults, options.limits ?? {});
   const { make, needs, change } = options;
-  return new Kind<G>(name, true, options.asks ?? null, (all, left, wrong) => {
-    const { lines, names } = needsOf(all, values, needs, left, wrong);
-    const columns = values.columns(lines, wrong);
-    return {
-      needs: names,
-      make: (game, making) => {
-        const stands: Stand[] = [];
-        for (const line of lines) {
-          const stand = placeOf(line, making);
-          if (stand != null) {
-            stands.push(stand);
+  return new Kind<G>(
+    name,
+    true,
+    options.asks ?? null,
+    (all, left, wrong) => {
+      const { lines, names } = needsOf(all, values, needs, left, wrong);
+      const columns = values.columns(lines, wrong);
+      return {
+        needs: names,
+        make: (game, making) => {
+          const stands: Stand[] = [];
+          for (const line of lines) {
+            const stand = placeOf(line, making);
+            if (stand != null) {
+              stands.push(stand);
+            }
           }
-        }
-        if (stands.length === 0) {
-          return [];
-        }
-        const there = stands.map((s) => s.line);
-        // (Where some are left out: what is wrong in their values was told when they were read.)
-        const given = there.length === lines.length ? columns : values.columns(there, new Wrongs());
-        const which =
-          there.length === 1
-            ? "it can't be made"
-            : `it can't be made, nor the ${there.length - 1} others of "${name}" with it`;
-        const all = thingsOf<V>(stands, given);
-        const placed = attempt(there[0], which, making.wrong, () => make(game, all));
-        if (placed == null) {
-          there.forEach((l) => making.left.add(l));
-          return [];
-        }
-        return [
-          {
-            placed,
-            stands,
-            change: (i, stand, wrong) => {
-              if (change == null) {
-                return false;
-              }
-              const [line, told] = [stand.line, new Wrongs()];
-              const thing = thingOf(stand, values.list([line], told)[0]);
-              const took = attempt(
-                line,
-                "it can't be changed",
-                told,
-                () => change(placed, i, thing),
-              );
-              wrong.addAll(told.list);
-              return took ?? false;
+          const rows = making.crops.take(name);
+          const seeds = rows.flatMap((r) => r.seeds);
+          const count = stands.length + seeds.length;
+          if (count === 0) {
+            return [];
+          }
+          const there = stands.map((s) => s.line);
+          const first = there.length > 0 ? there[0] : rows[0].line;
+          // (Where some are left out: what is wrong in their values was told when they were read.)
+          const given =
+            there.length === lines.length && seeds.length === 0
+              ? columns
+              : values.columns(there, new Wrongs(), seeds);
+          const which =
+            count === 1
+              ? "it can't be made"
+              : `it can't be made, nor the ${count - 1} others of "${name}" with it`;
+          const all = thingsOf<V>(stands, rows, given);
+          const placed = attempt(first, which, making.wrong, () => make(game, all));
+          if (placed == null) {
+            there.forEach((l) => making.left.add(l));
+            return [];
+          }
+          return [
+            {
+              placed,
+              line: first,
+              sown: seeds.length,
+              stands,
+              change: (i, stand, wrong) => {
+                if (change == null) {
+                  return false;
+                }
+                const [line, told] = [stand.line, new Wrongs()];
+                const thing = thingOf(stand, values.list([line], told)[0]);
+                const took = attempt(
+                  line,
+                  "it can't be changed",
+                  told,
+                  () => change(placed, i, thing),
+                );
+                wrong.addAll(told.list);
+                return took ?? false;
+              },
+              round: making.places.round(first),
             },
-            round: making.places.round(there[0]),
-          },
-        ];
-      },
-    };
-  });
+          ];
+        },
+      };
+    },
+    () => needs == null ? [] : needs(defaults),
+  );
 }
 
 /** Where `line` is made; null when it is left out, or what it hangs on is. */
@@ -305,16 +356,23 @@ function thingOf<V>(stand: Stand, values: V): Thing<V> {
   return { id: line.id, at, rotation, scale, parent: line.parent, land: line.land, values };
 }
 
-function thingsOf<V>(stands: readonly Stand[], values: Columns<V>): Things<V> {
+/** Those with lines first, then what was sown. */
+function thingsOf<V>(
+  stands: readonly Stand[],
+  rows: readonly Rows[],
+  values: Columns<V>,
+): Things<V> {
   return new Things<V>(
-    stands.map((s) => s.line.id),
-    stands.map((s) => s.at.x),
-    stands.map((s) => s.at.y),
-    stands.map((s) => s.at.z),
-    stands.map((s) => s.rotation),
-    stands.map((s) => s.scale),
-    stands.map((s) => s.line.parent),
-    stands[0].line.land,
+    stands.map((s) => s.line.id).concat(rows.flatMap((r) => r.x.map((_) => ""))),
+    stands.map((s) => s.at.x).concat(rows.flatMap((r) => r.x)),
+    stands.map((s) => s.at.y).concat(rows.flatMap((r) => r.y)),
+    stands.map((s) => s.at.z).concat(rows.flatMap((r) => r.z)),
+    stands.map((s) => s.rotation).concat(rows.flatMap((r) => r.rotations)),
+    stands.map((s) => s.scale).concat(rows.flatMap((r) => r.scales)),
+    stands
+      .map((s) => s.line.parent)
+      .concat(rows.flatMap((r) => r.x.map((_): Link => r.line.parent))),
+    stands.length > 0 && stands[0].line.land,
     values,
   );
 }
