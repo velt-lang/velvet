@@ -3,7 +3,8 @@
 import { describe, expect, it } from "velt/test";
 import { prepare } from "velvet-fine";
 import { Picture } from "velvet-golden";
-import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Buffer, BufferUse, Format, gpuGeneration, submit, Texture, TextureUse } from "velvet-gpu";
+import { Frustum, Mat4 } from "velvet-math";
 import {
   Camera,
   Geometry,
@@ -19,7 +20,11 @@ import {
   Vec3,
   World,
 } from "../src/lib";
-import { steps } from "../src/hiding";
+import { Choosing } from "../src/choosing";
+import { Front, steps } from "../src/hiding";
+import { Glance } from "../src/levels";
+import { Seen } from "../src/seen";
+import { View } from "../src/view";
 import { Canvas } from "./canvas";
 import { dentedMesh } from "./dented";
 
@@ -203,11 +208,16 @@ describe("what is hidden of fine models", () => {
   it("is there behind a wall that shows only its other side", async () => {
     const geometry = await dented();
     const pair = new Pair();
-    for (const wall of [await sheet((_x, _y) => false), Geometry.plane(8.0, 6.0)]) {
+    const sheeted = await sheet((_x, _y) => false);
+    for (const [wall, across] of [
+      [sheeted, 1.0],
+      [sheeted, -1.0],
+      [Geometry.plane(8.0, 6.0), 1.0],
+    ] as [Geometry, f64][]) {
       const world = crowd(geometry);
-      // It looks away from the camera.
+      // It looks away from the camera, also as its own mirror image.
       const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI);
-      world.add({ geometry: wall, material: grey(), rotation });
+      world.add({ geometry: wall, material: grey(), rotation, scale: vec3(across, 1.0, 1.0) });
       const camera = from(vec3(0.0, 0.0, 3.0));
       pair.differ(world, camera);
       expect(pair.differ(world, camera)).toBe(0);
@@ -270,4 +280,104 @@ describe("what is hidden of fine models", () => {
     }
     image.dispose();
   });
+
+  it("is what lies behind the farthest of all pixels it may touch, and one more", async () => {
+    // One piece, a triangle, and a depth picture made by hand: near everywhere, but for one column with nothing in it.
+    const one = Geometry.fine(
+      await prepare({
+        positions: [0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.3, 0.0],
+        indices: [0, 1, 2],
+      }),
+    );
+    const [cx, cy, cz, radius] = one.levels!.pieceTable().slice(0, 4).map(floatOf);
+    const looked = new Looked(one);
+    // (So many that the side of a square of 16 or 32 pixels lies between the two once.)
+    for (let i = 0; i < 48; i++) {
+      const eye = vec3(i * 0.011, 0.1, 3.0);
+      const clip = clipOf(eye);
+      // Where the left side of its ball's box is: farthest out at the box's front.
+      const left = Math.min(
+        ...[-1.0, 1.0].map((side) => {
+          const p = clip.transformPoint(vec3(cx - radius, cy, cz + side * radius));
+          return (p.x * 0.5 + 0.5) * (SIZE as f64);
+        }),
+      );
+      const column = Math.floor(left) as i64;
+      expect(await looked.sees(eye, (_x) => 1.0)).toBe(false);
+      expect(await looked.sees(eye, (x) => x === column - 1 ? 0.0 : 1.0)).toBe(true);
+      // (Far enough away not to be in one square with it.)
+      expect(await looked.sees(eye, (x) => x < column - 64 ? 0.0 : 1.0)).toBe(false);
+    }
+    // It reaches from before the eye to behind it.
+    expect(await looked.sees(vec3(cx, cy, cz + radius * 0.5), (_x) => 0.999)).toBe(true);
+  });
 });
+
+function floatOf(bits: u32): f64 {
+  return f32.fromBits(bits) as f64;
+}
+
+function clipOf(eye: Vec3): Mat4 {
+  const camera = new Camera({ position: eye, lookAt: vec3(eye.x, eye.y, eye.z - 1.0), far: 100.0 });
+  return camera.projection(1.0) * camera.view();
+}
+
+/** A single object, looked at behind depth pictures made by hand. */
+class Looked {
+  readonly #front: Front = new Front(
+    Texture.create(
+      SIZE as i32,
+      SIZE as i32,
+      Format.Depth32f,
+      TextureUse.Target | TextureUse.Sampled,
+    ),
+  );
+  readonly #view: View = new View(new World(), new Camera());
+  readonly #choosing: Choosing;
+  readonly #objects: Buffer = new Buffer(64, BufferUse.Storage);
+  readonly #seen: Seen = new Seen();
+
+  constructor(geometry: Geometry) {
+    const tables = geometry.levels!.tables(geometry.packed, gpuGeneration())!;
+    this.#choosing = new Choosing(tables, 1, 8);
+    this.#objects.write([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0].map((n) => n as f32));
+    this.#seen.send([0.0], 1);
+  }
+
+  /** `depth`: of each column of pixels. */
+  async sees(eye: Vec3, depth: (x: i64) => f64): Promise<bool> {
+    const out: f32[] = [];
+    let row: f64[] = [];
+    for (let x: i64 = 0; x < SIZE; x++) {
+      row.push(depth(x));
+    }
+    while (row.length > 1) {
+      const next: f64[] = [];
+      for (let x = 0; x < row.length; x += 2) {
+        next.push(Math.min(row[x], row[Math.min(x + 1.0, row.length - 1.0)]));
+      }
+      // (As many rows as columns.)
+      for (let y = 0; y < next.length; y++) {
+        out.push(...next.map((n) => n as f32));
+      }
+      row = next;
+    }
+    this.#front.farthest.write(out);
+    const view = this.#view;
+    view.toClip = clipOf(eye);
+    const c = this.#choosing;
+    c.place(new Buffer(8 * 1536, BufferUse.Storage | BufferUse.Index), 0, 8);
+    expect(c.hides(this.#front, view)).toBe(true);
+    const by: Glance = {
+      frustum: Frustum.of(view.toClip),
+      eye,
+      pixels: 200.0,
+      perspective: true,
+      near: 0.01,
+      error: 1.0,
+    };
+    c.run(this.#objects, 0, this.#seen, 0, 1, 0.0, by);
+    submit();
+    return (await c.count.readU32Async(1))[0] === 1;
+  }
+}
