@@ -1,0 +1,90 @@
+// scene3d (internal): the reads of one model's file (fetching.velt): by turns with those of all others, and again after a while when they are
+// refused.
+
+import { Files } from "velvet-files";
+import { endTurn, turn } from "./turns";
+
+/** Milliseconds until a file that was refused is tried again, twice as long each time; and how often. */
+const PAUSE = 100.0;
+export const TRIES: i64 = 5;
+
+/** Milliseconds until something that was refused `times` before is tried again. */
+export function pauseFor(times: i64): f64 {
+  return PAUSE * 2.0 ** (times as f64);
+}
+
+/** What was refused so often in a row, and when it is tried again. */
+type Refused = { times: i64; again: f64 };
+
+export class FileReads {
+  /** Why it was given up, or null. */
+  broken: Error | null = null;
+  readonly #files: Files;
+  readonly #name: string;
+  /** By what was read: what was refused, how often, and when it is tried again. (That others can be read says nothing of it.) */
+  readonly #refused: Map<i64, Refused> = new Map<i64, Refused>();
+  /** The reads that go on now. */
+  #turns: i64 = 0;
+  #closed: bool = false;
+
+  constructor(files: Files, name: string) {
+    this.#files = files;
+    this.#name = name;
+  }
+
+  /** Whether something was refused and is still to be tried again. */
+  get refuses(): bool {
+    return this.#refused.size > 0;
+  }
+
+  /**
+   * Bytes of the file; null: they can't be had now. That says nothing of the file: a system may refuse it for a moment, as when something else
+   * looks at it, or too many are open. So it is tried again after a while, which gets longer, and only then given up. `what`: the caller's
+   * number for these bytes.
+   */
+  async read(what: i64, at: i64, length: i64): Promise<u8[] | null> {
+    await turn();
+    if (this.#closed) {
+      endTurn();
+      return null;
+    }
+    this.#turns += 1;
+    try {
+      const bytes = await this.#files.read(this.#name, { at, length });
+      this.#refused.delete(what);
+      return bytes;
+    } catch (e) {
+      const times = (this.#refused.get(what)?.times ?? 0) + 1;
+      const again = performance.now() + pauseFor(times - 1);
+      this.#refused.set(what, { times, again });
+      if (times > TRIES) {
+        this.broken = e as Error;
+      }
+      return null;
+    } finally {
+      this.#endTurn();
+    }
+  }
+
+  /** (`close` gave back those that weren't done.) */
+  #endTurn(): void {
+    if (this.#turns > 0) {
+      this.#turns -= 1;
+      endTurn();
+    }
+  }
+
+  /** Whether `what` waits until it is tried again. */
+  pauses(what: i64): bool {
+    const refused = this.#refused.get(what);
+    return refused !== undefined && performance.now() < refused.again;
+  }
+
+  /** Nothing more is read. What is being read may go on for a moment beside as many new ones: up to twice `TURNS` files are open then. */
+  close(): void {
+    this.#closed = true;
+    while (this.#turns > 0) {
+      this.#endTurn();
+    }
+  }
+}
