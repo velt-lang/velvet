@@ -27,6 +27,25 @@ const MOST = 0.4;
 const RISEN = 0.01;
 
 /**
+ * What else pushes a body is learned by so much in each step. Slowly: faster than something bobs, with what lies on it, the lift would follow
+ * that and drive it on. And only while it turns by less than `CALM` radians a second: a body that tumbles changes its spin by itself.
+ */
+const LEARNS = 0.03;
+const CALM = 0.5;
+/** Where the lift changes less than this in a step, by where the body is at its end, nobody has to know what else pushes. */
+const STIFF = 0.01;
+
+/** What is known of a body from the last step: how it moved and what it was given, and what else pushes it, as a force and a torque. */
+struct Last {
+  readonly speed: Vec3;
+  readonly spin: Vec3;
+  readonly force: Vec3;
+  readonly torque: Vec3;
+  readonly load: Vec3;
+  readonly twist: Vec3;
+}
+
+/**
  *     game.use(new Floats(bodies, lake));
  *
  * Every body that can move and comes into the water is lifted by what of its shapes is under the surface, at the middle of that, and slowed. So
@@ -45,6 +64,7 @@ export class Floats extends Part {
   readonly #under: Under = new Under();
   /** What was in the water when it was looked at last, and by a body's row its stamp, or 0 when it isn't among them. */
   readonly #wet: Body[] = [];
+  readonly #last: Last[] = [];
   readonly #listed: i64[] = [];
   /** Of the water, when the bodies were last asked: its level, and `waves.version`. And its `version` a step ago. */
   #level: f64 = -Infinity;
@@ -102,14 +122,14 @@ export class Floats extends Part {
       if (there && rouse && !w.isAwake(body)) {
         w.wake(body);
       }
-      if (there && (!w.isAwake(body) || this.#push(body, dt))) {
+      if (there && (!w.isAwake(body) || this.#push(body, i, dt))) {
         i += 1;
       } else {
         this.#forget(i);
       }
     }
     w.eachMoved((body) => {
-      if (this.#stamp(body) !== body.stamp && this.#push(body, dt)) {
+      if (this.#stamp(body) !== body.stamp && this.#push(body, -1, dt)) {
         this.#wet.push(body);
         this.#listed[body.index] = body.stamp;
       }
@@ -151,6 +171,7 @@ export class Floats extends Part {
       }
     }
     this.#wet.length = 0;
+    this.#last.length = 0;
     this.#listed.length = 0;
   }
 
@@ -168,13 +189,15 @@ export class Floats extends Part {
       this.#listed[body.index] = 0;
     }
     const last = this.#wet.pop()!;
+    const its = this.#last.pop()!;
     if (i < (this.#wet.length as i64)) {
       this.#wet[i] = last;
+      this.#last[i] = its;
     }
   }
 
-  /** Whether any of it is in the water. */
-  #push(body: Body, dt: f64): bool {
+  /** Whether any of it is in the water. `i`: where it is in the list, or -1 when it comes in. */
+  #push(body: Body, i: i64, dt: f64): bool {
     const w = this.#bodies;
     if (w.type(body) !== "dynamic") {
       return false;
@@ -189,29 +212,68 @@ export class Floats extends Part {
     this.#spinning = ZERO;
     w.eachCollider(body, (c) => this.#add(body, c, dt));
     if (this.#volume > 0.0) {
-      this.#apply(body, dt);
+      this.#apply(body, i, dt);
     }
     return this.#volume > 0.0;
   }
 
   /**
    * The lift is that of where the body will be at the end of the step, not of where it is: something thin and light would be thrown out else, as
-   * it rises by more than it is deep in one step. At rest both are the same.
+   * it rises by more than it is deep in one step. For that one has to know what else pushes it, as somebody who stands on it: that is what it
+   * moved by in the last step and wasn't given by the water. At rest the lift is just that of what is under water.
    */
-  #apply(body: Body, dt: f64): void {
+  #apply(body: Body, i: i64, dt: f64): void {
     const w = this.#bodies;
     const mass = w.mass(body);
     const weight = w.gravity * (mass * w.gravityScale(body));
+    const speed = w.velocity(body);
+    const spin = w.angularVelocity(body);
     const soft = this.#stiff * dt * dt / mass;
-    const rest: Vec3 = { x: 0.0, y: this.#rising * dt, z: 0.0 };
-    const force = this.#force + weight - rest;
-    const calm = 1.0 / (1.0 + soft);
+    let load = ZERO;
+    let twist = ZERO;
+    if (i >= 0 && soft > STIFF) {
+      const last = this.#last[i];
+      const more = (speed - last.speed) * (mass / dt) - weight - last.force;
+      load = last.load + (more - last.load) * LEARNS;
+      const turned =
+        spin.length() < CALM
+          ? this.#torqueOf(body, (spin - last.spin) * (1.0 / dt)) - last.torque
+          : ZERO;
+      twist = last.twist + (turned - last.twist) * LEARNS;
+    }
     // (Only up and down: along the water nothing pulls it back.)
-    const lift = { x: force.x, y: force.y * calm, z: force.z } as Vec3;
-    const spin = w.angularVelocity(body).length();
-    const turned = spin > 0.0 ? w.spinBy(body, this.#spinning).length() * dt * dt / spin : 0.0;
-    const torque = (this.#torque - this.#tilting * dt) * (1.0 / (1.0 + Math.max(soft, turned)));
-    w.applySteadyForce(body, lift - weight, torque);
+    const all = this.#force.y + weight.y + load.y - this.#rising * dt;
+    const force: Vec3 = {
+      x: this.#force.x,
+      y: all / (1.0 + soft) - weight.y - load.y,
+      z: this.#force.z,
+    };
+    const fast = spin.length();
+    const eased = fast > 0.0 ? w.spinBy(body, this.#spinning).length() * dt * dt / fast : 0.0;
+    const calm = 1.0 / (1.0 + Math.max(soft, eased));
+    const torque = (this.#torque + twist - this.#tilting * dt) * calm - twist;
+    w.applySteadyForce(body, force, torque);
+    const now: Last = { speed, spin, force, torque, load, twist };
+    if (i >= 0) {
+      this.#last[i] = now;
+    } else {
+      this.#last.push(now);
+    }
+  }
+
+  /** The torque that changes a body's spin by `by` in a second. */
+  #torqueOf(body: Body, by: Vec3): Vec3 {
+    const w = this.#bodies;
+    const x = w.spinBy(body, { x: 1.0, y: 0.0, z: 0.0 });
+    const y = w.spinBy(body, { x: 0.0, y: 1.0, z: 0.0 });
+    const z = w.spinBy(body, { x: 0.0, y: 0.0, z: 1.0 });
+    const yz = y.cross(z);
+    const det = x.dot(yz);
+    if (!(det > 0.0)) {
+      return ZERO;
+    }
+    const k = 1.0 / det;
+    return { x: yz.dot(by) * k, y: z.cross(x).dot(by) * k, z: x.cross(y).dot(by) * k };
   }
 
   /** What the water does to one shape of it. */
@@ -271,7 +333,10 @@ export class Floats extends Part {
     this.#torque = this.#torque + arm.cross(force) - stiff * turns;
     const lifts = this.density * pull * w.gravityScale(body) * under.area;
     const over = arm.cross(UP);
-    const own = inertia * (lifts / shape.solid.volume);
+    // (Turning on the spot lifts nothing.)
+    const tilts: Vec3 = { x: spin.x, y: 0.0, z: spin.z };
+    const own =
+      place.turn(shape.solid.inertia.times(place.turnBack(tilts))) * (lifts / shape.solid.volume);
     this.#stiff += lifts;
     this.#rising += lifts * speed.y;
     this.#tilting = this.#tilting + over * (lifts * speed.y) + own;
