@@ -1,7 +1,7 @@
 // code-app (internal): `TagValues`, the values of the tag at the caret of the editor in front, where they are in its text by now, and
 // what holds them while they are changed. The document is the only truth: each change is an ordinary edit in it.
 
-import { Later, Signal, signal } from "velvet";
+import { Later, Signal, signal, untrack } from "velvet";
 import { Asked, Editor, EditorHost, Grip } from "velvet-code";
 import { Change, Delta, moved } from "velvet-code/text/change";
 import { Kind, Tag, valueOf } from "velvet-tune/scan";
@@ -12,6 +12,8 @@ import { Scanned, scannedThere } from "./scanned";
 const REST: f64 = 0.3;
 /** A longer text isn't read: nobody writes those by hand. */
 const LONG: i64 = 2000000;
+/** So many changes since a text was read are known at most. (A drag of half a minute has as many, and no text is read during it.) */
+const MOST: i64 = 4000;
 
 /** One value, and where its letters are now. */
 export class Row {
@@ -22,6 +24,8 @@ export class Row {
   readonly of: string;
   from: i64;
   to: i64;
+  /** Letters were taken out over one of its ends: nobody knows what it is, or where, until the text is read again. */
+  isLost: bool = false;
 
   constructor(name: string, kind: Kind, of: string, from: i64, to: i64) {
     [this.name, this.kind, this.of] = [name, kind, of];
@@ -31,12 +35,16 @@ export class Row {
 
 /** The editors that there are, as the extension in each was given them. */
 export class Hosts {
+  /** Counts what comes and goes. */
+  readonly turn: Signal<i64> = signal<i64>(0);
   #all: readonly EditorHost[] = [];
 
   add(host: EditorHost): void {
     this.#all = [...this.#all, host];
+    this.turn.value = this.turn.peek() + 1;
     host.onEnd(() => {
       this.#all = this.#all.filter((h) => h !== host);
+      this.turn.value = this.turn.peek() + 1;
     });
   }
 
@@ -53,7 +61,7 @@ export class Hosts {
 }
 
 /** Asks for what is in a text. What it gives calls it off. */
-type Reads = (asked: Asked, answer: (found: Scanned) => void) => () => void;
+export type Reads = (asked: Asked, answer: (found: Scanned) => void) => () => void;
 
 function readsOf(host: EditorHost): Reads {
   const looker = new Looker<Scanned>(host.text, (text, _) => scannedThere(text), host.start);
@@ -69,9 +77,13 @@ export class TagValues {
    * (Functions, and the first by a field: with the looker itself in a class that a component is given the compiler takes every closure of
    * the app for one that goes to another thread, docs/velt-gaps.md.)
    */
-  readonly #readsOf: (host: EditorHost) => Reads = readsOf;
+  readonly #readsOf: (host: EditorHost) => Reads;
   #editor: Editor | null = null;
+  /** Counts the editors that were shown: an answer about an earlier one says nothing of this one, though it may be the same again. */
+  #shows: i64 = 0;
+  /** Reads the text of `#host`. */
   #reads: Reads | null = null;
+  #host: EditorHost | null = null;
   #stops: (() => void)[] = [];
   /** What `later` gave; 0: nothing waits there. */
   #due: i64 = 0;
@@ -80,9 +92,13 @@ export class TagValues {
   #from: i64[] = [];
   #to: i64[] = [];
   /** What was changed since that text. */
-  #since: readonly Change[] = [];
+  #since: Change[] = [];
+  /** Of the changes up to this version some are forgotten: with an answer about an older text nobody knows where things are by now. */
+  #forgot: i64 = -1;
   /** The tag at the caret; -1: it is in none. */
   #at: i64 = -1;
+  /** Only that one is known, and only while the caret stays in it. */
+  #isLast: bool = false;
   /** Its values. */
   rows: readonly Row[] = [];
   /** Why the text can't be read as it is now; "": it can. */
@@ -92,19 +108,29 @@ export class TagValues {
   /** Tells who holds a value that another one is held now. */
   #ends: (() => void) | null = null;
 
-  constructor(hosts: Hosts, later: Later) {
-    [this.#hosts, this.#later] = [hosts, later];
+  /** `reads`: what reads the text of an editor; for tests. */
+  constructor(hosts: Hosts, later: Later, reads: (host: EditorHost) => Reads = readsOf) {
+    [this.#hosts, this.#later, this.#readsOf] = [hosts, later, reads];
   }
 
   end(): void {
     this.show(null);
   }
 
-  /** That one's from now on; null: no text is in front. */
+  /** That one's from now on; null: no text is in front. To be called again when `hosts.turn` says that one came or went. */
   show(editor: Editor | null): void {
     if (editor === this.#editor) {
+      if (editor !== null && this.#stops.length > 0 && this.#hosts.of(editor) !== this.#host) {
+        this.#ask();
+        this.#told();
+      }
       return;
     }
+    // (While the letters are still those of the editor before. Whoever calls this isn't to hang on what the holder reads.)
+    const ends = this.#ends;
+    this.#ends = null;
+    untrack(() => ends?.());
+    this.#shows += 1;
     for (const stop of this.#stops) {
       stop();
     }
@@ -113,15 +139,16 @@ export class TagValues {
     this.#stops = [];
     this.#editor = editor;
     this.#reads = null;
+    this.#host = null;
     this.#tags = [];
     this.#from = [];
     this.#to = [];
     this.#since = [];
+    this.#forgot = -1;
     this.#at = -1;
     this.rows = [];
     this.unsure = "";
     this.isRead = false;
-    this.#ends = null;
     if (editor !== null && editor.document.language === "velt") {
       this.#stops = [
         editor.document.onChange((change) => this.#follow(change)),
@@ -140,15 +167,28 @@ export class TagValues {
 
   #ask(): void {
     const editor = this.#editor;
-    const host = editor === null ? null : this.#hosts.of(editor);
-    if (editor === null || host === null || editor.document.length > LONG) {
+    if (editor === null) {
       return;
     }
+    const host = this.#hosts.of(editor);
     const { language, length, uri, version } = editor.document;
-    const reads = this.#reads ?? this.#readsOf(host);
-    this.#reads = reads;
+    if (host === null || host !== this.#host) {
+      [this.#host, this.#reads] = [host, host === null ? null : this.#readsOf(host)];
+    }
+    const reads = this.#reads;
+    if (reads === null || length > LONG) {
+      this.unsure = reads === null
+        ? "the extension \"Values\" is switched off here"
+        : "it is too long";
+      return;
+    }
+    if (!this.isRead) {
+      // (What hindered it before doesn't now.)
+      this.unsure = "";
+    }
+    const shows = this.#shows;
     const _ = reads({ uri, language, version, from: 0, to: length }, (found) => {
-      if (this.#editor === editor) {
+      if (this.#shows === shows && version >= this.#forgot) {
         this.#take(found, version);
       }
     });
@@ -165,9 +205,11 @@ export class TagValues {
         move(from, to, deltas);
       }
       this.#since = since;
+      this.#forgot = version;
       this.#tags = tags;
       this.#from = from;
       this.#to = to;
+      this.#isLast = false;
       this.#choose(true);
     }
     this.#told();
@@ -175,7 +217,10 @@ export class TagValues {
 
   /** (Before the picture that shows it, so that the panel is never behind the letters.) */
   #follow(change: Change): void {
-    this.#since = [...this.#since, change];
+    this.#since.push(change);
+    if (this.#since.length > MOST) {
+      this.#forget(change.version);
+    }
     move(this.#from, this.#to, change.deltas);
     for (const r of this.rows) {
       moveRow(r, change.deltas);
@@ -187,6 +232,18 @@ export class TagValues {
       this.#ask();
     });
     this.#told();
+  }
+
+  /** All that was changed up to `version`, and with it where any other tag's values are. */
+  #forget(version: i64): void {
+    const at = this.#at;
+    this.#since = [];
+    this.#forgot = version;
+    this.#tags = at < 0 ? [] : [this.#tags[at]];
+    this.#from = at < 0 ? [] : [this.#from[at]];
+    this.#to = at < 0 ? [] : [this.#to[at]];
+    this.#at = at < 0 ? -1 : 0;
+    this.#isLast = true;
   }
 
   // — The tag at the caret —
@@ -207,6 +264,10 @@ export class TagValues {
     }
     if (at === this.#at && !anew) {
       return;
+    }
+    if (this.#isLast) {
+      [this.#tags, this.#from, this.#to] = [[], [], []];
+      at = -1;
     }
     this.#at = at;
     this.rows = at < 0 ? [] : this.#tags[at].fields.map(({ name, value }): Row => {
@@ -272,7 +333,7 @@ export class TagValues {
     this.#ends = null;
     before?.();
     const editor = this.#editor;
-    const host = editor === null || this.isStill ? null : this.#hosts.of(editor);
+    const host = editor === null || this.isStill || row.isLost ? null : this.#hosts.of(editor);
     if (host === null) {
       return null;
     }
@@ -291,6 +352,14 @@ function move(from: i64[], to: i64[], deltas: readonly Delta[]): void {
 
 /** (What is written at either end of a value is of it.) */
 function moveRow(r: Row, deltas: readonly Delta[]): void {
+  r.isLost = r.isLost || deltas.some((d) => goesOver(d, r));
   r.from = moved(r.from, deltas, false);
   r.to = moved(r.to, deltas, true);
+}
+
+/** Whether it took out letters on both sides of an end of that value. */
+function goesOver({ from, to }: Delta, r: Row): bool {
+  return (from < r.from && to > r.from) ||
+    (from < r.to && to > r.to) ||
+    (from <= r.from && to >= r.to && to - from > r.to - r.from);
 }
