@@ -136,13 +136,14 @@ struct vgpu_arrays {
   int32_t count;
   struct { int32_t group, binding, length; } at[];
 };
-// Whether resource `i` is an array with something behind it.
+// Whether resource `i` is an array with something behind it, as every sampler of its group is.
 static int must_be_full(const wgsl *s, uint8_t used[2][WGSL_MOST], int32_t i) {
   const wgsl_resource *r = &s->resource[i];
   if (!r->list || (!used[0][i] && !used[1][i])) return 0;
   for (int32_t k = 0; k < s->resources; k++) {
     const wgsl_resource *o = &s->resource[k];
-    if ((used[0][k] || used[1][k]) && o->group == r->group && o->binding > r->binding && o->kind != WGSL_SAMPLER && o->kind != WGSL_COMPARISON) return 1;
+    if ((!used[0][k] && !used[1][k]) || o->group != r->group) continue;
+    if (o->binding > r->binding || o->kind == WGSL_SAMPLER || o->kind == WGSL_COMPARISON) return 1;
   }
   return 0;
 }
