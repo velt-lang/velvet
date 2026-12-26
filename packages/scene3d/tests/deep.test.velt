@@ -1,6 +1,7 @@
 // scene3d: `Mirror.depth`: on a rough mirror things are softer the farther they are from it.
 
 import { errorCount, Format, Texture, TextureUse } from "velvet-gpu";
+import { gpu, gpuCode, vec3f } from "velt/gpu";
 import { describe, expect, it } from "velt/test";
 import {
   Camera,
@@ -8,11 +9,13 @@ import {
   Material,
   Mirror,
   MirrorOptions,
+  Pixel,
   Quat,
   Renderer,
   rgb,
   Shader,
   Sky,
+  Surface,
   ToneMap,
   Vec3,
   vec3,
@@ -20,6 +23,11 @@ import {
 } from "../src/lib";
 import { Look } from "../src/material";
 import { surfaceShader } from "../src/shader";
+
+@gpu
+function leans(s: Surface, _p: Pixel): Surface {
+  return { ...s, normal: vec3f(0.12, 1.0, 0.0).normalize() };
+}
 
 const WIDE: i64 = 200;
 const HIGH: i64 = 120;
@@ -45,6 +53,7 @@ async function floor(
   c: Camera,
   more: MirrorOptions = {},
   roughness: f64 = ROUGH,
+  shader: Shader | undefined = undefined,
 ): Promise<f32[]> {
   using renderer = new Renderer({ linear: true, samples });
   const [world, shown] = [new World(), new World()];
@@ -55,7 +64,7 @@ async function floor(
     shown.add({ geometry: Geometry.box(size.x, size.y, size.z), material, position });
   }
   const mirror = new Mirror({ size: 1.0, world: shown, depth, ...more });
-  const material = new Material({ metalness: 1.0, roughness, mirror });
+  const material = new Material({ metalness: 1.0, roughness, mirror, shader });
   world.add({ geometry: Geometry.ground(40.0, 40.0), material });
   const use = TextureUse.Target | TextureUse.Read;
   const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, use);
@@ -170,6 +179,45 @@ describe("a rough mirror with depth", () => {
       }
     }
   });
+
+  it(
+    "is right for near and far where a smooth floor has a bump, and is the sky where nothing is",
+    async () => {
+      // All of it leans to the right, as the side of a wave does.
+      const leaning = new Shader({ name: "leaning", surface: gpuCode(leans) });
+      const n = vec3(0.12, 1.0, 0.0).normalized();
+      const far: Post = { low: vec3(3.0, 0.0, -9.0), high: vec3(4.5, 9.0, -8.0), light: 1.0 };
+      const near: Post = { low: vec3(-0.6, 0.0, -0.1), high: vec3(-0.35, 1.2, 0.1), light: 1.0 };
+      const c = camera();
+      const lens = c.projection((WIDE as f64) / (HIGH as f64));
+      // The light of the one ray that each pixel sends out.
+      const should = (x: i64, y: i64): f64 => {
+        const [u, v] = [
+          (((x as f64) + 0.5) / (WIDE as f64)) * 2.0 - 1.0,
+          1.0 - (((y as f64) + 0.5) / (HIGH as f64)) * 2.0,
+        ];
+        const way = c.rotation.rotate(vec3(u / lens.x.x, v / lens.y.y, -1.0));
+        const at = c.position + way * (c.position.y / -way.y);
+        const off = way - n * (2.0 * way.dot(n));
+        return Math.min(meets(at, off, near), meets(at, off, far)) < Infinity ? 1.0 : 0.0;
+      };
+      const wrong = async (depth: bool, posts: readonly Post[]): Promise<[i64, i64]> => {
+        const all = await floor(posts, depth, 1, c, {}, 0.0, leaning);
+        let [lit, off]: [i64, i64] = [0, 0];
+        for (let y: i64 = 50; y < HIGH; y++) {
+          for (let x: i64 = 0; x < WIDE; x++) {
+            const light = should(x, y);
+            lit += light > 0.0 ? 1 : 0;
+            off += ((all[(y * WIDE + x) * 4] as f64) > 0.5) !== (light > 0.5) ? 1 : 0;
+          }
+        }
+        return [lit, off];
+      };
+      const [lit, without] = await wrong(false, [near, far]);
+      const [_, within] = await wrong(true, [near, far]);
+      expect(within * 5 < without * 2 && without * 2 > lit).toBe(true);
+    },
+  );
 
   it("is so without perspective, too, and with an overlap", async () => {
     const c = camera();
