@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "functions.h"
+#include "idle.h"
 #include "layouts.h"
 #include "limits.h"
 #include "os.h"
@@ -73,7 +74,6 @@ static vgpu_surface *surfaces; // all there are
 static void frame_end(vgpu_surface *s, int release);
 static int current(vgpu_surface *s);
 static void surface_release(vgpu_surface *s);
-static void idle_now(void);
 
 static held holding = {&holding, &holding, NULL};
 static void hold(void *whole, void (*let_go)(void *)) {
@@ -157,7 +157,7 @@ static void lose(const char *why) {
   pthread_mutex_unlock(&losing);
 }
 static int gone(void);
-static void say_lost(void) {
+void vgpu_say_lost(void) {
   pthread_mutex_lock(&losing);
   fail_text("the device is lost", lost_why);
   pthread_mutex_unlock(&losing);
@@ -186,7 +186,7 @@ static int taken(void) {
 }
 static int gone(void) {
   if (!lost) return 0;
-  say_lost();
+  vgpu_say_lost();
   return 1;
 }
 static void catch_errors(catcher *c) {
@@ -308,7 +308,7 @@ int32_t vgpu_generation(void) { return generation; }
 void vgpu_lose(void) {
   if (lost) return;
   // What was drawn into a frame keeps it, until somebody sees that the GPU is done.
-  if (surfaces) idle_now();
+  if (surfaces) vgpu_idle_now();
   give_up("it was given up");
 }
 // Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. Only then
@@ -444,12 +444,15 @@ enum { MOST_UNSENT = 64 << 20 };
 static int unsent(uint64_t bytes) {
   if (unsent_bytes && unsent_bytes + bytes > MOST_UNSENT) {
     if (taken()) return 1;
-    w.QueueSubmit(queue, 0, NULL);
+    vgpu_send_written();
     w.DevicePoll(device, 0, NULL);
-    unsent_bytes = 0;
   }
   unsent_bytes += bytes;
   return 0;
+}
+void vgpu_send_written(void) {
+  w.QueueSubmit(queue, 0, NULL);
+  unsent_bytes = 0;
 }
 int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
 
@@ -758,16 +761,16 @@ vgpu_read *vgpu_texture_read_start(vgpu_texture *t) {
   w.CommandEncoderCopyTextureToBuffer(recording(), &from, &to, &extent);
   return read_begun(r, &c);
 }
-static void impatient(int32_t times) {
+void vgpu_impatient(int32_t times) {
   if (times > PATIENCE) lose("the GPU doesn't answer");
 }
 int32_t vgpu_read_done(vgpu_read *r) {
   if (taken() || r->generation != generation) {
-    say_lost();
+    vgpu_say_lost();
     return -1;
   }
   if (!r->done) {
-    impatient(++r->asked);
+    vgpu_impatient(++r->asked);
     w.DevicePoll(device, 0, NULL);
   }
   if (r->done < 0) fail_text("the GPU did not give the memory", r->why);
@@ -1375,16 +1378,6 @@ static int32_t waits;
 static char last_name[sizeof next_name];
 static int64_t submits, last_submit, untimed;
 
-static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *a, void *b) {
-  (void)status; (void)message; (void)b;
-  *(int *)a = 1;
-}
-static int *idle_later(void) {
-  int *idle = calloc(1, sizeof *idle);
-  w.QueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
-                                                                     .callback = on_idle, .userdata1 = idle});
-  return idle;
-}
 static void timing_free(timing *t) {
   if (!t) return;
   spare[spares++] = t->clocks;
@@ -1451,7 +1444,7 @@ static void clocks_sent(int bad) {
     return;
   }
   t->submit = submits;
-  t->idle = idle_later();
+  t->idle = vgpu_idle_later();
   waiting[waits++] = t;
 }
 // Asks for the times of what the GPU has done. How many it asked for.
@@ -1558,6 +1551,7 @@ void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
                                     b->size ? b->size : 4);
 }
+vgpu_running vgpu_runs(void) { return (vgpu_running){&w, device, queue}; }
 vgpu_opened vgpu_now(void) { return (vgpu_opened){&w, pass, compute}; }
 WGPUBuffer vgpu_good(vgpu_buffer *b) { return spoils(b->buffer) ? NULL : b->buffer; }
 void vgpu_pass_end(void) {
@@ -1613,52 +1607,12 @@ int32_t vgpu_submit(void) {
   clocks_sent(bad);
   return bad;
 }
-// Until the GPU has done everything; gives up when the device is lost.
-static void idle_now(void) {
-  int *idle = idle_later();
-  for (int32_t i = 0; !*idle && !taken(); i++) {
-    w.DevicePoll(device, 0, NULL);
-    if (*idle) break;
-    vgpu_os_nap();
-    impatient(i);
-  }
-  if (*idle) free(idle); // else wgpu may still write to it
-}
-struct vgpu_idle {
-  int32_t generation, asked;
-  int *idle;
-};
-vgpu_idle *vgpu_idle_new(void) {
-  if (in_pass() || vgpu_submit() || taken()) return NULL;
-  // Written, but not sent with any commands. (No submit without need: some drivers keep the thread in one until the one before is done.)
-  if (unsent_bytes) w.QueueSubmit(queue, 0, NULL), unsent_bytes = 0;
-  vgpu_idle *i = calloc(1, sizeof *i);
-  i->generation = generation;
-  i->idle = idle_later();
-  return i;
-}
-int32_t vgpu_idle_done(vgpu_idle *i) {
-  if (taken() || i->generation != generation) {
-    say_lost();
-    return -1;
-  }
-  if (!*i->idle) {
-    impatient(++i->asked);
-    w.DevicePoll(device, 0, NULL);
-  }
-  return *i->idle;
-}
-void vgpu_idle_free(vgpu_idle *i) {
-  if (*i->idle) free(i->idle); // else wgpu may still write to it
-  free(i);
-}
 int32_t vgpu_wait(void) {
   if (in_pass()) return 2;
   vgpu_submit();
   if (taken()) return 1;
-  w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
-  unsent_bytes = 0; // the wait sent it
-  idle_now();
-  if (clocks_copy()) idle_now();
+  vgpu_send_written();
+  vgpu_idle_now();
+  if (clocks_copy()) vgpu_idle_now();
   return gone();
 }
