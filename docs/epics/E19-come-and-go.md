@@ -1,6 +1,6 @@
 # E19: solid things that come and go in a large level
 
-A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below; nothing of it is built yet.
+A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: step 1.
 
 Good enough is: at 10 m/s no picture is more than 1 ms dearer than the median because something came or went.
 
@@ -50,13 +50,13 @@ In the last row two cells at most are waited for, at the far end. So the shapes 
 into a cell that isn't there does the same. What was put in `asleep` stays where it is, with ground or without, and stays asleep when the ground comes. But only `add` can
 put something to sleep.
 
-**Tiles of ground side by side, today: wrong.** The rim of a tile counts as an edge that things may be caught on, also where the next tile goes on. A ball at 12 m/s over three
+**Tiles of ground side by side, before step 1: wrong.** The rim of a tile counts as an edge that things may be caught on, also where the next tile goes on. A ball at 12 m/s over three
 seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.8 m short of it. With the rim no edge: 0.0001 m and 0.004 m.
 
 ## The plan
 
-1. **Tiles without seams.** A height field is told how the ground goes on beyond its rim: one row more on each side, which is not solid and only says which edges are real. So each
-   tile is made by itself, the same whoever comes first, and a true cliff at a rim stays one. Without that row all is as today. Goes first: it is a fault.
+1. **Tiles without seams** (built: `HeightFieldOptions.beyond`). A height field is told how the ground goes on beyond its rim: one row more on each side, from the level's ground or the neighbour's heights, which is not solid and only says which edges are real. So each
+   tile is made by itself, the same whoever comes first, and a true cliff at a rim stays one. Without that row all is as it was. To make a tile takes no longer.
 2. **What waits.** Two cases, kept apart:
    - What the *level* put there goes with its cell, and the level's book keeps where it was. It is gone, not held.
    - What the *game* put there, or somebody carried there, is held where it is: `World.hold(body)` puts it to sleep with its speed kept, nothing wakes it, and `World.release(body)`
