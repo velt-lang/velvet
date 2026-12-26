@@ -1,6 +1,6 @@
 // physics (tests): what waits where it is until its ground is there again.
 
-import { Body, Quat, Shape, vec3, Vec3, Vehicle, World } from "../src/lib";
+import { Body, Character, Quat, Shape, vec3, Vec3, Vehicle, World } from "../src/lib";
 import { doll } from "./doll";
 import { near } from "./help";
 import { describe, expect, it } from "velt/test";
@@ -70,22 +70,45 @@ describe("a body that is held", () => {
     );
   });
 
-  it("sleeps on when it slept", () => {
+  it("wakes when it is let go, and sleeps again where it lay", () => {
     const w = new World();
     ground(w);
     const b = w.add({ shape: BOX, position: vec3(0.0, 0.5, 0.0) });
     run(w, 90);
     expect(w.isAwake(b)).toBe(false);
+    const at = w.position(b);
     w.hold(b);
-    expect(w.release(b)).toBe(true);
-    run(w, 5);
-    expect(w.isAwake(b)).toBe(false);
-    // But not when it was given a speed meanwhile.
-    w.hold(b);
-    w.setVelocity(b, vec3(0.0, 4.0, 0.0));
-    expect(w.release(b)).toBe(true);
-    run(w, 5);
-    expect(w.position(b).y > 0.6).toBe(true);
+    expect(w.release(b) && w.isAwake(b)).toBe(true);
+    run(w, 90);
+    expect(!w.isAwake(b) && w.position(b).distanceTo(at) < 0.002).toBe(true);
+  });
+
+  it("never hangs in the air after it slept, was held and was changed or lost its ground", () => {
+    const changes: ((w: World, b: Body, g: Body) => void)[] = [
+      (w, b, _) => {
+        w.setPosition(b, vec3(0.0, 5.0, 0.0));
+      },
+      (w, _, g) => {
+        w.remove(g);
+      },
+      (w, b, _) => {
+        w.setGravityScale(b, -1.0);
+      },
+    ];
+    for (const change of changes) {
+      const w = new World();
+      const g = ground(w);
+      const b = w.add({ shape: BOX, position: vec3(0.0, 0.5, 0.0) });
+      run(w, 90);
+      expect(w.isAwake(b)).toBe(false);
+      w.hold(b);
+      change(w, b, g);
+      run(w, 10);
+      const at = w.position(b);
+      expect(w.release(b)).toBe(true);
+      run(w, 20);
+      expect(w.position(b).distanceTo(at) > 0.2).toBe(true);
+    }
   });
 
   it("stands like a wall, and nothing wakes it", () => {
@@ -109,27 +132,175 @@ describe("a body that is held", () => {
     expect(near(w.position(lies).y, 1.5, 0.01)).toBe(true);
   });
 
-  it("is held with all that hangs on it by joints, or not at all", () => {
+  /** A chain in the air: each body is joined to the next. */
+  const chain = (w: World, count: i64): Body[] => {
+    const all: Body[] = [];
+    for (let i: i64 = 0; i < count; i++) {
+      all.push(w.add({ shape: BOX, position: vec3((i as f64) * 2.0, 9.0, 0.0) }));
+      if (i > 0) {
+        w.addJoint({
+          kind: "ball",
+          a: all[i - 1],
+          b: all[i],
+          anchor: vec3((i as f64) * 2.0 - 1.0, 9.0, 0.0),
+        });
+      }
+    }
+    return all;
+  };
+  const waits = (w: World, all: readonly Body[]): string => all
+    .map((b) => w.isHeld(b) ? "waits" : "goes")
+    .join();
+
+  it("waits with all that hangs on it by joints", () => {
     const w = new World();
-    const cart = w.add({ shape: BOX, position: vec3(0.0, 9.0, 0.0) });
-    const horse = w.add({ shape: BOX, position: vec3(2.0, 9.0, 0.0) });
+    const both = chain(w, 2);
+    const [cart, horse] = [both[0], both[1]];
     const hand = w.add({ type: "kinematic", shape: BOX, position: vec3(4.0, 9.0, 0.0) });
-    w.addJoint({ kind: "ball", a: cart, b: horse, anchor: vec3(1.0, 9.0, 0.0) });
     w.addJoint({ kind: "ball", a: horse, b: hand, anchor: vec3(3.0, 9.0, 0.0) });
     w.hold(cart);
     // (Not what is moved by hand: that goes where it is sent.)
-    expect([w.heldBy(cart), w.heldBy(horse), w.heldBy(hand)].join()).toBe("1,1,0");
+    expect(waits(w, [cart, horse, hand])).toBe("waits,waits,goes");
+    expect([w.heldBy(cart), w.heldBy(horse)].join()).toBe("1,0");
     run(w, 60);
     expect(w.position(cart).y === 9.0 && w.position(horse).y === 9.0).toBe(true);
     // One that is joined to them waits, too.
     const dog = w.add({ shape: BOX, position: vec3(-2.0, 9.0, 0.0) });
     w.addJoint({ kind: "ball", a: dog, b: cart, anchor: vec3(-1.0, 9.0, 0.0) });
-    expect(w.heldBy(dog)).toBe(1);
-    // Whichever is let go, all are.
-    expect(w.release(horse)).toBe(true);
-    expect([w.heldBy(cart), w.heldBy(horse), w.heldBy(dog)].join()).toBe("0,0,0");
+    expect(w.isHeld(dog)).toBe(true);
+    // Nobody asked for the horse: to let it go is nothing.
+    expect(w.release(horse)).toBe(false);
+    expect(w.release(cart)).toBe(true);
+    expect(waits(w, [cart, horse, dog])).toBe("goes,goes,goes");
     run(w, 60);
     expect(w.position(cart).y < 8.9 && w.position(dog).y < 8.0).toBe(true);
+  });
+
+  it("waits while the ground of any of them is gone", () => {
+    // Two cells, both gone, and one that holds: the level.
+    const w = new World();
+    const all = chain(w, 2);
+    w.hold(all[0]);
+    w.hold(all[1]);
+    expect(w.release(all[0])).toBe(false);
+    run(w, 20);
+    expect(waits(w, all)).toBe("waits,waits");
+    expect(w.position(all[0]).y === 9.0 && w.position(all[1]).y === 9.0).toBe(true);
+    expect(w.release(all[1])).toBe(true);
+    expect(waits(w, all)).toBe("goes,goes");
+  });
+
+  it("goes on when it is cut from what is held, however that happens", () => {
+    const cuts: ((w: World, all: readonly Body[]) => void)[] = [
+      (w, all) => {
+        w.remove(all[1]);
+      },
+      (w, all) => {
+        w.setType(all[1], "kinematic");
+      },
+      (w, all) => {
+        w.setType(all[1], "fixed");
+      },
+    ];
+    for (const [k, cut] of cuts.entries()) {
+      for (const [end, other] of [
+        [0, 2],
+        [2, 0],
+      ] as [i64, i64][]) {
+        const w = new World();
+        const all = chain(w, 3);
+        w.hold(all[end]);
+        expect(waits(w, all)).toBe("waits,waits,waits");
+        cut(w, all);
+        expect(waits(w, [all[end], all[other]])).toBe("waits,goes");
+        expect(k === 0 || !w.isHeld(all[1])).toBe(true);
+        expect(w.release(all[end])).toBe(true);
+      }
+    }
+    // And the joint itself, with two who hold: each part waits for its own.
+    const w = new World();
+    const [a, b] = [w.add({ shape: BOX }), w.add({ shape: BOX, position: vec3(2.0, 0.0, 0.0) })];
+    const joint = w.addJoint({ kind: "ball", a, b, anchor: vec3(1.0, 0.0, 0.0) });
+    w.hold(a, 1);
+    w.hold(b, 2);
+    w.removeJoint(joint);
+    expect(w.release(a, 1)).toBe(true);
+    expect(waits(w, [a, b])).toBe("goes,waits");
+    expect(w.release(b, 2)).toBe(true);
+  });
+
+  it("waits when one that was moved by hand becomes part of what is held", () => {
+    const w = new World();
+    const [a, b] = [
+      w.add({ shape: BOX }),
+      w.add({ type: "kinematic", shape: BOX, position: vec3(2.0, 0.0, 0.0) }),
+    ];
+    w.addJoint({ kind: "ball", a, b, anchor: vec3(1.0, 0.0, 0.0) });
+    w.hold(a);
+    expect(w.isHeld(b)).toBe(false);
+    w.setType(b, "dynamic");
+    expect(w.isHeld(b)).toBe(true);
+  });
+
+  it("takes no mesh, as what forces move can't have one", () => {
+    const w = new World();
+    const b = w.add({ shape: BOX });
+    const mesh = Shape.mesh([0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0], [0, 1, 2]);
+    w.hold(b);
+    expect(() => w.addCollider(b, { shape: mesh })).toThrow();
+    const own = w.colliders(b)[0];
+    expect(() => {
+      w.setShape(own, mesh);
+    }).toThrow();
+  });
+
+  it("stays when it is sent on by hand, like a lift or one who walks", () => {
+    const w = new World();
+    ground(w);
+    const lift = w.add({ type: "kinematic", shape: BOX, position: vec3(5.0, 3.0, 0.0) });
+    const who = new Character(w, { position: vec3(0.0, 0.0, 0.0) });
+    run(w, 2);
+    w.hold(lift);
+    w.hold(who.body);
+    const at = who.position;
+    const lies = w.add({ shape: BOX, position: vec3(5.0, 4.0, 0.0) });
+    for (let i = 0; i < 90; i++) {
+      w.moveTo(lift, vec3(5.0, 3.0 + i * 0.1, 0.0));
+      who.move(vec3(3.0, 0.0, 0.0), DT);
+      w.step(DT);
+    }
+    expect(w.position(lift).y === 3.0 && same(who.position, at)).toBe(true);
+    // (Nor does that keep awake what lies on it.)
+    expect(w.isAwake(lies)).toBe(false);
+    expect(w.release(lift) && w.release(who.body)).toBe(true);
+    for (let i = 0; i < 20; i++) {
+      w.moveTo(lift, vec3(5.0, 3.0 + i * 0.1, 0.0));
+      who.move(vec3(3.0, 0.0, 0.0), DT);
+      w.step(DT);
+    }
+    expect(near(w.position(lift).y, 4.9, 1.0e-6) && who.position.x > at.x + 0.5).toBe(true);
+  });
+
+  it("goes on as it did in each of its points when it got another shape meanwhile", () => {
+    const start = {
+      shape: BOX,
+      position: vec3(0.0, 9.0, 0.0),
+      velocity: vec3(1.0, 0.0, 0.0),
+      angularVelocity: vec3(0.0, 0.0, 2.0),
+    };
+    const point = vec3(0.3, 9.4, 0.1);
+    const [w, free] = [new World(), new World()];
+    const [b, c] = [w.add(start), free.add(start)];
+    w.hold(b);
+    expect(same(w.velocityAt(b, point), free.velocityAt(c, point))).toBe(true);
+    for (const [one, body] of [
+      [w, b],
+      [free, c],
+    ] as [World, Body][]) {
+      const _ = one.addCollider(body, { shape: BOX, position: vec3(3.0, 0.0, 0.0) });
+    }
+    expect(w.velocityAt(b, point).distanceTo(free.velocityAt(c, point)) < 1.0e-12).toBe(true);
+    expect(w.velocity(b).distanceTo(vec3(1.0, 0.0, 0.0)) > 1.0).toBe(true);
   });
 
   it("keeps a ragdoll as it is, and lets it fall as it would have", () => {
@@ -201,6 +372,9 @@ describe("a body that is held", () => {
     expect(w.release(b, 2)).toBe(false);
     run(w, 10);
     expect(w.position(b).y < 9.0).toBe(true);
+    expect(() => {
+      w.hold(b, 0);
+    }).toThrow();
   });
 
   it("may be moved, told a speed, made another kind and removed meanwhile", () => {
@@ -219,6 +393,16 @@ describe("a body that is held", () => {
     expect(w.type(b) === "kinematic" && w.heldBy(b) === 1).toBe(true);
     expect(w.release(b)).toBe(true);
     expect(w.type(b)).toBe("kinematic");
+    // Made one that stands it has no speed, and gets none.
+    w.hold(b);
+    w.setType(b, "fixed");
+    w.setVelocity(b, vec3(1.0, 0.0, 0.0));
+    expect(
+      same(w.velocity(b), vec3(0.0, 0.0, 0.0)) &&
+        w.release(b) &&
+        same(w.velocity(b), vec3(0.0, 0.0, 0.0)),
+    ).toBe(true);
+    w.setType(b, "dynamic");
     // One that is gone is held no more, and neither is who has its row next.
     w.hold(b);
     w.remove(b);

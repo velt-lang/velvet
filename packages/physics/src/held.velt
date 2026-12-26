@@ -7,17 +7,19 @@ import { DYNAMIC, FIXED, NONE, Store } from "./store";
 
 /** What a held body is again when it is let go. */
 export struct Kept {
-  /** Who holds it, a bit for each. */
+  /** Who asked for this very one, a bit for each; 0: it waits only for what it hangs on. */
   readonly who: i32;
   readonly kind: u8;
   readonly velocity: Vec3;
   readonly spin: Vec3;
-  readonly awake: bool;
 }
 
 /**
  * While it is held a body is a fixed one in the tables: so nothing moves or wakes it, whatever touches it is stopped as by a wall, and a
- * step does nothing for it. What it was is here. What hangs together by joints is held as a whole: half of it would be torn off.
+ * step does nothing for it. What it was is here.
+ *
+ * What hangs together by joints waits as long as somebody holds any of it: half of it would be torn off. So whoever changes what
+ * hangs together has to `sort` the parts.
  */
 export class Held {
   /** By a body's row. Only looked up, never gone through. */
@@ -29,7 +31,12 @@ export class Held {
     return this.#kept.size === 0 ? null : this.#kept.get(b) ?? null;
   }
 
-  /** A body that is gone, or that is told to be something else. */
+  /** What it is, or will be again. */
+  kindOf(s: Store, b: i32): u8 {
+    return this.of(b)?.kind ?? s.kind[b];
+  }
+
+  /** A body that is gone. */
   forget(b: i32): void {
     if (this.#kept.size > 0) {
       const _ = this.#kept.delete(b);
@@ -41,77 +48,128 @@ export class Held {
     this.#kept.set(b, to);
   }
 
-  hold(s: Store, contacts: Contacts, body: i32, who: i32): void {
+  /** Makes a held body one of another kind for later; false when it isn't held. */
+  become(s: Store, contacts: Contacts, b: i32, kind: u8): bool {
+    const has = this.of(b);
+    if (has === null) {
+      return false;
+    }
+    // (What stands has no speed.)
+    const [velocity, spin] = kind === FIXED ? [ZERO, ZERO] : [has.velocity, has.spin];
+    this.#kept.set(b, { who: has.who, kind, velocity, spin });
+    this.sortAround(s, contacts, b);
+    return true;
+  }
+
+  hold(s: Store, contacts: Contacts, b: i32, who: i32): void {
+    if (this.of(b) === null) {
+      this.#stop(s, contacts, b);
+    }
+    const has = this.of(b);
+    if (has !== null) {
+      this.#kept.set(b, { ...has, who: has.who | who });
+    }
+    this.sort(s, contacts, b);
+  }
+
+  /** Whether it goes on now: nobody holds it or what it hangs on. */
+  release(s: Store, contacts: Contacts, b: i32, who: i32): bool {
+    const has = this.of(b);
+    if (has === null) {
+      return false;
+    }
+    this.#kept.set(b, { ...has, who: has.who & ~who });
+    this.sort(s, contacts, b);
+    return this.of(b) === null;
+  }
+
+  /** Sees that all that hangs on `body` waits, if somebody holds any of it, and else that none does. */
+  sort(s: Store, contacts: Contacts, body: i32): void {
+    if (this.#kept.size === 0) {
+      return;
+    }
     this.#find(s, body);
-    for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
-      const b = this.#group[i];
-      const has = this.of(b);
-      if (has !== null) {
-        this.#kept.set(b, { ...has, who: has.who | who });
-        continue;
+    const group = this.#group;
+    let who = 0;
+    for (const b of group) {
+      who = who | (this.of(b)?.who ?? 0);
+    }
+    if (who !== 0) {
+      for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
+        if (this.of(this.#group[i]) === null) {
+          this.#stop(s, contacts, this.#group[i]);
+        }
       }
-      // What was sent somewhere has its speed only from that.
-      const sent = (s.flags[b] & SENT) !== 0;
-      const [velocity, spin] = sent ? [ZERO, ZERO] : [s.velocity[b], s.spin[b]];
-      const [kind, awake] = [s.kind[b], s.slot[b] !== NONE];
-      this.#kept.set(b, { who, kind, velocity, spin, awake });
+      return;
+    }
+    // First all are what they were, then they wake: one that wakes wakes what hangs on it.
+    const goes = group.filter((b) => this.of(b) !== null);
+    for (const b of goes) {
+      this.#start(s, contacts, b);
+    }
+    for (const b of goes) {
+      contacts.wake(s, b);
+    }
+  }
+
+  /** The same for a body and each that a joint holds it to: they may be of different parts now. */
+  sortAround(s: Store, contacts: Contacts, b: i32): void {
+    if (this.#kept.size === 0) {
+      return;
+    }
+    this.sort(s, contacts, b);
+    for (let e = s.joint[b]; e !== NONE; e = s.jointNext[e]) {
+      this.sort(s, contacts, s.jointOther[e]);
+    }
+  }
+
+  /** Weighs a body again. The middle of its mass may be elsewhere then: each point of it is to go on as it did. */
+  weigh(s: Store, b: i32): void {
+    const before = s.middle[b];
+    s.weigh(b);
+    const has = this.of(b);
+    if (has !== null) {
+      const shift = s.turn[b].rotate(before - s.middle[b]);
+      this.#kept.set(b, { ...has, velocity: has.velocity - has.spin.cross(shift) });
+    }
+  }
+
+  #stop(s: Store, contacts: Contacts, b: i32): void {
+    // What was sent somewhere has its speed only from that.
+    const sent = (s.flags[b] & SENT) !== 0;
+    const [velocity, spin] = sent ? [ZERO, ZERO] : [s.velocity[b], s.spin[b]];
+    this.#kept.set(b, { who: 0, kind: s.kind[b], velocity, spin });
+    // (What lies on something that stands anyhow isn't woken for this.)
+    if (s.kind[b] !== FIXED) {
       turnInto(s, contacts, b, FIXED);
     }
   }
 
-  /** Whether they go on now: nobody else holds one of them. */
-  release(s: Store, contacts: Contacts, body: i32, who: i32): bool {
-    this.#find(s, body);
-    let left = 0;
-    for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
-      const b = this.#group[i];
-      const has = this.of(b);
-      if (has !== null) {
-        this.#kept.set(b, { ...has, who: has.who & ~who });
-        left = left | (has.who & ~who);
-      }
-    }
-    if (left !== 0 || this.of(body) === null) {
-      return false;
-    }
-    // First all are what they were, then they wake: one that wakes wakes what hangs on it.
-    const wakes: i32[] = [];
-    for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
-      const b = this.#group[i];
-      const has = this.of(b);
-      if (has === null) {
-        continue;
-      }
-      this.forget(b);
+  #start(s: Store, contacts: Contacts, b: i32): void {
+    const has = this.of(b);
+    this.forget(b);
+    if (has !== null && has.kind !== FIXED) {
       turnInto(s, contacts, b, has.kind);
       s.velocity[b] = has.velocity;
       s.spin[b] = has.spin;
       s.settle(b);
-      if (has.awake) {
-        wakes.push(b);
-      }
     }
-    for (const b of wakes) {
-      contacts.wake(s, b);
-    }
-    return true;
   }
 
-  /** Writes `body` and all that hangs on it by joints, but for what is moved by hand or stands, into `#group`. */
+  /** Writes `body` and all that hangs on it by joints into `#group`. What is moved by hand or stands is a group of its own. */
   #find(s: Store, body: i32): void {
     const [group, seen] = [this.#group, this.#seen];
     group.length = 0;
     seen.clear();
-    if (s.kind[body] === FIXED && this.of(body) === null) {
-      return;
-    }
     group.push(body);
     seen.add(body);
+    if (this.kindOf(s, body) !== DYNAMIC) {
+      return;
+    }
     for (let i: i64 = 0; i < (group.length as i64); i++) {
       for (let e = s.joint[group[i]]; e !== NONE; e = s.jointNext[e]) {
         const other = s.jointOther[e];
-        const kind = this.of(other)?.kind ?? s.kind[other];
-        if (kind === DYNAMIC && !seen.has(other)) {
+        if (this.kindOf(s, other) === DYNAMIC && !seen.has(other)) {
           seen.add(other);
           group.push(other);
         }

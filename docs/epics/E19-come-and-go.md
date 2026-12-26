@@ -65,10 +65,12 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
 
    | Asked | Settled |
    |---|---|
-   | joints: a cart and its horse, a ragdoll | the whole group is held, and let go, whichever of it is named; one that is joined to it meanwhile waits, too. What is moved by hand isn't held with it |
-   | something touches or pushes it | it stands like a wall; nothing wakes it, and forces pass it by |
+   | joints: a cart and its horse, a ragdoll | each is held for itself, but all that hangs together waits as long as somebody holds any of it. So with the ground of one still gone none goes on. What is moved by hand is a group of its own |
+   | a joint is cut, a body removed or made another kind | the parts are looked at again: one that nobody holds goes on |
+   | something touches or pushes it | it stands like a wall; nothing wakes it, and forces and `moveTo` pass it by. One who walks stays |
    | the game moves or removes it | it waits where it is put; what is removed is gone, and who has its row next is held by nobody |
    | two hold it | a bit for each who may, like layers. It goes on when the last has let go; to hold it twice is to hold it once, so no count can go wrong |
+   | let go | it is always awake then, so nothing is left hanging in the air. 100 at once: 0.17 ms, and half a second of steps of 0.3 ms until they sleep again |
    | a save | position, speed, type and mass are said as if nobody held it; whoever loads holds it again if its ground isn't there |
    | the player | never by itself: the game asks `level.holds` before it goes on |
 
