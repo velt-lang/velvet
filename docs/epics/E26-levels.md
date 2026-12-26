@@ -311,17 +311,17 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 
 **Goals for 100,000 things in 4 × 4 km, and what came of them** (Linux, no graphics card, release by Cranelift, on a machine that others share;
 `apps/game/bench/world.velt`: 95,000 stones sown and 5,000 by hand, a body of `physics` each, on 2,500 pieces of ground, shipped and read from
-the disk, whose files the system has in memory; a quiet Mac is still to come):
+the disk, whose files the system has in memory; a quiet Mac is still to come). Two of them are missed:
 
 | | Goal | Measured |
 |---|---|---|
 | On the disk, without models | 3 MB | 2.7 MB, of which the head 0.26 |
-| Head in memory, always | 2 MB | 1.9 MB for 5,600 cells; the program grew by 5 MB |
-| Things in the cells within 400 m, 3 % of the world | under 5 MB with bodies, without models and images | **missed:** 4,046 things take 1.5 MB in levels, and their bodies 13.8 MB in `physics`, 3.5 KB each |
-| From the start to all within 400 m | 0.5 s, without models and images | 0.05 s |
-| Flying through at 50 m/s | no picture more than 2 ms dearer than standing still | half of the pictures of an hour cost nothing, 99 % at most 1.1 ms; the dearest of 216,000 cost 2.1, 2.6 and 5.4 ms in three runs. Nothing within 360 m was ever missing |
+| Head in memory, always | 2 MB | 1.9 MB on the heap for 5,600 cells; the program grew by 5 MB |
+| Things in the cells within 400 m, 3 % of the world | under 5 MB with bodies, without models and images | **missed:** 4,046 things take 1.5 MB in levels, and their bodies 13.9 MB in `physics`, 3.5 KB each, on the heap (`packages/heapcount/bench/world.velt`); the program grew by 18 MB |
+| From the start to all within 400 m | 0.5 s, without models and images | 0.07 s the first time, a picture's work at a time; 0.04 s again in a warm program. The files were in the system's memory each time |
+| Flying through at 50 m/s | no picture more than 2 ms dearer than standing still | **missed:** the dearest of 216,000 pictures cost 2.1, 2.6, 4.3 and 5.4 ms in four runs, on a machine that others share; half of them cost nothing, 99 % at most 1.1 ms. That is `around`. What was read is taken over between two pictures, on the same thread: with that, and with the wait for the timer that gives it the turn, 99 % are at most 2.1 ms and the dearest is 5.8. Nothing within 360 m was ever missing |
 | In a picture in which no cell comes or goes | no memory made, under 0.05 ms | none (`packages/heapcount/tests/levels.test.velt`), 0.001 ms |
-| Memory over an hour of flight, 180 km | | 41 MB after ten minutes, 42 after fifty, for the whole program |
+| Memory over an hour of flight, 180 km | | 43 MB after ten minutes, 45 after fifty, for the whole program |
 
 - **The bodies are the largest part** of a world that is near: whoever wants less memory begins in `physics`, or gives far things no body.
 - **What a cell has comes with somebody near and goes with them,** tables and all: of 2,000 doors that were seen nothing stays but some
@@ -475,8 +475,8 @@ Games are saved with it, so these words stay what they are:
   cell or two, another seed is all of them. What has become of things stays by `keep`. There is no `put` for it yet: a thing that is
   dragged is dragged in a level that is opened whole. Held by a test: 240 changes by chance to four levels while somebody walks and half
   of the work is under way, each time the same as a level made anew.
-  Among 100,000 things and 5,000 lines on 4 x 4 km another line, or a clearing, is there after 65 to 75 ms and one picture, another seed
-  after 24 (`packages/levels/bench/live.velt`, medians of 20).
+  Among 100,000 things and 5,000 lines on 4 x 4 km another line, or a clearing, is there 80 ms after the text is told, and one picture; another
+  seed after 24 (`packages/levels/bench/live.velt`, medians of 20). Those 80 ms are one go: `step()` holds its picture for so long.
 - A file that can't be read (saved half) changes nothing, and `level.trouble` says why. A changed kind is code, and `velt dev`'s (E23).
 - **For the editor** (E23, step 5): while one drags, `level.put(id, json)` with all that the line says, in each picture; on letting go
   `LevelFile.set` and `write`, which leave all else to the letter, and the file is saved. Beside a text: `level.change(file, text)` at
