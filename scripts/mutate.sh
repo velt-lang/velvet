@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scripts/mutate.sh [folder …]: proves the tests can fail. Each line of a package's mutations.txt is
-#   file | text | its replacement | test file        (a text may hold | but not " | "; the test file may be left out)
-# made in a throwaway copy of the repo, where a test that passed must then fail; a break that doesn't
+#   file | text | its replacement | test file        (the test file may be left out)
+# where a " | " that belongs to the code is written " \| " (scripts/breaks.pl takes the lines apart, and names those that can't be
+# tried). It is made in a throwaway copy of the repo, where a test that passed must then fail; a break that doesn't
 # compile proves nothing. All packages when no folder (packages/scene) is named. Left out is
 # what is another OS's: native/<os>/, files of native/common that this one doesn't build, and lines that begin
 # with "@mac ", "@linux " or "@win " (code of all that only this one's tests reach). Tests that
@@ -78,15 +79,15 @@ noticer() {
     echo "$file"
   done
 }
+# $1 as it is written in a mutations.txt.
+bars() { printf '%s\n' "$1" | perl -pe 's/ \|(?= )/ \\|/g'; }
 one() {
   local rest=$1 n pkg dir mark='' test file from to d what is='' by=''
   n=${rest%%|*}; rest=${rest#*|}; pkg=${rest%%|*}; rest=${rest#*|}; dir=${rest%%|*}; rest=${rest#*|}
   case $rest in @*) mark="${rest%% *} "; rest=${rest#* } ;; esac
-  test=$(printf '%s\n' "$rest" | field)
-  if [ -n "$test" ]; then rest=${rest%"$test"}; rest=${rest% | }; fi
-  file=${rest%% | *}; rest=${rest#* | }; from=${rest%% | *}; to=${rest#* | }
-  [ "$to" = "$rest" ] && to=''   # nothing after the last separator
-  from=${from% |}
+  { IFS= read -r -d '' file; IFS= read -r -d '' from; IFS= read -r -d '' to; IFS= read -r -d '' test; } \
+    < <(cd "$ROOT" && printf '%s\n' "$rest" | perl scripts/breaks.pl --parts)
+  if [ -z "$file" ]; then echo "STALE $pkg: $from: $rest"; touch "$WORK/bad"; return; fi
   what="$pkg: \"$from\" -> \"$to\""
   d=$WORK/$n; copy "$d"
   FROM=$from TO=$to perl -0pi -e 'BEGIN{$f=$ENV{FROM};$t=$ENV{TO}} $n=s/\Q$f\E/$t/; END{exit($n?0:9)}' "$d/$file" || { echo "STALE $pkg: no \"$from\" in $file"; touch "$WORK/bad"; return; }
@@ -119,7 +120,7 @@ one() {
       echo "ok    $what is noticed$by"
       if [ -z "$test" ] || [ -n "$by" ]; then
         by=$(noticer "$d/log" "$dir" "$WORK/$pkg.known")
-        [ -n "$by" ] && [ "$by" != "$test" ] && echo "LINE  $mark$file | $from | $to | $by"
+        [ -n "$by" ] && [ "$by" != "$test" ] && echo "LINE  $mark$file | $(bars "$from") | $(bars "$to") | $by"
       fi ;;
   esac
 }
@@ -131,7 +132,7 @@ stray() {
     echo "LEFT  $pid, $command: it left its group, so nobody ended it"; kill -KILL "$pid"; touch "$WORK/bad"
   done < <(grep -F "/${WORK##*/}/" <<< "$all")
 }
-export -f one drop failed fails short field copy alone passes unbroken verdict noticer
+export -f one bars drop failed fails short field copy alone passes unbroken verdict noticer
 [ $# = 0 ] && set -- packages/* apps/*
 case "$(uname -s)" in
   Darwin) os=darwin others='linux|win' ;;
