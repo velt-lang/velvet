@@ -1,0 +1,114 @@
+// carvings (internal): `Board`, lines of text in a corner of the picture.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  gpuGeneration,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { CLEAR, Renderer, rgb, Scene } from "velvet-scene";
+import { font, shape } from "velvet-text";
+
+/** The texture at a corner of the picture, pixel for pixel. */
+const PUT = `
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> corner: vec4f;
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(v & 1u) * 2.0 - 1.0, 1.0 - f32(v >> 1u) * 2.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return textureLoad(image, vec2i(at.xy - corner.xy), 0);
+}
+`;
+
+/** In points: around the text, between its lines, and from the picture's edges. */
+const [ROOM, LINE, AWAY] = [11.0, 21.0, 14.0];
+
+/** What it has on a GPU, for one text. */
+type Drawn = { texture: Texture; bindings: Bindings };
+
+export class Board {
+  #text: string = "";
+  #scale: f64 = 0.0;
+  #device: i32 = -1;
+  #place: Buffer | null = null;
+  #pipeline: Pipeline | null = null;
+  #renderer: Renderer | null = null;
+  #drawn: Drawn | null = null;
+
+  /** Paints `text` over the picture, at its lower left. Nothing when it is empty. */
+  paint(target: Texture, text: string, scale: f64): void {
+    if (this.#device !== gpuGeneration()) {
+      this.dispose();
+      this.#device = gpuGeneration();
+      const name = "carvings/board";
+      const { format } = target;
+      this.#pipeline = Pipeline.render(PUT, { name, format, strip: true, blend: Blend.Over });
+      this.#place = new Buffer(16, BufferUse.Uniform);
+      this.#renderer = new Renderer(Format.Rgba8);
+    }
+    if (text === "") {
+      return;
+    }
+    if (text !== this.#text || scale !== this.#scale || this.#drawn === null) {
+      this.#write(text, scale);
+    }
+    const { texture, bindings } = this.#drawn!;
+    const x = Math.round(AWAY * scale);
+    const y = Math.max((target.height - texture.height) as f64 - x, 0.0);
+    this.#place!.write([x as f32, y as f32, 0.0, 0.0] as f32[]);
+    const wide = Math.min(texture.width as f64, target.width as f64 - x);
+    const high = Math.min(texture.height as f64, target.height as f64 - y);
+    if (wide < 1.0 || high < 1.0) {
+      return;
+    }
+    const pass = new Pass({ name: "carvings/board", color: target });
+    pass.pipeline(this.#pipeline!);
+    pass.bind(0, bindings);
+    pass.scissor(x as i32, y as i32, wide as i32, high as i32);
+    pass.draw(4);
+    pass.end();
+    submit();
+  }
+
+  #write(text: string, scale: f64): void {
+    this.#forget();
+    const lines = text.split("\n").map((l) => shape(l, font({ size: 14.0, weight: 500 })));
+    const w = lines.reduce((most, l) => Math.max(most, l.width), 0.0) + ROOM * 2.0;
+    const h = lines.length * LINE + ROOM * 1.3;
+    const [pw, ph] = [Math.ceil(w * scale) as i32, Math.ceil(h * scale) as i32];
+    const texture = Texture.create(pw, ph, Format.Rgba8, TextureUse.Target | TextureUse.Sampled);
+    const scene = new Scene();
+    scene.begin(w, h, scale);
+    scene.box(0.0, 0.0, w, h, rgb(0x14161a, 0.72), { radius: 9.0 });
+    for (const [i, line] of lines.entries()) {
+      scene.text(line, ROOM, ROOM * 0.65 + i * LINE, rgb(0xf4f2ee));
+    }
+    this.#renderer!.render(scene, texture, CLEAR);
+    scene.dispose();
+    this.#drawn = { texture, bindings: this.#pipeline!.bind(0, [texture, this.#place!]) };
+    [this.#text, this.#scale] = [text, scale];
+  }
+
+  #forget(): void {
+    this.#drawn?.bindings.dispose();
+    this.#drawn?.texture.dispose();
+    this.#drawn = null;
+  }
+
+  dispose(): void {
+    this.#forget();
+    this.#renderer?.dispose();
+    this.#place?.dispose();
+    this.#renderer = null;
+    this.#place = null;
+    this.#device = -1;
+  }
+}
