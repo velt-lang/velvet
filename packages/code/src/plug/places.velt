@@ -1,0 +1,375 @@
+// code (internal): `Places`, what extensions show in an editor's text. It goes with the text by itself: no extension is called for a
+// letter.
+
+import { Later } from "velvet-core";
+import { Change, Delta, moved } from "../text/change";
+import { Insert } from "../view/line";
+import { Adds } from "../view/lines";
+import { Near } from "../view/near";
+import { EditorView, HINT } from "../view/view";
+import { After } from "./after";
+import { Asks } from "./asks";
+import { Held } from "./grip";
+import { guarded } from "./health";
+import { InText } from "./in-text";
+import { Round } from "./round";
+
+/** After so long (s) without a change they are asked for again. */
+const REST: f64 = 0.3;
+/** They are asked for when so few lines beside those in sight have theirs: so none comes into a line that is seen already. */
+const AHEAD: i64 = 50;
+/** A swatch is as wide as this. */
+const SWATCH = "  ";
+
+/** Those of one extension, by where they begin. */
+class Own {
+  readonly id: string;
+  items: InText[] = [];
+  from: i64[] = [];
+  to: i64[] = [];
+
+  constructor(id: string) {
+    this.id = id;
+  }
+
+  /** The first that begins at `at` or after it. */
+  first(at: i64): i64 {
+    let [low, high]: i64[] = [0, this.from.length as i64];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (this.from[middle] < at) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+}
+
+/** One of them, where it is now. */
+export struct Found {
+  readonly id: string;
+  readonly item: InText;
+  readonly from: i64;
+  readonly to: i64;
+}
+
+/** A stretch of the text; `from` is -1 for none. */
+struct Stretch {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+const GONE: Stretch = { from: -1, to: -1 };
+
+/** Where a stretch is after `deltas`; `GONE`: its own letters were changed. (No object, as this is done for each at each letter.) */
+function after(from: i64, to: i64, deltas: readonly Delta[]): Stretch {
+  for (let i: i64 = 0; i < (deltas.length as i64); i++) {
+    if (deltas[i].from < to && deltas[i].to > from) {
+      return GONE;
+    }
+  }
+  const start = moved(from, deltas, from < to);
+  const end = moved(to, deltas, false);
+  return { from: start, to: end < start ? start : end };
+}
+
+/** What is put into a line for it; "": nothing, it is letters of the text. */
+function textOf(item: InText): string {
+  return item.side === "over" ? "" : `${item.color === undefined ? "" : SWATCH}${item.words ?? ""}`;
+}
+
+export class Places implements Adds {
+  readonly view: EditorView;
+  readonly #later: Later;
+  readonly #round: Round<InText>;
+  readonly #near: Near;
+  #own: Own[] = [];
+  #waits: i64 = 0;
+  /** Answers that came while nothing may move. */
+  #kept: (() => void)[] = [];
+  /** One is dragged, so that nothing may move but by that. */
+  busy: bool = false;
+  /** The letters that are held. */
+  held: Held | null = null;
+  /** It isn't shown now, and asks when it is again. */
+  #missed: bool = false;
+  readonly #stops: (() => void)[];
+
+  constructor(view: EditorView, later: Later, tells: After) {
+    this.view = view;
+    this.#later = later;
+    const { document } = view.session;
+    this.#round = new Round<InText>(
+      document,
+      tells,
+      later,
+      () => view.focused,
+      (id, all, changes) => this.#take(id, all, changes),
+    );
+    this.#near = new Near(
+      view,
+      (first, end) => {
+        if (!this.#round.empty) {
+          this.#round.ask(document.startOf(first), document.endOf(end - 1));
+        }
+      },
+      AHEAD,
+    );
+    this.#stops = [document.onChange((_) => this.#soon()), view.onArranged(() => this.#arranged())];
+    view.lines.adds = this;
+  }
+
+  end(): void {
+    this.#later.cancel(this.#waits);
+    this.#round.end();
+    this.#near.end();
+    this.view.lines.adds = null;
+    this.#kept = [];
+    this.#own = [];
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  add(id: string, asks: Asks<InText>): () => void {
+    const own = new Own(id);
+    this.#own = [...this.#own, own];
+    const first = this.#own.length === 1;
+    const stop = this.#round.add(id, asks, !first);
+    if (first) {
+      this.#near.again();
+    }
+    return () => {
+      stop();
+      this.#own = this.#own.filter((o) => o !== own);
+    };
+  }
+
+  /** Another document is shown in its place: nobody goes on working for this one. */
+  leave(): void {
+    this.#round.callOff();
+    this.#missed = !this.#round.empty;
+  }
+
+  get empty(): bool {
+    return this.#own.length === 0;
+  }
+
+  /** Whether extension `id` shows something here. */
+  has(id: string): bool {
+    return this.#own.some((o) => o.id === id);
+  }
+
+  /** Asks again, though the text is the same. */
+  again(): void {
+    if (!this.#round.empty) {
+      this.#near.again();
+    }
+  }
+
+  #soon(): void {
+    if (this.#round.empty) {
+      return;
+    }
+    const later = this.#later;
+    later.cancel(this.#waits);
+    this.#waits = later.after(REST, () => {
+      if (this.view.content === null) {
+        this.#missed = true;
+      } else {
+        this.#near.again();
+      }
+    });
+  }
+
+  // — Answers —
+
+  /** Nothing may move now: something is dragged, or an input method writes. */
+  get #still(): bool {
+    return this.busy || this.view.composing !== null;
+  }
+
+  #arranged(): void {
+    if (this.#missed) {
+      this.#missed = false;
+      this.again();
+    }
+    this.#let();
+  }
+
+  /** What waited is shown, if it may be. */
+  #let(): void {
+    if (this.#kept.length > 0 && !this.#still) {
+      const all = this.#kept;
+      this.#kept = [];
+      for (const take of all) {
+        take();
+      }
+    }
+  }
+
+  #take(id: string, all: readonly InText[], changes: (readonly Change[]) | null): void {
+    if (changes === null) {
+      return;
+    }
+    if (this.#still && all.length > 0) {
+      const { version } = this.view.session.document;
+      this.#kept.push(() => {
+        // (What was dragged meanwhile is another text: the next answer has it.)
+        if (version === this.view.session.document.version) {
+          this.#take(id, all, changes);
+        }
+      });
+      return;
+    }
+    const own = this.#own.find((o) => o.id === id);
+    if (own === undefined) {
+      return;
+    }
+    const { document } = this.view.session;
+    const next = new Own(id);
+    let wrong = false;
+    for (const item of [...all].sort((a, b) => (a.from - b.from) as f64)) {
+      let at: Stretch = { from: item.from, to: item.to };
+      const backwards = at.from < 0 || at.to < at.from;
+      for (const { deltas } of changes) {
+        at = backwards || at.from < 0 ? GONE : after(at.from, at.to, deltas);
+      }
+      const { from, to } = at;
+      if (backwards || to > document.length || document.lineAt(from) !== document.lineAt(to)) {
+        wrong = true;
+        continue;
+      }
+      if (from < 0) {
+        continue;
+      }
+      next.items.push(item);
+      next.from.push(from);
+      next.to.push(to);
+    }
+    const _ = guarded(id, "places", false, () => {
+      if (wrong) {
+        throw new Error("a place that isn't in one line of the text");
+      }
+    });
+    this.#show(own, next);
+  }
+
+  /** `next` in place of what `own` has: only lines in which something else is shown are laid out again. */
+  #show(own: Own, next: Own): void {
+    const { document } = this.view.session;
+    const lines = new Set<i64>();
+    const was = new Map<string, i64>();
+    const name = (o: Own, i: i64): string => {
+      const { color, side } = o.items[i];
+      const c = color === undefined ? "" : `${color.r} ${color.g} ${color.b} ${color.a}`;
+      return `${side === "after" ? o.to[i] : o.from[i]} ${side} ${c} ${textOf(o.items[i])}`;
+    };
+    for (let i: i64 = 0; i < (own.items.length as i64); i++) {
+      if (own.items[i].side !== "over") {
+        was.set(name(own, i), own.from[i]);
+      }
+    }
+    for (let i: i64 = 0; i < (next.items.length as i64); i++) {
+      if (next.items[i].side !== "over" && !was.delete(name(next, i))) {
+        lines.add(document.lineAt(next.from[i]));
+      }
+    }
+    was.forEach((from) => lines.add(document.lineAt(from)));
+    [own.items, own.from, own.to] = [next.items, next.from, next.to];
+    if (lines.size > 0) {
+      lines.forEach((line) => this.view.lines.repaint(line, line + 1));
+      this.view.touch();
+    }
+  }
+
+  // — In the text —
+
+  of(start: i64, end: i64): readonly Insert[] {
+    const all: Insert[] = [];
+    for (const own of this.#own) {
+      for (let i = own.first(start); i < (own.from.length as i64) && own.from[i] <= end; i++) {
+        const item = own.items[i];
+        const text = textOf(item);
+        if (text !== "") {
+          const at = item.side === "after" ? own.to[i] : own.from[i];
+          all.push({ column: at - start, text, look: HINT, color: item.color, of: item });
+        }
+      }
+    }
+    return all.length > 1 ? all.sort((a, b) => (a.column - b.column) as f64) : all;
+  }
+
+  follow(deltas: readonly Delta[]): void {
+    if (deltas.length === 0) {
+      return;
+    }
+    const begin = deltas[0].from;
+    const held = this.held;
+    for (const own of this.#own) {
+      let n: i64 = 0;
+      for (let i: i64 = 0; i < (own.from.length as i64); i++) {
+        let [from, to] = [own.from[i], own.to[i]];
+        if (to >= begin) {
+          if (held !== null && held.puts && held.from === from && held.to === to) {
+            // (Its own letters are put there now: it is the same one, with others.)
+            to = from + (deltas[0].text.length as i64);
+          } else {
+            const at = after(from, to, deltas);
+            if (at.from < 0) {
+              continue;
+            }
+            [from, to] = [at.from, at.to];
+          }
+        }
+        [own.items[n], own.from[n], own.to[n]] = [own.items[i], from, to];
+        n += 1;
+      }
+      if (n < (own.from.length as i64)) {
+        own.items.length = n as f64;
+        own.from.length = n as f64;
+        own.to.length = n as f64;
+      }
+    }
+  }
+
+  // — For who handles them —
+
+  /** Letters of the text that are places, from `start` to `end`. */
+  overs(start: i64, end: i64): Found[] {
+    const all: Found[] = [];
+    for (const o of this.#own) {
+      for (let i = o.first(start); i < (o.from.length as i64) && o.from[i] <= end; i++) {
+        if (o.items[i].side === "over") {
+          all.push({ id: o.id, item: o.items[i], from: o.from[i], to: o.to[i] });
+        }
+      }
+    }
+    return all;
+  }
+
+  found(is: (item: InText) => bool): Found | null {
+    for (const o of this.#own) {
+      const i = o.items.findIndex(is) as i64;
+      if (i >= 0) {
+        return { id: o.id, item: o.items[i], from: o.from[i], to: o.to[i] };
+      }
+    }
+    return null;
+  }
+
+  /** What is at the main caret and does something: `drag` or `press`. */
+  atCaret(does: (item: InText) => bool): Found | null {
+    const { head } = this.view.session.cursors.first;
+    for (const o of this.#own) {
+      for (let i: i64 = 0; i < (o.from.length as i64) && o.from[i] <= head; i++) {
+        if (o.to[i] >= head && does(o.items[i])) {
+          return { id: o.id, item: o.items[i], from: o.from[i], to: o.to[i] };
+        }
+      }
+    }
+    return null;
+  }
+}

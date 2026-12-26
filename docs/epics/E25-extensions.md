@@ -1,6 +1,6 @@
 # E25: where extensions plug in
 
-**Status:** agreed on in its decisions (at the end); step 1 is built (the host). What it says of today is read from the code, not measured.
+**Status:** agreed on in its decisions (at the end); steps 1 and 2 are built (the host; places in the text). What it says of today is read from the code, not measured.
 
 **In eight lines.**
 1. An app's plugin (`Plugin`) adds things to the app; its editor extension (`Extension`) adds things to each text editor.
@@ -227,8 +227,8 @@ type InText = {
   readonly words?: string;
   /** For who can't see it, and beside the pointer. */
   readonly label: string;
-  /** It was pressed, or the key for it. A card is what it can open. */
-  readonly press?: () => Card | null;
+  /** It was pressed, or the command for it. (With step 3 it can give a card to open.) */
+  readonly press?: () => void;
   /** Dragged so many points from where the button went down: what its letters are to be. All of one drag is one step for undo. */
   readonly drag?: (across: f64, down: f64) => string | null;
 };
@@ -238,12 +238,15 @@ type InText = {
 - **It isn't in the text**: the caret steps over it, copying leaves it out, and columns are the document's.
 - **Lines in sight don't move by themselves.** The lines beside the sight are asked for before they come, so while one scrolls slowly none
   changes in view; and a row that comes above the sight leaves what is in it where it is. Both are tested.
+- One that isn't within one line is left out, and counts as a fault. One whose own letters are changed goes, until the next answer.
+- **Not there yet:** who can't see it hears nothing of it (`label` is kept for that): the text is one element for a reader.
 - It is kept by its place in the document and not by line and column, so that it moves with a letter typed before it. `Lines` asks for
   those of a line when it lays that out; what an input method composes goes among them.
 - **`over` takes the pointer only with the main key held**, as links do: a number stays text that can be selected. A pointer over one shows a
   line under it while the key is held.
-- **By the keyboard too**: the commands "one more" and "one less" at the caret call the same `drag`, with the width of a letter for each
-  press, and "open" calls `press`. They go together into one step as typed letters do.
+- **By the keyboard too**: "One More" and "One Less" at the caret (VS Code's keys for the next and the last value, `mod+shift+.` and
+  `mod+shift+,`) call the same `drag`, with the width of a letter for each press, and "Open What Is at the Caret" calls `press`. Presses
+  after each other are one step.
 - While one drags, the editor makes the edits, through a `Grip`, and the place grows and shrinks with its letters. Answers for places that come meanwhile wait
   for the end of the drag. So they do while an input method composes: nothing moves under what is being written.
 

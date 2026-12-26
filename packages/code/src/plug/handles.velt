@@ -1,0 +1,222 @@
+// code (internal): `Handles`, what the pointer and commands do with the places that extensions show in a text.
+
+import { elements } from "velvet-core";
+import { Marks } from "../view/marks";
+import { Held } from "./grip";
+import { guarded } from "./health";
+import { InText } from "./in-text";
+import { Found, Places } from "./places";
+
+/** So far (points) the pointer goes before it drags. */
+const SLACK: f64 = 3.0;
+
+/** The pointer went down on one. */
+class Drag {
+  readonly what: Found;
+  readonly x: f64;
+  readonly y: f64;
+  moves: bool = false;
+
+  constructor(what: Found, x: f64, y: f64) {
+    [this.what, this.x, this.y] = [what, x, y];
+  }
+}
+
+export class Handles {
+  readonly #places: Places;
+  #drag: Drag | null = null;
+  /** What the commands step through, and how often. */
+  #stepped: InText | null = null;
+  #steps: i64 = 0;
+  /** A line under what the pointer would take. */
+  readonly #marks: Marks;
+  readonly #stop: () => void;
+
+  constructor(places: Places) {
+    this.#places = places;
+    const { view } = places;
+    this.#marks = new Marks({ under: view.colors.text });
+    this.#stop = view.addMarks(this.#marks);
+  }
+
+  end(): void {
+    this.up();
+    this.#places.held?.done();
+    this.#places.held = null;
+    this.#stop();
+  }
+
+  /** The colours are others now. */
+  paint(): void {
+    this.#marks.look = { under: this.#places.view.colors.text };
+  }
+
+  // — The pointer —
+
+  /** What is at a point of the window. `main`: the main key is held, so that letters of the text count too. */
+  #at(x: f64, y: f64, main: bool): Found | null {
+    const p = this.#places.view.content;
+    if (this.#places.empty || p === null || !elements.alive(p)) {
+      return null;
+    }
+    const [across, down] = elements.within(p.id, x, y);
+    const { heights, lines, session, type } = this.#places.view;
+    const line = heights.lineAt(down);
+    const row = Math.floor((down - heights.top(line)) / type.lineHeight) as i64;
+    const { layout } = lines.at(line);
+    const { inserts } = layout;
+    for (let i: i64 = 0; i < (inserts.length as i64); i++) {
+      const { of: item, text } = inserts[i];
+      const [a, b] = [layout.insertPlace(i, 0), layout.insertPlace(i, text.length as i64)];
+      if (item !== undefined && a.row === row && across >= a.x && across < b.x) {
+        return this.#places.found((o) => o === item);
+      }
+    }
+    if (!main) {
+      return null;
+    }
+    const start = session.document.startOf(line);
+    for (const s of this.#places.overs(start, session.document.endOf(line))) {
+      const all = layout.stretches(row, s.from - start, s.to - start);
+      if (all.some((r) => across >= r.left && across < r.right)) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  /** The button went down. True: something here takes the pointer until `up`. */
+  down(x: f64, y: f64, main: bool): bool {
+    const what = this.#at(x, y, main);
+    if (what === null || (what.item.press === undefined && what.item.drag === undefined)) {
+      return false;
+    }
+    this.#places.held?.done();
+    this.#places.held = null;
+    this.#drag = new Drag(what, x, y);
+    this.#places.busy = true;
+    return true;
+  }
+
+  /** True: something is dragged. */
+  move(x: f64, y: f64, main: bool): bool {
+    const d = this.#drag;
+    if (d === null) {
+      this.#hint(main ? this.#at(x, y, true) : null);
+      return false;
+    }
+    if (!this.#places.has(d.what.id)) {
+      // Whose it was is gone.
+      this.up();
+      return true;
+    }
+    const [dx, dy] = [x - d.x, y - d.y];
+    const { drag } = d.what.item;
+    if (drag === undefined || (!d.moves && Math.hypot(dx, dy) < SLACK)) {
+      return true;
+    }
+    d.moves = true;
+    this.#places.held ??= this.#hold(d.what);
+    this.#put(d.what, () => drag(dx, dy));
+    return true;
+  }
+
+  up(): void {
+    const d = this.#drag;
+    if (d === null) {
+      return;
+    }
+    this.#drag = null;
+    this.#places.busy = false;
+    this.#places.held?.done();
+    this.#places.held = null;
+    const { press } = d.what.item;
+    if (!d.moves && press !== undefined && this.#places.has(d.what.id)) {
+      const _ = guarded(d.what.id, "press", true, press);
+    }
+    this.#places.view.touch();
+  }
+
+  /** It is broken off: what was dragged is as it was before. False: nothing was. */
+  leave(): bool {
+    if (this.#drag === null) {
+      return false;
+    }
+    this.#drag = null;
+    this.#places.busy = false;
+    this.#places.held?.leave();
+    this.#places.held = null;
+    this.#places.view.touch();
+    return true;
+  }
+
+  #hint(what: Found | null): void {
+    if (what === null || what.item.side !== "over") {
+      if (this.#marks.count > 0) {
+        this.#marks.put([], []);
+        this.#places.view.stir();
+      }
+    } else if (this.#marks.count === 0 || this.#marks.from(0) !== what.from) {
+      this.#marks.put([what.from], [what.to]);
+      this.#places.view.stir();
+    }
+  }
+
+  #hold(what: Found): Held {
+    return new Held(what.id, this.#places.view.session, what.from, what.to);
+  }
+
+  /** Its letters are what `drag` says. */
+  #put(what: Found, drag: () => string | null): void {
+    let text: string | null = null;
+    // (The user does this, whatever it brings about.)
+    this.#places.view.session.document.authors.acts();
+    if (
+      guarded(what.id, "drag", true, () => {
+        text = drag();
+      })
+    ) {
+      const to = text as string | null;
+      if (to !== null) {
+        const _ = this.#places.held?.put(to);
+      }
+    }
+  }
+
+  // — Commands —
+
+  get canStep(): bool {
+    return this.#places.atCaret((i) => i.drag !== undefined) !== null;
+  }
+
+  get canOpen(): bool {
+    return this.#places.atCaret((i) => i.press !== undefined) !== null;
+  }
+
+  /** As if it were dragged by the width of `by` letters more. Steps after each other are one for undo. */
+  step(by: i64): bool {
+    const what = this.#places.atCaret((i) => i.drag !== undefined);
+    const drag = what?.item.drag;
+    if (what === null || drag === undefined || this.#drag !== null) {
+      return false;
+    }
+    const held = this.#places.held;
+    if (held === null || held.over || held.from !== what.from || held.to !== what.to) {
+      held?.done();
+      this.#stepped = null;
+      this.#places.held = this.#hold(what);
+    }
+    this.#steps = this.#stepped === what.item ? this.#steps + by : by;
+    this.#stepped = what.item;
+    const across = (this.#steps as f64) * this.#places.view.type.advance;
+    this.#put(what, () => drag(across, 0.0));
+    this.#places.view.reveal();
+    return true;
+  }
+
+  open(): bool {
+    const what = this.#places.atCaret((i) => i.press !== undefined);
+    const press = what?.item.press;
+    return what !== null && press !== undefined && guarded(what.id, "press", true, press);
+  }
+}

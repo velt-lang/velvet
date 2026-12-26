@@ -1,0 +1,159 @@
+// code (internal): `Round`, one kind of question that several extensions may answer, each for itself: nobody waits for another one.
+
+import { Later } from "velvet-core";
+import { Change } from "../text/change";
+import { After } from "./after";
+import { Answer, Asked, Asks } from "./asks";
+import { guarded } from "./health";
+import { ReadText } from "./read-text";
+
+/** After so long (s) without the last answer the question is called off. */
+const PATIENCE: f64 = 10.0;
+
+/** What becomes of an answer: `changes` came after the text it is for; null: they aren't known any more. */
+export type Takes<T> = (id: string, all: readonly T[], changes: (readonly Change[]) | null) => void;
+
+/** What all of one round have in common. */
+class Table<T> {
+  readonly text: ReadText;
+  readonly after: After;
+  readonly later: Later;
+  readonly used: () => bool;
+  /** Null: it is over. */
+  takes: Takes<T> | null;
+
+  constructor(text: ReadText, after: After, later: Later, used: () => bool, takes: Takes<T>) {
+    [this.text, this.after, this.later] = [text, after, later];
+    this.used = used;
+    this.takes = takes;
+  }
+}
+
+/** One that is asked. */
+class Slot<T> {
+  readonly id: string;
+  readonly #asks: Asks<T>;
+  readonly #table: Table<T>;
+  /** Counts its questions: an answer to an earlier one is nobody's. */
+  #serial: i64 = 0;
+  #cancel: (() => void) | null = null;
+  /** What `later` gave for the end of patience; 0: it isn't asked now. */
+  #waits: i64 = 0;
+
+  constructor(id: string, asks: Asks<T>, table: Table<T>) {
+    this.id = id;
+    this.#asks = asks;
+    this.#table = table;
+  }
+
+  callOff(): void {
+    this.#serial += 1;
+    this.#table.later.cancel(this.#waits);
+    this.#waits = 0;
+    const cancel = this.#cancel;
+    this.#cancel = null;
+    if (cancel !== null) {
+      const _ = guarded(this.id, "call off", false, cancel);
+    }
+  }
+
+  ask(from: i64, to: i64): void {
+    this.callOff();
+    const serial = this.#serial;
+    const { after } = this.#table;
+    after.soon(() => {
+      if (this.#serial === serial) {
+        this.#go(from, to, serial);
+      }
+    });
+  }
+
+  #go(from: i64, to: i64, serial: i64): void {
+    const { after, later, text, used } = this.#table;
+    const { uri, language, version, length } = text;
+    const end = to < length ? to : length;
+    const asked: Asked = { uri, language, version, from: from < end ? from : end, to: end };
+    this.#waits = later.after(PATIENCE, () => this.callOff());
+    const answer: Answer<T> = (all, more) => {
+      // (It may come at any time, also between a letter and its picture.)
+      after.soon(() => this.#take(serial, version, all, more));
+    };
+    const asks = this.#asks;
+    let cancel: (() => void) | null = null;
+    const fine = guarded(this.id, "answer", used(), () => {
+      cancel = asks(asked, answer);
+    });
+    this.#cancel = cancel;
+    if (!fine) {
+      this.callOff();
+    }
+  }
+
+  #take(serial: i64, version: i64, all: readonly T[], more: bool): void {
+    if (this.#serial !== serial) {
+      return;
+    }
+    const { after, later, takes } = this.#table;
+    if (!more) {
+      later.cancel(this.#waits);
+      this.#waits = 0;
+      this.#cancel = null;
+    }
+    takes?.(this.id, all, after.since(version));
+  }
+}
+
+export class Round<T> {
+  readonly #table: Table<T>;
+  #slots: readonly Slot<T>[] = [];
+  #from: i64 = 0;
+  #to: i64 = 0;
+
+  /** `used`: whether somebody works in the window. */
+  constructor(text: ReadText, after: After, later: Later, used: () => bool, takes: Takes<T>) {
+    this.#table = new Table<T>(text, after, later, used, takes);
+  }
+
+  get empty(): bool {
+    return this.#slots.length === 0;
+  }
+
+  /** `asks` is asked from now on; `now`: first what was asked last. What this gives ends that, and takes back its answers. */
+  add(id: string, asks: Asks<T>, now: bool): () => void {
+    const table = this.#table;
+    const slot = new Slot<T>(id, asks, table);
+    const forget = table.after.keep();
+    this.#slots = [...this.#slots, slot];
+    if (now) {
+      slot.ask(this.#from, this.#to);
+    }
+    return () => {
+      slot.callOff();
+      this.#slots = this.#slots.filter((s) => s !== slot);
+      table.takes?.(id, [], []);
+      forget();
+    };
+  }
+
+  /** Asks all of them about a stretch. */
+  ask(from: i64, to: i64): void {
+    [this.#from, this.#to] = [from, to];
+    const all = this.#slots;
+    for (const slot of all) {
+      slot.ask(from, to);
+    }
+  }
+
+  callOff(): void {
+    const all = this.#slots;
+    for (const slot of all) {
+      slot.callOff();
+    }
+  }
+
+  end(): void {
+    this.callOff();
+    this.#slots = [];
+    this.#table.takes = null;
+  }
+}
