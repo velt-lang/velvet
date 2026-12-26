@@ -2,14 +2,15 @@
 
 import { shaderPart } from "velvet-gpu";
 import { bentBy, sinks, sunken } from "./height";
+import { isOccluded, Kind } from "./kind";
 import { CELLS, COLUMNS, ROWS, SLICES } from "./lamps";
 import { Look, lookOf, shaderIn } from "./material";
+import { LOOKED_UP, occludedBy, OPEN_AT } from "./occlusion";
 import { checkOwn, checkShadersWith, movedBy, Shader, shaderAt } from "./own";
 import { shade } from "./shade";
 import { cutPart, glassPart, sentTo } from "./shader_mirror";
 import { givenTo } from "./shader_own";
 import { declared, looksText, taken } from "./shader_images";
-import { Kind } from "./surfaces";
 import { SHADOWS } from "./world";
 
 /** How surfaces throw light back: glTF's metal/rough model. Nothing here needs a binding. */
@@ -496,7 +497,7 @@ fn lit_by(i: u32, s: Side, at: vec3f, n: vec3f) -> vec3f {
 OBJECT
 PIXEL
 MAPS
-
+OPENNESS
 @fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {
   let m = materials[in.material];WORNCUT
   let v = direction(view.eye.xyz - in.at * view.eye.w, vec3f(0.0, 0.0, 1.0));
@@ -527,7 +528,7 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
 
   let around = (view.tints * textureSampleLevel(scattered, smoothly, n, 0.0)).rgb;
   let back = SENT;
-  var light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;
+  SURROUNDED
   // First those that reach all, then the cell's. In one loop: \`lit_by\` has all of the shadows' code in it, and
   // Windows' compiler takes seconds for each place that calls it.
   let for_all = u32(view.lights);
@@ -545,6 +546,11 @@ fn light_from(l: Surface, flat_n: vec3f, bend: f32, v: vec3f, at: vec3f, pixel: 
   return light;
 }
 OWN`;
+
+/** What the surroundings send to a surface, and its own glow. */
+const SURROUNDED = "var light = (s.inside * around + s.share * back) * l.occlusion + l.emissive;";
+/** The first binding of group 0 after those that all kinds have. */
+const FREE: i64 = 14;
 
 /** How a surface stands to the eye. */
 const LEANS = `let flat_n = direction(in.normal, v) * select(-1.0, 1.0, front);
@@ -565,10 +571,13 @@ struct P { @location(0) color: vec4f }`;
 
 /** The shader of a surface with this `Look`, in a picture of this `Kind`. (In short chains: Velt's check of one doubles with each link.) */
 export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
+  const occluded = isOccluded(look, kind);
+  const free = occluded ? FREE + 1 : FREE;
   const holes = (look & Look.Holes) !== 0;
   const own = shaderAt(shaderIn(look));
   const looks = `looks(m, in, flat_n, select(-in.side, in.side, front))`;
-  const mine = own?.lights ?? false ? "own_shine(l, in.material)" : null;
+  const mine =
+    own?.lights ?? false ? `own_shine(${occluded ? "openness_in(l)" : "l"}, in.material)` : null;
   const unlit = (look & Look.Unlit) !== 0;
   const seen = !unlit || own !== null || (look & Look.Height) !== 0;
   const [worn, deep] = [(look & Look.Glass) !== 0, (look & Look.Deep) !== 0];
@@ -576,7 +585,9 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
   const shades = (kind & Kind.SoftShadows) !== 0 ? "scene3d/shade_sized" : "scene3d/shade";
   const mapped = SURFACE.replace("MAPS", looksText((look & Look.Maps) !== 0, kind));
   const turned = sunken(mapped.replace("scene3d/shade", shades), look, kind)
-    .replace("LEANS", seen ? LEANS + sinks(look) : NO_LEANS)
+    .replace("LEANS", `${seen ? LEANS + sinks(look) : NO_LEANS}${occluded ? LOOKED_UP : ""}`)
+    .replace("OPENNESS\n", occluded ? `${OPEN_AT.replace("NUMBER", `${FREE}`)}\n` : "\n")
+    .replace("SURROUNDED", occluded ? occludedBy(worn) : SURROUNDED)
     .replace("BENT", seen ? bentBy(look) : "n")
     .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
     .replace("GLOW_MAP", (look & Look.GlowMap) !== 0 ? "true" : "false");
@@ -588,11 +599,11 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
     .replace("LOOKS", own === null ? looks : `owned(${looks}, in, v, flat_n, bend)`);
   return owned
     .replace("SHINES", mine ?? "light_from(l, flat_n, bend, v, in.at, in.pos.xy)")
-    .replace("SENT", sentTo(worn))
+    .replace("SENT", sentTo(worn && !occluded))
     .replace("CUT", cut ? cutPart(samples) : "")
     .replace("WORN", worn ? "\n  glass_far = m.away;" : "")
-    .replace("PIXEL", `${holes || cut ? HOLED : WHOLE}${worn ? glassPart(14, deep) : ""}`)
-    .replace("OBJECT", objectOf((look & Look.Bones) !== 0, 14))
+    .replace("PIXEL", `${holes || cut ? HOLED : WHOLE}${worn ? glassPart(free, deep) : ""}`)
+    .replace("OBJECT", objectOf((look & Look.Bones) !== 0, free))
     .replace("UNLIT", unlit ? "true" : "false")
     .replaceAll("ADDS", (look & Look.Adds) !== 0 ? "true" : "false")
     .replace(
@@ -1127,85 +1138,6 @@ MEAN
   let under = vec4f(air, shows) + back * (1.0 - shows);
   let c = clamp(shown(sum.rgb / max(sum.a, 1e-4)) + grain, vec3f(0.0), vec3f(1.0));
   return vec4f(c, 1.0) * sum.a + under * empty;
-}
-`;
-
-/**
- * A picture made larger. Each pixel is a mean of the 12 around its place, as Lanczos weighs them, but drawn out
- * along the edge that goes through there, so that it is smooth and not a staircase; and never brighter or darker
- * than the 4 next to it, or edges would have a rim.
- */
-export const ENLARGE_SHADER = `
-@group(0) @binding(0) var small: texture_2d<f32>;
-struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
-fn squared(x: f32) -> f32 {
-  return x * x;
-}
-@vertex fn vs(@builtin(vertex_index) i: u32) -> V {
-  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-  return V(vec4f(p * 2.0 - 1.0, 0.0, 1.0), vec2f(p.x, 1.0 - p.y));
-}
-// How bright, and how much of it there is: an edge of either counts.
-fn weight(c: vec4f) -> f32 {
-  return dot(c, vec4f(0.3, 0.5, 0.2, 0.5));
-}
-// An edge's direction, whichever side is the brighter one: twice its angle, and how strong it is.
-fn edge(x: f32, y: f32) -> vec3f {
-  return vec3f(x * x - y * y, 2.0 * x * y, x * x + y * y);
-}
-// What a pixel \`to\` away counts for, in \`all\`. (Written out and without arrays: those cost a GPU ten times as much.)
-fn add(c: vec4f, to: vec2f, across: vec2f, long: f32, all: ptr<function, f32>) -> vec4f {
-  let a = dot(to, across);
-  let b = dot(to, vec2f(-across.y, across.x)) * long;
-  let r = min(a * a + b * b, 4.0);
-  // Close to sinc(x) * sinc(x / 2).
-  let s = squared(1.0 - 0.25 * r);
-  let w = (1.0 - r) * s * s;
-  *all += w;
-  return c * w;
-}
-@fragment fn fs(in: V) -> @location(0) vec4f {
-  let last = vec2i(textureDimensions(small)) - 1;
-  let at = in.uv * vec2f(last + 1) - 0.5;
-  let base = vec2i(floor(at));
-  let f = at - floor(at);
-  // The columns and rows, inside the picture; then the pixels, by row and column: the corners aren't needed.
-  let x = clamp(vec4i(-1, 0, 1, 2) + base.x, vec4i(0), vec4i(last.x));
-  let y = clamp(vec4i(-1, 0, 1, 2) + base.y, vec4i(0), vec4i(last.y));
-  let c11 = textureLoad(small, vec2i(x.y, y.y), 0);
-  let c12 = textureLoad(small, vec2i(x.z, y.y), 0);
-  let c21 = textureLoad(small, vec2i(x.y, y.z), 0);
-  let c22 = textureLoad(small, vec2i(x.z, y.z), 0);
-  let low = min(min(c11, c12), min(c21, c22));
-  let high = max(max(c11, c12), max(c21, c22));
-  if (all(high - low < vec4f(0.012))) {
-    // Three steps of 255: no edge that anyone sees. Most of a picture is so, and done in a third of the time.
-    return mix(mix(c11, c12, f.x), mix(c21, c22, f.x), f.y);
-  }
-  let c01 = textureLoad(small, vec2i(x.y, y.x), 0);
-  let c02 = textureLoad(small, vec2i(x.z, y.x), 0);
-  let c10 = textureLoad(small, vec2i(x.x, y.y), 0);
-  let c13 = textureLoad(small, vec2i(x.w, y.y), 0);
-  let c20 = textureLoad(small, vec2i(x.x, y.z), 0);
-  let c23 = textureLoad(small, vec2i(x.w, y.z), 0);
-  let c31 = textureLoad(small, vec2i(x.y, y.w), 0);
-  let c32 = textureLoad(small, vec2i(x.z, y.w), 0);
-  let e = mix(mix(edge(weight(c12 - c10), weight(c21 - c01)), edge(weight(c13 - c11), weight(c22 - c02)), f.x),
-    mix(edge(weight(c22 - c20), weight(c31 - c11)), edge(weight(c23 - c21), weight(c32 - c12)), f.x), f.y);
-  let strong = length(e.xy);
-  // Half the angle; an edge that lies has none to halve.
-  let half = vec2f(strong + e.x, e.y);
-  let across = select(vec2f(0.0, 1.0), normalize(half), dot(half, half) > 1e-12);
-  // How much all around agrees that there is one edge, and not a corner or noise.
-  let long = 1.0 - 0.5 * select(0.0, strong / e.z, e.z > 1e-5);
-  var all = 0.0;
-  let sum = add(c01, vec2f(0.0, -1.0) - f, across, long, &all) + add(c02, vec2f(1.0, -1.0) - f, across, long, &all) +
-    add(c10, vec2f(-1.0, 0.0) - f, across, long, &all) + add(c11, vec2f(0.0, 0.0) - f, across, long, &all) +
-    add(c12, vec2f(1.0, 0.0) - f, across, long, &all) + add(c13, vec2f(2.0, 0.0) - f, across, long, &all) +
-    add(c20, vec2f(-1.0, 1.0) - f, across, long, &all) + add(c21, vec2f(0.0, 1.0) - f, across, long, &all) +
-    add(c22, vec2f(1.0, 1.0) - f, across, long, &all) + add(c23, vec2f(2.0, 1.0) - f, across, long, &all) +
-    add(c31, vec2f(0.0, 2.0) - f, across, long, &all) + add(c32, vec2f(1.0, 2.0) - f, across, long, &all);
-  return clamp(sum / all, low, high);
 }
 `;
 
