@@ -178,6 +178,8 @@ words to choose from. What is changed there is changed in the open document, and
 - A value is held by `grip` as long as it is dragged or its field is open: one step for undo, Escape gives the old letters back.
 - A text that `scan` isn't sure of: the values last read stay, pale and not to be changed, and a line says why.
 - A value that can't be shown before a save ("The value stands", above) is shown with "seen when saved". In 2a no app runs, so nothing is said of it.
+- A value that is worked out (`width={size * 2.0}`) is there too, as its text, and says why it can't be dragged.
+- The caret in no tag: one calm line says that a tag's values are shown here. The panel is never empty.
 - By the keyboard: every field is reached by Tab, numbers go by the arrows, and a reader hears the value's name, its value and its tag.
 
 **The measure: how soon a changed value is answered.** It is written first, before the panel looks good, and each piece has its figures in
@@ -188,8 +190,10 @@ its pull request. 300 moves of the pointer, one for each picture at 60 a second,
 | M1 | The pointer's move | The editor's own picture that has the new letters and the new value in the panel | The next picture, in every move: 300 of 300 |
 | M2 | The pointer's move | The first picture of the app that has the value | The first picture that the app begins after the value came, in 300 of 300; within 33.3 ms always, 16 to 17 ms in the median |
 | M3 | The pointer's move, the app standing still before | The same | Drawn at once: 7.5 ms in the median |
+| M4 | Undo, and redo, of a whole drag | The editor's next picture, and the app's first one after it | As M1 and M2 |
 
-- "Within one picture" is counted in pictures, not only in ms: each picture says which move's value it has, and a move whose value isn't in
+- The goal is counted in pictures; the ms are those of a screen with 60 a second. With 120 it is the same number of pictures, so half the time.
+- How it is counted: each picture says which move's value it has, and a move whose value isn't in
   the next one counts as a miss. A value that a newer one replaced before the picture is none.
 - M1 is a test, too, that runs each time: move, draw one picture, and the letters and the panel have it. It can fail: an answer that comes by
   way of "when the text rests" is a miss at once.
