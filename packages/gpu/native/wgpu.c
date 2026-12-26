@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "functions.h"
+#include "idle.h"
 #include "layouts.h"
 #include "limits.h"
 #include "os.h"
@@ -56,7 +57,7 @@ struct vgpu_read {
 };
 struct vgpu_sampler { held held; WGPUSampler sampler; };
 struct vgpu_shader { held held; WGPUShaderModule module; WGPUDevice device; wgsl *text; }; // `text`: of one with an array, or NULL
-struct vgpu_pipeline { held held; WGPURenderPipeline render; WGPUComputePipeline compute; };
+struct vgpu_pipeline { held held; WGPURenderPipeline render; WGPUComputePipeline compute; vgpu_arrays *arrays; };
 struct vgpu_bindings { held held; WGPUBindGroup group; };
 struct vgpu_surface {
   WGPUSurface surface;       // or else, a ghost's:
@@ -73,7 +74,6 @@ static vgpu_surface *surfaces; // all there are
 static void frame_end(vgpu_surface *s, int release);
 static int current(vgpu_surface *s);
 static void surface_release(vgpu_surface *s);
-static void idle_now(void);
 
 static held holding = {&holding, &holding, NULL};
 static void hold(void *whole, void (*let_go)(void *)) {
@@ -157,7 +157,7 @@ static void lose(const char *why) {
   pthread_mutex_unlock(&losing);
 }
 static int gone(void);
-static void say_lost(void) {
+void vgpu_say_lost(void) {
   pthread_mutex_lock(&losing);
   fail_text("the device is lost", lost_why);
   pthread_mutex_unlock(&losing);
@@ -186,7 +186,7 @@ static int taken(void) {
 }
 static int gone(void) {
   if (!lost) return 0;
-  say_lost();
+  vgpu_say_lost();
   return 1;
 }
 static void catch_errors(catcher *c) {
@@ -308,7 +308,7 @@ int32_t vgpu_generation(void) { return generation; }
 void vgpu_lose(void) {
   if (lost) return;
   // What was drawn into a frame keeps it, until somebody sees that the GPU is done.
-  if (surfaces) idle_now();
+  if (surfaces) vgpu_idle_now();
   give_up("it was given up");
 }
 // Lost devices whose work isn't done: it keeps the memory it uses until someone looks whether it is. Only then
@@ -444,12 +444,15 @@ enum { MOST_UNSENT = 64 << 20 };
 static int unsent(uint64_t bytes) {
   if (unsent_bytes && unsent_bytes + bytes > MOST_UNSENT) {
     if (taken()) return 1;
-    w.QueueSubmit(queue, 0, NULL);
+    vgpu_send_written();
     w.DevicePoll(device, 0, NULL);
-    unsent_bytes = 0;
   }
   unsent_bytes += bytes;
   return 0;
+}
+void vgpu_send_written(void) {
+  w.QueueSubmit(queue, 0, NULL);
+  unsent_bytes = 0; // that sent it
 }
 int64_t vgpu_unsent(void) { return (int64_t)unsent_bytes; }
 
@@ -758,16 +761,16 @@ vgpu_read *vgpu_texture_read_start(vgpu_texture *t) {
   w.CommandEncoderCopyTextureToBuffer(recording(), &from, &to, &extent);
   return read_begun(r, &c);
 }
-static void impatient(int32_t times) {
+void vgpu_impatient(int32_t times) {
   if (times > PATIENCE) lose("the GPU doesn't answer");
 }
 int32_t vgpu_read_done(vgpu_read *r) {
   if (taken() || r->generation != generation) {
-    say_lost();
+    vgpu_say_lost();
     return -1;
   }
   if (!r->done) {
-    impatient(++r->asked);
+    vgpu_impatient(++r->asked);
     w.DevicePoll(device, 0, NULL);
   }
   if (r->done < 0) fail_text("the GPU did not give the memory", r->why);
@@ -898,8 +901,14 @@ static void pipeline_let_go(void *whole) {
   vgpu_pipeline *p = whole;
   if (p->render) w.RenderPipelineRelease(p->render);
   if (p->compute) w.ComputePipelineRelease(p->compute);
-  p->render = NULL;
-  p->compute = NULL;
+  free(p->arrays);
+  *p = (vgpu_pipeline){.held = p->held};
+}
+// One of the two that `s` was made into; not held yet.
+static vgpu_pipeline *pipeline_of(WGPURenderPipeline render, WGPUComputePipeline compute, vgpu_arrays *arrays) {
+  vgpu_pipeline *p = malloc(sizeof *p);
+  *p = (vgpu_pipeline){.held = {.let_go = pipeline_let_go}, .render = render, .compute = compute, .arrays = arrays};
+  return p;
 }
 // For the UI's thread, of what any thread made.
 static vgpu_pipeline *pipeline_held(vgpu_pipeline *p) {
@@ -962,10 +971,7 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
     if (r) w.RenderPipelineRelease(r);
     return NULL;
   }
-  vgpu_pipeline *out = calloc(1, sizeof *out);
-  out->held.let_go = pipeline_let_go;
-  out->render = r;
-  return out;
+  return pipeline_of(r, NULL, vgpu_arrays_of(s->text, vertex, fragment));
 }
 vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char *fragment,
                                  const vgpu_pipeline_desc *p) {
@@ -985,10 +991,7 @@ static vgpu_pipeline *compute_pipeline(vgpu_shader *s, const char *entry, const 
     if (p) w.ComputePipelineRelease(p);
     return NULL;
   }
-  vgpu_pipeline *out = calloc(1, sizeof *out);
-  out->held.let_go = pipeline_let_go;
-  out->compute = p;
-  return out;
+  return pipeline_of(NULL, p, vgpu_arrays_of(s->text, entry, NULL));
 }
 
 vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) {
@@ -1093,8 +1096,8 @@ static void bindings_let_go(void *whole) {
   if (b->group) w.BindGroupRelease(b->group);
   b->group = NULL;
 }
-// One entry of a group; `list` is for one with an array. 0: it can't be, and `vgpu_error` says why.
-static int bound(const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntryExtras *list) {
+// One entry of a group of `p`; `list` is for one with an array. 0: it can't be, and `vgpu_error` says why.
+static int bound(const vgpu_pipeline *p, int32_t group, const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntryExtras *list) {
   e->binding = (uint32_t)b->slot;
   if (b->kind == VGPU_BIND_BUFFER) {
     vgpu_buffer *of = b->resource;
@@ -1108,17 +1111,17 @@ static int bound(const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntr
     e->size = b->size ? b->size : of->size - b->offset;
     return 1;
   }
-  if (b->kind == VGPU_BIND_TEXTURE) return !of_before(e->textureView = ((vgpu_texture *)b->resource)->view);
   if (b->kind == VGPU_BIND_SAMPLER) return !of_before(e->sampler = ((vgpu_sampler *)b->resource)->sampler);
-  if (!b->size) {
+  uint64_t given = b->kind == VGPU_BIND_TEXTURE ? 1 : b->size, places = vgpu_array_places(p->arrays, group, b->slot, given);
+  if (b->kind == VGPU_BIND_TEXTURE && places == 1) return !of_before(e->textureView = ((vgpu_texture *)b->resource)->view);
+  if (!given) {
     snprintf(error, sizeof error, "@binding(%d) is an empty list of textures: a shader can't have one", b->slot);
     return 0;
   }
-  WGPUTextureView *views = malloc(b->size * sizeof *views);
-  *list = (WGPUBindGroupEntryExtras){.chain = {.sType = (WGPUSType)WGPUSType_BindGroupEntryExtras},
-                                     .textureViews = views, .textureViewCount = b->size};
-  e->nextInChain = &list->chain;
-  for (uint64_t i = 0; i < b->size; i++) if (of_before(views[i] = ((vgpu_texture *const *)b->resource)[i]->view)) return 0;
+  WGPUTextureView *views = vgpu_array_entry(e, list, places);
+  vgpu_texture *single = b->resource, *const *all = b->kind == VGPU_BIND_TEXTURE ? &single : b->resource;
+  // (The first is in all places left over, where none may be empty: layouts.h.)
+  for (uint64_t i = 0; i < places; i++) if (of_before(views[i] = all[i < given ? i : 0]->view)) return 0;
   return 1;
 }
 static WGPUBindGroup bind_group(vgpu_pipeline *p, int32_t group, const WGPUBindGroupEntry *e, int32_t count) {
@@ -1143,7 +1146,7 @@ vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_bin
   if (gone() || of_before(p->render ? (void *)p->render : (void *)p->compute)) return NULL;
   memset(e, 0, sizeof e);
   int32_t n = 0;
-  while (n < count && bound(&entries[n], &e[n], &lists[n])) n++;
+  while (n < count && bound(p, group, &entries[n], &e[n], &lists[n])) n++;
   WGPUBindGroup g = n == count ? bind_group(p, group, e, count) : NULL;
   for (int32_t i = 0; i < count; i++) if (e[i].nextInChain) free((void *)lists[i].textureViews);
   if (!g) return NULL;
@@ -1260,7 +1263,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
   if (!no_gpu) vgpu_os_sizing(s->handle, width, height);
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
-  vgpu_os_configured(s->handle);
+  if (!no_gpu) vgpu_os_configured(s->handle);
   return 0;
 }
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
@@ -1375,16 +1378,6 @@ static int32_t waits;
 static char last_name[sizeof next_name];
 static int64_t submits, last_submit, untimed;
 
-static void on_idle(WGPUQueueWorkDoneStatus status, WGPUStringView message, void *a, void *b) {
-  (void)status; (void)message; (void)b;
-  *(int *)a = 1;
-}
-static int *idle_later(void) {
-  int *idle = calloc(1, sizeof *idle);
-  w.QueueOnSubmittedWorkDone(queue, (WGPUQueueWorkDoneCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous,
-                                                                     .callback = on_idle, .userdata1 = idle});
-  return idle;
-}
 static void timing_free(timing *t) {
   if (!t) return;
   spare[spares++] = t->clocks;
@@ -1451,7 +1444,7 @@ static void clocks_sent(int bad) {
     return;
   }
   t->submit = submits;
-  t->idle = idle_later();
+  t->idle = vgpu_idle_later();
   waiting[waits++] = t;
 }
 // Asks for the times of what the GPU has done. How many it asked for.
@@ -1558,6 +1551,7 @@ void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   w.RenderPassEncoderSetIndexBuffer(pass, b->buffer, wide ? WGPUIndexFormat_Uint32 : WGPUIndexFormat_Uint16, 0,
                                     b->size ? b->size : 4);
 }
+vgpu_running vgpu_runs(void) { return (vgpu_running){&w, device, queue}; }
 vgpu_opened vgpu_now(void) { return (vgpu_opened){&w, pass, compute}; }
 WGPUBuffer vgpu_good(vgpu_buffer *b) { return spoils(b->buffer) ? NULL : b->buffer; }
 void vgpu_pass_end(void) {
@@ -1613,24 +1607,12 @@ int32_t vgpu_submit(void) {
   clocks_sent(bad);
   return bad;
 }
-// Until the GPU has done everything; gives up when the device is lost.
-static void idle_now(void) {
-  int *idle = idle_later();
-  for (int32_t i = 0; !*idle && !taken(); i++) {
-    w.DevicePoll(device, 0, NULL);
-    if (*idle) break;
-    vgpu_os_nap();
-    impatient(i);
-  }
-  if (*idle) free(idle); // else wgpu may still write to it
-}
 int32_t vgpu_wait(void) {
   if (in_pass()) return 2;
   vgpu_submit();
   if (taken()) return 1;
-  w.QueueSubmit(queue, 0, NULL); // what was only written waits for a submit too
-  unsent_bytes = 0; // the wait sent it
-  idle_now();
-  if (clocks_copy()) idle_now();
+  vgpu_send_written(); // what was only written waits for a submit too
+  vgpu_idle_now();
+  if (clocks_copy()) vgpu_idle_now();
   return gone();
 }

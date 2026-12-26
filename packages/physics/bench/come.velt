@@ -1,0 +1,480 @@
+// bench/come: what it costs when solid things come and go in a large level. From the root:
+//   scripts/limit.pl 600 velt run --release --backend cranelift packages/physics/bench/come.velt [still|shapes|heights|walk]
+
+import { chooseThread } from "velvet-threads";
+import { Body, BodyOptions, Character, Shape, vec3, Vec3, World } from "../src/lib";
+import { Random } from "../tests/help";
+
+const DT: f64 = 1.0 / 60.0;
+const only = process.argv[2] ?? "";
+
+function of(times: readonly f64[]): string {
+  const t = times.toSorted((a, b) => a - b);
+  const n = t.length as i64;
+  return `${t[0].toFixed(3)} / ${t[n / 2].toFixed(3)} / ${t[n * 99 / 100].toFixed(3)} / ${t[n - 1].toFixed(3)}`;
+}
+
+function took(work: () => void): f64 {
+  const t = performance.now();
+  work();
+  return performance.now() - t;
+}
+
+const megabytes = (): f64 => (process.memoryUsage().rss as f64) / 1.0e6;
+
+/** A hundred trees in a square of 64 m, whose corner is at `x` and `z`. */
+function cell(w: World, trunk: Shape, r: Random, x: f64, z: f64, count: i64 = 100): Body[] {
+  const out: Body[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const position = vec3(x + r.number(0.0, 64.0), 4.0, z + r.number(0.0, 64.0));
+    out.push(w.add({ type: "fixed", shape: trunk, position }));
+  }
+  return out;
+}
+
+/** 200 boxes that lie on the ground and are awake. */
+function busy(w: World): void {
+  w.add({ type: "fixed", shape: Shape.box(5000.0, 2.0, 5000.0), position: vec3(0.0, -1.0, 0.0) });
+  const box = Shape.box(0.5, 0.5, 0.5);
+  for (let i = 0; i < 200; i++) {
+    const position = vec3(
+      (i % 20) * 1.0,
+      0.25 + Math.floor(i / 100.0) * 0.5,
+      (i % 100 - i % 20) * 0.1,
+    );
+    w.add({ shape: box, position, canSleep: false });
+  }
+}
+
+/** Cells of a hundred that come and go beside many that stay. */
+function still(count: i64): void {
+  const [w, r, trunk] = [new World(), new Random(3), Shape.cylinder(0.3, 8.0, 8)];
+  busy(w);
+  const [cells, fill]: [Body[][], f64[]] = [[], []];
+  const side = Math.ceil(Math.sqrt((count / 100) as f64)) as i64;
+  for (let i: i64 = 0; i < count / 100; i++) {
+    const [x, z] = [((i % side) as f64) * 64.0 - 1000.0, ((i / side) as f64) * 64.0 - 1000.0];
+    fill.push(
+      took(() => {
+        cells.push(cell(w, trunk, r, x, z));
+      }),
+    );
+  }
+  for (let i = 0; i < 60; i++) {
+    w.step(DT);
+  }
+  const [quiet, adds, after, takes, left]: [f64[], f64[], f64[], f64[], f64[]] = [
+    [],
+    [],
+    [],
+    [],
+    [],
+  ];
+  for (let i = 0; i < 300; i++) {
+    quiet.push(took(() => w.step(DT)));
+    const [x, z] = [r.number(-1000.0, 900.0), r.number(-1000.0, 900.0)];
+    adds.push(
+      took(() => {
+        cells.push(cell(w, trunk, r, x, z));
+      }),
+    );
+    after.push(took(() => w.step(DT)));
+    const gone = cells.shift() ?? [];
+    takes.push(
+      took(() => {
+        for (const b of gone) {
+          w.remove(b);
+        }
+      }),
+    );
+    left.push(took(() => w.step(DT)));
+  }
+  console.log(`${count} still ones, best / median / 99 % / worst in ms`);
+  if (fill.length > 0) {
+    console.log(`  a hundred added while it fills   ${of(fill)}`);
+  }
+  console.log(`  a hundred added                  ${of(adds)}`);
+  console.log(`  a hundred removed                ${of(takes)}`);
+  console.log(`  a step, nothing came or went     ${of(quiet)}`);
+  console.log(`  the step after they came         ${of(after)}`);
+  console.log(`  the step after they went         ${of(left)}`);
+}
+
+/** A bumpy ball of `side` by `side` by 2 triangles. */
+function ball(side: i64): { positions: f32[]; indices: u32[] } {
+  const [positions, indices]: [f32[], u32[]] = [[], []];
+  for (let j: i64 = 0; j <= side; j++) {
+    for (let i: i64 = 0; i < side; i++) {
+      const [a, b] = [
+        (i as f64) / (side as f64) * 2.0 * Math.PI,
+        (j as f64) / (side as f64) * Math.PI,
+      ];
+      const far = 5.0 + 0.4 * Math.sin(a * 7.0) * Math.sin(b * 9.0);
+      positions.push(
+        (far * Math.sin(b) * Math.cos(a)) as f32,
+        (far * Math.cos(b)) as f32,
+        (far * Math.sin(b) * Math.sin(a)) as f32,
+      );
+    }
+  }
+  for (let j: i64 = 0; j < side; j++) {
+    for (let i: i64 = 0; i < side; i++) {
+      const [p, q] = [j * side + i, j * side + (i + 1) % side];
+      indices.push(
+        p as u32,
+        q as u32,
+        (p + side) as u32,
+        q as u32,
+        (q + side) as u32,
+        (p + side) as u32,
+      );
+    }
+  }
+  return { positions, indices };
+}
+
+async function there(positions: f32[], indices: u32[]): Promise<{ shape: Shape; end: f64 }> {
+  const shape = Shape.mesh(positions, indices);
+  return { shape, end: performance.now() };
+}
+
+async function shapes(): Promise<void> {
+  for (const [side, times] of [
+    [71, 9],
+    [224, 5],
+    [707, 3],
+  ] as [i64, i64][]) {
+    const { positions, indices } = ball(side);
+    const before = megabytes();
+    const kept: Shape[] = [];
+    const here: f64[] = [];
+    for (let i: i64 = 0; i < times; i++) {
+      here.push(
+        took(() => {
+          kept.push(Shape.mesh(positions, indices));
+        }),
+      );
+    }
+    const each = (megabytes() - before) / (times as f64);
+    const [away, over, held]: [f64[], f64[], f64[]] = [[], [], []];
+    for (let i: i64 = 0; i < times; i++) {
+      const [p, q] = [positions.slice(), indices.slice()];
+      const { worker, runs } = chooseThread();
+      const from = performance.now();
+      const work = spawn(there(p, q), { worker });
+      held.push(performance.now() - from);
+      const { shape, end } = await work;
+      over.push(performance.now() - end);
+      away.push(end - from);
+      runs.add(-1);
+      const w = new World();
+      held.push(
+        took(() => {
+          const _ = w.add({ type: "fixed", shape });
+        }),
+      );
+    }
+    console.log(
+      `a mesh of ${(indices.length as i64) / 3} triangles: here ${of(here)}, on another thread ${of(away)}, until it is here ${of(over)}, the caller ${of(held)} ms; ${each.toFixed(1)} MB each`,
+    );
+    const gone: f64[] = [];
+    while (kept.length > 0) {
+      gone.push(
+        took(() => {
+          const _ = kept.pop();
+        }),
+      );
+    }
+    console.log(`  given back ${of(gone)} ms`);
+  }
+  for (const count of [16, 64, 256, 1000, 10000] as i64[]) {
+    const r = new Random(count);
+    const points: Vec3[] = [];
+    for (let i: i64 = 0; i < count; i++) {
+      points.push(r.direction() * r.number(0.8, 1.0));
+    }
+    const times: f64[] = [];
+    for (let i = 0; i < 15; i++) {
+      times.push(
+        took(() => {
+          const _ = Shape.hull(points);
+        }),
+      );
+    }
+    console.log(`a hull around ${count} points: ${of(times)} ms`);
+  }
+}
+
+const hill = (x: f64, z: f64): f64 => Math.sin(x * 0.02) * 6.0 + Math.sin(z * 0.03) * 4.0;
+
+/** With one point more on each side, as tiles need that lie side by side. */
+function tile(columns: i64, width: f64, x: f64, z: f64): f32[] {
+  const out: f32[] = [];
+  const step = width / ((columns - 1) as f64);
+  for (let j: i64 = -1; j <= columns; j++) {
+    for (let i: i64 = -1; i <= columns; i++) {
+      out.push(
+        hill(x - width * 0.5 + (i as f64) * step, z - width * 0.5 + (j as f64) * step) as f32,
+      );
+    }
+  }
+  return out;
+}
+
+function heights(): void {
+  for (const columns of [65, 129, 257, 513, 1025] as i64[]) {
+    const heights = tile(columns, 256.0, 0.0, 0.0);
+    const [made, added]: [f64[], f64[]] = [[], []];
+    const before = megabytes();
+    const kept: Shape[] = [];
+    for (let i = 0; i < 9; i++) {
+      const w = new World();
+      busy(w);
+      w.step(DT);
+      let shape = Shape.sphere(1.0);
+      made.push(
+        took(() => {
+          shape = Shape.heightField({
+            beyond: true,
+            columns,
+            rows: columns,
+            heights,
+            width: 256.0,
+            depth: 256.0,
+          });
+        }),
+      );
+      kept.push(shape);
+      added.push(
+        took(() => {
+          const _ = w.add({ type: "fixed", shape, position: vec3(0.0, -50.0, 0.0) });
+          w.step(DT);
+        }),
+      );
+    }
+    const each = (megabytes() - before) / 9.0;
+    console.log(
+      `heights of ${columns} by ${columns}: made ${of(made)}, added with a step ${of(added)} ms, ${each.toFixed(1)} MB each`,
+    );
+  }
+}
+
+const CELL: f64 = 64.0;
+const FAR: f64 = 300.0;
+
+/** What a cell's own shapes are made of: a tile of ground, two stones of 1,152 triangles, one of 9,800. */
+type Forms = { ground: Shape; stones: Shape[] };
+
+function formsOf(i: i64, k: i64): Forms {
+  const [x, z] = [((i as f64) + 0.5) * CELL, ((k as f64) + 0.5) * CELL];
+  const heights = tile(33, CELL, x, z);
+  const ground = Shape.heightField({
+    beyond: true,
+    columns: 33,
+    rows: 33,
+    heights,
+    width: CELL,
+    depth: CELL,
+  });
+  const stones: Shape[] = [];
+  for (const side of [24, 24, 70] as i64[]) {
+    const { positions, indices } = ball(side);
+    stones.push(Shape.mesh(positions, indices));
+  }
+  return { ground, stones };
+}
+
+async function formsThere(i: i64, k: i64): Promise<Forms> {
+  return formsOf(i, k);
+}
+
+const TRUNK = Shape.cylinder(0.3, 8.0, 8);
+const WALL = Shape.box(4.0, 2.0, 0.4);
+const CRATE = Shape.box(0.8, 0.8, 0.8);
+
+/** All of a cell: the ground, 40 trees, 3 stones, 10 pieces of a wall, 10 crates that sleep. */
+function thingsOf(i: i64, k: i64, forms: Forms): BodyOptions[] {
+  const [x, z] = [(i as f64) * CELL, (k as f64) * CELL];
+  const r = new Random(i * 1000 + k);
+  const on = (up: f64): Vec3 => {
+    const [a, b] = [x + r.number(3.0, 61.0), z + r.number(3.0, 61.0)];
+    return vec3(a, hill(a, b) + up, b);
+  };
+  const out: BodyOptions[] = [
+    { type: "fixed", shape: forms.ground, position: vec3(x + 32.0, 0.0, z + 32.0) },
+  ];
+  for (const shape of forms.stones) {
+    out.push({ type: "fixed", shape, position: on(-3.0) });
+  }
+  for (let n = 0; n < 40; n++) {
+    out.push({ type: "fixed", shape: TRUNK, position: on(3.5) });
+  }
+  for (let n = 0; n < 10; n++) {
+    out.push({ type: "fixed", shape: WALL, position: on(0.5) });
+  }
+  for (let n = 0; n < 10; n++) {
+    out.push({ shape: CRATE, position: on(0.6), asleep: true });
+  }
+  return out;
+}
+
+type Cell = {
+  readonly i: i64;
+  readonly k: i64;
+  forms: Forms | null;
+  asked: bool;
+  waits: BodyOptions[];
+  bodies: Body[];
+};
+
+/** `way`: "at once", "in parts" (one thing after the other until 1 ms is spent) or "made aside" (that, with shapes from another thread). */
+async function walk(speed: f64, way: string): Promise<void> {
+  const w = new World();
+  const cells = new Map<i64, Cell>();
+  let at = vec3(2048.5, 0.0, 700.0);
+  const ready: Map<i64, Forms> = new Map();
+  let [threads, most]: [i64, i64] = [0, 0];
+  const round = (limit: f64): i64 => {
+    const from = performance.now();
+    const wanted: [f64, i64, i64][] = [];
+    const [ci, ck] = [Math.floor(at.x / CELL) as i64, Math.floor(at.z / CELL) as i64];
+    for (let k = ck - 6; k <= ck + 6; k++) {
+      for (let i = ci - 6; i <= ci + 6; i++) {
+        const far = Math.hypot(((i as f64) + 0.5) * CELL - at.x, ((k as f64) + 0.5) * CELL - at.z);
+        if (i >= 0 && k >= 0 && i < 64 && k < 64 && far < FAR) {
+          wanted.push([far, i, k]);
+        }
+      }
+    }
+    wanted.sort((a, b) => a[0] - b[0]);
+    let missing: i64 = 0;
+    for (const [_, i, k] of wanted) {
+      const key = i * 64 + k;
+      let c = cells.get(key);
+      if (c === undefined) {
+        c = { i, k, forms: null, asked: false, waits: [], bodies: [] };
+        cells.set(key, c);
+      }
+      if (c.forms === null) {
+        if (performance.now() - from >= limit) {
+          missing += 1;
+          continue;
+        }
+        if (way === "made aside") {
+          const forms = ready.get(key) ?? null;
+          if (forms === null) {
+            missing += 1;
+            if (!c.asked && threads < 2) {
+              c.asked = true;
+              threads += 1;
+              const { worker, runs } = chooseThread();
+              const _ = spawn(formsThere(i, k), { worker }).then((f) => {
+                ready.set(key, f);
+                runs.add(-1);
+                threads -= 1;
+              });
+            }
+            continue;
+          }
+          let _ = ready.delete(key);
+          c.forms = forms;
+          c.waits = thingsOf(i, k, forms);
+        } else {
+          const forms = formsOf(i, k);
+          c.forms = forms;
+          c.waits = thingsOf(i, k, forms);
+        }
+      }
+      while (c.waits.length > 0 && performance.now() - from < limit) {
+        const o = c.waits.shift();
+        if (o !== undefined) {
+          c.bodies.push(w.add(o));
+        }
+      }
+      missing += c.waits.length > 0 ? 1 : 0;
+    }
+    for (const [key, c] of cells) {
+      const far = Math.hypot(
+        ((c.i as f64) + 0.5) * CELL - at.x,
+        ((c.k as f64) + 0.5) * CELL - at.z,
+      );
+      if (far > FAR * 1.2) {
+        while (c.bodies.length > 0 && performance.now() - from < limit * 1.5) {
+          const b = c.bodies.pop();
+          if (b !== undefined) {
+            const _ = w.remove(b);
+          }
+        }
+        if (c.bodies.length === 0) {
+          const _ = cells.delete(key);
+        }
+      }
+    }
+    return missing;
+  };
+  const pause = (ms: i64): Promise<void> => new Promise<void>((done) => {
+    setTimeout(() => done(), ms);
+  });
+  while (round(Infinity) > 0) {
+    await pause(1);
+  }
+  const who =
+    speed < 5.0 ? new Character(w, { position: vec3(at.x, hill(at.x, at.z) + 0.1, at.z) }) : null;
+  const rider =
+    speed < 5.0
+      ? null
+      : w.add({
+        type: "kinematic",
+        shape: Shape.sphere(1.0),
+        position: vec3(at.x, 14.0, at.z),
+        velocity: vec3(0.0, 0.0, speed),
+      });
+  const [comes, steps, all]: [f64[], f64[], f64[]] = [[], [], []];
+  const from = w.count;
+  for (let i = 0; i < 4000; i++) {
+    const start = performance.now();
+    const missing = round(way === "at once" ? Infinity : 1.0);
+    most = missing > most ? missing : most;
+    const came = performance.now();
+    if (who !== null) {
+      who.move(vec3(0.0, 0.0, speed), DT);
+      at = who.position;
+    }
+    w.step(DT);
+    if (rider !== null) {
+      at = w.position(rider);
+    }
+    // (Not the first two seconds: crates that were put on a slope lie down.)
+    if (i >= 120) {
+      comes.push(came - start);
+      steps.push(performance.now() - came);
+      all.push(performance.now() - start);
+    }
+    await pause(way === "made aside" ? 4 : 0);
+  }
+  console.log(
+    `${speed} m/s, ${way}: ${from} bodies at first, ${w.count} at last, at ${at.z.toFixed(0)}; ${most} cells wait at most`,
+  );
+  console.log(`  what comes and goes  ${of(comes)}`);
+  console.log(`  the step             ${of(steps)}`);
+  console.log(`  both                 ${of(all)}`);
+}
+
+if ("still".includes(only)) {
+  for (const count of [0, 10_000, 50_000] as i64[]) {
+    still(count);
+  }
+}
+if ("shapes".includes(only)) {
+  await shapes();
+}
+if ("heights".includes(only)) {
+  heights();
+}
+if ("walk".includes(only)) {
+  for (const speed of [2.0, 10.0, 40.0]) {
+    for (const way of ["at once", "in parts", "made aside"]) {
+      await walk(speed, way);
+    }
+  }
+}

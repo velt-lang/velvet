@@ -12,10 +12,17 @@ is() {
   VELVET_MEMORY=0.2 "$@" > "$work/out" 2>&1; local got=$?
   if [ $got = "$code" ] && { [ -z "$says" ] || grep -qE "$says" "$work/out"; }; then echo "ok   $name"; else echo "FAIL $name: exit $got, not $code"; cat "$work/out"; bad=1; fi
 }
-# Takes so many MB, a child of a child, and keeps them for some seconds.
-takes='sh -c "perl -e '\''\$x = q(x) x (shift() * 1048576); print qq(has them\n); sleep shift'\'' $0 $1; exit \$?"'
+# Takes so many MB, a child of a child, and keeps them for some seconds. (It writes to all of it again and again: what lies still a
+# Mac that is short of memory presses together, and `ps` counts it no more.)
+takes='sh -c "perl -e '\''\$x = q(x) x (shift() * 1048576); print qq(has them\n); \$n = length(\$x) / 4096; for (\$e = time + shift; time < \$e; select(undef, undef, undef, 0.1)) { substr(\$x, \$_ * 4096, 1) = q(y) for 0 .. \$n - 1 }'\'' $0 $1; exit \$?"'
 is "a program that takes too much is ended" 125 'too large: [23][0-9]+ MB \(.*perl' perl "$limit" 40 sh -c "$takes" 300 30
 is "one below the limit isn't" 0 'has them' perl "$limit" 40 sh -c "$takes" 50 4
+# The Mac's tests of velvet-files need more for a moment, and nobody else's.
+if [ "$(uname -s)" = Darwin ]; then
+  uses='perl -e '\''$x = q(x) x (2000 * 1048576); $n = length($x) / 4096; for ($e = time + shift; time < $e;) { substr($x, $_ * 4096, 8) = pack(q(d), rand) for 0 .. $n - 1 } print qq(has them\n)'\'' $0; exit $?'
+  is "velvet-files' tests may take 2 GB" 0 'has them' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 6 test -p velvet-files
+  is "another package's may not" 125 'too large' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 20 test -p velvet-file
+fi
 is "a command's exit code comes through" 7 '' perl "$limit" 40 sh -c 'exit 7'
 is "also to a caller that ignores its children's ends" 7 '' perl -e '$SIG{CHLD} = "IGNORE"; exec @ARGV' perl "$limit" 5 sh -c 'exit 7'
 is "a command hears that nobody reads it" 0 '^pipe: (DEFAULT)?$' perl "$limit" 9 perl -e 'print "pipe: ", $SIG{PIPE} // "", "\n"'

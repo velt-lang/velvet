@@ -1,0 +1,367 @@
+// water: ripples in a world: they come from what falls in, floats and wades, take no steps for nobody, and are seen where they are.
+
+import { describe, expect, it } from "velt/test";
+import { errorCount, hasGpu, lastError } from "velvet-gpu";
+import { Shape, World as Bodies } from "velvet-physics";
+import { Camera, Light, MaterialOptions, rgb, vec3, Vec3, World } from "velvet-scene3d";
+import { Canvas } from "../../scene3d/tests/canvas";
+import { Floats, Ripples, RipplesOptions, Sheet, Water, WaterOptions } from "../src/lib";
+
+const DT = 1.0 / 60.0;
+
+/** A pool, and who looks at it from above. */
+class Pool {
+  readonly world: World = new World();
+  readonly camera: Camera;
+  readonly water: Water;
+  readonly ripples: Ripples;
+  readonly sheet: Sheet;
+
+  constructor(
+    at: Vec3,
+    water: WaterOptions = {},
+    options: RipplesOptions = {},
+    color: i64 = 0x808080,
+  ) {
+    this.world.background = rgb(0x000000);
+    const sun = vec3(1.0, 1.0, 0.4);
+    const light = Light.sun({ color: rgb(0xffffff) });
+    this.world.add({ light, position: sun, lookAt: vec3(0.0, 0.0, 0.0) });
+    this.camera = new Camera({
+      position: at + vec3(0.0, 9.0, 0.01),
+      lookAt: at,
+      fov: 0.9,
+      far: 100.0,
+    });
+    this.water = new Water({ at, ...water });
+    this.ripples = new Ripples(this.world, this.water, this.camera, options);
+    this.sheet = new Sheet(this.world, this.water, this.camera, {
+      material: { color: rgb(color), roughness: 0.6 },
+      ripples: this.ripples,
+    });
+  }
+
+  /** So many steps, each with a picture. */
+  run(steps: f64): void {
+    for (let i = 0; i < steps; i++) {
+      this.water.before(DT);
+      this.ripples.before(DT);
+      this.draw();
+    }
+  }
+
+  draw(t: f64 = 1.0): void {
+    this.ripples.draw(t, DT);
+    this.sheet.draw(t, DT);
+  }
+
+  picture(): u8[] {
+    const canvas = new Canvas(96);
+    const { pixels } = canvas.picture(this.world, this.camera);
+    return pixels;
+  }
+
+  close(): void {
+    this.sheet.dispose();
+    this.ripples.dispose();
+    this.world[Symbol.dispose]();
+  }
+}
+
+/** Where in the picture it isn't as in `plain`: the middle of that, and how many pixels. */
+function changed(pixels: u8[], plain: u8[]): [f64, f64, i64] {
+  let [x, y, n]: [f64, f64, i64] = [0.0, 0.0, 0];
+  for (let i: i64 = 0; i < 96 * 96; i++) {
+    const off = (pixels[i * 4 + 1] as i64) - (plain[i * 4 + 1] as i64);
+    if (off > 3 || off < -3) {
+      [x, y, n] = [x + ((i % 96) as f64), y + ((i / 96) as f64), n + 1];
+    }
+  }
+  return [x / Math.max(n as f64, 1.0), y / Math.max(n as f64, 1.0), n];
+}
+
+describe("ripples", () => {
+  it("are seen where something fell in, also 10 km away, and are gone after a while", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const before = errorCount();
+    for (const at of [vec3(0.0, 0.0, 0.0), vec3(10000.0, 3.0, -7000.0)]) {
+      const pool = new Pool(at);
+      pool.run(2.0);
+      const plain = pool.picture();
+      expect(pool.ripples.steps).toBe(0);
+      pool.ripples.press(at.x + 1.5, at.z - 1.0, 0.3, 0.15);
+      pool.run(30.0);
+      const [x, y, n] = changed(pool.picture(), plain);
+      // 9 m under the camera a metre is 11 pixels.
+      const metre = 96.0 / (2.0 * 9.0 * Math.tan(0.45));
+      expect(Math.abs(x - 48.0 - 1.5 * metre) < 1.5 && Math.abs(y - 48.0 + metre) < 1.5).toBe(true);
+      expect(n > 60).toBe(true);
+      expect(pool.ripples.steps).toBe(30);
+      pool.run(600.0);
+      expect(pool.ripples.lives).toBe(false);
+      expect(changed(pool.picture(), plain)[2]).toBe(0);
+      pool.close();
+    }
+    expect(errorCount() === before ? "" : lastError()).toBe("");
+  });
+
+  it("take no step while nothing stirs, time stands still, or nobody looks there", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const pool = new Pool(vec3(0.0, 0.0, 0.0));
+    const { ripples, camera } = pool;
+    const took = (f: () => void): i64 => {
+      const before = ripples.steps;
+      f();
+      return ripples.steps - before;
+    };
+    expect(took(() => pool.run(20.0))).toBe(0);
+    ripples.press(0.0, 0.0, 0.3, 0.1);
+    expect(took(() => pool.run(20.0))).toBe(20);
+    // Paused: pictures without steps between them.
+    expect(
+      took(() => {
+        for (let i = 0; i < 20; i++) {
+          pool.draw(0.3);
+        }
+      }),
+    ).toBe(0);
+    // A minute that went by at once is no more than four steps, and pictures between steps take none.
+    ripples.before(60.0);
+    expect(took(() => pool.draw())).toBe(4);
+    ripples.before(DT * 0.5);
+    expect(took(() => pool.draw())).toBe(0);
+    ripples.before(DT * 0.5);
+    expect(took(() => pool.draw())).toBe(1);
+    // The camera turns away, and what falls in then is forgotten.
+    const to = vec3(0.0, 50.0, 40.0);
+    camera.lookAt(to);
+    ripples.press(0.0, 0.0, 0.3, 0.1);
+    expect(took(() => pool.run(20.0))).toBe(0);
+    expect(ripples.lives).toBe(false);
+    camera.lookAt(vec3(0.0, 0.0, 0.0));
+    expect(took(() => pool.run(20.0))).toBe(0);
+    // It is over land, 30 m beside a pool.
+    pool.close();
+    const small = new Pool(vec3(0.0, 0.0, 0.0), { size: [8.0, 8.0] });
+    small.camera.position = vec3(30.0, 9.0, 0.0);
+    small.ripples.press(0.0, 0.0, 0.3, 0.1);
+    small.run(10.0);
+    small.camera.lookAt(vec3(0.0, 0.0, 0.0));
+    small.ripples.press(0.0, 0.0, 0.3, 0.1);
+    small.run(10.0);
+    expect(small.ripples.steps).toBe(0);
+    small.close();
+  });
+
+  it("leave the lake's waves as they are, wherever the camera goes", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    // Far over a lake without an end, by what is seen of it with ripples and without.
+    const seen = (rings: bool): u8[] => {
+      const world = new World();
+      world.background = rgb(0x000000);
+      const light = Light.sun({ color: rgb(0xffffff) });
+      world.add({ light, position: vec3(1.0, 1.0, 0.4), lookAt: vec3(0.0, 0.0, 0.0) });
+      const water = new Water({ waves: { height: 0.6, length: 8.0 } });
+      const camera = new Camera({ position: vec3(0.0, 9.0, 0.01), lookAt: vec3(0.0, 0.0, 0.0) });
+      const ripples = new Ripples(world, water, camera);
+      const material: MaterialOptions = { color: rgb(0x808080), roughness: 0.6 };
+      const sheet = new Sheet(world, water, camera, rings ? { material, ripples } : { material });
+      water.before(DT);
+      ripples.before(DT);
+      ripples.press(0.0, 0.0, 0.3, 0.1);
+      ripples.draw(1.0, DT);
+      sheet.draw(1.0, DT);
+      expect(ripples.lives).toBe(true);
+      // Time stands, and somebody flies there: the ring is still where it was, and the waves are where the camera is.
+      camera.position = vec3(1000.0, 5.0, 0.0);
+      camera.lookAt(vec3(1000.0, 4.0, -20.0));
+      ripples.draw(1.0, DT);
+      sheet.draw(1.0, DT);
+      const { pixels } = new Canvas(96).picture(world, camera);
+      world[Symbol.dispose]();
+      return pixels;
+    };
+    const [plain, with_] = [seen(false), seen(true)];
+    expect(changed(with_, plain)[2]).toBe(0);
+  });
+
+  it("stay where they are in the world as the camera walks", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const pool = new Pool(vec3(0.0, 0.0, 0.0));
+    const { ripples, camera } = pool;
+    const goTo = (x: f64): void => {
+      camera.position = vec3(x, 9.0, 0.01);
+      camera.lookAt(vec3(x, 0.0, 0.0));
+    };
+    goTo(0.0);
+    pool.run(2.0);
+    const plain = pool.picture();
+    ripples.press(0.0, 0.0, 0.3, 0.15);
+    for (let i = 0; i < 30; i++) {
+      goTo(i / 29.0 * 2.0);
+      pool.run(1.0);
+    }
+    // 2 m on it is as many to the left: 22 pixels.
+    const [x, _, n] = changed(pool.picture(), plain);
+    expect(n > 60 && Math.abs(x - 48.0 + 22.1) < 1.5 ? "" : `${x} ${n}`).toBe("");
+    pool.close();
+  });
+
+  it(
+    "are lit as hollows and hills, between two steps as well, and foam where they are steep",
+    () => {
+      if (!hasGpu()) {
+        return;
+      }
+      const pool = new Pool(vec3(0.0, 0.0, 0.0));
+      pool.run(2.0);
+      const plain = pool.picture();
+      pool.ripples.press(0.0, 0.0, 0.8, 0.1);
+      pool.run(1.0);
+      // The sun is at the right: in a hollow the left side looks at it, and the right side away.
+      const middle: i64 = 48 * 96;
+      const off = (all: u8[], x: i64): i64 =>
+        (all[(middle + x) * 4 + 1] as i64) - (plain[(middle + x) * 4 + 1] as i64);
+      const first = pool.picture();
+      expect(off(first, 44) > 4 && off(first, 52) < -4).toBe(true);
+      // With the next step half gone it is between the two; at its beginning it is as it was.
+      pool.ripples.press(0.0, 0.0, 0.3, 0.15);
+      pool.run(6.0);
+      const before = pool.picture();
+      pool.water.before(DT);
+      pool.ripples.before(DT);
+      pool.draw(0.0);
+      expect(changed(pool.picture(), before)[2]).toBe(0);
+      pool.draw(1.0);
+      expect(changed(pool.picture(), before)[2] > 5).toBe(true);
+      pool.close();
+      // Foam is white on black water.
+      const brightest = (depth: f64): i64 => {
+        const black = new Pool(vec3(0.0, 0.0, 0.0), {}, {}, 0x000000);
+        black.ripples.press(0.0, 0.0, 0.5, depth);
+        black.run(1.0);
+        const all = black.picture();
+        let most: i64 = 0;
+        for (let i: i64 = 1; i < (all.length as i64); i += 4) {
+          most = (all[i] as i64) > most ? all[i] as i64 : most;
+        }
+        black.close();
+        return most;
+      };
+      const [calm, steep] = [brightest(0.03), brightest(0.3)];
+      expect(steep > calm + 40 ? "" : `${calm} ${steep}`).toBe("");
+    },
+  );
+
+  it("are nothing without a graphics card, and nobody has to ask for one (VELVET_GPU=none)", () => {
+    if (hasGpu()) {
+      return;
+    }
+    const pool = new Pool(vec3(0.0, 0.0, 0.0));
+    const bodies = new Bodies();
+    const floats = new Floats(bodies, pool.water, { ripples: pool.ripples });
+    bodies.add({ shape: Shape.box(0.6, 0.6, 0.6), density: 500.0, position: vec3(0.0, 0.6, 0.0) });
+    for (let i = 0; i < 60; i++) {
+      pool.ripples.press(0.0, 0.0, 0.3, 0.1);
+      pool.ripples.stir(1, i * 0.01, 0.0, 0.3, 0.1);
+      floats.before(DT);
+      bodies.step(DT);
+      pool.run(1.0);
+    }
+    expect(`${pool.ripples.texture === null} ${pool.ripples.lives} ${pool.ripples.steps}`).toBe(
+      "true false 0",
+    );
+    floats.dispose();
+    pool.close();
+  });
+
+  it("have numbers for each who asks, and none is one that somebody would think of", () => {
+    const ripples = new Ripples(new World(), new Water(), new Camera());
+    const [a, b] = [ripples.numbers(), ripples.numbers()];
+    expect(a > 1000000000 && b - a >= 1099511627776).toBe(true);
+  });
+
+  it("come from what floats and moves, and not from what lies still", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const pool = new Pool(vec3(0.0, 0.0, 0.0), {}, { fade: 1.0 });
+    const bodies = new Bodies();
+    const floats = new Floats(bodies, pool.water, { ripples: pool.ripples });
+    const run = (steps: f64): void => {
+      for (let i = 0; i < steps; i++) {
+        pool.water.before(DT);
+        pool.ripples.before(DT);
+        floats.before(DT);
+        bodies.step(DT);
+        pool.draw();
+      }
+    };
+    run(5.0);
+    const plain = pool.picture();
+    const shape = Shape.box(0.6, 0.6, 0.6);
+    const box = bodies.add({ shape, density: 500.0, position: vec3(-2.0, 0.6, 0.0) });
+    run(30.0);
+    const [x, _, n] = changed(pool.picture(), plain);
+    expect(n > 100 && Math.abs(x - 48.0 + 22.0) < 6.0).toBe(true);
+    // Asleep.
+    run(600.0);
+    expect(`${bodies.isAwake(box)} ${pool.ripples.lives}`).toBe("false false");
+    // The camera was away, and nobody knows of it any more. It wakes where it lies: nothing falls in.
+    const { camera } = pool;
+    camera.position = vec3(60.0, 9.0, 0.01);
+    camera.lookAt(vec3(60.0, 0.0, 0.0));
+    run(3.0);
+    camera.position = vec3(0.0, 9.0, 0.01);
+    camera.lookAt(vec3(0.0, 0.0, 0.0));
+    run(3.0);
+    bodies.wake(box);
+    run(3.0);
+    expect(pool.ripples.lives).toBe(false);
+    // It is taken out: the water closes where it was.
+    bodies.remove(box);
+    run(3.0);
+    expect(pool.ripples.lives).toBe(true);
+    pool.close();
+  });
+
+  it("end at the shore of a pool that isn't square", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const pool = new Pool(vec3(0.0, 0.0, 0.0), { size: [12.0, 12.0], within: (x, _z) => x < 1.0 });
+    pool.run(2.0);
+    const plain = pool.picture();
+    pool.ripples.press(0.4, 0.0, 0.3, 0.1);
+    pool.run(50.0);
+    const pixels = pool.picture();
+    let [wet, dry] = [0, 0];
+    for (let i: i64 = 0; i < 96 * 96; i++) {
+      const off = Math.abs((pixels[i * 4 + 1] as f64) - (plain[i * 4 + 1] as f64));
+      // (A metre is 11 pixels.)
+      if (off > 3.0) {
+        [wet, dry] = (i % 96) < 60 ? [wet + 1, dry] : [wet, dry + 1];
+      }
+    }
+    expect(wet > 30 && dry === 0 ? "" : `${wet} wet, ${dry} dry`).toBe("");
+    pool.close();
+  });
+
+  it("refuse what can't be", () => {
+    const [world, water, camera] = [new World(), new Water(), new Camera()];
+    expect(() => new Ripples(world, water, camera, { cells: 100 })).toThrow(
+      "water: ripples of 100 cells",
+    );
+    expect(() => new Ripples(world, water, camera, { size: 0.0 })).toThrow(
+      "water: ripples of a size of 0",
+    );
+  });
+});

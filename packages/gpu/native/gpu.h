@@ -40,6 +40,8 @@ enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
 // the call only (the list may go afterwards), `size` how many, `offset` 0. Fewer than N are allowed, and what a shader reads
 // beyond them is undefined; a VGPU_BIND_TEXTURE there is a list of one. None may be NULL or freed. The bindings hold the
 // textures, as they hold a single one.
+// All N are filled where the group has a sampler, or anything with a higher @binding, and that costs time at each bind (0.1 ms for a
+// thousand): what else a shader reads is better put before a large array, and samplers in another group.
 enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2, VGPU_BIND_TEXTURES = 3 };
 
 typedef struct vgpu_target {
@@ -247,6 +249,12 @@ void vgpu_compute_end(void);
 int32_t vgpu_submit(void);
 // Submits, and waits until the GPU has done everything. As `vgpu_submit`: 1 also when the device was lost.
 int32_t vgpu_wait(void);
+// The same without waiting: submits, and `vgpu_idle_done` says whether the GPU has done all that it was given by then: 0 not yet,
+// 1 done, -1 the device was lost. NULL: a pass is open, the device is lost, or what was recorded was not valid and was dropped.
+typedef struct vgpu_idle vgpu_idle;
+vgpu_idle *vgpu_idle_new(void);
+int32_t vgpu_idle_done(vgpu_idle *i);
+void vgpu_idle_free(vgpu_idle *i);
 int32_t vgpu_recording(void); // a number of what is recorded and not submitted yet; 0: nothing is
 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time (-1: not known).
