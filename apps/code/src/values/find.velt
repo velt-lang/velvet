@@ -1,0 +1,257 @@
+// code-app (internal): colours and numbers in a line of code or a style sheet's values. A colour that isn't one is worse than one that
+// isn't found: only what can be nothing else counts.
+
+import { Color } from "velvet";
+
+/** `from` and `to`: its letters in the text that was looked through. */
+export type FoundColor = { readonly from: i64; readonly to: i64; readonly color: Color };
+export type FoundNumber = {
+  readonly from: i64;
+  readonly to: i64;
+  /** It may go below 0 there. */
+  readonly signed: bool;
+};
+
+// (By hand, sign by sign: this looks through some hundred lines at a time, and regular expressions took 20 ms for that.)
+
+function isDigit(c: i64): bool {
+  return c >= 48 && c <= 57;
+}
+
+function isHex(c: i64): bool {
+  return isDigit(c) || ((c | 32) >= 97 && (c | 32) <= 102);
+}
+
+function isLetter(c: i64): bool {
+  return (c | 32) >= 97 && (c | 32) <= 122;
+}
+
+/** Letters, digits, and `_`, `$`, `#`, `@`. */
+function isName(c: i64): bool {
+  return isLetter(c) || isDigit(c) || c === 95 || c === 36 || c === 35 || c === 64;
+}
+
+function isSpace(c: i64): bool {
+  return c === 32 || (c >= 9 && c <= 13);
+}
+
+/** The sign at `at`; 0: there is none. */
+function sign(text: string, at: i64): i64 {
+  return at >= 0 && at < (text.length as i64) ? text.charCodeAt(at) as i64 : 0;
+}
+
+/** Where a stretch of what `is` says ends. */
+function past(text: string, from: i64, is: (c: i64) => bool): i64 {
+  let at = from;
+  while (is(sign(text, at))) {
+    at += 1;
+  }
+  return at;
+}
+
+/** Of 3, 4, 6 or 8 digits; null: of others. */
+export function hexColor(digits: string): Color | null {
+  const n = digits.length;
+  if (n !== 3 && n !== 4 && n !== 6 && n !== 8) {
+    return null;
+  }
+  const wide = n < 5 ? 1 : 2;
+  const part = (i: i64): f64 => {
+    const d = digits.slice(i * wide, (i + 1) * wide);
+    return (parseInt(wide === 1 ? d + d : d, 16) as f64) / 255.0;
+  };
+  return { r: part(0), g: part(1), b: part(2), a: n === 4 || n === 8 ? part(3) : 1.0 };
+}
+
+/** What is in the brackets of CSS's `rgb(…)`; null: something that isn't written out, as a variable. */
+function rgbColor(inside: string): Color | null {
+  const parts: f64[] = [];
+  const end = inside.length as i64;
+  const between = (c: i64): bool => isSpace(c) || c === 44 || c === 47;
+  let at = past(inside, 0, between);
+  while (at < end) {
+    const to = past(inside, at, (c) => isDigit(c) || c === 46);
+    const percent = sign(inside, to) === 37;
+    const next = percent ? to + 1 : to;
+    const n = parseFloat(inside.slice(at, to));
+    if (to === at || Number.isNaN(n) || (next < end && !between(sign(inside, next)))) {
+      return null;
+    }
+    const most = percent ? 100.0 : parts.length < 3 ? 255.0 : 1.0;
+    parts.push(Math.min(1.0, n / most));
+    at = past(inside, next, between);
+  }
+  return parts.length === 3 || parts.length === 4
+    ? { r: parts[0], g: parts[1], b: parts[2], a: parts.length === 4 ? parts[3] : 1.0 }
+    : null;
+}
+
+/** Whether `rgb` stands at `at`, with a bracket after it, and isn't the end of a longer name. `minus`: that has one too. */
+function isRgb(text: string, at: i64, minus: bool): bool {
+  const before = sign(text, at - 1);
+  return (sign(text, at) | 32) === 114 &&
+    (sign(text, at + 1) | 32) === 103 &&
+    (sign(text, at + 2) | 32) === 98 &&
+    !isName(before) &&
+    before !== 46 &&
+    !(minus && before === 45);
+}
+
+/** In a style sheet's values (`valuesOnly`): `#rgb`, `#rrggbb`, both with an alpha, and `rgb(…)`. */
+export function styleColors(values: string): FoundColor[] {
+  const all: FoundColor[] = [];
+  const end = values.length as i64;
+  for (let at: i64 = 0; at < end; at++) {
+    const c = values.charCodeAt(at) as i64;
+    if (c === 35) {
+      const to = past(values, at + 1, isHex);
+      const [before, after] = [sign(values, at - 1), sign(values, to)];
+      // (A longer name begins or ends like one.)
+      const own =
+        !isName(before) &&
+        before !== 45 &&
+        before !== 46 &&
+        before !== 38 &&
+        !isName(after) &&
+        after !== 45;
+      const color = own ? hexColor(values.slice(at + 1, to)) : null;
+      if (color !== null) {
+        all.push({ from: at, to, color });
+      }
+      at = to - 1;
+    } else if ((c === 114 || c === 82) && isRgb(values, at, true)) {
+      const open = at + ((sign(values, at + 3) | 32) === 97 ? 4 : 3);
+      const close = sign(values, open) === 40 ? values.indexOf(")", open as f64) as i64 : -1 as i64;
+      const color = close < 0 ? null : rgbColor(values.slice(open + 1, close));
+      if (color !== null) {
+        all.push({ from: at, to: close + 1, color });
+        at = close;
+      }
+    }
+  }
+  return all;
+}
+
+/** `rgb(0xrrggbb` at `at`, with an alpha or without; null: it isn't. */
+function veltRgb(code: string, at: i64): FoundColor | null {
+  if (sign(code, at + 3) !== 40 || !isRgb(code, at, false)) {
+    return null;
+  }
+  const from = past(code, at + 4, isSpace);
+  const to = past(code, from + 2, isHex);
+  const color =
+    sign(code, from) === 48 && sign(code, from + 1) === 120 && to - from === 8
+      ? hexColor(code.slice(from + 2, to))
+      : null;
+  const next = past(code, to, isSpace);
+  if (color === null || (sign(code, next) !== 41 && sign(code, next) !== 44)) {
+    return null;
+  }
+  const alpha = past(code, next + 1, isSpace);
+  const stop = past(code, alpha, (c) => isDigit(c) || c === 46);
+  // (Where the alpha isn't written out the colour is shown without.)
+  const a =
+    sign(code, next) === 44 && stop > alpha
+      ? Math.min(1.0, parseFloat(code.slice(alpha, stop)))
+      : 1.0;
+  return { from: at, to, color: { ...color, a } };
+}
+
+/** In Velt: `rgb(0xrrggbb)`, with an alpha or without, and a text that is "#rrggbb" and nothing else. (A bare #123 is an issue.) */
+export function veltColors(code: string): FoundColor[] {
+  const all: FoundColor[] = [];
+  const end = code.length as i64;
+  for (let at: i64 = 0; at < end; at++) {
+    const c = code.charCodeAt(at) as i64;
+    if (c === 114) {
+      const found = veltRgb(code, at);
+      if (found !== null) {
+        all.push(found);
+      }
+    } else if (c === 34 && sign(code, at + 1) === 35 && sign(code, at + 8) === 34) {
+      const color =
+        past(code, at + 2, isHex) === at + 8 ? hexColor(code.slice(at + 2, at + 8)) : null;
+      if (color !== null) {
+        all.push({ from: at + 1, to: at + 8, color });
+      }
+    }
+  }
+  return all;
+}
+
+/** Whether what ends at `to` goes on as another kind of number, or a name: 0x12, 1_000, 1e5, 1.2.3. `units`: "12px" is one. */
+function goesOn(text: string, to: i64, units: bool): bool {
+  const [c, next] = [sign(text, to), sign(text, to + 1)];
+  if (c === 95 || (c === 46 && isDigit(next)) || (!units && (isLetter(c) || c === 36))) {
+    return true;
+  }
+  const exponent = next === 43 || next === 45 ? sign(text, to + 2) : next;
+  return (c | 32) === 101 && isDigit(exponent);
+}
+
+/** Whether a minus at `at` belongs to the number after it: nothing stands before it that it could be taken from. */
+function isOwn(text: string, at: i64, units: bool): bool {
+  let i = at - 1;
+  if (units) {
+    const c = sign(text, i);
+    return i < 0 || isSpace(c) || c === 40 || c === 44 || c === 58;
+  }
+  while (isSpace(sign(text, i))) {
+    if (sign(text, i) === 10) {
+      return true;
+    }
+    i -= 1;
+  }
+  return i < 0 ||
+    "(,[{:=?<>&|+*/%;".includes(text.charAt(i)) ||
+    text.slice(i - 5, i + 1) === "return";
+}
+
+/** `units`: letters may follow a number, as in "12px". */
+export function numbersIn(text: string, units: bool): FoundNumber[] {
+  const all: FoundNumber[] = [];
+  const end = text.length as i64;
+  for (let at: i64 = 0; at < end; at++) {
+    const c = text.charCodeAt(at) as i64;
+    if (!isDigit(c) && !(c === 46 && isDigit(sign(text, at + 1)))) {
+      if (isName(c)) {
+        // (A name, with the digits in it.)
+        at = past(text, at, isName) - 1;
+      }
+      continue;
+    }
+    const from = at;
+    let to = past(text, at, isDigit);
+    if (sign(text, to) === 46 && isDigit(sign(text, to + 1))) {
+      to = past(text, to + 1, isDigit);
+    }
+    at = to - 1;
+    const before = sign(text, from - 1);
+    if (isName(before) || before === 46 || goesOn(text, to, units)) {
+      at = past(text, to, (o) => isName(o) || o === 46) - 1;
+      continue;
+    }
+    if (before !== 45) {
+      const signed = from === 0 || isSpace(before) || "(,:=[".includes(text.charAt(from - 1));
+      all.push({ from, to, signed });
+    } else if (isOwn(text, from - 1, units)) {
+      all.push({ from: from - 1, to, signed: true });
+    } else {
+      const last = sign(text, from - 2);
+      if (!units || !(isName(last) || last === 45)) {
+        all.push({ from, to, signed: false });
+      }
+    }
+  }
+  return all;
+}
+
+/** `text`, `steps` further: by one in the last place that is written. */
+export function stepped(text: string, steps: f64, signed: bool): string {
+  const dot = text.indexOf(".");
+  const places = dot < 0 ? 0.0 : text.length - dot - 1.0;
+  const next = parseFloat(text) + Math.round(steps) / Math.pow(10.0, places);
+  const all = (signed ? next : Math.max(0.0, next)).toFixed(places);
+  const zero = parseFloat(all) === 0.0 ? all.replace("-", "") : all;
+  return /^-?\./.test(text) ? zero.replace("0.", ".") : zero;
+}
