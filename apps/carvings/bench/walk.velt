@@ -5,10 +5,17 @@
 //
 // - "render": what this program does for a picture; "card": all passes of it, by the card's own clock, if it has one;
 // - "whole": from its beginning until the card is done, which is waited for;
+// - "late": how many of these took longer than 16.7 ms, and of them how many put pages on the card or took them off, read back what the card
+//   lacks, or drew shadow maps anew, beside how many of all pictures did;
+// - "by pass": the card's median for each kind of pass, for all of one picture together, the dearest first;
+// - "first view": also how the pool fills, by tenths, and by how much the worst place is coarser than asked then;
 // - then what the picture at the end of the way holds.
 
 import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
 import { fineNow, Renderer, untilFine } from "velvet-scene3d";
+import { fetched, lastLook, shortOf } from "../../../packages/scene3d/src/fetching";
+import { poolIs } from "../../../packages/scene3d/src/pool";
+import { PagedLevels } from "../../../packages/scene3d/src/paged_levels";
 import { makeAll, usualFolder } from "../src/making";
 import { Play } from "../src/show";
 
@@ -16,6 +23,13 @@ const folder = process.argv[2] ?? usualFolder();
 const pictures = parseInt(process.argv[3] ?? "600") as i64;
 const width = parseInt(process.argv[4] ?? "2560") as i32;
 const height = parseInt(process.argv[5] ?? "1440") as i32;
+
+/** A picture that takes longer misses its turn at 60 a second. */
+const LATE = 1000.0 / 60.0;
+
+function middleOf(times: readonly f64[]): f64 {
+  return times.toSorted((a, b) => a - b)[Math.floor(times.length / 2.0)];
+}
 
 /** Best, median, worst. */
 function figures(times: readonly f64[]): string {
@@ -42,22 +56,54 @@ const look = (metres: f64): void => {
 };
 look(0.0);
 const before = performance.now();
-const there = await untilFine(() => renderer.render(field.world, field.camera, target), 600.0);
-console.log(
-  `first view | ${there ? "there" : "not there"} after ${((performance.now() - before) / 1000.0).toFixed(2)} s`,
+const seconds = (): string => ((performance.now() - before) / 1000.0).toFixed(2);
+const steps: string[] = [];
+let [drawn, told]: [i64, i64] = [0, -1];
+const there = await untilFine(
+  () => {
+    renderer.render(field.world, field.camera, target);
+    drawn += 1;
+    const [bytes, room] = poolIs();
+    const tenth = bytes * 10 / room;
+    if (tenth > told) {
+      told = tenth;
+      steps.push(
+        `${bytes / 1048576} MB at ${seconds()} s, picture ${drawn}, short of ${shortOf().toFixed(1)}`,
+      );
+    }
+  },
+  600.0,
 );
+console.log(
+  `first view | ${there ? "there" : "not there"} after ${seconds()} s, ${drawn} pictures, ${fetched() / 1048576} MB read`,
+);
+console.log(`first view | on the card | ${steps.join(" | ")}`);
 waitForGpu();
 const timed = timeGpu(true);
 const _ = takeGpuTimes();
 const [render, card, whole]: [f64[], f64[], f64[]] = [[], [], []];
+const passes = new Map<string, f64[]>();
+const did: [bool, bool, bool][] = [];
 for (let i: i64 = 0; i < pictures; i++) {
   look(walk.length * (i as f64) / (pictures as f64));
+  const changes = PagedLevels.changes;
   const from = performance.now();
   renderer.render(field.world, field.camera, target);
   render.push(performance.now() - from);
   waitForGpu();
   whole.push(performance.now() - from);
-  card.push(takeGpuTimes().reduce((sum, t) => sum + t.ms, 0.0));
+  const by = new Map<string, f64>();
+  for (const { name, ms } of takeGpuTimes()) {
+    by.set(name, (by.get(name) ?? 0.0) + ms);
+  }
+  card.push([...by.values()].reduce((sum, ms) => sum + ms, 0.0));
+  for (const [name, ms] of by) {
+    const list = passes.get(name) ?? [];
+    list.push(ms);
+    passes.set(name, list);
+  }
+  const [looked, last] = lastLook();
+  did.push([PagedLevels.changes !== changes, looked === last, renderer.stats.shadows > 0]);
   await new Promise<void>((done) => {
     setTimeout(done, 0);
   });
@@ -65,6 +111,21 @@ for (let i: i64 = 0; i < pictures; i++) {
 console.log(`walk, ${pictures} pictures of ${width} by ${height} | render ${figures(render)} ms`);
 console.log(`walk | card ${timed ? `${figures(card)} ms` : "has no clock"}`);
 console.log(`walk | whole ${figures(whole)} ms`);
+const late = whole.map((ms) => ms > LATE);
+const count = (which: (i: i64) => bool): i64 =>
+  whole.filter((_, i) => which(i as i64)).length as i64;
+const kinds = ["pages", "a look", "shadow maps"].map((name, k) => {
+  const all = count((i) => did[i][k as i64]);
+  return `${name} ${count((i) => late[i] && did[i][k as i64])} (of ${all})`;
+});
+console.log(`walk | late ${count((i) => late[i])} of ${pictures} | ${kinds.join(", ")}`);
+const dearest = [...passes].map(
+  ([name, list]) => ({ name, list, ms: middleOf(list) * list.length / (pictures as f64) }),
+);
+dearest.sort((a, b) => b.ms - a.ms);
+console.log(
+  `walk | by pass | ${dearest.slice(0, 12).map(({ name, list }) => `${name} ${middleOf(list).toFixed(2)} (${list.length})`).join(", ")}`,
+);
 const now = await fineNow();
 console.log(
   `at the end | ${now.triangles} triangles of ${field.standing} million in ${now.pieces} pieces | ${now.bytes / 1048576} MB of ${now.room / 1048576} on the card`,
