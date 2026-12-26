@@ -81,19 +81,28 @@ function flows(s: Surface, p: Pixel, my: Hues, time: f32): Surface {
   // White where it falls and where it breaks at a stone; a thin line of it runs along the edge and comes and goes.
   const deep: f32 = Math.max(p.color.x, 0.0);
   const edge: f32 = Math.max(1.0 - Math.abs(deep - 0.03) / 0.03, 0.0) * 0.25;
-  // The mean of some places along the current: so it is drawn out into streaks. (Shaken a little, or one would see that they are five.)
-  let streaks: f32 = 0.0;
-  for (let k: i32 = 0; k < 5; k++) {
-    const on = at + way * ((k as f32) * 0.047) + vec3f(fine.x, 0.0, fine.z) * 0.05;
-    streaks =
-      streaks + layers(vec3f(on.x, time * 0.35, on.z) * 13.0, 2, pixel * 13.0, 6, vec3i(0, 0, 0)).w;
-  }
   const from: f32 = Math.min(
     Math.max((fall - 0.012) * 16.0, 0.0) + p.color.y * p.color.y * 0.6 + edge,
     1.0,
   );
-  // (Only where it comes from something: noise alone makes no foam.)
-  const white = Math.min(Math.max(from * (1.1 + streaks * 0.85 + fine.w * 0.6) - 0.42, 0.0), 1.0);
+  // (Only where it comes from something: noise alone makes no foam. It is never more than half to both sides, so below a tenth nothing does.)
+  let white: f32 = 0.0;
+  if (from > 0.1) {
+    // The mean of some places along the current: so it is drawn out into streaks. (Shaken a little, or one would see that they are five.)
+    let streaks: f32 = 0.0;
+    for (let k: i32 = 0; k < 5; k++) {
+      const on = at + way * ((k as f32) * 0.047) + vec3f(fine.x, 0.0, fine.z) * 0.05;
+      const here = layers(
+        vec3f(on.x, time * 0.35, on.z) * 13.0,
+        2,
+        pixel * 13.0,
+        6,
+        vec3i(0, 0, 0),
+      );
+      streaks = streaks + here.w;
+    }
+    white = Math.min(Math.max(from * (1.1 + streaks * 0.85 + fine.w * 0.6) - 0.42, 0.0), 1.0);
+  }
   // The bed: gravel, moved a little by the ripples above it, and lost where it is deep.
   const below = vec3f(
     p.position.x + slope.x * deep * 3.0,
@@ -152,13 +161,17 @@ export class Stream extends Part {
       pale: four(pale),
     };
     const shader = new Shader({ name: "water that runs", values, surface: FLOWS });
-    const built = new Built(this, options, cell);
-    for (const [indices, transparent] of [
-      [built.whole, false],
-      [built.fading, true],
-    ] as [u32[], bool][]) {
+    const stones = new Stones(options.stones ?? []);
+    // What is seen through is an object of its own.
+    for (const transparent of [false, true]) {
+      const { positions, normals, uvs, colors, indices } = new Built(
+        this,
+        options,
+        cell,
+        transparent,
+        stones,
+      );
       if (indices.length > 0) {
-        const { positions, normals, uvs, colors } = built;
         const geometry = new Geometry({ positions, normals, uvs, colors, indices });
         const material = new Material({ color: rgb(0xffffff), transparent, shader });
         this.objects.push(world.add({ geometry, material, castsShadow: false }));
@@ -188,7 +201,7 @@ export class Stream extends Part {
       return 1.0;
     }
     const reach = this.#reachAt(shore);
-    const side = 1.0 - soft(reach * 0.3, reach * 0.95, this.#o.aside(x, z));
+    const side = 1.0 - soft(reach * 0.2, reach * 0.72, this.#o.aside(x, z));
     // (Between its own banks the ground cuts it off.)
     const banks = soft(1.0, 6.0, shore);
     const deep = soft(0.0, SHALLOW, this.height(x, z) - this.#o.bottom(x, z));
@@ -225,18 +238,60 @@ export class Stream extends Part {
   }
 }
 
-/** Its corners and triangles, while it is made. */
+/** So far from a stone the water is still broken, in metres. */
+const BREAKS: f64 = 0.55;
+/** Metres of a square. */
+const SQUARE: f64 = 4.0;
+
+/** The stones in it, by squares: so a place asks only those about it, however many there are. */
+class Stones {
+  readonly #by: Map<string, { readonly at: Vec3; readonly size: f64 }[]> = new Map<string, {
+    readonly at: Vec3;
+    readonly size: f64;
+  }[]>();
+
+  constructor(all: readonly { readonly at: Vec3; readonly size: f64 }[]) {
+    for (const stone of all) {
+      const reach = stone.size + BREAKS;
+      const { x, z } = stone.at;
+      for (let j = Math.floor((z - reach) / SQUARE); j <= Math.floor((z + reach) / SQUARE); j++) {
+        for (let i = Math.floor((x - reach) / SQUARE); i <= Math.floor((x + reach) / SQUARE); i++) {
+          const key = `${i} ${j}`;
+          const have = this.#by.get(key);
+          if (have === undefined) {
+            this.#by.set(key, [stone]);
+          } else {
+            have.push(stone);
+          }
+        }
+      }
+    }
+  }
+
+  /** How near a place is to one of them: 1 at it, 0 where it does nothing. */
+  near(x: f64, z: f64): f64 {
+    let most = 0.0;
+    for (const { at, size } of this.#by.get(
+      `${Math.floor(x / SQUARE)} ${Math.floor(z / SQUARE)}`,
+    ) ??
+      []) {
+      const far = Math.hypot(at.x - x, at.z - z) - size;
+      most = Math.max(most, 1.0 - Math.max(far, 0.0) / BREAKS);
+    }
+    return most;
+  }
+}
+
+/** The corners and triangles of a part of it, that at the lake or the rest, while it is made. */
 class Built {
   readonly positions: f32[] = [];
   readonly normals: f32[] = [];
   readonly uvs: f32[] = [];
   readonly colors: f32[] = [];
-  /** What is seen through is an object of its own. */
-  readonly whole: u32[] = [];
-  readonly fading: u32[] = [];
+  readonly indices: u32[] = [];
   readonly #numbers: Map<i64, u32> = new Map<i64, u32>();
 
-  constructor(stream: Stream, o: StreamOptions, cell: f64) {
+  constructor(stream: Stream, o: StreamOptions, cell: f64, fading: bool, stones: Stones) {
     const [x0, z0] = [o.area.x[0], o.area.z[0]];
     const [columns, rows] = [
       Math.ceil((o.area.x[1] - x0) / cell) as i64,
@@ -250,27 +305,27 @@ class Built {
         return have;
       }
       const n = ((this.positions.length as i64) / 3) as u32;
-      this.#corner(stream, o, at(i, x0), at(j, z0));
+      this.#corner(stream, o, stones, at(i, x0), at(j, z0));
       this.#numbers.set(key, n);
       return n;
     };
     for (let j: i64 = 0; j < rows; j++) {
       for (let i: i64 = 0; i < columns; i++) {
         const [x, z] = [at(i, x0), at(j, z0)];
-        if (stream.covers(x, z)) {
+        if (stream.shore(x, z) < SOLID === fading && stream.covers(x, z)) {
           const [a, b, c, d] = [
             corner(i, j),
             corner(i, j + 1),
             corner(i + 1, j),
             corner(i + 1, j + 1),
           ];
-          (stream.shore(x, z) < SOLID ? this.fading : this.whole).push(a, b, c, d, c, b);
+          this.indices.push(a, b, c, d, c, b);
         }
       }
     }
   }
 
-  #corner(stream: Stream, o: StreamOptions, x: f64, z: f64): void {
+  #corner(stream: Stream, o: StreamOptions, stones: Stones, x: f64, z: f64): void {
     // Down the hill over some metres, or it would turn at every stone.
     const slope = vec3(
       o.level(x - 2.0, z) - o.level(x + 2.0, z),
@@ -282,11 +337,7 @@ class Built {
     this.positions.push(x as f32, high as f32, z as f32);
     this.normals.push(up.x as f32, up.y as f32, up.z as f32);
     this.uvs.push(way.x as f32, way.z as f32);
-    let broken = 0.0;
-    for (const { at, size } of o.stones ?? []) {
-      const far = Math.hypot(at.x - x, at.z - z) - size;
-      broken = Math.max(broken, 1.0 - Math.max(far, 0.0) / 0.55);
-    }
+    const broken = stones.near(x, z);
     // (Out in the lake it is too slow to break.)
     const quick = stream.shore(x, z) === Infinity ? 1.0 : soft(-3.0, 3.0, stream.shore(x, z));
     this.colors.push(
