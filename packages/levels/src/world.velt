@@ -12,6 +12,7 @@ import { Level } from "./level";
 import { Placed } from "./placed";
 import { Ground, Places } from "./placing";
 import { Link } from "./things";
+import { Cut, replanned } from "./replan";
 import { Need, Wants } from "./wants";
 import { Wrong, Wrongs } from "./wrong";
 
@@ -70,25 +71,39 @@ const READS: i64 = 32;
 /** So many lines of a cell are asked in one slice what they need. */
 const ASKED: i64 = 64;
 
+/** Whether `forget` has anything to do: most cells are far away, and it is asked of all. */
+function holdsAny(p: Plot, shipped: bool): bool {
+  return !p.far || (shipped && p.loaded !== "no");
+}
+
 /** Nothing of `p` stands any more: what it needed isn't needed, and of a shipped level it isn't kept what is in it. */
 function forget(p: Plot, wants: Wants | null, shipped: bool): void {
-  for (const name of p.names) {
-    wants?.give(name);
+  if (!p.far) {
+    for (const name of p.now.names) {
+      wants?.give(name);
+    }
   }
-  p.names.clear();
-  [p.asked, p.looked] = [false, 0];
   // (One that is still being read says so itself when it is through.)
   if (shipped && p.loaded !== "asked") {
     unload(p);
   }
+  p.leave();
 }
+
+/** (This package's own.) A level that is followed, as its files say by now. */
+export type Newest = Cut & { readonly wrong: readonly Wrong[] };
 
 /** Forgets what is in a cell of a shipped level: when somebody comes near again it is read again. */
 function unload(plot: Plot): void {
-  plot.cell.rounds.length = 0;
-  plot.sown.length = 0;
-  plot.given.clear();
-  plot.values.clear();
+  // (New ones: a table that is emptied stays as large as it was.)
+  plot.cell.rounds = [];
+  plot.sown = [];
+  const owners = plot.owners;
+  for (const id of owners == null || plot.far ? [] : plot.now.given.keys()) {
+    if (owners?.get(id) === plot) {
+      const _ = owners?.delete(id);
+    }
+  }
   plot.loaded = "no";
 }
 
@@ -96,9 +111,18 @@ function unload(plot: Plot): void {
 const LAG: f64 = 1.2;
 
 export class WorldLevel<G> extends Level {
-  readonly #plots: readonly Plot[];
+  #plots: readonly Plot[];
   readonly #ways: Ways<G>;
   readonly #keeper: Keeper<G>;
+  /** The kinds of its things by their ids, as far as they are known. */
+  readonly #kindOf: Map<string, string> = new Map();
+  /** (This package's own.) Of a level that is followed: the newest one, when it is another; and why its text can't be read. */
+  newest: (() => Newest | null) | null = null;
+  unread: (() => string) | null = null;
+  /** The mistakes that came as things were made. */
+  readonly #noted: Wrong[] = [];
+  /** What is wrong in the files of the newest one; null: `Level` knows it. */
+  #ofFiles: (readonly Wrong[]) | null = null;
   /** Cells in which something was let go, to be made anew. */
   readonly #anew: Set<Plot> = new Set();
   readonly #wants: Wants | null;
@@ -158,13 +182,14 @@ export class WorldLevel<G> extends Level {
         this.#spread(p);
       }
     }
-    const said = this.#said;
+    const [said, noted] = [this.#said, this.#noted];
     const tell = (w: Wrong): void => {
       // (How many others were with it is another number each time.)
       const text = uncounted(w.toString());
       if (!said.has(text)) {
         said.add(text);
         wrong.add(w);
+        noted.push(w);
       }
     };
     this.#wants =
@@ -172,7 +197,7 @@ export class WorldLevel<G> extends Level {
         ? null
         : new Wants(need, leave ?? ((_) => {}), (says) => tell(new Wrong(file, 0, "", "", says)));
     // (Of a shipped level nobody knows it before the cell is read.)
-    const known = new Map<string, string>();
+    const known = this.#kindOf;
     for (const { id, kind } of plots.flatMap((p) => p.cell.rounds.flat())) {
       known.set(id, kind);
     }
@@ -180,6 +205,70 @@ export class WorldLevel<G> extends Level {
     this.#keeper = new Keeper<G>(book ?? new Book(), clock ?? (() => 0.0), kinds, kindOf, tell);
     const places = new Places(ground);
     this.#ways = new Ways<G>(game, kinds, places, slices, parents, tell, this.#wants, this.#keeper);
+  }
+
+  /**
+   * Of a level that is followed (`FollowedPlan.world`): takes in what its files say by now, and gives true when anything is other. Cells in
+   * which something is go and come anew in the next pictures, the others stay as they are. What has become of things that stay by `keep`
+   * stays.
+   */
+  override step(): bool {
+    if (this.#gone || this.#inside) {
+      return false;
+    }
+    const newest = this.newest;
+    const next = newest == null ? null : newest();
+    if (next == null) {
+      return false;
+    }
+    this.#ofFiles = next.wrong;
+    const { plots, over, stay } = replanned(this.#plots, this.#ways.parents, next);
+    // What went wrong with things that are made anew is told anew.
+    const known = this.#noted.filter((w) => stay.has(w.id));
+    this.#noted.length = 0;
+    this.#said.clear();
+    for (const w of known) {
+      this.#noted.push(w);
+      const _ = this.#said.add(uncounted(w.toString()));
+    }
+    const ways = this.#ways;
+    ways.become(next.parents);
+    this.#kindOf.clear();
+    for (const { id, kind } of plots.flatMap((p) => p.cell.rounds.flat())) {
+      this.#kindOf.set(id, kind);
+    }
+    const [wants, shipped] = [this.#wants, this.#fetch != null];
+    for (const p of over) {
+      p.over = true;
+      p.wanted = false;
+      const _ = this.#anew.delete(p);
+      if (p.state === "away") {
+        forget(p, wants, shipped);
+      }
+    }
+    this.#plots = plots.concat(over.filter((p) => p.state !== "away"));
+    this.#lands.clear();
+    this.#wide.length = 0;
+    this.squares = 0;
+    for (const p of plots) {
+      if (p.cell.land) {
+        this.#spread(p);
+      }
+    }
+    // (So that `around` looks at all of them anew.)
+    this.#x = NaN;
+    return true;
+  }
+
+  /** All mistakes so far, in the files as they are now and of the kinds. */
+  override get wrong(): readonly Wrong[] {
+    const files = this.#ofFiles;
+    return files == null ? super.wrong : files.concat(this.#noted);
+  }
+
+  override get trouble(): string {
+    const unread = this.unread;
+    return unread == null ? "" : unread();
   }
 
   /**
@@ -257,7 +346,9 @@ export class WorldLevel<G> extends Level {
   /** Whether something of `p` doesn't come unless it is asked for again. */
   #lacks(p: Plot): bool {
     return p.loaded === "failed" ||
-      p.late.some((l) => l.names != null && (this.#wants?.lacks(l.names) ?? false)) ||
+      (
+        !p.far && p.now.late.some((l) => l.names != null && (this.#wants?.lacks(l.names) ?? false))
+      ) ||
       p.lands.some((l) => this.#lacks(l));
   }
 
@@ -266,10 +357,22 @@ export class WorldLevel<G> extends Level {
    * that is still to come. Land that can't be read never is: `missing` tells that.
    */
   holds(x: f64, z: f64): bool {
-    const there = (p: Plot): bool => p.whole || p.cell.distance(x, z) > 0.0;
+    // (Loops, as it is asked for each moving body in each step: a function here would take memory.)
     const side = this.#side;
     const over = this.#lands.get(squareOf(Math.floor(x / side), Math.floor(z / side)));
-    return (over == null || over.every(there)) && this.#wide.every(there);
+    if (over != null) {
+      for (const p of over) {
+        if (!p.whole && p.cell.distance(x, z) <= 0.0) {
+          return false;
+        }
+      }
+    }
+    for (const p of this.#wide) {
+      if (!p.whole && p.cell.distance(x, z) <= 0.0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Notes over which squares the land `p` is. */
@@ -319,8 +422,8 @@ export class WorldLevel<G> extends Level {
   /** Writes into the book what has become of all things that stand here now: before a game is saved. */
   keep(): void {
     const ways = this.#ways;
-    for (const plot of this.#plots.filter((p) => p.steps.length > 0)) {
-      for (const { made, i, line } of plot.steps.flatMap((step) => ways.standing(step))) {
+    for (const plot of this.#plots.filter((p) => !p.far)) {
+      for (const { made, i, line } of plot.now.steps.flatMap((step) => ways.standing(step))) {
         // (What is just being made has no word yet.)
         if (plot.state !== "coming" || ways.byId.has(line.id)) {
           this.#keeper.keep(made, i, line);
@@ -349,9 +452,9 @@ export class WorldLevel<G> extends Level {
 
   override tell(link: Link, value: string, says: string): void {
     const line = link == null ? null : this.#ways.places.of(link)?.line ?? null;
-    this.#told.add(
-      new Wrong(line?.file ?? this.#file, line?.line ?? 0, line?.id ?? "", value, says),
-    );
+    const wrong = new Wrong(line?.file ?? this.#file, line?.line ?? 0, line?.id ?? "", value, says);
+    this.#told.add(wrong);
+    this.#noted.push(wrong);
   }
 
   /** Says of each cell whether it is wanted, and what that means for it. */
@@ -369,7 +472,7 @@ export class WorldLevel<G> extends Level {
       // (Until the next look the eye goes a step in each direction.)
       const near = far + step * 1.5;
       const there = p.state === "whole" || p.state === "coming";
-      p.wanted = p.cell.distance(x, z) <= (there ? near * LAG : near);
+      p.wanted = !p.over && p.cell.distance(x, z) <= (there ? near * LAG : near);
       if (p.wanted) {
         kept.push(p);
       }
@@ -386,7 +489,7 @@ export class WorldLevel<G> extends Level {
         coming.push(p);
       } else if (!p.wanted && (p.state === "whole" || p.state === "coming")) {
         going.push(p);
-      } else if (!p.wanted && p.state === "away" && p.loaded !== "asked") {
+      } else if (!p.wanted && p.state === "away" && p.loaded !== "asked" && holdsAny(p, shipped)) {
         // (Read or asked for, and nobody waited until it was made.)
         forget(p, wants, shipped);
       }
@@ -438,7 +541,7 @@ export class WorldLevel<G> extends Level {
     if (!ways.byId.has(id)) {
       return false;
     }
-    const step = plot.steps.find((s) => ways.standing(s).some((t) => t.line.id === id));
+    const step = plot.now.steps.find((s) => ways.standing(s).some((t) => t.line.id === id));
     const there = step == null ? null : ways.standing(step).find((t) => t.line.id === id) ?? null;
     if (step == null || there == null) {
       return false;
@@ -499,7 +602,9 @@ export class WorldLevel<G> extends Level {
       return late;
     }
     // (One that nobody wants any more keeps no other waiting, however long it takes: so with a disk that hangs there may be more.)
-    this.#reading = this.#reading.filter((p) => p.loaded === "asked" && p.wanted);
+    if (this.#reading.length > 0) {
+      this.#reading = this.#reading.filter((p) => p.loaded === "asked" && p.wanted);
+    }
     const coming = this.#coming;
     for (let i = coming.length as i64 - 1; i >= 0; i--) {
       const plot = coming[i];
@@ -514,8 +619,14 @@ export class WorldLevel<G> extends Level {
         }
         continue;
       }
-      if (next.state === "away" && next.lands.every((l) => l.whole)) {
+      if (
+        next.state === "away" &&
+        next.lands.every((l) => l.whole) &&
+        (next.after ?? []).every((o) => o.state === "away")
+      ) {
         this.#coming = coming.filter((p) => p !== next);
+        // (Or each would hold the one before it, for as long as somebody edits.)
+        next.after = null;
         return next;
       }
     }
@@ -534,7 +645,10 @@ export class WorldLevel<G> extends Level {
       return null;
     }
     const can = (p: Plot): bool =>
-      p.wanted && p.state === "whole" && p.late.some((l) => l.names != null && wants.has(l.names));
+      p.wanted &&
+      !p.far &&
+      p.state === "whole" &&
+      p.now.late.some((l) => l.names != null && wants.has(l.names));
     const next = this.#plots.find(can);
     if (next == null && this.#maker == null) {
       this.#arrivals = wants.arrivals;
@@ -548,24 +662,26 @@ export class WorldLevel<G> extends Level {
     if (wants == null) {
       return false;
     }
-    const plot = this.#coming.findLast((p) => p.loaded === "yes" && p.state === "away" && !p.asked);
+    const plot = this.#coming.findLast(
+      (p) => p.loaded === "yes" && p.state === "away" && !p.now.asked,
+    );
     if (plot == null) {
       return false;
     }
-    const lines = plot.cell.rounds.flat().slice(plot.looked, plot.looked + ASKED);
+    const lines = plot.cell.rounds.flat().slice(plot.now.looked, plot.now.looked + ASKED);
     for (const line of lines) {
       const now = this.#keeper.line(this.#ways.full(plot, line));
       const kind = this.#ways.kinds.find((k) => k.name === line.kind);
       this.#ways.need(plot, now == null ? [] : kind?.names(now) ?? []);
     }
-    plot.looked += lines.length as i64;
+    plot.now.looked += lines.length as i64;
     if (lines.length > 0) {
       return true;
     }
     for (const name of plot.sown.flatMap((s) => [...s.at.keys()])) {
       this.#ways.need(plot, this.#ways.sownNeeds(name));
     }
-    plot.asked = true;
+    plot.now.asked = true;
     return true;
   }
 
@@ -580,6 +696,9 @@ export class WorldLevel<G> extends Level {
       const said = leaver?.slice() ?? "waits";
       if (said === "through") {
         this.#leaver = null;
+        if (leaver?.plot.over ?? false) {
+          this.#plots = this.#plots.filter((p) => p !== leaver?.plot);
+        }
         if (leaver != null) {
           forget(leaver.plot, this.#wants, this.#fetch != null);
         }

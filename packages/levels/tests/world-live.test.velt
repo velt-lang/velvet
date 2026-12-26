@@ -1,0 +1,330 @@
+// levels (tests): a level of cells whose text changes while somebody walks in it.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { FollowedPlan, followPlan } from "../src/follow";
+import { kind } from "../src/kind";
+import { Placed } from "../src/placed";
+import { readLevel } from "../src/plan";
+import { Budget, WorldLevel } from "../src/world";
+import { Chance } from "./chance";
+import { KINDS as TOWN, thing as door, Town } from "./town";
+import { KINDS, Yard } from "./yard";
+
+const SLICE: Budget = { make: 0.0, release: 0.0 };
+const ALL: Budget = { make: Infinity, release: Infinity };
+const FILE: string = "l.level.json";
+
+function text(things: readonly string[]): string {
+  return `{ "format": "velvet-level 1", "things": [\n${things.join(",\n")}\n] }`;
+}
+
+async function follow(things: readonly string[]): Promise<FollowedPlan<Yard>> {
+  return followPlan<Yard>("l", {
+    kinds: KINDS,
+    read: async (_, _most) => utf8Encode(text(things)),
+  });
+}
+
+function worldOf(plan: FollowedPlan<Yard>, yard: Yard): WorldLevel<Yard> {
+  return plan.world(yard, { ground: (x, z, _near) => yard.ground(x, z), cell: 16.0 });
+}
+
+/** The same level made anew, with what is near `x`, `z`. */
+async function fresh(things: readonly string[], x: f64, z: f64): Promise<[Yard, WorldLevel<Yard>]> {
+  const yard = new Yard();
+  const plan = await readLevel<Yard>("l", {
+    kinds: KINDS,
+    read: async (_, _most) => utf8Encode(text(things)),
+  });
+  const level = plan.world(yard, { ground: (x, z, _near) => yard.ground(x, z), cell: 16.0 });
+  level.around({ x, z }, 40.0, ALL);
+  return [yard, level];
+}
+
+function line(chance: Chance, i: i64): string {
+  const kind = chance.of(["island", "post", "door", "reed", "fern", "fern"]);
+  const members = [`"id": "t${i}"`, `"kind": "${kind}"`];
+  const beside = chance.index(4) === 0 && i > 0;
+  if (beside) {
+    members.push(
+      `"in": "t${chance.index(i)}"`,
+      `"at": [${chance.index(9)}, 1, ${chance.index(9)}]`,
+    );
+  } else {
+    members.push(`"at": [${chance.index(120)}, ${chance.index(3)}, ${chance.index(120)}]`);
+  }
+  if (kind === "island" && !beside) {
+    members.push('"land": true');
+  } else if (chance.index(2) === 0) {
+    members.push('"stands": true');
+  }
+  if (chance.index(3) === 0) {
+    members.push(`"w": ${chance.index(5)}`);
+  }
+  return `{ ${members.join(", ")} }`;
+}
+
+function wood(chance: Chance): string {
+  const more = chance.of([
+    "",
+    ', "slope": 30',
+    ', "size": [0.5, 2]',
+    ', "seed": 4',
+    ', "in": "t0"',
+  ]);
+  return `{ "id": "w", "kind": "sow", "area": [[0, 0], [120, 0], [120, 120], [0, 120]], "each": 30, "of": { "fern": ${1 + chance.index(2)}, "reed": 1 }${more} }`;
+}
+
+const HERE = { x: 0.0, z: 0.0 };
+const at = (
+  id: string,
+  kind: string,
+  x: f64,
+  more: string = "",
+): string => `{ "id": "${id}", "kind": "${kind}", "at": [${x}, 0, 0]${more} }`;
+
+describe("a level of cells that is followed", () => {
+  it("is as one made anew after each change, wherever one goes", async () => {
+    for (const seed of [1, 2, 3, 4] as i64[]) {
+      const chance = new Chance(seed);
+      const things: string[] = [];
+      for (let i: i64 = 0; i < 80; i++) {
+        things.push(line(chance, i));
+      }
+      things.push(wood(chance));
+      const plan = await follow(things);
+      const yard = new Yard();
+      const level = worldOf(plan, yard);
+      let [x, z] = [60.0, 60.0];
+      let kept: i64 = 0;
+      for (let n: i64 = 0; n < 60; n++) {
+        for (let k: i64 = 0; k < 1 + chance.index(3); k++) {
+          const i = chance.index(80);
+          things[i] = chance.index(6) === 0 ? at(`t${i}`, "post", 500.0) : line(chance, i);
+          if (chance.index(8) === 0) {
+            things[80] = wood(chance);
+          }
+          expect(plan.change(FILE, text(things))).toBe(true);
+          expect(level.step()).toBe(true);
+          expect(level.step()).toBe(false);
+          // Now and then the next one comes in the middle of the work.
+          for (let m: i64 = 0; m < chance.index(30); m++) {
+            level.around({ x, z }, 40.0, SLICE);
+          }
+        }
+        x += (chance.index(21) as f64) - 10.0;
+        z += (chance.index(21) as f64) - 10.0;
+        const before = yard.made;
+        level.around({ x, z }, 40.0, ALL);
+        expect(`${seed} ${n} ${level.busy} ${yard.faults.join()}`).toBe(`${seed} ${n} false `);
+        kept += yard.there.size - (yard.made - before);
+        const [anew, whole] = await fresh(things, x, z);
+        const there = new Set<string>(yard.text.split("\n"));
+        const missing = anew.text.split("\n").filter((t) => {
+          const words = t.split(" ");
+          const near =
+            words.length > 4 && Math.hypot(Number(words[2]) - x, Number(words[4]) - z) <= 40.0;
+          return near && !there.has(t);
+        });
+        if (missing.length > 0) {
+          throw new Error(`${seed}, change ${n}, at ${x} ${z}: without ${missing.join("; ")}`);
+        }
+        // What stays a little longer is there as well: all that is there is right.
+        whole.around({ x, z }, 60.0, ALL);
+        const right = new Set<string>(anew.text.split("\n"));
+        const strange = yard.text.split("\n").filter((t) => t !== "" && !right.has(t));
+        if (strange.length > 0) {
+          throw new Error(`${seed}, change ${n}, at ${x} ${z}: with ${strange.join("; ")}`);
+        }
+      }
+      expect(kept).toBeGreaterThan(300);
+      level.dispose();
+      expect(`${yard.there.size} ${yard.faults.join()} ${level.count}`).toBe("0  0");
+    }
+  });
+
+  it("leaves alone all cells in which nothing is other, and what of a wood stays", async () => {
+    const area = '"area": [[0, 0], [100, 0], [100, 30], [0, 30]]';
+    const things = [
+      at("a", "post", 4.0),
+      at("b", "post", 40.0),
+      at("c", "post", 44.0),
+      at("d", "post", 90.0),
+      `{ "id": "w", "kind": "sow", ${area}, "each": 20, "of": { "reed": 1 } }`,
+    ];
+    const plan = await follow(things);
+    const yard = new Yard();
+    const level = plan.world(yard, { cell: 16.0 });
+    level.around({ x: 50.0, z: 0.0 }, 100.0, ALL);
+    const [all, a, b] = [yard.made, level.find("a"), level.find("b")];
+    expect(all).toBeGreaterThan(100);
+    // Another line before them all, and a note: nothing in the game is other.
+    things[0] = at("a", "post", 4.0);
+    const noted = text(things).replace('"things"', '"note": "x",\n"things"');
+    expect(`${plan.change(FILE, noted)} ${level.step()}`).toBe("true true");
+    level.around({ x: 50.0, z: 0.0 }, 100.0, ALL);
+    expect(yard.made).toBe(all);
+    things[2] = at("c", "post", 44.0, ', "w": 3');
+    const _ = plan.change(FILE, text(things));
+    expect(level.step()).toBe(true);
+    level.around({ x: 50.0, z: 0.0 }, 100.0, ALL);
+    // The cell from 32 to 48 m: b, c and some reeds.
+    expect(yard.made - all).toBeGreaterThan(2);
+    expect(yard.made - all).toBeLessThan(40);
+    expect(`${level.find("a") === a} ${level.find("b") === b}`).toBe("true false");
+    // A clearing moves nothing outside of it.
+    const before = yard.made;
+    things[4] = things[4].replace('"each"', '"not": [[8, 8, 3]], "each"');
+    const _ = plan.change(FILE, text(things));
+    const _ = level.step();
+    level.around({ x: 50.0, z: 0.0 }, 100.0, ALL);
+    expect(yard.made - before).toBeLessThan(40);
+    expect(`${level.find("d") != null} ${yard.faults.join()}`).toBe("true ");
+  });
+
+  it("tells what is wrong now, and says why a text can't be read", async () => {
+    const things = [
+      at("a", "post", 4.0, ', "w": 13'),
+      at("b", "post", 40.0, ', "w": 13'),
+      at("c", "post", 4.0),
+    ];
+    const plan = await follow(things);
+    const level = worldOf(plan, new Yard());
+    level.around(HERE, 60.0, ALL);
+    const ids = (): string => level.wrong
+      .map((w) => w.id)
+      .toSorted((a, b) => (a < b ? -1.0 : 1.0))
+      .join();
+    expect(ids()).toBe("a,b");
+    things[0] = at("a", "post", 4.0, ', "w": 1');
+    const _ = plan.change(FILE, text(things));
+    const _ = level.step();
+    level.around(HERE, 60.0, ALL);
+    expect(ids()).toBe("b");
+    things[2] = at("c", "nothing", 4.0);
+    const _ = plan.change(FILE, text(things));
+    const _ = level.step();
+    level.around(HERE, 60.0, ALL);
+    expect(ids()).toBe("b,c");
+    expect(`${plan.change(FILE, "{ half")} ${level.step()}`).toBe("false false");
+    expect(level.trouble).toContain(FILE);
+    expect(level.find("a") != null).toBe(true);
+    level.dispose();
+    const _ = plan.change(FILE, text([at("a", "post", 4.0)]));
+    expect(level.step()).toBe(false);
+  });
+
+  it(
+    "keeps what a player has done, and what is on its way, when another line of the cell is other",
+    async () => {
+      const things = [
+        door("d", "door", 4.0),
+        door("s", "sign", 5.0, ', "m": "red"'),
+        door("x", "post", 6.0),
+      ];
+      const plan = await followPlan<Town>("l", {
+        kinds: TOWN,
+        read: async (_, _most) => utf8Encode(text(things)),
+      });
+      const town = new Town();
+      const waiting: (() => void)[] = [];
+      const level = plan.world(town, {
+        cell: 16.0,
+        need: (_) => new Promise((done) => {
+          waiting.push(() => done());
+        }),
+      });
+      const come = async (): Promise<void> => {
+        waiting.splice(0, waiting.length).forEach((go) => go());
+        await new Promise<void>((done) => {
+          setTimeout(async () => done(), 0);
+        });
+        level.around(HERE, 40.0, ALL);
+      };
+      level.around(HERE, 40.0, ALL);
+      town.unit("d").now.open = true;
+      things[2] = door("x", "post", 7.0);
+      expect(`${plan.change(FILE, text(things))} ${level.step()}`).toBe("true true");
+      level.around(HERE, 40.0, ALL);
+      expect(town.text).toBe("d true 0 1x1 []; x false 0 1x1 []");
+      await come();
+      expect(town.text).toBe("d true 0 1x1 []; s false 0 1x1 []; x false 0 1x1 []");
+      // What the level says anew counts where the player has done nothing.
+      things[0] = door("d", "door", 4.0, ', "hits": 5');
+      expect(`${plan.change(FILE, text(things))} ${level.step()}`).toBe("true true");
+      level.around(HERE, 40.0, ALL);
+      await come();
+      expect(town.text).toBe("d true 5 1x1 []; s false 0 1x1 []; x false 0 1x1 []");
+      expect(town.faults.join()).toBe("");
+      level.dispose();
+    },
+  );
+
+  it("stays as it is when the new text can't be one of cells, and says why", async () => {
+    const things = [at("a", "post", 4.0)];
+    const plan = await followPlan<Yard>("l", {
+      kinds: KINDS.concat([
+        kind("moss", { w: 1.0 }, { asks: ["post"], make: (_: Yard, _t) => new Placed() }),
+      ]),
+      read: async (_, _most) => utf8Encode(text(things)),
+    });
+    const yard = new Yard();
+    const level = plan.world(yard, { cell: 16.0 });
+    level.around(HERE, 40.0, ALL);
+    const _ = plan.change(FILE, text(things.concat([at("m", "moss", 5.0)])));
+    expect(level.step()).toBe(false);
+    level.around(HERE, 40.0, ALL);
+    expect([...yard.there.keys()].join()).toBe("a");
+    expect(level.trouble).toContain('the kind "moss" asks');
+    const _ = plan.change(FILE, text(things.concat([at("b", "post", 5.0)])));
+    expect(`${level.step()} ${level.trouble}`).toBe("true ");
+    level.around(HERE, 40.0, ALL);
+    expect(yard.there.size).toBe(2);
+  });
+
+  it("asks for land where it is by now, not where it was", async () => {
+    const land = (
+      x: f64,
+    ): string => `{ "id": "g", "kind": "post", "land": true, "at": [${x}, 0, 4] }`;
+    const plan = await followPlan<Yard>("l", {
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(text([land(4.0)])),
+    });
+    const level = plan.world(new Yard(), { cell: 16.0 });
+    expect(level.holds(4.0, 4.0)).toBe(false);
+    level.around(HERE, 100.0, ALL);
+    expect(level.holds(4.0, 4.0)).toBe(true);
+    expect(`${plan.change(FILE, text([land(60.0)]))} ${level.step()}`).toBe("true true");
+    expect(level.holds(60.0, 4.0)).toBe(false);
+    level.around(HERE, 100.0, ALL);
+    expect(`${level.holds(4.0, 4.0)} ${level.holds(60.0, 4.0)}`).toBe("true true");
+    level.dispose();
+  });
+
+  it(
+    "makes land by itself from when something hangs on it, though its own line is as it was",
+    async () => {
+      // (Bushes stand once for all cells, land and other ones apart; thirteen lets none come to them, and all are made anew.)
+      const things = [door("l", "bush", 4.0, ', "land": true')];
+      const plan = await followPlan<Town>("l", {
+        kinds: TOWN,
+        read: async (_, _most) => utf8Encode(text(things)),
+      });
+      const town = new Town();
+      const level = plan.world(town, { cell: 16.0 });
+      level.around(HERE, 40.0, ALL);
+      things.push(door("d", "door", 1.0, ', "in": "l"'));
+      expect(`${plan.change(FILE, text(things))} ${level.step()}`).toBe("true true");
+      level.around(HERE, 40.0, ALL);
+      expect(town.text).toBe("d false 0 1x1 []; l false 0 1x1 []");
+      things.push(door("n", "bush", 25.0, ', "land": true, "hits": 13'));
+      expect(`${plan.change(FILE, text(things))} ${level.step()}`).toBe("true true");
+      level.around(HERE, 40.0, ALL);
+      expect(town.there.size).toBe(3);
+      expect(town.faults.join()).toBe("");
+      level.dispose();
+      expect(`${town.there.size} ${town.faults.join()}`).toBe("0 ");
+    },
+  );
+});
