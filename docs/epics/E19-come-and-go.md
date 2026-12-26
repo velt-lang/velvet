@@ -1,6 +1,6 @@
 # E19: solid things that come and go in a large level
 
-A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: steps 1 and 2.
+A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: steps 1 to 3.
 
 Good enough is: at 10 m/s no picture is more than 1 ms dearer than the median because something came or went.
 
@@ -73,8 +73,8 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
    | the player | never by itself: the game asks `level.holds` before it goes on |
 
    For a step it is a fixed body: it costs nothing. In the air it goes on to the last bit as it would have.
-3. **Shapes made aside.** `Shape.meshAside`, `hullAside` and `heightFieldAside`: a promise, on the thread that `velvet-threads` chooses, the same to the last bit. Little code; it is there so that
-   everybody does it, and does it right.
+3. **Shapes made aside** (built: `Shape.meshAside`, `hullAside` and `heightFieldAside`). A promise, on the thread that `velvet-threads` chooses, the same to the last bit, and it throws the same. The lists are copied as it
+   begins, so nothing done to them meanwhile matters; that is all the caller pays: 0.02 ms for 10,000 triangles, 0.2 for 100,000, 4 for a million. A kind of the levels package waits for it in `goOn`.
 4. **Many at once**, only if the levels package gets simpler by it: `addStill(shapes, positions, rotations)` and `removeAll(bodies)`. By the figures a picture gains nothing: a hundred single ones cost 0.2 ms.
    How many a picture takes is the levels' budget already, so the physics gets no limit of its own.
 
@@ -84,4 +84,5 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
 Not now:
 - *Prepared meshes in a file.* Made on another thread 10,000 triangles take 9 ms, and nobody waits for that. A file would save work, not a hitch. The place for it stays open: a shape comes from a
   promise, whoever fulfils it.
-- *A million triangles.* It takes 1.5 s and 209 MB. A coarser one for collisions is right, out of the file that `velvet-fine` prepares, if that can give one level by itself.
+- *A million triangles.* It takes 1.5 s and 209 MB, so a coarser one is right for collisions. The file that `velvet-fine` prepares gives none by itself, but where it is prepared the whole model is there:
+  `cutAt(model, metres)` and `trianglesOf` give one closed surface that is as good as so many metres everywhere. The error it says is never too small; as it counts light and images too, it is often too large.
