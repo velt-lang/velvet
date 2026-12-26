@@ -1,7 +1,7 @@
 // levels: `Book`, what of a level is other than its file says, thing by thing: a door that was opened, a tree that is gone. Its form is in
 // docs/epics/E26-levels.md, section 5: games are saved with it, so its words stay what they are.
 
-import { ALL, Entry, placed } from "./book-entry";
+import { ALL, Entry, MOVED, placed } from "./book-entry";
 import { BookVersions } from "./book-versions";
 import { isId } from "./file-parts";
 import { valueOf } from "./object-text";
@@ -22,6 +22,8 @@ export type BookLimits = {
   /** Letters of one value. */
   readonly value: i64;
   readonly things: i64;
+  /** Things that were carried somewhere, and hang on nothing that was: each is a cell of a large level. What is beyond that stands nowhere. 100,000 without it. */
+  readonly carried?: i64;
 };
 
 export const BOOK_LIMITS: BookLimits = {
@@ -63,6 +65,9 @@ export class Book {
   readonly #more: Map<string, string> = new Map();
   /** All entries of things that a line sows, by that line, with what their ids say. */
   readonly #sown: Map<string, SownNames> = new Map();
+  /** What was carried somewhere else, and by what each of these hangs on there: those. */
+  readonly #carried: Set<string> = new Set();
+  readonly #hanging: Map<string, Set<string>> = new Map();
   /** Whose entries the game has changed since somebody asked, and which values it has set; `ALL`: what was there counts no more. */
   #changed: Map<string, Set<string>> = new Map();
   readonly #wrong: Wrongs = new Wrongs();
@@ -235,6 +240,7 @@ export class Book {
         }
         e.of = kind === "" ? e.of : kind;
         e.gone = true;
+        e.lies.clear();
         e.left = clock == null ? e.left : clock();
         if (!keeps) {
           e.set.clear();
@@ -314,7 +320,7 @@ export class Book {
       return;
     }
     for (const [id, e] of [...this.#things]) {
-      if (e.set.size === 0) {
+      if (e.set.size === 0 && e.own == null) {
         continue;
       }
       if (e.of !== "" && e.since.size === 0) {
@@ -342,8 +348,10 @@ export class Book {
       return;
     }
     try {
-      const now = history.raise(entry.set, from);
+      const [now, own] = [history.raise(entry.set, from), entry.own];
+      const its = own == null ? null : history.raise(own, from);
       this.change(id, (e) => {
+        e.own = its;
         e.set.clear();
         e.past = null;
         now.forEach((json, name) => e.set.set(name, json));
@@ -467,6 +475,49 @@ export class Book {
     return this.#sown.get(line) ?? null;
   }
 
+  /** (This package's own.) All things that aren't where the level says. */
+  carried(): ReadonlySet<string> {
+    return this.#carried;
+  }
+
+  /** (This package's own.) Which of these hang on the thing `id`. */
+  hanging(id: string): string[] {
+    return [...this.#hanging.get(id) ?? new Set<string>()];
+  }
+
+  /** (This package's own.) The thing `id`, of the kind `kind`, is where `words` say from now on, with all that it has. */
+  place(id: string, kind: string, words: ReadonlyMap<string, string>): void {
+    this.change(id, (e) => {
+      e.of = kind === "" ? e.of : kind;
+      e.lies.clear();
+      words.forEach((json, word) => e.lies.set(word, json));
+    });
+    this.#touch(id, MOVED);
+  }
+
+  /** Notes where the thing `id` was found before, and where it is now. */
+  #index(id: string, was: string | null, entry: Entry): void {
+    if (entry.carried) {
+      this.#carried.add(id);
+    } else {
+      const _ = this.#carried.delete(id);
+    }
+    const now = entry.parent;
+    if (was === now) {
+      return;
+    }
+    const old = was == null ? null : this.#hanging.get(was) ?? null;
+    if (was != null && old != null) {
+      const _ = old.delete(id);
+      const _ = old.size === 0 && this.#hanging.delete(was);
+    }
+    if (now != null) {
+      const its = this.#hanging.get(now) ?? new Set<string>();
+      its.add(id);
+      this.#hanging.set(now, its);
+    }
+  }
+
   /** (This package's own.) Changes the entry of `id` without a word to anybody; one with nothing in it is none. */
   change(id: string, how: (entry: Entry) => void): void {
     const old = this.#things.get(id);
@@ -476,9 +527,12 @@ export class Book {
       throw new LevelError(`a book of ${this.limits.things} things: more can't be`);
     }
     const entry = old ?? new Entry();
-    const before = entry.seen;
+    const [before, was, lay] = [entry.seen, entry.parent, entry.carried];
     how(entry);
     entry.settle();
+    if (lay || entry.carried) {
+      this.#index(id, was, entry);
+    }
     this.#seen += (entry.seen ? 1 : 0) - (before ? 1 : 0);
     if (entry.empty) {
       const _ = this.#things.delete(id);

@@ -396,7 +396,31 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
     moves it writes both by hand in the same moment, `book.set(chest, "has", …)`, which counts over what a thing says of itself; or it
     calls `keep`.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
-  - **Not yet:** `at` and its companions, `added`; the book's text in parts, a picture at a time (each entry could keep its text until it is other).
+  - **A thing can be carried somewhere else**, with all that hangs on it:
+
+    ```ts
+    level.move(chest, { at: hand, turn: 30 });                        // put down there; or a whole rotation
+    level.move(cup, { at: { x: 0.0, y: 0.8, z: 0.0 }, in: table });   // hung on something
+    level.move(key, null);                                            // in a bag: it stands nowhere, and is saved
+    level.book.restore(chest);                                        // where the level has it
+    ```
+
+    - It keeps its name and all that it has. It goes in the next pictures: as it stands, without a gap, where its kind and those of all that
+      hangs on it take a new place by `change`; else they go and come again. So a kind whose `change` can't take a place says false for one.
+    - `scale` that isn't said is what it was, `turn` none. With `stands` the height counts from the ground there; a shipped level needs the game's
+      `ground` for that, as its own things have their heights in the file.
+    - **False, and told why,** for land, for what is sown or has something sown on it, for what is gone, for a place that is none, and for what
+      would hang on itself. Of a shipped level only what is near is known: what lies far away can be carried when it was carried before.
+    - Each that hangs on nothing that was carried is a cell of its own, with all that hangs on it, so it comes and goes as the level's cells
+      do. What hangs on a thing of the level comes after that one's cell and goes before it.
+    - A better level reaches it: its new values count for what was carried too, but not over what was changed since. In a shipped level that is so
+      from when somebody was where the level has the thing. What the level hung on it since comes along. Where the
+      level has another kind of thing by that name, that one stands. A thing that the level has no more stays where it was carried, and that is told.
+    - **Measured** (`packages/levels/bench/carried.velt`, Linux, release by Cranelift, a shared machine; medians): 95,000 trees and 10,000 crates with a lid on 4 x 4 km,
+      400 m seen. With 1,000 carried the level is open after 81 ms, 60 without any, and all is there 10.4 ms later instead of 9.4; with 10,000 after 320 ms
+      and 53. To carry one: 0.1 to 0.3 ms until it is there with its lid, 1.6 to 2.8 while 10,000 are elsewhere. The first one in a level from its text
+      costs 5 ms more: then a table is made of where all things are.
+  - **Not yet:** `added`, and a kind's own word that it moves about; the book's text in parts, a picture at a time (each entry could keep its text until it is other).
 
 ### The book's form
 
@@ -429,9 +453,10 @@ Games are saved with it, so these words stay what they are:
 | `set` | Its values that differ, whole and never merged: a list or an object is written as one. A `null` is a value. In a place of their own, so no word of the book can ever be one of a kind's values |
 | `gone` | `true`: it is there no more, nor what hangs on it |
 | `left` | When somebody was last near it, by the game's clock in seconds: for kinds that say `ages: true` |
-| `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now. `"in": null` says that it hangs on nothing any more. Kept and written again, and **not used yet**: a thing that was carried off has to come with the cell where it lies now |
+| `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now, and hangs on what `in` says, or on nothing. `"at": null`: it is in no place, but in a bag. The others count only beside `at`. `turn` may be a rotation's four numbers. What hung on the thing has such words of its own: it came along |
+| `own` | In an entry with `at`: what the level said of the thing's values, so that it can come where its line isn't at hand. The line counts over it as soon as somebody meets it, and `set` over both |
 | `added` | Things that the level doesn't have, put there by the player: the words of a line, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
-| `own` | What the game itself keeps, any JSON: `book.own` |
+| `own`, in the head | What the game itself keeps, any JSON: `book.own` |
 
 - **An entry of another version of its kind** isn't mixed with what this program writes: `set` writes nothing of it, and `book.wrong` tells
   that; nor does `keep`, which `level.wrong` tells once for each kind when the level is opened. (An older one goes through the kind's
@@ -461,10 +486,12 @@ Games are saved with it, so these words stay what they are:
 - **A value that no longer fits** falls back alone to the level's own, and that is told. It stays in the book until another is written: a
   later level may take it again.
 - **One level at a time** has a book: a second one that is opened with it is refused. It is free again when the first is let go.
-- **Who may change an entry:** `set`, `remove` and `restore`, and `keep` of a thing that stands there whole. A cell that is half made, a
+- **Who may change an entry:** `set`, `remove` and `restore`, `level.move`, and `keep` of a thing that stands there whole. A cell that is half made, a
   thing that waits for what it needs, what stands there meanwhile, a cell that couldn't be read: their entries stay to the letter.
 - **What `keep` gives** is compared as the line's value is read, so nothing counts as changed that isn't. A number without end can't be
   written: that is told, and the old value stays.
+- **A damaged book:** a place that is none counts as if it weren't there, so the thing is where the level says; things that hang on each other in a
+  ring, or on what nobody knows, stand nowhere. No more than 100,000 cells come of what was carried (`BookLimits.carried`).
 - **Growth:** `left` alone is kept for 100,000 things, those seen last. The others are as if nobody had ever been there: a bush that
   forgets is better than a game that can't be saved.
 - **The clock** is the game's and goes on over saves. One that has gone backwards gives 0, no negative time, and one that says no number says 0.

@@ -1,6 +1,8 @@
 // levels: `WorldLevel`, a large level of which only what is near is there: it comes and goes a little in each picture.
 
 import { Book } from "./book";
+import { Carried } from "./carried";
+import { CellList, LAG, STEP } from "./cell-list";
 import { CellLeaver, empty } from "./cell-leaver";
 import { CellMaker } from "./cell-maker";
 import { Plot, Slicing, Ways } from "./cell-work";
@@ -14,7 +16,7 @@ import { levelOf } from "./named";
 import { News } from "./news";
 import { Placed } from "./placed";
 import { Ground, Places } from "./placing";
-import { Link } from "./things";
+import { Link, Lying } from "./things";
 import { Cut, replanned } from "./replan";
 import { Need, Wants } from "./wants";
 import { versionsOf } from "./versions";
@@ -22,17 +24,6 @@ import { uncounted, Wrong, Wrongs } from "./wrong";
 
 /** What one picture may cost, in milliseconds: for making, and for letting go. One slice of each is done in any case. */
 export type Budget = { readonly make: f64; readonly release: f64 };
-
-/** Land over more squares than this isn't noted in each. */
-const WIDE: f64 = 1024.0;
-
-/** So many squares have land noted for them, and eight more for each cell: that is some 10 MB. */
-const SQUARES: i64 = 100_000;
-
-/** A number for each square: places are at most 1e9 m out, and a side is at least a metre. */
-function squareOf(i: f64, k: f64): i64 {
-  return ((i as i64) << 32) ^ ((k as i64) & 0xffffffff);
-}
 
 /** What a game brings to a level of cells: who fetches what its things need, as their kinds' `needs` say, and what has happened in it. */
 export type Supply = {
@@ -58,14 +49,13 @@ const ASKED: i64 = 64;
 /** (This package's own.) A level that is followed, as its files say by now. */
 export type Newest = Cut & { readonly wrong: readonly Wrong[] };
 
-/** So much farther out than it came a cell goes: whoever walks along an edge would else load and drop for ever. */
-const LAG: f64 = 1.2;
-
 /** After so many pictures without anything that could be kept, what is half there is made whole in one go. */
 const PATIENCE: i64 = 30;
 
 export class WorldLevel<G> extends Level {
-  #plots: readonly Plot[];
+  readonly #list: CellList;
+  /** What lies somewhere else than the level says. */
+  readonly #carried: Carried<G>;
   readonly #ways: Ways<G>;
   readonly #keeper: Keeper<G>;
   /** The kinds of its things by their ids, as far as they are known. */
@@ -77,36 +67,19 @@ export class WorldLevel<G> extends Level {
   readonly #noted: Wrong[] = [];
   /** What is wrong in the files of the newest one; null: `Level` knows it. */
   #ofFiles: (readonly Wrong[]) | null = null;
-  /** The cells that something may stand in: only a look around makes it others. */
-  #near: readonly Plot[] = [];
   /** What the game has written of things that are here goes to them by this. */
   readonly #news: News<G>;
-  /** Cells in which something was let go, to be made anew. */
-  readonly #anew: Set<Plot> = new Set();
   readonly #wants: Wants | null;
   /** How much of what is needed had come when the late things were looked at. */
   #arrivals: i64 = 0;
   /** What is being read. */
   #reading: Plot[] = [];
-  readonly #side: f64;
   readonly #file: string;
   /** Of a shipped level: asks for what is in a cell. */
   readonly #fetch: ((plot: Plot, ways: Ways<G>) => void) | null;
-  /** The land over each square of the smallest size, by `squareOf`; and what is over so many that it is asked for each. */
-  readonly #lands: Map<i64, Plot[]> = new Map();
-  readonly #wide: Plot[] = [];
-  /** (This package's own.) How many squares have land noted for them. */
-  squares: i64 = 0;
   /** Mistakes that were told: a cell that comes again has the same. */
   readonly #said: Set<string> = new Set();
   readonly #told: Wrongs;
-  /** Where the eye was, and how far it saw, when somebody last looked which cells are near. */
-  #x: f64 = NaN;
-  #z: f64 = NaN;
-  #far: f64 = -1.0;
-  /** What is to come, the nearest last; and what is to go. */
-  #coming: Plot[] = [];
-  #going: Plot[] = [];
   #maker: CellMaker<G> | null = null;
   #leaver: CellLeaver<G> | null = null;
   #gone: bool = false;
@@ -136,13 +109,7 @@ export class WorldLevel<G> extends Level {
     linked: readonly (readonly [string, string])[] = [],
   ) {
     super(file, needs, slices, wrong);
-    [this.#file, this.#plots, this.#side, this.#told] = [file, plots, side, wrong];
-    this.#fetch = fetch;
-    for (const p of plots) {
-      if (p.cell.land) {
-        this.#spread(p);
-      }
-    }
+    [this.#file, this.#told, this.#fetch] = [file, wrong, fetch];
     const [said, noted] = [this.#said, this.#noted];
     const tell = (w: Wrong): void => {
       // (How many others were with it is another number each time.)
@@ -157,6 +124,8 @@ export class WorldLevel<G> extends Level {
       need == null
         ? null
         : new Wants(need, leave ?? ((_) => {}), (says) => tell(new Wrong(file, 0, "", "", says)));
+    const list = new CellList(plots, side, this.#wants, fetch != null);
+    this.#list = list;
     // (Of a shipped level nobody knows it before the cell is read, but for those that a link names.)
     const known = this.#kindOf;
     linked.forEach(([id, kind]) => known.set(id, kind));
@@ -166,7 +135,7 @@ export class WorldLevel<G> extends Level {
     // (Before anybody looked nothing stands, and there are no `#ways` yet.)
     const kindOf = (id: string): string =>
       known.get(id) ??
-      (this.#near.length === 0 ? "" : treeOf(id, this.#near, this.#ways)?.kind ?? "");
+      (this.#list.near.length === 0 ? "" : treeOf(id, this.#list.near, this.#ways)?.kind ?? "");
     this.#keeper = new Keeper<G>(
       book ?? new Book({ kinds }),
       clock ?? (() => 0.0),
@@ -178,7 +147,12 @@ export class WorldLevel<G> extends Level {
     );
     const places = new Places(ground);
     this.#ways = new Ways<G>(game, kinds, places, slices, parents, tell, this.#wants, this.#keeper);
-    this.#news = new News<G>(this.#keeper, this.#ways, this.#anew);
+    const [ways, keeper] = [this.#ways, this.#keeper];
+    const owners = plots.length === 0 ? null : plots[0].owners;
+    ways.owner = (id) => owners?.get(id) ?? null;
+    this.#carried = new Carried<G>(ways, keeper, list, tell);
+    this.#news = new News<G>(keeper, ways, list.anew, this.#carried);
+    this.#carried.open();
   }
 
   /**
@@ -196,7 +170,15 @@ export class WorldLevel<G> extends Level {
       return false;
     }
     this.#ofFiles = next.wrong;
-    const { plots, over, stay } = replanned(this.#plots, this.#ways.parents, next);
+    const mine = new Set<Plot>(this.#carried.plots);
+    this.#carried.parents().forEach((id) => {
+      const _ = next.parents.add(id);
+    });
+    const { plots, over, stay } = replanned(
+      this.#list.plots.filter((p) => !mine.has(p)),
+      this.#ways.parents,
+      next,
+    );
     // What went wrong with things that are made anew is told anew.
     const known = this.#noted.filter((w) => stay.has(w.id));
     this.#noted.length = 0;
@@ -215,22 +197,17 @@ export class WorldLevel<G> extends Level {
     for (const p of over) {
       p.over = true;
       p.wanted = false;
-      const _ = this.#anew.delete(p);
+      const _ = this.#list.anew.delete(p);
       if (p.state === "away") {
         forget(p, wants, shipped);
       }
     }
-    this.#plots = plots.concat(over.filter((p) => p.state !== "away"));
-    this.#lands.clear();
-    this.#wide.length = 0;
-    this.squares = 0;
-    for (const p of plots) {
-      if (p.cell.land) {
-        this.#spread(p);
-      }
-    }
+    this.#list.plots = plots.concat(over.filter((p) => p.state !== "away")).concat([...mine]);
+    this.#list.own = plots;
+    this.#list.land.fill(plots);
+    this.#carried.follow(plots.filter((p) => next.plots.includes(p)));
     // (So that `around` looks at all of them anew.)
-    this.#x = NaN;
+    this.#list.x = NaN;
     return true;
   }
 
@@ -265,9 +242,9 @@ export class WorldLevel<G> extends Level {
   }
 
   #round(eye: { readonly x: f64; readonly z: f64 }, far: f64, budget: Budget): void {
-    const step = this.#side * 0.125;
-    const near = Math.abs(eye.x - this.#x) < step && Math.abs(eye.z - this.#z) < step;
-    if (!near || far !== this.#far) {
+    const step = this.#list.step;
+    const near = Math.abs(eye.x - this.#list.x) < step && Math.abs(eye.z - this.#list.z) < step;
+    if (!near || far !== this.#list.far) {
       this.#look(eye.x, eye.z, far, step);
     }
     // (A number that is none is no time at all.)
@@ -297,7 +274,7 @@ export class WorldLevel<G> extends Level {
    * it can't be had this stays false: `missing` says so.
    */
   ready(x: f64, z: f64, radius: f64): bool {
-    return this.#plots.every((p) => p.whole || p.cell.distance(x, z) > radius);
+    return this.#list.plots.every((p) => p.whole || p.cell.distance(x, z) > radius);
   }
 
   /**
@@ -306,13 +283,13 @@ export class WorldLevel<G> extends Level {
    * (It looks at all that waits there: 2 ms where 20,000 things do. For a place, not for all that is seen in each picture.)
    */
   missing(x: f64, z: f64, radius: f64): bool {
-    return this.#plots.some((p) => p.cell.distance(x, z) <= radius && this.#lacks(p));
+    return this.#list.plots.some((p) => p.cell.distance(x, z) <= radius && this.#lacks(p));
   }
 
   /** Asks again for all that couldn't be read or had. */
   retry(): void {
     this.#wants?.retry();
-    this.#plots.filter((p) => p.loaded === "failed").forEach((p) => {
+    this.#list.plots.filter((p) => p.loaded === "failed").forEach((p) => {
       p.loaded = "no";
     });
   }
@@ -331,58 +308,37 @@ export class WorldLevel<G> extends Level {
    * that is still to come. Land that can't be read never is: `missing` tells that.
    */
   holds(x: f64, z: f64): bool {
-    // (Loops, as it is asked for each moving body in each step: a function here would take memory.)
-    const side = this.#side;
-    const over = this.#lands.get(squareOf(Math.floor(x / side), Math.floor(z / side)));
-    if (over != null) {
-      for (const p of over) {
-        if (!p.whole && p.cell.distance(x, z) <= 0.0) {
-          return false;
-        }
-      }
-    }
-    for (const p of this.#wide) {
-      if (!p.whole && p.cell.distance(x, z) <= 0.0) {
-        return false;
-      }
-    }
-    return true;
+    return this.#list.land.holds(x, z);
   }
 
-  /** Notes over which squares the land `p` is. */
-  #spread(p: Plot): void {
-    const { x0, z0, x1, z1 } = p.cell;
-    const square = (v: f64): f64 => Math.floor(v / this.#side);
-    const squares = (square(x1) - square(x0) + 1.0) * (square(z1) - square(z0) + 1.0);
-    // (A file from somebody else may say that all of its land is wide.)
-    const room = SQUARES + (this.#plots.length as i64) * 8 - this.squares;
-    if (squares > WIDE || squares > (room as f64)) {
-      this.#wide.push(p);
-      return;
-    }
-    this.squares += squares as i64;
-    for (let k = square(z0); k <= square(z1); k += 1.0) {
-      for (let i = square(x0); i <= square(x1); i += 1.0) {
-        const key = squareOf(i, k);
-        const list = this.#lands.get(key);
-        if (list == null) {
-          this.#lands.set(key, [p]);
-        } else {
-          list.push(p);
-        }
-      }
-    }
+  /** (This package's own.) How many squares have land noted for them. */
+  get squares(): i64 {
+    return this.#list.land.squares;
+  }
+
+  /**
+   * Carries a thing somewhere else, with all that hangs on it, for good: `move(chest, { at: hand, turn })` when it is put down there,
+   * `move(cup, { at: { x: 0.0, y: 0.8, z: 0.0 }, in: table })`, and `move(cup, null)` for one that is in a bag: it stands nowhere, and keeps its name
+   * and all its values until it is moved again. It goes in the next pictures; at once and without a gap where its kind and those of all that
+   * hangs on it take the new place by `change`. The book has it, and `book.restore(chest)` puts it back to where the level has it.
+   *
+   * False, and told in `wrong`, for what can't be carried: land, what is sown or has something sown on it, what is gone, and of a shipped
+   * level what isn't near and never was carried.
+   */
+  move(link: Link, to: Lying | null): bool {
+    return link != null && !this.#gone && this.#carried.move(link, to);
   }
 
   /** Whether anything is still to come or to go, as far as the last `around` said. */
   get busy(): bool {
-    return this.#going.length > 0 ||
+    return this.#list.going.length > 0 ||
       this.#maker != null ||
       this.#leaver != null ||
       this.#keeper.news().size > 0 ||
+      this.#carried.busy ||
       (this.#wants?.waits ?? false) ||
       this.#late() != null ||
-      this.#coming.some((p) => !this.#lacks(p));
+      this.#list.coming.some((p) => !this.#lacks(p));
   }
 
   /**
@@ -414,7 +370,7 @@ export class WorldLevel<G> extends Level {
    * `book.set(chest, "has", …)`: that counts over what a thing says of itself, also when its turn is still to come. Or it calls `keep`.
    */
   saving(budget: f64): bool {
-    const round = this.#keeps ?? new KeepRound<G>(this.#plots, this.#ways);
+    const round = this.#keeps ?? new KeepRound<G>(this.#list.plots, this.#ways);
     while (round.idle >= PATIENCE && this.#settles() && !round.go(0.0)) {}
     const through = round.go(budget);
     this.#keeps = through ? null : round;
@@ -423,12 +379,12 @@ export class WorldLevel<G> extends Level {
 
   /** (This package's own.) How many cells are being read, also those that nobody wants any more. */
   get reading(): i64 {
-    return this.#plots.filter((p) => p.loaded === "asked").length as i64;
+    return this.#list.plots.filter((p) => p.loaded === "asked").length as i64;
   }
 
   /** (This package's own.) Of a shipped level: how many cells are in memory with all that is in them. */
   get known(): i64 {
-    return this.#plots.filter((p) => p.loaded === "yes").length as i64;
+    return this.#list.plots.filter((p) => p.loaded === "yes").length as i64;
   }
 
   override get count(): i64 {
@@ -439,7 +395,7 @@ export class WorldLevel<G> extends Level {
     if (link == null) {
       return null;
     }
-    const tree = this.#ways.byId.has(link) ? null : treeOf(link, this.#near, this.#ways);
+    const tree = this.#ways.byId.has(link) ? null : treeOf(link, this.#list.near, this.#ways);
     return tree == null ? this.#ways.byId.get(link) ?? null : tree.made?.placed ?? null;
   }
 
@@ -454,16 +410,16 @@ export class WorldLevel<G> extends Level {
   #look(x: f64, z: f64, far: f64, step: f64): void {
     // (One that came back in time may have missed what arrived.)
     this.#arrivals = -1;
-    const [dx, dz] = [x - this.#x, z - this.#z];
+    const [dx, dz] = [x - this.#list.x, z - this.#list.z];
     const went = Math.hypot(dx, dz);
     // An eighth of what is seen ahead. (Who came from far away at once goes nowhere yet.)
-    const ahead = went > 0.0 && went < this.#side && far < Infinity ? far * 0.125 / went : 0.0;
+    const ahead = went > 0.0 && went < this.#list.side && far < Infinity ? far * 0.125 / went : 0.0;
     const [aheadX, aheadZ] = [ahead > 0.0 ? x + dx * ahead : x, ahead > 0.0 ? z + dz * ahead : z];
-    [this.#x, this.#z, this.#far] = [x, z, far];
+    [this.#list.x, this.#list.z, this.#list.far] = [x, z, far];
     const kept: Plot[] = [];
-    for (const p of this.#plots) {
+    for (const p of this.#list.plots) {
       // (Until the next look the eye goes a step in each direction.)
-      const near = far + step * 1.5;
+      const near = far + step * STEP;
       const there = p.state === "whole" || p.state === "coming";
       p.wanted = !p.over && p.cell.distance(x, z) <= (there ? near * LAG : near);
       if (p.wanted) {
@@ -477,7 +433,7 @@ export class WorldLevel<G> extends Level {
     }
     const [wants, shipped] = [this.#wants, this.#fetch != null];
     const [coming, going]: [Plot[], Plot[]] = [[], []];
-    for (const p of this.#plots) {
+    for (const p of this.#list.plots) {
       if (p.wanted && (p.state === "away" || p.state === "going")) {
         coming.push(p);
       } else if (!p.wanted && (p.state === "whole" || p.state === "coming")) {
@@ -487,12 +443,14 @@ export class WorldLevel<G> extends Level {
         forget(p, wants, shipped);
       }
     }
-    this.#near = this.#plots.filter((p) => p.wanted || p.state !== "away");
+    this.#list.near = this.#list.plots.filter((p) => p.wanted || p.state !== "away");
     // The nearest first, and what is ahead as if it were that eighth nearer.
     const away = (p: Plot): f64 => p.cell.distance(x, z) + p.cell.distance(aheadX, aheadZ);
-    this.#coming = coming.toSorted((a, b) => away(b) - away(a));
+    this.#list.coming = coming.toSorted((a, b) => away(b) - away(a));
     // What stands on land before the land.
-    this.#going = going.toSorted((a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0));
+    this.#list.going = going.toSorted(
+      (a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0),
+    );
   }
 
   /** Makes for so long, and one slice at least where there is something to make; false when nothing was done. */
@@ -500,7 +458,7 @@ export class WorldLevel<G> extends Level {
     const start = performance.now();
     let did = false;
     do {
-      if (this.#maker == null && (this.#news.bring(this.#near) || this.#ask())) {
+      if (this.#maker == null && (this.#news.bring(this.#list.near) || this.#ask())) {
         did = true;
         continue;
       }
@@ -523,16 +481,19 @@ export class WorldLevel<G> extends Level {
   #nextComing(): Plot | null {
     const late = this.#late();
     if (late != null) {
-      const _ = this.#anew.delete(late);
+      const _ = this.#list.anew.delete(late);
       return late;
     }
     // (One that nobody wants any more keeps no other waiting, however long it takes: so with a disk that hangs there may be more.)
     if (this.#reading.length > 0) {
       this.#reading = this.#reading.filter((p) => p.loaded === "asked" && p.wanted);
     }
-    const coming = this.#coming;
+    const coming = this.#list.coming;
     for (let i = coming.length as i64 - 1; i >= 0; i--) {
       const plot = coming[i];
+      if (plot.over) {
+        continue;
+      }
       const under = plot.lands.find((l) => l.state === "away");
       const next = under ?? plot;
       if (next.loaded !== "yes") {
@@ -547,11 +508,14 @@ export class WorldLevel<G> extends Level {
       if (
         next.state === "away" &&
         next.lands.every((l) => l.whole) &&
+        this.#carried.meets(next) &&
         (next.after ?? []).every((o) => o.state === "away")
       ) {
-        this.#coming = coming.filter((p) => p !== next);
+        // (`meets` may have ended some that were to come.)
+        this.#list.coming = this.#list.coming.filter((p) => p !== next);
         // (Or each would hold the one before it, for as long as somebody edits.)
         next.after = null;
+        this.#carried.begins(next);
         return next;
       }
     }
@@ -560,8 +524,8 @@ export class WorldLevel<G> extends Level {
 
   /** A cell with late things of which some can be made now. */
   #late(): Plot | null {
-    for (const p of this.#anew) {
-      if (p.wanted && p.state === "whole") {
+    for (const p of this.#list.anew) {
+      if (p.wanted && p.state === "whole" && !this.#carried.stands(p)) {
         return p;
       }
     }
@@ -574,7 +538,7 @@ export class WorldLevel<G> extends Level {
       !p.far &&
       p.state === "whole" &&
       p.now.late.some((l) => l.names != null && wants.has(l.names));
-    const next = this.#plots.find(can);
+    const next = this.#list.plots.find(can);
     if (next == null && this.#maker == null) {
       this.#arrivals = wants.arrivals;
     }
@@ -587,7 +551,7 @@ export class WorldLevel<G> extends Level {
     if (wants == null) {
       return false;
     }
-    const plot = this.#coming.findLast(
+    const plot = this.#list.coming.findLast(
       (p) => p.loaded === "yes" && p.state === "away" && !p.now.asked,
     );
     if (plot == null) {
@@ -622,7 +586,7 @@ export class WorldLevel<G> extends Level {
       if (said === "through") {
         this.#leaver = null;
         if (leaver?.plot.over ?? false) {
-          this.#plots = this.#plots.filter((p) => p !== leaver?.plot);
+          this.#list.plots = this.#list.plots.filter((p) => p !== leaver?.plot);
         }
         if (leaver != null) {
           forget(leaver.plot, this.#wants, this.#fetch != null);
@@ -638,11 +602,11 @@ export class WorldLevel<G> extends Level {
 
   /** The next cell that can go: a whole one, and land only when nothing stands on it any more. */
   #nextGoing(): Plot | null {
-    const next = this.#going.find((p) => p.state === "whole" && p.needed === 0);
+    const next = this.#list.going.find((p) => p.state === "whole" && p.needed === 0);
     if (next == null) {
       return null;
     }
-    this.#going = this.#going.filter((p) => p !== next);
+    this.#list.going = this.#list.going.filter((p) => p !== next);
     return next;
   }
 
@@ -662,7 +626,7 @@ export class WorldLevel<G> extends Level {
     // (Whatever is called from here on may not begin anything.)
     this.#inside = true;
     // (What is still being read is for nobody.)
-    this.#plots.forEach((p) => {
+    this.#list.plots.forEach((p) => {
       p.wanted = false;
     });
     this.#maker?.stop();
@@ -672,10 +636,10 @@ export class WorldLevel<G> extends Level {
     if (leaver != null) {
       empty(leaver);
     }
-    const plots = this.#plots.filter((p) => p.state === "whole" || p.state === "coming");
-    for (const p of plots.toSorted(
-      (a, b) => (a.cell.land ? 1.0 : 0.0) - (b.cell.land ? 1.0 : 0.0),
-    )) {
+    const plots = this.#list.plots.filter((p) => p.state === "whole" || p.state === "coming");
+    // (What was carried may hang on something of another cell; and all may stand on land.)
+    const rank = (p: Plot): f64 => p.cell.land ? 2.0 : p.booked ? 0.0 : 1.0;
+    for (const p of plots.toSorted((a, b) => rank(a) - rank(b))) {
       const last = new CellLeaver<G>(p, ways);
       empty(last);
     }
@@ -691,6 +655,6 @@ export class WorldLevel<G> extends Level {
     ways.tell(told);
     this.#keeper.close();
     const [wants, shipped] = [this.#wants, this.#fetch != null];
-    this.#plots.forEach((p) => forget(p, wants, shipped));
+    this.#list.plots.forEach((p) => forget(p, wants, shipped));
   }
 }
