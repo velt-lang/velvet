@@ -15,12 +15,13 @@ import { Round } from "./round";
 /** The pointer rests so long (s), and has so long for its way from the letters to the card. */
 const REST: f64 = 0.4;
 const WAY: f64 = 0.3;
+/** Whose the card of a place that was pressed is, behind all others. (The editor's own is 0, and extensions count from 1.) */
+const PRESSED: i64 = 9007199254740991;
 /** So much of what stands in it is said when it is opened by a key. */
 const SAID: i64 = 300;
 
 /** What one says. */
 export class Said {
-  /** 0: the editor itself. */
   readonly key: i64;
   /** "": the editor's own. */
   readonly id: string;
@@ -37,12 +38,23 @@ export class Shown {
   readonly place: Box;
   readonly byKey: bool;
   readonly all: readonly Said[];
+  /** All letters that something is said of. */
   readonly from: i64;
   readonly to: i64;
 
   constructor(place: Box, byKey: bool, all: readonly Said[], from: i64, to: i64) {
     [this.place, this.byKey, this.all] = [place, byKey, all];
     [this.from, this.to] = [from, to];
+  }
+}
+
+/** What the card that is shown is about, or the one that comes when somebody answers. */
+class Question {
+  readonly at: i64;
+  readonly byKey: bool;
+
+  constructor(at: i64, byKey: bool) {
+    [this.at, this.byKey] = [at, byKey];
   }
 }
 
@@ -66,13 +78,17 @@ export class Cards {
   #adds: i64 = 0;
   /** The letter that the pointer is on; -1: on none. */
   #at: i64 = -1;
-  /** What was asked last: about that place, and whether by the key. */
-  #asked: i64 = -1;
-  #byKey: bool = false;
+  #question: Question | null = null;
+  /** The key was pressed, and the caret isn't in sight yet. */
+  #wanted: bool = false;
+  /** For the pointer to rest, or to find its way. */
   #waits: i64 = 0;
+  /** It is on its way: the card goes if it doesn't get there. */
+  #leaves: bool = false;
   #inside: bool = false;
   /** How far the text was scrolled when it opened. */
-  #scrolled: f64 = 0.0;
+  #down: f64 = 0.0;
+  #across: f64 = 0.0;
   /** Counts those that opened. */
   serial: i64 = 0;
   /** Gives it the keyboard, while it is there. */
@@ -93,13 +109,17 @@ export class Cards {
       tells,
       later,
       () => view.focused,
-      (key, asked, all, changes) => this.#take(key, asked, all, changes),
+      (key, asked, all, _) => this.#take(key, asked, all),
     );
     this.#stops = [
       document.onChange((change) => this.#changed(change)),
       view.onArranged(() => {
-        if (this.shown.peek() !== null && view.scrolled !== this.#scrolled) {
+        const { across, scrolled } = view;
+        if (this.shown.peek() !== null && (scrolled !== this.#down || across !== this.#across)) {
           const _ = this.close();
+        }
+        if (this.#wanted) {
+          this.#askThere();
         }
       }),
     ];
@@ -135,19 +155,15 @@ export class Cards {
     }
     this.#at = at;
     const shown = this.shown.peek();
-    if (shown !== null && at >= shown.from && at < most(shown.to, shown.from + 1)) {
+    if (shown === null) {
+      // (What was asked about the letter before isn't wanted any more, however late it comes.)
+      this.#callOff();
+      this.#rest(REST);
+    } else if (at >= shown.from && at < most(shown.to, shown.from + 1)) {
       this.#stay();
-      return;
-    }
-    if (shown !== null) {
+    } else {
       this.#leave();
-      return;
     }
-    this.#wait(REST, () => {
-      if (this.#at >= 0) {
-        this.#ask(this.#at, false);
-      }
-    });
   }
 
   /** It is elsewhere, maybe on the card. */
@@ -155,8 +171,8 @@ export class Cards {
     this.#at = -1;
     if (this.shown.peek() !== null) {
       this.#leave();
-    } else {
-      this.#stop();
+    } else if (this.#question?.byKey !== true) {
+      this.#callOff();
     }
   }
 
@@ -174,28 +190,39 @@ export class Cards {
     }
   }
 
+  #rest(seconds: f64): void {
+    if (this.#at >= 0) {
+      this.#wait(seconds, () => this.#ask(new Question(this.#at, false)));
+    }
+  }
+
   /** (One that was asked for by the key stays: the pointer has nothing to do with it.) */
   #leave(): void {
-    if (this.shown.peek()?.byKey ?? false) {
+    if (this.#leaves || (this.shown.peek()?.byKey ?? false)) {
       return;
     }
     this.#wait(WAY, () => {
       if (!this.#inside) {
         const _ = this.close();
+        // It may be on other letters by now.
+        this.#rest(REST - WAY);
       }
     });
+    this.#leaves = true;
   }
 
   #stay(): void {
     this.#later.cancel(this.#waits);
     this.#waits = 0;
+    this.#leaves = false;
   }
 
   #wait(seconds: f64, then: () => void): void {
+    this.#stay();
     const later = this.#later;
-    later.cancel(this.#waits);
     this.#waits = later.after(seconds, () => {
       this.#waits = 0;
+      this.#leaves = false;
       then();
     });
   }
@@ -215,17 +242,25 @@ export class Cards {
   /** What is said of the letters at the caret, once they are in sight. */
   ask(): void {
     const _ = this.close();
-    const { version } = this.#view.session.document;
+    this.#wanted = true;
     this.#view.reveal();
+  }
+
+  /** (After the picture in which they are: what scrolled there would close it.) */
+  #askThere(): void {
+    const { document } = this.#view.session;
+    const { version } = document;
     this.#tells.soon(() => {
-      if (version === this.#view.session.document.version) {
-        this.#ask(this.#view.session.cursors.first.head, true);
+      if (this.#wanted && version === document.version) {
+        this.#ask(new Question(this.#view.session.cursors.first.head, true));
       }
     });
   }
 
-  #ask(at: i64, byKey: bool): void {
-    [this.#asked, this.#byKey] = [at, byKey];
+  #ask(question: Question): void {
+    const _ = this.close();
+    this.#question = question;
+    const { at } = question;
     const words = this.#problems.marks.around(at);
     if (words.length > 0) {
       const parts = words.map((p): CardPart => ({ text: sentence(p.words) }));
@@ -234,73 +269,83 @@ export class Cards {
       for (const p of words) {
         [from, to] = p.to - p.from < to - from ? [p.from, p.to] : [from, to];
       }
-      this.#show(new Said(0, "", { from, to, parts }));
+      this.#say(0, "", [{ from, to, parts }]);
     }
     if (!this.#round.empty) {
       this.#round.ask(at, at);
     }
   }
 
-  /** Shows a card that nobody was asked for: that of a swatch that was pressed. */
+  /** Shows a card that nobody was asked for: that of a place that was pressed. It goes with its extension: `gone`. */
   open(id: string, card: Card): void {
     const _ = this.close();
-    [this.#asked, this.#byKey] = [card.from, true];
-    this.#show(new Said(1, id, card));
+    this.#question = new Question(card.from, true);
+    this.#say(PRESSED, id, [card]);
   }
 
-  #take(
-    key: i64,
-    asked: Asked | null,
-    all: readonly Card[],
-    changes: (readonly Change[]) | null,
-  ): void {
-    if (asked === null) {
-      const shown = this.shown.peek();
-      if (shown !== null && shown.all.some((s) => s.key === key)) {
-        const _ = this.close();
-      }
-      return;
+  /** Extension `id` shows nothing in the text any more. */
+  gone(id: string): void {
+    if (this.shown.peek()?.all.some((s) => s.key === PRESSED && s.id === id) ?? false) {
+      const _ = this.close();
     }
+  }
+
+  /** (After a change, or for letters that the pointer has left, the question is called off, so that no answer comes to here.) */
+  #take(key: i64, asked: Asked | null, all: readonly Card[]): void {
     const teller = this.#tellers.find((t) => t.key === key);
-    if (teller === undefined || asked.from !== this.#asked || changes === null || changes.length > 0) {
+    if (teller === undefined) {
       return;
     }
     const { length } = this.#view.session.document;
-    let wrong = false;
-    for (const card of all) {
-      if (card.from < 0 || card.to < card.from || card.to > length) {
-        wrong = true;
-      } else if (card.parts.length > 0 || card.view !== undefined) {
-        this.#show(new Said(key, teller.id, card));
-      }
-    }
+    const isIn = (c: Card): bool => c.from >= 0 && c.to >= c.from && c.to <= length;
+    this.#say(
+      key,
+      teller.id,
+      all.filter((c) => isIn(c) && (c.parts.length > 0 || c.view !== undefined)),
+    );
     const _ = guarded(teller.id, "cards", false, () => {
-      if (wrong) {
+      if (asked !== null && !all.every(isIn)) {
         throw new Error("a card for a place that isn't in the text");
       }
     });
   }
 
-  /** One more of them says something: what stands there already stays where it is. */
-  #show(said: Said): void {
-    const shown = this.shown.peek();
-    if (shown === null) {
-      const { from, to } = said.card;
-      const place = this.#view.boxOf(from, to);
-      if (place !== null) {
-        this.#scrolled = this.#view.scrolled;
-        this.serial += 1;
-        this.shown.value = new Shown(place, this.#byKey, [said], from, to);
-        if (this.#byKey) {
-          announce(wordsOf(said.card));
-        }
+  /** `cards` in place of all that `key` said before: what others say stays, and so does the place in the window. */
+  #say(key: i64, id: string, cards: readonly Card[]): void {
+    const [question, shown] = [this.#question, this.shown.peek()];
+    if (question === null) {
+      return;
+    }
+    const others = shown?.all.filter((s) => s.key !== key) ?? [];
+    const all = [...others, ...cards.map((c) => new Said(key, id, c))]
+      .sort((a, b) => (a.key - b.key) as f64);
+    if (all.length === 0) {
+      if (shown !== null) {
+        // (The question stays: who said that it looks for something may find it.)
+        this.shown.value = null;
+        this.#inside = false;
       }
       return;
     }
-    const others = shown.all.filter((s) => s.key !== said.key || s.card === said.card);
-    const [from, to] = [least(shown.from, said.card.from), most(shown.to, said.card.to)];
-    const all = [...others, said].sort((a, b) => (a.key - b.key) as f64);
-    this.shown.value = new Shown(shown.place, shown.byKey, all, from, to);
+    let { from, to } = all[0].card;
+    for (const { card } of all) {
+      [from, to] = [least(from, card.from), most(to, card.to)];
+    }
+    const { byKey } = question;
+    const first = all[0].card;
+    const place = shown?.place ?? this.#view.boxOf(first.from, first.to, question.at);
+    if (place === null) {
+      return;
+    }
+    if (shown === null) {
+      [this.#down, this.#across] = [this.#view.scrolled, this.#view.across];
+      this.serial += 1;
+    }
+    this.shown.value = new Shown(place, byKey, all, from, to);
+    const words = cards.map(wordsOf).filter((w) => w !== "").join(". ");
+    if (byKey && words !== "") {
+      announce(words.length > SAID ? `${words.slice(0, SAID as f64).trimEnd()}…` : words);
+    }
   }
 
   /** It was opened by a key, and there is something in it to work with. */
@@ -311,9 +356,9 @@ export class Cards {
 
   // — Its end —
 
-  /** False: there is none. */
+  /** Also when none is shown yet, but asked for. False: there was none. */
   close(): bool {
-    this.#stop();
+    this.#callOff();
     const was = this.shown.peek() !== null;
     if (was) {
       this.shown.value = null;
@@ -322,10 +367,10 @@ export class Cards {
     return was;
   }
 
-  /** Nobody is waited for any more. */
-  #stop(): void {
+  #callOff(): void {
     this.#stay();
-    this.#asked = -1;
+    this.#wanted = false;
+    this.#question = null;
     this.#round.callOff();
   }
 
@@ -358,6 +403,8 @@ function sentence({ code, message, source }: Words): string {
 
 /** What a reader says of it: its words, not its code. */
 function wordsOf(card: Card): string {
-  const all = card.parts.filter((p) => p.language === undefined).map((p) => p.text).join(". ");
-  return all.length > SAID ? `${all.slice(0, SAID as f64).trimEnd()}…` : all;
+  return card.parts
+    .filter((p) => p.language === undefined)
+    .map((p) => p.text)
+    .join(". ");
 }
