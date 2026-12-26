@@ -1,10 +1,10 @@
 # E8: a curtain that moves until a world's first picture
 
-A plan, with what is known so far (`apps/neon/bench/start.velt`). Nothing is built yet, and what counts for most waits for the Mac's run of the bench.
+A plan, with what is known so far (`apps/neon/bench/start.velt`). Built: steps 1, 2 and 4. Step 3 waits for the Mac's run of the bench.
 
 On the Mac the city's curtain stands for some 325 ms before the first picture, and for some 50 while the people are read. Wanted: 16 ms at most, or to know what is left.
 
-## What the way is made of
+## What the way was made of
 
 Counted without a card (`VELVET_GPU=none`, so these are the same on every machine); milliseconds of the processor alone, Linux, release by Cranelift:
 
@@ -28,12 +28,13 @@ The 50 ms while the people are read may be the three pipelines of `generateMips`
 
 ## The plan
 
-In the order of what the Mac says they are worth; each by itself, and what is worth nothing stays as it is.
+Each by itself. The first two need no figure: a pipeline that is made while the thread waits is wrong with every driver.
 
-1. `Drawn` gets a function that makes its pipelines beside the thread, and `prepare` calls it. A world whose own drawers don't have it is drawn as today.
-2. `generateMips` has its pipelines made beside the thread before images are read.
-3. `prepare` puts the shaders' texts together with a turn between, and sends what is seen in pieces, by the measure that images have (`turnFor`).
-4. A way to wait for the card without keeping the thread, for `raise` in place of `waitForGpu`.
+1. **Built.** `Drawn.ready` makes the pipelines of what draws itself beside the thread, and `Renderer.prepare` calls it, for what mirrors show too. Particles have it. For one that doesn't, the first
+   picture with it waits, as before. The city's first picture waits for no pipeline now: 60 to 70 ms less on Linux's software card.
+2. **Built.** `readyMips` makes the shader of `generateMips` for a format beside the thread; reading a glTF file waits for it before its first image, and the city before it paints its own.
+3. `prepare` puts the shaders' texts together with a turn between, and sends what is seen in pieces, by the measure that images have (`turnFor`). Only if the Mac says that it is worth it.
+4. **Built.** `gpuDone`, beside `waitForGpu`: resolves when the card has done all that it was given, and leaves the thread to others. `raise` uses it, so the curtain is drawn meanwhile.
 
 The first picture stays the same to the last bit, and who doesn't call `prepare` sees nothing of it. The tests count without a card what is told between two turns: no pipeline, and no more bytes than a piece has.
 
