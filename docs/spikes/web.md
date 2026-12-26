@@ -9,8 +9,8 @@ What was looked at: Chromium 159 without a window on Linux, where a program (Swi
 And on Windows with an NVIDIA card, Chrome 159 and Edge, also without a window: no error on any page.
 
 **Open: nobody has seen it in a window yet.** Without one these browsers show no WebGPU canvas on the page, it stays white, though
-the pictures are drawn; read back (`&copied`) they are right. Here a page of plain JavaScript without Velvet stays as white; on the
-Windows machine that hasn't been tried. Not looked at either: Firefox, Safari, a phone or tablet. No figure is the card's own time.
+the pictures are drawn; read back (`&copied`) they are right. A page of plain JavaScript without Velvet stays as white on both
+machines, so it is the browser. Not looked at either: Firefox, Safari, a phone or tablet. No figure is the card's own time.
 
 ## What runs
 
@@ -57,7 +57,8 @@ On Windows with the NVIDIA card, while other work ran beside it, so roughly:
 | First turn, ms | 155 to 172 | 144, 159 | 49 to 83 |
 | Processor a picture in Chrome, middle (longest), ms | 0.5 (3.5) | 0.7 (4.3) | 0.4 (0.9) |
 
-A Chrome that has just begun says for about 3 s that there is no card; the page asks again for 10 s before it gives up.
+A Chrome that has just begun says for some seconds that there is no card. The page asks again for 10 s before it gives up; the box as
+the first page of all then had its first picture after 3.0 and 5.5 s.
 
 ### Work that goes to other threads today
 
