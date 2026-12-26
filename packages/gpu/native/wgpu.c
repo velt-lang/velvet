@@ -55,7 +55,7 @@ struct vgpu_read {
 };
 struct vgpu_sampler { held held; WGPUSampler sampler; };
 struct vgpu_shader { held held; WGPUShaderModule module; WGPUDevice device; wgsl *text; }; // `text`: of one with an array, or NULL
-struct vgpu_pipeline { held held; WGPURenderPipeline render; WGPUComputePipeline compute; };
+struct vgpu_pipeline { held held; WGPURenderPipeline render; WGPUComputePipeline compute; vgpu_arrays *arrays; };
 struct vgpu_bindings { held held; WGPUBindGroup group; };
 struct vgpu_surface {
   WGPUSurface surface;       // or else, a ghost's:
@@ -897,8 +897,14 @@ static void pipeline_let_go(void *whole) {
   vgpu_pipeline *p = whole;
   if (p->render) w.RenderPipelineRelease(p->render);
   if (p->compute) w.ComputePipelineRelease(p->compute);
-  p->render = NULL;
-  p->compute = NULL;
+  free(p->arrays);
+  *p = (vgpu_pipeline){.held = p->held};
+}
+// One of the two that `s` was made into; not held yet.
+static vgpu_pipeline *pipeline_of(WGPURenderPipeline render, WGPUComputePipeline compute, vgpu_arrays *arrays) {
+  vgpu_pipeline *p = malloc(sizeof *p);
+  *p = (vgpu_pipeline){.held = {.let_go = pipeline_let_go}, .render = render, .compute = compute, .arrays = arrays};
+  return p;
 }
 // For the UI's thread, of what any thread made.
 static vgpu_pipeline *pipeline_held(vgpu_pipeline *p) {
@@ -961,10 +967,7 @@ static vgpu_pipeline *render_pipeline(vgpu_shader *s, const char *vertex, const 
     if (r) w.RenderPipelineRelease(r);
     return NULL;
   }
-  vgpu_pipeline *out = calloc(1, sizeof *out);
-  out->held.let_go = pipeline_let_go;
-  out->render = r;
-  return out;
+  return pipeline_of(r, NULL, vgpu_arrays_of(s->text, vertex, fragment));
 }
 vgpu_pipeline *vgpu_pipeline_new(vgpu_shader *s, const char *vertex, const char *fragment,
                                  const vgpu_pipeline_desc *p) {
@@ -984,10 +987,7 @@ static vgpu_pipeline *compute_pipeline(vgpu_shader *s, const char *entry, const 
     if (p) w.ComputePipelineRelease(p);
     return NULL;
   }
-  vgpu_pipeline *out = calloc(1, sizeof *out);
-  out->held.let_go = pipeline_let_go;
-  out->compute = p;
-  return out;
+  return pipeline_of(NULL, p, vgpu_arrays_of(s->text, entry, NULL));
 }
 
 vgpu_pipeline *vgpu_compute_new(vgpu_shader *s, const char *entry) {
@@ -1092,8 +1092,8 @@ static void bindings_let_go(void *whole) {
   if (b->group) w.BindGroupRelease(b->group);
   b->group = NULL;
 }
-// One entry of a group; `list` is for one with an array. 0: it can't be, and `vgpu_error` says why.
-static int bound(const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntryExtras *list) {
+// One entry of a group of `p`; `list` is for one with an array. 0: it can't be, and `vgpu_error` says why.
+static int bound(const vgpu_pipeline *p, int32_t group, const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntryExtras *list) {
   e->binding = (uint32_t)b->slot;
   if (b->kind == VGPU_BIND_BUFFER) {
     vgpu_buffer *of = b->resource;
@@ -1107,17 +1107,17 @@ static int bound(const vgpu_binding *b, WGPUBindGroupEntry *e, WGPUBindGroupEntr
     e->size = b->size ? b->size : of->size - b->offset;
     return 1;
   }
-  if (b->kind == VGPU_BIND_TEXTURE) return !of_before(e->textureView = ((vgpu_texture *)b->resource)->view);
   if (b->kind == VGPU_BIND_SAMPLER) return !of_before(e->sampler = ((vgpu_sampler *)b->resource)->sampler);
-  if (!b->size) {
+  uint64_t given = b->kind == VGPU_BIND_TEXTURE ? 1 : b->size, places = vgpu_array_places(p->arrays, group, b->slot, given);
+  if (b->kind == VGPU_BIND_TEXTURE && places == 1) return !of_before(e->textureView = ((vgpu_texture *)b->resource)->view);
+  if (!given) {
     snprintf(error, sizeof error, "@binding(%d) is an empty list of textures: a shader can't have one", b->slot);
     return 0;
   }
-  WGPUTextureView *views = malloc(b->size * sizeof *views);
-  *list = (WGPUBindGroupEntryExtras){.chain = {.sType = (WGPUSType)WGPUSType_BindGroupEntryExtras},
-                                     .textureViews = views, .textureViewCount = b->size};
-  e->nextInChain = &list->chain;
-  for (uint64_t i = 0; i < b->size; i++) if (of_before(views[i] = ((vgpu_texture *const *)b->resource)[i]->view)) return 0;
+  WGPUTextureView *views = vgpu_array_entry(e, list, places);
+  vgpu_texture *single = b->resource, *const *all = b->kind == VGPU_BIND_TEXTURE ? &single : b->resource;
+  // (The first is in all places left over, where none may be empty: layouts.h.)
+  for (uint64_t i = 0; i < places; i++) if (of_before(views[i] = all[i < given ? i : 0]->view)) return 0;
   return 1;
 }
 static WGPUBindGroup bind_group(vgpu_pipeline *p, int32_t group, const WGPUBindGroupEntry *e, int32_t count) {
@@ -1142,7 +1142,7 @@ vgpu_bindings *vgpu_bindings_new(vgpu_pipeline *p, int32_t group, const vgpu_bin
   if (gone() || of_before(p->render ? (void *)p->render : (void *)p->compute)) return NULL;
   memset(e, 0, sizeof e);
   int32_t n = 0;
-  while (n < count && bound(&entries[n], &e[n], &lists[n])) n++;
+  while (n < count && bound(p, group, &entries[n], &e[n], &lists[n])) n++;
   WGPUBindGroup g = n == count ? bind_group(p, group, e, count) : NULL;
   for (int32_t i = 0; i < count; i++) if (e[i].nextInChain) free((void *)lists[i].textureViews);
   if (!g) return NULL;
