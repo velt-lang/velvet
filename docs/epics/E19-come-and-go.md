@@ -1,0 +1,79 @@
+# E19: solid things that come and go in a large level
+
+A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below; nothing of it is built yet.
+
+Good enough is: at 10 m/s no picture is more than 1 ms dearer than the median because something came or went.
+
+## The figures
+
+Linux, a server's processor with 4 cores, release by Cranelift, best / median / worst in milliseconds.
+
+**Still things that come and go, a hundred at once**, beside 200 boxes that are awake:
+
+| Still ones there | a hundred added | a hundred removed | a step, nothing came | the step after they came |
+|---|---|---|---|---|
+| 0 | 0.16 / 0.17 / 0.36 | 0.03 / 0.04 / 0.06 | 0.46 / 0.52 / 0.68 | 0.46 / 0.52 / 0.63 |
+| 10,000 | 0.19 / 0.21 / 0.43 | 0.04 / 0.05 / 0.11 | 0.47 / 0.51 / 0.73 | 0.48 / 0.51 / 0.75 |
+| 50,000 | 0.19 / 0.23 / 0.29 | 0.04 / 0.05 / 0.07 | 0.49 / 0.57 / 0.83 | 0.50 / 0.57 / 0.68 |
+
+So one costs 2 µs to add and half of one to remove, however many there are, and the step doesn't notice. What does show is a world that fills without
+`World.reserve`: the hundred that makes the tables grow takes 9.7 ms on the way to 50,000.
+
+**Making a shape:**
+
+| Shape | on the calling thread | on another, until it is there | what the caller pays then | memory |
+|---|---|---|---|---|
+| mesh of 10,000 triangles | 9.1 / 9.5 / 15.7 | 8.7 / 8.8 / 19.2 and 0.1 | 0.02 | 2.2 MB |
+| 100,000 | 112 / 115 / 136 | 110 / 115 / 118 and 0.1 | 0.02 | 21.5 MB |
+| 1,000,000 | 1,519 / 1,537 / 1,664 | 1,501 / 1,507 / 1,636 and 0.1 | 0.04 | 209 MB |
+| hull around 64 points | 1.3 / 1.5 / 1.6 | | | |
+| around 10,000 | 11.4 / 11.6 / 11.7 | | | |
+| heights, 65 by 65 | 0.77 / 0.80 / 0.81 | | | |
+| 257 by 257 | 12.3 / 12.4 / 12.8 | | | |
+| 1,025 by 1,025 | 198 / 202 / 206 | | | |
+
+A shape can be made in a task and given to the world as it is today: it is handed over, not copied.
+
+**Through a level** of 4 by 4 km in cells of 64 m, all within 300 m there: in each a tile of ground, 40 trees, 10 pieces of a wall, 10 crates that sleep, and 3 stones
+that are meshes of their own (1,152, 1,152 and 9,800 triangles). Some 5,000 bodies are there. 3,880 pictures; what comes, goes and the step together, median / 99 % /
+worst:
+
+| | on foot, 2 m/s | 10 m/s | 40 m/s |
+|---|---|---|---|
+| a whole cell at once, all by the caller | 0.08 / 0.27 / 19.0 | 0.04 / 12.4 / 27.5 | 0.12 / 24.7 / 39.6 |
+| one thing after the other until 1 ms is over, as levels do | 0.07 / 0.32 / 16.8 | 0.04 / 12.4 / 17.1 | 0.13 / 12.7 / 16.7 |
+| the same, but a cell's shapes made on another thread first | 0.10 / 0.28 / 1.10 | 0.07 / 0.47 / 0.87 | 0.17 / 0.79 / 1.44 |
+
+In the last row two cells at most are waited for, at the far end. So the shapes are what a picture waits for, and nothing else is.
+
+**What lies on something that goes, today.** It wakes and falls: 17 m in two seconds, 76 m until the ground is back, below which it stays. What walks or rolls
+into a cell that isn't there does the same. What was put in `asleep` stays where it is, with ground or without, and stays asleep when the ground comes. But only `add` can
+put something to sleep.
+
+**Tiles of ground side by side, today: wrong.** The rim of a tile counts as an edge that things may be caught on, also where the next tile goes on. A ball at 12 m/s over three
+seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.8 m short of it. With the rim no edge: 0.0001 m and 0.004 m.
+
+## The plan
+
+1. **Tiles without seams.** A height field is told how the ground goes on beyond its rim: one row more on each side, which is not solid and only says which edges are real. So each
+   tile is made by itself, the same whoever comes first, and a true cliff at a rim stays one. Without that row all is as today. Goes first: it is a fault.
+2. **What waits.** Two cases, kept apart:
+   - What the *level* put there goes with its cell, and the level's book keeps where it was. It is gone, not held.
+   - What the *game* put there, or somebody carried there, is held where it is: `World.hold(body)` puts it to sleep with its speed kept, nothing wakes it, and `World.release(body)`
+     lets it go on when its ground is back. `World.eachOn(body, …)` says what lies on something.
+
+   To be settled there, each with a test: what hangs together by joints is held as a whole or not at all (a cart and its horse); what is held stands like a wall for whatever touches it;
+   what happens when the game removes or moves it meanwhile; whether two may hold the same body (a count, or one owner); a save made meanwhile. The player is never held by itself: the game asks
+   `level.holds` before it goes on.
+3. **Shapes made aside.** `Shape.meshAside`, `hullAside` and `heightFieldAside`: a promise, on the thread that `velvet-threads` chooses, the same to the last bit. Little code; it is there so that
+   everybody does it, and does it right.
+4. **Many at once**, only if the levels package gets simpler by it: `addStill(shapes, positions, rotations)` and `removeAll(bodies)`. By the figures a picture gains nothing: a hundred single ones cost 0.2 ms.
+   How many a picture takes is the levels' budget already, so the physics gets no limit of its own.
+
+5. **Smaller meshes.** A mesh takes 209 bytes a triangle, as its corners are kept three times in f64, though they come as f32. Each once, in f32, with indices: if the bits stay the same and a step with bodies
+   on a mesh gets no dearer than 1 to 2 %.
+
+Not now:
+- *Prepared meshes in a file.* Made on another thread 10,000 triangles take 9 ms, and nobody waits for that. A file would save work, not a hitch. The place for it stays open: a shape comes from a
+  promise, whoever fulfils it.
+- *A million triangles.* It takes 1.5 s and 209 MB. A coarser one for collisions is right, out of the file that `velvet-fine` prepares, if that can give one level by itself.
