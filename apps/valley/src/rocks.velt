@@ -1,0 +1,128 @@
+// valley (internal): the rocks: a few forms, each shown many times, with moss on what looks up.
+
+import { gpu, gpuCode, vec3f, vec3i, vec4f } from "velt/gpu";
+import { prepare } from "velvet-fine";
+import { sow } from "velvet-levels";
+import { layers } from "velvet-materials";
+import {
+  Geometry,
+  Material,
+  Pixel,
+  Quat,
+  rgb,
+  Shader,
+  ShaderFunction,
+  Surface,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { boulder, Stone } from "./boulder";
+import { Land } from "./land";
+import { REACH, toPool, toStream, toWay } from "./shape";
+
+const STONES: readonly Stone[] = [
+  { seed: 3, wide: vec3(1.25, 0.80, 1.0), sides: 13, layered: 0.0 },
+  { seed: 8, wide: vec3(1.0, 1.05, 0.85), sides: 11, layered: 0.6 },
+  { seed: 14, wide: vec3(1.5, 0.62, 1.1), sides: 12, layered: 1.0 },
+  { seed: 21, wide: vec3(0.95, 0.75, 1.15), sides: 16, layered: 0.0 },
+  { seed: 33, wide: vec3(1.1, 1.35, 0.95), sides: 10, layered: 0.8 },
+  { seed: 40, wide: vec3(1.35, 0.55, 1.3), sides: 14, layered: 0.3 },
+];
+/** Squares along an edge of a rock's six sides: twelve times this times itself are its triangles. */
+const FINE: i64 = 110;
+
+@gpu
+function rise(a: f32, b: f32, x: f32): f32 {
+  const t: f32 = Math.min(Math.max((x - a) / (b - a), 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+@gpu
+function stony(s: Surface, p: Pixel): Surface {
+  const pixel: f32 = p.distance * 0.0011;
+  const at = p.position;
+  const small = layers(at * 2.3, 4, pixel * 2.3, 5, vec3i(0, 0, 0));
+  const fine = layers(at * 21.0, 3, pixel * 21.0, 6, vec3i(0, 0, 0));
+  const stone = vec3f(0.085, 0.082, 0.080).mix(
+    vec3f(0.330, 0.315, 0.295),
+    0.5 + small.w * 0.9 + fine.w * 0.7,
+  );
+  // Lichen in pale spots.
+  const pale = rise(0.16, 0.26, layers(at * 5.0, 3, pixel * 5.0, 8, vec3i(0, 0, 0)).w);
+  const bare = stone.mix(vec3f(0.36, 0.37, 0.27), pale * 0.45);
+  const moss = vec3f(0.026, 0.046, 0.010).mix(
+    vec3f(0.130, 0.185, 0.036),
+    0.45 + fine.w * 1.0 + small.w * 0.4,
+  );
+  const green = rise(0.42, 0.72, p.normal.y + small.w * 0.55 - p.distance * 0.0);
+  const slope =
+    vec3f(small.x, small.y, small.z) * (0.05 * (1.0 - green * 0.5)) +
+    vec3f(fine.x, fine.y, fine.z) * (0.012 + 0.014 * green);
+  const along = slope - p.normal * slope.dot(p.normal);
+  return {
+    ...s,
+    color: vec4f(bare.mix(moss, green), 1.0),
+    roughness: 0.82 + 0.16 * green,
+    normal: (p.normal - along).normalize(),
+    occlusion: Math.min(Math.max(0.8 + small.w * 0.5 + fine.w * 0.3, 0.0), 1.0),
+  };
+}
+
+const STONY: ShaderFunction = gpuCode(stony);
+
+/** Makes the forms, and sets them into the land. */
+export async function placeRocks(world: World, land: Land, fine: i64 = FINE): Promise<void> {
+  const material = new Material({
+    color: rgb(0xffffff),
+    shader: new Shader({ name: "valley/rock", surface: STONY }),
+  });
+  const forms: Geometry[] = [];
+  for (const stone of STONES) {
+    forms.push(Geometry.fine(await prepare(boulder(stone, fine))));
+  }
+  const put = (form: i64, x: f64, z: f64, size: f64, turn: f64, deep: f64): void => {
+    const lean = Quat.between(
+      vec3(0.0, 1.0, 0.0),
+      (land.up(x, z) + vec3(0.0, 0.8, 0.0)).normalized(),
+    );
+    world.add({
+      geometry: forms[form % (forms.length as i64)],
+      material,
+      position: vec3(x, land.at(x, z) + size * deep, z),
+      rotation: lean * Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn),
+      scale: vec3(size, size, size),
+    });
+  };
+  const edge = REACH - 6.0;
+  const area: [f64, f64][] = [
+    [-edge, -edge],
+    [edge, -edge],
+    [edge, edge],
+    [-edge, edge],
+  ];
+  const ground = (x: f64, z: f64, _from: f64): f64 | null => land.at(x, z);
+  // Large ones here and there, small ones where water has been.
+  const large = sow(
+    { area, of: { rock: 1.0 }, each: 420.0, apart: 9.0, size: [0.7, 2.6], seed: 12 },
+    ground,
+  );
+  for (let i: i64 = 0; i < large.count; i++) {
+    const [x, z, size] = [large.x[i], large.z[i], large.sizes[i]];
+    if (toWay(x, z) > size + 1.6 && toStream(x, z) > size + 1.0 && toPool(x, z) > -4.0) {
+      put(large.seeds[i], x, z, size, large.turns[i], 0.18);
+    }
+  }
+  const low = sow(
+    { area, of: { rock: 1.0 }, each: 5.0, apart: 0.9, size: [0.10, 0.62], seed: 13 },
+    ground,
+  );
+  for (let i: i64 = 0; i < low.count; i++) {
+    const [x, z, size] = [low.x[i], low.z[i], low.sizes[i]];
+    const [water, shore] = [toStream(x, z), toPool(x, z)];
+    const washed = water < 5.5 || shore > -3.0 && shore < 3.5;
+    const near = water < 16.0 && low.turns[i] < 1.1;
+    if ((washed || near) && toWay(x, z) > size + 0.7) {
+      put(low.seeds[i], x, z, size, low.turns[i], 0.22);
+    }
+  }
+}

@@ -1,0 +1,189 @@
+// valley (internal): the shape of the land, as rules: how high it is at a place, where the stream runs and where the way goes. x to the
+// east and z to the south, in metres, 0 in the middle; the pool's water stands at height 0.
+
+import { vec3f, vec3i } from "velt/gpu";
+import { layers } from "velvet-materials";
+
+/** The land goes so far from the middle, along x and along z. */
+export const REACH: f64 = 256.0;
+/** The pool: its middle, and how far its shore is from there, about. */
+export const POOL = { x: 58.0, z: 62.0, radius: 42.0 };
+
+/** A place of a line on the ground: x, z, and how high the line is there. */
+type Knot = readonly [f64, f64, f64];
+
+/** Where the water of the stream stands, from its spring to the pool. */
+export const STREAM: readonly Knot[] = [
+  [-118.0, -178.0, 30.0],
+  [-96.0, -140.0, 24.5],
+  [-104.0, -104.0, 19.5],
+  [-78.0, -72.0, 14.5],
+  [-46.0, -60.0, 10.5],
+  [-28.0, -32.0, 7.0],
+  [-34.0, 0.0, 4.4],
+  [-10.0, 22.0, 2.2],
+  [12.0, 34.0, 0.8],
+  [30.0, 44.0, 0.0],
+];
+
+/** The way one walks: out of the wood, down to the stream, along it, and round the pool to the far shore. (Its heights are the land's.) */
+export const WAY: readonly Knot[] = [
+  [-196.0, -120.0, 0.0],
+  [-170.0, -104.0, 0.0],
+  [-146.0, -78.0, 0.0],
+  [-118.0, -62.0, 0.0],
+  [-88.0, -52.0, 0.0],
+  [-62.0, -40.0, 0.0],
+  [-48.0, -14.0, 0.0],
+  [-46.0, 14.0, 0.0],
+  [-24.0, 40.0, 0.0],
+  [-2.0, 66.0, 0.0],
+  [8.0, 96.0, 0.0],
+  [34.0, 116.0, 0.0],
+  [66.0, 118.0, 0.0],
+  [92.0, 104.0, 0.0],
+];
+
+/** How far a place is from a line, and how high the line is where it is nearest. */
+type Near = { readonly far: f64; readonly high: f64 };
+
+function near(line: readonly Knot[], x: f64, z: f64): Near {
+  let [least, high] = [Infinity, 0.0];
+  for (let i: i64 = 1; i < (line.length as i64); i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const [dx, dz] = [b[0] - a[0], b[1] - a[1]];
+    const t = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz));
+    const [ex, ez] = [a[0] + dx * t - x, a[1] + dz * t - z];
+    const far = ex * ex + ez * ez;
+    if (far < least) {
+      least = far;
+      high = a[2] + (b[2] - a[2]) * t;
+    }
+  }
+  return { far: Math.sqrt(least), high };
+}
+
+function clamp(x: f64): f64 {
+  return x < 0.0 ? 0.0 : x > 1.0 ? 1.0 : x;
+}
+
+/** From 0 at `a` to 1 at `b`, without a corner at either end. */
+export function soft(a: f64, b: f64, x: f64): f64 {
+  const t = clamp((x - a) / (b - a));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+function mix(a: f64, b: f64, t: f64): f64 {
+  return a + (b - a) * t;
+}
+
+/** Hills of `size` metres and smaller, from about -0.5 to 0.5. */
+function hills(x: f64, z: f64, size: f64, sizes: u32, seed: u32): f64 {
+  const p = vec3f((x / size) as f32, (z / size) as f32, 0.5);
+  return layers(p, sizes, 0.0, seed, vec3i(0, 0, 0)).w as f64;
+}
+
+/** How far a place is from the stream's middle: a little aside of the line, so that the banks wind. */
+export function toStream(x: f64, z: f64): f64 {
+  return bent(STREAM, x, z).far;
+}
+
+export function toWay(x: f64, z: f64): f64 {
+  return bent(WAY, x, z).far;
+}
+
+function bent(line: readonly Knot[], x: f64, z: f64): Near {
+  return near(line, x + 9.0 * hills(x, z, 34.0, 2, 41), z + 9.0 * hills(x, z, 34.0, 2, 42));
+}
+
+/** How high the stream's water stands at a place beside it. */
+export function streamAt(x: f64, z: f64): f64 {
+  return bent(STREAM, x, z).high - 0.12;
+}
+
+/** How far a place is outside the pool's shore, less than 0 in it. */
+export function toPool(x: f64, z: f64): f64 {
+  const [dx, dz] = [x - POOL.x, (z - POOL.z) * 1.22];
+  const wide = POOL.radius + 26.0 * hills(x, z, 58.0, 3, 17);
+  return Math.sqrt(dx * dx + dz * dz) - wide;
+}
+
+/** The land before anybody walked there. */
+function wildOf(x: f64, z: f64): f64 {
+  const shore = toPool(x, z);
+  const out = Math.max(shore, 0.0);
+  // A bowl around the pool, steeper to the north and west, from where the stream comes; lower to the south-east, where one looks out.
+  const lean = clamp(0.5 - (x - POOL.x + (z - POOL.z)) / 520.0);
+  const bowl = 46.0 * mix(0.42, 1.0, lean) * soft(6.0, 215.0, out);
+  const wild = soft(4.0, 70.0, out);
+  let high =
+    0.9 +
+    bowl +
+    out * 0.012 +
+    wild * 24.0 * hills(x, z, 120.0, 3, 5) +
+    soft(2.0, 24.0, out) * 2.6 * hills(x, z, 21.0, 4, 9);
+  // Banks of rock stand out where the hills are steep.
+  const ridge = hills(x, z, 66.0, 4, 23);
+  high += wild * 6.0 * soft(0.05, 0.19, ridge);
+  // The stream has a valley of its own: its banks rise gently first, and the hills begin far from it.
+  const stream = bent(STREAM, x, z);
+  const aside = Math.min(stream.far, 60.0);
+  const bank =
+    stream.high +
+    0.35 +
+    0.06 * aside +
+    0.0016 * aside * aside +
+    soft(3.0, 14.0, aside) * (1.4 * hills(x, z, 15.0, 4, 31) + 0.4);
+  const apart = soft(14.0, 78.0, stream.far + 14.0 * hills(x, z, 40.0, 3, 33));
+  high = mix(bank, Math.max(high, stream.high + 0.4), apart);
+  high -= 0.95 * (1.0 - soft(0.6, 2.7, stream.far)) * soft(-6.0, 4.0, shore);
+  // The pool's floor.
+  if (shore < 9.0) {
+    const deep = -4.6 * soft(0.0, 26.0, -shore) - 0.25;
+    high = mix(deep, high, soft(-2.5, 9.0, shore));
+  }
+  return high;
+}
+
+/** The way with its heights: the land's own there, without its bumps, and never steep. */
+let trodden: Knot[] = [];
+
+function way(): readonly Knot[] {
+  if (trodden.length === 0) {
+    const all: Knot[] = [];
+    for (const [k, a] of WAY.entries()) {
+      const b = WAY[k + 1 < WAY.length ? k + 1 : k];
+      for (let n = 0; n < (b === a ? 1 : 6); n++) {
+        const [x, z] = [mix(a[0], b[0], n / 6.0), mix(a[1], b[1], n / 6.0)];
+        // The mean of the land around.
+        let sum = 0.0;
+        for (let i = 0; i < 9; i++) {
+          sum += wildOf(x + ((i % 3) as f64 - 1.0) * 7.0, z + ((i / 3 | 0) as f64 - 1.0) * 7.0);
+        }
+        all.push([x, z, Math.max(sum / 9.0, 0.45)]);
+      }
+    }
+    // Each is drawn to its neighbours until nothing is steep.
+    for (let round = 0; round < 60; round++) {
+      for (let k: i64 = 1; k + 1 < (all.length as i64); k++) {
+        const high = (all[k - 1][2] + 2.0 * all[k][2] + all[k + 1][2]) / 4.0;
+        all[k] = [all[k][0], all[k][1], high];
+      }
+    }
+    trodden = all;
+  }
+  return trodden;
+}
+
+/** How high the land is. (Who stands on it asks `Land.at`, which is what one sees.) */
+export function heightOf(x: f64, z: f64): f64 {
+  const wild = wildOf(x, z);
+  const { far, high } = bent(way(), x, z);
+  if (far > 30.0) {
+    return wild;
+  }
+  // Beside the way the land goes over into what it was; the way itself lies a little lower than its rims.
+  const beside =
+    high + 0.5 * soft(1.0, 7.0, far) * hills(x, z, 9.0, 3, 51) - 0.10 * (1.0 - soft(0.3, 1.2, far));
+  return mix(beside, wild, soft(3.0, 28.0, far));
+}
