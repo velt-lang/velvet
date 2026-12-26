@@ -11,7 +11,7 @@ import { EditorView } from "../view/view";
 import { After } from "./after";
 import { Asked } from "./asks";
 import { guarded } from "./health";
-import { AsksOffers, Offer, OfferOptions } from "./offer";
+import { alike, AsksOffers, Offer, OfferOptions } from "./offer";
 import { Laters } from "./offer-later";
 import { Round } from "./round";
 
@@ -114,8 +114,9 @@ export class Offers {
   #adds: i64 = 0;
   /** Where the word begins that was asked about; -1: nothing was. */
   #from: i64 = -1;
-  /** A snippet's own choices are shown: for as long as nothing moves. */
+  /** A snippet's own choices are shown, for as long as what stands there is selected. */
   #picks: bool = false;
+  #stands: string = "";
   /** Where the caret was when that was looked at last. */
   #head: i64 = -1;
   /** A sign had them asked: with the first letter after it come those who didn't name it. */
@@ -193,6 +194,7 @@ export class Offers {
 
   #drop(teller: Teller): void {
     teller.forget();
+    this.laters.forget(teller.id);
     this.#refresh(true);
   }
 
@@ -256,6 +258,10 @@ export class Offers {
       return;
     }
     if (this.#picks) {
+      if (this.#stands !== "" && this.#stands === this.#selected) {
+        // (Somebody else wrote elsewhere.)
+        return;
+      }
       this.close();
     }
     if (this.#tellers.length === 0) {
@@ -577,6 +583,9 @@ export class Offers {
   #open(next: Offered, went: bool): void {
     const isNew = this.list.peek() === null;
     this.list.value = next;
+    const later = this.#later;
+    later.cancel(this.#says);
+    this.#says = 0;
     const { offer, teller } = next.rows[next.chosen];
     const { end, id, start, version } = teller;
     this.laters.choose(offer, id, version, offer.from ?? start, offer.to ?? end);
@@ -587,8 +596,6 @@ export class Offers {
       this.#say(offer, "");
     } else {
       // (While one types on, only where that comes to rest.)
-      const later = this.#later;
-      later.cancel(this.#says);
       this.#says = later.after(REST, () => {
         this.#says = 0;
         this.#say(offer, "");
@@ -617,19 +624,33 @@ export class Offers {
     const teller = new Teller(0, "", {});
     teller.items = choices.map((label): Offer => ({ label }));
     const rows = choices.map((_, i) => new Row(teller, i as i64, 0.0, []));
-    const { first } = this.#view.session.cursors;
-    const at = choices.indexOf(this.#document.slice(fromOf(first), toOf(first))) as i64;
-    this.#picks = true;
+    const stands = this.#selected;
+    const at = choices.indexOf(stands) as i64;
+    [this.#picks, this.#stands] = [true, stands];
     this.#open(new Offered(rows, at < 0 ? 0 : at, 0), false);
   }
 
-  /** Row `at` is the chosen one: it was pressed. */
-  choose(at: i64): void {
+  /** What the first cursor selects. */
+  get #selected(): string {
+    const { first } = this.#view.session.cursors;
+    return this.#document.slice(fromOf(first), toOf(first));
+  }
+
+  /** A snippet's own choices are shown. */
+  get picks(): bool {
+    return this.#picks;
+  }
+
+  /** `row` was pressed, and is the chosen one. False: it isn't there any more, as another list came before its picture. */
+  choose(row: Row): bool {
     const l = this.list.peek();
-    if (l !== null && at >= 0 && at < (l.rows.length as i64)) {
-      this.#picked = true;
-      this.#open(new Offered(l.rows, at, l.by), true);
+    const at = (l?.rows.findIndex((r) => r.offer === row.offer) ?? -1.0) as i64;
+    if (l === null || at < 0) {
+      return false;
     }
+    this.#picked = true;
+    this.#open(new Offered(l.rows, at, l.by), true);
+    return true;
   }
 
   /** Another row is the chosen one: `by` further on. Beyond an end it is the other end's, but for more than one at once. */
@@ -673,14 +694,13 @@ export class Offers {
     }
     const { offer, teller, index } = r;
     if (this.#picks) {
-      const { first } = this.#view.session.cursors;
-      return offer.label !== this.#document.slice(fromOf(first), toOf(first));
+      return offer.label !== this.#selected;
     }
     const { document, cursors } = this.#view.session;
     const there = document.slice(teller.from[index], cursors.first.head + least(teller.behind[index]));
     return (offer.snippet ?? false) ||
       teller.also[index].length > 0 ||
-      this.laters.ready(offer).length > 0 ||
+      this.laters.ready(offer, teller.id).length > 0 ||
       textOf(offer) !== there;
   }
 
@@ -698,9 +718,9 @@ export class Offers {
       return;
     }
     const [from, behind] = [teller.from[index], least(teller.behind[index])];
-    const also = [...teller.also[index], ...this.laters.ready(offer)];
+    const also = [...teller.also[index], ...this.laters.ready(offer, teller.id)];
     const { end, id, start, version } = teller;
-    const hasMore = this.laters.hold(offer);
+    const hasMore = this.laters.hold(offer, teller.id);
     const [document, session] = [this.#document, this.#view.session];
     const { head } = session.cursors.first;
     const word = head - this.#from;
@@ -748,8 +768,7 @@ function textOf({ label, text }: Offer): string {
 
 /** It says the same, from the same extension. */
 function isSame(a: Row, b: Row): bool {
-  const [x, y] = [a.offer, b.offer];
-  return a.teller === b.teller && x.label === y.label && x.detail === y.detail && x.text === y.text;
+  return a.teller === b.teller && alike(a.offer, b.offer);
 }
 
 /** 0 for what is below that: the end of a place is never before the caret. */

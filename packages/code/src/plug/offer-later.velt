@@ -7,7 +7,7 @@ import { Edit, moved } from "../text/change";
 import { CodeDocument, normal } from "../text/document";
 import { After } from "./after";
 import { guarded } from "./health";
-import { Offer, OfferMore } from "./offer";
+import { alike, Offer, OfferMore } from "./offer";
 
 /** So long (s) it is the chosen one before it is asked, and so long one that was taken is waited for. */
 const REST: f64 = 0.1;
@@ -21,9 +21,12 @@ class One {
   readonly from: i64;
   readonly to: i64;
   more: OfferMore | null = null;
+  /** Its edits elsewhere that may be made, in the text of `version`. */
+  also: readonly Edit[] = [];
   cancel: (() => void) | null = null;
-  /** The text's `state` after it was taken; -1: it wasn't. */
+  /** The text's `state` after it was taken, and its version; -1: it wasn't. */
   taken: i64 = -1;
+  since: i64 = -1;
   /** It is being taken, so that it outlives the list. */
   held: bool = false;
   over: bool = false;
@@ -44,6 +47,8 @@ export class Laters {
   readonly #tells: After;
   #all: readonly One[] = [];
   #chosen: Offer | null = null;
+  /** Whose that is. */
+  #whose: string = "";
   #waits: i64 = 0;
 
   constructor(session: Session, later: Later, tells: After) {
@@ -53,14 +58,15 @@ export class Laters {
 
   /** `offer` of extension `id` is the chosen one, from a list for the text of `version`. */
   choose(offer: Offer, id: string, version: i64, from: i64, to: i64): void {
-    if (offer === this.#chosen) {
+    if (this.#chosen !== null && this.#whose === id && alike(offer, this.#chosen)) {
+      this.#chosen = offer;
       return;
     }
     const later = this.#later;
     later.cancel(this.#waits);
     this.#waits = 0;
-    this.#chosen = offer;
-    const more = this.#all.find((o) => o.offer === offer)?.more ?? null;
+    [this.#chosen, this.#whose] = [offer, id];
+    const more = this.#of(offer, id)?.more ?? null;
     if (this.about.peek() !== more) {
       this.about.value = more;
     }
@@ -70,6 +76,20 @@ export class Laters {
         const _ = this.#ask(offer, id, version, from, to);
       });
     }
+  }
+
+  #of(offer: Offer, id: string): One | undefined {
+    return this.#all.find((o) => o.id === id && o.taken < 0 && alike(o.offer, offer));
+  }
+
+  /** Extension `id` is gone: nothing of it goes into the text any more. */
+  forget(id: string): void {
+    for (const o of this.#all) {
+      if (o.id === id) {
+        this.#end(o);
+      }
+    }
+    this.#all = this.#all.filter((o) => !o.over);
   }
 
   /** The list is closed: who hasn't answered needn't, but for one that was taken. */
@@ -107,7 +127,7 @@ export class Laters {
 
   #ask(offer: Offer, id: string, version: i64, from: i64, to: i64): One | null {
     const { later } = offer;
-    const had = this.#all.find((o) => o.offer === offer);
+    const had = this.#of(offer, id);
     if (had !== undefined || later === undefined) {
       return had ?? null;
     }
@@ -131,10 +151,11 @@ export class Laters {
       return;
     }
     one.more = more;
+    this.#look(one, more.also ?? []);
     if (one.taken >= 0) {
       this.#join(one);
       this.#drop(one);
-    } else if (this.#chosen === one.offer) {
+    } else if (this.#chosen !== null && this.#whose === one.id && alike(this.#chosen, one.offer)) {
       this.about.value = more;
     }
   }
@@ -144,38 +165,46 @@ export class Laters {
     this.#all = this.#all.filter((o) => o !== one);
   }
 
-  /** Its edits elsewhere, in the text as it is now; none: it has none, or that text is too long ago. */
-  #alsoOf({ from, id, more, to, version }: One): readonly Edit[] {
-    const changes = this.#tells.since(version);
-    const all = more?.also ?? [];
-    if (changes === null || all.length === 0) {
-      return [];
-    }
-    const own = all.filter((e) => e.from > to || e.to <= from);
+  /** Once, as each look at a bad answer would count as another fault. */
+  #look(one: One, all: readonly Edit[]): void {
+    one.also = all.filter((e) => e.from > one.to || e.to <= one.from);
+    const isBad = one.also.length < all.length;
     // (Counted by itself: to be asked and give a bad answer isn't the same as to throw.)
-    const _ = guarded(id, "later answer", false, () => {
-      if (own.length < all.length) {
+    const _ = guarded(one.id, "later answer", false, () => {
+      if (isBad) {
         throw new Error("an offer with an edit at its own place");
       }
     });
-    return own.map((e): Edit => {
+  }
+
+  /** Its edits elsewhere, in the text as it is now; none: it has none, or that text is too long ago. */
+  #alsoOf({ also, version }: One): readonly Edit[] {
+    const changes = also.length === 0 ? null : this.#tells.since(version);
+    if (changes === null) {
+      return [];
+    }
+    let isWhole = true;
+    const all = also.map((e): Edit => {
       let [a, b] = [e.from, e.to];
       for (const { deltas } of changes) {
+        // (Somebody wrote in what it is to replace: that would be lost.)
+        isWhole = isWhole && !deltas.some((d) => d.from < b && d.to > a);
         [a, b] = [moved(a, deltas, false), moved(b, deltas, false)];
       }
       return { from: a, to: b, text: normal(e.text) };
     });
+    return isWhole ? all : [];
   }
 
   /** What `offer` said so far, for the step in which it is taken now. */
-  ready(offer: Offer): readonly Edit[] {
-    const one = this.#all.find((o) => o.offer === offer);
+  ready(offer: Offer, id: string): readonly Edit[] {
+    const one = this.#of(offer, id);
     return one === undefined || one.more === null ? [] : this.#alsoOf(one);
   }
 
   /** It is about to be taken: a question that is under way goes on after the list. True: it has answered. */
-  hold(offer: Offer): bool {
-    const one = this.#all.find((o) => o.offer === offer);
+  hold(offer: Offer, id: string): bool {
+    const one = this.#of(offer, id);
     if (one !== undefined && one.more === null) {
       one.held = true;
     }
@@ -187,6 +216,7 @@ export class Laters {
     const one = this.#ask(offer, id, version, from, to);
     if (one !== null) {
       one.taken = this.#document.state;
+      one.since = this.#document.version;
       const later = this.#later;
       const _ = later.after(PATIENCE, () => {
         this.#end(one);
@@ -196,6 +226,11 @@ export class Laters {
   }
 
   #join(one: One): void {
+    const changes = this.#tells.since(one.since);
+    if (changes === null || changes.some((c) => c.by === "undo")) {
+      // (Its row may be taken back, and what could be done again would be lost.)
+      return;
+    }
     const also = this.#alsoOf(one);
     const session = this.#session;
     if (also.length > 0) {
