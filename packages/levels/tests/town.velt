@@ -1,0 +1,218 @@
+// levels (tests): a town whose things change while they stand there, with kinds of every sort that say what stays of them.
+
+import { utf8Encode } from "velt/encoding";
+import { Kind, kind, many } from "../src/kind";
+import { Placed } from "../src/placed";
+import { LevelPlan, readLevel } from "../src/plan";
+import { Thing, Things } from "../src/things";
+import { Budget, Supply, WorldLevel } from "../src/world";
+
+export const SLICE: Budget = { make: 0.0, release: 0.0 };
+export const ALL: Budget = { make: Infinity, release: Infinity };
+
+export type State = { m: string; open: bool; hits: f64; wide: f64; high: f64; list: f64[] };
+
+export const PLAIN: State = { m: "", open: false, hits: 0.0, wide: 1.0, high: 1.0, list: [] };
+
+/** One thing of the game, that changes while it stands there. */
+export class Unit {
+  readonly id: string;
+  readonly parent: string | null;
+  readonly away: f64;
+  now: State;
+
+  constructor(t: Thing<State>) {
+    [this.id, this.parent, this.away, this.now] = [t.id, t.parent, t.away, { ...t.values }];
+  }
+
+  get text(): string {
+    const { open, hits, wide, high, list } = this.now;
+    return `${this.id} ${open} ${hits} ${wide}x${high} [${list.join()}]`;
+  }
+}
+
+export class Town {
+  readonly there: Map<string, Unit> = new Map();
+  readonly faults: string[] = [];
+  made: i64 = 0;
+  changed: i64 = 0;
+
+  come(u: Unit): Unit {
+    if (this.there.has(u.id)) {
+      this.faults.push(`${u.id} is there twice`);
+    }
+    if (u.parent != null && !this.there.has(u.parent)) {
+      this.faults.push(`${u.id} comes before ${u.parent}`);
+    }
+    this.there.set(u.id, u);
+    this.made++;
+    return u;
+  }
+
+  go(u: Unit): void {
+    for (const other of this.there.values()) {
+      if (other.parent === u.id) {
+        this.faults.push(`${u.id} goes before ${other.id}`);
+      }
+    }
+    if (this.there.get(u.id) !== u || !this.there.delete(u.id)) {
+      this.faults.push(`${u.id} goes, and isn't there`);
+    }
+  }
+
+  unit(id: string): Unit {
+    const u = this.there.get(id);
+    if (u == null) {
+      throw new Error(`${id} isn't there`);
+    }
+    return u;
+  }
+
+  get text(): string {
+    return [...this.there.values()]
+      .map((u) => u.text)
+      .toSorted((a, b) => (a < b ? -1.0 : 1.0))
+      .join("; ");
+  }
+}
+
+export class One extends Placed {
+  readonly town: Town;
+  unit: Unit;
+
+  constructor(town: Town, unit: Unit) {
+    super();
+    [this.town, this.unit] = [town, town.come(unit)];
+  }
+
+  override release(): bool {
+    this.town.go(this.unit);
+    return true;
+  }
+}
+
+/** Many, by their numbers. */
+export class Some extends Placed {
+  readonly town: Town;
+  readonly units: (Unit | null)[] = [];
+
+  constructor(town: Town, units: readonly Unit[]) {
+    super();
+    this.town = town;
+    units.forEach((u) => this.units.push(town.come(u)));
+  }
+
+  swap(gone: readonly i64[], come: readonly Unit[], numbers: readonly i64[]): bool {
+    for (const n of gone) {
+      const old = this.units[n];
+      if (old != null) {
+        this.town.go(old);
+      }
+      this.units[n] = null;
+    }
+    if (come.some((u) => u.now.hits === 13.0)) {
+      return false;
+    }
+    come.forEach((u, i) => {
+      while (this.units.length <= numbers[i]) {
+        this.units.push(null);
+      }
+      this.units[numbers[i]] = this.town.come(u);
+    });
+    return true;
+  }
+
+  override release(): bool {
+    for (const u of this.units) {
+      if (u != null) {
+        this.town.go(u);
+      }
+    }
+    return true;
+  }
+}
+
+export function unitsOf(all: Things<State>): Unit[] {
+  const units: Unit[] = [];
+  const { m, open, hits, wide, high, list } = all.values;
+  for (let i: i64 = 0; i < all.count; i++) {
+    const { at, rotation, scale } = all.place(i);
+    const values = {
+      m: m[i],
+      open: open[i],
+      hits: hits[i],
+      wide: wide[i],
+      high: high[i],
+      list: list[i].slice(),
+    };
+    const [parent, away] = [all.parents[i], all.away(i)];
+    const id = all.ids[i] === "" ? `~${at.x},${at.z}` : all.ids[i];
+    units.push(new Unit({ id, at, rotation, scale, parent, land: all.land, away, values }));
+  }
+  return units;
+}
+
+export const KINDS: readonly Kind<Town>[] = [
+  kind("isle", PLAIN, {
+    size: (_) => 8.0,
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+  }),
+  kind("door", PLAIN, {
+    limits: { hits: [0.0, 100.0] },
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+    whole: [["wide", "high"]],
+    ages: true,
+  }),
+  // Takes other values as it stands.
+  kind("gate", PLAIN, {
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+    change: (one: One, t) => {
+      one.unit.now = { ...t.values };
+      one.town.changed++;
+      return true;
+    },
+  }),
+  kind("sign", PLAIN, {
+    needs: (v) => (v.m === "" ? [] : [v.m]),
+    make: (town: Town, t) => new One(town, new Unit(t)),
+    keep: (one: One, _) => one.unit.now,
+  }),
+  // Nothing of it stays by itself.
+  kind("post", PLAIN, { make: (town: Town, t) => new One(town, new Unit(t)) }),
+  // Each cell's together.
+  many("lamp", PLAIN, {
+    make: (town: Town, all) => new Some(town, unitsOf(all)),
+    keep: (some: Some, i, v) => some.units[i]?.now ?? v,
+  }),
+  // All cells' together.
+  many("bush", PLAIN, {
+    make: (town: Town, all) => new Some(town, unitsOf(all)),
+    swap: (some: Some, gone, come, numbers) => some.swap(gone, unitsOf(come), numbers),
+    keep: (some: Some, i, v) => some.units[i]?.now ?? v,
+  }),
+];
+
+export const HERE = { x: 0.0, z: 0.0 };
+export const AWAY = { x: 5000.0, z: 0.0 };
+
+export function thing(id: string, kind: string, x: f64, more: string = ""): string {
+  return `{ "id": "${id}", "kind": "${kind}", "at": [${x}, 0, 4]${more} }`;
+}
+
+export async function planOf(things: readonly string[]): Promise<LevelPlan<Town>> {
+  const text = `{ "format": "velvet-level 1", "things": [\n${things.join(",\n")}\n] }`;
+  return readLevel<Town>("l", { kinds: KINDS, read: async (_, _most) => utf8Encode(text) });
+}
+
+export async function world(
+  town: Town,
+  things: readonly string[],
+  supply: Supply = {},
+): Promise<WorldLevel<Town>> {
+  return (await planOf(things)).world(town, { ...supply, cell: 16.0 });
+}
+
+export const EACH = ["door", "gate", "lamp", "bush"];

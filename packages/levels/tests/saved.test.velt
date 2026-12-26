@@ -1,0 +1,204 @@
+// levels (tests): books that were saved with another level, or by an older or a newer program.
+
+import { describe, expect, it } from "velt/test";
+import { Book } from "../src/book";
+import { openShipped } from "../src/shipped";
+import { WorldLevel } from "../src/world";
+import { ALL, AWAY, HERE, KINDS, planOf, thing, Town } from "./town";
+
+/** The level from its text, or shipped, with this book. */
+async function open(
+  town: Town,
+  lines: readonly string[],
+  book: Book,
+  shipped: bool,
+): Promise<WorldLevel<Town>> {
+  const plan = await planOf(lines);
+  const ground = (_: f64, _z: f64, _near: f64): f64 => 0.0;
+  if (!shipped) {
+    return plan.world(town, { ground, book, cell: 16.0 });
+  }
+  const { head, cells } = plan.ship(new Town(), { ground, cell: 16.0 });
+  return openShipped<Town>("l", {
+    kinds: KINDS,
+    game: town,
+    book,
+    read: async (_, part) => part == null ? head : cells.slice(part.at, part.at + part.length),
+  });
+}
+
+/** Until all is there or gone. */
+async function go(level: WorldLevel<Town>, to: { x: f64; z: f64 }): Promise<void> {
+  const start = performance.now();
+  do {
+    level.around(to, 40.0, ALL);
+    await new Promise<void>((done) => {
+      setTimeout(async () => done(), 0);
+    });
+  } while (level.busy && performance.now() - start < 20000.0);
+}
+
+describe("a saved book", () => {
+  it("lets a wood that was removed be gone, near by, from afar and over a save", async () => {
+    const wood =
+      '{ "id": "w", "kind": "sow", "area": [[0, 0], [12, 0], [12, 12], [0, 12]], "each": 6, "of": { "bush": 1 } }';
+    const lines = [thing("a", "door", 4.0), wood];
+    let saved = "";
+    for (const shipped of [false, true]) {
+      for (const from of ["near", "afar", "saved"]) {
+        const town = new Town();
+        const level = await open(
+          town,
+          lines,
+          from === "saved" ? Book.from(saved) : new Book(),
+          shipped,
+        );
+        if (from === "afar") {
+          level.book.remove("w");
+        }
+        await go(level, HERE);
+        if (from === "near") {
+          expect(town.there.size).toBeGreaterThan(5);
+          level.book.remove("w");
+          await go(level, HERE);
+        }
+        expect(`${shipped} ${from}: ${town.text}`).toBe(`${shipped} ${from}: a false 0 1x1 []`);
+        await go(level, AWAY);
+        await go(level, HERE);
+        expect(town.there.size).toBe(1);
+        // (One of the text's is read by the shipped one as well.)
+        saved = shipped ? saved : level.book.text;
+        expect(saved).toContain('"w": { "of": "sow", "gone": true');
+        level.dispose();
+      }
+    }
+  });
+
+  it(
+    "says of which kind a thing was as soon as somebody has met it, also of one that keeps nothing",
+    async () => {
+      const book = new Book();
+      const town = new Town();
+      const level = await open(
+        town,
+        [thing("p", "post", 4.0), thing("g", "gate", 5.0)],
+        book,
+        true,
+      );
+      book.set("p", "open", true);
+      book.set("g", "wide", 3.0);
+      expect(book.text).toContain('"p": { "set": { "open": true } }');
+      await go(level, HERE);
+      expect(book.text).toContain('"p": { "of": "post", "set": { "open": true } }');
+      level.dispose();
+      // Another kind stands there now: it isn't told of the old one's values, nor is the game.
+      const next = await open(new Town(), [thing("p", "door", 4.0)], book, false);
+      expect(`${book.get("p", "open") == null} ${book.left("p") == null}`).toBe("true true");
+      next.dispose();
+    },
+  );
+
+  it("has values that belong together together, whoever has written one of them", async () => {
+    const [town, book] = [new Town(), new Book()];
+    const level = await open(town, [thing("d", "door", 4.0, ', "high": 5')], book, true);
+    book.set("d", "wide", 3.0);
+    await go(level, HERE);
+    expect(town.text).toBe("d false 0 3x5 []");
+    expect(book.text).toContain('"set": { "high": 5, "wide": 3 }');
+    level.dispose();
+  });
+
+  it("isn't mixed with values of another version, and says so once", async () => {
+    const saved = `{ "book": 1,
+  "kinds": { "gate": 2, "lamp": "new" },
+  "things": {
+    "a": { "of": "gate", "gone": true, "set": { "size": 3 } },
+    "b": { "of": "gate", "set": { "size": 3 } },
+    "c": { "of": "gate", "set": { "size": 4 } },
+    "l": { "of": "lamp", "set": { "size": 4 } }
+  }
+}
+`;
+    const lines = [
+      thing("a", "gate", 4.0),
+      thing("b", "gate", 5.0),
+      thing("c", "gate", 6.0),
+      thing("d", "door", 7.0),
+      thing("l", "lamp", 8.0),
+    ];
+    for (const shipped of [false, true]) {
+      const [town, book] = [new Town(), Book.from(saved)];
+      const told = book.wrong.length;
+      const level = await open(town, lines, book, shipped);
+      expect(
+        level.wrong
+          .map((w) => w.value)
+          .toSorted((a, b) => (a < b ? -1.0 : 1.0))
+          .join(),
+      ).toBe("gate,lamp");
+      expect(book.gone("a")).toBe(true);
+      // From afar: of a shipped level nobody knows that d is a door.
+      book.set("d", "open", true);
+      expect(book.wrong.length).toBe(told + (shipped ? 1 : 0));
+      await go(level, HERE);
+      expect(`${shipped}: ${town.text}`).toBe(
+        `${shipped}: b false 0 1x1 []; c false 0 1x1 []; d ${!shipped} 0 1x1 []; l false 0 1x1 []`,
+      );
+      town.unit("b").now.open = true;
+      town.unit("l").now.open = true;
+      book.set("c", "open", true);
+      expect(book.wrong.length).toBe(told + (shipped ? 2 : 1));
+      book.remove("c");
+      await go(level, HERE);
+      expect(town.there.has("c")).toBe(false);
+      book.restore("c");
+      book.restore("a");
+      await go(level, HERE);
+      expect(town.there.size).toBe(5);
+      await go(level, AWAY);
+      expect(level.wrong.length).toBe(2);
+      for (const kept of [
+        '"kinds": { "gate": 2, "lamp": "new" }',
+        '"b": { "of": "gate", "set": { "size": 3 } }',
+        '"c": { "of": "gate", "left": 0, "set": { "size": 4 } }',
+        '"l": { "of": "lamp", "set": { "size": 4 } }',
+      ]) {
+        expect(book.text).toContain(kept);
+      }
+      level.dispose();
+    }
+  });
+
+  it("keeps a value that doesn't fit until another is written", async () => {
+    const saved = '{ "book": 1, "things": { "d": { "of": "door", "set": { "hits": 500 } } } }';
+    const book = Book.from(saved);
+    const lines = [thing("d", "door", 4.0)];
+    let town = new Town();
+    let level = await open(town, lines, book, false);
+    await go(level, HERE);
+    town.unit("d").now.open = true;
+    await go(level, AWAY);
+    expect(book.text).toContain('"set": { "hits": 500, "open": true }');
+    await go(level, HERE);
+    book.set("d", "hits", 7.0);
+    await go(level, HERE);
+    expect(town.text).toBe("d true 7 1x1 []");
+    level.dispose();
+    expect(book.text).toContain('"set": { "hits": 7, "open": true }');
+  });
+
+  it("belongs to one open level at a time", async () => {
+    const [lines, book] = [[thing("d", "door", 4.0)], new Book()];
+    const level = await open(new Town(), lines, book, false);
+    let says = "";
+    try {
+      const _ = await open(new Town(), lines, book, true);
+    } catch (e) {
+      says = `${e}`;
+    }
+    expect(says).toContain("one has it at a time");
+    level.dispose();
+    const next = await open(new Town(), lines, book, false);
+    next.dispose();
+  });
+});
