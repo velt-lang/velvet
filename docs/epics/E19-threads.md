@@ -1,6 +1,6 @@
 # E19: a step of the physics on several threads
 
-A plan, with the figures it rests on (`packages/physics/bench/parts.velt`). Built: step 1.
+A plan, with the figures it rests on (`packages/physics/bench/parts.velt`). Built: steps 1 and 2.
 
 ## Where the time goes
 
@@ -62,16 +62,17 @@ Nothing is copied: a lane's lists stay in it.
 - **Which threads:** `velvet-threads` chooses, as for all else: never the one that draws, nor the last. A world stepped on another thread takes
   those that are left. With one or two cores there is no helper.
 
-## Step 1, as built
+## Steps 1 and 2, as built
 
 | File | What it is |
 |---|---|
 | `rows.velt` | the numbers of the loops, and the loops: what they always were |
 | `groups.velt` | which bodies hang together |
 | `lanes.velt`, `lane.velt` | gives whole groups to lanes, as even as they come; says whether that is worth it |
+| `joints.velt` | a lane has `Joints` of its own, which borrow what the step solves of its groups, plant their trees, and say back how hard they pushed |
 | `helpers.velt` | tasks on other threads that sleep until a world calls them |
 
-The caller does what hangs on joints, or else the largest lane, then all lanes that no helper has begun, and waits for those under way. Who
+The caller does the largest lane, then all that no helper has begun, and waits for those under way. Who
 touched is told in the order of a step on one thread, whoever worked it out.
 
 The solver at a game's pace, a step in 16 ms, heaps of 20; medians in milliseconds:
@@ -89,6 +90,8 @@ The solver at a game's pace, a step in 16 ms, heaps of 20; medians in millisecon
 Eight threads give 0.75 ms in place of 0.82 there: so 4 are asked for at most. One, three or six lanes for each thread are alike there, so slow
 cores hold nobody up. Below some 150 bodies in heaps nothing is shared.
 
+RAGDOLLS
+
 What keeps it at 1.8 times: a quarter of the solver is still done by the caller alone, before and after the loops. It finds the groups, makes
 the rows and writes back what they did (step 3). With that quarter four threads can give 2.2 at most.
 
@@ -98,8 +101,8 @@ the rows and writes back what they did (step 3). With that quarter four threads 
 ## Steps
 
 1. **The solver's loops, by groups** (built). Rows, points, pushes and the bodies' speeds go into lanes, whole groups each, as even as they come; `#accelerate`,
-   `#warm`, `#solve` and `#move` run there. A group with joints stays on the caller's lane. Gives heaps up to 1.6 with 4 threads.
-2. **Joints in lanes,** also the exact ones, whose trees never leave a group. Gives ragdolls up to 2.6. This is what people in a game are.
+   `#warm`, `#solve` and `#move` run there. Gives heaps up to 1.6 with 4 threads.
+2. **Joints in lanes** (built), also the exact ones, whose trees never leave a group. Gives ragdolls up to 2.6. This is what people in a game are.
 3. **Rows made and written back in the lanes.** The bodies' numbers they read would have to be shared: only if 1 and 2 show that it is worth it.
 4. **Where pairs touch:** each lane finds with a `Collide` of its own, from one shared table of shapes; the contacts take what was found in today's
    order, as that decides about waking and events. The only step that helps one large heap.
