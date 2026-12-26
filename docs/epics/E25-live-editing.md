@@ -157,6 +157,48 @@ line in the code; the caret in the code chooses in the app. 4. The preview's tab
 Each is a plugin with no other way in than any plugin has. What the interface lacks for them, by reading: a panel that follows the
 caret, a mark in the text with a colour or a number to drag, and a tab that shows no file.
 
+## Step 2, the panel with values: its contract, before the code
+
+**What it is.** A panel at the right that shows the values of the tag at the caret: numbers to drag, colours with the kit's field, switches,
+words to choose from. What is changed there is changed in the open document, and seen in the running app.
+
+**Three pieces, each of use by itself**
+
+| | What | What one can try |
+|---|---|---|
+| 2a | The panel and the document, with no app | The caret in a tag shows its values; a number dragged in the panel changes in the code, and the other way round |
+| 2b | The connection, and the part in the app's development runtime | Nothing by itself: two ends in one test |
+| 2c | The editor starts the app, and values go there | All of it: a value dragged is seen in the app's window |
+
+**2a, how it uses what there is.** Nothing new is asked of the interface of extensions:
+
+- An extension for Velt in each editor: `follow` tells that the caret or the text is elsewhere, `chosen` where. It reads the file with
+  `scan` of `packages/tune` when the text rests, not at each letter; until then the places move along with the text. The plugin's panel shows
+  what the extension of the editor in front says.
+- A value is held by `grip` as long as it is dragged or its field is open: one step for undo, Escape gives the old letters back.
+- A text that `scan` isn't sure of: the values last read stay, pale and not to be changed, and a line says why.
+- A value that can't be shown before a save ("The value stands", above) is shown with "seen when saved". In 2a no app runs, so nothing is said of it.
+- By the keyboard: every field is reached by Tab, numbers go by the arrows, and a reader hears the value's name, its value and its tag.
+
+**The measure: how soon a changed value is answered.** It is written first, before the panel looks good, and each piece has its figures in
+its pull request. 300 moves of the pointer, one for each picture at 60 a second, release build, twice; best, median, 95 % and worst.
+
+| | From | To | The goal |
+|---|---|---|---|
+| M1 | The pointer's move | The editor's own picture that has the new letters and the new value in the panel | The next picture, in every move: 300 of 300 |
+| M2 | The pointer's move | The first picture of the app that has the value | The first picture that the app begins after the value came, in 300 of 300; within 33.3 ms always, 16 to 17 ms in the median |
+| M3 | The pointer's move, the app standing still before | The same | Drawn at once: 7.5 ms in the median |
+
+- "Within one picture" is counted in pictures, not only in ms: each picture says which move's value it has, and a move whose value isn't in
+  the next one counts as a miss. A value that a newer one replaced before the picture is none.
+- M1 is a test, too, that runs each time: move, draw one picture, and the letters and the panel have it. It can fail: an answer that comes by
+  way of "when the text rests" is a miss at once.
+- M1 and M2 are taken also with a file of 10,000 lines, and while its colours are still being read: that is one of the three things that were left to measure.
+- What it doesn't count: the time that the screen takes to show a picture. Two programs draw at beats of their own, so between the editor's picture and the
+  app's up to one more beat may lie. Nobody promises that both change in the same instant.
+
+**Not in step 2:** choosing in the app by a press (step 3), the tab (4), a file saved by itself, putting in a new value or a component.
+
 ## Risks
 
 - The marks that say which tag is which come from a copy of the sources today (`scripts/tune.sh`). For any app the compiler has to
