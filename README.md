@@ -2,6 +2,15 @@
 
 Pictures of `apps/valley` as it grows. All of it is made by code: no model, no image and no sound from elsewhere.
 
+## 5. Water
+
+The stream was dry in places; now it runs from its spring to the pool, over a bed one sees where it is shallow, and breaks at stones. The way is trodden. The last picture is what the window shows while the valley is made: the sun goes over the hills as the work goes on.
+
+![Down the stream](valley/5-stream.jpg)
+![Up the stream](valley/5-upstream.jpg)
+![After 180 metres](valley/5-walk-180.jpg)
+![The curtain](valley/5-curtain.jpg)
+
 ## 4. Ground, ferns and rocks
 
 Old leaves, grey earth and needles below the spruces; ferns in groups beside the way; rocks broken in uneven beds, with stones at their feet; spruces that are green in the shade.
