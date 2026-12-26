@@ -51,7 +51,9 @@ Each by itself. The first two need no figure: a pipeline that is made while the 
 2. **Built.** `readyMips` makes the shader of `generateMips` for a format beside the thread; reading a glTF file waits for it before its first image, and the city before it paints its own.
 3. **Dropped.** `prepare` could put the shaders' texts together with a turn between, and send what is seen in pieces, by the measure that images have (`turnFor`). But all 25 MB with everything else of the processor's part take 22 ms on
    the Mac, and while the shaders are made the curtain stands no longer than from one of its beats to the next.
-4. **Built.** `gpuDone`, beside `waitForGpu`: resolves when the card has done all that it was given, and leaves the thread to others. `raise` uses it, so the curtain is drawn meanwhile.
+4. **Built.** `gpuDone`, beside `waitForGpu`: resolves when the card has done all that it was given, and leaves the thread to others. It asks the card and sends nothing for that: on Linux's software card a second submit keeps
+   the thread until the work before it is done. `raise` uses it, so the curtain is drawn meanwhile. A card that is lost behind the curtain no longer ends the app: all begins anew, three times at most. (If the driver can't give a
+   new one yet, `reopenGpu` throws, and that does end it.)
 
 The first picture stays the same to the last bit, and who doesn't call `prepare` sees nothing of it. The tests count without a card what is told between two turns: no pipeline, and no more bytes than a piece has.
 

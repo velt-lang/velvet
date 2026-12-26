@@ -16,48 +16,81 @@ import {
   reopenGpu,
   Texture,
   TextureUse,
+  waitForGpu,
 } from "../src/lib";
 
 const COUNTS = `
 @group(0) @binding(0) var<storage, read_write> all: array<u32>;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
   var x = id.x;
-  for (var i = 0u; i < 2000u; i++) { x = x * 1664525u + 1013904223u; }
+  for (var i = 0u; i < 40000u; i++) { x = x * 1664525u + 1013904223u; }
   all[id.x] = x | 1u;
 }`;
+
+/** Records work that takes a software card some hundred milliseconds, into `all`. */
+function work(all: Buffer): void {
+  const p = Pipeline.compute(COUNTS, "main", "counts");
+  const pass = new ComputePass("counts");
+  pass.run(p, [p.bind(0, [all])], 1024);
+  pass.end();
+}
 
 describe("gpuDone", () => {
   it("comes back when all is done, and lets others have the thread meanwhile", async () => {
     const all = new Buffer(65536 * 4, BufferUse.Storage | BufferUse.Read);
-    const p = Pipeline.compute(COUNTS, "main", "counts");
-    const pass = new ComputePass("counts");
-    pass.run(p, [p.bind(0, [all])], 1024);
-    pass.end();
+    waitForGpu();
+    const from = performance.now();
+    work(all);
+    waitForGpu();
+    const long = performance.now() - from;
+    work(all);
+    // Asked for before: when all is done this is there, but for a moment until it is heard.
+    let there = false;
+    const read = all.readU32Async(65536).then((x) => {
+      there = x.every((n) => (n & 1) === 1);
+    });
     let turns = 0;
     const beat = setInterval(
       () => {
         turns += 1;
       },
-      0,
+      1,
     );
     await gpuDone();
     clearInterval(beat);
-    expect(turns > 0).toBe(true);
-    // (It was recorded only: it submitted that.)
-    expect((await all.readU32Async(65536)).every((x) => (x & 1) === 1)).toBe(true);
+    const done = performance.now();
+    while (!there && performance.now() - done < 20000.0) {
+      await sleep(1);
+    }
+    const late = performance.now() - done;
+    await read;
+    expect(there).toBe(true);
+    expect(late < Math.max(long / 4.0, 20.0) ? "" : `${late} ms late of ${long}`).toBe("");
+    // (A quick card is through before anybody else has a turn.)
+    expect(turns >= (long > 100.0 ? 5 : 0) ? "" : `${turns} turns in ${long} ms`).toBe("");
     all.dispose();
   });
 
-  it("says that the GPU went away", async () => {
-    loseGpuForTest();
-    let said = "";
-    try {
-      await gpuDone();
-    } catch (e) {
-      said = e instanceof DeviceLostError ? "lost" : `${e}`;
+  it("says that the GPU went away, before it or while it waits", async () => {
+    for (const when of ["before", "meanwhile"]) {
+      if (when === "before") {
+        loseGpuForTest();
+      } else {
+        work(new Buffer(65536 * 4, BufferUse.Storage));
+      }
+      const waits = gpuDone();
+      if (when === "meanwhile") {
+        loseGpuForTest();
+      }
+      let said = "";
+      try {
+        await waits;
+      } catch (e) {
+        said = e instanceof DeviceLostError ? "lost" : `${e}`;
+      }
+      reopenGpu();
+      expect(`${when}: ${said}`).toBe(`${when}: lost`);
     }
-    reopenGpu();
-    expect(said).toBe("lost");
     await gpuDone();
   });
 });

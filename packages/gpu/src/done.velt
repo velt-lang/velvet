@@ -1,8 +1,15 @@
 // gpu (internal): `gpuDone`, waits for the GPU without keeping the thread.
 
-import { Buffer } from "./buffer";
-import { hasGpu, openGpu, submit } from "./device";
-import { BufferUse } from "./types";
+import * as c from "./native";
+import {
+  DeviceLostError,
+  failure,
+  gpuGeneration,
+  hasGpu,
+  lastError,
+  openGpu,
+  submit,
+} from "./device";
 
 /**
  * Submits, and resolves when the GPU has done everything that it was given until now; the thread does other things meanwhile, and at
@@ -16,13 +23,30 @@ export async function gpuDone(): Promise<void> {
     await sleep(0);
     return;
   }
-  // What is read back comes after all that was sent before it.
-  const last = new Buffer(4, BufferUse.Storage | BufferUse.Read, "done");
+  const device = gpuGeneration();
+  // SAFETY: C looks for an open pass and for the device itself.
+  const asked = unsafe { c.vgpu_idle_new() };
+  if (asked === null) {
+    throw failure("cannot wait");
+  }
   try {
-    const read = last.readU32Async(1);
-    await sleep(0);
-    const _ = await read;
+    while (true) {
+      // SAFETY: made above, and freed only below (so there).
+      const state = unsafe { c.vgpu_idle_done(asked) };
+      if (state < 0) {
+        const why = `gpu: cannot wait: ${lastError()}`;
+        throw device !== gpuGeneration() ? new DeviceLostError(why) : failure("cannot wait");
+      }
+      // (It may be done at once. Else nothing tells us: wgpu calls back only when it is asked.)
+      await sleep(state > 0 ? 0 : 1);
+      if (state > 0) {
+        return;
+      }
+    }
   } finally {
-    last.dispose();
+    // SAFETY: as above.
+    unsafe {
+      c.vgpu_idle_free(asked);
+    }
   }
 }

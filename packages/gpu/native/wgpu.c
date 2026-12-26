@@ -1624,6 +1624,34 @@ static void idle_now(void) {
   }
   if (*idle) free(idle); // else wgpu may still write to it
 }
+struct vgpu_idle {
+  int32_t generation, asked;
+  int *idle;
+};
+vgpu_idle *vgpu_idle_new(void) {
+  if (in_pass() || vgpu_submit() || taken()) return NULL;
+  // Written, but not sent with any commands. (No submit without need: some drivers keep the thread in one until the one before is done.)
+  if (unsent_bytes) w.QueueSubmit(queue, 0, NULL), unsent_bytes = 0;
+  vgpu_idle *i = calloc(1, sizeof *i);
+  i->generation = generation;
+  i->idle = idle_later();
+  return i;
+}
+int32_t vgpu_idle_done(vgpu_idle *i) {
+  if (taken() || i->generation != generation) {
+    say_lost();
+    return -1;
+  }
+  if (!*i->idle) {
+    impatient(++i->asked);
+    w.DevicePoll(device, 0, NULL);
+  }
+  return *i->idle;
+}
+void vgpu_idle_free(vgpu_idle *i) {
+  if (*i->idle) free(i->idle); // else wgpu may still write to it
+  free(i);
+}
 int32_t vgpu_wait(void) {
   if (in_pass()) return 2;
   vgpu_submit();
