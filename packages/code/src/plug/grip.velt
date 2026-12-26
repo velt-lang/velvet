@@ -1,0 +1,150 @@
+// code: `Grip`, letters of a text that are held, to put others there again and again: a number that is dragged, a colour in its field.
+
+import { Session } from "../edit/session";
+import { CodeDocument } from "../text/document";
+
+/**
+ * **End it**, by `done` or `leave`: from the first `put` until then all that extensions change is one step for undo, so that what others
+ * make of these letters goes back with them. (Put back as they were they leave no step, and nothing of what others made meanwhile.)
+ */
+export type Grip = {
+  /** Other letters, at once. False: somebody else changed them meanwhile, nobody may write there, or it is over. */
+  readonly put: (text: string) => bool;
+  /** They stay as they are now: one step for undo, however often others were put there. */
+  readonly done: () => void;
+  /** They are again what they were before. */
+  readonly leave: () => void;
+};
+
+/** (Internal.) One that is held by extension `id`. */
+export class Held {
+  readonly #id: string;
+  readonly #session: Session;
+  /** (By itself, as the compiler refuses `session.document.authors.as(…, () => session…)`.) */
+  readonly #document: CodeDocument;
+  /** For the keys: it is held only while letters are put there, as nobody says when that is over. */
+  readonly #brief: bool;
+  readonly #stop: () => void;
+  from: i64;
+  to: i64;
+  readonly #before: string;
+  /** So many steps there were before the first others were put there; -1: none were. */
+  #steps: i64 = -1;
+  /** The text's `state` after the last ones. */
+  #state: i64 = -1;
+  #own: bool = false;
+  #over: bool = false;
+
+  constructor(id: string, session: Session, from: i64, to: i64, brief: bool = false) {
+    [this.#id, this.#session, this.#brief] = [id, session, brief];
+    const { document } = session;
+    this.#document = document;
+    [this.from, this.to] = [document.within(from), document.within(to)];
+    this.#before = document.slice(this.from, this.to);
+    this.#stop = document.onChange(({ deltas }) => {
+      for (const d of deltas.toReversed()) {
+        // (By the letters as the document has them: it makes one newline of "\r\n".)
+        const by = (d.text.length as i64) - (d.to - d.from);
+        if (this.#own && d.from === this.from && d.to === this.to) {
+          this.to += by;
+        } else if (d.to <= this.from && !(d.from === this.from && this.from === this.to)) {
+          [this.from, this.to] = [this.from + by, this.to + by];
+        } else if (d.from < this.to || d.from === this.from) {
+          this.#close();
+        }
+      }
+    });
+  }
+
+  /** Others are being put there just now. */
+  get puts(): bool {
+    return this.#own;
+  }
+
+  get over(): bool {
+    return this.#over;
+  }
+
+  put(text: string): bool {
+    const [session, document] = [this.#session, this.#document];
+    if (this.#over || session.readOnly) {
+      return false;
+    }
+    const { from, to } = this;
+    if (document.slice(from, to) === text) {
+      return true;
+    }
+    if (this.#steps < 0) {
+      this.#steps = document.steps;
+      if (!this.#brief) {
+        document.hold();
+      }
+    }
+    const more = this.#state === document.state;
+    this.#own = true;
+    try {
+      return document.authors.as(this.#id, () => session.replace(from, to, text, more), false);
+    } finally {
+      this.#own = false;
+      this.#state = document.state;
+    }
+  }
+
+  /** All that was put is one step, with what other extensions made of it. */
+  get #whole(): bool {
+    return this.#document.steps === this.#steps + 1;
+  }
+
+  done(): void {
+    if (this.#brief) {
+      // (Nobody ended it, so that is when something else begins: an undo would bring the carets back to where they were.)
+      this.#close();
+      return;
+    }
+    if (
+      this.#steps >= 0 && this.#whole && this.#document.slice(this.from, this.to) === this.#before
+    ) {
+      // (There and back again: no step is left that changes nothing.)
+      this.leave();
+    } else {
+      this.#close();
+    }
+  }
+
+  #close(): void {
+    if (this.#over) {
+      return;
+    }
+    this.#over = true;
+    this.#stop();
+    if (this.#steps >= 0 && !this.#brief) {
+      this.#document.release();
+    }
+    this.#document.seal();
+  }
+
+  /** (The user takes it back, so all extensions hear of that, also the one that holds it.) */
+  leave(): void {
+    if (this.#over || this.#steps < 0) {
+      this.#close();
+      return;
+    }
+    const session = this.#session;
+    this.#own = true;
+    try {
+      if (this.#whole) {
+        const _ = session.undo();
+      } else {
+        const _ = session.replace(this.from, this.to, this.#before, false);
+      }
+    } finally {
+      this.#own = false;
+      this.#close();
+    }
+  }
+
+  /** What an extension is given of it. */
+  get grip(): Grip {
+    return { put: (text) => this.put(text), done: () => this.done(), leave: () => this.leave() };
+  }
+}
