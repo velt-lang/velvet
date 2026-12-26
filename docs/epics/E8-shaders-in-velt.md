@@ -33,6 +33,8 @@ Our own shaders, instructions a pixel, and with the moves:
 | The flag | 1,119 | 1,119 | 2,052 | 2,080 |
 | The wet stage, with the engine's own light | 3,122 | 3,121 | 5,592 | 5,706 |
 | All light on a surface (a trial): sky, up to 26 lamps, shadows | 1,073 | 1,046 | 1,862 | 1,777 |
+| The finish of 4 samples, with bloom | 317 | 317 | 501 | 464 |
+| The sky with its sun | 70 | 69 | 139 | 136 |
 
 **What is called many times in a pixel gets values, not a struct.** A function takes a struct apart anew at each call. The soft
 shadow looks at its map 45 times a pixel: with what it needs in structs all light had 243 moves more than with parameters. A
@@ -84,7 +86,7 @@ last two columns are the instructions that the card is given (SPIR-V, calls take
 
 Pixels without a colour, results in two images, samples of depth and six faces in one pass were right to the last bit too. The
 processor gives nearly the same, but not for noise that is the fraction of a large number: neon's grain was 5 of 255 steps off.
-Not tried: the loop over the lamps, bloom, the finishing pass, bones, and any real card.
+Not tried then: the loop over the lamps, bloom, the finishing pass, bones, and any real card.
 
 ## What it costs
 
@@ -108,7 +110,9 @@ over arrays of numbers. The trials did this by hand.
 
 **1. What is made once, or once a picture** (about 380 lines): the sky's images, bloom, resolving, enlarging and the finishing
 pass. Few kinds, each a pass of its own, easy to compare and to take back. *Done when* no picture changes and the three cards
-are measured.
+are measured. All of it is written: `src/sampling.velt`, `spreading.velt`, `enlarging.velt` and `finishing.velt`. A function can't
+read a picture with several samples, nor ask `fwidth`: the entries of `finishing.velt` are a few lines of WGSL that do, and hand
+the numbers over. `bench/finishing.velt` holds it against the text, pair by pair, on a real card.
 
 **2. Own shaders and effects for apps.** `new Shader({ surface })` takes a function as well as text; text stays. The engine's
 own surface needs no change for it. *Done when* the sea and the flags of our tests exist both ways with the same picture, and
