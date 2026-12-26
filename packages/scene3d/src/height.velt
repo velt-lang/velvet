@@ -27,6 +27,11 @@ const LEAST_STEPS: i64 = 4;
 const HALVINGS: i64 = 3;
 /** The way is so many pixels long at most, of the size of the image that is read. */
 const LONGEST: i64 = 32;
+/** Steps of the way to a light, and from which part of the depth on what stands in it takes all of the light. */
+const LIGHT_STEPS: i64 = 8;
+const SOFT: f64 = 0.06;
+/** What is no higher than this isn't in it: the image has only 256 heights, and a place is found as nearly. */
+const ROUGH: f64 = 0.01;
 
 const SEARCH = `
 // (All of it begins with deep_, as an app's own shader may have any other name.)
@@ -38,6 +43,14 @@ var<private> deep_u: vec3f;
 var<private> deep_v: vec3f;
 var<private> deep_most: f32;  // how many pixels of the image the longest way across this one is
 var<private> deep_side: f32;  // -1: seen from behind, where a hill is a hollow
+// What was found, for the lights: its place in the image, how far it is under the surface as a part of all the depth (-1: not
+// looked up yet), how far aside of the surface's own place it is seen, and the image's size that was read. And all the depth
+// in metres, as far as shadows in it can be seen: 0 far off, but not where it is seen straight on and moves nothing.
+var<private> deep_place: vec2f;
+var<private> deep_low: f32;
+var<private> deep_aside: vec3f;
+var<private> deep_level: f32;
+var<private> deep_all: f32;
 fn deep_height(uv: vec2f, level: f32) -> f32 {
   let h = textureSampleLevel(normal_map, again, uv, level).a;
   return select(1.0 - h, h, deep_side > 0.0);
@@ -66,6 +79,8 @@ fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
   let pixel = sqrt(max(abs(area) * max(nov, 0.0), 1e-20));
   let seen = m.spare_x * length(aside) / pixel;
   let deep = m.spare_x * smoothstep(1.0, 2.5, seen);
+  deep_all = m.spare_x * smoothstep(1.0, 2.5, m.spare_x / pixel);
+  deep_place = in.uv;
   // At a flat angle the way gets no longer than at 6 degrees.
   let way = aside * (deep / max(nov, 0.1));
   let go = vec2f(dot(deep_u, way), dot(deep_v, way));
@@ -82,7 +97,9 @@ fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
   let whole = length(go * size);
   // (A whole one: between two each read would be two.)
   let level = round(log2(max(max(max(least, deep_most * 0.125), 1.0), whole / ${LONGEST}.0)));
+  deep_level = select(0.0, level, whole < 1e9);
   if (!(deep > 0.0 && whole > 0.0 && whole < 1e9)) {
+    deep_low = -1.0;
     return in.uv;
   }
   // (And no more than two for each pixel of the picture: more can't be seen.)
@@ -114,11 +131,49 @@ fn deep_uv(m: Material, in: V, v: vec3f, n: vec3f, side: f32) -> vec2f {
           above = there;
         }
       }
-      return in.uv + go * (high - (high - low) * under / min(under - above, -1e-6));
+      return deep_found(in.uv, go, way, high - (high - low) * under / min(under - above, -1e-6));
     }
     before = over;
   }
-  return in.uv + go;
+  return deep_found(in.uv, go, way, 1.0);
+}
+fn deep_found(uv: vec2f, go: vec2f, way: vec3f, at: f32) -> vec2f {
+  deep_place = uv + go * at;
+  deep_low = at;
+  deep_aside = way * at;
+  return deep_place;
+}
+// The way a light takes from the surface to the place that was found, along the surface: \`to\` is the way to the light.
+fn deep_slant(n: vec3f, to: vec3f) -> vec3f {
+  if (deep_low < 0.0) {
+    deep_low = 1.0 - deep_height(deep_place, deep_level);
+  }
+  let nol = dot(n, to);
+  return (to - n * nol) * (deep_all * deep_low / max(nol, 0.1));
+}
+// Where a light gets in through the surface to what was found: there the maps of shadows know what is before it. In the
+// crack itself all would lie in the shadow of the shape's own surface.
+fn deep_in(at: vec3f, n: vec3f, to: vec3f) -> vec3f {
+  return at + deep_aside + deep_slant(n, to);
+}
+// How much of a light comes through the image's own hills to what was found.
+fn deep_open(n: vec3f, to: vec3f) -> f32 {
+  if (deep_all <= 0.0 || dot(n, to) <= 0.0) {
+    return 1.0;
+  }
+  let way = deep_slant(n, to);
+  if (deep_low <= 0.0) {
+    return 1.0;
+  }
+  let go = vec2f(dot(deep_u, way), dot(deep_v, way));
+  var most = 0.0;
+  for (var i = 0; i < ${LIGHT_STEPS}; i++) {
+    let part = (f32(i) + 0.5) / ${LIGHT_STEPS}.0;
+    // How far the hill there is over the line: what is near has to be less high to take as much.
+    let over = deep_height(deep_place + go * part, deep_level) - (1.0 - deep_low * (1.0 - part)) - ${ROUGH};
+    most = max(most, over / part);
+  }
+  return 1.0 - clamp(most / ${SOFT}, 0.0, 1.0);
 }
 // The way up that the heights make, for a material without an image of bumps.
 fn deep_slope(m: Material, n: vec3f, bumped: vec3f, uv: vec2f) -> vec3f {
@@ -144,6 +199,15 @@ export function sunken(shader: string): string {
     .replaceAll(", again, in.uv)", ", again, in.uv, deep_right, deep_down)")
     .replace("let dx = dpdx(in.uv);", "let dx = deep_right;")
     .replace("let dy = dpdy(in.uv);", "let dy = deep_down;")
+    .replaceAll("sun_reaches(at, n)", "sun_reaches(deep_in(at, n, to), n) * deep_open(n, to)")
+    .replaceAll(
+      "spot_reaches(u32(light.shadow), at, n, to)",
+      "spot_reaches(u32(light.shadow), deep_in(at, n, to), n, to) * deep_open(n, to)",
+    )
+    .replace(
+      "spot_reaches(u32(shadow), at, n, to)",
+      "spot_reaches(u32(shadow), deep_in(at, n, to), n, to) * deep_open(n, to)",
+    )
     .replace("fn fs(in: V,", "fn fs(given: V,")
     .replace(
       "let m = materials[in.material];",
