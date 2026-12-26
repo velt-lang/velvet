@@ -4,7 +4,7 @@
 import { utf8Encode } from "velt/encoding";
 import { describe, expect, it } from "velt/test";
 import { Vec3 } from "velvet-math";
-import { Book } from "../src/book";
+import { Book, BOOK_LIMITS, BookLimits } from "../src/book";
 import { FollowedPlan, followPlan } from "../src/follow";
 import { openShipped } from "../src/shipped";
 import { Lying } from "../src/things";
@@ -25,23 +25,83 @@ const textOf = (
   lines: readonly string[],
 ): string => `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
 
+const PLAIN = ["door", "gate", "lamp", "bush", "bush", "reed", "reed", "post", "isle"];
+
+/** With models that come late or not at all, land that stands once for all cells, and what is sown on a thing. */
+const WILD = PLAIN.concat(["sign", "sign", "sign", "moor", "sow"]);
+
 /** One of the level: near one of the two places, or on one before it. */
-function line(chance: Chance, i: i64): string {
-  const kind = chance.of(["door", "gate", "lamp", "bush", "bush", "reed", "reed", "post", "isle"]);
+function line(chance: Chance, i: i64, before: readonly string[], wild: bool): string {
+  // (Nothing hangs on a line that sows.)
+  const parent = (): string => {
+    const on = chance.index(i);
+    return before[on].includes('"sow"') ? "" : `, "in": "t${on}"`;
+  };
+  const name = chance.of(wild ? WILD : PLAIN);
+  if (name === "sow") {
+    const on = i > 0 ? parent() : "";
+    return `{ "id": "t${i}", "kind": "sow", "area": [[0, 0], [6, 0], [6, 6], [0, 6]], "each": 9, "seed": ${i}, "of": { "bush": 1 }${on} }`;
+  }
+  const kind = name === "moor" ? "isle" : name;
   const words = [`"id": "t${i}"`, `"kind": "${kind}"`, `"hits": ${chance.index(5)}`];
   const hangs = kind !== "isle" && i > 0 && chance.index(3) === 0;
   const near = (): string => `[${chance.index(5) - 2}, 1, ${chance.index(5) - 2}]`;
   if (hangs) {
-    words.push(`"in": "t${chance.index(i)}"`, `"at": ${near()}`);
+    words.push(`"at": ${near()}${parent()}`);
   } else {
     const x = chance.index(2) * 500 + chance.index(30) - 15;
     words.push(`"at": [${x}, 0, ${chance.index(30) - 15}]`);
     words.push(kind === "isle" ? '"land": true' : '"stands": true');
   }
+  if (kind === "sign") {
+    words.push(`"m": "${chance.of(["a", "b", "c", "d"])}"`);
+  }
   if (chance.index(3) === 0) {
     words.push(`"turn": ${chance.index(8) * 45}`);
   }
-  return `{ ${words.join(", ")} }`;
+  const text = `{ ${words.join(", ")} }`;
+  return name === "moor" ? text.replace('"isle"', '"bush"') : text;
+}
+
+/** What things need: it comes when the walk says so, or fails, and is counted. */
+class Store {
+  readonly used: Map<string, i64> = new Map();
+  #coming: [string, (ok: bool) => void][] = [];
+
+  need(name: string): Promise<void> {
+    return new Promise((done, fail) => {
+      this.#coming.push([
+        name,
+        (ok) => {
+          if (ok) {
+            this.used.set(name, (this.used.get(name) ?? 0) + 1);
+            done();
+          } else {
+            fail(new Error(`${name} isn't there`));
+          }
+        },
+      ]);
+    });
+  }
+
+  leave(name: string): void {
+    this.used.set(name, (this.used.get(name) ?? 0) - 1);
+  }
+
+  /** All that is on its way is there, or some of it fails. */
+  come(ok: (name: string) => bool): void {
+    const all = this.#coming;
+    this.#coming = [];
+    all.forEach(([name, done]) => done(ok(name)));
+  }
+
+  /** What is still used, or was given back too often. */
+  get left(): string {
+    return [...this.used]
+      .filter(([_, n]) => n !== 0)
+      .map(([name, n]) => `${name} ${n}`)
+      .join();
+  }
 }
 
 /** Another text: a line less, another value or another kind. */
@@ -56,7 +116,7 @@ function edited(lines: readonly string[], chance: Chance): string[] {
     if (what === 0 && !hung && lines.length > 5) {
       return [];
     }
-    return what === 1 && !l.includes("isle")
+    return what === 1 && !l.includes('"land"') && !l.includes('"sow"')
       ? [l.replace(/"kind": "[a-z]+"/, `"kind": "${chance.of(["door", "bush", "reed"])}"`)]
       : [l.replace(/"hits": \d+/, `"hits": ${chance.index(9)}`)];
   });
@@ -70,17 +130,20 @@ async function open(
   lines: readonly string[],
   form: Form,
   book: Book,
+  store: Store,
 ): Promise<[WorldLevel<Town>, FollowedPlan<Town> | null]> {
+  const need = (name: string): Promise<void> => store.need(name);
+  const leave = (name: string): void => store.leave(name);
   if (form === "followed") {
     const plan = await followPlan<Town>("l", {
       kinds: KINDS,
       read: async (_, _most) => utf8Encode(textOf(lines)),
     });
-    return [plan.world(town, { ground, book, cell: 16.0 }), plan];
+    return [plan.world(town, { ground, book, cell: 16.0, need, leave }), plan];
   }
   const plan = await planOf(lines);
   if (form === "text") {
-    return [plan.world(town, { ground, book, cell: 16.0 }), null];
+    return [plan.world(town, { ground, book, cell: 16.0, need, leave }), null];
   }
   const { head, cells } = plan.ship(new Town(), { ground, cell: 16.0 });
   const level = await openShipped<Town>("l", {
@@ -88,15 +151,19 @@ async function open(
     game: town,
     book,
     ground,
+    need,
+    leave,
     read: async (_, part) => part == null ? head : cells.slice(part.at, part.at + part.length),
   });
   return [level, null];
 }
 
 /** Until all is there or gone. */
-async function settle(level: WorldLevel<Town>, eye: Eye): Promise<void> {
+async function settle(level: WorldLevel<Town>, eye: Eye, store: Store): Promise<void> {
   const start = performance.now();
+  level.retry();
   do {
+    store.come((_) => true);
     level.around(eye, 100.0, ALL);
     await new Promise<void>((done) => {
       setTimeout(async () => done(), 0);
@@ -155,25 +222,37 @@ function act(
   }
 }
 
-async function walk(seed: i64, form: Form): Promise<string> {
+async function walk(seed: i64, form: Form, wild: bool = false): Promise<string> {
   const chance = new Chance(seed);
   const count = 6 + chance.index(20);
   let lines: string[] = [];
   for (let i: i64 = 0; i < count; i++) {
-    lines.push(line(chance, i));
+    lines.push(line(chance, i, lines, wild));
   }
   const post = (l: string): bool => l.includes('"post"');
   const posts = new Set<string>(lines.flatMap((l, i) => post(l) ? [`t${i}`] : []));
   const town = new Town();
-  const [level, plan] = await open(town, lines, form, new Book({ kinds: KINDS }));
+  const [store, others] = [new Store(), new Store()];
+  // (Sometimes few cells may be there for what is carried, and sometimes something was gone that is another thing by now.)
+  const limits: BookLimits = { ...BOOK_LIMITS, carried: wild && chance.index(4) === 0 ? 3 : 1000 };
+  const old =
+    wild ? `"t${chance.index(count)}": { "of": "gate", "gone": true, "set": { "hits": 7 } }` : "";
+  const first = Book.from(`{ "book": 1, "things": { ${old} } }`, { kinds: KINDS, limits });
+  let [level, plan] = await open(town, lines, form, first, store);
   let eye = PLACES[0];
-  await settle(level, eye);
+  await settle(level, eye, store);
   const did: string[] = [];
   for (let step: i64 = 0; step < 14; step++) {
     for (let n = chance.index(4); n >= 0; n--) {
       did.push(act(level, town, count, chance, posts));
       for (let k = chance.index(6); k > 0; k--) {
         level.around(eye, 100.0, SLICE);
+      }
+      if (wild && chance.index(3) === 0) {
+        store.come((name) => name !== "a");
+        await new Promise<void>((done) => {
+          setTimeout(async () => done(), 0);
+        });
       }
     }
     if (chance.index(3) === 0) {
@@ -186,13 +265,31 @@ async function walk(seed: i64, form: Form): Promise<string> {
       const _ = level.step();
       did.push("edit");
     }
+    if (wild && plan == null && chance.index(4) === 0) {
+      // A game that goes on with a better level.
+      lines = edited(lines, chance);
+      level.keep();
+      const saved = level.book.text;
+      level.dispose();
+      const _ = town.there.size === 0 || town.faults.push("something is left");
+      const now = await open(town, lines, form, Book.from(saved, { kinds: KINDS, limits }), store);
+      level = now[0];
+      did.push("better");
+    }
     if (chance.index(2) === 0) {
-      await settle(level, eye);
+      await settle(level, eye, store);
       level.keep();
       const again = new Town();
-      const book = Book.from(level.book.text, { kinds: KINDS });
-      const [other] = await open(again, lines, form === "followed" ? "text" : form, book);
-      await settle(other, eye);
+      const book = Book.from(level.book.text, { kinds: KINDS, limits });
+      const [other] = await open(again, lines, form === "followed" ? "text" : form, book, others);
+      await settle(other, eye, others);
+      if (
+        [level, other].some((l) => l.wrong.some((w) => w.says.includes("the others stand nowhere")))
+      ) {
+        // (Which have no room hangs on who came first.)
+        other.dispose();
+        continue;
+      }
       const [here, there] = [town.places, again.places];
       other.dispose();
       if (here !== there || town.faults.length + again.faults.length > 0 || level.busy) {
@@ -205,9 +302,13 @@ async function walk(seed: i64, form: Form): Promise<string> {
     }
   }
   level.dispose();
-  return town.there.size === 0 && town.faults.length === 0
-    ? ""
-    : `${form} ${seed}: ${town.faults.join()}`;
+  store.come((_) => true);
+  others.come((_) => true);
+  await new Promise<void>((done) => {
+    setTimeout(async () => done(), 0);
+  });
+  const left = `${town.faults.join()}${town.there.size === 0 ? "" : "some stand"}${store.left}${others.left}`;
+  return left === "" ? "" : `${form} ${seed}: ${left} ${did.join("; ")}`;
 }
 
 /** Walks in which something happened that hardly ever does: each has shown a fault once, in one of the forms. */
@@ -249,6 +350,9 @@ describe("things that are carried by chance", () => {
     it(`stand as in a level made anew: ${form}`, async () => {
       for (let seed: i64 = 0; seed < 60; seed++) {
         expect(await walk(seed, form)).toBe("");
+      }
+      for (let seed: i64 = 0; seed < 60; seed++) {
+        expect(await walk(seed, form, true)).toBe("");
       }
       for (const seed of RARE) {
         expect(await walk(seed, form)).toBe("");

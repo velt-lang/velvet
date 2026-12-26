@@ -407,10 +407,11 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
 
     - It keeps its name and all that it has. It goes in the next pictures: as it stands, without a gap, where its kind and those of all that
       hangs on it take a new place by `change`; else they go and come again. So a kind whose `change` can't take a place says false for one.
-    - `scale` that isn't said is what it was, `turn` none. With `stands` the height counts from the ground there; a shipped level needs the game's
+    - A `turn` or `scale` that isn't said is what it was, the same number by what it hangs on then. With `stands` the height counts from the ground there; a shipped level needs the game's
       `ground` for that, as its own things have their heights in the file.
     - **False, and told why,** for land, for what is sown or has something sown on it, for what is gone, for a place that is none, and for what
       would hang on itself. Of a shipped level only what is near is known: what lies far away can be carried when it was carried before.
+    - What hangs on a thing that is removed stands nowhere, keeps its entry, and is there again when that thing is given back.
     - Each that hangs on nothing that was carried is a cell of its own, with all that hangs on it, so it comes and goes as the level's cells
       do. What hangs on a thing of the level comes after that one's cell and goes before it.
     - A better level reaches it: its new values count for what was carried too, but not over what was changed since. In a shipped level that is so
