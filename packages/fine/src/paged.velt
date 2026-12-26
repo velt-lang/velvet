@@ -1,36 +1,44 @@
-// fine: a fine model for reading piece by piece: a table that is read whole, then pages of one size with the corners and triangles, in
-// the form that the card reads. It is made when an app is built, by the program that will read it: another version is refused.
+// fine: a fine model for reading piece by piece: a start with the coarsest pieces, which is enough to draw it from far away; a table of
+// all others; then pages of one size with their corners and triangles, in the form that the card reads. It is made when an app is
+// built, by the program that will read it: another version is refused.
 //
-//   64 bytes    MAGIC, the version, bytes of a corner, bytes of a page, then how many triangles the source has, groups, pieces,
-//               pages, how many of these have the coarsest pieces, and a sum of the table
-//   groups      20 bytes each: a ball, and how far what is made of it may be from the source
-//   pieces      40 bytes each: the ball around it; which group it goes into and which it was made from, 1 more, 0 for none; its
-//               page; there its first corner and its first triangle; how many corners and how many triangles
-//   sums        8 bytes for each page
-//   pages       from the next whole number of pages on
+//   the start   128 bytes: MAGIC, the version, bytes of a corner, bytes of a page; how many of the pieces are the coarsest, triangles
+//               of the source, groups, pieces, pages; how many corners and triangles the coarsest have together, and how far they are
+//               from the source; the box around all of the source and how far the farthest corner is from its middle; two sums, of
+//               the table and of the start
+//               the coarsest pieces, their corners, their triangles
+//   the table   groups, 20 bytes each: a ball, and how far what is made of it may be from the source
+//               the other pieces
+//               a sum of 8 bytes for each page
+//   the pages   from the next whole number of pages on
+//
+// A piece is 40 bytes: the ball around it; which group it goes into and which it was made from, 1 more, 0 for none; its page, and there
+// its first corner and its first triangle (in the start for the coarsest, whose page is 0); how many corners and how many triangles.
 //
 // All pieces that go into one group are a unit: finer than what was made of that group can only be shown when all of them are there.
-// The units lie one after another, the coarsest pieces first and then each group after those that its own results go into: so whoever
-// has the first n pages has a whole model. A unit may go on in the next page, a piece doesn't.
+// The units lie one after another, each after those that its group's results go into: so whoever has the start and the first n pages
+// has a whole model. A unit may go on in the next page, a piece doesn't.
 
 import { Ball } from "./ball";
+import { boundsOf } from "./bounds";
 import { CORNER, packCorners } from "./corner";
+import { MOST } from "./groups";
 import { FineModel, Piece } from "./model";
 import { put, putFloat, sumOf } from "./words";
 
 /** "velvpage". */
 export const MAGIC: u64 = 0x65676170766c6576;
 export const VERSION: i64 = 1;
-export const HEAD: i64 = 64;
+export const HEAD: i64 = 128;
+/** Where in the head the sum of the table is, and the sum of the start, in which itself isn't. */
+export const [TABLE_SUM, START_SUM]: [i64, i64] = [104, 112];
 export const GROUP_BYTES: i64 = 20;
 export const PIECE_BYTES: i64 = 40;
 /** Two pages are a block of a pack (velvet-packs). */
 const PAGE: i64 = 1 << 17;
 
-/** Where the pages begin in a file with such a table. */
-export function pagesAt(groups: i64, pieces: i64, pages: i64, page: i64): i64 {
-  const end = HEAD + groups * GROUP_BYTES + pieces * PIECE_BYTES + pages * 8;
-  return (end + page - 1) / page * page;
+export function isPage(bytes: i64): bool {
+  return bytes >= 1 << 15 && bytes <= 1 << 22 && (bytes & (bytes - 1)) === 0;
 }
 
 /** The pieces' numbers in the order in which they lie, and how many of them go into nothing. */
@@ -45,55 +53,78 @@ function inOrder(pieces: readonly Piece[], groups: i64): { order: i64[]; tops: i
   const order = [...units[0]];
   // (A group's results go into groups with higher numbers.)
   for (let g = groups; g > 0; g--) {
+    if ((units[g].length as i64) > MOST) {
+      throw new RangeError(
+        `fine: ${units[g].length} pieces go into one group: there can be ${MOST}`,
+      );
+    }
     order.push(...units[g]);
   }
   return { order, tops: units[0].length as i64 };
 }
 
-/** One page after another, each filled from both ends: corners from its start, triangles from its end. */
+/** Appends the corners of `p` as the card reads them. */
+function putCorners(out: u32[], p: Piece, packed: readonly u32[]): void {
+  for (const c of p.corners) {
+    for (let k: i64 = 0; k < CORNER; k++) {
+      out.push(packed[(c as i64) * CORNER + k]);
+    }
+  }
+}
+
+/** Its triangles, three bytes in a number. */
+function putTriangles(out: u32[], p: Piece): void {
+  const t = p.triangles;
+  for (let i: i64 = 0; i < (t.length as i64); i += 3) {
+    out.push((t[i] as u32) | ((t[i + 1] as u32) << 8) | ((t[i + 2] as u32) << 16));
+  }
+}
+
+/** One page after another, each with corners from its start and triangles at its end. */
 class Pages {
   readonly all: u32[][] = [];
   readonly #numbers: i64;
-  #corners: i64 = 0;
-  #triangles: i64 = 0;
+  #corners: u32[] = [];
+  /** The last piece's first. */
+  #triangles: u32[] = [];
 
   constructor(page: i64) {
     this.#numbers = page / 4;
-    this.#begin();
-  }
-
-  #begin(): void {
-    this.all.push(new Array<u32>(this.#numbers).fill(0));
-    [this.#corners, this.#triangles] = [0, this.#numbers];
   }
 
   /** Gives where the piece lies: its page, first corner, first triangle. */
   add(p: Piece, packed: readonly u32[]): [i64, i64, i64] {
-    const [corners, triangles] = [p.corners.length as i64, (p.triangles.length as i64) / 3];
-    if (this.#corners * CORNER + corners * CORNER + triangles > this.#triangles) {
-      this.#begin();
+    const more = (p.corners.length as i64) * CORNER + (p.triangles.length as i64) / 3;
+    if ((this.#corners.length as i64) + (this.#triangles.length as i64) + more > this.#numbers) {
+      this.end();
     }
-    const page = this.all[this.all.length - 1];
-    const first = this.#corners;
-    this.#triangles -= triangles;
-    for (let i: i64 = 0; i < corners; i++) {
-      for (let k: i64 = 0; k < CORNER; k++) {
-        page[(first + i) * CORNER + k] = packed[(p.corners[i] as i64) * CORNER + k];
-      }
+    const first = (this.#corners.length as i64) / CORNER;
+    putCorners(this.#corners, p, packed);
+    const mine: u32[] = [];
+    putTriangles(mine, p);
+    this.#triangles = [...mine, ...this.#triangles];
+    return [this.all.length as i64, first, this.#numbers - (this.#triangles.length as i64)];
+  }
+
+  /** Fills up the page that was begun, if there is one. */
+  end(): void {
+    if (this.#corners.length === 0) {
+      return;
     }
-    const t = p.triangles;
-    for (let i: i64 = 0; i < triangles; i++) {
-      const [a, b, c] = [t[i * 3] as u32, t[i * 3 + 1] as u32, t[i * 3 + 2] as u32];
-      page[this.#triangles + i] = a | (b << 8) | (c << 16);
+    const page = this.#corners;
+    while ((page.length as i64) + (this.#triangles.length as i64) < this.#numbers) {
+      page.push(0);
     }
-    this.#corners += corners;
-    return [(this.all.length as i64) - 1, first, this.#triangles];
+    page.push(...this.#triangles);
+    this.all.push(page);
+    this.#corners = [];
+    this.#triangles = [];
   }
 }
 
 /** `page`: bytes of a page, a power of 2 of at least 32 KB. The same model gives the same bytes on every system. */
 export function fineToPages(model: FineModel, page: i64 = PAGE): u8[] {
-  if (page < 1 << 15 || page > 1 << 22 || (page & (page - 1)) !== 0) {
+  if (!isPage(page)) {
     throw new RangeError(
       `fine: pages of ${page} bytes: they have a power of 2 from 32768 to 4194304`,
     );
@@ -109,55 +140,83 @@ export function fineToPages(model: FineModel, page: i64 = PAGE): u8[] {
   const groups = balls.length as i64;
   const { order, tops } = inOrder(pieces, groups);
   const packed = packCorners(model);
-  const pages = new Pages(page);
+  const start: u8[] = [];
+  const [corners, triangles]: [u32[], u32[]] = [[], []];
+  let error = 0.0;
+  for (const i of order.slice(0, tops)) {
+    const p = pieces[i];
+    putPiece(start, p, 0, (corners.length as i64) / CORNER, triangles.length as i64);
+    putCorners(corners, p, packed);
+    putTriangles(triangles, p);
+    error = Math.max(error, p.error);
+  }
+  putNumbers(start, corners);
+  putNumbers(start, triangles);
   const table: u8[] = [];
   for (let g: i64 = 0; g < groups; g++) {
     putBall(table, balls[g]);
     putFloat(table, errors[g] as f32);
   }
-  let coarse: i64 = 0;
-  for (let k: i64 = 0; k < (order.length as i64); k++) {
-    const p = pieces[order[k]];
-    const [at, corner, triangle] = pages.add(p, packed);
-    coarse = k < tops ? at + 1 : coarse;
-    putBall(table, p.around);
-    for (const n of [p.group + 1, p.made + 1, at, corner, triangle]) {
-      put(table, n as u64, 4);
-    }
-    put(table, p.corners.length as u64, 2);
-    put(table, (p.triangles.length / 3) as u64, 2);
+  const pages = new Pages(page);
+  for (const i of order.slice(tops)) {
+    const [at, corner, triangle] = pages.add(pieces[i], packed);
+    putPiece(table, pieces[i], at, corner, triangle);
   }
+  pages.end();
   const bodies: u8[][] = pages.all.map((numbers) => {
     const out: u8[] = [];
-    for (const n of numbers) {
-      put(out, n as u64, 4);
-    }
+    putNumbers(out, numbers);
     return out;
   });
   for (const b of bodies) {
     put(table, sumOf(b, 0), 8);
   }
-  const count = bodies.length as i64;
-  const out: u8[] = [];
-  put(out, MAGIC, 8);
-  for (const n of [VERSION, CORNER * 4, page]) {
-    put(out, n as u64, 4);
+  const head: u8[] = [];
+  put(head, MAGIC, 8);
+  for (const n of [VERSION, CORNER * 4, page, tops]) {
+    put(head, n as u64, 4);
   }
-  put(out, model.triangles as u64, 8);
-  for (const n of [groups, order.length as i64, count, coarse]) {
-    put(out, n as u64, 4);
+  put(head, model.triangles as u64, 8);
+  const inStart = [(corners.length as i64) / CORNER, triangles.length as i64];
+  for (const n of [groups, order.length as i64, bodies.length as i64, ...inStart]) {
+    put(head, n as u64, 4);
   }
-  put(out, 0, HEAD - 8 - (out.length as i64));
-  put(out, sumOf(table, 0), 8);
-  out.push(...table);
-  const start = pagesAt(groups, order.length as i64, count, page);
-  while ((out.length as i64) < start) {
+  putFloat(head, error as f32);
+  const { low, high, radius } = boundsOf(model.positions);
+  for (const x of [low.x, low.y, low.z, high.x, high.y, high.z, radius]) {
+    putFloat(head, x as f32);
+  }
+  while ((head.length as i64) < TABLE_SUM) {
+    head.push(0);
+  }
+  put(head, sumOf(table, 0), 8);
+  const all = [...head, ...start];
+  put(head, sumOf(all, 0), 8);
+  put(head, 0, 8);
+  const out = [...head, ...start, ...table];
+  const from = ((out.length as i64) + page - 1) / page * page;
+  while ((out.length as i64) < from) {
     out.push(0);
   }
   for (const b of bodies) {
     out.push(...b);
   }
   return out;
+}
+
+function putPiece(out: u8[], p: Piece, page: i64, corner: i64, triangle: i64): void {
+  putBall(out, p.around);
+  for (const n of [p.group + 1, p.made + 1, page, corner, triangle]) {
+    put(out, n as u64, 4);
+  }
+  put(out, p.corners.length as u64, 2);
+  put(out, (p.triangles.length / 3) as u64, 2);
+}
+
+function putNumbers(out: u8[], all: readonly u32[]): void {
+  for (let i: i64 = 0; i < (all.length as i64); i++) {
+    put(out, all[i] as u64, 4);
+  }
 }
 
 function putBall(out: u8[], b: Ball): void {

@@ -1,103 +1,208 @@
-// fine: `FineTable`, what a fine model in pages says of itself (paged.velt): enough to choose its pieces and to know what has to be read.
+// fine: `FineStart` and `FineTable`, what a fine model in pages says of itself (paged.velt): the one enough to draw it from far away, the
+// other to choose among all its pieces and to know what has to be read.
 //
 // Whoever wrote a file may have meant harm, so all it says is checked before it is used. The sums tell accidents only. (Not checked is
-// whether a piece's ball holds its corners: of a wrong one parts are left out at the picture's edge, no more.)
+// whether the balls, the box and the radius hold what is in them: of a wrong one parts are left out of a picture, no more.)
 
 import { Ball } from "./ball";
+import { Bounds } from "./bounds";
 import { CORNER } from "./corner";
-import { CORNERS, TRIANGLES } from "./cut";
-import { GROUP_BYTES, HEAD, MAGIC, pagesAt, PIECE_BYTES, VERSION } from "./paged";
+import { MOST } from "./groups";
+import { ballInto, damaged, Head, Pieces, whole, wrong } from "./laid";
+import {
+  GROUP_BYTES,
+  HEAD,
+  isPage,
+  MAGIC,
+  PIECE_BYTES,
+  START_SUM,
+  TABLE_SUM,
+  VERSION,
+} from "./paged";
 import { float, half, sumOf, word } from "./words";
 
-/** Nothing is counted higher: more than fits on any card. */
-const MOST: i64 = 1 << 28;
+/** Nothing is counted higher: more than fits on any card, and sums of these don't leave 64 bits. */
+const LARGEST: i64 = 1 << 28;
 
-/**
- * Bytes from the start of a file of `length` bytes that `new FineTable` needs, by its first 64. Throws when it is no such file, or of
- * another version, or when it would need more than there is: so nobody reads more than the file has.
- */
-export function tableBytes(head: readonly u8[], length: i64): i64 {
-  if ((head.length as i64) < HEAD || word(head, 0) !== MAGIC) {
+/** Of a file of `length` bytes. */
+function headOf(b: readonly u8[], length: i64): Head {
+  if ((b.length as i64) < HEAD || word(b, 0) !== MAGIC) {
     throw new Error("fine: these bytes are no fine model in pages");
   }
-  const [version, corner, page] = [half(head, 8), half(head, 12), half(head, 16)];
+  const [version, corner, page] = [half(b, 8), half(b, 12), half(b, 16)];
   if (version !== VERSION || corner !== CORNER * 4) {
     throw new Error(
       `fine: a model of version ${version} with ${corner} bytes a corner: this program knows ${VERSION} with ${CORNER * 4}. Prepare it again`,
     );
   }
-  if (page < 1 << 15 || page > 1 << 22 || (page & (page - 1)) !== 0) {
-    throw new Error(`fine: a damaged fine model: it says that it has pages of ${page} bytes`);
+  if (!isPage(page)) {
+    throw wrong(`it says that it has pages of ${page} bytes`);
   }
-  const [groups, pieces, pages] = [half(head, 28), half(head, 32), half(head, 36)];
-  if (groups > MOST || pieces > MOST || pages > MOST || word(head, 20) > (MOST as u64)) {
-    throw new Error("fine: a damaged fine model: it says that it has more than there can be");
+  const all = [20, 32, 36, 40, 44, 48].map((at) => half(b, at as i64));
+  if (all.some((n) => n > LARGEST) || word(b, 24) > (LARGEST as u64)) {
+    throw wrong("it says that it has more than there can be");
   }
-  if (pagesAt(groups, pieces, pages, page) + pages * page !== length) {
-    throw new Error("fine: a fine model that isn't whole: its length is another than it says");
+  const [tops, groups, pieces, pages, corners, inStart] = [
+    all[0],
+    all[1],
+    all[2],
+    all[3],
+    all[4],
+    all[5],
+  ];
+  if (tops < 1 || tops > pieces) {
+    throw wrong(`${tops} of its ${pieces} pieces are the coarsest`);
   }
-  return HEAD + groups * GROUP_BYTES + pieces * PIECE_BYTES + pages * 8;
+  const startEnd = HEAD + tops * PIECE_BYTES + corners * CORNER * 4 + inStart * 4;
+  const tableEnd = startEnd + groups * GROUP_BYTES + (pieces - tops) * PIECE_BYTES + pages * 8;
+  const pagesAt = (tableEnd + page - 1) / page * page;
+  if (pagesAt + pages * page !== length) {
+    throw whole("its length is another than it says");
+  }
+  const triangles = word(b, 24) as i64;
+  return {
+    page,
+    tops,
+    triangles,
+    groups,
+    pieces,
+    pages,
+    corners,
+    inStart,
+    startEnd,
+    tableEnd,
+    pagesAt,
+  };
 }
 
-export class FineTable {
+/**
+ * How many bytes from the start of a file of `length` bytes `new FineStart` needs, by its first 128. Throws when it is no such file, or of
+ * another version, or when it would need more than there is: so nobody reads more than the file has.
+ */
+export function startBytes(head: readonly u8[], length: i64): i64 {
+  return headOf(head, length).startEnd;
+}
+
+/** The coarsest pieces, with all that it takes to draw them. */
+export class FineStart {
   /** Triangles of the source. */
   readonly triangles: i64;
+  /** What holds the source, and so every level: these are the source's own corners. */
+  readonly bounds: Bounds;
+  /** How far the coarsest pieces may be from the source. */
+  readonly error: f64;
+  readonly pieces: Pieces = new Pieces();
+  /** Their corners, 8 numbers each as the card reads them, and from `trianglesAt` on their triangles, three bytes in a number. */
+  readonly numbers: u32[] = [];
+  readonly trianglesAt: i64;
+  /** Which bytes of the file `new FineTable` needs: from the first up to the second. */
+  readonly table: readonly [i64, i64];
+  readonly #head: Head;
+  readonly #tableSum: u64;
+
+  /** Out of the first `startBytes` of a file of `length` bytes. Throws, saying what is wrong. */
+  constructor(bytes: readonly u8[], length: i64) {
+    const h = headOf(bytes, length);
+    if ((bytes.length as i64) !== h.startEnd) {
+      throw whole("its start ends too early");
+    }
+    const summed = [...bytes.slice(0, START_SUM), ...bytes.slice(HEAD)];
+    if (sumOf(summed, 0) !== word(bytes, START_SUM)) {
+      throw wrong("its start's sum is another");
+    }
+    this.#head = h;
+    this.#tableSum = word(bytes, TABLE_SUM);
+    this.table = [h.startEnd, h.tableEnd];
+    this.triangles = h.triangles;
+    this.error = float(bytes, 52) as f64;
+    const n = [0, 1, 2, 3, 4, 5, 6].map((k) => float(bytes, 56 + (k as i64) * 4) as f64);
+    this.bounds = {
+      low: { x: n[0], y: n[1], z: n[2] },
+      high: { x: n[3], y: n[4], z: n[5] },
+      radius: n[6],
+    };
+    const { low, high, radius } = this.bounds;
+    const holds = low.x <= high.x && low.y <= high.y && low.z <= high.z && radius >= 0.0;
+    if (!holds || !low.isFinite() || !high.isFinite() || !(radius < Infinity)) {
+      throw wrong("its box or its radius is none");
+    }
+    if (!(this.error >= 0.0 && this.error < Infinity)) {
+      throw wrong(`its coarsest pieces have the error ${this.error}`);
+    }
+    let at = HEAD;
+    for (let i: i64 = 0; i < h.tops; i++) {
+      this.pieces.add(bytes, at, h, h.corners, h.inStart);
+      at += PIECE_BYTES;
+    }
+    while (at < h.startEnd) {
+      this.numbers.push(half(bytes, at) as u32);
+      at += 4;
+    }
+    this.trianglesAt = h.corners * CORNER;
+    for (let i: i64 = 0; i < h.tops; i++) {
+      this.pieces.look(i, this.numbers, 0, this.trianglesAt);
+    }
+  }
+
+  /** What `FineTable` needs (this package only). */
+  told(): [Head, u64] {
+    return [this.#head, this.#tableSum];
+  }
+}
+
+/** All pieces and groups of a model whose start is known. The coarsest pieces come first, with the numbers they have there. */
+export class FineTable {
   readonly groups: i64;
-  readonly pieces: i64;
   readonly pages: i64;
-  /** So many pages, the first ones, have the coarsest pieces: with them there is something to show. */
-  readonly coarse: i64;
   readonly pageBytes: i64;
   /** By group: 4 numbers of the ball around all it is made of, and how far what is made of it may be from the source. */
   readonly balls: f32[] = [];
   readonly errors: f32[] = [];
-  /** By piece, in the order in which they lie: the ball around it, and what it goes into and is made from; -1: nothing. */
-  readonly around: f32[] = [];
-  readonly into: i32[] = [];
-  readonly made: i32[] = [];
-  /** Its page, where in that its corners and its triangles begin, and how many it has of each. */
-  readonly page: i32[] = [];
-  readonly corner: i32[] = [];
-  readonly triangle: i32[] = [];
-  readonly corners: i32[] = [];
-  readonly counts: i32[] = [];
+  readonly pieces: Pieces = new Pieces();
   readonly #sums: u64[] = [];
   /** By page: its first piece; one more at the end. */
   readonly #first: i64[] = [];
-  readonly #start: i64;
+  readonly #pagesAt: i64;
 
-  /** Out of the first `tableBytes` of a file of `length` bytes. Throws, saying what is wrong. */
-  constructor(bytes: readonly u8[], length: i64) {
-    const end = tableBytes(bytes, length);
-    if ((bytes.length as i64) < end) {
-      throw new Error("fine: a fine model that isn't whole: its table ends too early");
+  /** `bytes`: those that `start.table` names. Throws, saying what is wrong. */
+  constructor(start: FineStart, bytes: readonly u8[]) {
+    const [h, sum] = start.told();
+    if ((bytes.length as i64) !== h.tableEnd - h.startEnd) {
+      throw whole("its table ends too early");
     }
-    if (sumOf(bytes.slice(HEAD, end), 0) !== word(bytes, 56)) {
-      throw new Error("fine: a damaged fine model: its table's sum is another");
+    if (sumOf(bytes, 0) !== sum) {
+      throw wrong("its table's sum is another");
     }
-    this.pageBytes = half(bytes, 16);
-    this.triangles = word(bytes, 20) as i64;
-    [this.groups, this.pieces, this.pages] = [half(bytes, 28), half(bytes, 32), half(bytes, 36)];
-    this.coarse = half(bytes, 40);
-    this.#start = pagesAt(this.groups, this.pieces, this.pages, this.pageBytes);
-    let at = HEAD;
-    for (let g: i64 = 0; g < this.groups; g++) {
-      this.#group(bytes, at, g);
+    [this.groups, this.pages, this.pageBytes, this.#pagesAt] = [
+      h.groups,
+      h.pages,
+      h.page,
+      h.pagesAt,
+    ];
+    let at: i64 = 0;
+    for (let g: i64 = 0; g < h.groups; g++) {
+      ballInto(bytes, at, this.balls, `group ${g}`);
+      const error = float(bytes, at + 16);
+      if (!(error >= 0.0 && error < Infinity)) {
+        throw wrong(`group ${g} has the error ${error}`);
+      }
+      this.errors.push(error);
       at += GROUP_BYTES;
     }
-    for (let i: i64 = 0; i < this.pieces; i++) {
-      this.#piece(bytes, at, i);
+    this.#take(start.pieces);
+    for (let i = h.tops; i < h.pieces; i++) {
+      this.pieces.add(bytes, at, h, h.page / (CORNER * 4), h.page / 4);
       at += PIECE_BYTES;
     }
-    for (let i: i64 = 0; i < this.pages; i++) {
+    for (let i: i64 = 0; i < h.pages; i++) {
       this.#sums.push(word(bytes, at + i * 8));
     }
-    this.#check();
+    this.#check(h);
   }
 
   /** Where page `n` begins in the file. */
   pageAt(n: i64): i64 {
-    return this.#start + n * this.pageBytes;
+    return this.#pagesAt + n * this.pageBytes;
   }
 
   /** The pieces in page `n`: from the first of these numbers up to the second. */
@@ -108,7 +213,7 @@ export class FineTable {
   /** What the file has of page `n` as the numbers that the card gets. Throws when they aren't what the table says. */
   numbersOf(n: i64, bytes: readonly u8[]): u32[] {
     if ((bytes.length as i64) !== this.pageBytes || sumOf(bytes, 0) !== this.#sums[n]) {
-      throw new Error(`fine: a damaged fine model: page ${n}'s sum is another`);
+      throw wrong(`page ${n}'s sum is another`);
     }
     const out: u32[] = [];
     for (let i: i64 = 0; i < this.pageBytes; i += 4) {
@@ -116,84 +221,43 @@ export class FineTable {
     }
     const [from, end] = this.piecesOf(n);
     for (let i = from; i < end; i++) {
-      this.#look(out, bytes, i);
+      this.pieces.look(i, out, 0, 0);
     }
     return out;
   }
 
-  /** Whether the corners of piece `i` are places, and its triangles have corners that it has. */
-  #look(numbers: readonly u32[], bytes: readonly u8[], i: i64): void {
-    const [corner, corners] = [this.corner[i] as i64, this.corners[i] as i64];
-    let sum = 0.0;
-    for (let c = corner; c < corner + corners; c++) {
-      for (let k: i64 = 0; k < 6; k++) {
-        const x = k === 3 ? 0.0 : (float(bytes, (c * CORNER + k) * 4) as f64);
-        sum += x - x;
-      }
-    }
-    if (sum !== 0.0) {
-      throw damaged(i, "has a corner that is nowhere");
-    }
-    const first = this.triangle[i] as i64;
-    for (let t = first; t < first + (this.counts[i] as i64); t++) {
-      const n = numbers[t];
-      const most = Math.max((n & 255) as f64, ((n >> 8) & 255) as f64, (n >> 16) as f64);
-      if (most >= (corners as f64)) {
-        throw damaged(i, `has a triangle with corner ${most} of ${corners}`);
-      }
-    }
-  }
-
-  #group(b: readonly u8[], at: i64, g: i64): void {
-    ball(b, at, this.balls, `group ${g}`);
-    const error = float(b, at + 16);
-    if (!(error >= 0.0 && error < Infinity)) {
-      throw new Error(`fine: a damaged fine model: group ${g} has the error ${error}`);
-    }
-    this.errors.push(error);
-  }
-
-  #piece(b: readonly u8[], at: i64, i: i64): void {
-    ball(b, at, this.around, `piece ${i}`);
-    const [into, made] = [half(b, at + 16) - 1, half(b, at + 20) - 1];
-    const [page, corner, triangle] = [half(b, at + 24), half(b, at + 28), half(b, at + 32)];
-    const both = half(b, at + 36);
-    const [corners, count] = [both & 0xffff, both >> 16];
-    if (corners < 1 || corners > CORNERS || count < 1 || count > TRIANGLES) {
-      throw damaged(i, `can't have ${corners} corners and ${count} triangles`);
-    }
-    const numbers = this.pageBytes / 4;
-    if ((corner + corners) * CORNER > numbers || triangle + count > numbers) {
-      throw damaged(i, "doesn't lie in its page");
-    }
-    if (into >= this.groups || made >= this.groups || (into >= 0 && made >= into)) {
-      throw damaged(i, `can't be made from group ${made} and go into ${into}`);
-    }
-    this.into.push(into as i32);
-    this.made.push(made as i32);
-    this.page.push(page as i32);
-    this.corner.push(corner as i32);
-    this.triangle.push(triangle as i32);
-    this.corners.push(corners as i32);
-    this.counts.push(count as i32);
+  #take(p: Pieces): void {
+    const mine = this.pieces;
+    mine.around.push(...p.around);
+    mine.into.push(...p.into);
+    mine.made.push(...p.made);
+    mine.page.push(...p.page);
+    mine.corner.push(...p.corner);
+    mine.triangle.push(...p.triangle);
+    mine.corners.push(...p.corners);
+    mine.counts.push(...p.counts);
   }
 
   /** That the pieces lie in their order, and that errors and balls only grow: or a choice among them would have holes. */
-  #check(): void {
-    const made = new Array<bool>(this.groups).fill(false);
-    const has = new Array<bool>(this.groups).fill(false);
-    let [unit, page, coarse]: [i64, i64, i64] = [this.groups, -1, 0];
-    let tops = true;
-    for (let i: i64 = 0; i < this.pieces; i++) {
-      const [into, from, on] = [this.into[i] as i64, this.made[i] as i64, this.page[i] as i64];
-      if (into >= 0) {
-        tops = false;
-        has[into] = true;
+  #check(h: Head): void {
+    const p = this.pieces;
+    const made = new Array<bool>(h.groups).fill(false);
+    const has = new Array<i64>(h.groups).fill(0);
+    let [unit, page, triangles]: [i64, i64, i64] = [h.groups, -1, 0];
+    for (let i: i64 = 0; i < h.pieces; i++) {
+      const [into, from, on] = [p.into[i] as i64, p.made[i] as i64, p.page[i] as i64];
+      triangles += from < 0 ? p.counts[i] as i64 : 0;
+      if (from >= 0) {
+        made[from] = true;
       }
-      if (into < 0 ? !tops : into > unit) {
+      if (into < 0) {
+        continue;
+      }
+      if (into > unit) {
         throw damaged(i, "doesn't lie after what is coarser");
       }
-      unit = into < 0 ? unit : into;
+      unit = into;
+      has[into] += 1;
       if (on !== page && on !== page + 1) {
         throw damaged(i, `lies in page ${on} after page ${page}`);
       }
@@ -201,31 +265,32 @@ export class FineTable {
         this.#first.push(i);
       }
       page = on;
-      coarse = tops ? on + 1 : coarse;
-      if (from >= 0) {
-        made[from] = true;
-        if (
-          into >= 0 &&
-          !(this.errors[into] >= this.errors[from] && this.#ballOf(into).holds(this.#ballOf(from)))
-        ) {
-          throw damaged(i, "goes into something that doesn't hold it");
-        }
+      if (from >= 0 && !this.#holds(into, from)) {
+        throw damaged(i, "goes into something that doesn't hold it");
       }
     }
-    this.#first.push(this.pieces);
-    if (page !== this.pages - 1 || coarse !== this.coarse || coarse === 0) {
-      throw new Error("fine: a damaged fine model: its pages are others than it says");
+    this.#first.push(h.pieces);
+    if (page !== h.pages - 1) {
+      throw wrong(`it says that it has ${h.pages} pages and has pieces in ${page + 1}`);
     }
-    for (let g: i64 = 0; g < this.groups; g++) {
-      if (!made[g] || !has[g]) {
-        throw new Error(
-          `fine: a damaged fine model: group ${g} has no pieces, or nothing is made from it`,
+    if (triangles !== h.triangles) {
+      throw wrong(`it says that its source has ${h.triangles} triangles and has ${triangles}`);
+    }
+    for (let g: i64 = 0; g < h.groups; g++) {
+      if (!made[g] || has[g] < 1 || has[g] > MOST) {
+        throw wrong(
+          `${has[g]} pieces go into group ${g}, and it is ${made[g] ? "" : "not "}made into something`,
         );
       }
     }
   }
 
-  #ballOf(g: i64): Ball {
+  /** Whether group `a` is no better and no smaller than `b`. */
+  #holds(a: i64, b: i64): bool {
+    return this.errors[a] >= this.errors[b] && this.#ball(a).holds(this.#ball(b));
+  }
+
+  #ball(g: i64): Ball {
     const b = this.balls;
     return {
       x: b[g * 4] as f64,
@@ -233,22 +298,5 @@ export class FineTable {
       z: b[g * 4 + 2] as f64,
       r: b[g * 4 + 3] as f64,
     };
-  }
-}
-
-function damaged(piece: i64, what: string): Error {
-  return new Error(`fine: a damaged fine model: piece ${piece} ${what}`);
-}
-
-/** Appends the ball at `at` to `to`. */
-function ball(b: readonly u8[], at: i64, to: f32[], whose: string): void {
-  let sum = 0.0;
-  for (let k: i64 = 0; k < 4; k++) {
-    const x = float(b, at + k * 4);
-    to.push(x);
-    sum += (x - x) as f64;
-  }
-  if (sum !== 0.0 || to[to.length - 1] < 0.0) {
-    throw new Error(`fine: a damaged fine model: ${whose} has a ball that is none`);
   }
 }

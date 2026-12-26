@@ -1,11 +1,23 @@
 // fine: a model in pages: the same bytes on every system, all of the model in them, any first pages a whole one, and what is refused.
 
 import { describe, expect, it } from "velt/test";
-import { FineModel, FineTable, fineToPages, packCorners, prepare, tableBytes } from "../src/lib";
+import { Box3 } from "velvet-math";
+import {
+  Ball,
+  FineModel,
+  FineStart,
+  FineTable,
+  fineToPages,
+  packCorners,
+  Piece,
+  Pieces,
+  prepare,
+  startBytes,
+} from "../src/lib";
 import { put, sumOf } from "../src/words";
 import { plain } from "./exact";
 import { Random } from "./random";
-import { ring } from "./shapes";
+import { cornerOf, ring } from "./shapes";
 
 const PAGE: i64 = 1 << 15;
 let made: FineModel | null = null;
@@ -16,12 +28,24 @@ async function model(): Promise<FineModel> {
   return now;
 }
 
-function tableOf(bytes: readonly u8[]): FineTable {
-  return new FineTable(bytes.slice(0, tableBytes(bytes, bytes.length as i64)), bytes.length as i64);
-}
+/** A file, read as a program would. */
+class Read {
+  readonly start: FineStart;
+  readonly table: FineTable;
+  readonly #bytes: readonly u8[];
 
-function pageOf(bytes: readonly u8[], table: FineTable, n: i64): u32[] {
-  return table.numbersOf(n, bytes.slice(table.pageAt(n), table.pageAt(n) + table.pageBytes));
+  constructor(bytes: readonly u8[]) {
+    const length = bytes.length as i64;
+    this.#bytes = bytes;
+    this.start = new FineStart(bytes.slice(0, startBytes(bytes.slice(0, 128), length)), length);
+    const [from, end] = this.start.table;
+    this.table = new FineTable(this.start, bytes.slice(from, end));
+  }
+
+  page(n: i64): u32[] {
+    const from = this.table.pageAt(n);
+    return this.table.numbersOf(n, this.#bytes.slice(from, from + this.table.pageBytes));
+  }
 }
 
 /** A triangle by its corners as the card reads them. */
@@ -29,25 +53,30 @@ function nameOf(numbers: readonly u32[], corners: readonly i64[]): string {
   return corners.map((c) => numbers.slice(c * 8, c * 8 + 8).join(" ")).join(",");
 }
 
-/** All that the pages have, piece by piece: what it goes into, what it is made from, its triangles. */
+/** Piece `i` in words: what it goes into, what it is made from, its ball, its triangles. */
+function pieceIn(p: Pieces, i: i64, numbers: readonly u32[], trianglesAt: i64): string {
+  const parts = [`${p.into[i]} ${p.made[i]} ${p.around.slice(i * 4, i * 4 + 4).join(" ")}`];
+  for (let t: i64 = 0; t < (p.counts[i] as i64); t++) {
+    const n = numbers[trianglesAt + (p.triangle[i] as i64) + t];
+    const at = [n & 255, (n >> 8) & 255, n >> 16].map((c) => (p.corner[i] as i64) + (c as i64));
+    parts.push(nameOf(numbers, at));
+  }
+  return parts.join(";");
+}
+
+/** All that is in it, piece by piece. */
 function told(bytes: readonly u8[]): string[] {
-  const table = tableOf(bytes);
+  const read = new Read(bytes);
+  const { start, table } = read;
   const out: string[] = [];
+  for (let i: i64 = 0; i < (start.pieces.into.length as i64); i++) {
+    out.push(pieceIn(start.pieces, i, start.numbers, start.trianglesAt));
+  }
   for (let n: i64 = 0; n < table.pages; n++) {
-    const numbers = pageOf(bytes, table, n);
+    const numbers = read.page(n);
     const [from, end] = table.piecesOf(n);
     for (let i = from; i < end; i++) {
-      const parts = [
-        `${table.into[i]} ${table.made[i]} ${table.around.slice(i * 4, i * 4 + 4).join(" ")}`,
-      ];
-      for (let t: i64 = 0; t < (table.counts[i] as i64); t++) {
-        const n = numbers[(table.triangle[i] as i64) + t];
-        const at = [n & 255, (n >> 8) & 255, n >> 16].map(
-          (c) => (table.corner[i] as i64) + (c as i64),
-        );
-        parts.push(nameOf(numbers, at));
-      }
-      out.push(parts.join(";"));
+      out.push(pieceIn(table.pieces, i, numbers, 0));
     }
   }
   return out;
@@ -55,9 +84,9 @@ function told(bytes: readonly u8[]): string[] {
 
 function said(bytes: readonly u8[]): string {
   try {
-    const table = tableOf(bytes);
-    for (let n: i64 = 0; n < table.pages; n++) {
-      pageOf(bytes, table, n);
+    const read = new Read(bytes);
+    for (let n: i64 = 0; n < read.table.pages; n++) {
+      read.page(n);
     }
     return "";
   } catch (e) {
@@ -65,10 +94,10 @@ function said(bytes: readonly u8[]): string {
   }
 }
 
-/** With `x` in the 4 bytes at `at`, and the sums put right again, as somebody would who means harm. */
-function changed(bytes: readonly u8[], at: i64, x: u32): u8[] {
+/** With each `x` in the 4 bytes at `at`, and the sums put right again, as somebody would who means harm. */
+function changed(bytes: readonly u8[], ...changes: readonly [i64, u32][]): u8[] {
   const out = bytes.slice();
-  const table = tableOf(bytes);
+  const { start, table } = new Read(bytes);
   const set = (from: i64, n: u64, many: i64): void => {
     const b: u8[] = [];
     put(b, n, many);
@@ -76,14 +105,46 @@ function changed(bytes: readonly u8[], at: i64, x: u32): u8[] {
       out[from + i] = b[i];
     }
   };
-  set(at, x as u64, 4);
-  const end = tableBytes(bytes, bytes.length as i64);
-  for (let n: i64 = 0; n < table.pages; n++) {
-    const from = table.pageAt(n);
-    set(end - (table.pages - n) * 8, sumOf(out.slice(from, from + table.pageBytes), 0), 8);
+  for (const [at, x] of changes) {
+    set(at, x as u64, 4);
   }
-  set(56, sumOf(out.slice(64, end), 0), 8);
+  const [from, end] = start.table;
+  for (let n: i64 = 0; n < table.pages; n++) {
+    const page = table.pageAt(n);
+    set(end - (table.pages - n) * 8, sumOf(out.slice(page, page + table.pageBytes), 0), 8);
+  }
+  set(104, sumOf(out.slice(from, end), 0), 8);
+  set(112, sumOf([...out.slice(0, 112), ...out.slice(128, from)], 0), 8);
   return out;
+}
+
+/** Two rings far from each other, each prepared by itself: so there are two pieces that go into nothing. */
+async function two(): Promise<FineModel> {
+  const one = await prepare(ring(64));
+  const corners = (one.positions.length / 3) as u32;
+  const groups = Math.max(...one.pieces.map((p) => p.group as f64)) as i64 + 1;
+  const away = (b: Ball): Ball => ({ ...b, x: b.x + 50.0 });
+  const pieces = one.pieces.slice();
+  for (const p of one.pieces) {
+    pieces.push({
+      ...p,
+      corners: p.corners.map((c) => c + corners),
+      around: away(p.around),
+      from: away(p.from),
+      into: away(p.into),
+      group: p.group < 0 ? -1 : p.group + groups,
+      made: p.made < 0 ? -1 : p.made + groups,
+    });
+  }
+  return {
+    positions: [...one.positions, ...one.positions.map((x, i) => i % 3 === 0 ? x + 50.0 : x)],
+    normals: [...one.normals, ...one.normals],
+    uvs: [],
+    tangents: [],
+    colors: [],
+    pieces,
+    triangles: one.triangles * 2,
+  };
 }
 
 describe("a fine model in pages", () => {
@@ -108,10 +169,9 @@ describe("a fine model in pages", () => {
 
   it("says of groups what the model does, and is whole with any first pages", async () => {
     const m = await model();
-    const bytes = fineToPages(m, PAGE);
-    const table = tableOf(bytes);
-    expect(table.triangles).toBe(m.triangles);
-    expect(table.pages > 5 && table.coarse >= 1 && table.coarse < table.pages).toBe(true);
+    const { start, table } = new Read(fineToPages(m, PAGE));
+    expect(start.triangles).toBe(m.triangles);
+    expect(table.pages > 5).toBe(true);
     for (const p of m.pieces) {
       if (p.group >= 0) {
         const { x, y, z, r } = p.into;
@@ -119,86 +179,149 @@ describe("a fine model in pages", () => {
         expect(have.join(" ")).toBe([x, y, z, r, p.nextError].map((n) => n as f32).join(" "));
       }
     }
-    // Where a piece that was made from a group lies, what the group is made of lies there or later: never before it.
+    // What was made from a group lies before all that it was made of.
+    const { into, made } = table.pieces;
     const last = new Array<i64>(table.groups).fill(-1);
-    for (let i: i64 = 0; i < table.pieces; i++) {
-      if (table.made[i] >= 0) {
-        last[table.made[i]] = Math.max(last[table.made[i]] as f64, i as f64) as i64;
+    for (let i: i64 = 0; i < (made.length as i64); i++) {
+      if (made[i] >= 0) {
+        last[made[i]] = i;
       }
     }
-    for (let i: i64 = 0; i < table.pieces; i++) {
-      expect(table.into[i] < 0 || last[table.into[i]] < i).toBe(true);
+    for (let i: i64 = 0; i < (into.length as i64); i++) {
+      expect(into[i] < 0 || last[into[i]] < i).toBe(true);
     }
+  });
+
+  it("begins with what it takes to draw it from far away", async () => {
+    const m = await two();
+    const { start } = new Read(fineToPages(m, PAGE));
+    const tops = m.pieces.filter((p) => p.group < 0);
+    expect(tops.length > 1).toBe(true);
+    expect(start.pieces.into.length).toBe(tops.length);
+    expect(start.error).toBe(Math.max(...tops.map((p) => p.error)));
+    // The box and the radius are the source's, not those of what is left of it.
+    const { low, high, radius } = start.bounds;
+    const center = (low + high) * 0.5;
+    let [box, far] = [Box3.empty, 0.0];
+    for (let i: i64 = 0; i < (m.positions.length as i64); i += 3) {
+      const p = cornerOf(m.positions, i / 3);
+      box = box.with(p);
+      far = Math.max(far, p.distanceTo(center));
+    }
+    expect(`${low} ${high}`).toBe(`${box.min} ${box.max}`);
+    expect(radius >= far && radius < far * 1.000001).toBe(true);
   });
 
   it("is the same on every system", async () => {
     const bytes = fineToPages(await prepare(plain(70)), PAGE);
-    expect(`${bytes.length} ${sumOf(bytes, 0)}`).toBe("557056 9440392167302472154");
+    expect(`${bytes.length} ${sumOf(bytes, 0)}`).toBe("557056 5146599764469167410");
   });
 
   it("is refused by name when it is broken, cut off or of another version", async () => {
-    const bytes = fineToPages(await model(), PAGE);
-    const table = tableOf(bytes);
-    const [groups, pieces] = [64 as i64, 64 + table.groups * 20];
-    const start = table.pageAt(0);
+    const bytes = fineToPages(await two(), PAGE);
+    const { start, table } = new Read(bytes);
+    const tops = start.pieces.into.length as i64;
+    const [groups, all] = [start.table[0], table.pieces.into.length as i64];
+    const rest = groups + table.groups * 20;
+    const [first, last] = [128 as i64, rest + (all - tops - 1) * 40];
+    const numbers = first + tops * 40;
+    const page = table.pageAt(0);
+    const mine = page + (table.pieces.triangle[tops] as i64) * 4;
+    const next = table.pieces.page.indexOf(1) - tops;
     expect(said(bytes)).toBe("");
     for (const [broken, why] of [
       [bytes.slice(0, 40), "are no fine model in pages"],
       [bytes.slice(0, bytes.length - 1), "its length is another"],
       [[0, ...bytes.slice(1)], "are no fine model in pages"],
       [
-        changed(bytes, 8, 2),
+        changed(bytes, [8, 2]),
         "of version 2 with 32 bytes a corner: this program knows 1 with 32. Prepare it again",
       ],
-      [changed(bytes, 12, 16), "with 16 bytes a corner"],
-      [changed(bytes, groups + 12, 0xbf800000), "group 0 has a ball that is none"],
-      [changed(bytes, groups + 16, 0x7f800000), "group 0 has the error Infinity"],
-      [changed(bytes, groups + 16, 0x7f000000), "goes into something that doesn't hold it"],
-      [changed(bytes, pieces, 0x7fc00000), "piece 0 has a ball that is none"],
-      [
-        changed(bytes, pieces + (table.pieces - 1) * 40 + 16, 4),
-        "doesn't lie after what is coarser",
-      ],
-      [changed(bytes, pieces + 20, 0xffffff), "can't be made from group"],
-      [
-        changed(bytes, pieces + (table.pieces - 1) * 40 + 20, 1),
-        "can't be made from group 0 and go into 0",
-      ],
-      [changed(bytes, pieces + 24, 1), "lies in page 1 after page -1"],
-      [changed(bytes, pieces + 28, 4000), "doesn't lie in its page"],
-      [changed(bytes, pieces + 32, 9000), "doesn't lie in its page"],
-      [changed(bytes, pieces + 36, 0x10000), "can't have 0 corners and 1 triangles"],
-      [changed(bytes, start, 0x7f800000), "has a corner that is nowhere"],
-      [
-        changed(bytes, start + (table.triangle[0] as i64) * 4, 0xff),
-        "has a triangle with corner 255 of",
-      ],
+      [changed(bytes, [12, 16]), "with 16 bytes a corner"],
+      [changed(bytes, [16, 1000]), "pages of 1000 bytes"],
+      [changed(bytes, [20, 0]), "0 of its"],
+      [changed(bytes, [24, 7]), "says that its source has 7 triangles"],
+      [changed(bytes, [28, 1]), "more than there can be"],
+      [changed(bytes, [52, 0x7f800000]), "the error Infinity"],
+      [changed(bytes, [56, 0x7fc00000]), "its box or its radius is none"],
+      [changed(bytes, [56, 0x4f000000]), "its box or its radius is none"],
+      [changed(bytes, [80, 0xbf800000]), "its box or its radius is none"],
+      [changed(bytes, [first, 0x7fc00000]), "piece 0 has a ball that is none"],
+      [changed(bytes, [first + 16, 1], [first + 20, 0]), "doesn't lie after what is coarser"],
+      [changed(bytes, [first + 20, 0xffffff]), "can't be made from group"],
+      [changed(bytes, [first + 24, 0xffffffff]), "can't lie in page 4294967295"],
+      [changed(bytes, [first + 28, 4000]), "piece 0 can't lie in page 0 at 4000"],
+      [changed(bytes, [first + 32, 9000]), "piece 0 can't lie in page 0 at 0 and 9000"],
+      [changed(bytes, [first + 36, 0x10000]), "can't have 0 corners and 1 triangles"],
+      [changed(bytes, [numbers, 0x7f800000]), "piece 0 has a corner that is nowhere"],
+      [changed(bytes, [groups - 4, 0xff]), "has a triangle with corner 255 of"],
+      [changed(bytes, [groups + 12, 0xbf800000]), "group 0 has a ball that is none"],
+      [changed(bytes, [groups + 16, 0x7f800000]), "group 0 has the error Infinity"],
+      [changed(bytes, [groups + 16, 0x7f000000]), "goes into something that doesn't hold it"],
+      [changed(bytes, [groups + 12, 0x7f000000]), "goes into something that doesn't hold it"],
+      [changed(bytes, [rest + 16, 0]), "doesn't lie after what is coarser"],
+      [changed(bytes, [last + 16, 4]), "doesn't lie after what is coarser"],
+      [changed(bytes, [last + 20, 1]), "can't be made from group 0 and go into 0"],
+      [changed(bytes, [rest + 24, 1]), "lies in page 1 after page -1"],
+      [changed(bytes, [rest + 24, 0xffffffff]), "can't lie in page 4294967295"],
+      [changed(bytes, [rest + 28, 4000]), "can't lie in page 0 at 4000"],
+      [changed(bytes, [rest + 32, 9000]), "and 9000"],
+      [changed(bytes, [page, 0x7f800000]), "has a corner that is nowhere"],
+      [changed(bytes, [mine, 0xff]), "has a triangle with corner 255 of"],
     ] as [u8[], string][]) {
       expect(said(broken)).toContain(why);
     }
+    // All in the first page: the others have none.
+    const crowded: [i64, u32][] = [];
+    for (let i = next; i < all - tops; i++) {
+      crowded.push([rest + i * 40 + 24, 0]);
+    }
+    expect(said(changed(bytes, ...crowded))).toContain("pages and has pieces in 1");
+    // Everything goes into one group, and nothing into the others.
+    const into: [i64, u32][] = [];
+    for (let i: i64 = 0; i < all - tops; i++) {
+      into.push([rest + i * 40 + 16, table.groups as u32], [rest + i * 40 + 20, 0]);
+    }
+    into.push([
+      24,
+      table.pieces.counts.reduce((a, b, i) => a + (i < tops ? 0 : b), 0 as i32) as u32,
+    ]);
+    expect(said(changed(bytes, ...into))).toContain("pieces go into group 0, and it is not made");
     // Without the sums put right: what an accident does.
-    for (const at of [70, start + 5, (bytes.length as i64) - 1]) {
+    for (const at of [27, first + 5, groups + 5, page + 5, (bytes.length as i64) - 1]) {
       const torn = bytes.slice();
-      torn[at] = torn[at] ^ 16;
+      torn[at] = torn[at] ^ 1;
       expect(said(torn)).toContain("sum is another");
     }
-    // Nobody is sent to read a table that is larger than its file.
-    const boasts = [...changed(bytes, 32, 0xfffffff).slice(0, 64)];
-    expect(() => tableBytes(boasts, bytes.length as i64)).toThrow("its length is another");
-    expect(() => fineToPages(made!, 100000)).toThrow("pages of 100000 bytes");
+    // Nobody is sent to read a start or a table that is larger than its file.
+    const boasts = [...changed(bytes, [36, 0xfffffff]).slice(0, 128)];
+    expect(() => startBytes(boasts, bytes.length as i64)).toThrow("its length is another");
+  });
+
+  it("isn't written with what a reader refuses", async () => {
+    const m = await model();
+    expect(() => fineToPages(m, 100000)).toThrow("pages of 100000 bytes");
+    const pieces = m.pieces.slice();
+    const one = pieces.find((p) => p.group === 0)!;
+    for (let i = 0; i < 24; i++) {
+      pieces.push(one);
+    }
+    expect(() => fineToPages({ ...m, pieces }, PAGE)).toThrow(
+      "pieces go into one group: there can be 24",
+    );
   });
 
   it("never ends the program, whatever somebody wrote into it", async () => {
     const bytes = fineToPages(await model(), PAGE);
-    const [table, end] = [tableOf(bytes), tableBytes(bytes, bytes.length as i64)];
+    const end = new Read(bytes).start.table[1];
     const random = new Random(7);
     let refused = 0;
     for (let i = 0; i < 300; i++) {
-      // Mostly in the table, else in the pages.
-      const to = i % 4 === 0 ? (bytes.length as i64) : end - table.pages * 8;
-      const at = (random.number() * ((to - 12) as f64) / 4.0) as i64 * 4 + 8;
-      const x = [0, 1, 0xffffffff, 0x7fc00000, (random.number() * 5000.0) as u32][i % 5];
-      const why = said(changed(bytes, at === 56 || at === 60 ? 64 : at, x));
+      // Mostly in the start and the table, else in the pages.
+      const to = i % 4 === 0 ? (bytes.length as i64) : end;
+      const at = random.index((to - 12) / 4) * 4 + 8;
+      const x = [0, 1, 0xffffffff, 0x7fc00000, random.index(5000) as u32][i % 5];
+      const why = said(changed(bytes, [at, x]));
       expect(why === "" || why.startsWith("fine: ")).toBe(true);
       refused += why === "" ? 0 : 1;
     }
