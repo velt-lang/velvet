@@ -148,7 +148,8 @@ function veltRgb(code: string, at: i64): FoundColor | null {
     return null;
   }
   const alpha = past(code, next + 1, isSpace);
-  const stop = past(code, alpha, (c) => isDigit(c) || c === 46);
+  const digits = past(code, alpha, (c) => isDigit(c) || c === 46);
+  const stop = sign(code, past(code, digits, isSpace)) === 41 ? digits : alpha;
   // (Where the alpha isn't written out the colour is shown without.)
   const a =
     sign(code, next) === 44 && stop > alpha
@@ -189,22 +190,57 @@ function goesOn(text: string, to: i64, units: bool): bool {
   return (c | 32) === 101 && isDigit(exponent);
 }
 
-/** Whether a minus at `at` belongs to the number after it: nothing stands before it that it could be taken from. */
-function isOwn(text: string, at: i64, units: bool): bool {
+/** After these a minus is a number's own, but they look like a name that it is taken from. */
+const WORDS: readonly string[] = [
+  "case",
+  "else",
+  "in",
+  "of",
+  "do",
+  "typeof",
+  "yield",
+  "await",
+  "throw",
+  "as",
+];
+
+/** Whose a minus is: the number's after it, or it is taken from what stands before it; or that isn't sure without reading all of it. */
+type Minus = "own" | "taken" | "unsure";
+
+function minusAt(text: string, at: i64, units: bool): Minus {
   let i = at - 1;
   if (units) {
     const c = sign(text, i);
-    return i < 0 || isSpace(c) || c === 40 || c === 44 || c === 58;
+    return i < 0 || isSpace(c) || c === 40 || c === 44 || c === 58
+      ? "own"
+      : isName(c) || c === 45 ? "unsure" : "taken";
   }
+  let first = false;
   while (isSpace(sign(text, i))) {
-    if (sign(text, i) === 10) {
-      return true;
-    }
+    first = first || sign(text, i) === 10;
     i -= 1;
   }
-  return i < 0 ||
-    "(,[{:=?<>&|+*/%;".includes(text.charAt(i)) ||
-    text.slice(i - 5, i + 1) === "return";
+  if (i < 0 || "(,[{:=?<>&|+*/%;".includes(text.charAt(i))) {
+    return "own";
+  }
+  let from = i;
+  while (isName(sign(text, from))) {
+    from -= 1;
+  }
+  const word = text.slice(from + 1, i + 1);
+  // (The first of a line may be taken from what the line before ends with.)
+  return word === "return"
+    ? "own"
+    : first || sign(text, i) === 45 || sign(text, i) === 125 || WORDS.includes(word)
+      ? "unsure"
+      : "taken";
+}
+
+/** Whether it can be counted on from: a 0 before others is a day or a name's, and more digits than these get lost. */
+function counts(text: string, from: i64, to: i64): bool {
+  return to - from <= 16 &&
+    !(sign(text, from) === 48 && isDigit(sign(text, from + 1))) &&
+    text.slice(from, to).replace(".", "").length <= 15;
 }
 
 /** `units`: letters may follow a number, as in "12px". */
@@ -231,27 +267,39 @@ export function numbersIn(text: string, units: bool): FoundNumber[] {
       at = past(text, to, (o) => isName(o) || o === 46) - 1;
       continue;
     }
-    if (before !== 45) {
-      const signed = from === 0 || isSpace(before) || "(,:=[".includes(text.charAt(from - 1));
-      all.push({ from, to, signed });
-    } else if (isOwn(text, from - 1, units)) {
-      all.push({ from: from - 1, to, signed: true });
-    } else {
-      const last = sign(text, from - 2);
-      if (!units || !(isName(last) || last === 45)) {
-        all.push({ from, to, signed: false });
-      }
+    if (!counts(text, from, to)) {
+      continue;
     }
+    if (before === 45) {
+      const minus = minusAt(text, from - 1, units);
+      if (minus !== "unsure") {
+        all.push({ from: minus === "own" ? from - 1 : from, to, signed: minus === "own" });
+      }
+      continue;
+    }
+    let last = from - 1;
+    while (isSpace(sign(text, last))) {
+      last -= 1;
+    }
+    // (In "a - 5" it is taken from something.)
+    const taken = !units && sign(text, last) === 45;
+    const free = from === 0 || isSpace(before) || "(,:=[".includes(text.charAt(from - 1));
+    all.push({ from, to, signed: free && !taken });
   }
   return all;
 }
 
-/** `text`, `steps` further: by one in the last place that is written. */
+/** `text`, `steps` further: by one in the last place that is written. With no whole step it is as it was, letter by letter. */
 export function stepped(text: string, steps: f64, signed: bool): string {
+  const whole = Math.round(steps);
+  if (whole === 0.0) {
+    return text;
+  }
   const dot = text.indexOf(".");
   const places = dot < 0 ? 0.0 : text.length - dot - 1.0;
-  const next = parseFloat(text) + Math.round(steps) / Math.pow(10.0, places);
+  const next = parseFloat(text) + whole / Math.pow(10.0, places);
   const all = (signed ? next : Math.max(0.0, next)).toFixed(places);
   const zero = parseFloat(all) === 0.0 ? all.replace("-", "") : all;
-  return /^-?\./.test(text) ? zero.replace("0.", ".") : zero;
+  // (Where it was written without its 0 it stays so.)
+  return /^-?\./.test(text) ? zero.replace(/^(-?)0\./, "$1.") : zero;
 }
