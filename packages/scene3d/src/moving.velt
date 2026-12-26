@@ -29,6 +29,8 @@ let closing: Page | null = null;
 let move: Move | null = null;
 /** `layerChanges` when there was nothing to do. */
 let quiet: i64 = -1;
+/** Something could be moved as soon as the shader for it is there. */
+let waits: bool = false;
 
 /** Bytes in a millisecond, and in one go: 4 MB with each picture, however many worlds that has. */
 const RATE: f64 = 524288.0;
@@ -57,6 +59,9 @@ export function moveTogether(most: i64): i64 {
     // All that was there went with the last one.
     device = now;
     closing = null;
+    if (move !== null) {
+      move.from.page.going = null;
+    }
     move = null;
     quiet = -1;
   }
@@ -65,29 +70,32 @@ export function moveTogether(most: i64): i64 {
     if (quiet === layerChanges()) {
       return 0;
     }
+    waits = false;
     move = next();
     if (move === null) {
-      quiet = layerChanges();
+      quiet = waits ? -1 : layerChanges();
       return 0;
     }
   }
   const m = move;
-  if (!canCopy(m.from.page.whole.format)) {
-    // (In a picture to come: a shader made here and now would make this one late.)
-    return 0;
-  }
   try {
     return copy(m, most);
   } catch {
     // The images are right where they are. (What is wrong is `lastError`.)
-    move = null;
-    const { from, to } = m;
-    from.page.closing = false;
-    from.page.stays = true;
-    less(to.page, to.layer);
-    less(from.page, from.layer);
+    m.from.page.closing = false;
+    m.from.page.stays = true;
+    giveUp(m);
     return 0;
   }
+}
+
+/** The image stays where it is, or goes if nobody else has it. */
+function giveUp(m: Move): void {
+  const { from, to } = m;
+  move = null;
+  from.page.going = null;
+  less(to.page, to.layer);
+  less(from.page, from.layer);
 }
 
 function copy(m: Move, most: i64): i64 {
@@ -112,6 +120,7 @@ function copy(m: Move, most: i64): i64 {
     }
   }
   move = null;
+  from.page.going = null;
   finish(from, to);
   return sent;
 }
@@ -127,7 +136,6 @@ function finish(from: Spot, to: Spot): void {
     to.page.users[to.layer] += 1;
     less(from.page, from.layer);
   }
-  // (When it was let go of meanwhile nobody has the old one but the move, and both go now.)
   hasMoved(from.page, from.layer, to);
   less(from.page, from.layer);
 }
@@ -154,7 +162,9 @@ function next(): Move | null {
   }
   page.users[layer] += 1;
   const to: Spot = { page: into, layer: claim(into) };
-  return { from: { page, layer }, to, mip: page.whole.mips - 1 };
+  const made: Move = { from: { page, layer }, to, mip: page.whole.mips - 1 };
+  page.going = { layer, stop: () => giveUp(made) };
+  return made;
 }
 
 function unmoved(page: Page): i32 {
@@ -177,9 +187,17 @@ function emptiest(): Page | null {
       }
     }
     let best = mostEmpty(all, (p) => room - (p.free.length as i64) >= imagesOf(p));
-    if (best === null && held > used * 4) {
+    const small = best === null && held > used * 4;
+    if (small) {
       best = mostEmpty(all, (p) => imagesOf(p) * 2 < (p.users.length as i64));
-      best = best !== null && smallerPage(best, imagesOf(best) * 2) ? best : null;
+    }
+    if (best !== null && !canCopy(best.whole.format)) {
+      // (A shader made here and now would make this picture late, and until it is there nothing may be held for it.)
+      waits = true;
+      continue;
+    }
+    if (small && best !== null && !smallerPage(best, imagesOf(best) * 2)) {
+      continue;
     }
     if (best !== null) {
       best.closing = true;
