@@ -35,9 +35,11 @@ import { nameOf } from "./formats";
 import { Overlays } from "./overlays";
 import { Pipelines } from "./pipelines";
 import { Glass, preparePicture } from "./reflection";
-import { finishShader, ownGroupOf, resolveShader, shaderParts, SKY_SHADER } from "./shader";
+import { finishShader, resolveShader, shaderParts, SKY_SHADER } from "./shader";
 import { SPLIT as SPLIT_ALL, SplitAll } from "./sampling";
+import { cornersGroupOf, ownGroupOf } from "./shader_images";
 import { ShadowMap } from "./shadows";
+import { runSteps, Step } from "./steps";
 import { Page } from "./store";
 import {
   aside,
@@ -275,23 +277,6 @@ struct Plan {
   readonly solid: i64;
   readonly triangles: i64;
 }
-
-/** A draw call that is ready: all that could go wrong with it has been done. */
-type Step = {
-  pipeline: Pipeline;
-  frame: Bindings;
-  page: Page;
-  corners: Bindings;
-  images: Bindings | null;
-  /** What a shader of the app's reads, and the group it is in; or null. */
-  own: Bindings | null;
-  ownGroup: i32;
-  indices: i32;
-  index: i32;
-  corner: i32;
-  first: i32;
-  count: i32;
-};
 
 /**
  * Draws worlds, with any camera, into textures of one format. It keeps what it needs from picture to picture,
@@ -668,7 +653,7 @@ export class Renderer {
     const waiting = this.stats.waiting;
     const { steps } = this.#plan(kit, world, map.list, memory, map, kindOf(world, null));
     const pass = this.#begin({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
-    this.#run(pass, this.#steps, 0, steps);
+    runSteps(pass, this.#steps, 0, steps);
     pass.end();
     // Something isn't in it yet: again next time.
     map.due = this.stats.waiting !== waiting;
@@ -726,7 +711,7 @@ export class Renderer {
       const material = m < 0 || plain ? null : world.materials.items[m];
       const mapped = (drawn & Look.Maps) !== 0;
       const shader = plain ? null : shaderAt(shaderIn(drawn));
-      const ownGroup = ownGroupOf(drawn);
+      const [cornersGroup, ownGroup] = [cornersGroupOf(plain ? 0 : drawn), ownGroupOf(drawn)];
       const frame =
         seenBy instanceof ShadowMap
           ? seenBy.bindings(pipeline, memory, holes, bent)
@@ -741,7 +726,7 @@ export class Renderer {
                 kit.smoothly,
               )
               : seenBy.bindings(pipeline, memory, kit.split, kit.smoothly, bent);
-      const corners = spot.page.bindings(pipeline, bent);
+      const corners = spot.page.bindings(pipeline, cornersGroup, bent);
       const images =
         plain || !mapped ? null : memory.images(world.images, batches.pages[b], pipeline, caster);
       const own =
@@ -762,6 +747,7 @@ export class Renderer {
           corners,
           images,
           own,
+          cornersGroup,
           ownGroup,
           indices,
           index,
@@ -777,6 +763,7 @@ export class Renderer {
         s.corners = corners;
         s.images = images;
         s.own = own;
+        s.cornersGroup = cornersGroup;
         s.ownGroup = ownGroup;
         s.indices = indices;
         s.index = index;
@@ -813,14 +800,14 @@ export class Renderer {
       dropDepth: !stage.read,
     });
     const steps = this.#steps;
-    this.#run(pass, steps, 0, plan.solid);
+    runSteps(pass, steps, 0, plan.solid);
     if (behind !== null) {
       // After what hides it, before what it is seen through.
       pass.pipeline(kit.sky);
       pass.bind(0, behind);
       pass.draw(3);
     }
-    this.#run(pass, steps, plan.solid, plan.steps);
+    runSteps(pass, steps, plan.solid, plan.steps);
     // (By itself, here and below, as the sum in `render`.)
     const drawn = this.#overlays.draw(pass, false);
     this.stats.draws += drawn;
@@ -864,33 +851,6 @@ export class Renderer {
     const made = new Pass(options);
     this.#pass = made;
     return made;
-  }
-
-  #run(pass: Pass, steps: readonly Step[], from: i64, end: i64): void {
-    for (let i = from; i < end; i++) {
-      const s = steps[i];
-      const before = i > from ? steps[i - 1] : null;
-      const other = before === null || before.pipeline !== s.pipeline;
-      if (other) {
-        pass.pipeline(s.pipeline);
-      }
-      if (other || before?.frame !== s.frame) {
-        pass.bind(0, s.frame);
-      }
-      if (other || before?.page !== s.page) {
-        pass.bind(1, s.corners);
-        pass.indices(s.page.indices);
-      }
-      const images = s.images;
-      if (images !== null && (other || before?.images !== images)) {
-        pass.bind(2, images);
-      }
-      const own = s.own;
-      if (own !== null && (other || before?.own !== own)) {
-        pass.bind(s.ownGroup, own);
-      }
-      pass.drawIndexed(s.indices, s.count, s.index, s.corner, s.first);
-    }
   }
 
   /** Frees its memory now, not when nothing uses it any more; the next `render` makes it again. */
