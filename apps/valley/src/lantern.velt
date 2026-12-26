@@ -1,21 +1,47 @@
-// valley (internal): `Lantern`, the light that hangs from a stone on the far shore.
+// valley (internal): `Lantern`, the light that hangs from a stone on the far shore, until somebody takes it along: then it swings at
+// their side, and stands where they put it.
 
+import { CameraPose } from "velvet-game";
+import { ZERO } from "velvet-math";
 import { Geometry, Light, Material, Object3D, Quat, rgb, vec3, Vec3, World } from "velvet-scene3d";
 import { boulder } from "./boulder";
 import { Land } from "./land";
-import { POOL, toPool } from "./shape";
+import { POOL, streamAt, toPool, toStream } from "./shape";
 
 const FLAME = rgb(0xffa040);
+/** From its ring down to its middle, and from its middle to its foot. */
+const RING: f64 = 0.32;
+const FOOT: f64 = 0.145;
+/** Where it is held, from the eyes: to the right and before one, so that all of it is seen. */
+export const HAND: Vec3 = vec3(0.52, -0.04, -0.98);
+/** So many metres one can reach. */
+const REACHED: f64 = 2.3;
+/** Water deeper than this puts it out, so nobody puts it there. */
+const DEEP: f64 = 0.03;
+/** How it swings: how fast it comes back, and how soon it is still. */
+const BACK: f64 = 9.81 / RING;
+const STILL: f64 = 1.6;
+
+/** Where it is: `at` its ring, when it hangs or stands. */
+export type LanternPlace = { readonly how: "hangs" | "carried" | "stands"; readonly at: Vec3 };
 
 export class Lantern {
   readonly #world: World;
+  readonly #land: Land;
   readonly #all: Object3D;
-  readonly #light: Object3D;
-  /** Where the stone stands that it hangs from. */
+  /** Where the stone stands that it hangs from, and the end of the arm. */
   readonly home: Vec3;
+  readonly #hook: Vec3;
+  #place: LanternPlace;
+  /** Where its ring is, how fast that moves, and how far it swings to x and to z, and how fast, in radians. */
+  #ring: Vec3;
+  #speed: Vec3 = vec3(0.0, 0.0, 0.0);
+  #lean: Vec3 = vec3(0.0, 0.0, 0.0);
+  #swing: Vec3 = vec3(0.0, 0.0, 0.0);
 
   constructor(world: World, land: Land) {
     this.#world = world;
+    this.#land = land;
     // Out from the pool's middle to where its shore is.
     const way = vec3(0.62, 0.0, 0.78).normalized();
     let far = 20.0;
@@ -44,6 +70,9 @@ export class Lantern {
       position: this.home + vec3(-way.x * 0.34, 2.22, -way.z * 0.34),
       rotation: Quat.between(vec3(0.0, 1.0, 0.0), way),
     });
+    this.#hook = at + vec3(0.0, RING, 0.0);
+    this.#ring = this.#hook;
+    this.#place = { how: "hangs", at: this.#hook };
     this.#all = world.add({ position: at });
     const part = (
       geometry: Geometry,
@@ -73,13 +102,107 @@ export class Lantern {
       });
     }
     part(
-      Geometry.sphere(0.055, 16),
-      new Material({ color: rgb(0x201008), emissive: FLAME, emissiveIntensity: 26.0 }),
-      -0.03,
+      Geometry.capsule(0.018, 0.045, 10),
+      new Material({ color: rgb(0x201008), emissive: FLAME, emissiveIntensity: 40.0 }),
+      -0.075,
     );
-    this.#light = world.add({
-      light: Light.point({ color: FLAME, intensity: 9.0, range: 16.0 }),
+    world.add({
+      light: Light.point({ color: FLAME, intensity: 26.0, range: 20.0 }),
       parent: this.#all,
     });
   }
+
+  get place(): LanternPlace {
+    return this.#place;
+  }
+
+  /** Puts it where it was, as when a game goes on. */
+  set place(to: LanternPlace) {
+    this.#place = to;
+    this.#ring = to.at;
+    [this.#speed, this.#lean, this.#swing] = [ZERO, ZERO, ZERO];
+    this.#show();
+  }
+
+  /** Where its middle is. */
+  get middle(): Vec3 {
+    return this.#ring - this.#turn().rotate(vec3(0.0, RING, 0.0));
+  }
+
+  /**
+   * Somebody whose eyes are there reaches out: takes it, hangs it back on its arm, or puts it down before their feet. False when
+   * it is too far away, or there is no dry and flat place for it.
+   */
+  use(eyes: CameraPose): bool {
+    if (this.#place.how !== "carried") {
+      if ((this.middle - eyes.position).length() > REACHED) {
+        return false;
+      }
+      this.#place = { how: "carried", at: this.#ring };
+      return true;
+    }
+    if ((this.#hook - eyes.position).length() < REACHED) {
+      this.#place = { how: "hangs", at: this.#hook };
+      return true;
+    }
+    const ahead = eyes.rotation.rotate(vec3(0.0, 0.0, -1.0));
+    const flat = vec3(ahead.x, 0.0, ahead.z).normalized();
+    const [x, z] = [eyes.position.x + flat.x * 0.8, eyes.position.z + flat.z * 0.8];
+    const ground = this.#land.at(x, z);
+    const water = toPool(x, z) < 1.0 ? 0.0 : toStream(x, z) < 3.4 ? streamAt(x, z) : -Infinity;
+    if (water - ground > DEEP || this.#land.up(x, z).y < 0.8) {
+      return false;
+    }
+    this.place = { how: "stands", at: vec3(x, ground + FOOT + RING, z) };
+    return true;
+  }
+
+  /** Once a picture: where it is beside whoever carries it, and how it swings. */
+  draw(eyes: CameraPose, seconds: f64): void {
+    const place = this.#place;
+    if (place.how === "stands" || seconds <= 0.0) {
+      return;
+    }
+    const wanted = place.how === "hangs" ? place.at : eyes.position + eyes.rotation.rotate(HAND);
+    // (Somebody was put elsewhere: it doesn't fly there.)
+    const jump = (wanted - this.#ring).length() > 3.0;
+    const ring =
+      jump || place.how === "carried"
+        ? wanted
+        : this.#ring + (wanted - this.#ring) * (1.0 - Math.exp(-seconds * 8.0));
+    const speed = jump ? ZERO : (ring - this.#ring) * (1.0 / seconds);
+    const push = (speed - this.#speed) * (1.0 / seconds);
+    this.#ring = ring;
+    this.#speed = speed;
+    // A weight on a ring whose upper end is moved: it stays behind, comes back, and gets still. In steps that are short beside a swing.
+    const steps = Math.min(Math.ceil(seconds / 0.008), 20.0);
+    const dt = Math.min(seconds, 0.16) / steps;
+    const pushed = vec3(bounded(push.x), 0.0, bounded(push.z)) * (-1.0 / RING);
+    for (let k = 0; k < steps; k++) {
+      this.#swing = this.#swing + (pushed - this.#lean * BACK - this.#swing * STILL) * dt;
+      this.#lean = this.#lean + this.#swing * dt;
+    }
+    this.#lean = vec3(most(this.#lean.x), 0.0, most(this.#lean.z));
+    this.#show();
+  }
+
+  #turn(): Quat {
+    // To x it leans around z, and to z around x the other way.
+    const { x, z } = this.#lean;
+    return Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), x) * Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -z);
+  }
+
+  #show(): void {
+    this.#world.setPosition(this.#all, this.middle);
+    this.#world.setRotation(this.#all, this.#turn());
+  }
+}
+
+/** A step jolts it, and doesn't throw it over. */
+function bounded(push: f64): f64 {
+  return Math.min(Math.max(push, -12.0), 12.0);
+}
+
+function most(lean: f64): f64 {
+  return Math.min(Math.max(lean, -0.7), 0.7);
 }
