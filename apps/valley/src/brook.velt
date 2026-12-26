@@ -12,11 +12,12 @@ import {
   ShaderFunction,
   Surface,
   vec3,
+  Vec3,
   World,
 } from "velvet-scene3d";
 import { Land } from "./land";
 import { RockPlace } from "./rocks";
-import { REACH, soft, streamAt, toPool, toStream } from "./shape";
+import { onStream, REACH, soft, streamAt, toPool, toStream } from "./shape";
 
 /** Metres between two corners. */
 const STEP: f64 = 0.5;
@@ -32,7 +33,13 @@ function flows(s: Surface, p: Pixel, time: f32): Surface {
   const at = p.position - way * (time * speed);
   const wide = layers(vec3f(at.x, 0.0, at.z) * 2.1, 3, pixel * 2.1, 3, vec3i(0, 0, 0));
   const fine = layers(vec3f(at.x, time * 0.35, at.z) * 7.0, 3, pixel * 7.0, 4, vec3i(0, 0, 0));
-  const slope = vec3f(wide.x, 0.0, wide.z) * 0.075 + vec3f(fine.x, 0.0, fine.z) * 0.034;
+  // Out in the pool it slows down and gets calm, and ends in tongues, not in a line.
+  const ragged: f32 =
+    p.color.z + (wide.w * 0.9 + fine.w * 0.35) * 4.0 * p.color.z * (1.0 - p.color.z);
+  const left: f32 = Math.min(Math.max(ragged, 0.0), 1.0);
+  const slope =
+    (vec3f(wide.x, 0.0, wide.z) * 0.075 + vec3f(fine.x, 0.0, fine.z) * 0.034) *
+    (0.25 + 0.75 * left);
   // White where it falls and where it breaks at a stone; a thin line of it runs along the edge and comes and goes.
   const deep: f32 = Math.max(p.color.x, 0.0);
   const edge: f32 = Math.max(1.0 - Math.abs(deep - 0.03) / 0.03, 0.0) * 0.25;
@@ -56,7 +63,7 @@ function flows(s: Surface, p: Pixel, time: f32): Surface {
   const color = water.mix(vec3f(0.62, 0.66, 0.66), white * 0.8);
   return {
     ...s,
-    color: vec4f(color, p.color.z),
+    color: vec4f(color, left),
     roughness: 0.05 + 0.5 * white,
     normal: (p.normal - slope).normalize(),
   };
@@ -64,14 +71,33 @@ function flows(s: Surface, p: Pixel, time: f32): Surface {
 
 const FLOWS: ShaderFunction = gpuCode(flows);
 
-/** So far outside the pool's shore it begins to fade, and so far in it nothing is left of it: before it is lower than the pool. */
-const [FADES, GONE]: [f64, f64] = [4.0, -2.0];
+/**
+ * It begins to fade so far outside the pool's shore, and so far out in the pool nothing is left of it. There it lies on the pool's water,
+ * as thin as that, and gets wider by so much with each metre.
+ */
+const [FADES, GONE, WIDENS]: [f64, f64, f64] = [2.0, -11.0, 0.55];
+const ON_POOL: f64 = 0.012;
+/** So far from its middle it reaches between its banks, which hide its sides. */
+const REACHES: f64 = 3.4;
 
-/** How much of the stream's water there is at a place. At its mouth no bank hides its sides, so they fade as well. */
+/** How far from its middle there is any of it. */
+function reachAt(shore: f64): f64 {
+  return REACHES + WIDENS * Math.max(-shore, 0.0);
+}
+
+/** How much of the stream's water there is at a place: 1 between its banks, and out in the pool less and less, also to its sides. */
 export function streamLeft(x: f64, z: f64): f64 {
   const shore = toPool(x, z);
-  const side = 1.0 - soft(1.6, 3.1, toStream(x, z));
-  return soft(GONE, FADES, shore) * (side + (1.0 - side) * soft(2.0, 7.0, shore));
+  const reach = reachAt(shore);
+  const side = 1.0 - soft(reach * 0.3, reach * 0.95, toStream(x, z));
+  return soft(GONE, FADES, shore) * (side + (1.0 - side) * soft(1.0, 6.0, shore));
+}
+
+/** How high its water stands. */
+export function brookAt(x: f64, z: f64): f64 {
+  const high = streamAt(x, z);
+  // (Without a step where it comes to the pool.)
+  return toPool(x, z) > 9.0 ? high : Math.max(high, ON_POOL);
 }
 
 /** `stones`: those that lie in it break the water. */
@@ -83,8 +109,10 @@ export function brook(world: World, land: Land, stones: readonly RockPlace[]): v
   const numbers = new Map<i64, u32>();
   const side = (REACH * 2.0 / STEP) as i64;
   const at = (i: i64): f64 => (i as f64) * STEP - REACH;
-  const wetAt = (i: i64, j: i64): bool =>
-    toStream(at(i), at(j)) < 3.4 && toPool(at(i), at(j)) > GONE - 1.0;
+  const wetAt = (i: i64, j: i64): bool => {
+    const shore = toPool(at(i), at(j));
+    return shore > GONE - 1.0 && toStream(at(i), at(j)) < reachAt(shore);
+  };
   const corner = (i: i64, j: i64): u32 => {
     const key = j * (side + 1) + i;
     const have = numbers.get(key);
@@ -99,11 +127,8 @@ export function brook(world: World, land: Land, stones: readonly RockPlace[]): v
       0.0,
       streamAt(x, z - 2.0) - streamAt(x, z + 2.0),
     );
-    const [up, way] = [
-      vec3(slope.x, 4.0, slope.z).normalized(),
-      slope.length() > 1.0e-6 ? slope.normalized() : vec3(1.0, 0.0, 0.0),
-    ];
-    positions.push(x as f32, streamAt(x, z) as f32, z as f32);
+    const [up, way] = [vec3(slope.x, 4.0, slope.z).normalized(), wayAt(x, z, slope)];
+    positions.push(x as f32, brookAt(x, z) as f32, z as f32);
     normals.push(up.x as f32, up.y as f32, up.z as f32);
     uvs.push(way.x as f32, way.z as f32);
     let broken = 0.0;
@@ -149,5 +174,18 @@ export function brook(world: World, land: Land, stones: readonly RockPlace[]): v
 }
 
 function toStreamAbout(x: f64, z: f64): bool {
-  return x > -140.0 && x < 60.0 && z > -200.0 && z < 70.0;
+  return x > -140.0 && x < 70.0 && z > -200.0 && z < 80.0;
+}
+
+/** Which way the water goes: down the hill, and in the pool out from the stream's mouth to all sides. */
+function wayAt(x: f64, z: f64, slope: Vec3): Vec3 {
+  const down = slope.length() > 1.0e-6 ? slope.normalized() : vec3(1.0, 0.0, 0.0);
+  const fan = 1.0 - soft(-3.0, 3.0, toPool(x, z));
+  if (fan === 0.0) {
+    return down;
+  }
+  // (From a little up the stream, so that its middle goes straight on.)
+  const [u, v] = onStream(0.95);
+  const out = vec3(x - u, 0.0, z - v).normalized();
+  return (down * (1.0 - fan) + out * fan).normalized();
 }
