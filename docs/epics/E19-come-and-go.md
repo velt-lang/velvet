@@ -1,6 +1,6 @@
 # E19: solid things that come and go in a large level
 
-A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: step 1.
+A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: steps 1 and 2.
 
 Good enough is: at 10 m/s no picture is more than 1 ms dearer than the median because something came or went.
 
@@ -58,14 +58,23 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
 1. **Tiles without seams** (built: `HeightFieldOptions.beyond`). A height field is told how the ground goes on beyond its rim: one row more on each side, from the level's ground or the neighbour's heights, which is not solid and only says which edges are real. So each
    tile is made by itself, the same whoever comes first, and a true cliff at a rim stays one. Without that row all is as it was. To make a tile takes no longer.
    Whoever lays ground in tiles has to give it, or it is caught as before: so far only the bench does. Meshes side by side have the same fault still; nobody lays ground with them.
-2. **What waits.** Two cases, kept apart:
+2. **What waits** (built: `World.hold`, `release` and `heldBy`; `held.velt`). Two cases, kept apart:
    - What the *level* put there goes with its cell, and the level's book keeps where it was. It is gone, not held.
-   - What the *game* put there, or somebody carried there, is held where it is: `World.hold(body)` puts it to sleep with its speed kept, nothing wakes it, and `World.release(body)`
-     lets it go on when its ground is back. `World.eachOn(body, …)` says what lies on something.
+   - What the *game* put there, or somebody carried there, is held where it is, before its ground goes, and let go when the ground is back. `World.overlap` with a box as large as the cell says what is there,
+     also what flies over it.
 
-   To be settled there, each with a test: what hangs together by joints is held as a whole or not at all (a cart and its horse); what is held stands like a wall for whatever touches it;
-   what happens when the game removes or moves it meanwhile; whether two may hold the same body (a count, or one owner); a save made meanwhile. The player is never held by itself: the game asks
-   `level.holds` before it goes on.
+   | Asked | Settled |
+   |---|---|
+   | joints: a cart and its horse, a ragdoll | each is held for itself, but all that hangs together waits as long as somebody holds any of it. So with the ground of one still gone none goes on. What is moved by hand is a group of its own |
+   | a joint is cut, a body removed or made another kind | the parts are looked at again: one that nobody holds goes on |
+   | something touches or pushes it | it stands like a wall; nothing wakes it, and forces and `moveTo` pass it by. One who walks stays |
+   | the game moves or removes it | it waits where it is put; what is removed is gone, and who has its row next is held by nobody |
+   | two hold it | a bit for each who may, like layers. It goes on when the last has let go; to hold it twice is to hold it once, so no count can go wrong |
+   | let go | it is always awake then, so nothing is left hanging in the air. 100 at once: 0.17 ms, and half a second of steps of 0.3 ms until they sleep again |
+   | a save | position, speed, type and mass are said as if nobody held it; whoever loads holds it again if its ground isn't there |
+   | the player | never by itself: the game asks `level.holds` before it goes on |
+
+   For a step it is a fixed body: it costs nothing. In the air it goes on to the last bit as it would have.
 3. **Shapes made aside.** `Shape.meshAside`, `hullAside` and `heightFieldAside`: a promise, on the thread that `velvet-threads` chooses, the same to the last bit. Little code; it is there so that
    everybody does it, and does it right.
 4. **Many at once**, only if the levels package gets simpler by it: `addStill(shapes, positions, rotations)` and `removeAll(bodies)`. By the figures a picture gains nothing: a hundred single ones cost 0.2 ms.
