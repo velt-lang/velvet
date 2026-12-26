@@ -378,7 +378,8 @@ Games are saved with it, so these words stay what they are:
 | `book` | The version. A program reads its own and all older ones, and refuses a newer one with a plain sentence. It goes up only when a program that doesn't know a new word would do something wrong; a word that can be left alone doesn't raise it |
 | `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6. All entries go through these when the book is read, so one number for each kind is enough; a kind that the program doesn't know keeps its number and its entries |
 | `things` | What is other about things that the level has, or that its lines sow, by their ids and in the order of these |
-| `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing, and what the game writes begins a new one. Of a shipped level nobody can say that before the cell is read: what was written meanwhile counts then |
+| `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing, and what the game writes begins a new one |
+| `since` | What the game wrote while nobody could say of which kind the thing is by now, as its cell of a shipped level hadn't been read: the names of the values, `["open"]`, or `"all"` when it was removed. It counts for whatever kind stands there when somebody meets the thing, however often the level changed. Then the word goes, and `of` is the kind that is there |
 | `set` | Its values that differ, whole and never merged: a list or an object is written as one. A `null` is a value. In a place of their own, so no word of the book can ever be one of a kind's values |
 | `gone` | `true`: it is there no more, nor what hangs on it |
 | `left` | When somebody was last near it, by the game's clock in seconds: for kinds that say `ages: true` |
