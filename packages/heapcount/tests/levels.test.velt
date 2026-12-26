@@ -1,0 +1,112 @@
+// heapcount (tests): a large level of cells, `WorldLevel` of velvet-levels: what it takes while nothing comes or goes, and whether all is given
+// back after somebody was everywhere.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { kind, many, openShipped, Placed, readLevel, WorldLevel } from "velvet-levels";
+import { allocations, blocks, bytes } from "../src/lib";
+
+const BUDGET = { make: 1.0, release: 0.5 };
+const ALL = { make: Infinity, release: Infinity };
+
+const KINDS = [
+  kind("ground", { w: 1.0 }, { size: (_) => 80.0, make: (_: i64, _t) => new Placed() }),
+  kind("door", { open: false }, { make: (_: i64, _t) => new Placed(), keep: (_, v) => v }),
+  many(
+    "stone",
+    { size: 1.0 },
+    { make: (_: i64, _all) => new Placed(), swap: (_: Placed, _g, _c, _n) => true },
+  ),
+];
+
+function text(): string {
+  const lines = [
+    '{ "id": "wood", "kind": "sow", "area": [[0, 0], [1000, 0], [1000, 1000], [0, 1000]], "each": 100, "of": { "stone": 1 } }',
+  ];
+  for (let i: i64 = 0; i < 100; i++) {
+    const [x, z] = [(i % 10) * 100 + 50, (i / 10) * 100 + 50];
+    lines.push(
+      `{ "id": "g${i}", "kind": "ground", "land": true, "at": [${x}, 0, ${z}] }`,
+    );
+    for (let k: i64 = 0; k < 20; k++) {
+      lines.push(`{ "id": "d${i}-${k}", "kind": "door", "at": [${x + k}, 0, ${z}] }`);
+    }
+  }
+  return `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
+}
+
+async function open(shipped: bool): Promise<WorldLevel<i64>> {
+  const plan = await readLevel<i64>("l", {
+    kinds: KINDS,
+    read: async (_, _most) => utf8Encode(text()),
+  });
+  if (!shipped) {
+    return plan.world(0, { ground: (_, _z, _near) => 0.0 });
+  }
+  const { head, cells } = plan.ship(0, { ground: (_, _z, _near) => 0.0 });
+  return openShipped<i64>("l", {
+    kinds: KINDS,
+    game: 0,
+    read: async (_, part) => part == null ? head : cells.slice(part.at, part.at + part.length),
+  });
+}
+
+async function go(level: WorldLevel<i64>, x: f64, z: f64): Promise<void> {
+  const start = performance.now();
+  do {
+    level.around({ x, z }, 200.0, ALL);
+    if (level.reading > 0) {
+      await new Promise<void>((done) => {
+        setTimeout(async () => done(), 0);
+      });
+    }
+  } while (level.busy && performance.now() - start < 20000.0);
+}
+
+describe("a level of cells", () => {
+  it("takes no memory in a picture in which nothing comes or goes", async () => {
+    for (const shipped of [false, true]) {
+      const level = await open(shipped);
+      await go(level, 500.0, 500.0);
+      expect(level.count).toBeGreaterThan(1000);
+      const eye = { x: 500.0, z: 500.0 };
+      let yes: i64 = 0;
+      const before = allocations();
+      for (let n: i64 = 0; n < 1000; n++) {
+        // Somebody moves a little, and asks what one asks in each picture.
+        eye.x = 500.0 + ((n % 10) as f64) * 0.1;
+        level.around(eye, 200.0, BUDGET);
+        yes += level.holds(eye.x, eye.z) && level.ready(eye.x, eye.z, 100.0) && !level.busy ? 1 : 0;
+      }
+      expect(`${shipped} ${allocations() - before} ${yes}`).toBe(`${shipped} 0 1000`);
+      level.dispose();
+    }
+  });
+
+  it(
+    "has nothing of its things any more when somebody who was everywhere is far away",
+    async () => {
+      for (const shipped of [false, true]) {
+        const level = await open(shipped);
+        const everywhere = async (): Promise<[i64, i64]> => {
+          for (let i: i64 = 0; i < 25; i++) {
+            await go(level, ((i % 5) as f64) * 200.0 + 100.0, ((i / 5) as f64) * 200.0 + 100.0);
+          }
+          await go(level, 9000.0, 0.0);
+          return [blocks(), bytes()];
+        };
+        await go(level, 9000.0, 0.0);
+        const [before, few] = [blocks(), bytes()];
+        const [once, had] = await everywhere();
+        // (2,000 doors would be thousands of blocks. What stays is some tables that are as large as they once had to be.)
+      expect(once - before).toBeLessThan(150);
+      expect(had - few).toBeLessThan(shipped ? 220_000 : 320_000);
+      const _ = await everywhere();
+        const [again, has] = await everywhere();
+        expect(`${shipped} ${again - once}`).toBe(`${shipped} 0`);
+        expect(Math.abs((has - had) as f64)).toBeLessThan(2000.0);
+        level.dispose();
+      }
+    },
+  );
+});
