@@ -1,12 +1,14 @@
 // scene3d (internal): `Geometry`, triangles that objects are drawn with.
 
 import { f32x4 } from "velt/simd";
+import { FineModel } from "velvet-fine";
 import { Box3, Plane, Sphere, Vec3, ZERO } from "velvet-math";
 import { within } from "./color";
 import { divide, noteStays } from "./divide";
 import { flatOf } from "./flat";
 import * as shapes from "./shapes";
 import { giveBack, place, Spot, VERTEX } from "./store";
+import { Levels } from "./levels";
 import { Triangles } from "./triangles";
 
 /**
@@ -31,13 +33,13 @@ const MOST_CORNERS: i64 = 1 << 22;
 const MOST_INDICES: i64 = 1 << 26;
 
 /** Throws when a geometry of this size is more than a GPU has to take. */
-export function fitsGpu(corners: i64, indices: i64): void {
+export function fitsGpu(corners: i64, indices: i64, where: string = ""): void {
   if (corners > MOST_CORNERS) {
     throw new RangeError(`scene3d: ${corners} corners: a geometry can have ${MOST_CORNERS}`);
   }
   if (indices > MOST_INDICES) {
     const most = MOST_INDICES / 3;
-    throw new RangeError(`scene3d: ${indices / 3} triangles: a geometry can have ${most}`);
+    throw new RangeError(`scene3d: ${indices / 3} triangles${where}: a geometry can have ${most}`);
   }
 }
 
@@ -62,19 +64,21 @@ export class Geometry {
   readonly reaches: readonly f32[];
   /** Made by `divided`: its corners say which of them stay (this package only). */
   readonly divided: bool;
+  /** Of a fine model: what a picture chooses from (this package only). */
+  readonly levels: Levels | null;
   #spot: Spot | null = null;
   #tree: Triangles | null = null;
   #flat: Plane | null = null;
   #asked: bool = false;
 
-  /** Throws, saying what is wrong, when the numbers don't make triangles. (`divided`: this package only.) */
-  constructor(data: GeometryData, divided: bool = false) {
+  /** Throws, saying what is wrong, when the numbers don't make triangles. (`divided`, `levels`: this package only.) */
+  constructor(data: GeometryData, divided: bool = false, levels: Levels | null = null) {
     const p = data.positions;
     if (p.length % 3 !== 0) {
       throw new RangeError(`scene3d: ${p.length} numbers are no positions: three make one`);
     }
     const count = (p.length as i64) / 3;
-    fitsGpu(count, (data.indices?.length ?? 0) as i64);
+    fitsGpu(count, (levels === null ? data.indices?.length ?? 0 : levels.indices.length) as i64);
     fits("normals", data.normals, 3, count);
     fits("uvs", data.uvs, 2, count);
     fits("tangents", data.tangents, 4, count);
@@ -96,6 +100,7 @@ export class Geometry {
         throw new RangeError(`scene3d: a triangle has corner ${i} of ${count}`);
       }
     }
+    this.levels = levels;
     this.positions = p;
     this.indices = indices;
     this.boundingBox = boxOf(p);
@@ -154,7 +159,7 @@ export class Geometry {
     if (have !== null && have.device === device) {
       return have;
     }
-    const made = place(this.packed, this.indices, device, this.bends);
+    const made = place(this.packed, this.levels?.indices ?? this.indices, device, this.bends);
     this.#spot = made;
     return made;
   }
@@ -173,6 +178,36 @@ export class Geometry {
    */
   static divided(shape: Geometry, side: f64): Geometry {
     return new Geometry(divide(shape, side), true);
+  }
+
+  /**
+   * A model of very many triangles, prepared by `prepare` of velvet-fine: a picture draws no more of them than it shows, near
+   * parts finer than far ones (`RendererOptions.fineError`). For the rest it is a geometry like any other, but it has no bones.
+   * All of it is on the GPU: so it can have 4 million corners, and all its levels together 22 million triangles.
+   */
+  static fine(model: FineModel): Geometry {
+    const { positions, normals, uvs, tangents, colors } = model;
+    let indices: i64 = 0;
+    for (const p of model.pieces) {
+      indices += p.triangles.length as i64;
+    }
+    // (Before there are copies of a model that is too large.)
+    fitsGpu((positions.length as i64) / 3, indices, " in all its levels");
+    const data: GeometryData = {
+      positions: positions.slice(),
+      normals: normals.slice(),
+      indices: Levels.own(model),
+    };
+    if (uvs.length > 0) {
+      data.uvs = uvs.slice();
+    }
+    if (tangents.length > 0) {
+      data.tangents = tangents.slice();
+    }
+    if (colors.length > 0) {
+      data.colors = colors.slice();
+    }
+    return new Geometry(data, false, new Levels(model));
   }
 
   /** A box around the origin. */

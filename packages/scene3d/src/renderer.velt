@@ -25,8 +25,10 @@ import { linear, within } from "./color";
 import { Chain } from "./effect";
 import { prepareEnlarging } from "./enlarging";
 import { prepareFar } from "./far";
+import { chooseAll, drawnLook } from "./fine";
 import { Kept, letGo } from "./kept";
 import { isOccluded, Kind } from "./kind";
+import { Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
 import { AmbientOcclusion, Occluders, prepareOcclusion } from "./occlusion";
@@ -99,6 +101,8 @@ export type RendererOptions = {
   linear?: bool;
   /** Keeps how far away everything is, for a pass of yours after the picture: `Renderer.depth`. Costs nothing if not. */
   keepDepth?: bool;
+  /** Pixels a fine model (`Geometry.fine`) may be off its source: 1 without it, up to twice that in a wide picture's corners. */
+  fineError?: f64;
 };
 
 /** What the last `render` did. */
@@ -205,6 +209,14 @@ type Step = {
   count: i32;
 };
 
+const NO_PART = {
+  indices: 0 as i32,
+  index: 0 as i32,
+  corner: 0 as i32,
+  first: 0 as i32,
+  count: 0 as i32,
+};
+
 /**
  * Draws worlds, with any camera, into textures of one format. It keeps what it needs from picture to picture,
  * so use one for all of them.
@@ -244,6 +256,11 @@ export class Renderer {
   /** Of the last picture, if its depth is kept. */
   #kept: Stage | null = null;
   #unready: i32;
+  /** `RendererOptions.fineError`: change it as you like. */
+  fineError: f64;
+  readonly #runs: Runs = new Runs();
+  /** What the renderers of what mirrors show have of this one. (An object for them: they may not hold on to all of it.) */
+  readonly #told: { error: f64 } = { error: 1.0 };
   #kit: Kit | null = null;
   #frame: i64 = 0;
   /** The same one for all, so that a picture takes no memory. */
@@ -265,6 +282,7 @@ export class Renderer {
     this.#unready = options.unready ?? Unready.Wait;
     this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
+    this.fineError = options.fineError ?? 1.0;
     if (this.#samples !== 1 && this.#samples !== 4) {
       throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
     }
@@ -350,7 +368,8 @@ export class Renderer {
     const reads = own || deep || ((glass?.mirror.particles ?? true) && world.reads);
     const stage = this.#stage(kit, target, reads);
     this.#kept = this.#keepDepth ? stage : null;
-    view.prepare(target, stage.light, memory, sky, glass);
+    this.#told.error = within(this.fineError, 0.0, 1e6);
+    view.prepare(target, stage.light, memory, sky, this.#told.error, glass);
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
     this.chainsMade += stage.chainsMade - chains;
@@ -422,7 +441,7 @@ export class Renderer {
     const occlusion = kinds.some((k) => (k & Kind.Occlusion) !== 0);
     for (const b of world.batches.order) {
       const look = world.batches.look[b];
-      looks.add(look);
+      looks.add(drawnLook(world, b));
       if (world.hasShadows && (look & Look.Blend) === 0) {
         casters.add(casterLook(look));
       }
@@ -515,10 +534,11 @@ export class Renderer {
       return have;
     }
     have?.dispose();
-    const [inners, own, unready] = [this.#inner, this.#samples, this.#unready];
+    const [inners, own, unready, by] = [this.#inner, this.#samples, this.#unready, this.#told];
     const made = new Mirrors((told, world, camera, into, glass) => {
       const samples = told ?? own;
       const inner = Renderer.#within(inners, samples, unready);
+      inner.fineError = by.error;
       inner.#into(world, camera, into, glass);
       const { draws, triangles, shadows, sent, waiting } = inner.stats;
       return { draws, triangles, shadows, sent, waiting };
@@ -661,7 +681,9 @@ export class Renderer {
       }
       const look = batches.look[b];
       const cut = list.cut[i / DRAW];
-      const drawn = !caster ? look : goal === For.Depth ? depthLook(look) : casterLook(look);
+      const drawn = !caster
+        ? drawnLook(world, b)
+        : goal === For.Depth ? depthLook(look) : casterLook(look);
       // (What reaches through a mirror is cut at it; nothing else asks for that kind.)
       const kindHere = cut && !caster && this.#glass !== null ? kind | Kind.Cut : kind;
       const made = !caster
@@ -674,7 +696,7 @@ export class Renderer {
         // (What stands in for it knows nothing of that.)
         occluded = false;
         this.stats.waiting += 1;
-        pipeline = caster ? null : kit.surfaces.standIn(look, cut ? kind | Kind.Cut : kind);
+        pipeline = caster ? null : kit.surfaces.standIn(drawn, cut ? kind | Kind.Cut : kind);
         const may = !caster && !cut && this.#unready === Unready.Plain && (look & Look.Blend) === 0;
         plain = may && pipeline === null;
         pipeline = plain ? kit.plain.get(look & Look.Bones, true) : pipeline;
@@ -718,28 +740,21 @@ export class Renderer {
         shader === null
           ? null
           : memory.own((look & Look.Own) !== 0 ? material : null, shader, ownGroup, pipeline);
-      const [page, indices, index, corner] = [
-        spot.page,
-        spot.indices as i32,
-        spot.index as i32,
-        spot.corner as i32,
-      ];
-      if (n === (steps.length as i64)) {
-        steps.push({
-          pipeline,
-          frame,
-          page,
-          corners,
-          images,
-          own,
-          ownGroup,
-          indices,
-          index,
-          corner,
-          first,
-          count,
-        });
+      const [page, corner] = [spot.page, spot.corner as i32];
+      const runs = this.#runs;
+      runs.clear();
+      const levels = geometry.levels;
+      if (levels === null) {
+        runs.add(0, spot.indices as i32, first, count);
       } else {
+        chooseAll(world, levels, list.seen, first, count, seenBy.glance, runs);
+      }
+      for (let k: i64 = 0; k < runs.length; k++) {
+        const [index, indices] = [spot.index as i32 + runs.from[k], runs.count[k]];
+        const [begin, objects] = [runs.first[k], runs.objects[k]];
+        if (n === (steps.length as i64)) {
+          steps.push({ ...{ pipeline, frame, page, corners, images, own, ownGroup }, ...NO_PART });
+        }
         const s = steps[n];
         s.pipeline = pipeline;
         s.frame = frame;
@@ -751,12 +766,12 @@ export class Renderer {
         s.indices = indices;
         s.index = index;
         s.corner = corner;
-        s.first = first;
-        s.count = count;
+        s.first = begin;
+        s.count = objects;
+        n += 1;
       }
-      n += 1;
-      solid += i < list.solid * DRAW ? 1 : 0;
-      triangles += geometry.triangles * (count as i64);
+      solid = i < list.solid * DRAW ? n : solid;
+      triangles += runs.triangles;
     }
     return { steps: n, solid, triangles };
   }
