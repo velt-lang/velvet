@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readFileSync, removeSync, writeFileSync } from "
 import { describe, expect, it } from "velt/test";
 import { marked, unmarked } from "../src/marks";
 import { scan, Tag } from "../src/scan";
-import { change, Sources } from "../src/sources";
+import { Sources, Wrote } from "../src/sources";
 import { dragged, typed } from "../src/values";
+import { change } from "../src/writing";
 
 const PAGE = `// A <view> in a comment, and 'half a text.
 import { component } from "velvet";
@@ -60,7 +61,7 @@ describe("the reader", () => {
     expect(shown(PAGE, scan(PAGE))).toBe(
       [
         "Page:<0  () ",
-        "Page:0 view (Page:<0) style....LOOK:other=...LOOK|style.gap:number=12.0|style.padding:share=2.0|style.background:color=0x112233",
+        "Page:0 view (Page:<0) style....LOOK:other=...LOOK|style.gap:number=12.0|style.padding:share=2.0|style.background:color=rgb(0x112233, 0.5)",
         "Page:1 text (Page:0) #text:text=Don't \"panic\"",
         "Page:2 text (Page:0) ",
         "Page:3 text (Page:0) ",
@@ -70,7 +71,6 @@ describe("the reader", () => {
         "=LOOK LOOK () style.gap:number=12.0",
       ].join("\n"),
     );
-    expect(scan(PAGE)[1].fields[3].value.alpha).toBe(0.5);
   });
 
   it("does nothing with what it isn't sure of", () => {
@@ -210,7 +210,9 @@ describe("writing", () => {
     for (const page of [PAGE, PAGE.replaceAll("\n", "\r\n"), `\uFEFF${PAGE}`]) {
       const s = files(page, page);
       expect(s.write(VIEW, "style.gap", "12.0", "16.0")).toBe("");
-      expect(s.write(VIEW, "style.background", "0x112233", "0xff0000")).toBe("");
+      expect(s.write(VIEW, "style.background", "rgb(0x112233, 0.5)", "rgb(0xff0000, 0.5)")).toBe(
+        "",
+      );
       expect(s.write("page.velt#Page:4", "#text", "Save it", "Keep & go")).toBe("");
       const want = page
         .replace("gap: 12.0, /*", "gap: 16.0, /*")
@@ -219,6 +221,137 @@ describe("writing", () => {
       expect(read()).toBe(want);
       expect(existsSync(`${FOLDER}/page.velt.tune`)).toBe(false);
     }
+  });
+
+  it("brings the import that a value needs, and takes it back to the letter", () => {
+    // (Not as the formatter has it, which a new import is written like.)
+    const page = `import {
+  rgb,
+} from "velvet";
+import { useTheme } from "velvet-kit";
+const P = component(() => {
+  const theme = useTheme();
+  return () => <view style={{ gap: 1.0, background: theme().line }} />;
+});
+`;
+    const s = files(page, page);
+    const wrote = new Wrote();
+    const write = (from: string, to: string, back: bool): string => s.write(
+      "page.velt#P:0",
+      "style.background",
+      from,
+      to,
+      wrote,
+      back,
+    );
+    const [plain, faded] = ["theme().line", "fade(theme().line, 0.5)"];
+    expect(s.theme("page.velt#P:0")).toBe("theme()");
+    expect(write(plain, faded, false)).toBe("");
+    const other = page
+      .replace("{\n  rgb,\n}", "{ fade, rgb }")
+      .replace("theme().line", "fade(theme().line, 0.5)");
+    expect(read()).toBe(other);
+    expect(write(faded, plain, true)).toBe("");
+    expect(read()).toBe(page);
+    // Somebody wrote in the file since: only the name goes.
+    expect(write(plain, faded, false)).toBe("");
+    writeFileSync(`${FOLDER}/page.velt`, `${other}// More.\n`);
+    expect(write(faded, plain, true)).toBe("");
+    expect(read()).toBe(`${page.replace("{\n  rgb,\n}", "{ rgb }")}// More.\n`);
+    // Something else is called so there.
+    const taken = `${page}const fade = 1;\n`;
+    expect(files(taken, taken).write("page.velt#P:0", "style.background", plain, faded)).toContain(
+      "fade may be something else there.",
+    );
+    expect(read()).toBe(taken);
+  });
+
+  it("asks for the theme in one component, whatever another beside it has", () => {
+    const page = `import { component, rgb } from "velvet";
+import { useTheme } from "velvet-kit";
+const Has = component(() => {
+  const theme = useTheme();
+  return () => <view style={{ background: theme().line }} />;
+});
+const P = component(() => { // Mine.
+  return () => <view style={{ background: rgb(0x112233) }} />;
+});
+`;
+    const s = files(page, page);
+    expect(`${s.theme("page.velt#Has:0")}, ${s.theme("page.velt#P:0")}`).toBe("theme(), ");
+    expect(s.themeless("page.velt#P:0")).toBe("");
+    const wrote = new Wrote();
+    const write = (from: string, to: string, back: bool): string => s.write(
+      "page.velt#P:0",
+      "style.background",
+      from,
+      to,
+      wrote,
+      back,
+    );
+    expect(write("rgb(0x112233)", "theme().error", false)).toBe("");
+    const want = page
+      .replace("{ // Mine.\n", "{ // Mine.\n  const theme = useTheme();\n")
+      .replace("rgb(0x112233)", "theme().error");
+    expect(read()).toBe(want);
+    // The import was there, and stays; so does the other's line, also when the file is another by then.
+    writeFileSync(`${FOLDER}/page.velt`, `${want}// More.\n`);
+    expect(write("theme().error", "rgb(0x112233)", true)).toBe("");
+    expect(read()).toBe(`${page}// More.\n`);
+  });
+
+  it("leaves what somebody wrote just before, though it is what this would have written", () => {
+    const [head, line] = [
+      'import { component, rgb } from "velvet";\n',
+      "  const theme = useTheme();\n",
+    ];
+    const imported = 'import { useTheme } from "velvet-kit";\n';
+    const body = (
+      more: string,
+      value: string,
+    ): string => `const P = component(() => {\n${more}  return () => <view style={{ background: ${value} }} />;\n});\n`;
+    const digits = "rgb(0x112233)";
+    const page = `${head}${body("", digits)}`;
+    // The import and the line, or the import alone.
+    for (const own of [line, ""]) {
+      const s = files(page, page);
+      const theirs = `${head}${imported}${body(own, digits)}`;
+      writeFileSync(`${FOLDER}/page.velt`, theirs);
+      const wrote = new Wrote();
+      const write = (from: string, to: string, back: bool): string => s.write(
+        "page.velt#P:0",
+        "style.background",
+        from,
+        to,
+        wrote,
+        back,
+      );
+      for (let i = 0; i < 2; i++) {
+        expect(write(digits, "theme().error", false)).toBe("");
+        expect(read()).toBe(`${head}${imported}${body(line, "theme().error")}`);
+        expect(write("theme().error", digits, true)).toBe("");
+        expect(read()).toBe(theirs);
+      }
+    }
+    // One that is something else isn't asked for.
+    const other = `${page}function useTheme() { return 1; }\n`;
+    expect(files(other, other).themeless("page.velt#P:0")).toBe(
+      "useTheme is something else in this file.",
+    );
+  });
+
+  it("writes nothing when the line that asks for the theme would be in a comment", () => {
+    const page = `import { component } from "velvet";
+const P = component(() => { /* Mine,
+    all of it. */
+  return () => <view style={{ gap: 1.0 }} />;
+});
+`;
+    const s = files(page, page);
+    const [from, to] = ["{ gap: 1.0 }", "{ gap: 1.0, background: theme().line }"];
+    const why = s.restyle("page.velt#P:0", from, to, "theme().line", new Wrote(), false);
+    expect(why).toContain("can't be written there");
+    expect(read()).toBe(page);
   });
 
   it("writes nothing that would be read as something else", () => {
@@ -231,7 +364,9 @@ describe("writing", () => {
     expect(change(PAGE, tags, 1, "style.gap", "12.0", "12.0, x: 3.0")).toBe(null);
     expect(change(PAGE, tags, 1, "style.gap", "13.0", "14.0")).toBe(null);
     expect(change(PAGE, tags, 1, "style....LOOK", "...LOOK", "3.0")).toBe(null);
-    expect(change(PAGE, tags, 1, "style.padding", "2.0", "2.5") ?? "").toContain("t.space * 2.5,");
+    expect(change(PAGE, tags, 1, "style.padding", "2.0", "2.5")?.text ?? "").toContain(
+      "t.space * 2.5,",
+    );
   });
 
   it("finds a tag again when somebody else wrote in the file", () => {

@@ -173,9 +173,9 @@ static void check_added(void) {
 }
 
 // Which face shows the grapheme, by what the text's own has.
-static int32_t face_of_text(const char *text, int32_t face) {
+static int32_t face_of_text_in(const char *text, int32_t face, const char *language) {
   vtext_run run = {.length = length_of(text), .face = face, .size = 16};
-  vtext_layout *l = vtext_layout_new(text, (int64_t)strlen(text), &run, 1, "", (vtext_options){.tab = 50});
+  vtext_layout *l = vtext_layout_new(text, (int64_t)strlen(text), &run, 1, language, (vtext_options){.tab = 50});
   vtext_glyph g[16] = {{.face = -1}};
   vtext_place p[16];
   vtext_line lines[2];
@@ -183,6 +183,7 @@ static int32_t face_of_text(const char *text, int32_t face) {
   vtext_layout_free(l);
   return g[0].face;
 }
+static int32_t face_of_text(const char *text, int32_t face) { return face_of_text_in(text, face, ""); }
 static void check_fallback(void) {
   HOLDS(vtext_add("tests/linux/letters.ttf") == 1);
   int32_t own = vtext_find("Velvet Test Letters", 400, 0), emoji = vtext_find("emoji", 400, 0);
@@ -205,7 +206,10 @@ static hb_language_t language_asked(const char *name, int length) {
   snprintf(asked_language, sizeof asked_language, "%.*s", length < 0 ? (int)strlen(name) : length, name);
   return real_language(name, length);
 }
+extern _Atomic(hb_language_t) vt_users_language;
 static void check_language(void) {
+  hb_language_t before = vt_users_language;
+  vt_users_language = NULL;
   real_language = vt_hb_language_from_string;
   vt_hb_language_from_string = language_asked;
   setenv("LANG", "ja_JP.UTF-8", 1);
@@ -213,11 +217,21 @@ static void check_language(void) {
   unsetenv("LC_ALL");
   face_of_text("a", 0);
   HOLDS(!strcmp(asked_language, "ja_JP"));
+  // The next text doesn't look again.
+  asked_language[0] = 0;
+  face_of_text("a", 0);
+  HOLDS(!asked_language[0]);
+  vt_users_language = NULL;
   setenv("LC_CTYPE", "", 1);
   setenv("LC_ALL", "sr@latin", 1);
   face_of_text("a", 0);
   HOLDS(!strcmp(asked_language, "sr"));
+  // Nor is a text's own language taken for the user's.
+  face_of_text_in("a", 0, "ko");
+  HOLDS(!strcmp(asked_language, "ko"));
+  HOLDS(vt_users_language == real_language("sr", -1));
   unsetenv("LC_ALL");
+  vt_users_language = before;
   vt_hb_language_from_string = real_language;
 }
 

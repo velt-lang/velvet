@@ -1,0 +1,593 @@
+// A stage in a stage (`Custom.stage`), for a screen reader: what is in it stands in the element that shows it.
+import {
+  Custom,
+  customElement,
+  elements,
+  Layer,
+  Place,
+  ref,
+  signal,
+  Stage,
+  Tag,
+  UiElement,
+} from "../src/lib";
+import { Reader } from "velvet-a11y";
+import { describe, expect, it } from "velt/test";
+import { Render } from "../src/component";
+import { heardText, inWindow } from "../src/heard";
+import { Element } from "../src/jsx-runtime";
+import { find, leavesNothing, Random } from "./help";
+
+class Shows extends Custom {
+  #stage: Stage | null = null;
+
+  constructor(place: Place) {
+    super(place);
+  }
+
+  override set(name: string, value: any): bool {
+    if (name === "stage") {
+      this.#stage = value === undefined ? null : value as Stage;
+      return true;
+    }
+    return false;
+  }
+
+  override stage(): Stage | null {
+    return this.#stage;
+  }
+
+  override end(): void {
+    this.#stage = null;
+  }
+}
+
+const SHOWS = new Tag("inner-heard-test", (place: Place) => new Shows(place));
+
+/** `inner` in half its size: 200 by 100 points of 400 by 200. */
+function shown(
+  inner: Stage,
+  label: string,
+  disabled: bool = false,
+  focusable: bool = true,
+): Element {
+  const names = ["stage", "focusable", "disabled", "style"];
+  const values: any[] = [inner, focusable, disabled, { width: 200.0, height: 100.0, shrink: 0.0 }];
+  if (label !== "") {
+    names.push("label");
+    values.push(label);
+  }
+  return customElement(SHOWS, names, values, [], null);
+}
+
+function modalLayer(): Layer {
+  const layer = new Layer();
+  layer.modal = true;
+  return layer;
+}
+
+/** Where the letters of the first paragraph are that `reader` heard of. */
+function placesIn(reader: Reader): f64[] {
+  return [...reader.nodes.values()].find((h) => h.role === "paragraph")?.places.slice() ?? [];
+}
+
+/** Two stages, one in the other, and somebody who listens to the outer one. */
+class Both {
+  readonly inner: Stage;
+  readonly outer: Stage;
+  readonly reader: Reader = new Reader();
+  now: f64 = 1.0;
+
+  constructor(inside: Render, around: (inner: Stage) => Element) {
+    const inner = new Stage(400.0, 200.0, 1.0, inside);
+    inner.active = false;
+    this.inner = inner;
+    this.outer = new Stage(300.0, 300.0, 1.0, () => around(inner));
+    inner.clock = () => this.now;
+    this.outer.clock = () => this.now;
+    this.frame();
+    this.outer.listened(true);
+    // (What scrolls is laid out anew for who begins to listen.)
+    this.frame();
+    this.hear();
+  }
+
+  frame(): void {
+    this.now += 1.0;
+    // (As an element that shows one does it: the word that something is to be laid out is for both.)
+    const _ = this.outer.update();
+    elements.dirty = true;
+    this.inner.frame();
+    elements.dirty = true;
+    this.outer.frame();
+  }
+
+  hear(): void {
+    this.reader.take(this.outer.told() ?? []);
+  }
+
+  /** The next frame: who listens has all that one hears who begins to now. */
+  goes(): void {
+    this.frame();
+    this.hear();
+    expect(heardText(this.reader)).toBe(this.outer.heard());
+    expect(inWindow(this.reader.boxes())).toBe(this.outer.heardBoxes());
+  }
+
+  node(role: string, name: string): i64 {
+    for (const [n, h] of this.reader.nodes) {
+      if (h.role === role && this.reader.name(n) === name) {
+        return n;
+      }
+    }
+    throw new Error(`no ${role} ${name} in\n${heardText(this.reader)}`);
+  }
+
+  end(): void {
+    this.outer.dispose();
+    this.inner.dispose();
+  }
+}
+
+describe("a stage in a stage, for a screen reader", () => {
+  it("is in the element that shows it, each thing where it is seen", () => {
+    leavesNothing(() => {
+      const label = signal("preview");
+      const b = new Both(
+        () => (
+          <view style={{ padding: 20.0 }}>
+            <view role="group" label="in" style={{ padding: 10.0 }}>
+              <view role="button" label="a" style={{ width: 100.0, height: 40.0 }} />
+            </view>
+          </view>
+        ),
+        (inner) => (
+          <view style={{ paddingLeft: 30.0, paddingTop: 50.0 }}>{shown(inner, label.value)}</view>
+        ),
+      );
+      expect(b.outer.heardBoxes()).toBe(`group "preview" at 30, 50 is 200 x 100
+  group "in" at 40, 60 is 180 x 30
+    button "a" at 45, 65 is 50 x 20`);
+      label.value = "";
+      b.goes();
+      expect(b.outer.heardBoxes()).toContain('button "a" at 45, 65 is 50 x 20');
+      // By itself it is as it was.
+      expect(b.inner.heardBoxes()).toContain('button "a" at 30, 30 is 100 x 40');
+      b.end();
+    });
+  });
+
+  it("is told as it changes: names, places, layers, and the focus in there", () => {
+    leavesNothing(() => {
+      const [name, wide, open, top] = [signal("a"), signal(10.0), signal(false), signal(0.0)];
+      const [there, modal] = [signal(true), modalLayer()];
+      const b = new Both(
+        () => (
+          <view style={{ paddingLeft: wide.value }}>
+            <view role="button" label={name.value} focusable style={{ height: 40.0 }} />
+            {open.value && (
+              <view layer={modal} role="dialog" label="sure">
+                <view role="button" label="yes" focusable style={{ height: 20.0 }} />
+              </view>
+            )}
+          </view>
+        ),
+        (inner) => (
+          <view style={{ paddingTop: top.value }}>
+            <view role="button" label="before" focusable style={{ height: 20.0 }} />
+            {there.value && shown(inner, "preview")}
+          </view>
+        ),
+      );
+      const says = () => b.outer.heard();
+      expect(says()).toContain('button "a"');
+      name.value = "b";
+      b.goes();
+      expect(says()).toContain('button "b"');
+      wide.value = 60.0;
+      b.goes();
+      top.value = 30.0;
+      b.goes();
+      expect(b.outer.act("button", "b", "focus")).toBe(true);
+      b.goes();
+      expect(says()).toContain('button "b" focused');
+      open.value = true;
+      b.goes();
+      // What is below the dialog in there is out, what stands beside that stage isn't.
+      expect(says()).toContain('dialog "sure"');
+      expect(says()).not.toContain('button "b"');
+      expect(says()).toContain('button "before"');
+      open.value = false;
+      b.goes();
+      expect(b.outer.act("button", "before", "focus")).toBe(true);
+      b.goes();
+      expect(says()).toContain('button "before" focused');
+      there.value = false;
+      b.goes();
+      expect(says()).toBe('button "before" focused');
+      b.end();
+    });
+  });
+
+  it("is asked as if it were the only one", () => {
+    leavesNothing(() => {
+      const [calls, modal]: [string[], Layer] = [[], modalLayer()];
+      const [text, off, over] = [signal("one two"), signal(false), signal(false)];
+      const b = new Both(
+        () => (
+          <view>
+            <view
+              role="button"
+              label="a"
+              focusable
+              style={{ height: 40.0 }}
+              onPress={(e) => {
+                calls.push(`${e.x} ${e.y}`);
+              }}
+            />
+            <input
+              label="field"
+              value={text.value}
+              onInput={(e) => {
+                text.value = e.text;
+              }}
+              style={{ height: 40.0 }}
+            />
+          </view>
+        ),
+        (inner) => (
+          <view>
+            {shown(inner, "preview", off.value)}
+            {over.value && <view layer={modal} role="dialog" label="sure" />}
+          </view>
+        ),
+      );
+      const [a, field] = [b.node("button", "a"), b.node("textbox", "field")];
+      expect(b.outer.ask(a, "press")).toBe(true);
+      // (As by Enter: no place in the window.)
+      expect(calls.join()).toBe("0 0");
+      expect(b.outer.ask(field, "focus")).toBe(true);
+      b.goes();
+      expect(b.outer.focused).toBe(find(b.outer, "preview"));
+      expect(b.inner.focused).toBe(find(b.inner, "field"));
+      // The keys are for it now.
+      b.outer.text("!");
+      b.goes();
+      expect(text.value).toContain("!");
+      expect(b.outer.ask(field, "setText", { text: "new" })).toBe(true);
+      b.goes();
+      expect(text.value).toBe("new");
+      // The element that shows it can't be used: nothing in it can, but it is found.
+      off.value = true;
+      b.goes();
+      expect(b.outer.heard()).toContain('button "a" disabled');
+      expect(b.outer.ask(a, "press")).toBe(false);
+      expect(b.outer.ask(a, "show")).toBe(true);
+      off.value = false;
+      over.value = true;
+      b.goes();
+      expect(b.outer.heard()).toBe('dialog "sure" modal focused');
+      expect(b.outer.ask(a, "press")).toBe(false);
+      over.value = false;
+      b.goes();
+      expect(b.outer.ask(a, "press")).toBe(true);
+      expect(calls.length).toBe(2);
+      b.end();
+    });
+  });
+
+  it("goes as deep as stages stand in each other", () => {
+    leavesNothing(() => {
+      let pressed = 0;
+      const name = signal("deep");
+      const deepest = new Stage(400.0, 200.0, 1.0, () => (
+        <view style={{ paddingLeft: 40.0 }}>
+          <view
+            role="button"
+            label={name.value}
+            focusable
+            style={{ width: 80.0, height: 40.0 }}
+            onPress={() => {
+              pressed += 1;
+            }}
+          />
+        </view>
+      ));
+      deepest.active = false;
+      const b = new Both(
+        () => <view style={{ paddingTop: 60.0 }}>{shown(deepest, "")}</view>,
+        (inner) => <view style={{ paddingLeft: 10.0 }}>{shown(inner, "outer")}</view>,
+      );
+      deepest.clock = () => b.now;
+      const frame = (): void => {
+        elements.dirty = true;
+        deepest.frame();
+        b.goes();
+      };
+      frame();
+      expect(b.outer.heardBoxes()).toContain('button "deep" at 20, 30 is 20 x 10');
+      name.value = "deeper";
+      frame();
+      const node = b.node("button", "deeper");
+      expect(b.outer.ask(node, "press")).toBe(true);
+      expect(pressed).toBe(1);
+      expect(b.outer.ask(node, "focus")).toBe(true);
+      frame();
+      expect(b.outer.heard()).toContain('button "deeper" focused');
+      expect(deepest.focused).toBe(find(deepest, "deeper"));
+      b.end();
+      deepest.dispose();
+    });
+  });
+
+  it("has each letter where it is seen, and scrolls to what is to be shown", () => {
+    leavesNothing(() => {
+      const b = new Both(
+        () => (
+          <view>
+            <input label="field" value="some words" style={{ height: 40.0 }} />
+            <view role="button" label="low" style={{ height: 40.0, marginTop: 100.0 }} />
+          </view>
+        ),
+        (inner) => (
+          <view style={{ height: 100.0, scroll: "y" }} role="group" label="page">
+            <view style={{ height: 500.0, shrink: 0.0 }} />
+            {shown(inner, "preview")}
+          </view>
+        ),
+      );
+      b.goes();
+      const own = new Reader();
+      b.inner.listened(true);
+      b.frame();
+      own.take(b.inner.told() ?? []);
+      const [whole, half] = [placesIn(own), placesIn(b.reader)];
+      expect(half.length > 10 && whole.some((x) => x > 0.0)).toBe(true);
+      expect(half.map((x) => x * 2.0).join()).toBe(whole.join());
+      b.inner.listened(false);
+      expect(b.outer.act("button", "low", "show")).toBe(true);
+      b.goes();
+      // It ends 90 down in a box that begins at 500, and 100 are seen.
+      expect(elements.scroller(find(b.outer, "page"))?.y.at).toBe(490.0);
+      expect(b.outer.act("button", "low", "focus")).toBe(false);
+      b.end();
+    });
+  });
+
+  it("comes to the same as for who begins to listen, whatever changes in it and around it", () => {
+    const random = new Random(5);
+    leavesNothing(() => {
+      const names = signal(["a", "b", "c"]);
+      const [pad, open, off, label, text] = [
+        signal(0.0),
+        signal(false),
+        signal(false),
+        signal("preview"),
+        signal("one"),
+      ];
+      const [there, keys, over] = [signal(true), signal(true), new Layer()];
+      const [by, first] = [ref<UiElement>(), signal(true)];
+      const other = new Stage(400.0, 200.0, 1.0, () => (
+        <view role="button" label="other" focusable style={{ height: pad.value + 1.0 }} />
+      ));
+      other.active = false;
+      over.opener = by;
+      const b = new Both(
+        () => (
+          <view style={{ paddingLeft: pad.value }}>
+            <view role="group" label="bar">
+              <view ref={by} role="button" label="menu" focusable style={{ height: 20.0 }} />
+            </view>
+            {open.value && (
+              <view layer={over} role="menu" label="popup">
+                <view role="menuitem" label="first" focusable style={{ height: 10.0 }} />
+              </view>
+            )}
+            {names.value.map((n) => (
+              <view key={n} role="button" label={n} focusable style={{ height: 15.0 }}>
+                <text>{n}</text>
+              </view>
+            ))}
+            <input label="field" value={text.value} style={{ height: 20.0 }} />
+          </view>
+        ),
+        (inner) => (
+          <view style={{ paddingTop: pad.value }}>
+            <view role="button" label="before" focusable style={{ height: 20.0 }} />
+            {there.value && shown(first.value ? inner : other, label.value, off.value, keys.value)}
+          </view>
+        ),
+      );
+      for (let i = 0; i < 300; i++) {
+        switch (random.below(12)) {
+          case 0:
+            names.value = random.shuffled(["a", "b", "c", "d"]).slice(0, random.below(5));
+            break;
+          case 1:
+            pad.value = random.below(40) as f64;
+            break;
+          case 2:
+            open.value = !open.value;
+            break;
+          case 3:
+            off.value = !off.value;
+            break;
+          case 4:
+            label.value = label.value === "" ? "preview" : "";
+            break;
+          case 5:
+            text.value = `${text.value === "" ? "x" : ""}${random.below(100)}`;
+            break;
+          case 6:
+            there.value = random.below(4) > 0;
+            break;
+          case 7:
+            keys.value = !keys.value;
+            break;
+          case 8:
+            first.value = !first.value;
+            break;
+          default: {
+            const all = [...b.reader.nodes.keys()];
+            const _ = b.outer.ask(
+              all[random.below(all.length)],
+              random.below(2) === 0 ? "focus" : "press",
+            );
+          }
+        }
+        elements.dirty = true;
+        other.frame();
+        b.goes();
+      }
+      b.end();
+      other.dispose();
+    });
+  });
+
+  it("counts from what is around the element when that says nothing, and has no keys then", () => {
+    leavesNothing(() => {
+      const [first, two] = [signal(true), signal(true)];
+      const other = new Stage(400.0, 200.0, 1.0, () => (
+        <view role="button" label="other" style={{ height: 40.0 }} />
+      ));
+      other.active = false;
+      const b = new Both(
+        () => (
+          <view style={{ paddingTop: 20.0 }}>
+            <view role="button" label="a" focusable style={{ height: 40.0 }} />
+            <view role="button" label="b" focusable style={{ height: 40.0 }} />
+          </view>
+        ),
+        (inner) => (
+          <view role="group" label="page" style={{ padding: 10.0 }}>
+            {two.value && shown(first.value ? inner : other, "", false, false)}
+          </view>
+        ),
+      );
+      expect(b.outer.heardBoxes()).toBe(`group "page" at 0, 0 is 300 x 120
+  button "a" at 10, 20 is 200 x 20
+  button "b" at 10, 40 is 200 x 20`);
+      expect(b.outer.act("button", "a", "focus")).toBe(false);
+      expect(b.inner.focused < 0).toBe(true);
+      // Another stage in the place of the first one.
+      two.value = false;
+      b.goes();
+      [first.value, two.value] = [false, true];
+      elements.dirty = true;
+      other.frame();
+      b.goes();
+      expect(b.outer.heard()).toContain('button "other"');
+      expect(b.outer.heard()).not.toContain('button "a"');
+      b.end();
+      other.dispose();
+    });
+  });
+
+  it("is told that only the focus in there is another, before any picture", () => {
+    leavesNothing(() => {
+      const b = new Both(
+        () => (
+          <view>
+            <view role="button" label="a" focusable style={{ height: 40.0 }} />
+            <view role="button" label="b" focusable style={{ height: 40.0 }} />
+          </view>
+        ),
+        (inner) => <view>{shown(inner, "preview")}</view>,
+      );
+      expect(b.outer.act("button", "a", "focus")).toBe(true);
+      b.goes();
+      b.inner.pointerButton(true, 10.0, 60.0, 0, 0, 1);
+      b.inner.pointerButton(false, 10.0, 60.0, 0, 0, 1);
+      elements.dirty = false;
+      b.hear();
+      expect(heardText(b.reader)).toContain('button "b" focused');
+      b.end();
+    });
+  });
+
+  it("is found when it comes where custom elements were that show none", () => {
+    leavesNothing(() => {
+      const there = signal(false);
+      const b = new Both(
+        () => <view role="button" label="a" style={{ height: 40.0 }} />,
+        (inner) => (
+          <view>
+            <text>page</text>
+            {customElement(SHOWS, ["style"], [{ width: 10.0, height: 10.0 }], [], null)}
+            {there.value && shown(inner, "preview")}
+          </view>
+        ),
+      );
+      b.goes();
+      there.value = true;
+      b.goes();
+      expect(b.outer.heard()).toBe('text "page"\ngroup "preview"\n  button "a"');
+      b.end();
+    });
+  });
+
+  it("is another one when the element shows another, by its attribute or by a swap", () => {
+    leavesNothing(() => {
+      const other = new Stage(400.0, 200.0, 1.0, () => (
+        <view role="button" label="other" style={{ height: 80.0 }} />
+      ));
+      const swapped = signal<i64>(0);
+      const b = new Both(
+        () => <view role="button" label="one" style={{ height: 40.0 }} />,
+        (inner) => {
+          const n = swapped.value;
+          const second: any = n === 0 ? undefined : n === 1 ? inner : other;
+          return (
+            <view>
+              {shown(n === 1 ? other : inner, "first")}
+              {customElement(
+                SHOWS,
+                ["stage", "label", "style"],
+                [second, "second", { width: 100.0, height: 50.0, shrink: 0.0 }],
+                [],
+                null,
+              )}
+            </view>
+          );
+        },
+      );
+      const goes = (n: i64): string => {
+        swapped.value = n;
+        elements.dirty = true;
+        other.frame();
+        b.goes();
+        return b.outer.heard().replaceAll("\n", "").replaceAll("  ", " ");
+      };
+      expect(goes(0)).toBe('group "first" button "one"group "second"');
+      expect(goes(1)).toBe('group "first" button "other"group "second" button "one"');
+      expect(goes(2)).toBe('group "first" button "one"group "second" button "other"');
+      expect(goes(0)).toBe('group "first" button "one"group "second"');
+      b.end();
+      other.dispose();
+    });
+  });
+
+  it("is told once when two elements show the same one: by the first of them", () => {
+    leavesNothing(() => {
+      const both = signal(true);
+      const b = new Both(
+        () => (
+          <view role="button" label="a" focusable style={{ height: 40.0 }} onPress={() => {}} />
+        ),
+        (inner) => (
+          <view>
+            {both.value && shown(inner, "first")}
+            {shown(inner, "second")}
+          </view>
+        ),
+      );
+      b.goes();
+      expect(b.outer.heard()).toBe('group "first"\n  button "a"\ngroup "second"');
+      expect(b.outer.act("button", "a", "press")).toBe(true);
+      both.value = false;
+      b.goes();
+      expect(b.outer.heard()).toBe('group "second"\n  button "a"');
+      b.end();
+    });
+  });
+});

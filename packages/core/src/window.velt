@@ -1,17 +1,30 @@
 // core (internal): `run`, an app in a window.
 
-import { App, Cursor, now, Rect, TitleBar, Window, WindowPlace } from "velvet-platform";
+import {
+  App,
+  Cursor,
+  now,
+  Rect,
+  swapped,
+  swaps,
+  TitleBar,
+  Window,
+  WindowPlace,
+} from "velvet-platform";
 import { onSchedule } from "velvet-reactive";
 import { DeviceLostError, reopenGpu, Surface } from "velvet-gpu";
 import { CLEAR, Color, Renderer, WHITE } from "velvet-scene";
+import { onSwap } from "velt/dev";
 import { AppWindow } from "./app-window";
 import { Render } from "./component";
 import { elements } from "./element";
-import { TextInput } from "./field";
+import { Frameless } from "./frameless";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
 import { saved } from "./persist";
 import { Stage } from "./stage";
+import { TextInput } from "./text-client";
+import { showAnew } from "./swap";
 import { endTurn, handle, inTurns } from "./turn";
 
 export type RunOptions = {
@@ -120,11 +133,15 @@ async function live(
   app: Render,
 ): Promise<void> {
   const renderer = new Renderer();
+  // `velt dev` wakes the window when it has put new code in, else that would show only with the next thing that happens.
+  const forget = onSwap(swapped);
   try {
     // This stays before the stage is made. Making it runs the app's setups, and one may send a spring off: it must know
     // by then that the user wants less motion. No test would notice the other order: the platform forgets what a test
     // says the user wants when an app begins, and this is the first moment after that.
     motions.less(host.lessMotion);
+    // Before the app's setups, too: new code that comes while they run is seen at the first turn.
+    let known = swaps();
     const stage = new Stage(win.width, win.height, win.scale, app, ownOf(win));
     try {
       // Frames and input say when they are by this one.
@@ -149,16 +166,46 @@ async function live(
       const files = new Files(win);
       const [open, plain] = [behind(options.background, true), behind(options.background, false)];
       inTurns(true);
+      const frameless = new Frameless(
+        { open: () => win.open, hear: (bytes) => win.hear(bytes) },
+        stage,
+        (e) => {
+          late.error = e;
+          win.requestFrame();
+        },
+      );
       host.onTurn(() => {
+        // One render for all that came since the last turn.
+        const count = swaps();
+        if (count !== known) {
+          known = count;
+          showAnew();
+        }
         turned(win, stage, late);
+        if (win.open && late.error === null) {
+          frameless.turned();
+        }
         files.set(stage);
       });
       const ready = options.onReady?.(win, stage);
+      // It is awaited once the window is closed. Its error counts now: one that nobody handles ends the program at once, before
+      // anything is saved or let go.
+      ready?.catch((e) => {
+        if (win.open && late.error === null) {
+          late.error = e;
+          win.requestFrame();
+        }
+      });
       try {
-        await events(win, stage, late, files, (at) => {
+        await events(win, stage, late, files, frameless, (at) => {
           try {
             const background = stage.window.transparent ? open : plain;
-            draw(win, surface, stage, renderer, outline, background, at);
+            const shown = draw(win, surface, stage, renderer, outline, background, at);
+            if (shown) {
+              frameless.drawn();
+            } else if (win.open && frameless.lost()) {
+              win.requestFrame();
+            }
           } catch (e) {
             if (!(e instanceof DeviceLostError)) {
               throw e;
@@ -170,6 +217,7 @@ async function live(
           }
         });
       } finally {
+        frameless.end();
         host.onTurn(null);
         inTurns(false);
         onSchedule(null);
@@ -179,6 +227,7 @@ async function live(
       stage.dispose();
     }
   } finally {
+    forget();
     renderer.dispose();
   }
 }
@@ -205,6 +254,11 @@ function ownOf(win: Window): AppWindow {
       drag: () => {
         if (win.open) {
           win.drag();
+        }
+      },
+      announce: (text, urgent) => {
+        if (win.open) {
+          win.announce(text, urgent);
         }
       },
     },
@@ -252,7 +306,7 @@ export function behind(asked: Color | undefined, transparent: bool): Color {
   return asked ?? (transparent ? CLEAR : WHITE);
 }
 
-/** `at`: when it will be seen. */
+/** `at`: when it will be seen. True: it is on the screen. */
 function draw(
   win: Window,
   surface: Surface,
@@ -261,7 +315,7 @@ function draw(
   outline: Outline,
   background: Color,
   at: f64,
-): void {
+): bool {
   const [w, h] = [Math.round(win.width * win.scale), Math.round(win.height * win.scale)];
   const transparent = stage.window.seesThrough;
   surface.configure(Math.max(w, 1.0) as i32, Math.max(h, 1.0) as i32, { transparent });
@@ -269,7 +323,7 @@ function draw(
   // drawable is held for the drawing only.
   stage.frame(at);
   if (!win.open) {
-    return;
+    return false;
   }
   outline.set(stage, transparent && background.a === 0.0);
   const was = meter.enter(Part.Wait);
@@ -277,13 +331,14 @@ function draw(
   motions.shown(target !== null);
   meter.to(target === null ? was : Part.HandOver);
   if (target === null) {
-    // Hidden or covered: the next change, or the window's focus, asks again.
-    return;
+    // Hidden or covered: `Frameless` sees to it that it is drawn once it isn't.
+    return false;
   }
   r.render(stage.scene, target, background);
   surface.present();
   meter.to(was);
   meter.end(true);
+  return true;
 }
 
 /** Asks for a frame when the stage has something to do then, though no event comes. */
@@ -427,16 +482,21 @@ async function events(
   stage: Stage,
   late: Late,
   files: Files,
+  frameless: Frameless,
   draw: (at: f64) => void,
 ): Promise<void> {
   const alarm = new Alarm(win);
   const typing = new Typing(win);
   let shape: Cursor = "default";
   try {
-    await each(win, stage, late, draw, () => {
+    await each(win, stage, late, frameless, draw, () => {
       alarm.set(stage);
       typing.set(stage);
       files.set(stage);
+      const told = stage.told();
+      if (told !== null) {
+        win.hear(told);
+      }
       if (stage.cursor !== shape) {
         shape = stage.cursor;
         win.setCursor(shape);
@@ -452,6 +512,7 @@ async function each(
   win: Window,
   stage: Stage,
   late: Late,
+  frameless: Frameless,
   draw: (at: f64) => void,
   after: () => void,
 ): Promise<void> {
@@ -473,7 +534,8 @@ async function each(
     ) {
       late.moved = true;
     }
-    if (handle(e, stage) && win.open) {
+    const owed = e.kind === "frame" && frameless.came();
+    if ((handle(e, stage) || owed) && win.open) {
       draw(e.kind === "frame" ? e.time : now());
     }
     meter.end(false);

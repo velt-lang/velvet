@@ -1,0 +1,112 @@
+// canvas3d (internal): the files that `<model>` shows: each is read once, however many show it, and goes with the last.
+
+import { forgetImages, loadGltf, Model, World } from "velvet-scene3d";
+
+/** A file, and by how many it is used. */
+export class Shared {
+  readonly path: string;
+  /** Null: it isn't read yet, or can't be. */
+  model: Model | null = null;
+  error: Error | null = null;
+  /** When it is read, or can't be. */
+  done: Promise<void> | null = null;
+  /** An element counts twice: for the file it wants, and for the one it shows, which stays until the wanted one is read. */
+  users: i64 = 1;
+
+  constructor(path: string) {
+    this.path = path;
+  }
+}
+
+/** By their paths. */
+const files: Map<string, Shared> = new Map<string, Shared>();
+
+/** Those that nobody used any more at some time since the last `freeUnused`. */
+const left: Shared[] = [];
+
+/** The worlds that a model has left since then. */
+const emptier: World[] = [];
+
+let done: i64 = 0;
+
+/** How many files were read, or couldn't be, since the program began (tests). */
+export function filesRead(): i64 {
+  return done;
+}
+
+/** How many files are in use (tests). */
+export function filesInUse(): i64 {
+  return [...files.values()].filter((f) => f.users > 0).length as i64;
+}
+
+async function read(shared: Shared): Promise<void> {
+  try {
+    shared.model = await loadGltf(shared.path);
+  } catch (e) {
+    shared.error = e instanceof Error ? e as Error : new Error(`${e}`);
+  }
+  done += 1;
+  // Given back by all before it was there.
+  if (shared.users === 0) {
+    left.push(shared);
+    freeUnused();
+  }
+}
+
+/** To be given back once. */
+export function take(path: string): Shared {
+  const have = files.get(path);
+  if (have !== undefined) {
+    have.users += 1;
+    return have;
+  }
+  const made = new Shared(path);
+  files.set(path, made);
+  made.done = read(made);
+  return made;
+}
+
+/** It goes with the last, but not at once: in the same turn another element may ask for it, as when one is made anew. */
+export function giveBack(shared: Shared): void {
+  shared.users -= 1;
+  if (shared.users === 0) {
+    left.push(shared);
+    soon();
+  }
+}
+
+/**
+ * A model has left `world`, which lets go of its images when `freeUnused` runs. (Not with a later picture: there may be none, and
+ * another canvas may show the same file until long after.)
+ */
+export function hasLeft(world: World): void {
+  if (!emptier.includes(world)) {
+    emptier.push(world);
+    soon();
+  }
+}
+
+/** At the end of this turn, when all is asked for. */
+function soon(): void {
+  queueMicrotask(() => freeUnused());
+}
+
+/** Forgets the files that nobody uses, and frees their images. */
+function freeUnused(): void {
+  if (left.length === 0 && emptier.length === 0) {
+    return;
+  }
+  for (const world of emptier) {
+    forgetImages(world);
+  }
+  emptier.length = 0;
+  for (const s of left) {
+    const isRead = s.model !== null || s.error !== null;
+    // (One that is still read stays: it may be asked for again until it is there.)
+    if (s.users === 0 && isRead && files.get(s.path) === s) {
+      files.delete(s.path);
+      s.model?.disposeImages();
+    }
+  }
+  left.length = 0;
+}

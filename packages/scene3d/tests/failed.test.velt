@@ -1,0 +1,140 @@
+// scene3d: a glTF file in which something is wrong leaves nothing on the GPU, wherever that is in it. Without a GPU, whose
+// stand-in counts each byte: what a real one holds isn't told by every system.
+
+import { mkdirSync, removeSync, writeFile } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid, setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { encodePng } from "velvet-golden";
+import { gpuMemory } from "velvet-gpu";
+import { loadGltf, parseGltf } from "../src/lib";
+import { weighed } from "./canvas";
+import { Making } from "./making";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+/** Of 64 by 64 pixels, all of one colour. */
+function png(red: i64): u8[] {
+  const pixels: u8[] = [];
+  for (let i = 0; i < 64 * 64; i++) {
+    pixels.push(red as u8, 0, 0, 255);
+  }
+  return encodePng({ width: 64, height: 64, pixels });
+}
+
+/** What a file says beside its images. All that is left out is right, so each case is wrong in one place only. */
+type Says = {
+  /** Of the second material, which has an image of its own; and of the triangle that has it. */
+  material?: string;
+  part?: string;
+  /** More fields of the first node, and more nodes in the scene. */
+  node?: string;
+  nodes?: string;
+  roots?: string;
+  /** More of the file. */
+  rest?: string;
+  /** The second image is cut short. */
+  cut?: bool;
+};
+
+/** Two triangles, each with a material and an image: the first ones are made before anything here goes wrong. */
+function file(says: Says): u8[] {
+  const m = new Making();
+  m.floats("VEC3", 3, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+  const second = png(200);
+  const images = [png(100), says.cut === true ? second.slice(0, 60) : second].map(
+    (bytes) => `{"bufferView":${m.piece(bytes)},"mimeType":"image/png"}`,
+  );
+  // Times (1), two places for them (2), and times that go back (3).
+  m.floats("SCALAR", 1, [0.0, 1.0]);
+  m.floats("VEC3", 3, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+  m.floats("SCALAR", 1, [1.0, 0.0]);
+  const paint = (i: i64, more: string): string => {
+    return `{"pbrMetallicRoughness":{"baseColorTexture":{"index":${i}}}${more}}`;
+  };
+  const part = says.part ?? '"attributes":{"POSITION":0}';
+  return m.glb(
+    `"images":[${images.join()}],"textures":[{"source":0},{"source":1}],` +
+      `"materials":[${paint(0, "")},${paint(1, says.material ?? "")}],` +
+      `"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0},{${part},"material":1}]}],` +
+      `"nodes":[{"mesh":0${says.node ?? ""}}${says.nodes ?? ""}],` +
+      `"scenes":[{"nodes":[${says.roots ?? "0"}]}]${says.rest ?? ""}`,
+  );
+}
+
+const moves = (sampler: string): string => {
+  const channel = '{"sampler":0,"target":{"node":0,"path":"translation"}}';
+  return `,"animations":[{"channels":[${channel}],"samplers":[${sampler}]}]`;
+};
+
+/** What is wrong, in the order in which it is come upon, and what is said of it. */
+const WRONG: readonly [string, Says, string][] = [
+  ["a material", { material: ',"alphaMode":"GLASS"' }, "there is no alphaMode"],
+  ["a shape", { part: '"attributes":{"POSITION":9}' }, "meshes[0].primitives[1]"],
+  ["corners that aren't there", { part: '"attributes":{}' }, "has no POSITION"],
+  ["a skin that isn't there", { node: ',"skin":3' }, "skin"],
+  ["a light", { node: ',"extensions":{"KHR_lights_punctual":{"light":4}}' }, "light"],
+  ["a node's place", { nodes: ',{"translation":[1,2]}', roots: "0,1" }, "has 2 numbers, not 3"],
+  ["a node that is there twice", { roots: "0,0" }, "is there twice"],
+  ["a skin", { node: ',"skin":0', rest: ',"skins":[{"joints":[]}]' }, "skins[0] has no joints"],
+  ["a movement's numbers", { rest: moves('{"input":1,"output":0}') }, "2 times and 3 values"],
+  ["a movement's times", { rest: moves('{"input":3,"output":2}') }, "its times don't go up"],
+];
+
+/** Why there is no model of it, and how many bytes stay on the GPU. */
+function parsed(says: Says): [string, i64] {
+  const before = gpuMemory();
+  try {
+    const model = parseGltf(file(says));
+    return ["nothing is wrong", gpuMemory() - before];
+  } catch (e) {
+    return [(e as Error).message, gpuMemory() - before];
+  }
+}
+
+/** The same of a file that is read, whose images are decoded beside. */
+async function read(says: Says): Promise<[string, i64]> {
+  const folder = `${tmpdir()}/velvet-scene3d-failed-${pid()}`;
+  mkdirSync(folder);
+  await writeFile(`${folder}/a.glb`, file(says));
+  const before = gpuMemory();
+  let why = "nothing is wrong";
+  try {
+    const model = await loadGltf(`${folder}/a.glb`);
+  } catch (e) {
+    why = (e as Error).message;
+  }
+  const left = gpuMemory() - before;
+  removeSync(folder, { recursive: true });
+  return [why, left];
+}
+
+describe("a glTF file in which something is wrong", () => {
+  it("would have two images on the GPU, were it right", async () => {
+    expect(weighed()).toBe(true);
+    // Each with its smaller ones: 64 by 64 pixels of 4 bytes, 32 by 32, and so on.
+    const both: i64 = 2 * 4 * 5461;
+    // (Nobody frees these.)
+    expect(parsed({})).toEqual(["nothing is wrong", both]);
+    expect(await read({})).toEqual(["nothing is wrong", both]);
+  });
+
+  for (const [what, says, why] of WRONG) {
+    it(`leaves none when that is ${what}`, async () => {
+      for (const [said, left] of [parsed(says), await read(says)]) {
+        expect(said).toContain(why);
+        expect(left).toBe(0);
+      }
+    });
+  }
+
+  it("leaves none when that is its second image", async () => {
+    // At once the first is made by then; beside, all are decoded before one is made.
+    for (const [said, left] of [parsed({ cut: true }), await read({ cut: true })]) {
+      expect(said).toContain("images[1]");
+      expect(left).toBe(0);
+    }
+  });
+});

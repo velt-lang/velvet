@@ -2,24 +2,24 @@
 // a tag from everything else. What it isn't sure of is an error, and nothing is done with the file then. It goes when Velt says
 // where a tag is (docs/epics/E23-editor.md, the appendix).
 
-/** From one letter of the file to before another. */
-export struct Span {
-  readonly from: i64;
-  readonly to: i64;
-}
+import { Span } from "./span";
+import { themeColorOf, Themes } from "./themes";
+
+export { Span } from "./span";
 
 /**
  * What is written as a value. "share": a number of something that is worked out, `t.space * 2.0`, of which the number can be changed.
- * "other": worked out by the program, so it is shown and not changed.
+ * "color": digits, `rgb(0x336699, 0.4)`. "theme": a colour of the theme that the component has asked for, `t.primary` or
+ * `fade(t.primary, 0.4)`; one can become the other. "other": worked out by the program, so it is shown and not changed.
  */
-export type Kind = "number" | "share" | "text" | "flag" | "color" | "other";
+export type Kind = "number" | "share" | "text" | "flag" | "color" | "theme" | "other";
 
 export type Value = {
   readonly kind: Kind;
-  /** All of it; of a colour its six digits with their `0x`, of a text what is between its quotes, of a share its number. */
+  /**
+   * All of it; of a text what is between its quotes, of a share its number.
+   */
   readonly at: Span;
-  /** Of a colour, how much covers: it is written behind the digits. */
-  readonly alpha?: f64;
   /** Of a share, what it is of: "t.space". */
   readonly of?: string;
 };
@@ -49,6 +49,10 @@ export type Tag = {
   /** Behind its name: where an attribute can be put. */
   readonly named: i64;
   readonly fields: Field[];
+  /** What its `style` is, all of it: `{ … }`, or `line`; null without one. */
+  readonly style: Span | null;
+  /** Where the last `{...spread}` among its attributes stands: what that has wins over all before it. -1: there is none. */
+  readonly spread: i64;
   /** Between `>` and `</`; null when it ends with `/>`. */
   readonly inside: Span | null;
   readonly items: Item[];
@@ -89,7 +93,7 @@ function isSpace(c: string): bool {
 }
 
 /** A tag while it is read. */
-type Open = { place: string; fields: Field[] };
+type Open = { place: string; fields: Field[]; style: Span | null; spread: i64 };
 
 class Scanner {
   readonly #s: string;
@@ -103,6 +107,8 @@ class Scanner {
   readonly #around: string[] = [];
   /** Comments and texts: no code stands there. */
   readonly quiet: Span[] = [];
+  /** Where each declaration at the top of the file begins. */
+  readonly starts: i64[] = [];
 
   constructor(source: string) {
     this.#s = source;
@@ -170,6 +176,7 @@ class Scanner {
 
   /** `/ … /`, with sets in brackets, in which a `/` is a letter. */
   #pattern(): void {
+    const from = this.#i;
     this.#i += 1;
     let set = false;
     for (;;) {
@@ -183,6 +190,7 @@ class Scanner {
       } else if (c === "]") {
         set = false;
       } else if (c === "/" && !set) {
+        this.quiet.push({ from: from + 1, to: this.#i - 1 });
         return;
       }
     }
@@ -269,6 +277,7 @@ class Scanner {
   #declare(): void {
     this.#space();
     const from = this.#i;
+    this.starts.push(from);
     // `const [A, B] = …` and `const { a } = …` are called by their first name.
     while (this.#at(this.#i) === "[" || this.#at(this.#i) === "{") {
       this.#i += 1;
@@ -300,7 +309,7 @@ class Scanner {
     if (this.#at(this.#i) === "<") {
       this.#types();
     }
-    const open: Open = { place: "", fields: [] };
+    const open: Open = { place: "", fields: [], style: null, spread: -1 };
     const named = this.#i;
     // Its number comes before those of the tags in it.
     if (name === "") {
@@ -318,17 +327,25 @@ class Scanner {
       at: { from, to: from },
       named,
       fields: open.fields,
+      style: null,
+      spread: -1,
       inside: null,
       items: [],
     };
     this.tags.push(tag);
     this.#around.push(open.place);
     let inside: Span | null = null;
-    if (this.#attributes(open.fields)) {
+    if (this.#attributes(open)) {
       inside = this.#children(name, open.fields, tag.items);
     }
     const _ = this.#around.pop();
-    this.tags[index] = { ...tag, at: { from, to: this.#i }, inside };
+    this.tags[index] = {
+      ...tag,
+      at: { from, to: this.#i },
+      inside,
+      style: open.style,
+      spread: open.spread,
+    };
   }
 
   /** At the `<` of `<Select<Fruit, string> …>`: behind its `>`. */
@@ -349,7 +366,8 @@ class Scanner {
   }
 
   /** Reads them up to behind `>`: true, or `/>`: false. */
-  #attributes(fields: Field[]): bool {
+  #attributes(open: Open): bool {
+    const { fields } = open;
     for (;;) {
       this.#space();
       const c = this.#at(this.#i);
@@ -363,6 +381,7 @@ class Scanner {
       }
       if (c === "{") {
         // `{...spread}`: what it gives isn't known here.
+        open.spread = this.#i;
         this.#braces();
         continue;
       }
@@ -394,6 +413,7 @@ class Scanner {
         fields.push({ name, value: { kind: plain ? "text" : "other", at: { from, to: close } } });
       } else if (quote === "{") {
         const inside = this.#braces();
+        open.style = name === "style" ? inside : open.style;
         this.#value(name, inside, fields);
       } else {
         throw this.#unsure(`what "${name}" is`);
@@ -531,8 +551,7 @@ export function valueOf(s: string, at: Span): Value {
     return { kind: "text", at: { from: at.from + 1, to: at.to - 1 } };
   }
   if (/^rgb\(0x[0-9a-fA-F]{6}(, [\d.]+)?\)$/.test(code)) {
-    const alpha = code.length > 13 ? parseFloat(code.slice(13)) : 1.0;
-    return { kind: "color", at: { from: at.from + 4, to: at.from + 12 }, alpha };
+    return { kind: "color", at };
   }
   const share = /^([A-Za-z_][\w.]*) \* (\d+(\.\d+)?)$/.exec(code);
   if (share !== null && parseFloat(share[2] ?? "0") > 0.0) {
@@ -550,12 +569,11 @@ function fieldsOf(s: string, at: Span): Field[] {
   while (i < end) {
     const to = pieceEnd(s, i, end);
     const from = behindSpace(s, i, to);
-    let last = to;
-    while (last > from && isSpace(s[last - 1])) {
-      last -= 1;
-    }
+    // (Without a comment behind it.)
+    const last = codeEnd(s, from, to) ?? from;
     const piece = s.slice(from, last);
-    const m = /^([A-Za-z_]\w*)\s*:\s*/.exec(piece);
+    // (Its name may be in quotes.)
+    const m = /^["']?([A-Za-z_]\w*)["']?\s*:\s*/.exec(piece);
     if (m !== null) {
       const value = valueOf(s, { from: from + (m[0].length as i64), to: last });
       all.push({ name: m[1] ?? "", value });
@@ -566,6 +584,43 @@ function fieldsOf(s: string, at: Span): Field[] {
     i = to + 1;
   }
   return all;
+}
+
+/** Where the last field of `s`, an object `{ … }`, ends, before a comma and a comment behind it; 1 when there is none. */
+export function lastField(s: string): i64 {
+  const close = s.length as i64 - 1;
+  let [i, last]: [i64, i64] = [1, 1];
+  while (i < close) {
+    const to = pieceEnd(s, i, close);
+    last = codeEnd(s, i, to) ?? last;
+    i = to + 1;
+  }
+  return last;
+}
+
+/** Behind the last letter from `from` to `to` that is neither white space nor in a comment; undefined: there is none. */
+function codeEnd(s: string, from: i64, to: i64): i64 | undefined {
+  let last: i64 | undefined = undefined;
+  let quote = "";
+  let i = from;
+  while (i < to) {
+    if (quote === "") {
+      i = behindSpace(s, i, to);
+      if (i >= to) {
+        break;
+      }
+    }
+    const c = s[i];
+    if (quote !== "") {
+      i += c === "\\" ? 1 : 0;
+      quote = c === quote ? "" : quote;
+    } else if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+    }
+    i += 1;
+    last = i;
+  }
+  return last;
 }
 
 /** Behind white space and comments, no further than `end`. */
@@ -637,6 +692,8 @@ function constants(s: string, code: string): Tag[] {
       at: { from: begin, to },
       named: from,
       fields,
+      style: null,
+      spread: -1,
       inside: null,
       items: [],
     });
@@ -673,7 +730,7 @@ export function isAlone(code: string, name: string): bool {
 }
 
 /** A file's tags, and its text with a space for each letter of its comments and texts; the ends of lines stay. */
-export type Read = { readonly tags: Tag[]; readonly code: string };
+export type Read = { readonly tags: Tag[]; readonly code: string; readonly themes: Themes };
 
 /** All tags of `source`, in the order they are written, and then the constants with a style. Throws `Unsure`. */
 export function read(source: string): Read {
@@ -703,7 +760,18 @@ export function read(source: string): Read {
     end = to;
   }
   const code = parts.join("") + source.slice(end);
-  return { tags: [...tags, ...constants(source, code)], code };
+  const themes = new Themes(source, code, s.starts);
+  for (const t of tags) {
+    for (let i: i64 = 0; i < t.fields.length; i++) {
+      const { name, value } = t.fields[i];
+      const color =
+        value.kind === "other" ? themeColorOf(source.slice(value.at.from, value.at.to)) : null;
+      if (color !== null && themes.has(color, t.at.from)) {
+        t.fields[i] = { name, value: { kind: "theme", at: value.at } };
+      }
+    }
+  }
+  return { tags: [...tags, ...constants(source, code)], code, themes };
 }
 
 export function scan(source: string): Tag[] {
