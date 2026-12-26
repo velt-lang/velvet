@@ -1,7 +1,6 @@
 // scene3d: a fine model that is opened from a file gets finer by itself while it is drawn, keeps to its pool, and never holds up a picture.
 
 import { describe, expect, it } from "velt/test";
-import { Files, Piece, ReadOptions } from "velvet-files";
 import { FineModel, FineStart, fineToPages, prepare, startBytes } from "velvet-fine";
 import { Picture } from "velvet-golden";
 import { gpuGeneration, loseGpuForTest, reopenGpu } from "velvet-gpu";
@@ -21,14 +20,14 @@ import {
 } from "../src/lib";
 import { askingNow } from "../src/asking";
 import { refuseForTest } from "../src/card_memory";
-import { lastLook, shortOf } from "../src/fetching";
+import { lastLook, shortOf, underWay } from "../src/fetching";
 import { PagedLevels } from "../src/paged_levels";
 import { hasPool } from "../src/pool";
 import { Canvas } from "./canvas";
+import { Drawer, PAGE } from "./drawer";
 import { dentedMesh } from "./dented";
 
 const HERE = vec3(0.0, 0.0, 0.0);
-const PAGE: i64 = 1 << 15;
 /** So many pictures have a look among them. */
 const LOOKS: i64 = 6;
 
@@ -41,71 +40,6 @@ async function model(): Promise<FineModel> {
   return now;
 }
 
-/** One file that isn't on any disk. */
-class Drawer implements Files {
-  readonly place: string = "a drawer";
-  readonly bytes: u8[];
-  /** Reads so far of pages, and whether these are answered. */
-  reads: i64 = 0;
-  answers: bool = true;
-  /** Of the pages, which byte is another than it was; -1: none. And whether the table is damaged. */
-  torn: i64 = -1;
-  tornTable: bool = false;
-  /** So many reads are refused from now on, as a system does for a moment. */
-  refuses: i64 = 0;
-  /** What begins here can never be read. */
-  bad: i64 = -1;
-  tries: i64 = 0;
-
-  constructor(bytes: u8[]) {
-    this.bytes = bytes;
-  }
-
-  at(name: string): Piece | null {
-    return name === "ring" ? { name, size: this.bytes.length as i64, path: "", from: 0 } : null;
-  }
-
-  async look(name: string): Promise<Piece | null> {
-    return this.at(name);
-  }
-
-  async read(_name: string, options?: ReadOptions): Promise<u8[]> {
-    const at = options?.at ?? 0;
-    const length = options?.length ?? (this.bytes.length as i64) - at;
-    if (length % PAGE === 0) {
-      this.reads += 1;
-      if (!this.answers) {
-        await new Promise<void>((_) => {});
-      }
-    }
-    if (this.bad >= 0 && at === this.bad) {
-      this.tries += 1;
-      throw new Error("a bad place");
-    }
-    if (this.refuses > 0) {
-      this.refuses -= 1;
-      throw new Error("the file is busy");
-    }
-    const out = this.bytes.slice(at, at + length);
-    if (length === PAGE && this.torn >= 0) {
-      out[this.torn] = out[this.torn] ^ 1;
-    }
-    // (The start is read from the file's first byte on.)
-    if (this.tornTable && at > 0 && length !== PAGE) {
-      out[9] = out[9] ^ 1;
-    }
-    return out;
-  }
-
-  list(_under?: string): string[] {
-    return ["ring"];
-  }
-
-  takesAway(_name: string): bool {
-    return false;
-  }
-}
-
 async function drawer(): Promise<Drawer> {
   return new Drawer(fineToPages(await model(), PAGE));
 }
@@ -115,12 +49,15 @@ async function large(): Promise<Drawer> {
   return new Drawer(fineToPages(await prepare(dentedMesh(320)), PAGE));
 }
 
-/** One side of it, for a picture of 120 pixels: some 70 pages, of which the other side needs 55 too. `turn`: so far around it. */
-function across(side: f64, turn: f64 = 0.0): Camera {
-  const at = (far: f64, y: f64): Vec3 => {
-    return vec3(Math.cos(turn) * side * far, y, Math.sin(turn) * side * far);
+/**
+ * One side of it, for a picture of 120 pixels: from `far` away some 70 pages, of which the other side needs 55 too, from nearer more. `turn`: so
+ * far around it.
+ */
+function across(side: f64, far: f64 = 3.5, turn: f64 = 0.0): Camera {
+  const at = (away: f64, y: f64): Vec3 => {
+    return vec3(Math.cos(turn) * side * away, y, Math.sin(turn) * side * away);
   };
-  return new Camera({ position: at(3.5, 0.5), lookAt: at(1.4, 0.0), fov: 0.3, far: 100.0 });
+  return new Camera({ position: at(far, 0.5), lookAt: at(1.4, 0.0), fov: 0.3, far: 100.0 });
 }
 
 /** (A sun's map is a picture too, and asks for what it shows.) */
@@ -603,7 +540,7 @@ describe("a fine model out of a file", () => {
     "isn't done while pages lie there that will go, and asks after what moved meanwhile",
     async () => {
       const files = await large();
-      const views = [across(-1.0), across(1.0)];
+      const views = [across(-1.0, 2.2), across(1.0)];
       const [canvas, watch] = [new Canvas(120), new Watch()];
       // Draws only what changed, until it rests.
       const rest = async (world: World, view: Camera): Promise<bool> => {
@@ -614,13 +551,17 @@ describe("a fine model out of a file", () => {
           }
           canvas.draw(world, view);
           watch.drawn(world, view);
-          await new Promise<void>((done) => {
-            setTimeout(done, 1);
-          });
+          // (All that is asked for is there for the next picture: so it is counted in pictures, not in time, when pages may go.)
+          do {
+            await new Promise<void>((done) => {
+              setTimeout(done, 1);
+            });
+          } while (underWay() > 0 && performance.now() < deadline);
         }
         return true;
       };
-      // A pool with room for either side, not for both; and one with room for all, whose answer is under way while the camera jumps.
+      // A pool the first side fills to the brim, while the other fits when that has gone; and one with room for all, whose answer is under way
+      // while the camera jumps.
       for (const [pool, late] of [
         [PAGE as f64 * 80.0, false],
         [1.0e12, true],
@@ -652,6 +593,85 @@ describe("a fine model out of a file", () => {
       finePool(1e12);
     },
   );
+
+  it(
+    "keeps what a view shows that rests, while another goes on drawing in a full pool",
+    async () => {
+      const files = await drawer();
+      finePool(PAGE as f64 * 20.0);
+      const [one, two] = [await Geometry.open(files, "ring"), await Geometry.open(files, "ring")];
+      const [still, walked, canvas] = [scene(one), scene(two), new Canvas(100)];
+      const near = from(vec3(0.0, 0.5, 1.9));
+      const watch = new Watch();
+      const deadline = performance.now() + 40000.0;
+      while (watch.changed(still, near) && performance.now() < deadline) {
+        canvas.draw(still, near);
+        watch.drawn(still, near);
+        await pictures(1, (_) => {});
+      }
+      const before = pages(one);
+      expect(before > 6).toBe(true);
+      let woke = 0;
+      await pictures(300, (i) => {
+        woke += watch.changed(still, near) ? 1 : 0;
+        const a = Math.sin((i as f64) * 0.1) * 0.5;
+        canvas.draw(walked, from(vec3(a, 0.4, 1.6)));
+      });
+      expect(pages(one)).toBe(before);
+      // (It is asked to draw while pages come for the other: any may be its own.)
+      expect(woke < 60).toBe(true);
+      // Whom nobody asks any more keeps nothing.
+      await pictures(200, (_) => canvas.draw(walked, from(vec3(0.0, 0.4, 1.6))));
+      expect(pages(one) < before).toBe(true);
+      one[Symbol.dispose]();
+      two[Symbol.dispose]();
+      finePool(1e12);
+    },
+  );
+
+  it("keeps nothing of what another view showed when it came to rest", async () => {
+    // Room for the far view and one side of the ring, not for both sides.
+    finePool(PAGE as f64 * 86.0);
+    const files = await large();
+    const [one, two] = [await Geometry.open(files, "ring"), await Geometry.open(files, "ring")];
+    const [world, walked, still, walker] = [
+      scene(one),
+      scene(two),
+      new Canvas(48),
+      new Canvas(120),
+    ];
+    const far = from(vec3(0.0, 1.0, 9.0));
+    const watch = new Watch();
+    const deadline = performance.now() + 40000.0;
+    // Both draw, until the still one rests.
+    let rests = false;
+    while (!rests && performance.now() < deadline) {
+      walker.draw(walked, across(-1.0));
+      rests = !watch.changed(world, far);
+      if (!rests) {
+        still.draw(world, far);
+        watch.drawn(world, far);
+      }
+      await pictures(1, (_) => {});
+    }
+    expect(rests).toBe(true);
+    // The other goes where it hasn't been.
+    let kept = 0;
+    await pictures(400, (_) => {
+      if (watch.changed(world, far)) {
+        still.draw(world, far);
+        watch.drawn(world, far);
+      } else {
+        kept += 1;
+      }
+      walker.draw(walked, across(1.0));
+    });
+    expect(kept > 100).toBe(true);
+    expect(shortOf()).toBe(1.0);
+    one[Symbol.dispose]();
+    two[Symbol.dispose]();
+    finePool(1e12);
+  });
 
   it("wakes a view that rests coarse in a full pool when another model is closed", async () => {
     const files = await drawer();
@@ -736,7 +756,7 @@ describe("a fine model out of a file", () => {
   it("comes to rest for each of six cameras that draw by turns", async () => {
     const geometry = await Geometry.open(await large(), "ring");
     const [world, canvas] = [scene(geometry), new Canvas(120)];
-    const views = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map((a) => across(1.0, a));
+    const views = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map((a) => across(1.0, 3.5, a));
     const watches = views.map((_) => new Watch());
     const deadline = performance.now() + 40000.0;
     let some = true;
