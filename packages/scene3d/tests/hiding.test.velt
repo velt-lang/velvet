@@ -1,0 +1,383 @@
+// scene3d: a picture is the same whether hidden pieces of fine models are left out or not, and where much is hidden few are drawn.
+
+import { describe, expect, it } from "velt/test";
+import { prepare } from "velvet-fine";
+import { Picture } from "velvet-golden";
+import { Buffer, BufferUse, Format, gpuGeneration, submit, Texture, TextureUse } from "velvet-gpu";
+import { Frustum, Mat4 } from "velvet-math";
+import {
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  MaterialOptions,
+  Object3D,
+  Quat,
+  rgb,
+  Shader,
+  Sky,
+  vec3,
+  Vec3,
+  World,
+} from "../src/lib";
+import { Choosing } from "../src/choosing";
+import { Front, steps } from "../src/hiding";
+import { Glance } from "../src/levels";
+import { Seen } from "../src/seen";
+import { View } from "../src/view";
+import { Canvas } from "./canvas";
+import { dentedMesh } from "./dented";
+
+const HERE = vec3(0.0, 0.0, 0.0);
+const SIZE: i64 = 200;
+
+let ring: Geometry | null = null;
+
+async function dented(): Promise<Geometry> {
+  const now = ring ?? Geometry.fine(await prepare(dentedMesh(160)));
+  ring = now;
+  return now;
+}
+
+/** A sheet 8 wide and 6 high that looks along +z, of squares 0.05 wide, without those that `open` says. */
+async function sheet(open: (x: f64, y: f64) => bool, wide: f64 = 0.05): Promise<Geometry> {
+  const [across, up]: [i64, i64] = [160, 120];
+  const positions: f32[] = [];
+  const indices: u32[] = [];
+  for (let j: i64 = 0; j <= up; j++) {
+    for (let i: i64 = 0; i <= across; i++) {
+      const [x, y] = [(i - across / 2) as f64 * wide, (j - up / 2) as f64 * wide];
+      // (Not flat, or it would be a few triangles.)
+      positions.push(x as f32, y as f32, (Math.sin(x * 9.0) * Math.cos(y * 7.0) * 0.03) as f32);
+    }
+  }
+  for (let j: i64 = 0; j < up; j++) {
+    for (let i: i64 = 0; i < across; i++) {
+      if (!open(((i - across / 2) as f64 + 0.5) * wide, ((j - up / 2) as f64 + 0.5) * wide)) {
+        const a = (j * (across + 1) + i) as u32;
+        const b = a + (across as u32) + 1;
+        indices.push(a, a + 1, b, a + 1, b + 1, b);
+      }
+    }
+  }
+  return Geometry.fine(await prepare({ positions, indices }));
+}
+
+/** Rings behind z = 0, many of them, under a sun with shadows. */
+function crowd(geometry: Geometry): World {
+  const world = new World();
+  world.sky = new Sky({ sun: vec3(-0.5, 0.7, 0.6) });
+  const light = Light.sun({ color: rgb(0xfff2dd), shadows: true });
+  world.add({ light, position: vec3(-0.5, 0.7, 0.6), lookAt: HERE });
+  for (let i: i64 = 0; i < 9; i++) {
+    const position = vec3(((i % 3) as f64 - 1.0) * 1.6, ((i / 3) as f64 - 1.0) * 1.3, -2.5);
+    const rotation = Quat.fromAxisAngle(vec3(1.0, 0.4, 0.0), 1.2 + (i as f64) * 0.3);
+    const material = new Material({ color: rgb(0xe0a050), roughness: 0.6 });
+    world.add({ geometry, material, position, rotation });
+  }
+  return world;
+}
+
+function from(position: Vec3, lookAt: Vec3 = HERE): Camera {
+  return new Camera({ position, lookAt, fov: 0.9, far: 100.0 });
+}
+
+/** Pixels that differ by more than `by` in a colour. */
+function apart(a: Picture, b: Picture, by: f64 = 8.0): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (a.pixels.length as i64); i += 4) {
+    let most = 0.0;
+    for (let k = i; k < i + 3; k++) {
+      most = Math.max(most, Math.abs((a.pixels[k] as f64) - (b.pixels[k] as f64)));
+    }
+    n += most > by ? 1 : 0;
+  }
+  return n;
+}
+
+/** Two renderers: the processor chooses for one, and the other leaves out what is hidden. */
+class Pair {
+  readonly all: Canvas;
+  readonly less: Canvas;
+
+  constructor(samples: i32 = 4, scale: f64 = 1.0) {
+    this.all = new Canvas(SIZE as i32, SIZE as i32, samples, { fineOnCard: false, scale });
+    this.less = new Canvas(SIZE as i32, SIZE as i32, samples, { fineHiding: true, scale });
+  }
+
+  /**
+   * How many pixels their next pictures differ in. Up to 5 may a little: where two surfaces are equally far the one drawn first
+   * shows, and the card has its pieces in no certain order, hidden ones or not.
+   */
+  differ(world: World, camera: Camera): i64 {
+    const [a, b] = [this.all.picture(world, camera), this.less.picture(world, camera)];
+    const little = apart(a, b);
+    return apart(a, b, 40.0) + (little > 5 ? little : 0);
+  }
+}
+
+/** How many pieces of `geometry` the last picture with hiding drew. */
+async function drawn(geometry: Geometry): Promise<i64> {
+  for (const { chosen } of steps) {
+    if (chosen !== null && chosen.tables === geometry.levels!.tables([], chosen.tables.device)) {
+      return (await chosen.count.readU32Async(1))[0] as i64;
+    }
+  }
+  return -1;
+}
+
+const grey = (doubleSided: bool = false) => new Material({ color: rgb(0x506070), doubleSided });
+
+describe("what is hidden of fine models", () => {
+  it("isn't drawn behind a fine wall, nor behind a plain one", async () => {
+    const geometry = await dented();
+    const fine = await sheet((_x, _y) => false);
+    const camera = from(vec3(0.0, 0.0, 3.0));
+    for (const wall of [fine, Geometry.box(8.0, 6.0, 0.1)]) {
+      const pair = new Pair();
+      const world = crowd(geometry);
+      expect(pair.differ(world, camera)).toBe(0);
+      expect(pair.differ(world, camera)).toBe(0);
+      const before = await drawn(geometry);
+      world.add({ geometry: wall, material: grey() });
+      expect(pair.differ(world, camera)).toBe(0);
+      expect(pair.differ(world, camera)).toBe(0);
+      const after = await drawn(geometry);
+      expect(before > 300).toBe(true);
+      expect(after < before / 10).toBe(true);
+    }
+  });
+
+  it("is there through a window, and through a gap of 1 to 3 pixels", async () => {
+    const geometry = await dented();
+    // From 3 away a unit is 69 pixels there: so the gaps are 1, 2 and 3 of them, and one is less than one.
+    for (const open of [
+      (x: f64, y: f64) => Math.abs(x - 0.6) < 0.4 && Math.abs(y) < 0.3,
+      (x: f64, _y: f64) => x > 0.3 && x < 0.3 + 0.0145,
+      (x: f64, _y: f64) => x > 0.3 && x < 0.3 + 0.029,
+      (_x: f64, y: f64) => y > 0.1 && y < 0.1 + 0.0435,
+    ]) {
+      const wall = await sheet(open, 0.0145);
+      for (const samples of [1, 4] as i32[]) {
+        const pair = new Pair(samples);
+        const world = crowd(geometry);
+        world.add({ geometry: wall, material: grey() });
+        for (let i = 0; i < 4; i++) {
+          const camera = from(vec3(i * 0.013, i * 0.009, 3.0));
+          expect(pair.differ(world, camera)).toBe(0);
+          expect(pair.differ(world, camera)).toBe(0);
+        }
+        // And something is seen through it.
+        const camera = from(vec3(0.0, 0.0, 3.0));
+        const with_ = pair.less.picture(world, camera);
+        const only = new World();
+        only.sky = world.sky;
+        only.add({ geometry: wall, material: grey() });
+        expect(apart(with_, pair.all.picture(only, camera)) > 20).toBe(true);
+      }
+    }
+  });
+
+  it("is there at once when the wall goes, and when the camera turns or jumps", async () => {
+    const geometry = await dented();
+    const pair = new Pair();
+    const world = crowd(geometry);
+    const wall: Object3D = world.add({
+      geometry: await sheet((_x, _y) => false),
+      material: grey(true),
+    });
+    const camera = from(vec3(0.0, 0.0, 3.0));
+    pair.differ(world, camera);
+    expect(pair.differ(world, camera)).toBe(0);
+    world.setPosition(wall, vec3(5.0, 1.0, 0.0));
+    expect(pair.differ(world, camera)).toBe(0);
+    world.setPosition(wall, HERE);
+    expect(pair.differ(world, camera)).toBe(0);
+    for (const [at, to] of [
+      [vec3(0.0, 0.0, 3.0), vec3(6.0, 0.0, 3.0)],
+      [vec3(0.0, 0.0, 3.0), vec3(0.0, 0.0, 9.0)],
+      [vec3(0.0, 0.0, 3.0), HERE],
+      [vec3(0.0, 0.0, -7.0), HERE],
+      [vec3(4.0, 0.0, -1.0), vec3(0.0, 0.0, -2.0)],
+      [vec3(0.0, 0.0, -2.5), vec3(1.0, 0.0, -2.5)],
+    ] as [Vec3, Vec3][]) {
+      expect(pair.differ(world, from(at, to))).toBe(0);
+    }
+  });
+
+  it("is there behind a wall that shows only its other side", async () => {
+    const geometry = await dented();
+    const pair = new Pair();
+    const sheeted = await sheet((_x, _y) => false);
+    for (const [wall, across] of [
+      [sheeted, 1.0],
+      [sheeted, -1.0],
+      [Geometry.plane(8.0, 6.0), 1.0],
+    ] as [Geometry, f64][]) {
+      const world = crowd(geometry);
+      // It looks away from the camera, also as its own mirror image.
+      const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI);
+      world.add({ geometry: wall, material: grey(), rotation, scale: vec3(across, 1.0, 1.0) });
+      const camera = from(vec3(0.0, 0.0, 3.0));
+      pair.differ(world, camera);
+      expect(pair.differ(world, camera)).toBe(0);
+      expect((await drawn(geometry)) > 300).toBe(true);
+    }
+  });
+
+  it("is its own for each camera, with or without perspective", async () => {
+    const geometry = await dented();
+    const pair = new Pair();
+    const world = crowd(geometry);
+    world.add({ geometry: await sheet((x, _y) => x > 1.0), material: grey(true) });
+    const cameras = [
+      from(vec3(0.0, 0.0, 3.0)),
+      from(vec3(0.0, 0.5, -7.0)),
+      new Camera({ position: vec3(2.0, 1.0, 5.0), lookAt: HERE, height: 6.0, far: 50.0 }),
+    ];
+    for (let i = 0; i < 3; i++) {
+      for (const camera of cameras) {
+        expect(pair.differ(world, camera)).toBe(0);
+      }
+    }
+  });
+
+  it("is there whatever its material does, mirrored, and in a smaller picture", async () => {
+    const geometry = await dented();
+    const image = Texture.make({
+      width: 2,
+      height: 2,
+      format: Format.Rgba8,
+      use: TextureUse.Sampled,
+    });
+    image.write(0, 0, 2, 2, [255, 200, 0, 255, 0, 200, 255, 0, 0, 200, 255, 0, 255, 200, 0, 255]);
+    const bends = new Shader({
+      name: "bends",
+      reach: 1.0,
+      vertex: `fn vertex(v: Vertex, my: Values) -> Vertex {
+        var to = v; to.position.y += sin(v.position.x * 3.0) * 1.0; return to; }`,
+    });
+    const wall = await sheet((_x, _y) => false);
+    for (const options of [
+      { map: image, alphaTest: 0.5 },
+      { shader: bends },
+      {},
+    ] as MaterialOptions[]) {
+      const world = crowd(geometry);
+      world.add({ geometry: wall, material: new Material({ ...options, color: rgb(0x506070) }) });
+      const scale = vec3(-1.0, 1.3, 1.0);
+      const material = new Material({ ...options, color: rgb(0x40c080) });
+      world.add({ geometry, material, position: vec3(1.2, 0.2, 0.9), scale });
+      const pair = new Pair(4, 0.7);
+      for (const eye of [
+        vec3(0.0, 0.0, 3.0),
+        vec3(0.2, 0.0, 3.0),
+        vec3(3.0, 1.0, -6.0),
+        vec3(0.2, 0.1, 3.4),
+      ]) {
+        expect(pair.differ(world, from(eye))).toBe(0);
+      }
+    }
+    image.dispose();
+  });
+
+  it("is what lies behind the farthest of all pixels it may touch, and one more", async () => {
+    // One piece, a triangle, and a depth picture made by hand: near everywhere, but for one column with nothing in it.
+    const one = Geometry.fine(
+      await prepare({
+        positions: [0.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.3, 0.0],
+        indices: [0, 1, 2],
+      }),
+    );
+    const [cx, cy, cz, radius] = one.levels!.pieceTable().slice(0, 4).map(floatOf);
+    const looked = new Looked(one);
+    // (So many that the side of a square of 16 or 32 pixels lies between the two once.)
+    for (let i = 0; i < 48; i++) {
+      const eye = vec3(i * 0.011, 0.1, 3.0);
+      const clip = clipOf(eye);
+      // Where the left side of its ball's box is: farthest out at the box's front.
+      const left = Math.min(
+        ...[-1.0, 1.0].map((side) => {
+          const p = clip.transformPoint(vec3(cx - radius, cy, cz + side * radius));
+          return (p.x * 0.5 + 0.5) * (SIZE as f64);
+        }),
+      );
+      const column = Math.floor(left) as i64;
+      expect(await looked.sees(eye, (_x) => 1.0)).toBe(false);
+      expect(await looked.sees(eye, (x) => x === column - 1 ? 0.0 : 1.0)).toBe(true);
+      // (Far enough away not to be in one square with it.)
+      expect(await looked.sees(eye, (x) => x < column - 64 ? 0.0 : 1.0)).toBe(false);
+    }
+    // It reaches from before the eye to behind it.
+    expect(await looked.sees(vec3(cx, cy, cz + radius * 0.5), (_x) => 0.999)).toBe(true);
+  });
+});
+
+function floatOf(bits: u32): f64 {
+  return f32.fromBits(bits) as f64;
+}
+
+function clipOf(eye: Vec3): Mat4 {
+  const camera = new Camera({ position: eye, lookAt: vec3(eye.x, eye.y, eye.z - 1.0), far: 100.0 });
+  return camera.projection(1.0) * camera.view();
+}
+
+/** A single object, looked at behind depth pictures made by hand. */
+class Looked {
+  readonly #front: Front = new Front(
+    Texture.create(
+      SIZE as i32,
+      SIZE as i32,
+      Format.Depth32f,
+      TextureUse.Target | TextureUse.Sampled,
+    ),
+  );
+  readonly #view: View = new View(new World(), new Camera());
+  readonly #choosing: Choosing;
+  readonly #objects: Buffer = new Buffer(64, BufferUse.Storage);
+  readonly #seen: Seen = new Seen();
+
+  constructor(geometry: Geometry) {
+    const tables = geometry.levels!.tables(geometry.packed, gpuGeneration())!;
+    this.#choosing = new Choosing(tables, 1, 8);
+    this.#objects.write([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0].map((n) => n as f32));
+    this.#seen.send([0.0], 1);
+  }
+
+  /** `depth`: of each column of pixels. */
+  async sees(eye: Vec3, depth: (x: i64) => f64): Promise<bool> {
+    const out: f32[] = [];
+    let row: f64[] = [];
+    for (let x: i64 = 0; x < SIZE; x++) {
+      row.push(depth(x));
+    }
+    while (row.length > 1) {
+      const next: f64[] = [];
+      for (let x = 0; x < row.length; x += 2) {
+        next.push(Math.min(row[x], row[Math.min(x + 1.0, row.length - 1.0)]));
+      }
+      // (As many rows as columns.)
+      for (let y = 0; y < next.length; y++) {
+        out.push(...next.map((n) => n as f32));
+      }
+      row = next;
+    }
+    this.#front.farthest.write(out);
+    const view = this.#view;
+    view.toClip = clipOf(eye);
+    const c = this.#choosing;
+    c.place(new Buffer(8 * 1536, BufferUse.Storage | BufferUse.Index), 0, 8);
+    expect(c.hides(this.#front, view)).toBe(true);
+    const by: Glance = {
+      frustum: Frustum.of(view.toClip),
+      eye,
+      pixels: 200.0,
+      perspective: true,
+      near: 0.01,
+      error: 1.0,
+    };
+    c.run(this.#objects, 0, this.#seen, 0, 1, 0.0, by);
+    submit();
+    return (await c.count.readU32Async(1))[0] === 1;
+  }
+}
