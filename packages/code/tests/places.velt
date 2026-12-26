@@ -2,7 +2,15 @@
 
 import { mainModifier, signal, Stage } from "velvet-core";
 import { afterEach, describe, expect, it } from "velt/test";
-import { CodeDocument, CodeEditor, Extension, switchOff, switchOn, troubles } from "../src/lib";
+import {
+  CodeDocument,
+  CodeEditor,
+  Extension,
+  InText,
+  switchOff,
+  switchOn,
+  troubles,
+} from "../src/lib";
 import { extensionLimits } from "../src/plug/health";
 import { Desk } from "./desk";
 import { numbers, Seen, swatches } from "./examples";
@@ -167,6 +175,96 @@ describe("a place in the text", () => {
     d.stage.dispose();
   });
 
+  it("may come from several answers of one extension", () => {
+    const words = (at: i64) => ({
+      id: `${at}`,
+      from: at,
+      to: at,
+      side: "before" as const,
+      words: "!",
+      label: "here",
+    });
+    const two: Extension = {
+      id: "two",
+      setup: (host) => {
+        for (const at of [1 as i64, 3 as i64]) {
+          host.places((_, answer) => {
+            answer([words(at)], false);
+            return null;
+          });
+        }
+      },
+    };
+    const d = new Desk("text", { extensions: [two] });
+    pass(d, 0.0);
+    expect(shown(d, 0)).toBe("1,3");
+    d.stage.dispose();
+  });
+
+  it("is pressed only where the button goes up on it too, and never by another tab", () => {
+    const seen = new Seen();
+    const d = new Desk("a: #ff8800;", { extensions: [swatches(seen)] });
+    pass(d, 0.0);
+    d.press(0.0, 4.0);
+    d.lift(0.0, 9.0);
+    expect(seen.pressed.length).toBe(0);
+    d.press(0.0, 4.0);
+    d.editor.leave();
+    expect(seen.pressed.length).toBe(0);
+    d.stage.dispose();
+  });
+
+  it("is left out where nobody asked for it, and so are too many and bad words", () => {
+    let count: i64 = 0;
+    let words = "!";
+    const many: Extension = {
+      id: "many",
+      setup: (host) => host.places((asked, answer) => {
+        const all: InText[] = [];
+        for (let i: i64 = 0; i < count; i++) {
+          all.push({ id: "m", from: 0, to: 0, side: "before", words, label: "many" });
+        }
+        all.push({
+          id: "out",
+          from: asked.to + 1,
+          to: asked.to + 1,
+          side: "before",
+          words,
+          label: "out",
+        });
+        answer(all, false);
+        return null;
+      }),
+    };
+    const d = new Desk("text\n".repeat(1000), { extensions: [many] });
+    const why = (): string => troubles.peek().find((t) => t.id === "many")?.why ?? "";
+    const ask = (): void => {
+      const _ = d.document.edit([{ from: 1, to: 1, text: "x" }]);
+      pass(d, 0.4);
+    };
+    pass(d, 0.0);
+    let some = 0.0;
+    for (let line: i64 = 0; line < 500; line++) {
+      some += d.editor.view.lines.at(line).layout.inserts.length;
+    }
+    expect(some).toBe(0.0);
+    count = 5001;
+    ask();
+    expect(d.editor.view.lines.at(0).layout.inserts.length).toBe(5000);
+    ask();
+    ask();
+    expect(why().includes("more than 5000 places")).toBe(true);
+    switchOn("many");
+    [count, words] = [1, "a\nb"];
+    pass(d, 0.0);
+    expect(shown(d, 0)).toBe("");
+    ask();
+    ask();
+    ask();
+    expect(why().includes("words with a newline")).toBe(true);
+    d.stage.dispose();
+  });
+
   it("goes with its extension, and holds up no other that never answers", () => {
     const [never, some] = [new Seen(), new Seen()];
     const d = new Desk("a: #ff8800;", {
@@ -272,7 +370,114 @@ describe("a text that isn't shown", () => {
   });
 });
 
+describe("the pointer and the keys", () => {
+  it("go to the line that stays at the top, not to what is under it", () => {
+    const seen = new Seen();
+    const text = `function a() {\n${"  a #ff8800\n".repeat(40)}}\n`;
+    const d = new Desk(text, { extensions: [swatches(seen)] });
+    pass(d, 0.0);
+    d.wheel(200.0);
+    pass(d, 0.0);
+    expect(d.editor.view.stuck.length).toBe(1);
+    // In the second row a swatch is pressed, in the first there is one too, under the line that stays.
+    d.press(1.0, 5.0);
+    d.lift(1.0, 5.0);
+    expect(seen.pressed.length).toBe(1);
+    d.press(0.0, 5.0);
+    d.lift(0.0, 5.0);
+    expect(seen.pressed.length).toBe(1);
+    expect(d.editor.session.cursors.first.head).toBe(0);
+    d.stage.dispose();
+  });
+
+  it("have what an input method composes written first", () => {
+    const seen = new Seen();
+    const d = new Desk("gap: 12;", { extensions: [numbers(seen)] });
+    pass(d, 0.0);
+    d.stage.compose("ni", { start: 2, end: 2 });
+    d.stage.frame();
+    // (Two letters further to the right by what is composed.)
+    d.press(0.0, 8.0, mainModifier());
+    const { x, y } = d.at(0.0, 11.0);
+    d.stage.pointerMoved(x, y, mainModifier());
+    d.lift(0.0, 11.0, mainModifier());
+    expect(d.document.text).toBe("nigap: 15;");
+    d.editor.session.select(9, 9);
+    d.stage.compose("ni", { start: 2, end: 2 });
+    d.stage.frame();
+    const _ = d.editor.run("editor.action.placeMore");
+    expect(d.document.text.includes("ni;")).toBe(true);
+    expect(d.editor.view.composing === null).toBe(true);
+    d.stage.dispose();
+  });
+
+  it("count as the user's when what they press makes an edit", () => {
+    const seen = new Seen();
+    const edits: Extension = {
+      id: "edits",
+      setup: (host) => host.places((_, answer) => {
+        const press = (): void => {
+          const { length, version } = host.text;
+          const _2 = host.edit([{ from: length, to: length, text: "!" }], version);
+        };
+        answer(
+          [{ id: "e", from: 0, to: 1, side: "before", words: "ab", label: "Press", press }],
+          false,
+        );
+        return null;
+      }),
+    };
+    const answers: Extension = {
+      id: "answers",
+      setup: (host) => host.follow((_) => {
+        const { length, version } = host.text;
+        const _2 = host.edit([{ from: length, to: length, text: "." }], version);
+      }),
+    };
+    const d = new Desk("text", { extensions: [edits, answers, swatches(seen)] });
+    pass(d, 0.0);
+    for (let i = 0; i < 12; i++) {
+      d.press(0.0, 1.0);
+      d.lift(0.0, 1.0);
+      pass(d, 0.0);
+    }
+    expect(d.document.text).toBe(`text${"!.".repeat(12)}`);
+    expect(troubles.peek().length).toBe(0);
+    d.stage.dispose();
+  });
+
+  it("have a line under a number only while the pointer is there", () => {
+    const d = new Desk("gap: 12;", { extensions: [numbers(new Seen())] });
+    pass(d, 0.0);
+    const marked = (): i64 =>
+      d.editor.view.marks.filter((m) => m.count > 0 && m.from(0) === 5).length as i64;
+    const { x, y } = d.at(0.0, 6.0);
+    d.stage.pointerMoved(x, y, mainModifier());
+    expect(marked()).toBe(1);
+    d.stage.pointerLeft();
+    expect(marked()).toBe(0);
+    d.stage.dispose();
+  });
+});
+
 describe("a number", () => {
+  it("that is dragged there and back is no change", () => {
+    const d = new Desk("gap: 12;", { extensions: [numbers(new Seen())] });
+    pass(d, 0.0);
+    const main = mainModifier();
+    d.press(0.0, 6.0, main);
+    for (const to of [9.0, 6.0]) {
+      const { x, y } = d.at(0.0, to);
+      d.stage.pointerMoved(x, y, main);
+      d.stage.frame();
+    }
+    d.lift(0.0, 6.0, main);
+    expect(d.document.text).toBe("gap: 12;");
+    expect(d.document.dirty).toBe(false);
+    expect(d.document.canUndo).toBe(false);
+    d.stage.dispose();
+  });
+
   it("may be dragged for long though another extension answers each change", () => {
     const seen = new Seen();
     const answers: Extension = {
@@ -293,6 +498,130 @@ describe("a number", () => {
     }
     expect(d.document.text.startsWith("gap: 52;..........")).toBe(true);
     expect(troubles.peek().length).toBe(0);
+    // What the other one made of it goes back with it, in one step.
+    d.lift(0.0, 46.0, mainModifier());
+    expect(d.editor.session.undo()).toBe(true);
+    expect(d.document.text).toBe("gap: 12;");
+    pass(d, 1.0);
+    const before = d.document.text;
+    // And so with Escape.
+    d.press(0.0, 6.0, mainModifier());
+    for (let i = 1; i <= 5; i++) {
+      const { x, y } = d.at(0.0, 6.0 + i);
+      d.stage.pointerMoved(x, y, mainModifier());
+      d.stage.frame();
+      d.stage.frame();
+    }
+    expect(d.document.text === before).toBe(false);
+    d.hit("escape");
+    expect(d.document.text).toBe(before);
+    d.stage.dispose();
+  });
+
+  it("goes on from what it is, also before it was answered anew", () => {
+    const seen = new Seen();
+    const d = new Desk("gap: 12;", { extensions: [numbers(seen)] });
+    pass(d, 0.0);
+    const main = mainModifier();
+    const drag = (by: f64): void => {
+      d.press(0.0, 6.0, main);
+      const { x, y } = d.at(0.0, 6.0 + by);
+      d.stage.pointerMoved(x, y, main);
+      d.lift(0.0, 6.0 + by, main);
+    };
+    const { asked } = seen;
+    drag(8.0);
+    expect(d.document.text).toBe("gap: 20;");
+    drag(1.0);
+    expect(d.document.text).toBe("gap: 21;");
+    d.editor.session.select(6, 6);
+    d.hit("mod+shift+. mod+shift+.");
+    expect(d.document.text).toBe("gap: 23;");
+    drag(2.0);
+    expect(d.document.text).toBe("gap: 25;");
+    expect(seen.asked).toBe(asked);
+    // Each drag is a step, and the two keys are one.
+    const steps: string[] = [];
+    while (d.editor.session.undo()) {
+      steps.push(d.document.text.slice(5, 7));
+    }
+    expect(steps.join()).toBe("23,21,20,12");
+    d.stage.dispose();
+  });
+
+  it("tells its extension that Escape took it back", () => {
+    const seen = new Seen();
+    const told: string[] = [];
+    const all = numbers(seen);
+    const both: Extension = {
+      id: "numbers",
+      setup: (host) => {
+        all.setup(host);
+        host.follow((_) => told.push(host.text.text));
+      },
+    };
+    const d = new Desk("gap: 12;", { extensions: [both] });
+    pass(d, 0.0);
+    d.press(0.0, 6.0, mainModifier());
+    const { x, y } = d.at(0.0, 9.0);
+    d.stage.pointerMoved(x, y, mainModifier());
+    pass(d, 0.0);
+    // (Its own doing: it sent that on by itself.)
+    expect(told.length).toBe(0);
+    d.hit("escape");
+    pass(d, 0.0);
+    expect(told.join()).toBe("gap: 12;");
+    d.stage.dispose();
+  });
+
+  it("isn't asked for others where nobody may write, or once somebody else wrote there", () => {
+    const seen = new Seen();
+    const fixed = new Desk("gap: 12;", { extensions: [numbers(seen)], readOnly: true });
+    pass(fixed, 0.0);
+    const main = mainModifier();
+    fixed.press(0.0, 6.0, main);
+    const { x, y } = fixed.at(0.0, 9.0);
+    fixed.stage.pointerMoved(x, y, main);
+    fixed.lift(0.0, 9.0, main);
+    fixed.editor.session.select(6, 6);
+    expect(fixed.editor.run("editor.action.placeMore")).toBe(false);
+    expect(seen.sent.length).toBe(0);
+    fixed.stage.dispose();
+
+    const d = new Desk("gap: 12;", { extensions: [numbers(seen)] });
+    pass(d, 0.0);
+    d.press(0.0, 6.0, main);
+    d.stage.pointerMoved(x, y, main);
+    expect(seen.sent.length).toBe(1);
+    const _ = d.document.edit([{ from: 5, to: 7, text: "7" }]);
+    const far = d.at(0.0, 12.0);
+    d.stage.pointerMoved(far.x, far.y, main);
+    d.lift(0.0, 12.0, main);
+    expect(seen.sent.length).toBe(1);
+    expect(d.document.text).toBe("gap: 7;");
+    d.stage.dispose();
+  });
+
+  it("in a link lets that be opened, when it is pressed and not dragged", () => {
+    const seen = new Seen();
+    const d = new Desk("http://a.example:8080 80", { extensions: [numbers(seen)] });
+    const opened: string[] = [];
+    d.editor.links.open = (address) => {
+      opened.push(address);
+    };
+    pass(d, 1.0);
+    d.press(0.0, 18.0, mainModifier());
+    d.lift(0.0, 18.0, mainModifier());
+    expect(opened.join()).toBe("http://a.example:8080");
+    // Where there is no link it is a press on the text.
+    d.press(0.0, 23.0, mainModifier());
+    d.lift(0.0, 23.0, mainModifier());
+    expect(opened.length).toBe(1);
+    expect(d.editor.session.cursors.first.head).toBe(23);
+    d.press(0.0, 18.0, mainModifier());
+    d.lift(0.0, 20.0, mainModifier());
+    expect(d.document.text).toBe("http://a.example:8082 80");
+    expect(opened.length).toBe(1);
     d.stage.dispose();
   });
 
@@ -376,6 +705,20 @@ describe("a number", () => {
     d.stage.dispose();
   });
 
+  it("keeps what is shown about it while an extension puts others there", () => {
+    const seen = new Seen();
+    const d = new Desk("a: #ff8800;", { extensions: [swatches(seen)] });
+    pass(d, 0.0);
+    const grip = seen.host?.grip(3, 10);
+    expect(grip?.put("#ff8801")).toBe(true);
+    expect(shown(d, 0)).toBe("3");
+    expect(grip?.put("#ff88")).toBe(true);
+    expect(shown(d, 0)).toBe("3");
+    grip?.leave();
+    expect(d.document.text).toBe("a: #ff8800;");
+    d.stage.dispose();
+  });
+
   it("is let go when somebody else writes there", () => {
     const seen = new Seen();
     const d = new Desk("gap: 12;", { extensions: [numbers(seen)] });
@@ -383,6 +726,8 @@ describe("a number", () => {
     const grip = seen.host?.grip(5, 7);
     expect(grip?.put("13")).toBe(true);
     const _ = d.document.edit([{ from: 0, to: 0, text: "a " }]);
+    expect(grip?.put("1\r\n4\r\n0")).toBe(true);
+    expect(d.document.text).toBe("a gap: 1\n4\n0;");
     expect(grip?.put("140")).toBe(true);
     expect(d.document.text).toBe("a gap: 140;");
     const _2 = d.document.edit([{ from: 8, to: 9, text: "0" }]);

@@ -2,6 +2,7 @@
 
 import { elements } from "velvet-core";
 import { Marks } from "../view/marks";
+import { stuckUnder } from "../view/sticky";
 import { Held } from "./grip";
 import { guarded } from "./health";
 import { InText } from "./in-text";
@@ -25,9 +26,6 @@ class Drag {
 export class Handles {
   readonly #places: Places;
   #drag: Drag | null = null;
-  /** What the commands step through, and how often. */
-  #stepped: InText | null = null;
-  #steps: i64 = 0;
   /** A line under what the pointer would take. */
   readonly #marks: Marks;
   readonly #stop: () => void;
@@ -40,7 +38,7 @@ export class Handles {
   }
 
   end(): void {
-    this.up();
+    this.drop();
     this.#places.held?.done();
     this.#places.held = null;
     this.#stop();
@@ -60,6 +58,10 @@ export class Handles {
       return null;
     }
     const [across, down] = elements.within(p.id, x, y);
+    if (stuckUnder(this.#places.view, down) >= 0) {
+      // A line that stays at the top is over it.
+      return null;
+    }
     const { heights, lines, session, type } = this.#places.view;
     const line = heights.lineAt(down);
     const row = Math.floor((down - heights.top(line)) / type.lineHeight) as i64;
@@ -88,9 +90,10 @@ export class Handles {
   /** The button went down. True: something here takes the pointer until `up`. */
   down(x: f64, y: f64, main: bool): bool {
     const what = this.#at(x, y, main);
-    if (what === null || (what.item.press === undefined && what.item.drag === undefined)) {
+    if (what === null || (what.item.press === undefined && !this.#canDrag(what.item))) {
       return false;
     }
+    this.drop();
     this.#places.held?.done();
     this.#places.held = null;
     this.#drag = new Drag(what, x, y);
@@ -98,45 +101,65 @@ export class Handles {
     return true;
   }
 
-  /** True: something is dragged. */
+  #canDrag(item: InText): bool {
+    return item.drag !== undefined && !this.#places.view.session.readOnly;
+  }
+
+  /** True: something is pressed or dragged. */
   move(x: f64, y: f64, main: bool): bool {
     const d = this.#drag;
     if (d === null) {
       this.#hint(main ? this.#at(x, y, true) : null);
       return false;
     }
-    if (!this.#places.has(d.what.id)) {
-      // Whose it was is gone.
-      this.up();
-      return true;
-    }
+    const { id, item } = d.what;
     const [dx, dy] = [x - d.x, y - d.y];
-    const { drag } = d.what.item;
-    if (drag === undefined || (!d.moves && Math.hypot(dx, dy) < SLACK)) {
+    d.moves = d.moves || Math.hypot(dx, dy) >= SLACK;
+    const { drag } = item;
+    if (drag === undefined || !d.moves || !this.#canDrag(item)) {
       return true;
     }
-    d.moves = true;
-    this.#places.held ??= this.#hold(d.what);
+    const held = this.#places.held ?? this.#hold(d.what);
+    this.#places.held = held;
+    if (held.over || !this.#places.has(id)) {
+      // Somebody else wrote there, or whose it was is gone: nothing is put there any more, so nobody is asked for it.
+      this.drop();
+      return true;
+    }
     // (In letters: an extension doesn't know how wide they are.)
     const { advance, lineHeight } = this.#places.view.type;
-    this.#put(d.what, () => drag(dx / advance, dy / lineHeight));
+    const { was } = d.what;
+    this.#put(id, held, () => drag(dx / advance, dy / lineHeight, was));
     return true;
   }
 
-  up(): void {
+  /** The button went up. True: letters were pressed that can only be dragged, and weren't, so that it is a press on the text. */
+  up(x: f64, y: f64): bool {
     const d = this.#drag;
-    if (d === null) {
-      return;
+    this.drop();
+    if (d === null || d.moves) {
+      return false;
     }
-    this.#drag = null;
-    this.#places.busy = false;
-    this.#places.held?.done();
-    this.#places.held = null;
-    const { press } = d.what.item;
-    if (!d.moves && press !== undefined && this.#places.has(d.what.id)) {
-      const _ = guarded(d.what.id, "press", true, press);
+    const { id, item } = d.what;
+    const { press } = item;
+    if (press === undefined) {
+      return true;
     }
-    this.#places.view.touch();
+    if (this.#at(x, y, true)?.item === item) {
+      const _ = this.#press(id, press);
+    }
+    return false;
+  }
+
+  /** What is dragged stays as it is, and nothing is pressed. */
+  drop(): void {
+    if (this.#drag !== null) {
+      this.#drag = null;
+      this.#places.busy = false;
+      this.#places.held?.done();
+      this.#places.held = null;
+      this.#places.view.touch();
+    }
   }
 
   /** It is broken off: what was dragged is as it was before. False: nothing was. */
@@ -144,12 +167,20 @@ export class Handles {
     if (this.#drag === null) {
       return false;
     }
-    this.#drag = null;
-    this.#places.busy = false;
     this.#places.held?.leave();
-    this.#places.held = null;
-    this.#places.view.touch();
+    this.drop();
     return true;
+  }
+
+  /** (The user does this, whatever it brings about.) */
+  #press(id: string, press: () => void): bool {
+    this.#places.view.session.document.authors.acts();
+    return guarded(id, "press", true, press);
+  }
+
+  /** The pointer is elsewhere. */
+  left(): void {
+    this.#hint(null);
   }
 
   #hint(what: Found | null): void {
@@ -164,54 +195,52 @@ export class Handles {
     }
   }
 
-  #hold(what: Found): Held {
-    return new Held(what.id, this.#places.view.session, what.from, what.to);
+  #hold(what: Found, brief: bool = false): Held {
+    return this.#places.hold(what.id, what.from, what.to, brief);
   }
 
-  /** Its letters are what `drag` says. */
-  #put(what: Found, drag: () => string | null): void {
+  /** The letters that are held are what `drag` says. */
+  #put(id: string, held: Held, drag: () => string | null): void {
     let text: string | null = null;
     // (The user does this, whatever it brings about.)
     this.#places.view.session.document.authors.acts();
-    if (
-      guarded(what.id, "drag", true, () => {
-        text = drag();
-      })
-    ) {
-      const to = text as string | null;
-      if (to !== null) {
-        const _ = this.#places.held?.put(to);
+    const fine = guarded(id, "drag", true, () => {
+      text = drag();
+      if (/[\r\n]/.test(text ?? "")) {
+        throw new Error("a place is in one line");
       }
+    });
+    const to = text as string | null;
+    if (fine && to !== null) {
+      const _ = held.put(to);
     }
   }
 
   // — Commands —
 
   get canStep(): bool {
-    return this.#places.atCaret((i) => i.drag !== undefined) !== null;
+    return this.#places.atCaret((i) => this.#canDrag(i)) !== null;
   }
 
   get canOpen(): bool {
     return this.#places.atCaret((i) => i.press !== undefined) !== null;
   }
 
-  /** As if it were dragged by the width of `by` letters more. Steps after each other are one for undo. */
+  /** As if it were dragged by the width of `by` letters. Steps after each other are one for undo. */
   step(by: i64): bool {
-    const what = this.#places.atCaret((i) => i.drag !== undefined);
+    const what = this.#places.atCaret((i) => this.#canDrag(i));
     const drag = what?.item.drag;
     if (what === null || drag === undefined || this.#drag !== null) {
       return false;
     }
-    const held = this.#places.held;
+    let held = this.#places.held;
     if (held === null || held.over || held.from !== what.from || held.to !== what.to) {
       held?.done();
-      this.#stepped = null;
-      this.#places.held = this.#hold(what);
+      held = this.#hold(what, true);
+      this.#places.held = held;
     }
-    this.#steps = this.#stepped === what.item ? this.#steps + by : by;
-    this.#stepped = what.item;
-    const across = this.#steps as f64;
-    this.#put(what, () => drag(across, 0.0));
+    const { was } = what;
+    this.#put(what.id, held, () => drag(by as f64, 0.0, was));
     this.#places.view.reveal();
     return true;
   }
@@ -219,6 +248,6 @@ export class Handles {
   open(): bool {
     const what = this.#places.atCaret((i) => i.press !== undefined);
     const press = what?.item.press;
-    return what !== null && press !== undefined && guarded(what.id, "press", true, press);
+    return what !== null && press !== undefined && this.#press(what.id, press);
   }
 }

@@ -231,9 +231,10 @@ type InText = {
   readonly press?: () => void;
   /**
    * Dragged so far from where the button went down, in widths of a letter and in lines: what its letters are to be. All of one drag is
-   * one step for undo.
+   * one step for undo, with what other extensions make of it. `was`: its letters when it was taken hold of; they may be others than when
+   * this was answered, so count from those.
    */
-  readonly drag?: (across: f64, down: f64) => string | null;
+  readonly drag?: (across: f64, down: f64, was: string) => string | null;
 };
 ```
 
@@ -244,7 +245,15 @@ type InText = {
 - One that isn't within one line is left out, and counts as a fault. One whose own letters are changed goes, until the next answer.
 - **Not there yet:** an extension isn't told what kind of letters it looks at, so it can't leave comments and strings alone by itself:
   `host.kindAt(at)` comes with step 3.
-- **Nor this:** who can't see it hears nothing of it (`label` is kept for that): the text is one element for a reader.
+- **Nor this:** who can't see it hears nothing of it (`label` is kept for that), as the text is one element for a reader; and a line in
+  which something is shown has no rows and no places of letters for that reader. Both come with step 3, before anything of this is given
+  to others.
+- **Nor this:** words at the end of a line don't count for how wide the text is, so they may be cut off at the edge.
+- What lies outside of the lines that were asked for is left out. More than 5,000 for one question, and words with a newline or a control
+  letter, are a fault.
+- **Escape** gives back what was there, with all that others made of it. That counts as the user's, so the extension hears of it.
+- A drag isn't begun where nobody may write, and is over when somebody else writes there.
+- A number in a link that is pressed and not dragged opens the link.
 - It is kept by its place in the document and not by line and column, so that it moves with a letter typed before it. `Lines` asks for
   those of a line when it lays that out; what an input method composes goes among them.
 - **`over` takes the pointer only with the main key held**, as links do: a number stays text that can be selected. A pointer over one shows a

@@ -18,31 +18,35 @@ export class Held {
   readonly #session: Session;
   /** (By itself, as the compiler refuses `session.document.authors.as(…, () => session…)`.) */
   readonly #document: CodeDocument;
+  /** For the keys: it is held only while letters are put there, as nobody says when that is over. */
+  readonly #brief: bool;
   readonly #stop: () => void;
   from: i64;
   to: i64;
   readonly #before: string;
-  /** The text's `state` after the last ones; -1: none were put. */
+  /** So many steps there were before the first others were put there; -1: none were. */
+  #steps: i64 = -1;
+  /** The text's `state` after the last ones. */
   #state: i64 = -1;
   #own: bool = false;
   #over: bool = false;
 
-  constructor(id: string, session: Session, from: i64, to: i64) {
-    [this.#id, this.#session] = [id, session];
+  constructor(id: string, session: Session, from: i64, to: i64, brief: bool = false) {
+    [this.#id, this.#session, this.#brief] = [id, session, brief];
     const { document } = session;
     this.#document = document;
     [this.from, this.to] = [document.within(from), document.within(to)];
     this.#before = document.slice(this.from, this.to);
     this.#stop = document.onChange(({ deltas }) => {
-      if (this.#own) {
-        return;
-      }
       for (const d of deltas.toReversed()) {
+        // (By the letters as the document has them: it makes one newline of "\r\n".)
         const by = (d.text.length as i64) - (d.to - d.from);
-        if (d.to <= this.from && !(d.from === this.from && this.from === this.to)) {
+        if (this.#own && d.from === this.from && d.to === this.to) {
+          this.to += by;
+        } else if (d.to <= this.from && !(d.from === this.from && this.from === this.to)) {
           [this.from, this.to] = [this.from + by, this.to + by];
         } else if (d.from < this.to || d.from === this.from) {
-          this.done();
+          this.#close();
         }
       }
     });
@@ -58,52 +62,73 @@ export class Held {
   }
 
   put(text: string): bool {
-    if (this.#over) {
+    const [session, document] = [this.#session, this.#document];
+    if (this.#over || session.readOnly) {
       return false;
     }
-    const session = this.#session;
-    const document = this.#document;
-    if (document.slice(this.from, this.to) === text) {
+    const { from, to } = this;
+    if (document.slice(from, to) === text) {
       return true;
     }
+    if (this.#steps < 0) {
+      this.#steps = document.steps;
+      if (!this.#brief) {
+        document.hold();
+      }
+    }
+    const more = this.#state === document.state;
     this.#own = true;
     try {
-      const { from, to } = this;
-      const more = this.#state === document.state;
-      const done = document.authors.as(this.#id, () => session.replace(from, to, text, more), true);
-      if (done) {
-        this.to = from + (text.length as i64);
-        this.#state = document.state;
-      }
-      return done;
+      return document.authors.as(this.#id, () => session.replace(from, to, text, more), false);
     } finally {
       this.#own = false;
+      this.#state = document.state;
     }
+  }
+
+  /** All that was put is one step, with what other extensions made of it. */
+  get #whole(): bool {
+    return this.#document.steps === this.#steps + 1;
   }
 
   done(): void {
-    if (!this.#over) {
-      this.#over = true;
-      this.#stop();
-      this.#session.seal();
+    if (
+      this.#steps >= 0 && this.#whole && this.#document.slice(this.from, this.to) === this.#before
+    ) {
+      // (There and back again: no step is left that changes nothing.)
+      this.leave();
+    } else {
+      this.#close();
     }
   }
 
-  leave(): void {
-    if (this.#over || this.#state < 0) {
-      this.done();
+  #close(): void {
+    if (this.#over) {
       return;
     }
-    if (this.#state === this.#document.state) {
-      // (Nothing came after it, so that no step is left of it.)
-      this.done();
-      const session = this.#session;
-      const { authors } = this.#document;
-      const _ = authors.as(this.#id, () => session.undo());
-    } else {
-      const _ = this.put(this.#before);
-      this.done();
+    this.#over = true;
+    this.#stop();
+    if (this.#steps >= 0 && !this.#brief) {
+      this.#document.release();
     }
+    this.#document.seal();
+  }
+
+  /** (The user takes it back, so all extensions hear of that, also the one that holds it.) */
+  leave(): void {
+    if (this.#over || this.#steps < 0) {
+      this.#close();
+      return;
+    }
+    const session = this.#session;
+    this.#own = true;
+    if (this.#whole) {
+      const _ = session.undo();
+    } else {
+      const _ = session.replace(this.from, this.to, this.#before, false);
+    }
+    this.#own = false;
+    this.#close();
   }
 
   /** What an extension is given of it. */

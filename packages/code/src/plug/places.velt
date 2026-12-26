@@ -8,7 +8,7 @@ import { Adds } from "../view/lines";
 import { Near } from "../view/near";
 import { EditorView, HINT } from "../view/view";
 import { After } from "./after";
-import { Asks } from "./asks";
+import { Asked, Asks } from "./asks";
 import { Held } from "./grip";
 import { guarded } from "./health";
 import { InText } from "./in-text";
@@ -16,6 +16,8 @@ import { Round } from "./round";
 
 /** After so long (s) without a change they are asked for again. */
 const REST: f64 = 0.3;
+/** So many one may give for a question: they are gone through at each letter. */
+const MOST: i64 = 5000;
 /** They are asked for when so few lines beside those in sight have theirs: so none comes into a line that is seen already. */
 const AHEAD: i64 = 50;
 /** A swatch is as wide as this. */
@@ -24,12 +26,14 @@ const SWATCH = "  ";
 /** Those of one extension, by where they begin. */
 class Own {
   readonly id: string;
+  /** Which `add` they are of. */
+  readonly key: i64;
   items: InText[] = [];
   from: i64[] = [];
   to: i64[] = [];
 
-  constructor(id: string) {
-    this.id = id;
+  constructor(id: string, key: i64) {
+    [this.id, this.key] = [id, key];
   }
 
   /** The first that begins at `at` or after it. */
@@ -53,6 +57,8 @@ export struct Found {
   readonly item: InText;
   readonly from: i64;
   readonly to: i64;
+  /** Its letters now, which may be others than when it was answered. */
+  readonly was: string;
 }
 
 /** A stretch of the text; `from` is -1 for none. */
@@ -95,6 +101,10 @@ export class Places implements Adds {
   held: Held | null = null;
   /** It isn't shown now, and asks when it is again. */
   #missed: bool = false;
+  /** All letters that are held, by whom ever. */
+  #holds: readonly Held[] = [];
+  /** Counts the `add`s: one extension may have several. */
+  #adds: i64 = 0;
   readonly #stops: (() => void)[];
 
   constructor(view: EditorView, later: Later, tells: After) {
@@ -106,7 +116,7 @@ export class Places implements Adds {
       tells,
       later,
       () => view.focused,
-      (id, all, changes) => this.#take(id, all, changes),
+      (key, asked, all, changes) => this.#take(key, asked, all, changes),
     );
     this.#near = new Near(
       view,
@@ -128,16 +138,18 @@ export class Places implements Adds {
     this.view.lines.adds = null;
     this.#kept = [];
     this.#own = [];
+    this.#holds = [];
     for (const stop of this.#stops) {
       stop();
     }
   }
 
   add(id: string, asks: Asks<InText>): () => void {
-    const own = new Own(id);
+    this.#adds += 1;
+    const own = new Own(id, this.#adds);
     this.#own = [...this.#own, own];
     const first = this.#own.length === 1;
-    const stop = this.#round.add(id, asks, !first);
+    const stop = this.#round.add(id, own.key, asks, !first);
     if (first) {
       this.#near.again();
     }
@@ -155,6 +167,13 @@ export class Places implements Adds {
 
   get empty(): bool {
     return this.#own.length === 0;
+  }
+
+  /** Letters that extension `id` holds: what is shown about them stays while others are put there. */
+  hold(id: string, from: i64, to: i64, brief: bool = false): Held {
+    const held = new Held(id, this.view.session, from, to, brief);
+    this.#holds = [...this.#holds.filter((h) => !h.over), held];
+    return held;
   }
 
   /** Whether extension `id` shows something here. */
@@ -210,7 +229,12 @@ export class Places implements Adds {
     }
   }
 
-  #take(id: string, all: readonly InText[], changes: (readonly Change[]) | null): void {
+  #take(
+    key: i64,
+    asked: Asked | null,
+    all: readonly InText[],
+    changes: (readonly Change[]) | null,
+  ): void {
     if (changes === null) {
       return;
     }
@@ -219,19 +243,28 @@ export class Places implements Adds {
       this.#kept.push(() => {
         // (What was dragged meanwhile is another text: the next answer has it.)
         if (version === this.view.session.document.version) {
-          this.#take(id, all, changes);
+          this.#take(key, asked, all, changes);
         }
       });
       return;
     }
-    const own = this.#own.find((o) => o.id === id);
+    const own = this.#own.find((o) => o.key === key);
     if (own === undefined) {
       return;
     }
     const { document } = this.view.session;
-    const next = new Own(id);
-    let wrong = false;
-    for (const item of [...all].sort((a, b) => (a.from - b.from) as f64)) {
+    const { id } = own;
+    const next = new Own(id, key);
+    let wrong = all.length > MOST ? `more than ${MOST} places` : "";
+    for (const item of all.slice(0, MOST).sort((a, b) => (a.from - b.from) as f64)) {
+      if (asked !== null && (item.to < asked.from || item.from > asked.to)) {
+        // (Nobody asked for that: it would cost something at each letter, and be out of date when it comes into sight.)
+        continue;
+      }
+      if (/[\x00-\x1f\x7f]/.test(item.words ?? "")) {
+        wrong = "words with a newline or a control letter";
+        continue;
+      }
       let at: Stretch = { from: item.from, to: item.to };
       const backwards = at.from < 0 || at.to < at.from;
       for (const { deltas } of changes) {
@@ -239,7 +272,7 @@ export class Places implements Adds {
       }
       const { from, to } = at;
       if (backwards || to > document.length || document.lineAt(from) !== document.lineAt(to)) {
-        wrong = true;
+        wrong = "a place that isn't in one line of the text";
         continue;
       }
       if (from < 0) {
@@ -250,8 +283,8 @@ export class Places implements Adds {
       next.to.push(to);
     }
     const _ = guarded(id, "places", false, () => {
-      if (wrong) {
-        throw new Error("a place that isn't in one line of the text");
+      if (wrong !== "") {
+        throw new Error(wrong);
       }
     });
     this.#show(own, next);
@@ -307,13 +340,13 @@ export class Places implements Adds {
       return;
     }
     const begin = deltas[0].from;
-    const held = this.held;
+    const held = this.#holds.find((h) => h.puts) ?? null;
     for (const own of this.#own) {
       let n: i64 = 0;
       for (let i: i64 = 0; i < (own.from.length as i64); i++) {
         let [from, to] = [own.from[i], own.to[i]];
         if (to >= begin) {
-          if (held !== null && held.puts && held.from === from && held.to === to) {
+          if (held !== null && deltas.length === 1 && held.from === from && held.to === to) {
             // (Its own letters are put there now: it is the same one, with others.)
             to = from + (deltas[0].text.length as i64);
           } else {
@@ -337,13 +370,19 @@ export class Places implements Adds {
 
   // — For who handles them —
 
+  #one(o: Own, i: i64): Found {
+    const [from, to] = [o.from[i], o.to[i]];
+    const was = this.view.session.document.slice(from, to);
+    return { id: o.id, item: o.items[i], from, to, was };
+  }
+
   /** Letters of the text that are places, from `start` to `end`. */
   overs(start: i64, end: i64): Found[] {
     const all: Found[] = [];
     for (const o of this.#own) {
       for (let i = o.first(start); i < (o.from.length as i64) && o.from[i] <= end; i++) {
         if (o.items[i].side === "over") {
-          all.push({ id: o.id, item: o.items[i], from: o.from[i], to: o.to[i] });
+          all.push(this.#one(o, i));
         }
       }
     }
@@ -354,7 +393,7 @@ export class Places implements Adds {
     for (const o of this.#own) {
       const i = o.items.findIndex(is) as i64;
       if (i >= 0) {
-        return { id: o.id, item: o.items[i], from: o.from[i], to: o.to[i] };
+        return this.#one(o, i);
       }
     }
     return null;
@@ -366,7 +405,7 @@ export class Places implements Adds {
     for (const o of this.#own) {
       for (let i: i64 = 0; i < (o.from.length as i64) && o.from[i] <= head; i++) {
         if (o.to[i] >= head && does(o.items[i])) {
-          return { id: o.id, item: o.items[i], from: o.from[i], to: o.to[i] };
+          return this.#one(o, i);
         }
       }
     }
