@@ -22,6 +22,8 @@ const LOOK: i64 = 4;
 const [APART, PUT]: [i64, i64] = [8, 32];
 /** Pages that are read, or wait to be let in, at a time. */
 const READ: i64 = 32;
+/** So many are let in at a time while somebody waits for them (`untilFine`), and twice as many read. */
+const MANY: i64 = 128;
 /**
  * A page stays so many pictures without being asked for, and until so many answers of the card didn't ask for it: these may come many pictures
  * late. And so many pictures nothing is read once the pool was full.
@@ -54,9 +56,14 @@ const books: Book[] = [];
 type Need = { readonly page: i64; readonly much: u32 };
 /** A page that may go, and in which picture it was asked for last. */
 type Spare = { readonly book: Book; readonly page: i64; readonly last: i64 };
-type Come = { readonly book: Book; readonly page: i64; readonly numbers: u32[] };
+type Come = Need & { readonly book: Book; readonly numbers: u32[] };
 
 const come: Come[] = [];
+
+/** For a list with what is needed most first, and of two the coarser one. */
+function sooner(a: Need, b: Need): f64 {
+  return a.much !== b.much ? b.much as f64 - (a.much as f64) : (a.page - b.page) as f64;
+}
 
 /** What was refused so often in a row, and when it is tried again. */
 type Refused = { times: i64; again: f64 };
@@ -209,8 +216,11 @@ export class Book {
     return refused !== undefined && performance.now() < refused.again;
   }
 
-  /** Takes what the card noted for it since the last time. */
-  told(much: u32[]): void {
+  /**
+   * Takes what the card noted for it since the last time. `ahead`: also what can be shown only when others are there. These are needed more,
+   * so they come first, and all that a view asks for is read at once, not a level after the other.
+   */
+  told(much: u32[], ahead: bool): void {
     this.#much = much;
     for (let g: i64 = 0; g < (much.length as i64); g++) {
       if (much[g] > 0) {
@@ -219,7 +229,7 @@ export class Book {
         this.#seen = now;
       }
     }
-    this.#sort();
+    this.#sort(ahead);
   }
 
   /** As `shortOf`, of this model. */
@@ -234,14 +244,14 @@ export class Book {
   }
 
   /** Finds the pages that are needed and may come, the one that is needed most last. */
-  #sort(): void {
+  #sort(ahead: bool): void {
     const { levels } = this;
     const list = this.#needs;
     list.length = 0;
     if (this.broken === null && levels.table !== null) {
       for (let g: i64 = 0; g < (this.#much.length as i64); g++) {
         const much = this.#much[g];
-        if (much === 0 || !levels.mayCome(g)) {
+        if (much === 0 || !(ahead || levels.mayCome(g))) {
           continue;
         }
         const [first, last] = levels.pagesOf(g);
@@ -251,7 +261,7 @@ export class Book {
           }
         }
       }
-      list.sort((a, b) => a.much as f64 - (b.much as f64));
+      list.sort((a, b) => sooner(b, a));
     }
     this.#lacks = list.length > 0;
   }
@@ -282,13 +292,13 @@ export class Book {
 
   /** Has the page that is needed most read and checked by another thread. */
   fetch(): void {
-    const { page } = this.#needs.splice(this.#next(), 1)[0];
-    this.#busy.add(page);
+    const need = this.#needs.splice(this.#next(), 1)[0];
+    this.#busy.add(need.page);
     reading += 1;
-    void this.#fetch(page);
+    void this.#fetch(need.page, need.much);
   }
 
-  async #fetch(n: i64): Promise<void> {
+  async #fetch(n: i64, much: u32): Promise<void> {
     const table = this.#table!;
     const bytes = await this.#read(n, table.pageAt(n), table.pageBytes);
     try {
@@ -298,7 +308,7 @@ export class Book {
         );
         bytesRead += table.pageBytes;
         if (!this.gone) {
-          come.push({ book: this, page: n, numbers });
+          come.push({ book: this, page: n, much, numbers });
           return;
         }
       }
@@ -396,9 +406,8 @@ let settled: i64 = -1;
  */
 function settles(all: readonly u32[], before: i64): bool {
   const same = all.length === found.length && all.every((much, i) => much === found[i]);
-  // (What finds no room is as good as there, but only when no page is left that may go for it later. Whoever waits for it tries some more
-  // times.)
-  const full = fulls >= (hurry > 0 ? 3 : 1);
+  // (What finds no room is as good as there, but only when no page is left that may go for it later.)
+  const full = hurry > 0 ? fullUntil >= 0 : fulls > 0;
   return same &&
     before > changedAt &&
     come.length === 0 &&
@@ -424,7 +433,7 @@ async function look(asking: Asking): Promise<void> {
     for (const { book, at: first } of from) {
       // (Its place may be another's by now.)
       if (first >= 0 && !book.gone && book.levels.askedAt === first && book.levels.table !== null) {
-        book.told(all.slice(first, first + book.levels.table!.groups));
+        book.told(all.slice(first, first + book.levels.table!.groups), hurry > 0);
       }
     }
     if (settles(all, foundAt)) {
@@ -502,8 +511,15 @@ export function fetchFine(): void {
       b.levels.crowded = false;
     }
   }
-  if (come.length > 0 && (hurry > 0 || now >= letIn + APART)) {
+  // (Who waits has as much as can be let in at once: each time all shadow maps that show it are drawn anew. What is read for a model that
+  // is gone since doesn't count in `reading`.)
+  const enough = hurry > 0 ? come.length >= MANY || reading <= come.length : now >= letIn + APART;
+  if (come.length > 0 && enough) {
     letIn = now;
+    if (hurry > 0) {
+      // (They came in any order, and the pool may not hold them all.)
+      come.sort(sooner);
+    }
     letSomeIn();
   }
   for (let i = books.length - 1; i >= 0; i--) {
@@ -516,7 +532,8 @@ export function fetchFine(): void {
     }
   }
   // (As long as nothing finds room one is enough to try with.)
-  while (reading < (fulls > 0 ? 1 : READ) && now >= fullUntil) {
+  const atOnce = now < fullUntil || brimful() ? 0 : fulls > 0 ? 1 : hurry > 0 ? MANY * 2 : READ;
+  while (reading < atOnce) {
     let best: Book | null = null;
     let most: u32 = 0;
     for (const book of books) {
@@ -532,10 +549,15 @@ export function fetchFine(): void {
   }
 }
 
+/** Whether the pool was full since somebody waits, and all in it is needed: what fits is there, and nothing is read that would find no room. */
+function brimful(): bool {
+  return hurry > 0 && fullUntil >= 0 && spares(0, ANSWERS).length === 0;
+}
+
 function letSomeIn(): void {
   let [some, full, gone] = [false, false, false];
   let may: Spare[] | null = null;
-  for (let k: i64 = 0; k < PUT && come.length > 0; k++) {
+  for (let k: i64 = 0; k < (hurry > 0 ? MANY : PUT) && come.length > 0; k++) {
     const { book, page, numbers } = come.shift()!;
     let done = book.gone ? Put.Off : book.put(page, numbers);
     // One goes for it, or as many as it takes: files may have pages of other sizes. If none may, all is needed: for a while nothing more
