@@ -1,0 +1,588 @@
+// code-app: the panel with the values of the tag at the caret: what it shows, that it and the text are never a picture apart, and that
+// all that is done to one value is one step for undo.
+
+import { describe, expect, it } from "velt/test";
+import { Later } from "velvet";
+import { CodeDocument, Editor, switchOff, switchOn } from "velvet-code";
+import { Hosting } from "velvet-code/plug/host";
+import { plain, pulled, typedAs } from "../src/panel/fields";
+import { Hosts, Row, TagValues } from "../src/panel/model";
+import { Scanned, scanned } from "../src/panel/scanned";
+import { Folder } from "./folder";
+
+const CARD = `import { component } from "velvet";
+
+const size = 4.0;
+
+export const Card = component(() => () => (
+  <view label="A card" style={{ gap: 12.0, width: size * 2.0, align: "center", background: rgb(0x336699) }}>
+    <text>Hello</text>
+    <input disabled={false} autoFocus />
+  </view>
+));
+`;
+
+class Desk {
+  readonly app: Folder;
+
+  constructor(name: string) {
+    this.app = new Folder(`panel-${name}`, { "card.velt": CARD });
+  }
+
+  get editor(): Editor {
+    const { editor } = this.app.bench;
+    if (editor === null) {
+      throw new Error("no editor");
+    }
+    return editor;
+  }
+
+  get text(): string {
+    return this.app.text("card.velt");
+  }
+
+  /** The caret right before the first `what`. */
+  caret(what: string): void {
+    const at = this.text.indexOf(what) as i64;
+    this.editor.session.select(at, at);
+    this.app.frames();
+  }
+
+  async open(what: string): Promise<void> {
+    await this.app.open("card.velt");
+    this.app.bench.toggle("code.tagValues");
+    this.caret(what);
+    await this.app.until(() => this.app.hears(`"Values of `));
+  }
+
+  /** Where the middle of that is. */
+  middle(name: string): [f64, f64] {
+    const heard = this.app.stage.heardBoxes();
+    const line = heard.split("\n").find((l) => l.includes(`"${name}" at `)) ?? "";
+    const m = line.match(/ at (-?[\d.]+), (-?[\d.]+) is ([\d.]+) x ([\d.]+)/);
+    if (m === null) {
+      throw new Error(`no "${name}" in\n${heard}`);
+    }
+    const n = m.slice(1).map((f) => parseFloat(f ?? "0"));
+    return [n[0] + n[2] / 2.0, n[1] + n[3] / 2.0];
+  }
+
+  /** Presses the field with that name, so that it has the keyboard. */
+  enter(name: string): void {
+    const [x, y] = this.middle(name);
+    this.app.stage.pointerMoved(x, y, 0);
+    this.app.stage.pointerButton(true, x, y, 0);
+    this.app.stage.pointerButton(false, x, y, 0);
+    this.app.frames();
+  }
+
+  undo(): void {
+    const _ = this.editor.session.undo();
+    this.app.frames();
+  }
+}
+
+describe("the panel with values", () => {
+  it("shows those of the innermost tag at the caret, and one calm line where there is none", async () => {
+    const d = new Desk("shows");
+    await d.app.open("card.velt");
+    d.app.bench.toggle("code.tagValues");
+    d.app.frames();
+    expect(d.app.hears("The values of a tag are shown here")).toBe(true);
+    d.caret("gap:");
+    await d.app.until(() => d.app.hears(`"Values of view"`));
+    for (const name of ["label", "gap", "align", "background"]) {
+      expect(d.app.hears(`"${name} of view"`)).toBe(true);
+    }
+    // A number of something is changed, not what it is of.
+    expect(d.app.hears(`"width of view"`)).toBe(true);
+    expect(d.app.hears("size ×")).toBe(true);
+    d.caret("Hello");
+    expect(d.app.hears(`"Values of text"`)).toBe(true);
+    expect(d.app.hears(`"text of text"`)).toBe(true);
+    d.caret("disabled");
+    expect(d.app.hears(`"disabled of input"`)).toBe(true);
+    // It stands there without a value.
+    expect(d.app.hears("true, as it stands there without a value")).toBe(true);
+    d.caret("import");
+    expect(d.app.hears("The values of a tag are shown here")).toBe(true);
+    d.app.end();
+  });
+
+  it("has a dragged number in the next picture, in the text and in itself, and all of it is one step", async () => {
+    const d = new Desk("drag");
+    await d.open("gap:");
+    const { stage } = d.app;
+    const [x, y] = d.middle("Drag gap of view");
+    stage.pointerMoved(x, y, 0);
+    stage.pointerButton(true, x, y, 0);
+    let missed = 0;
+    // (From 6 points on: less than 4 are no drag yet, but a hand that presses and isn't quite still.)
+    for (let i = 2; i <= 101; i++) {
+      stage.pointerMoved(x + (i as f64) * 3.0, y, 0);
+      stage.frame();
+      const now = `${12 + i}.0`;
+      const isThere = d.text.includes(`gap: ${now},`) && d.app.hears(`"gap of view" text "${now}"`);
+      missed += isThere ? 0 : 1;
+    }
+    expect(missed).toBe(0);
+    stage.pointerButton(false, x + 303.0, y, 0);
+    d.app.frames();
+    expect(d.text.includes("gap: 113.0,")).toBe(true);
+    // Undone and done again both have it in the next picture, too.
+    const _ = d.editor.session.undo();
+    stage.frame();
+    expect(d.text).toBe(CARD);
+    expect(d.app.hears(`"gap of view" text "12.0"`)).toBe(true);
+    const _2 = d.editor.session.redo();
+    stage.frame();
+    expect(d.app.hears(`"gap of view" text "113.0"`)).toBe(true);
+    d.app.end();
+  });
+
+  it("follows what is typed in the text, in its picture", async () => {
+    const d = new Desk("typed");
+    await d.open("gap:");
+    const at = (d.text.indexOf("12.0") as i64) + 2;
+    d.editor.session.select(at, at);
+    d.app.stage.text("3");
+    d.app.stage.frame();
+    expect(d.app.hears(`"gap of view" text "123.0"`)).toBe(true);
+    // Those behind it stand where they are now.
+    d.enter("label of view");
+    d.app.stage.edit("selectAll");
+    d.app.type("Other");
+    expect(d.text.includes(`label="Other" style={{ gap: 123.0,`)).toBe(true);
+    d.app.end();
+  });
+
+  it("takes a number that is typed or stepped, and Escape brings back what was there", async () => {
+    const d = new Desk("field");
+    await d.open("gap:");
+    d.enter("gap of view");
+    d.app.stage.edit("selectAll");
+    d.app.type("2");
+    d.app.type("0");
+    expect(d.text.includes("gap: 20.0,")).toBe(true);
+    d.app.press("up");
+    d.app.press("up");
+    d.app.press("down");
+    expect(d.text.includes("gap: 21.0,")).toBe(true);
+    d.app.press("escape");
+    expect(d.text).toBe(CARD);
+    d.app.stage.edit("selectAll");
+    d.app.type("x");
+    // No number: the text keeps what it had.
+    expect(d.text).toBe(CARD);
+    d.app.type("");
+    d.app.stage.edit("selectAll");
+    d.app.type("7");
+    d.app.press("enter");
+    expect(d.text.includes("gap: 7.0,")).toBe(true);
+    d.undo();
+    expect(d.text).toBe(CARD);
+    d.app.end();
+  });
+
+  it("has every letter in the field too when somebody types in it once more", async () => {
+    const d = new Desk("once-more");
+    await d.open("gap:");
+    d.enter("gap of view");
+    for (const end of ["enter", "escape"]) {
+      d.app.stage.edit("selectAll");
+      d.app.type("7");
+      d.app.press(end);
+      d.app.stage.edit("selectAll");
+      d.app.type("3");
+      d.app.type("5");
+      expect(d.app.hears(`"gap of view" text "35"`)).toBe(true);
+      expect(d.text.includes("gap: 35.0,")).toBe(true);
+      d.app.press("enter");
+    }
+    // Also after another one had the keyboard.
+    d.enter("label of view");
+    d.enter("gap of view");
+    d.app.stage.edit("selectAll");
+    d.app.type("4");
+    d.app.type("6");
+    expect(d.app.hears(`"gap of view" text "46"`)).toBe(true);
+    d.app.end();
+  });
+
+  it("goes on when somebody else writes into the letters that are typed", async () => {
+    const d = new Desk("others-write");
+    await d.open("label=");
+    d.enter("label of view");
+    d.app.stage.edit("selectAll");
+    d.app.type("Mine");
+    const at = (d.text.indexOf("Mine") as i64) + 2;
+    const _ = d.editor.document.edit([{ from: at, to: at, text: "--" }]);
+    d.app.frames();
+    d.app.type("!");
+    expect(d.text.includes(`label="Mine!"`)).toBe(true);
+    d.app.end();
+  });
+
+  it("doesn't take in what was cut right beside a value and is put back", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD);
+    t.values.show(e);
+    const at = e.document.text.indexOf("gap:") as i64;
+    e.session.select(at, at);
+    const cut = (first: string, last: string): void => {
+      t.answer((t.asked.length as i64) - 1);
+      const text = e.document.text;
+      const from = text.indexOf(first) as i64;
+      const to = (text.indexOf(last) as i64) + (last.length as i64);
+      const _ = e.document.edit([{ from, to, text: "" }]);
+      const _2 = e.session.undo();
+      expect(e.document.text).toBe(CARD);
+      expect(t.row("label").isLost).toBe(true);
+      expect(t.values.hold(t.row("label"), () => {}) === null).toBe(true);
+      t.rest();
+    };
+    cut(` label="`, ` label="`);
+    cut(`" style={{`, `gap: 12.0`);
+    t.answer((t.asked.length as i64) - 1);
+    // Within it, or beside it with nothing taken out, is no harm.
+    const from = e.document.text.indexOf("A card") as i64;
+    write(e, from, "x");
+    const _ = e.document.edit([{ from, to: from + 1, text: "" }]);
+    expect(t.values.text(t.row("label"))).toBe("A card");
+    expect(t.row("label").isLost).toBe(false);
+  });
+
+  it("doesn't let a value be changed over whose end letters were taken out, until the text is read again", async () => {
+    const d = new Desk("lost");
+    await d.open("gap:");
+    const from = d.text.indexOf(" label=") as i64;
+    const to = d.text.indexOf(" }}>") as i64;
+    const _ = d.editor.document.edit([{ from, to, text: "" }]);
+    d.undo();
+    expect(d.text).toBe(CARD);
+    // Nobody knows by now which of these letters are whose.
+    expect(d.app.hears(`"label of view: read again in a moment"`)).toBe(true);
+    expect(d.app.hears(`"label of view" text`)).toBe(false);
+    d.caret("gap:");
+    await d.app.until(() => d.app.hears(`"label of view" text "A card"`));
+    d.app.end();
+  });
+
+  it("has a share stay above nothing, as with that it would be no share any more", () => {
+    expect(pulled("share", "2.0", -3.0)).toBe("1.95");
+    expect(pulled("share", "2.0", -3000.0)).toBe("0.05");
+    expect(pulled("share", "0.01", -3000.0)).toBe("0.01");
+    expect(pulled("share", "2", -3000.0)).toBe("1");
+    expect(pulled("number", "2.0", -9.0)).toBe("-1.0");
+    expect(typedAs("share", "2.0", "0")).toBe(null);
+    expect(typedAs("share", "2.0", "0.5")).toBe("0.5");
+    expect(typedAs("number", "2.0", "0")).toBe("0.0");
+  });
+
+  it("has one value held at a time: a field that was typed in goes along when its name is dragged", async () => {
+    const d = new Desk("both");
+    await d.open("gap:");
+    d.enter("gap of view");
+    d.app.stage.edit("selectAll");
+    d.app.type("20");
+    const { stage } = d.app;
+    const [x, y] = d.middle("Drag gap of view");
+    stage.pointerMoved(x, y, 0);
+    stage.pointerButton(true, x, y, 0);
+    stage.pointerMoved(x + 15.0, y, 0);
+    stage.frame();
+    expect(d.text.includes("gap: 25,")).toBe(false);
+    expect(d.text.includes("gap: 25.0,")).toBe(true);
+    expect(d.app.hears(`"gap of view" text "25.0"`)).toBe(true);
+    stage.pointerButton(false, x + 15.0, y, 0);
+    d.app.frames();
+    // Two things were done, so there are two steps.
+    d.undo();
+    expect(d.text.includes("gap: 20.0,")).toBe(true);
+    d.undo();
+    expect(d.text).toBe(CARD);
+    d.app.end();
+  });
+
+  it("switches, and takes no letter that would mean something else in the text", async () => {
+    const d = new Desk("others");
+    await d.open("disabled");
+    d.app.click("switch", "disabled of input");
+    expect(d.text.includes("disabled={true}")).toBe(true);
+    d.undo();
+    expect(d.text).toBe(CARD);
+    d.caret("gap:");
+    d.enter("label of view");
+    d.app.stage.edit("selectAll");
+    d.app.type("say \"it\"");
+    expect(d.text).toBe(CARD);
+    d.app.end();
+    expect(plain("label", "a > b")).toBe("a > b");
+    expect(plain("label", "a \\ b")).toBe(null);
+    expect(plain("#text", "a > b")).toBe(null);
+    expect(plain("#text", " ")).toBe(null);
+  });
+
+  it("says that it is switched off, for a file that is opened then, and shows the values once it is on", async () => {
+    const d = new Desk("off");
+    switchOff("code.tagValues", "", true);
+    try {
+      d.app.bench.toggle("code.tagValues");
+      await d.app.open("card.velt");
+      expect(d.app.hears("is switched off here")).toBe(true);
+      d.caret("gap:");
+      switchOn("code.tagValues");
+      await d.app.until(() => d.app.hears(`"gap of view" text "12.0"`));
+    } finally {
+      switchOn("code.tagValues");
+    }
+    d.app.end();
+  });
+
+  it("keeps what it read last, not to be changed, while the text can't be read", async () => {
+    const d = new Desk("unsure");
+    await d.open("gap:");
+    const end = d.text.indexOf("));") as i64;
+    const _ = d.editor.document.edit([{ from: end, to: end, text: "</b>" }]);
+    await d.app.until(() => d.app.hears("As they were read last"));
+    expect(d.app.hears(`"gap of view"`)).toBe(true);
+    const before = d.text;
+    d.enter("gap of view");
+    d.app.press("up");
+    expect(d.text).toBe(before);
+    d.undo();
+    await d.app.until(() => !d.app.hears("As they were read last"));
+    d.enter("gap of view");
+    d.app.press("up");
+    expect(d.text.includes("gap: 13.0,")).toBe(true);
+    d.app.end();
+  });
+});
+
+/** An answer that comes when the test says so. */
+type Late = { readonly text: string; readonly answer: (found: Scanned) => void };
+
+/** The values without a window, about two texts, read when the test says so. */
+class Table {
+  readonly later: Later = new Later();
+  readonly hosts: Hosts = new Hosts();
+  readonly asked: Late[] = [];
+  readonly values: TagValues;
+  now: f64 = 0.0;
+
+  constructor() {
+    this.later.clock = () => this.now;
+    const { asked } = this;
+    this.values = new TagValues(this.hosts, this.later, (host) => (_, answer) => {
+      asked.push({ text: host.text.text, answer });
+      return () => {};
+    });
+  }
+
+  editor(name: string, text: string, on: bool = true): Editor {
+    const e = new Editor(new CodeDocument(text, { language: "velt", uri: `file:///${name}` }), this.later);
+    if (on) {
+      this.on(e);
+    }
+    return e;
+  }
+
+  on(e: Editor): Hosting {
+    const given = new Hosting("code.tagValues", e);
+    this.hosts.add(given.host!);
+    return given;
+  }
+
+  /** The `i`th question is answered, by what was in the text then. */
+  answer(i: i64): void {
+    const { answer, text } = this.asked[i];
+    answer(scanned(text));
+  }
+
+  row(name: string): Row {
+    const row = this.values.rows.find((r) => r.name === name);
+    if (row === undefined) {
+      throw new Error(`no ${name}`);
+    }
+    return row;
+  }
+
+  /** The text rests. */
+  rest(): void {
+    this.now += 1.0;
+    this.later.tick(this.now);
+  }
+}
+
+function write(e: Editor, at: i64, text: string): void {
+  const _ = e.document.edit([{ from: at, to: at, text }]);
+}
+
+describe("values that were read late", () => {
+  const caret = (e: Editor): void => {
+    const at = e.document.text.indexOf("gap:") as i64;
+    e.session.select(at, at);
+  };
+
+  it("stand where they are by now, after what was written while they were read", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD);
+    t.values.show(e);
+    // (More than the tag is long: the caret isn't where the tag was then.)
+    write(e, 0, `// ${"-".repeat(500)}\n`);
+    caret(e);
+    t.answer(0);
+    expect(t.values.text(t.row("style.gap"))).toBe("12.0");
+    write(e, 0, "// And more.\n");
+    const grip = t.values.hold(t.row("style.gap"), () => {});
+    expect(grip?.put("5.0") ?? false).toBe(true);
+    grip?.done();
+    expect(e.document.text.includes("gap: 5.0,")).toBe(true);
+    // Those of another tag are found with all of that, too.
+    const at = e.document.text.indexOf("Hello") as i64;
+    e.session.select(at, at);
+    expect(t.values.text(t.row("#text"))).toBe("Hello");
+  });
+
+  it("stay when much is written before their tag, more than the tag is long", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD);
+    t.values.show(e);
+    caret(e);
+    t.answer(0);
+    write(e, 0, `// ${"-".repeat(500)}\n`);
+    expect(t.values.name).toBe("view");
+    expect(t.values.text(t.row("style.gap"))).toBe("12.0");
+    const _ = e.document.edit([{ from: 0, to: e.document.text.indexOf("import") as i64, text: "" }]);
+    expect(e.document.text).toBe(CARD);
+    expect(t.values.text(t.row("style.gap"))).toBe("12.0");
+  });
+
+  it("aren't taken from before one went to another text and came back", () => {
+    const t = new Table();
+    const [a, b] = [t.editor("a", CARD), t.editor("b", CARD)];
+    t.values.show(a);
+    write(a, 0, "// More.\n");
+    t.values.show(b);
+    t.values.show(a);
+    caret(a);
+    t.answer(0);
+    expect(t.values.isRead).toBe(false);
+    t.answer(2);
+    expect(t.values.text(t.row("style.gap"))).toBe("12.0");
+  });
+
+  it("take in what is written at either of their ends", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD);
+    t.values.show(e);
+    caret(e);
+    t.answer(0);
+    const from = e.document.text.indexOf("A card") as i64;
+    write(e, from + 6, "s");
+    expect(t.values.text(t.row("label"))).toBe("A cards");
+    write(e, from, "All: ");
+    expect(t.values.text(t.row("label"))).toBe("All: A cards");
+  });
+
+  it("are held one at a time: who held the last one is told", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD);
+    t.values.show(e);
+    caret(e);
+    t.answer(0);
+    const ends: string[] = [];
+    const _ = t.values.hold(t.row("style.gap"), () => {
+      ends.push("gap");
+    });
+    const _2 = t.values.hold(t.row("label"), () => {
+      ends.push("label");
+    });
+    expect(ends.join(" ")).toBe("gap");
+  });
+
+  it("are let go when another text is in front", () => {
+    const t = new Table();
+    const [a, b] = [t.editor("a", CARD), t.editor("b", CARD)];
+    t.values.show(a);
+    caret(a);
+    t.answer(0);
+    let ends = 0;
+    const _ = t.values.hold(t.row("style.gap"), () => {
+      ends += 1;
+    });
+    t.values.show(b);
+    expect(ends).toBe(1);
+    t.values.show(null);
+    expect(ends).toBe(1);
+  });
+
+  it("are known through a very long drag, and only those of its tag", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD);
+    t.values.show(e);
+    caret(e);
+    t.answer(0);
+    write(e, 0, `// ${"-".repeat(500)}\n`);
+    t.rest();
+    const grip = t.values.hold(t.row("style.gap"), () => {});
+    // (So long that changes are let go of twice.)
+    for (let i = 0; i < 8100; i++) {
+      const _ = grip?.put(`${1000 + i}.0`);
+    }
+    expect(t.values.text(t.row("style.gap"))).toBe("9099.0");
+    const width = e.document.text.indexOf("width:") as i64;
+    e.session.select(width, width);
+    expect(t.values.name).toBe("view");
+    // An answer about the text before the drag can't say any more where things are.
+    t.answer(1);
+    expect(t.values.text(t.row("style.gap"))).toBe("9099.0");
+    grip?.done();
+    const at = e.document.text.indexOf("Hello") as i64;
+    e.session.select(at, at);
+    expect(t.values.isNone).toBe(true);
+    caret(e);
+    expect(t.values.isNone).toBe(true);
+    t.rest();
+    t.answer(2);
+    expect(t.values.text(t.row("style.gap"))).toBe("9099.0");
+  });
+
+  it("aren't there, and it is said why, where the extension is switched off or the text is too long", () => {
+    const t = new Table();
+    const e = t.editor("a", CARD, false);
+    t.values.show(e);
+    expect(t.values.unsure.includes("switched off")).toBe(true);
+    expect(t.asked.length).toBe(0);
+    const given = t.on(e);
+    t.values.show(e);
+    expect(t.values.unsure).toBe("");
+    caret(e);
+    t.answer(0);
+    expect(t.values.isStill).toBe(false);
+    given.end();
+    t.values.show(e);
+    expect(t.values.isStill).toBe(true);
+    const long = t.editor("long", " ".repeat(2000001));
+    t.values.show(long);
+    expect(t.values.unsure).toBe("it is too long");
+    expect(t.asked.length).toBe(1);
+    // One that grows is said to be, too, though nobody does anything more.
+    const grown = t.editor("grown", " ");
+    t.values.show(grown);
+    write(grown, 0, " ".repeat(2000001));
+    const turn = t.values.turn.peek();
+    t.rest();
+    expect(t.values.unsure).toBe("it is too long");
+    expect(t.values.turn.peek() > turn).toBe(true);
+  });
+});
+
+describe("a text that is read", () => {
+  it("says why where it can't be", () => {
+    expect(scanned(CARD).tags.length).toBe(3);
+    const { tags, unsure } = scanned("const a = <view>;");
+    expect(tags.length).toBe(0);
+    expect(unsure.includes("without an end")).toBe(true);
+  });
+});

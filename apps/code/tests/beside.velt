@@ -1,0 +1,83 @@
+// code-app: what is read on another thread leaves the window's own alone. (Velt has one lock for what modules keep on the heap, and
+// long work that reads one such constant has it until it is done: docs/velt-gaps.md.)
+
+import { describe, expect, it } from "velt/test";
+import { workerCount } from "velt/task";
+import { scannedThere } from "../src/panel/scanned";
+
+/** As every app has some: a constant that is behind that lock. This thread reads it all the time. */
+const MINE: readonly { n: i64 }[] = [{ n: 1 }, { n: 2 }, { n: 3 }];
+
+/** With what asks for all that is looked up: words, declarations, values of each kind, a theme's colour, a constant's style. */
+const PART = `  const t = useTheme()();
+  return (
+    <view label="A &amp; B" style={{ gap: 12.0, padding: t.space * 2.0, background: t.primary }}>
+      <text style={{ color: fade(t.onPrimary, 0.5), fontSize: 13.0 }}>Hello</text>
+      <text style={LINE}>Name</text>
+    </view>
+  );
+`;
+const HEAD = `import { component, fade } from "velvet";
+import { useTheme } from "velvet-kit";
+const LINE: Style = { color: rgb(0x336699), "gap": 2.0 };
+`;
+
+function source(parts: i64): string {
+  const all = [HEAD];
+  for (let i: i64 = 0; i < parts; i++) {
+    all.push(`const C${i} = component(() => {\n${PART}});\n`);
+  }
+  return all.join("");
+}
+
+/** How long `work` takes, and the longest that this thread stood still meanwhile, in ms. */
+async function beside(work: () => Promise<void>): Promise<{ all: f64; still: f64 }> {
+  let over = false;
+  let [still, turns]: [f64, i64] = [0.0, 0];
+  const from = performance.now();
+  let last = from;
+  const done = work().finally(() => {
+    over = true;
+  });
+  while (!over) {
+    await sleep(1);
+    turns += MINE[turns % 3].n;
+    const now = performance.now();
+    still = Math.max(still, now - last);
+    last = now;
+  }
+  await done;
+  return { all: performance.now() - from, still };
+}
+
+/** "" when it went on. Three tries, as a busy machine may take a thread away for a while: one that has to wait does so in each. */
+async function stands(work: () => Promise<void>): Promise<string> {
+  const said: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const { all, still } = await beside(work);
+    if (still < all * 0.5) {
+      return "";
+    }
+    said.push(`${still.toFixed(1)} of ${all.toFixed(1)} ms`);
+  }
+  return `it stood still for ${said.join(", ")}`;
+}
+
+describe("the window's own thread", () => {
+  it("goes on while the tags of a long text are read", async () => {
+    const text = source(150);
+    const { tags, unsure } = await scannedThere(text);
+    expect(unsure).toBe("");
+    // (So all that is looked up was: a theme's colour, one that covers less, and the constant.)
+    const kinds = tags.flatMap((t) => t.fields.map((f) => `${f.name}:${f.value.kind}`));
+    for (const kind of ["style.background:theme", "style.color:theme", "style.padding:share", "style.gap:number"]) {
+      expect(kinds.includes(kind)).toBe(true);
+    }
+    expect(tags.at(-1)?.place ?? "").toBe("=LINE");
+    // (With two threads or one there is none for it.)
+    const work = async (): Promise<void> => {
+      const _ = await scannedThere(text);
+    };
+    expect(workerCount() < 3 ? "" : await stands(work)).toBe("");
+  });
+});
