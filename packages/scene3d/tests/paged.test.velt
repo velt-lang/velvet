@@ -4,7 +4,7 @@ import { describe, expect, it } from "velt/test";
 import { FineModel, FineStart, FineTable, fineToPages, prepare, startBytes } from "velvet-fine";
 import { Picture } from "velvet-golden";
 import { BufferUse, Buffer, gpuGeneration, loseGpuForTest, reopenGpu, submit } from "velvet-gpu";
-import { Mat4 } from "velvet-math";
+import { Frustum, Mat4 } from "velvet-math";
 import {
   Camera,
   finePool,
@@ -18,8 +18,11 @@ import {
   Vec3,
   World,
 } from "../src/lib";
+import { Choosing } from "../src/choosing";
+import { Glance } from "../src/levels";
 import { PagedLevels } from "../src/paged_levels";
 import { forgetPool, poolNow } from "../src/pool";
+import { Seen } from "../src/seen";
 import { Canvas } from "./canvas";
 import { dentedMesh } from "./dented";
 
@@ -45,7 +48,10 @@ class Shelf {
   constructor(model: FineModel) {
     this.bytes = fineToPages(model, PAGE);
     const length = this.bytes.length as i64;
-    this.start = new FineStart(this.bytes.slice(0, startBytes(this.bytes.slice(0, 128), length)), length);
+    this.start = new FineStart(
+      this.bytes.slice(0, startBytes(this.bytes.slice(0, 128), length)),
+      length,
+    );
     const [from, end] = this.start.table;
     this.table = new FineTable(this.start, this.bytes.slice(from, end));
     this.geometry = Geometry.paged(this.start);
@@ -101,42 +107,179 @@ function apart(a: Picture, b: Picture, by: f64 = 4.0): i64 {
   return n;
 }
 
-/** Pixels of `have` that show the red behind it where `want` has none at or beside them. */
-function holes(want: Picture, have: Picture): i64 {
-  const red = (p: Picture, x: i64, y: i64): bool => p.pixels[(y * p.width + x) * 4] > 128;
-  let n: i64 = 0;
-  for (let y: i64 = 1; y < want.height - 1; y++) {
-    for (let x: i64 = 1; x < want.width - 1; x++) {
-      let near = false;
-      for (let k: i64 = 0; k < 9; k++) {
-        near = near || red(want, x + k % 3 - 1, y + k / 3 - 1);
+describe("a fine model in pages", () => {
+  it(
+    "is its coarsest pieces at first, and with all pages what it is when all of it is there",
+    async () => {
+      const m = await model();
+      const shelf = new Shelf(m);
+      const whole = Geometry.fine(m);
+      const canvas = new Canvas(200);
+      for (const camera of [from(vec3(0.0, 1.0, 2.0)), from(vec3(0.0, 3.0, 9.0))]) {
+        const want = canvas.picture(scene(whole), camera);
+        shelf.levels.forget();
+        const coarse = canvas.picture(scene(shelf.geometry), camera);
+        expect(apart(want, coarse) > 100).toBe(true);
+        shelf.open();
+        // (Its table alone changes nothing.)
+        expect(apart(coarse, canvas.picture(scene(shelf.geometry), camera))).toBe(0);
+        shelf.all();
+        expect(apart(want, canvas.picture(scene(shelf.geometry), camera))).toBe(0);
       }
-      n += red(have, x, y) && !near ? 1 : 0;
+      const { low, high } = shelf.start.bounds;
+      expect(`${shelf.geometry.boundingBox.min} ${shelf.geometry.boundingBox.max}`).toBe(
+        `${low} ${high}`,
+      );
+      shelf.geometry[Symbol.dispose]();
+      expect(poolNow()!.empty).toBe(true);
+    },
+  );
+
+  it("is closed and has nothing twice, whatever pages are there", async () => {
+    finePool(4e6);
+    forgetPool();
+    const shelf = new Shelf(await model());
+    shelf.open();
+    const pages = shelf.table.pages;
+    let random: u32 = 12345;
+    const sizes = new Set<i64>();
+    for (let round: i64 = 0; round < 24; round++) {
+      // Some come and some go, in no order at all: most of the time parts of what is there can't be shown yet.
+      for (let k: i64 = 0; k < pages; k++) {
+        random = random * 1664525 + 1013904223;
+        const share = (random >> 16) % 100;
+        if (share < 3) {
+          shelf.levels.drop(k);
+        } else if (share > 80 || k < round * 4) {
+          shelf.put(k);
+        }
+      }
+      for (const far of [1.4, 3.0, 9.0]) {
+        const triangles = await drawn(shelf.levels, vec3(0.3, 0.4, far));
+        sizes.add(triangles.length as i64);
+        expect(open(triangles)).toBe(0);
+      }
     }
+    // They weren't always the same.
+    expect(sizes.size > 20).toBe(true);
+    shelf.levels.dispose();
+    expect(poolNow()!.empty).toBe(true);
+  });
+
+  it(
+    "stays within its pool, and is drawn at its coarsest where there is no room at all",
+    async () => {
+      const m = await model();
+      // Room for the start of one model and three pages.
+      const shelf = new Shelf(m);
+      const start = shelf.start.numbers.length * 4.0;
+      expect(finePool(Math.ceil(start / 32.0) * 32.0 + 3.0 * (PAGE as f64))).toBe(
+        Math.ceil(start / 32.0) * 32.0 + 3.0 * (PAGE as f64),
+      );
+      forgetPool();
+      shelf.open();
+      expect([0, 1, 2, 3].map((n) => shelf.put(n as i64)).join(" ")).toBe("true true true false");
+      shelf.levels.drop(1);
+      expect(shelf.put(3)).toBe(true);
+      expect(shelf.levels.has(1)).toBe(false);
+      // Another one has no room even for its coarsest pieces, and is there all the same.
+      const other = new Shelf(m);
+      const canvas = new Canvas(120);
+      const camera = from(vec3(0.0, 1.0, 3.0));
+      const have = canvas.picture(scene(other.geometry), camera);
+      expect(other.levels.looks > 0).toBe(true);
+      shelf.levels.dispose();
+      finePool(1e12);
+      forgetPool();
+      const again = new Shelf(m);
+      const want = new Canvas(120).picture(scene(again.geometry), camera);
+      expect(again.levels.looks).toBe(0);
+      expect(apart(want, have)).toBe(0);
+      // Whoever asks for more than there can be is told what it is.
+      expect(finePool(1e12)).toBe(134217728.0);
+      expect(() => finePool(NaN)).toThrow("a pool of NaN bytes");
+      again.levels.dispose();
+    },
+  );
+
+  it("is there again after a lost card, at its coarsest", async () => {
+    const m = await model();
+    const [shelf, camera] = [new Shelf(m), from(vec3(0.0, 1.0, 2.0))];
+    const coarse = new Canvas(120).picture(scene(shelf.geometry), camera);
+    shelf.open();
+    shelf.all();
+    const want = new Canvas(120).picture(scene(shelf.geometry), camera);
+    loseGpuForTest();
+    reopenGpu();
+    expect(shelf.levels.has(0)).toBe(false);
+    expect(shelf.put(0)).toBe(false);
+    expect(apart(coarse, new Canvas(120).picture(scene(shelf.geometry), camera))).toBe(0);
+    shelf.all();
+    expect(apart(want, new Canvas(120).picture(scene(shelf.geometry), camera))).toBe(0);
+    shelf.levels.dispose();
+  });
+});
+
+/** The triangles that the card chooses of one object at the origin for an eye at `eye`, by the places of their corners. */
+async function drawn(levels: PagedLevels, eye: Vec3): Promise<string[]> {
+  const tables = levels.tables([], gpuGeneration())!;
+  const [choosing, seen] = [new Choosing(tables, 1, 4096), new Seen()];
+  seen.send([0.0], 1);
+  const objects = new Buffer(64, BufferUse.Storage);
+  objects.write([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0].map((n) => n as f32));
+  choosing.place(new Buffer(4096 * 1536, BufferUse.Storage | BufferUse.Index), 0, 4096);
+  // (All of it is in sight: what is out of it would be open too.)
+  const box = Mat4.compose(
+    vec3(0.0, 0.0, 0.5),
+    Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.0),
+    vec3(0.01, 0.01, 0.01),
+  );
+  const by: Glance = {
+    frustum: Frustum.of(box),
+    eye,
+    pixels: 700.0,
+    perspective: true,
+    near: 0.01,
+    error: 1.0,
+  };
+  choosing.run(objects, 0, seen, 0, 1, 0.0, by);
+  submit();
+  const count = (await choosing.count.readU32Async(1))[0] as i64;
+  const chosen = await choosing.chosen.readU32Async(count * 4);
+  const pool = tables.vertices;
+  const numbers = await pool.readU32Async(pool.size / 4);
+  const out: string[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const corner = chosen[i * 4 + 1] as i64;
+    for (let t: i64 = 0; t < (chosen[i * 4 + 3] as i64); t++) {
+      const n = numbers[(chosen[i * 4 + 2] as i64) + t];
+      const names = [n & 255, (n >> 8) & 255, n >> 16].map((c) => {
+        const at = (corner + (c as i64)) * 8;
+        // (-0 is 0.)
+        return [0, 1, 2].map((k) => f32.fromBits(numbers[at + (k as i64)]) + 0.0).join(" ");
+      });
+      out.push(names.join(","));
+    }
+  }
+  choosing.dispose();
+  seen.dispose();
+  return out;
+}
+
+/** How many edges of these triangles aren't gone along as often one way as the other, and how many triangles there are twice. */
+function open(triangles: readonly string[]): i64 {
+  const ways = new Map<string, i64>();
+  for (const t of triangles) {
+    const c = t.split(",");
+    for (let e = 0; e < 3; e++) {
+      const [a, b] = [c[e], c[(e + 1) % 3]];
+      const key = a < b ? `${a},${b}` : `${b},${a}`;
+      ways.set(key, (ways.get(key) ?? 0) + (a < b ? 1 : -1));
+    }
+  }
+  let n = (triangles.length as i64) - new Set<string>(triangles).size as i64;
+  for (const sum of ways.values()) {
+    n += sum === 0 ? 0 : 1;
   }
   return n;
 }
-
-describe("a fine model in pages", () => {
-  it("is its coarsest pieces at first, and with all pages what it is when all of it is there", async () => {
-    const m = await model();
-    const shelf = new Shelf(m);
-    const whole = Geometry.fine(m);
-    const canvas = new Canvas(200);
-    for (const camera of [from(vec3(0.0, 1.0, 2.0)), from(vec3(0.0, 3.0, 9.0))]) {
-      const want = canvas.picture(scene(whole), camera);
-      shelf.levels.forget();
-      const coarse = canvas.picture(scene(shelf.geometry), camera);
-      expect(apart(want, coarse) > 100).toBe(true);
-      shelf.open();
-      // (Its table alone changes nothing.)
-      expect(apart(coarse, canvas.picture(scene(shelf.geometry), camera))).toBe(0);
-      shelf.all();
-      expect(apart(want, canvas.picture(scene(shelf.geometry), camera))).toBe(0);
-    }
-    const { low, high } = shelf.start.bounds;
-    expect(`${shelf.geometry.boundingBox.min} ${shelf.geometry.boundingBox.max}`).toBe(`${low} ${high}`);
-    shelf.geometry[Symbol.dispose]();
-    expect(poolNow()!.empty).toBe(true);
-  });
-});
