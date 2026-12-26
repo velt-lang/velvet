@@ -1,0 +1,177 @@
+// levels (internal): one sown thing of a level that is there: which one its name means, and that it goes when the book says so, or comes again.
+
+import { Plot, Share, Slicing, SownPart, Step, Ways } from "./cell-work";
+import { Anew } from "./anew";
+import { Rows, Spread } from "./crop";
+import { Made } from "./kind";
+import { placeOf, SownName, sownName } from "./sown-name";
+import { Wrongs } from "./wrong";
+
+/** Where a sown thing stands: in `step` of `plot`, as the `i`th place of `spread`. */
+export type Tree = {
+  readonly plot: Plot;
+  readonly step: Step;
+  readonly spread: Spread;
+  readonly i: i64;
+  readonly kind: string;
+  /** What stands for it; null while that isn't whole. */
+  readonly made: Made | null;
+};
+
+/** What the line of `name` has sown in `plot`, if the place is over that at all: a wood may be in a thousand cells. */
+function partsAt(name: SownName, plot: Plot): SownPart[] {
+  const parts = plot.sown.filter((s) => s.line.id === name.line);
+  return parts.filter((s) => {
+    const [x, z] = s.spread.overPlace(name.x, name.z);
+    return plot.cell.distance(x, z) < 0.1;
+  });
+}
+
+/** The sown thing that `id` names, if that is a name of one and it stands. */
+export function treeOf<G>(id: string, plots: readonly Plot[], ways: Ways<G>): Tree | null {
+  const name = sownName(id);
+  if (name == null) {
+    return null;
+  }
+  for (const plot of plots) {
+    for (const part of partsAt(name, plot)) {
+      const i = placeIn(part, name);
+      const tree = i < 0 ? null : standingAt(plot, part.spread, i, ways);
+      if (tree != null) {
+        return tree;
+      }
+    }
+  }
+  return null;
+}
+
+/** Which place of `part` is meant: of all that are sown, whether something stands there or not, or a neighbour would be taken for one that is gone. */
+function placeIn(part: SownPart, name: SownName): i64 {
+  const { x, z } = part.spread.all;
+  return placeOf(name, x, z, [...part.at.values()].flat());
+}
+
+function standingAt<G>(plot: Plot, spread: Spread, i: i64, ways: Ways<G>): Tree | null {
+  for (const step of plot.far ? [] : plot.now.steps) {
+    const { share, made } = step;
+    if (share != null && share.rows.some((r) => r.spread === spread && r.at.includes(i))) {
+      const whole = share.counted ? ways.shared.get(share.key)?.made ?? null : null;
+      return { plot, step, spread, i, kind: share.kind, made: whole };
+    }
+    const own = step.rows.find((r) => r.spread === spread && r.at.includes(i));
+    if (own != null) {
+      return { plot, step, spread, i, kind: own.kind, made };
+    }
+  }
+  return null;
+}
+
+/**
+ * Takes the sown thing `id` away when it is `gone`, or lets it come again; false: what stands for it isn't whole, and it has to wait. Cells
+ * that have something to make then go into `anew`.
+ */
+export function follow<G>(
+  id: string,
+  gone: bool,
+  plots: readonly Plot[],
+  ways: Ways<G>,
+  anew: Set<Plot>,
+): bool {
+  const tree = treeOf(id, plots, ways);
+  const share = tree?.step.share ?? null;
+  if (tree != null && gone && share != null) {
+    return takeOut(share, tree, ways);
+  }
+  if (tree != null && gone) {
+    // (Made together with others for its cell alone: all of these come again without it.)
+    const others = new Anew<G>(tree.plot, ways, id, tree.step);
+    if (others.waits) {
+      return false;
+    }
+    others.go();
+    const _ = anew.add(tree.plot);
+  }
+  const plot = tree != null || gone ? null : growAgain(id, plots);
+  if (plot != null) {
+    const _ = anew.add(plot);
+  }
+  return true;
+}
+
+/** How many of `share` come before it; -1: it isn't in there. */
+function before(share: Share, tree: Tree): i64 {
+  let n = share.stands.length as i64;
+  for (const r of share.rows) {
+    const k = r.spread === tree.spread ? r.at.indexOf(tree.i) as i64 : -1;
+    if (k >= 0) {
+      return n + k;
+    }
+    n += r.at.length;
+  }
+  return -1;
+}
+
+/** Takes one out of what stands once for all cells; false when that isn't whole, and has to wait. */
+function takeOut<G>(share: Share, tree: Tree, ways: Ways<G>): bool {
+  const shared = ways.sharedBy(share.key);
+  const at = before(share, tree);
+  if (shared.busy || at < 0 || share.numbers.length <= at) {
+    return false;
+  }
+  const told = new Wrongs();
+  const gone = [share.numbers[at]];
+  const counted = share.counted;
+  ways.count(share, false);
+  share.numbers = share.numbers.filter((_, n) => n !== at);
+  share.rows = share.rows
+    .map(
+      (r): Rows => (r.spread === tree.spread ? { ...r, at: r.at.filter((i) => i !== tree.i) } : r),
+    )
+    .filter((r) => r.at.length > 0);
+  ways.count(share, counted);
+  const { made } = shared;
+  const swap = made == null ? null : made.swap;
+  if (made != null && swap != null && swap(gone, [], [], [], told)) {
+    shared.give(gone);
+    const goOn = new Slicing(made, "it can't be made", ways.slices, (p) => p.goOn());
+    if (ways.finish(goOn, told)) {
+      ways.tell(told);
+      return true;
+    }
+  }
+  const kind = ways.kinds.find((k) => k.name === share.kind);
+  if (made != null && kind != null) {
+    ways.renew(kind, share.key, null, told);
+  }
+  ways.tell(told);
+  return true;
+}
+
+/** The place that `name` means comes again, if its line has one here: it is among what is late then. */
+function growAgain(id: string, plots: readonly Plot[]): Plot | null {
+  const name = sownName(id);
+  if (name == null) {
+    return null;
+  }
+  for (const plot of plots) {
+    // (One in which all was felled has nothing at all, and is whole.)
+    if (plot.over || plot.state !== "whole") {
+      continue;
+    }
+    for (const part of partsAt(name, plot)) {
+      const i = placeIn(part, name);
+      for (const [kind, at] of part.at) {
+        // (It may be there soon already, and only waits for what it needs.)
+        const comes = plot.now.late.some(
+          (l) => l.sown?.spread === part.spread && (l.sown?.at.get(kind)?.includes(i) ?? false),
+        );
+        if (at.includes(i) && !comes) {
+          const sown = { ...part, at: new Map([[kind, [i]]]) };
+          plot.now.late.push({ depth: part.depth, line: null, sown, names: [] });
+          return plot;
+        }
+      }
+    }
+  }
+  return null;
+}

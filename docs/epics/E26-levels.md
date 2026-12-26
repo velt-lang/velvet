@@ -396,7 +396,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
     moves it writes both by hand in the same moment, `book.set(chest, "has", …)`, which counts over what a thing says of itself; or it
     calls `keep`.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
-  - **Not yet:** entries of sown things, `at` and its companions, `added`.
+  - **Not yet:** `at` and its companions, `added`; the book's text in parts, a picture at a time (each entry could keep its text until it is other).
 
 ### The book's form
 
@@ -443,9 +443,18 @@ Games are saved with it, so these words stay what they are:
 - **Numbers:** a whole number is exact up to 2^53. A larger one, such as somebody else's id, is written as a text.
 - **What a program doesn't know** in the head, in an entry or in `added` it keeps and writes again.
 - **Sown things** have no id. They are called by their line and place, in whole centimetres and as the line sees them, so a wood that is
-  moved as a whole keeps its felled trees. `line@x,z`; the second of one name ends with `,2`. Who looks one up takes the nearest within 2
-  cm of that line, as a shipped level has its places in 32 bits. A wood that is painted or sown otherwise forgets them. The names are
-  settled, looking them up comes with step 6.
+  moved as a whole keeps its felled trees. `line@x,z`; the second of one name ends with `,2`. A name means one of all places that were
+  sown, whether something stands there or not: those that are called so, then the nearest within 2 cm, as a shipped level has its places in
+  32 bits. A wood that is painted or sown otherwise forgets them where its places are
+  others.
+  - A kind of many gets the name by `all.link(i)`, `level.find` takes it, and `level.book.remove(all.link(i))` fells the tree: it goes in the next
+    pictures, or doesn't come where its cell isn't there yet. `restore` lets it grow again.
+  - Where the line sows another kind there by now, that one was never felled, and stands.
+  - The head of a shipped level says from where each line sows, 64 bytes for a wood, as only that makes a place a name.
+  - Of a sown thing only `gone` counts. It has no line that could have other values: what the game `set`s of one is kept, and not used.
+  - While somebody moves a wood in the text, the old tree and the new one of its name may both stand for some pictures.
+  - **Measured** (`packages/levels/bench/felled.velt`, Linux, release by Cranelift, a shared machine): 95,000 trees on 4 x 4 km, 400 m seen: all is there after
+    3.3 ms with none felled, 4.9 with 1,000, 9 with 10,000 and 25 with 50,000. To fell one: 0.1 ms.
 - **Values that belong together:** a kind names them, `whole: [["wide", "high"]]`, and when one of them differs all are written; when the
   game has written one of them from afar, the others come beside it as soon as the thing is met. A step from an old version to a new one
   gets what is there: a value that is missing is the level's own.
