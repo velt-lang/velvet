@@ -4,7 +4,7 @@
 the last light, down to a stream, along it to a pool and round that to the far shore, where a lantern hangs. Five minutes on foot.
 No enemy, no clock, nothing to lose.
 
-**Status:** (the name is a working name) the walk is there from end to end, in a window and by itself (`apps/valley`): steps 1 to 3 below, 5, and 6 but for shadows. All in it is made by
+**Status:** (the name is a working name) the walk is there from end to end, in a window and by itself (`apps/valley`): steps 1 to 3 and 5 to 7 below. All in it is made by
 code: no model, image or sound from elsewhere.
 
 ## Rules
@@ -38,7 +38,7 @@ code: no model, image or sound from elsewhere.
 | 4 | What grows low: grass, better leaves, ferns with forms for each distance | the ground beside the way is no longer bare, and the dearest view costs no more than today without grass |
 | 5 | Sound: wind in the crowns, water that is heard from where it runs, steps by what one treads on | with closed eyes one knows whether one is at the stream |
 | 6 | The lantern: taken from its stone, carried, hung up (done) | its light falls on what is near; with shadows once a light to all sides can throw them |
-| 7 | Saving: where one is, where the lantern is, the hour | closing and opening goes on at the same place |
+| 7 | Saving: where one is, where the lantern is (done), the hour (with 8) | closing and opening goes on at the same place |
 | 8 | The evening goes on into night while one walks | sky, sun, mist and exposure move, and no shadow jumps |
 | 9 | The land in cells that come and go, from level files (E26) and not from code: this is the game for large worlds | the same walk in a valley four times as wide, with the same memory |
 | 10 | Quiet edges: a title, a pause, settings, less motion for those who ask for it | someone who never saw it can begin, stop and come back |
