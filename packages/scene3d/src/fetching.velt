@@ -12,6 +12,8 @@ import { viewers } from "./viewers";
 import { forgetStands } from "./planned";
 import { Asking, askingNow } from "./asking";
 import { PagedLevels, Put } from "./paged_levels";
+import { Need, sooner } from "./need";
+import { FileReads, patiently } from "./file_reads";
 
 /** Pictures from one look at what is asked for to the next. */
 const LOOK: i64 = 4;
@@ -22,14 +24,15 @@ const LOOK: i64 = 4;
 const [APART, PUT]: [i64, i64] = [8, 32];
 /** Pages that are read, or wait to be let in, at a time. */
 const READ: i64 = 32;
+/** Who waits doesn't wait longer than so many pictures for one that is slow to be read before the others are let in. */
+const LATE: i64 = 32;
+/** So many are let in at a time while somebody waits for them (`untilFine`), and twice as many read. */
+const MANY: i64 = 128;
 /**
  * A page stays so many pictures without being asked for, and until so many answers of the card didn't ask for it: these may come many pictures
  * late. And so many pictures nothing is read once the pool was full.
  */
 const [STAY, ANSWERS, FULL]: [i64, i64, i64] = [60, 2, 60];
-/** Milliseconds until a file that was refused is tried again, twice as long each time; and how often. */
-const PAUSE = 100.0;
-const TRIES: i64 = 5;
 /** In place of a page's number: a file's table. */
 const TABLE: i64 = -1;
 /** Pictures without anything asked for, until a model is what it was far away. */
@@ -44,22 +47,31 @@ let answers: i64 = 0;
 let letIn: i64 = -APART;
 /** Somebody waits (`untilFine`): what has come is let in after each picture. */
 let hurry: i64 = 0;
+/** The last picture before somebody began to wait; -1: nothing was asked for by then. */
+let waitedFrom: i64 = -1;
 /** How often in a row something had come and nothing of it found room. */
 let fulls: i64 = 0;
+/** A page of another size pushed others out and found no stretch that is long enough all the same: what is smaller may have the room. */
+let loose: bool = false;
+/**
+ * While somebody waits and the pool is full: whether a look has said since what the view alone needs, and how many pages may still go for others: twice as
+ * many as there are then, so that it ends whatever the needs are.
+ * Shadow maps ask only when they are drawn, which is once each time that pages change. If their needs counted as well, a view's pages and theirs
+ * would take each other's place by turns. So they have what the view leaves.
+ */
+let [ranked, swaps]: [bool, i64] = [false, 0];
 /** Pages that are being read, or wait to be put. */
 let reading: i64 = 0;
 let bytesRead: i64 = 0;
 const books: Book[] = [];
 
-type Need = { readonly page: i64; readonly much: u32 };
 /** A page that may go, and in which picture it was asked for last. */
 type Spare = { readonly book: Book; readonly page: i64; readonly last: i64 };
-type Come = { readonly book: Book; readonly page: i64; readonly numbers: u32[] };
+type Come = Need & { readonly book: Book; readonly numbers: u32[] };
+/** A page in the pool, and how much what hangs on it is needed. */
+type Held = Need & { readonly book: Book };
 
 const come: Come[] = [];
-
-/** What was refused so often in a row, and when it is tried again. */
-type Refused = { times: i64; again: f64 };
 
 /** A model, and the file that it is in. */
 export class Book {
@@ -69,16 +81,13 @@ export class Book {
   gone: bool = false;
   /** Whether the last look found something that could come. */
   #lacks: bool = false;
-  readonly #files: Files;
-  readonly #name: string;
+  readonly #file: FileReads;
   readonly #startBytes: u8[];
   readonly #length: i64;
   #table: shared<FineTable> | null = null;
   #opening: bool = false;
   /** After which picture its table came. */
   #openedAt: i64 = -STAY;
-  /** By page, or `TABLE`: what was refused, how often, and when it is tried again. (That others can be read says nothing of it.) */
-  readonly #refused: Map<i64, Refused> = new Map<i64, Refused>();
   /** Before which picture it began to leave (`PagedLevels.leaving`). */
   #leavingAt: i64 = 0;
 
@@ -91,14 +100,15 @@ export class Book {
   #came: i64[] = [];
   #cameIn: i64[] = [];
   readonly #busy: Set<i64> = new Set<i64>();
+  /** The pages that others went for since somebody waits, whether they found room then or not. */
+  readonly #placed: Set<i64> = new Set<i64>();
   /** What it needs next, by the last look. */
   readonly #needs: Need[] = [];
   /** The last picture in which anything of it was asked for. */
   #seen: i64 = 0;
 
   constructor(files: Files, name: string, bytes: u8[], length: i64) {
-    this.#files = files;
-    this.#name = name;
+    this.#file = new FileReads(files, name);
     this.#startBytes = bytes;
     this.#length = length;
     this.levels = new PagedLevels(new FineStart(bytes, length));
@@ -129,7 +139,7 @@ export class Book {
     if (levels.table === null) {
       // (Without room for its coarsest pieces there is none for others.)
       const may = levels.nearer && levels.onCard && this.broken === null;
-      if (may && !this.#opening && !this.#pauses(TABLE)) {
+      if (may && !this.#opening && !this.#file.pauses(TABLE)) {
         this.#opening = true;
         void this.#open();
       }
@@ -169,6 +179,8 @@ export class Book {
           this.#openedAt = now;
           this.#table = table.clone();
           this.levels.know(table.clone());
+          // (All shadow maps that show it are drawn anew.)
+          changedAt = now;
           this.#much = new Array<u32>(table.groups).fill(0);
           this.#asked = new Array<i64>(table.groups).fill(-STAY);
           this.#came = new Array<i64>(table.pages).fill(-STAY);
@@ -183,34 +195,18 @@ export class Book {
     this.#opening = false;
   }
 
-  /**
-   * Bytes of its file; null: they can't be had now. That says nothing of the file: a system may refuse it for a moment, as when something else
-   * looks at it, or too many are open. So it is tried again after a while, which gets longer, and only then given up.
-   */
+  /** Bytes of its file; null: they can't be had now (`FileReads.read`). */
   async #read(what: i64, at: i64, length: i64): Promise<u8[] | null> {
-    try {
-      const bytes = await this.#files.read(this.#name, { at, length });
-      this.#refused.delete(what);
-      return bytes;
-    } catch (e) {
-      const times = (this.#refused.get(what)?.times ?? 0) + 1;
-      const again = performance.now() + PAUSE * 2.0 ** ((times - 1) as f64);
-      this.#refused.set(what, { times, again });
-      if (times > TRIES) {
-        this.broken = e as Error;
-      }
-      return null;
-    }
+    const bytes = await this.#file.read(what, at, length);
+    this.broken = this.broken ?? this.#file.broken;
+    return bytes;
   }
 
-  /** Whether `what` waits until it is tried again. */
-  #pauses(what: i64): bool {
-    const refused = this.#refused.get(what);
-    return refused !== undefined && performance.now() < refused.again;
-  }
-
-  /** Takes what the card noted for it since the last time. */
-  told(much: u32[]): void {
+  /**
+   * Takes what the card noted for it since the last time. `ahead`: also what can be shown only when others are there. These are needed more,
+   * so they come first, and all that a view asks for is read at once, not a level after the other.
+   */
+  told(much: u32[], ahead: bool): void {
     this.#much = much;
     for (let g: i64 = 0; g < (much.length as i64); g++) {
       if (much[g] > 0) {
@@ -219,7 +215,7 @@ export class Book {
         this.#seen = now;
       }
     }
-    this.#sort();
+    this.#sort(ahead);
   }
 
   /** As `shortOf`, of this model. */
@@ -234,14 +230,14 @@ export class Book {
   }
 
   /** Finds the pages that are needed and may come, the one that is needed most last. */
-  #sort(): void {
+  #sort(ahead: bool): void {
     const { levels } = this;
     const list = this.#needs;
     list.length = 0;
     if (this.broken === null && levels.table !== null) {
       for (let g: i64 = 0; g < (this.#much.length as i64); g++) {
         const much = this.#much[g];
-        if (much === 0 || !levels.mayCome(g)) {
+        if (much === 0 || !(ahead || levels.mayCome(g))) {
           continue;
         }
         const [first, last] = levels.pagesOf(g);
@@ -251,13 +247,16 @@ export class Book {
           }
         }
       }
-      list.sort((a, b) => a.much as f64 - (b.much as f64));
+      list.sort((a, b) => sooner(b.much, b.page, a.much, a.page));
     }
     this.#lacks = list.length > 0;
   }
 
-  /** Where in `#needs` the page is that is needed most and may be read now; -1: none is. */
-  #next(): i64 {
+  /**
+   * Where in `#needs` the page is that is needed most and may be read now; -1: none is. `least`: what is needed least of a pool that is full of
+   * what is needed, or null.
+   */
+  #next(least: Need | null): i64 {
     const list = this.#needs;
     if (this.broken !== null || this.levels.askedAt < 0) {
       return -1;
@@ -268,27 +267,58 @@ export class Book {
       list.length -= 1;
     }
     let i = (list.length as i64) - 1;
-    while (i >= 0 && this.#refused.size > 0 && (over(list[i].page) || this.#pauses(list[i].page))) {
+    const passes = this.#file.refuses || least !== null;
+    while (i >= 0 && passes && !this.#may(list[i], least)) {
       i -= 1;
     }
     return i;
   }
 
-  /** How much too coarse it is where a page that may come is needed most; 0: none is. */
-  get need(): u32 {
-    const i = this.#next();
+  /** Whether `one` may be read now; `least`: as in `#next`. */
+  #may(one: Need, least: Need | null): bool {
+    const { page } = one;
+    return !this.#busy.has(page) &&
+      !this.levels.has(page) &&
+      !this.#file.pauses(page) &&
+      (least === null || this.goesBefore(one, least));
+  }
+
+  /** Whether page `one` takes the place of `other`, which is needed less. */
+  goesBefore(one: Need, other: Need): bool {
+    return this.hasTurn(one.page) && one.much > other.much;
+  }
+
+  /** Whether page `n` may take another's place. Only once while somebody waits. */
+  hasTurn(n: i64): bool {
+    return !this.#placed.has(n);
+  }
+
+  /** Whether something it lacks would take the place of `least`: also what is refused for a moment. */
+  presses(least: Need): bool {
+    return this.broken === null && this.#needs.some((n) => this.goesBefore(n, least));
+  }
+
+  /** Somebody begins to wait. */
+  hurries(): void {
+    this.#needs.length = 0;
+    this.#placed.clear();
+  }
+
+  /** How much too coarse it is where a page that may come is needed most; 0: none is. `least`: as in `#next`. */
+  need(least: Need | null): u32 {
+    const i = this.#next(least);
     return i >= 0 ? this.#needs[i].much : 0;
   }
 
   /** Has the page that is needed most read and checked by another thread. */
-  fetch(): void {
-    const { page } = this.#needs.splice(this.#next(), 1)[0];
-    this.#busy.add(page);
+  fetch(least: Need | null): void {
+    const need = this.#needs.splice(this.#next(least), 1)[0];
+    this.#busy.add(need.page);
     reading += 1;
-    void this.#fetch(page);
+    void this.#fetch(need.page, need.much);
   }
 
-  async #fetch(n: i64): Promise<void> {
+  async #fetch(n: i64, much: u32): Promise<void> {
     const table = this.#table!;
     const bytes = await this.#read(n, table.pageAt(n), table.pageBytes);
     try {
@@ -298,7 +328,7 @@ export class Book {
         );
         bytesRead += table.pageBytes;
         if (!this.gone) {
-          come.push({ book: this, page: n, numbers });
+          come.push({ book: this, page: n, much, numbers });
           return;
         }
       }
@@ -341,6 +371,31 @@ export class Book {
     return done;
   }
 
+  tried(n: i64): void {
+    this.#placed.add(n);
+  }
+
+  /** By page: how much what hangs on it is needed, by the last look. */
+  ranks(): u32[] {
+    const most = new Array<u32>(this.#came.length).fill(0);
+    for (let g: i64 = 0; g < (this.#much.length as i64); g++) {
+      const [first, end] = this.levels.pagesOf(g);
+      for (let n = first; n <= end; n++) {
+        most[n] = most[n] > this.#much[g] ? most[n] : this.#much[g];
+      }
+    }
+    return most;
+  }
+
+  /** Appends its pages in the pool. */
+  held(to: Held[]): void {
+    for (const [page, much] of this.ranks().entries()) {
+      if (this.levels.has(page as i64)) {
+        to.push({ book: this, page: page as i64, much });
+      }
+    }
+  }
+
   /** Appends its pages that may go: those not asked for in so many `pictures`, nor in so many answers of the card. */
   spare(to: Spare[], pictures: i64, late: i64): void {
     const { levels } = this;
@@ -362,6 +417,7 @@ export class Book {
   close(): void {
     this.gone = true;
     // (Whether they are ever answered or not.)
+    this.#file.close();
     reading -= this.#busy.size as i64;
     this.#busy.clear();
     this.levels.dispose();
@@ -396,15 +452,14 @@ let settled: i64 = -1;
  */
 function settles(all: readonly u32[], before: i64): bool {
   const same = all.length === found.length && all.every((much, i) => much === found[i]);
-  // (What finds no room is as good as there, but only when no page is left that may go for it later. Whoever waits for it tries some more
-  // times.)
-  const full = fulls >= (hurry > 0 ? 3 : 1);
+  // (What finds no room is as good as there, but only when no page is left that may go for it later.)
+  const full = hurry > 0 ? brimful() : fulls > 0;
   return same &&
     before > changedAt &&
     come.length === 0 &&
     reading === 0 &&
     books.every((b) => !b.waits && !b.levels.crowded && (full || !b.lacks)) &&
-    (!books.some((b) => b.lacks) || spares(0, ANSWERS).length === 0);
+    (hurry > 0 || !books.some((b) => b.lacks) || spares(0, ANSWERS).length === 0);
 }
 
 /** Pictures from one look to the next: each camera has drawn one of them. */
@@ -421,11 +476,20 @@ async function look(asking: Asking): Promise<void> {
   try {
     const all = await asking.read();
     answers += 1;
+    // (Shadow maps were drawn in the first picture after a change, which was before the last look.)
+    const steady = foundAt > changedAt;
     for (const { book, at: first } of from) {
       // (Its place may be another's by now.)
       if (first >= 0 && !book.gone && book.levels.askedAt === first && book.levels.table !== null) {
-        book.told(all.slice(first, first + book.levels.table!.groups));
+        // (What was asked for before somebody began to wait may be of another view.)
+        if (hurry > 0 && (foundAt < waitedFrom || (fullUntil >= 0 && !steady))) {
+          continue;
+        }
+        book.told(all.slice(first, first + book.levels.table!.groups), hurry > 0);
       }
+    }
+    if (hurry > 0 && !ranked && fullUntil >= 0 && steady) {
+      [ranked, swaps] = [true, 2 * (held().length as i64)];
     }
     if (settles(all, foundAt)) {
       settled = foundAt;
@@ -455,22 +519,6 @@ async function numbersOf(table: shared<FineTable>, n: i64, bytes: u8[]): Promise
   return table.numbersOf(n, bytes);
 }
 
-/** The first `length` bytes of a file, which is tried again as `Book` does. */
-async function patiently(files: Files, name: string, length: i64): Promise<u8[]> {
-  for (let times: i64 = 0;; times++) {
-    try {
-      return await files.read(name, { at: 0, length });
-    } catch (e) {
-      if (times === TRIES) {
-        throw e;
-      }
-    }
-    await new Promise<void>((done) => {
-      setTimeout(done, PAUSE * 2.0 ** (times as f64));
-    });
-  }
-}
-
 /** Opens the model `name` of `files`: its coarsest pieces are read, and nothing else. */
 export async function openBook(files: Files, name: string): Promise<Book> {
   const piece = await files.look(name);
@@ -491,7 +539,8 @@ export function fetchFine(): void {
     return;
   }
   // (A model without its coarsest pieces comes first, whatever goes for it.)
-  if (books.some((b) => b.levels.crowded)) {
+  const crowded = books.some((b) => b.levels.crowded);
+  if (crowded) {
     const one = spares(0, 0).pop();
     if (one !== undefined) {
       one.book.levels.drop(one.page);
@@ -502,8 +551,17 @@ export function fetchFine(): void {
       b.levels.crowded = false;
     }
   }
-  if (come.length > 0 && (hurry > 0 || now >= letIn + APART)) {
+  // (Who waits has as much as can be let in at once: each time all shadow maps that show it are drawn anew. What is read for a model that
+  // is gone since doesn't count in `reading`.)
+  const all = hurry > 0 && (come.length >= MANY || reading <= come.length);
+  const enough = all || now >= letIn + (hurry > 0 ? LATE : APART);
+  // (What came for a full pool waits until it is known which pages the view needs. And no page takes the place that was made above.)
+  const waits = crowded || (hurry > 0 && fullUntil >= 0 && !ranked);
+  if (come.length > 0 && enough && !waits) {
     letIn = now;
+    if (hurry > 0) {
+      sortCome();
+    }
     letSomeIn();
   }
   for (let i = books.length - 1; i >= 0; i--) {
@@ -516,11 +574,16 @@ export function fetchFine(): void {
     }
   }
   // (As long as nothing finds room one is enough to try with.)
-  while (reading < (fulls > 0 ? 1 : READ) && now >= fullUntil) {
+  const least = leastHeld();
+  // (Who waits has a full pool filled anew only when it is known what the view needs.)
+  const may =
+    hurry > 0 ? fullUntil < 0 || loose || (least !== null && swaps > 0) : now >= fullUntil;
+  const atOnce = !may ? 0 : hurry > 0 ? MANY * 2 : fulls > 0 ? 1 : READ;
+  while (reading < atOnce) {
     let best: Book | null = null;
     let most: u32 = 0;
     for (const book of books) {
-      const need = book.need;
+      const need = book.need(least);
       if (need > most) {
         [best, most] = [book, need];
       }
@@ -528,33 +591,97 @@ export function fetchFine(): void {
     if (best === null) {
       break;
     }
-    best.fetch();
+    if (hurry > 0 && reading === 0) {
+      letIn = now;
+    }
+    best.fetch(least);
   }
+}
+
+/** In place of the least page of a pool that has room for none: nothing is needed more. */
+const NO_PAGE: Need = { page: -1, much: 0xffffffff };
+
+/** What is needed least of what is in the pool, when it is full and somebody waits; null: anything finds room, or nobody knows yet. */
+function leastHeld(): Need | null {
+  return hurry > 0 && fullUntil >= 0 && ranked && !loose ? (held().pop() ?? NO_PAGE) : null;
+}
+
+/** Whether somebody waits and all is there that finds room: the pool holds what the view needs most. */
+function brimful(): bool {
+  const least = leastHeld();
+  return least !== null && !(swaps > 0 && books.some((b) => b.presses(least!)));
+}
+
+/** What is in the pool, the page that is needed least last. */
+function held(): Held[] {
+  const all: Held[] = [];
+  for (const book of books) {
+    if (book.levels.table !== null) {
+      book.held(all);
+    }
+  }
+  return all.sort((a, b) => sooner(a.much, a.page, b.much, b.page));
+}
+
+/** What is needed most comes first: they were read in any order, and the pool may not hold them all. By the last look, as `held`. */
+function sortCome(): void {
+  if (ranked) {
+    const ranks = books.map((b) => b.ranks());
+    for (const [i, { book, page, numbers }] of come.entries()) {
+      const k = books.indexOf(book);
+      come[i] = { book, page, numbers, much: k >= 0 ? ranks[k][page] : 0 };
+    }
+  }
+  come.sort((a, b) => sooner(a.much, a.page, b.much, b.page));
 }
 
 function letSomeIn(): void {
   let [some, full, gone] = [false, false, false];
   let may: Spare[] | null = null;
-  for (let k: i64 = 0; k < PUT && come.length > 0; k++) {
-    const { book, page, numbers } = come.shift()!;
+  let less: Held[] | null = null;
+  let vain = false;
+  for (let k: i64 = 0; k < (hurry > 0 ? MANY : PUT) && come.length > 0; k++) {
+    const one = come.shift()!;
+    const { book, page, numbers } = one;
     let done = book.gone ? Put.Off : book.put(page, numbers);
+    if (done === Put.Full && hurry > 0 && !ranked) {
+      come.unshift(one);
+      fullUntil = now;
+      break;
+    }
     // One goes for it, or as many as it takes: files may have pages of other sizes. If none may, all is needed: for a while nothing more
     // is read.
-    if (done === Put.Full) {
-      may = may ?? spares(hurry > 0 ? 0 : STAY, ANSWERS);
+    if (done === Put.Full && hurry === 0) {
+      may = may ?? spares(STAY, ANSWERS);
       while (done === Put.Full && may!.length > 0) {
-        const one = may!.pop()!;
-        one.book.levels.drop(one.page);
+        const old = may!.pop()!;
+        old.book.levels.drop(old.page);
         gone = true;
         done = book.put(page, numbers);
       }
+    }
+    // While somebody waits it is what is needed least. (Finer pages may be there before the coarser ones that they hang on.)
+    if (done === Put.Full && ranked && swaps > 0 && book.hasTurn(page)) {
+      less = less ?? held();
+      let drops = 0;
+      while (done === Put.Full && less!.length > 0 && one.much > less![less!.length - 1].much) {
+        const old = less!.pop()!;
+        old.book.levels.drop(old.page);
+        gone = true;
+        swaps -= 1;
+        drops += 1;
+        done = book.put(page, numbers);
+        book.tried(page);
+      }
+      vain = vain || (done === Put.Full && drops > 0);
     }
     some = some || done === Put.Done;
     full = full || done === Put.Full;
     book.done(page);
   }
+  loose = vain;
   if (full) {
-    fullUntil = now + (hurry > 0 ? 2 * LOOK : FULL);
+    fullUntil = now + (hurry > 0 ? 0 : FULL);
   }
   fulls = some ? 0 : full ? fulls + 1 : fulls;
   changedAt = some || gone ? now : changedAt;
@@ -610,8 +737,14 @@ function spares(pictures: i64, late: i64): Spare[] {
 export async function untilFine(draw: () => void, seconds: f64 = 60.0): Promise<bool> {
   const [begun, end] = [now, performance.now() + seconds * 1000.0];
   hurry += 1;
-  fullUntil = -1;
-  fulls = 0;
+  // (Only who was drawn before has asked for something.)
+  waitedFrom = books.some((b) => b.levels.askedAt >= 0) ? now : -1;
+  changedAt = now;
+  for (const b of books) {
+    b.hurries();
+  }
+  [fullUntil, fulls, loose] = [-1, 0, false];
+  [ranked, swaps] = [false, 0];
   try {
     // (What the first picture asks for is looked at after it.)
     while (now < begun + apart() + 2 || restless(begun + 1) || reading > 0) {
@@ -626,6 +759,7 @@ export async function untilFine(draw: () => void, seconds: f64 = 60.0): Promise<
     return true;
   } finally {
     hurry -= 1;
+    ranked = ranked && hurry > 0;
   }
 }
 
@@ -639,7 +773,10 @@ export function fetched(): i64 {
   return bytesRead;
 }
 
-/** By how much what was asked for last is coarser than asked, at its worst place: 1 is as fine as asked, 2 twice as wrong (benches). */
+/**
+ * By how much what was asked for last is coarser than asked, at its worst place: 1 is as fine as asked, 2 twice as wrong (benches). It goes up
+ * when the table of another model comes, as only then it is known what that lacks.
+ */
 export function shortOf(): f64 {
   let most = 1.0;
   for (const b of books) {
