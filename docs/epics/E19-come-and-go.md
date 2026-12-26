@@ -1,6 +1,6 @@
 # E19: solid things that come and go in a large level
 
-A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: steps 1 to 3.
+A plan, with the figures it rests on (`packages/physics/bench/come.velt`). It is decided, in the order below. Built: steps 1 to 3 and 5; 4 is left out.
 
 Good enough is: at 10 m/s no picture is more than 1 ms dearer than the median because something came or went.
 
@@ -75,11 +75,16 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
    For a step it is a fixed body: it costs nothing. In the air it goes on to the last bit as it would have.
 3. **Shapes made aside** (built: `Shape.meshAside`, `hullAside` and `heightFieldAside`). A promise, on the thread that `velvet-threads` chooses, the same to the last bit, and it throws the same. The lists are copied as it
    begins, so nothing done to them meanwhile matters; that is all the caller pays: 0.02 ms for 10,000 triangles, 0.2 for 100,000, 4 for a million. A kind of the levels package waits for it in `goOn`.
-4. **Many at once**, only if the levels package gets simpler by it: `addStill(shapes, positions, rotations)` and `removeAll(bodies)`. By the figures a picture gains nothing: a hundred single ones cost 0.2 ms.
-   How many a picture takes is the levels' budget already, so the physics gets no limit of its own.
+4. **Many at once:** left out. The levels package knows no physics, so it gets no simpler by it, and by the figures a hundred single ones cost 0.2 ms. How many a picture takes is its budget already, so the physics gets
+   no limit of its own.
+5. **Smaller meshes** (built). A mesh kept 152 bytes a triangle (what the table above says holds what was left over from making it, too). Its corners are in f32 now, as they came, and its lists no
+   longer than they need be: 110 bytes, and the same bits. (By the memory of the program, over 32 meshes of 100,352 triangles; the lists alone are 95.) Counted in instructions against before: 200 bodies on a mesh -0.5 %, 20 walkers +0.6 %, rays +1.1 %.
 
-5. **Smaller meshes.** A mesh takes 209 bytes a triangle, as its corners are kept three times in f64, though they come as f32. Each once, in f32, with indices: if the bits stay the same and a step with bodies
-   on a mesh gets no dearer than 1 to 2 %.
+   | Tried | bytes a triangle | bodies | walkers | rays |
+   |---|---|---|---|---|
+   | corners in f32 (built) | 110 | -0.5 % | +0.6 % | +1.1 % |
+   | the boxes in f32, too | 93 | -0.1 % | +1.5 % | +10 % |
+   | each corner once with indices, normals worked out when asked for | some 50 | +2.6 % | +10 % | +16 % |
 
 Not now:
 - *Prepared meshes in a file.* Made on another thread 10,000 triangles take 9 ms, and nobody waits for that. A file would save work, not a hitch. The place for it stays open: a shape comes from a
