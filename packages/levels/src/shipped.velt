@@ -1,7 +1,8 @@
 // levels: `openShipped`, a level from the form a game ships it in: its cells are read as somebody comes near.
 
 import { Quat } from "velvet-math";
-import { BytesError, sumOf } from "./bytes";
+import { Piece, pieceAside } from "./aside";
+import { BytesError } from "./bytes";
 import { Cell } from "./cells";
 import { Plot, SownPart, Ways } from "./cell-work";
 import { Spread } from "./crop";
@@ -10,17 +11,18 @@ import { Limits, LIMITS } from "./limits";
 import { Line } from "./line";
 import { Sower } from "./placing";
 import { namesOf } from "./plan";
-import { Head, HeadCell, headFrom, pieceOf, PieceRows } from "./ship-form";
+import { Head, HeadCell, headFrom, PieceRows } from "./ship-form";
 import { Thrown } from "./sow";
-import { WorldLevel } from "./world";
+import { Supply, WorldLevel } from "./world";
 import { LevelError, said, Wrong, Wrongs } from "./wrong";
 
-export type ShippedOptions<G> = {
-  kinds: readonly Kind<G>[];
-  game: G;
-  /** Bytes of a file by its name: `length` from `at` on, or all of it. `Files.read` of `velvet-files` is one. */
-  read: (name: string, part: { at: i64; length: i64 } | null) => Promise<readonly u8[]>;
-};
+/** Bytes of a file by its name: `length` from `at` on, or all of it. `Files.read` of `velvet-files` is one. */
+export type Reading = (name: string, part: {
+  at: i64;
+  length: i64;
+} | null) => Promise<readonly u8[]>;
+
+export type ShippedOptions<G> = Supply & { kinds: readonly Kind<G>[]; game: G; read: Reading };
 
 /** What a level is shipped as: `levels/garden.head` and `levels/garden.cells`. */
 export const [HEAD, CELLS]: [string, string] = [".head", ".cells"];
@@ -76,6 +78,8 @@ export async function openShipped<G>(
     head.side,
     plots,
     new Set(),
+    options.need ?? null,
+    options.leave ?? null,
     fetch,
   );
 }
@@ -99,20 +103,18 @@ async function load<G>(
   head: Head,
   ways: Ways<G>,
   owners: Map<string, Plot>,
-  read: (name: string, part: { at: i64; length: i64 } | null) => Promise<readonly u8[]>,
+  read: Reading,
   limits: Limits,
 ): Promise<void> {
   try {
     const { at, length } = cell;
     const bytes = length === 0 ? [] : await read(file, { at, length });
-    if (!plot.wanted) {
+    const piece = plot.wanted ? await pieceAside(bytes, cell, head, limits) : null;
+    if (piece == null || !plot.wanted) {
       plot.loaded = "no";
       return;
     }
-    if (bytes.length !== length || sumOf(bytes, 0) !== cell.sum) {
-      throw new BytesError("it is damaged: its length or its sum is another");
-    }
-    fill(plot, cell, bytes, head, ways, owners, limits);
+    fill(plot, piece, head, ways, owners);
     plot.loaded = "yes";
   } catch (e) {
     if (!plot.wanted) {
@@ -120,26 +122,27 @@ async function load<G>(
       return;
     }
     plot.loaded = "failed";
+    const { grid, i, k } = cell;
+    const says = `the cell at ${i}, ${k} of grid ${grid} can't be read, and nothing of it is there: ${said(e)}`;
     const told = new Wrongs();
-    const says = `the cell at ${plot.cell.i}, ${plot.cell.k} of grid ${plot.cell.grid} can't be read, and nothing of it is there: ${said(e)}`;
     told.add(new Wrong(file, 0, "", "", says));
     ways.tell(told);
   }
 }
 
+/** What a line says until it is made: `Ways.full` reads it then. */
+const NOTHING: JsonValue = JSON.parseValue("{}");
+
+/** Puts all of `piece` into `plot`; throws before that when another cell has one of its things. */
 function fill<G>(
   plot: Plot,
-  its: HeadCell,
-  bytes: readonly u8[],
+  piece: Piece,
   head: Head,
   ways: Ways<G>,
   owners: Map<string, Plot>,
-  limits: Limits,
 ): void {
   const { cell } = plot;
-  // (All of it first: of a piece with a mistake nothing stands.)
-  const rounds = pieceOf(bytes, head, its, limits);
-  for (const { lines } of rounds) {
+  for (const { lines } of piece.rounds) {
     for (const { from } of lines) {
       const other = owners.get(from.id);
       if (other != null && other !== plot && other.given.has(from.id)) {
@@ -147,25 +150,20 @@ function fill<G>(
       }
     }
   }
-  rounds.forEach((r) => r.lines.forEach((l) => owners.set(l.from.id, plot)));
-  rounds.forEach(({ lines, sown }, d) => {
+  piece.rounds.forEach((r) => r.lines.forEach((l) => owners.set(l.from.id, plot)));
+  piece.rounds.forEach(({ lines, sown }, d) => {
     const depth = d as i64;
-    for (const l of lines) {
-      const line = lineOf(
-        l.from,
-        head,
-        head.kinds[l.kind][0],
-        cell.land,
-        JSON.parseValue(l.values),
-      );
+    lines.forEach((l) => {
+      const line = lineOf(l.from, head, head.kinds[l.kind][0], cell.land, NOTHING);
       cell.add(line, depth);
+      plot.values.set(line.id, l.values);
       plot.given.set(line.id, { line, at: l.at, rotation: l.rotation, scale: l.scale });
       if (l.carries) {
         ways.carry(line.id);
       }
-    }
+    });
     for (const { from, rows } of sown) {
-      const line = lineOf(from, head, "", false, JSON.parseValue("{}"));
+      const line = lineOf(from, head, "", false, NOTHING);
       for (const r of rows) {
         const part: SownPart = { line, spread: spreadOf(r), depth, at: new Map() };
         part.at.set(head.kinds[r.kind][0], r.x.map((_, i) => i as i64));
