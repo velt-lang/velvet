@@ -1,0 +1,259 @@
+// code-app (internal): `TagValues`, the values of the tag at the caret of the editor in front, where they are in its text by now, and
+// what holds them while they are changed. The document is the only truth: each change is an ordinary edit in it.
+
+import { Later, Signal, signal } from "velvet";
+import { Editor, EditorHost, Grip } from "velvet-code";
+import { Change, Delta, moved } from "velvet-code/text/change";
+import { Kind, Tag, valueOf } from "velvet-tune/scan";
+import { Looker } from "../looker";
+import { Scanned, scannedThere } from "./scanned";
+
+/** So long (seconds) the text rests before it is read again. Until then the places move along with it. */
+const REST: f64 = 0.3;
+/** A longer text isn't read: nobody writes those by hand. */
+const LONG: i64 = 2000000;
+
+/** One value, and where its letters are now. */
+export class Row {
+  readonly name: string;
+  /** What it was when the text was read. */
+  readonly kind: Kind;
+  /** Of a share, what it is of. */
+  readonly of: string;
+  from: i64;
+  to: i64;
+
+  constructor(name: string, kind: Kind, of: string, from: i64, to: i64) {
+    [this.name, this.kind, this.of] = [name, kind, of];
+    [this.from, this.to] = [from, to];
+  }
+}
+
+/** The editors that there are, as the extension in each was given them. */
+export class Hosts {
+  #all: readonly EditorHost[] = [];
+
+  add(host: EditorHost): void {
+    this.#all = [...this.#all, host];
+    host.onEnd(() => {
+      this.#all = this.#all.filter((h) => h !== host);
+    });
+  }
+
+  /** That of `editor`; null: the extension is switched off there. */
+  of(editor: Editor): EditorHost | null {
+    const same = this.#all.filter((h) => h.text.uri === editor.document.uri);
+    // (Two may show one file: then it is the one whose caret stands there, or if both do either.)
+    const { head } = editor.session.cursors.first;
+    return same.find((h) => {
+      const { from, to } = h.chosen();
+      return from === head || to === head;
+    }) ?? same.at(0) ?? null;
+  }
+}
+
+export class TagValues {
+  /** Counts what is another here: who shows any of it reads this. */
+  readonly turn: Signal<i64> = signal<i64>(0);
+  readonly #hosts: Hosts;
+  readonly #later: Later;
+  #editor: Editor | null = null;
+  #looker: Looker<Scanned> | null = null;
+  #stops: (() => void)[] = [];
+  /** What `later` gave; 0: nothing waits there. */
+  #due: i64 = 0;
+  /** As they were read last, and where each is by now. */
+  #tags: readonly Tag[] = [];
+  #from: i64[] = [];
+  #to: i64[] = [];
+  /** What was changed since that text. */
+  #since: readonly Change[] = [];
+  /** The tag at the caret; -1: it is in none. */
+  #at: i64 = -1;
+  /** Its values. */
+  rows: readonly Row[] = [];
+  /** Why the text can't be read as it is now; "": it can. */
+  unsure: string = "";
+  /** It was read at least once. */
+  isRead: bool = false;
+
+  constructor(hosts: Hosts, later: Later) {
+    [this.#hosts, this.#later] = [hosts, later];
+  }
+
+  end(): void {
+    this.show(null);
+  }
+
+  /** That one's from now on; null: no text is in front. */
+  show(editor: Editor | null): void {
+    if (editor === this.#editor) {
+      return;
+    }
+    for (const stop of this.#stops) {
+      stop();
+    }
+    this.#later.cancel(this.#due);
+    [this.#due, this.#stops, this.#editor, this.#looker] = [0, [], editor, null];
+    [this.#tags, this.#from, this.#to, this.#since] = [[], [], [], []];
+    [this.rows, this.#at, this.unsure, this.isRead] = [[], -1, "", false];
+    if (editor !== null && editor.document.language === "velt") {
+      this.#stops = [
+        editor.document.onChange((change) => this.#follow(change)),
+        editor.session.onCursors(() => this.#choose(false)),
+      ];
+      this.#ask();
+    }
+    this.#told();
+  }
+
+  #told(): void {
+    this.turn.value = this.turn.peek() + 1;
+  }
+
+  // — Reading —
+
+  #ask(): void {
+    const editor = this.#editor;
+    const host = editor === null ? null : this.#hosts.of(editor);
+    if (editor === null || host === null || editor.document.length > LONG) {
+      return;
+    }
+    const { language, length, uri, version } = editor.document;
+    const looker = this.#looker ??
+      new Looker<Scanned>(editor.document, (text, _) => scannedThere(text), host.start);
+    this.#looker = looker;
+    const _ = looker.ask({ uri, language, version, from: 0, to: length }, (found) => {
+      if (this.#editor === editor) {
+        this.#take(found, version);
+      }
+    });
+  }
+
+  /** What was found in the text of `version`. */
+  #take({ tags, unsure }: Scanned, version: i64): void {
+    this.unsure = unsure;
+    if (unsure === "") {
+      this.isRead = true;
+      this.#since = this.#since.filter((c) => c.version > version);
+      this.#tags = tags;
+      this.#from = tags.map((t) => t.at.from);
+      this.#to = tags.map((t) => t.at.to);
+      for (const { deltas } of this.#since) {
+        this.#move(deltas);
+      }
+      this.#choose(true);
+    }
+    this.#told();
+  }
+
+  /** (Before the picture that shows it, so that the panel is never behind the letters.) */
+  #follow(change: Change): void {
+    this.#since = [...this.#since, change];
+    this.#move(change.deltas);
+    for (const r of this.rows) {
+      moveRow(r, change.deltas);
+    }
+    this.#later.cancel(this.#due);
+    this.#due = this.#later.after(REST, () => {
+      this.#due = 0;
+      this.#ask();
+    });
+    this.#told();
+  }
+
+  #move(deltas: readonly Delta[]): void {
+    for (let i: i64 = 0; i < (this.#from.length as i64); i++) {
+      // (What is written right before a tag, or right behind it, isn't in it.)
+      this.#from[i] = moved(this.#from[i], deltas, true);
+      this.#to[i] = moved(this.#to[i], deltas, false);
+    }
+  }
+
+  // — The tag at the caret —
+
+  /** `anew`: the tags were read again. */
+  #choose(anew: bool): void {
+    const editor = this.#editor;
+    if (editor === null) {
+      return;
+    }
+    const { head } = editor.session.cursors.first;
+    let [at, least]: [i64, i64] = [-1, 0];
+    for (let i: i64 = 0; i < (this.#from.length as i64); i++) {
+      const [from, to] = [this.#from[i], this.#to[i]];
+      if (from <= head && head <= to && (at < 0 || to - from < least)) {
+        [at, least] = [i, to - from];
+      }
+    }
+    if (at === this.#at && !anew) {
+      return;
+    }
+    this.#at = at;
+    this.rows = at < 0 ? [] : this.#tags[at].fields.map(({ name, value }): Row => {
+      const row = new Row(name, value.kind, value.of ?? "", value.at.from, value.at.to);
+      for (const { deltas } of this.#since) {
+        moveRow(row, deltas);
+      }
+      return row;
+    });
+    this.#told();
+  }
+
+  /** It can be read, but the caret is in no tag, or what is in front isn't Velt. */
+  get isNone(): bool {
+    return this.#at < 0;
+  }
+
+  /** That of the tag; "" for `<>`, and without one. */
+  get name(): string {
+    return this.#at < 0 ? "" : this.#tags[this.#at].name;
+  }
+
+  /** What is the same for as long as it is that tag. */
+  get place(): string {
+    return this.#at < 0 ? "" : this.#tags[this.#at].place;
+  }
+
+  /** The line in which it begins, from 1. */
+  get line(): i64 {
+    const editor = this.#editor;
+    return editor === null || this.#at < 0 ? 0 : editor.document.lineAt(this.#from[this.#at]) + 1;
+  }
+
+  // — Values —
+
+  /** Its letters as they are now. */
+  text({ from, to }: Row): string {
+    return this.#editor?.document.slice(from, to) ?? "";
+  }
+
+  /** What its letters are now: while they are written that may be another kind, and is changed by hand then. */
+  kindOf(row: Row): Kind {
+    const { kind } = row;
+    if (kind === "text" || kind === "theme" || kind === "other") {
+      return kind;
+    }
+    const text = this.text(row);
+    const now = valueOf(text, { from: 0, to: text.length as i64 }).kind;
+    return now === (kind === "share" ? "number" : kind) ? kind : "other";
+  }
+
+  /** Nothing can be changed as long as the text can't be read: nobody knows whether a value is still where it was. */
+  get isStill(): bool {
+    return this.unsure !== "" || (this.#editor?.session.readOnly ?? true);
+  }
+
+  /** Holds the letters of a value, to put others there: end it. Null: nobody may. */
+  hold(row: Row): Grip | null {
+    const editor = this.#editor;
+    const host = editor === null || this.isStill ? null : this.#hosts.of(editor);
+    return host === null ? null : host.grip(row.from, row.to);
+  }
+}
+
+/** (What is written at either end of a value is of it.) */
+function moveRow(r: Row, deltas: readonly Delta[]): void {
+  r.from = moved(r.from, deltas, false);
+  r.to = moved(r.to, deltas, true);
+}
