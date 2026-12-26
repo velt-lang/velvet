@@ -251,6 +251,8 @@ type InText = {
 - **Nor this:** words at the end of a line don't count for how wide the text is, so they may be cut off at the edge.
 - What lies outside of the lines that were asked for is left out. More than 5,000 for one question, and words with a newline or a control
   letter, are a fault.
+- While letters are held, by a drag or a `grip`, all that extensions change is one step. So a grip has to be ended; and letters that are put
+  back as they were take with them what others changed meanwhile.
 - **Escape** gives back what was there, with all that others made of it. That counts as the user's, so the extension hears of it.
 - A drag isn't begun where nobody may write, and is over when somebody else writes there.
 - A number in a link that is pressed and not dragged opens the link.
