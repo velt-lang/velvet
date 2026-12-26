@@ -60,7 +60,7 @@ smoke.step(seconds);
 ```ts
 const lake = game.use(new Water({ at: vec3(0.0, 1.2, 0.0), size: [60.0, 60.0], waves: { height: 0.2, length: 6.0, wind } }));
 game.use(new Floats(bodies, lake));                          // whatever body comes into it floats, or sinks
-const sheet = game.use(new Sheet(world, lake, { material }));  // its picture, for who draws one
+const sheet = game.use(new Sheet(world, lake, camera, { material }));  // its picture, for who draws one
 lake.height(x, z);                                           // where the surface is, for the game
 ```
 
