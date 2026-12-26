@@ -2,9 +2,11 @@
 // docs/epics/E26-levels.md, section 5: games are saved with it, so its words stay what they are.
 
 import { ALL, Entry, placed } from "./book-entry";
+import { BookVersions } from "./book-versions";
 import { isId } from "./file-parts";
 import { valueOf } from "./object-text";
 import { Link } from "./things";
+import { Versions } from "./versions";
 import { LevelError, said, short, Wrong, Wrongs } from "./wrong";
 
 const VERSION: f64 = 1.0;
@@ -36,10 +38,7 @@ const SEEN: i64 = 100_000;
  */
 export class Book {
   readonly #things: Map<string, Entry> = new Map();
-  /** The versions of the kinds, where they aren't 1. */
-  readonly #kinds: Map<string, i64> = new Map();
-  /** Versions that are none, as JSON: what is written of these kinds isn't used. */
-  readonly #odd: Map<string, string> = new Map();
+  readonly #versions: BookVersions = new BookVersions();
   #open: bool = false;
   /** What the player has put there, by ids; and what the head has besides. All of it only kept, as JSON. */
   readonly #added: Map<string, string> = new Map();
@@ -55,6 +54,8 @@ export class Book {
   /** What an open level knows: of which kind the thing `id` is, "" where nobody can say; and the time. */
   #kindOf: (id: string) => string = (_) => "";
   #clock: (() => f64) | null = null;
+  #histories: Versions = new Versions([]);
+  #tell: (wrong: Wrong) => void = (_) => {};
   readonly #limits: BookLimits;
 
   constructor(limits: BookLimits = BOOK_LIMITS, most: i64 = SEEN) {
@@ -104,19 +105,19 @@ export class Book {
     for (const [name, json] of inOrder(this.#more)) {
       parts.push(`${JSON.stringify(name)}: ${json}`);
     }
-    const versions = new Map<string, string>(this.#odd);
-    for (const [kind, version] of this.#kinds) {
-      versions.set(kind, `${version}`);
+    const used = new Set<i64>();
+    for (const e of this.#things.values()) {
+      if (e.past != null) {
+        const _ = used.add(e.past);
+      }
     }
-    const kinds = inOrder(versions).map(([k, v]) => `${JSON.stringify(k)}: ${v}`);
-    if (kinds.length > 0) {
-      parts.push(`"kinds": { ${kinds.join(", ")} }`);
-    }
+    const { words, places } = this.#versions.written(used);
+    parts.push(...words);
     const table = (lines: readonly string[]): string =>
       lines.length === 0 ? "{}" : `{\n    ${lines.join(",\n    ")}\n  }`;
     const things = new Map<string, string>(this.#unread);
     for (const [id, e] of this.#things) {
-      things.set(id, e.text);
+      things.set(id, e.text(places));
     }
     parts.push(
       `"things": ${table(inOrder(things).map(([id, e]) => `${JSON.stringify(id)}: ${e}`))}`,
@@ -139,10 +140,16 @@ export class Book {
     return this.#counting(link)?.gone ?? false;
   }
 
-  /** What is written of the value `name` of a thing; null: nothing, so that the level's counts. */
+  /**
+   * What is written of the value `name` of a thing; null: nothing, so that the level's counts. (Nor what another version of its kind has
+   * written, which this program can't read.)
+   */
   get(link: Link, name: string): JsonValue | null {
-    const text = this.#counting(link)?.set.get(name) ?? null;
-    return text == null ? null : JSON.parseValue(text);
+    const entry = this.#counting(link);
+    const text = entry?.set.get(name) ?? null;
+    return link == null || entry == null || text == null || !this.ours(link, entry.of)
+      ? null
+      : JSON.parseValue(text);
   }
 
   /** When somebody was last near the thing, by the game's clock; null: never, or its kind doesn't say `ages`. */
@@ -191,7 +198,7 @@ export class Book {
 
   /** The thing is gone for good from this moment on (`left`), and what hangs on it with it. One that the player had put there leaves nothing behind. */
   remove(link: Link): void {
-    if (link == null || this.#added.delete(link)) {
+    if (link == null || this.#added.delete(link) || link.startsWith("=")) {
       return;
     }
     if (!this.gone(link) || (this.#kindOf(link) === "" && !this.#lately(link))) {
@@ -236,13 +243,129 @@ export class Book {
     this.#touch(link, ALL);
   }
 
-  /** (This package's own.) A level is open that knows these. */
-  attach(kindOf: (id: string) => string, clock: () => f64): void {
+  /**
+   * (This package's own.) A level is open that knows these. Values that older versions of its kinds have written become those of this program,
+   * once for all: what is saved from now on has the new versions. `tell` hears of those that can't.
+   */
+  attach(
+    kindOf: (id: string) => string,
+    clock: () => f64,
+    kinds: Versions = new Versions([]),
+    tell: (wrong: Wrong) => void = (_) => {},
+  ): void {
     if (this.#open) {
       throw new LevelError("this book belongs to a level that is open: one has it at a time");
     }
     this.#open = true;
-    [this.#kindOf, this.#clock] = [kindOf, clock];
+    [this.#kindOf, this.#clock, this.#histories, this.#tell] = [kindOf, clock, kinds, tell];
+    const older = this.#versions.meet(kinds);
+    if (older.length === 0 && !this.#versions.any) {
+      return;
+    }
+    for (const [id, e] of [...this.#things]) {
+      if (e.set.size > 0) {
+        this.#bring(id, e);
+      }
+    }
+    this.#versions.raise(older);
+  }
+
+  /** Brings the values of `id` to this program's versions, or notes by which they are written where nobody knows its kind yet. */
+  #bring(id: string, entry: Entry): void {
+    const [versions, kind] = [this.#versions, this.#kindOf(id)];
+    if (kind !== "" && entry.since.size > 0 && entry.of !== kind) {
+      this.change(id, (e) => e.become(kind));
+    }
+    const known = kind !== "" && (entry.of === "" || entry.since.size > 0);
+    const sure = known ? kind : entry.since.size === 0 ? entry.of : "";
+    // (What the game has written before it opened a level is this program's.)
+    const early = this.#changed.get(id) ?? new Set<string>();
+    const old = new Map([...entry.set].filter(([name]) => !early.has(name)));
+    if (old.size === 0) {
+      return;
+    }
+    if (sure !== "") {
+      this.#raise(id, entry, sure, old);
+    } else if (entry.past == null) {
+      const past = versions.note();
+      const lost = [...early].filter((name) => entry.set.has(name));
+      this.change(id, (e) => {
+        e.past = past;
+        lost.forEach((name) => {
+          const _ = e.set.delete(name);
+        });
+      });
+      const says = "was written before a level was open, beside older values: it is lost";
+      lost.forEach((name) => this.#fault(id, name, says));
+    }
+  }
+
+  /** `old`, some of the values of `id`, go through the steps of `kind`; when one fails the entry stays with its number. */
+  #raise(id: string, entry: Entry, kind: string, old: ReadonlyMap<string, string>): void {
+    const [versions, history] = [this.#versions, this.#histories.get(kind)];
+    const from = versions.at(entry.past, kind);
+    if (history == null || from < 1 || from > history.version) {
+      return;
+    }
+    if (from === history.version) {
+      this.change(id, (e) => {
+        e.past = null;
+      });
+      return;
+    }
+    try {
+      const now = history.raise(old, from);
+      this.change(id, (e) => {
+        const others = [...e.set].filter(([name]) => !old.has(name));
+        e.set.clear();
+        e.past = null;
+        now.forEach((json, name) => e.set.set(name, json));
+        others.forEach(([name, json]) => e.set.set(name, json));
+      });
+    } catch (e) {
+      this.#fault(id, "", `can't be read, and stays as it is: ${said(e)}`);
+      if (entry.past == null) {
+        const past = versions.note();
+        this.change(id, (e) => {
+          e.past = past;
+        });
+      }
+    }
+  }
+
+  #fault(id: string, value: string, says: string): void {
+    const wrong = new Wrong("book", 0, short(id), value, says);
+    this.#wrong.add(wrong);
+    this.#tell(wrong);
+  }
+
+  /** (This package's own.) The thing `id` is of the kind `kind`, now that somebody has seen it: what of its entry is that kind's counts. */
+  meet(id: string, kind: string): void {
+    const entry = this.#things.get(id);
+    if (entry == null || (entry.of !== "" && entry.since.size === 0)) {
+      return;
+    }
+    const written = entry.since.size > 0;
+    this.change(id, (e) => {
+      if (written && e.of !== kind) {
+        e.become(kind);
+      }
+      e.of = kind;
+    });
+    if (entry.past != null) {
+      this.#raise(id, entry, kind, new Map(entry.set));
+    }
+    if (written && entry.since.size > 0) {
+      const ours = this.ours(id, kind);
+      this.change(id, (e) => e.met(ours));
+    }
+  }
+
+  /** (This package's own.) Whether what is written of `id`, which is of the kind `kind`, is by this program's version of it. */
+  ours(id: string, kind: string): bool {
+    const [entry, versions] = [this.#things.get(id), this.#versions];
+    return (!versions.met || versions.of(kind) === versions.ours(kind)) &&
+      (entry?.past == null || (entry.of !== "" && entry.of !== kind));
   }
 
   /** (This package's own.) That level is let go. */
@@ -250,11 +373,12 @@ export class Book {
     this.#open = false;
     this.#kindOf = (_) => "";
     this.#clock = null;
+    this.#tell = (_) => {};
   }
 
-  /** (This package's own.) The kinds whose values are written by another version than this program's, which is 1. */
+  /** (This package's own.) The kinds whose values are written by another version than this program's. */
   get others(): string[] {
-    return [...this.#kinds.keys()].concat([...this.#odd.keys()]);
+    return this.#versions.others;
   }
 
   /** Whether the thing is gone since nobody can say of which kind it is, or the entry never said that. */
@@ -271,24 +395,32 @@ export class Book {
 
   /** Makes the entry of `id` one of the kind that it is now. */
   #renew(id: string): void {
-    const entry = this.#things.get(id);
-    if (entry != null && this.#stranger(id, entry)) {
-      this.change(id, (e) => e.become(this.#kindOf(id)));
+    const [entry, kind] = [this.#things.get(id), this.#kindOf(id)];
+    if (entry == null || kind === "") {
+      return;
+    }
+    this.meet(id, kind);
+    if (this.#stranger(id, entry)) {
+      this.change(id, (e) => e.become(kind));
     }
   }
 
   /** Whether the values of `id` are, or may be, of another version than this program writes: why; null when they aren't. */
   #other(id: string): string | null {
-    const kind = this.#kindOf(id);
+    const [kind, versions] = [this.#kindOf(id), this.#versions];
+    const past = this.#things.get(id)?.past ?? null;
+    if (past != null) {
+      return "has values here of an older version of its kind, and they can't be read yet";
+    }
     if (kind === "") {
       const [first] = this.others.concat([""]);
       return first === ""
         ? null
-        : `may be a "${short(first)}", of which this book has another version than 1`;
+        : `may be a "${short(first)}", of which this book has another version than this program`;
     }
-    return this.versionOf(kind) === 1
+    return versions.of(kind) === versions.ours(kind)
       ? null
-      : `is a "${short(kind)}", of which this book has version ${this.versionOf(kind)}, and this program writes 1`;
+      : `is a "${short(kind)}", of which this book has version ${versions.of(kind)}, and this program writes ${versions.ours(kind)}`;
   }
 
   /** `#renew`; false, and told, when no value can be written of it. */
@@ -330,19 +462,6 @@ export class Book {
     }
   }
 
-  /** (This package's own.) The version of the values that are written of a kind. */
-  version(kind: string, version: i64): void {
-    if (version !== 1) {
-      this.#kinds.set(kind, version);
-    } else {
-      const _ = this.#kinds.delete(kind);
-    }
-  }
-
-  versionOf(kind: string): i64 {
-    return this.#odd.has(kind) ? 0 : this.#kinds.get(kind) ?? 1;
-  }
-
   /** (This package's own.) Whose entries the game has changed since this was asked last, and which values it has set. */
   changes(): Map<string, Set<string>> {
     const changed = this.#changed;
@@ -378,7 +497,7 @@ export class Book {
       new Wrong("book", 0, short(id), value, says),
     );
     for (const name of head.keys()) {
-      if (!["book", "kinds", "things", "added"].includes(name)) {
+      if (!["book", "kinds", "past", "things", "added"].includes(name)) {
         this.#more.set(name, valueOf(head, name));
       }
     }
@@ -389,14 +508,12 @@ export class Book {
       }
     }
     const kinds = head.get("kinds");
-    for (const kind of kinds?.isObject() ? kinds.keys() : []) {
-      const version = kinds?.get(kind)?.asNumber() ?? 0.0;
-      if (version >= 1.0 && version <= 1.0e9 && Math.floor(version) === version) {
-        this.version(kind, version as i64);
-      } else {
-        tell("", kind, "has a version that is none");
-        this.#odd.set(kind, kinds == null ? "null" : valueOf(kinds, kind));
-      }
+    if (kinds != null && kinds.isObject()) {
+      this.#versions.read(kinds, (kind) => tell("", kind, "has a version that is none"));
+    }
+    if (head.has("past") && !this.#versions.readPast(head.get("past"))) {
+      tell("", "past", "is no list of tables: what was written by these versions isn't used");
+      this.#more.set("past", valueOf(head, "past"));
     }
     const added = head.get("added");
     const own = added?.isObject() ? added.keys() : [];
@@ -424,6 +541,11 @@ export class Book {
         this.#unread.set(id, valueOf(things, id));
       } else {
         this.change(id, (e) => e.read(json, (word, says) => tell(id, word, says)));
+        if (!this.#versions.has(this.#things.get(id)?.past ?? null)) {
+          tell(id, "past", "names versions that aren't in the book: nothing of it counts");
+          this.change(id, (e) => e.clear());
+          this.#unread.set(id, valueOf(things, id));
+        }
       }
     }
   }
