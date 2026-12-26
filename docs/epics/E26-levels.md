@@ -253,9 +253,9 @@ program of five lines that calls it without a window. `list`, `join` and `update
     | Put down, 500 m around: all is there after | 186 ms | 332 ms | 962 ms |
     | Then the thread was held for at most (median) | 1.8 ms | 3.1 ms | 3.5 ms |
 
-  - *A full cell stops a picture:* one with 10,000 lines, a hundred times the usual, holds the thread for 18 ms when it is taken in, and
-    its dearest picture costs 53 ms (medians of 10), as a `many` gets all that a cell has of it in one go. Smaller cells help; giving it in
-    parts is for the last part of this step.
+  - *A full cell:* one with 10,000 lines, a hundred times the usual, holds the thread for 17 ms when it is taken over from the other one
+    (median of 10). What stands once for all cells gets it in parts of 200: so its dearest picture costs 1.9 ms, where it was 53. A `many`
+    without `swap` still gets all that a cell has of it in one go. Smaller cells help both.
   - *A larger world:* a level looks at all its cells every 8 m, and the head is loaded whole, and grows with the cells: 50 KB for 2 x 2 km, some 125 MB for 100 x 100 km. Then it has to
     be split: a head of heads, with a box, place, length and sum for each square of 64 x 64 cells, whose part is read as a cell is and
     kept while one is near, and only the cells of these are looked at. The form has a version for that, and `openShipped` stays as it is.
@@ -308,17 +308,23 @@ thing of a `kind`, and a `many` says itself how far it got. That is about 300 bo
 some 120 cells of 64 m; in the world of the goals below 3,000 things stand in them, a body each: 10 ms of work, so 10 pictures, or at
 the start all at once behind a curtain. Cells come nearest first, and those ahead of the way one goes before those behind.
 
-**Goals for 100,000 things in 4 × 4 km,** to be measured in step 5, on a quiet Mac and on Linux. They are aims, no figures:
+**Goals for 100,000 things in 4 × 4 km, and what came of them** (Linux, no graphics card, release by Cranelift, on a machine that others share;
+`apps/game/bench/world.velt`: 95,000 stones sown and 5,000 by hand, a body of `physics` each, on 2,500 pieces of ground, shipped and read from
+the disk, whose files the system has in memory; a quiet Mac is still to come):
 
-| | Goal |
-|---|---|
-| Of them sown, by hand | 95,000 and 5,000 |
-| On the disk, without models | 3 MB |
-| Head in memory, always | 2 MB |
-| Things in the cells within 400 m, 3 % of the world | under 5 MB with bodies, without models and images |
-| From the start to the first picture | 0.5 s, without models and images |
-| Flying through at 50 m/s | no picture more than 2 ms dearer than standing still |
-| In a picture in which no cell comes or goes | no memory made, under 0.05 ms |
+| | Goal | Measured |
+|---|---|---|
+| On the disk, without models | 3 MB | 2.7 MB, of which the head 0.26 |
+| Head in memory, always | 2 MB | 1.9 MB for 5,600 cells; the program grew by 5 MB |
+| Things in the cells within 400 m, 3 % of the world | under 5 MB with bodies, without models and images | **missed:** 4,046 things take 1.5 MB in levels, and their bodies 13.8 MB in `physics`, 3.5 KB each |
+| From the start to all within 400 m | 0.5 s, without models and images | 0.05 s |
+| Flying through at 50 m/s | no picture more than 2 ms dearer than standing still | half of the pictures of an hour cost nothing, 99 % at most 1.1 ms; the dearest of 216,000 cost 2.1, 2.6 and 5.4 ms in three runs. Nothing within 360 m was ever missing |
+| In a picture in which no cell comes or goes | no memory made, under 0.05 ms | none (`packages/heapcount/tests/levels.test.velt`), 0.001 ms |
+| Memory over an hour of flight, 180 km | | 41 MB after ten minutes, 42 after fifty, for the whole program |
+
+- **The bodies are the largest part** of a world that is near: whoever wants less memory begins in `physics`, or gives far things no body.
+- **What a cell has comes with somebody near and goes with them,** tables and all: of 2,000 doors that were seen nothing stays but some
+  tables as large as they once had to be.
 
 ## 5. What stays: the book, and saved games
 
@@ -444,6 +450,8 @@ Games are saved with it, so these words stay what they are:
   cell or two, another seed is all of them. What has become of things stays by `keep`. There is no `put` for it yet: a thing that is
   dragged is dragged in a level that is opened whole. Held by a test: 240 changes by chance to four levels while somebody walks and half
   of the work is under way, each time the same as a level made anew.
+  Among 100,000 things and 5,000 lines on 4 x 4 km another line, or a clearing, is there after 65 to 75 ms and one picture, another seed
+  after 24 (`packages/levels/bench/live.velt`, medians of 20).
 - A file that can't be read (saved half) changes nothing, and `level.trouble` says why. A changed kind is code, and `velt dev`'s (E23).
 - **For the editor** (E23, step 5): while one drags, `level.put(id, json)` with all that the line says, in each picture; on letting go
   `LevelFile.set` and `write`, which leave all else to the letter, and the file is saved. Beside a text: `level.change(file, text)` at
