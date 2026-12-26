@@ -17,10 +17,12 @@ import { VALUES } from "./own";
 import { Memory } from "./memory";
 import { CastsShadow, Object3D, ObjectOptions } from "./object";
 import { Hit, pick, PickOptions } from "./pick";
+import { down, raised } from "./raised";
 import { Shared } from "./shared";
 import { Skin } from "./skin";
 import { Skins } from "./skins";
 import { Sky } from "./sky";
+import { Is, throwing, THROWS } from "./state";
 import { Throwers } from "./throwers";
 
 export { CastsShadow, Object3D, ObjectOptions } from "./object";
@@ -45,35 +47,7 @@ export function limitObjectsForTest(n: i64 | null): void {
 /** Where a place, a turn and a size are kept. */
 const PLACE: i64 = 12;
 
-/** What an object is (bits of `#state`). */
-const Is = {
-  Visible: 1 as i32,
-  /** Visible, and so is all above it. */
-  Shown: 2 as i32,
-  /** To be worked out again. */
-  Moved: 4 as i32,
-  /** Its matrix turns left into right. */
-  Mirrored: 8 as i32,
-  /** It has a light. */
-  Lit: 16 as i32,
-  /** It throws a shadow, if its material isn't seen through. */
-  Casts: 32 as i32,
-  /** Skins have it for a bone. */
-  Bone: 64 as i32,
-  /** Bones bend what is drawn with it. */
-  Bent: 128 as i32,
-  /** Lights see it, eyes don't. */
-  Unseen: 256 as i32,
-};
-
 let stamps: i64 = 0;
-
-/** The bits that say it. */
-const THROWS: i32 = Is.Casts | Is.Unseen;
-
-function throwing(shadow: CastsShadow): i32 {
-  return shadow === "only" ? THROWS : shadow === true ? Is.Casts : 0;
-}
 
 /**
  * Objects in tables of numbers. Their places are relative to their parents'; what that means in the world is
@@ -830,7 +804,9 @@ export class World {
     const next = this.version + 1;
     for (let s: i32 = 0; s < (this.#workedAt.length as i32); s++) {
       if (this.#workedAt[s] === next && this.#geometry[s] >= 0) {
-        this.sphereR[s] += this.#reachOf(s);
+        const m = this.#material[s];
+        this.sphereR[s] +=
+          this.#reaches[m] + down(this.batches.look[this.batch[s]], this.materialData, m);
         this.#cast(s);
       }
     }
@@ -877,7 +853,9 @@ export class World {
         this.sphereY[s] = middle.y as f32;
         this.sphereZ[s] = middle.z as f32;
         const shown = (this.#state[s] & Is.Shown) !== 0;
-        const more = this.#reachOf(s) as f64;
+        const m = this.#material[s];
+        const look = this.batches.look[this.batch[s]];
+        const more = (this.#reaches[m] + down(look, this.materialData, m)) as f64;
         this.sphereR[s] = (shown ? half.length() * 1.00001 + more : -Infinity) as f32;
         const over = (this.batches.look[this.batch[s]] & Look.Mirrored) !== 0;
         if (over !== this.skins.mirrored[this.#skin[s]]) {
@@ -1001,7 +979,11 @@ export class World {
     // Where bones bend it, its own place means nothing.
     const over = hangs ? this.skins.mirrored[this.#skin[s]] : (this.#state[s] & Is.Mirrored) !== 0;
     const mirrored = over ? Look.Mirrored : 0;
-    const worn = this.#raise(m, g);
+    const worn = raised(this.#looks[m], this.geometries.items[g], this.materialData, m);
+    if (worn !== this.#looks[m]) {
+      this.materialVersion += 1;
+      this.#reaching = true;
+    }
     const look = (hangs ? worn & ~GLASSES | Look.Bones : worn) | mirrored;
     const now = this.batches.use(g, look, m, this.images.setOf(m));
     if (this.batch[s] >= 0) {
@@ -1009,34 +991,6 @@ export class World {
     }
     this.batch[s] = now;
     this.#cast(s);
-  }
-
-  /** The look of material `m` on geometry `g`: with heights and on a divided one its corners go down. */
-  #raise(m: i32, g: i32): i64 {
-    const look = this.#looks[m];
-    if ((look & Look.Height) === 0) {
-      return look;
-    }
-    const geometry = g < 0 ? null : this.geometries.items[g];
-    if (!(geometry?.divided ?? false)) {
-      return look;
-    }
-    // Its image is read as coarse as the coarsest of its shapes: then two that meet, or two levels of one, go down alike.
-    const at = (m as i64) * MATERIAL + APART_AT;
-    const apart = (geometry?.apart ?? 0.0) as f32;
-    if (apart > this.materialData[at]) {
-      this.materialData[at] = apart;
-      this.materialVersion += 1;
-    }
-    this.#reaching = true;
-    return look & ~Look.Height | Look.Raised;
-  }
-
-  /** How far the corners of an object may be from where its shape has them. */
-  #reachOf(s: i32): f32 {
-    const m = this.#material[s];
-    const down = (this.batches.look[this.batch[s]] & Look.Raised) !== 0;
-    return this.#reaches[m] + (down ? this.materialData[(m as i64) * MATERIAL + DEEP_AT] : 0.0);
   }
 
   /** Notes that an object changed, and whether it throws a shadow now. */
@@ -1079,9 +1033,8 @@ export class World {
         if (
           b >= 0 &&
           (
-            // (Its corners may go deeper than before.)
-            (look[b] & Look.Raised) !== 0 ||
-            (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#raise(m, this.#geometry[s]) ||
+            // (Also one whose corners go down: they may go deeper than before.)
+            (look[b] & ~(Look.Mirrored | Look.Bones)) !== this.#looks[m] ||
             ((look[b] & Look.Maps) !== 0 && pages[b] !== this.images.setOf(m))
           )
         ) {
