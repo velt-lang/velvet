@@ -1,16 +1,20 @@
 // scene3d (internal): what is other for a fine model (velvet-fine) than for a plain geometry when it is drawn: which triangles, and
 // where its light is asked.
 
-import { Pipeline } from "velvet-gpu";
-import { Choosing, Choosings, FineTables, PIECE_BYTES, prepareChoosing, Wanted } from "./choosing";
+import { gpuGeneration, Pipeline } from "velvet-gpu";
+import { Choosing, FineTables, PIECE_BYTES, prepareChoosing, Wanted } from "./choosing";
 import { within } from "./color";
+import { hide, prepareFronts } from "./hiding";
 import { Glance, Levels, MOST_BYTES, Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
 import { FINE, Look, shaderIn } from "./material";
 import { Memory } from "./memory";
 import { casterLook } from "./own";
+import { Pipelines } from "./pipelines";
 import { RendererOptions } from "./renderer";
 import { Seen } from "./seen";
+import { ShadowMap } from "./shadows";
+import { View } from "./view";
 import { World } from "./world";
 
 /** As `FINE`, with it: the card chose the pieces, so a corner's number says which of the chosen it belongs to, and which it is there. */
@@ -23,6 +27,13 @@ export function drawnLook(world: World, b: i32, card: bool): i64 {
 }
 
 /** For how many pieces a pass has room on the card; 0: the processor chooses. */
+export function fineRules(options: RendererOptions): FineRules {
+  return { pieces: piecesFor(options), hides: options.fineHiding ?? false };
+}
+
+/** How a renderer draws fine models: `piecesFor` it, and whether it leaves out those that are hidden. */
+export type FineRules = { readonly pieces: i64; readonly hides: bool };
+
 export function piecesFor(options: RendererOptions): i64 {
   const bytes =
     (options.fineOnCard ?? true)
@@ -49,8 +60,11 @@ export function looksOf(world: World, card: bool): { looks: Set<i64>; casters: S
 }
 
 /** Has made beside the thread what the card chooses with, if one of `looks` needs it. */
-export function prepareFine(looks: Set<i64>): Promise<Pipeline>[] {
-  return [...looks].some((l) => (l & CHOSEN) !== 0) ? prepareChoosing() : [];
+export function prepareFine(looks: Set<i64>, hides: bool): Promise<Pipeline>[] {
+  if (![...looks].some((l) => (l & CHOSEN) !== 0)) {
+    return [];
+  }
+  return [...prepareChoosing(hides), ...(hides ? prepareFronts(looks) : [])];
 }
 
 /** Has the card choose, before the pass, for the `count` objects of batch `b` from `first` on in `seen`. */
@@ -68,6 +82,24 @@ export function cardChooses(
   chosen.run(objects, epoch, seen, first as i64, count as i64, reachOf(world, b), by);
 }
 
+/** `cardChooses`, of those that could be seen in the last picture: for what hides the others (hiding.velt). */
+export function cardChoosesFirst(
+  world: World,
+  b: i32,
+  chosen: Choosing,
+  memory: Memory,
+  seen: Seen,
+  first: i32,
+  count: i32,
+  by: Glance,
+): void {
+  const { objects, epoch } = memory;
+  chosen.runFirst(objects, epoch, seen, first as i64, count as i64, reachOf(world, b), by);
+}
+
+/** With fewer pieces than that, to find the hidden ones costs more than to draw them. (A guess: no card has said it yet.) */
+const WORTH_HIDING: i64 = 1000;
+
 /** What the card is to choose in the pass that is planned; the list stays, so that filling it again takes no memory. */
 const wanted: Wanted[] = [];
 
@@ -78,15 +110,18 @@ const wanted: Wanted[] = [];
 export function planFine(
   world: World,
   list: DrawList,
-  into: Choosings,
-  device: i32,
-  limit: i64,
+  by: View | ShadowMap,
+  memory: Memory,
+  surfaces: Pipelines,
+  rules: FineRules,
+  wait: bool,
 ): void {
+  const [into, limit, device] = [by.fine, rules.pieces, gpuGeneration()];
   into.begin();
   if (limit === 0) {
     return;
   }
-  let n: i64 = 0;
+  let [n, pieces]: [i64, i64] = [0, 0];
   for (let i: i64 = 0; i < list.solid * DRAW; i += DRAW) {
     const [b, count] = [list.draws[i], list.draws[i + 2] as i64];
     const geometry = world.geometries.items[world.batches.geometry[b]];
@@ -109,11 +144,15 @@ export function planFine(
     w.least = least;
     w.most = most;
     n += 1;
+    pieces += most;
   }
   into.share(wanted, n, limit);
   // (What is disposed goes, also if this list is never filled again.)
   for (let i: i64 = 0; i < n; i++) {
     wanted[i].tables = null;
+  }
+  if (rules.hides && pieces >= WORTH_HIDING && by instanceof View) {
+    hide(world, list, by, memory, surfaces, wait);
   }
 }
 

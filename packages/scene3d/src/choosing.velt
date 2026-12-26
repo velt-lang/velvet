@@ -1,13 +1,24 @@
 // scene3d (internal): `FineTables`, a fine model on the card, and `Choosing`, which has the card choose its pieces for one look at it.
 // What comes of it is a list of the chosen, an index buffer over them, and the numbers of one draw call.
 
-import { Bindings, Buffer, BufferUse, ComputePass, gpuGeneration, Pipeline } from "velvet-gpu";
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  ComputePass,
+  gpuGeneration,
+  Pipeline,
+  Resource,
+} from "velvet-gpu";
 import { Asked, asked, isShort, lacksMemory, passPlanned } from "./card_memory";
-import { Plane } from "velvet-math";
+import { Plane, Vec4 } from "velvet-math";
+import { Front } from "./hiding";
+import { CHOOSE_FIRST, CHOOSE_SEEN, FIRST_LEVEL, NEXT_LEVEL, TELL_FIRST } from "./hiding_shader";
 import { CHOOSE, JUDGE, PIECE, ROOM, TELL, TRIES, WRITE } from "./choosing_shader";
 import { Glance, Levels, MOST_BYTES } from "./levels";
 import { Bound, Seen } from "./seen";
 import { VERTEX } from "./store";
+import { View } from "./view";
 
 /** An index has 24 bits on every card, and 8 of them are the corner's. */
 export const MOST_CHOSEN: i64 = 65535;
@@ -25,7 +36,7 @@ const [JUDGE_AT, CHOOSE_AT]: [i64, i64] = [32, 44];
 export const PIECE_BYTES: i64 = ROOM * 12;
 const WRITTEN: i32 = BufferUse.Storage | BufferUse.Index | BufferUse.Read;
 /** Bytes of `Job` in the shader, and of a `Piece`, the largest thing that one of its lists is made of. */
-const JOB: i64 = 176;
+const JOB: i64 = 256;
 const LARGEST: f64 = 48.0;
 
 /** A buffer for these numbers. */
@@ -156,12 +167,16 @@ export class Choosing {
   /** What its draw calls bind in group 0. */
   readonly bound: Bound = new Bound();
   readonly tables: FineTables;
+  /** The same for the depth picture that hides some of them. */
+  readonly frontBound: Bound = new Bound();
   /** The last plan that had it (`Choosings`). */
   used: i64 = 0;
   readonly #job: Buffer;
   readonly #fine: Buffer;
   readonly #coarser: Buffer;
   readonly #numbers: f32[] = new Array<f32>(32).fill(0.0);
+  readonly #lens: f32[] = new Array<f32>(16).fill(0.0);
+  readonly #size: u32[] = [0, 0, 0, 0];
   readonly #counts: u32[] = new Array<u32>(12).fill(0);
   /** (Kept: to look them up by their texts takes memory.) */
   readonly #steps: Steps = steps();
@@ -173,11 +188,21 @@ export class Choosing {
   #write: Bindings[] = [];
   #boundTo: i64 = -1;
   #wrote: Buffer | null = null;
+  readonly #objects: i64;
+  /** What hides some of them in the pass that is planned. */
+  #front: Front | null = null;
+  #boundFront: Front | null = null;
+  /** A bit for each piece of each object: whether it could be seen. Made when something hides them first. */
+  #visible: Buffer | null = null;
+  #hiding: HidingSteps | null = null;
+  #first: Bindings[] = [];
+  #tellFirst: Bindings[] = [];
 
   /** For up to `objects` of a model, and `most` pieces of all of them. */
   constructor(tables: FineTables, objects: i64, most: i64) {
     const { Storage, Indirect, Uniform, Read } = BufferUse;
     this.tables = tables;
+    this.#objects = objects;
     const list = Math.max((most as f64) * 16.0, LARGEST) as i64;
     const judged = objects * (tables.groupCount + 1) * 4;
     const made = asked([
@@ -201,6 +226,7 @@ export class Choosing {
   /** Its part of the index buffer for the pass that is planned. `fresh`: it begins as fine as is asked, whatever the last pass took. */
   place(indices: Buffer, base: i64, room: i64, fresh: bool = false): void {
     this.#fresh = fresh;
+    this.#front = null;
     [this.#indices, this.#base, this.#room] = [indices, base, room];
   }
 
@@ -212,6 +238,56 @@ export class Choosing {
   /** Whether it has room for as many objects. */
   holds(objects: i64): bool {
     return this.#fine.size >= objects * (this.tables.groupCount + 1) * 4;
+  }
+
+  /** After `place`: `front` hides some of them from `view`. False: the card has no memory for it. */
+  hides(front: Front, view: View): bool {
+    if (this.#visible === null) {
+      try {
+        const bits = this.#objects * this.tables.pieceCount;
+        const size = ((bits + 31) / 32) * 4;
+        this.#visible = new Buffer(size, BufferUse.Storage, "scene3d/fine visible");
+      } catch (e) {
+        if (!lacksMemory(e)) {
+          throw e;
+        }
+        return false;
+      }
+    }
+    const d = this.#lens;
+    const { x, y, z, w } = view.toClip;
+    column(d, 0, x);
+    column(d, 4, y);
+    column(d, 8, z);
+    column(d, 12, w);
+    this.#job.writePart(d, 0, 16, 176);
+    this.#size[0] = front.width as u32;
+    this.#size[1] = front.height as u32;
+    this.#job.writeU32(this.#size, 240);
+    this.#front = front;
+    this.#hiding = this.#hiding ?? hidingSteps();
+    return true;
+  }
+
+  /** Before `run`, after `hides`: the choice of those that could be seen last time, for what hides the others. */
+  runFirst(
+    objects: Buffer,
+    epoch: i64,
+    seen: Seen,
+    first: i64,
+    count: i64,
+    reach: f64,
+    by: Glance,
+  ): void {
+    this.#ready(objects, epoch, seen, first, count, reach, by);
+    const { judge, write } = this.#steps;
+    const steps = this.#hiding!;
+    const pass = this.#begin();
+    over(pass, judge, this.#judge, count * this.tables.groupCount);
+    over(pass, steps.first, this.#first, count * this.tables.pieceCount);
+    pass.run(steps.tell, this.#tellFirst, 1);
+    pass.runIndirect(write, this.#write, this.calls);
+    pass.end();
   }
 
   /**
@@ -228,28 +304,10 @@ export class Choosing {
     by: Glance,
   ): void {
     const { tables } = this;
-    this.#send(first, count, reach, by);
-    this.count.writeU32(NOTHING);
-    const { judge, choose, tell, write } = this.#steps;
-    // Both only grow.
-    if (this.#boundTo !== epoch + seen.epoch || this.#wrote !== this.#indices) {
-      this.#unbind();
-      const [job, fine, list, count] = [this.#job, this.#fine, seen.buffer, this.count];
-      this.#judge.push(
-        judge.bind(0, [job, objects, list, tables.groups, fine, this.#coarser, count]),
-      );
-      this.#choose.push(
-        choose.bind(0, [job, objects, list, tables.pieces, fine, this.chosen, this.count]),
-      );
-      this.#tell.push(tell.bind(0, [job, this.count, this.calls, this.#coarser]));
-      this.#write.push(write.bind(0, [job, this.chosen, tables.triangles, this.indices]));
-      [this.#boundTo, this.#wrote] = [epoch + seen.epoch, this.#indices];
-    }
-    const pass = this.#pass ?? new ComputePass("scene3d/fine");
-    if (this.#pass !== null) {
-      pass.again("scene3d/fine");
-    }
-    this.#pass = pass;
+    this.#ready(objects, epoch, seen, first, count, reach, by);
+    const { judge, tell, write } = this.#steps;
+    const choose = this.#front === null ? this.#steps.choose : this.#hiding!.seen;
+    const pass = this.#begin();
     over(pass, judge, this.#judge, count * tables.groupCount);
     over(pass, choose, this.#choose, count * tables.pieceCount);
     pass.run(tell, this.#tell, 1);
@@ -260,6 +318,54 @@ export class Choosing {
     }
     pass.runIndirect(write, this.#write, this.calls);
     pass.end();
+  }
+
+  #begin(): ComputePass {
+    const pass = this.#pass ?? new ComputePass("scene3d/fine");
+    if (this.#pass !== null) {
+      pass.again("scene3d/fine");
+    }
+    this.#pass = pass;
+    return pass;
+  }
+
+  /** Sends what the steps are told, and binds what they read. */
+  #ready(
+    objects: Buffer,
+    epoch: i64,
+    seen: Seen,
+    first: i64,
+    count: i64,
+    reach: f64,
+    by: Glance,
+  ): void {
+    const { tables } = this;
+    const front = this.#front;
+    this.#send(first, count, reach, by);
+    this.count.writeU32(NOTHING);
+    // Both only grow.
+    const same = this.#boundTo === epoch + seen.epoch && this.#boundFront === front;
+    if (same && this.#wrote === this.#indices) {
+      return;
+    }
+    this.#unbind();
+    const { judge, choose, tell, write } = this.#steps;
+    const [job, fine, list, told] = [this.#job, this.#fine, seen.buffer, this.count];
+    this.#judge.push(judge.bind(0, [job, objects, list, tables.groups, fine, this.#coarser, told]));
+    const chosen: Resource[] = [job, objects, list, tables.pieces, fine, this.chosen, told];
+    if (front === null) {
+      this.#choose.push(choose.bind(0, chosen));
+    } else {
+      const steps = this.#hiding!;
+      const visible = this.#visible!;
+      this.#choose.push(steps.seen.bind(0, [...chosen, visible, front.farthest]));
+      this.#first.push(steps.first.bind(0, [...chosen, visible]));
+      this.#tellFirst.push(steps.tell.bind(0, [job, told, this.calls]));
+    }
+    this.#tell.push(tell.bind(0, [job, told, this.calls, this.#coarser]));
+    this.#write.push(write.bind(0, [job, this.chosen, tables.triangles, this.indices]));
+    [this.#boundTo, this.#wrote] = [epoch + seen.epoch, this.#indices];
+    this.#boundFront = front;
   }
 
   #send(first: i64, count: i64, reach: f64, by: Glance): void {
@@ -301,7 +407,14 @@ export class Choosing {
   }
 
   #unbind(): void {
-    for (const list of [this.#judge, this.#choose, this.#tell, this.#write]) {
+    for (const list of [
+      this.#judge,
+      this.#choose,
+      this.#tell,
+      this.#write,
+      this.#first,
+      this.#tellFirst,
+    ]) {
       for (const b of list) {
         b.dispose();
       }
@@ -312,6 +425,8 @@ export class Choosing {
   dispose(): void {
     this.#unbind();
     this.bound.dispose();
+    this.frontBound.dispose();
+    this.#visible?.dispose();
     for (const b of [this.chosen, this.calls, this.count, this.#job, this.#fine, this.#coarser]) {
       b.dispose();
     }
@@ -470,6 +585,13 @@ function steps(): Steps {
   };
 }
 
+type HidingSteps = { readonly first: Pipeline; readonly tell: Pipeline; readonly seen: Pipeline };
+
+function hidingSteps(): HidingSteps {
+  const made = (text: string) => Pipeline.compute(text, "main", "scene3d/fine hiding");
+  return { first: made(CHOOSE_FIRST), tell: made(TELL_FIRST), seen: made(CHOOSE_SEEN) };
+}
+
 const TEXTS: readonly [string, string][] = [
   [JUDGE, "judge"],
   [CHOOSE, "choose"],
@@ -478,8 +600,12 @@ const TEXTS: readonly [string, string][] = [
 ];
 
 /** Has the pipelines made beside the thread, so that the first picture isn't late. */
-export function prepareChoosing(): Promise<Pipeline>[] {
-  return TEXTS.map(([text, name]) => Pipeline.computeAsync(text, "main", `scene3d/fine ${name}`));
+export function prepareChoosing(hides: bool): Promise<Pipeline>[] {
+  const more = hides ? [CHOOSE_FIRST, TELL_FIRST, CHOOSE_SEEN, FIRST_LEVEL, NEXT_LEVEL] : [];
+  return [
+    ...TEXTS.map(([text, name]) => Pipeline.computeAsync(text, "main", `scene3d/fine ${name}`)),
+    ...more.map((text) => Pipeline.computeAsync(text, "main", "scene3d/fine hiding")),
+  ];
 }
 
 /** Workgroups for `n` things; and how they go into rows, as one way of a dispatch has `WIDE` at the most. */
@@ -501,6 +627,13 @@ function over(pass: ComputePass, p: Pipeline, b: Bindings[], n: i64): void {
   if (all > 0) {
     pass.run(p, b, inRow(all) as i32, rowsOf(all) as i32);
   }
+}
+
+function column(d: f32[], at: i64, v: Vec4): void {
+  d[at] = v.x as f32;
+  d[at + 1] = v.y as f32;
+  d[at + 2] = v.z as f32;
+  d[at + 3] = v.w as f32;
 }
 
 function plane(d: f32[], at: i64, p: Plane): void {

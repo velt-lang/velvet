@@ -1,0 +1,109 @@
+// scene3d (internal): which pieces of fine models are hidden, in WGSL. First those that could be seen in the last picture are drawn
+// into a depth picture of this one; then of all pieces those that lie behind it are left out. What stands in it is always there, and
+// as fine as in the picture: so which pieces were drawn first is a matter of speed, never of what is right.
+
+import { CHOOSE, ROOM, TYPES } from "./choosing_shader";
+
+/** The number of a piece of an object among all, as a bit: whether it could be seen when it was asked last. */
+const BITS = `
+@group(0) @binding(7) var<storage, read_write> visible: array<atomic<u32>>;
+`;
+
+/** `CHOOSE`, of those that could be seen. */
+export const CHOOSE_FIRST = CHOOSE.replace("@compute", `${BITS}@compute`).replace(
+  "// WAS",
+  `if ((atomicLoad(&visible[i >> 5u]) & (1u << (i & 31u))) == 0u) {
+    return;
+  }`,
+);
+
+/** After it: as many as there is room for are drawn. And the count is ready for the choice of the picture's. */
+export const TELL_FIRST = `${TYPES}
+@group(0) @binding(1) var<storage, read_write> count: Count;
+@group(0) @binding(2) var<storage, read_write> calls: array<u32, 14>;
+@compute @workgroup_size(1) fn main() {
+  let n = min(count.chosen, job.room);
+  calls = array<u32, 14>(n, 1u, 1u, n * ${ROOM * 3}u, 1u, job.base * ${ROOM * 3}u, 0u, 0u, 0u, 1u, 1u, 0u, 1u, 1u);
+  count = Count(0u, 0u, 0u, 0u);
+}`;
+
+/**
+ * `CHOOSE`, without what lies behind `farthest`: how far away the farthest is in each 2 by 2 pixels, then in 4 by 4 and so on (1 is
+ * near and 0 far). A pixel more on each side is looked at, as the picture may have samples beside the middle of a pixel.
+ */
+export const CHOOSE_SEEN = CHOOSE.replace("@compute", `${BITS}
+@group(0) @binding(8) var<storage, read> farthest: array<f32>;
+fn hidden(center: vec3f, radius: f32) -> bool {
+  var low = vec2f(1e9);
+  var high = vec2f(-1e9);
+  var near = 0.0;
+  for (var j = 0u; j < 8u; j++) {
+    let side = vec3f(vec3u(j, j >> 1u, j >> 2u) & vec3u(1u)) * 2.0 - 1.0;
+    let p = job.to_clip * vec4f(center + side * radius, 1.0);
+    if (p.w <= 1e-6) {
+      return false;
+    }
+    let q = p.xyz / p.w;
+    low = min(low, q.xy);
+    high = max(high, q.xy);
+    near = max(near, q.z);
+  }
+  let size = vec2f(job.size.xy);
+  let end = vec2i(job.size.xy) - 1;
+  let a = vec2u(clamp(vec2i(floor(vec2f(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size)) - 1, vec2i(0), end));
+  let b = vec2u(clamp(vec2i(floor(vec2f(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size)) + 1, vec2i(0), end));
+  // The finest level in which it lies in 2 by 2 at the most; where that begins, and how wide it is.
+  var level = 1u;
+  var first = 0u;
+  var wide = (job.size.x + 1u) >> 1u;
+  var tall = (job.size.y + 1u) >> 1u;
+  while (any((b >> vec2u(level)) - (a >> vec2u(level)) > vec2u(1u))) {
+    first += wide * tall;
+    wide = (wide + 1u) >> 1u;
+    tall = (tall + 1u) >> 1u;
+    level += 1u;
+  }
+  let c = a >> vec2u(level);
+  let d = b >> vec2u(level);
+  let far = min(
+    min(farthest[first + c.y * wide + c.x], farthest[first + c.y * wide + d.x]),
+    min(farthest[first + d.y * wide + c.x], farthest[first + d.y * wide + d.x]));
+  return near < far;
+}
+@compute`).replace("// HIDDEN", `if (hidden(center.xyz, radius)) {
+    atomicAnd(&visible[i >> 5u], ~(1u << (i & 31u)));
+    return;
+  }
+  atomicOr(&visible[i >> 5u], 1u << (i & 31u));`);
+
+/** Numbers of `Level` below. */
+export const LEVEL: i64 = 8;
+
+/** `farthest`'s first level out of the depth picture. */
+export const FIRST_LEVEL = `
+struct Level { from_at: u32, from_wide: u32, from_tall: u32, to_at: u32, wide: u32, tall: u32, spare_a: u32, spare_b: u32 }
+@group(0) @binding(0) var<uniform> level: Level;
+@group(0) @binding(1) var<storage, read_write> farthest: array<f32>;
+@group(0) @binding(2) var depth: texture_depth_2d;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= level.wide || g.y >= level.tall) {
+    return;
+  }
+  let end = vec2u(level.from_wide, level.from_tall) - 1u;
+  let a = g.xy * 2u;
+  let b = min(a + 1u, end);
+  farthest[level.to_at + g.y * level.wide + g.x] = min(
+    min(textureLoad(depth, a, 0), textureLoad(depth, vec2u(b.x, a.y), 0)),
+    min(textureLoad(depth, vec2u(a.x, b.y), 0), textureLoad(depth, b, 0)));
+}`;
+
+/** Each other one out of the one before. */
+export const NEXT_LEVEL = FIRST_LEVEL.replace(
+  "@group(0) @binding(2) var depth: texture_depth_2d;",
+  `
+fn before(x: u32, y: u32) -> f32 { return farthest[level.from_at + y * level.from_wide + x]; }`,
+)
+  .replace("textureLoad(depth, a, 0)", "before(a.x, a.y)")
+  .replace("textureLoad(depth, vec2u(b.x, a.y), 0)", "before(b.x, a.y)")
+  .replace("textureLoad(depth, vec2u(a.x, b.y), 0)", "before(a.x, b.y)")
+  .replace("textureLoad(depth, b, 0)", "before(b.x, b.y)");

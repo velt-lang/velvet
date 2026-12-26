@@ -1,0 +1,307 @@
+// scene3d (internal): `hide`, the depth picture before a picture with fine models, and what the card needs of it to leave out the pieces
+// that are hidden. In it stand the pieces that could be seen in the last picture, and plain things with few triangles, as walls have.
+
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  Compare,
+  ComputePass,
+  Cull,
+  Format,
+  gpuGeneration,
+  Pass,
+  Pipeline,
+  PipelineOptions,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { lacksMemory } from "./card_memory";
+import { Choosing } from "./choosing";
+import { asChosen, cardChoosesFirst, CHOSEN } from "./fine";
+import { FIRST_LEVEL, LEVEL, NEXT_LEVEL } from "./hiding_shader";
+import { Kept } from "./kept";
+import { DRAW, DrawList } from "./list";
+import { FINE, Look, shaderIn, used } from "./material";
+import { Memory } from "./memory";
+import { casterLook, shaderAt } from "./own";
+import { Pipelines, Recipe } from "./pipelines";
+import { casterShader, ownGroupOf } from "./shader";
+import { NO_PART, runSteps, Step } from "./steps";
+import { View } from "./view";
+import { World } from "./world";
+
+/** Plain geometry with more triangles than that hides nothing here: drawing it twice costs more than it may save. */
+const MOST_TRIANGLES: i64 = 500;
+
+/** For pictures of one size: how far away things are, and in ever larger squares of pixels the farthest of it. */
+export class Front {
+  readonly width: i32;
+  readonly height: i32;
+  readonly depth: Texture;
+  readonly farthest: Buffer;
+  readonly #levels: Buffer[] = [];
+  /** (Kept: to look them up by their texts takes memory.) */
+  readonly #steps: { first: Pipeline; next: Pipeline } = levelSteps();
+  readonly #first: Bindings[] = [];
+  readonly #next: Bindings[][] = [];
+  /** Workgroups in a row, and rows, of each level. */
+  readonly #groups: i32[] = [];
+  #pass: ComputePass | null = null;
+
+  constructor(width: i32, height: i32) {
+    [this.width, this.height] = [width, height];
+    const numbers: u32[][] = [];
+    let [at, wide, tall]: [i64, i64, i64] = [0, width as i64, height as i64];
+    let from: i64 = 0;
+    while (numbers.length === 0 || wide > 1 || tall > 1) {
+      const [w, t] = [(wide + 1) / 2, (tall + 1) / 2];
+      numbers.push([from, wide, tall, at, w, t, 0, 0].map((n) => n as u32));
+      this.#groups.push(((w + 7) / 8) as i32, ((t + 7) / 8) as i32);
+      from = at;
+      at += w * t;
+      [wide, tall] = [w, t];
+    }
+    this.farthest = new Buffer(at * 4, BufferUse.Storage, "scene3d/fine farthest");
+    const use = TextureUse.Target | TextureUse.Sampled;
+    this.depth = Texture.create(width, height, Format.Depth32f, use);
+    const { first, next } = this.#steps;
+    for (const n of numbers) {
+      const level = new Buffer(LEVEL * 4, BufferUse.Uniform, "scene3d/fine level");
+      level.writeU32(n);
+      if (this.#levels.length === 0) {
+        this.#first.push(first.bind(0, [level, this.farthest, this.depth]));
+      } else {
+        this.#next.push([next.bind(0, [level, this.farthest])]);
+      }
+      this.#levels.push(level);
+    }
+  }
+
+  /** Records what makes `farthest` out of `depth`. */
+  gather(): void {
+    const { first, next } = this.#steps;
+    const pass = this.#pass ?? new ComputePass("scene3d/fine farthest");
+    if (this.#pass !== null) {
+      pass.again("scene3d/fine farthest");
+    }
+    this.#pass = pass;
+    pass.run(first, this.#first, this.#groups[0], this.#groups[1]);
+    for (let i: i64 = 0; i < (this.#next.length as i64); i++) {
+      pass.run(next, this.#next[i], this.#groups[i * 2 + 2], this.#groups[i * 2 + 3]);
+    }
+    pass.end();
+  }
+
+  dispose(): void {
+    for (const b of this.#first) {
+      b.dispose();
+    }
+    for (const list of this.#next) {
+      for (const b of list) {
+        b.dispose();
+      }
+    }
+    for (const b of this.#levels) {
+      b.dispose();
+    }
+    this.farthest.dispose();
+    this.depth.dispose();
+  }
+}
+
+function levelSteps(): { first: Pipeline; next: Pipeline } {
+  const [first, next] = [FIRST_LEVEL, NEXT_LEVEL].map(
+    (text) => Pipeline.compute(text, "main", "scene3d/fine farthest"),
+  );
+  return { first, next };
+}
+
+/** What draws into the depth picture: what draws shadows, but for the sides that the picture doesn't show. */
+function frontOf(look: i64): Recipe {
+  const holes = (look & Look.Holes) !== 0;
+  const mirrored = (look & Look.Mirrored) !== 0;
+  const options: PipelineOptions = {
+    format: Format.None,
+    fragment: holes ? "fs" : undefined,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: true,
+    cull: (look & Look.BothSides) !== 0 ? Cull.None : mirrored ? Cull.Front : Cull.Back,
+    name: "scene3d/front",
+  };
+  return { shader: asChosen(look, casterShader(used(look & ~SIDES))), options };
+}
+
+const SIDES: i64 = Look.BothSides | Look.Mirrored;
+
+/** What draws batches with this look into it; -1: they hide nothing. `chosen`: the card chooses their pieces. */
+function kindOf(look: i64, chosen: bool): i64 {
+  const cast = casterLook(look);
+  // (Plain ones with a shader of their own or holes: rather not, they cost more.)
+  return !chosen && cast !== 0 ? -1 : cast | (look & SIDES) | (chosen ? CHOSEN : 0);
+}
+
+/** Has made beside the thread what draws things with these `looks` into the depth picture. */
+export function prepareFronts(looks: Set<i64>): Promise<Pipeline>[] {
+  const kinds = new Set<i64>();
+  for (const l of looks) {
+    const kind = (l & Look.Blend) !== 0 ? -1 : kindOf(l & (FINE - 1), (l & CHOSEN) !== 0);
+    if (kind >= 0) {
+      kinds.add(kind);
+    }
+  }
+  return [...kinds].map(frontOf).map((r) => Pipeline.renderAsync(r.shader, r.options));
+}
+
+/** What all cameras share, for one device. */
+class Fronts {
+  readonly device: i32 = gpuGeneration();
+  readonly pipelines: Pipelines = new Pipelines(frontOf);
+  readonly sizes: Kept<Front> = new Kept<Front>((f) => f.dispose());
+}
+
+let fronts: Fronts | null = null;
+/** The draw calls into the depth picture, and the pass; they stay, so that a picture takes no memory. (Exported for tests.) */
+export const steps: Step[] = [];
+let drawing: Pass | null = null;
+
+function frontsNow(): Fronts {
+  const have = fronts;
+  if (have !== null && have.device === gpuGeneration()) {
+    return have;
+  }
+  have?.sizes.dispose();
+  const made = new Fronts();
+  fronts = made;
+  return made;
+}
+
+/** For this size; null when the card has no memory for it. */
+function frontFor(all: Fronts, width: i32, height: i32): Front | null {
+  const { sizes } = all;
+  for (let i: i64 = 0; i < sizes.length; i++) {
+    if (sizes.at(i).width === width && sizes.at(i).height === height) {
+      return sizes.use(i);
+    }
+  }
+  try {
+    return sizes.add(new Front(width, height));
+  } catch (e) {
+    if (!lacksMemory(e)) {
+      throw e;
+    }
+    return null;
+  }
+}
+
+/**
+ * Draws the depth picture of what `view` sees and says to all its choices that they leave out what is hidden behind it. `wait`:
+ * a shader that isn't ready is waited for; else what it draws hides nothing yet.
+ */
+export function hide(
+  world: World,
+  list: DrawList,
+  view: View,
+  memory: Memory,
+  surfaces: Pipelines,
+  wait: bool,
+): void {
+  const all = frontsNow();
+  const front = frontFor(all, view.width, view.height);
+  if (front === null) {
+    return;
+  }
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < list.solid * DRAW; i += DRAW) {
+    const [b, first, count] = [list.draws[i], list.draws[i + 1], list.draws[i + 2]];
+    const geometry = world.geometries.items[world.batches.geometry[b]];
+    const chosen = view.fine.at(b);
+    const plain = chosen === null;
+    if (
+      geometry === null ||
+      (plain && (geometry.levels !== null || geometry.triangles > MOST_TRIANGLES))
+    ) {
+      continue;
+    }
+    const look = world.batches.look[b];
+    const cast = casterLook(look);
+    const kind = kindOf(look, !plain);
+    // (Nor what the picture itself hasn't yet.)
+    if (kind < 0 || (plain && !wait && !surfaces.has(look))) {
+      continue;
+    }
+    const pipeline = all.pipelines.get(kind, wait);
+    if (pipeline === null) {
+      continue;
+    }
+    if (chosen !== null && !chosen.hides(front, view)) {
+      continue;
+    }
+    n = into(n, world, b, first, count, view, memory, chosen, pipeline, cast);
+    if (chosen !== null) {
+      cardChoosesFirst(world, b, chosen, memory, view.seen, first, count, view.glance);
+    }
+  }
+  const { depth } = front;
+  const pass = drawing ?? new Pass({ name: "scene3d/front", depth, clearDepth: 0.0 });
+  if (drawing !== null) {
+    pass.again({ name: "scene3d/front", depth, clearDepth: 0.0 });
+  }
+  drawing = pass;
+  runSteps(pass, steps, 0, n);
+  pass.end();
+  front.gather();
+}
+
+/** Makes `steps[n]` the draw call of batch `b`, and gives how many there are then. */
+function into(
+  n: i64,
+  world: World,
+  b: i32,
+  first: i32,
+  count: i32,
+  view: View,
+  memory: Memory,
+  chosen: Choosing | null,
+  pipeline: Pipeline,
+  cast: i64,
+): i64 {
+  const geometry = world.geometries.items[world.batches.geometry[b]]!;
+  const spot = chosen === null ? geometry.spot(gpuGeneration()) : null;
+  const m = world.batches.images[b];
+  const material = m < 0 ? null : world.materials.items[m];
+  const shader = shaderAt(shaderIn(cast));
+  const ownGroup = ownGroupOf(cast);
+  const [holes, bent] = [(cast & Look.Holes) !== 0, (cast & Look.Bones) !== 0];
+  const frame = view.front(pipeline, memory, holes, bent, chosen);
+  const corners = chosen?.tables.corners(pipeline) ?? spot!.page.bindings(pipeline, bent);
+  const images =
+    material === null || (cast & Look.Maps) === 0 ? null : memory.images(material, pipeline, true);
+  const own =
+    shader === null
+      ? null
+      : memory.own((cast & Look.Own) !== 0 ? material : null, shader, ownGroup, pipeline);
+  const page = spot?.page ?? null;
+  if (n === (steps.length as i64)) {
+    steps.push({
+      ...{ pipeline, frame, page, chosen, corners, images, own, ownGroup },
+      ...NO_PART,
+    });
+  }
+  const s = steps[n];
+  s.pipeline = pipeline;
+  s.frame = frame;
+  s.page = page;
+  s.chosen = chosen;
+  s.corners = corners;
+  s.images = images;
+  s.own = own;
+  s.ownGroup = ownGroup;
+  s.indices = (spot?.indices ?? 0) as i32;
+  s.index = (spot?.index ?? 0) as i32;
+  s.corner = (spot?.corner ?? 0) as i32;
+  s.first = first;
+  s.count = count;
+  return n + 1;
+}
