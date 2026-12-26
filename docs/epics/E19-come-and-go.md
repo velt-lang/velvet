@@ -57,12 +57,8 @@ seams is 0.70 m from where it gets to on one tile, a capsule that slides ends 7.
 
 1. **Tiles without seams** (built: `HeightFieldOptions.beyond`). A height field is told how the ground goes on beyond its rim: one row more on each side, from the level's ground or the neighbour's heights, which is not solid and only says which edges are real. So each
    tile is made by itself, the same whoever comes first, and a true cliff at a rim stays one. Without that row all is as it was. To make a tile takes no longer.
-<<<<<<< HEAD
-2. **What waits** (built: `World.hold`, `release` and `heldBy`; `held.velt`). Two cases, kept apart:
-=======
    Whoever lays ground in tiles has to give it, or it is caught as before: so far only the bench does. Meshes side by side have the same fault still; nobody lays ground with them.
-2. **What waits.** Two cases, kept apart:
->>>>>>> physics/ground-without-seams
+2. **What waits** (built: `World.hold`, `release` and `heldBy`; `held.velt`). Two cases, kept apart:
    - What the *level* put there goes with its cell, and the level's book keeps where it was. It is gone, not held.
    - What the *game* put there, or somebody carried there, is held where it is, before its ground goes, and let go when the ground is back. `World.overlap` with a box as large as the cell says what is there,
      also what flies over it.
