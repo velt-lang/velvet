@@ -1,6 +1,6 @@
 # E25: live editing in the code editor
 
-**Status:** a plan. Nothing is built; only Velt's reload has been measured. Decided: live editing moves from the gallery into the
+**Status:** a plan. Nothing is built; Velt's reload and the way of a value and a picture between two programs have been measured. Decided: live editing moves from the gallery into the
 code editor, as extensions.
 
 **In eight lines.**
@@ -56,6 +56,39 @@ editor's GPU. Best, median, 95 %, and in how many of the moves it was the next p
 - **Good enough:** (2) within the next picture in 95 % of the moves, (3) within two: 33 ms at 60 pictures a second.
 - **If B fails** at the full size: half the size while one drags, the full picture when one lets go. If that fails too: A, and C
   as a question.
+
+### What came out
+
+An Apple M4, release build (Cranelift), 300 moves, each way twice; both runs are given. In ms from the edit. A browser and a system
+service took between two and three cores right before it, so a quiet machine may do better. "At once": the app draws when a value comes. "In step": it
+draws at a beat of 60 a second, as a window does, so a value waits for up to 16.7 ms first.
+
+| | Way | Best | Median | 95 % | Within 16.7 ms | Within 33.3 ms |
+|---|---|---|---|---|---|---|
+| (2) drawn in the app, at once | values only | 3.2, 3.2 | 7.5, 7.6 | 9.2, 8.1 | 100, 100 % | 100, 100 % |
+| | half size | 2.4, 3.4 | 9.3, 9.1 | 10.9, 10.4 | 100, 100 % | 100, 100 % |
+| | whole size | 13.0, 12.3 | 28.5, 27.4 | 39.3, 37.2 | 0, 1 % | 70, 75 % |
+| (2) drawn in the app, in step | values only | 3.4, 4.6 | 16.2, 16.8 | 22.1, 22.9 | 55, 49 % | 100, 100 % |
+| | half size | 2.1, 2.2 | 17.0, 16.9 | 23.9, 24.0 | 46, 47 % | 100, 100 % |
+| | whole size | 7.2, 16.1 | 34.4, 34.3 | 49.4, 49.8 | 2, 1 % | 45, 44 % |
+| (3) on the editor's GPU, at once | half size | 8.3, 8.3 | 11.9, 11.8 | 13.7, 13.2 | 99, 100 % | 100, 100 % |
+| | whole size | 25.1, 24.3 | 35.5, 34.2 | 46.0, 44.3 | 0, 0 % | 42, 46 % |
+| (3) on the editor's GPU, in step | half size | 9.3, 8.5 | 19.6, 19.5 | 26.6, 26.9 | 29, 29 % | 100, 100 % |
+| | whole size | 22.8, 21.8 | 41.1, 41.8 | 55.8, 56.6 | 0, 0 % | 23, 22 % |
+
+(1), the message there and an answer back, takes 0.1 to 0.2 ms where only values are sent at once. A big picture on the same connection holds it up:
+5 to 8 ms in the median, 19 ms at 95 %.
+
+- **A, values only, is good enough.** The work takes 8 to 9 ms in 95 % of the moves. In step it is 22 to 23 ms from the edit, because of the wait for the
+  beat: so 16.7 ms counted from the edit isn't reached there, and can't be by any way.
+- **B at half the size is good enough:** always within 33.3 ms. **B at the whole size is not:** less than half of the moves, and in step the app draws
+  only 144 pictures for 300 moves.
+- So: half the size while one drags, the whole picture when one lets go. C isn't needed for this.
+
+What the figures don't say: (3) ends when the picture is on the editor's GPU. Until it is seen, the editor's own next picture is still to come, up to
+16.7 ms more. The app draws off the screen in all of them. Half is 1200 × 900 pixels, whole 2400 × 1800. Not measured yet: a picture made
+smaller by the app's card, the editor busy with the colours of a large file, Windows and Linux. That is to be done before the tab (step 4 below); the
+panel (step 2) needs only A.
 
 ## How a value in the text finds its place in the running app
 
