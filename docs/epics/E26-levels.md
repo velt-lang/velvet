@@ -551,6 +551,9 @@ step is a pull request.
   to rest there; on the one it still crept after a minute); and places in the file are rounded to 0.1 mm. Without both the old goldens
   pass. Bridge, raft and crumbs stay code until both sides of them are lines.
 - **Read once, made often:** `readLevel` gives a plan whose `open(game, { ground })` makes the level at once; `openLevel` is both in one.
+  The plan knows how many things of a kind it has, also those that are sown, before the first is made: `world.reserve(plan.count("stone"))`
+  makes the physics' room at once. With that, and eight shapes for all stones in place of one each, 4,395 stones take 2,055 bytes each, not
+  3,314, and are laid in 12.9 ms, not 34.9 (Linux, release by Cranelift, medians). A world of cells has no such number: the game says one.
 - **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet-plants` are the
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
