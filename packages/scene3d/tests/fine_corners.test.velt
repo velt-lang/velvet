@@ -1,7 +1,9 @@
 // scene3d: fine models under ambient occlusion and in mirrors, where one camera has several passes or a batch several draw calls.
 
 import { describe, expect, it } from "velt/test";
+import { prepare } from "velvet-fine";
 import { Picture } from "velvet-golden";
+import { loseGpuForTest, pipelinesWaitedFor, reopenGpu } from "velvet-gpu";
 import {
   AmbientOcclusion,
   Camera,
@@ -16,7 +18,7 @@ import {
   Vec3,
   World,
 } from "../src/lib";
-import { Canvas } from "./canvas";
+import { Canvas, pixel } from "./canvas";
 import { Dented, dented } from "./dented";
 
 const HERE = vec3(0.0, 0.0, 0.0);
@@ -124,6 +126,21 @@ describe("a fine model with ambient occlusion", () => {
     // And only a part of it is drawn, once, in the picture.
     expect(canvas.renderer.stats.triangles < fine.triangles).toBe(true);
   });
+
+  it("is ready after `prepare`", async () => {
+    const { fine } = await ring();
+    // (With holes, or the shaders of its depths would be the ground's.)
+    const world = scene(fine);
+    world.add({ geometry: fine, material: new Material({ roughness: 0.32, alphaTest: 0.5 }) });
+    const camera = from(vec3(0.0, 1.5, 3.0), new AmbientOcclusion());
+    loseGpuForTest();
+    reopenGpu();
+    const canvas = new Canvas(64);
+    await canvas.renderer.prepare(world, camera);
+    const before = pipelinesWaitedFor();
+    canvas.draw(world, camera);
+    expect(pipelinesWaitedFor()).toBe(before);
+  });
 });
 
 it("shows a fine model in a mirror, one that goes through it too, whoever chooses", async () => {
@@ -139,5 +156,53 @@ it("shows a fine model in a mirror, one that goes through it too, whoever choose
     expect(apart(a, b, 8.0)).toBe(0);
     const want = card.picture(scene(plain, new Mirror()), camera);
     expect(apart(want, a, 24.0) <= 120).toBe(true);
+  }
+});
+
+it("is as fine in a mirror as the renderer is told", async () => {
+  const { fine } = await ring();
+  const canvas = new Canvas(200, 200, 4, PROCESSOR);
+  const [world, camera] = [scene(fine, new Mirror()), from(vec3(0.0, 1.2, 4.0))];
+  const inIt = (error: f64): i64 => {
+    canvas.renderer.fineError = error;
+    // (Else the mirror is as it was.)
+    camera.position = vec3(0.0, 1.2, 4.0 + error * 0.001);
+    canvas.draw(world, camera);
+    return canvas.renderer.stats.mirrors.triangles;
+  };
+  const [one, eight] = [inIt(1.0), inIt(8.0)];
+  expect(eight > 0 && eight * 2 < one).toBe(true);
+});
+
+it("may wear a mirror itself", async () => {
+  // Two shapes of one plane, so that both have the same shader and the same mirror, and are two draw calls.
+  const slab = async (n: i64): Promise<Geometry> => {
+    const { positions, indices } = Geometry.plane(2.0, 2.0, n, n);
+    return Geometry.fine(await prepare({ positions: positions.slice(), indices: indices.slice() }));
+  };
+  const world = new World();
+  world.sky = new Sky({ sun: TO_SUN });
+  const material = new Material({ roughness: 0.1, metalness: 1.0, mirror: new Mirror() });
+  for (const [i, geometry] of [await slab(24), await slab(30)].entries()) {
+    world.add({ geometry, material, position: vec3((i as f64) * 2.4 - 1.2, 0.0, 0.0) });
+  }
+  const red = new Material({ color: rgb(0xff2010), unlit: true });
+  world.add({
+    geometry: Geometry.box(0.5, 0.5, 0.5),
+    material: red,
+    position: vec3(0.6, 0.2, 1.2),
+  });
+  for (const how of [undefined, new AmbientOcclusion()]) {
+    const camera = new Camera({
+      position: vec3(-0.5, 1.0, 4.0),
+      lookAt: HERE,
+      ambientOcclusion: how,
+    });
+    const a = new Canvas(160).picture(world, camera);
+    const b = new Canvas(160, 160, 4, PROCESSOR).picture(world, camera);
+    expect(apart(a, b, 4.0)).toBe(0);
+    // Both slabs are there, and the box is in one of them.
+    const at = (x: i64, y: i64): string => pixel(a, x, y);
+    expect(at(40, 80) !== at(2, 2) && at(110, 80) !== at(2, 2)).toBe(true);
   }
 });
