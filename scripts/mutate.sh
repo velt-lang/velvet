@@ -7,6 +7,7 @@
 # with "@mac ", "@linux " or "@win " (code of all that only this one's tests reach). Tests that
 # fail with nothing changed prove nothing either: they are listed first (KNOWN). A package none of whose
 # tests pass is refused, and a break that leaves a program running is bad (LEFT), also when it is noticed.
+# A copy is gone as soon as its break is judged: one is 100 to 200 MB, and there are hundreds. $KEEP=1 keeps all, and says where.
 # $JOBS (3) at once; $LIMIT gives each run another time than 60 s unchanged and 90 s with a break.
 # The test file (<package>/tests/<file>.velt, where it exists) is the one that notices the break. Then a program with
 # it alone is tried first, which in a package with one large program takes a fifth of the time. It counts only if it
@@ -14,7 +15,7 @@
 # Where they notice a break without it, the line to put into mutations.txt instead is printed (LINE).
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+export ROOT=$PWD WORK; WORK=$(mktemp -d); trap 'if [ -n "${KEEP:-}" ]; then echo "KEPT  $WORK"; else rm -rf "$WORK"; fi' EXIT
 # A log of `velt test` with its files named from the repo's folder on, and with /, as they are in every copy; also those that
 # didn't build and of which it says nothing (silent.pl).
 short() { perl "$ROOT/scripts/silent.pl" "$1" | perl -pe 's{^(running|FAILED) (?:/|[A-Za-z]:).*[/\\]((?:packages|apps)[/\\]\S+\.velt)}{my ($w, $f) = ($1, $2); $f =~ tr|\\|/|; "$w $f"}e'; }
@@ -31,6 +32,12 @@ failed() { fails "$1" | sort -u; }
 field() { perl -ne 'print "$1\n" if m{ \| *((?:packages|apps)/[^/| ]+/tests/[^| ]+\.velt)$} && -f "$ENV{ROOT}/$1"'; }
 # A copy of the repo in $1, without what was built.
 copy() { mkdir -p "$1"; tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$1" -xf -; ln -s "$ROOT/third_party" "$1/third_party"; }
+# Takes copy $1 away, by its name in our own folder, unless all are kept.
+drop() {
+  [ -n "${KEEP:-}" ] && return
+  case $1 in '' | */* | .*) return ;; esac
+  cd "$ROOT" && rm -rf "${WORK:?}/$1"
+}
 # Runs test file $2 alone, in copy $1, with its log in $3. One that isn't a program of its own gets one.
 alone() {
   local f=${2##*/tests/}
@@ -45,6 +52,7 @@ unbroken() {
   local p; p=$(passes "$1"); copy "$p.copy"; alone "$p.copy" "$1" "$p.log"
   if grep -q '^test result: ok' "$p.log" && grep -q '^ok ' "$p.log" && [ -z "$(failed "$p.log")" ]; then touch "$p"
   else echo "ALONE $1 doesn't pass by itself with nothing changed: for its breaks all tests run" >&2; fi
+  p=$p.copy; drop "${p##*/}"
 }
 # What log $1 says of a break; $2 has what failed before it, $3 what wasn't built.
 verdict() {
@@ -123,7 +131,7 @@ stray() {
     echo "LEFT  $pid, $command: it left its group, so nobody ended it"; kill -KILL "$pid"; touch "$WORK/bad"
   done < <(grep -F "/${WORK##*/}/" <<< "$all")
 }
-export -f one failed fails short field copy alone passes unbroken verdict noticer
+export -f one drop failed fails short field copy alone passes unbroken verdict noticer
 [ $# = 0 ] && set -- packages/* apps/*
 case "$(uname -s)" in
   Darwin) os=darwin others='linux|win' ;;
@@ -156,6 +164,6 @@ for d in "$@"; do
     [ -e "$(passes "$test").log" ] || printf '%s\0' "$test"
   done | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || unbroken "$1"' _
   sed "s#^#$name|${d%/}|#" "$WORK/$name.lines"
-done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || one "$1"' _
+done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || { one "$1"; drop "${1%%|*}"; }' _
 stray
 [ ! -e "$WORK/bad" ]

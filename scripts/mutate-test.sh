@@ -2,9 +2,10 @@
 # scripts/mutate-test.sh: what mutate.sh says of a break, on a package made for it with a line for each case.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d); copies=$(mktemp -d); trap 'rm -rf "$work" "$copies"' EXIT
 real=$(command -v velt); export real
 t=packages/tiny; mkdir -p "$work/$t/src" "$work/$t/tests" "$work/third_party" "$work/bin"
+export TMPDIR=$copies counts=$work/counts
 cp -R scripts "$work/scripts"
 cat > "$work/velt.workspace.velt" << 'END'
 import type { Workspace } from "velt/package";
@@ -110,6 +111,7 @@ END
 # A compiler that is ended before it has said anything, for the line that says so.
 cat > "$work/bin/velt" << 'END'
 #!/usr/bin/env bash
+ls -d "$TMPDIR"/*/*/velt.workspace.velt 2> /dev/null | wc -l >> "$counts"
 if grep -rqs '// killed' --include=lib.velt "$PWD"; then printf 'running x.test.velt\nFAILED x.test.velt (build failed)\n\ntest result: FAILED. 0 passed; 1 failed\n'; exit 1; fi
 exec "$real" "$@"
 END
@@ -132,6 +134,13 @@ says "a break that doesn't build is never noticed" "STALE tiny: \"a + \" -> \"\"
 says "what no test notices is missed" "MISSED tiny: \"return 7;\" -> \"return 8;\""
 says "a run without a result is said to be one" "NONE  tiny: \"return 7;\" -> \"return 70; // killed\": its run ended without a result, twice; it says nothing about the break"
 says "a text that is gone" "STALE tiny: no \"return 9;\" in $l"
+# (Seen by the compiler above, each time it was called.)
+most=$(sort -n "$counts" | tail -1)
+if [ "$most" -ge 1 ] && [ "$most" -le 3 ]; then echo "ok   no more copies than breaks at once"; else echo "FAIL there were $most copies at a time, for 3 breaks at once"; bad=1; fi
+if [ -z "$(ls -A "$TMPDIR")" ]; then echo "ok   and none afterwards"; else echo "FAIL something is left in $TMPDIR"; bad=1; fi
+printf '%s\n' "$l | a + b | a - b | $t/tests/sums.velt" > "$work/$t/mutations.txt"
+kept=$(KEEP=1 PATH=$work/bin:$PATH LIMIT=${LIMIT:-90} "$work/scripts/mutate.sh" "$t" 2>&1 | sed -n 's/^KEPT  //p')
+if [ -n "$kept" ] && grep -qs 'a - b' "$kept/1/$l"; then echo "ok   KEEP=1 keeps them and says where"; else echo "FAIL KEEP=1 kept nothing at \"$kept\""; bad=1; fi
 if [ $code = 0 ]; then echo "FAIL it ended as if all were well"; bad=1; fi
 [ $bad = 0 ] || cat "$work/out"
 exit $bad
