@@ -9,8 +9,11 @@ import { Lane } from "../src/lane";
 import { Lanes } from "../src/lanes";
 import { Rows } from "../src/rows";
 
-/** Heaps, a few of them large, that something moved by hand goes through; ragdolls between them; what bounces, and what only tells. */
-function yard(seed: i64, threads: i64): World {
+/**
+ * Heaps, a few of them large, that a bar goes through which turns, and a wall that comes along, both moved by hand; ragdolls between
+ * them, or none; what bounces, and what only tells.
+ */
+function yard(seed: i64, threads: i64, dolls: i64 = 3): World {
   const w = new World({ threads });
   const r = new Random(seed);
   w.add({
@@ -24,6 +27,12 @@ function yard(seed: i64, threads: i64): World {
     shape: Shape.box(30.0, 0.2, 0.2),
     position: vec3(0.0, 0.4, 0.0),
     angularVelocity: vec3(0.0, 1.5, 0.0),
+  });
+  w.add({
+    type: "kinematic",
+    shape: Shape.box(0.3, 1.0, 14.0),
+    position: vec3(-14.0, 0.6, 0.0),
+    velocity: vec3(2.5, 0.0, 0.3),
   });
   w.add({
     type: "fixed",
@@ -46,7 +55,7 @@ function yard(seed: i64, threads: i64): World {
       w.add({ shape: r.shape(kind), position, rotation: r.turn(), restitution });
     }
   }
-  for (let k: i64 = 0; k < 3; k++) {
+  for (let k: i64 = 0; k < dolls; k++) {
     const _ = doll(w, vec3((k as f64) * 5.0 - 6.0, 4.0, 1.0), r.turn(), 4.0);
   }
   return w;
@@ -56,11 +65,11 @@ function yard(seed: i64, threads: i64): World {
 type Told = { readonly text: string; readonly shared: i64 };
 
 /** All that a game can see of `count` steps: where bodies are and how fast, and what was told, in its order. */
-function told(w: World, count: i64): Told {
+function told(w: World, count: i64, lasts: (i: i64) => f64 = (_) => DT): Told {
   let [sum, shared]: [f64, i64] = [0.0, 0];
   const out: string[] = [];
   for (let i: i64 = 0; i < count; i++) {
-    w.step(DT);
+    w.step(lasts(i));
     shared += w.lanes > 0 ? 1 : 0;
     for (const e of w.events) {
       sum = sum * 0.999 + ((e.a.index * 7 + e.b.index) as f64) + (e.begin ? 0.5 : 0.0) + e.impulse;
@@ -69,7 +78,7 @@ function told(w: World, count: i64): Told {
       const [p, q, v] = [w.position(b), w.rotation(b), w.velocity(b)];
       sum = sum * 0.999 + p.x + p.y * 3.0 + p.z * 7.0 + q.x + q.w * 2.0 + v.x + v.y;
     });
-    if (i % 20 === 19) {
+    if (i % 20 === 19 || i === count - 1) {
       out.push(`${sum} ${w.awake}`);
     }
   }
@@ -78,16 +87,58 @@ function told(w: World, count: i64): Told {
 
 const STEPS: i64 = 80;
 
+/** Steps of many lengths, some with more small steps than others. */
+function uneven(i: i64): f64 {
+  return DT * ([1.0, 1.6, 0.5, 2.3, 1.0, 0.8] as f64[])[i % 6];
+}
+
 /** Two threads can't help each other here: one draws, the other is for what mustn't wait. */
 const FEW = workerCount() < 3;
 
+/** Has all threads that could help do something else, until `free`. */
+class Crowd {
+  readonly #stop: shared<Atomic<bool>> = shared(new Atomic<bool>(false));
+  readonly #all: Promise<void>[] = [];
+
+  /** Once all of them are at it. */
+  async begin(always: bool): Promise<void> {
+    const begun = shared(new Atomic<i64>(0));
+    for (let i: i64 = 1; i < workerCount() - 1; i++) {
+      this.#all.push(spawn(busy(always, i, begun.clone(), this.#stop.clone()), { worker: i }));
+    }
+    const end = performance.now() + 10000.0;
+    while (begun.load() < this.#all.length && performance.now() < end) {
+      await new Promise<void>((done) => {
+        setTimeout(() => done(), 0);
+      });
+    }
+    expect(begun.load()).toBe(this.#all.length as i64);
+  }
+
+  free(): void {
+    this.#stop.store(true);
+  }
+
+  async end(): Promise<void> {
+    this.free();
+    await Promise.all(this.#all);
+  }
+}
+
 /** Keeps a thread busy, for a moment now and then or, with `always`, all the time, until it is told to stop. */
-async function busy(always: bool, seed: i64, stop: shared<Atomic<bool>>): Promise<void> {
+async function busy(
+  always: bool,
+  seed: i64,
+  begun: shared<Atomic<i64>>,
+  stop: shared<Atomic<bool>>,
+): Promise<void> {
+  begun.add(1);
   const r = new Random(seed);
-  const end = performance.now() + 60000.0;
+  const end = performance.now() + 20000.0;
   while (!stop.load() && performance.now() < end) {
     const until = performance.now() + (always ? 1.0e9 : r.number(0.0, 0.6));
-    while (performance.now() < until && !stop.load()) {}
+    // (Not for ever, or the tests after one that fails would wait for these threads.)
+    while (performance.now() < Math.min(until, end) && !stop.load()) {}
     await new Promise<void>((done) => {
       setTimeout(() => done(), r.number() < 0.5 ? 0 : 1);
     });
@@ -122,7 +173,7 @@ describe("a step that threads share", () => {
         }
         const own = new Rows();
         lanes.start(round % 2 === 0, DT, 4);
-        expect(() => lanes.finish(own, DT, 4)).toThrow("nothing goes on");
+        expect(() => lanes.finish(own)).toThrow("nothing goes on");
         expect(lanes.all.map((l) => l.id).join()).toBe("0,1,2,3,4,5,6,7,8");
       }
     }
@@ -134,7 +185,17 @@ describe("a step that threads share", () => {
       expect(alone.shared).toBe(0);
       for (const threads of [2, 3, 4] as i64[]) {
         const { text, shared } = told(yard(seed, threads), STEPS);
-        console.log(`seed ${seed} threads ${threads}: ${shared}`);
+        expect(text).toBe(alone.text);
+        expect(FEW || shared > STEPS / 2).toBe(true);
+      }
+    }
+  });
+
+  it("also where nothing hangs on joints, and what is moved by hand goes on", () => {
+    for (const seed of [8, 9] as i64[]) {
+      const alone = told(yard(seed, 1, 0), STEPS, uneven);
+      for (const threads of [2, 3, 4] as i64[]) {
+        const { text, shared } = told(yard(seed, threads, 0), STEPS, uneven);
         expect(text).toBe(alone.text);
         expect(FEW || shared > STEPS / 2).toBe(true);
       }
@@ -146,20 +207,31 @@ describe("a step that threads share", () => {
       console.log("did nothing (there are too few threads) some that come late");
       return;
     }
-    const alone = told(yard(4, 1), STEPS);
+    const alone = told(yard(4, 1), STEPS, uneven);
     for (const always of [false, true]) {
-      const stop = shared(new Atomic<bool>(false));
-      const all: Promise<void>[] = [];
-      for (let i: i64 = 1; i < workerCount() - 1; i++) {
-        all.push(spawn(busy(always, i, stop.clone()), { worker: i }));
-      }
-      await new Promise<void>((done) => {
-        setTimeout(() => done(), 5);
-      });
-      const said = told(yard(4, 4), STEPS);
-      stop.store(true);
-      await Promise.all(all);
+      const crowd = new Crowd();
+      await crowd.begin(always);
+      const said = told(yard(4, 4), STEPS, uneven);
+      await crowd.end();
       expect(said.text).toBe(alone.text);
+    }
+  });
+
+  it("also when one comes so late that it is a longer step's turn", async () => {
+    if (FEW) {
+      console.log("did nothing (there are too few threads) one that comes a step late");
+      return;
+    }
+    for (let round: i64 = 0; round < 6; round++) {
+      const [w, same] = [yard(round, 4, 0), yard(round, 1, 0)];
+      const crowd = new Crowd();
+      await crowd.begin(true);
+      // Nobody hears this call before the next steps.
+      expect(told(w, 3).text).toBe(told(same, 3).text);
+      crowd.free();
+      const longer = (_: i64): f64 => DT * 2.3;
+      expect(told(w, 6, longer).text).toBe(told(same, 6, longer).text);
+      await crowd.end();
     }
   });
 

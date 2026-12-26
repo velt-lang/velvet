@@ -74,7 +74,23 @@ Nothing is copied: a lane's lists stay in it.
 The caller does what hangs on joints, or else the largest lane, then all lanes that no helper has begun, and waits for those under way. Who
 touched is told in the order of a step on one thread, whoever worked it out.
 
-FIGURES
+The solver at a game's pace, a step in 16 ms, heaps of 20; medians in milliseconds:
+
+| Bodies | 1 thread | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Linux, 4 cores: 100 | 0.27 | not shared | | |
+| 200 | 0.54 | 0.50 | 0.44 | |
+| 400 | 1.11 | 0.93 | 0.82 | |
+| 1,000 | 3.06 | 2.41 | 2.05 | |
+| 5,000 | 16.1 | 13.1 | 10.9 | |
+| A Mac with 10 cores of two kinds: 1,000 | 1.50 | 1.04 | 0.86 | 0.82 |
+| 5,000 | 7.59 | 5.38 | 4.41 | 4.31 |
+
+Eight threads give 0.75 ms in place of 0.82 there: so 4 are asked for at most. One, three or six lanes for each thread are alike there, so slow
+cores hold nobody up. Below some 150 bodies in heaps nothing is shared.
+
+What keeps it at 1.8 times: a quarter of the solver is still done by the caller alone, before and after the loops. It finds the groups, makes
+the rows and writes back what they did (step 3). With that quarter four threads can give 2.2 at most.
 
 `WorldOptions.threads` says how many threads take part at most, 4 without it; 1 is none but the caller. Two helpers of a world that sleep take
 1.5 KB. They are made when a step is worth it for the first time.
