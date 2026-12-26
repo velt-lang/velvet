@@ -1611,7 +1611,7 @@ int32_t vgpu_wait(void) {
   if (in_pass()) return 2;
   vgpu_submit();
   if (taken()) return 1;
-  vgpu_send_written();
+  vgpu_send_written(); // what was only written waits for a submit too
   vgpu_idle_now();
   if (clocks_copy()) vgpu_idle_now();
   return gone();
