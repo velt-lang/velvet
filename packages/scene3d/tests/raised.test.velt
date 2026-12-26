@@ -2,7 +2,16 @@
 
 import { describe, expect, it } from "velt/test";
 import { golden, Picture } from "velvet-golden";
-import { Format, leastGpuForTest, loseGpuForTest, mostInArray, reopenGpu } from "velvet-gpu";
+import {
+  Buffer,
+  BufferUse,
+  Format,
+  leastGpuForTest,
+  loseGpuForTest,
+  mostBuffers,
+  mostInArray,
+  reopenGpu,
+} from "velvet-gpu";
 import { Plane } from "velvet-math";
 import {
   AmbientOcclusion,
@@ -360,6 +369,123 @@ describe("a divided shape with heights", () => {
     expect(await golden("tests/golden/raised-low-sun.png", picture(world, camera, 480, 340))).toBe(
       "",
     );
+  });
+
+  it(
+    "gives an app's light the side of a stone that turns to it, where the shape turns away",
+    () => {
+      const [bumps] = stones();
+      const world = new World();
+      const to = vec3(-1.0, 0.45, 0.6);
+      world.sky = new Sky({ sun: to });
+      world.add({
+        light: Light.sun({ intensity: 3.0, shadows: true }),
+        position: to,
+        lookAt: HERE,
+      });
+      const light = `
+fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
+  let l = lamp(p, 0u);
+  let there = dot(p.normal, l.way) < 0.0 && dot(s.normal, l.way) > 0.3;
+  return vec3f(select(0.0, 1.0, there), select(0.0, 1.0, there && l.light.r > 0.0), 0.0);
+}`;
+      const shader = new Shader({ name: "reached", light });
+      const options: MaterialOptions = {
+        normalMap: bumps,
+        heightMap: bumps,
+        heightScale: 0.12,
+        shader,
+      };
+      const geometry = Geometry.divided(Geometry.sphere(0.8, 64), 0.02);
+      world.add({ geometry, material: new Material(options) });
+      const camera = new Camera({
+        position: vec3(0.6, 0.7, 2.6),
+        lookAt: HERE,
+        fov: degrees(35.0),
+      });
+      const p = picture(world, camera, 300);
+      let [turned, lights] = [0, 0];
+      for (let i: i64 = 0; i < (p.pixels.length as i64); i += 4) {
+        // (The sky is blue.)
+        const there = p.pixels[i] > 200 && p.pixels[i + 2] < 60;
+        turned += there ? 1 : 0;
+        lights += there && p.pixels[i + 1] > 200 ? 1 : 0;
+      }
+      // The rest of them lie in the shadow of other stones.
+      expect(`${turned > 500 && lights > 200} ${lights} of ${turned}`).toBe(
+        `true ${lights} of ${turned}`,
+      );
+    },
+  );
+
+  it("stays flat where its image is the same everywhere", () => {
+    const { positions, indices } = Geometry.plane(2.0, 2.0);
+    const plain = new Geometry({ positions: positions.slice(), indices: indices.slice() });
+    const shape = Geometry.divided(plain, 0.3);
+    const of = (options: MaterialOptions): Picture => {
+      const world = new World();
+      world.add({ geometry: shape, material: new Material({ unlit: true, ...options }) });
+      return picture(world, CAMERA, 96);
+    };
+    expect(apart(of({ heightMap: solid(0, 0, 0), heightScale: 0.5 }), of({}))).toBe(0.0);
+  });
+
+  it("leaves the materials alone when one more of the same comes", () => {
+    const world = new World();
+    const material = new Material({ heightMap: solid(9, 9, 9) });
+    const add = (side: f64): i64 => {
+      world.add({ geometry: Geometry.divided(Geometry.plane(), side), material });
+      return world.materialVersion;
+    };
+    const first = add(0.2);
+    // (Else each that comes into a world would have all kept shadow maps drawn anew.)
+    expect(add(0.2)).toBe(first);
+    expect(add(0.1)).toBe(first);
+    expect(add(0.4) > first).toBe(true);
+  });
+
+  it("has its heights in the pixels where a card can't read so many buffers", () => {
+    leastGpuForTest(true);
+    try {
+      loseGpuForTest();
+      reopenGpu();
+      expect(mostBuffers()).toBe(8);
+      const vertex = `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var out = v;
+  out.position.x += a[0] + b[0] + my.more;
+  return out;
+}`;
+      const buffers = { a: "array<f32>", b: "array<f32>" };
+      const shader = new Shader({
+        name: "reads",
+        vertex,
+        buffers,
+        values: { more: 0.0 },
+        reach: 1.0,
+      });
+      const [a, b] = [new Buffer(16, BufferUse.Storage), new Buffer(16, BufferUse.Storage)];
+      const material = new Material({ shader, buffers: { a, b }, heightMap: solid(0, 0, 0) });
+      const geometry = Geometry.divided(new Geometry(tube(4)), 0.2);
+      const world = new World();
+      const bones = [0.0, 1.0, 2.0, 3.0].map((y) => world.add({ position: vec3(0.0, y, 0.0) }));
+      const looks = (): bool[] => world.batches.order.map(
+        (k) => (world.batches.look[k] & Look.Raised) !== 0,
+      );
+      const canvas = new Canvas(32);
+      const bent = world.add({ geometry, material, skin: new Skin(bones, inverses(4)) });
+      canvas.draw(world, CAMERA);
+      expect(looks()).toEqual([false]);
+      // Without bones there is room.
+      world.remove(bent);
+      world.add({ geometry, material });
+      canvas.draw(world, CAMERA);
+      expect(looks()).toEqual([true]);
+    } finally {
+      leastGpuForTest(false);
+      loseGpuForTest();
+      reopenGpu();
+    }
   });
 
   it("takes neither a search in its pixels nor a word in anybody else's shaders", () => {
