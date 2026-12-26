@@ -3,8 +3,8 @@
 **Goal:** smoke and fire that swirl, water that moves when something falls into it and carries what floats, and at the end
 a liquid that pours. Each in a package of its own, so that only who uses one pays for it.
 
-**Status:** a plan, nothing is built. Its place is where `later-waves.md` has it: after cloth, hair and soft bodies, unless the
-owner moves it up. Names and figures here are proposals and aims; each is settled by its first task.
+**Status:** of water the long waves and what floats are built (`packages/water`, task 4). All else is a plan. Names and figures there are
+proposals and aims; each is settled by its first task.
 
 ## What is there, and what is missing
 
@@ -12,7 +12,7 @@ owner moves it up. Names and figures here are proposals and aims; each is settle
 |---|---|
 | Own shaders (E8, task 8): a sea whose waves are a `vertex` function | Nothing touches that sea, and nothing floats in it |
 | Particles: born, fly, bounce, die, let others be born where they hit | They know nothing of each other: no puddle, no stream |
-| `velvet-physics`: bodies, shapes, `Part.before` to push them | No buoyancy, no drag of water |
+| `velvet-physics`: bodies, shapes, `Part.before` to push them; `velvet-water`: they float, and water slows them | A current that carries them |
 | Functions in Velt that run on the graphics card and on the processor alike (`@gpu`) | Nothing here is built with them yet. The trial with the particles' step gave the same as the processor. |
 
 ## Three kinds, not one
@@ -58,20 +58,26 @@ smoke.step(seconds);
 ## 2. Water (`packages/water`)
 
 ```ts
-const lake = new Water({ size: [60.0, 60.0], cells: 256, waves: { height: 0.2, length: 6.0, wind } });
-world.add({ drawn: lake, position: vec3(0.0, 1.2, 0.0) });
-game.use(new Floats(bodies, lake));       // whatever body comes into it floats, or sinks
-lake.height(x, z);                         // where the surface is, for the game
+const lake = game.use(new Water({ at: vec3(0.0, 1.2, 0.0), size: [60.0, 60.0], waves: { height: 0.2, length: 6.0, wind } }));
+game.use(new Floats(bodies, lake));                          // whatever body comes into it floats, or sinks
+const sheet = game.use(new Sheet(world, lake, { material }));  // its picture, for who draws one
+lake.height(x, z);                                           // where the surface is, for the game
 ```
 
-- **Two layers.** Long waves are sums of a few sines: the processor and the card work out the same height at any place and
-  time, without a grid, and bodies float on these. Ripples and wakes are a grid on the card that travels with the camera, and
-  only for the eye: bodies draw into it, but don't feel it.
-- **Floating:** each body's shapes are cut at the surface. What is under water lifts, at the middle of what is under, and
-  water slows it. A box has to right itself, a heavy one to sink, a loose raft to carry somebody.
-- **Drawn** with own shaders: mirrors the sky and what is near, lets one see the ground where it is shallow, foam at the
-  shore and behind things that move.
-- **Aim:** 256 × 256 cells of ripples under 0.3 ms on the card; 100 floating boxes under 0.5 ms a step.
+- **Two layers.** Long waves are a sum of three: the processor and the card work out the same height at any place and time, without a
+  grid, and bodies float on these. Their sine is a polynomial of our own, as each system rounds `sin` in its own way; the time stays
+  on the processor, and the card counts places from one near the camera, so 10 km away nothing is lost. Ripples and wakes are a grid
+  on the card that travels with the camera, and only for the eye: bodies draw into it, but don't feel it. How large its cells are is
+  said in metres and hangs not on the lake's size.
+- **Floating:** each body's shapes are cut at the surface, which is a plane under one shape. What is under water lifts, at the middle of
+  what is under, and water slows it: by its speed, the square of that, and by the waves that it makes when it bobs. A box rights
+  itself, a heavy one sinks, a loose raft carries somebody. On still water all of it falls asleep. (For that the physics has
+  `applySteadyForce`: `applyForce` keeps a body awake.)
+- **Drawn** as an ordinary object with a material whose shader is the water's: so it has shadows, fog and lamps as all else has, and may
+  wear a flat mirror. To come: foam where the ripples are steep; the ground under shallow water and foam at the shore, which need a map
+  of the depth.
+- **Aim:** 256 × 256 cells of ripples under 0.3 ms on the card; 100 floating boxes under 0.5 ms a step: 0.08 on a
+  shared Linux server (Cranelift), 100 capsules 0.25; asleep 7 millionths of a ms for each.
 
 ## 3. Liquid (`packages/liquid`)
 
