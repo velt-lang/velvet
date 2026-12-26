@@ -340,10 +340,14 @@ the start all at once behind a curtain. Cells come nearest first, and those ahea
 
   - A kind says `keep: (placed, values) => values`, for `many` with the number before `values`. It is asked when a cell goes, when what
     stands once for all cells is made anew, and by `level.keep()`. `ages: true` and `whole` are said beside it.
-  - What the game writes of a thing that is there reaches it in the next picture: by the kind's `change`, or it is made anew with what
+  - What the game writes of a thing that is there reaches it in the next pictures, one thing in a slice of the budget: by the kind's `change`, or it is made anew with what
     hangs on it, and with those it was made together with. All of these keep what has become of them. What the game writes counts over
     what the thing itself would keep.
   - `restore(link)`: as the level says, whatever has become of the thing. `remove` and `restore` are the two that forget.
+  - `remove` notes the time in `left`, so that a bush can bear again: the game looks at `book.left(bush)` and restores it. What is sown on
+    a thing goes and comes with it. When it is the line itself that sows, each cell follows when it comes the next time.
+  - `level.keep()` goes through all that stands there in one picture: 180 to 240 ms for 20,000 things whose kinds have `keep` (Linux,
+    release by Cranelift). For a game that saves by itself it is to go cell by cell, a piece of its own.
   - Land that is there stays as it is until its cell comes again: others stand on it, in many cells.
   - **Not yet:** saving and reading as a file, `version` and `from` (step 6); entries of sown things, `at` and its companions, `added`.
 
@@ -371,13 +375,18 @@ Games are saved with it, so these words stay what they are:
 | `book` | The version. A program reads its own and all older ones, and refuses a newer one with a plain sentence. It goes up only when a program that doesn't know a new word would do something wrong; a word that can be left alone doesn't raise it |
 | `kinds` | The version of each kind's values when they were written, where it isn't 1: for the steps of section 6. All entries go through these when the book is read, so one number for each kind is enough; a kind that the program doesn't know keeps its number and its entries |
 | `things` | What is other about things that the level has, or that its lines sow, by their ids and in the order of these |
-| `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing |
+| `of` | The kind the thing had. When the line is of another kind by now, the entry counts for nothing, and what the game writes begins a new one. Of a shipped level nobody can say that before the cell is read: what was written meanwhile counts then |
 | `set` | Its values that differ, whole and never merged: a list or an object is written as one. A `null` is a value. In a place of their own, so no word of the book can ever be one of a kind's values |
 | `gone` | `true`: it is there no more, nor what hangs on it |
 | `left` | When somebody was last near it, by the game's clock in seconds: for kinds that say `ages: true` |
 | `at`, `turn`, `scale`, `in`, `stands` | As in a line: it is somewhere else now. `"in": null` says that it hangs on nothing any more. Kept and written again, and **not used yet**: a thing that was carried off has to come with the cell where it lies now |
 | `added` | Things that the level doesn't have, put there by the player: the words of a line, and its values in `set` as above. Their ids begin with `=`, which no file can say, so no later level has the same. **Kept, and not used yet** |
 
+- **An entry of another version of its kind** isn't mixed with what this program writes. An older one goes through the kind's steps first
+  (step 6; until then, and for a newer one always, nothing is written of it, and that is told in `book.wrong`).
+- **A game can't write what it can't read:** a value with NaN or without end, one that is too long, and one thing more than a book may
+  have are refused where they are written. Entries that can't be read count among them.
+- **Numbers:** a whole number is exact up to 2^53. A larger one, such as somebody else's id, is written as a text.
 - **What a program doesn't know** in the head, in an entry or in `added` it keeps and writes again.
 - **Sown things** have no id. They are called by their line and place, in whole centimetres and as the line sees them, so a wood that is
   moved as a whole keeps its felled trees. `line@x,z`; the second of one name ends with `,2`. Who looks one up takes the nearest within 2
@@ -392,7 +401,7 @@ Games are saved with it, so these words stay what they are:
   written: that is told, and the old value stays.
 - **Growth:** `left` alone is kept for 100,000 things, those seen last. The others are as if nobody had ever been there: a bush that
   forgets is better than a game that can't be saved.
-- **The clock** is the game's and goes on over saves. One that has gone backwards gives 0, no negative time.
+- **The clock** is the game's and goes on over saves. One that has gone backwards gives 0, no negative time, and one that says no number says 0.
 
 ## 6. Change with time
 
