@@ -1,11 +1,13 @@
 // levels (tests): a book as a file: whatever stops a save, one whole book is there.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "velt/fs";
-import { tmpdir } from "velt/os";
+import { platform, tmpdir } from "velt/os";
 import { cwd } from "velt/process";
+import { exec } from "velt/process/child";
 import { utf8Encode } from "velt/encoding";
 import { IoError } from "velt/io";
 import { describe, expect, it } from "velt/test";
+import { Writer } from "velvet-files";
 import { Book, BookLimits } from "../src/book";
 import { keyOf, readBook, readFrom, saveBook, saveOn } from "../src/save-book";
 import { Disk } from "../src/save-disk";
@@ -51,20 +53,20 @@ class Odd extends Disk {
     this.#call("folder", "");
     super.makeFolder(folder);
   }
-  override open(path: string): number {
+  override open(path: string): Writer {
     this.#call("open", path);
     return super.open(path);
   }
-  override write(fd: number, bytes: u8[], from: i64): i64 {
+  override write(file: Writer, bytes: u8[], from: i64): i64 {
     this.#call("write", "");
     const left = (bytes.length as i64) - from;
     const some = Math.min(left as f64, Math.min(this.part as f64, this.room as f64)) as i64;
     this.room -= some;
-    return some <= 0 ? 0 : super.write(fd, bytes.slice(0, from + some), from);
+    return some <= 0 ? 0 : super.write(file, bytes.slice(0, from + some), from);
   }
-  override flush(fd: number): void {
+  override flush(file: Writer): void {
     this.#call("flush", "");
-    super.flush(fd);
+    super.flush(file);
   }
   override rename(from: string, to: string): void {
     this.#call("rename", from);
@@ -86,7 +88,7 @@ class Folders extends Disk {
   override makeFolder(folder: string): void {
     this.folder = folder;
   }
-  override open(_: string): number {
+  override open(_: string): Writer {
     throw new Error("enough");
   }
   override remove(_: string): void {}
@@ -109,6 +111,24 @@ async function found(path: string): Promise<string> {
   return `${book == null ? "none" : `${hits}`}${fresh ? " fresh" : ""}${older ? " older" : ""}|${trouble.replaceAll(path, "P")}`;
 }
 
+/** Lets `$others` do no more with the first file, 'Read' or 'None', until the second is there, and `$wait` ms longer; says by the third that it has it. */
+const HOLDS = `param($book, $until, $held, [int]$wait, $others)
+$f = [System.IO.File]::Open($book, 'Open', 'Read', $others)
+Set-Content -LiteralPath $held -Value 'held'
+$end = (Get-Date).AddSeconds(30)
+while (-not (Test-Path -LiteralPath $until) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 5 }
+Start-Sleep -Milliseconds $wait
+$f.Close()
+`;
+
+async function there(path: string): Promise<bool> {
+  const end = performance.now() + 30000.0;
+  while (!existsSync(path) && performance.now() < end) {
+    await sleep(5);
+  }
+  return existsSync(path);
+}
+
 /** Runs `test` in a folder of its own, that is gone afterwards. */
 async function inFolder(test: (folder: string) => Promise<void>): Promise<void> {
   const folder = `${tmpdir()}/velvet-save-${process.pid}-${performance.now()}`;
@@ -121,6 +141,63 @@ async function inFolder(test: (folder: string) => Promise<void>): Promise<void> 
 }
 
 describe("a book as a file", () => {
+  if (platform() === "win32") {
+    it(
+      "is saved when a program that lets nobody rename it lets go soon, and is whole when it doesn't",
+      async () => {
+        // (With a name outside ASCII, for the paths of all calls.)
+        const folder = `${tmpdir()}/velvet-hållen-${process.pid}`;
+        mkdirSync(folder);
+        try {
+          const [path, script] = [`${folder}/bok ☂.book`, `${folder}/holds.ps1`];
+          writeFileSync(script, HOLDS);
+          const holds = (until: string, held: string, wait: string, others: string) => exec(
+            "powershell",
+            [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              script,
+              path,
+              until,
+              held,
+              wait,
+              others,
+            ],
+          );
+          await saveBook(path, book(1.0));
+          // It lets go a moment after the save has begun: then the new one lies beside it.
+          const soon = holds(`${path}.new`, `${folder}/held-1`, "100", "Read");
+          expect(await there(`${folder}/held-1`)).toBe(true);
+          await saveBook(path, book(2.0));
+          expect(await found(path)).toBe("2|");
+          const _ = await soon;
+          // It doesn't, for as long as the save tries; and one that nobody may read isn't taken for a broken one.
+          for (const others of ["Read", "None"]) {
+            const [enough, held] = [`${folder}/enough-${others}`, `${folder}/held-${others}`];
+            const long = holds(enough, held, "0", others);
+            expect(await there(held)).toBe(true);
+            let said = "";
+            try {
+              await saveBook(path, book(3.0));
+            } catch (e) {
+              said = `${e}`;
+            }
+            writeFileSync(enough, "");
+            const _done = await long;
+            expect(said).toContain("can't be saved");
+            expect(`${await found(path)} ${existsSync(`${path}.broken`)}`).toBe("2| false");
+          }
+          await saveBook(path, book(4.0));
+          expect(await found(path)).toBe("4|");
+        } finally {
+          rmSync(folder, { recursive: true });
+        }
+      },
+    );
+  }
+
   it("is there again, and the one before beside it", async () => {
     await inFolder(async (folder) => {
       const path = `${folder}/games/first/a.book`;
@@ -199,6 +276,30 @@ describe("a book as a file", () => {
         [slow.part, slow.room] = [7, size];
         await saveOn(slow, path, text);
         expect(readFileSync(path)).toBe(text);
+      });
+    },
+  );
+
+  it(
+    "is as it was when the disk fails while it is written, and is never taken for one that can't be read",
+    async () => {
+      await inFolder(async (folder) => {
+        const path = `${folder}/a.book`;
+        await saveBook(path, book(1.0));
+        await saveBook(path, book(2.0));
+        for (const refuses of [
+          "open a.book.new",
+          "write ",
+          "flush ",
+          "rename a.book",
+          "rename a.book.new",
+        ]) {
+          const fails = new Odd();
+          [fails.refuses, fails.times, fails.code] = [refuses, 1, "EIO"];
+          expect(await thrown(() => saveOn(fails, path, book(3.0).text))).toContain("EIO");
+          const beside = ["new", "broken"].filter((e) => existsSync(`${path}.${e}`));
+          expect(`${refuses}: ${await found(path)} ${beside}`).toBe(`${refuses}: 2| `);
+        }
       });
     },
   );
