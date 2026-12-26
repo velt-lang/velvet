@@ -322,38 +322,11 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
     },
   );
 
-  it("shades a groove by its own wall, as far as the light leans", () => {
-    // Grooves half a metre wide in every metre, 20 cm deep, seen from above; the sun leans by 45 degrees across them.
+  it("shades a groove by its own wall, as far as the light leans, wherever the image goes", () => {
+    // Grooves half a metre wide in every metre, 20 cm deep, seen from above: two metres of them.
     const heights = image(512, Format.R8, (u) => [(u * 8.0) % 1.0 < 0.5 ? 1.0 : 0.0]);
-    const one = vec3(1.0, 1.0, 1.0);
-    const above = new Camera({ position: vec3(0.0, 0.0, 9.0), lookAt: HERE, fov: degrees(20.0) });
-    const dark = (from: Vec3, castsShadow: bool, shader?: Shader): f64 => {
-      const options: MaterialOptions = {
-        heightMap: heights,
-        heightScale: 0.2,
-        normalScale: 0.0,
-        shader,
-      };
-      const world = sheet(PLAIN, 0.0, one, { ...options, unlit: false, roughness: 1.0 });
-      world.add({
-        light: Light.sun({ intensity: 3.0, shadows: castsShadow }),
-        position: from,
-        lookAt: HERE,
-      });
-      const p = picture(world, above, 160);
-      let n = 0.0;
-      for (let i: i64 = 0; i < 160 * 160; i++) {
-        n += (p.pixels[i * 4] as f64) < 60.0 ? 1.0 : 0.0;
-      }
-      return n / 25600.0;
-    };
-    const across = dark(vec3(5.0, 0.0, 5.0), true);
-    const less = dark(vec3(2.5, 0.0, 5.0), true);
-    const along = dark(vec3(0.0, 5.0, 5.0), true);
-    // (A little less than 0.2 and 0.1: the image is soft at an edge, and the last look is before the end of the way.)
-    expect(across > 0.16 && across < 0.2 && less > 0.08 && less < 0.1).toBe(true);
-    expect(along + dark(vec3(5.0, 0.0, 5.0), false)).toBeLessThan(0.01);
-    // The same for a shader of the app's own that asks what reaches a place.
+    const fov = 2.0 * Math.atan(1.0 / 9.0);
+    const above = new Camera({ position: vec3(0.0, 0.0, 9.0), lookAt: HERE, fov });
     const own = new Shader({ name: "asks", light: `
 fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
   var sum = vec3f(0.0);
@@ -362,7 +335,100 @@ fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
   }
   return sum;
 }` });
-    expect(dark(vec3(5.0, 0.0, 5.0), true, own)).toBeGreaterThan(0.14);
+    const [as, turned]: [f32[], f32[]] = [PLAIN, [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0]];
+    const [one, mirrored] = [vec3(1.0, 1.0, 1.0), vec3(-1.0, 1.0, 1.0)];
+    /** How much of the picture is dark in the half of the grooves at their wall towards +x, and in the other half. */
+    const dark = (
+      light: Light,
+      from: Vec3,
+      uvs: f32[],
+      scale: Vec3,
+      shader?: Shader,
+    ): [f64, f64] => {
+      const options: MaterialOptions = {
+        heightMap: heights,
+        heightScale: 0.2,
+        normalScale: 0.0,
+        shader,
+      };
+      const world = sheet(uvs, 0.0, scale, { ...options, unlit: false, roughness: 1.0 });
+      world.add({ light, position: from, lookAt: HERE });
+      const p = picture(world, above, 160);
+      let [near, far] = [0.0, 0.0];
+      for (let i: i64 = 0; i < 160 * 160; i++) {
+        if ((p.pixels[i * 4] as f64) < 60.0) {
+          const x = (((i % 160) as f64) + 0.5 - 80.0) / 80.0 + 4.0;
+          // Turned round once, the grooves lie in the other half of each metre.
+          const at = (x + (uvs[0] === 1.0 || scale.x < 0.0 ? 0.5 : 0.0)) % 1.0;
+          near += at > 0.75 ? 1.0 : 0.0;
+          far += at > 0.75 ? 0.0 : 1.0;
+        }
+      }
+      return [near / 25600.0, far / 25600.0];
+    };
+    const sun = (shadows: bool = true) => Light.sun({ intensity: 3.0, shadows });
+    const [flat, steep] = [vec3(5.0, 0.0, 5.0), vec3(2.5, 0.0, 5.0)];
+    // (Two rows of pixels at the rim are of the next groove: what lies lower is seen a little wider.)
+    // (A little less than 0.2 and 0.1: the image is soft at an edge, and the last look is before the end of the way.)
+    for (const [name, uvs, scale] of [
+      ["as it is", as, one],
+      ["the image mirrored", turned, one],
+      ["the object mirrored", as, mirrored],
+    ] as [string, f32[], Vec3][]) {
+      const [near, far] = dark(sun(), flat, uvs, scale);
+      expect(`${name}: ${near > 0.16 && near < 0.2 && far < 0.02} ${near} ${far}`).toBe(
+        `${name}: true ${near} ${far}`,
+      );
+    }
+    const [less, _] = dark(sun(), steep, as, one);
+    expect(less > 0.08 && less < 0.1).toBe(true);
+    const none = [dark(sun(), vec3(0.0, 5.0, 5.0), as, one), dark(sun(false), flat, as, one)];
+    expect(none.every(([near, far]) => near + far < 0.01)).toBe(true);
+    // The same for a shader of the app's own that asks what reaches a place, by a sun and by a spot.
+    const spot = Light.spot({ intensity: 900.0, range: 90.0, angle: degrees(20.0), shadows: true });
+    for (const [light, from] of [
+      [sun(), flat],
+      [spot, vec3(20.0, 0.0, 20.0)],
+    ] as [Light, Vec3][]) {
+      const [near, far] = dark(light, from, as, one, own);
+      expect(`${near > 0.13 && near < 0.21 && far < 0.02} ${near} ${far}`).toBe(
+        `true ${near} ${far}`,
+      );
+    }
+  });
+
+  it("isn't lit through a round shape by a spot behind it", () => {
+    const [bumps, _] = stones();
+    const camera = new Camera({ position: vec3(0.0, 0.0, 4.0), lookAt: HERE, fov: degrees(30.0) });
+    const ball = (heightMap: Texture | undefined): Picture => {
+      const world = new World();
+      const material = new Material({
+        normalMap: bumps,
+        normalScale: 2.0,
+        heightMap,
+        heightScale: 0.12,
+        roughness: 1.0,
+      });
+      world.add({ geometry: Geometry.sphere(0.9, 48), material });
+      const light = Light.spot({
+        intensity: 60.0,
+        range: 20.0,
+        angle: degrees(30.0),
+        shadows: true,
+      });
+      world.add({ light, position: vec3(5.0, 0.0, 0.0), lookAt: HERE });
+      return picture(world, camera, 160);
+    };
+    // Past the edge of the light: 5 cm to the left of the middle and more, of 90.
+    const lit = (p: Picture): i64 => {
+      let n: i64 = 0;
+      for (let i: i64 = 0; i < 160 * 160; i++) {
+        n += i % 160 < 76 && p.pixels[i * 4] > 30 ? 1 : 0;
+      }
+      return n;
+    };
+    const [flat, deep] = [lit(ball(undefined)), lit(ball(bumps))];
+    expect(`${deep <= flat + 5} ${flat} ${deep}`).toBe(`true ${flat} ${deep}`);
   });
 
   it("shows a flat top up to its far edge", () => {
