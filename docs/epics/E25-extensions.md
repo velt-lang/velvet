@@ -311,10 +311,12 @@ type FileProblem = { readonly start: Position; readonly end: Position; /* kind, 
 - **`version` is a number**: that text of the open document. It is moved along by what was changed since. More than 200 changes ago, or ahead of
   the text: nothing is shown until the next one. A document that is opened again goes on with its numbers, so a late answer never fits another
   text by chance. A server that leaves the number out gets the one it was sent last, from its client.
-- **`null`**: the text on the disk. Settled when it is put: an open document without changes is that text, and it is moved along from there. One
-  with changes that aren't saved shows nothing of it.
+- **`null`**: the text on the disk. That is the version that was saved last, as it was when the writing began, or the one that was read last; and it is
+  moved along from there. So who types on after a save sees what the compiler said of it. Nothing is shown where the disk has none of ours: the
+  file is gone, or others wrote it and nobody has decided yet.
+- The `uri` is compared as it is: "file://" and the path, not encoded. Whoever has it otherwise turns it round first.
 - A place beyond a line's end, or the text's, is at that end and is no fault: the file may be another by now.
-- What a change took away is there again when an undo brings back the text that it was said of, without waiting for who said it.
+- What a change took away, or made shorter, is as it was when an undo brings back the text before that, without waiting for who said it.
 - Others write an open file: a list of the text on the disk that came after the file was last looked at is of the new text already, and is placed
   in that. An older one moves along.
 - They hang on the document and not on an editor. So a file in two editors has them once, one in a hidden tab keeps its places, and one that is

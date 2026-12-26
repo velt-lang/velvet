@@ -22,8 +22,8 @@ import { movedPosition } from "velvet-code/text/change";
 export type FileProblems = {
   /**
    * `all` in place of what this set had for the file; none takes it away. `version`: the open document's that they are of, and they are
-   * moved along by what was changed since. One that isn't known any more, or not yet, shows nothing. Null: of the text on the disk, so
-   * nothing is shown while the document has changes that aren't saved.
+   * moved along by what was changed since. One that isn't known any more, or not yet, shows nothing. Null: of the text on the disk, which
+   * is what was saved last or read last; nothing is shown where that is known to be another.
    */
   readonly put: (uri: string, version: i64 | null, all: readonly FileProblem[]) => void;
 };
@@ -40,14 +40,15 @@ class OfDisk {
 
 /** Where all were in one of the document's texts: an undo that brings that back brings back what was taken out since. */
 class Moment {
+  /** The text's number (`CodeDocument.state`), and that of the text where the step began in which it was. */
   readonly state: i64;
-  readonly length: i64;
+  readonly step: i64;
   readonly placed: readonly Placed[];
   /** Those sets that said something else since: it knows nothing of them. */
   readonly without: i64[] = [];
 
-  constructor(state: i64, length: i64, placed: readonly Placed[]) {
-    [this.state, this.length, this.placed] = [state, length, placed];
+  constructor(state: i64, step: i64, placed: readonly Placed[]) {
+    [this.state, this.step, this.placed] = [state, step, placed];
   }
 
   knows(p: Placed): bool {
@@ -55,7 +56,7 @@ class Moment {
   }
 }
 
-/** So many moments are kept, the last ones. */
+/** So many moments are kept, those of the last steps. */
 const MOMENTS: i64 = 20;
 
 /** What a closed document was. */
@@ -76,12 +77,12 @@ class Entry {
   /** While it is open: by set. */
   readonly ofDisk: Map<i64, OfDisk> = new Map<i64, OfDisk>();
   moments: readonly Moment[] = [];
-  /** The document's `state`, before the change that is being told of. */
-  state: i64 = 0;
+  /** The version whose text is on the disk; -1: that is another one. */
+  saved: i64 = -1;
   /** Null: nobody ever wanted a set, so nobody can come with an older text. */
   recent: Recent | null = null;
   stop: (() => void) | null = null;
-  /** Those that show it. */
+  /** Those that it was shown in, also in hidden tabs, until they are over. */
   editors: readonly Editor[] = [];
   /** The one whose extensions count: that was shown last. It may be in a hidden tab now, and they may be switched off there. */
   teller: Editor | null = null;
@@ -162,8 +163,8 @@ export class ProblemTable {
       }
     } else {
       const now = this.#now(e, version, all);
-      if (version === null && now.length > 0) {
-        e.ofDisk.set(key, new OfDisk(now));
+      if (version === null && all.length > 0) {
+        e.ofDisk.set(key, new OfDisk(all));
       } else {
         const _ = e.ofDisk.delete(key);
       }
@@ -190,10 +191,11 @@ export class ProblemTable {
     if (document === null) {
       return [];
     }
-    if (version === null) {
-      return document.dirty ? [] : all;
+    if (version === null && !document.dirty) {
+      return all;
     }
-    const changes = version > document.version ? null : e.recent?.since(version) ?? null;
+    const of = version ?? e.saved;
+    const changes = of < 0 || of > document.version ? null : e.recent?.since(of) ?? null;
     if (changes === null) {
       return [];
     }
@@ -216,20 +218,24 @@ export class ProblemTable {
     return now;
   }
 
-  /** The text is what it was once more: all are where they were then. False: that isn't known, or none had gone. */
-  #back(e: Entry): bool {
-    // (Where one step was several changes, `state` is that of its end from the first one on. So its length counts too, and if a text
-    // on the way has that by chance, the last one puts it right.)
-    const { document } = e;
+  /** The text is that of `state` once more: all are where they were then. False: nothing had gone since, or it isn't known. */
+  #back(e: Entry, state: i64): bool {
     // (The newest first: an older one of that text knows less, if somebody said something else since.)
     for (const m of e.moments.toReversed()) {
-      if (m.state === document?.state && m.length === document?.length) {
+      if (m.state === state) {
         const others = e.marks.all.filter((p) => !m.knows(p));
         e.marks.replace([...m.placed.filter((p) => m.knows(p)), ...others]);
         return true;
       }
     }
     return false;
+  }
+
+  /** Before a change that takes something out. Of one step the first moment is enough, unless somebody said something else since. */
+  #keep(e: Entry, was: i64, step: i64): void {
+    if (!e.moments.some((m) => m.step === step && m.without.length === 0)) {
+      e.moments = [...e.moments.slice(1 - MOMENTS), new Moment(was, step, e.marks.all)];
+    }
   }
 
   #place(e: Entry, key: i64, all: readonly FileProblem[]): void {
@@ -280,7 +286,7 @@ export class ProblemTable {
   opened(document: CodeDocument): void {
     const e = this.#entry(document.uri);
     e.document = document;
-    e.state = document.state;
+    e.saved = document.version;
     e.recent = this.#serial > 0 ? new Recent(document.version) : null;
     this.#listen(e, document);
     for (const [key, all] of e.sets) {
@@ -295,19 +301,17 @@ export class ProblemTable {
   #listen(e: Entry, document: CodeDocument): void {
     e.stop?.();
     e.stop = document.onChange((change) => {
-      const { by, deltas } = change;
+      const { by, deltas, state, step, was } = change;
       e.recent?.add(change, "");
-      if (e.marks.loses(deltas)) {
-        let length = e.document?.length ?? 0;
-        for (const { from, text, to } of deltas) {
-          length += to - from - (text.length as i64);
-        }
-        const was = new Moment(e.state, length, e.marks.all);
-        e.moments = [...e.moments.slice(1 - MOMENTS), was];
+      if (by === "edit" && e.moments.some((m) => m.state > was)) {
+        // (Numbers only grow: those were undone, and nothing leads there any more.)
+        e.moments = e.moments.filter((m) => m.state <= was);
       }
-      e.state = e.document?.state ?? 0;
+      if (e.marks.loses(deltas)) {
+        this.#keep(e, was, step);
+      }
       e.marks.follow(deltas);
-      if (by !== "edit" && this.#back(e)) {
+      if (by !== "edit" && this.#back(e, state)) {
         this.#told(e);
       }
     });
@@ -350,6 +354,14 @@ export class ProblemTable {
     this.changes.value = this.changes.peek() + 1;
   }
 
+  /** What it was at `version` is on the disk now; -1: something that it never was, or nothing. */
+  saved(document: CodeDocument, version: i64): void {
+    const e = this.#files.get(document.uri);
+    if (e !== undefined && e.document === document) {
+      e.saved = version;
+    }
+  }
+
   /**
    * It was read anew, as it is another on the disk now, and that was looked at last at `since` (ms). What came after that is of the new
    * text already: who watches the files too may have been faster.
@@ -366,34 +378,21 @@ export class ProblemTable {
     }
     // (The text before is there again by undo, and those of the new one aren't of it.)
     e.moments = [];
+    e.saved = document.version;
     this.#told(e);
   }
 
-  /** It is shown: it has what is told of its file. What it gives ends that. */
-  shown(editor: Editor): () => void {
+  /** It is shown: it has what is told of its file, from now on until it is over. */
+  shown(editor: Editor): void {
     const { document } = editor;
     const e = this.#files.get(document.uri);
     if (e === undefined || e.document !== document) {
-      return () => {};
+      return;
     }
     this.#listen(e, document);
-    e.editors = [...e.editors, editor];
+    e.editors = [...e.editors.filter((o) => o !== editor && !o.problems.over), editor];
     editor.problems.tell(e.marks.all);
     this.#hear(e, editor);
-    return () => {
-      e.editors = e.editors.filter((o) => o !== editor);
-      if (e.teller === editor) {
-        this.#hearOther(e, editor);
-      }
-    };
-  }
-
-  /** `editor` is hidden, or over: if the file is shown in another one, that counts. */
-  #hearOther(e: Entry, editor: Editor): void {
-    const other = e.editors.find((o) => o !== editor && !o.problems.over);
-    if (other !== undefined) {
-      this.#hear(e, other);
-    }
   }
 
   /** The extensions of `editor` count for its file from now on, also when it is hidden. */
@@ -402,8 +401,13 @@ export class ProblemTable {
     e.teller = editor;
     e.hears = editor.problems.onChanged(() => {
       if (editor.problems.over && e.teller === editor) {
+        // (Another one of the file has what its extensions say too.)
         e.teller = null;
-        this.#hearOther(e, editor);
+        e.editors = e.editors.filter((o) => !o.problems.over);
+        const other = e.editors.at(-1);
+        if (other !== undefined) {
+          this.#hear(e, other);
+        }
       }
       this.changes.value = this.changes.peek() + 1;
     });
