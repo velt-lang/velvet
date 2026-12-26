@@ -13,7 +13,7 @@ import { forgetStands } from "./planned";
 import { Asking, askingNow } from "./asking";
 import { PagedLevels, Put } from "./paged_levels";
 import { Need, sooner } from "./need";
-import { FileReads, pauseFor, TRIES } from "./file_reads";
+import { FileReads, patiently } from "./file_reads";
 
 /** Pictures from one look at what is asked for to the next. */
 const LOOK: i64 = 4;
@@ -179,6 +179,8 @@ export class Book {
           this.#openedAt = now;
           this.#table = table.clone();
           this.levels.know(table.clone());
+          // (All shadow maps that show it are drawn anew.)
+          changedAt = now;
           this.#much = new Array<u32>(table.groups).fill(0);
           this.#asked = new Array<i64>(table.groups).fill(-STAY);
           this.#came = new Array<i64>(table.pages).fill(-STAY);
@@ -519,22 +521,6 @@ async function numbersOf(table: shared<FineTable>, n: i64, bytes: u8[]): Promise
   return table.numbersOf(n, bytes);
 }
 
-/** The first `length` bytes of a file, which is tried again as `Book` does. */
-async function patiently(files: Files, name: string, length: i64): Promise<u8[]> {
-  for (let times: i64 = 0;; times++) {
-    try {
-      return await files.read(name, { at: 0, length });
-    } catch (e) {
-      if (times === TRIES) {
-        throw e;
-      }
-    }
-    await new Promise<void>((done) => {
-      setTimeout(done, pauseFor(times));
-    });
-  }
-}
-
 /** Opens the model `name` of `files`: its coarsest pieces are read, and nothing else. */
 export async function openBook(files: Files, name: string): Promise<Book> {
   const piece = await files.look(name);
@@ -555,7 +541,8 @@ export function fetchFine(): void {
     return;
   }
   // (A model without its coarsest pieces comes first, whatever goes for it.)
-  if (books.some((b) => b.levels.crowded)) {
+  const crowded = books.some((b) => b.levels.crowded);
+  if (crowded) {
     const one = spares(0, 0).pop();
     if (one !== undefined) {
       one.book.levels.drop(one.page);
@@ -570,7 +557,9 @@ export function fetchFine(): void {
   // is gone since doesn't count in `reading`.)
   const all = hurry > 0 && (come.length >= MANY || reading <= come.length);
   const enough = all || now >= letIn + (hurry > 0 ? LATE : APART);
-  if (come.length > 0 && enough) {
+  // (What came for a full pool waits until it is known which pages the view needs. And no page takes the place that was made above.)
+  const waits = crowded || (hurry > 0 && fullUntil >= 0 && !ranked);
+  if (come.length > 0 && enough && !waits) {
     letIn = now;
     if (hurry > 0) {
       sortCome();
@@ -603,6 +592,9 @@ export function fetchFine(): void {
     }
     if (best === null) {
       break;
+    }
+    if (hurry > 0 && reading === 0) {
+      letIn = now;
     }
     best.fetch(least);
   }
@@ -654,6 +646,11 @@ function letSomeIn(): void {
     const one = come.shift()!;
     const { book, page, numbers } = one;
     let done = book.gone ? Put.Off : book.put(page, numbers);
+    if (done === Put.Full && hurry > 0 && !ranked) {
+      come.unshift(one);
+      fullUntil = now;
+      break;
+    }
     // One goes for it, or as many as it takes: files may have pages of other sizes. If none may, all is needed: for a while nothing more
     // is read.
     if (done === Put.Full && hurry === 0) {
@@ -778,7 +775,10 @@ export function fetched(): i64 {
   return bytesRead;
 }
 
-/** By how much what was asked for last is coarser than asked, at its worst place: 1 is as fine as asked, 2 twice as wrong (benches). */
+/**
+ * By how much what was asked for last is coarser than asked, at its worst place: 1 is as fine as asked, 2 twice as wrong (benches). It goes up
+ * when the table of another model comes, as only then it is known what that lacks.
+ */
 export function shortOf(): f64 {
   let most = 1.0;
   for (const b of books) {
