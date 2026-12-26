@@ -5,6 +5,16 @@ import { Contacts } from "./contacts";
 import { finite, number, turn, within } from "./given";
 import { Body, Collider, ContactEvent, Joint } from "./handles";
 import { BALL, DriveOptions, JointOptions, Joints, SPRING } from "./joints";
+import { Held, turnInto } from "./held";
+import {
+  BodyKind,
+  BodyOptions,
+  ColliderOptions,
+  Hit,
+  Place,
+  QueryOptions,
+  WorldOptions,
+} from "./options";
 import { Met, Query, Who } from "./query";
 import { Contact, contactsOf, framesOf, JointFrames, JointState, stateOf } from "./reading";
 import { Rest } from "./rest";
@@ -17,120 +27,6 @@ import { Swift } from "./swift";
 
 /** The longest step, in seconds. */
 const LONGEST: f64 = 0.1;
-
-export type WorldOptions = {
-  /** Default: 9.81 m/s² down. */
-  gravity?: Vec3;
-  /**
-   * Small steps in a sixtieth of a second: more make high stacks and long chains stiffer. A longer or shorter
-   * step has more or fewer, so that they are about as long. Default: 4.
-   */
-  substeps?: i64;
-  /**
-   * So many threads at most take part in a step when it is long enough, with the one that calls it. All comes out the same to the last
-   * bit, however many there are. 1: that one alone. Default: 4.
-   */
-  threads?: i64;
-};
-
-export type ColliderOptions = {
-  shape: Shape;
-  /** Where it is on its body. */
-  position?: Vec3;
-  rotation?: Quat;
-  /** Kilograms by cubic metre. Default: 1000, water. */
-  density?: f64;
-  /** 0: ice; 1: rubber. Of two that touch the square root of their product counts. Default: 0.5. */
-  friction?: f64;
-  /** What part of its speed it bounces with, 0 to 1; of two that touch the larger counts. Default: 0. */
-  restitution?: f64;
-  /** It pushes nothing, but `events` tells what comes in and goes out. */
-  trigger?: bool;
-  /** The layers it is in, as bits. Default: 1, the first. */
-  layers?: i32;
-  /** The layers it meets. Two meet when each is in a layer the other one meets. Default: all. */
-  mask?: i32;
-};
-
-export type BodyKind = "dynamic" | "kinematic" | "fixed";
-
-export type BodyOptions = {
-  /**
-   * `dynamic`: forces move it. `kinematic`: only you move it, and it pushes others. `fixed`: it stands
-   * still. Default: dynamic.
-   */
-  type?: BodyKind;
-  /** Its shape, with what is said about a collider below; or `colliders`, when it has several. */
-  shape?: Shape;
-  colliders?: ColliderOptions[];
-  position?: Vec3;
-  rotation?: Quat;
-  velocity?: Vec3;
-  /** Radians a second around each axis. */
-  angularVelocity?: Vec3;
-  /** Kilograms, instead of what the densities give, whatever colliders come and go. */
-  mass?: f64;
-  /**
-   * How many times harder it is to turn than its shape and its mass make it. Default: 1. It is for small parts
-   * on joints with something heavy, as the hands and feet of a doll: with 2 to 4 their joints are bent far less
-   * beyond their limits when they hit something. What it costs: the part turns more slowly than it should.
-   */
-  inertiaScale?: f64;
-  density?: f64;
-  friction?: f64;
-  restitution?: f64;
-  trigger?: bool;
-  layers?: i32;
-  mask?: i32;
-  /** The part of its speed it loses a second, as air would take it. Default: 0, and 0.05 for turning. */
-  linearDamping?: f64;
-  angularDamping?: f64;
-  /** 0: it floats. Default: 1. */
-  gravityScale?: f64;
-  /** Nothing turns it. */
-  lockRotation?: bool;
-  /** A bullet: it doesn't pass through other moving bodies either, however fast. */
-  continuous?: bool;
-  canSleep?: bool;
-  /** It sleeps until something touches it. */
-  asleep?: bool;
-  /** A number of yours, like a row in a table: `World.tag` gives it back. Default: 0. */
-  tag?: i64;
-  /**
-   * Bodies with the same number pass through each other, triggers too: the parts of one doll. `newGroup`
-   * gives a number nobody else has; one of your own choice is to be above 0. Default: 0, no group.
-   */
-  group?: i32;
-};
-
-/** Where something is. */
-export struct Place {
-  readonly position: Vec3;
-  readonly rotation: Quat;
-}
-
-export type QueryOptions = {
-  /** Only what is in one of these layers. Default: all. */
-  mask?: i32;
-  /** Not this one. */
-  ignore?: Body;
-  /** No body of this group. */
-  ignoreGroup?: i32;
-  /** Triggers, too. Default: no. */
-  triggers?: bool;
-};
-
-/** What a ray or a moved shape met first. */
-export struct Hit {
-  readonly body: Body;
-  readonly collider: Collider;
-  readonly distance: f64;
-  readonly point: Vec3;
-  /** Out of the surface that was met. */
-  readonly normal: Vec3;
-  /** Which triangle of a mesh or a height field, else -1. */
-  readonly triangle: i32;
-}
 
 /**
  * Bodies that move, push each other and hang together. Metres, kilograms, seconds, radians, y up.
@@ -149,6 +45,7 @@ export class World {
   readonly broken: Joint[] = [];
   readonly #solver: Solver;
   #rest: Rest = new Rest();
+  readonly #held: Held = new Held();
   #swift: Swift = new Swift();
   #seams: Seams = new Seams();
   #gravity: Vec3;
@@ -305,6 +202,7 @@ export class World {
       return false;
     }
     const [s, b] = [this.store, body.index];
+    this.#held.forget(b);
     while (s.joint[b] !== NONE) {
       this.#unjoin(s.joint[b] >> 1);
     }
@@ -632,23 +530,25 @@ export class World {
 
   /** Of the middle of its mass. */
   velocity(body: Body): Vec3 {
-    return this.store.velocity[this.row(body)];
+    const b = this.row(body);
+    return this.#held.of(b)?.velocity ?? this.store.velocity[b];
   }
 
   setVelocity(body: Body, to: Vec3): void {
     const b = this.row(body);
     finite("velocity", to);
-    this.#set(b, to, this.#arrived(b) ? ZERO : this.store.spin[b]);
+    this.#set(b, to, this.#arrived(b) ? ZERO : this.angularVelocity(body));
   }
 
   angularVelocity(body: Body): Vec3 {
-    return this.store.spin[this.row(body)];
+    const b = this.row(body);
+    return this.#held.of(b)?.spin ?? this.store.spin[b];
   }
 
   setAngularVelocity(body: Body, to: Vec3): void {
     const b = this.row(body);
     finite("angularVelocity", to);
-    this.#set(b, this.#arrived(b) ? ZERO : this.store.velocity[b], to);
+    this.#set(b, this.#arrived(b) ? ZERO : this.velocity(body), to);
   }
 
   /** Of the point of the body that is at `point` in the world. */
@@ -664,6 +564,16 @@ export class World {
 
   #set(b: i32, velocity: Vec3, spin: Vec3): void {
     const s = this.store;
+    const kept = this.#held.of(b);
+    if (kept !== null) {
+      const awake = kept.awake || velocity.dot(velocity) + spin.dot(spin) > 0.0;
+      this.#held.change(b, {
+        ...kept,
+        velocity: capped(velocity, FASTEST),
+        spin: capped(spin, FASTEST_SPIN),
+        awake,
+      });
+    }
     if (s.kind[b] === FIXED) {
       return;
     }
@@ -734,7 +644,11 @@ export class World {
 
   /** Kilograms; 0 for what isn't dynamic. */
   mass(body: Body): f64 {
-    const light = this.store.light[this.row(body)];
+    const b = this.row(body);
+    if (this.#held.of(b)?.kind === DYNAMIC) {
+      return this.store.heft(b);
+    }
+    const light = this.store.light[b];
     return light > 0.0 ? 1.0 / light : 0.0;
   }
 
@@ -773,7 +687,8 @@ export class World {
   }
 
   type(body: Body): BodyKind {
-    const kind = this.store.kind[this.row(body)];
+    const b = this.row(body);
+    const kind = this.#held.of(b)?.kind ?? this.store.kind[b];
     return kind === DYNAMIC ? "dynamic" : kind === KINEMATIC ? "kinematic" : "fixed";
   }
 
@@ -785,25 +700,57 @@ export class World {
     this.#still("setType");
     const [s, b] = [this.store, this.row(body)];
     const kind = kindOf(to);
-    if (kind === s.kind[b]) {
-      return;
-    }
     for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
       if (kind === DYNAMIC && s.shape[c]?.kind === SURFACE) {
         throw new Error("a mesh or a height field can't be moved by forces");
       }
     }
-    const [velocity, spin] = [s.velocity[b], s.spin[b]];
-    for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
-      this.contacts.removeOf(s, c);
+    const kept = this.#held.of(b);
+    if (kept !== null) {
+      this.#held.change(
+        b,
+        kind === FIXED ? { ...kept, kind, velocity: ZERO, spin: ZERO } : { ...kept, kind },
+      );
+      return;
     }
-    s.become(b, kind);
+    if (kind === s.kind[b]) {
+      return;
+    }
+    const [velocity, spin] = [s.velocity[b], s.spin[b]];
+    turnInto(s, this.contacts, b, kind);
     if (kind !== FIXED) {
       s.velocity[b] = velocity;
       s.spin[b] = spin;
       s.settle(b);
       this.contacts.wake(s, b);
     }
+  }
+
+  /**
+   * Lets a body wait where it is, its speed kept, until `release`: for what a game put on ground that goes, before that goes. `overlap`
+   * finds what is in a cell; the player is never held by itself. All that hangs on it by joints waits with it, but for what is moved
+   * by hand; what is cut off meanwhile has to be let go by itself. It stands like a wall for what comes against it, and nothing wakes it:
+   * forces and impulses pass it by. `setPlace` puts it elsewhere, where it goes on waiting, and `setVelocity` changes the speed it will
+   * have. `position`, `velocity`, `type` and `mass` say what they would without, so it is saved as if nobody held it. As with `setType`
+   * what it touches it meets anew.
+   *
+   * `who`: a bit for each who may hold it, like the level (1) and the game (2). It waits until the last has let go; to hold it twice is
+   * to hold it once.
+   */
+  hold(body: Body, who: i32 = 1): void {
+    this.#still("hold");
+    this.#held.hold(this.store, this.contacts, this.row(body), who);
+  }
+
+  /** The end of it: they go on as they came, or sleep if they did. False when another one still holds them, or none did. */
+  release(body: Body, who: i32 = 1): bool {
+    this.#still("release");
+    return this.#held.release(this.store, this.contacts, this.row(body), who);
+  }
+
+  /** Who holds it, as bits; 0: nobody. */
+  heldBy(body: Body): i32 {
+    return this.#held.of(this.row(body))?.who ?? 0;
   }
 
   /** The number it was given. */
@@ -905,6 +852,10 @@ export class World {
         this.contacts.removeOf(s, c);
         s.note(c);
       }
+    }
+    const who = (this.#held.of(a)?.who ?? 0) | (this.#held.of(b)?.who ?? 0);
+    if (who !== 0) {
+      this.#held.hold(s, this.contacts, this.#held.of(a) === null ? b : a, who);
     }
     this.#wakeAround(a);
     this.#wakeAround(b);

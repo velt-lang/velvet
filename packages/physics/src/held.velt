@@ -1,0 +1,129 @@
+// physics (internal): `Held`, bodies that wait where they are until they are let go.
+
+import { Vec3, ZERO } from "velvet-math";
+import { Contacts } from "./contacts";
+import { SENT } from "./sent";
+import { DYNAMIC, FIXED, NONE, Store } from "./store";
+
+/** What a held body is again when it is let go. */
+export struct Kept {
+  /** Who holds it, a bit for each. */
+  readonly who: i32;
+  readonly kind: u8;
+  readonly velocity: Vec3;
+  readonly spin: Vec3;
+  readonly awake: bool;
+}
+
+/**
+ * While it is held a body is a fixed one in the tables: so nothing moves or wakes it, whatever touches it is stopped as by a wall, and a
+ * step does nothing for it. What it was is here. What hangs together by joints is held as a whole: half of it would be torn off.
+ */
+export class Held {
+  /** By a body's row. Only looked up, never gone through. */
+  #kept: Map<i32, Kept> = new Map();
+  #group: i32[] = [];
+  #seen: Set<i32> = new Set();
+
+  of(b: i32): Kept | null {
+    return this.#kept.size === 0 ? null : this.#kept.get(b) ?? null;
+  }
+
+  /** A body that is gone, or that is told to be something else. */
+  forget(b: i32): void {
+    if (this.#kept.size > 0) {
+      const _ = this.#kept.delete(b);
+    }
+  }
+
+  /** Gives a held body another kind or speed for later. */
+  change(b: i32, to: Kept): void {
+    this.#kept.set(b, to);
+  }
+
+  hold(s: Store, contacts: Contacts, body: i32, who: i32): void {
+    this.#find(s, body);
+    for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
+      const b = this.#group[i];
+      const has = this.of(b);
+      if (has !== null) {
+        this.#kept.set(b, { ...has, who: has.who | who });
+        continue;
+      }
+      // What was sent somewhere has its speed only from that.
+      const sent = (s.flags[b] & SENT) !== 0;
+      const [velocity, spin] = sent ? [ZERO, ZERO] : [s.velocity[b], s.spin[b]];
+      const [kind, awake] = [s.kind[b], s.slot[b] !== NONE];
+      this.#kept.set(b, { who, kind, velocity, spin, awake });
+      turnInto(s, contacts, b, FIXED);
+    }
+  }
+
+  /** Whether they go on now: nobody else holds one of them. */
+  release(s: Store, contacts: Contacts, body: i32, who: i32): bool {
+    this.#find(s, body);
+    let left = 0;
+    for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
+      const b = this.#group[i];
+      const has = this.of(b);
+      if (has !== null) {
+        this.#kept.set(b, { ...has, who: has.who & ~who });
+        left = left | (has.who & ~who);
+      }
+    }
+    if (left !== 0 || this.of(body) === null) {
+      return false;
+    }
+    // First all are what they were, then they wake: one that wakes wakes what hangs on it.
+    const wakes: i32[] = [];
+    for (let i: i64 = 0; i < (this.#group.length as i64); i++) {
+      const b = this.#group[i];
+      const has = this.of(b);
+      if (has === null) {
+        continue;
+      }
+      this.forget(b);
+      turnInto(s, contacts, b, has.kind);
+      s.velocity[b] = has.velocity;
+      s.spin[b] = has.spin;
+      s.settle(b);
+      if (has.awake) {
+        wakes.push(b);
+      }
+    }
+    for (const b of wakes) {
+      contacts.wake(s, b);
+    }
+    return true;
+  }
+
+  /** Writes `body` and all that hangs on it by joints, but for what is moved by hand or stands, into `#group`. */
+  #find(s: Store, body: i32): void {
+    const [group, seen] = [this.#group, this.#seen];
+    group.length = 0;
+    seen.clear();
+    if (s.kind[body] === FIXED && this.of(body) === null) {
+      return;
+    }
+    group.push(body);
+    seen.add(body);
+    for (let i: i64 = 0; i < (group.length as i64); i++) {
+      for (let e = s.joint[group[i]]; e !== NONE; e = s.jointNext[e]) {
+        const other = s.jointOther[e];
+        const kind = this.of(other)?.kind ?? s.kind[other];
+        if (kind === DYNAMIC && !seen.has(other)) {
+          seen.add(other);
+          group.push(other);
+        }
+      }
+    }
+  }
+}
+
+/** Makes a body one of another kind, which meets anew what it touches. */
+export function turnInto(s: Store, contacts: Contacts, b: i32, kind: u8): void {
+  for (let c = s.collider[b]; c !== NONE; c = s.next[c]) {
+    contacts.removeOf(s, c);
+  }
+  s.become(b, kind);
+}
