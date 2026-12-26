@@ -247,6 +247,12 @@ void vgpu_compute_end(void);
 int32_t vgpu_submit(void);
 // Submits, and waits until the GPU has done everything. As `vgpu_submit`: 1 also when the device was lost.
 int32_t vgpu_wait(void);
+// The same without waiting: submits, and `vgpu_idle_done` says whether the GPU has done all that it was given by then: 0 not yet,
+// 1 done, -1 the device was lost. NULL: a pass is open, the device is lost, or what was recorded was not valid and was dropped.
+typedef struct vgpu_idle vgpu_idle;
+vgpu_idle *vgpu_idle_new(void);
+int32_t vgpu_idle_done(vgpu_idle *i);
+void vgpu_idle_free(vgpu_idle *i);
 int32_t vgpu_recording(void); // a number of what is recorded and not submitted yet; 0: nothing is
 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time (-1: not known).
