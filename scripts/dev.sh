@@ -27,8 +27,8 @@ for p in "${names[@]}"; do [ -e "$out/$p" ] || { echo "FAIL $cmd $p: it never ra
 echo "whole logs: $logs/$cmd-<package>.log"
 if [ -e "$out/failed" ]; then
   for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; awk '/^FAILED/ { on = 1 } /^(ok|running|skipped|did nothing|test result)/ { on = 0 } on' "$f" | cut -c1-300 | head -60; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
-  exit 1
 fi
+# (Also when something failed: what was left out isn't green then either.)
 # What was left out, and why: "skipped (why) what" of what `velt test` didn't count, "did nothing (why) what" of a test that
 # found that out while it ran. `velt test` counts that one as passed, and here it isn't.
 for f in "$out"/*; do
@@ -37,3 +37,4 @@ for f in "$out"/*; do
   result=$(N=$(grep -c '^did nothing (' "$f") perl -pe 's/(\d+)(?= passed)/$1 - $ENV{N}/e' <<< "$result")
   echo "${f##*/}: ${result#test result: }$left"
 done
+[ ! -e "$out/failed" ]
