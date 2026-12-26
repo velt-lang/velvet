@@ -71,7 +71,7 @@ literal would be a new thing in the compiler. The name is there: the mark on a t
 |---|---|---|
 | In a tag: an attribute, a field of its `style`, its text | Put over that place | The reload |
 | In a `const` of the same file, and a tag has that name alone (`gap={GAP}`) | Put over every such place, by the editor's reading of the file | The reload |
-| In a sum, a call, a condition, another file's `const`, or in code that isn't a tag | **Not seen**; the number in the text moves, and a word beside it says "seen when saved" | The reload |
+| In a sum, a call, a condition, another file's `const`, or in code that isn't a tag | **Not seen**; the number in the text moves, and a word beside it says "seen when saved", with the key that saves | The reload |
 
 The last row is a limit that is told, never a guess: a wrong value on the screen is worse than a late one.
 
@@ -80,10 +80,11 @@ The last row is a limit that is told, never a guess: a wrong value on the screen
 1. *Held.* The editor looks the place up in its reading of the text, once.
 2. *Each move.* An ordinary edit in the document, and in the same event the value to the app. Only the newest waits, if the app is
    behind. No file is touched.
-3. *Let go.* One step for undo. The file is saved once, **if it had no other changes that weren't saved when the drag began**: else
-   it stays unsaved, as those changes are the user's to save, and the value stays put over the app's.
+3. *Let go.* One step for undo. **Nothing is saved**: the value stays put over the app's until the user saves, as in any editor.
+   With the setting "save when a drag ends", off without it, the file is saved once then, if it had no other changes that weren't
+   saved when the drag began: those are the user's to save.
 4. *Escape.* The old letters are back, `take` goes to the app, and nothing is saved.
-5. *The reload comes.* The program now gives the value itself, and what was put over it goes. That may not be seen: no picture in
+5. *The user saves, and the reload comes.* The program now gives the value itself, and what was put over it goes. That may not be seen: no picture in
    between has the old value.
 
 **When what was put over it goes.** Not at the save, and not at the first reload after it, which may be of an earlier text. It goes
@@ -92,9 +93,9 @@ when the app runs the text that has the value. Two things have to be right for t
 - *Marks count the tags of a declaration.* New code with one tag more calls the seventh the eighth. So a value belongs to a text,
   and the app keeps with each the number of the reload it is for. At a reload all are dropped in one go, and the editor sends those
   that still differ from the text which is now built, before the next picture.
-- *Which text is built.* Velt tells the program that there was a swap, and not of what. Until it does, the editor writes a file by
-  itself only when no reload is under way; a drag that ends meanwhile waits, and only the last text is written. **The user's own save
-  is never held back.** If it overtakes a reload, the editor waits for the quiet after it and then sends everything anew.
+- *Which text is built.* Velt tells the program that there was a swap, and not of what. **The user's save is
+  never held back.** Until Velt says more, the editor waits after a save that overtakes a reload for the quiet that follows, and then
+  sends everything anew. With the setting on, a drag that ends while a reload is under way waits for it before it saves.
 
 If the text has an error, no reload comes: what was put over stays, and the panel says so.
 
@@ -105,12 +106,12 @@ If the text has an error, no reload comes: what was put over stays, and the pane
 3. Two saves in quick succession no slower than one: the second loses what was kept.
 4. A text between tags taken as a literal, like one in quotes: 3.5 to 7.6 s today against 0.5 to 0.9 s.
 
-**Tests that can fail**, each without a window: 300 moves write the file once; Escape writes nothing; a drag in a file with other
-unsaved changes writes nothing; a tag put in above while a value is over the seventh doesn't leave it on the wrong tag; a reload of
+**Tests that can fail**, each without a window: 300 moves and letting go write no file, and with the setting on one, once; Escape
+writes nothing; with the setting on, a drag in a file with other unsaved changes writes nothing; a tag put in above while a value is over the seventh doesn't leave it on the wrong tag; a reload of
 the text before last takes nothing away; no picture between the last move and the reload has the old value.
 
-**To decide:** whether letting go saves at all, or only the user does. The proposal is to save, as said in step 3, with a setting to
-turn it off.
+**Decided:** letting go doesn't save by itself. A value is seen the same way saved or not, so nothing needs the save, and a file that
+saves itself surprises. If trying it shows otherwise, the setting's default is turned round.
 
 ## Order
 
