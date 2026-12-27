@@ -1,0 +1,175 @@
+// scene3d: how many pieces of fine models a picture can show at the most: never fewer than it does, and mostly not far more. So the card chooses
+// once, and its buffers are as large as they have to be.
+
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { FineModel, prepare } from "velvet-fine";
+import { Format, gpuMemory, takeGpuCalls, Texture, TextureUse } from "velvet-gpu";
+import { Frustum, Mat4, Plane, Quat, Vec3, vec3 } from "velvet-math";
+import { Glance, Levels, NO_GLANCE, Runs } from "../src/levels";
+import { Camera, Geometry, Light, Material, Renderer, World } from "../src/lib";
+import { ShownMost } from "../src/shown_most";
+import { dentedMesh } from "./dented";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+let made: FineModel | null = null;
+
+async function model(): Promise<FineModel> {
+  const now = made ?? await prepare(dentedMesh(60));
+  made = now;
+  return now;
+}
+
+/** It looks everywhere: what is behind it counts too. */
+const ALL: Plane = { normal: vec3(0.0, 0.0, 0.0), offset: 1.0 };
+
+function glance(eye: Vec3, error: f64, perspective: bool = true, near: f64 = 0.01): Glance {
+  const frustum: Frustum = { left: ALL, right: ALL, bottom: ALL, top: ALL, near: ALL, far: ALL };
+  return { ...NO_GLANCE, frustum, eye, pixels: 1200.0, perspective, near, error };
+}
+
+function shownBy(levels: Levels, place: Mat4, by: Glance): i64 {
+  const runs = new Runs();
+  levels.choose(place, 0.0, by, 0, runs);
+  // (Neighbours are one run: by their triangles they are counted as pieces.)
+  let n: i64 = 0;
+  for (let r: i64 = 0; r < runs.length; r++) {
+    n += levels.piecesIn(runs.from[r], runs.count[r]);
+  }
+  return n;
+}
+
+describe("the most pieces that are shown", () => {
+  it("are never fewer than there are, from anywhere, whatever the size and turn", async () => {
+    const levels = new Levels(await model());
+    let [few, sum, bound, fine]: [i64, i64, i64, i64] = [0, 0, 0, 0];
+    for (let i: i64 = 0; i < 1500; i++) {
+      // (Steps that meet no place again.)
+      const at = (k: f64): f64 => (i as f64) * k % 1.0;
+      const long = 0.05 * 200.0 ** at(0.754877666);
+      const wide = i % 3 === 0 ? vec3(long, long * 0.3, long * 1.7) : vec3(long, long, long);
+      const turn = Quat.fromAxisAngle(
+        vec3(at(0.31) + 0.1, at(0.47), at(0.83)),
+        at(0.569840291) * 6.0,
+      );
+      const place = Mat4.compose(vec3(at(0.17) * 40.0, 3.0, at(0.29) * -40.0), turn, wide);
+      // From within it, over the ball around it, at a corner, close by, and far away.
+      const away = [0.0, 0.7, 1.0, 1.3, 2.0, 9.0, 60.0][i % 7];
+      const way = vec3(at(0.61) - 0.5, at(0.73) - 0.5, at(0.91) - 0.5).normalized();
+      const eye = place.transformPoint(way * away);
+      const error = [0.3, 1.0, 2.0, 8.0][(i / 7) % 4];
+      const by = glance(eye, error, i % 11 !== 0, i % 5 === 0 ? 0.5 : 0.01);
+      const [have, most] = [shownBy(levels, place, by), levels.mostOf(place, by)];
+      few += most < have ? 1 : 0;
+      sum += have;
+      bound += most;
+      fine += have > 40 ? 1 : 0;
+    }
+    expect(few).toBe(0);
+    // Not for nothing: many were chosen fine, many coarse, and all together there is hardly half as much room more.
+    expect(fine > 200 && fine < 1300).toBe(true);
+    expect((bound as f64) / (sum as f64)).toBeLessThan(1.6);
+  });
+
+  it("are just those that there are where all is as near", async () => {
+    const levels = new Levels(await model());
+    for (const error of [0.1, 1.0, 5.0, 20.0, 100.0, 1.0e6]) {
+      const by = glance(vec3(0.0, 0.0, 0.0), error, false);
+      expect(levels.mostOf(Mat4.identity, by) - shownBy(levels, Mat4.identity, by) <= 2).toBe(true);
+    }
+  });
+
+  it("count a group on top that brings more than it takes", () => {
+    // Two pieces of the source go into group 0, which makes three; two of these go into group 1, which makes one.
+    const most = new ShownMost({
+      balls: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+      errors: [0.01, 0.1],
+      made: [-1, -1, 0, 0, 0, 1],
+      group: [0, 0, 1, 1, -1, -1],
+    });
+    const at = (error: f64): i64 => most.of(Mat4.identity, 1.0, {
+      ...glance(vec3(0.0, 0.0, 0.0), error, false),
+      pixels: 1.0,
+    });
+    // Before the first is good enough it may already be so farther away.
+    expect([at(0.001), at(0.05), at(1.0)]).toEqual([3, 3, 2]);
+  });
+});
+
+describe("a picture of fine models", () => {
+  /** A slope of 60 of them, from near to far. */
+  async function slope(): Promise<World> {
+    const world = new World();
+    const [geometry, material] = [Geometry.fine(await model()), new Material()];
+    for (let i: i64 = 0; i < 60; i++) {
+      const position = vec3((i % 6) as f64 * 3.0 - 7.5, 0.0, -((i / 6) as f64) * 6.0);
+      world.add({ geometry, material, position });
+    }
+    world.add({
+      light: Light.sun({ shadows: true }),
+      rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -1.0),
+    });
+    return world;
+  }
+
+  /** Compute passes of the choosing in a picture, and what all of them do one after another. */
+  async function choosing(fineMemory?: f64): Promise<[i64, i64]> {
+    const world = await slope();
+    const target = Texture.create(256, 128, Format.Bgra8, TextureUse.Target);
+    const renderer = new Renderer({ fineMemory });
+    takeGpuCalls();
+    renderer.render(world, new Camera({ position: vec3(0.0, 2.0, 8.0) }), target);
+    let [passes, steps]: [i64, i64] = [0, 0];
+    let inside = false;
+    for (const c of takeGpuCalls()) {
+      if (/^(pass|compute) /.test(c)) {
+        inside = c.startsWith("compute scene3d/fine");
+        passes += inside ? 1 : 0;
+      } else if (inside && c.startsWith("dispatch")) {
+        steps += 1;
+      }
+    }
+    renderer.dispose();
+    return [passes, steps];
+  }
+
+  it("has the card choose once for each camera and map, not seven times", async () => {
+    const [passes, steps] = await choosing();
+    expect(passes).toBeGreaterThan(1);
+    expect(steps).toBe(passes * 5);
+  });
+
+  it("has it try again where there may be too little room", async () => {
+    const [passes, steps] = await choosing(0.4e6);
+    expect(passes).toBeGreaterThan(1);
+    expect(steps).toBe(passes * 29);
+  });
+
+  it(
+    "makes no buffers anew while one walks there and back, once it has been everywhere",
+    async () => {
+      const world = await slope();
+      const target = Texture.create(256, 128, Format.Bgra8, TextureUse.Target);
+      const renderer = new Renderer();
+      const camera = new Camera({ position: vec3(0.0, 2.0, 8.0) });
+      const walk = (): i64 => {
+        let changes: i64 = 0;
+        let before = gpuMemory();
+        for (let i = 0; i < 240; i++) {
+          camera.position = vec3(0.0, 1.0, 8.0 - 60.0 * Math.sin(i / 240.0 * Math.PI));
+          renderer.render(world, camera, target);
+          changes += gpuMemory() === before ? 0 : 1;
+          before = gpuMemory();
+        }
+        return changes;
+      };
+      // The first time some grow, each to twice what it was.
+      expect(walk()).toBeLessThan(7);
+      expect(walk()).toBe(0);
+      renderer.dispose();
+    },
+  );
+});
