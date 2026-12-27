@@ -1,0 +1,258 @@
+// valley (internal): the rocks: a few forms, each shown many times, with moss on what looks up.
+
+import { gpu, gpuCode, vec3f, vec3i, vec4f } from "velt/gpu";
+import { sow } from "velvet-levels";
+import { layers } from "velvet-materials";
+import {
+  Geometry,
+  Material,
+  Object3D,
+  Pixel,
+  Quat,
+  rgb,
+  Shader,
+  ShaderFunction,
+  Surface,
+  vec3,
+  Vec3,
+  World,
+} from "velvet-scene3d";
+import { boulder, Stone } from "./boulder";
+import { Kept } from "./kept";
+import { Land } from "./land";
+import { onStream, POOL, REACH, streamAt, toPool, toStream, toWay } from "./shape";
+
+const STONES: readonly Stone[] = [
+  { seed: 3, wide: vec3(1.25, 0.80, 1.0), sides: 13, layered: 0.0 },
+  { seed: 8, wide: vec3(1.0, 1.05, 0.85), sides: 11, layered: 0.6 },
+  { seed: 14, wide: vec3(1.5, 0.62, 1.1), sides: 12, layered: 0.7 },
+  { seed: 21, wide: vec3(0.95, 0.75, 1.15), sides: 16, layered: 0.0 },
+  { seed: 33, wide: vec3(1.1, 1.35, 0.95), sides: 10, layered: 0.8 },
+  { seed: 40, wide: vec3(1.35, 0.55, 1.3), sides: 14, layered: 0.3 },
+];
+/** Squares along an edge of a rock's six sides: twelve times this times itself are its triangles. */
+const FINE: i64 = 110;
+
+@gpu
+function rise(a: f32, b: f32, x: f32): f32 {
+  const t: f32 = Math.min(Math.max((x - a) / (b - a), 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+@gpu
+function stony(s: Surface, p: Pixel): Surface {
+  const pixel: f32 = p.distance * 0.0011;
+  const at = p.position;
+  const small = layers(at * 2.3, 4, pixel * 2.3, 5, vec3i(0, 0, 0));
+  const fine = layers(at * 21.0, 3, pixel * 21.0, 6, vec3i(0, 0, 0));
+  const stone = vec3f(0.085, 0.082, 0.080).mix(
+    vec3f(0.330, 0.315, 0.295),
+    0.5 + small.w * 0.9 + fine.w * 0.7,
+  );
+  // Lichen in pale spots.
+  const pale = rise(0.16, 0.26, layers(at * 5.0, 3, pixel * 5.0, 8, vec3i(0, 0, 0)).w);
+  const bare = stone.mix(vec3f(0.36, 0.37, 0.27), pale * 0.45);
+  const moss = vec3f(0.026, 0.046, 0.010).mix(
+    vec3f(0.130, 0.185, 0.036),
+    0.45 + fine.w * 1.0 + small.w * 0.4,
+  );
+  const green = rise(0.62, 0.88, p.normal.y + small.w * 0.45);
+  // Earth and needles lie against its foot. `p.object`: how high the land is there, and how large the rock is.
+  const high: f32 = (at.y - p.object.x) / Math.max(p.object.y, 0.1);
+  const foot: f32 = 1.0 - rise(0.02, 0.24, high + small.w * 0.35);
+  const soil = vec3f(0.045, 0.036, 0.026).mix(
+    vec3f(0.150, 0.118, 0.080),
+    0.5 + fine.w * 1.1 + small.w * 0.5,
+  );
+  const slope =
+    vec3f(small.x, small.y, small.z) * (0.05 * (1.0 - green * 0.5)) +
+    vec3f(fine.x, fine.y, fine.z) * (0.012 + 0.014 * green);
+  const along = slope - p.normal * slope.dot(p.normal);
+  return {
+    ...s,
+    color: vec4f(bare.mix(moss, green).mix(soil, foot), 1.0),
+    roughness: 0.82 + 0.16 * Math.max(green, foot),
+    normal: (p.normal - along).normalize(),
+    occlusion: Math.min(Math.max(0.8 + small.w * 0.5 + fine.w * 0.3, 0.0), 1.0),
+  };
+}
+
+const STONY: ShaderFunction = gpuCode(stony);
+
+/** Stone with moss on what looks up. Each object is told where the ground is, by `World.setCustom`: its height, and how large the rock is. */
+export function rocky(): Material {
+  return new Material({
+    color: rgb(0xffffff),
+    shader: new Shader({ name: "valley/rock", surface: STONY }),
+  });
+}
+
+/** A rock in the valley: which of the forms, where its middle is, how it lies and how large it is. */
+export type RockPlace = {
+  readonly form: i64;
+  readonly at: Vec3;
+  /** How high the land is there. */
+  readonly ground: f64;
+  readonly rotation: Quat;
+  readonly size: f64;
+};
+
+/** Where the rocks lie: large ones here and there, small ones where water has been, none on the way. */
+export function rocksOf(land: Land): RockPlace[] {
+  const all: RockPlace[] = [];
+  const put = (form: i64, x: f64, z: f64, size: f64, turn: f64, deep: f64): void => {
+    // They lean with the land, but less.
+    const up = (land.up(x, z) + vec3(0.0, 0.8, 0.0)).normalized();
+    const lean = Quat.between(vec3(0.0, 1.0, 0.0), up);
+    all.push({
+      form: form % (STONES.length as i64),
+      at: vec3(x, land.at(x, z) + size * deep, z),
+      ground: land.at(x, z),
+      rotation: lean * Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn),
+      size,
+    });
+  };
+  // What broke off a large one lies at its foot.
+  const feet = (seed: i64, x: f64, z: f64, size: f64): void => {
+    const count = 7 + seed % 6;
+    for (let k: i64 = 0; k < count; k++) {
+      const lot = ((seed * 31 + k * 17) % 29) as f64 / 29.0;
+      const turn = (k as f64) * 2.4 + lot;
+      const far = size * (0.95 + 0.55 * lot);
+      const [u, v] = [x + Math.cos(turn) * far, z + Math.sin(turn) * far];
+      const small = size * (0.07 + 0.16 * lot * lot);
+      if (toWay(u, v) > small * 1.5 + 0.7) {
+        put(seed + k, u, v, small, turn * 3.0, 0.1);
+      }
+    }
+  };
+  const edge = REACH - 6.0;
+  const area: [f64, f64][] = [
+    [-edge, -edge],
+    [edge, -edge],
+    [edge, edge],
+    [-edge, edge],
+  ];
+  const ground = (x: f64, z: f64, _from: f64): f64 | null => land.at(x, z);
+  const large = sow(
+    { area, of: { rock: 1.0 }, each: 420.0, apart: 9.0, size: [0.7, 2.6], seed: 12 },
+    ground,
+  );
+  for (let i: i64 = 0; i < large.count; i++) {
+    const [x, z, size] = [large.x[i], large.z[i], large.sizes[i]];
+    if (toWay(x, z) > size * 1.5 + 1.6 && toStream(x, z) > size + 1.0 && toPool(x, z) > -4.0) {
+      put(large.seeds[i], x, z, size, large.turns[i], 0.02);
+      feet(large.seeds[i], x, z, size);
+    }
+  }
+  const low = sow(
+    { area, of: { rock: 1.0 }, each: 2.6, apart: 0.6, size: [0.07, 0.55], seed: 13 },
+    ground,
+  );
+  for (let i: i64 = 0; i < low.count; i++) {
+    const [x, z, size] = [low.x[i], low.z[i], low.sizes[i]];
+    const [water, shore] = [toStream(x, z), toPool(x, z)];
+    const washed = water < 5.5 || (shore > -3.0 && shore < 3.5);
+    const near = water < 16.0 && low.turns[i] < 1.1;
+    if ((washed || near) && toWay(x, z) > size * 1.5 + 0.7) {
+      put(low.seeds[i], x, z, size, low.turns[i], 0.22);
+    }
+  }
+  for (const [k, [x, z]] of edges(land).entries()) {
+    const lot = ((k * 37) % 101) as f64 / 101.0;
+    const size = 0.035 + 0.11 * lot * lot;
+    if (toWay(x, z) > 1.0) {
+      put(k as i64, x, z, size, lot * 40.0, 0.15);
+    }
+  }
+  return all;
+}
+
+/** Places along the edges of the stream and the pool, a hand or two apart and a little to both sides. */
+function edges(land: Land): [f64, f64][] {
+  const all: [f64, f64][] = [];
+  // From the water outwards until the land is above it.
+  const out = (x: f64, z: f64, turn: f64, k: i64, water: (x: f64, z: f64) => f64): void => {
+    const [u, v] = [Math.cos(turn), Math.sin(turn)];
+    for (let far = 0.0; far < 4.0; far += 0.1) {
+      if (land.at(x + u * far, z + v * far) > water(x + u * far, z + v * far)) {
+        // (Steps that meet no place again.)
+        const aside = far - 0.18 + 0.5 * ((k as f64) * 0.618034 % 1.0);
+        all.push([x + u * aside, z + v * aside]);
+        return;
+      }
+    }
+  };
+  for (let k: i64 = 0; k < 1500; k++) {
+    const [part, turn] = [(k as f64) / 1500.0, (k as f64) * 2.399963];
+    const [x, z] = onStream(part);
+    if (toPool(x, z) > 1.0) {
+      out(x, z, turn, k, streamAt);
+      out(x, z, turn + 2.0, k + 7, streamAt);
+    }
+  }
+  for (let k: i64 = 0; k < 900; k++) {
+    const turn = (k as f64) / 900.0 * 2.0 * Math.PI;
+    let far = 20.0;
+    while (toPool(POOL.x + Math.cos(turn) * far, POOL.z + Math.sin(turn) * far) < -2.5) {
+      far += 0.5;
+    }
+    out(POOL.x + Math.cos(turn) * far, POOL.z + Math.sin(turn) * far, turn, k, (_x, _z) => 0.0);
+  }
+  return all;
+}
+
+/** Corners around each form, for bodies: about its outside, for a rock of size 1. */
+export function hullsOf(): Vec3[][] {
+  return STONES.map((stone) => {
+    const { positions } = boulder(stone, 3);
+    const all: Vec3[] = [];
+    for (let i: i64 = 0; i < (positions.length as i64); i += 3) {
+      all.push(vec3(positions[i] as f64, positions[i + 1] as f64, positions[i + 2] as f64));
+    }
+    return all;
+  });
+}
+
+export type RockOptions = {
+  /** Squares along an edge of a rock's six sides. */
+  fine?: i64;
+  /** Where the forms are from one start to the next. */
+  kept?: Kept;
+  /** Hears how much of the work is done, 0 to 1, and is waited for. */
+  told?: (part: f64) => Promise<void>;
+};
+
+/** Makes the forms or reads them, shows them where they lie, and gives what it put into the world. */
+export async function placeRocks(
+  world: World,
+  rocks: readonly RockPlace[],
+  { fine = FINE, kept = new Kept(), told = async (_) => {} }: RockOptions = {},
+): Promise<Object3D[]> {
+  const all: Object3D[] = [];
+  if (rocks.length === 0) {
+    return all;
+  }
+  const material = rocky();
+  const forms: Geometry[] = [];
+  for (const [i, stone] of STONES.entries()) {
+    const rough = boulder(stone, 5);
+    forms.push(await kept.take(`rock-${i}-${fine}`, rough, () => boulder(stone, fine)));
+    await told((forms.length as f64) / (STONES.length as f64));
+  }
+  for (const r of rocks) {
+    // (A pebble's shadow is smaller than what a shadow's map tells apart.)
+    const stone = world.add({
+      geometry: forms[r.form],
+      material,
+      position: r.at,
+      rotation: r.rotation,
+      scale: vec3(r.size, r.size, r.size),
+      castsShadow: r.size > 0.15,
+    });
+    // (For the earth at its foot.)
+    world.setCustom(stone, r.ground, Math.min(r.size, 1.0));
+    all.push(stone);
+  }
+  return all;
+}
