@@ -20,3 +20,7 @@
 
 - `mouth.png`, `bank.png`, `over.png`: beside those above.
 - `flow.png`: ten pictures a tenth of a second apart, from left to right and down. `flow-without-drift.png`: before the fine waves drifted.
+
+`valley/ferns/`: ferns that end at some 110 m (branch `game/fern-end`), the old picture at the left and the new one at the right.
+
+- `start.png`: the way's start, 11.8 and 3.4 million triangles. `way-150.png`: after 150 m. `above.png`: from above.
