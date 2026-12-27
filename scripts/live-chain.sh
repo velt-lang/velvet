@@ -5,8 +5,10 @@
 # by itself: it builds the gallery twice. All of it happens in a copy of what is committed, which is gone at the end.
 set -euo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd -P)
-cd "$(dirname "$0")/.."; source scripts/env.sh; root=$PWD
+cd "$(dirname "$0")/.."; source scripts/env.sh; root=$VELVET_ROOT
 tmp=${TMPDIR:-/tmp}; copy=$(cd "$(mktemp -d "${tmp%/}/live-chain.XXXXXX")" && pwd -P); trap 'rm -rf "$copy"' EXIT
+# (Git Bash: its programs take C:/…, and others nothing else.)
+if command -v cygpath > /dev/null; then copy=$(cygpath -m "$copy"); out=$(cygpath -m "$out"); fi
 git archive HEAD | tar -C "$copy" -xf -; ln -s "$root/third_party" "$copy/third_party"
 cp "$copy/apps/tune/tools/off-screen.velt" "$copy/apps/tune/src/live.velt"
 rm -f "$out/app.txt" "$out/want"
