@@ -48,6 +48,10 @@ export class Texture {
   #stamp: Stamp | null = null;
   /** Of a surface's frame, and of its views. */
   readonly #frame: Frame | null;
+  /** Of a view of one whole layer: the texture, and which; else itself. */
+  #whole: Texture | null = null;
+  #layer: i32 = 0;
+  #gone: (() => void) | null = null;
   /** The frame itself, not a view of it. */
   #lent: bool = false;
   readonly width: i32;
@@ -143,7 +147,55 @@ export class Texture {
       throw failure("no view of the texture");
     }
     const [w, h] = [half(this.width, mip), half(this.height, mip)];
-    return new Texture(v, w, h, this.format, mips, layers, this.use, this.#frame);
+    const made = new Texture(v, w, h, this.format, mips, layers, this.use, this.#frame);
+    if (layers === 1 && mip === 0 && mips === this.mips) {
+      [made.#whole, made.#layer] = [this, layer];
+    }
+    return made;
+  }
+
+  /**
+   * Which texture with layers this is a layer of, and which one, with all its levels: many such can then be bound as one
+   * texture (velvet-scene3d does). Itself and 0 for any other, and when that texture is disposed. Throws when this is.
+   */
+  lies(): { whole: Texture; layer: i32 } {
+    const _ = this.ptr;
+    const whole = this.#whole;
+    return whole === null || whole.#ptr === null
+      ? { whole: this, layer: 0 }
+      : { whole, layer: this.#layer };
+  }
+
+  /**
+   * Becomes what `other` is, a view as large and of the same format, which is nobody's any more then. For who lends out a layer and
+   * moves the image to another (velvet-scene3d does). What was bound with this one before keeps the memory it had.
+   */
+  moveTo(other: Texture): void {
+    const [had, p] = [this.ptr, other.ptr];
+    const same = other.width === this.width && other.height === this.height;
+    if (!same || other.format !== this.format || other.mips !== this.mips || this.#lent) {
+      throw new Error(
+        "gpu: a texture becomes only one that is as large, with as many levels and the same format",
+      );
+    }
+    [this.#ptr, this.#whole, this.#layer] = [p, other.#whole, other.#layer];
+    other.#ptr = null;
+    other.#whole = null;
+    // SAFETY: live until now, and forgotten.
+    unsafe {
+      c.vgpu_texture_free(had);
+    }
+  }
+
+  /**
+   * Has `then` called once, when this is disposed: for who lends it out and wants to know (velvet-scene3d does). Throws when
+   * somebody wants that already.
+   */
+  whenGone(then: () => void): void {
+    if (this.#gone !== null) {
+      throw new Error("gpu: who made this texture waits for it already");
+    }
+    this.#gone = then;
   }
 
   /** Bytes a pixel takes. */
@@ -282,8 +334,9 @@ export class Texture {
 
   dispose(): void {
     this.#stamp?.over();
-    const p = this.#ptr;
+    const [p, gone] = [this.#ptr, this.#gone];
     this.#ptr = null;
+    this.#gone = null;
     // A frame itself is its surface's, which may be gone.
     if (p !== null && !this.#lent) {
       // SAFETY: live until now, and forgotten.
@@ -291,6 +344,7 @@ export class Texture {
         c.vgpu_texture_free(p);
       }
     }
+    gone?.();
   }
 }
 
@@ -387,9 +441,9 @@ export class Sampler {
  * Textures for one `binding_array<texture_2d<f32>, N>` of a shader, N a number of `mostInArray()` at most: `images[n]` there is
  * the texture n here, and n may differ from pixel to pixel in one draw call. There may be fewer than N, but not none; what a
  * shader reads beyond them is anything. All have the shape that the shader says, and may differ in size and format. In the
- * array's `@group` no uniform buffer can be. Lists of numbers and other textures belong before a large array, or in a group of
- * their own: with one behind it, all N places are filled, and binding a thousand takes 0.1 ms. The bindings made of it hold
- * them all, so it can be given up after that.
+ * array's `@group` no uniform buffer can be. Lists of numbers and other textures belong before a large array, or in another
+ * group, and samplers always in another: with one behind it, or a sampler anywhere in its group, all N places are filled, and
+ * binding a thousand takes 0.1 ms. The bindings made of it hold them all, so it can be given up after that.
  */
 export class Textures {
   readonly #all: Texture[];

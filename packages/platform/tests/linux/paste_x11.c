@@ -97,7 +97,7 @@ static int begin(void) {
     char number[16];
     snprintf(number, sizeof number, "%d", ends[1]);
     if (!freopen("/dev/null", "w", stderr)) _exit(1);
-    execlp("Xvfb", "Xvfb", "-displayfd", number, "-screen", "0", "640x480x24", "-nolisten", "tcp", (char *)NULL);
+    execlp("Xvfb", "Xvfb", "-displayfd", number, "-screen", "0", "640x480x24", "-noreset", "-nolisten", "tcp", (char *)NULL);
     _exit(1);
   }
   close(ends[1]);

@@ -1,0 +1,381 @@
+// levels (internal): `Keeper`, between a level's things and its book: what is written of a thing before it is made, and what it leaves behind.
+
+import { Book } from "./book";
+import { ALL, MOVED } from "./book-entry";
+import { Plot, SownPart } from "./cell-work";
+import { Kind, Made } from "./kind";
+import { Line, SOW, WORDS } from "./line";
+import { valueOf } from "./object-text";
+import { placeOf } from "./sown-name";
+import { Versions } from "./versions";
+import { said, Wrong, Wrongs } from "./wrong";
+
+/** (This package's own.) What of a kind's things stays, as its options say. */
+export type Staying = {
+  /** All values that a line gives, written the same way. */
+  readonly values: (line: Line) => ReadonlyMap<string, string>;
+  /** Whether a value may be this. */
+  readonly fits: (name: string, json: string) => bool;
+  /** Names of values that belong together. */
+  readonly whole: readonly (readonly string[])[];
+  readonly ages: bool;
+  /** Whether it says anything by `keep`. */
+  readonly keeps: bool;
+};
+
+/** Where a line's thing is, or would be, and the line as the level has it. */
+export type Home = { readonly plot: Plot; readonly line: Line };
+
+export class Keeper<G> {
+  readonly book: Book;
+  readonly #clock: () => f64;
+  readonly #kinds: Map<string, Kind<G>> = new Map();
+  readonly #homes: Map<string, Home> = new Map();
+  readonly #tell: (wrong: Wrong) => void;
+  /** What the game has written of things that are there and don't have it yet: which values. */
+  readonly #news: Map<string, Set<string>> = new Map();
+  #kindOf: (id: string) => string;
+  /** What `learn` can't write into the book. */
+  readonly #lent: Map<string, Map<string, string>> = new Map();
+  /** Things of which the book says that they were carried somewhere, and that are others by now. */
+  readonly #strangers: Set<string> = new Set();
+
+  constructor(
+    book: Book,
+    clock: () => f64,
+    kinds: readonly Kind<G>[],
+    kindOf: (id: string) => string,
+    tell: (wrong: Wrong) => void,
+    versions: Versions,
+    level: string,
+  ) {
+    // (A clock without a time says 0.)
+    const time = (): f64 => {
+      const t = clock();
+      return t - t === 0.0 ? t : 0.0;
+    };
+    [this.book, this.#clock, this.#tell] = [book, time, tell];
+    const homes = this.#homes;
+    this.#kindOf = (id) => {
+      const home = homes.get(id) ?? null;
+      // (While one edits, what stands there yet may be of another kind than the level says by now.)
+      const now = home == null || home.plot.over ? kindOf(id) : "";
+      return now === "" ? home?.line.kind ?? "" : now;
+    };
+    book.attach(this.#kindOf, time, versions, tell, level);
+    kinds.forEach((k) => this.#kinds.set(k.name, k));
+    for (const kind of book.others) {
+      const says = `is written by another version of the kind than this program's: nothing of it is used, and nothing is kept of these things`;
+      tell(new Wrong("book", 0, "", kind, says));
+    }
+    this.any = kinds.some((k) => k.staying.keeps || k.staying.ages);
+  }
+
+  /** Whether any kind has something that stays. */
+  readonly any: bool;
+
+  /** Where the thing `id` is, while its cell is there. */
+  home(id: string): Home | null {
+    return this.#homes.get(id) ?? null;
+  }
+
+  /** `line` is in `plot`. (Not one that was carried away from there.) */
+  settle(line: Line, plot: Plot): void {
+    if ((line.carried ?? false) || !this.#isCarried(line)) {
+      this.#homes.set(line.id, { line, plot });
+    }
+  }
+
+  /** `plot` goes. */
+  leave(id: string, plot: Plot): void {
+    if (this.isHere(id, plot)) {
+      const _ = this.#homes.delete(id);
+    }
+  }
+
+  /** Whether the thing `id`, of which `plot` has a line, isn't in another one. */
+  isHere(id: string, plot: Plot): bool {
+    const home = this.#homes.get(id);
+    return home == null || home.plot === plot;
+  }
+
+  /** Of which kind the thing `id` is, as far as that is known; else "". */
+  kindOf(id: string): string {
+    return this.#kindOf(id);
+  }
+
+  /** Whether the thing `id` lies somewhere else than the level says. */
+  isAway(id: string): bool {
+    const entry = this.book.of(id);
+    return entry != null && entry.carried && !entry.gone && !this.#strangers.has(id);
+  }
+
+  /** Whether the thing of `line`, which is the level's, is gone for good. (`Book.gone` goes by the thing that stands there yet.) */
+  lacks(line: Line): bool {
+    const entry = this.book.of(line.id);
+    return entry != null && entry.gone && (entry.of === "" || entry.of === line.kind);
+  }
+
+  /**
+   * The level says `line` of a thing: false when that can't be the one that was carried off. That one stands nowhere then, but its entry stays,
+   * as the level may be another tomorrow.
+   */
+  recognise(line: Line): bool {
+    if ((this.book.of(line.id)?.carried ?? false) && !this.#isCarried(line)) {
+      const _ = this.#strangers.add(line.id);
+      return false;
+    }
+    const _ = this.#strangers.delete(line.id);
+    return true;
+  }
+
+  /** The level's text is another: `recognise` is asked again of all that it has now. */
+  renewed(): void {
+    this.#strangers.clear();
+  }
+
+  /** Whether the thing of `line`, which is the level's, lies somewhere else by the book. */
+  #isCarried(line: Line): bool {
+    const entry = this.book.of(line.id);
+    return entry != null &&
+      entry.carried &&
+      (entry.of === "" || entry.of === line.kind) &&
+      !line.land &&
+      line.kind !== SOW;
+  }
+
+  /** `line`, which is the level's, with what the book says; null when the thing is gone. */
+  line(line: Line): Line | null {
+    // (The game may have written of it while nobody could say which kind it is now.)
+    this.book.meet(line.id, line.kind);
+    const entry = this.book.of(line.id);
+    if (entry == null || (entry.of !== "" && entry.of !== line.kind)) {
+      return line;
+    }
+    if (entry.gone) {
+      return null;
+    }
+    if ((line.carried ?? false) ? !this.isAway(line.id) : this.#isCarried(line)) {
+      // (Not here: the level's line of one that was carried off, or the book's of one that was given back.)
+      return null;
+    }
+    if (!this.#counts(line)) {
+      return line;
+    }
+    const kind = this.#kinds.get(line.kind);
+    if (kind != null) {
+      this.#complete(line, kind.staying);
+    }
+    const left = entry.left;
+    const away =
+      left != null && (kind?.staying.ages ?? false) ? Math.max(0.0, this.#clock() - left) : 0.0;
+    const now = new Map<string, string>();
+    for (const [name, json] of entry.set) {
+      if (kind?.staying.fits(name, json) ?? false) {
+        now.set(name, json);
+      } else {
+        const says = "is written so that it no longer fits: the level's own counts";
+        this.#tell(new Wrong("book", 0, line.id, name, says));
+      }
+    }
+    if (now.size === 0) {
+      return { ...line, away };
+    }
+    for (const name of line.json.keys()) {
+      if (!now.has(name)) {
+        now.set(name, valueOf(line.json, name));
+      }
+    }
+    const parts = [...now].map(([name, json]) => `${JSON.stringify(name)}:${json}`);
+    return { ...line, away, json: JSON.parseValue(`{${parts.join(",")}}`) };
+  }
+
+  /**
+   * Which places of `part`, all that a line has sown in a cell, stand empty for good, as what stood there is gone. A name counts for the
+   * kind that it had: where the line sows another there by now, that one stands.
+   */
+  felled({ line, spread, at }: SownPart): Set<i64> {
+    const out = new Set<i64>();
+    const names = this.book.sown(line.id);
+    const all = names == null ? [] : [...at.values()].flat();
+    if (names == null || all.length === 0) {
+      return out;
+    }
+    const { x, z } = spread.all;
+    const [least, most] = [Math.min, Math.max].map(
+      (of): [f64, f64] => [
+        all.reduce((v, i) => of(v, x[i]), x[all[0]]),
+        all.reduce((v, i) => of(v, z[i]), z[all[0]]),
+      ],
+    );
+    const near = names.near(least[0], least[1], most[0], most[1]);
+    for (const [id, name] of near.filter(([id]) => this.book.of(id)?.gone ?? false)) {
+      const i = placeOf(name, x, z, all);
+      const kind = [...at.keys()].find((k) => at.get(k)?.includes(i) ?? false);
+      if (i >= 0 && kind != null) {
+        this.book.meet(id, kind);
+        if (this.book.of(id)?.of === kind) {
+          const _ = out.add(i);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** What the level says by now of a thing that lies elsewhere: a better level reaches it, too. True when it was other before. */
+  learn(line: Line): bool {
+    const own = new Map<string, string>();
+    for (const name of line.json.keys().filter((k) => !WORDS.includes(k))) {
+      own.set(name, valueOf(line.json, name));
+    }
+    const before = this.own(line.id, line.kind);
+    if (before?.size === own.size && [...own].every(([name, json]) => before?.get(name) === json)) {
+      return false;
+    }
+    if (this.book.ours(line.id, line.kind)) {
+      this.book.change(line.id, (e) => {
+        e.own = own;
+      });
+    } else {
+      // (In a book of another version it would stand as if that had written it.)
+      this.#lent.set(line.id, own);
+    }
+    return true;
+  }
+
+  /** What the level said of the values of the thing `id`, which is of the kind `kind` and lies elsewhere; null: nobody knows. */
+  own(id: string, kind: string): ReadonlyMap<string, string> | null {
+    return (this.book.ours(id, kind) ? this.book.of(id)?.own : this.#lent.get(id)) ?? null;
+  }
+
+  /** Whether the thing `id` isn't yet where the book says, or as a whole not what it says. */
+  turns(id: string): bool {
+    const names = this.news().get(id);
+    return names != null && (names.has(ALL) || names.has(MOVED));
+  }
+
+  /** The thing `id` has to be made anew where it stands, with all that it has. */
+  renew(id: string): void {
+    const names = this.news().get(id) ?? new Set<string>();
+    names.add(MOVED);
+    this.#news.set(id, names);
+  }
+
+  /** Values that belong together stand together, also where the game has written only one of them. */
+  #complete(line: Line, staying: Staying): void {
+    const set = this.book.of(line.id)?.set ?? new Map<string, string>();
+    for (const names of staying.whole) {
+      if (names.some((n) => set.has(n)) && !names.every((n) => set.has(n))) {
+        const level = staying.values(line);
+        this.book.change(line.id, (e) => {
+          for (const name of names.filter((n) => !e.set.has(n))) {
+            e.set.set(name, level.get(name) ?? "null");
+          }
+        });
+      }
+    }
+  }
+
+  /** The level is let go. */
+  close(): void {
+    this.book.detach();
+    // (It knows the level, which knows this: else neither would ever be given back.)
+    this.#kindOf = (_) => "";
+  }
+
+  /** By their ids, the things of which the game has written something that they don't have yet. Whoever brings it to one takes it out. */
+  news(): Map<string, Set<string>> {
+    for (const [id, names] of this.book.changes()) {
+      const known = this.#news.get(id);
+      if (known == null) {
+        this.#news.set(id, names);
+      } else {
+        names.forEach((n) => {
+          const _ = known.add(n);
+        });
+      }
+    }
+    return this.#news;
+  }
+
+  /** Writes what the `i`th thing of `made` leaves behind, but not what the game has written of it since: that counts. */
+  keep(made: Made, i: i64, now: Line): void {
+    const but = this.news().get(now.id) ?? new Set<string>();
+    const kind = this.#kinds.get(now.kind);
+    const own = this.#homes.get(now.id)?.line ?? null;
+    if (kind == null || own == null || but.has(ALL) || this.book.gone(now.id)) {
+      return;
+    }
+    if (this.isAway(now.id) && this.book.of(now.id)?.of !== now.kind) {
+      // (It is another one by now, that hangs on something that was carried: what goes here isn't that.)
+      return;
+    }
+    const { staying } = kind;
+    const told = new Wrongs();
+    const values = made.keep(i, now, told);
+    told.list.forEach((w) => this.#tell(w));
+    if ((values == null && !staying.ages) || !this.book.ours(now.id, now.kind)) {
+      return;
+    }
+    const other = values == null ? null : this.#other(own, values, staying);
+    const fresh = !this.#counts(own);
+    try {
+      this.book.change(now.id, (e) => {
+        if (fresh) {
+          // (That was of a thing of another kind.)
+          e.clear();
+        }
+        for (const [name, json] of values ?? new Map<string, string>()) {
+          const [is, was] = [other?.has(name) ?? false, e.set.get(name)];
+          // (Most values are the level's still: nothing more is asked of those, as each question takes some microseconds.)
+          if (but.has(name) || (!is && was == null) || (is && was === json)) {
+            continue;
+          }
+          if (!is) {
+            // (One that doesn't fit stays: a level whose limits are as they were may come again.)
+            if (staying.fits(name, was ?? "null")) {
+              const _ = e.set.delete(name);
+            }
+          } else if (staying.fits(name, json)) {
+            e.set.set(name, json);
+          } else {
+            const says = "can't be kept as it is now: what was written before counts";
+            this.#tell(new Wrong(own.file, own.line, own.id, name, says));
+          }
+        }
+        if (staying.ages) {
+          e.left = this.#clock();
+        }
+        e.of = now.kind;
+        e.since.clear();
+      });
+    } catch (e) {
+      this.#tell(new Wrong("book", 0, "", "", said(e)));
+    }
+  }
+
+  /** Which of `values` are other than the level's, or belong together with one that is. */
+  #other(own: Line, values: ReadonlyMap<string, string>, staying: Staying): Set<string> {
+    const level = staying.values(own);
+    const other = new Set<string>();
+    for (const [name, json] of values) {
+      if (level.get(name) !== json) {
+        const _ = other.add(name);
+      }
+    }
+    for (const names of staying.whole) {
+      if (names.some((n) => other.has(n))) {
+        names.forEach((n) => {
+          const _ = other.add(n);
+        });
+      }
+    }
+    return other;
+  }
+
+  /** Whether what is written of `line`'s thing was of the same kind. */
+  #counts(line: Line): bool {
+    const of = this.book.of(line.id)?.of ?? "";
+    return (of === "" || of === line.kind) && this.book.ours(line.id, line.kind);
+  }
+}

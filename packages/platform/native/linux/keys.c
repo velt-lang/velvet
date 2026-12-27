@@ -1,6 +1,8 @@
 // evdev's key codes (places on the keyboard) as the package's key codes (src/event.velt).
 #include "linux.h"
 
+#include "libs.h"
+
 static const short keys[128] = {
     [1] = 256, [2] = 49, [3] = 50, [4] = 51, [5] = 52, [6] = 53, [7] = 54, [8] = 55, [9] = 56, [10] = 57,
     [11] = 48, [12] = 45, [13] = 61, [14] = 259, [15] = 258, [16] = 81, [17] = 87, [18] = 69, [19] = 82,
@@ -20,4 +22,50 @@ int32_t vui_key_of(int32_t code) { return code >= 0 && code < 128 && keys[code] 
 int32_t vui_code_of(int32_t key) {
   for (int32_t i = 0; i < 128; i++) if (keys[i] == key) return i;
   return -1;
+}
+
+// The character of a symbol: a dead key's is its sign, as it types that before a space.
+static uint32_t sign_of(uint32_t sym) {
+  static const uint16_t dead[] = {'`', '\'', '^', '~', 0xAF, 0x2D8, 0x2D9, '"', 0x2DA, 0x2DD, 0x2C7, 0xB8, 0x2DB}; // XK_dead_grave on
+  if (sym >= 0xFE50 && sym < 0xFE50 + sizeof dead / sizeof *dead) return dead[sym - 0xFE50];
+  return vui_xkb_keysym_to_utf32 ? vui_xkb_keysym_to_utf32(sym) : sym < 0x100 ? sym : 0;
+}
+void vui_key_symbols(int32_t code, uint32_t modifiers, uint32_t (*sym)(uint32_t modifiers, void *context), void *context) {
+  enum { SHIFT = 1, LOCK = 2, CONTROL = 4, ALT = 8, SUPER = 64, ALTGR = 128 };
+  uint32_t plain = modifiers & ~(uint32_t)(SHIFT | LOCK | CONTROL | ALT | SUPER | ALTGR);
+  uint32_t alone = sign_of(sym(plain, context)), shifted = sign_of(sym(plain + SHIFT, context));
+  if (modifiers & ALTGR) {
+    // Many a layout has nothing there, and the key types what it does without.
+    uint32_t c = sign_of(sym(plain | ALTGR | (modifiers & SHIFT), context));
+    if (c && c != (modifiers & SHIFT ? shifted : alone)) alone = shifted = c;
+  }
+  vui_key_prints(code, alone, shifted);
+}
+
+static struct xkb_state *asked; // a state of our own, to ask what a key types with others held
+static uint32_t held, held_group;
+void vui_xkb_layout(struct xkb_keymap *layout) {
+  xkb_state_unref(asked);
+  asked = layout ? xkb_state_new(layout) : NULL;
+}
+void vui_xkb_held(uint32_t modifiers, uint32_t group) {
+  held = modifiers;
+  held_group = group;
+}
+static uint32_t symbol(uint32_t modifiers, void *code) {
+  xkb_state_update_mask(asked, modifiers, 0, 0, 0, 0, held_group);
+  return xkb_state_key_get_one_sym(asked, *(uint32_t *)code + 8);
+}
+void vui_xkb_prints(uint32_t code) {
+  if (asked) vui_key_symbols((int32_t)code, held, symbol, &code);
+}
+
+int32_t vui_xkb_mods(struct xkb_state *keys_now) {
+  static const char *const names[] = {XKB_MOD_NAME_SHIFT, XKB_MOD_NAME_CTRL, XKB_MOD_NAME_ALT,
+                                      XKB_MOD_NAME_LOGO, XKB_MOD_NAME_CAPS, XKB_MOD_NAME_NUM};
+  int32_t mods = 0;
+  for (int i = 0; keys_now && i < 6; i++) {
+    if (xkb_state_mod_name_is_active(keys_now, names[i], XKB_STATE_MODS_EFFECTIVE) > 0) mods |= 1 << i;
+  }
+  return mods;
 }

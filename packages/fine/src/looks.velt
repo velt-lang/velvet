@@ -1,0 +1,116 @@
+// fine (internal): `Looks`, what is known at a mesh's corners beside their places, and how much of it a simpler surface gets wrong.
+
+import { Vec3 } from "velvet-math";
+import { Mesh, placeAt } from "./mesh";
+import { Nearest } from "./nearest";
+
+/**
+ * A turn of the normal, or a change of colour, over a length counts as so much of that length. As a bump it would be a quarter as high
+ * as it is long; but light shows what is far lower than a pixel: ripples went out at 0.25, softer at 1, and stay at 2.
+ */
+const BUMP: f64 = 2.0;
+
+export type Looks = {
+  /** 1 long each. */
+  readonly normals: readonly f32[];
+  /** Empty: there are none. */
+  readonly uvs: readonly f32[];
+  readonly colors: readonly f32[];
+  /** Whether a corner may take another's normal at a hard edge: nothing else is known at it. */
+  readonly bare: bool;
+};
+
+export function looksOf(m: Mesh, points: readonly u32[]): Looks {
+  return {
+    normals: m.normals === undefined ? smoothed(m, points) : evened(m.normals),
+    uvs: m.uvs ?? [],
+    colors: m.colors ?? [],
+    bare: m.uvs === undefined && m.colors === undefined && m.tangents === undefined,
+  };
+}
+
+function evened(normals: readonly f32[]): f32[] {
+  const out: f32[] = new Array<f32>(normals.length as i64).fill(0.0);
+  for (let i: i64 = 0; i < (normals.length as i64); i += 3) {
+    putNormal(out, i, placeAt(normals, i / 3));
+  }
+  return out;
+}
+
+function putNormal(out: f32[], i: i64, v: Vec3): void {
+  const n = v.normalized();
+  const up = !(n.dot(n) > 0.0);
+  out[i] = n.x as f32;
+  out[i + 1] = up ? 1.0 : n.y as f32;
+  out[i + 2] = n.z as f32;
+}
+
+/** At each point the mean of its triangles' normals, the larger ones counting more. */
+function smoothed(m: Mesh, points: readonly u32[]): f32[] {
+  const [p, tris] = [m.positions, m.indices];
+  const sums: f64[] = new Array<f64>(p.length as i64).fill(0.0);
+  for (let i: i64 = 0; i < (tris.length as i64); i += 3) {
+    const o = placeAt(p, tris[i] as i64);
+    const n = (placeAt(p, tris[i + 1] as i64) - o).cross(placeAt(p, tris[i + 2] as i64) - o);
+    for (let k = i; k < i + 3; k++) {
+      const at = (points[tris[k]] as i64) * 3;
+      sums[at] += n.x;
+      sums[at + 1] += n.y;
+      sums[at + 2] += n.z;
+    }
+  }
+  const out: f32[] = new Array<f32>(p.length as i64).fill(0.0);
+  for (let c: i64 = 0; c < (points.length as i64); c++) {
+    const at = (points[c] as i64) * 3;
+    putNormal(out, c * 3, { x: sums[at], y: sums[at + 1], z: sums[at + 2] });
+  }
+  return out;
+}
+
+/** How far apart two corners' places are in the image, squared. */
+export function wayInImage(uvs: readonly f32[], a: i64, b: i64): f64 {
+  const u = uvs[b * 2] as f64 - (uvs[a * 2] as f64);
+  const v = uvs[b * 2 + 1] as f64 - (uvs[a * 2 + 1] as f64);
+  return u * u + v * v;
+}
+
+/**
+ * What a corner `was`, against what is at `n` of the triangle `a`, `b`, `c` now: in metres. Only the corner that goes is asked, not
+ * those that went before it: of many small slides in one group the largest counts, not their sum. `long`: how far it went; `scale`: metres
+ * of the surface for one of its image.
+ */
+export function wrong(
+  looks: Looks,
+  was: i64,
+  a: i64,
+  b: i64,
+  c: i64,
+  n: Nearest,
+  long: f64,
+  scale: f64,
+): f64 {
+  // (No names for its lists: they are shared between threads, and a name would make a copy of each, every time.)
+  const now =
+    placeAt(looks.normals, a) * n.a +
+    placeAt(looks.normals, b) * n.b +
+    placeAt(looks.normals, c) * n.c;
+  let most = now.normalized().distanceTo(placeAt(looks.normals, was)) * BUMP * long;
+  if (looks.uvs.length > 0) {
+    const du = between(looks.uvs, 2, 0, a, b, c, n) - (looks.uvs[was * 2] as f64);
+    const dv = between(looks.uvs, 2, 1, a, b, c, n) - (looks.uvs[was * 2 + 1] as f64);
+    most = Math.max(most, Math.sqrt(du * du + dv * dv) * scale);
+  }
+  if (looks.colors.length > 0) {
+    for (let k: i64 = 0; k < 4; k++) {
+      const d = between(looks.colors, 4, k, a, b, c, n) - (looks.colors[was * 4 + k] as f64);
+      most = Math.max(most, Math.abs(d) * BUMP * long);
+    }
+  }
+  return most;
+}
+
+function between(all: readonly f32[], each: i64, k: i64, a: i64, b: i64, c: i64, n: Nearest): f64 {
+  return (all[a * each + k] as f64) * n.a +
+    (all[b * each + k] as f64) * n.b +
+    (all[c * each + k] as f64) * n.c;
+}

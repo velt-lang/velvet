@@ -1,0 +1,257 @@
+// scene3d: what draws itself (`Drawn`), in a flat mirror.
+
+import { Format, Pass, Texture, TextureUse } from "velvet-gpu";
+import { describe, expect, it } from "velt/test";
+import {
+  Camera,
+  Geometry,
+  Material,
+  Mirror,
+  Quat,
+  Renderer,
+  rgb,
+  Sight,
+  ToneMap,
+  Vec3,
+  vec3,
+  World,
+} from "../src/lib";
+import { Sheet } from "./sheet";
+
+const WIDE: i64 = 120;
+const HIGH: i64 = 80;
+const UP = vec3(0.0, 1.0, 0.0);
+
+function floor(particles: bool = true): Mirror {
+  return new Mirror({ size: 1.0, position: vec3(0.0, 0.0, 0.0), normal: UP, particles });
+}
+
+function eye(): Camera {
+  return new Camera({
+    position: vec3(0.6, 1.5, 6.0),
+    lookAt: vec3(0.0, 0.2, 0.0),
+    fov: 0.8,
+    toneMap: ToneMap.None,
+  });
+}
+
+/** How `world` looks to `camera`: in `mirror`, or without one to itself. */
+async function seen(
+  renderer: Renderer,
+  world: World,
+  camera: Camera,
+  mirror: Mirror | null,
+): Promise<f32[]> {
+  if (mirror !== null) {
+    const t = renderer.reflect(world, camera, mirror, WIDE as i32, HIGH as i32);
+    return t === null ? [] : await t.readFloatsAsync();
+  }
+  const use = TextureUse.Target | TextureUse.Read;
+  const target = Texture.create(WIDE as i32, HIGH as i32, Format.Rgba16f, use);
+  renderer.render(world, camera, target);
+  const all = await target.readFloatsAsync();
+  target.dispose();
+  return all;
+}
+
+/** How many pixels of `a` differ from those of `b` turned upside down by more than `by`. */
+function others(a: readonly f32[], b: readonly f32[], by: f64): i64 {
+  let n: i64 = 0;
+  for (let y: i64 = 0; y < HIGH; y++) {
+    for (let x: i64 = 0; x < WIDE; x++) {
+      let far = 0.0;
+      for (let k: i64 = 0; k < 4; k++) {
+        const [p, q] = [a[(y * WIDE + x) * 4 + k], b[((HIGH - 1 - y) * WIDE + x) * 4 + k]];
+        far = Math.max(far, Math.abs((p - q) as f64));
+      }
+      n += far > by ? 1 : 0;
+    }
+  }
+  return n;
+}
+
+function covered(a: readonly f32[]): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 3; i < (a.length as i64); i += 4) {
+    n += a[i] > 0.1 ? 1 : 0;
+  }
+  return n;
+}
+
+/** Remembers what it was told, last of all. */
+class Told extends Sheet {
+  eye: Vec3 = vec3(0.0, 0.0, 0.0);
+  stands: Vec3 = vec3(0.0, 0.0, 0.0);
+  up: Vec3 = vec3(0.0, 0.0, 0.0);
+  ahead: Vec3 = vec3(0.0, 0.0, 0.0);
+
+  override prepare(sight: Sight): void {
+    super.prepare(sight);
+    this.eye = sight.eye;
+    this.stands = sight.stands;
+    this.up = sight.turn.rotate(UP);
+    this.ahead = sight.turn.rotate(vec3(0.0, 0.0, -1.0));
+  }
+}
+
+/** Is another at each look, as particles are; counts its pictures. */
+class Running extends Sheet {
+  #looks: i64 = 0;
+  pictures: i64 = 0;
+
+  override get moves(): bool {
+    return true;
+  }
+
+  override get version(): i64 {
+    this.#looks += 1;
+    return this.#looks;
+  }
+
+  override draw(pass: Pass, sight: Sight): void {
+    super.draw(pass, sight);
+    this.pictures += 1;
+  }
+}
+
+function near(a: Vec3, b: Vec3): bool {
+  return (a - b).length() < 1e-9;
+}
+
+describe("what draws itself, in a mirror", () => {
+  it("is there turned over, before and behind what is solid", async () => {
+    for (const samples of [1, 4] as i32[]) {
+      for (const soft of [false, true]) {
+        using renderer = new Renderer({ linear: true, samples });
+        const scene = (side: f64): World => {
+          const world = new World();
+          const parent = world.add({ scale: vec3(1.0, side, 1.0) });
+          const material = new Material({ color: rgb(0x204080), unlit: true });
+          const geometry = Geometry.box(0.6, 2.0, 0.6);
+          world.add({ geometry, material, parent, position: vec3(0.0, 1.2, 0.0) });
+          // One before the box and one behind it.
+          const [red, green] = [
+            new Sheet(0.5, [0.9, 0.1, 0.1, 0.6], soft),
+            new Sheet(0.5, [0.1, 0.9, 0.1, 0.6], soft),
+          ];
+          world.add({ drawn: green, parent, position: vec3(0.4, 1.4, -1.0) });
+          world.add({ drawn: red, parent, position: vec3(-0.3, 0.8, 1.0) });
+          return world;
+        };
+        const over = await seen(renderer, scene(-1.0), eye(), null);
+        const bare = new World();
+        expect(covered(over) > 400).toBe(true);
+        expect(covered(await seen(renderer, bare, eye(), floor()))).toBe(0);
+        // (Some cards round at an edge; and where the four samples are in a pixel isn't the same upside down.)
+        const by = samples === 1 ? 0.005 : 0.3;
+        const n = others(await seen(renderer, scene(1.0), eye(), floor()), over, by);
+        expect(n <= 10 ? "" : `${n} of ${samples}, ${soft}`).toBe("");
+      }
+    }
+  });
+
+  it("isn't there where it is behind the mirror", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    // Without perspective a part of it has as large a part of the pixels.
+    const camera = eye();
+    camera.height = 6.0;
+    const at = async (y: f64): Promise<i64> => {
+      const world = new World();
+      const sheet = new Sheet(1.0, [1.0, 1.0, 1.0, 1.0], false);
+      world.add({ drawn: sheet, position: vec3(0.0, y, 0.0) });
+      return covered(await seen(renderer, world, camera, floor()));
+    };
+    const [whole, quarter] = [await at(1.0), await at(-0.5)];
+    expect(whole > 500).toBe(true);
+    expect(Math.abs((quarter as f64) / (whole as f64) - 0.25) < 0.04).toBe(true);
+    // Nearly all of the way to `reach`, and past it.
+    expect(await at(-1.01)).toBe(0);
+    expect(await at(-2.5)).toBe(0);
+  });
+
+  it("is told where the one stands who looks, and which way up it is for them", () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const camera = eye();
+    const [told, world] = [new Told(0.5, [1.0, 1.0, 1.0, 1.0], false), new World()];
+    world.add({ drawn: told, position: vec3(0.0, 1.0, 0.0) });
+    const wall = new Mirror({ position: vec3(0.0, 0.0, -3.0), normal: vec3(0.0, 0.0, 1.0) });
+    for (const mirror of [floor(), wall]) {
+      expect(renderer.reflect(world, camera, mirror, 40, 30) === null).toBe(false);
+      expect(near(told.stands, camera.position)).toBe(true);
+      const { x, y, z } = camera.position;
+      const image = mirror === wall ? vec3(x, y, -6.0 - z) : vec3(x, -y, z);
+      expect(near(told.eye, image)).toBe(true);
+      expect(told.up.y > 0.9).toBe(true);
+      // It still faces the camera.
+      expect(told.ahead.dot(told.eye * -1.0) > 0.9 * told.eye.length()).toBe(true);
+    }
+    const target = Texture.create(40, 30, Format.Rgba16f, TextureUse.Target);
+    renderer.render(world, camera, target);
+    expect(near(told.eye, camera.position) && near(told.stands, camera.position)).toBe(true);
+  });
+
+  it("keeps its top above, however far down the one looks who sees it", () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const wall = new Mirror({ position: vec3(0.0, 0.0, -3.0), normal: vec3(0.0, 0.0, 1.0) });
+    for (const mirror of [floor(), wall]) {
+      for (const down of [0.1, 0.6, 1.05, 1.4]) {
+        const [told, world] = [new Told(2.0, [1.0, 1.0, 1.0, 1.0], false), new World()];
+        world.add({ drawn: told, position: vec3(0.0, 1.0, -1.0) });
+        const camera = new Camera({
+          position: vec3(0.0, 4.0, 1.0),
+          rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -down),
+          fov: 2.4,
+        });
+        expect(renderer.reflect(world, camera, mirror, 40, 30) === null).toBe(false);
+        // (As much as the eye's own top is.)
+        expect(Math.abs(told.up.y - Math.cos(down)) < 1e-9 ? "" : `${told.up.y} at ${down}`).toBe(
+          "",
+        );
+      }
+    }
+  });
+
+  it("gets ready for the picture after the mirrors in it", () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const [told, world, camera] = [new Told(0.5, [1.0, 1.0, 1.0, 1.0], false), new World(), eye()];
+    world.add({ drawn: told, position: vec3(0.0, 1.0, 0.0) });
+    const material = new Material({ mirror: new Mirror() });
+    world.add({ geometry: Geometry.ground(6.0, 6.0), material });
+    const target = Texture.create(40, 30, Format.Rgba16f, TextureUse.Target);
+    renderer.render(world, camera, target);
+    expect([told.drawn, renderer.stats.mirrors.pictures]).toEqual([2, 1]);
+    expect(near(told.eye, camera.position)).toBe(true);
+  });
+
+  it("has a mirror drawn for each picture while it moves, but not one without particles", () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const world = new World();
+    world.add({ geometry: Geometry.box(1.0, 1.0, 1.0), position: UP });
+    const [still, running] = [
+      new Sheet(1.0, [1.0, 1.0, 1.0, 1.0], true),
+      new Running(1.0, [1.0, 1.0, 1.0, 1.0], true),
+    ];
+    const drawn = (mirror: Mirror): i64[] => {
+      const camera = eye();
+      return [0, 1, 2].map((i): i64 => {
+        world.time += 0.1;
+        expect(renderer.reflect(world, camera, mirror, 40, 30) === null).toBe(false);
+        const target = Texture.create(8, 8, Format.Rgba16f, TextureUse.Target);
+        renderer.render(new World(), camera, target);
+        target.dispose();
+        return renderer.stats.mirrors.pictures;
+      });
+    };
+    const mirror = floor(false);
+    world.add({ drawn: still, position: UP });
+    expect(drawn(floor())).toEqual([1, 0, 0]);
+    world.add({ drawn: running, position: UP });
+    const before = still.drawn;
+    expect(drawn(mirror)).toEqual([1, 0, 0]);
+    expect([running.pictures, still.drawn - before]).toEqual([0, 0]);
+    // Told so later, it has them from its next picture on.
+    mirror.particles = true;
+    expect(drawn(mirror)).toEqual([1, 1, 1]);
+    expect([running.pictures, still.drawn - before]).toEqual([3, 3]);
+  });
+});

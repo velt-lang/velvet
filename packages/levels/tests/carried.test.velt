@@ -1,0 +1,472 @@
+// levels (tests): things that were carried somewhere else than their lines say.
+
+import { describe, expect, it } from "velt/test";
+import { Vec3 } from "velvet-math";
+import { Book, BOOK_LIMITS } from "../src/book";
+import { openShipped } from "../src/shipped";
+import { Lying } from "../src/things";
+import { WorldLevel } from "../src/world";
+import { ALL, KINDS, planOf, SLICE, thing, Town, unnamed } from "./town";
+
+const HOME = { x: 0.0, z: 0.0 };
+const FAR = { x: 500.0, z: 0.0 };
+
+/** The ground everywhere: a slope. */
+const ground = (x: f64, _z: f64, _near: f64): f64 => x * 0.5;
+
+const read = (text: string): Book => Book.from(text, { kinds: KINDS });
+
+/** The level from its text, or shipped, with this book. */
+async function open(
+  town: Town,
+  lines: readonly string[],
+  shipped: bool,
+  book: Book = new Book({ kinds: KINDS }),
+): Promise<WorldLevel<Town>> {
+  const plan = await planOf(lines);
+  if (!shipped) {
+    return plan.world(town, { ground, book, cell: 16.0 });
+  }
+  const { head, cells } = plan.ship(new Town(), { ground, cell: 16.0 });
+  return openShipped<Town>("l", {
+    kinds: KINDS,
+    game: town,
+    book,
+    ground,
+    read: async (_, part) => part == null ? head : cells.slice(part.at, part.at + part.length),
+  });
+}
+
+/** Until all is there or gone. */
+async function go(level: WorldLevel<Town>, to: { x: f64; z: f64 }): Promise<void> {
+  const start = performance.now();
+  do {
+    level.around(to, 60.0, ALL);
+    await new Promise<void>((done) => {
+      setTimeout(async () => done(), 0);
+    });
+  } while (level.busy && performance.now() - start < 20000.0);
+}
+
+const at = (x: f64, y: f64, z: f64): Vec3 => ({ x, y, z });
+
+/** The line of one in `Town.places`. */
+const line = (town: Town, id: string): string =>
+  town.places.split("\n").find((l) => l.startsWith(`${id} `)) ?? "";
+
+describe("a thing that was carried off", () => {
+  const LINES = [
+    thing("t", "door", 4.0, ', "turn": 90, "hits": 3'),
+    '{ "id": "c", "kind": "gate", "in": "t", "at": [1, 2, 0], "wide": 5 }',
+    '{ "id": "s", "kind": "bush", "in": "c", "at": [0, 1, 0] }',
+    thing("o", "door", 504.0),
+    thing("b", "bush", 6.0),
+  ];
+
+  it(
+    "stands where it was put, with all that hangs on it and all that it had, and comes so again",
+    async () => {
+      let first = "";
+      for (const shipped of [false, true]) {
+        const town = new Town();
+        const level = await open(town, LINES, shipped);
+        await go(level, HOME);
+        expect(line(town, "s")).toBe("s false 0 1x1 [] at 4,3,3,0,-1,1 on c");
+        town.unit("t").now.open = true;
+        town.unit("s").now.hits = 6.0;
+        expect(level.move("t", { at: at(-10.0, 1.0, 2.0), turn: 0.0 })).toBe(true);
+        await go(level, HOME);
+        const near = town.places;
+        expect(near.split("\n").length).toBe(4);
+        expect(line(town, "t")).toBe("t true 3 1x1 [] at -10,1,2,1,0,1 on -");
+        expect(line(town, "c")).toBe("c false 0 5x1 [] at -9,3,2,1,0,1 on t");
+        expect(line(town, "s")).toBe("s false 6 1x1 [] at -9,4,2,1,0,1 on c");
+        // From afar, and by a book that was read, whether its home is near or not.
+        expect(level.move("t", { at: at(490.0, 0.0, 0.0), turn: 180.0, scale: 2.0 })).toBe(true);
+        await go(level, HOME);
+        expect(town.text).toBe("b false 0 1x1 []");
+        await go(level, FAR);
+        const there = town.places;
+        expect(line(town, "s")).toBe("s false 6 1x1 [] at 488,6,0,-1,0,2 on c");
+        expect(line(town, "t")).toContain("t true 3 1x1 [] at 490,0,0,-1,0,2");
+        const saved = level.book.text;
+        const again = new Town();
+        const other = await open(again, LINES, shipped, read(saved));
+        await go(other, FAR);
+        expect(again.places).toBe(there);
+        expect(other.book.text).toBe(saved);
+        await go(other, HOME);
+        expect(again.text).toBe("b false 0 1x1 []");
+        await go(other, FAR);
+        expect(again.places).toBe(there);
+        expect(town.faults.concat(again.faults).join()).toBe("");
+        expect(level.wrong.concat(other.wrong).map((w) => w.toString()).join()).toBe("");
+        level.dispose();
+        other.dispose();
+        expect(`${town.there.size} ${again.there.size}`).toBe("0 0");
+        // Both forms write one book.
+        first = first === "" ? saved : first;
+        expect(saved).toBe(first);
+      }
+    },
+  );
+
+  it("stands nowhere in a bag, and has its name and its values when it is put down", async () => {
+    for (const shipped of [false, true]) {
+      const town = new Town();
+      const level = await open(town, LINES, shipped);
+      await go(level, HOME);
+      town.unit("c").now.open = true;
+      expect(level.move("c", null)).toBe(true);
+      await go(level, HOME);
+      expect(town.text).toBe("b false 0 1x1 []; t false 3 1x1 []");
+      expect(level.find("c") == null && level.find("s") == null).toBe(true);
+      await go(level, FAR);
+      const again = new Town();
+      const other = await open(again, LINES, shipped, read(level.book.text));
+      await go(other, FAR);
+      expect(again.text).toBe("o false 0 1x1 []");
+      const did = other.move("c", { at: at(0.0, 1.0, 0.0), in: "o" });
+      expect(did).toBe(true);
+      await go(other, FAR);
+      expect(line(again, "c")).toBe("c true 0 5x1 [] at 504,1,4,1,0,1 on o");
+      expect(line(again, "s")).toBe("s false 0 1x1 [] at 504,2,4,1,0,1 on c");
+      expect(town.faults.concat(again.faults).join()).toBe("");
+    }
+  });
+
+  it("goes back to where the level has it, with what hangs on it there", async () => {
+    for (const shipped of [false, true]) {
+      const town = new Town();
+      const level = await open(town, LINES, shipped);
+      await go(level, HOME);
+      const before = town.places;
+      for (const x of [-10.0, 490.0]) {
+        const [to, eye] = [at(x, 1.0, 2.0), x < 0.0 ? HOME : FAR];
+        expect(level.move("t", { at: to })).toBe(true);
+        await go(level, eye);
+        expect(town.places).not.toBe(before);
+        level.book.restore("t");
+        await go(level, eye);
+        await go(level, HOME);
+        expect(town.places).toBe(before);
+        expect(unnamed(level.book.text)).not.toContain('"at"');
+      }
+      expect(town.faults.join()).toBe("");
+    }
+  });
+
+  it(
+    "stays as it stands where its kind and those on it take the new place, and else comes anew",
+    async () => {
+      const lines = [
+        thing("g", "gate", 4.0),
+        '{ "id": "r", "kind": "reed", "in": "g", "at": [0, 1, 0] }',
+        '{ "id": "i", "kind": "isle", "at": [30, 0, 0], "land": true }',
+        thing("h", "gate", 6.0),
+        '{ "id": "d", "kind": "door", "in": "h", "at": [0, 1, 0] }',
+        thing("t", "gate", 8.0),
+      ];
+      for (const shipped of [false, true]) {
+        const town = new Town();
+        const level = await open(town, lines, shipped);
+        await go(level, HOME);
+        town.unit("r").now.hits = 5.0;
+        const [made, stands] = [town.made, level.find("g")];
+        expect(level.move("g", { at: at(20.0, 0.0, 0.0), turn: 90.0 })).toBe(true);
+        // Never a picture without them.
+        while (level.busy) {
+          level.around(HOME, 60.0, SLICE);
+          expect(town.there.has("g") && town.there.has("r")).toBe(true);
+        }
+        expect(`${town.made - made} ${level.find("g") === stands}`).toBe("0 true");
+        expect(line(town, "g")).toBe("g false 0 1x1 [] at 20,0,0,0,-1,1 on -");
+        expect(line(town, "r")).toBe("r false 5 1x1 [] at 20,1,0,0,-1,1 on g");
+        // Onto something, and back into the level's cell only by being made anew.
+        expect(level.move("g", { at: at(0.0, 2.0, 0.0), in: "t" })).toBe(true);
+        await go(level, HOME);
+        expect(line(town, "r")).toBe("r false 5 1x1 [] at 8,3,4,0,-1,1 on g");
+        // The door on it can't: so both are made again, once.
+        const before = town.made;
+        expect(level.move("h", { at: at(-20.0, 0.0, 0.0) })).toBe(true);
+        await go(level, HOME);
+        expect(town.made - before).toBe(2);
+        expect(line(town, "d")).toBe("d false 0 1x1 [] at -20,1,0,1,0,1 on h");
+        expect(town.faults.join()).toBe("");
+        level.dispose();
+        expect(town.faults.join()).toBe("");
+      }
+    },
+  );
+
+  it("isn't carried where that can't be, and says why", async () => {
+    const lines = [
+      ...LINES,
+      '{ "id": "i", "kind": "isle", "at": [30, 0, 0], "land": true }',
+      '{ "id": "w", "kind": "sow", "in": "b", "area": [[0, 0], [9, 0], [9, 9], [0, 9]], "each": 9, "of": { "bush": 1 } }',
+    ];
+    for (const shipped of [false, true]) {
+      const town = new Town();
+      const level = await open(town, lines, shipped);
+      await go(level, HOME);
+      const before = town.places;
+      const to = at(1.0, 0.0, 1.0);
+      const wrong = (link: string, place: Lying | null, says: string): void => {
+        expect(`${link} ${level.move(link, place)}`).toBe(`${link} false`);
+        const told = level.wrong[level.wrong.length - 1].toString();
+        expect(told).toContain("can't be carried there");
+        expect(told).toContain(says);
+      };
+      wrong("w@4,4", { at: to }, "it is sown");
+      wrong("i", { at: to }, "it is land");
+      wrong("b", { at: to }, "something is sown on it");
+      wrong("x", { at: to }, "nobody knows it here");
+      wrong("t", { at: to, in: "s" }, "hangs on it");
+      wrong("t", { at: to, in: "t" }, "hangs on it");
+      wrong("t", { at: to, in: "x" }, "nobody knows x here");
+      wrong("t", { at: to, in: "w@4,4" }, "is sown");
+      wrong("t", { at: to, in: "w" }, "w sows");
+      wrong("t", { at: at(NaN, 0.0, 0.0) }, '"at" can\'t be');
+      wrong("t", { at: at(0.0, 2.0e9, 0.0) }, '"at" can\'t be');
+      wrong("t", { at: to, scale: 0.0 }, '"scale" can\'t be');
+      wrong("t", { at: to, scale: 1.0e300 }, '"scale" can\'t be');
+      wrong("t", { at: to, turn: NaN }, '"turn" can\'t be');
+      wrong("t", { at: to, turn: { x: 0.0, y: 0.0, z: 0.0, w: 0.0 } }, '"turn" can\'t be');
+      level.book.remove("t");
+      wrong("t", { at: to }, "it is gone");
+      level.book.restore("t");
+      expect(level.move(null, { at: to })).toBe(false);
+      await go(level, HOME);
+      expect(town.places).toBe(before);
+      // Of a shipped level only what is near is known.
+      expect(level.move("o", { at: to })).toBe(!shipped);
+    }
+  });
+
+  it("has what a better level says of it, but for what was changed since", async () => {
+    for (const shipped of [false, true]) {
+      const town = new Town();
+      const level = await open(town, LINES, shipped);
+      await go(level, HOME);
+      town.unit("t").now.open = true;
+      expect(level.move("t", { at: at(490.0, 0.0, 0.0) })).toBe(true);
+      await go(level, HOME);
+      const saved = level.book.text;
+      const better = [
+        LINES[0].replace('"hits": 3', '"hits": 8, "open": false, "wide": 7'),
+        ...LINES.slice(1),
+        '{ "id": "n", "kind": "post", "in": "c", "at": [0, 0, 1] }',
+      ];
+      const again = new Town();
+      const other = await open(again, better, shipped, read(saved));
+      await go(other, FAR);
+      // (A shipped one knows it as soon as somebody was where the level had it.)
+      expect(line(again, "t")).toContain(shipped ? "t true 3 1x1" : "t true 8 7x1");
+      expect(again.there.has("n")).toBe(!shipped);
+      await go(other, HOME);
+      expect(again.text).toBe("b false 0 1x1 []");
+      await go(other, FAR);
+      expect(line(again, "t")).toContain("t true 8 7x1");
+      expect(line(again, "n")).toBe("n false 0 1x1 [] at 491,2,-1,0,-1,1 on c");
+      expect(again.faults.join()).toBe("");
+    }
+  });
+
+  it("isn't it any more when the level has another thing of that name", async () => {
+    for (const shipped of [false, true]) {
+      const book = read(
+        '{ "book": 1, "things": { "t": { "of": "gate", "set": { "hits": 9 }, "at": [10, 0, 0] } } }',
+      );
+      const town = new Town();
+      const level = await open(town, LINES, shipped, book);
+      await go(level, HOME);
+      expect(line(town, "t")).toBe("t false 3 1x1 [] at 4,0,4,0,-1,1 on -");
+      expect(town.there.size).toBe(4);
+      expect(town.faults.join()).toBe("");
+    }
+  });
+
+  it("stands nowhere, or where the level says, by a book that somebody has damaged", async () => {
+    for (const shipped of [false, true]) {
+      const book = read(`{ "book": 1, "things": {
+        "t": { "of": "door", "at": [1, 0, 0], "in": "b" }, "b": { "of": "bush", "at": [1, 0, 0], "in": "t" },
+        "o": { "of": "door", "at": [1, "x", 0], "turn": 3 },
+        "c": { "of": "gate", "at": [2e9, 0, 0] },
+        "q": { "of": "bush", "at": [7, 0, 0], "scale": 1e300, "own": { "in": "b", "at": [9, 9, 9], "kind": "door", "land": true, "hits": 4 } },
+        "y": { "of": "door", "at": [9, 0, 0] },
+        "z": { "of": "door", "at": [9, 0, 0], "in": "nobody" },
+        "u": { "of": "post", "at": [8, 0, 0], "in": 4, "scale": 0, "turn": [9, 9, 9, 9], "stands": "yes" }
+      } }`);
+      expect(book.wrong.map((w) => w.toString()).join("; ")).toBe(
+        [
+          'o: "at" says something impossible',
+          'o: "turn" counts only beside `at`',
+          'c: "at" says something impossible',
+          'q: "own" says "in", which no value is called',
+          'q: "own" says "at", which no value is called',
+          'q: "own" says "kind", which no value is called',
+          'q: "own" says "land", which no value is called',
+          'q: "scale" says something impossible',
+          'u: "in" says something impossible',
+          'u: "scale" says something impossible',
+          'u: "turn" says something impossible',
+          'u: "stands" says something impossible',
+        ]
+          .map((w) => `book: ${w}`)
+          .join("; "),
+      );
+      const town = new Town();
+      const level = await open(town, LINES, shipped, book);
+      await go(level, HOME);
+      expect(town.text).toBe("q false 4 1x1 []; u false 0 1x1 []; y false 0 1x1 []");
+      expect(line(town, "q")).toContain("at 7,0,0,1,0,1 on -");
+      expect(line(town, "u")).toContain("at 8,0,0,1,0,1 on -");
+      await go(level, FAR);
+      expect(town.text).toBe("o false 0 1x1 []");
+      const told = level.wrong.map((w) => w.toString()).join("; ");
+      expect(told).toContain("hangs on something that hangs on it");
+      expect(told.includes("what was carried stays")).toBe(!shipped);
+      expect(town.faults.join()).toBe("");
+    }
+  });
+
+  it("has a cell for no more things than a book may bring", async () => {
+    const book = Book.from(
+      '{ "book": 1, "things": { "t": { "of": "door", "at": [1, 0, 0] }, "b": { "of": "bush", "at": [2, 0, 0] } } }',
+      { kinds: KINDS, limits: { ...BOOK_LIMITS, carried: 1 } },
+    );
+    const town = new Town();
+    const level = await open(town, LINES, false, book);
+    await go(level, HOME);
+    expect(town.there.size).toBe(3);
+    expect(level.wrong.map((w) => w.toString()).join()).toContain(
+      "more than 1 things that were carried",
+    );
+  });
+
+  it(
+    "has its scale and turn from what it hangs on, and leaves what is sown beside it as it is",
+    async () => {
+      const lines = [
+        thing("t", "gate", 4.0, ', "scale": 2, "turn": 90'),
+        '{ "id": "c", "kind": "gate", "in": "t", "at": [1, 0, 0], "scale": 0.5, "turn": 90 }',
+        thing("b", "reed", 8.0),
+        '{ "id": "w", "kind": "sow", "area": [[0, 0], [12, 0], [12, 12], [0, 12]], "each": 6, "of": { "reed": 1 } }',
+      ];
+      for (const shipped of [false, true]) {
+        const town = new Town();
+        const level = await open(town, lines, shipped);
+        await go(level, HOME);
+        const sown = [...town.there.values()].filter((u) => u.id.startsWith("~")).length;
+        expect(sown).toBeGreaterThan(10);
+        expect(level.move("t", { at: at(-10.0, 0.0, 0.0) })).toBe(true);
+        expect(level.move("b", { at: at(-20.0, 0.0, 0.0) })).toBe(true);
+        await go(level, HOME);
+        // (What isn't said stays as it was, also in a bag and out of it.)
+        expect(line(town, "c")).toBe("c false 0 1x1 [] at -10,0,-2,-1,0,1 on t");
+        expect(line(town, "b")).toContain("at -20,0,0,1,0,1");
+        expect(level.move("t", null)).toBe(true);
+        await go(level, HOME);
+        expect(level.move("t", { at: at(-10.0, 0.0, 0.0) })).toBe(true);
+        // One more of its kind comes and goes: so each has its own number.
+        level.book.remove("b");
+        await go(level, HOME);
+        expect(line(town, "t")).toContain("at -10,0,0,0,-1,2");
+        expect(town.there.has("b")).toBe(false);
+        expect([...town.there.values()].filter((u) => u.id.startsWith("~")).length).toBe(sown);
+        await go(level, FAR);
+        expect(`${town.there.size} ${town.faults.join()}`).toBe("0 ");
+      }
+    },
+  );
+
+  it(
+    "leaves what was carried before as it stands when something is hung on that, and says nothing of a place once it is gone",
+    async () => {
+      for (const shipped of [false, true]) {
+        const town = new Town();
+        const level = await open(town, LINES, shipped);
+        await go(level, HOME);
+        expect(level.move("t", { at: at(-10.0, 0.0, 0.0) })).toBe(true);
+        await go(level, HOME);
+        const stands = level.find("t");
+        expect(level.move("b", { at: at(0.0, 1.0, 0.0), in: "t" })).toBe(true);
+        await go(level, HOME);
+        expect(line(town, "b")).toContain("at -10,1,0,0,-1,1 on t");
+        expect(level.find("t") === stands).toBe(true);
+        level.book.remove("t");
+        await go(level, HOME);
+        expect(town.text).toBe("");
+        expect(level.book.text).toContain('"t": { "of": "door", "gone": true, "left": 0 }');
+        expect(town.faults.join()).toBe("");
+      }
+    },
+  );
+
+  it("takes nothing along that is gone", async () => {
+    for (const shipped of [false, true]) {
+      const town = new Town();
+      const level = await open(town, LINES, shipped);
+      await go(level, HOME);
+      level.book.remove("s");
+      expect(level.move("t", { at: at(-10.0, 0.0, 0.0) })).toBe(true);
+      await go(level, HOME);
+      expect([...town.there.keys()].toSorted().join()).toBe("b,c,t");
+      expect(level.book.text).toContain('"s": { "of": "bush", "gone": true, "left": 0 }');
+    }
+  });
+
+  it("is nowhere while what it hangs on is gone, and is there again with that", async () => {
+    for (const shipped of [false, true]) {
+      const town = new Town();
+      const level = await open(town, LINES, shipped);
+      await go(level, HOME);
+      expect(level.move("t", { at: at(-10.0, 0.0, 0.0), turn: 0.0 })).toBe(true);
+      expect(level.move("b", { at: at(0.0, 1.0, 0.0), in: "c" })).toBe(true);
+      await go(level, HOME);
+      town.unit("b").now.hits = 5.0;
+      const before = line(town, "b");
+      level.book.remove("t");
+      await go(level, HOME);
+      expect(town.text).toBe("");
+      // (Of what was carried, `restore` takes the place back, too.)
+      const again = new Town();
+      const other = await open(again, LINES, shipped, read(level.book.text));
+      await go(other, HOME);
+      expect(again.text).toBe("");
+      for (const [town, now] of [
+        [town, level],
+        [again, other],
+      ] as [Town, WorldLevel<Town>][]) {
+        now.book.restore("t");
+        await go(now, HOME);
+        expect(line(town, "t")).toBe("t false 3 1x1 [] at 4,0,4,0,-1,1 on -");
+        expect(line(town, "c")).toBe("c false 0 5x1 [] at 4,2,3,0,-1,1 on t");
+        expect(line(town, "b")).toBe("b false 5 1x1 [] at 4,3,3,0,-1,1 on c");
+        expect(town.faults.join()).toBe("");
+      }
+      expect(before).toBe("b false 0 1x1 [] at -9,3,0,1,0,1 on c".replace(" 0 ", " 5 "));
+    }
+  });
+
+  it("leaves nothing in memory when its level is let go", async () => {
+    const lines = LINES.concat([
+      ...Array.from({ length: 200 }, (_, i) => thing(`x${i}`, "bush", (i as f64) * 0.1)),
+    ]);
+    const plan = await planOf(lines);
+    const used = (): f64 => (process.memoryUsage().rss as f64) / 1e6;
+    let before = 0.0;
+    for (let n: i64 = 0; n < 200; n++) {
+      const level = plan.world(new Town(), { cell: 16.0 });
+      level.around(HOME, 60.0, ALL);
+      expect(level.move("t", { at: at(9.0, 0.0, 0.0) })).toBe(true);
+      expect(level.move("b", { at: at(0.0, 1.0, 0.0), in: "x1" })).toBe(true);
+      level.around(HOME, 60.0, ALL);
+      level.around(HOME, 60.0, ALL);
+      level.dispose();
+      before = n === 50 ? used() : before;
+    }
+    // (A quarter of a million bytes each, else.)
+    expect(used() - before).toBeLessThan(12.0);
+  });
+});

@@ -1,5 +1,5 @@
 // The sound library's C API: a mixer and its output, the same on every OS (control.c, mix.c, output.c), and
-// what each OS has of its own: a file's bytes (`vsnd_bytes_…`) and the device (device.h), and those
+// what each OS has of its own: the device (device.h), and those
 // compressed files that only it reads (os_file.h).
 //
 // Two sides use a mixer at once. The audio thread calls `vsnd_mix_out` or `vsnd_mix_live`, which are in
@@ -7,6 +7,7 @@
 #ifndef VSND_H
 #define VSND_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct vsnd_data vsnd_data;
@@ -144,13 +145,24 @@ void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
 // Tests: how many pretended devices were closed in the middle of a wave.
 int32_t vsnd_test_cuts(void);
 
-// The OS's part (native/posix/bytes.c, native/win/bytes.c): a file as it is on the disk, read a piece at a
-// time. `path` is UTF-8. NULL: there is no such file, it can't be read, or it is no plain one: a folder, or a pipe,
-// which would be waited for. Others may write to it, move it and delete it meanwhile.
-vsnd_bytes *vsnd_bytes_open(const char *path);
-// How many it has now; -1: it can't be told.
+// Something open that has bytes: a file, or a part of one. velvet-files opens it (`vfiles_source` in its files.h is the same struct) and
+// hands it in by value: from the call on, what is here owns `of` and closes it, once, also when it has no use for it. `size`: how many
+// there are now; -1: it can't be told. `read`: as many as there are of `count` from byte `at` on, fewer only at the end; -1: it fails.
+// It is called by one at a time, and on another thread than the one that opened it. The functions live as long as the program.
+typedef struct vsnd_source {
+  void *of;
+  int64_t (*size)(void *of);
+  int64_t (*read)(void *of, int64_t at, uint8_t *into, int64_t count);
+  void (*close)(void *of);
+} vsnd_source;
+_Static_assert(sizeof(vsnd_source) == 4 * sizeof(void *) && offsetof(vsnd_source, of) == 0 &&
+                   offsetof(vsnd_source, size) == sizeof(void *) && offsetof(vsnd_source, read) == 2 * sizeof(void *) &&
+                   offsetof(vsnd_source, close) == 3 * sizeof(void *),
+               "as velvet-files has it");
+
+// A source for Velt, which reads WAV files itself (native/common/bytes.c). NULL: out of memory; the source is closed then.
+vsnd_bytes *vsnd_bytes_open(const vsnd_source *from);
 int64_t vsnd_bytes_size(vsnd_bytes *b);
-// Reads `count` from byte `at` on: how many there were, fewer only at the end; -1: it fails.
 int64_t vsnd_bytes_read(vsnd_bytes *b, int64_t at, uint8_t *into, int64_t count);
 void vsnd_bytes_close(vsnd_bytes *b);
 
@@ -159,8 +171,8 @@ void vsnd_bytes_close(vsnd_bytes *b);
 // everywhere. Whatever else the OS reads (os_file.h: AAC and more on a Mac) is welcome, and no app may count on
 // it. WAV never comes here. More than two channels become two by `vsnd_fold`; what an encoder put before and
 // after the sound is left out.
-// `path` is UTF-8. NULL: no such file, or none that can be read.
-vsnd_file *vsnd_file_open(const char *path);
+// NULL: it can't be read; the source is closed then, too.
+vsnd_file *vsnd_file_open(const vsnd_source *from);
 int32_t vsnd_file_channels(vsnd_file *f); // 1 or 2, as read
 double vsnd_file_rate(vsnd_file *f);
 // How many frames it has, maybe only a guess; -1: unknown.

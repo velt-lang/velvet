@@ -1,0 +1,115 @@
+// packs (internal): `changedOver`, what an update has to bring: what differs from the pack it is laid over, and what is gone.
+
+import { BLOCK, bytesOf, Files, nameOf, Piece, readBy, ReadOptions } from "velvet-files";
+import { workerCount } from "velt/task";
+import { same } from "./line";
+import { Pack } from "./pack";
+import { Stamps } from "./stamps";
+
+export type Change = {
+  /** Only what is new or other than in the base. */
+  readonly files: Files;
+  /** What the base has and the files don't. */
+  readonly gone: string[];
+  /** All the files as they were before they were compared: for `PackOptions.since`. One that changes later would else be missed. */
+  readonly since: Stamps;
+};
+
+/** Compares by the bytes, on all threads. */
+export async function changedOver(base: Pack, from: Files): Promise<Change> {
+  if (base.over !== "") {
+    // What went with it, it alone doesn't know: a file it took away, and that is still away, would come back.
+    throw new Error(`${base.place} is an update itself: make one over the pack that it lies over`);
+  }
+  const since = new Stamps(from);
+  const [names, pairs] = [new Set<string>(), [] as [Piece, Piece][]];
+  const all = from.list();
+  for (const name of all) {
+    const [now, was] = [from.at(name), base.at(name)];
+    if (now === null || was === null || now.size !== was.size) {
+      names.add(name);
+    } else {
+      pairs.push([now, was]);
+    }
+  }
+  const work: Promise<Found>[] = [];
+  const count = workerCount();
+  for (let worker: i64 = 0; worker < count; worker++) {
+    work.push(spawn(differing(pairs.filter((_, i) => (i as i64) % count === worker)), { worker }));
+  }
+  for (const { others, wrong } of await Promise.all(work)) {
+    if (wrong !== "") {
+      throw new Error(wrong);
+    }
+    for (const name of others) {
+      names.add(name);
+    }
+  }
+  const there = new Set<string>(all);
+  return {
+    since,
+    files: new Some(from, names),
+    gone: base.list().filter((name) => !there.has(name)),
+  };
+}
+
+/** `wrong`: why it couldn't be compared, told and not thrown, as others may go wrong at the same time. */
+type Found = { readonly others: string[]; readonly wrong: string };
+
+async function differing(pairs: [Piece, Piece][]): Promise<Found> {
+  const others: string[] = [];
+  try {
+    for (const [now, was] of pairs) {
+      if (!(await alike(now, was))) {
+        others.push(now.name);
+      }
+    }
+  } catch (e) {
+    return { others, wrong: (e as Error).message };
+  }
+  return { others, wrong: "" };
+}
+
+async function alike(now: Piece, was: Piece): Promise<bool> {
+  for (let at: i64 = 0; at < now.size; at += BLOCK) {
+    const length = now.size - at < BLOCK ? now.size - at : BLOCK;
+    const [a, b] = [await bytesOf(now, { at, length }), await bytesOf(was, { at, length })];
+    if (!same(a, b)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Some of the things of another. */
+class Some implements Files {
+  readonly place: string;
+  readonly #from: Files;
+  readonly #names: Set<string>;
+
+  constructor(from: Files, names: Set<string>) {
+    this.place = from.place;
+    this.#from = from;
+    this.#names = names;
+  }
+
+  at(name: string): Piece | null {
+    return this.#names.has(nameOf(name)) ? this.#from.at(name) : null;
+  }
+
+  async look(name: string): Promise<Piece | null> {
+    return this.#names.has(nameOf(name)) ? await this.#from.look(name) : null;
+  }
+
+  async read(name: string, options?: ReadOptions): Promise<u8[]> {
+    return await readBy(this, name, options ?? {});
+  }
+
+  list(under?: string): string[] {
+    return [...this.#names].filter((n) => n.startsWith(under ?? "")).sort();
+  }
+
+  takesAway(name: string): bool {
+    return false;
+  }
+}

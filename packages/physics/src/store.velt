@@ -1,9 +1,10 @@
 // physics (internal): `Store`, the tables of bodies and of their colliders, and where they are.
 
 import { Box3, Frame, Quat, Vec3, ZERO } from "velvet-math";
+import { Hull } from "./hull";
 import { Sym3 } from "./sym3";
 import { Shape, SPHERE, SURFACE } from "./shape";
-import { Tree } from "./tree";
+import { roomFor, Tree } from "./tree";
 
 /** No row. */
 export const NONE: i32 = -1;
@@ -92,13 +93,15 @@ export class Store {
   readonly colliderStamp: i64[] = [];
   readonly body: i32[] = [];
   readonly shape: (Shape | null)[] = [];
-  /** Where it is on its body (seen from the body's middle), and in the world. */
-  readonly own: Frame[] = [];
+  /** Where it is on its body, seen from the body's middle; and which of `#turns` it has there: nearly all 0, none. */
+  readonly #at: Vec3[] = [];
+  readonly #turned: i32[] = [];
+  readonly #turns: Frame[] = [Frame.none];
+  #freeTurns: i32[] = [];
+  /** And in the world. */
   readonly frame: Frame[] = [];
   readonly next: i32[] = [];
   readonly leaf: i32[] = [];
-  /** The box it is in the tree with. */
-  readonly room: Box3[] = [];
   readonly layers: i32[] = [];
   readonly mask: i32[] = [];
   readonly friction: f64[] = [];
@@ -108,6 +111,8 @@ export class Store {
   /** It is in `moved`. */
   readonly noted: bool[] = [];
   #freeColliders: i32[] = [];
+  /** Boxes whose lists others have, too. (Not the module's: then a world could only be stepped on the first thread.) */
+  readonly #boxes: Hull[] = [];
 
   /** Colliders of fixed bodies, and of all others. */
   readonly standing: Tree = new Tree();
@@ -197,6 +202,7 @@ export class Store {
 
   /** Puts a new collider on body `b`; `own` is seen from the body's origin. */
   addCollider(b: i32, shape: Shape, own: Frame): i32 {
+    shape.takeHull(this.#boxes);
     this.stamps += 1;
     const reused = this.#freeColliders.pop();
     const c = reused ?? (this.colliderStamp.length as i32);
@@ -204,11 +210,11 @@ export class Store {
       this.colliderStamp.push(0);
       this.body.push(b);
       this.shape.push(null);
-      this.own.push(own);
+      this.#at.push(ZERO);
+      this.#turned.push(0);
       this.frame.push(own);
       this.next.push(NONE);
       this.leaf.push(NONE);
-      this.room.push(Box3.empty);
       this.layers.push(1);
       this.mask.push(-1);
       this.friction.push(0.0);
@@ -220,7 +226,7 @@ export class Store {
     this.colliderStamp[c] = this.stamps;
     this.body[c] = b;
     this.shape[c] = shape;
-    this.own[c] = { o: own.o - this.middle[b], x: own.x, y: own.y, z: own.z };
+    this.#put(c, { o: own.o - this.middle[b], x: own.x, y: own.y, z: own.z });
     this.next[c] = this.collider[b];
     this.collider[b] = c;
     this.leaf[c] = NONE;
@@ -240,10 +246,44 @@ export class Store {
       this.next[before] = this.next[c];
     }
     this.#tree(b).remove(this.leaf[c]);
+    this.#put(c, Frame.none);
     this.shape[c] = null;
     this.colliderStamp[c] = 0;
     this.leaf[c] = NONE;
     this.#freeColliders.push(c);
+  }
+
+  /** Where a collider is on its body, seen from the body's middle. */
+  own(c: i32): Frame {
+    const { x, y, z } = this.#turns[this.#turned[c]];
+    return { o: this.#at[c], x, y, z };
+  }
+
+  #put(c: i32, own: Frame): void {
+    this.#at[c] = own.o;
+    const [i, plain] = [this.#turned[c], unturned(own)];
+    if (i !== 0 && !plain) {
+      this.#turns[i] = own;
+    } else if (i !== 0) {
+      this.#freeTurns.push(i);
+      this.#turned[c] = 0;
+    } else if (!plain) {
+      const free = this.#freeTurns.pop();
+      if (free === undefined) {
+        this.#turned[c] = this.#turns.length as i32;
+        this.#turns.push(own);
+      } else {
+        this.#turned[c] = free;
+        this.#turns[free] = own;
+      }
+    }
+  }
+
+  /** The box a collider is in the tree with. */
+  room(c: i32): Box3 {
+    // (Not by `#tree`: to hold a tree costs more than to look into it.)
+    const at = this.leaf[c];
+    return this.kind[this.body[c]] === FIXED ? this.standing.box[at] : this.moving.box[at];
   }
 
   /** What pressed it is gone, or it is somewhere else. */
@@ -286,7 +326,7 @@ export class Store {
         const m = s.solid.volume * this.density[c];
         volume += s.solid.volume;
         weight += m;
-        middle = middle + (this.own[c].place(s.solid.center) + this.middle[b]) * m;
+        middle = middle + (this.own(c).place(s.solid.center) + this.middle[b]) * m;
       }
     }
     middle = weight > 0.0 ? middle * (1.0 / weight) : ZERO;
@@ -296,9 +336,9 @@ export class Store {
     let inner = Infinity;
     let outer = 0.0;
     for (let c = this.collider[b]; c !== NONE; c = this.next[c]) {
-      const own = this.own[c];
+      const own = this.own(c);
       const f: Frame = { o: own.o + shift, x: own.x, y: own.y, z: own.z };
-      this.own[c] = f;
+      this.#put(c, f);
       const s = this.shape[c];
       if (s !== null && s.kind !== SURFACE) {
         const at = f.place(s.solid.center);
@@ -337,12 +377,24 @@ export class Store {
     this.settle(b);
   }
 
+  /** What a body weighs when forces move it. */
+  heft(b: i32): f64 {
+    let weight = 0.0;
+    for (let c = this.collider[b]; c !== NONE; c = this.next[c]) {
+      weight += this.trigger[c] ? 0.0 : (this.shape[c]?.solid.volume ?? 0.0) * this.density[c];
+    }
+    return this.given[b] > 0.0 ? this.given[b] : weight > 0.0 ? weight : 1.0;
+  }
+
   /** Works out all that follows from a body's place and turn. */
   settle(b: i32): void {
     const f = Frame.of(this.place[b], this.turn[b]);
     this.easyWorld[b] = this.easy[b].turned(f);
     for (let c = this.collider[b]; c !== NONE; c = this.next[c]) {
-      const own = f.holding(this.own[c]);
+      // (Most have the turn of their body: at most a 0 has another sign so, and nothing asks for that.)
+      const o = f.place(this.#at[c]);
+      const i = this.#turned[c];
+      const own: Frame = i === 0 ? { o, x: f.x, y: f.y, z: f.z } : f.holding(this.own(c));
       this.frame[c] = own;
       this.#sort(b, c, own);
     }
@@ -361,23 +413,109 @@ export class Store {
       } else {
         this.standing.move(this.leaf[c], tight);
       }
-      this.room[c] = tight;
       this.note(c);
       return;
     }
     // As far as it gets in the next step, too.
-    const need = tight.grown(NEAR).swept(this.velocity[b] * this.ahead);
-    if (this.leaf[c] !== NONE && this.room[c].covers(need)) {
+    let way = this.velocity[b] * this.ahead;
+    let need = tight.grown(NEAR).swept(way);
+    if (this.kind[b] === KINEMATIC) {
+      const sent = (this.flags[b] & TARGET) !== 0;
+      way = sent ? this.target[b] - this.place[b] : way;
+      // What turns slowly is seen in time by its contacts: they look farther than it gets.
+      const turns = this.outer[b] * this.ahead;
+      const fast = this.spin[b].dot(this.spin[b]) * turns * turns > NEAR * NEAR * 0.25;
+      if (sent || fast) {
+        need = this.#turning(b, c, s, tight, way);
+      }
+    }
+    if (this.leaf[c] !== NONE && this.moving.box[this.leaf[c]].covers(need)) {
       return;
     }
-    const room = need.grown(ROOM).swept(this.velocity[b] * (2.0 * this.ahead));
-    this.room[c] = room;
+    const room = need.grown(ROOM).swept(way * 2.0);
     if (this.leaf[c] === NONE) {
       this.leaf[c] = this.moving.add(room, c);
     } else {
       this.moving.move(this.leaf[c], room);
     }
     this.note(c);
+  }
+
+  /**
+   * Where collider `c` of `b`, which is moved by hand, gets in the next step: it hits what lies still with a part that only turns
+   * there, too. (What falls sees by itself where it turns to: swift.velt.)
+   */
+  #turning(b: i32, c: i32, s: Shape, tight: Box3, way: Vec3): Box3 {
+    const sent = (this.flags[b] & TARGET) !== 0;
+    const turn = sent ? this.targetTurn[b] : turnedBy(this.turn[b], this.spin[b] * this.ahead);
+    const there = Frame.of(this.place[b] + way, turn).holding(this.own(c));
+    // In between it is as far outside of both boxes as an arc is from its string.
+    const half = Math.min(Math.abs(turn.dot(this.turn[b])), 1.0);
+    return tight
+      .swept(way)
+      .union(s.bounds(there))
+      .grown(NEAR + this.outer[b] * (1.0 - half));
+  }
+
+  /**
+   * Makes room for `bodies` in all, `moving` of which aren't fixed, and so many `colliders`: at once, so that no
+   * smaller rows are left behind. (One body more: the one that joints to the world hang on.)
+   */
+  reserve(bodies: i64, moving: i64, colliders: i64): void {
+    let more = roomFor(bodies + 1, this.stamp.length as i64);
+    this.stamp.reserve(more);
+    this.kind.reserve(more);
+    this.flags.reserve(more);
+    this.place.reserve(more);
+    this.turn.reserve(more);
+    this.placeBefore.reserve(more);
+    this.turnBefore.reserve(more);
+    this.middle.reserve(more);
+    this.velocity.reserve(more);
+    this.spin.reserve(more);
+    this.force.reserve(more);
+    this.torque.reserve(more);
+    this.light.reserve(more);
+    this.pressed.reserve(more);
+    this.lent.reserve(more);
+    this.given.reserve(more);
+    this.upright.reserve(more);
+    this.unwieldy.reserve(more);
+    this.tag.reserve(more);
+    this.group.reserve(more);
+    this.easy.reserve(more);
+    this.heavy.reserve(more);
+    this.easyWorld.reserve(more);
+    this.damping.reserve(more);
+    this.spinDamping.reserve(more);
+    this.gravity.reserve(more);
+    this.inner.reserve(more);
+    this.outer.reserve(more);
+    this.still.reserve(more);
+    this.slot.reserve(more);
+    this.target.reserve(more);
+    this.targetTurn.reserve(more);
+    this.collider.reserve(more);
+    this.contact.reserve(more);
+    this.joint.reserve(more);
+    more = roomFor(colliders, this.colliderStamp.length as i64);
+    this.colliderStamp.reserve(more);
+    this.body.reserve(more);
+    this.shape.reserve(more);
+    this.#at.reserve(more);
+    this.#turned.reserve(more);
+    this.frame.reserve(more);
+    this.next.reserve(more);
+    this.leaf.reserve(more);
+    this.layers.reserve(more);
+    this.mask.reserve(more);
+    this.friction.reserve(more);
+    this.restitution.reserve(more);
+    this.density.reserve(more);
+    this.trigger.reserve(more);
+    this.noted.reserve(more);
+    this.standing.reserve(colliders - moving);
+    this.moving.reserve(moving);
   }
 
   /** Whom `c` may meet is looked for in the next step. */
@@ -429,4 +567,20 @@ export class Store {
     const s = this.shape[c];
     return s !== null && s.kind === SPHERE;
   }
+}
+
+/** `turn` after turning on by `spin`: its length in radians, around itself. */
+function turnedBy(turn: Quat, spin: Vec3): Quat {
+  const angle = spin.length();
+  return angle > 0.0 ? Quat.fromAxisAngle(spin * (1.0 / angle), angle) * turn : turn;
+}
+
+/** Whether a frame has no turn, to the last bit. */
+function unturned(f: Frame): bool {
+  const { x, y, z } = Frame.none;
+  return alike(f.x, x) && alike(f.y, y) && alike(f.z, z);
+}
+
+function alike(a: Vec3, b: Vec3): bool {
+  return Object.is(a.x, b.x) && Object.is(a.y, b.y) && Object.is(a.z, b.z);
 }

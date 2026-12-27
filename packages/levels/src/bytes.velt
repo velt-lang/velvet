@@ -1,0 +1,162 @@
+// levels (internal): `Writer` and `Reader`, numbers and texts as bytes, the small end first. Whoever wrote a file may have meant harm, or it
+// was cut off: so the reader believes nothing, and asks of each count whether there are bytes for it before anything is made for it.
+
+import { utf8Decode, utf8Encode } from "velt/encoding";
+
+/** What is wrong with bytes that were to be a part of a level. */
+export class BytesError extends Error {}
+
+/** A turn's four numbers and how large a thing is, as two bytes each: steps of 1/32767. */
+const STEPS: f64 = 32767.0;
+
+export class Writer {
+  readonly bytes: u8[] = [];
+
+  /** The lowest `size` bytes of `v`. */
+  whole(v: i64, size: i64): void {
+    for (let i: i64 = 0; i < size; i++) {
+      this.bytes.push(((v >> (i * 8)) & 255) as u8);
+    }
+  }
+
+  /** A whole number from 0 on: seven bits a byte, so that small ones are short. */
+  count(v: i64): void {
+    let rest = v;
+    while (rest >= 128) {
+      this.bytes.push(((rest & 127) | 128) as u8);
+      rest = rest >> 7;
+    }
+    this.bytes.push(rest as u8);
+  }
+
+  f32(v: f64): void {
+    this.whole((v as f32).toBits() as i64, 4);
+  }
+
+  f64(v: f64): void {
+    this.whole(v.toBits() as i64, 8);
+  }
+
+  /** A number from -1 to 1. */
+  part(v: f64): void {
+    this.whole(Math.round(Math.max(-1.0, Math.min(1.0, v)) * STEPS) as i64, 2);
+  }
+
+  text(s: string): void {
+    const bytes = utf8Encode(s);
+    this.count(bytes.length as i64);
+    for (const b of bytes) {
+      this.bytes.push(b);
+    }
+  }
+}
+
+/** Reads what `Writer` wrote. Each method throws a `BytesError` when the bytes end before, or say what can't be. */
+export class Reader {
+  readonly #bytes: readonly u8[];
+  readonly #end: i64;
+  #at: i64;
+
+  /** Those from `from` up to, not including, `end`. */
+  constructor(bytes: readonly u8[], from: i64 = 0, end: i64 = bytes.length as i64) {
+    if (from < 0 || end < from || end > (bytes.length as i64)) {
+      throw new BytesError(`it has ${bytes.length} bytes, and none from ${from} to ${end}`);
+    }
+    [this.#bytes, this.#at, this.#end] = [bytes, from, end];
+  }
+
+  /** How many bytes are left. */
+  get left(): i64 {
+    return this.#end - this.#at;
+  }
+
+  /** Nothing may be left. */
+  done(): void {
+    if (this.left !== 0) {
+      throw new BytesError(`it has ${this.left} bytes more than it says`);
+    }
+  }
+
+  /** Whether there are `n` things of at least `size` bytes each. (By a division: a product may go beyond 64 bits.) */
+  #need(n: i64, size: i64): void {
+    if (n < 0 || n > this.left / size) {
+      throw new BytesError(`it ends before the ${n} it says are over`);
+    }
+  }
+
+  /** Without a sign. */
+  whole(size: i64): i64 {
+    this.#need(size, 1);
+    let v: i64 = 0;
+    for (let i: i64 = 0; i < size; i++) {
+      v = v | ((this.#bytes[this.#at + i] as i64) << (i * 8));
+    }
+    this.#at += size;
+    return v;
+  }
+
+  /** At most `most`. */
+  count(most: i64): i64 {
+    let v: i64 = 0;
+    for (let shift: i64 = 0; shift < 63; shift += 7) {
+      const b = this.whole(1);
+      v = v | ((b & 127) << shift);
+      if (b < 128) {
+        if (v > most) {
+          throw new BytesError(`it says ${v}, and ${most} may be`);
+        }
+        return v;
+      }
+    }
+    throw new BytesError("it has a number that doesn't end");
+  }
+
+  /** How many things follow that take at least `size` bytes each: never more than there are bytes for. */
+  many(size: i64, most: i64): i64 {
+    const n = this.count(most);
+    this.#need(n, size);
+    return n;
+  }
+
+  /** Never NaN, and never without end. */
+  f32(): f64 {
+    return finite(f32.fromBits(this.whole(4) as u32) as f64);
+  }
+
+  f64(): f64 {
+    return finite(f64.fromBits(this.whole(8) as u64));
+  }
+
+  /** From -1 to 1. */
+  part(): f64 {
+    const v = this.whole(2);
+    return Math.max(-1.0, ((v < 32768 ? v : v - 65536) as f64) / STEPS);
+  }
+
+  text(most: i64): string {
+    const n = this.many(1, most);
+    const from = this.#at;
+    this.#at += n;
+    try {
+      return utf8Decode(this.#bytes.slice(from, from + n));
+    } catch (_) {
+      throw new BytesError("it has a text that is none");
+    }
+  }
+}
+
+function finite(v: f64): f64 {
+  if (v - v !== 0.0) {
+    throw new BytesError("it has a number that is none");
+  }
+  return v;
+}
+
+/** A sum over bytes from a place on: it tells accidents, and nobody who changes them on purpose. */
+export function sumOf(bytes: readonly u8[], from: i64): u64 {
+  let sum: u64 = 0xcbf29ce484222325;
+  for (let i = from; i < bytes.length; i++) {
+    sum = (sum ^ (bytes[i] as u64)).wrappingMul(0x100000001b3);
+  }
+  return sum;
+}

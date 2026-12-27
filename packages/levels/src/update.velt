@@ -1,0 +1,110 @@
+// levels: `updateLevel`, the files of a level as they would be written today: for a game whose kinds have a newer version than they say.
+
+import { isGroup } from "./file-parts";
+import { Kind } from "./kind";
+import { LevelFile } from "./level-file";
+import { Limits, LIMITS } from "./limits";
+import { WORDS } from "./line";
+import { valueOf } from "./object-text";
+import { namesOf } from "./plan";
+import { History, raisedJson, versionIn, versionsOf } from "./versions";
+import { Read, readFiles } from "./whole";
+import { said, Wrong, Wrongs } from "./wrong";
+
+export type UpdateOptions<G> = {
+  kinds: readonly Kind<G>[];
+  /** As in `ReadOptions`. */
+  read?: Read;
+};
+
+export type LevelText = { readonly name: string; readonly text: string };
+
+export type Updated = {
+  /** The files that are other now, each with its name and its whole text: what stays the same in them stays to the letter. */
+  readonly files: readonly LevelText[];
+  /** What couldn't be: a file keeps the lines of that kind as they are, and its number. */
+  readonly wrong: readonly Wrong[];
+};
+
+/**
+ * The files of the level `name`, its own, its parts and its groups, with all lines of older versions of `kinds` brought to today's by
+ * their steps, and with the new versions in their heads. It writes nothing: a program of the game's own calls this and writes them, as
+ * only that knows the steps.
+ */
+export async function updateLevel<G>(
+  name: string,
+  options: UpdateOptions<G>,
+  limits: Limits = LIMITS,
+): Promise<Updated> {
+  const _ = namesOf(options.kinds);
+  const versions = versionsOf(options.kinds);
+  const wrong = new Wrongs();
+  const files: LevelText[] = [];
+  for (const file of await readFiles(name, options.read, limits, wrong)) {
+    wrong.addAll(file.wrong);
+    if (file.head == null) {
+      continue;
+    }
+    const before = file.write();
+    const kinds = file.head.get("kinds");
+    const table = new Map<string, string>();
+    if (kinds != null && kinds.isObject()) {
+      kinds.keys().forEach((k) => table.set(k, valueOf(kinds, k)));
+    }
+    for (const [kind, history] of versions.all) {
+      const from = table.has(kind) ? versionIn(kinds?.get(kind) ?? null) : 1 as i64;
+      if (from == null || from > history.version) {
+        const says = `is of a version here that this program doesn't know: ${table.get(kind) ?? ""}`;
+        wrong.add(new Wrong(file.name, 1, "", kind, says));
+      } else if (from < history.version && raised(file, kind, history, from, wrong)) {
+        table.set(kind, `${history.version}`);
+      }
+    }
+    if (table.size > 0) {
+      const parts = [...table].map(([kind, version]) => `${JSON.stringify(kind)}: ${version}`);
+      file.setHead("kinds", `{ ${parts.join(", ")} }`);
+    }
+    const text = file.write();
+    if (text !== before) {
+      files.push({ name: file.name, text });
+    }
+  }
+  return { files, wrong: wrong.list };
+}
+
+/** Brings all lines of `kind` in `file` from the version `from` to today's; false, and none is changed, when one of them can't be. */
+function raised(file: LevelFile, kind: string, history: History, from: i64, wrong: Wrongs): bool {
+  const now: [string, JsonValue][] = [];
+  let could = true;
+  for (const { id, line, json } of file.things) {
+    if (json.get("kind")?.asString() !== kind) {
+      continue;
+    }
+    const tell = (says: string): void => {
+      could = false;
+      wrong.add(
+        new Wrong(
+          file.name,
+          line,
+          id,
+          "",
+          `stays as it is, and all of "${kind}" in this file: ${says}`,
+        ),
+      );
+    };
+    const asking = json.keys().find((k) => !WORDS.includes(k) && valueOf(json, k).includes('"='));
+    if (isGroup(file.head) && asking != null) {
+      tell(`"${asking}" is a value of the group, of which no step can know what it is`);
+      continue;
+    }
+    try {
+      now.push([id, raisedJson(json, history, from)]);
+    } catch (e) {
+      tell(said(e));
+    }
+  }
+  if (could) {
+    now.forEach(([id, json]) => file.set(id, json));
+  }
+  return could;
+}

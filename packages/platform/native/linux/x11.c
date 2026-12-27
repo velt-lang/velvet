@@ -30,7 +30,7 @@
   X(XResourceManagerString) X(XrmInitialize) X(XrmGetStringDatabase) X(XrmGetResource) X(XrmDestroyDatabase) \
   X(XSetErrorHandler) X(XGrabPointer) X(XUngrabPointer) X(XWarpPointer) X(XDefineCursor) X(XFreeCursor) \
   X(XCreateFontCursor) X(XCreateBitmapFromData) X(XCreatePixmapCursor) X(XFreePixmap) X(XQueryExtension) \
-  X(XGetEventData) X(XFreeEventData) X(XQueryPointer) X(XSetIOErrorHandler)
+  X(XGetEventData) X(XFreeEventData) X(XQueryPointer) X(XSetIOErrorHandler) X(XNextRequest)
 #define DEFINE(name) static __typeof__(name) *x_##name;
 X_FUNCTIONS(DEFINE)
 static __typeof__(XcursorLibraryLoadCursor) *x_XcursorLibraryLoadCursor; // NULL: there is no such library
@@ -67,6 +67,9 @@ typedef struct {
   int turning; // 1 + the full screen that is so, and told once its size has come
   int left, right, top, bottom;              // the frame around it, in pixels
   int32_t wide, high;                        // in pixels, as last told
+  // The requests by which a window that isn't shown got its size and its place, which count at once: what the server or
+  // the window manager said before them is out of date when it comes.
+  unsigned long sized, moved;
   double back_x, back_y, back_wide, back_high; // without a window manager: before full screen
 } land;
 static land *of(vui_window *w) { return w->own; }
@@ -223,11 +226,20 @@ void vui_utf8(uint32_t c, char *into) {
   if (c >= 0x80) into[n++] = (char)(0x80 | (c & 0x3F));
   into[n] = 0;
 }
+static uint32_t symbol(uint32_t mods, void *event) {
+  XKeyEvent e = *(XKeyEvent *)event;
+  char latin[8];
+  KeySym sym = 0;
+  e.state = mods;
+  x_XLookupString(&e, latin, sizeof latin, &sym, NULL);
+  return (uint32_t)sym;
+}
 static void on_key(vui_window *w, XKeyEvent *e) {
   int32_t code = (int32_t)e->keycode - 8; // evdev's, as every X server today has it
   char text[256] = "", latin[8];
   int on = e->type == KeyPress, typed = vui_x11_text_typed(w, e, text, sizeof text);
   if (typed == 2) return;
+  if (on) vui_key_symbols(code, e->state, symbol, e);
   if (on && !typed) {
     KeySym sym = 0;
     x_XLookupString(e, latin, sizeof latin, &sym, NULL);
@@ -477,16 +489,19 @@ static void on_event(XEvent *e) {
       break;
     case UnmapNotify: of(w)->mapped = 0; break;
     case ConfigureNotify:
-      changed = of(w)->wide != e->xconfigure.width || of(w)->high != e->xconfigure.height;
-      of(w)->wide = e->xconfigure.width;
-      of(w)->high = e->xconfigure.height;
+      changed = 0;
       look_at_area();
-      if (changed && may_be_large(w, of(w)->wide, of(w)->high)) look_at_state(w); // whether this is its own size
-      vui_told_size(w, e->xconfigure.width / scale, e->xconfigure.height / scale, scale);
+      if (e->xany.serial >= of(w)->sized) {
+        changed = of(w)->wide != e->xconfigure.width || of(w)->high != e->xconfigure.height;
+        of(w)->wide = e->xconfigure.width;
+        of(w)->high = e->xconfigure.height;
+        if (changed && may_be_large(w, of(w)->wide, of(w)->high)) look_at_state(w); // whether this is its own size
+        vui_told_size(w, e->xconfigure.width / scale, e->xconfigure.height / scale, scale);
+      }
       // The window manager's own word has the place on the screen, which is all that comes while a window is dragged. The
       // server's is counted from the frame around the window.
-      if (e->xconfigure.send_event) is_at(w, e->xconfigure.x, e->xconfigure.y);
-      else look_at_place(w);
+      if (!e->xconfigure.send_event) look_at_place(w);
+      else if (e->xany.serial >= of(w)->moved) is_at(w, e->xconfigure.x, e->xconfigure.y);
       if (changed) turned(w, 0);
       break;
     case PropertyNotify:
@@ -638,15 +653,20 @@ static void show(vui_window *w, int visible) {
 static void size(vui_window *w, double width, double height) {
   int32_t wide = pixels(width), high = pixels(height);
   if (of(w)->mapped && w->full) return;
+  unsigned long request = x_XNextRequest(display);
   x_XResizeWindow(display, of(w)->window, (unsigned)wide, (unsigned)high);
   if (of(w)->mapped) return; // the window manager has a word in it: it is told
+  of(w)->sized = request;
   of(w)->wide = wide;
   of(w)->high = high;
   vui_told_size(w, wide / scale, high / scale, scale);
 }
 static void place(vui_window *w, double x, double y) {
+  unsigned long request = x_XNextRequest(display);
   x_XMoveWindow(display, of(w)->window, (int)round(x * scale), (int)round(y * scale));
-  if (!of(w)->mapped) vui_told_place(w, x, y);
+  if (of(w)->mapped) return;
+  of(w)->moved = request;
+  vui_told_place(w, x, y);
 }
 
 static void not_full(vui_window *w, int32_t on) {

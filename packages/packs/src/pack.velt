@@ -1,0 +1,275 @@
+// packs (internal): `Pack`, the things of a pack by their names.
+
+import {
+  Blocks,
+  blocksIn,
+  bytesOf,
+  Files,
+  LINE,
+  nameOf,
+  Piece,
+  quoted,
+  readBy,
+  ReadOptions,
+  word,
+} from "velvet-files";
+import { utf8Decode, utf8Encode } from "velt/encoding";
+import { statSync } from "velt/fs";
+import { chooseThread } from "velvet-threads";
+import {
+  EDGE,
+  End,
+  ENTRY,
+  Entry,
+  entryAt,
+  hashOf,
+  idOf,
+  MAGIC,
+  MOST_NAMES,
+  MOST_SIZE,
+  MOST_TABLE,
+  readEnd,
+  STEP,
+  VERSION,
+} from "./format";
+
+/** A pack's table, checked as far as `opened` says. */
+type Opened = { readonly table: shared<u8[]>; readonly end: End };
+
+/**
+ * A file with many things in it, by name. It was opened whole or not at all: its table is in memory, some 90 bytes a name, and has the
+ * sum it should. Of a thing nothing is read before it is asked for; what is wrong with one is told then, and hides no other.
+ */
+export class Pack implements Files {
+  readonly place: string;
+  /** By this a pack that is laid over another knows it. It changes with anything in the pack. */
+  readonly id: string;
+  /** The `id` of the only pack this one may be laid over; "" when that is all the same. */
+  readonly over: string;
+  /** How many names it has, those it takes away among them. */
+  readonly count: i64;
+  readonly #table: shared<u8[]>;
+  readonly #end: End;
+
+  private constructor(path: string, o: Opened) {
+    this.place = path;
+    this.#table = o.table;
+    this.#end = o.end;
+    this.id = o.end.id.toString(16).padStart(16, "0");
+    this.over = o.end.over === 0 ? "" : o.end.over.toString(16).padStart(16, "0");
+    this.count = o.end.names;
+  }
+
+  /** Reads a pack's table, on another thread. Throws, with the pack's path, when it is none, is cut off or is damaged. */
+  static async open(path: string): Promise<Pack> {
+    const { worker, runs } = chooseThread();
+    try {
+      return new Pack(path, await spawn(opened(path), { worker }));
+    } catch (e) {
+      throw new Error(`packs: ${path} ${(e as Error).message}`);
+    } finally {
+      runs.add(-1);
+    }
+  }
+
+  at(name: string): Piece | null {
+    const n = nameOf(name);
+    const e = this.#find(n);
+    return e === null || e.gone ? null : this.#piece(n, e);
+  }
+
+  async look(name: string): Promise<Piece | null> {
+    return this.at(name);
+  }
+
+  async read(name: string, options?: ReadOptions): Promise<u8[]> {
+    return await readBy(this, name, options ?? {});
+  }
+
+  /** Works through all names each time: some 50 ms for 100,000. */
+  list(under?: string): string[] {
+    return this.#names(under ?? "", false);
+  }
+
+  /** The names it takes away from what it is laid over, sorted. */
+  gone(): string[] {
+    return this.#names("", true);
+  }
+
+  takesAway(name: string): bool {
+    return this.#find(nameOf(name))?.gone ?? false;
+  }
+
+  /** (internal) `id` as a number. */
+  known(): u64 {
+    return this.#end.id;
+  }
+
+  /** (internal) Whether a thing was to be written as it is. */
+  isPlain(name: string): bool {
+    return this.#find(nameOf(name))?.plain ?? false;
+  }
+
+  /** The line of a name; null: it has none. */
+  #find(name: string): Entry | null {
+    const [hash, table]: [u64, shared<u8[]>] = [hashOf(name), this.#table];
+    let [low, high]: [i64, i64] = [0, this.#end.names];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (word(table, middle * ENTRY) < hash) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    if (low === this.#end.names || word(table, low * ENTRY) !== hash) {
+      return null;
+    }
+    const e = entryAt(table, low * ENTRY);
+    // Another name could have the same hash, if somebody looked for one.
+    const [letters, own] = [this.#letters(e), utf8Encode(name)];
+    return letters.length === own.length && own.every((b, i) => b === letters[i]) ? e : null;
+  }
+
+  /** The letters of a name; none when they don't lie among the letters. */
+  #letters(e: Entry): u8[] {
+    const { names, blocks, tableLength } = this.#end;
+    const start = names * ENTRY + blocks * LINE;
+    if (e.name < 0 || e.name > tableLength - start || e.letters > tableLength - start - e.name) {
+      return [];
+    }
+    return this.#table.slice(start + e.name, start + e.name + e.letters);
+  }
+
+  /** Where a thing lies, once what its line says can be so. */
+  #piece(name: string, e: Entry): Piece {
+    const { names, blocks: all, table } = this.#end;
+    const wrong = (what: string): Error => new Error(
+      `packs: ${quoted(name)} in ${this.place} can't be so: ${what}`,
+    );
+    if (e.size > MOST_SIZE) {
+      throw wrong(`it says it has ${e.size} bytes`);
+    }
+    if (e.from < EDGE || e.from > table || e.from % STEP !== 0) {
+      throw wrong(`it says it lies at ${e.from}`);
+    }
+    const count = blocksIn(e.size);
+    if (e.block + count > all) {
+      throw wrong(`it says it has the ${count} blocks from ${e.block} on, of ${all}`);
+    }
+    // The blocks' own lines are looked at by who reads them: a very large thing has millions.
+    const at = names * ENTRY + e.block * LINE;
+    const blocks: Blocks = { table: this.#table.clone(), at, end: table };
+    return { name, size: e.size, path: this.place, from: e.from, blocks };
+  }
+
+  /** What stands in the table and is no name can't be asked for, and isn't listed. */
+  #names(under: string, gone: bool): string[] {
+    const out: string[] = [];
+    for (let i: i64 = 0; i < this.#end.names; i++) {
+      const e = entryAt(this.#table, i * ENTRY);
+      if (e.gone === gone) {
+        const name = nameIn(this.#letters(e));
+        // (By a name whose hash is another it isn't found.)
+        if (name !== null && name.startsWith(under) && hashOf(name) === e.hash) {
+          out.push(name);
+        }
+      }
+    }
+    return out.sort();
+  }
+}
+
+function nameIn(letters: u8[]): string | null {
+  try {
+    const name = utf8Decode(letters);
+    return nameOf(name) === name ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the end and the table. What a message of this says goes on after the pack's path. */
+async function opened(path: string): Promise<Opened> {
+  const length = sizeOf(path);
+  const part = async (from: i64, size: i64): Promise<u8[]> => await bytesOf({
+    name: "table",
+    size,
+    path,
+    from,
+  });
+  if (length < 2 * EDGE) {
+    throw new Error("is no pack, or is cut off");
+  }
+  const last = await part(length - EDGE, EDGE);
+  const end = readEnd(last);
+  if (end === null) {
+    const begun = word(await part(0, 8), 0) === MAGIC;
+    throw new Error(begun ? "is cut off, or was never finished" : "is no pack");
+  }
+  if (end.version !== VERSION) {
+    throw new Error(`is a pack of version ${end.version}; this knows ${VERSION}`);
+  }
+  if (end.length !== length) {
+    throw new Error(`has ${length} bytes, not the ${end.length} it says`);
+  }
+  if (end.names > MOST_NAMES || end.tableLength > MOST_TABLE) {
+    throw new Error(`says it has ${end.names} names in ${end.tableLength} bytes: too many`);
+  }
+  if (
+    end.table < EDGE ||
+    end.tableLength < end.names * ENTRY + end.blocks * LINE ||
+    end.table !== length - EDGE - end.tableLength
+  ) {
+    throw new Error("is damaged: its table can't be where it says");
+  }
+  const table = await part(end.table, end.tableLength);
+  if (idOf(table, last) !== end.id) {
+    throw new Error("is damaged: its table hasn't the sum it should have");
+  }
+  for (let i: i64 = 1; i < end.names; i++) {
+    if (word(table, i * ENTRY) <= word(table, (i - 1) * ENTRY)) {
+      throw new Error("is wrong: its names aren't in order");
+    }
+  }
+  refuseShared(table, end);
+  return { table: shared(table), end };
+}
+
+/**
+ * No two things of a pack that `writePack` made have a block together, nor two blocks a place in the file. Else a small pack could say that
+ * thousands of names are all the same large thing, and fill a disk.
+ */
+function refuseShared(table: readonly u8[], end: End): void {
+  const [used, lines] = [new Array<bool>(end.blocks).fill(false), end.names * ENTRY];
+  let stored: i64 = 0;
+  for (let k: i64 = 0; k < end.blocks; k++) {
+    stored += (word(table, lines + k * LINE) & 0xffffffff) as i64;
+  }
+  if (stored > end.table - EDGE) {
+    throw new Error("is wrong: its blocks are more than the file has room for");
+  }
+  for (let i: i64 = 0; i < end.names; i++) {
+    const { size, block } = entryAt(table, i * ENTRY);
+    // (One that can't be so is told of when it is asked for.)
+    const count = size > MOST_SIZE ? 0 : blocksIn(size);
+    for (let k = block; k < block + count && block + count <= end.blocks; k++) {
+      if (used[k]) {
+        throw new Error("is wrong: two of its things lie in the same block");
+      }
+      used[k] = true;
+    }
+  }
+}
+
+function sizeOf(path: string): i64 {
+  try {
+    const s = statSync(path);
+    if (s.isFile()) {
+      return s.size as i64;
+    }
+  } catch {
+    // Said below.
+  }
+  throw new Error("isn't there");
+}

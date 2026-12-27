@@ -12,6 +12,12 @@ export type HeightFieldOptions = {
   rows: i64;
   /** Row by row: from the lowest x to the highest, then the next row, from the lowest z on. */
   heights: readonly f32[];
+  /**
+   * For a tile that others lie beside: `heights` has one point more on each side, so `columns + 2` times `rows + 2`, which say how the
+   * ground goes on there. They aren't solid. They tell whether something may be caught on the rim: not where the ground goes on, but where
+   * it drops, or where they are NaN, as there is none. Without this what slides over the rim is caught on it. Default: false.
+   */
+  beyond?: bool;
   /** How long it is along x and along z; its middle is at the origin. */
   width: f64;
   depth: f64;
@@ -33,9 +39,11 @@ export class Heights extends Surface {
   constructor(o: HeightFieldOptions) {
     super();
     const { columns, rows, width, depth } = o;
-    if (!(columns >= 2 && rows >= 2) || (o.heights.length as i64) !== columns * rows) {
+    const more: i64 = o.beyond ?? false ? 1 : 0;
+    const across = columns + more * 2;
+    if (!(columns >= 2 && rows >= 2) || (o.heights.length as i64) !== across * (rows + more * 2)) {
       throw new RangeError(
-        "Shape.heightField: heights needs columns times rows numbers, at least 2 by 2",
+        "Shape.heightField: heights needs columns times rows numbers, at least 2 by 2, and with `beyond` one more on each side",
       );
     }
     if (!(width > 0.0 && width < 1.0e9 && depth > 0.0 && depth < 1.0e9)) {
@@ -49,20 +57,23 @@ export class Heights extends Surface {
     this.#dz = depth / ((rows - 1) as f64);
     let low = Infinity;
     let high = -Infinity;
-    for (const y of o.heights) {
-      const h = y as f64;
-      if (!(Math.abs(h) < 1.0e9)) {
-        throw new RangeError("Shape.heightField: a height is not a number");
+    for (let j = more; j < rows + more; j++) {
+      for (let i = more; i < columns + more; i++) {
+        const y = o.heights[j * across + i];
+        const h = y as f64;
+        if (!(Math.abs(h) < 1.0e9)) {
+          throw new RangeError("Shape.heightField: a height is not a number");
+        }
+        low = Math.min(low, h);
+        high = Math.max(high, h);
+        this.heights.push(y);
       }
-      low = Math.min(low, h);
-      high = Math.max(high, h);
-      this.heights.push(y);
     }
     this.#bounds = {
       min: { x: this.#x, y: low - BELOW, z: this.#z },
       max: { x: -this.#x, y: high, z: -this.#z },
     };
-    this.#findEdges();
+    this.#findEdges(more > 0 ? o.heights : null);
   }
 
   #point(i: i64, j: i64): Vec3 {
@@ -73,7 +84,8 @@ export class Heights extends Surface {
     };
   }
 
-  #findEdges(): void {
+  /** `all`: the heights with those beyond the rim, if they were given. */
+  #findEdges(all: (readonly f32[]) | null): void {
     const across = this.columns - 1;
     const count = across * (this.rows - 1) * 2;
     for (let t: i64 = 0; t < count; t++) {
@@ -93,8 +105,25 @@ export class Heights extends Surface {
       edges = this.#real(own.normal, own.a, ab, 2) ? edges | 1 : edges;
       edges = this.#real(own.normal, own.b, bc, 0) ? edges | 2 : edges;
       edges = this.#real(own.normal, own.a, ca, 1) ? edges | 4 : edges;
+      if (all !== null && ab < 0) {
+        const c = this.#outside(all, lower ? -1 : i + 2, lower ? j + 1 : j);
+        edges = goesOn(own.normal, own.a, { a: own.b, b: own.a, c }, c) ? edges & ~1 : edges;
+      }
+      if (all !== null && ca < 0) {
+        const b = this.#outside(all, lower ? i + 1 : i, lower ? -1 : j + 2);
+        edges = goesOn(own.normal, own.a, { a: own.c, b, c: own.a }, b) ? edges & ~4 : edges;
+      }
       this.#edges[t] = edges as u8;
     }
+  }
+
+  /** A point one beyond the rim. */
+  #outside(all: readonly f32[], i: i64, j: i64): Vec3 {
+    return {
+      x: this.#x + (i as f64) * this.#dx,
+      y: all[(j + 1) * (this.columns + 2) + i + 1] as f64,
+      z: this.#z + (j as f64) * this.#dz,
+    };
   }
 
   /** `corner`: which of `other`'s is not on the edge. */
@@ -222,4 +251,10 @@ export class Heights extends Surface {
     const t = ((j * (this.columns - 1) + i) * 2) as i32;
     return { distance: at, triangle: first <= second ? t : t + 1 };
   }
+}
+
+/** Whether the ground goes on beyond an edge at `at`, in the triangle `t`, whose corner `out` isn't on it. */
+function goesOn(n: Vec3, at: Vec3, t: { a: Vec3; b: Vec3; c: Vec3 }, out: Vec3): bool {
+  return Math.abs(out.y) < 1.0e9 &&
+    !bendsAway(n, at, (t.b - t.a).cross(t.c - t.a).normalized(), out);
 }

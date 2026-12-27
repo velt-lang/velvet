@@ -32,7 +32,7 @@ static void start_server(void) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     close(number[0]);
     if (!freopen("/dev/null", "w", stdout) || !freopen("/dev/null", "w", stderr)) _exit(1);
-    execlp("Xvfb", "Xvfb", "-displayfd", fd, "-screen", "0", "64x64x24", "-nolisten", "tcp", (char *)NULL);
+    execlp("Xvfb", "Xvfb", "-displayfd", fd, "-screen", "0", "64x64x24", "-noreset", "-nolisten", "tcp", (char *)NULL);
     _exit(77);
   }
   close(number[1]);

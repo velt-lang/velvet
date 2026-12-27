@@ -4,7 +4,7 @@
 
 #include "../os_file.h"
 
-vsnd_os_file *vsnd_os_file_open(const char *path) { return (void)path, NULL; }
+vsnd_os_file *vsnd_os_file_open(vsnd_bytes *bytes) { return (void)bytes, NULL; }
 int32_t vsnd_os_file_channels(vsnd_os_file *f) { return (void)f, 0; }
 double vsnd_os_file_rate(vsnd_os_file *f) { return (void)f, 0; }
 int64_t vsnd_os_file_frames(vsnd_os_file *f) { return (void)f, -1; }

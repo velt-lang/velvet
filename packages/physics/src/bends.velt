@@ -1,0 +1,136 @@
+// physics (internal): how stiff joints are and what they work out of the axes that two bodies have of one.
+
+import { Now } from "./pulls";
+import { Soft } from "./soft";
+import { Sym3 } from "./sym3";
+import { inline } from "velt/compiler";
+import { Frame, Vec3, ZERO } from "velvet-math";
+
+/** How fast a joint that was pulled apart comes back at most, in metres or radians a second. */
+export const HOME: f64 = 10.0;
+
+/** How many times stiffer against speed what mustn't give is than what it holds. */
+export const FIRM: f64 = 1.0e4;
+
+/**
+ * How much of what is wrong a tree takes back in one small step: `QUICK` of what goes beyond `LITTLE`, in radians
+ * or metres, and `GENTLE` of the rest. What is solved exactly doesn't give way: a leg between the floor and
+ * a limit, a tenth of a degree too far, would be pushed ever harder until it jumps, and never come to rest.
+ */
+export const QUICK: f64 = 0.5;
+export const GENTLE: f64 = 0.1;
+export const LITTLE_TURN: f64 = 0.0087;
+export const LITTLE_WAY: f64 = 0.005;
+
+/** With an axis that leans further than this (1 and the cosine), there is no turn around it any more. */
+export const AWAY: f64 = 0.035;
+
+/** How stiff a spring is against speed, as a part of what it moves. */
+export function stiff(soft: Soft): f64 {
+  return Math.min(soft.mass / Math.max(soft.push, 1.0e-30), FIRM);
+}
+
+/** The least speed away from a limit that is `room` away: none that would pass it, or back to it. */
+export function least(room: f64, rate: f64, h: f64): f64 {
+  return room > 0.0 ? -room / h : Math.min(-room * rate * back(-room, LITTLE_TURN), HOME);
+}
+
+/** Which part of `far` a tree takes back in one small step. */
+export function back(far: f64, little: f64): f64 {
+  return far > little ? QUICK - (QUICK - GENTLE) * little / far : GENTLE;
+}
+
+/** What makes of a vector its part along `n`. */
+export function only(n: Vec3): Sym3 {
+  return {
+    xx: n.x * n.x,
+    yy: n.y * n.y,
+    zz: n.z * n.z,
+    xy: n.x * n.y,
+    xz: n.x * n.z,
+    yz: n.y * n.z,
+  };
+}
+
+export function home(v: Vec3): Vec3 {
+  const square = v.dot(v);
+  return square > HOME * HOME ? v * (HOME / Math.sqrt(square)) : v;
+}
+
+/** How `b` is turned against `a`, where it shouldn't be at all: half the sum of these, for small turns. */
+export function askew(now: Now): Vec3 {
+  const [f, g] = [now.own, now.other];
+  return (f.x.cross(g.x) + f.y.cross(g.y) + f.z.cross(g.z)) * 0.5;
+}
+
+/** The direction around which `b`'s axis leans away from `a`'s. */
+export function lean(now: Now): Vec3 {
+  const n = now.own.x.cross(now.other.x);
+  const far = n.length();
+  return far > 1.0e-9 ? n * (1.0 / far) : now.own.y;
+}
+
+/** The direction around which only `b`'s turn around its own axis changes: half way between the two axes. */
+export function along(now: Now): Vec3 {
+  const sum = now.own.x + now.other.x;
+  return sum * (1.0 / Math.max(1.0 + now.own.x.dot(now.other.x), AWAY));
+}
+
+/** How far `b` is turned around its own axis, apart from how that leans. */
+export function twisted(now: Now): f64 {
+  const [f, g] = [now.own, now.other];
+  // Four times w and x of the turn as a quaternion, both times w.
+  const w = 1.0 + f.x.dot(g.x) + f.y.dot(g.y) + f.z.dot(g.z);
+  return 2.0 * Math.atan2(g.y.dot(f.z) - g.z.dot(f.y), w);
+}
+
+/** What `inertia` is around the axis around which it is hardest to turn; 1 for what nothing turns. */
+export function hardest(inertia: Sym3): f64 {
+  const { xx, yy, zz } = inertia;
+  let v = column(inertia, xx >= yy && xx >= zz ? 0 : yy >= zz ? 1 : 2);
+  for (let i = 0; i < 4; i++) {
+    v = inertia.times(v).normalized();
+  }
+  const most = v.dot(inertia.times(v));
+  return most > 0.0 ? most : 1.0;
+}
+
+/** By how much a drive gives way to its own push, as a part of what that push moves; 0: a brake. */
+export function giving(soft: Soft): f64 {
+  return soft.push / Math.max(soft.mass, 1.0e-30);
+}
+
+/** What `s` makes of x, y or z. */
+export function column(s: Sym3, k: i32): Vec3 {
+  return k === 0
+    ? { x: s.xx, y: s.xy, z: s.xz }
+    : k === 1 ? { x: s.xy, y: s.yy, z: s.yz } : { x: s.xz, y: s.yz, z: s.zz };
+}
+
+/**
+ * The axes of `other`, which are relative to `f`, in the world. Inlined always, like `arms`: each joint takes both twice
+ * in each pass, and with the trees they have so many callers that the compiler no longer does it by itself.
+ */
+@inline("always")
+export function axes(f: Frame, other: Frame): Frame {
+  return { o: ZERO, x: f.turn(other.x), y: f.turn(other.y), z: f.turn(other.z) };
+}
+
+/** `easy.times(v)`, written out and inlined always: each push at a joint asks for it twice, and else it is a call. */
+@inline("always")
+export function spun(easy: Sym3, v: Vec3): Vec3 {
+  return {
+    x: easy.xx * v.x + easy.xy * v.y + easy.xz * v.z,
+    y: easy.xy * v.x + easy.yy * v.y + easy.yz * v.z,
+    z: easy.xz * v.x + easy.yz * v.y + easy.zz * v.z,
+  };
+}
+
+/** What a push at `arm` moves the point there, by turning alone. */
+@inline("always")
+export function arms(easy: Sym3, arm: Vec3): Sym3 {
+  const x = easy.times({ x: 0.0, y: arm.z, z: -arm.y }).cross(arm);
+  const y = easy.times({ x: -arm.z, y: 0.0, z: arm.x }).cross(arm);
+  const z = easy.times({ x: arm.y, y: -arm.x, z: 0.0 }).cross(arm);
+  return { xx: x.x, yy: y.y, zz: z.z, xy: x.y, xz: x.z, yz: y.z };
+}

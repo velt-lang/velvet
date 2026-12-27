@@ -15,10 +15,11 @@ const MODS: Record<string, i32> = {
   shift: Mods.Shift,
 };
 
-/** A key by its place (`Key`), and the `Mods` held with it. */
+/** Of a letter, a digit or a sign `sign` is what is printed on the key, a small letter, and `key` its place in the US: ask `fits`. */
 export struct Combination {
   readonly key: i32;
   readonly mods: i32;
+  readonly sign: string;
 }
 
 const NAMES: Record<string, i32> = {
@@ -70,27 +71,60 @@ const ON_THE_WEB = [
   "End",
 ];
 
-function keyOf(name: string): i32 {
-  const known = NAMES[name];
-  if (known !== undefined) {
-    return known;
-  }
-  // A letter, a digit or a sign has the number of its capital.
-  return name.length === 1 ? (name.toUpperCase().charCodeAt(0) as i32) : Key.Unknown;
+/** Signs that would be lost between the plusses. */
+const SPELT: Record<string, string> = { plus: "+", minus: "-" };
+
+/** (Not of "ß": that would be two.) */
+function capitalOf(sign: string): string {
+  const capital = sign.toUpperCase();
+  return capital.length === 1 ? capital : sign;
 }
 
-/** Reads "mod+shift+k", as `keys` has them: for who keeps keys in a table of its own. */
+/**
+ * Reads "mod+shift+k", as `keys` has them: for who keeps keys in a table of its own. Whether one is pressed says `fits`, which goes
+ * by its `sign` too: by `key` alone "mod+z" would be where the Y is in Germany.
+ */
 export function combination(text: string): Combination {
   const parts = text.toLowerCase().split("+").map((p) => p.trim());
-  const key = keyOf(parts[parts.length - 1]);
+  const name = parts[parts.length - 1];
+  const [named, spelt] = [NAMES[name], SPELT[name] ?? name];
+  const sign = named === undefined && spelt.length === 1 ? spelt : "";
+  const capital = capitalOf(sign);
+  // In the US a letter, a digit or a sign has the number of its capital. From 256 on `Key` has other keys.
+  const code = capital.length === 1 ? (capital.charCodeAt(0) as i32) : Key.Unknown;
+  const key = named ?? (code < Key.Escape ? code : Key.Unknown);
   let mods: i32 = 0;
   for (const p of parts.slice(0, -1)) {
     mods |= MODS[p] ?? -1;
   }
-  if (key === Key.Unknown || mods < 0) {
+  if (key === Key.Unknown && sign === "" || mods < 0) {
     throw new Error(`keys: "${text}" is no key: write "mod+shift+k", "escape", "up"`);
   }
-  return { key, mods };
+  return { key, mods, sign };
+}
+
+/** Whether `on` is pressed: 1 as it is written, 2 but for Shift, which its sign needs on this keyboard; 0: not. */
+export function fits(on: Combination, e: UiEvent): i32 {
+  const { key, mods, sign } = on;
+  const held = e.mods & HELD;
+  const plain = held & ~Mods.Shift;
+  if (sign === "") {
+    return key === e.key && mods === held ? 1 : 0;
+  }
+  if (key >= Key.Digit0 && key <= Key.Digit9) {
+    // By the row, also where a digit needs Shift, as in France; not while the key types another character by AltGr.
+    const other = e.letter !== "" && e.letter === e.shifted;
+    return (key === e.key && !other || sign === e.letter) && mods === held ? 1 : 0;
+  }
+  if (sign === e.letter && mods === held) {
+    return 1;
+  }
+  if (sign === "+" || sign === "-") {
+    // To zoom: the key that has it, however. In the US "+" is on that of "=".
+    return (sign === e.letter || sign === e.shifted) && (mods & ~Mods.Shift) === plain ? 2 : 0;
+  }
+  // (Letters have no other sign with Shift, and "mod+shift+z" is another than "mod+z".)
+  return sign === e.shifted && held !== plain && (mods & ~Mods.Shift) === plain ? 2 : 0;
 }
 
 /**
@@ -98,8 +132,13 @@ export function combination(text: string): Combination {
  * "Ctrl+Shift+C" elsewhere. One text for both, so what is shown is what works.
  */
 export function keysLabel(text: string): string {
-  const { key, mods } = combination(text);
-  return keysText(mods, key);
+  const { key, mods, sign } = combination(text);
+  if (sign === "" || key !== Key.Unknown && key <= Key.Backquote) {
+    return keysText(mods, key);
+  }
+  const held = keysText(mods, Key.Unknown);
+  const name = capitalOf(sign);
+  return held === "" || mainModifier() === Mods.Super ? held + name : `${held}+${name}`;
 }
 
 /**
@@ -107,7 +146,7 @@ export function keysLabel(text: string): string {
  * "Shift+Meta+C" on a Mac and "Control+Shift+C" elsewhere.
  */
 export function keysHeard(text: string): string {
-  const { key, mods } = combination(text);
+  const { key, mods, sign } = combination(text);
   const all: string[] = [];
   if ((mods & Mods.Control) !== 0) {
     all.push("Control");
@@ -123,13 +162,14 @@ export function keysHeard(text: string): string {
   }
   if (key === Key.Space) {
     all.push("Space");
+  } else if (sign === "+") {
+    all.push("Plus");
   } else if (key >= Key.Escape && key <= Key.End) {
     all.push(ON_THE_WEB[key - Key.Escape]);
   } else if (key >= Key.F1 && key <= Key.F12) {
     all.push(`F${key - Key.F1 + 1}`);
   } else {
-    // A letter, a digit or a sign has the number of its capital.
-    all.push(String.fromCharCode(key));
+    all.push(capitalOf(sign));
   }
   return all.join("+");
 }
@@ -138,17 +178,26 @@ export function keysHeard(text: string): string {
  * A handler for `onKey` that calls the one its key is given for, and stops the event there:
  * `<view onKey={keys({ "mod+k": () => open(), escape: () => close() })}>`. The keys work wherever the focus is
  * inside that element, those of an inner element first. "mod" is Command, or Control where that is the custom.
+ *
+ * A letter or a sign is the key that has it printed on it on the user's keyboard: "mod+z" is where the Z is, in Germany too.
+ * A sign that needs Shift there needs none here: "mod+/" is Control, Shift and 7 in Germany. A digit is the key of the
+ * number row, whatever else is on it. "plus" and "minus" are the keys that have those: for zoom write "mod+plus",
+ * "mod+minus" and "mod+0". When two fit, the one that fits as it is written goes first, then the first one written.
+ *
+ * What a key types by AltGr is its name while that is held. In Windows Control and Alt together are AltGr: "ctrl+alt+s"
+ * can't be pressed in Poland, where that types a letter. A key by its place, for a game, is `e.key`.
  */
 export function keys(handlers: Record<string, Fn>): Fn {
   const all = Object.entries(handlers).map(
     ([text, fn]): { on: Combination; fn: Fn } => ({ on: combination(text), fn }),
   );
   return (e: UiEvent) => {
-    const held = e.mods & HELD;
-    for (const { on, fn } of all) {
-      if (on.key === e.key && on.mods === held) {
-        e.stop();
-        return fn(e);
+    for (const how of [1 as i32, 2 as i32]) {
+      for (const { on, fn } of all) {
+        if (fits(on, e) === how) {
+          e.stop();
+          return fn(e);
+        }
       }
     }
   };

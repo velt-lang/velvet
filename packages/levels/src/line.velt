@@ -19,32 +19,57 @@ export const WORDS: readonly string[] = [
   "note",
 ];
 
+/** The kind of a line that uses a group. No file can say it. */
+export const GROUP: string = "=";
+
+/** The kind of a line that sows many things by a rule. No kind of a game can be called so. */
+export const SOW: string = "sow";
+
 /** A thing as its line says it: where it is, counts from what it hangs on. */
 export type Line = {
   readonly file: string;
   readonly line: i64;
+  /** Which line put it there, for one in a group: `Wrong.by`. */
+  readonly by: string;
   readonly id: string;
   readonly kind: string;
   readonly parent: Link;
   readonly at: Vec3;
   readonly rotation: Quat;
   readonly scale: f64;
-  /** All that the line says. */
+  /** It stands on the ground, and its height counts from there. */
+  readonly stands: bool;
+  /** It is ground for others to stand on. */
+  readonly land: bool;
+  /** All that the line says, its values as this game's version of the kind has them. */
   readonly json: JsonValue;
+  /** What it says in its file, where that is of an older version. */
+  readonly said?: JsonValue;
+  /** The book says where it is, and not the level: it was carried there. */
+  readonly carried?: bool;
+  /** For how long nobody was near it, for a kind that says `ages`: from the book. */
+  readonly away?: f64;
 };
 
 const NOWHERE: Vec3 = { x: 0.0, y: 0.0, z: 0.0 };
 const DEGREE: f64 = Math.PI / 180.0;
 
 /** The line of `thing`; null, and told, when it says no kind. A word that says something impossible counts as if it weren't there. */
-export function lineOf(file: string, thing: FileThing, wrong: Wrongs): Line | null {
+export function lineOf(
+  file: string,
+  thing: FileThing,
+  wrong: Wrongs,
+  by: string = "",
+): Line | null {
   const { line, id, json } = thing;
   const tell = (word: string, wanted: string): void => {
-    wrong.add(new Wrong(file, line, id, word, `is ${short(valueOf(json, word))}, not ${wanted}`));
+    wrong.add(
+      new Wrong(file, line, id, word, `is ${short(valueOf(json, word))}, not ${wanted}`, by),
+    );
   };
   const kind = json.get("kind")?.asString() ?? "";
-  if (kind === "") {
-    wrong.add(new Wrong(file, line, id, "kind", "is missing, or no text"));
+  if (kind === "" || kind === GROUP) {
+    wrong.add(new Wrong(file, line, id, "kind", "is missing, or no text that names one", by));
     return null;
   }
   const hangs = json.get("in");
@@ -58,33 +83,92 @@ export function lineOf(file: string, thing: FileThing, wrong: Wrongs): Line | nu
   }
   const rotation = json.has("turn") ? turnOf(json.get("turn")) : Quat.none;
   if (rotation == null) {
-    tell("turn", "a number of degrees, or three");
+    tell("turn", "a number of degrees, or three, or a rotation's four numbers");
   }
   const scale = json.has("scale") ? number(json.get("scale")) : 1.0;
   const possible = scale != null && scale > 0.0;
   if (!possible) {
     tell("scale", "a number above 0");
   }
-  for (const word of ["stands", "land"]) {
-    if (json.has(word) && json.get(word)?.asBool() == null) {
+  const flag = (word: string): bool => {
+    const on = json.has(word) ? json.get(word)?.asBool() : false;
+    if (on == null) {
       tell(word, "true or false");
     }
+    return on ?? false;
+  };
+  let land = flag("land");
+  let stands = flag("stands");
+  if (land && kind === SOW) {
+    const says = "is true, and what is sown is no ground for others: neither is its line";
+    wrong.add(new Wrong(file, line, id, "land", says, by));
+    land = false;
+  }
+  if (land && stands) {
+    wrong.add(
+      new Wrong(
+        file,
+        line,
+        id,
+        "stands",
+        "is true, and land stands on nothing: it is where its place says",
+        by,
+      ),
+    );
+    stands = false;
   }
   return {
     file,
     line,
+    by,
     id,
     kind,
     parent,
     at: at ?? NOWHERE,
     rotation: rotation ?? Quat.none,
     scale: possible ? scale ?? 1.0 : 1.0,
+    stands,
+    land,
     json,
   };
 }
 
+/** How far out a thing may be, in metres, and how many times as large or small: beyond that a card and a body can't count. */
+export const FARTHEST: f64 = 1.0e9;
+
+/** Whether the book can say `value` by `word`, one of those that say where a thing is. */
+export function fits(word: string, value: JsonValue | null): bool {
+  if (word === "at") {
+    const at = vector(value);
+    return at != null && Math.max(Math.abs(at.x), Math.abs(at.y), Math.abs(at.z)) <= FARTHEST;
+  }
+  if (word === "turn") {
+    return turnOf(value) != null;
+  }
+  if (word === "scale") {
+    const scale = number(value) ?? 0.0;
+    return scale >= 1.0 / FARTHEST && scale <= FARTHEST;
+  }
+  return word === "in" ? value?.asString() != null : value?.asBool() != null;
+}
+
+/** What a line says besides the words that all have, and without the values `but`, in whatever order it says it. */
+export function ownText(json: JsonValue, but: readonly string[] = []): string {
+  return json
+    .keys()
+    .filter((k) => !but.includes(k) && !WORDS.includes(k))
+    .map((k) => `${JSON.stringify(k)}:${valueOf(json, k)}`)
+    .toSorted()
+    .join();
+}
+
+/** A mistake in `line`. */
+export function wrongAt(line: Line, value: string, says: string): Wrong {
+  return new Wrong(line.file, line.line, line.id, value, says, line.by);
+}
+
 /** A number that is one: `1e999` is written like a number and has no end. */
-function number(value: JsonValue | null): f64 | null {
+export function number(value: JsonValue | null): f64 | null {
   const n = value?.asNumber() ?? null;
   return n != null && n - n === 0.0 ? n : null;
 }
@@ -101,6 +185,11 @@ function turnOf(value: JsonValue | null): Quat | null {
   const around = number(value);
   if (around != null) {
     return Quat.fromEuler(0.0, around * DEGREE, 0.0);
+  }
+  if (value != null && value.isArray() && value.len() === 4) {
+    const [x, y, z, w] = [0, 1, 2, 3].map((i): f64 => number(value.at(i as i64)) ?? NaN);
+    const long = Math.sqrt(x * x + y * y + z * z + w * w);
+    return long > 0.5 && long < 2.0 ? { x: x / long, y: y / long, z: z / long, w: w / long } : null;
   }
   const three = vector(value);
   return three == null

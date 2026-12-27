@@ -1,0 +1,73 @@
+// levels: a piece of a shipped level is read on another thread and leaves the game's own thread alone (aside.velt says how).
+
+import { utf8Encode } from "velt/encoding";
+import { workerCount } from "velt/task";
+import { expect, it } from "velt/test";
+import { pieceAside } from "../src/aside";
+import { Plot } from "../src/cell-work";
+import { Cell } from "../src/cells";
+import { many } from "../src/kind";
+import { LIMITS } from "../src/limits";
+import { Placed } from "../src/placed";
+import { readLevel } from "../src/plan";
+import { headFrom } from "../src/ship-form";
+
+/** As every game has some: a constant that Velt keeps behind its one lock, as an array of objects is. Its own thread reads it all the time. */
+const MINE: readonly { n: i64 }[] = [{ n: 1 }, { n: 2 }, { n: 3 }];
+
+it("the game's own thread goes on while a large piece is read", async () => {
+  if (workerCount() < 3) {
+    return; // There is no other thread for it.
+  }
+  // So many trees in one cell that it takes well longer than a tick of any clock, which is up to 16 ms.
+  const lines = Array.from(
+    { length: 40000 },
+    (
+      _,
+      i,
+    ) => `{ "id": "t${i}", "kind": "oak", "at": [${i % 1000}.25, 0, ${Math.trunc(i / 12)}.5], "seed": ${i} }`,
+  );
+  const text = utf8Encode(`{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`);
+  const kinds = [
+    many(
+      "oak",
+      { seed: 1 as i64, size: 1.0 },
+      { make: (_: i64, _all) => new Placed(), swap: (_: Placed, _g, _c, _n) => true },
+    ),
+  ];
+  const plan = await readLevel<i64>("one", { kinds, read: async (_, _most) => text });
+  const shipped = plan.ship(0, { cell: 4000.0 });
+  const head = headFrom(shipped.head, LIMITS);
+  const largest = head.cells.toSorted((a, b) => b.length - a.length)[0];
+  const { at, length, sum, grid, i, k, land, box } = largest;
+  const cell = new Cell(grid, i, k, land);
+  [cell.x0, cell.z0, cell.x1, cell.z1] = box;
+  const plot = new Plot(cell);
+  [plot.at, plot.length, plot.sum] = [at, length, sum];
+  const bytes = shipped.cells.slice(at, at + length);
+  const said: string[] = [];
+  // Three tries, as a busy machine may take a thread away for a while: one that has to wait does so in each.
+  for (let tries = 0; tries < 3; tries++) {
+    let over = false;
+    let [still, turns]: [f64, i64] = [0.0, 0];
+    const from = performance.now();
+    let last = from;
+    const done = pieceAside(bytes, plot, head, LIMITS).finally(() => {
+      over = true;
+    });
+    while (!over) {
+      await sleep(1);
+      turns += MINE[turns % 3].n;
+      const now = performance.now();
+      still = Math.max(still, now - last);
+      last = now;
+    }
+    const all = performance.now() - from;
+    expect((await done).rounds.length > 0).toBe(true);
+    if (still < all * 0.4) {
+      return;
+    }
+    said.push(`${still.toFixed(1)} of ${all.toFixed(1)} ms`);
+  }
+  expect(said.join(", ")).toBe("less than 0.4 of it");
+});

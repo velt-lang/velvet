@@ -246,6 +246,12 @@ static int32_t phase_of(NSEvent *e) {
   ev.b = action;
   ev.c = vui_mods(e.modifierFlags);
   ev.d = e.keyCode;
+  if (action) {
+    uint32_t prints[2];
+    vui_key_prints(e.keyCode, prints);
+    ev.x = prints[0];
+    ev.y = prints[1];
+  }
   vui_push(ev);
   vui_wake(NULL);
 }

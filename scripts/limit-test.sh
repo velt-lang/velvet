@@ -12,16 +12,42 @@ is() {
   VELVET_MEMORY=0.2 "$@" > "$work/out" 2>&1; local got=$?
   if [ $got = "$code" ] && { [ -z "$says" ] || grep -qE "$says" "$work/out"; }; then echo "ok   $name"; else echo "FAIL $name: exit $got, not $code"; cat "$work/out"; bad=1; fi
 }
-# Takes so many MB, a child of a child, and keeps them for some seconds.
-takes='sh -c "perl -e '\''\$x = q(x) x (shift() * 1048576); print qq(has them\n); sleep shift'\'' $0 $1; exit \$?"'
+# Takes so many MB, a child of a child, and keeps them for some seconds. (It writes to all of it again and again: what lies still a
+# Mac that is short of memory presses together, and `ps` counts it no more.)
+takes='sh -c "perl -e '\''\$x = q(x) x (shift() * 1048576); print qq(has them\n); \$n = length(\$x) / 4096; for (\$e = time + shift; time < \$e; select(undef, undef, undef, 0.1)) { substr(\$x, \$_ * 4096, 1) = q(y) for 0 .. \$n - 1 }'\'' $0 $1; exit \$?"'
 is "a program that takes too much is ended" 125 'too large: [23][0-9]+ MB \(.*perl' perl "$limit" 40 sh -c "$takes" 300 30
 is "one below the limit isn't" 0 'has them' perl "$limit" 40 sh -c "$takes" 50 4
+# The Mac's tests of velvet-files need more for a moment, and nobody else's.
+if [ "$(uname -s)" = Darwin ]; then
+  uses='perl -e '\''$x = q(x) x (2000 * 1048576); $n = length($x) / 4096; for ($e = time + shift; time < $e;) { substr($x, $_ * 4096, 8) = pack(q(d), rand) for 0 .. $n - 1 } print qq(has them\n)'\'' $0; exit $?'
+  is "velvet-files' tests may take 2 GB" 0 'has them' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 6 test -p velvet-files
+  is "another package's may not" 125 'too large' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 20 test -p velvet-file
+fi
 is "a command's exit code comes through" 7 '' perl "$limit" 40 sh -c 'exit 7'
 is "also to a caller that ignores its children's ends" 7 '' perl -e '$SIG{CHLD} = "IGNORE"; exec @ARGV' perl "$limit" 5 sh -c 'exit 7'
 is "a command hears that nobody reads it" 0 '^pipe: (DEFAULT)?$' perl "$limit" 9 perl -e 'print "pipe: ", $SIG{PIPE} // "", "\n"'
 # On Windows a child of a program that isn't Git Bash's own is the one that would stay.
 case "$(uname -s)" in
   MINGW*|MSYS*)
+    # What Windows keeps for the program itself: 1 and 0 is full speed, asked for; 0 and 0 is as Windows likes. (It asks until it is so.)
+    cat > "$work/speed.ps1" << 'END'
+param([string]$wanted, [double]$seconds)
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Speed {
+  [StructLayout(LayoutKind.Sequential)] public struct State { public uint Version, Control, Of; }
+  [DllImport("kernel32")] public static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32")] public static extern bool GetProcessInformation(IntPtr p, int what, ref State s, int size); }'
+$s = New-Object Speed+State; $s.Version = 1
+$end = (Get-Date).AddSeconds($seconds)
+do {
+  $known = [Speed]::GetProcessInformation([Speed]::GetCurrentProcess(), 4, [ref]$s, 12)
+  $is = "$known $($s.Control) $($s.Of)"
+} while ($is -ne $wanted -and (Get-Date) -lt $end -and $(Start-Sleep -Milliseconds 50; $true))
+"speed: $is"
+END
+    speed() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/speed.ps1")" "$@"; }
+    export -f speed; export work
+    is "what it starts runs at full speed" 0 '^speed: True 1 0' env VELVET_MEMORY=1 perl "$limit" 40 bash -c 'speed "True 1 0" 20'
+    is "but not with VELVET_FULL_SPEED=0" 0 '^speed: True 0 0' env VELVET_MEMORY=1 VELVET_FULL_SPEED=0 perl "$limit" 40 bash -c 'speed "True 1 0" 3'
     name=velvet-limit-$$.exe; cp /c/Windows/System32/PING.EXE "$work/$name"
     printf '"%s" -n 40 127.0.0.1\r\n' "$(cygpath -w "$work/$name")" > "$work/run.cmd"
     is "the time's end ends all" 124 'killed after 3s' perl "$limit" 3 cmd.exe /d /c "$(cygpath -w "$work/run.cmd")"

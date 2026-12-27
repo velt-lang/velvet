@@ -11,12 +11,21 @@ static int menus;
 vui_window *vui_keyed(void) { return keyed; }
 void vui_input_begin(void) { menus = 0; }
 
+static uint32_t prints[VUI_KEYS][2]; // of each key, as `vui_key_prints` said last
+void vui_key_prints(int32_t code, uint32_t alone, uint32_t shifted) {
+  if (code < 0 || code >= VUI_KEYS) return;
+  prints[code][0] = alone > 0x20 && alone != 0x7F ? alone : 0; // Enter types something, and prints nothing
+  prints[code][1] = shifted > 0x20 && shifted != 0x7F ? shifted : 0;
+}
+
 static void push_key(vui_window *w, int32_t code, int32_t action, int32_t mods) {
   vui_event e = vui_event_of(w, VUI_KEY);
   e.a = vui_key_of(code);
   e.b = action;
   e.c = mods;
   e.d = code;
+  e.x = prints[code][0];
+  e.y = prints[code][1];
   vui_push(e);
 }
 static void button_up(vui_window *w, int32_t button) {

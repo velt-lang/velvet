@@ -1,7 +1,19 @@
 // heapcount (internal): worlds of physics, and what 1,000 warm steps of each take. Also run by bench/steps.
 
-import { allocations } from "./lib";
-import { Body, Character, Joint, Quat, Shape, vec3, Vec3, Vehicle, World } from "velvet-physics";
+import { workerCount } from "velt/task";
+import { allocations, blocks, bytes } from "./lib";
+import {
+  Body,
+  Character,
+  ColliderOptions,
+  Joint,
+  Quat,
+  Shape,
+  vec3,
+  Vec3,
+  Vehicle,
+  World,
+} from "velvet-physics";
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -73,6 +85,60 @@ export function heap(): i64 {
   return taken(() => w.step(DT));
 }
 
+/** A wide plate that never sleeps, on uneven ground of many triangles. */
+export function wide(): i64 {
+  const w = new World();
+  const positions: f32[] = [];
+  const indices: u32[] = [];
+  for (let i = 0; i < 289; i++) {
+    const [x, z] = [i % 17, Math.floor(i / 17.0)];
+    positions.push((x * 0.5 - 4.0) as f32, (spread(i).y * 0.03) as f32, (z * 0.5 - 4.0) as f32);
+    if (x < 16 && z < 16) {
+      for (const k of [i, i + 17, i + 18, i, i + 18, i + 1]) {
+        indices.push(k as u32);
+      }
+    }
+  }
+  w.add({ type: "fixed", shape: Shape.mesh(positions, indices) });
+  const shape = Shape.box(6.0, 0.2, 6.0);
+  const b = w.add({ shape, position: vec3(0.0, 0.2, 0.0), canSleep: false });
+  let i = 0;
+  const count = taken(() => {
+    i += 1;
+    if (i % 200 === 0) {
+      w.setVelocity(b, vec3(0.0, 1.0, 0.0));
+    }
+    w.step(DT);
+  });
+  if (w.contacts.active.length !== 1) {
+    throw new Error("what is to be counted doesn't happen");
+  }
+  return count;
+}
+
+/** Beams and plates that are thrown at the ground again and again, with their ends first and whirling. */
+export function thrown(): i64 {
+  const w = new World();
+  w.add({ type: "fixed", shape: Shape.box(200.0, 2.0, 200.0), position: vec3(0.0, -1.0, 0.0) });
+  const shapes = [Shape.box(0.12, 2.4, 0.12), Shape.capsule(0.1, 2.0), Shape.box(1.0, 1.0, 0.05)];
+  const all: Body[] = [];
+  for (let i = 0; i < 12; i++) {
+    all.push(w.add({ shape: shapes[i % 3], position: vec3(i * 4.0, 3.0, 0.0), canSleep: false }));
+  }
+  let i = 0;
+  return taken(() => {
+    if (i % 60 === 0) {
+      for (let k = 0; k < 12; k++) {
+        w.setPlace(all[k], vec3(k * 4.0, 3.0, 0.0), Quat.fromAxisAngle(spread(k + i), 0.3));
+        w.setVelocity(all[k], vec3(0.0, -60.0, 0.0));
+        w.setAngularVelocity(all[k], spread(k) * (i % 120 === 0 ? 0.0 : 30.0));
+      }
+    }
+    i += 1;
+    w.step(DT);
+  });
+}
+
 /** Balls that fly about in a room: pairs come and go all the time. */
 export function flying(): i64 {
   const w = new World({ gravity: vec3(0.0, 0.0, 0.0) });
@@ -93,6 +159,74 @@ export function flying(): i64 {
   }
   thin(w, all);
   return taken(() => w.step(DT));
+}
+
+/** Many heaps, whose steps threads share, with something moved by hand that stirs them, so that groups come together and part. */
+function heaps(): World {
+  const w = new World();
+  w.add({ type: "fixed", shape: Shape.box(200.0, 2.0, 200.0), position: vec3(0.0, -1.0, 0.0) });
+  const bar = Shape.box(40.0, 0.2, 0.2);
+  const angularVelocity = vec3(0.0, 1.0, 0.0);
+  w.add({ type: "kinematic", shape: bar, position: vec3(0.0, 0.5, 0.0), angularVelocity });
+  const shape = Shape.box(0.5, 0.5, 0.5);
+  for (let i = 0; i < 480; i++) {
+    const heap = i % 48;
+    const s = spread(i) * 0.4;
+    const [x, z] = [(heap % 7) * 3.0 - 9.0, Math.floor(heap / 7.0) * 3.0 - 9.0];
+    const position = vec3(x + s.x, 0.4 + Math.floor(i / 48.0) * 0.6, z + s.z);
+    w.add({ shape, position, canSleep: false });
+  }
+  return w;
+}
+
+/** What steps take that threads share; -1 when they shared none. */
+export function shared(): i64 {
+  const w = heaps();
+  let lanes: i64 = 0;
+  const n = taken(() => {
+    w.step(DT);
+    lanes += w.lanes;
+  });
+  return lanes > 0 || workerCount() < 3 ? n : -1;
+}
+
+/** So many blocks may be there more: what timers and the like keep. One helper that never ends has more. */
+export const SPARE: i64 = 4;
+
+/** Waits until no more than `most` blocks are there, for 10 s at most, and says how many are. */
+async function settled(most: i64): Promise<i64> {
+  const end = performance.now() + 10000.0;
+  while (blocks() > most && performance.now() < end) {
+    await new Promise<void>((done) => {
+      setTimeout(() => done(), 1);
+    });
+  }
+  return blocks();
+}
+
+/**
+ * How many blocks are there once worlds whose steps were shared have come and gone, more than after the first few of them; -1 when one of
+ * them shared none.
+ */
+export async function gone(): Promise<i64> {
+  let all = true;
+  const come = (count: i64): void => {
+    for (let i: i64 = 0; i < count; i++) {
+      const w = heaps();
+      // (They fall first: only what lies on something is worth it.)
+      for (let k = 0; k < 200 && w.lanes === 0; k++) {
+        w.step(DT);
+      }
+      all = all && (w.lanes > 0 || workerCount() < 3);
+    }
+  };
+  // (Their helpers wake once more, to end.)
+  const none = blocks();
+  come(3);
+  const few = await settled(none + SPARE);
+  come(12);
+  const left = (await settled(few + SPARE)) - few;
+  return all ? left : -1;
 }
 
 /** Boxes that lie down, sleep and are thrown up again, over and over. */
@@ -119,6 +253,64 @@ export function sleeping(): i64 {
     throw new Error("what is to be counted doesn't happen");
   }
   return count;
+}
+
+/** How many bytes a mesh keeps for each of its 33,800 triangles. */
+export function meshed(): f64 {
+  const side: i64 = 130;
+  const [positions, indices]: [f32[], u32[]] = [[], []];
+  for (let k: i64 = 0; k < (side + 1) * (side + 1); k++) {
+    positions.push(
+      (k % (side + 1)) as f32,
+      (k * 7919 % 101) as f32 * 0.01,
+      (k / (side + 1)) as f32,
+    );
+  }
+  for (let k: i64 = 0; k < side * side; k++) {
+    const p = k / side * (side + 1) + k % side;
+    const q = p + side + 1;
+    indices.push(p as u32, q as u32, (p + 1) as u32, (p + 1) as u32, q as u32, (q + 1) as u32);
+  }
+  const before = bytes();
+  const shape = Shape.mesh(positions, indices);
+  const kept = bytes() - before;
+  return shape.outer === 0.0 ? (kept as f64) / ((side * side * 2) as f64) : -1.0;
+}
+
+/**
+ * How many blocks of memory 1,000 bodies and a step take more than each of the bodies alone would: what the tables of a world take to
+ * grow. `each`: so many colliders has one. One without any is there before.
+ */
+export function growing(reserved: bool, each: i64): i64 {
+  const [w, shape] = [new World(), Shape.sphere(0.4)];
+  w.add({ type: "fixed" });
+  if (reserved) {
+    w.reserve(1002, 500, 1001 * each);
+  }
+  const colliders: ColliderOptions[] = [];
+  for (let i: i64 = 0; i < each; i++) {
+    colliders.push({ shape, position: vec3(0.0, (i as f64) * 2.0, 0.0) });
+  }
+  const add = (i: i64): i64 => {
+    const before = allocations();
+    w.add({
+      type: i % 2 === 0 ? "fixed" : "dynamic",
+      colliders,
+      position: vec3((i as f64) * 1.0, 0.0, 0.0),
+      asleep: true,
+    });
+    return allocations() - before;
+  };
+  const _ = add(0);
+  let [all, least]: [i64, i64] = [0, 1000];
+  for (let i: i64 = 1; i <= 1000; i++) {
+    const n = add(i);
+    all += n;
+    least = n < least ? n : least;
+  }
+  const before = allocations();
+  w.step(DT);
+  return all - least * 1000 + allocations() - before;
 }
 
 /** A car, one who walks, a chain, and a ray at every step. */
@@ -162,10 +354,10 @@ export function driving(): i64 {
 
 /**
  * Limbs of six parts that wave: each joint has limits and a drive, and gets a new target in every step. `exact`: those of
- * a limb are solved at once.
+ * a limb are solved at once. `threads`: so many share a step.
  */
-export function driven(exact: bool = false): i64 {
-  const w = new World();
+export function driven(exact: bool = false, threads: i64 = 1): i64 {
+  const w = new World({ threads });
   const limb = Shape.capsule(0.05, 0.2);
   const [balls, hinges]: [Joint[], Joint[]] = [[], []];
   const up = vec3(0.0, 1.0, 0.0);
@@ -211,7 +403,7 @@ export function driven(exact: bool = false): i64 {
 
 /** Rings of eight parts that turn and bend, all solved at once, with two joints more than a tree has. */
 export function ringing(): i64 {
-  const w = new World({ gravity: vec3(0.0, 0.0, 0.0) });
+  const w = new World({ gravity: vec3(0.0, 0.0, 0.0), threads: 1 });
   const all: Body[] = [];
   const joints: Joint[] = [];
   const axis = vec3(0.0, 0.0, 1.0);

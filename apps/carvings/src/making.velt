@@ -1,0 +1,154 @@
+// carvings (internal): the stones' files. They are made once, at the first start, by a program of its own beside this one: so no picture
+// waits for it, and its memory is given back at its end.
+
+import { ChildProcess, spawn } from "velt/process/child";
+import {
+  existsSync,
+  mkdirSync,
+  readDirSync,
+  removeSync,
+  renameSync,
+  statSync,
+  writeFile,
+} from "velt/fs";
+import { cpus, tmpdir } from "velt/os";
+import { fineToPages, prepare } from "velvet-fine";
+import { carved, STONES } from "./stones";
+
+/** Another number for other stones: old files are left where they are then. */
+const EDITION = 1;
+/** Triangles of each. */
+export const TRIANGLES = 1.0e6;
+/** Milliseconds after which nobody writes a file any more. */
+const HALF = 60000.0;
+/** The word before a folder that has this program make the files in it, and nothing else. */
+export const MAKE = "make";
+
+/** Where the files are if one doesn't say it. */
+export function usualFolder(): string {
+  return `${tmpdir()}/velvet-carvings-${EDITION}`;
+}
+
+export function fileOf(stone: i64): string {
+  return `${STONES[stone].name}.fine`;
+}
+
+/**
+ * Makes what isn't there yet, one after the other. Says each that is there on a line of its own: its number. `half`: milliseconds after
+ * which a file that is half done is taken away.
+ */
+export async function makeAll(
+  folder: string,
+  triangles: f64 = TRIANGLES,
+  half: f64 = HALF,
+): Promise<void> {
+  mkdirSync(folder, { recursive: true });
+  tidy(folder, half);
+  for (const [i, stone] of STONES.entries()) {
+    const path = `${folder}/${fileOf(i as i64)}`;
+    if (!existsSync(path)) {
+      const bytes = fineToPages(await prepare(carved(stone, triangles)));
+      // (Whoever sees it sees all of it.)
+      const part = `${path}.${process.pid}`;
+      await writeFile(part, bytes);
+      renameSync(part, path);
+    }
+    console.log(`${i}`);
+  }
+}
+
+/** Takes away what a making left half done that was stopped: "rope.fine.123". One that is just being written is newer. */
+function tidy(folder: string, half: f64): void {
+  const names = STONES.map((_, i) => fileOf(i as i64));
+  for (const name of readDirSync(folder)) {
+    const end = name.lastIndexOf(".");
+    const [file, number] = [name.slice(0, end), name.slice(end + 1)];
+    const path = `${folder}/${name}`;
+    if (
+      names.includes(file) && /^[0-9]+$/.test(number) && Date.now() - statSync(path).mtimeMs >= half
+    ) {
+      removeSync(path);
+    }
+  }
+}
+
+/** What is there of the stones, and what is being made. */
+export class Making {
+  readonly folder: string;
+  /** Those that are there, in the order in which they came. */
+  readonly ready: i64[] = [];
+  /** Why no more come; null: all is well. */
+  failed: string | null = null;
+  /** The program that makes them, while it does. */
+  #child: ChildProcess | null = null;
+  #stopped: bool = false;
+
+  constructor(folder: string) {
+    this.folder = folder;
+    for (let i: i64 = 0; i < (STONES.length as i64); i++) {
+      if (existsSync(`${folder}/${fileOf(i)}`)) {
+        this.ready.push(i);
+      }
+    }
+  }
+
+  /** The one that is being made; -1: none. */
+  get now(): i64 {
+    if (this.#child === null) {
+      return -1;
+    }
+    return STONES.findIndex((_, i) => !this.ready.includes(i as i64)) as i64;
+  }
+
+  /** Bytes of the files that are there. */
+  get bytes(): i64 {
+    let sum: i64 = 0;
+    for (const i of this.ready) {
+      sum += statSync(`${this.folder}/${fileOf(i)}`).size as i64;
+    }
+    return sum;
+  }
+
+  /** Has those made that aren't there; `came` hears of each. */
+  async start(came: (stone: i64) => void): Promise<void> {
+    if (this.ready.length === STONES.length) {
+      return;
+    }
+    // One core is for the pictures.
+    const threads = Math.max(cpus().length - 1.0, 1.0);
+    const child = spawn(process.argv[0], [MAKE, this.folder], {
+      stdin: "ignore",
+      stdout: "pipe",
+      env: new Map<string, string>([["VELT_THREADS", `${threads}`]]),
+    });
+    this.#child = child;
+    let rest = "";
+    for (;;) {
+      const some = await child.readStdout();
+      if (some === "") {
+        break;
+      }
+      const lines = (rest + some).split("\n");
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        const i = parseInt(line) as i64;
+        if (!this.#stopped && !this.ready.includes(i)) {
+          this.ready.push(i);
+          came(i);
+        }
+      }
+    }
+    const code = await child.wait();
+    child.close();
+    this.#child = null;
+    if (!this.#stopped && code !== 0) {
+      this.failed = `The program that makes the stones ended with ${code}`;
+    }
+  }
+
+  /** Ends the making: what is half done is made again next time. */
+  stop(): void {
+    this.#stopped = true;
+    this.#child?.kill();
+  }
+}

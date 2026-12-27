@@ -1,0 +1,212 @@
+// scene3d (internal): ripples that a flow carries along: the image of their slopes, and the functions of numbers that lay two
+// layers of it over each other so that nothing jumps, stretches or pulses. (Reading the image is in WGSL: it takes a gradient.)
+
+import { vec2f, Vec2f } from "velt/gpu";
+
+/** Pixels along a side of the image, a power of 2: it repeats. */
+export const SLOPES: i64 = 512;
+/** Red and green go from minus to plus so many times the usual slope, blue from 0 to the square of that. */
+export const STEEPEST: f64 = 4.0;
+
+const WAVES: i64 = 48;
+/** The longest and the shortest go so many times into the image. */
+const [WIDEST, FINEST]: [f64, f64] = [3.0, 40.0];
+
+/** A round of a layer that `seconds` takes, at a time: which it is, and how far on, 0 to 1. */
+export struct Round {
+  readonly number: f32;
+  readonly part: f32;
+}
+
+/**
+ * Which round a time is in. On the processor, in whole precision: a time in an `f32` goes in steps after some hours. The number
+ * begins again after 4096, as it only says where in the image a layer lies.
+ */
+export function roundAt(time: f64, seconds: f64): Round {
+  const rounds = time / seconds;
+  const whole = Math.floor(rounds);
+  return {
+    number: (whole - Math.floor(whole / 4096.0) * 4096.0) as f32,
+    part: (rounds - whole) as f32,
+  };
+}
+
+/**
+ * How long a round takes, in seconds, for water that is `fastest` and ripples `size` metres wide: nothing is carried farther than
+ * a third of that, or it would be pulled out of shape. (Half of it to each side of where it belongs.)
+ */
+export function secondsOf(fastest: f64, size: f64): f64 {
+  return Math.min(Math.max(size / 3.0 / Math.max(fastest, 1e-3), 0.25), 8.0);
+}
+
+/**
+ * How far on layer `which` (0 or 1) is, in rounds: half a round apart. `shift` differs from place to place, 0 to 1, so that not
+ * all water begins its round at once. The whole of it is the layer's round, the rest how far on that is.
+ */
+export function phaseOf(part: f32, shift: f32, which: f32): f32 {
+  return part + shift + which * 0.5;
+}
+
+/** How much a layer counts, 0 to 1: nothing when its round ends, where it jumps to another place of the image. */
+export function weightOf(phase: f32): f32 {
+  return 1.0 - Math.abs(1.0 - 2.0 * (phase - Math.floor(phase)));
+}
+
+/** What the sum of both is to be multiplied with: two layers together are weaker than one, by how alike their weights are. */
+export function evened(a: f32, b: f32): f32 {
+  return 1.0 / Math.sqrt(a * a + b * b);
+}
+
+/** How far a layer was carried from where it belongs, in metres. */
+export function carried(flow: Vec2f, seconds: f32, phase: f32): Vec2f {
+  return flow * (seconds * (phase - Math.floor(phase) - 0.5));
+}
+
+/** Where in the image layer `which` begins in its round `number`, 0 to 1 both ways: elsewhere each time. */
+export function begunIn(number: f32, which: f32): Vec2f {
+  // (A place may be a round or two ahead of the count, which begins again.)
+  let n = ((number as u32) & 4095) * 2 + (which as u32);
+  n = (n ^ 0x2c1b3c6d) * 0x297a2d39;
+  n = (n ^ (n >> 15)) * 0x45d9f3b;
+  n = n ^ (n >> 16);
+  return vec2f((n & 0xffff) as f32, (n >> 16) as f32) / 65536.0;
+}
+
+/**
+ * The roughness of water whose ripples are too small for a pixel. `lost`: the mean of the slopes' squares there less the square
+ * of their mean, which is what the smaller sizes of the image have lost.
+ */
+export function roughened(roughness: f32, lost: f32): f32 {
+  // (A surface's alpha is its roughness squared, and alpha's square is twice the spread of its slopes.)
+  const alpha = roughness * roughness;
+  const wide = alpha * alpha + Math.max(lost, 0.0) * 2.0;
+  return Math.min(Math.sqrt(Math.sqrt(wide)), 1.0);
+}
+
+/** A whole turn's sine in `SLOPES` steps, of + and * alone: each system gets the same. */
+function sines(): f64[] {
+  // One step of the circle, by its series; then step after step, begun anew each quarter.
+  const a = 6.283185307179586 / (SLOPES as f64);
+  const [s, c] = [
+    a - a * a * a / 6.0 + a * a * a * a * a / 120.0,
+    1.0 - a * a / 2.0 + a * a * a * a / 24.0 - a * a * a * a * a * a / 720.0,
+  ];
+  const all: f64[] = [];
+  let [x, y] = [1.0, 0.0];
+  for (let i: i64 = 0; i < SLOPES; i++) {
+    all.push(y);
+    [x, y] = [x * c - y * s, x * s + y * c];
+  }
+  return all;
+}
+
+/** The next of a row of numbers from 0 up to 1. */
+class Chance {
+  #state: u32 = 0x9e3779b9;
+
+  next(): f64 {
+    let n = this.#state;
+    n = n ^ (n << 13);
+    n = n ^ (n >> 17);
+    n = n ^ (n << 5);
+    this.#state = n;
+    return (n as f64) / 4294967296.0;
+  }
+}
+
+/** One size of the image: four numbers a pixel, in rows. */
+export type Slopes = { readonly side: i64; readonly pixels: u8[] };
+
+/**
+ * The image in all its sizes, the largest first. Of each pixel: the slope both ways, the sum of the squares, and how much there is
+ * of a pattern for foam. Slopes and not directions, as those can be added and averaged; the usual one is 1.
+ */
+export function slopes(): Slopes[] {
+  const table = sines();
+  const chance = new Chance();
+  const n = SLOPES * SLOPES;
+  const [x, z, foam] = [
+    new Array<f64>(n).fill(0.0),
+    new Array<f64>(n).fill(0.0),
+    new Array<f64>(n).fill(0.0),
+  ];
+  let w: i64 = 0;
+  while (w < WAVES) {
+    // Whole numbers of waves in the image, so that it repeats.
+    const kx = Math.floor((chance.next() * 2.0 - 1.0) * FINEST + 0.5);
+    const kz = Math.floor((chance.next() * 2.0 - 1.0) * FINEST + 0.5);
+    const from = Math.floor(chance.next() * (SLOPES as f64)) as i64;
+    const k = Math.sqrt(kx * kx + kz * kz);
+    if (k < WIDEST || k > FINEST) {
+      continue;
+    }
+    // Wide waves are higher; the slope of each falls slowly.
+    const much = 1.0 / Math.sqrt(k);
+    const [toX, toZ] = [kx / k * much, kz / k * much];
+    const [i64x, i64z] = [kx as i64, kz as i64];
+    // (`& SLOPES - 1` is right for numbers below 0 too.)
+    for (let row: i64 = 0; row < SLOPES; row++) {
+      let at = from + i64z * row;
+      for (let i = row * SLOPES; i < (row + 1) * SLOPES; i++) {
+        const v = table[at & (SLOPES - 1)];
+        x[i] += toX * v;
+        z[i] += toZ * v;
+        foam[i] += w % 2 === 0 ? v : 0.0;
+        at += i64x;
+      }
+    }
+    w += 1;
+  }
+  let sum = 0.0;
+  for (let i: i64 = 0; i < n; i++) {
+    sum += x[i] * x[i] + z[i] * z[i];
+  }
+  const usual = 1.0 / Math.sqrt(sum / (n as f64));
+  const square: f64[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    x[i] *= usual;
+    z[i] *= usual;
+    square.push(x[i] * x[i] + z[i] * z[i]);
+    // Thin bright lines where the waves cross 0: the edges of bubbles.
+    const line = Math.abs(foam[i]) / 3.0;
+    foam[i] = line < 1.0 ? (1.0 - line) * (1.0 - line) : 0.0;
+  }
+  return sizes([x, z, square, foam]);
+}
+
+/** Bytes of these, and of each half as large as the one before, down to one pixel. */
+function sizes(from: f64[][]): Slopes[] {
+  const all: Slopes[] = [];
+  let now = from;
+  let side = SLOPES;
+  while (true) {
+    const pixels: u8[] = [];
+    for (let i: i64 = 0; i < side * side; i++) {
+      pixels.push(
+        byteOf(now[0][i] / STEEPEST * 0.5 + 0.5),
+        byteOf(now[1][i] / STEEPEST * 0.5 + 0.5),
+        byteOf(now[2][i] / (STEEPEST * STEEPEST)),
+        byteOf(now[3][i]),
+      );
+    }
+    all.push({ side, pixels });
+    if (side === 1) {
+      return all;
+    }
+    const half = side / 2;
+    const larger = side;
+    now = now.map((p) => {
+      const less: f64[] = [];
+      for (let i: i64 = 0; i < half * half; i++) {
+        const k = (i / half) * 2 * larger + (i % half) * 2;
+        less.push((p[k] + p[k + 1] + p[k + larger] + p[k + larger + 1]) * 0.25);
+      }
+      return less;
+    });
+    side = half;
+  }
+}
+
+function byteOf(part: f64): u8 {
+  return Math.floor(Math.min(Math.max(part, 0.0), 1.0) * 255.0 + 0.5) as u8;
+}

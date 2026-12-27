@@ -1,0 +1,157 @@
+// levels (internal): `Watch`, which reads files again when somebody saves them, on another thread.
+
+import { readFileBytesSync, statSync } from "velt/fs";
+import { lastThread } from "velvet-threads";
+import { decoded } from "./decode";
+import { said } from "./wrong";
+
+/** How often the files are asked, in milliseconds. */
+const EVERY: i64 = 50;
+
+/** A file as it is now; `fault` says why it can't be read, or is "". */
+export type Saved = { readonly file: string; readonly text: string; readonly fault: string };
+
+/** What both threads see. */
+class Desk {
+  files: string[] = [];
+  saved: Saved[] = [];
+  over: bool = false;
+}
+
+/** Tells of files that were saved. Whoever asks never waits for a disk. */
+export class Watch {
+  readonly #desk: shared<Mutex<Desk>> = shared(new Mutex<Desk>(new Desk()));
+  readonly #most: i64;
+  #begun: bool = false;
+
+  /** A file of more than `most` bytes isn't read. */
+  constructor(most: i64) {
+    this.#most = most;
+  }
+
+  /** The files to look at from now on. One that is new here is told at once, as it is. */
+  look(files: readonly string[]): void {
+    this.#desk.with((d) => {
+      d.files = files.slice();
+    });
+    if (!this.#begun) {
+      this.#begun = true;
+      spawn(watching(this.#desk.clone(), this.#most), { worker: lastThread() });
+    }
+  }
+
+  /** What was saved since the last time, each file once and as it is by now. */
+  take(): Saved[] {
+    return this.#desk.with((d) => {
+      const saved = d.saved;
+      d.saved = [];
+      return saved;
+    });
+  }
+
+  close(): void {
+    this.#desk.with((d) => {
+      d.over = true;
+    });
+  }
+}
+
+async function watching(desk: shared<Mutex<Desk>>, most: i64): Promise<void> {
+  const seen = new Seen();
+  while (true) {
+    const files = desk.with((d): string[] | null => (d.over ? null : d.files.slice()));
+    if (files == null) {
+      return;
+    }
+    seen.only(files);
+    for (const file of files) {
+      if (seen.wants(file, stampOf(file))) {
+        const saved = readNow(file, most);
+        if (seen.tells(file, saved.fault)) {
+          desk.with((d) => {
+            d.saved = d.saved.filter((s) => s.file !== file);
+            d.saved.push(saved);
+          });
+        }
+      }
+    }
+    await quietly(EVERY);
+  }
+}
+
+/** Another text for a file that was written since; "" for none. */
+function stampOf(file: string): string {
+  try {
+    const stats = statSync(file);
+    return `${stats.mtimeMs} ${stats.size}`;
+  } catch (_) {
+    return "";
+  }
+}
+
+function readNow(file: string, most: i64): Saved {
+  try {
+    const bytes = readFileBytesSync(file);
+    if (bytes.length > most) {
+      return {
+        file,
+        text: "",
+        fault: `it has ${bytes.length} bytes, and a level may have ${most}`,
+      };
+    }
+    return { file, text: decoded(bytes), fault: "" };
+  } catch (e) {
+    return { file, text: "", fault: said(e) };
+  }
+}
+
+/** Waits so many milliseconds, but keeps no program from ending. */
+function quietly(ms: i64): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(async () => resolve(), ms).unref();
+  });
+}
+
+/** After how many rounds a file that couldn't be read is tried again, though nobody wrote it: another program may have held it. */
+const AGAIN: i64 = 10;
+
+/** Which files have to be read, and what of it is new. */
+export class Seen {
+  /** By file, what it was when it was read: its time and its size. */
+  readonly #stamps: Map<string, string> = new Map();
+  /** By file, why it couldn't be read, and how many rounds it rests. */
+  readonly #faults: Map<string, { readonly fault: string; rest: i64 }> = new Map();
+
+  /** Forgets all files but these. */
+  only(files: readonly string[]): void {
+    for (const file of [...this.#stamps.keys()]) {
+      if (!files.includes(file)) {
+        const _ = this.#stamps.delete(file);
+        const _ = this.#faults.delete(file);
+      }
+    }
+  }
+
+  /** Whether `file`, which has the `stamp` now, is to be read. */
+  wants(file: string, stamp: string): bool {
+    const other = this.#stamps.get(file) !== stamp;
+    this.#stamps.set(file, stamp);
+    const failed = this.#faults.get(file);
+    if (failed == null || other) {
+      return other;
+    }
+    failed.rest--;
+    return failed.rest <= 0;
+  }
+
+  /** It was read, or couldn't be: `fault` says why, or is "". False when that was told already. */
+  tells(file: string, fault: string): bool {
+    const before = this.#faults.get(file)?.fault ?? "";
+    if (fault === "") {
+      const _ = this.#faults.delete(file);
+      return true;
+    }
+    this.#faults.set(file, { fault, rest: AGAIN });
+    return fault !== before;
+  }
+}

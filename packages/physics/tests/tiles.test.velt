@@ -1,0 +1,139 @@
+// physics (tests): ground of several tiles side by side is like ground of one.
+
+import { Body, Shape, vec3, Vec3, World } from "../src/lib";
+import { Random } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const DT: f64 = 1.0 / 60.0;
+/** How long the ground is, with its lowest corner at the origin, a point for each metre. */
+const SIZE: i64 = 64;
+
+type Ground = (x: f64, z: f64) => f64;
+
+const hills: Ground = (x, z) => Math.sin(x * 0.05) * 2.0 + Math.sin(z * 0.07);
+
+/** The tile whose lowest corner is at `x` and `z`. */
+function tile(ground: Ground, x: i64, z: i64, size: i64, beyond: bool): Shape {
+  const heights: f32[] = [];
+  const more: i64 = beyond ? 1 : 0;
+  for (let j = -more; j <= size + more; j++) {
+    for (let i = -more; i <= size + more; i++) {
+      heights.push(ground((x + i) as f64, (z + j) as f64) as f32);
+    }
+  }
+  const [width, columns] = [size as f64, size + 1];
+  return Shape.heightField({ columns, rows: columns, heights, width, depth: width, beyond });
+}
+
+/** The ground in tiles of `size`. */
+function lay(w: World, ground: Ground, size: i64, beyond: bool): void {
+  const half = (size as f64) * 0.5;
+  for (let z: i64 = 0; z < SIZE; z += size) {
+    for (let x: i64 = 0; x < SIZE; x += size) {
+      const position = vec3((x as f64) + half, 0.0, (z as f64) + half);
+      w.add({ type: "fixed", shape: tile(ground, x, z, size, beyond), position });
+    }
+  }
+}
+
+/** Where something gets to in 4 s that is thrown along the ground at `at`. */
+function path(size: i64, beyond: bool, ball: bool, at: Vec3, velocity: Vec3): Vec3[] {
+  const w = new World();
+  lay(w, hills, size, beyond);
+  const position = vec3(at.x, hills(at.x, at.z) + 1.0, at.z);
+  const b: Body =
+    ball
+      ? w.add({ shape: Shape.sphere(0.4), friction: 0.8, position, velocity })
+      : w.add({
+        shape: Shape.capsule(0.3, 1.0),
+        friction: 0.0,
+        position,
+        velocity,
+        lockRotation: true,
+      });
+  const out: Vec3[] = [];
+  for (let i = 0; i < 240; i++) {
+    w.step(DT);
+    out.push(w.position(b));
+  }
+  return out;
+}
+
+/** How far apart two get at most. */
+function apart(a: readonly Vec3[], b: readonly Vec3[]): f64 {
+  return a.reduce((most, p, i) => Math.max(most, p.distanceTo(b[i])), 0.0);
+}
+
+const edgesOf = (s: Shape, t: i64): i32 => s.surface?.triangle(t as i32).edges ?? -1;
+
+describe("tiles of ground that know how it goes on beyond their rim", () => {
+  for (const [name, at, velocity] of [
+    ["over three seams", vec3(4.0, 0.0, 30.3), vec3(12.0, 0.0, 0.0)],
+    ["the other way", vec3(30.3, 0.0, 4.0), vec3(0.0, 0.0, 12.0)],
+    ["across the corners where four meet", vec3(4.0, 0.0, 4.0), vec3(9.0, 0.0, 9.0)],
+  ] as [string, Vec3, Vec3][]) {
+    it(`don't catch what goes ${name}`, () => {
+      for (const ball of [true, false]) {
+        const one = path(SIZE, false, ball, at, velocity);
+        // (So far that it did come over them.)
+        expect(one[239].distanceTo(one[0]) > 20.0).toBe(true);
+        expect(apart(one, path(16, true, ball, at, velocity)) < 0.02).toBe(true);
+      }
+    });
+  }
+
+  it("have the edges of one large tile, on rough ground too", () => {
+    const r = new Random(8);
+    const rough: f64[] = Array.from({ length: 67 * 67 }, () => r.number(0.0, 0.6));
+    const ground: Ground = (x, z) => rough[((z as i64) + 1) * 67 + (x as i64) + 1];
+    const one = tile(ground, 0, 0, SIZE, true);
+    let [other, real]: [i64, i64] = [0, 0];
+    for (let z: i64 = 0; z < SIZE; z += 16) {
+      for (let x: i64 = 0; x < SIZE; x += 16) {
+        const own = tile(ground, x, z, 16, true);
+        for (let t: i64 = 0; t < 16 * 16 * 2; t++) {
+          const [i, j] = [x + t / 2 % 16, z + t / 32];
+          const edges = edgesOf(own, t);
+          other += edges === edgesOf(one, (j * SIZE + i) * 2 + t % 2) ? 0 : 1;
+          real += edges !== 0 ? 1 : 0;
+        }
+      }
+    }
+    expect(other).toBe(0);
+    expect(real > 1000 && real < SIZE * SIZE * 2).toBe(true);
+  });
+
+  it("keep the edge where it drops or ends", () => {
+    /** How many edges of a level tile of 2 by 2 cells are real, when beyond it the ground is at `y`. */
+    const real = (y: f64): i64 => {
+      const s = tile((x, z) => x < 0.0 || z < 0.0 || x > 2.0 || z > 2.0 ? y : 0.0, 0, 0, 2, true);
+      let n: i64 = 0;
+      for (let t: i64 = 0; t < 8; t++) {
+        const e = edgesOf(s, t);
+        n += ((e & 1) + ((e >> 1) & 1) + ((e >> 2) & 1)) as i64;
+      }
+      return n;
+    };
+    expect(real(0.0)).toBe(0);
+    expect(real(5.0)).toBe(0);
+    expect(real(-5.0)).toBe(8);
+    expect(real(NaN)).toBe(8);
+  });
+
+  it("are refused without the points beyond, or with one of their own that is no number", () => {
+    const flat: f32[] = new Array<f32>(4).fill(0.0);
+    const field = (heights: f32[]) => () => Shape.heightField({
+      columns: 2,
+      rows: 2,
+      heights,
+      width: 1.0,
+      depth: 1.0,
+      beyond: true,
+    });
+    expect(field(flat)).toThrow();
+    const all: f32[] = new Array<f32>(16).fill(0.0);
+    expect(field(all)).not.toThrow();
+    all[5] = NaN as f32;
+    expect(field(all)).toThrow();
+  });
+});

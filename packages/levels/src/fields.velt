@@ -1,0 +1,223 @@
+// levels (internal): `Fields`, the lines of a level that sow, each with what comes of its rule before the ground is asked.
+
+import { Limits } from "./limits";
+import { Line, ownText, SOW, wrongAt } from "./line";
+import { Maps, ruleOf } from "./rule-text";
+import { kept, Scattered, Thrown, thrown } from "./sow";
+import { SowRule } from "./sow-rule";
+import { Outline } from "./outline";
+import { costOf } from "./pattern";
+import { said, short, Wrong } from "./wrong";
+
+/** What of a kind counts for whoever sows it. */
+export type Sowable = {
+  /** Its things are made together: only such a kind can be sown. */
+  readonly together: bool;
+  /** What one needs that has all the kind's defaults. */
+  readonly needs: () => readonly string[];
+};
+
+type Told = { readonly value: string; readonly says: string };
+
+class Field {
+  line: Line;
+  /** All that the rule comes from. */
+  readonly text: string;
+  readonly rule: SowRule | null;
+  readonly told: readonly Told[];
+  /** How many places are thrown for it at most. */
+  readonly cost: i64;
+  /** All but the clearings and the picture, and what of the line's text that comes from: while one drags or paints it stays. */
+  thrown: Thrown | null = null;
+  readonly thrownBy: string;
+  /** Null: nothing is sown. */
+  scattered: Scattered | null = null;
+  /** What is wrong with it beside the other lines, or with how it came out. */
+  after: Told | null = null;
+
+  constructor(line: Line, text: string, rule: SowRule | null, told: readonly Told[]) {
+    this.line = line;
+    this.text = text;
+    this.thrownBy = ownText(line.json, CHOOSE);
+    this.rule = rule;
+    this.told = told;
+    this.cost = rule == null ? 0 : costOf(new Outline(rule.area), rule.each) as i64;
+  }
+}
+
+/** The values of a line that only choose among what is thrown. */
+const CHOOSE: readonly string[] = ["not", "map", "over"];
+
+/** The name of the picture that says how thick `line` sows, or "". */
+function pictureOf(line: Line): string {
+  return line.json.get("map")?.asString() ?? "";
+}
+
+/** Fewer than so many of 100 places that a rule wants find room: that is told. */
+const FEW: f64 = 80.0;
+
+/** One for each level that is read or followed. A line whose rule stayed the same is worked out once. */
+export class Fields {
+  /** What the kinds need that are sown. */
+  readonly needs: Set<string> = new Set();
+  readonly #kinds: Map<string, Sowable>;
+  readonly #maps: Maps | null;
+  readonly #limits: Limits;
+  readonly #keeps: bool;
+  /** How often each picture was painted anew. */
+  readonly #painted: Map<string, i64> = new Map();
+  #byId: Map<string, Field> = new Map();
+  /** How many places all may have together, and how many they want. */
+  #room: i64 = 0;
+  #wanted: i64 = 0;
+
+  /** `keeps`: its lines will change, so that what is worked out for one is kept twice, what is thrown and what of it stays. */
+  constructor(kinds: Map<string, Sowable>, maps: Maps | null, limits: Limits, keeps: bool) {
+    this.#keeps = keeps;
+    this.#kinds = kinds;
+    this.#maps = maps;
+    this.#limits = limits;
+  }
+
+  /** Looks at all lines of a level, with those that its groups bring. */
+  take(lines: readonly Line[]): void {
+    const next = new Map<string, Field>();
+    this.#room = this.#limits.things - lines.length;
+    this.#wanted = 0;
+    for (const line of lines) {
+      if (line.kind === SOW) {
+        const field = this.#read(line);
+        next.set(line.id, field);
+        this.#wanted += field.cost;
+        this.#scatter(field, this.#wanted <= this.#room);
+      }
+    }
+    this.#byId = next;
+  }
+
+  /** One line is another. False, and nothing is done, when that may say something of the other lines: whether there is room for them. */
+  one(line: Line): bool {
+    if (line.kind !== SOW) {
+      return true;
+    }
+    const old = this.#byId.get(line.id);
+    const field = this.#read(line);
+    const wanted = this.#wanted - (old?.cost ?? 0) + field.cost;
+    if (old == null || this.#wanted > this.#room || wanted > this.#room) {
+      return false;
+    }
+    this.#wanted = wanted;
+    this.#byId.set(line.id, field);
+    this.#scatter(field, true);
+    return true;
+  }
+
+  /** The picture `name` is another: it is asked again for each line that names it, with the next `take`. False when none does. */
+  repaint(name: string): bool {
+    const known = name !== "" && [...this.#byId.values()].some((f) => pictureOf(f.line) === name);
+    if (known) {
+      this.#painted.set(name, (this.#painted.get(name) ?? 0) + 1);
+    }
+    return known;
+  }
+
+  /** What the line `id` sows; null for nothing. */
+  of(id: string): Scattered | null {
+    return this.#byId.get(id)?.scattered ?? null;
+  }
+
+  /** Whether things of the kind `name` can be sown. */
+  has(name: string): bool {
+    return this.#kinds.get(name)?.together ?? false;
+  }
+
+  /** What is wrong with the rules. */
+  get wrong(): Wrong[] {
+    const out: Wrong[] = [];
+    for (const { line, told, after } of this.#byId.values()) {
+      for (const t of told) {
+        out.push(wrongAt(line, t.value, t.says));
+      }
+      if (after != null) {
+        out.push(wrongAt(line, after.value, after.says));
+      }
+    }
+    return out;
+  }
+
+  #read(line: Line): Field {
+    const text = `${this.#painted.get(pictureOf(line)) ?? 0} ${ownText(line.json)}`;
+    const old = this.#byId.get(line.id);
+    if (old != null && old.text === text) {
+      old.line = line;
+      return old;
+    }
+    const told: Told[] = [];
+    const rule = ruleOf(
+      line,
+      this.#maps,
+      this.#limits.sown,
+      (value, says) => told.push({ value, says }),
+    );
+    if (rule != null) {
+      for (const name of Object.keys(rule.of)) {
+        this.#look(name, told);
+      }
+    }
+    const field = new Field(line, text, rule, told);
+    if (old != null && old.thrownBy === field.thrownBy) {
+      field.thrown = old.thrown;
+    }
+    return field;
+  }
+
+  /** Whether a rule's kind can be sown, and what it needs. */
+  #look(name: string, told: Told[]): void {
+    const kind = this.#kinds.get(name);
+    const which = `names ${short(JSON.stringify(name))}, `;
+    if (kind == null) {
+      told.push({
+        value: "of",
+        says: `${which}which this game doesn't know: its places stay empty`,
+      });
+    } else if (!kind.together) {
+      told.push({
+        value: "of",
+        says: `${which}of which each is made by itself: only a kind made by \`many\` can be sown, and its places stay empty`,
+      });
+    } else {
+      try {
+        for (const n of kind.needs()) {
+          this.needs.add(n);
+        }
+      } catch (e) {
+        told.push({ value: "of", says: `${which}and what it needs can't be told: ${said(e)}` });
+      }
+    }
+  }
+
+  #scatter(field: Field, room: bool): void {
+    const rule = field.rule;
+    if (rule == null) {
+      return;
+    }
+    if (!room) {
+      field.scattered = null;
+      const says = `is ${rule.each}: with the ${field.cost} places that count for this area (144 at least) the level had more than ${this.#limits.things} things: nothing is sown`;
+      field.after = { value: "each", says };
+      return;
+    }
+    if (field.scattered == null) {
+      const all = field.thrown ?? thrown(rule, !this.#keeps);
+      field.scattered = kept(all, rule);
+      field.thrown = this.#keeps ? all : null;
+      field.after =
+        all.room < FEW
+          ? {
+            value: "apart",
+            says: `is ${rule.apart ?? 0.0}: so far from each other only ${Math.floor(all.room)} of 100 find a place, with one for ${rule.each} m²`,
+          }
+          : null;
+    }
+  }
+}

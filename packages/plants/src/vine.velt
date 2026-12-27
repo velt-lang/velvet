@@ -1,0 +1,200 @@
+// plants: `growVine`, ivy that creeps over whatever surface an app gives: a wall, a rock, the ground, a trunk.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Material, WHITE } from "velvet-scene3d";
+import { Chance } from "./chance";
+import { barkOf } from "./images";
+import { Grown } from "./grown";
+import { addCard, emptyMesh, LeafPlace } from "./leaves";
+import { greenMaterial } from "./materials";
+import { Skin } from "./skin";
+import { Stem, upright } from "./stems";
+import { Tube } from "./tube";
+
+/** A place on a surface, and which way that faces there, of any length but 0. */
+export type Ground = { readonly place: Vec3; readonly normal: Vec3 };
+
+export type VineOptions = {
+  /**
+   * The place of the surface nearest to `p`, or null where it has none: there the vine ends. So it does at a step or a gap wider than 18
+   * times `thick`, some 20 cm for one as it is without a word.
+   */
+  surface: (p: Vec3) => Ground | null;
+  from: Vec3;
+  /** Where it goes at first, and seeks to go: up without it. */
+  way?: Vec3;
+  /** How far it creeps, in metres (3), and how many branches leave it on that way (6). */
+  length?: f64;
+  branches?: i64;
+  /** How much it winds (1). */
+  wild?: f64;
+  /** How long a card of leaves is, in metres, and how far one is from the next. */
+  leaf?: f64;
+  every?: f64;
+  /** Its radius where it begins. */
+  thick?: f64;
+};
+
+/** Pieces of a vine are as long as this many times its radius at the foot. */
+const PIECE: f64 = 6.0;
+/** Its winding is said for pieces so long, in metres; with others it is the same way by metre. */
+const USUAL: f64 = 0.072;
+/** A surface whose next place is farther than so many pieces isn't one: there it ends. */
+const JUMP: f64 = 3.0;
+/** More pieces, or cards, than these together are hundreds of thousands of triangles. */
+const MOST: f64 = 50000.0;
+/** So many corners it has around it. */
+const AROUND: i64 = 5;
+
+/**
+ * A vine: the same for the same `seed` and surface. Wood is for `new Geometry(…)` with any bark, leaves for one with
+ * `ivyMaterial()`, or null where nothing grows; `places` says where these sit. It keeps to the surface as that is now: it is for what doesn't move.
+ */
+export function growVine(seed: i64, o: VineOptions): Grown {
+  const [length, leaf, every, thick] = [
+    o.length ?? 3.0,
+    o.leaf ?? 0.2,
+    o.every ?? 0.06,
+    o.thick ?? 0.012,
+  ];
+  const count = o.branches ?? 6;
+  for (const [name, x, low, high] of [
+    ["length", length, 0.01, 200.0],
+    ["branches", count as f64, 0.0, 200.0],
+    ["leaf", leaf, 0.001, 10.0],
+    ["every", every, 0.005, 10.0],
+    ["thick", thick, 0.001, 1.0],
+    ["wild", o.wild ?? 1.0, 0.0, 10.0],
+  ] as [string, f64, f64, f64][]) {
+    if (!(x >= low && x <= high)) {
+      throw new RangeError(`plants: ${name} of a vine is ${x}, not from ${low} to ${high}`);
+    }
+  }
+  // All of it, as if each branch were as long as it can be.
+  const metres = length * (1.0 + 0.7 * (count as f64));
+  const most = Math.max(metres / (thick * PIECE), metres / every);
+  if (most > MOST) {
+    throw new RangeError(
+      `plants: a vine with up to ${Math.round(most)} pieces or cards: ${MOST} at most. \`length\`, \`branches\`, \`every\` and \`thick\` say how many`,
+    );
+  }
+  const way = o.way ?? vec3(0.0, 1.0, 0.0);
+  if (!(way.length() > 0.0 && way.isFinite() && o.from.isFinite())) {
+    throw new RangeError(
+      "plants: `way` and `from` of a vine: a direction and a place are three numbers",
+    );
+  }
+  const surface = (p: Vec3): Ground | null => {
+    const g = o.surface(p);
+    const normal = g === null ? vec3(0.0, 0.0, 0.0) : g.normal.normalized();
+    // (What is no place and faces nowhere is as good as none.)
+    const faces = normal.isFinite() && normal.length() > 0.5;
+    return g !== null && g.place.isFinite() && faces ? { place: g.place, normal } : null;
+  };
+  const creeper = new Creeper({ ...o, surface }, thick);
+  const chance = new Chance(seed as u64);
+  const main = creeper.creep(o.from, way, length, 0, chance.of(0));
+  if (main !== null) {
+    for (let i: i64 = 0; i < count; i++) {
+      const of = chance.of(i + 1);
+      const at = main.length * ((i as f64) + of.number(0.3, 0.9)) / (count as f64);
+      const [p, along, side] = [main.place(at), main.way(at), i % 2 === 0 ? 1.0 : -1.0];
+      const ground = surface(p);
+      if (ground !== null) {
+        const off = along + ground.normal.cross(along) * (side * of.number(0.6, 1.4));
+        const _ = creeper.creep(p, off, (length - at) * of.number(0.35, 0.7), 1, of);
+      }
+    }
+  }
+  return creeper.grown(leaf, every, chance.of(1000));
+}
+
+class Creeper {
+  readonly #o: VineOptions;
+  readonly #thick: f64;
+  readonly #stems: Stem[] = [];
+
+  constructor(o: VineOptions, thick: f64) {
+    this.#o = o;
+    this.#thick = thick;
+  }
+
+  /** One stem from `from` on, `length` long unless the surface ends; null where there is none for even one piece. */
+  creep(from: Vec3, way: Vec3, length: f64, level: i64, chance: Chance): Stem | null {
+    const { surface, wild } = this.#o;
+    const count = Math.max(Math.round(length / (this.#thick * PIECE)), 2.0) as i64;
+    const step = length / (count as f64);
+    const s = new Stem(level, -1, 0.0, false, step);
+    const thick = this.#thick * (level === 0 ? 1.0 : 0.65);
+    // How much of the winding is left after a piece, and how much comes to it: by metre the same for any pieces.
+    const part = step / USUAL;
+    const left = Math.pow(0.7, part);
+    const [turned, sought] = [(1.0 - left) / 0.3, 1.0 - Math.pow(0.88, part)];
+    const more = 0.35 * Math.sqrt((1.0 - left * left) / 0.51) * (wild ?? 1.0);
+    const seek = (this.#o.way ?? vec3(0.0, 1.0, 0.0)).normalized();
+    let [here, d, turn] = [surface(from), way, 0.0];
+    for (let k: i64 = 0; k <= count && here !== null; k++) {
+      const { place, normal } = here;
+      // It lies on the surface, half in it.
+      const t = (k as f64) / (count as f64);
+      const radius = thick * (1.0 - 0.75 * t);
+      s.places.push(place + normal * (radius * 0.4));
+      s.radii.push(radius);
+      s.across.push(normal);
+      // It winds by a turn that changes slowly, and comes back to where it seeks to go.
+      turn = turn * left + chance.number(-1.0, 1.0) * more;
+      d = upright(upright(d, normal) + seek * sought, normal);
+      d = (d * Math.cos(turn * turned) + normal.cross(d) * Math.sin(turn * turned)).normalized();
+      const next = surface(place + d * step);
+      here = next !== null && next.place.distanceTo(place) < step * JUMP ? next : null;
+    }
+    const last = s.last;
+    if (last < 1) {
+      return null;
+    }
+    for (let k: i64 = 0; k < last; k++) {
+      const off = s.places[k + 1] - s.places[k];
+      s.ways.push(off.dot(off) > 0.0 ? off.normalized() : d);
+    }
+    this.#stems.push(s);
+    return s;
+  }
+
+  grown(leaf: f64, every: f64, chance: Chance): Grown {
+    const [skin, out, places] = [new Skin(), emptyMesh(), [] as LeafPlace[]];
+    for (const [i, s] of this.#stems.entries()) {
+      const tube = new Tube(skin, AROUND, s.across[0], { times: 1.0, u: 0.0, v: 0.0 }, 0.1);
+      for (let k: i64 = 0; k < s.last; k++) {
+        tube.ring(s, (k as f64) * s.step, 1.0, 0.8);
+      }
+      tube.tip(s);
+      tube.cover();
+      const of = chance.of(i as i64);
+      const n = Math.max(Math.round(s.length / every), 1.0) as i64;
+      for (let k: i64 = 0; k < n; k++) {
+        const at = ((k as f64) + of.number(0.2, 0.8)) / (n as f64) * s.length;
+        const [d, normal] = [s.way(at), s.side(at)];
+        const aside = normal.cross(d) * ((k % 2 === 0 ? 1.0 : -1.0) * of.number(0.3, 1.6));
+        // Off the surface a little, each at another height: they lie over each other like tiles.
+        const way = (d + aside + normal * of.number(0.05, 0.3)).normalized();
+        const front = upright(normal + d * of.number(-0.25, 0.1), way);
+        const [place, size] = [s.place(at), leaf * of.number(0.7, 1.15)];
+        const p: LeafPlace = { place, way, front, size };
+        places.push(p);
+        const open = of.number(0.7, 1.0);
+        addCard(out, p, size, 0.9, (_) => ({ normal: (normal + front * 0.6).normalized(), open }));
+      }
+    }
+    return { wood: skin.done(), leaves: places.length === 0 ? null : out, places };
+  }
+}
+
+/** For the leaves of a vine. It knows no wind: a vine holds on to its wall. */
+export function ivyMaterial(): Material {
+  return greenMaterial("ivy", WHITE, 1.0, undefined);
+}
+
+/** For its wood. */
+export function vineMaterial(): Material {
+  return new Material({ map: barkOf("ridges"), roughness: 0.95 });
+}

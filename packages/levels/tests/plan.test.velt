@@ -1,0 +1,196 @@
+// levels (tests): a level read once and made many times, and what stands on its land.
+
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { kind, many } from "../src/kind";
+import { Placed } from "../src/placed";
+import { Ground } from "../src/placing";
+import { LevelPlan, openLevel, readLevel } from "../src/plan";
+import { Thing } from "../src/things";
+import { Wrong } from "../src/wrong";
+
+/** The game: what is made in it, in order, and the ground that its land has made. */
+class Yard {
+  readonly said: string[] = [];
+  /** How often `odd` has thrown; it does so the first time only. */
+  readonly nth: i64;
+  floor: f64 = 0.0;
+
+  constructor(nth: i64 = 0) {
+    this.nth = nth;
+  }
+}
+
+class Post extends Placed {
+  readonly thing: Thing<{ high: f64 }>;
+  constructor(yard: Yard, thing: Thing<{ high: f64 }>) {
+    super();
+    this.thing = thing;
+    const { x, y, z } = thing.at;
+    yard.said.push(`${thing.id} ${x} ${y} ${z}`);
+  }
+}
+
+const KINDS = [
+  kind(
+    "post",
+    { high: 1.0 },
+    { make: (yard: Yard, thing) => new Post(yard, thing), needs: (v) => [`post-${v.high}`] },
+  ),
+  kind(
+    "odd",
+    { high: 1.0 },
+    {
+      make: (yard: Yard, thing) => {
+        if (yard.nth === 0) {
+          throw new Error("not the first time");
+        }
+        return new Post(yard, thing);
+      },
+    },
+  ),
+  kind(
+    "island",
+    { high: 1.0 },
+    {
+      make: (yard: Yard, thing) => {
+        yard.floor += thing.values.high;
+        return new Post(yard, thing);
+      },
+    },
+  ),
+  many(
+    "reeds",
+    { high: 1.0 },
+    {
+      make: (yard: Yard, all) => {
+        for (let i: i64 = 0; i < all.count; i++) {
+          yard.said.push(`${all.ids[i]} ${all.x[i]} ${all.y[i]} ${all.values.high[i]}`);
+        }
+        return new Placed();
+      },
+    },
+  ),
+];
+
+async function planOf(things: string): Promise<LevelPlan<Yard>> {
+  const text = `{ "format": "velvet-level 1", "things": [\n${things}\n] }`;
+  return await readLevel("l", { kinds: KINDS, read: async (_, _most) => utf8Encode(text) });
+}
+
+function wrongs(of: { wrong: readonly Wrong[] }): string {
+  return of.wrong.map((w) => w.toString()).join("\n");
+}
+
+const FLAT: Ground = (_, _z, _near) => 2.5;
+
+describe("a level that is read once", () => {
+  it("is made anew each time, and carries nothing over", async () => {
+    const plan = await planOf(`{ "id": "a", "kind": "post", "high": "x" },
+{ "id": "o", "kind": "odd" },
+{ "id": "b", "kind": "post", "in": "o" },
+{ "id": "r1", "kind": "reeds", "in": "o", "high": 3 },
+{ "id": "r2", "kind": "reeds", "in": "a", "high": 4 },
+{ "id": "g", "kind": "gate" },
+{ "id": "h", "kind": "post", "in": "g", "high": 7 }`);
+    const file = [
+      'l.level.json:2: a: "high" is "x": expected number: its default counts',
+      'l.level.json:7: g: "kind" is "gate", which this game doesn\'t know',
+      "l.level.json:7: g: the thing that hangs on it is left out with it",
+    ].join("\n");
+    expect(wrongs({ wrong: plan.wrong })).toBe(file);
+    expect(plan.needs.join()).toBe("post-1");
+    const made = [
+      "l.level.json:3: o: it can't be made: not the first time",
+      "l.level.json:3: o: the 2 things that hang on it are left out with it",
+    ].join("\n");
+    // Twice so that it fails, then as it should be, twice, and once more wrong.
+    for (const nth of [0, 0, 1, 1, 0] as i64[]) {
+      const yard = new Yard(nth);
+      const level = plan.open(yard);
+      expect(wrongs({ wrong: level.wrong })).toBe(nth === 0 ? `${file}\n${made}` : file);
+      expect(yard.said.join()).toBe(
+        nth === 0 ? "a 0 0 0,r2 0 0 4" : "a 0 0 0,o 0 0 0,b 0 0 0,r1 0 0 3,r2 0 0 4",
+      );
+      expect(level.count).toBe(nth === 0 ? 2 : 5);
+      expect(level.needs.join()).toBe("post-1");
+      if (nth === 1) {
+        level.dispose();
+      }
+    }
+    expect(wrongs({ wrong: plan.wrong })).toBe(file);
+  });
+});
+
+describe("land", () => {
+  it("is made first, and all else can stand on it", async () => {
+    const plan = await planOf(`{ "id": "p", "kind": "post", "at": [1, 0.5, 2], "stands": true },
+{ "id": "hill", "kind": "island", "in": "isle", "at": [3, 0, 0], "land": true, "high": 2 },
+{ "id": "q", "kind": "post", "in": "isle", "at": [1, 0.5, 2], "stands": true },
+{ "id": "lamp", "kind": "post", "in": "q", "at": [0, 1, 0] },
+{ "id": "isle", "kind": "island", "at": [10, 5, 0], "scale": 2, "turn": 180, "land": true, "high": 1 }`);
+    const yard = new Yard();
+    const asked: string[] = [];
+    const level = plan.open(yard, {
+      ground: (x, z, near) => {
+        asked.push(`${x.toFixed(1)} ${z.toFixed(1)} ${near} of ${yard.floor}`);
+        return near + 0.25;
+      },
+    });
+    expect(wrongs({ wrong: level.wrong })).toBe("");
+    // The whole ground was there when the first asked. A height is as large as what it hangs on makes it.
+    expect(asked.join()).toBe("1.0 2.0 0 of 3,8.0 -4.0 5 of 3");
+    expect(yard.said.map((s) => s.split(" ")[0]).join()).toBe("isle,hill,p,q,lamp");
+    const heights = ["p", "q", "lamp"].map((id) => {
+      const post = level.find(id);
+      return post instanceof Post ? post.thing.at.y : NaN;
+    });
+    expect(heights.join()).toBe("0.75,6.25,8.25");
+  });
+
+  it("that is missing leaves a thing where its place says", async () => {
+    const things = `{ "id": "p", "kind": "post", "at": [1, 0.5, 2], "stands": true },\n{ "id": "q", "kind": "post", "stands": true }`;
+    const plan = await planOf(things);
+    const none = plan.open(new Yard());
+    expect(wrongs({ wrong: none.wrong })).toBe(
+      'l.level.json:2: p: "stands" is true, and the game doesn\'t say where the ground is: it can\'t, nor the 1 others that want to, and is where its place says',
+    );
+    const hole = new Yard();
+    const over = plan.open(hole, { ground: (x, _z, _near) => (x > 0.5 ? null : 9.0) });
+    expect(wrongs({ wrong: over.wrong })).toBe(
+      'l.level.json:2: p: "stands" is true, and there is no ground: it is where its place says',
+    );
+    expect(hole.said.join()).toBe("p 1 0.5 2,q 0 9 0");
+    const nowhere = plan.open(new Yard(), { ground: (_, _z, _near) => NaN });
+    expect(nowhere.count).toBe(0);
+    expect(wrongs({ wrong: nowhere.wrong })).toContain("nothing can be there");
+    // `openLevel` hands the ground on.
+    const yard = new Yard();
+    const text = `{ "format": "velvet-level 1", "things": [${things}] }`;
+    const read = async (_: string, _most: i64): Promise<readonly u8[]> => utf8Encode(text);
+    const _ = await openLevel("l", {
+      game: yard,
+      kinds: KINDS,
+      read: (n, m) => read(n, m),
+      ground: (x, z, n) => FLAT(x, z, n),
+    });
+    expect(yard.said.join()).toBe("p 1 3 2,q 0 2.5 0");
+  });
+
+  it("hangs on land only, and stands on nothing", async () => {
+    const plan = await planOf(`{ "id": "p", "kind": "post" },
+{ "id": "l", "kind": "island", "in": "p", "land": true },
+{ "id": "m", "kind": "island", "in": "l", "land": true },
+{ "id": "n", "kind": "island", "land": true, "stands": true, "at": [0, 1, 0] }`);
+    expect(wrongs({ wrong: plan.wrong })).toBe(
+      [
+        'l.level.json:5: n: "stands" is true, and land stands on nothing: it is where its place says',
+        'l.level.json:3: l: "land" is true, and it hangs on "p", which is no land: neither is this',
+        'l.level.json:4: m: "land" is true, and it hangs on "l", which is no land: neither is this',
+      ].join("\n"),
+    );
+    const yard = new Yard();
+    const _ = plan.open(yard, { ground: (x, z, n) => FLAT(x, z, n) });
+    expect(yard.said.join()).toBe("n 0 1 0,p 0 0 0,l 0 0 0,m 0 0 0");
+  });
+});

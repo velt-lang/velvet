@@ -1,15 +1,19 @@
 // scene3d (internal): `loadGltf` and `parseGltf`, which make a `Model` of a glTF 2.0 file.
 
 import { base64Decode, utf8Decode } from "velt/encoding";
-import { existsSync, readFileBytes } from "velt/fs";
+import { existsSync } from "velt/fs";
+import { Files } from "velvet-files";
 import { Between, Clip, Moves, Track } from "../clip";
 import { Geometry } from "../geometry";
 import { Light } from "../light";
 import { Mat4, Placement, Quat, Vec3, vec3, Vec4 } from "velvet-math";
 import { Model, ModelNode, ModelPart, ModelSkin } from "../model";
+import { Filled } from "./filled";
+import { Disk, GltfOptions, MOST, Named } from "./from";
 import { AnimationDoc, Doc, LightDoc, NodeDoc, PrimitiveDoc } from "./format";
-import { at as maybe, color, Images, imagesIn, Laid, Paints } from "./materials";
+import { at as maybe, color, imagesIn, Laid, Paints } from "./materials";
 import { Beside, Numbers, pick, Piece, whole } from "./numbers";
+import { Images } from "./pictures";
 
 /** What a file may need to be understood. */
 const KNOWN = [
@@ -30,11 +34,16 @@ const BINARY_PART: i64 = 0x004e4942;
  * anywhere can't have others read. (A link in there is followed, wherever it goes: an archive can carry one.)
  * Throws, saying what is wrong and where, when it can't be read whole. Its images are decoded on other threads.
  * What it has that this engine doesn't show is in `Model.leftOut`.
+ *
+ * With `from` it is the thing of that name in an app's files (velvet-files), and what it names is asked for there: a folder, a pack or
+ * several laid over each other. Then no path of the disk is read.
  */
-export async function loadGltf(path: string): Promise<Model> {
-  const file = [...(await readFileBytes(path))];
+export async function loadGltf(path: string, options: GltfOptions = {}): Promise<Model> {
+  const files = options.from ?? null;
+  const source =
+    files === null ? new Disk(folderOf(path)) : new Named(files, path, options.most ?? MOST);
+  const file = await source.first(path);
   const { doc, own } = open(file);
-  const folder = folderOf(path);
   const beside: Beside = new Map<string, readonly u8[]>();
   for (const uri of named(doc)) {
     let name = uri;
@@ -47,15 +56,23 @@ export async function loadGltf(path: string): Promise<Model> {
       throw new Error(`gltf: "${name.slice(0, 100)}" isn't beside the file: only such are read`);
     }
     try {
-      beside.set(uri, [...(await readFileBytes(folder + name))]);
+      beside.set(uri, await source.beside(name));
     } catch (e) {
       throw new Error(`gltf: the file names "${name.slice(0, 100)}": ${(e as Error).message}`);
     }
   }
   const numbers = numbersOf(doc, own, beside);
-  const images = new Images(doc, numbers, imagesIn(doc, shownMaterials(doc)));
+  const wanted = imagesIn(doc, shownMaterials(doc));
+  const images = new Images(doc, numbers, wanted);
   await images.decodeAside();
-  return modelOf(doc, numbers, images);
+  const filled = new Filled(images, wanted);
+  try {
+    await filled.aside(() => {});
+    return modelOf(doc, numbers, images, filled);
+  } catch (e) {
+    filled.dispose();
+    throw e;
+  }
 }
 
 /** What is before the file's name in `path`, with the last `/`. */
@@ -97,19 +114,20 @@ function isBelow(name: string): bool {
 export function parseGltf(file: readonly u8[], beside: Beside = new Map<string, u8[]>()): Model {
   const { doc, own } = open(file);
   const numbers = numbersOf(doc, own, new Map<string, readonly u8[]>(beside));
-  const images = new Images(doc, numbers, imagesIn(doc, shownMaterials(doc)));
-  return modelOf(doc, numbers, images);
-}
-
-/** What the reader makes of the file. Nobody else knows of its images on the GPU: when it throws they are freed. */
-function modelOf(doc: Doc, numbers: Numbers, images: Images): Model {
-  const reader = new Reader(doc, numbers, images);
+  const wanted = imagesIn(doc, shownMaterials(doc));
+  const images = new Images(doc, numbers, wanted);
+  const filled = new Filled(images, wanted);
   try {
-    return reader.model();
+    return modelOf(doc, numbers, images, filled);
   } catch (e) {
-    reader.dispose();
+    filled.dispose();
     throw e;
   }
+}
+
+/** What the reader makes of the file. When it throws, `filled` is to be let go of: nobody else knows of it. */
+function modelOf(doc: Doc, numbers: Numbers, images: Images, filled: Filled): Model {
+  return new Reader(doc, numbers, images, filled).model();
 }
 
 /** The nodes that hang on none, of the scene that is shown. */
@@ -239,6 +257,7 @@ class Reader {
   readonly #doc: Doc;
   readonly #numbers: Numbers;
   readonly #paints: Paints;
+  readonly #filled: Filled;
   readonly #leftOut: Set<string> = new Set<string>();
   /** By the numbers they are made of: meshes may share them. */
   #geometries: Map<string, Geometry> = new Map<string, Geometry>();
@@ -247,7 +266,7 @@ class Reader {
   /** The skins that nodes of the scene have, by the file's numbers. */
   #skins: i64[] = [];
 
-  constructor(doc: Doc, numbers: Numbers, images: Images) {
+  constructor(doc: Doc, numbers: Numbers, images: Images, filled: Filled) {
     this.#doc = doc;
     this.#numbers = numbers;
     const leftOut = this.#leftOut;
@@ -256,14 +275,10 @@ class Reader {
         leftOut.add(e.slice(0, 100));
       }
     }
-    this.#paints = new Paints(doc, images, (what: string) => {
+    this.#filled = filled;
+    this.#paints = new Paints(doc, images, filled, (what: string) => {
       leftOut.add(what);
     });
-  }
-
-  /** Frees the images that were made, when no model came of it. */
-  dispose(): void {
-    this.#paints.dispose();
   }
 
   model(): Model {
@@ -287,7 +302,8 @@ class Reader {
     const used = this.#skins;
     const skins = used.map((i) => this.#skin(i, places));
     const clips = (this.#doc.animations ?? []).map((a, i) => this.#clip(a, i as i64, places));
-    return new Model(nodes, clips, skins, [...this.#leftOut], this.#paints.images());
+    const [images, late] = [this.#filled.all(), this.#paints.late()];
+    return new Model(nodes, clips, skins, [...this.#leftOut], images, late);
   }
 
   #node(n: NodeDoc, i: i64, parent: i64): ModelNode {

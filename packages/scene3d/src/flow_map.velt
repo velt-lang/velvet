@@ -1,0 +1,455 @@
+// scene3d: `FlowMap`, which way and how fast water goes over a piece of the world, how deep it is and where it foams.
+
+import { Format, gpuGeneration, Texture, TextureUse } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+import { chooseThread } from "velvet-threads";
+import { Bed, flowing, foaming, pieces } from "./flow";
+
+/** A piece of the world seen from above: its corner with the least x and z, and how far it goes, in metres. */
+export type FlowArea = {
+  readonly x: f64;
+  readonly z: f64;
+  readonly width: f64;
+  readonly depth: f64;
+};
+
+/** What the colours of a map mean. */
+export type FlowScale = {
+  readonly area: FlowArea;
+  /** Metres a second: red and green go from minus to plus so much. */
+  readonly fastest: f64;
+  /** Metres: blue goes from land, 0, to so deep. */
+  readonly deepest: f64;
+};
+
+/** Pixels in rows from the top, four bytes each, as `decode` of velvet-media gives them. The first row has the least z. */
+export type FlowPicture = {
+  readonly width: i64;
+  readonly height: i64;
+  readonly pixels: readonly u8[];
+};
+
+/**
+ * Where water comes in or leaves. Without a `radius` a place on the map's edge is all the water there from shore to shore. Any
+ * other is a round spot, of two cells across at least: what falls into a pool, a drain.
+ */
+export type FlowPlace = { at: Vec3; radius?: f64 };
+
+export type FlowOptions = {
+  area: FlowArea;
+  /** How high the ground is at x and z, stones and shores too: what is over `level` is land. */
+  bed: (x: f64, z: f64) => f64;
+  from: readonly FlowPlace[];
+  to: readonly FlowPlace[];
+  /** How high the water stands: 0 without it. */
+  level?: f64;
+  /**
+   * How fast it goes where it is fastest, in metres a second: 1 without it. Only how speeds compare is worked out, over all water
+   * that something flows through: with a wide lake in it, a brook's own water comes near this everywhere.
+   */
+  fastest?: f64;
+  /**
+   * Cells along the longer side: 256 without it, some 0.3 s on the other thread. 512 take 2.4 s and 1,024 some 20 s, or minutes
+   * where the water winds much.
+   */
+  cells?: i64;
+  /** How many metres foam is carried: 3 without it, and 256 cells at the most. */
+  foam?: f64;
+  /** Gives the work up: the promise then fails with its reason. */
+  signal?: AbortSignal;
+};
+
+/** What the other thread gets, and all it needs. */
+type Job = {
+  readonly bed: Bed;
+  readonly comes: f64[];
+  /** By cell: whether its piece of water has any that comes in. */
+  readonly moves: bool[];
+  readonly foam: f64;
+  readonly deepest: f64;
+  readonly signal: AbortSignal | null;
+};
+
+/** Metres: deeper than any sea. */
+const ABYSS: f64 = 20000.0;
+/** Shallower water than this part of the deepest counts as so deep in the working out, which would find no end otherwise. */
+const SHALLOWEST: f64 = 0.001;
+
+const LEAST: i64 = 8;
+const MOST: i64 = 1024;
+
+function known(name: string, x: f64): f64 {
+  if (!Number.isFinite(x)) {
+    throw new RangeError(`scene3d: a flow map's ${name} is ${x}, no number`);
+  }
+  return x;
+}
+
+function positive(name: string, x: f64): f64 {
+  if (!(known(name, x) > 0.0)) {
+    throw new RangeError(`scene3d: a flow map's ${name} is ${x}: more than 0`);
+  }
+  return x;
+}
+
+function checkScale(s: FlowScale): void {
+  const _x = known("area.x", s.area.x);
+  const _z = known("area.z", s.area.z);
+  const _w = positive("area.width", s.area.width);
+  const _d = positive("area.depth", s.area.depth);
+  const _f = positive("fastest", s.fastest);
+  const _p = positive("deepest", s.deepest);
+}
+
+/**
+ * Which way water goes, for a `Water`: an image over a piece of the world. Red and green are the way along x and z (128: it
+ * stands, 1 to 255: `fastest` to one side and the other), blue how deep it is (0: land), alpha how much it foams.
+ *
+ *     const painted = FlowMap.from(decode(file), { area, fastest: 1.5, deepest: 2.0 });
+ *     const worked = await FlowMap.of({ area, bed: (x, z) => ground(x, z), from: [{ at: source }], to: [{ at: mouth }] });
+ *
+ * One that was worked out has no whirls behind its stones, only foam: the water closes up there as it opened before. Whirls can
+ * be painted. `picture` is what a tool writes to a file, with `scale` beside it; `from` makes the same map of them again.
+ *
+ * It keeps its bytes, so a lost graphics card changes nothing. On the card it is only once something is drawn with it, until
+ * whoever made it calls `dispose`.
+ */
+export class FlowMap {
+  readonly scale: FlowScale;
+  readonly #picture: FlowPicture;
+  #texture: Texture | null = null;
+  #device: i32 = -1;
+  #over: bool = false;
+
+  constructor(picture: FlowPicture, scale: FlowScale) {
+    checkScale(scale);
+    const { width, height, pixels } = picture;
+    if (width < 1 || height < 1 || width > 8192 || height > 8192) {
+      throw new RangeError(`scene3d: a flow map of ${width} by ${height} pixels: 1 to 8192 a side`);
+    }
+    if ((pixels.length as i64) !== width * height * 4) {
+      throw new RangeError(
+        `scene3d: a flow map of ${width} by ${height} pixels has ${pixels.length} bytes, not four for each`,
+      );
+    }
+    this.#picture = { width, height, pixels: pixels.slice() };
+    this.scale = { area: { ...scale.area }, fastest: scale.fastest, deepest: scale.deepest };
+  }
+
+  /** One that was painted, or worked out before and kept. */
+  static from(picture: FlowPicture, scale: FlowScale): FlowMap {
+    return new FlowMap(picture, scale);
+  }
+
+  /**
+   * Works one out from the ground, the same on every system where `bed` gives the same (a sine may differ in its last digit there:
+   * a map that was worked out before and kept is the sure way). `bed` is asked at once, for each cell; the rest is done on another
+   * thread, which `signal` ends for an app that no longer wants it. Nothing is on the graphics card before it is drawn with.
+   */
+  static async of(options: FlowOptions): Promise<FlowMap> {
+    const fastest = options.fastest ?? 1.0;
+    const job = jobOf(options);
+    checkScale({ area: options.area, fastest, deepest: job.deepest });
+    const { worker, runs } = chooseThread();
+    try {
+      const pixels = await spawn(work(job), { worker });
+      return new FlowMap(
+        { width: job.bed.width, height: job.bed.height, pixels },
+        { area: options.area, fastest, deepest: job.deepest },
+      );
+    } finally {
+      runs.add(-1);
+    }
+  }
+
+  /** What it is made of, for a file. */
+  get picture(): FlowPicture {
+    return this.#picture;
+  }
+
+  /** What the map says at x and z: metres a second along both, how deep, how much foam; nothing beyond its edge. */
+  at(x: f64, z: f64): { x: f64; z: f64; depth: f64; foam: f64 } {
+    const { area, fastest, deepest } = this.scale;
+    const { width, height, pixels } = this.#picture;
+    const [u, v] = [(x - area.x) / area.width, (z - area.z) / area.depth];
+    if (!(u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0)) {
+      return { x: 0.0, z: 0.0, depth: 0.0, foam: 0.0 };
+    }
+    const i =
+      (Math.floor(v * (height as f64)) as i64 * width + (Math.floor(u * (width as f64)) as i64)) *
+      4;
+    return {
+      x: speedOf(pixels[i]) * fastest,
+      z: speedOf(pixels[i + 1]) * fastest,
+      depth: (pixels[i + 2] as f64) / 255.0 * deepest,
+      foam: (pixels[i + 3] as f64) / 255.0,
+    };
+  }
+
+  /** It on the graphics card there is now (this package only). */
+  get texture(): Texture {
+    if (this.#over) {
+      throw new Error("scene3d: the flow map is disposed");
+    }
+    const have = this.#texture;
+    if (have !== null && this.#device === gpuGeneration()) {
+      return have;
+    }
+    have?.dispose();
+    const { width, height, pixels } = this.#picture;
+    const [w, h] = [width as i32, height as i32];
+    const made = Texture.create(w, h, Format.Rgba8, TextureUse.Sampled);
+    made.write(0, 0, w, h, pixels);
+    this.#texture = made;
+    this.#device = gpuGeneration();
+    return made;
+  }
+
+  /** Off the graphics card; it can't be drawn with any more. */
+  dispose(): void {
+    this.#over = true;
+    this.#texture?.dispose();
+    this.#texture = null;
+  }
+
+  [Symbol.dispose](): void {
+    this.dispose();
+  }
+}
+
+/** -1 to 1. (0, which no map of ours has, is 1.) */
+function speedOf(byte: u8): f64 {
+  return Math.max((byte as f64) - 128.0, -127.0) / 127.0;
+}
+
+function byteOf(part: f64): u8 {
+  return Math.floor(Math.min(Math.max(part, 0.0), 1.0) * 255.0 + 0.5) as u8;
+}
+
+/** Asks the ground, and finds where the water comes in and leaves. */
+function jobOf(o: FlowOptions): Job {
+  const { area } = o;
+  checkScale({ area, fastest: o.fastest ?? 1.0, deepest: 1.0 });
+  const cells = o.cells ?? 256;
+  if (cells < LEAST || cells > MOST) {
+    throw new RangeError(`scene3d: a flow map of ${cells} cells: ${LEAST} to ${MOST}`);
+  }
+  const cell = Math.max(area.width, area.depth) / (cells as f64);
+  const width = Math.max(Math.round(area.width / cell), 2.0) as i64;
+  const height = Math.max(Math.round(area.depth / cell), 2.0) as i64;
+  const [across, down] = [area.width / (width as f64), area.depth / (height as f64)];
+  const level = known("level", o.level ?? 0.0);
+  const depth: f64[] = [];
+  let deepest = 0.0;
+  for (let row: i64 = 0; row < height; row++) {
+    for (let column: i64 = 0; column < width; column++) {
+      const x = area.x + ((column as f64) + 0.5) * across;
+      const z = area.z + ((row as f64) + 0.5) * down;
+      const ground = o.bed(x, z);
+      if (!Number.isFinite(ground)) {
+        throw new RangeError(`scene3d: a flow map's bed is ${ground} at x ${x}, z ${z}`);
+      }
+      const d = Math.max(level - ground, 0.0);
+      depth.push(d);
+      deepest = Math.max(deepest, d);
+    }
+  }
+  if (deepest > ABYSS) {
+    throw new RangeError(`scene3d: a flow map's water is ${deepest} m deep: ${ABYSS} at the most`);
+  }
+  if (deepest <= 0.0) {
+    throw new RangeError("scene3d: a flow map without water: its bed is nowhere below the level");
+  }
+  const bed: Bed = { width, height, across, down, depth };
+  const foam = known("foam", o.foam ?? 3.0);
+  if (foam < 0.0) {
+    throw new RangeError(`scene3d: a flow map's foam is ${foam}: 0 or more`);
+  }
+  const piece = pieces(bed);
+  const comes = comingOf(bed, piece, area, o.from, o.to);
+  const fed = new Set<i32>();
+  for (const [i, much] of comes.entries()) {
+    if (much > 0.0) {
+      fed.add(piece[i]);
+    }
+  }
+  const moves = piece.map((p) => fed.has(p));
+  return { bed, comes, moves, foam, deepest, signal: o.signal ?? null };
+}
+
+/** How much comes in and leaves in each cell. */
+function comingOf(
+  bed: Bed,
+  piece: readonly i32[],
+  area: FlowArea,
+  from: readonly FlowPlace[],
+  to: readonly FlowPlace[],
+): f64[] {
+  const n = bed.depth.length as i64;
+  const comes = new Array<f64>(n).fill(0.0);
+  const [ins, outs] = [
+    from.map((p, i) => spotOf(bed, piece, area, p, `from[${i}]`)),
+    to.map((p, i) => spotOf(bed, piece, area, p, `to[${i}]`)),
+  ];
+  apart(ins, outs);
+  // Each place where it comes in gives as much as any other, and those where it leaves share what comes to them.
+  const piecesOf = (spots: i64[][]): i32[] => spots.map((s) => piece[s[0]]);
+  const [cameTo, leftFrom] = [piecesOf(ins), piecesOf(outs)];
+  for (const [i, p] of cameTo.entries()) {
+    if (!leftFrom.includes(p)) {
+      throw new RangeError(
+        `scene3d: a flow map without a way for the water from \`from[${i}]\` to any \`to\``,
+      );
+    }
+  }
+  for (const [i, p] of leftFrom.entries()) {
+    if (!cameTo.includes(p)) {
+      throw new RangeError(
+        `scene3d: a flow map without a way for the water from any \`from\` to \`to[${i}]\``,
+      );
+    }
+  }
+  const spread = (spot: i64[], much: f64): void => {
+    let sum = 0.0;
+    for (const c of spot) {
+      sum += bed.depth[c];
+    }
+    for (const c of spot) {
+      comes[c] += much * bed.depth[c] / sum;
+    }
+  };
+  for (const s of ins) {
+    spread(s, 1.0);
+  }
+  for (const [i, s] of outs.entries()) {
+    const p = leftFrom[i];
+    const [much, shares] = [
+      cameTo.filter((q) => q === p).length as f64,
+      leftFrom.filter((q) => q === p).length as f64,
+    ];
+    spread(s, -much / shares);
+  }
+  return comes;
+}
+
+/** Throws when water comes in where it leaves: that would come to nothing. */
+function apart(ins: i64[][], outs: i64[][]): void {
+  const by: Map<i64, i64> = new Map<i64, i64>();
+  for (const [i, spot] of ins.entries()) {
+    for (const c of spot) {
+      by.set(c, i as i64);
+    }
+  }
+  for (const [i, spot] of outs.entries()) {
+    for (const c of spot) {
+      const from = by.get(c) ?? -1;
+      if (from >= 0) {
+        throw new RangeError(
+          `scene3d: a flow map's \`from[${from}]\` and \`to[${i}]\` are the same water: give them a \`radius\``,
+        );
+      }
+    }
+  }
+}
+
+/** The cells of a place, all in one piece of water. */
+function spotOf(
+  bed: Bed,
+  piece: readonly i32[],
+  area: FlowArea,
+  place: FlowPlace,
+  name: string,
+): i64[] {
+  const { width, height, across, down, depth } = bed;
+  const [at, radius] = [place.at, place.radius ?? 0.0];
+  if (known(`\`${name}\`.radius`, radius) < 0.0) {
+    throw new RangeError(`scene3d: a flow map's \`${name}\`.radius is ${radius}: 0 or more`);
+  }
+  const [x, z] = [
+    (known(`\`${name}\`.x`, at.x) - area.x) / across,
+    (known(`\`${name}\`.z`, at.z) - area.z) / down,
+  ];
+  const [columns, rows] = [width as f64, height as f64];
+  if (!(x >= 0.0 && x <= columns && z >= 0.0 && z <= rows)) {
+    throw new RangeError(`scene3d: a flow map's \`${name}\` is outside its area`);
+  }
+  const column = Math.min(Math.floor(x), columns - 1.0) as i64;
+  const row = Math.min(Math.floor(z), rows - 1.0) as i64;
+  const middle = row * width + column;
+  if (depth[middle] <= 0.0) {
+    throw new RangeError(`scene3d: a flow map's \`${name}\` is on land`);
+  }
+  if (radius <= 0.0) {
+    const beside = column === 0 || column === width - 1;
+    if (beside || row === 0 || row === height - 1) {
+      return shoreToShore(bed, middle, beside ? width : 1);
+    }
+  }
+  const reach = Math.max(radius, 1.01 * Math.max(across, down));
+  const all: i64[] = [middle];
+  for (let i: i64 = 0; i < width * height; i++) {
+    const dx = ((i % width) as f64 + 0.5 - x) * across;
+    const dz = ((i / width) as f64 + 0.5 - z) * down;
+    if (i !== middle && dx * dx + dz * dz <= reach * reach && piece[i] === piece[middle]) {
+      all.push(i);
+    }
+  }
+  return all;
+}
+
+/** All water beside `middle` along the map's edge, whose next cell is `step` on. */
+function shoreToShore(bed: Bed, middle: i64, step: i64): i64[] {
+  const { width, height, depth } = bed;
+  const all = [middle];
+  for (const way of [-step, step]) {
+    let i = middle + way;
+    while (
+      i >= 0 && i < width * height && depth[i] > 0.0 && (step !== 1 || i / width === middle / width)
+    ) {
+      all.push(i);
+      i += way;
+    }
+  }
+  return all;
+}
+
+/** On another thread: the map's bytes. */
+async function work(job: Job): Promise<u8[]> {
+  const { bed, comes, moves, foam, deepest, signal } = job;
+  const least = deepest * SHALLOWEST;
+  const depth = bed.depth.map((d) => d > 0.0 && d < least ? least : d);
+  const { x, z, done } = flowing({ ...bed, depth }, comes, () => signal?.throwIfAborted());
+  if (!done) {
+    const cells = bed.width > bed.height ? bed.width : bed.height;
+    throw new RangeError(
+      `scene3d: a flow map's water winds too much for ${cells} cells: take fewer, or make its bed smoother`,
+    );
+  }
+  const n = comes.length as i64;
+  // Not the very fastest: where water comes in at a spot, or round a corner of one cell, it is many times faster.
+  const speeds: f64[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    if (moves[i]) {
+      speeds.push(Math.sqrt(x[i] * x[i] + z[i] * z[i]));
+    }
+  }
+  speeds.sort((a, b) => a - b);
+  const fast = Math.max(speeds[((speeds.length as i64) - 1) * 99 / 100], 1e-300);
+  const white = foaming(bed, x, z, fast, foam);
+  signal?.throwIfAborted();
+  const pixels: u8[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    const wet = bed.depth[i] > 0.0;
+    // Longer than 1 is made shorter, not cut at each side: the way stays.
+    const speed = Math.sqrt(x[i] * x[i] + z[i] * z[i]) / fast;
+    const much = 1.0 / (fast * Math.max(speed, 1.0));
+    pixels.push(wayOf(x[i] * much), wayOf(z[i] * much));
+    pixels.push(wet ? byteOf(Math.max(bed.depth[i] / deepest, 1.0 / 255.0)) : 0, byteOf(white[i]));
+  }
+  return pixels;
+}
+
+/** -1 to 1 as a byte, 0 as 128. */
+function wayOf(part: f64): u8 {
+  return Math.floor(Math.min(Math.max(part, -1.0), 1.0) * 127.0 + 128.5) as u8;
+}

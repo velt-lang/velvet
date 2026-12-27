@@ -6,6 +6,7 @@ import { HeightFieldOptions, Heights } from "./heights";
 import { Hull, Solid } from "./hull";
 import { Mesh } from "./mesh";
 import { Surface } from "./surface";
+import { chooseThread } from "velvet-threads";
 
 /** The kinds, the simple ones first: of two that meet, the one with the higher number is asked. */
 export const SPHERE: i32 = 0;
@@ -17,6 +18,9 @@ export const SURFACE: i32 = 4;
 /** The least and the largest size, in metres. */
 const THIN: f64 = 1.0e-4;
 const LONG: f64 = 1.0e6;
+
+/** How many faces the largest ball slides along on its way out to a corner. */
+const SLIDES: i64 = 16;
 
 /**
  * A shape to give to bodies, as many as you like; it can't change. All but meshes and height fields are around
@@ -30,14 +34,18 @@ export class Shape {
   readonly radius: f64;
   /** The corners: a sphere's middle, a capsule's two ends. */
   readonly points: Vec3[];
-  /** A box's or a hull's faces. */
-  readonly facets: Hull | null;
+  #facets: Hull | null;
   readonly surface: Surface | null;
   /** With a density of 1. */
   readonly solid: Solid;
   /** The largest ball around its middle that fits in, and the smallest that it fits in. */
   readonly inner: f64;
   readonly outer: f64;
+  /**
+   * Where that largest ball gets to inside the shape, moved from the middle towards each corner: a beam's two
+   * ends, a plate's four corners. None when it has no room to move: a ball, a cube.
+   */
+  readonly tips: Vec3[];
 
   private constructor(
     kind: i32,
@@ -52,7 +60,7 @@ export class Shape {
     this.kind = kind;
     this.half = half;
     this.radius = radius;
-    this.facets = facets;
+    this.#facets = facets;
     this.surface = surface;
     this.solid = solid;
     this.inner = inner;
@@ -62,6 +70,19 @@ export class Shape {
     }
     this.outer = outer;
     this.points = points;
+    this.tips = tips(solid.center, points, facets, inner);
+  }
+
+  /** A box's or a hull's faces. */
+  get facets(): Hull | null {
+    return this.#facets;
+  }
+
+  /** A box's lists are those of another one of `boxes` from now on, if they are the same. */
+  takeHull(boxes: Hull[]): void {
+    if (this.kind === BOX) {
+      this.#facets = this.#facets?.likeOne(boxes) ?? null;
+    }
   }
 
   static sphere(radius: f64 = 0.5): Shape {
@@ -105,7 +126,11 @@ export class Shape {
     return new Shape(BOX, half, 0.0, hull.points, hull, null, hull.solid(), inner);
   }
 
-  /** The tight skin around `points`, 64 corners at most. Throws when they all lie in a plane. */
+  /**
+   * The tight skin around `points`, 64 corners at most. Throws when they all lie in a plane. It never falls
+   * through the ground, but at 45 m/s and more a sharp tip can be in it for a moment, by up to half a metre and
+   * more: what is stopped in time is the largest ball that fits in, wherever that gets to inside.
+   */
   static hull(points: readonly Vec3[]): Shape {
     for (const p of points) {
       if (!p.isFinite() || p.largest() > LONG) {
@@ -149,9 +174,42 @@ export class Shape {
     return Shape.#still(new Mesh(positions, indices));
   }
 
-  /** Ground that stands still, given by its height at the points of a grid. All below it is solid. */
+  /** Ground that stands still, given by its height at the points of a grid. All below it is solid. In tiles side by side: with `beyond`. */
   static heightField(options: HeightFieldOptions): Shape {
     return Shape.#still(new Heights(options));
+  }
+
+  /**
+   * `mesh`, made on another thread: 10,000 triangles take 10 ms, which a picture has no room for. The same shape to the last bit, and it
+   * throws the same. It works on the lists as they are now, whatever is done to them meanwhile.
+   */
+  static async meshAside(positions: readonly f32[], indices: readonly u32[]): Promise<Shape> {
+    const { worker, runs } = chooseThread();
+    try {
+      return await spawn(meshThere(positions, indices), { worker });
+    } finally {
+      runs.add(-1);
+    }
+  }
+
+  /** `heightField`, like `meshAside`: 257 by 257 points take 12 ms. */
+  static async heightFieldAside(options: HeightFieldOptions): Promise<Shape> {
+    const { worker, runs } = chooseThread();
+    try {
+      return await spawn(heightsThere(options), { worker });
+    } finally {
+      runs.add(-1);
+    }
+  }
+
+  /** `hull`, like `meshAside`: worth it for some hundred points and more, or for many hulls. */
+  static async hullAside(points: readonly Vec3[]): Promise<Shape> {
+    const { worker, runs } = chooseThread();
+    try {
+      return await spawn(hullThere(points), { worker });
+    } finally {
+      runs.add(-1);
+    }
   }
 
   static #still(surface: Surface): Shape {
@@ -191,6 +249,56 @@ export class Shape {
     };
     return { min: o - reach, max: o + reach };
   }
+}
+
+async function meshThere(positions: readonly f32[], indices: readonly u32[]): Promise<Shape> {
+  return Shape.mesh(positions, indices);
+}
+
+async function heightsThere(options: HeightFieldOptions): Promise<Shape> {
+  return Shape.heightField(options);
+}
+
+async function hullThere(points: readonly Vec3[]): Promise<Shape> {
+  return Shape.hull(points);
+}
+
+/** `Shape.tips`. */
+function tips(center: Vec3, points: readonly Vec3[], facets: Hull | null, inner: f64): Vec3[] {
+  const all: Vec3[] = [];
+  for (const p of points) {
+    const at = facets === null ? p : outward(center, p - center, facets, inner);
+    if (at.distanceTo(center) > inner && all.every((q) => q.distanceTo(at) > inner * 0.5)) {
+      all.push(at);
+    }
+  }
+  return all;
+}
+
+/** How far a ball of radius `r` gets from `at` by `way` within `hull`, sliding along its faces. */
+function outward(at: Vec3, way: Vec3, hull: Hull, r: f64): Vec3 {
+  let left = way;
+  for (let i: i64 = 0; i < SLIDES; i++) {
+    let part = 1.0;
+    let face: i64 = -1;
+    for (let f: i64 = 0; f < hull.faces; f++) {
+      const along = hull.normals[f].dot(left);
+      if (along > 1.0e-9) {
+        const room = Math.max(hull.offsets[f] - r - hull.normals[f].dot(at), 0.0);
+        if (room < along * part) {
+          part = room / along;
+          face = f;
+        }
+      }
+    }
+    at = at + left * part;
+    if (face < 0) {
+      break;
+    }
+    left = left * (1.0 - part);
+    left = left - hull.normals[face] * hull.normals[face].dot(left);
+  }
+  return at;
 }
 
 function size(shape: string, name: string, v: f64): f64 {
