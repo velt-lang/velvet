@@ -4,14 +4,16 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
 import { describe, expect, it } from "velt/test";
+import { switchOff, switchOn } from "velvet-code/plug/health";
 import { Diagnostic, pathToUri, Raw } from "velvet-lsp";
 import { Plugin } from "velvet-workbench";
 import { Scripted } from "../../../packages/lsp/tests/scripted";
 import { forServer, ofServer } from "../src/servers/address";
 import { problemsOf } from "../src/servers/found";
 import { serversIn } from "../src/servers/plugin";
-import { isWithin, programOf } from "../src/servers/program";
-import { isTooWide, projectOf, Trust } from "../src/servers/trust";
+import { hasDrive, homeOf, isWhole, isWithin, parentOf } from "../src/servers/paths";
+import { placesOf, programOf } from "../src/servers/program";
+import { isTooWide, openedOf, projectOf, textWith, Trust } from "../src/servers/trust";
 import { Folder } from "./folder";
 
 const ABILITIES = `{"textDocumentSync":{"openClose":true,"change":1,"save":true}}`;
@@ -24,7 +26,9 @@ class Shop {
   readonly app: Folder;
   readonly servers: Scripted[] = [];
   readonly projects: string[] = [];
+  /** The answers, and the file after them. */
   readonly kept: string[] = [];
+  file: string = "";
   /** The folder as it really is. */
   readonly real: string;
   #heard: i64 = -1;
@@ -38,8 +42,9 @@ class Shop {
       return {
         home,
         trusted: trusted.replaceAll("@", real),
-        keeps: (text) => {
-          this.kept.push(text);
+        keeps: (folder, isYes) => {
+          this.kept.push(`${isYes ? "yes" : "no"} ${folder}`);
+          this.file = textWith(this.file, folder, isYes);
         },
         options: (project) => {
           if (this.refusal !== "") {
@@ -181,8 +186,7 @@ describe("before a yes", () => {
     await app.until(() => app.hears(QUESTION));
     app.click("button", "Trust This Folder");
     expect(app.hears(QUESTION)).toBe(false);
-    expect(shop.kept.length).toBe(1);
-    expect(JSON.parse<{ trusted: string[] }>(shop.kept[0]).trusted).toEqual([shop.real]);
+    expect(shop.kept).toEqual([`yes ${shop.real}`]);
     expect(shop.projects).toEqual([shop.real]);
     const _ = await shop.server.last("textDocument/didOpen");
     expect(textOf(shop.server)).toBe(`x${A}`);
@@ -318,7 +322,7 @@ describe("a server that runs", () => {
     app.click("button", "Velt: getting ready");
     app.click("button", "No Longer Trust This Folder");
     await app.until(() => app.hears("Velt: not running"));
-    expect(JSON.parse<{ trusted: string[] }>(shop.kept.at(-1) ?? "").trusted.length).toBe(0);
+    expect(shop.kept).toEqual([`no ${shop.real}`]);
     app.click("button", "Velt: not running");
     expect(app.hears(QUESTION)).toBe(true);
     expect(shop.projects.length).toBe(1);
@@ -332,8 +336,34 @@ describe("a server that runs", () => {
     await app.until(() => shop.servers.length === 2);
     const _ = await shop.server.last("textDocument/didOpen");
     expect(textOf(shop.server)).toBe(`x${A}`);
+    shop.publish("a.velt", "It is wrong");
+    await app.until(() => app.hears("1 error"));
     shop.server.end();
     await app.until(() => app.hears("Velt: failed"));
+    expect(app.hears("1 error")).toBe(false);
+    app.end();
+  });
+
+  it("shows what is wrong in a file, however many before it had nothing", async () => {
+    const shop = await Shop.trusted("many");
+    const { app } = shop;
+    for (let i = 0; i < 501; i++) {
+      shop.publish(`none-${i}.velt`, "");
+    }
+    shop.publish("My Part/b.velt", "It is wrong");
+    await app.until(() => app.hears("1 error"));
+    app.end();
+  });
+
+  it("ends at once with its plugin, which offers nothing while it is switched off", async () => {
+    const shop = await Shop.trusted("off");
+    const { app, server } = shop;
+    expect(app.hears("Velt: getting ready")).toBe(true);
+    switchOff("code.servers", "you switched it off", true);
+    await app.until(() => server.of("shutdown").length === 1);
+    expect(app.hears("Velt:")).toBe(false);
+    switchOn("code.servers");
+    await app.until(() => app.hears("Velt: not running"));
     app.end();
   });
 
@@ -356,7 +386,7 @@ describe("a server that runs", () => {
 });
 
 describe("the trusted folders", () => {
-  const holds = (text: string, folder: string): bool => new Trust(text, (_) => {}).holds(folder);
+  const holds = (text: string, folder: string): bool => new Trust(text, (_, _y) => {}).holds(folder);
 
   it("are those that the file says, with all in them, and no other", () => {
     expect(holds(`{"trusted":["/p/shop"]}`, "/p/shop")).toBe(true);
@@ -382,14 +412,31 @@ describe("the trusted folders", () => {
   });
 
   it("lose a yes with those around it and in it", () => {
-    const kept: string[] = [];
-    const trust = new Trust(`{"trusted":["/p","/p/a/b","/q"]}`, (text) => {
-      kept.push(text);
+    let file = `{"trusted":["/p","/p/a/b","/q"]}`;
+    const trust = new Trust(file, (folder, isYes) => {
+      file = textWith(file, folder, isYes);
     });
     trust.remove("/p/a");
     expect(trust.holds("/p/a") || trust.holds("/p/a/b") || trust.holds("/p")).toBe(false);
     expect(trust.holds("/q")).toBe(true);
-    expect(kept.length).toBe(1);
+    expect(JSON.parse<{ trusted: string[] }>(file).trusted).toEqual(["/q"]);
+  });
+
+  it("don't get back one that was taken back in another window of the app", () => {
+    let file = `{"trusted":["/p"]}`;
+    const keeps = (folder: string, isYes: bool): void => {
+      file = textWith(file, folder, isYes);
+    };
+    const [one, other] = [new Trust(file, keeps), new Trust(file, keeps)];
+    one.remove("/p");
+    other.add("/q");
+    expect(JSON.parse<{ trusted: string[] }>(file).trusted).toEqual(["/q"]);
+  });
+
+  it("are kept with drives too", () => {
+    const text = JSON.stringify({ trusted: ["C:\\Work\\shop"] });
+    expect(holds(text, "C:\\Work\\shop") && holds(text, "C:\\Work\\shop\\part")).toBe(true);
+    expect(holds(text, "C:\\Work\\shopping") || holds(text, "D:\\Work\\shop")).toBe(false);
   });
 
   it("are never the home of the user or more", () => {
@@ -407,6 +454,13 @@ function emptied(name: string): string {
 }
 
 describe("a project", () => {
+  it("is looked for from the folder of a file that is opened by itself", () => {
+    const top = emptied("file");
+    writeFileSync(`${top}/a.velt`, "");
+    expect(openedOf([`${top}/a.velt`, `${top}/none`, top])).toEqual([top, top]);
+    rmSync(top, { recursive: true, force: true });
+  });
+
   it(
     "begins at the topmost manifest, also above the opened folder; without any it is that folder",
     () => {
@@ -422,17 +476,25 @@ describe("a project", () => {
   );
 });
 
+/** A file that could be a program. */
+function put(path: string): void {
+  mkdirSync(parentOf(path), { recursive: true });
+  writeFileSync(path, "");
+}
+
 describe("the program", () => {
-  it("is found in PATH, and never in an opened folder or by a path that isn't whole", () => {
+  const name = "tool-of-the-test";
+
+  it("is found in PATH, and never in an opened folder, by a path that isn't whole, or as a folder", () => {
     const top = emptied("program");
     for (const folder of ["own", "opened/bin", "home/.velt/bin"]) {
-      mkdirSync(`${top}/${folder}`, { recursive: true });
-      writeFileSync(`${top}/${folder}/tool-of-the-test`, "");
+      put(`${top}/${folder}/${name}`);
     }
-    symlinkSync(`${top}/opened/bin/tool-of-the-test`, `${top}/link-of-the-test`);
-    const [name, opened] = ["tool-of-the-test", [`${top}/opened`]];
+    mkdirSync(`${top}/folder/${name}`, { recursive: true });
+    symlinkSync(`${top}/opened/bin/${name}`, `${top}/link-of-the-test`);
+    const opened = [`${top}/opened`];
     const find = (path: string, home: string): string => programOf(name, path, home, opened);
-    expect(find(`${top}/opened/bin:${top}/own`, "/nobody")).toBe(`${top}/own/${name}`);
+    expect(find(`${top}/opened/bin:${top}/folder:${top}/own`, "/nobody")).toBe(`${top}/own/${name}`);
     expect(find(`${top}/opened/bin:.:bin`, "/nobody")).toBe("");
     expect(find("", `${top}/home`)).toBe(`${top}/home/.velt/bin/${name}`);
     expect(programOf("link-of-the-test", top, "/nobody", opened)).toBe("");
@@ -440,11 +502,67 @@ describe("the program", () => {
     rmSync(top, { recursive: true, force: true });
   });
 
-  it("isn't in a folder whose name only begins so", () => {
-    expect(isWithin("/a/bc", "/a/b") || isWithin("/a", "/a/b")).toBe(false);
-    expect(isWithin("/a/b", "/a/b") && isWithin("/a/b/c", "/a/b") && isWithin("/a", "/")).toBe(
-      true,
+  it("may be a whole path, but not one in an opened folder, and no other path", () => {
+    const top = emptied("whole");
+    put(`${top}/own/${name}`);
+    put(`${top}/opened/${name}`);
+    const find = (program: string): string => programOf(program, top, "/nobody", [`${top}/opened`]);
+    expect(find(`${top}/own/${name}`)).toBe(`${top}/own/${name}`);
+    expect(find(`${top}/opened/${name}`) + find(`own/${name}`) + find(`${top}/own/none`)).toBe("");
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  it("isn't looked for from the root of a drive, where anybody may put one", () => {
+    const top = emptied("drives");
+    put(`${top}/${name}`);
+    put(`${top}/${name}.exe`);
+    expect(programOf(name, top, "/nobody", [])).toBe(`${top}/${name}`);
+    expect(programOf(name, top, "C:\\Users\\me", [])).toBe("");
+    expect(programOf(name, `C:\\Windows;${top}`, "", [])).toBe("");
+    expect(placesOf("C:\\Windows;/x;bin", "C:\\Users\\me").join(" ")).toBe(
+      "C:\\Windows C:\\Users\\me/.velt/bin",
     );
+    expect(placesOf("/x:bin", "/home/me").join(" ")).toBe(
+      "/x /home/me/.velt/bin /opt/homebrew/bin /usr/local/bin",
+    );
+    rmSync(top, { recursive: true, force: true });
+  });
+});
+
+describe("a path", () => {
+  it("is whole from the root, from a drive or from a server's name", () => {
+    const whole = ["/", "/a", "C:\\a", "c:/a", "\\\\pc\\share"];
+    expect(whole.every((p) => isWhole(p))).toBe(true);
+    expect(["", ".", "a/b", "C:a", "\\a"].some((p) => isWhole(p))).toBe(false);
+    expect(hasDrive("/a") || hasDrive("a")).toBe(false);
+  });
+
+  it("has a parent up to its root, of either kind", () => {
+    const up = (path: string): string => {
+      const all: string[] = [];
+      for (let at = path; all.at(-1) !== at; at = parentOf(at)) {
+        all.push(at);
+      }
+      return all.join(" ");
+    };
+    expect(up("/a/b\\c")).toBe("/a/b\\c /a /");
+    expect(up("C:\\a\\b")).toBe("C:\\a\\b C:\\a C:\\");
+    expect(up("C:\\a/b")).toBe("C:\\a/b C:\\a C:\\");
+    expect(up("\\\\pc\\share")).toBe("\\\\pc\\share \\\\pc \\\\");
+  });
+
+  it("isn't in a folder whose name only begins so", () => {
+    expect(isWithin("/a/bc", "/a/b") || isWithin("/a", "/a/b") || isWithin("/a", "")).toBe(false);
+    expect(isWithin("/a/b\\c", "/a/b") || isWithin("C:\\ab", "C:\\a")).toBe(false);
+    expect(isWithin("/a/b", "/a/b") && isWithin("/a/b/c", "/a/b") && isWithin("/a", "/")).toBe(true);
+    expect(isWithin("C:\\a\\b", "C:\\a") && isWithin("C:\\a", "C:\\")).toBe(true);
+  });
+
+  it("to the user's home is the first that leads somewhere", () => {
+    const top = emptied("home");
+    expect(homeOf([`${top}/none`, undefined, "", top])).toBe(top);
+    expect(homeOf([undefined])).toBe("");
+    rmSync(top, { recursive: true, force: true });
   });
 });
 
