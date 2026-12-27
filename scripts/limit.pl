@@ -8,7 +8,8 @@
 # it takes more: 10 for every build and for tune.sh's tests, 14 for release builds and core's tests, which start there only
 # with 20 GB free. That is until the pinned Velt has #6744 mended, a spread of a style with many optional fields (dev.sh never
 # runs two of those tests at once). Nor may anything the command started be there when it ended: what is still in the group a
-# second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the looking and the ending.
+# second later is named and ended (exit 126, whatever the command's was). On Windows limit-windows.cs does the looking and the ending,
+# and has all of the group run at full speed, not on the cores that save power; VELVET_FULL_SPEED=0 leaves that to Windows.
 use strict; use warnings; use Digest::SHA 'sha1_hex'; use Fcntl ':flock'; use IPC::Open2; use POSIX ':sys_wait_h'; use Time::HiRes 'time';
 $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait for
 $SIG{PIPE} = 'IGNORE';
