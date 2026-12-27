@@ -60,8 +60,6 @@ struct Place {
       this.size === o.size &&
       this.far === o.far;
   }
-}
-
 /** Pixels of a map that a fine model may be wrong in it: half of what `Light.shadowOffset` has, so that no level shades another. */
 const FINE_ERROR = 0.3;
 
@@ -85,6 +83,7 @@ export class ShadowMap {
   /** Whether the current map has movers to draw over its retained image. */
   moving: bool = false;
   staticReady: bool = false;
+  looked: i64 = 0;
   /** From the world to the map. */
   toClip: Mat4 = Mat4.identity;
   /** How fine models are looked at. */
@@ -108,10 +107,14 @@ export class ShadowMap {
   #own: i64 = -1;
   #time: f64 = 0.0;
   #placeMoved: bool = false;
-  #staticVersion: i64 = -1;
   #stillPictures: i64 = 0;
   #top: f64 = -Infinity;
   #activeFine: Choosings = this.fine;
+  #inKept: i32[] = [];
+  #drawn: i32 = 0;
+  #keptCount: i64 = 0;
+  #stillSlots: i32[] = [];
+  #moverSlots: i32[] = [];
 
   get sent(): i64 {
     return this.#lens.sent + this.#seen.sent;
@@ -161,7 +164,7 @@ export class ShadowMap {
     };
     // What is smaller than a pixel would only flicker.
     this.list.cast(world, frustum, r / (SUN_SIDE as f64));
-    this.#classify(world, frustum, r / (SUN_SIDE as f64));
+    this.#classify(world);
     // As deep as what is in it, so that nothing is cut off.
     let top = c.dot(z) + r;
     const [list, n] = [this.list.seen, this.list.count];
@@ -196,7 +199,7 @@ export class ShadowMap {
     const pixels = (SPOT_SIDE as f64) / (2.0 * place.size) * (1.0 + place.size * place.size);
     this.glance = { frustum, eye: place.eye, pixels, perspective: true, near, error: FINE_ERROR };
     this.list.cast(world, frustum, 0.0);
-    this.#classify(world, frustum, 0.0);
+    this.#classify(world);
     this.#compare(world);
   }
 
@@ -249,41 +252,46 @@ export class ShadowMap {
     this.#time = world.time;
   }
 
-  /** Separates changed casters after a map's place has stayed put. */
-  #classify(world: World, frustum: Frustum, least: f64): void {
-    if (this.#placeMoved || this.#version < 0) {
-      this.moving = false;
-      this.still.cast(world, frustum, least);
-      this.#stillSeen.send(this.still.seen, this.still.count);
-      this.movers.castPlacedFrom(world, this.list, world.version, true);
-      this.#moverSeen.send(this.movers.seen, this.movers.count);
-      if (this.kept !== null && this.#placeMoved) {
-        this.staticDue = true;
-      }
-      this.#staticVersion = world.version;
-      return;
-    }
+  /** Separates the current search once; the marks describe the last retained layer. */
+  #classify(world: World): void {
     const oldVersion = this.#version;
-    const oldStill = this.still.seen;
-    const oldStillCount = this.still.count;
+    const marking = this.#drawn;
+    const first = this.#version < 0;
     const current = this.list.seen;
-    let changed = false;
-    for (let i: i64 = 0; i < this.list.count; i++) {
-      changed = changed || world.changedAt[this.list.seen[i] as i32] > this.#version;
+    const n = this.list.count;
+    this.looked = n;
+    while ((this.#inKept.length as i64) < (world.castR.length as i64)) {
+      this.#inKept.push(-1);
     }
-    let oldStaticChanged = false;
-    for (let i: i64 = 0; i < oldStillCount; i++) {
-      const s = oldStill[i] as i32;
-      const placed = world.placedAt[s] > oldVersion;
-      const changedAt = world.changedAt[s] > oldVersion;
-      const remains = contains(current, this.list.count, s);
-      oldStaticChanged = oldStaticChanged || placed || changedAt || !remains;
+    this.#stillSlots.length = 0;
+    this.#moverSlots.length = 0;
+    let stood: i64 = 0;
+    let stale = false;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = current[i] as i32;
+      const inKept = !first && this.#inKept[s] === marking;
+      const placed = !first && world.placedAt[s] > oldVersion;
+      const changed = !first && world.changedAt[s] > oldVersion;
+      const mover = this.kept !== null && (this.#placeMoved ? !inKept : placed);
+      if (inKept) {
+        stood += 1;
+        stale = stale || placed || changed;
+      }
+      if (mover) {
+        this.#moverSlots.push(s);
+      } else {
+        this.#stillSlots.push(s);
+        stale = stale || (inKept && changed);
+      }
     }
-    if (!changed && !oldStaticChanged && this.kept === null) {
+    stale = stale || (!first && stood < this.#keptCount);
+    if (this.kept === null && this.#moverSlots.length === 0) {
+      this.still.castSlots(world, this.#stillSlots, this.#stillSlots.length as i64);
+      this.#stillSeen.send(this.still.seen, this.still.count);
+      this.movers.castSlots(world, this.#moverSlots, 0);
+      this.#moverSeen.send(this.movers.seen, this.movers.count);
+      this.moving = false;
       return;
-    }
-    if (oldStaticChanged && this.kept !== null) {
-      this.staticDue = true;
     }
     if (this.kept === null) {
       const target = this.target;
@@ -295,14 +303,14 @@ export class ShadowMap {
         use: TextureUse.Target | TextureUse.Sampled | TextureUse.Read,
         name: "scene3d/static-shadows",
       });
-      this.#staticVersion = this.#version;
-      this.staticDue = true;
+      stale = true;
     }
-    this.still.castPlacedFrom(world, this.list, this.#staticVersion, false);
-    this.movers.castPlacedFrom(world, this.list, this.#staticVersion, true);
+    this.still.castSlots(world, this.#stillSlots, this.#stillSlots.length as i64);
+    this.movers.castSlots(world, this.#moverSlots, this.#moverSlots.length as i64);
     this.#stillSeen.send(this.still.seen, this.still.count);
     this.#moverSeen.send(this.movers.seen, this.movers.count);
     this.moving = this.movers.count > 0;
+    this.staticDue = this.staticDue || stale || this.#placeMoved;
   }
 
   /** The group 0 of `p`. `holes`: its shader reads the materials; `bent`: the bones; `mapped`: images. */
@@ -362,8 +370,12 @@ export class ShadowMap {
     }
   }
 
-  finishStatic(version: i64): void {
-    this.#staticVersion = version;
+  finishStatic(): void {
+    this.#drawn += 1;
+    this.#keptCount = this.still.count;
+    for (let i: i64 = 0; i < this.still.count; i++) {
+      this.#inKept[this.still.seen[i] as i32] = this.#drawn;
+    }
   }
 
   /** Retained storage is useful only while a map is being used by a moving scene. */
@@ -379,12 +391,15 @@ export class ShadowMap {
   }
 
   releaseKept(): void {
+    const had = this.kept !== null;
     this.kept?.dispose();
     this.kept = null;
     this.staticDue = false;
     this.moving = false;
     this.#stillPictures = 0;
-    this.due = true;
+    if (had) {
+      this.due = true;
+    }
   }
 
   /** The numbers of the objects in it, on the card. */
@@ -645,13 +660,4 @@ function column(d: f32[], at: i64, v: Vec4): void {
   d[at + 1] = v.y as f32;
   d[at + 2] = v.z as f32;
   d[at + 3] = v.w as f32;
-}
-
-function contains(values: readonly f32[], count: i64, wanted: i32): bool {
-  for (let i: i64 = 0; i < count; i++) {
-    if ((values[i] as i32) === wanted) {
-      return true;
-    }
-  }
-  return false;
 }
