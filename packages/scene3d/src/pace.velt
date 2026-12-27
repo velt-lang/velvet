@@ -34,6 +34,15 @@ const [TIMED, AFTER]: [i64, i64] = [6, 5];
 const SHARE: f64 = 0.92;
 /** Seconds without a late picture before the next larger size is tried, at first and at most; and how long a try takes. */
 const [REST, LONGEST, TRY]: [f64, f64, f64] = [2.0, 120.0, 1.5];
+/**
+ * After a try that was kept, with none before it that failed, the next follows at once and goes so many sizes further: from the smallest
+ * size to the right one in some seconds. No more than two: one that is too large is late by a beat, not by three.
+ */
+const CLIMBS: i64 = 2;
+/** A size that got too much within so many seconds after its try wasn't in time, but in luck: that counts as a try that failed. */
+const LUCK: f64 = 20.0;
+/** The first seconds say nothing, as shaders and textures are made in them; a picture counts as `LONG` at most, however long it stood still. */
+const [BEGINS, LONG]: [f64, f64] = [1.0, 0.1];
 /** Seconds until the card is asked again when it wasn't what was late. */
 const NOT_THE_CARD: f64 = 2.0;
 
@@ -41,14 +50,15 @@ const NOT_THE_CARD: f64 = 2.0;
  *     const pace = new Pace({ start: 0.73 });
  *     const renderer = new Renderer({ scale: pace.scale });
  *     // in each picture; `interval`: from the last `frame` event
- *     renderer.scale = pace.picture(seconds, interval);
+ *     renderer.scale = pace.picture(seconds, interval, (width * height) as i64);
  *
  * Only for what draws without a pause: where a picture comes only when something changed, all look late.
  *
  * What counts is whether pictures come in time, not the card's clock: a card with little to do runs slower, and its times say that it
  * could do no more when it could. So it gets larger only by trying: after a while in time the next size, and back at the first late picture; then
- * it waits twice as long before the next try, and half as long after one that was kept. It gets smaller when several were late and the card is why: then the card is busy, and its
- * times are right. A picture that waits for the program gets no smaller, as that would help nobody.
+ * it waits twice as long before the next try, and half as long after one that was kept. It gets smaller when several were late and the card
+ * is why: then the card is busy, and its times are right; and soon after that it tries again, as what was late may be over. A picture that
+ * waits for the program gets no smaller, as that would help nobody.
  */
 export class Pace {
   readonly #from: f64;
@@ -62,8 +72,16 @@ export class Pace {
   /** Seconds since one was late, and how many it takes before a try. */
   #calm: f64 = 0.0;
   #rest: f64 = REST;
-  /** Seconds that are left of a try; 0: there is none. */
+  /** Seconds that are left of a try; 0: there is none. And how many sizes it went up. */
   #trying: f64 = 0.0;
+  #by: i64 = 1;
+  /** Whether the last try was kept, and the next one follows at once. */
+  #climbing: bool = false;
+  /** Seconds since a try was kept. */
+  #kept: f64 = LUCK;
+  /** Seconds that are left of the beginning. */
+  #begins: f64 = BEGINS;
+  #pixels: i64 = 0;
   /** Pictures since the card's clock was turned on, and the sum of its times; -1: it is off. */
   #timing: i64 = -1;
   #sum: f64 = 0.0;
@@ -91,15 +109,19 @@ export class Pace {
 
   /**
    * A picture is drawn, `seconds` after the one before, on a screen that shows one each `interval` seconds. Gives `scale`. With 0 seconds
-   * it begins to count anew, as after a pause.
+   * it begins anew, and the next second isn't judged: after a pause. So it does when `pixels`, how many the window has, are other ones.
    */
-  picture(seconds: f64, interval: f64): f64 {
-    if (!(seconds > 0.0 && interval > 0.0)) {
+  picture(seconds: f64, interval: f64, pixels: i64 = 0): f64 {
+    if (!(seconds > 0.0 && interval > 0.0) || pixels !== this.#pixels) {
+      this.#pixels = pixels;
       this.#count();
+      this.#begins = BEGINS;
       return this.scale;
     }
-    if (this.#fresh > 0) {
+    this.#kept += seconds;
+    if (this.#fresh > 0 || this.#begins > 0.0) {
       this.#fresh -= 1;
+      this.#begins -= Math.min(seconds, LONG);
       return this.scale;
     }
     const goal = this.#goal(interval);
@@ -117,10 +139,8 @@ export class Pace {
       this.#time(goal);
     } else if (this.#late >= LATE && this.#blameless === 0.0 && this.#has(1)) {
       this.#ask(goal);
-    } else if (this.#calm >= this.#rest && this.#has(-1)) {
-      this.#change(-1);
-      this.#fresh = MAKES;
-      this.#trying = TRY;
+    } else if ((this.#climbing || this.#calm >= this.#rest) && this.#has(-1)) {
+      this.#try();
     }
     if (this.#seen >= OF) {
       this.#seen = 0;
@@ -147,6 +167,13 @@ export class Pace {
       : this.#size > 0 && this.scale < this.#to;
   }
 
+  #try(): void {
+    this.#by = this.#climbing && SIZES[this.#size - 1] < this.#to ? CLIMBS : 1;
+    this.#change(-this.#by);
+    this.#fresh = MAKES;
+    this.#trying = TRY;
+  }
+
   #change(by: i64): void {
     // (`#has` or `#took` have seen to it that there is one.)
     this.#size += by;
@@ -168,13 +195,19 @@ export class Pace {
   /** On with a try. */
   #go(seconds: f64, late: bool): void {
     if (late) {
-      this.#change(1);
-      this.#rest = Math.min(this.#rest * 2.0, LONGEST);
+      this.#change(this.#by);
+      this.#climbing = false;
+      // (The size between the two may be in time.)
+      if (this.#by === 1) {
+        this.#rest = Math.min(this.#rest * 2.0, LONGEST);
+      }
       return;
     }
     this.#trying -= seconds;
     if (this.#trying <= 0.0) {
       this.#count();
+      this.#climbing = this.#rest === REST;
+      this.#kept = 0.0;
       this.#rest = Math.max(this.#rest * 0.5, REST);
     }
   }
@@ -228,7 +261,8 @@ export class Pace {
       by += 1;
     }
     this.#change(by);
+    this.#climbing = false;
     // (More than a try that was kept takes away: or one that is in time only now and then would come and go for ever.)
-    this.#rest = Math.min(this.#rest * 4.0, LONGEST);
+    this.#rest = this.#kept < LUCK ? Math.min(this.#rest * 4.0, LONGEST) : REST;
   }
 }
