@@ -1,0 +1,119 @@
+// code-app: `World`, what the help for a language needs of the user's machine: their program, their settings, their home. Tests have one
+// of their own, in which nothing is started and nothing kept.
+
+import { existsSync, mkdirSync, readFileSync } from "velt/fs";
+import { basename, dirname } from "velt/path";
+import { Folder, pathToUri, SessionOptions } from "velvet-lsp";
+import { replaceFile, settingsFolder } from "velvet-platform";
+import { lastThread } from "velvet-threads";
+import { Bench } from "velvet-workbench";
+import { programOf, really } from "./program";
+
+export type World = {
+  /** How a server is started for this project; a text: why it can't be. */
+  readonly options: (project: string) => SessionOptions | string;
+  /** The user's home, as it really is; "": nobody says it. */
+  readonly home: string;
+  /** The answers that were kept, and where new ones go. */
+  readonly trusted: string;
+  readonly keeps: (text: string) => void;
+};
+
+/** Nobody sees this program, so nothing that it starts may wait for somebody to type something. */
+function quiet(): Map<string, string> {
+  const env = new Map<string, string>([
+    ["VELT_TOOLCHAIN_AUTO_INSTALL", "0"],
+    ["GIT_TERMINAL_PROMPT", "0"],
+    ["GIT_ASKPASS", "true"],
+    ["SSH_ASKPASS", "true"],
+  ]);
+  if (process.env.GIT_SSH_COMMAND === undefined) {
+    env.set("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+  }
+  return env;
+}
+
+type Chosen = { program?: string; args?: string[] };
+
+/** What the user says of the program in their settings; a text: that can't be read. */
+function chosenIn(file: string): Chosen | string {
+  if (!existsSync(file)) {
+    return {};
+  }
+  try {
+    return JSON.parse<{ velt?: Chosen }>(readFileSync(file)).velt ?? {};
+  } catch (e) {
+    return `${file} can't be read: ${e}`;
+  }
+}
+
+/** Gives why it couldn't be; "": it is kept. */
+async function keep(file: string, text: string): Promise<string> {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    replaceFile(file, text);
+    return "";
+  } catch (e) {
+    return `${e}`;
+  }
+}
+
+function readOf(file: string): string {
+  try {
+    return existsSync(file) ? readFileSync(file) : "";
+  } catch (_) {
+    // (Nothing is trusted then.)
+    return "";
+  }
+}
+
+/** A project as the protocol names it; none: it has no address, as its path is no text of Unicode. */
+function named(project: string): Folder[] {
+  try {
+    return [{ uri: pathToUri(project), name: basename(project) }];
+  } catch (_) {
+    return [];
+  }
+}
+
+/** The user's own. */
+export function worldOf(bench: Bench): World {
+  const settings = settingsFolder();
+  const folder = settings === null ? "" : `${settings}/velvet-code`;
+  const file = folder === "" ? "" : `${folder}/trusted.json`;
+  const home = really(process.env.HOME ?? process.env.USERPROFILE ?? "");
+  return {
+    home,
+    trusted: file === "" ? "" : readOf(file),
+    keeps: (text) => {
+      if (file === "") {
+        return;
+      }
+      const kept = async (): Promise<void> => {
+        const wrong = await spawn(keep(file, text), { worker: lastThread() });
+        if (wrong !== "") {
+          bench.said.value = `Your answer can't be kept: ${wrong}`;
+        }
+      };
+      const _ = kept();
+    },
+    options: (project) => {
+      const chosen = folder === "" ? {} : chosenIn(`${folder}/servers.json`);
+      if (typeof chosen === "string") {
+        return chosen;
+      }
+      const name = chosen.program ?? "velt";
+      const opened = [...bench.roots.map(really), project].filter((f) => f !== "");
+      const program = programOf(name, process.env.PATH ?? "", home, opened);
+      if (program === "") {
+        return `${name} isn't there: neither in PATH nor where such programs are`;
+      }
+      const cwd = home === "" ? dirname(program) : home;
+      return {
+        server: { program, args: chosen.args ?? ["lsp"], cwd, env: quiet() },
+        folders: named(project),
+        client: "velvet-code",
+      };
+    },
+  };
+}

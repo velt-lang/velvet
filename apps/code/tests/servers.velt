@@ -1,0 +1,478 @@
+// code-app: the help of a language server in the whole app: it runs only where the user works and after their yes, hears each change once,
+// and what it says is wrong stands where it means. The server is one within the test.
+
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { Diagnostic, pathToUri, Raw } from "velvet-lsp";
+import { Plugin } from "velvet-workbench";
+import { Scripted } from "../../../packages/lsp/tests/scripted";
+import { forServer, ofServer } from "../src/servers/address";
+import { problemsOf } from "../src/servers/found";
+import { serversIn } from "../src/servers/plugin";
+import { isWithin, programOf } from "../src/servers/program";
+import { isTooWide, projectOf, Trust } from "../src/servers/trust";
+import { Folder } from "./folder";
+
+const ABILITIES = `{"textDocumentSync":{"openClose":true,"change":1,"save":true}}`;
+const A = "export const a = 1;\n";
+const B = "export const b = 2;\n";
+const QUESTION = "Do you trust the authors of ";
+
+/** The app in a folder with a package, the servers that it started and the answers that it kept. */
+class Shop {
+  readonly app: Folder;
+  readonly servers: Scripted[] = [];
+  readonly projects: string[] = [];
+  readonly kept: string[] = [];
+  /** The folder as it really is. */
+  readonly real: string;
+  #heard: i64 = -1;
+  /** Why no server can be started; "": one can. */
+  refusal: string = "";
+
+  /** `trusted`: the text that was kept before, with "@" for the folder. */
+  constructor(name: string, trusted: string = "", home: string = "/nobody") {
+    const plugin = serversIn((bench) => {
+      const real = realpathSync(bench.roots[0]);
+      return {
+        home,
+        trusted: trusted.replaceAll("@", real),
+        keeps: (text) => {
+          this.kept.push(text);
+        },
+        options: (project) => {
+          if (this.refusal !== "") {
+            return this.refusal;
+          }
+          this.projects.push(project);
+          return {
+            restarts: 1,
+            restartPause: 1,
+            changeDelay: 1,
+            connect: () => {
+              const server = new Scripted(ABILITIES);
+              this.servers.push(server);
+              return server;
+            },
+          };
+        },
+      };
+    });
+    const files = { "package.velt": "// It\n", "a.velt": A, "My Part/b.velt": B };
+    // (It hears of each change after the servers did.)
+    const witness: Plugin = {
+      id: "test.witness",
+      name: "Witness",
+      about: "Hears what the servers have heard",
+      setup: (host) => {
+        host.documents((_) => ({
+          changed: (_d, { version }) => {
+            this.#heard = version;
+          },
+        }));
+      },
+    };
+    this.app = new Folder(`servers-${name}`, files, [plugin, witness]);
+    this.real = realpathSync(this.app.path);
+  }
+
+  /** The servers' plugin has heard of all that was done to a.velt. */
+  async heard(): Promise<void> {
+    const { document } = this.app.bench.editor!;
+    await this.app.until(() => this.#heard === document.version);
+  }
+
+  get server(): Scripted {
+    return this.servers[this.servers.length - 1];
+  }
+
+  /** With a file open, a letter typed in it, and the yes. */
+  static async trusted(name: string): Promise<Shop> {
+    const shop = new Shop(name, `{"trusted":["@"]}`);
+    await shop.app.open("a.velt");
+    shop.app.type("x");
+    await shop.app.until(() => shop.servers.length === 1);
+    const _ = await shop.server.last("textDocument/didOpen");
+    return shop;
+  }
+
+  uri(name: string): string {
+    return pathToUri(`${this.real}/${name}`);
+  }
+
+  /** The server says that this is wrong in the first letters of a file. */
+  publish(name: string, message: string, version: string = ""): void {
+    const range = `{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}`;
+    const all = message === ""
+      ? ""
+      : `{"range":${range},"severity":1,"message":${JSON.stringify(message)}}`;
+    this.server.notify(
+      "textDocument/publishDiagnostics",
+      `{"uri":${JSON.stringify(this.uri(name))},${version}"diagnostics":[${all}]}`,
+    );
+  }
+
+  /** The names of the files that it was told of. */
+  get told(): string {
+    return this.server.of("textDocument/didOpen")
+      .map((g) => g.params?.get("textDocument")?.get("uri")?.asString() ?? "")
+      .map((uri) => uri.split("/").at(-1) ?? "")
+      .join(" ");
+  }
+}
+
+/** The last text that a server got of a file, by an opening or a change. */
+function textOf(server: Scripted): string {
+  const changed = server.of("textDocument/didChange").at(-1);
+  return changed?.params?.get("contentChanges")?.at(0)?.get("text")?.asString() ??
+    server.of("textDocument/didOpen").at(-1)?.params?.get("textDocument")?.get("text")?.asString() ??
+    "";
+}
+
+describe("before a yes", () => {
+  it("nothing is started, and it is asked at the first letter, which goes into the text as all after it", async () => {
+    const shop = new Shop("ask");
+    const { app } = shop;
+    await app.open("a.velt");
+    expect(app.hears("Velt: not running")).toBe(true);
+    expect(app.hears(QUESTION)).toBe(false);
+    app.type("x");
+    await app.until(() => app.hears(`${QUESTION}${shop.real}?`));
+    app.type("y");
+    app.press("enter");
+    app.type("z");
+    expect(app.text("a.velt")).toBe(`xy\nz${A}`);
+    expect(app.hears(QUESTION)).toBe(true);
+    expect(shop.projects.length + shop.kept.length).toBe(0);
+    app.end();
+  });
+
+  it("it is asked above the files of that project only", async () => {
+    const shop = new Shop("above");
+    const { app } = shop;
+    await app.open("a.velt");
+    app.type("x");
+    await app.until(() => app.hears(QUESTION));
+    await app.open("notes.md");
+    expect(app.hears(QUESTION) || app.hears("Velt:")).toBe(false);
+    app.click("tab", "a.velt, not saved");
+    expect(app.hears(QUESTION)).toBe(true);
+    app.end();
+  });
+
+  it("a yes is kept, and starts it for the whole project with the text as it is", async () => {
+    const shop = new Shop("yes");
+    const { app } = shop;
+    await app.open("a.velt");
+    app.type("x");
+    await app.until(() => app.hears(QUESTION));
+    app.click("button", "Trust This Folder");
+    expect(app.hears(QUESTION)).toBe(false);
+    expect(shop.kept.length).toBe(1);
+    expect(JSON.parse<{ trusted: string[] }>(shop.kept[0]).trusted).toEqual([shop.real]);
+    expect(shop.projects).toEqual([shop.real]);
+    const _ = await shop.server.last("textDocument/didOpen");
+    expect(textOf(shop.server)).toBe(`x${A}`);
+    app.type("y");
+    await app.until(() => textOf(shop.server) === `xy${A}`);
+    app.end();
+  });
+
+  it(`"not now" holds until it is asked for in the status bar`, async () => {
+    const shop = new Shop("later");
+    const { app } = shop;
+    await app.open("a.velt");
+    app.type("x");
+    await app.until(() => app.hears(QUESTION));
+    app.click("button", "Not Now");
+    expect(app.hears(QUESTION)).toBe(false);
+    app.type("y");
+    await shop.heard();
+    expect(app.hears(QUESTION)).toBe(false);
+    expect(shop.projects.length + shop.kept.length).toBe(0);
+    app.click("button", "Velt: not running");
+    expect(app.hears(QUESTION)).toBe(true);
+    app.end();
+  });
+
+  it("a text that another program wrote begins nothing", async () => {
+    const shop = new Shop("disk", `{"trusted":["@"]}`);
+    const { app } = shop;
+    await app.open("a.velt");
+    writeFileSync(`${app.path}/a.velt`, `${A}${B}`);
+    await app.until(() => {
+      const _ = app.bench.files.look();
+      return app.text("a.velt") === `${A}${B}`;
+    });
+    await shop.heard();
+    expect(shop.projects.length).toBe(0);
+    app.type("x");
+    await app.until(() => shop.projects.length === 1);
+    app.end();
+  });
+
+  it("the user's whole home is never asked about", async () => {
+    const home = `${tmpdir()}/velvet-code-app-${process.pid}-servers-home`;
+    const shop = new Shop("home", "", `${realpathSync(tmpdir())}/${home.split("/").at(-1) ?? ""}`);
+    const { app } = shop;
+    await app.open("a.velt");
+    app.click("button", "Velt: not running");
+    expect(app.hears(QUESTION)).toBe(false);
+    expect(app.hears("open its own folder")).toBe(true);
+    app.end();
+  });
+});
+
+describe("a server that runs", () => {
+  it("is never told of the manifest, nor started by a change of it", async () => {
+    const shop = new Shop("manifest", `{"trusted":["@"]}`);
+    const { app } = shop;
+    await app.open("package.velt");
+    app.type("x");
+    expect(app.hears("Velt:")).toBe(false);
+    await app.open("a.velt");
+    app.type("x");
+    await app.until(() => shop.servers.length === 1);
+    app.click("treeitem", "My Part");
+    await app.open("My Part/b.velt");
+    await app.until(() => shop.told.includes("b.velt"));
+    expect(shop.told).toBe("a.velt b.velt");
+    app.end();
+  });
+
+  it("gets ready until it first says something, then runs", async () => {
+    const shop = await Shop.trusted("ready");
+    const { app } = shop;
+    await app.until(() => app.hears("Velt: getting ready"));
+    shop.publish("a.velt", "");
+    await app.until(() => !app.hears("getting ready"));
+    expect(app.hears(`"Velt"`)).toBe(true);
+    app.end();
+  });
+
+  it("shows what is wrong in a file that is open, one that isn't, and one whose folder has a space", async () => {
+    const shop = await Shop.trusted("wrong");
+    const { app } = shop;
+    shop.publish("a.velt", "It is wrong");
+    await app.until(() => app.hears("1 error"));
+    shop.publish("My Part/b.velt", "So is this");
+    await app.until(() => app.hears("2 errors"));
+    app.click("treeitem", "My Part");
+    await app.open("My Part/b.velt");
+    expect(app.bench.editor?.problems.said.errors ?? -1).toBe(1);
+    shop.publish("a.velt", "");
+    await app.until(() => app.hears("1 error"));
+    app.end();
+  });
+
+  it("says it of the version that it means, and of one it never had nothing is shown", async () => {
+    const shop = await Shop.trusted("versions");
+    const { app } = shop;
+    shop.publish("a.velt", "Of none", `"version":77,`);
+    shop.publish("a.velt", "Of the first", `"version":1,`);
+    await app.until(() => app.hears("1 error"));
+    expect(app.bench.run("workbench.action.nextProblem")).toBe(true);
+    await app.until(() => app.hears("Of the first"));
+    expect(app.hears("Of none")).toBe(false);
+    app.end();
+  });
+
+  it("that is stopped takes away what it said, and is started again by a press only", async () => {
+    const shop = await Shop.trusted("stop");
+    const { app } = shop;
+    shop.publish("a.velt", "It is wrong");
+    await app.until(() => app.hears("1 error"));
+    app.click("button", "Velt");
+    expect(app.hears(`For ${shop.real}`)).toBe(true);
+    app.click("button", "Stop");
+    await app.until(() => app.hears("Velt: not running"));
+    expect(app.hears("1 error")).toBe(false);
+    app.type("y");
+    await shop.heard();
+    expect(shop.projects.length).toBe(1);
+    app.click("button", "Velt: not running");
+    await app.until(() => shop.servers.length === 2);
+    expect(shop.projects.length).toBe(2);
+    app.end();
+  });
+
+  it("ends at once when the yes is taken back, and that is kept", async () => {
+    const shop = await Shop.trusted("untrust");
+    const { app } = shop;
+    app.click("button", "Velt: getting ready");
+    app.click("button", "No Longer Trust This Folder");
+    await app.until(() => app.hears("Velt: not running"));
+    expect(JSON.parse<{ trusted: string[] }>(shop.kept.at(-1) ?? "").trusted.length).toBe(0);
+    app.click("button", "Velt: not running");
+    expect(app.hears(QUESTION)).toBe(true);
+    expect(shop.projects.length).toBe(1);
+    app.end();
+  });
+
+  it("is failed when it ends too often, and why is said", async () => {
+    const shop = await Shop.trusted("failed");
+    const { app } = shop;
+    shop.server.end();
+    await app.until(() => shop.servers.length === 2);
+    const _ = await shop.server.last("textDocument/didOpen");
+    expect(textOf(shop.server)).toBe(`x${A}`);
+    shop.server.end();
+    await app.until(() => app.hears("Velt: failed"));
+    app.end();
+  });
+
+  it("that can't be started says so once, and tries it again at a press", async () => {
+    const shop = new Shop("none", `{"trusted":["@"]}`);
+    const { app } = shop;
+    shop.refusal = "velt isn't there";
+    await app.open("a.velt");
+    app.type("x");
+    await app.until(() => app.hears("Velt: can't start"));
+    expect(app.hears("velt isn't there")).toBe(true);
+    shop.refusal = "";
+    app.type("y");
+    await shop.heard();
+    expect(shop.projects.length).toBe(0);
+    app.click("button", "Velt: can't start");
+    await app.until(() => shop.projects.length === 1);
+    app.end();
+  });
+});
+
+describe("the trusted folders", () => {
+  const holds = (text: string, folder: string): bool => new Trust(text, (_) => {}).holds(folder);
+
+  it("are those that the file says, with all in them, and no other", () => {
+    expect(holds(`{"trusted":["/p/shop"]}`, "/p/shop")).toBe(true);
+    expect(holds(`{"trusted":["/p/shop"]}`, "/p/shop/part")).toBe(true);
+    expect(holds(`{"trusted":["/p/shop"]}`, "/p/shopping")).toBe(false);
+    expect(holds(`{"trusted":["/p/shop/part"]}`, "/p/shop")).toBe(false);
+    expect(holds(`{"trusted":["/p/shop"]}`, "")).toBe(false);
+  });
+
+  it("are none in a file that isn't as it should be, or for a path that isn't whole", () => {
+    const wrong = [
+      "",
+      "{",
+      `{"trusted":["/p"`,
+      `{"trusted":"/p"}`,
+      `{"trusted":[1,"/p"]}`,
+      `{"trusted":[""]}`,
+      `{"trusted":["."]}`,
+      `["/p"]`,
+      "null",
+    ];
+    expect(wrong.filter((text) => holds(text, "/p")).join(" ")).toBe("");
+  });
+
+  it("lose a yes with those around it and in it", () => {
+    const kept: string[] = [];
+    const trust = new Trust(`{"trusted":["/p","/p/a/b","/q"]}`, (text) => {
+      kept.push(text);
+    });
+    trust.remove("/p/a");
+    expect(trust.holds("/p/a") || trust.holds("/p/a/b") || trust.holds("/p")).toBe(false);
+    expect(trust.holds("/q")).toBe(true);
+    expect(kept.length).toBe(1);
+  });
+
+  it("are never the home of the user or more", () => {
+    expect(isTooWide("/home/me", "/home/me") && isTooWide("/", "/home/me")).toBe(true);
+    expect(isTooWide("/home/me/shop", "/home/me") || isTooWide("/p", "")).toBe(false);
+  });
+});
+
+/** An empty folder for a test, as it really is. */
+function emptied(name: string): string {
+  const path = `${tmpdir()}/velvet-code-servers-${process.pid}-${name}`;
+  rmSync(path, { recursive: true, force: true });
+  mkdirSync(path, { recursive: true });
+  return realpathSync(path);
+}
+
+describe("a project", () => {
+  it("begins at the topmost manifest, also above the opened folder; without any it is that folder", () => {
+    const top = emptied("project");
+    mkdirSync(`${top}/work/part/src`, { recursive: true });
+    const file = `${top}/work/part/src/a.velt`;
+    expect(projectOf(file, `${top}/work/part`, "package.velt")).toBe(`${top}/work/part`);
+    writeFileSync(`${top}/work/part/package.velt`, "");
+    writeFileSync(`${top}/work/package.velt`, "");
+    expect(projectOf(file, `${top}/work/part`, "package.velt")).toBe(`${top}/work`);
+    rmSync(top, { recursive: true, force: true });
+  });
+});
+
+describe("the program", () => {
+  it("is found in PATH, and never in an opened folder or by a path that isn't whole", () => {
+    const top = emptied("program");
+    for (const folder of ["own", "opened/bin", "home/.velt/bin"]) {
+      mkdirSync(`${top}/${folder}`, { recursive: true });
+      writeFileSync(`${top}/${folder}/tool-of-the-test`, "");
+    }
+    symlinkSync(`${top}/opened/bin/tool-of-the-test`, `${top}/link-of-the-test`);
+    const [name, opened] = ["tool-of-the-test", [`${top}/opened`]];
+    const find = (path: string, home: string): string => programOf(name, path, home, opened);
+    expect(find(`${top}/opened/bin:${top}/own`, "/nobody")).toBe(`${top}/own/${name}`);
+    expect(find(`${top}/opened/bin:.:bin`, "/nobody")).toBe("");
+    expect(find("", `${top}/home`)).toBe(`${top}/home/.velt/bin/${name}`);
+    expect(programOf("link-of-the-test", top, "/nobody", opened)).toBe("");
+    expect(existsSync(`${top}/link-of-the-test`)).toBe(true);
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  it("isn't in a folder whose name only begins so", () => {
+    expect(isWithin("/a/bc", "/a/b") || isWithin("/a", "/a/b")).toBe(false);
+    expect(isWithin("/a/b", "/a/b") && isWithin("/a/b/c", "/a/b") && isWithin("/a", "/")).toBe(true);
+  });
+});
+
+describe("an address", () => {
+  it("has no link in it for the server, and the opened one again for the editor", () => {
+    const top = emptied("address");
+    mkdirSync(`${top}/real part`, { recursive: true });
+    writeFileSync(`${top}/real part/ä.velt`, "");
+    symlinkSync(`${top}/real part`, `${top}/link`);
+    const theirs = forServer(`file://${top}/link/ä.velt`) ?? "";
+    expect(theirs.endsWith("/real%20part/%C3%A4.velt")).toBe(true);
+    expect(ofServer(theirs, [`${top}/link`])).toBe(`file://${top}/link/ä.velt`);
+    expect(ofServer(theirs, [`${top}/real part`])).toBe(`file://${top}/real part/ä.velt`);
+    expect(ofServer("untitled:1", [top])).toBe(null);
+    rmSync(top, { recursive: true, force: true });
+  });
+});
+
+describe("what a server says is wrong", () => {
+  const said = (message: string, severity: "error" | "warning" = "error"): Diagnostic => ({
+    range: { start: { line: 1, character: 2 }, end: { line: 1, character: 4 } },
+    severity,
+    code: "",
+    href: "",
+    raw: new Raw(JsonValue.object()),
+    source: "velt",
+    message,
+    unnecessary: false,
+    deprecated: false,
+    related: [],
+  });
+  const shown = (all: readonly Diagnostic[]): string => problemsOf(all)
+    .map((p) => `${p.kind} ${p.message.split("\n").length}`)
+    .join(" ");
+
+  it("is doubtful in a file whose JSX it can't make out, and that itself isn't shown", () => {
+    const no = said("`JSX.IntrinsicElements` of the JSX provider 'velvet' must be an object type");
+    expect(shown([said("one"), said("two", "warning")])).toBe("error 1 warning 1");
+    expect(shown([no, said("one"), said("two", "warning"), no])).toBe("note 2 warning 1");
+    const own = said('`JSX.IntrinsicElements["view"]` must be an object type of attributes');
+    expect(shown([own])).toBe("error 1");
+  });
+
+  it("is shown up to so many", () => {
+    const all: Diagnostic[] = [];
+    for (let i = 0; i < 1001; i++) {
+      all.push(said("one"));
+    }
+    expect(problemsOf(all).length).toBe(1000);
+  });
+});
