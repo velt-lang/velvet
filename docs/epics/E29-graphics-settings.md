@@ -93,13 +93,14 @@ has stairs and is soft at once, so shadows, mirrors and occlusion go first. No s
 ## 4. By itself, while it runs
 
 `graphics.aim = 60` with bounds (`from: 0.6, to: 1`): the 3D picture gets smaller when the card is too slow and larger when it has time. `null` turns it off,
-and then `size` holds. The city has this already (`apps/neon/src/pace.velt`: 4 steps, 24 of 144 pictures timed, two slow lots before a step). That moves here and
-the city's own goes. What must be better than there:
+and then `size` holds. Its core is there: `Pace` (`scene3d/src/pace.velt`), which the city and the valley use; the city's own is gone. What it holds to:
 
 - **Quicker down than up.** Down after a quarter of a second of slow pictures, up only after some seconds. A step up that had to be taken back
   isn't tried again for twice as long each time: that, and a gap between the two limits, keeps it from swinging.
 - **The card's own time counts, not the picture's.** When the processor is what is late, a smaller picture helps nobody.
-- **A card that rests runs slower.** With little to do its clock goes down and its times go up. So "too slow" means over the wished time, never "slower than before".
+- **A card that rests runs slower.** With little to do its clock goes down and its times go up: half the size took an M4 13.5 ms with rests between the pictures and 9.5 without. So
+  the card's times never say that there is no room for more. It gets larger only by trying, and back at the first late picture; its times count only once pictures are late, for then it is busy.
+- **A fast screen isn't worth a picture nobody can read.** Below half the size only 60 pictures a second count, also on a screen that shows 165.
 - **Steps nobody sees:** at most a tenth of the width. Each size needs textures of its own today; with 5 steps they are kept, and what that takes is measured.
   Drawing into a part of the largest one takes no more memory, but every pass that reads the picture has to know of it: only if 5 steps are seen.
 - Only `size` moves by itself. Shadows or plants that change while one looks are seen.
