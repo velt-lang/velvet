@@ -1,13 +1,20 @@
 # (internal) What the systems' parts of scripts/package.sh share: sourced by them. They get from it $root, $source (the commit's
 # files, where it was built), $built (the program), $out, $app, $name, $version, $about, $title, $id, $category and $opens.
 
-# Refuses a program that names a folder of the machine it was built on: such a path tells who made it.
+# Refuses a program that names a folder of the machine it was built on: such a path tells who made it. Also one that couldn't be
+# searched: only 3 says that nothing was found. (Not by grep -iF: Git Bash's crashes on many a program, which looks like "not found".)
 names_no_folder() {
-  local path all=("$root/" "$HOME/")
+  local path code all=("$root/" "$HOME/")
   # (Git Bash says /c/Users/…, a program there C:/Users/… or C:\Users\….)
   if command -v cygpath > /dev/null; then all+=("$(cygpath -m "$root")/" "$(cygpath -w "$root")\\" "$(cygpath -m "$HOME")/" "$(cygpath -w "$HOME")\\"); fi
   for path in "${all[@]}"; do
-    if grep -qaiF -e "$path" "$built"; then echo "package: the program names a folder of this machine: $path" >&2; exit 1; fi
+    code=0; LOOK_FOR=$path perl -e 'local $/; open(my $f, "<:raw", $ARGV[0]) or exit 2; my $all = lc <$f>;
+      exit(index($all, lc $ENV{LOOK_FOR}) < 0 ? 3 : 0)' "$built" || code=$?
+    case $code in
+      3) ;;
+      0) echo "package: the program names a folder of this machine: $path" >&2; exit 1 ;;
+      *) echo "package: the program couldn't be searched for folders of this machine" >&2; exit 1 ;;
+    esac
   done
 }
 

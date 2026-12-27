@@ -57,6 +57,7 @@ all() {
   packs VCRUNTIME140.dll ""; is "one that needs Visual Studio's library isn't packed" 1 'may not have: vcruntime140.dll'
   packs KERNEL32.dll "" MSVCP140.dll; is "nor one whose graphics library does" 1 'wgpu_native.dll needs libraries .*msvcp140.dll'
   packs KERNEL32.dll "at /home/somebody/one.velt"; is "nor one that names a home folder" 1 'folder of this machine'
+  packs KERNEL32.dll "at /Home/SomeBody/one.velt"; is "in any letters" 1 'folder of this machine'
   return $bad
 }
 all || exit 1
@@ -73,6 +74,9 @@ without win.sh 'fits "$built"' ':'
 without win.sh 'fits "$source/' ': "$source/'
 without win.sh 'names_no_folder' ':'
 without win.sh 'licences "$made' ': "$made'
+without common.sh 'lc <$f>' '<$f>'
+without common.sh 'exit(index(' 'exit 5; exit(index('
+without common.sh '0) echo "package: the program names' '9) echo "package: the program names'
 without pe.pl "pack 'v', WINDOWED" "pack 'v', CONSOLE"
 without pe.pl 'push @all, [ICON, $n, $png];' ''
 without pe.pl "decode('UTF-8', \$t)" '$t'
