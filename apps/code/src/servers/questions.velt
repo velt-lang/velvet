@@ -1,0 +1,171 @@
+// code-app: what an editor asks a language server about a place: what may be written there (`offersBy`), and what stands there (`cardsBy`).
+// One that doesn't run, or still gets ready, is asked nothing: nobody waits for minutes.
+
+import { AbortController } from "velt/task";
+import { Asks, AsksOffers, Card, EditorHost, Offer, OfferMore, ReadText } from "velvet-code";
+import { CompletionItem, Session } from "velvet-lsp";
+import { AskedText } from "./asked-text";
+import { partsOf } from "./words";
+
+/** A server that knows the text of a document as it is now, and that by its address there. */
+export type Asking = { readonly session: Session; readonly uri: string };
+/** Null: there is none, or it can't answer. */
+export type Finds = (document: ReadText) => Asking | null;
+
+/** Letters after which `velt lsp` is asked too. */
+export const SIGNS = '.<"/@';
+/** Nobody is asked about a longer text: it would be copied for each word. */
+const LONG: i64 = 2000000;
+/** The rest of a line up to a place in the name of a module. */
+const IN_IMPORT = /\bfrom\s*["'][^"']*$|^\s*import\s*["'][^"']*$/;
+
+/** What `velt lsp` says in a text between quotes is of use in the name of a module only. */
+function isForNothing(host: EditorHost, at: i64): bool {
+  const { text } = host;
+  const before = text.slice(text.startOf(text.lineAt(at)), at);
+  return at > 0 && host.kindAt(at - 1) === "string" && !IN_IMPORT.test(before);
+}
+
+function moreOf(item: CompletionItem, had: bool, text: AskedText): OfferMore {
+  return {
+    about: item.documentation === null ? undefined : partsOf(item.documentation),
+    detail: item.detail === "" ? undefined : item.detail,
+    // (What it had from the start is in the offer.)
+    also: had ? undefined : item.edits.map((e) => text.placed(e)),
+  };
+}
+
+function offerOf(item: CompletionItem, text: AskedText, host: EditorHost, session: Session): Offer {
+  const place = item.insert === null ? null : text.within(item.insert);
+  const had = item.edits.length > 0;
+  const far = [item.signature, item.detail, item.origin].filter((s) => s !== "").join("  ");
+  return {
+    label: item.label,
+    kind: item.kind,
+    detail: far === "" ? undefined : far,
+    text: item.text,
+    snippet: item.snippet,
+    from: place?.from,
+    to: place?.to,
+    filter: item.filterText,
+    order: item.sortText,
+    first: item.preselect,
+    also: had ? item.edits.map((e) => text.placed(e)) : undefined,
+    later: (answer) => {
+      const stop = new AbortController();
+      host.start(async () => {
+        const more = await resolved(session, item, stop.signal);
+        if (more !== null && !host.over()) {
+          answer(moreOf(more, had, text));
+        }
+      });
+      return () => stop.abort();
+    },
+  };
+}
+
+/** Null: it has nothing to say, or nobody wants to know any more. */
+async function resolved(
+  session: Session,
+  item: CompletionItem,
+  signal: AbortSignal,
+): Promise<CompletionItem | null> {
+  try {
+    return await session.resolveCompletion(item, signal);
+  } catch (_) {
+    return null;
+  }
+}
+
+export function offersBy(host: EditorHost, finds: Finds): AsksOffers {
+  return (asked, answer) => {
+    const { text } = host;
+    const asking =
+      text.length > LONG || text.version !== asked.version || isForNothing(host, asked.to)
+        ? null
+        : finds(text);
+    if (asking === null) {
+      answer([], false);
+      return null;
+    }
+    const { session, uri } = asking;
+    const was = new AskedText(text);
+    const last = was.text.charAt(asked.to - 1);
+    const isBySign = asked.from === asked.to && last !== "" && SIGNS.includes(last);
+    const at = text.positionAt(asked.to);
+    const stop = new AbortController();
+    host.start(async () => {
+      let all: Offer[] = [];
+      let passing = false;
+      try {
+        const list = await session.completion(
+          uri,
+          { line: at.line, character: at.column },
+          isBySign ? { trigger: "character", character: last } : { trigger: "invoked" },
+          stop.signal,
+        );
+        all = list.items.map((item) => offerOf(item, was, host, session));
+        passing = list.incomplete;
+      } catch (_) {
+        // (It ended, it took too long, or nobody wants to know any more.)
+        all = [];
+      }
+      if (!host.over() && !stop.signal.aborted) {
+        answer(all, false, passing);
+      }
+    });
+    return () => stop.abort();
+  };
+}
+
+/** The word at a place, for what is said without its letters. */
+function wordAt(text: ReadText, at: i64): { from: i64; to: i64 } {
+  const isLetter = (i: i64): bool => /[\w$]/.test(text.slice(i, i + 1));
+  let [from, to] = [at, at];
+  while (from > 0 && isLetter(from - 1)) {
+    from -= 1;
+  }
+  while (to < text.length && isLetter(to)) {
+    to += 1;
+  }
+  return { from, to };
+}
+
+export function cardsBy(host: EditorHost, finds: Finds): Asks<Card> {
+  return (asked, answer) => {
+    const { text } = host;
+    const asking = text.version === asked.version ? finds(text) : null;
+    if (asking === null) {
+      answer([], false);
+      return null;
+    }
+    const { session, uri } = asking;
+    const at = text.positionAt(asked.from);
+    const stop = new AbortController();
+    host.start(async () => {
+      const all: Card[] = [];
+      try {
+        const said = await session.hover(uri, { line: at.line, character: at.column }, stop.signal);
+        const parts = said === null ? [] : partsOf(said.contents);
+        // (Of another text nobody can say which letters it is about.)
+        if (said !== null && parts.length > 0 && text.version === asked.version) {
+          const { range } = said;
+          const { from, to } =
+            range === null
+              ? wordAt(text, asked.from)
+              : {
+                from: text.offsetAt({ line: range.start.line, column: range.start.character }),
+                to: text.offsetAt({ line: range.end.line, column: range.end.character }),
+              };
+          all.push({ from, to, parts });
+        }
+      } catch (_) {
+        // (As above.)
+      }
+      if (!host.over() && !stop.signal.aborted) {
+        answer(all, false);
+      }
+    });
+    return () => stop.abort();
+  };
+}
