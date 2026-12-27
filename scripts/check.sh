@@ -35,6 +35,7 @@ step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench gallery
 step "bytes are plain with models" scripts/plain-bytes.sh
 step "no array is a view" scripts/no-views.sh
+step "no app lets an editor in" scripts/no-editor.sh
 step "the gallery tuned" scripts/tune.sh test
 if [ "${1:-}" = --full ]; then
   # (After tune.sh, which makes files that one of them needs.)
