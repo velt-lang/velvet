@@ -1,0 +1,114 @@
+// tune: `readingOf`, a text with its tags, and what is left of each declaration when the values of its tags are cut out.
+
+import { behindSpace, Field, read, Span, Tag } from "../scan";
+
+export type Reading = {
+  readonly text: string;
+  readonly tags: readonly Tag[];
+  /** The text with a space for each letter of its comments and texts. */
+  readonly code: string;
+  /** Of each declaration at the top of the file, and of what stands before them all, "". One name may be declared twice. */
+  readonly rests: readonly { readonly name: string; readonly rest: string }[];
+};
+
+export function textOf({ text }: Reading, { value }: Field): string {
+  return text.slice(value.at.from, value.at.to);
+}
+
+function isLetter(c: string): bool {
+  return (c >= "a" && c <= "z") ||
+    (c >= "A" && c <= "Z") ||
+    (c >= "0" && c <= "9") ||
+    c === "_" ||
+    c === "$" ||
+    c > "\u007F";
+}
+
+/** Without comments, and without the spaces and ends of lines that mean nothing: a text that is only laid out anew is the same. */
+function packed(text: string, code: string, { from, to }: Span): string {
+  const parts: string[] = [];
+  let i = from;
+  while (i < to) {
+    let end = i;
+    while (end < to && code[end] > " ") {
+      end += 1;
+    }
+    if (end > i) {
+      parts.push(text.slice(i, end));
+      i = end;
+      continue;
+    }
+    while (end < to && code[end] <= " ") {
+      end += 1;
+    }
+    if (behindSpace(text, i, end) < end) {
+      // Letters of a text. (A line's end in what stands between tags is none.)
+      parts.push(text.slice(i, end).replace(/\s*\n\s*/g, ""));
+    } else if (i > from && end < to) {
+      const [before, behind] = [code[i - 1], code[end]];
+      const isOneLine = !text.slice(i, end).includes("\n");
+      // Between two words, between two things in a tag, `{first} {last}`, and a text of spaces alone.
+      if (
+        (isLetter(before) && isLetter(behind)) ||
+        (isOneLine && "}>".includes(before) && "{<".includes(behind)) ||
+        (before === behind && "\"'`".includes(before))
+      ) {
+        parts.push(" ");
+      }
+    }
+    i = end;
+  }
+  return parts.join("");
+}
+
+/** The values of all tags, by where they begin, and of two that begin together the longer one first. */
+function valuesOf(tags: readonly Tag[]): Span[] {
+  return tags
+    .flatMap((t) => t.fields.map((f) => f.value.at))
+    .toSorted((a, b) => (a.from === b.from ? b.to - a.to : a.from - b.from) as f64);
+}
+
+/** What is in `at` beside the values in it; `at` itself is none of them. */
+function restOf(text: string, code: string, values: readonly Span[], at: Span): string {
+  const parts: string[] = [];
+  let from = at.from;
+  for (const v of values) {
+    if (v.from >= from && v.to <= at.to && !(v.from === at.from && v.to === at.to)) {
+      parts.push(packed(text, code, { from, to: v.from }));
+      from = v.to;
+    }
+  }
+  parts.push(packed(text, code, { from, to: at.to }));
+  return parts.join("\n");
+}
+
+/** What is written in a part of it beside the values of the tags there. */
+export function restIn({ code, tags, text }: Reading, at: Span): string {
+  const inside = tags.filter((t) => t.at.from >= at.from && t.at.to <= at.to);
+  return restOf(text, code, valuesOf(inside), at);
+}
+
+/** Throws `Unsure`. It takes its time in a long text: on another thread than the one that draws. */
+export function readingOf(text: string): Reading {
+  const { code, declared, tags } = read(text);
+  // What the next declaration begins with, before its name. (Made here, as this runs aside: Velt has one lock for a module's constants.)
+  const begins = /((export|default|async|abstract|declare|const|let|var|function|class|struct|type|interface|enum) ?)+$/;
+  const values = valuesOf(tags);
+  const ends = [...declared.map((d) => d.from), text.length as i64];
+  const rests = [
+    { name: "", rest: restOf(text, code, [], { from: 0, to: ends[0] }).replace(begins, "") },
+  ];
+  let next: i64 = 0;
+  for (let i: i64 = 0; i < declared.length; i++) {
+    const at: Span = { from: declared[i].from, to: ends[i + 1] };
+    const first = next;
+    while (next < values.length && values[next].from < at.to) {
+      next += 1;
+    }
+    rests.push({
+      name: declared[i].name,
+      rest: restOf(text, code, values.slice(first, next), at).replace(begins, ""),
+    });
+  }
+  return { text, tags, code, rests };
+}
