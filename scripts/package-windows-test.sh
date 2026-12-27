@@ -21,9 +21,9 @@ END
 printf '#!/bin/sh\n[ "$1 $2 $3" = "-a -c -f" ] && exec tar -cf "$4" "$5"\n' > "$work/windows/System32/tar.exe"
 chmod 755 "$work/tools/powershell.exe" "$work/windows/System32/tar.exe"
 
-# program <file> <library it asks for> <text in it>: the smallest one that has all that pe.pl looks at.
+# program <file> <library it asks for> <text in it, \0 for a zero byte>: the smallest one that has all that pe.pl looks at.
 program() {
-  perl -e 'my ($lib, $text) = @ARGV; binmode STDOUT;
+  perl -e 'my ($lib, $text) = @ARGV; $text =~ s/\\0/\0/g; binmode STDOUT;
     my $code = pack("V5", 0, 0, 0, 0x1028, 0) . "\0" x 20 . "$lib\0$text"; $code .= "\0" x (512 - length $code);
     my @dirs = (0) x 32; @dirs[2, 3] = (0x1000, 40);
     my $opt = pack("vCCV5", 0x20b, 0, 0, 0, 512, 0, 0, 0) . pack("Q<VVv6V4vv", 0x140000000, 4096, 512, 6, 0, 0, 0, 6, 0, 0, 0x2000, 512, 0, 3, 0)
@@ -58,6 +58,7 @@ all() {
   packs KERNEL32.dll "" MSVCP140.dll; is "nor one whose graphics library does" 1 'wgpu_native.dll needs libraries .*msvcp140.dll'
   packs KERNEL32.dll "at /home/somebody/one.velt"; is "nor one that names a home folder" 1 'folder of this machine'
   packs KERNEL32.dll "at /Home/SomeBody/one.velt"; is "in any letters" 1 'folder of this machine'
+  packs KERNEL32.dll "$(sed 's/./&\\0/g' <<< "at /home/somebody/one.velt")"; is "nor with two bytes a letter" 1 'folder of this machine'
   return $bad
 }
 all || exit 1
@@ -75,6 +76,7 @@ without win.sh 'fits "$source/' ': "$source/'
 without win.sh 'names_no_folder' ':'
 without win.sh 'licences "$made' ': "$made'
 without common.sh 'lc <$f>' '<$f>'
+without common.sh ' && index($all, $wide) < 0' ''
 without common.sh 'exit(index(' 'exit 5; exit(index('
 without common.sh '0) echo "package: the program names' '9) echo "package: the program names'
 without pe.pl "pack 'v', WINDOWED" "pack 'v', CONSOLE"

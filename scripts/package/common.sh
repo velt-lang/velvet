@@ -3,13 +3,15 @@
 
 # Refuses a program that names a folder of the machine it was built on: such a path tells who made it. Also one that couldn't be
 # searched: only 3 says that nothing was found. (Not by grep -iF: Git Bash's crashes on many a program, which looks like "not found".)
+# Windows keeps many names with two bytes a letter, so each is looked for in both ways.
 names_no_folder() {
   local path code all=("$root/" "$HOME/")
   # (Git Bash says /c/Users/…, a program there C:/Users/… or C:\Users\….)
   if command -v cygpath > /dev/null; then all+=("$(cygpath -m "$root")/" "$(cygpath -w "$root")\\" "$(cygpath -m "$HOME")/" "$(cygpath -w "$HOME")\\"); fi
   for path in "${all[@]}"; do
-    code=0; LOOK_FOR=$path perl -e 'local $/; open(my $f, "<:raw", $ARGV[0]) or exit 2; my $all = lc <$f>;
-      exit(index($all, lc $ENV{LOOK_FOR}) < 0 ? 3 : 0)' "$built" || code=$?
+    code=0; LOOK_FOR=$path perl -MEncode -e 'local $/; open(my $f, "<:raw", $ARGV[0]) or exit 2; my $all = lc <$f>;
+      my $name = lc $ENV{LOOK_FOR}; my $wide = encode("UTF-16LE", decode("UTF-8", "$name"));
+      exit(index($all, $name) < 0 && index($all, $wide) < 0 ? 3 : 0)' "$built" || code=$?
     case $code in
       3) ;;
       0) echo "package: the program names a folder of this machine: $path" >&2; exit 1 ;;
