@@ -61,7 +61,6 @@ rest. So ferns need a middle and a far form before grass comes, and grass has to
   which a height for each place can't give.
 - **Grass** by the ten thousand that bends in the wind, and a far wood that isn't one card for each tree.
 - **Night.** There are no stars and no moon, and nobody has measured what a sky that changes in each picture costs.
-- **Shallow water:** the pool is dark up to its bank; its first half metre should let the ground through.
 - **What a shader knows of its surroundings:** the ground at a rock's foot had to be told by hand, one height for each rock.
 - **Birch bark** is so white that it shines in the shade, and ferns are stiff.
 - **Shadows of a light to all sides:** a lantern that is carried lights what is near, and nothing throws a shadow in its light.
