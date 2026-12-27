@@ -1,120 +1,25 @@
-// levels: `openLevel` and `Level`, the things of a level in the running game.
+// levels: `Level`, the things of a level in the running game.
 
-import { attempt, Batch, Kind, Made } from "./kind";
+import { attempt, Made } from "./kind";
 import { LeftOut } from "./left-out";
-import { Limits, LIMITS } from "./limits";
-import { Line } from "./line";
 import { Placed } from "./placed";
-import { rounds, Stand } from "./placing";
 import { Link } from "./things";
-import { fromDisk, Read, readLines } from "./whole";
-import { LevelError, short, Wrong, Wrongs } from "./wrong";
-
-export type LevelOptions<G> = {
-  /** What the kinds are given to make their things with. */
-  game: G;
-  /** Each kind that the level has. In this order they are made, among things that hang equally deep on others. */
-  kinds: readonly Kind<G>[];
-  /**
-   * The bytes of a file by its name, `levels/garden.level.json`. The level takes `most` of them at most: whoever can tell before reading
-   * throws. Without it: from the disk, from where the program runs.
-   */
-  read?: Read;
-};
-
-/**
- * Opens the level whose text is in `<name>.level.json`, and makes all its things. A mistake in the file never makes it throw: it is told in
- * `Level.wrong`, and the level has all but what the mistake is about, and what hangs on that.
- *
- * What hangs on nothing is made first, then what hangs on that, and so on: in each round kind after kind, as `options.kinds` has them,
- * and within a kind as the lines stand. They are let go the other way around.
- *
- * `stands` and `land` are read, and do nothing yet: each thing is where its `at` says.
- */
-export async function openLevel<G>(
-  name: string,
-  options: LevelOptions<G>,
-  limits: Limits = LIMITS,
-): Promise<Level> {
-  const kinds = new Map<string, Kind<G>>();
-  for (const k of options.kinds) {
-    if (kinds.has(k.name)) {
-      throw new LevelError(`two kinds are called "${k.name}"`);
-    }
-    kinds.set(k.name, k);
-  }
-  const wrong = new Wrongs();
-  const read = options.read ?? fromDisk;
-  const lines = await readLines(name, read, limits, wrong);
-  const left = new LeftOut();
-  const batches: Batch<G>[] = [];
-  const [needs, unknown] = [new Set<string>(), new Map<string, Line[]>()];
-  for (const round of rounds(lines, limits.hanging, wrong)) {
-    const byKind = new Map<string, Stand[]>();
-    for (const stand of round) {
-      const name = stand.line.kind;
-      if (!left.allows(stand.line)) {
-        continue;
-      }
-      if (kinds.has(name)) {
-        put(byKind, name, stand);
-      } else {
-        put(unknown, name, stand.line);
-        left.add(stand.line);
-      }
-    }
-    for (const k of options.kinds) {
-      const stands = byKind.get(k.name);
-      if (stands != null) {
-        const batch = k.read(stands, left, wrong);
-        batches.push(batch);
-        for (const n of batch.needs) {
-          needs.add(n);
-        }
-      }
-    }
-  }
-  for (const [name, list] of unknown) {
-    const more = list.length > 1 ? `, and it has ${list.length - 1} more of it` : "";
-    wrong.add(
-      new Wrong(
-        list[0].file,
-        list[0].line,
-        list[0].id,
-        "kind",
-        `is ${short(JSON.stringify(name))}, which this game doesn't know${more}`,
-      ),
-    );
-  }
-  const level = new Level([...needs], limits.slices, wrong);
-  for (const batch of batches) {
-    level.take(batch.make(options.game, left), left);
-  }
-  left.tell(wrong);
-  return level;
-}
-
-function put<T>(lists: Map<string, T[]>, key: string, item: T): void {
-  const list = lists.get(key);
-  if (list == null) {
-    lists.set(key, [item]);
-  } else {
-    list.push(item);
-  }
-}
+import { Wrong, Wrongs } from "./wrong";
 
 /** A level that is open. `dispose` gives back all that its things have. */
 export class Level {
   /** What its things need, each name once. All of it was asked of the kinds before any thing was made. */
   readonly needs: readonly string[];
+  readonly #file: string;
   readonly #slices: i64;
   readonly #wrong: Wrongs;
   /** In the order they were made. */
   #made: Made[] = [];
   readonly #byId: Map<string, Placed> = new Map();
 
-  /** (`openLevel` makes one.) */
-  constructor(needs: readonly string[], slices: i64, wrong: Wrongs) {
+  /** (`LevelPlan.open` makes one.) `file`: the level's own. */
+  constructor(file: string, needs: readonly string[], slices: i64, wrong: Wrongs) {
+    this.#file = file;
     this.needs = needs;
     this.#slices = slices;
     this.#wrong = wrong;
@@ -125,58 +30,119 @@ export class Level {
     return this.#wrong.list;
   }
 
-  /** How many things stand there now. */
+  /** Why the game isn't as the newest text of its files says, with file and line; "" when it is, and always when it isn't followed. */
+  get trouble(): string {
+    return "";
+  }
+
+  /**
+   * Brings the game to what its files say by now; true when anything is other. One that isn't followed (`followLevel`) never changes. Call
+   * it once a picture, when things may come and go: between two steps of the physics. It never waits for a disk.
+   */
+  step(): bool {
+    return false;
+  }
+
+  /** How many things stand there now, also those that were sown. */
   get count(): i64 {
-    return this.#byId.size as i64;
+    return this.#made.reduce((n, m) => n + m.sown, this.#byId.size as i64);
   }
 
   /**
    * What stands for the thing `link`; of a kind made by `many`, what stands for all of them. Null when it isn't there: it may have been
-   * left out for a mistake. Ask which class it is: `if (door instanceof Door)`.
+   * left out for a mistake. Ask which class it is: `if (door instanceof Door)`. Where a level changes, by cells or by its text, ask anew
+   * each time and don't keep it: it may have been let go, and another stands there.
    */
   find(link: Link): Placed | null {
     return link == null ? null : this.#byId.get(link) ?? null;
   }
 
-  /** (This package's own.) Makes `made` whole, and has it from now on. */
-  take(made: readonly Made[], left: LeftOut): void {
+  /**
+   * Takes down a mistake that only the game can see, with the file and the line of the thing `link`: a door that opens a tree. Null, or a
+   * thing that isn't there: it is about the level as a whole. `value` is the name of the value it is about, or "".
+   */
+  tell(link: Link, value: string, says: string): void {
+    const line =
+      this.#made.flatMap((m) => [...m.stands.values()]).find((s) => s.line.id === link)?.line;
+    this.#wrong.add(
+      new Wrong(line?.file ?? this.#file, line?.line ?? 0, line?.id ?? "", value, says),
+    );
+  }
+
+  /** (This package's own.) Makes `made` whole, and has it from now on. Gives those that could be. */
+  take(made: readonly Made[], left: LeftOut, wrong: Wrongs = this.#wrong): readonly Made[] {
+    const taken: Made[] = [];
     for (const m of made) {
-      if (this.#slice(m, "it can't be made", (p) => p.goOn())) {
+      if (this.#slice(m, "it can't be made", wrong, (p) => p.goOn())) {
         this.#made.push(m);
-        for (const s of m.stands) {
+        taken.push(m);
+        for (const s of m.stands.values()) {
           this.#byId.set(s.line.id, m.placed);
         }
       } else {
-        const _ = this.#release(m);
-        m.stands.forEach((s) => left.add(s.line));
+        const _ = this.#release(m, wrong);
+        for (const s of m.stands.values()) {
+          left.add(s.line);
+        }
       }
     }
+    return taken;
+  }
+
+  /** (This package's own.) Lets go of some of what was made, in this order. */
+  drop(made: readonly Made[], wrong: Wrongs): void {
+    const gone = new Set<Made>(made);
+    this.#made = this.#made.filter((m) => !gone.has(m));
+    for (const m of made) {
+      for (const s of m.stands.values()) {
+        const _ = this.#byId.delete(s.line.id);
+      }
+      const _ = this.#release(m, wrong);
+    }
+  }
+
+  /** (This package's own.) `id` isn't one of those that `made` stands for any more. */
+  forget(id: string): void {
+    const _ = this.#byId.delete(id);
+  }
+
+  /** (This package's own.) `made`, which it has, stands for others now, and is made whole again; false, and told, when it can't be. */
+  again(made: Made, wrong: Wrongs): bool {
+    for (const s of made.stands.values()) {
+      this.#byId.set(s.line.id, made.placed);
+    }
+    return this.#slice(made, "it can't be made", wrong, (p) => p.goOn());
   }
 
   /** Lets all things go, the last one made first, so that each goes before what it hangs on. After that the level is empty. */
   dispose(): void {
-    const made = this.#made;
+    const [made, wrong] = [this.#made, this.#wrong];
     this.#made = [];
     this.#byId.clear();
-    for (const m of made.toReversed()) {
-      const _ = this.#release(m);
+    for (const m of this.inOrder(made).toReversed()) {
+      const _ = this.#release(m, wrong);
     }
   }
 
-  #release(m: Made): bool {
-    return this.#slice(m, "it can't be let go", (p) => p.release());
+  /** (This package's own.) `made` with each after what it hangs on: as they were made, unless some were made anew. */
+  inOrder(made: readonly Made[]): readonly Made[] {
+    return made;
+  }
+
+  #release(m: Made, wrong: Wrongs): bool {
+    return this.#slice(m, "it can't be let go", wrong, (p) => p.release());
   }
 
   /** Calls `work` until it is through; false, and told, when it throws or never is. */
-  #slice(m: Made, what: string, work: (placed: Placed) => bool): bool {
-    const [line, placed] = [m.stands[0].line, m.placed];
+  #slice(m: Made, what: string, wrong: Wrongs, work: (placed: Placed) => bool): bool {
+    const { line, placed } = m;
     for (let n: i64 = 0; n < this.#slices; n++) {
-      const through = attempt(line, what, this.#wrong, () => work(placed));
+      const through = attempt(line, what, wrong, () => work(placed));
       if (through == null || through) {
         return through != null;
       }
     }
-    this.#wrong.add(
+    wrong.add(
       new Wrong(
         line.file,
         line.line,

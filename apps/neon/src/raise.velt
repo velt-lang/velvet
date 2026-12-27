@@ -1,6 +1,14 @@
 // saltlight (internal): `raise`, from a window to the city's first picture, behind a curtain.
 
-import { Format, Surface, Texture, TextureUse, waitForGpu } from "velvet-gpu";
+import {
+  DeviceLostError,
+  Format,
+  gpuDone,
+  reopenGpu,
+  Surface,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
 import { Event, Window } from "velvet-platform";
 import { Camera, Renderer } from "velvet-scene3d";
 import { SEED } from "./city";
@@ -27,14 +35,40 @@ export type Stage = {
   ends: (() => void)[];
 };
 
+/** So often it is begun anew when the card goes meanwhile; after that something is wrong with it. */
+const TRIES = 3;
+
+/** `raiseOnce`, and all of it again when the card is lost before the city is there: its images were painted by that. */
+export async function raise(stage: Stage): Promise<Eye | null> {
+  const { ends } = stage;
+  const had = ends.length;
+  let left = TRIES;
+  while (true) {
+    left -= 1;
+    try {
+      return await raiseOnce(stage);
+    } catch (e) {
+      if (!(e instanceof DeviceLostError) || left === 0) {
+        throw e;
+      }
+      // What this try read is read again. (But `early` stays: a key may be held since then.)
+      for (const end of ends.splice(had, ends.length - had).toReversed()) {
+        end();
+      }
+      reopenGpu();
+    }
+  }
+}
+
 /**
  * Reads the people and makes the city, while the window shows how far that is; and its first picture, which nobody needs to wait
  * for. The curtain comes before anything that takes time. Null: the window was closed meanwhile; then nothing is left of it.
  */
-export async function raise(stage: Stage): Promise<Eye | null> {
+async function raiseOnce(stage: Stage): Promise<Eye | null> {
   const { win, surface, options, early } = stage;
   const curtain = new Curtain();
-  let closed = false;
+  // (Also in a try before this one.)
+  let closed = early.some((e) => e.kind === "close");
   // Who waits for the next picture.
   const waiting: (() => void)[] = [];
   const draw = (): void => {
@@ -44,7 +78,14 @@ export async function raise(stage: Stage): Promise<Eye | null> {
     }
     if (surface !== null && win.open && !closed) {
       const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
-      curtain.draw(surface, pixels(win.width), pixels(win.height), win.scale);
+      try {
+        curtain.draw(surface, pixels(win.width), pixels(win.height), win.scale);
+      } catch (e) {
+        // (Whoever makes the city meets the lost card as well, and says so.)
+        if (!(e instanceof DeviceLostError)) {
+          throw e;
+        }
+      }
     }
     for (const go of waiting.splice(0, waiting.length)) {
       go();
@@ -59,6 +100,7 @@ export async function raise(stage: Stage): Promise<Eye | null> {
   const beat = setInterval(draw, 16);
   try {
     options.curtain?.(win);
+    stay();
     return await make(stage, curtain, stay, () => new Promise<void>((go) => waiting.push(go)));
   } catch (e) {
     if (e instanceof Gone) {
@@ -103,13 +145,22 @@ async function make(
   try {
     const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
     const [width, height] = [pixels(win.width), pixels(win.height)];
-    await eye.prepare(camera, width, height);
+    const ready = eye.prepare(camera, width, height);
+    options.waits?.("shaders");
+    await ready;
     stay();
     curtain.goal = 1.0;
     const first = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
-    eye.draw(camera, first, 0.0);
-    waitForGpu();
-    first.dispose();
+    try {
+      eye.draw(camera, first, 0.0);
+      // (The curtain goes on meanwhile, on this thread.)
+      const done = gpuDone();
+      options.waits?.("picture");
+      await done;
+    } finally {
+      first.dispose();
+    }
+    stay();
   } catch (e) {
     eye.dispose();
     throw e;

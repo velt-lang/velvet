@@ -217,6 +217,10 @@ numbers with hands and feet held to the ground by calculation, so there is no da
 are worked out for the bones of any model that a plan knows: the city's people get up by them too. A model's own walk can take
 the place of ours.
 
+These clips are made for level ground. On a slope all of one is laid on that, turned around the feet, and stands straight at its
+end; where a slope begins, in the middle of who lies there, it is raised by what the deepest limb lacks (`ragdoll`, `Tilt`).
+On level ground nothing of that happens.
+
 Not there yet: nobody is bumped into by itself, a game calls `bump`; and nobody crawls out from under a table.
 
 An **active** ragdoll, which steps to keep its balance and puts its hands out, is a later layer on the same drive. It is the

@@ -1,0 +1,175 @@
+// scene3d: how open a place is, worked out from a depth that is known exactly: a floor before a wall.
+
+import { describe, expect, it } from "velt/test";
+import {
+  Blend,
+  Compare,
+  errorCount,
+  Format,
+  lastError,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Mat4 } from "velvet-math";
+import { AmbientOcclusion, AmbientOcclusionOptions, Occlusion } from "../src/occlusion";
+
+/** The eye is a metre over the floor, and the wall 4 metres before it; one more goes away from it on the right. */
+const ROOM = `
+struct D { @builtin(frag_depth) z: f32 }
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.5, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> D {
+  let y = (1.0 - pos.y / SIDE * 2.0) * OPEN + SHIFT;
+  let x = (pos.x / SIDE * 2.0 - 1.0) * OPEN;
+  return D(NEAR / min(select(1e9, WALL / x, x > 0.0), min(4.0, select(1e9, -1.0 / y, y < 0.0))));
+}`;
+const SEEN = `
+@group(0) @binding(0) var open: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  return vec4f(textureLoad(open, vec2i(pos.xy), 0).r, 0.0, 0.0, 1.0);
+}`;
+
+/** The picture's side, and half of what it sees a metre away. */
+const [SIDE, OPEN, NEAR]: [i32, f64, f64] = [512, 0.5, 0.1];
+
+/**
+ * How open all is, 0 to 255, in a picture of `SIDE` by `SIDE`; `shift`: all of it is so much higher; `beside`: how
+ * many metres to the right the other wall is.
+ */
+function open(options: AmbientOcclusionOptions, shift: f64 = 0.0, beside: f64 = 1e6): u8[] {
+  const before = errorCount();
+  const [all, how] = [new Occlusion(SIDE * 2, SIDE * 2), new AmbientOcclusion(options)];
+  const lens = Mat4.perspective(2.0 * Math.atan(OPEN), 1.0, NEAR, Infinity);
+  const _ = all.send(how, lens, true);
+  const text = ROOM.replaceAll("SIDE", `${SIDE}.0`)
+    .replaceAll("OPEN", `${OPEN}`)
+    .replace("WALL", `${beside.toFixed(1)}`)
+    .replace("NEAR", `${NEAR}`)
+    .replace("SHIFT", `${shift.toFixed(9)}`);
+  const room = Pipeline.render(text, {
+    format: Format.None,
+    fragment: "fs",
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Always,
+    depthWrite: true,
+  });
+  const pass = new Pass({ name: "test/room", depth: all.depth, clearDepth: 0.0 });
+  pass.pipeline(room);
+  pass.draw(3);
+  pass.end();
+  all.run();
+  const out = Texture.create(SIDE, SIDE, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  const show = Pipeline.render(SEEN, { format: Format.Rgba8, blend: Blend.None });
+  const bindings = show.bind(0, [all.open]);
+  const last = new Pass({
+    name: "test/open",
+    color: out,
+    clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+  });
+  last.pipeline(show);
+  last.bind(0, bindings);
+  last.draw(3);
+  last.end();
+  submit();
+  const pixels = out.read();
+  bindings.dispose();
+  out.dispose();
+  all.dispose();
+  if (errorCount() !== before) {
+    throw new Error(`the GPU complains: ${lastError()}`);
+  }
+  return pixels;
+}
+
+/** Of the row `y`, from the left third to the right one: least, mean and most, 0 to 1. */
+function row(p: readonly u8[], y: i64): [f64, f64, f64] {
+  let [least, sum, most, n] = [1.0, 0.0, 0.0, 0.0];
+  for (let x: i64 = 170; x < 342; x++) {
+    const v = (p[(y * (SIDE as i64) + x) * 4] as f64) / 255.0;
+    [least, sum, most, n] = [Math.min(least, v), sum + v, Math.max(most, v), n + 1.0];
+  }
+  return [least, sum / n, most];
+}
+
+/** The row of the floor so far before the wall, and of the wall so far over the floor. */
+const floorAt = (d: f64): i64 =>
+  Math.floor((1.0 + 1.0 / (4.0 - d) / OPEN) * 0.5 * (SIDE as f64)) as i64;
+const wallAt = (d: f64): i64 =>
+  Math.floor((1.0 + (1.0 - d) / 4.0 / OPEN) * 0.5 * (SIDE as f64)) as i64;
+
+describe("how open a place is", () => {
+  it("is half at the foot of a wall, all of it away from there, and more from step to step", () => {
+    const p = open({ radius: 0.5 });
+    const all = [0.02, 0.1, 0.2, 0.3, 0.6, 1.0];
+    const [floor, wall] = [
+      all.map((d) => row(p, floorAt(d))[1]),
+      all.map((d) => row(p, wallAt(d))[1]),
+    ];
+    const told = `floor ${floor.map((v) => v.toFixed(3)).join(" ")}, wall ${wall.map((v) => v.toFixed(3)).join(" ")}`;
+    for (const side of [floor, wall]) {
+      // (With 8 planes of 64 places, which nobody could pay for: 0.573 at 2 cm, 0.75 to 0.80 at 10 and 0.91 to 0.95 at 20.)
+      expect(side[0] > 0.5 && side[0] < 0.68 ? "" : told).toBe("");
+      expect(side[1] > 0.7 && side[1] < 0.92 ? "" : told).toBe("");
+      expect(side[4] === 1.0 && side[5] === 1.0 ? "" : told).toBe("");
+      expect(side.every((v, i) => i === 0 || v >= side[i - 1] - 0.005) ? "" : told).toBe("");
+    }
+  });
+
+  it("has no grain on a surface without an edge", () => {
+    const p = open({ radius: 0.5 });
+    for (const y of [floorAt(0.1), floorAt(0.25), wallAt(0.1), wallAt(0.25), wallAt(1.5)]) {
+      const [least, mean, most] = row(p, y);
+      expect(most - least < 0.01 ? "" : `row ${y}: ${least} to ${most}, ${mean}`).toBe("");
+    }
+  });
+
+  it("has none on one that goes away from the eye either", () => {
+    // Along the wall on the right, 10 cm over the floor: nothing of the pattern is left.
+    const p = open({ radius: 0.5 }, 0.0, 1.0);
+    const at = (x: i64, y: i64): f64 => (p[(y * (SIDE as i64) + x) * 4] as f64) / 255.0;
+    const all: f64[] = [];
+    for (let i = 0; i < 60; i++) {
+      const far = 2.4 + i * 0.02;
+      const [x, y] = [
+        (1.0 + 1.0 / far / OPEN) * 0.5 * (SIDE as f64) - 0.5,
+        (1.0 + 0.9 / far / OPEN) * 0.5 * (SIDE as f64) - 0.5,
+      ];
+      const [a, b] = [Math.floor(x) as i64, Math.floor(y) as i64];
+      const [u, v] = [x - (a as f64), y - (b as f64)];
+      const [upper, lower] = [
+        at(a, b) * (1.0 - u) + at(a + 1, b) * u,
+        at(a, b + 1) * (1.0 - u) + at(a + 1, b + 1) * u,
+      ];
+      all.push(upper * (1.0 - v) + lower * v);
+    }
+    // How far one is from the mean of the nine around it.
+    const off = all.map((v, i) => {
+      const near = all.slice(i - 4 < 0 ? 0 : i - 4, i + 5);
+      return i < 4 || i > 55 ? 0.0 : Math.abs(v - near.reduce((a, b) => a + b, 0.0) / near.length);
+    });
+    expect(all.every((v) => v > 0.6 && v < 0.95) ? "" : all.join(" ")).toBe("");
+    expect(Math.max(...off) < 0.008 ? "" : off.join(" ")).toBe("");
+  });
+
+  it("stays the same in the corner when the camera moves by parts of a pixel", () => {
+    // (All rises by a part of one of its pixels: the corner is a little more than a row there.)
+    const pixel = (2.0 * OPEN) / (SIDE as f64);
+    const at = (part: f64): f64 => row(open({ radius: 0.5 }, part * pixel), wallAt(0.1))[1];
+    const all = [0.0, 0.25, 0.5, 0.75].map(at);
+    expect(Math.max(...all) - Math.min(...all) < 0.02 ? "" : all.join(" ")).toBe("");
+  });
+
+  it("is as dark as its strength says", () => {
+    const at = (strength: f64): f64 => row(open({ strength }), floorAt(0.1))[1];
+    const [one, two, none] = [at(1.0), at(2.0), at(0.0)];
+    expect(none).toBe(1.0);
+    expect(Math.abs(one * one - two) < 0.01 ? "" : `${one} ${two}`).toBe("");
+  });
+});

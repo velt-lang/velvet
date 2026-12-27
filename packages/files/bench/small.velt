@@ -1,0 +1,74 @@
+// files (bench): what it costs to read many small things and one large, and how much of that is opening the file.
+//     velt build --release --backend cranelift bench/small.velt -o small && ./small
+import { mkdirSync, openRead, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { bytesOf, Folder, Piece } from "../src/lib";
+
+const COUNT: i64 = 1000;
+const SMALL: i64 = 4096;
+const LARGE: i64 = 1048576;
+const HERE = `${tmpdir()}/velvet-files-bench-${process.pid}`;
+
+async function timed(what: string, work: () => Promise<void>): Promise<void> {
+  const times: f64[] = [];
+  for (let i: i64 = 0; i < 9; i++) {
+    const from = performance.now();
+    await work();
+    times.push(performance.now() - from);
+  }
+  times.sort((a, b) => a - b);
+  console.log(`${what}: best ${times[0].toFixed(2)} ms, median ${times[4].toFixed(2)} ms`);
+}
+
+const bytes = new Array<u8>(COUNT * SMALL).fill(0);
+for (let i: i64 = 0; i < (bytes.length as i64); i++) {
+  bytes[i] = (i * 7919 >> 5) as u8;
+}
+mkdirSync(`${HERE}/many`, { recursive: true });
+const all = `${HERE}/all`;
+writeFileSync(all, bytes);
+for (let i: i64 = 0; i < COUNT; i++) {
+  writeFileSync(`${HERE}/many/${i}`, bytes.slice(i * SMALL, (i + 1) * SMALL));
+}
+const pieces: Piece[] = [];
+for (let i: i64 = 0; i < COUNT; i++) {
+  // Not in the order they lie in.
+  pieces.push({ name: `${i}`, size: SMALL, path: all, from: i * 617 % COUNT * SMALL });
+}
+const large: Piece = { name: "large", size: LARGE, path: all, from: 13 };
+
+await timed("1,000 pieces of 4 KB out of one file, one after the other", async () => {
+  for (const p of pieces) {
+    await bytesOf(p);
+  }
+});
+await timed("the same, 16 at a time", async () => {
+  for (let i: i64 = 0; i < COUNT; i += 16) {
+    await Promise.all(pieces.slice(i, i + 16).map((p) => bytesOf(p)));
+  }
+});
+await timed("the same bytes with the file opened once, as they lie", async () => {
+  const file = await openRead(all);
+  for (let i: i64 = 0; i < COUNT; i++) {
+    await file.read(SMALL as u64);
+  }
+  file.close();
+});
+await timed("all of it at once", async () => {
+  await bytesOf({ name: "all", size: COUNT * SMALL, path: all, from: 0 });
+});
+await timed("1 MB", async () => {
+  await bytesOf(large);
+});
+const folder = new Folder(`${HERE}/many`);
+await timed("1,000 names asked in a folder", async () => {
+  for (let i: i64 = 0; i < COUNT; i++) {
+    folder.at(`${i}`);
+  }
+});
+await timed("1,000 files of 4 KB read from a folder, by another thread each", async () => {
+  for (let i: i64 = 0; i < COUNT; i++) {
+    await folder.read(`${i}`);
+  }
+});
+removeSync(HERE, { recursive: true });

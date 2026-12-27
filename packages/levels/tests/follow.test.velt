@@ -1,0 +1,689 @@
+// levels (tests): a level that changes with its text: always the same world as one that is made anew, and nothing touched that is the same.
+
+import { utf8Encode } from "velt/encoding";
+import { mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { describe, expect, it } from "velt/test";
+import { FollowedLevel, FollowedPlan, followLevel, followPlan } from "../src/follow";
+import { kind, Kind, many } from "../src/kind";
+import { Placed } from "../src/placed";
+import { LevelOptions, openLevel } from "../src/plan";
+import { Seen } from "../src/watch";
+import { Wrong } from "../src/wrong";
+import { Chance } from "./chance";
+import { KINDS, PLAIN, Reeds, Yard } from "./yard";
+
+/** Lets others do their work for so many milliseconds. */
+function sleep(ms: i64): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(async () => resolve(), ms);
+  });
+}
+
+function written(things: readonly JsonValue[]): string {
+  return `{ "format": "velvet-level 1", "things": [\n${things.map((t) => t.stringify()).join(",\n")}\n] }`;
+}
+
+async function follow(yard: Yard, text: string): Promise<FollowedLevel<Yard>> {
+  return await followLevel("l", {
+    game: yard,
+    kinds: KINDS,
+    read: async (_, _most) => utf8Encode(text),
+    ground: (x, _z, _near) => yard.ground(x),
+  });
+}
+
+/** The world that `text` makes, and the mistakes it tells. */
+async function anew(text: string): Promise<[string, string]> {
+  const yard = new Yard();
+  const level = await openLevel("l", {
+    game: yard,
+    kinds: KINDS,
+    read: async (_, _most) => utf8Encode(text),
+    ground: (x, _z, _near) => yard.ground(x),
+  });
+  return [yard.text, mistakes(level.wrong)];
+}
+
+function mistakes(wrong: readonly Wrong[]): string {
+  return wrong.map((w) => w.toString()).toSorted().join("\n");
+}
+
+/** Changes `things` in one of the ways that people and editors do; gives the id of the one whose line is another, or "". */
+function edit(chance: Chance, things: JsonValue[], fresh: string): string {
+  const at = chance.index(things.length);
+  const thing = things[at].clone();
+  const set = (key: string, value: string): string => {
+    const _ = thing.set(key, JSON.parseValue(value));
+    things[at] = thing;
+    return thing.get("id")?.asString() ?? "";
+  };
+  const place = (): string => `[${chance.index(20)}, ${chance.index(3)}, ${chance.index(5)}]`;
+  switch (chance.index(14)) {
+    case 0:
+    case 1:
+    case 2:
+      return set("w", `${chance.index(16)}`);
+    case 3:
+    case 4:
+    case 5:
+      return set("at", place());
+    case 6:
+      return set("look", chance.of(['"wood"', '"iron"', '"lava"']));
+    case 7:
+      return set("in", JSON.stringify(chance.of(things.map((t) => t.get("id")?.asString() ?? ""))));
+    case 8:
+      return set("in", "null");
+    case 9:
+      return set("kind", chance.of(['"island"', '"post"', '"door"', '"reed"', '"gate"']));
+    case 10:
+      return set(chance.of(["stands", "land"]), chance.of(["true", "false"]));
+    case 11: {
+      const id = JSON.stringify(fresh);
+      const kind = chance.of([
+        '"island", "land": true',
+        '"post"',
+        '"door", "stands": true',
+        '"reed"',
+      ]);
+      things.splice(at, 0, JSON.parseValue(`{ "id": ${id}, "kind": ${kind}, "at": ${place()} }`));
+      return "";
+    }
+    case 12:
+      if (things.length > 4) {
+        const _ = things.splice(at, 1);
+      }
+      return "";
+    default: {
+      const other = chance.index(things.length);
+      const one = things[at];
+      things[at] = things[other];
+      things[other] = one;
+      return "";
+    }
+  }
+}
+
+describe("a level that is followed", () => {
+  it("is after each of 1,000 changes the one that would be made anew", async () => {
+    const chance = new Chance(6);
+    const things: JsonValue[] = [];
+    for (let i: i64 = 0; i < 12; i++) {
+      things.push(
+        JSON.parseValue(
+          `{ "id": "t${i}", "kind": "${chance.of(["island", "post", "door", "reed"])}" }`,
+        ),
+      );
+    }
+    const yard = new Yard();
+    const level = await follow(yard, written(things));
+    for (let n: i64 = 0; n < 1000; n++) {
+      const id = edit(chance, things, `n${n}`);
+      const line = things.find((t) => t.get("id")?.asString() === id);
+      const text = written(things);
+      // Now and then as an editor does it that drags, and then writes.
+      if (line != null && chance.index(2) === 0) {
+        const _ = level.put(id, line);
+        const [world, _w] = await anew(text);
+        if (yard.text !== world) {
+          throw new Error(`put ${n}, ${id}:\n${text}\nis\n${yard.text}\nnot\n${world}`);
+        }
+      }
+      expect(level.change("l.level.json", text)).toBe(true);
+      const [world, wrong] = await anew(text);
+      if (yard.text !== world || yard.faults.length > 0) {
+        throw new Error(
+          `change ${n}, ${id}:\n${yard.faults.join("\n")}\n${text}\nis\n${yard.text}\nnot\n${world}`,
+        );
+      }
+      if (mistakes(level.wrong) !== wrong) {
+        throw new Error(
+          `mistakes ${n}, ${id}:\n${text}\nare\n${mistakes(level.wrong)}\nnot\n${wrong}`,
+        );
+      }
+      expect(level.count).toBe(yard.there.size);
+    }
+    level.dispose();
+    expect(yard.there.size + yard.land.size).toBe(0);
+    expect(yard.faults.join()).toBe("");
+  });
+
+  it("touches nothing but what is other", async () => {
+    const lines: string[] = [
+      '{ "id": "isle", "kind": "island", "land": true, "w": 2 }',
+      '{ "id": "a", "kind": "post", "stands": true }',
+      '{ "id": "b", "kind": "door", "in": "a" }',
+      '{ "id": "c", "kind": "post", "in": "a" }',
+      '{ "id": "far", "kind": "post", "at": [50, 0, 0] }',
+      '{ "id": "r1", "kind": "reed" }',
+      '{ "id": "r2", "kind": "reed", "at": [50, 0, 0] }',
+    ];
+    const text = (): string => `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
+    const yard = new Yard();
+    const level = await follow(yard, text());
+    /** Which things are the same objects as before `work`. */
+    const kept = (work: () => void): string => {
+      const ids = ["isle", "a", "b", "c", "far", "r1", "r2"];
+      const before = ids.map((id) => level.find(id));
+      work();
+      return ids.filter((id, i) => before[i] != null && level.find(id) === before[i]).join();
+    };
+    const put = (id: string, more: string) => (): void => {
+      const kind =
+        level.find(id) instanceof Reeds
+          ? "reed"
+          : id === "b" ? "door" : id === "isle" ? "island" : "post";
+      expect(level.put(id, JSON.parseValue(`{ "id": "${id}", "kind": "${kind}"${more} }`))).toBe(
+        true,
+      );
+    };
+    expect(
+      kept(() => expect(level.change("l.level.json", text().replaceAll(", ", " ,   "))).toBe(true)),
+    ).toBe("isle,a,b,c,far,r1,r2");
+    // A door takes another number, a post doesn't; whoever hangs on one that is made anew is made anew as well.
+    expect(kept(put("b", ', "in": "a", "w": 5'))).toBe("isle,a,b,c,far,r1,r2");
+    expect(kept(put("far", ', "at": [50, 0, 0], "w": 5'))).toBe("isle,a,b,c,r1,r2");
+    expect(kept(put("a", ', "stands": true, "w": 5'))).toBe("isle,far,r1,r2");
+    // Of what is made together one may be another, unless it isn't taken.
+    expect(kept(put("r1", ', "w": 5'))).toBe("isle,a,b,c,far,r1,r2");
+    expect(kept(put("r1", ', "look": "iron"'))).toBe("isle,a,b,c,far");
+    // With the land goes what stands on it, and what hangs on that; what stands nowhere stays.
+    expect(kept(put("isle", ', "land": true, "w": 3'))).toBe("far,r1,r2");
+    // What is made together is so in the order of the lines, also when one is new.
+    lines.splice(1, 0, '{ "id": "r0", "kind": "reed" }');
+    lines.splice(lines.length - 1, 0, '{ "id": "r15", "kind": "reed" }');
+    expect(level.change("l.level.json", text())).toBe(true);
+    const reeds = level.find("r1");
+    expect(reeds instanceof Reeds ? reeds.things.map((t) => t.id).join() : "").toBe("r0,r1,r15,r2");
+    expect(
+      level.find("nobody") == null &&
+        !level.put("nobody", JSON.parseValue('{ "id": "nobody", "kind": "post" }')),
+    ).toBe(true);
+    expect(level.put("a", JSON.parseValue('{ "id": "b", "kind": "post" }'))).toBe(false);
+  });
+
+  it("stays as it is when its text can't be read, and says why", async () => {
+    const yard = new Yard();
+    const text =
+      '{ "format": "velvet-level 1", "things": [\n{ "id": "a", "kind": "post" },\n{ "id": "b", "kind": "post" }\n] }';
+    const level = await follow(yard, text);
+    const [world, a] = [yard.text, level.find("a")];
+    for (const [broken, says] of [
+      [text.slice(0, 60), "l.level.json:2: this thing can't be read"],
+      [text.replace('"a", ', '"a",, '), "l.level.json:2: this thing can't be read"],
+      [text.replace(" },\n{", " }\n{"), "l.level.json:3: a comma is missing"],
+      [text.replace("] }", ""), "has no \"]\""],
+      [text.replace('"b"', '"a"'), "line 2 has this id already"],
+      ["", "the file ends"],
+      [`<<<<<<< ours\n${text}`, "l.level.json:1: two versions that nobody has joined yet"],
+    ]) {
+      expect(level.change("l.level.json", broken)).toBe(false);
+      expect(level.trouble).toContain(says);
+      expect(yard.text).toBe(world);
+      expect(level.find("a") === a).toBe(true);
+    }
+    // One that can't be made is missing, all else stays, and it is tried again with the next change, whatever that is about.
+    expect(level.change("l.level.json", text.replace('"id": "b"', '"id": "b", "w": 13'))).toBe(
+      true,
+    );
+    expect(level.trouble).toBe("l.level.json:3: b: it can't be made: thirteen");
+    expect(level.find("a") === a && level.find("b") == null).toBe(true);
+    expect(level.change("l.level.json", text)).toBe(true);
+    expect(level.trouble).toBe("");
+    expect(yard.text).toBe(world);
+  });
+
+  it("parses one line when one is another, and looks at one thing, among 10,000", async () => {
+    const lines: string[] = [];
+    for (let i: i64 = 0; i < 10_000; i++) {
+      lines.push(
+        `{ "id": "t${i}", "kind": "${i % 2 === 0 ? "door" : "reed"}", "at": [${i}, 0, 0] }`,
+      );
+    }
+    const text = (): string => `{ "format": "velvet-level 1", "things": [\n${lines.join(",\n")}\n] }`;
+    const yard = new Yard();
+    const level = await follow(yard, text());
+    const made = yard.made;
+    lines[5000] = lines[5000].replace("[5000, 0, 0]", "[5000, 1, 0]");
+    expect(level.change("l.level.json", text())).toBe(true);
+    expect(`${level.cost.parsed} ${level.cost.looked} ${yard.made - made}`).toBe("1 1 0");
+    // What one drags counts until the next text, also for one that says of it what the last one said.
+    expect(level.put("t0", JSON.parseValue('{ "id": "t0", "kind": "door", "w": 9 }'))).toBe(true);
+    lines[20] = lines[20].replace("[20, 0, 0]", "[20, 2, 0]");
+    expect(level.change("l.level.json", text())).toBe(true);
+    expect(yard.there.get("t0") ?? "").toBe("t0 door 0 0 0 0 1 on - 1 wood");
+    expect(yard.there.get("t20") ?? "").toBe("t20 door 20 2 0 0 1 on - 1 wood");
+    // Also when all lines below it have other numbers.
+    lines.splice(10, 0, '{ "id": "new", "kind": "door" }');
+    expect(level.change("l.level.json", text())).toBe(true);
+    expect(`${level.cost.parsed} ${level.cost.looked} ${yard.made - made}`).toBe("1 1 1");
+    expect(level.put("t7", JSON.parseValue('{ "id": "t7", "kind": "reed", "w": 3 }'))).toBe(true);
+    expect(`${level.cost.parsed} ${level.cost.looked} ${yard.made - made}`).toBe("0 1 1");
+    expect(yard.there.get("t7") ?? "").toBe("t7 reed 0 0 0 0 1 on - 3 wood");
+  });
+
+  it("keeps what is put until a text comes, whatever else is put", async () => {
+    const yard = new Yard();
+    const text =
+      '{ "format": "velvet-level 1", "things": [\n{ "id": "a", "kind": "door" },\n{ "id": "b", "kind": "door" },\n{ "id": "lost", "kind": "door", "in": "nobody" }\n] }';
+    const level = await follow(yard, text);
+    expect(level.put("a", JSON.parseValue('{ "id": "a", "kind": "door", "at": [5, 0, 0] }'))).toBe(
+      true,
+    );
+    expect(level.put("b", JSON.parseValue('{ "id": "b", "kind": "door", "in": "a" }'))).toBe(true);
+    expect(yard.text).toBe("a door 5 0 0 0 1 on - 1 wood\nb door 5 0 0 0 1 on a 1 wood");
+    expect(`${level.step()} ${level.step()}`).toBe("true false");
+    expect(level.put("nobody", JSON.parseValue('{ "id": "nobody", "kind": "door" }'))).toBe(false);
+    expect(level.put("a", JSON.parseValue('{ "id": "a", "at": [9, 0, 0] }'))).toBe(false);
+    expect(level.put("lost", JSON.parseValue('{ "id": "lost", "at": [9, 0, 0] }'))).toBe(false);
+    expect(yard.there.get("a") ?? "").toBe("a door 5 0 0 0 1 on - 1 wood");
+    expect(level.step()).toBe(false);
+  });
+
+  it("tells of a file until that one can be read, whatever others say", async () => {
+    const yard = new Yard();
+    const head = '{ "format": "velvet-level 1", ';
+    const files: Record<string, string> = {
+      "l.level.json": `${head}"parts": ["p.level.json", "q.level.json"], "things": [] }`,
+      "p.level.json": `${head}"things": [\n{ "id": "p", "kind": "post" }] }`,
+      "q.level.json": `${head}"things": [\n{ "id": "q", "kind": "post" }] }`,
+    };
+    const level = await followLevel("l", {
+      game: yard,
+      kinds: KINDS,
+      read: async (name, _most) => utf8Encode(files[name]),
+    });
+    expect(level.count).toBe(2);
+    expect(level.change("x.level.json", files["q.level.json"])).toBe(false);
+    expect(level.change("p.level.json", files["p.level.json"].replace("}] }", "},, ] }"))).toBe(
+      false,
+    );
+    expect(level.change("q.level.json", files["q.level.json"].replace('"q"', '"r"'))).toBe(true);
+    expect(level.trouble).toContain("p.level.json:2: ");
+    // One value alone goes a shorter way, and leaves the other file's fault as well.
+    const other = files["q.level.json"].replace('"q"', '"r"');
+    expect(level.change("q.level.json", other.replace('"post"', '"post", "w": 2'))).toBe(true);
+    expect(level.cost.parsed).toBe(1);
+    expect(level.trouble).toContain("p.level.json:2: ");
+    expect(level.change("p.level.json", files["p.level.json"])).toBe(true);
+    expect(level.trouble).toBe("");
+    // A part that is named no more is forgotten.
+    expect(
+      level.change("l.level.json", files["l.level.json"].replace('"p.level.json", ', "")),
+    ).toBe(true);
+    expect(level.put("p", JSON.parseValue('{ "id": "p", "kind": "post" }'))).toBe(false);
+    expect([...yard.there.keys()].join()).toBe("r");
+  });
+
+  it("reads a file again that couldn't be, and tells the same of it once", () => {
+    const seen = new Seen();
+    expect(seen.wants("a", "1")).toBe(true);
+    expect(seen.tells("a", "it is held")).toBe(true);
+    // Nobody writes it, and it is asked again after a while.
+    let rounds: i64 = 1;
+    while (!seen.wants("a", "1") && rounds < 100) {
+      rounds++;
+    }
+    expect(rounds).toBe(10);
+    expect(seen.tells("a", "it is held")).toBe(false);
+    expect(seen.wants("a", "1")).toBe(false);
+    // Saved meanwhile: at once.
+    expect(seen.wants("a", "2")).toBe(true);
+    expect(seen.tells("a", "")).toBe(true);
+    expect(seen.wants("a", "2")).toBe(false);
+    seen.only([]);
+    expect(seen.wants("a", "2")).toBe(true);
+  });
+
+  it("leaves those alone that would be made with one that can't be", async () => {
+    const yard = new Yard();
+    const text = `{ "format": "velvet-level 1", "things": [
+{ "id": "bad", "kind": "post", "w": 13 },
+{ "id": "on", "kind": "post" },
+{ "id": "r", "kind": "reed", "in": "bad" },
+{ "id": "s", "kind": "reed", "in": "on" },
+{ "id": "t", "kind": "reed", "in": "on" },
+{ "id": "far", "kind": "door" }
+] }`;
+    const level = await follow(yard, text);
+    const reeds = level.find("s");
+    expect(reeds != null && level.find("r") == null).toBe(true);
+    expect(level.put("far", JSON.parseValue('{ "id": "far", "kind": "door", "w": 2 }'))).toBe(true);
+    expect(level.find("s") === reeds).toBe(true);
+    // Once what it hangs on is there, they are made together.
+    expect(level.change("l.level.json", text.replace("13", "3"))).toBe(true);
+    const all = level.find("r");
+    expect(all instanceof Reeds ? all.things.map((t) => t.id).join() : "").toBe("r,s,t");
+    // They go before all that any of them hangs on.
+    expect(
+      level.change(
+        "l.level.json",
+        text.replace("13", "4").replace('"on", "kind": "post"', '"on", "kind": "post", "w": 4'),
+      ),
+    ).toBe(true);
+    expect(`${level.trouble}${yard.faults.join()}`).toBe("");
+  });
+
+  it("tries those that can't be made together again only when one of them is other", async () => {
+    let tries: i64 = 0;
+    const flock = many("flock", PLAIN, {
+      make: (_: Yard, all): Placed => {
+        tries++;
+        throw new Error(`no room for ${all.count}`);
+      },
+    });
+    const text = `{ "format": "velvet-level 1", "things": [
+{ "id": "a", "kind": "door" },
+{ "id": "f", "kind": "flock" },
+{ "id": "g", "kind": "flock" }
+] }`;
+    const level = await followLevel("l", {
+      game: new Yard(),
+      kinds: KINDS.concat([flock]),
+      read: async (_, _most) => utf8Encode(text),
+    });
+    expect(tries).toBe(1);
+    expect(level.put("a", JSON.parseValue('{ "id": "a", "kind": "door", "w": 2 }'))).toBe(true);
+    expect(tries).toBe(1);
+    expect(level.put("f", JSON.parseValue('{ "id": "f", "kind": "flock", "w": 2 }'))).toBe(true);
+    expect(tries).toBe(2);
+    expect(level.trouble).toContain("no room for 2");
+  });
+
+  it("makes what is missing in the order of the lines", async () => {
+    const yard = new Yard();
+    const text = (
+      first: string,
+      w: i64,
+    ): string => `{ "format": "velvet-level 1", "things": [\n${first}{ "id": "b", "kind": "post", "w": ${w} }\n] }`;
+    const level = await follow(yard, text("", 13));
+    expect(level.count).toBe(0);
+    expect(level.change("l.level.json", text('{ "id": "a", "kind": "post" },\n', 1))).toBe(true);
+    expect([...yard.there.keys()].join()).toBe("a,b");
+  });
+
+  it(
+    "makes anew what looks around when what it looks at is other, and tells why a change failed",
+    async () => {
+      const made: string[] = [];
+      const simple = (name: string): Kind<Yard> => kind(name, PLAIN, {
+        make: (_: Yard, t) => {
+          if (t.values.w === 13.0) {
+            throw new Error("thirteen");
+          }
+          return new Placed();
+        },
+      });
+      const kinds: readonly Kind<Yard>[] = [
+        simple("wall"),
+        kind("moss", PLAIN, {
+          asks: ["wall"],
+          make: (_: Yard, t) => {
+            made.push(t.id);
+            return new Placed();
+          },
+        }),
+        kind("land", PLAIN, { make: (_: Yard, _t) => new Placed() }),
+        kind("post", PLAIN, {
+          make: (_: Yard, _t) => new Placed(),
+          change: (_: Placed, _t) => {
+            throw new Error("no hands");
+          },
+        }),
+      ];
+      const text = `{ "format": "velvet-level 1", "things": [
+{ "id": "l", "kind": "land", "land": true },
+{ "id": "w", "kind": "wall" },
+{ "id": "m", "kind": "moss" },
+{ "id": "p", "kind": "post" },
+{ "id": "bad", "kind": "wall", "w": 13 }
+] }`;
+      const level = await followLevel("l", {
+        game: new Yard(),
+        kinds,
+        read: async (_, _most) => utf8Encode(text),
+      });
+      // Once, though all is new when it opens.
+      expect(made.join()).toBe("m");
+      const times = (id: string, kind: string, more: string): i64 => {
+        const before = made.length;
+        expect(
+          level.put(id, JSON.parseValue(`{ "id": "${id}", "kind": "${kind}", ${more} }`)),
+        ).toBe(true);
+        return (made.length as i64) - (before as i64);
+      };
+      expect(times("w", "wall", '"w": 2')).toBe(1);
+      expect(times("l", "land", '"land": true, "w": 2')).toBe(1);
+      expect(times("p", "post", '"w": 2')).toBe(0);
+      expect(mistakes(level.wrong)).toBe(
+        "l.level.json:5: p: it can't be changed: no hands\nl.level.json:6: bad: it can't be made: thirteen",
+      );
+      expect(times("w", "wall", '"w": 2')).toBe(1);
+      expect(mistakes(level.wrong)).toBe("l.level.json:6: bad: it can't be made: thirteen");
+      // Also when it is land itself.
+      expect(times("m", "moss", '"land": true')).toBeGreaterThan(0);
+      expect(times("w", "wall", '"w": 3')).toBe(1);
+      expect(level.find("m") != null).toBe(true);
+      level.dispose();
+      expect(level.change("l.level.json", text)).toBe(false);
+      expect(level.put("w", JSON.parseValue('{ "id": "w", "kind": "wall" }'))).toBe(false);
+      expect(level.count).toBe(0);
+    },
+  );
+
+  it("isn't watched any more when it goes, unless others have its files", async () => {
+    const folder = `${tmpdir()}/velvet-levels-gone-${pid()}`;
+    mkdirSync(folder, { recursive: true });
+    const save = (id: string): void => writeFileSync(
+      `${folder}/l.level.json`,
+      `{ "format": "velvet-level 1", "things": [{ "id": "${id}", "kind": "post" }] }`,
+    );
+    try {
+      save("a");
+      const [one, other] = [new Yard(), new Yard()];
+      const level = await followLevel(`${folder}/l`, { game: one, kinds: KINDS });
+      const plan = await followPlan<Yard>(`${folder}/l`, { kinds: KINDS });
+      const gone = new Yard();
+      const [first, second] = [plan.open(gone), plan.open(other)];
+      level.dispose();
+      expect(level.watched).toBe(false);
+      first.dispose();
+      expect(second.watched).toBe(true);
+      const news = '{ "format": "velvet-level 1", "things": [{ "id": "b", "kind": "post" }] }';
+      expect(plan.change(`${folder}/l.level.json`, news)).toBe(true);
+      // (What the other shows depends on whether the disk was asked meanwhile.)
+      expect(`${second.step()} ${first.step()} ${gone.there.size}${gone.faults.join()}`).toBe(
+        "true false 0",
+      );
+      plan.close();
+      expect(second.watched).toBe(false);
+    } finally {
+      removeSync(folder, { recursive: true });
+    }
+  });
+
+  it("sees what is saved in its files, new parts too, and never half of one", async () => {
+    const folder = `${tmpdir()}/velvet-levels-follow-${pid()}`;
+    mkdirSync(folder, { recursive: true });
+    const save = (name: string, things: string, parts: string = ""): void => {
+      writeFileSync(
+        `${folder}/${name}.level.json`,
+        `{ "format": "velvet-level 1", ${parts}"things": [\n${things}\n] }`,
+      );
+    };
+    try {
+      save("l", '{ "id": "a", "kind": "post" }');
+      const yard = new Yard();
+      const plan = await followPlan<Yard>(`${folder}/l`, { kinds: KINDS });
+      const level = plan.open(yard, { ground: (x, _z, _n) => yard.ground(x) });
+      /** Steps until the world is `ids`, or five seconds are over. */
+      const becomes = async (ids: string): Promise<string> => {
+        const end = performance.now() + 5000.0;
+        while ([...yard.there.keys()].toSorted().join() !== ids && performance.now() < end) {
+          const _ = level.step();
+          await sleep(5);
+        }
+        return [...yard.there.keys()].toSorted().join();
+      };
+      expect(await becomes("a")).toBe("a");
+      save("l", '{ "id": "a", "kind": "post" },\n{ "id": "b", "kind": "door" }');
+      expect(await becomes("a,b")).toBe("a,b");
+      // A part that is named before it is there, and one that is there.
+      save("l", '{ "id": "a", "kind": "post" }', '"parts": ["p.level.json"], ');
+      expect(await becomes("a")).toBe("a");
+      save("p", '{ "id": "p", "kind": "post" }');
+      expect(await becomes("a,p")).toBe("a,p");
+      expect(level.trouble).toBe("");
+      expect(level.wrong.length).toBe(0);
+      writeFileSync(
+        `${folder}/p.level.json`,
+        '{ "format": "velvet-level 1", "things": [\n{ "id": "p", "ki',
+      );
+      const end = performance.now() + 5000.0;
+      while (level.trouble === "" && performance.now() < end) {
+        const _ = level.step();
+        await sleep(5);
+      }
+      expect(level.trouble).toContain("p.level.json:2: this thing can't be read");
+      expect(await becomes("a,p")).toBe("a,p");
+      // A part that is named no more, and then again, is there again though nobody wrote it.
+      save("p", '{ "id": "p", "kind": "post" }');
+      save("l", '{ "id": "a", "kind": "post" }');
+      expect(await becomes("a")).toBe("a");
+      save("l", '{ "id": "a", "kind": "post" }', '"parts": ["p.level.json"], ');
+      expect(await becomes("a,p")).toBe("a,p");
+      // One that begins again has the newest that could be read, and both are followed.
+      const second = new Yard();
+      const again = plan.open(second, { ground: (x, _z, _n) => second.ground(x) });
+      expect(second.text).toBe(yard.text);
+      save("p", '{ "id": "q", "kind": "post" }');
+      expect(await becomes("a,q")).toBe("a,q");
+      expect(again.step()).toBe(true);
+      expect(again.step()).toBe(false);
+      expect(second.text).toBe(yard.text);
+      plan.close();
+    } finally {
+      removeSync(folder, { recursive: true });
+    }
+  });
+});
+
+describe("a level that is changed in several ways at once", () => {
+  const line = (id: string, w: i64): string => `{ "id": "${id}", "kind": "door", "w": ${w} }`;
+  const wood =
+    '{ "id": "s", "kind": "sow", "area": [[0, 0], [4, 0], [4, 4]], "each": 1, "map": "m", "of": { "reed": 1 } }';
+  const text = (
+    w: i64,
+  ): string => `{ "format": "velvet-level 1", "things": [\n${line("a", w)},\n${wood}\n] }`;
+
+  it(
+    "has the newest text first, also one that another level of its plan has brought in",
+    async () => {
+      const plan = await followPlan<Yard>("l", {
+        kinds: KINDS,
+        read: async (_, _most) => utf8Encode(text(1)),
+        map: (_) => ({ width: 1, height: 1, bytes: [255] }),
+      });
+      const [one, two] = [new Yard(), new Yard()];
+      const [level, _] = [plan.open(one), plan.open(two)];
+      const at = (w: i64): bool => (one.there.get("a") ?? "").includes(` ${w} wood`);
+      expect(level.put("a", JSON.parseValue(line("a", 7)))).toBe(true);
+      expect(plan.change("l.level.json", text(3))).toBe(true);
+      expect(level.repaint("m") && at(3)).toBe(true);
+      expect(level.step()).toBe(true);
+      expect(level.step()).toBe(false);
+      // What is put after a text counts over it, though this level hadn't seen it yet; and all else is as the text says.
+      expect(plan.change("l.level.json", text(4).replace('"each": 1', '"each": 2'))).toBe(true);
+      const many = one.there.size;
+      expect(level.put("a", JSON.parseValue(line("a", 8))) && at(8)).toBe(true);
+      expect(one.there.size).toBeLessThan(many);
+      expect(level.step() && at(8)).toBe(true);
+      plan.close();
+    },
+  );
+
+  it("takes the next text when one comes in while it is brought to this one", async () => {
+    const plan: FollowedPlan<Yard>[] = [];
+    const isle = '{ "id": "i", "kind": "island", "land": true }';
+    const full = (t: string): string => t
+      .replace('"kind": "door"', '"kind": "door", "stands": true')
+      .replace("[\n", `[\n${isle},\n`);
+    const yard = new Yard();
+    const made = await followPlan<Yard>("l", {
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(full(text(1))),
+      map: (_) => null,
+    });
+    plan.push(made);
+    let armed = false;
+    const level = made.open(yard, {
+      ground: (_, _z, _n) => {
+        if (armed) {
+          armed = false;
+          const _ = plan[0].change("l.level.json", full(text(4)));
+        }
+        return 0.0;
+      },
+    });
+    armed = true;
+    expect(level.change("l.level.json", full(text(3)))).toBe(true);
+    expect(level.step()).toBe(true);
+    expect(yard.there.get("a") ?? "").toContain(" 4 wood");
+    expect(level.step()).toBe(false);
+  });
+
+  it("stands whole when the ground throws, and says so", async () => {
+    const files = `{ "format": "velvet-level 1", "things": [\n${line("a", 1).replace("}", ', "stands": true, "at": [0, 2, 0] }')},\n${wood.replace(', "map": "m"', "")}\n] }`;
+    const options = (yard: Yard): LevelOptions<Yard> => ({
+      game: yard,
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(files),
+      ground: (x, _z, _n) => {
+        if (x < 2.0) {
+          throw new Error("a hole");
+        }
+        return 5.0;
+      },
+    });
+    const [one, two] = [new Yard(), new Yard()];
+    const [opened, level] = [
+      await openLevel("l", options(one)),
+      await followLevel("l", options(two)),
+    ];
+    expect(one.there.get("a") ?? "").toBe("a door 0 2 0 0 1 on - 1 wood");
+    const wild = [...one.there.values()].filter((t) => t.startsWith("~"));
+    expect(wild.length > 0 && wild.every((t) => Number(t.split(" ")[2]) >= 2.0)).toBe(true);
+    expect(mistakes(opened.wrong)).toBe(
+      "l.level.json:2: a: \"stands\" is true, and how high the ground is can't be told: a hole: it is where its place says\n" +
+        "l.level.json:3: s: how high the ground is can't be told everywhere: a hole: nothing stands there",
+    );
+    expect(two.text).toBe(one.text);
+    expect(mistakes(level.wrong)).toBe(mistakes(opened.wrong));
+  });
+
+  it("begins no change inside of another", async () => {
+    const yard = new Yard();
+    const levels: FollowedLevel<Yard>[] = [];
+    const did: bool[] = [];
+    const level = await followLevel("l", {
+      game: yard,
+      kinds: KINDS,
+      read: async (_, _most) => utf8Encode(text(1)),
+      map: (_) => {
+        for (const l of levels) {
+          did.push(l.repaint("m"), l.put("a", JSON.parseValue(line("a", 5))), l.step());
+          did.push(l.change("l.level.json", text(6)));
+        }
+        return { width: 1, height: 1, bytes: [255 as u8] };
+      },
+    });
+    levels.push(level);
+    expect(level.repaint("m")).toBe(true);
+    expect(did.join()).toBe("false,false,false,false");
+    expect(yard.there.get("a") ?? "").toContain(" 1 wood");
+    // And afterwards they do again.
+    expect(level.put("a", JSON.parseValue(line("a", 5)))).toBe(true);
+    expect(yard.there.get("a") ?? "").toContain(" 5 wood");
+  });
+});

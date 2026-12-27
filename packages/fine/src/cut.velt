@@ -1,0 +1,240 @@
+// fine (internal): cuts triangles into pieces, each grown from one triangle to its neighbours, so that a piece is round and
+// has few corners.
+
+import { Vec3 } from "velvet-math";
+import { placeAt } from "./mesh";
+import { Numbers } from "./numbers";
+import { halve, middlesOf } from "./spread";
+
+/** Triangles, and corners, that a piece has at most: what is chosen, loaded and drawn at once. */
+export const TRIANGLES: i64 = 128;
+export const CORNERS: i64 = 256;
+
+/** A piece whose triangles touch nothing any more goes on with others, if they are nearer than so many times its own size. */
+const NEAR: f64 = 3.0;
+/** It does so in any case while it has fewer than these. */
+const FEW: i64 = 8;
+/** Triangles that have only a point with more than so many in common are no neighbours: there may be thousands at one. */
+const MANY: i32 = 64;
+
+export class Cutter {
+  /** Triangles it has looked at so far (tests). */
+  looks: i64 = 0;
+  readonly #positions: shared<f32[]>;
+  readonly #points: shared<u32[]>;
+  readonly #corners: Numbers = new Numbers();
+  readonly #places: Numbers = new Numbers();
+  /** By triangle and corner: its small number, and its point's. */
+  #corner: i32[] = [];
+  #point: i32[] = [];
+  /** By point: where its triangles begin in `#around`. */
+  #first: i32[] = [];
+  #around: i32[] = [];
+  #used: bool[] = [];
+  /** By corner, by triangle: the last piece that has it, or looked at it. */
+  #inPiece: i64[] = [];
+  #seen: i64[] = [];
+  #piece: i64 = 0;
+  /** Triangles that touch the piece. */
+  readonly #edge: i32[] = [];
+  /** By point: how many of its triangles are in no piece yet. */
+  #free: i32[] = [];
+
+  constructor(positions: shared<f32[]>, points: shared<u32[]>) {
+    this.#positions = positions;
+    this.#points = points;
+  }
+
+  /** The triangles `tris` (three corners each), piece by piece. */
+  cut(tris: readonly u32[]): u32[][] {
+    const n = (tris.length as i64) / 3;
+    const out: u32[][] = [];
+    if (n === 0) {
+      return out;
+    }
+    this.#prepare(tris, n);
+    const middles = middlesOf(this.#positions, tris);
+    const order: u32[] = new Array<u32>(n).fill(0);
+    for (let i: i64 = 0; i < n; i++) {
+      order[i] = i as u32;
+    }
+    halve(order, middles, 0, n, 16, []);
+    let next: i64 = 0;
+    let start: i64 = -1;
+    let done: i64 = 0;
+    while (done < n) {
+      const now: u32[] = [];
+      this.#piece += 1;
+      this.#edge.length = 0;
+      let [sum, corners, reach]: [Vec3, i64, f64] = [{ x: 0.0, y: 0.0, z: 0.0 }, 0, 0.0];
+      let count: i64 = 0;
+      while (count < TRIANGLES) {
+        const middle = sum * (1.0 / Math.max(count as f64, 1.0));
+        let t = start;
+        start = -1;
+        if (t < 0) {
+          t = this.#best(middles, middle);
+        }
+        if (t < 0) {
+          while (next < n && this.#used[order[next]]) {
+            next += 1;
+          }
+          if (next === n) {
+            break;
+          }
+          t = order[next] as i64;
+          const far = placeAt(middles, t).distanceTo(middle);
+          if (count >= FEW && far > NEAR * reach) {
+            break;
+          }
+        }
+        const more = this.#fresh(t);
+        if (corners + more > CORNERS) {
+          break;
+        }
+        corners += more;
+        const m = placeAt(middles, t);
+        sum = sum + m;
+        reach = Math.max(reach, m.distanceTo(count === 0 ? m : middle));
+        count += 1;
+        this.#take(t);
+        now.push(tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]);
+      }
+      done += count;
+      out.push(now);
+      start = this.#lonely();
+    }
+    return out;
+  }
+
+  #prepare(tris: readonly u32[], n: i64): void {
+    const [corners, places] = [this.#corners, this.#places];
+    corners.clear(n * 3);
+    places.clear(n * 3);
+    this.#corner = new Array<i32>(n * 3).fill(0);
+    this.#point = new Array<i32>(n * 3).fill(0);
+    for (let i: i64 = 0; i < n * 3; i++) {
+      const c = tris[i] as i64;
+      this.#corner[i] = corners.of(c) as i32;
+      this.#point[i] = places.of(this.#points[c] as i64) as i32;
+    }
+    const many = places.all.length as i64;
+    this.#first = listed(this.#point, many, this.#around);
+    this.#free = new Array<i32>(many).fill(0);
+    for (let p: i64 = 0; p < many; p++) {
+      this.#free[p] = this.#first[p + 1] - this.#first[p];
+    }
+    this.#used = new Array<bool>(n).fill(false);
+    this.#inPiece = new Array<i64>(corners.all.length as i64).fill(-1);
+    this.#seen = new Array<i64>(n).fill(-1);
+    this.#piece = 0;
+  }
+
+  /** How many corners of `t` the piece hasn't yet. */
+  #fresh(t: i64): i64 {
+    const [c, at, piece] = [this.#corner, this.#inPiece, this.#piece];
+    const a: i64 = at[c[t * 3]] === piece ? 0 : 1;
+    const b: i64 = at[c[t * 3 + 1]] === piece ? 0 : 1;
+    const d: i64 = at[c[t * 3 + 2]] === piece ? 0 : 1;
+    return a + b + d;
+  }
+
+  /** Of the triangles that touch the piece, the one with the fewest new corners, then the one nearest to its middle; or -1. */
+  #best(middles: readonly f32[], middle: Vec3): i64 {
+    const edge = this.#edge;
+    let best: i64 = -1;
+    let least: i64 = 4;
+    let near = Infinity;
+    this.looks += edge.length as i64;
+    let i: i64 = 0;
+    while (i < (edge.length as i64)) {
+      const t = edge[i] as i64;
+      if (this.#used[t]) {
+        // The last one takes its place.
+        edge[i] = edge[edge.length - 1];
+        edge.pop();
+        continue;
+      }
+      i += 1;
+      const more = this.#fresh(t);
+      if (more > least) {
+        continue;
+      }
+      const d = placeAt(middles, t).distanceTo(middle);
+      if (more < least || d < near || (d === near && t < best)) {
+        best = t;
+        least = more;
+        near = d;
+      }
+    }
+    return best;
+  }
+
+  /** Puts `t` into the piece, and its neighbours beside it. */
+  #take(t: i64): void {
+    this.#used[t] = true;
+    for (let k = t * 3; k < t * 3 + 3; k++) {
+      this.#inPiece[this.#corner[k]] = this.#piece;
+      const p = this.#point[k] as i64;
+      this.#free[p] -= 1;
+      if (this.#first[p + 1] - this.#first[p] > MANY) {
+        continue;
+      }
+      this.looks += (this.#first[p + 1] - this.#first[p]) as i64;
+      for (let i = this.#first[p]; i < this.#first[p + 1]; i++) {
+        const o = this.#around[i];
+        if (!this.#used[o] && this.#seen[o] !== this.#piece) {
+          this.#seen[o] = this.#piece;
+          this.#edge.push(o);
+        }
+      }
+    }
+  }
+
+  /** Where the next piece begins: the triangle beside this one with the fewest left around it, or it would be left alone. */
+  #lonely(): i64 {
+    let best: i64 = -1;
+    let least: i64 = 0;
+    for (const o of this.#edge) {
+      const t = o as i64;
+      if (this.#used[t]) {
+        continue;
+      }
+      let left: i64 = 0;
+      for (let k = t * 3; k < t * 3 + 3; k++) {
+        left += this.#free[this.#point[k]] as i64;
+      }
+      if (best < 0 || left < least || (left === least && t < best)) {
+        best = t;
+        least = left;
+      }
+    }
+    return best;
+  }
+}
+
+/**
+ * For triangles with three `things` each, numbered below `many`: by thing, its triangles, one after another in `out`. Gives where
+ * each begins, and the end of all.
+ */
+export function listed(things: readonly i32[], many: i64, out: i32[]): i32[] {
+  const first: i32[] = new Array<i32>(many + 1).fill(0);
+  const n = things.length as i64;
+  for (let i: i64 = 0; i < n; i++) {
+    first[things[i]] += 1;
+  }
+  let sum: i32 = 0;
+  for (let p: i64 = 0; p <= many; p++) {
+    sum += first[p];
+    first[p] = sum;
+  }
+  out.length = 0;
+  for (let i: i64 = 0; i < n; i++) {
+    out.push(0);
+  }
+  for (let i = n - 1; i >= 0; i--) {
+    first[things[i]] -= 1;
+    out[first[things[i]]] = (i / 3) as i32;
+  }
+  return first;
+}

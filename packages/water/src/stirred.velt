@@ -1,0 +1,297 @@
+// water (internal): `Stirred`, what stirs the ripples: what fell in since the last step, and what is in the water near the camera.
+
+import { GpuArray } from "velvet-gpu";
+import { Vec3, ZERO } from "velvet-math";
+
+/** So many things near the camera may be in the water at a time, and so many may fall in before a step. */
+const THINGS: i64 = 64;
+const DROPS: i64 = 64;
+/** What moved or sank by less since it last counted, in metres, doesn't count yet. */
+const LEAST = 0.002;
+/** Nothing goes deeper than this part of how wide it is: it would throw the water up. And nothing goes deeper than so many metres. */
+const [DEEPEST, MOST]: [f64, f64] = [0.6, 0.5];
+/** When all places are taken a thing has to be so many times as large as the smallest to get its place, or two would take turns. */
+const LARGER = 1.5;
+
+export class Stirred {
+  /** Presses that one step takes at most: each thing gives back where it was, and takes where it is. */
+  static readonly MOST: i64 = 192;
+  /** What fell in, four numbers each: where in metres, how wide, how much the water rises. */
+  readonly #x: f64[] = [];
+  readonly #z: f64[] = [];
+  readonly #wide: f64[] = [];
+  readonly #rise: f64[] = [];
+  /** What is in the water: where and how it was when it counted last, */
+  readonly #id: i64[] = [];
+  readonly #wasX: f64[] = [];
+  readonly #wasZ: f64[] = [];
+  readonly #wasWide: f64[] = [];
+  readonly #wasDeep: f64[] = [];
+  /** and is now. With a depth of 0 it is out, and goes once it has given back. */
+  readonly #nowX: f64[] = [];
+  readonly #nowZ: f64[] = [];
+  readonly #nowWide: f64[] = [];
+  readonly #nowDeep: f64[] = [];
+  readonly #numbers: f32[] = new Array<f32>((Stirred.MOST * 4) as f64).fill(0.0);
+  /** The grid as `look` said last. */
+  #middle: Vec3 = ZERO;
+  #half: f64 = 0.0;
+  #edge: f64 = 0.0;
+  /** The grid is somewhere else than before: what is in the water there was there already. */
+  #fresh: bool = true;
+
+  /** Where the grid is in this step: `size` metres around `middle`, of which so many along its `edge` swallow ripples. */
+  look(middle: Vec3, size: f64, edge: f64): void {
+    const far = Math.max(Math.abs(middle.x - this.#middle.x), Math.abs(middle.z - this.#middle.z));
+    this.#fresh = this.#half === 0.0 || far > size * 0.5;
+    this.#middle = middle;
+    this.#half = size * 0.5;
+    this.#edge = edge;
+    // (Who sleeps doesn't say that it is outside now, and would keep its place.)
+    for (let i = (this.#id.length as i64) - 1; i >= 0; i--) {
+      if (this.#outside(this.#nowX[i], this.#nowZ[i], this.#nowWide[i])) {
+        this.#forget(i);
+      } else if (this.#fresh) {
+        this.#counts(i);
+      }
+    }
+  }
+
+  /** How far from the grid's sides a place is: less than 0 within it. */
+  #out(x: f64, z: f64): f64 {
+    return Math.max(Math.abs(x - this.#middle.x), Math.abs(z - this.#middle.z)) - this.#half;
+  }
+
+  /** Whether none of it is in the grid, once there is one. */
+  #outside(x: f64, z: f64, wide: f64): bool {
+    return this.#half > 0.0 && this.#out(x, z) > wide;
+  }
+
+  /** Whether a step would have anything to do. */
+  get any(): bool {
+    if (this.#x.length > 0) {
+      return true;
+    }
+    for (let i: i64 = 0; i < (this.#id.length as i64); i++) {
+      if (this.#stirs(i)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Nobody saw it: what is in the water is there without a ripple. */
+  clear(): void {
+    this.#x.length = 0;
+    this.#z.length = 0;
+    this.#wide.length = 0;
+    this.#rise.length = 0;
+    for (let i = (this.#id.length as i64) - 1; i >= 0; i--) {
+      this.#counts(i);
+    }
+  }
+
+  press(x: f64, z: f64, radius: f64, depth: f64): void {
+    const most = Math.min(radius * DEEPEST, MOST);
+    this.#drop(x, z, radius, -Math.max(Math.min(depth, most), -most));
+  }
+
+  /** `before`: when it isn't known yet, it was in the water all the same, and doesn't fall in now. */
+  stir(id: i64, x: f64, z: f64, radius: f64, depth: f64, before: bool = false): void {
+    const deep = Math.min(depth, Math.min(radius * DEEPEST, MOST));
+    let i = this.#id.indexOf(id) as i64;
+    if (!(deep > 0.0 && radius < Infinity && x - x === 0.0 && z - z === 0.0)) {
+      if (i >= 0) {
+        this.#nowDeep[i] = 0.0;
+      }
+      return;
+    }
+    if (this.#outside(x, z, radius)) {
+      // (What it pushed away is outside the grid as well.)
+      if (i >= 0) {
+        this.#forget(i);
+      }
+      return;
+    }
+    if (i < 0) {
+      const full = (this.#id.length as i64) >= THINGS;
+      if (full && !this.#makeRoom(radius * radius * deep)) {
+        return;
+      }
+      i = this.#id.length as i64;
+      // It falls in. But what the grid comes to as the camera moves, or gets its place only now, was in the water before.
+      const known = before || full || this.#fresh || this.#out(x, z) > -this.#edge;
+      const was = known ? deep : 0.0;
+      this.#id.push(id);
+      this.#wasX.push(x);
+      this.#wasZ.push(z);
+      this.#wasWide.push(radius);
+      this.#wasDeep.push(was);
+      this.#nowX.push(x);
+      this.#nowZ.push(z);
+      this.#nowWide.push(radius);
+      this.#nowDeep.push(deep);
+      return;
+    }
+    this.#nowX[i] = x;
+    this.#nowZ[i] = z;
+    this.#nowWide[i] = radius;
+    this.#nowDeep[i] = deep;
+  }
+
+  leave(first: i64, end: i64): void {
+    for (let i: i64 = 0; i < (this.#id.length as i64); i++) {
+      if (this.#id[i] >= first && this.#id[i] < end) {
+        this.#nowDeep[i] = 0.0;
+      }
+    }
+  }
+
+  /** Whether it moved by enough to count. */
+  #stirs(i: i64): bool {
+    const [was, now] = [this.#wasDeep[i], this.#nowDeep[i]];
+    if (now === 0.0) {
+      return was > 0.0;
+    }
+    const moved = Math.abs(this.#nowX[i] - this.#wasX[i]) + Math.abs(this.#nowZ[i] - this.#wasZ[i]);
+    return moved + Math.abs(now - was) + Math.abs(this.#nowWide[i] - this.#wasWide[i]) >= LEAST;
+  }
+
+  /** As it is now it has counted. What is out goes. */
+  #counts(i: i64): void {
+    if (this.#nowDeep[i] === 0.0) {
+      this.#forget(i);
+      return;
+    }
+    this.#wasX[i] = this.#nowX[i];
+    this.#wasZ[i] = this.#nowZ[i];
+    this.#wasWide[i] = this.#nowWide[i];
+    this.#wasDeep[i] = this.#nowDeep[i];
+  }
+
+  /** The least of all gives back and goes for one that is as large as `size`, if it is clearly smaller. */
+  #makeRoom(size: f64): bool {
+    let least = Infinity;
+    let at: i64 = -1;
+    for (let i: i64 = 0; i < (this.#id.length as i64); i++) {
+      const has = this.#nowWide[i] * this.#nowWide[i] * this.#nowDeep[i];
+      if (has < least) {
+        least = has;
+        at = i;
+      }
+    }
+    if (least * LARGER >= size) {
+      return false;
+    }
+    this.#drop(this.#wasX[at], this.#wasZ[at], this.#wasWide[at], this.#wasDeep[at]);
+    this.#forget(at);
+    return true;
+  }
+
+  /** The last one takes its place. */
+  #forget(i: i64): void {
+    const last = (this.#id.length as i64) - 1;
+    this.#id[i] = this.#id[last];
+    this.#id.length = last as f64;
+    cut(this.#wasX, i, last);
+    cut(this.#wasZ, i, last);
+    cut(this.#wasWide, i, last);
+    cut(this.#wasDeep, i, last);
+    cut(this.#nowX, i, last);
+    cut(this.#nowZ, i, last);
+    cut(this.#nowWide, i, last);
+    cut(this.#nowDeep, i, last);
+  }
+
+  /** Of too many the weakest is left out. */
+  #drop(x: f64, z: f64, wide: f64, rise: f64): void {
+    // (A number less itself is 0, but for `NaN` and what has no end.)
+    const real = x - x === 0.0 && z - z === 0.0 && rise - rise === 0.0;
+    if (!(real && wide > 0.0 && wide < Infinity && rise !== 0.0) || this.#outside(x, z, wide)) {
+      return;
+    }
+    let at = this.#x.length as i64;
+    if (at >= DROPS) {
+      let least = Math.abs(rise);
+      at = -1;
+      for (let i: i64 = 0; i < DROPS; i++) {
+        if (Math.abs(this.#rise[i]) < least) {
+          least = Math.abs(this.#rise[i]);
+          at = i;
+        }
+      }
+      if (at < 0) {
+        return;
+      }
+    } else {
+      this.#x.push(0.0);
+      this.#z.push(0.0);
+      this.#wide.push(0.0);
+      this.#rise.push(0.0);
+    }
+    this.#x[at] = x;
+    this.#z[at] = z;
+    this.#wide[at] = wide;
+    this.#rise[at] = rise;
+  }
+
+  /** Writes all that a step is to press in the grid around `middle`, of cells of so many metres; then it has counted. Gives how many. */
+  write(into: GpuArray<f32>, middle: Vec3, size: f64, cell: f64): i64 {
+    const [x0, z0] = [middle.x - size * 0.5, middle.z - size * 0.5];
+    let n: i64 = 0;
+    for (let i = (this.#id.length as i64) - 1; i >= 0; i--) {
+      if (this.#stirs(i)) {
+        // (Both or none, so that it takes nothing from the water and gives it nothing.)
+        n = this.#put(
+          n,
+          this.#wasX[i] - x0,
+          this.#wasZ[i] - z0,
+          this.#wasWide[i],
+          this.#wasDeep[i],
+          cell,
+        );
+        n = this.#put(
+          n,
+          this.#nowX[i] - x0,
+          this.#nowZ[i] - z0,
+          this.#nowWide[i],
+          -this.#nowDeep[i],
+          cell,
+        );
+        this.#counts(i);
+      }
+    }
+    for (let i: i64 = 0; i < (this.#x.length as i64); i++) {
+      const [x, z, wide] = [this.#x[i] - x0, this.#z[i] - z0, this.#wide[i]];
+      if (x > -wide && z > -wide && x < size + wide && z < size + wide) {
+        n = this.#put(n, x, z, wide, this.#rise[i], cell);
+      }
+    }
+    this.#x.length = 0;
+    this.#z.length = 0;
+    this.#wide.length = 0;
+    this.#rise.length = 0;
+    if (n > 0) {
+      into.set(this.#numbers);
+    }
+    return n;
+  }
+
+  /** As the `n`th, in cells. Gives how many there are then. */
+  #put(n: i64, x: f64, z: f64, wide: f64, rise: f64, cell: f64): i64 {
+    if (rise === 0.0) {
+      return n;
+    }
+    this.#numbers[n * 4] = (x / cell) as f32;
+    this.#numbers[n * 4 + 1] = (z / cell) as f32;
+    // (Narrower than two cells it would fall between them; and an `f32` has an end.)
+    this.#numbers[n * 4 + 2] = Math.min(Math.max(wide / cell, 2.0), 1.0e6) as f32;
+    this.#numbers[n * 4 + 3] = rise as f32;
+    return n + 1;
+  }
+}
+
+function cut(list: f64[], i: i64, last: i64): void {
+  list[i] = list[last];
+  list.length = last as f64;
+}

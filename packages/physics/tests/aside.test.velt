@@ -1,0 +1,119 @@
+// physics (tests): shapes that another thread makes are those that would be made here.
+
+import { HeightFieldOptions, Shape, vec3, Vec3, World } from "../src/lib";
+import { Random } from "./help";
+import { describe, expect, it } from "velt/test";
+import { currentWorker, workerCount } from "velt/task";
+
+/** All that is in a shape, to the last bit. */
+function said(s: Shape): string {
+  const out: string[] = [
+    `${s.kind} ${s.inner} ${s.outer} ${s.solid.volume} ${s.points.map((p) => p.toString()).join()}`,
+  ];
+  const surface = s.surface;
+  if (surface !== null) {
+    const all: i32[] = [];
+    surface.near(surface.bounds(), all);
+    for (const t of all) {
+      const { a, b, c, normal, edges } = surface.triangle(t);
+      out.push(`${surface.source(t)} ${a} ${b} ${c} ${normal} ${edges}`);
+    }
+  }
+  return out.join("\n");
+}
+
+/** Bumpy ground of triangles, `side` by `side` cells. */
+function rough(side: i64): { positions: f32[]; indices: u32[] } {
+  const [r, positions, indices]: [Random, f32[], u32[]] = [new Random(4), [], []];
+  const across = side + 1;
+  for (let k: i64 = 0; k < across * across; k++) {
+    positions.push((k % across) as f32, r.number(0.0, 0.5) as f32, (k / across) as f32);
+  }
+  for (let j: i64 = 0; j < side; j++) {
+    for (let i: i64 = 0; i < side; i++) {
+      const [p, q] = [j * across + i, (j + 1) * across + i];
+      indices.push(p as u32, q as u32, (p + 1) as u32, (p + 1) as u32, q as u32, (q + 1) as u32);
+    }
+  }
+  return { positions, indices };
+}
+
+describe("a shape made aside", () => {
+  it("is the same, whatever is done to the lists meanwhile", async () => {
+    const { positions, indices } = rough(40);
+    const here = said(Shape.mesh(positions, indices));
+    const made = Shape.meshAside(positions, indices);
+    positions.fill(7.0);
+    indices.length = 0;
+    expect(said(await made)).toBe(here);
+    expect(here.length > 100_000).toBe(true);
+
+    const r = new Random(2);
+    const points: Vec3[] = Array.from({ length: 200 }, () => r.direction());
+    const hull = said(Shape.hull(points));
+    const away = Shape.hullAside(points);
+    points.length = 0;
+    expect(said(await away)).toBe(hull);
+
+    const heights: f32[] = Array.from({ length: 33 * 33 }, () => r.number(0.0, 2.0) as f32);
+    const field: HeightFieldOptions = { columns: 33, rows: 33, heights, width: 64.0, depth: 64.0 };
+    const tile = said(Shape.heightField(field));
+    const there = Shape.heightFieldAside(field);
+    heights.fill(0.0);
+    expect(said(await there)).toBe(tile);
+  });
+
+  it("leaves this thread alone while it is made", async () => {
+    if (workerCount() < 2) {
+      console.log("did nothing (there is one thread) leaves this thread alone");
+      return;
+    }
+    const { positions, indices } = rough(120);
+    let done = false;
+    const own = currentWorker();
+    const made = Shape.meshAside(positions, indices).then((s) => {
+      done = true;
+      return s;
+    });
+    // Whoever made it here would come back only when it is there.
+    let turns: i64 = 0;
+    while (!done) {
+      turns += 1;
+      await new Promise<void>((go) => {
+        setTimeout(() => go(), 0);
+      });
+    }
+    expect(turns > 3 && currentWorker() === own).toBe(true);
+    const w = new World();
+    w.add({ type: "fixed", shape: await made, position: vec3(-60.0, 0.0, -60.0) });
+    const ball = w.add({ shape: Shape.sphere(0.5), position: vec3(0.0, 3.0, 0.0) });
+    for (let i = 0; i < 120; i++) {
+      w.step(1.0 / 60.0);
+    }
+    expect(w.position(ball).y > 0.3).toBe(true);
+  });
+
+  it("throws what it would throw here", async () => {
+    const told = async (made: Promise<Shape>): Promise<string> => {
+      try {
+        const _ = await made;
+        return "";
+      } catch (e) {
+        return e instanceof Error ? e.message : "?";
+      }
+    };
+    expect(await told(Shape.meshAside([0.0, 1.0], [0]))).toBe(
+      "Shape.mesh: positions and indices come in threes",
+    );
+    expect((await told(Shape.hullAside([vec3(0.0, 0.0, 0.0)]))).startsWith("Shape.hull:")).toBe(
+      true,
+    );
+    const field: HeightFieldOptions = { columns: 1, rows: 1, heights: [], width: 1.0, depth: 1.0 };
+    expect((await told(Shape.heightFieldAside(field))).startsWith("Shape.heightField:")).toBe(true);
+    // And who comes next is served.
+    const { positions, indices } = rough(3);
+    expect(said(await Shape.meshAside(positions, indices))).toBe(
+      said(Shape.mesh(positions, indices)),
+    );
+  });
+});

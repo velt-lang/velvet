@@ -1,0 +1,327 @@
+// fine: `meshFromPly`, a mesh from a PLY file, which is what scanners and sculpting programs write their millions of triangles into.
+//
+// Read are the corners' x y z, nx ny nz, u v (also s t, texture_u texture_v) and red green blue (alpha), and the faces' lists of
+// corners, in letters or in bytes of either order. A face of more than three corners is taken apart from its first one. Whatever
+// else a file has is skipped.
+
+import { utf8Decode } from "velt/encoding";
+import { f32x4, f64x2, u32x4, u64x2 } from "velt/simd";
+import { Mesh } from "./mesh";
+
+/** A header longer than this is none. */
+const HEADER: i64 = 65536;
+
+const KINDS: readonly (readonly string[])[] = [
+  ["char", "int8"],
+  ["uchar", "uint8"],
+  ["short", "int16"],
+  ["ushort", "uint16"],
+  ["int", "int32"],
+  ["uint", "uint32"],
+  ["float", "float32"],
+  ["double", "float64"],
+];
+/** Bytes of each of them. */
+const SIZES: readonly i64[] = [1, 1, 2, 2, 4, 4, 4, 8];
+
+/** `count`: the kind of a list's length; -1: no list. */
+type Property = { readonly name: string; readonly kind: i64; readonly count: i64 };
+type Part = { readonly name: string; readonly many: i64; readonly properties: Property[] };
+
+/** Throws, saying what is wrong, when it is no such file, or one that ends too early. */
+export function meshFromPly(file: readonly u8[]): Mesh {
+  const lines = headerOf(file);
+  const { parts, order } = partsOf(lines.all);
+  const from = new Reader(file, lines.end, order);
+  const mesh: Mesh = { positions: [], indices: [] };
+  for (const part of parts) {
+    if (part.properties.length === 0) {
+      continue;
+    }
+    if (part.name === "vertex") {
+      readCorners(from, part, mesh);
+    } else if (part.name === "face") {
+      readFaces(from, part, mesh);
+    } else {
+      for (let i: i64 = 0; i < part.many; i++) {
+        for (const p of part.properties) {
+          from.skip(p);
+        }
+      }
+    }
+  }
+  if (mesh.positions.length === 0 || mesh.indices.length === 0) {
+    throw new Error("ply: a file without corners or without faces");
+  }
+  return mesh;
+}
+
+function headerOf(file: readonly u8[]): { all: string[]; end: i64 } {
+  const all: string[] = [];
+  let start: i64 = 0;
+  for (let i: i64 = 0; i < (file.length as i64) && i < HEADER; i++) {
+    if (file[i] !== 10) {
+      continue;
+    }
+    const line = utf8Decode(file.slice(start, i)).trim();
+    if (all.length === 0 && line !== "ply") {
+      break;
+    }
+    if (line === "end_header") {
+      return { all, end: i + 1 };
+    }
+    all.push(line);
+    start = i + 1;
+  }
+  throw new Error("ply: this is no PLY file");
+}
+
+/** In letters, or in bytes with their small or their large end first. */
+const [LETTERS, SMALL, LARGE]: [i64, i64, i64] = [0, 1, 2];
+
+function partsOf(lines: readonly string[]): { parts: Part[]; order: i64 } {
+  const parts: Part[] = [];
+  let order: i64 = -1;
+  for (const line of lines) {
+    const w = line
+      .replaceAll("\t", " ")
+      .split(" ")
+      .filter((x) => x !== "");
+    if (w.length >= 2 && w[0] === "format") {
+      order = ["ascii", "binary_little_endian", "binary_big_endian"].indexOf(w[1]);
+    } else if (w.length === 3 && w[0] === "element") {
+      const many = Number(w[2]);
+      // (No file has more things than bytes, which is seen when they are read.)
+      if (!(many >= 0.0 && many < 4294967296.0) || many !== Math.floor(many)) {
+        throw new Error(`ply: ${w[2]} is no number of ${w[1]}`);
+      }
+      parts.push({ name: w[1], many: many as i64, properties: [] });
+    } else if (w.length >= 3 && w[0] === "property") {
+      if (parts.length === 0) {
+        throw new Error("ply: a property of nothing");
+      }
+      const list = w[1] === "list" && w.length === 5;
+      const kind = kindOf(w[list ? 3 : 1]);
+      parts[parts.length - 1].properties.push({
+        name: w[w.length - 1],
+        kind,
+        count: list ? kindOf(w[2]) : -1,
+      });
+    }
+  }
+  if (order < 0) {
+    throw new Error("ply: a file that doesn't say how its numbers are written");
+  }
+  return { parts, order };
+}
+
+function kindOf(name: string): i64 {
+  const kind = KINDS.findIndex((k) => k.includes(name));
+  if (kind < 0) {
+    throw new Error(`ply: there are no numbers of the kind "${name.slice(0, 40)}"`);
+  }
+  return kind as i64;
+}
+
+class Reader {
+  readonly #file: readonly u8[];
+  #at: i64;
+  readonly #order: i64;
+
+  constructor(file: readonly u8[], at: i64, order: i64) {
+    this.#file = file;
+    this.#at = at;
+    this.#order = order;
+  }
+
+  number(kind: i64): f64 {
+    if (this.#order === LETTERS) {
+      return this.#letters();
+    }
+    const size = SIZES[kind];
+    if (this.#at + size > (this.#file.length as i64)) {
+      throw new Error("ply: the file ends too early");
+    }
+    let x: u64 = 0;
+    for (let i: i64 = 0; i < size; i++) {
+      const place = this.#order === SMALL ? i : size - 1 - i;
+      x = x | ((this.#file[this.#at + i] as u64) << ((place * 8) as u64));
+    }
+    this.#at += size;
+    if (kind === 6) {
+      return u32x4
+        .splat(x as u32)
+        .asF32x4()
+        .lane(0) as f64;
+    }
+    if (kind === 7) {
+      return u64x2.splat(x).asF64x2().lane(0);
+    }
+    const signed = kind % 2 === 0 && x >> ((size * 8 - 1) as u64) === 1;
+    return (x as f64) - (signed ? ((1 as u64) << ((size * 8) as u64)) as f64 : 0.0);
+  }
+
+  #letters(): f64 {
+    const file = this.#file;
+    const end = file.length as i64;
+    while (this.#at < end && file[this.#at] <= 32) {
+      this.#at += 1;
+    }
+    const from = this.#at;
+    while (this.#at < end && file[this.#at] > 32) {
+      this.#at += 1;
+    }
+    if (from === this.#at) {
+      throw new Error("ply: the file ends too early");
+    }
+    const text = utf8Decode(file.slice(from, this.#at));
+    const x = Number(text);
+    if (x !== x) {
+      throw new Error(`ply: "${text.slice(0, 40)}" is no number`);
+    }
+    return x;
+  }
+
+  /** How many a list has. */
+  count(p: Property): i64 {
+    const n = this.number(p.count);
+    if (!(n >= 0.0 && n <= (this.#file.length as f64)) || n !== Math.floor(n)) {
+      throw new Error(`ply: a list of ${n}`);
+    }
+    return n as i64;
+  }
+
+  skip(p: Property): void {
+    const n = p.count < 0 ? 1 : this.count(p);
+    for (let i: i64 = 0; i < n; i++) {
+      this.number(p.kind);
+    }
+  }
+}
+
+/** Where a corner's property goes: which list, and which number of a corner's there; -1: nowhere. */
+function placeOf(name: string): { list: i64; k: i64 } {
+  const lists: string[][] = [
+    ["x", "y", "z"],
+    ["nx", "ny", "nz"],
+    ["u", "v"],
+    ["s", "t"],
+    ["texture_u", "texture_v"],
+    ["red", "green", "blue", "alpha"],
+  ];
+  for (const [i, names] of lists.entries()) {
+    const k = names.indexOf(name);
+    if (k >= 0) {
+      return { list: i < 2 ? i as i64 : i < 5 ? 2 : 3, k: k as i64 };
+    }
+  }
+  return { list: -1, k: 0 };
+}
+
+const WIDTHS: readonly i64[] = [3, 3, 2, 4];
+
+function readCorners(from: Reader, part: Part, mesh: Mesh): void {
+  const places = part.properties.map(
+    (p) => p.count < 0 ? placeOf(p.name) : { list: -1 as i64, k: 0 as i64 },
+  );
+  // Of two places for one thing, `u v` and `s t`, the first is taken.
+  for (const [j, p] of places.entries()) {
+    if (places.findIndex((o) => o.list === p.list && o.k === p.k) < (j as i64)) {
+      places[j] = { list: -1, k: 0 };
+    }
+  }
+  const has = (list: i64): bool => {
+    const some = places.filter((p) => p.list === list).length;
+    // (A colour may do without its alpha.)
+    return some === (WIDTHS[list] as number) || (list === 3 && some === 3);
+  };
+  if (!has(0)) {
+    throw new Error("ply: its corners have no x, y and z");
+  }
+  const lists: f32[][] = [[], [], [], []];
+  const wanted = [true, has(1), has(2), has(3)];
+  const now: f64[] = new Array<f64>(16).fill(0.0);
+  for (let i: i64 = 0; i < part.many; i++) {
+    now[15] = 1.0;
+    for (const [j, p] of part.properties.entries()) {
+      const { list, k } = places[j];
+      if (list < 0) {
+        from.skip(p);
+        continue;
+      }
+      const x = from.number(p.kind);
+      now[list * 4 + k] = list === 3 ? light(x, p.kind) : x;
+    }
+    for (let l: i64 = 0; l < 4; l++) {
+      for (let k: i64 = 0; k < WIDTHS[l] && wanted[l]; k++) {
+        lists[l].push(now[l * 4 + k] as f32);
+      }
+    }
+  }
+  mesh.positions = lists[0];
+  if (wanted[1]) {
+    mesh.normals = lists[1];
+  }
+  if (wanted[2]) {
+    // (Its places in an image go up, as glTF's go down.)
+    for (let i: i64 = 1; i < (lists[2].length as i64); i += 2) {
+      lists[2][i] = (1.0 - (lists[2][i] as f64)) as f32;
+    }
+    mesh.uvs = lists[2];
+  }
+  if (wanted[3]) {
+    mesh.colors = evenLight(lists[3]);
+  }
+}
+
+/** Whole numbers go up to their kind's highest, others to 1. */
+function light(x: f64, kind: i64): f64 {
+  return kind >= 6 ? x : x / ((((1 as u64) << ((SIZES[kind] * 8) as u64)) - 1) as f64);
+}
+
+/** From a screen's colours, as programs write them, to linear light; the alpha stays. */
+function evenLight(colors: f32[]): f32[] {
+  for (let i: i64 = 0; i < (colors.length as i64); i++) {
+    if (i % 4 !== 3) {
+      const x = colors[i] as f64;
+      colors[i] = (x <= 0.04045 ? x / 12.92 : power(((x + 0.055) / 1.055))) as f32;
+    }
+  }
+  return colors;
+}
+
+/** `x` to the power of 2.4, from 0 to 1, by steps that every system does alike, which `**` with a broken power isn't. */
+function power(x: f64): f64 {
+  // The fifth root, by Newton's way from above; then 12 times itself.
+  let y = 1.0;
+  for (let i = 0; i < 24; i++) {
+    const y4 = y * y * y * y;
+    y = y - (y * y4 - x) / (5.0 * y4);
+  }
+  const y3 = y * y * y;
+  return y3 * y3 * (y3 * y3);
+}
+
+function readFaces(from: Reader, part: Part, mesh: Mesh): void {
+  for (let i: i64 = 0; i < part.many; i++) {
+    for (const p of part.properties) {
+      if (p.count < 0 || (p.name !== "vertex_indices" && p.name !== "vertex_index")) {
+        from.skip(p);
+        continue;
+      }
+      const n = from.count(p);
+      let [first, last]: [u32, u32] = [0, 0];
+      for (let k: i64 = 0; k < n; k++) {
+        const c = from.number(p.kind);
+        if (!(c >= 0.0 && c < 4294967296.0) || c !== Math.floor(c)) {
+          throw new Error(`ply: face ${i} has corner ${c}`);
+        }
+        if (k >= 2) {
+          mesh.indices.push(first, last, c as u32);
+        }
+        first = k === 0 ? c as u32 : first;
+        last = c as u32;
+      }
+    }
+  }
+}

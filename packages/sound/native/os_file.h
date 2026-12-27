@@ -11,7 +11,8 @@
 
 typedef struct vsnd_os_file vsnd_os_file;
 
-vsnd_os_file *vsnd_os_file_open(const char *path);
+// `bytes` stay the caller's, who closes them after this. An OS that knows a kind by its file's ending alone doesn't know it here.
+vsnd_os_file *vsnd_os_file_open(vsnd_bytes *bytes);
 int32_t vsnd_os_file_channels(vsnd_os_file *f);
 double vsnd_os_file_rate(vsnd_os_file *f);
 int64_t vsnd_os_file_frames(vsnd_os_file *f);

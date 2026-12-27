@@ -49,6 +49,9 @@ END
 printf 'packages/leaves/src/lib.velt | a + b | %s\n' 'a - b' 'b - a' > "$work/packages/leaves/mutations.txt"
 # Also when the test file that notices it runs alone.
 echo 'packages/leaves/src/lib.velt | a + b | a * b | packages/leaves/tests/other.test.velt' >> "$work/packages/leaves/mutations.txt"
+# One where a test fails and another is left out.
+package lacks 'a - b'
+printf 'import { it } from "velt/test";\n\nconsole.log("skipped (no cat) purrs");\nit("is there", () => {});\n' > "$work/packages/lacks/tests/other.test.velt"
 bad=0
 # <name> <exit code wanted> <lines it says, a pattern each …>, of what is in $work/out with exit code $code.
 is() {
@@ -60,6 +63,7 @@ is() {
 dev() { "$work/scripts/dev.sh" "$@" > "$work/out" 2>&1; code=$?; }
 dev test whole; is "tests that pass" 0 '^ok   test whole' '^whole: ok\. 2 passed'
 dev test wrong; is "a test that fails" 1 '^FAIL test wrong' '^FAILED adds'
+dev test lacks; is "what is left out beside a test that fails" 1 '^FAILED adds' '^lacks: FAILED\. 1 passed; 1 failed.*; 1 LEFT OUT: no cat'
 dev test unbuilt; is "tests that don't build" 1 '^FAIL test unbuilt' '^FAILED .*sum\.test\.velt \(build failed\)' 'error: mismatched types'
 dev test half; is "tests that don't build beside some that pass" 1 '^FAIL test half' '^FAILED .*sum\.test\.velt \(build failed\)'
 dev test silent; is "one of which the compiler says nothing" 1 '^FAIL test silent' '^FAILED .*all\.test\.velt \(build failed\)'

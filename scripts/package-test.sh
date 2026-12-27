@@ -33,6 +33,8 @@ packs() {
 is() {
   if [ $code = "$2" ] && grep -qE -- "$3" "$work/said"; then echo "ok   $1"; else echo "FAIL $1: exit $code, not $2"; cat "$work/said"; bad=1; fi
 }
+# The licences in the package that was made last.
+licences() { tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/LICENCES.txt > "$work/said" 2>&1; code=$?; }
 all() {
   bad=0
   packs 2.35 libm.so.6 "" "$version"; is "a good one is packed" 0 'One-1.0.0-linux-x86_64.tar.gz'
@@ -44,6 +46,11 @@ all() {
   packs 2.35 libsome.so.1 "" "$version"; is "one with a library that may be missing isn't" 1 'may not have: libsome.so.1'
   packs 2.35 libm.so.6 "at /home/somebody/code/one.velt" "$version"; is "one that names a home folder isn't" 1 'folder of this machine: /home/somebody/'
   packs 2.35 libm.so.6 "" v0.0.1; is "one with licences of another library isn't" 1 'and v0.0.1 goes along'
+  packs 2.35 libm.so.6 "" "$version"
+  licences; [ $code = 0 ] && ! grep -q "Not as its makers released it" "$work/said"; code=$?
+  is "the licences say nothing of changes in a library as its makers released it" 0 "^wgpu-native $version, "
+  packs 2.35 libm.so.6 "" "$version-small-blocks"
+  licences; is "those of our own build say what is changed in it" 0 "source of $version with one later change of their own"
   return $bad
 }
 all || exit 1
@@ -65,4 +72,6 @@ without linux.sh 'names_no_folder' ':'
 without linux.sh 'm4a) ;;' 'm4a) types+="audio/mp4;" ;;'
 without common.sh '%-small-blocks' ''
 without common.sh '[ "$has" = "$made" ]' 'true'
+without common.sh 'if grep -q' 'if ! grep -q'
+without common.sh "if grep -q -e '-small-blocks\$'" 'if true || grep -q'
 exit $missed

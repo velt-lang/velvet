@@ -1,0 +1,117 @@
+// lsp (internal): `programAt`, where the program of a server lies. The system, when it is given a name alone, looks in the folder that
+// the program is to start in as well: on Windows before all others, elsewhere for an entry of `PATH` that is empty or relative.
+// That folder is most often a project from somebody else, and what lies in it is never started.
+
+import { statSync } from "velt/fs";
+import { platform } from "velt/os";
+import { envAll } from "velt/process";
+import { ServerProgram } from "./process";
+
+/** What is looked in. */
+export type Places = {
+  readonly windows: bool;
+  /** As the system writes it. */
+  readonly path: string;
+  readonly isFile: (path: string) => bool;
+};
+
+/** "C:\" or "C:/", or a shared folder's two backslashes. */
+const WINDOWS_ROOT = /^([A-Za-z]:[\\\/]|\\\\)/;
+
+function isFull(path: string, windows: bool): bool {
+  return windows ? WINDOWS_ROOT.test(path) : path.startsWith("/");
+}
+
+/** The entries of a `PATH` of Windows: one in quotes may have a ";" in it. */
+function unquoted(path: string): string[] {
+  let one = "";
+  const all: string[] = [];
+  path.split('"').forEach((piece, i) => {
+    const parts = i % 2.0 === 1.0 ? [piece] : piece.split(";");
+    for (let k: i64 = 0; k < parts.length; k++) {
+      if (k > 0) {
+        all.push(one);
+        one = "";
+      }
+      one += parts[k];
+    }
+  });
+  all.push(one);
+  return all;
+}
+
+/**
+ * The full path of `program`: itself where it is one, else the first file of that name in the folders of `PATH` that are full paths
+ * themselves. Throws where there is none, and for a path that is not full: from where would it count?
+ */
+export function programAt(program: string, places: Places): string {
+  const { windows, path, isFile } = places;
+  if (isFull(program, windows)) {
+    return program;
+  }
+  if (program.includes("/") || (windows && /[\\:]/.test(program))) {
+    throw new Error(`spawn ${program}: give its full path, or its name alone`);
+  }
+  const names =
+    windows
+      ? [...(program.includes(".") ? [program] : []), `${program}.com`, `${program}.exe`]
+      : [program];
+  for (const folder of windows ? unquoted(path) : path.split(":")) {
+    if (program !== "" && isFull(folder, windows)) {
+      const start = /[\\\/]$/.test(folder) ? folder : `${folder}${windows ? "\\" : "/"}`;
+      const name = names.find((n) => isFile(`${start}${n}`));
+      if (name !== undefined) {
+        return `${start}${name}`;
+      }
+    }
+  }
+  throw new Error(`spawn ${program} ENOENT: it is in none of the folders of PATH`);
+}
+
+function isFile(path: string): bool {
+  try {
+    return statSync(path).isFile();
+  } catch (_) {
+    return false;
+  }
+}
+
+/** The `PATH` that the server gets. */
+function pathOf(server: ServerProgram, windows: bool): string {
+  // (Windows writes it "Path", and makes no difference.)
+  const isPath = (name: string): bool => windows ? name.toUpperCase() === "PATH" : name === "PATH";
+  for (const [name, value] of server.env ?? new Map<string, string>()) {
+    if (isPath(name)) {
+      return value;
+    }
+  }
+  const all = envAll();
+  const name = Object.keys(all).find((n) => isPath(n));
+  return name === undefined ? "" : all[name];
+}
+
+/** The folder that `program`, a full path, lies in. */
+function folderOf(program: string): string {
+  const end = Math.max(program.lastIndexOf("/"), program.lastIndexOf("\\"));
+  // (With its slash: "/" and "C:\\" are folders, "" and "C:" are not.)
+  return program.slice(0, end + 1.0);
+}
+
+/** How a server is started. */
+export type Start = {
+  readonly program: string;
+  readonly cwd: string;
+  readonly env: Map<string, string>;
+};
+
+/** Where the program of `server` lies on this system, and what it gets. Throws where it isn't found. */
+export function startOf(server: ServerProgram): Start {
+  const windows = platform() === "win32";
+  const program = programAt(server.program, { windows, path: pathOf(server, windows), isFile });
+  const env = new Map<string, string>(server.env ?? new Map<string, string>());
+  if (windows) {
+    // What it starts itself by a name alone isn't looked for in its folder either.
+    env.set("NoDefaultCurrentDirectoryInExePath", "1");
+  }
+  return { program, cwd: server.cwd ?? folderOf(program), env };
+}

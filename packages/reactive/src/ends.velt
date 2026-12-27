@@ -1,0 +1,273 @@
+// reactive (internal): who owns what is made now, and how nodes of the graph end, with all that they own.
+
+import { unlinkReader, unlinkSource } from "./edges";
+import { report } from "./flush";
+import { alive, CLEAN, COMPUTED, CONTENT, current, FREE, g } from "./graph";
+import { NONE } from "./tables";
+
+/** Nobody holds `id`, a `loose` one, any more: it ends once nothing reads it. */
+export function unheld(id: i32, generation: i32): void {
+  if (!alive(id, generation)) {
+    return;
+  }
+  g.kept[id] = false;
+  if (g.firstReader[id] === NONE) {
+    drop(id);
+  }
+}
+
+function drop(id: i32): void {
+  const broken = free(id, false);
+  if (broken !== null) {
+    report(NONE, broken);
+  }
+}
+
+/** Makes `id` the owner of what is made now, until `leave`. */
+export function enter(id: i32): void {
+  if (id !== NONE) {
+    g.held[id] += 1;
+  }
+  g.parent = id;
+}
+
+/** Leaves `id`, and the scopes `offer` opened in it, for `parent`. */
+export function leave(id: i32, parent: i32): void {
+  while (g.parent !== id) {
+    const n = g.parent;
+    g.parent = g.owner[n];
+    release(n);
+  }
+  g.parent = parent;
+  if (id !== NONE) {
+    release(id);
+  }
+}
+
+function release(id: i32): void {
+  g.held[id] -= 1;
+  if (g.held[id] === 0 && g.kind[id] === FREE) {
+    // It ended while it was making things: they end now.
+    const broken = endOwned(id);
+    forgetSources(id);
+    giveBack(id);
+    if (broken !== null) {
+      report(NONE, broken);
+    }
+  }
+}
+
+/** The number of `id`, which has ended, is free once nobody needs it; then maybe that of its owner, and so on. */
+function giveBack(id: i32): void {
+  let n = id;
+  while (n !== NONE && g.kind[n] === FREE && g.held[n] === 0 && g.led[n] === 0) {
+    g.freeNodes.push(n);
+    n = g.owner[n];
+    if (n !== NONE) {
+      g.led[n] -= 1;
+    }
+  }
+}
+
+export function forgetSources(id: i32): void {
+  // One at a time: the end of one may end others of them.
+  for (let e = g.firstSource[id]; e !== NONE; e = g.firstSource[id]) {
+    const s = g.source[e];
+    unlinkSource(e);
+    unlinkReader(e);
+    g.freeEdges.push(e);
+    if (!g.kept[s] && g.firstReader[s] === NONE) {
+      drop(s);
+    }
+  }
+}
+
+/**
+ * Frees what `id` owns, and runs its cleanups: before it runs again, or as it ends. The first error
+ * of a cleanup is given back: it waits until everything has ended.
+ */
+export function disposeOwned(id: i32): Error | null {
+  const cleanups = g.cleanups[id];
+  let broken = freeOwned(id, cleanups !== null);
+  if (cleanups !== null) {
+    g.cleanups[id] = null;
+    untrack(() => {
+      for (let i = cleanups.length - 1; i >= 0; i--) {
+        try {
+          cleanups[i]();
+        } catch (e) {
+          broken = broken ?? e;
+        }
+      }
+    });
+    const failed = freeOwned(id, false);
+    broken = broken ?? failed;
+  }
+  return broken;
+}
+
+/**
+ * `disposeOwned` for one that has ended itself: it needs its number until all in it has ended, as a cleanup there may end others of
+ * them, and the last of these that is in use would give it back.
+ */
+function endOwned(id: i32): Error | null {
+  if (g.firstOwned[id] === NONE && g.cleanups[id] === null) {
+    return null;
+  }
+  g.led[id] += 1;
+  const broken = disposeOwned(id);
+  g.led[id] -= 1;
+  return broken;
+}
+
+/** Ends what `id` owns; with `keeps` not the computed values, which its cleanups may read. */
+function freeOwned(id: i32, keeps: bool): Error | null {
+  let broken: Error | null = null;
+  let kept: i32 = NONE;
+  // One that has ended is in `endOwned` now, and has its number until that is done.
+  const stays = g.kind[id] === FREE;
+  while (true) {
+    // One at a time: a cleanup may end others of them, or all.
+    if (kept !== NONE && (g.kind[kept] !== COMPUTED || g.owner[kept] !== id)) {
+      kept = NONE;
+    }
+    const child = kept === NONE ? g.firstOwned[id] : g.nextOwned[kept];
+    if (child === NONE) {
+      return broken;
+    }
+    if (keeps && g.kind[child] === COMPUTED) {
+      kept = child;
+    } else {
+      unlinkOwned(child);
+      const failed = free(child, stays);
+      broken = broken ?? failed;
+    }
+  }
+}
+
+function unlinkOwned(id: i32): void {
+  const [before, after, owner] = [g.prevOwned[id], g.nextOwned[id], g.owner[id]];
+  if (before !== NONE) {
+    g.nextOwned[before] = after;
+  } else if (owner !== NONE && g.firstOwned[owner] === id) {
+    g.firstOwned[owner] = after;
+  }
+  if (after !== NONE) {
+    g.prevOwned[after] = before;
+  }
+}
+
+/** Ends a node and everything it owns, to the last of it; the first error of a cleanup in it. */
+export function dispose(id: i32): Error | null {
+  unlinkOwned(id);
+  const broken = free(id, false);
+  if (!g.flushing && g.current === NONE) {
+    tidy();
+  }
+  return broken;
+}
+
+/** Not whenever the last node goes: one that runs again follows the same in a moment. */
+export function tidy(): void {
+  if (g.contents === 0) {
+    g.forget?.();
+  }
+}
+
+/** Ends `id`. `ownerStays`: its owner's number can't be given back before this is done. */
+function free(id: i32, ownerStays: bool): Error | null {
+  // First of all it is over: whatever runs below finds nothing to end again, or to run.
+  g.generation[id] += 1;
+  if (g.kind[id] === CONTENT) {
+    g.contents -= 1;
+  }
+  g.kind[id] = FREE;
+  g.state[id] = CLEAN;
+  g.run[id] = null;
+  if (!ownerStays && g.owner[id] !== NONE) {
+    // Now, and not after its cleanups, which may end all around it: until its own number is given back it leads there.
+    g.led[g.owner[id]] += 1;
+  }
+  const broken = endOwned(id); // (their cleanups run)
+  forgetSources(id);
+  // Its readers keep running without it: their edges to it go.
+  let e = g.firstReader[id];
+  while (e !== NONE) {
+    const next = g.nextReader[e];
+    g.dropped += 1;
+    unlinkSource(e);
+    g.freeEdges.push(e);
+    e = next;
+  }
+  g.firstReader[id] = NONE;
+  g.offer[id] = null;
+  if (!ownerStays) {
+    giveBack(id);
+  } else if (g.held[id] === 0 && g.led[id] === 0) {
+    // (As nearly all: its owner needs no counting then.)
+    g.freeNodes.push(id);
+  } else {
+    g.led[g.owner[id]] += 1; // (Until it does give it back.)
+  }
+  g.live -= 1;
+  return broken;
+}
+
+/** Runs `fn` with new nodes owned by `id`, and nothing it reads recorded. It refuses when `id` has ended and nothing runs in it. */
+export function within<T>(id: i32, fn: () => T): T {
+  if (id !== NONE && g.kind[id] === FREE && g.held[id] === 0) {
+    throw new Error("reactive: this has ended, nothing can be made in it");
+  }
+  const [current, tracking, parent] = [g.current, g.tracking, g.parent];
+  enter(id);
+  g.current = NONE;
+  g.tracking = false;
+  try {
+    return fn();
+  } finally {
+    g.current = current;
+    g.tracking = tracking;
+    leave(id, parent);
+  }
+}
+
+/** Runs `fn` now, without recording what it reads: the running effect won't run again for it. */
+export function untrack<T>(fn: () => T): T {
+  const tracking = g.tracking;
+  g.tracking = false;
+  try {
+    return fn();
+  } finally {
+    g.tracking = tracking;
+  }
+}
+
+/** Runs `fn` with nothing around it: what it makes lasts for the whole program. */
+export function unowned<T>(fn: () => T): T {
+  return within<T>(NONE, fn);
+}
+
+/** Runs `fn`; the scopes `offer` opened in it are left at its end. */
+export function sealed<T>(fn: () => T): T {
+  const parent = g.parent;
+  try {
+    return fn();
+  } finally {
+    while (g.parent !== parent) {
+      const n = g.parent;
+      g.parent = g.owner[n];
+      release(n);
+    }
+  }
+}
+
+/** Runs `fn` when the running effect runs again or ends, or when the current scope is disposed. */
+export function onCleanup(fn: () => void): void {
+  const owner = current("onCleanup");
+  const have = g.cleanups[owner];
+  if (have !== null) {
+    have.push(fn);
+  } else {
+    g.cleanups[owner] = [fn];
+  }
+}

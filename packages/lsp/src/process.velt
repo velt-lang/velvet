@@ -4,16 +4,28 @@ import { ChildProcess, spawn as start } from "velt/process/child";
 import { Channel, channel } from "velt/sync";
 import { lastThread } from "velvet-threads";
 import { framed } from "./framing";
-import { ended, Incoming } from "./incoming";
+import { during, endAll, Ends, endTree, Hanging, hangers } from "./hanging";
+import { ended, Incoming, trouble } from "./incoming";
+import { startOf } from "./program";
 import { Tail } from "./tail";
 import { Reader, Wire } from "./wire";
 
-/** What to start. The app says it: nothing is ever started because of what is in a folder. */
+/**
+ * What to start. The app says it: nothing is ever started because of what is in a folder. Whoever ends it ends what it started, too;
+ * what it leaves behind when it ends by itself is its own matter.
+ */
 export type ServerProgram = {
-  /** Its path, or a name to be found in `PATH`. */
+  /**
+   * Its full path, or a name to be found in `PATH`: never in `cwd`, nor in an entry of `PATH` that isn't a full path. On Windows a
+   * ".cmd" or ".bat", as npm makes them, can't be started: give node's path, and the script's as an argument.
+   */
   readonly program: string;
+  /** The server reads them: a path among them that isn't full counts from `cwd`. */
   readonly args?: readonly string[];
-  /** The folder that it starts in; the app's own where none is given. */
+  /**
+   * The folder that it starts in; the program's own where none is given. Not the opened one, as far as it can be helped: Windows takes
+   * libraries that a program misses from there, and a server is told of it by `SessionOptions.folders`.
+   */
   readonly cwd?: string;
   /** Added to the app's own environment. */
   readonly env?: Map<string, string>;
@@ -21,6 +33,8 @@ export type ServerProgram = {
 
 /** After a server's end so long its last words are waited for, and after its last words its end, in milliseconds. */
 const LAST: i64 = 1000;
+/** A server that takes nothing of a message for so long is hung, and is ended. (One that is busy may not read for a while.) */
+const STUCK: i64 = 120000;
 
 export class ProcessWire implements Wire {
   readonly incoming: Channel<Incoming> = channel<Incoming>();
@@ -28,25 +42,36 @@ export class ProcessWire implements Wire {
   readonly pid: i64 | null;
   readonly #child: ChildProcess;
   readonly #tail: shared<Mutex<Tail>> = shared(new Mutex<Tail>(new Tail()));
+  readonly #unsent: shared<Atomic<i64>> = shared(new Atomic<i64>(0));
+  readonly #ends: shared<Mutex<Ends>> = shared(new Mutex<Ends>(new Ends()));
 
-  /** Starts it. Throws std's `SpawnError` when it can't be started. */
-  constructor(server: ServerProgram) {
-    const child = start(server.program, server.args ?? [], {
-      cwd: server.cwd,
-      env: server.env,
+  /** Starts it. Throws when it isn't found or can't be started. `stuck`: for tests, in place of two minutes. */
+  constructor(server: ServerProgram, stuck: i64 = STUCK) {
+    const { program, cwd, env } = startOf(server);
+    const child = start(program, server.args ?? [], {
+      cwd,
+      env,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     });
     this.#child = child;
     this.pid = child.pid as i64;
-    spawn(attend(child, this.incoming, this.#outgoing, this.#tail.clone()), {
+    const [tail, ends] = [this.#tail.clone(), this.#ends.clone()];
+    spawn(attend(child, this.incoming, this.#outgoing, tail, ends), { worker: lastThread() });
+    const unsent = this.#unsent.clone();
+    const left = this.#ends.clone();
+    spawn(write(child, this.#outgoing, this.incoming, unsent, stuck, left), {
       worker: lastThread(),
     });
-    spawn(write(child, this.#outgoing), { worker: lastThread() });
+  }
+
+  get waiting(): i64 {
+    return this.#unsent.load();
   }
 
   send(message: JsonValue): void {
+    const _ = this.#unsent.add(1);
     this.#outgoing.trySend(message);
   }
 
@@ -55,11 +80,9 @@ export class ProcessWire implements Wire {
   }
 
   kill(force: bool): void {
-    try {
-      this.#child.kill(force ? "SIGKILL" : "SIGTERM");
-    } catch (_) {
-      // It is over already, and its handle closed.
-    }
+    spawn(end(this.#child, force ? "SIGKILL" : "SIGTERM", this.#ends.clone()), {
+      worker: lastThread(),
+    });
   }
 
   said(): string {
@@ -67,15 +90,79 @@ export class ProcessWire implements Wire {
   }
 }
 
+/**
+ * What hangs on `pid`, the number of `child`. Null when that has ended: asked after the list was made, as the number was nobody else's
+ * for as long as the end wasn't known.
+ */
+export async function hangersOf(child: ChildProcess, pid: i64): Promise<Hanging[] | null> {
+  const all = await hangers(pid);
+  return child.exitCode === null ? all : null;
+}
+
+/** Ends it, and has it known what hangs on it: `attend` ends that. Nothing happens when it has ended by itself. */
+async function end(child: ChildProcess, signal: string, ends: shared<Mutex<Ends>>): Promise<void> {
+  await during(ends, async () => {
+    const pid = child.pid as i64;
+    const all = await hangersOf(child, pid);
+    if (all !== null) {
+      ends.with((e) => e.found(all));
+      await endTree(pid);
+      child.kill(signal);
+    }
+  });
+}
+
+/** Waits for the ends that are under way, and lets no other begin. Gives what hung on the server. */
+async function closed(ends: shared<Mutex<Ends>>): Promise<Hanging[]> {
+  for (;;) {
+    const all = ends.with((e) => e.close());
+    if (all !== null) {
+      return all;
+    }
+    // (Each of them ends its programs after a while.)
+    await sleep(5);
+  }
+}
+
+/** Writes one message, and says so in `through`. */
+class Writing {
+  through: bool = false;
+
+  async run(child: ChildProcess, text: string): Promise<void> {
+    try {
+      await child.write(text);
+      this.through = true;
+    } catch (_) {
+      // It reads no more: that it is gone is told by `attend`.
+    }
+  }
+}
+
 /** Writes each message, and closes the pipe after the last. */
-async function write(child: ChildProcess, from: Channel<JsonValue>): Promise<void> {
+async function write(
+  child: ChildProcess,
+  from: Channel<JsonValue>,
+  to: Channel<Incoming>,
+  unsent: shared<Atomic<i64>>,
+  stuck: i64,
+  ends: shared<Mutex<Ends>>,
+): Promise<void> {
   try {
     for (;;) {
       const message = await from.receive();
       if (message === null) {
         break;
       }
-      await child.write(framed(message.stringify()));
+      const writing = new Writing();
+      const run = writing.run(child, framed(message.stringify()));
+      await Promise.race([run, sleep(stuck)]);
+      const _ = unsent.add(-1);
+      if (!writing.through) {
+        from.close();
+        to.trySend(trouble(`the server has taken nothing for ${stuck} ms: it is ended`));
+        await end(child, "SIGKILL", ends);
+        return;
+      }
     }
     await child.closeStdin();
   } catch (_) {
@@ -134,6 +221,7 @@ async function attend(
   to: Channel<Incoming>,
   outgoing: Channel<JsonValue>,
   tail: shared<Mutex<Tail>>,
+  ends: shared<Mutex<Ends>>,
 ): Promise<void> {
   const exit = new Exit();
   const exited = untilExit(child, exit);
@@ -144,13 +232,10 @@ async function attend(
   // pipes open for as long as it likes.
   await Promise.race([exited, sleep(LAST)]);
   if (!exit.over) {
-    try {
-      child.kill("SIGKILL");
-    } catch (_) {
-      // It ended just now.
-    }
+    await end(child, "SIGKILL", ends);
     await exited;
   }
+  await endAll(await closed(ends));
   await Promise.race([Promise.all([output, errors]), sleep(LAST)]);
   outgoing.close();
   child.close();

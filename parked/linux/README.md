@@ -67,6 +67,6 @@ package root as an include directory. macOS, Windows and Wayland come later behi
 
 ## Tests
 
-`velt test` needs an X server: run it under Xvfb (`xvfb-run velt test`), as
+`velt test` needs an X server: run it under Xvfb (`xvfb-run -s -noreset velt test`), as
 `cargo test -p veltc --test packages` does. The tests send real X events to the windows
 (`win.sendKeyForTest`, `win.sendCloseForTest`).

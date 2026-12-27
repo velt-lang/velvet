@@ -1,0 +1,186 @@
+// carvings: `show`, the field in a window.
+
+import { Folder } from "velvet-files";
+import { Game } from "velvet-game";
+import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
+import { App, Event, Key, Window } from "velvet-platform";
+import { Renderer, showFinePieces } from "velvet-scene3d";
+import { mkdirSync } from "velt/fs";
+import { Board } from "./board";
+import { Field } from "./field";
+import { Figures } from "./figures";
+import { Making, usualFolder } from "./making";
+import { Walk } from "./walk";
+
+export type ShowOptions = {
+  width?: f64;
+  height?: f64;
+  visible?: bool;
+  /** Where the stones' files are, and are put when they aren't there. */
+  folder?: string;
+  /** Draws into a texture and not into the window, which may then be hidden: for tests. */
+  offscreen?: bool;
+  /** After each picture. */
+  shown?: (win: Window, play: Play) => void;
+};
+
+/** The field, who walks in it, and what one reads. */
+export class Play {
+  readonly making: Making;
+  readonly field: Field;
+  readonly walk: Walk = new Walk();
+  readonly figures: Figures = new Figures();
+  /** Whether each piece has a colour of its own. */
+  coloured: bool = false;
+  /** What can't be read (its file is gone, say). */
+  wrong: string | null = null;
+
+  constructor(folder: string) {
+    mkdirSync(folder, { recursive: true });
+    this.making = new Making(folder);
+    this.field = new Field(new Folder(folder));
+  }
+
+  /** Puts in the field what is there, and what is made from now on. */
+  begin(): void {
+    for (const stone of this.making.ready) {
+      void this.#put(stone);
+    }
+    void this.#make();
+  }
+
+  async #make(): Promise<void> {
+    try {
+      await this.making.start((stone) => {
+        void this.#put(stone);
+      });
+    } catch (e) {
+      this.wrong = (e as Error).message;
+    }
+  }
+
+  async #put(stone: i64): Promise<void> {
+    try {
+      await this.field.put(stone);
+    } catch (e) {
+      this.wrong = (e as Error).message;
+    }
+  }
+
+  get text(): string {
+    return this.figures.text(this.making, this.field.standing, this.wrong ?? this.field.broken);
+  }
+
+  event(e: Event): void {
+    if (e.kind === "key" && e.pressed && !e.repeat) {
+      if (e.key === Key.G) {
+        this.walk.lead();
+      } else if (e.key === Key.C) {
+        this.coloured = !this.coloured;
+        showFinePieces(this.coloured);
+      } else if (e.key === Key.T) {
+        this.figures.shown = !this.figures.shown;
+      }
+    }
+    this.walk.event(e);
+  }
+
+  dispose(): void {
+    showFinePieces(false);
+    this.making.stop();
+    this.field.dispose();
+  }
+}
+
+/** Draws the field into the window, or into a texture in its place. */
+class Painter {
+  readonly #surface: Surface | null;
+  readonly #renderer: Renderer = new Renderer();
+  readonly #board: Board = new Board();
+  #own: Texture | null = null;
+
+  constructor(surface: Surface | null) {
+    this.#surface = surface;
+  }
+
+  /** False: there was nothing to draw into. `width`, `height`: in points. */
+  draw(play: Play, width: f64, height: f64, scale: f64): bool {
+    const pixels = (points: f64): i32 => Math.max(Math.round(points * scale), 1.0) as i32;
+    try {
+      const target = this.#next(pixels(width), pixels(height));
+      if (target === null) {
+        return false;
+      }
+      const { field, figures } = play;
+      const begun = performance.now();
+      field.ready();
+      this.#renderer.render(field.world, field.camera, target);
+      const took = performance.now() - begun;
+      this.#board.paint(target, play.text, scale);
+      figures.drawn(took);
+      this.#surface?.present();
+      return true;
+    } catch (e) {
+      if (!(e instanceof DeviceLostError)) {
+        throw e;
+      }
+      // All that is drawn with makes itself again.
+      reopenGpu();
+      return false;
+    }
+  }
+
+  #next(width: i32, height: i32): Texture | null {
+    const surface = this.#surface;
+    if (surface !== null) {
+      surface.configure(width, height);
+      return surface.acquire();
+    }
+    const own = this.#own ?? Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+    this.#own = own;
+    return own;
+  }
+
+  dispose(): void {
+    this.#board.dispose();
+    this.#renderer.dispose();
+    this.#own?.dispose();
+    this.#surface?.dispose();
+  }
+}
+
+/** Opens a window with the field in it, until it is closed. */
+export async function show(app: App, options: ShowOptions = {}): Promise<void> {
+  const win = app.openWindow({
+    title: "Carvings",
+    width: options.width ?? 1280.0,
+    height: options.height ?? 800.0,
+    minWidth: 480.0,
+    minHeight: 300.0,
+    visible: options.visible ?? true,
+  });
+  const play = new Play(options.folder ?? usualFolder());
+  const painter = new Painter(options.offscreen === true ? null : new Surface(win.surfaceHandle));
+  const shown = options.shown ?? ((_, _p) => {});
+  const game = new Game({
+    physics: (dt) => play.walk.step(dt),
+    picture: (t, seconds) => {
+      const { position, rotation } = play.walk.draw(t, seconds);
+      play.field.camera.position = position;
+      play.field.camera.rotation = rotation;
+      const drawn = painter.draw(play, win.width, win.height, win.scale);
+      if (drawn) {
+        shown(win, play);
+      }
+      return drawn;
+    },
+  });
+  play.begin();
+  try {
+    await game.run(win, (e) => play.event(e));
+  } finally {
+    play.dispose();
+    painter.dispose();
+    win.close();
+  }
+}

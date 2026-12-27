@@ -17,7 +17,7 @@
 #define XKB_FUNCTIONS(X) \
   X(xkb_context_new) X(xkb_keymap_new_from_buffer) X(xkb_keymap_unref) X(xkb_keymap_key_repeats) \
   X(xkb_state_new) X(xkb_state_unref) X(xkb_state_update_mask) X(xkb_state_key_get_utf8) \
-  X(xkb_state_mod_name_is_active) X(xkb_keysym_to_utf32)
+  X(xkb_state_mod_name_is_active) X(xkb_state_key_get_one_sym) X(xkb_keysym_to_utf32)
 
 #define DECLARE(name) extern __typeof__(name) *vui_##name;
 WAYLAND_FUNCTIONS(DECLARE)
@@ -59,6 +59,7 @@ int vui_load_xkb(void);
 #define xkb_state_update_mask vui_xkb_state_update_mask
 #define xkb_state_key_get_utf8 vui_xkb_state_key_get_utf8
 #define xkb_state_mod_name_is_active vui_xkb_state_mod_name_is_active
+#define xkb_state_key_get_one_sym vui_xkb_state_key_get_one_sym
 #define xkb_keysym_to_utf32 vui_xkb_keysym_to_utf32
 // After those names: its functions are written with them.
 #include <wayland-client-protocol.h>

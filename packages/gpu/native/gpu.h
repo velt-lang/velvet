@@ -38,9 +38,10 @@ enum { VGPU_STENCIL_KEEP = 0, VGPU_STENCIL_ZERO = 1, VGPU_STENCIL_REPLACE = 2, V
 enum { VGPU_CULL_NONE = 0, VGPU_CULL_BACK = 1, VGPU_CULL_FRONT = 2 };
 // VGPU_BIND_TEXTURES: for a `binding_array<…, N>` of textures, N a number. `resource` is a `vgpu_texture *const *`, read during
 // the call only (the list may go afterwards), `size` how many, `offset` 0. Fewer than N are allowed, and what a shader reads
-// beyond them is undefined; a VGPU_BIND_TEXTURE there is a list of one. None may be NULL or freed. The bindings hold the textures, as they hold a single one.
-// All N are filled where something other than a sampler has a higher @binding in the group, and that costs time at each bind (0.1 ms
-// for a thousand): what else a shader reads is better put before a large array, or in a group of its own.
+// beyond them is undefined; a VGPU_BIND_TEXTURE there is a list of one. None may be NULL or freed. The bindings hold the
+// textures, as they hold a single one.
+// All N are filled where the group has a sampler, or anything with a higher @binding, and that costs time at each bind (0.1 ms for a
+// thousand): what else a shader reads is better put before a large array, and samplers in another group.
 enum { VGPU_BIND_BUFFER = 0, VGPU_BIND_TEXTURE = 1, VGPU_BIND_SAMPLER = 2, VGPU_BIND_TEXTURES = 3 };
 
 typedef struct vgpu_target {
@@ -228,16 +229,32 @@ void vgpu_pass_index(vgpu_buffer *b, int32_t wide); // wide: 32-bit indices, els
 void vgpu_pass_draw(int32_t vertices, int32_t instances, int32_t first_vertex, int32_t first_instance);
 void vgpu_pass_draw_indexed(int32_t indices, int32_t instances, int32_t first_index, int32_t base_vertex,
                             int32_t first_instance);
+// The same with its five numbers, 32 bits each and in that order, read from `b` (made with VGPU_BUFFER_INDIRECT) at byte
+// `offset`, a multiple of 4, when the GPU gets there: so a shader may have written them.
+// - `base_vertex` and `first_instance` are 0: what a shader sees of another value isn't the same on every system.
+// - No pass that draws both writes a buffer and draws by it: the dispatch that fills it is in a compute pass before. (Each
+//   dispatch is by itself: an earlier one of the same pass may write what a later one goes by.)
+// - Nobody checks what the GPU wrote (wgpu's own check is off, as it costs a pass). Whoever writes the numbers keeps them
+//   within the index buffer.
+void vgpu_pass_draw_indexed_indirect(vgpu_buffer *b, int64_t offset);
 void vgpu_pass_end(void);
 void vgpu_compute_begin(void);
 void vgpu_compute_pipeline(vgpu_pipeline *p);
 void vgpu_compute_bind(int32_t group, vgpu_bindings *b);
 void vgpu_compute_dispatch(int32_t x, int32_t y, int32_t z);
+// The same with x, y and z read from `b`, as above, at most 65535 each.
+void vgpu_compute_dispatch_indirect(vgpu_buffer *b, int64_t offset);
 void vgpu_compute_end(void);
 // 0, or 1: what was recorded is not valid, and was dropped; 2: a pass is open, nothing was done.
 int32_t vgpu_submit(void);
 // Submits, and waits until the GPU has done everything. As `vgpu_submit`: 1 also when the device was lost.
 int32_t vgpu_wait(void);
+// The same without waiting: submits, and `vgpu_idle_done` says whether the GPU has done all that it was given by then: 0 not yet,
+// 1 done, -1 the device was lost. NULL: a pass is open, the device is lost, or what was recorded was not valid and was dropped.
+typedef struct vgpu_idle vgpu_idle;
+vgpu_idle *vgpu_idle_new(void);
+int32_t vgpu_idle_done(vgpu_idle *i);
+void vgpu_idle_free(vgpu_idle *i);
 int32_t vgpu_recording(void); // a number of what is recorded and not submitted yet; 0: nothing is
 
 // Test support: a layer of no window, and whether a layer stops waiting for a drawable at some time (-1: not known).

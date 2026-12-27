@@ -1,0 +1,693 @@
+// levels (internal): `Live`, what is known of each thing of a level that changes while it is played, so that one change touches only
+// what depends on it.
+
+import { Bed, Beds, groupKey } from "./beds";
+import { ByDepth } from "./by-depth";
+import { Crops, Rows } from "./crop";
+import { Fields } from "./fields";
+import { CANT_SWAP, Kind, Made } from "./kind";
+import { LeftOut } from "./left-out";
+import { Level } from "./level";
+import { Line, SOW } from "./line";
+import { Order } from "./order";
+import { Ground, Places, Stand, together } from "./placing";
+import { Wrong, Wrongs } from "./wrong";
+
+/** One thing. */
+class Node {
+  line: Line;
+  /** Where its line stands among all: those made together keep that order. */
+  index: i64;
+  readonly land: bool;
+  /** How many things it hangs on in a row. */
+  readonly depth: i64;
+  /** The ids of what hangs on it. */
+  readonly children: string[] = [];
+  /** Null while it isn't there. */
+  made: Made | null = null;
+  /** It couldn't be made as it is now: those that are made together aren't made anew only to try it again. */
+  refused: bool = false;
+  /** The how many-th it is of what was made together. */
+  slot: i64 = 0;
+  /** In which change it was made. */
+  turn: i64 = 0;
+  /** What is wrong with where it is, and with its values or its making. */
+  placing: readonly Wrong[] = [];
+  making: readonly Wrong[] = [];
+
+  constructor(line: Line, index: i64, land: bool, depth: i64) {
+    this.line = line;
+    this.index = index;
+    this.land = land;
+    this.depth = depth;
+  }
+}
+
+/** The things of a level with what was made of them. */
+export class Live<G> {
+  readonly #level: Level;
+  readonly #kinds: readonly Kind<G>[];
+  readonly #byName: Map<string, Kind<G>> = new Map();
+  readonly #game: G;
+  readonly #places: Places;
+  #nodes: Map<string, Node> = new Map();
+  /** The ids of things that are made together, by `groupOf`. */
+  #groups: Map<string, string[]> = new Map();
+  /** What is sown. */
+  readonly #beds: Beds;
+  /** All that should be there and isn't: tried again with each change. */
+  readonly #missing: Set<string> = new Set();
+  /** By their ids, things that are gone from what was made together, as long as the kind hasn't been told: there they stand still. */
+  readonly #out: Map<string, Made> = new Map();
+  /** What went wrong when things were let go for the last change. */
+  #leaving: Wrongs = new Wrongs();
+  /** The kinds of which something is other since the last change. */
+  #other: Set<string> = new Set();
+  /** How many things were given a place, for tests: what a change costs. */
+  looked: i64 = 0;
+
+  constructor(
+    level: Level,
+    kinds: readonly Kind<G>[],
+    fields: Fields,
+    game: G,
+    ground: Ground | null,
+  ) {
+    this.#level = level;
+    this.#kinds = kinds;
+    this.#game = game;
+    this.#places = new Places(ground);
+    this.#beds = new Beds(fields, this.#places);
+    for (const k of kinds) {
+      this.#byName.set(k.name, k);
+    }
+  }
+
+  /** What is wrong with places, values and making, of all things, and how many are left out with another. */
+  get wrong(): Wrong[] {
+    const out: Wrong[] = [];
+    for (const node of this.#nodes.values()) {
+      const { file, line, by } = node.line;
+      const sowing =
+        node.line.kind === SOW && node.made != null ? this.#beds.wrongOf(node.line.id) : [];
+      for (const w of node.placing.concat(node.making).concat(sowing)) {
+        // (Its line may have moved since.)
+        out.push(
+          w.line === line && w.file === file && w.by === by
+            ? w
+            : new Wrong(file, line, w.id, w.value, w.says, by),
+        );
+      }
+    }
+    // As when a level is opened: first what hangs on a kind that nobody knows, then what hangs on what couldn't be made.
+    const [unknown, unmade] = [new LeftOut(), new LeftOut()];
+    const missing = new ByDepth();
+    for (const id of this.#missing) {
+      missing.add(id, this.#nodes.get(id)?.depth ?? 0);
+    }
+    for (const id of missing.rounds.flat()) {
+      const line = this.#nodes.get(id)?.line;
+      if (line != null && unknown.allows(line)) {
+        if (!this.#byName.has(line.kind)) {
+          unknown.add(line);
+        } else if (unmade.allows(line)) {
+          unmade.add(line);
+        }
+      }
+    }
+    const told = new Wrongs();
+    told.addAll(this.#leaving.list);
+    unknown.tell(told);
+    unmade.tell(told);
+    return out.concat(told.list);
+  }
+
+  /** The first thing that couldn't be made, and why; "" when all are there. */
+  get trouble(): string {
+    for (const id of this.#missing) {
+      const node = this.#nodes.get(id);
+      const why = node == null ? [] : node.making.concat(node.placing);
+      if (why.length > 0) {
+        return why[why.length - 1].toString();
+      }
+    }
+    return this.#beds.trouble;
+  }
+
+  /** The line of `id` as it is in the game; null when there is no such thing, or none that could be made. */
+  line(id: string): Line | null {
+    return this.#nodes.get(id)?.line ?? null;
+  }
+
+  /** One line is another, and only in its own values and place: it hangs on the same, is of the same kind and as much land as before. */
+  set(line: Line): void {
+    const node = this.#nodes.get(line.id);
+    this.#leaving = new Wrongs();
+    if (node != null) {
+      node.line = { ...line, land: node.land };
+      this.#settle([line.id], false);
+    }
+  }
+
+  /** All lines anew: what is the same stays, and is the same object still. */
+  setAll(order: Order): void {
+    this.#leaving = new Wrongs();
+    const next = new Map<string, Node>();
+    const groups = new Map<string, string[]>();
+    let index: i64 = 0;
+    for (const [land, rounds] of [
+      [true, order.land],
+      [false, order.rest],
+    ] as [bool, readonly (readonly Line[])[]][]) {
+      for (let depth: i64 = 0; depth < rounds.length; depth++) {
+        for (const line of rounds[depth]) {
+          const node = new Node(line, index, land, depth);
+          index++;
+          next.set(line.id, node);
+          if (this.#byName.get(line.kind)?.together ?? false) {
+            const group = groupOf(node);
+            const list = groups.get(group);
+            if (list == null) {
+              groups.set(group, [line.id]);
+            } else {
+              list.push(line.id);
+            }
+          }
+        }
+      }
+    }
+    for (const node of next.values()) {
+      if (node.line.parent != null) {
+        next.get(node.line.parent)?.children.push(node.line.id);
+      }
+    }
+    // What is gone, or hangs elsewhere, is let go by what was known of it.
+    const dead: Made[] = [];
+    const seen = new Set<Made>();
+    const dirty: string[] = [];
+    let landed = false;
+    for (const [id, old] of this.#nodes) {
+      const node = next.get(id);
+      if (
+        node == null ||
+        node.land !== old.land ||
+        node.depth !== old.depth ||
+        node.line.kind !== old.line.kind ||
+        node.line.parent !== old.line.parent
+      ) {
+        if (node == null && old.line.parent == null) {
+          this.#takeOut(id, dead, seen);
+        } else {
+          // (What it hung on may be gone as well, and has to go after it; and another thing of this id may only come after it.)
+          this.#kill(id, dead, seen);
+        }
+        this.#beds.forget(id);
+        landed = landed || old.land;
+      }
+      if (node == null) {
+        this.#places.forget(id);
+        const _ = this.#missing.delete(id);
+      }
+    }
+    this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
+    for (const [id, node] of next) {
+      const old = this.#nodes.get(id);
+      if (old != null) {
+        node.made = old.made;
+        node.slot = old.slot;
+        node.refused = old.refused;
+        node.placing = old.placing;
+        node.making = old.making;
+      }
+      if (
+        old == null ||
+        node.made == null ||
+        node.line.stands !== old.line.stands ||
+        !same(node.line, old.line) ||
+        (node.line.kind === SOW && this.#beds.isOther(id))
+      ) {
+        dirty.push(id);
+      } else {
+        // Only its line's number may be another.
+        const made = node.made;
+        const stand = made.stands.get(node.slot);
+        if (stand != null) {
+          const now: Stand = { ...stand, line: node.line };
+          made.stands.set(node.slot, now);
+          this.#places.put(now);
+        }
+      }
+    }
+    this.#nodes = next;
+    this.#groups = groups;
+    this.#settle(dirty, landed);
+  }
+
+  /** Lets go of nothing yet: puts what stands for `id`, and all that hangs on it, among the `dead`. */
+  #kill(id: string, dead: Made[], seen: Set<Made>): void {
+    const made = this.#nodes.get(id)?.made ?? this.#out.get(id);
+    if (made != null) {
+      this.#end(made, dead, seen);
+    }
+  }
+
+  /** As `#kill`, but of what was made together only `id` alone goes, where the kind can do that: with the next `#swap`. */
+  #takeOut(id: string, dead: Made[], seen: Set<Made>): void {
+    const node = this.#nodes.get(id);
+    const made = node?.made ?? null;
+    const bed = made == null ? null : this.#beds.of(made);
+    if (node == null || made == null || bed == null || made.swap == null) {
+      this.#kill(id, dead, seen);
+      return;
+    }
+    bed.takeOut(node.slot);
+    this.#beds.mark(bed.key, bed.depth);
+    this.#out.set(id, made);
+    this.#level.forget(id);
+    this.#gone(node, dead, seen);
+  }
+
+  /** Nothing stands for `node` any more, nor for what hangs on it. */
+  #gone(node: Node, dead: Made[], seen: Set<Made>): void {
+    node.made = null;
+    node.making = [];
+    this.#other.add(node.line.kind);
+    this.#missing.add(node.line.id);
+    for (const child of node.children) {
+      this.#kill(child, dead, seen);
+    }
+  }
+
+  #end(made: Made, dead: Made[], seen: Set<Made>): void {
+    if (seen.has(made)) {
+      return;
+    }
+    seen.add(made);
+    dead.push(made);
+    const bed = this.#beds.end(made);
+    if (bed != null) {
+      this.#other.add(bed.kind);
+      this.#told(made);
+    }
+    for (const s of made.stands.values()) {
+      const one = this.#nodes.get(s.line.id);
+      if (one != null) {
+        if (one.line.kind === SOW) {
+          for (const name of this.#beds.kindsOf(s.line.id)) {
+            this.#unroot(name, one.depth, one.line.parent == null, dead, seen);
+          }
+        }
+        this.#gone(one, dead, seen);
+      }
+    }
+  }
+
+  /** The kind of what `made` is knows by now who is gone. */
+  #told(made: Made): void {
+    for (const [id, m] of [...this.#out]) {
+      if (m === made) {
+        const _ = this.#out.delete(id);
+      }
+    }
+  }
+
+  /**
+   * What was made together, if anything was, can't stay as it is. `waits`: nothing that it hangs on goes, so it is time enough when the
+   * new ones come, for a kind that can let go of some.
+   */
+  #unroot(name: string, depth: i64, waits: bool, dead: Made[], seen: Set<Made>): void {
+    const key = groupKey(false, depth, name);
+    this.#beds.mark(key, depth);
+    const bed = this.#beds.at(key);
+    if (bed != null && !(waits && bed.made.swap != null)) {
+      this.#end(bed.made, dead, seen);
+    }
+  }
+
+  /** What stands sown in a group now: of lines that are there, in their order. */
+  #rowsOf(name: string, depth: i64): Rows[] {
+    const sowers: Node[] = [];
+    for (const id of this.#beds.lines) {
+      const node = this.#nodes.get(id);
+      if (node != null && node.made != null && node.depth === depth) {
+        sowers.push(node);
+      }
+    }
+    const inTurn = sowers.toSorted((a, b) => (a.index - b.index) as f64);
+    return this.#beds.rowsOf(name, inTurn.map((n) => n.line.id));
+  }
+
+  /** Whether any land is other since the last change. */
+  #landed: bool = false;
+  /** The how many-th change this is. */
+  #turn: i64 = 0;
+
+  /** Brings the game to what the lines of `dirty` say. `landed`: some land is gone already. */
+  #settle(dirty: readonly string[], landed: bool): void {
+    this.#turn++;
+    const changed = new Set<string>(dirty);
+    const land = new ByDepth();
+    const rest = new ByDepth();
+    for (const id of dirty.concat([...this.#missing])) {
+      const node = this.#nodes.get(id);
+      if (node != null) {
+        (node.land ? land : rest).add(id, node.depth);
+      }
+    }
+    const moved = this.#part(land, rest, changed, true) || landed;
+    this.#landed = moved;
+    if (moved) {
+      // The ground is another: whatever stands on it is looked at.
+      for (const [id, node] of this.#nodes) {
+        if (node.line.stands || node.line.kind === SOW) {
+          rest.add(id, node.depth);
+        }
+      }
+    }
+    const _ = this.#part(rest, rest, changed, false);
+    this.#askAgain(moved);
+    this.#other = new Set();
+  }
+
+  /** Makes anew what asks more than its own place, when what it asks is other. */
+  #askAgain(landed: bool): void {
+    const asking = new Set<string>();
+    const kinds = this.#kinds;
+    for (const k of kinds) {
+      if (k.asks != null && (landed || k.asks.some((name) => this.#other.has(name)))) {
+        asking.add(k.name);
+      }
+    }
+    if (asking.size === 0) {
+      return;
+    }
+    const [dead, seen]: [Made[], Set<Made>] = [[], new Set()];
+    for (const [id, node] of this.#nodes) {
+      // (What was made just now saw all else as it is; only land is made before the rest.)
+      if (asking.has(node.line.kind) && (node.land || node.turn !== this.#turn)) {
+        this.#kill(id, dead, seen);
+      }
+    }
+    for (const s of this.#beds.all) {
+      if (asking.has(s.kind) && s.turn !== this.#turn) {
+        this.#end(s.made, dead, seen);
+      }
+    }
+    this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
+    const _ = this.#make(true);
+    const _ = this.#make(false);
+  }
+
+  /** Land, or all else; what hangs on land and is none has its turn `later`. True when anything is other than before. */
+  #part(todo: ByDepth, later: ByDepth, changed: Set<string>, land: bool): bool {
+    const dead: Made[] = [];
+    const seen = new Set<Made>();
+    let other = false;
+    const sowing: string[] = [];
+    // From above to below: who moves takes along what hangs on it. (The rounds grow meanwhile.)
+    for (let depth: i64 = 0; depth < todo.rounds.length; depth++) {
+      for (let k: i64 = 0; k < todo.rounds[depth].length; k++) {
+        const id = todo.rounds[depth][k];
+        const node = this.#nodes.get(id);
+        if (node == null) {
+          continue;
+        }
+        const told = new Wrongs();
+        const old = this.#places.of(id);
+        const stand = this.#there(node.line.parent) ? this.#places.find(node.line, told) : null;
+        this.looked++;
+        node.placing = told.list;
+        if (node.line.kind === SOW) {
+          sowing.push(id);
+        }
+        const moved = stand == null || old == null || !together(old, stand);
+        node.refused = node.refused && !moved && !changed.has(id);
+        if (stand == null) {
+          this.#places.forget(id);
+        } else {
+          this.#places.put(stand);
+        }
+        if (moved) {
+          for (const child of node.children) {
+            const c = this.#nodes.get(child);
+            if (c != null) {
+              (c.land === land ? todo : later).add(child, c.depth);
+            }
+          }
+        }
+        const made = node.made;
+        if (made != null && (moved || changed.has(id))) {
+          other = true;
+          if (stand == null || !this.#changes(node, made, stand)) {
+            this.#takeOut(id, dead, seen);
+          }
+        } else if (made == null && !this.#byName.has(node.line.kind)) {
+          node.making = [];
+          this.#missing.add(id);
+        } else if (made == null && stand != null) {
+          this.#missing.add(id);
+        }
+      }
+    }
+    for (const id of sowing) {
+      const node = this.#nodes.get(id);
+      for (const name of node == null ? [] : this.#beds.sowAgain(node.line, this.#landed)) {
+        other = true;
+        this.#unroot(name, node?.depth ?? 0, true, dead, seen);
+      }
+    }
+    this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
+    return this.#make(land) || other;
+  }
+
+  /** Whether what stands for a thing takes its new line or place. */
+  #changes(node: Node, made: Made, stand: { readonly line: Line }): bool {
+    const id = node.line.id;
+    const now = this.#places.of(id);
+    const told = new Wrongs();
+    const took = now != null && made.change(node.slot, now, told);
+    if (took && now != null) {
+      made.stands.set(node.slot, now);
+      node.making = told.list;
+      this.#other.add(node.line.kind);
+    } else {
+      // (Why, if it threw: the thing is made anew, and whoever writes the kind wants to know.)
+      this.#leaving.addAll(told.list.filter((w) => w.says.startsWith("it can't be changed")));
+    }
+    return took && stand.line === node.line;
+  }
+
+  /** Whether what a thing hangs on is there, or it hangs on nothing. */
+  #there(parent: string | null): bool {
+    return parent == null || this.#places.of(parent) != null;
+  }
+
+  /** Makes all that is missing, as far as what it hangs on is there. True when anything was made. */
+  #make(land: bool): bool {
+    let any = false;
+    const todo = new ByDepth();
+    this.#gather(todo, land);
+    const kinds = this.#kinds;
+    // (The rounds grow: whoever is made anew takes along what hangs on it.)
+    for (let depth: i64 = 0; depth < todo.rounds.length; depth++) {
+      for (const kind of kinds) {
+        const nodes = this.#ready(todo.rounds[depth], kind.name);
+        const key = groupKey(land, depth, kind.name);
+        const stale = kind.together && this.#beds.unmark(key);
+        if (nodes.length === 0 && !stale) {
+          continue;
+        }
+        if (!kind.together) {
+          any = this.#makeOf(kind.name, nodes) || any;
+          if (kind.name === SOW) {
+            // They stand there now, and what they sow comes with the kinds after this one.
+            for (const node of nodes) {
+              for (const name of this.#beds.kindsOf(node.line.id)) {
+                this.#beds.mark(groupKey(false, depth, name), depth);
+              }
+            }
+          }
+        } else if (stale || nodes.some((n) => !n.refused)) {
+          if (this.#swap(key, land)) {
+            any = true;
+            continue;
+          }
+          // Those that are there already are made anew with the new ones.
+          const mates = this.#groups.get(key) ?? [];
+          const [dead, seen]: [Made[], Set<Made>] = [[], new Set()];
+          const sown = this.#beds.at(key);
+          if (sown != null) {
+            this.#end(sown.made, dead, seen);
+          }
+          this.#level.drop(inOrder(dead).toReversed(), this.#leaving);
+          this.#gather(todo, land);
+          const _ = this.#beds.unmark(key);
+          this.#beds.tell(key, []);
+          const rows = land ? [] : this.#rowsOf(kind.name, depth);
+          any = this.#makeOf(kind.name, this.#ready(mates, kind.name), rows, key, depth) || any;
+        }
+      }
+      for (const id of todo.rounds[depth]) {
+        const node = this.#nodes.get(id);
+        if (
+          node != null && node.made == null && (this.#places.of(id) == null || !this.#holds(node))
+        ) {
+          // Why it isn't there is told of another.
+          node.making = this.#values(node);
+        }
+      }
+    }
+    return any;
+  }
+
+  #gather(todo: ByDepth, land: bool): void {
+    for (const id of this.#missing) {
+      const node = this.#nodes.get(id);
+      if (node != null && node.land === land) {
+        todo.add(id, node.depth);
+      }
+    }
+    for (const depth of this.#beds.depths) {
+      todo.reach(depth);
+    }
+  }
+
+  /** Brings what stands made together to what is there now, without making all of it anew; false when that can't be. */
+  #swap(key: string, land: bool): bool {
+    const bed: Bed | null = this.#beds.at(key);
+    if (bed == null || bed.made.swap == null) {
+      return false;
+    }
+    const mates = this.#groups.get(key) ?? [];
+    const nodes = this.#ready(mates, bed.kind);
+    const stands = nodes.flatMap((n) => {
+      const stand = this.#places.of(n.line.id);
+      return stand == null ? [] : [stand];
+    });
+    const rows = land ? [] : this.#rowsOf(bed.kind, bed.depth);
+    const told = new Wrongs();
+    const swapped = bed.swap(stands, rows, told);
+    if (swapped == null) {
+      // (Why, if it threw: all are made anew, and whoever writes the kind wants to know.)
+      this.#leaving.addAll(told.list.filter((w) => w.says.startsWith(CANT_SWAP)));
+      return false;
+    }
+    this.#told(bed.made);
+    for (let i: i64 = 0; i < nodes.length; i++) {
+      const [node, id] = [nodes[i], nodes[i].line.id];
+      [node.made, node.slot, node.turn] = [bed.made, swapped.numbers[i], this.#turn];
+      [node.refused, node.making] = [false, told.list.filter((w) => w.id === id)];
+      const _ = this.#missing.delete(id);
+    }
+    if (!swapped.other) {
+      return true;
+    }
+    this.#other.add(bed.kind);
+    const first = mates.map((id) => this.#nodes.get(id)).find((n) => n?.made === bed.made);
+    bed.made.line = first?.line ?? (rows.length > 0 ? rows[0].line : bed.made.line);
+    return this.#level.again(bed.made, this.#leaving);
+  }
+
+  /** Those of `ids` that are of a kind, aren't there and can be made now, in the order of their lines. */
+  #ready(ids: readonly string[], kind: string): Node[] {
+    const nodes: Node[] = [];
+    for (const id of ids) {
+      const node = this.#nodes.get(id);
+      if (
+        node != null &&
+        node.line.kind === kind &&
+        node.made == null &&
+        this.#places.of(id) != null &&
+        this.#holds(node)
+      ) {
+        nodes.push(node);
+      }
+    }
+    return nodes.toSorted((a, b) => (a.index - b.index) as f64);
+  }
+
+  /** What is wrong in the values of a thing that can't be made now: why it isn't there is told of another. */
+  #values(node: Node): readonly Wrong[] {
+    let above = node.line.parent;
+    while (above != null) {
+      const line = this.#nodes.get(above)?.line;
+      if (line == null || !this.#byName.has(line.kind)) {
+        // (Below a kind that nobody knows no values are looked at.)
+        return [];
+      }
+      above = line.parent;
+    }
+    const told = new Wrongs();
+    const _ = this.#byName.get(node.line.kind)?.read([node.line], new LeftOut(), told);
+    return told.list;
+  }
+
+  /** Whether what `node` hangs on was made. */
+  #holds(node: Node): bool {
+    return node.line.parent == null || this.#nodes.get(node.line.parent)?.made != null;
+  }
+
+  /** True when any of them was made. (One that can't be is tried with each change, and nobody has to look at that.) */
+  #makeOf(
+    name: string,
+    nodes: readonly Node[],
+    rows: readonly Rows[] = [],
+    key: string = "",
+    depth: i64 = 0,
+  ): bool {
+    const kind = this.#byName.get(name);
+    if (kind == null || (nodes.length === 0 && rows.length === 0)) {
+      return false;
+    }
+    const crops = new Crops();
+    for (const r of rows) {
+      crops.add(new Map<string, Rows>([[name, r]]));
+    }
+    let any = false;
+    const [left, told] = [new LeftOut(), new Wrongs()];
+    const batch = kind.read(nodes.map((n) => n.line), left, told);
+    const made = batch.make(this.#game, { places: this.#places, left, wrong: told, crops });
+    for (const m of this.#level.take(made, left, told)) {
+      any = true;
+      if (kind.together) {
+        this.#beds.add(new Bed(key, name, depth, this.#turn, m, rows));
+      }
+      for (const [i, { line }] of m.stands) {
+        const { id } = line;
+        const node = this.#nodes.get(id);
+        if (node != null) {
+          node.made = m;
+          node.slot = i;
+          node.turn = this.#turn;
+        }
+        const _ = this.#missing.delete(id);
+      }
+    }
+    if (any) {
+      this.#other.add(name);
+    }
+    if (rows.length > 0) {
+      this.#beds.tell(key, told.list.filter((w) => rows.some((r) => r.line.id === w.id)));
+    }
+    for (const node of nodes) {
+      node.refused = node.made == null;
+      node.making = told.list.filter((w) => w.id === node.line.id);
+    }
+    return any;
+  }
+}
+
+/** What is made together with `node`. */
+function groupOf(node: Node): string {
+  return groupKey(node.land, node.depth, node.line.kind);
+}
+
+/** Whether two lines say the same of one thing, wherever they stand in their files. */
+function same(a: Line, b: Line): bool {
+  return a.json === b.json || a.json.stringify() === b.json.stringify();
+}
+
+/** What hangs on nothing first, and land before all else. */
+export function inOrder(made: readonly Made[]): Made[] {
+  return made.toSorted((a, b) => (a.round - b.round) as f64);
+}

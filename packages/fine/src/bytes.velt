@@ -1,0 +1,310 @@
+// fine: a fine model as bytes, and back. The same model gives the same bytes on every system.
+//
+//   64 bytes    MAGIC, the version, what is known at the corners, then how many corners, triangles of the source, pieces, corners
+//               and triangles of all pieces, and a sum of all that follows
+//   corners     positions, normals, then what there is of uvs, tangents, colours: numbers of 32 bits, their small end first
+//   pieces      80 bytes each (`putPiece`)
+//   theirs      the numbers of the pieces' corners, then their triangles, three bytes each
+//
+// Whoever wrote a file may have meant harm, so all it says is checked before it is used. The sum tells accidents only. (Not checked
+// is whether `around` holds a piece's corners: of a wrong one parts are left out at the picture's edge, no more.)
+
+import { Ball } from "./ball";
+import { CORNERS, TRIANGLES } from "./cut";
+import { FineModel, Piece } from "./model";
+import { float, half, put, putFloat, putFloats, sumOf, word } from "./words";
+
+/** "velvfine". */
+const MAGIC: u64 = 0x656e6966766c6576;
+const VERSION: i64 = 1;
+const HEAD: i64 = 64;
+const PIECE: i64 = 80;
+const [UVS, TANGENTS, COLORS]: [i64, i64, i64] = [1, 2, 4];
+/** Nothing is counted higher: so sums of these don't leave 64 bits. */
+const MOST: u64 = 0xffffffff;
+/** Levels: far more than any model has. */
+const LEVELS: i64 = 64;
+
+export function fineToBytes(model: FineModel): u8[] {
+  const { uvs, tangents, colors, pieces } = model;
+  const body: u8[] = [];
+  putFloats(body, model.positions);
+  putFloats(body, model.normals);
+  putFloats(body, uvs);
+  putFloats(body, tangents);
+  putFloats(body, colors);
+  let [corners, triangles]: [i64, i64] = [0, 0];
+  for (const p of pieces) {
+    putPiece(body, p);
+    corners += p.corners.length as i64;
+    triangles += (p.triangles.length as i64) / 3;
+  }
+  for (const p of pieces) {
+    for (const c of p.corners) {
+      put(body, c as u64, 4);
+    }
+  }
+  for (const p of pieces) {
+    for (const t of p.triangles) {
+      body.push(t);
+    }
+  }
+  const has =
+    (uvs.length > 0 ? UVS : 0) |
+    (tangents.length > 0 ? TANGENTS : 0) |
+    (colors.length > 0 ? COLORS : 0);
+  const out: u8[] = [];
+  put(out, MAGIC, 8);
+  put(out, VERSION as u64, 4);
+  put(out, has as u64, 4);
+  for (const n of [
+    (model.positions.length as i64) / 3,
+    model.triangles,
+    pieces.length as i64,
+    corners,
+    triangles,
+  ]) {
+    put(out, n as u64, 8);
+  }
+  put(out, sumOf(body, 0), 8);
+  for (const b of body) {
+    out.push(b);
+  }
+  return out;
+}
+
+/** Throws, saying what is wrong, when these bytes are no fine model, or one that isn't whole. */
+export function fineFromBytes(bytes: readonly u8[]): FineModel {
+  const length = bytes.length as i64;
+  if (length < HEAD || word(bytes, 0) !== MAGIC) {
+    throw new Error("fine: these bytes are no fine model");
+  }
+  const version = half(bytes, 8);
+  if (version !== VERSION) {
+    throw new Error(`fine: a fine model of version ${version}: this program knows ${VERSION}`);
+  }
+  const has = half(bytes, 12);
+  const [count, source] = [counted(bytes, 16), counted(bytes, 24)];
+  const [many, corners, triangles] = [counted(bytes, 32), counted(bytes, 40), counted(bytes, 48)];
+  const each =
+    6 +
+    ((has & UVS) !== 0 ? 2 : 0) +
+    ((has & TANGENTS) !== 0 ? 4 : 0) +
+    ((has & COLORS) !== 0 ? 4 : 0);
+  if (has > 7 || length !== HEAD + count * each * 4 + many * PIECE + corners * 4 + triangles * 3) {
+    throw new Error("fine: a fine model that isn't whole: its length is another than it says");
+  }
+  if (sumOf(bytes, HEAD) !== word(bytes, 56)) {
+    throw new Error("fine: a damaged fine model: its sum is another");
+  }
+  let at = HEAD;
+  const part = (some: bool, n: i64): f32[] => {
+    const from = at;
+    at += some ? count * n * 4 : 0;
+    return some ? floats(bytes, from, count * n) : [];
+  };
+  const positions = part(true, 3);
+  const normals = part(true, 3);
+  const uvs = part((has & UVS) !== 0, 2);
+  const tangents = part((has & TANGENTS) !== 0, 4);
+  const colors = part((has & COLORS) !== 0, 4);
+  const lists = new Lists(bytes, at + many * PIECE, corners, triangles, count);
+  const pieces: Piece[] = [];
+  for (let i: i64 = 0; i < many; i++) {
+    pieces.push(pieceAt(bytes, at + i * PIECE, i, lists));
+  }
+  if (!lists.read) {
+    throw new Error(
+      "fine: a damaged fine model: its pieces have fewer corners or triangles than it",
+    );
+  }
+  checkGroups(pieces);
+  checkFinite(positions);
+  checkFinite(normals);
+  checkFinite(uvs);
+  checkFinite(tangents);
+  checkFinite(colors);
+  return { positions, normals, uvs, tangents, colors, pieces, triangles: source };
+}
+
+function damaged(piece: i64, what: string): Error {
+  return new Error(`fine: a damaged fine model: piece ${piece} ${what}`);
+}
+
+/** Three balls, two errors, five numbers, and four bytes of nothing. */
+function putPiece(out: u8[], p: Piece): void {
+  putBall(out, p.around);
+  putBall(out, p.from);
+  putBall(out, p.into);
+  putFloat(out, p.error as f32);
+  putFloat(out, p.nextError as f32);
+  put(out, p.corners.length as u64, 4);
+  put(out, (p.triangles.length / 3) as u64, 4);
+  put(out, p.level as u64, 4);
+  put(out, (p.group + 1) as u64, 4);
+  put(out, (p.made + 1) as u64, 4);
+  put(out, 0, 4);
+}
+
+function putBall(out: u8[], b: Ball): void {
+  putFloat(out, b.x as f32);
+  putFloat(out, b.y as f32);
+  putFloat(out, b.z as f32);
+  putFloat(out, b.r as f32);
+}
+
+/** The pieces' corners and triangles, read one piece after another. */
+class Lists {
+  readonly #bytes: readonly u8[];
+  readonly #count: i64;
+  #corner: i64;
+  readonly #cornersEnd: i64;
+  #triangle: i64;
+
+  /** `count`: how many corners the model has. */
+  constructor(bytes: readonly u8[], at: i64, corners: i64, triangles: i64, count: i64) {
+    this.#bytes = bytes;
+    this.#count = count;
+    this.#corner = at;
+    this.#cornersEnd = at + corners * 4;
+    this.#triangle = this.#cornersEnd;
+  }
+
+  /** Whether nothing is left. */
+  get read(): bool {
+    return this.#corner === this.#cornersEnd && this.#triangle === (this.#bytes.length as i64);
+  }
+
+  corners(piece: i64, n: i64): u32[] {
+    if (n < 1 || n > CORNERS || this.#corner + n * 4 > this.#cornersEnd) {
+      throw damaged(piece, `can't have ${n} corners`);
+    }
+    const out: u32[] = [];
+    for (let i: i64 = 0; i < n; i++) {
+      const c = half(this.#bytes, this.#corner + i * 4);
+      if (c >= this.#count) {
+        throw damaged(piece, `has corner ${c} of ${this.#count}`);
+      }
+      out.push(c as u32);
+    }
+    this.#corner += n * 4;
+    return out;
+  }
+
+  /** Of a piece with so many `corners`. */
+  triangles(piece: i64, n: i64, corners: i64): u8[] {
+    if (n < 1 || n > TRIANGLES || this.#triangle + n * 3 > (this.#bytes.length as i64)) {
+      throw damaged(piece, `can't have ${n} triangles`);
+    }
+    const out: u8[] = [];
+    for (let i: i64 = 0; i < n * 3; i++) {
+      const c = this.#bytes[this.#triangle + i];
+      if ((c as i64) >= corners) {
+        throw damaged(piece, `has a triangle with corner ${c} of ${corners}`);
+      }
+      out.push(c);
+    }
+    this.#triangle += n * 3;
+    return out;
+  }
+}
+
+function pieceAt(b: readonly u8[], at: i64, i: i64, lists: Lists): Piece {
+  const [around, from, into] = [ballAt(b, at, i), ballAt(b, at + 16, i), ballAt(b, at + 32, i)];
+  const [error, nextError] = [float(b, at + 48) as f64, float(b, at + 52) as f64];
+  const corners = lists.corners(i, half(b, at + 56));
+  const triangles = lists.triangles(i, half(b, at + 60), corners.length as i64);
+  const level = half(b, at + 64);
+  const [group, made] = [half(b, at + 68) - 1, half(b, at + 72) - 1];
+  // (A number that is none fails each of these.)
+  if (!(error >= 0.0 && error < Infinity && nextError >= error)) {
+    throw damaged(i, `has the errors ${error} and ${nextError}`);
+  }
+  if ((group < 0) !== (nextError === Infinity) || !into.holds(from)) {
+    throw damaged(i, "goes into something that doesn't hold it");
+  }
+  if (made < 0 && error !== 0.0) {
+    throw damaged(i, `is the source's own and has the error ${error}`);
+  }
+  if (level >= LEVELS || (level === 0) !== (made < 0)) {
+    throw damaged(i, `can't be of level ${level}`);
+  }
+  return { corners, triangles, around, error, from, nextError, into, level, group, made };
+}
+
+function ballAt(b: readonly u8[], at: i64, piece: i64): Ball {
+  const [x, y, z] = [float(b, at) as f64, float(b, at + 4) as f64, float(b, at + 8) as f64];
+  const r = float(b, at + 12) as f64;
+  if (x - x + (y - y) + (z - z) + (r - r) !== 0.0 || r < 0.0) {
+    throw damaged(piece, "has a ball that is none");
+  }
+  return { x, y, z, r };
+}
+
+/** What a group's pieces say of it, and what those say that were made from it, has to be one: or a cut would have holes. */
+function checkGroups(pieces: readonly Piece[]): void {
+  const errors: f64[] = [];
+  const balls: Ball[] = [];
+  const made: bool[] = [];
+  for (const [i, p] of pieces.entries()) {
+    if (p.group < 0) {
+      continue;
+    }
+    // They are numbered in the order in which they come.
+    const known = errors.length as i64;
+    if (p.group > known) {
+      throw damaged(i as i64, `goes into group ${p.group} before there is one ${known}`);
+    }
+    if (p.group === known) {
+      errors.push(p.nextError);
+      balls.push(p.into);
+      made.push(false);
+    } else if (errors[p.group] !== p.nextError || !same(balls[p.group], p.into)) {
+      throw damaged(i as i64, `says other things of group ${p.group} than the rest of it`);
+    }
+  }
+  for (const [i, p] of pieces.entries()) {
+    if (p.made < 0) {
+      continue;
+    }
+    if (p.made >= (errors.length as i64) || (p.group >= 0 && p.group <= p.made)) {
+      throw damaged(i as i64, `can't be made from group ${p.made}`);
+    }
+    if (errors[p.made] !== p.error || !same(balls[p.made], p.from)) {
+      throw damaged(i as i64, `says other things of group ${p.made} than it was made from`);
+    }
+    made[p.made] = true;
+  }
+  const none = made.indexOf(false);
+  if (none >= 0) {
+    throw new Error(`fine: a damaged fine model: nothing is made from group ${none}`);
+  }
+}
+
+function same(a: Ball, b: Ball): bool {
+  return a.x === b.x && a.y === b.y && a.z === b.z && a.r === b.r;
+}
+
+function counted(b: readonly u8[], at: i64): i64 {
+  const n = word(b, at);
+  if (n > MOST) {
+    throw new Error("fine: a damaged fine model: it says that it has more than there can be");
+  }
+  return n as i64;
+}
+
+function floats(b: readonly u8[], from: i64, n: i64): f32[] {
+  const out: f32[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    out.push(float(b, from + i * 4));
+  }
+  return out;
+}
+
+function checkFinite(all: readonly f32[]): void {
+  for (let i: i64 = 0; i < (all.length as i64); i++) {
+    if (all[i] - all[i] !== 0.0) {
+      throw new Error("fine: a damaged fine model: a corner has something that is no number");
+    }
+  }
+}

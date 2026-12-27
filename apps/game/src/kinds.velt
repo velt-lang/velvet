@@ -1,0 +1,340 @@
+// lamplight (internal): the kinds of things that a level's file can have, and reading the garden's.
+//
+// Each has limits beside its defaults: what a file says beyond them is told, and doesn't take the game with it.
+
+import * as physics from "velvet-physics";
+import {
+  FollowedPlan,
+  followPlan,
+  Kind,
+  kind,
+  LevelPlan,
+  Link,
+  many,
+  readLevel,
+  Things,
+} from "velvet-levels";
+import { Quat, Vec3, vec3 } from "velvet-scene3d";
+import { existsSync } from "velt/fs";
+import { Clay } from "./clay";
+import { Hue, paint } from "./colors";
+import { Beacon, Wisp } from "./lights";
+import { Crate, Door, Shuttle } from "./machines";
+import { grass, island, mound, pine, rock, tree } from "./scenery";
+import { Layer } from "./stage";
+import { Held, Yard } from "./yard";
+
+/** Where a thing is, with its turn and its size. */
+type Place = { readonly at: Vec3; readonly rotation: Quat; readonly scale: f64 };
+
+/** What `form` makes, turned and as large as `place` says. */
+function formed(place: Place, form: (clay: Clay) => void): Clay {
+  const clay = new Clay();
+  clay.about(place.at, place.rotation, place.scale);
+  form(clay);
+  return clay;
+}
+
+/** The bridges and the first crossing begin at the edge of the first one. */
+const ISLAND = kind(
+  "island",
+  { radius: 8.0, depth: 9.0, seed: 1 as i64, wild: 0.1, hilly: 0.16 },
+  {
+    limits: { radius: [1.0, 60.0], depth: [1.0, 200.0], wild: [0.0, 1.0], hilly: [0.0, 5.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      held.put(
+        formed(thing, (c) => island(c, thing.at, thing.values)),
+        thing.land ? "land" : "solid",
+      );
+      held.list(yard.islands, { id: thing.id, at: thing.at });
+    }),
+  },
+);
+
+/** A flat rock with grass on it. */
+const MOUND = kind(
+  "mound",
+  { radius: 2.0, high: 1.0, seed: 1 as i64 },
+  {
+    limits: { radius: [0.3, 30.0], high: [0.1, 30.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const { radius, high, seed } = thing.values;
+      held.put(
+        formed(thing, (c) => mound(c, thing.at, radius, high, seed)),
+        thing.land ? "land" : "solid",
+      );
+    }),
+  },
+);
+
+const ROCK = kind(
+  "rock",
+  { size: [1.0, 1.0, 1.0] as [f64, f64, f64], seed: 1 as i64 },
+  {
+    limits: { size: [0.05, 20.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const [x, y, z] = thing.values.size;
+      const { at, values } = thing;
+      held.put(
+        formed(thing, (c) => rock(c, at, vec3(x, y, z), values.seed)),
+        thing.land ? "land" : "solid",
+      );
+    }),
+  },
+);
+
+/** A tree with round leaves, `warm` red. `trunk` is the radius of what one bumps into, 0 for nothing; `shade` of the dark below it. */
+const TREE = many(
+  "tree",
+  { size: 1.0, seed: 1 as i64, warm: 0.0, trunk: 0.0, shade: 0.0 },
+  {
+    limits: { size: [0.1, 10.0], warm: [0.0, 1.0], trunk: [0.0, 5.0], shade: [0.0, 30.0] },
+    make: (yard: Yard, all) => {
+      const { size, seed, warm, trunk, shade } = all.values;
+      return grove(
+        yard,
+        all,
+        { trunk, shade },
+        (c, i) => tree(c, all.at(i), size[i], seed[i], warm[i]),
+      );
+    },
+  },
+);
+
+const PINE = many(
+  "pine",
+  { size: 1.0, seed: 1 as i64, trunk: 0.0, shade: 0.0 },
+  {
+    limits: { size: [0.1, 10.0], trunk: [0.0, 5.0], shade: [0.0, 30.0] },
+    make: (yard: Yard, all) => {
+      const { size, seed, trunk, shade } = all.values;
+      return grove(yard, all, { trunk, shade }, (c, i) => pine(c, all.at(i), size[i], seed[i]));
+    },
+  },
+);
+
+type Foot = { readonly trunk: readonly f64[]; readonly shade: readonly f64[] };
+
+/** All trees of a kind in one piece: `form` puts the `i`th into the clay. */
+function grove<V>(
+  yard: Yard,
+  all: Things<V>,
+  foot: Foot,
+  form: (clay: Clay, i: i64) => void,
+): Held {
+  return new Held(yard, (held) => {
+    const clay = new Clay();
+    for (let i: i64 = 0; i < all.count; i++) {
+      const { at, rotation, scale } = all.place(i);
+      clay.about(at, rotation, scale);
+      form(clay, i);
+      if (foot.trunk[i] > 0.0) {
+        const _ = yard.trunk(at, foot.trunk[i] * scale);
+      }
+      held.shade(at, foot.shade[i] * scale);
+    }
+    held.put(clay, "seen");
+  });
+}
+
+/** Tufts here and there around its place, on whatever stands there up to `most` over it. (A turn makes no other grass.) */
+const GRASS = kind(
+  "grass",
+  { radius: 7.0, count: 40 as i64, seed: 1 as i64, most: 2.7 },
+  {
+    limits: { radius: [0.1, 60.0], count: [0.0, 5000.0], most: [0.0, 50.0] },
+    asks: ["ruin"],
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const { radius, count, seed, most } = thing.values;
+      const clay = new Clay();
+      grass(yard.stage, clay, thing.at, radius * thing.scale, count, seed, most, Layer.Grown);
+      held.put(clay, "seen");
+    }),
+  },
+);
+
+/** Four walls without a roof, open to its z where a door may hang, with a beam over that. */
+const RUIN = kind(
+  "ruin",
+  { shade: 3.4 },
+  {
+    limits: { shade: [0.0, 30.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const [stone, dark] = [paint(Hue.stone), paint(Hue.stoneDark)];
+      const { at, rotation, scale } = thing;
+      const upright: Place = { at, rotation: Quat.none, scale };
+      // Sunk into the ground, which isn't even.
+      const foot = at - vec3(0.0, 0.3, 0.0);
+      held.put(
+        formed(upright, (c) => {
+          c.stand(foot, rotation);
+          c.block(vec3(0.0, 2.66, 1.9), vec3(3.3, 0.36, 0.6), 0.08, stone);
+        }),
+        "thin",
+      );
+      held.put(
+        formed(upright, (c) => {
+          c.stand(foot, rotation);
+          const wall = (x: f64, z: f64, w: f64, d: f64, h: f64, k: f64) => {
+            c.block(vec3(x, h * 0.5, z), vec3(w, h, d), 0.07, stone.mix(dark, k));
+          };
+          wall(-1.9, 0.0, 0.42, 4.2, 2.5, 0.1);
+          wall(1.9, 0.0, 0.42, 4.2, 2.1, 0.3);
+          wall(0.0, -1.9, 4.2, 0.42, 2.8, 0.2);
+          wall(-1.35, 1.9, 1.1, 0.42, 2.5, 0.0);
+          wall(1.35, 1.9, 1.1, 0.42, 2.5, 0.25);
+        }),
+        "grown",
+      );
+      held.shade(at, thing.values.shade * scale);
+    }),
+  },
+);
+
+/** Its hinges are at its place; shut, it reaches from there along its x. */
+const DOOR = kind(
+  "door",
+  { width: 1.42, height: 1.92 },
+  {
+    limits: { width: [0.2, 6.0], height: [0.2, 6.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const { at, rotation, scale, values } = thing;
+      const [w, h] = [values.width * scale, values.height * scale];
+      held.list(yard.machines, new Door(yard.stage, yard.matter, at, rotation, w, h));
+    }),
+  },
+);
+
+/**
+ * Bars between two posts, which sink into the ground in so many `seconds` when a beacon gives them power. Low walls beside it: nobody
+ * goes round. It is always of the same size, whatever its `scale`.
+ */
+const GATE = kind(
+  "gate",
+  { shade: 2.6, seconds: 1.6 },
+  {
+    limits: { shade: [0.0, 30.0], seconds: [0.05, 60.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const [at, turn] = [thing.at, thing.rotation];
+      const [stone, dark, metal] = [paint(Hue.stone), paint(Hue.stoneDark), paint(Hue.metal)];
+      const bars = new Clay();
+      for (let i: i64 = 0; i < 5; i++) {
+        const foot = vec3(((i as f64) - 2.0) * 0.44, -1.1, 0.0);
+        bars.pillar(foot, 0.07, 0.07, 2.2, 6, metal);
+      }
+      bars.block(vec3(0.0, 0.7, 0.0), vec3(2.1, 0.14, 0.12), 0.03, metal);
+      bars.block(vec3(0.0, -0.4, 0.0), vec3(2.1, 0.14, 0.12), 0.03, metal);
+      const up = at + vec3(0.0, 1.05, 0.0);
+      held.gate = new Shuttle(yard.stage, yard.matter, {
+        geometry: bars.geometry(),
+        shape: physics.Shape.box(2.1, 2.2, 0.16),
+        from: up,
+        to: up - vec3(0.0, 2.35, 0.0),
+        travel: thing.values.seconds,
+        once: true,
+        rotation: turn,
+      });
+      const beam = new Clay();
+      beam.stand(at, turn);
+      beam.block(vec3(0.0, 3.02, 0.0), vec3(3.9, 0.3, 0.56), 0.08, stone);
+      held.put(beam, "thin");
+      const posts = new Clay();
+      posts.stand(at, turn);
+      for (const x of [-1.42, 1.42]) {
+        posts.block(vec3(x, 1.2, 0.0), vec3(0.62, 3.0, 0.62), 0.09, stone);
+        posts.block(vec3(x, 2.78, 0.0), vec3(0.8, 0.2, 0.8), 0.06, dark);
+      }
+      posts.block(vec3(-2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, dark);
+      posts.block(vec3(2.95, 0.4, 0.15), vec3(2.6, 1.9, 0.5), 0.09, dark);
+      held.put(posts, "solid");
+      held.shade(at, thing.values.shade);
+    }),
+  },
+);
+
+/**
+ * A lost light. The game counts the garden's in the order of their `number`, which also says how they bob: those of one number do it
+ * together. It has neither a turn nor another size.
+ */
+const LIGHT = kind(
+  "light",
+  { number: 0 as i64 },
+  {
+    limits: { number: [0.0, 999.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const { number } = thing.values;
+      held.list(yard.wisps, {
+        wisp: new Wisp(yard.stage, yard.kit, thing.at, number as f64),
+        number,
+      });
+    }),
+  },
+);
+
+const CRATE = kind(
+  "crate",
+  { size: 1.15, mass: 26.0 },
+  {
+    limits: { size: [0.1, 5.0], mass: [0.1, 5000.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const size = thing.values.size * thing.scale;
+      const middle = thing.at + vec3(0.0, size * 0.5 + 0.02, 0.0);
+      const { stage, matter, box } = yard;
+      held.list(
+        yard.crates,
+        new Crate(stage, matter, box, middle, size, thing.values.mass, thing.rotation),
+      );
+    }),
+  },
+);
+
+/** It wants so many lights, and then gives power to the gate it `opens`. It has neither a turn nor another size. */
+const BEACON = kind(
+  "beacon",
+  { wants: 1 as i64, opens: null as Link, shade: 1.6 },
+  {
+    limits: { wants: [1.0, 12.0], shade: [0.0, 30.0] },
+    make: (yard: Yard, thing) => new Held(yard, (held) => {
+      const { wants, opens, shade } = thing.values;
+      const beacon = new Beacon(yard.stage, yard.kit, yard.matter, { at: thing.at, wants });
+      held.shade(thing.at, shade);
+      held.list(yard.beacons, { id: thing.id, beacon, opens });
+    }),
+  },
+);
+
+/**
+ * In the order they are made. Grass asks how high it is where it grows, so what it may grow on comes before it, and what stands on the
+ * bare ground after it.
+ */
+export const KINDS: readonly Kind<Yard>[] = [
+  ISLAND,
+  MOUND,
+  ROCK,
+  RUIN,
+  TREE,
+  PINE,
+  GRASS,
+  DOOR,
+  LIGHT,
+  CRATE,
+  GATE,
+  BEACON,
+];
+
+/**
+ * The garden, to be made with each new run. Its file is `levels/garden.level.json` in the game's folder, which is where the program runs
+ * or, for the tools, below it.
+ */
+export async function readGarden(): Promise<LevelPlan<Yard>> {
+  return await readLevel<Yard>(garden(), { kinds: KINDS });
+}
+
+/** The same, but whoever changes the file sees it in the running game. */
+export async function followGarden(): Promise<FollowedPlan<Yard>> {
+  return await followPlan<Yard>(garden(), { kinds: KINDS });
+}
+
+function garden(): string {
+  return `${existsSync("levels") ? "levels" : "apps/game/levels"}/garden`;
+}

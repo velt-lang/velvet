@@ -1,11 +1,14 @@
 // scene3d (internal): `View`, a world seen by a camera.
 
-import { Bindings, Pipeline, Resource, Sampler, Texture } from "velvet-gpu";
+import { Bindings, Buffer, Pipeline, Resource, Sampler, Texture } from "velvet-gpu";
 import { Frustum, Mat4, ONE, Quat, Vec3, vec3, Vec4, ZERO } from "velvet-math";
 import { Camera } from "./camera";
+import { Choosing, Choosings } from "./choosing";
 import { within } from "./color";
 import { FOG } from "./fog";
+import { Holds } from "./kept";
 import { COLUMNS, Lamps, ROWS, Sight } from "./lamps";
+import { Glance, NO_GLANCE } from "./levels";
 import { DrawList } from "./list";
 import { Memory } from "./memory";
 import type { Glass } from "./reflection";
@@ -35,7 +38,7 @@ export type Standpoint = { readonly eye: Vec3; readonly turn: Quat; readonly fru
 type Glassed = { readonly glass: Texture; readonly bound: Bound; used: bool };
 
 /** Kept from frame to frame: when neither the world nor the camera changed, its list is still right. */
-export class View {
+export class View implements Holds {
   readonly world: World;
   readonly camera: Camera;
   readonly list: DrawList = new DrawList();
@@ -56,6 +59,10 @@ export class View {
   readonly shadows: Shadows = new Shadows();
   /** Those that it is drawn with: its own, or the eye's in a mirror. */
   #from: Shadows = this.shadows;
+  /** How fine models are looked at; `error` is the renderer's to say. */
+  glance: Glance = NO_GLANCE;
+  /** What the card chooses of them. */
+  readonly fine: Choosings = new Choosings();
   #sight: Standpoint = { eye: ZERO, turn: Quat.none, frustum: Frustum.of(Mat4.identity) };
   #drawnBound: Bound = new Bound();
   #softBound: Bound = new Bound();
@@ -63,6 +70,11 @@ export class View {
   #seen: Seen = new Seen();
   #bound: Bound = new Bound();
   #plainBound: Bound = new Bound();
+  #depthBound: Bound = new Bound();
+  /** How open all places of the picture are, and another number when that is another texture. */
+  #open: Texture | null = null;
+  #openEpoch: i64 = 0;
+  #lens: Mat4 = Mat4.identity;
   /** By what a mirror shows. */
   #glasses: Glassed[] = [];
   /** Another number when the lamps' buffer is another. */
@@ -72,6 +84,11 @@ export class View {
   constructor(world: World, camera: Camera) {
     this.world = world;
     this.camera = camera;
+  }
+
+  /** Whether its picture was drawn with shadow maps of its own: a mirror's may be with those of whoever looks into it. */
+  get hasOwnMaps(): bool {
+    return this.#from === this.shadows;
   }
 
   /** Bytes sent so far. */
@@ -84,14 +101,15 @@ export class View {
   }
 
   /**
-   * Finds out what is seen, and sends what changed. `light`: what it is drawn into first, as large or smaller. `glass`: it is
-   * what a mirror shows.
+   * Finds out what is seen, and sends what changed. `light`: what it is drawn into first, as large or smaller. `error`: how many
+   * pixels a fine model may be wrong. `glass`: it is what a mirror shows.
    */
   prepare(
     target: Texture,
     light: Texture,
     memory: Memory,
     sky: Sky | null,
+    error: f64,
     glass: Glass | null = null,
   ): void {
     const [camera, world] = [this.camera, this.world];
@@ -104,6 +122,7 @@ export class View {
     const end = endless ? this.#reach(position, forward, camera.near) : 0.0;
     const back = turn.inverse();
     const whole = camera.lens((target.width as f64) / (target.height as f64), end);
+    this.#lens = whole;
     const toClip = whole * Mat4.compose(back.rotate(-position), back, ONE);
     const d = this.#view.data;
     [d[LENS], d[LENS + 1]] = [whole.z.z as f32, whole.w.z as f32];
@@ -115,12 +134,23 @@ export class View {
         ? { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
         : { x: cut.normal.x, y: cut.normal.y, z: cut.normal.z, w: cut.offset },
     );
+    d[LENS + 3] = (glass?.overlap ?? 0.0) as f32;
     this.#sight = { eye: position, turn, frustum: Frustum.of(toClip) };
     column(d, 0, toClip.x);
     column(d, 4, toClip.y);
     column(d, 8, toClip.z);
     column(d, 12, toClip.w);
     const perspective = camera.height === null;
+    const pixels = whole.y.y * height * 0.5;
+    d[LENS + 2] = (error / Math.max(pixels, 1e-9)) as f32;
+    this.glance = {
+      frustum: this.#sight.frustum,
+      eye: position,
+      pixels,
+      perspective,
+      near: 0.01,
+      error,
+    };
     const eye = perspective ? position : -forward;
     column(d, EYE, { x: eye.x, y: eye.y, z: eye.z, w: perspective ? 1.0 : 0.0 });
     const start = -forward.dot(position);
@@ -241,13 +271,48 @@ export class View {
     this.#sky.send();
   }
 
-  /** What every surface's shader reads, for the group 0 of `p`; if it is `bent`, the bones too. */
-  bindings(p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler, bent: bool): Bindings {
-    return this.#bindings(this.#bound, p, memory, split, smoothly, bent ? memory.bones : null);
+  /** From what is in front of the camera to the last picture. */
+  get lens(): Mat4 {
+    return this.#lens;
+  }
+
+  /** What ambient occlusion found for this picture, or null: then nothing here holds on to it. */
+  opens(open: Texture | null): void {
+    if (this.#open !== open) {
+      this.#open = open;
+      this.#openEpoch += 1;
+    }
+  }
+
+  /**
+   * What every surface's shader reads, for the group 0 of `p`; if it is `bent`, the bones too; `occluded`: `isOccluded`; `mapped`: it
+   * has images.
+   */
+  bindings(
+    p: Pipeline,
+    memory: Memory,
+    split: Texture,
+    smoothly: Sampler,
+    bent: bool,
+    occluded: bool,
+    mapped: bool,
+    chosen: Choosing | null = null,
+  ): Bindings {
+    const last = bent ? memory.bones : null;
+    const bound = chosen?.bound ?? this.#bound;
+    return this.#bindings(bound, p, memory, split, smoothly, last, occluded, mapped, chosen);
   }
 
   /** The same for one that wears a flat mirror, which shows `glass`. */
-  glassy(glass: Texture, p: Pipeline, memory: Memory, split: Texture, smoothly: Sampler): Bindings {
+  glassy(
+    glass: Texture,
+    p: Pipeline,
+    memory: Memory,
+    split: Texture,
+    smoothly: Sampler,
+    occluded: bool,
+    mapped: bool,
+  ): Bindings {
     let have: Glassed | null = null;
     for (const g of this.#glasses) {
       if (g.glass === glass) {
@@ -260,7 +325,7 @@ export class View {
       this.#glasses.push(g);
     }
     g.used = true;
-    return this.#bindings(g.bound, p, memory, split, smoothly, glass);
+    return this.#bindings(g.bound, p, memory, split, smoothly, glass, occluded, mapped, null);
   }
 
   /** Lets go of what is bound with pictures that weren't in the last one: they may be gone. */
@@ -291,10 +356,14 @@ export class View {
     split: Texture,
     smoothly: Sampler,
     last: Resource | null,
+    occluded: bool,
+    mapped: bool,
+    chosen: Choosing | null,
   ): Bindings {
     const shadows = this.#from;
     // Each only grows, so no two sets of buffers have one sum.
-    const epoch = memory.epoch + this.#seen.epoch + this.#lampsEpoch + shadows.epoch;
+    const epoch =
+      memory.epoch + this.#seen.epoch + this.#lampsEpoch + shadows.epoch + this.#openEpoch;
     const have = bound.get(p, epoch);
     if (have !== null) {
       return have;
@@ -303,7 +372,7 @@ export class View {
     const all: Resource[] = [
       this.#view.buffer,
       memory.objects,
-      this.#seen.buffer,
+      chosen?.chosen ?? this.#seen.buffer,
       memory.materials,
       memory.lights,
       mirrored,
@@ -316,7 +385,55 @@ export class View {
       shadows.spotMaps,
       shadows.nearer,
     ];
-    return bound.keep(p, p.bind(0, last === null ? all : [...all, last]));
+    const open = this.#open;
+    if (occluded && open !== null) {
+      all.push(open);
+    }
+    if (last !== null) {
+      all.push(last);
+    }
+    if (mapped) {
+      all.push(memory.again);
+    }
+    return bound.keep(p, p.bind(0, all));
+  }
+
+  /** What a shader of `depthOf` reads, for the group 0 of `p`: the `View` begins with what makes a place one of the picture. */
+  deep(
+    p: Pipeline,
+    memory: Memory,
+    holes: bool,
+    bent: bool,
+    mapped: bool,
+    chosen: Choosing | null = null,
+  ): Bindings {
+    const bound = chosen?.deep ?? this.#depthBound;
+    const have = bound.get(p, memory.epoch + this.#seen.epoch);
+    if (have !== null) {
+      return have;
+    }
+    const seen = chosen?.chosen ?? this.#seen.buffer;
+    const all: Resource[] = [this.#view.buffer, memory.objects, seen];
+    if (holes) {
+      all.push(memory.materials);
+    }
+    if (bent) {
+      all.push(memory.bones);
+    }
+    if (mapped) {
+      all.push(memory.again);
+    }
+    return bound.keep(p, p.bind(0, all));
+  }
+
+  /** What says where the camera is, for `Far`. */
+  get numbers(): Buffer {
+    return this.#view.buffer;
+  }
+
+  /** The numbers of the objects seen, on the card. */
+  get seen(): Seen {
+    return this.#seen;
   }
 
   /** What `PLAIN_SHADER` reads, for the group 0 of `p`. */
@@ -380,12 +497,14 @@ export class View {
   }
 
   dispose(): void {
+    this.fine.dispose();
     this.#bound.dispose();
     for (const g of this.#glasses) {
       g.bound.dispose();
     }
     this.#glasses = [];
     this.#plainBound.dispose();
+    this.#depthBound.dispose();
     this.#drawnBound.dispose();
     this.#softBound.dispose();
     this.shadows.dispose();

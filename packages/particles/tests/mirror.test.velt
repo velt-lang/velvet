@@ -1,0 +1,155 @@
+// particles: in a flat mirror.
+
+import { describe, expect, it } from "velt/test";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import {
+  Camera,
+  Geometry,
+  Material,
+  Mirror,
+  Renderer,
+  rgb,
+  ToneMap,
+  vec3,
+  Vec3,
+  World,
+} from "velvet-scene3d";
+import { Particles, ParticlesOptions } from "../src/lib";
+import { Canvas, night } from "./canvas";
+
+const SIZE: i64 = 100;
+
+function some(more: Partial<ParticlesOptions>): Particles {
+  return new Particles({ capacity: 400, life: 60.0, bounds: 20.0, ...more });
+}
+
+/** What `mirror` shows, the right way up, some steps later: one that is just born isn't seen yet. */
+async function shown(
+  renderer: Renderer,
+  world: World,
+  camera: Camera,
+  mirror: Mirror,
+): Promise<f32[]> {
+  let t: Texture | null = null;
+  for (let i = 0; i < 3; i++) {
+    world.time += 1.0 / 60.0;
+    t = renderer.reflect(world, camera, mirror, SIZE as i32, SIZE as i32);
+  }
+  const [all, out] = [t === null ? [] as f32[] : await t.readFloatsAsync(), [] as f32[]];
+  for (let y = SIZE - 1; y >= 0; y--) {
+    out.push(...all.slice(y * SIZE * 4, (y + 1) * SIZE * 4));
+  }
+  return out;
+}
+
+/** How much light is in the rows from `from` to `to`, and how high its middle is: 0 at the top, 1 below. */
+function light(p: readonly f32[], channel: i64): { sum: f64; y: f64 } {
+  let [sum, y]: [f64, f64] = [0.0, 0.0];
+  for (let i: i64 = 0; i < SIZE * SIZE; i++) {
+    const much = p[i * 4 + channel] as f64;
+    sum += much;
+    y += (much * (((i / SIZE) as f64) + 0.5)) / (SIZE as f64);
+  }
+  return { sum, y: y / sum };
+}
+
+describe("particles in a mirror", () => {
+  it(
+    "that follow the camera are around the one who looks, not around the mirror's camera",
+    async () => {
+      using renderer = new Renderer({ linear: true, samples: 1 });
+      const camera = new Camera({
+        position: vec3(0.0, 3.0, 0.0),
+        lookAt: vec3(0.0, 1.0, -4.0),
+        toneMap: ToneMap.None,
+      });
+      const normal = vec3(0.0, 1.0, 0.0);
+      const mirror = new Mirror({ size: 1.0, position: vec3(0.0, 0.0, 0.0), normal });
+      const picture = async (follow: bool): Promise<f64[]> => {
+        const world = night();
+        const p = some({ size: 0.5, additive: true, follow });
+        p.burst(1);
+        // Two metres below the eye: a metre above the floor.
+        const at: Vec3 = vec3(0.0, -2.0, -4.0);
+        world.add({ drawn: p, position: follow ? at : at + camera.position });
+        const { sum, y } = light(await shown(renderer, world, camera, mirror), 0);
+        return [sum, y];
+      };
+      const [follows, stays] = [await picture(true), await picture(false)];
+      expect(stays[0] > 1.0).toBe(true);
+      expect(follows).toEqual(stays);
+    },
+  );
+
+  it("are the right way up in one on a wall, and upside down in a floor", async () => {
+    using renderer = new Renderer({ linear: true, samples: 1 });
+    const texture = Texture.create(1, 2, Format.Rgba8, TextureUse.Sampled);
+    // Red above and green below.
+    texture.write(0, 0, 1, 2, [255, 0, 0, 255, 0, 255, 0, 255]);
+    const world = night();
+    const p = some({ size: 2.0, image: { texture } });
+    p.burst(1);
+    world.add({ drawn: p, position: vec3(0.0, 1.5, -2.0) });
+    const camera = new Camera({
+      position: vec3(0.0, 1.5, 4.0),
+      lookAt: vec3(0.0, 0.0, -2.0),
+      fov: 1.2,
+      toneMap: ToneMap.None,
+    });
+    const wall = new Mirror({
+      size: 1.0,
+      position: vec3(0.0, 0.0, -4.0),
+      normal: vec3(0.0, 0.0, 1.0),
+    });
+    const floor = new Mirror({
+      size: 1.0,
+      position: vec3(0.0, 0.0, 0.0),
+      normal: vec3(0.0, 1.0, 0.0),
+    });
+    const [there, below] = [
+      await shown(renderer, world, camera, wall),
+      await shown(renderer, world, camera, floor),
+    ];
+    expect(light(there, 0).sum > 100.0 && light(below, 0).sum > 100.0).toBe(true);
+    expect(light(there, 0).y < light(there, 1).y).toBe(true);
+    expect(light(below, 0).y > light(below, 1).y).toBe(true);
+  });
+
+  it("leave the picture that the mirror is in as it is without", () => {
+    // Those that cover each other are in order for each of the two; all fly on once for both.
+    const pictures = (mirror: Mirror | null): u8[][] => {
+      const [canvas, world] = [new Canvas(SIZE as i32), night()];
+      for (const [i, additive] of [true, false].entries()) {
+        const p = some({
+          rate: 200.0,
+          life: 1.0,
+          speed: [0.5, 2.0],
+          spread: 1.0,
+          size: 0.5,
+          color: [rgb(0xff2000), rgb(0x0020ff)],
+          additive,
+        });
+        world.add({ drawn: p, position: vec3((i as f64) * 3.0 - 1.5, 1.0, 0.0) });
+      }
+      // It is seen, below what is compared.
+      const material = mirror === null ? new Material() : new Material({ mirror });
+      world.add({ geometry: Geometry.ground(4.0, 4.0), material });
+      const camera = new Camera({ position: vec3(0.0, 2.0, 7.0), lookAt: vec3(0.0, 2.0, 0.0) });
+      const all: u8[][] = [];
+      for (let i: i64 = 0; i < 30; i++) {
+        world.time = (i as f64) / 60.0;
+        const { pixels } = canvas.picture(world, camera);
+        if (i % 10 === 9) {
+          expect(canvas.renderer.stats.mirrors.pictures).toBe(mirror === null ? 0 : 1);
+          all.push(pixels.slice(0, SIZE * SIZE * 2));
+        }
+      }
+      return all;
+    };
+    const [without, within] = [pictures(null), pictures(new Mirror())];
+    expect(without[2].some((x, i) => i % 4 !== 3 && x > 100)).toBe(true);
+    for (const [i, p] of without.entries()) {
+      expect(p.findIndex((x, k) => x !== within[i][k])).toBe(-1);
+    }
+  });
+});

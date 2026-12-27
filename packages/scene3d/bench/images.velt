@@ -1,0 +1,157 @@
+// bench/images: 1,000 materials with three images each, on 10,000 objects of 10 shapes, 2880 by 1800 pixels, 4 samples: as
+// layers of a few textures and each by itself, on this card as it is and as one without arrays of textures (docs/epics/E8-3d.md).
+// The last of these is how every material with images was drawn before. Two more have one image for each material: 1,000 textures by
+// themselves fit in one array, 3,000 don't, so these tell what a long list costs beside a short one. From the root:
+//   scripts/limit.pl 200 velt run --release --backend cranelift packages/scene3d/bench/images.velt
+// "render" is the processor's part with the camera moving, "still" with nothing moving; medians of 200 pictures, best beside them.
+
+import {
+  adapterName,
+  Format,
+  leastGpuForTest,
+  loseGpuForTest,
+  reopenGpu,
+  Shape,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import {
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Quat,
+  Renderer,
+  rgb,
+  vec3,
+  World,
+} from "../src/lib";
+
+const MATERIALS: i64 = 1000;
+const OBJECTS: i64 = 10000;
+const SIDE: i32 = 64;
+/** `images <pictures> <width>`: fewer and smaller ones for a card made of software. */
+const PICTURES = parseInt(process.argv[2] ?? "200") as i64;
+const WIDTH = parseInt(process.argv[3] ?? "2880") as i32;
+
+/** `count` images of noise, no two alike. */
+function images(count: i64, format: i32, layered: bool): Texture[] {
+  const all: Texture[] = [];
+  let state: u32 = 1;
+  const pixels = new Array<u8>((SIDE as i64) * (SIDE as i64) * 4).fill(255);
+  let page: Texture | null = null;
+  for (let i: i64 = 0; i < count; i++) {
+    for (let k: i64 = 0; k < (pixels.length as i64); k++) {
+      state = state * 1664525 + 1013904223;
+      pixels[k] = k % 4 === 3 ? 255 : (128 + (state >> 26)) as u8;
+    }
+    const use = TextureUse.Sampled;
+    if (!layered) {
+      const t = Texture.create(SIDE, SIDE, format, use);
+      t.write(0, 0, SIDE, SIDE, pixels);
+      all.push(t);
+      continue;
+    }
+    if (i % 256 === 0) {
+      page = Texture.make({
+        width: SIDE,
+        height: SIDE,
+        format,
+        use,
+        layers: 256,
+        shape: Shape.Array,
+      });
+    }
+    const layer = page!.view({ layer: (i % 256) as i32 });
+    layer.write(0, 0, SIDE, SIDE, pixels);
+    all.push(layer);
+  }
+  return all;
+}
+
+/** `alone`: a material has its colour's image only. */
+function worldOf(layered: bool, alone: bool): World {
+  const world = new World();
+  world.add({
+    light: Light.sun({ intensity: 3.0 }),
+    rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -0.9),
+  });
+  const [colors, bumps, rough] = [
+    images(MATERIALS, Format.Rgba8Srgb, layered),
+    alone ? [] : images(MATERIALS, Format.Rgba8, layered),
+    alone ? [] : images(MATERIALS, Format.Rgba8, layered),
+  ];
+  const materials: Material[] = [];
+  for (let i: i64 = 0; i < MATERIALS; i++) {
+    const map = colors[i];
+    materials.push(
+      new Material(alone ? { map } : { map, normalMap: bumps[i], metalRoughMap: rough[i] }),
+    );
+  }
+  const shapes: Geometry[] = [];
+  for (let i: i64 = 0; i < 10; i++) {
+    shapes.push(Geometry.sphere(0.3 + (i as f64) * 0.01, 12));
+  }
+  for (let i: i64 = 0; i < OBJECTS; i++) {
+    const position = vec3((i % 100) as f64 - 49.5, 0.0, -((i / 100) as f64));
+    world.add({ geometry: shapes[i % 10], material: materials[i * 7 % MATERIALS], position });
+  }
+  return world;
+}
+
+function median(all: f64[]): string {
+  const sorted = all.toSorted((a, b) => a - b);
+  return `${sorted[(sorted.length as i64) / 2].toFixed(2)} (${sorted[0].toFixed(2)})`;
+}
+
+function measure(name: string, layered: bool, alone: bool = false): void {
+  const world = worldOf(layered, alone);
+  const camera = new Camera({ position: vec3(0.0, 25.0, 25.0), fov: degrees(60.0) });
+  camera.rotation = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -0.6);
+  const target = Texture.create(WIDTH, WIDTH * 5 / 8, Format.Bgra8, TextureUse.Target);
+  const renderer = new Renderer({ samples: 4 });
+  for (let i: i64 = 0; i < 5; i++) {
+    renderer.render(world, camera, target);
+    waitForGpu();
+  }
+  const [moving, still]: [f64[], f64[]] = [[], []];
+  timeGpu(true);
+  const card: f64[] = [];
+  for (let i: i64 = 0; i < PICTURES * 2; i++) {
+    const moves = i < PICTURES;
+    camera.position = vec3(moves ? ((i % 20) as f64) * 0.05 : 0.0, 25.0, 25.0);
+    const from = performance.now();
+    renderer.render(world, camera, target);
+    (moves ? moving : still).push(performance.now() - from);
+    if (i % 4 === 3) {
+      waitForGpu();
+      for (const t of takeGpuTimes()) {
+        if (t.name === "scene3d/world") {
+          card.push(t.ms);
+        }
+      }
+    }
+  }
+  timeGpu(false);
+  const gpu = card.length === 0 ? "not timed" : median(card);
+  console.log(
+    `${name}: ${renderer.stats.draws} draw calls; render ${median(moving)} ms, still ${median(still)} ms; card ${gpu} ms`,
+  );
+  renderer.dispose();
+  target.dispose();
+}
+
+console.log(`${adapterName()}: ${MATERIALS} materials, ${OBJECTS} objects`);
+measure("all in one array, layers", true);
+measure("too many for one array, each by itself", false);
+measure("one image each, layers: 4 pages in the array", true, true);
+measure("one image each, by itself: 1,000 pages in the array", false, true);
+leastGpuForTest(true);
+loseGpuForTest();
+reopenGpu();
+measure("without arrays, layers", true);
+measure("without arrays, each by itself (as before)", false);

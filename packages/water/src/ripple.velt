@@ -1,0 +1,169 @@
+// water (internal): a step of the ripples, and what the picture reads of them: functions for the graphics card, which run on the processor as well.
+//
+// Each cell has two numbers: how high it is, and how high it was a step before. From both and its neighbours comes how high it is next, as for
+// a skin that is pulled: what is lower than those around it rises, and goes on rising. Cells on land have `DRY`: a neighbour takes that for
+// its own height, so a ripple comes back from a shore as from a wall.
+
+import { gpu, vec2i, Vec4f, vec4f, WritableTexture2D } from "velt/gpu";
+
+/** What a step is told. */
+export struct Pull {
+  /** Cells to a side. */
+  readonly cells: i32;
+  /** The grid moved by so many cells since the last step: what was at `x + shiftX` is at `x` now. */
+  readonly shiftX: i32;
+  readonly shiftZ: i32;
+  /** How many there are in `presses`. */
+  readonly presses: i32;
+  /** How hard it is pulled: the square of the part of a cell that a ripple goes in a step. More than a half, and it could blow up. */
+  readonly pace: f32;
+  /** What is left of its speed after a step. */
+  readonly keep: f32;
+  /** Where the water ends, in cells: least x and z, and greatest. */
+  readonly ends: Vec4f;
+  /** The map of the shore: its cells to a side, or 0 without one; one of the grid's in cells of that, and where the grid's first lies in it. */
+  readonly shores: i32;
+  readonly scaleX: f32;
+  readonly scaleZ: f32;
+  readonly fromX: f32;
+  readonly fromZ: f32;
+}
+
+/** The height of a cell that has no water. No ripple is higher than `MOST`. */
+const DRY: f32 = 1000.0;
+const MOST: f32 = 0.5;
+/** So many cells along the grid's edges take away what comes to them, more and more. */
+export const EDGE: f32 = 24.0;
+/** Ripples of a cell or two lose this much more: they would be seen as squares. */
+const CALM: f32 = 0.012;
+/**
+ * And all of it sinks or rises back to its level by this part in a step, half of it in 4 seconds: in a closed pool nothing else would bring back
+ * what rain and whatever else falls in pushed down.
+ */
+const SETTLES: f32 = 0.003;
+
+/** Whether there is water in a cell. */
+function wetAt(shore: readonly f32[], p: Pull, x: i32, z: i32): bool {
+  const cx: f32 = (x as f32) + 0.5;
+  const cz: f32 = (z as f32) + 0.5;
+  if (cx < p.ends.x || cz < p.ends.y || cx > p.ends.z || cz > p.ends.w) {
+    return false;
+  }
+  if (p.shores === 0) {
+    return true;
+  }
+  const sx = Math.floor(p.fromX + cx * p.scaleX) as i32;
+  const sz = Math.floor(p.fromZ + cz * p.scaleZ) as i32;
+  if (sx < 0 || sz < 0 || sx >= p.shores || sz >= p.shores) {
+    return false;
+  }
+  return shore[sz * p.shores + sx] > 0.5;
+}
+
+/** How high a cell of the last step is: `own` on land, nothing outside the grid. */
+function highAt(from: readonly f32[], cells: i32, x: i32, z: i32, own: f32): f32 {
+  if (x < 0 || z < 0 || x >= cells || z >= cells) {
+    return 0.0;
+  }
+  const high: f32 = from[(z * cells + x) * 2];
+  return high === DRY ? own : high;
+}
+
+/**
+ * One step, from `from` into `to`. `presses`: four numbers each, where in cells, how far around, and how much the water rises in the middle of
+ * that, or sinks. `runs`: the cells.
+ */
+@gpu
+export function pull(
+  to: f32[],
+  from: readonly f32[],
+  shore: readonly f32[],
+  presses: readonly f32[],
+  p: Pull,
+  runs: u32,
+): void {
+  for (let i: u32 = 0; i < runs; i++) {
+    const n = p.cells;
+    const x = (i as i32) % n;
+    const z = (i as i32) / n;
+    if (!wetAt(shore, p, x, z)) {
+      to[i * 2] = DRY;
+      to[i * 2 + 1] = 0.0;
+      continue;
+    }
+    const ox = x + p.shiftX;
+    const oz = z + p.shiftZ;
+    const own: f32 = highAt(from, n, ox, oz, 0.0);
+    let was: f32 = own;
+    if (ox >= 0 && oz >= 0 && ox < n && oz < n) {
+      was = from[(oz * n + ox) * 2 + 1];
+    }
+    const near: f32 =
+      highAt(from, n, ox - 1, oz, own) +
+      highAt(from, n, ox + 1, oz, own) +
+      highAt(from, n, ox, oz - 1, own) +
+      highAt(from, n, ox, oz + 1, own);
+    const across: f32 =
+      highAt(from, n, ox - 1, oz - 1, own) +
+      highAt(from, n, ox + 1, oz - 1, own) +
+      highAt(from, n, ox - 1, oz + 1, own) +
+      highAt(from, n, ox + 1, oz + 1, own);
+    // (With those across it is the same in every direction, and a ring stays round.)
+    const bent: f32 = (4.0 * near + across - 20.0 * own) / 6.0;
+    let next: f32 = own + (own - was) * p.keep + (p.pace + CALM) * bent;
+    let less: f32 = own + CALM * bent;
+    for (let k: i32 = 0; k < p.presses; k++) {
+      const dx: f32 = (x as f32) + 0.5 - presses[k * 4];
+      const dz: f32 = (z as f32) + 0.5 - presses[k * 4 + 1];
+      const wide: f32 = presses[k * 4 + 2];
+      const part: f32 = 1.0 - (dx * dx + dz * dz) / (wide * wide);
+      if (part > 0.0) {
+        // (To both: it is moved, and not thrown.)
+        const by: f32 = presses[k * 4 + 3] * part * part;
+        next = next + by;
+        less = less + by;
+      }
+    }
+    const fx: f32 = x as f32;
+    const fz: f32 = z as f32;
+    const last: f32 = (n - 1) as f32;
+    const inner: f32 = Math.min(Math.min(fx, fz), Math.min(last - fx, last - fz));
+    const out: f32 = Math.max(1.0 - inner / EDGE, 0.0);
+    const left: f32 = 1.0 - SETTLES - 0.05 * out * out;
+    to[i * 2] = Math.min(Math.max(next * left, -MOST), MOST);
+    to[i * 2 + 1] = Math.min(Math.max(less * left, -MOST), MOST);
+  }
+}
+
+/**
+ * What the picture reads: how high it is, how that grows with x and with z, and how much foam there is, `t` of the way from the step before.
+ * `size`: metres of a cell.
+ */
+@gpu
+export function shown(into: WritableTexture2D, from: readonly f32[], t: f32, size: f32): void {
+  for (let y: i32 = 0; y < into.size().y; y++) {
+    for (let x: i32 = 0; x < into.size().x; x++) {
+      const n = into.size().x;
+      const own: f32 = between(from, n, x, y, 0.0, t);
+      const sx: f32 =
+        (between(from, n, x + 1, y, own, t) - between(from, n, x - 1, y, own, t)) / (2.0 * size);
+      const sz: f32 =
+        (between(from, n, x, y + 1, own, t) - between(from, n, x, y - 1, own, t)) / (2.0 * size);
+      const steep: f32 = Math.sqrt(sx * sx + sz * sz);
+      const foam: f32 = Math.min(Math.max((steep - 0.45) * 1.8, 0.0), 1.0);
+      into.store(vec2i(x, y), vec4f(own, sx, sz, foam));
+    }
+  }
+}
+
+function between(from: readonly f32[], cells: i32, x: i32, z: i32, own: f32, t: f32): f32 {
+  if (x < 0 || z < 0 || x >= cells || z >= cells) {
+    return 0.0;
+  }
+  const now: f32 = from[(z * cells + x) * 2];
+  if (now === DRY) {
+    return own;
+  }
+  const was: f32 = from[(z * cells + x) * 2 + 1];
+  return was + (now - was) * t;
+}
