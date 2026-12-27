@@ -1,0 +1,133 @@
+// code-app (internal): `Programs`, what live values start on the user's machine: the compiler, and the app that it built. Tests have some
+// of their own, in which nothing is started.
+
+import { ChildProcess, spawn as start } from "velt/process/child";
+import { Bench } from "velvet-workbench";
+import { PORT, SECRET } from "velvet-tune/live/messages";
+import { isFile } from "../servers/paths";
+import { veltOf } from "../servers/world";
+import { Copies, copiedThere } from "./copied";
+import { builtProgram, Place } from "./place";
+
+/** Something that runs. */
+export type Job = {
+  /** When it is over: why it went wrong; "": it didn't. */
+  readonly done: Promise<string>;
+  readonly end: () => void;
+};
+
+export type Programs = {
+  readonly copy: (place: Place) => Promise<Copies>;
+  readonly build: (place: Place) => Job;
+  readonly start: (place: Place, port: i64, secret: string) => Job;
+};
+
+/** So many letters of what a program said are kept: its last ones. */
+const KEPT = 4000;
+
+class Said {
+  text: string = "";
+
+  async hear(read: () => Promise<string>): Promise<void> {
+    try {
+      for (let text = await read(); text !== ""; text = await read()) {
+        this.text = `${this.text}${text}`.slice(-KEPT);
+      }
+    } catch (_) {
+      // (A broken pipe has ended.)
+    }
+  }
+}
+
+/** A program that was started here, until it is over. (It is ended by its handle, never by a number.) */
+class Started {
+  readonly #child: ChildProcess;
+  readonly #said: Said = new Said();
+  #isOver: bool = false;
+
+  constructor(program: string, args: string[], cwd: string, env: Map<string, string>) {
+    this.#child = start(program, args, {
+      cwd,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  }
+
+  async done(): Promise<string> {
+    const child = this.#child;
+    const said = this.#said;
+    const heard = Promise.all([
+      said.hear(() => child.readStdout()),
+      said.hear(() => child.readStderr()),
+    ]);
+    const code = await child.wait();
+    this.#isOver = true;
+    // (What it started itself may hold its pipes for longer.)
+    await Promise.race([heard, sleep(500)]);
+    child.close();
+    return code === 0 ? "" : said.text === "" ? `it ended with ${code}` : said.text;
+  }
+
+  end(): void {
+    if (!this.#isOver) {
+      this.#child.kill();
+    }
+  }
+}
+
+function job(program: string, args: string[], cwd: string, env: Map<string, string>): Job {
+  try {
+    const started = new Started(program, args, cwd, env);
+    return { done: started.done(), end: () => started.end() };
+  } catch (e) {
+    return failed(`${program} can't be started: ${e}`);
+  }
+}
+
+function failed(why: string): Job {
+  return { done: Promise.resolve(why), end: () => {} };
+}
+
+/** Where a checkout has the library that draws: an app that is started from a desktop isn't told by its environment. */
+const LIBRARIES = ["libwgpu_native.dylib", "libwgpu_native.so", "wgpu_native.dll"];
+const LIBRARY = "VELVET_WGPU_LIB";
+
+function libraryOf({ root }: Place): string {
+  return LIBRARIES.map((l) => `${root}/third_party/bin/${l}`).find((l) => isFile(l)) ?? "";
+}
+
+/** The user's own compiler, and what it builds. */
+export function programsOf(bench: Bench): Programs {
+  return {
+    copy: ({ copy, sources }) => copiedThere(sources, copy),
+    build: (place) => {
+      const velt = veltOf(bench, place.root);
+      if (typeof velt === "string") {
+        return failed(velt);
+      }
+      const args = [
+        "build",
+        "--release",
+        "--backend",
+        "cranelift",
+        place.main,
+        "-o",
+        place.program,
+      ];
+      return job(velt.program, args, place.folder, velt.env);
+    },
+    start: (place, port, secret) => {
+      const env = new Map<string, string>([
+        [PORT, `${port}`],
+        [SECRET, secret],
+      ]);
+      const library = libraryOf(place);
+      if ((process.env.VELVET_WGPU_LIB ?? "") === "" && library !== "") {
+        env.set(LIBRARY, library);
+      }
+      return job(builtProgram(place), [], place.folder, env);
+    },
+  };
+}
