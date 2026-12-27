@@ -1,0 +1,200 @@
+// valley (internal): what grows low: ferns, in patches where the ground is damp or lies in the shade of the wood. Only those about the eye are
+// drawn: farther off one is a few pixels wide, and the ground has their colour instead (`Under.ferns`, earth.velt).
+
+import { FernKind, fernMaterial } from "velvet-plants";
+import { sow } from "velvet-levels";
+import { Geometry, Material, Object3D, Quat, rgb, vec3, Vec3, World } from "velvet-scene3d";
+import { vec3f, vec3i } from "velt/gpu";
+import { layers } from "velvet-materials";
+import { Land } from "./land";
+import { REACH, toPool, toStream, toWay } from "./shape";
+
+const FORMS: i64 = 4;
+const KINDS: i64 = 3;
+const UP: Vec3 = vec3(0.0, 1.0, 0.0);
+
+/** So far from the eye the last ferns end, in metres: beyond that the ground has their colour (earth.velt). */
+export const FERNS_END: f32 = 110.0;
+/**
+ * The first end so much nearer: each has an end of its own, before which it grows over some metres, so that none comes at once and no edge
+ * goes with whoever walks.
+ */
+const [END, THINS, GROWS]: [f64, f64, f64] = [FERNS_END as f64, 35.0, 10.0];
+/** From so many metres on a fern has a simpler form, and the simplest: each at a distance of its own, up to a fifth nearer. */
+const [MIDDLE, SIMPLE]: [f64, f64] = [28.0, 60.0];
+const DETAILS: i64 = 3;
+/** Metres the eye goes before anybody looks which ferns there are; and then a part of them is looked at in each picture, one of so many. */
+const STEP: f64 = 0.5;
+const TURNS: i64 = 10;
+/** Whoever is so many metres farther jumped: then all of them are looked at once. */
+const JUMP: f64 = 6.0;
+
+/** A fern: which kind and form, where, how it stands, and how large. */
+export type FernPlace = {
+  readonly form: i64;
+  readonly at: Vec3;
+  readonly rotation: Quat;
+  readonly size: f64;
+};
+
+/** Where they grow. */
+export function fernsOf(land: Land): FernPlace[] {
+  const all: FernPlace[] = [];
+  const edge = REACH - 6.0;
+  const area: [f64, f64][] = [
+    [-edge, -edge],
+    [edge, -edge],
+    [edge, edge],
+    [-edge, edge],
+  ];
+  const sown = sow(
+    { area, of: { fern: 1.0 }, each: 1.5, apart: 0.6, slope: 38.0, size: [0.55, 1.35], seed: 21 },
+    (x, z, _from) => land.at(x, z),
+  );
+  for (let i: i64 = 0; i < sown.count; i++) {
+    const [x, y, z] = [sown.x[i], sown.y[i], sown.z[i]];
+    const patch =
+      layers(vec3f((x / 17.0) as f32, (z / 17.0) as f32, 0.5), 3, 0.0, 77, vec3i(0, 0, 0)).w as f64;
+    // Groups of a few metres in it, with gaps between them.
+    const group =
+      layers(vec3f((x / 5.5) as f32, (z / 5.5) as f32, 9.5), 2, 0.0, 78, vec3i(0, 0, 0)).w as f64;
+    const [water, shore, way] = [toStream(x, z), toPool(x, z), toWay(x, z)];
+    const damp = water < 26.0 || shore < 22.0;
+    if (
+      patch > (damp ? -0.14 : -0.02) && group > -0.02 && way > 2.3 && water > 2.6 && shore > 2.0
+    ) {
+      // Each patch has mostly one kind.
+      const lot = patch * 9.0 + sown.turns[i] * 0.22;
+      const lots = Math.max(Math.floor(lot), 0.0) as i64;
+      const which = lots % KINDS;
+      // The smaller ones stand at a group's edge. And none stands quite upright.
+      const size = sown.sizes[i] * Math.min(0.55 + (group + 0.02) * 3.5, 1.15);
+      const [turn, lean] = [sown.turns[i], 0.10 + 0.22 * sown.sizes[i] / 1.35];
+      const aside = vec3(Math.sin(turn * 7.0), 0.0, Math.cos(turn * 7.0));
+      // It stands halfway between upright and square to a slope, and as deep as its foot is wide there.
+      const slope = land.up(x, z);
+      const up = (slope + UP).normalized();
+      const deep = 0.10 * size * Math.sqrt(1.0 - slope.y * slope.y);
+      all.push({
+        form: which * FORMS + sown.seeds[i] % FORMS,
+        at: vec3(x, y - 0.05 * size - deep, z),
+        rotation:
+          Quat.between(UP, up) *
+          Quat.fromAxisAngle(aside, lean) *
+          Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn),
+        size,
+      });
+    }
+  }
+  return all;
+}
+
+export class Ferns {
+  readonly #world: World;
+  readonly #places: readonly FernPlace[];
+  /** What is in the world of them, hidden or not. */
+  readonly objects: Object3D[] = [];
+  /** How much of its size each has now: 0 is hidden. */
+  readonly #much: f32[] = [];
+  /** By kind and form, and from near to far; and which of the three each has. */
+  readonly #forms: Geometry[] = [];
+  readonly #detail: i32[] = [];
+  /** Where the eye was when a round of them began, and which part is next in it: 0 when none goes on. */
+  #eye: Vec3 = vec3(Infinity, 0.0, 0.0);
+  #turn: i64 = 0;
+
+  constructor(world: World, places: readonly FernPlace[]) {
+    this.#world = world;
+    this.#places = places;
+    // Tall ones that bend over, small dense ones, and some that turn brown already.
+    const kinds = [
+      new FernKind({ size: 0.95, fronds: 9, bend: 1.15, color: rgb(0xa8a060) }),
+      new FernKind({ size: 0.42, fronds: 14, bend: 0.8, color: rgb(0x98a058) }),
+      new FernKind({ size: 0.70, fronds: 8, bend: 1.35, color: rgb(0xd09a50) }),
+    ];
+    const wind = vec3(2.2, 0.0, 1.0);
+    const materials: Material[] = [];
+    for (const kind of kinds) {
+      materials.push(fernMaterial(kind, { wind }));
+      for (let i: i64 = 0; i < FORMS; i++) {
+        for (let detail: i64 = 0; detail < DETAILS; detail++) {
+          this.#forms.push(new Geometry(kind.grow(i + 1, detail)));
+        }
+      }
+    }
+    for (const { form, at, rotation } of places) {
+      this.objects.push(
+        world.add({
+          geometry: this.#forms[form * DETAILS + DETAILS - 1],
+          material: materials[form / FORMS],
+          position: at,
+          rotation,
+          visible: false,
+          castsShadow: false,
+        }),
+      );
+      this.#much.push(0.0);
+      this.#detail.push((DETAILS - 1) as i32);
+    }
+  }
+
+  /** How many are drawn. */
+  get shown(): i64 {
+    return this.#much.filter((m) => m > 0.0).length as i64;
+  }
+
+  /** Before each picture: who is about `eye` is there. */
+  look(eye: Vec3): void {
+    const gone = this.#eye.distanceTo(eye);
+    if (gone >= JUMP) {
+      this.#eye = eye;
+      this.#turn = 0;
+      this.#fit(eye, 0, 1);
+    } else if (this.#turn > 0 || gone >= STEP) {
+      this.#eye = this.#turn === 0 ? eye : this.#eye;
+      this.#fit(eye, this.#turn, TURNS);
+      this.#turn = (this.#turn + 1) % TURNS;
+    }
+  }
+
+  /** Looks at each `every`th from `first` on. */
+  #fit(eye: Vec3, first: i64, every: i64): void {
+    const [places, much] = [this.#places, this.#much];
+    for (let i = first; i < (places.length as i64); i += every) {
+      const { at, size, form } = places[i];
+      const [x, y, z] = [at.x - eye.x, at.y - eye.y, at.z - eye.z];
+      const far = x * x + y * y + z * z;
+      if (far >= END * END && much[i] === 0.0) {
+        continue;
+      }
+      const metres = Math.sqrt(far);
+      const detail = detailOf(i, metres);
+      if (detail !== (this.#detail[i] as i64)) {
+        this.#detail[i] = detail as i32;
+        this.#world.setGeometry(this.objects[i], this.#forms[form * DETAILS + detail]);
+      }
+      const to = muchOf(i, metres) as f32;
+      if (to !== much[i]) {
+        const o = this.objects[i];
+        this.#world.setVisible(o, to > 0.0);
+        if (to > 0.0) {
+          const now = size * (to as f64);
+          this.#world.setScale(o, vec3(now, now, now));
+        }
+        much[i] = to;
+      }
+    }
+  }
+}
+
+/** How much of its size the `i`th fern has `far` metres away, 0 to 1. */
+export function muchOf(i: i64, far: f64): f64 {
+  const end = END - THINS * ((i as f64) * 0.618034 % 1.0);
+  return Math.min(Math.max((end - far) / GROWS, 0.0), 1.0);
+}
+
+/** Which form the `i`th fern has `far` metres away: 0 is that with all it has. */
+export function detailOf(i: i64, far: f64): i64 {
+  const own = far * (1.0 + 0.2 * ((i as f64) * 0.754878 % 1.0));
+  return own < MIDDLE ? 0 : own < SIMPLE ? 1 : 2;
+}
