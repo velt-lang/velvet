@@ -1,0 +1,214 @@
+// tune: the way from the editor to a running app: who is let in, what goes over, and what happens when one of them is slow or gone.
+
+import { connect, TcpStream } from "velt/net";
+import { lookup } from "velt/net/dns";
+import { hostname } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { joinEditor, Laid } from "../../src/live/app-end";
+import { Over } from "../../src/live/differences";
+import { EditorEnd } from "../../src/live/editor-end";
+import { Lines } from "../../src/live/lines";
+import { meetEditor } from "../../src/live/meeting";
+import { Asked, Told } from "../../src/live/messages";
+import { Overs } from "../../src/overs";
+
+const LIMIT: f64 = 10000.0;
+
+async function until(what: string, so: () => bool): Promise<void> {
+  const end = performance.now() + LIMIT;
+  while (!so()) {
+    if (performance.now() > end) {
+      throw new Error(`it never came: ${what}`);
+    }
+    await sleep(1);
+  }
+}
+
+function gap(text: string): Over {
+  return { place: "a.velt#Page:0", name: "style.gap", kind: "number", text, built: "1.0" };
+}
+
+const PADDING: Over = { ...gap("3.0"), name: "style.padding" };
+
+/** An editor, and what it heard. */
+class Editor {
+  readonly there: bool[] = [];
+  readonly took: i64[] = [];
+  end: EditorEnd | null = null;
+
+  static async open(): Promise<Editor> {
+    const made = new Editor();
+    made.end = await EditorEnd.open({
+      there: (isThere) => {
+        made.there.push(isThere);
+      },
+      took: (turn) => {
+        made.took.push(turn);
+      },
+    });
+    return made;
+  }
+
+  /** An app that knows the secret, and says only what the test has it say. */
+  async silent(): Promise<{ stream: TcpStream; lines: Lines }> {
+    const stream = await connect(`127.0.0.1:${this.end!.port}`);
+    const lines = new Lines(stream);
+    await meetEditor(stream, lines, this.end!.secret);
+    await until("the app is there", () => this.end!.isThere);
+    return { stream, lines };
+  }
+}
+
+async function toldTo(lines: Lines): Promise<Told> {
+  return JSON.parse<Told>((await lines.next(100000)) ?? "");
+}
+
+async function reaches(address: string, told: () => void): Promise<void> {
+  try {
+    const stream = await connect(address);
+    told();
+    stream.close();
+  } catch (_) {
+    // (So it should be.)
+  }
+}
+
+describe("a running app", () => {
+  it("has the editor's values over its own, all that it says and no more", async () => {
+    const editor = await Editor.open();
+    const end = editor.end!;
+    const on = new Overs();
+    let woken: i64 = 0;
+    // (Before anybody is there: whoever comes gets it.)
+    let turn = end.tell([gap("2.0"), PADDING]);
+    const joined = joinEditor(
+      end.port,
+      end.secret,
+      () => {
+        woken += 1;
+      },
+      new Laid(on),
+    );
+    await until("both", () => on.size === 2 && editor.took.length === 1);
+    expect(editor.there).toEqual([true]);
+    turn = end.tell([gap("4.0")]);
+    await until("one is taken away", () => editor.took.at(-1) === turn);
+    expect(on.size).toBe(1);
+    expect(woken).toBe(2);
+    // The editor is gone, and nothing of it stays.
+    end.end();
+    try {
+      await joined;
+    } catch (_) {
+      // (A connection that is broken off may say so.)
+    }
+    expect(on.size).toBe(0);
+  });
+
+  it("that is slow gets the newest, and the editor waits for nothing", async () => {
+    const editor = await Editor.open();
+    const end = editor.end!;
+    const { lines, stream } = await editor.silent();
+    const first = await toldTo(lines);
+    let last: i64 = 0;
+    for (let i: i64 = 0; i < 300; i++) {
+      last = end.tell([gap(`${i}.0`)]);
+    }
+    await stream.write(`${JSON.stringify({ took: first.turn })}\n`);
+    const next = await toldTo(lines);
+    expect(next.turn).toBe(last);
+    expect(next.overs.map((o) => o.text)).toEqual(["299.0"]);
+    end.end();
+    stream.close();
+  });
+
+  it("that ends is missed, and one that is started anew is told all", async () => {
+    const editor = await Editor.open();
+    const end = editor.end!;
+    const _ = end.tell([gap("2.0")]);
+    const { stream } = await editor.silent();
+    stream.close();
+    await until("it is missed", () => editor.there.at(-1) === false);
+    const again = await editor.silent();
+    expect((await toldTo(again.lines)).overs.length).toBe(1);
+    expect(editor.there).toEqual([true, false, true]);
+    end.end();
+    again.stream.close();
+  });
+});
+
+describe("the editor's end", () => {
+  it("lets nobody in who doesn't know the secret, and says nothing to them", async () => {
+    const editor = await Editor.open();
+    const end = editor.end!;
+    const _ = end.tell([gap("2.0")]);
+    const on = new Overs();
+    let why = "";
+    try {
+      await joinEditor(end.port, "another", () => {}, new Laid(on));
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    expect(why === "").toBe(false);
+    expect([on.size, editor.there.length]).toEqual([0, 0]);
+    // One who only listens hears a number, and never the secret.
+    const stream = await connect(`127.0.0.1:${end.port}`);
+    const lines = new Lines(stream);
+    const said = (await lines.next(1000)) ?? "";
+    expect(JSON.parse<Asked>(said).number.length).toBe(64);
+    expect(said.includes(end.secret) || why.includes(end.secret)).toBe(false);
+    await stream.write(`${JSON.stringify({ version: 1, number: "1", proof: "1" })}\n`);
+    expect(await lines.next(1000)).toBe(null);
+    stream.close();
+    end.end();
+  });
+
+  it("ends with one who speaks another version, or without an end", async () => {
+    const editor = await Editor.open();
+    const end = editor.end!;
+    for (const line of [
+      `{"version":2,"number":"1","proof":"1"}\n`,
+      "x".repeat(5000),
+      "no message\n",
+    ]) {
+      const stream = await connect(`127.0.0.1:${end.port}`);
+      const lines = new Lines(stream);
+      const _ = await lines.next(1000);
+      await stream.write(line);
+      let more: string | null = null;
+      try {
+        more = await lines.next(1000);
+      } catch (_) {
+        // (Broken off, with letters that nobody read.)
+      }
+      expect(more).toBe(null);
+      stream.close();
+    }
+    expect(editor.there.length).toBe(0);
+    end.end();
+  });
+
+  it("can't be reached by another machine", async () => {
+    const editor = await Editor.open();
+    // The machine's own address by its name, as others have it, and one that is its own too where all of 127 is.
+    const own = ["127.0.0.2"];
+    try {
+      own.push(...(await lookup(hostname())).filter((a) => a !== "127.0.0.1" && !a.includes(":")));
+    } catch (_) {
+      // (Its name is known to nobody.)
+    }
+    let reached: i64 = 0;
+    for (const address of own) {
+      const _ = reaches(`${address}:${editor.end!.port}`, () => {
+        reached += 1;
+      });
+    }
+    // (Where nobody answers it takes minutes to be told so; one that is let in is so at once, as this one.)
+    const near = await connect(`127.0.0.1:${editor.end!.port}`);
+    const _ = await new Lines(near).next(1000);
+    near.close();
+    await sleep(200);
+    expect(reached).toBe(0);
+    editor.end!.end();
+  });
+});

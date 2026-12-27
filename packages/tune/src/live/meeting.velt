@@ -1,0 +1,99 @@
+// tune (internal): how the editor and an app prove to each other that they know the same secret, before anything else is read. The secret
+// itself is never sent, and no error has it.
+
+import { hmacSha256, randomBytes, timingSafeEqual } from "velt/crypto";
+import { hexEncode, utf8Encode } from "velt/encoding";
+import { TcpStream } from "velt/net";
+import { Lines, Refused } from "./lines";
+import { Answered, Asked, Proved, VERSION } from "./messages";
+
+/** Before the other end is known nobody reads a longer line, or waits longer (ms). */
+const MOST: i64 = 1000;
+const PATIENCE: i64 = 5000;
+
+/** A secret, or a number that is used once. */
+export function newSecret(): string {
+  return hexEncode(randomBytes(32));
+}
+
+/** `who`: so that neither can send back what the other said. */
+function proofOf(secret: string, who: "app" | "editor", asked: string, answered: string): string {
+  return hexEncode(hmacSha256(utf8Encode(secret), utf8Encode(`${who} ${asked} ${answered}`)));
+}
+
+function isSame(a: string, b: string): bool {
+  return timingSafeEqual(utf8Encode(a), utf8Encode(b));
+}
+
+async function lineOf(lines: Lines): Promise<string> {
+  const line = await lines.next(MOST);
+  if (line === null) {
+    throw new Refused("it ended before it was known");
+  }
+  return line;
+}
+
+function read<T>(line: string): T {
+  try {
+    return JSON.parse<T>(line);
+  } catch (_) {
+    throw new Refused("no message of ours");
+  }
+}
+
+function sameVersion(version: i64): void {
+  if (version !== VERSION) {
+    throw new Refused(`the other end speaks version ${version}, this one ${VERSION}`);
+  }
+}
+
+/** Ends the connection if nobody was known in time: a wait for a line ends with it. */
+async function inTime(stream: TcpStream, isKnown: () => bool): Promise<void> {
+  await sleep(PATIENCE);
+  if (!isKnown()) {
+    stream.abort();
+  }
+}
+
+/** The editor's side. Throws `Refused`, or what the connection throws. */
+export async function meetApp(stream: TcpStream, lines: Lines, secret: string): Promise<void> {
+  let known = false;
+  const _ = inTime(stream, () => known);
+  try {
+    const number = newSecret();
+    const asked: Asked = { version: VERSION, number };
+    await stream.write(`${JSON.stringify(asked)}\n`);
+    const got = read<Answered>(await lineOf(lines));
+    sameVersion(got.version);
+    if (!isSame(got.proof, proofOf(secret, "app", number, got.number))) {
+      throw new Refused("it doesn't know the secret");
+    }
+    const proved: Proved = { proof: proofOf(secret, "editor", number, got.number) };
+    await stream.write(`${JSON.stringify(proved)}\n`);
+  } finally {
+    known = true;
+  }
+}
+
+/** The app's side. */
+export async function meetEditor(stream: TcpStream, lines: Lines, secret: string): Promise<void> {
+  let known = false;
+  const _ = inTime(stream, () => known);
+  try {
+    const asked = read<Asked>(await lineOf(lines));
+    sameVersion(asked.version);
+    const number = newSecret();
+    const answered: Answered = {
+      version: VERSION,
+      number,
+      proof: proofOf(secret, "app", asked.number, number),
+    };
+    await stream.write(`${JSON.stringify(answered)}\n`);
+    const got = read<Proved>(await lineOf(lines));
+    if (!isSame(got.proof, proofOf(secret, "editor", asked.number, number))) {
+      throw new Refused("it doesn't know the secret");
+    }
+  } finally {
+    known = true;
+  }
+}
