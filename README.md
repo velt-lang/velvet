@@ -31,3 +31,5 @@
 - `valley.png`: the way after 150 m; `valley-ground.png`: a part of its ground, twice as large.
 
 `valley/trees/`: trees with fewer twigs from nearer on (branch `game/near-trees`: near 14, middle 45), the old picture at the left and the new one at the right, seven views.
+
+`shadows/plain/`: leaves, ferns, far trees and mirrors with a plain shadow edge (branch `scene3d/plain-shadows`), the old picture at the left and the new one at the right, five views.
