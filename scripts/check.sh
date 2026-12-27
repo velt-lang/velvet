@@ -9,9 +9,10 @@ bad=0
 step() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; bad=1; fi; }
 format() { velt fmt packages apps --check; }
 # Apple's headers and frameworks belong in native/mac folders and package manifests only.
-# (Grammars of editors, which a script makes, name their own parts so: "#import-declaration".)
+# (The grammars of the editor's languages, which a script makes, name their own parts so: "#import-declaration".)
 apple() { ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
-  --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=grammars --exclude-dir=target; }
+  --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target \
+  | grep -v '^packages/code-languages/src/grammars/'; }
 # So do Windows' in native/win folders.
 windows() { ! grep -rniE '#include +<(windows|windowsx|winuser|dwrite|d3d1[12]|dxgi[0-9_]*|dwmapi|imm|mmdeviceapi|wincodec|xinput)\.h>' \
   packages apps --include='*.velt' --include='*.c' --include='*.h' --exclude-dir=win --exclude-dir=target; }
