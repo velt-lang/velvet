@@ -1,0 +1,147 @@
+// valley (internal): `Ears`, what one hears of the valley: the wind in the crowns, the stream from where it runs, the pool's edge, and
+// one's own steps by what they fall on.
+
+import { Vec3, vec3 } from "velvet-math";
+import { Group, Mixer, Place, Sound, Voice } from "velvet-sound";
+import { onStream, POOL, toPool, toStream, toWay } from "./shape";
+import { brookSound, shoreSound, stepSound, Tread, TREADS, windSound } from "./timbre";
+import { Under } from "./under";
+import { Walk } from "./walk";
+
+/** Metres from one step to the next, on foot and running. */
+const STRIDE: f64 = 0.74;
+const LONG_STRIDE: f64 = 1.25;
+/** So many places along the stream are looked at for the nearest. */
+const PLACES: i64 = 160;
+/** Different steps on each ground. */
+const ODD: i64 = 5;
+
+export class Ears {
+  readonly #mixer: Mixer;
+  readonly #all: Group;
+  readonly #under: Under;
+  readonly #steps: Map<Tread, Sound[]> = new Map<Tread, Sound[]>();
+  /** The stream is long: it is heard from its nearest place, and from one farther up and one farther down. */
+  readonly #stream: Voice[] = [];
+  readonly #line: Vec3[] = [];
+  readonly #shore: Voice;
+  readonly #wind: Voice;
+  /** Metres since the last step, how many there were, and what the last fell on. */
+  #since: f64 = 0.0;
+  steps: i64 = 0;
+  on: Tread = "needles";
+  #was: Vec3 | null = null;
+
+  constructor(mixer: Mixer, under: Under, height: (x: f64, z: f64) => f64) {
+    this.#mixer = mixer;
+    this.#under = under;
+    this.#all = mixer.group("valley");
+    this.#all.volume = 1.7;
+    for (const tread of TREADS) {
+      const all: Sound[] = [];
+      for (let k: i64 = 0; k < ODD; k++) {
+        all.push(stepSound(tread, k));
+      }
+      this.#steps.set(tread, all);
+    }
+    for (let k: i64 = 0; k <= PLACES; k++) {
+      const [x, z] = onStream((k as f64) / (PLACES as f64));
+      this.#line.push(vec3(x, height(x, z), z));
+    }
+    const group = this.#all;
+    const brook = brookSound();
+    for (const [k, volume] of [0.9, 0.5, 0.5].entries()) {
+      const [place, pitch] = [placed(this.#line[0]), 1.0 - 0.07 * (k as f64)];
+      // (Each begins elsewhere in it, or they would be one.)
+      const from = (k as f64) * 2.3;
+      this.#stream.push(
+        mixer.play(brook, { loop: true, volume, pitch, from, place, near: 3.0, far: 75.0, group }),
+      );
+    }
+    const place = { x: POOL.x, y: 0.0, z: POOL.z };
+    this.#shore = mixer.play(shoreSound(), {
+      loop: true,
+      volume: 0.35,
+      place,
+      near: 3.0,
+      far: 45.0,
+      group,
+    });
+    this.#wind = mixer.play(windSound(), { loop: true, volume: 0.0, group });
+  }
+
+  /** While nobody plays the valley is silent. */
+  set resting(on: bool) {
+    this.#all.paused = on;
+  }
+
+  /** What one treads on at a place. */
+  treads(x: f64, z: f64): Tread {
+    if (toStream(x, z) < 2.4 || toPool(x, z) < 0.6) {
+      return "wet";
+    }
+    return toWay(x, z) < 1.1 ? "way" : this.#under.at(x, z) > 0.4 ? "needles" : "grass";
+  }
+
+  /** After each step of the game. */
+  hear(walk: Walk): void {
+    const [now, was] = [walk.body.position, this.#was ?? walk.body.position];
+    this.#was = now;
+    if (!walk.body.onGround) {
+      return;
+    }
+    const gone = Math.hypot(now.x - was.x, now.z - was.z);
+    this.#since += gone;
+    // (Quicker than a walk: 4 cm in a sixtieth of a second are 2.4 m/s.)
+    const stride = gone > 0.04 ? LONG_STRIDE : STRIDE;
+    if (this.#since < stride) {
+      return;
+    }
+    this.#since = 0.0;
+    this.steps += 1;
+    this.on = this.treads(now.x, now.z);
+    const sound = this.#steps.get(this.on)![(this.steps * 3 + this.steps / 7) % ODD];
+    const run = stride === LONG_STRIDE;
+    // Left and right by turns.
+    this.#mixer.play(sound, {
+      volume: run ? 0.34 : 0.2,
+      pitch: 0.94 + 0.03 * ((this.steps * 5 % 4) as f64),
+      pan: this.steps % 2 === 0 ? -0.12 : 0.12,
+      group: this.#all,
+    });
+  }
+
+  /** Once a picture, from where one looks. */
+  draw(eye: Vec3, ahead: Vec3): void {
+    this.#mixer.listen(placed(eye), placed(ahead));
+    let [nearest, least]: [i64, f64] = [0, Infinity];
+    for (const [k, p] of this.#line.entries()) {
+      const far = (p.x - eye.x) ** 2.0 + (p.z - eye.z) ** 2.0;
+      if (far < least) {
+        [nearest, least] = [k as i64, far];
+      }
+    }
+    for (const [i, k] of [nearest, nearest - 8, nearest + 8].entries()) {
+      const p = this.#line[(k < 0 ? 0 : k > PLACES ? PLACES : k) as usize];
+      this.#stream[i].moveTo(p.x, p.y, p.z);
+    }
+    // The pool's edge towards the one who listens.
+    const out = vec3(eye.x - POOL.x, 0.0, eye.z - POOL.z);
+    const [far, shore] = [Math.max(out.length(), 1.0), toPool(eye.x, eye.z)];
+    const edge = out * (Math.max(far - Math.max(shore, 0.0), 0.0) / far);
+    this.#shore.moveTo(POOL.x + edge.x, 0.0, POOL.z + edge.z);
+    // Higher up and among trees it blows more; at the water it is still.
+    const wood = this.#under.at(eye.x, eye.z) as f64;
+    this.#wind.fadeTo(0.10 + Math.min(Math.max(eye.y, 0.0) * 0.006, 0.18) + 0.05 * wood, 0.4);
+  }
+
+  dispose(): void {
+    for (const v of [...this.#stream, this.#shore, this.#wind]) {
+      v.stop(0.2);
+    }
+  }
+}
+
+function placed(v: Vec3): Place {
+  return { x: v.x, y: v.y, z: v.z };
+}

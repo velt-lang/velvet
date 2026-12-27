@@ -1,0 +1,107 @@
+// valley (bench): the walk without a window: how long its pictures take this program and the card, best, median and worst in ms. From the
+// root:
+//   scripts/limit.pl 1200 velt run --release --backend cranelift apps/valley/bench/walk.velt [pictures, 600] [width, 2560] [height, 1440]
+// The pilot walks the whole way, and a picture is drawn at each of so many places of it, evenly spread.
+//
+// - "step": physics and the walk, for one sixtieth of a second; "render": what this program does for a picture; "card": all passes of it,
+//   by the card's own clock, if it has one; "whole": from its beginning until the card is done, which is waited for;
+// - "late": how many of these took longer than 16.7 ms;
+// - "by pass": the card's median for each kind of pass, the dearest first.
+
+import {
+  adapterName,
+  Format,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Renderer } from "velvet-scene3d";
+import { eyeOf } from "../src/eye";
+import { Scene } from "../src/scene";
+import { wayLong } from "../src/shape";
+import { Walk } from "../src/walk";
+
+/** A picture that takes longer misses its turn at 60 a second. */
+const LATE = 1000.0 / 60.0;
+const STEP = 1.0 / 60.0;
+
+function middleOf(times: readonly f64[]): f64 {
+  return times.toSorted((a, b) => a - b)[Math.floor(times.length / 2.0)];
+}
+
+/** Best, median, worst. */
+function figures(times: readonly f64[]): string {
+  const t = times.toSorted((a, b) => a - b);
+  return `${t[0].toFixed(2)} ${middleOf(times).toFixed(2)} ${t[t.length - 1].toFixed(2)} ms`;
+}
+
+async function main() {
+  const [pictures, width, height] = [
+    parseInt(process.argv[2] ?? "600") as i64,
+    parseInt(process.argv[3] ?? "2560") as i32,
+    parseInt(process.argv[4] ?? "1440") as i32,
+  ];
+  const begun = performance.now();
+  const scene = new Scene();
+  const walk = new Walk(scene.land, scene.stones, scene.wood);
+  await scene.rocks();
+  const camera = eyeOf(walk.seen);
+  const renderer = new Renderer();
+  await scene.ready(camera.position);
+  await renderer.prepare(scene.world, camera);
+  console.log(`${adapterName()} | loaded in ${(performance.now() - begun).toFixed(0)} ms`);
+  const target = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+  const [steps, render, card, whole]: [f64[], f64[], f64[], f64[]] = [[], [], [], []];
+  const passes = new Map<string, f64[]>();
+  let [draws, triangles]: [i64, i64] = [0, 0];
+  // The first one makes and sends what all have in common.
+  scene.draw(camera.position, STEP);
+  renderer.render(scene.world, camera, target);
+  waitForGpu();
+  const timed = timeGpu(true);
+  const _ = takeGpuTimes();
+  for (let i: i64 = 0; i < pictures; i++) {
+    const to = wayLong() * (i as f64) / (pictures as f64);
+    while (walk.along < to) {
+      const from = performance.now();
+      walk.step(STEP);
+      steps.push(performance.now() - from);
+    }
+    const pose = walk.draw(1.0, STEP);
+    camera.position = pose.position;
+    camera.rotation = pose.rotation;
+    const from = performance.now();
+    scene.draw(pose.position, STEP);
+    renderer.render(scene.world, camera, target);
+    render.push(performance.now() - from);
+    waitForGpu();
+    whole.push(performance.now() - from);
+    const by = new Map<string, f64>();
+    for (const { name, ms } of takeGpuTimes()) {
+      by.set(name, (by.get(name) ?? 0.0) + ms);
+    }
+    card.push([...by.values()].reduce((sum, ms) => sum + ms, 0.0));
+    for (const [name, ms] of by) {
+      const list = passes.get(name) ?? [];
+      list.push(ms);
+      passes.set(name, list);
+    }
+    draws = renderer.stats.draws > draws ? renderer.stats.draws : draws;
+    triangles = renderer.stats.triangles > triangles ? renderer.stats.triangles : triangles;
+    // What other threads have grown comes in here.
+    await sleep(0);
+  }
+  console.log(`walk, ${pictures} pictures of ${width} by ${height} | step ${figures(steps)}`);
+  console.log(`walk | render ${figures(render)} | card ${timed ? figures(card) : "has no clock"}`);
+  const late = whole.filter((ms) => ms > LATE).length;
+  console.log(`walk | whole ${figures(whole)} | late ${late} of ${pictures}`);
+  const all = [...passes].map(([name, list]) => ({ name, ms: middleOf(list) }));
+  all.sort((a, b) => b.ms - a.ms);
+  const dearest = all.slice(0, 12).map(({ name, ms }) => `${name} ${ms.toFixed(2)}`);
+  console.log(`walk | by pass | ${dearest.join(", ")}`);
+  console.log(`walk | at most ${draws} draw calls, ${triangles} triangles`);
+  renderer.dispose();
+  scene.dispose();
+}

@@ -1,0 +1,159 @@
+// valley (internal): `Walk`, who goes through the valley: on foot over the ground, past what is solid, led along the way by itself until
+// somebody takes over. Nothing here needs a graphics card.
+
+import {
+  arrows,
+  CameraPose,
+  FirstPerson,
+  Input,
+  key,
+  mouseMove,
+  padButton,
+  stick,
+  wasd,
+} from "velvet-game";
+import { Vec3, vec3 } from "velvet-math";
+import { Character, Shape, World } from "velvet-physics";
+import { Key, PadButton } from "velvet-platform";
+import { Land } from "./land";
+import { hullsOf, RockPlace } from "./rocks";
+import { onWay, wayLong } from "./shape";
+import { TreePlace } from "./wood";
+
+/** Rocks smaller than this one steps over. */
+const SOLID: f64 = 0.35;
+/** So far ahead on the way the pilot looks, in metres. */
+const AHEAD: f64 = 4.0;
+
+export class Walk {
+  readonly input: Input = new Input();
+  readonly me: FirstPerson = new FirstPerson({ eyeHeight: 1.66, walk: 1.7, run: 4.2 });
+  readonly body: Character;
+  readonly #world: World = new World();
+  readonly #land: Land;
+  /** Whether it goes by itself, and how far along the way it is. */
+  led: bool = true;
+  along: f64 = 0.0;
+  #seen: CameraPose;
+
+  constructor(land: Land, rocks: readonly RockPlace[], trees: readonly TreePlace[]) {
+    this.#land = land;
+    const world = this.#world;
+    for (const tile of land.tiles()) {
+      const position = vec3(tile.x, 0.0, tile.z);
+      world.add({ type: "fixed", shape: land.solid(tile), position, friction: 0.9 });
+    }
+    const hulls = hullsOf();
+    for (const r of rocks) {
+      if (r.size > SOLID) {
+        const shape = Shape.hull(hulls[r.form].map((p) => p * r.size));
+        world.add({ type: "fixed", shape, position: r.at, rotation: r.rotation });
+      }
+    }
+    for (const t of trees) {
+      const position = t.at + vec3(0.0, 1.5, 0.0);
+      const radius = (t.kind === "oak" ? 0.42 : t.kind === "birch" ? 0.17 : 0.22) * t.size;
+      world.add({ type: "fixed", shape: Shape.capsule(radius, 3.0), position });
+    }
+    const [x, z] = onWay(0.0);
+    this.body = new Character(world, {
+      position: vec3(x, land.at(x, z), z),
+      radius: 0.3,
+      height: 1.8,
+    });
+    this.input.map("walk", [wasd(), arrows(), stick("left")]);
+    this.input.map("run", [key(Key.LeftShift), padButton(PadButton.LeftStick)]);
+    this.input.map("use", [key(Key.E), padButton(PadButton.South)]);
+    this.input.map("lead", [key(Key.G), padButton(PadButton.North)]);
+    this.input.map("look", [mouseMove(0.0022), stick("right", { perSecond: 2.4 })], "picture");
+    this.#face(this.#towards(AHEAD), 1.0);
+    this.#seen = this.me.draw(this.body.position, 0.0);
+  }
+
+  /** What was seen last. */
+  get seen(): CameraPose {
+    return this.#seen;
+  }
+
+  /** Whether the way is through. */
+  get done(): bool {
+    return this.along >= wayLong();
+  }
+
+  /** Seconds of the game. */
+  step(seconds: f64): void {
+    this.input.step(seconds);
+    const way = this.input.vector("walk");
+    if (this.input.pressed("lead")) {
+      this.led = !this.led;
+    } else if (way.x !== 0.0 || way.y !== 0.0) {
+      this.led = false;
+    }
+    let speed = vec3(0.0, 0.0, 0.0);
+    if (this.led) {
+      this.#follow();
+      this.#face(this.#towards(this.along + AHEAD), Math.min(seconds * 1.6, 1.0));
+      speed = this.me.step({ x: 0.0, y: this.done ? 0.0 : -1.0 }, seconds);
+    } else {
+      speed = this.me.step(way, seconds, this.input.held("run"));
+    }
+    // (It gives the way that is gone, and a body wants a speed.)
+    this.body.move(speed * (1.0 / seconds), seconds);
+    this.#world.step(seconds);
+    // Whoever goes past the land's edge stands there.
+    const p = this.body.position;
+    if (p.y < this.#land.at(p.x, p.z) - 3.0) {
+      this.body.position = vec3(p.x, this.#land.at(p.x, p.z) + 0.1, p.z);
+    }
+  }
+
+  /** Goes on from another place, on the ground there, looking as `how` says. */
+  goOn(at: Vec3, how: { yaw: f64; pitch: f64; led: bool; along: f64 }): void {
+    this.body.position = vec3(at.x, Math.max(at.y, this.#land.at(at.x, at.z)), at.z);
+    [this.me.yaw, this.me.pitch] = [how.yaw, how.pitch];
+    this.led = how.led;
+    this.along = Math.min(how.along, wayLong());
+    this.#seen = this.me.draw(this.body.position, 0.0);
+  }
+
+  /** How far along the way one is: as long as the next piece of it is nearer. */
+  #follow(): void {
+    const p = this.body.position;
+    const far = (at: f64): f64 => {
+      const [x, z] = onWay(at);
+      return (x - p.x) ** 2.0 + (z - p.z) ** 2.0;
+    };
+    while (!this.done && far(this.along + 0.5) <= far(this.along)) {
+      this.along += 0.5;
+    }
+    if (far(this.along) < 0.8) {
+      this.along += 0.25;
+    }
+  }
+
+  #towards(at: f64): Vec3 {
+    const [x, z] = onWay(at);
+    const p = this.body.position;
+    return vec3(x - p.x, 0.0, z - p.z);
+  }
+
+  /** Turns the eyes towards a place, `part` of the rest of the way. */
+  #face(to: Vec3, part: f64): void {
+    if (to.x * to.x + to.z * to.z < 1.0e-4) {
+      return;
+    }
+    const wanted = Math.atan2(-to.x, -to.z);
+    let by = wanted - this.me.yaw;
+    by -= Math.round(by / (2.0 * Math.PI)) * 2.0 * Math.PI;
+    this.me.yaw += by * part;
+    this.me.pitch += (-0.05 - this.me.pitch) * part;
+  }
+
+  /** For a picture `t` of the way from the last step but one to the last. */
+  draw(t: f64, seconds: f64): CameraPose {
+    const look = this.input.vector("look");
+    this.me.look(look.x, look.y);
+    this.#seen = this.me.draw(this.body.between(t), seconds, { airborne: !this.body.onGround });
+    return this.#seen;
+  }
+}

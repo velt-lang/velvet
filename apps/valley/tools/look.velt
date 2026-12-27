@@ -1,0 +1,85 @@
+// valley (tool): pictures of the valley, drawn off the screen, without a window or a sound. From the root:
+//   scripts/limit.pl 600 velt run --release --backend cranelift apps/valley/tools/look.velt <folder> <width> <height> [view …]
+// With CARRY=1 the lantern is in one's hand. A view is one of `VIEWS`, or x,z,above,yaw,pitch: metres, and degrees; yaw 0 looks north, 90 west. Or a number: what the pilot sees after
+// so many metres of the way. Or `curtain40`, alone: what the window shows when 40 of a hundred parts are done.
+
+import { openWrite } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { degrees, Quat, Renderer, vec3 } from "velvet-scene3d";
+import { eyeOf } from "../src/eye";
+import { Curtain } from "../src/curtain";
+import { Scene } from "../src/scene";
+import { onWay } from "../src/shape";
+
+const VIEWS: [string, string][] = [
+  ["wood", "-146,-78,1.65,-112,-6"],
+  ["brook", "-47,-61,1.1,-140,-9"],
+  ["stream", "-34,2,1.2,-112,-8"],
+  ["pool", "-6,58,1.65,-112,-3"],
+  ["shore", "14,82,1.5,-108,-2"],
+  ["lantern", "80,103,1.6,-46,-4"],
+  ["above", "-200,-160,60,-128,-20"],
+];
+
+/** What is seen from the way after so many metres, looking a little ahead, as a view. */
+function onFoot(scene: Scene, metres: f64): string {
+  const [[x, z], [u, v]] = [onWay(metres), onWay(metres + 9.0)];
+  const down = (scene.land.at(u, v) - scene.land.at(x, z)) / 9.0;
+  const yaw = Math.atan2(x - u, z - v) * 180.0 / Math.PI;
+  return `${x},${z},1.66,${yaw},${Math.atan(down) * 40.0 - 2.0}`;
+}
+
+async function main() {
+  const [folder, width, height] = [
+    process.argv[2] ?? ".",
+    parseInt(process.argv[3] ?? "1280") as i32,
+    parseInt(process.argv[4] ?? "720") as i32,
+  ];
+  const asked = process.argv.slice(5);
+  const views: [string, string][] =
+    asked.length === 0
+      ? VIEWS
+      : asked.map((a, i): [string, string] => VIEWS.find((v) => v[0] === a) ?? [`look${i}`, a]);
+  const target = Texture.create(width, height, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  const renderer = new Renderer({ format: Format.Rgba8 });
+  const save = async (name: string): Promise<void> => {
+    const png = encodePng({ width: width as i64, height: height as i64, pixels: target.read() });
+    const f = await openWrite(`${folder}/${name}.png`);
+    await f.writeBytes(png);
+    await f.close();
+  };
+  if (asked.length === 1 && asked[0].startsWith("curtain")) {
+    const curtain = new Curtain(Format.Rgba8);
+    curtain.paint(target, width, height, parseFloat(asked[0].slice(7)) / 100.0);
+    await save("curtain");
+    return;
+  }
+  const begun = performance.now();
+  const scene = new Scene();
+  await scene.rocks({ fine: parseInt(process.env.FINE ?? "110") as i64 });
+  console.log(`made in ${(performance.now() - begun).toFixed(0)} ms, ${scene.forest.count} trees`);
+  for (const [name, asks] of views) {
+    const place = asks.includes(",") ? asks : onFoot(scene, parseFloat(asks));
+    const n = place.split(",").map((s) => parseFloat(s));
+    const eye = vec3(n[0], scene.land.at(n[0], n[1]) + n[2], n[1]);
+    const [turn, tilt] = [degrees(n[3]), degrees(n[4])];
+    const camera = eyeOf({
+      position: eye,
+      rotation:
+        Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn) *
+        Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), tilt),
+    });
+    if (process.env.CARRY !== undefined) {
+      scene.lantern.place = { how: "carried", at: eye };
+      scene.lantern.draw({ position: eye, rotation: camera.rotation }, 1.0 / 60.0);
+    }
+    await scene.ready(eye);
+    scene.draw(eye, 1.0 / 60.0);
+    renderer.render(scene.world, camera, target);
+    await save(name);
+    const s = renderer.stats;
+    console.log(`${name}: ${s.objects} objects, ${s.draws} draws, ${s.triangles} triangles`);
+  }
+  scene.dispose();
+}
