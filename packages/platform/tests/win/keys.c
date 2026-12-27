@@ -30,9 +30,9 @@ static int alone(UINT vk, int shift, uint32_t *sign) {
   *sign = n && s[0] > ' ' ? s[0] : 0;
   return n;
 }
+static uint32_t prints[256][2]; // of each key, asked before any is pressed: while a dead key waits it is another
 static void check(UINT vk, const char *what) {
-  uint32_t plain, shifted;
-  alone(vk, 0, &plain), alone(vk, 1, &shifted);
+  uint32_t plain = prints[vk][0], shifted = prints[vk][1];
   vui_event e = press(vk);
   fprintf(stderr, "%s, key %02x: %x %x; told %x %x\n", what, vk, plain, shifted, (unsigned)e.x, (unsigned)e.y);
   if (e.kind == VUI_KEY && e.x == plain && e.y == shifted) return;
@@ -46,6 +46,7 @@ int main(void) {
   if (!w) return printf("no window\n"), 1;
   vui_told_keyboard(w, 1);
   for (vui_event e; (e = vui_next_event()).kind;) {}
+  for (UINT vk = 0; vk < 256; vk++) alone(vk, 0, &prints[vk][0]), alone(vk, 1, &prints[vk][1]);
   check('Z', "a letter");
   check('7', "a digit");
   int dead = 0;
