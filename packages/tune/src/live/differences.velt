@@ -1,0 +1,244 @@
+// tune: `differences`, what has to be put over the values of a running app so that it shows a text as it is now, and not as it was
+// built. It is sure of a value, or it says that this one is seen only after the next build: a wrong one is worse than a late one.
+
+import { Field, Kind, STYLE, Tag, TEXT } from "../scan";
+import { themeColorOf } from "../themes";
+import { numberLike, wordsFor } from "../values";
+
+/** A text and the tags that were read in it, or moved along with it since. */
+export type Reading = { readonly text: string; readonly tags: readonly Tag[] };
+
+/** One value of the tags at `place`, which has the file before it in the app: `buttons.velt#Buttons:7`. */
+export type Over = {
+  readonly place: string;
+  readonly name: string;
+  readonly kind: Kind;
+  readonly text: string;
+  /** What the app was built with. A share is put over as so many times that. */
+  readonly built: string;
+};
+
+/** What is seen after the next build only. `name` "": all of `place`, a tag or a whole declaration. */
+export type Later = { readonly place: string; readonly name: string };
+
+export type Differences = { readonly overs: readonly Over[]; readonly later: readonly Later[] };
+
+/** What a tag's style takes in of a constant: "style...line". */
+const SPREAD = `${STYLE}...`;
+
+/** "Buttons:7" and "Buttons:<0" are in "Buttons"; "=line" is a constant. */
+function declarationOf(place: string): string {
+  const i = place.indexOf(":");
+  return i < 0 ? place : place.slice(0, i);
+}
+
+function byDeclaration(tags: readonly Tag[]): Map<string, Tag[]> {
+  const all = new Map<string, Tag[]>();
+  for (const t of tags) {
+    const name = declarationOf(t.place);
+    const have = all.get(name);
+    if (have === undefined) {
+      all.set(name, [t]);
+    } else {
+      have.push(t);
+    }
+  }
+  return all;
+}
+
+/** Whether these are the same tags in the same order, each in the same one. */
+function areSame(was: readonly Tag[], now: readonly Tag[]): bool {
+  return was.length === now.length &&
+    was.every((t, i) => {
+      const n = now[i];
+      return t.place === n.place && t.name === n.name && t.parent === n.parent;
+    });
+}
+
+/** Something among its attributes may have the same name as another and win over it. */
+function takesIn(t: Tag): bool {
+  return t.spread >= 0 || t.fields.some((f) => f.name.startsWith(SPREAD));
+}
+
+function textOf({ text }: Reading, { value }: Field): string {
+  return text.slice(value.at.from, value.at.to);
+}
+
+function isColor(kind: Kind): bool {
+  return kind === "color" || kind === "theme";
+}
+
+/** What `now` is to be put over as, where the app was built with `was`; null: that can't be told. */
+function overOf(name: string, was: Field, now: Field, built: string, text: string): Over | null {
+  const [a, b] = [was.value, now.value];
+  const over = (kind: Kind, as: string): Over => ({ place: "", name, kind, text: as, built });
+  if (isColor(a.kind) && isColor(b.kind)) {
+    return over(themeColorOf(text) === null ? "color" : "theme", text);
+  }
+  if (a.kind !== b.kind || a.of !== b.of) {
+    return null;
+  }
+  switch (a.kind) {
+    case "flag":
+      return over("flag", text);
+    case "number":
+    case "share": {
+      // (The program has a whole number or one with a point there, and takes no other.)
+      const isWhole = !built.includes(".");
+      if ((isWhole && text.includes(".")) || (a.kind === "share" && parseFloat(built) === 0.0)) {
+        return null;
+      }
+      return over(
+        a.kind,
+        isWhole || text.includes(".") ? text : numberLike(built, parseFloat(text)),
+      );
+    }
+    case "text": {
+      // (Half a word is none that the program knows: "cen" for "center".)
+      const words = wordsFor(name, built);
+      const isNone = words.length > 0 && !words.includes(text);
+      // (What stands between tags may have signs that the compiler reads: "&amp;".)
+      return isNone || (name === TEXT && text.includes("&")) ? null : over("text", text);
+    }
+    default:
+      return null;
+  }
+}
+
+/** Whether a `{...spread}` stands behind it, which may have another: the app knows, the text doesn't. */
+function isUnderSpread(t: Tag, f: Field): bool {
+  if (f.name === TEXT) {
+    return false;
+  }
+  const inStyle = f.name.startsWith(STYLE);
+  if (t.spread > (inStyle ? t.style?.from ?? 0 : f.value.at.from)) {
+    return true;
+  }
+  return inStyle &&
+    t.fields.some((o) => o.name.startsWith(SPREAD) && o.value.at.from > f.value.at.from);
+}
+
+/** The constant of its file that a tag's style is, or takes in alone; "": none, or more than one. */
+function constantOf(r: Reading, t: Tag): string {
+  const names: string[] = [];
+  for (const f of t.fields) {
+    if (f.name === "style" || f.name.startsWith(SPREAD)) {
+      const text = textOf(r, f);
+      names.push(text.startsWith("...") ? text.slice(3) : text);
+    }
+  }
+  return names.length === 1 ? names[0] : "";
+}
+
+class Comparing {
+  readonly #was: Reading;
+  readonly #now: Reading;
+  readonly overs: Over[] = [];
+  readonly later: Later[] = [];
+
+  constructor(was: Reading, now: Reading) {
+    this.#was = was;
+    this.#now = now;
+  }
+
+  /** The fields of one tag, or constant. `places`: the tags that show them. */
+  tag(was: Tag, now: Tag, placesOf: (name: string) => string[] | null): void {
+    const names = was.fields.map((f) => f.name);
+    const isSameList = names.join() === now.fields.map((f) => f.name).join();
+    if (!isSameList && (takesIn(was) || takesIn(now))) {
+      this.later.push({ place: now.place, name: "" });
+      return;
+    }
+    const seen = new Set<string>();
+    for (const f of now.fields) {
+      const twice = seen.has(f.name);
+      seen.add(f.name);
+      const i = names.indexOf(f.name);
+      if (i < 0 || twice) {
+        this.later.push({ place: now.place, name: f.name });
+        continue;
+      }
+      const [built, text] = [textOf(this.#was, was.fields[i]), textOf(this.#now, f)];
+      if (built === text && was.fields[i].value.kind === f.value.kind) {
+        continue;
+      }
+      const over = isUnderSpread(now, f) ? null : overOf(f.name, was.fields[i], f, built, text);
+      const places = over === null ? null : placesOf(f.name);
+      if (over === null || places === null) {
+        this.later.push({ place: now.place, name: f.name });
+        continue;
+      }
+      for (const place of places) {
+        this.overs.push({ ...over, place });
+      }
+    }
+    for (const name of names) {
+      if (!seen.has(name)) {
+        this.later.push({ place: now.place, name });
+      }
+    }
+  }
+
+  /**
+   * The tags that show the value `name` of a constant; null: not all of them are known, as those of another file, or of a declaration
+   * that has other tags now.
+   */
+  users(constant: string, name: string, sure: Set<string>): string[] | null {
+    if (new RegExp(`\\bexport const ${constant}\\b`).test(this.#now.text)) {
+      return null;
+    }
+    const all: string[] = [];
+    for (const t of this.#now.tags) {
+      const isIn = t.fields.some(
+        (f) =>
+          (f.name === "style" || f.name.startsWith(SPREAD)) &&
+          textOf(this.#now, f).replace("...", "") === constant,
+      );
+      if (!isIn || t.fields.some((f) => f.name === name)) {
+        continue;
+      }
+      const built = this.#was.tags.find((w) => w.place === t.place);
+      if (
+        !sure.has(declarationOf(t.place)) ||
+        built === undefined ||
+        constantOf(this.#was, built) !== constant ||
+        constantOf(this.#now, t) !== constant ||
+        t.spread > (t.style?.from ?? 0)
+      ) {
+        return null;
+      }
+      all.push(t.place);
+    }
+    return all;
+  }
+}
+
+/** What differs from `was`, which the app was built from, in `now`. All of it each time: what isn't in it any more is to be taken away. */
+export function differences(was: Reading, now: Reading): Differences {
+  const all = new Comparing(was, now);
+  const [before, after] = [byDeclaration(was.tags), byDeclaration(now.tags)];
+  const sure = new Set<string>();
+  for (const [name, tags] of after) {
+    const had = before.get(name);
+    if (had !== undefined && areSame(had, tags)) {
+      sure.add(name);
+    } else {
+      all.later.push({ place: name, name: "" });
+    }
+  }
+  for (const [name, tags] of after) {
+    if (!sure.has(name)) {
+      continue;
+    }
+    const had = before.get(name)!;
+    for (let i: i64 = 0; i < tags.length; i++) {
+      const { place } = tags[i];
+      all.tag(
+        had[i],
+        tags[i],
+        name.startsWith("=") ? (field) => all.users(name.slice(1), field, sure) : (_) => [place],
+      );
+    }
+  }
+  return { overs: all.overs, later: all.later };
+}
