@@ -1,0 +1,178 @@
+// levels (internal): `handOver`, which lets things go to another cell as they stand there, for those that are carried: nobody sees a gap.
+
+import { Plot, Share, Standing, Step, Ways } from "./cell-work";
+import { Line } from "./line";
+import { Stand } from "./placing";
+import { Wrongs } from "./wrong";
+
+/** One that stands there, and in which cell and with what. */
+type Found = Standing & { readonly from: Plot; readonly step: Step };
+
+/**
+ * Gives `to` what stands in `from` for the lines of `tree`, whose first round has the one that is carried. Their kinds are asked first, by
+ * `change`, whether each takes its new place. False when one doesn't, or something has to come first: then all are to be made anew.
+ */
+export function handOver<G>(
+  tree: readonly (readonly Line[])[],
+  from: readonly Plot[],
+  to: Plot,
+  ways: Ways<G>,
+): bool {
+  const all = new Set<string>(tree.flatMap((round) => round.map((l) => l.id)));
+  const found = foundIn(all, from, ways);
+  const waits = to.state === "away" ? !grounded(to, ways) : to.state !== "whole";
+  const holds = tree.length > 0 && ways.holds(tree[0][0]);
+  if (!holds || found == null || found.size < all.size || waits) {
+    return false;
+  }
+  for (const { made, i, line } of found.values()) {
+    ways.keeper?.keep(made, i, line);
+  }
+  const before = [...all].map((id) => ways.places.of(id));
+  const stands = new Map<string, Stand>();
+  if (!tree.every((round) => round.every((l) => takes(l, found, stands, to, ways)))) {
+    // (Where they were they stay until all can go: it may take some pictures until then.)
+    const told = new Wrongs();
+    for (const stand of before) {
+      const its = stand == null ? null : found.get(stand.line.id) ?? null;
+      if (stand != null && its != null) {
+        ways.places.put(stand);
+        const _ = stands.has(stand.line.id) && its.made.change(its.i, stand, told);
+      }
+    }
+    return false;
+  }
+  // (Only now: a cell that is thrown away again gives nothing back.)
+  for (const { line } of stands.values()) {
+    ways.need(to, ways.kinds.find((k) => k.name === line.kind)?.names(line) ?? []);
+  }
+  for (const plot of from) {
+    pass(plot, to, all, stands, ways);
+  }
+  if (to.state === "away") {
+    to.state = "whole";
+    to.lands.forEach((l) => {
+      l.needed++;
+    });
+  }
+  return true;
+}
+
+/**
+ * Whether all is there that `plot`, a cell of things that were carried, waits for: all of the land under it, and of another cell only what
+ * they hang on, as a model that doesn't come for something else there is nothing to them.
+ */
+export function grounded<G>(plot: Plot, ways: Ways<G>): bool {
+  const parent = plot.cell.rounds[0][0].parent;
+  return plot.lands.every(
+    (l) =>
+      l.whole ||
+      (
+        !l.cell.land &&
+        l.state === "whole" &&
+        parent != null &&
+        (ways.byId.has(parent) || !l.now.late.some((t) => t.line?.id === parent))
+      ),
+  );
+}
+
+/** What stands for `all`; null when something else would go with one of them, or is being made. */
+function foundIn<G>(
+  all: ReadonlySet<string>,
+  from: readonly Plot[],
+  ways: Ways<G>,
+): Map<string, Found> | null {
+  const found = new Map<string, Found>();
+  for (const plot of from) {
+    if (plot.state !== "whole") {
+      return null;
+    }
+    for (const step of plot.now.steps) {
+      const its = ways.standing(step);
+      const going = its.filter((s) => all.has(s.line.id));
+      if (going.length === 0) {
+        continue;
+      }
+      const { made, share } = step;
+      const alone = made == null || (going.length === its.length && made.sown === 0);
+      const busy = share != null && ways.sharedBy(share.key).busy;
+      if (!alone || busy || [...plot.now.meanwhile.values()].some((m) => m === made)) {
+        return null;
+      }
+      going.forEach((s) => found.set(s.line.id, { ...s, from: plot, step }));
+    }
+  }
+  return found;
+}
+
+/** Whether what stands for `line` goes to its new place as it is. */
+function takes<G>(
+  line: Line,
+  found: ReadonlyMap<string, Found>,
+  stands: Map<string, Stand>,
+  to: Plot,
+  ways: Ways<G>,
+): bool {
+  const [its, now] = [found.get(line.id) ?? null, ways.keeper?.line(line) ?? null];
+  const names = now == null ? null : ways.kinds.find((k) => k.name === line.kind)?.names(now);
+  if (its == null || now == null || names == null) {
+    return false;
+  }
+  const told = new Wrongs();
+  const stand = ways.places.find(now, told);
+  // (What others hang on stands by itself from now on.)
+  if (stand == null || (its.step.share != null && ways.carries(line))) {
+    return false;
+  }
+  if (!ways.has(names) || !its.made.change(its.i, stand, told)) {
+    return false;
+  }
+  ways.tell(told);
+  ways.places.put(stand);
+  stands.set(line.id, stand);
+  return true;
+}
+
+/** What of `from` stands for some of `all` is one of `to` from now on. */
+function pass<G>(
+  from: Plot,
+  to: Plot,
+  all: ReadonlySet<string>,
+  stands: ReadonlyMap<string, Stand>,
+  ways: Ways<G>,
+): void {
+  for (const step of from.now.steps.slice()) {
+    const { made, share } = step;
+    if (made != null) {
+      const its = [...made.stands].filter(([_, { line }]) => all.has(line.id));
+      for (const [i, old] of its) {
+        made.stands.set(i, stands.get(old.line.id) ?? old);
+      }
+      if (its.length > 0) {
+        const [first] = its;
+        made.line = made.stands.get(first[0])?.line ?? made.line;
+        const _ = from.now.steps.splice(from.now.steps.indexOf(step), 1);
+        to.now.steps.push(step);
+      }
+    } else if (share != null && share.stands.some((s) => all.has(s.line.id))) {
+      const its = split(share, all, stands);
+      ways.shares.set(share.key, (ways.shares.get(share.key) ?? []).concat([its]));
+      to.now.steps.push({ made: null, share: its, rows: [] });
+    }
+  }
+}
+
+/** Takes those of `all` out of `share`, with their numbers: a share of their own. */
+function split(share: Share, all: ReadonlySet<string>, now: ReadonlyMap<string, Stand>): Share {
+  const [goes, stays]: [Stand[], Stand[]] = [[], []];
+  const [out, numbers]: [i64[], i64[]] = [[], []];
+  share.stands.forEach((s, n) => {
+    const going = all.has(s.line.id);
+    (going ? goes : stays).push(going ? now.get(s.line.id) ?? s : s);
+    (going ? out : numbers).push(share.numbers[n]);
+  });
+  // (Behind those with lines come what is sown.)
+  numbers.push(...share.numbers.slice(share.stands.length));
+  [share.stands, share.numbers] = [stays, numbers];
+  return { key: share.key, kind: share.kind, stands: goes, rows: [], numbers: out, counted: true };
+}

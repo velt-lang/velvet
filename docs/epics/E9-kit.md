@@ -13,6 +13,12 @@ import { Button, Checkbox, Switch, ThemeProvider } from "velvet-kit";
 <Switch model={() => state.wifi} onCheckedChange={(on) => connect(on)}>Wi-Fi</Switch>
 ```
 
+**An app that is shipped and uses a few components takes them by name:** `import { Button } from "velvet-kit/button"`, the
+file's name in `packages/kit/src`. It is the same component, and both ways can stand in one app. From the index an app gets the
+whole kit today, used or not: 74 MB with two components, 31 MB by name (release, Cranelift, Linux; LLVM 42 and 19 MB), a release
+build of twice the time and 13 MB more memory; it starts as fast. A page for a browser can only be built by name. While
+developing, and for an app that uses much of the kit, the index is the shorter way. (velt #7647.)
+
 The names are those of SignalX's `zero`, which splits things as we do: behaviour in one library, looks in another on top.
 
 ## Rules
