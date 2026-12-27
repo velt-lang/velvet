@@ -65,7 +65,7 @@ said more exactly:
   high it is the game says, `ground(x, z, from)`, as Lamplight does by a ray. So there are two rounds, all land and then all else, and
   no third: who must stand on something that stands is hung on it by `in`.
 - **`parts`** names more files of the same form beside this one, split by hand where people work apart. A part has no parts.
-- **One file and not one for each thing,** as Unreal has: there a change of which only half is committed leaves links to nothing, and a
+- **One file and not one for each thing,** as another large engine has: there a change of which only half is committed leaves links to nothing, and a
   person can't read the folder.
 
 **A long file is still hard to read.** What helps: notes, parts, and a command that prints a level by kind or by place, `velvet-levels
@@ -265,7 +265,7 @@ program of five lines that calls it without a window. `list`, `join` and `update
 **Cells are the tool's, and never stand in the text:** moving a tree changes one line and no list of cells.
 
 - A thing is in the cell where its middle is. One larger than a cell goes to a grid of cells twice as large, and so on: a mountain is in
-  one of the coarsest, which is nearly always there. (Unreal does the same and calls it loose.) A cell's box holds its things whole, and
+  one of the coarsest, which is nearly always there. (Another large engine does the same and calls it loose.) A cell's box holds its things whole, and
   is what distance is measured to. A kind says how large a thing is, `size: (v) => …`; without it, 2 m.
 - What hangs on another by `in`, and the things of a group, go to that one's cell. What a door *opens* does not.
 - Cells of 64 m to begin with; the game may choose per level, and says how far it wants to see, `level.around(eye, 400)`. What is loaded
@@ -297,7 +297,7 @@ program of five lines that calls it without a window. `list`, `join` and `update
 - **`stands`, across cells:** the tool works the height out, so a shipped cell needs no ground from its neighbour.
 - **A link** is an id. A kind says which of its values are links, `links: ["opens"]`, a text or a list of them: one that names nothing
   is told when the level is read. `level.find(link)` gives the `Placed`, or null while its cell isn't there, and the type says so. A link never
-  loads a cell: in Unreal things that refer to each other are put together, and one far reference moves a whole group to a coarse grid.
+  loads a cell: in another large engine things that refer to each other are put together, and one far reference moves a whole group to a coarse grid.
   Who must act far away writes into the book: `level.book.set(link, "open", true)`, and the door is open when it comes.
 - **What goes on in a cell that is away: nothing.** A kind that needs it is told how long it was away and catches up by calculation:
   `away` in `Thing`, seconds of the game's time. A train through the whole world is the game's, not a cell's.
@@ -580,8 +580,8 @@ Games are saved with it, so these words stay what they are:
 |---|---|---|
 | Unity: scenes, prefabs | One text file a scene, YAML, with numbers as links; prefabs in prefabs, any inner value can be changed from outside | Its merge tool doesn't get all ([manual](https://docs.unity.com/en-us/engine/current/manual/get-started/project-configuration/version-control/smart-merge)), and Unity's own advice speaks of overrides that land in the wrong place, of conflicts, and of locking files ([blog](https://unity.com/blog/author-scenes-and-prefabs-with-verson-control)). Hence flat lines with ids, joined by a simple rule, and groups with a list of values |
 | Unity: Addressables | Content by name, in bundles that are counted | A part of a bundle can't be let go: all of it stays until its last piece is released ([manual](https://docs.unity.com/en-us/com.unity.addressables/4.1.2/manual/memory-assetbundles)). Hence each piece by itself, by name |
-| Unreal: World Partition | Cells made by the engine from one world, by size and middle | Things that refer to each other are put together, and a far reference moves the group to a coarse level ([documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/world-partition-in-unreal-engine)). Hence links that load nothing |
-| Unreal: one file per actor | Only in the editor; cooked into the level | Submitting only some of the files leaves references to nothing ([documentation](https://dev.epicgames.com/documentation/en-us/unreal-engine/one-file-per-actor-in-unreal-engine)). Hence one file, split by hand |
+| Another large engine: a world divided by itself | Cells made by the engine from one world, by size and middle | Things that refer to each other are put together, and a far reference moves the group to a coarse level. Hence links that load nothing |
+| The same one: a file for each thing | Only in the editor; cooked into the level | Submitting only some of the files leaves references to nothing. Hence one file, split by hand |
 | Godot: `.tscn` | Text; a node was found by its name and place in the tree | Ids of nodes were added in 4.6 so that moving and renaming don't lose them ([upgrading](https://docs.godotengine.org/en/latest/tutorials/migrating/upgrading_to_godot_4.6.html)). Hence ids from the first day |
 
 ## 10. The steps
