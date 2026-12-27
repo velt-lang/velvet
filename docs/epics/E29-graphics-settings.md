@@ -97,11 +97,13 @@ and then `size` holds. Its core is there: `Pace` (`scene3d/src/pace.velt`), whic
 
 - **Quicker down than up.** Down after a quarter of a second of slow pictures, up only after some seconds. A step up that had to be taken back
   isn't tried again for twice as long each time: that, and a gap between the two limits, keeps it from swinging.
+- **A bad beginning is made up for in seconds.** The first second isn't judged, nor the one after a pause or a change of the window's size. After it had to get smaller
+  it tries again soon, and while tries are kept two sizes at a time. Only a try that failed makes the next one wait longer, also one that was too much within 20 seconds.
 - **The card's own time counts, not the picture's.** When the processor is what is late, a smaller picture helps nobody.
 - **A card that rests runs slower.** With little to do its clock goes down and its times go up: half the size took an M4 13.5 ms with rests between the pictures and 9.5 without. So
   the card's times never say that there is no room for more. It gets larger only by trying, and back at the first late picture; its times count only once pictures are late, for then it is busy.
 - **A fast screen isn't worth a picture nobody can read.** Below half the size only 60 pictures a second count, also on a screen that shows 165.
-- **Steps nobody sees:** at most a tenth of the width. Each size needs textures of its own today; with 5 steps they are kept, and what that takes is measured.
+- **Steps nobody sees:** at most a tenth of the width, but for the seconds in which it finds its size. Each size needs textures of its own today; with 5 steps they are kept, and what that takes is measured.
   Drawing into a part of the largest one takes no more memory, but every pass that reads the picture has to know of it: only if 5 steps are seen.
 - Only `size` moves by itself. Shadows or plants that change while one looks are seen.
 
