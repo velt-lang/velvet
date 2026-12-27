@@ -20,6 +20,8 @@ wanted() {
   if grep -qx 'skipped (nothing here can tell) never wait for a frame for ever' "$log" && [ "$*" = "$waits" ]; then
     untold=1 n=0
   fi
+  # (A test that finds nobody logged on, or no GPU, says so and passes.)
+  if grep -q '^did nothing' "$log"; then bad=1; echo "FAIL $dir $*: did nothing"; fi
   [ "$passed" = "$n" ] || { echo "FAIL $dir $*: $passed of $n passed"; bad=1; }
 }
 wanted 12 packages/gpu tests/frames.test.velt
@@ -27,8 +29,11 @@ wanted 6 packages/gpu tests/loss.test.velt --filter 'surfaces > '
 wanted 1 packages/gpu tests/loss.test.velt --filter 'never wait for a frame'
 wanted 1 packages/gpu tests/loss.test.velt --filter 'show what is behind them'
 wanted 1 apps/hello tests/hello.test.velt
+all=21
+# Windows has one of its own, in a program that the test builds.
+case "$(uname -s)" in MINGW* | MSYS*) all=22; wanted 1 packages/gpu tests/win.test.velt ;; esac
 if [ $bad = 0 ]; then
-  [ $untold = 0 ] && echo "ok   all 21 tests that draw into a window's surface" ||
-    echo "ok   20 tests that draw into a window's surface; 1 can't be told here: never wait for a frame for ever"
+  [ $untold = 0 ] && echo "ok   all $all tests that draw into a window's surface" ||
+    echo "ok   $((all - 1)) tests that draw into a window's surface; 1 can't be told here: never wait for a frame for ever"
 fi
 exit $bad
