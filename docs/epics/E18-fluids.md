@@ -75,13 +75,16 @@ lake.height(x, z);                                           // where the surfac
   that isn't round, and not from the grid's edge. No step while all is still, paused or out of sight; after a pause no more than four; a
   height has a limit, so no source blows them up; and all goes back to its level in some seconds, also in a closed pool that it rains into.
   Of what is in the water only that near the camera counts, 64 things at most. Without a graphics card the water is just without them.
+- **Streams:** `Stream` draws water that runs, from rules of the land: how high it stands, how far a place is from its middle, how high the ground is.
+  It carries its ripples down, has foam where it falls and where stones break it, and is lost in a lake: it spreads out, slows down, and only
+  its waves are seen there, less and less. The game doesn't feel it: no current yet. Its patterns are noise on a plane (`flat` of `velvet-materials`), which takes half the work of noise in space.
 - **Floating:** each body's shapes are cut at the surface, which is a plane under one shape. What is under water lifts, at the middle of
   what is under, and water slows it: by its speed, the square of that, and by the waves that it makes when it bobs. A box rights
   itself, a heavy one sinks, a loose raft carries somebody. On still water all of it falls asleep. (For that the physics has
   `applySteadyForce`: `applyForce` keeps a body awake.) The lift is that of the end of the step, so foam lies as still as an oak.
 - **Drawn** as an ordinary object with a material whose shader is the water's: so it has shadows, fog and lamps as all else has, and may
-  wear a flat mirror. Foam where the ripples are steep. To come: the ground under shallow water and foam at the shore, which need a map
-  of the depth.
+  wear a flat mirror. Foam where the ripples are steep. Where it is shallow one sees the ground, if `Sheet` is told how high that is
+  (`bottom`). To come: foam at the shore.
 - **Aim:** 256 × 256 cells of ripples under 0.3 ms on a small laptop's card (`bench/ripples.velt`; not measured on one yet); 100 floating
   boxes under 0.5 ms a step: 0.08 on a shared Linux server (Cranelift), 100 capsules 0.25; asleep 7 millionths of a ms for each.
 
