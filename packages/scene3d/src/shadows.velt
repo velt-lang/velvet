@@ -84,18 +84,23 @@ export class ShadowMap {
   staticDue: bool = false;
   /** Whether the current map has movers to draw over its retained image. */
   moving: bool = false;
+  staticReady: bool = false;
   /** From the world to the map. */
   toClip: Mat4 = Mat4.identity;
   /** How fine models are looked at. */
   glance: Glance = NO_GLANCE;
   /** What the card chooses of them. */
   readonly fine: Choosings = new Choosings(true);
+  readonly #stillFine: Choosings = new Choosings(true);
+  readonly #moverFine: Choosings = new Choosings(true);
   #lens: Uniforms = new Uniforms(16);
   #seen: Seen = new Seen();
   #stillSeen: Seen = new Seen();
   #moverSeen: Seen = new Seen();
   #activeSeen: Seen | null = null;
   #bound: Bound = new Bound();
+  #stillBound: Bound = new Bound();
+  #moverBound: Bound = new Bound();
   #place: Place = NOWHERE;
   #version: i64 = -1;
   #materials: i64 = -1;
@@ -104,9 +109,16 @@ export class ShadowMap {
   #time: f64 = 0.0;
   #placeMoved: bool = false;
   #staticVersion: i64 = -1;
+  #stillPictures: i64 = 0;
+  #top: f64 = -Infinity;
+  #activeFine: Choosings = this.fine;
 
   get sent(): i64 {
     return this.#lens.sent + this.#seen.sent;
+  }
+
+  get fineActive(): Choosings {
+    return this.#activeFine;
   }
 
   /** It shows nothing any more: its texture is another. */
@@ -162,6 +174,8 @@ export class ShadowMap {
       most = high > most ? high : most;
     }
     top = Math.max(top, (most as f64) + r * 1e-3);
+    this.#top = Math.max(this.#top, top);
+    top = this.#top;
     const depth = top - (c.dot(z) - r);
     const view = turned(place.turn, c + z * (top - c.dot(z)));
     this.toClip = Mat4.orthographic(2.0 * r, 2.0 * r, 0.0, depth) * view;
@@ -197,6 +211,7 @@ export class ShadowMap {
     this.#placeMoved = !this.#place.equals(place);
     if (this.#placeMoved) {
       this.#version = -1;
+      this.#top = -Infinity;
     }
     this.#place = place;
     return false;
@@ -227,10 +242,6 @@ export class ShadowMap {
       due = changedAt[list[i] as i32] > this.#version;
     }
     const [moved, others] = [this.#lens.send(), this.#seen.send(list, n)];
-    if (this.kept !== null && (moved || others)) {
-      this.staticDue = true;
-      this.moving = false;
-    }
     this.due = this.due || due || moved || others;
     this.#version = world.version;
     this.#materials = materials;
@@ -244,7 +255,7 @@ export class ShadowMap {
       this.moving = false;
       this.still.cast(world, frustum, least);
       this.#stillSeen.send(this.still.seen, this.still.count);
-      this.movers.castChanged(world, frustum, least, world.version, true);
+      this.movers.castPlacedFrom(world, this.list, world.version, true);
       this.#moverSeen.send(this.movers.seen, this.movers.count);
       if (this.kept !== null && this.#placeMoved) {
         this.staticDue = true;
@@ -252,14 +263,26 @@ export class ShadowMap {
       this.#staticVersion = world.version;
       return;
     }
+    const oldVersion = this.#version;
+    const oldStill = this.still.seen;
+    const oldStillCount = this.still.count;
+    const current = this.list.seen;
     let changed = false;
     for (let i: i64 = 0; i < this.list.count; i++) {
       changed = changed || world.changedAt[this.list.seen[i] as i32] > this.#version;
     }
-    if (!changed && this.kept === null) {
+    let oldStaticChanged = false;
+    for (let i: i64 = 0; i < oldStillCount; i++) {
+      const s = oldStill[i] as i32;
+      const placed = world.placedAt[s] > oldVersion;
+      const changedAt = world.changedAt[s] > oldVersion;
+      const remains = contains(current, this.list.count, s);
+      oldStaticChanged = oldStaticChanged || placed || changedAt || !remains;
+    }
+    if (!changed && !oldStaticChanged && this.kept === null) {
       return;
     }
-    if (changed && this.kept !== null && this.#staticVersion === this.#version) {
+    if (oldStaticChanged && this.kept !== null) {
       this.staticDue = true;
     }
     if (this.kept === null) {
@@ -275,8 +298,8 @@ export class ShadowMap {
       this.#staticVersion = this.#version;
       this.staticDue = true;
     }
-    this.still.castChanged(world, frustum, least, this.#staticVersion, false);
-    this.movers.castChanged(world, frustum, least, this.#staticVersion, true);
+    this.still.castPlacedFrom(world, this.list, this.#staticVersion, false);
+    this.movers.castPlacedFrom(world, this.list, this.#staticVersion, true);
     this.#stillSeen.send(this.still.seen, this.still.count);
     this.#moverSeen.send(this.movers.seen, this.movers.count);
     this.moving = this.movers.count > 0;
@@ -291,9 +314,11 @@ export class ShadowMap {
     mapped: bool,
     chosen: Choosing | null = null,
   ): Bindings {
-    const bound = chosen?.bound ?? this.#bound;
+    const active = this.#activeSeen ?? this.#seen;
+    const bound = chosen?.bound ??
+      (active === this.#stillSeen ? this.#stillBound : active === this.#moverSeen ? this.#moverBound : this.#bound);
     // Both only grow, so no two pairs have one sum.
-    const have = bound.get(p, memory.epoch + this.#seen.epoch);
+    const have = bound.get(p, memory.epoch + active.epoch);
     if (have !== null) {
       return have;
     }
@@ -316,14 +341,17 @@ export class ShadowMap {
 
   useStill(): void {
     this.#activeSeen = this.#stillSeen;
+    this.#activeFine = this.#stillFine;
   }
 
   useMovers(): void {
     this.#activeSeen = this.#moverSeen;
+    this.#activeFine = this.#moverFine;
   }
 
   useFull(): void {
     this.#activeSeen = this.#seen;
+    this.#activeFine = this.fine;
   }
 
   copyKept(): void {
@@ -334,11 +362,29 @@ export class ShadowMap {
     }
   }
 
+  finishStatic(version: i64): void {
+    this.#staticVersion = version;
+  }
+
+  /** Retained storage is useful only while a map is being used by a moving scene. */
+  ageStillMap(): void {
+    if (this.kept === null || this.moving || this.staticDue) {
+      this.#stillPictures = 0;
+      return;
+    }
+    this.#stillPictures += 1;
+    if (this.#stillPictures >= 600) {
+      this.releaseKept();
+    }
+  }
+
   releaseKept(): void {
     this.kept?.dispose();
     this.kept = null;
     this.staticDue = false;
     this.moving = false;
+    this.#stillPictures = 0;
+    this.due = true;
   }
 
   /** The numbers of the objects in it, on the card. */
@@ -349,6 +395,10 @@ export class ShadowMap {
   dispose(): void {
     this.fine.dispose();
     this.#bound.dispose();
+    this.#stillBound.dispose();
+    this.#moverBound.dispose();
+    this.#stillFine.dispose();
+    this.#moverFine.dispose();
     this.#lens.dispose();
     this.#seen.dispose();
     this.#stillSeen.dispose();
@@ -595,4 +645,13 @@ function column(d: f32[], at: i64, v: Vec4): void {
   d[at + 1] = v.y as f32;
   d[at + 2] = v.z as f32;
   d[at + 3] = v.w as f32;
+}
+
+function contains(values: readonly f32[], count: i64, wanted: i32): bool {
+  for (let i: i64 = 0; i < count; i++) {
+    if ((values[i] as i32) === wanted) {
+      return true;
+    }
+  }
+  return false;
 }
