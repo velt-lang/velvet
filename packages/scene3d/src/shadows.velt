@@ -60,6 +60,7 @@ struct Place {
       this.size === o.size &&
       this.far === o.far;
   }
+}
 /** Pixels of a map that a fine model may be wrong in it: half of what `Light.shadowOffset` has, so that no level shades another. */
 const FINE_ERROR = 0.3;
 
@@ -107,6 +108,7 @@ export class ShadowMap {
   #own: i64 = -1;
   #time: f64 = 0.0;
   #placeMoved: bool = false;
+  #lookedAt: i64 = -1;
   #stillPictures: i64 = 0;
   #top: f64 = -Infinity;
   #activeFine: Choosings = this.fine;
@@ -213,7 +215,6 @@ export class ShadowMap {
     }
     this.#placeMoved = !this.#place.equals(place);
     if (this.#placeMoved) {
-      this.#version = -1;
       this.#top = -Infinity;
     }
     this.#place = place;
@@ -254,9 +255,9 @@ export class ShadowMap {
 
   /** Separates the current search once; the marks describe the last retained layer. */
   #classify(world: World): void {
-    const oldVersion = this.#version;
+    const before = this.#lookedAt;
     const marking = this.#drawn;
-    const first = this.#version < 0;
+    const first = before < 0;
     const current = this.list.seen;
     const n = this.list.count;
     this.looked = n;
@@ -267,33 +268,27 @@ export class ShadowMap {
     this.#moverSlots.length = 0;
     let stood: i64 = 0;
     let stale = false;
+    let anyPlaced = false;
     for (let i: i64 = 0; i < n; i++) {
       const s = current[i] as i32;
-      const inKept = !first && this.#inKept[s] === marking;
-      const placed = !first && world.placedAt[s] > oldVersion;
-      const changed = !first && world.changedAt[s] > oldVersion;
-      const mover = this.kept !== null && (this.#placeMoved ? !inKept : placed);
+      const placed = before >= 0 && world.placedAt[s] > before;
+      const inKept = this.kept !== null && this.#inKept[s] === marking;
+      const changed = before >= 0 && world.changedAt[s] > before;
+      anyPlaced = anyPlaced || placed;
       if (inKept) {
         stood += 1;
         stale = stale || placed || changed;
       }
-      if (mover) {
-        this.#moverSlots.push(s);
-      } else {
-        this.#stillSlots.push(s);
-        stale = stale || (inKept && changed);
-      }
     }
     stale = stale || (!first && stood < this.#keptCount);
-    if (this.kept === null && this.#moverSlots.length === 0) {
-      this.still.castSlots(world, this.#stillSlots, this.#stillSlots.length as i64);
-      this.#stillSeen.send(this.still.seen, this.still.count);
-      this.movers.castSlots(world, this.#moverSlots, 0);
-      this.#moverSeen.send(this.movers.seen, this.movers.count);
-      this.moving = false;
+    const materials = world.materialVersion - world.arrivals;
+    const rebuild =
+      this.#placeMoved || (this.list.holes && this.#materials !== materials) || this.#ownChanged(world);
+    if (this.kept === null && !anyPlaced) {
+      this.#lookedAt = world.version;
       return;
     }
-    if (this.kept === null) {
+    if (this.kept === null && anyPlaced) {
       const target = this.target;
       if (target === null) return;
       this.kept = Texture.make({
@@ -305,12 +300,23 @@ export class ShadowMap {
       });
       stale = true;
     }
+    for (let i: i64 = 0; i < n; i++) {
+      const s = current[i] as i32;
+      const placed = before >= 0 && world.placedAt[s] > before;
+      const stands = this.kept !== null && this.#inKept[s] === marking;
+      if (stale || rebuild) {
+        (placed ? this.#moverSlots : this.#stillSlots).push(s);
+      } else if (!stands) {
+        this.#moverSlots.push(s);
+      }
+    }
     this.still.castSlots(world, this.#stillSlots, this.#stillSlots.length as i64);
     this.movers.castSlots(world, this.#moverSlots, this.#moverSlots.length as i64);
     this.#stillSeen.send(this.still.seen, this.still.count);
     this.#moverSeen.send(this.movers.seen, this.movers.count);
     this.moving = this.movers.count > 0;
-    this.staticDue = this.staticDue || stale || this.#placeMoved;
+    this.staticDue = this.staticDue || stale || rebuild;
+    this.#lookedAt = world.version;
   }
 
   /** The group 0 of `p`. `holes`: its shader reads the materials; `bent`: the bones; `mapped`: images. */
@@ -391,15 +397,11 @@ export class ShadowMap {
   }
 
   releaseKept(): void {
-    const had = this.kept !== null;
     this.kept?.dispose();
     this.kept = null;
     this.staticDue = false;
     this.moving = false;
     this.#stillPictures = 0;
-    if (had) {
-      this.due = true;
-    }
   }
 
   /** The numbers of the objects in it, on the card. */
