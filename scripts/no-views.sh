@@ -21,10 +21,11 @@ if ! grep -q '_T3f32$' <<< "$cast"; then echo "a program with the cast shows no 
 # Any at all, where there are no components.
 found=$(views objects . packages/scene3d/bench/objects.velt) || exit 1
 if [ -n "$found" ]; then echo "gpu and scene3d (bench/objects.velt): an any is cast to one of these, or to an object with one:"; echo "$found"; bad=1; fi
-# A game with water, plants, stones and sound, whose ripples are a `GpuFunction` over arrays: it could run on the processor, too.
-found=$(views valley . apps/valley/bench/walk.velt) || exit 1
-found=$(grep -E '_T3(f32|u32|i32|f64)$' <<< "$found")
-if [ -n "$found" ]; then echo "a game (apps/valley/bench/walk.velt):"; echo "$found"; bad=1; fi
+# A game: water, plants, stones and sound, a `GpuFunction` over arrays, and figures over it, which are components. A field with an `f32[]` that isn't
+# private in a class of ours is enough, or an object handed on as another type (packages/scene3d/src/tables.velt).
+found=$(views valley apps/valley src/main.velt) || exit 1
+found=$(grep '_T3f32$' <<< "$found")
+if [ -n "$found" ]; then echo "a game (apps/valley/src/main.velt):"; echo "$found"; bad=1; fi
 # With components there is a Proxy, and a field that isn't private is a cast too. (Core has some of its own, by its styles.)
 found=$(views hello apps/hello src/main.velt) || exit 1
 found=$(grep -E '_T3(f32|u32)$' <<< "$found")
