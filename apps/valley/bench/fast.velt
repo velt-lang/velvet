@@ -1,0 +1,194 @@
+// valley (bench, a scratch branch only): the fast valley at a few places, pictures one behind the other as a game draws them: how long from one
+// to the next by the card's clock, middle, 95 of 100 and slowest; the program's part; which size it settles at; shadow maps drawn.
+//
+//     [VALLEY_FAST=…] [TRY_NONE=fog,bloom] [TRY_PLACES=…] fast [width] [height] [name of the row]
+
+import {
+  Format,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+  gpuTiming,
+} from "velvet-gpu";
+import { degrees, Quat, Renderer, vec3 } from "velvet-scene3d";
+import { atBranch } from "../src/branch";
+import { FAST } from "../src/fast";
+import { Pace } from "../src/pace";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { onWay } from "../src/shape";
+import { Walk } from "../src/walk";
+
+const STEP = 1.0 / 60.0;
+/** For no more has the card's clock room before they are told of. */
+const BATCH = 5;
+
+function at(times: readonly f64[], share: f64): f64 {
+  return times.length === 0
+    ? 0.0
+    : times.toSorted((a, b) => a - b)[Math.floor((times.length - 1.0) * share)];
+}
+
+function three(times: readonly f64[]): string {
+  return `${at(times, 0.5).toFixed(2)} ${at(times, 0.95).toFixed(2)} ${at(times, 1.0).toFixed(2)}`;
+}
+
+/** What pictures took. */
+class Taken {
+  readonly card: f64[] = [];
+  readonly own: f64[] = [];
+  readonly by: Map<string, f64> = new Map<string, f64>();
+  maps: i64 = 0;
+  pictures: i64 = 0;
+}
+
+async function main() {
+  const [width, height] = [
+    parseInt(process.argv[2] ?? "3420") as i32,
+    parseInt(process.argv[3] ?? "2214") as i32,
+  ];
+  const row = process.argv[4] ?? "fast";
+  const none = (process.env.TRY_NONE ?? "").split(",");
+  const scene = new Scene();
+  const walk = new Walk(scene.land, scene.stones, scene.wood);
+  const pool = new Pool(scene, walk);
+  await scene.rocks();
+  const { camera, land, world } = scene;
+  if (none.includes("fog")) {
+    world.fog = null;
+  }
+  if (none.includes("bloom")) {
+    camera.bloom = null;
+  }
+  const renderer = new Renderer({ samples: FAST.samples, scale: 0.5, fineError: FAST.error });
+  const target = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+  let moves = 0.0;
+  let throws = false;
+  let since = 0.0;
+  const place = (metres: f64): void => {
+    const [[x, z], [u, v]] = [onWay(metres), onWay(metres + 9.0)];
+    camera.position = vec3(x, land.at(x, z) + 1.66, z);
+    camera.lookAt(vec3(u, land.at(u, v) + 1.4, v));
+  };
+  const draw = (): void => {
+    if (moves > 0.0) {
+      moves += 1.4 * STEP;
+      place(moves);
+    }
+    since += STEP;
+    if (throws && since >= 0.37 && pool.throwStone()) {
+      since = 0.0;
+    }
+    pool.step(STEP);
+    walk.step(STEP);
+    pool.draw(1.0);
+    scene.draw(camera.position, STEP);
+    renderer.render(world, camera, target);
+  };
+  const some = (pictures: i64): Taken => {
+    const t = new Taken();
+    const _on = timeGpu(true);
+    for (let done: i64 = 0; done < pictures; done += BATCH - 1) {
+      waitForGpu();
+      const _ = takeGpuTimes();
+      const untimed = gpuTiming().untimed;
+      // For each picture the submit that was the last before it.
+      const from: i64[] = [];
+      for (let i = 0; i < BATCH; i++) {
+        from.push(gpuTiming().submits);
+        const began = performance.now();
+        draw();
+        t.own.push(performance.now() - began);
+        t.maps += renderer.stats.shadows;
+        t.pictures += 1;
+      }
+      waitForGpu();
+      const told = takeGpuTimes();
+      const ends: f64[] = from.map((_) => 0.0);
+      for (const p of told) {
+        let k = from.length - 1;
+        while (k > 0 && from[k] >= p.submit) {
+          k -= 1;
+        }
+        ends[k] = Math.max(ends[k], p.end);
+        const name = p.name.replace("scene3d/", "");
+        t.by.set(name, (t.by.get(name) ?? 0.0) + p.ms);
+      }
+      if (gpuTiming().untimed > untimed) {
+        throw new Error("passes that nobody timed");
+      }
+      // (The first one has an idle card before it.)
+      for (let k = 1; k < ends.length; k++) {
+        t.card.push(ends[k] - ends[k - 1]);
+      }
+    }
+    const _off = timeGpu(false);
+    return t;
+  };
+  const say = (name: string, t: Taken): void => {
+    const parts = [...t.by].map(([pass, ms]) => ({ pass, ms: ms / (t.pictures as f64) }));
+    parts.sort((a, b) => b.ms - a.ms);
+    const dear = parts.slice(0, 9).map(({ pass, ms }) => `${pass} ${ms.toFixed(2)}`).join(", ");
+    console.log(
+      `${row} | ${name} | size ${renderer.scale.toFixed(2)} | card ${three(t.card)} | program ${three(t.own)} | maps ${((t.maps as f64) / (t.pictures as f64)).toFixed(2)} | ${renderer.stats.objects} objects ${renderer.stats.triangles} triangles | ${dear}`,
+    );
+  };
+  const settle = (): void => {
+    if (FAST.scale > 0.0) {
+      renderer.scale = FAST.scale;
+      const _ = some(20);
+      return;
+    }
+    const pace = new Pace();
+    for (let i = 0; i < 40; i++) {
+      renderer.scale = pace.scale;
+      const _ = some(4);
+      pace.took(at(some(10).card, 0.5), 1000.0 / 60.0);
+    }
+    renderer.scale = pace.scale;
+    const _ = some(10);
+  };
+  for (const name of (process.env.TRY_PLACES ?? "80,wood,branch,shore,walk,stones").split(",")) {
+    moves = 0.0;
+    if (name === "stones") {
+      const shore = vec3(70.0, 0.0, 93.0);
+      walk.goOn(shore, { yaw: Math.atan2(4.0, 33.0), pitch: -0.05, led: false, along: 0.0 });
+      camera.position = vec3(shore.x, Math.max(land.at(shore.x, shore.z), 0.0) + 1.6, shore.z);
+      camera.lookAt(vec3(68.6, 0.0, 82.0));
+    } else if (name === "walk") {
+      moves = 80.0;
+      place(80.0);
+    } else if (name === "80" || name === "144") {
+      place(parseFloat(name));
+    } else {
+      const asks =
+        name === "branch"
+          ? atBranch(scene.wood)
+          : name === "wood" ? "-146,-78,1.65,-112,-6" : "14,82,1.5,-108,-2";
+      const n = asks.split(",").map((s) => parseFloat(s));
+      camera.position = vec3(n[0], land.at(n[0], n[1]) + n[2], n[1]);
+      camera.rotation =
+        Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), degrees(n[3])) *
+        Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), degrees(n[4]));
+    }
+    await scene.ready(camera.position);
+    await renderer.prepare(world, camera);
+    settle();
+    if (name !== "stones") {
+      say(name, some(name === "walk" ? 300 : 120));
+      continue;
+    }
+    say("pool, still", some(120));
+    throws = true;
+    say("pool, stones", some(300));
+    throws = false;
+    const _ = some(300);
+    say("pool, 5 s after", some(120));
+    console.log(`${row} | thrown ${pool.thrown}`);
+  }
+  renderer.dispose();
+  target.dispose();
+  scene.dispose();
+}
