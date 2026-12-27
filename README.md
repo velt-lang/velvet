@@ -15,3 +15,8 @@
 - `wade.png`: somebody wades (one doesn't see who: the game has no body for them).
 - `ride.png`: what one sees who stands on the raft as it glides out.
 - `mouth.png`, `bank.png`, `over.png`: where the stream runs in, from the pool, from its bank and from above (branch `valley/shore`).
+
+`valley/flat/`: the same with noise on a plane for the stream (branch `water/stream-cheaper`), after ten minutes as well.
+
+- `mouth.png`, `bank.png`, `over.png`: beside those above.
+- `flow.png`: ten pictures a tenth of a second apart, from left to right and down. `flow-without-drift.png`: before the fine waves drifted.
