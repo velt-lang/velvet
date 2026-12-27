@@ -1,10 +1,11 @@
 // tune: the way from the editor to a running app: who is let in, what goes over, and what happens when one of them is slow or gone.
 
-import { connect, TcpStream } from "velt/net";
+import { connect, listen, TcpStream } from "velt/net";
 import { lookup } from "velt/net/dns";
 import { hostname } from "velt/os";
+import { setEnv } from "velt/process";
 import { describe, expect, it } from "velt/test";
-import { joinEditor, Laid } from "../../src/live/app-end";
+import { invitation, joinEditor, Laid, PORT, SECRET } from "../../src/live/app-end";
 import { Over } from "../../src/live/differences";
 import { EditorEnd } from "../../src/live/editor-end";
 import { Lines } from "../../src/live/lines";
@@ -63,13 +64,23 @@ async function toldTo(lines: Lines): Promise<Told> {
   return JSON.parse<Told>((await lines.next(100000)) ?? "");
 }
 
-async function reaches(address: string, told: () => void): Promise<void> {
+async function reaches(address: string, told: (isIn: bool) => void): Promise<void> {
   try {
     const stream = await connect(address);
-    told();
     stream.close();
+    told(true);
   } catch (_) {
-    // (So it should be.)
+    told(false);
+  }
+}
+
+async function isOwn(address: string): Promise<bool> {
+  try {
+    const one = await listen(`${address}:0`);
+    one.close();
+    return true;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -137,6 +148,19 @@ describe("a running app", () => {
   });
 });
 
+describe("an app that an editor started", () => {
+  it("is told where that listens once, and hands it on to nobody", () => {
+    setEnv(PORT, "4000");
+    setEnv(SECRET, "abc");
+    expect(invitation()).toEqual({ port: 4000, secret: "abc" });
+    expect([process.env.VELVET_LIVE_PORT ?? "-", process.env.VELVET_LIVE_SECRET ?? "-"]).toEqual([
+      "-",
+      "-",
+    ]);
+    expect(invitation()).toBe(null);
+  });
+});
+
 describe("the editor's end", () => {
   it("lets nobody in who doesn't know the secret, and says nothing to them", async () => {
     const editor = await Editor.open();
@@ -190,24 +214,30 @@ describe("the editor's end", () => {
 
   it("can't be reached by another machine", async () => {
     const editor = await Editor.open();
-    // The machine's own address by its name, as others have it, and one that is its own too where all of 127 is.
-    const own = ["127.0.0.2"];
+    // Its own addresses: by its name, as others have it, and one of 127 where all of that is its own. Only at those can one listen.
+    const own: string[] = [];
+    let named: string[] = [];
     try {
-      own.push(...(await lookup(hostname())).filter((a) => a !== "127.0.0.1" && !a.includes(":")));
+      named = await lookup(hostname());
     } catch (_) {
       // (Its name is known to nobody.)
     }
-    let reached: i64 = 0;
+    for (const address of ["127.0.0.2", ...named]) {
+      if (address !== "127.0.0.1" && !address.includes(":") && await isOwn(address)) {
+        own.push(address);
+      }
+    }
+    if (own.length === 0) {
+      throw new Error("this machine has no other address of its own: nothing was tried");
+    }
+    let [reached, tried]: i64[] = [0, 0];
     for (const address of own) {
-      const _ = reaches(`${address}:${editor.end!.port}`, () => {
-        reached += 1;
+      const _ = reaches(`${address}:${editor.end!.port}`, (isIn) => {
+        reached += isIn ? 1 : 0;
+        tried += 1;
       });
     }
-    // (Where nobody answers it takes minutes to be told so; one that is let in is so at once, as this one.)
-    const near = await connect(`127.0.0.1:${editor.end!.port}`);
-    const _ = await new Lines(near).next(1000);
-    near.close();
-    await sleep(200);
+    await until("each was let in or refused", () => tried === own.length);
     expect(reached).toBe(0);
     editor.end!.end();
   });
