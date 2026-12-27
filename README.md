@@ -29,3 +29,5 @@
 
 - `railing-and-rail.png`: a railing with bars of 2 cm, the same larger, and a long rail through the maps.
 - `valley.png`: the way after 150 m; `valley-ground.png`: a part of its ground, twice as large.
+
+`valley/trees/`: trees with fewer twigs from nearer on (branch `game/near-trees`: near 14, middle 45), the old picture at the left and the new one at the right, seven views.
