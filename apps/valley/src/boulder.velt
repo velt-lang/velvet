@@ -1,0 +1,181 @@
+// valley (internal): `boulder`, the form of a rock as very many triangles: a ball that is cut flat on many sides, as stone breaks, and
+// then worn, cracked and layered by noise.
+
+import { vec3f, vec3i } from "velt/gpu";
+import { Vec3, vec3 } from "velvet-math";
+import { layers } from "velvet-materials";
+import { Mesh } from "velvet-fine";
+import { soft } from "./shape";
+
+/** Numbers that look random and are the same on every system. */
+class Dice {
+  #now: u64;
+
+  constructor(seed: i64) {
+    this.#now = (seed as u64).wrappingMul(0x9e3779b97f4a7c15);
+  }
+
+  number(low: f64, high: f64): f64 {
+    this.#now = this.#now.wrappingAdd(0x9e3779b97f4a7c15);
+    let z = this.#now;
+    z = (z ^ (z >> 30)).wrappingMul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrappingMul(0x94d049bb133111eb);
+    z = z ^ (z >> 31);
+    return low + ((z >> 11) as f64) / 9007199254740992.0 * (high - low);
+  }
+}
+
+/** What a rock is like. */
+export type Stone = {
+  readonly seed: i64;
+  /** How long it is along x, y and z beside a ball. */
+  readonly wide: Vec3;
+  /** How many sides are broken off, and how deep. */
+  readonly sides: i64;
+  /** How much it is layered, as slate. */
+  readonly layered: f64;
+};
+
+type Side = { readonly to: Vec3; readonly far: f64 };
+
+/** The six sides of a cube: where each looks, and its two edges. */
+const FACES: readonly (readonly [Vec3, Vec3, Vec3])[] = [
+  [vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 1.0, 0.0)],
+  [vec3(-1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0)],
+  [vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, -1.0)],
+  [vec3(0.0, -1.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0)],
+  [vec3(0.0, 0.0, 1.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)],
+  [vec3(0.0, 0.0, -1.0), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)],
+];
+
+function noise(p: Vec3, size: f64, sizes: u32, seed: i64): f64 {
+  const at = vec3f((p.x / size) as f32, (p.y / size) as f32, (p.z / size) as f32);
+  return layers(at, sizes, 0.0, (seed * 97 + 13) as u32, vec3i(0, 0, 0)).w as f64;
+}
+
+/** How far a bed stands out, -0.5 to 0.5. Two that stand out alike look like one that is thick. */
+function bedOf(seed: i64, n: i64): f64 {
+  const lot = new Dice(seed * 1009 + n + 64).number(0.0, 1.0);
+  return lot < 0.45 ? 0.25 : lot < 0.75 ? 0.05 : lot < 0.9 ? -0.2 : -0.5;
+}
+
+/** 1 in the middle of a gap between two blocks, and 0 a little aside: `x` is counted in blocks. */
+function joined(x: f64): f64 {
+  return 1.0 - soft(0.0, 0.09, Math.abs(x - Math.round(x)));
+}
+
+/** A rock about a metre from its middle to its outside. `each`: how many squares along the edge of each of the cube's six sides. */
+export function boulder(stone: Stone, each: i64): Mesh {
+  const dice = new Dice(stone.seed);
+  const sides: Side[] = [];
+  for (let i: i64 = 0; i < stone.sides; i++) {
+    const to = vec3(dice.number(-1.0, 1.0), dice.number(-0.8, 1.0), dice.number(-1.0, 1.0));
+    sides.push({ to: to.normalized(), far: dice.number(0.62, 0.96) });
+  }
+  // Beds lie tilted, and break across along two ways.
+  const tilt = vec3(dice.number(-0.35, 0.35), 1.0, dice.number(-0.35, 0.35)).normalized();
+  const round = dice.number(0.0, Math.PI);
+  const cross = vec3(Math.cos(round), 0.12, Math.sin(round));
+  const other = vec3(-Math.sin(round), -0.1, Math.cos(round));
+  const at = (way: Vec3): Vec3 => {
+    // How far out until the first broken side, the edges a little worn.
+    let [sum, out] = [0.0, 1.0];
+    for (const s of sides) {
+      const lean = way.dot(s.to);
+      const far = lean > 0.12 ? s.far / lean : 8.0;
+      sum += Math.exp(-far * 26.0);
+    }
+    out = Math.min(-Math.log(sum + 1.0e-12) / 26.0, 1.05);
+    const p = way * out;
+    const big = noise(p, 0.9, 3, stone.seed);
+    const small = noise(p, 0.17, 5, stone.seed + 1);
+    // Cracks run where two noises meet.
+    const line = Math.abs(noise(p, 0.55, 4, stone.seed + 2));
+    const crack = soft(0.0, 1.0, 1.0 - line / 0.05);
+    const bent = noise(p, 1.1, 4, stone.seed + 3);
+    const bed = p.dot(tilt) * 5.5 + 1.8 * bent;
+    const [n, step] = [Math.floor(bed) as i64, bed - Math.floor(bed)];
+    // From one bed to the next over a third of it: a wall that is steeper has too few triangles.
+    const [here, next] = [bedOf(stone.seed, n), bedOf(stone.seed, n + 1)];
+    const stands = here + (next - here) * soft(0.68, 1.0, step);
+    const shift = bedOf(stone.seed + 5, n / 2);
+    const joint = Math.max(
+      joined(p.dot(cross) * 1.7 + shift + 1.1 * bent),
+      0.7 * joined(p.dot(other) * 1.3 - shift + 0.9 * bent),
+    );
+    const layered = stone.layered * (0.11 * stands - 0.055 * joint);
+    const far = out * (1.0 + 0.20 * big + 0.075 * small - 0.05 * crack + layered);
+    return vec3(way.x * far * stone.wide.x, way.y * far * stone.wide.y, way.z * far * stone.wide.z);
+  };
+  const [positions, indices]: [f32[], u32[]] = [[], []];
+  // One corner for each place, also where two sides of the cube meet, or it would have a crack there.
+  const known = new Map<string, u32>();
+  for (const [to, right, up] of FACES) {
+    const numbers: u32[] = [];
+    for (let j: i64 = 0; j <= each; j++) {
+      for (let i: i64 = 0; i <= each; i++) {
+        const [u, v] = [2 * i - each, 2 * j - each];
+        const edge = i === 0 || j === 0 || i === each || j === each;
+        // (Angles and not lengths: so the squares are about as large in the corners.)
+        const [s, t] = [
+          Math.tan((u as f64) / (each as f64) * Math.PI / 4.0),
+          Math.tan((v as f64) / (each as f64) * Math.PI / 4.0),
+        ];
+        const name = edge ? nameOf(to, right, up, u, v, each) : "";
+        const have = edge ? known.get(name) : undefined;
+        if (have !== undefined) {
+          numbers.push(have);
+          continue;
+        }
+        const n = ((positions.length as i64) / 3) as u32;
+        const p = at((to + right * s + up * t).normalized());
+        positions.push(p.x as f32, p.y as f32, p.z as f32);
+        numbers.push(n);
+        if (edge) {
+          known.set(name, n);
+        }
+      }
+    }
+    const row = each + 1;
+    for (let j: i64 = 0; j < each; j++) {
+      for (let i: i64 = 0; i < each; i++) {
+        const [a, b] = [j * row + i, (j + 1) * row + i];
+        indices.push(numbers[a], numbers[a + 1], numbers[b + 1]);
+        indices.push(numbers[a], numbers[b + 1], numbers[b]);
+      }
+    }
+  }
+  return { positions, normals: normalsOf(positions, indices), indices };
+}
+
+/** The same for one place on the cube, from whichever side one comes to it. */
+function nameOf(to: Vec3, right: Vec3, up: Vec3, u: i64, v: i64, each: i64): string {
+  const [a, b, n] = [u as f64, v as f64, each as f64];
+  const p = to * n + right * a + up * b;
+  return `${Math.round(p.x)} ${Math.round(p.y)} ${Math.round(p.z)}`;
+}
+
+/** Where the surface faces at each corner: the mean of its triangles, large ones for more. */
+export function normalsOf(positions: readonly f32[], indices: readonly u32[]): f32[] {
+  const sums = new Array<f64>(positions.length).fill(0.0);
+  const at = (i: u32): Vec3 => {
+    const k = (i as i64) * 3;
+    return vec3(positions[k] as f64, positions[k + 1] as f64, positions[k + 2] as f64);
+  };
+  for (let t: i64 = 0; t < (indices.length as i64); t += 3) {
+    const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]];
+    const n = (at(b) - at(a)).cross(at(c) - at(a));
+    for (const i of [a, b, c]) {
+      const k = (i as i64) * 3;
+      sums[k] += n.x;
+      sums[k + 1] += n.y;
+      sums[k + 2] += n.z;
+    }
+  }
+  const out: f32[] = [];
+  for (let k: i64 = 0; k < (sums.length as i64); k += 3) {
+    const n = vec3(sums[k], sums[k + 1], sums[k + 2]).normalized();
+    out.push(n.x as f32, n.y as f32, n.z as f32);
+  }
+  return out;
+}
