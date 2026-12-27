@@ -29,6 +29,25 @@ is "a command hears that nobody reads it" 0 '^pipe: (DEFAULT)?$' perl "$limit" 9
 # On Windows a child of a program that isn't Git Bash's own is the one that would stay.
 case "$(uname -s)" in
   MINGW*|MSYS*)
+    # What Windows keeps for the program itself: 1 and 0 is full speed, asked for; 0 and 0 is as Windows likes. (It asks until it is so.)
+    cat > "$work/speed.ps1" << 'END'
+param([string]$wanted, [double]$seconds)
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Speed {
+  [StructLayout(LayoutKind.Sequential)] public struct State { public uint Version, Control, Of; }
+  [DllImport("kernel32")] public static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32")] public static extern bool GetProcessInformation(IntPtr p, int what, ref State s, int size); }'
+$s = New-Object Speed+State; $s.Version = 1
+$end = (Get-Date).AddSeconds($seconds)
+do {
+  $known = [Speed]::GetProcessInformation([Speed]::GetCurrentProcess(), 4, [ref]$s, 12)
+  $is = "$known $($s.Control) $($s.Of)"
+} while ($is -ne $wanted -and (Get-Date) -lt $end -and $(Start-Sleep -Milliseconds 50; $true))
+"speed: $is"
+END
+    speed() { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/speed.ps1")" "$@"; }
+    export -f speed; export work
+    is "what it starts runs at full speed" 0 '^speed: True 1 0' env VELVET_MEMORY=1 perl "$limit" 40 bash -c 'speed "True 1 0" 20'
+    is "but not with VELVET_FULL_SPEED=0" 0 '^speed: True 0 0' env VELVET_MEMORY=1 VELVET_FULL_SPEED=0 perl "$limit" 40 bash -c 'speed "True 1 0" 3'
     name=velvet-limit-$$.exe; cp /c/Windows/System32/PING.EXE "$work/$name"
     printf '"%s" -n 40 127.0.0.1\r\n' "$(cygpath -w "$work/$name")" > "$work/run.cmd"
     is "the time's end ends all" 124 'killed after 3s' perl "$limit" 3 cmd.exe /d /c "$(cygpath -w "$work/run.cmd")"
