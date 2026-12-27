@@ -1,0 +1,200 @@
+// bench/chain: live values for once with nothing in the place of a part: the command and the question in the editor's own workbench, the
+// user's `velt`, the program that it builds, their connection, a second build after a save, and the end. `scripts/live-chain.sh` makes the
+// checkout that this writes in, and starts it: chain <checkout> <folder for the pictures and times>.
+
+import { existsSync, readFileSync, writeFileSync } from "velt/fs";
+import { exec } from "velt/process/child";
+import { Stage } from "velvet";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Renderer } from "velvet-scene";
+import { encodePng } from "velvet-testkit";
+import { Bench, Workbench } from "velvet-workbench";
+import { benchOf, letters } from "../src/app";
+import { Lives } from "../src/live/lives";
+import { liveValuesOf } from "../src/live/plugin";
+import { PLAIN } from "../src/plugins";
+import { line, middle } from "./dragging";
+
+const [WIDE, HIGH]: f64[] = [1280.0, 800.0];
+/** So long (ms) a build may take, and all else. */
+const BUILD: f64 = 900000.0;
+const SOON: f64 = 20000.0;
+const CHANGES = 60;
+
+/** A picture that the app was done with: by which program, and when (ms, `Date.now`). */
+type Drawn = { readonly pid: string; readonly at: f64 };
+
+class Chain {
+  readonly bench: Bench;
+  readonly stage: Stage;
+  readonly #root: string;
+  readonly #out: string;
+  readonly #target: Texture;
+  readonly #renderer: Renderer = new Renderer(Format.Rgba8);
+
+  constructor(root: string, out: string) {
+    [this.#root, this.#out] = [root, out];
+    const [bench, type] = [benchOf([root], null, [...PLAIN, liveValuesOf(new Lives())]), letters()];
+    this.bench = bench;
+    this.stage = new Stage(WIDE, HIGH, 2.0, () => <Workbench bench={bench} type={type} />);
+    this.#target = Texture.create(
+      (WIDE * 2.0) as i32,
+      (HIGH * 2.0) as i32,
+      Format.Rgba8,
+      TextureUse.Target | TextureUse.Read,
+    );
+    this.stage.frame();
+  }
+
+  /** Gives how long it took (ms). */
+  async until(what: string, so: () => bool, most: f64 = SOON): Promise<f64> {
+    const begun = performance.now();
+    while (!so()) {
+      if (performance.now() - begun > most || this.stage.heard().includes("Live: failed")) {
+        throw new Error(`it never came: ${what}\n${this.stage.heard()}`);
+      }
+      await sleep(1);
+      this.stage.frame();
+    }
+    return performance.now() - begun;
+  }
+
+  click(name: string): void {
+    const s = this.stage;
+    const at = middle(s, name);
+    if (at === null) {
+      throw new Error(`there is no "${name}":\n${s.heard()}`);
+    }
+    s.pointerMoved(at[0], at[1], 0);
+    s.pointerButton(true, at[0], at[1], 0);
+    s.pointerButton(false, at[0], at[1], 0);
+    s.frame();
+  }
+
+  press(): void {
+    const command = this.bench.commands.find((c) => c.title === "Live Values: Start or Stop");
+    command!.run(this.bench);
+    this.stage.frame();
+  }
+
+  async open(file: string): Promise<void> {
+    const path = `${this.#root}/apps/gallery/src/${file}`;
+    const _ = await this.bench.open(path);
+    const _w = await this.until(file, () => this.bench.editor?.document.uri === `file://${path}`);
+  }
+
+  put(was: string, now: string): void {
+    const { document } = this.bench.editor!;
+    const from = document.text.indexOf(was) as i64;
+    if (from < 0) {
+      throw new Error(`there is no ${was}`);
+    }
+    const _ = document.edit([{ from, to: from + (was.length as i64), text: now }]);
+    this.stage.frame();
+  }
+
+  drawn(): Drawn[] {
+    const file = `${this.#out}/app.txt`;
+    const lines = existsSync(file) ? readFileSync(file).trimEnd().split("\n") : [];
+    return lines.map((l) => {
+      const [pid, at] = l.split(" ");
+      return { pid, at: parseFloat(at) };
+    });
+  }
+
+  /** Changes it, and gives how long it took until the app was done with a picture of it (ms). */
+  async seen(was: string, now: string): Promise<f64> {
+    const before = this.drawn().length;
+    const begun = Date.now() as f64;
+    this.put(was, now);
+    const _ = await this.until("the app's picture", () => this.drawn().length > before);
+    return this.drawn()[before].at - begun;
+  }
+
+  /** The editor and the app as they are now. */
+  async picture(name: string): Promise<void> {
+    this.stage.frame();
+    this.#renderer.render(this.stage.scene, this.#target, this.bench.look.value.background);
+    const [width, height] = [(WIDE * 2.0) as i64, (HIGH * 2.0) as i64];
+    const pixels = this.#target.read();
+    writeFileSync(`${this.#out}/${name}-editor.png`, encodePng({ width, height, pixels }));
+    writeFileSync(`${this.#out}/want`, `${name}-app`);
+    const _ = await this.until(
+      "the app's picture in a file",
+      () => !existsSync(`${this.#out}/want`),
+    );
+  }
+
+  /** The programs that run from this checkout: the compiler, which is told where to write, and the app. */
+  async running(): Promise<string[]> {
+    const { stdout } = await exec("ps", ["-axww", "-o", "pid=,command="]);
+    return stdout.split("\n").filter((l) => l.includes(`${this.#root}/apps/tune/target/live-app`));
+  }
+
+  /** Waits until no more than these run. */
+  async left(count: i64): Promise<f64> {
+    const begun = performance.now();
+    for (let all = await this.running(); all.length !== count; all = await this.running()) {
+      if (performance.now() - begun > SOON) {
+        throw new Error(`${count} should run, and these do:\n${all.join("\n")}`);
+      }
+      await sleep(20);
+    }
+    return performance.now() - begun;
+  }
+}
+
+function seconds(ms: f64): string {
+  return `${(ms / 1000.0).toFixed(1)} s`;
+}
+
+async function main(): Promise<void> {
+  const [root, out] = process.argv.slice(2);
+  const c = new Chain(root, out);
+  await c.open("part.velt");
+  c.press();
+  const _q = await c.until("the question", () => c.stage.heard().includes("Do you trust"));
+  const _n = await c.left(0);
+  const runs = () => c.stage.heard().includes("Live: running");
+  c.click("Trust, Build and Start");
+  console.log(`  from the yes to "running": ${seconds(await c.until("the app", runs, BUILD))}`);
+  const _o = await c.left(1);
+  const _d = await c.until("its first picture", () => c.drawn().length > 0);
+  const first = c.drawn()[0].pid;
+
+  await c.picture("1-before");
+  const says = "<text style={{ color: t.muted }}>{props.says}</text>";
+  const red = says.replace("t.muted", "t.error");
+  console.log(`  a colour, until its picture: ${(await c.seen(says, red)).toFixed(0)} ms`);
+  await c.picture("2-colour");
+
+  await c.open("gallery.velt");
+  const times: f64[] = [];
+  let gap = "padding: 32.0";
+  for (let i: i64 = 1; i <= CHANGES; i++) {
+    const next = `padding: ${32 + i}.0`;
+    times.push(await c.seen(gap, next));
+    gap = next;
+  }
+  line(`${CHANGES} changes of a number`, times);
+  await c.picture("3-number");
+
+  await c.open("part.velt");
+  c.put(red, red.replace("{props.says}", "{props.says.toUpperCase()}"));
+  const _s = await c.bench.save();
+  const _b = await c.until("the second build", () => c.stage.heard().includes("Live: building"));
+  const again = await c.until("the second app", runs, BUILD);
+  console.log(`  from a save that it can't show to "running": ${seconds(again)}`);
+  const _l = await c.left(1);
+  const _e = await c.until("its picture", () => c.drawn().at(-1)?.pid !== first);
+  await c.picture("4-second-build");
+
+  c.press();
+  c.click("Stop");
+  const _x = await c.until("the end", () => !c.stage.heard().includes("Live:"));
+  console.log(`  from "Stop" until no program is left: ${(await c.left(0)).toFixed(0)} ms`);
+  const same = c.drawn().filter((d, i, all) => i > 0 && d.at < all[i - 1].at).length;
+  console.log(`  ${c.drawn().length} pictures by two programs, ${same} out of their order`);
+  c.stage.dispose();
+  c.bench.end();
+}
