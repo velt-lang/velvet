@@ -17,6 +17,8 @@ import {
   Vertex,
   World,
 } from "velvet-scene3d";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { LOST, through } from "./bed";
 import { Ripples } from "./ripples";
 import { Water } from "./water";
 import { LONG_2, shownOf, swellAt } from "./wave";
@@ -31,6 +33,12 @@ export type SheetOptions = {
    * that is still now: give it for one that gets waves later.
    */
   cell?: f64;
+  /**
+   * How high the ground is at a place: where the water is shallow one sees it. For water that has an end. It is asked once, at 512 by 512
+   * places, as deep as it is then; `Water.level` may change after that. Made for up to some 150 m: there a place is 30 cm wide, and in a
+   * lake of 300 m, whose places are 60 cm, a steep bank is no more than one of them.
+   */
+  bottom?: (x: f64, z: f64) => f64;
   /** Rings and wakes, which are drawn with it. Give a `Mirror` of the material `depth` then: a ripple moves what
    * floats there by little, and a wood behind the lake by much. */
   ripples?: Ripples;
@@ -38,6 +46,9 @@ export type SheetOptions = {
 
 /** How wide a pixel is a metre away, more or less, as the shader isn't told of the camera's lens. */
 const PIXEL: f32 = 0.0011;
+/** The ground, as light: what a `Stream` has when it isn't told another. */
+const DARK: Vec3f = vec3f(0.030, 0.025, 0.018);
+const PALE: Vec3f = vec3f(0.135, 0.115, 0.085);
 
 /** No ripple is lit as if it were steeper, however steep it is. */
 const STEEPEST: f32 = 0.25;
@@ -46,9 +57,11 @@ const STEEPEST: f32 = 0.25;
 struct Swell {
   /** `Waves.wind` */
   readonly wind: Vec4f;
-  /** `Waves.turnsAt` the spot; and last how far from there the waves lift it, in metres: 0 is everywhere. */
+  /** `Waves.turnsAt` the spot; and last how far from there the waves lift it, in metres: 0 is everywhere, and
+   * less than 0 as well, for a shape of its own, which isn't cut off at the ends. */
   readonly turns: Vec4f;
-  /** A place near the camera in x and y: all is counted from there. In z 1 over the metres of the ripples' grid, whose middle it is then, or 0. */
+  /** A place near the camera in x and y: all is counted from there. In z 1 over the metres of the ripples' grid, whose middle it is then, or 0. In w how
+   * much higher the water stands than when it was asked how deep it is. */
   readonly spot: Vec4f;
   /** Where the water ends, from there: its least x and z, and its greatest. */
   readonly ends: Vec4f;
@@ -62,8 +75,12 @@ function liftAt(reach: f32, x: f32, z: f32): f32 {
 
 @gpu
 function lifted(v: Vertex, my: Swell): Vertex {
-  const x: f32 = Math.min(Math.max(v.position.x - my.spot.x, my.ends.x), my.ends.z);
-  const z: f32 = Math.min(Math.max(v.position.z - my.spot.y, my.ends.y), my.ends.w);
+  let x: f32 = v.position.x - my.spot.x;
+  let z: f32 = v.position.z - my.spot.y;
+  if (my.turns.w >= 0.0) {
+    x = Math.min(Math.max(x, my.ends.x), my.ends.z);
+    z = Math.min(Math.max(z, my.ends.y), my.ends.w);
+  }
   const s = swellAt(my.wind, my.turns, x, z, 0.0) * liftAt(my.turns.w, x, z);
   return {
     ...v,
@@ -89,13 +106,11 @@ function rippled(s: Surface, p: Pixel, my: Swell): Surface {
   return { ...s, normal: p.toEye.y < 0.0 ? -up : up, roughness: Math.min(rough, 1.0) };
 }
 
-/** The same with the ripples, whose texture has its middle at the spot. */
-@gpu
-function ringed(s: Surface, p: Pixel, my: Swell, ripples: Texture2D, clamped: Sampler): Surface {
-  const plain = rippled(s, p, my);
+/** What the ripples make of a surface: where it faces, and in w how much foam there is. Their texture has its middle at the spot. */
+function ringsAt(plain: Surface, p: Pixel, my: Swell, ripples: Texture2D, clamped: Sampler): Vec4f {
   const at = vec2f(p.custom.x, p.custom.y) * my.spot.z + 0.5;
   if (my.spot.z === 0.0 || at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0) {
-    return plain;
+    return vec4f(plain.normal, 0.0);
   }
   const r = ripples.sampleLevel(clamped, at, 0.0);
   const steep: f32 = Math.sqrt(r.y * r.y + r.z * r.z);
@@ -104,17 +119,58 @@ function ringed(s: Surface, p: Pixel, my: Swell, ripples: Texture2D, clamped: Sa
   const n = plain.normal;
   const side: f32 = n.y < 0.0 ? -1.0 : 1.0;
   const up = (n * side / Math.max(n.y * side, 0.05) - vec3f(r.y, 0.0, r.z) * less).normalize();
+  return vec4f(up * side, r.w);
+}
+
+/** A surface with these, whose water is of that colour. */
+function under(plain: Surface, color: Vec3f, rings: Vec4f): Surface {
   return {
     ...plain,
-    normal: up * side,
-    color: vec4f(plain.color.xyz.mix(vec3f(0.7, 0.75, 0.75), r.w * 0.7), plain.color.w),
-    roughness: plain.roughness + (0.6 - plain.roughness) * r.w,
+    normal: rings.xyz,
+    color: vec4f(color.mix(vec3f(0.7, 0.75, 0.75), rings.w * 0.7), plain.color.w),
+    roughness: plain.roughness + (0.6 - plain.roughness) * rings.w,
   };
+}
+
+/** The same as `rippled` with the ripples. */
+@gpu
+function ringed(s: Surface, p: Pixel, my: Swell, ripples: Texture2D, clamped: Sampler): Surface {
+  const plain = rippled(s, p, my);
+  return under(plain, plain.color.xyz, ringsAt(plain, p, my, ripples, clamped));
+}
+
+/** The same where one sees the ground. `depths`: how deep it is over all of the water, in metres; less than 0 where the ground stands out. */
+@gpu
+function shallow(
+  s: Surface,
+  p: Pixel,
+  my: Swell,
+  ripples: Texture2D,
+  depths: Texture2D,
+  clamped: Sampler,
+): Surface {
+  const plain = rippled(s, p, my);
+  const rings = ringsAt(plain, p, my, ripples, clamped);
+  const at = vec2f(
+    (p.custom.x - my.ends.x) / (my.ends.z - my.ends.x),
+    (p.custom.y - my.ends.y) / (my.ends.w - my.ends.y),
+  );
+  const deep: f32 = depths.sampleLevel(clamped, at, 0.0).x + my.spot.w;
+  // (From below one sees no ground in it.)
+  if (deep >= LOST || p.toEye.y < 0.0) {
+    return under(plain, plain.color.xyz, rings);
+  }
+  const slope = vec3f(-rings.x, 0.0, -rings.z);
+  const pixel: f32 = p.distance * PIXEL;
+  const water = plain.color.xyz;
+  const color = through(p.position, slope, Math.max(deep, 0.0), pixel, water, DARK, PALE);
+  return under(plain, color, rings);
 }
 
 const LIFTED: ShaderFunction = gpuCode(lifted);
 const RIPPLED: ShaderFunction = gpuCode(rippled);
 const RINGED: ShaderFunction = gpuCode(ringed);
+const SHALLOW: ShaderFunction = gpuCode(shallow);
 const NONE: Vec4 = { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
 /** One for all water. (`reach`: no wave lifts a corner by more metres; else it would vanish at the picture's edge.) */
 const SWELL = new Shader({
@@ -132,6 +188,16 @@ const RINGS = new Shader({
   surface: RINGED,
   reach: 16.0,
 });
+const BANKS = new Shader({
+  name: "water with banks",
+  values: { wind: NONE, turns: NONE, spot: NONE, ends: NONE },
+  textures: { ripples: "2d", depths: "2d" },
+  vertex: LIFTED,
+  surface: SHALLOW,
+  reach: 16.0,
+});
+/** Places to a side that are asked how deep it is. */
+const PLACES: i64 = 512;
 /** Metres to a side that have waves at most: of what is wider a part follows the camera, as wide as its faces allow. */
 const WAVY = 400.0;
 /** From there on it is flat, with one face to each side, up to so many metres. */
@@ -155,11 +221,14 @@ export class Sheet extends Part {
   readonly #camera: Camera;
   readonly #material: Material;
   readonly #ripples: Ripples | null;
+  /** How deep it is, and at which level it was asked; and what stands for the ripples where there are none. */
+  readonly #depths: Texture | null;
+  readonly #none: Texture | null;
+  readonly #level: f64;
   /** The sheet follows the camera by so many metres at a time; 0: it lies still. */
   readonly #cell: f64;
-  /** How far around the camera it has waves; 0: everywhere. */
+  /** How far around the camera it has waves; 0: everywhere; less: as well, and it isn't cut off at the water's ends. */
   readonly #reach: f64;
-  readonly #cut: bool;
 
   /** `camera`: whose picture it is, as the waves are counted from near by: far from the middle of the world they would get steps else. */
   constructor(world: World, water: Water, camera: Camera, options: SheetOptions = {}) {
@@ -171,10 +240,21 @@ export class Sheet extends Part {
     const ripples = options.ripples ?? null;
     const texture = ripples?.texture ?? null;
     this.#ripples = texture === null ? null : ripples;
+    const bottom = options.bottom ?? null;
+    this.#level = water.level;
+    this.#depths = bottom === null ? null : depthsOf(water, bottom);
+    this.#none = this.#depths === null || texture !== null ? null : empty();
+    const depths = this.#depths;
     this.#material =
-      texture === null
-        ? new Material({ ...look, shader: SWELL })
-        : new Material({ ...look, shader: RINGS, textures: { ripples: texture } });
+      depths !== null
+        ? new Material({
+          ...look,
+          shader: BANKS,
+          textures: { ripples: texture ?? this.#none!, depths },
+        })
+        : texture === null
+          ? new Material({ ...look, shader: SWELL })
+          : new Material({ ...look, shader: RINGS, textures: { ripples: texture } });
     const given = options.geometry ?? null;
     const cell = options.cell ?? (water.waves.moves ? water.waves.length * 0.06 : Infinity);
     const wavy = Math.min(WAVY, MOST * cell);
@@ -183,8 +263,8 @@ export class Sheet extends Part {
     const count = cells(wavy, cell);
     this.#cell = follows ? wavy / count : 0.0;
     // (Never 0 when it follows, however large its faces are.)
-    this.#reach = follows ? Math.max(wavy * 0.5 - wavy / count - 1.0, 1.0e-3) : 0.0;
-    this.#cut = given === null;
+    this.#reach =
+      given !== null ? -1.0 : follows ? Math.max(wavy * 0.5 - wavy / count - 1.0, 1.0e-3) : 0.0;
     this.object = world.add({
       geometry:
         given ??
@@ -217,8 +297,13 @@ export class Sheet extends Part {
     const cell = this.#cell;
     material.setValue("wind", four(waves.wind));
     material.setValue("turns", four(waves.turnsAt(x, z, (1.0 - t) * step, this.#reach)));
-    material.setValue("spot", { x, y: z, z: rings ? 1.0 / ripples!.size : 0.0, w: 0.0 });
-    const [w, d] = [this.#cut ? wide * 0.5 : Infinity, this.#cut ? deep * 0.5 : Infinity];
+    material.setValue("spot", {
+      x,
+      y: z,
+      z: rings ? 1.0 / ripples!.size : 0.0,
+      w: this.#water.levelAt(t) - this.#level,
+    });
+    const [w, d] = [wide * 0.5, deep * 0.5];
     material.setValue("ends", {
       x: Math.max(at.x - w - x, -NO_END),
       y: Math.max(at.z - d - z, -NO_END),
@@ -234,7 +319,37 @@ export class Sheet extends Part {
   /** It is taken out of its world. */
   override dispose(): void {
     this.#world.remove(this.object);
+    this.#depths?.dispose();
+    this.#none?.dispose();
   }
+}
+
+/** How deep a water is over all of it. */
+function depthsOf(water: Water, bottom: (x: f64, z: f64) => f64): Texture {
+  const { at, wide, deep, level } = water;
+  if (!(wide < Infinity && deep < Infinity)) {
+    throw new RangeError("water: a sheet that shows the ground needs water with an end");
+  }
+  const all: f32[] = [];
+  for (let j: i64 = 0; j < PLACES; j++) {
+    const z = at.z + (((j as f64) + 0.5) / (PLACES as f64) - 0.5) * deep;
+    for (let i: i64 = 0; i < PLACES; i++) {
+      const x = at.x + (((i as f64) + 0.5) / (PLACES as f64) - 0.5) * wide;
+      // (Half a number has no more than 65504.)
+      all.push(Math.min(Math.max(level - bottom(x, z), -1000.0), 1000.0) as f32);
+    }
+  }
+  const n = PLACES as i32;
+  const made = Texture.create(n, n, Format.R16f, TextureUse.Sampled);
+  made.writeFloats(0, 0, n, n, all);
+  return made;
+}
+
+/** For ripples where there are none: the shader doesn't ask it. */
+function empty(): Texture {
+  const made = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+  made.write(0, 0, 1, 1, [0, 0, 0, 0]);
+  return made;
 }
 
 /** How many faces go into `size` metres. */
