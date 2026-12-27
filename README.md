@@ -24,3 +24,8 @@
 `valley/ferns/`: ferns that end at some 110 m (branch `game/fern-end`), the old picture at the left and the new one at the right.
 
 - `start.png`: the way's start, 11.8 and 3.4 million triangles. `way-150.png`: after 150 m. `above.png`: from above.
+
+`shadows/`: fewer looks for soft edges in a sun's second and third map (branch `scene3d/shadow-looks`), the old picture at the left and the new one at the right.
+
+- `railing-and-rail.png`: a railing with bars of 2 cm, the same larger, and a long rail through the maps.
+- `valley.png`: the way after 150 m; `valley-ground.png`: a part of its ground, twice as large.
