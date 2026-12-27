@@ -23,6 +23,7 @@ code: no model, image or sound from elsewhere.
 |---|---|---|
 | The ground, 512 by 512 m | corners a metre apart in tiles of 64 m, and a third of that along the water; earth, needles, moss, grass, rock and the trodden way in one shader | `velvet-scene3d`, `velvet-materials` |
 | The wood | 8,600 trees of 4 forms, sown by rules: none on the way, few at the water | `velvet-levels` (`sow`), `velvet-plants` |
+| Ferns | 51,000 in patches, drawn as far as 75 to 110 m; farther off they are a colour of the ground | `velvet-levels` (`sow`), `velvet-plants` |
 | Rocks | 6 forms of 145,000 triangles, shown 2,900 times and more; made at the first start, then read | `velvet-fine` |
 | Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet-scene3d`, `velvet-water` |
 | The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet-physics`, `velvet-water` |
@@ -50,10 +51,10 @@ one cell to the next.
 ## Figures
 
 What a picture may cost at 2560 by 1440: 8 ms on a good card, 16 ms on a middling one, and at most 4 ms of the processor. A step
-of the game: under 0.5 ms. Real cards haven't been asked yet; on a software card a step takes 0.08 ms. The
-dearest view, out of the wood, draws in 134 calls and 11.6 million triangles, without rocks and shadows (`tools/count.velt` leaves
-out one kind after the other): 8.7 million are ferns, which have one form for all distances, 2.3 million trees, 0.5 million the
-rest. So ferns need a middle and a far form before grass comes, and grass has to cost less than that saves.
+of the game: under 0.5 ms. A Mac (M4) took 82 ms for a picture in the middle of the way before the ferns ended; on a software card a step takes 0.08 ms. The
+dearest view, out of the wood, draws in 143 calls and 3.4 million triangles, without rocks and shadows (`tools/count.velt` leaves
+out one kind after the other). It was 11.8 million while each fern was drawn however far away; now they end at some 110 m, each at a place of
+its own, and beyond the ground has their colour. A middle and a far form for them come before grass does.
 
 ## What is missing in the packages
 
