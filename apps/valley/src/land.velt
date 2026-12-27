@@ -1,7 +1,8 @@
 // valley (internal): `Land`, the ground as triangles of a metre: the one thing that is drawn, that carries bodies, and that says where
-// something stands. A height between two corners is that of the triangle, so nobody floats and nobody sinks.
+// something stands. A height between two corners is that of the triangle, so nobody floats and nobody sinks. Along the water its corners are
+// closer to each other, or the water's edge would be long straight pieces.
 
-import { Geometry, GeometryData, Vec3, vec3 } from "velvet-scene3d";
+import { Geometry, Vec3, vec3 } from "velvet-scene3d";
 import { Shape } from "velvet-physics";
 import { heightOf, REACH, soft, streamAt, toPool, toStream, toWay } from "./shape";
 import { Under } from "./under";
@@ -11,14 +12,34 @@ const STEP: f64 = 1.0;
 const SIDE: i64 = (REACH * 2.0 / STEP) as i64 + 1;
 /** Metres along a tile's side. */
 export const TILE: i64 = 64;
+/**
+ * Blocks of so many metres to a side are fine as a whole, with so many corners for each metre: those with the water's edge in them. Where a
+ * fine one meets one that isn't, its corners lie on the other's straight edge: so there is no crack.
+ */
+const BLOCK: i64 = 8;
+const FINE: i64 = 3;
+const BLOCKS: i64 = (SIDE - 1) / BLOCK;
 /** How far the edge of a tile hangs down, so that no light shows between one that is coarse and one that is fine. */
 const SKIRT: f64 = 1.5;
+/** And that of a fine block, where a coarse one is beside it. */
+const HEM: f64 = 0.05;
 
 /** A tile's place: its middle. */
 export type Tile = { readonly x: f64; readonly z: f64; readonly column: i64; readonly row: i64 };
 
+/** What a tile is made of, while it is. */
+class Corners {
+  readonly positions: f32[] = [];
+  readonly normals: f32[] = [];
+  readonly uvs: f32[] = [];
+  readonly colors: f32[] = [];
+  readonly indices: u32[] = [];
+}
+
 export class Land {
   readonly #heights: f32[] = [];
+  /** For each block the heights of its own corners, by rows, or null. */
+  readonly #fine: (f32[] | null)[] = [];
 
   constructor() {
     for (let j: i64 = 0; j < SIDE; j++) {
@@ -26,6 +47,80 @@ export class Land {
         this.#heights.push(heightOf((i as f64) * STEP - REACH, (j as f64) * STEP - REACH) as f32);
       }
     }
+    const wet: bool[] = [];
+    for (let row: i64 = 0; row < BLOCKS; row++) {
+      for (let column: i64 = 0; column < BLOCKS; column++) {
+        wet.push(this.#atWater(column, row));
+      }
+    }
+    for (let row: i64 = 0; row < BLOCKS; row++) {
+      for (let column: i64 = 0; column < BLOCKS; column++) {
+        this.#fine.push(wet[row * BLOCKS + column] ? this.#finer(column, row, wet) : null);
+      }
+    }
+  }
+
+  /** Whether the edge of the stream or of the pool is in a block. */
+  #atWater(column: i64, row: i64): bool {
+    // (Most are far from it, which one place says.)
+    const middle = (n: i64): f64 => ((n * BLOCK + BLOCK / 2) as f64) * STEP - REACH;
+    const [x0, z0] = [middle(column), middle(row)];
+    if (toStream(x0, z0) > 20.0 && Math.abs(toPool(x0, z0)) > 25.0) {
+      return false;
+    }
+    for (let j: i64 = 0; j <= BLOCK; j += 2) {
+      for (let i: i64 = 0; i <= BLOCK; i += 2) {
+        const [a, b] = [column * BLOCK + i, row * BLOCK + j];
+        const [x, z] = [(a as f64) * STEP - REACH, (b as f64) * STEP - REACH];
+        const shore = toPool(x, z);
+        if (
+          (shore > -4.0 && toStream(x, z) < 4.0) ||
+          (shore < 9.0 && Math.abs(this.#corner(a, b)) < 0.25)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** The heights of a block's fine corners. */
+  #finer(column: i64, row: i64, wet: readonly bool[]): f32[] {
+    const n = BLOCK * FINE;
+    const has = (c: i64, r: i64): bool =>
+      c >= 0 && r >= 0 && c < BLOCKS && r < BLOCKS && wet[r * BLOCKS + c];
+    const [left, right] = [has(column - 1, row), has(column + 1, row)];
+    const [above, below] = [has(column, row - 1), has(column, row + 1)];
+    const all: f32[] = [];
+    for (let j: i64 = 0; j <= n; j++) {
+      for (let i: i64 = 0; i <= n; i++) {
+        const [a, b] = [column * BLOCK + i / FINE, row * BLOCK + j / FINE];
+        const [s, t] = [((i % FINE) as f64) / (FINE as f64), ((j % FINE) as f64) / (FINE as f64)];
+        const high = this.#corner(a, b);
+        if (s === 0.0 && t === 0.0) {
+          all.push(high as f32);
+        } else if ((j === 0 && !above) || (j === n && !below)) {
+          all.push((high + (this.#corner(a + 1, b) - high) * s) as f32);
+        } else if ((i === 0 && !left) || (i === n && !right)) {
+          all.push((high + (this.#corner(a, b + 1) - high) * t) as f32);
+        } else {
+          const [x, z] = [((a as f64) + s) * STEP - REACH, ((b as f64) + t) * STEP - REACH];
+          all.push(heightOf(x, z) as f32);
+        }
+      }
+    }
+    return all;
+  }
+
+  /** The fine corner `i`, `j`, counted over all the land; null where it isn't in a fine block. */
+  #fineCorner(i: i64, j: i64): f64 | null {
+    const n = BLOCK * FINE;
+    const [column, row] = [
+      i / n < BLOCKS ? i / n : BLOCKS - 1,
+      j / n < BLOCKS ? j / n : BLOCKS - 1,
+    ];
+    const block = this.#fine[row * BLOCKS + column];
+    return block === null ? null : block[(j - row * n) * (n + 1) + i - column * n] as f64;
   }
 
   #corner(i: i64, j: i64): f64 {
@@ -43,13 +138,33 @@ export class Land {
       Math.min(Math.floor(v), most - 1.0) as i64,
     ];
     const [s, t] = [u - (i as f64), v - (j as f64)];
-    // As `Shape.heightField` has them: a cell is cut from its lower right to its upper left.
-    if (s + t <= 1.0) {
-      const a = this.#corner(i, j);
-      return a + (this.#corner(i + 1, j) - a) * s + (this.#corner(i, j + 1) - a) * t;
+    const block = this.#fine[(j / BLOCK) * BLOCKS + i / BLOCK];
+    if (block !== null) {
+      const [p, q] = [
+        ((i % BLOCK) as f64 + s) * (FINE as f64),
+        ((j % BLOCK) as f64 + t) * (FINE as f64),
+      ];
+      const last = (BLOCK * FINE - 1) as f64;
+      const [k, l] = [Math.min(Math.floor(p), last), Math.min(Math.floor(q), last)];
+      const at = (l as i64) * (BLOCK * FINE + 1) + (k as i64);
+      const down = at + BLOCK * FINE + 1;
+      return between(
+        p - k,
+        q - l,
+        block[at] as f64,
+        block[at + 1] as f64,
+        block[down] as f64,
+        block[down + 1] as f64,
+      );
     }
-    const c = this.#corner(i + 1, j + 1);
-    return c + (this.#corner(i, j + 1) - c) * (1.0 - s) + (this.#corner(i + 1, j) - c) * (1.0 - t);
+    return between(
+      s,
+      t,
+      this.#corner(i, j),
+      this.#corner(i + 1, j),
+      this.#corner(i, j + 1),
+      this.#corner(i + 1, j + 1),
+    );
   }
 
   /** Where the ground faces, over two metres. */
@@ -73,9 +188,37 @@ export class Land {
     return all;
   }
 
-  /** A tile for bodies: its middle is at (0, 0). */
+  /** Whether a tile has fine blocks. */
+  #hasFine(tile: Tile): bool {
+    const many = TILE / BLOCK;
+    for (let row: i64 = 0; row < many; row++) {
+      for (let column: i64 = 0; column < many; column++) {
+        if (this.#fine[(tile.row * many + row) * BLOCKS + tile.column * many + column] !== null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** A tile for bodies: its middle is at (0, 0). With a fine block in it all of it has fine corners, those elsewhere on the coarse triangles. */
   solid(tile: Tile): Shape {
     const heights: f32[] = [];
+    if (this.#hasFine(tile)) {
+      const n = TILE * FINE;
+      for (let j: i64 = 0; j <= n; j++) {
+        for (let i: i64 = 0; i <= n; i++) {
+          const [a, b] = [tile.column * n + i, tile.row * n + j];
+          const [x, z] = [
+            (a as f64) / (FINE as f64) * STEP - REACH,
+            (b as f64) / (FINE as f64) * STEP - REACH,
+          ];
+          heights.push((this.#fineCorner(a, b) ?? this.at(x, z)) as f32);
+        }
+      }
+      const width = (TILE as f64) * STEP;
+      return Shape.heightField({ columns: n + 1, rows: n + 1, heights, width, depth: width });
+    }
     for (let j: i64 = 0; j <= TILE; j++) {
       for (let i: i64 = 0; i <= TILE; i++) {
         heights.push(this.#corner(tile.column * TILE + i, tile.row * TILE + j) as f32);
@@ -87,27 +230,24 @@ export class Land {
 
   /** A tile to look at, its middle at (0, 0), with a corner every `each` metres. `under`: what fell on it. */
   seen(tile: Tile, each: i64 = 1, under: Under | null = null): Geometry {
-    const data = {
-      positions: [] as f32[],
-      normals: [] as f32[],
-      uvs: [] as f32[],
-      colors: [] as f32[],
-      indices: [] as u32[],
-    };
+    const data = new Corners();
     const n = TILE / each;
-    const put = (i: i64, j: i64, down: f64): void => {
-      const [a, b] = [tile.column * TILE + i * each, tile.row * TILE + j * each];
-      const [x, z] = [(a as f64) * STEP - REACH, (b as f64) * STEP - REACH];
+    const place = (x: f64, z: f64, high: f64, down: f64): void => {
       const up = this.up(x, z);
-      data.positions.push(
-        (x - tile.x) as f32,
-        (this.#corner(a, b) - down) as f32,
-        (z - tile.z) as f32,
-      );
+      data.positions.push((x - tile.x) as f32, (high - down) as f32, (z - tile.z) as f32);
       data.normals.push(up.x as f32, up.y as f32, up.z as f32);
       data.uvs.push(0.0, 0.0);
-      data.colors.push(...marks(x, z, this.#corner(a, b)), under?.at(x, z) ?? 0.0);
+      data.colors.push(...marks(x, z, high), under?.at(x, z) ?? 0.0);
     };
+    const put = (i: i64, j: i64, down: f64): void => {
+      const [a, b] = [tile.column * TILE + i * each, tile.row * TILE + j * each];
+      place((a as f64) * STEP - REACH, (b as f64) * STEP - REACH, this.#corner(a, b), down);
+    };
+    // The block that a piece of a metre is in, if that is fine. (A tile that is seen from far away needs none.)
+    const fineAt = (i: i64, j: i64): bool =>
+      each === 1 &&
+      this.#fine[(tile.row * TILE + j) / BLOCK * BLOCKS + (tile.column * TILE + i) / BLOCK] !==
+        null;
     for (let j: i64 = 0; j <= n; j++) {
       for (let i: i64 = 0; i <= n; i++) {
         put(i, j, 0.0);
@@ -116,14 +256,24 @@ export class Land {
     const at = (i: i64, j: i64): u32 => (j * (n + 1) + i) as u32;
     for (let j: i64 = 0; j < n; j++) {
       for (let i: i64 = 0; i < n; i++) {
-        data.indices.push(at(i, j), at(i, j + 1), at(i + 1, j));
-        data.indices.push(at(i + 1, j + 1), at(i + 1, j), at(i, j + 1));
+        if (!fineAt(i, j)) {
+          data.indices.push(at(i, j), at(i, j + 1), at(i + 1, j));
+          data.indices.push(at(i + 1, j + 1), at(i + 1, j), at(i, j + 1));
+        }
       }
     }
     // The skirt, all around: each piece of the edge once more, lower.
     const edge = (from: (k: i64) => [i64, i64]): void => {
       for (let k: i64 = 0; k < n; k++) {
         const [a, b] = [from(k), from(k + 1)];
+        // (Where a fine block is at the edge its own hem is the skirt.)
+        const least = (u: i64, v: i64): i64 => {
+          const low = u < v ? u : v;
+          return low < n ? low : n - 1;
+        };
+        if (fineAt(least(a[0], b[0]), least(a[1], b[1]))) {
+          continue;
+        }
         const first = (data.positions.length as i64) / 3;
         put(a[0], a[1], SKIRT);
         put(b[0], b[1], SKIRT);
@@ -135,8 +285,72 @@ export class Land {
     edge((k) => [k, n]);
     edge((k) => [0, k]);
     edge((k) => [n, n - k]);
-    return new Geometry(data as GeometryData);
+    for (let j: i64 = 0; j < TILE; j += BLOCK) {
+      for (let i: i64 = 0; i < TILE; i += BLOCK) {
+        if (fineAt(i, j)) {
+          const [column, row] = [(tile.column * TILE + i) / BLOCK, (tile.row * TILE + j) / BLOCK];
+          this.#block(column, row, data, place);
+        }
+      }
+    }
+    const { positions, normals, uvs, colors, indices } = data;
+    return new Geometry({ positions, normals, uvs, colors, indices });
   }
+
+  /** The triangles of a fine block, after the corners that `data` has; `place` takes a corner: x, z, how high the ground is, how far below. */
+  #block(
+    column: i64,
+    row: i64,
+    data: Corners,
+    place: (x: f64, z: f64, high: f64, down: f64) => void,
+  ): void {
+    const n = BLOCK * FINE;
+    const heights = this.#fine[row * BLOCKS + column]!;
+    const first = (data.positions.length as i64) / 3;
+    const at = (i: i64, j: i64): u32 => (first + j * (n + 1) + i) as u32;
+    const put = (i: i64, j: i64, down: f64): void => {
+      const x = ((column * BLOCK) as f64 + (i as f64) / (FINE as f64)) * STEP - REACH;
+      const z = ((row * BLOCK) as f64 + (j as f64) / (FINE as f64)) * STEP - REACH;
+      place(x, z, heights[j * (n + 1) + i] as f64, down);
+    };
+    for (let j: i64 = 0; j <= n; j++) {
+      for (let i: i64 = 0; i <= n; i++) {
+        put(i, j, 0.0);
+      }
+    }
+    for (let j: i64 = 0; j < n; j++) {
+      for (let i: i64 = 0; i < n; i++) {
+        data.indices.push(at(i, j), at(i, j + 1), at(i + 1, j));
+        data.indices.push(at(i + 1, j + 1), at(i + 1, j), at(i, j + 1));
+      }
+    }
+    // Its hem, all around: a coarse triangle beside it has no corner where it has some, and a pixel might fall between them.
+    // At its tile's edge it hangs as far as a tile's.
+    const many = TILE / BLOCK;
+    const edge = (outside: bool, from: (k: i64) => [i64, i64]): void => {
+      const hang = outside ? SKIRT : HEM;
+      for (let k: i64 = 0; k < n; k++) {
+        const [a, b] = [from(k), from(k + 1)];
+        const low = (data.positions.length as i64) / 3;
+        put(a[0], a[1], hang);
+        put(b[0], b[1], hang);
+        const [p, q] = [at(a[0], a[1]), at(b[0], b[1])];
+        data.indices.push(p, q, low as u32, q, (low + 1) as u32, low as u32);
+      }
+    };
+    edge(row % many === 0, (k) => [n - k, 0]);
+    edge(row % many === many - 1, (k) => [k, n]);
+    edge(column % many === 0, (k) => [0, k]);
+    edge(column % many === many - 1, (k) => [n, n - k]);
+  }
+}
+
+/** How high it is in a square cell, with its four corners: at the left and the right above, and below. */
+function between(s: f64, t: f64, a: f64, b: f64, c: f64, d: f64): f64 {
+  // As `Shape.heightField` has them: a cell is cut from its lower right to its upper left.
+  return s + t <= 1.0
+    ? a + (b - a) * s + (c - a) * t
+    : d + (c - d) * (1.0 - s) + (b - d) * (1.0 - t);
 }
 
 /** What the ground's shader is told of a place: how damp it is, how trodden, and how near the water's height. */

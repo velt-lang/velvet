@@ -21,10 +21,10 @@ code: no model, image or sound from elsewhere.
 
 | Part | How | From |
 |---|---|---|
-| The ground, 512 by 512 m | corners a metre apart in tiles of 64 m; earth, needles, moss, grass, rock and the trodden way in one shader | `velvet-scene3d`, `velvet-materials` |
+| The ground, 512 by 512 m | corners a metre apart in tiles of 64 m, and a third of that along the water; earth, needles, moss, grass, rock and the trodden way in one shader | `velvet-scene3d`, `velvet-materials` |
 | The wood | 8,600 trees of 4 forms, sown by rules: none on the way, few at the water | `velvet-levels` (`sow`), `velvet-plants` |
 | Rocks | 6 forms of 145,000 triangles, shown 2,900 times and more; made at the first start, then read | `velvet-fine` |
-| Water | the stream is a sheet that falls with its banks, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet-scene3d`, `velvet-water` |
+| Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet-scene3d`, `velvet-water` |
 | The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet-physics`, `velvet-water` |
 | Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet-physics`, `velvet-game` |
 | Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet-scene3d` |
@@ -61,7 +61,7 @@ rest. So ferns need a middle and a far form before grass comes, and grass has to
   which a height for each place can't give.
 - **Grass** by the ten thousand that bends in the wind, and a far wood that isn't one card for each tree.
 - **Night.** There are no stars and no moon, and nobody has measured what a sky that changes in each picture costs.
-- **Flowing water** is the game's own shader; a second game would want it from `velvet-materials`.
+- **Shallow water:** the pool is dark up to its bank; its first half metre should let the ground through.
 - **What a shader knows of its surroundings:** the ground at a rock's foot had to be told by hand, one height for each rock.
 - **Birch bark** is so white that it shines in the shade, and ferns are stiff.
 - **Shadows of a light to all sides:** a lantern that is carried lights what is near, and nothing throws a shadow in its light.

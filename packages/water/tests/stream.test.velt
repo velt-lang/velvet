@@ -1,0 +1,173 @@
+// water: a stream between its banks, and how it runs into a lake: no line and no step where one water becomes the other, nor at its sides.
+
+import { describe, expect, it } from "velt/test";
+import { hasGpu } from "velvet-gpu";
+import { Camera, Geometry, Light, Material, rgb, Sky, vec3, World } from "velvet-scene3d";
+import { Canvas } from "../../scene3d/tests/canvas";
+import { Sheet, Stream, StreamOptions, Water } from "../src/lib";
+
+/** It runs along x, 2 m to each side, and into a lake that begins at x = 0. */
+const shore = (x: f64, _z: f64): f64 => -x;
+const level = (x: f64, _z: f64): f64 => Math.max(-x, 0.0) * 0.03;
+/** Its banks go apart where the lake begins. */
+const bottom = (x: f64, z: f64): f64 =>
+  level(x, z) -
+  0.4 -
+  Math.min(Math.max(x, 0.0) * 0.4, 2.6) +
+  Math.max(Math.abs(z) - 1.5 - Math.max(x, 0.0) * 2.0, 0.0) * 0.3;
+const PLAIN: StreamOptions = {
+  area: { x: [-20.0, 20.0], z: [-12.0, 12.0] },
+  level,
+  aside: (_x, z) => Math.abs(z),
+  bottom,
+  reach: 3.0,
+};
+const INTO: StreamOptions = { ...PLAIN, into: { level: 0.0, shore, mouth: vec3(-2.0, 0.0, 0.0) } };
+
+describe("a stream", () => {
+  it("is all there between its banks, and goes over into the lake without a step", () => {
+    const world = new World();
+    const stream = new Stream(world, INTO);
+    expect(stream.objects.length).toBe(2.0);
+    expect(stream.left(-10.0, 0.0)).toBe(1.0);
+    expect(stream.left(-10.0, 2.9)).toBe(1.0);
+    expect(stream.left(12.0, 0.0)).toBe(0.0);
+    // By 10 cm it changes by little, along the middle and to the sides; and at its sides nothing is left of it.
+    let [most, edge, low] = [0.0, 0.0, Infinity];
+    for (let x = -12.0; x < 14.0; x += 0.1) {
+      for (let z = -8.0; z < 8.0; z += 0.1) {
+        const here = stream.left(x, z);
+        most = Math.max(most, Math.abs(stream.left(x + 0.1, z) - here));
+        most = Math.max(most, x < 0.0 ? 0.0 : Math.abs(stream.left(x, z + 0.1) - here));
+        if (
+          x > 0.0 &&
+          !(stream.covers(x + 0.5, z) && stream.covers(x, z + 0.5) && stream.covers(x, z - 0.5))
+        ) {
+          edge = Math.max(edge, here);
+        }
+        low = Math.min(low, stream.height(x, z));
+      }
+    }
+    expect(most < 0.18 ? "" : `${most}`).toBe("");
+    expect(edge < 0.12 ? "" : `${edge}`).toBe("");
+    // It never goes below the lake, or it would end in a line where the two meet.
+    expect(low).toBeGreaterThan(0.0);
+    stream.dispose();
+    expect(stream.objects.length).toBe(0.0);
+  });
+
+  it("goes down the hill, and in the lake out to all sides", () => {
+    const stream = new Stream(new World(), INTO);
+    const down = vec3(0.12, 0.0, 0.0);
+    expect(stream.way(-10.0, 1.0, down).x).toBeCloseTo(1.0, 6);
+    const [left, right] = [stream.way(5.0, -5.0, down), stream.way(5.0, 5.0, down)];
+    expect(left.z < -0.4 && right.z > 0.4).toBe(true);
+    expect(stream.way(-2.0, 0.0, vec3(0.0, 0.0, 0.0)).length()).toBeCloseTo(1.0, 6);
+  });
+
+  it("needs no lake, and says what can't be", () => {
+    const world = new World();
+    const stream = new Stream(world, PLAIN);
+    expect(stream.objects.length).toBe(1.0);
+    expect(stream.left(15.0, 0.0)).toBe(1.0);
+    expect(() => new Stream(world, { ...PLAIN, reach: 0.0 })).toThrow(
+      "water: a stream with a reach of 0",
+    );
+  });
+
+  it("is seen without a line where it ends, from above", () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const world = new World();
+    world.sky = new Sky({ sun: vec3(0.3, 0.5, -0.4) });
+    world.add({
+      light: Light.sun({ color: rgb(0xffffff) }),
+      position: vec3(0.3, 0.5, -0.4),
+      lookAt: vec3(0.0, 0.0, 0.0),
+    });
+    // (A bed of its own colour below all.)
+    const material = new Material({ color: rgb(0x504030) });
+    world.add({ geometry: Geometry.ground(80.0, 80.0), material, position: vec3(0.0, -3.5, 0.0) });
+    const camera = new Camera({
+      position: vec3(2.0, 22.0, 0.01),
+      lookAt: vec3(2.0, 0.0, 0.0),
+      fov: 0.8,
+    });
+    const lake = new Water({ at: vec3(20.0, 0.0, 0.0), size: [40.0, 40.0] });
+    const sheet = new Sheet(world, lake, camera, {
+      material: { color: rgb(0x07130f), roughness: 0.05 },
+    });
+    sheet.draw(1.0, 0.016);
+    const stream = new Stream(world, INTO);
+    const { pixels } = new Canvas(192).picture(world, camera);
+    // How bright each metre along its middle is, over a metre to both sides: 10 pixels are a metre.
+    const metre = 192.0 / (2.0 * 22.0 * Math.tan(0.4));
+    const bright = (x: f64, z: f64): f64 => {
+      const [u, v] = [96.0 + (x - 2.0) * metre, 96.0 + z * metre];
+      let [sum, n] = [0.0, 0.0];
+      for (let j = Math.round(v - metre) as i64; j < Math.round(v + metre); j++) {
+        for (let i = Math.round(u - metre * 0.25) as i64; i < Math.round(u + metre * 0.25); i++) {
+          sum += pixels[(j * 192 + i) * 4 + 2] as f64;
+          n += 1.0;
+        }
+      }
+      return sum / n;
+    };
+    const [there, gone] = [bright(-4.0, 0.0), bright(9.5, 0.0)];
+    let step = 0.0;
+    for (let x = -4.0; x < 9.5; x += 0.5) {
+      step = Math.max(step, Math.abs(bright(x + 0.5, 0.0) - bright(x, 0.0)));
+    }
+    expect(
+      Math.abs(there - gone) > 3.0 && step < Math.abs(there - gone) * 0.3
+        ? ""
+        : `${there} ${gone} ${step}`,
+    ).toBe("");
+    stream.dispose();
+    sheet.dispose();
+  });
+
+  it(
+    "has the same waves after ten minutes as after a second, also where it goes to all sides",
+    () => {
+      if (!hasGpu()) {
+        return;
+      }
+      const world = new World();
+      world.sky = new Sky({ sun: vec3(0.3, 0.3, -0.4) });
+      world.add({
+        light: Light.sun({ color: rgb(0xffffff) }),
+        position: vec3(0.3, 0.3, -0.4),
+        lookAt: vec3(0.0, 0.0, 0.0),
+      });
+      const stream = new Stream(world, INTO);
+      const camera = new Camera({
+        position: vec3(1.5, 6.0, 0.01),
+        lookAt: vec3(1.5, 0.0, 0.0),
+        fov: 0.8,
+      });
+      const canvas = new Canvas(192);
+      // How much a pixel differs from the next one and from the fifth: of fine grain the first is as large as the second.
+      const grain = (time: f64): [f64, f64] => {
+        world.time = time;
+        const { pixels } = canvas.picture(world, camera);
+        let [near, far] = [0.0, 0.0];
+        for (let j: i64 = 40; j < 150; j++) {
+          for (let i: i64 = 70; i < 120; i++) {
+            const here = pixels[(j * 192 + i) * 4 + 2] as f64;
+            near += Math.abs((pixels[((j + 1) * 192 + i) * 4 + 2] as f64) - here);
+            far += Math.abs((pixels[((j + 5) * 192 + i) * 4 + 2] as f64) - here);
+          }
+        }
+        return [near / 5500.0, far / 5500.0];
+      };
+      for (const time of [1.0, 600.0, 7200.0]) {
+        const [near, far] = grain(time);
+        // (Carried on and on it is 0.96 and more: finer than a pixel.)
+        expect(far > 2.0 && near < far * 0.7 ? "" : `${time}: ${near} ${far}`).toBe("");
+      }
+      stream.dispose();
+    },
+  );
+});
