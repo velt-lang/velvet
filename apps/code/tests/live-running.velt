@@ -1,13 +1,14 @@
 // code-app: live values in the whole app: nothing is built or started before the yes to it, the app has what stands in the editor, and a
 // save that it can't show brings a new one. The compiler and the app are within the test.
 
-import { existsSync, readFileSync, realpathSync } from "velt/fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "velt/fs";
 import { connect } from "velt/net";
 import { describe, expect, it } from "velt/test";
 import { Lines } from "velvet-tune/live/lines";
 import { meetEditor } from "velvet-tune/live/meeting";
 import { Told } from "velvet-tune/live/messages";
 import { copied } from "../src/live/copied";
+import { manifests } from "../src/live/manifests";
 import { Lives } from "../src/live/lives";
 import { fileOf, placeOf } from "../src/live/place";
 import { liveValuesOf } from "../src/live/plugin";
@@ -86,6 +87,7 @@ class Desk {
   constructor(name: string) {
     const programs: Programs = {
       copy: async ({ copy, sources }) => copied(sources, copy),
+      manifests: async ({ root }) => manifests(root),
       build: (_) => {
         const work = new Work();
         this.builds.push(work);
@@ -102,6 +104,8 @@ class Desk {
       "apps/gallery/src/part.velt": PART,
       "apps/gallery/src/other.velt": "export const a = 1;\n",
       "apps/tune/src/live.velt": "// It\n",
+      "apps/tune/package.velt": "// It\n",
+      "velt.lock.json": "{}\n",
     };
     this.app = new Folder(`live-${name}`, files, [liveValuesOf(this.lives, (_) => programs)]);
     this.file = `${this.app.path}/apps/gallery/src/part.velt`;
@@ -114,6 +118,18 @@ class Desk {
   async open(): Promise<void> {
     const _ = await this.app.bench.open(this.file);
     await this.app.until(() => this.app.bench.files.get(this.file) !== null);
+  }
+
+  /** Presses, and waits for the question. */
+  async asked(): Promise<void> {
+    this.press();
+    await this.app.until(() => this.app.hears(QUESTION));
+  }
+
+  /** Asks, and says yes. */
+  async trusted(): Promise<void> {
+    await this.asked();
+    this.app.click("button", "Trust, Build and Start");
   }
 
   press(): void {
@@ -145,8 +161,7 @@ class Desk {
   static async running(name: string): Promise<Desk> {
     const d = new Desk(name);
     await d.open();
-    d.press();
-    d.app.click("button", "Trust, Build and Start");
+    await d.trusted();
     const _ = await d.ready(1);
     return d;
   }
@@ -163,15 +178,14 @@ describe("live values", () => {
     const d = new Desk("ask");
     await d.open();
     expect(d.app.hears("Live:")).toBe(false);
-    d.press();
+    await d.asked();
     expect(d.app.hears(`${QUESTION}${realpathSync(d.app.path)}?`)).toBe(true);
     d.app.press("enter");
     expect([d.builds.length as i64, d.apps.length as i64]).toEqual([0, 0]);
     expect(existsSync(`${d.app.path}/apps/tune/target`)).toBe(false);
     d.app.press("escape");
     expect(d.app.hears(QUESTION)).toBe(false);
-    d.press();
-    d.app.click("button", "Trust, Build and Start");
+    await d.trusted();
     await d.app.until(() => d.builds.length === 1);
     expect(d.app.hears("Live: building")).toBe(true);
     expect(readFileSync(`${d.app.path}/apps/tune/target/live/part.velt`)).toBe(
@@ -268,13 +282,69 @@ describe("live values", () => {
     const d = await Desk.running("over");
     d.apps[0].over();
     await d.app.until(() => !d.app.hears("Live:"));
-    d.press();
-    d.app.click("button", "Trust, Build and Start");
+    await d.trusted();
     const app = await d.ready(2);
     d.press();
     d.app.click("button", "Stop");
     await d.app.until(() => app.isEnded && app.isGone);
     expect(d.app.hears("Live:")).toBe(false);
+    d.end();
+  });
+});
+
+describe("the yes to live values", () => {
+  const SEEN_LATER = "size() + 1.0";
+
+  it("isn't used for a file that another program wrote", async () => {
+    const d = await Desk.running("theirs");
+    writeFileSync(d.file, PART.replace("size()", SEEN_LATER));
+    await d.app.until(() => {
+      const _ = d.app.bench.files.look();
+      return d.lives.isLater(d.uri, "Part:0", "style.width");
+    });
+    expect(d.app.hears("Live: running")).toBe(true);
+    expect(d.builds.length).toBe(1);
+    d.end();
+  });
+
+  for (const file of ["apps/tune/package.velt", "velt.lock.json", "packages/new/package.velt"]) {
+    it(`is over when ${file} is another: it stops, and asks again`, async () => {
+      const d = await Desk.running(`manifest-${file.replaceAll("/", "-")}`);
+      mkdirSync(`${d.app.path}/packages/new`, { recursive: true });
+      writeFileSync(`${d.app.path}/${file}`, "// Something else\n");
+      d.put("size()", SEEN_LATER);
+      await d.save();
+      await d.app.until(() => d.app.hears("is another than when you said yes"));
+      expect(d.app.hears(QUESTION)).toBe(true);
+      expect(d.apps[0].isEnded).toBe(true);
+      expect(d.builds.length).toBe(1);
+      d.app.click("button", "Trust, Build and Start");
+      const _ = await d.ready(2);
+      d.end();
+    });
+  }
+
+  it("isn't for what became another while it was asked", async () => {
+    const d = new Desk("meanwhile");
+    await d.open();
+    await d.asked();
+    writeFileSync(`${d.app.path}/velt.lock.json`, "{ }\n");
+    d.app.click("button", "Trust, Build and Start");
+    await d.app.until(() => d.app.hears("is another than when you said yes"));
+    expect(d.builds.length).toBe(0);
+    d.end();
+  });
+
+  it("is kept nowhere: each start asks, also one anew", async () => {
+    const d = await Desk.running("each");
+    d.press();
+    d.app.click("button", "Build Anew");
+    await d.app.until(() => d.app.hears(QUESTION));
+    expect(d.builds.length).toBe(1);
+    d.app.press("escape");
+    expect(d.app.hears("Live:")).toBe(false);
+    await d.asked();
+    expect(d.builds.length).toBe(1);
     d.end();
   });
 });
