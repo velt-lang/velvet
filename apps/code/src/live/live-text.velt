@@ -1,0 +1,107 @@
+// code-app: `LiveText`, a document whose values a running app shows while they are written. It knows from which text the app was built,
+// and tells at each change what is to be over the app's values: at once when it is within one value, else after the text rested.
+
+import { Later as Clock, Signal, signal } from "velvet";
+import { CodeDocument } from "velvet-code";
+import { Change } from "velvet-code/text/change";
+import { Differences, Later, Over } from "velvet-tune/live/differences";
+import { Edited, Following } from "velvet-tune/live/following";
+import { Looker } from "../looker";
+import { comparedThere } from "./compared";
+
+/** So long (seconds) the text rests before it is read again. */
+const REST: f64 = 0.3;
+
+export type LiveOptions = {
+  /** As the app's marks call the file: "pages/home.velt". */
+  readonly file: string;
+  /** The text that the app was built from. */
+  readonly built: string;
+  readonly clock: Clock;
+  /** `EditorHost.start`, or what runs a work in its place. */
+  readonly start: (work: () => Promise<void>) => void;
+  /** All that is to be over this file's values from now on. */
+  readonly tell: (overs: readonly Over[]) => void;
+};
+
+export class LiveText {
+  /** Counts what is another in `later`. */
+  readonly turn: Signal<i64> = signal<i64>(0);
+  readonly #document: CodeDocument;
+  readonly #clock: Clock;
+  readonly #file: string;
+  readonly #tell: (overs: readonly Over[]) => void;
+  readonly #following: Following = new Following();
+  readonly #looker: Looker<Differences | null>;
+  #due: i64 = 0;
+  readonly #stop: () => void;
+  #isOver: bool = false;
+
+  constructor(document: CodeDocument, options: LiveOptions) {
+    this.#document = document;
+    const { built } = options;
+    [this.#clock, this.#file, this.#tell] = [options.clock, options.file, options.tell];
+    this.#looker = new Looker<Differences | null>(
+      document,
+      (text, _) => comparedThere(built, text),
+      options.start,
+    );
+    this.#stop = document.onChange((change) => this.#follow(change));
+    this.#ask();
+  }
+
+  end(): void {
+    this.#isOver = true;
+    this.#stop();
+    this.#calm();
+  }
+
+  /** The values that are seen after the next build only, by the tags of this file. */
+  get later(): Later[] {
+    return this.#following.later;
+  }
+
+  /** It was read as it is now, or everything since is known. */
+  get isRead(): bool {
+    return !this.#following.isLost;
+  }
+
+  #follow({ deltas }: Change): void {
+    const edits = deltas.map(
+      ({ from, text, to }): Edited => ({ from, to, length: text.length as i64 }),
+    );
+    this.#calm();
+    if (this.#following.edit(edits, (from, to) => this.#document.slice(from, to))) {
+      this.#told();
+    } else {
+      this.#wait();
+    }
+  }
+
+  #calm(): void {
+    const due = this.#due;
+    this.#clock.cancel(due);
+  }
+
+  #wait(): void {
+    const clock = this.#clock;
+    this.#due = clock.after(REST, () => this.#ask());
+  }
+
+  #ask(): void {
+    const { language, length, uri, version } = this.#document;
+    const _ = this.#looker.ask({ uri, language, version, from: 0, to: length }, (found) => {
+      // (Of a text that can't be read nothing is known: what was told stays. Of one that is another by now neither.)
+      if (found !== null && !this.#isOver && this.#document.version === version) {
+        this.#following.read(found);
+        this.#told();
+      }
+    });
+  }
+
+  #told(): void {
+    const file = this.#file;
+    this.#tell(this.#following.overs.map((o): Over => ({ ...o, place: `${file}#${o.place}` })));
+    this.turn.value = this.turn.peek() + 1;
+  }
+}

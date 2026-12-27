@@ -3,8 +3,9 @@
 // As long as a text can't be read (`readingOf` throws at each tag that is half typed), what was put over stays as it was, and nothing is
 // taken away: else the picture would jump at each letter. That is for who calls it.
 
+import { Patterns } from "../patterns";
 import { Field, Kind, STYLE, Tag, TEXT } from "../scan";
-import { themeColorOf } from "../themes";
+import { themeColorIn } from "../themes";
 import { numberLike, wordsFor } from "../values";
 import { Reading, restIn, textOf } from "./reading";
 
@@ -24,16 +25,53 @@ export type Over = {
  */
 export type Later = { readonly place: string; readonly name: string };
 
-export type Differences = { readonly overs: readonly Over[]; readonly later: readonly Later[] };
+/** A value that can be put over as soon as it is another: what is known of it without the rest of its text. */
+export type Value = {
+  /** Where its letters are. */
+  readonly from: i64;
+  readonly to: i64;
+  readonly name: string;
+  /** The tag, or constant, that it is written in. */
+  readonly place: string;
+  /** The tags that show it. */
+  readonly shows: readonly string[];
+  /** As the app was built. */
+  readonly kind: Kind;
+  readonly built: string;
+  /** What it is in the text, which may be something else. */
+  readonly now: Kind;
+};
+
+export type Differences = {
+  readonly overs: readonly Over[];
+  readonly later: readonly Later[];
+  /** In the order of the text. */
+  readonly values: readonly Value[];
+};
 
 export const CODE = "#code";
 
 /** What takes any text. Of another name the program may know a few words only, and which ones isn't known here. */
-const FREE = [TEXT, "title", "label", "placeholder", "description"];
+function isFree(name: string): bool {
+  switch (name) {
+    case TEXT:
+    case "title":
+    case "label":
+    case "placeholder":
+    case "description":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** What the runtime takes for itself, so that nothing can be put over it. */
-const TAKEN = ["key", "data-at"];
+function isTaken(name: string): bool {
+  return name === "key" || name === "data-at";
+}
+
 /** What a tag's style takes in of a constant: "style...line". */
-const SPREAD = `${STYLE}...`;
+const SPREAD = "style....";
 
 /** "Buttons:7" and "Buttons:<0" are in "Buttons"; "=line" is a constant. */
 function declarationOf(place: string): string {
@@ -73,38 +111,32 @@ function isColor(kind: Kind): bool {
   return kind === "color" || kind === "theme";
 }
 
-/** What `now` is to be put over as, where the app was built with `was`; null: that can't be told. */
-function overOf(name: string, was: Field, now: Field, built: string, text: string): Over | null {
-  const [a, b] = [was.value, now.value];
-  if (TAKEN.includes(name)) {
-    return null;
-  }
+/** What `text`, a `kind` now, is to be put over as where the app has `value`, at none of the places yet; null: that can't be told. */
+export function overOf(value: Value, kind: Kind, text: string, p: Patterns): Over | null {
+  const { built, name } = value;
   const over = (kind: Kind, as: string): Over => ({ place: "", name, kind, text: as, built });
-  if (isColor(a.kind) && isColor(b.kind)) {
-    return over(themeColorOf(text) === null ? "color" : "theme", text);
+  if (isColor(value.kind) && isColor(kind)) {
+    return over(themeColorIn(text, p) === null ? "color" : "theme", text);
   }
-  if (a.kind !== b.kind || a.of !== b.of) {
+  if (value.kind !== kind) {
     return null;
   }
-  switch (a.kind) {
+  switch (kind) {
     case "flag":
       return over("flag", text);
     case "number":
     case "share": {
       // (The program has a whole number or one with a point there, and takes no other.)
       const isWhole = !built.includes(".");
-      if ((isWhole && text.includes(".")) || (a.kind === "share" && parseFloat(built) === 0.0)) {
+      if ((isWhole && text.includes(".")) || (kind === "share" && parseFloat(built) === 0.0)) {
         return null;
       }
-      return over(
-        a.kind,
-        isWhole || text.includes(".") ? text : numberLike(built, parseFloat(text)),
-      );
+      return over(kind, isWhole || text.includes(".") ? text : numberLike(built, parseFloat(text)));
     }
     case "text": {
       // (Half a word is none that the program knows: "cen" for "center".)
       const words = wordsFor(name, built);
-      const isKnown = words.length > 0 ? words.includes(text) : FREE.includes(name);
+      const isKnown = words.length > 0 ? words.includes(text) : isFree(name);
       return isKnown ? over("text", text) : null;
     }
     default:
@@ -142,6 +174,10 @@ class Comparing {
   readonly #now: Reading;
   readonly overs: Over[] = [];
   readonly later: Later[] = [];
+  readonly values: Value[] = [];
+  readonly #patterns: Patterns = new Patterns();
+  /** By a constant's name: `#uses`. */
+  readonly #used: Map<string, i64> = new Map<string, i64>();
 
   constructor(was: Reading, now: Reading) {
     this.#was = was;
@@ -174,19 +210,19 @@ class Comparing {
           : built === text &&
             was.fields[i].value.kind === f.value.kind &&
             was.fields[i].value.of === f.value.of;
+      const value = this.#valueOf(was.fields[i], now, f, built, sure);
+      if (value !== null) {
+        this.values.push(value);
+      }
       if (isSame) {
         continue;
       }
-      const over = isUnderSpread(now, f) ? null : overOf(f.name, was.fields[i], f, built, text);
-      const places =
-        over === null
-          ? null
-          : now.place.startsWith("=") ? this.users(now.place.slice(1), f.name, sure) : [now.place];
-      if (over === null || places === null) {
+      const over = value === null ? null : overOf(value, f.value.kind, text, this.#patterns);
+      if (value === null || over === null) {
         this.later.push({ place: now.place, name: f.name });
         continue;
       }
-      for (const place of places) {
+      for (const place of value.shows) {
         this.overs.push({ ...over, place });
       }
     }
@@ -197,14 +233,35 @@ class Comparing {
     }
   }
 
+  /** `f` of `now`, where the app has `was`; null: nothing can be put over that. */
+  #valueOf(was: Field, now: Tag, f: Field, built: string, sure: Set<string>): Value | null {
+    const { kind, of } = was.value;
+    // (A share of something else than it was: how much that is only the program knows.)
+    const isOf = f.value.kind !== "share" || f.value.of === of;
+    if (kind === "other" || !isOf || isTaken(f.name) || isUnderSpread(now, f)) {
+      return null;
+    }
+    const { place } = now;
+    const shows = place.startsWith("=") ? this.users(place.slice(1), f.name, sure) : [place];
+    const { from, to } = f.value.at;
+    return shows === null
+      ? null
+      : { from, to, name: f.name, place, shows, kind, built, now: f.value.kind };
+  }
+
   /** How often the code has this name, but as a field of something else. */
   #uses(name: string): i64 {
+    const had = this.#used.get(name);
+    if (had !== undefined) {
+      return had;
+    }
     const { code } = this.#now;
     let all: i64 = 0;
     for (const m of code.matchAll(new RegExp(`\\b${name}\\b`, "g"))) {
       const before = code.slice(Math.max(0.0, m.index - 3.0), m.index);
       all += before.endsWith(".") && before !== "..." ? 0 : 1;
     }
+    this.#used.set(name, all);
     return all;
   }
 
@@ -245,7 +302,10 @@ class Comparing {
   }
 }
 
-/** What differs from `was`, which the app was built from, in `now`. All of it each time: what isn't in it any more is to be taken away. */
+/**
+ * What differs from `was`, which the app was built from, in `now`. All of it each time: what isn't in it any more is to be taken away.
+ * It takes its time in a long text, as `readingOf` does, and may run where that runs.
+ */
 export function differences(was: Reading, now: Reading): Differences {
   const all = new Comparing(was, now);
   const [before, after] = [byDeclaration(was.tags), byDeclaration(now.tags)];
@@ -275,5 +335,6 @@ export function differences(was: Reading, now: Reading): Differences {
       all.tag(had[i], tags[i], sure);
     }
   }
-  return { overs: all.overs, later: all.later };
+  const values = all.values.toSorted((a, b) => (a.from - b.from) as f64);
+  return { overs: all.overs, later: all.later, values };
 }
