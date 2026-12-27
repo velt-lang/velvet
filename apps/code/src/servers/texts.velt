@@ -1,0 +1,123 @@
+// code-app: `Texts`, the documents of a language server as it knows them: each change once, and which of our versions each of its own was.
+
+import { Followed, Position as Place, ReadText } from "velvet-code";
+import { Position, sameUri, Session, TextChange } from "velvet-lsp";
+import { forServer } from "./address";
+
+/** One of the server's versions, and ours. */
+struct Pair {
+  readonly theirs: i64;
+  readonly ours: i64;
+}
+
+/** So many are kept of a text: an answer to an older one is of no use. */
+const PAIRS: i64 = 100;
+
+function placeOf({ column, line }: Place): Position {
+  return { line, character: column };
+}
+
+/** Those of `what` for the protocol, one after the other; null for "all of it is another". */
+function changesOf(what: Followed): TextChange[] | null {
+  if (what.changes === null) {
+    return null;
+  }
+  const all: TextChange[] = [];
+  for (const { deltas } of what.changes) {
+    // (The places of one change are all of the text before it: the last one first, so that none moves another.)
+    for (const { end, start, text } of deltas.toReversed()) {
+      all.push({ range: { start: placeOf(start), end: placeOf(end) }, text });
+    }
+  }
+  return all;
+}
+
+/** One that is open. */
+class Told {
+  /** Its address, as the server knows it. */
+  readonly uri: string;
+  readonly pairs: Pair[];
+
+  constructor(uri: string, first: Pair) {
+    this.uri = uri;
+    this.pairs = [first];
+  }
+}
+
+export class Texts {
+  readonly #session: Session;
+  readonly #catchUp: (uri: string) => i64;
+  /** By the editor's addresses, as all here. */
+  readonly #told: Map<string, Told> = new Map<string, Told>();
+
+  /** `catchUp`: `Reading.catchUp` of who tells it of changes. */
+  constructor(session: Session, catchUp: (uri: string) => i64) {
+    [this.#session, this.#catchUp] = [session, catchUp];
+  }
+
+  get count(): i64 {
+    return this.#told.size as i64;
+  }
+
+  /** The one that the server calls so; null: it isn't open. */
+  named(theirs: string): string | null {
+    for (const [uri, told] of this.#told) {
+      if (sameUri(told.uri, theirs)) {
+        return uri;
+      }
+    }
+    return null;
+  }
+
+  open(document: ReadText, language: string): void {
+    const { uri } = document;
+    const theirs = forServer(uri);
+    if (theirs === null) {
+      return;
+    }
+    // (What came before it is in the text already.)
+    const ours = this.#catchUp(uri);
+    const first: Pair = { theirs: 1, ours: ours < 0 ? document.version : ours };
+    this.#told.set(uri, new Told(theirs, first));
+    this.#session.open(theirs, language, () => {
+      // (It is asked for whenever a server starts: what isn't told by then would come to it twice.)
+      const _ = this.#catchUp(uri);
+      return document.text;
+    });
+  }
+
+  change(document: ReadText, what: Followed): void {
+    const told = this.#told.get(document.uri);
+    if (told === undefined) {
+      return;
+    }
+    const { pairs, uri } = told;
+    const all = changesOf(what) ?? [{ range: null, text: document.text }];
+    pairs.push({ theirs: this.#session.change(uri, all), ours: what.version });
+    if ((pairs.length as i64) > PAIRS) {
+      const _ = pairs.shift();
+    }
+  }
+
+  saved(uri: string): void {
+    const told = this.#told.get(uri);
+    if (told !== undefined) {
+      this.#session.saved(told.uri);
+    }
+  }
+
+  close(uri: string): void {
+    const told = this.#told.get(uri);
+    if (told !== undefined) {
+      const _ = this.#told.delete(uri);
+      this.#session.close(told.uri);
+    }
+  }
+
+  /** Our version of a text that the server calls `theirs`; -1: that is too long ago. Null: it doesn't say, so it means the newest. */
+  ours(uri: string, theirs: i64 | null): i64 {
+    const pairs = this.#told.get(uri)?.pairs ?? [];
+    const found = theirs === null ? pairs.at(-1) : pairs.find((p) => p.theirs === theirs);
+    return found?.ours ?? -1;
+  }
+}

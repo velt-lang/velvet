@@ -1,0 +1,280 @@
+// code-app: `Help`, the language servers of the opened folders: one for each project, once the user works in it and has said that they
+// trust it. It says in the status bar how the one of the shown file is, and asks above its text.
+
+import { FileProblem, ReadText } from "velvet-code";
+import { Bench, FileProblems, Reading } from "velvet-workbench";
+import { basename } from "velt/path";
+import { ofServer, pathOf } from "./address";
+import { problemsOf } from "./found";
+import { isWithin, really } from "./paths";
+import { LanguageServer } from "./server";
+import { isTooWide, openedOf, projectOf, Trust } from "./trust";
+import { World } from "./world";
+
+export const NAME = "Velt";
+const LANGUAGE = "velt";
+/** What says that a folder is a package. The server isn't told of it: only of the files that the user writes programs in. */
+const MANIFEST = "package.velt";
+/** So many files of a project may have something wrong that is shown, those that are open besides. */
+const MOST = 500;
+
+/** One that was started for a project. */
+class Running {
+  readonly project: string;
+  readonly server: LanguageServer;
+  /** The files in which it said that something is wrong. */
+  readonly said: Set<string> = new Set<string>();
+
+  constructor(project: string, server: LanguageServer) {
+    [this.project, this.server] = [project, server];
+  }
+}
+
+export class Help {
+  readonly #bench: Bench;
+  readonly #world: World;
+  readonly #trust: Trust;
+  readonly #problems: FileProblems;
+  readonly #reading: Reading;
+  /** By their projects. */
+  readonly #running: Map<string, Running> = new Map<string, Running>();
+  /** Of files that are open, by their paths: to look it up asks the disk, and each letter wants to know. */
+  readonly #projects: Map<string, string> = new Map<string, string>();
+  /** The projects that are asked about. */
+  readonly #asks: Set<string> = new Set<string>();
+  /** Why none could be started, by project. */
+  readonly #why: Map<string, string> = new Map<string, string>();
+
+  constructor(bench: Bench, world: World, problems: FileProblems, reading: Reading) {
+    [this.#bench, this.#world] = [bench, world];
+    this.#trust = new Trust(world.trusted, world.keeps);
+    [this.#problems, this.#reading] = [problems, reading];
+  }
+
+  /** The project of an open file that this is for, as it really is; "": it is for another, or in no opened folder. */
+  projectOf(path: string): string {
+    if (this.#bench.files.get(path)?.language !== LANGUAGE || basename(path) === MANIFEST) {
+      return "";
+    }
+    const known = this.#projects.get(path);
+    if (known !== undefined) {
+      return known;
+    }
+    const real = really(path);
+    const opened = openedOf(this.#bench.roots).find((r) => isWithin(real, r));
+    const project = opened === undefined ? "" : projectOf(real, opened, MANIFEST);
+    this.#projects.set(path, project);
+    return project;
+  }
+
+  /** The user works in it: its server runs from now on, or they are asked. `pressed`: they asked for it, so also after a "not now". */
+  begin(path: string, pressed: bool = false): void {
+    const project = this.projectOf(path);
+    if (project === "" || this.#running.has(project)) {
+      return;
+    }
+    if (!pressed && this.#trust.isLater(project)) {
+      return;
+    }
+    if (isTooWide(project, this.#world.home)) {
+      if (pressed) {
+        this.#bench.said.value = `${NAME}'s help is for a project: open its own folder`;
+      }
+    } else if (this.#trust.holds(project)) {
+      // (What went wrong once goes wrong at each letter: only a press tries it again.)
+      if (pressed || !this.#why.has(project)) {
+        this.#start(project);
+      }
+    } else {
+      this.#asks.add(project);
+      this.#bench.stir();
+    }
+  }
+
+  #start(project: string): void {
+    this.#trust.again(project);
+    const options = this.#world.options(project);
+    if (typeof options === "string") {
+      this.#why.set(project, options);
+      this.#bench.said.value = options;
+      this.#bench.stir();
+      return;
+    }
+    const _ = this.#why.delete(project);
+    const server = new LanguageServer(LANGUAGE, options, this.#reading.catchUp, {
+      state: () => this.#changed(project),
+      published: (uri, version, { diagnostics }) => {
+        this.#show(project, uri, version, problemsOf(diagnostics));
+      },
+      elsewhere: ({ diagnostics, uri: theirs }) => {
+        // (It may name the manifest, of which it wasn't told, too.)
+        const uri = ofServer(theirs, this.#bench.roots);
+        if (uri !== null) {
+          this.#show(project, uri, null, problemsOf(diagnostics));
+        }
+      },
+    });
+    this.#running.set(project, new Running(project, server));
+    server.start(this.#reading.all().filter((d) => this.projectOf(pathOf(d.uri)) === project));
+  }
+
+  /** `version`: null for a file that isn't open. */
+  #show(project: string, uri: string, version: i64 | null, all: readonly FileProblem[]): void {
+    const said = this.#running.get(project)?.said;
+    if (said === undefined) {
+      return;
+    }
+    if (all.length === 0) {
+      const _ = said.delete(uri);
+    } else if (version === null && !said.has(uri) && said.size >= MOST) {
+      return;
+    } else {
+      said.add(uri);
+    }
+    this.#problems.put(uri, version, all);
+  }
+
+  /** The server of a project is another way now. */
+  #changed(project: string): void {
+    const running = this.#running.get(project);
+    const state = running?.server.state;
+    if (running !== undefined && (state === "off" || state === "failed")) {
+      // (Nobody says any more when it is mended.)
+      for (const uri of running.said) {
+        this.#problems.put(uri, null, []);
+      }
+      running.said.clear();
+      if (state === "off") {
+        const _ = this.#running.delete(project);
+      }
+    }
+    this.#bench.stir();
+  }
+
+  /** All end. */
+  stop(): void {
+    for (const r of [...this.#running.values()]) {
+      r.server.stop();
+    }
+  }
+
+  // — What happens in files —
+
+  opened(document: ReadText): void {
+    this.#running.get(this.projectOf(pathOf(document.uri)))?.server.opened(document);
+  }
+
+  /** The server of an open file; null: none runs for it. */
+  serverOf(uri: string): LanguageServer | null {
+    return this.#running.get(this.projectOf(pathOf(uri)))?.server ?? null;
+  }
+
+  closed(uri: string): void {
+    // (The file is no more among the open ones, so only what was looked up says whose it was.)
+    const path = pathOf(uri);
+    const project = this.#projects.get(path) ?? "";
+    const _ = this.#projects.delete(path);
+    this.#running.get(project)?.server.closed(uri);
+  }
+
+  // — What the user sees —
+
+  /** Above the text of a file; "": nothing is asked about it. */
+  asks(path: string): string {
+    const project = path === "" ? "" : this.projectOf(path);
+    return this.#asks.has(project) ? `Do you trust the authors of ${project}?` : "";
+  }
+
+  answer(path: string, isYes: bool): void {
+    const project = this.projectOf(path);
+    if (!this.#asks.delete(project)) {
+      return;
+    }
+    if (isYes) {
+      this.#trust.add(project);
+      this.#start(project);
+    } else {
+      this.#trust.later(project);
+    }
+  }
+
+  get #shown(): string {
+    return this.#bench.group.value.shown.value;
+  }
+
+  get isGettingReady(): bool {
+    return [...this.#running.values()].some((r) => r.server.state === "gettingReady");
+  }
+
+  /** In the status bar; "": it isn't for the file that is shown. */
+  get words(): string {
+    const path = this.#shown;
+    const project = path === "" ? "" : this.projectOf(path);
+    if (project === "") {
+      return "";
+    }
+    const server = this.#running.get(project)?.server;
+    if (server === undefined) {
+      return this.#why.has(project) ? `${NAME}: can't start` : `${NAME}: not running`;
+    }
+    switch (server.state) {
+      case "gettingReady": {
+        const seconds = Math.floor((performance.now() - server.since) / 1000.0);
+        return seconds < 3.0 ? `${NAME}: getting ready` : `${NAME}: getting ready, ${seconds} s`;
+      }
+      case "failed":
+        return `${NAME}: failed`;
+      default:
+        // (Beside the name of the file's language, "velt".)
+        return `${NAME}: ready`;
+    }
+  }
+
+  /** Its entry was pressed. */
+  async press(): Promise<void> {
+    const path = this.#shown;
+    const running = this.#running.get(this.projectOf(path));
+    if (running === undefined) {
+      this.begin(path, true);
+      return;
+    }
+    const { project, server } = running;
+    const last = server.complaints.split("\n").slice(-3).join("\n");
+    const what = [
+      `For ${project}`,
+      server.program,
+      server.why,
+      server.state === "failed" ? last : "",
+    ];
+    const chosen = await this.#bench.asked.ask({
+      title: this.words,
+      detail: what.filter((w) => w !== "").join("\n"),
+      answers: [
+        { id: "again", label: "Start Anew", kind: "main" },
+        { id: "stop", label: "Stop" },
+        { id: "untrust", label: "No Longer Trust This Folder" },
+      ],
+    });
+    // (It may have ended while that was asked.)
+    if (chosen === "again" && this.#trust.holds(project)) {
+      this.#running.get(project)?.server.stop();
+      this.#start(project);
+    } else if (chosen === "stop") {
+      this.#trust.later(project);
+      this.#running.get(project)?.server.stop();
+    } else if (chosen === "untrust") {
+      this.#untrust(project);
+    }
+  }
+
+  /** A yes may have been to a folder around it, and so for others too: they all end. */
+  #untrust(project: string): void {
+    this.#trust.remove(project);
+    this.#trust.later(project);
+    for (const r of [...this.#running.values()]) {
+      if (!this.#trust.holds(r.project)) {
+        r.server.stop();
+      }
+    }
+  }
+}
