@@ -33,3 +33,5 @@
 `valley/trees/`: trees with fewer twigs from nearer on (branch `game/near-trees`: near 14, middle 45), the old picture at the left and the new one at the right, seven views.
 
 `shadows/plain/`: leaves, ferns, far trees and mirrors with a plain shadow edge (branch `scene3d/plain-shadows`), the old picture at the left and the new one at the right, five views and the stream's mouth.
+
+`valley/sizes/`: the valley at 2560 × 1440, drawn in full, at three quarters and at two thirds of that size and put up, and with one sample a pixel in place of four. `…-part.png`: the four beside each other, a part of the picture pixel for pixel, from left to right in this order; `start-full.png`, `-s75`, `-s67`, `-one`: each whole.
