@@ -23,6 +23,19 @@ export type RunningNeeds = {
   readonly another: (place: Place) => void;
 };
 
+/** So long (ms) what was ended may take until it is over. */
+const PATIENCE = 10000;
+
+async function over(done: Promise<string>): Promise<void> {
+  const _ = await done;
+}
+
+async function allOver(ending: readonly Promise<void>[]): Promise<void> {
+  for (const e of ending) {
+    await e;
+  }
+}
+
 export class Running {
   readonly #needs: RunningNeeds;
   #state: LiveState = "off";
@@ -37,6 +50,8 @@ export class Running {
   #now: Session | null = null;
   #next: Session | null = null;
   #job: Job | null = null;
+  /** What was ended and may not be over yet: until then its files can't be written. */
+  #ending: Promise<void>[] = [];
   /** Counts what was begun, so that what comes late of an earlier one is known. */
   #turn: i64 = 0;
   /** Something was saved while it was built. */
@@ -79,9 +94,13 @@ export class Running {
 
   stop(): void {
     this.#turn += 1;
-    this.#job?.end();
-    this.#next?.stop();
-    this.#now?.stop();
+    const job = this.#job;
+    if (job !== null) {
+      job.end();
+      this.#ending.push(over(job.done));
+    }
+    this.#leave(this.#next);
+    this.#leave(this.#now);
     this.#job = null;
     this.#next = null;
     this.#now = null;
@@ -89,6 +108,13 @@ export class Running {
     this.#agreed = "";
     this.#isOld = false;
     this.#set("off");
+  }
+
+  #leave(session: Session | null): void {
+    if (session !== null) {
+      session.stop();
+      this.#ending.push(session.ended);
+    }
   }
 
   #set(state: LiveState, why: string = ""): void {
@@ -103,9 +129,15 @@ export class Running {
     const turn = this.#turn;
     this.#isOld = false;
     // (One that was built and isn't there yet is of an older text.)
-    this.#next?.stop();
+    this.#leave(this.#next);
     this.#next = null;
     this.#set("building");
+    // (One that doesn't end: the build says then what it can't write.)
+    await Promise.race([allOver([...this.#ending]), sleep(PATIENCE)]);
+    if (turn !== this.#turn) {
+      return;
+    }
+    this.#ending = [];
     const { programs } = this.#needs;
     const { files, wrong } = await programs.copy(place);
     if (turn !== this.#turn) {
@@ -125,7 +157,8 @@ export class Running {
       another(place);
       return;
     }
-    const job = programs.build(place);
+    const program = place.programs.find((p) => p !== this.#now?.program) ?? "";
+    const job = programs.build(place, program);
     this.#job = job;
     const why = await job.done;
     if (turn !== this.#turn) {
@@ -137,20 +170,20 @@ export class Running {
     } else if (why !== "") {
       this.#set("failed", why);
     } else {
-      this.#start(place, files, turn);
+      this.#start(place, program, files, turn);
     }
   }
 
-  #start(place: Place, files: readonly Copied[], turn: i64): void {
+  #start(place: Place, program: string, files: readonly Copied[], turn: i64): void {
     this.#set("starting");
     const { lives, open, programs } = this.#needs;
-    const session = new Session(place, files, lives, {
+    const session = new Session(place, program, files, lives, {
       there: () => {
         if (turn === this.#turn) {
           const before = this.#now;
           this.#now = this.#next;
           this.#next = null;
-          before?.stop();
+          this.#leave(before);
           this.#set("running");
         }
       },
@@ -160,7 +193,7 @@ export class Running {
     for (const { document, path } of open()) {
       session.opened(path, document);
     }
-    const _ = session.run(programs);
+    session.begin(programs);
   }
 
   /** An app is over by itself: its window was closed, or it broke. */

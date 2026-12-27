@@ -1,7 +1,14 @@
 // code-app: live values in the whole app: nothing is built or started before the yes to it, the app has what stands in the editor, and a
 // save that it can't show brings a new one. The compiler and the app are within the test.
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "velt/fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "velt/fs";
 import { connect } from "velt/net";
 import { describe, expect, it } from "velt/test";
 import { Lines } from "velvet-tune/live/lines";
@@ -22,19 +29,28 @@ const PART = `export const Part = component(() => () => (
 const QUESTION = "Do you trust the authors of ";
 const TITLE = "Live Values: Start or Stop";
 
+/** So long (ms) a program needs that ends slowly. */
+const SLOW = 200;
+
 /** Something that runs until the test ends it, or the editor does. */
 class Work {
   readonly done: Promise<string>;
+  /** Which program it writes, or is. */
+  readonly program: string;
   isEnded: bool = false;
+  isOver: bool = false;
+  isSlow: bool = false;
   #over: (why: string) => void = (_) => {};
 
-  constructor() {
+  constructor(program: string) {
+    this.program = program;
     this.done = new Promise<string>((resolve) => {
       this.#over = resolve;
     });
   }
 
   over(why: string = ""): void {
+    this.isOver = true;
     const over = this.#over;
     over(why);
   }
@@ -44,7 +60,11 @@ class Work {
       done: this.done,
       end: () => {
         this.isEnded = true;
-        this.over("it was ended");
+        if (this.isSlow) {
+          const _ = setTimeout(() => this.over("it was ended"), SLOW);
+        } else {
+          this.over("it was ended");
+        }
       },
     };
   }
@@ -81,6 +101,8 @@ class Desk {
   readonly app: Folder;
   readonly builds: Work[] = [];
   readonly apps: App[] = [];
+  /** What ran while a build began, by its program. */
+  readonly beside: string[] = [];
   readonly lives: Lives = new Lives();
   readonly file: string;
 
@@ -88,13 +110,18 @@ class Desk {
     const programs: Programs = {
       copy: async ({ copy, sources }) => copied(sources, copy),
       manifests: async ({ root }) => manifests(root),
-      build: (_) => {
-        const work = new Work();
+      build: (_, program) => {
+        const work = new Work(program);
+        for (const w of [...this.builds, ...this.apps]) {
+          if (!w.isOver) {
+            this.beside.push(w.program);
+          }
+        }
         this.builds.push(work);
         return work.job;
       },
-      start: (_, port, secret) => {
-        const app = new App();
+      start: (_, program, port, secret) => {
+        const app = new App(program);
         this.apps.push(app);
         const _j = app.join(port, secret);
         return app.job;
@@ -247,6 +274,48 @@ describe("live values", () => {
       d.end();
     },
   );
+
+  it("are never built into the program that runs, nor before what was ended is over", async () => {
+    const d = await Desk.running("turns");
+    for (const nth of [2, 3]) {
+      d.put("size()", "size() + 1.0");
+      await d.app.until(() => d.lives.isLater(d.uri, "Part:0", "style.width"));
+      await d.save();
+      const app = await d.ready(nth);
+      expect(app.program).toBe(d.builds[nth - 1].program);
+      expect(d.beside.splice(0, 9)).toEqual([d.apps[nth - 2].program]);
+      expect(d.builds[nth - 1].program === d.apps[nth - 2].program).toBe(false);
+    }
+    // Stopped, an app may need a while; so may a build.
+    d.apps[2].isSlow = true;
+    d.press();
+    d.app.click("button", "Build Anew");
+    await d.app.until(() => d.app.hears(QUESTION));
+    d.app.click("button", "Trust, Build and Start");
+    await d.app.until(() => d.builds.length === 4);
+    d.builds[3].isSlow = true;
+    d.press();
+    d.app.click("button", "Build Anew");
+    await d.app.until(() => d.app.hears(QUESTION));
+    d.app.click("button", "Trust, Build and Start");
+    const _ = await d.ready(5);
+    expect(d.beside).toEqual([]);
+    d.end();
+  });
+
+  it("touch nothing where a link leads out of the folder", async () => {
+    const d = new Desk("link");
+    const theirs = `${d.app.path}/theirs`;
+    mkdirSync(`${theirs}/live`, { recursive: true });
+    writeFileSync(`${theirs}/live/keep.txt`, "It");
+    symlinkSync(theirs, `${d.app.path}/apps/tune/target`);
+    await d.open();
+    await d.trusted();
+    await d.app.until(() => d.app.hears("Live: failed"));
+    expect(readFileSync(`${theirs}/live/keep.txt`)).toBe("It");
+    expect(d.builds.length).toBe(0);
+    d.end();
+  });
 
   it("say when it can't be built, leave the app, and try again at the next save", async () => {
     const d = await Desk.running("broken");
