@@ -1,0 +1,130 @@
+// valley (bench, a scratch branch only): what a picture costs from three places, with a still camera, pass by pass; how far it is made up of
+// what the TRY_ switches leave out. TRY_COUNT=1: how many times each pixel is drawn, and no times.
+//
+//     [TRY_…] waste [width] [height] [name of the row]
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Renderer, vec3 } from "velvet-scene3d";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { onStream, onWay } from "../src/shape";
+import { Walk } from "../src/walk";
+
+const STEP = 1.0 / 60.0;
+const WARM = 40;
+const TIMED = 120;
+
+function at(times: readonly f64[], share: f64): f64 {
+  return times.toSorted((a, b) => a - b)[Math.floor((times.length - 1.0) * share)];
+}
+
+async function main() {
+  const [width, height] = [
+    parseInt(process.argv[2] ?? "2560") as i32,
+    parseInt(process.argv[3] ?? "1440") as i32,
+  ];
+  const row = process.argv[4] ?? "base";
+  const counts = process.env.TRY_COUNT === "1";
+  const scene = new Scene();
+  const walk = new Walk(scene.land, scene.stones, scene.wood);
+  const pool = new Pool(scene, walk);
+  await scene.rocks();
+  const { camera, land, world } = scene;
+  if (counts) {
+    camera.bloom = null;
+  }
+  const renderer = new Renderer(counts ? { linear: true } : {});
+  const target = Texture.create(
+    width,
+    height,
+    counts ? Format.Rgba16f : Format.Bgra8,
+    counts ? TextureUse.Target | TextureUse.Read : TextureUse.Target,
+  );
+  const draw = (): void => {
+    pool.step(STEP);
+    walk.step(STEP);
+    pool.draw(1.0);
+    scene.draw(camera.position, STEP);
+    renderer.render(world, camera, target);
+  };
+  for (const place of ["80", "144", "mouth"]) {
+    if (place === "mouth") {
+      const [x, z] = onStream(1.0);
+      const eye = vec3(x + 4.0, 1.7, z + 5.0);
+      camera.position = vec3(eye.x, Math.max(land.at(eye.x, eye.z), 0.0) + eye.y, eye.z);
+      camera.lookAt(vec3(x - 1.5, 0.0, z - 1.0));
+    } else {
+      const metres = parseFloat(place);
+      const [x, z] = onWay(metres);
+      const [u, v] = onWay(metres + 9.0);
+      camera.position = vec3(x, land.at(x, z) + 1.66, z);
+      camera.lookAt(vec3(u, land.at(u, v) + 1.4, v));
+    }
+    await scene.ready(camera.position);
+    await renderer.prepare(world, camera);
+    if (counts) {
+      for (let i = 0; i < 4; i++) {
+        draw();
+        waitForGpu();
+      }
+      const light = await target.readFloatsAsync();
+      const times: f64[] = [];
+      for (let i: i64 = 0; i < (light.length as i64); i += 4) {
+        times.push((light[i] as f64) * 64.0);
+      }
+      const mean = times.reduce((sum, n) => sum + n, 0.0) / times.length;
+      const { draws, triangles } = renderer.stats;
+      console.log(
+        `${row} | ${place} | drawn ${mean.toFixed(2)} times a pixel, half of them ${at(times, 0.5).toFixed(1)}, 95 % ${at(times, 0.95).toFixed(1)}, most ${at(times, 1.0).toFixed(1)} | ${draws} calls, ${triangles} triangles (without the fine ones the card chose)`,
+      );
+      continue;
+    }
+    const _t = timeGpu(true);
+    const _ = takeGpuTimes();
+    const [card, span]: [f64[], f64[]] = [[], []];
+    const by = new Map<string, f64[]>();
+    for (let i = 0; i < WARM + TIMED; i++) {
+      draw();
+      waitForGpu();
+      const one = new Map<string, f64>();
+      let [first, last] = [Infinity, 0.0];
+      for (const p of takeGpuTimes()) {
+        one.set(p.name, (one.get(p.name) ?? 0.0) + p.ms);
+        first = Math.min(first, p.begin);
+        last = Math.max(last, p.end);
+      }
+      if (i >= WARM) {
+        card.push([...one.values()].reduce((sum, ms) => sum + ms, 0.0));
+        span.push(last - first);
+        for (const [pass, ms] of one) {
+          const list = by.get(pass) ?? [];
+          list.push(ms);
+          by.set(pass, list);
+        }
+      }
+      await sleep(0);
+    }
+    // Pictures one behind the other, as a game draws them: what the card needs for one when it always has the next.
+    const _u = timeGpu(false);
+    const paces: f64[] = [];
+    for (let k = 0; k < 6; k++) {
+      const from = performance.now();
+      for (let i = 0; i < 20; i++) {
+        draw();
+      }
+      waitForGpu();
+      paces.push((performance.now() - from) / 20.0);
+    }
+    const dear = [...by].map(([pass, list]) => ({ pass, ms: at(list, 0.5) }));
+    dear.sort((a, b) => b.ms - a.ms);
+    const parts = dear.slice(0, 10).map(({ pass, ms }) =>
+      `${pass.replace("scene3d/", "")} ${ms.toFixed(2)}`
+    );
+    console.log(
+      `${row} | ${place} | in a row best ${at(paces, 0.0).toFixed(2)} median ${at(paces, 0.5).toFixed(2)} | card best ${at(span, 0.0).toFixed(2)} median ${at(span, 0.5).toFixed(2)}, passes added ${at(card, 0.5).toFixed(2)} | ${parts.join(", ")}`,
+    );
+  }
+  renderer.dispose();
+  target.dispose();
+  scene.dispose();
+}
