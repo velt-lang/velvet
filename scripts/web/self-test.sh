@@ -26,6 +26,7 @@ expect_failure() {
     *no-end.velt) wanted="deadline waiting for Velt program" ;;
     *good.velt) wanted="no wasm" ;;
     *wrong.velt) wanted="Object.is equality" ;;
+    *async-wrong.velt) wanted="async intentional failure" ;;
   esac
   if ! grep -Fq "$wanted" <<<"$output"; then
     echo "self-test: $1 did not contain expected '$wanted'" >&2
@@ -39,6 +40,18 @@ expect_failure "$root/panic.velt"
 LIMIT=5 expect_failure "$root/no-end.velt"
 VELVET_NO_WASM=1 expect_failure "$root/good.velt"
 expect_failure "$root/wrong.velt"
+expect_failure "$root/async-wrong.velt"
+
+fixture_output=$(WEB_PACKAGE_TEST_ROOT="$root" WEB_LEFT_OUT="$root/fixture-left-out.txt" "$here/scripts/web-package-test.sh" fixture 2>&1) && {
+  echo "$fixture_output"
+  echo "self-test: fixture classifier unexpectedly passed" >&2
+  failed=1
+} || {
+  echo "$fixture_output"
+  grep -Fq "listed left out but ran" <<<"$fixture_output" || { echo "self-test: listed case was not rejected" >&2; failed=1; }
+  grep -Fq "no test result" <<<"$fixture_output" || { echo "self-test: unlisted compile error was not rejected" >&2; failed=1; }
+}
+run=$((run + 1))
 
 echo "web self-test: $run cases"
 exit "$failed"

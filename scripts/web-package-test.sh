@@ -5,7 +5,7 @@ set -uo pipefail
 package=$1
 here=$(cd "$(dirname "$0")/.." && pwd)
 source "$here/scripts/env.sh"
-source_dir="$here/packages/$package"
+source_dir="${WEB_PACKAGE_TEST_ROOT:-$here/packages}/$package"
 [ -d "$source_dir/tests" ] || { echo "web-package-test: no tests for $package" >&2; exit 2; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -15,22 +15,33 @@ cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 passed=0
 failed=0
 left=0
+left_file="${WEB_LEFT_OUT:-$here/scripts/web/left-out.txt}"
+listed_reason() {
+  awk -F'|' -v wanted="$1" '$1 == wanted { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' "$left_file" 2>/dev/null
+}
 for source in "$tmp/packages/$package/tests/"*.test.velt; do
   name=${source##*/}
+  listed=$(listed_reason "packages/$package/tests/$name")
   sed -i 's|"velt/test"|"../../../scripts/web/test"|' "$source"
-  printf '\nimport { run } from "../../../scripts/web/test";\n\nfunction main() {\n  run();\n}\n\nmain();\n' >> "$source"
+  printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
   output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   status=$?
   echo "$output"
   if [ "$status" = 0 ]; then
+    if [ -n "$listed" ]; then
+      echo "FAIL $name: listed left out but ran"
+      failed=$((failed + 1))
+      continue
+    fi
     result=$(grep -E 'test result: ' <<<"$output" | tail -1)
     passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
     failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
   else
-    if grep -qE 'error:|Error:.*(import|module|compile)|not found' <<<"$output" && ! grep -q 'VELT_EXIT' <<<"$output"; then
-      echo "LEFT OUT $name: cannot run in browser"
+    if [ -n "$listed" ]; then
+      echo "LEFT OUT $name: $listed"
       left=$((left + 1))
     else
+      echo "FAIL $name: no test result"
       failed=$((failed + 1))
     fi
   fi
