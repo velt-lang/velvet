@@ -5,6 +5,8 @@
 import { Color, Element, fade, nodes, Signal, signal, Style } from "velvet";
 import { useTheme } from "velvet-kit";
 import { AttrValue, Child, Fragment } from "velvet-core/jsx-runtime";
+import { typeOf } from "velt/reflect";
+import { AS_GIVEN, Fields, fitted, Refusal, Refused } from "./fits";
 import { hears, MARKED } from "./marked";
 import { STYLE, TEXT } from "./scan";
 
@@ -25,6 +27,11 @@ class Over {
   readonly turn: Signal<i64> = signal<i64>(0);
   readonly names: string[] = [];
   readonly values: any[] = [];
+  /** Of each of `names` the last that fitted there, undefined: none did; and why what is put there now doesn't, "": it does. */
+  readonly good: any[] = [];
+  readonly whys: string[] = [];
+  /** What the component of this place takes; null: nobody asked yet. */
+  takes: Fields | null = null;
   extras: Extra[] = [];
   /** How many children the program gave when it rendered last. */
   given: i64 = -1;
@@ -102,6 +109,8 @@ export class Themed {
 export class Overs {
   readonly #places: Map<string, Over> = new Map<string, Over>();
   #next: i64 = 1;
+  /** Told when `refusals` is another. */
+  onRefusal: (() => void) | null = null;
   /** Of the extra that is made now, its `names`. */
   #called: Map<string, string> | null = null;
 
@@ -122,6 +131,8 @@ export class Overs {
     if (i < 0) {
       o.names.push(name);
       o.values.push(value);
+      o.good.push(undefined);
+      o.whys.push("");
     } else {
       o.values[i] = value;
     }
@@ -135,8 +146,13 @@ export class Overs {
     if (i >= 0) {
       const _ = o.names.splice(i, 1);
       const _v = o.values.splice(i, 1);
+      const _g = o.good.splice(i, 1);
+      const isRefused = o.whys.splice(i, 1).at(0) !== "";
       const _o = o.own.splice(i, 1);
       o.turn.value += 1;
+      if (isRefused) {
+        this.#tell();
+      }
     }
   }
 
@@ -175,6 +191,8 @@ export class Overs {
     for (const o of this.#places.values()) {
       o.names.length = 0;
       o.values.length = 0;
+      o.good.length = 0;
+      o.whys.length = 0;
       o.own = [];
       o.extras = [];
       o.turn.value += 1;
@@ -188,6 +206,61 @@ export class Overs {
       all += o.names.length as i64 + o.extras.length as i64;
     }
     return all;
+  }
+
+  /** What was put over something and isn't there, as it doesn't fit. */
+  get refusals(): Refusal[] {
+    const all: Refusal[] = [];
+    for (const [place, o] of this.#places) {
+      for (let k: i64 = 0; k < o.names.length; k++) {
+        if (o.whys[k] !== "") {
+          all.push({ place, name: o.names[k], why: o.whys[k] });
+        }
+      }
+    }
+    return all;
+  }
+
+  #tell(): void {
+    const told = this.onRefusal;
+    told?.();
+  }
+
+  /**
+   * What the `k`th that is put over `o` becomes where the program gave `given`, and the property takes `members`: that value, or the last
+   * one that fitted there, or `Refused`, and the program's own stays.
+   */
+  #fit(o: Over, k: i64, members: (readonly string[]) | null, given: any): any {
+    const put = o.values[k];
+    if (put instanceof Times && typeof given !== "number") {
+      // (So many times nothing.)
+      return new Refused("");
+    }
+    const value: any = fitted(members, given, shownAs(put, given));
+    const why = value instanceof Refused ? (value as Refused).why : "";
+    if (why === "") {
+      o.good[k] = put;
+    }
+    if (o.whys[k] !== why) {
+      o.whys[k] = why;
+      this.#tell();
+    }
+    return why === "" || o.good[k] === undefined
+      ? value
+      : fitted(members, given, shownAs(o.good[k], given));
+  }
+
+  /** `old`, a tag's whole style, with the `k`th of `o` in it; null: that one can't be put there. */
+  #styled(o: Over, k: i64, old: AttrValue): Style | null {
+    // (One by its name may be undefined at the moment.)
+    const style: any = { ...(old === undefined || old === null ? {} as Style : old as Style) };
+    const field = o.names[k].slice(STYLE.length as i64);
+    const value: any = this.#fit(o, k, styleFields().of(field), style[field]);
+    if (value instanceof Refused) {
+      return null;
+    }
+    style[field] = value;
+    return style as Style;
   }
 
   /**
@@ -242,19 +315,23 @@ export class Overs {
       } else if (name.startsWith(STYLE)) {
         const i = names.indexOf("style");
         if (i >= 0) {
-          values[i] = styled(values[i], name, value);
+          values[i] = this.#styled(o, k, values[i]) ?? values[i];
         } else if (!(value instanceof Times)) {
           // It was added here: the program has none.
-          names.push("style");
-          values.push(styled(undefined, name, value));
+          const style = this.#styled(o, k, undefined);
+          if (style !== null) {
+            names.push("style");
+            values.push(style);
+          }
         }
       } else {
         const i = names.indexOf(name);
         if (i >= 0) {
-          values[i] =
-            value instanceof Times
-              ? (values[i] as f64) * (value as Times).by
-              : attribute(value instanceof Themed ? (value as Themed).color : value);
+          const own: any = values[i];
+          const fit: any = this.#fit(o, k, AS_GIVEN, own);
+          if (!(fit instanceof Refused)) {
+            values[i] = attribute(fit);
+          }
         }
       }
     }
@@ -277,28 +354,16 @@ export class Overs {
     }
   }
 
-  /** A component's props. */
-  props(place: string, props: any): void {
+  /** A component's props. `type`: what Velt calls a list of them (`Fields`). */
+  props(place: string, props: any, type: () => string): void {
     const o = this.#at(place);
     const _ = o.turn.value;
     o.props = props;
     this.#keep(o);
-    for (let k: i64 = 0; k < o.names.length; k++) {
-      const [name, value] = [o.names[k], o.values[k]];
-      if (name === TEXT) {
-        props.children = value;
-      } else if (name.startsWith(STYLE)) {
-        props.style = styled(
-          props.style === undefined ? undefined : props.style as Style,
-          name,
-          value,
-        );
-      } else {
-        props[name] =
-          value instanceof Times
-            ? (props[name] as f64) * (value as Times).by
-            : value instanceof Themed ? (value as Themed).color : value;
-      }
+    if (o.names.length > 0) {
+      const takes = o.takes ?? new Fields(type());
+      o.takes = takes;
+      this.#putProps(o, props, takes);
     }
     const given: any = props.children;
     if (given !== undefined && typeof given !== "object" && o.extras.length === 0) {
@@ -312,6 +377,26 @@ export class Overs {
     this.#insert(children, o.extras, o.given);
     if (children.length > 0) {
       props.children = children.map((c) => c as Element);
+    }
+  }
+
+  #putProps(o: Over, props: any, takes: Fields): void {
+    for (let k: i64 = 0; k < o.names.length; k++) {
+      const name = o.names[k];
+      if (name.startsWith(STYLE)) {
+        const old = props.style === undefined ? undefined : props.style as Style;
+        const style = this.#styled(o, k, old);
+        if (style !== null) {
+          props.style = style;
+        }
+        continue;
+      }
+      const prop = name === TEXT ? "children" : name;
+      const members = takes.of(prop);
+      const value: any = this.#fit(o, k, takes.isKnown ? members ?? [] : null, props[prop]);
+      if (!(value instanceof Refused)) {
+        props[prop] = value;
+      }
     }
   }
 
@@ -355,24 +440,38 @@ function keyed(c: Child, key: string): Element {
   return c;
 }
 
-function styled(old: AttrValue, name: string, value: any): Style {
-  // (One by its name may be undefined at the moment.)
-  const style: any = { ...(old === undefined || old === null ? {} as Style : old as Style) };
-  const field = name.slice(STYLE.length as i64);
-  if (value instanceof Times) {
-    style[field] = (style[field] as f64) * (value as Times).by;
-  } else if (value instanceof Themed) {
-    style[field] = (value as Themed).color;
-  } else {
-    style[field] = value;
+/** What is put there, in the render that shows it. */
+function shownAs(put: any, given: any): any {
+  if (put instanceof Times) {
+    return (given as f64) * (put as Times).by;
   }
-  return style as Style;
+  return put instanceof Themed ? (put as Themed).color : put;
 }
 
+let ofStyle: Fields | null = null;
+
+function styleFields(): Fields {
+  if (ofStyle === null) {
+    const none: Style[] = [];
+    ofStyle = new Fields(typeOf(none).name);
+  }
+  return ofStyle;
+}
+
+/** `v` as the kind of number that it is: who reads an attribute that has whole numbers takes no other. */
 function attribute(v: any): AttrValue {
-  return typeof v === "string"
-    ? v as string
-    : typeof v === "boolean" ? v as bool : typeof v === "number" ? v as f64 : v as Style;
+  // (Asked before the `typeof`: behind that it is an f64 in any case.)
+  const { repr } = typeOf(v);
+  switch (typeof v) {
+    case "string":
+      return v as string;
+    case "boolean":
+      return v as bool;
+    case "number":
+      return repr === "f64" ? v as f64 : v as i64;
+    default:
+      return v as Style;
+  }
 }
 
 /** The program's: the runtime has no other way to them. */
