@@ -169,7 +169,7 @@ export type Skin = { color: Texture; bumps: Texture; rough: Texture; glow: Textu
 
 /**
  * A surface that covers `metres`: \`fragment\` has a \`fn surface(uv: vec2f) -> Skin\`, with its height in metres,
- * from which the bumps come.
+ * from which the bumps come. `smaller`: all but its colour has half as many pixels each way, each what the four in its place are together.
  */
 export function skin(
   name: string,
@@ -177,34 +177,76 @@ export function skin(
   metres: [f64, f64],
   fragment: string,
   glows: bool = false,
+  smaller: bool = false,
 ): Skin {
-  const make = (part: string, format: i32): Texture => blank(`${name} ${part}`, side, side, format);
-  const color = make("colour", Format.Rgba8Srgb);
-  const bumps = make("bumps", Format.Rgba8);
-  const rough = make("rough", Format.Rgba8);
-  const glow = glows ? make("glow", Format.Rgba8Srgb) : null;
+  const make = (part: string, format: i32, side: i32): Texture => blank(
+    `${name} ${part}`,
+    side,
+    side,
+    format,
+  );
+  const rest = smaller ? side / 2 : side;
+  const color = make("colour", Format.Rgba8Srgb, side);
+  const bumps = make("bumps", Format.Rgba8, rest);
+  const rough = make("rough", Format.Rgba8, rest);
+  const glow = glows ? make("glow", Format.Rgba8Srgb, rest) : null;
   const wgsl = `${LIB}
 struct Skin { color: vec3f, height: f32, rough: f32, metal: f32, glow: vec3f }
 ${fragment}
 struct Out { @location(0) color: vec4f, @location(1) bumps: vec4f, @location(2) rough: vec4f ${glows ? ", @location(3) glow: vec4f" : ""} }
-@fragment fn fs(in: V) -> Out {
+fn painted(in: V) -> Out {
   let e = 1.0 / ${side}.0;
   let s = surface(in.uv);
   let x = surface(in.uv + vec2f(e, 0.0)).height - surface(in.uv - vec2f(e, 0.0)).height;
   let y = surface(in.uv + vec2f(0.0, e)).height - surface(in.uv - vec2f(0.0, e)).height;
   let n = normalize(vec3f(-x / (2.0 * e * ${metres[0].toFixed(3)}), y / (2.0 * e * ${metres[1].toFixed(3)}), 1.0));
   return Out(vec4f(s.color, 1.0), vec4f(n * 0.5 + 0.5, 1.0), vec4f(1.0, s.rough, s.metal, 1.0) ${glows ? ", vec4f(s.glow, 1.0)" : ""});
+}
+@fragment fn fs(in: V) -> Out { return painted(in); }`;
+  const others: Texture[] = glow === null ? [bumps, rough] : [bumps, rough, glow];
+  if (smaller) {
+    paint(`saltlight/${name} colour`, wgsl + only("colour", glows, side), [color]);
+    paint(`saltlight/${name} rest`, wgsl + only("rest", glows, side), others);
+  } else {
+    paint(`saltlight/${name}`, wgsl, [color, ...others]);
+  }
+  return { color, bumps, rough, glow };
+}
+
+/** For images of two sizes, which no pass can paint at once: what `fs` gives for the one, or for the others from four of its pixels. */
+function only(part: "colour" | "rest", glows: bool, side: i32): string {
+  if (part === "colour") {
+    return `
+@fragment fn colour(in: V) -> @location(0) vec4f { return vec4f(surface(in.uv).color, 1.0); }`;
+  }
+  return `
+struct Rest { @location(0) bumps: vec4f, @location(1) rough: vec4f ${glows ? ", @location(2) glow: vec4f" : ""} }
+@fragment fn rest(in: V) -> Rest {
+  var to: Rest;
+  for (var i = 0; i < 4; i++) {
+    var v = in;
+    v.uv += (vec2f(f32(i & 1), f32(i >> 1)) - 0.5) / ${side}.0;
+    let one = painted(v);
+    to.bumps += one.bumps * 0.25;
+    to.rough += one.rough * 0.25;
+    ${glows ? "to.glow += one.glow * 0.25;" : ""}
+  }
+  return to;
 }`;
-  const formats = [Format.Rgba8Srgb, Format.Rgba8, Format.Rgba8, Format.Rgba8Srgb];
-  const all: Texture[] = glow === null ? [color, bumps, rough] : [color, bumps, rough, glow];
+}
+
+/** Paints all of `all` in one pass, or asks for its shader alone (`prepare`). */
+function paint(name: string, wgsl: string, all: readonly Texture[]): void {
+  const last = name.slice(name.lastIndexOf(" ") + 1);
   const options: PipelineOptions = {
-    targets: all.map((_, i) => {
-      return { format: formats[i], blend: Blend.None };
+    targets: all.map((t) => {
+      return { format: t.format, blend: Blend.None };
     }),
-    name: `saltlight/${name}`,
+    fragment: last === "colour" || last === "rest" ? last : "fs",
+    name,
   };
   if (onlyAsked(wgsl, options)) {
-    return { color, bumps, rough, glow };
+    return;
   }
   const p = Pipeline.render(wgsl, options);
   const views = all.map((t) => t.view({ mip: 0 }));
@@ -223,7 +265,6 @@ struct Out { @location(0) color: vec4f, @location(1) bumps: vec4f, @location(2) 
   for (const t of all) {
     generateMips(t);
   }
-  return { color, bumps, rough, glow };
 }
 
 /** Numbers of a shape in `shapes`. */
