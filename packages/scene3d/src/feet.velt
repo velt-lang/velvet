@@ -1,0 +1,222 @@
+// scene3d: ground contacts for a pair of legs. Only advance asks the game about the ground.
+
+import { Chain, Humanoid } from "./humanoid";
+import { Pose, PoseLayer } from "./pose";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+
+/** Height in world coordinates and the normal pointing out of the ground. */
+export struct FootSurface {
+  readonly height: f64;
+  readonly normal: Vec3;
+}
+
+/** At the ankle's x and z, with y at the root. No ground in reach gives null. */
+export type FootGround = (at: Vec3) => FootSurface | null;
+
+const LIMIT: f64 = 35.0 * Math.PI / 180.0;
+
+/** Tilt about a horizontal axis, in world space. */
+function slope(normal: Vec3): Vec3 {
+  const axis = UP.cross(normal);
+  const sine = axis.length();
+  if (sine < 1e-8) {
+    return ZERO;
+  }
+  return axis * (Math.min(LIMIT, Math.atan2(sine, normal.y)) / sine);
+}
+
+class Foot {
+  readonly leg: Chain;
+  /** Height of the joint above the sole in the model. */
+  readonly ankle: f64;
+  down: bool = false;
+  active: bool = false;
+  #raw: Vec3 = ZERO;
+  #lift: f64 = 0.0;
+  #weight: f64 = 0.0;
+  #last: Vec3 = ZERO;
+  #now: Vec3 = ZERO;
+  #was: Vec3 = ZERO;
+  #tilt: Vec3 = ZERO;
+  /** Scratch for the solve, shared by steps and pictures. */
+  at: Vec3 = ZERO;
+  turn: Quat = Quat.none;
+
+  constructor(leg: Chain, ankle: f64) {
+    this.leg = leg;
+    this.ankle = ankle;
+  }
+
+  advance(pose: Pose, ground: FootGround | null, base: f64, scale: f64, dt: f64): void {
+    const raw = pose.toWorld(pose.modelPlace(this.leg.end).position);
+    // The leg goes back under the hips while the root goes forward. Both count, also in a fade.
+    const delta = dt > 0.0 ? raw - this.#raw : ZERO;
+    const flat = vec3(delta.x, 0.0, delta.z);
+    const speed = dt > 0.0 ? flat.length() / dt : 0.0;
+    const high = raw.y - base - this.ankle * scale;
+    const held = dt > 0.0 && this.down;
+    const low = high <= (held ? 0.045 : 0.02) * scale;
+    const slow = speed <= (held ? 0.15 : 0.06) * scale;
+    const keep = held && low && slow;
+    const point = keep ? this.#now : raw;
+    const at = vec3(point.x, base, point.z);
+    const hit = ground === null ? null : ground(at);
+    this.#last = this.#now;
+    this.#was = this.#tilt;
+    this.#raw = raw;
+    const fade = dt === 0.0 ? 1.0 : Math.min(1.0, dt * 10.0);
+    if (hit === null || !(Math.abs(hit.height - base) <= 0.45 * scale) ||
+        !hit.normal.isFinite() || !(hit.normal.y > 0.0)) {
+      this.down = false;
+      this.#weight = Math.max(0.0, this.#weight - fade);
+      this.#now = raw + UP * (this.#lift * this.#weight);
+      this.#tilt = this.#was * (1.0 - fade);
+      if (this.#weight === 0.0) {
+        this.#tilt = ZERO;
+      }
+    } else {
+      this.down = low && slow;
+      this.#weight = Math.min(1.0, (dt === 0.0 ? 0.0 : this.#weight) + fade);
+      let floor = hit.height;
+      if (!this.down && ground !== null && speed > 0.15 * scale && high > 0.0) {
+        floor = this.#over(ground, at, flat, floor, scale, dt);
+      }
+      this.#lift = floor - base - (this.down ? high : 0.0);
+      this.#now = vec3(at.x, raw.y + this.#lift * this.#weight, at.z);
+      const tilt = this.down ? slope(hit.normal) : ZERO;
+      this.#tilt = this.#was.lerp(tilt, dt === 0.0 ? 1.0 : Math.min(1.0, dt * 18.0));
+    }
+    if (dt === 0.0) {
+      this.#last = this.#now;
+      this.#was = this.#tilt;
+    }
+    this.active = this.#now.distanceTo(raw) > 1e-7 || this.#tilt.dot(this.#tilt) > 1e-12;
+  }
+
+  /** See a riser before reaching it. Keep the previous height on the way down and ease off a wrong guess. */
+  #over(ground: FootGround, at: Vec3, step: Vec3, floor: f64, scale: f64, dt: f64): f64 {
+    const ahead = ground(at + step.normalized() * (0.18 * scale));
+    const was = at.y + this.#lift;
+    const eased = Math.max(floor, was - 1.8 * scale * dt);
+    if (ahead === null || !(ahead.height > floor && ahead.height <= at.y + 0.45 * scale)) {
+      return eased;
+    }
+    return Math.max(eased, Math.min(ahead.height, was + 3.6 * scale * dt));
+  }
+
+  /** Read both targets before lowering the hips, which moves both legs. */
+  target(pose: Pose, t: f64, origin: Vec3): f64 {
+    const { upper, lower, end } = this.leg;
+    const hip = pose.modelPlace(upper).position;
+    const knee = pose.modelPlace(lower).position;
+    const foot = pose.modelPlace(end);
+    this.at = pose.fromWorld(this.#last.lerp(this.#now, t));
+    const tilt = this.#was.lerp(this.#tilt, t);
+    const axis = (pose.fromWorld(tilt) - origin).normalized();
+    this.turn = Quat.fromAxisAngle(axis, tilt.length()) * foot.rotation;
+    const length = hip.distanceTo(knee) + knee.distanceTo(foot.position);
+    const way = this.at - hip;
+    const reach = Math.sqrt(Math.max(0.0, length * length - way.x * way.x - way.z * way.z));
+    return Math.max(0.0, -way.y - reach);
+  }
+
+  /** Solve the triangle in the plane through the thigh, the target and the forward pole. */
+  bend(pose: Pose, front: Vec3): void {
+    const { upper, lower, end } = this.leg;
+    const thigh = pose.modelPlace(upper);
+    const shin = pose.modelPlace(lower);
+    const ankle = pose.modelPlace(end);
+    const way = this.at - thigh.position;
+    if (ankle.position.distanceTo(this.at) > 1e-7 && way.dot(way) > 1e-12) {
+      const a = thigh.position.distanceTo(shin.position);
+      const b = shin.position.distanceTo(ankle.position);
+      const far = Math.max(Math.abs(a - b) + 1e-8, Math.min(way.length(), a + b));
+      const along = (a * a + far * far - b * b) / (2.0 * far);
+      const out = Math.sqrt(Math.max(0.0, a * a - along * along));
+      const x = way.normalized();
+      const pole = front - x * front.dot(x);
+      const y = pole.dot(pole) > 1e-10 ? pole.normalized() : UP;
+      const middle = x * along + y * out;
+      const first = Quat.between(shin.position - thigh.position, middle);
+      pose.setModelPlace(upper, thigh.position, first * thigh.rotation);
+      const now = pose.modelPlace(lower);
+      const second = Quat.between(pose.modelPlace(end).position - now.position, x * far - middle);
+      pose.setModelPlace(lower, now.position, second * now.rotation);
+    } else if (Math.abs(ankle.rotation.dot(this.turn)) > 1.0 - 1e-12) {
+      return;
+    }
+    pose.setModelPlace(end, pose.modelPlace(end).position, this.turn);
+  }
+}
+
+/**
+ * For an upright model with its origin on the ground, y up and uniform scale.
+ * Add after the clips and before any layer that takes over the body.
+ *
+ *     const feet = animator.add(new Feet(findBones(model)));
+ *     feet.begin((at) => ({ height: heightOf(at), normal: UP }));
+ */
+export class Feet extends PoseLayer {
+  enabled: bool = true;
+  readonly #hips: i64;
+  readonly #front: Vec3;
+  readonly #feet: Foot[];
+  readonly #metre: f64;
+  #was: bool = false;
+  #active: bool = false;
+  #ground: FootGround | null = null;
+
+  constructor(plan: Humanoid, metre: f64 = 1.0) {
+    super();
+    this.#metre = metre;
+    const { legs, hips, places } = plan;
+    this.#hips = hips;
+    this.#front = UP.cross(places[legs[1].upper] - places[legs[0].upper]).normalized();
+    this.#feet = legs.map((leg) => {
+      if (leg.end < 0) {
+        throw new Error("scene3d: Feet needs both ankle joints");
+      }
+      return new Foot(leg, places[leg.end].y / metre);
+    });
+  }
+
+  begin(ground: FootGround): void {
+    this.#ground = ground;
+  }
+
+  /** The left foot, then the right. */
+  planted(side: i64): bool {
+    return this.#feet[side].down;
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    const base = pose.toWorld(ZERO).y;
+    const scale = (pose.toWorld(UP).y - base) * this.#metre;
+    const ground = this.enabled && scale > 0.0 ? this.#ground : null;
+    this.#was = dt > 0.0 && this.#active;
+    this.#active = false;
+    for (const foot of this.#feet) {
+      foot.advance(pose, ground, base, scale, dt);
+      this.#active = this.#active || foot.active;
+    }
+    this.show(pose, 1.0);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    if (!this.#active && (!this.#was || t === 1.0)) {
+      return;
+    }
+    const origin = pose.fromWorld(ZERO);
+    let low = 0.0;
+    for (const foot of this.#feet) {
+      low = Math.max(low, foot.target(pose, t, origin));
+    }
+    if (low > 1e-7) {
+      const hips = pose.modelPlace(this.#hips);
+      pose.setModelPlace(this.#hips, hips.position - UP * low, hips.rotation);
+    }
+    for (const foot of this.#feet) {
+      foot.bend(pose, this.#front);
+    }
+  }
+}
