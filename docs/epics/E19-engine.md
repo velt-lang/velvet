@@ -24,6 +24,7 @@ way, because they need everything at once: skeleton, animation, physics and the 
 4. **What happened is a list that is read after the step,** as `World.events` in the physics. No callbacks that keep
    objects alive or change the world in the middle of a step.
 5. **The same input gives the same game.** Whatever the physics feels moves in steps, never in pictures.
+   For what each new package must keep to repeat a step, see [A rule for packages starting now](E32-online.md#a-rule-for-packages-starting-now).
 6. **Nothing is allocated in a step or a picture** once a scene has settled. Each part has a test that counts.
 
 ## 1. `Game` and `Part` (`velvet-game`)
@@ -269,4 +270,4 @@ Not planned in detail yet; the owner orders it. Each would be a part, or a packa
 | Levels of detail, and leaving out what is hidden | Large scenes at full rate |
 | Saving and loading a game | Every part says what of it has to be kept A level's things: `E26-levels.md`, section 5 |
 | Ground, water, plants | Landscapes |
-| Several players over the network | Stands on rule 5, the same input gives the same game |
+| [Several players over the network](E32-online.md) | Stands on rule 5, the same input gives the same game |

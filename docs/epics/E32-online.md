@@ -129,8 +129,10 @@ with [TLS protection](https://www.rfc-editor.org/rfc/rfc9001.html) and negotiate
 [unreliable datagrams](https://www.rfc-editor.org/rfc/rfc9221.html). Require a verified server
 identity and a completed handshake before accepting game commands. Disable early game data.
 The transport owns keys, loss recovery for streams, pacing and congestion control. Prove a
-binding on all three systems before committing to a provider. The simulation also takes a
-local transport for repeatable tests.
+binding on all three systems. In step 4, compare latency, memory and throughput and review
+each provider's licence. Adding the dependency requires the project owner's approval
+based on those measurements and terms. The simulation also takes a local transport for
+repeatable tests.
 
 | Delivery | Contents | On a delay or loss |
 |---|---|---|
@@ -227,7 +229,7 @@ are planned measurement points. The game sets its own limits from its own result
 
 | Step | Size | What to show and measure | What the game chooses |
 |---|---|---|---|
-| 1. Physics restart | S | No players. One small scene, 600 steps, three systems. Exact comparison below. | Required replay scope and supported builds. |
+| 1. Physics restart | M | No players. One small scene, 600 steps, three systems. Exact comparison below. | Required replay scope and supported builds. |
 | 2. Headless steps | M | One scripted player on Linux, then 16. Compare step logs, dependencies, memory and deadlines. | Tick rate, simulation parts and assets. |
 | 3. Commands and states in memory | M | Two clients, then 16 scripted players. Measure restore, replay and bytes per state with seeded delay. | Authority, predicted parts, history length and precision. |
 | 4. Protected transport | L | Two windows and a server, then 16 clients. Measure join, loss, corrections and queue peaks. | Provider, identity service, admission and bandwidth. |
