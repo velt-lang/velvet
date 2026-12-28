@@ -260,6 +260,29 @@ list by hand.
   that come later, as images and coarse forms for far away: a reader passes over what it doesn't know.
 - **Next, after the editor's level view:** the running game writes the forms of new values itself, so that they are there at once.
 
+### The level in the code editor
+
+With the plugin `levelView` of `packages/level-view` a `.level.json` opens in the code editor with a picture of the level beside its text. Both
+are one document: the picture shows what the text says and has nothing of its own to save or to undo.
+
+**It isn't in the list of `apps/code` yet** (`src/plugins.velt`). Velt refuses closures all over the editor with it, though none of them leaves its
+thread (`docs/velt-gaps.md`). Its tests have it in the frame of the editor, `velvet-workbench`.
+
+- **Flying:** with the right button down the pointer looks around and W A S D, Q and E fly, with Shift faster. The wheel goes ahead, the
+  middle button shoves, F goes to what is chosen. Without the right button the letters are the app's.
+- **Choosing:** a click chooses a thing and brings its line into view, without taking the keyboard; the caret in a line chooses that thing. A
+  line that uses a group or sows has all that comes of it chosen.
+- **Tabs:** a level is there as long as its tab. Whoever comes back from another one finds the place they had flown to, what they had chosen,
+  and the picture at once. A file with a tab in two groups has a picture in each, with a camera and a choice of its own.
+- **Typing:** a changed line is seen about 50 ms after it is typed. While a line can't be read all stays as it was, and which line is said.
+- **A dashed amber box** is around each thing that looks otherwise in the game, as nobody made a form for its values. That the files may be
+  old is hinted at when code of the game is a minute younger; how to make them is said, and never done.
+- **What it costs** (Linux, no graphics card, release by Cranelift, 10,000 things, the processor alone): opened in 0.17 s; one picture while
+  flying 0.1 ms; a changed line with its picture 1.4 ms; **one line more or less 34 ms, which is too much** and has to be mended before things
+  are dragged in from a list.
+- **Not yet:** a level with parts shows them, and finds only its own lines; what another tab changes in a part is seen when the level is
+  opened again. Moving things is the next piece.
+
 ## 7. The order
 
 Pages come first though 3D was asked for first: the gallery has 369 tags to try it on, and no 3D scene of ours has any.

@@ -1,9 +1,9 @@
 // level-view: `shownKinds`, by which velvet-levels makes a level that one only looks at: each thing is what its look says, in a world.
 
 import { Kind, Placed, Plain, plainKind, Things } from "velvet-levels";
-import { Object3D, Quat, Ray, Vec3, vec3, World } from "velvet-scene3d";
+import { Geometry, Material, Object3D, Quat, Ray, rgb, Vec3, vec3, World } from "velvet-scene3d";
 import { KindFacts } from "./kinds-file";
-import { Looks } from "./looks";
+import { Looks, Piece } from "./looks";
 
 /** How far a thing may be above what it stands on, or below it, in metres. */
 const REACH: f64 = 1000.0;
@@ -12,12 +12,21 @@ const REACH: f64 = 1000.0;
 export class Shown {
   readonly world: World;
   readonly looks: Looks;
+  /** Each thing's objects, and each object's thing, by its row. */
+  readonly #things: Map<string, readonly Object3D[]> = new Map<string, readonly Object3D[]>();
+  readonly #names: string[] = [];
+  readonly #kinds: Map<string, string> = new Map<string, string>();
+  /** Those that look otherwise in the game: nobody made a look for their values. */
+  readonly unreal: Set<string> = new Set<string>();
+  /** Things that nobody would see have a small sign, for who has to find them. */
+  readonly #sign: Piece | null;
   /** The rows of the objects that are ground for others. */
   readonly #land: Set<i32>;
   /** For `OpenOptions.ground`: by a ray from above, as most games do it. One that has another way stands things elsewhere than here. */
   readonly ground: (x: f64, z: f64, near: f64) => f64 | null;
 
-  constructor(world: World, looks: Looks) {
+  constructor(world: World, looks: Looks, signs: bool = false) {
+    this.#sign = signs ? signOf() : null;
     const land = new Set<i32>();
     [this.world, this.looks, this.#land] = [world, looks, land];
     this.ground = (x, z, near) => {
@@ -29,13 +38,19 @@ export class Shown {
 
   add(
     id: string,
+    kind: string,
     facts: KindFacts | null,
     place: Place,
     values: JsonValue,
     land: bool,
-  ): Object3D[] {
+  ): void {
     const { at, rotation, scale } = place;
-    const { pieces, lights } = this.looks.of(facts, id, values);
+    const { pieces: own, lights, real } = this.looks.of(facts, id, values);
+    const sign = this.#sign;
+    const pieces = own.length === 0 && lights.length === 0 && sign != null ? [sign] : own;
+    if (!real) {
+      const _ = this.unreal.add(id);
+    }
     const size = vec3(scale, scale, scale);
     const out: Object3D[] = [];
     for (const { geometry, material } of pieces) {
@@ -49,15 +64,56 @@ export class Shown {
       const position = at + rotation.rotate(l.at * scale);
       out.push(this.world.add({ light: l.light, position, rotation: rotation * l.turn }));
     }
-    return out;
+    for (const o of out) {
+      while ((this.#names.length as i64) <= (o.index as i64)) {
+        this.#names.push("");
+      }
+      this.#names[o.index] = id;
+    }
+    this.#things.set(id, out);
+    this.#kinds.set(id, kind);
   }
 
-  take(objects: readonly Object3D[]): void {
-    for (const o of objects) {
+  take(id: string): void {
+    for (const o of this.#things.get(id) ?? []) {
       const _ = this.#land.delete(o.index);
+      this.#names[o.index] = "";
       this.world.remove(o);
     }
+    const _ = [this.#things.delete(id), this.unreal.delete(id), this.#kinds.delete(id)];
   }
+
+  /** Takes away all that is there: of a level that couldn't be made to its end. */
+  clear(): void {
+    for (const id of [...this.#things.keys()]) {
+      this.take(id);
+    }
+  }
+
+  /** The thing that `object` belongs to; "": none. */
+  nameOf(object: Object3D): string {
+    return (object.index as i64) < (this.#names.length as i64) ? this.#names[object.index] : "";
+  }
+
+  kindOf(id: string): string {
+    return this.#kinds.get(id) ?? "";
+  }
+
+  /** The names of all things: ids, `ruin/door` for one in a group, `wood@4,-2` for one that is sown. */
+  get names(): Iterable<string> {
+    return this.#things.keys();
+  }
+
+  /** What one sees of the thing `id`; none when there is no such. */
+  objectsOf(id: string): readonly Object3D[] {
+    return this.#things.get(id) ?? [];
+  }
+}
+
+/** A small ball that no light changes. */
+function signOf(): Piece {
+  const material = new Material({ color: rgb(0x4aa3ff), unlit: true });
+  return { geometry: Geometry.sphere(0.15, 10), material };
 }
 
 /** All kinds of `looks`, and those of `others`, names that a level has besides: grey boxes. */
@@ -75,7 +131,7 @@ export function shownKinds(looks: Looks, others: readonly string[] = []): Kind<S
 function shown(name: string, facts: KindFacts | null): Kind<Shown> {
   return plainKind(name, facts?.defaults ?? JSON.parseValue("{}"), {
     limits: facts?.limits ?? {},
-    make: (to: Shown, all: Things<Plain>) => new Row(to, facts, all),
+    make: (to: Shown, all: Things<Plain>) => new Row(to, name, facts, all),
     change: (row: Row, i, thing) => row.change(i, thing.id, thing, thing.values.json.clone()),
     swap: (row: Row, gone, come, numbers) => row.swap(gone, come, numbers),
   });
@@ -86,51 +142,51 @@ type Place = { readonly at: Vec3; readonly rotation: Quat; readonly scale: f64 }
 /** All things of a kind that were made together. */
 class Row extends Placed {
   readonly #to: Shown;
+  readonly #kind: string;
   readonly #facts: KindFacts | null;
   readonly #land: bool;
-  /** By their numbers; none where nobody has one. */
-  readonly #objects: (readonly Object3D[])[] = [];
+  /** What each is called, by its number; "" where nobody has that. */
+  readonly #ids: string[] = [];
 
-  constructor(to: Shown, facts: KindFacts | null, all: Things<Plain>) {
+  constructor(to: Shown, kind: string, facts: KindFacts | null, all: Things<Plain>) {
     super();
+    this.#kind = kind;
     [this.#to, this.#facts, this.#land] = [to, facts, all.land];
     for (let i: i64 = 0; i < all.count; i++) {
-      this.#objects.push(this.#made(all.link(i) ?? "", all.place(i), all.values.json[i]));
+      this.#ids.push("");
+      this.#put(i, all.link(i) ?? "", all.place(i), all.values.json[i]);
     }
   }
 
-  #made(id: string, place: Place, values: JsonValue): Object3D[] {
-    return this.#to.add(id, this.#facts, place, values, this.#land);
+  #put(i: i64, id: string, place: Place, values: JsonValue): void {
+    this.#ids[i] = id;
+    this.#to.add(id, this.#kind, this.#facts, place, values, this.#land);
   }
 
   #take(i: i64): void {
-    this.#to.take(this.#objects[i]);
-    this.#objects[i] = [];
+    this.#to.take(this.#ids[i]);
+    this.#ids[i] = "";
   }
 
   change(i: i64, id: string, place: Place, values: JsonValue): bool {
     this.#take(i);
-    this.#objects[i] = this.#made(id, place, values);
+    this.#put(i, id, place, values);
     return true;
   }
 
   swap(gone: readonly i64[], come: Things<Plain>, numbers: readonly i64[]): bool {
     gone.forEach((i) => this.#take(i));
     for (let k: i64 = 0; k < numbers.length; k++) {
-      while ((this.#objects.length as i64) <= numbers[k]) {
-        this.#objects.push([]);
+      while ((this.#ids.length as i64) <= numbers[k]) {
+        this.#ids.push("");
       }
-      this.#objects[numbers[k]] = this.#made(
-        come.link(k) ?? "",
-        come.place(k),
-        come.values.json[k],
-      );
+      this.#put(numbers[k], come.link(k) ?? "", come.place(k), come.values.json[k]);
     }
     return true;
   }
 
   override release(): bool {
-    for (let i: i64 = 0; i < this.#objects.length; i++) {
+    for (let i: i64 = 0; i < this.#ids.length; i++) {
       this.#take(i);
     }
     return true;

@@ -1,0 +1,421 @@
+// level-view (tests): a level in the code editor: Lamplight's garden, drawn beside its text by its files alone.
+
+import {
+  mkdirSync,
+  readDirSync,
+  readFileBytesSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { Key, Mods, PointerButton, Stage } from "velvet";
+import { Typeface } from "velvet-code";
+import { golden } from "velvet-testkit";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Renderer } from "velvet-scene";
+import { Bench, Group, Plugin, standard, Workbench } from "velvet-workbench";
+import { json } from "velvet-code-languages/json";
+import { darkModern } from "velvet-code-languages/themes/dark-modern";
+import { pace } from "velvet-code/highlight/pace";
+import { vec3, Vec3 } from "velvet-scene3d";
+import { LevelScene } from "../src/level-scene";
+import { OpenLevel } from "../src/open-level";
+import { OpenLevels } from "../src/open-levels";
+import { levelViewOf } from "../src/plugin";
+
+// Pictures here wait for all their colours.
+pace.ms = Infinity;
+
+const OUTER = `${tmpdir()}/velvet-level-view-${pid()}`;
+/** (Its name is seen in the picture.) */
+const FOLDER = `${OUTER}/lamplight`;
+const GARDEN = "../../apps/game/levels";
+const PATH = `${FOLDER}/garden.level.json`;
+const [WIDE, HIGH]: [f64, f64] = [1100.0, 640.0];
+const TYPE = new Typeface({ size: 13.0 });
+
+beforeAll(() => {
+  mkdirSync(`${FOLDER}/looks`, { recursive: true });
+  for (const name of ["garden.level.json", "kinds.json"]) {
+    writeFileSync(`${FOLDER}/${name}`, readFileBytesSync(`${GARDEN}/${name}`));
+  }
+  for (const name of readDirSync(`${GARDEN}/looks`)) {
+    writeFileSync(`${FOLDER}/looks/${name}`, readFileBytesSync(`${GARDEN}/looks/${name}`));
+  }
+});
+
+afterAll(() => {
+  rmSync(OUTER, { recursive: true });
+});
+
+const packs: Plugin = {
+  id: "test.packs",
+  name: "Languages and themes",
+  setup: (host) => {
+    host.languages([json]);
+    host.themes([darkModern]);
+  },
+};
+
+class App {
+  readonly levels: OpenLevels = new OpenLevels();
+  readonly bench: Bench;
+  readonly stage: Stage;
+
+  constructor() {
+    const bench = new Bench({ roots: [FOLDER], languageOf: (_, _f) => "json" });
+    for (const plugin of [packs, standard, levelViewOf(this.levels)]) {
+      bench.use(plugin);
+    }
+    this.bench = bench;
+    this.stage = new Stage(WIDE, HIGH, 1.0, () => <Workbench bench={bench} type={TYPE} />);
+    this.stage.frame();
+  }
+
+  async until(so: () => bool): Promise<void> {
+    const end = performance.now() + 30000.0;
+    while (!so()) {
+      if (performance.now() > end) {
+        throw new Error(`it never came:\n${this.stage.heard()}`);
+      }
+      await sleep(1);
+      this.stage.update();
+      this.stage.frame();
+    }
+    this.stage.frame();
+  }
+
+  static async garden(): Promise<App> {
+    const app = new App();
+    const _ = await app.bench.open(PATH);
+    await app.until(() => app.level().scene.peek() != null);
+    app.stage.frame();
+    return app;
+  }
+
+  /** That of the level's tab in a group, the one with the keyboard. */
+  level(group: Group = this.bench.group.peek()): OpenLevel {
+    return this.levels.of(group, PATH);
+  }
+
+  get scene(): LevelScene {
+    return this.level().scene.peek()!;
+  }
+
+  get text(): string {
+    return this.bench.files.get(PATH)?.text ?? "";
+  }
+
+  /** The line that the caret is in. */
+  get line(): string {
+    const { session, document } = this.bench.editor!;
+    return document.line(document.lineAt(session.cursors.first.head));
+  }
+
+  /** Where a place of the world is seen in the window. */
+  seen(at: Vec3): [f64, f64] {
+    const box = this.picture;
+    const { camera, world } = this.scene;
+    const clip = (camera.projection(box.width / box.height) * camera.view(world)).times({
+      x: at.x,
+      y: at.y,
+      z: at.z,
+      w: 1.0,
+    });
+    return [
+      box.x + (clip.x / clip.w * 0.5 + 0.5) * box.width,
+      box.y + (0.5 - clip.y / clip.w * 0.5) * box.height,
+    ];
+  }
+
+  /** Where the level's picture is, by what a reader is told. */
+  get picture(): { x: f64; y: f64; width: f64; height: f64 } {
+    const line =
+      this.stage
+        .heardBoxes()
+        .split("\n")
+        .find((l) => l.includes(`"The level in 3D" at `) && l.includes("img")) ??
+      "";
+    const found = line.match(/ at (-?[\d.]+), (-?[\d.]+) is ([\d.]+) x ([\d.]+)/);
+    if (found == null) {
+      throw new Error(`no picture in\n${this.stage.heardBoxes()}`);
+    }
+    const n = found.slice(1).map((f) => parseFloat(f ?? "0"));
+    return { x: n[0], y: n[1], width: n[2], height: n[3] };
+  }
+
+  /** The window as it is seen. */
+  photo(): { width: i64; height: i64; pixels: u8[] } {
+    const { stage } = this;
+    let now = stage.clock();
+    stage.clock = () => now;
+    // Until all that moves has come to rest.
+    for (let i = 0; i < 60; i++) {
+      now += 0.033;
+      stage.frame();
+    }
+    const target = Texture.create(
+      WIDE as i32,
+      HIGH as i32,
+      Format.Rgba8,
+      TextureUse.Target | TextureUse.Read,
+    );
+    const renderer = new Renderer(Format.Rgba8);
+    renderer.render(stage.scene, target, this.bench.look.value.background);
+    const pixels = target.read();
+    renderer.dispose();
+    target.dispose();
+    return { width: WIDE as i64, height: HIGH as i64, pixels };
+  }
+
+  press(x: f64, y: f64, button: i32 = PointerButton.Main): void {
+    this.stage.pointerMoved(x, y, 0);
+    this.stage.pointerButton(true, x, y, 0, button);
+  }
+
+  click(x: f64, y: f64): void {
+    this.press(x, y);
+    this.stage.pointerButton(false, x, y, 0);
+    this.stage.frame();
+  }
+
+  end(): void {
+    this.stage.dispose();
+    this.bench.end();
+  }
+}
+
+describe("a level in the editor", () => {
+  it("is drawn beside its text, by the files of looks", async () => {
+    const app = await App.garden();
+    expect(app.stage.heard()).toContain("The level in 3D");
+    expect(app.stage.heard()).toContain("fly");
+    expect(app.text).toContain(`"level": "garden"`);
+    expect(app.scene.wrong).toEqual([]);
+    // (With the keyboard in the picture no caret blinks in the text.)
+    const [x, y] = app.seen(app.scene.boxOf("k3f9wt")!.center());
+    app.click(x, y);
+    expect(app.scene.chosen).toBe("k3f9wt");
+    expect(await golden("tests/golden/garden.png", app.photo())).toBe("");
+    app.end();
+  });
+
+  it(
+    "has the thing at the caret chosen, and the line of the one that is clicked on, without taking the keyboard",
+    async () => {
+      const app = await App.garden();
+      const { document, session } = app.bench.editor!;
+      const at = document.text.indexOf(`"id": "b8xe4m"`) as i64;
+      session.select(at, at);
+      app.stage.frame();
+      await app.until(() => app.scene.chosen === "b8xe4m");
+      expect(app.stage.heard()).toContain("crate b8xe4m");
+      const [x, y] = app.seen(app.scene.boxOf("x7cu5g")!.center());
+      app.click(x, y);
+      expect(app.scene.chosen).toBe("x7cu5g");
+      expect(app.line).toContain(`"id": "x7cu5g", "kind": "pine"`);
+      // (F is for the picture that was clicked in, and writes nothing.)
+      const text = app.text;
+      const from = app.scene.flight.eye;
+      const _ = app.stage.keyDown(Key.F, false, 0);
+      app.stage.text("f");
+      app.stage.keyUp(Key.F);
+      expect(app.text).toBe(text);
+      expect(app.scene.flight.eye.distanceTo(from)).toBeGreaterThan(5.0);
+      // Beside everything: nothing is chosen, and the caret stays.
+      const { x: left, y: top } = app.picture;
+      app.click(left + 3.0, top + 3.0);
+      expect(app.scene.chosen).toBe("");
+      expect(app.line).toContain("x7cu5g");
+      app.end();
+    },
+  );
+
+  it(
+    "follows what is typed, stays as it was while that is no level, and goes back by the text's own undo",
+    async () => {
+      const app = await App.garden();
+      const { document } = app.bench.editor!;
+      const crate = (): Vec3 => app.scene.boxOf("b8xe4m")!.center();
+      const was = crate();
+      const put = (old: string, to: string): void => {
+        const from = app.text.indexOf(old) as i64;
+        const _ = document.edit([{ from, to: from + (old.length as i64), text: to }]);
+      };
+      put(`"at": [0.6, 0, 3.2]`, `"at": [-3.4, 0, 3.2]`);
+      await app.until(() => crate().distanceTo(was) > 3.9);
+      expect(crate().distanceTo(was)).toBeLessThan(4.1);
+      put(`"kind": "crate",`, `"kind": "crate`);
+      await app.until(() => app.scene.trouble !== "");
+      expect(app.stage.heard()).toContain("garden.level.json:13: this line can't be read yet");
+      expect(crate().distanceTo(was)).toBeGreaterThan(3.9);
+      const _ = [document.undo(), document.undo()];
+      await app.until(() => app.scene.trouble === "" && crate().distanceTo(was) < 0.01);
+      // A kind that nobody knows is there at once, as a grey box.
+      put(`"kind": "crate",`, `"kind": "cloud",`);
+      await app.until(() => app.scene.kindOf("b8xe4m") === "cloud");
+      const { max, min } = app.scene.boxOf("b8xe4m")!;
+      expect(Math.round((max.y - min.y) * 100.0)).toBe(100.0);
+      expect(app.scene.unreal.has("b8xe4m")).toBe(true);
+      app.end();
+    },
+  );
+
+  it(
+    "is flown through while the right button is down, by the time that passes, and by no letter without it",
+    async () => {
+      const app = await App.garden();
+      const { stage } = app;
+      const [{ x, y, width, height }, { flight }] = [app.picture, app.scene];
+      let now = 100.0;
+      stage.clock = () => now;
+      const go = (pictures: i64, each: f64): f64 => {
+        const from = flight.eye;
+        for (let i: i64 = 0; i < pictures; i++) {
+          now += each;
+          stage.frame();
+        }
+        return flight.eye.distanceTo(from);
+      };
+      app.click(x + 3.0, y + 3.0);
+      const _ = stage.keyDown(Key.W, false, 0);
+      expect(go(10, 0.02)).toBe(0.0);
+      stage.keyUp(Key.W);
+      app.press(x + width * 0.5, y + height * 0.5, PointerButton.Right);
+      const _w = stage.keyDown(Key.W, false, 0);
+      const _long = go(50, 0.02);
+      const [many, few] = [go(50, 0.02), go(20, 0.05)];
+      expect(Math.round(many * 10.0)).toBe(80.0);
+      expect(Math.abs(many - few)).toBeLessThan(0.01);
+      const { yaw } = flight;
+      stage.pointerMoved(x + width * 0.5 + 100.0, y + height * 0.5, 0);
+      expect(flight.yaw).toBeLessThan(yaw - 0.3);
+      // The button is up: it stands, though the key is down.
+      stage.pointerButton(false, x + width * 0.5 + 100.0, y + height * 0.5, 0, PointerButton.Right);
+      const _soon = go(100, 0.02);
+      expect(go(10, 0.02)).toBe(0.0);
+      stage.keyUp(Key.W);
+      expect(app.scene.chosen).toBe("");
+      app.end();
+    },
+  );
+
+  it(
+    "is there as long as its tab: whoever comes back from another one finds the same place and the same thing chosen",
+    async () => {
+      const app = await App.garden();
+      const { bench, scene } = app;
+      const eye = vec3(3.0, 9.0, -4.0);
+      scene.flight.eye = eye;
+      scene.place();
+      app.level().choose("b8xe4m");
+      app.stage.frame();
+      const _ = await bench.open(`${FOLDER}/kinds.json`);
+      await app.until(() => !app.stage.heard().includes("The level in 3D"));
+      // Typed there or by another tab, it is heard meanwhile too.
+      const document = bench.files.get(PATH)!;
+      const from = document.text.indexOf(`"at": [0.6, 0, 3.2]`) as i64;
+      const was = scene.boxOf("b8xe4m")!.center();
+      const _e = document.edit([{ from: from + 7, to: from + 10, text: "-3.4" }]);
+      await app.until(() => scene.boxOf("b8xe4m")!.center().distanceTo(was) > 3.9);
+      const _b = await bench.open(PATH);
+      await app.until(() => app.stage.heard().includes("The level in 3D"));
+      expect(app.scene === scene).toBe(true);
+      expect([
+        scene.camera.position.distanceTo(eye),
+        scene.chosen === "b8xe4m" ? 1.0 : 0.0,
+      ]).toEqual([0.0, 1.0]);
+      // Without its tab it is over.
+      const level = app.level();
+      bench.group.peek().close(PATH);
+      await app.until(() => level.scene.peek() == null);
+      app.end();
+    },
+  );
+
+  it(
+    "has a picture for each group that shows it, and one that is closed takes nothing from the other",
+    async () => {
+      const app = await App.garden();
+      const { bench, stage } = app;
+      const first = bench.group.peek();
+      bench.split();
+      const second = bench.group.peek();
+      await app.until(() => app.level(second).scene.peek() != null);
+      const [a, b] = [app.level(first), app.level(second)];
+      expect(a === b).toBe(false);
+      // The caret of one chooses beside that one alone.
+      const { document, session } = second.editor!;
+      const at = document.text.indexOf(`"id": "b8xe4m"`) as i64;
+      session.select(at, at);
+      await app.until(() => b.scene.peek()!.chosen === "b8xe4m");
+      expect(a.scene.peek()!.chosen).toBe("");
+      // A click brings the line into view beside its own picture.
+      expect(app.levels.reveal(first, PATH, "k3f9wt")).toBe(true);
+      stage.frame();
+      const own = first.editor!;
+      expect(own.document.line(own.document.lineAt(own.session.cursors.first.head))).toContain(
+        "k3f9wt",
+      );
+      expect(session.cursors.first.head).toBe(at);
+      const _ = await bench.close(second, PATH);
+      await app.until(() => b.scene.peek() == null);
+      const crate = (): Vec3 => a.scene.peek()!.boxOf("b8xe4m")!.center();
+      const was = crate();
+      const from = document.text.indexOf(`"at": [0.6, 0, 3.2]`) as i64;
+      const _e = document.edit([{ from: from + 7, to: from + 10, text: "-3.4" }]);
+      await app.until(() => crate().distanceTo(was) > 3.9);
+      app.end();
+    },
+  );
+});
+
+describe("a level whose text names a kind that is new", () => {
+  const read = (): string => readFileSync(PATH);
+  const cloud = (text: string): string => text.replace(`"kind": "crate",`, `"kind": "cloud",`);
+
+  it("isn't made any more when its tab was closed while that was read", async () => {
+    const scene = await LevelScene.open(PATH, read());
+    const coming = scene.change(cloud(read()));
+    scene.dispose();
+    expect(await coming).toBe(false);
+  });
+
+  it("stays as it was when that can't be read, and takes the next text", async () => {
+    const scene = await LevelScene.open(PATH, read());
+    const whole = scene.boxOf("k3f9wt")!.center();
+    const cut = cloud(read());
+    expect(await scene.change(cut.slice(0, cut.indexOf("cloud") + 40))).toBe(false);
+    expect(scene.trouble).not.toBe("");
+    expect(scene.boxOf("k3f9wt")?.center().distanceTo(whole) ?? -1.0).toBe(0.0);
+    expect(await scene.change(cloud(read()))).toBe(true);
+    expect(scene.kindOf("b8xe4m")).toBe("cloud");
+    expect(scene.trouble).toBe("");
+    // Those of the level before are gone: of the same text once more there are as many as at first.
+    const again = read().replace(`"kind": "crate",`, `"kind": "fog",`);
+    const many = scene.world.count;
+    expect(await scene.change(again)).toBe(true);
+    expect(scene.world.count).toBe(many);
+    scene.dispose();
+  });
+
+  it("may be one that sows, whose whole wood is chosen by its line", async () => {
+    const scene = await LevelScene.open(PATH, read());
+    // (On the garden's island: nothing is sown where no ground is.)
+    const wood = `{ "id": "w9", "kind": "sow", "in": "c84qxe", "area": [[-6, -6], [6, -6], [6, 6], [-6, 6]], "each": 3, "of": { "tree": 1, "reed": 1 } }`;
+    expect(
+      await scene.change(read().replace(`{ "id": "m5hw3k"`, `${wood},\n{ "id": "m5hw3k"`)),
+    ).toBe(true);
+    expect(scene.wrong).toEqual([]);
+    scene.choose("w9");
+    const all = scene.namesOf("w9");
+    expect(all.length).toBeGreaterThan(20);
+    expect(all.some((name) => scene.kindOf(name) === "reed")).toBe(true);
+    const { max, min } = scene.boxOf("w9")!;
+    expect(max.x - min.x).toBeGreaterThan(8.0);
+    scene.dispose();
+  });
+});

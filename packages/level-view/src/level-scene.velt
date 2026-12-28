@@ -1,0 +1,319 @@
+// level-view (internal): `LevelScene`, a level that is open in an editor, as a world with a camera: without a window or a page.
+
+import { utf8Encode } from "velt/encoding";
+import { Box3 } from "velvet-math";
+import { FollowedLevel, FollowedPlan, followPlan, LevelFile } from "velvet-levels";
+import { Camera, degrees, Light, Ray, rgb, Sky, vec3, World } from "velvet-scene3d";
+import { Boxes } from "./boxes";
+import { Flight } from "./flight";
+import { inFolder } from "./folder";
+import { halfIn, kindsIn, Touched } from "./in-text";
+import { Looks, readLooks } from "./looks";
+import { Shown, shownKinds } from "./shown";
+
+const ENDING: string = ".level.json";
+/** At the first look no more is framed than what is so near to the first thing, in metres. */
+const NEAR: f64 = 60.0;
+
+export function isLevel(path: string): bool {
+  return path.endsWith(ENDING);
+}
+
+/** A level that was read and made, and what it is made in. */
+type Made = {
+  readonly shown: Shown;
+  readonly plan: FollowedPlan<Shown>;
+  readonly level: FollowedLevel<Shown>;
+};
+
+export class LevelScene {
+  readonly path: string;
+  readonly world: World;
+  readonly camera: Camera = new Camera({ fov: degrees(55.0), near: 0.1 });
+  readonly flight: Flight = new Flight();
+  readonly looks: Looks;
+  /** Goes up with each change of what is there or chosen. */
+  version: i64 = 0;
+  #made: Made;
+  /** The pane is gone: what was still being read isn't taken any more. */
+  #gone: bool = false;
+  /** Goes up with each change of what is there: the boxes that were worked out are good until then. */
+  #things: i64 = 0;
+  readonly #boxes: Boxes = new Boxes();
+  /** All kinds that lines of it may name. */
+  readonly #kinds: Set<string>;
+  #chosen: string = "";
+  /** The line that somebody is just typing; "": none. */
+  #half: string = "";
+
+  /** (`open` makes one.) */
+  constructor(path: string, looks: Looks, made: Made, kinds: Set<string>) {
+    [this.path, this.looks, this.#made] = [path, looks, made];
+    [this.world, this.#kinds] = [made.shown.world, kinds];
+  }
+
+  get #shown(): Shown {
+    return this.#made.shown;
+  }
+
+  get #level(): FollowedLevel<Shown> {
+    return this.#made.level;
+  }
+
+  /** The level in the file `path`, with `text` for what stands in it. Its parts, groups and looks are read from beside it. */
+  static async open(path: string, text: string): Promise<LevelScene> {
+    const looks = await readLooks(folderOf(path));
+    const kinds = new Set<string>(kindsIn(text));
+    const plan = await planOf(path, text, looks, [...kinds]);
+    looks.kinds.forEach((k) => kinds.add(k.name));
+    const world = new World();
+    let made: Made | null = null;
+    try {
+      made = madeOf(plan, new Shown(world, looks, true));
+    } finally {
+      if (made == null) {
+        world[Symbol.dispose]();
+      }
+    }
+    const scene = new LevelScene(path, looks, made!, kinds);
+    scene.#light();
+    scene.flight.pitch = -0.5;
+    scene.flight.yaw = 0.6;
+    scene.frameAll();
+    return scene;
+  }
+
+  /** A clear day: whatever hour the game has. */
+  #light(): void {
+    const { world } = this;
+    world.sky = Sky.studio();
+    world.background = rgb(0x5a6673);
+    const sun = Light.sun({
+      color: rgb(0xfff2dd),
+      intensity: 1.3,
+      shadows: true,
+      shadowDistance: 90.0,
+    });
+    const _ = world.add({
+      light: sun,
+      position: vec3(0.5, 1.0, 0.35),
+      lookAt: vec3(0.0, 0.0, 0.0),
+    });
+  }
+
+  /**
+   * What stands in the file is this now. False: it can't be read, as when somebody is just typing: then all stays as it was, and `trouble`
+   * says why. `touched`: only the lines that are other, where that is known. It throws when a file that is needed for a new kind can't be
+   * read, and all stays as it was then too.
+   */
+  async change(text: string, touched: Touched | null = null): Promise<bool> {
+    const half = touched == null ? -1 : halfIn(touched);
+    this.#half = half < 0 ? "" : `${nameOf(this.path)}:${half + 1}: this line can't be read yet`;
+    if (half >= 0) {
+      this.version += 1;
+      return false;
+    }
+    const fresh = kindsIn(touched == null ? text : touched.lines.join("\n")).filter(
+      (k) => !this.#kinds.has(k),
+    );
+    let read = false;
+    if (fresh.length === 0) {
+      read = this.#level.change(nameOf(this.path), text);
+    } else {
+      // (A level that is new says of a text that is none that it has no things: here that is somebody who is just typing.)
+      const file = LevelFile.parse(nameOf(this.path), text);
+      if (file.head == null) {
+        this.#half = file.wrong.at(0)?.toString() ?? "it can't be read yet";
+        this.version += 1;
+        return false;
+      }
+      // (A level knows its kinds from the beginning on: with one more it is another. That is there before the old one goes.)
+      const plan = await planOf(this.path, text, this.looks, [...this.#kinds, ...fresh]);
+      if (this.#gone) {
+        plan.close();
+        return false;
+      }
+      const old = this.#made;
+      this.#made = madeOf(plan, new Shown(this.world, this.looks, true));
+      over(old);
+      fresh.forEach((k) => this.#kinds.add(k));
+      read = this.#level.trouble === "";
+    }
+    this.#things += 1;
+    this.version += 1;
+    return read;
+  }
+
+  /** Why the text can't be read; "": it can. */
+  get trouble(): string {
+    return this.#half === "" ? this.#level.trouble : this.#half;
+  }
+
+  /** What is wrong with single things, and with the files of looks. */
+  get wrong(): string[] {
+    return this.#level.wrong.map((w) => w.toString()).concat(this.looks.wrong);
+  }
+
+  /** The name of the thing that is chosen: its id, or `ruin/door` for one of a group; "": none. */
+  get chosen(): string {
+    return this.#chosen;
+  }
+
+  /** What kind of thing it is; "": nobody knows, as of a line that uses a group. */
+  kindOf(name: string): string {
+    return this.#shown.kindOf(name);
+  }
+
+  choose(name: string): void {
+    if (name !== this.#chosen) {
+      this.#chosen = name;
+      this.version += 1;
+    }
+  }
+
+  /** The thing that is seen along `ray`; "": none. */
+  at(ray: Ray): string {
+    const hit = this.world.pick(ray);
+    return hit == null ? "" : this.#shown.nameOf(hit.object);
+  }
+
+  /** What of the level belongs to `name`: itself, or for a line that uses a group or sows all that comes of it. */
+  namesOf(name: string): string[] {
+    if (this.#shown.objectsOf(name).length > 0) {
+      return [name];
+    }
+    const out: string[] = [];
+    if (name !== "") {
+      // (As `ownerOf` has it, without a pattern: a wood may have ten thousand names.)
+      const [inGroup, sown] = [`${name}/`, `${name}@`];
+      for (const n of this.#shown.names) {
+        if (n.startsWith(sown) || n.startsWith(inGroup)) {
+          out.push(n);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The box around what one sees of a thing; null: there is none, or nothing to see. It is worked out once for each change. */
+  boxOf(name: string): Box3 | null {
+    const at = this.#things;
+    return this.#boxes.has(name, at)
+      ? this.#boxes.get(name)
+      : this.#boxes.keep(name, at, this.#boxNow(name));
+  }
+
+  /** Around each thing that looks otherwise in the game. */
+  get unrealBoxes(): readonly Box3[] {
+    const known = this.#boxes.all(this.#things);
+    if (known != null) {
+      return known;
+    }
+    const all: Box3[] = [];
+    for (const name of this.unreal) {
+      const box = this.#boxNow(name);
+      if (box != null) {
+        all.push(box);
+      }
+    }
+    return this.#boxes.keepAll(this.#things, all);
+  }
+
+  #boxNow(name: string): Box3 | null {
+    let box: Box3 | null = null;
+    for (const n of this.namesOf(name)) {
+      for (const o of this.#shown.objectsOf(n)) {
+        if (this.world.geometry(o) != null) {
+          const its = this.world.box(o);
+          box = box == null ? its : box.union(its);
+        }
+      }
+    }
+    return box;
+  }
+
+  /** Things that look otherwise in the game. */
+  get unreal(): ReadonlySet<string> {
+    return this.#shown.unreal;
+  }
+
+  /** The camera goes where the chosen thing fills the picture; without one, where the level does. */
+  frame(): void {
+    const box = this.boxOf(this.#chosen);
+    if (box == null) {
+      this.frameAll();
+    } else {
+      this.flight.frame(box, this.camera.fov);
+      this.place();
+    }
+  }
+
+  frameAll(): void {
+    let all: Box3 | null = null;
+    for (const name of this.#shown.names) {
+      const box = this.#boxNow(name);
+      if (box != null && (all == null || all.center().distanceTo(box.center()) < NEAR)) {
+        all = all == null ? box : all.union(box);
+      }
+    }
+    if (all != null) {
+      this.flight.frame(all, this.camera.fov);
+    }
+    this.place();
+  }
+
+  /** Puts the camera where one has flown. */
+  place(): void {
+    [this.camera.position, this.camera.rotation] = [this.flight.eye, this.flight.rotation];
+  }
+
+  dispose(): void {
+    if (!this.#gone) {
+      this.#gone = true;
+      over(this.#made);
+      this.world[Symbol.dispose]();
+    }
+  }
+}
+
+function folderOf(path: string): string {
+  const end = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return end < 0 ? "." : path.slice(0, end);
+}
+
+function nameOf(path: string): string {
+  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+}
+
+/** What is to be made, read whole: the game's kinds and `names` are known in it. */
+async function planOf(
+  path: string,
+  text: string,
+  looks: Looks,
+  names: readonly string[],
+): Promise<FollowedPlan<Shown>> {
+  const [own, beside] = [nameOf(path), inFolder(folderOf(path))];
+  return await followPlan<Shown>(own.slice(0, own.length - ENDING.length), {
+    kinds: shownKinds(looks, names),
+    read: async (name, most) => name === own ? utf8Encode(text) : await beside(name, most),
+  });
+}
+
+/** Makes it, all in one go. */
+function madeOf(plan: FollowedPlan<Shown>, shown: Shown): Made {
+  let level: FollowedLevel<Shown> | null = null;
+  try {
+    level = plan.open(shown, { ground: shown.ground });
+    return { shown, plan, level };
+  } finally {
+    if (level == null) {
+      shown.clear();
+      plan.close();
+    }
+  }
+}
+
+function over({ level, plan }: Made): void {
+  level.dispose();
+  plan.close();
+}
