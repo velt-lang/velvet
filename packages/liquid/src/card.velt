@@ -1,0 +1,380 @@
+// liquid: `velvet-liquid/card`: `CardLiquid`, the same liquid worked out by the graphics card, for far more grains. Each step is
+// the functions of `Liquid`'s; only the sorting is another one (sorting.velt).
+
+import { GpuArray, gpuCode, GpuFunction } from "velvet-gpu";
+import { checkRoom, lay, Pulls, sensible, strong } from "./asked";
+import { Clock } from "./clock";
+import { fill, smooth } from "./field";
+import { LiquidOptions } from "./liquid";
+import {
+  begin,
+  BLOCK,
+  choose,
+  clear,
+  follow,
+  grow,
+  heads,
+  inside,
+  move,
+  place,
+  sum,
+  tally,
+} from "./sorting";
+import { burst, carry, crowd, gather, give, LIST, REACH, settle, shove } from "./step";
+
+/** Steps made up at once, at most: more than `Liquid` has, as an app may let time go by faster for smaller grains. */
+const MOST_STEPS: i64 = 10;
+
+const CARRY = gpuCode(carry);
+const CLEAR = gpuCode(clear);
+const TALLY = gpuCode(tally);
+const SUM = gpuCode(sum);
+const HEADS = gpuCode(heads);
+const BEGIN = gpuCode(begin);
+const PLACE = gpuCode(place);
+const MOVE = gpuCode(move);
+const FOLLOW = gpuCode(follow);
+const FILL = gpuCode(fill);
+const SMOOTH = gpuCode(smooth);
+const GATHER = gpuCode(gather);
+const CROWD = gpuCode(crowd);
+const SHOVE = gpuCode(shove);
+const SETTLE = gpuCode(settle);
+const BURST = gpuCode(burst);
+const GIVE = gpuCode(give);
+const CHOOSE = gpuCode(choose);
+const GROW = gpuCode(grow);
+const INSIDE = gpuCode(inside);
+
+const zeros = (length: i64): GpuArray<f32> => new GpuArray<f32>(length);
+const wholes = (length: i64): GpuArray<u32> => new GpuArray<u32>(length);
+
+/**
+ * As `Liquid`, whose words count here too. What is asked for is done by the card with the next `submit()`, in order. `grains`
+ * has what `Liquid.write` gives, for a pipeline that draws them: nothing comes back to the processor. A lost card takes the
+ * liquid with it.
+ */
+export class CardLiquid {
+  readonly most: i64;
+  /** Four numbers for each grain, as `write` left them: x, y, its own number, its speed. */
+  readonly grains: GpuArray<f32>;
+  #count: i64 = 0;
+  #width: f64;
+  #height: f64;
+  #across: u32 = 0;
+  #cells: u32 = 0;
+  #blocks: u32 = 0;
+  readonly #clock = new Clock(MOST_STEPS);
+  readonly #pulls = new Pulls();
+  /** The pulls that the card has. */
+  readonly #drawing = zeros(this.#pulls.numbers.length);
+  #bursts: i64 = 0;
+  #at: GpuArray<f32>;
+  #was: GpuArray<f32>;
+  #speed: GpuArray<f32>;
+  #name: GpuArray<u32>;
+  #at2: GpuArray<f32>;
+  #was2: GpuArray<f32>;
+  #speed2: GpuArray<f32>;
+  #name2: GpuArray<u32>;
+  readonly #press: GpuArray<f32>;
+  readonly #shift: GpuArray<f32>;
+  readonly #list: GpuArray<u32>;
+  readonly #many: GpuArray<u32>;
+  readonly #order: GpuArray<u32>;
+  readonly #counts = wholes(0);
+  readonly #sums = wholes(0);
+  readonly #before = wholes(0);
+  readonly #starts = wholes(0);
+  readonly #full = zeros(0);
+  readonly #full2 = zeros(0);
+
+  readonly #carry: GpuFunction<typeof carry> = new GpuFunction(CARRY);
+  readonly #clear: GpuFunction<typeof clear> = new GpuFunction(CLEAR);
+  readonly #tally: GpuFunction<typeof tally> = new GpuFunction(TALLY);
+  readonly #sum: GpuFunction<typeof sum> = new GpuFunction(SUM);
+  readonly #heads: GpuFunction<typeof heads> = new GpuFunction(HEADS);
+  readonly #begin: GpuFunction<typeof begin> = new GpuFunction(BEGIN);
+  readonly #place: GpuFunction<typeof place> = new GpuFunction(PLACE);
+  readonly #move: GpuFunction<typeof move> = new GpuFunction(MOVE);
+  readonly #follow: GpuFunction<typeof follow> = new GpuFunction(FOLLOW);
+  readonly #fill: GpuFunction<typeof fill> = new GpuFunction(FILL);
+  readonly #smooth: GpuFunction<typeof smooth> = new GpuFunction(SMOOTH);
+  readonly #gather: GpuFunction<typeof gather> = new GpuFunction(GATHER);
+  readonly #crowd: GpuFunction<typeof crowd> = new GpuFunction(CROWD);
+  readonly #shove: GpuFunction<typeof shove> = new GpuFunction(SHOVE);
+  readonly #settle: GpuFunction<typeof settle> = new GpuFunction(SETTLE);
+  readonly #burst: GpuFunction<typeof burst> = new GpuFunction(BURST);
+  readonly #give: GpuFunction<typeof give> = new GpuFunction(GIVE);
+  readonly #choose: GpuFunction<typeof choose> = new GpuFunction(CHOOSE);
+  readonly #grow: GpuFunction<typeof grow> = new GpuFunction(GROW);
+  readonly #inside: GpuFunction<typeof inside> = new GpuFunction(INSIDE);
+
+  constructor(options: LiquidOptions) {
+    const { most, width, height } = options;
+    if (most < 1) {
+      throw new RangeError(`liquid: ${most} grains`);
+    }
+    this.most = most;
+    this.grains = zeros(most * 4);
+    this.#at = zeros(most * 2);
+    this.#was = zeros(most * 2);
+    this.#speed = zeros(most * 2);
+    this.#name = wholes(most);
+    this.#at2 = zeros(most * 2);
+    this.#was2 = zeros(most * 2);
+    this.#speed2 = zeros(most * 2);
+    this.#name2 = wholes(most);
+    this.#press = zeros(most * 2);
+    this.#shift = zeros(most * 2);
+    this.#list = wholes(most * (LIST as i64));
+    this.#many = wholes(most);
+    this.#order = wholes(most);
+    this.#width = width;
+    this.#height = height;
+    this.resize(width, height);
+  }
+
+  get count(): i64 {
+    return this.#count;
+  }
+
+  get steps(): i64 {
+    return this.#clock.steps;
+  }
+
+  get width(): f64 {
+    return this.#width;
+  }
+
+  get height(): f64 {
+    return this.#height;
+  }
+
+  /** Makes the shaders without keeping the thread: before the first step, where a program loads. */
+  async ready(): Promise<void> {
+    await this.#carry.ready();
+    await this.#clear.ready();
+    await this.#tally.ready();
+    await this.#sum.ready();
+    await this.#heads.ready();
+    await this.#begin.ready();
+    await this.#place.ready();
+    await this.#move.ready();
+    await this.#follow.ready();
+    await this.#fill.ready();
+    await this.#smooth.ready();
+    await this.#gather.ready();
+    await this.#crowd.ready();
+    await this.#shove.ready();
+    await this.#settle.ready();
+    await this.#burst.ready();
+    await this.#give.ready();
+    await this.#inside.ready();
+  }
+
+  resize(width: f64, height: f64): void {
+    checkRoom(width, height);
+    this.#width = width;
+    this.#height = height;
+    const side = REACH as f64;
+    this.#across = (Math.ceil(width / side) as u32) + 2;
+    this.#cells = this.#across * ((Math.ceil(height / side) as u32) + 2);
+    // (One more at the end, where the last cell ends.)
+    this.#blocks = this.#cells / BLOCK + 1;
+    const length = (this.#blocks as i64) * (BLOCK as i64);
+    if (length > this.#counts.length) {
+      for (const a of [this.#counts, this.#starts]) {
+        a.resize(length);
+      }
+      for (const a of [this.#sums, this.#before]) {
+        a.resize(this.#blocks as i64);
+      }
+      this.#full.resize(length);
+      this.#full2.resize(length);
+    }
+    this.#inside.run([this.#at, this.#was, width as f32, height as f32, this.#count as u32]);
+  }
+
+  drop(x: f64, y: f64, count: i64): void {
+    const [first, room] = [this.#count, this.most - this.#count];
+    const n = count < room ? count : room;
+    if (n < 1) {
+      return;
+    }
+    const [places, names]: [f32[], u32[]] = [[], []];
+    for (let j: i64 = 0; j < n; j++) {
+      const from = lay(j);
+      places.push((x + from.x) as f32, (y + from.y) as f32);
+      names.push((first + j) as u32);
+    }
+    this.#at.setPart(first * 2, places);
+    this.#was.setPart(first * 2, places);
+    this.#speed.setPart(first * 2, new Array<f32>(n * 2).fill(0.0));
+    this.#name.setPart(first, names);
+    this.#count = first + n;
+    this.resize(this.#width, this.#height);
+  }
+
+  release(): void {
+    this.#pulls.count = 0;
+  }
+
+  pull(x: f64, y: f64, strength: f64, reach: f64): void {
+    this.#pulls.add(x, y, strength, reach);
+  }
+
+  push(x: f64, y: f64, speed: f64, reach: f64): void {
+    if (!sensible(x, y, speed, reach)) {
+      return;
+    }
+    this.#bursts += 1;
+    const turn = (((this.#bursts % 64) as f64) * 1.9) as f32;
+    const n = this.#count as u32;
+    this.#burst.run([
+      this.#speed,
+      this.#at,
+      strong(x),
+      strong(y),
+      strong(speed),
+      strong(reach),
+      turn,
+      n,
+    ]);
+  }
+
+  advance(seconds: f64): i64 {
+    const n = this.#clock.due(seconds);
+    if (n > 0) {
+      this.#drawing.set(this.#pulls.numbers);
+    }
+    for (let i: i64 = 0; i < n; i++) {
+      this.#step();
+    }
+    return n;
+  }
+
+  /** One step: a sixtieth of a second. */
+  step(): void {
+    this.#drawing.set(this.#pulls.numbers);
+    this.#step();
+  }
+
+  #step(): void {
+    const [n, w, h] = [this.#count as u32, this.#width as f32, this.#height as f32];
+    if (n === 0) {
+      return;
+    }
+    const many = this.#pulls.count as u32;
+    this.#carry.run([this.#at, this.#was, this.#speed, this.#drawing, many, w, h, n]);
+    this.#sort(n);
+    const [across, cells, at] = [this.#across, this.#cells, this.#at];
+    this.#fill.run([this.#full, this.#starts, cells]);
+    for (let i = 0; i < 2; i++) {
+      this.#smooth.run([this.#full2, this.#full, 1, cells]);
+      this.#smooth.run([this.#full, this.#full2, across, cells]);
+    }
+    this.#gather.run([this.#list, this.#many, at, this.#starts, across, n]);
+    this.#crowd.run([this.#press, at, this.#list, this.#many, n]);
+    this.#shove.run([
+      this.#shift,
+      at,
+      this.#speed,
+      this.#press,
+      this.#full,
+      this.#list,
+      this.#many,
+      across,
+      n,
+    ]);
+    this.#settle.run([at, this.#speed, this.#was, this.#shift, w, h, n]);
+    this.#clock.steps += 1;
+  }
+
+  #sort(n: u32): void {
+    const [across, blocks] = [this.#across, this.#blocks];
+    this.#clear.run([this.#counts, blocks * BLOCK]);
+    this.#tally.run([this.#counts, this.#at, across, n]);
+    this.#sum.run([this.#sums, this.#counts, blocks]);
+    this.#heads.run([this.#before, this.#sums, blocks]);
+    this.#begin.run([this.#starts, this.#counts, this.#before, blocks]);
+    this.#clear.run([this.#counts, blocks * BLOCK]);
+    this.#clear.run([this.#order, n]);
+    this.#place.run([this.#order, this.#counts, this.#at, this.#starts, across, n]);
+    this.#reorder(n);
+  }
+
+  /** Grain `order[i]` comes to place i. */
+  #reorder(n: u32): void {
+    this.#move.run([this.#at2, this.#was2, this.#at, this.#was, this.#order, n]);
+    this.#follow.run([this.#speed2, this.#name2, this.#speed, this.#name, this.#order, n]);
+    [this.#at, this.#at2] = [this.#at2, this.#at];
+    [this.#was, this.#was2] = [this.#was2, this.#was];
+    [this.#speed, this.#speed2] = [this.#speed2, this.#speed];
+    [this.#name, this.#name2] = [this.#name2, this.#name];
+  }
+
+  /** As `Liquid.refine`; at most twice as many as there are. */
+  refine(count: i64): f64 {
+    const had = this.#count;
+    const most = this.most < had * 2 ? this.most : had * 2;
+    const n = count < 1 ? 1 : count < most ? count : most;
+    if (had === 0 || n === had) {
+      return 1.0;
+    }
+    const larger = Math.sqrt((n as f64) / (had as f64));
+    this.#choose.run([this.#order, had as u32, n as u32]);
+    this.#reorder(n as u32);
+    this.#grow.run([
+      this.#at,
+      this.#was,
+      this.#speed,
+      this.#name,
+      larger as f32,
+      had as u32,
+      n as u32,
+    ]);
+    this.#count = n;
+    this.resize(this.#width * larger, this.#height * larger);
+    return larger;
+  }
+
+  /** Puts into `grains` how they are now. */
+  write(): void {
+    const [share, n] = [this.#clock.between as f32, this.#count as u32];
+    this.#give.run([this.grains, this.#at, this.#was, this.#speed, this.#name, share, n]);
+  }
+
+  dispose(): void {
+    const all = [
+      this.#at,
+      this.#was,
+      this.#speed,
+      this.#at2,
+      this.#was2,
+      this.#speed2,
+      this.#press,
+      this.#shift,
+      this.#full,
+      this.#full2,
+      this.#drawing,
+      this.grains,
+    ];
+    for (const a of all) {
+      a.dispose();
+    }
+    for (const a of [
+      this.#name,
+      this.#name2,
+      this.#list,
+      this.#many,
+      this.#order,
+      this.#counts,
+      this.#sums,
+      this.#before,
+      this.#starts,
+    ]) {
+      a.dispose();
+    }
+  }
+}

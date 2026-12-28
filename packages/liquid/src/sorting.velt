@@ -1,0 +1,165 @@
+// liquid (internal): puts the grains in the order of their cells, as `Grid` does, by loops that a graphics card runs: count who
+// is in which cell, add up where each cell begins, take a place in it, and move there. In which order the grains of one cell
+// lie is left open there, so sums over neighbours differ in their last bits from those of the processor.
+
+import { atomicAdd, gpu } from "velt/gpu";
+import { cellOf, within } from "./step";
+
+/** Cells that are added up in one turn. */
+export const BLOCK: u32 = 64;
+
+@gpu
+export function clear(all: u32[], count: u32): void {
+  for (let i: u32 = 0; i < count; i++) {
+    all[i] = 0;
+  }
+}
+
+/** How many are in each cell. */
+@gpu
+export function tally(counts: u32[], at: readonly f32[], across: u32, count: u32): void {
+  for (let i: u32 = 0; i < count; i++) {
+    counts[cellOf(at[i * 2], at[i * 2 + 1], across)] += 1;
+  }
+}
+
+/** How many are in each block of cells. */
+@gpu
+export function sum(sums: u32[], counts: readonly u32[], blocks: u32): void {
+  for (let b: u32 = 0; b < blocks; b++) {
+    let all: u32 = 0;
+    for (let k: u32 = 0; k < BLOCK; k++) {
+      all += counts[b * BLOCK + k];
+    }
+    sums[b] = all;
+  }
+}
+
+/** How many are before each block. (Each looks at all before it: there are a thousand or two.) */
+@gpu
+export function heads(before: u32[], sums: readonly u32[], blocks: u32): void {
+  for (let b: u32 = 0; b < blocks; b++) {
+    let all: u32 = 0;
+    for (let k: u32 = 0; k < b; k++) {
+      all += sums[k];
+    }
+    before[b] = all;
+  }
+}
+
+/** Where each cell begins. */
+@gpu
+export function begin(
+  starts: u32[],
+  counts: readonly u32[],
+  before: readonly u32[],
+  blocks: u32,
+): void {
+  for (let b: u32 = 0; b < blocks; b++) {
+    let all: u32 = before[b];
+    for (let k: u32 = 0; k < BLOCK; k++) {
+      starts[b * BLOCK + k] = all;
+      all += counts[b * BLOCK + k];
+    }
+  }
+}
+
+/** Which grain comes to each place. `taken` (of each cell) and `order` are 0 before it: a place is only ever added to once. */
+@gpu
+export function place(
+  order: u32[],
+  taken: u32[],
+  at: readonly f32[],
+  starts: readonly u32[],
+  across: u32,
+  count: u32,
+): void {
+  for (let i: u32 = 0; i < count; i++) {
+    const cell: u32 = cellOf(at[i * 2], at[i * 2 + 1], across);
+    const slot: u32 = starts[cell] + atomicAdd(taken, cell, 1);
+    order[slot] += i;
+  }
+}
+
+/** Two numbers of each grain, of two lists, to their places. */
+@gpu
+export function move(
+  at2: f32[],
+  was2: f32[],
+  at: readonly f32[],
+  was: readonly f32[],
+  order: readonly u32[],
+  count: u32,
+): void {
+  for (let i: u32 = 0; i < count; i++) {
+    const o: u32 = order[i];
+    at2[i * 2] = at[o * 2];
+    at2[i * 2 + 1] = at[o * 2 + 1];
+    was2[i * 2] = was[o * 2];
+    was2[i * 2 + 1] = was[o * 2 + 1];
+  }
+}
+
+/** Its speed, and its own number. */
+@gpu
+export function follow(
+  speed2: f32[],
+  name2: u32[],
+  speed: readonly f32[],
+  name: readonly u32[],
+  order: readonly u32[],
+  count: u32,
+): void {
+  for (let i: u32 = 0; i < count; i++) {
+    const o: u32 = order[i];
+    speed2[i * 2] = speed[o * 2];
+    speed2[i * 2 + 1] = speed[o * 2 + 1];
+    name2[i] = name[o];
+  }
+}
+
+/** For another number of grains, `wanted` and not `had`: which of those there are each comes from. At most twice as many. */
+@gpu
+export function choose(order: u32[], had: u32, wanted: u32): void {
+  for (let i: u32 = 0; i < wanted; i++) {
+    const fewer: bool = wanted < had;
+    const from: f32 = fewer ? (i as f32) + 0.5 : (i as f32) - (had as f32) + 0.5;
+    const parts: f32 = fewer ? wanted as f32 : (wanted - had) as f32;
+    const o: u32 = (from * ((had as f32) / parts)) as u32;
+    order[i] = i < had && !fewer ? i : o < had ? o : had - 1;
+  }
+}
+
+/** All lengths `larger` times what they were, and those from `had` on a little beside where they came from. */
+@gpu
+export function grow(
+  at: f32[],
+  was: f32[],
+  speed: f32[],
+  name: u32[],
+  larger: f32,
+  had: u32,
+  count: u32,
+): void {
+  for (let i: u32 = 0; i < count; i++) {
+    const aside: f32 = i < had ? 0.0 : 0.4;
+    at[i * 2] = (at[i * 2] + aside) * larger;
+    at[i * 2 + 1] = (at[i * 2 + 1] + aside) * larger;
+    was[i * 2] = (was[i * 2] + aside) * larger;
+    was[i * 2 + 1] = (was[i * 2 + 1] + aside) * larger;
+    speed[i * 2] = speed[i * 2] * larger;
+    speed[i * 2 + 1] = speed[i * 2 + 1] * larger;
+    name[i] = i < had ? name[i] : i;
+  }
+}
+
+/** Nobody outside the walls. */
+@gpu
+export function inside(at: f32[], was: f32[], width: f32, height: f32, count: u32): void {
+  for (let i: u32 = 0; i < count; i++) {
+    at[i * 2] = within(at[i * 2], width);
+    at[i * 2 + 1] = within(at[i * 2 + 1], height);
+    was[i * 2] = within(was[i * 2], width);
+    was[i * 2 + 1] = within(was[i * 2 + 1], height);
+  }
+}

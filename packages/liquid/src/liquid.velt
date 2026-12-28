@@ -1,31 +1,18 @@
 // liquid: `Liquid`, drops in a room with walls and without weight.
 
+import { checkRoom, lay, Pulls, radiusOf, sensible, strong } from "./asked";
+import { Clock } from "./clock";
 import { fill, smooth } from "./field";
 import { thicken, thin } from "./finer";
 import { Grid } from "./grid";
-import { burst, carry, crowd, gather, LIST, PULLS, ROOM, settle, shove } from "./step";
+import { burst, carry, crowd, gather, give, LIST, settle, shove } from "./step";
 
 /** `most`: grains that there can be. `width`, `height`: the room, in lengths of about the distance between two grains. */
 export type LiquidOptions = { most: i64; width: f64; height: f64 };
 
-/** Pulls at once: a few that move the drops, and ten fingers. */
-const MOST_PULLS: i64 = 16;
-/** Steps made up at once, at most: a program that hung goes on where it was. */
+/** Steps made up at once, at most. */
 const MOST_STEPS: i64 = 6;
-/** The numbers that `write` gives for a grain. */
-const GIVEN: i64 = 4;
-/** An angle by which each grain of a new drop lies on from the one before: then they are spread evenly. */
-const GOLDEN = 2.399963229728653;
-
-/** More is no other than this, as nothing goes faster than a step allows; and it is still a number in 32 bits. */
-const STRONGEST = 1e9;
-const strong = (x: f64): f32 => Math.min(Math.max(x, -STRONGEST), STRONGEST) as f32;
 const fewer = (a: i64, b: i64): i64 => (a < b ? a : b);
-
-/** What `was` and `at` of a grain are between: the way it goes in one step. */
-function between(from: f32, to: f32, share: f32): f32 {
-  return from + (to - from) * share;
-}
 
 /**
  * A liquid of grains, which holds together and keeps its volume.
@@ -44,10 +31,7 @@ export class Liquid {
   #count: i64 = 0;
   #width: f64;
   #height: f64;
-  /** Steps made so far. */
-  #steps: i64 = 0;
-  /** Seconds that no step was made for yet. */
-  #rest: f64 = 0.0;
+  readonly #clock = new Clock(MOST_STEPS);
   readonly #grid: Grid;
   // Two numbers a grain, and those of the grains in their new order, which then change places with them.
   #at: f32[];
@@ -64,8 +48,7 @@ export class Liquid {
   readonly #many: u32[];
   #full: f32[] = [];
   #full2: f32[] = [];
-  readonly #pulls: f32[] = new Array<f32>(MOST_PULLS * (PULLS as i64)).fill(0.0);
-  #pulling: i64 = 0;
+  readonly #pulls = new Pulls();
   #bursts: i64 = 0;
 
   constructor(options: LiquidOptions) {
@@ -98,7 +81,7 @@ export class Liquid {
   }
 
   get steps(): i64 {
-    return this.#steps;
+    return this.#clock.steps;
   }
 
   get width(): f64 {
@@ -111,15 +94,12 @@ export class Liquid {
 
   /** The radius of a drop of so many grains that is at rest. */
   static radius(count: i64): f64 {
-    return Math.sqrt((count as f64) * (ROOM as f64) / Math.PI);
+    return radiusOf(count);
   }
 
   /** The walls elsewhere. What is outside them then comes in at the next step. */
   resize(width: f64, height: f64): void {
-    // (So that a number of the page that is none, or 0, makes no grid that is none.)
-    if (!(width >= 1.0 && height >= 1.0 && width * height <= 1e8)) {
-      throw new RangeError(`liquid: a room of ${width} by ${height}`);
-    }
+    checkRoom(width, height);
     this.#width = width;
     this.#height = height;
     const grid = this.#grid;
@@ -140,11 +120,10 @@ export class Liquid {
   drop(x: f64, y: f64, count: i64): void {
     const n = fewer(count, this.most - this.#count);
     for (let j: i64 = 0; j < n; j++) {
-      const far = Math.sqrt(((j as f64) + 0.5) * (ROOM as f64) / Math.PI);
-      const turn = (j as f64) * GOLDEN;
+      const from = lay(j);
       const i = this.#count;
-      this.#at[i * 2] = (x + far * Math.cos(turn)) as f32;
-      this.#at[i * 2 + 1] = (y + far * Math.sin(turn)) as f32;
+      this.#at[i * 2] = (x + from.x) as f32;
+      this.#at[i * 2 + 1] = (y + from.y) as f32;
       this.#was[i * 2] = this.#at[i * 2];
       this.#was[i * 2 + 1] = this.#at[i * 2 + 1];
       this.#speed[i * 2] = 0.0;
@@ -157,46 +136,37 @@ export class Liquid {
 
   /** No pull any more. */
   release(): void {
-    this.#pulling = 0;
+    this.#pulls.count = 0;
   }
 
   /** Until `release`, draws all to `x`, `y`: `strength` is the pull half of `reach` away, about, and much farther there is little. */
   pull(x: f64, y: f64, strength: f64, reach: f64): void {
-    if (this.#pulling === MOST_PULLS || !Number.isFinite(x + y + strength) || !(reach > 0.0)) {
-      return;
-    }
-    const k = this.#pulling * (PULLS as i64);
-    this.#pulls[k] = x as f32;
-    this.#pulls[k + 1] = y as f32;
-    this.#pulls[k + 2] = strong(strength);
-    this.#pulls[k + 3] = reach as f32;
-    this.#pulling += 1;
+    this.#pulls.add(x, y, strength, reach);
   }
 
   /** Once: throws what is within `reach` of `x`, `y` away from there, the nearest at `speed` (lengths a second). */
   push(x: f64, y: f64, speed: f64, reach: f64): void {
-    if (!Number.isFinite(x + y + speed) || !(reach > 0.0)) {
+    if (!sensible(x, y, speed, reach)) {
       return;
     }
     this.#bursts += 1;
     const turn = ((this.#bursts % 64) as f64) * 1.9;
     const n = this.#count as u32;
-    burst(this.#speed, this.#at, x as f32, y as f32, strong(speed), reach as f32, turn as f32, n);
+    burst(
+      this.#speed,
+      this.#at,
+      strong(x),
+      strong(y),
+      strong(speed),
+      strong(reach),
+      turn as f32,
+      n,
+    );
   }
 
   /** Time goes on by so many seconds: makes the steps that are due, and gives how many. */
   advance(seconds: f64): i64 {
-    if (!(seconds > 0.0)) {
-      return 0;
-    }
-    // (The least bit more, or twice a 120th would be no step.)
-    const due = (this.#rest + seconds) * 60.0 + 1e-6;
-    const whole = Math.floor(Math.min(due, 1e6)) as i64;
-    this.#rest = Math.max((due - 1e-6 - (whole as f64)) / 60.0, 0.0);
-    if (whole > MOST_STEPS) {
-      this.#rest = 0.0;
-    }
-    const n = fewer(whole, MOST_STEPS);
+    const n = this.#clock.due(seconds);
     for (let i: i64 = 0; i < n; i++) {
       this.step();
     }
@@ -206,7 +176,7 @@ export class Liquid {
   /** One step: a sixtieth of a second. */
   step(): void {
     const [n, w, h] = [this.#count as u32, this.#width as f32, this.#height as f32];
-    carry(this.#at, this.#was, this.#speed, this.#pulls, this.#pulling as u32, w, h, n);
+    carry(this.#at, this.#was, this.#speed, this.#pulls.numbers, this.#pulls.count as u32, w, h, n);
     this.#sort();
     const { starts, across, cells } = this.#grid;
     const [full, full2, at] = [this.#full, this.#full2, this.#at];
@@ -220,7 +190,7 @@ export class Liquid {
     crowd(this.#press, at, list, many, n);
     shove(this.#shift, at, this.#speed, this.#press, full, list, many, across, n);
     settle(at, this.#speed, this.#was, this.#shift, w, h, n);
-    this.#steps += 1;
+    this.#clock.steps += 1;
   }
 
   /** The grains in the order of their cells. */
@@ -286,14 +256,7 @@ export class Liquid {
 
   /** Four numbers for each grain, as it is now, between two steps: x, y, a number of its own that it keeps, and its speed. */
   write(into: f32[]): void {
-    const share = Math.min(this.#rest * 60.0, 1.0) as f32;
-    const [at, was, speed, name] = [this.#at, this.#was, this.#speed, this.#name];
-    for (let i: i64 = 0; i < this.#count; i++) {
-      const [sx, sy] = [speed[i * 2], speed[i * 2 + 1]];
-      into[i * GIVEN] = between(was[i * 2], at[i * 2], share);
-      into[i * GIVEN + 1] = between(was[i * 2 + 1], at[i * 2 + 1], share);
-      into[i * GIVEN + 2] = name[i] as f32;
-      into[i * GIVEN + 3] = Math.sqrt(sx * sx + sy * sy);
-    }
+    const share = this.#clock.between as f32;
+    give(into, this.#at, this.#was, this.#speed, this.#name, share, this.#count as u32);
   }
 }

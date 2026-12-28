@@ -1,0 +1,136 @@
+// liquid: the graphics card's liquid does what the processor's does, step for step. Without a card the same loops run on the
+// processor, and the same has to come out.
+
+import { describe, expect, it } from "velt/test";
+import { CardLiquid } from "../src/card";
+import { Liquid, LiquidOptions } from "../src/lib";
+
+const ROOM: LiquidOptions = { most: 900, width: 90.0, height: 60.0 };
+
+/** Four numbers for each grain, in the order of their own numbers. */
+function sorted(all: readonly f32[], count: i64): f32[] {
+  const out: f32[] = new Array<f32>(count * 4).fill(-1.0);
+  for (let i: i64 = 0; i < count; i++) {
+    const at = (all[i * 4 + 2] as i64) * 4;
+    for (let k: i64 = 0; k < 4; k++) {
+      out[at + k] = all[i * 4 + k];
+    }
+  }
+  return out;
+}
+
+function here(liquid: Liquid): f32[] {
+  const all: f32[] = new Array<f32>(liquid.most * 4).fill(0.0);
+  liquid.write(all);
+  return sorted(all, liquid.count);
+}
+
+async function there(liquid: CardLiquid): Promise<f32[]> {
+  liquid.write();
+  return sorted(await liquid.grains.read(), liquid.count);
+}
+
+/** The farthest that a grain is from where it is in the other. */
+function apart(a: readonly f32[], b: readonly f32[]): f64 {
+  let most = 0.0;
+  for (let i: i64 = 0; i < a.length; i += 4) {
+    const far = Math.hypot((a[i] - b[i]) as f64, (a[i + 1] - b[i + 1]) as f64);
+    most = far <= most ? most : far;
+  }
+  return most;
+}
+
+function middle(all: readonly f32[]): f64[] {
+  let [x, y] = [0.0, 0.0];
+  for (let i: i64 = 0; i < all.length; i += 4) {
+    x += all[i] as f64;
+    y += all[i + 1] as f64;
+  }
+  const n = (all.length as f64) / 4.0;
+  return [x / n, y / n];
+}
+
+describe("on the card", () => {
+  it("each step does what the processor's does", async () => {
+    const [a, b] = [new Liquid(ROOM), new CardLiquid(ROOM)];
+    await b.ready();
+    for (const l of [a, b] as (Liquid | CardLiquid)[]) {
+      l.drop(30.0, 30.0, 500);
+      l.drop(62.0, 31.0, 300);
+      l.pull(45.0, 30.0, 60.0, 25.0);
+      l.push(28.0, 27.0, 40.0, 20.0);
+    }
+    for (let i = 0; i < 12; i++) {
+      a.step();
+      b.step();
+    }
+    const [x, y] = [here(a), await there(b)];
+    expect(y.every((v) => v !== -1.0 && !Number.isNaN(v as f64))).toBe(true);
+    expect(apart(x, y) < 0.01).toBe(true);
+    // They moved meanwhile, or that says nothing.
+    const start = new Liquid(ROOM);
+    start.drop(30.0, 30.0, 500);
+    start.drop(62.0, 31.0, 300);
+    expect(apart(x, here(start)) > 3.0).toBe(true);
+    b.dispose();
+  });
+
+  it("makes the same number of steps, and shows places between them", async () => {
+    const liquid = new CardLiquid(ROOM);
+    liquid.drop(40.0, 30.0, 1);
+    liquid.push(30.0, 30.0, 40.0, 30.0);
+    for (let i = 0; i < 4; i++) {
+      liquid.advance(0.5 / 60.0);
+    }
+    const first = (await there(liquid))[0];
+    liquid.advance(0.5 / 60.0);
+    const half = (await there(liquid))[0];
+    expect(liquid.steps).toBe(2);
+    expect(half > first).toBe(true);
+    liquid.dispose();
+  });
+
+  it("has other grains and the same drops after refine", async () => {
+    const b = new CardLiquid(ROOM);
+    b.drop(40.0, 25.0, 400);
+    for (const wanted of [300, 520] as i64[]) {
+      const [had, before] = [b.count, middle(await listed(b))];
+      const larger = b.refine(wanted);
+      expect(b.count).toBe(wanted);
+      expect(Math.abs(larger - Math.sqrt((wanted as f64) / (had as f64))) < 1e-9).toBe(true);
+      const all = await listed(b);
+      const now = middle(all);
+      expect(Math.hypot(now[0] / larger - before[0], now[1] / larger - before[1]) < 0.6).toBe(true);
+      for (let i = 0; i < 60; i++) {
+        b.step();
+      }
+      const later = await listed(b);
+      expect(later.every((v) => !Number.isNaN(v as f64))).toBe(true);
+      expect(Math.hypot(middle(later)[0] - now[0], middle(later)[1] - now[1]) < 0.5).toBe(true);
+    }
+    b.dispose();
+  });
+
+  it("stays within walls that come nearer", async () => {
+    const liquid = new CardLiquid(ROOM);
+    liquid.drop(70.0, 45.0, 400);
+    liquid.resize(40.0, 30.0);
+    liquid.push(39.0, 29.0, 1e300, 50.0);
+    for (let i = 0; i < 20; i++) {
+      liquid.step();
+    }
+    const all = await there(liquid);
+    let sound = true;
+    for (let i: i64 = 0; i < all.length; i += 4) {
+      sound = sound && all[i] >= 0.0 && all[i] <= 40.0 && all[i + 1] >= 0.0 && all[i + 1] <= 30.0;
+    }
+    expect(sound).toBe(true);
+    liquid.dispose();
+  });
+});
+
+/** As `there`, in the order that they are in: after `refine` their numbers have gaps. */
+async function listed(liquid: CardLiquid): Promise<f32[]> {
+  liquid.write();
+  return (await liquid.grains.read()).slice(0, liquid.count * 4);
+}
