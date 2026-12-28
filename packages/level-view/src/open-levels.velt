@@ -1,7 +1,9 @@
 // level-view (internal): `OpenLevels`, which joins the picture of a level with its text: what is typed is seen, and the thing at the caret and
 // the one that is chosen are the same.
 
-import { EditorHost, Extension, Followed, ReadText } from "velvet-code";
+import { Extension, Followed, ReadText } from "velvet-code";
+import { effect, scope, unowned, untrack } from "velvet-reactive";
+import { Bench, Group } from "velvet-workbench";
 import { idAt, lineOf, ownerOf, Touched } from "./in-text";
 import { isLevel } from "./level-scene";
 import { OpenLevel } from "./open-level";
@@ -10,46 +12,83 @@ const PATH: string = "file://";
 /** More lines than these are looked at as a text of their own. */
 const MOST: i64 = 200;
 
+/** The levels that have a tab, each with a picture of its own: one file may have a tab in several groups. */
 export class OpenLevels {
-  readonly #showing: Map<string, OpenLevel> = new Map<string, OpenLevel>();
-  readonly #editors: Map<string, EditorHost> = new Map<string, EditorHost>();
+  /** By group and path. */
+  readonly #all: Map<string, OpenLevel> = new Map<string, OpenLevel>();
+  #bench: Bench | null = null;
 
-  /** The one that is shown; null: none is. */
-  at(path: string): OpenLevel | null {
-    return this.#showing.get(path) ?? null;
+  /** From now on: for the tabs of `bench`. Gives what ends that. */
+  begin(bench: Bench): () => void {
+    this.#bench = bench;
+    const made = unowned(scope);
+    made.run(
+      () => effect(() => {
+        const tabs = new Set<string>();
+        for (const group of bench.groups.value) {
+          group.tabs.value.forEach((path) => tabs.add(keyOf(group, path)));
+        }
+        untrack(() => this.#keep(tabs));
+      }),
+    );
+    return () => {
+      made.dispose();
+      this.#keep(new Set<string>());
+      this.#bench = null;
+    };
   }
 
-  show(level: OpenLevel): void {
-    this.#showing.set(level.path, level);
-  }
-
-  end(level: OpenLevel): void {
-    if (this.#showing.get(level.path) === level) {
-      const _ = this.#showing.delete(level.path);
+  /** Those without a tab are over. */
+  #keep(tabs: ReadonlySet<string>): void {
+    for (const [key, level] of [...this.#all]) {
+      if (!tabs.has(key)) {
+        const _ = this.#all.delete(key);
+        level.end();
+      }
     }
-    level.end();
+  }
+
+  /** That of a tab: the one there is, or a new one. */
+  of(group: Group, path: string): OpenLevel {
+    const key = keyOf(group, path);
+    const level = this.#all.get(key) ?? new OpenLevel(path);
+    this.#all.set(key, level);
+    return level;
   }
 
   /** What `PluginHost.documents` tells. */
   changed(text: ReadText, what: Followed): void {
-    const showing = this.#showing.get(pathOf(text));
-    if (showing != null) {
-      showing.hear(text.text, touchedIn(text, what));
+    const path = pathOf(text);
+    const touched = touchedIn(text, what);
+    for (const level of this.#all.values()) {
+      if (level.path === path) {
+        level.hear(text.text, touched);
+      }
     }
   }
 
-  /** The line of `name`, or of the group or the rule that it comes of, is brought into view. False: this text has none. */
-  reveal(path: string, name: string): bool {
-    const editor = this.#editors.get(path);
-    if (editor == null) {
-      return false;
-    }
-    const { text } = editor;
-    const line = lineOf(text, ownerOf(name));
+  /** The line of `name`, or of the group or the rule that it comes of, is brought into view beside its picture. False: this text has none. */
+  reveal(group: Group, path: string, name: string): bool {
+    const text = this.#bench?.files.get(path) ?? null;
+    const id = ownerOf(name);
+    const line = text == null ? -1 : lineOf(text, id);
     if (line >= 0) {
-      editor.select(text.startOf(line), text.startOf(line));
+      this.#all.get(keyOf(group, path))?.led(id);
+      group.select(path, { line, column: 0, length: 0 });
     }
     return line >= 0;
+  }
+
+  /** The carets of all editors of `path`: each chooses in the picture beside it. */
+  #carets(path: string): void {
+    for (const group of this.#bench?.groups.peek() ?? []) {
+      const { editor, shown } = group;
+      const level = this.#all.get(keyOf(group, path));
+      if (level != null && editor != null && shown.peek() === path) {
+        const { document, session } = editor;
+        level.caret(idAt(document, document.lineAt(session.cursors.first.head)));
+      }
+    }
   }
 
   /** What hears of the carets in levels' texts. */
@@ -58,20 +97,19 @@ export class OpenLevels {
     name: "Level view",
     setup: (host) => {
       const path = pathOf(host.text);
-      if (!isLevel(path)) {
-        return;
+      if (isLevel(path)) {
+        host.follow((what) => {
+          if (what.carets) {
+            this.#carets(path);
+          }
+        });
       }
-      this.#editors.set(path, host);
-      host.onEnd(() => {
-        const _ = this.#editors.delete(path);
-      });
-      host.follow((what) => {
-        if (what.carets) {
-          this.#showing.get(path)?.caret(idAt(host.text, host.text.lineAt(host.chosen().from)));
-        }
-      });
     },
   };
+}
+
+function keyOf(group: Group, path: string): string {
+  return `${group.serial} ${path}`;
 }
 
 function pathOf(text: ReadText): string {

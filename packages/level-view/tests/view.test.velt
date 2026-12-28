@@ -1,6 +1,13 @@
 // level-view (tests): a level in the code editor: Lamplight's garden, drawn beside its text by its files alone.
 
-import { mkdirSync, readFileBytesSync, readDirSync, rmSync, writeFileSync } from "velt/fs";
+import {
+  mkdirSync,
+  readDirSync,
+  readFileBytesSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "velt/fs";
 import { tmpdir } from "velt/os";
 import { pid } from "velt/process";
 import { afterAll, beforeAll, describe, expect, it } from "velt/test";
@@ -9,12 +16,13 @@ import { Typeface } from "velvet-code";
 import { golden } from "velvet-testkit";
 import { Format, Texture, TextureUse } from "velvet-gpu";
 import { Renderer } from "velvet-scene";
-import { Bench, Plugin, standard, Workbench } from "velvet-workbench";
+import { Bench, Group, Plugin, standard, Workbench } from "velvet-workbench";
 import { json } from "velvet-code-languages/json";
 import { darkModern } from "velvet-code-languages/themes/dark-modern";
 import { pace } from "velvet-code/highlight/pace";
 import { vec3, Vec3 } from "velvet-scene3d";
 import { LevelScene } from "../src/level-scene";
+import { OpenLevel } from "../src/open-level";
 import { OpenLevels } from "../src/open-levels";
 import { levelViewOf } from "../src/plugin";
 
@@ -83,13 +91,18 @@ class App {
   static async garden(): Promise<App> {
     const app = new App();
     const _ = await app.bench.open(PATH);
-    await app.until(() => app.levels.at(PATH)?.scene.peek() != null);
+    await app.until(() => app.level().scene.peek() != null);
     app.stage.frame();
     return app;
   }
 
+  /** That of the level's tab in a group, the one with the keyboard. */
+  level(group: Group = this.bench.group.peek()): OpenLevel {
+    return this.levels.of(group, PATH);
+  }
+
   get scene(): LevelScene {
-    return this.levels.at(PATH)!.scene.peek()!;
+    return this.level().scene.peek()!;
   }
 
   get text(): string {
@@ -289,4 +302,120 @@ describe("a level in the editor", () => {
       app.end();
     },
   );
+
+  it(
+    "is there as long as its tab: whoever comes back from another one finds the same place and the same thing chosen",
+    async () => {
+      const app = await App.garden();
+      const { bench, scene } = app;
+      const eye = vec3(3.0, 9.0, -4.0);
+      scene.flight.eye = eye;
+      scene.place();
+      app.level().choose("b8xe4m");
+      app.stage.frame();
+      const _ = await bench.open(`${FOLDER}/kinds.json`);
+      await app.until(() => !app.stage.heard().includes("The level in 3D"));
+      // Typed there or by another tab, it is heard meanwhile too.
+      const document = bench.files.get(PATH)!;
+      const from = document.text.indexOf(`"at": [0.6, 0, 3.2]`) as i64;
+      const was = scene.boxOf("b8xe4m")!.center();
+      const _e = document.edit([{ from: from + 7, to: from + 10, text: "-3.4" }]);
+      await app.until(() => scene.boxOf("b8xe4m")!.center().distanceTo(was) > 3.9);
+      const _b = await bench.open(PATH);
+      await app.until(() => app.stage.heard().includes("The level in 3D"));
+      expect(app.scene === scene).toBe(true);
+      expect([
+        scene.camera.position.distanceTo(eye),
+        scene.chosen === "b8xe4m" ? 1.0 : 0.0,
+      ]).toEqual([0.0, 1.0]);
+      // Without its tab it is over.
+      const level = app.level();
+      bench.group.peek().close(PATH);
+      await app.until(() => level.scene.peek() == null);
+      app.end();
+    },
+  );
+
+  it(
+    "has a picture for each group that shows it, and one that is closed takes nothing from the other",
+    async () => {
+      const app = await App.garden();
+      const { bench, stage } = app;
+      const first = bench.group.peek();
+      bench.split();
+      const second = bench.group.peek();
+      await app.until(() => app.level(second).scene.peek() != null);
+      const [a, b] = [app.level(first), app.level(second)];
+      expect(a === b).toBe(false);
+      // The caret of one chooses beside that one alone.
+      const { document, session } = second.editor!;
+      const at = document.text.indexOf(`"id": "b8xe4m"`) as i64;
+      session.select(at, at);
+      await app.until(() => b.scene.peek()!.chosen === "b8xe4m");
+      expect(a.scene.peek()!.chosen).toBe("");
+      // A click brings the line into view beside its own picture.
+      expect(app.levels.reveal(first, PATH, "k3f9wt")).toBe(true);
+      stage.frame();
+      const own = first.editor!;
+      expect(own.document.line(own.document.lineAt(own.session.cursors.first.head))).toContain(
+        "k3f9wt",
+      );
+      expect(session.cursors.first.head).toBe(at);
+      const _ = await bench.close(second, PATH);
+      await app.until(() => b.scene.peek() == null);
+      const crate = (): Vec3 => a.scene.peek()!.boxOf("b8xe4m")!.center();
+      const was = crate();
+      const from = document.text.indexOf(`"at": [0.6, 0, 3.2]`) as i64;
+      const _e = document.edit([{ from: from + 7, to: from + 10, text: "-3.4" }]);
+      await app.until(() => crate().distanceTo(was) > 3.9);
+      app.end();
+    },
+  );
+});
+
+describe("a level whose text names a kind that is new", () => {
+  const read = (): string => readFileSync(PATH);
+  const cloud = (text: string): string => text.replace(`"kind": "crate",`, `"kind": "cloud",`);
+
+  it("isn't made any more when its tab was closed while that was read", async () => {
+    const scene = await LevelScene.open(PATH, read());
+    const coming = scene.change(cloud(read()));
+    scene.dispose();
+    expect(await coming).toBe(false);
+  });
+
+  it("stays as it was when that can't be read, and takes the next text", async () => {
+    const scene = await LevelScene.open(PATH, read());
+    const whole = scene.boxOf("k3f9wt")!.center();
+    const cut = cloud(read());
+    expect(await scene.change(cut.slice(0, cut.indexOf("cloud") + 40))).toBe(false);
+    expect(scene.trouble).not.toBe("");
+    expect(scene.boxOf("k3f9wt")?.center().distanceTo(whole) ?? -1.0).toBe(0.0);
+    expect(await scene.change(cloud(read()))).toBe(true);
+    expect(scene.kindOf("b8xe4m")).toBe("cloud");
+    expect(scene.trouble).toBe("");
+    // Those of the level before are gone: of the same text once more there are as many as at first.
+    const again = read().replace(`"kind": "crate",`, `"kind": "fog",`);
+    const many = scene.world.count;
+    expect(await scene.change(again)).toBe(true);
+    expect(scene.world.count).toBe(many);
+    scene.dispose();
+  });
+
+  it("may be one that sows, whose whole wood is chosen by its line", async () => {
+    const scene = await LevelScene.open(PATH, read());
+    // (On the garden's island: nothing is sown where no ground is.)
+    const wood = `{ "id": "w9", "kind": "sow", "in": "c84qxe", "area": [[-6, -6], [6, -6], [6, 6], [-6, 6]], "each": 3, "of": { "tree": 1, "reed": 1 } }`;
+    expect(
+      await scene.change(read().replace(`{ "id": "m5hw3k"`, `${wood},\n{ "id": "m5hw3k"`)),
+    ).toBe(true);
+    expect(scene.wrong).toEqual([]);
+    scene.choose("w9");
+    const all = scene.namesOf("w9");
+    expect(all.length).toBeGreaterThan(20);
+    expect(all.some((name) => scene.kindOf(name) === "reed")).toBe(true);
+    const { max, min } = scene.boxOf("w9")!;
+    expect(max.x - min.x).toBeGreaterThan(8.0);
+    scene.dispose();
+  });
 });

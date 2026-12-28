@@ -2,11 +2,12 @@
 
 import { utf8Encode } from "velt/encoding";
 import { Box3 } from "velvet-math";
-import { FollowedLevel, followLevel } from "velvet-levels";
+import { FollowedLevel, FollowedPlan, followPlan, LevelFile } from "velvet-levels";
 import { Camera, degrees, Light, Ray, rgb, Sky, vec3, World } from "velvet-scene3d";
+import { Boxes } from "./boxes";
 import { Flight } from "./flight";
 import { inFolder } from "./folder";
-import { halfIn, kindsIn, ownerOf, Touched } from "./in-text";
+import { halfIn, kindsIn, Touched } from "./in-text";
 import { Looks, readLooks } from "./looks";
 import { Shown, shownKinds } from "./shown";
 
@@ -18,6 +19,13 @@ export function isLevel(path: string): bool {
   return path.endsWith(ENDING);
 }
 
+/** A level that was read and made, and what it is made in. */
+type Made = {
+  readonly shown: Shown;
+  readonly plan: FollowedPlan<Shown>;
+  readonly level: FollowedLevel<Shown>;
+};
+
 export class LevelScene {
   readonly path: string;
   readonly world: World;
@@ -26,8 +34,12 @@ export class LevelScene {
   readonly looks: Looks;
   /** Goes up with each change of what is there or chosen. */
   version: i64 = 0;
-  #shown: Shown;
-  #level: FollowedLevel<Shown>;
+  #made: Made;
+  /** The pane is gone: what was still being read isn't taken any more. */
+  #gone: bool = false;
+  /** Goes up with each change of what is there: the boxes that were worked out are good until then. */
+  #things: i64 = 0;
+  readonly #boxes: Boxes = new Boxes();
   /** All kinds that lines of it may name. */
   readonly #kinds: Set<string>;
   #chosen: string = "";
@@ -35,24 +47,35 @@ export class LevelScene {
   #half: string = "";
 
   /** (`open` makes one.) */
-  constructor(
-    path: string,
-    looks: Looks,
-    shown: Shown,
-    level: FollowedLevel<Shown>,
-    kinds: Set<string>,
-  ) {
-    [this.path, this.looks, this.#shown, this.#level] = [path, looks, shown, level];
-    [this.world, this.#kinds] = [shown.world, kinds];
+  constructor(path: string, looks: Looks, made: Made, kinds: Set<string>) {
+    [this.path, this.looks, this.#made] = [path, looks, made];
+    [this.world, this.#kinds] = [made.shown.world, kinds];
+  }
+
+  get #shown(): Shown {
+    return this.#made.shown;
+  }
+
+  get #level(): FollowedLevel<Shown> {
+    return this.#made.level;
   }
 
   /** The level in the file `path`, with `text` for what stands in it. Its parts, groups and looks are read from beside it. */
   static async open(path: string, text: string): Promise<LevelScene> {
     const looks = await readLooks(folderOf(path));
-    const [shown, kinds] = [new Shown(new World(), looks, true), new Set<string>(kindsIn(text))];
-    const level = await levelOf(path, text, shown, [...kinds]);
+    const kinds = new Set<string>(kindsIn(text));
+    const plan = await planOf(path, text, looks, [...kinds]);
     looks.kinds.forEach((k) => kinds.add(k.name));
-    const scene = new LevelScene(path, looks, shown, level, kinds);
+    const world = new World();
+    let made: Made | null = null;
+    try {
+      made = madeOf(plan, new Shown(world, looks, true));
+    } finally {
+      if (made == null) {
+        world[Symbol.dispose]();
+      }
+    }
+    const scene = new LevelScene(path, looks, made!, kinds);
     scene.#light();
     scene.flight.pitch = -0.5;
     scene.flight.yaw = 0.6;
@@ -80,7 +103,8 @@ export class LevelScene {
 
   /**
    * What stands in the file is this now. False: it can't be read, as when somebody is just typing: then all stays as it was, and `trouble`
-   * says why. `touched`: only the lines that are other, where that is known.
+   * says why. `touched`: only the lines that are other, where that is known. It throws when a file that is needed for a new kind can't be
+   * read, and all stays as it was then too.
    */
   async change(text: string, touched: Touched | null = null): Promise<bool> {
     const half = touched == null ? -1 : halfIn(touched);
@@ -96,12 +120,26 @@ export class LevelScene {
     if (fresh.length === 0) {
       read = this.#level.change(nameOf(this.path), text);
     } else {
-      // (A level knows its kinds from the beginning on: with one more it is another.)
-      this.#level.dispose();
+      // (A level that is new says of a text that is none that it has no things: here that is somebody who is just typing.)
+      const file = LevelFile.parse(nameOf(this.path), text);
+      if (file.head == null) {
+        this.#half = file.wrong.at(0)?.toString() ?? "it can't be read yet";
+        this.version += 1;
+        return false;
+      }
+      // (A level knows its kinds from the beginning on: with one more it is another. That is there before the old one goes.)
+      const plan = await planOf(this.path, text, this.looks, [...this.#kinds, ...fresh]);
+      if (this.#gone) {
+        plan.close();
+        return false;
+      }
+      const old = this.#made;
+      this.#made = madeOf(plan, new Shown(this.world, this.looks, true));
+      over(old);
       fresh.forEach((k) => this.#kinds.add(k));
-      this.#level = await levelOf(this.path, text, this.#shown, [...this.#kinds]);
       read = this.#level.trouble === "";
     }
+    this.#things += 1;
     this.version += 1;
     return read;
   }
@@ -145,16 +183,43 @@ export class LevelScene {
       return [name];
     }
     const out: string[] = [];
-    for (const n of name === "" ? [] : this.#shown.names) {
-      if (n.length > name.length && ownerOf(n) === name) {
-        out.push(n);
+    if (name !== "") {
+      // (As `ownerOf` has it, without a pattern: a wood may have ten thousand names.)
+      const [inGroup, sown] = [`${name}/`, `${name}@`];
+      for (const n of this.#shown.names) {
+        if (n.startsWith(sown) || n.startsWith(inGroup)) {
+          out.push(n);
+        }
       }
     }
     return out;
   }
 
-  /** The box around what one sees of a thing; null: there is none, or nothing to see. */
+  /** The box around what one sees of a thing; null: there is none, or nothing to see. It is worked out once for each change. */
   boxOf(name: string): Box3 | null {
+    const at = this.#things;
+    return this.#boxes.has(name, at)
+      ? this.#boxes.get(name)
+      : this.#boxes.keep(name, at, this.#boxNow(name));
+  }
+
+  /** Around each thing that looks otherwise in the game. */
+  get unrealBoxes(): readonly Box3[] {
+    const known = this.#boxes.all(this.#things);
+    if (known != null) {
+      return known;
+    }
+    const all: Box3[] = [];
+    for (const name of this.unreal) {
+      const box = this.#boxNow(name);
+      if (box != null) {
+        all.push(box);
+      }
+    }
+    return this.#boxes.keepAll(this.#things, all);
+  }
+
+  #boxNow(name: string): Box3 | null {
     let box: Box3 | null = null;
     for (const n of this.namesOf(name)) {
       for (const o of this.#shown.objectsOf(n)) {
@@ -186,7 +251,7 @@ export class LevelScene {
   frameAll(): void {
     let all: Box3 | null = null;
     for (const name of this.#shown.names) {
-      const box = this.boxOf(name);
+      const box = this.#boxNow(name);
       if (box != null && (all == null || all.center().distanceTo(box.center()) < NEAR)) {
         all = all == null ? box : all.union(box);
       }
@@ -203,8 +268,11 @@ export class LevelScene {
   }
 
   dispose(): void {
-    this.#level.dispose();
-    this.world[Symbol.dispose]();
+    if (!this.#gone) {
+      this.#gone = true;
+      over(this.#made);
+      this.world[Symbol.dispose]();
+    }
   }
 }
 
@@ -217,18 +285,35 @@ function nameOf(path: string): string {
   return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
 }
 
-async function levelOf(
+/** What is to be made, read whole: the game's kinds and `names` are known in it. */
+async function planOf(
   path: string,
   text: string,
-  shown: Shown,
+  looks: Looks,
   names: readonly string[],
-): Promise<FollowedLevel<Shown>> {
+): Promise<FollowedPlan<Shown>> {
   const [own, beside] = [nameOf(path), inFolder(folderOf(path))];
-  const { ground } = shown;
-  return await followLevel<Shown>(own.slice(0, own.length - ENDING.length), {
-    game: shown,
-    kinds: shownKinds(shown.looks, names),
+  return await followPlan<Shown>(own.slice(0, own.length - ENDING.length), {
+    kinds: shownKinds(looks, names),
     read: async (name, most) => name === own ? utf8Encode(text) : await beside(name, most),
-    ground,
   });
+}
+
+/** Makes it, all in one go. */
+function madeOf(plan: FollowedPlan<Shown>, shown: Shown): Made {
+  let level: FollowedLevel<Shown> | null = null;
+  try {
+    level = plan.open(shown, { ground: shown.ground });
+    return { shown, plan, level };
+  } finally {
+    if (level == null) {
+      shown.clear();
+      plan.close();
+    }
+  }
+}
+
+function over({ level, plan }: Made): void {
+  level.dispose();
+  plan.close();
 }

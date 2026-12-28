@@ -272,6 +272,8 @@ thread (`docs/velt-gaps.md`). Its tests have it in the frame of the editor, `vel
   middle button shoves, F goes to what is chosen. Without the right button the letters are the app's.
 - **Choosing:** a click chooses a thing and brings its line into view, without taking the keyboard; the caret in a line chooses that thing. A
   line that uses a group or sows has all that comes of it chosen.
+- **Tabs:** a level is there as long as its tab. Whoever comes back from another one finds the place they had flown to, what they had chosen,
+  and the picture at once. A file with a tab in two groups has a picture in each, with a camera and a choice of its own.
 - **Typing:** a changed line is seen about 50 ms after it is typed. While a line can't be read all stays as it was, and which line is said.
 - **A dashed amber box** is around each thing that looks otherwise in the game, as nobody made a form for its values. That the files may be
   old is hinted at when code of the game is a minute younger; how to make them is said, and never done.
