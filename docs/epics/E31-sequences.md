@@ -59,7 +59,8 @@ The first version has these tracks:
 - a level thing by id for place, turn, a character clip or a named value;
 - light and fog values, including fades;
 - sound and music files, volume, pan, loop and fades;
-- subtitles by language, with a fallback language chosen by the game;
+- subtitles in the requested language, falling back to the system's language
+  and then to the first language in the file;
 - black bars, fades and other screen values;
 - named moments that append an event for the game to read after the step.
 
@@ -83,8 +84,8 @@ moments. Skipping seeks the clock, applies every track's state at the target,
 seeks sound and subtitle state, and reaches the target end state before the
 next picture. Ordinary moments crossed while skipping are not fired; dragging
 the editor playhead backwards fires none either. A loaded game never starts in
-the middle of a moment unless that position was saved as its start. A track
-may mark a moment `onSkip` when the game needs it. A skip never leaves an old
+the middle of a sequence unless it was saved there. A forward skip reports
+each crossed moment marked `onSkip` once. A skip never leaves an old
 place, light, bar or camera behind.
 
 The test drives one file with fixed steps and display rates of 30, 60 and 144.
@@ -106,7 +107,7 @@ will see. `around` lists the flight's ahead places and becomes several E26
 `level.around` requests; loading by the player's current place alone would
 show empty hills when the camera flies away. Only after these resources are
 ready does the sequence capture the player's current body and camera and
-blends from those values to its first active keys. During the sequence it is
+blend from those values to its first active keys. During the sequence it is
 the only writer of the camera and of any possessed level things. `player` may
 be hidden or have input disabled by an explicit track, never by an accidental
 side effect. At the final time it applies the final state, blends the camera
@@ -227,7 +228,4 @@ per picture and allocations, with a goal below 0.05 ms per picture and no
 allocation there. JSON is for authoring and following; the shipped binary is
 read before the scene starts, so JSON's parse speed is not paid in play.
 
-The first trial is the valley flight above. The owner need only choose the
-initial subtitle-language fallback and whether an `onSkip` moment is needed;
-the rest follows E23, E26 and the existing game clock. No implementation is
-included until this plan is approved.
+The first trial is the valley flight above.
