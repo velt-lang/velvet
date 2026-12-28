@@ -1,0 +1,217 @@
+// code: highlighting: that the lines in view are always as a reader from the first line on makes them, whatever is edited and wherever
+// one scrolls to, and that a key reads few lines.
+
+import { golden, picture } from "velvet-testkit";
+import { START, State } from "velvet-textmate";
+import { describe, expect, it } from "velt/test";
+import { Session } from "../src/edit/session";
+import { Highlight } from "../src/highlight/highlight";
+import { colorOf, themeOf } from "../src/highlight/palette";
+import { Reader } from "../src/highlight/reader";
+import { CodeDocument, CodeEditor } from "../src/lib";
+import { EditorView } from "../src/view/view";
+import { DARK_PLUS, TYPESCRIPT, until } from "./packs";
+import { Random } from "./random";
+
+const PIECES = [
+  "const a = { b: [1, (2)] };\n",
+  "/* begins\n",
+  "ends */ let c = 1;\n",
+  "`text ${a}\n",
+  "more` + \"}\";\n",
+  "function f() {\n  return /[)]/;\n}\n",
+  "// (((\n",
+  "}\n",
+  "\n",
+];
+
+function code(r: Random, n: i64): string {
+  const all: string[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    all.push(PIECES[r.whole(PIECES.length as i64)]);
+  }
+  return all.join("");
+}
+
+/** What a reader makes of all lines, one after the other: the tokens, and the brackets with their depths. */
+function whole(document: CodeDocument): string[] {
+  const reader = new Reader(TYPESCRIPT);
+  reader.setTheme(themeOf(DARK_PLUS));
+  const all: string[] = [];
+  let [state, depth]: [State, i64] = [START, 0];
+  for (let line: i64 = 0; line < document.lineCount; line++) {
+    const r = reader.read(document.line(line), state, depth, true);
+    all.push(looks(r.tokens, r.brackets, document.line(line).length as i64));
+    [state, depth] = [r.state, r.depth];
+  }
+  return all;
+}
+
+/** By the letter: which colour it has, and a bracket's depth. */
+function looks(tokens: readonly i32[], brackets: readonly i32[], length: i64): string {
+  const all: string[] = [];
+  let t: i64 = 0;
+  for (let i: i64 = 0; i < length; i++) {
+    while (t + 2 < (tokens.length as i64) && (tokens[t + 2] as i64) <= i) {
+      t += 2;
+    }
+    const b = brackets.indexOf(i as i32);
+    const deep = b >= 0 && b % 2.0 === 0.0 ? ((brackets[b + 1] as i64) % 3 + 3) % 3 : -1;
+    all.push(deep >= 0 ? `b${deep}` : `${(tokens[t + 1] >> 15) & 0x1ff}`);
+  }
+  return all.join();
+}
+
+/** The same out of the runs that an editor paints. */
+function painted(h: Highlight, line: i64, length: i64, colors: i64): string {
+  const runs = h.runs(line);
+  const all: string[] = [];
+  let r: i64 = 0;
+  for (let i: i64 = 0; i < length; i++) {
+    while (r + 1 < (runs.length as i64) && runs[r + 1].start <= i) {
+      r += 1;
+    }
+    const look = (runs[r].look as i64) - 3;
+    all.push(look >= colors * 16 ? `b${look - colors * 16}` : `${look / 16}`);
+  }
+  return all.join();
+}
+
+describe("Highlight", () => {
+  it("has the lines in view as if all were read from the first one on", async () => {
+    const r = new Random(5);
+    const theme = themeOf(DARK_PLUS);
+    const colors = theme.palette.length as i64;
+    const document = new CodeDocument(code(r, 700));
+    const view = new EditorView(new Session(document));
+    const h = new Highlight(view, TYPESCRIPT, theme);
+    for (let round = 0; round < 60; round++) {
+      // (Sometimes several edits before the other thread has said a word.)
+      for (let n = r.whole(4); n > 0; n--) {
+        const from = r.whole(document.length);
+        const to = document.within(from + (r.whole(3) === 0 ? r.whole(3000) : r.whole(4)));
+        const _ = document.edit([{ from, to, text: r.whole(3) === 0 ? "" : code(r, r.whole(12)) }]);
+      }
+      if (round % 3 > 0) {
+        await until(() => h.settled);
+      } else {
+        // What is there in the meantime is only looked at.
+        h.begin();
+        h.ready(r.whole(document.lineCount));
+        continue;
+      }
+      const all = whole(document);
+      const first = r.whole(document.lineCount);
+      h.begin();
+      for (let line = first; line < first + 30 && line < document.lineCount; line++) {
+        h.ready(line);
+        const { length } = document.line(line);
+        expect(painted(h, line, length as i64, colors)).toBe(all[line]);
+      }
+    }
+    h.end();
+    view.end();
+  });
+
+  it("reads one line for a key, and those below when it changes what they are in", async () => {
+    const document = new CodeDocument("let a = 1;\n".repeat(5000));
+    const view = new EditorView(new Session(document));
+    const h = new Highlight(view, TYPESCRIPT, themeOf(DARK_PLUS));
+    const show = (from: i64): i64 => {
+      const before = h.read;
+      h.begin();
+      for (let line = from; line < from + 40; line++) {
+        h.ready(line);
+      }
+      return h.read - before;
+    };
+    await until(() => h.settled);
+    // From the stop before it, and no further away.
+    expect(show(3000) <= 40 + 64).toBe(true);
+    expect(show(3000)).toBe(0);
+    const at = document.startOf(3010);
+    const _ = document.edit([{ from: at, to: at, text: "x" }]);
+    expect(show(3000)).toBe(1);
+    const _2 = document.edit([{ from: at, to: at, text: "\n" }]);
+    expect(show(3000)).toBe(2);
+    const _3 = document.edit([{ from: at, to: at, text: "/*" }]);
+    expect(show(3000)).toBe(30);
+    expect(h.inside(document.startOf(3020))).toBe("comment");
+    expect(h.inside(document.startOf(3005))).toBe(null);
+    // Far below it is told by the other thread.
+    await until(() => h.settled);
+    const _4 = show(4500);
+    expect(h.inside(document.startOf(4510))).toBe("comment");
+    h.end();
+    view.end();
+  });
+
+  it("guesses by the lines around where nothing is told yet, and puts it right", async () => {
+    // 2000 lines of a function's body: that it is one is guessed from its first line.
+    const body = "  call();\n".repeat(2000);
+    const document = new CodeDocument(
+      `class A {\n b() {\n${body}  /*\n${"  c\n".repeat(500)}  */\n }\n}\n`,
+    );
+    const view = new EditorView(new Session(document));
+    const h = new Highlight(view, TYPESCRIPT, themeOf(DARK_PLUS));
+    const line: i64 = 1500;
+    h.begin();
+    h.ready(line);
+    const guessed = h.runs(line).map((r) => `${r.start}:${r.look}`).join();
+    h.begin();
+    h.ready(2200);
+    expect(h.inside(document.startOf(2200) + 2)).toBe(null);
+    await until(() => h.settled);
+    h.begin();
+    h.ready(line);
+    expect(h.runs(line).map((r) => `${r.start}:${r.look}`).join()).toBe(guessed);
+    h.begin();
+    h.ready(2200);
+    expect(h.inside(document.startOf(2200) + 2)).toBe("comment");
+    h.end();
+    view.end();
+  });
+});
+
+describe("colorOf", () => {
+  it("reads what themes write", () => {
+    const of = (text: string): string => {
+      const c = colorOf(text);
+      return c === null
+        ? "none"
+        : [c.r, c.g, c.b, c.a].map((v) => `${Math.round(v * 255.0)}`).join();
+    };
+    expect(of("#ff8000")).toBe("255,128,0,255");
+    expect(of("#F80")).toBe("255,136,0,255");
+    expect(of("#ff800080")).toBe("255,128,0,128");
+    expect(of("#f808")).toBe("255,136,0,136");
+    expect(of("red")).toBe("none");
+    expect(of("#ff80") === "none").toBe(false);
+    expect(of("#ff800")).toBe("none");
+  });
+});
+
+const SAMPLE = `/** Greets whoever is there. */
+export class Greeter<T> {
+  readonly #names: string[] = [];
+
+  greet(name: string): string {
+    if (name === "") {
+      return \`Nobody? \${this.#names.map((n) => n[0]).join(", ")}\`;
+    }
+    return "Hello, " + name + "!"; // 42
+  }
+}
+`;
+
+describe("a highlighted editor", () => {
+  it("has the colours of the theme, and brackets by how deep they are", async () => {
+    const document = new CodeDocument(SAMPLE, { language: "typescript" });
+    const shot = picture(560.0, 240.0, () => (
+      <view style={{ width: 560.0, height: 240.0 }}>
+        <CodeEditor document={document} languages={[TYPESCRIPT]} theme={DARK_PLUS} />
+      </view>
+    ));
+    expect(await golden("tests/golden/highlighted.png", shot)).toBe("");
+  });
+});

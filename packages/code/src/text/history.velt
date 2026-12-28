@@ -1,0 +1,215 @@
+// code (internal): `History`, what can be undone and done again.
+
+import { Edit } from "./change";
+
+/** The selections of an editor: anchor and head of each, one after the other. */
+export type Selections = readonly i64[];
+
+/** Edits made at once, and those that take them back. */
+export type Batch = {
+  readonly edits: readonly Edit[];
+  readonly back: readonly Edit[];
+  /** The numbers of the text it was made in, and of the one it made. */
+  readonly was: i64;
+  readonly state: i64;
+};
+
+/** What one undo takes back. */
+export class Step {
+  readonly batches: Batch[] = [];
+  readonly before: Selections;
+  after: Selections;
+  /** Numbers the text as it is after this step. */
+  mark: i64;
+
+  constructor(before: Selections, after: Selections, mark: i64) {
+    this.before = before;
+    this.after = after;
+    this.mark = mark;
+  }
+
+  add(batch: Batch): void {
+    const last = this.batches.at(-1);
+    const one = last === undefined ? null : joined(last, batch);
+    if (one === null) {
+      this.batches.push(batch);
+    } else {
+      this.batches[this.batches.length - 1] = one;
+    }
+  }
+}
+
+/**
+ * Letters typed one after the other as one edit, or a thousand of them would be a thousand; and so what is put in the place of the last
+ * ones, as while a number is dragged.
+ */
+function joined(a: Batch, b: Batch): Batch | null {
+  if (a.edits.length !== 1 || b.edits.length !== 1) {
+    return null;
+  }
+  const [x, y] = [a.edits[0], b.edits[0]];
+  const end = x.from + (x.text.length as i64);
+  const instead = y.from === x.from && y.to === end;
+  if (!instead && (y.from !== y.to || y.from !== end)) {
+    return null;
+  }
+  const text = instead ? y.text : x.text + y.text;
+  const back = a.back[0];
+  return {
+    edits: [{ from: x.from, to: x.to, text }],
+    back: [{ from: back.from, to: back.from + (text.length as i64), text: back.text }],
+    was: a.was,
+    state: b.state,
+  };
+}
+
+/** So many steps can be undone. */
+const MOST: i64 = 10000;
+
+export class History {
+  #done: Step[] = [];
+  #undone: Step[] = [];
+  /** The next edit begins a step, whatever it says. */
+  #sealed: bool = true;
+  /** So many hold the last step open. */
+  #holds: i64 = 0;
+  /** All that is made belongs to one step: 0 no, 1 with the next edit, which begins it, 2 it has begun. */
+  #together: i64 = 0;
+  #marks: i64 = 0;
+  /** That of the text before the first step. */
+  #first: i64 = 0;
+  /** So many steps are too long ago to be taken back. */
+  #lost: i64 = 0;
+
+  /**
+   * All that extensions change from now on is one step, until `release`: what is dragged, and what others answer to that. What the user
+   * does meanwhile is a step of its own.
+   */
+  hold(): void {
+    this.#sealed = true;
+    this.#holds += 1;
+  }
+
+  release(): void {
+    this.#holds -= this.#holds > 0 ? 1 : 0;
+    this.#sealed = true;
+  }
+
+  /** All edits that are made during `work` are one step, whoever makes them. In another one: they belong to that. */
+  together(work: () => void): void {
+    if (this.#together !== 0) {
+      work();
+      return;
+    }
+    this.#together = 1;
+    try {
+      work();
+    } finally {
+      this.#together = 0;
+      this.#sealed = true;
+    }
+  }
+
+  /** As `together`, but in the last step, if the text is still as it was after that at `mark`. */
+  joining(mark: i64, work: () => void): void {
+    const same = this.mark === mark && this.#done.length > 0 && this.#together === 0;
+    if (!same) {
+      this.together(work);
+      return;
+    }
+    this.#together = 2;
+    try {
+      work();
+    } finally {
+      this.#together = 0;
+      this.#sealed = true;
+    }
+  }
+
+  /** How many steps were made, also those that are too long ago to be taken back. */
+  get count(): i64 {
+    return this.#lost + (this.#done.length as i64);
+  }
+
+  /**
+   * `back` takes `edits` back. `join`: it is more of the last step, if nothing sealed that. `own`: the user's, or the app's. Gives the
+   * number of the text before the step that it is of now.
+   */
+  add(
+    edits: readonly Edit[],
+    back: readonly Edit[],
+    before: Selections,
+    after: Selections,
+    join: bool,
+    own: bool,
+  ): i64 {
+    const was = this.mark;
+    this.#undone = [];
+    this.#marks += 1;
+    const batch: Batch = { edits, back, was, state: this.#marks };
+    const last = this.#done.at(-1);
+    const more = join || (this.#holds > 0 && !own);
+    const isPart = this.#together === 2;
+    const begins = this.#together === 1;
+    this.#together += begins ? 1 : 0;
+    if ((isPart || (more && !this.#sealed && !begins)) && last !== undefined) {
+      last.add(batch);
+      last.after = after;
+      last.mark = this.#marks;
+      return last.batches[0].was;
+    }
+    const step = new Step(before, after, this.#marks);
+    step.add(batch);
+    this.#done.push(step);
+    this.#sealed = this.#holds > 0 && own;
+    if (this.#done.length > MOST) {
+      this.#first = this.#done.shift()?.mark ?? 0;
+      this.#lost += 1;
+    }
+    return was;
+  }
+
+  seal(): void {
+    this.#sealed = this.#sealed || this.#holds === 0;
+  }
+
+  /** The same number means the same text, also after an undo. */
+  get mark(): i64 {
+    return this.#done.at(-1)?.mark ?? this.#first;
+  }
+
+  get canUndo(): bool {
+    return this.#done.length > 0;
+  }
+
+  get canRedo(): bool {
+    return this.#undone.length > 0;
+  }
+
+  undo(): Step | null {
+    const step = this.#done.pop() ?? null;
+    if (step !== null) {
+      this.#undone.push(step);
+      this.#sealed = true;
+    }
+    return step;
+  }
+
+  redo(): Step | null {
+    const step = this.#undone.pop() ?? null;
+    if (step !== null) {
+      this.#done.push(step);
+      this.#sealed = true;
+    }
+    return step;
+  }
+
+  /** Nothing from before can come back. */
+  clear(): void {
+    this.#marks += 1;
+    this.#first = this.#marks;
+    this.#done = [];
+    this.#undone = [];
+    this.#sealed = true;
+  }
+}

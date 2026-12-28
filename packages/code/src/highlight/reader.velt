@@ -1,0 +1,133 @@
+// code (internal): `Reader`, a language's grammar as an editor uses it: line by line, with the brackets that it passes. The window's
+// thread has one, and so has the thread that reads the whole document.
+
+import {
+  Grammar,
+  hasBalancedBrackets,
+  kindOf,
+  OTHER,
+  Registry,
+  State,
+  Theme,
+} from "velvet-textmate";
+import { LanguagePack } from "../language/pack";
+
+/** What a line is made of, and what the next one goes on from. */
+export struct ReadLine {
+  /** By twos: where a token begins, and what it is (velvet-textmate's metadata). */
+  readonly tokens: i32[];
+  /** By twos: where a bracket is, and in how many it is. Empty when they weren't asked for. */
+  readonly brackets: i32[];
+  readonly state: State;
+  /** How many brackets are open after it; fewer than none after a "}" too many. */
+  readonly depth: i64;
+  /** There was no time for it (`grammar.until`): all of this isn't the line's own. */
+  readonly late: bool;
+}
+
+const NONE: i32[] = [];
+
+/** For a language whose own can't be read: all text is plain. */
+const PLAIN = `{ "scopeName": "plain", "patterns": [] }`;
+
+/** One that has the grammars of `pack`. */
+export function registryOf(pack: LanguagePack): Registry {
+  const files = pack.grammars ?? [];
+  const injected = pack.injected ?? [];
+  return new Registry(
+    (scope) => files.find((f) => f.scope === scope)?.text ?? null,
+    (scope) => scope === pack.scope ? injected : [],
+  );
+}
+
+export class Reader {
+  readonly grammar: Grammar;
+  readonly #registry: Registry;
+  /** Why the language's own grammar can't be read; "": it can. */
+  readonly refused: string;
+  #theme: Theme | null = null;
+  /** By the letter: 1 for one that opens, -1 for one that closes, 0 for others. */
+  readonly #brackets: i32[] = new Array<i32>(128).fill(0);
+
+  /**
+   * `registry`: the pack's (`registryOf`), which may have read files already, and said that the grammar's own is none: `why`. Where it
+   * is none, or isn't there, the text stays plain.
+   */
+  constructor(pack: LanguagePack, registry: Registry = registryOf(pack), why: string = "") {
+    const embedded = new Map<string, i32>();
+    let n: i32 = 1;
+    for (const e of pack.embedded ?? []) {
+      n += 1;
+      embedded.set(e.scope, n);
+    }
+    let [grammar, refused]: [Grammar | null, string] = [null, why];
+    try {
+      grammar = registry.grammar(pack.scope ?? "", {
+        language: 1,
+        embedded,
+        balanced: ["*"],
+        unbalanced: pack.unbalanced,
+      });
+    } catch (e) {
+      if (!(e instanceof JsonError)) {
+        throw e;
+      }
+      refused = e.message;
+    }
+    if (grammar !== null) {
+      [this.grammar, this.#registry, this.refused] = [grammar, registry, ""];
+    } else {
+      this.refused = refused === "" ? `there is no grammar "${pack.scope ?? ""}"` : refused;
+      this.#registry = new Registry((_) => PLAIN);
+      const plain = this.#registry.grammar("plain");
+      if (plain === null) {
+        throw new Error("the plain grammar is one");
+      }
+      this.grammar = plain;
+    }
+    for (const { open, close } of pack.config?.brackets ?? []) {
+      if (open.length === 1 && close.length === 1 && open < "\x7f" && close < "\x7f") {
+        this.#brackets[open.charCodeAt(0)] = 1;
+        this.#brackets[close.charCodeAt(0)] = -1;
+      }
+    }
+  }
+
+  /** What is read from now on has the colours of `theme`. */
+  setTheme(theme: Theme): void {
+    if (theme !== this.#theme) {
+      this.#theme = theme;
+      this.#registry.setTheme(theme);
+    }
+  }
+
+  /** `places`: whether to say where the brackets are, not only how many are open. */
+  read(text: string, state: State, depth: i64, places: bool): ReadLine {
+    const { tokens, state: after } = this.grammar.tokenizeLine(text, state);
+    if (this.grammar.isLate) {
+      return { tokens, brackets: NONE, state, depth, late: true };
+    }
+    let deep = depth;
+    const found: i32[] = places ? [] : NONE;
+    const end = text.length as i64;
+    for (let t: i64 = 0; t < (tokens.length as i64); t += 2) {
+      if (kindOf(tokens[t + 1]) !== OTHER || !hasBalancedBrackets(tokens[t + 1])) {
+        continue;
+      }
+      const to = t + 2 < (tokens.length as i64) ? tokens[t + 2] as i64 : end;
+      for (let i = tokens[t] as i64; i < to; i++) {
+        const c = text.charCodeAt(i) as i64;
+        const by = c > 32 && c < 128 ? this.#brackets[c] : 0;
+        if (by === 0) {
+          continue;
+        }
+        deep -= by < 0 ? 1 : 0;
+        if (places) {
+          found.push(i as i32, deep as i32);
+        }
+        deep += by > 0 ? 1 : 0;
+      }
+    }
+    return { tokens, brackets: found, state: after, depth: deep, late: false };
+  }
+}

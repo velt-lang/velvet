@@ -1,0 +1,186 @@
+// code (internal): commands for whole lines: moved, copied, deleted, joined, sorted, put in between. Those of each cursor count once,
+// and lines beside each other go together.
+
+import { caretAt, Cursor, Cursors, fromOf, selection, toOf } from "../edit/cursors";
+import { linesOf } from "../edit/indenting";
+import { Session, Typed } from "../edit/session";
+import { Edit } from "../text/change";
+
+/** Lines beside each other: `last` is one of them. */
+struct Block {
+  readonly first: i64;
+  readonly last: i64;
+}
+
+function blocksOf(s: Session): Block[] {
+  const all: Block[] = [];
+  for (const line of linesOf(s.document, s.cursors.all)) {
+    const last = all.at(-1);
+    if (last !== undefined && last.last + 1 === line) {
+      all[all.length - 1] = { first: last.first, last: line };
+    } else {
+      all.push({ first: line, last: line });
+    }
+  }
+  return all;
+}
+
+/** Each cursor so much further on as `by` says for the block it begins in. */
+function shifted(s: Session, blocks: readonly Block[], by: readonly i64[]): Cursors {
+  const { document, cursors } = s;
+  const next = cursors.all.map((c): Cursor => {
+    const line = document.lineAt(fromOf(c));
+    const at = blocks.findIndex((b) => line >= b.first && line <= b.last) as i64;
+    const n = at < 0 ? 0 : by[at];
+    return selection(c.anchor + n, c.head + n);
+  });
+  return new Cursors(next, cursors.main);
+}
+
+/** The lines change places with the one above or below. */
+export function moveLines(s: Session, down: bool): bool {
+  const { document } = s;
+  const edits: Edit[] = [];
+  const by: i64[] = [];
+  const blocks = blocksOf(s);
+  for (const { first, last } of blocks) {
+    const other = down ? last + 1 : first - 1;
+    if (other < 0 || other >= document.lineCount) {
+      return false;
+    }
+    const text = document.line(other);
+    const n = (text.length as i64) + 1;
+    const [start, end] = [document.startOf(first), document.endOf(last)];
+    if (down) {
+      edits.push(
+        { from: start, to: start, text: `${text}\n` },
+        { from: end, to: end + n, text: "" },
+      );
+    } else {
+      edits.push(
+        { from: start - n, to: start, text: "" },
+        { from: end, to: end, text: `\n${text}` },
+      );
+    }
+    by.push(down ? n : -n);
+  }
+  return edits.length > 0 && s.edit(edits, shifted(s, blocks, by));
+}
+
+/** The lines are there twice; the cursors are in the lower ones, or in the upper ones. */
+export function copyLines(s: Session, down: bool): bool {
+  const { document } = s;
+  const edits: Edit[] = [];
+  const by: i64[] = [];
+  let before: i64 = 0;
+  const blocks = blocksOf(s);
+  for (const { first, last } of blocks) {
+    const [start, end] = [document.startOf(first), document.endOf(last)];
+    edits.push({ from: start, to: start, text: `${document.slice(start, end)}\n` });
+    const n = end - start + 1;
+    by.push(down ? before + n : before);
+    before += n;
+  }
+  return s.edit(edits, shifted(s, blocks, by));
+}
+
+/** The lines go with their newlines; the carets keep their columns. */
+export function deleteLines(s: Session): bool {
+  const { document } = s;
+  const last = document.lineCount - 1;
+  const edits: Edit[] = [];
+  const next: Cursor[] = [];
+  let gone: i64 = 0;
+  const { column } = document.positionAt(s.cursors.first.head);
+  for (const b of blocksOf(s)) {
+    const [from, to] = [document.startOf(b.first), document.endOf(b.last)];
+    const end = b.last === last;
+    const edit: Edit =
+      end ? { from: from > 0 ? from - 1 : 0, to, text: "" } : { from, to: to + 1, text: "" };
+    edits.push(edit);
+    // In the line that takes their place, or in the one above when there is none.
+    const line = end ? (b.first > 0 ? b.first - 1 : 0) : b.last + 1;
+    const long = end && b.first === 0 ? 0 as i64 : document.line(line).length as i64;
+    const start = end ? (b.first > 0 ? document.startOf(line) : 0) : edit.from;
+    next.push(caretAt(start - gone + (column < long ? column : long)));
+    gone += edit.to - edit.from;
+  }
+  return s.edit(edits, new Cursors(next));
+}
+
+/** An empty line under each cursor's, or over it, as far in; the carets go there. */
+export function insertLine(s: Session, below: bool): bool {
+  const { document } = s;
+  return s.apply(
+    s.cursors.all.map((c): Typed => {
+      const line = document.lineAt(c.head);
+      const text = document.line(line);
+      const indent = text.slice(0, (text.length as i64) - (text.trimStart().length as i64));
+      const at = below ? document.endOf(line) : document.startOf(line);
+      return below
+        ? { from: at, to: at, text: `\n${indent}` }
+        : { from: at, to: at, text: `${indent}\n`, head: indent.length as i64 };
+    }),
+  );
+}
+
+/** The selected lines become one, or the caret's and the next: with a space where they meet. */
+export function joinLines(s: Session): bool {
+  const { document } = s;
+  const edits: Edit[] = [];
+  for (const { first, last } of blocksOf(s)) {
+    const past = last > first ? last : last + 1;
+    // (Over empty lines too: what is before them still ends in a word.)
+    let some = false;
+    for (let line = first; line < past && line + 1 < document.lineCount; line++) {
+      const [text, next] = [document.line(line), document.line(line + 1)];
+      const start = document.startOf(line + 1);
+      const from = start - 1 - ((text.length as i64) - (text.trimEnd().length as i64));
+      const rest = next.trimStart();
+      const to = start + (next.length as i64) - (rest.length as i64);
+      some = some || text.trimEnd() !== "";
+      edits.push({ from, to, text: rest !== "" && some ? " " : "" });
+    }
+  }
+  return edits.length > 0 && s.edit(edits);
+}
+
+/** The selected lines in the order of their letters. */
+export function sortLines(s: Session, down: bool): bool {
+  const { document } = s;
+  const edits: Edit[] = [];
+  for (const { first, last } of blocksOf(s)) {
+    const [from, to] = [document.startOf(first), document.endOf(last)];
+    const text = document.slice(from, to);
+    const lines = text.split("\n").toSorted();
+    const sorted = (down ? lines.toReversed() : lines).join("\n");
+    if (sorted !== text) {
+      edits.push({ from, to, text: sorted });
+    }
+  }
+  return edits.length > 0 && s.edit(edits);
+}
+
+/** Without the white space at the ends of all lines. */
+export function trimLines(s: Session): bool {
+  const { document } = s;
+  const edits: Edit[] = [];
+  for (let line: i64 = 0; line < document.lineCount; line++) {
+    const text = document.line(line);
+    const long = text.trimEnd().length as i64;
+    if (long < (text.length as i64)) {
+      const start = document.startOf(line);
+      edits.push({ from: start + long, to: start + (text.length as i64), text: "" });
+    }
+  }
+  return edits.length > 0 && s.edit(edits);
+}
+
+/** The carets' whole lines are selected, with their newlines; those that are already, and the next one. */
+export function selectLines(s: Session): void {
+  const { document, cursors } = s;
+  s.cursors = cursors.map((c) => {
+    const from = document.startOf(document.lineAt(fromOf(c)));
+    return selection(from, document.within(document.endOf(document.lineAt(toOf(c))) + 1));
+  });
+}

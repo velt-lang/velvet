@@ -24,7 +24,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E15 | Packaging | `scripts/package`, `apps/*/app.txt` | E12 | 4 |
 | E20 | Tools to look into a running scene | `packages/devtools` | E8, E17, E19's `Part` | 4 |
 | E24 | iPhone, iPad, then Android (a plan) | `native/ios` folders | Velt's targets for them | later |
-| E25 | Code editor | `packages/textmate`; its other parts follow | E7, E9 | 4 |
+| E25 | Code editor | `packages/code`, `packages/textmate`, `packages/lsp`, `apps/code` | E7, E9 | 4 |
 | E26 | Levels as data files (a plan) | `packages/levels` | E17, E19 | later |
 | E27 | Fine models: millions of triangles at the cost of the picture's pixels | `packages/fine`, `packages/scene3d` | E8 | 4 |
 | E29 | Graphics settings for every game: levels, the picture's size by itself, smoothing over time (a plan) | `packages/scene3d` | E8, E17 | 4 |

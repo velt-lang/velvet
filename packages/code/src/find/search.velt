@@ -1,0 +1,162 @@
+// code: `Search`, what an editor is looking for: its places are marked and counted, one steps through them, and puts others in their
+// place.
+
+import { Color } from "velvet-core";
+import { fromOf, toOf } from "../edit/cursors";
+import { Edit } from "../text/change";
+import { Marks } from "../view/marks";
+import { EditorView } from "../view/view";
+import { Found, Query, QueryOptions } from "./query";
+
+export class Search {
+  readonly #view: EditorView;
+  readonly marks: Marks;
+  readonly #stops: (() => void)[] = [];
+  #query: Query = new Query("");
+  #more: bool = false;
+  /** Only here: what was selected when that was asked for. */
+  #from: i64 = -1;
+  #to: i64 = -1;
+  /** The document changed since it was looked through. */
+  #stale: bool = false;
+  /** Told when there are others. */
+  changed: (() => void) | null = null;
+
+  constructor(view: EditorView, fill: Color) {
+    this.#view = view;
+    this.marks = new Marks({ fill, ruler: fill }, 10);
+    this.#stops.push(
+      view.addMarks(this.marks),
+      view.session.document.onChange((_) => {
+        if (this.#query.text !== "") {
+          this.#stale = true;
+          this.changed?.();
+        }
+      }),
+    );
+  }
+
+  end(): void {
+    for (const stop of this.#stops) {
+      stop();
+    }
+    this.changed = null;
+  }
+
+  get query(): Query {
+    return this.#query;
+  }
+
+  /** Looks for another text; "" for nothing. */
+  look(text: string, options: QueryOptions = {}): void {
+    this.#query = new Query(text, options);
+    this.#stale = true;
+    this.fresh();
+  }
+
+  /** Only between two places from now on; without them everywhere. */
+  within(from: i64 = -1, to: i64 = -1): void {
+    [this.#from, this.#to] = [from, to];
+    this.#stale = true;
+    this.fresh();
+  }
+
+  /** Looks again if the document changed. */
+  fresh(): void {
+    if (!this.#stale) {
+      return;
+    }
+    this.#stale = false;
+    const { document } = this.#view.session;
+    const found: Found =
+      this.#from < 0
+        ? this.#query.all(document)
+        : this.#query.all(document, this.#from, document.within(this.#to));
+    this.#more = found.more;
+    this.marks.put(found.from, found.to);
+    this.#view.stir();
+    this.changed?.();
+  }
+
+  get count(): i64 {
+    this.fresh();
+    return this.marks.count;
+  }
+
+  /** There are more than were counted. */
+  get more(): bool {
+    return this.#more;
+  }
+
+  /** Which of them is selected, from 0; -1: none. */
+  get at(): i64 {
+    const { first } = this.#view.session.cursors;
+    const i = this.marks.firstAt(toOf(first));
+    return i < this.marks.count &&
+      this.marks.from(i) === fromOf(first) &&
+      this.marks.to(i) === toOf(first)
+      ? i
+      : -1;
+  }
+
+  /** Selects the next one after the caret, or the one before it; past the last one the first. */
+  step(forward: bool): bool {
+    const n = this.count;
+    if (n === 0) {
+      return false;
+    }
+    const { first } = this.#view.session.cursors;
+    // The first that begins at the selection's end or after it.
+    let i = this.marks.firstAt(toOf(first));
+    while (i < n && this.marks.from(i) < toOf(first)) {
+      i += 1;
+    }
+    if (!forward) {
+      i -= 1;
+      while (i >= 0 && this.marks.to(i) > fromOf(first)) {
+        i -= 1;
+      }
+    }
+    this.#select(i < 0 ? n - 1 : i >= n ? 0 : i);
+    return true;
+  }
+
+  #select(i: i64): void {
+    this.#view.session.select(this.marks.from(i), this.marks.to(i));
+    this.#view.upstream = false;
+    this.#view.reveal();
+  }
+
+  /** Puts `by` where the selected one is and goes on; when none is selected it only goes on. */
+  replace(by: string): bool {
+    this.fresh();
+    const i = this.at;
+    const { session } = this.#view;
+    if (i >= 0 && !session.readOnly) {
+      const text = session.selected;
+      const _ = session.insert(this.#query.replacement(text, by));
+    }
+    return this.step(true);
+  }
+
+  /** Puts `by` in place of all: one step to undo. How many there were. */
+  replaceAll(by: string): i64 {
+    this.fresh();
+    const { session } = this.#view;
+    const { document } = session;
+    // (Also those that weren't counted.)
+    const all =
+      this.#from < 0
+        ? this.#query.all(document, 0, document.length, document.length + 1)
+        : this.#query.all(document, this.#from, document.within(this.#to), document.length + 1);
+    const plain = !(this.#query.options.regex ?? false);
+    const edits = all.from.map(
+      (from, i): Edit => ({
+        from,
+        to: all.to[i],
+        text: plain ? by : this.#query.replacement(document.slice(from, all.to[i]), by),
+      }),
+    );
+    return edits.length > 0 && session.edit(edits) ? edits.length as i64 : 0;
+  }
+}

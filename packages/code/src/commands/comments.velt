@@ -1,0 +1,93 @@
+// code (internal): puts lines or what is selected in comments, and takes them out again.
+
+import { fromOf, isEmpty, selection, toOf } from "../edit/cursors";
+import { linesOf } from "../edit/indenting";
+import { Session, Typed } from "../edit/session";
+import { LanguageConfig } from "../language/config";
+import { Edit } from "../text/change";
+
+function startOfText(text: string): i64 {
+  return (text.length as i64) - (text.trimStart().length as i64);
+}
+
+/** The cursors' lines are comments, or none is any more when all were. Empty ones aren't touched beside others. */
+export function toggleLineComment(s: Session, config: LanguageConfig): bool {
+  const sign = config.comments?.line;
+  const { document } = s;
+  if (sign === undefined) {
+    return toggleBlockComment(s, config, true);
+  }
+  const every = linesOf(document, s.cursors.all);
+  const some = every.filter((l) => document.line(l).trim() !== "");
+  const lines = some.length > 0 ? some : every;
+  const off = some.length > 0 && lines.every((l) => document.line(l).trimStart().startsWith(sign));
+  const n = sign.length as i64;
+  if (off) {
+    return s.edit(
+      lines.map((l): Edit => {
+        const text = document.line(l);
+        const at = startOfText(text);
+        const long = text.slice(at + n, at + n + 1) === " " ? n + 1 : n;
+        const from = document.startOf(l) + at;
+        return { from, to: from + long, text: "" };
+      }),
+    );
+  }
+  // All in one column: that of the one that begins first.
+  const column = lines.reduce(
+    (least: i64, l) => {
+      const at = startOfText(document.line(l));
+      return least < 0 || at < least ? at : least;
+    },
+    -1,
+  );
+  const edits = lines.map((l): Edit => {
+    const at = document.startOf(l) + column;
+    return { from: at, to: at, text: `${sign} ` };
+  });
+  // A caret where the sign goes is behind it then, as if one had typed it; a selection begins before it.
+  const after = (at: i64, start: bool): i64 =>
+    at + (n + 1) * (edits.filter((e) => e.from < at || (e.from === at && !start)).length as i64);
+  const next = s.cursors.map((c) => {
+    const back = c.head < c.anchor;
+    return selection(after(c.anchor, !isEmpty(c) && !back), after(c.head, !isEmpty(c) && back));
+  });
+  return s.edit(edits, next);
+}
+
+/** What is selected is a comment, or no more; `lines`: the whole line where nothing is. */
+export function toggleBlockComment(s: Session, config: LanguageConfig, lines: bool = false): bool {
+  const signs = config.comments?.block;
+  if (signs === undefined) {
+    return false;
+  }
+  const { document } = s;
+  const { open, close } = signs;
+  const [a, b]: i64[] = [open.length as i64, close.length as i64];
+  return s.apply(
+    s.cursors.all.map((c): Typed => {
+      const line = document.lineAt(c.head);
+      const whole = lines && isEmpty(c);
+      const from = whole ? document.startOf(line) + startOfText(document.line(line)) : fromOf(c);
+      const to = whole ? document.endOf(line) : toOf(c);
+      const text = document.slice(from, to);
+      const trimmed = text.trim();
+      if (trimmed.startsWith(open) && trimmed.endsWith(close) && (trimmed.length as i64) >= a + b) {
+        const start = (text.length as i64) - (text.trimStart().length as i64);
+        const inner = trimmed.slice(a, (trimmed.length as i64) - b);
+        // (With the spaces that were put in with them.)
+        const bare =
+          inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ")
+            ? inner.slice(1, -1)
+            : inner;
+        const now = text.slice(0, start) + bare + text.slice(start + (trimmed.length as i64));
+        return { from, to, text: now, anchor: 0, head: now.length as i64 };
+      }
+      const start = a + 1;
+      const inside = c.head - from;
+      return whole || isEmpty(c)
+        ? { from, to, text: `${open} ${text} ${close}`, head: start + (inside > 0 ? inside : 0) }
+        : { from, to, text: `${open} ${text} ${close}`, anchor: start, head: start + (to - from) };
+    }),
+  );
+}

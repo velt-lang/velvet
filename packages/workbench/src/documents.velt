@@ -1,0 +1,301 @@
+// workbench: `Documents`, what a plugin of the app hears of the files that are open, each once however many tabs show it, or none; and
+// `DocumentTeller` (internal), which tells it. A language server needs just that.
+
+import { CodeDocument, Followed, ReadText } from "velvet-code";
+import { guarded, isOff } from "velvet-code/plug/health";
+import { Recent } from "velvet-code/plug/recent";
+import { effect, Scope, scope, unowned, untrack } from "velvet-reactive";
+
+/**
+ * For each document `opened` comes first, then `changed` as often as it changes, then `saved` or `closed`; before these two all is told
+ * that wasn't yet. Whoever is switched off, by hand or as it failed, hears `closed` for each and nothing more, and `opened` for each when it
+ * is switched on again; `closed` for each comes at the end of the app too. (The app can't give an open file another name yet. When it can, that is closed and opened: its `uri` is its name.)
+ */
+export type Documents = {
+  /** Those that are open already at once. */
+  readonly opened?: (document: ReadText) => void;
+  /**
+   * A moment after it, never between a letter and its picture: `document` is what it is now, which is `what.version`. Null for
+   * `what.changes`: more than are kept, or this threw at the last ones, so read all of it, within this call. `typed` and `carets` say
+   * nothing here.
+   */
+  readonly changed?: (document: ReadText, what: Followed) => void;
+  /** The file has the text of `version` now: the document may be further on. (Another text that another program wrote is `changed`.) */
+  readonly saved?: (document: ReadText, version: i64) => void;
+  readonly closed?: (uri: string) => void;
+};
+
+/** What a plugin can ask of them itself. */
+export type Reading = {
+  /**
+   * Tells it at once what it hasn't been told yet of that document. Gives the version that it knows then, which may be past the one it was
+   * asked about; -1: it isn't open.
+   *
+   * **Before a text is given to somebody who hears of its changes too**, a server that starts: the text is always the newest, so the
+   * changes that weren't told yet would come to it twice.
+   */
+  readonly catchUp: (uri: string) => i64;
+  readonly all: () => readonly ReadText[];
+};
+
+/** So long (ms) after the first change that isn't told all are; and so often it is looked whether a letter has its picture by then. */
+const SOON: i64 = 50;
+const STEP: i64 = 4;
+/** So long (ms) it waits for that at most: a window that is covered paints none. */
+const LATEST: f64 = 200.0;
+
+/** One that is open. */
+class Open {
+  readonly document: CodeDocument;
+  /** Its last changes, once for all plugins. */
+  readonly recent: Recent;
+  stop: (() => void) | null = null;
+
+  constructor(document: CodeDocument) {
+    this.document = document;
+    this.recent = new Recent(document.version);
+  }
+}
+
+/** One plugin that hears of them. */
+class Reader {
+  readonly id: string;
+  told: Documents = {};
+  /** By their `uri`, up to which version it was told of each. None while it is off. */
+  readonly known: Map<string, i64> = new Map<string, i64>();
+  /** Those of which it doesn't have the text that it was told of, as it threw at that. */
+  readonly lost: Set<string> = new Set<string>();
+  /** It was switched off. */
+  off: bool = false;
+
+  constructor(id: string) {
+    this.id = id;
+  }
+}
+
+export class DocumentTeller {
+  readonly #open: Map<string, Open> = new Map<string, Open>();
+  #readers: readonly Reader[] = [];
+  /** Stops the timer; null: there is none. */
+  #timer: (() => void) | null = null;
+  /** When it waits for no picture any more (ms). */
+  #latest: f64 = 0.0;
+  /** Sees to who is switched off and on. */
+  #scope: Scope | null = null;
+  /** A letter was typed that has no picture yet. */
+  unseen: (() => bool) | null = null;
+  /** The user is in the window, so that a call's time counts. Null: nobody can tell, and it does. */
+  used: (() => bool) | null = null;
+
+  // — What happens —
+
+  opened(document: CodeDocument): void {
+    const { uri } = document;
+    const o = new Open(document);
+    this.#open.set(uri, o);
+    o.stop = document.onChange((change) => {
+      if (this.#readers.length > 0) {
+        this.#open.get(uri)?.recent.add(change, "");
+        this.#wait();
+      }
+    });
+    for (const r of this.#readers) {
+      this.#tellOpened(r, o);
+    }
+  }
+
+  /** The file has the text that the document had at `version`. */
+  saved(document: CodeDocument, version: i64): void {
+    const o = this.#open.get(document.uri);
+    // (Closed while it was written, and opened again, it is another one of the same name.)
+    if (o === undefined || o.document !== document) {
+      return;
+    }
+    for (const r of this.#readers) {
+      this.#tell(r, o);
+      const { saved } = r.told;
+      if (saved !== undefined && r.known.has(document.uri)) {
+        const _ = guarded(r.id, "saved", this.#counts, () => saved(document, version));
+      }
+    }
+  }
+
+  closed(uri: string): void {
+    const o = this.#open.get(uri);
+    if (o === undefined) {
+      return;
+    }
+    for (const r of this.#readers) {
+      this.#tell(r, o);
+    }
+    o.stop?.();
+    const _ = this.#open.delete(uri);
+    for (const r of this.#readers) {
+      this.#tellClosed(r, uri);
+    }
+  }
+
+  // — Who hears it —
+
+  /** What it gives ends that. */
+  add(id: string, asks: (reading: Reading) => Documents): () => void {
+    const r = new Reader(id);
+    const told = asks({
+      catchUp: (uri) => this.#catchUp(r, uri),
+      all: () => [...this.#open.values()].map((o): ReadText => o.document),
+    });
+    r.told = told;
+    this.#readers = [...this.#readers, r];
+    r.off = untrack(() => isOff(id));
+    this.#openAll(r);
+    this.#watch();
+    return () => this.#end(r);
+  }
+
+  #end(r: Reader): void {
+    if (!this.#readers.includes(r)) {
+      return;
+    }
+    for (const o of [...this.#open.values()]) {
+      this.#tell(r, o);
+    }
+    this.#closeAll(r);
+    this.#readers = this.#readers.filter((o) => o !== r);
+    if (this.#readers.length === 0) {
+      this.#timer?.();
+      this.#timer = null;
+      this.#scope?.dispose();
+      this.#scope = null;
+    }
+  }
+
+  /** From now on: who is switched off, or on again. */
+  #watch(): void {
+    if (this.#scope !== null) {
+      return;
+    }
+    const made = unowned(scope);
+    this.#scope = made;
+    made.run(
+      () => effect(() => {
+        const off = this.#readers.map((r) => isOff(r.id));
+        untrack(() => this.#switched(off));
+      }),
+    );
+  }
+
+  #switched(off: readonly bool[]): void {
+    const all = this.#readers;
+    for (let i: i64 = 0; i < (all.length as i64) && i < (off.length as i64); i++) {
+      const r = all[i];
+      if (off[i] && !r.off) {
+        r.off = true;
+        this.#closeAll(r);
+      } else if (!off[i] && r.off) {
+        r.off = false;
+        this.#openAll(r);
+      }
+    }
+  }
+
+  // — Telling —
+
+  get #counts(): bool {
+    return this.used?.() ?? true;
+  }
+
+  #openAll(r: Reader): void {
+    for (const o of [...this.#open.values()]) {
+      this.#tellOpened(r, o);
+    }
+  }
+
+  #closeAll(r: Reader): void {
+    for (const uri of [...r.known.keys()]) {
+      this.#tellClosed(r, uri);
+    }
+  }
+
+  #tellOpened(r: Reader, o: Open): void {
+    const { document } = o;
+    // (One before it may have closed the file when it heard of it.)
+    if (r.off || this.#open.get(document.uri) !== o) {
+      return;
+    }
+    // (What is in its text already isn't told as a change.)
+    r.known.set(document.uri, document.version);
+    const { opened } = r.told;
+    if (opened !== undefined && !guarded(r.id, "opened", this.#counts, () => opened(document))) {
+      const _ = r.lost.add(document.uri);
+    }
+  }
+
+  #tellClosed(r: Reader, uri: string): void {
+    const { closed } = r.told;
+    const _ = r.lost.delete(uri);
+    if (r.known.delete(uri) && closed !== undefined) {
+      const _ = guarded(r.id, "closed", this.#counts, () => closed(uri));
+    }
+  }
+
+  #tell(r: Reader, { document, recent }: Open): void {
+    const { uri, version } = document;
+    const from = r.known.get(uri);
+    // (Switched off just now, it hears of that with the next flush.)
+    if (from === undefined || from === version || untrack(() => isOff(r.id))) {
+      return;
+    }
+    // (Before the call: it may catch up or write something in it, or throw.)
+    r.known.set(uri, version);
+    const { changed } = r.told;
+    if (changed !== undefined) {
+      const what: Followed = {
+        from,
+        version,
+        changes: r.lost.delete(uri) ? null : recent.since(from),
+        typed: "",
+        carets: false,
+      };
+      if (!guarded(r.id, "changed", this.#counts, () => changed(document, what))) {
+        const _ = r.lost.add(uri);
+      }
+    }
+  }
+
+  #catchUp(r: Reader, uri: string): i64 {
+    const o = this.#open.get(uri);
+    if (o !== undefined) {
+      this.#tell(r, o);
+    }
+    return r.known.get(uri) ?? -1;
+  }
+
+  // — When —
+
+  #wait(): void {
+    if (this.#timer === null) {
+      this.#latest = performance.now() + LATEST;
+      this.#after(SOON);
+    }
+  }
+
+  #after(ms: i64): void {
+    const timer = setTimeout(() => this.#go(), ms);
+    this.#timer = () => clearTimeout(timer);
+  }
+
+  #go(): void {
+    if ((this.unseen?.() ?? false) && performance.now() < this.#latest) {
+      // (The letter's picture comes first.)
+      this.#after(STEP);
+      return;
+    }
+    this.#timer = null;
+    const open = [...this.#open.values()];
+    for (const r of this.#readers) {
+      for (const o of open) {
+        this.#tell(r, o);
+      }
+    }
+  }
+}

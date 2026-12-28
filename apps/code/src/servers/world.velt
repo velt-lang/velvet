@@ -1,0 +1,128 @@
+// code-app: `World`, what the help for a language needs of the user's machine: their program, their settings, their home. Tests have one
+// of their own, in which nothing is started and nothing kept.
+
+import { existsSync, mkdirSync, readFileSync } from "velt/fs";
+import { basename } from "velt/path";
+import { Folder, pathToUri, SessionOptions } from "velvet-lsp";
+import { replaceFile, settingsFolder, whileLocked } from "velvet-platform";
+import { lastThread } from "velvet-threads";
+import { Bench } from "velvet-workbench";
+import { homeOf, isFile, parentOf, really } from "./paths";
+import { programOf } from "./program";
+import { textWith } from "./trust";
+
+export type World = {
+  /** How a server is started for this project; a text: why it can't be. */
+  readonly options: (project: string) => SessionOptions | string;
+  /** The user's home, as it really is; "": nobody says it. */
+  readonly home: string;
+  /** The answers that were kept before, and where a new one goes. */
+  readonly trusted: string;
+  readonly keeps: (folder: string, isYes: bool) => void;
+};
+
+/** Nobody sees this program, so nothing that it starts may wait for somebody to type something. */
+function quiet(): Map<string, string> {
+  const env = new Map<string, string>([
+    ["VELT_TOOLCHAIN_AUTO_INSTALL", "0"],
+    ["GIT_TERMINAL_PROMPT", "0"],
+    ["GIT_ASKPASS", "true"],
+    ["SSH_ASKPASS", "true"],
+  ]);
+  if (process.env.GIT_SSH_COMMAND === undefined) {
+    env.set("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
+  }
+  return env;
+}
+
+const TRUSTED = "trusted.json";
+
+type Chosen = { program?: string; args?: string[] };
+
+/** What the user says of the program in their settings; a text: that can't be read. */
+function chosenIn(file: string): Chosen | string {
+  if (!existsSync(file)) {
+    return {};
+  }
+  try {
+    return JSON.parse<{ velt?: Chosen }>(readFileSync(file)).velt ?? {};
+  } catch (e) {
+    return `${file} can't be read: ${e}`;
+  }
+}
+
+/** So long (ms) another window of the app may take to keep an answer of its own. */
+const PATIENCE = 5000.0;
+
+/** Puts an answer into the file in `folder`, with all that is in it by now. Gives why it couldn't; "": it is kept. */
+async function keep(folder: string, project: string, isYes: bool): Promise<string> {
+  const file = `${folder}/${TRUSTED}`;
+  try {
+    mkdirSync(folder, { recursive: true });
+    await whileLocked(`${folder}/trusted.lock`, PATIENCE, () => {
+      replaceFile(file, textWith(existsSync(file) ? readFileSync(file) : "", project, isYes));
+    });
+    return "";
+  } catch (e) {
+    return `${e}`;
+  }
+}
+
+function readOf(file: string): string {
+  try {
+    return existsSync(file) ? readFileSync(file) : "";
+  } catch (_) {
+    // (Nothing is trusted then.)
+    return "";
+  }
+}
+
+/** A project as the protocol names it; none: it has no address, as its path is no text of Unicode. */
+function named(project: string): Folder[] {
+  try {
+    return [{ uri: pathToUri(project), name: basename(project) }];
+  } catch (_) {
+    return [];
+  }
+}
+
+/** The user's own. */
+export function worldOf(bench: Bench): World {
+  const settings = settingsFolder();
+  const folder = settings === null ? "" : `${settings}/velvet-code`;
+  const home = homeOf([process.env.HOME, process.env.USERPROFILE]);
+  return {
+    home,
+    trusted: folder === "" ? "" : readOf(`${folder}/${TRUSTED}`),
+    keeps: (project, isYes) => {
+      if (folder === "") {
+        return;
+      }
+      const kept = async (): Promise<void> => {
+        const wrong = await spawn(keep(folder, project, isYes), { worker: lastThread() });
+        if (wrong !== "") {
+          bench.said.value = `Your answer can't be kept: ${wrong}`;
+        }
+      };
+      const _ = kept();
+    },
+    options: (project) => {
+      const chosen = folder === "" ? {} : chosenIn(`${folder}/servers.json`);
+      if (typeof chosen === "string") {
+        return chosen;
+      }
+      const name = chosen.program ?? "velt";
+      const roots = bench.roots.map(really).filter((f) => f !== "" && !isFile(f));
+      const program = programOf(name, process.env.PATH ?? "", home, [...roots, project]);
+      if (program === "") {
+        return `${name} isn't there: not in PATH, nor where such programs are, or only in an opened folder`;
+      }
+      const cwd = home === "" ? parentOf(program) : home;
+      return {
+        server: { program, args: chosen.args ?? ["lsp"], cwd, env: quiet() },
+        folders: named(project),
+        client: "velvet-code",
+      };
+    },
+  };
+}

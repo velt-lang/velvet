@@ -1,0 +1,246 @@
+// code: `Problems`, what is wrong in an editor's text: what its extensions say when they are asked, and what the app was told of the
+// file. It shows that, and goes from one to the next.
+
+import { announce, Later } from "velvet-core";
+import { Change } from "../text/change";
+import { Listeners } from "../text/listeners";
+import { carried } from "../view/marks";
+import { EditorView } from "../view/view";
+import { After } from "./after";
+import { Asked, Asks } from "./asks";
+import { guarded } from "./health";
+import { Problem } from "./problem";
+import {
+  byPlace,
+  MOST_PROBLEMS,
+  NO_TALLY,
+  Placed,
+  ProblemMarks,
+  Tally,
+  tallyOf,
+  Words,
+} from "./problem-marks";
+import { Round } from "./round";
+
+/** After so long (s) without a change they are asked again. */
+const REST: f64 = 0.3;
+/** They are asked for all of the text, however long that is by then. */
+const ALL: i64 = 9007199254740991;
+/** Whose those are that the app was told. (Those of extensions count from 1: `ProblemMarks.tally` has only these.) */
+const TOLD: i64 = 0;
+
+/** An extension that is asked. */
+class Teller {
+  readonly id: string;
+  readonly key: i64;
+  /** More than are shown. */
+  beyond: Tally = NO_TALLY;
+
+  constructor(id: string, key: i64) {
+    [this.id, this.key] = [id, key];
+  }
+}
+
+export class Problems {
+  readonly marks: ProblemMarks = new ProblemMarks();
+  readonly #view: EditorView;
+  readonly #later: Later;
+  readonly #round: Round<Problem>;
+  readonly #changed: Listeners<() => void> = new Listeners<() => void>();
+  #tellers: readonly Teller[] = [];
+  #adds: i64 = 0;
+  #waits: i64 = 0;
+  /** The version they were asked for last; -1: they are to be asked again. */
+  #asked: i64 = -1;
+  /** Its editor is gone: nobody knows any more what they would say. */
+  over: bool = false;
+  readonly #stops: (() => void)[];
+
+  constructor(view: EditorView, later: Later, tells: After) {
+    this.#view = view;
+    this.#later = later;
+    const { document } = view.session;
+    this.#round = new Round<Problem>(
+      document,
+      tells,
+      later,
+      () => view.focused,
+      (key, asked, all, changes) => this.#take(key, asked, all, changes),
+    );
+    this.#round.ask(0, ALL);
+    this.marks.paint(view.colors);
+    this.#stops = [
+      ...this.marks.sets.map((set) => view.addMarks(set)),
+      document.onChange((_) => this.#soon()),
+      view.onArranged(() => this.#arranged()),
+    ];
+  }
+
+  end(): void {
+    this.#later.cancel(this.#waits);
+    this.#round.end();
+    this.over = true;
+    this.#told();
+    this.#changed.clear();
+    this.#tellers = [];
+    for (const stop of this.#stops) {
+      stop();
+    }
+  }
+
+  /** The colours are others now. */
+  paint(): void {
+    this.marks.paint(this.#view.colors);
+  }
+
+  /** Told when there are others, or fewer. (Not for each letter that only moves them.) */
+  onChanged(told: () => void): () => void {
+    return this.#changed.add(told);
+  }
+
+  add(id: string, asks: Asks<Problem>): () => void {
+    this.#adds += 1;
+    const teller = new Teller(id, this.#adds);
+    this.#tellers = [...this.#tellers, teller];
+    const stop = this.#round.add(id, teller.key, asks, true);
+    if (this.#tellers.length === 1) {
+      this.#asked = this.#view.session.document.version;
+    }
+    return () => {
+      stop();
+      this.#tellers = this.#tellers.filter((t) => t !== teller);
+    };
+  }
+
+  /** What the app was told of this file, as it is now, in place of what it was told before. */
+  tell(all: readonly Placed[]): void {
+    this.#put(TOLD, all);
+  }
+
+  /** How many the extensions said, also those that aren't shown. */
+  get said(): Tally {
+    let { errors, warnings } = this.marks.tally;
+    for (const { beyond } of this.#tellers) {
+      errors += beyond.errors;
+      warnings += beyond.warnings;
+    }
+    return { errors, warnings };
+  }
+
+  /** Where the first of their errors is, or else of their warnings; -1: there is none. */
+  get first(): i64 {
+    const at = this.marks.first(true);
+    return at >= 0 ? at : this.marks.first(false);
+  }
+
+  /** Another document is shown in its place: nobody goes on working for this one. */
+  leave(): void {
+    this.#later.cancel(this.#waits);
+    this.#waits = 0;
+    if (this.#round.open) {
+      this.#asked = -1;
+    }
+    this.#round.callOff();
+  }
+
+  /** Asks again, though the text is the same. */
+  again(): void {
+    if (!this.#round.empty) {
+      this.#asked = this.#view.session.document.version;
+      this.#round.ask(0, ALL);
+    }
+  }
+
+  #soon(): void {
+    if (!this.#round.empty) {
+      const later = this.#later;
+      later.cancel(this.#waits);
+      this.#waits = later.after(REST, () => {
+        this.#waits = 0;
+        this.again();
+      });
+    }
+  }
+
+  /** (Shown again, after another one: what it says is of an older text, and it doesn't wait for a rest.) */
+  #arranged(): void {
+    const isOld = this.#asked !== this.#view.session.document.version;
+    if (isOld && !this.#round.empty && this.#waits === 0) {
+      this.again();
+    }
+  }
+
+  #take(
+    key: i64,
+    asked: Asked | null,
+    all: readonly Problem[],
+    changes: (readonly Change[]) | null,
+  ): void {
+    const teller = this.#tellers.find((t) => t.key === key);
+    if (teller === undefined || changes === null) {
+      return;
+    }
+    const placed: Placed[] = [];
+    let wrong = false;
+    for (const p of all) {
+      if (asked === null || p.from < 0 || p.to < p.from || p.to > asked.to) {
+        wrong = true;
+        continue;
+      }
+      let [from, to] = [p.from, p.to];
+      for (const { deltas } of changes) {
+        const at = from < 0 ? { from, to } : carried(from, to, deltas);
+        [from, to] = [at.from, at.to];
+      }
+      if (from >= 0) {
+        const { kind, message, source, code, unused } = p;
+        placed.push(new Placed(key, { kind, message, source, code, unused }, from, to));
+      }
+    }
+    const sorted = byPlace(placed);
+    teller.beyond = tallyOf(sorted.slice(MOST_PROBLEMS as f64).map((p) => p.words));
+    this.#put(key, sorted.slice(0.0, MOST_PROBLEMS as f64));
+    const _ = guarded(teller.id, "problems", false, () => {
+      if (wrong) {
+        throw new Error("a problem that isn't in the text");
+      }
+    });
+  }
+
+  #put(key: i64, all: readonly Placed[]): void {
+    if (this.marks.put(key, all)) {
+      this.#view.stir();
+    }
+    this.#told();
+  }
+
+  #told(): void {
+    for (const told of this.#changed.all) {
+      told();
+    }
+  }
+
+  // — Where one is —
+
+  /** What is said of the letters at the main caret, the worst of it. */
+  get here(): Words | null {
+    return this.marks.at(this.#view.session.cursors.first.head);
+  }
+
+  get any(): bool {
+    return this.marks.next(0, true) !== null;
+  }
+
+  /** Goes to the next one, or the one before, and round; and says it for who can't see it. */
+  step(forward: bool): bool {
+    const { session } = this.#view;
+    const one = this.marks.next(session.cursors.first.head, forward);
+    if (one === null) {
+      return false;
+    }
+    session.select(one.from, one.from);
+    this.#view.reveal();
+    announce(one.words.message);
+    return true;
+  }
+}

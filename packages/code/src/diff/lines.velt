@@ -1,0 +1,198 @@
+// code (internal): `Lines`, a text's lines for a comparison, with a number for each: two lines have the same one when they are
+// equal but for the white space around them.
+
+import { utf8ByteAt, utf8Length } from "velt/encoding";
+import { u8x16 } from "velt/simd";
+import { Sequence } from "./spans";
+
+const NEWLINE: u8 = 10;
+const TAB: u8 = 9;
+const SPACE: u8 = 32;
+
+/** White space around a line: of ASCII only. A wide or a hard space is a letter like others, and one that shows as a change. */
+export function isBlank(c: i32): bool {
+  return c === 32 || (c >= 9 && c <= 13);
+}
+
+export class Lines implements Sequence {
+  readonly text: string;
+  /** The byte where each begins, and one more: where one after the last would. */
+  readonly starts: i64[] = [];
+  /** The bytes where what is in it begins and ends, without the white space around it: both are its end when it has no more. */
+  readonly froms: i64[] = [];
+  readonly tos: i64[] = [];
+  readonly elements: i32[] = [];
+
+  constructor(text: string) {
+    this.text = text;
+    this.#split();
+  }
+
+  get count(): i64 {
+    return this.froms.length as i64;
+  }
+
+  #split(): void {
+    const text = this.text;
+    const end = utf8Length(text) as i64;
+    const newline = u8x16.splat(NEWLINE);
+    let start: i64 = 0;
+    for (let at: i64 = 0; at < end; at += 16) {
+      const found = u8x16.loadString(text, at as usize).eq(newline);
+      if (found.any()) {
+        // (Past the text's end there are zeros.)
+        let bits = found.bitmask();
+        while (bits !== 0) {
+          const here = at + lowest(bits);
+          this.#add(start, here);
+          start = here + 1;
+          bits = bits & (bits - 1);
+        }
+      }
+    }
+    this.#add(start, end);
+    this.starts.push(end + 1);
+  }
+
+  #add(start: i64, end: i64): void {
+    const text = this.text;
+    let from = start;
+    while (from < end && isBlank(utf8ByteAt(text, from as usize) as i32)) {
+      from += 1;
+    }
+    let to = end;
+    while (to > from && isBlank(utf8ByteAt(text, (to - 1) as usize) as i32)) {
+      to -= 1;
+    }
+    this.starts.push(start);
+    this.froms.push(from);
+    this.tos.push(to);
+  }
+
+  /** Where line `line` ends, in bytes, before its newline. */
+  endOf(line: i64): i64 {
+    return this.starts[line + 1] - 1;
+  }
+
+  /** How many UTF-16 units line `line` has. */
+  unitsOf(line: i64): i64 {
+    return unitsIn(this.text, this.starts[line], this.endOf(line));
+  }
+
+  same(at: i64, other: i64): bool {
+    return this.elements[at] === this.elements[other] && this.#sameAround(at, this, other);
+  }
+
+  /** Whether line `line` of another text has the same letters and the same white space around them. */
+  sameAs(at: i64, others: Lines, line: i64): bool {
+    return this.elements[at] === others.elements[line] && this.#sameAround(at, others, line);
+  }
+
+  #sameAround(at: i64, others: Lines, line: i64): bool {
+    return (
+      equalBytes(
+        this.text,
+        this.starts[at],
+        this.froms[at],
+        others.text,
+        others.starts[line],
+        others.froms[line],
+      ) &&
+      equalBytes(
+        this.text,
+        this.tos[at],
+        this.endOf(at),
+        others.text,
+        others.tos[line],
+        others.endOf(line),
+      )
+    );
+  }
+
+  /** The less the lines around it are indented, the better: so a function that came is shown from its first line to its last. */
+  worth(at: i64): i64 {
+    const before = at === 0 ? 0 : this.#indentOf(at - 1);
+    const after = at === this.count ? 0 : this.#indentOf(at);
+    const worth = 1000 - (before + after);
+    return worth < 0 ? 0 : worth;
+  }
+
+  #indentOf(line: i64): i64 {
+    const end = this.froms[line];
+    let at = this.starts[line];
+    while (at < end) {
+      const c = utf8ByteAt(this.text, at as usize);
+      if (c !== SPACE && c !== TAB) {
+        break;
+      }
+      at += 1;
+    }
+    return at - this.starts[line];
+  }
+
+  /** Whether the lines from `from` to `to` have no more than `most` letters together that aren't white space. */
+  few(from: i64, to: i64, most: i64): bool {
+    let letters: i64 = 0;
+    for (let line = from; line < to; line++) {
+      for (let at = this.froms[line]; at < this.tos[line]; at++) {
+        const c = utf8ByteAt(this.text, at as usize);
+        letters += isBlank(c as i32) || (c & 0xc0) === 0x80 ? 0 : 1;
+        if (letters > most) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+}
+
+function lowest(bits: u64): i64 {
+  let n: i64 = 0;
+  let left = bits;
+  while ((left & 1) === 0) {
+    left = left >> 1;
+    n += 1;
+  }
+  return n;
+}
+
+/** The UTF-16 units of the bytes from `from` to `to`. */
+function unitsIn(text: string, from: i64, to: i64): i64 {
+  if (utf8Length(text) as i64 === (text.length as i64)) {
+    return to - from;
+  }
+  let n: i64 = 0;
+  for (let at = from; at < to; at++) {
+    const b = utf8ByteAt(text, at as usize);
+    n += (b & 0xc0) === 0x80 ? 0 : b >= 0xf0 ? 2 : 1;
+  }
+  return n;
+}
+
+/** Whether the bytes from `from` to `to` are those of `other` from `otherFrom` to `otherTo`. */
+export function equalBytes(
+  text: string,
+  from: i64,
+  to: i64,
+  other: string,
+  otherFrom: i64,
+  otherTo: i64,
+): bool {
+  const n = to - from;
+  if (n !== otherTo - otherFrom) {
+    return false;
+  }
+  let at: i64 = 0;
+  for (; at + 16 <= n; at += 16) {
+    const here = u8x16.loadString(text, (from + at) as usize);
+    if (!here.eq(u8x16.loadString(other, (otherFrom + at) as usize)).all()) {
+      return false;
+    }
+  }
+  for (; at < n; at++) {
+    if (utf8ByteAt(text, (from + at) as usize) !== utf8ByteAt(other, (otherFrom + at) as usize)) {
+      return false;
+    }
+  }
+  return true;
+}

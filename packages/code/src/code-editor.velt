@@ -1,0 +1,227 @@
+// code: `<CodeEditor>`, an editor for a `CodeDocument`.
+
+import {
+  component,
+  Later,
+  mainModifier,
+  Mods,
+  PointerButton,
+  Style,
+  ref,
+  UiElement,
+  UiEvent,
+  untrack,
+  useLater,
+} from "velvet-core";
+import { Editor } from "./editor";
+import { Extension } from "./extension";
+import { FindWidget } from "./find/widget";
+import { foldAt, inGutter } from "./folding/signs";
+import { Kept, Shown } from "./kept";
+import { LanguagePack, ThemePack } from "./language/pack";
+import { Palette } from "./pick/palette";
+import { CardView } from "./plug/card-view";
+import { OfferList } from "./plug/offer-list";
+import { CodeDocument } from "./text/document";
+import { EditorColors } from "./view/look";
+import { Typeface } from "./view/typeface";
+
+export type CodeEditorProps = {
+  /**
+   * What is edited. Several editors may show one: each has its own carets. Null: it isn't there yet, and an empty page is shown in
+   * which nobody can type; those that it `keeps` stay.
+   */
+  document: CodeDocument | null;
+  /**
+   * Documents whose editors stay while another is shown, those of an app's tabs: each is there at once when it is `document` again,
+   * with its carets, what was folded in it, and as far as it was scrolled. The editor of any other ends.
+   */
+  keeps?: readonly CodeDocument[];
+  readOnly?: bool;
+  /** The letters: make one and keep it, as each asks the system for four fonts. */
+  type?: Typeface;
+  colors?: EditorColors;
+  /** Its language is the one of these that has the id `document.language`; without it all letters are plain. */
+  languages?: readonly LanguagePack[];
+  /** One of another language, for code that a card shows. Without it only those in `languages` have colours there. */
+  languageOf?: (id: string) => LanguagePack | null;
+  /** One of VS Code's; `colors` go over it. */
+  theme?: ThemePack;
+  /** What others add to it. Keep the list: another one is compared with it at each render. */
+  extensions?: readonly Extension[];
+  wordWrap?: bool;
+  /** Beside the text (true). */
+  lineNumbers?: bool;
+  /** What it is, for who can't see it ("Editor"). */
+  label?: string;
+  autoFocus?: bool;
+  /** One of the web addresses in the text is to be opened. Without it none is underlined. */
+  onOpenLink?: (address: string) => void;
+  style?: Style;
+  /** Told of the `Editor`, for commands and carets: of another one with another document, and null when it ends. */
+  onEditor?: (editor: Editor | null) => void;
+};
+
+/**
+ * Its size is never that of its text, which has room for a whole view under its last line: each would make the other larger, at
+ * every layout.
+ */
+const OWN_SIZE: Style = { basis: 0.0, minWidth: 0.0, minHeight: 0.0 };
+
+const NONE: readonly CodeDocument[] = [];
+
+export const CodeEditor = component<CodeEditorProps>(({ props, onMounted, onUnmounted }) => {
+  const later = useLater();
+  const blank = new CodeDocument("");
+  let shown = new Shown(props.document ?? blank, later, props.type);
+  let open = shown.editor;
+  const kept = new Kept();
+  const box = ref<UiElement>();
+  onMounted(() => {
+    open.box = box.current;
+  });
+  onUnmounted(() => {
+    props.onEditor?.(null);
+    shown.end();
+    kept.only([]);
+  });
+  props.onEditor?.(props.document === null ? null : open);
+
+  const down = (e: UiEvent): void => {
+    const middle = e.button === PointerButton.Middle;
+    if ((e.button !== PointerButton.Main && !middle) || e.pointerType === "touch") {
+      return;
+    }
+    const { view } = open;
+    const main = (e.mods & mainModifier()) !== 0;
+    // (What an input method composes is text before anything else is done.)
+    open.typing.finish();
+    const _ = open.cards.close();
+    if (!middle && open.handles.down(e.x, e.y, main)) {
+      e.capture();
+      return;
+    }
+    const fold = middle ? -1 as i64 : foldAt(view, e.x, e.y);
+    if (e.button === PointerButton.Main && main && open.openLinkAt(e.x, e.y)) {
+      return;
+    }
+    e.capture();
+    if (open.toStuck(e.x, e.y)) {
+      return;
+    }
+    if (fold >= 0) {
+      open.folds.toggle([fold]);
+      return;
+    }
+    const [shift, alt] = [(e.mods & Mods.Shift) !== 0, (e.mods & Mods.Alt) !== 0];
+    open.pointing.down(e.x, e.y, {
+      clicks: e.clicks as i64,
+      extend: shift,
+      more: alt && !shift,
+      block: middle || (alt && shift),
+      lines: inGutter(view, e.x, e.y),
+    });
+  };
+
+  const languageOf = (id: string): LanguagePack | null =>
+    props.languages?.find((l) => l.id === id) ?? props.languageOf?.(id) ?? null;
+
+  return () => {
+    const document = props.document ?? blank;
+    if (document !== open.session.document) {
+      const { focused } = open.view;
+      kept.put(shown);
+      shown = kept.take(document) ?? new Shown(document, later, props.type);
+      open = shown.editor;
+      open.box = box.current;
+      if (focused) {
+        // Its box has the focus already, and says so to nobody again.
+        open.focus(true);
+      }
+      props.onEditor?.(document === blank ? null : open);
+    }
+    kept.only([blank, ...props.keeps ?? NONE]);
+    const { session, view, typing, pointing } = open;
+    session.readOnly = document === blank || (props.readOnly ?? false);
+    const { onOpenLink } = props;
+    open.links.open = onOpenLink ?? null;
+    const wordWrap = props.wordWrap ?? false;
+    if (shown.type !== props.type || shown.wraps !== wordWrap) {
+      shown.type = props.type;
+      shown.wraps = wordWrap;
+      view.shape({ type: props.type, wordWrap });
+    }
+    const { language } = open.document;
+    open.language = props.languages?.find((l) => l.id === language) ?? null;
+    if (props.theme !== undefined && props.theme !== shown.theme) {
+      shown.theme = props.theme;
+      open.setTheme(props.theme);
+      shown.colors = undefined;
+    }
+    const own = props.colors;
+    if (own !== undefined && own !== shown.colors) {
+      shown.colors = own;
+      open.paint(own);
+    }
+    const wanted = props.extensions ?? [];
+    shown.extended.follow(open, wanted);
+    // (What one reads at its end is nothing that this render depends on.)
+    untrack(() => kept.trim(wanted));
+    const { background } = view.colors;
+    return (
+      <view style={{ grow: 1.0, ...OWN_SIZE, background, ...props.style, direction: "column" }}>
+        <codeBox
+          ref={box}
+          typing={typing}
+          focusable
+          autoFocus={props.autoFocus ?? false}
+          role="textbox"
+          label={props.label ?? "Editor"}
+          style={{ grow: 1.0, ...OWN_SIZE, direction: "row", scroll: "both", cursor: "text" }}
+          onKey={(e) => {
+            if (open.key(e.key, e.mods)) {
+              e.stop();
+            }
+          }}
+          onFocus={() => open.focus(true)}
+          onBlur={() => open.focus(false)}
+          onPointerDown={(e) => down(e)}
+          onPointerMove={(e) => {
+            view.beside = !pointing.busy && inGutter(view, e.x, e.y);
+            if (!open.handles.move(e.x, e.y, (e.mods & mainModifier()) !== 0)) {
+              pointing.move(e.x, e.y);
+              if (!pointing.busy) {
+                open.cards.hover(e.x, e.y);
+              }
+            }
+          }}
+          onPointerLeave={() => {
+            view.beside = false;
+            open.handles.left();
+            open.cards.left();
+          }}
+          onPointerUp={(e) => {
+            // (Broken off by Escape, or by the system.)
+            if (e.cancelled) {
+              const _ = open.handles.leave();
+            } else if (open.handles.up(e.x, e.y) && !open.openLinkAt(e.x, e.y)) {
+              pointing.down(e.x, e.y, { clicks: 1 });
+            }
+            pointing.up();
+          }}
+        >
+          {(props.lineNumbers ?? true) && <codeGutter key="gutter" view={view} />}
+          <codeText key="text" view={view} />
+        </codeBox>
+        {open.finding.value !== "none" && <FindWidget key="find" editor={open} />}
+        {open.picking.value && <Palette key="palette" editor={open} />}
+        {open.offers.list.value !== null && (
+          <OfferList key="offers" editor={open} languageOf={languageOf} />
+        )}
+        {open.cards.shown.value !== null && (
+          <CardView key={`card ${open.cards.serial}`} editor={open} languageOf={languageOf} />
+        )}
+      </view>
+    );
+  };
+});

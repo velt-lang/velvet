@@ -1,0 +1,473 @@
+// workbench: `Bench`, the app as its plugins see it: what they added, the files that are open and where, the theme, and what the
+// palette and the panels show. It draws nothing: that is `<Workbench>`.
+
+import { computed, Computed, Signal, signal, Theme, UiElement } from "velvet";
+import { Commands, Editor, Extension, LanguagePack, ThemePack } from "velvet-code";
+import { Ahead } from "./ahead";
+import { Asked, Question } from "./asked";
+import { nameOf, OpenFiles } from "./files";
+import { Group } from "./group";
+import { Held } from "./held";
+import { PluginHost } from "./host";
+import { lookOf } from "./look";
+import { BenchCommand, Notice, Panel, Picker, Plugin, StatusItem, Viewer } from "./plugin";
+import { Registry } from "./registry";
+import { Safekeep } from "./safekeep";
+
+/** What a bench without a theme of any plugin looks like. */
+const PLAIN: ThemePack = { id: "plain", name: "Plain", type: "dark", text: "{}" };
+
+export type BenchOptions = {
+  /** The folders and files it is about. */
+  readonly roots: readonly string[];
+  /** By a file's path and its first line; "plaintext" for others. */
+  readonly languageOf: (path: string, first: string) => string | null;
+  /** A folder of the app's own for copies of what isn't saved yet: `restore` finds them. Without it there are none. */
+  readonly keeps?: string | null;
+};
+
+export class Bench {
+  readonly roots: readonly string[];
+  readonly files: OpenFiles;
+  readonly panels: Registry<Panel> = new Registry<Panel>();
+  readonly pickers: Registry<Picker> = new Registry<Picker>();
+  readonly status: Registry<StatusItem> = new Registry<StatusItem>();
+  readonly viewers: Registry<Viewer> = new Registry<Viewer>();
+  readonly notices: Registry<Notice> = new Registry<Notice>();
+  readonly languages: Registry<LanguagePack> = new Registry<LanguagePack>();
+  readonly themes: Registry<ThemePack> = new Registry<ThemePack>();
+  readonly extensions: Registry<Extension> = new Registry<Extension>();
+  readonly groups: Held<Group[]> = new Held<Group[]>([new Group(1)]);
+  /** The group that was used last. */
+  readonly group: Held<Group>;
+  /** The theme's id. */
+  readonly theme: Signal<string> = signal("");
+  readonly themePack: Computed<ThemePack>;
+  readonly look: Computed<Theme>;
+  /** By side, the panel that is open there; "": none. */
+  readonly left: Signal<string> = signal("");
+  readonly right: Signal<string> = signal("");
+  readonly bottom: Signal<string> = signal("");
+  /** What the palette opened with; null: it is closed. */
+  readonly asking: Signal<string | null> = signal<string | null>(null);
+  /** What is asked before something goes on: `asked.ask`. */
+  readonly asked: Asked = new Asked();
+  /** Said once, in the status bar, until something else is. */
+  readonly said: Signal<string> = signal("");
+  /** Counts what changes with typing and moving carets: what shows such a thing reads it. */
+  readonly stirs: Signal<i64> = signal<i64>(0);
+  /** How often a file was asked for. */
+  opens: i64 = 0;
+  /** The element around all of the app, once it is there. */
+  home: UiElement | null = null;
+  readonly #commands: Commands<Bench> = new Commands<Bench>();
+  readonly #ahead: Ahead;
+  readonly #keep: Safekeep | null;
+  #hosts: PluginHost[] = [];
+  #serial: i64 = 1;
+  /** The window is to go, and that is being asked or done. */
+  #leaves: bool = false;
+
+  constructor(options: BenchOptions) {
+    this.roots = options.roots;
+    const { languageOf } = options;
+    const keeps = options.keeps ?? null;
+    const { said } = this;
+    const keep =
+      keeps === null
+        ? null
+        : new Safekeep(keeps, (why) => {
+          said.value = `What isn't saved can't be kept safe: ${why}`;
+        });
+    this.#keep = keep;
+    this.files = new OpenFiles(
+      (path, first) => languageOf(path, first) ?? "plaintext",
+      keep,
+      keeps === null ? "" : `${keeps}.locks`,
+    );
+    const group = new Held<Group>(this.groups.peek()[0]);
+    this.group = group;
+    const { documents } = this.files;
+    documents.unseen = () => group.peek().editor?.after.unseen ?? false;
+    documents.used = () => group.peek().editor?.view.focused ?? false;
+    const { theme, themes, languages, stirs } = this;
+    this.#ahead = new Ahead(
+      (path) => {
+        const id = languageOf(path, "");
+        return languages.all.find((l) => l.id === id) ?? null;
+      },
+      () => stirs.peek(),
+    );
+    const pack = computed((): ThemePack => {
+      const all = themes.all;
+      return all.find((t) => t.id === theme.value) ?? all.at(0) ?? PLAIN;
+    });
+    this.themePack = pack;
+    this.look = computed(() => lookOf(pack.value));
+  }
+
+  /** Switches a plugin on. One that throws is switched off again, and said to have failed. */
+  use(plugin: Plugin): void {
+    if (this.#hosts.some((h) => h.plugin.id === plugin.id)) {
+      return;
+    }
+    const host = new PluginHost(this, plugin);
+    this.#hosts.push(host);
+    try {
+      plugin.setup(host);
+    } catch (e) {
+      this.drop(plugin.id);
+      this.said.value = `${plugin.name} doesn't work: ${e}`;
+    }
+  }
+
+  /** Switches it off, and takes away all it added. */
+  drop(id: string): void {
+    const host = this.#hosts.find((h) => h.plugin.id === id);
+    this.#hosts = this.#hosts.filter((h) => h.plugin.id !== id);
+    host?.end();
+  }
+
+  get plugins(): Plugin[] {
+    return this.#hosts.map((h) => h.plugin);
+  }
+
+  addCommands(all: readonly BenchCommand[]): () => void {
+    return this.#commands.add(all);
+  }
+
+  get commands(): BenchCommand[] {
+    return this.#commands.all;
+  }
+
+  /** The keys of a command as the system's menus write them. */
+  keysOf(id: string): string {
+    return this.#commands.label(id);
+  }
+
+  /** Does a command of the app; false when there is none, or it can't now. */
+  run(id: string): bool {
+    try {
+      return this.#commands.run(id, this);
+    } catch (e) {
+      return this.#failed(`${e}`);
+    }
+  }
+
+  /** A key that no editor used. True: it is used up. */
+  key(key: i32, mods: i32): bool {
+    try {
+      return this.#commands.press(key, mods, this) !== "no";
+    } catch (e) {
+      return this.#failed(`${e}`);
+    }
+  }
+
+  /** A command that throws has done what it could: that is said, and the app goes on. */
+  #failed(why: string): bool {
+    console.error(`A command failed: ${why}`);
+    this.said.value = `That didn't work: ${why}`;
+    return true;
+  }
+
+  /** Of the group that was used last; null: it shows none. */
+  get editor(): Editor | null {
+    return this.group.value.editor;
+  }
+
+  /**
+   * Shows a file, in the group that was used last: its tab is there at once, and its text as soon as it is read. Gives whether it
+   * could be; where not, that is said, and the tab goes again.
+   */
+  async open(path: string): Promise<bool> {
+    this.opens += 1;
+    this.group.value.show(path);
+    this.said.value = "";
+    this.focus();
+    if (this.viewers.all.some((v) => v.fits(path))) {
+      return true;
+    }
+    const wrong = await this.files.open(path);
+    const groups = this.groups.peek().filter((g) => g.tabs.peek().includes(path));
+    if (wrong !== "") {
+      for (const g of groups) {
+        this.#close(g, path);
+      }
+      this.said.value = `${path} can't be opened: ${wrong}`;
+      return false;
+    }
+    if (groups.length === 0 && !(this.files.get(path)?.dirty ?? false)) {
+      // Its tab was closed meanwhile. (With changes it is one whose copy came, and gets its tab again.)
+      this.files.forget(path);
+    } else if (this.files.mixed(path)) {
+      this.said.value = `The lines of ${nameOf(path)} end in two ways: when it is saved, they all end in one`;
+    }
+    return true;
+  }
+
+  /** Somebody sees these files, and may open one: what their languages need is made ready meanwhile. */
+  expect(paths: readonly string[]): void {
+    this.#ahead.expect(paths);
+  }
+
+  /** Shows a file, and selects `length` letters of it, from `line` and `column` on (from 0). */
+  async openAt(path: string, line: i64, column: i64, length: i64 = 0): Promise<bool> {
+    const opened = this.open(path);
+    this.group.value.select(path, { line, column, length });
+    return await opened;
+  }
+
+  /** Opens what wasn't saved when the app was over last, however that came. Its files on the disk stay as they are. */
+  async restore(): Promise<void> {
+    const keep = this.#keep;
+    let [back, older]: i64[] = [0, 0];
+    const all = keep?.take() ?? [];
+    this.files.expect(all.map((l) => l.path));
+    for (const left of all) {
+      const { path } = left;
+      let wrong = "";
+      try {
+        wrong = await this.files.bring(left);
+      } catch (e) {
+        // (The others come all the same.)
+        wrong = `${e}`;
+      }
+      if (wrong !== "") {
+        keep?.leave(path);
+        this.said.value = `${path} has changes that can't be shown now: ${wrong}. They are kept`;
+      } else if (this.files.get(path)?.dirty ?? false) {
+        this.group.value.show(path);
+        back += 1;
+        older += left.older;
+      }
+    }
+    if (back > 0) {
+      const what = back === 1 ? "A file is" : `${back} files are`;
+      const more = older > 0 ? ". There is an older text too: it comes at the next start" : "";
+      this.said.value = `${what} back as you left them, not saved yet${more}`;
+      this.focus();
+      this.stir();
+    }
+  }
+
+  /** Before `end`: resolves when what isn't saved is safe for the next start. Gives why it isn't; "": it is. */
+  async rest(): Promise<string> {
+    for (const { editor } of this.groups.value) {
+      editor?.settle();
+    }
+    return this.#keep === null ? "" : await this.#keep.end();
+  }
+
+  /** Saves the file that is shown. Gives whether that was done; where not, it was said why, or somebody chose so. */
+  async save(): Promise<bool> {
+    const path = this.group.value.shown.value;
+    return this.files.get(path) !== null && await this.#save(path);
+  }
+
+  /** Saves all that have changes, up to one that can't be. */
+  async saveAll(): Promise<bool> {
+    for (const path of this.files.unsaved) {
+      if (!(await this.#save(path))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** What is being changed in it by keys is done: extensions may write something for that, which belongs to the file. */
+  #settle(path: string): void {
+    for (const { editor } of this.groups.value) {
+      if (editor !== null && editor.document.uri === `file://${path}`) {
+        editor.settle();
+      }
+    }
+  }
+
+  async #save(path: string): Promise<bool> {
+    const { files } = this;
+    this.#settle(path);
+    let wrong = await files.save(path);
+    while (files.other(path) !== null) {
+      if (await this.asked.ask(overOther(path)) !== "over") {
+        return false;
+      }
+      files.keepOurs(path);
+      wrong = await files.save(path);
+    }
+    this.said.value = wrong === "" ? "Saved" : `${nameOf(path)} can't be saved: ${wrong}`;
+    this.stir();
+    return wrong === "";
+  }
+
+  /**
+   * Closes a tab: at once, unless its file has changes that no other tab shows. Then it asks first. Gives whether it was closed.
+   */
+  close(group: Group, path: string): Promise<bool> {
+    this.#settle(path);
+    if (this.#isLast(group, path) && (this.files.get(path)?.dirty ?? false)) {
+      return this.#closeAsked(group, path);
+    }
+    this.#close(group, path);
+    return Promise.resolve(true);
+  }
+
+  async #closeAsked(group: Group, path: string): Promise<bool> {
+    // Whoever is asked sees what about.
+    this.group.value = group;
+    group.shown.value = path;
+    const chosen = await this.asked.ask(beforeClosing([path]));
+    if (chosen === "save") {
+      // (Written in meanwhile it has changes again.)
+      return await this.#save(path) && await this.close(group, path);
+    }
+    if (chosen === "lose") {
+      this.#close(group, path);
+    }
+    return chosen === "lose";
+  }
+
+  #isLast(group: Group, path: string): bool {
+    return !this.groups.value.some((g) => g !== group && g.tabs.value.includes(path));
+  }
+
+  #close(group: Group, path: string): void {
+    const last = this.#isLast(group, path);
+    group.close(path);
+    if (last) {
+      this.files.forget(path);
+    }
+    if (group.tabs.value.length === 0 && this.groups.value.length > 1) {
+      this.groups.value = this.groups.value.filter((g) => g !== group);
+      if (this.group.value === group) {
+        this.group.value = this.groups.value[0];
+      }
+    }
+    if (this.group.value.shown.value === "") {
+      this.focus();
+    }
+  }
+
+  /**
+   * The window is to go: true, it may at once. Else it is asked what becomes of the texts that aren't saved, and `go` is called when
+   * they are safe, or nobody wants them.
+   */
+  leave(go: () => void): bool {
+    if (this.files.unsaved.length === 0) {
+      return true;
+    }
+    if (!this.#leaves) {
+      const _ = this.#leave(go);
+    }
+    return false;
+  }
+
+  async #leave(go: () => void): Promise<void> {
+    this.#leaves = true;
+    try {
+      // (Saved a moment ago: there may be nothing to ask.)
+      await this.files.settled();
+      while (this.files.unsaved.length > 0) {
+        const chosen = await this.asked.ask(beforeClosing(this.files.unsaved));
+        if (chosen === "lose") {
+          this.files.giveUp();
+          break;
+        }
+        if (chosen !== "save" || !(await this.saveAll())) {
+          return;
+        }
+      }
+      const wrong = await this.rest();
+      if (wrong === "") {
+        go();
+      } else {
+        this.files.keepAgain();
+        this.said.value = `The window stays, or something would be lost: ${wrong}`;
+      }
+    } finally {
+      this.#leaves = false;
+    }
+  }
+
+  /** Another group beside this one, with the same file. */
+  split(): void {
+    const from = this.group.value;
+    if (from.shown.value === "") {
+      return;
+    }
+    this.#serial += 1;
+    const made = new Group(this.#serial);
+    made.show(from.shown.value);
+    const at = this.groups.value.indexOf(from) + 1;
+    this.groups.value = [...this.groups.value.slice(0, at), made, ...this.groups.value.slice(at)];
+    this.group.value = made;
+  }
+
+  /** Opens a panel, or closes it when it is open. */
+  toggle(id: string): void {
+    const panel = this.panels.all.find((p) => p.id === id);
+    if (panel === undefined) {
+      return;
+    }
+    const at =
+      panel.side === "left" ? this.left : panel.side === "right" ? this.right : this.bottom;
+    at.value = at.value === id ? "" : id;
+  }
+
+  /** Opens the palette with `text` in it: a picker's prefix. */
+  ask(text: string): void {
+    this.asking.value = text;
+  }
+
+  /** The palette goes, and the keyboard is the text's again. */
+  answered(): void {
+    this.asking.value = null;
+    this.focus();
+  }
+
+  /**
+   * Gives the keyboard to the text, which gets it when it is there if the file is still being read. Where there is none, to the app
+   * itself: its keys work with nothing open too.
+   */
+  focus(): void {
+    const group = this.group.peek();
+    const isOpen = group.shown.peek() !== "";
+    group.wantsKeys = isOpen && group.editor === null;
+    const box = isOpen ? group.editor?.box ?? this.home : this.home;
+    box?.focus({ focusVisible: false });
+  }
+
+  stir(): void {
+    this.stirs.value = this.stirs.peek() + 1;
+  }
+
+  /** The app is over: all plugins go, the last one first. */
+  end(): void {
+    this.#ahead.end();
+    for (const host of this.#hosts.toReversed()) {
+      host.end();
+    }
+    this.#hosts = [];
+  }
+}
+
+/** "save" or "lose". */
+function beforeClosing(paths: readonly string[]): Question {
+  const one = paths.length === 1;
+  return {
+    title: one ? `Save changes to ${nameOf(paths[0])}?` : `Save changes to ${paths.length} files?`,
+    detail: one ? "What you changed is lost if you don't save it." : paths.map(nameOf).join("\n"),
+    answers: [
+      { id: "save", label: one ? "Save" : "Save All", kind: "main" },
+      { id: "lose", label: "Don't Save", kind: "loses" },
+    ],
+  };
+}
+
+/** "over". */
+function overOther(path: string): Question {
+  return {
+    title: `${nameOf(path)} is another on the disk now`,
+    detail: "Something else changed it since you opened it. If you save yours, that is lost.",
+    answers: [{ id: "over", label: "Save Mine", kind: "loses" }],
+  };
+}

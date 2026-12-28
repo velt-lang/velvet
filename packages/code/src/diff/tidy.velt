@@ -1,0 +1,227 @@
+// code (internal): joins changes that lie close together, so that whole words show as changed and no letters that are equal by
+// chance stand alone between two changes. The rules and their numbers are VS Code's (heuristicSequenceOptimizations.ts).
+
+import { Letters, Word } from "./letters";
+import { Lines } from "./lines";
+import { joined, sizeOf, Span } from "./spans";
+
+/** Joining two may make the next two worth joining: so often it is looked at anew, at most. */
+const ROUNDS: i64 = 11;
+
+/** Joins the changes of lines that have next to nothing between them: a brace, an empty line. */
+export function withoutShortLines(a: Lines, spans: Span[]): Span[] {
+  return joinedWhere(
+    spans,
+    (last, next) => (sizeOf(last) > 5 || sizeOf(next) > 5) && a.few(last.oldTo, next.oldFrom, 4),
+  );
+}
+
+/** Joins each two for which `close` says so, until there are none. */
+function joinedWhere(spans: Span[], close: (last: Span, next: Span) => bool): Span[] {
+  let all = spans;
+  for (let round: i64 = 0; round < ROUNDS; round++) {
+    const now: Span[] = [];
+    for (const s of all) {
+      const end = (now.length as i64) - 1;
+      if (end >= 0 && close(now[end], s)) {
+        now[end] = joined(now[end], s);
+      } else {
+        now.push(s);
+      }
+    }
+    if (now.length === all.length) {
+      return now;
+    }
+    all = now;
+  }
+  return all;
+}
+
+/** The spans of letters, made to read well. */
+export function tidied(a: Letters, b: Letters, spans: Span[]): Span[] {
+  const apart = withoutShortRests(wholeWords(a, b, spans));
+  return toLineEnds(a, withoutShortTexts(a, b, apart));
+}
+
+/** One or two equal letters between two changes are part of the change. */
+function withoutShortRests(spans: Span[]): Span[] {
+  const all: Span[] = [];
+  for (const s of spans) {
+    const end = (all.length as i64) - 1;
+    if (end >= 0 && s.oldFrom - all[end].oldTo <= 2) {
+      all[end] = joined(all[end], s);
+    } else {
+      all.push(s);
+    }
+  }
+  return all;
+}
+
+// — Words —
+
+/** What is equal between two changes, as `Span`s of the same length on both sides. */
+function between(spans: Span[], length: i64): Span[] {
+  const all: Span[] = [];
+  let old: i64 = 0;
+  let now: i64 = 0;
+  for (const s of spans) {
+    if (s.oldFrom > old) {
+      all.push({ oldFrom: old, oldTo: s.oldFrom, newFrom: now, newTo: s.newFrom });
+    }
+    old = s.oldTo;
+    now = s.newTo;
+  }
+  if (length > old) {
+    all.push({ oldFrom: old, oldTo: length, newFrom: now, newTo: now + length - old });
+  }
+  return all;
+}
+
+/** How much of `word` is from `from` to `to`. */
+function shared(word: Word, from: i64, to: i64): i64 {
+  const start = word.from > from ? word.from : from;
+  const end = word.to < to ? word.to : to;
+  return end > start ? end - start : 0;
+}
+
+/** Looks at the words that changes begin or end in, and finds those of which too little is left to show it. */
+class Words {
+  readonly #a: Letters;
+  readonly #b: Letters;
+  readonly #equal: Span[];
+  /** The first of `#equal` that wasn't looked at. */
+  #next: i64 = 0;
+  /** Up to where words were looked at. */
+  #old: i64 = 0;
+  #now: i64 = 0;
+  readonly changed: Span[] = [];
+
+  constructor(a: Letters, b: Letters, spans: Span[]) {
+    this.#a = a;
+    this.#b = b;
+    this.#equal = between(spans, a.length);
+    while (this.#next < this.#equal.length) {
+      const e = this.#equal[this.#next];
+      this.#next += 1;
+      this.#look(e.oldFrom, e.newFrom, e);
+      this.#look(e.oldTo - 1, e.newTo - 1, e);
+    }
+  }
+
+  /** Looks at the words that the equal letters `old` and `now` are in, which are in `equal`. */
+  #look(old: i64, now: i64, equal: Span): void {
+    if (old < this.#old || now < this.#now) {
+      return;
+    }
+    const w = this.#a.wordAt(old);
+    const v = this.#b.wordAt(now);
+    if (w.from === w.to || v.from === v.to) {
+      return;
+    }
+    let all: Span = { oldFrom: w.from, oldTo: w.to, newFrom: v.from, newTo: v.to };
+    let left = shared(w, equal.oldFrom, equal.oldTo) + shared(v, equal.newFrom, equal.newTo);
+    // A word may go on past a change, and on the other side past another: all those are looked at as one.
+    while (this.#next < this.#equal.length) {
+      const e = this.#equal[this.#next];
+      if (e.oldFrom >= all.oldTo && e.newFrom >= all.newTo) {
+        break;
+      }
+      const x = this.#a.wordAt(e.oldFrom);
+      const y = this.#b.wordAt(e.newFrom);
+      left += shared(x, e.oldFrom, e.oldTo) + shared(y, e.newFrom, e.newTo);
+      all = joined(all, { oldFrom: x.from, oldTo: x.to, newFrom: y.from, newTo: y.to });
+      if (all.oldTo < e.oldTo) {
+        break;
+      }
+      this.#next += 1;
+    }
+    if (left * 3 < sizeOf(all) * 2) {
+      this.changed.push(all);
+    }
+    this.#old = all.oldTo;
+    this.#now = all.newTo;
+  }
+}
+
+/** With the whole words as changed of which less than two thirds are left. */
+function wholeWords(a: Letters, b: Letters, spans: Span[]): Span[] {
+  const words = new Words(a, b, spans).changed;
+  if (words.length === 0) {
+    return spans;
+  }
+  const all: Span[] = [];
+  let i: i64 = 0;
+  let j: i64 = 0;
+  while (i < spans.length || j < words.length) {
+    const first = j === words.length || (i < spans.length && spans[i].oldFrom < words[j].oldFrom);
+    const next = first ? spans[i] : words[j];
+    i += first ? 1 : 0;
+    j += first ? 0 : 1;
+    const end = (all.length as i64) - 1;
+    if (end >= 0 && all[end].oldTo >= next.oldFrom) {
+      all[end] = joined(all[end], next);
+    } else {
+      all.push(next);
+    }
+  }
+  return all;
+}
+
+// — Long changes —
+
+const LINE = 40.0;
+const MOST = 130.0;
+
+/** How large a change is to the eye, on one side: a line counts as much as 40 letters, and past some all are the same. */
+function weight(of: Letters, from: i64, to: i64): f64 {
+  const size = ((of.lineAt(to) - of.lineAt(from)) as f64) * LINE + ((to - from) as f64);
+  return Math.pow(size < MOST ? size : MOST, 1.5);
+}
+
+/** Joins two large changes with but a few equal letters between them. */
+function withoutShortTexts(a: Letters, b: Letters, spans: Span[]): Span[] {
+  const enough = Math.pow(Math.pow(MOST, 1.5), 1.5) * 1.3;
+  const size = (s: Span) => Math.pow(
+    weight(a, s.oldFrom, s.oldTo) + weight(b, s.newFrom, s.newTo),
+    1.5,
+  );
+  return joinedWhere(spans, (last, next) => {
+    const [from, to] = [last.oldTo, next.oldFrom];
+    if (to - from > 500 || a.lineAt(to) - a.lineAt(from) > 5) {
+      return false;
+    }
+    const text = a.trimmed(from, to);
+    if (text.to - text.from > 20 || a.lineAt(text.from) !== a.lineAt(text.to)) {
+      return false;
+    }
+    return size(last) + size(next) > enough;
+  });
+}
+
+/** A long change that leaves up to three letters at the start or the end of a line has these too. */
+function toLineEnds(a: Letters, spans: Span[]): Span[] {
+  const all: Span[] = [];
+  for (let i: i64 = 0; i < spans.length; i++) {
+    const s = spans[i];
+    const [start, end]: i64[] =
+      sizeOf(s) > 100 ? [a.lineStart(s.oldFrom), a.lineEnd(s.oldTo)] : [s.oldFrom, s.oldTo];
+    // Never into the changes beside it: also not where the one before has just been made longer.
+    const before: i64 = all.length > 0 ? all[all.length - 1].oldTo : 0;
+    const after: i64 = i + 1 < spans.length ? spans[i + 1].oldFrom : a.length;
+    const [head, tail] = [a.trimmed(start, s.oldFrom), a.trimmed(s.oldTo, end)];
+    const from = head.to - head.from > 3 ? s.oldFrom : start > before ? start : before;
+    const to = tail.to - tail.from > 3 ? s.oldTo : end < after ? end : after;
+    const longer: Span = {
+      oldFrom: from,
+      oldTo: to,
+      newFrom: s.newFrom - (s.oldFrom - from),
+      newTo: s.newTo + (to - s.oldTo),
+    };
+    if (i > 0 && longer.oldFrom === before && longer.newFrom === all[all.length - 1].newTo) {
+      all[all.length - 1] = joined(all[all.length - 1], longer);
+    } else {
+      all.push(longer);
+    }
+  }
+  return all;
+}

@@ -1,0 +1,250 @@
+// code (internal): `Letters`, the characters of some lines as one sequence, and where each is in its text.
+//
+// Characters, not UTF-16 units: a change never begins between the halves of a pair. What makes a word and which places are good
+// ones for a change to begin is VS Code's (linesSliceCharSequence.ts), but that letters with accents, Greek and Cyrillic ones
+// are letters too.
+
+import { utf8ByteAt } from "velt/encoding";
+import { Position, Range } from "../text/change";
+import { DiffPart } from "./hunks";
+import { isBlank, Lines } from "./lines";
+import { Sequence, Span } from "./spans";
+
+const NEWLINE: i32 = 10;
+
+/** What a character is, for `worth`. */
+const LOWER: i64 = 0;
+const UPPER: i64 = 1;
+const DIGIT: i64 = 2;
+/** Before the first and after the last. */
+const EDGE: i64 = 3;
+const OTHER: i64 = 4;
+/** "," and ";": what lists are made of. */
+const COMMA: i64 = 5;
+const SPACE: i64 = 6;
+const BREAK: i64 = 7;
+
+/** What each of them adds to a place beside it. */
+const WORTH: readonly i64[] = [0, 0, 0, 10, 2, 30, 3, 10];
+
+function kindOf(c: i32): i64 {
+  if (c >= 97 && c <= 122) {
+    return LOWER;
+  }
+  if (c === 32 || c === 9) {
+    return SPACE;
+  }
+  if (c >= 65 && c <= 90) {
+    return UPPER;
+  }
+  if (c >= 48 && c <= 57) {
+    return DIGIT;
+  }
+  if (c === NEWLINE) {
+    return BREAK;
+  }
+  if (c === 44 || c === 59) {
+    return COMMA;
+  }
+  return isLetter(c) ? LOWER : OTHER;
+}
+
+/** Latin letters with accents, Greek and Cyrillic ones. Scripts without spaces between words have no words here. */
+function isLetter(c: i32): bool {
+  return (c >= 0xc0 && c <= 0x24f && c !== 0xd7 && c !== 0xf7) || (c >= 0x386 && c <= 0x52f);
+}
+
+function inWord(c: i32): bool {
+  return kindOf(c) <= DIGIT;
+}
+
+/** Which lines, and how much of the first and the last one. */
+export struct Extent {
+  readonly first: i64;
+  /** Of the first line only its end: a change after it that begins with its newline. */
+  readonly fromEnd: bool;
+  readonly last: i64;
+  /** Of the last line only its start: a change before it that ends with a newline. */
+  readonly toStart: bool;
+}
+
+/** A word's place; nothing is in it where there is none. */
+export struct Word {
+  readonly from: i64;
+  readonly to: i64;
+}
+
+export class Letters implements Sequence {
+  readonly elements: i32[] = [];
+  readonly #extent: Extent;
+  /** Of each line: which is its first element, and how many units stand before that one. */
+  readonly #firsts: i32[] = [];
+  readonly #before: i32[] = [];
+  /** Some characters are two UTF-16 units. */
+  #wide: bool = false;
+  /** The word that was asked for last: a very long one is looked through once, not for each change in it. */
+  #word: Word = { from: 0, to: 0 };
+
+  constructor(lines: Lines, extent: Extent, ignoreSpace: bool) {
+    this.#extent = extent;
+    for (let line = extent.first; line <= extent.last; line++) {
+      this.#firsts.push(this.elements.length as i32);
+      const tail = line === extent.first && extent.fromEnd;
+      if (tail) {
+        this.#before.push(lines.unitsOf(line) as i32);
+      } else {
+        // (White space around a line is ASCII: a byte is a unit.)
+        this.#before.push(ignoreSpace ? (lines.froms[line] - lines.starts[line]) as i32 : 0);
+      }
+      if (!tail && !(line === extent.last && extent.toStart)) {
+        const from = ignoreSpace ? lines.froms[line] : lines.starts[line];
+        this.#read(lines.text, from, ignoreSpace ? lines.tos[line] : lines.endOf(line));
+      }
+      if (line < extent.last) {
+        this.elements.push(NEWLINE);
+      }
+    }
+  }
+
+  /** The characters of the bytes from `from` to `to`. */
+  #read(text: string, from: i64, to: i64): void {
+    let at = from;
+    while (at < to) {
+      const b = utf8ByteAt(text, at as usize) as i32;
+      if (b < 0x80) {
+        this.elements.push(b);
+        at += 1;
+        continue;
+      }
+      const size: i64 = b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
+      let c = b < 0xe0 ? b & 0x1f : b < 0xf0 ? b & 0x0f : b & 0x07;
+      for (let i: i64 = 1; i < size; i++) {
+        c = (c << 6) | ((utf8ByteAt(text, (at + i) as usize) as i32) & 0x3f);
+      }
+      this.#wide = this.#wide || size === 4;
+      this.elements.push(c);
+      at += size;
+    }
+  }
+
+  get length(): i64 {
+    return this.elements.length as i64;
+  }
+
+  same(at: i64, other: i64): bool {
+    return this.elements[at] === this.elements[other];
+  }
+
+  worth(at: i64): i64 {
+    const before = at > 0 ? kindOf(this.elements[at - 1]) : EDGE;
+    const after = at < this.length ? kindOf(this.elements[at]) : EDGE;
+    if (before === BREAK) {
+      // The best place of all is the start of a line.
+      return 150;
+    }
+    const hump = before === LOWER && after === UPPER ? 1 : 0;
+    return (before !== after ? 10 + hump : 0) + WORTH[before] + WORTH[after];
+  }
+
+  /** The word that element `at` is in. */
+  wordAt(at: i64): Word {
+    if (at < 0 || at >= this.length || !inWord(this.elements[at])) {
+      return { from: at, to: at };
+    }
+    if (at >= this.#word.from && at < this.#word.to) {
+      return this.#word;
+    }
+    let from = at;
+    while (from > 0 && inWord(this.elements[from - 1])) {
+      from -= 1;
+    }
+    let to = at + 1;
+    while (to < this.length && inWord(this.elements[to])) {
+      to += 1;
+    }
+    this.#word = { from, to };
+    return this.#word;
+  }
+
+  /** Which of its lines element `at` is in, from 0. A newline is in the line that it ends. */
+  lineAt(at: i64): i64 {
+    let low: i64 = 0;
+    let high = (this.#firsts.length as i64) - 1;
+    while (low < high) {
+      const middle = (low + high + 1) / 2;
+      if (this.#firsts[middle] as i64 <= at) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
+  /** The first element of the line that `at` is in. */
+  lineStart(at: i64): i64 {
+    return this.#firsts[this.lineAt(at)] as i64;
+  }
+
+  /** `at` when a line begins there, or the start of the next line; the end when there is none. */
+  lineEnd(at: i64): i64 {
+    const line = this.lineAt(at);
+    if (this.#firsts[line] as i64 === at) {
+      return at;
+    }
+    return line + 1 < this.#firsts.length ? this.#firsts[line + 1] as i64 : this.length;
+  }
+
+  /** The elements from `from` to `to` without the white space around them, newlines too. */
+  trimmed(from: i64, to: i64): Word {
+    let [start, end]: i64[] = [from, to];
+    while (start < end && isBlank(this.elements[start])) {
+      start += 1;
+    }
+    while (end > start && isBlank(this.elements[end - 1])) {
+      end -= 1;
+    }
+    return { from: start, to: end };
+  }
+
+  /** Where element `at` is in the text; with `left`, one that begins a line is before the white space that was left out. */
+  #place(at: i64, left: bool): Position {
+    const line = this.lineAt(at);
+    const first = this.#firsts[line] as i64;
+    let units = at - first;
+    if (this.#wide) {
+      for (let i = first; i < at; i++) {
+        units += this.elements[i] >= 0x10000 ? 1 : 0;
+      }
+    }
+    const skipped = this.#before[line] as i64;
+    // (What stands before the end of a line, where the text begins, was never left out.)
+    const isTail = line === 0 && this.#extent.fromEnd;
+    const column = units + (left && at === first && !isTail ? 0 : skipped);
+    return { line: this.#extent.first + line, column };
+  }
+
+  /** Whether element `at` is the first of a line. */
+  begins(at: i64): bool {
+    return this.lineStart(at) === at;
+  }
+
+  rangeOf(from: i64, to: i64, whole: bool): Range {
+    const start = this.#place(from, false);
+    const end = this.#place(to, whole);
+    const back = end.line < start.line || (end.line === start.line && end.column < start.column);
+    return { start: back ? end : start, end };
+  }
+}
+
+/**
+ * Where a change is in both texts. When it ends where a line begins, on both sides, it ends before that line's white space, so
+ * it is of whole lines. Otherwise that white space goes with the change, which VS Code leaves standing in the middle of a line.
+ */
+export function partOf(a: Letters, b: Letters, s: Span): DiffPart {
+  const whole = a.begins(s.oldTo) && b.begins(s.newTo);
+  return {
+    original: a.rangeOf(s.oldFrom, s.oldTo, whole),
+    modified: b.rangeOf(s.newFrom, s.newTo, whole),
+  };
+}

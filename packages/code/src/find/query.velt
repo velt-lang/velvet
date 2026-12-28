@@ -1,0 +1,159 @@
+// code: `Query`, what one looks for in a document, and what is put in its place: a text or a regular expression, as VS Code's find
+// has them.
+
+import { SEPARATORS } from "../edit/words";
+import { CodeDocument } from "../text/document";
+
+export type QueryOptions = {
+  /** Capitals count (false). */
+  readonly matchCase?: bool;
+  /** Only whole words (false). */
+  readonly wholeWord?: bool;
+  readonly regex?: bool;
+};
+
+/** Where it was found: beginnings and ends, in their order. */
+export type Found = {
+  readonly from: i64[];
+  readonly to: i64[];
+  /** There are more: only the first `most` are here. */
+  readonly more: bool;
+};
+
+/** So many are found at most: VS Code's limit. */
+export const MOST: i64 = 19999;
+/** Lines are looked through so many letters at a time. */
+const PIECE: i64 = 1 << 16;
+
+const SPECIAL = "\\^$.*+?()[]{}|/";
+
+function escaped(text: string): string {
+  const all: string[] = [];
+  for (const c of text) {
+    all.push(SPECIAL.includes(c) ? `\\${c}` : c);
+  }
+  return all.join("");
+}
+
+export class Query {
+  readonly text: string;
+  readonly options: QueryOptions;
+  /** What is wrong with the expression; "": nothing. */
+  readonly error: string;
+  readonly #regex: RegExp | null;
+  /** Found by comparing letters alone. */
+  readonly #plain: bool;
+  /** What is found may have a newline in it. */
+  readonly #lines: bool;
+
+  constructor(text: string, options: QueryOptions = {}) {
+    this.text = text;
+    this.options = options;
+    const regex = options.regex ?? false;
+    this.#plain = !regex && (options.matchCase ?? false);
+    this.#lines =
+      regex
+        ? text.includes("\\n") || text.includes("\\s") || text.includes("[^")
+        : text.includes("\n");
+    let [made, error]: [RegExp | null, string] = [null, ""];
+    if (!this.#plain && text !== "") {
+      try {
+        made = new RegExp(
+          regex ? text : escaped(text),
+          options.matchCase ?? false ? "gmu" : "gmiu",
+        );
+      } catch (e) {
+        error = e.message;
+      }
+    }
+    this.#regex = made;
+    this.error = error;
+  }
+
+  /** All of it from `from` to `to`. */
+  all(document: CodeDocument, from: i64 = 0, to: i64 = document.length, most: i64 = MOST): Found {
+    const found: Found = { from: [], to: [], more: false };
+    if (this.text === "" || this.error !== "") {
+      return found;
+    }
+    // Whole lines at a time; one with newlines in it needs all that is left.
+    let at = from;
+    while (at <= to) {
+      const line = document.lineAt(at + PIECE < to ? at + PIECE : to);
+      const end = this.#lines || line + 1 >= document.lineCount ? to : document.startOf(line + 1);
+      const stop = end < to ? end : to;
+      if (!this.#in(document, document.slice(at, stop), at, most, found)) {
+        return { from: found.from, to: found.to, more: true };
+      }
+      if (stop >= to) {
+        break;
+      }
+      at = stop;
+    }
+    return found;
+  }
+
+  /** False once there are `most`. */
+  #in(document: CodeDocument, piece: string, at: i64, most: i64, found: Found): bool {
+    const add = (start: i64, n: i64): bool => {
+      const [from, to] = [at + start, at + start + n];
+      if ((this.options.wholeWord ?? false) && !whole(document, from, to)) {
+        return true;
+      }
+      if (found.from.length >= most) {
+        return false;
+      }
+      found.from.push(from);
+      found.to.push(to);
+      return true;
+    };
+    if (this.#plain) {
+      const n = this.text.length as i64;
+      let i = piece.indexOf(this.text) as i64;
+      while (i >= 0) {
+        if (!add(i, n)) {
+          return false;
+        }
+        i = piece.indexOf(this.text, i + n) as i64;
+      }
+      return true;
+    }
+    const r = this.#regex;
+    if (r === null) {
+      return true;
+    }
+    for (const m of piece.matchAll(r)) {
+      const n = m[0].length as i64;
+      // (Nothing at all, as "a*" finds, is no find.)
+      if (n > 0 && !add(m.index as i64, n)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** What `by` becomes where `found` was: "$1", "$&" and "\n" mean something with a regular expression only. */
+  replacement(found: string, by: string): string {
+    const r = this.#regex;
+    if (!(this.options.regex ?? false) || r === null) {
+      return by;
+    }
+    const text = by.replaceAll("\\n", "\n").replaceAll("\\t", "\t");
+    return found.replace(r, text);
+  }
+}
+
+function isSeparator(letter: string): bool {
+  return letter === "" ||
+    letter === " " ||
+    letter === "\n" ||
+    letter === "\t" ||
+    SEPARATORS.includes(letter);
+}
+
+/** It begins and ends where words do. */
+function whole(document: CodeDocument, from: i64, to: i64): bool {
+  const letter = (at: i64): string => at < 0 ? "" : document.slice(at, at + 1);
+  return (isSeparator(letter(from - 1)) || isSeparator(letter(from))) &&
+    (isSeparator(letter(to)) || isSeparator(letter(to - 1)));
+}

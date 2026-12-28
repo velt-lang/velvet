@@ -1,0 +1,135 @@
+// workbench (internal): finds files by some letters of their paths, on another thread: a folder with a hundred thousand files holds up
+// no picture and no key.
+
+import { readDirSync, statSync } from "velt/fs";
+import { Channel } from "velt/sync";
+import { fuzzy } from "velvet-code/pick/fuzzy";
+
+/** What a build or a tool made, and what is only for a tool. */
+export const SKIPPED: readonly string[] = [
+  "target",
+  "node_modules",
+  "third_party",
+  "dist",
+  "build",
+];
+/** No more files are known, and no more are told of. */
+const MOST = 200000;
+const BEST = 100;
+
+export type Ask = { readonly serial: i64; readonly text: string };
+
+/** Paths from the first root on, and which of their letters were found. */
+export type Found = {
+  readonly serial: i64;
+  readonly paths: string[];
+  readonly names: string[];
+  readonly folders: string[];
+  readonly hits: i64[][];
+};
+
+export struct Known {
+  readonly path: string;
+  readonly name: string;
+  readonly folder: string;
+}
+
+struct Fit {
+  readonly index: i64;
+  readonly score: f64;
+  readonly hits: readonly i64[];
+}
+
+export function seen(name: string): bool {
+  return !name.startsWith(".") && !SKIPPED.includes(name);
+}
+
+/** All files in `roots`, and those roots that are files. */
+export function walk(roots: readonly string[]): Known[] {
+  const known: Known[] = [];
+  const into = (path: string, folder: string): void => {
+    for (const name of readDirSync(path).sort()) {
+      if (known.length >= MOST || !seen(name)) {
+        continue;
+      }
+      const inside = `${path}/${name}`;
+      try {
+        if (statSync(inside).isDirectory()) {
+          into(inside, folder === "" ? name : `${folder}/${name}`);
+        } else {
+          known.push({ path: inside, name, folder });
+        }
+      } catch {
+        // It went meanwhile, or mustn't be read.
+      }
+    }
+  };
+  for (const root of roots) {
+    try {
+      if (statSync(root).isDirectory()) {
+        into(root, "");
+      } else {
+        known.push({ path: root, name: root.split("/").at(-1) ?? root, folder: "" });
+      }
+    } catch {
+      // As above.
+    }
+  }
+  return known;
+}
+
+function find(known: readonly Known[], { serial, text }: Ask): Found {
+  const fits: Fit[] = [];
+  for (let i: i64 = 0; i < known.length; i++) {
+    if (text === "") {
+      if (i >= BEST) {
+        break;
+      }
+      fits.push({ index: i, score: 0.0, hits: [] });
+      continue;
+    }
+    const { name, folder } = known[i];
+    const inName = fuzzy(text, name);
+    // (Letters of the folder count too, but less: "src/ed" is a path.)
+    const m = inName ?? fuzzy(text, `${folder}/${name}`);
+    if (m !== null) {
+      const own = inName !== null;
+      const score = m.score + (own ? 20.0 : 0.0) - (name.length as f64) * 0.05;
+      fits.push({ index: i, score, hits: own ? m.at : [] });
+    }
+  }
+  fits.sort((a, b) => a.score !== b.score ? b.score - a.score : (a.index - b.index) as f64);
+  const best = fits.slice(0, BEST);
+  return {
+    serial,
+    paths: best.map((f) => known[f.index].path),
+    names: best.map((f) => known[f.index].name),
+    folders: best.map((f) => known[f.index].folder),
+    hits: best.map((f) => [...f.hits]),
+  };
+}
+
+/** Goes on until `asks` is closed. Of questions that came meanwhile it answers the last one. */
+export async function finder(
+  roots: string[],
+  asks: Channel<Ask>,
+  tells: Channel<Found>,
+  runs: shared<Atomic<i64>>,
+): Promise<void> {
+  try {
+    const known = walk(roots);
+    runs.add(-1);
+    for (;;) {
+      let ask = await asks.receive();
+      for (let more = asks.tryReceive(); more !== null; more = asks.tryReceive()) {
+        ask = more;
+      }
+      if (ask === null) {
+        break;
+      }
+      tells.trySend(find(known, ask));
+    }
+  } finally {
+    tells.close();
+  }
+}

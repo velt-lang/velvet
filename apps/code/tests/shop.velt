@@ -1,0 +1,141 @@
+// code-app: `Shop`, the app in a folder of Velt, with language servers that are in the test itself, for tests.
+
+import { realpathSync } from "velt/fs";
+import { pathToUri } from "velvet-lsp";
+import { Plugin } from "velvet-workbench";
+import { Scripted } from "../../../packages/lsp/tests/scripted";
+import { serversIn } from "../src/servers/plugin";
+import { textWith } from "../src/servers/trust";
+import { Folder } from "./folder";
+
+const ABILITIES =
+  `{"textDocumentSync":{"openClose":true,"change":1,"save":true},"hoverProvider":true,` +
+  `"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]}}`;
+export const A = "export const a = 1;\n";
+export const B = "export const b = 2;\n";
+
+/** `path` as JSON has it between its quotes, and what a reader hears: a path of Windows has each of its signs twice there. */
+export function inQuotes(path: string): string {
+  return JSON.stringify(path).slice(1, -1);
+}
+
+/** The app in a folder with a package, the servers that it started and the answers that it kept. */
+export class Shop {
+  readonly app: Folder;
+  readonly servers: Scripted[] = [];
+  readonly projects: string[] = [];
+  /** The answers, and the file after them. */
+  readonly kept: string[] = [];
+  file: string = "";
+  /** The folder as it really is. */
+  readonly real: string;
+  #heard: i64 = -1;
+  /** Why no server can be started; "": one can. */
+  refusal: string = "";
+
+  /** `trusted`: the text that was kept before, `home` the user's, both with "@" for the folder. */
+  constructor(name: string, trusted: string = "", home: string = "/nobody") {
+    const plugin = serversIn((bench) => {
+      const real = realpathSync(bench.roots[0]);
+      return {
+        home: home.replaceAll("@", real),
+        trusted: trusted.replaceAll("@", inQuotes(real)),
+        keeps: (folder, isYes) => {
+          this.kept.push(`${isYes ? "yes" : "no"} ${folder}`);
+          this.file = textWith(this.file, folder, isYes);
+        },
+        options: (project) => {
+          if (this.refusal !== "") {
+            return this.refusal;
+          }
+          this.projects.push(project);
+          return {
+            restarts: 1,
+            restartPause: 1,
+            changeDelay: 1,
+            connect: () => {
+              const server = new Scripted(ABILITIES);
+              this.servers.push(server);
+              return server;
+            },
+          };
+        },
+      };
+    });
+    const files = { "package.velt": "// It\n", "a.velt": A, "My Part/b.velt": B };
+    // (It hears of each change after the servers did.)
+    const witness: Plugin = {
+      id: "test.witness",
+      name: "Witness",
+      about: "Hears what the servers have heard",
+      setup: (host) => {
+        host.documents(
+          (_) => ({
+            changed: (_d, { version }) => {
+              this.#heard = version;
+            },
+          }),
+        );
+      },
+    };
+    this.app = new Folder(`servers-${name}`, files, [plugin, witness]);
+    this.real = realpathSync(this.app.path);
+  }
+
+  /** The servers' plugin has heard of all that was done to a.velt. */
+  async heard(): Promise<void> {
+    const { document } = this.app.bench.editor!;
+    await this.app.until(() => this.#heard === document.version);
+  }
+
+  get server(): Scripted {
+    return this.servers[this.servers.length - 1];
+  }
+
+  /** With a file open, a letter typed in it, and the yes. */
+  static async trusted(name: string): Promise<Shop> {
+    const shop = new Shop(name, `{"trusted":["@"]}`);
+    await shop.app.open("a.velt");
+    shop.app.type("x");
+    await shop.app.until(() => shop.servers.length === 1);
+    const _ = await shop.server.last("textDocument/didOpen");
+    return shop;
+  }
+
+  uri(name: string): string {
+    return pathToUri(`${this.real}/${name}`);
+  }
+
+  /** The server says that this is wrong in the first letters of a file. */
+  publish(name: string, message: string, version: string = ""): void {
+    const range = `{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}`;
+    const all =
+      message === "" ? "" : `{"range":${range},"severity":1,"message":${JSON.stringify(message)}}`;
+    this.server.notify(
+      "textDocument/publishDiagnostics",
+      `{"uri":${JSON.stringify(this.uri(name))},${version}"diagnostics":[${all}]}`,
+    );
+  }
+
+  /** The names of the files that it was told of. */
+  get told(): string {
+    return this.server
+      .of("textDocument/didOpen")
+      .map((g) => g.params?.get("textDocument")?.get("uri")?.asString() ?? "")
+      .map((uri) => uri.split("/").at(-1) ?? "")
+      .join(" ");
+  }
+}
+
+/** The last text that a server got of a file, by an opening or a change. */
+export function textOf(server: Scripted): string {
+  const changed = server.of("textDocument/didChange").at(-1);
+  return changed?.params?.get("contentChanges")?.at(0)?.get("text")?.asString() ??
+    server
+      .of("textDocument/didOpen")
+      .at(-1)
+      ?.params?.get("textDocument")
+      ?.get("text")
+      ?.asString() ??
+    "";
+}

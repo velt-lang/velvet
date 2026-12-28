@@ -1,0 +1,151 @@
+// code (internal): `ShapedLine`, a line that the system's text layout has laid out: any script and direction, letters that join,
+// fonts whose letters differ in width.
+
+import { layoutSpans, Span, TextLayout } from "velvet-text";
+import { Insert, LineLayout, LinePlace, Stretch, Wrap } from "./line";
+import { Typeface } from "./typeface";
+
+/** Letters of one look: from `start` on in the line. `look` is a number of the editor's `looks`. */
+export struct Run {
+  readonly start: i64;
+  readonly look: i32;
+  /** `BOLD | ITALIC`. */
+  readonly style: i32;
+}
+
+/** No more letters of a line are laid out: the system would take seconds for a line of a million. */
+const MOST: i64 = 20000;
+
+export class ShapedLine implements LineLayout {
+  readonly text: string;
+  readonly inserts: readonly Insert[];
+  readonly layout: TextLayout;
+  /** The look of each of the layout's spans. */
+  readonly looks: i32[] = [];
+  readonly rows: i64;
+  readonly width: f64;
+  readonly #lineHeight: f64;
+
+  /** `runs`: in their order, the first from 0 on. */
+  constructor(
+    text: string,
+    type: Typeface,
+    tab: i64,
+    wrap: Wrap,
+    inserts: readonly Insert[],
+    runs: readonly Run[],
+  ) {
+    this.text = text;
+    this.inserts = inserts;
+    this.#lineHeight = type.lineHeight;
+    const end = (text.length as i64) < MOST ? text.length as i64 : MOST;
+    const spans: Span[] = [];
+    const add = (part: string, look: i32, style: i32): void => {
+      if (part !== "") {
+        spans.push({ text: part, font: type.font(style), lineHeight: type.lineHeight });
+        this.looks.push(look);
+      }
+    };
+    let next: i64 = 0;
+    for (let i: i64 = 0; i < runs.length; i++) {
+      const { start, look, style } = runs[i];
+      const stop = i + 1 < runs.length && runs[i + 1].start < end ? runs[i + 1].start : end;
+      let from = start;
+      while (next < inserts.length && inserts[next].column < stop) {
+        const { column, text: more, look: its } = inserts[next];
+        add(text.slice(from, column), look, style);
+        add(more, its, 0);
+        from = column > from ? column : from;
+        next += 1;
+      }
+      add(text.slice(from, stop), look, style);
+    }
+    for (; next < inserts.length; next++) {
+      add(inserts[next].text, inserts[next].look, 0);
+    }
+    if (spans.length === 0) {
+      spans.push({ text: "", font: type.font(0), lineHeight: type.lineHeight });
+      this.looks.push(0);
+    }
+    this.layout = layoutSpans(spans, {
+      width: wrap.width,
+      wrap: wrap.width !== Infinity,
+      align: "left",
+      // (Code goes from left to right, also a line that begins with a word that doesn't.)
+      direction: "ltr",
+      tabWidth: (tab as f64) * type.advance,
+      hyphens: "none",
+    });
+    this.rows = this.layout.rows.length as i64;
+    this.width = this.layout.width;
+  }
+
+  /** Where `column` is in what is laid out: before what is put in there, or `after` it. */
+  #shown(column: i64, after: bool = false): i32 {
+    let at = column;
+    for (const i of this.inserts) {
+      if (i.column < column || (after && i.column === column)) {
+        at += i.text.length as i64;
+      }
+    }
+    return at as i32;
+  }
+
+  /** And back; the place of an insert for what is inside it. */
+  #column(shown: i64): i64 {
+    let by: i64 = 0;
+    for (const i of this.inserts) {
+      const start = i.column + by;
+      if (shown <= start) {
+        break;
+      }
+      const n = i.text.length as i64;
+      if (shown < start + n) {
+        return i.column;
+      }
+      by += n;
+    }
+    const at = shown - by;
+    return at > (this.text.length as i64) ? this.text.length as i64 : at;
+  }
+
+  start(row: i64): i64 {
+    return this.#column(this.layout.rows[row].start as i64);
+  }
+
+  end(row: i64): i64 {
+    return this.#column(this.layout.rows[row].end as i64);
+  }
+
+  placeOf(column: i64, upstream: bool): LinePlace {
+    const c = this.layout.caret(this.#shown(column), upstream);
+    return { row: c.line as i64, x: c.x };
+  }
+
+  insertPlace(i: i64, inside: i64): LinePlace {
+    let at = this.#shown(this.inserts[i].column) as i64 + inside;
+    for (let k: i64 = 0; k < i; k++) {
+      at +=
+        this.inserts[k].column === this.inserts[i].column ? this.inserts[k].text.length as i64 : 0;
+    }
+    const c = this.layout.caret(at as i32);
+    return { row: c.line as i64, x: c.x };
+  }
+
+  columnAt(row: i64, x: f64): i64 {
+    const r = this.layout.rows[row];
+    return this.#column(this.layout.indexAt(x, r.top + r.height / 2.0).index as i64);
+  }
+
+  stretches(row: i64, from: i64, to: i64): Stretch[] {
+    const r = this.layout.rows[row];
+    const middle = r.top + r.height / 2.0;
+    const all: Stretch[] = [];
+    for (const b of this.layout.rects(this.#shown(from, true), this.#shown(to))) {
+      if (b.y <= middle && b.y + b.height > middle) {
+        all.push({ left: b.x, right: b.x + b.width });
+      }
+    }
+    return all;
+  }
+}

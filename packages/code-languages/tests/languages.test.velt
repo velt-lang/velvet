@@ -1,0 +1,160 @@
+// code-languages: that each language can be read as the editor reads it, with all that it needs, and finds in a text what VS Code does.
+
+import { Reader } from "velvet-code/highlight/reader";
+import { LanguagePack } from "velvet-code/language/pack";
+import { describe, expect, it } from "velt/test";
+import { ALL_LANGUAGES } from "../src/all";
+import { languageOf } from "../src/lib";
+import { differing, scopesOf } from "../tools/lines";
+import { expected, samples, WORDS } from "./samples";
+
+/** Scopes that grammars include and that VS Code has no grammar for either, and at the end one that is left out here (SOURCES.txt). */
+const ABSENT: readonly string[] = [
+  "source.abap source.arm source.asm source.asy source.asymptote source.cmake source.dot source.dts",
+  "source.elixir source.erlang source.glsl source.gnuplot source.graphql source.haskell source.html",
+  "source.js.jquery source.kconfig source.less source.postscript source.sass source.scala",
+  "source.stylus source.syntax.regexp.tmLanguage source.twig source.x86 source.x86_64 source.yang",
+  "text.haml text.html.javadoc text.html.php.blade text.slim text.git-commit",
+]
+  .join(" ")
+  .split(" ");
+
+function packOf(id: string | null): LanguagePack {
+  const pack = ALL_LANGUAGES.find((l) => l.id === id);
+  if (pack === undefined) {
+    throw new Error(`there is no language ${id}`);
+  }
+  return pack;
+}
+
+/** The scopes of other grammars that `value`, a part of one, includes. */
+function included(value: JsonValue, into: Set<string>): void {
+  const keys = value.isObject() ? value.keys() : [];
+  for (let i: i64 = 0; i < value.len(); i++) {
+    const v = value.at(i);
+    if (v === null) {
+      continue;
+    }
+    const text = v.asString();
+    if (text === null) {
+      included(v, into);
+    } else if (value.isObject() && keys[i] === "include" && !/^[#$]/.test(text)) {
+      into.add(text.split("#")[0]);
+    }
+  }
+}
+
+describe("the languages", () => {
+  it("are 72, each once", () => {
+    expect(ALL_LANGUAGES.length).toBe(72);
+    expect(new Set(ALL_LANGUAGES.map((l) => l.id)).size).toBe(72);
+  });
+
+  it("have all grammars that theirs include, each once", () => {
+    const known = new Map<string, Set<string>>();
+    for (const pack of ALL_LANGUAGES) {
+      const grammars = pack.grammars ?? [];
+      const scopes = grammars.map((g) => g.scope);
+      expect(new Set(scopes).size).toBe(scopes.length);
+      expect(scopes[0]).toBe(pack.scope ?? "none");
+      for (const g of grammars) {
+        let all = known.get(g.scope);
+        if (all === undefined) {
+          all = new Set<string>();
+          const json = JSON.parseValue(g.text);
+          expect(json.get("scopeName")?.asString()).toBe(g.scope);
+          included(json, all);
+          known.set(g.scope, all);
+        }
+        // (The light Markdown is without some, which markdown.test.velt is about.)
+        if (g.scope === "text.html.markdown" && pack.id !== "markdown") {
+          continue;
+        }
+        const missing = [...all].filter((s) => !scopes.includes(s) && !ABSENT.includes(s));
+        expect(`${pack.id}: ${missing.join()}`).toBe(`${pack.id}: `);
+      }
+      for (const s of pack.injected ?? []) {
+        expect(scopes).toContain(s);
+      }
+    }
+    expect(ABSENT.filter((s) => known.has(s))).toEqual([]);
+  });
+
+  it("find in VS Code's samples what VS Code does", () => {
+    for (const sample of samples()) {
+      const pack = packOf(languageOf(sample.file, sample.lines[0]));
+      const reader = new Reader(pack);
+      const other = differing(scopesOf(reader, sample.lines), expected(sample));
+      expect(`${sample.file}: ${other.join()}`).toBe(`${sample.file}: `);
+      expect(reader.grammar.errors).toEqual([]);
+    }
+  });
+
+  it("are compared by the scopes at each place, however many tokens those are", () => {
+    const theirs = [["0 a b", "4 a"], ["0 a"]];
+    expect(
+      differing(
+        [
+          ["0 a b", "2 a b", "4 a"],
+          ["0 a", "3 a"],
+        ],
+        theirs,
+      ),
+    ).toEqual([]);
+    expect(
+      differing(
+        [
+          ["0 a b", "4 a"],
+          ["0 a", "3 a b"],
+        ],
+        theirs,
+      ),
+    ).toEqual([1]);
+    expect(differing([["0 a b", "3 a"], ["0 b"]], theirs)).toEqual([0, 1]);
+  });
+
+  it("find something in the others too", () => {
+    for (const { id, lines, word, scope } of WORDS) {
+      const reader = new Reader(packOf(id));
+      const all = scopesOf(reader, lines);
+      const line = lines.findIndex((l) => l.includes(word));
+      const start = lines[line].indexOf(word);
+      const token = all[line].find((t) => t.startsWith(`${start} `)) ?? "nothing";
+      expect(`${id}: ${token}`).toContain(` ${scope}`);
+      expect(reader.grammar.errors).toEqual([]);
+    }
+  });
+
+  it("have each been read", () => {
+    const read = new Set<string>(WORDS.map((w) => w.id));
+    for (const sample of samples()) {
+      read.add(languageOf(sample.file, sample.lines[0]) ?? "");
+    }
+    expect(ALL_LANGUAGES.map((l) => l.id).filter((id) => !read.has(id))).toEqual([]);
+  });
+
+  it("say how their brackets, comments and closing pairs are", () => {
+    const { config, unbalanced, embedded } = packOf("typescript");
+    expect(config?.comments?.line).toBe("//");
+    expect(config?.comments?.block?.close).toBe("*/");
+    expect(config?.closing?.find((p) => p.open === "'")?.notIn).toEqual(["string", "comment"]);
+    expect(config?.surrounding?.some((p) => p.open === "<")).toBe(true);
+    expect(unbalanced?.includes("storage.type.function.arrow")).toBe(true);
+    expect(embedded).toBeUndefined();
+    expect(packOf("html").embedded?.some((e) => e.scope === "source.css" && e.id === "css")).toBe(
+      true,
+    );
+    // One that says nothing of what may stand behind a pair that closes has VS Code's own.
+    expect(packOf("css").config?.closeBefore).toBe(";:.,=}])> \n\t");
+    // One whose comments are said in another form.
+    expect(packOf("makefile").config?.comments?.line).toBe("#");
+    // One without closing pairs has its brackets, and one with an empty comment has none.
+    expect(packOf("xsl").config?.closing?.length).toBe(5);
+    expect(packOf("xsl").config?.comments?.line).toBeUndefined();
+  });
+
+  it("have injected grammars where theirs is a kind of another", () => {
+    expect(packOf("prompt").injected).toEqual(packOf("markdown").injected ?? []);
+    expect(packOf("prompt").injected?.length).toBe(4);
+  });
+});
