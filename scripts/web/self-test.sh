@@ -9,13 +9,17 @@ failed=0
 
 expect_success() {
   run=$((run + 1))
+  started=$SECONDS
   "$runner" "$1" || { echo "self-test: expected success: $1" >&2; failed=1; }
+  echo "self-test: $1 took $((SECONDS - started))s"
 }
 
 expect_failure() {
   run=$((run + 1))
+  started=$SECONDS
   output=$("$runner" "$1" 2>&1) && { echo "$output"; echo "self-test: expected failure: $1" >&2; failed=1; return; }
   echo "$output"
+  echo "self-test: $1 took $((SECONDS - started))s"
   case "$1" in
     *fail.velt) wanted="intentional check failure" ;;
     *panic.velt) wanted="panic" ;;
