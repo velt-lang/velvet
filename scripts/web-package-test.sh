@@ -20,6 +20,8 @@ done < <(find "$tmp/packages/$package" -name '*.velt' -print0)
 passed=0
 failed=0
 left=0
+needs_gpu=0
+rg -q 'declare host\("velvet:gpu"\)' "$tmp/packages/$package" && needs_gpu=1
 left_file="${WEB_LEFT_OUT:-$here/scripts/web/left-out.txt}"
 listed_reason() {
   awk -F'|' -v wanted="$1" '$1 == wanted { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' "$left_file" 2>/dev/null
@@ -33,7 +35,11 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   sed 's|"velt/test"|"../../../scripts/web/test"|' "$source" > "$rewritten"
   mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
-  output=$(VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+  if [ "$needs_gpu" = 1 ]; then
+    output=$(VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+  else
+    output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+  fi
   status=$?
   echo "$output"
   if [ "$status" = 0 ]; then
