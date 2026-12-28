@@ -7,7 +7,7 @@ import { Copied } from "./copied";
 import { LiveText } from "./live-text";
 import { Lives } from "./lives";
 import { fileOf, Place } from "./place";
-import { Job, Programs } from "./programs";
+import { Job } from "./programs";
 
 /** So long (ms) a text rests before it is read again. */
 const REST: i64 = 300;
@@ -20,21 +20,28 @@ function rested(work: () => void): () => void {
 export type SessionHears = {
   /** The app is there, and shows what stands in the editor. */
   readonly there: () => void;
+  /** It is gone, and may come again: it is started anew. */
+  readonly left?: () => void;
   /** The app has ended; `why` "": as it should. */
   readonly over: (why: string) => void;
 };
 
+/** Starts the app, or what starts it: it is to come to this port, and to know this secret. */
+export type Starts = (port: i64, secret: string) => Job;
+
 /** One file of the app that is open. */
 class Shown {
+  readonly document: CodeDocument;
   readonly live: LiveText;
   /** The document's own: the panel looks for it by that. */
   readonly uri: string;
   /** Takes it out of `Lives`. */
   leave: (() => void) | null = null;
 
-  constructor(live: LiveText, uri: string) {
+  constructor(live: LiveText, document: CodeDocument) {
     this.live = live;
-    this.uri = uri;
+    this.document = document;
+    this.uri = document.uri;
   }
 }
 
@@ -74,15 +81,20 @@ export class Session {
     return this.#isThere;
   }
 
-  begin(programs: Programs): void {
-    this.ended = this.#run(programs);
+  /** What the app was built from; undefined: it has no such file. */
+  builtOf(file: string): string | undefined {
+    return this.#built.get(file);
+  }
+
+  begin(starts: Starts): void {
+    this.ended = this.#run(starts);
   }
 
   /** From its start to its end. */
-  async #run(programs: Programs): Promise<void> {
+  async #run(starts: Starts): Promise<void> {
     let why = "";
     try {
-      why = await this.#started(programs);
+      why = await this.#started(starts);
     } catch (e) {
       why = `the app can't be started: ${e}`;
     }
@@ -94,11 +106,19 @@ export class Session {
   }
 
   /** Gives why it ended. */
-  async #started(programs: Programs): Promise<string> {
+  async #started(starts: Starts): Promise<string> {
     const end = await EditorEnd.open({
       there: (is) => {
-        // (Gone: its program ends too, and `done` tells of that.)
-        if (is && !this.#isThere && !this.#isOver) {
+        if (this.#isOver) {
+          return;
+        }
+        // (Gone: its program ends too, and `done` tells of that, or another is started in its place.)
+        const { left, there } = this.#hears;
+        if (!is) {
+          left?.();
+        } else if (this.#isThere) {
+          there();
+        } else {
           this.#arrived();
         }
       },
@@ -109,7 +129,7 @@ export class Session {
     }
     this.#end = end;
     this.#say();
-    const job = programs.start(this.place, this.program, end.port, end.secret);
+    const job = starts(end.port, end.secret);
     this.#job = job;
     return await job.done;
   }
@@ -150,6 +170,31 @@ export class Session {
     if (this.#isOver || built === undefined || this.#shown.has(path)) {
       return;
     }
+    this.#show(path, document, file, built);
+  }
+
+  /** The app is built from these by now, and goes on. */
+  rebuilt(files: readonly Copied[]): void {
+    if (this.#isOver) {
+      return;
+    }
+    const others = files.filter(({ file, text }) => this.#built.get(file) !== text);
+    for (const { file, text } of others) {
+      this.#built.set(file, text);
+    }
+    for (const [path, { document, leave, live }] of [...this.#shown]) {
+      const file = fileOf(this.place, path);
+      const other = others.find((o) => o.file === file);
+      if (other !== undefined) {
+        leave?.();
+        live.end();
+        // (What is over its values stays until it is known what else is to be.)
+        this.#show(path, document, file, other.text);
+      }
+    }
+  }
+
+  #show(path: string, document: CodeDocument, file: string, built: string): void {
     const live = new LiveText(document, {
       file,
       built,
@@ -162,7 +207,7 @@ export class Session {
         this.#say();
       },
     });
-    const shown = new Shown(live, document.uri);
+    const shown = new Shown(live, document);
     this.#shown.set(path, shown);
     if (this.#isThere) {
       this.#enter(shown);
