@@ -1,5 +1,6 @@
 // web: the page of the city at night (apps/neon/src/web): asks for the card, runs the program on its canvas, and tells it what mouse,
-// keys and fingers do. `?view=corner`: one still view; `&scale=1`: the city's size next to the page; `&copied`: gpu.mjs.
+// keys and fingers do. `?view=corner`: one still view; `&scale=1`: the city's size next to the page;
+// `&images=half` or `full`: how large its painted images are; `&copied`: gpu.mjs.
 import { loadVelt } from "./velt_web.mjs";
 import { gpuHost, lending, openDevice } from "./gpu.mjs";
 import { textHost } from "./text.mjs";
@@ -76,7 +77,10 @@ function listen() {
   };
 }
 
-if (matchMedia("(pointer: coarse)").matches) hint.textContent = "Left thumb walks, right thumb looks around";
+const coarse = matchMedia("(pointer: coarse)").matches;
+// (A tablet has less memory for them than a computer.)
+const images = how.get("images") ?? (coarse ? "half" : "full");
+if (coarse) hint.textContent = "Left thumb walks, right thumb looks around";
 
 async function run() {
   const [device, code] = await Promise.all([openDevice(), fetch("./neon.wasm").then((r) => r.arrayBuffer())]);
@@ -94,6 +98,7 @@ async function run() {
     events: listen(),
     view: () => how.get("view") ?? "",
     scaled: () => Number(how.get("scale")) || 0,
+    smaller: () => (images === "half" ? 1 : 0),
     took: () => gpu.timed.took,
     progress(part) {
       seen.part = part;
@@ -128,7 +133,8 @@ async function run() {
     if (seen.drawn < 2) return;
     const a = seen.drawn - had;
     had = seen.drawn;
-    line.textContent = `${a} pictures a second at ${Math.round(seen.scale * 100)} % · card ${gpu.timed.took.toFixed(1)} ms · here ${(seen.sum / (seen.drawn - 1)).toFixed(1)} ms · first picture after ${(seen.times.first / 1000).toFixed(1)} s`;
+    const mega = (bytes) => Math.round(bytes / 1e6);
+    line.textContent = `${a} pictures a second at ${Math.round(seen.scale * 100)} % · card ${gpu.timed.took.toFixed(1)} ms, ${mega(gpu.held.textures)} MB of pictures and ${mega(gpu.held.buffers)} of numbers · here ${(seen.sum / (seen.drawn - 1)).toFixed(1)} ms, ${mega(memory().buffer.byteLength)} MB · first picture after ${(seen.times.first / 1000).toFixed(1)} s`;
   }, 1000);
   seen.ended = await rt.done;
 }
