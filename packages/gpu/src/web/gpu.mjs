@@ -386,7 +386,7 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
       }));
     },
     job_compute: (code, entryPoint) => job(code, true, (module) => ({ compute: { module, entryPoint } })),
-    gpu_compute_new: (shader, entryPoint) => keep({ made: device.createComputePipeline({
+    gpu_compute_new: (shader, entryPoint) => keep({ layouts: [], made: device.createComputePipeline({
       layout: "auto", compute: { module: get(shader), entryPoint },
     }) }),
     gpu_job_run(id) {
