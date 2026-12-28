@@ -1,0 +1,138 @@
+// level-view: `shownKinds`, by which velvet-levels makes a level that one only looks at: each thing is what its look says, in a world.
+
+import { Kind, Placed, Plain, plainKind, Things } from "velvet-levels";
+import { Object3D, Quat, Ray, Vec3, vec3, World } from "velvet-scene3d";
+import { KindFacts } from "./kinds-file";
+import { Looks } from "./looks";
+
+/** How far a thing may be above what it stands on, or below it, in metres. */
+const REACH: f64 = 1000.0;
+
+/** What such kinds are given: the world that things are put into, and how high the ground is there. */
+export class Shown {
+  readonly world: World;
+  readonly looks: Looks;
+  /** The rows of the objects that are ground for others. */
+  readonly #land: Set<i32>;
+  /** For `OpenOptions.ground`: by a ray from above, as most games do it. One that has another way stands things elsewhere than here. */
+  readonly ground: (x: f64, z: f64, near: f64) => f64 | null;
+
+  constructor(world: World, looks: Looks) {
+    const land = new Set<i32>();
+    [this.world, this.looks, this.#land] = [world, looks, land];
+    this.ground = (x, z, near) => {
+      const ray: Ray = { origin: vec3(x, near + REACH, z), direction: vec3(0.0, -1.0, 0.0) };
+      const hit = world.pick(ray, { far: REACH * 2.0, accepts: (o) => land.has(o.index) });
+      return hit?.point.y ?? null;
+    };
+  }
+
+  add(
+    id: string,
+    facts: KindFacts | null,
+    place: Place,
+    values: JsonValue,
+    land: bool,
+  ): Object3D[] {
+    const { at, rotation, scale } = place;
+    const { pieces, lights } = this.looks.of(facts, id, values);
+    const size = vec3(scale, scale, scale);
+    const out: Object3D[] = [];
+    for (const { geometry, material } of pieces) {
+      const object = this.world.add({ geometry, material, position: at, rotation, scale: size });
+      if (land) {
+        const _ = this.#land.add(object.index);
+      }
+      out.push(object);
+    }
+    for (const l of lights) {
+      const position = at + rotation.rotate(l.at * scale);
+      out.push(this.world.add({ light: l.light, position, rotation: rotation * l.turn }));
+    }
+    return out;
+  }
+
+  take(objects: readonly Object3D[]): void {
+    for (const o of objects) {
+      const _ = this.#land.delete(o.index);
+      this.world.remove(o);
+    }
+  }
+}
+
+/** All kinds of `looks`, and those of `others`, names that a level has besides: grey boxes. */
+export function shownKinds(looks: Looks, others: readonly string[] = []): Kind<Shown>[] {
+  const known = new Set<string>(looks.kinds.map((k) => k.name));
+  const out = looks.kinds.map((facts) => shown(facts.name, facts));
+  for (const name of new Set<string>(others)) {
+    if (!known.has(name)) {
+      out.push(shown(name, null));
+    }
+  }
+  return out;
+}
+
+function shown(name: string, facts: KindFacts | null): Kind<Shown> {
+  return plainKind(name, facts?.defaults ?? JSON.parseValue("{}"), {
+    limits: facts?.limits ?? {},
+    make: (to: Shown, all: Things<Plain>) => new Row(to, facts, all),
+    change: (row: Row, i, thing) => row.change(i, thing.id, thing, thing.values.json.clone()),
+    swap: (row: Row, gone, come, numbers) => row.swap(gone, come, numbers),
+  });
+}
+
+type Place = { readonly at: Vec3; readonly rotation: Quat; readonly scale: f64 };
+
+/** All things of a kind that were made together. */
+class Row extends Placed {
+  readonly #to: Shown;
+  readonly #facts: KindFacts | null;
+  readonly #land: bool;
+  /** By their numbers; none where nobody has one. */
+  readonly #objects: (readonly Object3D[])[] = [];
+
+  constructor(to: Shown, facts: KindFacts | null, all: Things<Plain>) {
+    super();
+    [this.#to, this.#facts, this.#land] = [to, facts, all.land];
+    for (let i: i64 = 0; i < all.count; i++) {
+      this.#objects.push(this.#made(all.link(i) ?? "", all.place(i), all.values.json[i]));
+    }
+  }
+
+  #made(id: string, place: Place, values: JsonValue): Object3D[] {
+    return this.#to.add(id, this.#facts, place, values, this.#land);
+  }
+
+  #take(i: i64): void {
+    this.#to.take(this.#objects[i]);
+    this.#objects[i] = [];
+  }
+
+  change(i: i64, id: string, place: Place, values: JsonValue): bool {
+    this.#take(i);
+    this.#objects[i] = this.#made(id, place, values);
+    return true;
+  }
+
+  swap(gone: readonly i64[], come: Things<Plain>, numbers: readonly i64[]): bool {
+    gone.forEach((i) => this.#take(i));
+    for (let k: i64 = 0; k < numbers.length; k++) {
+      while ((this.#objects.length as i64) <= numbers[k]) {
+        this.#objects.push([]);
+      }
+      this.#objects[numbers[k]] = this.#made(
+        come.link(k) ?? "",
+        come.place(k),
+        come.values.json[k],
+      );
+    }
+    return true;
+  }
+
+  override release(): bool {
+    for (let i: i64 = 0; i < this.#objects.length; i++) {
+      this.#take(i);
+    }
+    return true;
+  }
+}

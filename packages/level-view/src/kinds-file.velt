@@ -1,0 +1,214 @@
+// level-view: `kinds.json`, what a game's kinds are for a program without their types: names, defaults, limits, and which looks there are.
+
+import { ValueLimits } from "velvet-levels";
+import { boxOf, Form } from "./part";
+
+/** What a value takes, where its default doesn't say all of it: a whole number, one of some words, a list of just so many. */
+export type Sort = "whole" | (readonly string[]) | i64;
+
+/** One look of a kind, and which things have it. */
+export type LookFacts = {
+  /** Which of the kind's forms it is, in its file. */
+  readonly form: i64;
+  /** What such a thing says other than the defaults. Links aren't in it: nobody sees where one leads. */
+  readonly values: JsonValue;
+  /** Only the thing of this id has it, as it looks at what is around it; "": all with these values. */
+  readonly only: string;
+  /** The box around it, its least corner and its greatest; null: there is nothing to see. */
+  readonly box: (readonly f64[]) | null;
+};
+
+export type KindFacts = {
+  readonly name: string;
+  /** Its values with their defaults, an object. */
+  readonly defaults: JsonValue;
+  readonly limits: ValueLimits;
+  readonly links: readonly string[];
+  /** Kinds that it looks at when it is made: its look is another beside others. */
+  readonly asks: readonly string[];
+  readonly sorts: ReadonlyMap<string, Sort>;
+  readonly looks: readonly LookFacts[];
+};
+
+const FORMAT: string = "velvet-kinds 1";
+/** What of such a file is read at most: bytes, kinds, looks of one. */
+export const [MOST_BYTES, MOST_KINDS, MOST_LOOKS]: [i64, i64, i64] = [1024 * 1024, 1000, 1024];
+
+/** One kind a line, and one look a line, so that git shows what is other. */
+export function writeKinds(kinds: readonly KindFacts[]): string {
+  const lines = kinds.map((k) => {
+    const head = [`"kind": ${JSON.stringify(k.name)}`, `"defaults": ${k.defaults.stringify()}`];
+    const names = Object.keys(k.limits);
+    if (names.length > 0) {
+      const all = names.map((n) => `${JSON.stringify(n)}:[${k.limits[n][0]},${k.limits[n][1]}]`);
+      head.push(`"limits": {${all.join(",")}}`);
+    }
+    if (k.sorts.size > 0) {
+      const all = [...k.sorts].map(([n, s]) => `${JSON.stringify(n)}:${sortText(s)}`);
+      head.push(`"sorts": {${all.join(",")}}`);
+    }
+    if (k.links.length > 0) {
+      head.push(`"links": ${JSON.stringify(k.links)}`);
+    }
+    if (k.asks.length > 0) {
+      head.push(`"asks": ${JSON.stringify(k.asks)}`);
+    }
+    const looks = k.looks.map((l) => {
+      const only = l.only === "" ? "" : `, "only": ${JSON.stringify(l.only)}`;
+      const box = l.box == null ? "" : `, "box": [${l.box.map((n) => rounded(n)).join(", ")}]`;
+      return `  { "form": ${l.form}, "values": ${l.values.stringify()}${only}${box} }`;
+    });
+    const all = looks.length === 0 ? "[]" : `[\n${looks.join(",\n")}\n]`;
+    return `{ ${head.join(", ")}, "looks": ${all} }`;
+  });
+  return `{ "format": "${FORMAT}", "kinds": [\n${lines.join(",\n")}\n] }\n`;
+}
+
+/** To a millimetre, and never `-0`. */
+function rounded(n: f64): string {
+  const r = Math.round(n * 1000.0) / 1000.0;
+  return `${r === 0.0 ? 0.0 : r}`;
+}
+
+function sortText(sort: Sort): string {
+  return typeof sort === "string" || typeof sort === "number"
+    ? JSON.stringify(sort)
+    : JSON.stringify(sort);
+}
+
+/** A look that was made, and for which things. */
+export type Made = { readonly values: JsonValue; readonly only: string; readonly form: Form };
+
+/** The looks of `forms` in the order of `wanted`, each form once: what looks the same is kept once. */
+export function looksOf(wanted: readonly Made[]): {
+  readonly looks: LookFacts[];
+  readonly forms: Form[];
+} {
+  const [looks, forms]: [LookFacts[], Form[]] = [[], []];
+  const known = new Map<string, i64>();
+  for (const { values, only, form } of wanted) {
+    const text = JSON.stringify(form);
+    let at = known.get(text);
+    if (at == null) {
+      at = forms.length as i64;
+      known.set(text, at);
+      forms.push(form);
+    }
+    looks.push({ form: at, values, only, box: boxOf(form) });
+  }
+  return { looks, forms };
+}
+
+/** Never throws: what can't be read is told in `wrong` and left out. */
+export function parseKinds(text: string, wrong: string[]): KindFacts[] {
+  let json: JsonValue;
+  try {
+    json = JSON.parseValue(text);
+  } catch (e) {
+    wrong.push(`kinds.json can't be read: ${e instanceof Error ? e.message : ""}`);
+    return [];
+  }
+  const format = json.get("format")?.asString() ?? "";
+  if (format !== FORMAT) {
+    wrong.push(`kinds.json is "${format.slice(0, 40)}", and this program knows "${FORMAT}"`);
+    return [];
+  }
+  const [all, out] = [json.get("kinds"), new Map<string, KindFacts>()];
+  const count = all != null && all.isArray() ? all.len() : 0;
+  if (count > MOST_KINDS) {
+    wrong.push(`kinds.json has ${count} kinds, and ${MOST_KINDS} may be: the others are left out`);
+  }
+  for (let i: i64 = 0; i < count && i < MOST_KINDS; i++) {
+    const kind = kindOf(all!.at(i)!);
+    if (kind == null || out.has(kind.name)) {
+      wrong.push(
+        `kinds.json: the kind ${i + 1} has no name and defaults of its own, and is left out`,
+      );
+    } else {
+      out.set(kind.name, kind);
+    }
+  }
+  return [...out.values()];
+}
+
+function kindOf(json: JsonValue): KindFacts | null {
+  const [name, defaults] = [json.get("kind")?.asString() ?? "", json.get("defaults")];
+  if (name === "" || defaults == null || !defaults.isObject()) {
+    return null;
+  }
+  const limits: ValueLimits = {};
+  const said = json.get("limits");
+  for (const key of said?.keys() ?? []) {
+    const two = numbers(said!.get(key), 2);
+    const usual = defaults.get(key);
+    if (two != null && usual != null && inside(usual, two[0], two[1])) {
+      limits[key] = [two[0], two[1]];
+    }
+  }
+  const sorts = new Map<string, Sort>();
+  const sorted = json.get("sorts");
+  for (const key of sorted?.keys() ?? []) {
+    const sort = sorted!.get(key)!;
+    const [word, count] = [sort.asString(), sort.asNumber()];
+    if (word === "whole") {
+      sorts.set(key, "whole");
+    } else if (count != null) {
+      sorts.set(key, Math.max(0.0, Math.min(count, 1.0e6)) as i64);
+    } else {
+      sorts.set(key, texts(sort));
+    }
+  }
+  const looks: LookFacts[] = [];
+  const list = json.get("looks");
+  for (let i: i64 = 0; list != null && list.isArray() && i < list.len() && i < MOST_LOOKS; i++) {
+    const look = list.at(i)!;
+    const [form, values] = [look.get("form")?.asNumber() ?? -1.0, look.get("values")];
+    if (form >= 0.0 && form < (MOST_LOOKS as f64) && values != null && values.isObject()) {
+      const only = look.get("only")?.asString() ?? "";
+      looks.push({ form: form as i64, values, only, box: numbers(look.get("box"), 6) });
+    }
+  }
+  const known = defaults.keys();
+  const links = texts(json.get("links")).filter((l) => known.includes(l));
+  return { name, defaults, limits, links, asks: texts(json.get("asks")), sorts, looks };
+}
+
+/** A default that isn't within its limits would have the kind refused. */
+function inside(value: JsonValue, least: f64, most: f64): bool {
+  if (value.isArray()) {
+    for (let i: i64 = 0; i < value.len(); i++) {
+      if (!inside(value.at(i)!, least, most)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  const n = value.asNumber();
+  return n == null || (n >= least && n <= most);
+}
+
+function numbers(json: JsonValue | null, count: i64): f64[] | null {
+  if (json == null || !json.isArray() || json.len() !== count) {
+    return null;
+  }
+  const out: f64[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const n = json.at(i)?.asNumber() ?? NaN;
+    if (n - n !== 0.0) {
+      return null;
+    }
+    out.push(n);
+  }
+  return out;
+}
+
+function texts(json: JsonValue | null): string[] {
+  const out: string[] = [];
+  for (let i: i64 = 0; json != null && json.isArray() && i < json.len(); i++) {
+    const text = json.at(i)?.asString() ?? null;
+    if (text != null) {
+      out.push(text);
+    }
+  }
+  return out;
+}

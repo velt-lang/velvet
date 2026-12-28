@@ -235,6 +235,31 @@ Undo goes the way of a change: put over, then written.
 - **What code makes** (dolls' room, the city) can be chosen, moved and measured. The panel says "made by code" and gives the
   number to copy.
 
+### What a level looks like without the game
+
+What a door or an oak looks like is the game's code, and the editor isn't built with it. So the game writes it down (`packages/level-view`):
+a small tool of its own (`apps/game/tools/looks.velt`) calls `writeLooks` with its kinds and an empty stage. That makes each kind as the game
+makes it and keeps what stands there: triangles with a colour at each corner, and lamps. Code stays the only truth, and nobody keeps a second
+list by hand.
+
+- **The files:** `levels/kinds.json` has the kinds' names, defaults, limits and links, and what a value takes where the default doesn't say it:
+  a whole number, one of some words, a list of just so many. `levels/looks/<kind>.look` has the forms. The same kinds give the same files.
+- **Which forms:** that of the defaults, and one for each different set of values that stands in the game's levels, at most 64 a kind.
+  Links don't count: nobody sees where one leads.
+- **Where the place counts,** each thing has a form of its own: kinds that `ask` what is around them, as grass does, and those that come out
+  otherwise at another place, as an island whose hills are the world's. The tool finds these by making each kind at two places.
+- **Values that nobody made a form for** get the nearest one, and `Look.real` says that it isn't theirs. A kind that the files don't know is a
+  grey box. A level can always be opened.
+- **Old files:** a test of the game makes all anew and compares (`oldLooks`).
+- **In git or not:** together under a megabyte they are committed beside the levels, so that a fresh checkout opens in the editor at once;
+  Lamplight's have 200 KB. A game with more puts `levels/looks` into `.gitignore` and makes them when it is built; `kinds.json` is small
+  and always committed.
+- **Files are read with limits:** 1 MB for `kinds.json`, 200,000 triangles a form, and for all together 256 MB and 4 million triangles or corners.
+  Only plain files within the folder are read. What is broken or of a later version is told, and is a grey box.
+- **Left out:** images, shaders and bones. What has its colour from an image is white, or its material's colour. The file has room for blocks
+  that come later, as images and coarse forms for far away: a reader passes over what it doesn't know.
+- **Next, after the editor's level view:** the running game writes the forms of new values itself, so that they are there at once.
+
 ## 7. The order
 
 Pages come first though 3D was asked for first: the gallery has 369 tags to try it on, and no 3D scene of ours has any.

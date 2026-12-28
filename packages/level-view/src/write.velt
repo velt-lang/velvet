@@ -1,0 +1,305 @@
+// level-view: `makeLooks` and `writeLooks`, for a tool of the game: what its kinds are, and what they look like, as files beside its levels. An
+// entry of its own, "velvet-level-view/write", as no program that is shipped needs it.
+//
+// Code stays the only truth: each kind is made as the game makes it, in a world without a picture, and what stands there then is written down.
+
+import { mkdirSync, readFileBytesSync, writeFileSync } from "velt/fs";
+import { utf8Encode } from "velt/encoding";
+import { Kind, Placed, Plain, plainKind, openLevel, readLevel, Things } from "velvet-levels";
+import { Kind as AnyKind, Making } from "velvet-levels/kind";
+import { Vec3, vec3, World } from "velvet-scene3d";
+import { different } from "./different";
+import { alike, formOf, objectsIn, Standing, UNMOVED } from "./forms";
+import { KindFacts, looksOf, Made, Sort, writeKinds } from "./kinds-file";
+import { LOOK_LIMITS, readForms, writeForms } from "./look-file";
+import { clash, fileOf } from "./names";
+import { Form } from "./part";
+
+/** What a kind of the game is made in. */
+export type Ground = (x: f64, z: f64, near: f64) => f64 | null;
+export type Start<G> = { readonly game: G; readonly world: World; readonly ground?: Ground };
+
+export type LooksOptions<G> = {
+  kinds: readonly Kind<G>[];
+  /** Those whose things need a look, `levels/garden`: a form is made for each different set of values that stands in one of them. */
+  levels: readonly string[];
+  /** An empty game, as often as it is called. */
+  start: () => Start<G>;
+  /** How many different looks one kind has at most (64): the others get the one that is nearest. */
+  most?: i64;
+};
+
+/** The files by their names, `kinds.json` and `looks/door.look`, and what couldn't be made. */
+export type LookFiles = {
+  readonly files: ReadonlyMap<string, readonly u8[]>;
+  readonly wrong: readonly string[];
+};
+
+/** A thing that needs a look. */
+type Want = { readonly values: JsonValue; readonly only: string };
+
+/** Throws when two kinds would have one file. What can't be made is told in `wrong`. */
+export async function makeLooks<G>(options: LooksOptions<G>): Promise<LookFiles> {
+  const { kinds, levels, start } = options;
+  const same = clash(kinds.map((k) => k.name));
+  if (same !== "") {
+    throw new RangeError(same);
+  }
+  const [wrong, most] = [[] as string[], options.most ?? 64];
+  const own = new Set<string>();
+  for (const kind of kinds) {
+    if (asking(kind) || (await hangsOnPlace(kind, start))) {
+      const _ = own.add(kind.name);
+    }
+  }
+  const wants = await wanted(kinds, own, levels, most, wrong);
+  const placed = await inPlace(kinds, own, levels, start, wrong);
+  const files = new Map<string, readonly u8[]>();
+  const facts: KindFacts[] = [];
+  for (const kind of kinds) {
+    const made: Made[] = [];
+    for (const { values, only } of wants.get(kind.name) ?? []) {
+      const form = only === "" ? await alone(kind, values, start, wrong) : placed.get(only) ?? null;
+      if (form != null) {
+        made.push({ values, only, form });
+      }
+    }
+    const { looks, forms } = looksOf(made);
+    if (forms.length > 0) {
+      files.set(fileOf(kind.name), writeForms(forms));
+    }
+    const { name, limits, links } = kind;
+    const [defaults, sorts] = [JSON.parseValue(kind.defaults), sortsOf(kind)];
+    facts.push({ name, defaults, limits, links, asks: kind.asks ?? [], sorts, looks });
+  }
+  files.set("kinds.json", utf8Encode(writeKinds(facts)));
+  return { files, wrong };
+}
+
+/** Makes them and writes them into `folder`. Gives them, and what couldn't be made. */
+export async function writeLooks<G>(folder: string, options: LooksOptions<G>): Promise<LookFiles> {
+  const made = await makeLooks<G>(options);
+  mkdirSync(`${folder}/looks`, { recursive: true });
+  for (const [name, bytes] of made.files) {
+    writeFileSync(`${folder}/${name}`, bytes);
+  }
+  return made;
+}
+
+/**
+ * Which of `made` are missing in `folder` or say something else there: a test of the game asks it, and is red when a kind was changed and
+ * nobody ran the tool. What nobody sees is let pass: the last digit of a place.
+ */
+export function oldLooks(folder: string, made: LookFiles): string[] {
+  const out: string[] = [];
+  for (const [name, bytes] of made.files) {
+    let have: readonly u8[] = [];
+    try {
+      have = readFileBytesSync(`${folder}/${name}`);
+    } catch (_) {
+      out.push(name);
+      continue;
+    }
+    if (!same(have, bytes) && (!name.endsWith(".look") || !alikeFiles(have, bytes))) {
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+function same(a: readonly u8[], b: readonly u8[]): bool {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function alikeFiles(a: readonly u8[], b: readonly u8[]): bool {
+  try {
+    const [p, q] = [readForms(a), readForms(b)];
+    return p.length === q.length && p.every((form, i) => alike(form, q[i]));
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Whether things of this kind look at what is around them. */
+function asking<G>(kind: Kind<G>): bool {
+  return (kind.asks ?? []).length > 0;
+}
+
+/** Whether a thing of this kind is another at another place, as ground is whose hills are those of the whole world. */
+async function hangsOnPlace<G>(kind: Kind<G>, start: () => Start<G>): Promise<bool> {
+  const [none, unheard]: [JsonValue, string[]] = [JSON.parseValue("{}"), []];
+  const here = await alone(kind, none, start, unheard);
+  const there = await alone(kind, none, start, unheard, vec3(37.5, 0.0, -21.25));
+  return here != null && there != null && !alike(here, there);
+}
+
+/**
+ * By kind, the looks that things of `levels` need, that of the defaults first. They are read as a program without the game reads them, so just
+ * what that will look for is made. `own`: kinds of which each thing has a look of its own.
+ */
+async function wanted<G>(
+  kinds: readonly Kind<G>[],
+  own: ReadonlySet<string>,
+  levels: readonly string[],
+  most: i64,
+  wrong: string[],
+): Promise<Map<string, Want[]>> {
+  const out = new Map<string, Map<string, Want>>();
+  const plain = kinds.map((kind): Kind<i64> => {
+    const [defaults, each] = [JSON.parseValue(kind.defaults), own.has(kind.name)];
+    const its = new Map<string, Want>();
+    if (!asking(kind)) {
+      its.set("{}", { values: JSON.parseValue("{}"), only: "" });
+    }
+    out.set(kind.name, its);
+    return plainKind(kind.name, defaults, {
+      limits: kind.limits,
+      make: (_: i64, all: Things<Plain>) => {
+        for (let i: i64 = 0; i < all.count; i++) {
+          const values = different(all.values.json[i], defaults, kind.links);
+          // (One that is sown has no name, and gets the look of its values as others do.)
+          const only = each ? all.ids[i] : "";
+          its.set(only === "" ? values.stringify() : only, { values, only });
+        }
+        return new Placed();
+      },
+    });
+  });
+  for (const name of levels) {
+    const plan = await readLevel<i64>(name, { kinds: plain });
+    plan.open(0, { ground: (_x, _z, _n) => 0.0 }).dispose();
+  }
+  const lists = new Map<string, Want[]>();
+  for (const [name, its] of out) {
+    if (its.size > most) {
+      wrong.push(`${name} has ${its.size} different looks in the levels: ${most} are made`);
+    }
+    lists.set(name, [...its.values()].slice(0, most));
+  }
+  return lists;
+}
+
+/** What `kind` looks like with `values`, standing alone in an empty world, at `at`. */
+async function alone<G>(
+  kind: Kind<G>,
+  values: JsonValue,
+  start: () => Start<G>,
+  wrong: string[],
+  at: Vec3 = UNMOVED.at,
+): Promise<Form | null> {
+  const line = values.clone();
+  const say = (word: string, json: string): void => {
+    const _ = line.set(word, JSON.parseValue(json));
+  };
+  say("id", `"it"`);
+  say("kind", JSON.stringify(kind.name));
+  say("at", `[${at.x}, ${at.y}, ${at.z}]`);
+  const text = `{ "format": "velvet-level 1", "things": [\n${line.stringify()}\n] }`;
+  const { game, world } = start();
+  const before = objectsIn(world).length as i64;
+  const level = await openLevel<G>("look", {
+    game,
+    kinds: [kind],
+    read: async (_, _most) => utf8Encode(text),
+  });
+  const told = level.wrong.map((w) => w.toString()).join("; ");
+  try {
+    if (told !== "") {
+      throw new Error(told);
+    }
+    return fitting(formOf(world, objectsIn(world).slice(before), { ...UNMOVED, at }));
+  } catch (e) {
+    wrong.push(`${kind.name} ${values.stringify()} has no look: ${saidBy(e)}`);
+    return null;
+  } finally {
+    level.dispose();
+  }
+}
+
+function saidBy(e: unknown): string {
+  return e instanceof Error ? e.message : "";
+}
+
+function fitting(form: Form): Form {
+  let triangles: i64 = 0;
+  for (const part of form.parts) {
+    triangles += (part.indices.length as i64) / 3;
+  }
+  if (triangles > LOOK_LIMITS.triangles) {
+    throw new RangeError(`it has ${triangles} triangles, and ${LOOK_LIMITS.triangles} may be`);
+  }
+  return form;
+}
+
+/** By their ids, what things of the kinds `own` look like: each where it stands, in its whole level. */
+async function inPlace<G>(
+  kinds: readonly Kind<G>[],
+  own: ReadonlySet<string>,
+  levels: readonly string[],
+  start: () => Start<G>,
+  wrong: string[],
+): Promise<Map<string, Form>> {
+  const forms = new Map<string, Form>();
+  for (const name of own.size === 0 ? [] : levels) {
+    const { game, world, ground } = start();
+    const watched = kinds.map((k) => own.has(k.name) ? oneByOne(k, world, forms, wrong) : k);
+    (await openLevel<G>(name, { game, kinds: watched, ground })).dispose();
+  }
+  return forms;
+}
+
+/** `kind`, but its things are made one after the other, and what comes into the world with each is noted in `forms`. */
+function oneByOne<G>(
+  kind: Kind<G>,
+  world: World,
+  forms: Map<string, Form>,
+  wrong: string[],
+): Kind<G> {
+  return new AnyKind<G>(kind.name, kind.together, kind.asks, (lines, left, told) => {
+    const each = lines.map((line) => kind.read([line], left, told));
+    return {
+      needs: [],
+      make: (game, making: Making) => each.flatMap((one, i) => {
+        const before = objectsIn(world).length as i64;
+        const made = one.make(game, making);
+        const { id } = lines[i];
+        const stand: Standing | null = making.places.of(id);
+        if (made.length > 0 && stand != null) {
+          try {
+            forms.set(id, fitting(formOf(world, objectsIn(world).slice(before), stand)));
+          } catch (e) {
+            wrong.push(`${kind.name} ${id} has no look: ${saidBy(e)}`);
+          }
+        }
+        return made;
+      }),
+    };
+  });
+}
+
+/** What its values take, asked of its types by trying: more than their defaults say. */
+function sortsOf<G>(kind: Kind<G>): Map<string, Sort> {
+  const [out, defaults] = [new Map<string, Sort>(), JSON.parseValue(kind.defaults)];
+  for (const key of defaults.keys()) {
+    const usual = defaults.get(key)!;
+    if (usual.isNumber() && kind.refuses(key, "0.5") !== "") {
+      out.set(key, "whole");
+    } else if (usual.isString()) {
+      const words = /expected one of (.*)$/.exec(kind.refuses(key, `"\\u0001"`))?.[1] ?? "";
+      if (words !== "") {
+        try {
+          out.set(key, JSON.parse<string[]>(`[${words}]`));
+        } catch (_) {
+          // (Said in another way: then nobody knows which words there are, and any may be tried.)
+        }
+      }
+    } else if (usual.isArray() && usual.len() > 0) {
+      const longer = usual.clone();
+      longer.push(usual.at(0)!.clone());
+      if (kind.refuses(key, longer.stringify()) !== "") {
+        out.set(key, usual.len());
+      }
+    }
+  }
+  return out;
+}

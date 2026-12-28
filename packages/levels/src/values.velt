@@ -5,6 +5,27 @@ import { valueOf } from "./object-text";
 import { Columns } from "./things";
 import { LevelError, said, short, Wrongs } from "./wrong";
 
+/** How values of the type `V` are had from JSON. All but `text` throw for what is no `V`, and say why. */
+export type Form<V> = {
+  /** Of one thing: an object with every value. */
+  readonly one: (text: string) => V;
+  /** A list of those. */
+  readonly list: (text: string) => V[];
+  /** Of many things: `byName` gives an object with a list for each value, `byThing` a list as `list` takes it. One of the two is enough. */
+  readonly columns: (byName: () => string, byThing: () => string) => Columns<V>;
+  readonly text: (value: V) => string;
+};
+
+/** For a type that the program knows: the compiler makes what checks it. */
+export function typed<V>(): Form<V> {
+  return {
+    one: (text) => JSON.parse<V>(text),
+    list: (text) => JSON.parse<V[]>(text),
+    columns: (byName, _) => JSON.parse<Columns<V>>(byName()),
+    text: (value) => JSON.stringify(value),
+  };
+}
+
 /**
  * Reads values of the type `V`. A thousand things are read and checked in one go, 25 times as fast as one by one; only where that
  * fails it goes thing by thing, says which value doesn't fit, and takes the default for it.
@@ -15,9 +36,16 @@ export class ValueReader<V> {
   /** The defaults as JSON, one for each of `#keys`. */
   readonly #defaults: string[];
   readonly #limits: Map<string, readonly [f64, f64]> = new Map();
+  readonly #form: Form<V>;
 
-  constructor(kind: string, defaults: V, limits: Record<string, readonly [f64, f64]>) {
-    const json = JSON.parseValue(JSON.stringify(defaults));
+  constructor(
+    kind: string,
+    defaults: V,
+    limits: Record<string, readonly [f64, f64]>,
+    form: Form<V>,
+  ) {
+    this.#form = form;
+    const json = JSON.parseValue(form.text(defaults));
     this.#kind = kind;
     this.#keys = json.keys();
     this.#defaults = this.#keys.map((k) => valueOf(json, k));
@@ -50,23 +78,28 @@ export class ValueReader<V> {
    */
   columns(lines: readonly Line[], wrong: Wrongs, seeds: readonly i64[] = []): Columns<V> {
     const texts = this.#texts(lines, wrong);
-    const all = (): string => this.#object(
-      this.#keys.map((key, k) => {
-        const own = texts.map((t) => t[k]);
-        return `[${own.concat(this.#sown(key, this.#defaults[k], seeds)).join(",")}]`;
-      }),
+    const lists = (): string[][] => this.#keys.map(
+      (key, k) => texts.map((t) => t[k]).concat(this.#sown(key, this.#defaults[k], seeds)),
     );
+    const byName = (): string => this.#object(lists().map((l) => `[${l.join(",")}]`));
+    const byThing = (): string => {
+      const [all, out] = [lists(), [] as string[]];
+      for (let i: i64 = 0; i < lines.length + seeds.length; i++) {
+        out.push(this.#object(all.map((l) => l[i])));
+      }
+      return `[${out.join(",")}]`;
+    };
     try {
-      return JSON.parse<Columns<V>>(all());
+      return this.#form.columns(byName, byThing);
     } catch (_) {
       this.#mend(lines, texts, wrong);
-      return JSON.parse<Columns<V>>(all());
+      return this.#form.columns(byName, byThing);
     }
   }
 
   /** `value` as JSON by names, always written the same way. */
   written(value: V): Map<string, string> {
-    const json = JSON.parseValue(JSON.stringify(value));
+    const json = JSON.parseValue(this.#form.text(value));
     return new Map(this.#keys.map((k): [string, string] => [k, valueOf(json, k)]));
   }
 
@@ -75,10 +108,14 @@ export class ValueReader<V> {
     const limits = this.#limits.get(name);
     return this.#keys.includes(name) &&
       (limits == null || within(JSON.parseValue(json), limits[0], limits[1])) &&
-      this.#fault(
-        this.#object(this.#keys.map((k, i) => (k === name ? json : this.#defaults[i]))),
-      ) ===
-        "";
+      this.refuses(name, json) === "";
+  }
+
+  /** Why `json` isn't of the type of the value `name`, whatever its limits; "" when it is. */
+  refuses(name: string, json: string): string {
+    return this.#fault(
+      this.#object(this.#keys.map((k, i) => (k === name ? json : this.#defaults[i]))),
+    );
   }
 
   #sown(key: string, usual: string, seeds: readonly i64[]): string[] {
@@ -107,10 +144,10 @@ export class ValueReader<V> {
     const texts = this.#texts(lines, wrong);
     const all = (): string => `[${texts.map((t) => this.#object(t)).join(",")}]`;
     try {
-      return JSON.parse<V[]>(all());
+      return this.#form.list(all());
     } catch (_) {
       this.#mend(lines, texts, wrong);
-      return JSON.parse<V[]>(all());
+      return this.#form.list(all());
     }
   }
 
@@ -169,7 +206,7 @@ export class ValueReader<V> {
   /** Why `text` is no `V`; "" when it is one. */
   #fault(text: string): string {
     try {
-      const _ = JSON.parse<V>(text);
+      const _ = this.#form.one(text);
       return "";
     } catch (e) {
       return said(e).split(" at $")[0];
