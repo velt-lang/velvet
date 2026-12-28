@@ -1,8 +1,8 @@
 // liquid: `velvet-liquid/card`: `CardLiquid`, the same liquid worked out by the graphics card, for far more grains. Each step is
 // the functions of `Liquid`'s; only the sorting is another one (sorting.velt).
 
-import { GpuArray, gpuCode, GpuFunction } from "velvet-gpu";
-import { checkRoom, lay, Pulls, sensible, strong } from "./asked";
+import { BoundRun, ComputePass, GpuArguments, GpuArray, gpuCode, GpuFunction } from "velvet-gpu";
+import { checkRoom, lay, MOST_PULLS, Pulls, sensible, strong } from "./asked";
 import { Clock } from "./clock";
 import { fill, smooth } from "./field";
 import { LiquidOptions } from "./liquid";
@@ -23,7 +23,7 @@ import {
 import { burst, carry, crowd, gather, give, LIST, REACH, settle, shove } from "./step";
 
 /** Steps made up at once, at most: more than `Liquid` has, as an app may let time go by faster for smaller grains. */
-const MOST_STEPS: i64 = 10;
+const MOST_STEPS: i64 = 12;
 
 const CARRY = gpuCode(carry);
 const CLEAR = gpuCode(clear);
@@ -49,6 +49,13 @@ const INSIDE = gpuCode(inside);
 const zeros = (length: i64): GpuArray<f32> => new GpuArray<f32>(length);
 const wholes = (length: i64): GpuArray<u32> => new GpuArray<u32>(length);
 
+/** A function with its arguments: bound for the card, or to be called here where there is none. */
+type Act = { name: string; bound: BoundRun | null; here: () => void };
+
+function act<F>(f: GpuFunction<F>, args: GpuArguments<F>): Act {
+  return { name: f.name, bound: f.onProcessor ? null : f.bind(args), here: () => f.run(args) };
+}
+
 /**
  * As `Liquid`, whose words count here too. What is asked for is done by the card with the next `submit()`, in order. `grains`
  * has what `Liquid.write` gives, for a pipeline that draws them: nothing comes back to the processor. A lost card takes the
@@ -64,6 +71,16 @@ export class CardLiquid {
   #across: u32 = 0;
   #cells: u32 = 0;
   #blocks: u32 = 0;
+  /** Each part of a step in a pass by itself, so that captures and times tell them apart. For measuring: it costs more. */
+  apart: bool = false;
+  /**
+   * All that a step is, twice, as the lists change places after each. Made again for another number of grains or another room.
+   * Empty: it has to be.
+   */
+  #plans: Act[][] = [];
+  /** Whether the lists are the other way round than when those were made. */
+  #turned: bool = false;
+  #pass: ComputePass | null = null;
   readonly #clock = new Clock(MOST_STEPS);
   readonly #pulls = new Pulls();
   /** The pulls that the card has. */
@@ -153,28 +170,33 @@ export class CardLiquid {
 
   /** Makes the shaders without keeping the thread: before the first step, where a program loads. */
   async ready(): Promise<void> {
-    await this.#carry.ready();
-    await this.#clear.ready();
-    await this.#tally.ready();
-    await this.#sum.ready();
-    await this.#heads.ready();
-    await this.#begin.ready();
-    await this.#place.ready();
-    await this.#move.ready();
-    await this.#follow.ready();
-    await this.#fill.ready();
-    await this.#smooth.ready();
-    await this.#gather.ready();
-    await this.#crowd.ready();
-    await this.#shove.ready();
-    await this.#settle.ready();
-    await this.#burst.ready();
-    await this.#give.ready();
-    await this.#inside.ready();
+    const _ = await Promise.all([
+      this.#carry.ready(),
+      this.#clear.ready(),
+      this.#tally.ready(),
+      this.#sum.ready(),
+      this.#heads.ready(),
+      this.#begin.ready(),
+      this.#place.ready(),
+      this.#move.ready(),
+      this.#follow.ready(),
+      this.#fill.ready(),
+      this.#smooth.ready(),
+      this.#gather.ready(),
+      this.#crowd.ready(),
+      this.#shove.ready(),
+      this.#settle.ready(),
+      this.#burst.ready(),
+      this.#give.ready(),
+      this.#choose.ready(),
+      this.#grow.ready(),
+      this.#inside.ready(),
+    ]);
   }
 
   resize(width: f64, height: f64): void {
     checkRoom(width, height);
+    this.#forget();
     this.#width = width;
     this.#height = height;
     const side = REACH as f64;
@@ -217,15 +239,15 @@ export class CardLiquid {
   }
 
   release(): void {
-    this.#pulls.count = 0;
+    this.#pulls.clear();
   }
 
   pull(x: f64, y: f64, strength: f64, reach: f64): void {
     this.#pulls.add(x, y, strength, reach);
   }
 
-  push(x: f64, y: f64, speed: f64, reach: f64): void {
-    if (!sensible(x, y, speed, reach)) {
+  push(x: f64, y: f64, speed: f64, reach: f64, lump: f64 = 1.0): void {
+    if (!sensible(x, y, speed, reach) || !(lump > 0.0)) {
       return;
     }
     this.#bursts += 1;
@@ -239,6 +261,7 @@ export class CardLiquid {
       strong(speed),
       strong(reach),
       turn,
+      strong(lump),
       n,
     ]);
   }
@@ -247,9 +270,7 @@ export class CardLiquid {
     const n = this.#clock.due(seconds);
     if (n > 0) {
       this.#drawing.set(this.#pulls.numbers);
-    }
-    for (let i: i64 = 0; i < n; i++) {
-      this.#step();
+      this.#steps(n);
     }
     return n;
   }
@@ -257,57 +278,127 @@ export class CardLiquid {
   /** One step: a sixtieth of a second. */
   step(): void {
     this.#drawing.set(this.#pulls.numbers);
-    this.#step();
+    this.#steps(1);
   }
 
-  #step(): void {
-    const [n, w, h] = [this.#count as u32, this.#width as f32, this.#height as f32];
-    if (n === 0) {
+  /** So many steps, in one pass. */
+  #steps(count: i64): void {
+    if (this.#count === 0) {
       return;
     }
-    const many = this.#pulls.count as u32;
-    this.#carry.run([this.#at, this.#was, this.#speed, this.#drawing, many, w, h, n]);
-    this.#sort(n);
-    const [across, cells, at] = [this.#across, this.#cells, this.#at];
-    this.#fill.run([this.#full, this.#starts, cells]);
-    for (let i = 0; i < 2; i++) {
-      this.#smooth.run([this.#full2, this.#full, 1, cells]);
-      this.#smooth.run([this.#full, this.#full2, across, cells]);
+    if (this.#plans.length === 0) {
+      this.#plans = [this.#plan(), this.#plan()];
+      this.#turned = false;
     }
-    this.#gather.run([this.#list, this.#many, at, this.#starts, across, n]);
-    this.#crowd.run([this.#press, at, this.#list, this.#many, n]);
-    this.#shove.run([
-      this.#shift,
-      at,
-      this.#speed,
-      this.#press,
-      this.#full,
-      this.#list,
-      this.#many,
-      across,
-      n,
-    ]);
-    this.#settle.run([at, this.#speed, this.#was, this.#shift, w, h, n]);
-    this.#clock.steps += 1;
+    const plans = this.#plans;
+    const inOne = !this.apart && plans[0][0].bound !== null;
+    if (inOne) {
+      this.#open("liquid");
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      const plan = plans[this.#turned ? 1 : 0];
+      for (let k: i64 = 0; k < plan.length; k++) {
+        this.#act(plan[k], inOne);
+      }
+      this.#swap();
+      this.#turned = !this.#turned;
+      this.#clock.steps += 1;
+    }
+    if (inOne) {
+      this.#pass?.end();
+    }
   }
 
-  #sort(n: u32): void {
-    const [across, blocks] = [this.#across, this.#blocks];
-    this.#clear.run([this.#counts, blocks * BLOCK]);
-    this.#tally.run([this.#counts, this.#at, across, n]);
-    this.#sum.run([this.#sums, this.#counts, blocks]);
-    this.#heads.run([this.#before, this.#sums, blocks]);
-    this.#begin.run([this.#starts, this.#counts, this.#before, blocks]);
-    this.#clear.run([this.#counts, blocks * BLOCK]);
-    this.#clear.run([this.#order, n]);
-    this.#place.run([this.#order, this.#counts, this.#at, this.#starts, across, n]);
-    this.#reorder(n);
+  #open(name: string): void {
+    const had = this.#pass;
+    if (had === null) {
+      this.#pass = new ComputePass(name);
+    } else {
+      had.again(name);
+    }
+  }
+
+  #act(a: Act, inOne: bool): void {
+    const bound = a.bound;
+    if (bound === null) {
+      a.here();
+      return;
+    }
+    if (!inOne) {
+      this.#open(a.name);
+    }
+    const pass = this.#pass;
+    if (pass !== null) {
+      bound.run(pass);
+    }
+    if (!inOne) {
+      pass?.end();
+    }
+  }
+
+  /** What a step is with the lists as they are now; after it they have changed places. */
+  #plan(): Act[] {
+    const [n, w, h] = [this.#count as u32, this.#width as f32, this.#height as f32];
+    const [across, cells, blocks] = [this.#across, this.#cells, this.#blocks];
+    const [at, was, speed, at2, was2, speed2] = [
+      this.#at,
+      this.#was,
+      this.#speed,
+      this.#at2,
+      this.#was2,
+      this.#speed2,
+    ];
+    const [counts, starts, order, full, full2] = [
+      this.#counts,
+      this.#starts,
+      this.#order,
+      this.#full,
+      this.#full2,
+    ];
+    const [list, many, press, shift] = [this.#list, this.#many, this.#press, this.#shift];
+    const plan: Act[] = [
+      act(this.#carry, [at, was, speed, this.#drawing, MOST_PULLS as u32, w, h, n]),
+      act(this.#clear, [counts, blocks * BLOCK]),
+      act(this.#tally, [counts, at, across, n]),
+      act(this.#sum, [this.#sums, counts, blocks]),
+      act(this.#heads, [this.#before, this.#sums, blocks]),
+      act(this.#begin, [starts, counts, this.#before, blocks]),
+      act(this.#clear, [counts, blocks * BLOCK]),
+      act(this.#clear, [order, n]),
+      act(this.#place, [order, counts, at, starts, across, n]),
+      act(this.#move, [at2, was2, at, was, order, n]),
+      act(this.#follow, [speed2, this.#name2, speed, this.#name, order, n]),
+      act(this.#fill, [full, starts, cells]),
+      act(this.#smooth, [full2, full, 1, cells]),
+      act(this.#smooth, [full, full2, across, cells]),
+      act(this.#smooth, [full2, full, 1, cells]),
+      act(this.#smooth, [full, full2, across, cells]),
+      act(this.#gather, [list, many, at2, starts, across, n]),
+      act(this.#crowd, [press, at2, list, many, n]),
+      act(this.#shove, [shift, at2, speed2, press, full, list, many, across, n]),
+      act(this.#settle, [at2, speed2, was2, shift, w, h, n]),
+    ];
+    this.#swap();
+    return plan;
+  }
+
+  #forget(): void {
+    for (const plan of this.#plans) {
+      for (const a of plan) {
+        a.bound?.dispose();
+      }
+    }
+    this.#plans = [];
   }
 
   /** Grain `order[i]` comes to place i. */
   #reorder(n: u32): void {
     this.#move.run([this.#at2, this.#was2, this.#at, this.#was, this.#order, n]);
     this.#follow.run([this.#speed2, this.#name2, this.#speed, this.#name, this.#order, n]);
+    this.#swap();
+  }
+
+  #swap(): void {
     [this.#at, this.#at2] = [this.#at2, this.#at];
     [this.#was, this.#was2] = [this.#was2, this.#was];
     [this.#speed, this.#speed2] = [this.#speed2, this.#speed];
@@ -346,6 +437,7 @@ export class CardLiquid {
   }
 
   dispose(): void {
+    this.#forget();
     const all = [
       this.#at,
       this.#was,

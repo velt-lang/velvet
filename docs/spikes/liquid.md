@@ -56,7 +56,8 @@ Two things that made it fast, for whoever writes the next such loop:
 
 `velvet-liquid/card` has `CardLiquid`, with the words of `Liquid`. A step is the same functions, marked `@gpu`, that the processor runs; only
 the sorting is written again (`sorting.velt`), as loops whose turns can run at once: count who is in which cell, add up in blocks where each
-cell begins, take a place with an atomic, move there. A step is 20 runs of the card.
+cell begins, take a place with an atomic, move there. A step is 20 runs of the card, ten of them the sorting's; all
+steps of a picture are in one pass.
 
 After 12 steps with a pull and a splash every grain is within 0.01 lengths of where the processor has it, with a card (a program that stands
 in for one, on Linux) and without. Later they part, as in any liquid: in which order the grains of one cell lie is open on the card,
@@ -65,22 +66,36 @@ so their sums differ in the last bits, and that grows.
 Finer grains are slower on the screen, as each goes at most so many of its own lengths in a step. So with more than 9,000 the page lets the
 liquid's time go by faster, by the root of their number: 2.4 steps a picture for 50,000.
 
-The page takes the card by itself and begins with 50,000. It hears only how far its pictures are apart: below 50 a second it halves the
-grains, and takes that back if it was no help. `&thread` has the processor do it. The module has 3.1 MB with both, 0.76 with gzip.
+Finer grains also hold together less against a push, and what flies off gets smaller with them. So the page pushes 50,000 less than 9,000,
+by a measured rule: the drop opens as wide (179 points from the middle, against 187), and seven pieces are left after 0.8 s, not 35.
+A finger that pulled too hard pressed the liquid to 62 % of its area, and it tore into small holes when it was let go; that is the step
+and not the picture, and the pull is a quarter of what it was.
 
-**Not measured:** what a step costs on a real card. Here there is none.
+The page takes the card by itself and begins with 50,000. In the first second it has more, up to 200,000, if the card works less than
+half of the time between two pictures, and half as many below 55 pictures a second. After that it changes only below 50, for five
+seconds. `&thread` has the processor do it. The module has 3.6 MB with both.
+
+**Too slow all the same:** the liquid's time goes by the clock, so with fewer pictures there are more steps in each, up to 12. That holds
+50,000 grains in real time down to about 12 pictures a second. Below that it runs in slow motion; steps are never saved up.
+
+**Seen in a window:** on a Mac and on an iPad with M4, 60 pictures a second with 50,000 grains, most likely the screen's pace and not the card's.
+On an NVIDIA card in Chrome, without a window, no error; that card was held to a quarter of its clock and less, by heat, and gave 33 to 45.
+
+**What is dear:** `&times` shows what each part costs the card, where the browser says. With a program in place of a card, drawing the
+grains was by far the most, and all steps together a tenth of a picture. A real card may differ. For that the thickness has a quarter as
+many pixels where a grain's disc still covers some.
 
 ## The page
 
-Six passes: grains as soft discs that add up to a thickness (at half size), grains as dots, three that shrink and blur the thickness
+Six passes: grains as soft discs that add up to a thickness (at half size, or a quarter), grains as dots, three that shrink and blur the thickness
 widely, and one over all pixels that makes the skin. It chooses the number of grains by what a step takes in the first second, then leaves
 it, unless there are fewer than 50 pictures a second for five seconds. If the number changes, the drops keep their size, and their grains are finer or coarser.
 In a hidden tab the browser asks for no pictures, so nothing is worked out; after a pause it goes on where it was.
 
-`?grains=8000` sets the number, `&hue=0` to `2` the colour, `&copied` is for a browser without a window.
+`?grains=8000` sets the number, `&first=20000` where the card begins to choose, `&hue=0` to `2` the colour, `&copied` is for a browser without a window.
 
 ## Open
 
-- A phone, Firefox and Safari; and the figures of the page on a real card in a window.
-- Figures of the card's step, on three cards.
+- A phone and Firefox.
+- The card's own times, on three cards.
 - Threads: strips of cells for each worker, once WebAssembly has them.
