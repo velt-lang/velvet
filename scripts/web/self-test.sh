@@ -25,6 +25,7 @@ expect_failure() {
     *panic.velt) wanted="panic: index out of bounds" ;;
     *no-end.velt) wanted="deadline waiting for Velt program" ;;
     *good.velt) wanted="no wasm" ;;
+    *wrong.velt) wanted="Object.is equality" ;;
   esac
   if ! grep -Fq "$wanted" <<<"$output"; then
     echo "self-test: $1 did not contain expected '$wanted'" >&2
@@ -37,6 +38,7 @@ expect_failure "$root/fail.velt"
 expect_failure "$root/panic.velt"
 LIMIT=5 expect_failure "$root/no-end.velt"
 VELVET_NO_WASM=1 expect_failure "$root/good.velt"
+expect_failure "$root/wrong.velt"
 
 echo "web self-test: $run cases"
 exit "$failed"
