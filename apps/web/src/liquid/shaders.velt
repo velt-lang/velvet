@@ -8,7 +8,7 @@ struct Look {
   room: vec2f,    // the picture, in lengths of the liquid
   dense: f32,     // pixels that a point has
   grain: f32,     // the radius of a grain, in pixels
-  deep: vec4f, body: vec4f, rim: vec4f, spark: vec4f,
+  deep: vec4f, body: vec4f, rim: vec4f, spark: vec4f, warm: vec4f,
 }
 @group(0) @binding(0) var<storage, read> look: Look;
 fn hash(n: f32) -> f32 { return fract(sin(n * 12.9898) * 43758.547); }
@@ -33,7 +33,7 @@ const WIDE = 3.3;
 
 @vertex fn grain_v(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> At {
   let g = grains[i]; let c = corner(v); let s = hash(g.z + 0.5);
-  let r = look.grain * mix(0.7, 1.5, s * s * s) + 1.0;
+  let r = look.grain * mix(0.8, 1.35, s) + 1.0;
   var p = place(g.xy); p += vec4f(c * r * 2.0 / look.size, 0.0, 0.0);
   return At(p, c * r, vec4f(s, hash(g.z + 7.1), g.w, r - 1.0));
 }
@@ -41,7 +41,8 @@ const WIDE = 3.3;
   let d = length(a.uv);
   let c = clamp(a.say.w - d + 0.5, 0.0, 1.0);
   let blink = 0.75 + 0.25 * sin(look.time * (0.6 + a.say.y * 1.7) + a.say.y * 40.0);
-  return vec4f(c * mix(0.16, 1.0, pow(a.say.x, 5.0)) * blink, c * min(a.say.z * 0.02, 1.0), 0.0, 1.0);
+  // (All of them are the stuff that it is made of; a few sparkle.)
+  return vec4f(c * pow(a.say.x, 9.0) * blink, c * min(a.say.z * 0.02, 1.0), c * mix(0.45, 1.0, a.say.y), 1.0);
 }
 `;
 
@@ -88,11 +89,12 @@ fn cubic(t: texture_2d<f32>, uv: vec2f) -> vec4f {
   return a.y * (a.x * textureSampleLevel(t, smooth_, vec2f(u.x, u.y), 0.0) + b.x * textureSampleLevel(t, smooth_, vec2f(v.x, u.y), 0.0))
     + b.y * (a.x * textureSampleLevel(t, smooth_, vec2f(u.x, v.y), 0.0) + b.x * textureSampleLevel(t, smooth_, vec2f(v.x, v.y), 0.0));
 }
+// How high the skin stands, in points: a whole drop's bulge, and with it the roundness of its edge.
+fn bulge(uv: vec2f) -> f32 { let w = cubic(far, uv).x; return w * w * 62.0; }
 fn height(uv: vec2f) -> f32 {
-  let t = cubic(thick, uv).x; let w = cubic(far, uv).x;
-  let near_ = clamp((t - 0.4) / 0.75, 0.0, 1.0);
+  let near_ = clamp((cubic(thick, uv).x - 0.4) / 0.75, 0.0, 1.0);
   let small = near_ * (2.0 - near_);
-  return small * 5.0 + small * w * w * 58.0;
+  return small * (5.0 + bulge(uv));
 }
 fn dust(p: vec2f) -> f32 {
   var sum = 0.0;
@@ -106,6 +108,8 @@ fn dust(p: vec2f) -> f32 {
   return sum;
 }
 fn shine(n: vec3f, to: vec3f, sharp: f32) -> f32 { return pow(max(dot(n, normalize(to + vec3f(0.0, 0.0, 1.0))), 0.0), sharp); }
+// A lamp without an edge: 1 in its middle, and the second number says how far it reaches.
+fn soft(near_: f32, wide: f32) -> f32 { return exp((near_ - 1.0) / wide); }
 @fragment fn skin(a: At) -> @location(0) vec4f {
   let px = 1.0 / look.size; let uv = a.at.xy * px; let p = a.at.xy / look.dense;
   let e = look.unit * 0.5; let t = cubic(thick, uv);
@@ -116,28 +120,36 @@ fn shine(n: vec3f, to: vec3f, sharp: f32) -> f32 { return pow(max(dot(n, normali
   let glow = w.x * w.x;
   var back = look.rim.rgb * 0.05 * glow + look.spark.rgb * dust(p) * 0.5;
   if (cover <= 0.0) { return vec4f(back, 1.0); }
-  let hx = height(uv + vec2f(e, 0.0) * px) - height(uv - vec2f(e, 0.0) * px);
-  let hy = height(uv + vec2f(0.0, e) * px) - height(uv - vec2f(0.0, e) * px);
-  let n = normalize(vec3f(-vec2f(hx, hy) * look.dense / (2.0 * e), 1.0));
-  let facing = n.z; let rim = pow(1.0 - facing, 3.0);
-  let seen = textureSampleLevel(dots, smooth_, uv - n.xy * 9.0 * look.dense * px, 0.0);
+  let right = vec2f(e, 0.0) * px; let below_ = vec2f(0.0, e) * px;
+  let steep = look.dense / (2.0 * e);
+  let n = normalize(vec3f(-vec2f(height(uv + right) - height(uv - right), height(uv + below_) - height(uv - below_)) * steep, 1.0));
+  // The body without its edge: lamps are mirrored in this one, so that they are broad and not a line along the rim.
+  let body = normalize(vec3f(-vec2f(bulge(uv + right) - bulge(uv - right), bulge(uv + below_) - bulge(uv - below_)) * steep, 1.0));
+  let facing = n.z; let turned = 1.0 - facing;
+  let points = inside / look.dense;
   let quick = min(t.y / max(t.x, 0.1), 1.0);
-  let depth = smoothstep(0.3, 0.9, w.x);
-  // dark in the depth, light comes out below, away from the lamp
+  let depth = smoothstep(0.35, 0.95, w.x);
   let lit = 0.5 + 0.5 * dot(n.xy, normalize(vec2f(0.45, 0.9)));
-  let turned = 1.0 - facing;
-  var c = mix(look.body.rgb, look.deep.rgb, depth);
-  c += look.body.rgb * quick * 0.7;
-  c += look.rim.rgb * turned * (0.10 + lit * lit * 0.55);           // light that went through and gathers below
-  c += (look.spark.rgb * seen.x + look.rim.rgb * seen.y * 0.35) * (0.3 + 0.7 * facing);
-  c += look.rim.rgb * pow(turned, 3.5) * 1.3;
-  let close = exp(-inside / (1.1 * look.dense));
+  // It is dark in the depth, and warm where the light has come through.
+  let tint = mix(look.body.rgb, look.warm.rgb, smoothstep(0.35, 1.0, 0.5 + 0.75 * dot(body.xy, normalize(vec2f(0.6, 0.8)))));
+  var c = mix(tint, look.deep.rgb, depth);
+  c += tint * quick * 0.3;
+  c += mix(look.rim.rgb, look.warm.rgb, 0.45) * turned * (0.08 + lit * lit * 0.6);
+  // The grains, seen through the skin; at the edge it bends too much to see any.
+  let seen = textureSampleLevel(dots, smooth_, uv - body.xy * 7.0 * look.dense * px, 0.0);
+  let clear_ = smoothstep(1.0, 9.0, points) * smoothstep(0.35, 0.8, facing);
+  c += clear_ * (mix(look.rim.rgb, tint * 2.0, 0.4) * seen.z * mix(0.5, 0.2, depth) + look.spark.rgb * seen.x * 0.9 + look.warm.rgb * seen.y * 0.3);
+  c += look.rim.rgb * pow(turned, 3.5) * 1.2;
+  let close = exp(-points / 1.1);
   c += mix(look.rim.rgb, look.spark.rgb, 0.5) * close * (0.25 + 0.6 * lit);
-  // a lamp above on the left, its softbox, and a faint one from below
-  let above = shine(n, normalize(vec3f(-0.52, -0.74, 0.5)), 1.0);
-  c += vec3f(1.0, 0.98, 0.96) * (smoothstep(0.9905, 0.9945, above) * 0.95 + pow(above, 60.0) * 0.30 + pow(above, 9.0) * 0.05);
-  let below = shine(n, normalize(vec3f(0.6, 0.72, 0.4)), 1.0);
-  c += mix(look.rim.rgb, vec3f(1.0), 0.5) * (smoothstep(0.996, 0.998, below) * 0.45 + pow(below, 50.0) * 0.18);
+  // A broad lamp above on the left with a soft edge, a small one beside it, and a faint one from below.
+  let edge = smoothstep(2.0, 12.0, points);
+  let above = shine(body, normalize(vec3f(-0.55, -0.78, 0.72)), 1.0);
+  c += vec3f(1.0, 0.985, 0.97) * edge * (soft(above, 0.012) * 0.62 + soft(above, 0.0022) * 0.45 + pow(above, 14.0) * 0.07);
+  let small = shine(body, normalize(vec3f(-0.05, -0.8, 0.62)), 1.0);
+  c += vec3f(1.0) * edge * soft(small, 0.0012) * 0.55;
+  let below = shine(body, normalize(vec3f(0.55, 0.75, 0.6)), 1.0);
+  c += look.warm.rgb * edge * (soft(below, 0.02) * 0.32 + pow(below, 10.0) * 0.08);
   c = c / (1.0 + max(c - 0.8, vec3f()) * 0.6);
   return vec4f(mix(back, c, cover), 1.0);
 }
