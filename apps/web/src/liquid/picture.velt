@@ -1,0 +1,170 @@
+// web: (a trial) `Picture`: draws the liquid. The grains go into a small picture as soft discs that add up to a thickness, and
+// into another as dots; the thickness is blurred once more, widely, for the bulge of a whole drop; and one pass over all pixels
+// makes a skin of the two, with light and shadow, and the dots seen through it.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Clear,
+  Format,
+  Pass,
+  Pipeline,
+  Sampler,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { HUE_NUMBERS } from "./colors";
+import { BLUR, GRAINS, SKIN } from "./shaders";
+
+const NOTHING: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+/** Numbers of `Look` before its colours. */
+const HEAD: i64 = 8;
+/** Pixels of the wide blur are so many of the thickness's. */
+const LESS: i32 = 4;
+
+const part = (whole: i32, by: i32): i32 => Math.max((whole + by - 1) / by, 1) as i32;
+const image = (name: string, width: i32, height: i32, format: i32): Texture => Texture.make({
+  name,
+  width,
+  height,
+  format,
+  use: TextureUse.Target | TextureUse.Sampled,
+});
+const over = (fragment: string): Pipeline => Pipeline.render(BLUR, {
+  name: "blur",
+  vertex: "whole",
+  fragment,
+  format: Format.Rgba16f,
+  blend: Blend.None,
+});
+const grains = (what: string, format: i32): Pipeline => Pipeline.render(GRAINS, {
+  name: "grains",
+  vertex: `${what}_v`,
+  fragment: `${what}_f`,
+  format,
+  blend: Blend.Add,
+});
+
+/** What depends on the picture's size. */
+type Images = {
+  width: i32;
+  height: i32;
+  thick: Texture;
+  dots: Texture;
+  wide: Texture;
+  wide2: Texture;
+  bound: Bindings[];
+};
+
+export class Picture {
+  readonly #drop = grains("drop", Format.Rgba16f);
+  readonly #dot = grains("grain", Format.Rgba8);
+  readonly #less = over("less");
+  readonly #across = over("across");
+  readonly #down = over("down");
+  readonly #skin = Pipeline.render(SKIN, {
+    name: "skin",
+    vertex: "whole",
+    fragment: "skin",
+    blend: Blend.None,
+  });
+  readonly #sampler = new Sampler();
+  readonly #look = new Buffer((HEAD + HUE_NUMBERS) * 4, BufferUse.Storage, "look");
+  readonly #grains: Buffer;
+  readonly #numbers: f32[] = new Array<f32>(HEAD + HUE_NUMBERS).fill(0.0);
+  readonly #dropBound: Bindings;
+  readonly #dotBound: Bindings;
+  #images: Images | null = null;
+
+  constructor(most: i64) {
+    this.#grains = new Buffer(most * 16, BufferUse.Storage, "grains");
+    this.#dropBound = this.#drop.bind(0, [this.#look, this.#grains]);
+    this.#dotBound = this.#dot.bind(0, [this.#look, this.#grains]);
+  }
+
+  #sized(width: i32, height: i32): Images {
+    const had = this.#images;
+    if (had !== null && had.width === width && had.height === height) {
+      return had;
+    }
+    if (had !== null) {
+      for (const t of [had.thick, had.dots, had.wide, had.wide2]) {
+        t.dispose();
+      }
+      for (const b of had.bound) {
+        b.dispose();
+      }
+    }
+    const [w, h] = [part(width, 2), part(height, 2)];
+    const thick = image("thickness", w, h, Format.Rgba16f);
+    const dots = image("dots", width, height, Format.Rgba8);
+    const wide = image("wide", part(w, LESS), part(h, LESS), Format.Rgba16f);
+    const wide2 = image("wide 2", part(w, LESS), part(h, LESS), Format.Rgba16f);
+    const s = this.#sampler;
+    const bound = [
+      this.#less.bind(0, [thick, s]),
+      this.#across.bind(0, [wide, s]),
+      this.#down.bind(0, [wide2, s]),
+      this.#skin.bind(0, [this.#look, thick, wide, dots, s]),
+    ];
+    const made: Images = { width, height, thick, dots, wide, wide2, bound };
+    this.#images = made;
+    return made;
+  }
+
+  /**
+   * Draws `count` grains (`Liquid.write`) into `target` and hands it to the card. `unit`: pixels that a length of the liquid
+   * takes; `density`: pixels that a point has; `hue`: four colours.
+   */
+  draw(
+    target: Texture,
+    all: readonly f32[],
+    count: i64,
+    unit: f64,
+    density: f64,
+    time: f64,
+    hue: readonly f32[],
+  ): void {
+    const { width, height } = target;
+    const i = this.#sized(width, height);
+    const n = this.#numbers;
+    n[0] = width as f32;
+    n[1] = height as f32;
+    n[2] = unit as f32;
+    n[3] = time as f32;
+    n[4] = ((width as f64) / unit) as f32;
+    n[5] = ((height as f64) / unit) as f32;
+    n[6] = density as f32;
+    // (Finer grains where there are more of them.)
+    n[7] = Math.min(0.62 * density, unit * 0.11) as f32;
+    for (let k: i64 = 0; k < HUE_NUMBERS; k++) {
+      n[HEAD + k] = hue[k];
+    }
+    this.#look.write(n);
+    this.#grains.write(all, 0, count * 4);
+    pass(i.thick, this.#drop, this.#dropBound, 6, count as i32);
+    pass(i.dots, this.#dot, this.#dotBound, 6, count as i32);
+    pass(i.wide, this.#less, i.bound[0], 3, 1);
+    pass(i.wide2, this.#across, i.bound[1], 3, 1);
+    pass(i.wide, this.#down, i.bound[2], 3, 1);
+    pass(target, this.#skin, i.bound[3], 3, 1);
+    submit();
+  }
+}
+
+function pass(
+  color: Texture,
+  pipeline: Pipeline,
+  bound: Bindings,
+  vertices: i32,
+  instances: i32,
+): void {
+  const p = new Pass({ color, clear: NOTHING });
+  p.pipeline(pipeline);
+  p.bind(0, bound);
+  p.draw(vertices, instances);
+  p.end();
+}

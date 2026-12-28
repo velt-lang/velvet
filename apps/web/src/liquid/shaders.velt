@@ -1,0 +1,144 @@
+// web: (a trial) the liquid's shaders (WGSL). How they follow each other: picture.velt.
+
+const LOOK = `
+struct Look {
+  size: vec2f,    // the picture, in pixels
+  unit: f32,      // pixels that a length of the liquid takes
+  time: f32,
+  room: vec2f,    // the picture, in lengths of the liquid
+  dense: f32,     // pixels that a point has
+  grain: f32,     // the radius of a grain, in pixels
+  deep: vec4f, body: vec4f, rim: vec4f, spark: vec4f,
+}
+@group(0) @binding(0) var<storage, read> look: Look;
+fn hash(n: f32) -> f32 { return fract(sin(n * 12.9898) * 43758.547); }
+`;
+
+/** The grains, `x, y, its own number, speed` each: as soft discs that add up to a thickness, and as the dots seen inside. */
+export const GRAINS = `${LOOK}
+@group(0) @binding(1) var<storage, read> grains: array<vec4f>;
+struct At { @builtin(position) at: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) say: vec4f }
+fn corner(v: u32) -> vec2f { return vec2f(f32((v == 1u) || (v == 2u) || (v == 4u)), f32((v == 2u) || (v == 4u) || (v == 5u))) * 2.0 - 1.0; }
+fn place(p: vec2f) -> vec4f { return vec4f(p.x / look.room.x * 2.0 - 1.0, 1.0 - p.y / look.room.y * 2.0, 0.0, 1.0); }
+const WIDE = 3.3;
+@vertex fn drop_v(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> At {
+  let g = grains[i]; let c = corner(v);
+  return At(place(g.xy + c * WIDE), c, g);
+}
+@fragment fn drop_f(a: At) -> @location(0) vec4f {
+  let q = max(1.0 - dot(a.uv, a.uv), 0.0);
+  let w = q * q * 3.0 / (3.14159 * WIDE * WIDE);
+  return vec4f(w, w * min(a.say.w * 0.02, 2.0), 0.0, 1.0);
+}
+
+@vertex fn grain_v(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> At {
+  let g = grains[i]; let c = corner(v); let s = hash(g.z + 0.5);
+  let r = look.grain * mix(0.7, 1.5, s * s * s) + 1.0;
+  var p = place(g.xy); p += vec4f(c * r * 2.0 / look.size, 0.0, 0.0);
+  return At(p, c * r, vec4f(s, hash(g.z + 7.1), g.w, r - 1.0));
+}
+@fragment fn grain_f(a: At) -> @location(0) vec4f {
+  let d = length(a.uv);
+  let c = clamp(a.say.w - d + 0.5, 0.0, 1.0);
+  let blink = 0.75 + 0.25 * sin(look.time * (0.6 + a.say.y * 1.7) + a.say.y * 40.0);
+  return vec4f(c * mix(0.16, 1.0, pow(a.say.x, 5.0)) * blink, c * min(a.say.z * 0.02, 1.0), 0.0, 1.0);
+}
+`;
+
+/** What reads one picture and writes a smaller or softer one. */
+export const BLUR = `
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var smooth_: sampler;
+struct At { @builtin(position) at: vec4f, @location(0) uv: vec2f }
+@vertex fn whole(@builtin(vertex_index) v: u32) -> At {
+  let c = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0;
+  return At(vec4f(c * 2.0 - 1.0, 0.0, 1.0), vec2f(c.x, 1.0 - c.y));
+}
+fn blurred(uv: vec2f, way: vec2f) -> vec4f {
+  let px = way / vec2f(textureDimensions(image));
+  var sum = vec4f(); var all = 0.0;
+  for (var i = -9; i <= 9; i++) { let w = exp(-f32(i * i) / 40.0); sum += w * textureSampleLevel(image, smooth_, uv + px * f32(i) * 1.6, 0.0); all += w; }
+  return sum / all;
+}
+@fragment fn across(a: At) -> @location(0) vec4f { return blurred(a.uv, vec2f(1.0, 0.0)); }
+@fragment fn down(a: At) -> @location(0) vec4f { return blurred(a.uv, vec2f(0.0, 1.0)); }
+@fragment fn less(a: At) -> @location(0) vec4f {
+  let px = 1.0 / vec2f(textureDimensions(image)); var s = vec4f();
+  for (var i = 0; i < 4; i++) { s += textureSampleLevel(image, smooth_, a.uv + px * (vec2f(f32(i & 1), f32(i >> 1)) * 2.0 - 1.0), 0.0); }
+  let t = s * 0.25; return vec4f(smoothstep(0.2, 0.8, t.x), t.y, 0.0, 1.0);
+}
+`;
+
+/** All together: a glassy skin over the dots, with the dust behind it. */
+export const SKIN = `${LOOK}
+@group(0) @binding(1) var thick: texture_2d<f32>;
+@group(0) @binding(2) var far: texture_2d<f32>;
+@group(0) @binding(3) var dots: texture_2d<f32>;
+@group(0) @binding(4) var smooth_: sampler;
+struct At { @builtin(position) at: vec4f, @location(0) uv: vec2f }
+@vertex fn whole(@builtin(vertex_index) v: u32) -> At {
+  let c = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0;
+  return At(vec4f(c * 2.0 - 1.0, 0.0, 1.0), vec2f(c.x, 1.0 - c.y));
+}
+fn cubic(t: texture_2d<f32>, uv: vec2f) -> vec4f {
+  let size = vec2f(textureDimensions(t)); let p = uv * size - 0.5; let f = fract(p); let i = p - f;
+  let w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0; let w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+  let w3 = f * f * f / 6.0; let w2 = 1.0 - w0 - w1 - w3; let a = w0 + w1; let b = w2 + w3;
+  let u = (i - 0.5 + w1 / a) / size; let v = (i + 1.5 + w3 / b) / size;
+  return a.y * (a.x * textureSampleLevel(t, smooth_, vec2f(u.x, u.y), 0.0) + b.x * textureSampleLevel(t, smooth_, vec2f(v.x, u.y), 0.0))
+    + b.y * (a.x * textureSampleLevel(t, smooth_, vec2f(u.x, v.y), 0.0) + b.x * textureSampleLevel(t, smooth_, vec2f(v.x, v.y), 0.0));
+}
+fn height(uv: vec2f) -> f32 {
+  let t = cubic(thick, uv).x; let w = cubic(far, uv).x;
+  let near_ = clamp((t - 0.4) / 0.75, 0.0, 1.0);
+  let small = near_ * (2.0 - near_);
+  return small * 5.0 + small * w * w * 58.0;
+}
+fn dust(p: vec2f) -> f32 {
+  var sum = 0.0;
+  for (var k = 0; k < 3; k++) {
+    let size = 46.0 + 34.0 * f32(k); let q = p / size + vec2f(look.time * 0.012 * f32(k + 1), look.time * 0.007) + f32(k) * 17.3;
+    let c = floor(q); let s = c.x * 7.13 + c.y * 157.31 + f32(k) * 3.7;
+    let o = vec2f(hash(s), hash(s + 1.7)) * 0.7 + 0.15 + 0.12 * vec2f(sin(look.time * 0.3 + s), cos(look.time * 0.23 + s));
+    let d = length(q - c - o) * size; let r = 0.35 + hash(s + 4.0) * 0.8;
+    sum += smoothstep(r + 0.6, r - 0.4, d) * (0.1 + 0.5 * hash(s + 9.0) * hash(s + 2.2)) * (0.7 + 0.3 * sin(look.time * 0.8 + s));
+  }
+  return sum;
+}
+fn shine(n: vec3f, to: vec3f, sharp: f32) -> f32 { return pow(max(dot(n, normalize(to + vec3f(0.0, 0.0, 1.0))), 0.0), sharp); }
+@fragment fn skin(a: At) -> @location(0) vec4f {
+  let px = 1.0 / look.size; let uv = a.at.xy * px; let p = a.at.xy / look.dense;
+  let e = look.unit * 0.5; let t = cubic(thick, uv);
+  let g = vec2f(cubic(thick, uv + vec2f(px.x, 0.0)).x - cubic(thick, uv - vec2f(px.x, 0.0)).x, cubic(thick, uv + vec2f(0.0, px.y)).x - cubic(thick, uv - vec2f(0.0, px.y)).x) * 0.5;
+  let inside = (t.x - 0.5) / max(length(g), 0.004);      // pixels from the edge
+  let cover = clamp(inside + 0.5, 0.0, 1.0);
+  let w = cubic(far, uv);
+  let glow = w.x * w.x;
+  var back = look.rim.rgb * 0.05 * glow + look.spark.rgb * dust(p) * 0.5;
+  if (cover <= 0.0) { return vec4f(back, 1.0); }
+  let hx = height(uv + vec2f(e, 0.0) * px) - height(uv - vec2f(e, 0.0) * px);
+  let hy = height(uv + vec2f(0.0, e) * px) - height(uv - vec2f(0.0, e) * px);
+  let n = normalize(vec3f(-vec2f(hx, hy) * look.dense / (2.0 * e), 1.0));
+  let facing = n.z; let rim = pow(1.0 - facing, 3.0);
+  let seen = textureSampleLevel(dots, smooth_, uv - n.xy * 9.0 * look.dense * px, 0.0);
+  let quick = min(t.y / max(t.x, 0.1), 1.0);
+  let depth = smoothstep(0.3, 0.9, w.x);
+  // dark in the depth, light comes out below, away from the lamp
+  let lit = 0.5 + 0.5 * dot(n.xy, normalize(vec2f(0.45, 0.9)));
+  let turned = 1.0 - facing;
+  var c = mix(look.body.rgb, look.deep.rgb, depth);
+  c += look.body.rgb * quick * 0.7;
+  c += look.rim.rgb * turned * (0.10 + lit * lit * 0.55);           // light that went through and gathers below
+  c += (look.spark.rgb * seen.x + look.rim.rgb * seen.y * 0.35) * (0.3 + 0.7 * facing);
+  c += look.rim.rgb * pow(turned, 3.5) * 1.3;
+  let close = exp(-inside / (1.1 * look.dense));
+  c += mix(look.rim.rgb, look.spark.rgb, 0.5) * close * (0.25 + 0.6 * lit);
+  // a lamp above on the left, its softbox, and a faint one from below
+  let above = shine(n, normalize(vec3f(-0.52, -0.74, 0.5)), 1.0);
+  c += vec3f(1.0, 0.98, 0.96) * (smoothstep(0.9905, 0.9945, above) * 0.95 + pow(above, 60.0) * 0.30 + pow(above, 9.0) * 0.05);
+  let below = shine(n, normalize(vec3f(0.6, 0.72, 0.4)), 1.0);
+  c += mix(look.rim.rgb, vec3f(1.0), 0.5) * (smoothstep(0.996, 0.998, below) * 0.45 + pow(below, 50.0) * 0.18);
+  c = c / (1.0 + max(c - 0.8, vec3f()) * 0.6);
+  return vec4f(mix(back, c, cover), 1.0);
+}
+`;
