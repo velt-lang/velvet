@@ -1,0 +1,247 @@
+// code-app (internal): `Running`, live values from the user's yes until they stop them: the copy, the build and the app, and all of that
+// again when something was saved that the app can't show.
+
+import { CodeDocument } from "velvet-code";
+import { Copied } from "./copied";
+import { Lives } from "./lives";
+import { fileOf, Place } from "./place";
+import { Job, Programs } from "./programs";
+import { Session } from "./session";
+
+export type LiveState = "off" | "building" | "starting" | "running" | "failed";
+
+/** An open file and its document. */
+export type OpenFile = { readonly path: string; readonly document: CodeDocument };
+
+export type RunningNeeds = {
+  readonly programs: Programs;
+  readonly lives: Lives;
+  readonly open: () => readonly OpenFile[];
+  /** Something is another here. */
+  readonly told: () => void;
+  /** It was stopped, as it would be built from something else than what the user said yes to. */
+  readonly another: (place: Place) => void;
+};
+
+/** So long (ms) what was ended may take until it is over. */
+const PATIENCE = 10000;
+
+async function over(done: Promise<string>): Promise<void> {
+  const _ = await done;
+}
+
+async function allOver(ending: readonly Promise<void>[]): Promise<void> {
+  for (const e of ending) {
+    await e;
+  }
+}
+
+export class Running {
+  readonly #needs: RunningNeeds;
+  #state: LiveState = "off";
+  /** When it began (ms). */
+  #since: f64 = 0.0;
+  /** Why it failed; "": it didn't. */
+  #why: string = "";
+  #place: Place | null = null;
+  /** The manifests as they were when the user was asked. (Here alone, until it is stopped: a new start asks anew.) */
+  #agreed: string = "";
+  /** The app that is there, and the one that takes its place once it is. */
+  #now: Session | null = null;
+  #next: Session | null = null;
+  #job: Job | null = null;
+  /** What was ended and may not be over yet: until then its files can't be written. */
+  #ending: Promise<void>[] = [];
+  /** Counts what was begun, so that what comes late of an earlier one is known. */
+  #turn: i64 = 0;
+  /** Something was saved while it was built. */
+  #isOld: bool = false;
+
+  constructor(needs: RunningNeeds) {
+    this.#needs = needs;
+  }
+
+  get state(): LiveState {
+    return this.#state;
+  }
+
+  get since(): f64 {
+    return this.#since;
+  }
+
+  get why(): string {
+    return this.#why;
+  }
+
+  get place(): Place | null {
+    return this.#place;
+  }
+
+  /** An app is there, though a newer one may be on its way. */
+  get isShown(): bool {
+    return this.#now !== null;
+  }
+
+  /**
+   * After the user's yes, and never without: it is built and started, and again when that is needed. `agreed`: the manifests that the yes
+   * was to.
+   */
+  begin(place: Place, agreed: string): void {
+    this.stop();
+    [this.#place, this.#agreed] = [place, agreed];
+    const _ = this.#build(place);
+  }
+
+  stop(): void {
+    this.#turn += 1;
+    const job = this.#job;
+    if (job !== null) {
+      job.end();
+      this.#ending.push(over(job.done));
+    }
+    const [next, now] = [this.#next, this.#now];
+    this.#leave(next);
+    this.#leave(now);
+    this.#job = null;
+    this.#next = null;
+    this.#now = null;
+    this.#place = null;
+    this.#agreed = "";
+    this.#isOld = false;
+    this.#set("off");
+  }
+
+  #leave(session: Session | null): void {
+    if (session !== null) {
+      session.stop();
+      this.#ending.push(session.ended);
+    }
+  }
+
+  #set(state: LiveState, why: string = ""): void {
+    [this.#state, this.#why] = [state, why];
+    this.#since = performance.now();
+    const told = this.#needs.told;
+    told();
+  }
+
+  async #build(place: Place): Promise<void> {
+    this.#turn += 1;
+    const turn = this.#turn;
+    this.#isOld = false;
+    // (One that was built and isn't there yet is of an older text.)
+    const next = this.#next;
+    this.#leave(next);
+    this.#next = null;
+    this.#set("building");
+    // (One that doesn't end: the build says then what it can't write.)
+    await Promise.race([allOver([...this.#ending]), sleep(PATIENCE)]);
+    if (turn !== this.#turn) {
+      return;
+    }
+    this.#ending = [];
+    const { programs } = this.#needs;
+    const { files, wrong } = await programs.copy(place);
+    if (turn !== this.#turn) {
+      return;
+    }
+    if (wrong !== "") {
+      this.#set("failed", wrong);
+      return;
+    }
+    const now = await programs.manifests(place);
+    if (turn !== this.#turn) {
+      return;
+    }
+    if (now === "" || now !== this.#agreed) {
+      this.stop();
+      const another = this.#needs.another;
+      another(place);
+      return;
+    }
+    const program = place.programs.find((p) => p !== this.#now?.program) ?? "";
+    const job = programs.build(place, program);
+    this.#job = job;
+    const why = await job.done;
+    if (turn !== this.#turn) {
+      return;
+    }
+    this.#job = null;
+    if (this.#isOld) {
+      await this.#build(place);
+    } else if (why !== "") {
+      this.#set("failed", why);
+    } else {
+      this.#start(place, program, files, turn);
+    }
+  }
+
+  #start(place: Place, program: string, files: readonly Copied[], turn: i64): void {
+    this.#set("starting");
+    const { lives, open, programs } = this.#needs;
+    const session = new Session(place, program, files, lives, {
+      there: () => {
+        if (turn === this.#turn) {
+          const before = this.#now;
+          this.#now = this.#next;
+          this.#next = null;
+          this.#leave(before);
+          this.#set("running");
+        }
+      },
+      over: (why) => this.#ended(turn, why),
+    });
+    this.#next = session;
+    for (const { document, path } of open()) {
+      session.opened(path, document);
+    }
+    session.begin(programs);
+  }
+
+  /** An app is over by itself: its window was closed, or it broke. */
+  #ended(turn: i64, why: string): void {
+    if (this.#next === null && this.#state === "running") {
+      this.#now = null;
+      if (why === "") {
+        this.stop();
+      } else {
+        this.#set("failed", why);
+      }
+    } else if (turn === this.#turn && this.#next !== null) {
+      this.#next = null;
+      this.#set("failed", why === "" ? "the app ended before it was there" : why);
+    } else {
+      // (The one before, while a newer one is built: that comes all the same.)
+      this.#now = null;
+    }
+  }
+
+  // — What happens in files —
+
+  opened(path: string, document: CodeDocument): void {
+    this.#now?.opened(path, document);
+    this.#next?.opened(path, document);
+  }
+
+  closed(path: string, isSaved: bool): void {
+    this.#now?.closed(path, isSaved);
+    this.#next?.closed(path, isSaved);
+  }
+
+  /** The user saved it here (what another program wrote never comes to this), and `text` is on the disk now. What the app shows as it is needs no build. */
+  saved(path: string, text: string): void {
+    const place = this.#place;
+    if (place === null || fileOf(place, path) === "") {
+      return;
+    }
+    if (this.#state === "building") {
+      this.#isOld = true;
+      return;
+    }
+    const session = this.#next ?? this.#now;
+    // (After a build that failed, what was saved may have mended it.)
+    if (this.#state === "failed" || session === null || session.isBehind(path, text)) {
+      const _ = this.#build(place);
+    }
+  }
+}

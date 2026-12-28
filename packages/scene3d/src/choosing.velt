@@ -19,6 +19,7 @@ import {
   JUDGE_ASKING,
   PIECE,
   ROOM,
+  SPREAD,
   TELL,
   TRIES,
   WRITE,
@@ -199,14 +200,20 @@ export class Choosing {
   #due: bool = false;
   readonly #job: Buffer;
   readonly #fine: Buffer;
+  /** The groups that aren't good enough, by object and group. */
+  readonly #open: Buffer;
   readonly #coarser: Buffer;
   readonly #numbers: f32[] = new Array<f32>(32).fill(0.0);
   readonly #counts: u32[] = new Array<u32>(12).fill(0);
   /** (Kept: to look them up by their texts takes memory.) */
   readonly #steps: Steps = steps();
-  #pass: ComputePass | null = null;
+  /** Ready, and its steps not recorded yet. */
+  waits: bool = false;
+  /** Of how many objects. */
+  #objects: i64 = 0;
   /** What the four steps bind, one list each, for the buffers they were made for. */
   #judge: Bindings[] = [];
+  #spread: Bindings[] = [];
   #choose: Bindings[] = [];
   #tell: Bindings[] = [];
   #write: Bindings[] = [];
@@ -226,9 +233,10 @@ export class Choosing {
       { size: JOB, use: Uniform, called: "scene3d/fine job" },
       { size: judged, use: Storage, called: "scene3d/fine judged" },
       { size: 4, use: Storage, called: "scene3d/fine coarser" },
+      { size: judged, use: Storage, called: "scene3d/fine open" },
     ]);
     [this.chosen, this.calls, this.count] = [made[0], made[1], made[2]];
-    [this.#job, this.#fine, this.#coarser] = [made[3], made[4], made[5]];
+    [this.#job, this.#fine, this.#coarser, this.#open] = [made[3], made[4], made[5], made[6]];
     choosings += 1;
   }
 
@@ -263,11 +271,11 @@ export class Choosing {
   }
 
   /**
-   * Records the choice of what `by` sees of the `count` objects from `first` on in `seen`, all of one model: before the pass that
-   * draws. `reach`: how far their material may move corners; `epoch`: another number when `objects` is another. Once for a plan:
+   * Gets ready the choice of what `by` sees of the `count` objects from `first` on in `seen`, all of one model: before the pass that
+   * draws, `runAll` has to come. `reach`: how far their material may move corners; `epoch`: another number when `objects` is another. Once for a plan:
    * all passes that draw it have the same pieces, and the numbers that it begins with are written before the first of them.
    */
-  run(
+  ready(
     objects: Buffer,
     epoch: i64,
     seen: Seen,
@@ -283,39 +291,69 @@ export class Choosing {
     const { tables } = this;
     this.#send(first, count, reach, by);
     this.count.writeU32(NOTHING);
-    const { choose, tell, write } = this.#steps;
-    const judge = tables.asked === null ? this.#steps.judge : this.#steps.ask;
     // Both only grow.
     if (this.#boundTo !== epoch + seen.epoch || this.#wrote !== this.#indices) {
       this.#unbind();
+      const { spread, choose, tell, write } = this.#steps;
+      const judge = tables.asked === null ? this.#steps.judge : this.#steps.ask;
       const [job, fine, list, count] = [this.#job, this.#fine, seen.buffer, this.count];
-      const read: Resource[] = [job, objects, list, tables.groups, fine, this.#coarser, count];
+      const [groups, open] = [tables.groups, this.#open];
+      const read: Resource[] = [job, objects, list, groups, fine, this.#coarser, count, open];
       if (tables.asked !== null) {
         read.push(tables.asked!);
       }
       this.#judge.push(judge.bind(0, read));
       this.#choose.push(
-        choose.bind(0, [job, objects, list, tables.pieces, fine, this.chosen, this.count]),
+        choose.bind(0, [job, objects, list, tables.pieces, fine, this.chosen, count, open, groups]),
       );
+      this.#spread.push(spread.bind(0, [job, count, this.calls]));
       this.#tell.push(tell.bind(0, [job, this.count, this.calls, this.#coarser]));
       this.#write.push(write.bind(0, [job, this.chosen, tables.triangles, this.indices]));
       [this.#boundTo, this.#wrote] = [epoch + seen.epoch, this.#indices];
     }
-    const pass = this.#pass ?? new ComputePass("scene3d/fine");
-    if (this.#pass !== null) {
-      pass.again("scene3d/fine");
+    this.#objects = count;
+    this.waits = true;
+  }
+
+  /** `ready`, and its steps at once, in a pass of their own. */
+  run(
+    objects: Buffer,
+    epoch: i64,
+    seen: Seen,
+    first: i64,
+    count: i64,
+    reach: f64,
+    by: Glance,
+  ): void {
+    this.ready(objects, epoch, seen, first, count, reach, by);
+    if (this.waits) {
+      const pass = new ComputePass("scene3d/fine");
+      runAll(pass, [this]);
+      pass.end();
     }
-    this.#pass = pass;
-    over(pass, judge, this.#judge, count * tables.groupCount);
-    over(pass, choose, this.#choose, count * tables.pieceCount);
-    pass.run(tell, this.#tell, 1);
-    for (let i: i64 = 1; i < this.tries; i++) {
+  }
+
+  /** The step number `at` of those that all of a camera's choices take side by side; with a `try` before it, only if one is left. */
+  step(pass: ComputePass, at: i64): void {
+    const { spread, choose, tell, write } = this.#steps;
+    const judge = this.tables.asked === null ? this.#steps.judge : this.#steps.ask;
+    const [turn, what] = [at / STEPS, at % STEPS];
+    if (at === LAST_STEP) {
+      pass.runIndirect(write, this.#write, this.calls);
+      this.waits = false;
+    } else if (turn >= this.tries) {
+      return;
+    } else if (what === 0 && turn === 0) {
+      over(pass, judge, this.#judge, this.#objects * this.tables.groupCount);
+    } else if (what === 0) {
       pass.runIndirect(judge, this.#judge, this.calls, JUDGE_AT);
+    } else if (what === 1) {
+      pass.run(spread, this.#spread, 1);
+    } else if (what === 2) {
       pass.runIndirect(choose, this.#choose, this.calls, CHOOSE_AT);
+    } else {
       pass.run(tell, this.#tell, 1);
     }
-    pass.runIndirect(write, this.#write, this.calls);
-    pass.end();
   }
 
   #send(first: i64, count: i64, reach: f64, by: Glance): void {
@@ -345,19 +383,14 @@ export class Choosing {
     n[5] = WIDE as u32;
     n[6] = this.#base as u32;
     n[7] = this.#fresh ? 1 : 0;
-    const [judged, chosen] = [
-      groupsFor(count * this.tables.groupCount),
-      groupsFor(count * this.tables.pieceCount),
-    ];
+    const judged = groupsFor(count * this.tables.groupCount);
     n[8] = inRow(judged) as u32;
     n[9] = rowsOf(judged) as u32;
-    n[10] = inRow(chosen) as u32;
-    n[11] = rowsOf(chosen) as u32;
     this.#job.writeU32(n, 128);
   }
 
   #unbind(): void {
-    for (const list of [this.#judge, this.#choose, this.#tell, this.#write]) {
+    for (const list of [this.#judge, this.#spread, this.#choose, this.#tell, this.#write]) {
       for (const b of list) {
         b.dispose();
       }
@@ -369,7 +402,15 @@ export class Choosing {
     this.#unbind();
     this.bound.dispose();
     this.deep.dispose();
-    for (const b of [this.chosen, this.calls, this.count, this.#job, this.#fine, this.#coarser]) {
+    for (const b of [
+      this.chosen,
+      this.calls,
+      this.count,
+      this.#job,
+      this.#fine,
+      this.#coarser,
+      this.#open,
+    ]) {
       b.dispose();
     }
     choosings -= 1;
@@ -409,6 +450,25 @@ function partOf(wanted: readonly Wanted[], n: i64, limit: i64): f64 {
   return Math.min(1.0, limit as f64 / Math.max(sum, 1.0));
 }
 
+/** Steps of a try; and the number of the last one of all, which writes the indices. */
+const STEPS: i64 = 4;
+const LAST_STEP: i64 = TRIES * STEPS;
+
+/**
+ * Records in `pass` the steps of all in `some` that are ready: first the first step of each, then the second of each, and so on. What is
+ * in one step doesn't wait for each other then; and one pass for all takes some cards far less time than one for each, as they stop
+ * drawing for it.
+ */
+export function runAll(pass: ComputePass, some: readonly Choosing[]): void {
+  for (let at: i64 = 0; at <= LAST_STEP; at++) {
+    for (const c of some) {
+      if (c.waits) {
+        c.step(pass, at);
+      }
+    }
+  }
+}
+
 /** The choices of one camera, or of one map: one for each kind of draw call with a fine model. */
 export class Choosings {
   /** By their draw calls, in no order. (Lists, as going through a map takes memory.) */
@@ -420,6 +480,7 @@ export class Choosings {
   #plan: i64 = 0;
   readonly #still: bool;
   readonly #viewer: i64 = viewerNumber();
+  #pass: ComputePass | null = null;
 
   /** `still`: what is drawn with them may stay as it is for long, so none of it is coarser for what was there before. */
   constructor(still: bool = false) {
@@ -519,6 +580,24 @@ export class Choosings {
     return w.least > left ? 0 : share < left ? share : left;
   }
 
+  /** Records all that are ready, before the pass that draws with them. */
+  go(): void {
+    let some = false;
+    for (const c of this.#all) {
+      some = some || c.waits;
+    }
+    if (!some) {
+      return;
+    }
+    const pass = this.#pass ?? new ComputePass("scene3d/fine");
+    if (this.#pass !== null) {
+      pass.again("scene3d/fine");
+    }
+    this.#pass = pass;
+    runAll(pass, this.#all);
+    pass.end();
+  }
+
   /** All that the card chose for what was planned last. */
   running(): Choosing[] {
     return this.#all.filter((c) => c.used === this.#plan && !c.tables.gone);
@@ -589,6 +668,7 @@ export class Choosings {
 type Steps = {
   readonly judge: Pipeline;
   readonly ask: Pipeline;
+  readonly spread: Pipeline;
   readonly choose: Pipeline;
   readonly tell: Pipeline;
   readonly write: Pipeline;
@@ -606,6 +686,7 @@ function steps(): Steps {
     tell: made(TEXTS[2]),
     write: made(TEXTS[3]),
     ask: made(TEXTS[4]),
+    spread: made(TEXTS[5]),
   };
 }
 
@@ -615,6 +696,7 @@ const TEXTS: readonly [string, string][] = [
   [TELL, "tell"],
   [WRITE, "write"],
   [JUDGE_ASKING, "ask"],
+  [SPREAD, "spread"],
 ];
 
 /** Has the pipelines made beside the thread, so that the first picture isn't late. */

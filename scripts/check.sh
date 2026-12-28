@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
 # scripts/check.sh [--full]: what a change must pass before it is merged: format, no OS's code outside
 # its place, no file too long, every package's tests (they build and type-check it), the apps' builds.
-# --full: also proves the tests can fail (scripts/mutate.sh), and checks the types of whole packages, with what no test and no app
-# reaches (velt check, some half an hour). Whoever makes a round runs that once.
+# --full: also proves the tests can fail (scripts/mutate.sh), looks into built programs, and checks the types of whole packages, with what
+# no test and no app reaches (velt check, some half an hour). Whoever makes a round runs that once.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
 step() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; bad=1; fi; }
 format() { velt fmt packages apps --check; }
 # Apple's headers and frameworks belong in native/mac folders and package manifests only.
+# (The grammars of the editor's languages, which a script makes, name their own parts so: "#import-declaration".)
 apple() { ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
-  --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target; }
+  --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target \
+  | grep -v '^packages/code-languages/src/grammars/'; }
 # So do Windows' in native/win folders.
 windows() { ! grep -rniE '#include +<(windows|windowsx|winuser|dwrite|d3d1[12]|dxgi[0-9_]*|dwmapi|imm|mmdeviceapi|wincodec|xinput)\.h>' \
   packages apps --include='*.velt' --include='*.c' --include='*.h' --exclude-dir=win --exclude-dir=target; }
 # As are Linux's in native/linux.
 linux() { ! grep -rnE '#include <(wayland-|X11/|xcb/|sys/(epoll|eventfd|timerfd)|linux/|ft2build|hb|fontconfig/|alsa/|pipewire/)' \
   packages apps --include='*.c' --include='*.h' --exclude-dir=linux --exclude-dir=target --exclude-dir=webgpu; }
+# In the built programs too: the small one that has the app's end, an app, and the code editor, which has the other end.
+no_editor() {
+  LIMIT="${LIMIT:-1200}" scripts/dev.sh build code || return 1
+  scripts/limit.pl "${LIMIT:-600}" velt build packages/tune/bench/live-app.velt -o target/live-app || return 1
+  scripts/no-editor.sh target/live-app apps/hello/target/velt/hello apps/code/target/velt/code
+}
 step format format
 step "macOS code in its place" apple
 step "Windows code in its place" windows
@@ -28,6 +36,8 @@ step limits scripts/limit-test.sh
 step "what breaks tell" scripts/mutate-test.sh
 step "what doesn't build" scripts/dev-test.sh
 step "traps are told of" scripts/bare-traps-test.sh
+step "no app lets an editor in" scripts/no-editor.sh
+step "an editor let in is told of" scripts/no-editor-test.sh
 if [ "$(uname -s)" = Linux ]; then step "what isn't packed" scripts/package-test.sh; fi
 step "what is packed for Windows" scripts/package-windows-test.sh
 step "what is packed for a Mac" scripts/package-mac-test.sh
@@ -37,6 +47,7 @@ step "bytes are plain with models" scripts/plain-bytes.sh
 step "no array is a view" scripts/no-views.sh
 step "the gallery tuned" scripts/tune.sh test
 if [ "${1:-}" = --full ]; then
+  step "no built app lets an editor in" no_editor
   # (After tune.sh, which makes files that one of them needs.)
   step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
   step mutations scripts/mutate.sh

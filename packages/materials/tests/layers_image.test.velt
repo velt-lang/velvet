@@ -1,0 +1,167 @@
+// materials: `layers` from an image: the card draws what the function says, it goes on over its edge, is as strong as `layers`, and rises
+// as it says from every side.
+
+import { Sampler, Texture2D, vec2f, Vec3f, vec3f, vec3i, Vec4f, vec4f } from "velt/gpu";
+import { describe, expect, it } from "velt/test";
+import { hasGpu } from "velvet-gpu";
+import { ACROSS, layersPixel, PIXELS, sidesOf } from "../src/layers_image";
+import { layers, layersAbove, layersAround, layersHere, layersImage } from "../src/lib";
+import { said } from "./sums";
+
+const REPEATING: Sampler = { filter: "linear", between: "linear", wrap: "repeat" };
+const STEP: f32 = (ACROSS as f32) / (PIXELS as f32);
+const HERE = layersHere(1024);
+
+/** The root of the mean of the squares of value and slope, and the mean value, over many places. */
+function strength(of: (p: Vec3f) => Vec4f): [f64, f64, f64] {
+  let [high, steep, mean] = [0.0, 0.0, 0.0];
+  const n = 20000.0;
+  for (let i = 0; i < n; i++) {
+    const v = of(
+      vec3f((i * 0.7548777 - 900.0) as f32, (i % 97 * 0.77) as f32, (i % 141 * 1.31 - 70.0) as f32),
+    );
+    high += (v.w * v.w) as f64;
+    steep += (v.x * v.x + v.z * v.z) as f64;
+    mean += v.w as f64;
+  }
+  return [Math.sqrt(high / n), Math.sqrt(steep / n), mean / n];
+}
+
+describe("layers in an image", () => {
+  it("goes on over its edges", () => {
+    const wide = PIXELS as f32;
+    let most = 0.0;
+    for (let i: i32 = 0; i < PIXELS; i += 7) {
+      const at = i as f32 + 0.5;
+      const across = layersPixel(STEP, vec2f(wide + 0.5, at)) - layersPixel(STEP, vec2f(0.5, at));
+      const down = layersPixel(STEP, vec2f(at, wide + 0.5)) - layersPixel(STEP, vec2f(at, 0.5));
+      most = Math.max(most, across.length() as f64, down.length() as f64);
+    }
+    // (A place 32 cells further on is rounded otherwise; a step of a byte is 0.004.)
+    expect(most).toBeLessThan(0.00002);
+  });
+
+  it("fits into its bytes", () => {
+    const [least, most] = [
+      [1.0, 1.0, 1.0],
+      [0.0, 0.0, 0.0],
+    ];
+    for (let y: i32 = 0; y < PIXELS; y += 3) {
+      for (let x: i32 = 0; x < PIXELS; x += 3) {
+        const p = layersPixel(STEP, vec2f(x as f32 + 0.5, y as f32 + 0.5));
+        for (const [k, v] of ([p.x, p.y, p.z] as f32[]).entries()) {
+          least[k] = Math.min(least[k], v as f64);
+          most[k] = Math.max(most[k], v as f64);
+        }
+      }
+    }
+    for (let k: i64 = 0; k < 3; k++) {
+      // Nothing is cut off, and no more than half of a byte's steps is left unused.
+      const right = least[k] > 0.02 && most[k] < 0.98 && most[k] - least[k] > 0.5;
+      expect(right ? "" : `number ${k}: ${least[k]} to ${most[k]}`).toBe("");
+    }
+  });
+
+  it("takes a smaller size for what is far away", () => {
+    const [bright, grey] = [vec4f(1.0, 1.0, 1.0, 1.0), vec4f(0.5, 0.5, 0.5, 1.0)];
+    const two = Texture2D.of(2, 2, [bright, bright, bright, bright], [[grey]]);
+    const up = vec3f(0.0, 1.0, 0.0);
+    const place = vec3f(3.0, 4.0, 5.0);
+    expect(layersAround(two, REPEATING, place, up, 0.0).w as f64).toBeGreaterThan(0.5);
+    // Two of the image's pixels in one of the picture's.
+    expect(layersAround(two, REPEATING, place, up, 2.0 * STEP).w).toBe(0.0);
+  });
+
+  it("is as high and as steep as layers", () => {
+    const want = strength((p) => layers(p, 4, 0.0, 11, vec3i(0, 0, 0)));
+    const above = strength((p) => layersAbove(HERE, REPEATING, p, 0.6));
+    const slanting = vec3f(0.6, 0.64, 0.48);
+    const around = strength((p) => layersAround(HERE, REPEATING, p, slanting, 0.0));
+    for (const [name, got] of [
+      ["above", above],
+      ["around", around],
+    ] as [string, [f64, f64, f64]][]) {
+      const high = got[0] / want[0];
+      expect(high > 0.85 && high < 1.15 ? "" : `${name}: ${high} as high`).toBe("");
+      expect(Math.abs(got[2] - want[2])).toBeLessThan(0.03);
+    }
+    const steep = above[1] / want[1];
+    expect(steep > 0.85 && steep < 1.15 ? "" : `${steep} as steep`).toBe("");
+  });
+
+  it("rises as it says, turned and from every side", () => {
+    const d: f32 = 0.02;
+    const normals = [
+      vec3f(1.0, 0.0, 0.0),
+      vec3f(0.0, 1.0, 0.0),
+      vec3f(0.0, 0.0, 1.0),
+      vec3f(0.6, 0.64, 0.48),
+    ];
+    const kinds: ((p: Vec3f) => Vec4f)[] = [
+      (p) => layersAbove(HERE, REPEATING, p, 0.0),
+      (p) => layersAbove(HERE, REPEATING, p, 0.9),
+      ...normals.map((n) => (p: Vec3f): Vec4f => layersAround(HERE, REPEATING, p, n, 0.0)),
+    ];
+    for (const [k, of] of kinds.entries()) {
+      let [wrong, all] = [0.0, 0.0];
+      for (let i = 0; i < 600; i++) {
+        const p = vec3f((i * 0.317 - 60.0) as f32, (i * 0.173) as f32, (i * 0.211 - 40.0) as f32);
+        const n = of(p);
+        const rise = (by: Vec3f): f32 => (of(p + by).w - of(p - by).w) / (d * 2.0);
+        const is = vec3f(
+          rise(vec3f(d, 0.0, 0.0)),
+          rise(vec3f(0.0, d, 0.0)),
+          rise(vec3f(0.0, 0.0, d)),
+        );
+        const off = is - vec3f(n.x, n.y, n.z);
+        wrong += off.dot(off) as f64;
+        all += is.dot(is) as f64;
+      }
+      // (Between two pixels it is mixed, so not to the bit.)
+      expect(Math.sqrt(wrong / all) < 0.2 ? "" : `${k}: ${Math.sqrt(wrong / all)}`).toBe("");
+    }
+  });
+
+  it("looks only where a surface looks", () => {
+    expect(sidesOf(vec3f(0.0, 1.0, 0.0))).toEqual(vec3f(0.0, 1.0, 0.0));
+    expect(sidesOf(vec3f(0.28, -0.96, 0.0))).toEqual(vec3f(0.0, 1.0, 0.0));
+    const slanting = sidesOf(vec3f(0.57735, 0.57735, 0.57735));
+    expect(slanting.length() as f64).toBeCloseTo(1.0, 5);
+    expect(slanting.x as f64).toBeCloseTo(0.57735, 4);
+  });
+
+  it("refuses a size it can't have on the processor", () => {
+    expect(said(() => layersHere(300))).toContain("256, 512 or 1024");
+  });
+
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) the card draws what the function says");
+    return;
+  }
+  it("is drawn by the card as the function says, with every smaller size", () => {
+    const image = layersImage();
+    expect(image.mips).toBe(11);
+    const all = image.read();
+    let most = 0.0;
+    for (let y: i32 = 0; y < PIXELS; y += 5) {
+      for (let x: i32 = 0; x < PIXELS; x += 3) {
+        const want = layersPixel(STEP, vec2f(x as f32 + 0.5, y as f32 + 0.5));
+        const at = ((y * PIXELS + x) * 4) as i64;
+        most = Math.max(
+          most,
+          Math.abs((all[at] as f64) - (want.x as f64) * 255.0),
+          Math.abs((all[at + 1] as f64) - (want.y as f64) * 255.0),
+          Math.abs((all[at + 2] as f64) - (want.z as f64) * 255.0),
+        );
+      }
+    }
+    expect(most).toBeLessThan(1.5);
+    const smallest = image.view({ mip: 10 });
+    const mean = smallest.read();
+    for (const k of [0, 1, 2] as i64[]) {
+      expect(Math.abs((mean[k] as f64) - 127.5)).toBeLessThan(6.0);
+    }
+    smallest.dispose();
+    image.dispose();
+  });
+});
