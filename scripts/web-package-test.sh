@@ -22,9 +22,11 @@ listed_reason() {
 for source in "$tmp/packages/$package/tests/"*.test.velt; do
   name=${source##*/}
   listed=$(listed_reason "packages/$package/tests/$name")
-  sed -i 's|"velt/test"|"../../../scripts/web/test"|' "$source"
+  rewritten="$source.rewritten"
+  sed 's|"velt/test"|"../../../scripts/web/test"|' "$source" > "$rewritten"
+  mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
-  output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+  output=$(VELVET_TEST_RESULT=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   status=$?
   echo "$output"
   if [ "$status" = 0 ]; then
@@ -34,8 +36,13 @@ for source in "$tmp/packages/$package/tests/"*.test.velt; do
       continue
     fi
     result=$(grep -E 'test result: ' <<<"$output" | tail -1)
-    passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
-    failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
+    if [ -z "$result" ]; then
+      echo "FAIL $name: no test result"
+      failed=$((failed + 1))
+    else
+      passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
+      failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
+    fi
   else
     if [ -n "$listed" ]; then
       echo "LEFT OUT $name: $listed"

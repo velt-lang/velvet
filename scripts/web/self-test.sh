@@ -27,6 +27,7 @@ expect_failure() {
     *good.velt) wanted="no wasm" ;;
     *async-wrong.velt) wanted="async intentional failure" ;;
     *wrong.velt) wanted="Object.is equality" ;;
+    *exit-zero.velt) wanted="no test result" ;;
   esac
   if ! grep -Fq "$wanted" <<<"$output"; then
     echo "self-test: $1 did not contain expected '$wanted'" >&2
@@ -41,6 +42,7 @@ LIMIT=5 expect_failure "$root/no-end.velt"
 VELVET_NO_WASM=1 expect_failure "$root/good.velt"
 expect_failure "$root/wrong.velt"
 expect_failure "$root/async-wrong.velt"
+VELVET_TEST_RESULT=1 expect_failure "$root/exit-zero.velt"
 
 fixture_output=$(WEB_PACKAGE_TEST_ROOT="$root/package" WEB_LEFT_OUT="$root/fixture-left-out.txt" "$here/scripts/web-package-test.sh" fixture 2>&1) && {
   echo "$fixture_output"
