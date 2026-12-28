@@ -26,7 +26,7 @@ const PAGE = 65536;
  * The card, with all that it allows; throws where the browser has none. A browser that has just begun says "none" until the
  * process that has its card runs (seen in Chrome on Windows, for 3 s), so it is asked again for `patience` ms.
  */
-export async function openDevice(patience = 10000) {
+export async function openDevice(patience = 10000, least = false) {
   if (!navigator.gpu) throw new Error("this browser has no WebGPU, or the page isn't secure (https, or localhost)");
   const until = performance.now() + patience;
   let adapter = await navigator.gpu.requestAdapter();
@@ -39,6 +39,10 @@ export async function openDevice(patience = 10000) {
   for (const name of ["maxStorageBuffersPerShaderStage", "maxSampledTexturesPerShaderStage", "maxBufferSize",
     "maxStorageBufferBindingSize", "maxTextureDimension2D", "maxTextureArrayLayers", "maxColorAttachmentBytesPerSample"]) {
     if (adapter.limits[name] !== undefined) requiredLimits[name] = adapter.limits[name];
+  }
+  if (least) {
+    requiredLimits.maxStorageBuffersPerShaderStage = Math.min(adapter.limits.maxStorageBuffersPerShaderStage, 8);
+    requiredLimits.maxSampledTexturesPerShaderStage = Math.min(adapter.limits.maxSampledTexturesPerShaderStage, 16);
   }
   const wanted = ["float32-filterable", "depth32float-stencil8", "timestamp-query"].filter((f) => adapter.features.has(f));
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures: wanted });
@@ -68,7 +72,8 @@ export function lending(memory) {
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
  * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(device, memory, { copied = false, timed = false } = {}) {
+export function gpuHost(initialDevice, memory, { copied = false, timed = false } = {}) {
+  let device = initialDevice;
   const things = new Map();
   let next = 0;
   const keep = (thing) => (things.set(++next, thing), next);
@@ -90,16 +95,34 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
   };
 
   let [errors, error, lost, label] = [0, "", false, ""];
+  let [generation, reopening, reopenError, least] = [1, null, "", false];
   const told = (what) => {
     errors += 1;
     error = `${what}`;
     console.error(`velvet:gpu: ${error}`);
   };
-  device.addEventListener("uncapturederror", (e) => told(e.error.message));
-  device.lost.then((why) => {
-    lost = true;
-    error = `the device is lost: ${why.message}`;
-  });
+  const watch = (next) => {
+    next.addEventListener("uncapturederror", (e) => told(e.error.message));
+    next.lost.then((why) => {
+      if (next !== device) return;
+      lost = true;
+      error = `the device is lost: ${why.message}`;
+      if (reopening === null) {
+        reopening = openDevice(10000, least).then((made) => {
+          device = made;
+          generation += 1;
+          lost = false;
+          reopenError = "";
+          reopening = null;
+          watch(made);
+        }, (why) => {
+          reopenError = `${why?.message ?? why}`;
+          reopening = null;
+        });
+      }
+    });
+  };
+  watch(device);
   const named = () => {
     const name = label;
     label = "";
@@ -288,8 +311,15 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     gpu_open_none: no("VELVET_GPU=none"),
     gpu_calls: no("takeGpuCalls"),
     gpu_lost: () => (lost ? 1 : 0),
-    gpu_generation: () => 1,
-    gpu_reopen: () => (lost ? 1 : 0),
+    gpu_generation: () => generation,
+    gpu_reopen() {
+      if (!lost) return 0;
+      if (reopenError !== "") {
+        error = `cannot reopen GPU: ${reopenError}`;
+        return 1;
+      }
+      return 0;
+    },
     gpu_lose: () => device.destroy(),
     gpu_error: () => text(error),
     gpu_error_count: () => errors,
@@ -433,6 +463,13 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
       const s = get(id);
       s.context ??= s.canvas.getContext(copied ? "2d" : "webgpu");
       [s.canvas.width, s.canvas.height, s.width, s.height, s.format] = [width, height, width, height, format];
+      if (width <= 0 || height <= 0) {
+        s.hidden = true;
+        s.own?.destroy();
+        s.own = null;
+        return 0;
+      }
+      s.hidden = false;
       if (copied) {
         s.own?.destroy();
         const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
@@ -444,6 +481,7 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     },
     gpu_surface_acquire(id) {
       const s = get(id);
+      if (s.hidden || lost) return 0;
       if (!s.frame) {
         const texture = copied ? s.own : s.context.getCurrentTexture();
         s.frame = keep(wrap({ texture, format: s.format, width: s.width, height: s.height }, 0, 0, 1, 0, 1));
@@ -453,6 +491,7 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     // (The browser shows it by itself when this turn ends.)
     gpu_surface_present(id) {
       const s = get(id);
+      if (s.hidden) return;
       drop(s.frame);
       s.frame = 0;
       shown();
@@ -494,10 +533,18 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     gpu_submit: submit,
     gpu_recording: () => (encoder ? recordings : 0),
     gpu_idle_new() {
-      // The browser reports an invalid submission asynchronously; this piece does not yet open an error scope, so a later 0 is not
-      // converted to null here. Piece 3b adds that error path.
-      if (submit() !== 0) return 0;
+      device.pushErrorScope("validation");
+      if (submit() !== 0) {
+        device.popErrorScope();
+        return 0;
+      }
       const idle = { done: 0 };
+      device.popErrorScope().then((problem) => {
+        if (problem !== null) {
+          error = problem.message;
+          idle.done = -1;
+        }
+      });
       device.queue.onSubmittedWorkDone().then(() => (idle.done = 1), () => (idle.done = -1));
       return keep(idle);
     },
@@ -557,9 +604,9 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     },
     gpu_wait: no("waitForGpu", "nothing can wait there; what is read comes by readAsync"),
   };
-  for (const name of ["gpu_test_layer", "gpu_test_least", "gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) {
-    imports[name] = no(name);
-  }
+  imports.gpu_test_layer = no("gpu_test_layer");
+  imports.gpu_test_least = (on) => { least = on !== 0; };
+  for (const name of ["gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) imports[name] = no(name);
   return {
     imports,
     /** How many things the program has, and how many errors there were. */
