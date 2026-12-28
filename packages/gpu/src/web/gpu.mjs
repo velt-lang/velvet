@@ -130,6 +130,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       thing.texture?.destroy();
       thing.staging?.destroy();
       thing.lost = true;
+      thing.kind = undefined;
+      thing.bytes = 0;
     }
     held.buffers = 0;
     held.textures = 0;
@@ -669,6 +671,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
   imports.gpu_test_layer = no("gpu_test_layer");
   imports.gpu_test_least = (on) => { least = on !== 0; };
   imports.gpu_test_no_adapter = (on) => { testNoAdapter = on !== 0; };
+  imports.gpu_test_held = (kind) => kind === 0 ? held.buffers : held.textures;
   imports.gpu_test_surface = () => canvas === null ? 0 : keep({ canvas, hostCanvas: true });
   for (const name of ["gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) imports[name] = no(name);
   return {
