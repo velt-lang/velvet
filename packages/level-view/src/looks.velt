@@ -1,12 +1,12 @@
 // level-view: `Looks`, what a game's kinds are and look like, read from the files that a tool of it wrote. No code of the game runs for it.
 
-import { readFileBytes, statSync } from "velt/fs";
 import { utf8Decode } from "velt/encoding";
 import { Color, Geometry, Light, linear, Material, Quat, Vec3, vec3 } from "velvet-scene3d";
 import { apart, different } from "./different";
 import { KindFacts, LookFacts, MOST_BYTES, parseKinds } from "./kinds-file";
 import { LOOK_LIMITS, readForms } from "./look-file";
 import { Drawing, Form, FormLight, Part, STEPS } from "./part";
+import { inFolder, ReadLook } from "./folder";
 import { fileOf } from "./names";
 
 /** What objects are made of for a thing. */
@@ -24,43 +24,54 @@ export type Look = {
   readonly real: bool;
 };
 
-/** Triangles of all kinds together. */
-const MOST_TRIANGLES: i64 = 4_000_000;
+/** What all looks of a folder may take together. */
+export type FolderLimits = {
+  /** Of all files. */
+  readonly bytes: i64;
+  /** Triangles, or corners where there are more of these. */
+  readonly triangles: i64;
+};
 
-/** Gives the bytes of a file, no more than `most`, or throws. */
-export type ReadLook = (name: string, most: i64) => Promise<u8[]>;
+const LIMITS: FolderLimits = { bytes: 256 * 1024 * 1024, triangles: 4_000_000 };
 
 /**
  * Reads `kinds.json` and `looks/` in `folder`. It never throws: what is missing, broken, of a later version or too large is told in `wrong`,
- * and what has no look is a grey box.
+ * and what has no look is a grey box. (`limits`: for tests.)
  */
-export async function readLooks(folder: string, read: ReadLook = fromDisk): Promise<Looks> {
+export async function readLooks(
+  folder: string,
+  read: ReadLook = inFolder(folder),
+  limits: FolderLimits = LIMITS,
+): Promise<Looks> {
   const wrong: string[] = [];
-  const at = (name: string): string => `${folder}/${name}`;
   let kinds: KindFacts[] = [];
+  let { bytes, triangles } = limits;
   try {
-    kinds = parseKinds(utf8Decode(await read(at("kinds.json"), MOST_BYTES)), wrong);
+    const text = await read("kinds.json", least(MOST_BYTES, bytes));
+    bytes -= text.length as i64;
+    kinds = parseKinds(utf8Decode(text), wrong);
   } catch (e) {
     wrong.push(`kinds.json can't be read: ${e instanceof Error ? e.message : ""}`);
   }
   const forms = new Map<string, readonly Form[]>();
-  let left = MOST_TRIANGLES;
   for (const { name, looks } of kinds) {
     if (looks.length === 0) {
       continue;
     }
+    if (bytes <= 0 || triangles <= 0) {
+      wrong.push(`all looks together are too large: from "${name}" on they are left out`);
+      break;
+    }
     const file = fileOf(name);
     try {
-      const all = readForms(await read(at(file), LOOK_LIMITS.bytes));
-      for (const form of all) {
-        for (const part of form.parts) {
-          left -= (part.indices.length as i64) / 3;
-        }
+      const all = await read(file, least(LOOK_LIMITS.bytes, bytes));
+      bytes -= all.length as i64;
+      const its = readForms(all);
+      triangles -= sizeOf(its);
+      if (triangles < 0) {
+        throw new RangeError("all looks together have too many triangles");
       }
-      if (left < 0) {
-        throw new RangeError(`all looks together have more than ${MOST_TRIANGLES} triangles`);
-      }
-      forms.set(name, all);
+      forms.set(name, its);
     } catch (e) {
       wrong.push(`${file} can't be read: ${e instanceof Error ? e.message : ""}`);
     }
@@ -68,12 +79,19 @@ export async function readLooks(folder: string, read: ReadLook = fromDisk): Prom
   return new Looks(kinds, forms, wrong);
 }
 
-async function fromDisk(name: string, most: i64): Promise<u8[]> {
-  const size = statSync(name).size as i64;
-  if (size > most) {
-    throw new RangeError(`it has ${size} bytes, and ${most} may be`);
+function least(a: i64, b: i64): i64 {
+  return a < b ? a : b;
+}
+
+/** Triangles, or corners where a part has more of these than it needs. */
+function sizeOf(forms: readonly Form[]): i64 {
+  let n: i64 = 0;
+  for (const form of forms) {
+    for (const { indices, places } of form.parts) {
+      n += Math.max(indices.length, places.length) as i64 / 3;
+    }
   }
-  return await readFileBytes(name);
+  return n;
 }
 
 /** (This package's own.) Makes geometries of forms when somebody asks for them, each once. */

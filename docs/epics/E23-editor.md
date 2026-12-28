@@ -254,8 +254,8 @@ list by hand.
 - **In git or not:** together under a megabyte they are committed beside the levels, so that a fresh checkout opens in the editor at once;
   Lamplight's have 200 KB. A game with more puts `levels/looks` into `.gitignore` and makes them when it is built; `kinds.json` is small
   and always committed.
-- **Files are read with limits:** 1 MB for `kinds.json`, 200,000 triangles a form, 4 million in all. What is broken or of a later
-  version is told, and is a grey box.
+- **Files are read with limits:** 1 MB for `kinds.json`, 200,000 triangles a form, and for all together 256 MB and 4 million triangles or corners.
+  Only plain files within the folder are read. What is broken or of a later version is told, and is a grey box.
 - **Left out:** images, shaders and bones. What has its colour from an image is white, or its material's colour. The file has room for blocks
   that come later, as images and coarse forms for far away: a reader passes over what it doesn't know.
 - **Next, after the editor's level view:** the running game writes the forms of new values itself, so that they are there at once.
