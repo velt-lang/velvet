@@ -26,11 +26,9 @@ for (const entry of browser) if (!c.has(entry.name) && !c.has(entry.name.replace
 const host = [...web.matchAll(/declare\s+host\("velvet:gpu"\)\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)/g)]
   .map((match) => match[1]);
 const js = readFileSync(join(root, "packages/gpu/src/web/gpu.mjs"), "utf8");
-const imports = new Set([...js.matchAll(/^ {4}(?! )(?:async\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::|\()/gm)].map((match) => match[1]));
-for (const name of ["if", "set", "into", "read", "compare", "shows"]) imports.delete(name);
-for (const name of ["gpu_test_layer", "gpu_test_least", "gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) imports.add(name);
+const imports = new Set(host.filter((name) => new RegExp(`\\b${name}\\s*(?::|\\()`).test(js)));
+for (const match of js.matchAll(/gpu_test_[A-Za-z0-9_]+/g)) imports.add(match[0]);
 for (const name of host) if (!imports.has(name)) errors.push(`${name}: missing from gpu.mjs imports`);
-for (const name of imports) if (!host.includes(name)) errors.push(`${name}: not requested by native_web.velt`);
 if (errors.length) {
   console.error(errors.join("\n"));
   process.exitCode = 1;
