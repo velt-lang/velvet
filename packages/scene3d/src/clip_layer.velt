@@ -1,0 +1,237 @@
+// scene3d: a clip on part of a model, on top of the pose so far.
+
+import { Quat, Vec3, vec3, ZERO } from "velvet-math";
+import { Playing, sample } from "./animator";
+import { Clip, Moves, Track } from "./clip";
+import { Model } from "./model";
+import { Pose, PoseLayer } from "./pose";
+
+/** Which joints take a clip. Make once and share between instances of the same model. */
+export class BoneMask {
+  readonly model: Model;
+  readonly #weights: f64[];
+
+  private constructor(model: Model, roots: readonly i64[], over: i64) {
+    this.model = model;
+    const weights = new Array<f64>(model.nodes.length).fill(0.0);
+    for (const root of roots) {
+      if (root < 0 || root >= (model.nodes.length as i64)) {
+        throw new RangeError(`scene3d: no joint ${root} for the mask`);
+      }
+      weights[root] = 1.0;
+    }
+    // A parent precedes its children. Overlapping branches take the larger share.
+    if (over > 0) {
+      const by = 1.0 / (over as f64);
+      for (const [i, node] of model.nodes.entries()) {
+        const above = node.parent < 0 ? 0.0 : weights[node.parent];
+        weights[i] = above > 0.0 ? Math.min(above + by, 1.0) : weights[i] * by;
+      }
+    }
+    this.#weights = weights;
+  }
+
+  /** Just these joints, at full weight. Children still follow the parent in space. */
+  static only(model: Model, nodes: readonly i64[]): BoneMask {
+    return new BoneMask(model, nodes, 0);
+  }
+
+  /** Roots and descendants. With over: 3 the first three joints take a third, two thirds and all. */
+  static below(model: Model, roots: readonly i64[], options: { over?: i64 } = {}): BoneMask {
+    const over = options.over ?? 1;
+    if (over < 1) {
+      throw new RangeError("scene3d: a mask reaches full weight in at least one joint");
+    }
+    return new BoneMask(model, roots, over);
+  }
+
+  weight(node: i64): f64 {
+    if (node < 0 || node >= (this.#weights.length as i64)) {
+      throw new RangeError(`scene3d: no joint ${node} in the mask's model`);
+    }
+    return this.#weights[node];
+  }
+}
+
+export type ClipLayerOptions = {
+  bones: BoneMask;
+  /** Replace the keyed parts of each local transform, or add a turn or displacement. */
+  mode: "replace" | "add";
+  /** For addition, the reference is the start of the clip unless given as "rest". */
+  from?: "first" | "rest";
+  /** Only local transforms for now. */
+  space?: "local";
+  /** A clip that plays once fades out over its last tenth of a second by default. */
+  loop?: bool;
+  speed?: f64;
+  /** Seconds to fade in, as in play. */
+  fade?: f64;
+  /** Seconds to fade out at the end of a clip that plays once. */
+  fadeOut?: f64;
+};
+
+function turn(key: readonly f64[]): Quat {
+  const q: Quat = { x: key[0], y: key[1], z: key[2], w: key[3] };
+  return q.normalized();
+}
+
+function point(key: readonly f64[]): Vec3 {
+  return vec3(key[0], key[1], key[2]);
+}
+
+// Each affected track is sampled once per full step. Keep both ends for any number of pictures.
+class Part {
+  readonly track: Track;
+  readonly weight: f64;
+  readonly add: bool;
+  readonly #back: Quat;
+  readonly #origin: Vec3;
+  #last: Vec3 = ZERO;
+  #now: Vec3 = ZERO;
+  #before: Quat = Quat.none;
+  #turn: Quat = Quat.none;
+
+  constructor(track: Track, weight: f64, options: ClipLayerOptions, key: f64[]) {
+    this.track = track;
+    this.weight = weight;
+    this.add = options.mode === "add";
+    const rest = options.bones.model.nodes[track.node];
+    const first = this.add && options.from !== "rest";
+    if (first) {
+      sample(track, 0.0, key);
+    }
+    const rotation = first && track.moves === Moves.Rotation ? turn(key) : rest.rotation;
+    this.#back = rotation.inverse();
+    this.#origin = first ? point(key) : rest.position;
+  }
+
+  take(time: f64, key: f64[]): void {
+    sample(this.track, time, key);
+    if (this.track.moves === Moves.Rotation) {
+      const q = turn(key);
+      this.#before = this.#turn;
+      this.#turn = this.add ? this.#back * q : q;
+    } else {
+      this.#last = this.#now;
+      this.#now = this.add ? point(key) - this.#origin : point(key);
+    }
+  }
+
+  apply(pose: Pose, part: f64, weight: f64): void {
+    const amount = weight * this.weight;
+    const { node, moves } = this.track;
+    const { position, rotation, scale } = pose.place(node);
+    if (moves === Moves.Rotation) {
+      const q = this.#before.nlerp(this.#turn, part);
+      const to = this.add ? rotation * q : q;
+      pose.setPlace(node, position, rotation.slerp(to, amount), scale);
+    } else {
+      const at = this.#last.lerp(this.#now, part);
+      if (moves === Moves.Scale) {
+        pose.setPlace(node, position, rotation, scale.lerp(at, amount));
+      } else {
+        const to = this.add ? position + at : at;
+        pose.setPlace(node, position.lerp(to, amount), rotation, scale);
+      }
+    }
+  }
+}
+
+/** A masked clip has its own clock. A later layer sees the result of earlier ones. */
+export class ClipLayer extends PoseLayer {
+  readonly playing: Playing;
+  readonly #bones: BoneMask;
+  readonly #parts: Part[] = [];
+  readonly #key: f64[] = [0.0, 0.0, 0.0, 0.0];
+  readonly #fade: f64;
+  #before: f64 = 0.0;
+  #weight: f64 = 0.0;
+  #left: f64 = 0.0;
+  #rate: f64 = 0.0;
+
+  constructor(clip: Clip, options: ClipLayerOptions) {
+    super();
+    this.#bones = options.bones;
+    this.#fade = options.fadeOut ?? 0.1;
+    this.playing = new Playing(clip, {
+      speed: options.speed ?? 1.0,
+      loop: options.loop ?? true,
+      fade: options.fade ?? 0.0,
+    });
+    for (const track of clip.tracks) {
+      const weight = options.bones.weight(track.node);
+      if (weight === 0.0 || track.times.length === 0) {
+        continue;
+      }
+      if (options.mode === "add" && track.moves === Moves.Scale) {
+        continue;
+      }
+      this.#parts.push(new Part(track, weight, options, this.#key));
+    }
+  }
+
+  override fadeOut(seconds: f64): void {
+    if (!(seconds > 0.0) || this.#weight <= 0.0) {
+      this.finished = true;
+      return;
+    }
+    this.#left = seconds;
+    this.#rate = this.#weight / seconds;
+  }
+
+  // Count backwards from the end in real seconds, including for a clip played in reverse.
+  #amount(): f64 {
+    const p = this.playing;
+    if (p.ended) {
+      this.finished = true;
+      return 0.0;
+    }
+    if (p.loop || p.speed === 0.0 || this.#fade <= 0.0) {
+      return p.weight;
+    }
+    const remaining = p.speed < 0.0 ? p.time : p.clip.duration - p.time;
+    return p.weight * Math.min(1.0, remaining / Math.abs(p.speed) / this.#fade);
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    if (pose.model !== this.#bones.model) {
+      throw new Error("scene3d: the mask belongs to another model");
+    }
+    this.playing.advance(dt);
+    this.#before = this.#weight;
+    this.#weight = this.#amount();
+    if (this.#rate > 0.0) {
+      this.#left = Math.max(0.0, this.#left - dt);
+      this.#weight = Math.min(this.#weight, this.#rate * this.#left);
+      if (this.#left <= 0.0) {
+        this.finished = true;
+      }
+    }
+    for (const part of this.#parts) {
+      part.take(this.playing.time, this.#key);
+    }
+    this.show(pose, 1.0);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    const weight = this.#before + (this.#weight - this.#before) * t;
+    if (weight > 0.0) {
+      for (const part of this.#parts) {
+        part.apply(pose, t, weight);
+      }
+    }
+  }
+}
+
+/**
+ * Wave over a walk, or add a flinch relative to the clip's first pose.
+ * Set from to "rest" when the clip was authored relative to the model's rest pose.
+ * An additive layer leaves scale alone.
+ *
+ *     const bones = BoneMask.below(model, [chest], { over: 3 });
+ *     animator.add(clipLayer(wave, { bones, mode: "replace", loop: false }));
+ *     animator.add(clipLayer(hit, { bones, mode: "add", from: "rest", loop: false }));
+ */
+export function clipLayer(clip: Clip, options: ClipLayerOptions): ClipLayer {
+  return new ClipLayer(clip, options);
+}
