@@ -7,7 +7,7 @@ import { Copied } from "./copied";
 import { LiveText } from "./live-text";
 import { Lives } from "./lives";
 import { fileOf, Place } from "./place";
-import { Job, Programs } from "./programs";
+import { Job } from "./programs";
 
 /** So long (ms) a text rests before it is read again. */
 const REST: i64 = 300;
@@ -20,21 +20,42 @@ function rested(work: () => void): () => void {
 export type SessionHears = {
   /** The app is there, and shows what stands in the editor. */
   readonly there: () => void;
+  /** It is gone, and may come again: it is started anew. */
+  readonly left?: () => void;
   /** The app has ended; `why` "": as it should. */
   readonly over: (why: string) => void;
 };
 
-/** One file of the app that is open. */
-class Shown {
-  readonly live: LiveText;
+/** Starts the app, or what starts it: it is to come to this port, and to know this secret. */
+export type Starts = (port: i64, secret: string) => Job;
+
+/**
+ * One file of the app as it was built from `built`, and what is over its values. It stays when the file is closed: the app shows it still.
+ */
+class Layer {
+  readonly built: string;
+  overs: readonly Over[] = [];
+  /** Null: the file isn't open. */
+  live: LiveText | null = null;
   /** The document's own: the panel looks for it by that. */
-  readonly uri: string;
+  uri: string = "";
   /** Takes it out of `Lives`. */
   leave: (() => void) | null = null;
 
-  constructor(live: LiveText, uri: string) {
-    this.live = live;
-    this.uri = uri;
+  constructor(built: string) {
+    this.built = built;
+  }
+
+  /** `isKept`: what is over its values stays. */
+  close(isKept: bool): void {
+    const { leave, live } = this;
+    leave?.();
+    live?.end();
+    this.leave = null;
+    this.live = null;
+    if (!isKept) {
+      this.overs = [];
+    }
   }
 }
 
@@ -42,13 +63,17 @@ export class Session {
   readonly place: Place;
   /** Which of the place's it is. */
   readonly program: string;
-  readonly #built: Map<string, string> = new Map<string, string>();
   readonly #lives: Lives;
   readonly #hears: SessionHears;
-  /** By their paths. */
-  readonly #shown: Map<string, Shown> = new Map<string, Shown>();
-  /** What is over the values of each file, by the name that the marks have. */
-  readonly #overs: Map<string, readonly Over[]> = new Map<string, readonly Over[]>();
+  /** What the app has, by the files' names in it. */
+  readonly #now: Map<string, Layer> = new Map<string, Layer>();
+  /**
+   * What is on its way into it. The app is told of both, and by their marks each value finds the code that it is for: so the new code has
+   * its values in its first picture.
+   */
+  readonly #coming: Map<string, Layer> = new Map<string, Layer>();
+  /** The documents that are open, by the files' names. */
+  readonly #open: Map<string, CodeDocument> = new Map<string, CodeDocument>();
   /** When its program is over. */
   ended: Promise<void> = Promise.resolve();
   #end: EditorEnd | null = null;
@@ -65,7 +90,7 @@ export class Session {
   ) {
     [this.place, this.program, this.#lives, this.#hears] = [place, program, lives, hears];
     for (const { file, text } of files) {
-      this.#built.set(file, text);
+      this.#now.set(file, new Layer(text));
     }
   }
 
@@ -74,15 +99,20 @@ export class Session {
     return this.#isThere;
   }
 
-  begin(programs: Programs): void {
-    this.ended = this.#run(programs);
+  /** What the app was built from; undefined: it has no such file. */
+  builtOf(file: string): string | undefined {
+    return this.#now.get(file)?.built;
+  }
+
+  begin(starts: Starts): void {
+    this.ended = this.#run(starts);
   }
 
   /** From its start to its end. */
-  async #run(programs: Programs): Promise<void> {
+  async #run(starts: Starts): Promise<void> {
     let why = "";
     try {
-      why = await this.#started(programs);
+      why = await this.#started(starts);
     } catch (e) {
       why = `the app can't be started: ${e}`;
     }
@@ -94,11 +124,24 @@ export class Session {
   }
 
   /** Gives why it ended. */
-  async #started(programs: Programs): Promise<string> {
+  async #started(starts: Starts): Promise<string> {
     const end = await EditorEnd.open({
+      refused: (all) => {
+        for (const layer of [...this.#now.values(), ...this.#coming.values()]) {
+          layer.live?.refused(all);
+        }
+      },
       there: (is) => {
-        // (Gone: its program ends too, and `done` tells of that.)
-        if (is && !this.#isThere && !this.#isOver) {
+        if (this.#isOver) {
+          return;
+        }
+        // (Gone: its program ends too, and `done` tells of that, or another is started in its place.)
+        const { left, there } = this.#hears;
+        if (!is) {
+          left?.();
+        } else if (this.#isThere) {
+          there();
+        } else {
           this.#arrived();
         }
       },
@@ -109,24 +152,26 @@ export class Session {
     }
     this.#end = end;
     this.#say();
-    const job = programs.start(this.place, this.program, end.port, end.secret);
+    const job = starts(end.port, end.secret);
     this.#job = job;
     return await job.done;
   }
 
   #arrived(): void {
     this.#isThere = true;
-    for (const shown of this.#shown.values()) {
-      this.#enter(shown);
+    for (const layer of this.#now.values()) {
+      this.#enter(layer);
     }
     const hears = this.#hears;
     hears.there();
   }
 
   /** (Until this app is there, what the one before it shows counts.) */
-  #enter(shown: Shown): void {
-    const { live, uri } = shown;
-    shown.leave = this.#lives.add(uri, { turn: live.turn, later: () => live.later });
+  #enter(layer: Layer): void {
+    const { live, uri } = layer;
+    if (live !== null) {
+      layer.leave = this.#lives.add(uri, { turn: live.turn, later: () => live.later });
+    }
   }
 
   /** The app and all of this end. */
@@ -135,66 +180,118 @@ export class Session {
       return;
     }
     this.#isOver = true;
-    for (const { leave, live } of this.#shown.values()) {
-      leave?.();
-      live.end();
+    for (const layer of [...this.#now.values(), ...this.#coming.values()]) {
+      layer.close(false);
     }
-    this.#shown.clear();
+    this.#open.clear();
     this.#end?.end();
     this.#job?.end();
   }
 
   opened(path: string, document: CodeDocument): void {
     const file = fileOf(this.place, path);
-    const built = this.#built.get(file);
-    if (this.#isOver || built === undefined || this.#shown.has(path)) {
+    const layer = this.#now.get(file);
+    if (this.#isOver || this.#open.has(file) || (layer === undefined && !this.#coming.has(file))) {
       return;
     }
-    const live = new LiveText(document, {
+    this.#open.set(file, document);
+    if (layer !== undefined) {
+      this.#follow(file, layer, document);
+      if (this.#isThere) {
+        this.#enter(layer);
+      }
+    }
+    const next = this.#coming.get(file);
+    if (next !== undefined) {
+      this.#follow(file, next, document);
+    }
+  }
+
+  /** The app is going to be built from these, if they can be built. */
+  coming(files: readonly Copied[]): void {
+    if (this.#isOver) {
+      return;
+    }
+    for (const { file, text } of files) {
+      this.#coming.get(file)?.close(false);
+      const layer = new Layer(text);
+      this.#coming.set(file, layer);
+      const document = this.#open.get(file);
+      if (document !== undefined) {
+        this.#follow(file, layer, document);
+      }
+    }
+  }
+
+  /** These couldn't even be given to who builds it. */
+  stayed(files: readonly Copied[]): void {
+    for (const { file } of files) {
+      this.#coming.get(file)?.close(false);
+      const _ = this.#coming.delete(file);
+    }
+    this.#say();
+  }
+
+  /** The app is built from all that was coming, and goes on. */
+  came(): void {
+    if (this.#isOver) {
+      return;
+    }
+    for (const [file, layer] of this.#coming) {
+      this.#now.get(file)?.close(false);
+      this.#now.set(file, layer);
+      if (this.#isThere) {
+        this.#enter(layer);
+      }
+    }
+    this.#coming.clear();
+    this.#say();
+  }
+
+  #follow(file: string, layer: Layer, document: CodeDocument): void {
+    layer.uri = document.uri;
+    layer.live = new LiveText(document, {
       file,
-      built,
+      built: layer.built,
       rested,
       start: (work) => {
         const _ = work();
       },
       tell: (overs) => {
-        this.#overs.set(file, overs);
+        layer.overs = overs;
         this.#say();
       },
+      mark: (version, all) => {
+        const { marks } = this.#lives;
+        marks(document.uri, version, all);
+      },
     });
-    const shown = new Shown(live, document.uri);
-    this.#shown.set(path, shown);
-    if (this.#isThere) {
-      this.#enter(shown);
-    }
   }
 
   /** `isSaved`: its file has the text that it had last. Else that is gone, and the app has its own values again. */
   closed(path: string, isSaved: bool): void {
-    const shown = this.#shown.get(path);
-    if (shown === undefined) {
+    const file = fileOf(this.place, path);
+    if (!this.#open.delete(file)) {
       return;
     }
-    const { leave, live } = shown;
-    leave?.();
-    live.end();
-    const _ = this.#shown.delete(path);
-    if (!isSaved && this.#overs.delete(fileOf(this.place, path))) {
-      this.#say();
-    }
+    this.#now.get(file)?.close(isSaved);
+    this.#coming.get(file)?.close(isSaved);
+    this.#say();
   }
 
   /** Whether the file at `path`, whose text is on the disk now, has something in it that the app doesn't show. */
   isBehind(path: string, text: string): bool {
     const file = fileOf(this.place, path);
-    if (file === "" || this.#built.get(file) === text) {
+    const layer = this.#now.get(file);
+    if (file === "" || layer?.built === text) {
       return false;
     }
-    const live = this.#shown.get(path)?.live;
-    return live === undefined || !live.isRead || live.later.length > 0;
+    const live = layer?.live ?? null;
+    return live === null || !live.isRead || live.later.length > 0;
   }
 
   #say(): void {
-    const _ = this.#end?.tell([...this.#overs.values()].flat());
+    const all = [...this.#now.values(), ...this.#coming.values()];
+    const _ = this.#end?.tell(all.flatMap((l) => [...l.overs]));
   }
 }

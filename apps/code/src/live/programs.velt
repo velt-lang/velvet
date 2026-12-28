@@ -1,12 +1,16 @@
 // code-app (internal): `Programs`, what live values start on the user's machine: the compiler, and the app that it built. Tests have some
 // of their own, in which nothing is started.
 
+import { totalmem } from "velt/os";
 import { ChildProcess, spawn as start } from "velt/process/child";
 import { Bench } from "velvet-workbench";
 import { PORT, SECRET } from "velvet-tune/live/messages";
 import { isFile } from "../servers/paths";
 import { veltOf } from "../servers/world";
-import { Copies, copiedThere } from "./copied";
+import { isShown } from "./compared";
+import { Copied, Copies, copiedThere, writtenThere } from "./copied";
+import { DevEvent, DevSaid } from "./dev-said";
+import { KEEP } from "./kept";
 import { manifestsThere } from "./manifests";
 import { builtProgram, Place } from "./place";
 
@@ -18,9 +22,19 @@ export type Job = {
 };
 
 export type Programs = {
+  /** There is memory enough for `develop`: the compiler stays there with all that it knows of the app. */
+  readonly isRoomy: bool;
+  /** So long (ms) nothing may be heard of what `develop` was given. Then it is said, and the next save is tried. */
+  readonly patience: i64;
   readonly copy: (place: Place) => Promise<Copies>;
-  /** What says from what it is built; "": that can't be read. */
-  readonly manifests: (place: Place) => Promise<string>;
+  /** What says from what it is built, in the checkout or in the copy, `root`; "": that can't be read. */
+  readonly manifests: (place: Place, root: string) => Promise<string>;
+  /** `isShown` of `compared.velt`. (Named in a class it makes the compiler copy functions of the whole editor: `docs/velt-gaps.md`.) */
+  readonly shows: (built: string, text: string) => Promise<bool>;
+  /** Into the copy. Why it couldn't; "": they are there. */
+  readonly write: (place: Place, files: readonly Copied[]) => Promise<string>;
+  /** Builds the app from the copy and starts it, and brings in what is written there from then on. */
+  readonly develop: (place: Place, port: i64, secret: string, hears: (event: DevEvent) => void) => Job;
   /** `program`: one of the place's. */
   readonly build: (place: Place, program: string) => Job;
   readonly start: (place: Place, program: string, port: i64, secret: string) => Job;
@@ -29,13 +43,19 @@ export type Programs = {
 /** So many letters of what a program said are kept: its last ones. */
 const KEPT = 4000;
 
+/** So many bytes a machine has to have for that. (One of 16 GB says somewhat less.) `velt dev` keeps in memory all that it knows of an app. */
+const ROOM: i64 = 15000000000;
+/** Longer than it was ever seen to need: a mistake in a type takes the longest. */
+const PATIENCE: i64 = 300000;
+
 class Said {
   text: string = "";
 
-  async hear(read: () => Promise<string>): Promise<void> {
+  async hear(read: () => Promise<string>, more: (text: string) => void): Promise<void> {
     try {
       for (let text = await read(); text !== ""; text = await read()) {
         this.text = `${this.text}${text}`.slice(-KEPT);
+        more(text);
       }
     } catch (_) {
       // (A broken pipe has ended.)
@@ -43,28 +63,40 @@ class Said {
   }
 }
 
-/** A program that was started here, until it is over. (It is ended by its handle, never by a number.) */
+/**
+ * A program that was started here, until it is over. It is ended by its handle, never by a number, or by the end of its input when it is
+ * `kept`.
+ */
 class Started {
   readonly #child: ChildProcess;
   readonly #said: Said = new Said();
+  readonly #isKept: bool;
   #isOver: bool = false;
 
-  constructor(program: string, args: string[], cwd: string, env: Map<string, string>) {
+  constructor(
+    program: string,
+    args: string[],
+    cwd: string,
+    env: Map<string, string>,
+    isKept: bool,
+  ) {
+    this.#isKept = isKept;
     this.#child = start(program, args, {
       cwd,
       env,
-      stdin: "ignore",
+      stdin: isKept ? "pipe" : "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
   }
 
-  async done(): Promise<string> {
+  /** `hears`: each piece of what it says. */
+  async done(hears: (text: string) => void): Promise<string> {
     const child = this.#child;
     const said = this.#said;
     const heard = Promise.all([
-      said.hear(() => child.readStdout()),
-      said.hear(() => child.readStderr()),
+      said.hear(() => child.readStdout(), (_) => {}),
+      said.hear(() => child.readStderr(), hears),
     ]);
     const code = await child.wait();
     this.#isOver = true;
@@ -75,16 +107,36 @@ class Started {
   }
 
   end(): void {
-    if (!this.#isOver) {
+    if (this.#isOver) {
+      return;
+    }
+    if (this.#isKept) {
+      const _ = this.#closed();
+    } else {
       this.#child.kill();
+    }
+  }
+
+  async #closed(): Promise<void> {
+    try {
+      await this.#child.closeStdin();
+    } catch (_) {
+      // (It has just ended.)
     }
   }
 }
 
-function job(program: string, args: string[], cwd: string, env: Map<string, string>): Job {
+function job(
+  program: string,
+  args: string[],
+  cwd: string,
+  env: Map<string, string>,
+  isKept: bool = false,
+  hears: (text: string) => void = (_) => {},
+): Job {
   try {
-    const started = new Started(program, args, cwd, env);
-    return { done: started.done(), end: () => started.end() };
+    const started = new Started(program, args, cwd, env, isKept);
+    return { done: started.done(hears), end: () => started.end() };
   } catch (e) {
     return failed(`${program} can't be started: ${e}`);
   }
@@ -102,30 +154,59 @@ function libraryOf({ root }: Place): string {
   return LIBRARIES.map((l) => `${root}/third_party/bin/${l}`).find((l) => isFile(l)) ?? "";
 }
 
+/** What an app is told of the editor, and of the library that draws. */
+function invited(place: Place, port: i64, secret: string): Map<string, string> {
+  const env = new Map<string, string>([
+    [PORT, `${port}`],
+    [SECRET, secret],
+  ]);
+  const library = libraryOf(place);
+  if ((process.env.VELVET_WGPU_LIB ?? "") === "" && library !== "") {
+    env.set(LIBRARY, library);
+  }
+  return env;
+}
+
 /** The user's own compiler, and what it builds. */
 export function programsOf(bench: Bench): Programs {
   return {
-    copy: ({ copy, sources }) => copiedThere(sources, copy),
-    manifests: ({ root }) => manifestsThere(root),
+    isRoomy: totalmem() > ROOM,
+    patience: PATIENCE,
+    copy: copiedThere,
+    manifests: ({ apps }, root) => manifestsThere(root, apps),
+    shows: isShown,
+    write: writtenThere,
+    develop: (place, port, secret, hears) => {
+      const velt = veltOf(bench, place.root);
+      if (typeof velt === "string") {
+        return failed(velt);
+      }
+      const said = new DevSaid();
+      const env = new Map<string, string>([...velt.env, ...invited(place, port, secret)]);
+      // (The editor itself is the keeper: `kept.velt` says why there is one. The first of `argv` is the whole path of the running file,
+      // with no link in it, however it was started: Velt's `std/process/args_read.velt`.)
+      const args = [KEEP, velt.program, "dev", place.main];
+      return job(process.argv[0], args, place.folder, env, true, (text) => {
+        for (const event of said.hear(text)) {
+          hears(event);
+        }
+      });
+    },
     // (`velt` becomes the compiler on macOS and Linux, and on Windows its end is the compiler's too: so `end` ends that.)
     build: (place, program) => {
       const velt = veltOf(bench, place.root);
       if (typeof velt === "string") {
         return failed(velt);
       }
-      const args = ["build", "--release", "--backend", "cranelift", place.main, "-o", program];
+      // (Not `--release`: that takes a third longer, and an app that somebody works on draws as quickly without.)
+      const args = ["build", place.main, "-o", program];
       return job(velt.program, args, place.folder, velt.env);
     },
-    start: (place, program, port, secret) => {
-      const env = new Map<string, string>([
-        [PORT, `${port}`],
-        [SECRET, secret],
-      ]);
-      const library = libraryOf(place);
-      if ((process.env.VELVET_WGPU_LIB ?? "") === "" && library !== "") {
-        env.set(LIBRARY, library);
-      }
-      return job(builtProgram(program), [], place.folder, env);
-    },
+    start: (place, program, port, secret) => job(
+      builtProgram(program),
+      [],
+      place.folder,
+      invited(place, port, secret),
+    ),
   };
 }
