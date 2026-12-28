@@ -73,8 +73,8 @@ export class World {
   readonly castR: f32[] = [];
   /** The `version` that the object's last change brought. */
   readonly changedAt: i64[] = [];
-  /** The `version` that last changed an object's place or visibility. */
-  readonly placedAt: i64[] = [];
+  /** The `version` after which an object became another without being placed. */
+  readonly alteredAt: i64[] = [];
   /** Each object's batch, or -1. */
   readonly batch: i32[] = [];
   readonly batches: Batches = new Batches();
@@ -190,7 +190,8 @@ export class World {
     if (options.drawn !== undefined) {
       this.#give(s, options.drawn);
     }
-    this.placedAt[s] = this.version + 1;
+    // A new slot is placed, not altered; zero also makes a reused slot new to the classifier.
+    this.alteredAt[s] = 0;
     return object;
   }
 
@@ -242,7 +243,6 @@ export class World {
   setPosition(object: Object3D, to: Vec3): void {
     const s = this.#slot(object);
     this.#put(s, to);
-    this.placedAt[s] = this.version + 1;
     this.#move(s);
   }
 
@@ -251,6 +251,7 @@ export class World {
     const s = this.#slot(object);
     this.#putCustom(s, a, b);
     this.changedAt[s] = this.version + 1;
+    this.alteredAt[s] = this.version + 1; // The object's own values alter it without moving it.
     this.version += 1;
   }
 
@@ -270,7 +271,6 @@ export class World {
   setRotation(object: Object3D, to: Quat): void {
     const s = this.#slot(object);
     this.#turn(s, to);
-    this.placedAt[s] = this.version + 1;
     this.#move(s);
   }
 
@@ -281,7 +281,6 @@ export class World {
   setScale(object: Object3D, to: Vec3): void {
     const s = this.#slot(object);
     this.#size(s, to);
-    this.placedAt[s] = this.version + 1;
     this.#move(s);
   }
 
@@ -293,7 +292,6 @@ export class World {
     if (scale !== null) {
       this.#size(s, scale);
     }
-    this.placedAt[s] = this.version + 1;
     this.#move(s);
   }
 
@@ -301,7 +299,6 @@ export class World {
   lookAt(object: Object3D, target: Vec3, up: Vec3 = UP): void {
     const s = this.#slot(object);
     this.#turn(s, this.#aim(this.#parent[s], this.#three(s, 0), target, up));
-    this.placedAt[s] = this.version + 1;
     this.#move(s);
   }
 
@@ -325,7 +322,6 @@ export class World {
     const is = (this.#state[s] & Is.Visible) !== 0;
     if (is !== to) {
       this.#state[s] = this.#state[s] ^ Is.Visible;
-      this.placedAt[s] = this.version + 1;
       this.#move(s);
     }
   }
@@ -340,6 +336,8 @@ export class World {
     this.#hiding = this.#hiding || to === "only";
     const state = this.#state[s];
     this.#state[s] = (state & ~THROWS) | throwing(to);
+    this.changedAt[s] = this.version + 1;
+    this.alteredAt[s] = this.version + 1; // Changing whether it casts alters the retained layer.
     this.#move(s);
   }
 
@@ -551,7 +549,15 @@ export class World {
       this.version += 1; // (Whoever keeps a list of what is in sight makes it anew.)
       this.#sortAll();
     }
-    if (this.#grown.look(this.geometries.items, this.#geometry, this.changedAt, this.version + 1)) {
+    if (
+      this.#grown.look(
+        this.geometries.items,
+        this.#geometry,
+        this.changedAt,
+        this.alteredAt,
+        this.version + 1,
+      )
+    ) {
       this.version += 1;
     }
     this.#look();
@@ -631,7 +637,7 @@ export class World {
     this.sphereR.push(-Infinity as f32);
     this.castR.push(-Infinity as f32);
     this.changedAt.push(0);
-    this.placedAt.push(0);
+    this.alteredAt.push(0);
     this.batch.push(-1);
     this.#state.push(0);
     this.#skin.push(-1);
@@ -910,7 +916,7 @@ export class World {
       this.objects[(s as i64) * OBJECT + 12] = m as f32;
       this.objects[(s as i64) * OBJECT + 13] =
         (skinned ? this.skins.first[this.#skin[s]] : 0) as f32;
-      this.#sort(s);
+      this.#sort(s, true);
     }
     this.#move(s);
   }
@@ -952,7 +958,7 @@ export class World {
   #sortAll(): void {
     for (let s: i32 = 0; s < (this.batch.length as i32); s++) {
       if (this.batch[s] >= 0) {
-        this.#sort(s);
+        this.#sort(s, true);
       }
     }
   }
@@ -991,7 +997,7 @@ export class World {
   }
 
   /** Puts an object into the batch it belongs to now. */
-  #sort(s: i32): void {
+  #sort(s: i32, altered: bool = false): void {
     const m = this.#material[s];
     const g = this.#geometry[s];
     const hangs = this.#skin[s] >= 0 && (this.geometries.items[g]?.bones ?? 0) > 0;
@@ -1009,6 +1015,9 @@ export class World {
       this.batches.drop(this.batch[s]);
     }
     this.batch[s] = now;
+    if (altered) {
+      this.alteredAt[s] = this.version + 1; // A geometry or material change alters an existing caster.
+    }
     this.#cast(s);
   }
 
@@ -1054,7 +1063,7 @@ export class World {
             ((look[b] & Look.Maps) !== 0 && pages[b] !== this.images.setOf(m))
           )
         ) {
-          this.#sort(s);
+          this.#sort(s, true);
           // (A shader may reach farther than the one before.)
           this.#move(s);
         }
@@ -1136,7 +1145,6 @@ export class World {
     let mirrored = (sx * sy * sz < 0.0) as bool;
     const was = this.#state[s];
     let state = was & ~(Is.Moved | Is.Shown | Is.Mirrored);
-    const placed = parent >= 0 && this.placedAt[parent] === this.version + 1;
     let shown = (state & Is.Visible) !== 0;
     if (parent >= 0) {
       const above = this.#state[parent];
@@ -1166,9 +1174,6 @@ export class World {
       this.#sort(s);
     }
     this.#cast(s);
-    if (placed) {
-      this.placedAt[s] = this.version + 1;
-    }
   }
 
   /** The matrix at `child` becomes the one at `parent` times it. */
