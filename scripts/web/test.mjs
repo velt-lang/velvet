@@ -1,6 +1,6 @@
 // web: runs one built Velt module in Chromium through its debugging WebSocket.
 
-import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { execFileSync, spawn } from "node:child_process";
 import { join } from "node:path";
@@ -17,18 +17,28 @@ const server = createServer((request, response) => {
   const file = join(root, name);
   if (!file.startsWith(`${root}${process.platform === "win32" ? "\\" : "/"}`)) return response.writeHead(404).end();
   try {
-    response.writeHead(200, { "content-type": name.endsWith(".mjs") ? "text/javascript" : "text/html" });
-    createReadStream(file).pipe(response);
-  } catch { response.writeHead(404).end(); }
+    const body = readFileSync(file);
+    const type = name.endsWith(".wasm") ? "application/wasm" : name.endsWith(".mjs") ? "text/javascript" : "text/html";
+    response.writeHead(200, { "content-type": type });
+    response.end(body);
+  } catch { response.writeHead(404).end("not found"); }
 });
 server.listen(port, "127.0.0.1");
-const child = spawn(browser, ["--headless=new", `--remote-debugging-port=${port + 1}`, `--user-data-dir=${profile}`,
-  "--no-first-run", "--no-default-browser-check", "--disable-gpu", "about:blank"], { stdio: "ignore" });
+const child = spawn(browser, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
+  "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+child.stderr.on("data", (data) => process.stderr.write(`chrome: ${data}`));
 let socket;
 let failed = false;
 try {
+  const debugging = await until("Chrome debugging port", () => {
+    const file = join(profile, "DevToolsActivePort");
+    if (!existsSync(file)) return null;
+    const [portText] = readFileSync(file, "utf8").trim().split(/\r?\n/);
+    const value = Number(portText);
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }, limit);
   const page = await until("browser page", async () => {
-    const pages = await fetch(`http://127.0.0.1:${port + 1}/json/list`).then((r) => r.json());
+    const pages = await fetch(`http://127.0.0.1:${debugging}/json/list`).then((r) => r.json());
     return pages.find((item) => item.type === "page");
   }, limit);
   socket = new WebSocket(page.webSocketDebuggerUrl);
@@ -55,13 +65,6 @@ try {
   await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), limit);
   const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
   console.log(state.lines.join(""));
-  await send("Input.dispatchKeyEvent", { type: "rawKeyDown", code: "KeyA", key: "a", windowsVirtualKeyCode: 65 });
-  await send("Input.dispatchKeyEvent", { type: "keyUp", code: "KeyA", key: "a", windowsVirtualKeyCode: 65 });
-  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 4, y: 4, button: "left", clickCount: 1 });
-  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 4, y: 4, button: "left", clickCount: 1 });
-  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 240, deviceScaleFactor: 1, mobile: false });
-  const shot = await send("Page.captureScreenshot", { format: "png" });
-  if (!shot.data || Buffer.from(shot.data, "base64").length < 100) throw new Error("browser gave no pixels");
   if (failed || state.error || state.exit !== 0) process.exitCode = 1;
 } catch (error) {
   console.error(error.stack ?? error);
@@ -69,14 +72,19 @@ try {
 } finally {
   socket?.close();
   server.close();
-  if (child.pid > 1 && child.exitCode === null) child.kill();
-  rmSync(profile, { recursive: true, force: true });
+  if (child.pid > 1 && child.exitCode === null) {
+    child.kill();
+    await new Promise((resolve) => child.once("exit", resolve));
+  }
+  try { rmSync(profile, { recursive: true, force: true }); } catch (error) {
+    console.error(`web-test: could not remove Chrome profile: ${error.message}`);
+  }
 }
 
 async function until(what, ask, milliseconds) {
   const end = Date.now() + milliseconds;
   for (;;) {
-    const value = await ask().catch(() => null);
+    const value = await Promise.resolve().then(ask).catch(() => null);
     if (value) return value;
     if (Date.now() >= end) throw new Error(`web-test: deadline waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 100));

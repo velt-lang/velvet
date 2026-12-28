@@ -3,7 +3,6 @@
 const canvas = document.querySelector("#velvet-canvas");
 const context = canvas.getContext("2d", { alpha: false });
 const output = document.querySelector("#output");
-const context = canvas.getContext("2d", { alpha: false });
 const lines = [];
 const result = (globalThis.velvetWebTest = { lines, done: false, exit: null, error: null, canvas });
 
@@ -20,15 +19,14 @@ function draw() {
 }
 
 draw();
-addEventListener("resize", draw);
-runVelt(fetch("./program.wasm"), {
+import("./velt_web.mjs").then(({ runVelt }) => runVelt(fetch("./program.wasm"), {
   write(stream, bytes) {
     const text = new TextDecoder().decode(bytes);
     say(text);
     (stream === 2 ? console.error : console.log)(text);
   },
   imports: {},
-}).then((exit) => {
+})).then((exit) => {
   result.exit = exit;
   result.done = true;
   say(`VELT_EXIT ${exit}\n`);
