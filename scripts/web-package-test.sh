@@ -18,7 +18,7 @@ left=0
 for source in "$tmp/packages/$package/tests/"*.test.velt; do
   name=${source##*/}
   sed -i 's|"velt/test"|"../../../scripts/web/test"|' "$source"
-  printf '\nimport { run } from "../../../scripts/web/test";\n\nfunction main() {\n  run();\n}\n' >> "$source"
+  printf '\nimport { run } from "../../../scripts/web/test";\n\nfunction main() {\n  run();\n}\n\nmain();\n' >> "$source"
   output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   status=$?
   echo "$output"
