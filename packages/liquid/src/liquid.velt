@@ -1,0 +1,296 @@
+// liquid: `Liquid`, drops in a room with walls and without weight.
+
+import { fill, smooth } from "./field";
+import { thicken, thin } from "./finer";
+import { Grid } from "./grid";
+import { burst, carry, crowd, gather, LIST, PULLS, ROOM, settle, shove } from "./step";
+
+/** `most`: grains that there can be. `width`, `height`: the room, in lengths of about the distance between two grains. */
+export type LiquidOptions = { most: i64; width: f64; height: f64 };
+
+/** Pulls at once: a few that move the drops, and ten fingers. */
+const MOST_PULLS: i64 = 16;
+/** Steps made up at once, at most: a program that hung goes on where it was. */
+const MOST_STEPS: i64 = 6;
+/** The numbers that `write` gives for a grain. */
+const GIVEN: i64 = 4;
+/** An angle by which each grain of a new drop lies on from the one before: then they are spread evenly. */
+const GOLDEN = 2.399963229728653;
+
+const fewer = (a: i64, b: i64): i64 => (a < b ? a : b);
+
+/** What `was` and `at` of a grain are between: the way it goes in one step. */
+function between(from: f32, to: f32, share: f32): f32 {
+  return from + (to - from) * share;
+}
+
+/**
+ * A liquid of grains, which holds together and keeps its volume.
+ *
+ *     const liquid = new Liquid({ most: 5000, width: 160.0, height: 100.0 });
+ *     liquid.drop(50.0, 50.0, 3000);
+ *     liquid.push(45.0, 50.0, 60.0, 30.0);
+ *     liquid.advance(seconds);        // in each picture
+ *     liquid.write(numbers);          // where the grains are now
+ *
+ * It goes in steps of a sixtieth of a second whatever the pace of the pictures, and `write` gives places between two steps.
+ * After it was made nothing takes memory, but a room that is larger than any before.
+ */
+export class Liquid {
+  readonly most: i64;
+  #count: i64 = 0;
+  #width: f64;
+  #height: f64;
+  /** Steps made so far. */
+  #steps: i64 = 0;
+  /** Seconds that no step was made for yet. */
+  #rest: f64 = 0.0;
+  readonly #grid: Grid;
+  // Two numbers a grain, and those of the grains in their new order, which then change places with them.
+  #at: f32[];
+  #was: f32[];
+  #speed: f32[];
+  #name: u32[];
+  #at2: f32[];
+  #was2: f32[];
+  #speed2: f32[];
+  #name2: u32[];
+  readonly #press: f32[];
+  readonly #shift: f32[];
+  readonly #list: u32[];
+  readonly #many: u32[];
+  #full: f32[] = [];
+  #full2: f32[] = [];
+  readonly #pulls: f32[] = new Array<f32>(MOST_PULLS * (PULLS as i64)).fill(0.0);
+  #pulling: i64 = 0;
+  #bursts: i64 = 0;
+
+  constructor(options: LiquidOptions) {
+    const { most, width, height } = options;
+    if (most < 1) {
+      throw new RangeError(`liquid: ${most} grains`);
+    }
+    const pairs = (): f32[] => new Array<f32>(most * 2).fill(0.0);
+    this.most = most;
+    this.#at = pairs();
+    this.#was = pairs();
+    this.#speed = pairs();
+    this.#at2 = pairs();
+    this.#was2 = pairs();
+    this.#speed2 = pairs();
+    this.#press = pairs();
+    this.#shift = pairs();
+    this.#name = new Array<u32>(most).fill(0);
+    this.#name2 = new Array<u32>(most).fill(0);
+    this.#list = new Array<u32>(most * (LIST as i64)).fill(0);
+    this.#many = new Array<u32>(most).fill(0);
+    this.#grid = new Grid(most);
+    this.#width = width;
+    this.#height = height;
+    this.resize(width, height);
+  }
+
+  get count(): i64 {
+    return this.#count;
+  }
+
+  get steps(): i64 {
+    return this.#steps;
+  }
+
+  get width(): f64 {
+    return this.#width;
+  }
+
+  get height(): f64 {
+    return this.#height;
+  }
+
+  /** The radius of a drop of so many grains that is at rest. */
+  static radius(count: i64): f64 {
+    return Math.sqrt((count as f64) * (ROOM as f64) / Math.PI);
+  }
+
+  /** The walls elsewhere. What is outside them then comes in at the next step. */
+  resize(width: f64, height: f64): void {
+    // (So that a number of the page that is none, or 0, makes no grid that is none.)
+    if (!(width >= 1.0 && height >= 1.0 && width * height <= 1e8)) {
+      throw new RangeError(`liquid: a room of ${width} by ${height}`);
+    }
+    this.#width = width;
+    this.#height = height;
+    const grid = this.#grid;
+    grid.resize(width, height);
+    if ((grid.cells as i64) > this.#full.length) {
+      this.#full = new Array<f32>(grid.cells as i64).fill(0.0);
+      this.#full2 = new Array<f32>(grid.cells as i64).fill(0.0);
+    }
+    const [at, was] = [this.#at, this.#was];
+    for (let i: i64 = 0; i < this.#count * 2; i++) {
+      const side = (i % 2 === 0 ? width : height) as f32;
+      at[i] = Math.min(Math.max(at[i], 0.01), side - 0.01);
+      was[i] = Math.min(Math.max(was[i], 0.01), side - 0.01);
+    }
+  }
+
+  /** A round drop of `count` more grains (as many as there is room for), with its middle at `x`, `y`. */
+  drop(x: f64, y: f64, count: i64): void {
+    const n = fewer(count, this.most - this.#count);
+    for (let j: i64 = 0; j < n; j++) {
+      const far = Math.sqrt(((j as f64) + 0.5) * (ROOM as f64) / Math.PI);
+      const turn = (j as f64) * GOLDEN;
+      const i = this.#count;
+      this.#at[i * 2] = (x + far * Math.cos(turn)) as f32;
+      this.#at[i * 2 + 1] = (y + far * Math.sin(turn)) as f32;
+      this.#was[i * 2] = this.#at[i * 2];
+      this.#was[i * 2 + 1] = this.#at[i * 2 + 1];
+      this.#speed[i * 2] = 0.0;
+      this.#speed[i * 2 + 1] = 0.0;
+      this.#name[i] = i as u32;
+      this.#count = i + 1;
+    }
+    this.resize(this.#width, this.#height);
+  }
+
+  /** No pull any more. */
+  release(): void {
+    this.#pulling = 0;
+  }
+
+  /** Until `release`, draws all to `x`, `y`: `strength` is the pull half of `reach` away, about, and much farther there is little. */
+  pull(x: f64, y: f64, strength: f64, reach: f64): void {
+    if (this.#pulling === MOST_PULLS || !Number.isFinite(x + y + strength) || !(reach > 0.0)) {
+      return;
+    }
+    const k = this.#pulling * (PULLS as i64);
+    this.#pulls[k] = x as f32;
+    this.#pulls[k + 1] = y as f32;
+    this.#pulls[k + 2] = strength as f32;
+    this.#pulls[k + 3] = reach as f32;
+    this.#pulling += 1;
+  }
+
+  /** Once: throws what is within `reach` of `x`, `y` away from there, the nearest at `speed` (lengths a second). */
+  push(x: f64, y: f64, speed: f64, reach: f64): void {
+    if (!Number.isFinite(x + y + speed) || !(reach > 0.0)) {
+      return;
+    }
+    this.#bursts += 1;
+    const turn = ((this.#bursts % 64) as f64) * 1.9;
+    const n = this.#count as u32;
+    burst(this.#speed, this.#at, x as f32, y as f32, speed as f32, reach as f32, turn as f32, n);
+  }
+
+  /** Time goes on by so many seconds: makes the steps that are due, and gives how many. */
+  advance(seconds: f64): i64 {
+    if (!(seconds > 0.0)) {
+      return 0;
+    }
+    // (The least bit more, or twice a 120th would be no step.)
+    const due = (this.#rest + seconds) * 60.0 + 1e-6;
+    const whole = Math.floor(Math.min(due, 1e6)) as i64;
+    this.#rest = Math.max((due - 1e-6 - (whole as f64)) / 60.0, 0.0);
+    if (whole > MOST_STEPS) {
+      this.#rest = 0.0;
+    }
+    const n = fewer(whole, MOST_STEPS);
+    for (let i: i64 = 0; i < n; i++) {
+      this.step();
+    }
+    return n;
+  }
+
+  /** One step: a sixtieth of a second. */
+  step(): void {
+    const [n, w, h] = [this.#count as u32, this.#width as f32, this.#height as f32];
+    carry(this.#at, this.#was, this.#speed, this.#pulls, this.#pulling as u32, w, h, n);
+    this.#sort();
+    const { starts, across, cells } = this.#grid;
+    const [full, full2, at] = [this.#full, this.#full2, this.#at];
+    fill(full, starts, cells);
+    for (let i = 0; i < 2; i++) {
+      smooth(full2, full, 1, cells);
+      smooth(full, full2, across, cells);
+    }
+    const [list, many] = [this.#list, this.#many];
+    gather(list, many, at, starts, across, n);
+    crowd(this.#press, at, list, many, n);
+    shove(this.#shift, at, this.#speed, this.#press, full, list, many, across, n);
+    settle(at, this.#speed, this.#was, this.#shift, w, h, n);
+    this.#steps += 1;
+  }
+
+  /** The grains in the order of their cells. */
+  #sort(): void {
+    const grid = this.#grid;
+    const [at, was, speed, name] = [this.#at, this.#was, this.#speed, this.#name];
+    const [at2, was2, speed2, name2] = [this.#at2, this.#was2, this.#speed2, this.#name2];
+    grid.count(at, this.#count);
+    for (let i: i64 = this.#count - 1; i >= 0; i--) {
+      const k = grid.place(i);
+      at2[k * 2] = at[i * 2];
+      at2[k * 2 + 1] = at[i * 2 + 1];
+      was2[k * 2] = was[i * 2];
+      was2[k * 2 + 1] = was[i * 2 + 1];
+      speed2[k * 2] = speed[i * 2];
+      speed2[k * 2 + 1] = speed[i * 2 + 1];
+      name2[k] = name[i];
+    }
+    this.#at = at2;
+    this.#at2 = at;
+    this.#was = was2;
+    this.#was2 = was;
+    this.#speed = speed2;
+    this.#speed2 = speed;
+    this.#name = name2;
+    this.#name2 = name;
+  }
+
+  /**
+   * The same drops of `count` grains (at most `most`). All lengths, the room's too, are then `width` times what they were: a
+   * picture stays as it is if its lengths get that much shorter. Returns that factor.
+   */
+  refine(count: i64): f64 {
+    const [had, n] = [this.#count, count < 1 ? 1 : fewer(count, this.most)];
+    if (had === 0 || n === had) {
+      return 1.0;
+    }
+    const copy = (from: i64, to: i64, beside: bool): void => {
+      const aside: f32 = beside ? 0.4 : 0.0;
+      for (let k: i64 = 0; k < 2; k++) {
+        this.#at[to * 2 + k] = this.#at[from * 2 + k] + aside;
+        this.#was[to * 2 + k] = this.#was[from * 2 + k] + aside;
+        this.#speed[to * 2 + k] = this.#speed[from * 2 + k];
+      }
+      this.#name[to] = beside ? to as u32 : this.#name[from];
+    };
+    if (n < had) {
+      thin(had, n, copy);
+    } else {
+      thicken(had, n, copy);
+    }
+    this.#count = n;
+    const larger = Math.sqrt((n as f64) / (had as f64));
+    const by = larger as f32;
+    for (let i: i64 = 0; i < n * 2; i++) {
+      this.#at[i] *= by;
+      this.#was[i] *= by;
+      this.#speed[i] *= by;
+    }
+    this.resize(this.#width * larger, this.#height * larger);
+    return larger;
+  }
+
+  /** Four numbers for each grain, as it is now, between two steps: x, y, a number of its own that it keeps, and its speed. */
+  write(into: f32[]): void {
+    const share = Math.min(this.#rest * 60.0, 1.0) as f32;
+    const [at, was, speed, name] = [this.#at, this.#was, this.#speed, this.#name];
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const [sx, sy] = [speed[i * 2], speed[i * 2 + 1]];
+      into[i * GIVEN] = between(was[i * 2], at[i * 2], share);
+      into[i * GIVEN + 1] = between(was[i * 2 + 1], at[i * 2 + 1], share);
+      into[i * GIVEN + 2] = name[i] as f32;
+      into[i * GIVEN + 3] = Math.sqrt(sx * sx + sy * sy);
+    }
+  }
+}
