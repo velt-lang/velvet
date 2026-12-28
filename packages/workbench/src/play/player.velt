@@ -1,0 +1,263 @@
+// workbench (internal): `Player`, what is played beside the editor: which one, how it goes, and all that can be done to it. Commands call
+// it and nothing else does. It knows no kind of program, no key, no button and no place on the screen.
+
+import { Bench } from "../bench";
+import { nameOf } from "../files";
+import { Can, Configuration, PlayMistake, Playing, PlayState, Runner, Way } from "./runner";
+
+const NONE = "There is nothing here that can be played";
+const OFF: Playing = { state: "off", since: 0.0, why: "", mistake: null };
+
+/** So many of the last lines of what went wrong are shown. */
+const LINES = 6;
+
+/** What can be seen of it: plain data, for whoever draws it. */
+export type Played = {
+  /** Of what runs, or of what would be played; "": there is none. */
+  readonly name: string;
+  readonly state: PlayState;
+  /** How it goes, in words; "": nothing runs. */
+  readonly words: string;
+  readonly can: Can;
+  /** In which it can be started. */
+  readonly ways: readonly Way[];
+};
+
+function placeIn({ line, path }: PlayMistake): string {
+  return `${nameOf(path)}:${line + 1}`;
+}
+
+export class Player {
+  readonly #bench: Bench;
+  #now: Playing = OFF;
+  /** What runs, or ran last. */
+  #what: Configuration | null = null;
+  #way: Way = "run";
+  #end: (() => void) | null = null;
+  /** Counts what was begun and stopped, so that what is told late of an earlier one is known. */
+  #turn: i64 = 0;
+  /** The last that was said of it. */
+  #why: string = "";
+  /** The one that somebody chose; "": none, and the file that is shown decides. */
+  #chosen: string = "";
+  /** What was found, and for which file and runners: to look asks the disk. */
+  #found: Configuration[] = [];
+  #own: Configuration | null = null;
+  #for: string = "";
+
+  constructor(bench: Bench) {
+    this.#bench = bench;
+  }
+
+  get state(): PlayState {
+    return this.#now.state;
+  }
+
+  get can(): Can {
+    return this.#runner(this.#what?.kind ?? "")?.can ?? { restart: false };
+  }
+
+  get played(): Played {
+    const what = this.state === "off" ? this.#next() : this.#what;
+    return {
+      name: what?.name ?? "",
+      state: this.state,
+      words: this.#words(),
+      can: this.can,
+      ways: this.#waysOf(what),
+    };
+  }
+
+  #waysOf(what: Configuration | null): readonly Way[] {
+    return what === null ? [] : this.#runner(what.kind)?.ways ?? [];
+  }
+
+  /** Whether `play` would do something. (With nothing to play it says so.) */
+  plays(way: Way | null): bool {
+    if (this.state === "off") {
+      return way === null || this.#waysOf(this.#next()).includes(way);
+    }
+    const ways = this.#waysOf(this.#what);
+    const to = way ?? ways.at(0) ?? this.#way;
+    return ways.includes(to) && (this.state === "failed" || to !== this.#way);
+  }
+
+  /** All that can be played, that of the file that is shown first. */
+  get choices(): readonly Configuration[] {
+    const bench = this.#bench;
+    const [path, runners] = [bench.group.value.shown.value, bench.runners.all];
+    const now = `${runners.map((r) => r.kind).join(" ")} ${path}`;
+    if (now !== this.#for) {
+      const own = path === "" ? [] : runners.flatMap((r) => [...r.find(path)]);
+      const found = [...own];
+      for (const c of bench.roots.flatMap((at) => runners.flatMap((r) => [...r.find(at)]))) {
+        if (!found.some((f) => f.id === c.id)) {
+          found.push(c);
+        }
+      }
+      [this.#found, this.#own, this.#for] = [found, own.at(0) ?? null, now];
+    }
+    return this.#found;
+  }
+
+  /** What Play would play: the one that was chosen, that of the file that is shown, the last one, or the first there is. */
+  #next(): Configuration | null {
+    const all = this.choices;
+    return all.find((c) => c.id === this.#chosen) ?? this.#own ?? this.#what ?? all.at(0) ?? null;
+  }
+
+  choose(id: string): void {
+    this.#chosen = id;
+    this.#bench.stir();
+  }
+
+  #runner(kind: string): Runner | null {
+    return this.#bench.runners.all.find((r) => r.kind === kind) ?? null;
+  }
+
+  #words(): string {
+    const { mistake, since, state } = this.#now;
+    const seconds = Math.floor((performance.now() - since) / 1000.0);
+    const isLong = seconds >= 3.0;
+    const runs = this.#way === "live" ? "live" : "running";
+    switch (state) {
+      case "off":
+        return "";
+      case "building":
+        return isLong ? `building ${seconds} s` : "building";
+      case "updating":
+        // (Most of it is there before one has read a word.)
+        return isLong ? `updating ${seconds} s` : runs;
+      case "running":
+        return runs;
+      case "failed":
+        return mistake === null ? "failed" : `failed, ${placeIn(mistake)}`;
+      default:
+        return state;
+    }
+  }
+
+  #told(now: Playing): void {
+    this.#now = now;
+    const { mistake, state, why } = now;
+    if (why !== this.#why) {
+      this.#why = why;
+      if (mistake !== null) {
+        this.#bench.said.value = `${placeIn(mistake)}: ${mistake.says}`;
+      } else if (state !== "failed" && why !== "") {
+        // (Before the last line stands what the app wrote when it ended by itself.)
+        this.#bench.said.value = `The app was started anew: ${why.split("\n").at(-1) ?? ""}`;
+      }
+    }
+    this.#bench.stir();
+  }
+
+  /**
+   * Starts it after a yes, in this way, or in the one that its kind means most (null). What runs in that way goes on; in another way, or
+   * failed, it is stopped first.
+   */
+  async play(way: Way | null = null): Promise<void> {
+    if (!this.plays(way)) {
+      return;
+    }
+    if (this.state !== "off") {
+      const what = this.#what!;
+      this.stop();
+      await this.#start(what, way ?? this.#waysOf(what)[0], "");
+      return;
+    }
+    // (There may be one now where was none when it was looked.)
+    this.#for = "";
+    const what = this.#next();
+    if (what === null) {
+      this.#bench.said.value = NONE;
+    } else {
+      await this.#start(what, way ?? this.#waysOf(what).at(0) ?? "run", "");
+    }
+  }
+
+  /** Stops it, and starts it anew after another yes. */
+  async restart(): Promise<void> {
+    const what = this.#what;
+    if (what !== null) {
+      this.stop();
+      await this.#start(what, this.#way, "");
+    }
+  }
+
+  stop(): void {
+    this.#turn += 1;
+    const end = this.#end;
+    this.#end = null;
+    this.#now = OFF;
+    end?.();
+    this.#bench.stir();
+  }
+
+  /** Goes to where it is wrong, or shows what is known of it. */
+  async show(): Promise<void> {
+    const { mistake, state, why } = this.#now;
+    if (mistake !== null) {
+      const _ = await this.#bench.openAt(mistake.path, mistake.line, mistake.column);
+      return;
+    }
+    if (state !== "failed") {
+      return;
+    }
+    const chosen = await this.#bench.asked.ask({
+      title: `${this.#what?.name ?? "It"} failed`,
+      detail: why.trimEnd().split("\n").slice(-LINES).join("\n"),
+      answers: this.can.restart ? [{ id: "again", label: "Restart" }] : [],
+    });
+    if (chosen === "again") {
+      await this.restart();
+    }
+  }
+
+  /**
+   * The question before each start, and the start after a yes. `why` it is asked, where nobody pressed anything. (Enter doesn't say yes: the
+   * one that chose the command may still be down.)
+   */
+  async #start(what: Configuration, way: Way, why: string): Promise<void> {
+    const bench = this.#bench;
+    const runner = this.#runner(what.kind);
+    if (runner === null) {
+      bench.said.value = `Nothing here can play ${what.name}: it is of the kind "${what.kind}"`;
+      return;
+    }
+    // (Before the question: what changes while it is open wasn't said yes to.)
+    const { does, folder, print, wrong, yes } = await runner.wants(what, way);
+    if (wrong !== "") {
+      bench.said.value = wrong;
+      return;
+    }
+    const chosen = await bench.asked.ask({
+      title: `Do you trust the authors of ${folder}?`,
+      detail: [...(why === "" ? [] : [why]), ...does].join("\n"),
+      answers: [{ id: "start", label: yes, kind: "careful" }],
+    });
+    // (Its plugin may have been switched off meanwhile.)
+    if (chosen === "start" && this.#runner(what.kind) !== null) {
+      this.#begin(runner, what, way, print);
+    }
+  }
+
+  #begin(runner: Runner, what: Configuration, way: Way, print: string): void {
+    this.#turn += 1;
+    const turn = this.#turn;
+    [this.#what, this.#way] = [what, way];
+    this.#why = "";
+    this.#end = runner.begin(what, way, print, {
+      tell: (now) => {
+        if (turn === this.#turn) {
+          this.#told(now);
+        }
+      },
+      another: (why) => {
+        if (turn === this.#turn) {
+          const _ = this.#start(what, way, why);
+        }
+      },
+    });
+  }
+}
