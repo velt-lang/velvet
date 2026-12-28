@@ -32,6 +32,8 @@ function slope(at: Vec3): FootSurface {
 
 class Watch extends PoseLayer {
   ankle: Vec3 = ZERO;
+  other: Vec3 = ZERO;
+  front: Vec3 = ZERO;
   knee: Vec3 = ZERO;
   hip: Vec3 = ZERO;
   up: Vec3 = ZERO;
@@ -39,6 +41,9 @@ class Watch extends PoseLayer {
   override advance(pose: Pose, _dt: f64): void {
     const foot = pose.modelPlace(LEFT.end);
     this.ankle = pose.toWorld(foot.position);
+    this.other = pose.toWorld(pose.modelPlace(RIGHT.end).position);
+    const tip = foot.position + foot.rotation.rotate(vec3(0.0, 0.0, -1.0));
+    this.front = (pose.toWorld(tip) - this.ankle).normalized();
     this.knee = pose.toWorld(pose.modelPlace(LEFT.lower).position);
     this.hip = pose.toWorld(pose.modelPlace(LEFT.upper).position);
     this.up = foot.rotation.rotate(UP);
@@ -50,11 +55,13 @@ class Walker {
   readonly instance: ModelInstance;
   readonly animator: Animator;
   readonly feet: Feet;
+  readonly clip: Watch;
   readonly step: Watch;
 
   constructor(ground: FootGround) {
     this.instance = KIND.model.addTo(this.world);
     this.animator = new Animator(this.world, this.instance);
+    this.clip = this.animator.add(new Watch());
     this.feet = this.animator.add(new Feet(BONES));
     this.step = this.animator.add(new Watch());
     this.feet.begin(ground);
@@ -79,6 +86,23 @@ describe("Feet", () => {
     expect(w.feet.planted(0)).toBe(true);
     for (let n: i64 = 0; n < (BONES.places.length as i64); n++) {
       expect(w.picture(1.0, n).distanceTo(BONES.places[n])).toBeLessThan(0.001);
+    }
+  });
+
+  it("keeps both ankles within the 2 cm contact band for a whole walk on level ground", () => {
+    const w = new Walker(flat);
+    const _ = w.animator.play(KIND.walk);
+    w.go();
+    const count = Math.ceil(KIND.walk.duration / DT);
+    for (let i = 1; i <= count; i++) {
+      const [a, b] = [w.step.ankle, w.step.other];
+      const [left, right] = [w.clip.ankle, w.clip.other];
+      w.go(vec3(0.0, 0.0, -KIND.pace * DT * i));
+      // The sampled clip rolls over the toes. A correction must stay within the landing band.
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeLessThan(0.02);
+      expect(w.step.other.distanceTo(w.clip.other)).toBeLessThan(0.02);
+      expect(w.step.ankle.distanceTo(a)).toBeLessThan(w.clip.ankle.distanceTo(left) + 0.005);
+      expect(w.step.other.distanceTo(b)).toBeLessThan(w.clip.other.distanceTo(right) + 0.005);
     }
   });
 
@@ -152,10 +176,71 @@ describe("Feet", () => {
     const half = Quat.fromAxisAngle(UP, Math.PI);
     w.go(ZERO, half);
     expect(w.feet.planted(0)).toBe(false);
-    w.go(ZERO, half);
+    for (let i = 0; i < 12; i++) {
+      w.go(ZERO, half);
+    }
     expect(w.feet.planted(0)).toBe(true);
     expect(w.step.ankle.x).toBeCloseTo(0.1, 6);
     expect(w.step.ankle.y).toBeCloseTo(0.09 + 0.1 * Math.tan(SLOPE), 6);
+    w.go(vec3(0.004, 0.0, 0.0), half);
+    expect(w.feet.planted(0)).toBe(false);
+  });
+
+  it("holds the sole's heading then steps around during a quarter turn in three seconds", () => {
+    const w = new Walker(flat);
+    w.go();
+    const start = w.step.front;
+    let releases = 0;
+    for (let i = 1; i <= 180; i++) {
+      const held = w.feet.planted(0);
+      const previous = w.step.front;
+      w.go(ZERO, Quat.fromAxisAngle(UP, degrees(i * 0.5)));
+      if (i <= 68) {
+        expect(w.feet.planted(0)).toBe(true);
+        expect(w.step.front.distanceTo(start)).toBeLessThan(1e-6);
+      }
+      if (held && !w.feet.planted(0)) {
+        releases++;
+      }
+      expect(w.step.front.dot(previous)).toBeGreaterThan(Math.cos(degrees(7.0)));
+      expect(w.step.front.dot(w.clip.front)).toBeGreaterThan(Math.cos(degrees(36.0)));
+    }
+    expect(releases).toBe(2);
+  });
+
+  it("releases within 12 cm of sideways drift over five seconds without snapping back", () => {
+    const w = new Walker(flat);
+    w.go();
+    for (let i = 1; i <= 300; i++) {
+      const [before, clip] = [w.step.ankle, w.clip.ankle];
+      w.go(vec3(0.1 * i * DT, 0.0, 0.0));
+      if (i === 60) {
+        expect(w.feet.planted(0)).toBe(true);
+      }
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeLessThan(0.12001);
+      expect(w.step.ankle.distanceTo(before)).toBeLessThan(w.clip.ankle.distanceTo(clip) + 0.021);
+    }
+    expect(w.feet.planted(0)).toBe(false);
+  });
+
+  it("eases the whole offset when switched off or when the ground goes away", () => {
+    for (const disable of [true, false]) {
+      let here = true;
+      const w = new Walker((_): FootSurface | null => here ? { height: 0.06, normal: UP } : null);
+      w.go();
+      for (let i = 1; i <= 60; i++) {
+        w.go(vec3(0.1 * i * DT, 0.0, 0.0));
+      }
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeGreaterThan(0.11);
+      w.feet.enabled = !disable;
+      here = disable;
+      for (let i = 0; i < 6; i++) {
+        const [before, clip] = [w.step.ankle, w.clip.ankle];
+        w.go(vec3(0.1, 0.0, 0.0));
+        expect(w.step.ankle.distanceTo(before)).toBeLessThan(w.clip.ankle.distanceTo(clip) + 0.021);
+      }
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeLessThan(1e-6);
+    }
   });
 
   it("clears an 18 cm edge before landing and comes down softly on the way back", () => {
