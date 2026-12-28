@@ -1,0 +1,172 @@
+// bench/ran: Run for once whole, by the user's own compiler, in the whole editor without a window: a small app is built and started, is behind
+// after a save, is restarted, is stopped while it is built, can't be built because of a mistake that is marked, and is stopped. The app has no
+// window. It is made in the checkout that is named, in apps/ran, and is gone afterwards, so give it a copy whose code you trust. It is no test.
+//   velt build --release --backend cranelift apps/code/bench/ran.velt -o /tmp/ran
+//   /tmp/ran <a copy of the checkout>
+
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "velt/fs";
+import { combination, Stage } from "velvet";
+import { Bench, play, Run, Workbench } from "velvet-workbench";
+import { benchOf, letters } from "../src/app";
+import { Lives } from "../src/live/lives";
+import { velvetAppsOf } from "../src/live/plugin";
+import { commandsOf } from "../src/play/commands";
+import { PLAIN } from "../src/plugins";
+import { middle } from "./dragging";
+
+/** So long (ms) a build may take, and all else. */
+const BUILD: f64 = 600000.0;
+const SOON: f64 = 20000.0;
+const YES = "Trust, Build and Run";
+
+const MANIFEST = `import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "ran",
+  version: "0.1.0",
+  dependencies: { velvet: "workspace" },
+};
+`;
+const MAIN = `async function main() {
+  const said = "one";
+  for (;;) {
+    console.log(\`it says \${said}\`);
+    await sleep(200);
+  }
+}
+`;
+
+class Trial {
+  readonly bench: Bench;
+  readonly stage: Stage;
+  readonly #main: string;
+
+  constructor(root: string) {
+    this.#main = `${root}/apps/ran/src/main.velt`;
+    const bench = benchOf([root], null, [...PLAIN, play, velvetAppsOf(new Lives()), commandsOf()]);
+    const type = letters();
+    this.bench = bench;
+    this.stage = new Stage(1300.0, 800.0, 2.0, () => <Workbench bench={bench} type={type} />);
+    this.stage.frame();
+  }
+
+  get run(): Run | null {
+    return this.bench.goings.runs.play.runs.at(0) ?? null;
+  }
+
+  get output(): string {
+    const id = this.run?.output ?? "";
+    const channel = this.bench.goings.status.output().find((c) => c.id === id);
+    return channel === undefined
+      ? ""
+      : channel.lines(channel.gone(), channel.count()).map((l) => l.text).join("\n");
+  }
+
+  /** Says how long it took. */
+  async until(what: string, so: () => bool, most: f64 = SOON): Promise<void> {
+    const begun = performance.now();
+    while (!so()) {
+      if (performance.now() - begun > most) {
+        const { state, why } = this.run ?? { state: "", why: "" };
+        throw new Error(
+          `it never came: ${what} (${state} ${why})\n${this.output}\n${this.stage.heard()}`,
+        );
+      }
+      await sleep(2);
+      this.stage.frame();
+    }
+    console.log(`  ${what}: ${((performance.now() - begun) / 1000.0).toFixed(2)} s`);
+  }
+
+  async choose(name: string): Promise<void> {
+    const _ = this.bench.run("play.choose");
+    this.stage.frame();
+    this.stage.text(name);
+    this.stage.frame();
+    const { key, mods } = combination("enter");
+    const _k = this.stage.keyDown(key, false, mods);
+    this.stage.keyUp();
+    const { configurations } = this.bench.goings.runs.play;
+    const id = configurations.find((c) => c.name === name)?.id ?? "-";
+    await this.until(`${name} is chosen`, () => this.bench.goings.runs.play.chosen === id);
+  }
+
+  /** Asks, and says yes. */
+  async starts(command: string): Promise<void> {
+    const _ = this.bench.run(command);
+    await this.until("the question", () => middle(this.stage, YES) !== null);
+    const [x, y] = middle(this.stage, YES) ?? [0.0, 0.0];
+    this.stage.pointerMoved(x, y, 0);
+    this.stage.pointerButton(true, x, y, 0);
+    this.stage.pointerButton(false, x, y, 0);
+    this.stage.frame();
+  }
+
+  async saved(was: string, now: string): Promise<void> {
+    const _ = await this.bench.open(this.#main);
+    await this.until("its file", () => this.bench.files.get(this.#main) !== null);
+    const document = this.bench.files.get(this.#main)!;
+    const from = document.text.indexOf(was) as i64;
+    const _e = document.edit([{ from, to: from + (was.length as i64), text: now }]);
+    this.stage.frame();
+    const _s = await this.bench.save();
+    this.stage.frame();
+  }
+
+  /** Some of the build goes by. */
+  async rest(): Promise<void> {
+    const end = performance.now() + 1500.0;
+    await this.until("a while", () => performance.now() > end);
+  }
+
+  async stopped(): Promise<void> {
+    const _ = this.bench.run("play.stop");
+    await this.until("it is stopped", () => this.run?.state === "stopped");
+  }
+}
+
+async function tried(t: Trial): Promise<void> {
+  await t.choose("ran");
+  console.log("the first run");
+  await t.starts("play.run");
+  await t.until("it runs", () => t.output.includes("it says one"), BUILD);
+  console.log("a save");
+  await t.saved('"one"', '"two"');
+  await t.until("it is said to be behind", () => t.run?.isBehind === true);
+  console.log("Restart");
+  await t.starts("play.restart");
+  await t.until("the new one runs", () => t.output.includes("it says two"), BUILD);
+  await t.stopped();
+  console.log("Stop in a build");
+  await t.saved('"two"', '"three"');
+  await t.starts("play.run");
+  await t.until("it is built", () => t.run?.state === "building");
+  await t.rest();
+  await t.stopped();
+  console.log("a mistake");
+  await t.saved("= \"three\"", "= titel");
+  await t.starts("play.run");
+  await t.until("it failed", () => t.run?.state === "failed", BUILD);
+  console.log(`  it says: ${t.run?.why ?? ""} at line ${(t.run?.place?.line ?? -2) + 1}`);
+  const marked = t.bench.goings.status.problems().files.map((f) => f.name).join(" ");
+  console.log(`  marked: ${marked}`);
+}
+
+async function main(): Promise<void> {
+  const root = realpathSync(process.argv[2]);
+  const folder = `${root}/apps/ran`;
+  if (existsSync(folder)) {
+    throw new Error(`${folder} is there already`);
+  }
+  mkdirSync(`${folder}/src`, { recursive: true });
+  writeFileSync(`${folder}/package.velt`, MANIFEST);
+  writeFileSync(`${folder}/src/main.velt`, MAIN);
+  const t = new Trial(root);
+  try {
+    await tried(t);
+  } finally {
+    t.bench.end();
+    t.stage.dispose();
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
