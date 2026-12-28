@@ -22,7 +22,7 @@ expect_failure() {
   echo "self-test: $1 took $((SECONDS - started))s"
   case "$1" in
     *fail.velt) wanted="intentional check failure" ;;
-    *panic.velt) wanted="panic" ;;
+    *panic.velt) wanted="panic: index out of bounds" ;;
     *no-end.velt) wanted="deadline waiting for Velt program" ;;
     *good.velt) wanted="no wasm" ;;
   esac
