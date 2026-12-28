@@ -1,0 +1,204 @@
+// code-app: what a folder's `.velvet/play.json` runs: nothing before the yes, just what was shown, one after the other, and all of it can be
+// stopped. But for one test the programs are the test's own.
+
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { spawn as start } from "velt/process/child";
+import { describe, expect, it } from "velt/test";
+import { play } from "velvet-workbench";
+import { commandsOf, Going, startOf } from "../src/play/commands";
+import { judge, Machine, Step } from "../src/play/judged";
+import { readPlay } from "../src/play/play-file";
+import { hasDrive } from "../src/servers/paths";
+import { Folder, linked } from "./folder";
+
+const DRIVES = hasDrive(realpathSync(tmpdir()));
+const MACHINE: Machine = { path: "", pathName: "PATH", home: "", endings: "" };
+
+/** One that was started, until the test ends it. */
+class Ran {
+  readonly step: Step;
+  isEnded: bool = false;
+  readonly done: Promise<i64>;
+  #over: (code: i64) => void = (_) => {};
+
+  constructor(step: Step) {
+    this.step = step;
+    this.done = new Promise<i64>((resolve) => {
+      this.#over = resolve;
+    });
+  }
+
+  over(code: i64): void {
+    const over = this.#over;
+    over(code);
+  }
+}
+
+class Desk {
+  readonly app: Folder;
+  readonly ran: Ran[] = [];
+
+  constructor(name: string, entries: string) {
+    const files = {
+      ".velvet/play.json": `{ "play": [${entries}] }`,
+      "bin/serve": "",
+      "bin/build": "",
+    };
+    const begins = (step: Step): Going => {
+      const one = new Ran(step);
+      this.ran.push(one);
+      return {
+        done: one.done,
+        end: () => {
+          one.isEnded = true;
+          one.over(143);
+        },
+      };
+    };
+    this.app = new Folder(`play-${name}`, files, [
+      play,
+      commandsOf({ machine: () => MACHINE, start: (step, _) => begins(step) }),
+    ]);
+  }
+
+  async asked(): Promise<void> {
+    this.app.press("ctrl+f5");
+    await this.app.until(() => this.app.hears("Do you trust the authors of "));
+  }
+
+  yes(): void {
+    this.app.click("button", "Trust and Run");
+  }
+}
+
+const SERVE = '{ "name": "Serve", "program": "bin/serve", "args": ["a b"], "before": ["Build"] }';
+const BUILD = '{ "name": "Build", "program": "bin/build" }';
+
+describe("a folder's commands", () => {
+  it("run after the yes to all that they are, one after the other", async () => {
+    const d = new Desk("row", `${SERVE}, ${BUILD}`);
+    expect(d.app.hears("Serve")).toBe(true);
+    await d.asked();
+    expect(d.app.hears('/bin/serve "a b"') || d.app.hears('/bin/serve \\"a b\\"')).toBe(true);
+    expect(d.app.hears("/bin/build")).toBe(true);
+    expect(d.app.hears("lies in the opened folder")).toBe(true);
+    expect(d.ran.length).toBe(0);
+    d.yes();
+    await d.app.until(() => d.ran.length === 1);
+    expect(d.ran[0].step.name).toBe("Build");
+    expect(d.app.bench.goings.runs.play.runs[0].why).toBe("First Build");
+    d.ran[0].over(0);
+    await d.app.until(() => d.ran.length === 2);
+    expect(d.ran[1].step.args).toEqual(["a b"]);
+    await d.app.until(() => d.app.hears("Serve: Running"));
+    d.ran[1].over(3);
+    await d.app.until(() => d.app.hears("Serve: Exit code 3"));
+    d.app.end();
+  });
+
+  it("go no further when one before fails, or when they are stopped", async () => {
+    const d = new Desk("stops", `${SERVE}, ${BUILD}`);
+    await d.asked();
+    d.yes();
+    await d.app.until(() => d.ran.length === 1);
+    d.ran[0].over(2);
+    await d.app.until(() => d.app.hears("Serve: Exit code 2"));
+    await d.asked();
+    d.yes();
+    await d.app.until(() => d.ran.length === 2);
+    d.app.press("shift+f5");
+    await d.app.until(() => d.app.hears("Serve: Stopped"));
+    expect(d.ran[1].isEnded).toBe(true);
+    await sleep(1);
+    d.app.frames();
+    expect(d.ran.length).toBe(2);
+    d.app.end();
+  });
+
+  it("are asked for anew when what would run is another by then", async () => {
+    const d = new Desk("other", BUILD);
+    await d.asked();
+    writeFileSync(
+      `${d.app.path}/.velvet/play.json`,
+      '{ "play": [{ "name": "Build", "program": "bin/serve" }] }',
+    );
+    d.yes();
+    await d.app.until(() => d.app.hears("is another than what was shown"));
+    expect(d.ran.length).toBe(0);
+    d.yes();
+    await d.app.until(() => d.ran.length === 1);
+    expect(d.ran[0].step.program.endsWith("serve")).toBe(true);
+    d.app.end();
+  });
+
+  it("have no button when they can't run, and say why", async () => {
+    const d = new Desk("wrong", '{ "name": "Gone", "program": "bin/gone" }');
+    d.app.press("ctrl+f5");
+    await sleep(1);
+    d.app.frames();
+    expect(d.app.hears("Do you trust")).toBe(false);
+    expect(d.ran.length).toBe(0);
+    expect(d.app.bench.goings.runs.play.configurations[0].wrong).toBe("bin/gone isn't there");
+    d.app.end();
+  });
+});
+
+describe("where a command runs", () => {
+  it("is in the opened folder, once links are followed", () => {
+    const top = `${tmpdir()}/velvet-code-judged-${process.pid}`;
+    mkdirSync(`${top}/open/in`, { recursive: true });
+    mkdirSync(`${top}/out`, { recursive: true });
+    writeFileSync(`${top}/open/p`, "");
+    const root = realpathSync(`${top}/open`);
+    const program = `${root}/p`;
+    const wrongIn = (folder: string): string => {
+      const text = JSON.stringify({ play: [{ name: "A", program, folder }] });
+      const { entries } = readPlay(text, false);
+      return judge(entries[0], entries, root, MACHINE).wrong;
+    };
+    expect(wrongIn("in")).toBe("");
+    expect(wrongIn("../out")).toContain("outside");
+    expect(wrongIn("none")).toContain("isn't there");
+    expect(wrongIn("p")).toContain("isn't there");
+    if (linked(`${top}/out`, `${root}/away`)) {
+      expect(wrongIn("away")).toContain("outside");
+    }
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  it("finds what a script asks for in the folders where the script was found", async () => {
+    if (DRIVES) {
+      console.log("(scripts are given to a shell here, so none is tried)");
+      return;
+    }
+    const top = `${tmpdir()}/velvet-code-script-${process.pid}`;
+    const tools = `${top}/home/.velt/bin`;
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(`${top}/open`, { recursive: true });
+    writeFileSync(`${tools}/outer-of-the-test`, "#!/usr/bin/env inner-of-the-test\n");
+    writeFileSync(`${tools}/inner-of-the-test`, '#!/bin/sh\necho "it ran $PLACE" > "$2"\n');
+    for (const name of ["outer", "inner"]) {
+      const child = start("/bin/chmod", ["+x", `${tools}/${name}-of-the-test`]);
+      expect(await child.wait()).toBe(0);
+      child.close();
+    }
+    const root = realpathSync(`${top}/open`);
+    const text = JSON.stringify({
+      play: [
+        { name: "A", program: "outer-of-the-test", args: [`${root}/said`], env: { PLACE: "x" } },
+      ],
+    });
+    const { entries } = readPlay(text, false);
+    const machine: Machine = { ...MACHINE, path: "/usr/bin:/bin", home: `${top}/home` };
+    const { steps, wrong } = judge(entries[0], entries, root, machine);
+    expect(wrong).toBe("");
+    expect(steps[0].says.join("\n")).toContain("isn't in your PATH");
+    expect(await startOf(steps[0], (_, _t) => {}).done).toBe(0);
+    expect(existsSync(`${root}/said`)).toBe(true);
+    // With a PATH of its own it is looked for there, and nowhere else.
+    const own = { ...entries[0], env: { PATH: "/bin" } };
+    expect(judge(own, [own], root, machine).wrong).toContain("in no folder of PATH");
+    rmSync(top, { recursive: true, force: true });
+  });
+});

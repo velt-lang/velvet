@@ -2,8 +2,7 @@
 // of their own, in which nothing is started.
 
 import { totalmem } from "velt/os";
-import { ChildProcess, spawn as start } from "velt/process/child";
-import { Bench, LineKind } from "velvet-workbench";
+import { Bench } from "velvet-workbench";
 import { PORT, SECRET } from "velvet-tune/live/messages";
 import { isFile } from "../servers/paths";
 import { veltOf } from "../servers/world";
@@ -13,6 +12,7 @@ import { DevEvent, DevSaid } from "./dev-said";
 import { KEEP } from "./kept";
 import { manifestsThere } from "./manifests";
 import { builtProgram, Place } from "./place";
+import { Started, Wrote } from "./started";
 
 /** Something that runs. */
 export type Job = {
@@ -20,9 +20,6 @@ export type Job = {
   readonly done: Promise<string>;
   readonly end: () => void;
 };
-
-/** Who hears all that a program writes. */
-export type Wrote = (kind: LineKind, text: string) => void;
 
 export type Programs = {
   /** There is memory enough for `develop`: the compiler stays there with all that it knows of the app. */
@@ -43,90 +40,10 @@ export type Programs = {
   readonly start: (place: Place, program: string, port: i64, secret: string, wrote: Wrote) => Job;
 };
 
-/** So many letters of what a program said are kept: its last ones. */
-const KEPT = 4000;
-
 /** So many bytes a machine has to have for that. (One of 16 GB says somewhat less.) `velt dev` keeps in memory all that it knows of an app. */
 const ROOM: i64 = 15000000000;
 /** Longer than it was ever seen to need: a mistake in a type takes the longest. */
 const PATIENCE: i64 = 300000;
-
-class Said {
-  text: string = "";
-
-  async hear(read: () => Promise<string>, more: (text: string) => void): Promise<void> {
-    try {
-      for (let text = await read(); text !== ""; text = await read()) {
-        this.text = `${this.text}${text}`.slice(-KEPT);
-        more(text);
-      }
-    } catch (_) {
-      // (A broken pipe has ended.)
-    }
-  }
-}
-
-/**
- * A program that was started here, until it is over. It is ended by its handle, never by a number, or by the end of its input when it is
- * `kept`.
- */
-class Started {
-  readonly #child: ChildProcess;
-  readonly #said: Said = new Said();
-  readonly #isKept: bool;
-  #isOver: bool = false;
-
-  constructor(
-    program: string,
-    args: string[],
-    cwd: string,
-    env: Map<string, string>,
-    isKept: bool,
-  ) {
-    this.#isKept = isKept;
-    this.#child = start(program, args, {
-      cwd,
-      env,
-      stdin: isKept ? "pipe" : "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  }
-
-  async done(wrote: Wrote): Promise<string> {
-    const child = this.#child;
-    const said = this.#said;
-    const heard = Promise.all([
-      said.hear(() => child.readStdout(), (text) => wrote("out", text)),
-      said.hear(() => child.readStderr(), (text) => wrote("err", text)),
-    ]);
-    const code = await child.wait();
-    this.#isOver = true;
-    // (What it started itself may hold its pipes for longer.)
-    await Promise.race([heard, sleep(500)]);
-    child.close();
-    return code === 0 ? "" : said.text === "" ? `it ended with ${code}` : said.text;
-  }
-
-  end(): void {
-    if (this.#isOver) {
-      return;
-    }
-    if (this.#isKept) {
-      const _ = this.#closed();
-    } else {
-      this.#child.kill();
-    }
-  }
-
-  async #closed(): Promise<void> {
-    try {
-      await this.#child.closeStdin();
-    } catch (_) {
-      // (It has just ended.)
-    }
-  }
-}
 
 function job(
   program: string,
@@ -138,7 +55,11 @@ function job(
 ): Job {
   try {
     const started = new Started(program, args, cwd, env, isKept);
-    return { done: started.done(wrote), end: () => started.end() };
+    const done = async (): Promise<string> => {
+      const { code, said } = await started.done(wrote);
+      return code === 0 ? "" : said === "" ? `it ended with ${code}` : said;
+    };
+    return { done: done(), end: () => started.end() };
   } catch (e) {
     return failed(`${program} can't be started: ${e}`);
   }

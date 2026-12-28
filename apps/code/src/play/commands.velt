@@ -1,0 +1,199 @@
+// code-app: `commands`, the runner of what a folder's `.velvet/play.json` says: any program, with those that are to run before it. Reading that
+// file runs nothing. Each start is asked for, with all that would run, and what is started is just that.
+
+import { readFileSync, statSync } from "velt/fs";
+import { Bench, Configuration, foundOf, Plugin, Runner, RunnerHears } from "velvet-workbench";
+import { Started, Wrote } from "../live/started";
+import { homeOf, isFile, really } from "../servers/paths";
+import { judge, Judged, Machine, printOf, Step } from "./judged";
+import { PlayFile, readPlay } from "./play-file";
+
+const KIND = "command";
+const FILE = ".velvet/play.json";
+const ANOTHER = "What would run is another than what was shown.";
+/** A longer file is none that people wrote. */
+const LONG = 1000000;
+
+/** Something that was started. */
+export type Going = {
+  /** Its exit code, when it is over. */
+  readonly done: Promise<i64>;
+  readonly end: () => void;
+};
+
+/** What it is given by the machine: tests have their own. */
+export type Runs = {
+  readonly machine: () => Machine;
+  /** It throws when that can't be started. */
+  readonly start: (step: Step, wrote: Wrote) => Going;
+};
+
+function machineOf(): Machine {
+  const names = Object.keys(process.env);
+  const endings = process.env.PATHEXT ?? "";
+  return {
+    path: process.env.PATH ?? "",
+    pathName: names.find((n) => (endings === "" ? n : n.toUpperCase()) === "PATH") ?? "PATH",
+    home: homeOf([process.env.HOME, process.env.USERPROFILE]),
+    endings,
+  };
+}
+
+/** Starts it for real, by its whole path and through no shell. */
+export function startOf({ args, env, folder, program }: Step, wrote: Wrote): Going {
+  const more = new Map<string, string>();
+  for (const name of Object.keys(env)) {
+    more.set(name, env[name]);
+  }
+  const started = new Started(program, [...args], folder, more, false);
+  const done = async (): Promise<i64> => (await started.done(wrote)).code;
+  return { done: done(), end: () => started.end() };
+}
+
+const OWN: Runs = { machine: machineOf, start: startOf };
+
+/** The file of the opened folder at `root`; null: it has none. */
+function fileIn(root: string, machine: Machine): PlayFile | null {
+  const path = `${root}/${FILE}`;
+  try {
+    return isFile(path) && statSync(path).size < LONG
+      ? readPlay(readFileSync(path), machine.endings !== "")
+      : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** What it says can be played. (An app of Velvet is found by its own runner.) */
+function foundIn(root: string, machine: Machine): Configuration[] {
+  const file = fileIn(root, machine);
+  const all = file?.entries ?? [];
+  return all.flatMap((e, i) => {
+    if (e.kind === "velvet") {
+      return [];
+    }
+    const is = all.findIndex((o) => o.name === e.name) === i;
+    // (The second of two with one name is there to say so.)
+    const id = `${KIND}:${root}:${e.name}${is ? "" : `:${i}`}`;
+    const wrong = e.kind === KIND ? judge(e, all, root, machine).wrong : e.wrong;
+    const name = e.name === "" ? "Without a name" : e.name;
+    return [{ ...foundOf(id, name, e.kind, root, ["run"]), wrong, from: `${root}/${FILE}` }];
+  });
+}
+
+/** What the file says now, of the one that is called so. */
+function judgeNow({ folder, name }: Configuration, machine: Machine): Judged {
+  const all = fileIn(folder, machine)?.entries ?? [];
+  const entry = all.find((e) => e.name === name && e.kind === KIND) ?? null;
+  return entry === null
+    ? { steps: [], wrong: `${FILE} has it no more` }
+    : judge(entry, all, folder, machine);
+}
+
+/** Those of one start, one after the other. */
+class Row {
+  readonly #start: (step: Step, wrote: Wrote) => Going;
+  readonly #hears: RunnerHears;
+  #now: Going | null = null;
+  #isEnded: bool = false;
+
+  constructor(start: (step: Step, wrote: Wrote) => Going, hears: RunnerHears) {
+    [this.#start, this.#hears] = [start, hears];
+  }
+
+  async run(steps: readonly Step[]): Promise<void> {
+    const hears = this.#hears;
+    for (let i: i64 = 0; i < (steps.length as i64); i++) {
+      const step = steps[i];
+      const isLast = i === (steps.length as i64) - 1;
+      if (!isLast) {
+        hears.tell({ happened: "starts", why: `First ${step.name}` });
+      }
+      const code = await this.#one(step, isLast);
+      if (this.#isEnded) {
+        return;
+      }
+      if (code === null || code !== 0 || isLast) {
+        const of = isLast ? "" : `${step.name}: `;
+        const why = code === null ? "" : code === 0 ? "" : `${of}exit code ${code}`;
+        if (code !== null) {
+          hears.tell({ happened: "ended", why, exit: { code, signal: "" } });
+        }
+        return;
+      }
+    }
+  }
+
+  /** Null: it couldn't be started, which is told. */
+  async #one(step: Step, isLast: bool): Promise<i64 | null> {
+    const [hears, start] = [this.#hears, this.#start];
+    try {
+      const going = start(step, hears.wrote);
+      this.#now = going;
+      if (isLast) {
+        hears.tell({ happened: "up" });
+      }
+      return await going.done;
+    } catch (e) {
+      hears.tell({ happened: "ended", why: `${step.name} can't be started: ${e}` });
+      return null;
+    } finally {
+      this.#now = null;
+    }
+  }
+
+  /** Ends the one that runs, and none comes after it. */
+  end(): void {
+    this.#isEnded = true;
+    this.#now?.end();
+  }
+}
+
+function setup(bench: Bench, runs: Runs): Runner {
+  const isOpened = (path: string): bool => bench.roots.some((r) => r === path);
+  return {
+    kind: KIND,
+    can: { restart: true, pause: false, retries: false },
+    find: (path) => isOpened(path) ? foundIn(really(path), runs.machine()) : [],
+    wants: async (what, _way) => {
+      const judged = judgeNow(what, runs.machine());
+      const says = judged.steps.flatMap((s) => [...s.says]);
+      return {
+        folder: what.folder,
+        does: [
+          judged.steps.length > 1
+            ? "This runs on your computer, one after the other:"
+            : "This runs on your computer:",
+          ...says,
+        ],
+        yes: "Trust and Run",
+        print: printOf(judged),
+        wrong: judged.wrong === "" ? "" : `${what.name} can't run: ${judged.wrong}`,
+      };
+    },
+    begin: (what, _way, print, hears) => {
+      // (While the question was open another file or program may have come in its place.)
+      const judged = judgeNow(what, runs.machine());
+      if (judged.wrong !== "" || printOf(judged) !== print) {
+        hears.tell({ happened: "ended", why: judged.wrong === "" ? ANOTHER : judged.wrong });
+        if (judged.wrong === "") {
+          hears.another(ANOTHER);
+        }
+        return () => {};
+      }
+      const row = new Row(runs.start, hears);
+      const _ = row.run(judged.steps);
+      return () => row.end();
+    },
+  };
+}
+
+/** `runs`: for tests, in place of the user's own machine. */
+export function commandsOf(runs: Runs = OWN): Plugin {
+  return {
+    id: "code.commands",
+    name: "Commands of a folder",
+    about: "Runs the programs that .velvet/play.json names",
+    setup: (host) => host.runner(setup(host.bench, runs)),
+  };
+}
