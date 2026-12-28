@@ -1,0 +1,192 @@
+// bench/live: how soon a value that is dragged in the panel is seen in a running app (M2 to M4 of docs/epics/E25-live-editing.md): 300
+// moves of the pointer, 60 a second, in the editor's own workbench, and the app is a program of its own. Both draw off the screen, the app
+// on the graphics card. All times are by the editor's clock, from the pointer's move until it heard that the app's picture is done, so with
+// the way back in them. A value that a newer one replaced before the app's next picture counts as seen with that one. From the root:
+//   velt build --release --backend cranelift packages/tune/bench/live-app.velt -o <app>
+//   velt build --release --backend cranelift apps/code/bench/live.velt -o <bench>, and then <bench> <app>, by scripts/limit.pl
+
+import { mkdirSync, rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { ChildProcess, spawn as start } from "velt/process/child";
+import { Later, Stage } from "velvet";
+import { Bench, Workbench } from "velvet-workbench";
+import { EditorEnd } from "velvet-tune/live/editor-end";
+import { PORT, SECRET } from "velvet-tune/live/messages";
+import { benchOf, letters } from "../src/app";
+import { LiveText } from "../src/live/live-text";
+import { PLAIN } from "../src/plugins";
+import { BEAT, GAP, line, middle, MOVES, source, until } from "./dragging";
+
+/** What the app said that it has drawn, and when that was heard. */
+class Drawn {
+  readonly gaps: f64[] = [];
+  readonly at: f64[] = [];
+
+  async hear(child: ChildProcess): Promise<void> {
+    let rest = "";
+    for (;;) {
+      const text = await child.readStdout();
+      if (text === "") {
+        return;
+      }
+      const now = performance.now();
+      const lines = `${rest}${text}`.split("\n");
+      rest = lines.pop() ?? "";
+      for (const l of lines) {
+        if (l.startsWith("drawn ")) {
+          this.gaps.push(parseFloat(l.slice(6)));
+          this.at.push(now);
+        }
+      }
+    }
+  }
+}
+
+/** How long after `begun` each of the rising values was seen; how many never were is said. */
+function seen(drawn: Drawn, first: i64, begun: readonly f64[], values: readonly f64[]): f64[] {
+  const times: f64[] = [];
+  let k = first;
+  for (let i: i64 = 0; i < values.length; i++) {
+    while (k < drawn.gaps.length && drawn.gaps[k] < values[i]) {
+      k += 1;
+    }
+    if (k < drawn.gaps.length) {
+      times.push(drawn.at[k] - begun[i]);
+    }
+  }
+  return times;
+}
+
+async function measure(
+  app: string,
+  name: string,
+  folder: string,
+  file: string,
+  inStep: bool,
+  rests: bool,
+): Promise<void> {
+  const bench: Bench = benchOf([folder], null, PLAIN);
+  const type = letters();
+  const s = new Stage(1400.0, 900.0, 2.0, () => <Workbench bench={bench} type={type} />);
+  s.frame();
+  const _ = await bench.open(`${folder}/${file}`);
+  await until(s, "the text", () => bench.editor !== null);
+  const { document, session } = bench.editor!;
+  const at = document.text.indexOf("gap:") as i64;
+  session.select(at, at);
+  let isThere = false;
+  const end = await EditorEnd.open({
+    there: (is) => {
+      isThere = is;
+    },
+  });
+  const clock = new Later();
+  const live = new LiveText(document, {
+    file: "page.velt",
+    built: document.text,
+    rested: (work) => {
+      const id = clock.after(0.3, work);
+      return () => clock.cancel(id);
+    },
+    start: (work) => {
+      const _w = work();
+    },
+    tell: (overs) => {
+      const _t = end.tell(overs);
+    },
+  });
+  const env = new Map<string, string>([
+    [PORT, `${end.port}`],
+    [SECRET, end.secret],
+  ]);
+  const child = start(app, [inStep ? "step" : "once"], { env, stdout: "pipe" });
+  const drawn = new Drawn();
+  const hearing = drawn.hear(child);
+  await until(s, "the app", () => isThere);
+  if (!rests) {
+    // Its colours are read from the start again.
+    const all = document.text;
+    const _e = document.edit([{ from: 0, to: 0, text: "// Again\n" }]);
+    session.select(at + 9, at + 9);
+    if (document.text.length === all.length) {
+      throw new Error("nothing was put in");
+    }
+  }
+  bench.toggle("code.tagValues");
+  await until(s, "the panel", () => {
+    clock.tick(clock.now);
+    return live.isRead && middle(s, "Drag gap of view") !== null;
+  });
+  if (rests) {
+    const until = performance.now() + 2000.0;
+    while (performance.now() < until) {
+      s.frame();
+      await sleep(4);
+    }
+  }
+  const [x, y] = middle(s, "Drag gap of view") ?? [0.0, 0.0];
+  const first = drawn.gaps.length as i64;
+  s.pointerMoved(x, y, 0);
+  s.pointerButton(true, x, y, 0);
+  const [begun, values, own]: [f64[], f64[], f64[]] = [[], [], []];
+  // (Standing still each move is by itself: 100 of them, a while apart.)
+  const [moves, apart] = [inStep ? MOVES : 100, inStep ? BEAT : BEAT * 3.0];
+  let beat = performance.now();
+  // (From 6 points on: core takes less than 4 for a press.)
+  for (let i = 2; i <= moves + 1; i++) {
+    beat += apart;
+    await sleep(Math.round(Math.max(0.0, beat - performance.now())) as i64);
+    const now = performance.now();
+    begun.push(now);
+    values.push(GAP + (i as f64));
+    s.pointerMoved(x + (i as f64) * 3.0, y, 0);
+    s.frame();
+    own.push(performance.now() - now);
+  }
+  const last = GAP + (moves as f64) + 1.0;
+  await until(s, "the last move", () => drawn.gaps.at(-1) === last);
+  s.pointerButton(false, x + (moves as f64 + 1.0) * 3.0, y, 0);
+  s.frame();
+  const times = seen(drawn, first, begun, values);
+  const within = times.filter((t) => t <= BEAT * 2.0).length;
+  console.log(name);
+  console.log(
+    `  seen in the app ${times.length} of ${moves}, within two pictures ${within}, with ${(drawn.gaps.length as i64) - first} pictures of the app`,
+  );
+  line("from the move to the editor's own", own);
+  line("from the move to the app's picture", times);
+  const steps: f64[] = [];
+  for (let i = 0; i < 30; i++) {
+    for (const isUndo of [true, false]) {
+      const a = performance.now();
+      const _u = isUndo ? session.undo() : session.redo();
+      s.frame();
+      const wanted = isUndo ? GAP : last;
+      await until(s, "undo or redo", () => drawn.gaps.at(-1) === wanted);
+      steps.push(drawn.at[(drawn.at.length as i64) - 1] - a);
+    }
+  }
+  line("undo and redo of the whole drag", steps);
+  live.end();
+  end.end();
+  await hearing;
+  const _c = await child.wait();
+  child.close();
+  s.dispose();
+  bench.end();
+}
+
+async function main(): Promise<void> {
+  const app = process.argv.at(-1) ?? "";
+  const folder = `${tmpdir()}/velvet-code-live-bench-${process.pid}`;
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(`${folder}/small.velt`, source(50));
+  writeFileSync(`${folder}/long.velt`, source(10000));
+  for (let round = 0; round < 2; round++) {
+    await measure(app, "small file, the app in step", folder, "small.velt", true, true);
+    await measure(app, "small file, the app stands still", folder, "small.velt", false, true);
+    await measure(app, "10,000 lines, in step", folder, "long.velt", true, true);
+    await measure(app, "10,000 lines, colours being read", folder, "long.velt", true, false);
+  }
+  rmSync(folder, { recursive: true, force: true });
+}
