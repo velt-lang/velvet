@@ -214,10 +214,6 @@ must not fight a physics-owned pose.
 - [Unity Animation Rigging](https://docs.unity3d.com/Packages/com.unity.animation.rigging@1.2/manual/index.html)
   uses ordered constraint rigs for procedural and world interaction. We take
   ordered pose layers and use the app's ground function instead of a rig graph.
-- [Unreal IK Rig and retargeting](https://dev.epicgames.com/documentation/en-us/unreal-engine/ik-rig-animation-retargeting-in-unreal-engine)
-  maps source and target rigs of different proportions and uses IK for hand and
-  foot contact. We take explicit source/target plans and contact correction;
-  runtime retargeting is a later choice.
 - [Godot AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html)
   provides blend trees, state machines and filtered tracks. We take masks and
   data-driven transitions, but keep the chart in the E26 line format.

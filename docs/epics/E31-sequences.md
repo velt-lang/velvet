@@ -137,7 +137,7 @@ steps rather than timeline special cases.
    and before bars and subtitles. The test checks a moving camera, a moving
    character and a cut, where history must be cleared.
 
-The official Unity, Unreal and Godot pages describe these effects and their
+The official Unity and Godot pages describe these effects and their
 inputs but publish no comparable milliseconds per picture. There is therefore
 no honest number from “other engines” to copy. Each step gets a benchmark line
 at the target resolution: median and best picture, full-screen pixel count,
@@ -199,10 +199,6 @@ binary has the same ids and keys, so editor and game share one reader table.
   blends virtual cameras and lets Timeline override camera selection. We take
   explicit camera cuts and blends, but keep one scene3d camera and an explicit
   hand-over to the game.
-- [Unreal Sequencer](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-sequencer-movie-tool-overview)
-  is a multi-track editor with level-sequence assets, actors, cameras, keys,
-  playback options and temporary spawnables. We take tracks, cuts and a clear
-  owner, but use stable level ids and no hidden spawned actor state.
 - [Godot AnimationPlayer](https://docs.godotengine.org/en/stable/tutorials/animation/introduction.html)
   stores animations that can change node transforms, materials, visibility and
   calls. We take property tracks and an editor playhead, but moments are data

@@ -275,9 +275,6 @@ Publish results with scene, density, rates and build settings before suggesting 
 - [Unity Netcode for Entities](https://docs.unity.cn/Packages/com.unity.netcode@1.3/manual/prediction.html)
   repeats fixed steps for predicted entities and warns about the cost. Start with one local
   character and time the worst correction.
-- [Unreal actor relevancy](https://dev.epicgames.com/documentation/en-us/unreal-engine/actor-relevancy-in-unreal-engine)
-  chooses actors per connection by rules including ownership and distance. Use cells to find
-  candidates before applying the game's rules.
 - [Godot multiplayer channels](https://docs.godotengine.org/en/stable/tutorials/networking/high_level_multiplayer.html#channels)
   separate traffic that can wait independently. Keep bulk cell transfers off the control stream.
 - [Server reconciliation](https://www.gabrielgambetta.com/client-side-prediction-server-reconciliation.html)
