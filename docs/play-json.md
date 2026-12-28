@@ -18,8 +18,8 @@ save later is in it once you restart it.
   "play": [
     { "name": "Server", "program": "node", "args": ["server.js"], "folder": "web", "before": ["Install"] },
     { "name": "Install", "program": "npm", "args": ["ci"], "folder": "web" },
-    // One that is found by itself, with something to begin with:
-    { "name": "gallery", "args": ["--page", "buttons"], "build": "release" }
+    // One that is found by itself, built to run fast:
+    { "name": "gallery", "build": "release" }
   ]
 }
 ```
