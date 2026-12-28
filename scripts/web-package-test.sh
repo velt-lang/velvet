@@ -17,7 +17,7 @@ failed=0
 left=0
 left_file="${WEB_LEFT_OUT:-$here/scripts/web/left-out.txt}"
 listed_reason() {
-  awk -F'|' -v wanted="$1" '$1 == wanted { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' "$left_file" 2>/dev/null
+  awk -F'|' -v wanted="$1" '{ key = $1; sub(/^[[:space:]]+/, "", key); sub(/[[:space:]]+$/, "", key); if (key == wanted) { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit } }' "$left_file" 2>/dev/null
 }
 for source in "$tmp/packages/$package/tests/"*.test.velt; do
   name=${source##*/}
