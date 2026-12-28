@@ -7,7 +7,7 @@ import { Part } from "velvet-game";
 import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
 import * as physics from "velvet-physics";
 import { Limb, Ragdoll } from "velvet-ragdoll";
-import { Animator, Clip, ModelInstance, Playing, World } from "velvet-scene3d";
+import { Animator, Clip, Feet, FootSurface, ModelInstance, Playing, World } from "velvet-scene3d";
 
 /**
  * `walking`: goes, or stands. `staggering`: was hit or bumped into, and is still on their feet. `falling`: the physics have them, until they
@@ -102,6 +102,32 @@ function still(
   return most;
 }
 
+// The character already rode the platform to its next place. Rays still see its previous one.
+class Ride {
+  body: physics.Body | null = null;
+  at: Vec3 = ZERO;
+  by: Vec3 = ZERO;
+  turn: Quat = Quat.none;
+
+  under(
+    bodies: physics.World,
+    others: physics.QueryOptions,
+    point: Vec3,
+    metre: f64,
+  ): FootSurface | null {
+    const from = point + UP * (0.46 * metre);
+    if (this.body !== null) {
+      const old = this.at + this.turn.inverse().rotate(from - this.at - this.by);
+      const hit = bodies.raycast(old, -UP, 0.92 * metre, others);
+      if (hit !== null && hit.body === this.body) {
+        return { height: hit.point.y + this.by.y, normal: this.turn.rotate(hit.normal) };
+      }
+    }
+    const hit = bodies.raycast(from, -UP, 0.92 * metre, others);
+    return hit === null ? null : { height: hit.point.y, normal: hit.normal };
+  }
+}
+
 /**
  * One person. Made by `Figures.add`, or alone: then call `before(dt)` in each step before the physics' own, `after(dt)`
  * after it, and `draw(t)` for each picture.
@@ -110,6 +136,9 @@ export class Figure {
   readonly kind: FigureKind;
   readonly instance: ModelInstance;
   readonly animator: Animator;
+  /** Hand-written plans and rigs without ankles can still play their own clips. */
+  readonly feet: Feet | null;
+  readonly #ride: Ride = new Ride();
   readonly doll: Ragdoll;
   readonly character: physics.Character;
   readonly mass: f64;
@@ -170,8 +199,15 @@ export class Figure {
     this.#falls = options.falls ?? 1.6 * Math.sqrt(metre);
     const group = bodies.newGroup();
     this.#others = { ignoreGroup: group, mask: mask ?? -1 };
+    this.feet = this.#feet(metre);
     this.#stumble = this.animator.add(
-      new Stumble(kind.plan, { bodies, others: this.#others }, scale, this.#falls),
+      new Stumble(
+        kind.plan,
+        { bodies, others: this.#others },
+        scale,
+        this.#falls,
+        this.feet !== null,
+      ),
     );
     this.doll = this.animator.add(new Ragdoll(bodies, kind.plan, { mass, layers, mask, group }));
     this.character = new physics.Character(bodies, {
@@ -187,6 +223,18 @@ export class Figure {
     this.#carries = ["hips", "left leg", "right leg"].map((n) => kind.plan.limb(n));
     this.#gives = kind.plan.limbs.filter((l) => !this.#carries.some((c) => c === l));
     this.#playing = this.animator.play(kind.stand);
+  }
+
+  #feet(metre: f64): Feet | null {
+    const { bones } = this.kind.plan;
+    if (bones === null || bones.legs.some((leg) => leg.end < 0)) {
+      return null;
+    }
+    const feet = this.animator.add(new Feet(bones, this.kind.metre));
+    // Capture the query alone so the animator doesn't hold the figure alive.
+    const [bodies, others, ride] = [this.#bodies, this.#others, this.#ride];
+    feet.begin((at) => ride.under(bodies, others, at, metre));
+    return feet;
   }
 
   get state(): FigureState {
@@ -494,6 +542,11 @@ export class Figure {
       default:
         break;
     }
+    // Stumble and the doll have their own foot placements, including the rise.
+    const feet = this.feet;
+    if (feet !== null) {
+      feet.enabled = this.#state === "walking" && !this.#stumble.on && this.character.onGround;
+    }
     // A doll that is on needs each step.
     const { every } = this.animator;
     this.animator.every = this.doll.gone ? every : 1;
@@ -523,6 +576,19 @@ export class Figure {
     this.character.move(way, dt);
     this.#facing = round(this.#facing + this.character.turned);
     const { velocity, onGround } = this.character;
+    this.#ride.body = null;
+    const ground = this.character.ground;
+    const feet = this.feet;
+    if (feet !== null && ground !== null && this.#bodies.type(ground) !== "fixed") {
+      // Character.velocity excludes the motion of the body that carries it.
+      const by = this.character.position - from - velocity * dt;
+      const angle = this.character.turned;
+      this.#ride.body = ground;
+      this.#ride.at = from;
+      this.#ride.by = by;
+      this.#ride.turn = Quat.fromAxisAngle(UP, angle);
+      feet.carry(from, by, angle);
+    }
     if (this.#stumble.on) {
       // Its feet go along with the ground, and in the air with the body.
       const goes = this.character.position - from - (onGround ? velocity * dt : ZERO);
