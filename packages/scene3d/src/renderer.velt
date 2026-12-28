@@ -129,8 +129,15 @@ export type Stats = {
   searched: bool;
   /** The shadow maps drawn: of the sun and the spots, those in which something moved. */
   shadows: i64;
+  /** Whole shadow-map passes; retained maps are copied and counted in `shadows` too. */
+  shadowsWhole: i64;
   /** Draw calls left out or drawn plainly, those in mirrors too, as their shaders weren't ready: draw again soon. */
   waiting: i64;
+  /** Shadow passes containing movers, and copies from retained maps. */
+  shadowMovers: i64;
+  shadowCopies: i64;
+  /** Object slots inspected while classifying retained shadow maps. */
+  shadowLookups: i64;
   /** What mirrors took besides, since the picture before. */
   mirrors: MirrorStats;
 };
@@ -205,7 +212,11 @@ export class Renderer {
     sent: 0,
     searched: false,
     shadows: 0,
+    shadowsWhole: 0,
     waiting: 0,
+    shadowMovers: 0,
+    shadowCopies: 0,
+    shadowLookups: 0,
     mirrors: noMirrors(),
   };
   /** Shaders for whose making `render` kept the thread since it has this device (tests). */
@@ -355,10 +366,73 @@ export class Renderer {
     const more = chain?.send(world.time) ?? 0;
     const glare = this.#finish(stage, chain, world, camera);
     this.stats.shadows = 0;
+    this.stats.shadowsWhole = 0;
+    this.stats.shadowMovers = 0;
+    this.stats.shadowCopies = 0;
+    this.stats.shadowLookups = 0;
     this.stats.waiting = 0;
     for (const map of view.shadows.maps) {
-      if (map.used && map.due) {
+      this.stats.shadowLookups += map.looked;
+    }
+    const rebuilt: ShadowMap[] = [];
+    for (const map of view.shadows.maps) {
+      if (map.used && map.due && !map.wholeDue && map.kept !== null && map.staticDue) {
+        map.useStill();
+        map.staticReady = false;
+        this.#shadeList(kit, map, 0, map.kept, world, memory, true);
+        if (map.staticReady) {
+          map.finishStatic();
+        }
+        // The retained layer still has to be copied into the shader-visible map this picture.
+        map.due = true;
+        rebuilt.push(map);
+      }
+    }
+    if (rebuilt.length > 0) {
+      // The copy submits its own encoder; submit the recorded kept-map passes first so the copy sees them.
+      submit(); // Retained-map passes must be submitted before their copy.
+    }
+    for (const map of view.shadows.maps) {
+      if (map.used) {
+        map.ageStillMap();
+      }
+    }
+    for (const map of view.shadows.maps) {
+      if (!map.used || !map.due) {
+        continue;
+      }
+      if (map.wholeDue) {
+        const waiting = this.stats.waiting;
+        map.useFull();
         this.#shade(kit, map, world, memory);
+        this.stats.shadows += 1;
+        // A whole draw leaves a stale retained layer for the next small move; do not redraw it while nothing moves.
+        map.due = this.stats.waiting !== waiting; // Stale retained layer waits for placement.
+        continue;
+      }
+      if (map.kept !== null) {
+        const waiting = this.stats.waiting;
+        if (map.staticDue && !map.staticReady) {
+          // A retained layer that is not ready cannot replace the old shown map.
+          map.useFull();
+          this.#shade(kit, map, world, memory);
+          this.stats.shadows += 1;
+          map.due = true;
+          continue;
+        }
+        map.copyKept();
+        this.stats.shadows += 1;
+        this.stats.shadowCopies += 1;
+        if (map.moving) {
+          map.useMovers();
+          this.#shadeList(kit, map, 1, map.target!, world, memory, false);
+        }
+        map.staticDue = false;
+        map.due = this.stats.waiting !== waiting; // Copy and draw the retained layer.
+      } else {
+        map.useFull();
+        this.#shade(kit, map, world, memory);
+        this.stats.shadows += 1;
       }
     }
     if (glass === null && world.batches.glass) {
@@ -583,27 +657,42 @@ export class Renderer {
 
   /** Draws what a light sees. */
   #shade(kit: Kit, map: ShadowMap, world: World, memory: Memory): void {
-    const depth = map.target;
+    this.#shadeList(kit, map, 2, map.target, world, memory, true);
+  }
+
+  #shadeList(
+    kit: Kit,
+    map: ShadowMap,
+    which: i32,
+    depth: Texture | null,
+    world: World,
+    memory: Memory,
+    whole: bool,
+  ): void {
     if (depth === null) {
       return;
     }
+    const list = which === 0 ? map.still : which === 1 ? map.movers : map.list;
     const waiting = this.stats.waiting;
-    planFine(world, map.list, map.fine, kit.device, this.#finePieces, map.glance);
-    const { steps } = this.#plan(
-      kit,
-      world,
-      map.list,
-      memory,
-      map,
-      For.Shadow,
-      kindOf(world, null),
-    );
-    const pass = this.#begin({ name: "scene3d/shadow", depth, clearDepth: 0.0 });
+    planFine(world, list, map.fineActive, kit.device, this.#finePieces, map.glance);
+    const { steps } = this.#plan(kit, world, list, memory, map, For.Shadow, kindOf(world, null));
+    const pass = this.#begin({
+      name: "scene3d/shadow",
+      depth,
+      clearDepth: whole ? 0.0 : undefined,
+    });
     runSteps(pass, this.#steps, 0, steps);
     pass.end();
     // Something isn't in it yet: again next time.
-    map.due = this.stats.waiting !== waiting;
-    this.stats.shadows += 1;
+    if (whole) {
+      this.stats.shadowsWhole += 1;
+      if (depth === map.kept) {
+        map.staticReady = this.stats.waiting === waiting;
+      }
+    } else {
+      this.stats.shadowMovers += 1;
+    }
+    map.due = this.stats.waiting !== waiting; // Keep waiting shaders due.
   }
 
   /** Works out how open all places of the picture are, if `how` is there; gives how many bytes it sent. */
