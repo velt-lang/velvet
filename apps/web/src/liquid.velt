@@ -1,7 +1,10 @@
 // web: (a trial) a liquid in a browser: drops that float, meet and part. A click throws them away from it, a press that lasts
 // draws them there. The liquid is packages/liquid, on the page's one thread; its pictures are liquid/picture.velt's.
 
+import { Buffer, BufferUse } from "velvet-gpu";
 import { Liquid } from "velvet-liquid";
+import { CardLiquid } from "velvet-liquid/card";
+import { CardPace } from "./liquid/cardpace";
 import { HUE_NUMBERS, HUES } from "./liquid/colors";
 import { drift } from "./liquid/drift";
 import { Fingers } from "./liquid/fingers";
@@ -11,6 +14,7 @@ import {
   pageHue,
   pageSize,
   pageSurface,
+  pageThread,
   pageTouched,
   tellPage,
 } from "./liquid/host";
@@ -20,6 +24,9 @@ import { Picture } from "./liquid/picture";
 /** The drops take this part of the page. */
 const COVER = 0.16;
 const MOST: i64 = 24000;
+const MOST_ON_CARD: i64 = 200000;
+/** With so many grains the liquid's time is ours. With more, and so smaller, it goes faster, or all would seem slow and thick. */
+const USUAL = 9000.0;
 /** A pause longer than this, in seconds, wasn't one of drawing: the tab was hidden. */
 const AWAY = 0.25;
 /** Of a click and of a finger that stays: points a second (and for each second), and points. */
@@ -29,19 +36,26 @@ const HOLD = 1500.0;
 const HOLD_REACH = 170.0;
 
 const surface = pageSurface();
-const picture = new Picture(MOST);
 const fingers = new Fingers();
-const numbers: f32[] = new Array<f32>(MOST * 4).fill(0.0);
 const hue: f32[] = HUES[pageHue()].slice();
 
-const asked = pageAsked();
-const first = asked > MOST ? MOST : asked > 0 ? asked : 5000;
-const pace = new Pace(first, 1500, MOST);
+const [asked, onCard] = [pageAsked(), !pageThread()];
+const most = onCard ? MOST_ON_CARD : MOST;
+const first = asked > most ? most : asked > 0 ? asked : onCard ? 50000 : 5000;
+const [pace, cardPace] = [new Pace(first, 1500, MOST), new CardPace(first, 6000)];
 
 let size = pageSize();
 /** Points that a length of the liquid takes. */
 let unit = Math.sqrt(size.width * size.height * COVER / (Math.PI * Liquid.radius(first) ** 2.0));
-const liquid = new Liquid({ most: MOST, width: size.width / unit, height: size.height / unit });
+const [width, height] = [size.width / unit, size.height / unit];
+const card = onCard ? new CardLiquid({ most: first, width, height }) : null;
+await card?.ready();
+const here = new Liquid({ most: onCard ? 1 : most, width, height });
+const liquid: Liquid | CardLiquid = card ?? here;
+/** Where the grains are, worked out here, and for the card. */
+const numbers: f32[] = new Array<f32>(here.most * 4).fill(0.0);
+const given = new Buffer(here.most * 16, BufferUse.Storage, "grains");
+const picture = new Picture(card?.grains ?? given);
 const [across, down] = [liquid.width, liquid.height];
 liquid.drop(across * 0.27, down * 0.42, first * 48 / 100);
 liquid.drop(across * 0.68, down * 0.34, first * 32 / 100);
@@ -66,31 +80,35 @@ for (;;) {
     liquid.resize(page.width / unit, page.height / unit);
   }
   size = page;
-  if (liquid.count !== pace.grains) {
-    unit /= liquid.refine(pace.grains);
+  const wantedGrains = onCard ? cardPace.grains : pace.grains;
+  if (liquid.count !== wantedGrains) {
+    unit /= liquid.refine(wantedGrains);
   }
 
   const point = 1.0 / unit;
+  const fast = onCard ? Math.max(Math.sqrt((liquid.count as f64) / USUAL), 1.0) : 1.0;
+  const force = point / (fast * fast);
   fingers.read(pageTouched(), now);
   liquid.release();
-  drift(liquid, time, point);
+  drift(liquid, time, force);
   for (const f of fingers.down) {
     if (fingers.held(f, now)) {
-      liquid.pull(f.x * point, f.y * point, HOLD * point, HOLD_REACH * point);
+      liquid.pull(f.x * point, f.y * point, HOLD * force, HOLD_REACH * point);
     }
   }
   for (const c of fingers.clicks) {
-    liquid.push(c.x * point, c.y * point, PUSH * point, PUSH_REACH * point);
+    liquid.push(c.x * point, c.y * point, PUSH * point / fast, PUSH_REACH * point);
   }
   fingers.clear();
-  const made = liquid.advance(seconds);
+  const made = liquid.advance(seconds * fast);
   const stepped = performance.now();
 
   const wanted = HUES[pageHue()];
   for (let k: i64 = 0; k < HUE_NUMBERS; k++) {
     hue[k] += (wanted[k] - hue[k]) * (1.0 - Math.exp(-seconds * 5.0)) as f32;
   }
-  const density = page.density * pace.scale;
+  const scale = onCard ? cardPace.scale : pace.scale;
+  const density = page.density * scale;
   surface.configure(
     Math.round(page.width * density) as i32,
     Math.round(page.height * density) as i32,
@@ -99,20 +117,28 @@ for (;;) {
   if (target === null) {
     continue;
   }
-  liquid.write(numbers);
-  picture.draw(target, numbers, liquid.count, unit * density, density, time, hue);
+  if (card !== null) {
+    card.write();
+  } else {
+    here.write(numbers);
+    given.write(numbers, 0, here.count * 4);
+  }
+  picture.draw(target, liquid.count, { unit: unit * density, density, time, hue, fast });
   surface.present();
   const ended = performance.now();
 
   steps.push(stepped - begun);
   draws.push(ended - stepped);
   if (steps.length === 60) {
-    tellPage(liquid.count, middle(steps), middle(draws), pace.scale);
+    tellPage(liquid.count, middle(steps), middle(draws), scale);
     steps.length = 0;
     draws.length = 0;
   }
+  if (asked === 0 && onCard) {
+    cardPace.saw(gap * 1000.0);
+  }
   // (What one step takes, not all that a slow picture needed. One without a step says nothing.)
-  if (asked === 0 && made > 0) {
+  if (asked === 0 && !onCard && made > 0) {
     const work = (stepped - begun) / (made as f64) + ended - stepped;
     pace.saw(work, gap * 1000.0);
   }

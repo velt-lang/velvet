@@ -1,12 +1,13 @@
 // web: the liquid's page: asks for the card, then runs the program on its canvas. `?grains=8000`: so many, whatever the machine
-// holds; `&hue=1`; `&copied`: gpu.mjs, for a browser without a window.
+// holds; `&thread`: worked out by the processor;
+// `&hue=1`; `&copied`: gpu.mjs, for a browser without a window.
 import { loadVelt } from "./velt_web.mjs";
 import { gpuHost, openDevice } from "./gpu.mjs";
 
 const canvas = document.querySelector("canvas");
 const line = document.querySelector("small");
 const how = new URLSearchParams(location.search);
-const seen = (globalThis.velvet = { pictures: 0, figures: null, ended: null });
+const seen = (globalThis.velvet = { pictures: 0, figures: null, rate: 0, since: performance.now(), ended: null });
 
 /** What fingers and the mouse do, kept until the program asks. */
 function listen() {
@@ -47,10 +48,14 @@ async function run() {
     density: () => Math.min(devicePixelRatio, 3),
     touched: listen(),
     hue: () => hue,
+    thread: () => (how.has("thread") ? 1 : 0),
     asked: () => Number(how.get("grains") ?? 0) || 0,
     told(grains, step, draw, scale) {
+      const now = performance.now();
+      seen.rate = Math.round((60 * 1000) / (now - seen.since));
+      seen.since = now;
       seen.figures = { grains, step, draw, scale };
-      line.textContent = `${grains.toLocaleString("en")} grains · step ${step.toFixed(1)} ms · drawing ${draw.toFixed(1)} ms`;
+      line.textContent = `${grains.toLocaleString("en")} grains ` + (how.has("thread") ? `· step ${step.toFixed(1)} ms · drawing ${draw.toFixed(1)} ms` : `on the graphics card · ${seen.rate} pictures a second`);
     },
     async frame() {
       await gpu.painted;
