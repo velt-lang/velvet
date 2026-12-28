@@ -1,0 +1,137 @@
+// physics (internal): cross-build traces are compared as bytes, never loaded as simulation state.
+import { readFileBytesSync, writeFileSync } from "velt/fs";
+import { World } from "../src/lib";
+import { checkpoint, restore, word } from "../tests/checkpoint";
+import { compare, CUT, inputs, LAST, start, Trial } from "../tests/restart";
+
+function append(out: u8[], saved: readonly u8[]): void {
+  const size = saved.length as i64;
+  for (let i: i64 = 0; i < 8; i++) {
+    out.push(((size >> (8 * i)) & 255) as u8);
+  }
+  for (const byte of saved) {
+    out.push(byte);
+  }
+}
+
+function sameInputs(file: readonly u8[], input: readonly u8[]): void {
+  for (let i: i64 = 0; i < (input.length as i64); i++) {
+    if (i >= (file.length as i64)) {
+      throw new Error(`missing input byte ${i}`);
+    }
+    if (input[i] !== file[i]) {
+      throw new Error(`step ${1 + i / 2} input byte ${i % 2}: ${file[i]} != ${input[i]}`);
+    }
+  }
+}
+
+function frame(file: readonly u8[], at: i64, step: i64): i64 {
+  const left = (file.length as i64) - at;
+  if (left < 8) {
+    throw new Error(`step ${step} has no size`);
+  }
+  const size = word(file, at);
+  if (size <= 0 || size > left - 8 || size % 8 !== 0) {
+    throw new Error(`step ${step} invalid size ${size}`);
+  }
+  return at + 8 + size;
+}
+
+function trace(input: u8[], reference: u8[] | null): u8[] {
+  const control = start();
+  const game = new Trial(control);
+  const out = input.slice();
+  let at = input.length as i64;
+  if (reference !== null) {
+    sameInputs(reference, input);
+  }
+  let resumed: World | null = null;
+  for (let step: i64 = 1; step <= LAST; step++) {
+    game.advance(control, input, step);
+    const saved = checkpoint(control);
+    if (reference !== null) {
+      const end = frame(reference, at, step);
+      compare(control, reference.slice(at + 8, end), step);
+      at = end;
+    } else {
+      append(out, saved);
+    }
+    if (step === CUT) {
+      resumed = restore(saved);
+      compare(resumed, saved, step);
+    } else if (resumed !== null) {
+      game.advance(resumed, input, step);
+      compare(resumed, saved, step);
+    }
+  }
+  if (reference !== null && at !== (reference.length as i64)) {
+    throw new Error("trailing bytes after step 600");
+  }
+  return out;
+}
+
+function report(label: string, values: f64[]): void {
+  values.sort((a, b) => a - b);
+  const best = values[0].toFixed(4);
+  const median = values[values.length >> 1].toFixed(4);
+  console.log(`${label} ms best ${best} median ${median}`);
+}
+
+function measure(input: u8[]): void {
+  const original = start();
+  const game = new Trial(original);
+  for (let step: i64 = 1; step <= CUT; step++) {
+    game.advance(original, input, step);
+  }
+  const state = checkpoint(original);
+  console.log(`step ${CUT} checkpoint ${state.length} bytes`);
+  const control = restore(state);
+  for (let step = CUT + 1; step <= LAST; step++) {
+    game.advance(control, input, step);
+  }
+  const expected = checkpoint(control);
+  const copies: f64[] = [];
+  const restores: f64[] = [];
+  const replays: f64[] = [];
+  for (let i = 0; i < 32; i++) {
+    const begin = performance.now();
+    const saved = checkpoint(original);
+    const copied = performance.now();
+    const resumed = restore(saved);
+    const ready = performance.now();
+    for (let step = CUT + 1; step <= LAST; step++) {
+      game.advance(resumed, input, step);
+    }
+    const end = performance.now();
+    compare(resumed, expected, LAST);
+    if (i > 0) {
+      copies.push(copied - begin);
+      restores.push(ready - copied);
+      replays.push(end - ready);
+    }
+  }
+  report("copy", copies);
+  report("restore", restores);
+  report("replay 300 steps", replays);
+}
+
+function main() {
+  const mode = process.argv[2] ?? "bench";
+  const path = process.argv[3] ?? "";
+  const input = inputs();
+  if (mode === "bench") {
+    measure(input);
+    return;
+  }
+  if (path === "" || (mode !== "write" && mode !== "compare")) {
+    throw new Error("expected bench, write <file> or compare <file>");
+  }
+  if (mode === "write") {
+    const bytes = trace(input, null);
+    writeFileSync(path, bytes);
+    console.log(`wrote ${bytes.length} bytes, steps 301–600 replayed exactly`);
+  } else {
+    trace(input, readFileBytesSync(path));
+    console.log("steps 1–600 match the reference, steps 301–600 replayed exactly");
+  }
+}
