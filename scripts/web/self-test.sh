@@ -25,8 +25,8 @@ expect_failure() {
     *panic.velt) wanted="panic: index out of bounds" ;;
     *no-end.velt) wanted="deadline waiting for Velt program" ;;
     *good.velt) wanted="no wasm" ;;
-    *wrong.velt) wanted="Object.is equality" ;;
     *async-wrong.velt) wanted="async intentional failure" ;;
+    *wrong.velt) wanted="Object.is equality" ;;
   esac
   if ! grep -Fq "$wanted" <<<"$output"; then
     echo "self-test: $1 did not contain expected '$wanted'" >&2
@@ -42,7 +42,7 @@ VELVET_NO_WASM=1 expect_failure "$root/good.velt"
 expect_failure "$root/wrong.velt"
 expect_failure "$root/async-wrong.velt"
 
-fixture_output=$(WEB_PACKAGE_TEST_ROOT="$root" WEB_LEFT_OUT="$root/fixture-left-out.txt" "$here/scripts/web-package-test.sh" fixture 2>&1) && {
+fixture_output=$(WEB_PACKAGE_TEST_ROOT="$root/package" WEB_LEFT_OUT="$root/fixture-left-out.txt" "$here/scripts/web-package-test.sh" fixture 2>&1) && {
   echo "$fixture_output"
   echo "self-test: fixture classifier unexpectedly passed" >&2
   failed=1
