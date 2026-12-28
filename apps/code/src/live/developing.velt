@@ -1,0 +1,320 @@
+// code-app: `Developing`, live values with `velt dev`, from the user's yes until they stop them: the app runs, and what was saved here is
+// brought into it while it goes on. The copy that it is built from is written by this alone, so nothing happens but by a save in the
+// editor. One thing is brought at a time: what is saved meanwhile waits, and only the newest of each file goes.
+
+import { CodeDocument } from "velvet-code";
+import { Copied } from "./copied";
+import { DevEvent } from "./dev-said";
+import { fileOf, Place } from "./place";
+import { allOver, LiveRun, LiveState, RunningNeeds } from "./run";
+import { Session } from "./session";
+
+export class Developing implements LiveRun {
+  readonly #needs: RunningNeeds;
+  #state: LiveState = "off";
+  #since: f64 = 0.0;
+  #why: string = "";
+  #place: Place | null = null;
+  /** The manifests as they were when the user was asked. */
+  #agreed: string = "";
+  #session: Session | null = null;
+  #ending: Promise<void>[] = [];
+  /** Counts what was begun, so that what comes late of an earlier one is known. */
+  #turn: i64 = 0;
+  /** What the copy has, by the files' names in it. (The app has it too, but for what couldn't be built.) */
+  readonly #copy: Map<string, string> = new Map<string, string>();
+  /** What was saved and isn't looked at yet, by its path. */
+  readonly #saved: Map<string, string> = new Map<string, string>();
+  /** Something is built, and what comes of it isn't heard yet. Until then nothing more is written. */
+  #isBusy: bool = false;
+  /** Calls off the wait for what comes of it. */
+  #calm: (() => void) | null = null;
+  /** The copy has something that couldn't be built. */
+  #isWrong: bool = false;
+  /**
+   * The turn whose `#bring` looks at what was saved; -1: none does. Never two at once: the one with the older text of a file might write
+   * last.
+   */
+  #looking: i64 = -1;
+
+  constructor(needs: RunningNeeds) {
+    this.#needs = needs;
+  }
+
+  get state(): LiveState {
+    return this.#state;
+  }
+
+  get since(): f64 {
+    return this.#since;
+  }
+
+  get why(): string {
+    return this.#why;
+  }
+
+  get place(): Place | null {
+    return this.#place;
+  }
+
+  begin(place: Place, agreed: string): void {
+    this.stop();
+    [this.#place, this.#agreed] = [place, agreed];
+    const _ = this.#start(place);
+  }
+
+  stop(): void {
+    this.#leave();
+    this.#place = null;
+    this.#agreed = "";
+    this.#set("off");
+  }
+
+  /** Nothing runs any more, and what is still under way counts no more. */
+  #leave(): void {
+    this.#turn += 1;
+    const session = this.#session;
+    if (session !== null) {
+      session.stop();
+      this.#ending.push(session.ended);
+    }
+    this.#session = null;
+    this.#copy.clear();
+    this.#saved.clear();
+    this.#quiet();
+    this.#isWrong = false;
+  }
+
+  /** Something was given to `velt dev`. Whatever it says, or doesn't: nobody waits for it for ever. */
+  #busy(): void {
+    this.#quiet();
+    this.#isBusy = true;
+    const { patience } = this.#needs.programs;
+    const id = setTimeout(
+      () => {
+        this.#isBusy = false;
+        this.#isWrong = true;
+        this.#set(
+          "failed",
+          `nothing was heard of velt dev for ${patience / 1000} s: save another change, or stop it and start anew`,
+        );
+        const _ = this.#bring();
+      },
+      patience,
+    );
+    this.#calm = () => clearTimeout(id);
+  }
+
+  #quiet(): void {
+    const calm = this.#calm;
+    calm?.();
+    this.#calm = null;
+    this.#isBusy = false;
+  }
+
+  #set(state: LiveState, why: string = ""): void {
+    [this.#state, this.#why] = [state, why];
+    this.#since = performance.now();
+    const told = this.#needs.told;
+    told();
+  }
+
+  async #start(place: Place): Promise<void> {
+    const turn = this.#turn;
+    this.#set("building");
+    await allOver([...this.#ending]);
+    if (turn !== this.#turn) {
+      return;
+    }
+    this.#ending = [];
+    const { lives, open, programs } = this.#needs;
+    const { files, wrong } = await programs.copy(place);
+    if (turn !== this.#turn) {
+      return;
+    }
+    if (wrong !== "") {
+      this.#set("failed", wrong);
+      return;
+    }
+    if (!(await this.#isAgreed(place, place.whole, turn))) {
+      return;
+    }
+    for (const { file, text } of files) {
+      this.#copy.set(file, text);
+    }
+    const session = new Session(place, "", files, lives, {
+      there: () => {
+        if (turn === this.#turn) {
+          this.#set("running");
+        }
+      },
+      left: () => {
+        if (turn === this.#turn && this.#state !== "failed") {
+          this.#set("starting");
+        }
+      },
+      over: (why) => {
+        if (turn === this.#turn) {
+          this.#leave();
+          this.#set("failed", why === "" ? "velt dev ended" : why);
+        }
+      },
+    });
+    this.#session = session;
+    this.#busy();
+    for (const { document, path } of open()) {
+      session.opened(path, document);
+    }
+    session.begin(
+      (port, secret) => programs.develop(place, port, secret, (event) => {
+        if (turn === this.#turn) {
+          this.#hear(event);
+        }
+      }),
+    );
+  }
+
+  /** Whether `root` has the manifests that the yes was to; else all is stopped, and it asks anew. */
+  async #isAgreed(place: Place, root: string, turn: i64): Promise<bool> {
+    const now = await this.#needs.programs.manifests(place, root);
+    if (turn !== this.#turn) {
+      return false;
+    }
+    if (now === "" || now !== this.#agreed) {
+      this.stop();
+      const another = this.#needs.another;
+      another(place);
+      return false;
+    }
+    return true;
+  }
+
+  #hear({ happened, why }: DevEvent): void {
+    const session = this.#session;
+    if (session === null) {
+      return;
+    }
+    if (happened === "broke") {
+      this.#busy();
+    } else {
+      this.#quiet();
+    }
+    switch (happened) {
+      case "failed":
+        this.#isWrong = true;
+        this.#set("failed", why === "" ? "it couldn't be built" : why);
+        break;
+      case "exited":
+        // (Its window was closed.)
+        if (why === "") {
+          this.stop();
+          return;
+        }
+        this.#set("failed", why);
+        break;
+      case "broke":
+        this.#set("starting", why);
+        break;
+      default:
+        this.#isWrong = false;
+        session.came();
+        this.#set(session.isThere ? "running" : "starting", happened === "restarted" ? why : "");
+    }
+    const _ = this.#bring();
+  }
+
+  opened(path: string, document: CodeDocument): void {
+    this.#session?.opened(path, document);
+  }
+
+  closed(path: string, isSaved: bool): void {
+    this.#session?.closed(path, isSaved);
+  }
+
+  saved(path: string, text: string): void {
+    const place = this.#place;
+    if (place === null || fileOf(place, path) === "") {
+      return;
+    }
+    if (this.#session === null) {
+      // (Nothing runs: the copy couldn't be made, or it ended. What was saved may have mended it.)
+      if (this.#state === "failed") {
+        this.begin(place, this.#agreed);
+      }
+      return;
+    }
+    this.#saved.set(path, text);
+    const _ = this.#bring();
+  }
+
+  /** Writes what was saved into the copy, if the app can't show it as it is; `velt dev` does the rest. */
+  async #bring(): Promise<void> {
+    const [place, session, turn] = [this.#place, this.#session, this.#turn];
+    // (`velt dev` may say something at any time, and each time this is called. The one that looks sees what came meanwhile.)
+    if (place === null || session === null || this.#looking === turn) {
+      return;
+    }
+    this.#looking = turn;
+    try {
+      while (turn === this.#turn && !this.#isBusy && this.#saved.size > 0) {
+        await this.#look(place, session, turn);
+      }
+    } finally {
+      if (this.#looking === turn) {
+        this.#looking = -1;
+      }
+    }
+  }
+
+  async #look(place: Place, session: Session, turn: i64): Promise<void> {
+    const saved = [...this.#saved];
+    this.#saved.clear();
+    const files: Copied[] = [];
+    for (const [path, text] of saved) {
+      const file = fileOf(place, path);
+      if (await this.#isNeeded(session, path, file, text)) {
+        files.push({ file, text });
+      }
+    }
+    if (
+      turn === this.#turn && files.length > 0 && (await this.#isAgreed(place, place.root, turn))
+    ) {
+      await this.#write(place, files, turn);
+    }
+  }
+
+  /** Whether `text` has to come into the copy. */
+  async #isNeeded(session: Session, path: string, file: string, text: string): Promise<bool> {
+    const [built, copy] = [session.builtOf(file), this.#copy.get(file)];
+    if (copy === text) {
+      return false;
+    }
+    const isOpen = this.#needs.open().some((o) => o.path === path);
+    // (Beside something that couldn't be built the copy isn't what the app has.)
+    if (this.#isWrong || !isOpen || built === undefined) {
+      return true;
+    }
+    return !(await this.#needs.programs.shows(built, text));
+  }
+
+  /** All in one go: `velt dev` looks for more only shortly before it begins. */
+  async #write(place: Place, files: readonly Copied[], turn: i64): Promise<void> {
+    // (Before it is written: what comes of it may be heard before the end of the writing is.)
+    for (const { file, text } of files) {
+      this.#copy.set(file, text);
+    }
+    this.#session?.coming(files);
+    this.#set("bringing");
+    this.#busy();
+    const wrong = await this.#needs.programs.write(place, files);
+    if (turn === this.#turn && wrong !== "") {
+      for (const { file } of files) {
+        this.#copy.delete(file);
+      }
+      this.#session?.stayed(files);
+      this.#quiet();
+      this.#isWrong = true;
+      this.#set("failed", wrong);
+    }
+  }
+}

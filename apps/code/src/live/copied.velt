@@ -9,6 +9,8 @@ import {
   writeFileSync,
 } from "velt/fs";
 import { inOneWay, parentOf, really } from "../servers/paths";
+import { Place } from "./place";
+import { whole } from "./whole";
 import { chooseThread } from "velvet-threads";
 import { marked } from "velvet-tune/marks";
 
@@ -20,7 +22,7 @@ export type Copies = { readonly files: readonly Copied[]; readonly wrong: string
 /** (A file that the reader isn't sure of goes along without marks, and nothing in it is live.) */
 function markedOrNot(file: string, text: string): string {
   try {
-    return marked(file, text);
+    return marked(file, text, true);
   } catch (_) {
     return text;
   }
@@ -40,15 +42,23 @@ function copyIn(from: string, to: string, inside: string, files: Copied[]): void
   }
 }
 
+/** Why nothing may be written at `to`: a link is on its way; "": none is. */
+function straying(to: string): string {
+  const stands = [to, parentOf(to), parentOf(parentOf(to))].find((f) => existsSync(f)) ?? "";
+  return really(stands) === inOneWay(stands)
+    ? ""
+    : `the copy can't be made: ${stands} leads to ${really(stands)}`;
+}
+
 /**
  * The copy that was there goes first: a file that is no more must not stay in it. `to` is a path without links; where one is on its way by
  * now, what lies there may be anybody's, and nothing is touched.
  */
 export function copied(from: string, to: string): Copies {
   const files: Copied[] = [];
-  const stands = [to, parentOf(to), parentOf(parentOf(to))].find((f) => existsSync(f)) ?? "";
-  if (really(stands) !== inOneWay(stands)) {
-    return { files, wrong: `the copy can't be made: ${stands} leads to ${really(stands)}` };
+  const strays = straying(to);
+  if (strays !== "") {
+    return { files, wrong: strays };
   }
   try {
     if (existsSync(to)) {
@@ -61,15 +71,62 @@ export function copied(from: string, to: string): Copies {
   }
 }
 
-async function copying(from: string, to: string, runs: shared<Atomic<i64>>): Promise<Copies> {
+/** All of `place`: the whole copy, and in it that of the app's own files, with their marks. */
+export function placeCopied(place: Place): Copies {
+  const { apps, copy, root, sources } = place;
+  const to = place.whole;
+  const strays = straying(to);
+  if (strays !== "") {
+    return { files: [], wrong: strays };
+  }
   try {
-    return copied(from, to);
+    whole(root, to, apps);
+  } catch (e) {
+    return { files: [], wrong: `the copy can't be made: ${e instanceof Error ? e.message : ""}` };
+  }
+  return copied(sources, copy);
+}
+
+/** Writes these of the app's own files into the copy that is there, with their marks. Gives why it couldn't; "": they are there. */
+export function written({ copy }: Place, files: readonly Copied[]): string {
+  try {
+    for (const { file, text } of files) {
+      const to = `${copy}/${file}`;
+      mkdirSync(to.slice(0, to.lastIndexOf("/")), { recursive: true });
+      writeFileSync(to, markedOrNot(file, text));
+    }
+    return "";
+  } catch (e) {
+    return `the copy can't be written: ${e instanceof Error ? e.message : ""}`;
+  }
+}
+
+async function writing(
+  place: Place,
+  files: readonly Copied[],
+  runs: shared<Atomic<i64>>,
+): Promise<string> {
+  try {
+    return written(place, files);
   } finally {
     runs.add(-1);
   }
 }
 
-export async function copiedThere(from: string, to: string): Promise<Copies> {
+export async function writtenThere(place: Place, files: readonly Copied[]): Promise<string> {
   const { worker, runs } = chooseThread();
-  return await spawn(copying(from, to, runs), { worker });
+  return await spawn(writing(place, files, runs), { worker });
+}
+
+async function copying(place: Place, runs: shared<Atomic<i64>>): Promise<Copies> {
+  try {
+    return placeCopied(place);
+  } finally {
+    runs.add(-1);
+  }
+}
+
+export async function copiedThere(place: Place): Promise<Copies> {
+  const { worker, runs } = chooseThread();
+  return await spawn(copying(place, runs), { worker });
 }

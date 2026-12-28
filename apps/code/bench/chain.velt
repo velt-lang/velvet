@@ -1,9 +1,11 @@
 // bench/chain: live values for once with nothing in the place of a part: the command and the question in the editor's own workbench, the
-// user's `velt`, the program that it builds, their connection, a second build after a save, and the end. `scripts/live-chain.sh` makes the
-// checkout that this writes in, and starts it: chain <checkout> <folder for the pictures and times>.
+// user's `velt`, the program that it builds, their connection, what a save brings, and the end. `scripts/live-chain.sh` makes the
+// checkout that this writes in, and starts it: chain <checkout> <folder for the pictures and times> <build or dev>. With "dev" it breaks
+// at its end, as an editor might: the script looks then whether anything is left of the programs that stand in the file "started".
 
 import { existsSync, readFileSync, writeFileSync } from "velt/fs";
 import { platform } from "velt/os";
+import { exit, pid } from "velt/process";
 import { exec } from "velt/process/child";
 import { Stage } from "velvet";
 import { Format, Texture, TextureUse } from "velvet-gpu";
@@ -11,8 +13,11 @@ import { Renderer } from "velvet-scene";
 import { encodePng } from "velvet-testkit";
 import { Bench, Workbench } from "velvet-workbench";
 import { benchOf, letters } from "../src/app";
+import { inputEnds, keep, KEEP } from "../src/live/kept";
 import { Lives } from "../src/live/lives";
+import { DevEvent } from "../src/live/dev-said";
 import { liveValuesOf } from "../src/live/plugin";
+import { Programs, programsOf } from "../src/live/programs";
 import { PLAIN } from "../src/plugins";
 import { line, middle } from "./dragging";
 
@@ -22,16 +27,39 @@ const BUILD: f64 = 900000.0;
 const SOON: f64 = 20000.0;
 const CHANGES = 60;
 
-/** Says of each program what it was started with. */
+/** Says of each program its number, who started it, and its name. */
 const ON_WINDOWS = [
   "powershell",
   "-NoProfile",
   "-Command",
-  "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }",
+  "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }",
 ];
 
-/** A picture that the app was done with: by which program, and when (ms, `Date.now`). */
-type Drawn = { readonly pid: string; readonly at: f64 };
+/** A picture that the app was done with: by which program, when (ms, `Date.now`), and how often `velt dev` had brought in new code. */
+type Drawn = { readonly pid: string; readonly at: f64; readonly swaps: f64 };
+
+/** What went to `velt dev` and what came of it, counted; `before`: the answers when the last was written ("started" may come late). (Not in `Chain`: what the plugin is given then holds nothing of it.) */
+const SAID = { writes: 0.0, answers: 0.0, before: 0.0 };
+
+function counted(programs: Programs, isRoomy: bool): Programs {
+  return {
+    ...programs,
+    isRoomy,
+    write: (place, files) => {
+      SAID.writes += 1.0;
+      SAID.before = SAID.answers;
+      return programs.write(place, files);
+    },
+    develop: (place, port, secret, hears) => {
+      const heard = (event: DevEvent): void => {
+        SAID.answers += 1.0;
+        hears(event);
+      };
+      // (Copies: the compiler takes it that `heard` may change what the others are in.)
+      return programs.develop({ ...place }, port, `${secret}`, heard);
+    },
+  };
+}
 
 class Chain {
   readonly bench: Bench;
@@ -41,9 +69,10 @@ class Chain {
   readonly #target: Texture;
   readonly #renderer: Renderer = new Renderer(Format.Rgba8);
 
-  constructor(root: string, out: string) {
+  constructor(root: string, out: string, isRoomy: bool) {
     [this.#root, this.#out] = [root, out];
-    const [bench, type] = [benchOf([root], null, [...PLAIN, liveValuesOf(new Lives())]), letters()];
+    const live = liveValuesOf(new Lives(), (b) => counted(programsOf(b), isRoomy));
+    const [bench, type] = [benchOf([root], null, [...PLAIN, live]), letters()];
     this.bench = bench;
     this.stage = new Stage(WIDE, HIGH, 2.0, () => <Workbench bench={bench} type={type} />);
     this.#target = Texture.create(
@@ -55,11 +84,13 @@ class Chain {
     this.stage.frame();
   }
 
-  /** Gives how long it took (ms). */
-  async until(what: string, so: () => bool, most: f64 = SOON): Promise<f64> {
+  /** Gives how long it took (ms). `mayFail`: that it failed is no reason to end. */
+  async until(what: string, so: () => bool, most: f64 = SOON, mayFail: bool = false): Promise<f64> {
     const begun = performance.now();
     while (!so()) {
-      if (performance.now() - begun > most || this.stage.heard().includes("Live: failed")) {
+      const hasFailed = !mayFail && this.stage.heard().includes("Live: failed");
+      if (performance.now() - begun > most || hasFailed) {
+        this.press();
         throw new Error(`it never came: ${what}\n${this.stage.heard()}`);
       }
       await sleep(1);
@@ -124,8 +155,8 @@ class Chain {
     const file = `${this.#out}/app.txt`;
     const lines = existsSync(file) ? readFileSync(file).trimEnd().split("\n") : [];
     return lines.map((l) => {
-      const [pid, at] = l.split(" ");
-      return { pid, at: parseFloat(at) };
+      const [pid, at, swaps] = l.split(" ");
+      return { pid, at: parseFloat(at), swaps: parseFloat(swaps) };
     });
   }
 
@@ -152,13 +183,32 @@ class Chain {
     );
   }
 
-  /** The programs that run from this checkout: the compiler, which is told where to write, and the app. */
+  /** The programs that this one started, and those that they did, but for the one that lists them. */
   async running(): Promise<string[]> {
     const [program, ...args] =
-      platform() === "win32" ? ON_WINDOWS : ["ps", "-axww", "-o", "pid=,command="];
+      platform() === "win32" ? ON_WINDOWS : ["ps", "-axww", "-o", "pid=,ppid=,comm="];
     const { stdout } = await exec(program, args);
-    const ours = `${this.#root}/apps/tune/target/live-app`.replaceAll("\\", "/");
-    return stdout.split("\n").filter((l) => l.replaceAll("\\", "/").includes(ours));
+    const all = stdout
+      .split("\n")
+      .map((l) => l.trim().split(/\s+/))
+      .filter((w) => w.length > 2);
+    const ours = [`${pid()}`];
+    const found: string[] = [];
+    // (Whoever was started may stand before who started it.)
+    for (let had: i64 = -1; had !== (ours.length as i64);) {
+      had = ours.length as i64;
+      for (const [id, by, ...name] of all) {
+        if (
+          ours.includes(by) &&
+          !ours.includes(id) &&
+          !/(^|\/)(ps|powershell(\.exe)?)$/.test(name.join(" "))
+        ) {
+          ours.push(id);
+          found.push(`${id} ${name.join(" ")}`);
+        }
+      }
+    }
+    return found;
   }
 
   /** Waits until no more than these run. */
@@ -174,13 +224,25 @@ class Chain {
   }
 }
 
+/** Ends this program as a crash would: nothing of it is run any more. */
+async function broken(): Promise<void> {
+  const me = `${pid()}`;
+  const [program, ...args] =
+    platform() === "win32" ? ["taskkill", "/F", "/PID", me] : ["kill", "-9", me];
+  const _ = await exec(program, args);
+}
+
 function seconds(ms: f64): string {
   return `${(ms / 1000.0).toFixed(1)} s`;
 }
 
 async function main(): Promise<void> {
-  const [root, out] = process.argv.slice(2);
-  const c = new Chain(root, out);
+  const [root, out, way] = process.argv.slice(2);
+  if (root === KEEP) {
+    exit((await keep(out, process.argv.slice(4), inputEnds)) as i32);
+  }
+  const isRoomy = way === "dev";
+  const c = new Chain(root, out, isRoomy);
   await c.open("part.velt");
   c.click("Values");
   c.press();
@@ -189,7 +251,9 @@ async function main(): Promise<void> {
   const runs = () => c.stage.heard().includes("Live: running");
   c.click("Trust, Build and Start");
   console.log(`  from the yes to "running": ${seconds(await c.until("the app", runs, BUILD))}`);
-  const _o = await c.left(1);
+  // (With "dev": the keeper, `velt dev`, and its host with the app in it.)
+  const many = isRoomy ? 3 : 1;
+  const _o = await c.left(many);
   const _d = await c.until("its first picture", () => c.drawn().length > 0);
   const first = c.drawn()[0].pid;
 
@@ -218,20 +282,97 @@ async function main(): Promise<void> {
 
   await c.open("part.velt");
   c.put(red, red.replace("{props.says}", "{props.says.toUpperCase()}"));
+  const before = c.drawn().at(-1)?.swaps ?? 0.0;
   const _s = await c.bench.save();
-  const _b = await c.until("the second build", () => c.stage.heard().includes("Live: building"));
-  const again = await c.until("the second app", runs, BUILD);
-  console.log(`  from a save that it can't show to "running": ${seconds(again)}`);
-  const _l = await c.left(1);
-  const _e = await c.until("its picture", () => c.drawn().at(-1)?.pid !== first);
-  await c.picture("4-second-build");
+  if (isRoomy) {
+    const brought = await c.until(
+      "the new code",
+      () => (c.drawn().at(-1)?.swaps ?? 0.0) > before,
+      BUILD,
+    );
+    console.log(`  from a save that it can't show to its picture: ${seconds(brought)}`);
+    if (c.drawn().at(-1)?.pid !== first) {
+      throw new Error("another app came for it");
+    }
+  } else {
+    const _b = await c.until("the second build", () => c.stage.heard().includes("Live: building"));
+    const again = await c.until("the second app", runs, BUILD);
+    console.log(`  from a save that it can't show to "running": ${seconds(again)}`);
+    const _e = await c.until("its picture", () => c.drawn().at(-1)?.pid !== first);
+  }
+  const _l = await c.left(many);
+  await c.picture("4-saved");
 
   c.press();
   c.click("Stop");
   const _x = await c.until("the end", () => !c.stage.heard().includes("Live:"));
   console.log(`  from "Stop" until no program is left: ${(await c.left(0)).toFixed(0)} ms`);
   const same = c.drawn().filter((d, i, all) => i > 0 && d.at < all[i - 1].at).length;
-  console.log(`  ${c.drawn().length} pictures by two programs, ${same} out of their order`);
+  console.log(`  ${c.drawn().length} pictures, ${same} out of their order`);
+  if (isRoomy) {
+    const yes = async (): Promise<void> => {
+      c.press();
+      const _ = await c.until("the question", () => c.stage.heard().includes("Do you trust"));
+      c.click("Trust, Build and Start");
+    };
+    const stop = async (when: string): Promise<void> => {
+      c.press();
+      c.click("Stop");
+      console.log(`  "Stop" ${when}, until no program is left: ${(await c.left(0)).toFixed(0)} ms`);
+    };
+    const saved = async (was: string, now: string): Promise<f64> => {
+      const [{ writes }, begun] = [{ ...SAID }, performance.now()];
+      c.put(was, now);
+      const _ = await c.bench.save();
+      const _w = await c.until("what is written", () => SAID.writes > writes, BUILD, true);
+      const _a = await c.until("its answer", () => SAID.answers > SAID.before, BUILD, true);
+      return performance.now() - begun;
+    };
+    // Another type takes longer than most, and is no mistake.
+    const [right, wrong] = ["says: string }>", "says: string; more?: string }>"];
+    /** Saves it, and gives whether `velt dev` is still at it whenever that is asked. */
+    const checks = async (): Promise<() => bool> => {
+      const { writes } = { ...SAID };
+      c.put(right, wrong);
+      const _ = await c.bench.save();
+      const _w = await c.until("what is written", () => SAID.writes > writes, BUILD);
+      // (It has begun by then, and isn't through.)
+      await c.rest(500.0);
+      return () => SAID.answers === SAID.before;
+    };
+    const sure = (isAtIt: () => bool): void => {
+      if (!isAtIt()) {
+        throw new Error("velt dev was through before it was ended: that shows nothing");
+      }
+    };
+    await yes();
+    const _f = await c.left(many);
+    await stop("in the first build");
+    await yes();
+    const second = await c.until("the app", runs, BUILD);
+    console.log(`  from another yes to "running": ${seconds(second)}`);
+    const says = "{props.says.toUpperCase()}";
+    const _w = await saved(says, "{props.sais.toUpperCase()}");
+    if (!c.stage.heard().includes("Live: failed")) {
+      throw new Error("a mistake was none");
+    }
+    const undone = await saved("{props.sais.toUpperCase()}", says);
+    console.log(`  from the save of an undone mistake to its answer: ${seconds(undone)}`);
+    const isAtIt = await checks();
+    sure(isAtIt);
+    await stop("in the check of a change");
+    c.put(wrong, right);
+    const _r = await c.bench.save();
+    await yes();
+    const _g = await c.until("the app", runs, BUILD);
+    const _m = await c.left(many);
+    const started = (await c.running()).map((l) => l.split(" ")[0]);
+    const isStill = await checks();
+    sure(isStill);
+    // (Last of all: by this file the script knows that it came to the break.)
+    writeFileSync(`${out}/started`, `${started.join("\n")}\n`);
+    await broken();
+  }
   c.stage.dispose();
   c.bench.end();
 }
