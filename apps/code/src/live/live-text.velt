@@ -2,11 +2,13 @@
 // and tells at each change what is to be over the app's values: at once when it is within one value, else after the text rested.
 
 import { Signal, signal } from "velvet";
-import { CodeDocument } from "velvet-code";
+import { CodeDocument, FileProblem } from "velvet-code";
 import { Change } from "velvet-code/text/change";
 import { Later, Over } from "velvet-tune/live/differences";
+import { Refusal } from "velvet-tune/fits";
 import { Edited, Following } from "velvet-tune/live/following";
 import { fileIn, Prints } from "velvet-tune/prints";
+import { TEXT } from "velvet-tune/scan";
 import { Looker } from "../looker";
 import { Compared, comparedThere } from "./compared";
 
@@ -21,6 +23,8 @@ export type LiveOptions = {
   readonly start: (work: () => Promise<void>) => void;
   /** All that is to be over this file's values from now on. */
   readonly tell: (overs: readonly Over[]) => void;
+  /** Values that the app can't take, marked where they stand in the text of that version, in place of those marked before. */
+  readonly mark?: (version: i64, all: readonly FileProblem[]) => void;
 };
 
 export class LiveText {
@@ -30,7 +34,11 @@ export class LiveText {
   readonly #rested: (work: () => void) => () => void;
   readonly #file: string;
   readonly #tell: (overs: readonly Over[]) => void;
+  readonly #mark: (version: i64, all: readonly FileProblem[]) => void;
   readonly #following: Following = new Following();
+  /** What the app can't take of this file's, by its own places; and whether something is marked. */
+  #refused: readonly Refusal[] = [];
+  #isMarked: bool = false;
   /** Those of the text that the app was built from; null: it wasn't read yet, and nothing is told. */
   #prints: Prints | null = null;
   readonly #looker: Looker<Compared | null>;
@@ -42,6 +50,7 @@ export class LiveText {
   constructor(document: CodeDocument, options: LiveOptions) {
     this.#document = document;
     const { built } = options;
+    this.#mark = options.mark ?? ((_v, _a) => {});
     [this.#rested, this.#file, this.#tell] = [options.rested, options.file, options.tell];
     this.#looker = new Looker<Compared | null>(
       document,
@@ -56,11 +65,67 @@ export class LiveText {
     this.#isOver = true;
     this.#stop();
     this.#calm();
+    this.#refused = [];
+    this.#marks();
   }
 
   /** The values that are seen after the next build only, by the tags of this file. */
   get later(): Later[] {
-    return this.#following.later;
+    return [
+      ...this.#following.later,
+      ...this.#refused.map(({ name, place }): Later => ({ place, name })),
+    ];
+  }
+
+  /** All that the app can't take, of any file: it shows what fitted there last. */
+  refused(all: readonly Refusal[]): void {
+    const own: Refusal[] = [];
+    for (const { place } of this.#following.overs) {
+      const there = this.#inApp(place);
+      for (const r of all) {
+        if (r.place === there && !own.some((o) => o.place === place && o.name === r.name)) {
+          own.push({ ...r, place });
+        }
+      }
+    }
+    if (own.length > 0 || this.#refused.length > 0) {
+      this.#refused = own;
+      this.#marks();
+      this.turn.value = this.turn.peek() + 1;
+    }
+  }
+
+  #marks(): void {
+    if (this.#refused.length === 0 && !this.#isMarked) {
+      return;
+    }
+    const all: FileProblem[] = [];
+    for (const { name, place, why } of this.#refused) {
+      const at = this.#following.at(place, name);
+      if (at === null) {
+        continue;
+      }
+      const start = this.#document.positionAt(at.from);
+      // (A constant that several tags show is one place in the text.)
+      if (!all.some((p) => p.start.line === start.line && p.start.column === start.column)) {
+        const what = name === TEXT ? "the text here" : name.replace("style.", "");
+        all.push({
+          start,
+          end: this.#document.positionAt(at.to),
+          kind: "warning",
+          message: `The running app still shows the last value that fitted: ${what} ${why}`,
+          source: "Live",
+        });
+      }
+    }
+    this.#isMarked = all.length > 0;
+    const mark = this.#mark;
+    mark(this.#document.version, all);
+  }
+
+  /** As the app calls `place`. */
+  #inApp(place: string): string {
+    return `${fileIn(this.#file, place, this.#prints)}#${place}`;
   }
 
   /** It was read as it is now, or everything since is known. */
@@ -103,12 +168,13 @@ export class LiveText {
   }
 
   #told(): void {
-    const [file, prints] = [this.#file, this.#prints];
-    this.#tell(
-      this.#following.overs.map(
-        (o): Over => ({ ...o, place: `${fileIn(file, o.place, prints)}#${o.place}` }),
-      ),
+    this.#tell(this.#following.overs.map((o): Over => ({ ...o, place: this.#inApp(o.place) })));
+    // (Until the app has answered it is as it was, but for what isn't there any more.)
+    const { overs } = this.#following;
+    this.#refused = this.#refused.filter(
+      (r) => overs.some((o) => o.place === r.place && o.name === r.name),
     );
+    this.#marks();
     this.turn.value = this.turn.peek() + 1;
   }
 }
