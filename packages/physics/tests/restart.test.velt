@@ -1,0 +1,103 @@
+// physics (internal): a replay must agree from the first resumed step.
+import { describe, expect, it } from "velt/test";
+import { Shape, vec3, World } from "../src/lib";
+import { checkpoint, Columns, restore, saveFields } from "./checkpoint";
+import { compare, CUT, difference, inputs, LAST, start, Trial, withoutImpulse } from "./restart";
+
+describe("restart between steps", () => {
+  it("visits every persistent column, including empty tables", () => {
+    const columns = new Columns();
+    columns.counts = new Map<string, i64>();
+    saveFields(start(), columns);
+    const counts = columns.counts!;
+    expect(counts.size).toBe(8);
+    expect(counts.get("world")).toBe(9);
+    expect(counts.get("store")).toBe(62);
+    expect(counts.get("standing")).toBe(7);
+    expect(counts.get("moving")).toBe(7);
+    expect(counts.get("contacts")).toBe(26);
+    expect(counts.get("pairs")).toBe(4);
+    expect(counts.get("joints")).toBe(36);
+    expect(counts.get("solver")).toBe(1);
+  });
+
+  it("refuses a held body before writing the first byte", () => {
+    const w = start();
+    const body = w.add({ shape: Shape.box() });
+    w.hold(body);
+    const columns = new Columns();
+    expect(() => saveFields(w, columns)).toThrow("cannot save held bodies");
+    expect(columns.data.length).toBe(0);
+  });
+
+  it("refuses a non-box collider before writing the first byte", () => {
+    const w = start();
+    const body = w.add({ shape: Shape.box() });
+    w.addCollider(body, { shape: Shape.sphere() });
+    const columns = new Columns();
+    expect(() => saveFields(w, columns)).toThrow("only supports box shapes");
+    expect(columns.data.length).toBe(0);
+  });
+
+  it("replays 301 through 600 with the same fields, recycled slots and ordered events", () => {
+    const input = inputs();
+    expect(input.length).toBe(1200);
+    const control = start();
+    const game = new Trial(control);
+    for (let step: i64 = 1; step <= CUT; step++) {
+      game.advance(control, input, step);
+    }
+    expect(control.events.length).toBeGreaterThan(1);
+    const saved = checkpoint(control);
+    const resumed = restore(saved);
+    compare(resumed, saved, CUT);
+    let events: i64 = 0;
+    for (let step = CUT + 1; step <= LAST; step++) {
+      game.advance(control, input, step);
+      game.advance(resumed, input, step);
+      compare(resumed, checkpoint(control), step);
+      events += control.events.length as i64;
+    }
+    expect(events).toBeGreaterThan(2);
+    // Neither run can borrow the saved arrays or change a later restore.
+    compare(restore(saved), saved, CUT);
+  });
+
+  it("detects one missing joint impulse on the first repeated step", () => {
+    const input = inputs();
+    const control = start();
+    const game = new Trial(control);
+    for (let step: i64 = 1; step <= CUT; step++) {
+      game.advance(control, input, step);
+    }
+    const missing = withoutImpulse(control);
+    expect(difference(missing, checkpoint(control), CUT)).toContain("joints.hold");
+    game.advance(control, input, CUT + 1);
+    game.advance(missing, input, CUT + 1);
+    expect(difference(missing, checkpoint(control), CUT + 1)).toContain("step 301 ");
+  });
+
+  it("preserves pending ends when a collider is removed between steps", () => {
+    const world = start();
+    const floor = world.add({ type: "fixed", shape: Shape.box() });
+    world.add({ shape: Shape.box(), position: vec3(0.0, 0.9, 0.0) });
+    world.step(1.0 / 60.0);
+    expect(world.events.length).toBe(1);
+    world.remove(floor);
+    const resumed = restore(checkpoint(world));
+    world.step(1.0 / 60.0);
+    resumed.step(1.0 / 60.0);
+    expect(resumed.events.length).toBe(1);
+    expect(resumed.events[0].begin).toBe(false);
+    compare(resumed, checkpoint(world), 2);
+  });
+
+  it("reports the differing field and both bit patterns even for signed zero", () => {
+    const w = new World({ gravity: vec3(0.0, 0.0, 0.0) });
+    const first = checkpoint(w);
+    w.gravity = vec3(-0.0, 0.0, 0.0);
+    expect(difference(w, first, 9)).toBe(
+      "step 9 world.gravity word 0: 0000000000000000 != 8000000000000000",
+    );
+  });
+});

@@ -1,0 +1,192 @@
+// figure: the knees during a change of support, four pictures per fixed step.
+import { describe, expect, it } from "velt/test";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { Shape } from "velvet-physics";
+import { Animator, Feet, findBones, FootSurface, World } from "velvet-scene3d";
+import { DT, KIND, Room } from "./help";
+
+/** Largest departure from continuing evenly through the next picture. */
+class Knee {
+  #before: Vec3 = ZERO;
+  #last: Vec3 = ZERO;
+  #seen: i64 = 0;
+  worst: f64 = 0.0;
+
+  see(point: Vec3): void {
+    if (this.#seen >= 2) {
+      this.worst = Math.max(this.worst, (point - this.#last * 2.0 + this.#before).length());
+    }
+    this.#before = this.#last;
+    this.#last = point;
+    this.#seen++;
+  }
+}
+
+function watch(room: Room, steps: i64, left: Knee, right: Knee): void {
+  for (let i: i64 = 0; i < steps; i++) {
+    room.step();
+    for (let p = 1; p <= 4; p++) {
+      room.people.draw(p / 4.0, DT);
+      left.see(room.bone("shin.L"));
+      right.see(room.bone("shin.R"));
+    }
+  }
+}
+
+describe("the knees under a walking pose", () => {
+  it("keeps a millimetre of clearance from bending a straight knee", () => {
+    const world = new World();
+    const instance = KIND.model.addTo(world);
+    const animator = new Animator(world, instance);
+    const bones = findBones(KIND.model);
+    const feet = animator.add(new Feet(bones));
+    feet.begin((_): FootSurface => ({ height: 0.001, normal: UP }));
+    animator.advance(DT);
+    animator.show(1.0);
+    world.update();
+    for (const leg of bones.legs) {
+      const knee = world.worldPosition(instance.objects[leg.lower]);
+      expect(knee.distanceTo(bones.places[leg.lower])).toBeLessThan(1e-7);
+    }
+  });
+
+  it("holds the same print through small height noise at five millimetres", () => {
+    const world = new World();
+    const instance = KIND.model.addTo(world);
+    const animator = new Animator(world, instance);
+    const bones = findBones(KIND.model);
+    const feet = animator.add(new Feet(bones));
+    let height = 0.005;
+    feet.begin((_): FootSurface => ({ height, normal: UP }));
+    let last = ZERO;
+    for (let i = 0; i < 60; i++) {
+      height = i % 2 === 0 ? 0.00499 : 0.00501;
+      animator.advance(DT);
+      animator.show(1.0);
+      world.update();
+      const knee = world.worldPosition(instance.objects[bones.legs[0].lower]);
+      if (i > 0) {
+        expect(knee.distanceTo(last)).toBeLessThan(0.001);
+      }
+      expect(feet.planted(0)).toBe(true);
+      last = knee;
+    }
+  });
+
+  it("keeps both knees smooth through landing and lift on the flat", () => {
+    const room = new Room({ facing: 1.0 });
+    const [left, right] = [new Knee(), new Knee()];
+    room.one.walk(vec3(1.2, 0.0, 0.0));
+    watch(room, 120, left, right);
+    room.one.walk(ZERO);
+    watch(room, 40, left, right);
+    expect(Math.max(left.worst, right.worst)).toBeLessThan(0.02);
+  });
+
+  it("takes weight on an 18 cm tread without snapping a straight knee", () => {
+    const world = new World();
+    const instance = KIND.model.addTo(world);
+    const animator = new Animator(world, instance);
+    const bones = findBones(KIND.model);
+    const feet = animator.add(new Feet(bones));
+    const leg = bones.legs[0];
+    let tread = 0.0;
+    feet.begin((at): FootSurface => ({ height: at.x < 0.0 ? tread : 0.0, normal: UP }));
+    const knee = new Knee();
+    for (const height of [0.0, 0.18, 0.0]) {
+      tread = height;
+      for (let i = 0; i < 20; i++) {
+        animator.advance(DT);
+        for (let p = 1; p <= 4; p++) {
+          animator.show(p / 4.0);
+          world.update();
+          knee.see(world.worldPosition(instance.objects[leg.lower]));
+        }
+      }
+      const foot = world.worldPosition(instance.objects[leg.end]);
+      expect(foot.y).toBeCloseTo(0.09 + height, 5);
+    }
+    expect(knee.worst).toBeLessThan(0.02);
+  });
+
+  it("starts the crouch from the hips in the last walking picture", () => {
+    const room = new Room();
+    for (let i = 0; i < 60; i++) {
+      room.step();
+    }
+    room.one.draw(1.0);
+    const before = room.bone("hips");
+    room.one.bump(vec3(0.0, 0.0, -1.0), 1.0);
+    room.step();
+    room.one.draw(0.0);
+    expect(room.bone("hips").distanceTo(before)).toBeLessThan(1e-6);
+  });
+
+  it("hands both knees to Stumble on a slope without a jump", () => {
+    const room = new Room({ position: vec3(0.0, 1.2, 0.0) });
+    room.bodies.add({
+      type: "fixed",
+      shape: Shape.box(8.0, 2.0, 40.0),
+      rotation: Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -Math.PI / 18.0),
+    });
+    for (let i = 0; i < 58; i++) {
+      room.step();
+    }
+    const [left, right] = [new Knee(), new Knee()];
+    watch(room, 2, left, right);
+    room.one.bump(vec3(0.0, 0.0, -1.0), 1.0);
+    expect(room.one.state).toBe("staggering");
+    watch(room, 12, left, right);
+    expect(Math.max(left.worst, right.worst)).toBeLessThan(0.03);
+  });
+
+  it("finishes the handover on a stair without straightening the knee in one picture", () => {
+    const rise = 0.18;
+    const run = 0.29;
+    const z = -6.5 * run + 0.15;
+    const room = new Room({ position: vec3(0.0, 12.0 * rise + 0.05, z) });
+    for (let i = 0; i < 12; i++) {
+      const height = (12 - i) * rise;
+      const depth = i === 0 ? 3.0 : run;
+      room.bodies.add({
+        type: "fixed",
+        shape: Shape.box(6.0, height, depth),
+        position: vec3(0.0, height * 0.5, (0.5 - i) * depth),
+      });
+    }
+    for (let i = 0; i < 58; i++) {
+      room.step();
+    }
+    const [left, right] = [new Knee(), new Knee()];
+    watch(room, 2, left, right);
+    room.one.bump(vec3(0.0, 0.0, 1.0), 1.5);
+    expect(room.one.state).toBe("staggering");
+    watch(room, 12, left, right);
+    expect(Math.max(left.worst, right.worst)).toBeLessThan(0.03);
+  });
+
+  it("keeps a print in the platform's frame through a rising turn", () => {
+    const room = new Room({ position: vec3(1.0, 3.0, 0.0) });
+    const base = vec3(0.0, 2.5, 0.0);
+    const floor = room.bodies.add({
+      type: "kinematic",
+      position: base,
+      shape: Shape.box(30.0, 1.0, 30.0),
+    });
+    for (let i = 0; i < 60; i++) {
+      room.step();
+    }
+    room.one.draw(1.0);
+    const foot = room.bone("foot.L") - base;
+    for (let i = 1; i <= 60; i++) {
+      const turn = Quat.fromAxisAngle(UP, i * DT * 0.4);
+      const at = base + vec3(0.1, 1.0, 0.0) * (i * DT);
+      room.bodies.moveTo(floor, at, turn);
+      room.step();
+      room.one.draw(1.0);
+      expect(room.one.feet!.planted(0)).toBe(true);
+      const here = turn.inverse().rotate(room.bone("foot.L") - at);
+      expect(here.distanceTo(foot)).toBeLessThan(0.001);
+    }
+  });
+});

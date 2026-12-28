@@ -1,0 +1,136 @@
+// physics (internal): one byte of support position and one byte of actions per step.
+import { Body, Shape, vec3, World } from "../src/lib";
+import { checkpoint, Columns, hex, restore, saveFields, word } from "./checkpoint";
+
+export const LAST: i64 = 600;
+export const CUT: i64 = 300;
+const ADD: u8 = 1;
+const REPLACE: u8 = 2;
+const PUSH: u8 = 4;
+const DT: f64 = 1.0 / 60.0;
+
+export function inputs(): u8[] {
+  const tape: u8[] = [];
+  for (let step: i64 = 1; step <= LAST; step++) {
+    // Triangle wave, with no platform maths in the recorded input.
+    const phase = step % 128;
+    tape.push((phase < 64 ? phase : 128 - phase) as u8);
+    tape.push(step === CUT ? ADD : step === CUT + 1 ? REPLACE : step === 450 ? PUSH : 0);
+  }
+  return tape;
+}
+
+/** Game state kept apart from physics. The control and the restart use the same handles. */
+export class Trial {
+  readonly #support: Body;
+  readonly #top: Body;
+  readonly #spare: Body;
+  readonly #other: Body;
+  #trigger: Body | null = null;
+
+  constructor(w: World) {
+    w.add({ type: "fixed", shape: Shape.box(40.0, 1.0, 40.0), position: vec3(0.0, -0.5, 0.0) });
+    w.add({ shape: Shape.box(), position: vec3(2.0, 0.5, 0.0) });
+    this.#top = w.add({ shape: Shape.box(), position: vec3(2.0, 1.5, 0.0) });
+    const support = w.add({
+      type: "kinematic",
+      shape: Shape.box(1.0, 0.2, 1.0),
+      position: vec3(-4.0, 4.0, 0.0),
+    });
+    this.#support = support;
+    // The off-centre load gives the solver a real impulse to reuse.
+    const load = w.add({ shape: Shape.box(), position: vec3(-3.7, 2.5, 0.0), canSleep: false });
+    w.addJoint({ kind: "fixed", a: support, b: load, anchor: vec3(-4.0, 3.5, 0.0) });
+    this.#spare = w.add({ type: "fixed", shape: Shape.box(), position: vec3(8.0, 1.0, 0.0) });
+    this.#other = w.add({ type: "fixed", shape: Shape.box(), position: vec3(10.0, 1.0, 0.0) });
+  }
+
+  advance(w: World, tape: readonly u8[], step: i64): void {
+    const i = 2 * (step - 1);
+    const x = -4.0 + (tape[i] as f64) / 128.0;
+    w.moveTo(this.#support, vec3(x, 4.0, 0.0));
+    const action = tape[i + 1];
+    if (action === ADD) {
+      // The checkpoint contains several ordered begin events and two free slots.
+      this.#trigger = w.add({
+        shape: Shape.box(2.0, 6.0, 2.0),
+        position: vec3(-4.0, 2.0, 0.0),
+        trigger: true,
+        gravityScale: 0.0,
+        tag: 71,
+      });
+      w.remove(this.#other);
+      w.remove(this.#spare);
+    } else if (action === REPLACE) {
+      this.#replace(w);
+    } else if (action === PUSH) {
+      w.applyImpulse(this.#top, vec3(-850.0, 2400.0, 75.0));
+    }
+    w.step(DT);
+  }
+
+  #replace(w: World): void {
+    if (w.isAwake(this.#top)) {
+      throw new Error("the stack must be asleep before the wake input");
+    }
+    w.wake(this.#top);
+    if (!w.isAwake(this.#top)) {
+      throw new Error("the stack did not wake");
+    }
+    const first = w.add({ type: "fixed", shape: Shape.box(), position: vec3(9.0, 0.5, 0.0) });
+    if (first.index !== this.#spare.index || w.has(this.#spare)) {
+      throw new Error("the free list or generation changed");
+    }
+    const trigger = this.#trigger;
+    if (trigger === null || w.tag(trigger) !== 71 || !w.remove(trigger)) {
+      throw new Error("the trigger disappeared");
+    }
+    const box = w.add({ shape: Shape.box(), position: vec3(2.1, 4.0, 0.0) });
+    if (box.index !== trigger.index || w.has(trigger)) {
+      throw new Error("body slot was not recycled with a fresh stamp");
+    }
+  }
+}
+
+export function start(): World {
+  return new World({ threads: 1, substeps: 2 });
+}
+
+/** Compare in byte order, describing the complete first different word. */
+export function difference(w: World, expected: readonly u8[], step: i64): string {
+  const actual = checkpoint(w);
+  const end = Math.min(actual.length, expected.length) as i64;
+  for (let i: i64 = 0; i < end; i++) {
+    if (actual[i] !== expected[i]) {
+      const at = i - i % 8;
+      const locate = new Columns(null, at);
+      saveFields(w, locate);
+      const field = `${locate.field} word ${(at - locate.offset) / 8}`;
+      return `step ${step} ${field}: ${hex(expected, at)} != ${hex(actual, at)}`;
+    }
+  }
+  return actual.length === expected.length
+    ? ""
+    : `step ${step} bytes: ${expected.length} != ${actual.length}`;
+}
+
+export function compare(w: World, expected: readonly u8[], step: i64): void {
+  const why = difference(w, expected, step);
+  if (why !== "") {
+    throw new Error(why);
+  }
+}
+
+/** Deliberately lose the vertical impulse of the only joint. */
+export function withoutImpulse(w: World): World {
+  const saved = new Columns();
+  saveFields(w, saved);
+  const at = saved.impulse + 8;
+  if (saved.impulse < 0 || f64.fromBits(word(saved.data, at) as u64) === 0.0) {
+    throw new Error("no load on the joint at the checkpoint");
+  }
+  for (let i: i64 = 0; i < 8; i++) {
+    saved.data[at + i] = 0;
+  }
+  return restore(saved.data);
+}
