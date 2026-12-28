@@ -4,7 +4,7 @@ import { frameStats, Part, StatsOverlay } from "velvet-devtools";
 import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
 import { Loop } from "velvet-game";
 import { App, Event, Key, Mods, Window } from "velvet-platform";
-import { Pace, Renderer, vec3 } from "velvet-scene3d";
+import { vec3 } from "velvet-scene3d";
 import { Mixer } from "velvet-sound";
 import { Curtain } from "./curtain";
 import { Ears } from "./ears";
@@ -12,11 +12,10 @@ import { Journal } from "./journal";
 import { Land } from "./land";
 import { Pool } from "./pool";
 import { Rest } from "./rest";
+import { Looks, QUICK } from "./looks";
 import { Scene } from "./scene";
+import { Sight } from "./sight";
 import { Walk } from "./walk";
-
-/** How large the first pictures are, as `Renderer.scale`. */
-const START: f64 = 0.73;
 
 export type ShowOptions = {
   width?: f64;
@@ -28,12 +27,14 @@ export type ShowOptions = {
   bare?: bool;
   /** The file in which it is kept where one is; without it each start begins in the wood. */
   journal?: string | null;
+  /** What it looks like at first (`QUICK`); L shows the other one. */
+  looks?: Looks;
   /** With no sound: for tests. */
   silent?: bool;
   /** What of the valley is there now. */
   told?: (what: string) => void;
   /** After each picture. */
-  shown?: (win: Window, walk: Walk) => void;
+  shown?: (win: Window, walk: Walk, scene: Scene) => void;
 };
 
 /** Opens a window with the valley in it, until it is closed. */
@@ -73,7 +74,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const rest = new Rest();
   const land = await Land.made(rest);
   await done(0.08, "the land");
-  const scene = await Scene.made(land, options.bare ?? false, rest);
+  const scene = await Scene.made(land, options.bare ?? false, rest, options.looks ?? QUICK);
   await done(0.2, "what grows on it");
   const walk = await Walk.made(scene.land, scene.stones, scene.wood, rest);
   const pool = new Pool(scene, walk);
@@ -85,8 +86,6 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const ears = new Ears(mixer, scene.under, (x, z) => land.at(x, z));
   pool.onSplash = (at, hard) => ears.splash(at, hard);
   await done(0.3, "what one hears");
-  // (Small at first: one that is too large for the card would stand still until its size is found.)
-  const renderer = new Renderer({ scale: surface === null ? 1.0 : START });
   const camera = scene.camera;
   camera.position = walk.seen.position;
   camera.rotation = walk.seen.rotation;
@@ -94,17 +93,19 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   told("the rocks");
   await scene.ready(camera.position);
   await done(0.75, "the wood");
-  await renderer.prepare(scene.world, camera);
+  const stats = new StatsOverlay({
+    world: () => sight.renderer.stats,
+    redraw: () => win.requestFrame(),
+    note: () => `looks: ${scene.looks.name} (L: the other)`,
+  });
+  const card = (): f64 | null => stats.shown ? frameStats().gpu?.ms ?? null : null;
+  const sight: Sight = new Sight(scene, surface !== null, card);
+  await sight.prepare();
   await done(1.0, "the shaders");
   curtain.dispose();
   clearInterval(beat);
-  const stats = new StatsOverlay({ world: () => renderer.stats, redraw: () => win.requestFrame() });
-  const pace = new Pace({
-    start: START,
-    card: () => stats.shown ? frameStats().gpu?.ms ?? null : null,
-  });
   let interval = 1.0 / 60.0;
-  const shown = options.shown ?? ((_, _w) => {});
+  const shown = options.shown ?? ((_, _w, _s) => {});
   let own: Texture | null = null;
   // (That the window has the keyboard is heard some pictures after it is so.)
   let greeting = 1.0;
@@ -140,13 +141,11 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         scene.lantern.draw(pose, seconds);
         pool.draw(t);
         scene.draw(pose.position, seconds, t);
-        renderer.render(scene.world, camera, target);
+        sight.render(target);
         stats.draw(target, win.scale);
         surface?.present();
         stats.end(true);
-        if (surface !== null) {
-          renderer.scale = pace.picture(seconds, interval, (width * height) as i64);
-        }
+        sight.shown(seconds, interval, (width * height) as i64);
         // Who waited in front of it looks around at once; who does something else meanwhile keeps their mouse, and clicks.
         if (greeting > 0.0) {
           greeting -= seconds;
@@ -155,7 +154,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
             win.lockPointer(true);
           }
         }
-        shown(win, walk);
+        shown(win, walk, scene);
         return true;
       } catch (e) {
         if (!(e instanceof DeviceLostError)) {
@@ -179,6 +178,12 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
       win.setFullScreen(!win.fullScreen);
       return;
     }
+    if (e.kind === "key" && e.key === Key.L) {
+      if (e.pressed && !e.repeat) {
+        const _ = sight.turn();
+      }
+      return;
+    }
     // (The click that catches the mouse throws no stone.)
     const catches = e.kind === "mouseButton" && e.pressed && !win.pointerLocked;
     if (!catches) {
@@ -199,9 +204,8 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     pool.dispose();
     ears.dispose();
     mixer.stop();
-    pace.stop();
     stats.dispose();
-    renderer.dispose();
+    sight.dispose();
     scene.dispose();
     own?.dispose();
     surface?.dispose();
