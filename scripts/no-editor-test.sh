@@ -59,7 +59,8 @@ broken "told \"and in its own package by\"" "true"
 broken '[ $code -le 1 ] ||' 'true ||'
 broken 'elif [ $code != 1 ]; then bad=1; fi' 'fi'
 broken '[ -s "$file" ]' '[ -f "$file" ]'
-broken '[ -f "$file" ] || file=$1.exe' ''
+# (Git Bash on Windows finds window.exe as window by itself.)
+[ -e window ] || broken '[ -f "$file" ] || file=$1.exe' ''
 broken 'has "$1" || {' 'has "$1" || true || {'
 broken 'echo "$program lets an editor in"; bad=1;' 'echo "$program lets an editor in";'
 exit $bad
