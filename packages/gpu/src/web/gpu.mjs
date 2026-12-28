@@ -21,6 +21,7 @@ const BLENDS = [undefined, { color: OVER, alpha: OVER }, { color: mix("one", "on
 /** What the program may have copied through the lent piece at once. */
 const MOST = 256 << 20;
 const PAGE = 65536;
+let testNoAdapter = false;
 
 /**
  * The card, with all that it allows; throws where the browser has none. A browser that has just begun says "none" until the
@@ -28,11 +29,12 @@ const PAGE = 65536;
  */
 export async function openDevice(patience = 10000, least = false) {
   if (!navigator.gpu) throw new Error("this browser has no WebGPU, or the page isn't secure (https, or localhost)");
+  if (testNoAdapter) throw new Error("this browser gives no graphics card");
   const until = performance.now() + patience;
-  let adapter = await navigator.gpu.requestAdapter();
+  let adapter = testNoAdapter ? null : await navigator.gpu.requestAdapter();
   while (!adapter && performance.now() < until) {
     await new Promise((go) => setTimeout(go, 100));
-    adapter = await navigator.gpu.requestAdapter();
+    adapter = testNoAdapter ? null : await navigator.gpu.requestAdapter();
   }
   if (!adapter) throw new Error("this browser gives no graphics card");
   const requiredLimits = {};
@@ -72,7 +74,7 @@ export function lending(memory) {
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
  * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(initialDevice, memory, { copied = false, timed = false } = {}) {
+export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null } = {}) {
   let device = initialDevice;
   const things = new Map();
   let next = 0;
@@ -118,11 +120,17 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
   };
   const retire = () => {
     for (const thing of things.values()) {
+      if (thing.canvas !== undefined || thing.hostCanvas) {
+        thing.own?.destroy();
+        thing.own = null;
+        thing.frame = 0;
+        continue;
+      }
       thing.buffer?.destroy();
       thing.texture?.destroy();
       thing.staging?.destroy();
+      thing.lost = true;
     }
-    things.clear();
     held.buffers = 0;
     held.textures = 0;
     encoder = null;
@@ -470,6 +478,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
     },
     async job_made(id) {
       const j = get(id);
+      if (j.lost || lost) return 3;
       try {
         j.made = await (j.compute ? device.createComputePipelineAsync(j.desc) : device.createRenderPipelineAsync(j.desc));
         return 0;
@@ -480,8 +489,9 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
     },
     gpu_job_error: (id) => text(get(id).error),
     gpu_job_take(id) {
-      const { made } = get(id);
+      const { made, lost: gone } = get(id);
       drop(id);
+      if (gone || lost) return 0;
       return made === null ? 0 : keep(pipeline(made));
     },
     gpu_pipeline_free: (p) => void drop(p),
@@ -502,7 +512,10 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
     gpu_bindings_free: (b) => void drop(b),
 
     // `handle`: the page's canvas handle, supplied by the platform adapter.
-    gpu_surface_new: (handle) => keep({ canvas: get(handle), context: null, frame: 0, width: 0, height: 0 }),
+    gpu_surface_new: (handle) => {
+      const host = get(handle);
+      return keep({ canvas: host.canvas ?? host, context: null, frame: 0, width: 0, height: 0, hidden: false });
+    },
     gpu_surface_configure(id, width, height, format, _vsync, _latency, clear) {
       const s = get(id);
       s.context ??= s.canvas.getContext(copied ? "2d" : "webgpu");
@@ -597,7 +610,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
       });
       return keep(idle);
     },
-    gpu_idle_done: (i) => (lost ? -1 : get(i).done),
+    gpu_idle_done: (i) => { const idle = get(i); return lost || idle.lost ? -1 : idle.done; },
     gpu_idle_free: (i) => void drop(i),
     gpu_submits: () => submits,
     gpu_unsent: () => 0,
@@ -625,7 +638,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
         { buffer: to, bytesPerRow: padded, rowsPerImage: t.height }, { width: t.width, height: t.height });
       return start(to, row * t.height, row, padded, t.height);
     },
-    gpu_read_done: (r) => (lost ? -1 : get(r).done),
+    gpu_read_done: (r) => { const read = get(r); return lost || read.lost ? -1 : read.done; },
     gpu_read_wait: no("a read that keeps the thread", "use the one that ends in Async (readAsync, readU32Async)"),
     read_take(id, size, halves) {
       const r = get(id);
@@ -655,6 +668,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
   };
   imports.gpu_test_layer = no("gpu_test_layer");
   imports.gpu_test_least = (on) => { least = on !== 0; };
+  imports.gpu_test_no_adapter = (on) => { testNoAdapter = on !== 0; };
+  imports.gpu_test_surface = () => canvas === null ? 0 : keep({ canvas, hostCanvas: true });
   for (const name of ["gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) imports[name] = no(name);
   return {
     imports,

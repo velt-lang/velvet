@@ -24,7 +24,7 @@ import("./velt_web.mjs").then(async ({ loadVelt }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
   let rt;
-  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true });
+  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
     if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);
     return response;

@@ -1,12 +1,12 @@
 # GPU contract, browser piece 3b
 
-This piece keeps `gpu.h` unchanged while the browser catches up to its asynchronous
-device and surface rules. The one proposed header sentence is:
+This piece keeps the GPU contract common to every system while the browser catches up
+to its asynchronous device and surface rules. `vgpu_reopen` says:
 
-> `vgpu_reopen` returns 0 while a replacement device is being requested and while
-> the old device is still lost; after the replacement is ready it returns 0, clears
-> `vgpu_lost` and increments `vgpu_generation`, and it returns 1 with `vgpu_error`
-> only when no replacement device becomes available within the normal patience.
+> A new device when the last one is lost, else nothing. 0: it is there
+> (`vgpu_generation` went up), or it is still coming, as in a browser: then
+> `vgpu_lost` stays 1, and it is asked for again at the next frame. 1: there is
+> none, `vgpu_error` says why.
 
 The browser starts the replacement from `GPUDevice.lost`; a Velt call to
 `reopenGpu()` remains immediate. Until the next replacement is ready, drawing
