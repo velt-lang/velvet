@@ -40,7 +40,7 @@ export async function openDevice(patience = 10000) {
     "maxStorageBufferBindingSize", "maxTextureDimension2D", "maxTextureArrayLayers", "maxColorAttachmentBytesPerSample"]) {
     if (adapter.limits[name] !== undefined) requiredLimits[name] = adapter.limits[name];
   }
-  const wanted = ["float32-filterable", "depth32float-stencil8"].filter((f) => adapter.features.has(f));
+  const wanted = ["float32-filterable", "depth32float-stencil8", "timestamp-query"].filter((f) => adapter.features.has(f));
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures: wanted });
   device.velvetName = adapter.info?.description || adapter.info?.vendor || "a browser's card";
   return device;
@@ -66,9 +66,9 @@ export function lending(memory) {
 /**
  * What the program is given of `device`. `memory`: the module's, asked anew each time, as a view of it dies when it grows.
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
- * ones without a graphics card).
+ * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(device, memory, { copied = false } = {}) {
+export function gpuHost(device, memory, { copied = false, timed = false } = {}) {
   const things = new Map();
   let next = 0;
   const keep = (thing) => (things.set(++next, thing), next);
@@ -117,6 +117,27 @@ export function gpuHost(device, memory, { copied = false } = {}) {
     }
     return encoder;
   };
+  // What passes take: of one submit at a time, the first passes there is room for.
+  const clock = { pictures: 0, times: {}, names: [], busy: false, took: 0 };
+  const [MOST_TIMED, STAMP] = [128, 8];
+  const timer = timed && device.features.has("timestamp-query") ? {
+    set: device.createQuerySet({ type: "timestamp", count: MOST_TIMED * 2 }),
+    into: device.createBuffer({ size: MOST_TIMED * 2 * STAMP, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+    read: device.createBuffer({ size: MOST_TIMED * 2 * STAMP, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+  } : null;
+  const stamps = (name) => {
+    if (timer === null || clock.busy || clock.names.length === MOST_TIMED) return undefined;
+    const at = clock.names.push(name) * 2 - 2;
+    return { querySet: timer.set, beginningOfPassWriteIndex: at, endOfPassWriteIndex: at + 1 };
+  };
+  const readTimes = (names) => timer.read.mapAsync(GPUMapMode.READ, 0, names.length * 2 * STAMP).then(() => {
+    const at = new BigUint64Array(timer.read.getMappedRange(0, names.length * 2 * STAMP));
+    names.forEach((name, i) => (clock.times[name] = (clock.times[name] ?? 0) + Math.max(Number(at[i * 2 + 1] - at[i * 2]) / 1e6, 0)));
+    clock.took = Number(at.reduce((a, b) => (a > b ? a : b)) - at.reduce((a, b) => (a < b ? a : b))) / 1e6;
+    clock.pictures += 1;
+    timer.read.unmap();
+    clock.busy = false;
+  }, () => {});
   const submit = () => {
     if (pass || compute) {
       error = "a pass is open: end it first";
@@ -124,9 +145,23 @@ export function gpuHost(device, memory, { copied = false } = {}) {
     }
     if (lost) return 1;
     if (encoder !== null) {
+      const names = clock.names;
+      if (names.length > 0) {
+        encoder.resolveQuerySet(timer.set, 0, names.length * 2, timer.into, 0);
+        encoder.copyBufferToBuffer(timer.into, 0, timer.read, 0, names.length * 2 * STAMP);
+      }
       const done = encoder.finish();
       encoder = null;
       device.queue.submit([done]);
+      if (names.length > 0) {
+        [clock.busy, clock.names] = [true, []];
+        readTimes(names);
+      } else if (timed && timer === null && !clock.busy) {
+        // (A browser that doesn't tell: until all is done, which is a little more.)
+        const since = performance.now();
+        clock.busy = true;
+        device.queue.onSubmittedWorkDone().then(() => ([clock.took, clock.busy] = [performance.now() - since, false]), () => {});
+      }
       submits += 1;
     }
     return 0;
@@ -189,7 +224,8 @@ export function gpuHost(device, memory, { copied = false } = {}) {
       view: get(color).target, resolveTarget: resolve ? get(resolve).target : undefined, loadOp: clear ? "clear" : "load",
       storeOp: resolve && !kept ? "discard" : "store", clearValue: { r, g, b, a },
     }));
-    pass = recording().beginRenderPass({ label: named(), colorAttachments, depthStencilAttachment });
+    const name = named();
+    pass = recording().beginRenderPass({ label: name, colorAttachments, depthStencilAttachment, timestampWrites: stamps(name) });
   };
 
   let painted = null;
@@ -410,7 +446,10 @@ export function gpuHost(device, memory, { copied = false } = {}) {
       pass?.end();
       pass = null;
     },
-    gpu_compute_begin: () => void (compute = recording().beginComputePass({ label: named() })),
+    gpu_compute_begin() {
+      const name = named();
+      compute = recording().beginComputePass({ label: name, timestampWrites: stamps(name) });
+    },
     gpu_compute_pipeline: (p) => compute?.setPipeline(get(p).made),
     gpu_compute_bind: (group, b) => compute?.setBindGroup(group, get(b)),
     gpu_compute_dispatch: (x, y, z) => compute?.dispatchWorkgroups(x, y, z),
@@ -484,6 +523,8 @@ export function gpuHost(device, memory, { copied = false } = {}) {
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     get errors() { return errors; },
+    /** With `timed`: submits that were timed, milliseconds of all of them for each name, and what the last one took. */
+    get timed() { return clock; },
     /** With `copied`: when the last picture is on the canvas. */
     get painted() { return painted; },
   };

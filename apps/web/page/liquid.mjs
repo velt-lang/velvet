@@ -1,6 +1,6 @@
 // web: the liquid's page: asks for the card, then runs the program on its canvas. `?grains=8000`: so many, whatever the machine
 // holds; `&thread`: worked out by the processor;
-// `&hue=1`; `&copied`: gpu.mjs, for a browser without a window.
+// `&first=20000`: begins with so many and then chooses; `&times`: what each part costs the card, a picture; `&hue=1`; `&copied`: gpu.mjs, for a browser without a window.
 import { loadVelt } from "./velt_web.mjs";
 import { gpuHost, openDevice } from "./gpu.mjs";
 
@@ -39,7 +39,7 @@ for (const input of document.querySelectorAll("input")) {
 async function run() {
   const [device, code] = await Promise.all([openDevice(), fetch("./liquid.wasm").then((r) => r.arrayBuffer())]);
   let rt = null;
-  const gpu = gpuHost(device, () => rt.memory, { copied: how.has("copied") });
+  const gpu = gpuHost(device, () => rt.memory, { copied: how.has("copied"), timed: true });
   const handle = gpu.shows(canvas);
   const page = {
     canvas: () => handle,
@@ -48,7 +48,10 @@ async function run() {
     density: () => Math.min(devicePixelRatio, 3),
     touched: listen(),
     hue: () => hue,
+    times: () => (how.has("times") ? 1 : 0),
+    took: () => gpu.timed.took,
     thread: () => (how.has("thread") ? 1 : 0),
+    first: () => Math.max(Number(how.get("first")) || 50000, 100),
     asked: () => Number(how.get("grains") ?? 0) || 0,
     told(grains, step, draw, scale) {
       const now = performance.now();
@@ -66,6 +69,16 @@ async function run() {
   };
   rt = await loadVelt(code, { imports: { "velvet:gpu": gpu.imports, "velvet:page": page } });
   Object.assign(seen, { gpu, card: device.velvetName });
+  if (how.has("times")) {
+    const list = document.body.appendChild(Object.assign(document.createElement("pre"), { style: "position:fixed;left:20px;top:8px;pointer-events:none" }));
+    setInterval(() => {
+      const { pictures, times } = gpu.timed;
+      const rows = Object.entries(times).map(([name, t]) => [name, t / Math.max(pictures, 1)]).sort((a, b) => b[1] - a[1]);
+      const all = rows.reduce((sum, [, t]) => sum + t, 0);
+      list.textContent = pictures === 0 ? "This browser doesn't tell the card's time." :
+        [["all", all], ...rows].map(([name, t]) => `${t.toFixed(2).padStart(7)} ms  ${name}`).join("\n");
+    }, 1000);
+  }
   rt.enter(() => rt.exports.velt_start());
   seen.ended = await rt.done;
 }
