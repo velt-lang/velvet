@@ -48,6 +48,8 @@ step "no array is a view" scripts/no-views.sh
 step "the gallery tuned" scripts/tune.sh test
 if [ "${1:-}" = --full ]; then
   step "no built app lets an editor in" no_editor
+  # (The one that this has built.)
+  step "the code editor starts" scripts/starts.sh apps/code/target/velt/code
   # (After tune.sh, which makes files that one of them needs.)
   step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
   step mutations scripts/mutate.sh
