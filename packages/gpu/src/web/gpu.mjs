@@ -95,11 +95,58 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
   };
 
   let [errors, error, lost, label] = [0, "", false, ""];
-  let [generation, reopening, reopenError, least] = [1, null, "", false];
+  let [generation, reopening, made, reopenError, least] = [1, null, null, "", false];
   const told = (what) => {
     errors += 1;
     error = `${what}`;
     console.error(`velvet:gpu: ${error}`);
+  };
+  const startReplacement = () => {
+    if (reopening !== null || made !== null) return;
+    reopening = openDevice(10000, least).then((next) => {
+      made = next;
+      reopening = null;
+      next.lost.then(() => {
+        if (made !== next) return;
+        made = null;
+        startReplacement();
+      });
+    }, (why) => {
+      reopenError = `${why?.message ?? why}`;
+      reopening = null;
+    });
+  };
+  const retire = () => {
+    for (const thing of things.values()) {
+      thing.buffer?.destroy();
+      thing.texture?.destroy();
+      thing.staging?.destroy();
+    }
+    things.clear();
+    held.buffers = 0;
+    held.textures = 0;
+    encoder = null;
+    pass = null;
+    compute = null;
+    if (timer !== null) {
+      timer.set.destroy();
+      timer.into.destroy();
+      timer.read.destroy();
+      timer = null;
+    }
+  };
+  const install = () => {
+    if (made === null) return false;
+    retire();
+    device = made;
+    made = null;
+    generation += 1;
+    lost = false;
+    error = "";
+    reopenError = "";
+    timer = makeTimer();
+    watch(device);
+    return true;
   };
   const watch = (next) => {
     next.addEventListener("uncapturederror", (e) => told(e.error.message));
@@ -107,19 +154,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
       if (next !== device) return;
       lost = true;
       error = `the device is lost: ${why.message}`;
-      if (reopening === null) {
-        reopening = openDevice(10000, least).then((made) => {
-          device = made;
-          generation += 1;
-          lost = false;
-          reopenError = "";
-          reopening = null;
-          watch(made);
-        }, (why) => {
-          reopenError = `${why?.message ?? why}`;
-          reopening = null;
-        });
-      }
+      startReplacement();
     });
   };
   watch(device);
@@ -154,11 +189,12 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
   // picture at a time (`on`), and of it as many passes as there is room for.
   const clock = { pictures: 0, times: {}, names: [], on: false, busy: false, took: 0 };
   const [MOST_TIMED, STAMP] = [512, 8];
-  const timer = timed && device.features.has("timestamp-query") ? {
+  const makeTimer = () => timed && device.features.has("timestamp-query") ? {
     set: device.createQuerySet({ type: "timestamp", count: MOST_TIMED * 2 }),
     into: device.createBuffer({ size: MOST_TIMED * 2 * STAMP, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
     read: device.createBuffer({ size: MOST_TIMED * 2 * STAMP, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
   } : null;
+  let timer = makeTimer();
   const stamps = (name) => {
     if (timer === null || !clock.on || clock.names.length === MOST_TIMED) return undefined;
     const at = clock.names.push(name) * 2 - 2;
@@ -314,13 +350,21 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
     gpu_generation: () => generation,
     gpu_reopen() {
       if (!lost) return 0;
+      if (install()) return 0;
       if (reopenError !== "") {
         error = `cannot reopen GPU: ${reopenError}`;
+        reopenError = "";
         return 1;
       }
+      startReplacement();
       return 0;
     },
-    gpu_lose: () => device.destroy(),
+    gpu_lose() {
+      lost = true;
+      error = "the device was lost by a test";
+      device.destroy();
+      startReplacement();
+    },
     gpu_error: () => text(error),
     gpu_error_count: () => errors,
     gpu_adapter_name: () => text(device.velvetName),
@@ -535,17 +579,22 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false }
     gpu_idle_new() {
       device.pushErrorScope("validation");
       if (submit() !== 0) {
-        device.popErrorScope();
+        device.popErrorScope().catch(() => {});
         return 0;
       }
       const idle = { done: 0 };
-      device.popErrorScope().then((problem) => {
-        if (problem !== null) {
-          error = problem.message;
+      const scope = device.popErrorScope().then((problem) => problem, () => ({ lost: true }));
+      const work = device.queue.onSubmittedWorkDone().then(() => null, () => ({ lost: true }));
+      Promise.all([scope, work]).then(([problem, failure]) => {
+        if (lost || problem?.lost || failure?.lost) {
           idle.done = -1;
+        } else if (problem !== null) {
+          told(problem.message);
+          idle.done = -1;
+        } else {
+          idle.done = 1;
         }
       });
-      device.queue.onSubmittedWorkDone().then(() => (idle.done = 1), () => (idle.done = -1));
       return keep(idle);
     },
     gpu_idle_done: (i) => (lost ? -1 : get(i).done),
