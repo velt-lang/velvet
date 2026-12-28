@@ -8,6 +8,14 @@ picture. A character is a stack of pose layers. Feet and hands may correct a
 clip, but scene3d does not ask the physics engine where the ground is. A game
 gives that answer.
 
+Keep the dependency direction simple: `scene3d` owns pose layers and clips;
+`ragdoll` supplies the optional humanoid-name plan and takes no dependency on
+`figure`; `figure` composes both and owns movement and physics.
+
+Keep the dependency direction simple: `scene3d` owns pose layers and clips;
+`ragdoll` supplies the optional humanoid-name plan and takes no dependency on
+`figure`; `figure` composes both and owns movement and physics.
+
 The existing `Animator`, `PoseLayer`, `Clip`, `ModelInstance`, humanoid names
 and two-bone `Footing` are the right foundations. The examples below are the
 proposed public shape, not code to add in this document.
@@ -25,19 +33,33 @@ animator.add(feet)
 fixed step the layer finds the ground beneath each ankle, turns the foot with
 the surface, lowers the hips for the lower foot, and solves the thigh and shin
 with the pole direction. It does not search. A planted foot keeps its world
-place; a foot with no ground in reach releases over a short, fixed time.
+place; a foot with no ground in reach releases over a short, fixed time. By
+default it stands when the clip pose is within a few centimetres of its clip
+ground and slower than a few centimetres per second, with a gap between the
+on and off thresholds. A faster clip or speed blend scales those thresholds
+with the sampled phase, not with picture time. On a stair the airborne foot
+lerps from its last footprint to the next valid one and clears an 18 cm edge;
+if the ground guess is wrong, the next query corrects it with the same soft
+release rather than stabbing through the step.
 
-The test uses slopes, stairs, stones, a missing ground answer and several step
-sizes. It asserts that feet do not slide while planted, knees do not bend
-backwards, hips stay high enough for both legs, and the poses after equal total
-time are equal whatever the picture rate. A golden compares the interpolated
-picture too.
+The test uses slopes, stairs, stones and a missing ground answer. It asserts
+that feet do not slide while planted, knees do not bend backwards, hips stay
+high enough, and the same fixed steps replay to the same poses at 30, 60 and
+144 pictures per second. A golden compares the interpolated picture too.
 
 Cost is two-bone arithmetic and one ground query per foot per step, with no
 allocation after settling. It cannot invent ground: a game that returns no
 height gets the soft release, and a query that changes between steps is the
 game's responsibility. The layer remains a `PoseLayer`, so it runs after the
 clip and before display interpolation.
+
+The whole game-facing shape is: `const feet = Footing.make(plan)`;
+`feet.begin(ground)`; `figure.feet = feet` (on by default for ordinary
+figures); `feet.enabled = false` when physics owns the body; then
+`figure.before(dt)` advances it and `figure.draw(t)` shows it. The benchmark
+goal is under 3 microseconds per person per fixed step beside the ground
+answer, and under 0.5 ms for 100 people, with no allocation after the first
+step.
 
 ## 2. Borrowed movements
 
@@ -48,17 +70,19 @@ const walk = retarget(clip, sourcePlan, targetPlan)
 animator.play(walk, { loop: true })
 ```
 
-`sourcePlan` and `targetPlan` use the humanoid names and chains already known
-by `ragdoll/names.velt`. Retargeting maps named joints, removes the source
-rest pose, applies the target rest pose, and scales translations by the
-corresponding target limb lengths. The root's movement is an explicit option;
-it must not silently move a character that is being driven by the game.
+`sourcePlan` and `targetPlan` use a small scene3d humanoid-name plan, with
+ragdoll able to consume the same mapping. Retargeting maps named joints and
+removes the source rest pose. It promises the same joint turns, hip movement
+scaled by leg lengths, and feet/hands corrected by the feet layer; rest poses
+are not enough to promise identical end positions. A T-rest source and A-rest
+target are converted through each plan's rest rotations before sampling. Root
+movement is an explicit option and never silently drives a game-controlled
+character.
 
 The test uses different proportions, missing optional fingers, rotated rest
-poses and a clip with named hips, feet and hands. It asserts that the named
-feet and hands arrive at the corresponding places, the target remains in its
-rest pose where the source has no track, and repeated runs produce the same
-local transforms.
+poses and a clip with named hips, feet and hands. It asserts the promised
+turns, scaled hips, feet correction, rest pose for an untracked joint and
+repeatable local transforms.
 
 The first version costs one joint map and one retargeted track set per clip;
 sampling remains linear in the target joints. It cannot guess an unnamed or
@@ -89,7 +113,9 @@ arbitrary clip; the clip and mask must use the same retargeted joint plan.
 
 ## 4. Moments
 
-A clip carries named moments, separate from transform tracks:
+A clip carries named moments, separate from transform tracks. Since glTF has
+none, a small E26-format file beside the model supplies them; a tool can find
+foot-down moments from the standing rule in step 1 and write the result.
 
 ```velt
 clip.moments = [{ id: "left-foot-down", at: 0.31 },
@@ -172,6 +198,11 @@ the model's morph buffers and interpolation; the game decides expressions and
 phonemes. Tests should verify that a facial layer does not alter body joints
 and that missing optional morphs are reported without breaking body animation.
 
+`figure`'s existing walk, slope bends, stumble, fall and rise remain the game
+movement. Footing is on by default while the figure is ordinary; it is off
+while ragdoll physics owns the body, and is re-enabled on recovery. A layer
+must not fight a physics-owned pose.
+
 ## How others do it
 
 - [Unity Animator](https://docs.unity.com/en-us/engine/6000.7/manual/animation-section/animation-mecanim/class-animator)
@@ -211,7 +242,9 @@ and that missing optional morphs are reported without breaking body animation.
 6. Chart: medium; reader, live follow and state-rule tests.
 7. Hands/faces: small contracts first; implementation follows the earlier layers.
 
-The owner need only confirm whether root motion is opt-in (recommended) and
-whether chart conditions may use a fixed set of comparisons (recommended).
-Everything else follows the existing E19 and E26 contracts. No implementation
-is included until this plan is approved.
+After each step one can look at: (1) a person walking up the valley path and
+the stairs in `dolls`; (2) two differently shaped bodies side by side with one
+borrowed walk; (3) a walking lower body with aiming and recoil; (4) a footstep
+and blade-hit event log; (5) a continuous walk-to-run pass; (6) the live chart
+editor; (7) a reaching hand and a changing face. Everything follows the
+existing E19 and E26 contracts. No implementation is included until approval.
