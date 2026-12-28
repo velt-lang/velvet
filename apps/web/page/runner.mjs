@@ -19,7 +19,10 @@ function draw() {
 }
 
 draw();
-import("./velt_web.mjs").then(({ runVelt }) => runVelt(fetch("./program.wasm"), {
+import("./velt_web.mjs").then(({ runVelt }) => runVelt(fetch("./program.wasm").then((response) => {
+  if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);
+  return response;
+}), {
   write(stream, bytes) {
     const text = new TextDecoder().decode(bytes);
     say(text);

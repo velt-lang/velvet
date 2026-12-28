@@ -3,30 +3,36 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { execFileSync, spawn } from "node:child_process";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import net from "node:net";
 
 const [root, chosenBrowser, limitText = "60"] = process.argv.slice(2);
+const base = resolve(root);
 const limit = Number(limitText) * 1000;
 const browser = chosenBrowser || findBrowser();
 const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
 const port = await freePort();
 const server = createServer((request, response) => {
   const name = request.url === "/" ? "index.html" : request.url.slice(1);
-  const file = join(root, name);
-  if (!file.startsWith(`${root}${process.platform === "win32" ? "\\" : "/"}`)) return response.writeHead(404).end();
+  const file = resolve(base, name);
+  if (relative(base, file).startsWith("..")) {
+    console.error(`web-test: 404 ${request.url}`);
+    return response.writeHead(404).end("not found");
+  }
   try {
     const body = readFileSync(file);
     const type = name.endsWith(".wasm") ? "application/wasm" : name.endsWith(".mjs") ? "text/javascript" : "text/html";
     response.writeHead(200, { "content-type": type });
     response.end(body);
-  } catch { response.writeHead(404).end("not found"); }
+  } catch {
+    console.error(`web-test: 404 ${request.url}`);
+    response.writeHead(404).end("not found");
+  }
 });
 server.listen(port, "127.0.0.1");
 const child = spawn(browser, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-child.stderr.on("data", (data) => process.stderr.write(`chrome: ${data}`));
+  "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
 let socket;
 let failed = false;
 try {
@@ -73,8 +79,9 @@ try {
   socket?.close();
   server.close();
   if (child.pid > 1 && child.exitCode === null) {
-    child.kill();
-    await new Promise((resolve) => child.once("exit", resolve));
+    if (process.platform === "win32") {
+      try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
+    } else child.kill();
   }
   try { rmSync(profile, { recursive: true, force: true }); } catch (error) {
     console.error(`web-test: could not remove Chrome profile: ${error.message}`);
@@ -84,9 +91,13 @@ try {
 async function until(what, ask, milliseconds) {
   const end = Date.now() + milliseconds;
   for (;;) {
-    const value = await Promise.resolve().then(ask).catch(() => null);
+    const remaining = end - Date.now();
+    if (remaining <= 0) throw new Error(`web-test: deadline waiting for ${what}`);
+    const value = await Promise.race([
+      Promise.resolve().then(ask).catch(() => null),
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`web-test: deadline waiting for ${what}`)), remaining)),
+    ]);
     if (value) return value;
-    if (Date.now() >= end) throw new Error(`web-test: deadline waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }

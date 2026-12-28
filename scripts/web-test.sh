@@ -10,6 +10,7 @@ source "$here/scripts/env.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 velt build --release --target wasm32-unknown-unknown "$file" -o "$tmp/program.wasm"
+if [ "${VELVET_NO_WASM:-0}" = 1 ]; then rm "$tmp/program.wasm"; fi
 glue=${VELT_WEB_GLUE:-$here/../toolchain/velt/crates/veltc/js/velt_web.mjs}
 [ -f "$glue" ] || glue=$here/../../toolchain/velt/crates/veltc/js/velt_web.mjs
 [ -f "$glue" ] || { echo "web-test: set VELT_WEB_GLUE to Velt's velt_web.mjs" >&2; exit 2; }
