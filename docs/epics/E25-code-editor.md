@@ -19,7 +19,13 @@ const file = new CodeDocument(text, { language: "typescript" });
 | `<CodeEditor>` | `src/code-editor.velt` | Focus, the pointer, the blinking caret |
 | Grammars, themes | `packages/textmate` | VS Code's own grammars, with a regex engine for them |
 | Language servers | `packages/lsp` | The protocol, for any program that wants one |
+| What goes on | `packages/workbench/src/status` | Runs, builds, problems, output, messages: plain data (`Status`) and what can be done (`Does`). Nothing of a view |
+| Play | `packages/workbench/src/play` | Asks before each start, starts, stops. What can be played is a plugin's: a `Runner`. What a folder says of it: [play-json.md](../play-json.md) |
+| Its look | `packages/workbench/src/play-look`, `below.velt` | Reads a `Status`, calls `Does`. Another look needs nothing else changed |
 
+- **"Live" and "Run" are two things.** Live takes in what is saved while it runs; Run is what was saved when it was started. They are
+  never called by one word. Nothing is started without a yes, and only a yes ends what ran before.
+- **A look is made on states that are made up**: `apps/code/src/states.velt` shows all of them in the editor's own parts.
 - **Text is in blocks of about 2 KB**, not in one string and not in a piece tree: a line is found with SIMD in the one
   block that has it, and an edit writes that block anew. 59 million letters are opened in 11 ms; a letter typed costs the
   document 0.001 ms.

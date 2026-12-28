@@ -1,0 +1,137 @@
+// bench/checked: how long it takes from a mistake that is typed until it is marked, and from when it is taken out until the mark is gone, by the user's own
+// `velt lsp`, in the whole editor without a window. Nothing is saved. The folder is one whose code you trust: the compiler reads it.
+//   velt build --release --backend cranelift apps/code/bench/checked.velt -o /tmp/checked
+//   /tmp/checked <checkout> <toolchain> <times> apps/gallery/src/gallery.velt [other files, each in a tab, the first is typed in]
+
+import { realpathSync } from "velt/fs";
+import { spawn } from "velt/process/child";
+import { Stage } from "velvet";
+import { pathToUri } from "velvet-lsp";
+import { Workbench } from "velvet-workbench";
+import { benchOf, letters } from "../src/app";
+import { PLAIN } from "../src/plugins";
+import { serversIn } from "../src/servers/plugin";
+import { textWith } from "../src/servers/trust";
+import { veltOf } from "../src/servers/world";
+
+/** So long (ms) an answer may take. */
+const PATIENCE = 600000.0;
+/** The mistake is made in the first line and marked in the second: else the mark would go with the letters that are taken out. */
+const GOOD = 'const wordOfTest: string = "a";';
+const BAD = "const wordOfTest: bool = true;";
+const NEXT = "\nconst sameOfTest: string = wordOfTest;\n";
+
+const said = (t: readonly f64[]): string => {
+  const s = t.toSorted((a, b) => a - b);
+  const middle = s[Math.floor(s.length / 2.0)];
+  return `best ${(s[0] / 1000.0).toFixed(2)} s, median ${(middle / 1000.0).toFixed(2)} s, worst ${(s[s.length - 1] / 1000.0).toFixed(2)} s`;
+};
+
+/** What all servers have used of the processor, as the system writes it. */
+async function used(): Promise<string> {
+  const child = spawn("/bin/ps", ["-axo", "time,command"], { stdin: "ignore", stdout: "pipe" });
+  let all = "";
+  for (let text = await child.readStdout(); text !== ""; text = await child.readStdout()) {
+    all += text;
+  }
+  const _ = await child.wait();
+  child.close();
+  return all.split("\n").filter((l) => / lsp$/.test(l.trimEnd())).join("\n");
+}
+
+/** Until the server has nothing to do: with several files open it goes on after the one that is looked at. (Not on Windows.) */
+async function rested(): Promise<void> {
+  let [was, same] = ["-", 0];
+  while (same < 3) {
+    await sleep(500);
+    const now = await used();
+    same = now === was ? same + 1 : 0;
+    was = now;
+  }
+}
+
+async function main(): Promise<void> {
+  const [folder, toolchain, times, ...files] = process.argv.slice(2);
+  const root = realpathSync(folder);
+  const servers = serversIn(
+    (bench) => ({
+      home: "/nobody",
+      trusted: textWith("", root, true),
+      keeps: (_, _yes) => {},
+      options: (project) => {
+        const velt = veltOf(bench, project);
+        if (typeof velt === "string") {
+          return velt;
+        }
+        velt.env.set("VELT_TOOLCHAIN", toolchain);
+        return {
+          server: velt,
+          folders: [{ uri: pathToUri(project), name: "checked" }],
+          client: "velvet-code",
+        };
+      },
+    }),
+  );
+  const bench = benchOf([root], null, [...PLAIN, servers]);
+  const type = letters();
+  const stage = new Stage(1300.0, 800.0, 2.0, () => <Workbench bench={bench} type={type} />);
+  const until = async (what: string, so: () => bool): Promise<f64> => {
+    const begun = performance.now();
+    while (!so()) {
+      if (performance.now() - begun > PATIENCE) {
+        throw new Error(`${what} never came:\n${stage.heard()}`);
+      }
+      await sleep(4);
+      stage.frame();
+    }
+    return performance.now() - begun;
+  };
+  // (The first is opened last: it is the one that is seen.)
+  for (const file of files.toReversed()) {
+    const _ = await bench.open(`${root}/${file}`);
+    const _u = await until(file, () => bench.files.get(`${root}/${file}`) !== null);
+  }
+  const path = `${root}/${files[0]}`;
+  const document = bench.files.get(path)!;
+  const end = document.length;
+  const line = document.lineAt(end) + 1;
+  const isMarked = (): bool => bench.files.problems.all.some(
+    (f) => f.uri === `file://${path}` && f.problems.some((p) => p.start.line === line),
+  );
+  let now = "";
+  const put = (text: string): void => {
+    const _ = document.edit([{ from: end, to: end + (now.length as i64), text }]);
+    now = text;
+  };
+  // (The second line stays as it is from here on: only the first is another each time.)
+  const _n = document.edit([{ from: end, to: end, text: NEXT }]);
+  const wrong = async (): Promise<f64> => {
+    put(BAD);
+    return await until("the mark", isMarked);
+  };
+  const mended = async (): Promise<f64> => {
+    put(GOOD);
+    return await until("its end", () => !isMarked());
+  };
+  bench.focus();
+  stage.frame();
+  const first = await wrong();
+  console.log(
+    `${toolchain}, ${files.length} open: the first mark, with the start of the server, ${(first / 1000.0).toFixed(2)} s`,
+  );
+  const _m = await mended();
+  await rested();
+  const [marks, ends]: [f64[], f64[]] = [[], []];
+  for (let i = 0; i < parseInt(times); i++) {
+    marks.push(await wrong());
+    await rested();
+    ends.push(await mended());
+    await rested();
+  }
+  console.log(`  typed until marked: ${said(marks)}`);
+  console.log(`  taken out until gone: ${said(ends)}`);
+  const each = (t: readonly f64[]): string => t.map((m) => (m / 1000.0).toFixed(2)).join(" ");
+  console.log(`  each (s): marked ${each(marks)} | gone ${each(ends)}`);
+  stage.dispose();
+  bench.end();
+}

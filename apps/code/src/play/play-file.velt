@@ -1,0 +1,221 @@
+// code-app: `readPlay`, what a folder's `.velvet/play.json` says can be played. It reads a text and nothing else: whether a program is there,
+// and where it leads, is asked before each start.
+
+import { JsonTree, parseJson, problemsOf, WITH_COMMENTS } from "velvet-code-json";
+import { BuiltAs } from "velvet-workbench";
+
+/** One entry. */
+export type Written = {
+  readonly name: string;
+  /** "velvet", "command", or that of another plugin. */
+  readonly kind: string;
+  /** As it is written, seen from the opened folder; "": that itself. */
+  readonly folder: string;
+  readonly program: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  /** By their names. */
+  readonly before: readonly string[];
+  readonly builtAs: BuiltAs;
+  /** Its program is a shell, which reads a line. */
+  readonly isShell: bool;
+  /** It goes on until somebody stops it. */
+  readonly isLong: bool;
+  /** The file that has it, by its whole path; "" here, where only a text is read. */
+  readonly from: string;
+  /** Why it can't be played; "": it can, as far as the text says. */
+  readonly wrong: string;
+};
+
+export type PlayProblem = {
+  readonly from: i64;
+  readonly to: i64;
+  readonly kind: "error" | "warning";
+  readonly message: string;
+};
+
+export type PlayFile = {
+  readonly entries: readonly Written[];
+  /** Beside what is wrong with it as JSON. */
+  readonly problems: readonly PlayProblem[];
+};
+
+const FIELDS = ["name", "kind", "folder", "program", "args", "env", "before", "build"];
+
+/** Reads one entry. The first thing that is wrong with it is why it can't be played. */
+class Reader {
+  readonly #tree: JsonTree;
+  readonly #entry: i64;
+  readonly #problems: PlayProblem[];
+  wrong: string = "";
+
+  constructor(tree: JsonTree, entry: i64, problems: PlayProblem[]) {
+    [this.#tree, this.#entry, this.#problems] = [tree, entry, problems];
+  }
+
+  /** `at`: a node; below 0 it is the whole entry. */
+  fail(at: i64, message: string): void {
+    const node = at < 0 ? this.#entry : at;
+    const [from, to] = [this.#tree.from(node), this.#tree.to(node)];
+    this.#problems.push({ from, to, kind: "error", message });
+    this.wrong = this.wrong === "" ? message : this.wrong;
+  }
+
+  at(field: string): i64 {
+    return this.#tree.get(this.#entry, field);
+  }
+
+  has(field: string): bool {
+    return this.at(field) >= 0;
+  }
+
+  /** "" where it isn't there. */
+  text(field: string): string {
+    const node = this.at(field);
+    if (node < 0) {
+      return "";
+    }
+    if (this.#tree.kindOf(node) !== "string") {
+      this.fail(node, `"${field}" has to be a text`);
+    }
+    return this.#tree.string(node);
+  }
+
+  texts(field: string): string[] {
+    const [node, tree] = [this.at(field), this.#tree];
+    const all: string[] = [];
+    if (node < 0) {
+      return all;
+    }
+    if (tree.kindOf(node) !== "array") {
+      this.fail(node, `"${field}" has to be a list of texts`);
+      return all;
+    }
+    for (let item = tree.first(node); item >= 0; item = tree.next(item)) {
+      if (tree.kindOf(item) !== "string") {
+        this.fail(item, `"${field}" has to be a list of texts`);
+      }
+      all.push(tree.string(item));
+    }
+    return all;
+  }
+
+  /** `isOneName`: this system takes "Path" and "PATH" for one. */
+  env(isOneName: bool): Record<string, string> {
+    const [node, tree] = [this.at("env"), this.#tree];
+    const all: Record<string, string> = {};
+    if (node < 0) {
+      return all;
+    }
+    if (tree.kindOf(node) !== "object") {
+      this.fail(node, '"env" has to be an object of texts');
+      return all;
+    }
+    const names = new Set<string>();
+    for (let p = tree.first(node); p >= 0; p = tree.next(p)) {
+      const [name, value] = [tree.key(p), tree.value(p)];
+      const one = isOneName ? name.toUpperCase() : name;
+      if (value < 0 || tree.kindOf(value) !== "string") {
+        this.fail(p, `"${name}" in "env" has to be a text`);
+      } else if (name === "" || name.includes("=") || name.includes("\0")) {
+        this.fail(p, "That is no name in an environment");
+      } else if (names.has(one)) {
+        this.fail(p, `"${name}" is in "env" twice`);
+      } else {
+        names.add(one);
+        all[name] = tree.string(value);
+      }
+    }
+    return all;
+  }
+
+  /** (An older editor says so of what a newer one knows, and the rest counts.) */
+  strangers(): void {
+    const tree = this.#tree;
+    for (let p = tree.first(this.#entry); p >= 0; p = tree.next(p)) {
+      const name = tree.key(p);
+      if (!FIELDS.includes(name)) {
+        const message = `"${name}" isn't known here, and does nothing`;
+        this.#problems.push({ from: tree.from(p), to: tree.to(p), kind: "warning", message });
+      }
+    }
+  }
+}
+
+function entryOf(r: Reader, isOneName: bool, names: Set<string>): Written {
+  r.strangers();
+  const name = r.text("name");
+  const program = r.text("program");
+  const kind = r.has("kind") ? r.text("kind") : r.has("program") ? "command" : "velvet";
+  const build = r.text("build");
+  if (name === "") {
+    r.fail(r.at("name"), 'It needs a "name"');
+  } else if (names.has(name)) {
+    r.fail(r.at("name"), `Another one is called "${name}"`);
+  }
+  names.add(name);
+  if (kind === "command" && program === "") {
+    r.fail(r.at("program"), 'A command needs a "program"');
+  }
+  if (kind === "velvet" && r.has("program")) {
+    r.fail(r.at("program"), 'An app of Velvet has no "program": it is built');
+  }
+  if (kind === "command" && r.has("build")) {
+    r.fail(r.at("build"), 'A command isn\'t built, so it has no "build"');
+  } else if (r.has("build") && build !== "development" && build !== "release") {
+    r.fail(r.at("build"), '"build" is "development" or "release"');
+  }
+  const [args, before, env, folder] = [
+    r.texts("args"),
+    r.texts("before"),
+    r.env(isOneName),
+    r.text("folder"),
+  ];
+  // (Such a text ends there for the system, whatever is shown.)
+  if ([program, folder, ...args, ...Object.values(env)].some((t) => t.includes("\0"))) {
+    r.fail(-1, "A sign with the number 0 can't be given to a program");
+  }
+  return {
+    name,
+    kind,
+    folder,
+    program,
+    args,
+    env,
+    before,
+    builtAs: build === "release" ? "optimised" : "development",
+    isShell: false,
+    isLong: false,
+    from: "",
+    wrong: r.wrong,
+  };
+}
+
+/** `isOneName`: names in an environment are the same whether they are written large or small, as on Windows. */
+export function readPlay(text: string, isOneName: bool): PlayFile {
+  const tree = parseJson(text);
+  const problems: PlayProblem[] = [];
+  const isBroken = problemsOf(tree, null, WITH_COMMENTS).some((p) => p.severity === "error");
+  if (isBroken || tree.root < 0) {
+    // (Where a bracket is missing nobody knows what belongs to what: nothing of it is played.)
+    return { entries: [], problems };
+  }
+  const list = tree.get(tree.root, "play");
+  if (list < 0 || tree.kindOf(list) !== "array") {
+    const at = list < 0 ? tree.root : list;
+    const message = 'It needs "play", a list of what can be played';
+    problems.push({ from: tree.from(at), to: tree.to(at), kind: "error", message });
+    return { entries: [], problems };
+  }
+  const entries: Written[] = [];
+  const names = new Set<string>();
+  for (let item = tree.first(list); item >= 0; item = tree.next(item)) {
+    if (tree.kindOf(item) !== "object") {
+      const message = "Each entry has to be an object";
+      problems.push({ from: tree.from(item), to: tree.to(item), kind: "error", message });
+      continue;
+    }
+    entries.push(entryOf(new Reader(tree, item, problems), isOneName, names));
+  }
+  return { entries, problems };
+}

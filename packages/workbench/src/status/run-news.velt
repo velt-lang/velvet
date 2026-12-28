@@ -1,0 +1,153 @@
+// workbench (internal): `after`, what a run is once something has happened to it. All that decides on its state stands here, so that no two
+// runners call the same thing by two names.
+
+import { BuiltAs, Can, Configuration, Exit, Place, Problem, Run, RunState, Way } from "./status";
+
+/**
+ * "built": its build is over; `why` "": well. "up": a program of it is there, the first or another in place of the last. "behind": something
+ * was saved that it can't take in, `why`. "gone": its program is, and another one comes by itself. "ended": its program is over.
+ */
+export type RunHappened =
+  | "waits"
+  | "checks"
+  | "builds"
+  | "built"
+  | "starts"
+  | "up"
+  | "gone"
+  | "behind"
+  | "paused"
+  | "resumed"
+  | "stops"
+  | "ended";
+
+export type RunNews = {
+  readonly happened: RunHappened;
+  readonly why?: string;
+  readonly place?: Place | null;
+  /** With a build that failed: all that is known of it. */
+  readonly problems?: readonly Problem[];
+  readonly build?: i64;
+  readonly exit?: Exit;
+};
+
+/** What its kind can do beside start and stop. */
+export type KindCan = {
+  readonly restart: bool;
+  readonly pause: bool;
+  /** After a failure it goes on by itself with what is saved next: so it can still be stopped. */
+  readonly retries: bool;
+};
+
+/** Nothing of it is left that could be stopped. */
+export function isOver({ can, state }: Run): bool {
+  return state === "stopped" || (state === "failed" && !can.stop);
+}
+
+function canIn(state: RunState, can: KindCan, isUp: bool): Can {
+  const isOver = state === "stopped" || (state === "failed" && !can.retries);
+  const isGoing = state === "stopping";
+  return {
+    stop: !isOver && !isGoing,
+    // (Before the first program of it is there, to stop it is enough.)
+    restart: can.restart && !isGoing && (isUp || state === "failed" || state === "stopped"),
+    pause: can.pause && (state === "running" || state === "updating"),
+    resume: can.pause && state === "paused",
+  };
+}
+
+/** One that was asked for, and waits for the yes. */
+export function newRun(
+  id: i64,
+  { builtAs, id: configuration, name }: Configuration,
+  way: Way,
+  can: KindCan,
+  now: f64,
+): Run {
+  const as: BuiltAs = way === "live" ? "development" : builtAs;
+  return {
+    id,
+    configuration,
+    name,
+    way,
+    builtAs: as,
+    state: "waiting",
+    isUp: false,
+    since: now,
+    began: now,
+    exit: null,
+    why: "",
+    isWrong: false,
+    place: null,
+    isBehind: false,
+    can: canIn("waiting", can, false),
+    build: null,
+    output: `run ${id}`,
+  };
+}
+
+function stateAfter({ isUp, state }: Run, { happened, why }: RunNews): RunState {
+  // (A picture that stands still stays so whatever is built meanwhile.)
+  const goes: RunState = state === "paused" ? "paused" : "running";
+  switch (happened) {
+    case "waits":
+      return isUp ? goes : "waiting";
+    case "checks":
+      return !isUp ? "checking" : goes === "paused" ? "paused" : "updating";
+    case "builds":
+      return !isUp ? "building" : goes === "paused" ? "paused" : "updating";
+    case "built":
+      return isUp ? goes : (why ?? "") === "" ? "starting" : "failed";
+    case "starts":
+      return !isUp ? "starting" : goes === "paused" ? "paused" : "updating";
+    case "gone":
+      return "starting";
+    case "up":
+      return goes;
+    case "behind":
+      return isUp ? goes : state;
+    case "paused":
+      return isUp ? "paused" : state;
+    case "resumed":
+      return isUp ? "running" : state;
+    case "stops":
+      return "stopping";
+    case "ended":
+      return state === "stopping" || (why ?? "") === "" ? "stopped" : "failed";
+  }
+}
+
+/** One that was stopped stays as it is, whatever is said of it late. One that failed may come back by what is saved next. */
+export function after(run: Run, news: RunNews, can: KindCan, now: f64): Run {
+  if (run.state === "stopped" || (run.state === "failed" && !can.retries)) {
+    return run;
+  }
+  const { happened } = news;
+  // (What comes while it is stopping doesn't bring it back.)
+  if (run.state === "stopping" && happened !== "ended") {
+    return run;
+  }
+  const state = stateAfter(run, news);
+  const why = news.why ?? "";
+  const isBuilt = happened === "built" && why === "";
+  const isUp = happened === "up" || (run.isUp && happened !== "ended" && happened !== "gone");
+  const isBad = (happened === "built" && why !== "") || state === "failed";
+  const isGood = isBuilt || happened === "up";
+  // (Until the next one is built, what was wrong with the last one holds.)
+  const isWrong = isBad || (run.isWrong && !isGood && state !== "stopped");
+  const keeps = happened === "paused" || happened === "resumed" || happened === "stops";
+  return {
+    ...run,
+    state,
+    isUp,
+    since: state === run.state ? run.since : now,
+    exit: happened === "ended" ? news.exit ?? null : isGood ? null : run.exit,
+    isWrong,
+    why: keeps || (isWrong && !isBad) ? run.why : why,
+    place: isBad ? news.place ?? null : isWrong ? run.place : null,
+    // (A build that failed brought nothing in.)
+    isBehind: happened === "behind" || (run.isBehind && !isBuilt && happened !== "up"),
+    can: canIn(state, can, isUp),
+    build: news.build ?? run.build,
+  };
+}

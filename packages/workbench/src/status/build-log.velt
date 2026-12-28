@@ -1,0 +1,109 @@
+// workbench (internal): `BuildLog`, the builds that go on and the last ones. Each is a `Work` too, for who shows all that takes long.
+
+import { Held } from "../held";
+import { Build, BuildProgress, BuildResult, Builds, BuildStep, Problem } from "./status";
+import { Works } from "./works";
+
+/** So many that are over are kept. */
+const MOST: i64 = 20;
+const STEPS: readonly BuildStep[] = ["packages", "checking", "compiling", "linking"];
+
+/** What a compiler said; null: a step that isn't known, or numbers that are none. */
+function progressOf(step: string, done: i64, all: i64 | null): BuildProgress | null {
+  const known = STEPS.find((s) => s === step);
+  if (known === undefined || done < 0) {
+    return null;
+  }
+  return { step: known, done, all: all !== null && all >= done && all > 0 ? all : null };
+}
+
+export class BuildLog {
+  readonly #works: Works;
+  readonly #now: Held<Builds> = new Held<Builds>({ now: [], past: [] });
+  /** By build, its work and what it is one of. */
+  readonly #of: Map<i64, { work: i64; sort: string }> = new Map<i64, { work: i64; sort: string }>();
+  /** How long the last good one of a sort took (ms). */
+  readonly #took: Map<string, f64> = new Map<string, f64>();
+  #serial: i64 = 0;
+
+  constructor(works: Works) {
+    this.#works = works;
+  }
+
+  get builds(): Builds {
+    return this.#now.value;
+  }
+
+  /** `sort`: those of one take about as long as each other. A first build and a small change are two. */
+  begin(name: string, sort: string, run: i64 | null, cancel: (() => void) | null): i64 {
+    this.#serial += 1;
+    const id = this.#serial;
+    this.#of.set(id, { work: this.#works.begin(`Building ${name}`, "Play", cancel), sort });
+    const build: Build = {
+      id,
+      name,
+      run,
+      progress: null,
+      began: performance.now(),
+      took: null,
+      last: this.#took.get(sort) ?? null,
+      result: null,
+      at: null,
+      problems: [],
+      errors: 0,
+      warnings: 0,
+      canCancel: cancel !== null,
+    };
+    const { now, past } = this.#now.peek();
+    this.#now.value = { now: [...now, build], past };
+    return id;
+  }
+
+  progress(id: i64, step: string, done: i64, all: i64 | null): void {
+    const progress = progressOf(step, done, all);
+    const of = this.#of.get(id);
+    if (progress === null || of === undefined) {
+      return;
+    }
+    this.#works.tell(of.work, progress.step, progress.done, progress.all);
+    const { now, past } = this.#now.peek();
+    this.#now.value = { now: now.map((b) => b.id === id ? { ...b, progress } : b), past };
+  }
+
+  cancel(id: i64): void {
+    const of = this.#of.get(id);
+    if (of === undefined) {
+      return;
+    }
+    const { now, past } = this.#now.peek();
+    this.#now.value = { now: now.map((b) => b.id === id ? { ...b, canCancel: false } : b), past };
+    this.#works.cancel(of.work);
+  }
+
+  end(id: i64, result: BuildResult, problems: readonly Problem[] = []): void {
+    const { now, past } = this.#now.peek();
+    const of = this.#of.get(id);
+    const build = now.find((b) => b.id === id);
+    if (of === undefined || build === undefined) {
+      return;
+    }
+    const took = performance.now() - build.began;
+    if (result === "good") {
+      this.#took.set(of.sort, took);
+    }
+    this.#works.end(of.work);
+    const _ = this.#of.delete(id);
+    const over: Build = {
+      ...build,
+      progress: null,
+      took,
+      result,
+      at: Date.now(),
+      problems,
+      errors: problems.filter((p) => p.kind === "error").length as i64,
+      warnings: problems.filter((p) => p.kind === "warning").length as i64,
+      canCancel: false,
+    };
+    this.#now.value = { now: now.filter((b) => b.id !== id), past: [over, ...past].slice(0, MOST) };
+  }
+}

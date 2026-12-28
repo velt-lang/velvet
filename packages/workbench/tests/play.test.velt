@@ -1,0 +1,437 @@
+// workbench: Play with a runner that starts nothing: what is asked before, which way it runs, what it can do, what is told late, and what opens
+// under the text when it fails. And the places of what a plugin adds: a panel only wishes for its side.
+
+import { describe, expect, it } from "velt/test";
+import { Stage } from "velvet";
+import {
+  Configuration,
+  foundOf,
+  play,
+  Plugin,
+  Problem,
+  problems,
+  RunHappened,
+  RunnerHears,
+  RunNews,
+  Way,
+} from "../src/lib";
+import { BuildMarks } from "../src/play/build-marks";
+import { Player } from "../src/play/player";
+import { App, click, hit, until } from "./fixture";
+
+const QUESTION = "Do you trust the authors of /shop?";
+
+/** One thing that was begun. */
+class Begun {
+  readonly name: string;
+  readonly way: Way;
+  readonly print: string;
+  readonly hears: RunnerHears;
+  isEnded: bool = false;
+
+  constructor(name: string, way: Way, print: string, hears: RunnerHears) {
+    [this.name, this.way, this.print, this.hears] = [name, way, print, hears];
+  }
+
+  tell(happened: RunHappened, more: Partial<RunNews> = {}): void {
+    this.hears.tell({ ...more, happened });
+  }
+}
+
+class Shop {
+  readonly app: App;
+  readonly s: Stage;
+  readonly begun: Begun[] = [];
+  readonly pauses: bool[] = [];
+  print: string = "one";
+
+  constructor(
+    name: string,
+    ways: readonly Way[],
+    names: readonly string[],
+    canRestart: bool = true,
+  ) {
+    this.app = new App(`play-${name}`);
+    const all = names.map((n): Configuration => foundOf(n, n, "test", "/shop", ways));
+    const runs: Plugin = {
+      id: "test.runs",
+      name: "Runs",
+      setup: (host) => host.runner({
+        kind: "test",
+        can: (way) => ({ restart: canRestart, pause: way === "live", retries: true }),
+        pause: (on) => this.pauses.push(on),
+        // (A file belongs to the last; the folder has all.)
+        find: (path) => path.endsWith(".ts") ? all.slice(-1) : path.endsWith("shop") ? all : [],
+        wants: (_, _way) => Promise.resolve({
+          folder: "/shop",
+          does: ["It does it."],
+          yes: "Do It",
+          print: this.print,
+          wrong: this.print === "" ? "It can't be read" : "",
+        }),
+        begin: (what, way, print, hears) => {
+          const one = new Begun(what.name, way, print, hears);
+          this.begun.push(one);
+          return () => {
+            one.isEnded = true;
+          };
+        },
+      }),
+    };
+    for (const plugin of [problems, play, runs]) {
+      this.app.bench.use(plugin);
+    }
+    this.s = this.app.stage();
+  }
+
+  hears(what: string): bool {
+    return this.s.heard().includes(what);
+  }
+
+  /** What the bar says. */
+  says(what: string): bool {
+    return this.hears(`"${what}. Details"`);
+  }
+
+  async yes(): Promise<Begun> {
+    const n = this.begun.length;
+    await until(this.s, () => this.hears(QUESTION));
+    click(this.s, '"Do It"');
+    await until(this.s, () => this.begun.length > n);
+    return this.begun[n];
+  }
+
+  /** Long enough for a question to come, if one did. */
+  async asksNothing(): Promise<void> {
+    await sleep(1);
+    this.s.frame();
+    expect(this.hears(QUESTION)).toBe(false);
+  }
+
+  end(): void {
+    this.s.dispose();
+    this.app.end();
+  }
+}
+
+/** The buttons, as a reader hears them. */
+const LIVE = 'button "Play till live: changes come in while it runs"';
+const RUN = 'button "Run till as it is saved"';
+
+function wrongAt(path: string, line: i64, column: i64, message: string): Problem {
+  return { place: { path, line, column }, end: null, kind: "error", message, by: "Velt", code: "" };
+}
+
+describe("play", () => {
+  it("begins nothing before the yes, tells how it goes, and ends it", async () => {
+    const d = new Shop("yes", ["live"], ["till"]);
+    expect(d.says("till")).toBe(true);
+    expect(d.hears(LIVE)).toBe(true);
+    hit(d.s, "f5");
+    await until(d.s, () => d.hears(QUESTION));
+    expect(d.hears("It does it.")).toBe(true);
+    hit(d.s, "enter");
+    await sleep(1);
+    d.s.frame();
+    expect(d.begun.length).toBe(0);
+    hit(d.s, "f5");
+    const one = await d.yes();
+    expect([one.name, one.way, one.print]).toEqual(["till", "live", "one"]);
+    one.tell("builds");
+    await until(d.s, () => d.says("till: Building, 0 s"));
+    one.hears.progress("compiling", 48, 131);
+    await until(d.s, () => d.says("till: Compiling 48 of 131"));
+    one.tell("built");
+    one.tell("up");
+    await until(d.s, () => d.says("till: Live"));
+    // It is live: there is nothing to start.
+    hit(d.s, "f5");
+    await d.asksNothing();
+    hit(d.s, "shift+f5");
+    expect(one.isEnded).toBe(true);
+    // What it says after that is of no use to anybody.
+    one.tell("up");
+    d.s.frame();
+    expect(d.says("till: Stopped")).toBe(true);
+    d.end();
+  });
+
+  it(
+    "calls the two ways by two names, and stops the one once there is a yes to the other",
+    async () => {
+      const d = new Shop("ways", ["live", "run"], ["till"]);
+      click(d.s, RUN);
+      const run = await d.yes();
+      run.tell("up");
+      await until(d.s, () => d.says("till: Running"));
+      expect(run.way).toBe("run");
+      hit(d.s, "ctrl+f5");
+      await d.asksNothing();
+      hit(d.s, "f5");
+      await until(d.s, () => d.hears(QUESTION));
+      expect(run.isEnded).toBe(false);
+      const live = await d.yes();
+      expect(run.isEnded).toBe(true);
+      live.tell("up");
+      await until(d.s, () => d.says("till: Live"));
+      // Anew, it runs as it did; and without a yes it goes on.
+      click(d.s, 'button "Restart till"');
+      await until(d.s, () => d.hears(QUESTION));
+      hit(d.s, "escape");
+      expect([live.isEnded, d.says("till: Live")]).toEqual([false, true]);
+      click(d.s, 'button "Restart till"');
+      expect((await d.yes()).way).toBe("live");
+      expect(live.isEnded).toBe(true);
+      d.end();
+    },
+  );
+
+  it("has it stand still at a key and go on at the same or at Play, once it says so", async () => {
+    const d = new Shop("pause", ["live", "run"], ["till"]);
+    hit(d.s, "f5");
+    const one = await d.yes();
+    hit(d.s, "f6");
+    expect(d.pauses.length).toBe(0);
+    one.tell("up");
+    await until(d.s, () => d.says("till: Live"));
+    hit(d.s, "f6");
+    expect(d.pauses).toEqual([true]);
+    expect(d.says("till: Live")).toBe(true);
+    one.tell("paused");
+    await until(d.s, () => d.says("till: Paused"));
+    click(d.s, 'button "Go on with till"');
+    hit(d.s, "f6");
+    hit(d.s, "f5");
+    await d.asksNothing();
+    expect(d.pauses).toEqual([true, false, false, false]);
+    one.tell("resumed");
+    await until(d.s, () => d.says("till: Live"));
+    hit(d.s, "ctrl+f5");
+    const run = await d.yes();
+    run.tell("up");
+    await until(d.s, () => d.says("till: Running"));
+    expect(d.hears('button "Pause till"')).toBe(false);
+    hit(d.s, "f6");
+    expect(d.pauses.length).toBe(4);
+    d.end();
+  });
+
+  it("isn't held by a view that asks for it where it can't be", async () => {
+    const d = new Shop("held", ["live", "run"], ["till"]);
+    let own: Player | null = null;
+    d.app.bench.use({
+      id: "test.player",
+      name: "Another view",
+      setup: (host) => {
+        own = new Player(
+          host.bench,
+          new BuildMarks(host.problems(true), host.bench.files.problems),
+          (_) => {},
+        );
+      },
+    });
+    const player = own!;
+    const _ = player.play("run", "till");
+    const run = await d.yes();
+    run.tell("up");
+    const { id } = d.app.bench.goings.runs.play.runs[0];
+    player.pause(id, true);
+    player.pause(id, false);
+    expect(d.pauses.length).toBe(0);
+    player.stopAll();
+    d.end();
+  });
+
+  it("has no button and no key for what a kind can't do", async () => {
+    const d = new Shop("can", ["run"], ["till"], false);
+    expect(d.hears(LIVE)).toBe(false);
+    hit(d.s, "f5");
+    const one = await d.yes();
+    expect(one.way).toBe("run");
+    one.tell("up");
+    await until(d.s, () => d.hears(`button "Stop till"`));
+    expect(d.hears(`button "Restart till"`)).toBe(false);
+    hit(d.s, "mod+shift+f5");
+    await d.asksNothing();
+    d.end();
+  });
+
+  it("asks again when the runner says that it would be something else, with why", async () => {
+    const d = new Shop("another", ["live"], ["till"]);
+    hit(d.s, "f5");
+    const one = await d.yes();
+    one.tell("ended");
+    d.print = "two";
+    one.hears.another("Its list is another.");
+    await until(d.s, () => d.hears("Its list is another."));
+    expect(d.begun.length).toBe(1);
+    expect((await d.yes()).print).toBe("two");
+    d.end();
+  });
+
+  it("asks nothing when it can't be played, and says why", async () => {
+    const d = new Shop("wrong", ["live"], ["till"]);
+    d.print = "";
+    hit(d.s, "f5");
+    await until(d.s, () => d.hears("It can't be read"));
+    expect(d.hears(QUESTION)).toBe(false);
+    d.end();
+  });
+
+  it(
+    "plays what the file that is shown belongs to, the last one, or the one that was chosen",
+    async () => {
+      const d = new Shop("choice", ["live"], ["till", "stock"]);
+      const { bench } = d.app;
+      expect(d.says("till")).toBe(true);
+      const path = d.app.path("src/shop.ts");
+      expect(await bench.open(path)).toBe(true);
+      await until(d.s, () => d.says("stock"));
+      hit(d.s, "f5");
+      const one = await d.yes();
+      one.tell("ended");
+      expect(await bench.close(bench.group.value, path)).toBe(true);
+      d.s.frame();
+      expect(d.says("stock: Stopped")).toBe(true);
+      expect(bench.run("play.choose")).toBe(true);
+      d.s.frame();
+      d.s.text("till");
+      d.s.frame();
+      hit(d.s, "enter");
+      d.s.frame();
+      expect(d.says("till")).toBe(true);
+      d.end();
+    },
+  );
+});
+
+describe("a failure", () => {
+  it("opens the problems once, goes to them, and leaves the keyboard where it is", async () => {
+    const d = new Shop("failure", ["live"], ["till"]);
+    const { bench } = d.app;
+    const path = d.app.path("src/shop.ts");
+    expect(await bench.open(path)).toBe(true);
+    hit(d.s, "f5");
+    const one = await d.yes();
+    one.tell("up");
+    one.tell("builds");
+    d.s.frame();
+    expect(bench.bottom.value).toBe("");
+    const failed = { why: "no `Price`", problems: [wrongAt(path, 1, 9, "no `Price`")] };
+    one.tell("built", failed);
+    await until(d.s, () => d.says("till: Change failed"));
+    expect(bench.bottom.value).toBe("velvet.problems");
+    // (Only the build said it, and it counts.)
+    expect(d.hears('tab "Problems, 1"')).toBe(true);
+    // It is marked in the text, as long as the word, until that changes; the build has still failed then.
+    const marked = (): string => {
+      const editor = bench.editor!;
+      const set = editor.problems.marks.sets[3];
+      return set.count === 0 ? "" : `${set.count} ${editor.document.slice(set.from(0), set.to(0))}`;
+    };
+    expect(marked()).toBe("1 Price");
+    const { document } = bench.editor!;
+    const _e = document.edit([{ from: 0, to: 0, text: " " }]);
+    d.s.frame();
+    expect(marked()).toBe("");
+    expect(d.hears('tab "Problems, 1"')).toBe(true);
+    const _u = document.undo();
+    d.s.frame();
+    expect(bench.said.value).toBe("shop.ts:2: no `Price`");
+    expect(bench.editor?.view.focused ?? false).toBe(true);
+    click(d.s, 'button "error: no `Price`, line 2"');
+    await until(d.s, () => {
+      const editor = bench.editor;
+      return editor !== null &&
+        editor.session.cursors.first.head === editor.document.startOf(1) + 9;
+    });
+    // Closed, it stays so while the same is still wrong.
+    hit(d.s, "mod+j");
+    expect(bench.bottom.value).toBe("");
+    one.tell("builds");
+    one.tell("built", failed);
+    d.s.frame();
+    expect(bench.bottom.value).toBe("");
+    // Mended, it has no problems; and the next failure is another.
+    one.tell("builds");
+    one.tell("built");
+    hit(d.s, "mod+shift+m");
+    d.s.frame();
+    expect(d.hears("No problems")).toBe(true);
+    hit(d.s, "mod+shift+m");
+    one.tell("builds");
+    one.tell("built", failed);
+    d.s.frame();
+    expect(bench.bottom.value).toBe("velvet.problems");
+    d.end();
+  });
+
+  it("without a place opens the output, with what was written and why", async () => {
+    const d = new Shop("output", ["live"], ["till"]);
+    hit(d.s, "f5");
+    const one = await d.yes();
+    one.tell("builds");
+    one.hears.wrote("err", "ld: symbol not fou");
+    one.hears.wrote("err", "nd\n");
+    one.tell("built", { why: "the linker failed" });
+    await until(d.s, () => d.says("till: Failed"));
+    expect(d.app.bench.bottom.value).toBe("velvet.output");
+    await until(d.s, () => d.hears("ld: symbol not found"));
+    expect(d.hears("The build failed: the linker failed")).toBe(true);
+    // It isn't over: what is saved next may mend it. (What its tool wrote isn't said once more.)
+    one.tell("builds");
+    one.tell("built", { why: "ld: first\nld: second" });
+    await until(d.s, () => d.hears('"The build failed"'));
+    expect(d.hears("ld: second")).toBe(false);
+    one.tell("builds");
+    one.tell("built");
+    one.tell("up");
+    await until(d.s, () => d.says("till: Live"));
+    click(d.s, 'button "Close what is below"');
+    expect(d.app.bench.bottom.value).toBe("");
+    hit(d.s, "mod+j");
+    expect(d.app.bench.bottom.value).toBe("velvet.output");
+    d.end();
+  });
+});
+
+describe("the side of a panel", () => {
+  it("is a wish: the bench puts it elsewhere, open or not there yet", () => {
+    const app = new App("side");
+    const { bench } = app;
+    bench.place("test.panel", "bottom");
+    bench.use({
+      id: "test.panel",
+      name: "Panel",
+      setup: (host) => host.panel({
+        id: "test.panel",
+        title: "Lines",
+        sign: "=",
+        side: "left",
+        view: () => <text>all lines</text>,
+      }),
+    });
+    const s = app.stage();
+    bench.reveal("test.panel");
+    s.frame();
+    // The files on the left stay.
+    expect([bench.left.value, bench.right.value, bench.bottom.value]).toEqual([
+      "velvet.files",
+      "",
+      "test.panel",
+    ]);
+    expect(s.heard().includes("all lines")).toBe(true);
+    bench.place("test.panel", "right");
+    s.frame();
+    expect([bench.left.value, bench.right.value, bench.bottom.value]).toEqual([
+      "velvet.files",
+      "test.panel",
+      "",
+    ]);
+    expect(s.heard().includes("all lines")).toBe(true);
+    bench.toggle("test.panel");
+    expect(bench.right.value).toBe("");
+    s.dispose();
+    app.end();
+  });
+});

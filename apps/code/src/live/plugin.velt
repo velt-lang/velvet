@@ -1,34 +1,41 @@
-// code-app: `liveValues`, the plugin that starts an app whose values are those that stand in the editor: a drag, a letter or an undo is
-// seen in its next picture. It builds and starts nothing but by the user's own press, and only after a yes to that very app.
+// code-app: `velvetApps`, the runner of Velvet's own apps, in two ways. Live: a drag, a letter or an undo is seen in its next picture, and
+// what is saved comes into it. Run: as people get it, from what was saved when it was started (`AppRunner`). It builds and starts nothing
+// before the yes to that very app, which `play` asks for.
 
-import { readFileSync } from "velt/fs";
-import { Answer, Bench, Plugin, PluginHost } from "velvet-workbench";
+import { Bench, Configuration, foundOf, Plugin, PluginHost, RunnerHears } from "velvet-workbench";
+import { AppRunner, AppRuns, appRunsOf } from "../play/app-runner";
+import { placeSaid } from "../play/build-said";
+import { configurationOf, idOf, KIND } from "../play/found-apps";
 import { pathOf } from "../servers/address";
-import { really } from "../servers/paths";
-import { Lives } from "./lives";
-import { Mistake, mistakeIn } from "./mistake";
-import { Place, placeOf } from "./place";
-import { Programs, programsOf } from "./programs";
+import { LiveAsks } from "./asks";
 import { Developing } from "./developing";
+import { Mistakes } from "./last-mistake";
+import { Lives } from "./lives";
+import { Told } from "./news";
+import { appsAt, placeOfApp } from "./place";
+import { Programs, programsOf } from "./programs";
 import { LiveRun, OpenFile, RunningNeeds } from "./run";
 import { Running } from "./running";
 
-const ID = "code.live";
-const TOGGLE = "code.live.toggle";
-/** How often (ms) the seconds are counted while it is built. */
-const TICK: i64 = 1000;
+const ANOTHER = "It was stopped: package.velt or velt.lock.json is another than when you said yes.";
 
-/** `lives`: where the panel looks for what isn't seen at once. `programs`: for tests, in place of the user's own. */
-export function liveValuesOf(
+/** `lives`: where the panel looks for what isn't seen at once. `programs` and `runs`: for tests, in place of the user's own. */
+export function velvetAppsOf(
   lives: Lives,
   programs: (bench: Bench) => Programs = programsOf,
+  runs: (bench: Bench) => AppRuns = appRunsOf,
 ): Plugin {
   return {
-    id: ID,
-    name: "Live values",
+    id: "code.velvet",
+    name: "Velvet's apps",
     about:
-      "Starts an app of Velvet beside the editor, which shows each value as it is changed here",
-    setup: (host) => setup(host, lives, programs(host.bench)),
+      "Plays an app of Velvet: live, with each value as it is changed here, or as people get it",
+    setup: (host) => setup(
+      host,
+      lives,
+      programs(host.bench),
+      new AppRunner(host.bench, runs(host.bench)),
+    ),
   };
 }
 
@@ -44,25 +51,44 @@ function openIn(bench: Bench, uris: readonly string[]): OpenFile[] {
   return all;
 }
 
-function setup(host: PluginHost, lives: Lives, programs: Programs): void {
+/** What is live, and what else can be run: the same app once, in both ways. */
+function foundAt(path: string, runner: AppRunner): Configuration[] {
+  const live = appsAt(path);
+  const all = runner.find(path).map((f) => {
+    const isBoth = live.some((p) => p.own === f.folder && idOf(p.own, p.name) === f.id);
+    return configurationOf(f, isBoth ? ["live", "run"] : ["run"]);
+  });
+  const others = live
+    .filter((p) => !all.some((c) => c.id === idOf(p.own, p.name)))
+    .map((p) => foundOf(idOf(p.own, p.name), p.name, KIND, p.own, ["live"]));
+  // (The best first: that is what Play plays when nothing else is chosen.)
+  const isLive = (c: Configuration): bool => c.ways.includes("live");
+  return [...others, ...all.filter(isLive), ...all.filter((c) => !isLive(c))];
+}
+
+function setup(host: PluginHost, lives: Lives, programs: Programs, runner: AppRunner): void {
   const { bench } = host;
   const problems = host.problems();
   lives.marks = (uri, version, all) => problems.put(uri, version, all);
   /** Of the open files, and whether each has on the disk what it has here. */
   const open = new Map<string, bool>();
+  /** Who hears of what runs; null: nothing was begun. */
+  let hears: RunnerHears | null = null;
   const needs: RunningNeeds = {
     programs,
     lives,
     open: () => openIn(bench, [...open.keys()]),
-    told: () => news.hear(running),
-    another: (place) => {
-      const _a = again(place);
+    told: () => {
+      for (const news of told.news(running, mistakes.of(running))) {
+        hears?.tell(news);
+      }
     },
+    wrote: (kind, text) => hears?.wrote(kind, text),
+    another: (_) => hears?.another(ANOTHER),
   };
+  const told = new Told();
+  const mistakes = new Mistakes(needs.open);
   const running: LiveRun = programs.isRoomy ? new Developing(needs) : new Running(needs);
-  const news = new News(bench, needs.open);
-  const starts: Starts = (place, why) => started(bench, running, programs, place, why);
-  const again = (place: Place): Promise<void> => starts(place, ANOTHER);
   host.documents(
     (_) => ({
       opened: ({ uri }) => {
@@ -79,6 +105,7 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
       saved: (document, version) => {
         const { uri } = document;
         open.set(uri, document.version === version);
+        runner.saved(pathOf(uri));
         if (document.version === version) {
           running.saved(pathOf(uri), document.text);
         }
@@ -90,187 +117,35 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
     }),
   );
   host.onEnd(() => running.stop());
-  const shown = (): Place | null => {
-    const path = bench.group.value.shown.value;
-    return path === "" ? null : placeOf(path);
-  };
-  host.commands([
-    {
-      id: TOGGLE,
-      title: "Live Values: Start or Stop",
-      run: (_) => {
-        const _p = pressed(bench, running, news, starts, shown());
-      },
-    },
-  ]);
-  host.status({
-    id: ID,
-    side: "right",
-    label: "Live values",
-    command: TOGGLE,
-    text: () => words(running, news.mistake),
-  });
-  const ticks = setInterval(
-    () => {
-      if (running.state === "building" || running.state === "bringing") {
-        bench.stir();
+  host.onEnd(() => runner.end());
+  const asks = new LiveAsks(programs);
+  host.runner({
+    kind: KIND,
+    // (What was saved mends what is live; the other is started anew.)
+    can: (way) => ({ restart: true, pause: way === "live", retries: way === "live" }),
+    find: (path) => foundAt(path, runner),
+    pause: (on) => running.pause(on),
+    placeOf: ({ folder }, text) => {
+      if (!text.includes(".velt:")) {
+        return null;
       }
+      const place = placeOfApp(folder);
+      const found = place === null ? null : mistakes.in(text, place).at(0) ?? null;
+      return found === null
+        ? placeSaid(text, folder, (path) => runner.named(path))
+        : { path: found.path, line: found.line, column: found.column };
     },
-    TICK,
-  );
-  host.onEnd(() => clearInterval(ticks));
-}
-
-function placeIn({ line, path }: Mistake): string {
-  return `${path.slice(path.lastIndexOf("/") + 1.0)}:${line + 1}`;
-}
-
-/** A file of the copy, or "". */
-function copyOf(place: Place, file: string): string {
-  try {
-    return readFileSync(`${place.copy}/${file}`);
-  } catch (_) {
-    return "";
-  }
-}
-
-/** What is said once, where somebody looks who doesn't press: that it failed, and where, or that the app was started anew. */
-class News {
-  readonly #bench: Bench;
-  readonly #open: () => readonly OpenFile[];
-  #why: string = "";
-  /** Null: it didn't fail, or names no place. */
-  mistake: Mistake | null = null;
-
-  constructor(bench: Bench, open: () => readonly OpenFile[]) {
-    [this.#bench, this.#open] = [bench, open];
-  }
-
-  /** An open file by the name that it was opened by, which may lead over a link: else it would be opened a second time. */
-  #asOpened(found: Mistake | null): Mistake | null {
-    if (found === null) {
-      return null;
-    }
-    const open = this.#open;
-    const real = really(found.path);
-    const path = open().find((o) => really(o.path) === real)?.path ?? found.path;
-    return { ...found, path };
-  }
-
-  hear({ place, state, why }: LiveRun): void {
-    if (why !== this.#why) {
-      this.#why = why;
-      this.mistake =
-        state === "failed" && place !== null
-          ? this.#asOpened(mistakeIn(why, place, (file) => copyOf(place, file)))
-          : null;
-      const { mistake } = this;
-      if (mistake !== null) {
-        this.#bench.said.value = `${placeIn(mistake)}: ${mistake.says}`;
-      } else if (state !== "failed" && why !== "") {
-        // (Before the last line stands what the app wrote when it ended by itself.)
-        this.#bench.said.value = `The app was started anew: ${why.split("\n").at(-1) ?? ""}`;
+    wants: (what, way) => way === "live" ? asks.wants(what) : runner.wants(what),
+    begin: (what, way, print, to) => {
+      if (way === "run") {
+        return runner.begin(what, print, to);
       }
-    }
-    this.#bench.stir();
-  }
-}
-
-/** In the status bar; "": nothing runs. */
-function words({ since, state }: LiveRun, mistake: Mistake | null): string {
-  switch (state) {
-    case "off":
-      return "";
-    case "building": {
-      const seconds = Math.floor((performance.now() - since) / 1000.0);
-      return seconds < 3.0 ? "Live: building" : `Live: building, ${seconds} s`;
-    }
-    case "starting":
-      return "Live: starting";
-    case "bringing": {
-      const seconds = Math.floor((performance.now() - since) / 1000.0);
-      return seconds < 3.0 ? "Live: running" : `Live: bringing in what was saved, ${seconds} s`;
-    }
-    case "failed":
-      return mistake === null ? "Live: failed" : `Live: failed, ${placeIn(mistake)}`;
-    default:
-      return "Live: running";
-  }
-}
-
-/** Asks, and starts it after a yes. `why` it is asked, where nobody pressed anything. */
-type Starts = (place: Place, why: string) => Promise<void>;
-
-const ANOTHER = "It was stopped: package.velt or velt.lock.json is another than when you said yes.";
-
-async function pressed(
-  bench: Bench,
-  running: LiveRun,
-  news: News,
-  starts: Starts,
-  shown: Place | null,
-): Promise<void> {
-  if (running.state === "off") {
-    if (shown === null) {
-      bench.said.value =
-        "Live values are for the pages of Velvet's gallery so far: open one of them";
-    } else {
-      await starts(shown, "");
-    }
-    return;
-  }
-  const { place, why } = running;
-  const { mistake } = news;
-  const last = mistake?.says ?? why.trimEnd().split("\n").slice(-6).join("\n");
-  const chosen = await bench.asked.ask({
-    title: words(running, mistake),
-    detail: last === "" ? "It shows what stands in the editor, saved or not." : last,
-    answers: [
-      ...(
-        mistake === null
-          ? []
-          : [{ id: "go", label: `Go to ${placeIn(mistake)}`, kind: "main" } as Answer]
-      ),
-      { id: "stop", label: "Stop" },
-      { id: "again", label: "Build Anew" },
-    ],
+      const place = placeOfApp(what.folder);
+      hears = to;
+      if (place !== null) {
+        running.begin(place, print);
+      }
+      return () => running.stop();
+    },
   });
-  // (It may have ended while that was asked.)
-  if (chosen === "go" && mistake !== null) {
-    const _ = await bench.openAt(mistake.path, mistake.line, mistake.column);
-  } else if (chosen === "stop") {
-    running.stop();
-  } else if (chosen === "again" && place !== null) {
-    running.stop();
-    await starts(place, "");
-  }
-}
-
-/** The question before each start. (Enter doesn't say yes: the one that chose the command may still be down.) */
-async function started(
-  bench: Bench,
-  running: LiveRun,
-  programs: Programs,
-  place: Place,
-  why: string,
-): Promise<void> {
-  // (Before the question: what changes while it is open wasn't said yes to.)
-  const agreed = await programs.manifests(place, place.root);
-  if (agreed === "") {
-    bench.said.value = `What ${place.name} is built from can't be read`;
-    return;
-  }
-  const chosen = await bench.asked.ask({
-    title: `Do you trust the authors of ${place.root}?`,
-    detail: [
-      ...(why === "" ? [] : [why]),
-      `It builds ${place.name} from there with your Velt, and starts it: code of that folder runs on this computer.`,
-      "Until you stop it, it does so again each time you save something that can't be shown at once.",
-      `It writes into ${place.folder}/target.`,
-    ].join("\n"),
-    answers: [{ id: "start", label: "Trust, Build and Start", kind: "careful" }],
-  });
-  if (chosen === "start") {
-    running.begin(place, agreed);
-  }
 }

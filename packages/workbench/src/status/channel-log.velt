@@ -1,0 +1,138 @@
+// workbench (internal): `ChannelLog`, what one program writes, by lines. It may write without end and faster than anybody reads: so there is
+// a bound for the lines, for the letters and for one line, what is given on is counted once for each piece that comes, and nobody gets
+// all lines at once.
+
+import { Signal, signal } from "velvet";
+import { Channel, LineKind, OutputLine, Place } from "./status";
+
+struct Line {
+  readonly at: f64;
+  readonly kind: LineKind;
+  readonly text: string;
+}
+
+export type ChannelBounds = { readonly lines: i64; readonly letters: i64; readonly line: i64 };
+
+const BOUNDS: ChannelBounds = { lines: 20000, letters: 4000000, line: 4000 };
+
+/** What a terminal takes for colours and carets. (Built when it is needed: docs/velt-gaps.md on what a module holds.) */
+function plain(text: string): string {
+  return text.includes("\u{1b}") ? text.replace(/\u{1b}\[[0-9;?]*[A-Za-z]/gu, "") : text;
+}
+
+export class ChannelLog {
+  readonly id: string;
+  readonly name: string;
+  readonly #bounds: ChannelBounds;
+  readonly #placeOf: (text: string) => Place | null;
+  #lines: Line[] = [];
+  #letters: i64 = 0;
+  #gone: i64 = 0;
+  /** What has no end yet, of each kind. */
+  readonly #rests: Map<LineKind, string> = new Map<LineKind, string>();
+  readonly #changes: Signal<i64> = signal<i64>(0);
+
+  /** `placeOf`: where a line leads; asked only for those that are shown. */
+  constructor(
+    id: string,
+    name: string,
+    placeOf: (text: string) => Place | null = (_) => null,
+    bounds: ChannelBounds = BOUNDS,
+  ) {
+    [this.id, this.name, this.#placeOf, this.#bounds] = [id, name, placeOf, bounds];
+  }
+
+  /** More of what it writes, cut anywhere. */
+  write(kind: LineKind, text: string): void {
+    const all = `${this.#rests.get(kind) ?? ""}${text}`.split("\n");
+    const rest = all.pop() ?? "";
+    // (One without an end isn't kept whole either.)
+    this.#rests.set(kind, rest.slice(0, this.#bounds.line + 1));
+    const at = Date.now();
+    for (const line of all) {
+      this.#add(at, kind, line);
+    }
+    this.#told();
+  }
+
+  /** A line of the app's own. */
+  note(text: string): void {
+    this.#add(Date.now(), "note", text);
+    this.#told();
+  }
+
+  /** It writes nothing more: what has no end is a line too. */
+  end(): void {
+    const at = Date.now();
+    for (const [kind, rest] of this.#rests) {
+      if (rest !== "") {
+        this.#add(at, kind, rest);
+      }
+    }
+    this.#rests.clear();
+    this.#told();
+  }
+
+  #add(at: f64, kind: LineKind, whole: string): void {
+    const { line } = this.#bounds;
+    const ended = whole.endsWith("\r") ? whole.slice(0, -1) : whole;
+    // (Who goes back to the line's begin writes over it.)
+    const last = plain(ended.slice(ended.lastIndexOf("\r") + 1.0));
+    const text = (last.length as i64) > line ? `${last.slice(0, line)}…` : last;
+    this.#lines.push({ at, kind, text });
+    this.#letters += text.length as i64;
+  }
+
+  /** (A quarter more is kept than is meant: so what is kept is moved seldom.) */
+  #told(): void {
+    const { letters, lines } = this.#bounds;
+    const count = this.#lines.length as i64;
+    if (count > lines + lines / 4 || this.#letters > letters + letters / 4) {
+      let [at, left]: i64[] = [0, this.#letters];
+      while (at < count && (count - at > lines || left > letters)) {
+        left -= this.#lines[at].text.length as i64;
+        at += 1;
+      }
+      this.#lines = this.#lines.slice(at);
+      this.#letters = left;
+      this.#gone += at;
+    }
+    this.#changes.value = this.#changes.peek() + 1;
+  }
+
+  get count(): i64 {
+    const _ = this.#changes.value;
+    return this.#gone + (this.#lines.length as i64);
+  }
+
+  get gone(): i64 {
+    const _ = this.#changes.value;
+    return this.#gone;
+  }
+
+  lines(from: i64, to: i64): readonly OutputLine[] {
+    const _ = this.#changes.value;
+    const gone = this.#gone;
+    const placeOf = this.#placeOf;
+    return this.#lines
+      .slice(from > gone ? from - gone : 0, to > gone ? to - gone : 0)
+      .map(({ at, kind, text }): OutputLine => ({ at, kind, text, place: placeOf(text) }));
+  }
+
+  clear(): void {
+    this.#lines = [];
+    this.#letters = 0;
+    this.#gone = 0;
+    this.#told();
+  }
+
+  get channel(): Channel {
+    return {
+      id: this.id,
+      name: this.name,
+      count: () => this.count,
+      gone: () => this.gone,
+      lines: (from, to) => this.lines(from, to),
+    };
+  }
+}
