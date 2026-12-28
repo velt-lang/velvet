@@ -22,7 +22,11 @@ if [ "$way" != dev ]; then exit $code; fi
 [ -s "$out/started" ] || { echo "it didn't come to its end (exit $code)"; exit 1; }
 here() { # those of them that still run
   if command -v tasklist > /dev/null; then
-    while read -r id; do tasklist //NH //FI "PID eq $id" | tr -d '\r' | grep -w "$id" || true; done < "$out/started"
+    # (With this variable Git Bash leaves "/NH" as it is, whatever else is set. An error is no answer: it counts as one that is left.)
+    while read -r id; do
+      said=$(MSYS_NO_PATHCONV=1 tasklist /NH /FI "PID eq $id" 2>&1) || said="$id: tasklist failed: $said"
+      tr -d '\r' <<< "$said" | grep -w "$id" || true
+    done < "$out/started"
   else
     while read -r id; do ps -o pid=,comm= -p "$id" || true; done < "$out/started"
   fi
