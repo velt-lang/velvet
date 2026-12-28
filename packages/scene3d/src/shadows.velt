@@ -70,39 +70,76 @@ const NOWHERE: Place = { eye: vec3(0.0, 0.0, 0.0), turn: Quat.none, size: -1.0, 
 /** One map, and what is drawn into it. */
 export class ShadowMap {
   readonly list: DrawList = new DrawList();
+  readonly still: DrawList = new DrawList();
+  readonly movers: DrawList = new DrawList();
   /** To be drawn, by whoever sets it back: it moved, or what is in it did. */
   due: bool = false;
   /** Some light has it now; `list` is right only then. */
   used: bool = false;
   /** The layer it is drawn into. */
   target: Texture | null = null;
+  /** The retained depth image; made only when a mover first appears. */
+  kept: Texture | null = null;
+  /** Whether the retained image must be redrawn before it is copied. */
+  staticDue: bool = false;
+  /** Whether the current map has movers to draw over its retained image. */
+  moving: bool = false;
+  /** Many objects were placed in this picture: draw the old map whole and keep the retained layer stale. */
+  wholeDue: bool = false;
+  staticReady: bool = false;
+  looked: i64 = 0;
   /** From the world to the map. */
   toClip: Mat4 = Mat4.identity;
   /** How fine models are looked at. */
   glance: Glance = NO_GLANCE;
   /** What the card chooses of them. */
   readonly fine: Choosings = new Choosings(true);
+  readonly #stillFine: Choosings = new Choosings(true);
+  readonly #moverFine: Choosings = new Choosings(true);
   #lens: Uniforms = new Uniforms(16);
   #seen: Seen = new Seen();
+  #stillSeen: Seen = new Seen();
+  #moverSeen: Seen = new Seen();
+  #activeSeen: Seen | null = null;
   #bound: Bound = new Bound();
+  #stillBound: Bound = new Bound();
+  #moverBound: Bound = new Bound();
   #place: Place = NOWHERE;
   #version: i64 = -1;
   #materials: i64 = -1;
   /** Of the world's own shaders: their values, and the time. */
   #own: i64 = -1;
   #time: f64 = 0.0;
+  #placeMoved: bool = false;
+  #lookedAt: i64 = -1;
+  #stillPictures: i64 = 0;
+  #top: f64 = -Infinity;
+  #activeFine: Choosings = this.fine;
+  #inKept: i32[] = [];
+  #drawn: i32 = 0;
+  #keptCount: i64 = 0;
+  #stillSlots: i32[] = [];
+  #moverSlots: i32[] = [];
 
   get sent(): i64 {
     return this.#lens.sent + this.#seen.sent;
   }
 
+  get fineActive(): Choosings {
+    return this.#activeFine;
+  }
+
   /** It shows nothing any more: its texture is another. */
   forget(target: Texture): void {
     this.target?.dispose();
+    this.kept?.dispose();
+    this.kept = null;
     this.target = target;
     this.#place = NOWHERE;
     // Perhaps its light was looked at already for this picture: what it lists is right then.
     this.due = true;
+    this.staticDue = false;
+    this.moving = false;
   }
 
   /** For a sun: `place.eye` is the middle of a sphere of `place.size`, seen from the sun's side. */
@@ -132,10 +169,16 @@ export class ShadowMap {
     };
     // What is smaller than a pixel would only flicker.
     this.list.cast(world, frustum, r / (SUN_SIDE as f64));
+    this.#classify(world);
     // As deep as what is in it, so that nothing is cut off.
     let top = c.dot(z) + r;
     const [list, n] = [this.list.seen, this.list.count];
-    const [xs, ys, zs, rs] = [world.sphereX, world.sphereY, world.sphereZ, world.castR];
+    const [xs, ys, zs, rs] = [
+      world.tables.sphereX(),
+      world.tables.sphereY(),
+      world.tables.sphereZ(),
+      world.tables.castR(),
+    ];
     const [zx, zy, zz] = [z.x as f32, z.y as f32, z.z as f32];
     let most = top as f32;
     for (let i: i64 = 0; i < n; i++) {
@@ -144,6 +187,8 @@ export class ShadowMap {
       most = high > most ? high : most;
     }
     top = Math.max(top, (most as f64) + r * 1e-3);
+    this.#top = Math.max(this.#top, top);
+    top = this.#top;
     const depth = top - (c.dot(z) - r);
     const view = turned(place.turn, c + z * (top - c.dot(z)));
     this.toClip = Mat4.orthographic(2.0 * r, 2.0 * r, 0.0, depth) * view;
@@ -164,6 +209,7 @@ export class ShadowMap {
     const pixels = (SPOT_SIDE as f64) / (2.0 * place.size) * (1.0 + place.size * place.size);
     this.glance = { frustum, eye: place.eye, pixels, perspective: true, near, error: FINE_ERROR };
     this.list.cast(world, frustum, 0.0);
+    this.#classify(world);
     this.#compare(world);
   }
 
@@ -175,8 +221,9 @@ export class ShadowMap {
     ) {
       return true;
     }
-    if (!this.#place.equals(place)) {
-      this.#version = -1;
+    this.#placeMoved = !this.#place.equals(place);
+    if (this.#placeMoved) {
+      this.#top = -Infinity;
     }
     this.#place = place;
     return false;
@@ -188,9 +235,14 @@ export class ShadowMap {
     return (own && this.#own !== world.ownVersion) || (timed && this.#time !== world.time);
   }
 
+  /** Whether a shader that reads the world's time moves its casters in this picture. */
+  #timedChanged(world: World): bool {
+    return this.list.timed && this.#time !== world.time;
+  }
+
   /** Finds out whether what is seen now looks other than what was drawn. */
   #compare(world: World): void {
-    const d = this.#lens.data;
+    const d = this.#lens.data();
     column(d, 0, this.toClip.x);
     column(d, 4, this.toClip.y);
     column(d, 8, this.toClip.z);
@@ -200,6 +252,9 @@ export class ShadowMap {
     const materials = world.materialVersion - world.arrivals;
     let due = this.#version < 0 || (this.list.holes && this.#materials !== materials);
     due = due || this.#ownChanged(world);
+    if (this.kept !== null && due) {
+      this.staticDue = true;
+    }
     for (let i: i64 = 0; i < n && !due; i++) {
       due = changedAt[list[i] as i32] > this.#version;
     }
@@ -211,6 +266,126 @@ export class ShadowMap {
     this.#time = world.time;
   }
 
+  /** Separates the current search once; the marks describe the last retained layer. */
+  #classify(world: World): void {
+    const before = this.#lookedAt;
+    const marking = this.#drawn;
+    const first = before < 0;
+    this.wholeDue = false;
+    const current = this.list.seen;
+    const n = this.list.count;
+    if (this.kept === null && world.version === before) {
+      this.looked = 0;
+      return;
+    }
+    this.looked = n;
+    while ((this.#inKept.length as i64) < (world.tables.castR().length as i64)) {
+      this.#inKept.push(-1);
+    }
+    this.#stillSlots.length = 0;
+    this.#moverSlots.length = 0;
+    let stood: i64 = 0;
+    let placedCount: i64 = 0;
+    let alteredCount: i64 = 0;
+    let stale = this.staticDue;
+    let anyPlaced = false;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = current[i] as i32;
+      const placed = before >= 0 && world.changedAt[s] > before && world.alteredAt[s] <= before;
+      const inKept = this.kept !== null && this.#inKept[s] === marking;
+      const changed = before >= 0 && world.changedAt[s] > before;
+      const altered = before >= 0 && world.changedAt[s] > before && !placed;
+      alteredCount += altered ? 1 : 0;
+      anyPlaced = anyPlaced || placed;
+      placedCount += placed ? 1 : 0;
+      if (inKept) {
+        stood += 1;
+        stale = stale || placed || changed;
+      }
+    }
+    const left = !first && this.kept !== null && (!this.staticDue && stood < this.#keptCount);
+    stale = stale || left;
+    const materials = world.materialVersion - world.arrivals;
+    const timed = this.#timedChanged(world);
+    let rebuild =
+      this.#placeMoved ||
+      (this.list.holes && this.#materials !== materials) ||
+      (this.#ownChanged(world) && !timed);
+    // A moving map or time-driven caster needs the old whole-map path; its retained layer stays stale.
+    if (this.#placeMoved || timed) {
+      this.wholeDue = true;
+      this.staticDue = this.staticDue || this.kept !== null;
+      this.moving = false;
+      this.due = true;
+      this.#lookedAt = world.version;
+      return;
+    }
+    if (alteredCount > 0 || left) {
+      this.wholeDue = true; // An altered or missing caster makes the retained layer unsafe to copy.
+      this.staticDue = this.staticDue || this.kept !== null;
+      this.moving = false;
+      this.due = true;
+      this.#lookedAt = world.version;
+      return;
+    }
+    if (this.kept === null && !anyPlaced) {
+      this.#lookedAt = world.version;
+      return;
+    }
+    // A heavily moving layer is cheaper as one whole pass; retain its old layer for when it settles.
+    if (placedCount > n / 4) {
+      this.wholeDue = true;
+      this.staticDue = this.staticDue || this.kept !== null;
+      this.moving = false;
+      this.due = true;
+      this.#lookedAt = world.version;
+      return;
+    }
+    if (this.kept !== null && this.staticDue && placedCount === 0 && !this.#placeMoved && !timed) {
+      this.wholeDue = true; // A stale retained layer must be redrawn before changed lists are used.
+      this.moving = false;
+      this.#lookedAt = world.version;
+      return;
+    }
+    if (this.kept === null && anyPlaced) {
+      const target = this.target;
+      if (target === null) {
+        return;
+      }
+      this.kept = Texture.make({
+        width: target.width,
+        height: target.height,
+        format: Format.Depth32f,
+        use: TextureUse.Target | TextureUse.Sampled | TextureUse.Read,
+        name: "scene3d/static-shadows",
+      });
+      stale = true;
+    }
+    // A large group of resting movers is cheaper to absorb into one retained redraw.
+    const restingMovers = n - stood - placedCount;
+    if (!rebuild && this.kept !== null && restingMovers > n / 4) {
+      rebuild = true;
+    }
+    for (let i: i64 = 0; i < n; i++) {
+      const s = current[i] as i32;
+      const placed = before >= 0 && world.changedAt[s] > before;
+      const stands = this.kept !== null && this.#inKept[s] === marking;
+      if (stale || rebuild) {
+        (placed ? this.#moverSlots : this.#stillSlots).push(s);
+      } else if (!stands) {
+        this.#moverSlots.push(s);
+      }
+    }
+    this.still.castSlots(world, this.#stillSlots, this.#stillSlots.length as i64);
+    this.movers.castSlots(world, this.#moverSlots, this.#moverSlots.length as i64);
+    this.#stillSeen.send(this.still.seen, this.still.count);
+    this.#moverSeen.send(this.movers.seen, this.movers.count);
+    this.moving = this.movers.count > 0;
+    this.staticDue = this.staticDue || stale || rebuild;
+    this.due = this.due || stale || rebuild || anyPlaced;
+    this.#lookedAt = world.version;
+  }
+
   /** The group 0 of `p`. `holes`: its shader reads the materials; `bent`: the bones; `mapped`: images. */
   bindings(
     p: Pipeline,
@@ -220,16 +395,23 @@ export class ShadowMap {
     mapped: bool,
     chosen: Choosing | null = null,
   ): Bindings {
-    const bound = chosen?.bound ?? this.#bound;
+    const active = this.#activeSeen ?? this.#seen;
+    const bound =
+      chosen?.bound ??
+      (
+        active === this.#stillSeen
+          ? this.#stillBound
+          : active === this.#moverSeen ? this.#moverBound : this.#bound
+      );
     // Both only grow, so no two pairs have one sum.
-    const have = bound.get(p, memory.epoch + this.#seen.epoch);
+    const have = bound.get(p, memory.epoch + active.epoch);
     if (have !== null) {
       return have;
     }
     const all: Resource[] = [
       this.#lens.buffer,
       memory.objects,
-      chosen?.chosen ?? this.#seen.buffer,
+      chosen?.chosen ?? (this.#activeSeen ?? this.#seen).buffer,
     ];
     if (holes) {
       all.push(memory.materials);
@@ -243,6 +425,57 @@ export class ShadowMap {
     return bound.keep(p, p.bind(0, all));
   }
 
+  useStill(): void {
+    this.#activeSeen = this.#stillSeen;
+    this.#activeFine = this.#stillFine;
+  }
+
+  useMovers(): void {
+    this.#activeSeen = this.#moverSeen;
+    this.#activeFine = this.#moverFine;
+  }
+
+  useFull(): void {
+    this.#activeSeen = this.#seen;
+    this.#activeFine = this.fine;
+  }
+
+  copyKept(): void {
+    const target = this.target;
+    const kept = this.kept;
+    if (target !== null && kept !== null) {
+      target.writeTexture(kept);
+    }
+  }
+
+  finishStatic(): void {
+    this.#drawn += 1;
+    this.#keptCount = this.still.count;
+    for (let i: i64 = 0; i < this.still.count; i++) {
+      this.#inKept[this.still.seen[i] as i32] = this.#drawn;
+    }
+  }
+
+  /** Retained storage is useful only while a map is being used by a moving scene. */
+  ageStillMap(): void {
+    if (this.kept === null || this.moving) {
+      this.#stillPictures = 0;
+      return;
+    }
+    this.#stillPictures += 1;
+    if (this.#stillPictures >= 600) {
+      this.releaseKept();
+    }
+  }
+
+  releaseKept(): void {
+    this.kept?.dispose();
+    this.kept = null;
+    this.staticDue = false;
+    this.moving = false;
+    this.#stillPictures = 0;
+  }
+
   /** The numbers of the objects in it, on the card. */
   get seen(): Seen {
     return this.#seen;
@@ -251,8 +484,15 @@ export class ShadowMap {
   dispose(): void {
     this.fine.dispose();
     this.#bound.dispose();
+    this.#stillBound.dispose();
+    this.#moverBound.dispose();
+    this.#stillFine.dispose();
+    this.#moverFine.dispose();
     this.#lens.dispose();
     this.#seen.dispose();
+    this.#stillSeen.dispose();
+    this.#moverSeen.dispose();
+    this.kept?.dispose();
     this.target?.dispose();
   }
 }
@@ -286,7 +526,7 @@ export class Shadows {
     for (const m of this.maps) {
       m.used = false;
     }
-    const lights = world.lightData;
+    const lights = world.tables.lightData();
     for (let k: i64 = 0; k < (lights.length as i64); k += LIGHT) {
       const shadow = lights[k + 14] as i64;
       if (shadow === 0) {
@@ -303,6 +543,11 @@ export class Shadows {
         this.#spot(world, shadow, { eye: at, turn, size: more, far: 1.0 / end });
       }
     }
+    for (const m of this.maps) {
+      if (!m.used) {
+        m.releaseKept();
+      }
+    }
     this.#table.send();
   }
 
@@ -315,7 +560,7 @@ export class Shadows {
       this.#share(0, CASCADES, all);
     }
     const { x, y, z } = axes(turn);
-    const d = this.#table.data;
+    const d = this.#table.data();
     column(d, 0, { x: x.x, y: x.y, z: x.z, w: world.throwers.offsets[1] });
     column(d, 4, { x: y.x, y: y.y, z: y.z, w: 0.0 });
     column(d, 8, { x: z.x, y: z.y, z: z.z, w: 0.0 });
@@ -372,7 +617,7 @@ export class Shadows {
     const wide = Math.min(Math.tan(Math.min(place.size, 1.4)) * more, 6.0);
     const map = this.maps[CASCADES + n];
     map.spot(world, { eye: place.eye, turn: place.turn, size: wide, far: place.far });
-    const [d, k, m] = [this.#table.data, (shadow - 1) * SHADOW, map.toClip];
+    const [d, k, m] = [this.#table.data(), (shadow - 1) * SHADOW, map.toClip];
     column(d, k, { x: m.x.x, y: m.y.x, z: m.z.x, w: m.w.x });
     column(d, k + 4, { x: m.x.y, y: m.y.y, z: m.z.y, w: m.w.y });
     column(d, k + 8, { x: m.x.z, y: m.y.z, z: m.z.z, w: m.w.z });

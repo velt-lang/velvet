@@ -1,6 +1,7 @@
-// scene3d (internal): the choice of a fine model's pieces on the card, in WGSL: the same questions as `Levels.choose` asks, in four
+// scene3d (internal): the choice of a fine model's pieces on the card, in WGSL: the same questions as `Levels.choose` asks, in five
 // steps. Each group of each object is asked once whether what comes of it is good enough, and all its pieces read that one answer:
-// so no rounding can open a hole between two levels.
+// so no rounding can open a hole between two levels. A piece is of the cut only where the group that it goes into isn't good enough: so
+// only the pieces of those groups are looked at, which are few of all that a wood full of rocks has.
 
 /**
  * How often pieces are chosen for a picture, until there is room for them: each time coarser, and the last time only the coarsest
@@ -16,6 +17,8 @@ const MOST_COARSER = 4096.0;
 /** Numbers of a group, and of a piece, in their buffers (`Levels.groupTable`, `pieceTable`). */
 export const GROUP: i64 = 8;
 export const PIECE: i64 = 12;
+/** So many pieces of a group at the most (MOST in fine/src/groups.velt, 24), and of a part of what goes into nothing coarser. */
+export const BLOCK: i64 = 32;
 /** Triangles that each chosen piece has room for in the index buffer; what it has fewer of are three times one corner. */
 export const ROOM: i64 = 128;
 
@@ -35,16 +38,18 @@ struct Job {
   wide: u32,                // workgroups in a row of a dispatch
   base: u32,                // so many pieces of others come before in the index buffer
   fresh: u32,               // 1: it begins as fine as is asked, whatever the last picture took
-  again: vec4u,             // workgroups, in a row and rows, of the first step and of the second
+  again: vec4u,             // workgroups, in a row and rows, of the first step
 }
-// Of this picture: how many were chosen, how often it was tried, and whether it is told.
-struct Count { chosen: u32, tries: u32, told: u32, spare: u32 }
+// Of this picture: how many were chosen, how often it was tried, whether it is told, and how many groups are open.
+struct Count { chosen: u32, tries: u32, told: u32, open: u32 }
 struct Object { x: vec4f, y: vec4f, z: vec4f, material: f32, bones: f32, spare_z: f32, spare_w: f32 }
-struct Group { ball: vec4f, error: f32, there: u32, asked: u32, spare_c: f32 }
+struct Group { ball: vec4f, error: f32, there: u32, asked: u32, lies: u32 }  // lies: its first piece, and from bit 24 on how many
 struct Piece { ball: vec4f, made: u32, group: u32, corner: u32, triangle: u32, triangles: u32, spare_a: u32, spare_b: u32, spare_c: u32 }
 struct Chosen { object: u32, corner: u32, triangle: u32, triangles: u32 }
 const NONE = 0xffffffffu;
 const LAST = ${TRIES - 1}u;
+// The error of what goes into nothing coarser: never good enough.
+const ALWAYS = 1e30;
 @group(0) @binding(0) var<uniform> job: Job;`;
 
 const PLACES = `
@@ -65,15 +70,26 @@ fn longest(o: Object) -> f32 {
   return sqrt(max(dot(x, x) + ab + ca, max(dot(y, y) + ab + bc, dot(z, z) + bc + ca)));
 }`;
 
-/** 1. Which groups' errors are too small to be seen. */
+/** 1. Which groups' errors are too small to be seen; the others are open, and listed: by object and group. */
 export const JUDGE = `${TYPES}${PLACES}
 @group(0) @binding(3) var<storage, read> groups: array<Group>;
 @group(0) @binding(4) var<storage, read_write> fine: array<u32>;
 @group(0) @binding(5) var<storage, read> coarser: f32;
-@group(0) @binding(6) var<storage, read> count: Count;
+struct Counts { chosen: u32, tries: u32, told: u32, open: atomic<u32> }
+@group(0) @binding(6) var<storage, read_write> count: Counts;
+@group(0) @binding(7) var<storage, read_write> open: array<u32>;
+fn opens(i: u32) {
+  fine[i] = 0u;
+  open[atomicAdd(&count.open, 1u)] = i;
+}
 @compute @workgroup_size(64) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
   let i = (w.y * job.wide + w.x) * 64u + l;
   if (i >= job.objects * job.groups) {
+    return;
+  }
+  let g = groups[i % job.groups];
+  if (g.error >= ALWAYS) {
+    opens(i);
     return;
   }
   if (count.tries == LAST) {
@@ -84,23 +100,27 @@ export const JUDGE = `${TYPES}${PLACES}
   // (0 in a new buffer.)
   let error = job.error * select(max(coarser, 1.0), 1.0, job.fresh == 1u && count.tries == 0u);
   let o = objects[u32(seen[job.first + i / job.groups])];
-  let g = groups[i % job.groups];
   let long = longest(o);
   var away = 1.0;
   if (job.eye.w == 1.0) {
     away = max(distance(placed(o, g.ball.xyz), job.eye.xyz) - g.ball.w * long, job.near);
   }
   // (What it is made of may not be there: PagedLevels.)
-  fine[i] = select(0u, 1u, g.there == 0u || g.error * long * job.pixels <= error * away);
+  if (g.there == 0u || g.error * long * job.pixels <= error * away) {
+    fine[i] = 1u;
+  } else {
+    opens(i);
+  }
 }`;
 
 /**
  * The same for a model of which only a part is there (PagedLevels): it also notes how much too coarse each group is that is in sight, whether
  * what it is made of is there or not: 1 for just so, and 256 more for each time that it is twice as much.
+ * (It binds eight storage buffers, as `CHOOSE` does: no more than eight are there on every card.)
  */
 export const JUDGE_ASKING = JUDGE.replace(
   "@compute",
-  `@group(0) @binding(7) var<storage, read_write> asked: array<atomic<u32>>;
+  `@group(0) @binding(8) var<storage, read_write> asked: array<atomic<u32>>;
 fn ask(g: u32, center: vec3f, radius: f32, much: f32) {
   for (var j = 0; j < 6; j++) {
     if (dot(job.planes[j], vec4f(center, 1.0)) < -radius) {
@@ -119,20 +139,38 @@ fn ask(g: u32, center: vec3f, radius: f32, much: f32) {
   }`,
 );
 
-/** 2. Which pieces are of the cut and in sight. */
+/** 2. One workgroup for each open group. */
+export const SPREAD = `${TYPES}
+@group(0) @binding(1) var<storage, read> count: Count;
+@group(0) @binding(2) var<storage, read_write> calls: array<u32, 14>;
+@compute @workgroup_size(1) fn main() {
+  calls[11] = min(count.open, job.wide);
+  calls[12] = max((count.open + job.wide - 1u) / job.wide, 1u);
+  calls[13] = 1u;
+}`;
+
+/** 3. Which of their pieces are of the cut and in sight. */
 export const CHOOSE = `${TYPES}${PLACES}
 @group(0) @binding(3) var<storage, read> pieces: array<Piece>;
 @group(0) @binding(4) var<storage, read> fine: array<u32>;
 @group(0) @binding(5) var<storage, read_write> chosen: array<Chosen>;
-@group(0) @binding(6) var<storage, read_write> count: atomic<u32>;
-@compute @workgroup_size(64) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
-  let i = (w.y * job.wide + w.x) * 64u + l;
-  if (i >= job.objects * job.pieces) {
+struct Counts { chosen: atomic<u32>, tries: u32, told: u32, open: u32 }
+@group(0) @binding(6) var<storage, read_write> count: Counts;
+@group(0) @binding(7) var<storage, read> open: array<u32>;
+@group(0) @binding(8) var<storage, read> groups: array<Group>;
+@compute @workgroup_size(${BLOCK}) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let n = w.y * job.wide + w.x;
+  if (n >= count.open) {
     return;
   }
-  let k = i / job.pieces;
-  let p = pieces[i % job.pieces];
-  if ((p.made != NONE && fine[k * job.groups + p.made] == 0u) || (p.group != NONE && fine[k * job.groups + p.group] == 1u)) {
+  let i = open[n];
+  let k = i / job.groups;
+  let lies = groups[i % job.groups].lies;
+  if (l >= lies >> 24u) {
+    return;
+  }
+  let p = pieces[(lies & 0xffffffu) + l];
+  if (p.made != NONE && fine[k * job.groups + p.made] == 0u) {
     return;
   }
   let number = u32(seen[job.first + k]);
@@ -144,14 +182,14 @@ export const CHOOSE = `${TYPES}${PLACES}
       return;
     }
   }
-  let slot = atomicAdd(&count, 1u);
+  let slot = atomicAdd(&count.chosen, 1u);
   if (slot < job.room) {
     chosen[slot] = Chosen(number, p.corner, p.triangle, p.triangles);
   }
 }`;
 
 /**
- * 3. How much is to be written and drawn, if there is room for it. If not, nothing of it, and the first two steps are done again, coarser;
+ * 4. How much is to be written and drawn, if there is room for it. If not, nothing of it, and the first three steps are done again, coarser;
  * the pictures that follow begin so, and go back to finer ones while a quarter of the room is free, not further: or they would be
  * finer and coarser in turn. Who has room for all it can show, and a shadow map, begin as fine as is asked each time (`Job.fresh`).
  */
@@ -160,6 +198,7 @@ export const TELL = `${TYPES}
 @group(0) @binding(2) var<storage, read_write> calls: array<u32, 14>;
 @group(0) @binding(3) var<storage, read_write> coarser: f32;
 @compute @workgroup_size(1) fn main() {
+  count.open = 0u;
   if (count.told == 1u) {
     return;
   }
@@ -169,7 +208,7 @@ export const TELL = `${TYPES}
     coarser = min(before * much, ${MOST_COARSER.toFixed(1)});
     count.tries += 1u;
     count.chosen = 0u;
-    calls = array<u32, 14>(0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, job.again.x, job.again.y, 1u, job.again.z, job.again.w, 1u);
+    calls = array<u32, 14>(0u, 1u, 1u, 0u, 1u, 0u, 0u, 0u, job.again.x, job.again.y, 1u, 0u, 1u, 1u);
     return;
   }
   if (count.tries == 0u && count.chosen * 4u < job.room * 3u) {
@@ -181,7 +220,7 @@ export const TELL = `${TYPES}
   calls = array<u32, 14>(n, 1u, 1u, n * ${ROOM * 3}u, 1u, job.base * ${ROOM * 3}u, 0u, 0u, 0u, 1u, 1u, 0u, 1u, 1u);
 }`;
 
-/** 4. The indices: each says which of the chosen it belongs to, and which of that one's corners it is. */
+/** 5. The indices: each says which of the chosen it belongs to, and which of that one's corners it is. */
 export const WRITE = `${TYPES}
 @group(0) @binding(1) var<storage, read> chosen: array<Chosen>;
 @group(0) @binding(2) var<storage, read> triangles: array<u32>;
@@ -198,3 +237,39 @@ export const WRITE = `${TYPES}
   indices[o + 1u] = three.y;
   indices[o + 2u] = three.z;
 }`;
+
+/** The bits of 1e30, as `ALWAYS` in the shader. */
+const NEVER: u32 = 0x7149f2ca;
+
+/**
+ * Says in `groups` (rows of `GROUP` numbers) where each one's pieces lie in `pieces` (rows of `PIECE`): those that go into one have to lie
+ * together, and be no more than `BLOCK`: it throws else. What goes into nothing gets groups at the end, `BLOCK` pieces each, that are never good enough.
+ */
+export function placeGroups(groups: u32[], pieces: readonly u32[]): void {
+  const n = (groups.length as i64) / GROUP;
+  let from: i64 = 0;
+  const all = (pieces.length as i64) / PIECE;
+  while (from < all) {
+    const g = pieces[from * PIECE + 5] as i64;
+    let end = from + 1;
+    while (end < all && (pieces[end * PIECE + 5] as i64) === g && (g < n || end - from < BLOCK)) {
+      end += 1;
+    }
+    const lies = (from | ((end - from) << 24)) as u32;
+    if (g < n) {
+      // (Pieces that nobody looks at would be holes in the model.)
+      if (end - from > BLOCK) {
+        throw new RangeError(
+          `scene3d: ${end - from} pieces of a fine model go into group ${g}: there can be ${BLOCK}`,
+        );
+      }
+      if (groups[g * GROUP + 7] !== 0) {
+        throw new Error(`scene3d: the pieces that go into group ${g} of a fine model lie apart`);
+      }
+      groups[g * GROUP + 7] = lies;
+    } else {
+      groups.push(0, 0, 0, 0, NEVER, 1, 0xffffffff, lies);
+    }
+    from = end;
+  }
+}

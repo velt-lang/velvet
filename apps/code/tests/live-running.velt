@@ -1,0 +1,447 @@
+// code-app: live values in the whole app: nothing is built or started before the yes to it, the app has what stands in the editor, and a
+// save that it can't show brings a new one. The compiler and the app are within the test.
+
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "velt/fs";
+import { connect } from "velt/net";
+import { describe, expect, it } from "velt/test";
+import { Lines } from "velvet-tune/live/lines";
+import { meetEditor } from "velvet-tune/live/meeting";
+import { Told } from "velvet-tune/live/messages";
+import { copied } from "../src/live/copied";
+import { manifests } from "../src/live/manifests";
+import { Lives } from "../src/live/lives";
+import { fileOf, placeOf } from "../src/live/place";
+import { liveValuesOf } from "../src/live/plugin";
+import { Job, Programs } from "../src/live/programs";
+import { inOneWay } from "../src/servers/paths";
+import { Folder, linked } from "./folder";
+import { inQuotes } from "./shop";
+
+const PART = `export const Part = component(() => () => (
+  <view label="One" style={{ gap: 12.0, width: size() }} />
+));
+`;
+const QUESTION = "Do you trust the authors of ";
+const TITLE = "Live Values: Start or Stop";
+
+/** So long (ms) a program needs that ends slowly. */
+const SLOW = 200;
+
+/** Something that runs until the test ends it, or the editor does. */
+class Work {
+  readonly done: Promise<string>;
+  /** Which program it writes, or is. */
+  readonly program: string;
+  isEnded: bool = false;
+  isOver: bool = false;
+  isSlow: bool = false;
+  #over: (why: string) => void = (_) => {};
+
+  constructor(program: string) {
+    this.program = program;
+    this.done = new Promise<string>((resolve) => {
+      this.#over = resolve;
+    });
+  }
+
+  over(why: string = ""): void {
+    this.isOver = true;
+    const over = this.#over;
+    over(why);
+  }
+
+  get job(): Job {
+    return {
+      done: this.done,
+      end: () => {
+        this.isEnded = true;
+        if (this.isSlow) {
+          const _ = setTimeout(() => this.over("it was ended"), SLOW);
+        } else {
+          this.over("it was ended");
+        }
+      },
+    };
+  }
+}
+
+/** An app that was started, without a window: all that it was told, the last behind. */
+class App extends Work {
+  readonly told: string[] = [];
+  isGone: bool = false;
+
+  async join(port: i64, secret: string): Promise<void> {
+    try {
+      const stream = await connect(`127.0.0.1:${port}`);
+      const lines = new Lines(stream);
+      await meetEditor(stream, lines, secret);
+      for (let line = await lines.next(100000); line !== null; line = await lines.next(100000)) {
+        const { overs, turn } = JSON.parse<Told>(line);
+        this.told.push(overs.map((o) => `${o.place} ${o.name} ${o.text}`).join(", "));
+        await stream.write(`${JSON.stringify({ took: turn })}\n`);
+      }
+      stream.close();
+    } catch (_) {
+      // (Broken off.)
+    }
+    this.isGone = true;
+  }
+
+  get last(): string {
+    return this.told.at(-1) ?? "nothing";
+  }
+}
+
+class Desk {
+  readonly app: Folder;
+  readonly builds: Work[] = [];
+  readonly apps: App[] = [];
+  /** What ran while a build began, by its program. */
+  readonly beside: string[] = [];
+  readonly lives: Lives = new Lives();
+  readonly file: string;
+
+  constructor(name: string) {
+    const programs: Programs = {
+      copy: async ({ copy, sources }) => copied(sources, copy),
+      manifests: async ({ root }) => manifests(root),
+      build: (_, program) => {
+        const work = new Work(program);
+        for (const w of [...this.builds, ...this.apps]) {
+          if (!w.isOver) {
+            this.beside.push(w.program);
+          }
+        }
+        this.builds.push(work);
+        return work.job;
+      },
+      start: (_, program, port, secret) => {
+        const app = new App(program);
+        this.apps.push(app);
+        const _j = app.join(port, secret);
+        return app.job;
+      },
+    };
+    const files = {
+      "apps/gallery/src/part.velt": PART,
+      "apps/gallery/src/other.velt": "export const a = 1;\n",
+      "apps/tune/src/live.velt": "// It\n",
+      "apps/tune/package.velt": "// It\n",
+      "velt.lock.json": "{}\n",
+    };
+    this.app = new Folder(`live-${name}`, files, [liveValuesOf(this.lives, (_) => programs)]);
+    this.file = `${this.app.path}/apps/gallery/src/part.velt`;
+  }
+
+  get uri(): string {
+    return `file://${this.file}`;
+  }
+
+  async open(): Promise<void> {
+    const _ = await this.app.bench.open(this.file);
+    await this.app.until(() => this.app.bench.files.get(this.file) !== null);
+  }
+
+  /** Presses, and waits for the question. */
+  async asked(): Promise<void> {
+    this.press();
+    await this.app.until(() => this.app.hears(QUESTION));
+  }
+
+  /** Asks, and says yes. */
+  async trusted(): Promise<void> {
+    await this.asked();
+    this.app.click("button", "Trust, Build and Start");
+  }
+
+  press(): void {
+    const command = this.app.bench.commands.find((c) => c.title === TITLE);
+    command!.run(this.app.bench);
+    this.app.frames();
+  }
+
+  put(was: string, now: string): void {
+    const document = this.app.bench.files.get(this.file)!;
+    const from = document.text.indexOf(was) as i64;
+    const _ = document.edit([{ from, to: from + (was.length as i64), text: now }]);
+    this.app.frames();
+  }
+
+  async save(): Promise<void> {
+    const _ = await this.app.bench.save();
+    this.app.frames();
+  }
+
+  /** It is built and the app is there. */
+  async ready(nth: i64): Promise<App> {
+    await this.app.until(() => this.builds.length === nth);
+    // (A build that failed had no app.)
+    const app = this.apps.length;
+    this.builds[nth - 1].over();
+    await this.app.until(() => this.apps.length > app && this.app.hears("Live: running"));
+    return this.apps[app];
+  }
+
+  static async running(name: string): Promise<Desk> {
+    const d = new Desk(name);
+    await d.open();
+    await d.trusted();
+    const _ = await d.ready(1);
+    return d;
+  }
+
+  end(): void {
+    this.app.end();
+  }
+}
+
+const GAP = "part.velt#Part:0 style.gap";
+
+describe("live values", () => {
+  it("build and start nothing before the yes, and Enter is none", async () => {
+    const d = new Desk("ask");
+    await d.open();
+    expect(d.app.hears("Live:")).toBe(false);
+    await d.asked();
+    expect(d.app.hears(`${QUESTION}${inQuotes(realpathSync(d.app.path))}?`)).toBe(true);
+    d.app.press("enter");
+    expect(d.app.hears(QUESTION)).toBe(false);
+    // (Whoever waits for the answer goes on with the next turn: a yes would be seen then.)
+    await sleep(1);
+    d.app.frames();
+    expect(d.app.hears("Live:")).toBe(false);
+    expect([d.builds.length as i64, d.apps.length as i64]).toEqual([0, 0]);
+    expect(existsSync(`${d.app.path}/apps/tune/target`)).toBe(false);
+    await d.asked();
+    d.app.press("escape");
+    expect(d.app.hears(QUESTION)).toBe(false);
+    await d.trusted();
+    await d.app.until(() => d.builds.length === 1);
+    expect(d.app.hears("Live: building")).toBe(true);
+    expect(readFileSync(`${d.app.path}/apps/tune/target/live/part.velt`)).toBe(
+      PART.replace("<view", `<view data-at="part.velt#Part:0"`),
+    );
+    d.end();
+    expect(d.builds[0].isEnded).toBe(true);
+  });
+
+  it("ask for nothing where no such app is", async () => {
+    const d = new Desk("none");
+    await d.app.open("notes.md");
+    d.press();
+    expect(d.app.hears(QUESTION)).toBe(false);
+    expect(d.app.hears("Live values are for")).toBe(true);
+    d.end();
+  });
+
+  it(
+    "show what stands in the editor, also what was there before the start and isn't saved",
+    async () => {
+      const d = new Desk("shows");
+      await d.open();
+      d.put("12.0", "13.0");
+      await d.trusted();
+      const app = await d.ready(1);
+      await d.app.until(() => app.last === `${GAP} 13.0`);
+      d.put("13.0", "14.0");
+      await d.app.until(() => app.last === `${GAP} 14.0`);
+      const _ = d.app.bench.editor!.session.undo();
+      await d.app.until(() => app.last === `${GAP} 13.0`);
+      // Saved, it needs no build: the app shows it.
+      await d.save();
+      expect(d.app.hears("Live: running")).toBe(true);
+      expect(d.builds.length).toBe(1);
+      d.end();
+      expect(app.isEnded).toBe(true);
+    },
+  );
+
+  it(
+    "build again when something was saved that isn't seen, and the app stays until the next is there",
+    async () => {
+      const d = await Desk.running("again");
+      const [first] = d.apps;
+      d.put("size()", "size() + 1.0");
+      await d.app.until(() => d.lives.isLater(d.uri, "Part:0", "style.width"));
+      await d.save();
+      await d.app.until(() => d.builds.length === 2);
+      expect(first.isEnded).toBe(false);
+      d.put("12.0", "15.0");
+      await d.app.until(() => first.last === `${GAP} 15.0`);
+      const second = await d.ready(2);
+      expect(first.isEnded).toBe(true);
+      await d.app.until(() => second.last === `${GAP} 15.0`);
+      expect(d.lives.isLater(d.uri, "Part:0", "style.width")).toBe(false);
+      d.end();
+    },
+  );
+
+  it("are never built into the program that runs, nor before what was ended is over", async () => {
+    const d = await Desk.running("turns");
+    for (let nth: i64 = 2; nth <= 3; nth++) {
+      d.put("size()", "size() + 1.0");
+      await d.app.until(() => d.lives.isLater(d.uri, "Part:0", "style.width"));
+      await d.save();
+      const app = await d.ready(nth);
+      expect(app.program).toBe(d.builds[nth - 1].program);
+      expect(d.beside.splice(0, 9)).toEqual([d.apps[nth - 2].program]);
+      expect(d.builds[nth - 1].program === d.apps[nth - 2].program).toBe(false);
+    }
+    // Stopped, an app may need a while; so may a build.
+    d.apps[2].isSlow = true;
+    d.press();
+    d.app.click("button", "Build Anew");
+    await d.app.until(() => d.app.hears(QUESTION));
+    d.app.click("button", "Trust, Build and Start");
+    await d.app.until(() => d.builds.length === 4);
+    d.builds[3].isSlow = true;
+    d.press();
+    d.app.click("button", "Build Anew");
+    await d.app.until(() => d.app.hears(QUESTION));
+    d.app.click("button", "Trust, Build and Start");
+    const _ = await d.ready(5);
+    expect(d.beside).toEqual([]);
+    d.end();
+  });
+
+  it("touch nothing where a link leads out of the folder", async () => {
+    const d = new Desk("link");
+    const theirs = `${d.app.path}/theirs`;
+    mkdirSync(`${theirs}/live`, { recursive: true });
+    writeFileSync(`${theirs}/live/keep.txt`, "It");
+    if (!linked(theirs, `${d.app.path}/apps/tune/target`)) {
+      d.end();
+      return;
+    }
+    await d.open();
+    await d.trusted();
+    await d.app.until(() => d.app.hears("Live: failed"));
+    expect(readFileSync(`${theirs}/live/keep.txt`)).toBe("It");
+    expect(d.builds.length).toBe(0);
+    d.end();
+  });
+
+  it("say when it can't be built, leave the app, and try again at the next save", async () => {
+    const d = await Desk.running("broken");
+    d.put("size()", "sise()");
+    await d.app.until(() => d.lives.isLater(d.uri, "Part:0", "style.width"));
+    await d.save();
+    await d.app.until(() => d.builds.length === 2);
+    d.builds[1].over("cannot find `sise`");
+    await d.app.until(() => d.app.hears("Live: failed"));
+    expect(d.apps[0].isEnded).toBe(false);
+    d.press();
+    expect(d.app.hears("cannot find `sise`")).toBe(true);
+    d.app.press("escape");
+    d.put("sise()", "size()");
+    await d.save();
+    const _ = await d.ready(3);
+    d.end();
+  });
+
+  it("are the app's own again when a file is closed without its changes", async () => {
+    const d = await Desk.running("closed");
+    const [app] = d.apps;
+    d.put("12.0", "16.0");
+    await d.app.until(() => app.last === `${GAP} 16.0`);
+    const closing = d.app.bench.close(d.app.bench.group.value, d.file);
+    d.app.frames();
+    d.app.click("button", "Don't Save");
+    const _ = await closing;
+    await d.app.until(() => app.last === "");
+    d.end();
+  });
+
+  it("are over when its window is closed, and when they are stopped", async () => {
+    const d = await Desk.running("over");
+    d.apps[0].over();
+    await d.app.until(() => !d.app.hears("Live:"));
+    await d.trusted();
+    const app = await d.ready(2);
+    d.press();
+    d.app.click("button", "Stop");
+    await d.app.until(() => app.isEnded && app.isGone);
+    expect(d.app.hears("Live:")).toBe(false);
+    d.end();
+  });
+});
+
+describe("the yes to live values", () => {
+  const SEEN_LATER = "size() + 1.0";
+
+  it("isn't used for a file that another program wrote", async () => {
+    const d = await Desk.running("theirs");
+    writeFileSync(d.file, PART.replace("size()", SEEN_LATER));
+    await d.app.until(() => {
+      const _ = d.app.bench.files.look();
+      return d.lives.isLater(d.uri, "Part:0", "style.width");
+    });
+    expect(d.app.hears("Live: running")).toBe(true);
+    expect(d.builds.length).toBe(1);
+    d.end();
+  });
+
+  for (const file of ["apps/tune/package.velt", "velt.lock.json", "packages/new/package.velt"]) {
+    it(`is over when ${file} is another: it stops, and asks again`, async () => {
+      const d = await Desk.running(`manifest-${file.replaceAll("/", "-")}`);
+      mkdirSync(`${d.app.path}/packages/new`, { recursive: true });
+      writeFileSync(`${d.app.path}/${file}`, "// Something else\n");
+      d.put("size()", SEEN_LATER);
+      await d.save();
+      await d.app.until(() => d.app.hears("is another than when you said yes"));
+      expect(d.app.hears(QUESTION)).toBe(true);
+      expect(d.apps[0].isEnded).toBe(true);
+      expect(d.builds.length).toBe(1);
+      d.app.click("button", "Trust, Build and Start");
+      const _ = await d.ready(2);
+      d.end();
+    });
+  }
+
+  it("isn't for what became another while it was asked", async () => {
+    const d = new Desk("meanwhile");
+    await d.open();
+    await d.asked();
+    writeFileSync(`${d.app.path}/velt.lock.json`, "{ }\n");
+    d.app.click("button", "Trust, Build and Start");
+    await d.app.until(() => d.app.hears("is another than when you said yes"));
+    expect(d.builds.length).toBe(0);
+    d.end();
+  });
+
+  it("is kept nowhere: each start asks, also one anew", async () => {
+    const d = await Desk.running("each");
+    d.press();
+    d.app.click("button", "Build Anew");
+    await d.app.until(() => d.app.hears(QUESTION));
+    expect(d.builds.length).toBe(1);
+    d.app.press("escape");
+    expect(d.app.hears("Live:")).toBe(false);
+    await d.asked();
+    expect(d.builds.length).toBe(1);
+    d.end();
+  });
+});
+
+describe("the place of an app", () => {
+  it("is compared in one way of writing, where a system has two", () => {
+    expect(inOneWay("C:\\a/b/c")).toBe("C:\\a\\b\\c");
+    expect(inOneWay("/a/b\\c")).toBe("/a/b\\c");
+  });
+
+  it("is found from a file of it, and no other file is one of it", () => {
+    const app = new Folder("live-place", {
+      "apps/gallery/src/in/part.velt": PART,
+      "apps/gallery/package.velt": "// It\n",
+      "apps/tune/src/live.velt": "// It\n",
+    });
+    const real = realpathSync(app.path);
+    const place = placeOf(`${app.path}/apps/gallery/src/in/part.velt`);
+    expect(place?.root).toBe(real);
+    expect(placeOf(`${app.path}/apps/gallery/package.velt`)).toBe(null);
+    expect(placeOf(`${app.path}/gone.velt`)).toBe(null);
+    expect(fileOf(place!, `${app.path}/apps/gallery/src/in/part.velt`)).toBe("in/part.velt");
+    expect(fileOf(place!, `${app.path}/apps/gallery/package.velt`)).toBe("");
+    app.end();
+  });
+});

@@ -1,0 +1,340 @@
+// tune: `differences`, what has to be put over the values of a running app so that it shows a text as it is now, and not as it was
+// built. It is sure of a value, or it says that this one is seen only after the next build: a wrong one is worse than a late one.
+// As long as a text can't be read (`readingOf` throws at each tag that is half typed), what was put over stays as it was, and nothing is
+// taken away: else the picture would jump at each letter. That is for who calls it.
+
+import { Patterns } from "../patterns";
+import { Field, Kind, STYLE, Tag, TEXT } from "../scan";
+import { themeColorIn } from "../themes";
+import { numberLike, wordsFor } from "../values";
+import { Reading, restIn, textOf } from "./reading";
+
+/** One value of the tags at `place`, which has the file before it in the app: `buttons.velt#Buttons:7`. */
+export type Over = {
+  readonly place: string;
+  readonly name: string;
+  readonly kind: Kind;
+  readonly text: string;
+  /** What the app was built with. A share is put over as so many times that. */
+  readonly built: string;
+};
+
+/**
+ * What is seen after the next build only. `name` "": all of `place`, a tag or a whole declaration. `CODE`: what is in a declaration beside
+ * its values, which may be put over still; of the file outside of all declarations when `place` is "".
+ */
+export type Later = { readonly place: string; readonly name: string };
+
+/** A value that can be put over as soon as it is another: what is known of it without the rest of its text. */
+export type Value = {
+  /** Where its letters are. */
+  readonly from: i64;
+  readonly to: i64;
+  readonly name: string;
+  /** The tag, or constant, that it is written in. */
+  readonly place: string;
+  /** The tags that show it. */
+  readonly shows: readonly string[];
+  /** As the app was built. */
+  readonly kind: Kind;
+  readonly built: string;
+  /** What it is in the text, which may be something else. */
+  readonly now: Kind;
+};
+
+export type Differences = {
+  readonly overs: readonly Over[];
+  readonly later: readonly Later[];
+  /** In the order of the text. */
+  readonly values: readonly Value[];
+};
+
+export const CODE = "#code";
+
+/** What takes any text. Of another name the program may know a few words only, and which ones isn't known here. */
+function isFree(name: string): bool {
+  switch (name) {
+    case TEXT:
+    case "title":
+    case "label":
+    case "placeholder":
+    case "description":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** What the runtime takes for itself, so that nothing can be put over it. */
+function isTaken(name: string): bool {
+  return name === "key" || name === "data-at";
+}
+
+/** What a tag's style takes in of a constant: "style...line". */
+const SPREAD = "style....";
+
+/** "Buttons:7" and "Buttons:<0" are in "Buttons"; "=line" is a constant. */
+function declarationOf(place: string): string {
+  const i = place.indexOf(":");
+  return i < 0 ? place : place.slice(0, i);
+}
+
+function byDeclaration(tags: readonly Tag[]): Map<string, Tag[]> {
+  const all = new Map<string, Tag[]>();
+  for (const t of tags) {
+    const name = declarationOf(t.place);
+    const have = all.get(name);
+    if (have === undefined) {
+      all.set(name, [t]);
+    } else {
+      have.push(t);
+    }
+  }
+  return all;
+}
+
+/** Whether these are the same tags in the same order, each in the same one. */
+function areSame(was: readonly Tag[], now: readonly Tag[]): bool {
+  return was.length === now.length &&
+    was.every((t, i) => {
+      const n = now[i];
+      return t.place === n.place && t.name === n.name && t.parent === n.parent;
+    });
+}
+
+/** Something among its attributes may have the same name as another and win over it. */
+function takesIn(t: Tag): bool {
+  return t.spread >= 0 || t.fields.some((f) => f.name.startsWith(SPREAD));
+}
+
+function isColor(kind: Kind): bool {
+  return kind === "color" || kind === "theme";
+}
+
+/** What `text`, a `kind` now, is to be put over as where the app has `value`, at none of the places yet; null: that can't be told. */
+export function overOf(value: Value, kind: Kind, text: string, p: Patterns): Over | null {
+  const { built, name } = value;
+  const over = (kind: Kind, as: string): Over => ({ place: "", name, kind, text: as, built });
+  if (isColor(value.kind) && isColor(kind)) {
+    return over(themeColorIn(text, p) === null ? "color" : "theme", text);
+  }
+  if (value.kind !== kind) {
+    return null;
+  }
+  switch (kind) {
+    case "flag":
+      return over("flag", text);
+    case "number":
+    case "share": {
+      // (The program has a whole number or one with a point there, and takes no other.)
+      const isWhole = !built.includes(".");
+      if ((isWhole && text.includes(".")) || (kind === "share" && parseFloat(built) === 0.0)) {
+        return null;
+      }
+      return over(kind, isWhole || text.includes(".") ? text : numberLike(built, parseFloat(text)));
+    }
+    case "text": {
+      // (Half a word is none that the program knows: "cen" for "center".)
+      const words = wordsFor(name, built);
+      const isKnown = words.length > 0 ? words.includes(text) : isFree(name);
+      return isKnown ? over("text", text) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Whether a `{...spread}` stands behind it, which may have another: the app knows, the text doesn't. */
+function isUnderSpread(t: Tag, f: Field): bool {
+  if (f.name === TEXT) {
+    return false;
+  }
+  const inStyle = f.name.startsWith(STYLE);
+  if (t.spread > (inStyle ? t.style?.from ?? 0 : f.value.at.from)) {
+    return true;
+  }
+  return inStyle &&
+    t.fields.some((o) => o.name.startsWith(SPREAD) && o.value.at.from > f.value.at.from);
+}
+
+/** The constant of its file that a tag's style is, or takes in alone; "": none, or more than one. */
+function constantOf(r: Reading, t: Tag): string {
+  const names: string[] = [];
+  for (const f of t.fields) {
+    if (f.name === "style" || f.name.startsWith(SPREAD)) {
+      const text = textOf(r, f);
+      names.push(text.startsWith("...") ? text.slice(3) : text);
+    }
+  }
+  return names.length === 1 ? names[0] : "";
+}
+
+class Comparing {
+  readonly #was: Reading;
+  readonly #now: Reading;
+  readonly overs: Over[] = [];
+  readonly later: Later[] = [];
+  readonly values: Value[] = [];
+  readonly #patterns: Patterns = new Patterns();
+  /** By a constant's name: `#uses`. */
+  readonly #used: Map<string, i64> = new Map<string, i64>();
+
+  constructor(was: Reading, now: Reading) {
+    this.#was = was;
+    this.#now = now;
+  }
+
+  /** The fields of one tag, or constant. `sure`: the declarations that have the tags they had. */
+  tag(was: Tag, now: Tag, sure: Set<string>): void {
+    const names = was.fields.map((f) => f.name);
+    const isSameList = names.join() === now.fields.map((f) => f.name).join();
+    if (!isSameList && (takesIn(was) || takesIn(now))) {
+      this.later.push({ place: now.place, name: "" });
+      return;
+    }
+    const seen = new Set<string>();
+    for (const f of now.fields) {
+      const twice = seen.has(f.name);
+      seen.add(f.name);
+      const i = names.indexOf(f.name);
+      if (i < 0 || twice) {
+        this.later.push({ place: now.place, name: f.name });
+        continue;
+      }
+      const [built, text] = [textOf(this.#was, was.fields[i]), textOf(this.#now, f)];
+      const isOther = was.fields[i].value.kind === "other" && f.value.kind === "other";
+      // (Of what is worked out the tags in it have their values by themselves.)
+      const isSame =
+        isOther
+          ? restIn(this.#was, was.fields[i].value.at) === restIn(this.#now, f.value.at)
+          : built === text &&
+            was.fields[i].value.kind === f.value.kind &&
+            was.fields[i].value.of === f.value.of;
+      const value = this.#valueOf(was.fields[i], now, f, built, sure);
+      if (value !== null) {
+        this.values.push(value);
+      }
+      if (isSame) {
+        continue;
+      }
+      const over = value === null ? null : overOf(value, f.value.kind, text, this.#patterns);
+      if (value === null || over === null) {
+        this.later.push({ place: now.place, name: f.name });
+        continue;
+      }
+      for (const place of value.shows) {
+        this.overs.push({ ...over, place });
+      }
+    }
+    for (const name of names) {
+      if (!seen.has(name)) {
+        this.later.push({ place: now.place, name });
+      }
+    }
+  }
+
+  /** `f` of `now`, where the app has `was`; null: nothing can be put over that. */
+  #valueOf(was: Field, now: Tag, f: Field, built: string, sure: Set<string>): Value | null {
+    const { kind, of } = was.value;
+    // (A share of something else than it was: how much that is only the program knows.)
+    const isOf = f.value.kind !== "share" || f.value.of === of;
+    if (kind === "other" || !isOf || isTaken(f.name) || isUnderSpread(now, f)) {
+      return null;
+    }
+    const { place } = now;
+    const shows = place.startsWith("=") ? this.users(place.slice(1), f.name, sure) : [place];
+    const { from, to } = f.value.at;
+    return shows === null
+      ? null
+      : { from, to, name: f.name, place, shows, kind, built, now: f.value.kind };
+  }
+
+  /** How often the code has this name, but as a field of something else. */
+  #uses(name: string): i64 {
+    const had = this.#used.get(name);
+    if (had !== undefined) {
+      return had;
+    }
+    const { code } = this.#now;
+    let all: i64 = 0;
+    for (const m of code.matchAll(new RegExp(`\\b${name}\\b`, "g"))) {
+      const before = code.slice(Math.max(0.0, m.index - 3.0), m.index);
+      all += before.endsWith(".") && before !== "..." ? 0 : 1;
+    }
+    this.#used.set(name, all);
+    return all;
+  }
+
+  /**
+   * The tags that show the value `name` of a constant; null: not all that has it is known, as in another file, in a declaration that has
+   * other tags now, or beside tags: `const big = { ...line }`, `padding={line.gap}`.
+   */
+  users(constant: string, name: string, sure: Set<string>): string[] | null {
+    if (new RegExp(`\\bexport const ${constant}\\b`).test(this.#now.text)) {
+      return null;
+    }
+    const all: string[] = [];
+    // (One is where it is declared.)
+    let known: i64 = 1;
+    for (const t of this.#now.tags) {
+      const isIn = t.fields.some(
+        (f) =>
+          (f.name === "style" || f.name.startsWith(SPREAD)) &&
+          textOf(this.#now, f).replace("...", "") === constant,
+      );
+      known += isIn ? 1 : 0;
+      if (!isIn || t.fields.some((f) => f.name === name)) {
+        continue;
+      }
+      const built = this.#was.tags.find((w) => w.place === t.place);
+      if (
+        !sure.has(declarationOf(t.place)) ||
+        built === undefined ||
+        constantOf(this.#was, built) !== constant ||
+        constantOf(this.#now, t) !== constant ||
+        t.spread > (t.style?.from ?? 0)
+      ) {
+        return null;
+      }
+      all.push(t.place);
+    }
+    return this.#uses(constant) === known ? all : null;
+  }
+}
+
+/**
+ * What differs from `was`, which the app was built from, in `now`. All of it each time: what isn't in it any more is to be taken away.
+ * It takes its time in a long text, as `readingOf` does, and may run where that runs.
+ */
+export function differences(was: Reading, now: Reading): Differences {
+  const all = new Comparing(was, now);
+  const [before, after] = [byDeclaration(was.tags), byDeclaration(now.tags)];
+  const sure = new Set<string>();
+  const unlike = new Set<string>();
+  for (const [name, tags] of after) {
+    const had = before.get(name);
+    if (had !== undefined && areSame(had, tags)) {
+      sure.add(name);
+    } else {
+      unlike.add(name);
+      all.later.push({ place: name, name: "" });
+    }
+  }
+  const rests = new Map<string, string>(was.rests.map((r): [string, string] => [r.name, r.rest]));
+  for (const { name, rest } of now.rests) {
+    if (!unlike.has(name) && rests.get(name) !== rest) {
+      all.later.push({ place: name, name: CODE });
+    }
+  }
+  for (const [name, tags] of after) {
+    if (!sure.has(name)) {
+      continue;
+    }
+    const had = before.get(name)!;
+    for (let i: i64 = 0; i < tags.length; i++) {
+      all.tag(had[i], tags[i], sure);
+    }
+  }
+  const values = all.values.toSorted((a, b) => (a.from - b.from) as f64);
+  return { overs: all.overs, later: all.later, values };
+}

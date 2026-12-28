@@ -1,6 +1,7 @@
 // levels (tests): cells whose things need models and sounds, which come late, or never, or while everybody is gone already.
 
 import { utf8Encode } from "velt/encoding";
+import { workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
 import { Kind, kind, many } from "../src/kind";
 import { LIMITS } from "../src/limits";
@@ -81,6 +82,12 @@ function turn(): Promise<void> {
   return new Promise((done) => {
     setTimeout(async () => done(), 0);
   });
+}
+
+/** Keeps a thread to itself until `open` is 1: what is asked of it meanwhile waits. */
+async function held(begun: shared<Atomic<i64>>, open: shared<Atomic<i64>>): Promise<void> {
+  begun.add(1);
+  while (open.load() === 0) {}
 }
 
 class Box extends Placed {
@@ -617,14 +624,27 @@ describe("a shipped level that is read", () => {
         return shipped.cells.slice(part.at, part.at + part.length);
       },
     });
+    // (No other thread answers before the level is let go, however quick it is.)
+    const [begun, open] = [shared(new Atomic<i64>(0)), shared(new Atomic<i64>(0))];
+    const others: Promise<void>[] = [];
+    for (let worker: i64 = 1; worker < workerCount(); worker++) {
+      others.push(spawn(held(begun.clone(), open.clone()), { worker }));
+    }
+    const start = performance.now();
+    while (begun.load() < (others.length as i64)) {
+      await turn();
+      expect(performance.now() - start).toBeLessThan(20000.0);
+    }
     level.around(HERE, 60.0, ALL);
-    // The bytes are there, and the other thread has them. (What it gives back comes only when this one has nothing to do.)
+    // The bytes are there, and the other thread is to have them.
     for (let n: i64 = 0; n < 20; n++) {
       await Promise.resolve();
     }
-    expect(`${reads} ${level.reading}`).toBe("2 2");
+    const asked = `${reads} ${level.reading}`;
     level.dispose();
-    const start = performance.now();
+    open.store(1);
+    await Promise.all(others);
+    expect(asked).toBe("2 2");
     while (level.reading > 0) {
       await turn();
       expect(performance.now() - start).toBeLessThan(20000.0);

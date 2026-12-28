@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."; source scripts/env.sh
 mark() { (cd packages/tune && velt run tools/mark.velt -- "$1" "../../apps/tune/target/$2"); }
 mark ../../apps/gallery/src pages
 mark pieces pieces
+# (What the code editor builds: src/live.velt. It makes this copy itself; here it is for the check of all types.)
+mark ../../apps/gallery/src live
 cd apps/tune
 case "${1:-}" in
   build) velt build --release --backend cranelift ;;

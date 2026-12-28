@@ -1,0 +1,135 @@
+// tune: `EditorEnd`, the editor's end of the connection with a running app. It listens as long as a preview runs, for this machine only.
+
+import { listen, TcpListener, TcpStream } from "velt/net";
+import { Over } from "./differences";
+import { Lines } from "./lines";
+import { meetApp, newSecret } from "./meeting";
+import { Told, Took } from "./messages";
+
+/** An app's answer is short. */
+const MOST: i64 = 1000;
+/** Never on all addresses: no other machine is to reach it. */
+const HERE = "127.0.0.1";
+
+export type EditorHears = {
+  /** An app is there, and has been told all; or none is any more. */
+  readonly there: (isThere: bool) => void;
+  /** The app has what was told with that number. */
+  readonly took?: (turn: i64) => void;
+};
+
+export class EditorEnd {
+  readonly #listener: TcpListener;
+  readonly #hears: EditorHears;
+  /** Goes to the app by its environment. It is in no log, message or title. */
+  readonly secret: string = newSecret();
+  #app: TcpStream | null = null;
+  #overs: readonly Over[] = [];
+  #turn: i64 = 0;
+  /** The last that was sent, and the last that the app took. */
+  #sent: i64 = 0;
+  #took: i64 = 0;
+  #over: bool = false;
+
+  private constructor(listener: TcpListener, hears: EditorHears) {
+    this.#listener = listener;
+    this.#hears = hears;
+  }
+
+  static async open(hears: EditorHears): Promise<EditorEnd> {
+    const end = new EditorEnd(await listen(`${HERE}:0`), hears);
+    const _ = end.#accept();
+    return end;
+  }
+
+  get port(): i64 {
+    return this.#listener.port as i64;
+  }
+
+  get isThere(): bool {
+    return this.#app !== null;
+  }
+
+  /**
+   * From now on that is over the app's values, and nothing else. Its number. Nobody waits: while the app is behind only the newest is
+   * kept. Whoever waits for `took` compares with >=: an app that joins in between is told the same with a later number.
+   */
+  tell(overs: readonly Over[]): i64 {
+    this.#overs = overs;
+    this.#turn += 1;
+    this.#send();
+    return this.#turn;
+  }
+
+  end(): void {
+    this.#over = true;
+    this.#listener.close();
+    this.#app?.abort();
+  }
+
+  #send(): void {
+    const app = this.#app;
+    if (app === null || this.#sent !== this.#took || this.#sent === this.#turn) {
+      return;
+    }
+    this.#sent = this.#turn;
+    const told: Told = { turn: this.#turn, overs: this.#overs };
+    try {
+      const _ = app.writeLater(`${JSON.stringify(told)}\n`);
+    } catch (_) {
+      // (It is gone, and `#hear` is told so too.)
+    }
+  }
+
+  async #accept(): Promise<void> {
+    while (!this.#over) {
+      try {
+        const _ = this.#hear(await this.#listener.accept());
+      } catch (_) {
+        // (Closed, or one that was gone before it was there.)
+        await sleep(this.#over ? 0 : 10);
+      }
+    }
+  }
+
+  async #hear(stream: TcpStream): Promise<void> {
+    const lines = new Lines(stream);
+    try {
+      await meetApp(stream, lines, this.secret);
+      if (this.#over) {
+        return;
+      }
+      // (The one before is an app that was started anew.)
+      this.#app?.abort();
+      this.#app = stream;
+      // It has nothing over its values yet.
+      this.#turn += 1;
+      this.#sent = 0;
+      this.#took = 0;
+      this.#send();
+      this.#hears.there(true);
+      for (;;) {
+        const line = await lines.next(MOST);
+        if (line === null || this.#app !== stream) {
+          break;
+        }
+        const { took } = JSON.parse<Took>(line);
+        if (took === this.#sent) {
+          this.#took = took;
+          this.#hears.took?.(took);
+          this.#send();
+        }
+      }
+    } catch (_) {
+      // (It doesn't know the secret, says what is no message, or is gone: all of it ends the connection.)
+    } finally {
+      stream.close();
+      if (this.#app === stream) {
+        this.#app = null;
+        if (!this.#over) {
+          this.#hears.there(false);
+        }
+      }
+    }
+  }
+}
