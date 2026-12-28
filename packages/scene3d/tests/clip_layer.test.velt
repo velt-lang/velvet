@@ -1,0 +1,285 @@
+// A walk under a wave, an aim and a flinch. Check local transforms so a parent's turn
+// cannot hide a write to an unmasked joint.
+import { describe, expect, it } from "velt/test";
+import { ONE, Quat, UP, vec3, ZERO } from "velvet-math";
+import {
+  Animator,
+  Between,
+  BoneMask,
+  Clip,
+  clipLayer,
+  Model,
+  ModelNode,
+  Moves,
+  Pose,
+  PoseLayer,
+  Track,
+  World,
+} from "../src/lib";
+
+const X = vec3(1.0, 0.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+const HIPS: i64 = 0;
+const SPINE: i64 = 1;
+const CHEST: i64 = 2;
+const ARM: i64 = 3;
+const HAND: i64 = 4;
+const LEG: i64 = 5;
+
+function node(name: string, parent: i64, rotation: Quat = Quat.none): ModelNode {
+  return { name, parent, position: UP, rotation, scale: ONE, parts: [], light: null, skin: -1 };
+}
+
+function person(arm: Quat = Quat.none): Model {
+  return new Model([
+    node("hips", -1),
+    node("spine", HIPS),
+    node("chest", SPINE),
+    node("arm", CHEST, arm),
+    node("hand", ARM),
+    node("leg", HIPS),
+  ]);
+}
+
+function shift(node: i64, a: f32, b: f32, moves: i32 = Moves.Position): Track {
+  return {
+    node,
+    moves,
+    between: Between.Straight,
+    times: [0.0, 1.0],
+    values: [a, 1.0, 1.0, b, 1.0, 1.0],
+  };
+}
+
+function turn(node: i64, a: Quat, b: Quat): Track {
+  const values: f32[] = [];
+  for (const q of [a, b]) {
+    values.push(q.x as f32, q.y as f32, q.z as f32, q.w as f32);
+  }
+  return { node, moves: Moves.Rotation, between: Between.Straight, times: [0.0, 1.0], values };
+}
+
+class Walker {
+  readonly world: World = new World();
+  readonly animator: Animator;
+  readonly arm: BoneMask;
+
+  constructor(model: Model) {
+    this.animator = new Animator(this.world, model.addTo(this.world));
+    this.arm = BoneMask.below(model, [ARM]);
+  }
+
+  x(n: i64): f64 {
+    return this.world.position(this.animator.instance.objects[n]).x;
+  }
+
+  rotation(n: i64): Quat {
+    return this.world.rotation(this.animator.instance.objects[n]);
+  }
+
+  size(n: i64): f64 {
+    return this.world.scale(this.animator.instance.objects[n]).x;
+  }
+}
+
+// A later layer and a picture must see the same result at the end of the step.
+class Watch extends PoseLayer {
+  seen: f64 = 0.0;
+
+  override advance(pose: Pose, dt: f64): void {
+    this.seen = pose.place(HAND).position.x;
+  }
+}
+
+describe("clip layers", () => {
+  it("waves on one arm while the walk continues under it", () => {
+    const model = person();
+    const [a, b] = [new Walker(model), new Walker(model)];
+    const walk = new Clip("walk", [
+      shift(HIPS, 0.0, 2.0),
+      shift(LEG, 0.0, 3.0),
+      shift(HAND, 1.0, 5.0),
+    ]);
+    const wave = new Clip("wave", [
+      shift(LEG, 9.0, 9.0),
+      shift(ARM, 4.0, 4.0),
+      shift(HAND, 2.0, 6.0),
+    ]);
+    const _a = a.animator.play(walk);
+    const _b = b.animator.play(walk);
+    const layer = a.animator.add(clipLayer(wave, { bones: b.arm, mode: "replace" }));
+    const eye = a.animator.add(new Watch());
+    for (let i = 1; i < 5; i++) {
+      a.animator.update(0.125);
+      b.animator.update(0.125);
+      expect(a.x(HIPS)).toBe(b.x(HIPS));
+      expect(a.x(LEG)).toBe(b.x(LEG));
+      expect(a.x(ARM)).toBe(4.0);
+      expect(a.x(HAND)).toBe(2.0 + 0.5 * i);
+      expect(eye.seen).toBe(a.x(HAND));
+    }
+    expect(a.animator.remove(layer)).toBe(true);
+    a.animator.update(0.125);
+    b.animator.update(0.125);
+    expect(a.x(HAND)).toBe(b.x(HAND));
+    expect(a.x(ARM)).toBe(0.0);
+  });
+
+  it("takes a third, two thirds and all up a branch and only named joints in an exact mask", () => {
+    const model = person();
+    const upper = BoneMask.below(model, [SPINE, CHEST], { over: 3 });
+    const exact = BoneMask.only(model, [ARM]);
+    const a = new Walker(model);
+    const aim = new Clip("aim", [SPINE, CHEST, ARM, HAND, LEG].map((n) => shift(n, 6.0, 6.0)));
+    const layer = a.animator.add(clipLayer(aim, { bones: upper, mode: "replace" }));
+    layer.playing.weight = 0.5;
+    a.animator.update(0.25);
+    expect(a.x(SPINE)).toBeCloseTo(1.0, 6);
+    expect(a.x(CHEST)).toBeCloseTo(2.0, 6);
+    expect(a.x(ARM)).toBe(3.0);
+    expect(a.x(HAND)).toBe(3.0);
+    expect(a.x(LEG)).toBe(0.0);
+    const _ = a.animator.add(clipLayer(aim, { bones: exact, mode: "replace" }));
+    a.animator.update(0.25);
+    expect(a.x(ARM)).toBe(6.0);
+    expect(a.x(HAND)).toBe(3.0);
+  });
+
+  it("puts a flinch over an aim in insertion order, relative to the first pose", () => {
+    const model = person();
+    const [a, b] = [new Walker(model), new Walker(model)];
+    const aim = Quat.fromAxisAngle(UP, 0.75);
+    const crouch = Quat.fromAxisAngle(Z, 0.6);
+    const recoil = Quat.fromAxisAngle(X, 1.0);
+    const pose = new Clip("aim", [turn(ARM, aim, aim), shift(HAND, 4.0, 4.0)]);
+    const hit = new Clip("hit", [turn(ARM, crouch, crouch * recoil), shift(HAND, 7.0, 11.0)]);
+    const first = () => clipLayer(pose, { bones: a.arm, mode: "replace" });
+    const second = () => clipLayer(hit, { bones: a.arm, mode: "add" });
+    const _aim = a.animator.add(first());
+    const _hit = a.animator.add(second());
+    const _hit2 = b.animator.add(second());
+    const _aim2 = b.animator.add(first());
+    a.animator.update(0.5);
+    b.animator.update(0.5);
+    const half = Quat.fromAxisAngle(X, 0.5);
+    expect(a.rotation(ARM).dot(aim * half)).toBeCloseTo(1.0, 6);
+    expect(b.rotation(ARM).dot(aim)).toBeCloseTo(1.0, 6);
+    expect(a.x(HAND)).toBe(6.0);
+    expect(b.x(HAND)).toBe(4.0);
+  });
+
+  it("can add from rest and leaves scale for replacement alone", () => {
+    const rest = Quat.fromAxisAngle(UP, 0.6);
+    const a = new Walker(person(rest));
+    const q = Quat.fromAxisAngle(X, 0.4);
+    const size = shift(ARM, 2.0, 2.0, Moves.Scale);
+    const hit = new Clip("hit", [turn(ARM, q, q), shift(HAND, 5.0, 5.0), size]);
+    const _ = a.animator.add(clipLayer(hit, { bones: a.arm, mode: "add", from: "rest" }));
+    a.animator.update(0.1);
+    expect(a.rotation(ARM).dot(q)).toBeCloseTo(1.0, 6);
+    expect(a.x(HAND)).toBe(5.0);
+    expect(a.size(ARM)).toBe(1.0);
+    const grow = new Clip("grow", [size]);
+    const layer = a.animator.add(clipLayer(grow, { bones: a.arm, mode: "replace", fade: 0.5 }));
+    a.animator.update(0.25);
+    expect(layer.playing.weight).toBe(0.5);
+    expect(a.size(ARM)).toBe(1.5);
+    expect(a.rotation(ARM).dot(q)).toBeCloseTo(1.0, 6);
+  });
+
+  it("fades one-shots over the last tenth of a second in either direction and removes them", () => {
+    for (const speed of [2.0, -2.0]) {
+      const a = new Walker(person());
+      const wave = new Clip("wave", [shift(HAND, 8.0, 8.0)]);
+      const layer = a.animator.add(
+        clipLayer(wave, { bones: a.arm, mode: "replace", loop: false, speed }),
+      );
+      const eye = a.animator.add(new Watch());
+      a.animator.update(0.45);
+      expect(a.x(HAND)).toBeCloseTo(4.0, 6);
+      a.animator.advance(0.05);
+      a.animator.show(0.5);
+      expect(a.x(HAND)).toBeCloseTo(2.0, 6);
+      a.animator.show(1.0);
+      expect(a.x(HAND)).toBeCloseTo(0.0, 6);
+      expect(layer.playing.ended).toBe(true);
+      a.animator.update(0.01);
+      expect(a.animator.layers.length).toBe(1);
+      expect(a.animator.layers[0] === eye).toBe(true);
+      expect(eye.seen).toBe(0.0);
+    }
+  });
+
+  it("fades in mid-run from the first key and holds the last weight across a loop", () => {
+    const a = new Walker(person());
+    const run = new Clip("run", [shift(HAND, 2.0, 2.0)]);
+    const _ = a.animator.play(run);
+    // Already stepping, so the new layer will not get the animator's initial zero step.
+    a.animator.advance(0.25);
+    a.animator.show(1.0);
+    const aim = new Clip("aim", [shift(HAND, 10.0, 10.0)]);
+    const layer = a.animator.add(clipLayer(aim, { bones: a.arm, mode: "replace", fade: 0.5 }));
+    a.animator.advance(0.25);
+    a.animator.show(0.5);
+    expect(a.x(HAND)).toBe(4.0);
+    a.animator.show(1.0);
+    expect(a.x(HAND)).toBe(6.0);
+    a.animator.update(0.75);
+    expect(layer.playing.time).toBe(0.0);
+    expect(a.x(HAND)).toBe(10.0);
+  });
+
+  it("uncovers the moving hand under a partial weight over exactly the requested time", () => {
+    const a = new Walker(person());
+    const walk = new Clip("walk", [shift(HAND, 0.0, 8.0)]);
+    const wave = new Clip("wave", [shift(HAND, 10.0, 10.0)]);
+    const _ = a.animator.play(walk);
+    const layer = a.animator.add(clipLayer(wave, { bones: a.arm, mode: "replace" }));
+    layer.playing.weight = 0.5;
+    a.animator.update(0.25);
+    expect(a.x(HAND)).toBe(6.0);
+    expect(a.animator.remove(layer, { fade: 0.25 })).toBe(true);
+    a.animator.update(0.125);
+    expect(a.x(HAND)).toBe(4.75);
+    a.animator.update(0.125);
+    expect(a.x(HAND)).toBe(4.0);
+    a.animator.update(0.125);
+    expect(a.animator.layers.length).toBe(0);
+    expect(a.x(HAND)).toBe(5.0);
+  });
+
+  it("keeps the last four-step window for every picture including a fade to zero", () => {
+    const a = new Walker(person());
+    a.animator.every = 4;
+    const wave = new Clip("wave", [shift(HAND, 0.0, 8.0)]);
+    const layer = a.animator.add(
+      clipLayer(wave, { bones: a.arm, mode: "replace", loop: false, fadeOut: 0.5 }),
+    );
+    for (let i = 0; i < 8; i++) {
+      a.animator.advance(0.125);
+      const time = layer.playing.time;
+      for (const part of [0.5, 1.0, 0.0, 0.5]) {
+        a.animator.show(part);
+        const t = (i + part) / 8.0;
+        const weight = t <= 0.5 ? 1.0 : 2.0 * (1.0 - t);
+        expect(a.x(HAND)).toBeCloseTo(8.0 * t * weight, 6);
+        expect(layer.playing.time).toBe(time);
+      }
+    }
+    a.animator.update(0.125);
+    expect(a.animator.layers.length).toBe(0);
+    expect(a.x(HAND)).toBe(0.0);
+  });
+
+  it("refuses an unknown joint, a zero ramp and a mask from a different model", () => {
+    const a = new Walker(person());
+    const other = person();
+    expect(() => BoneMask.only(other, [-1])).toThrow("no joint");
+    expect(() => BoneMask.below(other, [ARM], { over: 0 })).toThrow("at least one joint");
+    const pose = new Clip("aim", [shift(ARM, 0.0, 1.0)]);
+    const _ = a.animator.add(
+      clipLayer(pose, { bones: BoneMask.only(other, [ARM]), mode: "replace" }),
+    );
+    expect(() => a.animator.advance(0.1)).toThrow("another model");
+  });
+});

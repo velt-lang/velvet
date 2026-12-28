@@ -113,26 +113,54 @@ The second walker has legs a quarter longer and covers a quarter more ground.
 
 ## 3. Layers by body part
 
-The game supplies a joint mask and chooses replacement or additive blending:
+A walk or run stays in the ordinary clip player. Add a wave on one arm,
+or aim over the run and take a hit on top of the aim.
 
 ```velt
-animator.add(clipLayer(aim, { bones: plan.above("chest"), mode: "replace" }))
-animator.add(clipLayer(recoil, { bones: plan.arms, mode: "add" }))
+const body = findBones(hero);
+const arm = BoneMask.below(hero, [body.arms[1].upper]);
+const upper = BoneMask.below(hero, [body.spine[0]], { over: 3 });
+animator.play(walk);
+animator.add(clipLayer(wave, { bones: arm, mode: "replace", loop: false }));
+// When the run begins:
+animator.play(run, { fade: 0.2 });
+const aim = animator.add(clipLayer(aiming, { bones: upper, mode: "replace", fade: 0.1 }));
+// On a hit during the run:
+animator.add(clipLayer(hit, { bones: upper, mode: "add", loop: false }));
+// When the player stops aiming:
+animator.remove(aim, { fade: 0.2 });
 ```
 
-Layers are ordered. An upper-body layer changes only its mask, while the walk
-continues below it; an additive layer adds rotations or translations to the
-pose already present. A layer must declare whether its values are local to the
-joint or additive to the sampled value, and must not write an unmasked joint.
+A mask belongs to the target model and can be shared by all its instances.
+`only` takes the named joints alone. `below` includes their descendants.
+With `over: 3`, weight grows from one third at the root of each branch to
+two thirds and then full weight. Without it, every selected joint takes
+full weight. Moving a parent still carries its children in space.
 
-The test plays a walk with an upper-body aim and an additive recoil. It checks
-that legs and root match walk alone, masked joints match the layer, and removing
-the layer restores the same pose without a rebuild. It also checks two layers
-with overlapping masks have documented order.
+Layers act in insertion order. Each replaces only the keyed local parts
+of the pose it receives, or adds the change since the clip's first pose.
+For a flinch that starts crouching, this keeps the crouch out of the run.
+For motion authored against the model's rest pose, use
+`clipLayer(hit, { bones: upper, mode: "add", from: "rest", loop: false })`.
+Addition applies the displacement and postmultiplies the local turn by
+the change in rotation. It leaves scale alone.
 
-Cost is one sample and blend per affected track, not a second model. Masks are
-shared immutable plans. It cannot make a physically plausible torso from any
-arbitrary clip; the clip and mask must use the same retargeted joint plan.
+A layer has its own `playing` clock. A one-shot fades out over its last
+0.1 seconds of playback unless given another `fadeOut`. Removing a loop
+with a fade uncovers the pose underneath over that many seconds. After
+the final window the next full step drops it. Pictures within the window
+can still interpolate all the way to zero, also with `animator.every > 1`.
+
+Test a walk with a wave, an aim with a hit, both orders on a shared joint,
+and a fade shown at several fractions of a step. Count allocations after
+warm-up and compare 200 walkers with the player before this change.
+Only masked tracks are sampled, once per full step.
+
+Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
+one stride side by side with the aim and then with recoil over the aim.
+
+Next, `space: "model"` could keep an aim level while the hips rock.
+This step supports `space: "local"` only, so the aim follows the hips.
 
 ## 4. Moments
 
@@ -228,6 +256,14 @@ must not fight a physics-owned pose.
 
 ## How others do it
 
+- [Unity Avatar Masks](https://docs.unity.com/en-us/engine/6000.0/manual/animation-section/animation-mecanim/avatar-creationand-setup/class-avatar-mask)
+  select body regions or transforms. [Animation Layers](https://docs.unity3d.com/6000.0/Documentation/Manual/AnimationLayers.html)
+  can override or add to earlier layers. We use both modes and build the
+  masks from the model's own joint numbers so they work on any skeleton.
+- [Godot AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html)
+  filters tracks for Blend2 and OneShot. [OneShot](https://docs.godotengine.org/en/stable/classes/class_animationnodeoneshot.html)
+  can fade before the end of the clip. We use that timing and let the
+  existing pose stack decide which layer sees which earlier changes.
 - [Unity Animator](https://docs.unity.com/en-us/engine/6000.7/manual/animation-section/animation-mecanim/class-animator)
   separates controller playback, update mode and culling. We take the explicit
   update/display boundary, but keep the game API smaller than a controller
