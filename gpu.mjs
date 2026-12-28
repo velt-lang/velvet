@@ -1,0 +1,516 @@
+// gpu, in a browser: what native/wgpu.c does, by the page's own WebGPU: `native_web.velt` calls these. (A trial: docs/spikes/web.md.)
+//
+//     const device = await openDevice();
+//     const gpu = gpuHost(device, () => memoryOfTheModule);
+//     loadVelt(module, { imports: { "velvet:gpu": gpu.imports } });
+//
+// The device is asked for before the program begins, as nothing here can wait. What is made has a number, from 1 on, in `things`;
+// 0 is nothing. Errors of a pipeline or a pass come later than the call that made them: they are counted, kept for `error`, and
+// told to the console.
+
+const FORMATS = [undefined, "bgra8unorm", "rgba8unorm", "r8unorm", "rgba16float", "depth32float", "bgra8unorm-srgb", "rgba8unorm-srgb",
+  "r16float", "rg16float", "r32float", "rg32float", "rgba32float", "depth24plus-stencil8"];
+const BYTES = [0, 4, 4, 1, 8, 4, 4, 4, 2, 4, 4, 8, 16, 0];
+const COMPARES = ["always", "less", "less-equal", "greater", "greater-equal", "equal", "not-equal", "never"];
+const STENCILS = ["keep", "zero", "replace", "invert", "increment-clamp", "decrement-clamp", "increment-wrap", "decrement-wrap"];
+const CULLS = ["none", "back", "front"];
+const mix = (srcFactor, dstFactor) => ({ operation: "add", srcFactor, dstFactor });
+const OVER = mix("one", "one-minus-src-alpha");
+const BLENDS = [undefined, { color: OVER, alpha: OVER }, { color: mix("one", "one"), alpha: mix("one", "one") },
+  { color: mix("dst", "one-minus-src-alpha"), alpha: OVER }];
+/** What the program may have copied through the lent piece at once. */
+const MOST = 256 << 20;
+const PAGE = 65536;
+
+/**
+ * The card, with all that it allows; throws where the browser has none. A browser that has just begun says "none" until the
+ * process that has its card runs (seen in Chrome on Windows, for 3 s), so it is asked again for `patience` ms.
+ */
+export async function openDevice(patience = 10000) {
+  if (!navigator.gpu) throw new Error("this browser has no WebGPU, or the page isn't secure (https, or localhost)");
+  const until = performance.now() + patience;
+  let adapter = await navigator.gpu.requestAdapter();
+  while (!adapter && performance.now() < until) {
+    await new Promise((go) => setTimeout(go, 100));
+    adapter = await navigator.gpu.requestAdapter();
+  }
+  if (!adapter) throw new Error("this browser gives no graphics card");
+  const requiredLimits = {};
+  for (const name of ["maxStorageBuffersPerShaderStage", "maxSampledTexturesPerShaderStage", "maxBufferSize",
+    "maxStorageBufferBindingSize", "maxTextureDimension2D", "maxTextureArrayLayers", "maxColorAttachmentBytesPerSample"]) {
+    if (adapter.limits[name] !== undefined) requiredLimits[name] = adapter.limits[name];
+  }
+  const wanted = ["float32-filterable", "depth32float-stencil8"].filter((f) => adapter.features.has(f));
+  const device = await adapter.requestDevice({ requiredLimits, requiredFeatures: wanted });
+  device.velvetName = adapter.info?.description || adapter.info?.vendor || "a browser's card";
+  return device;
+}
+
+/**
+ * A piece of the module's own memory, which Velt's allocator never had, for what is told in one call: the function gives where
+ * room for so many bytes is. The same piece each time, a larger one when that is needed.
+ */
+export function lending(memory) {
+  let [at, size] = [0, 0];
+  return (bytes) => {
+    if (bytes > MOST) throw new Error(`velvet: ${bytes} bytes at once: at most ${MOST}`);
+    if (bytes > size) {
+      const pages = Math.ceil(Math.max(bytes, size * 2) / PAGE);
+      at = memory().grow(pages) * PAGE;
+      size = pages * PAGE;
+    }
+    return at;
+  };
+}
+
+/**
+ * What the program is given of `device`. `memory`: the module's, asked anew each time, as a view of it dies when it grows.
+ * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
+ * ones without a graphics card).
+ */
+export function gpuHost(device, memory, { copied = false } = {}) {
+  const things = new Map();
+  let next = 0;
+  const keep = (thing) => (things.set(++next, thing), next);
+  const get = (id) => {
+    const thing = things.get(id);
+    if (thing === undefined) throw new Error(`velvet:gpu: ${id} is nothing any more`);
+    return thing;
+  };
+  const drop = (id) => things.delete(id);
+
+  let [errors, error, lost, label] = [0, "", false, ""];
+  const told = (what) => {
+    errors += 1;
+    error = `${what}`;
+    console.error(`velvet:gpu: ${error}`);
+  };
+  device.addEventListener("uncapturederror", (e) => told(e.error.message));
+  device.lost.then((why) => {
+    lost = true;
+    error = `the device is lost: ${why.message}`;
+  });
+  const named = () => {
+    const name = label;
+    label = "";
+    return name;
+  };
+
+  // One for lists, one for texts.
+  const [lend, letters] = [lending(memory), lending(memory)];
+  const bytes = (at, size) => new Uint8Array(memory().buffer, at, size);
+  const text = (s) => {
+    const all = new TextEncoder().encode(s);
+    const at = letters(all.length + 1);
+    const to = bytes(at, all.length + 1);
+    to.set(all);
+    to[all.length] = 0;
+    return at;
+  };
+
+  let [encoder, pass, compute] = [null, null, null];
+  let [submits, recordings] = [0, 0];
+  const recording = () => {
+    if (encoder === null) {
+      encoder = device.createCommandEncoder();
+      recordings += 1;
+    }
+    return encoder;
+  };
+  const submit = () => {
+    if (pass || compute) {
+      error = "a pass is open: end it first";
+      return 2;
+    }
+    if (lost) return 1;
+    if (encoder !== null) {
+      const done = encoder.finish();
+      encoder = null;
+      device.queue.submit([done]);
+      submits += 1;
+    }
+    return 0;
+  };
+
+  const no = (name, instead) => () => {
+    throw new Error(`velvet:gpu: ${name}: not in a browser${instead ? `: ${instead}` : ""}`);
+  };
+
+  const dimension = (shape, layers) => (shape === 2 ? (layers >= 12 ? "cube-array" : "cube") : shape === 1 ? "2d-array" : "2d");
+  /** `target`: one level and layer, to be drawn into. */
+  const wrap = (t, shape, mip, mips, layer, layers) => {
+    const view = { dimension: dimension(shape, layers), baseMipLevel: mip, mipLevelCount: mips, baseArrayLayer: layer, arrayLayerCount: layers };
+    return {
+      ...t, mip, layer,
+      view: t.texture.createView(view),
+      target: t.texture.createView({ dimension: "2d", baseMipLevel: mip, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 }),
+    };
+  };
+  const write = (id, x, y, width, height, data, bytesPerRow) => {
+    const t = get(id);
+    if (!BYTES[t.format]) {
+      error = "this format can't be written";
+      return 1;
+    }
+    device.queue.writeTexture({ texture: t.texture, mipLevel: t.mip, origin: { x, y, z: t.layer } }, data,
+      { bytesPerRow, rowsPerImage: height }, { width, height });
+    return 0;
+  };
+
+  const numbers = (list) => list.split(",").map(Number);
+  const rows = (list) => (list === "" ? [] : list.split(";").map(numbers));
+  const face = ([compare, fail, depthFail, passes]) => ({
+    compare: COMPARES[compare], failOp: STENCILS[fail], depthFailOp: STENCILS[depthFail], passOp: STENCILS[passes],
+  });
+  const job = (code, compute, desc) => {
+    const name = named();
+    const module = device.createShaderModule({ code, label: name });
+    return keep({ compute, desc: { label: name, layout: "auto", ...desc(module) }, made: null, error: "" });
+  };
+  /** What a shader reads through is asked of the pipeline once a group. */
+  const pipeline = (made) => ({ made, layouts: [] });
+
+  const start = (staging, size, row, padded, height) => {
+    if (submit() !== 0) return 0;
+    const read = { staging, size, row, padded, height, done: 0 };
+    staging.mapAsync(GPUMapMode.READ).then(() => (read.done = 1), (e) => ((read.done = -1), (error = e.message)));
+    return keep(read);
+  };
+  const staging = (size) => device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+
+  const begin = (colors, depth, clearDepth, depthValue, clearStencil, stencil, dropDepth) => {
+    const d = depth ? get(depth) : null;
+    const after = dropDepth ? "discard" : "store";
+    const depthStencilAttachment = d === null ? undefined : {
+      view: d.target, depthLoadOp: clearDepth ? "clear" : "load", depthStoreOp: after, depthClearValue: depthValue,
+      ...(d.format === 13 ? { stencilLoadOp: clearStencil ? "clear" : "load", stencilStoreOp: after, stencilClearValue: stencil } : {}),
+    };
+    const colorAttachments = colors.map(([color, resolve, clear, kept, r, g, b, a]) => ({
+      view: get(color).target, resolveTarget: resolve ? get(resolve).target : undefined, loadOp: clear ? "clear" : "load",
+      storeOp: resolve && !kept ? "discard" : "store", clearValue: { r, g, b, a },
+    }));
+    pass = recording().beginRenderPass({ label: named(), colorAttachments, depthStencilAttachment });
+  };
+
+  let painted = null;
+  /** The picture of `s` as it is now, one at a time: what comes while one is on its way isn't shown. */
+  const paint = (s) => {
+    if (s.painting) return;
+    s.painting = true;
+    let done = null;
+    painted = new Promise((go) => (done = go));
+    const [{ width, height }, bytesPerRow] = [s, (s.width * 4 + 255) & ~255];
+    const to = staging(bytesPerRow * height);
+    const own = device.createCommandEncoder();
+    own.copyTextureToBuffer({ texture: s.own }, { buffer: to, bytesPerRow }, { width, height });
+    device.queue.submit([own.finish()]);
+    to.mapAsync(GPUMapMode.READ).then(() => {
+      const [from, image] = [new Uint8Array(to.getMappedRange()), new ImageData(width, height)];
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const [a, b] = [y * bytesPerRow + x * 4, (y * width + x) * 4];
+          [image.data[b], image.data[b + 1], image.data[b + 2], image.data[b + 3]] = [from[a + 2], from[a + 1], from[a], 255];
+        }
+      }
+      if (s.width === width && s.height === height) s.context.putImageData(image, 0, 0);
+      to.destroy();
+    }, () => {}).then(() => {
+      s.painting = false;
+      done();
+    });
+  };
+
+  const imports = {
+    lend: (size) => lend(size),
+    open: () => 0,
+    called: (name) => void (label = name),
+    gpu_open_none: no("VELVET_GPU=none"),
+    gpu_calls: no("takeGpuCalls"),
+    gpu_lost: () => (lost ? 1 : 0),
+    gpu_generation: () => 1,
+    gpu_reopen: () => (lost ? 1 : 0),
+    gpu_lose: () => device.destroy(),
+    gpu_error: () => text(error),
+    gpu_error_count: () => errors,
+    gpu_adapter_name: () => text(device.velvetName),
+    gpu_memory: () => 0,
+    gpu_most_buffers: () => Math.min(device.limits.maxStorageBuffersPerShaderStage, 16),
+    gpu_most_textures: () => Math.min(device.limits.maxSampledTexturesPerShaderStage, 64),
+    gpu_most_in_array: () => 0,
+
+    gpu_buffer_new(size, usage) {
+      let u = GPUBufferUsage.COPY_DST;
+      if (usage & 1) u |= GPUBufferUsage.STORAGE;
+      if (usage & 2) u |= GPUBufferUsage.UNIFORM;
+      if (usage & 4) u |= GPUBufferUsage.INDEX;
+      if (usage & 8) u |= GPUBufferUsage.COPY_SRC;
+      if (usage & 16) u |= GPUBufferUsage.INDIRECT;
+      return keep({ buffer: device.createBuffer({ size: Math.max((size + 3) & ~3, 4), usage: u, label: named() }), size });
+    },
+    buffer_write(b, offset, at, size) {
+      if (size > 0) device.queue.writeBuffer(get(b).buffer, offset, memory().buffer, at, size);
+      return 0;
+    },
+    buffer_write_bytes(b, offset, data, size) {
+      if (size > 0) device.queue.writeBuffer(get(b).buffer, offset, data, 0, size);
+      return 0;
+    },
+    // (Not destroyed: work that was recorded may still have it. The browser lets it go when nobody has it.)
+    gpu_buffer_free: (b) => void drop(b),
+
+    texture_new(width, height, format, usage, sampleCount, mipLevelCount, layers, shape) {
+      let u = 0;
+      if (usage & 1) u |= GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+      if (usage & 2) u |= GPUTextureUsage.RENDER_ATTACHMENT;
+      if (usage & 4) u |= GPUTextureUsage.STORAGE_BINDING;
+      if (usage & 8) u |= GPUTextureUsage.COPY_SRC;
+      const texture = device.createTexture({
+        size: { width, height, depthOrArrayLayers: layers }, format: FORMATS[format], usage: u, sampleCount, mipLevelCount, label: named(),
+      });
+      return keep(wrap({ texture, format, width, height }, shape, 0, mipLevelCount, 0, layers));
+    },
+    gpu_texture_view(id, shape, mip, mips, layer, layers) {
+      const t = get(id);
+      const [width, height] = [Math.max(t.width >> mip, 1), Math.max(t.height >> mip, 1)];
+      return keep({ ...wrap(t, shape, t.mip + mip, mips, t.layer + layer, layers), width, height });
+    },
+    texture_write: write,
+    texture_write_at(id, x, y, w, h, at, row, halves) {
+      if (!halves) return write(id, x, y, w, h, bytes(at, row * h), row);
+      const whole = new Float32Array(memory().buffer, at, (row * h) / 2);
+      return write(id, x, y, w, h, Uint16Array.from(whole, half), row);
+    },
+    gpu_texture_write_texture(to, from) {
+      const [a, b] = [get(from), get(to)];
+      const own = device.createCommandEncoder();
+      own.copyTextureToTexture({ texture: a.texture, mipLevel: a.mip, origin: { x: 0, y: 0, z: a.layer } },
+        { texture: b.texture, mipLevel: b.mip, origin: { x: 0, y: 0, z: b.layer } }, { width: a.width, height: a.height });
+      device.queue.submit([own.finish()]);
+      return 0;
+    },
+    gpu_texture_free: (t) => void drop(t),
+
+    sampler_new(linear, repeat, mirror, smooth, compare, maxAnisotropy) {
+      const [filter, address] = [linear ? "linear" : "nearest", mirror ? "mirror-repeat" : repeat ? "repeat" : "clamp-to-edge"];
+      return keep(device.createSampler({
+        addressModeU: address, addressModeV: address, addressModeW: address, magFilter: filter, minFilter: filter,
+        mipmapFilter: smooth ? "linear" : "nearest", lodMaxClamp: 32, maxAnisotropy,
+        ...(compare ? { compare: COMPARES[compare - 1] } : {}),
+      }));
+    },
+    gpu_sampler_free: (s) => void drop(s),
+
+    shader_new: (code) => keep(device.createShaderModule({ code })),
+    gpu_shader_free: (s) => void drop(s),
+    job_render(code, vertex, fragment, desc, targets) {
+      const d = numbers(desc);
+      const [format, blend, depthFormat, depthCompare, depthWrite, cull, strip, count] = d;
+      const all = targets !== "" ? rows(targets) : format ? [[format, blend, 1]] : [];
+      return job(code, false, (module) => ({
+        vertex: { module, entryPoint: vertex },
+        fragment: all.length > 0 || fragment !== "" ? {
+          module, entryPoint: fragment,
+          targets: all.map(([f, b, w]) => ({ format: FORMATS[f], blend: BLENDS[b], writeMask: w ? GPUColorWrite.ALL : 0 })),
+        } : undefined,
+        primitive: { topology: strip ? "triangle-strip" : "triangle-list", frontFace: "ccw", cullMode: CULLS[cull] },
+        depthStencil: depthFormat ? {
+          format: FORMATS[depthFormat], depthWriteEnabled: depthWrite !== 0, depthCompare: COMPARES[depthCompare],
+          stencilFront: face(d.slice(8, 12)), stencilBack: face(d.slice(12, 16)), stencilReadMask: d[16], stencilWriteMask: d[17],
+          depthBias: d[18], depthBiasSlopeScale: d[19],
+        } : undefined,
+        multisample: { count },
+      }));
+    },
+    job_compute: (code, entryPoint) => job(code, true, (module) => ({ compute: { module, entryPoint } })),
+    gpu_job_run(id) {
+      const j = get(id);
+      j.made = j.compute ? device.createComputePipeline(j.desc) : device.createRenderPipeline(j.desc);
+      return 0;
+    },
+    async job_made(id) {
+      const j = get(id);
+      try {
+        j.made = await (j.compute ? device.createComputePipelineAsync(j.desc) : device.createRenderPipelineAsync(j.desc));
+        return 0;
+      } catch (e) {
+        j.error = e.message;
+        return 2;
+      }
+    },
+    gpu_job_error: (id) => text(get(id).error),
+    gpu_job_take(id) {
+      const { made } = get(id);
+      drop(id);
+      return made === null ? 0 : keep(pipeline(made));
+    },
+    gpu_pipeline_free: (p) => void drop(p),
+
+    bindings_new(p, group, entries) {
+      const { made, layouts } = get(p);
+      layouts[group] ??= made.getBindGroupLayout(group);
+      return keep(device.createBindGroup({
+        layout: layouts[group],
+        entries: rows(entries).map(([binding, kind, of, offset, size]) => {
+          const thing = get(of);
+          if (kind === 0) return { binding, resource: { buffer: thing.buffer, offset, size: size || undefined } };
+          if (kind === 3) throw new Error("velvet:gpu: a list of textures: browsers have none");
+          return { binding, resource: kind === 1 ? thing.view : thing };
+        }),
+      }));
+    },
+    gpu_bindings_free: (b) => void drop(b),
+
+    // `handle`: what `shows` gave.
+    gpu_surface_new: (handle) => keep({ canvas: get(handle), context: null, frame: 0, width: 0, height: 0 }),
+    gpu_surface_configure(id, width, height, format, _vsync, _latency, clear) {
+      const s = get(id);
+      s.context ??= s.canvas.getContext(copied ? "2d" : "webgpu");
+      [s.canvas.width, s.canvas.height, s.width, s.height, s.format] = [width, height, width, height, format];
+      if (copied) {
+        s.own?.destroy();
+        const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+        s.own = device.createTexture({ size: { width, height }, format: FORMATS[format], usage });
+        return 0;
+      }
+      s.context.configure({ device, format: FORMATS[format], alphaMode: clear ? "premultiplied" : "opaque" });
+      return 0;
+    },
+    gpu_surface_acquire(id) {
+      const s = get(id);
+      if (!s.frame) {
+        const texture = copied ? s.own : s.context.getCurrentTexture();
+        s.frame = keep(wrap({ texture, format: s.format, width: s.width, height: s.height }, 0, 0, 1, 0, 1));
+      }
+      return s.frame;
+    },
+    // (The browser shows it by itself when this turn ends.)
+    gpu_surface_present(id) {
+      const s = get(id);
+      drop(s.frame);
+      s.frame = 0;
+      if (copied) paint(s);
+    },
+    gpu_surface_free: (s) => void drop(s),
+
+    pass_begin(color, resolve, depth, clear, clearDepth, r, g, b, a, depthValue, clearStencil, stencil, dropDepth) {
+      begin(color ? [[color, resolve, clear, 0, r, g, b, a]] : [], depth, clearDepth, depthValue, clearStencil, stencil, dropDepth);
+    },
+    pass_begin_targets(depth, clearDepth, depthValue, clearStencil, stencil, dropDepth, targets) {
+      begin(rows(targets), depth, clearDepth, depthValue, clearStencil, stencil, dropDepth);
+    },
+    gpu_pass_viewport: (x, y, w, h, near, far) => pass?.setViewport(x, y, w, h, near, far),
+    gpu_pass_stencil: (reference) => pass?.setStencilReference(reference),
+    gpu_pass_pipeline: (p) => pass?.setPipeline(get(p).made),
+    gpu_pass_bind: (group, b) => pass?.setBindGroup(group, get(b)),
+    gpu_pass_scissor: (x, y, w, h) => pass?.setScissorRect(x, y, w, h),
+    gpu_pass_index: (b, wide) => pass?.setIndexBuffer(get(b).buffer, wide ? "uint32" : "uint16"),
+    gpu_pass_draw: (vertices, instances, first, firstInstance) => pass?.draw(vertices, instances, first, firstInstance),
+    gpu_pass_draw_indexed: (n, instances, first, base, firstInstance) => pass?.drawIndexed(n, instances, first, base, firstInstance),
+    gpu_pass_end() {
+      pass?.end();
+      pass = null;
+    },
+    gpu_compute_begin: () => void (compute = recording().beginComputePass({ label: named() })),
+    gpu_compute_pipeline: (p) => compute?.setPipeline(get(p).made),
+    gpu_compute_bind: (group, b) => compute?.setBindGroup(group, get(b)),
+    gpu_compute_dispatch: (x, y, z) => compute?.dispatchWorkgroups(x, y, z),
+    gpu_compute_end() {
+      compute?.end();
+      compute = null;
+    },
+    gpu_submit: submit,
+    gpu_recording: () => (encoder ? recordings : 0),
+    gpu_submits: () => submits,
+    gpu_unsent: () => 0,
+    gpu_answered: () => submits,
+    gpu_untimed: () => 0,
+    gpu_time: (on) => (on ? 1 : 0),
+    gpu_timed_name: () => text(""),
+    gpu_timed_submit: () => 0,
+
+    gpu_buffer_read_start(id, offset, size) {
+      const to = staging(size);
+      recording().copyBufferToBuffer(get(id).buffer, offset, to, 0, size);
+      return start(to, size, 0, 0, 0);
+    },
+    gpu_texture_read_start(id) {
+      const t = get(id);
+      const row = t.width * BYTES[t.format];
+      if (!row) {
+        error = "this format can't be read back";
+        return 0;
+      }
+      const padded = (row + 255) & ~255;
+      const to = staging(padded * t.height);
+      recording().copyTextureToBuffer({ texture: t.texture, mipLevel: t.mip, origin: { x: 0, y: 0, z: t.layer } },
+        { buffer: to, bytesPerRow: padded, rowsPerImage: t.height }, { width: t.width, height: t.height });
+      return start(to, row * t.height, row, padded, t.height);
+    },
+    gpu_read_done: (r) => (lost ? -1 : get(r).done),
+    gpu_read_wait: no("a read that keeps the thread", "use the one that ends in Async (readAsync, readU32Async)"),
+    read_take(id, size, halves) {
+      const r = get(id);
+      const from = new Uint8Array(r.staging.getMappedRange());
+      let all = from;
+      if (r.row) {
+        all = new Uint8Array(r.row * r.height);
+        for (let y = 0; y < r.height; y++) all.set(from.subarray(y * r.padded, y * r.padded + r.row), y * r.row);
+      }
+      let at;
+      if (halves) {
+        const some = new Uint16Array(all.buffer, all.byteOffset, size / 2);
+        at = lend(size * 2);
+        new Float32Array(memory().buffer, at, size / 2).set(Float32Array.from(some, whole));
+      } else {
+        at = lend(size);
+        bytes(at, size).set(all.subarray(0, size));
+      }
+      r.staging.unmap();
+      return at;
+    },
+    gpu_read_free(r) {
+      get(r).staging.destroy();
+      drop(r);
+    },
+    gpu_wait: no("waitForGpu", "nothing can wait there; what is read comes by readAsync"),
+  };
+  for (const name of ["gpu_test_layer", "gpu_test_least", "gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) {
+    imports[name] = no(name);
+  }
+  return {
+    imports,
+    /** The number that `new Surface(…)` takes for `canvas`. */
+    shows: (canvas) => keep(canvas),
+    /** How many things the program has, and how many errors there were. */
+    get things() { return things.size; },
+    get errors() { return errors; },
+    /** With `copied`: when the last picture is on the canvas. */
+    get painted() { return painted; },
+  };
+}
+
+const f32 = new Float32Array(1);
+const same = { f: f32, u: new Uint32Array(f32.buffer) };
+
+/** A float as a half's bits, to the nearest (even). */
+function half(v) {
+  same.f[0] = v;
+  const x = same.u[0];
+  const [sign, e, m] = [(x >>> 16) & 0x8000, (x >>> 23) & 255, x & 0x7fffff];
+  if (e === 255) return sign | 0x7c00 | (m ? 0x200 : 0);
+  const to = e - 112;
+  if (to >= 31) return sign | 0x7c00;
+  const whole = to <= 0 ? m | 0x800000 : m;
+  const shift = to <= 0 ? 14 - to : 13;
+  if (shift > 24) return sign;
+  const cut = (to <= 0 ? 0 : to << 10) + (whole >>> shift);
+  const [rest, middle] = [whole & ((1 << shift) - 1), 1 << (shift - 1)];
+  return sign | (cut + (rest > middle || (rest === middle && cut & 1) ? 1 : 0));
+}
+
+/** The other way. */
+function whole(h) {
+  const [sign, e, m] = [h & 0x8000 ? -1 : 1, (h >> 10) & 31, h & 1023];
+  if (e === 31) return m ? NaN : sign * Infinity;
+  return e === 0 ? sign * m * 2 ** -24 : sign * (1 + m / 1024) * 2 ** (e - 15);
+}
