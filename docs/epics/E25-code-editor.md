@@ -20,7 +20,7 @@ const file = new CodeDocument(text, { language: "typescript" });
 | Grammars, themes | `packages/textmate` | VS Code's own grammars, with a regex engine for them |
 | Language servers | `packages/lsp` | The protocol, for any program that wants one |
 | What goes on | `packages/workbench/src/status` | Runs, builds, problems, output, messages: plain data (`Status`) and what can be done (`Does`). Nothing of a view |
-| Play | `packages/workbench/src/play` | Asks before each start, starts, stops. What can be played is a plugin's: a `Runner` |
+| Play | `packages/workbench/src/play` | Asks before each start, starts, stops. What can be played is a plugin's: a `Runner`. What a folder says of it: [play-json.md](../play-json.md) |
 | Its look | `packages/workbench/src/play-look`, `below.velt` | Reads a `Status`, calls `Does`. Another look needs nothing else changed |
 
 - **"Live" and "Run" are two things.** Live takes in what is saved while it runs; Run is what was saved when it was started. They are
