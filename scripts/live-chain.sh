@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# scripts/live-chain.sh <folder>: live values for once whole, from the command in the code editor to the end of the app, with the compiler
-# that scripts/env.sh names: how long each step takes, and pictures of the editor and the app into that folder. No window is opened:
-# both draw on the graphics card alone (apps/code/bench/chain.velt, apps/tune/tools/off-screen.velt). It is no test, and nothing runs it
-# by itself: it builds the gallery twice. All of it happens in a copy of what is committed, which is gone at the end.
+# scripts/live-chain.sh <folder> [build|dev]: live values for once whole, from the command in the code editor to the end of the app, with the
+# compiler that scripts/env.sh names: how long each step takes, and pictures of the editor and the app into that folder. No window is
+# opened: both draw on the graphics card alone (apps/code/bench/chain.velt, apps/tune/tools/off-screen.velt). It is no test, and nothing runs it
+# by itself: it builds the gallery twice, or with "dev" lets `velt dev` bring in what is saved, and breaks the editor at its end: nothing
+# that it started may be left then. All of it happens in a copy of what is committed, which is gone at the end.
 set -euo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."; source scripts/env.sh; root=$VELVET_ROOT
@@ -11,7 +12,24 @@ tmp=${TMPDIR:-/tmp}; copy=$(cd "$(mktemp -d "${tmp%/}/live-chain.XXXXXX")" && pw
 if command -v cygpath > /dev/null; then copy=$(cygpath -m "$copy"); out=$(cygpath -m "$out"); fi
 git archive HEAD | tar -C "$copy" -xf -; ln -s "$root/third_party" "$copy/third_party"
 cp "$copy/apps/tune/tools/off-screen.velt" "$copy/apps/tune/src/live.velt"
-rm -f "$out/app.txt" "$out/want"
+rm -f "$out/app.txt" "$out/want" "$out/started"
+way=${2:-build}
 (cd "$copy/apps/code" && "$root/scripts/limit.pl" 1200 velt build --release --backend cranelift bench/chain.velt -o "$copy/chain")
 echo "$(git log -1 --format=%h), $(velt --version)"
-LIVE_CHAIN=$out "$root/scripts/limit.pl" 2000 "$copy/chain" "$copy" "$out"
+code=0; LIVE_CHAIN=$out "$root/scripts/limit.pl" 2000 "$copy/chain" "$copy" "$out" "$way" || code=$?
+if [ "$way" != dev ]; then exit $code; fi
+# (Broken before its end, it fails here.)
+[ -s "$out/started" ] || { echo "it didn't come to its end (exit $code)"; exit 1; }
+here() { # those of them that still run
+  if command -v tasklist > /dev/null; then
+    while read -r id; do tasklist //NH //FI "PID eq $id" | tr -d '\r' | grep -w "$id" || true; done < "$out/started"
+  else
+    while read -r id; do ps -o pid=,comm= -p "$id" || true; done < "$out/started"
+  fi
+}
+for ((tenths = 0; tenths < 100; tenths++)); do
+  left=$(here)
+  if [ -z "$left" ]; then echo "  after the editor broke nothing was left within $tenths tenths of a second"; exit 0; fi
+  sleep 0.1
+done
+echo "left 10 s after the editor broke:"; echo "$left"; exit 1
