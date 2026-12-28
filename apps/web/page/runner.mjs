@@ -1,49 +1,40 @@
-// web: the browser runner before GPU support: draws a known canvas picture and collects input.
+// web: the smallest browser host: loads one Velt module and reports its output and end.
 
 const canvas = document.querySelector("#velvet-canvas");
 const context = canvas.getContext("2d", { alpha: false });
-const events = [];
-const state = (globalThis.velvetWebRunner = {
-  ready: false,
-  frames: 0,
-  events,
-  canvas,
-});
+const output = document.querySelector("#output");
+const context = canvas.getContext("2d", { alpha: false });
+const lines = [];
+const result = (globalThis.velvetWebTest = { lines, done: false, exit: null, error: null, canvas });
 
-function size() {
-  const scale = globalThis.devicePixelRatio || 1;
-  const width = Math.max(Math.round(canvas.clientWidth * scale), 1);
-  const height = Math.max(Math.round(canvas.clientHeight * scale), 1);
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  context.setTransform(scale, 0, 0, scale, 0, 0);
-  return [canvas.clientWidth, canvas.clientHeight];
+function say(text) {
+  lines.push(text);
+  output.textContent = lines.join("");
 }
 
 function draw() {
-  const [width, height] = size();
+  canvas.width = Math.max(canvas.clientWidth, 8);
+  canvas.height = Math.max(canvas.clientHeight, 8);
   context.fillStyle = "#f4f2ee";
-  context.fillRect(0, 0, width, height);
-  const box = Math.min(width, height) * 0.25;
-  context.fillStyle = "#3b62e0";
-  context.fillRect(width / 2 - box, height / 2 - box / 2, box * 2, box);
-  state.frames += 1;
-  state.ready = true;
-  document.body.dataset.ready = "true";
-  document.body.dataset.frames = String(state.frames);
+  context.fillRect(0, 0, canvas.width, canvas.height);
 }
 
-function event(type, detail) {
-  events.push({ type, ...detail });
-  document.body.dataset.events = String(events.length);
-}
-
-canvas.addEventListener("pointerdown", (e) => event("pointerdown", { x: e.offsetX, y: e.offsetY }));
-canvas.addEventListener("pointerup", (e) => event("pointerup", { x: e.offsetX, y: e.offsetY }));
-canvas.addEventListener("pointermove", (e) => event("pointermove", { x: e.offsetX, y: e.offsetY }));
-canvas.addEventListener("keydown", (e) => event("keydown", { key: e.code }));
-canvas.addEventListener("keyup", (e) => event("keyup", { key: e.code }));
-globalThis.addEventListener("resize", draw);
 draw();
+addEventListener("resize", draw);
+runVelt(fetch("./program.wasm"), {
+  write(stream, bytes) {
+    const text = new TextDecoder().decode(bytes);
+    say(text);
+    (stream === 2 ? console.error : console.log)(text);
+  },
+  imports: {},
+}).then((exit) => {
+  result.exit = exit;
+  result.done = true;
+  say(`VELT_EXIT ${exit}\n`);
+}).catch((error) => {
+  result.error = `${error?.stack ?? error}`;
+  result.done = true;
+  say(`VELT_ERROR ${result.error}\n`);
+  console.error(result.error);
+});
