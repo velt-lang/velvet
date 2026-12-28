@@ -1,9 +1,7 @@
 // scene3d (internal): `Renderer`, which draws a world into a texture.
 
 import {
-  Bindings,
   Clear,
-  GpuFunction,
   Format,
   gpuGeneration,
   gpuLost,
@@ -11,11 +9,8 @@ import {
   Pass,
   PassOptions,
   Pipeline,
-  PipelineOptions,
-  Sampler,
   submit,
   Texture,
-  TextureUse,
 } from "velvet-gpu";
 import { Glare, levelsOf, prepareBloom } from "./bloom";
 import { Camera } from "./camera";
@@ -33,51 +28,33 @@ import {
   runsFor,
 } from "./fine";
 import { callOf, PIECE_BYTES } from "./choosing";
-import { Kept, letGo } from "./kept";
 import { isOccluded, Kind } from "./kind";
 import { Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
 import { Look, shaderIn } from "./material";
-import { AmbientOcclusion, Occluders, prepareOcclusion } from "./occlusion";
+import { AmbientOcclusion, prepareOcclusion } from "./occlusion";
 import { casterLook, depthLook, shaderAt } from "./own";
 import { only, Part, WHOLE } from "./part";
 import { mapsIn, Memory, memoryOf } from "./memory";
 import { Mirror } from "./mirror";
-import { Mirrors, MirrorStats, noMirrors, shownBy, shownIn, Within } from "./mirrors";
+import { Mirrors, shownBy, shownIn, Within } from "./mirrors";
 import { nameOf } from "./formats";
 import { Overlays } from "./overlays";
-import { Pipelines } from "./pipelines";
 import { Glass, prepareLast } from "./reflection";
-import { finishShader, resolveShader, shaderParts, SKY_SHADER } from "./shader";
-import { SPLIT as SPLIT_ALL, SplitAll } from "./sampling";
+import { shaderParts, SKY_SHADER } from "./shader";
 import { cornersGroupOf, ownGroupOf } from "./shader_images";
 import { ShadowMap } from "./shadows";
 import { finishOptions, skyOptions, Stage } from "./stage";
+import { noShadows, noStats, Stats } from "./stats";
 import { NO_PART, runSteps, Step } from "./steps";
-import {
-  aside,
-  Depths,
-  casterOf,
-  depthOf,
-  kindOf,
-  kindsOf,
-  plainOf,
-  surfaceOf,
-  Surfaces,
-} from "./surfaces";
+import { aside, casterOf, depthOf, kindOf, kindsOf, plainOf, surfaceOf } from "./surfaces";
 import { prepareSurroundings } from "./surroundings";
 import { View } from "./view";
 import { World } from "./world";
+import { Kit, lastShader, splitting } from "./kit";
 
-/** The side of the table of `splitAt`. */
-const SPLIT: i32 = 64;
 /** (One for all: written out at a pass it takes a block of memory in some programs, by what else is in them: docs/velt-gaps.md.) */
 const EMPTY: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-
-/** What fills it. */
-function splitting(): GpuFunction<SplitAll> {
-  return new GpuFunction(SPLIT_ALL, { format: Format.Rgba16f, name: "scene3d/split" });
-}
 
 /** Pictures between two looks for what is no longer used. */
 const SWEEP: i64 = 16;
@@ -116,73 +93,6 @@ export type RendererOptions = {
   fineMemory?: f64;
 };
 
-/** What the last `render` did. */
-export type Stats = {
-  /** Objects seen, and the draw calls for them. */
-  objects: i64;
-  draws: i64;
-  /** Without those of fine models that the card chose: only it knows how many. */
-  triangles: i64;
-  /** Bytes sent to the GPU. */
-  sent: i64;
-  /** Whether it had to find out what is seen. */
-  searched: bool;
-  /** The shadow maps drawn: of the sun and the spots, those in which something moved. */
-  shadows: i64;
-  /** Whole shadow-map passes; retained maps are copied and counted in `shadows` too. */
-  shadowsWhole: i64;
-  /** Draw calls left out or drawn plainly, those in mirrors too, as their shaders weren't ready: draw again soon. */
-  waiting: i64;
-  /** Shadow passes containing movers, and copies from retained maps. */
-  shadowMovers: i64;
-  shadowCopies: i64;
-  /** Object slots inspected while classifying retained shadow maps. */
-  shadowLookups: i64;
-  /** What mirrors took besides, since the picture before. */
-  mirrors: MirrorStats;
-};
-
-/** What it has on a GPU; a new one when the GPU was lost. */
-class Kit {
-  readonly device: i32 = gpuGeneration();
-  readonly split: Texture;
-  readonly smoothly: Sampler = new Sampler({ smoothMips: true });
-  readonly finish: Pipeline;
-  readonly sky: Pipeline;
-  readonly surfaces: Surfaces;
-  readonly casters: Depths = new Depths(casterOf);
-  readonly depths: Depths = new Depths(depthOf);
-  readonly occluders: Occluders = new Occluders();
-  readonly plain: Pipelines;
-  readonly views: Kept<View> = new Kept<View>(letGo);
-  readonly stages: Kept<Stage> = new Kept<Stage>(letGo);
-
-  constructor(format: i32, samples: i32, linear: bool) {
-    shaderParts();
-    const use = TextureUse.Sampled | TextureUse.Storage;
-    this.split = Texture.create(SPLIT, SPLIT, Format.Rgba16f, use);
-    const split = splitting();
-    split.run([this.split]);
-    split.dispose();
-    this.finish = Pipeline.render(lastShader(samples, linear), finishOptions(format));
-    this.sky = Pipeline.render(SKY_SHADER, skyOptions(samples));
-    this.surfaces = new Surfaces(samples);
-    this.plain = new Pipelines((look: i64) => plainOf(look, samples));
-  }
-
-  dispose(): void {
-    this.views.dispose();
-    this.stages.dispose();
-    this.split.dispose();
-    this.smoothly.dispose();
-  }
-}
-
-/** Light to a picture, or as it is. */
-function lastShader(samples: i32, linear: bool): string {
-  return linear ? resolveShader(samples, false) : finishShader(samples, false);
-}
-
 /** What `#plan` gets draw calls ready for. */
 const For = {
   Picture: 0 as i32,
@@ -205,20 +115,7 @@ struct Plan {
  * so use one for all of them.
  */
 export class Renderer {
-  readonly stats: Stats = {
-    objects: 0,
-    draws: 0,
-    triangles: 0,
-    sent: 0,
-    searched: false,
-    shadows: 0,
-    shadowsWhole: 0,
-    waiting: 0,
-    shadowMovers: 0,
-    shadowCopies: 0,
-    shadowLookups: 0,
-    mirrors: noMirrors(),
-  };
+  readonly stats: Stats = noStats();
   /** Shaders for whose making `render` kept the thread since it has this device (tests). */
   get held(): i64 {
     const kit = this.#kit;
@@ -365,11 +262,7 @@ export class Renderer {
     this.chainsMade += stage.chainsMade - chains;
     const more = chain?.send(world.time) ?? 0;
     const glare = this.#finish(stage, chain, world, camera);
-    this.stats.shadows = 0;
-    this.stats.shadowsWhole = 0;
-    this.stats.shadowMovers = 0;
-    this.stats.shadowCopies = 0;
-    this.stats.shadowLookups = 0;
+    noShadows(this.stats);
     this.stats.waiting = 0;
     for (const map of view.shadows.maps) {
       this.stats.shadowLookups += map.looked;
