@@ -1,0 +1,164 @@
+// code-app: what a folder's `.velvet/play.json` says, what runs before what, which program is meant, and how a question shows it.
+
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { findProgram, Looks, namesOf, needsShell } from "../src/play/found-program";
+import { readPlay } from "../src/play/play-file";
+import { seen, seenCommand } from "../src/play/seen";
+import { stepsOf } from "../src/play/steps";
+import { linked } from "./folder";
+
+function wrongOf(entry: string, isOneName: bool = false): string {
+  return readPlay(`{ "play": [${entry}] }`, isOneName).entries.at(0)?.wrong ?? "no entry";
+}
+
+/** What is wrong with the first of these, by its steps. */
+function stepsIn(...entries: string[]): string {
+  const { entries: all } = readPlay(`{ "play": [${entries.join(", ")}] }`, false);
+  const { before, wrong } = stepsOf(all[0], all);
+  return wrong === "" ? before.map((b) => b.name).join(", ") : wrong;
+}
+
+function command(name: string, ...before: string[]): string {
+  return JSON.stringify({ name, program: "p", before });
+}
+
+describe("a folder's file", () => {
+  it("is read with its comments, and what isn't said is as mostly", () => {
+    const { entries, problems } = readPlay(`{ // What we run
+        "play": [
+          { "name": "Shop", "folder": "apps/shop", "build": "release" },
+          { "name": "Server", "program": "node", "args": ["a b", ""], "env": { "PORT": "8" }, },
+        ] }`, false);
+    expect(problems.length).toBe(0);
+    expect(entries.map((e) => `${e.name} ${e.kind} ${e.folder} ${e.builtAs}`)).toEqual([
+      "Shop velvet apps/shop optimised",
+      "Server command  development",
+    ]);
+    expect(entries[1].args).toEqual(["a b", ""]);
+    expect(entries[1].env["PORT"]).toBe("8");
+    expect(entries.every((e) => e.wrong === "")).toBe(true);
+  });
+
+  it("has nothing to play where it is broken or no such file", () => {
+    expect(readPlay(`{ "play": [${command("A")}`, false).entries.length).toBe(0);
+    expect(readPlay("[]", false).problems.length).toBe(1);
+    expect(readPlay("", false).entries.length).toBe(0);
+  });
+
+  it("says what is wrong with one, and the others can be played", () => {
+    const { entries, problems } = readPlay(
+      `{ "play": [{ "name": "A", "program": "p", "args": "x" }, 3, ${command("B")}, ${command("B")}] }`,
+      false,
+    );
+    expect(entries.map((e) => e.wrong)).toEqual([
+      '"args" has to be a list of texts',
+      "",
+      'Another one is called "B"',
+    ]);
+    expect(problems.length).toBe(3);
+  });
+
+  it("warns of a field that it doesn't know, and goes on", () => {
+    const { entries, problems } = readPlay(
+      '{ "play": [{ "name": "A", "program": "p", "later": 1 }] }',
+      false,
+    );
+    expect(entries[0].wrong).toBe("");
+    expect(problems.map((p) => p.kind)).toEqual(["warning"]);
+  });
+
+  it("chooses nothing where two things can't both be meant", () => {
+    expect(wrongOf('{ "name": "A", "kind": "velvet", "program": "p" }')).toContain("is built");
+    expect(wrongOf('{ "name": "A", "program": "p", "build": "release" }')).toContain("isn't built");
+    expect(wrongOf('{ "name": "A", "build": "fast" }')).toContain('"development" or "release"');
+    expect(wrongOf('{ "name": "A", "kind": "command" }')).toContain('needs a "program"');
+    const both = '{ "name": "A", "program": "p", "env": { "Path": "a", "PATH": "b" } }';
+    expect(wrongOf(both, true)).toContain("twice");
+    expect(wrongOf(both, false)).toBe("");
+  });
+
+  it("gives no program a text that ends before its end", () => {
+    expect(wrongOf('{ "name": "A", "program": "p", "args": ["a\\u0000b"] }')).toContain("number 0");
+  });
+});
+
+describe("what runs before", () => {
+  it("is in its order, each once", () => {
+    expect(stepsIn(command("A", "B", "C"), command("B", "C"), command("C"))).toBe("C, B");
+  });
+
+  it("runs not at all in a ring, or where one is missing, wrong or never ends", () => {
+    expect(stepsIn(command("A", "B"), command("B", "C"), command("C", "B"))).toBe(
+      "its steps before it wait for each other (B, C, B)",
+    );
+    expect(stepsIn(command("A", "A"))).toContain("(A, A)");
+    expect(stepsIn(command("A", "B"))).toContain(`"B", which is to run before it, isn't there`);
+    expect(stepsIn(command("A", "B"), '{ "name": "B" }')).toContain("only a command");
+    expect(stepsIn(command("A", "B"), '{ "name": "B", "program": 1 }')).toContain(
+      "has to be a text",
+    );
+  });
+});
+
+describe("a question", () => {
+  it("shows signs that nobody would see, or that turn others round", () => {
+    expect(seen("a\nb\u{202e}c\u{200b}d\te")).toBe("a\\u{a}b\\u{202e}c\\u{200b}d\\u{9}e");
+    expect(seen("Grüße, 世界 👋")).toBe("Grüße, 世界 👋");
+  });
+
+  it("shows where each argument begins and ends", () => {
+    expect(seenCommand("/bin/p", ["a b", "", 'c"d', "\\u{202e}", "C:\\e"])).toBe(
+      '/bin/p "a b" "" "c\\"d" "\\\\u{202e}" C:\\e',
+    );
+  });
+});
+
+describe("a program", () => {
+  it("is the one in PATH, never one that only lies where it is started", () => {
+    const top = `${tmpdir()}/velvet-code-play-${process.pid}`;
+    mkdirSync(`${top}/open/bin`, { recursive: true });
+    mkdirSync(`${top}/tools`, { recursive: true });
+    const root = realpathSync(`${top}/open`);
+    const tools = realpathSync(`${top}/tools`);
+    for (const file of [`${root}/tool`, `${root}/bin/own`, `${tools}/tool`]) {
+      writeFileSync(file, "");
+    }
+    const looks: Looks = { folder: root, root, places: ["", ".", "bin", tools], endings: "" };
+    const found = findProgram("tool", looks);
+    expect(realpathSync(found.program)).toBe(realpathSync(`${tools}/tool`));
+    expect(found.isInside).toBe(false);
+    expect(findProgram("own", looks).wrong).toBe("own is in no folder of PATH");
+    // By a path it is seen from its folder, with either sign between.
+    for (const name of ["bin/own", "bin\\own", "./bin/own"]) {
+      const own = findProgram(name, looks);
+      expect(own.real).toBe(realpathSync(`${root}/bin/own`));
+      expect(own.isInside).toBe(true);
+    }
+    expect(findProgram("bin/none", looks).wrong).toBe("bin/none isn't there");
+    // Where a link in PATH leads into the opened folder, it is one of that.
+    if (linked(`${root}/bin/own`, `${tools}/led`)) {
+      expect(findProgram("led", looks).isInside).toBe(true);
+    }
+    rmSync(top, { recursive: true, force: true });
+  });
+
+  it("has an ending where the system wants one, and isn't given to a shell unasked", () => {
+    expect(namesOf("npm", ".COM;.EXE;.CMD")).toEqual(["npm.com", "npm.exe", "npm.cmd"]);
+    expect(namesOf("a.exe", ".COM;.EXE")).toEqual(["a.exe"]);
+    expect(namesOf("a", "")).toEqual(["a"]);
+    expect([needsShell("a.CMD"), needsShell("a.bat"), needsShell("a.exe")]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    const top = `${tmpdir()}/velvet-code-play-cmd-${process.pid}`;
+    mkdirSync(top, { recursive: true });
+    const root = realpathSync(top);
+    writeFileSync(`${root}/npm.cmd`, "");
+    const looks: Looks = { folder: root, root, places: [root], endings: ".EXE;.CMD" };
+    expect(findProgram("npm", looks).wrong).toContain("only through a shell");
+    rmSync(top, { recursive: true, force: true });
+  });
+});
