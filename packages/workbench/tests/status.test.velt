@@ -10,7 +10,7 @@ import { RunHappened, RunNews } from "../src/status/run-news";
 import { StatesPage } from "../src/status/states-page";
 import { Build, Configuration, Problem, Run, Way } from "../src/status/status";
 import { buildWords, runWords } from "../src/status/words";
-import { click } from "./fixture";
+import { click, hit } from "./fixture";
 
 const TILL: Configuration = {
   id: "till",
@@ -37,7 +37,7 @@ function goings(): Goings {
 function ran(way: Way, all: readonly (RunHappened | RunNews)[], pauses: bool = true): Run {
   const { runs } = goings();
   runs.found([TILL], "");
-  const id = runs.begin(TILL, way, { restart: true, pause: pauses });
+  const id = runs.begin(TILL, way, { restart: true, pause: pauses, retries: false });
   for (const news of all) {
     runs.tell(id, typeof news === "string" ? { happened: news } : news);
   }
@@ -68,14 +68,20 @@ describe("a run", () => {
     const run = ran("live", ["up", "builds", { happened: "built", why: "no", place: AT }]);
     expect([run.state as string, `${run.isUp}`]).toEqual(["running", "true"]);
     expect(run.place?.line).toBe(1);
-    expect(words(run)).toBe("Live, but the last change failed: part.velt:2");
+    expect(words(run)).toBe("Live as before: the last change failed: part.velt:2");
     const mended = ran("live", [
       "up",
       { happened: "built", why: "no", place: AT },
       "builds",
       "built",
     ]);
-    expect(mended.place).toBe(null);
+    expect([mended.place === null, mended.isWrong]).toEqual([true, false]);
+    // While the next one is built, what is wrong with the last one still holds.
+    const again = ran("live", ["up", { happened: "built", why: "no", place: AT }, "builds"]);
+    expect([`${again.isWrong}`, again.why]).toEqual(["true", "no"]);
+    // Also where nobody knows the place.
+    const unknown = ran("live", ["up", { happened: "built", why: "no" }]);
+    expect(words(unknown)).toBe("Live as before: the last change failed");
   });
 
   it("has failed only when no program of it runs", () => {
@@ -124,7 +130,7 @@ describe("a run", () => {
   it("makes room for the next of the same way, and for no other", () => {
     const { runs } = goings();
     runs.found([TILL], "");
-    const can = { restart: true, pause: false };
+    const can = { restart: true, pause: false, retries: false };
     const first = runs.begin(TILL, "live", can);
     const other = runs.begin(TILL, "run", can);
     runs.tell(other, { happened: "ended" });
@@ -133,6 +139,22 @@ describe("a run", () => {
     runs.tell(first, { happened: "ended" });
     const third = runs.begin(TILL, "live", can);
     expect(runs.play.runs.map((r) => r.id)).toEqual([third, second, other]);
+  });
+});
+
+describe("a run that tries again at the next save", () => {
+  it("comes back after it failed, and can be stopped until then", () => {
+    const { runs } = goings();
+    runs.found([TILL], "");
+    const id = runs.begin(TILL, "live", { restart: true, pause: false, retries: true });
+    runs.tell(id, { happened: "builds" });
+    runs.tell(id, { happened: "built", why: "no", place: AT });
+    expect([runs.of(id)!.state as string, `${runs.of(id)!.can.stop}`]).toEqual(["failed", "true"]);
+    runs.tell(id, { happened: "builds" });
+    runs.tell(id, { happened: "built" });
+    runs.tell(id, { happened: "up" });
+    const run = runs.of(id)!;
+    expect([run.state as string, `${run.isWrong}`]).toEqual(["running", "false"]);
   });
 });
 
@@ -243,19 +265,84 @@ describe("messages", () => {
   });
 });
 
-describe("the page of all states", () => {
-  it("shows each of them, and says what would be done", () => {
-    const s = new Stage(1100.0, 3000.0, 1.0, () => <StatesPage />);
+describe("the look of Play", () => {
+  /** The page with one state, and the words and places of what is in it. */
+  function shown(name: string, isNarrow: bool = false): Stage {
+    const s = new Stage(isNarrow ? 420.0 : 900.0, 600.0, 1.0, () => (
+      <StatesPage first={name} isAlone isNarrow={isNarrow} />
+    ));
     s.frame();
     s.frame();
-    for (const { name } of scenes()) {
-      click(s, `button "Show: ${name}"`);
-      expect(s.heard().includes(name)).toBe(true);
+    return s;
+  }
+
+  function lineOf(s: Stage): string {
+    return s.heardBoxes().split("\n").find((l) => l.includes(". Details")) ?? "";
+  }
+
+  it("shows each state, and its line stays where it is and as wide", () => {
+    for (const isNarrow of [false, true]) {
+      const places = new Set<string>();
+      for (const { name } of scenes()) {
+        const s = shown(name, isNarrow);
+        const [, box] = lineOf(s).split(" at ");
+        places.add(box ?? "none");
+        s.dispose();
+      }
+      expect([...places].length).toBe(1);
     }
-    click(s, 'button "Show: Live, needs a restart"');
-    expect(s.heard().includes("Till: Live, needs a restart")).toBe(true);
-    click(s, 'button "Restart Till, live"');
-    expect(s.heard().includes("Would do: restart 1")).toBe(true);
+  });
+
+  it("has only the buttons that do something, and they do it", () => {
+    const off = shown("Off");
+    expect(off.heard().includes('"Stop')).toBe(false);
+    click(off, 'button "Run Till as it is saved"');
+    expect(off.heard().includes("Would do: play Till, run")).toBe(true);
+    off.dispose();
+    const live = shown("Live");
+    expect(live.heard().includes('"Run Till')).toBe(false);
+    click(live, 'button "Pause Till"');
+    expect(live.heard().includes("Would do: pause 1")).toBe(true);
+    live.dispose();
+    const none = shown("Nothing to play");
+    expect(none.heard().includes("Nothing to play. Details")).toBe(true);
+    none.dispose();
+  });
+
+  it("says that the old app goes on while a change is wrong, with the way to it", () => {
+    const s = shown("Live, the last change failed");
+    expect(lineOf(s).includes("Till: Live, change failed")).toBe(true);
+    click(s, ". Details");
+    expect(s.heard().includes("Live as before: the last change failed: part.velt:32")).toBe(true);
+    click(s, 'button "Go to part.velt:32"');
+    expect(s.heard().includes("Would do: go to part.velt:32")).toBe(true);
+    s.dispose();
+  });
+
+  it("goes through the problems by the arrows, past the files' names", () => {
+    const s = shown("Failed");
+    click(s, 'button "error: cannot find');
+    hit(s, "down enter");
+    expect(s.heard().includes("Would do: go to button.velt:8")).toBe(true);
+    s.dispose();
+  });
+
+  it("shows the output of the one that is chosen, from its end", () => {
+    const s = shown("Several at once");
+    expect(s.heard().includes("order 34999:")).toBe(true);
+    expect(s.heard().includes("without the first 15000 lines")).toBe(true);
+    click(s, 'button "Output of Till"');
+    s.frame();
+    expect(s.heard().includes("order 239:")).toBe(true);
+    s.dispose();
+  });
+
+  it("closes what is below, and shows the other tab", () => {
+    const s = shown("Failed");
+    click(s, 'tab "Output"');
+    expect(s.heard().includes("Nothing was written yet")).toBe(true);
+    click(s, 'button "Close what is below"');
+    expect(s.heard().includes('tab "Output"')).toBe(false);
     s.dispose();
   });
 });
