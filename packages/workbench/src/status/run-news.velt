@@ -1,0 +1,133 @@
+// workbench (internal): `after`, what a run is once something has happened to it. All that decides on its state stands here, so that no two
+// runners call the same thing by two names.
+
+import { BuiltAs, Can, Configuration, Exit, Place, Run, RunState, Way } from "./status";
+
+/**
+ * "built": its build is over; `why` "": well. "up": a program of it is there, the first or another in place of the last. "behind": something
+ * was saved that it can't take in, `why`. "ended": its program is over.
+ */
+export type RunHappened =
+  | "waits"
+  | "checks"
+  | "builds"
+  | "built"
+  | "starts"
+  | "up"
+  | "behind"
+  | "paused"
+  | "resumed"
+  | "stops"
+  | "ended";
+
+export type RunNews = {
+  readonly happened: RunHappened;
+  readonly why?: string;
+  readonly place?: Place | null;
+  readonly build?: i64;
+  readonly exit?: Exit;
+};
+
+/** What its kind can do beside start and stop. */
+export type KindCan = { readonly restart: bool; readonly pause: bool };
+
+function canIn(state: RunState, can: KindCan): Can {
+  const isOver = state === "stopped" || state === "failed";
+  const isGoing = state === "stopping";
+  return {
+    stop: !isOver && !isGoing,
+    restart: can.restart && !isGoing && state !== "waiting",
+    pause: can.pause && (state === "running" || state === "updating"),
+    resume: can.pause && state === "paused",
+  };
+}
+
+/** One that was asked for, and waits for the yes. */
+export function newRun(
+  id: i64,
+  { builtAs, id: configuration, name }: Configuration,
+  way: Way,
+  can: KindCan,
+  now: f64,
+): Run {
+  const as: BuiltAs = way === "live" ? "development" : builtAs;
+  return {
+    id,
+    configuration,
+    name,
+    way,
+    builtAs: as,
+    state: "waiting",
+    isUp: false,
+    since: now,
+    began: now,
+    exit: null,
+    why: "",
+    place: null,
+    isBehind: false,
+    can: canIn("waiting", can),
+    build: null,
+    output: `run ${id}`,
+  };
+}
+
+function stateAfter({ isUp, state }: Run, { happened, why }: RunNews): RunState {
+  // (A picture that stands still stays so whatever is built meanwhile.)
+  const goes: RunState = state === "paused" ? "paused" : "running";
+  switch (happened) {
+    case "waits":
+      return isUp ? goes : "waiting";
+    case "checks":
+      return !isUp ? "checking" : goes === "paused" ? "paused" : "updating";
+    case "builds":
+      return !isUp ? "building" : goes === "paused" ? "paused" : "updating";
+    case "built":
+      return isUp ? goes : (why ?? "") === "" ? "starting" : "failed";
+    case "starts":
+      return isUp ? goes : "starting";
+    case "up":
+      return goes;
+    case "behind":
+      return isUp ? goes : state;
+    case "paused":
+      return isUp ? "paused" : state;
+    case "resumed":
+      return isUp ? "running" : state;
+    case "stops":
+      return "stopping";
+    case "ended":
+      return state === "stopping" || (why ?? "") === "" ? "stopped" : "failed";
+  }
+}
+
+/** One that is over stays as it is, whatever is said of it late. */
+export function after(run: Run, news: RunNews, can: KindCan, now: f64): Run {
+  if (run.state === "stopped" || run.state === "failed") {
+    return run;
+  }
+  const { happened } = news;
+  // (What comes while it is stopping doesn't bring it back.)
+  if (run.state === "stopping" && happened !== "ended") {
+    return run;
+  }
+  const state = stateAfter(run, news);
+  const why = news.why ?? "";
+  const isBuilt = happened === "built" && why === "";
+  const keeps = happened === "paused" || happened === "resumed" || happened === "stops";
+  return {
+    ...run,
+    state,
+    isUp: happened === "up" || (run.isUp && happened !== "ended"),
+    since: state === run.state ? run.since : now,
+    exit: news.exit ?? run.exit,
+    why: keeps ? run.why : why,
+    place:
+      isBuilt || happened === "up"
+        ? null
+        : news.place ?? (keeps || happened === "behind" ? run.place : null),
+    // (A build that failed brought nothing in.)
+    isBehind: happened === "behind" || (run.isBehind && !isBuilt && happened !== "up"),
+    can: canIn(state, can),
+    build: news.build ?? run.build,
+  };
+}
