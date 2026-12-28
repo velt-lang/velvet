@@ -77,7 +77,17 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     if (thing === undefined) throw new Error(`velvet:gpu: ${id} is nothing any more`);
     return thing;
   };
-  const drop = (id) => things.delete(id);
+  // The card's memory for what the program has, by what it is: a view adds nothing to its texture.
+  const held = { textures: 0, buffers: 0 };
+  const drop = (id) => {
+    const { kind, bytes = 0 } = things.get(id) ?? {};
+    if (kind) held[kind] -= bytes;
+    return things.delete(id);
+  };
+  const counted = (kind, bytes, thing) => {
+    held[kind] += bytes;
+    return keep({ ...thing, kind, bytes });
+  };
 
   let [errors, error, lost, label] = [0, "", false, ""];
   const told = (what) => {
@@ -117,27 +127,56 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     }
     return encoder;
   };
-  // What passes take: of one submit at a time, the first passes there is room for.
-  const clock = { pictures: 0, times: {}, names: [], busy: false, took: 0 };
-  const [MOST_TIMED, STAMP] = [128, 8];
+  // What passes take: of all of a picture, from one that was shown to the next, as a picture may be handed over in several pieces. One
+  // picture at a time (`on`), and of it as many passes as there is room for.
+  const clock = { pictures: 0, times: {}, names: [], on: false, busy: false, took: 0 };
+  const [MOST_TIMED, STAMP] = [512, 8];
   const timer = timed && device.features.has("timestamp-query") ? {
     set: device.createQuerySet({ type: "timestamp", count: MOST_TIMED * 2 }),
     into: device.createBuffer({ size: MOST_TIMED * 2 * STAMP, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
     read: device.createBuffer({ size: MOST_TIMED * 2 * STAMP, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
   } : null;
   const stamps = (name) => {
-    if (timer === null || clock.busy || clock.names.length === MOST_TIMED) return undefined;
+    if (timer === null || !clock.on || clock.names.length === MOST_TIMED) return undefined;
     const at = clock.names.push(name) * 2 - 2;
     return { querySet: timer.set, beginningOfPassWriteIndex: at, endOfPassWriteIndex: at + 1 };
   };
   const readTimes = (names) => timer.read.mapAsync(GPUMapMode.READ, 0, names.length * 2 * STAMP).then(() => {
-    const at = new BigUint64Array(timer.read.getMappedRange(0, names.length * 2 * STAMP));
-    names.forEach((name, i) => (clock.times[name] = (clock.times[name] ?? 0) + Math.max(Number(at[i * 2 + 1] - at[i * 2]) / 1e6, 0)));
-    clock.took = Number(at.reduce((a, b) => (a > b ? a : b)) - at.reduce((a, b) => (a < b ? a : b))) / 1e6;
-    clock.pictures += 1;
+    const at = Array.from(new BigUint64Array(timer.read.getMappedRange(0, names.length * 2 * STAMP)), Number);
     timer.read.unmap();
-    clock.busy = false;
+    // (Passes overlap, and the card waits between pieces: only the time that some pass had counts.)
+    let [until, took] = [0, 0];
+    names.map((name, i) => ({ name, from: at[i * 2], to: at[i * 2 + 1] })).sort((a, b) => a.from - b.from).forEach(({ name, from, to }) => {
+      const ms = Math.max(to - Math.max(from, until), 0) / 1e6;
+      clock.times[name] = (clock.times[name] ?? 0) + ms;
+      took += ms;
+      until = Math.max(until, to);
+    });
+    [clock.took, clock.pictures, clock.busy] = [took, clock.pictures + 1, false];
   }, () => {});
+  /** A picture was handed over: reads what it took, or begins to time the next. */
+  const shown = () => {
+    if (!timed || clock.busy) return;
+    if (timer === null) {
+      // (A browser that doesn't tell: until all is done, which is a little more.)
+      const since = performance.now();
+      clock.busy = true;
+      device.queue.onSubmittedWorkDone().then(() => ([clock.took, clock.busy] = [performance.now() - since, false]), () => {});
+      return;
+    }
+    const names = clock.names;
+    clock.names = [];
+    if (names.length > 0) {
+      const own = device.createCommandEncoder();
+      own.resolveQuerySet(timer.set, 0, names.length * 2, timer.into, 0);
+      own.copyBufferToBuffer(timer.into, 0, timer.read, 0, names.length * 2 * STAMP);
+      device.queue.submit([own.finish()]);
+      [clock.busy, clock.on] = [true, false];
+      readTimes(names);
+      return;
+    }
+    clock.on = true;
+  };
   const submit = () => {
     if (pass || compute) {
       error = "a pass is open: end it first";
@@ -145,23 +184,9 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     }
     if (lost) return 1;
     if (encoder !== null) {
-      const names = clock.names;
-      if (names.length > 0) {
-        encoder.resolveQuerySet(timer.set, 0, names.length * 2, timer.into, 0);
-        encoder.copyBufferToBuffer(timer.into, 0, timer.read, 0, names.length * 2 * STAMP);
-      }
       const done = encoder.finish();
       encoder = null;
       device.queue.submit([done]);
-      if (names.length > 0) {
-        [clock.busy, clock.names] = [true, []];
-        readTimes(names);
-      } else if (timed && timer === null && !clock.busy) {
-        // (A browser that doesn't tell: until all is done, which is a little more.)
-        const since = performance.now();
-        clock.busy = true;
-        device.queue.onSubmittedWorkDone().then(() => ([clock.took, clock.busy] = [performance.now() - since, false]), () => {});
-      }
       submits += 1;
     }
     return 0;
@@ -281,7 +306,8 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
       if (usage & 4) u |= GPUBufferUsage.INDEX;
       if (usage & 8) u |= GPUBufferUsage.COPY_SRC;
       if (usage & 16) u |= GPUBufferUsage.INDIRECT;
-      return keep({ buffer: device.createBuffer({ size: Math.max((size + 3) & ~3, 4), usage: u, label: named() }), size });
+      const all = Math.max((size + 3) & ~3, 4);
+      return counted("buffers", all, { buffer: device.createBuffer({ size: all, usage: u, label: named() }), size });
     },
     buffer_write(b, offset, at, size) {
       if (size > 0) device.queue.writeBuffer(get(b).buffer, offset, memory().buffer, at, size);
@@ -303,12 +329,14 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
       const texture = device.createTexture({
         size: { width, height, depthOrArrayLayers: layers }, format: FORMATS[format], usage: u, sampleCount, mipLevelCount, label: named(),
       });
-      return keep(wrap({ texture, format, width, height }, shape, 0, mipLevelCount, 0, layers));
+      let bytes = 0;
+      for (let m = 0; m < mipLevelCount; m++) bytes += Math.max(width >> m, 1) * Math.max(height >> m, 1);
+      return counted("textures", bytes * layers * sampleCount * (BYTES[format] || 4), wrap({ texture, format, width, height }, shape, 0, mipLevelCount, 0, layers));
     },
     gpu_texture_view(id, shape, mip, mips, layer, layers) {
       const t = get(id);
       const [width, height] = [Math.max(t.width >> mip, 1), Math.max(t.height >> mip, 1)];
-      return keep({ ...wrap(t, shape, t.mip + mip, mips, t.layer + layer, layers), width, height });
+      return keep({ ...wrap(t, shape, t.mip + mip, mips, t.layer + layer, layers), width, height, kind: undefined });
     },
     texture_write: write,
     texture_write_at(id, x, y, w, h, at, row, halves) {
@@ -424,6 +452,7 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
       const s = get(id);
       drop(s.frame);
       s.frame = 0;
+      shown();
       if (copied) paint(s);
     },
     gpu_surface_free: (s) => void drop(s),
@@ -522,8 +551,10 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     shows: (canvas) => keep(canvas),
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
+    /** Bytes of the card's memory in its textures and its buffers. (Not the pictures of the canvas itself.) */
+    get held() { return held; },
     get errors() { return errors; },
-    /** With `timed`: submits that were timed, milliseconds of all of them for each name, and what the last one took. */
+    /** With `timed`: pictures that were timed, milliseconds of all of them for each name, and what the last one took. */
     get timed() { return clock; },
     /** With `copied`: when the last picture is on the canvas. */
     get painted() { return painted; },

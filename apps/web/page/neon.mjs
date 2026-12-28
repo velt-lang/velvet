@@ -128,7 +128,8 @@ async function run() {
     if (seen.drawn < 2) return;
     const a = seen.drawn - had;
     had = seen.drawn;
-    line.textContent = `${a} pictures a second at ${Math.round(seen.scale * 100)} % · card ${gpu.timed.took.toFixed(1)} ms · here ${(seen.sum / (seen.drawn - 1)).toFixed(1)} ms · first picture after ${(seen.times.first / 1000).toFixed(1)} s`;
+    const mega = (bytes) => Math.round(bytes / 1e6);
+    line.textContent = `${a} pictures a second at ${Math.round(seen.scale * 100)} % · card ${gpu.timed.took.toFixed(1)} ms, ${mega(gpu.held.textures)} MB of pictures and ${mega(gpu.held.buffers)} of numbers · here ${(seen.sum / (seen.drawn - 1)).toFixed(1)} ms, ${mega(memory().buffer.byteLength)} MB · first picture after ${(seen.times.first / 1000).toFixed(1)} s`;
   }, 1000);
   seen.ended = await rt.done;
 }
