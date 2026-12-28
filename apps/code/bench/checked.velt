@@ -1,0 +1,98 @@
+// bench/checked: how long it takes from a mistake that is typed until it is marked, and from when it is taken out until the mark is gone, by the user's own
+// `velt lsp`, in the whole editor without a window. Nothing is saved. The folder is one whose code you trust: the compiler reads it.
+//   velt build --release --backend cranelift apps/code/bench/checked.velt -o /tmp/checked
+//   /tmp/checked <checkout> <toolchain> <times> apps/gallery/src/gallery.velt [other files, each in a tab, the first is typed in]
+
+import { realpathSync } from "velt/fs";
+import { Stage } from "velvet";
+import { pathToUri } from "velvet-lsp";
+import { Workbench } from "velvet-workbench";
+import { benchOf, letters } from "../src/app";
+import { PLAIN } from "../src/plugins";
+import { serversIn } from "../src/servers/plugin";
+import { textWith } from "../src/servers/trust";
+import { veltOf } from "../src/servers/world";
+
+/** So long (ms) an answer may take. */
+const PATIENCE = 600000.0;
+const WRONG = "const wrongOnPurpose: string = 1;";
+
+const said = (t: readonly f64[]): string => {
+  const s = t.toSorted((a, b) => a - b);
+  const middle = s[Math.floor(s.length / 2.0)];
+  return `best ${(s[0] / 1000.0).toFixed(2)} s, median ${(middle / 1000.0).toFixed(2)} s, worst ${(s[s.length - 1] / 1000.0).toFixed(2)} s`;
+};
+
+async function main(): Promise<void> {
+  const [folder, toolchain, times, ...files] = process.argv.slice(2);
+  const root = realpathSync(folder);
+  const servers = serversIn(
+    (bench) => ({
+      home: "/nobody",
+      trusted: textWith("", root, true),
+      keeps: (_, _yes) => {},
+      options: (project) => {
+        const velt = veltOf(bench, project);
+        if (typeof velt === "string") {
+          return velt;
+        }
+        velt.env.set("VELT_TOOLCHAIN", toolchain);
+        return {
+          server: velt,
+          folders: [{ uri: pathToUri(project), name: "checked" }],
+          client: "velvet-code",
+        };
+      },
+    }),
+  );
+  const bench = benchOf([root], null, [...PLAIN, servers]);
+  const type = letters();
+  const stage = new Stage(1300.0, 800.0, 2.0, () => <Workbench bench={bench} type={type} />);
+  const until = async (what: string, so: () => bool): Promise<f64> => {
+    const begun = performance.now();
+    while (!so()) {
+      if (performance.now() - begun > PATIENCE) {
+        throw new Error(`${what} never came:\n${stage.heard()}`);
+      }
+      await sleep(4);
+      stage.frame();
+    }
+    return performance.now() - begun;
+  };
+  // (The first is opened last: it is the one that is seen.)
+  for (const file of files.toReversed()) {
+    const _ = await bench.open(`${root}/${file}`);
+    const _u = await until(file, () => bench.files.get(`${root}/${file}`) !== null);
+  }
+  const path = `${root}/${files[0]}`;
+  const isMarked = (): bool => bench.files.problems.all.some(
+    (f) => f.uri === `file://${path}` && f.problems.some((p) => p.message.includes("string")),
+  );
+  const document = bench.files.get(path)!;
+  const end = document.length;
+  const wrong = async (): Promise<f64> => {
+    const _ = document.edit([{ from: end, to: end, text: WRONG }]);
+    return await until("the mark", isMarked);
+  };
+  const mended = async (): Promise<f64> => {
+    const _ = document.edit([{ from: end, to: document.length, text: "" }]);
+    return await until("its end", () => !isMarked());
+  };
+  bench.focus();
+  stage.frame();
+  const first = await wrong();
+  console.log(
+    `${toolchain}, ${files.length} open: the first mark, with the start of the server, ${(first / 1000.0).toFixed(2)} s`,
+  );
+  const _m = await mended();
+  const [marks, ends]: [f64[], f64[]] = [[], []];
+  for (let i = 0; i < parseInt(times); i++) {
+    marks.push(await wrong());
+    ends.push(await mended());
+  }
+  console.log(`  typed until marked: ${said(marks)}`);
+  console.log(`  taken out until gone: ${said(ends)}`);
+  console.log(`  all marks (s): ${marks.map((m) => (m / 1000.0).toFixed(2)).join(" ")}`);
+  stage.dispose();
+  bench.end();
+}
