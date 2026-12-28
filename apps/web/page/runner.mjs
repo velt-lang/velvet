@@ -4,6 +4,7 @@ const canvas = document.querySelector("#velvet-canvas");
 const context = canvas.getContext("2d", { alpha: false });
 const output = document.querySelector("#output");
 const lines = [];
+const decoders = new Map([[1, new TextDecoder()], [2, new TextDecoder()]]);
 const result = (globalThis.velvetWebTest = { lines, done: false, exit: null, error: null, canvas });
 
 function say(text) {
@@ -24,7 +25,7 @@ import("./velt_web.mjs").then(({ runVelt }) => runVelt(fetch("./program.wasm").t
   return response;
 }), {
   write(stream, bytes) {
-    const text = new TextDecoder().decode(bytes);
+    const text = (decoders.get(stream) ?? new TextDecoder()).decode(bytes, { stream: true });
     say(text);
     (stream === 2 ? console.error : console.log)(text);
   },

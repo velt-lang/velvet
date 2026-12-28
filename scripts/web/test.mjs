@@ -9,7 +9,8 @@ import net from "node:net";
 
 const [root, chosenBrowser, limitText = "60"] = process.argv.slice(2);
 const base = resolve(root);
-const limit = Number(limitText) * 1000;
+const programLimit = Number(limitText) * 1000;
+const startupLimit = 30000;
 const browser = chosenBrowser || findBrowser();
 const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
 const port = await freePort();
@@ -33,6 +34,8 @@ const server = createServer((request, response) => {
 server.listen(port, "127.0.0.1");
 const child = spawn(browser, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
   "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
+let spawnError;
+child.on("error", (error) => { spawnError = error; });
 let socket;
 let failed = false;
 try {
@@ -42,11 +45,11 @@ try {
     const [portText] = readFileSync(file, "utf8").trim().split(/\r?\n/);
     const value = Number(portText);
     return Number.isInteger(value) && value > 0 ? value : null;
-  }, limit);
+  }, startupLimit);
   const page = await until("browser page", async () => {
     const pages = await fetch(`http://127.0.0.1:${debugging}/json/list`).then((r) => r.json());
     return pages.find((item) => item.type === "page");
-  }, limit);
+  }, startupLimit);
   socket = new WebSocket(page.webSocketDebuggerUrl);
   const pending = new Map();
   let next = 0;
@@ -58,7 +61,13 @@ try {
     }
     pending.get(message.id)?.(message);
   };
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  let socketTimer;
+  try {
+    await Promise.race([
+      new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; }),
+      new Promise((_, reject) => { socketTimer = setTimeout(() => reject(new Error("web-test: deadline opening browser WebSocket")), startupLimit); }),
+    ]);
+  } finally { clearTimeout(socketTimer); }
   const send = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++next;
     pending.set(id, (message) => message.error ? reject(new Error(JSON.stringify(message.error))) : resolve(message.result));
@@ -68,7 +77,7 @@ try {
   await send("Runtime.enable");
   await send("Page.enable");
   await send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
-  await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), limit);
+  await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), programLimit);
   const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
   console.log(state.lines.join(""));
   if (failed || state.error || state.exit !== 0) process.exitCode = 1;
@@ -83,7 +92,7 @@ try {
       try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
     } else child.kill();
   }
-  try { rmSync(profile, { recursive: true, force: true }); } catch (error) {
+  try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (error) {
     console.error(`web-test: could not remove Chrome profile: ${error.message}`);
   }
 }
@@ -91,12 +100,17 @@ try {
 async function until(what, ask, milliseconds) {
   const end = Date.now() + milliseconds;
   for (;;) {
+    if (spawnError) throw new Error(`web-test: browser: ${spawnError.message}`);
     const remaining = end - Date.now();
     if (remaining <= 0) throw new Error(`web-test: deadline waiting for ${what}`);
-    const value = await Promise.race([
-      Promise.resolve().then(ask).catch(() => null),
-      new Promise((_, reject) => setTimeout(() => reject(new Error(`web-test: deadline waiting for ${what}`)), remaining)),
-    ]);
+    let timer;
+    let value;
+    try {
+      value = await Promise.race([
+        Promise.resolve().then(ask).catch(() => null),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`web-test: deadline waiting for ${what}`)), remaining); }),
+      ]);
+    } finally { clearTimeout(timer); }
     if (value) return value;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

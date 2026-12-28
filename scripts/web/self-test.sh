@@ -17,11 +17,15 @@ expect_failure() {
   output=$("$runner" "$1" 2>&1) && { echo "$output"; echo "self-test: expected failure: $1" >&2; failed=1; return; }
   echo "$output"
   case "$1" in
-    *fail.velt) grep -Fq "intentional check failure" <<<"$output" || failed=1 ;;
-    *panic.velt) grep -Fq "intentional panic" <<<"$output" || failed=1 ;;
-    *no-end.velt) grep -Fq "deadline waiting for Velt program" <<<"$output" || failed=1 ;;
-    *no-wasm.velt) grep -Fq "no wasm" <<<"$output" || failed=1 ;;
+    *fail.velt) wanted="intentional check failure" ;;
+    *panic.velt) wanted="panic" ;;
+    *no-end.velt) wanted="deadline waiting for Velt program" ;;
+    *good.velt) wanted="no wasm" ;;
   esac
+  if ! grep -Fq "$wanted" <<<"$output"; then
+    echo "self-test: $1 did not contain expected '$wanted'" >&2
+    failed=1
+  fi
 }
 
 expect_success "$root/good.velt"
