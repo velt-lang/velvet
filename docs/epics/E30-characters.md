@@ -62,30 +62,54 @@ step.
 
 ## 2. Borrowed movements
 
-The game names the source and target plans and asks for a retargeted clip:
+The game builds two plans when loading the models. Give each a label so that
+a missing joint can be traced to its file.
 
 ```velt
-const walk = retarget(clip, sourcePlan, targetPlan)
-animator.play(walk, { loop: true })
+const source = findBones(dancer, "dancer.glb");
+const target = findBones(hero, "hero.glb");
+const walk = retarget(clip, source, target);
+animator.play(walk, { loop: true });
 ```
 
-`sourcePlan` and `targetPlan` use scene3d's `Humanoid` plan, with ragdoll able
-to consume the same mapping. Retargeting maps named joints and
-removes the source rest pose. It promises the same joint turns, hip movement
-scaled by leg lengths, and feet/hands corrected by the feet layer; rest poses
-are not enough to promise identical end positions. A T-rest source and A-rest
-target are converted through each plan's rest rotations before sampling. Root
-movement is an explicit option and never silently drives a game-controlled
-character.
+The models stand upright and face the same way. For each tracked turn, take
+the key into model space through its parent's rest turn and undo the joint's
+rest turn. Put that change into the target's axes through its own rest pose.
+This also carries cubic slopes, whose lengths matter.
+
+An arm needs its direction too. In the test, the shoulder is at (−0.20, 1.50, 0)
+metres and the straight arm is 0.70 m long. The A pose drops 30 degrees, so the
+hand rests at (−0.806, 1.15, 0). Aligning shoulder to elbow puts the hand at
+(−0.90, 1.50, 0) for the T key and (−0.20, 2.20, 0) when raised. The elbow
+inherits the alignment once. Other proportions give other end positions.
+The target's `Feet` layer can put the soles on the ground. Hand placement is
+separate work in step 7.
+
+For four spine joints going to two, multiply the first two turns in parent
+order and put the result on the first target joint. Do the same for the last
+two. Going from two to four, use the second and fourth and leave the others
+at rest. A single track keeps its keys and interpolation. A product of cubic
+rotations generally has no cubic representation. Keep the union of key times,
+sample between them at 60 Hz and interpolate the result. A stepped track mixed
+with a smooth one also contributes the last representable time before a jump.
+
+The hips take the change from rest in model space, scaled by the ratio of
+leg lengths. With a missing ankle use thigh lengths on both models. A separate
+root translation adds to the hips. Use uniform scale above the hips. The
+default removes the straight horizontal path between the first and last
+positions, leaving sway and height. Pass `{ rootMotion: true }` to keep that
+travel in the clip. The game still moves the instance root itself.
 
 The test uses different proportions, missing optional fingers, rotated rest
 poses and a clip with named hips, feet and hands. It asserts the promised
 turns, scaled hips, feet correction, rest pose for an untracked joint and
 repeatable local transforms.
 
-The first version costs one joint map and one retargeted track set per clip;
-sampling remains linear in the target joints. It cannot guess an unnamed or
-ambiguous required bone: the error names the missing name and the model.
+The result is a normal `Clip` shared by all instances of the target. An
+untracked joint stays at rest. A missing finger can therefore be left out
+without shortening the clip. To see the same walk on two bodies, run
+`apps/dolls/tools/borrow.velt` with an output PNG path and a time in seconds.
+The second walker has legs a quarter longer and covers a quarter more ground.
 
 ## 3. Layers by body part
 
