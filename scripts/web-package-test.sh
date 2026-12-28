@@ -19,10 +19,14 @@ left_file="${WEB_LEFT_OUT:-$here/scripts/web/left-out.txt}"
 listed_reason() {
   awk -F'|' -v wanted="$1" '$1 == wanted { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' "$left_file" 2>/dev/null
 }
-for source in "$tmp/packages/$package/tests/"*.test.velt; do
+test_files=${WEB_TEST_FILES:-*.test.velt}
+for source in "$tmp/packages/$package/tests/"$test_files; do
   name=${source##*/}
+  [ -f "$source" ] || { echo "web-package-test: no tests matched $test_files" >&2; exit 2; }
   listed=$(listed_reason "packages/$package/tests/$name")
-  sed -i 's|"velt/test"|"../../../scripts/web/test"|' "$source"
+  rewritten="$source.rewritten"
+  sed 's|"velt/test"|"../../../scripts/web/test"|' "$source" > "$rewritten"
+  mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
   output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   status=$?

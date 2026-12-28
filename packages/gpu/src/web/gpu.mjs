@@ -1,4 +1,4 @@
-// gpu, in a browser: what native/wgpu.c does, by the page's own WebGPU: `native_web.velt` calls these. (A trial: docs/spikes/web.md.)
+// gpu, in a browser: what native/wgpu.c does, by the page's own WebGPU: `native_web.velt` calls these. (Plan: docs/epics/E33-web.md.)
 //
 //     const device = await openDevice();
 //     const gpu = gpuHost(device, () => memoryOfTheModule);
@@ -386,9 +386,9 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
       }));
     },
     job_compute: (code, entryPoint) => job(code, true, (module) => ({ compute: { module, entryPoint } })),
-    gpu_compute_new: (shader, entryPoint) => keep({ layouts: [], made: device.createComputePipeline({
+    gpu_compute_new: (shader, entryPoint) => keep(pipeline(device.createComputePipeline({
       layout: "auto", compute: { module: get(shader), entryPoint },
-    }) }),
+    }))),
     gpu_job_run(id) {
       const j = get(id);
       j.made = j.compute ? device.createComputePipeline(j.desc) : device.createRenderPipeline(j.desc);
@@ -427,7 +427,7 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     },
     gpu_bindings_free: (b) => void drop(b),
 
-    // `handle`: what `shows` gave.
+    // `handle`: the page's canvas handle, supplied by the platform adapter.
     gpu_surface_new: (handle) => keep({ canvas: get(handle), context: null, frame: 0, width: 0, height: 0 }),
     gpu_surface_configure(id, width, height, format, _vsync, _latency, clear) {
       const s = get(id);
@@ -494,12 +494,14 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
     gpu_submit: submit,
     gpu_recording: () => (encoder ? recordings : 0),
     gpu_idle_new() {
+      // The browser reports an invalid submission asynchronously; this piece does not yet open an error scope, so a later 0 is not
+      // converted to null here. Piece 3b adds that error path.
       if (submit() !== 0) return 0;
       const idle = { done: 0 };
       device.queue.onSubmittedWorkDone().then(() => (idle.done = 1), () => (idle.done = -1));
       return keep(idle);
     },
-    gpu_idle_done: (i) => get(i).done,
+    gpu_idle_done: (i) => (lost ? -1 : get(i).done),
     gpu_idle_free: (i) => void drop(i),
     gpu_submits: () => submits,
     gpu_unsent: () => 0,
@@ -560,8 +562,6 @@ export function gpuHost(device, memory, { copied = false, timed = false } = {}) 
   }
   return {
     imports,
-    /** The number that `new Surface(…)` takes for `canvas`. */
-    shows: (canvas) => keep(canvas),
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     /** Bytes of the card's memory in its textures and its buffers. (Not the pictures of the canvas itself.) */
