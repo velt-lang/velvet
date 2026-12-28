@@ -33,7 +33,7 @@ a drop together without anything else.
 
 ## Figures
 
-One step, one thread, a shared cloud machine whose speed wanders: the best and the middle of 240 steps of drops that were just thrown about (`packages/liquid/bench/steps.velt`), in ms.
+One step, of the processor's, one thread, a shared cloud machine whose speed wanders: the best and the middle of 240 steps of drops that were just thrown about (`packages/liquid/bench/steps.velt`), in ms.
 
 | Grains | WebAssembly (node, optimised) | native, LLVM |
 |---|---|---|
@@ -45,14 +45,30 @@ Both end with the same places. By these figures about 10,000 grains leave room i
 To put the grains where they are drawn takes 0.03 to 0.17 ms more; what the page does for a picture, that and all calls for the card,
 0.4 to 0.9 ms. The card's own time wasn't measured, nor was a picture natively: the page is the only program that draws a liquid.
 
-The module is 1.5 MB, 0.49 MB with gzip.
-
 Two things that made it fast, for whoever writes the next such loop:
 
 - Of those a grain looks at only a third are near enough. A processor can't guess which, and that cost more than all the arithmetic. Now one
   pass only writes down who is near, without an `if`, and the two that calculate meet only those: twice as fast natively.
 - V8 begins with quick, plain code and can't change a function that is running. A program whose `main` never ends stays in it,
   about twice as slow. The page comes back after each picture and is changed; the bench needs `node --no-liftoff`.
+
+## On the card
+
+`velvet-liquid/card` has `CardLiquid`, with the words of `Liquid`. A step is the same functions, marked `@gpu`, that the processor runs; only
+the sorting is written again (`sorting.velt`), as loops whose turns can run at once: count who is in which cell, add up in blocks where each
+cell begins, take a place with an atomic, move there. A step is 20 runs of the card.
+
+After 12 steps with a pull and a splash every grain is within 0.01 lengths of where the processor has it, with a card (a program that stands
+in for one, on Linux) and without. Later they part, as in any liquid: in which order the grains of one cell lie is open on the card,
+so their sums differ in the last bits, and that grows.
+
+Finer grains are slower on the screen, as each goes at most so many of its own lengths in a step. So with more than 9,000 the page lets the
+liquid's time go by faster, by the root of their number: 2.4 steps a picture for 50,000.
+
+The page takes the card by itself and begins with 50,000. It hears only how far its pictures are apart: below 50 a second it halves the
+grains, and takes that back if it was no help. `&thread` has the processor do it. The module has 3.1 MB with both, 0.76 with gzip.
+
+**Not measured:** what a step costs on a real card. Here there is none.
 
 ## The page
 
@@ -66,5 +82,5 @@ In a hidden tab the browser asks for no pictures, so nothing is worked out; afte
 ## Open
 
 - A phone, Firefox and Safari; and the figures of the page on a real card in a window.
-- The step on the card. `gpuCode` already prints each loop of the step, `grid.velt`'s sorting is what is still the processor's alone.
+- Figures of the card's step, on three cards.
 - Threads: strips of cells for each worker, once WebAssembly has them.
