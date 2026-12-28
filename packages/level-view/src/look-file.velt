@@ -1,0 +1,227 @@
+// level-view (internal): a file `<kind>.look`: the forms of a kind as bytes.
+//
+//   "velvlook", its version (1), a sum over all that follows it, and the forms. A form is a number of parts and of lights, and each of these a
+//   number of blocks: what it is (a byte), how many bytes it has, and these. A block that this reader doesn't know is passed over, so later versions of this
+//   program may write more without another version of the file: images and where they are on the form, a coarse form for far away.
+
+import { BytesError, Reader, sumOf, Writer } from "velvet-levels/bytes";
+import { Drawing, Form, FormLight, Part } from "./part";
+
+const NAME: string = "velvlook";
+const VERSION: i64 = 1;
+/** Before the sum's bytes, and before what it is over. */
+const [SUM, BODY]: [i64, i64] = [9, 17];
+
+const Block = {
+  Drawing: 1 as i64,
+  Box: 2 as i64,
+  Places: 3 as i64,
+  Normals: 4 as i64,
+  Colors: 5 as i64,
+  Indices: 6 as i64,
+  Light: 7 as i64,
+};
+const Flag = { SeenThrough: 1 as i64, Additive: 2 as i64, Unlit: 4 as i64, DoubleSided: 8 as i64 };
+
+/** How large a file may be that somebody else made. */
+export type LookLimits = {
+  readonly bytes: i64;
+  readonly forms: i64;
+  readonly parts: i64;
+  /** Of one form. */
+  readonly triangles: i64;
+};
+
+export const LOOK_LIMITS: LookLimits = {
+  bytes: 64 * 1024 * 1024,
+  forms: 1024,
+  parts: 256,
+  triangles: 200_000,
+};
+
+export function writeForms(forms: readonly Form[]): u8[] {
+  const w = new Writer();
+  w.count(forms.length as i64);
+  for (const form of forms) {
+    w.count(form.parts.length as i64);
+    for (const part of form.parts) {
+      writePart(w, part);
+    }
+    w.count(form.lights.length as i64);
+    for (const light of form.lights) {
+      writeLight(w, light);
+    }
+  }
+  const out = new Writer();
+  for (let i: i64 = 0; i < NAME.length; i++) {
+    out.whole(NAME.charCodeAt(i) as i64, 1);
+  }
+  out.whole(VERSION, 1);
+  out.whole(sumOf(w.bytes, 0) as i64, 8);
+  return out.bytes.concat(w.bytes);
+}
+
+function writePart(w: Writer, part: Part): void {
+  const { seenThrough, additive, unlit, doubleSided, roughness, metalness } = part.drawing;
+  const flags =
+    (seenThrough ? Flag.SeenThrough : (0 as i64)) |
+    (additive ? Flag.Additive : (0 as i64)) |
+    (unlit ? Flag.Unlit : (0 as i64)) |
+    (doubleSided ? Flag.DoubleSided : (0 as i64));
+  w.count(6);
+  block(w, Block.Drawing, (b) => [flags, roughness, metalness].forEach((n) => b.whole(n, 1)));
+  block(w, Block.Box, (b) => part.low.concat(part.wide).forEach((n) => b.f32(n)));
+  block(w, Block.Places, (b) => part.places.forEach((n) => b.whole(n as i64, 2)));
+  block(w, Block.Normals, (b) => part.normals.forEach((n) => b.whole(n as i64, 1)));
+  block(w, Block.Colors, (b) => part.colors.forEach((n) => b.whole(n as i64, 1)));
+  // (Each as the step from the one before: small numbers are short, and many corners stand in a row.)
+  block(w, Block.Indices, (b) => {
+    let before: i64 = 0;
+    for (const i of part.indices) {
+      const step = (i as i64) - before;
+      b.count(step >= 0 ? step * 2 : -step * 2 - 1);
+      before = i as i64;
+    }
+  });
+}
+
+function writeLight(w: Writer, light: FormLight): void {
+  const { spot, at, turn, color, intensity, range, angle, softness } = light;
+  w.count(1);
+  block(w, Block.Light, (b) => {
+    b.whole(spot ? 1 : 0, 1);
+    color.forEach((n) => b.whole(n, 1));
+    at.concat(turn).concat([intensity, range, angle, softness]).forEach((n) => b.f32(n));
+  });
+}
+
+function block(w: Writer, what: i64, fill: (b: Writer) => void): void {
+  const b = new Writer();
+  fill(b);
+  w.whole(what, 1);
+  w.count(b.bytes.length as i64);
+  for (const byte of b.bytes) {
+    w.bytes.push(byte);
+  }
+}
+
+/** Throws a `BytesError` that says what is wrong with them: a file may be cut off, of a later version, or made to do harm. */
+export function readForms(bytes: readonly u8[], limits: LookLimits = LOOK_LIMITS): Form[] {
+  if (bytes.length > limits.bytes) {
+    throw new BytesError(`it has ${bytes.length} bytes, and ${limits.bytes} may be`);
+  }
+  const head = new Reader(bytes);
+  for (let i: i64 = 0; i < NAME.length; i++) {
+    if (head.whole(1) !== (NAME.charCodeAt(i) as i64)) {
+      throw new BytesError("it is no file of looks");
+    }
+  }
+  const version = head.whole(1);
+  if (version !== VERSION) {
+    throw new BytesError(`it is of version ${version}, and this program knows ${VERSION}`);
+  }
+  if (head.whole(8) !== (sumOf(bytes, BODY) as i64)) {
+    throw new BytesError("it isn't whole: its sum is another");
+  }
+  const r = new Reader(bytes, BODY);
+  const forms: Form[] = [];
+  const count = r.many(1, limits.forms);
+  for (let i: i64 = 0; i < count; i++) {
+    const form: { parts: Part[]; lights: FormLight[] } = { parts: [], lights: [] };
+    const parts = r.many(1, limits.parts);
+    let left = limits.triangles;
+    for (let k: i64 = 0; k < parts; k++) {
+      const part = readPart(bytes, r, left);
+      left -= (part.indices.length as i64) / 3;
+      form.parts.push(part);
+    }
+    const lights = r.many(1, limits.parts);
+    for (let k: i64 = 0; k < lights; k++) {
+      form.lights.push(readLight(blocksOf(bytes, r)));
+    }
+    forms.push(form);
+  }
+  r.done();
+  return forms;
+}
+
+/** The blocks of a part or a light, by what they are. */
+function blocksOf(bytes: readonly u8[], r: Reader): (what: i64) => Reader {
+  const blocks = new Map<i64, Reader>();
+  const count = r.many(2, 64);
+  for (let i: i64 = 0; i < count; i++) {
+    const what = r.whole(1);
+    const size = r.many(1, bytes.length as i64);
+    const from = (bytes.length as i64) - r.left;
+    blocks.set(what, new Reader(bytes, from, from + size));
+    r.skip(size);
+  }
+  return (what) => {
+    const b = blocks.get(what);
+    if (b == null) {
+      throw new BytesError(`a part of it has no block ${what}`);
+    }
+    return b;
+  };
+}
+
+function readLight(of: (what: i64) => Reader): FormLight {
+  const b = of(Block.Light);
+  const spot = b.whole(1) === 1;
+  const color = [b.whole(1), b.whole(1), b.whole(1)];
+  const at = [b.f32(), b.f32(), b.f32()];
+  const turn = [b.f32(), b.f32(), b.f32(), b.f32()];
+  const [intensity, range, angle, softness] = [b.f32(), b.f32(), b.f32(), b.f32()];
+  return { spot, at, turn, color, intensity, range, angle, softness };
+}
+
+/** `most`: triangles. */
+function readPart(bytes: readonly u8[], r: Reader, most: i64): Part {
+  const of = blocksOf(bytes, r);
+  const [d, box] = [of(Block.Drawing), of(Block.Box)];
+  const flags = d.whole(1);
+  const drawing: Drawing = {
+    seenThrough: (flags & Flag.SeenThrough) !== 0,
+    additive: (flags & Flag.Additive) !== 0,
+    unlit: (flags & Flag.Unlit) !== 0,
+    doubleSided: (flags & Flag.DoubleSided) !== 0,
+    roughness: d.whole(1),
+    metalness: d.whole(1),
+  };
+  const low = [box.f32(), box.f32(), box.f32()];
+  const wide = [box.f32(), box.f32(), box.f32()];
+  const [p, n, c] = [of(Block.Places), of(Block.Normals), of(Block.Colors)];
+  const corners = p.left / 6;
+  if (corners > most * 3) {
+    throw new BytesError(`it has ${corners} corners, and ${most * 3} may be`);
+  }
+  const [places, normals, colors]: [u16[], i8[], u8[]] = [[], [], []];
+  for (let i: i64 = 0; i < corners * 3; i++) {
+    places.push(p.whole(2) as u16);
+    const v = n.whole(1);
+    normals.push((v < 128 ? v : v - 256) as i8);
+  }
+  for (let i: i64 = 0; i < corners * 4; i++) {
+    colors.push(c.whole(1) as u8);
+  }
+  for (const b of [p, n, c]) {
+    b.done();
+  }
+  const [steps, indices]: [Reader, u32[]] = [of(Block.Indices), []];
+  let at: i64 = 0;
+  while (steps.left > 0) {
+    if ((indices.length as i64) >= most * 3) {
+      throw new BytesError(`it has more than ${most} triangles`);
+    }
+    const step = steps.count((1 as i64) << 33);
+    at += step % 2 === 0 ? step / 2 : -(step + 1) / 2;
+    if (at < 0 || at >= corners) {
+      throw new BytesError(`a triangle has the corner ${at} of ${corners}`);
+    }
+    indices.push(at as u32);
+  }
+  if (indices.length % 3 !== 0) {
+    throw new BytesError(`${indices.length} corners don't make triangles`);
+  }
+  return { drawing, low, wide, places, normals, colors, indices };
+}
