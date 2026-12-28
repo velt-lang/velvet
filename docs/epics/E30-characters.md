@@ -8,17 +8,14 @@ picture. A character is a stack of pose layers. Feet and hands may correct a
 clip, but scene3d does not ask the physics engine where the ground is. A game
 gives that answer.
 
-Keep the dependency direction simple: `scene3d` owns pose layers and clips;
-`ragdoll` supplies the optional humanoid-name plan and takes no dependency on
-`figure`; `figure` composes both and owns movement and physics.
+Keep the dependency direction simple: `scene3d` owns pose layers, clips and
+the `Humanoid` plan (which node is the left shin, its length and rest turn);
+`ragdoll` and `figure` take that plan, while `figure` owns movement and physics.
 
-Keep the dependency direction simple: `scene3d` owns pose layers and clips;
-`ragdoll` supplies the optional humanoid-name plan and takes no dependency on
-`figure`; `figure` composes both and owns movement and physics.
-
-The existing `Animator`, `PoseLayer`, `Clip`, `ModelInstance`, humanoid names
-and two-bone `Footing` are the right foundations. The examples below are the
-proposed public shape, not code to add in this document.
+The existing `Animator`, `PoseLayer`, `Clip`, `ModelInstance` and two-bone
+solver are the right foundations. The new scene3d layer is `Feet`; ragdoll's
+existing `Footing` stays its separate physics work and is not renamed. The
+examples below are the proposed public shape, not code to add here.
 
 ## 1. Feet on the ground
 
@@ -36,8 +33,10 @@ with the pole direction. It does not search. A planted foot keeps its world
 place; a foot with no ground in reach releases over a short, fixed time. By
 default it stands when the clip pose is within a few centimetres of its clip
 ground and slower than a few centimetres per second, with a gap between the
-on and off thresholds. A faster clip or speed blend scales those thresholds
-with the sampled phase, not with picture time. On a stair the airborne foot
+on and off thresholds. It stands when
+`abs(clipGroundSpeed * playing.speed) < standSpeed`, and releases only after
+the larger `releaseSpeed` threshold; a speed blend therefore uses the clip's
+own playing speed, not picture time. On a stair the airborne foot
 lerps from its last footprint to the next valid one and clears an 18 cm edge;
 if the ground guess is wrong, the next query corrects it with the same soft
 release rather than stabbing through the step.
@@ -53,7 +52,7 @@ height gets the soft release, and a query that changes between steps is the
 game's responsibility. The layer remains a `PoseLayer`, so it runs after the
 clip and before display interpolation.
 
-The whole game-facing shape is: `const feet = Footing.make(plan)`;
+The whole game-facing shape is: `const feet = Feet.make(plan)`;
 `feet.begin(ground)`; `figure.feet = feet` (on by default for ordinary
 figures); `feet.enabled = false` when physics owns the body; then
 `figure.before(dt)` advances it and `figure.draw(t)` shows it. The benchmark
@@ -70,8 +69,8 @@ const walk = retarget(clip, sourcePlan, targetPlan)
 animator.play(walk, { loop: true })
 ```
 
-`sourcePlan` and `targetPlan` use a small scene3d humanoid-name plan, with
-ragdoll able to consume the same mapping. Retargeting maps named joints and
+`sourcePlan` and `targetPlan` use scene3d's `Humanoid` plan, with ragdoll able
+to consume the same mapping. Retargeting maps named joints and
 removes the source rest pose. It promises the same joint turns, hip movement
 scaled by leg lengths, and feet/hands corrected by the feet layer; rest poses
 are not enough to promise identical end positions. A T-rest source and A-rest
@@ -199,7 +198,7 @@ phonemes. Tests should verify that a facial layer does not alter body joints
 and that missing optional morphs are reported without breaking body animation.
 
 `figure`'s existing walk, slope bends, stumble, fall and rise remain the game
-movement. Footing is on by default while the figure is ordinary; it is off
+movement. `Feet` is on by default while the figure is ordinary; it is off
 while ragdoll physics owns the body, and is re-enabled on recovery. A layer
 must not fight a physics-owned pose.
 
