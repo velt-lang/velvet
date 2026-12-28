@@ -21,7 +21,7 @@ passed=0
 failed=0
 left=0
 needs_gpu=0
-rg -q 'declare host\("velvet:gpu"\)' "$tmp/packages/$package" && needs_gpu=1
+grep -rq 'declare host("velvet:gpu")' "$tmp/packages/$package" && needs_gpu=1
 left_file="${WEB_LEFT_OUT:-$here/scripts/web/left-out.txt}"
 listed_reason() {
   awk -F'|' -v wanted="$1" '$1 == wanted { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' "$left_file" 2>/dev/null
