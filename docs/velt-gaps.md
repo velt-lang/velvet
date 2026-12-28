@@ -6,6 +6,7 @@ All of it, in order of weight and with what is no gap, is in the tracking issue 
 
 | Gap | What we do | Filed |
 |---|---|---|
+| `flatMap` whose callback gives a list of a union of objects brings along all code that turns that union into `any` and back, though nobody asks for it: 86 kB of WebAssembly for five lines, 44 with `map`. In the city's page it was 2.2 of 9.9 MB, for the window's events. | A loop with `push` where the union is large (`apps/neon/src/web/host.velt`). | told to Velt |
 | `gpuCode(f)` as the value of a class field panics when an object is made (`index out of bounds`, in debug and at `7071fe07` too). | A constant of the module: `packages/liquid/src/card.velt`. | told to Velt |
 | `velt/gpu` has no vector of `u32`: three parts of a number at once have to be taken one by one. | Three `&` and three casts (`arrow` in `packages/materials`): 32 of the 334 instructions of its noise. | velt #7229 |
 | `{ ...ROUND, duration: 4.0 }` of a constant that has an `as const` in it and no type written, in a program with a typed `Proxy`: the check starts over for "mismatched types", up to 4 times with core. | Write the constant's type: `const ROUND: Motion & { repeat?: bool } = …` (core's `unseen.velt`). | told Velt, with a small program |
