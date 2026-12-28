@@ -1,7 +1,7 @@
 // workbench: how a run and a build are called in words, for every view alike. "Live" and "Running" are never said of the same thing.
 
 import { nameOf } from "../files";
-import { Build, Place, Run } from "./status";
+import { Build, BuildStep, Place, Run } from "./status";
 
 /** "part.velt:32", as people count. */
 export function placeWords({ line, path }: Place): string {
@@ -12,94 +12,127 @@ function seconds(ms: f64): string {
   return `${Math.floor(ms / 1000.0)} s`;
 }
 
-/** "compiling 40 of 120, 4 s", "4 s of about 20 s", or "4 s": as much as is known. */
-export function buildWords({ began, last, progress, result, took }: Build, now: f64): string {
+const STEPS: Readonly<Record<BuildStep, string>> = {
+  packages: "Getting packages",
+  checking: "Checking",
+  compiling: "Compiling",
+  linking: "Linking",
+};
+
+/** What it is at, without the time: "Compiling 48 of 131"; "Building" where nobody tells more. */
+function stepWords({ progress }: Build): string {
+  if (progress === null) {
+    return "Building";
+  }
+  const { all, done, step } = progress;
+  const many = all !== null ? ` ${done} of ${all}` : done > 0 ? ` ${done}` : "";
+  return `${STEPS[step]}${many}`;
+}
+
+/** "Compiling 48 of 131, 4 s", "Building, 4 s of about 20 s", "Built in 18 s": as much as is known. */
+export function buildWords(build: Build, now: f64): string {
+  const { began, last, progress, result, took } = build;
   if (result !== null) {
-    const word = result === "good" ? "built" : result;
-    return took === null ? word : `${word} in ${seconds(took)}`;
+    const word = result === "good" ? "Built" : result === "failed" ? "Failed" : "Cancelled";
+    return took === null ? word : `${word} ${result === "good" ? "in" : "after"} ${seconds(took)}`;
   }
   const time = seconds(now - began);
-  if (progress !== null) {
-    const { all, done, step } = progress;
-    const many = all !== null ? ` ${done} of ${all}` : done > 0 ? ` ${done}` : "";
-    return `${step}${many}, ${time}`;
-  }
   // (One that takes longer than the last says so by its own time alone.)
-  return last !== null && last > now - began ? `${time} of about ${seconds(last)}` : time;
+  const about =
+    progress === null && last !== null && last > now - began ? ` of about ${seconds(last)}` : "";
+  return `${stepWords(build)}, ${time}${about}`;
 }
 
 function endWords({ exit }: Run): string {
   if (exit === null) {
-    return "stopped";
+    return "Stopped";
   }
   const { code, signal } = exit;
   if (signal !== "") {
-    return `ended by ${signal}`;
+    return `Stopped: ${signal}`;
   }
-  return code === null || code === 0 ? "stopped" : `ended with ${code}`;
+  return code === null || code === 0 ? "Stopped" : `Stopped: exit code ${code}`;
 }
 
-/** `build`: the one that it is of now, or null. */
-export function runWords(run: Run, build: Build | null, now: f64): string {
-  const { builtAs, isBehind, isWrong, place, state, way } = run;
-  const is = way === "live" ? "Live" : builtAs === "optimised" ? "Running, optimised" : "Running";
-  const time = build === null || build.result !== null ? "" : ` ${buildWords(build, now)}`;
+/** What it is at before a program of it is there. */
+function beforeWords({ state }: Run, build: Build | null, now: f64): string {
+  if (build !== null && build.result === null) {
+    return buildWords(build, now);
+  }
   switch (state) {
-    case "running": {
+    case "waiting":
+      return "Waiting";
+    case "checking":
+      return "Checking";
+    case "building":
+      return "Building";
+    case "starting":
+      return "Starting";
+    default:
+      return "Stopping";
+  }
+}
+
+/** `build`: the one that it is of now, or null. (Where it is wrong is not said: a view has a button for that.) */
+export function runWords(run: Run, build: Build | null, now: f64): string {
+  const { builtAs, exit, isBehind, isWrong, state, way } = run;
+  const is = way === "live" ? "Live" : builtAs === "optimised" ? "Running, optimised" : "Running";
+  switch (state) {
+    case "running":
       if (isWrong) {
-        const where = place === null ? "" : `: ${placeWords(place)}`;
-        return `${is} as before: the last change failed${where}`;
+        return `${is} as before: the last change failed`;
       }
       if (!isBehind) {
         return is;
       }
       return way === "live" ? `${is}, needs a restart` : `${is}, changed since it was started`;
-    }
     case "updating":
-      return `${is}, updating${time}`;
+      return build === null || build.result !== null
+        ? `${is}, updating`
+        : `${is}, updating: ${buildWords(build, now)}`;
     case "paused":
       return `${is}, paused`;
-    case "building":
-      return `building${time}`;
     case "stopped":
       return endWords(run);
     case "failed":
-      return place === null ? "failed" : `failed: ${placeWords(place)}`;
+      return exit === null ? "Failed" : endWords(run);
     default:
-      return state;
+      return beforeWords(run, build, now);
   }
 }
 
 /** The same in as few words as can be, for one narrow line. */
 export function shortWords(run: Run, build: Build | null, now: f64): string {
-  const { isBehind, isWrong, state, way } = run;
+  const { exit, isBehind, isWrong, place, state, way } = run;
+  const is = way === "live" ? "Live" : "Running";
   switch (state) {
     case "running":
       return isWrong
-        ? way === "live" ? "Live, change failed" : "Running, build failed"
-        : isBehind
-          ? way === "live" ? "Live, needs restart" : "Running, changed since"
-          : way === "live" ? "Live" : "Running";
+        ? way === "live" ? `${is}, change failed` : `${is}, build failed`
+        : isBehind ? way === "live" ? `${is}, needs restart` : `${is}, changed since` : is;
     case "updating": {
       // (Most of it is there before one has read a word.)
       const time = build === null ? 0.0 : now - build.began;
-      return time < 2000.0 ? (way === "live" ? "Live" : "Running") : `updating, ${seconds(time)}`;
+      return time < 2000.0 ? is : `Updating, ${seconds(time)}`;
     }
+    case "paused":
+      return "Paused";
     case "building":
-    case "checking": {
-      const progress = build?.progress ?? null;
-      if (progress === null || progress.all === null) {
-        const word = progress?.step ?? state;
-        return build === null ? word : `${word}, ${seconds(now - build.began)}`;
-      }
-      return `${progress.step} ${progress.done} of ${progress.all}`;
-    }
-    case "failed":
-      return run.place === null ? "failed" : `failed, ${placeWords(run.place)}`;
+    case "checking":
+      // (Where it is told how much is left, the time is in the details.)
+      return build !== null && build.result === null && (build.progress?.all ?? null) !== null
+        ? stepWords(build)
+        : build !== null && build.result === null
+          ? `${stepWords(build)}, ${seconds(now - build.began)}`
+          : beforeWords(run, build, now);
     case "stopped":
       return endWords(run);
+    case "failed":
+      return exit !== null
+        ? endWords(run)
+        : place === null ? "Failed" : `Failed, ${placeWords(place)}`;
     default:
-      return state;
+      return beforeWords(run, null, now);
   }
 }
 

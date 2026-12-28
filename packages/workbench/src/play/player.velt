@@ -1,218 +1,165 @@
-// workbench (internal): `Player`, what is played beside the editor: which one, how it goes, and all that can be done to it. Commands call
-// it and nothing else does. It knows no kind of program, no key, no button and no place on the screen.
+// workbench (internal): `Player`, what is played beside the editor: it asks before a start, starts and stops, and writes down how all goes
+// (`Goings`). It knows no kind of program, no key, no button and no place on the screen.
 
 import { Bench } from "../bench";
-import { nameOf } from "../files";
-import { Can, Configuration, PlayMistake, Playing, PlayState, Runner, Way } from "./runner";
+import { ChannelLog } from "../status/channel-log";
+import { Goings } from "../status/goings";
+import { isOver, RunNews } from "../status/run-news";
+import { BuildResult, Configuration, Problem, Run, Way } from "../status/status";
+import { placeWords } from "../status/words";
+import { Runner } from "./runner";
 
 const NONE = "There is nothing here that can be played";
-const OFF: Playing = { state: "off", since: 0.0, why: "", mistake: null };
 
-/** So many of the last lines of what went wrong are shown. */
-const LINES = 6;
+/** One that was started. */
+class Begun {
+  readonly what: Configuration;
+  readonly way: Way;
+  end: (() => void) | null = null;
+  /** The build that goes on; null: none does. */
+  build: i64 | null = null;
+  /** The first takes longer than those after it. */
+  hasBuilt: bool = false;
+  /** Somebody stopped it: what is told late of it is of no use to anybody. */
+  isLeft: bool = false;
 
-/** What can be seen of it: plain data, for whoever draws it. */
-export type Played = {
-  /** Of what runs, or of what would be played; "": there is none. */
-  readonly name: string;
-  readonly state: PlayState;
-  /** How it goes, in words; "": nothing runs. */
-  readonly words: string;
-  readonly can: Can;
-  /** In which it can be started. */
-  readonly ways: readonly Way[];
-};
-
-function placeIn({ line, path }: PlayMistake): string {
-  return `${nameOf(path)}:${line + 1}`;
+  constructor(what: Configuration, way: Way) {
+    [this.what, this.way] = [what, way];
+  }
 }
 
 export class Player {
   readonly #bench: Bench;
-  #now: Playing = OFF;
-  /** What runs, or ran last. */
-  #what: Configuration | null = null;
-  #way: Way = "run";
-  #end: (() => void) | null = null;
-  /** Counts what was begun and stopped, so that what is told late of an earlier one is known. */
-  #turn: i64 = 0;
-  /** The last that was said of it. */
-  #why: string = "";
+  readonly #goings: Goings;
+  /** Called when one that was well no longer is. */
+  readonly #failed: (run: Run) => void;
+  readonly #begun: Map<i64, Begun> = new Map<i64, Begun>();
   /** The one that somebody chose; "": none, and the file that is shown decides. */
   #chosen: string = "";
-  /** What was found, and for which file and runners: to look asks the disk. */
-  #found: Configuration[] = [];
-  #own: Configuration | null = null;
-  #for: string = "";
+  #last: Configuration | null = null;
 
-  constructor(bench: Bench) {
-    this.#bench = bench;
+  constructor(bench: Bench, failed: (run: Run) => void) {
+    [this.#bench, this.#goings, this.#failed] = [bench, bench.goings, failed];
   }
 
-  get state(): PlayState {
-    return this.#now.state;
-  }
-
-  get can(): Can {
-    return this.#runner(this.#what?.kind ?? "")?.can ?? { restart: false };
-  }
-
-  get played(): Played {
-    const what = this.state === "off" ? this.#next() : this.#what;
-    return {
-      name: what?.name ?? "",
-      state: this.state,
-      words: this.#words(),
-      can: this.can,
-      ways: this.#waysOf(what),
-    };
-  }
-
-  #waysOf(what: Configuration | null): readonly Way[] {
-    return what === null ? [] : this.#runner(what.kind)?.ways ?? [];
-  }
-
-  /** Whether `play` would do something. (With nothing to play it says so.) */
-  plays(way: Way | null): bool {
-    if (this.state === "off") {
-      return way === null || this.#waysOf(this.#next()).includes(way);
-    }
-    const ways = this.#waysOf(this.#what);
-    const to = way ?? ways.at(0) ?? this.#way;
-    return ways.includes(to) && (this.state === "failed" || to !== this.#way);
-  }
-
-  /** All that can be played, that of the file that is shown first. */
-  get choices(): readonly Configuration[] {
+  /**
+   * Looks what there is to play: that of the file that is shown first. Next is the one that was chosen, that of the file, the last one, or
+   * the first there is. (It asks the disk; an effect calls it, when another file is shown.)
+   */
+  look(): void {
     const bench = this.#bench;
     const [path, runners] = [bench.group.value.shown.value, bench.runners.all];
-    const now = `${runners.map((r) => r.kind).join(" ")} ${path}`;
-    if (now !== this.#for) {
-      const own = path === "" ? [] : runners.flatMap((r) => [...r.find(path)]);
-      const found = [...own];
-      for (const c of bench.roots.flatMap((at) => runners.flatMap((r) => [...r.find(at)]))) {
-        if (!found.some((f) => f.id === c.id)) {
-          found.push(c);
-        }
+    const own = path === "" ? [] : runners.flatMap((r) => [...r.find(path)]);
+    const all = [...own];
+    const last = this.#last;
+    for (const c of [
+      ...bench.roots.flatMap((at) => runners.flatMap((r) => [...r.find(at)])),
+      ...(last === null ? [] : [last]),
+    ]) {
+      if (!all.some((f) => f.id === c.id)) {
+        all.push(c);
       }
-      [this.#found, this.#own, this.#for] = [found, own.at(0) ?? null, now];
     }
-    return this.#found;
-  }
-
-  /** What Play would play: the one that was chosen, that of the file that is shown, the last one, or the first there is. */
-  #next(): Configuration | null {
-    const all = this.choices;
-    return all.find((c) => c.id === this.#chosen) ?? this.#own ?? this.#what ?? all.at(0) ?? null;
+    const wishes = [this.#chosen, own.at(0)?.id ?? "", last?.id ?? ""];
+    const next = wishes.find((w) => w !== "" && all.some((c) => c.id === w)) ?? "";
+    this.#goings.runs.found(all, next);
   }
 
   choose(id: string): void {
     this.#chosen = id;
-    this.#bench.stir();
+    this.look();
   }
 
-  #runner(kind: string): Runner | null {
-    return this.#bench.runners.all.find((r) => r.kind === kind) ?? null;
+  /** The one that was started last and isn't over. */
+  get going(): Run | null {
+    return this.#goings.runs.play.runs.find((r) => !isOver(r)) ?? null;
   }
 
-  #words(): string {
-    const { mistake, since, state } = this.#now;
-    const seconds = Math.floor((performance.now() - since) / 1000.0);
-    const isLong = seconds >= 3.0;
-    const runs = this.#way === "live" ? "live" : "running";
-    switch (state) {
-      case "off":
-        return "";
-      case "building":
-        return isLong ? `building ${seconds} s` : "building";
-      case "updating":
-        // (Most of it is there before one has read a word.)
-        return isLong ? `updating ${seconds} s` : runs;
-      case "running":
-        return runs;
-      case "failed":
-        return mistake === null ? "failed" : `failed, ${placeIn(mistake)}`;
-      default:
-        return state;
+  /** What Play is about: what goes on, else what was chosen. */
+  get #what(): Configuration | null {
+    const run = this.going;
+    const { chosen, configurations } = this.#goings.runs.play;
+    return run === null
+      ? configurations.find((c) => c.id === chosen) ?? null
+      : this.#begun.get(run.id)?.what ?? null;
+  }
+
+  /** Whether `play` would do something. (With nothing to play it says so.) */
+  plays(way: Way | null): bool {
+    const [run, what] = [this.going, this.#what];
+    if (what === null || way === null && run === null) {
+      return way === null;
     }
-  }
-
-  #told(now: Playing): void {
-    this.#now = now;
-    const { mistake, state, why } = now;
-    if (why !== this.#why) {
-      this.#why = why;
-      if (mistake !== null) {
-        this.#bench.said.value = `${placeIn(mistake)}: ${mistake.says}`;
-      } else if (state !== "failed" && why !== "") {
-        // (Before the last line stands what the app wrote when it ended by itself.)
-        this.#bench.said.value = `The app was started anew: ${why.split("\n").at(-1) ?? ""}`;
-      }
-    }
-    this.#bench.stir();
+    const to = way ?? what.ways.at(0) ?? "run";
+    return what.ways.includes(to) && (run === null || run.state === "failed" || to !== run.way);
   }
 
   /**
-   * Starts it after a yes, in this way, or in the one that its kind means most (null). What runs in that way goes on; in another way, or
-   * failed, it is stopped first.
+   * Starts it after a yes, in this way, or in the one that it means most (null). What runs in that way goes on; else what runs is stopped
+   * once the yes is there. `id`: "" is what Play is about.
    */
-  async play(way: Way | null = null): Promise<void> {
-    if (!this.plays(way)) {
-      return;
-    }
-    if (this.state !== "off") {
-      const what = this.#what!;
-      this.stop();
-      await this.#start(what, way ?? this.#waysOf(what)[0], "");
-      return;
-    }
+  async play(way: Way | null = null, id: string = ""): Promise<void> {
     // (There may be one now where was none when it was looked.)
-    this.#for = "";
-    const what = this.#next();
+    this.look();
+    const what =
+      id === ""
+        ? this.#what
+        : this.#goings.runs.play.configurations.find((c) => c.id === id) ?? null;
     if (what === null) {
       this.#bench.said.value = NONE;
-    } else {
-      await this.#start(what, way ?? this.#waysOf(what).at(0) ?? "run", "");
+      return;
+    }
+    const to = way ?? what.ways.at(0) ?? "run";
+    const run = this.going;
+    const goesOn =
+      run !== null && run.state !== "failed" && run.configuration === what.id && run.way === to;
+    if (what.ways.includes(to) && !goesOn) {
+      await this.#start(what, to, "");
     }
   }
 
-  /** Stops it, and starts it anew after another yes. */
-  async restart(): Promise<void> {
-    const what = this.#what;
-    if (what !== null) {
-      this.stop();
-      await this.#start(what, this.#way, "");
+  /** Starts it anew after another yes; until then it goes on. */
+  async restart(id: i64): Promise<void> {
+    const begun = this.#begun.get(id);
+    if (begun !== undefined) {
+      await this.#start(begun.what, begun.way, "");
     }
   }
 
-  stop(): void {
-    this.#turn += 1;
-    const end = this.#end;
-    this.#end = null;
-    this.#now = OFF;
+  stop(id: i64): void {
+    const { runs } = this.#goings;
+    const begun = this.#begun.get(id);
+    const run = runs.of(id);
+    if (begun === undefined || run === null || isOver(run)) {
+      return;
+    }
+    begun.isLeft = true;
+    this.#built(begun, "cancelled");
+    runs.tell(id, { happened: "stops" });
+    runs.tell(id, { happened: "ended" });
+    this.#over(run.output, "Stopped");
+    const end = begun.end;
+    begun.end = null;
     end?.();
     this.#bench.stir();
   }
 
-  /** Goes to where it is wrong, or shows what is known of it. */
-  async show(): Promise<void> {
-    const { mistake, state, why } = this.#now;
-    if (mistake !== null) {
-      const _ = await this.#bench.openAt(mistake.path, mistake.line, mistake.column);
-      return;
-    }
-    if (state !== "failed") {
-      return;
-    }
-    const chosen = await this.#bench.asked.ask({
-      title: `${this.#what?.name ?? "It"} failed`,
-      detail: why.trimEnd().split("\n").slice(-LINES).join("\n"),
-      answers: this.can.restart ? [{ id: "again", label: "Restart" }] : [],
-    });
-    if (chosen === "again") {
-      await this.restart();
+  stopAll(): void {
+    for (const id of [...this.#begun.keys()]) {
+      this.stop(id);
     }
   }
+
+  /** Puts one away that is over. */
+  forget(id: i64): void {
+    const run = this.#goings.runs.of(id);
+    if (run !== null && isOver(run)) {
+      this.#goings.runs.forget(id);
+      this.#tidy();
+    }
+  }
+
+  // — A start —
 
   /**
    * The question before each start, and the start after a yes. `why` it is asked, where nobody pressed anything. (Enter doesn't say yes: the
@@ -220,9 +167,14 @@ export class Player {
    */
   async #start(what: Configuration, way: Way, why: string): Promise<void> {
     const bench = this.#bench;
-    const runner = this.#runner(what.kind);
-    if (runner === null) {
-      bench.said.value = `Nothing here can play ${what.name}: it is of the kind "${what.kind}"`;
+    const runnerOf = (): Runner | null =>
+      bench.runners.all.find((r) => r.kind === what.kind) ?? null;
+    const runner = runnerOf();
+    if (runner === null || what.wrong !== "") {
+      bench.said.value =
+        runner === null
+          ? `Nothing here can play ${what.name}: it is of the kind "${what.kind}"`
+          : `${what.name} can't run: ${what.wrong}`;
       return;
     }
     // (Before the question: what changes while it is open wasn't said yes to.)
@@ -237,29 +189,132 @@ export class Player {
       answers: [{ id: "start", label: yes, kind: "careful" }],
     });
     // (Its plugin may have been switched off meanwhile.)
-    if (chosen === "start" && this.#runner(what.kind) !== null) {
+    if (chosen === "start" && runnerOf() !== null) {
+      this.stopAll();
       this.#begin(runner, what, way, print);
     }
   }
 
   #begin(runner: Runner, what: Configuration, way: Way, print: string): void {
-    this.#turn += 1;
-    const turn = this.#turn;
-    [this.#what, this.#way] = [what, way];
-    this.#why = "";
+    const goings = this.#goings;
     // (Of its own: what is lent to the runner can't be taken along as well.)
-    const again = what.clone();
-    this.#end = runner.begin(what, way, print, {
-      tell: (now) => {
-        if (turn === this.#turn) {
-          this.#told(now);
+    const own = what.clone();
+    const begun = new Begun(own, way);
+    this.#last = own;
+    const id = goings.runs.begin(own, way, runner.can);
+    const output = goings.runs.of(id)?.output ?? "";
+    const placeOf = runner.placeOf;
+    const channel = new ChannelLog(output, own.name, (text) => placeOf?.(own, text) ?? null);
+    goings.addChannel(channel);
+    this.#begun.set(id, begun);
+    this.#tidy();
+    const end = runner.begin(what, way, print, {
+      tell: (news) => {
+        if (!begun.isLeft) {
+          this.#tell(id, begun, news);
+        }
+      },
+      wrote: (kind, text) => {
+        if (!begun.isLeft) {
+          channel.write(kind, text);
+        }
+      },
+      progress: (step, done, all) => {
+        if (!begun.isLeft && begun.build !== null) {
+          goings.builds.progress(begun.build, step, done, all);
         }
       },
       another: (why) => {
-        if (turn === this.#turn) {
-          const _ = this.#start(again, way, why);
+        if (!begun.isLeft) {
+          const _ = this.#start(own, way, why);
         }
       },
     });
+    begun.end = end;
+  }
+
+  /** What belongs to runs that were put away goes. */
+  #tidy(): void {
+    const goings = this.#goings;
+    for (const id of [...this.#begun.keys()]) {
+      if (goings.runs.of(id) === null) {
+        const _ = this.#begun.delete(id);
+        goings.dropChannel(`run ${id}`);
+      }
+    }
+  }
+
+  // — How it goes —
+
+  #built(begun: Begun, result: BuildResult, problems: readonly Problem[] = []): void {
+    const { build } = begun;
+    if (build !== null) {
+      begun.build = null;
+      this.#goings.builds.end(build, result, problems);
+      begun.hasBuilt = begun.hasBuilt || result === "good";
+    }
+  }
+
+  #tell(id: i64, begun: Begun, news: RunNews): void {
+    const { builds, runs } = this.#goings;
+    const before = runs.of(id);
+    if (before === null) {
+      return;
+    }
+    const { happened } = news;
+    const [problems, why] = [news.problems ?? [], news.why ?? ""];
+    if (happened === "builds") {
+      this.#built(begun, "cancelled");
+      const { id: what, name } = begun.what;
+      const sort = `${what}:${begun.way}:${begun.hasBuilt ? "change" : "first"}`;
+      begun.build = builds.begin(name, sort, id, null);
+      runs.tell(id, { ...news, build: begun.build });
+    } else {
+      if (happened === "built") {
+        this.#built(begun, why === "" ? "good" : "failed", problems);
+      } else if (happened === "ended") {
+        this.#built(begun, "cancelled");
+      }
+      runs.tell(id, { ...news, place: news.place ?? problems.at(0)?.place ?? null });
+    }
+    const run = runs.of(id);
+    if (run !== null) {
+      this.#say(before, run, news);
+    }
+    this.#bench.stir();
+  }
+
+  /** In its output, in the status bar, and to who opens what shows a failure. */
+  #say(before: Run, run: Run, news: RunNews): void {
+    const { happened } = news;
+    const why = news.why ?? "";
+    const { place } = run;
+    const channel = this.#goings.channel(run.output);
+    if (happened === "up" && !before.isUp) {
+      channel?.note(run.way === "live" ? "Live" : "Started");
+    }
+    if (happened === "ended") {
+      this.#over(run.output, why === "" ? "Stopped" : `Stopped: ${why}`);
+    } else if (happened === "built" && why !== "") {
+      channel?.note(`The build failed: ${why}`);
+      this.#bench.said.value =
+        place === null ? `${run.name} can't be built` : `${placeWords(place)}: ${why}`;
+    } else if ((happened === "up" || happened === "gone") && why !== "") {
+      // (Before the last line stands what the app wrote when it ended by itself.)
+      const last = why.split("\n").at(-1) ?? "";
+      channel?.note(`Started anew: ${last}`);
+      this.#bench.said.value = `The app was started anew: ${last}`;
+    }
+    const isBad = (r: Run): bool => r.isWrong || r.state === "failed";
+    if (isBad(run) && !isBad(before)) {
+      const failed = this.#failed;
+      failed(run);
+    }
+  }
+
+  #over(output: string, says: string): void {
+    const channel = this.#goings.channel(output);
+    channel?.end();
+    channel?.note(says);
   }
 }

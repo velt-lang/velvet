@@ -3,7 +3,7 @@
 
 import { totalmem } from "velt/os";
 import { ChildProcess, spawn as start } from "velt/process/child";
-import { Bench } from "velvet-workbench";
+import { Bench, LineKind } from "velvet-workbench";
 import { PORT, SECRET } from "velvet-tune/live/messages";
 import { isFile } from "../servers/paths";
 import { veltOf } from "../servers/world";
@@ -21,6 +21,9 @@ export type Job = {
   readonly end: () => void;
 };
 
+/** Who hears all that a program writes. */
+export type Wrote = (kind: LineKind, text: string) => void;
+
 export type Programs = {
   /** There is memory enough for `develop`: the compiler stays there with all that it knows of the app. */
   readonly isRoomy: bool;
@@ -34,10 +37,10 @@ export type Programs = {
   /** Into the copy. Why it couldn't; "": they are there. */
   readonly write: (place: Place, files: readonly Copied[]) => Promise<string>;
   /** Builds the app from the copy and starts it, and brings in what is written there from then on. */
-  readonly develop: (place: Place, port: i64, secret: string, hears: (event: DevEvent) => void) => Job;
+  readonly develop: (place: Place, port: i64, secret: string, hears: (event: DevEvent) => void, wrote: Wrote) => Job;
   /** `program`: one of the place's. */
-  readonly build: (place: Place, program: string) => Job;
-  readonly start: (place: Place, program: string, port: i64, secret: string) => Job;
+  readonly build: (place: Place, program: string, wrote: Wrote) => Job;
+  readonly start: (place: Place, program: string, port: i64, secret: string, wrote: Wrote) => Job;
 };
 
 /** So many letters of what a program said are kept: its last ones. */
@@ -90,13 +93,12 @@ class Started {
     });
   }
 
-  /** `hears`: each piece of what it says. */
-  async done(hears: (text: string) => void): Promise<string> {
+  async done(wrote: Wrote): Promise<string> {
     const child = this.#child;
     const said = this.#said;
     const heard = Promise.all([
-      said.hear(() => child.readStdout(), (_) => {}),
-      said.hear(() => child.readStderr(), hears),
+      said.hear(() => child.readStdout(), (text) => wrote("out", text)),
+      said.hear(() => child.readStderr(), (text) => wrote("err", text)),
     ]);
     const code = await child.wait();
     this.#isOver = true;
@@ -131,12 +133,12 @@ function job(
   args: string[],
   cwd: string,
   env: Map<string, string>,
+  wrote: Wrote,
   isKept: bool = false,
-  hears: (text: string) => void = (_) => {},
 ): Job {
   try {
     const started = new Started(program, args, cwd, env, isKept);
-    return { done: started.done(hears), end: () => started.end() };
+    return { done: started.done(wrote), end: () => started.end() };
   } catch (e) {
     return failed(`${program} can't be started: ${e}`);
   }
@@ -176,7 +178,7 @@ export function programsOf(bench: Bench): Programs {
     manifests: ({ apps }, root) => manifestsThere(root, apps),
     shows: isShown,
     write: writtenThere,
-    develop: (place, port, secret, hears) => {
+    develop: (place, port, secret, hears, wrote) => {
       const velt = veltOf(bench, place.root);
       if (typeof velt === "string") {
         return failed(velt);
@@ -186,27 +188,38 @@ export function programsOf(bench: Bench): Programs {
       // (The editor itself is the keeper: `kept.velt` says why there is one. The first of `argv` is the whole path of the running file,
       // with no link in it, however it was started: Velt's `std/process/args_read.velt`.)
       const args = [KEEP, velt.program, "dev", place.main];
-      return job(process.argv[0], args, place.folder, env, true, (text) => {
-        for (const event of said.hear(text)) {
-          hears(event);
-        }
-      });
+      return job(
+        process.argv[0],
+        args,
+        place.folder,
+        env,
+        (kind, text) => {
+          wrote(kind, text);
+          if (kind === "err") {
+            for (const event of said.hear(text)) {
+              hears(event);
+            }
+          }
+        },
+        true,
+      );
     },
     // (`velt` becomes the compiler on macOS and Linux, and on Windows its end is the compiler's too: so `end` ends that.)
-    build: (place, program) => {
+    build: (place, program, wrote) => {
       const velt = veltOf(bench, place.root);
       if (typeof velt === "string") {
         return failed(velt);
       }
       // (Not `--release`: that takes a third longer, and an app that somebody works on draws as quickly without.)
       const args = ["build", place.main, "-o", program];
-      return job(velt.program, args, place.folder, velt.env);
+      return job(velt.program, args, place.folder, velt.env, wrote);
     },
-    start: (place, program, port, secret) => job(
+    start: (place, program, port, secret, wrote) => job(
       builtProgram(program),
       [],
       place.folder,
       invited(place, port, secret),
+      wrote,
     ),
   };
 }
