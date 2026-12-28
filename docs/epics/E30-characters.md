@@ -156,6 +156,9 @@ and a fade shown at several fractions of a step. Count allocations after
 warm-up and compare 200 walkers with the player before this change.
 Only masked tracks are sampled, once per full step.
 
+Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
+one stride side by side with the aim and then with recoil over the aim.
+
 Next, `space: "model"` could keep an aim level while the hips rock.
 This step supports `space: "local"` only, so the aim follows the hips.
 
