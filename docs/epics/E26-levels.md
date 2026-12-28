@@ -164,6 +164,9 @@ const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, 
 - **The compiler checks it:** the values' types come from the defaults, `make`, `needs` and `change` are checked against them, and kinds
   with different values stand in one list. A whole column is read in one go, at 0.11 µs a thing against 3 one by one; only where that
   fails, things are read one by one, and the value that doesn't fit falls back alone.
+- **A program that wasn't built with the game,** as an editor, has its kinds as data: `plainKind("door", defaults, { make })` is a `many`
+  whose names and defaults come from JSON. It reads a level as the game does, with groups, ground and what is sown. A value has to be of its
+  default's sort; which two words a text may be, only the game's types know.
 - **No global register** (E19, rule 2): a game hands its kinds over. `yard` is whatever the game gives its things to work with; the
   package knows places and numbers, and nothing of 3D or physics. So a game in 2D has levels, too.
 - **`kind` makes one thing, `many` all of one cell in one call,** as columns: `all.count`, `all.x[i]`, `all.rotations[i]`,
