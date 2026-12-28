@@ -1,0 +1,165 @@
+// materials: `layersImage`, the noise of `layers` drawn once into an image that repeats, and the two ways to look it up. A look-up costs
+// the same however many sizes the image holds.
+
+import {
+  gpu,
+  gpuCode,
+  GpuCode,
+  Sampler,
+  Texture2D,
+  vec2f,
+  Vec2f,
+  vec3f,
+  Vec3f,
+  vec3i,
+  Vec4f,
+  vec4f,
+} from "velt/gpu";
+import { Blend, Format, generateMips, GpuPixels, Pass, Texture, TextureUse } from "velvet-gpu";
+import { layers } from "./layers";
+
+/** Cells of the largest size along a side of the image: after so many it repeats. */
+export const ACROSS: i32 = 32;
+/** The image's width and height. The finest cells are 4 pixels wide. */
+export const PIXELS: i32 = 1024;
+const SIZES: u32 = 4;
+const SEED: u32 = 11;
+/** The slope and the value that fill a byte, from one end to the other. */
+const SLOPE: f32 = 8.0;
+const VALUE: f32 = 1.2;
+
+/** The image's pixel at `pixel`, which counts from half a one: slope along x and z, and the value. */
+@gpu
+export function layersPixel(step: f32, pixel: Vec2f): Vec4f {
+  const n = layers(
+    vec3f(pixel.x * step, 0.37, pixel.y * step),
+    SIZES,
+    step,
+    SEED,
+    vec3i(ACROSS, 0, ACROSS),
+  );
+  return vec4f(n.x / SLOPE + 0.5, n.z / SLOPE + 0.5, n.w / VALUE + 0.5, 1.0);
+}
+
+const DRAWN: GpuCode<typeof layersPixel> = gpuCode(layersPixel);
+
+/**
+ * Noise of four sizes, as `layers` gives it with a `count` of 4, in an image for `layersAbove` and `layersAround`: 1024 x 1024 with its
+ * smaller sizes, 5.6 MB. One is enough for all materials of an app; whoever made it disposes of it.
+ *
+ *     const grain = layersImage();
+ *     const ground = new Material({ shader: new Shader({ surface: GROUND, textures: { grain: "2d" } }), textures: { grain } });
+ *
+ * It is recorded like a pass, and is there with the next picture; not to be called within a pass. It goes with a lost graphics card: once
+ * there is another (`Material.imagesLost`) make it again and `set` it.
+ */
+export function layersImage(): Texture {
+  const image = Texture.make({
+    name: "materials/layers",
+    width: PIXELS,
+    height: PIXELS,
+    format: Format.Rgba8,
+    use: TextureUse.Target | TextureUse.Sampled | TextureUse.Read,
+    mips: 0,
+  });
+  const whole = image.view({ mip: 0 });
+  const pixels = new GpuPixels(DRAWN, { format: Format.Rgba8, blend: Blend.None });
+  try {
+    const pass = new Pass({ color: whole, name: "materials/layers" });
+    try {
+      pixels.draw(pass, [(ACROSS as f32) / (PIXELS as f32)]);
+    } finally {
+      pass.end();
+    }
+    generateMips(image);
+    return image;
+  } catch (e) {
+    image.dispose();
+    throw e;
+  } finally {
+    pixels.dispose();
+    whole.dispose();
+  }
+}
+
+/**
+ * The same image for a function that runs on the processor, `size` pixels wide and high (a power of two, 256 at least): without its smaller
+ * sizes, so what is looked up there is as if seen from near. It takes a moment; keep it.
+ */
+export function layersHere(size: i32 = 256): Texture2D {
+  if (size < 256 || size > PIXELS || (size & (size - 1)) !== 0) {
+    throw new RangeError(`materials: layersHere of ${size} pixels: 256, 512 or 1024`);
+  }
+  const step: f32 = (ACROSS as f32) / (size as f32);
+  const all: Vec4f[] = [];
+  for (let y: i32 = 0; y < size; y++) {
+    for (let x: i32 = 0; x < size; x++) {
+      all.push(layersPixel(step, vec2f(x as f32 + 0.5, y as f32 + 0.5)));
+    }
+  }
+  return Texture2D.of(size, size, all);
+}
+
+/** Slope along x and z, and value, of a pixel. */
+function read(t: Vec4f): Vec3f {
+  return vec3f((t.x - 0.5) * SLOPE, (t.y - 0.5) * SLOPE, (t.z - 0.5) * VALUE);
+}
+
+/**
+ * `layers` for ground and floors, looked up from above: what lies over each other is the same, so steep places show streaks
+ * (`layersAround`). In cells, slope in `x` and `z`, value in `w`. `turn`: by how much it is turned, in radians. It repeats after 32 cells: a
+ * surface that takes it in several sizes gives each another turn, or their repeats fall together.
+ *
+ * `image`: `layersImage()`; `by`: the sampler `repeating`. For pixels only, and under no condition: the card finds the right size from the
+ * pixels beside it.
+ */
+export function layersAbove(image: Texture2D, by: Sampler, p: Vec3f, turn: f32): Vec4f {
+  const [c, s]: [f32, f32] = [Math.cos(turn), Math.sin(turn)];
+  const n = read(image.sample(by, vec2f(p.x * c - p.z * s, p.x * s + p.z * c) / (ACROSS as f32)));
+  return vec4f(n.x * c + n.y * s, 0.0, n.y * c - n.x * s, n.z);
+}
+
+/** What counts for less than this is not looked at. Below 0.577, or a surface that looks along no axis would have no side. */
+const LEAST: f32 = 0.4;
+
+/** How much each side counts for a surface that looks along `normal`. Together they are as strong as one: noises that are added cancel. */
+export function sidesOf(normal: Vec3f): Vec3f {
+  const x: f32 = Math.max(Math.abs(normal.x) - LEAST, 0.0);
+  const y: f32 = Math.max(Math.abs(normal.y) - LEAST, 0.0);
+  const z: f32 = Math.max(Math.abs(normal.z) - LEAST, 0.0);
+  return vec3f(x, y, z) / Math.sqrt(x * x + y * y + z * z);
+}
+
+/**
+ * `layers` for rocks, walls and steep places: looked up from above and from two sides, from each as far as the surface looks there; most
+ * pixels take one look-up or two, never more than three. In cells, slope in `x`, `y` and `z`, value in `w`.
+ *
+ * `image`: `layersImage()`; `by`: the sampler `repeating`; `normal`: where the surface looks, of length 1; `pixel`: how many cells a pixel
+ * covers, as for `layers`. It may stand under a condition.
+ */
+export function layersAround(
+  image: Texture2D,
+  by: Sampler,
+  p: Vec3f,
+  normal: Vec3f,
+  pixel: f32,
+): Vec4f {
+  const at = p / (ACROSS as f32);
+  const level: f32 = Math.log2(Math.max(pixel * ((PIXELS / ACROSS) as f32), 1.0));
+  const sides = sidesOf(normal);
+  let sum = vec4f(0.0, 0.0, 0.0, 0.0);
+  // (Each side has a place of its own in the image, or a corner would show the same three times.)
+  if (sides.x > 0.0) {
+    const n = read(image.sampleLevel(by, vec2f(at.z + 0.37, at.y), level));
+    sum = sum + vec4f(0.0, n.y, n.x, n.z) * sides.x;
+  }
+  if (sides.y > 0.0) {
+    const n = read(image.sampleLevel(by, vec2f(at.x, at.z), level));
+    sum = sum + vec4f(n.x, 0.0, n.y, n.z) * sides.y;
+  }
+  if (sides.z > 0.0) {
+    const n = read(image.sampleLevel(by, vec2f(at.x, at.y + 0.61), level));
+    sum = sum + vec4f(n.x, n.y, 0.0, n.z) * sides.z;
+  }
+  return sum;
+}
