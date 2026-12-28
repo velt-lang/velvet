@@ -21,14 +21,34 @@ code: no model, image or sound from elsewhere.
 
 | Part | How | From |
 |---|---|---|
-| The ground, 512 by 512 m | corners a metre apart in tiles of 64 m, and a third of that along the water; earth, needles, moss, grass, rock and the trodden way in one shader | `velvet-scene3d`, `velvet-materials` |
+| The ground, 512 by 512 m | corners a metre apart in tiles of 64 m, and a third of that along the water; earth, needles, moss, grass, rock and the trodden way in one shader, uneven by one image of noise that the rocks read as well (`src/grain.velt`) | `velvet-scene3d`, `velvet-materials` |
 | The wood | 8,600 trees of 4 forms, sown by rules: none on the way, few at the water | `velvet-levels` (`sow`), `velvet-plants` |
-| Ferns | 51,000 in patches, drawn as far as 75 to 110 m, with fewer triangles from 25 m on; farther off they are a colour of the ground | `velvet-levels` (`sow`), `velvet-plants` |
+| Ferns | 51,000 in patches, drawn as far as 35 to 60 m (`fine`: 75 to 110), with fewer triangles from 13 m on (`fine`: 25); farther off they are a colour of the ground | `velvet-levels` (`sow`), `velvet-plants` |
 | Rocks | 6 forms of 145,000 triangles, shown 2,900 times and more; made at the first start, then read | `velvet-fine` |
 | Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet-scene3d`, `velvet-water` |
 | The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet-physics`, `velvet-water` |
 | Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet-physics`, `velvet-game` |
 | Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet-scene3d` |
+
+## Two looks
+
+What a picture costs is said in one place, `src/looks.velt`: plain numbers in two sets. The valley begins with `quick`; the key L shows `fine` and goes
+back, and the figures (F3) say which one is on. No code asks for a system or a card.
+
+| | `quick` | `fine` |
+|---|---|---|
+| Size of the 3D picture | 0.37 to 1, begins at 0.6 | 0.6 to 1, begins at 0.73 |
+| Smooth edges | none (1 sample) | 4 samples |
+| Darker corners | no | yes |
+| Edges of shadows | all as sharp | softer the farther from what throws them |
+| Shadows end at | 90 m | 170 m |
+| Trees have all twigs to, and are cards from | 14 m, 45 m | 25 m, 70 m |
+| Ferns end at | 35 to 60 m | 75 to 110 m |
+| The pool's mirror | 0.35 of the picture | 0.75 |
+| Rocks may be off by | 2 pixels | 1 pixel |
+
+`Pace` finds the size, by the screen's own rate; words and figures over the picture stay sharp. Other samples need another renderer: it is made ready
+while pictures go on (`src/sight.velt`).
 
 ## Steps
 
@@ -55,6 +75,7 @@ of the game: under 0.5 ms. A Mac (M4) took 82 ms for a picture in the middle of 
 dearest view, out of the wood, draws in 167 calls and 3.1 million triangles, without rocks and shadows (`tools/count.velt` leaves
 out one kind after the other). It was 11.8 million while each fern was drawn however far away; now they end at some 110 m, each at a place of
 its own, and beyond the ground has their colour. From some 25 m on a fern has 4 triangles a frond instead of 24, from some 55 m on 2.
+All of these are from before there were two looks, and hold for `fine`.
 
 ## What is missing in the packages
 

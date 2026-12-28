@@ -1,10 +1,11 @@
 // valley (internal): `earth`, what the ground looks like: needles and earth in the wood, moss where it is damp, grass that has been bent
-// down in the open, bare rock where it is steep, a trodden way, and wet stones at the water. All worked out in the shader.
+// down in the open, bare rock where it is steep, a trodden way, and wet stones at the water. Its unevenness is read from an image (`Grain`).
 
-import { gpu, gpuCode, Vec3f, vec3f, vec3i, vec4f } from "velt/gpu";
-import { layers } from "velvet-materials";
+import { gpu, gpuCode, Sampler, Texture2D, Vec3f, vec3f, Vec4f, vec4f } from "velt/gpu";
+import { Texture } from "velvet-gpu";
+import { layersAbove, layersAround } from "velvet-materials";
 import { Material, Pixel, rgb, Shader, ShaderFunction, Surface } from "velvet-scene3d";
-import { FERNS_END } from "./low";
+import { FINE, Looks } from "./looks";
 
 @gpu
 function step2(a: f32, b: f32, x: f32): f32 {
@@ -13,17 +14,50 @@ function step2(a: f32, b: f32, x: f32): f32 {
 }
 
 /** Metres from the eye from which on the ground has the ferns' colour, and where it has all of it: they end between. */
-const FAR: f32 = FERNS_END - 45.0;
-const FARTHEST: f32 = FERNS_END - 5.0;
+struct Ferny {
+  readonly begin: f32;
+  readonly whole: f32;
+}
+
+/**
+ * The noise in `grain` at `at`, turned by `turn`: its slope along the axes and its value, with `size` cells to a metre. A `steep` place reads it
+ * from the sides too, or it would have streaks. (Turned as a whole, so that from above both are the same and no line shows between them.)
+ */
+@gpu
+function noise(
+  grain: Texture2D,
+  repeating: Sampler,
+  p: Pixel,
+  steep: bool,
+  pixel: f32,
+  size: f32,
+  turn: f32,
+): Vec4f {
+  const above = layersAbove(grain, repeating, p.position * size, turn);
+  if (!steep) {
+    return above;
+  }
+  const c: f32 = Math.cos(turn);
+  const s: f32 = Math.sin(turn);
+  const at = vec3f(
+    p.position.x * c - p.position.z * s,
+    p.position.y,
+    p.position.x * s + p.position.z * c,
+  );
+  const up = vec3f(p.normal.x * c - p.normal.z * s, p.normal.y, p.normal.x * s + p.normal.z * c);
+  const n = layersAround(grain, repeating, at * size, up, pixel * size);
+  return vec4f(n.x * c + n.z * s, n.y, n.z * c - n.x * s, n.w);
+}
 
 @gpu
-function look(s: Surface, p: Pixel): Surface {
-  // How many metres a pixel covers, about: more where the ground is seen from the side, or it would show streaks there.
+function look(s: Surface, p: Pixel, my: Ferny, grain: Texture2D, repeating: Sampler): Surface {
+  // How many metres a pixel covers, about: more where the ground is seen from the side.
   const pixel: f32 = p.distance * 0.0011 / Math.sqrt(Math.max(p.toEye.dot(p.normal), 0.04));
-  const at = p.position;
-  const wide = layers(at * 0.11, 3, pixel * 0.11, 3, vec3i(0, 0, 0));
-  const small = layers(at * 1.7, 4, pixel * 1.7, 11, vec3i(0, 0, 0));
-  const fine = layers(at * 14.0, 3, pixel * 14.0, 19, vec3i(0, 0, 0));
+  const cliff: bool = p.normal.y < 0.92;
+  // (Each size has a turn of its own, or their repeats would fall together and show as tiles from above.)
+  const wide = noise(grain, repeating, p, false, pixel, 0.11, 0.4);
+  const small = noise(grain, repeating, p, cliff, pixel, 1.7, 0.0);
+  const fine = noise(grain, repeating, p, cliff, pixel, 14.0, 0.63);
   // Its edge is ragged.
   const trodden: f32 = step2(0.35, 0.75, p.color.y + small.w * 0.7 + fine.w * 0.25);
   const steep: f32 = 1.0 - p.normal.y;
@@ -75,12 +109,12 @@ function look(s: Surface, p: Pixel): Surface {
   color = color.mix(stone, bare);
   color = color.mix(mud, trodden * 0.85 * (1.0 - bare));
   // Leaves and twigs lie about: pale ones and dark ones, none on the way or on rock.
-  const lies = layers(at * 31.0, 2, pixel * 31.0, 27, vec3i(0, 0, 0)).w;
+  const lies = noise(grain, repeating, p, false, pixel, 31.0, 1.1).w;
   const about: f32 = (1.0 - trodden * 0.8) * (1.0 - bare) * (1.0 - wet);
   color = color.mix(vec3f(0.290, 0.215, 0.120), step2(0.17, 0.24, lies) * 0.75 * about);
   color = color.mix(vec3f(0.040, 0.026, 0.015), step2(0.16, 0.24, -lies) * 0.65 * about);
   // Ferns that are too far away to be drawn: dark between their fronds.
-  const ferny: f32 = p.uv.x * step2(FAR, FARTHEST, p.distance);
+  const ferny: f32 = p.uv.x * step2(my.begin, my.whole, p.distance);
   color = color.mix(
     vec3f(0.050, 0.062, 0.018) * (1.0 + small.w * 0.9 + fine.w * 0.6),
     ferny * 0.85,
@@ -91,7 +125,7 @@ function look(s: Surface, p: Pixel): Surface {
   const rough: f32 = 0.96 - 0.36 * wet;
   // Uneven where nobody treads.
   const bump: f32 = 0.10 * (1.0 - wet * 0.5) * (1.0 - trodden * 0.5) + 0.12 * bare;
-  const hollows = layers(at * 0.75, 2, pixel * 0.75, 31, vec3i(0, 0, 0));
+  const hollows = noise(grain, repeating, p, cliff, pixel, 0.75, 2.3);
   const slope =
     vec3f(small.x, small.y, small.z) * bump +
     vec3f(fine.x, fine.y, fine.z) * 0.022 +
@@ -112,11 +146,23 @@ function look(s: Surface, p: Pixel): Surface {
 
 const LOOK: ShaderFunction = gpuCode(look);
 
-/** One for all tiles. */
-export function earth(): Material {
+/** One for all tiles. `grain`: `layersImage`. */
+export function earth(grain: Texture): Material {
+  const [begin, whole] = fernsEnd(FINE);
   return new Material({
     color: rgb(0xffffff),
     roughness: 1.0,
-    shader: new Shader({ name: "valley/earth", surface: LOOK }),
+    shader: new Shader({
+      name: "valley/earth",
+      surface: LOOK,
+      values: { begin, whole },
+      textures: { grain: "2d" },
+    }),
+    textures: { grain },
   });
+}
+
+/** Where the ground takes the ferns' colour, for so many of them. */
+export function fernsEnd({ ferns, thins, grows }: Looks): [f64, f64] {
+  return [ferns - thins - grows, ferns - 5.0];
 }

@@ -1,12 +1,24 @@
 // valley (internal): `Scene`, all that one sees of the valley.
 
 import { Forest } from "velvet-plants";
-import { Camera, Material, Mirror, Object3D, Quat, rgb, vec3, Vec3, World } from "velvet-scene3d";
+import {
+  AmbientOcclusion,
+  Camera,
+  Mirror,
+  Object3D,
+  Quat,
+  rgb,
+  vec3,
+  Vec3,
+  World,
+} from "velvet-scene3d";
 import { Ripples, Sheet, Water } from "velvet-water";
 import { Air } from "./air";
-import { earth } from "./earth";
+import { fernsEnd } from "./earth";
 import { eyeOf } from "./eye";
+import { Grain } from "./grain";
 import { Land, Tile } from "./land";
+import { Looks, QUICK } from "./looks";
 import { brook } from "./brook";
 import { Lantern } from "./lantern";
 import { FernPlace, Ferns, fernsMade, fernsOf } from "./low";
@@ -43,7 +55,7 @@ export class Scene {
   readonly ferns: Ferns;
   /** What is in the world of the rocks. */
   rocky: Object3D[] = [];
-  readonly forest: Forest;
+  forest: Forest;
   readonly air: Air;
   readonly lantern: Lantern;
   /** Who looks: whoever draws puts it where they are, and the ripples are around it. */
@@ -52,17 +64,30 @@ export class Scene {
   readonly water: Water;
   readonly ripples: Ripples;
   readonly #sheet: Sheet;
-  readonly #earth: Material;
+  readonly grain: Grain = new Grain();
+  // (`depth`: a ring moves the wood far beyond it by much, and the raft in it by little. What is below the water doesn't show.)
+  readonly #mirror: Mirror = new Mirror({
+    overlap: 0.01,
+    depth: true,
+    wideShadows: false,
+    around: 0.1,
+  });
+  #looks: Looks;
 
   /** `bare`: without what grows and without rocks, for tests. `grown` is `made`'s, which does the rest itself. */
-  constructor(land: Land = new Land(), bare: bool = false, grown: Grown | null = null) {
+  constructor(
+    land: Land = new Land(),
+    bare: bool = false,
+    looks: Looks = QUICK,
+    grown: Grown | null = null,
+  ) {
     const { world } = this;
     this.land = land;
     const { stones, wood, low } = grown ?? grownOn(land, bare);
     [this.stones, this.wood] = [stones, wood];
     this.air = new Air(world);
-    this.#earth = earth();
-    this.ferns = new Ferns(world, low);
+    this.#looks = looks;
+    this.ferns = new Ferns(world, low, looks);
     this.under = new Under(wood, low);
     if (grown === null) {
       for (const tile of land.tiles()) {
@@ -85,28 +110,40 @@ export class Scene {
     this.#sheet = new Sheet(world, this.water, this.camera, {
       bottom: (x, z) => land.at(x, z),
       ripples: this.ripples,
-      material: {
-        color: rgb(0x07130f),
-        roughness: 0.045,
-        // (`depth`: a ring moves the wood far beyond it by much, and the raft in it by little. What is below the water doesn't show.)
-        mirror: new Mirror({
-          size: 0.75,
-          overlap: 0.01,
-          depth: true,
-          wideShadows: false,
-          around: 0.1,
-        }),
-      },
+      material: { color: rgb(0x07130f), roughness: 0.045, mirror: this.#mirror },
     });
-    this.forest = trees(world, this.wood);
-    this.lantern = new Lantern(world, land);
+    this.forest = trees(world, this.wood, looks);
+    this.lantern = new Lantern(world, land, this.grain.rock);
+    this.#wear(looks);
+  }
+
+  get looks(): Looks {
+    return this.#looks;
+  }
+
+  /** Other looks from the next picture on. The trees are cards until `ready`: which of them have twigs is said when a forest is made. */
+  wear(looks: Looks): void {
+    this.#looks = looks;
+    this.forest.dispose();
+    this.forest = trees(this.world, this.wood, looks);
+    this.ferns.wear(looks);
+    this.#wear(looks);
+  }
+
+  #wear(looks: Looks): void {
+    this.air.wear(looks);
+    this.camera.ambientOcclusion = looks.corners ? new AmbientOcclusion() : null;
+    this.#mirror.size = looks.mirror;
+    const [begin, whole] = fernsEnd(looks);
+    this.grain.earth.setValue("begin", begin);
+    this.grain.earth.setValue("whole", whole);
   }
 
   /** The same, made while the window is heard. */
-  static async made(land: Land, bare: bool, rest: Rest): Promise<Scene> {
+  static async made(land: Land, bare: bool, rest: Rest, looks: Looks = QUICK): Promise<Scene> {
     const grown = bare ? grownOn(land, true) : await growOn(land, rest);
     await rest.take();
-    const scene = new Scene(land, bare, grown);
+    const scene = new Scene(land, bare, looks, grown);
     await rest.take();
     for (const tile of land.tiles()) {
       scene.#lay(tile);
@@ -123,14 +160,14 @@ export class Scene {
   #lay(tile: Tile): void {
     this.world.add({
       geometry: this.land.seen(tile, 1, this.under),
-      material: this.#earth,
+      material: this.grain.earth,
       position: vec3(tile.x, 0.0, tile.z),
     });
   }
 
   /** The rocks, which take a while to make at the first start. */
   async rocks(options: RockOptions = {}): Promise<void> {
-    this.rocky = await placeRocks(this.world, this.stones, options);
+    this.rocky = await placeRocks(this.world, this.stones, this.grain.rock, options);
   }
 
   /** Until all is there that is seen from `eye`. */
@@ -147,6 +184,7 @@ export class Scene {
 
   /** For a picture from `eye`, where the camera is as well, `t` of the way from the last step but one to the last. */
   draw(eye: Vec3, seconds: f64, t: f64 = 1.0): void {
+    this.grain.keep();
     this.ripples.draw(t, seconds);
     this.#sheet.draw(t, seconds);
     this.world.time += seconds;
@@ -159,5 +197,6 @@ export class Scene {
     this.#sheet.dispose();
     this.ripples.dispose();
     this.world[Symbol.dispose]();
+    this.grain.dispose();
   }
 }
