@@ -1,0 +1,207 @@
+// code-app (internal): `AppRunner`, how an app of Velvet is run as people get it: what is asked, and, after the yes, just that. No command of
+// Velt's comes before the yes.
+
+import { Bench, Configuration, RunnerHears, Wants } from "velvet-workbench";
+import { builtProgram } from "../live/place";
+import { LIBRARY, libraryOf } from "../live/programs";
+import { pathBelow } from "../servers/address";
+import { really } from "../servers/paths";
+import { Velt, veltOf } from "../servers/world";
+import { AppPlan, AppRun } from "./app-run";
+import { App } from "./apps-there";
+import { builtFrom, checkoutOf } from "./built-from";
+import { machineOf } from "./commands";
+import { foundIn, FoundApp, foundOfFile } from "./found-apps";
+import { Machine, printOf, saysOf } from "./judged";
+import { Start, startOf } from "./row";
+import { seen, seenCommand } from "./seen";
+
+const ANOTHER = "What would be built is another than when you said yes.";
+
+/** What it is given by the machine: tests have their own. */
+export type AppRuns = {
+  readonly machine: () => Machine;
+  readonly start: Start;
+  /** The user's compiler for what is in this folder; a text: why there is none. */
+  readonly velt: (project: string) => Velt | string;
+};
+
+export function appRunsOf(bench: Bench): AppRuns {
+  return { machine: machineOf, start: startOf, velt: (project) => veltOf(bench, project) };
+}
+
+/** What would be done, and all that a yes to it is to. */
+type Planned = { readonly plan: AppPlan | null; readonly print: string; readonly wrong: string };
+
+function wrongly(wrong: string): Planned {
+  return { plan: null, print: "", wrong };
+}
+
+export class AppRunner {
+  readonly #bench: Bench;
+  readonly #runs: AppRuns;
+  #now: AppRun | null = null;
+  /** Counts the starts: a program is never written over while it may still end. */
+  #turn: i64 = 0;
+
+  constructor(bench: Bench, runs: AppRuns) {
+    [this.#bench, this.#runs] = [bench, runs];
+  }
+
+  get #roots(): string[] {
+    return this.#bench.roots.map(really).filter((r) => r !== "");
+  }
+
+  /** How the editor calls a file that really is `path`: it may have opened its folder by a link. */
+  named(path: string): string {
+    for (const root of this.#bench.roots) {
+      const below = pathBelow(path, root, really(root));
+      if (below !== null) {
+        return below;
+      }
+    }
+    return path;
+  }
+
+  /** In an opened folder, or what a file belongs to. */
+  find(path: string): FoundApp[] {
+    const machine = this.#runs.machine();
+    const real = really(path);
+    return this.#bench.roots.some((r) => r === path)
+      ? foundIn(real, machine)
+      : foundOfFile(real, this.#roots, machine);
+  }
+
+  /** What the files say now. */
+  #foundNow({ folder, id }: Configuration): FoundApp | null {
+    const machine = this.#runs.machine();
+    const all = this.#roots.flatMap((r) => foundIn(r, machine));
+    return all.find((f) => f.id === id) ??
+      foundOfFile(`${folder}/package.velt`, [], machine).find((f) => f.id === id) ??
+      null;
+  }
+
+  async #planned(what: Configuration, found: FoundApp | null): Promise<Planned> {
+    const app = found?.app ?? null;
+    if (found === null || app === null || found.wrong !== "") {
+      return wrongly(`${what.name} can't run: ${found?.wrong ?? "it isn't there any more"}`);
+    }
+    const root = checkoutOf(app);
+    const { velt: veltFor } = this.#runs;
+    const velt = veltFor(root);
+    if (typeof velt === "string") {
+      return wrongly(`${what.name} can't be built: ${velt}`);
+    }
+    const from = await builtFrom(app);
+    if (from.text === "") {
+      return wrongly(`What ${what.name} is built from can't be read`);
+    }
+    const plan = this.#planOf(app, found, velt, root);
+    const print = JSON.stringify([
+      printOf({ steps: found.before, wrong: "" }),
+      printOf({ steps: [{ ...plan.start(), program: "" }], wrong: "" }),
+      velt.program,
+      app.main,
+      found.entry?.builtAs ?? "",
+      from.text,
+    ]);
+    return { plan: { ...plan, from }, print, wrong: "" };
+  }
+
+  #planOf(app: App, { before, entry }: FoundApp, velt: Velt, root: string): AppPlan {
+    const { folder, main, name } = app;
+    // (Two in turn. Its last name is the app's own: the system shows it.)
+    const program = `${folder}/target/play-${this.#turn % 2 + 1}/${name}`;
+    const isFast = entry?.builtAs === "optimised";
+    const env: Record<string, string> = {};
+    for (const [n, value] of velt.env) {
+      env[n] = value;
+    }
+    const library = libraryOf(root);
+    const own: Record<string, string> =
+      (process.env.VELVET_WGPU_LIB ?? "") === "" && library !== "" ? { [LIBRARY]: library } : {};
+    return {
+      folder,
+      before,
+      build: {
+        name,
+        program: velt.program,
+        args: ["build", main, "-o", program, ...(isFast ? ["--release"] : [])],
+        folder,
+        env,
+        says: [],
+      },
+      start: () => ({
+        name,
+        program: builtProgram(program),
+        args: entry?.args ?? [],
+        folder,
+        env: { ...own, ...(entry?.env ?? {}) },
+        says: [],
+      }),
+      from: { text: "", folders: [] },
+    };
+  }
+
+  async wants(what: Configuration): Promise<Wants> {
+    const found = this.#foundNow(what);
+    const { print, wrong } = await this.#planned(what, found);
+    const app = found?.app ?? null;
+    return {
+      folder: app === null ? what.folder : checkoutOf(app),
+      does: found === null || app === null || wrong !== "" ? [] : doesOf(app, found),
+      yes: "Trust, Build and Run",
+      print,
+      wrong,
+    };
+  }
+
+  /** After the yes to `print`. Gives what ends it. */
+  begin(what: Configuration, print: string, hears: RunnerHears): () => void {
+    this.#turn += 1;
+    const run = new AppRun(this.#runs.start, hears, (path) => this.named(path));
+    this.#now = run;
+    const _ = this.#go(run, what, print, hears);
+    return () => run.end();
+  }
+
+  /** (While the question was open another file or program may have come in its place.) */
+  async #go(run: AppRun, what: Configuration, print: string, hears: RunnerHears): Promise<void> {
+    const now = await this.#planned(what, this.#foundNow(what));
+    if (run.isEnded) {
+      return;
+    }
+    if (now.plan !== null && now.print === print) {
+      await run.go(now.plan);
+      return;
+    }
+    hears.tell({ happened: "ended", why: now.wrong === "" ? ANOTHER : now.wrong });
+    if (now.wrong === "") {
+      hears.another(ANOTHER);
+    }
+  }
+
+  /** The user saved a file here. */
+  saved(path: string): void {
+    this.#now?.saved(really(path));
+  }
+
+  end(): void {
+    this.#now?.end();
+  }
+}
+
+/** What is asked before the start. */
+function doesOf({ folder, name }: App, { before, entry }: FoundApp): string[] {
+  const [args, env] = [entry?.args ?? [], entry?.env ?? {}];
+  const how = entry?.builtAs === "optimised" ? ", optimised," : "";
+  return [
+    ...(before.length === 0 ? [] : ["First this runs on your computer, one after the other:"]),
+    ...before.flatMap((s) => [...s.says]),
+    `It builds ${seen(name)} in ${seen(folder)}${how} with your Velt, and starts it: code of that folder runs on this computer.`,
+    ...(args.length === 0 ? [] : [`  given ${seenCommand(args[0], args.slice(1))}`]),
+    ...saysOf(env),
+    "What you save later is in it once you restart it.",
+    `It writes into ${seen(folder)}/target.`,
+  ];
+}

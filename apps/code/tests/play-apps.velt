@@ -1,0 +1,272 @@
+// code-app: Velvet's apps run as people get them: found in a folder, asked for, built from what is saved, and started. The compiler and the
+// apps are the test's own.
+
+import { writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { play } from "velvet-workbench";
+import { Lives } from "../src/live/lives";
+import { velvetAppsOf } from "../src/live/plugin";
+import { commandsOf } from "../src/play/commands";
+import { Machine, Step } from "../src/play/judged";
+import { Going } from "../src/play/row";
+import { really } from "../src/servers/paths";
+import { Velt } from "../src/servers/world";
+import { Folder } from "./folder";
+
+const MACHINE: Machine = { path: "", pathName: "PATH", home: "", endings: "" };
+const VELT: Velt = {
+  program: "/tools/velt",
+  args: [],
+  cwd: "/",
+  env: new Map<string, string>([["QUIET", "1"]]),
+};
+
+function manifest(name: string, needs: string): string {
+  return `export const pkg: Package = { name: "${name}", dependencies: { "${needs}": "workspace" } };\n`;
+}
+
+const FILES = {
+  "velt.workspace.velt": "export const workspace: Workspace = {};\n",
+  "apps/clock/package.velt": manifest("clock", "velvet-kit"),
+  "apps/clock/src/main.velt": "export const a = titel;\n",
+  "apps/art/package.velt": manifest("art", "velvet"),
+  "apps/art/src/main.velt": "// It\n",
+  "apps/tool/package.velt": manifest("tool", "other"),
+  "apps/tool/src/main.velt": "// It\n",
+  "packages/kit/package.velt": manifest("velvet-kit", "velvet"),
+  "packages/kit/src/lib.velt": "// It\n",
+  "packages/other/src/lib.velt": "// It\n",
+  "bin/make": "",
+};
+
+/** One that was started, until the test ends it. */
+class Ran {
+  readonly step: Step;
+  readonly wrote: (text: string) => void;
+  isEnded: bool = false;
+  readonly done: Promise<i64>;
+  #over: (code: i64) => void = (_) => {};
+
+  constructor(step: Step, wrote: (text: string) => void) {
+    [this.step, this.wrote] = [step, wrote];
+    this.done = new Promise<i64>((resolve) => {
+      this.#over = resolve;
+    });
+  }
+
+  over(code: i64): void {
+    const over = this.#over;
+    over(code);
+  }
+}
+
+class Desk {
+  readonly app: Folder;
+  readonly ran: Ran[] = [];
+
+  constructor(name: string, entries: string = "") {
+    const files: Record<string, string> =
+      entries === "" ? FILES : { ...FILES, ".velvet/play.json": `{ "play": [${entries}] }` };
+    const runs = {
+      machine: (): Machine => MACHINE,
+      start: (step: Step, wrote: (kind: "out" | "err" | "note", text: string) => void): Going => {
+        const one = new Ran(step, (text) => wrote("err", text));
+        this.ran.push(one);
+        return {
+          done: one.done,
+          end: () => {
+            one.isEnded = true;
+            one.over(143);
+          },
+        };
+      },
+    };
+    this.app = new Folder(`apps-${name}`, files, [
+      play,
+      velvetAppsOf(new Lives(), undefined, (_) => ({ ...runs, velt: (_f) => VELT })),
+      commandsOf(runs),
+    ]);
+  }
+
+  /** What can be played, and why not. */
+  get names(): string[] {
+    return this.app.bench.goings.runs.play.configurations.map(
+      (c) => c.wrong === "" ? c.name : `${c.name}: ${c.wrong}`,
+    );
+  }
+
+  choose(name: string): void {
+    const { configurations } = this.app.bench.goings.runs.play;
+    const id = configurations.find((c) => c.name === name)?.id ?? "";
+    this.app.press("mod+p");
+    this.app.type(`play ${name}`);
+    this.app.press("enter");
+    expect(this.app.bench.goings.runs.play.chosen).toBe(id);
+  }
+
+  async asked(): Promise<void> {
+    this.app.press("ctrl+f5");
+    await this.app.until(() => this.app.hears("Do you trust the authors of "));
+  }
+
+  yes(): void {
+    this.app.click("button", "Trust, Build and Run");
+  }
+
+  /** The nth that was started. */
+  async nth(n: i64): Promise<Ran> {
+    await this.app.until(() => (this.ran.length as i64) === n);
+    return this.ran[n - 1];
+  }
+
+  /** Changes a file by hand, and saves it. */
+  async change(file: string): Promise<void> {
+    const path = `${this.app.path}/${file}`;
+    const _o = await this.app.bench.open(path);
+    await this.app.until(() => this.app.bench.files.get(path) !== null);
+    const document = this.app.bench.files.get(path)!;
+    const _e = document.edit([{ from: 0, to: 0, text: "\n" }]);
+    this.app.frames();
+    const _s = await this.app.bench.save();
+    this.app.frames();
+  }
+
+  async runs(): Promise<Ran> {
+    await this.asked();
+    this.yes();
+    (await this.nth(1)).over(0);
+    const app = await this.nth(2);
+    await this.app.until(() => this.app.hears("Running"));
+    return app;
+  }
+}
+
+describe("Velvet's apps", () => {
+  it("are found in a folder, and changed or added by its file", () => {
+    const plain = new Desk("found");
+    expect(plain.names).toEqual(["art", "clock"]);
+    plain.app.end();
+    const d = new Desk(
+      "written",
+      `{ "name": "clock", "args": ["--big"] }, { "name": "Kit", "folder": "packages/kit" },
+       { "name": "Clock, fast", "folder": "apps/clock", "build": "release" }`,
+    );
+    expect(d.names.slice(0, 2)).toEqual(["art", "clock"]);
+    expect(d.names[2]).toContain("Kit: no app of Velvet is in ");
+    expect(d.names[3]).toBe("Clock, fast");
+    expect(d.app.bench.goings.runs.play.configurations[1].args).toEqual(["--big"]);
+    d.app.end();
+  });
+
+  it(
+    "are built after the yes from what is saved, and started with what the file gives them",
+    async () => {
+      const d = new Desk(
+        "runs",
+        `{ "name": "Clock, fast", "folder": "apps/clock", "build": "release", "args": ["a b"],
+         "env": { "AT": "9" }, "before": ["Make"] }, { "name": "Make", "program": "bin/make" }`,
+      );
+      d.choose("Clock, fast");
+      await d.asked();
+      expect(d.app.hears("bin/make")).toBe(true);
+      expect(d.app.hears("AT=9")).toBe(true);
+      expect(d.app.hears("optimised")).toBe(true);
+      await sleep(1);
+      expect(d.ran.length).toBe(0);
+      d.yes();
+      const make = await d.nth(1);
+      expect(make.step.name).toBe("Make");
+      make.over(0);
+      const build = await d.nth(2);
+      const clock = really(`${d.app.path}/apps/clock`);
+      expect(build.step.program).toBe("/tools/velt");
+      expect(build.step.args.slice(0, 2)).toEqual(["build", "src/main.velt"]);
+      expect(build.step.args.includes("--release")).toBe(true);
+      expect(build.step.folder).toBe(clock);
+      expect(build.step.env).toEqual({ QUIET: "1" });
+      build.over(0);
+      const app = await d.nth(3);
+      expect(app.step.program.startsWith(build.step.args[3])).toBe(true);
+      expect(app.step.args).toEqual(["a b"]);
+      expect(app.step.env.AT).toBe("9");
+      await d.app.until(() => d.app.hears("Clock, fast: Running"));
+      app.over(3);
+      await d.app.until(() => d.app.hears("Clock, fast: Exit code 3"));
+      d.app.end();
+    },
+  );
+
+  it("say that they are older than what was saved, and never take it in themselves", async () => {
+    const d = new Desk("behind");
+    d.choose("clock");
+    const first = await d.runs();
+    await d.change("packages/other/src/lib.velt");
+    expect(d.app.bench.goings.runs.play.runs[0].isBehind).toBe(false);
+    await d.change("packages/kit/src/lib.velt");
+    expect(d.app.bench.goings.runs.play.runs[0].isBehind).toBe(true);
+    expect(d.ran.length).toBe(2);
+    d.app.press("mod+shift+f5");
+    await d.app.until(() => d.app.hears("Do you trust the authors of "));
+    expect(first.isEnded).toBe(false);
+    d.yes();
+    const build = await d.nth(3);
+    expect(first.isEnded).toBe(true);
+    // Not over the one that may still end.
+    expect(first.step.program.startsWith(build.step.args[3])).toBe(false);
+    // Saved while it is built, it may be in it or not.
+    await d.change("apps/clock/src/main.velt");
+    build.over(0);
+    const _ = await d.nth(4);
+    await d.app.until(() => d.app.bench.goings.runs.play.runs[0].state === "running");
+    expect(d.app.bench.goings.runs.play.runs[0].isBehind).toBe(true);
+    d.app.press("shift+f5");
+    await d.app.until(() => d.app.hears("clock: Stopped"));
+    expect(d.ran[3].isEnded).toBe(true);
+    d.app.end();
+  });
+
+  it("say where they can't be built, and are over then", async () => {
+    const d = new Desk("fails");
+    d.choose("clock");
+    await d.asked();
+    d.yes();
+    const build = await d.nth(1);
+    build.wrote("src/main.velt:1:18: error: no `titel`\n../../packages/kit/src/lib.velt:1:1: err");
+    build.wrote("or: and this\n");
+    build.over(1);
+    await d.app.until(() => d.app.bench.goings.runs.play.runs[0].state === "failed");
+    const [run] = d.app.bench.goings.runs.play.runs;
+    expect(run.why).toBe("no `titel`");
+    expect(run.place?.path).toBe(`${d.app.path}/apps/clock/src/main.velt`);
+    expect(run.place?.column).toBe(17);
+    expect(run.can.stop).toBe(false);
+    const problems = d.app.bench.goings.status.problems();
+    expect(problems.files.map((f) => f.path)).toContain(`${d.app.path}/packages/kit/src/lib.velt`);
+    expect(d.ran.length).toBe(1);
+    d.app.end();
+  });
+
+  it("are asked for anew when they would be built from something else by then", async () => {
+    const d = new Desk("other");
+    d.choose("clock");
+    await d.asked();
+    writeFileSync(`${d.app.path}/packages/kit/package.velt`, manifest("velvet-kit", "velvet-gpu"));
+    d.yes();
+    await d.app.until(() => d.app.hears("is another than when you said yes"));
+    expect(d.ran.length).toBe(0);
+    d.yes();
+    expect((await d.nth(1)).step.program).toBe("/tools/velt");
+    d.app.end();
+  });
+
+  it("have what is wrong in their file marked in it, comments allowed", async () => {
+    const d = new Desk("marks", '{ "name": "clock", "biuld": "release" /* It */ }');
+    await d.change(".velvet/play.json");
+    await d.app.until(() => d.app.bench.goings.status.problems().warnings === 1);
+    const problems = d.app.bench.goings.status.problems();
+    expect(problems.errors).toBe(0);
+    expect(problems.files[0].problems[0].message).toContain('"biuld"');
+    expect(problems.files[0].problems[0].place?.line).toBe(1);
+    d.app.end();
+  });
+});

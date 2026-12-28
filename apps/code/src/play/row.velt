@@ -1,0 +1,107 @@
+// code-app (internal): `Row`, the programs of one start, one after the other: each has to end well before the next one begins, and the last is
+// what runs.
+
+import { RunnerHears } from "velvet-workbench";
+import { Started, Wrote } from "../live/started";
+import { Step } from "./judged";
+
+/** Something that was started. */
+export type Going = {
+  /** Its exit code, when it is over. */
+  readonly done: Promise<i64>;
+  readonly end: () => void;
+};
+
+/** It throws when that can't be started. */
+export type Start = (step: Step, wrote: Wrote) => Going;
+
+/** Starts it for real, by its whole path and through no shell of ours. */
+export function startOf({ args, env, folder, program }: Step, wrote: Wrote): Going {
+  const more = new Map<string, string>();
+  for (const name of Object.keys(env)) {
+    more.set(name, env[name]);
+  }
+  const started = new Started(program, [...args], folder, more, false);
+  const done = async (): Promise<i64> => (await started.done(wrote)).code;
+  return { done: done(), end: () => started.end() };
+}
+
+export class Row {
+  readonly #start: Start;
+  readonly #hears: RunnerHears;
+  #now: Going | null = null;
+  #isEnded: bool = false;
+
+  constructor(start: Start, hears: RunnerHears) {
+    [this.#start, this.#hears] = [start, hears];
+  }
+
+  /** It was stopped: nothing is told any more. */
+  get isEnded(): bool {
+    return this.#isEnded;
+  }
+
+  /** `up`: once the last is there. */
+  async run(steps: readonly Step[], up: () => void): Promise<void> {
+    if (await this.before(steps.slice(0, -1))) {
+      await this.last(steps[steps.length - 1], up);
+    }
+  }
+
+  /** True: all of them ended well, and the next may begin. Else it is told what went wrong. */
+  async before(steps: readonly Step[]): Promise<bool> {
+    const hears = this.#hears;
+    for (const step of steps) {
+      hears.tell({ happened: "starts", why: `First ${step.name}` });
+      const code = await this.one(step, hears.wrote);
+      if (code === null) {
+        return false;
+      }
+      if (code !== 0) {
+        hears.tell({
+          happened: "ended",
+          why: `${step.name}: exit code ${code}`,
+          exit: { code, signal: "" },
+        });
+        return false;
+      }
+    }
+    return !this.#isEnded;
+  }
+
+  /** What runs: until it is over. */
+  async last(step: Step, up: () => void): Promise<void> {
+    const hears = this.#hears;
+    const code = await this.one(step, hears.wrote, () => {
+      hears.tell({ happened: "up" });
+      up();
+    });
+    if (code !== null) {
+      const why = code === 0 ? "" : `exit code ${code}`;
+      hears.tell({ happened: "ended", why, exit: { code, signal: "" } });
+    }
+  }
+
+  /** Its exit code. Null: the row was stopped, or this couldn't be started, which is told. */
+  async one(step: Step, wrote: Wrote, there: () => void = () => {}): Promise<i64 | null> {
+    const [hears, start] = [this.#hears, this.#start];
+    try {
+      const going = start(step, wrote);
+      this.#now = going;
+      there();
+      const code = await going.done;
+      return this.#isEnded ? null : code;
+    } catch (e) {
+      hears.tell({ happened: "ended", why: `${step.name} can't be started: ${e}` });
+      return null;
+    } finally {
+      this.#now = null;
+    }
+  }
+
+  /** Ends the one that runs, and none comes after it. */
+  end(): void {
+    this.#isEnded = true;
+    this.#now?.end();
+  }
+}

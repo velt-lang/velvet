@@ -1,0 +1,244 @@
+// code-app: `readTasks`, what VS Code's `.vscode/tasks.json` has that can be played here: tasks of the types "process" and "shell", and those
+// that are only a row of others. Of any other it is said why it can't. Nothing that the file wants to start by itself is started
+// (`runOn`). https://code.visualstudio.com/docs/debugtest/tasks
+
+import { basename } from "velt/path";
+import { JsonTree, parseJson, problemsOf, WITH_COMMENTS } from "velvet-code-json";
+import { PlayFile, PlayProblem, Written } from "./play-file";
+import { shellOf, Word } from "./shell-line";
+
+/** What a text says for `${…}`; null: that isn't known here. */
+function valueOf(name: string, root: string, isWindows: bool): string | null {
+  switch (name) {
+    case "workspaceFolder":
+      return root;
+    case "workspaceFolderBasename":
+      return basename(root.replaceAll("\\", "/"));
+    case "pathSeparator":
+    case "/":
+      return isWindows ? "\\" : "/";
+    default:
+      return null;
+  }
+}
+
+/** Reads one task. The first thing that is wrong with it is why it can't be played. */
+class Task {
+  readonly #tree: JsonTree;
+  readonly #root: string;
+  readonly #isWindows: bool;
+  /** The objects that say something of it, the one that counts most first. */
+  readonly #said: readonly i64[];
+  wrong: string = "";
+
+  constructor(tree: JsonTree, said: readonly i64[], root: string, isWindows: bool) {
+    [this.#tree, this.#said] = [tree, said];
+    [this.#root, this.#isWindows] = [root, isWindows];
+  }
+
+  fail(why: string): void {
+    this.wrong = this.wrong === "" ? why : this.wrong;
+  }
+
+  /** The node of what is said first; below 0: nobody says it. */
+  at(field: string): i64 {
+    return this.#said.map((s) => this.#tree.get(s, field)).find((n) => n >= 0) ?? -1;
+  }
+
+  isTrue(field: string): bool {
+    const node = this.at(field);
+    return node >= 0 && this.#tree.source(node) === "true";
+  }
+
+  /** "" where it isn't there. */
+  text(node: i64, field: string): string {
+    if (node < 0) {
+      return "";
+    }
+    if (this.#tree.kindOf(node) !== "string") {
+      this.fail(`"${field}" isn't a text`);
+      return "";
+    }
+    return this.#tree.string(node);
+  }
+
+  /** The same with what its variables stand for. */
+  filled(node: i64, field: string): string {
+    const text = this.text(node, field);
+    return text.replace(/\$\{([^}]*)\}/g, (all: string, name: string) => {
+      const value = valueOf(name, this.#root, this.#isWindows);
+      if (value === null) {
+        this.fail(`${all} in "${field}" isn't known here`);
+      }
+      return value ?? all;
+    });
+  }
+
+  /** A text, or `{ "value": …, "quoting": … }`. */
+  word(node: i64, field: string): Word {
+    const tree = this.#tree;
+    if (node < 0 || tree.kindOf(node) !== "object") {
+      return { text: this.filled(node, field), quoting: "" };
+    }
+    const quoting = this.text(tree.get(node, "quoting"), "quoting");
+    return {
+      text: this.filled(tree.get(node, "value"), field),
+      quoting: quoting === "" ? "strong" : quoting,
+    };
+  }
+
+  /** Each of a list, or the one that stands alone. */
+  each(field: string): i64[] {
+    const [node, tree] = [this.at(field), this.#tree];
+    if (node < 0) {
+      return [];
+    }
+    if (tree.kindOf(node) !== "array") {
+      return [node];
+    }
+    const all: i64[] = [];
+    for (let item = tree.first(node); item >= 0; item = tree.next(item)) {
+      all.push(item);
+    }
+    return all;
+  }
+
+  /** Of `options`: the nearest that says it. */
+  option(field: string): i64 {
+    const tree = this.#tree;
+    for (const s of this.#said) {
+      const options = tree.get(s, "options");
+      const node = options < 0 ? -1 : tree.get(options, field);
+      if (node >= 0) {
+        return node;
+      }
+    }
+    return -1;
+  }
+
+  /** Of all `options` together. */
+  get env(): Record<string, string> {
+    const tree = this.#tree;
+    const all: Record<string, string> = {};
+    for (const s of this.#said.toReversed()) {
+      const options = tree.get(s, "options");
+      const env = options < 0 ? -1 : tree.get(options, "env");
+      if (env < 0 || tree.kindOf(env) !== "object") {
+        continue;
+      }
+      for (let p = tree.first(env); p >= 0; p = tree.next(p)) {
+        const name = tree.key(p);
+        if (name === "" || name.includes("=") || name.includes("\0")) {
+          this.fail("a name in its environment is none");
+        } else {
+          all[name] = this.filled(tree.value(p), "env");
+        }
+      }
+    }
+    return all;
+  }
+
+  /** The names of what runs before it. */
+  get before(): string[] {
+    const tree = this.#tree;
+    const all = this.each("dependsOn").map((n) => {
+      if (tree.kindOf(n) === "string") {
+        return tree.string(n);
+      }
+      this.fail("it depends on a task that has no name but its type");
+      return "";
+    });
+    if (all.length > 1 && this.text(this.at("dependsOrder"), "dependsOrder") !== "sequence") {
+      this.fail(
+        'what it depends on runs at the same time, which can\'t be done here yet: only "sequence"',
+      );
+    }
+    return all;
+  }
+}
+
+/** What it says for systems that nobody here can tell apart. */
+const OTHERS = ["osx", "linux"];
+
+function taskOf(tree: JsonTree, node: i64, root: string, isWindows: bool): Written {
+  const windows = (n: i64): i64[] =>
+    isWindows && tree.get(n, "windows") >= 0 ? [tree.get(n, "windows")] : [];
+  const t = new Task(
+    tree,
+    [...windows(node), node, ...windows(tree.root), tree.root],
+    root,
+    isWindows,
+  );
+  const label = tree.get(node, "label");
+  const name = t.text(label >= 0 ? label : tree.get(node, "taskName"), "label");
+  if (name === "") {
+    t.fail('it needs a "label"');
+  }
+  if (!isWindows && OTHERS.some((o) => tree.get(node, o) >= 0 || tree.get(tree.root, o) >= 0)) {
+    t.fail('it says something else for "osx" or "linux", which isn\'t read here yet');
+  }
+  const type = t.text(t.at("type"), "type");
+  const command = t.word(t.at("command"), "command");
+  const args = t.each("args").map((n) => t.word(n, "args"));
+  const [before, env, isShell] = [t.before, t.env, type === "shell"];
+  const isRow = type === "" && command.text === "" && before.length > 0;
+  if (type !== "process" && !isShell && !isRow) {
+    t.fail(
+      type === ""
+        ? 'it needs a "type": "process" or "shell"'
+        : `its type is "${type}": only "process" and "shell" can be played here`,
+    );
+  } else if (command.text === "" && !isRow) {
+    t.fail('it needs a "command"');
+  }
+  if (isShell && t.option("shell") >= 0) {
+    t.fail("it names a shell of its own, which isn't read here yet");
+  }
+  const runs =
+    isShell
+      ? shellOf(command, args, isWindows)
+      : { program: command.text, args: args.map((a) => a.text) };
+  const folder = t.filled(t.option("cwd"), "cwd");
+  if ([runs.program, folder, ...runs.args, ...Object.values(env)].some((s) => s.includes("\0"))) {
+    t.fail("a sign with the number 0 can't be given to a program");
+  }
+  return {
+    name,
+    kind: "command",
+    folder,
+    program: runs.program,
+    args: runs.args,
+    env,
+    before,
+    builtAs: "development",
+    isShell,
+    isLong: t.isTrue("isBackground"),
+    from: "",
+    wrong: t.wrong,
+  };
+}
+
+/** `root`: the opened folder, as it really is. `isWindows`: this machine's programs have endings. */
+export function readTasks(text: string, root: string, isWindows: bool): PlayFile {
+  const tree = parseJson(text);
+  const isBroken = problemsOf(tree, null, WITH_COMMENTS).some((p) => p.severity === "error");
+  const list = isBroken || tree.root < 0 ? -1 : tree.get(tree.root, "tasks");
+  const [entries, problems]: [Written[], PlayProblem[]] = [[], []];
+  if (list < 0 || tree.kindOf(list) !== "array") {
+    return { entries, problems };
+  }
+  for (let item = tree.first(list); item >= 0; item = tree.next(item)) {
+    if (tree.kindOf(item) !== "object") {
+      continue;
+    }
+    const read = taskOf(tree, item, root, isWindows);
+    const isTwice = read.name !== "" && entries.some((e) => e.name === read.name);
+    const task = isTwice ? { ...read, wrong: `another one is called "${read.name}"` } : read;
+    entries.push(task);
+    if (task.wrong !== "") {
+      const message = `It can't be played here: ${task.wrong}`;
+      problems.push({ from: tree.from(item), to: tree.to(item), kind: "warning", message });
+    }
+  }
+  return { entries, problems };
+}

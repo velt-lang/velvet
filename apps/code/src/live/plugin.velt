@@ -1,30 +1,48 @@
-// code-app: `velvetApps`, the runner of Velvet's own apps. What runs is live: a drag, a letter or an undo is seen in its next picture, and
-// what is saved comes into it. It builds and starts nothing before the yes to that very app, which `play` asks for.
+// code-app: `velvetApps`, the runner of Velvet's own apps, in two ways. Live: a drag, a letter or an undo is seen in its next picture, and
+// what is saved comes into it. Run: as people get it, from what was saved when it was started (`AppRunner`). It builds and starts nothing
+// before the yes to that very app, which `play` asks for.
 
-import { Bench, foundOf, Plugin, PluginHost, RunnerHears } from "velvet-workbench";
+import {
+  Bench,
+  Configuration,
+  foundOf,
+  Plugin,
+  PluginHost,
+  RunnerHears,
+  Wants,
+} from "velvet-workbench";
+import { AppRunner, AppRuns, appRunsOf } from "../play/app-runner";
+import { placeSaid } from "../play/build-said";
+import { configurationOf, idOf, KIND } from "../play/found-apps";
 import { pathOf } from "../servers/address";
 import { Developing } from "./developing";
 import { Mistakes } from "./last-mistake";
 import { Lives } from "./lives";
 import { Told } from "./news";
-import { appsAt, Place, placeIn } from "./place";
+import { appsAt, Place, placeOfApp } from "./place";
 import { Programs, programsOf } from "./programs";
 import { LiveRun, OpenFile, RunningNeeds } from "./run";
 import { Running } from "./running";
 
-const KIND = "velvet";
 const ANOTHER = "It was stopped: package.velt or velt.lock.json is another than when you said yes.";
 
-/** `lives`: where the panel looks for what isn't seen at once. `programs`: for tests, in place of the user's own. */
+/** `lives`: where the panel looks for what isn't seen at once. `programs` and `runs`: for tests, in place of the user's own. */
 export function velvetAppsOf(
   lives: Lives,
   programs: (bench: Bench) => Programs = programsOf,
+  runs: (bench: Bench) => AppRuns = appRunsOf,
 ): Plugin {
   return {
     id: "code.velvet",
     name: "Velvet's apps",
-    about: "Plays an app of Velvet, which shows each value as it is changed here",
-    setup: (host) => setup(host, lives, programs(host.bench)),
+    about:
+      "Plays an app of Velvet: live, with each value as it is changed here, or as people get it",
+    setup: (host) => setup(
+      host,
+      lives,
+      programs(host.bench),
+      new AppRunner(host.bench, runs(host.bench)),
+    ),
   };
 }
 
@@ -41,15 +59,31 @@ function openIn(bench: Bench, uris: readonly string[]): OpenFile[] {
 }
 
 /** What is asked before the start. */
-function doesOf({ folder, name }: Place): string[] {
+function doesOf({ folder, name }: Place, { from }: Configuration): string[] {
   return [
     `It builds ${name} from there with your Velt, and starts it: code of that folder runs on this computer.`,
     "Until you stop it, it does so again each time you save something that can't be shown at once.",
     `It writes into ${folder}/target.`,
+    ...(from === "" ? [] : ["What .velvet/play.json says of it holds for Run, not for this."]),
   ];
 }
 
-function setup(host: PluginHost, lives: Lives, programs: Programs): void {
+/** What is live, and what else can be run: the same app once, in both ways. */
+function foundAt(path: string, runner: AppRunner): Configuration[] {
+  const live = appsAt(path);
+  const all = runner.find(path).map((f) => {
+    const isBoth = live.some((p) => p.own === f.folder && idOf(p.own, p.name) === f.id);
+    return configurationOf(f, isBoth ? ["live", "run"] : ["run"]);
+  });
+  const others = live
+    .filter((p) => !all.some((c) => c.id === idOf(p.own, p.name)))
+    .map((p) => foundOf(idOf(p.own, p.name), p.name, KIND, p.own, ["live"]));
+  // (The best first: that is what Play plays when nothing else is chosen.)
+  const isLive = (c: Configuration): bool => c.ways.includes("live");
+  return [...others, ...all.filter(isLive), ...all.filter((c) => !isLive(c))];
+}
+
+function setup(host: PluginHost, lives: Lives, programs: Programs, runner: AppRunner): void {
   const { bench } = host;
   const problems = host.problems();
   lives.marks = (uri, version, all) => problems.put(uri, version, all);
@@ -88,6 +122,7 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
       saved: (document, version) => {
         const { uri } = document;
         open.set(uri, document.version === version);
+        runner.saved(pathOf(uri));
         if (document.version === version) {
           running.saved(pathOf(uri), document.text);
         }
@@ -99,30 +134,39 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
     }),
   );
   host.onEnd(() => running.stop());
+  host.onEnd(() => runner.end());
+  const liveWants = async (what: Configuration): Promise<Wants> => {
+    const place = placeOfApp(what.folder);
+    const print = place === null ? "" : await programs.manifests(place, place.root);
+    return {
+      folder: place?.root ?? what.folder,
+      does: place === null ? [] : doesOf(place, what),
+      yes: "Trust, Build and Start",
+      print,
+      wrong: print === "" ? `What ${what.name} is built from can't be read` : "",
+    };
+  };
   host.runner({
     kind: KIND,
-    can: { restart: true, pause: false, retries: true },
-    find: (path) => appsAt(path).map(
-      (p) => foundOf(`${KIND}:${p.root}:${p.name}`, p.name, KIND, p.root, ["live"]),
-    ),
+    // (What was saved mends what is live; the other is started anew.)
+    can: (way) => ({ restart: true, pause: false, retries: way === "live" }),
+    find: (path) => foundAt(path, runner),
     placeOf: ({ folder }, text) => {
-      const place = text.includes(".velt:") ? placeIn(folder) : null;
+      if (!text.includes(".velt:")) {
+        return null;
+      }
+      const place = placeOfApp(folder);
       const found = place === null ? null : mistakes.in(text, place).at(0) ?? null;
-      return found === null ? null : { path: found.path, line: found.line, column: found.column };
+      return found === null
+        ? placeSaid(text, folder, (path) => runner.named(path))
+        : { path: found.path, line: found.line, column: found.column };
     },
-    wants: async ({ folder, name }, _way) => {
-      const place = placeIn(folder);
-      const print = place === null ? "" : await programs.manifests(place, place.root);
-      return {
-        folder,
-        does: place === null ? [] : doesOf(place),
-        yes: "Trust, Build and Start",
-        print,
-        wrong: print === "" ? `What ${name} is built from can't be read` : "",
-      };
-    },
-    begin: ({ folder }, _way, print, to) => {
-      const place = placeIn(folder);
+    wants: (what, way) => way === "live" ? liveWants(what) : runner.wants(what),
+    begin: (what, way, print, to) => {
+      if (way === "run") {
+        return runner.begin(what, print, to);
+      }
+      const place = placeOfApp(what.folder);
       hears = to;
       if (place !== null) {
         running.begin(place, print);
