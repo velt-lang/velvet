@@ -1,0 +1,278 @@
+// level-view (tests): files of looks that are cut off, of a later version, or made to do harm: told, and grey boxes; never more.
+
+import { utf8Encode } from "velt/encoding";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { exec } from "velt/process/child";
+import { pid } from "velt/process";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { BytesError, sumOf } from "velvet-levels/bytes";
+import { LOOK_LIMITS, readForms, writeForms } from "../src/look-file";
+import { inFolder } from "../src/folder";
+import { readLooks } from "../src/looks";
+import { clash } from "../src/names";
+import { Form } from "../src/part";
+
+const FORM: Form = {
+  parts: [
+    {
+      drawing: {
+        seenThrough: true,
+        additive: false,
+        unlit: true,
+        doubleSided: false,
+        roughness: 200,
+        metalness: 3,
+      },
+      low: [-1.0, 0.0, 2.5],
+      wide: [2.0, 1.0, 0.0],
+      places: [0, 0, 0, 65535, 0, 0, 0, 65535, 0],
+      normals: [0, 0, 127, 0, 0, 127, 0, -127, 0],
+      colors: [255, 0, 0, 255, 0, 255, 0, 128, 1, 2, 3, 4],
+      indices: [2, 0, 1],
+    },
+  ],
+  lights: [
+    {
+      spot: true,
+      at: [1.0, 2.0, 3.0],
+      turn: [0.0, 0.0, 0.0, 1.0],
+      color: [9, 8, 7],
+      intensity: 4.0,
+      range: 5.0,
+      angle: 0.5,
+      softness: 0.25,
+    },
+  ],
+};
+
+/** With a sum that fits: as somebody has it who means harm. */
+function summed(bytes: readonly u8[]): u8[] {
+  const [out, sum] = [bytes.slice(), sumOf(bytes, 17) as i64];
+  for (let i: i64 = 0; i < 8; i++) {
+    out[9 + i] = ((sum >> (i * 8)) & 255) as u8;
+  }
+  return out;
+}
+
+function why(bytes: readonly u8[]): string {
+  try {
+    const _ = readForms(bytes);
+    return "";
+  } catch (e) {
+    return e instanceof BytesError ? `BytesError: ${e.message}` : "another error";
+  }
+}
+
+const KINDS = `{ "format": "velvet-kinds 1", "kinds": [
+{ "kind": "door", "defaults": {"wide":1}, "limits": {"wide":[0,2]}, "looks": [ { "form": 0, "values": {} } ] },
+{ "kind": "door", "defaults": {} }, { "kind": "x" }, 7,
+{ "kind": "low", "defaults": {"a":5}, "limits": {"a":[0,2],"b":[0,1]}, "links": ["q"], "looks": [ { "form": 99, "values": {} }, { "form": -1, "values": {} } ] }
+] }`;
+
+/** What is told of these two files, and how a door looks then. */
+async function told(kinds: string, look: readonly u8[]): Promise<[string, i64]> {
+  const looks = await readLooks(
+    "f",
+    async (name, _most) => name.endsWith("kinds.json") ? utf8Encode(kinds) : look.slice(),
+  );
+  const door = looks.kinds.find((k) => k.name === "door") ?? null;
+  const { pieces } = looks.of(door, "a", JSON.parseValue(`{ "wide": 1 }`));
+  return [looks.wrong.join("; "), pieces[0].geometry.triangles];
+}
+
+describe("a file of looks", () => {
+  it("says what was written into it", () => {
+    expect(JSON.stringify(readForms(writeForms([FORM, { parts: [], lights: [] }])))).toBe(
+      JSON.stringify([FORM, { parts: [], lights: [] }]),
+    );
+  });
+
+  it("that is cut off, or in which any byte is another, is told and does nothing", () => {
+    const whole = writeForms([FORM]);
+    for (let n: i64 = 0; n < whole.length; n++) {
+      expect(why(whole.slice(0, n))).toContain("BytesError");
+      expect(why(summed(whole.slice(0, n < 17 ? 17 : n)))).toContain("BytesError");
+    }
+    let refused: i64 = 0;
+    for (let n: i64 = 17; n < whole.length; n++) {
+      for (const to of [0, 1, 127, 128, 255] as u8[]) {
+        const other = whole.slice();
+        other[n] = to;
+        const said = why(summed(other));
+        // (Many are only another colour or place.)
+        expect(said === "" || said.startsWith("BytesError")).toBe(true);
+        refused += said === "" ? 0 : 1;
+      }
+    }
+    expect(refused).toBeGreaterThan(50);
+  });
+
+  it(
+    "has blocks that a later program writes and this one passes over, and a version that it refuses",
+    () => {
+      const whole = writeForms([FORM]);
+      // After the head: one form, one part, six blocks. A seventh of a sort nobody knows, three bytes long, comes first.
+      const more = whole
+        .slice(0, 19)
+        .concat([7, 99, 3, 1, 2, 3] as u8[])
+        .concat(whole.slice(20));
+      expect(whole[19]).toBe(6);
+      expect(JSON.stringify(readForms(summed(more)))).toBe(JSON.stringify([FORM]));
+      const later = whole.slice();
+      later[8] = 2;
+      expect(why(later)).toContain("version 2");
+    },
+  );
+
+  it("may have so many triangles and no more", () => {
+    const bytes = writeForms([FORM, FORM]);
+    expect(() => readForms(bytes, { ...LOOK_LIMITS, triangles: 0 })).toThrow("may be");
+    const far: Form = { ...FORM, parts: [{ ...FORM.parts[0], indices: [2, 0, 7] }] };
+    expect(() => readForms(writeForms([far]))).toThrow("corner 7 of 3");
+    const twice: Form = { ...FORM, parts: [{ ...FORM.parts[0], indices: [2, 0, 1, 0, 1, 2] }] };
+    expect(() => readForms(writeForms([twice]), { ...LOOK_LIMITS, triangles: 1 })).toThrow(
+      "more than 1",
+    );
+    expect(() => readForms(bytes, { ...LOOK_LIMITS, forms: 1 })).toThrow("may be");
+    expect(() => readForms(bytes, { ...LOOK_LIMITS, bytes: 10 })).toThrow("10 may be");
+  });
+});
+
+const FOLDER = `${tmpdir()}/velvet-bad-looks-${pid()}`;
+
+/** Another folder's file, a pipe, and one that is larger than was asked for. */
+describe("a file of the folder", () => {
+  beforeAll(() => {
+    mkdirSync(`${FOLDER}/levels/looks`, { recursive: true });
+    mkdirSync(`${FOLDER}/levels-too`, { recursive: true });
+    writeFileSync(`${FOLDER}/secret.txt`, "secret");
+    writeFileSync(`${FOLDER}/levels-too/near.txt`, "near");
+    writeFileSync(`${FOLDER}/levels/kinds.json`, "0123456789");
+  });
+
+  afterAll(() => {
+    rmSync(FOLDER, { recursive: true });
+  });
+
+  const why = async (name: string, most: i64 = 100): Promise<string> => {
+    try {
+      return `${(await inFolder(`${FOLDER}/levels`)(name, most)).length} bytes`;
+    } catch (e) {
+      return e instanceof Error ? e.message : "?";
+    }
+  };
+
+  it("is read, and never more of it than was asked for", async () => {
+    expect(await why("kinds.json", 10)).toBe("10 bytes");
+    expect(await why("kinds.json", 9)).toContain("more than the 9 bytes");
+    expect(await why("looks")).toContain("no plain file");
+  });
+
+  it("isn't read when it is elsewhere, by a link or by its name", async () => {
+    expect(await why("../secret.txt")).toContain("out of its folder");
+    // (A folder whose name begins as this one's is another.)
+    expect(await why("../levels-too/near.txt")).toContain("out of its folder");
+    if (platform() !== "win32") {
+      symlinkSync(`${FOLDER}/secret.txt`, `${FOLDER}/levels/looks/out.look`);
+      symlinkSync(`${FOLDER}/levels/kinds.json`, `${FOLDER}/levels/looks/in.look`);
+      expect(await why("looks/out.look")).toContain("out of its folder");
+      expect(await why("looks/in.look")).toBe("10 bytes");
+    }
+  });
+
+  it("isn't opened when it is a pipe or a device: nobody waits for what never comes", async () => {
+    if (
+      platform() !== "win32" &&
+      (await exec("mkfifo", [`${FOLDER}/levels/looks/pipe.look`])).code === 0
+    ) {
+      // (Who opens it waits for ever: this test gives up.)
+      const late = new Promise<string>((resolve) => {
+        setTimeout(() => resolve("it waits"), 5000);
+      });
+      expect(await Promise.race([why("looks/pipe.look"), late])).toContain("no plain file");
+    }
+  });
+});
+
+describe("the files beside a level", () => {
+  it("are read as far as they can be, and what is wrong is told", async () => {
+    const good = writeForms([FORM]);
+    const [wrong, triangles] = await told(KINDS, good);
+    expect(triangles).toBe(1);
+    expect(wrong.split("; ").length).toBe(3);
+    expect(wrong).toContain("the kind 2 has no name and defaults of its own");
+  });
+
+  it("give a grey box where they are broken, missing or of a later version", async () => {
+    const good = writeForms([FORM]);
+    expect((await told(KINDS, good.slice(0, 30)))[1]).toBe(12);
+    expect((await told(KINDS, []))[0]).toContain("looks/door.look can't be read");
+    for (const [text, says] of [
+      ["{", "can't be read"],
+      ["[]", "this program knows"],
+      [KINDS.replace("kinds 1", "kinds 2"), "velvet-kinds 2"],
+      [`{ "format": "velvet-kinds 1" }`, ""],
+    ] as [string, string][]) {
+      const [wrong, triangles] = await told(text, good);
+      expect(wrong).toContain(says);
+      expect(triangles).toBe(12);
+    }
+    const none = await readLooks("/nowhere/at/all");
+    expect(none.wrong[0]).toContain("kinds.json can't be read");
+  });
+
+  it(
+    "have a limit together, in bytes and in triangles or corners, and what comes after it isn't asked for",
+    async () => {
+      const look = writeForms([FORM]);
+      const text = `{ "format": "velvet-kinds 1", "kinds": [${
+      ["a", "b", "c", "d"].map((k) => `{ "kind": "${k}", "defaults": {}, "looks": [ { "form": 0, "values": {} } ] }`).join()
+    }] }`;
+      const asked: string[] = [];
+      const read = async (name: string, most: i64): Promise<u8[]> => {
+        asked.push(name);
+        const all = name === "kinds.json" ? utf8Encode(text) : look.slice();
+        if (all.length > most) {
+          throw new Error(`more than ${most}`);
+        }
+        return all;
+      };
+      const [head, each] = [text.length as i64, look.length as i64];
+      const few = await readLooks("f", read, { bytes: head + each * 2, triangles: 1000 });
+      expect(asked.join()).toBe("kinds.json,looks/a.look,looks/b.look");
+      expect(few.wrong.join()).toContain(`from "c" on they are left out`);
+      asked.length = 0;
+      const half = await readLooks("f", read, { bytes: head + each * 3 / 2, triangles: 1000 });
+      expect(half.wrong.join()).toContain(`looks/b.look can't be read: more than ${each / 2}`);
+      asked.length = 0;
+      // A part with three corners and one triangle counts as three.
+      const _ = await readLooks("f", read, { bytes: 1_000_000, triangles: 6 });
+      expect(asked.join()).toBe("kinds.json,looks/a.look,looks/b.look");
+    },
+  );
+
+  it("are one for each kind, on any system", () => {
+    expect(clash(["door", "plants/oak", "plants/birch", "console"])).toBe("");
+    expect(clash(["a/b", "x", "a_b"])).toContain(`the kinds "a/b" and "a_b"`);
+    expect(clash(["Door", "door"])).toContain("looks/door.look");
+    for (const name of ["con", "NUL", "com1", "lpt9", "aux", "prn"]) {
+      expect(clash([name])).toContain("the name of a device");
+    }
+  });
+
+  it("don't take a kind with limits that would have it refused", async () => {
+    const looks = await readLooks(
+      "f",
+      async (name, _most) => name.endsWith("kinds.json") ? utf8Encode(KINDS) : writeForms([FORM]),
+    );
+    const low = looks.kinds.find((k) => k.name === "low")!;
+    expect([JSON.stringify(low.limits), low.links.length as f64, low.looks.length as f64]).toEqual([
+      "{}",
+      0.0,
+      1.0,
+    ]);
+    // (Its file has no 99th form.)
+    expect(looks.of(low, "a", JSON.parseValue(`{ "a": 5 }`)).pieces[0].geometry.triangles).toBe(12);
+  });
+});

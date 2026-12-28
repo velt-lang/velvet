@@ -1,0 +1,219 @@
+// level-view: `Looks`, what a game's kinds are and look like, read from the files that a tool of it wrote. No code of the game runs for it.
+
+import { utf8Decode } from "velt/encoding";
+import { Color, Geometry, Light, linear, Material, Quat, Vec3, vec3 } from "velvet-scene3d";
+import { apart, different } from "./different";
+import { KindFacts, LookFacts, MOST_BYTES, parseKinds } from "./kinds-file";
+import { LOOK_LIMITS, readForms } from "./look-file";
+import { Drawing, Form, FormLight, Part, STEPS } from "./part";
+import { inFolder, ReadLook } from "./folder";
+import { fileOf } from "./names";
+
+/** What objects are made of for a thing. */
+export type Piece = { readonly geometry: Geometry; readonly material: Material };
+
+/** A light that a thing has, and where on it. */
+export type Lamp = { readonly light: Light; readonly at: Vec3; readonly turn: Quat };
+
+export type Look = {
+  /** None: nothing is seen of it, as of a sound. */
+  readonly pieces: readonly Piece[];
+  readonly lights: readonly Lamp[];
+  readonly box: (readonly f64[]) | null;
+  /** It was made with just these values. Else it is the nearest that there is. */
+  readonly real: bool;
+};
+
+/** What all looks of a folder may take together. */
+export type FolderLimits = {
+  /** Of all files. */
+  readonly bytes: i64;
+  /** Triangles, or corners where there are more of these. */
+  readonly triangles: i64;
+};
+
+const LIMITS: FolderLimits = { bytes: 256 * 1024 * 1024, triangles: 4_000_000 };
+
+/**
+ * Reads `kinds.json` and `looks/` in `folder`. It never throws: what is missing, broken, of a later version or too large is told in `wrong`,
+ * and what has no look is a grey box. (`limits`: for tests.)
+ */
+export async function readLooks(
+  folder: string,
+  read: ReadLook = inFolder(folder),
+  limits: FolderLimits = LIMITS,
+): Promise<Looks> {
+  const wrong: string[] = [];
+  let kinds: KindFacts[] = [];
+  let { bytes, triangles } = limits;
+  try {
+    const text = await read("kinds.json", least(MOST_BYTES, bytes));
+    bytes -= text.length as i64;
+    kinds = parseKinds(utf8Decode(text), wrong);
+  } catch (e) {
+    wrong.push(`kinds.json can't be read: ${e instanceof Error ? e.message : ""}`);
+  }
+  const forms = new Map<string, readonly Form[]>();
+  for (const { name, looks } of kinds) {
+    if (looks.length === 0) {
+      continue;
+    }
+    if (bytes <= 0 || triangles <= 0) {
+      wrong.push(`all looks together are too large: from "${name}" on they are left out`);
+      break;
+    }
+    const file = fileOf(name);
+    try {
+      const all = await read(file, least(LOOK_LIMITS.bytes, bytes));
+      bytes -= all.length as i64;
+      const its = readForms(all);
+      triangles -= sizeOf(its);
+      if (triangles < 0) {
+        throw new RangeError("all looks together have too many triangles");
+      }
+      forms.set(name, its);
+    } catch (e) {
+      wrong.push(`${file} can't be read: ${e instanceof Error ? e.message : ""}`);
+    }
+  }
+  return new Looks(kinds, forms, wrong);
+}
+
+function least(a: i64, b: i64): i64 {
+  return a < b ? a : b;
+}
+
+/** Triangles, or corners where a part has more of these than it needs. */
+function sizeOf(forms: readonly Form[]): i64 {
+  let n: i64 = 0;
+  for (const form of forms) {
+    for (const { indices, places } of form.parts) {
+      n += Math.max(indices.length, places.length) as i64 / 3;
+    }
+  }
+  return n;
+}
+
+/** (This package's own.) Makes geometries of forms when somebody asks for them, each once. */
+export class Looks {
+  readonly kinds: readonly KindFacts[];
+  readonly wrong: readonly string[];
+  readonly #forms: ReadonlyMap<string, readonly Form[]>;
+  readonly #made: Map<string, readonly Piece[]> = new Map();
+  readonly #materials: Map<string, Material> = new Map();
+  readonly #box: Look;
+
+  constructor(
+    kinds: readonly KindFacts[],
+    forms: ReadonlyMap<string, readonly Form[]>,
+    wrong: readonly string[],
+  ) {
+    [this.kinds, this.#forms, this.wrong] = [kinds, forms, wrong];
+    const grey: Color = { r: 0.55, g: 0.55, b: 0.55, a: 1.0 };
+    const geometry = standing(Geometry.box(1.0, 1.0, 1.0));
+    this.#box = {
+      pieces: [{ geometry, material: new Material({ color: grey, roughness: 0.9 }) }],
+      lights: [],
+      box: [-0.5, 0.0, -0.5, 0.5, 1.0, 0.5],
+      real: false,
+    };
+  }
+
+  /** How the thing `id` of `kind` looks with `values`, every value of the kind as JSON: the same look for the same values. */
+  of(kind: KindFacts | null, id: string, values: JsonValue): Look {
+    const forms = this.#forms.get(kind?.name ?? "");
+    if (kind == null || forms == null) {
+      return this.#box;
+    }
+    const own = different(values, kind.defaults, kind.links);
+    // Where the place counts, what was made for just this thing comes before that of its kind, and this before another thing's.
+    const placed = kind.looks.some((l) => l.only !== "");
+    let [best, far]: [LookFacts | null, i64] = [null, 1_000_000];
+    for (const look of kind.looks) {
+      const by =
+        apart(own, look.values) * 3 +
+        (look.only === (placed ? id : "") ? 0 : look.only === "" ? 1 : 2);
+      if (by < far && look.form < (forms.length as i64)) {
+        [best, far] = [look, by];
+      }
+    }
+    if (best == null) {
+      return this.#box;
+    }
+    return {
+      pieces: this.#pieces(kind.name, best.form, forms),
+      lights: forms[best.form].lights.map((l) => lampOf(l)),
+      box: best.box,
+      real: far === 0,
+    };
+  }
+
+  #pieces(kind: string, form: i64, forms: readonly Form[]): readonly Piece[] {
+    const key = `${form} ${kind}`;
+    const have = this.#made.get(key);
+    if (have != null) {
+      return have;
+    }
+    const made = forms[form].parts
+      .filter((p) => p.indices.length > 0)
+      .map((p): Piece => ({ geometry: geometryOf(p), material: this.#material(p.drawing) }));
+    this.#made.set(key, made);
+    return made;
+  }
+
+  #material(drawing: Drawing): Material {
+    const key = JSON.stringify(drawing);
+    const have = this.#materials.get(key);
+    if (have != null) {
+      return have;
+    }
+    const { seenThrough, additive, unlit, doubleSided, roughness, metalness } = drawing;
+    const made = new Material({
+      transparent: seenThrough,
+      additive,
+      unlit,
+      doubleSided,
+      roughness: (roughness as f64) / 255.0,
+      metalness: (metalness as f64) / 255.0,
+    });
+    this.#materials.set(key, made);
+    return made;
+  }
+}
+
+function lampOf(l: FormLight): Lamp {
+  const [r, g, b] = [l.color[0] as f64, l.color[1] as f64, l.color[2] as f64];
+  const { intensity, range, angle, softness } = l;
+  const color: Color = { r: r / 255.0, g: g / 255.0, b: b / 255.0, a: 1.0 };
+  const light =
+    l.spot
+      ? Light.spot({ color, intensity, range, angle, softness })
+      : Light.point({ color, intensity, range });
+  const turn: Quat = { x: l.turn[0], y: l.turn[1], z: l.turn[2], w: l.turn[3] };
+  return { light, at: vec3(l.at[0], l.at[1], l.at[2]), turn };
+}
+
+/** With its foot at 0, as things stand. */
+function standing(shape: Geometry): Geometry {
+  const positions = shape.positions.map((v, i) => i % 3 === 1 ? v + (0.5 as f32) : v);
+  return new Geometry({ positions, indices: shape.indices.slice() });
+}
+
+function geometryOf(part: Part): Geometry {
+  const { low, wide, places } = part;
+  const positions: f32[] = [];
+  for (let i: i64 = 0; i < places.length; i++) {
+    positions.push((low[i % 3] + wide[i % 3] * (places[i] as f64) / STEPS) as f32);
+  }
+  // (Linear light, but for the alpha.)
+  const light: f32[] = [];
+  for (let c: i64 = 0; c < 256; c++) {
+    light.push(linear((c as f64) / 255.0) as f32);
+  }
+  return new Geometry({
+    positions,
+    normals: part.normals.map((n) => ((n as f64) / 127.0) as f32),
+    colors: part.colors.map((c, i) => i % 4 === 3 ? ((c as f64) / 255.0) as f32 : light[c as i64]),
+    indices: part.indices.slice(),
+  });
+}

@@ -1,0 +1,275 @@
+// level-view (internal): `formOf`, what stands in a world as triangles with colours: images and shaders of the game's own are left out.
+
+import { Mat4, Quat, Vec3, vec3 } from "velvet-math";
+import { Color, Geometry, Light, linear, Material, Object3D, World } from "velvet-scene3d";
+import { Drawing, Form, FormLight, Part, STEPS } from "./part";
+
+/** Where a thing stands: its form is what one sees of it without that. */
+export type Standing = { readonly at: Vec3; readonly rotation: Quat; readonly scale: f64 };
+
+export const UNMOVED: Standing = { at: vec3(0.0, 0.0, 0.0), rotation: Quat.none, scale: 1.0 };
+
+/** How many objects a world has room for: those that come later have higher numbers, as long as none is taken away. */
+export function objectsIn(world: World): Object3D[] {
+  const out: Object3D[] = [];
+  for (let s: i32 = 0; (out.length as i64) < world.count; s++) {
+    const object = world.objectAt(s);
+    if (world.has(object)) {
+      out.push(object);
+    }
+  }
+  return out;
+}
+
+/** `Light.kind`: those that shine from nowhere, and in one direction. */
+const [SUN, SPOT]: [i32, i32] = [Light.sun().kind, Light.spot().kind];
+
+/** Corners of one drawing, not yet as whole numbers. */
+class Soup {
+  readonly drawing: Drawing;
+  readonly places: f64[] = [];
+  readonly normals: f64[] = [];
+  readonly colors: f64[] = [];
+  readonly indices: i64[] = [];
+
+  constructor(drawing: Drawing) {
+    this.drawing = drawing;
+  }
+}
+
+/** `objects` of `world`, which belong to a thing that stands at `standing`. */
+export function formOf(world: World, objects: readonly Object3D[], standing: Standing): Form {
+  const { at, rotation, scale } = standing;
+  const back = Mat4.compose(at, rotation, vec3(scale, scale, scale)).inverse();
+  if (back == null) {
+    throw new RangeError("a thing without a size has no form");
+  }
+  const [soups, lights] = [new Map<string, Soup>(), [] as FormLight[]];
+  for (const object of objects) {
+    if (!world.visible(object)) {
+      continue;
+    }
+    const light = world.light(object);
+    if (light != null && light.range > 0.0 && light.kind !== SUN) {
+      lights.push(
+        lightOf(light, back, world.worldPosition(object), rotation, world.worldRotation(object)),
+      );
+    }
+    const [geometry, material] = [world.geometry(object), world.material(object)];
+    if (geometry == null || material == null) {
+      continue;
+    }
+    const { drawing, tint, glow } = drawingOf(material);
+    const key = JSON.stringify(drawing);
+    let soup = soups.get(key);
+    if (soup == null) {
+      soup = new Soup(drawing);
+      soups.set(key, soup);
+    }
+    add(soup, geometry, world.matrix(object), back, tint, glow);
+  }
+  // (By how they are drawn, not by who came first.)
+  const parts = [...soups.keys()].toSorted().map((k) => partOf(soups.get(k)!));
+  return { parts, lights };
+}
+
+function lightOf(light: Light, back: Mat4, at: Vec3, rotation: Quat, turn: Quat): FormLight {
+  const [p, q] = [back.transformPoint(at), rotation.inverse() * turn];
+  const { color, intensity, range, angle, softness } = light;
+  const small = (x: f64): f64 => (x as f32) as f64;
+  return {
+    spot: light.kind === SPOT,
+    at: [small(p.x), small(p.y), small(p.z)],
+    turn: [small(q.x), small(q.y), small(q.z), small(q.w)],
+    color: [color.r, color.g, color.b].map(
+      (c) => Math.round(Math.max(0.0, Math.min(c, 1.0)) * 255.0) as i64,
+    ),
+    intensity: small(intensity),
+    range: small(range),
+    angle: small(angle),
+    softness: small(softness),
+  };
+}
+
+/**
+ * Whether two forms look alike: the same triangles, no corner more than a millimetre or a ten-thousandth of the whole apart, no colour more
+ * than two steps of 255. (Not to the letter: which corners are the same but once hangs on the last digit.)
+ */
+export function alike(a: Form, b: Form): bool {
+  return a.parts.length === b.parts.length &&
+    a.lights.length === b.lights.length &&
+    a.lights.every((l, i) => {
+      const m = b.lights[i];
+      return l.spot === m.spot &&
+        near(l.at.concat(l.turn), m.at.concat(m.turn), 1.0e-3) &&
+        near(
+          [l.intensity, l.range, l.angle, l.softness],
+          [m.intensity, m.range, m.angle, m.softness],
+          1.0e-3,
+        );
+    }) &&
+    a.parts.every((p, i) => alikeParts(p, b.parts[i]));
+}
+
+function near(a: readonly f64[], b: readonly f64[], by: f64): bool {
+  return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= by);
+}
+
+function alikeParts(a: Part, b: Part): bool {
+  if (
+    a.indices.length !== b.indices.length || JSON.stringify(a.drawing) !== JSON.stringify(b.drawing)
+  ) {
+    return false;
+  }
+  const by = Math.max(1.0e-3, Math.max(...a.wide) * 1.0e-4);
+  for (let i: i64 = 0; i < a.indices.length; i++) {
+    const [p, q] = [a.indices[i] as i64, b.indices[i] as i64];
+    for (let k: i64 = 0; k < 3; k++) {
+      const x = a.low[k] + a.wide[k] * (a.places[p * 3 + k] as f64) / STEPS;
+      const y = b.low[k] + b.wide[k] * (b.places[q * 3 + k] as f64) / STEPS;
+      if (Math.abs(x - y) > by) {
+        return false;
+      }
+    }
+    for (let k: i64 = 0; k < 4; k++) {
+      if (Math.abs((a.colors[p * 4 + k] as f64) - (b.colors[q * 4 + k] as f64)) > 2.0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+type Seen = { readonly drawing: Drawing; readonly tint: Color; readonly glow: Vec3 };
+
+function drawingOf(material: Material): Seen {
+  const o = material.options;
+  const { color, emissive, roughness, metalness } = material;
+  const much = material.emissiveIntensity;
+  const glow = vec3(linear(emissive.r), linear(emissive.g), linear(emissive.b)) * much;
+  const lit = linear(color.r) + linear(color.g) + linear(color.b);
+  // What shines more than it is lit is as bright in the dark.
+  const shines = glow.x + glow.y + glow.z > lit;
+  const byte = (x: f64): i64 => Math.round(Math.max(0.0, Math.min(x, 1.0)) * 255.0) as i64;
+  return {
+    drawing: {
+      seenThrough: o.transparent ?? (color.a < 1.0),
+      additive: o.additive ?? false,
+      unlit: (o.unlit ?? false) || shines,
+      doubleSided: o.doubleSided ?? false,
+      roughness: byte(roughness),
+      metalness: byte(metalness),
+    },
+    tint: color,
+    glow,
+  };
+}
+
+function add(
+  soup: Soup,
+  geometry: Geometry,
+  matrix: Mat4,
+  back: Mat4,
+  tint: Color,
+  glow: Vec3,
+): void {
+  const [places, packed] = [geometry.positions, geometry.packed];
+  const first = (soup.places.length as i64) / 3;
+  const across = matrix.inverse();
+  const [r, g, b] = [linear(tint.r), linear(tint.g), linear(tint.b)];
+  for (let i: i64 = 0; i < (places.length as i64) / 3; i++) {
+    const p = vec3(places[i * 3] as f64, places[i * 3 + 1] as f64, places[i * 3 + 2] as f64);
+    const at = back.transformPoint(matrix.transformPoint(p));
+    soup.places.push(at.x, at.y, at.z);
+    const n = back.transformDirection(turned(across, normalOf(packed[i * 8 + 3]))).normalized();
+    soup.normals.push(n.x, n.y, n.z);
+    const c = packed[i * 8 + 7];
+    const part = (shift: u32): f64 => ((c >> shift) & 255) as f64 / 255.0;
+    soup.colors.push(
+      shown(part(0) * r + glow.x),
+      shown(part(8) * g + glow.y),
+      shown(part(16) * b + glow.z),
+      part(24) * tint.a,
+    );
+  }
+  // One that is mirrored has its triangles' fronts behind.
+  const turns = matrix.determinant3() < 0.0;
+  const indices = geometry.indices;
+  for (let i: i64 = 0; i < indices.length; i += 3) {
+    const [a, b, c] = [indices[i] as i64, indices[i + 1] as i64, indices[i + 2] as i64];
+    soup.indices.push(first + a, first + (turns ? c : b), first + (turns ? b : c));
+  }
+}
+
+/** A normal of a surface that a matrix moves, of which `inverse` is the way back: square to it also where it is stretched unevenly. */
+function turned(inverse: Mat4 | null, n: Vec3): Vec3 {
+  if (inverse == null) {
+    return n;
+  }
+  const { x, y, z } = inverse;
+  return vec3(
+    x.x * n.x + x.y * n.y + x.z * n.z,
+    y.x * n.x + y.y * n.y + y.z * n.z,
+    z.x * n.x + z.y * n.y + z.z * n.z,
+  );
+}
+
+/** Out of the 32 bits that a corner has for it (`packCorners` of velvet-fine). */
+function normalOf(bits: u32): Vec3 {
+  const x = ((bits & 0xffff) as f64 - 32768.0) / 32767.0;
+  const y = ((bits >> 16) as f64 - 32768.0) / 32767.0;
+  const z = 1.0 - Math.abs(x) - Math.abs(y);
+  const over = Math.max(-z, 0.0);
+  return vec3(x + (x >= 0.0 ? -over : over), y + (y >= 0.0 ? -over : over), z).normalized();
+}
+
+/** Linear light as sRGB has it. */
+function shown(light: f64): f64 {
+  const x = Math.max(0.0, Math.min(light, 1.0));
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1.0 / 2.4) - 0.055;
+}
+
+/** With corners that are the same but once. */
+function partOf(soup: Soup): Part {
+  const { drawing } = soup;
+  const [low, wide]: [f64[], f64[]] = [[], []];
+  for (let k: i64 = 0; k < 3; k++) {
+    let [least, most] = [Infinity, -Infinity];
+    for (let i = k; i < soup.places.length; i += 3) {
+      least = Math.min(least, soup.places[i]);
+      most = Math.max(most, soup.places[i]);
+    }
+    // (As the file has them.)
+    const from = (least as f32) as f64;
+    low.push(from);
+    wide.push((Math.max(most - from, 0.0) as f32) as f64);
+  }
+  const [places, normals, colors, indices]: [u16[], i8[], u8[], u32[]] = [[], [], [], []];
+  const known = new Map<string, u32>();
+  const now: u32[] = [];
+  for (let i: i64 = 0; i < (soup.places.length as i64) / 3; i++) {
+    const p = ([0, 1, 2] as i64[]).map((k): i64 => {
+      const part = wide[k] > 0.0 ? (soup.places[i * 3 + k] - low[k]) / wide[k] : 0.0;
+      return Math.round(Math.max(0.0, Math.min(part, 1.0)) * STEPS) as i64;
+    });
+    const n = ([0, 1, 2] as i64[]).map((k) => Math.round(soup.normals[i * 3 + k] * 127.0) as i64);
+    const c = ([0, 1, 2, 3] as i64[]).map((k) => Math.round(soup.colors[i * 4 + k] * 255.0) as i64);
+    const key = `${p.join()} ${n.join()} ${c.join()}`;
+    let at = known.get(key);
+    if (at == null) {
+      at = (places.length / 3) as u32;
+      known.set(key, at);
+      p.forEach((v) => places.push(v as u16));
+      n.forEach((v) => normals.push(v as i8));
+      c.forEach((v) => colors.push(v as u8));
+    }
+    now.push(at);
+  }
+  for (let i: i64 = 0; i < soup.indices.length; i += 3) {
+    const [a, b, c] = [now[soup.indices[i]], now[soup.indices[i + 1]], now[soup.indices[i + 2]]];
+    if (a !== b && b !== c && c !== a) {
+      indices.push(a, b, c);
+    }
+  }
+  return { drawing, low, wide, places, normals, colors, indices };
+}
