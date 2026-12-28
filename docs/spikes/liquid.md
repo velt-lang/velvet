@@ -33,16 +33,16 @@ a drop together without anything else.
 
 ## Figures
 
-One step, one thread, a shared cloud machine: the middle of 240 steps of drops that were just thrown about (`packages/liquid/bench/steps.velt`), in ms.
+One step, one thread, a shared cloud machine whose speed wanders: the best and the middle of 240 steps of drops that were just thrown about (`packages/liquid/bench/steps.velt`), in ms.
 
 | Grains | WebAssembly (node, optimised) | native, LLVM |
 |---|---|---|
-| 5,000 | 2.5 | 1.6 |
-| 10,000 | 5.4 | 3.2 |
-| 20,000 | 11.2 | 6.5 |
+| 5,000 | 2.5, 2.7 | 1.5, 2.3 |
+| 10,000 | 5.2, 5.6 | 3.0, 3.2 |
+| 20,000 | 11.0, 11.8 | 6.2, 6.5 |
 
 Both end with the same places. By these figures about 10,000 grains leave room in a picture of 16.7 ms, and 20,000 take most of it.
-To put the grains where they are drawn takes 0.03 to 0.14 ms more; what the page does for a picture, that and all calls for the card,
+To put the grains where they are drawn takes 0.03 to 0.17 ms more; what the page does for a picture, that and all calls for the card,
 0.4 to 0.9 ms. The card's own time wasn't measured, nor was a picture natively: the page is the only program that draws a liquid.
 
 The module is 1.5 MB, 0.49 MB with gzip.
