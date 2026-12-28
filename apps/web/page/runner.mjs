@@ -20,7 +20,11 @@ function draw() {
 }
 
 draw();
-import("./velt_web.mjs").then(({ runVelt }) => runVelt(fetch("./program.wasm").then((response) => {
+import("./velt_web.mjs").then(async ({ loadVelt }) => {
+  const gpuModule = await import("./gpu.mjs").catch(() => null);
+  let rt;
+  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true });
+  rt = await loadVelt(fetch("./program.wasm").then((response) => {
   if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);
   return response;
 }), {
@@ -29,8 +33,11 @@ import("./velt_web.mjs").then(({ runVelt }) => runVelt(fetch("./program.wasm").t
     say(text);
     (stream === 2 ? console.error : console.log)(text);
   },
-  imports: {},
-})).then((exit) => {
+  imports: gpu === null ? {} : { "velvet:gpu": gpu.imports },
+});
+  rt.enter(() => rt.exports.velt_start());
+  return rt.done;
+}).then((exit) => {
   result.exit = exit;
   result.done = true;
   say(`VELT_EXIT ${exit}\n`);

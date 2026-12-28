@@ -12,6 +12,11 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
 cp -R "$source_dir" "$tmp/packages/$package"
 cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
+while IFS= read -r -d '' source; do
+  rewritten="$source.rewritten"
+  sed 's|"\./native"|"./native_web"|g; s|"\.\./src/native"|"../src/native_web"|g; s|"velt/test"|"../../../scripts/web/test"|g' "$source" > "$rewritten"
+  mv "$rewritten" "$source"
+done < <(find "$tmp/packages/$package" -name '*.velt' -print0)
 passed=0
 failed=0
 left=0
@@ -28,7 +33,7 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   sed 's|"velt/test"|"../../../scripts/web/test"|' "$source" > "$rewritten"
   mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
-  output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+  output=$(VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   status=$?
   echo "$output"
   if [ "$status" = 0 ]; then
