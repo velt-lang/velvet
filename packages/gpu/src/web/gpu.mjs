@@ -379,11 +379,12 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     gpu_error_count: () => errors,
     gpu_adapter_name: () => text(device.velvetName),
     gpu_memory: () => 0,
-    gpu_most_buffers: () => Math.min(device.limits.maxStorageBuffersPerShaderStage, 16),
-    gpu_most_textures: () => Math.min(device.limits.maxSampledTexturesPerShaderStage, 64),
+    gpu_most_buffers: () => least ? 8 : Math.min(device.limits.maxStorageBuffersPerShaderStage, 16),
+    gpu_most_textures: () => least ? 16 : Math.min(device.limits.maxSampledTexturesPerShaderStage, 64),
     gpu_most_in_array: () => 0,
 
     gpu_buffer_new(size, usage) {
+      if (lost) return 0;
       let u = GPUBufferUsage.COPY_DST;
       if (usage & 1) u |= GPUBufferUsage.STORAGE;
       if (usage & 2) u |= GPUBufferUsage.UNIFORM;
