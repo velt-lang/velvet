@@ -103,9 +103,7 @@ int32_t vgpu_open(const char *library);
 // drawn, and every read back fails. `vgpu_calls`: what was asked since the last time, a line each.
 int32_t vgpu_open_none(void);
 const char *vgpu_calls(void);
-// The device can go away: the GPU was taken out, reset, or doesn't answer (30 s). Then what makes something
-// gives NULL, what draws does nothing, `vgpu_submit` gives 1, and `vgpu_error` says why, until
-// `vgpu_reopen` gives a new device. What the old one made is only good for freeing; a surface goes on.
+// vgpu_reopen: a new device when the last one is lost, else nothing. 0: it is there (vgpu_generation went up), or it is still coming, as in a browser: then vgpu_lost stays 1, and it is asked for again at the next frame. 1: there is none, vgpu_error says why.
 int32_t vgpu_lost(void);
 int32_t vgpu_generation(void);       // counts the devices
 int32_t vgpu_reopen(void);           // when it is lost, else nothing
