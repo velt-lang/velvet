@@ -3,16 +3,27 @@
 
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
+import { join } from "velt/path";
 import { describe, expect, it } from "velt/test";
-import { switchOff, switchOn } from "velvet-code/plug/health";
+import { switchOff, switchOn } from "velvet-code";
 import { Diagnostic, Raw } from "velvet-lsp";
 import { forServer, ofServer, pathBelow } from "../src/servers/address";
 import { problemsOf } from "../src/servers/found";
-import { below, hasDrive, homeOf, isWhole, isWithin, parentOf, really } from "../src/servers/paths";
+import {
+  below,
+  hasDrive,
+  homeOf,
+  inOneWay,
+  isWhole,
+  isWithin,
+  parentOf,
+  really,
+} from "../src/servers/paths";
 import { placesOf, programOf } from "../src/servers/program";
 import { isTooWide, openedOf, projectOf, textWith, Trust } from "../src/servers/trust";
 import { Chosen, toolchainFor } from "../src/servers/world";
-import { linked } from "./folder";
+import { localPrint } from "../src/live/locals";
+import { Folder, linked } from "./folder";
 import { A, B, inQuotes, Shop, textOf } from "./shop";
 
 const QUESTION = "Do you trust the authors of ";
@@ -235,6 +246,110 @@ describe("a server that runs", () => {
     app.end();
   });
 
+  it(
+    "is stopped before it is asked anew, when a package.local.velt comes, is changed or goes",
+    async () => {
+      const shop = await Shop.trusted("local/in");
+      const { app } = shop;
+      const file = inOneWay(join(parentOf(shop.real), "package.local.velt"));
+      try {
+        let n = 1.0;
+        for (const text of ["// Other code\n", "// Again other\n", ""]) {
+          if (text === "") {
+            rmSync(file);
+          } else {
+            writeFileSync(file, text);
+          }
+          const { server } = shop;
+          await app.until(() => app.hears(QUESTION));
+          expect(app.hears("Velt: not running")).toBe(true);
+          expect(app.hears(`${inQuotes(file)} holds for it too`)).toBe(text !== "");
+          await app.until(() => server.closed || server.of("shutdown").length === 1);
+          expect(shop.servers.length).toBe(n);
+          app.click("button", "Trust This Folder");
+          n += 1.0;
+          await app.until(() => shop.servers.length === n);
+          expect(app.hears(QUESTION)).toBe(false);
+        }
+        // The last yes was to none, and that is what is kept.
+        expect(new Trust(shop.file, (_, _y, _p) => {}).holds(shop.real, "")).toBe(true);
+      } finally {
+        app.end();
+        rmSync(parentOf(app.path), { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    "isn't started by a yes to a package.local.velt that is another by then, or can't be read",
+    async () => {
+      const shop = new Shop("local-then");
+      const { app } = shop;
+      const file = inOneWay(join(shop.real, "package.local.velt"));
+      writeFileSync(file, "// Other code\n");
+      await app.open("a.velt");
+      app.type("x");
+      await app.until(() => app.hears(`${inQuotes(file)} holds for it too`));
+      writeFileSync(file, "// Again other\n");
+      app.click("button", "Trust This Folder");
+      expect(app.hears(QUESTION)).toBe(true);
+      expect(shop.kept.length + shop.projects.length).toBe(0);
+      rmSync(file);
+      mkdirSync(file);
+      app.click("button", "Trust This Folder");
+      expect(app.hears(QUESTION)).toBe(false);
+      expect(app.hears("Velt: can't start") && app.hears("can't be read")).toBe(true);
+      expect(shop.kept.length + shop.projects.length).toBe(0);
+      app.end();
+    },
+  );
+
+  it(
+    "follows a link that leads out only after the yes, and is stopped when what lies there is another",
+    async () => {
+      const shop = new Shop("local-far");
+      const { app } = shop;
+      const far = new Folder("servers-local-far-away", { "far.velt": "// Far\n" });
+      const file = inOneWay(join(shop.real, "package.local.velt"));
+      const to = inOneWay(`${really(far.path)}/far.velt`);
+      if (linked(to, file)) {
+        await app.open("a.velt");
+        app.type("x");
+        await app.until(
+          () => app.hears(`It leads to ${inQuotes(to)}, and is looked at only after your yes.`),
+        );
+        // (What lies there isn't known yet: it may be another until the yes.)
+        writeFileSync(to, "// Far, too\n");
+        app.click("button", "Trust This Folder");
+        await app.until(() => shop.servers.length === 1);
+        const { server } = shop;
+        expect(
+          new Trust(shop.file, (_, _y, _p) => {}).holds(shop.real, localPrint(shop.real)),
+        ).toBe(true);
+        writeFileSync(to, "// Another\n");
+        await app.until(() => app.hears(QUESTION));
+        await app.until(() => server.closed || server.of("shutdown").length === 1);
+        expect(shop.servers.length).toBe(1);
+        app.click("button", "Trust This Folder");
+        await app.until(() => shop.servers.length === 2);
+        const kept = shop.file;
+        app.end();
+        // A yes of an earlier day: it was to what lay there then.
+        writeFileSync(to, "// And another\n");
+        const later = new Shop("local-far", kept);
+        expect(linked(to, file)).toBe(true);
+        await later.app.open("a.velt");
+        later.app.type("x");
+        await later.app.until(() => later.app.hears(QUESTION));
+        expect(later.projects.length).toBe(0);
+        later.app.end();
+      } else {
+        app.end();
+      }
+      far.end();
+    },
+  );
+
   it("is failed when it ends too often, and why is said", async () => {
     const shop = await Shop.trusted("failed");
     const { app } = shop;
@@ -292,9 +407,11 @@ describe("a server that runs", () => {
 });
 
 describe("the trusted folders", () => {
-  const holds = (text: string, folder: string): bool => new Trust(text, (_, _y) => {}).holds(
-    folder,
-  );
+  const holds = (text: string, folder: string, print: string = ""): bool => new Trust(text, (
+    _,
+    _y,
+    _p,
+  ) => {}).holds(folder, print);
 
   it("are those that the file says, with all in them, and no other", () => {
     expect(holds(`{"trusted":["/p/shop"]}`, "/p/shop")).toBe(true);
@@ -321,24 +438,46 @@ describe("the trusted folders", () => {
 
   it("lose a yes with those around it and in it", () => {
     let file = `{"trusted":["/p","/p/a/b","/q"]}`;
-    const trust = new Trust(file, (folder, isYes) => {
-      file = textWith(file, folder, isYes);
+    const trust = new Trust(file, (folder, isYes, print) => {
+      file = textWith(file, folder, isYes, print);
     });
     trust.remove("/p/a");
-    expect(trust.holds("/p/a") || trust.holds("/p/a/b") || trust.holds("/p")).toBe(false);
-    expect(trust.holds("/q")).toBe(true);
+    expect(trust.holds("/p/a", "") || trust.holds("/p/a/b", "") || trust.holds("/p", "")).toBe(
+      false,
+    );
+    expect(trust.holds("/q", "")).toBe(true);
     expect(JSON.parse<{ trusted: string[] }>(file).trusted).toEqual(["/q"]);
   });
 
   it("don't get back one that was taken back in another window of the app", () => {
     let file = `{"trusted":["/p"]}`;
-    const keeps = (folder: string, isYes: bool): void => {
-      file = textWith(file, folder, isYes);
+    const keeps = (folder: string, isYes: bool, print: string): void => {
+      file = textWith(file, folder, isYes, print);
     };
     const [one, other] = [new Trust(file, keeps), new Trust(file, keeps)];
     one.remove("/p");
-    other.add("/q");
+    other.add("/q", "");
     expect(JSON.parse<{ trusted: string[] }>(file).trusted).toEqual(["/q"]);
+  });
+
+  it("hold for the local files of the yes, and for no others", () => {
+    const kept = `{"trusted":["/p","/q"],"locals":{"/p":"1","/p/a":"2"}}`;
+    expect(holds(kept, "/p", "1") && holds(kept, "/p/a", "2") && holds(kept, "/q")).toBe(true);
+    // One that came, another one, one that went.
+    expect(holds(kept, "/q", "1") || holds(kept, "/p", "2") || holds(kept, "/p")).toBe(false);
+    expect(holds(`{"trusted":["/p"],"locals":["1"]}`, "/p", "1")).toBe(false);
+    expect(holds(`{"locals":{"/p":"1"}}`, "/p", "1")).toBe(false);
+    // They come and go with the answers.
+    let file = kept;
+    const trust = new Trust(file, (folder, isYes, print) => {
+      file = textWith(file, folder, isYes, print);
+    });
+    trust.add("/q", "3");
+    expect(trust.holds("/q", "3") && holds(file, "/q", "3") && holds(file, "/p", "1")).toBe(true);
+    trust.add("/q", "");
+    expect(trust.holds("/q", "") && holds(file, "/q") && !holds(file, "/q", "3")).toBe(true);
+    trust.remove("/p/a");
+    expect(file).toBe(`${JSON.stringify({ trusted: ["/q"] }, null, 2)}\n`);
   });
 
   it("are kept with drives too", () => {
@@ -560,16 +699,11 @@ describe("what a server says is wrong", () => {
 
 describe("the toolchain", () => {
   it("that looks for mistakes can be another than the one that builds", () => {
-    const both = (
-      chosen: Chosen,
-      named: string,
-    ): string => `${toolchainFor("checks", chosen, named)}/${toolchainFor("builds", chosen, named)}`;
-    expect(both({}, "")).toBe("/");
-    expect(both({ toolchain: "a" }, "")).toBe("a/a");
-    // Who starts the app says it, or the user in their settings, which go first.
-    expect(both({}, "new")).toBe("new/");
-    expect(both({ toolchain: "a" }, "new")).toBe("new/a");
-    expect(both({ toolchain: "a", checker: "b" }, "new")).toBe("b/a");
-    expect(both({ toolchain: "a", checker: "" }, "new")).toBe("a/a");
+    const both = (c: Chosen): string => `${toolchainFor("checks", c)}/${toolchainFor("builds", c)}`;
+    expect(both({})).toBe("/");
+    expect(both({ toolchain: "a" })).toBe("a/a");
+    expect(both({ checker: "b" })).toBe("b/");
+    expect(both({ toolchain: "a", checker: "b" })).toBe("b/a");
+    expect(both({ toolchain: "a", checker: "" })).toBe("a/a");
   });
 });

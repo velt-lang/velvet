@@ -2,14 +2,15 @@
 // of their own, in which nothing is started and nothing kept.
 
 import { existsSync, mkdirSync, readFileSync } from "velt/fs";
-import { basename } from "velt/path";
 import { Folder, pathToUri, SessionOptions } from "velvet-lsp";
-import { replaceFile, settingsFolder, whileLocked } from "velvet-platform";
+import { replaceFile, whileLocked } from "velvet-platform";
 import { lastThread } from "velvet-threads";
-import { Bench } from "velvet-workbench";
+import { localPrintThere } from "../live/locals";
+import { ownFolder } from "../own-folder";
+import { Bench, nameOf } from "velvet-workbench";
 import { homeOf, isFile, parentOf, really } from "./paths";
 import { programOf } from "./program";
-import { textWith } from "./trust";
+import { Keeps, textWith } from "./trust";
 
 export type World = {
   /** How a server is started for this project; a text: why it can't be. */
@@ -18,7 +19,9 @@ export type World = {
   readonly home: string;
   /** The answers that were kept before, and where a new one goes. */
   readonly trusted: string;
-  readonly keeps: (folder: string, isYes: bool) => void;
+  readonly keeps: Keeps;
+  /** `localPrintThere` of `locals.velt`. (Named in a class it makes the compiler refuse closures all over the editor: `docs/velt-gaps.md`.) */
+  readonly reads: (project: string, agreed: string) => Promise<string>;
 };
 
 /** Nobody sees this program, so nothing that it starts may wait for somebody to type something. */
@@ -47,12 +50,11 @@ export type Chosen = { program?: string; args?: string[]; toolchain?: string; ch
 export type For = "checks" | "builds";
 
 /**
- * The toolchain to name; "": none, so it is the one of the environment or of the project. `named` is what `VELVET_CODE_CHECKER` says, for whoever
- * starts the app: their settings go before it. What is built is never by the checker's.
+ * The toolchain to name; "": none, so it is the one of the environment or of the project. What is built is never by the checker's.
  */
-export function toolchainFor(use: For, { checker, toolchain }: Chosen, named: string): string {
+export function toolchainFor(use: For, { checker, toolchain }: Chosen): string {
   const builds = toolchain ?? "";
-  const checks = checker ?? named;
+  const checks = checker ?? "";
   return use === "checks" && checks !== "" ? checks : builds;
 }
 
@@ -72,12 +74,15 @@ function chosenIn(file: string): Chosen | string {
 const PATIENCE = 5000.0;
 
 /** Puts an answer into the file in `folder`, with all that is in it by now. Gives why it couldn't; "": it is kept. */
-async function keep(folder: string, project: string, isYes: bool): Promise<string> {
+async function keep(folder: string, project: string, isYes: bool, print: string): Promise<string> {
   const file = `${folder}/${TRUSTED}`;
   try {
     mkdirSync(folder, { recursive: true });
     await whileLocked(`${folder}/trusted.lock`, PATIENCE, () => {
-      replaceFile(file, textWith(existsSync(file) ? readFileSync(file) : "", project, isYes));
+      replaceFile(
+        file,
+        textWith(existsSync(file) ? readFileSync(file) : "", project, isYes, print),
+      );
     });
     return "";
   } catch (e) {
@@ -97,7 +102,7 @@ function readOf(file: string): string {
 /** A project as the protocol names it; none: it has no address, as its path is no text of Unicode. */
 function named(project: string): Folder[] {
   try {
-    return [{ uri: pathToUri(project), name: basename(project) }];
+    return [{ uri: pathToUri(project), name: nameOf(project) }];
   } catch (_) {
     return [];
   }
@@ -110,12 +115,6 @@ export type Velt = {
   readonly cwd: string;
   readonly env: Map<string, string>;
 };
-
-/** Where the app keeps what is the user's; "": nowhere. */
-function ownFolder(): string {
-  const settings = settingsFolder();
-  return settings === null ? "" : `${settings}/velvet-code`;
-}
 
 function userHome(): string {
   return homeOf([process.env.HOME, process.env.USERPROFILE]);
@@ -135,7 +134,7 @@ export function veltOf(bench: Bench, project: string, use: For = "builds"): Velt
     return `${name} isn't there: not in PATH, nor where such programs are, or only in an opened folder`;
   }
   const env = quiet();
-  const toolchain = toolchainFor(use, chosen, process.env.VELVET_CODE_CHECKER ?? "");
+  const toolchain = toolchainFor(use, chosen);
   if (toolchain !== "") {
     env.set("VELT_TOOLCHAIN", toolchain);
   }
@@ -153,18 +152,19 @@ export function worldOf(bench: Bench): World {
   return {
     home,
     trusted: folder === "" ? "" : readOf(`${folder}/${TRUSTED}`),
-    keeps: (project, isYes) => {
+    keeps: (project, isYes, print) => {
       if (folder === "") {
         return;
       }
       const kept = async (): Promise<void> => {
-        const wrong = await spawn(keep(folder, project, isYes), { worker: lastThread() });
+        const wrong = await spawn(keep(folder, project, isYes, print), { worker: lastThread() });
         if (wrong !== "") {
           bench.said.value = `Your answer can't be kept: ${wrong}`;
         }
       };
       const _ = kept();
     },
+    reads: localPrintThere,
     options: (project) => {
       const velt = veltOf(bench, project, "checks");
       if (typeof velt === "string") {

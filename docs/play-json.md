@@ -42,6 +42,8 @@ save later is in it once you restart it.
 - A `PATH` in `env` may name folders of your own `PATH` and those in the opened folder. Any other isn't looked into: a program there needs its
   whole path.
 - A link counts as what it leads to. A `play.json`, `tasks.json` or `package.velt` that is a link out of its folder isn't read.
+- A yes for an app of Velvet's is also to each `package.local.velt` that holds for it, beside the app and in every folder above, opened or
+  not: it can take the app's packages from anywhere. The question names each. If one comes, changes or goes before the build, it is asked anew.
 - On Windows a `.cmd` or `.bat` can't be played yet: it runs only through a shell.
 - Stop ends the program that was started, and not yet what that started itself.
 
