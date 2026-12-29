@@ -104,13 +104,19 @@ static void set_clipboard(const char *text) {
 }
 static void ask_clipboard(vui_window *w) { vui_told_clipboard(w->on, clip); }
 
+// It waits for `vui_test_choose`.
+static int choose(vui_window *w, int32_t flags, const char *title, const char *from) {
+  (void)w, (void)flags, (void)title, (void)from;
+  return 1;
+}
+
 const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focus = focus,
                                .minimise = minimise, .title = nothing,
                                .size = size, .limits = nothing, .place = place, .full = full, .drag = nothing,
                                .cursor = nothing, .frame = frame, .lock = lock, .surface = surface,
                                .has_bar = has_bar, .maximise = maximise, .screens = screens, .around = around,
                                .parts = nothing, .top = top, .text = nothing,
-                               .set_clipboard = set_clipboard, .ask_clipboard = ask_clipboard};
+                               .set_clipboard = set_clipboard, .ask_clipboard = ask_clipboard, .choose = choose};
 
 static int ghosts;
 void vui_test_ghosts(int32_t on) {
