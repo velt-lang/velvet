@@ -17,6 +17,7 @@ What the editor shows in a running app before it is saved, and how. The code: `a
    Moving through a file builds nothing.
 3. One at a time. A newer wish takes the place of one that isn't begun.
 4. It stays so when it is left, and goes back when something is built anyway. One that is changed and not saved stays until it is.
+   Until then work on other threads that reads it is slower: what is held stands under the one lock that all of a module's state has.
 5. Whoever pulls before it is ready sees the letters change, and the app follows once it is. Until then the line under the number is paler.
 6. Only a number with a point, written out, not exported, and read by functions, classes and components alone. What another constant was
    made from, or `main` read, is seen after a save, as before.

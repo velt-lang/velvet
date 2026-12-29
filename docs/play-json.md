@@ -11,6 +11,9 @@ from three places:
 **Live** takes in what you save while the app runs. **Run** is the app as people get it, built from what was saved when you started it. What you
 save later is in it once you restart it.
 
+While an app is live you see values of its tags as you change them. So you do with a number at the top of a file, if it is written with a point
+and not exported: `const WIDE = 60.0;`, but not `const COUNT = 8;`, which is seen after a save.
+
 ## `.velvet/play.json`
 
 ```jsonc
