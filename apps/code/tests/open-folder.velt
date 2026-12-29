@@ -1,0 +1,200 @@
+// code-app (tests): another folder in place of the open one: chosen in the system's dialog or typed, in the same window.
+
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { Chosen, combination, Stage } from "velvet";
+import { Bench, Plugin } from "velvet-workbench";
+import { letters } from "../src/app";
+import { lastIn } from "../src/last";
+import { Benches } from "../src/opening/benches";
+import { folderTyped } from "../src/opening/open-folder";
+import { Shown } from "../src/opening/shown";
+import { PLAIN } from "../src/plugins";
+
+/** What a plugin was told: "+one" for a bench on the folder "one", "-one" for its end. */
+class Heard {
+  told: string = "";
+}
+
+class Desk {
+  readonly top: string;
+  readonly benches: Benches;
+  readonly stage: Stage;
+  readonly heard: Heard = new Heard();
+  answer: Chosen = { is: "none" };
+  asked: i64 = 0;
+
+  constructor(name: string) {
+    const top = `${tmpdir()}/velvet-code-opening-${process.pid}-${name}`;
+    this.top = top;
+    for (const folder of ["one", "two"]) {
+      mkdirSync(`${top}/${folder}`, { recursive: true });
+      writeFileSync(`${top}/${folder}/${folder}.txt`, `in ${folder}\n`);
+    }
+    const { heard } = this;
+    const watches: Plugin = {
+      id: "test.watches",
+      name: "Watches",
+      setup: (host) => {
+        const name = (host.bench.roots.at(0) ?? "").slice(top.length + 1);
+        heard.told += `+${name}`;
+        host.onEnd(() => {
+          heard.told += `-${name}`;
+        });
+      },
+    };
+    const benches = new Benches({
+      roots: [`${top}/one`],
+      own: `${top}/own`,
+      plugins: [...PLAIN, watches],
+    });
+    benches.choose = async () => {
+      this.asked += 1;
+      return this.answer;
+    };
+    this.benches = benches;
+    const type = letters();
+    this.stage = new Stage(1100.0, 700.0, 2.0, () => <Shown benches={benches} type={type} />);
+    this.frames();
+  }
+
+  get bench(): Bench {
+    return this.benches.now.peek();
+  }
+
+  frames(): void {
+    this.stage.frame();
+    this.stage.frame();
+  }
+
+  press(key: string): void {
+    const c = combination(key);
+    const _ = this.stage.keyDown(c.key, false, c.mods);
+    this.stage.keyUp();
+    this.frames();
+  }
+
+  hears(what: string): bool {
+    return this.stage.heard().includes(what);
+  }
+
+  async until(so: () => bool): Promise<void> {
+    const end = performance.now() + 10000.0;
+    while (!so()) {
+      if (performance.now() > end) {
+        throw new Error(`it never came (${this.bench.said.peek()}):\n${this.stage.heard()}`);
+      }
+      await sleep(1);
+      this.stage.frame();
+    }
+    this.frames();
+  }
+
+  chooses(folder: string): void {
+    this.answer = { is: "paths", paths: [`${this.top}/${folder}`] };
+    this.press("mod+o");
+  }
+
+  isIn(folder: string): bool {
+    return this.bench.roots.join() === `${this.top}/${folder}`;
+  }
+
+  async end(): Promise<void> {
+    this.stage.dispose();
+    const _ = await this.bench.rest();
+    this.bench.end();
+    rmSync(this.top, { recursive: true, force: true });
+  }
+}
+
+describe("another folder", () => {
+  it("that is chosen takes the place of the open one, and the next start finds it", async () => {
+    const d = new Desk("chosen");
+    expect(d.hears("one.txt")).toBe(true);
+    const _ = await d.bench.open(`${d.top}/one/one.txt`);
+    d.bench.theme.value = "light-modern";
+    d.chooses("two");
+    await d.until(() => d.isIn("two"));
+    expect(d.hears("two.txt")).toBe(true);
+    expect(d.hears("one.txt")).toBe(false);
+    expect(d.hears("Nothing is open")).toBe(true);
+    expect(d.bench.theme.value).toBe("light-modern");
+    // The old one was over before the new one began: some plugins have one thing for all.
+    expect(d.heard.told).toBe("+one-one+two");
+    expect(lastIn(`${d.top}/own`)).toEqual([`${d.top}/two`]);
+    // The keys are the new one's, with nothing pressed first.
+    d.chooses("one");
+    await d.until(() => d.isIn("one"));
+    await d.end();
+  });
+
+  it("leaves all as it is when nothing is chosen, what is open, or what is no folder", async () => {
+    const d = new Desk("stays");
+    const { bench } = d;
+    d.press("mod+o");
+    await d.until(() => d.asked === 1);
+    d.chooses("one");
+    await d.until(() => bench.said.value === "That folder is open");
+    d.chooses("two/two.txt");
+    await d.until(() => bench.said.value.includes("two.txt is no folder"));
+    expect(d.bench === bench).toBe(true);
+    expect(d.heard.told).toBe("+one");
+    await d.end();
+  });
+
+  it(
+    "waits for what becomes of texts that aren't saved, and doesn't come if the user stays",
+    async () => {
+      const d = new Desk("unsaved");
+      const file = `${d.top}/one/one.txt`;
+      const _ = await d.bench.open(file);
+      d.frames();
+      d.stage.text("new ");
+      d.frames();
+      expect(d.bench.files.unsaved).toEqual([file]);
+      d.chooses("two");
+      await d.until(() => d.hears("Save changes to one.txt?"));
+      d.press("escape");
+      d.frames();
+      expect(d.isIn("one")).toBe(true);
+      expect(d.bench.files.unsaved).toEqual([file]);
+      d.chooses("two");
+      await d.until(() => d.hears("Save changes to one.txt?"));
+      d.bench.asked.answer("save");
+      await d.until(() => d.isIn("two"));
+      expect(readFileSync(file)).toBe("new in one\n");
+      expect(d.bench.group.value.tabs.value).toEqual([]);
+      await d.end();
+    },
+  );
+
+  it("is asked for by its path where the system has no dialog", async () => {
+    const d = new Desk("typed");
+    d.answer = { is: "cannot" };
+    d.press("mod+o");
+    await d.until(() => d.bench.asking.value === "folder ");
+    d.stage.text(`${d.top}/two`);
+    await d.until(() => d.hears(`Open ${d.top}/two`));
+    d.press("enter");
+    await d.until(() => d.isIn("two"));
+    await d.end();
+  });
+
+  it("has a button where nothing is open", async () => {
+    const d = new Desk("button");
+    expect(d.stage.heard()).toContain(`button "Open Folder`);
+    expect(existsSync(`${d.top}/own/last.json`)).toBe(false);
+    await d.end();
+  });
+});
+
+describe("a folder that is typed", () => {
+  it("is a whole path, or one from the user's own folder on", () => {
+    expect(folderTyped(" /a/b/../c ", "/home/me")).toBe("/a/c");
+    expect(folderTyped("~/work", "/home/me")).toBe("/home/me/work");
+    expect(folderTyped("~", "/home/me")).toBe("/home/me");
+    expect(folderTyped("C:/a/b", "")).toBe("C:\\a\\b");
+    expect(["", "a/b", "~else/b", "~/b"].map((t) => folderTyped(t, ""))).toEqual(["", "", "", ""]);
+  });
+});
