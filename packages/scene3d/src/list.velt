@@ -1,6 +1,6 @@
 // scene3d (internal): `DrawList`, what is seen from somewhere, as few draw calls.
 
-import { f32x4, u32x4 } from "velt/simd";
+import { f32x4 } from "velt/simd";
 import { Frustum, Plane, Vec3 } from "velvet-math";
 import { Look, shaderIn } from "./material";
 import { castsOwn, shaderAt } from "./own";
@@ -39,6 +39,7 @@ export class DrawList {
   #keys: u32[] = [];
   #clearToo: i32[] = [];
   #keysToo: u32[] = [];
+  #lowest: i32 = 0;
 
   /**
    * Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. With a `plane` nothing that lies wholly
@@ -46,74 +47,30 @@ export class DrawList {
    */
   fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3, plane: Plane | null = null): void {
     this.#plane = plane;
-    this.count = this.#find(world, frustum, world.tables.sphereR(), -Infinity);
-    const solid = this.#solid(world, true);
+    const sort = world.batches.cutouts;
+    this.count = this.#find(world, frustum, world.tables.sphereR(), -Infinity, sort);
+    const solid = this.#solid(world, sort);
     this.solid = (this.draws.length as i64) / DRAW;
-    if (this.holes) {
-      this.#leaves(world, forward);
-    }
     this.#through(world, solid, eye, forward);
   }
 
-  /** Use the blends' scratch space before they need it. Each part of a mirror
-   * has its own range. Never rearrange the calls or the shadow lists. */
-  #leaves(world: World, forward: Vec3): void {
-    const [draws, look] = [this.draws, world.batches.look];
-    const end = this.solid * DRAW;
-    for (let i: i64 = 0; i < end; i += DRAW) {
-      const count = draws[i + 2] as i64;
-      if (leaves(look[draws[i]], count)) {
-        this.#near(world.tables, forward, draws[i + 1] as i64, count);
+  /** Each cut-out range has a starting slot followed by its histogram. Turn
+   * the counts into cursors, then place the objects directly in seen, stably. */
+  #leaves(groups: i64, n: i64): void {
+    const [heads, slots, bins, seen] = [this.#clearToo, this.#clear, this.#keys, this.seen];
+    for (let base: i64 = 0; base < groups; base += BINS + 1) {
+      let first = heads[base];
+      for (let i = base + 1; i <= base + BINS; i++) {
+        const size = heads[i];
+        heads[i] = first;
+        first += size;
       }
     }
-  }
-
-  /** Stable front-to-back buckets inside one draw. Project centres along the view,
-   * also for an orthographic camera. Subtracting the nearest cancels the eye's offset
-   * even when a sphere in sight has its centre behind the eye. */
-  #near(tables: Tables, ahead: Vec3, first: i64, n: i64): void {
-    const [xs, ys, zs] = [tables.sphereX(), tables.sphereY(), tables.sphereZ()];
-    const [seen, slots, keys, next] = [this.seen, this.#clear, this.#keys, this.#clearToo];
-    const [x, y, z] = [ahead.x as f32, ahead.y as f32, ahead.z as f32];
-    room(keys, n, 0);
-    let [near, far]: [f32, f32] = [Infinity, -Infinity];
     for (let i: i64 = 0; i < n; i++) {
-      const s = slots[first + i];
-      const d = xs[s] * x + ys[s] * y + zs[s] * z;
-      keys[i] = f32x4.splat(d).asU32x4().lane(0);
-      near = d < near ? d : near;
-      far = d > far ? d : far;
-    }
-    if (!(far > near && far - near < Infinity)) {
-      for (let i: i64 = first; i < first + n; i++) {
-        seen[i] = slots[i] as f32;
-      }
-      return;
-    }
-    room(next, BINS, 0);
-    for (let b: i64 = 0; b < BINS; b++) {
-      next[b] = 0;
-    }
-    // Half the buckets cover the nearest quarter. Even with one tree at the
-    // camera, the distant wood still has the other half. Units cancel out.
-    const scale = ((BINS * BINS) as f64) / ((far - near) as f64);
-    for (let i: i64 = 0; i < n; i++) {
-      const d = u32x4.splat(keys[i]).asF32x4().lane(0);
-      const depth = Math.sqrt(((d - near) as f64) * scale) as i64;
-      const bin = depth < BINS ? depth : BINS - 1;
-      keys[i] = bin as u32;
-      next[bin] += 1;
-    }
-    let at = first as i32;
-    for (let b: i64 = 0; b < BINS; b++) {
-      const size = next[b];
-      next[b] = at;
-      at += size;
-    }
-    for (let i: i64 = 0; i < n; i++) {
-      const bin = keys[i];
-      seen[next[bin]] = slots[first + i] as f32;
-      next[bin] += 1;
+      const bin = bins[i];
+      const at = heads[bin];
+      seen[at] = slots[i] as f32;
+      heads[bin] = at + 1;
     }
   }
 
@@ -151,7 +108,7 @@ export class DrawList {
   }
 
   /** Lists what is in sight in `#found`, and gives how many. `rs`: the spheres' radii. */
-  #find(world: World, f: Frustum, rs: f32[], least: f64): i64 {
+  #find(world: World, f: Frustum, rs: f32[], least: f64, sort: bool = false): i64 {
     const [xs, ys, zs] = [world.tables.sphereX(), world.tables.sphereY(), world.tables.sphereZ()];
     const end = xs.length as i64;
     room(this.#found, end, 0);
@@ -159,7 +116,14 @@ export class DrawList {
     const [a, b] = [four(f.left), four(f.right)];
     const [c, d] = [four(f.bottom), four(f.top)];
     const [e, g] = [four(f.near), four(f.far)];
+    const plane = this.#plane;
+    const clip = plane === null ? e : four(plane);
+    const depths = this.#keysToo;
+    if (sort) {
+      room(depths, end + 3, 0);
+    }
     const [zero, small] = [f32x4.splat(0.0), f32x4.splat(least as f32)];
+    let far = zero;
     let n: i64 = 0;
     for (let i: i64 = 0; i < end; i += 4) {
       const at = i as usize;
@@ -168,9 +132,17 @@ export class DrawList {
       // The least distance to a plane, from its back: a number that is none is out of sight.
       const across = a.over(x, y, z).min(b.over(x, y, z));
       const upright = c.over(x, y, z).min(d.over(x, y, z));
-      const along = e.over(x, y, z).min(g.over(x, y, z));
-      const seen = (across.min(upright).min(along) + r).ge(zero).bitmask();
-      let bits = seen & r.ge(small).bitmask();
+      const front = clip.over(x, y, z);
+      const along = front.min(g.over(x, y, z));
+      const seen = (across.min(upright).min(along) + r).ge(zero);
+      let bits = seen.bitmask() & r.ge(small).bitmask();
+      if (sort && bits !== 0) {
+        // A mirror clips at the glass, but depth still follows the camera.
+        const d = plane === null ? front : e.over(x, y, z);
+        const depth = f32x4.select(seen, d.max(zero), zero);
+        depth.asU32x4().store(depths, at);
+        far = far.max(depth);
+      }
       while (bits !== 0) {
         const k = i + (bits.trailingZeros() as i64);
         bits = bits & (bits - 1);
@@ -179,6 +151,15 @@ export class DrawList {
           n += 1;
         }
       }
+    }
+    if (sort) {
+      const a = Math.max(far.lane(0), far.lane(1));
+      const b = Math.max(far.lane(2), far.lane(3));
+      const bits = f32x4
+        .splat(Math.max(a, b) as f32)
+        .asU32x4()
+        .lane(0);
+      this.#lowest = ((bits >> 21) as i32) - (BINS as i32) + 1;
     }
     return n;
   }
@@ -201,6 +182,8 @@ export class DrawList {
     this.own = false;
     this.timed = false;
     let first: i64 = 0;
+    let groups: i64 = 0;
+    let many: i64 = 0;
     const parts = this.#plane === null ? 1 : 2;
     // (First all that is drawn as usual: another pipeline in between would cost more.)
     for (let part = 0; part < parts; part++) {
@@ -224,11 +207,13 @@ export class DrawList {
         }
         this.draws.push(b, first as i32, n as i32);
         this.cut.push(part > 0);
-        // A non-negative cursor writes seen directly. -1 is for blends. The other
-        // negative cursors point into clear, where cut-outs wait for their bucket.
+        // -1 is for blends. More negative numbers identify the histogram of a draw.
         if (picture && leaves(batches.look[b], n)) {
-          room(this.#clear, first + n, 0);
-          next[call] = -2 - first;
+          next[call] = -2 - groups;
+          room(this.#clearToo, groups + BINS + 1, 0);
+          this.#clearToo[groups] = first as i32;
+          groups += BINS + 1;
+          many += n;
         } else {
           next[call] = first;
         }
@@ -236,13 +221,38 @@ export class DrawList {
       }
     }
     room(this.seen, this.count, 0.0);
-    this.#scatter(world, tables, plane, end);
+    this.#scatter(world, tables, plane, end, groups, many);
     return first;
   }
 
-  #scatter(world: World, tables: Tables, plane: Plane | null, end: i64): void {
-    const [batch, next, seen, found, slots] = [world.batch, this.#next, this.seen, this.#found, this.#clear];
+  #scatter(
+    world: World,
+    tables: Tables,
+    plane: Plane | null,
+    end: i64,
+    groups: i64,
+    many: i64,
+  ): void {
+    if (groups > 0) {
+      room(this.#clear, many, 0);
+      room(this.#keys, many, 0);
+      const heads = this.#clearToo;
+      for (let base: i64 = 0; base < groups; base += BINS + 1) {
+        for (let i = base + 1; i <= base + BINS; i++) {
+          heads[i] = 0;
+        }
+      }
+    }
+    const [batch, next, seen, found, slots] = [
+      world.batch,
+      this.#next,
+      this.seen,
+      this.#found,
+      this.#clear,
+    ];
+    const [heads, bins, depths, low] = [this.#clearToo, this.#keys, this.#keysToo, this.#lowest];
     let through: i64 = 0;
+    let kept: i64 = 0;
     for (let i: i64 = 0; i < this.count; i++) {
       const s = found[i];
       const b = batch[s] as i64;
@@ -255,9 +265,18 @@ export class DrawList {
         found[through] = s;
         through += 1;
       } else {
-        slots[-2 - at] = s;
-        next[call] = at - 1;
+        // Exponent and two high fraction bits give four buckets per doubling.
+        // Anything closer than the first of these goes in the first bucket.
+        const index = ((depths[s] >> 21) as i32) - low;
+        const bin = (-1 - at) + (index > 0 ? index as i64 : 0);
+        heads[bin] += 1;
+        bins[kept] = bin as u32;
+        slots[kept] = s;
+        kept += 1;
       }
+    }
+    if (groups > 0) {
+      this.#leaves(groups, kept);
     }
   }
 
