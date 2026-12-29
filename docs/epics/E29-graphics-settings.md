@@ -157,6 +157,10 @@ large buffers, and for memory that is refused. A phone (E24) starts at `low` wit
 1 and 2 give the most for the least work: on the M4 they are what brings the valley near 30 a second at full quality otherwise, and 60 takes less waste, `low`, or 9 and 10. That is a reckoning from the table above, not a
 measurement. 8 to 10 are the largest part, and wait until 1 to 5 are used in both games.
 
+Piece 1 applies `size` as a factor on the renderer's existing `scale`: `Renderer.scale * graphics.now.size`, clamped by the renderer's existing bounds. The scene's scale therefore remains its request and Graphics supplies only the card's share. `detail` divides the scene's `fineError`, so 2 means twice the detail and 0.5 means half the triangles' detail. Graphics never writes to a scene: a missing bloom, ambient occlusion or mirror remains missing at every setting, and the renderer passes the scene's object unchanged when the setting is on. A renderer made without `Graphics` takes the existing path exactly.
+
+`now` is the effective picture value: while a smoothing change is preparing, it remains the old sample count and changes only when the replacement pipelines and targets are ready. `settings` reports the selected value immediately, so a game can show the pending choice. `set({ size: null })` (and the same form for every setting) restores the value supplied as the starting option. A renderer that cannot use four samples reports `possible: false` and a reason on its smoothing row; unsupported values are not offered. If a second smoothing change arrives while the first is preparing, only the last requested value is committed and intermediate resources are discarded. Mirror inner renderers share the same Graphics object and follow its settings.
+
 **Risky:** samples that change while it runs (every pipeline depends on them); 2 on a Mac without a fan, whose card changes its speed by itself; 8, which touches every kind of surface, and every shader a game wrote itself.
 
 ## How others arrange it

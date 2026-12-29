@@ -41,6 +41,7 @@ import { Mirrors, shownBy, shownIn, Within } from "./mirrors";
 import { nameOf } from "./formats";
 import { Overlays } from "./overlays";
 import { Glass, prepareLast } from "./reflection";
+import { Graphics } from "./graphics";
 import { shaderParts, SKY_SHADER } from "./shader";
 import { cornersGroupOf, ownGroupOf } from "./shader_images";
 import { ShadowMap } from "./shadows";
@@ -70,6 +71,8 @@ export const Unready = {
 };
 
 export type RendererOptions = {
+  /** Shared choices for this renderer; absent keeps the existing behaviour. */
+  graphics?: Graphics;
   /** `Format` of what it draws into: `Bgra8` without it. */
   format?: i32;
   /** Smooth edges: 4 samples a pixel; 1 without. */
@@ -134,6 +137,7 @@ export class Renderer {
   /** And of what effects run in. */
   chainsMade: i64 = 0;
   #format: i32;
+  readonly #graphics: Graphics | null;
   #samples: i32;
   #linear: bool;
   #keepDepth: bool;
@@ -162,9 +166,10 @@ export class Renderer {
   #glass: Mirror | null = null;
 
   constructor(options: RendererOptions = {}) {
+    this.#graphics = options.graphics ?? null;
     this.#linear = options.linear ?? false;
     this.#format = options.format ?? (this.#linear ? Format.Rgba16f : Format.Bgra8);
-    this.#samples = options.samples ?? 4;
+    this.#samples = options.samples ?? (this.#graphics?.now.smoothing === "off" ? 1 : 4);
     this.#unready = options.unready ?? Unready.Wait;
     this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
@@ -176,6 +181,25 @@ export class Renderer {
     if (this.#linear && this.#format !== Format.Rgba16f) {
       throw new TypeError("scene3d: a `linear` renderer draws into `Format.Rgba16f`");
     }
+  }
+
+  /** The scene's scale is a request; Graphics is the factor the card is given. */
+  #pictureScale(): f64 {
+    return this.scale * (this.#graphics?.now.size ?? 1.0);
+  }
+
+  /** More detail means a smaller permitted error in the scene's fine geometry. */
+  #detailError(): f64 {
+    return this.fineError / (this.#graphics?.now.detail ?? 1.0);
+  }
+
+  #enabled(name: string): bool {
+    const values = this.#graphics?.now;
+    if (values === undefined) return true;
+    if (name === "occlusion") return values.occlusion !== "off";
+    if (name === "mirrors") return values.mirrors !== "off";
+    if (name === "bloom") return values.bloom;
+    return true;
   }
 
   /**
@@ -217,6 +241,9 @@ export class Renderer {
    * is seen in it is light of `world`, or of `Mirror.world`.
    */
   reflect(world: World, camera: Camera, mirror: Mirror, width: i32, height: i32): Texture | null {
+    if (!this.#enabled("mirrors")) {
+      return null;
+    }
     const plane = mirror.plane;
     if (plane === null) {
       throw new Error("scene3d: a mirror for `reflect` needs its `position` and `normal`");
@@ -255,7 +282,7 @@ export class Renderer {
     const reads = own || deep || ((glass?.mirror.particles ?? true) && world.reads);
     const stage = this.#stage(kit, target, reads);
     this.#kept = this.#keepDepth ? stage : null;
-    this.#told.error = within(this.fineError, 0.0, 1e6);
+    this.#told.error = within(this.#detailError(), 0.0, 1e6);
     view.prepare(target, stage.light, memory, sky, this.#told.error, glass);
     const chains = stage.chainsMade;
     const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
@@ -328,7 +355,7 @@ export class Renderer {
         this.stats.shadows += 1;
       }
     }
-    if (glass === null && world.batches.glass) {
+    if (glass === null && world.batches.glass && this.#enabled("mirrors")) {
       this.#reflecting().showAll(world, camera, view, stage.light.width, stage.light.height);
     }
     // After the mirrors: things that draw themselves get ready anew for each of these pictures, which are sent by now.
@@ -341,7 +368,7 @@ export class Renderer {
       kind &= ~Kind.Occlusion;
       this.stats.waiting += 1;
     }
-    const how = (kind & Kind.Occlusion) !== 0 ? camera.ambientOcclusion : null;
+    const how = (kind & Kind.Occlusion) !== 0 && this.#enabled("occlusion") ? camera.ambientOcclusion : null;
     planFine(world, view.list, view.fine, kit.device, this.#finePieces, view.glance);
     const dark = this.#occlude(kit, stage, view, world, memory, how, camera.height === null);
     const plan = this.#plan(kit, world, view.list, memory, view, For.Picture, kind);
@@ -390,7 +417,7 @@ export class Renderer {
     const all = mirror !== null ? kinds.flatMap((k) => [k, k | Kind.Cut]) : kinds;
     // All are asked for at once, so that they are made beside each other. A pipeline is made once for the program:
     // these are what the kit, made after them, then finds.
-    const bloom = (camera?.bloom ?? null) !== null;
+    const bloom = this.#enabled("bloom") && (camera?.bloom ?? null) !== null;
     const plain =
       this.#unready === Unready.Plain
         ? [...new Set<i64>([...looks].map((l) => l & Look.Bones))]
@@ -406,7 +433,7 @@ export class Renderer {
       Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
       splitting().ready(),
       ...prepareFine(looks),
-      ...(this.scale < 1.0 ? [prepareEnlarging(format)] : []),
+      ...(this.#pictureScale() < 1.0 ? [prepareEnlarging(format)] : []),
       ...(bloom ? prepareBloom(samples, finishOptions(format)) : []),
     ]);
     if (gpuLost()) {
@@ -434,7 +461,7 @@ export class Renderer {
   async #prepareWithin(what: Within): Promise<void> {
     const { world, samples, deep, particles } = what;
     world.update();
-    const inner = Renderer.#within(this.#inner, samples, this.#unready, this.#finePieces);
+    const inner = Renderer.#within(this.#inner, samples, this.#unready, this.#finePieces, this.#graphics);
     // (One wait for all: when the card goes each of them fails, and one that nobody waits for would end the program.)
     await Promise.all([
       inner.#prepareOwn(world, null, what),
@@ -444,7 +471,7 @@ export class Renderer {
   }
 
   /** Of `all`, what draws a mirror's picture with so many samples; a new one if there is none. */
-  static #within(all: Renderer[], samples: i32, unready: i32, pieces: i64): Renderer {
+  static #within(all: Renderer[], samples: i32, unready: i32, pieces: i64, graphics: Graphics | null = null): Renderer {
     const have = all.find((r) => r.#samples === samples);
     if (have !== undefined) {
       return have;
@@ -455,6 +482,7 @@ export class Renderer {
       unready,
       fineOnCard: pieces > 0,
       fineMemory: (pieces * PIECE_BYTES) as f64,
+      graphics,
     });
     all.push(made);
     return made;
@@ -482,7 +510,7 @@ export class Renderer {
     const [pieces, by] = [this.#finePieces, this.#told];
     const made = new Mirrors((told, world, camera, into, glass) => {
       const samples = told ?? own;
-      const inner = Renderer.#within(inners, samples, unready, pieces);
+      const inner = Renderer.#within(inners, samples, unready, pieces, this.#graphics);
       inner.fineError = by.error;
       inner.#into(world, camera, into, glass);
       const { draws, triangles, shadows, sent, waiting } = inner.stats;
@@ -503,7 +531,7 @@ export class Renderer {
   }
 
   #stage(kit: Kit, target: Texture, read: bool): Stage {
-    const scale = within(this.scale, 0.25, 1.0);
+    const scale = within(this.#pictureScale(), 0.25, 1.0);
     const width = Math.max(1.0, Math.round((target.width as f64) * scale)) as i32;
     const height = Math.max(1.0, Math.round((target.height as f64) * scale)) as i32;
     for (let i: i64 = 0; i < kit.stages.length; i++) {
@@ -533,7 +561,7 @@ export class Renderer {
     d[3] = a as f32;
     d[4] = camera.toneMap as f32;
     d[5] = encodes ? 1.0 : 0.0;
-    const bloom = camera.bloom;
+    const bloom = this.#enabled("bloom") ? camera.bloom : null;
     bloom?.write(d, 8, levelsOf(stage.light));
     stage.uniforms.send();
     if (bloom === null || d[8] <= 0.0 || this.#linear) {
