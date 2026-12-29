@@ -1,0 +1,145 @@
+// levels (tests): a level's text with some lines more, fewer or other than the one before it, of which only those are read.
+
+import { utf8Decode, utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { LevelFile } from "../src/level-file";
+import { Limits, LIMITS } from "../src/limits";
+import { Chance, thingText } from "./chance";
+
+const parse = (text: string): LevelFile => LevelFile.parse("garden.level.json", text);
+
+const said = (f: LevelFile): string => f.things
+  .map((t) => `${t.line} ${t.id} ${t.json.stringify()}`)
+  .join("\n");
+
+function textOf(lines: readonly string[]): string {
+  return `{ "format": "velvet-level 1", "level": "x", "things": [\n${lines.join(",\n")}\n], "more": 1 }\n`;
+}
+
+const line = (id: string): string => `{ "id": "${id}", "kind": "tree" }`;
+
+/** How many things were parsed for `next` after `old`; -1: it has to be read whole. */
+function spliced(old: string, next: string, limits: Limits = LIMITS): i64 {
+  const file = parse(old);
+  const before = said(file);
+  if (!file.splice(old, next, limits)) {
+    // Nothing was done.
+    expect([file.write() === old, said(file) === before]).toEqual([true, true]);
+    return -1;
+  }
+  expect(file.write()).toBe(next);
+  expect(said(file)).toBe(said(parse(next)));
+  return file.parsed;
+}
+
+describe("a level's text with other lines", () => {
+  const all = ["a", "b", "c", "d"].map(line);
+  const without = (k: i64): string => textOf(all.filter((_, i) => i !== k));
+
+  it("has only the new ones parsed, wherever they are", () => {
+    for (let k: i64 = 0; k < all.length; k++) {
+      expect([spliced(without(k), textOf(all)), spliced(textOf(all), without(k))]).toEqual([1, 0]);
+    }
+    expect(spliced(textOf(all), textOf([line("e")].concat(all).concat([line("f")])))).toBe(2);
+    expect(spliced(textOf(all), textOf([all[1], all[0], all[2], all[3]]))).toBe(0);
+    // (An empty list has all its space behind it: another end of the text, and nothing to be saved.)
+    expect(spliced(textOf([]), textOf(all))).toBe(-1);
+    expect(spliced(textOf(all), textOf([]))).toBe(-1);
+  });
+
+  it("keeps all others as they are, but for the numbers of their lines", () => {
+    const file = parse(without(1));
+    const last = file.get("d")!.json;
+    expect(file.splice(without(1), textOf(all), LIMITS)).toBe(true);
+    expect([
+      file.get("d")!.json === last,
+      file.get("b")!.line === 3,
+      file.get("d")!.line === 5,
+    ]).toEqual([true, true, true]);
+    // And it is changed as any other.
+    file.remove("b");
+    expect(file.write()).toBe(without(1));
+  });
+
+  it("is read whole where a line has a mistake, or what is around the list is other", () => {
+    const [old, twice] = [textOf(all), textOf(all.concat([line("b")]))];
+    for (const next of [
+      twice,
+      textOf(all.concat(["{ \"kind\": \"tree\" }"])),
+      old.replace("},\n{ \"id\": \"c\"", "}\n{ \"id\": \"c\""),
+      old.replace("},\n{ \"id\": \"c\"", "},,\n{ \"id\": \"c\""),
+      old.replace(`${line("d")}`, `${line("d")},`),
+      old.replace("[\n", "[\n,"),
+      old.replace(`"level": "x"`, `"level": "y"`),
+      old.replace(`"more": 1`, `"more": 2`),
+      old.replace(`\n],`, `\n], "things": [],`),
+    ]) {
+      expect(next === old).toBe(false);
+      expect(spliced(old, next)).toBe(-1);
+    }
+  });
+
+  it("is read whole where only a comma is wrong, before the first line that stayed", () => {
+    const of = (things: string): string => `{ "format": "velvet-level 1", "things": [${things}] }`;
+    const [a, b] = [line("a"), line("b")];
+    expect(spliced(of(`${a},${b}`), of(`,${b}`))).toBe(-1);
+    expect(spliced(of(b), of(`${a}${b}`))).toBe(-1);
+    expect([spliced(of(`${a},${b}`), of(b)), spliced(of(b), of(`${a},${b}`))]).toEqual([0, 1]);
+  });
+
+  it("is read whole when it is longer than a file may be, or has more things", () => {
+    const [old, next] = [without(1), textOf(all)];
+    const may = { ...LIMITS, bytes: (next.length as i64) * 4, things: 4 as i64 };
+    expect(spliced(old, next, may)).toBe(1);
+    expect(spliced(old, next, { ...may, bytes: may.bytes - 4 })).toBe(-1);
+    expect(spliced(old, next, { ...may, things: 3 as i64 })).toBe(-1);
+    const many: string[] = [];
+    for (let i: i64 = 0; i < 65; i++) {
+      many.push(line(`n${i}`));
+    }
+    expect(spliced(textOf(all), textOf(all.concat(many.slice(1))))).toBe(64);
+    expect(spliced(textOf(all), textOf(all.concat(many)))).toBe(-1);
+  });
+
+  it("is what it would be if it were read whole, whatever is put in and taken out", () => {
+    const chance = new Chance(11);
+    let [some, whole]: [i64, i64] = [0, 0];
+    for (let i: i64 = 0; i < 6000; i++) {
+      const lines: string[] = [];
+      for (let n = chance.index(7); n > 0; n--) {
+        lines.push(thingText(chance, `t${lines.length}`));
+      }
+      let old = utf8Decode(utf8Encode(textOf(lines)));
+      const file = parse(old);
+      for (let turn: i64 = 0; turn < 4; turn++) {
+        for (let n = chance.index(3); n >= 0; n--) {
+          const at = chance.index((lines.length as i64) + 1);
+          const what = chance.index(4);
+          if (what === 0) {
+            const _ = lines.splice(at, 1);
+          } else if (what === 1 && at < lines.length) {
+            lines.splice(at, 1, lines[at].replace(" ", chance.index(2) === 0 ? "\n" : "  "));
+          } else {
+            // (Now and then one of that id is there already.)
+            lines.splice(at, 0, thingText(chance, `t${chance.index(40)}`));
+          }
+        }
+        const next = utf8Decode(utf8Encode(textOf(lines)));
+        const fresh = parse(next);
+        if (!file.splice(old, next, LIMITS)) {
+          whole++;
+          break;
+        }
+        some++;
+        if (fresh.wrong.length > 0 || said(file) !== said(fresh) || file.write() !== next) {
+          throw new Error(
+            `the ${i}th:\n${old}\nto\n${next}\nis\n${said(file)}\nnot\n${said(fresh)}\n${fresh.wrong.map((w) => w.toString()).join()}`,
+          );
+        }
+        old = next;
+      }
+    }
+    expect(some).toBeGreaterThan(5000);
+    expect(whole).toBeGreaterThan(300);
+  });
+});
