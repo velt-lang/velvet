@@ -81,6 +81,7 @@ struct vui_window {
   // Maximised, AppKit's "zoomed": as the program was told, should it be, is it on its way, and where to.
   int maximised, want_max, zooming;
   NSRect goal;
+  id choice; // choose.m: the dialog that it has open; nil: none
   int flags; // VUI_WINDOW_…, as they hold
   // `vui_window_set_solid`: parts of x, y, width, height; `solids` below 0: all of it.
   double *solid;
@@ -148,6 +149,8 @@ typedef struct {
 } vui_pointer;
 extern vui_pointer vui_the_pointer;
 extern const vui_pointer vui_real_pointer;
+// choose.m: the window closes, and its dialog with it.
+void vui_choose_closed(vui_window *w);
 // pads.m: tells a new window which are connected; tells the window with the keyboard what changed, or
 // that everything is let go; the app's end.
 void vui_pads_greet(vui_window *w);
