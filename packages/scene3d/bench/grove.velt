@@ -1,0 +1,137 @@
+// The scenes of bench/wood. The same seed on every run.
+import { Format, generateMips, Texture, TextureUse } from "velvet-gpu";
+import { Geometry, Light, Material, Quat, rgb, Sky, vec3, World } from "../src/lib";
+import { Random } from "../tests/random";
+
+/** A spray of paired, tapered leaves. Keep the gaps in the image so their edges get mipmaps too. */
+function spray(): Texture {
+  const size: i32 = 128;
+  const pixels = new Array<u8>((size as i64) * (size as i64) * 4).fill(0);
+  let at: i64 = 0;
+  for (let y: i32 = 0; y < size; y++) {
+    for (let x: i32 = 0; x < size; x++) {
+      const t = (y as f64) / (size as f64);
+      const u = Math.abs((x as f64) / (size as f64) - 0.5);
+      const v = t + u * 0.46;
+      const length = 0.46 * Math.sin(Math.PI * v);
+      const row = v * 6.0;
+      const wide = 0.45 * Math.sin(Math.PI * u / Math.max(0.01, length));
+      const leaf = u < length && Math.abs(row - Math.floor(row) - 0.5) < wide;
+      pixels[at] = (52.0 + u * 80.0) as u8;
+      pixels[at + 1] = (145.0 - t * 38.0) as u8;
+      pixels[at + 2] = 38;
+      pixels[at + 3] = leaf || u < 0.013 ? 255 : 0;
+      at += 4;
+    }
+  }
+  const map = Texture.make({
+    width: size,
+    height: size,
+    mips: 0,
+    format: Format.Rgba8Srgb,
+    use: TextureUse.Sampled | TextureUse.Target,
+  });
+  map.write(0, 0, size, size, pixels);
+  generateMips(map);
+  return map;
+}
+
+/** One mesh for a crown. Cards lean in different directions, with the stem towards the centre. */
+function crown(random: Random, cards: i64): Geometry {
+  const [positions, uvs, indices]: [f32[], f32[], u32[]] = [[], [], []];
+  for (let i: i64 = 0; i < cards; i++) {
+    const angle = random.number(0.0, 2.0 * Math.PI);
+    const [x, z] = [Math.cos(angle), Math.sin(angle)];
+    const y = random.number(1.6, 5.3);
+    const radius = random.number(0.1, 1.65) * Math.sqrt((5.6 - y) / 4.0);
+    const [wide, high, out] = [
+      random.number(0.3, 0.72),
+      random.number(0.3, 1.3),
+      random.number(0.2, 1.0),
+    ];
+    for (let k: i64 = 0; k < 4; k++) {
+      const side = k % 2 === 0 ? -wide : wide;
+      const r = k < 2 ? radius : radius + out;
+      positions.push(
+        (r * x - side * z) as f32,
+        (k < 2 ? y : y + high) as f32,
+        (r * z + side * x) as f32,
+      );
+      uvs.push((k % 2) as f32, k < 2 ? 1.0 : 0.0);
+    }
+    const a = (4 * i) as u32;
+    indices.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+  }
+  return new Geometry({ positions, uvs, indices });
+}
+
+export class Grove {
+  readonly world: World = new World();
+  readonly #objects: Geometry[] = [];
+  readonly #map: Texture | null;
+
+  constructor(scene: string, count: i64, near: bool) {
+    const world = this.world;
+    world.sky = Sky.even(rgb(0xc8d7f0), 0.4);
+    world.add({
+      light: Light.sun({ shadows: true, shadowDistance: 65.0, intensity: 3.2, size: 0.0 }),
+      position: vec3(2.0, 4.0, 1.0),
+      lookAt: vec3(0.0, 0.0, 0.0),
+    });
+    const ground = Geometry.ground(150.0, 150.0);
+    world.add({ geometry: ground, material: new Material({ color: rgb(0x736b45) }) });
+    const boxes = scene === "boxes";
+    const sparse = scene === "sparse";
+    const stem = boxes ? Geometry.box(1.4, 3.0, 1.4) : Geometry.cylinder(0.16, 3.0, 8);
+    const bark = new Material({ color: rgb(0x7d5039) });
+    const map = boxes ? null : spray();
+    this.#map = map;
+    const random = new Random(87);
+    const top = boxes ? null : crown(random, sparse ? 1 : 128);
+    const leaves = map === null ? null : new Material({ map, doubleSided: true, alphaTest: 0.5 });
+    this.#objects.push(ground, stem);
+    const bands: Geometry[] = [];
+    if (top !== null) {
+      this.#objects.push(top);
+      bands.push(top);
+    }
+    if (scene === "bands" && leaves !== null) {
+      // Register the three meshes in two orders without changing the slots of
+      // the visible trees. This measures the potential gain before any sort cost.
+      bands.push(crown(random, 72), crown(random, 32));
+      this.#objects.push(bands[1], bands[2]);
+      const order: i64[] = near ? [0, 1, 2] : [2, 1, 0];
+      for (const i of order) {
+        world.add({ geometry: bands[i], material: leaves, visible: false, castsShadow: false });
+      }
+    }
+    // Scatter in depth, independently of insertion order.
+    const small = scene === "small";
+    for (let i: i64 = 0; i < (sparse ? 7 : count); i++) {
+      const x =
+        small
+          ? random.number(-1.5, 1.5)
+          : sparse ? ((i as f64) - 3.0) * 4.0 : random.number(-23.0, 23.0);
+      const z = small ? random.number(-22.0, -2.0) : sparse ? -14.0 : random.number(-52.0, 2.0);
+      const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), random.number(0.0, 6.28));
+      world.add({ geometry: stem, material: bark, position: vec3(x, 1.5, z), rotation });
+      if (top !== null && leaves !== null) {
+        const level = bands.length === 1 ? 0 : z > -11.0 ? 0 : z > -26.0 ? 1 : 2;
+        world.add({
+          geometry: bands[level],
+          material: leaves,
+          position: vec3(x, 0.0, z),
+          rotation,
+        });
+      }
+    }
+  }
+
+  dispose(): void {
+    this.world[Symbol.dispose]();
+    for (const mesh of this.#objects) {
+      mesh[Symbol.dispose]();
+    }
+    this.#map?.dispose();
+  }
+}
