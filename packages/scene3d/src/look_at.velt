@@ -2,6 +2,7 @@
 
 import { Pose, PoseLayer } from "./pose";
 import { Quat, Vec3, vec3 } from "velvet-math";
+import { Upright } from "./upright";
 
 export type LookAtOptions = {
   /**
@@ -17,6 +18,11 @@ export type LookAtOptions = {
   ease?: f64;
   /** Where the last bone looks in the model's own pose, in the model's space. Without this along z, as glTF's models do. */
   front?: Vec3;
+  /** Aim this local axis of the last joint by the shortest turn. Give either axis or front. */
+  axis?: Vec3;
+  /** Keep the top towards this model direction, even if the clip deliberately tilts the head.
+   * Without up the shortest turn is free to roll. Near either pole the roll correction fades. */
+  up?: Vec3;
 };
 
 /** Less, in radians or radians a second, is none. */
@@ -33,6 +39,10 @@ const PIECE: f64 = 1.0 / 30.0;
  *     looks.at = player.position;
  *
  * What is further round than `limit` it follows as far as it goes.
+ * For an upright gaze pass `{ up: UP }`. For an arm pass `{ axis: alongForearm }`.
+ * With up, the first target directly behind takes the side of up crossed with front (+x
+ * for +y and +z). Later targets near that seam keep the previous side.
+ * Aim starts at the last joint. A point close to a tool can be off by the tool's offset.
  */
 export class LookAt extends PoseLayer {
   readonly nodes: readonly i64[];
@@ -46,6 +56,8 @@ export class LookAt extends PoseLayer {
   /** By bone: its turn in the model's space, as the clips have it. */
   readonly #turns: Quat[] = [];
   readonly #front: Vec3;
+  readonly #upright: Upright | null;
+  readonly #boundedSpeed: bool;
   /** The same direction as the last bone has it. */
   #along: Vec3 | null = null;
   /** On top of the clips, in the model's space: after the last step but one, and after the last. */
@@ -83,6 +95,15 @@ export class LookAt extends PoseLayer {
     this.speed = options.speed ?? 4.0;
     this.ease = options.ease ?? 0.15;
     this.#front = options.front ?? vec3(0.0, 0.0, 1.0);
+    if (options.axis !== undefined && options.front !== undefined) {
+      throw new RangeError("scene3d: give LookAt either axis or front");
+    }
+    if (options.axis !== undefined && !(options.axis.length() > 1e-6)) {
+      throw new RangeError("scene3d: a LookAt needs a non-zero axis");
+    }
+    this.#along = options.axis ?? null;
+    this.#upright = options.up === undefined ? null : new Upright(options.up, this.#along);
+    this.#boundedSpeed = options.axis !== undefined || options.up !== undefined;
   }
 
   /** How far it is turned from where the clips have it, in radians. */
@@ -102,7 +123,8 @@ export class LookAt extends PoseLayer {
     this.#before = this.#now;
     if (dt > 0.0) {
       const next = this.#closer(wanted, dt);
-      this.#now = this.#held(next);
+      const held = this.#held(next);
+      this.#now = this.#boundedSpeed ? this.#bounded(next, held, dt) : held;
       if (was || this.#some(this.#now)) {
         this.#turn(pose, this.#now);
       }
@@ -119,6 +141,19 @@ export class LookAt extends PoseLayer {
 
   #some(q: Quat): bool {
     return q.x !== 0.0 || q.y !== 0.0 || q.z !== 0.0;
+  }
+
+  // The spring carries velocity through a reversal. Bound the resulting turn too.
+  #bounded(next: Quat, held: Quat, dt: f64): Quat {
+    const change = (held * this.#now.inverse()).turn();
+    const distance = change.length();
+    const most = Math.max(0.0, this.speed) * dt;
+    if (distance <= most && next.x === held.x && next.y === held.y && next.z === held.z) {
+      return held;
+    }
+    const actual = distance > most ? change * (most / distance) : change;
+    this.#spin = actual * (1.0 / dt);
+    return Quat.fromTurn(actual) * this.#now;
   }
 
   /** From `#now` towards `wanted`, for so many seconds. */
@@ -159,6 +194,11 @@ export class LookAt extends PoseLayer {
     const way = point - pose.modelPlace(this.nodes[last]).position;
     if (way.length() < 1e-6) {
       return this.#now;
+    }
+    const upright = this.#upright;
+    if (upright !== null) {
+      const node = this.nodes[last];
+      return this.#held(upright.aim(pose, node, this.#turns[last], this.#front, way, this.limit));
     }
     const front = this.#turns[last].rotate(this.#ahead(pose));
     return this.#held(Quat.between(front, way));
