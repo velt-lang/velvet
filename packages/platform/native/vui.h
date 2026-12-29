@@ -96,8 +96,14 @@ enum {
   // looks too whether both are in the text and cut no letter of two units. If all is well it is as if the user had typed. Of a secret field the places are right, as there is a dot for each unit; `text` is what was really
   // typed: it goes into the field and nowhere else, into no log either.
   // With VUI_ASK_SELECT b says the same, for its places; 0: the adapter doesn't know.
-  VUI_ASK = 32
+  VUI_ASK = 32,
+  // The answer to `vui_window_choose`. a: a VUI_CHOSEN_…; with PATHS `text` is what was chosen, each path followed by \n, as the system
+  // writes them. One with a \n in it, or that isn't UTF-8, is left out; when none is left it is a CANNOT: the user did choose. Never
+  // dropped, and nothing of it goes into a log.
+  VUI_CHOSEN = 33
 };
+// NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
+enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
 // As the bits HEARD_CAN_… in native/common/heard.h, and two more.
 enum {
   VUI_ASK_PRESS = 1, VUI_ASK_FOCUS = 2, VUI_ASK_STEP = 4, VUI_ASK_SET_NUMBER = 8, VUI_ASK_SET_TEXT = 16, VUI_ASK_SELECT = 32,
@@ -357,6 +363,15 @@ int32_t vui_pad_rumble(int32_t pad, double strong, double weak, double seconds);
 void vui_clipboard_set(const char *text);
 void vui_window_ask_clipboard(vui_window *w);
 
+// Shows the system's dialog over `w`, in which the user chooses a folder (VUI_CHOOSE_FOLDER) or files to open, one or, with
+// VUI_CHOOSE_MANY, several. Returns at once, and turns go on; exactly one VUI_CHOSEN comes for each call that gives 1. 0: `w` shows one
+// already, which comes to the front, and nothing more comes. `title`: what it is for; empty: the system's own words. `from`: the folder
+// in which it begins, a whole path; empty, as a rule: where the user chose last. The system may look that folder up at once, so a path
+// on another computer is asked for there: give none that the user has said nothing of. A system may leave both unheeded. Meanwhile `w`
+// may get keys and the pointer, or none. When `w` is closed the dialog goes soon after, and nothing comes.
+enum { VUI_CHOOSE_FOLDER = 1, VUI_CHOOSE_MANY = 2 };
+int32_t vui_window_choose(vui_window *w, int32_t flags, const char *title, const char *from);
+
 // The queue. The oldest event, taken off it (VUI_NONE: empty). A full queue drops new events
 // (counted), except a close.
 vui_event vui_next_event(void);
@@ -391,6 +406,10 @@ const char *vui_test_cursor(vui_window *w);
 int32_t vui_test_solid(vui_window *w, double x, double y);
 // Files are dragged over the window, away from it, or let go there (`what`: a VUI_DROP_…); `paths` as VUI_DROP's text.
 void vui_test_drop(vui_window *w, int32_t what, double x, double y, const char *paths);
+// Tests: a ghost shows no dialog, it only waits, and this answers: a VUI_CHOSEN_…, and the paths, each followed by VUI_TEST_PATH_END, so
+// that one may have a \n in it. 0: it wasn't asked for one.
+enum { VUI_TEST_PATH_END = 0x1E };
+int32_t vui_test_choose(vui_window *w, int32_t chosen, const char *paths);
 // Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.
 void vui_test_mouse_move(vui_window *w, double x, double y);
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);
