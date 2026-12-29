@@ -281,8 +281,23 @@ thread (`docs/velt-gaps.md`). Its tests have it in the frame of the editor, `vel
 - **What it costs** (Linux, no graphics card, release by Cranelift, 10,000 things, the processor alone): opened in 0.17 s; one picture while
   flying 0.1 ms; a changed line with its picture 1.4 ms; **one line more or less 34 ms, which is too much** and has to be mended before things
   are dragged in from a list.
+- **The values of what is chosen** stand in the editor's panel "Values" (`src/values`), which is the same place where a tag's values are beside
+  Velt text: `PluginHost.showsValues` has a part for each sort of file, and shows that of the tab in front. It comes by itself with the first
+  thing that is chosen, once.
+  - Place, turn, scale, and what `kinds.json` says of the kind: names, defaults, limits, words. What the line doesn't say is pale. Of a kind that
+    nobody knows, or a line that sows or uses a group, it is what the line says, as plain fields.
+  - Numbers are dragged by their name, stepped by the arrows (Up, Down) or typed; Escape brings back what was. While the hand is on it the
+    picture alone shows it (`LevelScene.put`); the text gets it once, at the end, as one step to undo, and every other letter of the line stays.
+    When somebody else changed the line meanwhile, theirs counts.
+  - A value that is typed stays written, also where it is the default. The arrow beside it alone takes it out of the line.
+  - Of a thing that comes of a group, or is sown, it shows the line that it comes of, and says so. Links and what is no short value are shown, and
+    changed in the text.
+  - "seen in the game" stands under a value whose form nobody made; "about so" under one that only makes the thing larger (`grows`, E26).
+  - A wrong value is shown as it stands, with the reason why it doesn't count. 200 values are shown at most.
+  - A move of the pointer and its picture take 1.3 ms in Lamplight's garden and 1.8 ms with 5,000 things more (median; an M-series Mac, a debug
+    build, the processor alone), seen in that very picture. Letting go takes 2 and 31 ms.
 - **Not yet:** a level with parts shows them, and finds only its own lines; what another tab changes in a part is seen when the level is
-  opened again. Moving things is the next piece.
+  opened again. Handles to move, turn and size a thing in the picture are the next piece; then the running game writes the forms that are missing.
 
 ## 7. The order
 
