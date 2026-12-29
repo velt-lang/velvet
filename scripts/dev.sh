@@ -2,26 +2,45 @@
 # scripts/dev.sh check|test|build [package …]: runs velt's command for each package (all when none
 # is named) at the same time, at most $JOBS (3) at once, each for at most
 # $LIMIT (90) seconds, and prints what failed: the failed tests, then the end of the output ($LINES_SHOWN, 60).
-# Exit 1 if any did. The whole output of each package's last run stays in target/logs/<command>-<package>.log.
+# Exit 1 if any did, also when no test ran in a package that was named; when all are run, that one only says "none".
+# The whole output of each package's last run stays in target/logs/<command>-<package>.log.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 cmd=$1; shift
-names=("$@")
+names=("$@"); named=$#
 if [ ${#names[@]} = 0 ]; then
   while read -r n; do names+=("$n"); done < <(sed -n 's/^  name: "\(.*\)",/\1/p' packages/*/package.velt apps/*/package.velt)
 fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 # Whether each program of tests in log $1 told something; it is named there where it didn't.
 told() { [ "$cmd" != test ] || { perl scripts/silent.pl "$1" > "$1.told"; local all=$?; mv "$1.told" "$1"; return $all; }; }
+# One package: "ok", "FAIL", or "none" where no test ran, which `velt test` doesn't mind.
+one() {
+  local p=$1 s=$SECONDS word=FAIL
+  if scripts/limit.pl "${LIMIT:-90}" velt "$cmd" -p "$p" > "$out/$p" 2>&1 && told "$out/$p"; then
+    word=ok
+    if [ "$cmd" = test ] && ! grep -q "test result" "$out/$p"; then
+      word=none
+      if [ "$named" != 0 ]; then
+        word=FAIL
+        echo "FAILED no test ran: \`velt test\` finds no file *.test.velt in it" >> "$out/$p"
+        [ "$p" != tune ] || echo "Its tests: scripts/tune.sh test" >> "$out/$p"
+      fi
+    fi
+  fi
+  [ $word != FAIL ] || touch "$out/failed"
+  echo "$(printf '%-4s' $word) $cmd $p $((SECONDS-s))s"
+  cp "$out/$p" "$logs/$cmd-$p.log"
+}
 logs=target/logs; mkdir -p "$logs"
-export out cmd logs; export -f told
+export out cmd logs named; export -f told one
 # (core, the kit and heapcount one after the other, in one job: the compiler takes 8 to 9 GB for each. limit.pl)
 jobs=(); large=()
 for p in "${names[@]}"; do case $p in velvet-core|velvet-kit|velvet-heapcount) large+=("$p") ;; *) jobs+=("$p") ;; esac; done
 [ ${#large[@]} = 0 ] || jobs=("$(IFS=,; echo "${large[*]}")" ${jobs[@]+"${jobs[@]}"})
 # (The name as an argument of its own: with -I{} macOS's xargs takes no command of more than 255 bytes.)
 printf '%s\n' "${jobs[@]}" | xargs -P "${JOBS:-3}" -n 1 bash -c \
-  'for p in ${1//,/ }; do s=$SECONDS; if scripts/limit.pl "${LIMIT:-90}" velt $cmd -p "$p" > "$out/$p" 2>&1 && told "$out/$p"; then echo "ok   $cmd $p $((SECONDS-s))s"; else echo "FAIL $cmd $p $((SECONDS-s))s"; touch "$out/failed"; fi; cp "$out/$p" "$logs/$cmd-$p.log"; done' _ \
+  'for p in ${1//,/ }; do one "$p"; done' _ \
   || touch "$out/failed"
 for p in "${names[@]}"; do [ -e "$out/$p" ] || { echo "FAIL $cmd $p: it never ran"; touch "$out/failed"; }; done
 echo "whole logs: $logs/$cmd-<package>.log"

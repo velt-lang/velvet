@@ -28,6 +28,9 @@ for p in silent names; do
 done
 # Nor of one that has no test for this system, which is well.
 package elsewhere 'a + b'; printf 'import { it } from "velt/test";\n\nif (false) {\n  it("is elsewhere", () => {});\n}\n' > "$work/packages/elsewhere/tests/none.test.velt"
+# Two without a test that `velt test` finds: one has none, the other has a script of its own for them.
+package bare 'a + b'; rm -r "$work/packages/bare/tests"
+package tune 'a + b'; rm "$work/packages/tune/tests/other.test.velt"; mv "$work/packages/tune/tests/sum.test.velt" "$work/packages/tune/tests/sum.velt"
 # One whose break leaves a program running, in its group or out of it.
 package leaves 'a + b'
 # And one whose break is noticed and leaves nothing.
@@ -69,6 +72,10 @@ dev test half; is "tests that don't build beside some that pass" 1 '^FAIL test h
 dev test silent; is "one of which the compiler says nothing" 1 '^FAIL test silent' '^FAILED .*all\.test\.velt \(build failed\)'
 dev test whole silent; is "one good package doesn't hide it" 1 '^ok   test whole' '^FAIL test silent'
 dev test elsewhere; is "one without a test for this system is well" 0 '^elsewhere: ok\. 2 passed'
+dev test bare; is "a package without tests" 1 '^FAIL test bare' '^FAILED no test ran'
+dev test whole tune; is "one whose tests another script runs" 1 '^ok   test whole' '^FAIL test tune' '^Its tests: scripts/tune\.sh test'
+dev test; is "of all packages, those are only named" 1 '^none test bare' '^none test tune' '^ok   test whole' '^FAIL test wrong'
+dev check bare; is "its types are checked all the same" 0 '^ok   check bare'
 dev check unbuilt; is "a package that doesn't build" 1 '^FAIL check unbuilt'
 "$work/scripts/mutate.sh" packages/names > "$work/out" 2>&1; code=$?
 is "a break that doesn't build" 1 '^STALE names: "a \+ b" -> ""a" \+ b" does not compile' '^ok    names: "a \+ b" -> "a - b" is noticed'
