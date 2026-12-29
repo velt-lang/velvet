@@ -1,0 +1,283 @@
+// level-view (internal): the fields of a thing's values: numbers that are dragged by their name, stepped by the arrows or typed, texts,
+// switches and words to choose from. What is typed or dragged is seen at once, and written when that ends.
+
+import { component, effect, Key, mainModifier, Style } from "velvet";
+import { Turning } from "velvet-code";
+import { Input } from "velvet-kit/input";
+import { Select } from "velvet-kit/select";
+import { Switch } from "velvet-kit/switch";
+import { Measure, moved, typed } from "./measure";
+import { Row } from "./rows";
+
+export const LINE: Style = { direction: "row", align: "center", gap: 6.0, shrink: 0.0 };
+/** (As wide as in the values of a tag, which stand in the same place.) */
+export const NAME: Style = { width: 76.0, shrink: 0.0, maxLines: 1 };
+
+/** What fields do to the line they are of. */
+export type Hand = {
+  readonly show: (row: Row, i: i64, part: string) => bool;
+  readonly done: () => void;
+  readonly leave: () => void;
+};
+
+export type FieldProps = { hand: Hand; row: Row; label: string; still: bool };
+
+/** With the main modifier these are the field's own; with any other key the app does something that wants the text as it is seen. */
+const OWN: readonly i32[] = [Key.A, Key.C, Key.V, Key.X, Key.Z];
+
+type TypedProps = FieldProps & {
+  /** Which part of the value it is, and that as it stands now. */
+  at: i64;
+  text: string;
+  /** What is to stand there for what was typed; null: that is no such value. */
+  reads: (text: string) => string | null;
+  steps?: (text: string, by: f64) => string;
+};
+
+const Typed = component<TypedProps>(({ props, signal, onUnmounted }) => {
+  const state = signal({ text: props.text, wrong: false });
+  let typing = false;
+  /** What was shown last, also before anybody drew it. */
+  let last = props.text;
+  effect(() => {
+    const { text } = props;
+    last = text;
+    if (!typing) {
+      state.text = text;
+      state.wrong = false;
+    }
+  });
+  const settle = (stays: bool): void => {
+    if (typing) {
+      typing = false;
+      if (stays) {
+        props.hand.done();
+        state.text = last;
+      } else {
+        props.hand.leave();
+        state.text = props.text;
+      }
+      state.wrong = false;
+    }
+  };
+  const show = (part: string): bool => {
+    typing = true;
+    const shown = props.hand.show(props.row, props.at, part);
+    last = shown ? part : last;
+    return shown;
+  };
+  onUnmounted(() => settle(true));
+  return () => (
+    <Input
+      size="xs"
+      label={props.label}
+      readOnly={props.still}
+      invalid={state.wrong}
+      style={{ grow: 1.0, shrink: 1.0, basis: 0.0, minWidth: 0.0 }}
+      model={() => state.text}
+      onValueChange={(text) => {
+        const part = props.reads(text);
+        typing = true;
+        state.wrong = part === null || !show(part);
+      }}
+      onBlur={() => settle(true)}
+      onKey={(e) => {
+        const by = e.key === Key.Up ? 1.0 : e.key === Key.Down ? -1.0 : 0.0;
+        const { steps } = props;
+        if (e.key === Key.Enter) {
+          settle(true);
+          e.stop();
+        } else if (e.key === Key.Escape && typing) {
+          settle(false);
+          e.stop();
+        } else if (by !== 0.0 && steps !== undefined && !props.still) {
+          const next = steps(last, by);
+          if (show(next)) {
+            state.text = next;
+            state.wrong = false;
+          }
+          e.stop();
+        } else if ((e.mods & mainModifier()) !== 0 && !OWN.includes(e.key)) {
+          settle(true);
+        }
+      }}
+    />
+  );
+});
+
+/** One number: its letter, or the name of the value where it is the only one, is dragged. */
+const NumberPart = component<FieldProps & { at: i64; name: string; wide: bool }>((
+  { props, onUnmounted },
+) => {
+  let turning: Turning | null = null;
+  let was = "";
+  const settle = (): void => {
+    if (turning !== null) {
+      turning = null;
+      props.hand.done();
+    }
+  };
+  onUnmounted(settle);
+  const to = (x: f64, y: f64, mods: i32): void => {
+    const steps = turning?.to(x, y, mods) ?? 0.0;
+    const { at, hand, row } = props;
+    const _ = hand.show(row, at, moved(was, steps, row.measure));
+  };
+  return () => {
+    const { at, hand, label, name, row, still, wide } = props;
+    const measure: Measure = row.measure;
+    return (
+      <view style={{ ...LINE, grow: 1.0, basis: 0.0, minWidth: 0.0, gap: wide ? 6.0 : 3.0 }}>
+        <view
+          label={`Drag ${label}`}
+          style={{
+            width: wide ? 76.0 : undefined,
+            shrink: 0.0,
+            paddingY: 3.0,
+            cursor: still ? undefined : "ew-resize",
+          }}
+          onDragStart={(e) => {
+            if (!still) {
+              hand.done();
+              turning = new Turning(e.x - e.deltaX, e.y - e.deltaY);
+              was = row.parts[at];
+            }
+          }}
+          onDrag={(e) => {
+            if (turning !== null) {
+              to(e.x, e.y, e.mods);
+            }
+          }}
+          onDragEnd={(e) => {
+            if (turning !== null && e.cancelled) {
+              turning = null;
+              hand.leave();
+            } else if (turning !== null) {
+              to(e.x, e.y, e.mods);
+              settle();
+            }
+          }}
+        >
+          <text style={{ maxLines: 1 }}>{name}</text>
+        </view>
+        <Typed
+          hand={hand}
+          row={row}
+          at={at}
+          text={row.parts[at]}
+          label={label}
+          still={still}
+          reads={(text) => typed(text, measure)}
+          steps={(text, by) => moved(text, by, measure)}
+        />
+      </view>
+    );
+  };
+});
+
+/** What the parts of a list are called: those of a place and of a turn by its axes. */
+function letters(row: Row): string[] {
+  const axes = row.name === "at" || row.name === "turn";
+  return row.parts.map((_, i) => axes ? "xyz".slice(i, i + 1) : `${i + 1}`);
+}
+
+export const NumbersField = component<FieldProps>(
+  ({ props }) => () => {
+    const { hand, label, row, still } = props;
+    if (row.parts.length === 1) {
+      return (
+        <NumberPart hand={hand} row={row} at={0} name={row.name} label={label} still={still} wide />
+      );
+    }
+    return (
+      <view style={{ grow: 1.0, minWidth: 0.0, gap: 2.0 }}>
+        <text style={{ maxLines: 1 }}>{row.name}</text>
+        <view style={{ ...LINE, gap: 8.0 }}>
+          {letters(row).map((letter, i) => (
+            <NumberPart
+              key={letter}
+              hand={hand}
+              row={row}
+              at={i as i64}
+              name={letter}
+              label={`${letter} of ${label}`}
+              still={still}
+              wide={false}
+            />
+          ))}
+        </view>
+      </view>
+    );
+  },
+);
+
+export const TextField = component<FieldProps>(
+  ({ props }) => () => {
+    const { hand, label, row, still } = props;
+    return (
+      <>
+        <text style={NAME}>{row.name}</text>
+        <Typed
+          hand={hand}
+          row={row}
+          at={0}
+          text={row.parts[0]}
+          label={label}
+          still={still}
+          reads={(text) => text}
+        />
+      </>
+    );
+  },
+);
+
+/** As one step. */
+function choose({ hand, row }: FieldProps, part: string): void {
+  const _ = hand.show(row, 0, part);
+  hand.done();
+}
+
+export const FlagField = component<FieldProps>(({ props, signal }) => {
+  const state = signal({ on: props.row.parts[0] === "true" });
+  effect(() => {
+    state.on = props.row.parts[0] === "true";
+  });
+  return () => (
+    <>
+      <text style={NAME}>{props.row.name}</text>
+      <Switch
+        size="xs"
+        label={props.label}
+        disabled={props.still}
+        model={() => state.on}
+        onCheckedChange={(on) => choose(props, on ? "true" : "false")}
+      />
+    </>
+  );
+});
+
+export const WordField = component<FieldProps>(({ props, signal }) => {
+  const state = signal<{ word: string | null }>({ word: props.row.parts[0] });
+  effect(() => {
+    state.word = props.row.parts[0];
+  });
+  return () => (
+    <>
+      <text style={NAME}>{props.row.name}</text>
+      <Select
+        size="xs"
+        label={props.label}
+        disabled={props.still}
+        items={[...props.row.words]}
+        itemKey={(w) => w}
+        itemLabel={(w) => w}
+        model={() => state.word}
+        onValueChange={(w) => {
+          if (w !== null) {
+            choose(props, w);
+          }
+        }}
+      />
+    </>
+  );
+});
