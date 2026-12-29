@@ -1,0 +1,137 @@
+// level-view (tests): a kind that says which of its values only makes it larger: the picture shows any size at once, and says what it can't.
+
+import { utf8Decode, utf8Encode } from "velt/encoding";
+import { mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { kind, Kind, Placed } from "velvet-levels";
+import { Geometry, Material, Quat, rgb, vec3, World } from "velvet-scene3d";
+import { Look, Looks, readLooks } from "../src/looks";
+import { Shown } from "../src/shown";
+import { makeLooks } from "../src/write";
+
+class Stands extends Placed {}
+
+const BARK = new Material({ color: rgb(0x806040) });
+
+/** A post, `size` metres high, and what `knots` does nobody but the game knows. */
+const POST: Kind<World> = kind(
+  "post",
+  { size: 2.0, knots: 0 as i64 },
+  {
+    grows: "size",
+    make: (world: World, thing) => {
+      const { size, knots } = thing.values;
+      const wide = knots === 0 ? 0.5 : 0.25;
+      const geometry = Geometry.box(wide * size, size, wide * size);
+      const position = thing.at + vec3(0.0, size * 0.5, 0.0);
+      const _ = world.add({ geometry, material: BARK, position });
+      return new Stands();
+    },
+  },
+);
+
+const LEVEL = `{ "format": "velvet-level 1", "things": [
+{ "id": "a", "kind": "post", "size": 8 },
+{ "id": "b", "kind": "post", "knots": 3 }
+] }`;
+
+const FOLDER = `${tmpdir()}/velvet-grows-${pid()}`;
+
+beforeAll(() => {
+  mkdirSync(FOLDER, { recursive: true });
+  writeFileSync(`${FOLDER}/town.level.json`, LEVEL);
+});
+
+afterAll(() => {
+  removeSync(FOLDER, { recursive: true });
+});
+
+/** The game's files, with `change` made in kinds.json. */
+async function looksOf(change: (text: string) => string = (t) => t): Promise<Looks> {
+  const { files, wrong } = await makeLooks<World>({
+    kinds: [POST],
+    levels: [`${FOLDER}/town`],
+    start: () => {
+      const world = new World();
+      return { game: world, world };
+    },
+  });
+  expect(wrong).toEqual([]);
+  return await readLooks("nowhere", async (name, _) => {
+    const bytes = files.get(name);
+    if (bytes == null) {
+      throw new Error("isn't there");
+    }
+    return name === "kinds.json" ? utf8Encode(change(utf8Decode([...bytes]))) : [...bytes];
+  });
+}
+
+const post = (looks: Looks, values: string): Look => looks.of(
+  looks.kinds[0],
+  "x",
+  JSON.parseValue(values),
+);
+
+describe("a value that only makes a thing larger", () => {
+  it("is in kinds.json, and read again", async () => {
+    const looks = await looksOf();
+    expect(looks.wrong).toEqual([]);
+    expect(looks.kinds[0].grows).toBe("size");
+  });
+
+  it("is seen at once, from the form that is nearest in size", async () => {
+    const looks = await looksOf();
+    const made = post(looks, `{ "size": 8, "knots": 0 }`);
+    expect([made.real, made.times, made.about]).toEqual([true, 1.0, ""]);
+    // 8 is nearer to 6 than 2 is, and 2 to 3.
+    const six = post(looks, `{ "size": 6, "knots": 0 }`);
+    expect([six.real, six.times, six.about]).toEqual([false, 0.75, "size"]);
+    expect(six.later).toEqual(["size"]);
+    expect(six.pieces[0] === made.pieces[0]).toBe(true);
+    const three = post(looks, `{ "size": 3, "knots": 0 }`);
+    expect(three.times).toBe(1.5);
+  });
+
+  it("doesn't lead to a form that is wrong in another value", async () => {
+    const looks = await looksOf();
+    // There is one of this size, and one with these knots: the size can be made, the knots can't.
+    const both = post(looks, `{ "size": 8, "knots": 3 }`);
+    expect([both.times, both.about]).toEqual([4.0, "size"]);
+    expect(both.later).toEqual(["size"]);
+    const other = post(looks, `{ "size": 4, "knots": 5 }`);
+    expect(other.later).toEqual(["size", "knots"]);
+    expect(other.about).toBe("size");
+  });
+
+  it("counts not where nothing could be drawn of it", async () => {
+    const looks = await looksOf();
+    for (const size of ["0", "-2", "1e300", "1e-300", "1e999"]) {
+      const look = post(looks, `{ "size": ${size}, "knots": 0 }`);
+      expect([look.times, look.about, look.real]).toEqual([1.0, "", false]);
+    }
+  });
+
+  it("is none where kinds.json names no number above 0", async () => {
+    for (const word of [`"height"`, `"knots"`, "7", `["size"]`]) {
+      const looks = await looksOf((t) => t.replace(`"grows": "size"`, `"grows": ${word}`));
+      expect(looks.kinds[0].grows).toBe("");
+      expect(post(looks, `{ "size": 3, "knots": 0 }`).times).toBe(1.0);
+    }
+  });
+
+  it("makes the thing larger in the picture, and that says what isn't its real form", async () => {
+    const looks = await looksOf();
+    const shown = new Shown(new World(), looks);
+    const place = { at: vec3(0.0, 0.0, 0.0), rotation: Quat.none, scale: 2.0 };
+    const line = JSON.parseValue(`{ "size": 3, "knots": 0 }`);
+    shown.add("x", "post", looks.kinds[0], place, line, false);
+    shown.world.update();
+    expect(Math.round(shown.world.box(shown.objectsOf("x")[0]).max.y * 100.0)).toBe(600.0);
+    expect(shown.insteadOf("x")?.about).toBe("size");
+    shown.take("x");
+    expect(shown.insteadOf("x")).toBeNull();
+    shown.world[Symbol.dispose]();
+  });
+});

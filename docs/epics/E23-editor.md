@@ -248,7 +248,8 @@ list by hand.
   Links don't count: nobody sees where one leads.
 - **Where the place counts,** each thing has a form of its own: kinds that `ask` what is around them, as grass does, and those that come out
   otherwise at another place, as an island whose hills are the world's. The tool finds these by making each kind at two places.
-- **Values that nobody made a form for** get the nearest one, and `Look.real` says that it isn't theirs. A kind that the files don't know is a
+- **Values that nobody made a form for** get the nearest one, and `Look.real` says that it isn't theirs; `Look.later` names the values whose doing
+  is seen only in the game. Where the kind says what makes it larger (`"grows"`, E26), the form is made as large as the thing says. A kind that the files don't know is a
   grey box. A level can always be opened.
 - **Old files:** a test of the game makes all anew and compares (`oldLooks`).
 - **In git or not:** together under a megabyte they are committed beside the levels, so that a fresh checkout opens in the editor at once;
