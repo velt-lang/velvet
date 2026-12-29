@@ -1,0 +1,382 @@
+// tune: `otherSetups`, which components of an app do something else once, as they are made. Code that is another there is seen only in one that
+// is made anew: a running one has been through it. All else, its render and the functions that it calls later, runs again by itself.
+
+import { readWhole, Span } from "../scan";
+import { packed, wholesOf } from "./reading";
+
+const OPENS = "([{";
+const CLOSES = ")]}";
+
+function isLetter(c: string): bool {
+  return /[\w$]/.test(c);
+}
+
+/** Whether `text` has the word `name`, and not as a field of something. */
+function mentions(text: string, name: string): bool {
+  for (let i = text.indexOf(name); i >= 0; i = text.indexOf(name, i + 1)) {
+    const [before, behind] = [text.charAt(i - 1), text.charAt(i + name.length)];
+    if (before !== "." && !isLetter(before) && !isLetter(behind)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** One function that a setup has by a name. */
+type Named = { readonly name: string; readonly at: Span };
+
+/** Goes through the code of one declaration, in which texts and comments are spaces. */
+class Walk {
+  readonly #code: string;
+  readonly #to: i64;
+
+  constructor(code: string, to: i64) {
+    [this.#code, this.#to] = [code, to];
+  }
+
+  /** Behind the spaces from `at` on. */
+  spaces(at: i64): i64 {
+    let i = at;
+    while (i < this.#to && this.#code[i] <= " ") {
+      i += 1;
+    }
+    return i;
+  }
+
+  is(at: i64, text: string): bool {
+    return this.#code.startsWith(text, at);
+  }
+
+  /** The word at `at`; "": none begins there. */
+  word(at: i64): string {
+    let i = at;
+    if (i > 0 && (isLetter(this.#code[i - 1]) || this.#code[i - 1] === ".")) {
+      return "";
+    }
+    while (i < this.#to && isLetter(this.#code[i])) {
+      i += 1;
+    }
+    return this.#code.slice(at, i);
+  }
+
+  /** Behind what is at `at`: a bracket with all in it, or one letter. */
+  over(at: i64): i64 {
+    if (!OPENS.includes(this.#code[at])) {
+      return at + 1;
+    }
+    let depth: i64 = 0;
+    for (let i = at; i < this.#to; i++) {
+      const c = this.#code[i];
+      depth += OPENS.includes(c) ? 1 : CLOSES.includes(c) ? -1 : 0;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+    return this.#to;
+  }
+
+  /** The first `text` from `at` on that is in no bracket; -1: none is before the end of the statement. */
+  find(at: i64, text: string): i64 {
+    for (let i = at; i < this.#to; i = this.over(i)) {
+      if (this.is(i, text) && !(text === "=" && this.is(i, "=>"))) {
+        return i;
+      }
+      if (this.is(i, ";") || CLOSES.includes(this.#code[i])) {
+        return -1;
+      }
+    }
+    return -1;
+  }
+
+  /** Behind the statement that `at` is in. */
+  end(at: i64): i64 {
+    const last = this.find(at, ";");
+    return last < 0 ? this.#to : last + 1;
+  }
+
+  /** Where the body of the arrow function at `at` begins; -1: none is there. */
+  arrow(at: i64): i64 {
+    let i = this.spaces(at);
+    if (this.word(i) === "async") {
+      i = this.spaces(i + 5);
+    }
+    const word = this.word(i);
+    if (word === "" && !this.is(i, "(")) {
+      return -1;
+    }
+    i = this.spaces(word === "" ? this.over(i) : i + (word.length as i64));
+    if (word === "" && this.is(i, ":")) {
+      i = this.find(i, "=>");
+    }
+    return i >= 0 && this.is(i, "=>") ? this.spaces(i + 2) : -1;
+  }
+
+  /** Behind the types that a call is given: `component<{ on: () => void }>`. */
+  types(at: i64): i64 {
+    if (!this.is(at, "<")) {
+      return at;
+    }
+    let depth: i64 = 0;
+    for (let i = at; i < this.#to; i = this.over(i)) {
+      depth += this.is(i, "<") ? 1 : this.is(i, ">") && !this.is(i - 1, "=>") ? -1 : 0;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+    return this.#to;
+  }
+
+  /** The function that a statement at `at` gives a name to; null: it does something else. */
+  named(at: i64): Named | null {
+    const word = this.word(at);
+    if (word === "function") {
+      const from = this.spaces(at + 8);
+      const body = this.find(from, "{");
+      return body < 0 ? null : { name: this.word(from), at: { from: at, to: this.over(body) } };
+    }
+    if (word !== "const" && word !== "let") {
+      return null;
+    }
+    const from = this.spaces(at + (word.length as i64));
+    const name = this.word(from);
+    const is = this.find(from, "=");
+    return name === "" || is < 0 || this.arrow(is + 1) < 0
+      ? null
+      : { name, at: { from: at, to: this.end(at) } };
+  }
+}
+
+/** What is run once of the component that `at` declares, in its parts; null: it declares none. */
+function setupIn(text: string, code: string, at: Span): string[] | null {
+  const walk = new Walk(code, at.to);
+  const is = walk.find(at.from, "=");
+  const called = is < 0 ? -1 : walk.spaces(is + 1);
+  if (called < 0 || walk.word(called) !== "component") {
+    return null;
+  }
+  const call = walk.types(called + 9);
+  const given = walk.is(call, "(") ? walk.spaces(call + 1) : -1;
+  const body = given < 0 ? -1 : walk.arrow(given);
+  if (body < 0) {
+    return null;
+  }
+  const parts: string[] = [packed(text, code, { from: given, to: body })];
+  if (!walk.is(body, "{")) {
+    // (Nothing but its render, most often.)
+    return walk.arrow(body) < 0 ? null : parts;
+  }
+  const end = walk.over(body) - 1;
+  const inside = new Walk(code, end);
+  const named: Named[] = [];
+  let from = body + 1;
+  const cut = (at: Span): void => {
+    parts.push(packed(text, code, { from, to: at.from }));
+    from = at.to;
+  };
+  let i = from;
+  while (i < end) {
+    const one = inside.named(i);
+    if (one !== null) {
+      named.push(one);
+      cut(one.at);
+      i = from;
+    } else if (inside.word(i) === "return") {
+      const to = inside.end(i);
+      const what = inside.spaces(i + 6);
+      const render = inside.word(what);
+      if (inside.arrow(what) >= 0 || named.some((n) => n.name === render)) {
+        cut({ from: i, to });
+      }
+      i = to;
+    } else {
+      i = inside.over(i);
+    }
+  }
+  parts.push(packed(text, code, { from, to: end }));
+  // A function that the setup calls, or gives to somebody who may, is a part of it, and so are those that this one calls.
+  let more = true;
+  while (more) {
+    more = false;
+    for (let k: i64 = 0; k < named.length; k++) {
+      const { at, name } = named[k];
+      if (parts.some((p) => mentions(p, name))) {
+        parts.push(packed(text, code, at));
+        const _ = named.splice(k, 1);
+        more = true;
+        break;
+      }
+    }
+  }
+  return parts.filter((p) => p !== "");
+}
+
+/** A text of the app, by its file: "pages/home.velt". */
+export type AppText = { readonly file: string; readonly text: string };
+
+/** A component whose setup is another: what it was, and what it is. */
+export type OtherSetup = {
+  readonly file: string;
+  readonly name: string;
+  readonly was: string;
+  readonly now: string;
+};
+
+/** Something at the top of a file that others there or in other files mention. */
+type Top = { readonly file: string; readonly name: string };
+
+/** What is known of one file. */
+type Known = {
+  /** Each component's own parts. */
+  readonly setups: Map<string, string[]>;
+  /** The constants and functions; no component, class or type: none of those is worked out as a setup runs. */
+  readonly tops: Map<string, string>;
+  /** By the name that it has here: what comes from another file of the app. */
+  readonly imports: Map<string, Top>;
+};
+
+/** The file that `from`, as `file` imports it, is; "": none of the app's own. */
+function fileAt(file: string, from: string): string {
+  if (!from.startsWith(".")) {
+    return "";
+  }
+  const parts = file.split("/").slice(0, -1);
+  for (const p of from.split("/")) {
+    if (p === "..") {
+      const _ = parts.pop();
+    } else if (p !== ".") {
+      parts.push(p);
+    }
+  }
+  return `${parts.join("/").replace(/\.velt$/, "")}.velt`;
+}
+
+function importsIn(file: string, text: string): Map<string, Top> {
+  const all = new Map<string, Top>();
+  for (const m of text.matchAll(/^import \{([^}]*)\} from "([^"]*)"/gm)) {
+    const there = fileAt(file, m[2] ?? "");
+    for (const one of there === "" ? [] : (m[1] ?? "").split(",")) {
+      const names = one.trim().split(/\s+as\s+/);
+      if (names[0] !== "") {
+        all.set(names[names.length - 1], { file: there, name: names[0] });
+      }
+    }
+  }
+  return all;
+}
+
+/** Throws `Unsure`. */
+function knownOf({ file, text }: AppText): Known {
+  const { declared, read } = readWhole(text);
+  const setups = new Map<string, string[]>();
+  const tops = new Map<string, string>();
+  for (const { at, name, words } of wholesOf(read.code, declared)) {
+    const setup = setupIn(text, read.code, at);
+    if (setup !== null) {
+      setups.set(name, setup);
+    } else if (/\b(?:const|let|function)\b/.test(words)) {
+      tops.set(name, packed(text, read.code, at));
+    }
+  }
+  return { setups, tops, imports: importsIn(file, text) };
+}
+
+/** An app's texts at one time. */
+export class AppTexts {
+  readonly #texts: Map<string, string>;
+  readonly #known: Map<string, Known | null> = new Map<string, Known | null>();
+
+  constructor(texts: readonly AppText[]) {
+    this.#texts = new Map<string, string>(texts.map((t): [string, string] => [t.file, t.text]));
+  }
+
+  /** Null: it isn't there, or can't be read. */
+  #of(file: string): Known | null {
+    const had = this.#known.get(file);
+    if (had !== undefined) {
+      return had;
+    }
+    const text = this.#texts.get(file);
+    let known: Known | null = null;
+    try {
+      known = text === undefined ? null : knownOf({ file, text });
+    } catch (_) {
+      // (Nothing is known of it.)
+    }
+    this.#known.set(file, known);
+    return known;
+  }
+
+  /** `parts` of `file`, with all the constants and functions that they mention, and that those do. */
+  whole(file: string, parts: readonly string[]): string {
+    const all = [...parts];
+    const seen = new Set<string>();
+    const waits: { file: string; text: string }[] = all.map((text) => ({ file, text }));
+    for (let i: i64 = 0; i < waits.length; i++) {
+      const one = waits[i];
+      const known = this.#of(one.file);
+      if (known === null) {
+        continue;
+      }
+      const tops = [
+        ...[...known.tops.keys()].map((name): [string, Top] => [name, { file: one.file, name }]),
+        ...known.imports,
+      ];
+      for (const [name, top] of tops) {
+        const key = `${top.file} ${top.name}`;
+        if (seen.has(key) || !mentions(one.text, name)) {
+          continue;
+        }
+        seen.add(key);
+        const text = this.#of(top.file)?.tops.get(top.name);
+        if (text !== undefined) {
+          all.push(text);
+          waits.push({ file: top.file, text });
+        }
+      }
+    }
+    return all.join("\n");
+  }
+
+  /** By the components' names: all that each does once. Comments and spaces are none of it. */
+  setups(file: string): Map<string, string> {
+    const all = new Map<string, string>();
+    for (const [name, parts] of this.#of(file)?.setups ?? new Map<string, string[]>()) {
+      all.set(name, this.whole(file, parts));
+    }
+    return all;
+  }
+
+  /** `files`, and those that import something of them, by way of others too. */
+  users(files: readonly string[]): string[] {
+    const all = [...files];
+    for (let i: i64 = 0; i < all.length; i++) {
+      for (const [file, text] of this.#texts) {
+        if (
+          !all.includes(file) && [...importsIn(file, text).values()].some((t) => t.file === all[i])
+        ) {
+          all.push(file);
+        }
+      }
+    }
+    return all;
+  }
+}
+
+/** The components whose setup is another since `changed` are. One that is new has nothing that stands already. On any thread. */
+export function otherSetups(
+  was: AppTexts,
+  now: AppTexts,
+  changed: readonly string[],
+): OtherSetup[] {
+  const all: OtherSetup[] = [];
+  for (const file of now.users(changed)) {
+    const before = was.setups(file);
+    for (const [name, setup] of now.setups(file)) {
+      const had = before.get(name);
+      if (had !== undefined && had !== setup) {
+        all.push({ file, name, was: had, now: setup });
+      }
+    }
+  }
+  return all;
+}

@@ -2,11 +2,15 @@
 
 import { EditorEnd } from "velvet-tune/live/editor-end";
 import { Over } from "velvet-tune/live/differences";
+import { First } from "velvet-tune/live/given-once";
 import { CodeDocument } from "velvet-code";
+import { FirstIn, onceThere, Steps } from "./compared";
 import { Copied } from "./copied";
 import { LiveText } from "./live-text";
 import { Lives } from "./lives";
-import { fileOf, Place } from "./place";
+import { InTurn } from "./in-turn";
+import { MadeWith } from "./made-with";
+import { fileOf, moduleOf, Place } from "./place";
 import { Job } from "./programs";
 
 /** So long (ms) a text rests before it is read again. */
@@ -24,6 +28,8 @@ export type SessionHears = {
   readonly paused?: () => void;
   /** It is gone, and may come again: it is started anew. */
   readonly left?: () => void;
+  /** What of the new code isn't seen by itself couldn't be found out. */
+  readonly wrong?: (why: string) => void;
   /** The app has ended; `why` "": as it should. */
   readonly over: (why: string) => void;
 };
@@ -76,6 +82,15 @@ export class Session {
   readonly #coming: Map<string, Layer> = new Map<string, Layer>();
   /** The documents that are open, by the files' names. */
   readonly #open: Map<string, CodeDocument> = new Map<string, CodeDocument>();
+  /** The files as they were when the app was started: its objects may be as old. */
+  #began: readonly Copied[] = [];
+  /** What of them is another since then, by the files. */
+  readonly #given: Map<string, readonly string[]> = new Map<string, readonly string[]>();
+  readonly #firsts: Map<string, First> = new Map<string, First>();
+  readonly #made: MadeWith;
+  readonly #looks: InTurn;
+  /** Counts the apps that were started. */
+  #starts: i64 = 0;
   /** When its program is over. */
   ended: Promise<void> = Promise.resolve();
   #end: EditorEnd | null = null;
@@ -92,9 +107,17 @@ export class Session {
     hears: SessionHears,
   ) {
     [this.place, this.program, this.#lives, this.#hears] = [place, program, lives, hears];
+    this.#made = new MadeWith((file) => moduleOf(place, file));
+    const { wrong } = hears;
+    this.#looks = new InTurn((why) => wrong?.(why));
     for (const { file, text } of files) {
       this.#now.set(file, new Layer(text));
     }
+    this.#began = files;
+  }
+
+  #texts(): Copied[] {
+    return [...this.#now].map(([file, { built }]) => ({ file, text: built }));
   }
 
   /** The app has said that it is there. */
@@ -149,6 +172,10 @@ export class Session {
         for (const layer of [...this.#now.values(), ...this.#coming.values()]) {
           layer.live?.refused(all);
         }
+      },
+      stays: (all) => {
+        this.#made.heard(all);
+        this.#markStays();
       },
       there: (is) => {
         if (this.#isOver) {
@@ -251,11 +278,16 @@ export class Session {
     this.#say();
   }
 
-  /** The app is built from all that was coming, and goes on. */
-  came(): void {
+  /**
+   * The app is built from all that was coming, and goes on. `isSame`: with new code in it, else it was started anew. `renews`: the components
+   * whose setup is another are to be made anew then.
+   */
+  came(isSame: bool = false, renews: bool = true): void {
     if (this.#isOver) {
       return;
     }
+    const was = this.#texts();
+    const changed = [...this.#coming.keys()];
     for (const [file, layer] of this.#coming) {
       this.#now.get(file)?.close(false);
       this.#now.set(file, layer);
@@ -263,8 +295,58 @@ export class Session {
         this.#enter(layer);
       }
     }
+    const now = this.#texts();
+    if (isSame) {
+      const [began, starts] = [this.#began, this.#starts];
+      const looks = this.#looks;
+      looks.add(() => this.#look({ began, was, now, changed, firsts: [] }, renews, starts));
+    } else {
+      this.#starts += 1;
+      this.#began = now;
+      this.#given.clear();
+      this.#firsts.clear();
+      this.#made.clear();
+      this.#markStays();
+      this.#markGiven();
+    }
     this.#coming.clear();
     this.#say();
+  }
+
+  /** What of the new code isn't seen by itself: for that something is made anew, or it is marked. */
+  async #look(steps: Steps, renews: bool, starts: i64): Promise<void> {
+    // (Those that the look before this one found, too.)
+    const firsts = [...this.#firsts].map(([file, first]): FirstIn => ({ file, first }));
+    const { given, setups } = await onceThere({ ...steps, firsts });
+    if (this.#isOver || starts !== this.#starts) {
+      return;
+    }
+    this.#end?.renew(this.#made.came(setups, renews));
+    for (const { all, file, first } of given) {
+      this.#given.set(file, all);
+      this.#firsts.set(file, first);
+    }
+    this.#markStays();
+    this.#markGiven();
+  }
+
+  #markStays(): void {
+    for (const [file, { live }] of this.#now) {
+      live?.stays(this.#made.threw(file));
+    }
+  }
+
+  #givenIn(file: string): string[] {
+    return [
+      ...(this.#given.get(file) ?? []),
+      ...this.#made.kept(file).map((name) => `const ${name}`),
+    ];
+  }
+
+  #markGiven(): void {
+    for (const [file, { live }] of this.#now) {
+      live?.given(this.#givenIn(file));
+    }
   }
 
   #follow(file: string, layer: Layer, document: CodeDocument): void {
@@ -285,6 +367,8 @@ export class Session {
         marks(document.uri, version, all);
       },
     });
+    layer.live.given(this.#givenIn(file));
+    layer.live.stays(this.#made.threw(file));
   }
 
   /** `isSaved`: its file has the text that it had last. Else that is gone, and the app has its own values again. */
