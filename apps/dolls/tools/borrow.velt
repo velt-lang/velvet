@@ -1,0 +1,224 @@
+// dolls: the same walk, on the original dummy and one with longer legs.
+// From the workspace root, pass an output PNG and optionally the time in seconds.
+import { readDir, writeFileSync } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { degrees, ONE, Quat, UP, vec3, ZERO } from "velvet-math";
+import {
+  Animator,
+  Camera,
+  Clip,
+  Feet,
+  findBones,
+  FootSurface,
+  Geometry,
+  Humanoid,
+  Light,
+  loadGltf,
+  Material,
+  Model,
+  ModelNode,
+  Renderer,
+  retarget,
+  rgb,
+  Sky,
+  World,
+} from "velvet-scene3d";
+import { dressed } from "../src/people";
+import { layers } from "./layers";
+
+const LONG = 1.25;
+const DT = 1.0 / 60.0;
+
+// Keep the skin's original bind pose. Grow both legs, ending the stretch at the shoes.
+function taller(model: Model): Model {
+  const plan = findBones(model);
+  const leg = plan.legs[0];
+  const up = (plan.places[leg.upper].y - plan.places[leg.end].y) * (LONG - 1.0);
+  const nodes = model.nodes.map((node, i): ModelNode => {
+    const n = i as i64;
+    if (n === plan.hips) {
+      return { ...node, position: node.position + UP * up };
+    }
+    if (plan.legs.some((l) => l.upper === n)) {
+      return { ...node, scale: ONE * LONG };
+    }
+    if (plan.legs.some((l) => l.end === n)) {
+      return { ...node, scale: ONE * (1.0 / LONG) };
+    }
+    return node;
+  });
+  return new Model(nodes, [], model.skins);
+}
+
+function walker(scene: World, plan: Humanoid, walk: Clip): Animator {
+  const animator = new Animator(scene, plan.model.addTo(scene));
+  const feet = animator.add(new Feet(plan));
+  feet.begin((_): FootSurface => ({ height: 0.0, normal: UP }));
+  const _ = animator.play(walk, { loop: true });
+  return animator;
+}
+
+function pair(scene: World, steps: i64): void {
+  const kinds = dressed();
+  const a = findBones(kinds[0].model, "short");
+  const b = findBones(taller(kinds[1].model), "tall");
+  const { walk, pace } = kinds[0];
+  const short = walker(scene, a, walk);
+  const tall = walker(scene, b, retarget(walk, a, b));
+  for (let i: i64 = 0; i <= steps; i++) {
+    const travel = ((steps - i) as f64) * DT * pace;
+    short.moveTo(vec3(0.61, 0.0, travel), Quat.none);
+    tall.moveTo(vec3(-0.61, 0.0, travel * LONG), Quat.none);
+    short.advance(i === 0 ? 0.0 : DT);
+    tall.advance(i === 0 ? 0.0 : DT);
+  }
+  short.show(1.0);
+  tall.show(1.0);
+}
+
+function stage(): World {
+  const scene = new World();
+  scene.sky = new Sky({
+    zenith: rgb(0xb9c6d8),
+    horizon: rgb(0xe9e4da),
+    ground: rgb(0x9a8f82),
+    intensity: 0.75,
+    sunSize: 0.0,
+    glowIntensity: 0.0,
+  });
+  scene.add({
+    light: Light.sun({ intensity: 2.8, shadows: true, shadowDistance: 12.0 }),
+    position: vec3(4.0, 7.0, -4.0),
+    lookAt: ZERO,
+  });
+  scene.add({
+    geometry: Geometry.box(40.0, 1.0, 40.0),
+    position: -UP * 0.5,
+    material: new Material({ color: rgb(0xb4a38c), roughness: 0.9 }),
+  });
+  return scene;
+}
+
+const [WIDE, HIGH]: [i64, i64] = [650, 540];
+
+type Borrowed = { plan: Humanoid; walk: Clip; pace: f64 };
+
+function stride(plan: Humanoid): f64 {
+  const { places, legs } = plan;
+  const { upper, lower, end } = legs[0];
+  return places[upper].distanceTo(places[lower]) + places[lower].distanceTo(places[end]);
+}
+
+function borrow(source: Humanoid, plan: Humanoid, walk: Clip, pace: f64): Borrowed {
+  return { plan, walk: retarget(walk, source, plan), pace: pace * stride(plan) / stride(source) };
+}
+
+// Start one cycle earlier so that the footprints are settled at the first key too.
+function stand(scene: World, who: Borrowed, turn: Quat, x: f64, moment: i64): void {
+  const animator = walker(scene, who.plan, who.walk);
+  const end = Math.round((1.0 + (moment as f64) / 4.0) * who.walk.duration / DT) as i64;
+  for (let i: i64 = 0; i <= end; i++) {
+    const travel = ((end - i) as f64) * DT * who.pace;
+    animator.moveTo(vec3(x, 0.0, 0.0) + turn.rotate(vec3(0.0, 0.0, travel)), turn);
+    animator.advance(i === 0 ? 0.0 : DT);
+  }
+  animator.show(1.0);
+}
+
+async function strip(path: string, a: Borrowed, b: Borrowed): Promise<void> {
+  const target = Texture.create(
+    WIDE as i32,
+    HIGH as i32,
+    Format.Rgba8,
+    TextureUse.Target | TextureUse.Read,
+  );
+  const renderer = new Renderer({ format: Format.Rgba8 });
+  const camera = new Camera({
+    position: vec3(0.0, 1.03, -4.5),
+    lookAt: UP * 0.96,
+    fov: degrees(28.0),
+  });
+  const row = WIDE * 4 * 4;
+  const pixels = new Array<u8>(row * HIGH * 2).fill(0);
+  for (let line: i64 = 0; line < 2; line++) {
+    const turn = Quat.fromAxisAngle(UP, (line as f64) * Math.PI * 0.5);
+    for (let k: i64 = 0; k < 4; k++) {
+      const scene = stage();
+      stand(scene, a, turn, 0.62, k);
+      stand(scene, b, turn, -0.62, k);
+      await renderer.prepare(scene, camera);
+      renderer.render(scene, camera, target);
+      const data = target.read();
+      for (let y: i64 = 0; y < HIGH; y++) {
+        for (let x: i64 = 0; x < WIDE * 4; x++) {
+          pixels[(line * HIGH + y) * row + k * WIDE * 4 + x] = data[y * WIDE * 4 + x];
+        }
+      }
+      scene[Symbol.dispose]();
+    }
+  }
+  writeFileSync(path, encodePng({ width: WIDE * 4, height: HIGH * 2, pixels }));
+  renderer.dispose();
+  target.dispose();
+}
+
+// From the workspace root after apps/neon/tools/fetch-people.sh, pass an output PNG and "people".
+async function people(path: string): Promise<void> {
+  const folder = "apps/neon/people";
+  const names = (await readDir(folder)).filter((name) => name.endsWith(".glb")).sort();
+  const plans: Humanoid[] = [];
+  for (const name of names) {
+    const model = await loadGltf(`${folder}/${name}`);
+    const plan = findBones(model, name);
+    console.log(`${name}: ambiguous roles ${plan.ambiguous.length} ${plan.ambiguous.join(", ")}`);
+    if (plans.length < 2 && model.clips.some((c) => c.name.startsWith("walk "))) {
+      plans.push(plan);
+    } else {
+      model.disposeImages();
+    }
+  }
+  if (plans.length < 2) {
+    throw new Error("expected two walking people from the city");
+  }
+  const [from, other] = plans;
+  const walk = from.model.clips.find((clip) => clip.name.startsWith("walk "));
+  if (walk === undefined) {
+    throw new Error("expected a walk");
+  }
+  const pace = parseFloat(walk.name.slice(5));
+  const own = findBones(dressed()[0].model, "dummy");
+  console.log(`${from.label} ${walk.name} on the dummy and ${other.label}`);
+  await strip(path, borrow(from, own, walk, pace), borrow(from, other, walk, pace));
+  from.model.disposeImages();
+  other.model.disposeImages();
+}
+
+async function main() {
+  const path = process.argv[2] ?? "";
+  if (path !== "" && process.argv[3] === "people") {
+    await people(path);
+    return;
+  }
+  const masked = process.argv[3] === "layers";
+  const time = masked ? 0.0 : parseFloat(process.argv[3] ?? "0.12");
+  if (path === "" || !(time >= 0.0 && time <= 60.0)) {
+    throw new Error("expected an output PNG and a time from 0 to 60 seconds, people or layers");
+  }
+  const scene = stage();
+  if (masked) {
+    layers(scene);
+  } else {
+    pair(scene, Math.round(time / DT) as i64);
+  }
+  const camera = new Camera({ fov: degrees(40.0) });
+  camera.position = masked ? vec3(0.0, 1.32, -3.65) : vec3(-2.35, 1.32, -3.2);
+  camera.lookAt(UP * 0.96);
+  const target = Texture.create(1920, 1280, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  const renderer = new Renderer({ format: Format.Rgba8 });
+  await renderer.prepare(scene, camera);
+  renderer.render(scene, camera, target);
+  writeFileSync(path, encodePng({ width: 1920, height: 1280, pixels: target.read() }));
+  renderer.dispose();
+  target.dispose();
+}

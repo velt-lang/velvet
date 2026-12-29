@@ -1,0 +1,263 @@
+// code-app: a desk for the tests of live values: the whole app on a small checkout, in which the compiler and the app that it builds are the
+// test's own.
+
+import { connect } from "velt/net";
+import { Lines } from "velvet-tune/live/lines";
+import { meetEditor } from "velvet-tune/live/meeting";
+import { Told } from "velvet-tune/live/messages";
+import { isShown } from "../src/live/compared";
+import { placeCopied, written } from "../src/live/copied";
+import { DevEvent, DevHappened } from "../src/live/dev-said";
+import { Lives } from "../src/live/lives";
+import { manifests } from "../src/live/manifests";
+import { liveValuesOf } from "../src/live/plugin";
+import { Job, Programs } from "../src/live/programs";
+import { Folder } from "./folder";
+
+const TUNE = `export const pkg: Package = { name: "tune", dependencies: { "velvet-kit": "workspace" } };
+`;
+const KIT = `export const pkg: Package = { name: "velvet-kit" };
+`;
+
+export const PART = `export const Part = component(() => () => (
+  <view label="One" style={{ gap: 12.0, width: size() }} />
+));
+`;
+export const QUESTION = "Do you trust the authors of ";
+const TITLE = "Live Values: Start or Stop";
+
+/** So long (ms) a program needs that ends slowly. */
+const SLOW = 200;
+
+/** Something that runs until the test ends it, or the editor does. */
+export class Work {
+  readonly done: Promise<string>;
+  /** Which program it writes, or is. */
+  readonly program: string;
+  isEnded: bool = false;
+  isOver: bool = false;
+  isSlow: bool = false;
+  #over: (why: string) => void = (_) => {};
+
+  constructor(program: string) {
+    this.program = program;
+    this.done = new Promise<string>((resolve) => {
+      this.#over = resolve;
+    });
+  }
+
+  over(why: string = ""): void {
+    this.isOver = true;
+    const over = this.#over;
+    over(why);
+  }
+
+  get job(): Job {
+    return {
+      done: this.done,
+      end: () => {
+        this.isEnded = true;
+        if (this.isSlow) {
+          const _ = setTimeout(() => this.over("it was ended"), SLOW);
+        } else {
+          this.over("it was ended");
+        }
+      },
+    };
+  }
+}
+
+/** Without the numbers of the code that they are for: `part.velt~1x2y3z#Part:0`. */
+export function unprinted(places: string): string {
+  return places.replace(/~\w+#/g, "#");
+}
+
+/** An app that was started, without a window: all that it was told, the last behind. */
+export class App extends Work {
+  readonly told: string[] = [];
+  /** The same with those numbers. */
+  readonly full: string[] = [];
+  /** The number of the last: the editor counts each time that it has something to say, sent or not. */
+  turn: i64 = 0;
+  isGone: bool = false;
+
+  async join(port: i64, secret: string): Promise<void> {
+    try {
+      const stream = await connect(`127.0.0.1:${port}`);
+      const lines = new Lines(stream);
+      await meetEditor(stream, lines, secret);
+      for (let line = await lines.next(100000); line !== null; line = await lines.next(100000)) {
+        const { overs, turn } = JSON.parse<Told>(line);
+        const all = overs.map((o) => `${o.place} ${o.name} ${o.text}`).join(", ");
+        this.full.push(all);
+        this.turn = turn;
+        this.told.push(unprinted(all));
+        await stream.write(`${JSON.stringify({ took: turn })}\n`);
+      }
+      stream.close();
+    } catch (_) {
+      // (Broken off.)
+    }
+    this.isGone = true;
+  }
+
+  get last(): string {
+    return this.told.at(-1) ?? "nothing";
+  }
+}
+
+/** `velt dev`, as far as the editor sees it: it says what happened, and its app comes and goes. */
+export class Dev extends Work {
+  readonly apps: App[] = [];
+  readonly #hears: (event: DevEvent) => void;
+  readonly #port: i64;
+  readonly #secret: string;
+
+  constructor(port: i64, secret: string, hears: (event: DevEvent) => void) {
+    super("dev");
+    [this.#port, this.#secret, this.#hears] = [port, secret, hears];
+  }
+
+  /** An app comes: the first, or one in place of the last. */
+  app(): App {
+    const app = new App("app");
+    this.apps.push(app);
+    const _ = app.join(this.#port, this.#secret);
+    return app;
+  }
+
+  says(happened: DevHappened, why: string = ""): void {
+    const hears = this.#hears;
+    hears({ happened, why });
+  }
+}
+
+export class Desk {
+  readonly app: Folder;
+  readonly builds: Work[] = [];
+  readonly apps: App[] = [];
+  /** What ran while a build began, by its program. */
+  readonly beside: string[] = [];
+  readonly lives: Lives = new Lives();
+  readonly file: string;
+
+  /** What was written into the copy, at each time. */
+  readonly writes: string[] = [];
+  readonly devs: Dev[] = [];
+  /** How often two texts were compared; and what a comparison that begins waits for. */
+  compared: i64 = 0;
+  held: Promise<void> | null = null;
+
+  constructor(name: string, isRoomy: bool = false, patience: i64 = 100000) {
+    const programs: Programs = {
+      isRoomy,
+      patience,
+      copy: async (place) => placeCopied(place),
+      manifests: async ({ apps }, root) => manifests(root, apps),
+      shows: async (built, text) => {
+        this.compared += 1;
+        const held = this.held;
+        if (held !== null) {
+          await held;
+        }
+        return await isShown(built, text);
+      },
+      write: (place, files) => {
+        this.writes.push(files.map((f) => f.file).join(", "));
+        return Promise.resolve(written(place, files));
+      },
+      develop: (_, port, secret, hears) => {
+        const dev = new Dev(port, secret, hears);
+        this.devs.push(dev);
+        return dev.job;
+      },
+      build: (_, program) => {
+        const work = new Work(program);
+        for (const w of [...this.builds, ...this.apps]) {
+          if (!w.isOver) {
+            this.beside.push(w.program);
+          }
+        }
+        this.builds.push(work);
+        return work.job;
+      },
+      start: (_, program, port, secret) => {
+        const app = new App(program);
+        this.apps.push(app);
+        const _j = app.join(port, secret);
+        return app.job;
+      },
+    };
+    const files = {
+      "apps/gallery/src/part.velt": PART,
+      "apps/gallery/src/other.velt": "export const a = 1;\n",
+      "apps/tune/src/live.velt": "// It\n",
+      "apps/tune/package.velt": TUNE,
+      "packages/kit/package.velt": KIT,
+      "velt.lock.json": "{}\n",
+    };
+    this.app = new Folder(`live-${name}`, files, [liveValuesOf(this.lives, (_) => programs)]);
+    this.file = `${this.app.path}/apps/gallery/src/part.velt`;
+  }
+
+  get uri(): string {
+    return `file://${this.file}`;
+  }
+
+  async open(): Promise<void> {
+    const _ = await this.app.bench.open(this.file);
+    await this.app.until(() => this.app.bench.files.get(this.file) !== null);
+  }
+
+  /** Presses, and waits for the question. */
+  async asked(): Promise<void> {
+    this.press();
+    await this.app.until(() => this.app.hears(QUESTION));
+  }
+
+  /** Asks, and says yes. */
+  async trusted(): Promise<void> {
+    await this.asked();
+    this.app.click("button", "Trust, Build and Start");
+  }
+
+  press(): void {
+    const command = this.app.bench.commands.find((c) => c.title === TITLE);
+    command!.run(this.app.bench);
+    this.app.frames();
+  }
+
+  put(was: string, now: string): void {
+    const document = this.app.bench.files.get(this.file)!;
+    const from = document.text.indexOf(was) as i64;
+    const _ = document.edit([{ from, to: from + (was.length as i64), text: now }]);
+    this.app.frames();
+  }
+
+  async save(): Promise<void> {
+    const _ = await this.app.bench.save();
+    this.app.frames();
+  }
+
+  /** It is built and the app is there. */
+  async ready(nth: i64): Promise<App> {
+    await this.app.until(() => this.builds.length === nth);
+    // (A build that failed had no app.)
+    const app = this.apps.length;
+    this.builds[nth - 1].over();
+    await this.app.until(() => this.apps.length > app && this.app.hears("Live: running"));
+    return this.apps[app];
+  }
+
+  static async running(name: string): Promise<Desk> {
+    const d = new Desk(name);
+    await d.open();
+    await d.trusted();
+    const _ = await d.ready(1);
+    return d;
+  }
+
+  end(): void {
+    this.app.end();
+  }
+}

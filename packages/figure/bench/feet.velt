@@ -1,0 +1,120 @@
+// figure: 100 walkers with and without Feet, first on a plane and then over a physics floor.
+// scripts/limit.pl 120 velt run --release --backend cranelift packages/figure/bench/feet.velt
+
+import { Quat, vec3 } from "velvet-math";
+import * as physics from "velvet-physics";
+import { dummy } from "velvet-ragdoll";
+import { Animator, Feet, findBones, FootSurface, World } from "velvet-scene3d";
+import { FigureKind, Figures } from "../src/lib";
+
+const COUNT = 100;
+const DT = 1.0 / 60.0;
+const STEPS = 60;
+const kind = new FigureKind(dummy());
+const bones = findBones(kind.model);
+const normal = vec3(-0.25, 1.0, 0.0).normalized();
+
+function walkers(withFeet: bool): Animator[] {
+  const world = new World();
+  const all: Animator[] = [];
+  for (let i = 0; i < COUNT; i++) {
+    const animator = new Animator(world, kind.model.addTo(world));
+    const _ = animator.play(kind.walk, { from: kind.walk.duration * i / COUNT });
+    if (withFeet) {
+      const feet = animator.add(new Feet(bones));
+      feet.begin((at): FootSurface => ({ height: at.x * 0.25, normal }));
+    }
+    all.push(animator);
+  }
+  return all;
+}
+
+function time(all: readonly Animator[], from: f64): f64 {
+  const start = performance.now();
+  for (let i = 1; i <= STEPS; i++) {
+    const at = vec3(0.0, 0.0, -(from + i) * DT * kind.pace);
+    for (const animator of all) {
+      animator.moveTo(at, Quat.none);
+      animator.advance(DT);
+    }
+  }
+  return (performance.now() - start) / STEPS;
+}
+
+function report(name: string, values: readonly f64[]): void {
+  const sorted = values.toSorted((a, b) => a - b);
+  const mid = sorted[Math.floor(sorted.length / 2.0)];
+  console.log(
+    `${name}, ms per step for ${COUNT}: best ${sorted[0].toFixed(4)}, median ${mid.toFixed(4)}`,
+  );
+}
+
+/** Each group owns its floor, characters and ragdolls. Only one group has a Feet layer. */
+class Crowd {
+  readonly bodies: physics.World = new physics.World();
+  readonly people: Figures;
+
+  constructor(withFeet: bool) {
+    this.bodies.add({
+      type: "fixed",
+      shape: physics.Shape.box(200.0, 2.0, 200.0),
+      position: vec3(0.0, -1.0, 0.0),
+    });
+    this.people = new Figures(new World(), this.bodies);
+    for (let i = 0; i < COUNT; i++) {
+      const position = vec3((i % 10) * 2.0, 0.01, Math.floor(i / 10.0) * 2.0);
+      const person = this.people.add(kind, { position });
+      const feet = person.feet;
+      if (feet === null || (!withFeet && !person.animator.remove(feet))) {
+        throw new Error("expected a Feet layer on every walker");
+      }
+      person.walk(vec3(0.0, 0.0, -kind.pace));
+    }
+  }
+
+  time(): f64 {
+    const start = performance.now();
+    for (let i = 0; i < STEPS; i++) {
+      this.people.before(DT);
+      this.bodies.step(DT);
+      this.people.after(DT);
+    }
+    const elapsed = performance.now() - start;
+    for (const person of this.people.all) {
+      if (person.state !== "walking" || !person.character.onGround) {
+        throw new Error("walker left the ground");
+      }
+    }
+    return elapsed / STEPS;
+  }
+}
+
+type Batch = (from: f64) => f64;
+
+function compare(name: string, plain: Batch, fitted: Batch): void {
+  const without: f64[] = [];
+  const withLayer: f64[] = [];
+  const extra: f64[] = [];
+  // Leave the first batch out. Alternate which goes first with matching times and phases.
+  for (let i = 0; i <= 21; i++) {
+    const first = i % 2 === 0;
+    const a = first ? plain(i * STEPS) : fitted(i * STEPS);
+    const b = first ? fitted(i * STEPS) : plain(i * STEPS);
+    if (i > 0) {
+      without.push(first ? a : b);
+      withLayer.push(first ? b : a);
+      extra.push(first ? b - a : a - b);
+    }
+  }
+  report(`${name} without Feet`, without);
+  report(`${name} with Feet`, withLayer);
+  report(`${name} cost of Feet including ground queries`, extra);
+}
+
+const plain = walkers(false);
+const fitted = walkers(true);
+compare("clips on a plane", (from) => time(plain, from), (from) => time(fitted, from));
+
+const bare = new Crowd(false);
+const crowd = new Crowd(true);
+compare("Figures on a physics floor", (_) => bare.time(), (_) => crowd.time());

@@ -1,0 +1,231 @@
+// code-app: a kept program ends when its starter does, however that ends. A small program is built for it, as the test itself can't be
+// ended: it starts itself as the keeper, and that something that runs until it is ended.
+
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { ChildProcess, execSync, spawn as start } from "velt/process/child";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { KEEP } from "../src/live/kept";
+
+const MANIFEST = `import type { Package } from "velt/package";
+
+export const pkg: Package = { name: "keeps", version: "0.1.0" };
+`;
+/** Each writes its number into the folder. `start` runs until it is ended; so does what is kept. */
+const MAIN = `import { writeFileSync } from "velt/fs";
+import { exit, pid } from "velt/process";
+import { spawn as start } from "velt/process/child";
+import { inputEnds, keep, KEEP } from "./kept";
+
+const [self, _main, first, folder, ...rest] = process.argv;
+
+async function main(): Promise<void> {
+  writeFileSync(\`\${folder}/\${first.slice(2)}\`, \`\${pid()}\`);
+  if (first === KEEP) {
+    exit((await keep(rest[0], rest.slice(1), inputEnds)) as i32);
+  }
+  if (first === "--start") {
+    const _ = start(self, [KEEP, folder, ...rest], { stdin: "pipe" });
+  }
+  await sleep(600000);
+}
+`;
+const IDLE = `import { writeFileSync } from "velt/fs";
+import { pid } from "velt/process";
+
+async function main(): Promise<void> {
+  writeFileSync("idle", \`\${pid()}\`);
+  await sleep(600000);
+}
+`;
+
+/** So many functions that a check of them takes seconds. (None calls another: so many calls at once are more than Windows' stack holds.) */
+const MANY = 16000;
+
+/** `more`: with another field in a type that all of it uses, and writes "second" in place of "first" when it runs. */
+function heavy(more: bool): string {
+  const parts = [`type T = { a: f64${more ? "; b: f64" : ""} };\n`];
+  for (let i: i64 = 0; i < MANY; i++) {
+    parts.push(
+      `function f${i}(t: T): f64 {\n  return [t.a, ${i}.0].map((x) => x * t.a).length;\n}\n`,
+    );
+  }
+  const [name, made] = more ? ["second", "{ a: 1.0, b: 2.0 }"] : ["first", "{ a: 1.0 }"];
+  return `import { writeFileSync } from "velt/fs";
+${parts.join("")}
+async function main(): Promise<void> {
+  const t: T = ${made};
+  writeFileSync("${name}", \`\${f${MANY - 1}(t)}\`);
+  await sleep(600000);
+}
+`;
+}
+
+/** A program that runs: who started it, and how long it has worked (s). */
+type Runs = { readonly id: i64; readonly by: i64; readonly worked: f64 };
+
+const ON_WINDOWS = `Get-CimInstance Win32_Process | ForEach-Object {
+  "$($_.ProcessId) $($_.ParentProcessId) 0:$([int64](($_.KernelModeTime + $_.UserModeTime) / 10000000))"
+}`;
+
+/** All that a test saw running, and when first (ms). When it fails some may be left. */
+const seen = new Map<i64, f64>();
+
+/** All that `root` started, and what these did, with itself. */
+function tree(root: i64): Runs[] {
+  const { stdout } =
+    platform() === "win32"
+      ? execSync("powershell", ["-NoProfile", "-Command", ON_WINDOWS])
+      : execSync("ps", ["-axo", "pid=,ppid=,time="]);
+  const all = stdout
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/))
+    .filter((w) => w.length === 3)
+    .map(
+      ([id, by, time]): Runs => ({
+        id: parseInt(id) as i64,
+        by: parseInt(by) as i64,
+        worked: secondsIn(time),
+      }),
+    );
+  const ours = all.filter((r) => r.id === root);
+  for (let i: i64 = 0; i < ours.length; i++) {
+    ours.push(...all.filter((r) => r.by === ours[i].id && r.id !== r.by));
+    seen.set(ours[i].id, seen.get(ours[i].id) ?? performance.now());
+  }
+  return ours;
+}
+
+function worked(root: i64): f64 {
+  return tree(root).reduce((s, r) => s + r.worked, 0.0);
+}
+
+/** Of "[[days-]hours:]minutes:seconds". */
+function secondsIn(time: string): f64 {
+  return time.split(/[-:]/).reduce((s, part) => s * 60.0 + parseFloat(part), 0.0);
+}
+
+/** (A number may be another program's by now: that one is younger. On Windows they are in a job, which ends with its first.) */
+function clearUp(): void {
+  for (const [id, since] of platform() === "win32" ? [] : [...seen]) {
+    const said = execSync("ps", ["-o", "etime=,comm=", "-p", `${id}`]).stdout.trim();
+    if (said === "") {
+      continue;
+    }
+    const [age, name] = said.split(/\s+/);
+    const isOurs = secondsIn(age) + 2.0 > (performance.now() - since) / 1000.0;
+    if (id > 1 && isOurs && /(^|\/)(velt|veltc|keeps)$/.test(name)) {
+      const _ = execSync("kill", ["-9", `${id}`]);
+    }
+  }
+}
+
+const FOLDER = `${realpathSync(tmpdir())}/velvet-kept-${pid()}`;
+const PROGRAM = `${FOLDER}/keeps${platform() === "win32" ? ".exe" : ""}`;
+
+/** Whether there is a program with this number. */
+function runs(n: i64): bool {
+  if (platform() === "win32") {
+    return execSync("tasklist", ["/NH", "/FI", `PID eq ${n}`]).stdout.includes(`${n}`);
+  }
+  // (One that ended and that nobody has asked about yet is listed, as "Z".)
+  const { code, stdout } = execSync("ps", ["-o", "stat=", "-p", `${n}`]);
+  return code === 0 && !stdout.trim().startsWith("Z");
+}
+
+async function until(is: () => bool, what: string, most: i64 = 10000): Promise<void> {
+  const end = performance.now() + (most as f64);
+  while (!is()) {
+    if (performance.now() > end) {
+      throw new Error(`not within ${most} ms: ${what}`);
+    }
+    await sleep(20);
+  }
+}
+
+/** The number that a program wrote; 0: it hasn't yet. */
+function numberOf(name: string): i64 {
+  const file = `${FOLDER}/${name}`;
+  const n = existsSync(file) ? parseInt(readFileSync(file)) : 0.0;
+  return n > 1.0 ? n as i64 : 0;
+}
+
+/** Starts the starter, with `kept` for what is to be kept, and waits until all three run. */
+async function started(kept: readonly string[], most: i64): Promise<ChildProcess> {
+  for (const name of ["start", "keep", "idle"]) {
+    rmSync(`${FOLDER}/${name}`, { force: true });
+  }
+  const starter = start(PROGRAM, ["--start", FOLDER, ...kept], { cwd: FOLDER, stdin: "ignore" });
+  await until(() => numberOf("idle") > 0, "the kept program runs", most);
+  expect(runs(numberOf("keep"))).toBe(true);
+  expect(runs(numberOf("idle"))).toBe(true);
+  expect(tree(starter.pid as i64).length).toBeGreaterThan(2);
+  return starter;
+}
+
+/** Ends the starter as a crash would (by its handle), and waits until neither of the others is left. */
+async function crashed(starter: ChildProcess): Promise<void> {
+  const [keeper, idle] = [numberOf("keep"), numberOf("idle")];
+  starter.kill("SIGKILL");
+  const _ = await starter.wait();
+  await until(() => !runs(idle), "what was kept is over");
+  await until(() => !runs(keeper), "the keeper is over");
+  starter.close();
+}
+
+describe("a kept program", () => {
+  beforeAll(() => {
+    mkdirSync(`${FOLDER}/src`, { recursive: true });
+    writeFileSync(`${FOLDER}/package.velt`, MANIFEST);
+    writeFileSync(
+      `${FOLDER}/src/kept.velt`,
+      readFileSync(`${import.meta.dirname}/../src/live/kept.velt`),
+    );
+    writeFileSync(`${FOLDER}/src/main.velt`, MAIN);
+    writeFileSync(`${FOLDER}/src/idle.velt`, IDLE);
+    writeFileSync(`${FOLDER}/src/heavy.velt`, heavy(false));
+    const built = execSync("velt", ["build", "src/main.velt", "-o", PROGRAM], { cwd: FOLDER });
+    if (built.code !== 0) {
+      throw new Error(built.stderr);
+    }
+  });
+  afterAll(() => {
+    clearUp();
+    rmSync(FOLDER, { recursive: true, force: true });
+  });
+
+  it("ends when its starter is ended by force", async () => {
+    // (It is kept as the third "idle": the starter without anything to start.)
+    await crashed(await started([PROGRAM, "--idle", FOLDER], 10000));
+  });
+
+  it("ends so with velt dev too, and the app that this runs", async () => {
+    await crashed(await started(["velt", "dev", "src/idle.velt"], 60000));
+  });
+
+  it("ends when it is asked to while velt dev checks, at first and after a change", async () => {
+    const has = (name: string): bool => existsSync(`${FOLDER}/${name}`);
+    for (const isFirst of [true, false]) {
+      // (As the editor starts it and, at "Stop", closes its input.)
+      const args = [KEEP, FOLDER, "velt", "dev", "src/heavy.velt"];
+      const keeper = start(PROGRAM, args, { cwd: FOLDER, stdin: "pipe" });
+      const root = keeper.pid as i64;
+      let before = 0.0;
+      if (!isFirst) {
+        await until(() => has("first"), "the app runs", 120000);
+        before = worked(root);
+        writeFileSync(`${FOLDER}/src/heavy.velt`, heavy(true));
+      }
+      await until(() => worked(root) >= before + 1.0, "it checks", 60000);
+      const all = tree(root).map((r) => r.id);
+      expect(all.length).toBeGreaterThan(2);
+      await keeper.closeStdin();
+      await until(() => all.every((id) => !runs(id)), "nothing of it is left");
+      // (It was in the middle of it: what it checked never ran.)
+      expect([has("first"), has("second")]).toEqual([!isFirst, false]);
+      const _ = await keeper.wait();
+      keeper.close();
+    }
+  });
+});

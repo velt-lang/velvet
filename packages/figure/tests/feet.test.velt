@@ -1,0 +1,396 @@
+// figure: the same dummy as a Figure, without a renderer. Read steps before any picture.
+import { describe, expect, it } from "velt/test";
+import { degrees, Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import {
+  Animator,
+  Feet,
+  findBones,
+  FootGround,
+  FootSurface,
+  ModelInstance,
+  Pose,
+  PoseLayer,
+  World,
+} from "velvet-scene3d";
+import { DT, KIND, Room } from "./help";
+
+const BONES = findBones(KIND.model);
+const LEFT = BONES.legs[0];
+const RIGHT = BONES.legs[1];
+const SLOPE = degrees(20.0);
+
+function flat(_at: Vec3): FootSurface {
+  return { height: 0.0, normal: UP };
+}
+
+function slope(at: Vec3): FootSurface {
+  return { height: at.x * Math.tan(SLOPE), normal: vec3(-Math.sin(SLOPE), Math.cos(SLOPE), 0.0) };
+}
+
+class Watch extends PoseLayer {
+  ankle: Vec3 = ZERO;
+  other: Vec3 = ZERO;
+  front: Vec3 = ZERO;
+  knee: Vec3 = ZERO;
+  hip: Vec3 = ZERO;
+  up: Vec3 = ZERO;
+
+  override advance(pose: Pose, _dt: f64): void {
+    const foot = pose.modelPlace(LEFT.end);
+    this.ankle = pose.toWorld(foot.position);
+    this.other = pose.toWorld(pose.modelPlace(RIGHT.end).position);
+    const tip = foot.position + foot.rotation.rotate(vec3(0.0, 0.0, -1.0));
+    this.front = (pose.toWorld(tip) - this.ankle).normalized();
+    this.knee = pose.toWorld(pose.modelPlace(LEFT.lower).position);
+    this.hip = pose.toWorld(pose.modelPlace(LEFT.upper).position);
+    this.up = foot.rotation.rotate(UP);
+  }
+}
+
+class Walker {
+  readonly world: World = new World();
+  readonly instance: ModelInstance;
+  readonly animator: Animator;
+  readonly feet: Feet;
+  readonly clip: Watch;
+  readonly step: Watch;
+
+  constructor(ground: FootGround) {
+    this.instance = KIND.model.addTo(this.world);
+    this.animator = new Animator(this.world, this.instance);
+    this.clip = this.animator.add(new Watch());
+    this.feet = this.animator.add(new Feet(BONES));
+    this.step = this.animator.add(new Watch());
+    this.feet.begin(ground);
+  }
+
+  go(at: Vec3 = ZERO, turn: Quat = Quat.none): void {
+    this.animator.moveTo(at, turn);
+    this.animator.advance(DT);
+  }
+
+  picture(t: f64, n: i64 = LEFT.end): Vec3 {
+    this.animator.show(t);
+    this.world.update();
+    return this.world.worldPosition(this.instance.objects[n]);
+  }
+}
+
+describe("Feet", () => {
+  it("fades like a switch across the distance boundary on stairs without asking far away", () => {
+    let calls = 0;
+    const steps = (at: Vec3): FootSurface => ({
+      height: 0.18 * Math.floor(-at.z / 0.29),
+      normal: UP,
+    });
+    const auto = new Walker((at) => {
+      calls++;
+      return steps(at);
+    });
+    const manual = new Walker(steps);
+    const _ = auto.animator.play(KIND.walk);
+    const __ = manual.animator.play(KIND.walk);
+    for (let i = 0; i < 96; i++) {
+      const far = i >= 24 && i < 64;
+      const every: i64 = far ? 2 : 1;
+      const z = -i * DT * KIND.pace;
+      const root = vec3(0.0, 0.18 * Math.floor(-z / 0.29), z);
+      auto.animator.every = every;
+      manual.animator.every = every;
+      manual.feet.enabled = !far;
+      calls = 0;
+      auto.go(root);
+      manual.go(root);
+      if (far) {
+        expect(calls).toBe(0);
+      } else if (i < 24 || i > 66) {
+        expect(calls).toBeGreaterThan(0);
+      }
+      // Matching every joint at every picture also bounds its speed by the ordinary fade.
+      for (let p = 1; p <= 4; p++) {
+        const t = p / 4.0;
+        auto.animator.show(t);
+        manual.animator.show(t);
+        auto.world.update();
+        manual.world.update();
+        for (const [j, joint] of auto.instance.objects.entries()) {
+          const a = auto.world.worldPosition(joint);
+          const b = manual.world.worldPosition(manual.instance.objects[j]);
+          expect(a.distanceTo(b)).toBeLessThan(1e-7);
+        }
+      }
+    }
+  });
+
+  it("leaves every joint on level ground within a millimetre of its rest pose", () => {
+    const w = new Walker(flat);
+    w.go();
+    expect(w.feet.planted(0)).toBe(true);
+    for (let n: i64 = 0; n < (BONES.places.length as i64); n++) {
+      expect(w.picture(1.0, n).distanceTo(BONES.places[n])).toBeLessThan(0.001);
+    }
+  });
+
+  it("keeps both ankles within the 2 cm contact band for a whole walk on level ground", () => {
+    const w = new Walker(flat);
+    const _ = w.animator.play(KIND.walk);
+    w.go();
+    const count = Math.ceil(KIND.walk.duration / DT);
+    for (let i = 1; i <= count; i++) {
+      const [a, b] = [w.step.ankle, w.step.other];
+      const [left, right] = [w.clip.ankle, w.clip.other];
+      w.go(vec3(0.0, 0.0, -KIND.pace * DT * i));
+      // The sampled clip rolls over the toes. A correction must stay within the landing band.
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeLessThan(0.02);
+      expect(w.step.other.distanceTo(w.clip.other)).toBeLessThan(0.02);
+      expect(w.step.ankle.distanceTo(a)).toBeLessThan(w.clip.ankle.distanceTo(left) + 0.005);
+      expect(w.step.other.distanceTo(b)).toBeLessThan(w.clip.other.distanceTo(right) + 0.005);
+    }
+  });
+
+  it("keeps the clip's outward knee bend when a low tread raises the ankle", () => {
+    const w = new Walker((_): FootSurface => ({ height: 0.01, normal: UP }));
+    const _ = w.animator.play(KIND.walk, { from: KIND.walk.duration * 0.25, speed: 0.0 });
+    w.go();
+    const { hip, knee, ankle } = w.clip;
+    const axis = (ankle - hip).normalized();
+    const bend = knee - hip - axis * (knee - hip).dot(axis);
+    // The ankle moved, so measure across the plane through the new leg and the old bend.
+    const across = (w.step.ankle - w.step.hip).cross(bend).normalized();
+    expect(w.step.ankle.y - ankle.y).toBeGreaterThan(0.005);
+    expect(Math.abs((w.step.knee - w.step.hip).dot(across))).toBeLessThan(0.001);
+  });
+
+  it("lowers the hips for the downhill foot and turns the soles with a 20 degree slope", () => {
+    const w = new Walker(slope);
+    w.go();
+    const { ankle, hip, up } = w.step;
+    expect(hip.y).toBeLessThan(BONES.places[LEFT.upper].y - 0.03);
+    expect(ankle.y).toBeCloseTo(slope(ankle).height + 0.09, 6);
+    expect(up.distanceTo(slope(ankle).normal)).toBeLessThan(1e-6);
+    const other = w.picture(1.0, RIGHT.end);
+    expect(other.y).toBeCloseTo(slope(other).height + 0.09, 6);
+    expect(w.picture(1.0).distanceTo(ankle)).toBeLessThan(1e-7);
+  });
+
+  it("limits the sole to 35 degrees even on a steeper face", () => {
+    const w = new Walker((_): FootSurface => ({ height: 0.0, normal: vec3(0.0, 0.5, 0.866) }));
+    w.go();
+    expect(w.step.up.y).toBeCloseTo(Math.cos(degrees(35.0)), 6);
+  });
+
+  it("bends the knee forwards over a stone under just one foot", () => {
+    const w = new Walker((at): FootSurface => ({ height: at.x < 0.0 ? 0.14 : 0.0, normal: UP }));
+    w.go();
+    const { ankle, knee, hip } = w.step;
+    expect(ankle.y).toBeCloseTo(0.23, 6);
+    expect(w.picture(1.0, RIGHT.end).y).toBeCloseTo(0.09, 6);
+    expect(knee.z).toBeLessThan(-0.15);
+    expect(knee.distanceTo(hip)).toBeCloseTo(0.42, 3);
+    const length = BONES.places[LEFT.lower].distanceTo(BONES.places[LEFT.end]);
+    expect(knee.distanceTo(ankle)).toBeCloseTo(length, 6);
+  });
+
+  it("lets go softly in a gap and takes the weight back when enabled", () => {
+    let here = true;
+    const w = new Walker((_): FootSurface | null => here ? { height: 0.12, normal: UP } : null);
+    w.go();
+    here = false;
+    w.go();
+    expect(w.feet.planted(0)).toBe(false);
+    expect(w.step.ankle.y).toBeGreaterThan(0.18);
+    expect(w.step.ankle.y).toBeLessThan(0.21);
+    for (let i = 0; i < 10; i++) {
+      w.go();
+    }
+    expect(w.step.ankle.y).toBeCloseTo(0.09, 6);
+    here = true;
+    w.feet.enabled = false;
+    w.go();
+    expect(w.step.ankle.y).toBeCloseTo(0.09, 6);
+    w.feet.enabled = true;
+    w.go();
+    expect(w.step.ankle.y).toBeGreaterThan(0.09);
+    expect(w.step.ankle.y).toBeLessThan(0.13);
+  });
+
+  it("keeps the same footprint for a minute, including small shifts of the hips", () => {
+    const w = new Walker(slope);
+    w.go();
+    const first = w.step.ankle;
+    for (let i = 0; i < 3600; i++) {
+      w.go(vec3(Math.min(i, 20.0) * 0.0004, 0.0, 0.0));
+      expect(w.step.ankle.distanceTo(first)).toBeLessThan(1e-6);
+    }
+    expect(w.picture(0.5).distanceTo(first)).toBeLessThan(1e-6);
+  });
+
+  it("releases the old footprint on a sudden turn", () => {
+    const w = new Walker(slope);
+    w.go();
+    const half = Quat.fromAxisAngle(UP, Math.PI);
+    w.go(ZERO, half);
+    expect(w.feet.planted(0)).toBe(false);
+    for (let i = 0; i < 12; i++) {
+      w.go(ZERO, half);
+    }
+    expect(w.feet.planted(0)).toBe(true);
+    expect(w.step.ankle.x).toBeCloseTo(0.1, 6);
+    expect(w.step.ankle.y).toBeCloseTo(0.09 + 0.1 * Math.tan(SLOPE), 6);
+    w.go(vec3(0.004, 0.0, 0.0), half);
+    expect(w.feet.planted(0)).toBe(false);
+  });
+
+  it("holds the sole's heading then steps around during a quarter turn in three seconds", () => {
+    const w = new Walker(flat);
+    w.go();
+    const start = w.step.front;
+    let releases = 0;
+    for (let i = 1; i <= 180; i++) {
+      const held = w.feet.planted(0);
+      const previous = w.step.front;
+      w.go(ZERO, Quat.fromAxisAngle(UP, degrees(i * 0.5)));
+      if (i <= 68) {
+        expect(w.feet.planted(0)).toBe(true);
+        expect(w.step.front.distanceTo(start)).toBeLessThan(1e-6);
+      }
+      if (held && !w.feet.planted(0)) {
+        releases++;
+      }
+      expect(w.step.front.dot(previous)).toBeGreaterThan(Math.cos(degrees(7.0)));
+      expect(w.step.front.dot(w.clip.front)).toBeGreaterThan(Math.cos(degrees(36.0)));
+    }
+    expect(releases).toBe(2);
+  });
+
+  it("releases within 12 cm of sideways drift over five seconds without snapping back", () => {
+    const w = new Walker(flat);
+    w.go();
+    for (let i = 1; i <= 300; i++) {
+      const [before, clip] = [w.step.ankle, w.clip.ankle];
+      w.go(vec3(0.1 * i * DT, 0.0, 0.0));
+      if (i === 60) {
+        expect(w.feet.planted(0)).toBe(true);
+      }
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeLessThan(0.12001);
+      expect(w.step.ankle.distanceTo(before)).toBeLessThan(w.clip.ankle.distanceTo(clip) + 0.021);
+    }
+    expect(w.feet.planted(0)).toBe(false);
+  });
+
+  it("eases the whole offset when switched off or when the ground goes away", () => {
+    for (const disable of [true, false]) {
+      let here = true;
+      const w = new Walker((_): FootSurface | null => here ? { height: 0.06, normal: UP } : null);
+      w.go();
+      for (let i = 1; i <= 60; i++) {
+        w.go(vec3(0.1 * i * DT, 0.0, 0.0));
+      }
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeGreaterThan(0.11);
+      w.feet.enabled = !disable;
+      here = disable;
+      for (let i = 0; i < 6; i++) {
+        const [before, clip] = [w.step.ankle, w.clip.ankle];
+        w.go(vec3(0.1, 0.0, 0.0));
+        expect(w.step.ankle.distanceTo(before)).toBeLessThan(w.clip.ankle.distanceTo(clip) + 0.021);
+      }
+      expect(w.step.ankle.distanceTo(w.clip.ankle)).toBeLessThan(1e-6);
+    }
+  });
+
+  it("clears an 18 cm edge before landing and comes down softly on the way back", () => {
+    // At four fifths of a cycle the left foot crosses the edge in mid-air.
+    for (const height of [0.18, -0.18]) {
+      const w = new Walker(
+        (at): FootSurface => ({ height: at.z < -0.84 ? height : 0.0, normal: UP }),
+      );
+      const _ = w.animator.play(KIND.walk);
+      let before = 0.0;
+      let crossed = false;
+      for (let i = 1; i <= 76; i++) {
+        w.go(vec3(0.0, 0.0, -KIND.pace * DT * i));
+        const { ankle } = w.step;
+        if (!crossed && ankle.z < -0.84) {
+          crossed = true;
+          if (height > 0.0) {
+            expect(before).toBeGreaterThan(0.22);
+            expect(ankle.y).toBeGreaterThan(0.27);
+          }
+          expect(Math.abs(ankle.y - before)).toBeLessThan(0.08);
+        }
+        before = ankle.y;
+      }
+      expect(crossed).toBe(true);
+      expect(w.feet.planted(0)).toBe(true);
+      expect(w.step.ankle.y).toBeCloseTo(0.09 + height, 3);
+    }
+  });
+
+  it("gives identical steps at 30, 60 and 144 pictures a second", () => {
+    const reference = replay(60.0);
+    for (const rate of [30.0, 144.0]) {
+      const seen = replay(rate);
+      expect(seen.length).toBe(reference.length);
+      for (const [i, value] of seen.entries()) {
+        expect(value).toBe(reference[i]);
+      }
+    }
+  });
+
+  it(
+    "plants a Figure walking slower and faster than the original clip, then yields to physics",
+    () => {
+      for (const speed of [0.7, 1.4]) {
+        const r = new Room();
+        const feet = r.one.feet;
+        if (feet === null) {
+          throw new Error("no feet on the dummy");
+        }
+        r.one.walk(vec3(0.0, 0.0, -speed));
+        let stood = 0;
+        let swung = 0;
+        let last = ZERO;
+        let held = false;
+        for (let i = 0; i < 180; i++) {
+          r.step();
+          r.one.draw(1.0);
+          const here = r.bone("foot.L");
+          if (held && feet.planted(0)) {
+            expect(Math.abs(last.z - here.z)).toBeLessThan(1e-5);
+            stood++;
+          }
+          if (!feet.planted(0)) {
+            swung++;
+          }
+          held = feet.planted(0);
+          last = here;
+        }
+        expect(stood).toBeGreaterThan(25);
+        expect(swung).toBeGreaterThan(25);
+        r.one.fall();
+        r.step();
+        expect(feet.enabled).toBe(false);
+      }
+    },
+  );
+});
+
+/** A display can draw several pictures or none between steps. Compare every joint sampled by Watch. */
+function replay(rate: f64): f64[] {
+  const w = new Walker(slope);
+  const _ = w.animator.play(KIND.walk);
+  const values: f64[] = [];
+  let picture = 1.0;
+  for (let i = 1; i <= 120; i++) {
+    w.go(vec3(0.0, 0.0, -i * DT * KIND.pace));
+    const { hip, knee, ankle, up } = w.step;
+    for (const v of [hip, knee, ankle, up]) {
+      values.push(v.x, v.y, v.z);
+    }
+    while (picture * 60.0 <= i * rate) {
+      w.animator.show(picture * 60.0 / rate - i + 1.0);
+      picture++;
+    }
+  }
+  return values;
+}

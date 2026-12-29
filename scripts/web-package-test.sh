@@ -17,7 +17,7 @@ if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
 fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"
-  sed 's|"\./native"|"./native_web"|g; s|"\.\./src/native"|"../src/native_web"|g; s|"velt/test"|"../../../scripts/web/test"|g' "$source" > "$rewritten"
+  sed 's|"\./src/native\.velt"|"./src/native_web.velt"|g; s|"\./native"|"./native_web"|g; s|"\.\./src/native"|"../src/native_web"|g; s|"velt/test"|"../../../scripts/web/test"|g' "$source" > "$rewritten"
   mv "$rewritten" "$source"
 done < <(find "$tmp/packages/$package" -name '*.velt' -print0)
 passed=0
@@ -27,7 +27,7 @@ needs_gpu=0
 grep -rq 'declare host("velvet:gpu")' "$tmp/packages/$package" && needs_gpu=1
 left_file="${WEB_LEFT_OUT:-$here/scripts/web/left-out.txt}"
 listed_reason() {
-  awk -F'|' -v wanted="$1" '$1 == wanted { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit }' "$left_file" 2>/dev/null
+  awk -F'|' -v wanted="$1" '{ key = $1; sub(/^[[:space:]]+/, "", key); sub(/[[:space:]]+$/, "", key); if (key == wanted) { sub(/^[[:space:]]+/, "", $2); sub(/[[:space:]]+$/, "", $2); print $2; exit } }' "$left_file" 2>/dev/null
 }
 test_files=${WEB_TEST_FILES:-*.test.velt}
 for source in "$tmp/packages/$package/tests/"$test_files; do
@@ -39,9 +39,9 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
   if [ "$needs_gpu" = 1 ]; then
-    output=$(VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+    output=$(VELVET_TEST_RESULT=1 VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   else
-    output=$(BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
+    output=$(VELVET_TEST_RESULT=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   fi
   status=$?
   echo "$output"
@@ -52,8 +52,13 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
       continue
     fi
     result=$(grep -E 'test result: ' <<<"$output" | tail -1)
-    passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
-    failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
+    if [ -z "$result" ]; then
+      echo "FAIL $name: no test result"
+      failed=$((failed + 1))
+    else
+      passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
+      failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
+    fi
   else
     if [ -n "$listed" ]; then
       echo "LEFT OUT $name: $listed"

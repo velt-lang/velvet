@@ -80,6 +80,9 @@ try {
   await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), programLimit);
   const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
   console.log(state.lines.join(""));
+  if (process.env.VELVET_TEST_RESULT === "1" && !state.lines.some((line) => line.includes("test result:"))) {
+    throw new Error("web-test: no test result");
+  }
   if (failed || state.error || state.exit !== 0) process.exitCode = 1;
 } catch (error) {
   console.error(error.stack ?? error);

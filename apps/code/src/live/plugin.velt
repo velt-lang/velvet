@@ -1,12 +1,17 @@
 // code-app: `liveValues`, the plugin that starts an app whose values are those that stand in the editor: a drag, a letter or an undo is
 // seen in its next picture. It builds and starts nothing but by the user's own press, and only after a yes to that very app.
 
-import { Bench, Plugin, PluginHost } from "velvet-workbench";
+import { readFileSync } from "velt/fs";
+import { Answer, Bench, Plugin, PluginHost } from "velvet-workbench";
 import { pathOf } from "../servers/address";
+import { really } from "../servers/paths";
 import { Lives } from "./lives";
+import { Mistake, mistakeIn } from "./mistake";
 import { Place, placeOf } from "./place";
 import { Programs, programsOf } from "./programs";
-import { OpenFile, Running } from "./running";
+import { Developing } from "./developing";
+import { LiveRun, OpenFile, RunningNeeds } from "./run";
+import { Running } from "./running";
 
 const ID = "code.live";
 const TOGGLE = "code.live.toggle";
@@ -43,15 +48,17 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
   const { bench } = host;
   /** Of the open files, and whether each has on the disk what it has here. */
   const open = new Map<string, bool>();
-  const running = new Running({
+  const needs: RunningNeeds = {
     programs,
     lives,
     open: () => openIn(bench, [...open.keys()]),
-    told: () => bench.stir(),
+    told: () => news.hear(running),
     another: (place) => {
       const _a = again(place);
     },
-  });
+  };
+  const running: LiveRun = programs.isRoomy ? new Developing(needs) : new Running(needs);
+  const news = new News(bench, needs.open);
   const starts: Starts = (place, why) => started(bench, running, programs, place, why);
   const again = (place: Place): Promise<void> => starts(place, ANOTHER);
   host.documents(
@@ -90,7 +97,7 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
       id: TOGGLE,
       title: "Live Values: Start or Stop",
       run: (_) => {
-        const _p = pressed(bench, running, starts, shown());
+        const _p = pressed(bench, running, news, starts, shown());
       },
     },
   ]);
@@ -99,11 +106,11 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
     side: "right",
     label: "Live values",
     command: TOGGLE,
-    text: () => words(running),
+    text: () => words(running, news.mistake),
   });
   const ticks = setInterval(
     () => {
-      if (running.state === "building") {
+      if (running.state === "building" || running.state === "bringing") {
         bench.stir();
       }
     },
@@ -112,8 +119,63 @@ function setup(host: PluginHost, lives: Lives, programs: Programs): void {
   host.onEnd(() => clearInterval(ticks));
 }
 
+function placeIn({ line, path }: Mistake): string {
+  return `${path.slice(path.lastIndexOf("/") + 1.0)}:${line + 1}`;
+}
+
+/** A file of the copy, or "". */
+function copyOf(place: Place, file: string): string {
+  try {
+    return readFileSync(`${place.copy}/${file}`);
+  } catch (_) {
+    return "";
+  }
+}
+
+/** What is said once, where somebody looks who doesn't press: that it failed, and where, or that the app was started anew. */
+class News {
+  readonly #bench: Bench;
+  readonly #open: () => readonly OpenFile[];
+  #why: string = "";
+  /** Null: it didn't fail, or names no place. */
+  mistake: Mistake | null = null;
+
+  constructor(bench: Bench, open: () => readonly OpenFile[]) {
+    [this.#bench, this.#open] = [bench, open];
+  }
+
+  /** An open file by the name that it was opened by, which may lead over a link: else it would be opened a second time. */
+  #asOpened(found: Mistake | null): Mistake | null {
+    if (found === null) {
+      return null;
+    }
+    const open = this.#open;
+    const real = really(found.path);
+    const path = open().find((o) => really(o.path) === real)?.path ?? found.path;
+    return { ...found, path };
+  }
+
+  hear({ place, state, why }: LiveRun): void {
+    if (why !== this.#why) {
+      this.#why = why;
+      this.mistake =
+        state === "failed" && place !== null
+          ? this.#asOpened(mistakeIn(why, place, (file) => copyOf(place, file)))
+          : null;
+      const { mistake } = this;
+      if (mistake !== null) {
+        this.#bench.said.value = `${placeIn(mistake)}: ${mistake.says}`;
+      } else if (state !== "failed" && why !== "") {
+        // (Before the last line stands what the app wrote when it ended by itself.)
+        this.#bench.said.value = `The app was started anew: ${why.split("\n").at(-1) ?? ""}`;
+      }
+    }
+    this.#bench.stir();
+  }
+}
+
 /** In the status bar; "": nothing runs. */
-function words({ since, state }: Running): string {
+function words({ since, state }: LiveRun, mistake: Mistake | null): string {
   switch (state) {
     case "off":
       return "";
@@ -123,8 +185,12 @@ function words({ since, state }: Running): string {
     }
     case "starting":
       return "Live: starting";
+    case "bringing": {
+      const seconds = Math.floor((performance.now() - since) / 1000.0);
+      return seconds < 3.0 ? "Live: running" : `Live: bringing in what was saved, ${seconds} s`;
+    }
     case "failed":
-      return "Live: failed";
+      return mistake === null ? "Live: failed" : `Live: failed, ${placeIn(mistake)}`;
     default:
       return "Live: running";
   }
@@ -137,7 +203,8 @@ const ANOTHER = "It was stopped: package.velt or velt.lock.json is another than 
 
 async function pressed(
   bench: Bench,
-  running: Running,
+  running: LiveRun,
+  news: News,
   starts: Starts,
   shown: Place | null,
 ): Promise<void> {
@@ -151,17 +218,25 @@ async function pressed(
     return;
   }
   const { place, why } = running;
-  const last = why.trimEnd().split("\n").slice(-6).join("\n");
+  const { mistake } = news;
+  const last = mistake?.says ?? why.trimEnd().split("\n").slice(-6).join("\n");
   const chosen = await bench.asked.ask({
-    title: words(running),
+    title: words(running, mistake),
     detail: last === "" ? "It shows what stands in the editor, saved or not." : last,
     answers: [
+      ...(
+        mistake === null
+          ? []
+          : [{ id: "go", label: `Go to ${placeIn(mistake)}`, kind: "main" } as Answer]
+      ),
       { id: "stop", label: "Stop" },
       { id: "again", label: "Build Anew" },
     ],
   });
   // (It may have ended while that was asked.)
-  if (chosen === "stop") {
+  if (chosen === "go" && mistake !== null) {
+    const _ = await bench.openAt(mistake.path, mistake.line, mistake.column);
+  } else if (chosen === "stop") {
     running.stop();
   } else if (chosen === "again" && place !== null) {
     running.stop();
@@ -172,13 +247,13 @@ async function pressed(
 /** The question before each start. (Enter doesn't say yes: the one that chose the command may still be down.) */
 async function started(
   bench: Bench,
-  running: Running,
+  running: LiveRun,
   programs: Programs,
   place: Place,
   why: string,
 ): Promise<void> {
   // (Before the question: what changes while it is open wasn't said yes to.)
-  const agreed = await programs.manifests(place);
+  const agreed = await programs.manifests(place, place.root);
   if (agreed === "") {
     bench.said.value = `What ${place.name} is built from can't be read`;
     return;

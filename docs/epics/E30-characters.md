@@ -1,0 +1,305 @@
+# E30: characters
+
+## The shape
+
+The character pipeline must be deterministic and split in two: `advance(dt)`
+changes a pose at the game's fixed step, and `show(t)` interpolates it for a
+picture. A character is a stack of pose layers. Feet and hands may correct a
+clip, but scene3d does not ask the physics engine where the ground is. A game
+gives that answer.
+
+Keep the dependency direction simple: `scene3d` owns pose layers, clips and
+the `Humanoid` plan (which node is the left shin, its length and rest turn);
+`ragdoll` and `figure` take that plan, while `figure` owns movement and physics.
+
+The existing `Animator`, `PoseLayer`, `Clip`, `ModelInstance` and two-bone
+solver are the right foundations. The new scene3d layer is `Feet`; ragdoll's
+existing `Footing` stays its separate physics work and is not renamed. The
+examples below are the proposed public shape, not code to add here.
+
+## 1. Feet on the ground
+
+The game writes a ground query and adds a layer once:
+
+```velt
+feet.begin((at) => heightOf(at))
+animator.add(feet)
+```
+
+`Ground` may instead ray-test and return a height and surface turn. On every
+fixed step the layer finds the ground beneath each ankle, turns the foot with
+the surface, lowers the hips for the lower foot, and solves the thigh and shin
+with the pole direction. It does not search. A planted foot keeps its world
+place; a foot with no ground in reach releases over a short, fixed time. By
+default it stands when the clip pose is within a few centimetres of its clip
+ground and slower than a few centimetres per second, with a gap between the
+on and off thresholds. It stands when
+`abs(clipGroundSpeed * playing.speed) < standSpeed`, and releases only after
+the larger `releaseSpeed` threshold; a speed blend therefore uses the clip's
+own playing speed, not picture time. On a stair the airborne foot
+lerps from its last footprint to the next valid one and clears an 18 cm edge;
+if the ground guess is wrong, the next query corrects it with the same soft
+release rather than stabbing through the step.
+
+The test uses slopes, stairs, stones and a missing ground answer. It asserts
+that feet do not slide while planted, knees do not bend backwards, hips stay
+high enough, and the same fixed steps replay to the same poses at 30, 60 and
+144 pictures per second. A golden compares the interpolated picture too.
+
+Cost is two-bone arithmetic and one ground query per foot per step, with no
+allocation after settling. It cannot invent ground: a game that returns no
+height gets the soft release, and a query that changes between steps is the
+game's responsibility. The layer remains a `PoseLayer`, so it runs after the
+clip and before display interpolation.
+
+The whole game-facing shape is: `const feet = Feet.make(plan)`;
+`feet.begin(ground)`; `figure.feet = feet` (on by default for ordinary
+figures); `feet.enabled = false` when physics owns the body; then
+`figure.before(dt)` advances it and `figure.draw(t)` shows it. The benchmark
+goal is under 3 microseconds per person per fixed step beside the ground
+answer, and under 0.5 ms for 100 people, with no allocation after the first
+step.
+
+## 2. Borrowed movements
+
+The game builds two plans when loading the models. Give each a label so that
+a missing joint can be traced to its file.
+
+```velt
+const source = findBones(dancer, "dancer.glb");
+const target = findBones(hero, "hero.glb");
+const walk = retarget(clip, source, target);
+animator.play(walk, { loop: true });
+```
+
+The models stand upright and face the same way. For each tracked turn, take
+the key into model space through its parent's rest turn and undo the joint's
+rest turn. Put that change into the target's axes through its own rest pose.
+This also carries cubic slopes, whose lengths matter.
+
+An arm needs its direction too. In the test, the shoulder is at (−0.20, 1.50, 0)
+metres and the straight arm is 0.70 m long. The A pose drops 30 degrees, so the
+hand rests at (−0.806, 1.15, 0). Aligning shoulder to elbow puts the hand at
+(−0.90, 1.50, 0) for the T key and (−0.20, 2.20, 0) when raised. The elbow
+inherits the alignment once. Other proportions give other end positions.
+The target's `Feet` layer can put the soles on the ground. Hand placement is
+separate work in step 7.
+
+For four spine joints going to two, multiply the first two turns in parent
+order and put the result on the first target joint. Do the same for the last
+two. Going from two to four, use the second and fourth and leave the others
+at rest. A single track keeps its keys and interpolation. A product of cubic
+rotations generally has no cubic representation. Keep the union of key times,
+sample between them at 60 Hz and interpolate the result. A stepped track mixed
+with a smooth one also contributes the last representable time before a jump.
+
+The hips take the change from rest in model space, scaled by the ratio of
+leg lengths. With a missing ankle use thigh lengths on both models. A separate
+root translation adds to the hips. Use uniform scale above the hips. The
+default removes the straight horizontal path between the first and last
+positions, leaving sway and height. Pass `{ rootMotion: true }` to keep that
+travel in the clip. The game still moves the instance root itself.
+
+The test uses different proportions, missing optional fingers, rotated rest
+poses and a clip with named hips, feet and hands. It asserts the promised
+turns, scaled hips, feet correction, rest pose for an untracked joint and
+repeatable local transforms.
+
+The result is a normal `Clip` shared by all instances of the target. An
+untracked joint stays at rest. A missing finger can therefore be left out
+without shortening the clip. To see the same walk on two bodies, run
+`apps/dolls/tools/borrow.velt` with an output PNG path and a time in seconds.
+The second walker has legs a quarter longer and covers a quarter more ground.
+
+## 3. Layers by body part
+
+A walk or run stays in the ordinary clip player. Add a wave on one arm,
+or aim over the run and take a hit on top of the aim.
+
+```velt
+const body = findBones(hero);
+const arm = BoneMask.below(hero, [body.arms[1].upper]);
+const upper = BoneMask.below(hero, [body.spine[0]], { over: 3 });
+animator.play(walk);
+animator.add(clipLayer(wave, { bones: arm, mode: "replace", loop: false }));
+// When the run begins:
+animator.play(run, { fade: 0.2 });
+const aim = animator.add(clipLayer(aiming, { bones: upper, mode: "replace", fade: 0.1 }));
+// On a hit during the run:
+animator.add(clipLayer(hit, { bones: upper, mode: "add", loop: false }));
+// When the player stops aiming:
+animator.remove(aim, { fade: 0.2 });
+```
+
+A mask belongs to the target model and can be shared by all its instances.
+`only` takes the named joints alone. `below` includes their descendants.
+With `over: 3`, weight grows from one third at the root of each branch to
+two thirds and then full weight. Without it, every selected joint takes
+full weight. Moving a parent still carries its children in space.
+
+Layers act in insertion order. Each replaces only the keyed local parts
+of the pose it receives, or adds the change since the clip's first pose.
+For a flinch that starts crouching, this keeps the crouch out of the run.
+For motion authored against the model's rest pose, use
+`clipLayer(hit, { bones: upper, mode: "add", from: "rest", loop: false })`.
+Addition applies the displacement and postmultiplies the local turn by
+the change in rotation. It leaves scale alone.
+
+A layer has its own `playing` clock. A one-shot fades out over its last
+0.1 seconds of playback unless given another `fadeOut`. Removing a loop
+with a fade uncovers the pose underneath over that many seconds. After
+the final window the next full step drops it. Pictures within the window
+can still interpolate all the way to zero, also with `animator.every > 1`.
+
+Test a walk with a wave, an aim with a hit, both orders on a shared joint,
+and a fade shown at several fractions of a step. Count allocations after
+warm-up and compare 200 walkers with the player before this change.
+Only masked tracks are sampled, once per full step.
+
+Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
+one stride side by side with the aim and then with recoil over the aim.
+
+Next, `space: "model"` could keep an aim level while the hips rock.
+This step supports `space: "local"` only, so the aim follows the hips.
+
+## 4. Moments
+
+A clip carries named moments, separate from transform tracks. Since glTF has
+none, a small E26-format file beside the model supplies them; a tool can find
+foot-down moments from the standing rule in step 1 and write the result.
+
+```velt
+clip.moments = [{ id: "left-foot-down", at: 0.31 },
+                { id: "blade-hit", at: 0.74 }]
+animator.events // the list produced by advance(), read once by the game
+```
+
+`advance(dt)` reports every moment whose time boundary was crossed, including
+several crossings in one long step. Looping wraps the interval; reverse playback
+reports the same ids in reverse order. A moment is reported once per crossing,
+not once per rendered picture. Events are a list read after the step, not
+callbacks, keeping the E19 update order deterministic.
+
+The test uses small and large `dt`, loop boundaries, reverse playback and a
+clip with two moments at one boundary. It asserts the same crossing sequence,
+with no duplicate from interpolation or display rate.
+
+Cost is a cursor and a short event list per playing clip. It cannot promise a
+physical hit: it tells the game what the authored clip crossed.
+
+## 5. Walking to running
+
+The game provides clips with the same foot phase and blends by speed:
+
+```velt
+animator.blend("locomotion", { speed, clips: [walk, run] })
+```
+
+The blend keeps matching left/right foot phases together and changes playback
+speed or stride distance according to the chosen locomotion policy. The game
+may use the existing `walk` state and pace, but the phase is data shared by the
+clips, not inferred from picture time.
+
+The test moves speed slowly through walk, the blend and run, including a speed
+change mid-step. It checks that feet do not jump phase, root distance is
+continuous, and fixed-step replay is identical. A clip with incompatible
+moments is rejected or must declare its remapping.
+
+Cost is the samples and blends of the two neighbouring clips. It cannot solve
+an authored run whose contacts are not marked in the same phase.
+
+## 6. The chart is a data file
+
+Character states belong in the same data-file rule as levels: one JSON thing
+per line, a stable id, and links by id. For example:
+
+```json
+{"id":"standing","kind":"character-state","clip":"stand"}
+{"id":"walking","kind":"character-state","clip":"walk"}
+{"id":"jumping","kind":"character-state","clip":"jump"}
+{"id":"stand-walk","kind":"character-rule","from":"standing","to":"walking","when":"speed > 0.1"}
+```
+
+The game opens/follows the file and supplies the values used by `when`; the
+chart owns no code and cannot call game functions. A state machine advances
+once per game step, chooses one rule deterministically, and exposes the active
+state and transition to the editor. Stable ids make a changed line a changed
+thing, so the running game can follow it without a build.
+
+The test reads, follows and edits the file while running: standing to walking,
+walking to jumping, an invalid link, two true rules and a repeated edit. It
+checks one chosen transition, useful errors with file/line/id, no duplicate
+transition, and the same result from text and the shipped form. It also checks
+that a chart with no change costs no new state objects.
+
+Cost is one parsed rule table and the active state's small working set; the
+file is not recompiled. It cannot contain arbitrary expressions, loops or
+cross-player state. Those limits keep it mergeable, inspectable and safe to
+follow while the game runs.
+
+## 7. Hands and faces
+
+Hands use the same named chains, masks and two-bone correction as feet. A
+future `Reach` layer should take a target and a pole, preserve the hand when it
+is holding, and release softly when the target disappears. Scene3d needs the
+joint pose and target transform, not an inventory or interaction rule.
+
+Faces use glTF morph-target names and weights as another layer. Scene3d needs
+the model's morph buffers and interpolation; the game decides expressions and
+phonemes. Tests should verify that a facial layer does not alter body joints
+and that missing optional morphs are reported without breaking body animation.
+
+`figure`'s existing walk, slope bends, stumble, fall and rise remain the game
+movement. `Feet` is on by default while the figure is ordinary; it is off
+while ragdoll physics owns the body, and is re-enabled on recovery. A layer
+must not fight a physics-owned pose.
+
+## How others do it
+
+- [Unity Avatar Masks](https://docs.unity.com/en-us/engine/6000.0/manual/animation-section/animation-mecanim/avatar-creationand-setup/class-avatar-mask)
+  select body regions or transforms. [Animation Layers](https://docs.unity3d.com/6000.0/Documentation/Manual/AnimationLayers.html)
+  can override or add to earlier layers. We use both modes and build the
+  masks from the model's own joint numbers so they work on any skeleton.
+- [Godot AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html)
+  filters tracks for Blend2 and OneShot. [OneShot](https://docs.godotengine.org/en/stable/classes/class_animationnodeoneshot.html)
+  can fade before the end of the clip. We use that timing and let the
+  existing pose stack decide which layer sees which earlier changes.
+- [Unity Animator](https://docs.unity.com/en-us/engine/6000.7/manual/animation-section/animation-mecanim/class-animator)
+  separates controller playback, update mode and culling. We take the explicit
+  update/display boundary, but keep the game API smaller than a controller
+  asset.
+- [Unity humanoid retargeting](https://docs.unity.com/en-us/engine/6000.7/manual/animation-section/animation-mecanim/avatar-creationand-setup/retargeting)
+  reuses clips through configured Avatars and a standard hierarchy. We take
+  named plans and rest-pose mapping, without requiring a separate editor asset.
+- [Unity Animation Rigging](https://docs.unity3d.com/Packages/com.unity.animation.rigging@1.2/manual/index.html)
+  uses ordered constraint rigs for procedural and world interaction. We take
+  ordered pose layers and use the app's ground function instead of a rig graph.
+- [Godot AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html)
+  provides blend trees, state machines and filtered tracks. We take masks and
+  data-driven transitions, but keep the chart in the E26 line format.
+- [Godot skeleton retargeting](https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/retargeting_3d_skeletons.html)
+  uses bone names, rest poses and profiles, including scale normalisation. We
+  take those validation rules and the named humanoid plan.
+- [ozz-animation runtime](https://guillaumeblanc.github.io/ozz-animation/documentation/animation_runtime/)
+  samples, blends and converts local poses with data-oriented jobs; its
+  [blend example](https://github.com/guillaumeblanc/ozz-animation/tree/master/samples/blend)
+  keeps walk and run in sync and supports partial blending. We take local pose
+  sampling, phase synchronisation and joint weights, while retaining Velt's
+  fixed-step `advance`/`show` contract.
+
+## Order and decisions
+
+1. Feet: medium; one pose layer, ground contract and golden tests.
+2. Retargeting: medium; named plans, rest poses and validation.
+3. Body-part layers: medium; masks, additive blending and ordering.
+4. Moments: small; authored crossings and event-list tests.
+5. Walk/run: medium; phase data and speed blend.
+6. Chart: medium; reader, live follow and state-rule tests.
+7. Hands/faces: small contracts first; implementation follows the earlier layers.
+
+After each step one can look at: (1) a person walking up the valley path and
+the stairs in `dolls`; (2) two differently shaped bodies side by side with one
+borrowed walk; (3) a walking lower body with aiming and recoil; (4) a footstep
+and blade-hit event log; (5) a continuous walk-to-run pass; (6) the live chart
+editor; (7) a reaching hand and a changing face. Everything follows the
+existing E19 and E26 contracts. No implementation is included until approval.

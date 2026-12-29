@@ -28,6 +28,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E26 | Levels as data files (a plan) | `packages/levels` | E17, E19 | later |
 | E27 | Fine models: millions of triangles at the cost of the picture's pixels | `packages/fine`, `packages/scene3d` | E8 | 4 |
 | E29 | Graphics settings for every game: levels, the picture's size by itself, smoothing over time (a plan) | `packages/scene3d` | E8, E17 | 4 |
+| E33 | Browser platform (a plan) | `packages/gpu`, `packages/platform`, `apps/*` | E2, E3, E7 | later |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
 performance; waves follow each other without a stop until there are powerful demos of both.

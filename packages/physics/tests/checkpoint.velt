@@ -1,0 +1,331 @@
+// physics (internal): the restart experiment's box worlds only.
+// Each scalar occupies a little-endian word. No padding, references or host-sized fields.
+
+import { Box3, Frame, Quat, Vec3, ZERO } from "velvet-math";
+import { Fields } from "../src/fields";
+import { Body, ContactEvent, Joint } from "../src/handles";
+import { BOX, Shape } from "../src/shape";
+import { Sym3 } from "../src/sym3";
+import { World } from "../src/world";
+
+export function word(data: readonly u8[], offset: i64): i64 {
+  let v: i64 = 0;
+  for (let i: i64 = 0; i < 8; i++) {
+    v = v | ((data[offset + i] as i64) << (8 * i));
+  }
+  return v;
+}
+
+export function hex(data: readonly u8[], offset: i64): string {
+  return (word(data, offset) as u64).toString(16).padStart(16, "0");
+}
+
+export class Columns implements Fields {
+  readonly data: u8[];
+  readonly #reading: bool;
+  readonly #find: i64;
+  counts: Map<string, i64> | null = null;
+  #at: i64 = 0;
+  #table: string = "";
+  field: string = "";
+  offset: i64 = -1;
+  impulse: i64 = -1;
+
+  // Read only a checkpoint made here. A comparison file is never decoded into a world.
+  constructor(data: u8[] | null = null, find: i64 = -1) {
+    this.data = data ?? [];
+    this.#reading = data !== null;
+    this.#find = find;
+  }
+
+  table(name: string): void {
+    this.#table = name;
+  }
+
+  #mark(name: string): void {
+    const counts = this.counts;
+    if (counts !== null) {
+      const before = counts.get(this.#table) ?? 0;
+      counts.set(this.#table, before + 1);
+    }
+    const start = this.data.length as i64;
+    if (this.#table === "joints" && name === "hold") {
+      this.impulse = start + 8;
+    }
+    if (this.#find >= start) {
+      this.field = this.#table + "." + name;
+      this.offset = start;
+    }
+  }
+
+  #write(v: i64): void {
+    for (let i: i64 = 0; i < 8; i++) {
+      this.data.push(((v >> (8 * i)) & 255) as u8);
+    }
+  }
+
+  #read(): i64 {
+    const value = word(this.data, this.#at);
+    this.#at += 8;
+    return value;
+  }
+
+  #put(x: f64): void {
+    this.#write(x.toBits() as i64);
+  }
+
+  #get(): f64 {
+    return f64.fromBits(this.#read() as u64);
+  }
+
+  #putVec(v: Vec3): void {
+    this.#put(v.x);
+    this.#put(v.y);
+    this.#put(v.z);
+  }
+
+  #vec(): Vec3 {
+    return { x: this.#get(), y: this.#get(), z: this.#get() };
+  }
+
+  whole(name: string, value: i64): i64 {
+    if (this.#reading) {
+      return this.#read();
+    }
+    this.#mark(name);
+    this.#write(value);
+    return value;
+  }
+
+  number(name: string, value: f64): f64 {
+    return f64.fromBits(this.whole(name, value.toBits() as i64) as u64);
+  }
+
+  vector(name: string, value: Vec3): Vec3 {
+    if (this.#reading) {
+      return this.#vec();
+    }
+    this.#mark(name);
+    this.#putVec(value);
+    return value;
+  }
+
+  #handle(v: Body): void {
+    this.#write(v.index as i64);
+    this.#write(v.stamp);
+  }
+
+  #body(): Body {
+    return { index: this.#read() as i32, stamp: this.#read() };
+  }
+
+  #event(e: ContactEvent): void {
+    this.#write(e.begin ? 1 : 0);
+    this.#write(e.trigger ? 1 : 0);
+    this.#handle(e.a);
+    this.#handle(e.b);
+    this.#write(e.colliderA.index as i64);
+    this.#write(e.colliderA.stamp);
+    this.#write(e.colliderB.index as i64);
+    this.#write(e.colliderB.stamp);
+    this.#putVec(e.point);
+    this.#putVec(e.normal);
+    this.#put(e.speed);
+    this.#put(e.impulse);
+  }
+
+  #nextEvent(): ContactEvent {
+    return {
+      begin: this.#read() !== 0,
+      trigger: this.#read() !== 0,
+      a: this.#body(),
+      b: this.#body(),
+      colliderA: { index: this.#read() as i32, stamp: this.#read() },
+      colliderB: { index: this.#read() as i32, stamp: this.#read() },
+      point: this.#vec(),
+      normal: this.#vec(),
+      speed: this.#get(),
+      impulse: this.#get(),
+    };
+  }
+
+  #box(): Shape | null {
+    const h = this.#vec();
+    return h.x === 0.0 ? null : Shape.box(2.0 * h.x, 2.0 * h.y, 2.0 * h.z);
+  }
+
+  #saveBox(shape: Shape | null): void {
+    this.#putVec(shape?.half ?? ZERO);
+  }
+
+  #rows<T>(
+    name: string,
+    values: T[],
+    read: (c: Columns) => T,
+    write: (c: Columns, v: T) => void,
+  ): void {
+    const n = this.whole(name, values.length as i64);
+    if (this.#reading) {
+      values.length = 0;
+      for (let i: i64 = 0; i < n; i++) {
+        values.push(read(this));
+      }
+    } else {
+      for (const v of values) {
+        write(this, v);
+      }
+    }
+  }
+
+  longs(name: string, values: i64[]): void {
+    this.#rows<i64>(name, values, (c) => c.#read(), (c, v) => c.#write(v));
+  }
+
+  indices(name: string, values: i32[]): void {
+    this.#rows<i32>(name, values, (c) => c.#read() as i32, (c, v) => c.#write(v as i64));
+  }
+
+  bytes(name: string, values: u8[]): void {
+    this.#rows<u8>(name, values, (c) => c.#read() as u8, (c, v) => c.#write(v as i64));
+  }
+
+  vectors(name: string, values: Vec3[]): void {
+    this.#rows<Vec3>(name, values, (c) => c.#vec(), (c, v) => c.#putVec(v));
+  }
+
+  rotations(name: string, values: Quat[]): void {
+    this.#rows<Quat>(
+      name,
+      values,
+      (c) => ({ x: c.#get(), y: c.#get(), z: c.#get(), w: c.#get() }),
+      (c, v) => {
+        c.#put(v.x);
+        c.#put(v.y);
+        c.#put(v.z);
+        c.#put(v.w);
+      },
+    );
+  }
+
+  numbers(name: string, values: f64[]): void {
+    this.#rows<f64>(name, values, (c) => c.#get(), (c, v) => c.#put(v));
+  }
+
+  bits(name: string, values: bool[]): void {
+    this.#rows<bool>(name, values, (c) => c.#read() !== 0, (c, v) => c.#write(v ? 1 : 0));
+  }
+
+  tensors(name: string, values: Sym3[]): void {
+    this.#rows<Sym3>(
+      name,
+      values,
+      (c) => ({
+        xx: c.#get(),
+        yy: c.#get(),
+        zz: c.#get(),
+        xy: c.#get(),
+        xz: c.#get(),
+        yz: c.#get(),
+      }),
+      (c, v) => {
+        c.#put(v.xx);
+        c.#put(v.yy);
+        c.#put(v.zz);
+        c.#put(v.xy);
+        c.#put(v.xz);
+        c.#put(v.yz);
+      },
+    );
+  }
+
+  frames(name: string, values: Frame[]): void {
+    this.#rows<Frame>(
+      name,
+      values,
+      (c) => ({ o: c.#vec(), x: c.#vec(), y: c.#vec(), z: c.#vec() }),
+      (c, v) => {
+        c.#putVec(v.o);
+        c.#putVec(v.x);
+        c.#putVec(v.y);
+        c.#putVec(v.z);
+      },
+    );
+  }
+
+  bounds(name: string, values: Box3[]): void {
+    this.#rows<Box3>(
+      name,
+      values,
+      (c) => ({ min: c.#vec(), max: c.#vec() }),
+      (c, v) => {
+        c.#putVec(v.min);
+        c.#putVec(v.max);
+      },
+    );
+  }
+
+  shapes(name: string, values: (Shape | null)[]): void {
+    const n = this.whole(name, values.length as i64);
+    if (this.#reading) {
+      values.length = 0;
+      for (let i: i64 = 0; i < n; i++) {
+        values.push(this.#box());
+      }
+    } else {
+      for (const shape of values) {
+        this.#saveBox(shape);
+      }
+    }
+  }
+
+  events(name: string, values: ContactEvent[]): void {
+    this.#rows<ContactEvent>(name, values, (c) => c.#nextEvent(), (c, v) => c.#event(v));
+  }
+
+  broken(name: string, values: Joint[]): void {
+    this.#rows<Joint>(
+      name,
+      values,
+      (c) => ({ index: c.#read() as i32, stamp: c.#read() }),
+      (c, v) => {
+        c.#write(v.index as i64);
+        c.#write(v.stamp);
+      },
+    );
+  }
+
+  done(): void {
+    if (this.#reading && this.#at !== (this.data.length as i64)) {
+      throw new Error("checkpoint has unread fields");
+    }
+  }
+}
+
+// Refuse before writing the first byte. Held bodies look fixed in the ordinary tables.
+export function saveFields(world: World, columns: Columns): void {
+  world.eachBody((body) => {
+    if (world.isHeld(body)) {
+      throw new Error("the restart trial cannot save held bodies");
+    }
+  });
+  for (const shape of world.store.shape) {
+    if (shape !== null && shape.kind !== BOX) {
+      throw new Error("the restart trial only supports box shapes");
+    }
+  }
+  world.restartFields(columns);
+}
+
+export function checkpoint(world: World): u8[] {
+  const columns = new Columns();
+  saveFields(world, columns);
+  return columns.data;
+}
+
+export function restore(data: u8[]): World {
+  const world = new World({ threads: 1 });
+  const reader = new Columns(data);
+  world.restartFields(reader);
+  reader.done();
+  return world;
+}

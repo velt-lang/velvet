@@ -1,0 +1,297 @@
+// code-app: live values where what is saved is brought into the running app: it is written into the copy, one thing at a time, and by
+// nobody but the user's save. The compiler and the app are within the test.
+
+import { existsSync, readFileSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { App, Desk, Dev, PART, QUESTION } from "./live-desk";
+
+const GAP = "part.velt#Part:0 style.gap";
+const COPY = "apps/tune/target/whole/apps/tune/target/live/part.velt";
+
+type Running = { readonly d: Desk; readonly dev: Dev; readonly app: App };
+
+/** Trusted, and `velt dev` is there. */
+async function begun(name: string, patience: i64 = 100000): Promise<{ d: Desk; dev: Dev }> {
+  const d = new Desk(`dev-${name}`, true, patience);
+  await d.open();
+  await d.trusted();
+  await d.app.until(() => d.devs.length === 1);
+  return { d, dev: d.devs[0] };
+}
+
+async function running(name: string, patience: i64 = 100000): Promise<Running> {
+  const { d, dev } = await begun(name, patience);
+  expect(d.app.hears("Live: building")).toBe(true);
+  dev.says("started");
+  const app = dev.app();
+  await d.app.until(() => d.app.hears("Live: running"));
+  return { d, dev, app };
+}
+
+/** Changes what only a build can show, and saves it. */
+async function savesCode(d: Desk, was: string, now: string): Promise<void> {
+  d.put(was, now);
+  await d.save();
+}
+
+function copyOf(d: Desk): string {
+  return readFileSync(`${d.app.path}/${COPY}`);
+}
+
+/** What the marks in the copy begin with. */
+function markOf(d: Desk): string {
+  return copyOf(d).match(/data-at="([^#]*)#/)?.[1] ?? "";
+}
+
+/** Longer than a comparison takes, for what is not to happen. */
+async function aWhile(d: Desk): Promise<void> {
+  const end = performance.now() + 300.0;
+  await d.app.until(() => performance.now() > end);
+}
+
+describe("live values with velt dev", () => {
+  it("bring what is saved into the app that runs, and it goes on", async () => {
+    const { app, d, dev } = await running("brings");
+    await savesCode(d, "size()", "size() + 1.0");
+    await d.app.until(() => d.writes.length === 1);
+    expect(copyOf(d)).toContain("size() + 1.0");
+    expect(copyOf(d)).toContain("data-at");
+    // (It is known once the text has rested.)
+    await d.app.until(() => d.lives.isLater(d.uri, "Part:0", "style.width"));
+    dev.says("swapped");
+    await d.app.until(() => !d.lives.isLater(d.uri, "Part:0", "style.width"));
+    // From here on it is told what differs from the new text.
+    d.put("12.0", "13.0");
+    await d.app.until(() => app.last === `${GAP} 13.0`);
+    // Once for each change: nobody follows the text for the code that is no more.
+    const { turn } = app;
+    d.put("13.0", "14.0");
+    await d.app.until(() => app.last === `${GAP} 14.0`);
+    expect(app.turn).toBe(turn + 1);
+    expect(app.isGone).toBe(false);
+    expect([d.devs.length as i64, d.builds.length as i64]).toEqual([1, 0]);
+    d.end();
+    expect(dev.isEnded).toBe(true);
+  });
+
+  it(
+    "have the values for the new code there before it comes, and for the old until then",
+    async () => {
+      const { app, d, dev } = await running("both");
+      const was = markOf(d);
+      // (The tag is in another from now on, which has the place that was its own.)
+      d.put("<view", "<view><view");
+      await savesCode(d, "/>", "/></view>");
+      await d.app.until(() => d.writes.length === 1);
+      const now = markOf(d);
+      expect(now).not.toBe(was);
+      d.put("12.0", "14.0");
+      await d.app.until(() => app.last.includes("Part:1 style.gap 14.0"));
+      expect(app.full.at(-1)).toBe(`${now}#Part:1 style.gap 14.0`);
+      dev.says("swapped");
+      await d.app.until(() => d.app.hears("Live: running"));
+      await aWhile(d);
+      expect(app.full.at(-1)).toBe(`${now}#Part:1 style.gap 14.0`);
+      // Within the same tags both are told.
+      await savesCode(d, "width: size()", "width: size() + 1.0");
+      await d.app.until(() => d.writes.length === 2);
+      d.put("14.0", "15.0");
+      await d.app.until(
+        () =>
+          app.full.at(-1) === `${now}#Part:1 style.gap 15.0, ${markOf(d)}#Part:1 style.gap 15.0`,
+      );
+      dev.says("swapped");
+      await d.app.until(() => app.full.at(-1) === `${markOf(d)}#Part:1 style.gap 15.0`);
+      d.end();
+    },
+  );
+
+  it("write nothing for a value that is seen, until code is saved with it", async () => {
+    const { app, d, dev } = await running("shown");
+    d.put("12.0", "13.0");
+    await d.save();
+    await d.app.until(() => app.last === `${GAP} 13.0`);
+    await aWhile(d);
+    expect(d.writes).toEqual([]);
+    await savesCode(d, "size()", "size() + 1.0");
+    await d.app.until(() => d.writes.length === 1);
+    expect(copyOf(d)).toContain("gap: 13.0");
+    dev.says("swapped");
+    await d.app.until(() => app.last === "");
+    d.end();
+  });
+
+  it("bring one thing at a time, and of what waits only the newest", async () => {
+    const { d, dev } = await running("turns");
+    await savesCode(d, "size()", "size() + 1.0");
+    await d.app.until(() => d.writes.length === 1);
+    await savesCode(d, "+ 1.0", "+ 2.0");
+    await savesCode(d, "+ 2.0", "+ 3.0");
+    await aWhile(d);
+    expect(d.writes.length).toBe(1);
+    expect(copyOf(d)).toContain("+ 1.0");
+    dev.says("swapped");
+    await d.app.until(() => d.writes.length === 2);
+    expect(copyOf(d)).toContain("+ 3.0");
+    dev.says("swapped");
+    await d.app.until(() => d.app.hears("Live: running"));
+    await aWhile(d);
+    expect(d.writes.length).toBe(2);
+    d.end();
+  });
+
+  it(
+    "write the newest last, also when velt dev speaks while an older one is compared",
+    async () => {
+      const { d, dev } = await running("speaks");
+      let go: () => void = () => {};
+      d.held = new Promise<void>((resolve) => {
+        go = resolve;
+      });
+      await savesCode(d, "size()", "size() + 1.0");
+      await d.app.until(() => d.compared === 1);
+      d.held = null;
+      await savesCode(d, "+ 1.0", "+ 2.0");
+      dev.says("swapped");
+      await aWhile(d);
+      go();
+      await d.app.until(() => d.writes.length === 1);
+      await aWhile(d);
+      dev.says("swapped");
+      await d.app.until(() => d.writes.length === 2);
+      expect(copyOf(d)).toContain("+ 2.0");
+      d.end();
+    },
+  );
+
+  it(
+    "leave the app when it can't be built, and take the next save, also of the old text",
+    async () => {
+      const { app, d, dev } = await running("wrong");
+      await savesCode(d, "size()", "sise()");
+      await d.app.until(() => d.writes.length === 1);
+      dev.says("failed", "cannot find `sise`");
+      await d.app.until(() => d.app.hears("Live: failed"));
+      expect(app.isGone).toBe(false);
+      d.press();
+      expect(d.app.hears("cannot find `sise`")).toBe(true);
+      d.app.press("escape");
+      // (The same once more: velt dev would say nothing to it, and the next save would wait for that.)
+      d.put("sise()", "sisi()");
+      await savesCode(d, "sisi()", "sise()");
+      await aWhile(d);
+      expect(d.writes.length).toBe(1);
+      await savesCode(d, "sise()", "size()");
+      await d.app.until(() => d.writes.length === 2);
+      dev.says("swapped");
+      await d.app.until(() => d.app.hears("Live: running"));
+      d.end();
+    },
+  );
+
+  it(
+    "don't wait for ever when nothing is heard, and go on when something is after all",
+    async () => {
+      const { d, dev } = await running("silent", 1500);
+      await savesCode(d, "size()", "size() + 1.0");
+      await d.app.until(() => d.writes.length === 1);
+      await savesCode(d, "+ 1.0", "+ 2.0");
+      // (What waited goes then.)
+      await d.app.until(() => d.writes.length === 2);
+      await d.app.until(() => d.app.hears("Live: failed"));
+      d.press();
+      expect(d.app.hears("nothing was heard of velt dev")).toBe(true);
+      d.app.press("escape");
+      dev.says("swapped");
+      await d.app.until(() => d.app.hears("Live: running"));
+      d.end();
+    },
+  );
+
+  it("say where the mistake is, and go there when it is asked for", async () => {
+    const { d, dev } = await running("mistake");
+    await savesCode(d, "size()", "sise()");
+    await d.app.until(() => d.writes.length === 1);
+    const line = copyOf(d).split("\n")[1];
+    dev.says("failed", `target/live/part.velt:2:${line.indexOf("sise") + 1.0}: error: no \`sise\``);
+    await d.app.until(() => d.app.hears("Live: failed, part.velt:2"));
+    expect(d.app.bench.said.value).toBe("part.velt:2: no `sise`");
+    d.press();
+    d.app.click("button", "Go to part.velt:2");
+    const at = PART.replace("size()", "sise()").indexOf("sise") as i64;
+    await d.app.until(() => d.app.bench.editor?.session.cursors.first.head === at);
+    await savesCode(d, "sise()", "size()");
+    await d.app.until(() => d.writes.length === 2);
+    dev.says("restarted", "a type changed");
+    await d.app.until(() => d.app.hears("Live: running"));
+    expect(d.app.bench.said.value).toBe("The app was started anew: a type changed");
+    d.end();
+  });
+
+  it("go on with an app that was started anew, and tell it all", async () => {
+    const { app, d, dev } = await running("anew");
+    d.put("12.0", "13.0");
+    await d.app.until(() => app.last === `${GAP} 13.0`);
+    const next = dev.app();
+    await d.app.until(() => next.last === `${GAP} 13.0` && app.isGone);
+    dev.says("restarted", "a type changed");
+    await d.app.until(() => d.app.hears("Live: running"));
+    d.end();
+  });
+
+  it("are over when the app's window is closed, and when they are stopped", async () => {
+    const { d, dev } = await running("over");
+    dev.says("exited");
+    await d.app.until(() => !d.app.hears("Live:"));
+    expect(dev.isEnded).toBe(true);
+    await d.trusted();
+    await d.app.until(() => d.devs.length === 2);
+    d.press();
+    d.app.click("button", "Stop");
+    await d.app.until(() => d.devs[1].isEnded);
+    d.end();
+  });
+});
+
+describe("the yes to live values with velt dev", () => {
+  it("isn't used for what another program writes, in the app or in a package", async () => {
+    const { d } = await running("theirs");
+    writeFileSync(d.file, PART.replace("size()", "size() + 1.0"));
+    await d.app.until(() => {
+      const _ = d.app.bench.files.look();
+      return d.lives.isLater(d.uri, "Part:0", "style.width");
+    });
+    writeFileSync(`${d.app.path}/apps/gallery/src/other.velt`, "export const a = 2;\n");
+    await aWhile(d);
+    expect(d.writes).toEqual([]);
+    expect(copyOf(d)).not.toContain("+ 1.0");
+    expect(readFileSync(`${d.app.path}/${COPY.replace("part", "other")}`)).toContain("a = 1");
+    d.end();
+  });
+
+  it(
+    "is over when a manifest is another: nothing is written, it stops and asks again",
+    async () => {
+      const { d, dev } = await running("manifest");
+      writeFileSync(`${d.app.path}/velt.lock.json`, "{ }\n");
+      await savesCode(d, "size()", "size() + 1.0");
+      await d.app.until(() => d.app.hears("is another than when you said yes"));
+      expect(d.app.hears(QUESTION)).toBe(true);
+      expect(dev.isEnded).toBe(true);
+      expect(d.writes).toEqual([]);
+      expect(readFileSync(`${d.app.path}/apps/tune/target/whole/velt.lock.json`)).toBe("{}\n");
+      d.end();
+    },
+  );
+
+  it("comes before anything: no copy is made and nothing starts without it", async () => {
+    const d = new Desk("dev-ask", true);
+    await d.open();
+    await d.asked();
+    d.app.press("escape");
+    await aWhile(d);
+    expect(d.devs.length).toBe(0);
+    expect(existsSync(`${d.app.path}/apps/tune/target`)).toBe(false);
+    d.end();
+  });
+});
