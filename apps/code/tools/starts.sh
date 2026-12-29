@@ -15,6 +15,7 @@ starts() { # <the ends of the lines it is to say, with a space between> [what is
   local ends=($want)
   while read -r line; do
     [[ $i -lt ${#ends[@]} && $line == *"${ends[$i]}" ]] || code="$code, and not as meant"
+    [[ $line == opened:* || -e $line ]] || code="$code, and that isn't there"
     i=$((i + 1))
   done <<< "$said"
   if [ "$code" = 0 ] && [ $i = ${#ends[@]} ]; then return; fi
@@ -23,6 +24,8 @@ starts() { # <the ends of the lines it is to say, with a space between> [what is
 export VELVET_SETTINGS=none
 starts opened:0
 starts "/one opened:1" one
+# (Named as a whole: as its own system writes it, with a drive on Windows.)
+starts "/one opened:1" "$(cd one && { pwd -W 2> /dev/null || pwd; })"
 starts "/one /two opened:2" one two
 starts "/two/in/a.velt opened:1" two/in/a.velt
 # (In a folder of settings of this script's own: never the user's.)
