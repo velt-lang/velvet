@@ -113,7 +113,7 @@ static void nothing_chosen(void) {
   PostMessageW(d, WM_CLOSE, 0, 0);
   HOLDS(wait_answers(1) && told[0] == VUI_CHOSEN_NONE && whose[0] == w);
   HOLDS(until(ended, thread) && answers == 1);
-  HOLDS(IsWindowEnabled(of(w)) && !w->covered && !dialog_of(of(w)));
+  HOLDS(IsWindowEnabled(of(w)) && !w->covered && !dialog_of(of(w)) && !vui_win_of(w)->choice);
   // It can be asked again.
   HOLDS(vui_window_choose(w, 0, "", ""));
   PostMessageW(opened(w), WM_CLOSE, 0, 0);
@@ -187,6 +187,7 @@ static void something_chosen(void) {
 }
 
 static int says(void *d) { return dialog_of(d) != NULL; }
+static int comes(void *w) { return is_open(w) || dialog_of(of(w)); }
 static void window_closes(void) {
   answers = 0;
   // Before the dialog is there.
@@ -194,6 +195,17 @@ static void window_closes(void) {
   vui_window_choose(w, 0, "", "");
   vui_window_close(w);
   HOLDS(until(ended, thread));
+  // As it comes: it is there, and hasn't said so yet.
+  int early = 0;
+  for (int i = 0; i < 20 && !early; i++) {
+    w = window();
+    vui_window_choose(w, 0, "", "");
+    until(comes, w);
+    early = !is_open(w);
+    vui_window_close(w);
+    HOLDS(until(ended, thread));
+  }
+  HOLDS(early);
   // While it is.
   w = window();
   vui_window_choose(w, VUI_CHOOSE_FOLDER, "", "");
