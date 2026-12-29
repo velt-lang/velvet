@@ -101,8 +101,7 @@ static void take(vui_choice *c, IFileOpenDialog *d) {
 static void prepare(vui_choice *c, IFileOpenDialog *d) {
   FILEOPENDIALOGOPTIONS how = 0;
   d->lpVtbl->GetOptions(d, &how);
-  // NOCHANGEDIR: else the program's own folder becomes the one the user looked at.
-  how |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+  how |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
   how |= c->flags & VUI_CHOOSE_FOLDER ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST;
   if (c->flags & VUI_CHOOSE_MANY) how |= FOS_ALLOWMULTISELECT;
   d->lpVtbl->SetOptions(d, how);
