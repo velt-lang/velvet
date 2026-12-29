@@ -1,0 +1,197 @@
+// One offscreen trial per invocation. Start with flat, then solid, near, depth and the best pair.
+// wood <flat|solid|near|depth|near+depth|...> [width] [rounds] [dense|walk|sparse|boxes|ties] [picture prefix]
+// A prefix asks for an untimed colour and depth comparison instead of timings. Use a fresh prefix.
+// flat+near or flat+depth measures ordering or priming with lighting removed on BOTH sides.
+import { writeFileSync } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet-gpu";
+import { Camera, Renderer, vec3, World } from "../src/lib";
+import { Look } from "../src/material";
+import { Wood } from "../src/wood";
+import { Grove } from "./grove";
+
+function switches(name: string): i32 {
+  let bits: i32 = 0;
+  for (const word of name.split("+")) {
+    switch (word) {
+      case "flat": bits |= Wood.Flat; break;
+      case "solid": bits |= Wood.Solid; break;
+      case "near": bits |= Wood.Near; break;
+      case "depth": bits |= Wood.Depth; break;
+      default: throw new Error(`unknown switch ${word}`);
+    }
+  }
+  return bits;
+}
+
+const name = process.argv[2] ?? "flat";
+const mode = switches(name);
+const base: i32 = mode === Wood.Flat ? 0 : mode & Wood.Flat;
+const width = parseInt(process.argv[3] ?? "1280") as i32;
+const height = ((width as i64) * 9 / 16) as i32;
+const rounds = parseInt(process.argv[4] ?? "12") as i64;
+const scene = process.argv[5] ?? "dense";
+const prefix = process.argv[6] ?? "";
+const capture = prefix !== "";
+const camera = new Camera({ far: 100.0, fov: 1.0 });
+
+function place(t: f64): void {
+  camera.position = vec3(t * 1.4, 2.8, 6.0 - t * 1.6);
+  camera.lookAt(vec3(0.0, 3.6, -12.0));
+}
+
+function renderer(trial: i32): Renderer {
+  return new Renderer(
+    { samples: 1, keepDepth: capture, format: Format.Rgba8 },
+    capture ? trial | Wood.Read : trial,
+  );
+}
+
+function differences(a: u8[], b: u8[], mark: bool): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (a.length as i64); i += 4) {
+    if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2] || a[i + 3] !== b[i + 3]) {
+      n += 1;
+      if (mark) {
+        b[i] = 255;
+        b[i + 1] = 0;
+        b[i + 2] = 255;
+        b[i + 3] = 255;
+      }
+    }
+  }
+  return n;
+}
+
+function save(suffix: string, pixels: u8[]): void {
+  const png = encodePng({ width: width as i64, height: height as i64, pixels });
+  writeFileSync(`${prefix}-${suffix}.png`, png);
+}
+
+function compare(world: World, target: Texture, a: Renderer, b: Renderer): void {
+  let saved = false;
+  let same = true;
+  for (let i: i64 = 0; i < rounds; i++) {
+    place((i as f64) / (rounds as f64));
+    a.render(world, camera, target);
+    const old = target.read();
+    b.render(world, camera, target);
+    const next = target.read();
+    const depth = differences(a.depth!.read(), b.depth!.read(), false);
+    const colour = differences(old, next, false);
+    console.log(`pose ${i}  colour ${colour}  depth ${depth} pixels`);
+    if (i === 0 || (!saved && colour > 0)) {
+      const tag = i === 0 ? "view" : "tie";
+      save(tag + "-old", old);
+      save(tag + "-new", next);
+      if (colour > 0 && mode !== Wood.Flat) {
+        differences(old, next, true);
+        save(tag + "-marked", next);
+        saved = true;
+      }
+    }
+    same = same && colour === 0 && depth === 0;
+  }
+  if (!same && mode === Wood.Depth) {
+    throw new Error("priming changed the picture");
+  }
+}
+
+struct Sample {
+  world: f64;
+  total: f64;
+  cpu: f64;
+  maps: i64;
+}
+
+function draw(r: Renderer, world: World, target: Texture): Sample {
+  const start = performance.now();
+  r.render(world, camera, target);
+  const cpu = performance.now() - start;
+  waitForGpu();
+  let [ms, sum] = [0.0, 0.0];
+  for (const pass of takeGpuTimes()) {
+    sum += pass.ms;
+    if (pass.name === "scene3d/world") {
+      ms += pass.ms;
+    }
+  }
+  if (ms <= 0.0 || r.stats.waiting !== 0) {
+    throw new Error("missing world time or cold pipeline");
+  }
+  return { world: ms, total: sum, cpu, maps: r.stats.shadows };
+}
+
+function median(values: f64[]): f64 {
+  const ordered = values.toSorted((a, b) => a - b);
+  const n = ordered.length as i64;
+  return (ordered[n / 2] + ordered[(n - 1) / 2]) * 0.5;
+}
+
+function row(s: Sample): string {
+  return `${s.world.toFixed(4)},${s.total.toFixed(4)},${s.cpu.toFixed(4)},${s.maps}`;
+}
+
+function measure(world: World, target: Texture, first: Renderer, trial: Renderer, last: Renderer): void {
+  const [before, after, ratios, noise]: [f64[], f64[], f64[], f64[]] = [[], [], [], []];
+  if (!timeGpu(true)) {
+    throw new Error("pass timing unavailable");
+  }
+  console.log("old_world,sum,cpu,maps,new_world,sum,cpu,maps,old_world,sum,cpu,maps");
+  for (let i: i64 = 0; i < rounds; i++) {
+    if (scene === "walk") {
+      place(((i + 1) as f64) / (rounds as f64));
+    }
+    const a = draw(first, world, target);
+    const b = draw(trial, world, target);
+    const c = draw(last, world, target);
+    if (a.maps !== b.maps || a.maps !== c.maps) {
+      throw new Error("unmatched shadow work");
+    }
+    console.log(`${row(a)},${row(b)},${row(c)}`);
+    const old = (a.world + c.world) * 0.5;
+    before.push(old);
+    after.push(b.world);
+    ratios.push((b.world / old - 1.0) * 100.0);
+    noise.push(Math.abs(a.world - c.world) / old * 100.0);
+  }
+  timeGpu(false);
+  console.log(`world ms ${median(before).toFixed(3)} -> ${median(after).toFixed(3)}`);
+  console.log(`paired ${median(ratios).toFixed(2)}%  old spread ${median(noise).toFixed(2)}%`);
+}
+
+function run(): void {
+  if (rounds < 1 || !["dense", "walk", "sparse", "boxes", "ties"].includes(scene)) {
+    throw new Error("need a scene and at least one round");
+  }
+  const grove = new Grove(scene);
+  const world = grove.world;
+  const target = Texture.create(width, height, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  const [a, b, c] = [renderer(base), renderer(mode), renderer(base)];
+  try {
+    place(0.0);
+    for (const r of [a, b, c]) {
+      r.render(world, camera, target);
+      r.render(world, camera, target);
+    }
+    waitForGpu();
+    const batches = world.batches;
+    const order = batches.order.map((i) => (batches.look[i] & Look.Holes) === 0 ? "solid" : "leaf");
+    console.log(`${name} ${scene} ${width} old order ${order.join(" ")}`);
+    console.log(`calls ${a.stats.draws} -> ${b.stats.draws}, triangles ${a.stats.triangles} -> ${b.stats.triangles}`);
+    if (capture) {
+      compare(world, target, a, b);
+    } else {
+      measure(world, target, a, b, c);
+    }
+  } finally {
+    timeGpu(false);
+    for (const r of [a, b, c]) {
+      r.dispose();
+    }
+    target.dispose();
+    grove.dispose();
+  }
+}
+
+run();

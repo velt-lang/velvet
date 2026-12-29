@@ -31,6 +31,7 @@ import { callOf, PIECE_BYTES } from "./choosing";
 import { isOccluded, Kind } from "./kind";
 import { Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
+import { Wood } from "./wood";
 import { Look, shaderIn } from "./material";
 import { AmbientOcclusion, prepareOcclusion } from "./occlusion";
 import { casterLook, depthLook, shaderAt } from "./own";
@@ -100,6 +101,7 @@ const For = {
   Shadow: 1 as i32,
   /** or from the camera: only what hides what is behind it. */
   Depth: 2 as i32,
+  Leaves: 3 as i32,
 };
 
 /** What `#plan` got ready. */
@@ -153,6 +155,9 @@ export class Renderer {
   #pass: Pass | null = null;
   /** The first `stats.draws` of them are this picture's; the others wait, so that no picture makes any. */
   #steps: Step[] = [];
+  #leaves: Step[] = [];
+  #primed: i64 = 0;
+  readonly #trial: i32;
   readonly #overlays: Overlays = new Overlays();
   /** What mirrors show, */
   #mirrors: Mirrors | null = null;
@@ -161,7 +166,8 @@ export class Renderer {
   /** The mirror that this is the picture of. */
   #glass: Mirror | null = null;
 
-  constructor(options: RendererOptions = {}) {
+  constructor(options: RendererOptions = {}, trial: i32 = 0) {
+    this.#trial = trial;
     this.#linear = options.linear ?? false;
     this.#format = options.format ?? (this.#linear ? Format.Rgba16f : Format.Bgra8);
     this.#samples = options.samples ?? 4;
@@ -344,9 +350,16 @@ export class Renderer {
     const how = (kind & Kind.Occlusion) !== 0 ? camera.ambientOcclusion : null;
     planFine(world, view.list, view.fine, kit.device, this.#finePieces, view.glance);
     const dark = this.#occlude(kit, stage, view, world, memory, how, camera.height === null);
+    this.#primed = 0;
+    let extra: i64 = 0;
+    if (kit.prime !== null && view.list.holes) {
+      const pre = this.#plan(kit, world, view.list, memory, view, For.Leaves, kind);
+      this.#primed = pre.steps;
+      extra = pre.triangles;
+    }
     const plan = this.#plan(kit, world, view.list, memory, view, For.Picture, kind);
-    this.stats.draws = plan.steps;
-    this.stats.triangles = plan.triangles;
+    this.stats.draws = plan.steps + this.#primed;
+    this.stats.triangles = plan.triangles + extra;
     this.stats.objects = view.list.count;
     this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
     glass?.far?.run(view.numbers, stage.depth, this.#samples);
@@ -467,7 +480,7 @@ export class Renderer {
     }
     have?.dispose();
     this.#kept = null;
-    const made = new Kit(this.#format, this.#samples, this.#linear);
+    const made = new Kit(this.#format, this.#samples, this.#linear, this.#trial);
     this.#kit = made;
     return made;
   }
@@ -499,7 +512,7 @@ export class Renderer {
         return kit.views.use(i);
       }
     }
-    return kit.views.add(new View(world, camera));
+    return kit.views.add(new View(world, camera, this.#trial));
   }
 
   #stage(kit: Kit, target: Texture, read: bool): Stage {
@@ -513,7 +526,8 @@ export class Renderer {
       }
     }
     this.stagesMade += 1;
-    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish, read));
+    const copy = (this.#trial & Wood.Read) !== 0;
+    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish, read, copy));
   }
 
   /** Says how the light becomes a picture; what bloom takes, if there is some. */
@@ -632,14 +646,15 @@ export class Renderer {
     goal: i32,
     kind: i64,
   ): Plan {
-    const steps = this.#steps;
+    const prime = goal === For.Leaves;
+    const steps = prime ? this.#leaves : this.#steps;
     const [batches, draws] = [world.batches, list.draws];
     let [n, solid, triangles]: [i64, i64, i64] = [0, 0, 0];
     const wait = this.#unready === Unready.Wait;
     // (Only its depth is drawn, be it for a light or for the camera.)
-    const caster = goal !== For.Picture;
+    const caster = goal !== For.Picture && !prime;
     // What is seen through hides nothing: it comes last, and isn't in the depth.
-    const end = goal === For.Depth ? list.solid * DRAW : draws.length as i64;
+    const end = goal === For.Depth || prime ? list.solid * DRAW : draws.length as i64;
     for (let i: i64 = 0; i < end; i += DRAW) {
       const [b, first, count] = [draws[i], draws[i + 1], draws[i + 2]];
       const geometry = world.geometries.items[batches.geometry[b]];
@@ -647,6 +662,9 @@ export class Renderer {
         continue;
       }
       const look = batches.look[b];
+      if (prime && (look & Look.Holes) === 0) {
+        continue;
+      }
       const cut = list.cut[i / DRAW];
       const drawn =
         !caster
@@ -656,7 +674,7 @@ export class Renderer {
       const kindHere = cut && !caster && this.#glass !== null ? kind | Kind.Cut : kind;
       const made =
         !caster
-          ? kit.surfaces.of(drawn, kindHere)
+          ? (prime ? kit.prime! : kit.surfaces).of(drawn, kindHere)
           : (goal === For.Depth ? kit.depths : kit.casters).of(drawn, kind);
       let chosen = i < list.solid * DRAW ? seenBy.fine.at(callOf(b, cut)) : null;
       let pipeline = chosen === null ? null : made.get(drawn | chosenLook(caster), wait);
@@ -791,6 +809,9 @@ export class Renderer {
       },
       view.part,
     );
+    if (this.#primed !== 0) {
+      runSteps(pass, this.#leaves, 0, this.#primed);
+    }
     runSteps(pass, this.#steps, 0, plan.solid);
     if (behind !== null) {
       // After what hides it, before what it is seen through.
@@ -849,6 +870,7 @@ export class Renderer {
     this.#inner.forEach((r) => r.dispose());
     this.#kept = null;
     this.#steps.length = 0;
+    this.#leaves.length = 0;
     this.#overlays.forget();
   }
 
