@@ -1,0 +1,252 @@
+// level-view (internal): `rowsOf`, the values of a thing, as its line and the game's `kinds.json` have them, for people who change them. Lines
+// and files may come from anywhere: whatever isn't as it should be is shown as it stands, and says why.
+
+import { namesIn, valueText, withoutValue, withValue } from "velvet-levels/object-text";
+import { KindFacts, Sort } from "../kinds-file";
+import { DEGREES, fits, Measure, measureOf, PLACE, TIMES } from "./measure";
+
+export type Row = {
+  readonly name: string;
+  /** How it is changed; "still": only in the text. */
+  readonly sort: "numbers" | "flag" | "words" | "text" | "still";
+  /** Its numbers as they are written; of all others the one value: true or false, the text, or what stands there. */
+  readonly parts: readonly string[];
+  /** It is a list, also with one number in it. */
+  readonly isList: bool;
+  readonly words: readonly string[];
+  readonly measure: Measure;
+  /** The line says it. Else it is what the kind has without. */
+  readonly isWritten: bool;
+  /** It can be taken out of the line: then something is known that counts without it. */
+  readonly goesBack: bool;
+  /** Why it can't be changed here, or doesn't count; "": it does. */
+  readonly says: string;
+  /** What of it the picture shows; "": all. */
+  readonly seen: string;
+};
+
+/** What the picture shows of a thing instead of its real form. */
+export type Instead = { readonly later: readonly string[]; readonly about: string };
+
+/** The words that every thing may say, and what counts without them. */
+const HEAD: readonly string[] = [
+  "id",
+  "kind",
+  "in",
+  "at",
+  "turn",
+  "scale",
+  "stands",
+  "land",
+  "note",
+];
+/** More numbers than these are a list to be changed in the text, and more values than those aren't shown. */
+const [MOST_PARTS, MOST_ROWS, MOST_LETTERS]: i64[] = [4, 200, 200];
+
+/** What the values of one line are read with. */
+type Reading = { readonly text: string; readonly json: JsonValue; readonly names: Set<string> };
+
+/** `text`: the thing's line, an object of JSON. `facts`: null when nobody knows its kind. */
+export function rowsOf(text: string, facts: KindFacts | null, instead: Instead | null): Row[] {
+  const json = JSON.parseValue(text);
+  const names = new Set<string>(namesIn(text));
+  const reading: Reading = { text, json, names };
+  const rows = headRows(reading);
+  const defaults = facts?.defaults ?? null;
+  for (const name of defaults?.keys() ?? []) {
+    if (!HEAD.includes(name)) {
+      const row = rowOf(reading, name, defaults!.get(name), facts);
+      const isLater = instead?.later.includes(name) ?? false;
+      const seen = !isLater ? "" : instead?.about === name ? "about so" : "seen in the game";
+      rows.push({ ...row, seen });
+    }
+  }
+  for (const name of names) {
+    if (!HEAD.includes(name) && !(defaults?.has(name) ?? false)) {
+      rows.push(
+        facts == null
+          ? rowOf(reading, name, null, null)
+          : still(reading, name, null, "its kind has no such value", true),
+      );
+    }
+  }
+  return rows.slice(0, MOST_ROWS);
+}
+
+/** Those that every thing has. */
+function headRows(reading: Reading): Row[] {
+  const { json, names } = reading;
+  const rows: Row[] = [];
+  if (names.has("in")) {
+    rows.push(still(reading, "in", null, "what it hangs on"));
+  }
+  const usual = JSON.parseValue(
+    `{ "at": [0, 0, 0], "turn": 0, "scale": 1, "stands": false, "land": false }`,
+  );
+  for (const name of usual.keys()) {
+    const turns = name === "turn" && (json.get(name)?.isArray() ?? false);
+    const row = rowOf(reading, name, turns ? null : usual.get(name), null);
+    const count = row.parts.length;
+    const measure = name === "at" ? PLACE : name === "turn" ? DEGREES : TIMES;
+    if (row.sort !== "numbers") {
+      rows.push(row);
+    } else if (name === "at" && count !== 3) {
+      rows.push(still(reading, name, null, "three numbers would be a place", true));
+    } else if (turns && count !== 3) {
+      const says = "a turn by more than one number, to be changed in the text";
+      rows.push(still(reading, name, null, says, true));
+    } else {
+      const says = wrongIn(row.parts, measure);
+      rows.push({ ...row, measure, says, goesBack: row.isWritten });
+    }
+  }
+  if (names.has("note")) {
+    rows.push(rowOf(reading, "note", null, null));
+  }
+  return rows;
+}
+
+/** `usual`: what counts without it; null: nobody knows, or that is null. */
+function rowOf(
+  reading: Reading,
+  name: string,
+  usual: JsonValue | null,
+  facts: KindFacts | null,
+): Row {
+  const isWritten = reading.names.has(name);
+  const value = isWritten ? reading.json.get(name) : usual;
+  const known = usual != null || (facts?.defaults.has(name) ?? false);
+  if (facts?.links.includes(name) ?? false) {
+    return still(reading, name, usual, "a link to another thing", known);
+  }
+  if (value == null || value.isNull() || value.isObject()) {
+    return still(reading, name, usual, "to be changed in the text", known);
+  }
+  const sort = facts?.sorts.get(name) ?? null;
+  if (usual != null && !usual.isNull() && sortOf(value) !== sortOf(usual)) {
+    return still(reading, name, usual, `not ${sortOf(usual)}, so what is usual counts`, known);
+  }
+  const row: Row = {
+    name,
+    sort: "still",
+    parts: [],
+    isList: value.isArray(),
+    words: [],
+    measure: PLACE,
+    isWritten,
+    goesBack: isWritten && known,
+    says: "",
+    seen: "",
+  };
+  const flag = value.asBool();
+  if (flag != null) {
+    return { ...row, sort: "flag", parts: [flag ? "true" : "false"] };
+  }
+  const word = value.asString();
+  if (word != null) {
+    return textRow(row, word, sort);
+  }
+  const parts = numbersIn(value, isWritten ? valueText(reading.text, name) ?? "" : "");
+  if (parts == null || (typeof sort === "number" && value.isArray() && value.len() !== sort)) {
+    return still(reading, name, usual, "to be changed in the text", known);
+  }
+  const limits = facts?.limits[name] ?? null;
+  const first = numbersIn(usual ?? value, "")?.at(0) ?? "0";
+  const measure = measureOf(parseFloat(first), limits, sort === "whole");
+  return {
+    ...row,
+    sort: "numbers",
+    parts,
+    measure,
+    says: isWritten ? wrongIn(parts, measure) : "",
+  };
+}
+
+function textRow(row: Row, word: string, sort: Sort | null): Row {
+  if (sort != null && typeof sort !== "string" && typeof sort !== "number") {
+    const says = sort.includes(word) ? "" : "no word that its kind knows, so what is usual counts";
+    return { ...row, sort: "words", parts: [word], words: sort, says };
+  }
+  // (One with a new line in it, or as long as a page, is no text for a field.)
+  return /[\u0000-\u001f]/.test(word) || word.length > MOST_LETTERS
+    ? { ...row, parts: [cut(word)], says: "to be changed in the text" }
+    : { ...row, sort: "text", parts: [word] };
+}
+
+/** One that is only shown. */
+function still(
+  reading: Reading,
+  name: string,
+  usual: JsonValue | null,
+  says: string,
+  goesBack: bool = false,
+): Row {
+  const isWritten = reading.names.has(name);
+  const value = isWritten ? reading.json.get(name) : usual;
+  const text = value?.asString() ?? value?.stringify() ?? "null";
+  return {
+    name,
+    sort: "still",
+    parts: [cut(text)],
+    isList: false,
+    words: [],
+    measure: PLACE,
+    isWritten,
+    goesBack: isWritten && goesBack,
+    says,
+    seen: "",
+  };
+}
+
+/** The numbers of `value`, one or a short list, as `text` has them; null: it is something else, or one of them has no end. */
+function numbersIn(value: JsonValue, text: string): string[] | null {
+  const out: string[] = [];
+  const count = value.isArray() ? value.len() : 1;
+  if (count === 0 || count > MOST_PARTS) {
+    return null;
+  }
+  for (let i: i64 = 0; i < count; i++) {
+    const n = (value.isArray() ? value.at(i) : value)?.asNumber() ?? NaN;
+    if (n - n !== 0.0) {
+      return null;
+    }
+    out.push(`${n}`);
+  }
+  // As they are written, with all their digits.
+  const own = [...text.matchAll(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)].map((m) => m[0]);
+  return own.length === out.length ? own : out;
+}
+
+function wrongIn(parts: readonly string[], measure: Measure): string {
+  const { least, most } = measure;
+  return parts.every((p) => fits(parseFloat(p), measure))
+    ? ""
+    : `not from ${least} to ${most}, so what is usual counts`;
+}
+
+function sortOf(value: JsonValue): string {
+  return value.isNumber()
+    ? "a number"
+    : value.isString()
+      ? "a text"
+      : value.isBool() ? "true or false" : value.isArray() ? "a list" : "a value of its own";
+}
+
+function cut(text: string): string {
+  return text.length > MOST_LETTERS ? `${text.slice(0, MOST_LETTERS)}…` : text;
+}
+
+/** `text` with `part` for the `i`th part of `row`. Every other letter stays. */
+export function changed(text: string, row: Row, i: i64, part: string): string {
+  const { name, sort } = row;
+  if (sort === "numbers") {
+    const parts = row.parts.map((p, k) => (k as i64) === i ? part : p);
+    return withValue(text, name, row.isList ? `[${parts.join(", ")}]` : part);
+  }
+  return withValue(text, name, sort === "flag" ? part : JSON.stringify(part));
+}
+
+/** `text` without it: what is usual counts. */
+export function back(text: string, row: Row): string {
+  return withoutValue(text, row.name);
+}

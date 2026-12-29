@@ -2,8 +2,8 @@
 
 import { utf8Decode } from "velt/encoding";
 import { Color, Geometry, Light, linear, Material, Quat, Vec3, vec3 } from "velvet-scene3d";
-import { apart, different } from "./different";
-import { KindFacts, LookFacts, MOST_BYTES, parseKinds } from "./kinds-file";
+import { apart, different, others } from "./different";
+import { KindFacts, LookFacts, MOST_BYTES, numberIn, parseKinds } from "./kinds-file";
 import { LOOK_LIMITS, readForms } from "./look-file";
 import { Drawing, Form, FormLight, Part, STEPS } from "./part";
 import { inFolder, ReadLook } from "./folder";
@@ -22,6 +22,12 @@ export type Look = {
   readonly box: (readonly f64[]) | null;
   /** It was made with just these values. Else it is the nearest that there is. */
   readonly real: bool;
+  /** The pieces are to be made so many times as large. */
+  readonly times: f64;
+  /** The names of the values that are other than this look's: what they do is seen in the game. */
+  readonly later: readonly string[];
+  /** The one of them that `times` shows, about as it will be; "": none. */
+  readonly about: string;
 };
 
 /** What all looks of a folder may take together. */
@@ -83,6 +89,18 @@ function least(a: i64, b: i64): i64 {
   return a < b ? a : b;
 }
 
+/** Larger or smaller than this nothing is made, nor of a size that is none: beyond it a card can't count. */
+const MOST_TIMES: f64 = 1000.0;
+
+/** How many times as large a thing is that says `size` as a look that says `its`; 1: it is as large, or that can't be shown. */
+function growth(size: f64 | null, its: f64 | null): f64 {
+  if (size == null || its == null) {
+    return 1.0;
+  }
+  const times = size / its;
+  return times >= 1.0 / MOST_TIMES && times <= MOST_TIMES ? times : 1.0;
+}
+
 /** Triangles, or corners where a part has more of these than it needs. */
 function sizeOf(forms: readonly Form[]): i64 {
   let n: i64 = 0;
@@ -116,35 +134,54 @@ export class Looks {
       lights: [],
       box: [-0.5, 0.0, -0.5, 0.5, 1.0, 0.5],
       real: false,
+      times: 1.0,
+      later: [],
+      about: "",
     };
   }
 
-  /** How the thing `id` of `kind` looks with `values`, every value of the kind as JSON: the same look for the same values. */
+  /**
+   * How the thing `id` of `kind` looks with `values`, every value of the kind as JSON: the same look for the same values. Of forms that are
+   * other only in what makes a thing larger, the one that is nearest in that is taken, and made as large as it says.
+   */
   of(kind: KindFacts | null, id: string, values: JsonValue): Look {
     const forms = this.#forms.get(kind?.name ?? "");
-    if (kind == null || forms == null) {
+    if (kind == null) {
       return this.#box;
     }
     const own = different(values, kind.defaults, kind.links);
+    if (forms == null) {
+      return { ...this.#box, later: own.keys() };
+    }
+    const { grows } = kind;
+    const size = grows === "" ? null : numberIn(values, grows);
+    const usual = numberIn(kind.defaults, grows);
     // Where the place counts, what was made for just this thing comes before that of its kind, and this before another thing's.
     const placed = kind.looks.some((l) => l.only !== "");
-    let [best, far]: [LookFacts | null, i64] = [null, 1_000_000];
+    let best: LookFacts | null = null;
+    let [far, times]: [i64, f64] = [1_000_000, 1.0];
     for (const look of kind.looks) {
-      const by =
-        apart(own, look.values) * 3 +
-        (look.only === (placed ? id : "") ? 0 : look.only === "" ? 1 : 2);
-      if (by < far && look.form < (forms.length as i64)) {
-        [best, far] = [look, by];
+      const by = growth(size, numberIn(look.values, grows) ?? usual);
+      const rest = apart(own, look.values) - (by === 1.0 ? 0 : 1);
+      const near =
+        (rest * 3 + (look.only === (placed ? id : "") ? 0 : look.only === "" ? 1 : 2)) * 2 +
+        (by === 1.0 ? 0 : 1);
+      const nearer = near === far && Math.abs(Math.log(by)) < Math.abs(Math.log(times));
+      if ((near < far || nearer) && look.form < (forms.length as i64)) {
+        [best, far, times] = [look, near, by];
       }
     }
     if (best == null) {
-      return this.#box;
+      return { ...this.#box, later: own.keys() };
     }
     return {
       pieces: this.#pieces(kind.name, best.form, forms),
       lights: forms[best.form].lights.map((l) => lampOf(l)),
       box: best.box,
       real: far === 0,
+      times,
+      later: others(own, best.values),
+      about: times === 1.0 ? "" : grows,
     };
   }
 

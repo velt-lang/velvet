@@ -1,0 +1,409 @@
+// level-view (tests): the values of a level's thing in the editor's panel, beside Lamplight's garden: changed there, seen in the picture and
+// written into the text.
+
+import {
+  mkdirSync,
+  readDirSync,
+  readFileBytesSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { afterAll, beforeAll, describe, expect, it } from "velt/test";
+import { Key, mainModifier, Mods, Stage } from "velvet";
+import { Typeface } from "velvet-code";
+import { json } from "velvet-code-languages/json";
+import { darkModern } from "velvet-code-languages/themes/dark-modern";
+import { pace } from "velvet-code/highlight/pace";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Renderer } from "velvet-scene";
+import { golden } from "velvet-testkit";
+import { Bench, Group, Plugin, standard, VALUES, Workbench } from "velvet-workbench";
+import { LevelScene } from "../src/level-scene";
+import { OpenLevels } from "../src/open-levels";
+import { levelViewOf } from "../src/plugin";
+
+// Pictures here wait for all their colours.
+pace.ms = Infinity;
+
+const OUTER = `${tmpdir()}/velvet-level-values-${pid()}`;
+const FOLDER = `${OUTER}/lamplight`;
+/** The same level in a folder that has nothing else. */
+const BARE = `${OUTER}/bare`;
+const GARDEN = "../../apps/game/levels";
+const NAME = "garden.level.json";
+const [WIDE, HIGH]: [f64, f64] = [1200.0, 640.0];
+const TYPE = new Typeface({ size: 13.0 });
+/** Something in a group, and lines as somebody may have written them who wants no good. */
+const GROUPED = `{ "format": "velvet-level 1", "groups": ["porch.group.json"], "things": [
+{ "id": "p1", "kind": "porch", "at": [0, 0, 0] },
+{ "id": "c1", "kind": "crate", "at": [3, 0, 0], "size": 1e999, "mass": 99999, "size": "big", "wool": [[[1]]] },
+{ "id": "c2", "kind": "crate", "at": [6, 0, 0], "size": 900000000 }
+] }`;
+const PORCH = `{ "format": "velvet-level 1", "group": "porch", "things": [
+{ "id": "box", "kind": "crate", "at": [0, 0, 0] }
+] }`;
+
+beforeAll(() => {
+  mkdirSync(`${FOLDER}/looks`, { recursive: true });
+  mkdirSync(BARE, { recursive: true });
+  for (const name of [NAME, "kinds.json"]) {
+    writeFileSync(`${FOLDER}/${name}`, readFileBytesSync(`${GARDEN}/${name}`));
+  }
+  writeFileSync(`${BARE}/${NAME}`, readFileBytesSync(`${GARDEN}/${NAME}`));
+  writeFileSync(`${FOLDER}/odd.level.json`, GROUPED);
+  writeFileSync(`${FOLDER}/porch.group.json`, PORCH);
+  for (const name of readDirSync(`${GARDEN}/looks`)) {
+    writeFileSync(`${FOLDER}/looks/${name}`, readFileBytesSync(`${GARDEN}/looks/${name}`));
+  }
+});
+
+afterAll(() => {
+  rmSync(OUTER, { recursive: true });
+});
+
+const packs: Plugin = {
+  id: "test.packs",
+  name: "Languages and themes",
+  setup: (host) => {
+    host.languages([json]);
+    host.themes([darkModern]);
+  },
+};
+
+const TREE = "k3f9wt";
+const [SIZE, BACK] = [`textbox "size of ${TREE}"`, `button "Take size of ${TREE} out of the line"`];
+
+class Desk {
+  readonly levels: OpenLevels = new OpenLevels();
+  readonly bench: Bench;
+  readonly stage: Stage;
+  readonly path: string;
+
+  constructor(path: string) {
+    this.path = path;
+    const bench = new Bench({ roots: [FOLDER], languageOf: (_, _f) => "json" });
+    for (const plugin of [packs, standard, levelViewOf(this.levels)]) {
+      bench.use(plugin);
+    }
+    this.bench = bench;
+    this.stage = new Stage(WIDE, HIGH, 1.0, () => <Workbench bench={bench} type={TYPE} />);
+    this.stage.frame();
+  }
+
+  static async open(path: string = `${FOLDER}/${NAME}`): Promise<Desk> {
+    // (One of these tests saves.)
+    writeFileSync(`${FOLDER}/${NAME}`, readFileBytesSync(`${GARDEN}/${NAME}`));
+    const d = new Desk(path);
+    const _ = await d.bench.open(path);
+    await d.until(() => d.levels.of(d.group, path).scene.peek() != null);
+    return d;
+  }
+
+  async until(so: () => bool): Promise<void> {
+    const end = performance.now() + 30000.0;
+    while (!so()) {
+      if (performance.now() > end) {
+        throw new Error(`it never came:\n${this.stage.heard()}`);
+      }
+      await sleep(1);
+      this.stage.update();
+      this.stage.frame();
+    }
+    this.stage.frame();
+  }
+
+  get group(): Group {
+    return this.bench.group.peek();
+  }
+
+  get scene(): LevelScene {
+    return this.levels.of(this.group, this.path).scene.peek()!;
+  }
+
+  get text(): string {
+    return this.bench.files.get(this.path)?.text ?? "";
+  }
+
+  /** The line of the thing `id`. */
+  line(id: string): string {
+    return this.text.split("\n").find((l) => l.includes(`"id": "${id}"`)) ?? "";
+  }
+
+  hears(words: string): bool {
+    return this.stage.heard().includes(words);
+  }
+
+  choose(name: string): void {
+    this.levels.of(this.group, this.path).choose(name);
+    this.stage.frame();
+    this.stage.frame();
+  }
+
+  high(id: string): f64 {
+    const box = this.scene.boxOf(id)!;
+    return box.max.y - box.min.y;
+  }
+
+  /** The middle of what a reader calls so. */
+  place(called: string): [f64, f64] {
+    const line = this.stage.heardBoxes().split("\n").find((l) => l.includes(called)) ?? "";
+    const n = line.match(/ at (-?[\d.]+), (-?[\d.]+) is ([\d.]+) x ([\d.]+)/);
+    if (n == null) {
+      throw new Error(`no ${called} in\n${this.stage.heardBoxes()}`);
+    }
+    const [x, y, w, h] = [1, 2, 3, 4].map((i): f64 => parseFloat(n[i as i64] ?? "0"));
+    return [x + w * 0.5, y + h * 0.5];
+  }
+
+  click(called: string): void {
+    const [x, y] = this.place(called);
+    this.stage.pointerMoved(x, y, 0);
+    this.stage.pointerButton(true, x, y, 0);
+    this.stage.pointerButton(false, x, y, 0);
+    this.stage.frame();
+    this.stage.frame();
+  }
+
+  /** Puts `text` into a field, letter by letter, and leaves it there. */
+  type(called: string, text: string): void {
+    this.click(called);
+    this.stage.edit("selectAll");
+    for (const letter of text) {
+      this.stage.text(letter);
+      this.stage.frame();
+    }
+    this.stage.frame();
+  }
+
+  key(key: i32, mods: i32 = 0): void {
+    const _ = this.stage.keyDown(key, false, mods);
+    this.stage.keyUp(key);
+    this.stage.frame();
+    this.stage.frame();
+  }
+
+  undo(): void {
+    const _ = this.bench.files.get(this.path)?.undo();
+  }
+
+  photo(): { width: i64; height: i64; pixels: u8[] } {
+    const { stage } = this;
+    let now = stage.clock();
+    stage.clock = () => now;
+    // Until all that moves has come to rest.
+    for (let i = 0; i < 60; i++) {
+      now += 0.033;
+      stage.frame();
+    }
+    const target = Texture.create(
+      WIDE as i32,
+      HIGH as i32,
+      Format.Rgba8,
+      TextureUse.Target | TextureUse.Read,
+    );
+    const renderer = new Renderer(Format.Rgba8);
+    renderer.render(stage.scene, target, this.bench.look.value.background);
+    const pixels = target.read();
+    renderer.dispose();
+    target.dispose();
+    return { width: WIDE as i64, height: HIGH as i64, pixels };
+  }
+
+  end(): void {
+    this.stage.dispose();
+    this.bench.end();
+  }
+}
+
+describe("the values of a level's thing", () => {
+  it("come by themselves with the first that is chosen, once", async () => {
+    const d = await Desk.open();
+    expect(d.bench.right.value).toBe("");
+    d.choose(TREE);
+    expect(d.bench.right.value).toBe(VALUES);
+    expect(d.hears(`"Values of ${TREE}"`)).toBe(true);
+    expect(d.hears(`${SIZE} text "1.15"`)).toBe(true);
+    // (With the keyboard in the picture no caret blinks in the text.)
+    d.click(`"The level in 3D" at`);
+    d.choose(TREE);
+    expect(await golden("tests/golden/values.png", d.photo())).toBe("");
+    d.bench.toggle(VALUES);
+    d.choose("b8xe4m");
+    expect(d.bench.right.value).toBe("");
+    d.end();
+  });
+
+  it("are typed: seen with each letter, and one step in the text when that ends", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    const [was, high, before] = [d.text, d.high(TREE), d.line(TREE)];
+    d.type(SIZE, "2.3");
+    // The picture has it, and the text not yet.
+    expect(Math.round(d.high(TREE) / high * 100.0)).toBe(200.0);
+    expect(d.text).toBe(was);
+    expect(d.hears("dashed: about so")).toBe(true);
+    expect(d.hears(`text "about so"`)).toBe(true);
+    d.key(Key.Enter);
+    expect(d.line(TREE)).toBe(before.replace("1.15", "2.3"));
+    await d.until(() => Math.round(d.high(TREE) / high * 100.0) === 200.0);
+    d.undo();
+    expect(d.text).toBe(was);
+    await d.until(() => Math.abs(d.high(TREE) - high) < 0.001);
+    expect(d.hears(`${SIZE} text "1.15"`)).toBe(true);
+    d.end();
+  });
+
+  it("are left as they were by Escape, and what is no such value isn't taken", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    const [was, high] = [d.text, d.high(TREE)];
+    d.type(SIZE, "2");
+    expect(d.high(TREE)).toBeGreaterThan(high * 1.5);
+    d.key(Key.Escape);
+    expect(Math.abs(d.high(TREE) - high)).toBeLessThan(0.001);
+    d.type(SIZE, "-");
+    d.key(Key.Enter);
+    expect(d.text).toBe(was);
+    expect(d.hears(`${SIZE} text "1.15"`)).toBe(true);
+    d.end();
+  });
+
+  it("are written before a key of the app does anything", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    d.type(SIZE, "2");
+    d.key(Key.S, mainModifier());
+    expect(d.line(TREE)).toContain(`"size": 2,`);
+    d.type(SIZE, "3");
+    d.key(Key.Tab, Mods.Control);
+    expect(d.line(TREE)).toContain(`"size": 3,`);
+    d.end();
+  });
+
+  it("are dragged by their names, seen at once and one step for undo", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    const [was, from] = [d.text, d.scene.boxOf(TREE)!.center()];
+    const [x, y] = d.place(`"Drag x of at of ${TREE}"`);
+    const { stage } = d;
+    stage.pointerMoved(x, y, 0);
+    stage.pointerButton(true, x, y, 0);
+    for (let i = 1; i <= 20; i++) {
+      stage.pointerMoved(x + (i as f64) * 6.0, y, 0);
+      stage.frame();
+    }
+    expect(d.scene.boxOf(TREE)!.center().distanceTo(from)).toBeGreaterThan(1.0);
+    expect(d.text).toBe(was);
+    stage.pointerButton(false, x + 120.0, y, 0);
+    stage.frame();
+    expect(d.line(TREE)).not.toContain(`"at": [-2.4, 0, 6.6]`);
+    expect(d.line(TREE)).toContain(`, 0, 6.6], "stands": true, "size": 1.15`);
+    d.undo();
+    expect(d.text).toBe(was);
+    d.end();
+  });
+
+  it("go out of the line by the arrow alone", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    d.type(SIZE, "1");
+    d.key(Key.Enter);
+    expect(d.line(TREE)).toContain(`"size": 1,`);
+    d.click(BACK);
+    expect(d.line(TREE)).not.toContain("size");
+    await d.until(() => !d.hears(BACK));
+    expect(d.hears(`${SIZE} text "1"`)).toBe(true);
+    d.end();
+  });
+
+  it("wait while somebody types in the line, and are what the text says then", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    const document = d.bench.files.get(d.path)!;
+    const at = document.text.indexOf(`1.15, "seed": 31`) as i64;
+    const _ = document.edit([{ from: at, to: at + 5, text: "1.4" }]);
+    await d.until(() => d.hears("until its line can be read again"));
+    expect(d.hears(BACK)).toBe(false);
+    const _c = document.edit([{ from: at + 3, to: at + 3, text: "," }]);
+    await d.until(() => d.hears(`${SIZE} text "1.4"`));
+    expect(d.hears("until its line can be read again")).toBe(false);
+    d.end();
+  });
+
+  it("give way to what somebody else wrote into the line meanwhile", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    const high = d.high(TREE);
+    d.type(SIZE, "3");
+    const document = d.bench.files.get(d.path)!;
+    const at = document.text.indexOf(`"seed": 31`) as i64;
+    const _ = document.edit([{ from: at, to: at + 10, text: `"seed": 32` }]);
+    d.key(Key.Enter);
+    expect(d.line(TREE)).toContain(`"size": 1.15, "seed": 32`);
+    await d.until(() => Math.abs(d.high(TREE) - high) < 0.001);
+    d.end();
+  });
+
+  it(
+    "leave no picture behind that the text doesn't say, when another tab comes over them",
+    async () => {
+      const d = await Desk.open();
+      d.choose(TREE);
+      const [scene, was, high] = [d.scene, d.text, d.high(TREE)];
+      d.type(SIZE, "3");
+      const _ = await d.bench.open(`${FOLDER}/kinds.json`);
+      d.stage.frame();
+      expect(d.text).toBe(was);
+      const box = scene.boxOf(TREE)!;
+      expect(Math.abs(box.max.y - box.min.y - high)).toBeLessThan(0.001);
+      d.end();
+    },
+  );
+
+  it("are those of each tab's own level when it is open twice", async () => {
+    const d = await Desk.open();
+    d.choose(TREE);
+    d.bench.split();
+    await d.until(() => d.levels.of(d.group, d.path).scene.peek() != null);
+    d.choose("b8xe4m");
+    expect(d.hears(`"Values of b8xe4m"`)).toBe(true);
+    d.bench.group.value = d.bench.groups.peek()[0];
+    d.stage.frame();
+    expect(d.hears(`"Values of ${TREE}"`)).toBe(true);
+    d.end();
+  });
+
+  it("say whose line it is where a thing comes of a group", async () => {
+    const d = await Desk.open(`${FOLDER}/odd.level.json`);
+    d.choose("p1/box");
+    expect(d.hears("p1/box comes of this line.")).toBe(true);
+    expect(d.hears(`"x of at of p1"`)).toBe(true);
+    d.end();
+  });
+
+  it("are shown with their mistakes where a stranger wrote them", async () => {
+    const d = await Desk.open(`${FOLDER}/odd.level.json`);
+    d.choose("c1");
+    expect(d.hears("not a number, so what is usual counts")).toBe(true);
+    expect(d.hears("not from 0.1 to 5000, so what is usual counts")).toBe(true);
+    expect(d.hears("its kind has no such value")).toBe(true);
+    d.choose("c2");
+    expect(d.high("c2")).toBeLessThan(10.0);
+    d.end();
+  });
+
+  it("are plain fields in a folder without kinds.json", async () => {
+    const d = await Desk.open(`${BARE}/${NAME}`);
+    d.choose(TREE);
+    expect(d.hears("The game's kinds.json doesn't know this kind")).toBe(true);
+    d.type(SIZE, "3");
+    d.key(Key.Enter);
+    expect(d.line(TREE)).toContain(`"size": 3,`);
+    expect(d.hears(BACK)).toBe(false);
+    expect(readFileSync(d.path)).toContain("1.15");
+    d.end();
+  });
+});
