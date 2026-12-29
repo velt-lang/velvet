@@ -1,0 +1,224 @@
+// tune: `setupsOf`, what each component of a text does once, as it is made. Code that is another there is seen only in a component that is
+// made anew: a running one has been through it. All else, its render and the functions that it calls later, runs again by itself.
+
+import { readWhole, Span } from "../scan";
+import { packed } from "./reading";
+
+const OPENS = "([{";
+const CLOSES = ")]}";
+
+function isLetter(c: string): bool {
+  return /[\w$]/.test(c);
+}
+
+/** One function that a setup has by a name. */
+type Named = { readonly name: string; readonly at: Span };
+
+/** Goes through the code of one declaration, in which texts and comments are spaces. */
+class Walk {
+  readonly #code: string;
+  readonly #to: i64;
+
+  constructor(code: string, to: i64) {
+    [this.#code, this.#to] = [code, to];
+  }
+
+  /** Behind the spaces from `at` on. */
+  spaces(at: i64): i64 {
+    let i = at;
+    while (i < this.#to && this.#code[i] <= " ") {
+      i += 1;
+    }
+    return i;
+  }
+
+  is(at: i64, text: string): bool {
+    return this.#code.startsWith(text, at);
+  }
+
+  /** The word at `at`; "": none begins there. */
+  word(at: i64): string {
+    let i = at;
+    if (i > 0 && (isLetter(this.#code[i - 1]) || this.#code[i - 1] === ".")) {
+      return "";
+    }
+    while (i < this.#to && isLetter(this.#code[i])) {
+      i += 1;
+    }
+    return this.#code.slice(at, i);
+  }
+
+  /** Behind what is at `at`: a bracket with all in it, or one letter. */
+  over(at: i64): i64 {
+    if (!OPENS.includes(this.#code[at])) {
+      return at + 1;
+    }
+    let depth: i64 = 0;
+    for (let i = at; i < this.#to; i++) {
+      const c = this.#code[i];
+      depth += OPENS.includes(c) ? 1 : CLOSES.includes(c) ? -1 : 0;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+    return this.#to;
+  }
+
+  /** The first `text` from `at` on that is in no bracket; -1: none is before the end of the statement. */
+  find(at: i64, text: string): i64 {
+    for (let i = at; i < this.#to; i = this.over(i)) {
+      if (this.is(i, text) && !(text === "=" && this.is(i, "=>"))) {
+        return i;
+      }
+      if (this.is(i, ";") || CLOSES.includes(this.#code[i])) {
+        return -1;
+      }
+    }
+    return -1;
+  }
+
+  /** Behind the statement that `at` is in. */
+  end(at: i64): i64 {
+    const last = this.find(at, ";");
+    return last < 0 ? this.#to : last + 1;
+  }
+
+  /** Where the body of the arrow function at `at` begins; -1: none is there. */
+  arrow(at: i64): i64 {
+    let i = this.spaces(at);
+    if (this.word(i) === "async") {
+      i = this.spaces(i + 5);
+    }
+    const word = this.word(i);
+    if (word === "" && !this.is(i, "(")) {
+      return -1;
+    }
+    i = this.spaces(word === "" ? this.over(i) : i + (word.length as i64));
+    if (word === "" && this.is(i, ":")) {
+      i = this.find(i, "=>");
+    }
+    return i >= 0 && this.is(i, "=>") ? this.spaces(i + 2) : -1;
+  }
+
+  /** Behind the types that a call is given: `component<{ on: () => void }>`. */
+  types(at: i64): i64 {
+    if (!this.is(at, "<")) {
+      return at;
+    }
+    let depth: i64 = 0;
+    for (let i = at; i < this.#to; i = this.over(i)) {
+      depth += this.is(i, "<") ? 1 : this.is(i, ">") && !this.is(i - 1, "=>") ? -1 : 0;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+    return this.#to;
+  }
+
+  /** The function that a statement at `at` gives a name to; null: it does something else. */
+  named(at: i64): Named | null {
+    const word = this.word(at);
+    if (word === "function") {
+      const from = this.spaces(at + 8);
+      const body = this.find(from, "{");
+      return body < 0 ? null : { name: this.word(from), at: { from: at, to: this.over(body) } };
+    }
+    if (word !== "const" && word !== "let") {
+      return null;
+    }
+    const from = this.spaces(at + (word.length as i64));
+    const name = this.word(from);
+    const is = this.find(from, "=");
+    return name === "" || is < 0 || this.arrow(is + 1) < 0
+      ? null
+      : { name, at: { from: at, to: this.end(at) } };
+  }
+}
+
+/** What is run once of the component that `at` declares; null: it declares none. */
+function setupIn(text: string, code: string, at: Span): string | null {
+  const walk = new Walk(code, at.to);
+  const is = walk.find(at.from, "=");
+  const called = is < 0 ? -1 : walk.spaces(is + 1);
+  if (called < 0 || walk.word(called) !== "component") {
+    return null;
+  }
+  const call = walk.types(called + 9);
+  const given = walk.is(call, "(") ? walk.spaces(call + 1) : -1;
+  const body = given < 0 ? -1 : walk.arrow(given);
+  if (body < 0) {
+    return null;
+  }
+  const parts: string[] = [packed(text, code, { from: given, to: body })];
+  if (!walk.is(body, "{")) {
+    // (Nothing but its render, most often.)
+    return walk.arrow(body) < 0 ? null : parts[0];
+  }
+  const end = walk.over(body) - 1;
+  const inside = new Walk(code, end);
+  const named: Named[] = [];
+  let from = body + 1;
+  const cut = (at: Span): void => {
+    parts.push(packed(text, code, { from, to: at.from }));
+    from = at.to;
+  };
+  let i = from;
+  while (i < end) {
+    const one = inside.named(i);
+    if (one !== null) {
+      named.push(one);
+      cut(one.at);
+      i = from;
+    } else if (inside.word(i) === "return") {
+      const to = inside.end(i);
+      const what = inside.spaces(i + 6);
+      const render = inside.word(what);
+      if (inside.arrow(what) >= 0 || named.some((n) => n.name === render)) {
+        cut({ from: i, to });
+      }
+      i = to;
+    } else {
+      i = inside.over(i);
+    }
+  }
+  parts.push(packed(text, code, { from, to: end }));
+  // A function that the setup calls, or gives to somebody who may, is a part of it, and so are those that this one calls.
+  let more = true;
+  while (more) {
+    more = false;
+    for (let k: i64 = 0; k < named.length; k++) {
+      const { at, name } = named[k];
+      if (
+        new RegExp(`(^|[^\\w$.])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(parts.join("\n"))
+      ) {
+        parts.push(packed(text, code, at));
+        const _ = named.splice(k, 1);
+        more = true;
+        break;
+      }
+    }
+  }
+  return parts.filter((p) => p !== "").join("\n");
+}
+
+/** By the components' names: what each does once. Comments and spaces are none of it. Throws `Unsure`; on any thread. */
+export function setupsOf(text: string): Map<string, string> {
+  const { declared, read } = readWhole(text);
+  const all = new Map<string, string>();
+  for (let i: i64 = 0; i < declared.length; i++) {
+    const to = i + 1 < declared.length ? declared[i + 1].from : text.length as i64;
+    const setup = setupIn(text, read.code, { from: declared[i].from, to });
+    if (setup !== null) {
+      all.set(declared[i].name, setup);
+    }
+  }
+  return all;
+}
+
+/** The components whose setup is another in `now` than in `was`. One that is new has nothing that stands already. */
+export function otherSetups(was: string, now: string): string[] {
+  const before = setupsOf(was);
+  return [...setupsOf(now)]
+    .filter(([name, setup]) => before.has(name) && before.get(name) !== setup)
+    .map(([name]) => name);
+}
