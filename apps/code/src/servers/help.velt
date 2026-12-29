@@ -4,6 +4,7 @@
 import { FileProblem, ReadText } from "velvet-code";
 import { Bench, FileProblems, Reading } from "velvet-workbench";
 import { basename } from "velt/path";
+import { localPrint, saysOfLocals } from "../live/locals";
 import { ofServer, pathOf } from "./address";
 import { problemsOf } from "./found";
 import { isWithin, really } from "./paths";
@@ -24,13 +25,27 @@ const MOST = 500;
 class Running {
   readonly project: string;
   readonly server: LanguageServer;
+  /** What its local files were when it was started (`localPrint`). */
+  readonly print: string;
   /** The files in which it said that something is wrong. */
   readonly said: Set<string> = new Set<string>();
 
-  constructor(project: string, server: LanguageServer) {
-    [this.project, this.server] = [project, server];
+  constructor(project: string, server: LanguageServer, print: string) {
+    [this.project, this.server, this.print] = [project, server, print];
   }
 }
+
+/** What the local files of `project` are now; null: one can't be read, so nobody can say yes to it. */
+function printOf(project: string): string | null {
+  try {
+    return localPrint(project);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** What is asked about a project: these local files too. */
+type Asked = { readonly print: string; readonly says: string };
 
 /** What it does, and from the third second on for how long. */
 function counted(what: string, ms: f64): string {
@@ -49,7 +64,7 @@ export class Help {
   /** Of files that are open, by their paths: to look it up asks the disk, and each letter wants to know. */
   readonly #projects: Map<string, string> = new Map<string, string>();
   /** The projects that are asked about. */
-  readonly #asks: Set<string> = new Set<string>();
+  readonly #asks: Map<string, Asked> = new Map<string, Asked>();
   /** Why none could be started, by project. */
   readonly #why: Map<string, string> = new Map<string, string>();
 
@@ -84,22 +99,68 @@ export class Help {
     if (!pressed && this.#trust.isLater(project)) {
       return;
     }
-    if (isTooWide(project, this.#world.home)) {
+    const print = printOf(project);
+    if (print === null) {
+      this.#cannot(project, pressed);
+    } else if (isTooWide(project, this.#world.home)) {
       if (pressed) {
         this.#bench.said.value = `${NAME}'s help is for a project: open its own folder`;
       }
-    } else if (this.#trust.holds(project)) {
+    } else if (this.#trust.holds(project, print)) {
       // (What went wrong once goes wrong at each letter: only a press tries it again.)
       if (pressed || !this.#why.has(project)) {
-        this.#start(project);
+        this.#start(project, print);
       }
     } else {
-      this.#asks.add(project);
+      this.#ask(project, print);
+    }
+  }
+
+  #ask(project: string, print: string): void {
+    const says = [`Do you trust the authors of ${project}?`, ...saysOfLocals(project)].join(" ");
+    this.#asks.set(project, { print, says });
+    this.#bench.stir();
+  }
+
+  /** One of its local files can't be read. (Said once, and again when it is pressed.) */
+  #cannot(project: string, isSaid: bool): void {
+    if (isSaid || !this.#why.has(project)) {
+      const why = `${NAME}'s help can't start: a package.local.velt that holds for ${project} can't be read`;
+      this.#why.set(project, why);
+      this.#bench.said.value = why;
       this.#bench.stir();
     }
   }
 
-  #start(project: string): void {
+  /**
+   * Whether the local files are still those that the yes was to, or that are asked about. A server is stopped before anything is asked: they
+   * may lead it to any code.
+   */
+  look(): void {
+    for (const { print, project, server } of [...this.#running.values()]) {
+      const now = printOf(project);
+      if (now !== print) {
+        server.stop();
+        if (now === null) {
+          this.#cannot(project, true);
+        } else {
+          this.#bench.said.value = `${NAME}'s help was stopped: package.local.velt is another than when you said yes`;
+          this.#ask(project, now);
+        }
+      }
+    }
+    for (const [project, { print }] of [...this.#asks]) {
+      const now = printOf(project);
+      if (now === null) {
+        const _ = this.#asks.delete(project);
+        this.#cannot(project, true);
+      } else if (now !== print) {
+        this.#ask(project, now);
+      }
+    }
+  }
+
+  #start(project: string, print: string): void {
     this.#trust.again(project);
     const options = this.#world.options(project);
     if (typeof options === "string") {
@@ -122,7 +183,7 @@ export class Help {
         }
       },
     });
-    this.#running.set(project, new Running(project, server));
+    this.#running.set(project, new Running(project, server, print));
     server.start(this.#reading.all().filter((d) => this.projectOf(pathOf(d.uri)) === project));
   }
 
@@ -190,17 +251,22 @@ export class Help {
   /** Above the text of a file; "": nothing is asked about it. */
   asks(path: string): string {
     const project = path === "" ? "" : this.projectOf(path);
-    return this.#asks.has(project) ? `Do you trust the authors of ${project}?` : "";
+    return this.#asks.get(project)?.says ?? "";
   }
 
   answer(path: string, isYes: bool): void {
     const project = this.projectOf(path);
-    if (!this.#asks.delete(project)) {
+    const read = this.#asks.get(project);
+    this.look();
+    const asked = this.#asks.get(project);
+    // (The yes is to what they read. When that is another by now, the question stands there anew.)
+    if (asked === undefined || (isYes && asked.print !== read?.print)) {
       return;
     }
+    const _ = this.#asks.delete(project);
     if (isYes) {
-      this.#trust.add(project);
-      this.#start(project);
+      this.#trust.add(project, asked.print);
+      this.#start(project, asked.print);
     } else {
       this.#trust.later(project);
     }
@@ -272,10 +338,10 @@ export class Help {
         { id: "untrust", label: "No Longer Trust This Folder" },
       ],
     });
-    // (It may have ended while that was asked.)
-    if (chosen === "again" && this.#trust.holds(project)) {
+    // (It may have ended while that was asked, and what the yes was to may be another.)
+    if (chosen === "again") {
       this.#running.get(project)?.server.stop();
-      this.#start(project);
+      this.begin(path, true);
     } else if (chosen === "stop") {
       this.#trust.later(project);
       this.#running.get(project)?.server.stop();
@@ -289,7 +355,7 @@ export class Help {
     this.#trust.remove(project);
     this.#trust.later(project);
     for (const r of [...this.#running.values()]) {
-      if (!this.#trust.holds(r.project)) {
+      if (!this.#trust.holds(r.project, r.print)) {
         r.server.stop();
       }
     }
