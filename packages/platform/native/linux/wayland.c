@@ -754,7 +754,7 @@ static void close_window(vui_window *w) {
   vui_wayland_text_closed(w);
   vui_wayland_touch_closed(w);
   vui_wayland_drop_closed(w);
-  vui_bar_closed(w);
+  vui_bar_closed(w), vui_choose_closed(w);
   if (over == w) over = NULL;
   if (typing == w) typing = NULL;
   if (l->frame) wl_callback_destroy(l->frame);
@@ -828,5 +828,5 @@ const linux_system vui_wayland = {
                 .lock = lock, .surface = surface, .has_bar = has_bar, .maximise = maximise, .parts = parts, .solid = solid,
                 .files = vui_wayland_drop_changed,
                 .text = vui_wayland_text, .set_clipboard = vui_wayland_clip_set,
-                .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over},
+                .ask_clipboard = vui_wayland_clip_ask, .clipboard_over = vui_clip_over, .choose = vui_choose},
     .start = start, .fd = file, .prepare = prepare, .read = take};
