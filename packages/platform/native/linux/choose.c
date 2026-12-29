@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
 
 #include "bus.h"
 #include "linux.h"
@@ -91,7 +90,10 @@ static int open_it(dialog *d) {
   uint64_t any = 0;
   char name[32];
   const char *token = name;
-  if (getrandom(&any, sizeof any, 0) != sizeof any) return 0;
+  FILE *random = fopen("/dev/urandom", "rbe"); // getrandom is younger than the systems we build for
+  size_t got = random ? fread(&any, sizeof any, 1, random) : 0;
+  if (random) fclose(random);
+  if (!got) return 0;
   snprintf(name, sizeof name, "velvet_%016llx", (unsigned long long)any);
   d->path = path_for(name);
   DBusMessage *m = bus_dbus_message_new_method_call(DESKTOP, HERE, CHOOSER, "OpenFile");
