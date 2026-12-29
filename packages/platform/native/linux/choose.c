@@ -243,12 +243,10 @@ void vui_choose_take(DBusMessage *m) {
     const char *path = bus_dbus_message_get_path(m);
     for (dialog *d = dialogs; d; d = d->next) if (d->path && !strcmp(d->path, path)) return answer(d, &at);
   } else if (bus_dbus_message_is_signal(m, "org.freedesktop.DBus", "NameOwnerChanged")) {
-    // The portal ended, and its dialogs with it: name, who had it, who has it now.
-    const char *said[2] = {"", ""};
-    for (int i = 0; i < 2 && bus_dbus_message_iter_get_arg_type(&at) == 's'; i++, bus_dbus_message_iter_next(&at)) {
-      bus_dbus_message_iter_get_basic(&at, &said[i]);
-    }
-    if (strcmp(said[0], DESKTOP) || !said[1][0]) return;
+    // Whoever was the portal when a dialog opened isn't any more: its dialogs went with it.
+    const char *name = "";
+    if (bus_dbus_message_iter_get_arg_type(&at) == 's') bus_dbus_message_iter_get_basic(&at, &name);
+    if (strcmp(name, DESKTOP)) return;
     for (dialog *d = dialogs, *next; d; d = next) {
       next = d->next;
       if (d->stage >= OPENING) end(d, VUI_CHOSEN_CANNOT, NULL, 0);

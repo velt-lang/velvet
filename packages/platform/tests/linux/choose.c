@@ -1,7 +1,7 @@
 // platform (internal): native/linux/choose.c and portal.c on a bus of the test's own that starts nobody, never the user's: so no real
 // dialog can come. The test plays the desktop's portal. linux.test.velt builds and runs it.
 #define _GNU_SOURCE
-#define VUI_CHOOSE_PATIENCE 1
+#define VUI_CHOOSE_PATIENCE 2
 #include "../../native/linux/choose.c"
 
 #include <poll.h>
@@ -160,7 +160,7 @@ static void turn(int *what, int want, double seconds) {
     if (fds[0].revents) vui_portal_read();
     if (plays) play();
     vui_run_due();
-    for (vui_event e; (e = vui_next_event()).kind != VUI_NONE; free(e.text)) {
+    for (vui_event e; (e = vui_next_event()).kind != VUI_NONE;) {
       if (e.kind != VUI_CHOSEN) continue;
       heard++;
       chosen = e.a;
@@ -181,8 +181,11 @@ static void open_one(int32_t flags) {
   turn(&opens, n, 5);
   quiet();
 }
-static void comes_(int line, int32_t what, const char *text) {
+static void comes_(int line, int32_t what, const char *text, int late_) {
+  double began = vui_now();
   turn(&heard, 1, 5);
+  // Not only once nobody waits any more.
+  if (vui_now() - began > 1.5 && !late_) wrong = 1, printf("line %d: it took %g s\n", line, vui_now() - began);
   quiet();
   if (heard != 1 || chosen != what || strcmp(chose, text)) {
     printf("line %d: heard %d times, %d, \"%s\"\n", line, heard, chosen, chose);
@@ -191,7 +194,8 @@ static void comes_(int line, int32_t what, const char *text) {
   HOLDS(!dialogs && !w->choosing);
   heard = chosen = 0, chose[0] = 0;
 }
-#define COMES(what, text) comes_(__LINE__, what, text)
+#define COMES(what, text) comes_(__LINE__, what, text, 0)
+#define COMES_LATE(what) comes_(__LINE__, what, "", 1)
 
 int main(void) {
   (void)is, (void)stop_loop, (void)start_xvfb;
@@ -199,7 +203,6 @@ int main(void) {
   char address[256];
   pid_t bus = start_bus(address, sizeof address);
   setenv("DBUS_SESSION_BUS_ADDRESS", address, 1);
-  vui_begin();
   bus_load();
   plays = bus_dbus_bus_get_private(0, NULL);
   if (!plays) return puts("no bus"), 1;
@@ -209,30 +212,38 @@ int main(void) {
   static const char *const ONE[] = {"file:///home/a%20b/%C3%A9", NULL}, *const NO_FILE[] = {"https://example.com/a", "file:///a%0Ab", NULL};
   static const char *const SOME[] = {"file:///a", "file:///b%0Ac", "file:///d/", NULL}, *const NOTHING[] = {NULL};
 
-  // The bus opens only after a while: the asking waits for it. Nobody is the portal.
+  // The bus opens only after a while: the asking waits for it.
+  own(1);
   send_to(bus, SIGSTOP);
+  vui_begin();
   ASKS(0, "", "");
   HOLDS(dialogs && dialogs->stage == WAITS);
   quiet();
   HOLDS(!heard);
   send_to(bus, SIGCONT);
+  turn(&opens, 1, 5);
+  done(handle, 1, NULL);
+  COMES(VUI_CHOSEN_NONE, "");
+  // Nobody is the portal.
+  own(0);
+  ASKS(0, "", "");
   COMES(VUI_CHOSEN_CANNOT, "");
   own(1);
   // One that has no folders, and one that has.
   version = 2;
   ASKS(VUI_CHOOSE_FOLDER, "", "");
   COMES(VUI_CHOSEN_CANNOT, "");
-  HOLDS(versions == 1 && !opens);
+  HOLDS(versions == 2 && opens == 1);
   version = 3;
   ASKS(VUI_CHOOSE_FOLDER, "Open \xC3\xA9", "/home/\xE9 b");
-  turn(&opens, 1, 5);
+  turn(&opens, 2, 5);
   HOLDS(folder == 1 && many == 0 && modal == 1 && !parent[0] && !strcmp(title, "Open \xC3\xA9") && !strcmp(from, "/home/\xE9 b"));
   // The user takes longer than the portal may. Asked again meanwhile there is no second one.
-  turn(NULL, 0, 1.2);
+  turn(NULL, 0, 2.2);
   HOLDS(!heard && !vui_window_choose(w, 0, "", ""));
   done("/org/freedesktop/portal/desktop/request/1_1/velvet", 0, ONE); // somebody else's
   quiet();
-  HOLDS(!heard && opens == 1);
+  HOLDS(!heard && opens == 2);
   done(handle, 0, ONE);
   COMES(VUI_CHOSEN_PATHS, "/home/a b/\xC3\xA9\n");
   done(handle, 0, ONE); // heard twice it counts once
@@ -240,8 +251,8 @@ int main(void) {
   HOLDS(!heard);
   // Several; a title that is no text; no place to begin.
   version = 4;
-  ASKS(VUI_CHOOSE_MANY, "\xFF", "");
-  turn(&opens, 2, 5);
+  ASKS(VUI_CHOOSE_MANY, "\xFF", "not/whole");
+  turn(&opens, 3, 5);
   HOLDS(folder == 0 && many == 1 && !from[0] && !strcmp(title, "\xEF\xBF\xBD"));
   done(handle, 0, SOME);
   COMES(VUI_CHOSEN_PATHS, "/a\n/d/\n");
@@ -261,10 +272,10 @@ int main(void) {
   ASKS(0, "", ""), COMES(VUI_CHOSEN_CANNOT, "");
   HOLDS(!closes);
   manner = SILENT;
-  ASKS(0, "", ""), COMES(VUI_CHOSEN_CANNOT, "");
+  ASKS(0, "", ""), COMES_LATE(VUI_CHOSEN_CANNOT);
   turn(&closes, 1, 5);
   version = 0;
-  ASKS(0, "", ""), COMES(VUI_CHOSEN_CANNOT, "");
+  ASKS(0, "", ""), COMES_LATE(VUI_CHOSEN_CANNOT);
   version = 4, manner = WELL;
   // The window closes: the dialog goes, and nothing is heard, not even of an answer that was on its way.
   open_one(0);
@@ -274,14 +285,19 @@ int main(void) {
   done(handle, 0, ONE);
   quiet();
   HOLDS(!heard && !dialogs);
+  // What the user did is taken in while something is sent: the loop's file descriptor has nothing any more then.
+  open_one(0), done(handle, 1, NULL), usleep(50000);
+  DBusMessage *any = bus_dbus_message_new_signal("/a", "org.velvet.A", "A");
+  HOLDS(vui_portal_send(any));
+  bus_dbus_message_unref(any);
+  COMES(VUI_CHOSEN_NONE, "");
   // The portal ends, and then the bus.
   open_one(0), own(0), COMES(VUI_CHOSEN_CANNOT, "");
   own(1);
   open_one(0);
-  bus_dbus_connection_close(plays), bus_dbus_connection_unref(plays), plays = NULL;
+  send_to(bus, SIGKILL), waitpid(bus, NULL, 0); // without a word to anybody
   COMES(VUI_CHOSEN_CANNOT, "");
-  send_to(bus, SIGTERM), waitpid(bus, NULL, 0);
-  quiet();
+  bus_dbus_connection_close(plays), bus_dbus_connection_unref(plays), plays = NULL;
   ASKS(0, "", ""), COMES(VUI_CHOSEN_CANNOT, "");
   vui_never(w);
   free(w);
