@@ -91,6 +91,10 @@ type EditorHost = {
    * edits alone.
    */
   readonly follow: (told: (what: Followed) => void) => void;
+  /** What the pointer would drag with its next press, or has taken; null: nothing. For who has to make ready for that. */
+  readonly pointed: (told: (what: Pointed | null) => void) => void;
+  /** What is dragged isn't seen yet where it is shown: the line under it is paler until then. */
+  readonly waits: (is: bool) => void;
   /** Draws over the text. */
   readonly layer: (layer: Layer) => void;
   readonly commands: (all: readonly EditorCommand[]) => void;
