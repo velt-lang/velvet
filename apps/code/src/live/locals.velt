@@ -1,9 +1,13 @@
 // code-app (internal): the files `package.local.velt` that hold for an app: beside its package.velt and in each folder above, up to the top.
 // They needn't be the app's own, or in any opened folder, and can lead to any code. So a yes is to them too, and the question names them.
+// A link that leads out of the folder is only followed after the yes.
 
-import { lstatSync, readFileSync } from "velt/fs";
+import { sha256Hex } from "velt/crypto";
+import { readFileSync } from "velt/fs";
+import { chooseThread } from "velvet-threads";
+import { LinkAt, linkOnDisk, Where, whereIs } from "velvet-workbench";
 import { seen } from "../play/seen";
-import { inOneWay, isFile, parentOf, really } from "../servers/paths";
+import { inOneWay, isFile, isWithin, parentOf } from "../servers/paths";
 
 export const LOCAL = "package.local.velt";
 
@@ -19,44 +23,150 @@ export function upFrom(folder: string): string[] {
   return all;
 }
 
-/** Something has this name, be it a link that leads nowhere. */
-function isThere(path: string): bool {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
+/** What is asked of the disk. Tests have one of their own. */
+export type LocalDisk = {
+  readonly linkAt: LinkAt;
+  /** Throws where there is no file that can be read. It follows links. */
+  readonly textAt: (path: string) => string;
+};
 
-function localsFrom(folder: string): string[] {
-  return upFrom(folder)
-    .map((f) => inOneWay(`${f.endsWith("/") ? f.slice(0, -1) : f}/${LOCAL}`))
-    .filter(isThere);
-}
-
-/**
- * Those that hold in `folder`, each with its place and its text; "": there is none. Links are followed, as the compiler does. Throws where one
- * can't be read: nobody can say yes to it.
- */
-export function localTexts(folder: string): string {
-  return localsFrom(folder)
-    .map((path) => {
+/** (Made where it is used: what a module holds makes other threads wait.) */
+function diskHere(): LocalDisk {
+  return {
+    linkAt: linkOnDisk,
+    textAt: (path) => {
       // (Reading a pipe would wait for ever.)
       if (!isFile(path)) {
         throw new Error(`${path} is no file`);
       }
-      const text = readFileSync(path);
-      return `${path} ${really(path)} ${text.length}\n${text}\n`;
-    })
-    .join("");
+      return readFileSync(path);
+    },
+  };
+}
+
+/** `to`: where it really is, or where it leads to. */
+type Local = { readonly path: string; readonly is: Where["is"]; readonly to: string };
+
+/** Those of `folder` and all above it. In `root` a link may lead to all that lies there, above that only to its own folder. */
+function localsFrom(folder: string, root: string, linkAt: LinkAt): Local[] {
+  const all: Local[] = [];
+  for (const f of upFrom(folder)) {
+    const path = inOneWay(`${f.endsWith("/") ? f.slice(0, -1) : f}/${LOCAL}`);
+    const { is, path: to } = whereIs(path, isWithin(f, root) ? root : f, linkAt);
+    // (A link that leads nowhere is there too.)
+    if (is !== "gone" || linkAt(path) !== null) {
+      all.push({ path, is, to });
+    }
+  }
+  return all;
+}
+
+/** What may be known of them before a yes. `leads`: those that lead out, of which `text` has only where to. */
+export type Told = { readonly text: string; readonly leads: readonly string[] };
+
+/**
+ * Those that hold in `folder`, each with its place and its text. A link that leads out is told, not followed. `root`: the project that is
+ * asked about, as it really is; `folder` lies in it. Throws where one can't be read: nobody can say yes to it.
+ */
+export function toldOf(folder: string, root: string, disk: LocalDisk = diskHere()): Told {
+  const { linkAt, textAt } = disk;
+  const leads: string[] = [];
+  let text = "";
+  for (const { path, is, to } of localsFrom(folder, root, linkAt)) {
+    if (is === "gone") {
+      throw new Error(`${path} leads nowhere`);
+    }
+    if (is === "outside") {
+      leads.push(path);
+      text += `${path} > ${to}\n`;
+    } else {
+      const own = textAt(path);
+      text += `${path} ${to} ${own.length}\n${own}\n`;
+    }
+  }
+  return { text, leads };
+}
+
+/** After a yes. (What can't be read there stops nothing: the compiler says so itself.) */
+function followed(path: string, { textAt }: LocalDisk): string {
+  try {
+    const text = textAt(path);
+    return `${path} ${text.length}\n${text}\n`;
+  } catch (_) {
+    return `${path} -\n`;
+  }
+}
+
+/** What ends the first part of a print, where a link leads out. */
+const LEADS = ">";
+
+/**
+ * One short word for `own` and what is told; "": there is neither. Where a link leads out it has a second part, of what lies there: only when
+ * `agreed`, the print that a yes was to, has the same first one.
+ */
+export function printWith(
+  own: string,
+  { leads, text }: Told,
+  agreed: string,
+  disk: LocalDisk = diskHere(),
+): string {
+  const all = `${own}${text}`;
+  const print = all === "" ? "" : sha256Hex(all);
+  if (leads.length === 0) {
+    return print;
+  }
+  const first = `${print}${LEADS}`;
+  return agreed.startsWith(first)
+    ? `${first}${sha256Hex(leads.map((path) => followed(path, disk)).join(""))}`
+    : first;
+}
+
+/** A link leads out, and what lies there isn't in `print`. */
+export function isOpenEnded(print: string): bool {
+  return print.endsWith(LEADS);
+}
+
+/** The first part of `print`: what may be known without a yes. */
+export function firstOf(print: string): string {
+  const end = print.indexOf(LEADS);
+  return end < 0 ? print : print.slice(0, end + 1);
+}
+
+/** The yes to `agreed` is one to `now` too: it is the same, or what a link leads to was read for the first time since. */
+export function isSame(agreed: string, now: string): bool {
+  return now === agreed || (isOpenEnded(agreed) && firstOf(now) === agreed);
+}
+
+/** `printWith` for a project alone. Throws as `toldOf` does. */
+export function localPrint(project: string, agreed: string = ""): string {
+  return printWith("", toldOf(project, project), agreed);
+}
+
+async function reading(
+  project: string,
+  agreed: string,
+  runs: shared<Atomic<i64>>,
+): Promise<string> {
+  try {
+    return localPrint(project, agreed);
+  } catch (_) {
+    return "";
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/** `localPrint` on another thread, for a project with a link that may lead far; "": one can't be read. */
+export async function localPrintThere(project: string, agreed: string): Promise<string> {
+  const { worker, runs } = chooseThread();
+  return await spawn(reading(project, agreed, runs), { worker });
 }
 
 /** What the question says of those that hold in `folder`. */
-export function saysOfLocals(folder: string): string[] {
-  return localsFrom(folder).map(
-    (
-      path,
-    ) => `${seen(path)} holds for it too: it may be built from other code than its package.velt names.`,
-  );
+export function saysOfLocals(folder: string, root: string): string[] {
+  return localsFrom(folder, root, linkOnDisk).map(({ path, is, to }) => {
+    const far =
+      is === "outside" ? ` It leads to ${seen(to)}, and is looked at only after your yes.` : "";
+    return `${seen(path)} holds for it too: it may be built from other code than its package.velt names.${far}`;
+  });
 }
