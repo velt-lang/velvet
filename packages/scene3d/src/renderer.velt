@@ -52,6 +52,7 @@ import {
   wantsBloom,
   wantsOcclusion,
 } from "./graphics_runtime";
+import { GraphicsRuntime } from "./graphics_runtime";
 import { shaderParts, SKY_SHADER } from "./shader";
 import { cornersGroupOf, ownGroupOf } from "./shader_images";
 import { ShadowMap } from "./shadows";
@@ -83,8 +84,6 @@ export const Unready = {
 export type RendererOptions = {
   /** Shared choices for this renderer; absent keeps the existing behaviour. */
   graphics?: Graphics;
-  /** Internal mirror renderer: its target already has the mirror's size. */
-  graphicsScale?: bool;
   /** `Format` of what it draws into: `Bgra8` without it. */
   format?: i32;
   /** Smooth edges: 4 samples a pixel; 1 without. */
@@ -149,9 +148,7 @@ export class Renderer {
   /** And of what effects run in. */
   chainsMade: i64 = 0;
   #format: i32;
-  readonly #graphics: Graphics | null;
-  readonly #graphicsScale: bool;
-  #samples: i32;
+  readonly #runtime: GraphicsRuntime;
   #linear: bool;
   #keepDepth: bool;
   /** Of the last picture, if its depth is kept. */
@@ -177,30 +174,22 @@ export class Renderer {
   readonly #inner: Renderer[] = [];
   /** The mirror that this is the picture of. */
   #glass: Mirror | null = null;
-  /** A replacement sample generation being prepared; render keeps the current generation until it is complete. */
-  #preparing: Promise<void> | null = null;
-  #preparation: i64 = 0;
-  #bloomChoice: bool;
-  #bloomReady: bool = true;
-  #occlusionChoice: bool;
-  #occlusionReady: bool = true;
-  #graphicsRevision: i64 = -1;
 
   constructor(options: RendererOptions = {}) {
-    this.#graphics = options.graphics ?? null;
-    this.#graphicsScale = options.graphicsScale ?? true;
-    this.#bloomChoice = this.#graphics?.bloom ?? true;
-    this.#occlusionChoice = this.#graphics?.occlusion !== "off";
     this.#linear = options.linear ?? false;
     this.#format = options.format ?? (this.#linear ? Format.Rgba16f : Format.Bgra8);
-    this.#samples = options.samples ?? (this.#graphics?.smoothing === "off" ? 1 : 4);
+    const graphics = options.graphics ?? null;
+    const samples = options.samples ?? (graphics?.smoothing === "off" ? 1 : 4);
+    this.#runtime = new GraphicsRuntime(graphics, samples);
     this.#unready = options.unready ?? Unready.Wait;
     this.#keepDepth = options.keepDepth ?? false;
     this.scale = options.scale ?? 1.0;
     this.fineError = options.fineError ?? 1.0;
     this.#finePieces = piecesFor(options);
-    if (this.#samples !== 1 && this.#samples !== 4) {
-      throw new RangeError(`scene3d: ${this.#samples} samples a pixel: there can be 1 or 4`);
+    if (this.#runtime.samples !== 1 && this.#runtime.samples !== 4) {
+      throw new RangeError(
+        `scene3d: ${this.#runtime.samples} samples a pixel: there can be 1 or 4`,
+      );
     }
     if (this.#linear && this.#format !== Format.Rgba16f) {
       throw new TypeError("scene3d: a `linear` renderer draws into `Format.Rgba16f`");
@@ -209,38 +198,30 @@ export class Renderer {
 
   /** The scene's scale is a request; Graphics is the factor the card is given. */
   #pictureScale(): f64 {
-    return pictureScale(this.scale, this.#graphics, this.#graphicsScale);
+    return pictureScale(this.scale, this.#runtime.graphics, this.#runtime.applyScale);
   }
 
   /** More detail means a smaller permitted error in the scene's fine geometry. */
   #detailError(): f64 {
-    return detailError(this.fineError, this.#graphics);
+    return detailError(this.fineError, this.#runtime.graphics);
   }
 
   #wantsOcclusion(): bool {
-    return wantsOcclusion(this.#graphics);
+    return wantsOcclusion(this.#runtime.graphics);
   }
   #occlusionEnabled(): bool {
     const wants = this.#wantsOcclusion();
-    if (wants !== this.#occlusionChoice) {
-      this.#occlusionChoice = wants;
-      this.#occlusionReady = !wants;
-    }
-    return wants && this.#occlusionReady;
+    return this.#runtime.occlusionEnabled;
   }
   #mirrorsEnabled(): bool {
-    return mirrorsEnabled(this.#graphics);
+    return mirrorsEnabled(this.#runtime.graphics);
   }
   #wantsBloom(): bool {
-    return wantsBloom(this.#graphics);
+    return wantsBloom(this.#runtime.graphics);
   }
   #bloomEnabled(): bool {
     const wants = this.#wantsBloom();
-    if (wants !== this.#bloomChoice) {
-      this.#bloomChoice = wants;
-      this.#bloomReady = !wants;
-    }
-    return wants && this.#bloomReady;
+    return this.#runtime.bloomEnabled;
   }
   /**
    * With `keepDepth`: how far away all is in the last picture, but for what is seen through; null before one, and
@@ -254,17 +235,18 @@ export class Renderer {
 
   /** The sample generation currently used by pictures; it changes only after preparation completes. */
   get samples(): i32 {
-    return this.#samples;
+    return this.#runtime.samples;
   }
 
   /** What this renderer is drawing now; a shared Graphics object can have another choice pending. */
   get given(): Given {
     return given(
-      this.#samples,
-      this.#graphics,
+      this.#runtime.samples,
+      this.#runtime.graphics,
+      this.fineError,
       this.#bloomEnabled(),
       this.#occlusionEnabled(),
-      this.#graphicsScale,
+      this.#runtime.applyScale,
     );
   }
 
@@ -292,14 +274,7 @@ export class Renderer {
 
   /** Starts preparation beside a picture after a shared choice changes. */
   #followGraphics(world: World, camera: Camera): void {
-    const graphics = this.#graphics;
-    if (
-      graphics === null || this.#preparing !== null || graphics.revision === this.#graphicsRevision
-    ) {
-      return;
-    }
-    this.#graphicsRevision = graphics.revision;
-    this.prepare(world, camera);
+    this.#runtime.follow(() => this.prepare(world, camera));
   }
 
   /**
@@ -354,7 +329,8 @@ export class Renderer {
     this.#told.error = within(this.#detailError(), 0.0, 1e6);
     view.prepare(target, stage.light, memory, sky, this.#told.error, glass);
     const chains = stage.chainsMade;
-    const chain = this.#linear ? null : stage.chain(camera.after, this.#samples, this.#format);
+    const chain =
+      this.#linear ? null : stage.chain(camera.after, this.#runtime.samples, this.#format);
     this.chainsMade += stage.chainsMade - chains;
     const more = chain?.send(world.time) ?? 0;
     const glare = this.#finish(stage, chain, world, camera);
@@ -429,7 +405,16 @@ export class Renderer {
     }
     // After the mirrors: things that draw themselves get ready anew for each of these pictures, which are sent by now.
     const [{ smoothly }, { depth, number }] = [kit, stage];
-    this.#overlays.gather(world, view, memory, smoothly, depth, number, this.#samples, glass);
+    this.#overlays.gather(
+      world,
+      view,
+      memory,
+      smoothly,
+      depth,
+      number,
+      this.#runtime.samples,
+      glass,
+    );
     this.#glass = glass?.mirror ?? null;
     view.list.check(world);
     let kind = kindOf(world, camera, glass?.mirror.wideShadows ?? true);
@@ -446,7 +431,7 @@ export class Renderer {
     this.stats.triangles = plan.triangles;
     this.stats.objects = view.list.count;
     this.#draw(kit, stage, chain, glare, view, sky !== null, target, plan);
-    glass?.far?.run(view.numbers, stage.depth, this.#samples);
+    glass?.far?.run(view.numbers, stage.depth, this.#runtime.samples);
     // (By itself: `velt check` of all of heapcount says else that the sum may replace `stats`.)
     const all = memory.sent + view.sent - sent + more + dark;
     this.stats.sent = all;
@@ -470,30 +455,18 @@ export class Renderer {
       return;
     }
     world.update();
-    const wanted = this.#graphics?.smoothing === "off" ? 1 : 4;
-    const samples = this.#graphics === null ? this.#samples : wanted;
-    this.#preparation += 1;
-    const preparation = this.#preparation;
+    const samples =
+      this.#runtime.graphics === null ? this.#runtime.samples : this.#runtime.wantedSamples;
+    const preparation = this.#runtime.begin();
     const work = Promise.all([
       this.#prepareOwn(world, camera ?? null, null, samples, preparation),
       world.drawers.ready(samples),
       ...shownIn(world, samples).map((s) => this.#prepareWithin(s)),
     ]).then(() => {
-      if (
-        this.#preparation === preparation && this.#graphics !== null && this.#samples !== samples
-      ) {
-        this.#samples = samples;
-      }
-      if (this.#preparation === preparation) {
-        this.#bloomReady = true;
-        this.#occlusionReady = true;
-      }
+      this.#runtime.commit(samples, preparation);
     });
-    this.#preparing = work;
+    this.#runtime.track(work);
     await work;
-    if (this.#preparing === work) {
-      this.#preparing = null;
-    }
   }
 
   /** `prepare` without what the mirrors in `world` take, and what draws itself; `mirror`: for one that draws what that shows. */
@@ -501,8 +474,8 @@ export class Renderer {
     world: World,
     camera: Camera | null,
     mirror: Within | null,
-    samples: i32 = this.#samples,
-    preparation: i64 = this.#preparation,
+    samples: i32 = this.#runtime.samples,
+    preparation: i64 = this.#runtime.generation,
   ): Promise<void> {
     shaderParts();
     const format = this.#format;
@@ -535,7 +508,7 @@ export class Renderer {
       return;
     }
     const old = this.#kit;
-    const replacing = old === null || this.#samples !== samples;
+    const replacing = old === null || this.#runtime.samples !== samples;
     const kit = replacing ? new Kit(this.#format, samples, this.#linear) : this.#ready();
     await Promise.all([
       ...all.flatMap((k) => [...looks].map((l) => kit.surfaces.of(l, k).prepare(l))),
@@ -544,7 +517,7 @@ export class Renderer {
       ...(occlusion ? [kit.occluders.prepare()] : []),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
-    if (replacing && this.#kit === old && this.#preparation === preparation) {
+    if (replacing && this.#kit === old && this.#runtime.commit(samples, preparation)) {
       old?.dispose();
       this.#kit = kit;
     } else if (replacing) {
@@ -558,7 +531,7 @@ export class Renderer {
     if (gpuLost()) {
       return;
     }
-    await this.#prepareWithin(shownBy(mirror, world, this.#samples));
+    await this.#prepareWithin(shownBy(mirror, world, this.#runtime.samples));
   }
 
   async #prepareWithin(what: Within): Promise<void> {
@@ -569,7 +542,7 @@ export class Renderer {
       samples,
       this.#unready,
       this.#finePieces,
-      this.#graphics,
+      this.#runtime.graphics,
     );
     // (One wait for all: when the card goes each of them fails, and one that nobody waits for would end the program.)
     await Promise.all([
@@ -587,7 +560,7 @@ export class Renderer {
     pieces: i64,
     graphics: Graphics | null = null,
   ): Renderer {
-    const have = all.find((r) => r.#samples === samples);
+    const have = all.find((r) => r.#runtime.samples === samples);
     if (have !== undefined) {
       return have;
     }
@@ -598,8 +571,8 @@ export class Renderer {
       fineOnCard: pieces > 0,
       fineMemory: (pieces * PIECE_BYTES) as f64,
       graphics,
-      graphicsScale: false,
     });
+    made.#runtime.applyScale = false;
     all.push(made);
     return made;
   }
@@ -611,7 +584,7 @@ export class Renderer {
     }
     have?.dispose();
     this.#kept = null;
-    const made = new Kit(this.#format, this.#samples, this.#linear);
+    const made = new Kit(this.#format, this.#runtime.samples, this.#linear);
     this.#kit = made;
     return made;
   }
@@ -624,10 +597,10 @@ export class Renderer {
     have?.dispose();
     const [inners, own, unready, pieces, graphics, by] = [
       this.#inner,
-      this.#samples,
+      this.#runtime.samples,
       this.#unready,
       this.#finePieces,
-      this.#graphics,
+      this.#runtime.graphics,
       this.#told,
     ];
     const size = (): f64 => mirrorSize(graphics);
@@ -665,7 +638,7 @@ export class Renderer {
       }
     }
     this.stagesMade += 1;
-    return kit.stages.add(new Stage(width, height, this.#samples, kit.finish, read));
+    return kit.stages.add(new Stage(width, height, this.#runtime.samples, kit.finish, read));
   }
 
   /** Says how the light becomes a picture; what bloom takes, if there is some. */
@@ -695,7 +668,7 @@ export class Renderer {
     if (chain !== null) {
       stage.plain();
     }
-    const glare = chain?.glare() ?? stage.glare(this.#samples, this.#format);
+    const glare = chain?.glare() ?? stage.glare(this.#runtime.samples, this.#format);
     glare.spread(d[9]);
     return glare;
   }
