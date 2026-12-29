@@ -32,7 +32,7 @@ and not exported: `const WIDE = 60.0;`, but not `const COUNT = 8;`, which is see
 | `name` | Needed, and each once. The name of an app that is found changes that one |
 | `kind` | `"command"` or `"velvet"`. Left out: `"command"` where there is a `program`, else `"velvet"` |
 | `folder` | Where it starts, seen from the opened folder and never outside of it |
-| `program` | A path (with a `/`) from `folder`, or a name that is looked for in `PATH` |
+| `program` | A path (with a `/`) from `folder`, or a name that is looked for in `PATH`. One outside of the opened folder is looked at only after your yes |
 | `args` | A list of texts. No shell reads them |
 | `env` | More for its environment |
 | `before` | Names of commands that run first, one after the other. When one fails, nothing comes after it |
@@ -42,6 +42,9 @@ and not exported: `const WIDE = 60.0;`, but not `const COUNT = 8;`, which is see
 - A name is looked for in your `PATH` first, and then where such programs are put (`~/.velt/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), as
   an app that was started from the desktop has a short `PATH`. If that finds another one than you mean, say the `PATH` in `env`: then only that
   counts.
+- A `PATH` in `env` may name folders of your own `PATH` and those in the opened folder. Any other isn't looked into: a program there needs its
+  whole path.
+- A link counts as what it leads to. A `play.json`, `tasks.json` or `package.velt` that is a link out of its folder isn't read.
 - On Windows a `.cmd` or `.bat` can't be played yet: it runs only through a shell.
 - Stop ends the program that was started, and not yet what that started itself.
 

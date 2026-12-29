@@ -1,0 +1,185 @@
+// workbench: which paths of a folder's own files lie in that folder. Those of Windows are told as text here, so that every system shows them.
+
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { describe, expect, it } from "velt/test";
+import { walk } from "../src/parts/walk";
+import { LinkAt, whereIs } from "../src/where";
+
+/** A disk that has `links` and, but for "none", all else. It keeps what was looked at. */
+class Disk {
+  readonly #links: Record<string, string>;
+  readonly looked: string[] = [];
+
+  constructor(links: Record<string, string> = {}) {
+    this.#links = links;
+  }
+
+  get at(): LinkAt {
+    const [links, looked] = [this.#links, this.looked];
+    return (path) => {
+      looked.push(path);
+      return path.endsWith("none") ? null : links[path] ?? "";
+    };
+  }
+
+  says(path: string, root: string): string {
+    const { is, path: to } = whereIs(path, root, this.at);
+    return `${is} ${to}`;
+  }
+}
+
+/** Makes a link. False: this user may make none here. (Nothing else is caught: what is expected of it has to be able to fail.) */
+function canLink(to: string, path: string): bool {
+  try {
+    symlinkSync(to, path);
+    return true;
+  } catch (e) {
+    console.log(`(no link can be made here, so nothing is tried with one: ${e})`);
+    return false;
+  }
+}
+
+const HOME = "C:\\work\\shop";
+const SHARE = "\\\\pc\\share\\shop";
+
+describe("a path that a folder names", () => {
+  it("lies in it, or isn't touched", () => {
+    const d = new Disk();
+    expect(d.says("/work/shop/bin/p", "/work/shop")).toBe("inside /work/shop/bin/p");
+    expect(d.says("/work/shop", "/work/shop")).toBe("inside /work/shop");
+    expect(d.says("/work/shop/none/p", "/work/shop")).toBe("gone /work/shop/none");
+    expect(d.looked).toEqual(["/work/shop/bin", "/work/shop/bin/p", "/work/shop/none"]);
+    const away = new Disk();
+    for (const path of [
+      "/work/shopping/p",
+      "/work",
+      "/bin/p",
+      "/work/shop/../p",
+      "/work/shop/../other/../shop/p",
+      "//work/shop/p",
+      "//pc/share/p",
+      "\\\\pc\\share\\p",
+      "\\\\?\\C:\\p",
+      "C:\\p",
+      "p",
+      "",
+    ]) {
+      expect(`${path}: ${whereIs(path, "/work/shop", away.at).is}`).toBe(`${path}: outside`);
+    }
+    expect(away.looked).toEqual([]);
+    expect(d.says("/work/shop/../shop/p", "/work/shop")).toBe("inside /work/shop/p");
+  });
+
+  it(
+    "is on Windows in it by either sign and any letters, and no server's, device's or other drive's",
+    () => {
+      const d = new Disk();
+      expect(d.says("c:/Work/SHOP/bin\\p.exe", HOME)).toBe("inside C:\\work\\shop\\bin\\p.exe");
+      expect(d.says("C:\\p", "C:\\")).toBe("inside C:\\p");
+      // (Above a drive is nothing.)
+      expect(d.says("C:\\..\\..\\work\\shop\\p", HOME)).toBe("inside C:\\work\\shop\\p");
+      const away = new Disk();
+      for (const path of [
+        "\\\\pc\\share\\p",
+        "//pc/share/p",
+        "\\/pc/share/p",
+        "/\\pc\\share\\p",
+        "\\\\?\\C:\\work\\shop\\p",
+        "\\\\.\\C:\\work\\shop\\p",
+        "\\\\?\\UNC\\pc\\share\\p",
+        "//./pipe/p",
+        "\\work\\shop\\p",
+        "/work/shop/p",
+        "D:\\work\\shop\\p",
+        "C:work\\shop\\p",
+        "C:\\work\\p",
+        "C:\\work\\shop\\..\\..\\..\\p",
+        "C:\\work\\shop\\nul",
+        "C:\\work\\shop\\COM1.txt",
+        "C:\\work\\shop\\p:q",
+        "C:\\work\\shop\\.. \\p",
+      ]) {
+        expect(`${path}: ${whereIs(path, HOME, away.at).is}`).toBe(`${path}: outside`);
+      }
+      expect(away.looked).toEqual([]);
+    },
+  );
+
+  it("lies on a server only where the folder itself does, and no .. leads to another one", () => {
+    const d = new Disk();
+    expect(d.says("//PC/share/shop/p", SHARE)).toBe("inside \\\\pc\\share\\shop\\p");
+    const away = new Disk();
+    for (const path of [
+      "\\\\other\\share\\shop\\p",
+      "\\\\pc\\other\\shop\\p",
+      "\\\\pc\\share\\shop\\..\\p",
+      "\\\\pc\\share\\shop\\..\\..\\..\\other\\share\\p",
+      "\\\\x",
+      "\\\\.\\pc\\share\\shop\\p",
+      "\\\\?\\UNC\\pc\\share\\shop\\p",
+      "C:\\p",
+    ]) {
+      expect(`${path}: ${whereIs(path, SHARE, away.at).is}`).toBe(`${path}: outside`);
+    }
+    expect(away.looked).toEqual([]);
+  });
+});
+
+describe("a link in a folder", () => {
+  it("is followed within it, and read but not followed out of it", () => {
+    const d = new Disk({
+      "/a/b/in": "deep/../more",
+      "/a/b/more": "/a/b/end",
+      "/a/b/out": "../c",
+      "/a/b/far": "/net/pc",
+      "/a/b/ring": "ring",
+    });
+    expect(d.says("/a/b/in/p", "/a/b")).toBe("inside /a/b/end/p");
+    expect(d.says("/a/b/ring", "/a/b")).toBe("gone /a/b/ring");
+    d.looked.length = 0;
+    expect(d.says("/a/b/out/p", "/a/b")).toBe("outside /a/c/p");
+    expect(d.says("/a/b/far/p", "/a/b")).toBe("outside /net/pc/p");
+    expect(d.looked).toEqual(["/a/b/out", "/a/b/far"]);
+  });
+
+  it("may have any of Windows' kinds of target", () => {
+    const d = new Disk({
+      "C:\\work\\shop\\whole": "\\\\?\\C:\\work\\shop\\end",
+      "C:\\work\\shop\\near": "..\\shop\\end",
+      "C:\\work\\shop\\share": "\\\\pc\\share",
+      "C:\\work\\shop\\long": "\\\\?\\UNC\\pc\\share",
+      "C:\\work\\shop\\old": "\\??\\UNC\\pc\\share",
+      "C:\\work\\shop\\slashes": "//pc/share",
+      "C:\\work\\shop\\pipe": "\\\\.\\pipe\\p",
+      "C:\\work\\shop\\top": "\\work\\shop\\end",
+      "C:\\work\\shop\\drive": "D:\\end",
+    });
+    for (const name of ["whole", "near"]) {
+      expect(d.says(`${HOME}\\${name}\\p`, HOME)).toBe("inside C:\\work\\shop\\end\\p");
+    }
+    d.looked.length = 0;
+    const away = ["share", "long", "old", "slashes", "pipe", "top", "drive"];
+    for (const name of away) {
+      expect(`${name}: ${whereIs(`${HOME}\\${name}\\p`, HOME, d.at).is}`).toBe(`${name}: outside`);
+    }
+    expect(d.looked).toEqual(away.map((n) => `${HOME}\\${n}`));
+  });
+
+  it("is searched only where it stays in the folder", () => {
+    const top = `${tmpdir()}/velvet-where-${process.pid}`;
+    mkdirSync(`${top}/open/src`, { recursive: true });
+    mkdirSync(`${top}/out`, { recursive: true });
+    writeFileSync(`${top}/open/src/own.txt`, "");
+    writeFileSync(`${top}/out/other.txt`, "");
+    const root = realpathSync(`${top}/open`);
+    if (canLink(`${root}/src`, `${root}/near`)) {
+      symlinkSync(realpathSync(`${top}/out`), `${root}/away`);
+      expect(walk([root]).map((k) => `${k.folder}/${k.name}`)).toEqual([
+        "near/own.txt",
+        "src/own.txt",
+      ]);
+    }
+    rmSync(top, { recursive: true, force: true });
+  });
+});
