@@ -269,11 +269,16 @@ are one document: the picture shows what the text says and has nothing of its ow
 thread (`docs/velt-gaps.md`). Its tests have it in the frame of the editor, `velvet-workbench`.
 
 - **Flying:** with the right button down the pointer looks around and W A S D, Q and E fly, with Shift faster. The wheel goes ahead, the
-  middle button shoves, F goes to what is chosen. Without the right button the letters are the app's.
+  middle button shoves, F goes to what is chosen. Without the right button W, E, R and G are the handles' and all other letters the app's.
 - **Choosing:** a click chooses a thing and brings its line into view, without taking the keyboard; the caret in a line chooses that thing. A
   line that uses a group or sows has all that comes of it chosen.
 - **Tabs:** a level is there as long as its tab. Whoever comes back from another one finds the place they had flown to, what they had chosen,
   and the picture at once. A file with a tab in two groups has a picture in each, with a camera and a choice of its own.
+- **Moving:** what is chosen has handles: arrows and a square on the ground (W), rings (E) or boxes for its size (R), also by the buttons above
+  the picture. The thing is where the hand is at once, by `FollowedLevel.put`; on letting go its line is written as one step to undo, and only
+  the value that was dragged is written anew. Escape takes it back. G has things go by steps of half a metre and 15 degrees in the world, and
+  the main key turns that about while it is held. What stands on the ground keeps its height above it, unless it is pulled by its upright arrow.
+  Of a group, and of what a line sows, the whole goes with that line.
 - **Typing:** a changed line is seen about 50 ms after it is typed. While a line can't be read all stays as it was, and which line is said.
 - **A dashed amber box** is around each thing that looks otherwise in the game, as nobody made a form for its values. That the files may be
   old is hinted at when code of the game is a minute younger; how to make them is said, and never done.
@@ -281,7 +286,8 @@ thread (`docs/velt-gaps.md`). Its tests have it in the frame of the editor, `vel
   flying 0.1 ms; a changed line with its picture 1.4 ms; **one line more or less 34 ms, which is too much** and has to be mended before things
   are dragged in from a list.
 - **Not yet:** a level with parts shows them, and finds only its own lines; what another tab changes in a part is seen when the level is
-  opened again. Moving things is the next piece.
+  opened again. The values of a thing in a panel of their own are the next piece, then a list of kinds
+  to drag in.
 
 ## 7. The order
 
