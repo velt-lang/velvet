@@ -6,10 +6,113 @@ export type Given = {
   size: f64;
   smoothing: "off" | "samples";
   detail: f64;
+  fineError: f64;
   bloom: bool;
   occlusion: bool;
   mirrors: "off" | "low" | "high";
 };
+
+/** Renderer-local ownership of a shared Graphics choice and its asynchronous generation. */
+export class GraphicsRuntime {
+  readonly graphics: Graphics | null;
+  applyScale: bool;
+  #samples: i32;
+  #revision: i64;
+  #preparing: Promise<void> | null = null;
+  #generation: i64 = 0;
+  #bloomChoice: bool;
+  #bloomReady: bool = true;
+  #occlusionChoice: bool;
+  #occlusionReady: bool = true;
+  #retry: bool = false;
+
+  constructor(graphics: Graphics | null, samples: i32, applyScale: bool = true) {
+    this.graphics = graphics;
+    this.applyScale = applyScale;
+    this.#samples = samples;
+    this.#revision = graphics?.revision ?? 0;
+    this.#bloomChoice = graphics?.bloom ?? true;
+    this.#occlusionChoice = graphics?.occlusion !== "off";
+  }
+
+  get samples(): i32 {
+    return this.#samples;
+  }
+  get preparing(): bool {
+    return this.#preparing !== null;
+  }
+  get wantedSamples(): i32 {
+    return this.graphics?.smoothing === "off" ? 1 : 4;
+  }
+  get revision(): i64 {
+    return this.#revision;
+  }
+  get bloomEnabled(): bool {
+    const wants = wantsBloom(this.graphics);
+    if (wants !== this.#bloomChoice) {
+      this.#bloomChoice = wants;
+      this.#bloomReady = !wants;
+    }
+    return wants && this.#bloomReady;
+  }
+  get occlusionEnabled(): bool {
+    const wants = wantsOcclusion(this.graphics);
+    if (wants !== this.#occlusionChoice) {
+      this.#occlusionChoice = wants;
+      this.#occlusionReady = !wants;
+    }
+    return wants && this.#occlusionReady;
+  }
+  get generation(): i64 {
+    return this.#generation;
+  }
+
+  begin(): i64 {
+    this.#generation += 1;
+    return this.#generation;
+  }
+
+  commit(samples: i32, generation: i64): bool {
+    if (generation !== this.#generation) {
+      return false;
+    }
+    this.#samples = samples;
+    this.#bloomReady = true;
+    this.#occlusionReady = true;
+    return true;
+  }
+
+  follow(build: () => Promise<void>): void {
+    const graphics = this.graphics;
+    if (
+      graphics === null ||
+      this.#preparing !== null ||
+      (!this.#retry && graphics.revision === this.#revision)
+    ) {
+      return;
+    }
+    this.#revision = graphics.revision;
+    this.#retry = false;
+    this.track(build());
+  }
+
+  track(work: Promise<void>): void {
+    this.#preparing = work;
+    work.then(
+      () => this.#ended(work),
+      () => {
+        this.#retry = true;
+        this.#ended(work);
+      },
+    );
+  }
+
+  #ended(work: Promise<void>): void {
+    if (this.#preparing === work) {
+      this.#preparing = null;
+    }
+  }
+}
 
 export function pictureScale(scale: f64, graphics: Graphics | null, apply: bool = true): f64 {
   return scale * (apply ? graphics?.size ?? 1.0 : 1.0);
@@ -40,6 +143,7 @@ export function mirrorSize(graphics: Graphics | null): f64 {
 export function given(
   samples: i32,
   graphics: Graphics | null,
+  error: f64,
   bloom: bool,
   occlusion: bool,
   applyScale: bool,
@@ -48,6 +152,7 @@ export function given(
     size: applyScale ? graphics?.size ?? 1.0 : 1.0,
     smoothing: samples === 1 ? "off" : "samples",
     detail: graphics?.detail ?? 1.0,
+    fineError: detailError(error, graphics),
     bloom,
     occlusion,
     mirrors: graphics?.mirrors ?? "high",
