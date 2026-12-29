@@ -135,7 +135,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     }
     held.buffers = 0;
     held.textures = 0;
-    encoder = null;
+    encoder = null; // retire the old device's recording
     pass = null;
     compute = null;
     if (timer !== null) {
