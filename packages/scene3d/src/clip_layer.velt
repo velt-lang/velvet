@@ -59,8 +59,8 @@ export type ClipLayerOptions = {
   mode: "replace" | "add";
   /** For addition, the reference is the start of the clip unless given as "rest". */
   from?: "first" | "rest";
-  /** Only local transforms for now. */
-  space?: "local";
+  /** Turns relative to the parent (the default), or to the model. Positions and sizes stay local. */
+  space?: "local" | "model";
   /** A clip that plays once fades out over its last tenth of a second by default. */
   loop?: bool;
   speed?: f64;
@@ -137,11 +137,101 @@ class Part {
   }
 }
 
+/** Compose the clip through its own parents, even outside the mask. Only keyed joints in
+ * the mask are written. A joint without a key still follows its parent. */
+class ModelTurns {
+  readonly #model: Model;
+  readonly #tracks: (Track | null)[];
+  readonly #joints: i64[] = [];
+  readonly #weights: f64[] = [];
+  readonly #add: bool;
+  readonly #back: Quat[] = [];
+  readonly #incoming: Quat[] = [];
+  readonly #before: Quat[] = [];
+  readonly #now: Quat[] = [];
+  readonly #clip: Quat[] = [];
+
+  constructor(clip: Clip, options: ClipLayerOptions, time: f64, key: f64[]) {
+    this.#model = options.bones.model;
+    this.#add = options.mode === "add";
+    const nodes = this.#model.nodes;
+    this.#tracks = new Array<Track | null>(nodes.length).fill(null);
+    for (const track of clip.tracks) {
+      if (track.moves === Moves.Rotation && track.times.length > 0) {
+        if (track.node < 0 || track.node >= (nodes.length as i64)) {
+          throw new RangeError(`scene3d: no joint ${track.node} in the mask's model`);
+        }
+        this.#tracks[track.node] = track;
+      }
+    }
+    for (let n: i64 = 0; n < (nodes.length as i64); n++) {
+      this.#clip.push(Quat.none);
+      const weight = options.bones.weight(n);
+      if (this.#tracks[n] !== null && weight > 0.0) {
+        this.#joints.push(n);
+        this.#weights.push(weight);
+        this.#incoming.push(Quat.none);
+        this.#before.push(Quat.none);
+        this.#now.push(Quat.none);
+      }
+    }
+    this.#sample(0.0, options.from === "rest", key);
+    for (const n of this.#joints) {
+      this.#back.push(this.#clip[n].inverse());
+    }
+    this.take(time, key);
+  }
+
+  #sample(time: f64, rest: bool, key: f64[]): void {
+    const nodes = this.#model.nodes;
+    const turns = this.#clip;
+    for (let n: i64 = 0; n < (nodes.length as i64); n++) {
+      const track = this.#tracks[n];
+      let local = nodes[n].rotation;
+      if (track !== null && !rest) {
+        sample(track, time, key);
+        local = turn(key);
+      }
+      const p = nodes[n].parent;
+      turns[n] = p < 0 ? local : (turns[p] * local).normalized();
+    }
+  }
+
+  take(time: f64, key: f64[]): void {
+    this.#sample(time, false, key);
+    for (let i: i64 = 0; i < (this.#joints.length as i64); i++) {
+      const q = this.#clip[this.#joints[i]];
+      this.#before[i] = this.#now[i];
+      this.#now[i] = this.#add ? q * this.#back[i] : q;
+    }
+  }
+
+  apply(pose: Pose, part: f64, weight: f64): void {
+    const end = this.#joints.length as i64;
+    // Snapshot the incoming rotations before we apply any delta. Otherwise an elbow
+    // can take the shoulder's turn twice, once from its parent and once from its clip.
+    for (let i: i64 = 0; i < end; i++) {
+      this.#incoming[i] = pose.modelPlace(this.#joints[i]).rotation;
+    }
+    for (let i: i64 = 0; i < end; i++) {
+      const n = this.#joints[i];
+      const p = this.#model.nodes[n].parent;
+      const from = this.#incoming[i];
+      const q = this.#before[i].nlerp(this.#now[i], part);
+      const to = this.#add ? q * from : q;
+      const wanted = from.slerp(to, weight * this.#weights[i]);
+      const local = p < 0 ? wanted : pose.modelPlace(p).rotation.inverse() * wanted;
+      pose.setPlace(n, pose.place(n).position, local);
+    }
+  }
+}
+
 /** A masked clip has its own clock. A later layer sees the result of earlier ones. */
 export class ClipLayer extends PoseLayer {
   readonly playing: Playing;
   readonly #bones: BoneMask;
   readonly #parts: Part[] = [];
+  readonly #turns: ModelTurns | null;
   readonly #key: f64[] = [0.0, 0.0, 0.0, 0.0];
   readonly #fade: f64;
   #before: f64 = 0.0;
@@ -158,7 +248,13 @@ export class ClipLayer extends PoseLayer {
       loop: options.loop ?? true,
       fade: options.fade ?? 0.0,
     });
+    this.#turns = options.space === "model"
+      ? new ModelTurns(clip, options, this.playing.time, this.#key)
+      : null;
     for (const track of clip.tracks) {
+      if (this.#turns !== null && track.moves === Moves.Rotation) {
+        continue;
+      }
       const weight = options.bones.weight(track.node);
       if (weight === 0.0 || track.times.length === 0) {
         continue;
@@ -211,6 +307,7 @@ export class ClipLayer extends PoseLayer {
       }
     }
     const time = this.playing.time;
+    this.#turns?.take(time, this.#key);
     for (const part of this.#parts) {
       part.take(time, this.#key);
     }
@@ -223,6 +320,7 @@ export class ClipLayer extends PoseLayer {
       for (const channel of this.#parts) {
         channel.apply(pose, t, weight);
       }
+      this.#turns?.apply(pose, t, weight);
     }
   }
 }
@@ -231,6 +329,8 @@ export class ClipLayer extends PoseLayer {
  * Wave over a walk, or add a flinch relative to the clip's first pose.
  * Set from to "rest" when the clip was authored relative to the model's rest pose.
  * An additive layer leaves scale alone.
+ * With space: "model" the keyed turns stay relative to the model even as the hips rock.
+ * Unkeyed ancestors contribute their rest turns. Movement and scale stay local.
  *
  *     const bones = BoneMask.below(model, [chest], { over: 3 });
  *     animator.add(clipLayer(wave, { bones, mode: "replace", loop: false }));
