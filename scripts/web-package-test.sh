@@ -12,6 +12,9 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
 cp -R "$source_dir" "$tmp/packages/$package"
 cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
+if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
+  cp "$here/scripts/web/gpu-browser.test.velt" "$tmp/packages/$package/tests/gpu-browser.test.velt"
+fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"
   sed 's|"\./src/native\.velt"|"./src/native_web.velt"|g; s|"\./native"|"./native_web"|g; s|"\.\./src/native"|"../src/native_web"|g; s|"velt/test"|"../../../scripts/web/test"|g' "$source" > "$rewritten"
