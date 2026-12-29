@@ -142,7 +142,7 @@ static void late(vui_window *w, int32_t number) {
   (void)w;
   for (dialog *d = dialogs; d; d = d->next) {
     if (d->number != number || d->stage == OPEN) continue;
-    close_it(d);
+    close_it(d); // it may still come
     end(d, VUI_CHOSEN_CANNOT, NULL, 0);
     return;
   }
@@ -167,7 +167,7 @@ void vui_choose_closed(vui_window *w) {
   for (dialog *d = dialogs, *next; d; d = next) {
     next = d->next;
     if (d->w != w) continue;
-    close_it(d);
+    close_it(d); // it is over a window that goes
     forget(d);
   }
 }

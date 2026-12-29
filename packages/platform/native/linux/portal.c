@@ -130,7 +130,7 @@ static void take_all(int wait) {
   x_dbus_connection_close(bus);
   x_dbus_connection_unref(bus);
   bus = NULL;
-  vui_choose_bus();
+  vui_choose_bus(); // the dialogs go with it
 }
 
 // Connecting to a bus has no limit, and this is before the first window: so another thread does it. It shares only this

@@ -13,8 +13,9 @@
 | 6 (d) Displays | Scale and refresh changes, moving between displays, sleep and wake, dark mode as an event. | Notifications sent by hand |
 
 **Choosing a folder or files** (of 5): `window.choose({ folder: true })`, in a component `useWindow().choose(…)`, is a promise of `paths`,
-`none` or `cannot`; in C `vui_window_choose` and one VUI_CHOSEN for each. macOS has it; Windows and Linux say `cannot` until theirs is
-written: on Windows `IFileOpenDialog` on a thread of its own for each dialog, on Linux the desktop's portal. Files *or* a folder, as two of
+`none` or `cannot`; in C `vui_window_choose` and one VUI_CHOSEN for each. macOS has an `NSOpenPanel`, Windows
+`IFileOpenDialog` on a thread of its own for each dialog, Linux the desktop's portal: without one, or with one before version 3, it says
+`cannot`, and on Wayland the dialog stands by itself, not over the window (that needs xdg-foreign). Files *or* a folder, as two of
 the three systems have no dialog for both. A dialog to save, and kinds of files to show, can be added beside it.
 
 **Watch out:** AppKit runs nested loops (`performClose:`, menus, resizing). A wake during a turn must
