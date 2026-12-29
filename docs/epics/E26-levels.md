@@ -167,6 +167,9 @@ const level = await openLevel("levels/garden", { game: yard, kinds: [DOOR, OAK, 
 - **A program that wasn't built with the game,** as an editor, has its kinds as data: `plainKind("door", defaults, { make })` is a `many`
   whose names and defaults come from JSON. It reads a level as the game does, with groups, ground and what is sown. A value has to be of its
   default's sort; which two words a text may be, only the game's types know.
+- **A kind may say which value only makes it larger,** `grows: "size"`, a number above 0 of its defaults. It stands in `kinds.json` as
+  `"grows": "size"`, and an editor, which can't run the game, shows another size at once by the form it has: about so, until the game's tool
+  has written the real one. A value that does anything else besides isn't one to be named.
 - **No global register** (E19, rule 2): a game hands its kinds over. `yard` is whatever the game gives its things to work with; the
   package knows places and numbers, and nothing of 3D or physics. So a game in 2D has levels, too.
 - **`kind` makes one thing, `many` all of one cell in one call,** as columns: `all.count`, `all.x[i]`, `all.rotations[i]`,
