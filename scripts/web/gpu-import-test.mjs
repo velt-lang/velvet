@@ -5,7 +5,11 @@ import { join } from "node:path";
 const root = process.argv[2] ?? process.cwd();
 const header = readFileSync(join(root, "packages/gpu/native/gpu.h"), "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-const web = readFileSync(join(root, "packages/gpu/src/native_web.velt"), "utf8");
+// The file that gpu imports in a browser, and the parts that it hands on: what it doesn't name counts as missing.
+const folder = join(root, "packages/gpu/src");
+const whole = readFileSync(join(folder, "native_web.velt"), "utf8");
+const parts = [...whole.matchAll(/^export .* from "(\.\/web\/[a-z]+)";$/gm)].map((match) => match[1]);
+const web = [whole, ...parts.map((part) => readFileSync(join(folder, `${part}.velt`), "utf8"))].join("\n");
 const c = new Map(functions(header, /\b(vgpu_[A-Za-z0-9_]+)\s*\(([\s\S]*?)\)\s*;/g).map(({ name, args }) => [name, args]));
 const browser = functions(web, /export\s+unsafe\s+function\s+(vgpu_[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)?)\s*\(([\s\S]*?)\)\s*[:{]/g);
 const leftOut = new Map([
@@ -20,7 +24,7 @@ if (c.size < 80) errors.push(`gpu.h: only found ${c.size} functions`);
 for (const [name, args] of c) {
   if (leftOut.has(name)) continue;
   const found = browser.filter((entry) => entry.name === name || entry.name.startsWith(`${name}$`));
-  if (found.length === 0) errors.push(`${name}: missing from native_web.velt`);
+  if (found.length === 0) errors.push(`${name}: missing from native_web.velt and its parts`);
   else if (!found.some((entry) => entry.args === args)) errors.push(`${name}: expected ${args} arguments, got ${found.map((entry) => entry.args).join(", ")}`);
 }
 for (const entry of browser) if (!leftOut.has(entry.name) && !c.has(entry.name) && !c.has(entry.name.replace(/\$[^$]+$/, ""))) {
