@@ -41,7 +41,7 @@ listed() { printf '%s\n' '# The list' "$@" > scripts/layer-faults.txt; }
 # <name> <exit code wanted> <what it says, a pattern; '' for nothing at all>
 is() {
   perl "$check" . > out.log 2>&1; local got=$?
-  if [ $got = "$2" ] && { if [ -z "$3" ]; then [ ! -s out.log ]; else grep -qE -- "$3" out.log && [ "$(wc -l < out.log)" = 1 ]; fi; }; then echo "ok   $1"
+  if [ $got = "$2" ] && { if [ -z "$3" ]; then [ ! -s out.log ]; else grep -qE -- "$3" out.log && [ "$(wc -l < out.log)" -eq 1 ]; fi; }; then echo "ok   $1"
   else echo "FAIL $1: exit $got, not $2"; cat out.log; bad=1; fi
   fresh
 }
@@ -66,6 +66,8 @@ package packages/game velvet-game "\"velvet-math\": $W, \"velvet-gpu\": $W"; pri
 is "what is named and only in a comment or a text is refused" 1 'packages/game names velvet-gpu and doesn'
 echo 'import { G } from "velvet-gpu";' >> packages/game/src/lib.velt
 is "so is what is used and not named" 1 "packages/game uses velvet-gpu, and its package.velt doesn't name it"
+{ printf 'const t = `'; printf 'a\\n%.0s' {1..70000}; printf '`;\nimport { G } from "velvet-gpu";\n'; } >> packages/game/src/lib.velt
+is "also behind a very long text" 1 "packages/game uses velvet-gpu, and its package.velt doesn't name it"
 echo 'import { V } from "velvet-ways";' >> packages/ways/src/lib.velt
 is "a package may use itself by its name" 0 ''
 package packages/scene velvet-scene "\"velvet-gpu\": $W, \"velvet-math\": $W"; echo 'import { V } from "velvet-math";' > packages/scene/tests/a.test.velt

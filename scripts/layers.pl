@@ -41,6 +41,10 @@ for my $at (@rows) {
   $may{$at} = \%is;
 }
 
+# A text and a template, in groups of groups: a group is repeated 65,534 times at most, and then Perl stops there with a warning.
+my $quoted = qr/"(?:(?:[^"\\\n]++|\\.){1,9999}+)*+"/s;
+my $template = qr/`(?:(?:[^`\\]++|\\.){1,9999}+)*+`/s;
+
 # Every package and app: what it names, and what its files use.
 my (%of, %named, %later, %native, %src, %else, %has_c, %paths);
 for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt')) {
@@ -63,10 +67,10 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
     my $code = bare($all);
     my $into = $ships ? \%src : \%else;
     # (What stands in a template is a text that is shown, or a program that a test writes: no import of this file.)
-    (my $plain = $code) =~ s/`(?:\\.|[^`\\])*`/``/gs;
+    (my $plain = $code) =~ s/$template/``/gs;
     $into->{$folder}{$_} = 1 for $plain =~ /\b(?:from|import)\s*\(?\s*"([a-z][\w-]*)(?:\/[^"]*)?"/g, $all =~ /\@jsxImportSource\s+([a-z][\w-]*)/g;
     return if !$ships;
-    while ($code =~ /("(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)/gs) {
+    while ($code =~ /($quoted|$template)/gs) {
       my $said = substr $1, 1, -1;
       $paths{$folder}{substr $_, 1 + length $folder} //= $said
         if $said =~ m~(?:^|[\s"]|\.\./|\}/)(?:apps|packages|third_party|native-libs)/[\w\$.]~;
@@ -75,7 +79,7 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
 }
 die "layers: no packages in $root\n" if !%of;
 # Without comments, texts stay.
-sub bare { my ($t) = @_; $t =~ s{("(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/}{$1 // ''}gse; $t }
+sub bare { my ($t) = @_; $t =~ s{($quoted|$template)|//[^\n]*|/\*.*?\*/}{$1 // ''}gse; $t }
 sub names { my ($t, $field) = @_; my ($in) = $t =~ /\b$field:\s*\{([^}]*)\}/ or return; $in =~ /(?:^|[,\s])"?([\w-]+)"?\s*:/g }
 sub short { my ($n) = @_; $n =~ s/^velvet-//; $n }
 sub row { my ($name) = @_; $of{$name} =~ m{^apps/} ? $apps : $row{short($name)} }
