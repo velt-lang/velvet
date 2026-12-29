@@ -5,35 +5,43 @@ never in a circle.
 
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | **Ground:** no window, no GPU. Worked out or read | `math` `fine` `threads` `reactive` `layout` `a11y` `files` `packs` `physics` `ways` `levels` `lsp` `textmate` `code-json` | 1 |
+| 1 | **Ground:** no window, no GPU: works something out, reads files, starts programs | `math` `fine` `threads` `reactive` `layout` `a11y` `files` `packs` `physics` `ways` `levels` `lsp` `textmate` `code-json` | 1 |
 | 2 | **System:** what an operating system does, in Velt's words | `platform` `gpu` `text` `media` `sound` | 1, 2 |
 | 3 | **Pictures:** draws, and knows no page and no game | `scene` `scene3d` `materials` `particles` `plants` `ragdoll` | 1 to 3, not `platform` |
-| 4a | **Pages** | `core` `velvet` `kit` `canvas3d` `code` | 1 to 3, 4a |
+| 4a | **Pages** | `core` `velvet` `kit` `canvas3d` `code` `code-languages` | 1 to 3, 4a |
 | 4b | **Games** | `game` `crowd` `figure` `water` | 1 to 3, 4b |
-| 5 | **Tools:** look into a page or a game, or change it | `devtools` `tune` `code-languages` `workbench` `level-view` | 1 to 5 |
+| 5 | **Tools:** look into a page or a game, or change it | `devtools` `tune` `workbench` `level-view` | 1 to 5 |
 | 6 | **Apps** | everything in `apps/`, and `heapcount` | all |
+| T | **For tests:** what they draw into and compare with | `golden` `testkit` | 1 to 4a, T |
 
-- **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout. `canvas3d` is where a page
-  shows a world, `devtools` where both are looked into.
-- **Code of a system** (C, Objective-C) is in row 2 and in `files`, which maps files into memory. Nowhere else.
-- **Pages import `velvet`**, which is `core` under the name the compiler looks for. Only packages that make elements of their own import `core`.
+- **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
+  it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.
+- **Code of a system** (C, Objective-C) is in row 2 and in `files`, which maps files into memory. `heapcount`, which is ours, has some to count with. Nowhere else.
+- **An app of pages names `velvet`**, and `kit` if it wants components with a look. **A game names `game`, `platform`, `gpu` and `scene3d`**, then what it has:
+  `physics`, `levels`, `sound`, `particles` …
+- **Packages import `velvet`**, which is `core` under the name the compiler looks for. Only packages that need more of it than an
+  app does import `core`.
 
 ## For whom
 
 | | Packages | What that means |
 |---|---|---|
 | **Users** | rows 1 to 4, `devtools`, `tune` | Published. A change that breaks somebody's code is told of |
-| **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs. They stand beside the rows: `testkit` uses `velvet` |
+| **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs |
 | **Whoever builds an editor, or a plugin of ours** | `workbench`, `code-languages`, `level-view` | Published with the rest, and young: may change with each version |
 | **Us** | `heapcount` | Never published. It counts the memory of our packages and apps |
 
 ## Rules
 
-1. No dependency upward or to the other half of row 4, no circle.
+1. No dependency upward or to the other half of row 4, no circle. What only tests use is no circle: those of `text` use `golden`, and
+   one day those of `core` may use `testkit`.
 2. What `package.velt` names is used, and what is used is named. `allowNative` names only packages with code of a system.
 3. What only tests, benches and tools use is no dependency of what ships. A type that `src` hands on counts as used by `src`.
 4. No `src` of a package or an app knows a folder of this repository. An app finds its files beside itself, or is told where they are.
 5. A new package gets its place in this table in the same commit.
+
+`scripts/layers.pl` reads the table and checks all of it, in `scripts/check.sh`. What was wrong when it came is in `scripts/layer-faults.txt`,
+each line with what takes it away. The list only gets shorter.
 
 ## Judged
 

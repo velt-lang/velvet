@@ -1,0 +1,141 @@
+#!/usr/bin/env perl
+# scripts/layers.pl [folder]: whether every package keeps to docs/layers.md, whose table this reads. The faults of the day it came are in
+# scripts/layer-faults.txt, each with what takes it away: that list only gets shorter. `folder`: another repository than this one.
+# What it looks at is what stands in the text: a `package.velt`, an import, `@jsxImportSource`, a folder's name. It builds nothing.
+use strict; use warnings;
+use File::Basename 'dirname';
+use File::Find 'find';
+my $root = @ARGV ? shift : dirname($0) . '/..';
+chdir $root or die "layers: no folder $root\n";
+my ($page, $list) = ('docs/layers.md', 'scripts/layer-faults.txt');
+
+my (%fault, @wrong);
+# A fault: its line in the list is "<rule> <folder> <what>".
+sub fault { my ($key, $says) = @_; $fault{$key} //= $says }
+sub text { my ($file) = @_; open my $in, '<:raw', $file or die "layers: can't read $file: $!\n"; local $/; my $t = <$in>; $t =~ s/\r//g; $t }
+
+# The table: | number | ... | `package` ... | numbers it may use |
+my (%row, %may, @rows, %order, $apps);
+for (split /\n/, text($page)) {
+  my @cell = split /\s*\|\s*/;
+  next unless @cell == 5 && $cell[1] =~ /^\w{1,2}$/ && $cell[1] ne '#';
+  my ($at, $names, $uses) = @cell[1, 3, 4];
+  push @rows, $at;
+  $order{$at} = $#rows;
+  $may{$at} = $uses;
+  $apps = $at if $names =~ m{`apps/`};
+  for ($names =~ /`([\w-]+)`/g) { push @wrong, "$page: $_ stands in two rows" if exists $row{$_}; $row{$_} = $at }
+}
+die "layers: no table in $page, or no row in it for `apps/`\n" if !defined $apps;
+# "1 to 3, 4a, not `platform`" as what may be used; "all" is everything.
+for my $at (@rows) {
+  my ($says, %is) = ($may{$at});
+  $is{"not $_"} = 1 for $says =~ /not `([\w-]+)`/g;
+  $says =~ s/,? *not `.*//;
+  for my $part (split /,\s*/, $says) {
+    my ($from, $to) = $part eq 'all' ? @rows[0, -1] : $part =~ /^(\w+)(?: to (\w+))?$/;
+    $to //= $from;
+    die "layers: row $at of $page: what is \"$part\"?\n" if !defined $from || !exists $order{$from} || !exists $order{$to};
+    $is{$rows[$_]} = 1 for $order{$from} .. $order{$to};
+  }
+  $may{$at} = \%is;
+}
+
+# Every package and app: what it names, and what its files use.
+my (%of, %named, %later, %native, %src, %else, %has_c, %paths);
+for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt')) {
+  my $folder = dirname $file;
+  my $t = bare(text($file));
+  my ($name) = $t =~ /\bname:\s*"([^"]+)"/ or die "layers: $file has no name\n";
+  $of{$name} = $folder;
+  $named{$folder} = { map { $_ => 1 } names($t, 'dependencies') };
+  $later{$folder} = { map { $_ => 1 } names($t, 'devDependencies') };
+  my ($allowed) = $t =~ /\ballowNative:\s*\[([^\]]*)\]/;
+  $native{$folder} = [ ($allowed // '') =~ /"([^"]+)"/g ];
+  $src{$folder}{$_} = 1 for $t =~ /\bimportSource:\s*"([\w-]+)/g;
+  find({ no_chdir => 1, wanted => sub {
+    if (-d && m{/(?:target|node_modules|velt_modules)$}) { $File::Find::prune = 1; return }
+    return if !-f;
+    $has_c{$name} = 1 if /\.(?:c|m|h)$/;
+    return if !/\.velt$/ || m{/package\.velt$};
+    my $ships = m{^\Q$folder\E/src/} && !/\.test\.velt$/;
+    my $all = text($_);
+    my $code = bare($all);
+    my $into = $ships ? \%src : \%else;
+    # (What stands in a template is a text that is shown, or a program that a test writes: no import of this file.)
+    (my $plain = $code) =~ s/`(?:\\.|[^`\\])*`/``/gs;
+    $into->{$folder}{$_} = 1 for $plain =~ /\b(?:from|import)\s*\(?\s*"([a-z][\w-]*)(?:\/[^"]*)?"/g, $all =~ /\@jsxImportSource\s+([a-z][\w-]*)/g;
+    return if !$ships;
+    while ($code =~ /("(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)/gs) {
+      my $said = substr $1, 1, -1;
+      $paths{$folder}{substr $_, 1 + length $folder} //= $said
+        if $said =~ m~(?:^|[\s"]|\.\./|\}/)(?:apps|packages|third_party|native-libs)/[\w\$.]~;
+    }
+  } }, $folder);
+}
+die "layers: no packages in $root\n" if !%of;
+# Without comments, texts stay.
+sub bare { my ($t) = @_; $t =~ s{("(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*.*?\*/}{$1 // ''}gse; $t }
+sub names { my ($t, $field) = @_; my ($in) = $t =~ /\b$field:\s*\{([^}]*)\}/ or return; $in =~ /(?:^|[,\s])"?([\w-]+)"?\s*:/g }
+sub short { my ($n) = @_; $n =~ s/^velvet-//; $n }
+sub row { my ($name) = @_; $of{$name} =~ m{^apps/} ? $apps : $row{short($name)} }
+
+# (The last row is that of the packages for tests.)
+my $tests = $rows[-1];
+for my $name (sort keys %of) {
+  my $folder = $of{$name};
+  my $at = row($name);
+  if (!defined $at) { push @wrong, "$folder has no place in the table of $page"; next }
+  my ($src, $else, $named, $later) = map { $_->{$folder} // {} } \%src, \%else, \%named, \%later;
+  for my $n (sort grep { exists $of{$_} && $_ ne $name } keys %{ { %$src, %$else } }) {
+    my ($to, $s) = (row($n), short($n));
+    next if !defined $to;
+    my $ok = $may{$at}{$to} && !$may{$at}{"not $s"};
+    if ($to eq $tests && $at ne $tests) {
+      fault("ships $folder $n", "$folder: src uses $n, which is for tests") if $src->{$n};
+    } elsif (!$ok) {
+      fault("upward $folder $n", "$folder (row $at) uses $n (row $to), which is not below it");
+    }
+    if (!$named->{$n} && !($later->{$n} && !$src->{$n})) {
+      fault("unnamed $folder $n", "$folder uses $n, and its package.velt doesn't name it" . ($later->{$n} ? ' but for tests' : ''));
+    }
+  }
+  for my $n (sort keys %{ { %$named, %$later } }) {
+    if (!$src->{$n} && !$else->{$n}) { fault("unused $folder $n", "$folder names $n and doesn't use it") }
+    # (An app is nobody's dependency.)
+    elsif ($named->{$n} && !$src->{$n} && $may{$at} && !$may{$at}{$tests}) { fault("ships $folder $n", "$folder: only tests, benches or tools use $n, and whoever takes the package gets it") }
+  }
+  for my $n (grep { exists $of{$_} && !$has_c{$_} } @{ $native{$folder} }) {
+    fault("native $folder $n", "$folder: allowNative names $n, which has no code of a system");
+  }
+  fault("path $folder $_", "$folder/$_ knows a folder of this repository: \"" . substr($paths{$folder}{$_}, 0, 60) . '"') for sort keys %{ $paths{$folder} // {} };
+}
+for (sort keys %row) { push @wrong, "$page: there is no package $_" if !exists $of{"velvet-$_"} && !exists $of{$_} }
+
+# A circle in what ships.
+my (%done, @way);
+sub walk {
+  my ($n) = @_;
+  if (grep { $_ eq $n } @way) {
+    my @round = @way; shift @round while $round[0] ne $n;
+    my ($first) = sort @round; push @round, shift @round while $round[0] ne $first;
+    fault("circle $of{$first} $round[-1]", 'a circle: ' . join(' > ', @round, $first));
+    return;
+  }
+  return if $done{$n};
+  push @way, $n; walk($_) for sort grep { exists $of{$_} && $_ ne $n } keys %{ $src{$of{$n}} // {} }; pop @way;
+  $done{$n} = 1;
+}
+walk($_) for sort keys %of;
+
+my %listed;
+for (-f $list ? split /\n/, text($list) : ()) {
+  next if /^#|^\s*$/;
+  if (!/^(\w+ \S+ [^\s:]+): \S/) { push @wrong, "$list: not \"<rule> <folder> <what>: <what takes it away>\": $_"; next }
+  push @wrong, "$list: $1 is there twice" if $listed{$1}++;
+}
+print "$_\n" for @wrong;
+my $bad = @wrong;
+for (sort keys %fault) { if (!delete $listed{$_}) { print "$fault{$_}  [$_]\n"; $bad++ } }
+for (sort keys %listed) { print "$list: \"$_\" is no fault any more: take it off the list\n"; $bad++ }
+exit($bad ? 1 : 0);
