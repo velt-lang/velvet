@@ -1,0 +1,125 @@
+// Cut-outs are grouped only within one solid camera draw. Use the slot numbers
+// to check the order without depending on which pixel won a tie on a card.
+import { describe, expect, it } from "velt/test";
+import { Plane, UP, ZERO } from "velvet-math";
+import { Camera, Frustum, Geometry, Material, vec3, World } from "../src/lib";
+import { DrawList } from "../src/list";
+
+const leaf = new Material({ alphaTest: 0.5, doubleSided: true });
+const card = Geometry.box(0.5, 0.5, 0.5);
+const ahead = vec3(0.0, 0.0, -1.0);
+
+function fill(world: World, camera: Camera, cut: Plane | null = null): DrawList {
+  world.update();
+  const list = new DrawList();
+  const f = Frustum.of(camera.projection(1.0) * camera.view());
+  list.fill(world, f, camera.position, camera.rotation.rotate(ahead), cut);
+  return list;
+}
+
+function slots(list: DrawList, call: i64): i64[] {
+  const first = list.draws[call * 3 + 1] as i64;
+  const n = list.draws[call * 3 + 2] as i64;
+  return list.seen.slice(first, first + n).map((s) => s as i64);
+}
+
+function line(world: World, material: Material, depths: readonly f64[]): void {
+  for (const d of depths) {
+    world.add({ geometry: card, material, position: vec3(0.0, 0.0, -d) });
+  }
+}
+
+function indices(): i64[] {
+  const out: i64[] = [];
+  for (let i: i64 = 0; i < 64; i++) {
+    out.push(i);
+  }
+  return out;
+}
+
+describe("near cut-outs", () => {
+  it("uses the extent of each draw and keeps ties in slot order", () => {
+    const ids = indices();
+    const expected = ids.toSorted((a, b) => ((b % 8) - (a % 8)) as f64);
+    for (const scale of [0.01, 1.0, 1000.0]) {
+      const w = new World();
+      line(w, leaf, ids.map((i) => (10.0 - ((i % 8) as f64)) * scale));
+      const list = fill(w, new Camera({ near: 0.001, far: 20000.0 }));
+      expect(list.solid).toBe(1);
+      expect(slots(list, 0)).toEqual(expected);
+    }
+  });
+
+  it("resolves close layers at the front and leaves neighbours in one far bucket alone", () => {
+    const w = new World();
+    line(w, leaf, [1026.0, 1025.0, 6.0, 2.0]);
+    line(w, leaf, new Array<f64>(60).fill(500.0));
+    const list = fill(w, new Camera({ far: 2000.0 }));
+    const order = slots(list, 0);
+    expect(order.slice(0, 2)).toEqual([3, 2]);
+    expect(order.slice(62)).toEqual([0, 1]);
+  });
+
+  it("uses signed distance along an orthographic view, including behind the eye", () => {
+    const w = new World();
+    const ids = indices();
+    for (const i of ids) {
+      // The nearer line is much farther from the eye in Euclidean distance.
+      const x = i % 2 === 0 ? 5.0 : -8.0;
+      const z = x > 0.0 ? 0.0 : 20.0;
+      w.add({ geometry: card, material: leaf, position: vec3(x, 0.0, z) });
+    }
+    const camera = new Camera({ height: 60.0, near: -10.0, far: 30.0, lookAt: vec3(1.0, 0.0, 0.0) });
+    const list = fill(w, camera);
+    expect(slots(list, 0)).toEqual(ids.toSorted((a, b) => ((b % 2) - (a % 2)) as f64));
+  });
+
+  it("keeps the mirror's two ranges separate and sorts each across its own span", () => {
+    const w = new World();
+    for (const i of indices()) {
+      const cut = i % 2 === 0;
+      const y = cut ? 0.0 : 1.0;
+      const d = (cut ? 3.0 : 30.0) - ((i % 4) as f64) * (cut ? 0.05 : 2.0);
+      w.add({ geometry: card, material: leaf, position: vec3(0.0, y, -d) });
+    }
+    const list = fill(w, new Camera(), Plane.through(ZERO, UP));
+    expect(list.cut).toEqual([false, true]);
+    for (const part of [0, 1] as i64[]) {
+      const ids = indices().filter((i) => i % 2 !== part);
+      const expected = ids.toSorted((a, b) => ((b % 4) - (a % 4)) as f64);
+      expect(slots(list, part)).toEqual(expected);
+    }
+  });
+
+  it("keeps equal depths, tiny draws, ordinary solids and shadow lists in their old order", () => {
+    const w = new World();
+    const ids = indices();
+    const ds = ids.map((i) => 70.0 - (i as f64));
+    line(w, new Material(), ds);
+    line(w, leaf, new Array<f64>(64).fill(7.0));
+    const camera = new Camera();
+    const list = fill(w, camera);
+    expect(slots(list, 0)).toEqual(ids);
+    expect(slots(list, 1)).toEqual(ids.map((i) => i + 64));
+    const small = new World();
+    line(small, leaf, [9.0, 2.0]);
+    expect(slots(fill(small, camera), 0)).toEqual([0, 1]);
+    const casting = new World();
+    line(casting, leaf, ds);
+    casting.update();
+    list.cast(casting, Frustum.of(camera.projection(1.0) * camera.view()), 0.0);
+    expect(slots(list, 0)).toEqual(ids);
+  });
+
+  it("leaves blended cut-outs back to front when they share the scratch tables", () => {
+    const w = new World();
+    const glass = new Material({ alphaTest: 0.5, transparent: true });
+    const ids = indices();
+    line(w, leaf, ids.map((i) => 5.0 + ((i % 8) as f64)));
+    line(w, glass, ids.map((i) => 5.0 + (i as f64)));
+    const list = fill(w, new Camera());
+    expect(list.solid).toBe(1);
+    expect(slots(list, 0)).toEqual(ids.toSorted((a, b) => ((a % 8) - (b % 8)) as f64));
+    expect(slots(list, 1)).toEqual(ids.map((i) => 127 - i));
+  });
+});
