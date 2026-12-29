@@ -13,17 +13,13 @@ static const struct {
 };
 
 NSCursor *vui_cursor_of(const char *name) {
-  // (macOS 15 has them. `@available` would ask for that, but doesn't link in a release: docs/velt-gaps.md.)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunguarded-availability-new"
-  if ([NSCursor respondsToSelector:@selector(frameResizeCursorFromPosition:inDirections:)]) {
+  if (@available(macOS 15.0, *)) {
     if (!strcmp(name, "nwse-resize") || !strcmp(name, "nesw-resize")) {
       return [NSCursor frameResizeCursorFromPosition:name[1] == 'w' ? NSCursorFrameResizePositionTopLeft
                                                                     : NSCursorFrameResizePositionTopRight
                                         inDirections:NSCursorFrameResizeDirectionsAll];
     }
   }
-#pragma clang diagnostic pop
   for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
     if (!strcmp(name, names[i].name)) {
       return [NSCursor performSelector:NSSelectorFromString(@(names[i].cursor))];
