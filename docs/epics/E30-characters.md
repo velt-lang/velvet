@@ -62,53 +62,105 @@ step.
 
 ## 2. Borrowed movements
 
-The game names the source and target plans and asks for a retargeted clip:
+The game builds two plans when loading the models. Give each a label so that
+a missing joint can be traced to its file.
 
 ```velt
-const walk = retarget(clip, sourcePlan, targetPlan)
-animator.play(walk, { loop: true })
+const source = findBones(dancer, "dancer.glb");
+const target = findBones(hero, "hero.glb");
+const walk = retarget(clip, source, target);
+animator.play(walk, { loop: true });
 ```
 
-`sourcePlan` and `targetPlan` use scene3d's `Humanoid` plan, with ragdoll able
-to consume the same mapping. Retargeting maps named joints and
-removes the source rest pose. It promises the same joint turns, hip movement
-scaled by leg lengths, and feet/hands corrected by the feet layer; rest poses
-are not enough to promise identical end positions. A T-rest source and A-rest
-target are converted through each plan's rest rotations before sampling. Root
-movement is an explicit option and never silently drives a game-controlled
-character.
+The models stand upright and face the same way. For each tracked turn, take
+the key into model space through its parent's rest turn and undo the joint's
+rest turn. Put that change into the target's axes through its own rest pose.
+This also carries cubic slopes, whose lengths matter.
+
+An arm needs its direction too. In the test, the shoulder is at (−0.20, 1.50, 0)
+metres and the straight arm is 0.70 m long. The A pose drops 30 degrees, so the
+hand rests at (−0.806, 1.15, 0). Aligning shoulder to elbow puts the hand at
+(−0.90, 1.50, 0) for the T key and (−0.20, 2.20, 0) when raised. The elbow
+inherits the alignment once. Other proportions give other end positions.
+The target's `Feet` layer can put the soles on the ground. Hand placement is
+separate work in step 7.
+
+For four spine joints going to two, multiply the first two turns in parent
+order and put the result on the first target joint. Do the same for the last
+two. Going from two to four, use the second and fourth and leave the others
+at rest. A single track keeps its keys and interpolation. A product of cubic
+rotations generally has no cubic representation. Keep the union of key times,
+sample between them at 60 Hz and interpolate the result. A stepped track mixed
+with a smooth one also contributes the last representable time before a jump.
+
+The hips take the change from rest in model space, scaled by the ratio of
+leg lengths. With a missing ankle use thigh lengths on both models. A separate
+root translation adds to the hips. Use uniform scale above the hips. The
+default removes the straight horizontal path between the first and last
+positions, leaving sway and height. Pass `{ rootMotion: true }` to keep that
+travel in the clip. The game still moves the instance root itself.
 
 The test uses different proportions, missing optional fingers, rotated rest
 poses and a clip with named hips, feet and hands. It asserts the promised
 turns, scaled hips, feet correction, rest pose for an untracked joint and
 repeatable local transforms.
 
-The first version costs one joint map and one retargeted track set per clip;
-sampling remains linear in the target joints. It cannot guess an unnamed or
-ambiguous required bone: the error names the missing name and the model.
+The result is a normal `Clip` shared by all instances of the target. An
+untracked joint stays at rest. A missing finger can therefore be left out
+without shortening the clip. To see the same walk on two bodies, run
+`apps/dolls/tools/borrow.velt` with an output PNG path and a time in seconds.
+The second walker has legs a quarter longer and covers a quarter more ground.
 
 ## 3. Layers by body part
 
-The game supplies a joint mask and chooses replacement or additive blending:
+A walk or run stays in the ordinary clip player. Add a wave on one arm,
+or aim over the run and take a hit on top of the aim.
 
 ```velt
-animator.add(clipLayer(aim, { bones: plan.above("chest"), mode: "replace" }))
-animator.add(clipLayer(recoil, { bones: plan.arms, mode: "add" }))
+const body = findBones(hero);
+const arm = BoneMask.below(hero, [body.arms[1].upper]);
+const upper = BoneMask.below(hero, [body.spine[0]], { over: 3 });
+animator.play(walk);
+animator.add(clipLayer(wave, { bones: arm, mode: "replace", loop: false }));
+// When the run begins:
+animator.play(run, { fade: 0.2 });
+const aim = animator.add(clipLayer(aiming, { bones: upper, mode: "replace", fade: 0.1 }));
+// On a hit during the run:
+animator.add(clipLayer(hit, { bones: upper, mode: "add", loop: false }));
+// When the player stops aiming:
+animator.remove(aim, { fade: 0.2 });
 ```
 
-Layers are ordered. An upper-body layer changes only its mask, while the walk
-continues below it; an additive layer adds rotations or translations to the
-pose already present. A layer must declare whether its values are local to the
-joint or additive to the sampled value, and must not write an unmasked joint.
+A mask belongs to the target model and can be shared by all its instances.
+`only` takes the named joints alone. `below` includes their descendants.
+With `over: 3`, weight grows from one third at the root of each branch to
+two thirds and then full weight. Without it, every selected joint takes
+full weight. Moving a parent still carries its children in space.
 
-The test plays a walk with an upper-body aim and an additive recoil. It checks
-that legs and root match walk alone, masked joints match the layer, and removing
-the layer restores the same pose without a rebuild. It also checks two layers
-with overlapping masks have documented order.
+Layers act in insertion order. Each replaces only the keyed local parts
+of the pose it receives, or adds the change since the clip's first pose.
+For a flinch that starts crouching, this keeps the crouch out of the run.
+For motion authored against the model's rest pose, use
+`clipLayer(hit, { bones: upper, mode: "add", from: "rest", loop: false })`.
+Addition applies the displacement and postmultiplies the local turn by
+the change in rotation. It leaves scale alone.
 
-Cost is one sample and blend per affected track, not a second model. Masks are
-shared immutable plans. It cannot make a physically plausible torso from any
-arbitrary clip; the clip and mask must use the same retargeted joint plan.
+A layer has its own `playing` clock. A one-shot fades out over its last
+0.1 seconds of playback unless given another `fadeOut`. Removing a loop
+with a fade uncovers the pose underneath over that many seconds. After
+the final window the next full step drops it. Pictures within the window
+can still interpolate all the way to zero, also with `animator.every > 1`.
+
+Test a walk with a wave, an aim with a hit, both orders on a shared joint,
+and a fade shown at several fractions of a step. Count allocations after
+warm-up and compare 200 walkers with the player before this change.
+Only masked tracks are sampled, once per full step.
+
+Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
+one stride side by side with the aim and then with recoil over the aim.
+
+Next, `space: "model"` could keep an aim level while the hips rock.
+This step supports `space: "local"` only, so the aim follows the hips.
 
 ## 4. Moments
 
@@ -204,6 +256,14 @@ must not fight a physics-owned pose.
 
 ## How others do it
 
+- [Unity Avatar Masks](https://docs.unity.com/en-us/engine/6000.0/manual/animation-section/animation-mecanim/avatar-creationand-setup/class-avatar-mask)
+  select body regions or transforms. [Animation Layers](https://docs.unity3d.com/6000.0/Documentation/Manual/AnimationLayers.html)
+  can override or add to earlier layers. We use both modes and build the
+  masks from the model's own joint numbers so they work on any skeleton.
+- [Godot AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html)
+  filters tracks for Blend2 and OneShot. [OneShot](https://docs.godotengine.org/en/stable/classes/class_animationnodeoneshot.html)
+  can fade before the end of the clip. We use that timing and let the
+  existing pose stack decide which layer sees which earlier changes.
 - [Unity Animator](https://docs.unity.com/en-us/engine/6000.7/manual/animation-section/animation-mecanim/class-animator)
   separates controller playback, update mode and culling. We take the explicit
   update/display boundary, but keep the game API smaller than a controller
