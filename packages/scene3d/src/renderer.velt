@@ -164,9 +164,18 @@ export class Renderer {
   readonly #inner: Renderer[] = [];
   /** The mirror that this is the picture of. */
   #glass: Mirror | null = null;
+  /** A replacement sample generation being prepared; render keeps the current generation until it is complete. */
+  #preparing: Promise<void> | null = null;
+  #preparation: i64 = 0;
+  #bloomChoice: bool;
+  #bloomReady: bool = true;
+  #occlusionChoice: bool;
+  #occlusionReady: bool = true;
 
   constructor(options: RendererOptions = {}) {
     this.#graphics = options.graphics ?? null;
+    this.#bloomChoice = this.#graphics?.bloom ?? true;
+    this.#occlusionChoice = this.#graphics?.occlusion !== "off";
     this.#linear = options.linear ?? false;
     this.#format = options.format ?? (this.#linear ? Format.Rgba16f : Format.Bgra8);
     this.#samples = options.samples ?? (this.#graphics?.smoothing === "off" ? 1 : 4);
@@ -193,11 +202,35 @@ export class Renderer {
     return this.fineError / (this.#graphics?.detail ?? 1.0);
   }
 
-  #occlusionEnabled(): bool { return this.#graphics === null || this.#graphics.occlusion !== "off"; }
-  #mirrorsEnabled(): bool { return this.#graphics === null || this.#graphics.mirrors !== "off"; }
-  #bloomEnabled(): bool { return this.#graphics === null || this.#graphics.bloom; }
+  #wantsOcclusion(): bool {
+    return this.#graphics === null || this.#graphics.occlusion !== "off";
+  }
+  #occlusionEnabled(): bool {
+    const wants = this.#wantsOcclusion();
+    if (wants !== this.#occlusionChoice) {
+      this.#occlusionChoice = wants;
+      this.#occlusionReady = !wants;
+    }
+    return wants && this.#occlusionReady;
+  }
+  #mirrorsEnabled(): bool {
+    return this.#graphics === null || this.#graphics.mirrors !== "off";
+  }
+  #wantsBloom(): bool {
+    return this.#graphics === null || this.#graphics.bloom;
+  }
+  #bloomEnabled(): bool {
+    const wants = this.#wantsBloom();
+    if (wants !== this.#bloomChoice) {
+      this.#bloomChoice = wants;
+      this.#bloomReady = !wants;
+    }
+    return wants && this.#bloomReady;
+  }
   #mirrorSize(): f64 {
-    if (this.#graphics === null || this.#graphics.mirrors === "high") return 1.0;
+    if (this.#graphics === null || this.#graphics.mirrors === "high") {
+      return 1.0;
+    }
     return this.#graphics.mirrors === "low" ? 0.5 : 0.0;
   }
 
@@ -209,6 +242,11 @@ export class Renderer {
    */
   get depth(): Texture | null {
     return this.#kit?.device === gpuGeneration() ? this.#kept?.depth ?? null : null;
+  }
+
+  /** The sample generation currently used by pictures; it changes only after preparation completes. */
+  get samples(): i32 {
+    return this.#samples;
   }
 
   /**
@@ -367,7 +405,8 @@ export class Renderer {
       kind &= ~Kind.Occlusion;
       this.stats.waiting += 1;
     }
-    const how = (kind & Kind.Occlusion) !== 0 && this.#occlusionEnabled() ? camera.ambientOcclusion : null;
+    const how =
+      (kind & Kind.Occlusion) !== 0 && this.#occlusionEnabled() ? camera.ambientOcclusion : null;
     planFine(world, view.list, view.fine, kit.device, this.#finePieces, view.glance);
     const dark = this.#occlude(kit, stage, view, world, memory, how, camera.height === null);
     const plan = this.#plan(kit, world, view.list, memory, view, For.Picture, kind);
@@ -399,24 +438,49 @@ export class Renderer {
       return;
     }
     world.update();
-    await Promise.all([
-      this.#prepareOwn(world, camera ?? null, null),
-      world.drawers.ready(this.#samples),
-      ...shownIn(world, this.#samples).map((s) => this.#prepareWithin(s)),
-    ]);
+    const wanted = this.#graphics?.smoothing === "off" ? 1 : 4;
+    const samples = this.#graphics === null ? this.#samples : wanted;
+    this.#preparation += 1;
+    const preparation = this.#preparation;
+    const work = Promise.all([
+      this.#prepareOwn(world, camera ?? null, null, samples, preparation),
+      world.drawers.ready(samples),
+      ...shownIn(world, samples).map((s) => this.#prepareWithin(s, samples)),
+    ]).then(() => {
+      if (
+        this.#preparation === preparation && this.#graphics !== null && this.#samples !== samples
+      ) {
+        this.#samples = samples;
+      }
+      if (this.#preparation === preparation) {
+        this.#bloomReady = true;
+        this.#occlusionReady = true;
+      }
+    });
+    this.#preparing = work;
+    await work;
+    if (this.#preparing === work) {
+      this.#preparing = null;
+    }
   }
 
   /** `prepare` without what the mirrors in `world` take, and what draws itself; `mirror`: for one that draws what that shows. */
-  async #prepareOwn(world: World, camera: Camera | null, mirror: Within | null): Promise<void> {
+  async #prepareOwn(
+    world: World,
+    camera: Camera | null,
+    mirror: Within | null,
+    samples: i32 = this.#samples,
+    preparation: i64 = this.#preparation,
+  ): Promise<void> {
     shaderParts();
-    const [format, samples] = [this.#format, this.#samples];
+    const format = this.#format;
     const kinds = kindsOf(world, camera, mirror?.wide ?? true);
-    const occlusion = kinds.some((k) => (k & Kind.Occlusion) !== 0);
+    const occlusion = this.#wantsOcclusion() && kinds.some((k) => (k & Kind.Occlusion) !== 0);
     const { looks, casters, depths } = looksOf(world, this.#finePieces > 0, occlusion);
     const all = mirror !== null ? kinds.flatMap((k) => [k, k | Kind.Cut]) : kinds;
     // All are asked for at once, so that they are made beside each other. A pipeline is made once for the program:
     // these are what the kit, made after them, then finds.
-    const bloom = this.#bloomEnabled() && (camera?.bloom ?? null) !== null;
+    const bloom = this.#wantsBloom() && (camera?.bloom ?? null) !== null;
     const plain =
       this.#unready === Unready.Plain
         ? [...new Set<i64>([...looks].map((l) => l & Look.Bones))]
@@ -438,7 +502,8 @@ export class Renderer {
     if (gpuLost()) {
       return;
     }
-    const kit = this.#ready();
+    const old = this.#kit;
+    const kit = new Kit(this.#format, samples, this.#linear);
     await Promise.all([
       ...all.flatMap((k) => [...looks].map((l) => kit.surfaces.of(l, k).prepare(l))),
       ...[...casters].map((l) => kit.casters.of(l, kinds[0]).prepare(l)),
@@ -446,6 +511,12 @@ export class Renderer {
       ...(occlusion ? [kit.occluders.prepare()] : []),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
+    if (this.#kit === old && this.#preparation === preparation) {
+      old?.dispose();
+      this.#kit = kit;
+    } else {
+      kit.dispose();
+    }
   }
 
   /** The same for `reflect` with this `mirror`. */
@@ -457,20 +528,32 @@ export class Renderer {
     await this.#prepareWithin(shownBy(mirror, world, this.#samples));
   }
 
-  async #prepareWithin(what: Within): Promise<void> {
+  async #prepareWithin(what: Within, samples: i32 = this.#samples): Promise<void> {
     const { world, samples, deep, particles } = what;
     world.update();
-    const inner = Renderer.#within(this.#inner, samples, this.#unready, this.#finePieces, this.#graphics);
+    const inner = Renderer.#within(
+      this.#inner,
+      samples,
+      this.#unready,
+      this.#finePieces,
+      this.#graphics,
+    );
     // (One wait for all: when the card goes each of them fails, and one that nobody waits for would end the program.)
     await Promise.all([
-      inner.#prepareOwn(world, null, what),
+      inner.#prepareOwn(world, null, what, samples),
       prepareLast(samples, deep),
       ...(particles ? [world.drawers.ready(samples)] : []),
     ]);
   }
 
   /** Of `all`, what draws a mirror's picture with so many samples; a new one if there is none. */
-  static #within(all: Renderer[], samples: i32, unready: i32, pieces: i64, graphics: Graphics | null = null): Renderer {
+  static #within(
+    all: Renderer[],
+    samples: i32,
+    unready: i32,
+    pieces: i64,
+    graphics: Graphics | null = null,
+  ): Renderer {
     const have = all.find((r) => r.#samples === samples);
     if (have !== undefined) {
       return have;
@@ -507,14 +590,17 @@ export class Renderer {
     have?.dispose();
     const [inners, own, unready] = [this.#inner, this.#samples, this.#unready];
     const pieces = this.#finePieces;
-    const made = new Mirrors((told, world, camera, into, glass) => {
-      const samples = told ?? own;
-      const inner = Renderer.#within(inners, samples, unready, pieces, this.#graphics);
-      inner.fineError = this.fineError;
-      inner.#into(world, camera, into, glass);
-      const { draws, triangles, shadows, sent, waiting } = inner.stats;
-      return { draws, triangles, shadows, sent, waiting };
-    }, () => this.#mirrorSize());
+    const made = new Mirrors(
+      (told, world, camera, into, glass) => {
+        const samples = told ?? own;
+        const inner = Renderer.#within(inners, samples, unready, pieces, this.#graphics);
+        inner.fineError = this.fineError;
+        inner.#into(world, camera, into, glass);
+        const { draws, triangles, shadows, sent, waiting } = inner.stats;
+        return { draws, triangles, shadows, sent, waiting };
+      },
+      () => this.#mirrorSize(),
+    );
     this.#mirrors = made;
     return made;
   }
