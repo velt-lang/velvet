@@ -34,6 +34,9 @@ all() {
   echo 'import { joinEditor } from "velvet-tune/live/app-end";' > apps/one/more.velt
   is 1 'apps/one/more.velt:1' "an app that imports it is told of" || bad=1
   rm apps/one/more.velt
+  echo 'import { heldNumber } from "velvet-tune/live/hand";' > packages/tune/src/more.velt
+  is 1 'tune/src/more.velt:1' "nothing but a live copy asks for a held number" || bad=1
+  rm packages/tune/src/more.velt
   echo 'import { invitation } from "./live/app-end";' > packages/tune/src/more.velt
   is 1 'tune/src/more.velt:1' "so is tune's own runtime for all" || bad=1
   rm packages/tune/src/more.velt
@@ -56,6 +59,7 @@ broken() {
 broken 'elif [ $code != 1 ]; then echo "the sources' 'elif false; then echo "the sources'
 broken "-- 'apps/*.velt'" "--"
 broken "told \"and in its own package by\"" "true"
+broken 'told "a number that the editor holds' 'true "'
 broken '[ $code -le 1 ] ||' 'true ||'
 broken 'elif [ $code != 1 ]; then bad=1; fi' 'fi'
 broken '[ -s "$file" ]' '[ -f "$file" ]'

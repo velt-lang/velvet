@@ -3,10 +3,11 @@
 // editor. One thing is brought at a time: what is saved meanwhile waits, and only the newest of each file goes.
 
 import { CodeDocument } from "velvet-code";
-import { Copied } from "./copied";
+import { Copied, Put } from "./copied";
 import { DevEvent } from "./dev-said";
 import { fileOf, Place } from "./place";
-import { allOver, LiveRun, LiveState, RunningNeeds } from "./run";
+import { numberIn } from "velvet-tune/live/touched";
+import { allOver, keyOf, LiveRun, LiveState, RunningNeeds, Touched } from "./run";
 import { Session } from "./session";
 
 export class Developing implements LiveRun {
@@ -26,6 +27,18 @@ export class Developing implements LiveRun {
   readonly #copy: Map<string, string> = new Map<string, string>();
   /** What was saved and isn't looked at yet, by its path. */
   readonly #saved: Map<string, string> = new Map<string, string>();
+  /** The number that somebody takes hold of and the copy doesn't ask for yet; null: none. */
+  #wish: Touched | null = null;
+  /**
+   * Those that the app's code asks for, and those that it will with what was written last. They stay until something is written anyway, and
+   * then as long as they are something else in the editor than in the copy: the app isn't to jump back to that.
+   */
+  #held: readonly Touched[] = [];
+  #next: readonly Touched[] = [];
+  /** Nothing but this number was made ready, and what comes of it isn't heard yet. */
+  #readies: Touched | null = null;
+  /** Those that can't be made ready in this app, by `keyOf`: it couldn't be built so, or was started anew for it. */
+  readonly #never: Set<string> = new Set<string>();
   /** Something is built, and what comes of it isn't heard yet. Until then nothing more is written. */
   #isBusy: bool = false;
   /** Calls off the wait for what comes of it. */
@@ -94,6 +107,11 @@ export class Developing implements LiveRun {
     this.#session = null;
     this.#copy.clear();
     this.#saved.clear();
+    this.#wish = null;
+    this.#readies = null;
+    this.#held = [];
+    this.#next = [];
+    this.#never.clear();
     this.#quiet();
     this.#isWrong = false;
     this.#isUp = false;
@@ -107,6 +125,9 @@ export class Developing implements LiveRun {
     const id = setTimeout(
       () => {
         this.#isBusy = false;
+        if (this.#gaveUp()) {
+          return;
+        }
         this.#isWrong = true;
         this.#set(
           "failed",
@@ -228,6 +249,15 @@ export class Developing implements LiveRun {
     if (session === null) {
       return;
     }
+    if (happened === "failed" && this.#gaveUp()) {
+      return;
+    }
+    const readied = this.#readies;
+    this.#readies = null;
+    if (readied !== null && happened !== "swapped") {
+      // (The app isn't to lose what it kept a second time for a number that is only looked at.)
+      this.#never.add(keyOf(readied));
+    }
     if (happened === "broke") {
       this.#busy();
     } else {
@@ -253,11 +283,92 @@ export class Developing implements LiveRun {
         break;
       default:
         this.#isWrong = false;
+        this.#held = this.#next;
+        this.#follow();
+        if (readied !== null && happened === "swapped") {
+          // (All that it shows is as it was.)
+          const { told } = this.#needs;
+          told();
+          break;
+        }
         session.came(happened === "swapped", this.#needs.renews());
         this.#isUp = session.isThere;
         this.#set(session.isThere ? "running" : "starting", happened === "restarted" ? why : "");
     }
     const _ = this.#bring();
+  }
+
+  touched(path: string, name: string): void {
+    const [place, session] = [this.#place, this.#session];
+    const file = place === null ? "" : fileOf(place, path);
+    if (file === "" || session === null) {
+      return;
+    }
+    const to: Touched = { file, name };
+    const key = keyOf(to);
+    if (this.#never.has(key) || (this.#wish !== null && keyOf(this.#wish) === key)) {
+      return;
+    }
+    this.#wish = this.#next.some((t) => keyOf(t) === key) ? null : to;
+    this.#follow();
+    const { told } = this.#needs;
+    told();
+    const _ = this.#bring();
+  }
+
+  /** The app is told of all that it asks for, or will: what is changed until then is there when it does. */
+  #follow(): void {
+    const all = new Map<string, Touched>();
+    const wish = this.#wish;
+    for (const t of [...this.#held, ...this.#next, ...(wish === null ? [] : [wish])]) {
+      all.set(keyOf(t), t);
+    }
+    this.#session?.hold([...all.values()]);
+  }
+
+  get awaited(): Touched | null {
+    return this.#wish ?? this.#readies;
+  }
+
+  /**
+   * True: what couldn't be built, or wasn't heard of, was only a number that was to be made ready. Nothing is wrong with what the user wrote:
+   * the copy is as before, and this one is left alone from now on.
+   */
+  #gaveUp(): bool {
+    const readied = this.#readies;
+    if (readied === null) {
+      return false;
+    }
+    this.#readies = null;
+    this.#never.add(keyOf(readied));
+    this.#quiet();
+    this.#next = this.#held;
+    this.#follow();
+    const { told } = this.#needs;
+    told();
+    const _ = this.#plain(readied.file);
+    return true;
+  }
+
+  /** (Nobody waits for what `velt dev` says of it, if anything: it is what the app has.) */
+  async #plain(file: string): Promise<void> {
+    const [place, text, turn] = [this.#place, this.#copy.get(file), this.#turn];
+    if (place === null || text === undefined) {
+      return;
+    }
+    this.#isBusy = true;
+    const _ = await this.#needs.programs.write(place, [this.#copied(file, text)]);
+    if (turn === this.#turn) {
+      this.#isBusy = false;
+      const _b = this.#bring();
+    }
+  }
+
+  /** The file with those of its numbers that the copy asks for. */
+  #copied(file: string, text: string): Put {
+    const session = this.#session;
+    const own = this.#next.filter((t) => t.file === file);
+    return { file, text, asks: session === null ? [] : own.map((t) => session.asking(t)) };
   }
 
   opened(path: string, document: CodeDocument): void {
@@ -293,7 +404,9 @@ export class Developing implements LiveRun {
     }
     this.#looking = turn;
     try {
-      while (turn === this.#turn && !this.#isBusy && this.#saved.size > 0) {
+      while (
+        turn === this.#turn && !this.#isBusy && (this.#saved.size > 0 || this.#wish !== null)
+      ) {
         await this.#look(place, session, turn);
       }
     } finally {
@@ -313,10 +426,16 @@ export class Developing implements LiveRun {
         files.push({ file, text });
       }
     }
-    if (
-      turn === this.#turn && files.length > 0 && (await this.#isAgreed(place, place.root, turn))
-    ) {
-      await this.#write(place, files, turn);
+    if (turn !== this.#turn) {
+      return;
+    }
+    // (With what was saved nothing else is tried: whether that can be built is to be said of it alone.)
+    const wish = files.length > 0 ? null : await this.#wished(turn);
+    if (turn !== this.#turn) {
+      return;
+    }
+    if ((files.length > 0 || wish !== null) && (await this.#isAgreed(place, place.root, turn))) {
+      await this.#write(place, files, wish, turn);
     }
   }
 
@@ -334,24 +453,72 @@ export class Developing implements LiveRun {
     return !(await this.#needs.programs.shows(built, text));
   }
 
+  /** The number that is to be made ready now; null: none, or it can't be. */
+  async #wished(turn: i64): Promise<Touched | null> {
+    const wish = this.#wish;
+    const text = wish === null || this.#isWrong ? undefined : this.#copy.get(wish.file);
+    const can = text === undefined ? "" : await this.#needs.programs.holdable(text);
+    if (turn !== this.#turn || wish === null) {
+      return null;
+    }
+    // (A newer one took its place meanwhile: that is looked at next.)
+    if (this.#wish === null || keyOf(this.#wish) !== keyOf(wish)) {
+      return null;
+    }
+    this.#wish = null;
+    if (can.split(" ").includes(wish.name)) {
+      return wish;
+    }
+    this.#follow();
+    const { told } = this.#needs;
+    told();
+    return null;
+  }
+
+  /** Whether the app would show something else if its code asked for this one no more. */
+  #isOther(touched: Touched): bool {
+    const now = this.#session?.handOf(touched) ?? null;
+    return now !== null && now !== numberIn(this.#copy.get(touched.file) ?? "", touched.name);
+  }
+
   /** All in one go: `velt dev` looks for more only shortly before it begins. */
-  async #write(place: Place, files: readonly Copied[], turn: i64): Promise<void> {
+  async #write(
+    place: Place,
+    files: readonly Copied[],
+    wish: Touched | null,
+    turn: i64,
+  ): Promise<void> {
     // (Before it is written: what comes of it may be heard before the end of the writing is.)
+    const texts = new Map<string, string>();
     for (const { file, text } of files) {
       this.#copy.set(file, text);
+      texts.set(file, text);
     }
-    this.#session?.coming(files);
-    this.#set("bringing");
+    const was = this.#next;
+    this.#next = [...was.filter((t) => this.#isOther(t)), ...(wish === null ? [] : [wish])];
+    for (const { file } of [...was, ...this.#next]) {
+      texts.set(file, this.#copy.get(file) ?? "");
+    }
+    this.#follow();
+    if (files.length > 0) {
+      this.#session?.coming(files);
+      this.#set("bringing");
+    } else {
+      // (That a number is made ready is no news of the app.)
+      this.#readies = wish;
+    }
     this.#busy();
-    const wrong = await this.#needs.programs.write(place, files);
-    if (turn === this.#turn && wrong !== "") {
-      for (const { file } of files) {
-        this.#copy.delete(file);
-      }
-      this.#session?.stayed(files);
-      this.#quiet();
-      this.#isWrong = true;
-      this.#set("failed", wrong);
+    const all = [...texts].map(([file, text]): Put => this.#copied(file, text));
+    const wrong = await this.#needs.programs.write(place, all);
+    if (turn !== this.#turn || wrong === "" || this.#gaveUp()) {
+      return;
     }
+    for (const { file } of files) {
+      this.#copy.delete(file);
+    }
+    this.#session?.stayed(files);
+    this.#quiet();
+    this.#isWrong = true;
+    this.#set("failed", wrong);
   }
 }

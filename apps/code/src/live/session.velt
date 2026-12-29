@@ -3,6 +3,8 @@
 import { EditorEnd } from "velvet-tune/live/editor-end";
 import { Over } from "velvet-tune/live/differences";
 import { First } from "velvet-tune/live/given-once";
+import { Hand } from "velvet-tune/live/messages";
+import { Asking, numberIn } from "velvet-tune/live/touched";
 import { CodeDocument } from "velvet-code";
 import { FirstIn, onceThere, Steps } from "./compared";
 import { Copied } from "./copied";
@@ -12,6 +14,7 @@ import { InTurn } from "./in-turn";
 import { MadeWith } from "./made-with";
 import { fileOf, moduleOf, Place } from "./place";
 import { Job } from "./programs";
+import { keyOf, Touched } from "./run";
 
 /** So long (ms) a text rests before it is read again. */
 const REST: i64 = 300;
@@ -80,6 +83,8 @@ export class Session {
    * its values in its first picture.
    */
   readonly #coming: Map<string, Layer> = new Map<string, Layer>();
+  /** Ends the hearing of each that is open. */
+  readonly #stops: Map<string, () => void> = new Map<string, () => void>();
   /** The documents that are open, by the files' names. */
   readonly #open: Map<string, CodeDocument> = new Map<string, CodeDocument>();
   /** The files as they were when the app was started: its objects may be as old. */
@@ -91,6 +96,10 @@ export class Session {
   readonly #looks: InTurn;
   /** Counts the apps that were started. */
   #starts: i64 = 0;
+  /** The numbers that are held, what the app was told of each, and by which number its code asks for it, by `keyOf`. */
+  #held: readonly Touched[] = [];
+  #hands: Map<string, Hand> = new Map<string, Hand>();
+  readonly #nths: Map<string, i64> = new Map<string, i64>();
   /** When its program is over. */
   ended: Promise<void> = Promise.resolve();
   #end: EditorEnd | null = null;
@@ -198,6 +207,7 @@ export class Session {
     }
     this.#end = end;
     this.#say();
+    this.hold(this.#held);
     const job = starts(end.port, end.secret);
     this.#job = job;
     return await job.done;
@@ -226,8 +236,12 @@ export class Session {
       return;
     }
     this.#isOver = true;
+    this.#held = [];
     for (const layer of [...this.#now.values(), ...this.#coming.values()]) {
       layer.close(false);
+    }
+    for (const file of [...this.#open.keys()]) {
+      this.#unheard(file);
     }
     this.#open.clear();
     this.#end?.end();
@@ -241,6 +255,7 @@ export class Session {
       return;
     }
     this.#open.set(file, document);
+    this.#stops.set(file, document.onChange((_) => this.#changed(file)));
     if (layer !== undefined) {
       this.#follow(file, layer, document);
       if (this.#isThere) {
@@ -251,6 +266,52 @@ export class Session {
     if (next !== undefined) {
       this.#follow(file, next, document);
     }
+  }
+
+  /** The app is told what these are, now and at each change, whether its code asks for them yet or not; and of no others. */
+  hold(all: readonly Touched[]): void {
+    const now = new Map<string, Hand>();
+    for (const t of all) {
+      const key = keyOf(t);
+      const had = this.#hands.get(key);
+      const value = this.handOf(t) ?? had?.value;
+      if (value !== undefined) {
+        now.set(key, { nth: this.#nthOf(key), value });
+      }
+    }
+    this.#held = all;
+    this.#hands = now;
+    this.#end?.hold([...now.values()]);
+  }
+
+  /** What code asks for `touched` by, as long as this app runs. */
+  asking(touched: Touched): Asking {
+    return { name: touched.name, nth: this.#nthOf(keyOf(touched)) };
+  }
+
+  #nthOf(key: string): i64 {
+    const nth = this.#nths.get(key) ?? (this.#nths.size as i64);
+    this.#nths.set(key, nth);
+    return nth;
+  }
+
+  /** (At once: each move of a drag is one.) */
+  #changed(file: string): void {
+    if (this.#held.some((t) => t.file === file)) {
+      this.hold(this.#held);
+    }
+  }
+
+  #unheard(file: string): void {
+    const stop = this.#stops.get(file);
+    stop?.();
+    const _ = this.#stops.delete(file);
+  }
+
+  /** What it is in the editor; null: its file isn't open, or it is half written. */
+  handOf({ file, name }: Touched): f64 | null {
+    const document = this.#open.get(file);
+    return document === undefined ? null : numberIn(document.text, name);
   }
 
   /** The app is going to be built from these, if they can be built. */
@@ -376,6 +437,11 @@ export class Session {
     const file = fileOf(this.place, path);
     if (!this.#open.delete(file)) {
       return;
+    }
+    this.#unheard(file);
+    if (!isSaved) {
+      // (Its code asks for them still, and gets what the file has.)
+      this.hold(this.#held.filter((t) => t.file !== file));
     }
     this.#now.get(file)?.close(isSaved);
     this.#coming.get(file)?.close(isSaved);

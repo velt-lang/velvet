@@ -16,6 +16,9 @@ told() {
 told "the app's end of live editing is imported by" 'live/app-end["'\'']' -- 'apps/*.velt' 'packages/*.velt' \
   ':!apps/tune/*' ':!packages/tune/src/*' ':!packages/tune/bench/*' ':!packages/tune/tests/*'
 told "and in its own package by" '/app-end["'\'']' -- 'packages/tune/src/*.velt'
+# What a number that somebody holds is asked for by comes into the copy of an app that is live, and into no app's own files.
+told "a number that the editor holds is asked for by" 'live/hand["'\'']' -- 'apps/*.velt' 'packages/*.velt' \
+  ':!packages/tune/src/live/*' ':!packages/tune/tests/*'
 [ $# != 0 ] || exit $bad
 
 mark="this editor didn't start the app"
