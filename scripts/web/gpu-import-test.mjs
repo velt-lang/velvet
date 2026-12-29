@@ -5,22 +5,29 @@ import { join } from "node:path";
 const root = process.argv[2] ?? process.cwd();
 const header = readFileSync(join(root, "packages/gpu/native/gpu.h"), "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-const web = readFileSync(join(root, "packages/gpu/src/native_web.velt"), "utf8");
+// The file that gpu imports in a browser, and the parts that it hands on: what it doesn't name counts as missing.
+const folder = join(root, "packages/gpu/src");
+const whole = readFileSync(join(folder, "native_web.velt"), "utf8");
+const parts = [...whole.matchAll(/^export .* from "(\.\/web\/[a-z]+)";$/gm)].map((match) => match[1]);
+const web = [whole, ...parts.map((part) => readFileSync(join(folder, `${part}.velt`), "utf8"))].join("\n");
 const c = new Map(functions(header, /\b(vgpu_[A-Za-z0-9_]+)\s*\(([\s\S]*?)\)\s*;/g).map(({ name, args }) => [name, args]));
 const browser = functions(web, /export\s+unsafe\s+function\s+(vgpu_[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)?)\s*\(([\s\S]*?)\)\s*[:{]/g);
 const leftOut = new Map([
   ["vgpu_pipeline_new", "browser uses the supported asynchronous job path"],
   ["vgpu_test_remove", "native-only device removal test hook"],
+  ["vgpu_test_no_adapter", "browser-only adapter failure test hook"],
+  ["vgpu_test_held", "browser-only memory accounting test hook"],
+  ["vgpu_test_surface", "browser-only canvas test hook"],
 ]);
 const errors = [];
 if (c.size < 80) errors.push(`gpu.h: only found ${c.size} functions`);
 for (const [name, args] of c) {
   if (leftOut.has(name)) continue;
   const found = browser.filter((entry) => entry.name === name || entry.name.startsWith(`${name}$`));
-  if (found.length === 0) errors.push(`${name}: missing from native_web.velt`);
+  if (found.length === 0) errors.push(`${name}: missing from native_web.velt and its parts`);
   else if (!found.some((entry) => entry.args === args)) errors.push(`${name}: expected ${args} arguments, got ${found.map((entry) => entry.args).join(", ")}`);
 }
-for (const entry of browser) if (!c.has(entry.name) && !c.has(entry.name.replace(/\$[^$]+$/, ""))) {
+for (const entry of browser) if (!leftOut.has(entry.name) && !c.has(entry.name) && !c.has(entry.name.replace(/\$[^$]+$/, ""))) {
   errors.push(`${entry.name}: not declared by gpu.h`);
 }
 const host = [...web.matchAll(/declare\s+host\("velvet:gpu"\)\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)/g)]
