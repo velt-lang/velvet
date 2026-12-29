@@ -1,0 +1,142 @@
+// workbench: `whereIs`, whether a path that an opened folder's own files name lies in that folder. It is judged by its text, one part after the
+// other, and each link's target before it is followed: of what lies outside nothing is touched, as only to look at a path may reach far.
+
+import { lstatSync, readlinkSync } from "velt/fs";
+
+/** `path`: how it is written with its links followed, as far as that is known without touching what lies outside. */
+export type Where = { readonly is: "inside" | "outside" | "gone"; readonly path: string };
+
+/** What the link at a path says; "": it is none; null: nothing is there. */
+export type LinkAt = (path: string) => string | null;
+
+type Kind = "root" | "drive" | "server";
+/** A whole path. `parts`: without "." and what is empty; the first `fixed` of them no ".." takes away. */
+type Way = { readonly kind: Kind; readonly fixed: i64; readonly parts: readonly string[] };
+
+/** A ring of links leads nowhere. */
+const MOST_LINKS = 40;
+/** What Windows takes for a device in any folder. */
+const DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)\s*(\..*)?$/i;
+/** How a link of Windows writes a whole path: it may do without its own name for the drive. */
+const LONG = /^\\(\\|\?)\?\\/;
+
+export function linkOnDisk(path: string): string | null {
+  try {
+    return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : "";
+  } catch (_) {
+    return null;
+  }
+}
+
+function partsOf(path: string, isPosix: bool): string[] {
+  const all = (isPosix ? path : path.replaceAll("\\", "/")).split("/");
+  return all.filter((p) => p !== "" && p !== ".");
+}
+
+/** Null: it isn't whole, or is that of a device ("\\.\pipe\a"). */
+function wayOf(path: string): Way | null {
+  if (/^[\\/]{2}/.test(path)) {
+    const parts = partsOf(path, false);
+    const isServer = parts.length > 1 && !/^[\\/]{2}\./.test(path);
+    return isServer ? { kind: "server", fixed: 2, parts } : null;
+  }
+  if (/^[a-z]:[\\/]/i.test(path)) {
+    return { kind: "drive", fixed: 1, parts: partsOf(path, false) };
+  }
+  return path.startsWith("/") ? { kind: "root", fixed: 0, parts: partsOf(path, true) } : null;
+}
+
+function textOf(kind: Kind, parts: readonly string[]): string {
+  switch (kind) {
+    case "root":
+      return `/${parts.join("/")}`;
+    case "drive":
+      return parts.length === 1 ? `${parts[0]}\\` : parts.join("\\");
+    default:
+      return `\\\\${parts.join("\\")}`;
+  }
+}
+
+/** On Windows some names mean something else than a file that is called so. */
+function isPlain(part: string): bool {
+  return !part.includes(":") && !/^[. ]+$/.test(part) && !DEVICE.test(part);
+}
+
+/** As far as both go they are the same. (Windows makes no difference between "A" and "a".) */
+function isOnTheWay(kind: Kind, a: readonly string[], b: readonly string[]): bool {
+  const same = (x: string, y: string): bool =>
+    kind === "root" ? x === y : x.toLowerCase() === y.toLowerCase();
+  return a.every((p, i) => i >= b.length || same(p, b[i]));
+}
+
+/** A link's target. Null: it is of a kind that isn't followed. `isWhole`: it begins at the top. */
+function targetOf(written: string, kind: Kind): { isWhole: bool; parts: string[] } | null {
+  if (kind === "root") {
+    return { isWhole: written.startsWith("/"), parts: partsOf(written, true) };
+  }
+  const isLong = LONG.test(written);
+  const said = isLong ? written.slice(4).replace(/^UNC\\/i, "\\\\") : written;
+  const way = wayOf(said);
+  if (way !== null) {
+    return way.kind === kind ? { isWhole: true, parts: [...way.parts] } : null;
+  }
+  // ("\a" and "C:a" mean the drive, or the folder, of just then.)
+  return isLong || /^([\\/]|[a-z]:)/i.test(said)
+    ? null
+    : { isWhole: false, parts: partsOf(said, false) };
+}
+
+/** `path`: a whole one. `root`: the opened folder, as it really is. */
+export function whereIs(path: string, root: string, linkAt: LinkAt = linkOnDisk): Where {
+  const [top, asked] = [wayOf(root), wayOf(path)];
+  if (top === null || asked === null || top.kind !== asked.kind) {
+    return { is: "outside", path };
+  }
+  const { fixed, kind } = top;
+  const own = top.parts;
+  let at = asked.parts.slice(0, fixed);
+  // (Backwards: the next one is the last.)
+  const next = asked.parts.slice(fixed).toReversed();
+  const outside = (): Where => {
+    return { is: "outside", path: textOf(kind, [...at, ...next.toReversed()]) };
+  };
+  if (!isOnTheWay(kind, at, own)) {
+    return outside();
+  }
+  let links: i64 = 0;
+  for (let part = next.pop(); part !== undefined; part = next.pop()) {
+    if (part === "..") {
+      at = at.length > fixed ? at.slice(0, -1) : at;
+      continue;
+    }
+    at = [...at, part];
+    if (!isOnTheWay(kind, at, own) || (kind !== "root" && !isPlain(part))) {
+      return outside();
+    }
+    if (at.length <= own.length) {
+      // (The opened folder's own way has no links.)
+      continue;
+    }
+    const here = textOf(kind, [...own, ...at.slice(own.length)]);
+    const link = linkAt(here);
+    if (link === null || links > MOST_LINKS) {
+      return { is: "gone", path: here };
+    }
+    if (link === "") {
+      continue;
+    }
+    links += 1;
+    const target = targetOf(link, kind);
+    if (target === null) {
+      return { is: "outside", path: link };
+    }
+    at = target.isWhole ? target.parts.slice(0, fixed) : at.slice(0, -1);
+    next.push(...target.parts.slice(target.isWhole ? fixed : 0).toReversed());
+    if (!isOnTheWay(kind, at, own)) {
+      return outside();
+    }
+  }
+  return at.length < own.length
+    ? outside()
+    : { is: "inside", path: textOf(kind, [...own, ...at.slice(own.length)]) };
+}

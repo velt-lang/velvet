@@ -1,6 +1,6 @@
 // workbench: `fileTree`, the plugin with the panel of all files. A folder is read when it is opened.
 
-import { readDirSync, statSync } from "velt/fs";
+import { readDirEntriesSync, realpathSync, statSync } from "velt/fs";
 import { component, effect, signal, untrack } from "velvet";
 import { TableChosen } from "velvet-kit/choosing";
 import { TreeView } from "velvet-kit/tree";
@@ -9,18 +9,36 @@ import { Bench } from "../bench";
 import { nameOf } from "../files";
 import { Plugin } from "../plugin";
 import { filesSign } from "../rail-signs";
+import { whereIs } from "../where";
 import { seen } from "./walk";
 
 /** (A class: a signal looks through objects that are none.) */
 class Node {
   readonly path: string;
   readonly name: string;
-  readonly folder: bool;
+  folder: bool;
+  /** The opened folder, as it really is. */
+  readonly root: string;
+  /** A link that leads out of it: what is there is seen only when somebody opens it. */
+  isAway: bool;
   /** Null: it wasn't read yet. */
   inside: Node[] | null = null;
 
-  constructor(path: string, folder: bool) {
+  constructor(path: string, folder: bool, root: string, isAway: bool = false) {
     [this.path, this.name, this.folder] = [path, nameOf(path), folder];
+    [this.root, this.isAway] = [root, isAway];
+  }
+
+  /** Somebody opens it: now a link is followed wherever it leads, and what lies there has that for its own root. */
+  follow(): void {
+    if (this.isAway) {
+      this.isAway = false;
+      try {
+        this.folder = statSync(this.path).isDirectory();
+      } catch (e) {
+        console.error(`${this.path} can't be read: ${e}`);
+      }
+    }
   }
 
   /** Folders first, each by their names. One that can't be read is empty. */
@@ -30,11 +48,15 @@ class Node {
     }
     const nodes: Node[] = [];
     try {
-      for (const name of readDirSync(this.path)) {
-        if (seen(name)) {
-          const path = `${this.path}/${name}`;
-          nodes.push(new Node(path, statSync(path).isDirectory()));
+      const real = realpathSync(this.path);
+      const root = whereIs(real, this.root).is === "inside" ? this.root : real;
+      for (const e of readDirEntriesSync(this.path)) {
+        if (!seen(e.name)) {
+          continue;
         }
+        const path = `${this.path}/${e.name}`;
+        const isAway = e.isSymbolicLink() && whereIs(`${real}/${e.name}`, root).is === "outside";
+        nodes.push(new Node(path, !isAway && isFolder(path), root, isAway));
       }
     } catch (e) {
       console.error(`${this.path} can't be read: ${e}`);
@@ -45,13 +67,22 @@ class Node {
   }
 }
 
+/** (A link that leads nowhere is none, and the others are shown beside it.) */
+function isFolder(path: string): bool {
+  try {
+    return statSync(path).isDirectory();
+  } catch (_) {
+    return false;
+  }
+}
+
 const NONE: Node[] = [];
 
 function nodesOf(roots: readonly string[]): Node[] {
   const all: Node[] = [];
   for (const root of roots) {
     try {
-      const node = new Node(root, statSync(root).isDirectory());
+      const node = new Node(root, statSync(root).isDirectory(), realpathSync(root));
       node.read();
       all.push(node);
     } catch (e) {
@@ -71,7 +102,7 @@ function each(nodes: readonly Node[], act: (node: Node) => void): void {
 
 /** The files among them. */
 function filesOf(nodes: readonly Node[]): string[] {
-  return nodes.filter((n) => !n.folder).map((n) => n.path);
+  return nodes.filter((n) => !n.folder && !n.isAway).map((n) => n.path);
 }
 
 const FileTree = component<{ bench: Bench }>(({ props }) => {
@@ -132,6 +163,7 @@ const FileTree = component<{ bench: Bench }>(({ props }) => {
           });
         }}
         onItemPress={(n) => {
+          n.follow();
           if (!n.folder) {
             const _ = bench.open(n.path);
             return;

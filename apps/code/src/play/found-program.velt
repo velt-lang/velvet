@@ -2,7 +2,9 @@
 // what runs is what the question showed: a system has rules of its own, and Windows begins with the folder where it is started.
 
 import { join } from "velt/path";
+import { whereIs } from "velvet-workbench";
 import { below, isFile, isWhole, isWithin, really } from "../servers/paths";
+import { isFileIn } from "../servers/within";
 
 export type FoundProgram = {
   /** Its whole path, by which it is started; "": there is none, `wrong` says why. */
@@ -13,6 +15,8 @@ export type FoundProgram = {
   readonly isInside: bool;
   /** It was in none of the user's own folders, but in one of those that are looked in besides. */
   readonly isAdded: bool;
+  /** It lies outside of the opened folder, whose files name it, and nobody has looked at it yet: that waits for the yes. */
+  readonly isUnseen: bool;
   readonly wrong: string;
 };
 
@@ -25,6 +29,10 @@ export type Looks = {
   readonly places: readonly string[];
   /** Those after them. */
   readonly added: readonly string[];
+  /** Of `places`, those that are the user's own: what a folder's file adds isn't looked into unless it lies in the opened folder. */
+  readonly known: readonly string[];
+  /** The user has said yes: a program outside is looked at too. */
+  readonly isTrusted: bool;
   /** `PATHEXT`, on Windows; "" elsewhere. */
   readonly endings: string;
 };
@@ -44,32 +52,70 @@ export function needsShell(path: string): bool {
 }
 
 function none(wrong: string): FoundProgram {
-  return { program: "", real: "", isInside: false, isAdded: false, wrong };
+  return { program: "", real: "", isInside: false, isAdded: false, isUnseen: false, wrong };
 }
 
-export function findProgram(
-  program: string,
-  { added, endings, folder, places, root }: Looks,
-): FoundProgram {
-  const isPath = program.includes("/") || program.includes("\\");
-  const names = namesOf(program, endings);
-  const lookIn = (all: readonly string[]): string =>
-    all.filter(isWhole).flatMap((p) => names.map((n) => join(p, n))).find(isFile) ?? "";
-  const own = isPath ? "" : lookIn(places);
-  const found =
-    isPath ? isWhole(program) ? program : below(folder, program) : own !== "" ? own : lookIn(added);
-  if (found === "" || !isFile(found)) {
-    return none(isPath ? `${program} isn't there` : `${program} is in no folder of PATH`);
+/** One of these names in `place`; "": none. The user's own folder is looked into as it is, but for what lies in the opened one. */
+function lookIn(place: string, names: readonly string[], isKnown: bool, root: string): string {
+  const at = isKnown ? really(place) : place;
+  if (at === "") {
+    return "";
   }
+  return names
+    .map((n) => join(place, n))
+    .find(
+      (p, i) => isKnown && !isWithin(at, root) ? isFile(p) : isFileIn(join(at, names[i]), root),
+    ) ??
+    "";
+}
+
+/** One that is named by its path. Outside of the opened folder it is only what was written, until the yes. */
+function byPath(program: string, looks: Looks): FoundProgram {
+  const { endings, folder, isTrusted, root } = looks;
+  const found = isWhole(program) ? program : below(folder, program);
+  const { is, path } = whereIs(found, root);
+  if (is === "outside" && !isTrusted) {
+    return endings !== "" && (needsShell(found) || needsShell(path))
+      ? forShell(found)
+      : { program: found, real: path, isInside: false, isAdded: false, isUnseen: true, wrong: "" };
+  }
+  return is === "gone" || !isFile(found)
+    ? none(`${program} isn't there`)
+    : seenAt(found, looks, false);
+}
+
+function forShell(found: string): FoundProgram {
+  return none(`${found} runs only through a shell, which can't be done from here yet`);
+}
+
+/** One that may be looked at. */
+function seenAt(found: string, { endings, root }: Looks, isAdded: bool): FoundProgram {
   const real = really(found);
-  if (endings !== "" && (needsShell(found) || needsShell(real))) {
-    return none(`${found} runs only through a shell, which can't be done from here yet`);
+  return endings !== "" && (needsShell(found) || needsShell(real))
+    ? forShell(found)
+    : { program: found, real, isInside: isWithin(real, root), isAdded, isUnseen: false, wrong: "" };
+}
+
+export function findProgram(program: string, looks: Looks): FoundProgram {
+  if (program.includes("/") || program.includes("\\")) {
+    return byPath(program, looks);
   }
-  return {
-    program: found,
-    real,
-    isInside: isWithin(real, root),
-    isAdded: own === "" && !isPath,
-    wrong: "",
-  };
+  const { added, endings, known, places, root } = looks;
+  const names = namesOf(program, endings);
+  for (const place of places.filter(isWhole)) {
+    const isKnown = known.includes(place);
+    if (!isKnown && whereIs(place, root).is === "outside") {
+      return none(
+        `${program} would be looked for in ${place}, outside of the opened folder: its whole path has to be named`,
+      );
+    }
+    const found = lookIn(place, names, isKnown, root);
+    if (found !== "") {
+      return seenAt(found, looks, false);
+    }
+  }
+  const found = added.map((p) => lookIn(p, names, true, root)).find((p) => p !== "");
+  return found === undefined
+    ? none(`${program} is in no folder of PATH`)
+    : seenAt(found, looks, true);
 }
