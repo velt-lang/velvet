@@ -131,7 +131,6 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       thing.staging?.destroy();
       thing.lost = true;
       thing.kind = undefined;
-      thing.bytes = 0;
     }
     held.buffers = 0;
     held.textures = 0;
