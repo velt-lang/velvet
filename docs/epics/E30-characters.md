@@ -154,13 +154,61 @@ can still interpolate all the way to zero, also with `animator.every > 1`.
 Test a walk with a wave, an aim with a hit, both orders on a shared joint,
 and a fade shown at several fractions of a step. Count allocations after
 warm-up and compare 200 walkers with the player before this change.
-Only masked tracks are sampled, once per full step.
+For local layers only masked tracks are sampled, once per full step.
 
 Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
 one stride side by side with the aim and then with recoil over the aim.
 
-Next, `space: "model"` could keep an aim level while the hips rock.
-This step supports `space: "local"` only, so the aim follows the hips.
+### Aim through a walk
+
+Use `space: "model"` to hold a keyed turn level as the hips rock. With
+the default `"local"` the aim follows the hips. Positions and sizes stay
+local either way.
+
+```velt
+const hold = animator.add(clipLayer(aiming, { bones: upper, mode: "replace", space: "model" }));
+const gaze = animator.add(new LookAt([neck, head], { front, up: UP, limit: 1.1 }));
+const arm = animator.add(new LookAt([shoulder, elbow], { axis: alongForearm }));
+// Before advance, in each step. Set at to null to let go.
+gaze.at = point;
+arm.at = point;
+```
+
+In model space, sample the clip's turns through its own parents, even
+outside the mask. Fill missing turns from rest. Keep the incoming turns
+before changing any. For addition, apply the change from the first pose
+or rest once to each incoming turn. Work back into local turns through
+the actual parent, from the body outwards. A joint without a key follows
+its parent. Only a layer that asks for this needs the extra tables.
+
+For a point, turn a chain first. One pose works at any distance without
+authoring four directions. `front` is the direction in the model's rest
+pose, `axis` the local direction on the last joint. Give one or the other.
+Either takes the shortest turn unless given `up` in model space. With
+`up: UP` even a head tilted by the clip straightens towards model up.
+Near vertical the correction fades. Directly behind, the first turn
+goes towards up crossed with front. Keep that side until the target is
+clearly across the back. The next chain sees the result of the first.
+
+The line starts at the last joint. Next, allow an offset for an eye or
+tool so that a very close target is hit too. A library of directional
+poses could then supply the rest of the body's movement.
+
+Test a rocking parent, both chain orders, the poles, the seam behind,
+turn speed, letting go and fractions of a four-step window. Count blocks
+while setting the point and drawing between steps. Run the same picture
+tool with `aim` to see model and local turns, then a high target first
+without and then with roll correction.
+
+#### How others do it
+
+[Unity Aim Constraint](https://docs.unity3d.com/6000.0/Documentation/Manual/class-AimConstraint.html)
+uses an up direction to control roll.
+[Animation Rigging Multi-Aim](https://docs.unity3d.com/Packages/com.unity.animation.rigging@1.2/manual/constraints/MultiAimConstraint.html)
+lets the rig choose its local aim axis.
+[Godot LookAtModifier3D](https://docs.godotengine.org/en/stable/classes/class_lookatmodifier3d.html)
+limits turns and interpolates transitions. Here one point in the world
+drives the existing chain, timed and shown by the animator.
 
 ## 4. Moments
 

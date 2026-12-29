@@ -1,0 +1,277 @@
+// Model-space rotations, followed by two chains that can share a parent.
+import { describe, expect, it } from "velt/test";
+import { ONE, Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import {
+  Animator, Between, BoneMask, Clip, clipLayer, LookAt, Model, ModelNode, Moves, Track, World,
+} from "../src/lib";
+
+const X = vec3(1.0, 0.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+const DT = 1.0 / 60.0;
+
+function node(name: string, parent: i64, rotation: Quat = Quat.none): ModelNode {
+  return { name, parent, rotation, position: ZERO, scale: ONE, parts: [], light: null, skin: -1 };
+}
+
+function key(node: i64, from: Quat, to: Quat): Track {
+  const values: f32[] = [];
+  for (const q of [from, to]) {
+    values.push(q.x as f32, q.y as f32, q.z as f32, q.w as f32);
+  }
+  return { node, moves: Moves.Rotation, between: Between.Straight, times: [0.0, 1.0], values };
+}
+
+function distance(a: Quat, b: Quat): f64 {
+  return (a * b.inverse()).turn().length();
+}
+
+class Rig {
+  readonly world: World = new World();
+  readonly model: Model;
+  readonly player: Animator;
+
+  constructor(rest: Quat = Quat.none) {
+    this.model = new Model([
+      node("hips", -1), node("back", 0, rest), node("neck", 1), node("head", 2),
+      node("shoulder", 1), node("elbow", 4),
+    ]);
+    this.player = new Animator(this.world, this.model.addTo(this.world));
+  }
+
+  rotation(n: i64): Quat {
+    return this.world.worldRotation(this.player.instance.objects[n]);
+  }
+
+  sample(n: i64, t: f64): Quat {
+    this.player.show(t);
+    return this.rotation(n);
+  }
+}
+
+describe("turns in model space", () => {
+  it("uses the clip's ancestors and the pose left by the preceding layer", () => {
+    const rest = Quat.fromAxisAngle(X, 0.3);
+    const r = new Rig(rest);
+    const hips = Quat.fromAxisAngle(Z, 0.55);
+    const base = new Clip("rock", [key(0, Quat.none, hips)]);
+    const under = r.player.add(clipLayer(base, { bones: BoneMask.only(r.model, [0]), mode: "replace" }));
+    const heading = Quat.fromAxisAngle(UP, 0.65);
+    const aim = new Clip("hold", [key(3, Quat.none, Quat.none), key(0, heading, heading)]);
+    const bones = BoneMask.only(r.model, [3]);
+    const hold = r.player.add(clipLayer(aim, { bones, mode: "replace", space: "model" }));
+    r.player.advance(0.5);
+    for (const t of [0.0, 0.25, 0.75, 1.0]) {
+      expect(distance(r.sample(3, t), heading * rest)).toBeLessThan(1e-5);
+    }
+    expect(distance(r.rotation(1), hips.slerp(Quat.none, 0.5) * rest)).toBeLessThan(1e-5);
+    expect(r.player.remove(under)).toBe(true);
+    expect(r.player.remove(hold)).toBe(true);
+  });
+
+  it("adds the model delta once even with two keys separated by an unkeyed joint", () => {
+    const base = Quat.fromAxisAngle(X, 0.32);
+    const first = Quat.fromAxisAngle(UP, 0.28);
+    const by = Quat.fromAxisAngle(Z, 0.8);
+    for (const rest of [false, true]) {
+      const r = new Rig();
+      const _ = r.player.play(new Clip("walk", [key(0, base, base)]));
+      const bones = BoneMask.below(r.model, [1]);
+      const hit = new Clip("hit", [key(3, Quat.none, Quat.none), key(1, first, by * first)]);
+      const layer = r.player.add(clipLayer(hit, {
+        bones, space: "model", mode: "add", from: rest ? "rest" : "first",
+      }));
+      layer.playing.weight = 0.5;
+      r.player.update(0.5);
+      const half = Quat.none.slerp(by, 0.5);
+      const expected = base.slerp((rest ? half * first : half) * base, 0.5);
+      expect(distance(r.rotation(1), expected)).toBeLessThan(1e-5);
+      expect(distance(r.rotation(3), expected)).toBeLessThan(1e-5);
+    }
+  });
+
+  it("interpolates the aim at every picture of a four-step window", () => {
+    const r = new Rig();
+    r.player.every = 4;
+    const turn = Quat.fromAxisAngle(UP, 0.8);
+    const clip = new Clip("sweep", [key(3, Quat.none, turn)]);
+    const bones = BoneMask.only(r.model, [3]);
+    const layer = r.player.add(clipLayer(clip, { bones, space: "model", mode: "replace" }));
+    const gaze = r.player.add(new LookAt([5], { up: UP, ease: 0.0, speed: 0.5 }));
+    gaze.at = X;
+    for (let i = 0; i < 8; i++) {
+      r.player.advance(0.0625);
+      const half = r.sample(3, 0.5);
+      const elapsed = (i + 0.5) * 0.0625;
+      expect(Math.abs(half.turn().y - 0.8 * elapsed)).toBeLessThan(0.001);
+      expect(Math.abs(r.rotation(5).turn().y - 0.5 * elapsed)).toBeLessThan(1e-5);
+      const _ = r.sample(3, 1.0);
+      expect(distance(half, r.sample(3, 0.5))).toBeLessThan(1e-8);
+    }
+    expect(layer.playing.time).toBe(0.5);
+  });
+});
+
+describe("a chain aimed at a point", () => {
+  it("aims a hanging arm by its local axis without inventing a roll", () => {
+    const r = new Rig();
+    const swing = Quat.fromAxisAngle(Z, 0.21);
+    const _ = r.player.play(new Clip("swing", [key(4, swing.inverse(), swing)]));
+    const arm = r.player.add(new LookAt([5], { axis: -UP, speed: 4.0, ease: 0.0, limit: 1.57 }));
+    arm.at = vec3(0.35, -0.5, 1.0);
+    let before = Quat.none;
+    for (let i = 0; i < 59; i++) {
+      r.player.update(DT);
+      const shoulder = r.rotation(4);
+      const aim = Quat.between(shoulder.rotate(-UP), vec3(0.35, -0.5, 1.0));
+      const q = r.rotation(5) * shoulder.inverse();
+      expect(distance(before, q)).toBeLessThan(4.0 * DT + 1e-5);
+      if (i > 20) {
+        expect(distance(aim, q)).toBeLessThan(1e-5);
+      }
+      before = q;
+    }
+    expect(() => new LookAt([5], { axis: X, front: Z })).toThrow("either axis or front");
+    expect(() => new LookAt([5], { axis: ZERO })).toThrow("non-zero axis");
+    expect(() => new LookAt([3], { up: ZERO })).toThrow("non-zero up");
+  });
+
+  it("fades roll as the incoming pose or the target passes through a pole", () => {
+    for (const overhead of [true, false]) {
+      const r = new Rig();
+      const swing = Quat.fromAxisAngle(X, 0.3);
+      const axis = overhead ? Z : -UP;
+      if (!overhead) {
+        const _ = r.player.play(new Clip("swing", [key(4, swing.inverse(), swing)]));
+      }
+      const arm = r.player.add(new LookAt([5], { axis, up: UP, ease: 0.0, speed: 3.0, limit: 1.57 }));
+      let before = Quat.none;
+      for (let i = 0; i < 120; i++) {
+        const side = (i - 60.0) * 0.005;
+        const point = overhead ? vec3(side, 1.0, 0.02) : vec3(0.3, -0.5, 1.0);
+        arm.at = point;
+        r.player.update(1.0 / 120.0);
+        const parent = r.rotation(4);
+        const q = r.rotation(5) * parent.inverse();
+        expect(distance(before, q)).toBeLessThan(0.02501);
+        before = q;
+      }
+      // Settle at the pole itself. Its roll is the one the shortest turn leaves.
+      if (overhead) {
+        arm.at = UP;
+      } else {
+        r.player.playing[0].time = 0.5;
+        r.player.playing[0].speed = 0.0;
+      }
+      r.player.update(1.0);
+      const shortest = Quat.between(axis, overhead ? UP : vec3(0.3, -0.5, 1.0));
+      expect(distance(r.rotation(5), shortest)).toBeLessThan(0.001);
+    }
+  });
+
+  it("takes part of the roll ten degrees from the pole", () => {
+    const r = new Rig();
+    const look = r.player.add(new LookAt([3], { up: UP, ease: 0.0, speed: 6.0, limit: 1.57 }));
+    const direction = vec3(0.12, 0.985, 0.12).normalized();
+    look.at = direction;
+    r.player.update(1.0);
+    const shortest = Quat.between(Z, direction);
+    const actual = r.rotation(3);
+    expect(distance(actual, shortest)).toBeGreaterThan(0.05);
+    expect(Math.abs(actual.rotate(X).y)).toBeGreaterThan(0.015);
+  });
+
+  it("keeps the head upright high to one side, even at the stop", () => {
+    const r = new Rig(Quat.fromAxisAngle(Z, 0.17));
+    const look = r.player.add(new LookAt([2, 3], { up: UP, ease: 0.0, speed: 10.0, limit: 1.55 }));
+    const where = vec3(0.8, 0.9, 1.0).normalized();
+    look.at = where;
+    r.player.update(1.0);
+    expect(r.rotation(3).rotate(Z).distanceTo(where)).toBeLessThan(1e-5);
+    expect(Math.abs(r.rotation(3).rotate(X).y)).toBeLessThan(1e-5);
+    look.limit = 0.47;
+    r.player.update(1.0);
+    expect(Math.abs(r.rotation(3).rotate(X).y)).toBeLessThan(1e-5);
+    expect(Math.abs(look.angle - 0.47)).toBeLessThan(0.001);
+  });
+
+  it("keeps a side across the seam until the point is clearly past it", () => {
+    const r = new Rig();
+    const look = r.player.add(new LookAt([3], { up: UP, speed: 2.0, ease: 0.0, limit: 0.8 }));
+    look.at = -Z;
+    r.player.update(1.0);
+    expect(r.rotation(3).turn().y).toBeGreaterThan(0.79);
+    for (const side of [1.0, -1.0]) {
+      look.at = vec3(side * 0.4, 0.0, -1.0);
+      r.player.update(1.0);
+      for (let i = 0; i < 40; i++) {
+        look.at = vec3(Math.sin(i) * 0.08, 0.0, -1.0);
+        r.player.update(DT);
+        expect(r.rotation(3).turn().y * side).toBeGreaterThan(0.79);
+      }
+    }
+  });
+
+  it("bounds the spring when the target jumps across the back every tenth of a second", () => {
+    const r = new Rig();
+    const look = r.player.add(new LookAt([3], { up: UP, speed: 3.0, ease: 0.12, limit: 0.55 }));
+    let last = Quat.none;
+    let peak = 0.0;
+    for (let i: i64 = 0; i < 240; i++) {
+      look.at = vec3(i % 12 < 6 ? 0.45 : -0.45, Math.sin((i as f64) * 0.09), -1.0);
+      r.player.update(DT);
+      const q = r.rotation(3);
+      peak = Math.max(peak, distance(last, q));
+      expect(look.angle).toBeLessThan(0.55001);
+      last = q;
+    }
+    expect(peak).toBeGreaterThan(0.01);
+    expect(peak).toBeLessThan(3.0 * DT + 1e-5);
+    // Even the spring's snap to a very close goal must obey a newly reduced speed.
+    look.at = null;
+    r.player.update(3.0);
+    look.speed = 0.00001;
+    look.at = vec3(0.00005, 0.0, 1.0);
+    r.player.update(DT);
+    expect(look.angle).toBeLessThan(0.000001);
+  });
+
+  it("does not restart the return on repeated nulls", () => {
+    const a = new Rig();
+    const b = new Rig();
+    const x = a.player.add(new LookAt([3], { up: UP }));
+    const y = b.player.add(new LookAt([3], { up: UP }));
+    x.at = X;
+    y.at = X;
+    a.player.update(1.0);
+    b.player.update(1.0);
+    x.at = null;
+    for (let i = 0; i < 120; i++) {
+      y.at = null;
+      a.player.update(DT);
+      b.player.update(DT);
+      expect(x.angle).toBe(y.angle);
+      if (i === 0) {
+        expect(y.angle).toBeGreaterThan(1.0);
+      }
+    }
+    expect(y.angle).toBe(0.0);
+  });
+
+  it("uses the pose after the previous chain in either order", () => {
+    for (const first of [true, false]) {
+      const r = new Rig();
+      const head = new LookAt([1, 3], { up: UP, speed: 9.0, ease: 0.0 });
+      const arm = new LookAt([1, 4, 5], { axis: Z, speed: 9.0, ease: 0.0 });
+      head.at = vec3(1.0, 0.0, 2.0);
+      arm.at = vec3(-1.0, 0.0, 2.0);
+      const _a = r.player.add(first ? head : arm);
+      const _b = r.player.add(first ? arm : head);
+      r.player.update(1.0);
+      const expected = Math.atan2(1.0, 2.0);
+      const last = first ? r.rotation(5) : r.rotation(3);
+      const early = first ? r.rotation(3) : r.rotation(5);
+      expect(Math.abs(last.turn().y - (first ? -expected : expected))).toBeLessThan(1e-5);
+      expect(Math.abs(early.turn().y)).toBeLessThan(expected - 0.05);
+    }
+  });
+});
