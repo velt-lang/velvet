@@ -1,0 +1,258 @@
+// devtools: `Handles`, arrows, rings and boxes by which a thing in a picture is moved, turned and made larger. They know nothing of what the thing
+// is: whoever has them gives its place, and is given another one while somebody drags.
+
+import { Frame, Quat, Ray, Vec3, vec3 } from "velvet-math";
+import { Aim } from "./aim";
+import { Strokes } from "./strokes";
+
+export type HandleMode = "move" | "turn" | "scale";
+
+/** What of them is held: one of the world's axes, the ground (both ways along it), or all of the thing. */
+export type Handle = "x" | "y" | "z" | "ground" | "all";
+
+export type Stood = { readonly at: Vec3; readonly rotation: Quat; readonly scale: f64 };
+
+export type Steps = {
+  /** Metres that a place goes by, as a grid; 0: any. */
+  readonly grid: f64;
+  /** Radians that a turn goes by. */
+  readonly turn: f64;
+};
+
+const FREE: Steps = { grid: 0.0, turn: 0.0 };
+const AXES: readonly (readonly [Handle, Vec3, i32])[] = [
+  ["x", vec3(1.0, 0.0, 0.0), 0xff4d5e],
+  ["y", vec3(0.0, 1.0, 0.0), 0x6fd14b],
+  ["z", vec3(0.0, 0.0, 1.0), 0x4a8dff],
+];
+const HELD: i32 = 0xffd23f;
+const PALE: i32 = 0xe8edf2;
+
+/** How long an arrow is beside its distance from the eye, so that it is always seen as large. */
+const LONG: f64 = 0.16;
+/** Of that: where the square for the ground begins and ends, how large an arrow's head is, and a box at the end of a line. */
+const [FROM, TO, HEAD, BOX]: f64[] = [0.22, 0.42, 0.14, 0.05];
+/** So many points beside a line one still means it. */
+const BESIDE: f64 = 7.0;
+/** A ring has so many parts, for the hand; it is drawn by `Strokes`. */
+const PARTS: i64 = 40;
+/** No smaller than this, and by no more at once: a thing without a size is lost. */
+const LEAST: f64 = 0.01;
+
+/** Where somebody took hold. */
+type Hold = {
+  readonly handle: Handle;
+  readonly from: Stood;
+  /** What the ray met then: how far along the axis, where on the ground, at which angle, or how far from the middle. */
+  readonly along: f64;
+  readonly at: Vec3;
+};
+
+export class Handles {
+  mode: HandleMode = "move";
+  steps: Steps = FREE;
+  #hold: Hold | null = null;
+
+  /** What is held now; null: nothing. */
+  get held(): Handle | null {
+    return this.#hold?.handle ?? null;
+  }
+
+  /** What is under the pointer; null: nothing of them. `eye`: the camera's place. */
+  over(aim: Aim, thing: Stood, eye: Vec3): Handle | null {
+    const { at } = thing;
+    const long = longFrom(at, eye);
+    let [best, near]: [Handle | null, f64] = [null, BESIDE];
+    const take = (handle: Handle, off: f64): void => {
+      if (off < near) {
+        [best, near] = [handle, off];
+      }
+    };
+    for (const [handle, axis, _] of AXES) {
+      if (this.mode === "turn") {
+        take(handle, offRing(aim, at, axis, long));
+      } else {
+        take(handle, aim.off(at + axis * (long * FROM), at + axis * long));
+      }
+    }
+    if (this.mode === "move") {
+      const [a, b] = [long * FROM, long * TO];
+      const corner = (x: f64, z: f64): Vec3 => at + vec3(x, 0.0, z);
+      take("ground", aim.off(corner(a, b), corner(b, a)));
+      take("ground", aim.off(corner(a, a), corner(b, b)));
+    } else if (this.mode === "scale") {
+      take("all", aim.off(at, at));
+    }
+    return best;
+  }
+
+  /** Takes hold of `handle`, by the ray under the pointer. False: from there it can't be held, as an axis that is seen from its end. */
+  grab(handle: Handle, thing: Stood, ray: Ray): bool {
+    const met = this.#met(handle, thing, ray);
+    if (met == null) {
+      return false;
+    }
+    this.#hold = { handle, from: thing, along: met.along, at: met.at };
+    return true;
+  }
+
+  /** Where the thing is with the pointer there; as it was where nobody can tell, and null when nothing is held. */
+  drag(ray: Ray): Stood | null {
+    const hold = this.#hold;
+    if (hold == null) {
+      return null;
+    }
+    const { from, handle } = hold;
+    const met = this.#met(handle, from, ray);
+    if (met == null) {
+      return from;
+    }
+    const [{ grid, turn }, { at, rotation, scale }] = [this.steps, from];
+    if (this.mode === "move") {
+      const to =
+        handle === "ground"
+          ? from.at + (met.at - hold.at)
+          : from.at + axisOf(handle) * (met.along - hold.along);
+      return { at: onGrid(to, handle, grid), rotation, scale };
+    }
+    if (this.mode === "turn") {
+      const by = stepped(met.along - hold.along, turn);
+      const turned = Quat.fromAxisAngle(axisOf(handle), by) * rotation;
+      return { at, rotation: turned.normalized(), scale };
+    }
+    const times = Math.max(met.along, LEAST) / Math.max(hold.along, LEAST);
+    return { at, rotation, scale: Math.max(scale * times, LEAST) };
+  }
+
+  /** Lets go. Gives where the thing was when it was taken hold of; null: it wasn't. */
+  release(): Stood | null {
+    const from = this.#hold?.from ?? null;
+    this.#hold = null;
+    return from;
+  }
+
+  /** What `ray` says of `handle`, from where the thing was at first. */
+  #met(handle: Handle, { at }: Stood, ray: Ray): { along: f64; at: Vec3 } | null {
+    if (this.mode === "turn") {
+      const axis = axisOf(handle);
+      const on = onPlane(ray, at, axis);
+      if (on == null) {
+        return null;
+      }
+      const f = around(axis);
+      const way = on - at;
+      return { along: Math.atan2(way.dot(f.z), way.dot(f.y)), at: on };
+    }
+    if (this.mode === "scale") {
+      // (By how far from the middle the pointer is, whichever box is held: all sides grow alike. Measured on what faces the eye.)
+      const on = onPlane(ray, at, (at - ray.origin).normalized());
+      return on == null ? null : { along: on.distanceTo(at), at: on };
+    }
+    if (handle === "ground") {
+      const on = onPlane(ray, at, vec3(0.0, 1.0, 0.0));
+      return on == null ? null : { along: 0.0, at: on };
+    }
+    const along = alongLine(ray, at, axisOf(handle));
+    return along == null ? null : { along, at };
+  }
+
+  /** Draws them. `over`: what the pointer is on. */
+  draw(into: Strokes, thing: Stood, eye: Vec3, over: Handle | null): void {
+    const { at } = thing;
+    const long = longFrom(at, eye);
+    const lit = this.held ?? over;
+    into.plain();
+    for (const [handle, axis, own] of AXES) {
+      const color = handle === lit || lit === "all" ? HELD : own;
+      into.width = handle === lit ? 3.5 : 2.5;
+      const f = around(axis);
+      if (this.mode === "turn") {
+        into.arc({ ...f, o: at }, long, 0.0, 2.0 * Math.PI, color);
+        continue;
+      }
+      const end = at + axis * long;
+      into.line(at + axis * (long * FROM), end, color);
+      const size = long * (this.mode === "move" ? HEAD : BOX);
+      for (const side of [f.y, f.z, f.y * -1.0, f.z * -1.0]) {
+        if (this.mode === "move") {
+          into.line(end, end - axis * size + side * (size * 0.4), color);
+        } else {
+          into.line(end + side * size, end - side * size, color);
+        }
+      }
+    }
+    if (this.mode === "move") {
+      const [a, b] = [long * FROM, long * TO];
+      const corner = (x: f64, z: f64): Vec3 => at + vec3(x, 0.0, z);
+      const color = lit === "ground" ? HELD : PALE;
+      into.width = lit === "ground" ? 3.5 : 2.0;
+      into.line(corner(a, a), corner(b, a), color);
+      into.line(corner(b, a), corner(b, b), color);
+      into.line(corner(b, b), corner(a, b), color);
+      into.line(corner(a, b), corner(a, a), color);
+    }
+    into.plain();
+  }
+}
+
+function longFrom(at: Vec3, eye: Vec3): f64 {
+  return Math.max(at.distanceTo(eye), 0.1) * LONG;
+}
+
+function axisOf(handle: Handle): Vec3 {
+  return AXES.find((a) => a[0] === handle)?.[1] ?? vec3(0.0, 1.0, 0.0);
+}
+
+/** A frame whose `x` is that axis: `y` and `z` are the plane that turns around it. */
+function around(axis: Vec3): Frame {
+  // (The next axis, and the one after: so a turn from `y` to `z` is one around `x`, and so on.)
+  const y = vec3(axis.z, axis.x, axis.y);
+  return { o: vec3(0.0, 0.0, 0.0), x: axis, y, z: axis.cross(y) };
+}
+
+function offRing(aim: Aim, at: Vec3, axis: Vec3, radius: f64): f64 {
+  const { y, z } = around(axis);
+  let best = Infinity;
+  let before = at + y * radius;
+  for (let i: i64 = 1; i <= PARTS; i++) {
+    const a = (i as f64) / (PARTS as f64) * 2.0 * Math.PI;
+    const now = at + y * (Math.cos(a) * radius) + z * (Math.sin(a) * radius);
+    best = Math.min(best, aim.off(before, now));
+    before = now;
+  }
+  return best;
+}
+
+/** Where `ray` meets the plane through `at` that is square to `up`; null: it runs along it, or away from it. */
+function onPlane(ray: Ray, at: Vec3, up: Vec3): Vec3 | null {
+  const steep = ray.direction.dot(up);
+  if (Math.abs(steep) < 1.0e-3) {
+    return null;
+  }
+  const far = (at - ray.origin).dot(up) / steep;
+  return far > 0.0 ? ray.at(far) : null;
+}
+
+/** How far along the line through `at` the ray is nearest to it; null: it looks along that line. */
+function alongLine(ray: Ray, at: Vec3, axis: Vec3): f64 | null {
+  const b = ray.direction.dot(axis);
+  const square = 1.0 - b * b;
+  if (square < 1.0e-3) {
+    return null;
+  }
+  const way = ray.origin - at;
+  return (way.dot(axis) - b * way.dot(ray.direction)) / square;
+}
+
+function stepped(x: f64, by: f64): f64 {
+  return by > 0.0 ? Math.round(x / by) * by : x;
+}
+
+/** Only along what was held: a place that wasn't on the grid stays off it where nobody pulls. */
+function onGrid(to: Vec3, handle: Handle, grid: f64): Vec3 {
+  return vec3(
+    handle === "x" || handle === "ground" ? stepped(to.x, grid) : to.x,
+    handle === "y" ? stepped(to.y, grid) : to.y,
+    handle === "z" || handle === "ground" ? stepped(to.z, grid) : to.z,
+  );
+}
