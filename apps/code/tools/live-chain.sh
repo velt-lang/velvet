@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# scripts/live-chain.sh <folder> [build|dev]: live values for once whole, from the command in the code editor to the end of the app, with the
+# apps/code/tools/live-chain.sh <folder> [build|dev]: live values for once whole, from the command in the code editor to the end of the app, with the
 # compiler that scripts/env.sh names: how long each step takes, and pictures of the editor and the app into that folder. No window is
 # opened: both draw on the graphics card alone (apps/code/bench/chain.velt, apps/tune/tools/off-screen.velt). It is no test, and nothing runs it
 # by itself: it builds the gallery twice, or with "dev" lets `velt dev` bring in what is saved, and breaks the editor at its end: nothing
 # that it started may be left then. All of it happens in a copy of what is committed, which is gone at the end.
 set -euo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd -P)
-cd "$(dirname "$0")/.."; source scripts/env.sh; root=$VELVET_ROOT
+cd "$(dirname "$0")/../../.."; source scripts/env.sh; root=$VELVET_ROOT
 tmp=${TMPDIR:-/tmp}; copy=$(cd "$(mktemp -d "${tmp%/}/live-chain.XXXXXX")" && pwd -P); trap 'rm -rf "$copy"' EXIT
 # (Git Bash: its programs take C:/…, and others nothing else.)
 if command -v cygpath > /dev/null; then copy=$(cygpath -m "$copy"); out=$(cygpath -m "$out"); fi
