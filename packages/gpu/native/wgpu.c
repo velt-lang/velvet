@@ -279,26 +279,20 @@ int32_t vgpu_open_none(void) {
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
 int32_t vgpu_open(const char *library) {
   if (device) return 0;
-  void *lib = vgpu_os_open(library);
-  if (!lib) {
+  void *lib = library[0] ? vgpu_os_open(library) : NULL;
+  if (library[0] && !lib) {
     fail_text("cannot load wgpu-native", vgpu_os_why());
     return 1;
   }
-#define LOAD(name)                                                     \
-  if (!(w.name = (WGPUProc##name)vgpu_os_find(lib, "wgpu" #name))) { \
-    fail_text("wgpu-native has no function", "wgpu" #name);            \
-    return 1;                                                          \
+#define LOAD(name)                                                                                      \
+  *(void **)&w.name = lib ? vgpu_os_find(lib, "wgpu" #name) : (void *)wgpu##name;                       \
+  if (!w.name) {                                                                                        \
+    fail_text("wgpu-native has no function", "wgpu" #name);                                             \
+    return 1;                                                                                           \
   }
   FUNCTIONS(LOAD)
+  LOAD(DevicePoll) LOAD(DeviceGetNativeMetalDevice) LOAD(QueueGetTimestampPeriod)
 #undef LOAD
-  // wgpu.h's own have no type for a pointer to them.
-  *(void **)&w.DevicePoll = vgpu_os_find(lib, "wgpuDevicePoll");
-  *(void **)&w.DeviceGetNativeMetalDevice = vgpu_os_find(lib, "wgpuDeviceGetNativeMetalDevice");
-  *(void **)&w.QueueGetTimestampPeriod = vgpu_os_find(lib, "wgpuQueueGetTimestampPeriod");
-  if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice || !w.QueueGetTimestampPeriod) {
-    fail_text("wgpu-native has no function", "wgpuDevicePoll, …GetNativeMetalDevice or …GetTimestampPeriod");
-    return 1;
-  }
   return start();
 }
 const char *vgpu_error(void) { return error; }
