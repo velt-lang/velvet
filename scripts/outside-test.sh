@@ -51,7 +51,8 @@ async function main() {
   for (let x: i64 = 48; x < 200; x++) {
     dark += at(x, 64) === at(4, 4) ? 0 : 1;
   }
-  if (button < 40 || dark < 10 || at(4, 4) !== "255,255,255") {
+  // (Without the text the button would stand there, and be counted as it.)
+  if (button < 40 || dark < 10 || at(560, 64) !== "255,255,255" || at(4, 4) !== "255,255,255") {
     console.error(`it isn't the counter: ${button} lines of the button, ${dark} dots of the text, corner ${at(4, 4)}`);
     process.exit(1);
   }
