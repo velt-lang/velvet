@@ -266,8 +266,7 @@ list by hand.
 With the plugin `levelView` of `packages/level-view` a `.level.json` opens in the code editor with a picture of the level beside its text. Both
 are one document: the picture shows what the text says and has nothing of its own to save or to undo.
 
-**It isn't in the list of `apps/code` yet** (`src/plugins.velt`). Velt refuses closures all over the editor with it, though none of them leaves its
-thread (`docs/velt-gaps.md`). Its tests have it in the frame of the editor, `velvet-workbench`.
+It is in the list of `apps/code` (`src/plugins.velt`). Its own tests have it in the frame of the editor, `velvet-workbench`.
 
 - **Flying:** with the right button down the pointer looks around and W A S D, Q and E fly, with Shift faster. The wheel goes ahead, the
   middle button shoves, F goes to what is chosen. Without the right button W, E, R and G are the handles' and all other letters the app's.
