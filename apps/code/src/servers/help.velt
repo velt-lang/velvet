@@ -3,7 +3,7 @@
 
 import { FileProblem, ReadText } from "velvet-code";
 import { Bench, FileProblems, nameOf, Reading } from "velvet-workbench";
-import { firstOf, isOpenEnded, isSame, localPrint, saysOfLocals } from "../live/locals";
+import { firstOf, isOpenEnded, isSame, printsOf, saysOfLocals } from "../live/locals";
 import { ofServer, pathOf } from "./address";
 import { problemsOf } from "./found";
 import { isWithin, really } from "./paths";
@@ -34,15 +34,6 @@ class Running {
   }
 }
 
-/** What may be known of the local files of `project` without a yes; null: one can't be read, so nobody can say yes to it. */
-function printOf(project: string): string | null {
-  try {
-    return localPrint(project);
-  } catch (_) {
-    return null;
-  }
-}
-
 /** What is asked about a project: these local files too. */
 type Asked = { readonly print: string; readonly says: string };
 
@@ -67,6 +58,8 @@ export class Help {
   /** The projects with a link that leads out, while it is followed on another thread: which turn that is. */
   readonly #follows: Map<string, i64> = new Map<string, i64>();
   #turn: i64 = 0;
+  /** It is looked on another thread. */
+  #isLooking: bool = false;
   /** Why none could be started, by project. */
   readonly #why: Map<string, string> = new Map<string, string>();
 
@@ -98,10 +91,11 @@ export class Help {
     if (project === "" || this.#running.has(project) || this.#follows.has(project)) {
       return;
     }
-    if (!pressed && this.#trust.isLater(project)) {
+    // (While it is asked, `look` sees what becomes another: that isn't read at each letter.)
+    if (!pressed && (this.#trust.isLater(project) || this.#asks.has(project))) {
       return;
     }
-    const print = printOf(project);
+    const [print] = printsOf([project]);
     if (print === null) {
       this.#cannot(project, pressed);
     } else if (isTooWide(project, this.#world.home)) {
@@ -196,25 +190,51 @@ export class Help {
 
   /**
    * Whether the local files are still those that the yes was to, or that are asked about. A server is stopped before anything is asked: they
-   * may lead it to any code.
+   * may lead it to any code. They are read on another thread, by one look at a time.
    */
-  look(): void {
-    for (const { print, project, server } of [...this.#running.values()]) {
-      const now = printOf(project);
-      if (now !== firstOf(print)) {
-        this.#another(project, server, now);
-      } else if (now !== null && isOpenEnded(now)) {
-        const _ = this.#follow(project, print);
+  async look(): Promise<void> {
+    const running = [...this.#running.values()];
+    const asks = [...this.#asks];
+    if (this.#isLooking || running.length + asks.length === 0) {
+      return;
+    }
+    this.#isLooking = true;
+    const { prints } = this.#world;
+    let now: (string | null)[] = [];
+    try {
+      now = await prints([...running.map((r) => r.project), ...asks.map(([p]) => p)]);
+    } finally {
+      this.#isLooking = false;
+    }
+    // (What came to an end meanwhile, or was asked anew, was another than the one that was looked for.)
+    for (const [i, r] of running.entries()) {
+      if (this.#running.get(r.project) === r) {
+        this.#runs(r, now[i]);
       }
     }
-    for (const [project, { print }] of [...this.#asks]) {
-      const now = printOf(project);
-      if (now === null) {
-        const _ = this.#asks.delete(project);
-        this.#cannot(project, true);
-      } else if (now !== print) {
-        this.#ask(project, now);
+    for (const [i, [project, { print }]] of asks.entries()) {
+      if (this.#asks.get(project)?.print === print) {
+        this.#asked(project, print, now[running.length + i]);
       }
+    }
+  }
+
+  /** What is so now of one that runs. */
+  #runs({ print, project, server }: Running, now: string | null): void {
+    if (now !== firstOf(print)) {
+      this.#another(project, server, now);
+    } else if (now !== null && isOpenEnded(now)) {
+      const _ = this.#follow(project, print);
+    }
+  }
+
+  /** What is so now of one that is asked about, to `print`. */
+  #asked(project: string, print: string, now: string | null): void {
+    if (now === null) {
+      const _ = this.#asks.delete(project);
+      this.#cannot(project, true);
+    } else if (now !== print) {
+      this.#ask(project, now);
     }
   }
 
@@ -316,7 +336,9 @@ export class Help {
   answer(path: string, isYes: bool): void {
     const project = this.projectOf(path);
     const read = this.#asks.get(project);
-    this.look();
+    if (read !== undefined) {
+      this.#asked(project, read.print, printsOf([project])[0]);
+    }
     const asked = this.#asks.get(project);
     // (The yes is to what they read. When that is another by now, the question stands there anew.)
     if (asked === undefined || (isYes && asked.print !== read?.print)) {
