@@ -73,6 +73,8 @@ export const Unready = {
 export type RendererOptions = {
   /** Shared choices for this renderer; absent keeps the existing behaviour. */
   graphics?: Graphics;
+  /** Internal mirror renderer: its target already has the mirror's size. */
+  graphicsScale?: bool;
   /** `Format` of what it draws into: `Bgra8` without it. */
   format?: i32;
   /** Smooth edges: 4 samples a pixel; 1 without. */
@@ -138,6 +140,7 @@ export class Renderer {
   chainsMade: i64 = 0;
   #format: i32;
   readonly #graphics: Graphics | null;
+  readonly #graphicsScale: bool;
   #samples: i32;
   #linear: bool;
   #keepDepth: bool;
@@ -171,9 +174,11 @@ export class Renderer {
   #bloomReady: bool = true;
   #occlusionChoice: bool;
   #occlusionReady: bool = true;
+  #graphicsRevision: i64 = -1;
 
   constructor(options: RendererOptions = {}) {
     this.#graphics = options.graphics ?? null;
+    this.#graphicsScale = options.graphicsScale ?? true;
     this.#bloomChoice = this.#graphics?.bloom ?? true;
     this.#occlusionChoice = this.#graphics?.occlusion !== "off";
     this.#linear = options.linear ?? false;
@@ -194,7 +199,7 @@ export class Renderer {
 
   /** The scene's scale is a request; Graphics is the factor the card is given. */
   #pictureScale(): f64 {
-    return this.scale * (this.#graphics?.size ?? 1.0);
+    return this.scale * (this.#graphicsScale ? this.#graphics?.size ?? 1.0 : 1.0);
   }
 
   /** More detail means a smaller permitted error in the scene's fine geometry. */
@@ -227,13 +232,6 @@ export class Renderer {
     }
     return wants && this.#bloomReady;
   }
-  #mirrorSize(): f64 {
-    if (this.#graphics === null || this.#graphics.mirrors === "high") {
-      return 1.0;
-    }
-    return this.#graphics.mirrors === "low" ? 0.5 : 0.0;
-  }
-
   /**
    * With `keepDepth`: how far away all is in the last picture, but for what is seen through; null before one, and
    * after a lost GPU. `Format.Depth32f`, 1 near and 0 far, as `Camera.projection` says (one with a `height` needs a
@@ -247,6 +245,26 @@ export class Renderer {
   /** The sample generation currently used by pictures; it changes only after preparation completes. */
   get samples(): i32 {
     return this.#samples;
+  }
+
+  /** What this renderer is drawing now; a shared Graphics object can have another choice pending. */
+  get given(): {
+    size: f64;
+    smoothing: "off" | "samples";
+    detail: f64;
+    bloom: bool;
+    occlusion: bool;
+    mirrors: "off" | "low" | "high";
+  } {
+    const graphics = this.#graphics;
+    return {
+      size: this.#graphicsScale ? graphics?.size ?? 1.0 : 1.0,
+      smoothing: this.#samples === 1 ? "off" : "samples",
+      detail: graphics?.detail ?? 1.0,
+      bloom: this.#bloomEnabled(),
+      occlusion: this.#occlusionEnabled(),
+      mirrors: graphics?.mirrors ?? "high",
+    };
   }
 
   /**
@@ -264,10 +282,23 @@ export class Renderer {
     }
     openGpu();
     if (!gpuLost()) {
+      this.#followGraphics(world, camera);
       this.#into(world, camera, target, null);
       this.#mirrors?.ended(this.stats.mirrors);
       this.stats.waiting += this.stats.mirrors.waiting;
     }
+  }
+
+  /** Starts preparation beside a picture after a shared choice changes. */
+  #followGraphics(world: World, camera: Camera): void {
+    const graphics = this.#graphics;
+    if (
+      graphics === null || this.#preparing !== null || graphics.revision === this.#graphicsRevision
+    ) {
+      return;
+    }
+    this.#graphicsRevision = graphics.revision;
+    this.prepare(world, camera);
   }
 
   /**
@@ -445,7 +476,7 @@ export class Renderer {
     const work = Promise.all([
       this.#prepareOwn(world, camera ?? null, null, samples, preparation),
       world.drawers.ready(samples),
-      ...shownIn(world, samples).map((s) => this.#prepareWithin(s, samples)),
+      ...shownIn(world, samples).map((s) => this.#prepareWithin(s)),
     ]).then(() => {
       if (
         this.#preparation === preparation && this.#graphics !== null && this.#samples !== samples
@@ -503,7 +534,8 @@ export class Renderer {
       return;
     }
     const old = this.#kit;
-    const kit = new Kit(this.#format, samples, this.#linear);
+    const replacing = old === null || this.#samples !== samples;
+    const kit = replacing ? new Kit(this.#format, samples, this.#linear) : this.#ready();
     await Promise.all([
       ...all.flatMap((k) => [...looks].map((l) => kit.surfaces.of(l, k).prepare(l))),
       ...[...casters].map((l) => kit.casters.of(l, kinds[0]).prepare(l)),
@@ -511,10 +543,10 @@ export class Renderer {
       ...(occlusion ? [kit.occluders.prepare()] : []),
       ...plain.map((l) => kit.plain.prepare(l)),
     ]);
-    if (this.#kit === old && this.#preparation === preparation) {
+    if (replacing && this.#kit === old && this.#preparation === preparation) {
       old?.dispose();
       this.#kit = kit;
-    } else {
+    } else if (replacing) {
       kit.dispose();
     }
   }
@@ -528,7 +560,7 @@ export class Renderer {
     await this.#prepareWithin(shownBy(mirror, world, this.#samples));
   }
 
-  async #prepareWithin(what: Within, samples: i32 = this.#samples): Promise<void> {
+  async #prepareWithin(what: Within): Promise<void> {
     const { world, samples, deep, particles } = what;
     world.update();
     const inner = Renderer.#within(
@@ -565,6 +597,7 @@ export class Renderer {
       fineOnCard: pieces > 0,
       fineMemory: (pieces * PIECE_BYTES) as f64,
       graphics,
+      graphicsScale: false,
     });
     all.push(made);
     return made;
@@ -588,19 +621,27 @@ export class Renderer {
       return have;
     }
     have?.dispose();
-    const [inners, own, unready] = [this.#inner, this.#samples, this.#unready];
-    const pieces = this.#finePieces;
-    const made = new Mirrors(
-      (told, world, camera, into, glass) => {
-        const samples = told ?? own;
-        const inner = Renderer.#within(inners, samples, unready, pieces, this.#graphics);
-        inner.fineError = this.fineError;
-        inner.#into(world, camera, into, glass);
-        const { draws, triangles, shadows, sent, waiting } = inner.stats;
-        return { draws, triangles, shadows, sent, waiting };
-      },
-      () => this.#mirrorSize(),
-    );
+    const [inners, own, unready, pieces, graphics, by] = [
+      this.#inner,
+      this.#samples,
+      this.#unready,
+      this.#finePieces,
+      this.#graphics,
+      this.#told,
+    ];
+    const size = (): f64 =>
+      graphics === null || graphics.mirrors === "high"
+        ? 1.0
+        : graphics.mirrors === "low" ? 0.5 : 0.0;
+    const draw = (told: i32 | null, world: World, camera: Camera, into: Texture, glass: Glass) => {
+      const samples = told ?? own;
+      const inner = Renderer.#within(inners, samples, unready, pieces, graphics);
+      inner.fineError = by.error * (graphics?.detail ?? 1.0);
+      inner.#into(world, camera, into, glass);
+      const { draws, triangles, shadows, sent, waiting } = inner.stats;
+      return { draws, triangles, shadows, sent, waiting };
+    };
+    const made = new Mirrors(draw, size);
     this.#mirrors = made;
     return made;
   }
