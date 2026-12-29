@@ -54,7 +54,7 @@ int main(void) {
   if (!(station.dwFlags & WSF_VISIBLE)) return 77;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   const char *library = getenv("VELVET_WGPU_LIB");
-  if (vgpu_open(library ? library : "")) return printf("%s\n", vgpu_error()), 1;
+  if (vgpu_open(library ? library : "", NULL)) return printf("%s\n", vgpu_error()), 1;
   WNDCLASSW green = {.lpfnWndProc = DefWindowProcW, .lpszClassName = L"green", .hbrBackground = CreateSolidBrush(RGB(0, 255, 0))};
   WNDCLASSW ours = {.lpfnWndProc = DefWindowProcW, .lpszClassName = L"ours"};
   RegisterClassW(&green);

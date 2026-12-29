@@ -333,7 +333,7 @@ int main(int argc, char **argv) {
   b->state = [b->device newRenderPipelineStateWithDescriptor:d error:&e];
   if (!b->state) { NSLog(@"%@", e); return 1; }
   const char *lib_path = getenv("VELVET_WGPU_LIB");
-  if (vgpu_open(lib_path ? lib_path : "")) { printf("%s\n", vgpu_error()); return 1; }
+  if (vgpu_open(lib_path ? lib_path : "", NULL)) { printf("%s\n", vgpu_error()); return 1; }
   b->time = vgpu_buffer_new(16, VGPU_BUFFER_UNIFORM);
   vgpu_shader *s = vgpu_shader_new(wgsl, strlen(wgsl));
   vgpu_pipeline_desc pd = {.color_format = VGPU_FORMAT_BGRA8, .strip = 1, .samples = 1};

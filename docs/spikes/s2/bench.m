@@ -86,7 +86,7 @@ static void row(const char *name, double *v, int n) {
     for (int i = 0; i < 3; i++) buf[i] = [dev newBufferWithLength:quads * sizeof(Quad) options:MTLResourceStorageModeShared];
     flight = dispatch_semaphore_create(latency);
   } else {
-    if (vgpu_open(getenv("VELVET_WGPU_LIB"))) { printf("%s\n", vgpu_error()); exit(1); }
+    if (vgpu_open(getenv("VELVET_WGPU_LIB"), NULL)) { printf("%s\n", vgpu_error()); exit(1); }
     printf("  adapter %s, device open after %.1f ms\n", vgpu_adapter_name(), (CACurrentMediaTime() - t) * 1e3);
     surface = vgpu_surface_new((__bridge void *)layer);
     vgpu_surface_configure(surface, pw, ph, VGPU_FORMAT_BGRA8, 1, latency);

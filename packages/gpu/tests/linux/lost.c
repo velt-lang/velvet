@@ -42,7 +42,7 @@ int main(int count, char **words) {
   int moment = count > 1 ? atoi(words[1]) : NONE, gpu = count > 2 && !strcmp(words[2], "gpu");
   void *window = gpu ? vgpu_test_layer() : &moment;
   if (!window) return printf("no window\n");
-  if (gpu ? vgpu_open(getenv("VELVET_WGPU_LIB")) : vgpu_open_none()) return printf("%s\n", vgpu_error());
+  if (gpu ? vgpu_open(getenv("VELVET_WGPU_LIB"), NULL) : vgpu_open_none()) return printf("%s\n", vgpu_error());
   make = w.InstanceCreateSurface;
   release = w.SurfaceRelease;
   w.InstanceCreateSurface = counted;

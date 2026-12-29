@@ -112,7 +112,7 @@ int main(void) {
   display = x ? X(void *, "XOpenDisplay", (char *)NULL) : NULL;
   if (!display) return printf("no connection to the X server\n");
   root = X(unsigned long, "XDefaultRootWindow", display);
-  if (vgpu_open(getenv("VELVET_WGPU_LIB"))) return printf("%s\n", vgpu_error());
+  if (vgpu_open(getenv("VELVET_WGPU_LIB"), NULL)) return printf("%s\n", vgpu_error());
 
   // One without an alpha says that it can't, where wgpu would end the program, and goes on.
   vgpu_surface *plain = vgpu_surface_new(window_of(24));

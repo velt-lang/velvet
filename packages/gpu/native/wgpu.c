@@ -277,24 +277,30 @@ int32_t vgpu_open_none(void) {
   return start();
 }
 const char *vgpu_calls(void) { return vgpu_none_calls(); }
-int32_t vgpu_open(const char *library) {
+// From a library that was named (VELVET_WGPU_LIB), else from the one that is linked in.
+typedef void *(*finder_fn)(const char *);
+static void *found(void *lib, const void *finder, const char *name) {
+  return lib ? vgpu_os_find(lib, name) : ((finder_fn)finder)(name);
+}
+int32_t vgpu_open(const char *library, const void *finder) {
   if (device) return 0;
-  void *lib = vgpu_os_open(library);
-  if (!lib) {
+  // (C programs of the tests have no crate: they give no finder, and it is looked for beside them.)
+  void *lib = library[0] || !finder ? vgpu_os_open(library) : NULL;
+  if (!lib && (library[0] || !finder)) {
     fail_text("cannot load wgpu-native", vgpu_os_why());
     return 1;
   }
 #define LOAD(name)                                                     \
-  if (!(w.name = (WGPUProc##name)vgpu_os_find(lib, "wgpu" #name))) { \
+  if (!(w.name = (WGPUProc##name)found(lib, finder, "wgpu" #name))) { \
     fail_text("wgpu-native has no function", "wgpu" #name);            \
     return 1;                                                          \
   }
   FUNCTIONS(LOAD)
 #undef LOAD
   // wgpu.h's own have no type for a pointer to them.
-  *(void **)&w.DevicePoll = vgpu_os_find(lib, "wgpuDevicePoll");
-  *(void **)&w.DeviceGetNativeMetalDevice = vgpu_os_find(lib, "wgpuDeviceGetNativeMetalDevice");
-  *(void **)&w.QueueGetTimestampPeriod = vgpu_os_find(lib, "wgpuQueueGetTimestampPeriod");
+  *(void **)&w.DevicePoll = found(lib, finder, "wgpuDevicePoll");
+  *(void **)&w.DeviceGetNativeMetalDevice = found(lib, finder, "wgpuDeviceGetNativeMetalDevice");
+  *(void **)&w.QueueGetTimestampPeriod = found(lib, finder, "wgpuQueueGetTimestampPeriod");
   if (!w.DevicePoll || !w.DeviceGetNativeMetalDevice || !w.QueueGetTimestampPeriod) {
     fail_text("wgpu-native has no function", "wgpuDevicePoll, …GetNativeMetalDevice or …GetTimestampPeriod");
     return 1;
