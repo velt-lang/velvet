@@ -32,6 +32,8 @@ step "Linux code in its place" linux
 step "breaks match the code" scripts/breaks.pl
 step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
+step "packages in their layers" scripts/layers.pl
+step "layers are checked" scripts/layers-test.sh
 step limits scripts/limit-test.sh
 step "what breaks tell" scripts/mutate-test.sh
 step "what doesn't build" scripts/dev-test.sh
