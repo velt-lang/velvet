@@ -1,20 +1,49 @@
 // code-app (tests): another folder in place of the open one: chosen in the system's dialog or typed, in the same window.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "velt/fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
 import { describe, expect, it } from "velt/test";
 import { Chosen, combination, Stage } from "velvet";
+import { Scripted } from "velvet-lsp/testing";
 import { Bench, Plugin } from "velvet-workbench";
 import { letters } from "../src/app";
 import { lastIn } from "../src/last";
+import { localPrintThere } from "../src/live/locals";
 import { Benches } from "../src/opening/benches";
 import { folderTyped } from "../src/opening/open-folder";
 import { Shown } from "../src/opening/shown";
 import { PLAIN } from "../src/plugins";
+import { serversIn } from "../src/servers/plugin";
+import { clickOn } from "./folder";
 
 /** What a plugin was told: "+one" for a bench on the folder "one", "-one" for its end. */
 class Heard {
   told: string = "";
+  /** The folders for which a language server was started. */
+  readonly started: string[] = [];
+  readonly servers: Scripted[] = [];
+}
+
+/** The language servers of a user who said yes to `top`/one, and to nothing else. */
+function serversOf(top: string, heard: Heard): Plugin {
+  const real = realpathSync(top);
+  return serversIn(
+    (_) => ({
+      home: "/nobody",
+      trusted: JSON.stringify({ trusted: [`${real}/one`] }),
+      keeps: (_f, _y, _p) => {},
+      reads: localPrintThere,
+      options: (project) => {
+        heard.started.push(project.slice(real.length + 1));
+        const connect = (): Scripted => {
+          const server = new Scripted("{}");
+          heard.servers.push(server);
+          return server;
+        };
+        return { restarts: 1, restartPause: 1, changeDelay: 1, connect };
+      },
+    }),
+  );
 }
 
 class Desk {
@@ -31,6 +60,8 @@ class Desk {
     for (const folder of ["one", "two"]) {
       mkdirSync(`${top}/${folder}`, { recursive: true });
       writeFileSync(`${top}/${folder}/${folder}.txt`, `in ${folder}\n`);
+      writeFileSync(`${top}/${folder}/package.velt`, "// It\n");
+      writeFileSync(`${top}/${folder}/a.velt`, "export const a = 1;\n");
     }
     const { heard } = this;
     const watches: Plugin = {
@@ -47,7 +78,7 @@ class Desk {
     const benches = new Benches({
       roots: [`${top}/one`],
       own: `${top}/own`,
-      plugins: [...PLAIN, watches],
+      plugins: [...PLAIN, serversOf(top, heard), watches],
     });
     benches.choose = async () => {
       this.asked += 1;
@@ -169,6 +200,56 @@ describe("another folder", () => {
     },
   );
 
+  it("stays when somebody writes while the old one is put away: that would be lost", async () => {
+    const d = new Desk("late");
+    const _ = await d.bench.open(`${d.top}/one/one.txt`);
+    d.frames();
+    const opened = d.benches.open(`${d.top}/two`);
+    d.stage.text("late ");
+    await opened;
+    await d.until(() => d.hears("Save changes to one.txt?"));
+    d.press("escape");
+    expect(d.isIn("one")).toBe(true);
+    expect(d.bench.files.unsaved.length).toBe(1);
+    await d.end();
+  });
+
+  it(
+    "has no program started in it before a yes to it, whatever was said of the last one",
+    async () => {
+      for (const way of ["dialog", "typed"]) {
+        const d = new Desk(`trust-${way}`);
+        const write = async (folder: string): Promise<void> => {
+          const _ = await d.bench.open(`${d.top}/${folder}/a.velt`);
+          d.frames();
+          d.stage.text("x");
+          d.frames();
+        };
+        await write("one");
+        await d.until(() => d.heard.started.join() === "one");
+        if (way === "dialog") {
+          d.chooses("two");
+        } else {
+          d.bench.ask(`folder ${d.top}/two`);
+          await d.until(() => d.hears(`Open ${d.top}/two`));
+          d.press("enter");
+        }
+        await d.until(() => d.hears("Save changes to a.velt?"));
+        d.bench.asked.answer("lose");
+        await d.until(() => d.isIn("two"));
+        expect(d.hears("Do you trust the authors of ")).toBe(false);
+        await write("two");
+        await d.until(() => d.hears("Do you trust the authors of "));
+        expect(d.heard.started).toEqual(["one"]);
+        // (That of the old folder is over.)
+        await d.until(() => d.heard.servers[0].closed);
+        clickOn(d.stage, "button", "Trust This Folder");
+        await d.until(() => d.heard.started.join() === "one,two");
+        await d.end();
+      }
+    },
+  );
+
   it("is asked for by its path where the system has no dialog", async () => {
     const d = new Desk("typed");
     d.answer = { is: "cannot" };
@@ -195,6 +276,7 @@ describe("a folder that is typed", () => {
     expect(folderTyped("~/work", "/home/me")).toBe("/home/me/work");
     expect(folderTyped("~", "/home/me")).toBe("/home/me");
     expect(folderTyped("C:/a/b", "")).toBe("C:\\a\\b");
+    expect(folderTyped("~else/b", "/home/me")).toBe("");
     expect(["", "a/b", "~else/b", "~/b"].map((t) => folderTyped(t, ""))).toEqual(["", "", "", ""]);
   });
 });
