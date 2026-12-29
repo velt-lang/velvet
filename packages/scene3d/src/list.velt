@@ -1,6 +1,6 @@
 // scene3d (internal): `DrawList`, what is seen from somewhere, as few draw calls.
 
-import { f32x4 } from "velt/simd";
+import { f32x4, u32x4 } from "velt/simd";
 import { Frustum, Plane, Vec3 } from "velvet-math";
 import { Look, shaderIn } from "./material";
 import { castsOwn, shaderAt } from "./own";
@@ -12,7 +12,7 @@ import { OBJECT, World } from "./world";
 export const DRAW: i64 = 3;
 
 const BINS: i64 = 32;
-const FEW: i32 = 16;
+const FEW: i64 = 16;
 
 /** What one view of a world draws. Its lists stay, so that filling them again takes no memory. */
 export class DrawList {
@@ -39,7 +39,6 @@ export class DrawList {
   #keys: u32[] = [];
   #clearToo: i32[] = [];
   #keysToo: u32[] = [];
-  #depths: f64[] | null = null;
 
   /**
    * Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. With a `plane` nothing that lies wholly
@@ -48,25 +47,24 @@ export class DrawList {
   fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3, plane: Plane | null = null): void {
     this.#plane = plane;
     this.count = this.#find(world, frustum, world.tables.sphereR(), -Infinity);
-    const solid = this.#solid(world);
+    const solid = this.#solid(world, true);
     this.solid = (this.draws.length as i64) / DRAW;
-    this.#through(world, solid, eye, forward);
     if (this.holes) {
       this.#leaves(world, forward);
     }
+    this.#through(world, solid, eye, forward);
   }
 
-  /** After the blends have finished with found and next. Both parts of a mirror
-   * have ranges of their own. Never rearrange the calls or the shadow lists. */
+  /** Use the blends' scratch space before they need it. Each part of a mirror
+   * has its own range. Never rearrange the calls or the shadow lists. */
   #leaves(world: World, forward: Vec3): void {
     const [draws, look] = [this.draws, world.batches.look];
     const end = this.solid * DRAW;
     for (let i: i64 = 0; i < end; i += DRAW) {
-      const count = draws[i + 2];
-      if (count < FEW || (look[draws[i]] & Look.Holes) === 0) {
-        continue;
+      const count = draws[i + 2] as i64;
+      if (leaves(look[draws[i]], count)) {
+        this.#near(world.tables, forward, draws[i + 1] as i64, count);
       }
-      this.#near(world.tables, forward, draws[i + 1] as i64, count as i64);
     }
   }
 
@@ -75,48 +73,47 @@ export class DrawList {
    * even when a sphere in sight has its centre behind the eye. */
   #near(tables: Tables, ahead: Vec3, first: i64, n: i64): void {
     const [xs, ys, zs] = [tables.sphereX(), tables.sphereY(), tables.sphereZ()];
-    const seen = this.seen;
-    const z = this.#depths ?? [];
-    this.#depths = z;
-    room(z, n, 0.0);
-    let [near, far] = [Infinity, -Infinity];
+    const [seen, slots, keys, next] = [this.seen, this.#clear, this.#keys, this.#clearToo];
+    const [x, y, z] = [ahead.x as f32, ahead.y as f32, ahead.z as f32];
+    room(keys, n, 0);
+    let [near, far]: [f32, f32] = [Infinity, -Infinity];
     for (let i: i64 = 0; i < n; i++) {
-      const s = seen[first + i] as i64;
-      const d = xs[s] * ahead.x + ys[s] * ahead.y + zs[s] * ahead.z;
-      z[i] = d;
+      const s = slots[first + i];
+      const d = xs[s] * x + ys[s] * y + zs[s] * z;
+      keys[i] = f32x4.splat(d).asU32x4().lane(0);
       near = d < near ? d : near;
       far = d > far ? d : far;
     }
     if (!(far > near && far - near < Infinity)) {
+      for (let i: i64 = first; i < first + n; i++) {
+        seen[i] = slots[i] as f32;
+      }
       return;
     }
-    const [next, sorted] = [this.#next, this.#found];
     room(next, BINS, 0);
     for (let b: i64 = 0; b < BINS; b++) {
       next[b] = 0;
     }
     // Half the buckets cover the nearest quarter. Even with one tree at the
     // camera, the distant wood still has the other half. Units cancel out.
-    const scale = (BINS * BINS) as f64 / (far - near);
+    const scale = ((BINS * BINS) as f64) / ((far - near) as f64);
     for (let i: i64 = 0; i < n; i++) {
-      const depth = Math.sqrt((z[i] - near) * scale) as i64;
+      const d = u32x4.splat(keys[i]).asF32x4().lane(0);
+      const depth = Math.sqrt(((d - near) as f64) * scale) as i64;
       const bin = depth < BINS ? depth : BINS - 1;
-      z[i] = bin as f64;
+      keys[i] = bin as u32;
       next[bin] += 1;
     }
-    let at: i64 = 0;
+    let at = first as i32;
     for (let b: i64 = 0; b < BINS; b++) {
       const size = next[b];
       next[b] = at;
       at += size;
     }
     for (let i: i64 = 0; i < n; i++) {
-      const bin = z[i] as i64;
-      sorted[next[bin]] = seen[first + i] as i32;
+      const bin = keys[i];
+      seen[next[bin]] = slots[first + i] as f32;
       next[bin] += 1;
-    }
-    for (let i: i64 = 0; i < n; i++) {
-      seen[first + i] = sorted[i] as f32;
     }
   }
 
@@ -187,7 +184,7 @@ export class DrawList {
   }
 
   /** One draw call for each batch that hides what is behind it; gives where `seen` goes on. */
-  #solid(world: World): i64 {
+  #solid(world: World, picture: bool = false): i64 {
     const [batches, found, end] = [world.batches, this.#found, world.batches.end];
     // (In hand: what is read for each object in each picture.)
     const [tables, batch, plane] = [world.tables, world.batch, this.#plane];
@@ -227,27 +224,41 @@ export class DrawList {
         }
         this.draws.push(b, first as i32, n as i32);
         this.cut.push(part > 0);
-        next[call] = first;
+        // A non-negative cursor writes seen directly. -1 is for blends. The other
+        // negative cursors point into clear, where cut-outs wait for their bucket.
+        if (picture && leaves(batches.look[b], n)) {
+          room(this.#clear, first + n, 0);
+          next[call] = -2 - first;
+        } else {
+          next[call] = first;
+        }
         first += n;
       }
     }
     room(this.seen, this.count, 0.0);
-    const seen = this.seen;
+    this.#scatter(world, tables, plane, end);
+    return first;
+  }
+
+  #scatter(world: World, tables: Tables, plane: Plane | null, end: i64): void {
+    const [batch, next, seen, found, slots] = [world.batch, this.#next, this.seen, this.#found, this.#clear];
     let through: i64 = 0;
     for (let i: i64 = 0; i < this.count; i++) {
       const s = found[i];
       const b = batch[s] as i64;
       const call = plane === null ? b : callOf(world, tables, plane, b, s, end);
       const at = next[call];
-      if (at < 0) {
+      if (at >= 0) {
+        seen[at] = s as f32;
+        next[call] = at + 1;
+      } else if (at === -1) {
         found[through] = s;
         through += 1;
       } else {
-        seen[at] = s as f32;
-        next[call] = at + 1;
+        slots[-2 - at] = s;
+        next[call] = at - 1;
       }
     }
-    return first;
   }
 
   /** What is seen through, from far to near; neighbours of one batch are one draw call. */
@@ -325,6 +336,10 @@ export class DrawList {
       this.#keysToo = keys;
     }
   }
+}
+
+function leaves(look: i64, count: i64): bool {
+  return count >= FEW && (look & Look.Holes) !== 0;
 }
 
 /** What tells the objects of one draw call: their batch, and `end` more for those that reach through the `plane`. `b`: that of object `s`. */
