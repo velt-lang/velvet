@@ -11,6 +11,9 @@ import { OBJECT, World } from "./world";
 /** Numbers a draw call takes in `DrawList.draws`: its batch, its first place in `seen`, how many. */
 export const DRAW: i64 = 3;
 
+const BINS: i64 = 32;
+const FEW: i32 = 16;
+
 /** What one view of a world draws. Its lists stay, so that filling them again takes no memory. */
 export class DrawList {
   /** The numbers of the objects seen, those of a draw call one after another. */
@@ -36,6 +39,7 @@ export class DrawList {
   #keys: u32[] = [];
   #clearToo: i32[] = [];
   #keysToo: u32[] = [];
+  #depths: f64[] | null = null;
 
   /**
    * Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. With a `plane` nothing that lies wholly
@@ -47,6 +51,73 @@ export class DrawList {
     const solid = this.#solid(world);
     this.solid = (this.draws.length as i64) / DRAW;
     this.#through(world, solid, eye, forward);
+    if (this.holes) {
+      this.#leaves(world, forward);
+    }
+  }
+
+  /** After the blends have finished with found and next. Both parts of a mirror
+   * have ranges of their own. Never rearrange the calls or the shadow lists. */
+  #leaves(world: World, forward: Vec3): void {
+    const [draws, look] = [this.draws, world.batches.look];
+    const end = this.solid * DRAW;
+    for (let i: i64 = 0; i < end; i += DRAW) {
+      const count = draws[i + 2];
+      if (count < FEW || (look[draws[i]] & Look.Holes) === 0) {
+        continue;
+      }
+      this.#near(world.tables, forward, draws[i + 1] as i64, count as i64);
+    }
+  }
+
+  /** Stable front-to-back buckets inside one draw. Project centres along the view,
+   * also for an orthographic camera. Subtracting the nearest cancels the eye's offset
+   * even when a sphere in sight has its centre behind the eye. */
+  #near(tables: Tables, ahead: Vec3, first: i64, n: i64): void {
+    const [xs, ys, zs] = [tables.sphereX(), tables.sphereY(), tables.sphereZ()];
+    const seen = this.seen;
+    const z = this.#depths ?? [];
+    this.#depths = z;
+    room(z, n, 0.0);
+    let [near, far] = [Infinity, -Infinity];
+    for (let i: i64 = 0; i < n; i++) {
+      const s = seen[first + i] as i64;
+      const d = xs[s] * ahead.x + ys[s] * ahead.y + zs[s] * ahead.z;
+      z[i] = d;
+      near = d < near ? d : near;
+      far = d > far ? d : far;
+    }
+    if (!(far > near && far - near < Infinity)) {
+      return;
+    }
+    const [next, sorted] = [this.#next, this.#found];
+    room(next, BINS, 0);
+    for (let b: i64 = 0; b < BINS; b++) {
+      next[b] = 0;
+    }
+    // Half the buckets cover the nearest quarter. Even with one tree at the
+    // camera, the distant wood still has the other half. Units cancel out.
+    const scale = (BINS * BINS) as f64 / (far - near);
+    for (let i: i64 = 0; i < n; i++) {
+      const depth = Math.sqrt((z[i] - near) * scale) as i64;
+      const bin = depth < BINS ? depth : BINS - 1;
+      z[i] = bin as f64;
+      next[bin] += 1;
+    }
+    let at: i64 = 0;
+    for (let b: i64 = 0; b < BINS; b++) {
+      const size = next[b];
+      next[b] = at;
+      at += size;
+    }
+    for (let i: i64 = 0; i < n; i++) {
+      const bin = z[i] as i64;
+      sorted[next[bin]] = seen[first + i] as i32;
+      next[bin] += 1;
+    }
+    for (let i: i64 = 0; i < n; i++) {
+      seen[first + i] = sorted[i] as f32;
+    }
   }
 
   /** Finds what in `frustum` throws a shadow, but for what has a radius below `least`. */
