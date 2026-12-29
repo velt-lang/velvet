@@ -633,6 +633,7 @@ static void close_window(vui_window *w) {
   vui_bar_closed(w);
   vui_x11_text_closed(w);
   vui_x11_drop_closed(w);
+  vui_choose_closed(w);
   if (of(w)->cursor) x_XFreeCursor(display, of(w)->cursor);
   x_XDestroyWindow(display, of(w)->window);
   x_XFlush(display);
@@ -770,6 +771,12 @@ static void frame(vui_window *w) {
   if (of(w)->mapped) vui_after(interval - fmod(vui_now(), interval), w, framed, 0);
 }
 
+static int choose(vui_window *w, int32_t flags, const char *title, const char *from) {
+  char name[32];
+  snprintf(name, sizeof name, "x11:%lx", of(w)->window);
+  return vui_choose_over(w, flags, title, from, name);
+}
+
 const linux_system vui_x11 = {
     .windows = {.open = open, .close = close_window, .show = show, .focus = take_keyboard, .minimise = minimise, .title = title, .size = size,
                 .limits = limits, .place = place, .full = full, .drag = drag, .cursor = cursor, .frame = frame,
@@ -777,5 +784,5 @@ const linux_system vui_x11 = {
                 .parts = parts, .top = top,
                 .solid = solid, .files = files,
                 .text = vui_x11_text, .set_clipboard = vui_x11_clip_set, .ask_clipboard = vui_x11_clip_ask,
-                .clipboard_over = vui_x11_clip_over},
+                .clipboard_over = vui_x11_clip_over, .choose = choose},
     .start = start, .fd = file, .prepare = prepare, .read = take};

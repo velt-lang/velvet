@@ -1,6 +1,6 @@
 // What the user set for all programs, from the desktop's portal (org.freedesktop.portal.Settings) over D-Bus: whether
 // they want less motion, dark colours, and which colour is theirs. For less motion GNOME and KDE each have a name of
-// their own, beside the common one that is newer.
+// their own, beside the common one that is newer. And the bus that it asks on, for choose.c.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -116,10 +116,13 @@ static void take(DBusMessage *m) {
   }
   for (int i = 0; i < WISHES; i++) if (!strcmp(name[0], wishes[i].space) && !strcmp(name[1], wishes[i].key)) learn(i, &at);
 }
+static int unread; // something may have come while something was sent: the loop waits for new ones only
 static void take_all(int wait) {
+  unread = 0;
   int there = (int)x_dbus_connection_read_write(bus, wait);
   for (DBusMessage *m; (m = x_dbus_connection_pop_message(bus));) {
     take(m);
+    vui_choose_take(m);
     x_dbus_message_unref(m);
   }
   if (there) return;
@@ -127,6 +130,7 @@ static void take_all(int wait) {
   x_dbus_connection_close(bus);
   x_dbus_connection_unref(bus);
   bus = NULL;
+  vui_choose_bus();
 }
 
 // Connecting to a bus has no limit, and this is before the first window: so another thread does it. It shares only this
@@ -154,6 +158,12 @@ static void *open_bus(void *none) {
   vui_wake(NULL); // the loop takes it if nobody waits any more
   return none;
 }
+// (dbus_connection_flush would wait for a bus that takes nothing for as long as it likes.)
+static void send_all(void) {
+  double end = vui_now() + 0.1;
+  do x_dbus_connection_read_write(bus, 10);
+  while (x_dbus_connection_has_messages_to_send(bus) && vui_now() < end);
+}
 // Takes the bus if it is open by now, and asks. Waits for it until then; NULL: not at all.
 static void take_bus(const struct timespec *until) {
   pthread_mutex_lock(&opened.one);
@@ -174,10 +184,7 @@ static void take_bus(const struct timespec *until) {
     x_dbus_connection_send(bus, m, &asked[i]);
     x_dbus_message_unref(m);
   }
-  // (dbus_connection_flush would wait for a bus that takes nothing for as long as it likes.)
-  double end = vui_now() + 0.1;
-  do x_dbus_connection_read_write(bus, 10);
-  while (x_dbus_connection_has_messages_to_send(bus) && vui_now() < end);
+  send_all();
 }
 
 static void ask(void) {
@@ -233,13 +240,28 @@ int vui_portal_fd(void) {
   int fd = -1;
   if (opening) {
     take_bus(NULL);
-    // Answers may have come while it was asked: the loop waits for new ones only.
+    // Answers may have come while it was asked.
     if (bus) vui_portal_read();
+    if (!opening) vui_choose_bus();
   }
+  if (bus && unread) vui_portal_read();
   if (bus) x_dbus_connection_get_unix_fd(bus, &fd);
   return fd;
 }
 void vui_portal_read(void) {
   take_all(0);
   vui_told_wishes();
+}
+
+DBusConnection *vui_portal_bus(int *later) {
+  if (!looked) ask();
+  if (later) *later = opening;
+  return bus;
+}
+uint32_t vui_portal_send(DBusMessage *m) {
+  uint32_t number = 0;
+  if (!bus || !x_dbus_connection_send(bus, m, &number)) return 0;
+  send_all();
+  unread = 1;
+  return number;
 }
