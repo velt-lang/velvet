@@ -195,6 +195,7 @@ static int win_open(vui_window *w) {
 static void win_close(vui_window *w) {
   win_window *o = w->own;
   vui_no_files(o);
+  vui_choose_closed(o);
   SetWindowLongPtrW(o->hwnd, GWLP_USERDATA, 0); // it hears nothing of its own end
   if (o->menu) {
     // Nor of its menu's: the other windows would wait for that for ever.
@@ -258,4 +259,5 @@ const vui_system vui_win = {.open = win_open, .close = win_close, .show = win_sh
                             .full = vui_full, .drag = win_drag, .cursor = vui_cursor, .frame = vui_frame_ask,
                             .lock = vui_lock, .surface = win_surface, .has_bar = win_has_bar, .parts = vui_parts,
                             .top = win_top, .solid = vui_holes, .files = vui_files,
-                            .text = vui_text, .set_clipboard = vui_clip_set, .ask_clipboard = vui_clip_ask};
+                            .text = vui_text, .set_clipboard = vui_clip_set, .ask_clipboard = vui_clip_ask,
+                            .choose = vui_choose, .choose_front = vui_choose_front};

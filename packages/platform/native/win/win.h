@@ -1,6 +1,6 @@
 // The Windows layer's own declarations. native/common has all of a window that isn't Windows'. All of it runs on the
-// first thread but `vui_wake`, the frames' clocks (frames.c), the look at the gamepads (pads.c)
-// and the asking for the clipboard (clip.c).
+// first thread but `vui_wake`, the frames' clocks (frames.c), the look at the gamepads (pads.c),
+// the asking for the clipboard (clip.c) and the dialogs for files (choose.c).
 #ifndef VUI_WIN_H
 #define VUI_WIN_H
 
@@ -22,10 +22,12 @@ enum {
   VUI_WAKE = WM_APP,       // a turn
   VUI_TICK = WM_APP + 1,   // a display is ready for a frame
   VUI_PADS_NEW = WM_APP + 2, // a gamepad came, went or changed
-  VUI_CLIP = WM_APP + 3      // what is on the clipboard
+  VUI_CLIP = WM_APP + 3,     // what is on the clipboard
+  VUI_CHOICE = WM_APP + 4    // how a dialog for files ended
 };
 
 typedef struct vui_clock vui_clock; // a screen's, of frames.c
+typedef struct vui_choice vui_choice; // an open dialog for files, of choose.c
 
 // Windows' part of a window (`own`).
 typedef struct {
@@ -52,6 +54,7 @@ typedef struct {
   vui_span again;             // what the input method converts once more; from -1: nothing
   int through, looking;       // the pointer goes through it, over a hole; `vui_holes` is on its way
   void *target;               // OLE's, while it takes files
+  vui_choice *choice;         // NULL: it has no dialog open
   int closes;                 // no screen reader begins with it any more
 } win_window;
 
@@ -102,6 +105,11 @@ LRESULT vui_clear_part(vui_window *w, LPARAM at); // the answer to WM_NCHITTEST
 // drop.c
 void vui_files(vui_window *w);
 void vui_no_files(win_window *o); // before its window goes
+// choose.c
+int vui_choose(vui_window *w, int32_t flags, const char *title, const char *from);
+void vui_choose_front(vui_window *w);
+void vui_choose_closed(win_window *o); // before its window goes
+void vui_choose_ended(vui_choice *c); // it is freed
 // text.c
 void vui_text(vui_window *w);
 int vui_text_message(vui_window *w, UINT m, WPARAM wp, LPARAM lp, LRESULT *result);
