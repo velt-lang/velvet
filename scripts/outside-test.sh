@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in two parts:
-# - a project that names Velvet's packages by path, with the first app of README.md: checked, built, and drawn off the screen;
+# - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
+#   word but for where the clone lies, and `velt run`, for which it is checked, built, and drawn off the screen;
 # - our apps that name Velvet by version (velvet-version.pl finds them), their files as Git knows them and one package.local.velt above
 #   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
 #   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
@@ -22,19 +23,17 @@ for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do 
 export VELT_REGISTRY=http://127.0.0.1:9
 app=$top/counter
 
-mkdir -p "$app/src"
-cat > "$app/package.velt" <<P
-import type { Package } from "velt/package";
-
-export const pkg: Package = {
-  name: "counter",
-  version: "0.1.0",
-  jsx: { importSource: "velvet" },
-  allowNative: ["velvet-gpu", "velvet-platform", "velvet-text"],
-  dependencies: { velvet: { path: "$root/packages/ui" }, "velvet-testkit": { path: "$root/packages/testkit" } },
-};
-P
-# The app as README.md shows it, and the same component drawn without a window: the button's colour is to be where the button is.
+# readme <which>: that block of code in README.md's part "Your own app", counted from 1.
+readme() {
+  awk -v n="$1" '/^## / { on = $0 == "## Your own app" } on && /^```/ { in_it = !in_it; if (in_it) i++; next } on && in_it && i == n' "$root/README.md"
+}
+old() { echo "outside-test: README.md, \"Your own app\": $1" >&2; exit 1; }
+readme 1 | grep -qx 'git clone https://github.com/velt-lang/velvet' || old "the first block doesn't clone Velvet"
+cd "$top"; eval "$(readme 1 | grep -v '^git clone ')"
+[ "$PWD" = "$(cd "$app" && pwd)" ] && [ -d src ] || old "its first block doesn't lead into a folder counter with src"
+readme 2 > package.velt; grep -q 'name: "counter"' package.velt || old "the second block isn't package.velt"
+readme 3 | sed "s#\"\.\./velvet/#\"$root/#" > package.local.velt; grep -qF "\"$root/packages/" package.local.velt || old "the third block doesn't lead to the clone"
+# The app as README.md begins with it, and the same component drawn without a window: the button's colour is to be where the button is.
 awk '/^```tsx/ { on = 1; next } /^```/ { if (on) exit } on' "$root/README.md" > "$app/src/main.velt"
 grep -q 'const Counter = component' "$app/src/main.velt" || { echo "outside-test: README.md has no Counter any more" >&2; exit 1; }
 {
@@ -76,9 +75,17 @@ step() { # <what> <command …>
   else echo "FAIL outside: $name"; grep -v 'unsafe' "$log" | grep -A 12 -E 'error|FAILED|limit:|panic' | head -n 40; return 1; fi
 }
 cd "$app"
-step install velt install
-step check velt check src/main.velt
-step "debug build" velt build src/main.velt -o counter
+while read -r line; do
+  case $line in
+    "export "*) eval "$line" ;;
+    "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
+    velt\ *) step "${line#velt }" $line < /dev/null ;;
+    *) old "what is to be done with \"$line\"?" ;;
+  esac
+done <<< "$(readme 4)"
+[ -n "${ran:-}" ] || old "the app isn't started"
+# (What draws without a window is a package more, which only this test takes.)
+sed -i.bak 's/^  dependencies: { /&"velvet-testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", /' package.velt
 step "a picture" velt run src/drawn.velt
 
 cd "$root"

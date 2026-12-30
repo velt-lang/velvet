@@ -20,6 +20,8 @@ new; is "one number everywhere" 0 'Velvet 0.1.0, and 1 apps'
 new; app outside 0.3.0 ^0.1.0 ^0.2.0; is "an app that asks for another in one place" 1 'apps/outside/package.velt asks for ^0.2.0, and Velvet is 0.1.0'
 new; app inside 0.1.0 ^0.1.0; is "an app that names Velvet by version and is a member" 1 '"!apps/inside" among its members'
 new; app outside workspace workspace; is "one that is left out and doesn't" 1 'apps/outside is left out of velt.workspace.velt'
+new; echo '  dependencies: { velvet: "^0.0.9" },' > README.md; is "a README that is older" 1 'README.md asks for ^0.0.9, and Velvet is 0.1.0'
+is "and gets the new number too" 0 'Velvet is 0.2.0 now' --set 0.2.0; has README.md 'velvet: "^0.2.0"' "which it has then"
 new; rm -r apps/outside; is "one that is left out and gone" 1 "leaves out apps/outside, which isn't there"
 new; app inside 0.1.0 ^0.2.0; is "their folders alone, whatever they ask for" 0 $'apps/inside\napps/outside' --apps
 new; is "a new number" 0 'Velvet is 0.2.0 now, also for 1 apps' --set 0.2.0
