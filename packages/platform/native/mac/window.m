@@ -426,6 +426,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
 void vui_window_close(vui_window *w) {
   @autoreleasepool {
     vui_input_closed(w);
+    vui_choose_closed(w);
     [w->link invalidate];
     [w->link release];
     w->window.delegate = nil;
