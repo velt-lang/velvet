@@ -237,24 +237,79 @@ physical hit: it tells the game what the authored clip crossed.
 
 ## 5. Walking to running
 
-The game provides clips with the same foot phase and blends by speed:
+A `Stride` is a pose layer. The base is whatever `Animator.play` is playing,
+or the rest pose. Add the stride first, then feet, arms and aim. One game
+can let the body set the distance and play a jump underneath the stride.
 
 ```velt
-animator.blend("locomotion", { speed, clips: [walk, run] })
+const body = findBones(hero);
+const walking = { clip: walk, left: 0.08, right: 0.61, metres: 0.65 };
+const running = findStride(body, run);
+const gait = animator.add(new Stride(body, [walking, running], { stand }));
+// On take-off, play the jump under the fading stride.
+if (takeOff) { animator.play(jump, { loop: false }); gait.fadeTo(0.0, 0.1); }
+if (landed) { gait.fadeTo(1.0, 0.12); }
+gait.walked(distanceAlongHeading, dt);
+animator.moveTo(position, turn);
+animator.advance(dt);
 ```
 
-The blend keeps matching left/right foot phases together and changes playback
-speed or stride distance according to the chosen locomotion policy. The game
-may use the existing `walk` state and pace, but the phase is data shared by the
-clips, not inferred from picture time.
+The game gives signed travel along the ground in the direction the body
+faces, in model units. A push back rewinds the same movement. Without a
+body, move the root by the distance returned by `gait.step(speed, dt)`
+instead of calling `walked`. Use one call per fixed step. A blocked walker
+holds phase and settles to stand over 0.2 seconds. On starting again the
+foot that was behind swings first. When returning from a jump the lower
+ankle in the base pose takes the first contact. The left wins a tie.
 
-The test moves speed slowly through walk, the blend and run, including a speed
-change mid-step. It checks that feet do not jump phase, root distance is
-continuous, and fixed-step replay is identical. A clip with incompatible
-moments is rejected or must declare its remapping.
+Give one or more in-place clips. For each, mark one left and one right
+contact in seconds from the beginning of the file. The file may start
+mid-step. `metres` is the distance of **one** step, half the distance from
+left to left. At load time `findStride` can sample a cycle on level ground.
+It looks for one low, steady backward sweep per foot. Mark uncertain
+contacts by hand. Trim several cycles to one and remove forward root
+travel first. For a borrowed clip, retarget first and measure on the
+wearer.
 
-Cost is the samples and blends of the two neighbouring clips. It cannot solve
-an authored run whose contacts are not marked in the same phase.
+The natural speed is twice the step length divided by the duration.
+Blend only the neighbours of the current speed. Ease the choice of
+movement while using the full distance travelled. Divide distance by
+the blended step length to advance phase. Phase 0 to 1 goes from left
+to right contact in each clip and 1 to 2 returns to the left, wrapping
+through the file end when needed. A 1.1 second walk and a 0.7 second run
+therefore agree at both contacts even with unequal halves.
+
+Below walking speed, the walking weight is the square root of the speed
+ratio. Below a quarter of walking speed, use twice the ratio to keep half
+the walking cadence. The remaining weight is standing, by default at rest.
+Above running speed, keep the last stride and take steps more often.
+A mask in `bones` works like a clip layer. The optional `weight` and
+`fade` set its initial influence and fade-in time. `fadeTo` keeps the
+layer available. `animator.remove(gait, { fade: 0.2 })` retires it.
+
+The phase changes in fixed steps even when `animator.every` skips pose
+samples. `show(t)` interpolates two saved poses. After warm-up the
+tables stay in place. The tests compare the steps at 30, 60 and 144
+pictures per second and count allocations. Existing games opt in by
+adding a layer. Figure states keep their own walk.
+
+Run `apps/dolls/tools/stride.velt` with a PNG path for five speeds and
+the last contacts, blue for left and red for right. Pass `measure` and
+the folder of fetched people for the ankle and ball of the foot on a
+plane, without `Feet`. The length of a blend is an approximation because
+it blends joint turns and positions. The ball is a point on the shoe
+estimated from the ankle. There is no toe joint requirement.
+
+Next, the moments of part 4 can report the crossings of 0 and 1 once
+per contact. Turning and sideways steps need directions as well as speed.
+
+### How others do it
+
+[Unity blend trees](https://docs.unity3d.com/6000.0/Documentation/Manual/class-BlendTree.html)
+expect contacts to line up in normalised time.
+[Godot BlendSpace1D](https://docs.godotengine.org/en/stable/classes/class_animationnodeblendspace1d.html)
+blends two neighbouring points and offers synchronised cycles. Here one
+phase driven by distance maps to the two contact intervals separately.
 
 ## 6. The chart is a data file
 

@@ -4,7 +4,7 @@ import { describe, expect, it } from "velt/test";
 import { ONE, Quat, UP, vec3, Vec3, ZERO } from "velvet-math";
 import {
   Animator, Between, BoneMask, Clip, clipLayer, findStride, Humanoid, Model, ModelNode, Moves,
-  Stride, StrideClip, Track, World,
+  Pose, PoseLayer, Stride, StrideClip, Track, World,
 } from "../src/lib";
 
 const DT = 1.0 / 60.0;
@@ -56,6 +56,18 @@ function cycle(seconds: f64, metres: f64, start: i64 = 0, repeat: i64 = 1): Stri
 const slow = cycle(1.1, 0.55);
 const fast = cycle(0.7, 1.05, 1);
 
+// Observe the step itself without asking for an extra picture.
+class RecordSteps extends PoseLayer {
+  readonly values: f64[] = [];
+
+  override advance(pose: Pose, dt: f64): void {
+    for (let n: i64 = 0; n < pose.length; n++) {
+      const { position: p, rotation: q, scale: s } = pose.place(n);
+      this.values.push(p.x, p.y, p.z, q.x, q.y, q.z, q.w, s.x, s.y, s.z);
+    }
+  }
+}
+
 class Walker {
   readonly body: Humanoid = person();
   readonly world: World = new World();
@@ -85,6 +97,20 @@ class Walker {
 }
 
 describe("the distance clock", () => {
+  it("maps both halves separately when the right foot lands early", () => {
+    const times: f32[] = [0.0, 0.125, 0.25, 0.625, 1.0];
+    const row = cycle(1.0, 0.5);
+    const tracks = row.clip.tracks.map((t): Track => ({ ...t, times }));
+    const clip = new Clip("uneven", tracks);
+    const w = new Walker([{ clip, left: 0.0, right: 0.25, metres: 0.5 }]);
+    w.gait.walked(0.25, 0.25);
+    w.player.advance(0.25);
+    expect(Math.abs(w.ankle().z)).toBeLessThan(1e-6);
+    w.gait.walked(0.5, 0.5);
+    w.player.advance(0.5);
+    expect(Math.abs(w.ankle(6).z)).toBeLessThan(1e-6);
+  });
+
   it("uses each clip's two contacts, including one across the seam", () => {
     const w = new Walker();
     // At 2 m/s the length is 0.8 m. Both clips have the same planted foot.
@@ -227,33 +253,42 @@ describe("stride as a layer", () => {
     expect(world.position(player.instance.objects[6]).z).toBe(0.0);
   });
 
-  it("uses only fixed steps at three picture rates and interpolates a four-step window", () => {
+  it("replays the same poses at 30, 60 and 144 pictures per second", () => {
+    const record = (hz: i64, every: i64): f64[] => {
+      const w = new Walker();
+      w.player.every = every;
+      const steps = w.player.add(new RecordSteps());
+      let next = hz;
+      for (let i: i64 = 0; i < 120; i++) {
+        w.move(1.8 + Math.sin((i as f64) / 16.0));
+        while (next >= 60) {
+          next -= 60;
+          w.player.show(1.0 - (next as f64) / (hz as f64));
+        }
+        next += hz;
+      }
+      return steps.values;
+    };
+    for (const every of [1, 4] as i64[]) {
+      const reference = record(60, every);
+      expect(reference.length as i64).toBe((120 / every + 1) * 70);
+      expect(record(30, every)).toEqual(reference);
+      expect(record(144, every)).toEqual(reference);
+    }
+  });
+
+  it("interpolates the sampled pose and root across the window", () => {
     for (const every of [1, 4] as i64[]) {
       const w = new Walker();
       w.player.every = every;
-      const a = new Walker();
-      a.player.every = every;
-      const b = new Walker();
-      b.player.every = every;
       for (let i = 0; i < 120; i++) {
-        const speed = 1.8 + Math.sin(i / 16.0);
-        w.move(speed);
-        a.move(speed);
-        b.move(speed);
-        if (i % 2 === 0) {
-          const _ = w.ankle();
-        }
-        let t = Math.ceil(i * 2.4) / 2.4 - i;
-        while (t < 1.0) {
-          const _ = b.ankle(3, t);
-          t += 1.0 / 2.4;
-        }
-        expect(w.gait.phase).toBe(a.gait.phase);
-        expect(b.ankle(6)).toEqual(a.ankle(6));
-        expect(w.ankle()).toEqual(a.ankle());
+        w.move(1.8 + Math.sin(i / 16.0));
       }
       const first = w.ankle(3, 0.0);
+      const joint = w.player.instance.objects[3];
+      const local = w.world.position(joint);
       const last = w.ankle();
+      expect(local.distanceTo(w.world.position(joint))).toBeGreaterThan(1e-5);
       expect(first.distanceTo(last)).toBeGreaterThan(1e-5);
       expect(first.lerp(last, 0.5).distanceTo(w.ankle(3, 0.5))).toBeLessThan(1e-6);
     }
