@@ -3,10 +3,11 @@
 # folder outside this one, in two parts:
 # - a project that names Velvet's packages by path, with the first app of README.md: checked, built, and drawn off the screen;
 # - our apps that name Velvet by version (velvet-version.pl finds them), their files as Git knows them and one package.local.velt above
-#   them that leads to packages/. Each is installed and checked with its tests. Of one the tools and benches are checked too, and it is built
-#   and tested: $APP (its folder's name), else another one with each commit. An import by a path out of that app is to be refused.
+#   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
+#   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
+#   folder's name) it is that one, with all of them. An import by a path out of it is to be refused.
 # Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
-# Some two minutes; the first time more, for our C and the graphics library, which takes Rust.
+# A minute or two; the first time more, for our C and the graphics library, which takes Rust.
 # (It tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,9 +68,10 @@ V
 } > "$app/src/drawn.velt"
 
 said=$top/said; mkdir "$said"
+log() { echo "${1//[^a-zA-Z0-9]/-}.txt"; }
 step() { # <what> <command …>
   local name=$1 from=$SECONDS; shift
-  local log="$said/${name//[^a-z]/-}.txt"
+  local log; log=$said/$(log "$name")
   if "$root/scripts/limit.pl" "${LIMIT:-300}" "$@" > "$log" 2>&1; then echo "ok   outside: $name $((SECONDS - from))s"
   else echo "FAIL outside: $name"; grep -v 'unsafe' "$log" | grep -A 12 -E 'error|FAILED|limit:|panic' | head -n 40; return 1; fi
 }
@@ -82,7 +84,8 @@ step "a picture" velt run src/drawn.velt
 cd "$root"
 apps=(); while read -r a; do apps+=("${a#apps/}"); done < <(perl scripts/velvet-version.pl --apps)
 [ ${#apps[@]} != 0 ] || { echo "outside-test: no app names Velvet by version" >&2; exit 1; }
-one=${APP:-${apps[$(($(git rev-list --count HEAD) % ${#apps[@]}))]}}
+turn=$(git rev-list --count HEAD)
+one=${APP:-${apps[$((turn % ${#apps[@]}))]}}
 case " ${apps[*]} " in *" $one "*) ;; *) echo "outside-test: $one isn't one of ${apps[*]}" >&2; exit 2 ;; esac
 mkdir "$top/apps"
 cat > "$top/apps/package.local.velt" <<P
@@ -98,12 +101,20 @@ bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
 step "$one, debug build" velt build
+# those <file …>: the ones of them that are there, each in a line; only one of them, by turns, unless the app was named.
+those() {
+  local there=() f; for f in "$@"; do [ ! -e "$f" ] || there+=("$f"); done
+  [ ${#there[@]} != 0 ] || return 0
+  if [ -n "${APP:-}" ]; then printf '%s\n' "${there[@]}"; else echo "${there[$((turn / ${#apps[@]} % ${#there[@]}))]}"; fi
+}
 # (`velt check` alone looks at src/ and tests/.)
-for f in tools/*.velt bench/*.velt; do [ ! -e "$f" ] || step "$one, $f" velt check "$f"; done
+while read -r f; do [ -z "$f" ] || step "$one, $f" velt check "$f" < /dev/null; done <<< "$(those tools/*.velt bench/*.velt)"
 # (One a line, as a path may have a space in it.)
 with=(); while read -r v; do case $v in *=) ;; *) with+=("$v") ;; esac; done <<< "$looks"
-step "$one, tests" env ${with[@]+"${with[@]}"} velt test
-grep -q '^test result: ok' "$said/$one--tests.txt" || { echo "FAIL outside: no test of $one ran"; exit 1; }
+while read -r f; do
+  step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
+  grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
+done <<< "$(those tests/*.test.velt)"
 # Can this fail? What the checkout would find beside the app isn't there.
 printf '%s\n' 'import { vec3 } from "../../../packages/math/src/vec3";' 'export const out = vec3(0.0, 0.0, 0.0);' > src/leaves.velt
 if "$root/scripts/limit.pl" "${LIMIT:-300}" velt check src/leaves.velt > "$said/leaves.txt" 2>&1; then
