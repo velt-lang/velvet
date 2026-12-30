@@ -13,9 +13,7 @@ export VELVET_ROOT
 [ ! -d "$VELVET_ROOT/apps" ] || [ -e "$VELVET_ROOT/apps/package.local.velt" ] || cat > "$VELVET_ROOT/apps/package.local.velt" << 'END'
 import type { LocalPackage } from "velt/package";
 
-export const local: LocalPackage = {
-  dependencies: { velvet: { path: "../packages/ui" } },
-};
+export const local: LocalPackage = { dependencies: { velvet: { path: "../packages/ui" } } };
 END
 # Its own pictures in tests, where it has any (packages/golden).
 if [ -n "$pictures" ]; then export VELVET_PICTURES="${VELVET_PICTURES-$pictures}"; fi
