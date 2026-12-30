@@ -1,10 +1,12 @@
 #!/usr/bin/env perl
-# scripts/velvet-version.pl [--set <number>] [folder]: Velvet's own number stands in velt.workspace.velt, and an app that uses Velvet as a
+# scripts/velvet-version.pl [--set <number> | --apps] [folder]: Velvet's own number stands in velt.workspace.velt, and an app that uses Velvet as a
 # package names it by version, "^" and that number. This finds those apps by what they name and says where a number differs, or where such
-# an app is still a member of the workspace. --set writes a new number into all of them. `folder`: another repository than this one.
+# an app is still a member of the workspace. --set writes a new number into all of them, --apps prints their folders and nothing else.
+# `folder`: another repository than this one.
 use strict; use warnings;
 use File::Basename 'dirname';
-my $set;
+my ($set, $only);
+if (@ARGV && $ARGV[0] eq '--apps') { shift; $only = 1 }
 if (@ARGV && $ARGV[0] eq '--set') {
   shift; $set = shift // '';
   $set =~ /^\d+\.\d+\.\d+$/ or die "velvet-version: \"$set\" is no number such as 0.2.0\n";
@@ -31,11 +33,13 @@ for my $file (sort glob 'apps/*/package.velt') {
   my @asks = map { $_->[1] } pairs($t);
   if (!@asks) { push @wrong, "$app is left out of $list, and names no package of Velvet by version" if $out{$app}; next }
   $apps++;
+  print "$app\n" if $only;
   push @wrong, "$app names Velvet by version, so $list has to leave it out: \"!$app\" among its members" if !delete $out{$app};
   my %other = map { $_ => 1 } grep { $_ ne "^$number" } @asks;
   push @wrong, "$file asks for $_, and Velvet is $number (scripts/velvet-version.pl --set $number)" for sort keys %other;
 }
 sub pairs { my ($t) = @_; my @all; push @all, [$1, $2] while $t =~ /$asked/g; @all }
+exit 0 if $only;
 push @wrong, "$list leaves out $_, which isn't there" for sort grep { !-e "$_/package.velt" } keys %out;
 if (@wrong) { print "$_\n" for @wrong; exit 1 }
 print defined $set ? "Velvet is $number now, also for " . ($apps // 0) . " apps outside the workspace: velt install writes it into velt.lock.json\n"

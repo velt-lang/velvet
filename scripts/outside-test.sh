@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
-# scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in. In a new
-# folder outside this one it makes a project that names Velvet's packages in its own package.velt, with the first app of README.md, checks
-# it, builds it, and draws it off the screen. Nothing of scripts/env.sh is there. Some 30 seconds; the first time more, for our C and the graphics library, which takes Rust.
-# (By path, so it tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
+# scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
+# folder outside this one, in two parts:
+# - a project that names Velvet's packages by path, with the first app of README.md: checked, built, and drawn off the screen;
+# - our apps that name Velvet by version (velvet-version.pl finds them), their files as Git knows them and one package.local.velt above
+#   them that leads to packages/. Each is installed and checked with its tests. Of one the tools and benches are checked too, and it is built
+#   and tested: $APP (its folder's name), else another one with each commit. An import by a path out of that app is to be refused.
+# Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
+# Some two minutes; the first time more, for our C and the graphics library, which takes Rust.
+# (It tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-if [ $# = 0 ]; then app=$(mktemp -d); trap 'rm -rf "$app"' EXIT; else mkdir "$1"; app=$(cd "$1" && pwd); fi
+if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
-  MINGW*|MSYS*) root=$(cygpath -m "$root") app=$(cygpath -m "$app") ;;
+  MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
-case "$app/" in "$root"/*) echo "outside-test: $app lies in the checkout" >&2; exit 2 ;; esac
-for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p'); do unset "$name"; done
+case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
+for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
+# (No package comes from a registry: one that isn't here is missed.)
+export VELT_REGISTRY=http://127.0.0.1:9
+app=$top/counter
 
-mkdir "$app/src"
+mkdir -p "$app/src"
 cat > "$app/package.velt" <<P
 import type { Package } from "velt/package";
 
@@ -57,13 +66,47 @@ async function main() {
 V
 } > "$app/src/drawn.velt"
 
-cd "$app"
-step() {
+said=$top/said; mkdir "$said"
+step() { # <what> <command …>
   local name=$1 from=$SECONDS; shift
-  if "$root/scripts/limit.pl" "${LIMIT:-300}" "$@" > "$app/said.txt" 2>&1; then echo "ok   outside: $name $((SECONDS - from))s"
-  else echo "FAIL outside: $name"; grep -v 'unsafe' "$app/said.txt" | head -n 30; exit 1; fi
+  local log="$said/${name//[^a-z]/-}.txt"
+  if "$root/scripts/limit.pl" "${LIMIT:-300}" "$@" > "$log" 2>&1; then echo "ok   outside: $name $((SECONDS - from))s"
+  else echo "FAIL outside: $name"; grep -v 'unsafe' "$log" | grep -A 12 -E 'error|FAILED|limit:|panic' | head -n 40; return 1; fi
 }
+cd "$app"
 step install velt install
 step check velt check src/main.velt
 step "debug build" velt build src/main.velt -o counter
 step "a picture" velt run src/drawn.velt
+
+cd "$root"
+apps=(); while read -r a; do apps+=("${a#apps/}"); done < <(perl scripts/velvet-version.pl --apps)
+[ ${#apps[@]} != 0 ] || { echo "outside-test: no app names Velvet by version" >&2; exit 1; }
+one=${APP:-${apps[$(($(git rev-list --count HEAD) % ${#apps[@]}))]}}
+case " ${apps[*]} " in *" $one "*) ;; *) echo "outside-test: $one isn't one of ${apps[*]}" >&2; exit 2 ;; esac
+mkdir "$top/apps"
+cat > "$top/apps/package.local.velt" <<P
+import type { LocalPackage } from "velt/package";
+
+export const local: LocalPackage = { dependencies: { velvet: { path: "$root/packages/ui" } } };
+P
+for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
+of() { (cd "$top/apps/$1" && step "$1, install" velt install && step "$1, check" velt check); }
+# (All at once: limit.pl lets as many begin as there are places.)
+at=(); for a in "${apps[@]}"; do of "$a" & at+=($!); done
+bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
+[ $bad = 0 ] || exit 1
+cd "$top/apps/$one"
+step "$one, debug build" velt build
+# (`velt check` alone looks at src/ and tests/.)
+for f in tools/*.velt bench/*.velt; do [ ! -e "$f" ] || step "$one, $f" velt check "$f"; done
+# (One a line, as a path may have a space in it.)
+with=(); while read -r v; do case $v in *=) ;; *) with+=("$v") ;; esac; done <<< "$looks"
+step "$one, tests" env ${with[@]+"${with[@]}"} velt test
+grep -q '^test result: ok' "$said/$one--tests.txt" || { echo "FAIL outside: no test of $one ran"; exit 1; }
+# Can this fail? What the checkout would find beside the app isn't there.
+printf '%s\n' 'import { vec3 } from "../../../packages/math/src/vec3";' 'export const out = vec3(0.0, 0.0, 0.0);' > src/leaves.velt
+if "$root/scripts/limit.pl" "${LIMIT:-300}" velt check src/leaves.velt > "$said/leaves.txt" 2>&1; then
+  echo "FAIL outside: an import out of $one was found"; exit 1
+elif ! grep -q 'packages/math/src/vec3' "$said/leaves.txt"; then echo "FAIL outside: what is wrong with an import out of $one?"; cat "$said/leaves.txt"; exit 1; fi
+echo "ok   outside: an import out of $one is refused"

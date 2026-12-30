@@ -21,6 +21,7 @@ new; app outside 0.3.0 ^0.1.0 ^0.2.0; is "an app that asks for another in one pl
 new; app inside 0.1.0 ^0.1.0; is "an app that names Velvet by version and is a member" 1 '"!apps/inside" among its members'
 new; app outside workspace workspace; is "one that is left out and doesn't" 1 'apps/outside is left out of velt.workspace.velt'
 new; rm -r apps/outside; is "one that is left out and gone" 1 "leaves out apps/outside, which isn't there"
+new; app inside 0.1.0 ^0.2.0; is "their folders alone, whatever they ask for" 0 $'apps/inside\napps/outside' --apps
 new; is "a new number" 0 'Velvet is 0.2.0 now, also for 1 apps' --set 0.2.0
 has velt.workspace.velt 'version: "0.2.0",' "the workspace has it"
 has apps/outside/package.velt 'velvet: "^0.2.0", other: "^7.0.0"' "the app asks for it, and for others as before"
