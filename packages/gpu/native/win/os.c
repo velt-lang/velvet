@@ -29,20 +29,10 @@ static void say_why(DWORD code) {
 
 void *vgpu_os_open(const char *path) {
   static wchar_t given[ROOM], full[ROOM]; // it is called on one thread
-  if (path[0]) {
-    // Whole, so that what the library itself needs is looked for beside it.
-    if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, given, ROOM) || !GetFullPathNameW(given, ROOM, full, NULL)) {
-      say_why(GetLastError());
-      return NULL;
-    }
-  } else {
-    DWORD n = GetModuleFileNameW(NULL, full, ROOM);
-    while (n && full[n - 1] != L'\\') n--;
-    if (n + 20 > ROOM) {
-      say_why(ERROR_FILENAME_EXCED_RANGE);
-      return NULL;
-    }
-    wcscpy(full + n, L"wgpu_native.dll");
+  // Whole, so that what the library itself needs is looked for beside it.
+  if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, given, ROOM) || !GetFullPathNameW(given, ROOM, full, NULL)) {
+    say_why(GetLastError());
+    return NULL;
   }
   HMODULE lib = LoadLibraryExW(full, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
   if (!lib) {
@@ -50,8 +40,7 @@ void *vgpu_os_open(const char *path) {
     say_why(GetLastError());
     strcpy(only, why);
     // Windows doesn't say which file it was; one with a very long path stays unsaid.
-    const char *file = path[0] ? path : "wgpu_native.dll";
-    if (strlen(file) + strlen(only) + 3 <= sizeof why) snprintf(why, sizeof why, "%s: %s", file, only);
+    if (strlen(path) + strlen(only) + 3 <= sizeof why) snprintf(why, sizeof why, "%s: %s", path, only);
   }
   return lib;
 }

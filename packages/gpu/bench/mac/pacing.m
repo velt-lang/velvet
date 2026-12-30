@@ -2,7 +2,7 @@
 // moving frame per tick in a small window that never takes the keyboard, in several ways, in turns inside
 // one run, so that whatever else the Mac does meets them all alike, and prints the parts of a frame.
 // Usage: pacing [rounds] [load] [way …]; rounds: turns of every way; load: 0 a clear, else that many
-// thousand quads. PACING_FRAMES=1 also prints every frame's refreshes. The `wgpu` ways need VELVET_WGPU_LIB.
+// thousand quads. PACING_FRAMES=1 also prints every frame's refreshes. VELVET_WGPU_LIB names another wgpu-native than ours.
 // bench/run.sh builds and runs it.
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>

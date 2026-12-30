@@ -9,13 +9,7 @@
 #include "../os.h"
 #include "handle.h"
 
-static const char *const beside[] = {"$ORIGIN/libwgpu_native.so", "$ORIGIN/../lib/libwgpu_native.so"};
-void *vgpu_os_open(const char *path) {
-  if (path[0]) return dlopen(path, RTLD_NOW | RTLD_LOCAL);
-  void *lib = NULL;
-  for (size_t i = 0; !lib && i < sizeof beside / sizeof *beside; i++) lib = dlopen(beside[i], RTLD_NOW | RTLD_LOCAL);
-  return lib;
-}
+void *vgpu_os_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
 void *vgpu_os_find(void *library, const char *name) { return dlsym(library, name); }
 const char *vgpu_os_why(void) {
   const char *why = dlerror();

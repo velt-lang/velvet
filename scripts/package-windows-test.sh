@@ -5,12 +5,12 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/tools" "$work/windows/System32" "$work/out" "$work/root/scripts" "$work/source/third_party/bin" "$work/source/apps/one"
+mkdir -p "$work/tools" "$work/windows/System32" "$work/out" "$work/root/scripts" "$work/source/apps/one"
+mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
+cp scripts/wgpu-native/source.sh "$work/source/scripts/wgpu-native/"
 cp -R scripts/package "$work/root/scripts/"
 echo '  allowNative: [],' > "$work/source/apps/one/package.velt"
 cp LICENSE-MIT LICENSE-APACHE "$work/source/"
-version=$(sed -n 's/^version=//p' scripts/fetch-native.sh)
-echo "$version" > "$work/source/third_party/bin/VERSION"
 # Two sizes, of which only the heads are there; and a tar that packs whatever the name asks for.
 cat > "$work/tools/powershell.exe" << 'END'
 #!/bin/sh
@@ -33,7 +33,7 @@ program() {
     print $head, "\0" x (512 - length $head), $code' "$2" "$3" > "$1"
 }
 packs() {
-  program "$work/one.exe" "$1" "$2"; program "$work/source/third_party/bin/wgpu_native.dll" "${3:-d3d12.dll}" ""
+  program "$work/one.exe" "$1" "$2"
   env PATH="$work/tools:$PATH" SYSTEMROOT="$work/windows" HOME=/home/somebody root="$work/root" source="$work/source" built="$work/one.exe" \
     out="$work/out" app=one name=one version=1.2.3 about="Ett litet, för två" title=One category=music opens= \
     bash "$work/root/scripts/package/win.sh" > "$work/said" 2>&1
@@ -48,14 +48,13 @@ all() {
   bad=0
   rm -rf "$work/out/One-1.2.3-windows-x64" "$work/out/One-1.2.3-windows-x64.zip"
   packs KERNEL32.dll ""; is "a good one is packed" 0 'One-1.2.3-windows-x64.zip'
-  tar -tf "$work/out/One-1.2.3-windows-x64.zip" 2>&1 | sort | tr '\n' ' ' > "$work/said"; is "with its library and licences" 0 'x64/LICENCES.txt .*x64/One.exe .*x64/wgpu_native.dll'
+  tar -tf "$work/out/One-1.2.3-windows-x64.zip" 2>&1 | sort | tr '\n' ' ' > "$work/said"; is "with its licences" 0 'x64/LICENCES.txt .*x64/One.exe'
   tells scripts/package/pe.pl
   is "it opens no console window" 0 '^windowed$'
   is "it has the icon in each size" 0 '^icon 16x16$'; is "also the largest" 0 '^icon 256x256$'
   is "it says its version" 0 '^FileVersion: 1\.2\.3$'; is "and what it is, in any letters" 0 '^Comments: Ett litet, för två$'
   is "it still finds its libraries" 0 '^needs kernel32\.dll$'
   packs VCRUNTIME140.dll ""; is "one that needs Visual Studio's library isn't packed" 1 'may not have: vcruntime140.dll'
-  packs KERNEL32.dll "" MSVCP140.dll; is "nor one whose graphics library does" 1 'wgpu_native.dll needs libraries .*msvcp140.dll'
   packs KERNEL32.dll "at /home/somebody/one.velt"; is "nor one that names a home folder" 1 'folder of this machine'
   packs KERNEL32.dll "at /Home/SomeBody/one.velt"; is "in any letters" 1 'folder of this machine'
   packs KERNEL32.dll "$(sed 's/./&\\0/g' <<< "at /home/somebody/one.velt")"; is "nor with two bytes a letter" 1 'folder of this machine'
@@ -72,7 +71,6 @@ without() {
   cp "$work/kept" "$file"
 }
 without win.sh 'fits "$built"' ':'
-without win.sh 'fits "$source/' ': "$source/'
 without win.sh 'names_no_folder' ':'
 without win.sh 'licences "$made' ': "$made'
 without common.sh 'lc <$f>' '<$f>'

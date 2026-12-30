@@ -10,15 +10,15 @@ and Linux, and a test on each system fails when a file is left out. Nothing is u
 differs lies in `scripts/package/{mac,win,linux}.sh`. Velt builds and links, and has nothing for icons, folders or archives.
 
 1. Copy the files of the current commit to a fixed folder outside anybody's home, and build there: `velt build --release` by LLVM.
-2. Lay out the folder: program, graphics library, the app's own files, icon, licences.
+2. Lay out the folder: program (the graphics library is in it), the app's own files, icon, licences.
 3. Refuse it if the program names a folder of the machine, or needs a library or a glibc that isn't on the list below.
 4. Start it from another folder and wait for its first picture, then make the archive.
 
 | | Made | What is special |
 |---|---|---|
-| Linux | `Hearth-0.1.0-linux-x86_64.tar.gz`; then an AppImage of the same folder | `bin/hearth`, `lib/libwgpu_native.so`, `share/` with the `.desktop` file, icon, licences. A `.desktop` file must name the program by its whole path or have it on `PATH`, so `install.sh` in it puts both into `~/.local` (and takes them out again). The AppImage needs no installing |
+| Linux | `Hearth-0.1.0-linux-x86_64.tar.gz`; then an AppImage of the same folder | `bin/hearth`, `share/` with the `.desktop` file, icon, licences. A `.desktop` file must name the program by its whole path or have it on `PATH`, so `install.sh` in it puts both into `~/.local` (and takes them out again). The AppImage needs no installing |
 | macOS | `Hearth-0.1.0-macos-arm64.dmg` with `Hearth.app` and a link to Applications | `scripts/app.sh` does most of it today. New: version, file types and licences come from the app; `hdiutil` makes the `.dmg` |
-| Windows | `Hearth-0.1.0-windows-x64.zip`, a folder with `Hearth.exe` and `wgpu_native.dll` | Velt links every program as a console program, so a double click would open a black window too: the script changes that field in the finished file. Icon and version are added to it as resources. An installer comes later |
+| Windows | `Hearth-0.1.0-windows-x64.zip`, a folder with `Hearth.exe` | Velt links every program as a console program, so a double click would open a black window too: the script changes that field in the finished file. Icon and version are added to it as resources. An installer comes later |
 
 ## What an app says about itself
 
@@ -42,7 +42,7 @@ files:
 
 | What | Today | To do |
 |---|---|---|
-| Graphics library | `VELVET_WGPU_LIB`, which `scripts/env.sh` points at the checkout; without it beside the program, in `../lib` (Linux) or `../Frameworks` (macOS) | Nothing |
+| Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
 | The city's people (`apps/neon/src/files.velt`) | `apps/neon/people` or `people`, seen from where it was *started* | A call in `platform`, `filesFolder()`: `../share/<app>`, `Resources`, or beside the `.exe`. Changes a C header, so it goes to the integrator |
 | glTF files with pictures beside them | By the path given | Follows from that call |
@@ -140,9 +140,9 @@ In one file, `LICENCES.txt`, put together by the script from texts kept in `scri
 `scripts/package/licences.py` writes those texts from each project's lock file, once for each version we pin.
 
 - Velvet: MIT or Apache 2.0. Velt's runtime and std: the same, with its `NOTICE` (parts from fdlibm, Arm, TypeScript) and mimalloc (MIT).
-- wgpu-native: MIT or Apache 2.0. Its archive has no licence text in it, and it is made of 67 Rust packages on Linux, 89 on all systems
-  together: MIT, Apache 2.0, Zlib, BSD, ISC and Unicode, whose notices must be kept.
-  Where our own build of it goes along (Linux and Windows), the file says so, with the one later change of its makers that is in it.
+- wgpu-native: MIT or Apache 2.0. It is made of 67 Rust packages on Linux, 89 on all systems together: MIT, Apache 2.0, Zlib, BSD, ISC
+  and Unicode, whose notices must be kept. They stand in `packages/gpu/LICENCE-wgpu-native.txt`, so whoever takes that package has them
+  too. The file also names the one later change of its makers that is in it.
 - The AppImage's start program: MIT, with libfuse (LGPL) and others inside.
 - Wayland's protocol files (MIT); dr_libs (public domain, only where sound is). FreeType, HarfBuzz and others are opened, not shipped.
 - The app's own: the city's people (MIT, with their `NOTICE.txt`).
@@ -170,8 +170,8 @@ a SHA-256 beside the file will do. The script takes a certificate's name from th
 
 - The `id` begins with `io.github.velt_lang` for now. The owner is asked before anything is published, as for signing and for the icons,
   which are plain ones until then.
-- The graphics library is the one `scripts/fetch-native.sh` fetches; our own build has the same lock file, so the same licences. A package is
-  refused when its library has another version than the list of licences was made for.
+- The graphics library is built from its source with the program (`docs/wgpu-native.md`), by its makers' lock file. A package is refused when
+  that source has another version than the list of licences was made for.
 - The oldest Linux: Debian 12 and Ubuntu 22.04. So nothing may ask for more than glibc 2.35, and the script refuses what does. Ubuntu 22.04
   itself is still to be tried.
 
