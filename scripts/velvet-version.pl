@@ -26,6 +26,13 @@ if (defined $set) { $space =~ s/^(  version: ")[^"]+/$1$set/m; put($list, $space
 # One of Velvet's packages and what an app asks of it, unless that is the workspace's: `velvet: "^0.1.0"`, `"velvet-kit": "^0.1.0"`.
 my $asked = qr/(?<![\w"-])("?velvet(?:-[\w-]+)?"?\s*:\s*")(?!workspace")([^"]*)(?=")/;
 my (@wrong, $apps);
+# (README.md shows such an app too.)
+if (-e 'README.md') {
+  my $t = text('README.md');
+  if (defined $set && $t =~ s/$asked/$1^$set/g) { put('README.md', $t) }
+  my %other = map { $_ => 1 } grep { $_ ne "^$number" } map { $_->[1] } pairs($t);
+  push @wrong, "README.md asks for $_, and Velvet is $number (scripts/velvet-version.pl --set $number)" for sort keys %other;
+}
 for my $file (sort glob 'apps/*/package.velt') {
   my $app = dirname $file;
   my $t = text($file);
