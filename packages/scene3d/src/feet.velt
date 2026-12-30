@@ -1,37 +1,14 @@
 // scene3d: ground contacts for a pair of legs. Only advance asks the game about the ground.
 
 import { Chain, Humanoid } from "./humanoid";
+import { Clearance } from "./clearance";
+import { Soles } from "./soles";
 import { Pose, PoseLayer } from "./pose";
 import { Stride } from "./stride";
 import { PLANTED, Shoe, STANDING } from "./stride_support";
 import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
 
-/** Height in world coordinates and the normal pointing out of the ground. */
-export struct FootSurface {
-  readonly height: f64;
-  readonly normal: Vec3;
-}
-
-/** At the ankle's x and z, with y at the root. No ground in reach gives null. */
-export type FootGround = (at: Vec3) => FootSurface | null;
-
-const LIMIT: f64 = 35.0 * Math.PI / 180.0;
-
-// Ignore the capsule's clearance and sampling noise. Give the ground full weight at 1 cm.
-function terrain(height: f64, scale: f64): f64 {
-  const t = Math.max(0.0, Math.min(1.0, (Math.abs(height) / scale - 0.002) / 0.008));
-  return t * t * (3.0 - 2.0 * t);
-}
-
-/** Tilt about a horizontal axis, in world space. */
-function slope(normal: Vec3): Vec3 {
-  const axis = UP.cross(normal);
-  const sine = axis.length();
-  if (sine < 1e-8) {
-    return ZERO;
-  }
-  return axis * (Math.min(LIMIT, Math.atan2(sine, normal.y)) / sine);
-}
+import { FootGround, LIMIT, slope, terrain } from "./foot_ground";
 
 class Foot {
   readonly leg: Chain;
@@ -40,6 +17,7 @@ class Foot {
   down: bool = false;
   active: bool = false;
   shoe: Shoe | null = null;
+  fit: Clearance | null = null;
   #guided: bool = false;
   #raw: Vec3 = ZERO;
   #height: f64 = 0.0;
@@ -107,7 +85,10 @@ class Foot {
     const land = !held && support && (dt === 0.0 || this.#remaining === 0.0);
     const point = keep ? this.#print : raw;
     const at = vec3(point.x, base, point.z);
-    const hit = ground === null ? null : ground(at);
+    const fit = this.fit;
+    const hit = fit === null
+      ? ground === null ? null : ground(at)
+      : fit.read(pose, ground, at, foot.rotation, guided && shoe !== null ? shoe.offset(foot.rotation, 1.0) : ZERO, scale);
     if (
       hit === null ||
       !(Math.abs(hit.height - base) <= 0.45 * scale) ||
@@ -187,7 +168,7 @@ class Foot {
   }
 
   /** Read both targets before lowering the hips, which moves both legs. */
-  target(pose: Pose, t: f64, origin: Vec3): f64 {
+  target(pose: Pose, t: f64, origin: Vec3, dt: f64 | null): f64 {
     const { upper, lower, end } = this.leg;
     const hip = pose.modelPlace(upper).position;
     const knee = pose.modelPlace(lower).position;
@@ -199,7 +180,14 @@ class Foot {
     const facing = Quat.fromAxisAngle(UP, yaw) * foot.rotation;
     this.turn = Quat.fromAxisAngle(axis, tilt.length()) * facing;
     // Keep the ball still as the heel rolls. Use this picture's turn, including the slope.
-    if (this.shoe !== null) {
+    const fit = this.fit;
+    if (fit !== null && fit.active) {
+      const shoe = this.shoe;
+      const pivot = shoe === null ? ZERO : shoe.offset(this.turn, t);
+      this.turn = fit.pitch(this.at - pivot, this.turn, this.down, t, dt);
+      const ankle = shoe === null ? this.at : this.at - shoe.offset(this.turn, t);
+      this.at = fit.raise(ankle, this.turn, t, dt);
+    } else if (this.shoe !== null) {
       this.at = this.at - this.shoe.offset(this.turn, t);
     }
     const length = hip.distanceTo(knee) + knee.distanceTo(foot.position);
@@ -273,7 +261,12 @@ class Foot {
     } else if (Math.abs(ankle.rotation.dot(this.turn)) > 1.0 - 1e-12) {
       return;
     }
-    pose.setModelPlace(end, pose.modelPlace(end).position, this.turn);
+    let reached = pose.modelPlace(end).position;
+    // The knee's speed limit may leave the ankle below its target for a step.
+    if (this.fit !== null && this.fit.active && reached.y < this.at.y) {
+      reached = vec3(reached.x, this.at.y, reached.z);
+    }
+    pose.setModelPlace(end, reached, this.turn);
   }
 }
 
@@ -317,6 +310,15 @@ export class Feet extends PoseLayer {
     this.#ground = ground;
   }
 
+  /** Fit the shoes once. On a continuous plane one ground sample per sole suffices. */
+  fit(soles: Soles, options: { plane?: bool } = {}): void {
+    if (soles.model !== this.#plan.model) {
+      throw new Error("scene3d: measure soles on the model used by Feet");
+    }
+    this.#feet[0].fit = new Clearance(soles.left, options.plane ?? false, this.#metre);
+    this.#feet[1].fit = new Clearance(soles.right, options.plane ?? false, this.#metre);
+  }
+
   /** Link once to the stride earlier on this animator. Give joint names for the
    * balls of the feet, or use the estimate for a shoe on the reference body. */
   follow(gait: Stride, balls?: { left: string; right: string }): void {
@@ -350,7 +352,7 @@ export class Feet extends PoseLayer {
     this.#active = false;
     for (const foot of this.#feet) {
       foot.advance(pose, ground, base, scale, dt);
-      this.#active = this.#active || foot.active;
+      this.#active = this.#active || foot.active || (foot.fit !== null && foot.fit.active);
     }
     this.#solve(pose, 1.0, dt);
   }
@@ -366,7 +368,7 @@ export class Feet extends PoseLayer {
     const origin = pose.fromWorld(ZERO);
     let low = 0.0;
     for (const foot of this.#feet) {
-      low = Math.max(low, foot.target(pose, t, origin));
+      low = Math.max(low, foot.target(pose, t, origin, dt));
     }
     if (low > 1e-7) {
       const hips = pose.modelPlace(this.#hips);
