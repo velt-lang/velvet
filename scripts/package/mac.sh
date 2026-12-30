@@ -20,7 +20,7 @@ fits() {
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }
 fits "$built"
-names_no_folder
+names_no_folder "$built"
 
 case "$category" in
   music) kind=public.app-category.music ;;

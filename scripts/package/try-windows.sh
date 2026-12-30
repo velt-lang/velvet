@@ -26,6 +26,10 @@ whole() {
 }
 bad=0
 echo "$(basename "$archive"):"
+# (It is found here if this machine has it, so that the program runs tells nothing about another one.)
+for f in "$folder"/*.exe "$folder"/*.dll; do
+  if [ -f "$f" ] && perl "$here/pe.pl" tell "$f" | grep -qx 'needs vcruntime140.dll'; then echo "NOTE $(basename "$f") needs vcruntime140.dll, which not every Windows has"; fi
+done
 if why=$(whole); then echo "ok   it runs: $why"; else echo "FAIL it runs: $why"; exit 1; fi
 while read -r f; do
   mv "$folder/$f" "$work/away"

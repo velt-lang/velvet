@@ -110,6 +110,7 @@ packed there yet.** What is still to be seen there:
 
 ## Making one on Windows
 
+The folder holds the program and, as Velt links the C of packages as libraries on Windows, our `velt_c_*.dll` that it needs.
 In Git Bash, `scripts/package.sh hello`, then `scripts/package/try-windows.sh target/package/Hello-0.1.0-windows-x64.zip`. **Written without a
 Windows machine, so no app has been packed there yet.** What is known, and how:
 

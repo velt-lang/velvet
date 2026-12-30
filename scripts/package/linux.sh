@@ -18,7 +18,7 @@ fits() {
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }
 fits "$built"
-names_no_folder
+names_no_folder "$built"
 
 # Our words for what an app is and opens, as freedesktop.org has them. Not here: m4a, which nothing decodes on Linux yet.
 case "$category" in
