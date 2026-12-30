@@ -21,13 +21,16 @@ esac
 says() { sed -n "s/^$1: *//p" "apps/$app/app.txt"; }
 named() { sed -n "s/^  $1: \"\(.*\)\",\$/\1/p" "apps/$app/package.velt" | head -n 1; }
 name=$(named name) version=$(named version) about=$(named description)
+# (Its own number, or the one that all members of the workspace have.)
+[ "$version" != workspace ] || version=$(sed -n 's/^  version: "\(.*\)",$/\1/p' velt.workspace.velt)
 title=$(says title) id=$(says id) category=$(says category) opens=$(says opens)
 for it in name version about title id category; do
   [ -n "${!it}" ] || { echo "package: apps/$app doesn't say its $it (app.txt, package.velt)" >&2; exit 1; }
 done
 [ -z "$(git status --porcelain)" ] || echo "package: what isn't committed doesn't go along"
 
-[ -d "$work" ] || mkdir -m 700 "$work"
+# (Not by mkdir -m: Git Bash makes the folder and then says that it may not give it rights.)
+[ -d "$work" ] || (umask 077; mkdir "$work")
 # (Windows may say that the administrators own what one of them made.)
 { [ -O "$work" ] || [ $system = win ]; } && [ ! -L "$work" ] || { echo "package: $work is somebody else's" >&2; exit 1; }
 source=$work/source

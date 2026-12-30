@@ -44,7 +44,7 @@ files:
 |---|---|---|
 | Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
-| The city's people (`apps/neon/src/files.velt`) | `apps/neon/people` or `people`, seen from where it was *started* | A call in `platform`, `filesFolder()`: `../share/<app>`, `Resources`, or beside the `.exe`. Changes a C header, so it goes to the integrator |
+| The city's people (`apps/neon/src/files.velt`) | `people`, seen from where it was *started* | A call in `platform`, `filesFolder()`: `../share/<app>`, `Resources`, or beside the `.exe`. Changes a C header, so it goes to the integrator |
 | glTF files with pictures beside them | By the path given | Follows from that call |
 | Settings | The user's folder; `scripts/env.sh` turns them off here | Nothing |
 | Fonts, hyphenation, ICU | The system's | Nothing; see below |

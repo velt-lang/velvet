@@ -1,7 +1,7 @@
 """saltlight (tool): makes the city's people from Microsoft Rocketbox, as .glb files the engine reads.
 
     python3 -m venv <somewhere> && <somewhere>/bin/pip install numpy pillow
-    <somewhere>/bin/python apps/neon/tools/people/convert.py <folder for what is fetched> <folder for the people> [name ...]
+    <somewhere>/bin/python tools/people/convert.py <folder for what is fetched> <folder for the people> [name ...]
 
 It fetches what it needs (about 75 MB a person) from a fixed version of the library. In the files it makes: metres, y up,
 looking towards -z; 22 bones by name, whose axes are the world's in the pose the person was made in; the movements
