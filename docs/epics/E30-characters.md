@@ -386,8 +386,9 @@ The footprint still follows the same mark. Limit the turn around it
 when one end would cross the ground. Lift by any remaining overlap
 before solving the legs. Let the knee finish bending if the shin would
 otherwise force the shoe through the floor. Ease the correction away
-as the foot lifts. The shoe is rigid in the ankle's axes. A toe that
-bends on its own or a ridge between the three samples can still clip.
+as the foot lifts. Each corner follows its strongest joint, so the toes
+can bend independently of the ankle. A ridge between ground samples or
+a corner shared by several joints can still cross the surface.
 
 The `measure` run compares the lowest corners of both shoes throughout
 each step, including the picture halfway through. It uses each corner's

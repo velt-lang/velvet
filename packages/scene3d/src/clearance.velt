@@ -12,8 +12,12 @@ class Patch {
   read(pose: Pose, hit: FootSurface | null, at: Vec3, scale: f64): void {
     this.normal = ZERO;
     this.height = 0.0;
-    if (hit === null || !(Math.abs(hit.height - at.y) <= 0.45 * scale) ||
-        !hit.normal.isFinite() || !(hit.normal.y > 0.001)) {
+    if (
+      hit === null ||
+      !(Math.abs(hit.height - at.y) <= 0.45 * scale) ||
+      !hit.normal.isFinite() ||
+      !(hit.normal.y > 0.001)
+    ) {
       return;
     }
     const p = pose.fromWorld(vec3(at.x, hit.height, at.z));
@@ -49,6 +53,7 @@ export class Clearance {
   #lift: f64 = 0.0;
   #live: bool = false;
   #was: bool = false;
+  #steady: bool = false;
 
   constructor(sole: Sole, plane: bool, metre: f64) {
     this.#sole = sole;
@@ -61,11 +66,19 @@ export class Clearance {
     return vec3(at.x + delta.x, at.y, at.z + delta.z);
   }
 
-  read(pose: Pose, ground: FootGround | null, at: Vec3, turn: Quat, pivot: Vec3, scale: f64): FootSurface | null {
+  read(
+    pose: Pose,
+    ground: FootGround | null,
+    at: Vec3,
+    turn: Quat,
+    pivot: Vec3,
+    scale: f64,
+  ): FootSurface | null {
     if (ground === null && !this.#live) {
       return null;
     }
     const { heel, ball, toe } = this.#sole;
+    this.#steady = this.#live;
     const mid = this.#under(pose, at, turn.rotate(ball) - pivot);
     const hit = ground === null ? null : ground(mid);
     this.#ball.read(pose, hit, mid, scale);
@@ -117,18 +130,43 @@ export class Clearance {
     return Quat.fromAxisAngle(axis.normalized(), angle) * turn;
   }
 
-  raise(ankle: Vec3, turn: Quat, t: f64, dt: f64 | null): Vec3 {
+  // Carry the toes' own animation through the proposed turn of the ankle.
+  #need(pose: Pose, ankle: Vec3, turn: Quat): f64 {
+    const sole = this.#sole;
+    const foot = pose.modelPlace(sole.ankle);
+    const change = turn * foot.rotation.inverse();
+    const back = this.#plane ? this.#ball : this.#heel;
+    const tip = this.#plane ? this.#ball : this.#toe;
+    let need = 0.0;
+    for (const { node, bands } of sole.sections) {
+      let at = ankle;
+      let rotation = turn;
+      if (node !== sole.ankle) {
+        const p = pose.modelPlace(node);
+        at = ankle + change.rotate(p.position - foot.position);
+        rotation = change * p.rotation;
+      }
+      need = Math.max(
+        need,
+        back.need(at, rotation, bands[0]),
+        this.#ball.need(at, rotation, bands[1]),
+        tip.need(at, rotation, bands[2]),
+      );
+    }
+    return need;
+  }
+
+  raise(pose: Pose, ankle: Vec3, turn: Quat, t: f64, dt: f64 | null): Vec3 {
     if (dt !== null) {
-      const { bands } = this.#sole;
-      const back = this.#plane ? this.#ball : this.#heel;
-      const tip = this.#plane ? this.#ball : this.#toe;
-      const need = Math.max(0.0, back.need(ankle, turn, bands[0]),
-        this.#ball.need(ankle, turn, bands[1]), tip.need(ankle, turn, bands[2]));
+      const need = this.#need(pose, ankle, turn);
       this.#oldLift = dt === 0.0 ? need : this.#lift;
       this.#lift = Math.max(need, this.#oldLift - 0.8 * this.#metre * dt);
       this.#was = this.#live || this.#oldLift > 0.0 || this.#oldPitch !== 0.0;
     }
-    const lift = this.#oldLift + t * (this.#lift - this.#oldLift);
+    let lift = this.#oldLift + t * (this.#lift - this.#oldLift);
+    if (dt === null && t > 0.0 && t < 1.0 && this.#plane && this.#steady && this.#live) {
+      lift = Math.max(lift, this.#need(pose, ankle, turn));
+    }
     return ankle + UP * lift;
   }
 }
