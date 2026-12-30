@@ -7,7 +7,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 source "$here/scripts/env.sh"
 source_dir="${WEB_PACKAGE_TEST_ROOT:-$here/packages}/$package"
 [ -d "$source_dir/tests" ] || { echo "web-package-test: no tests for $package" >&2; exit 2; }
-tmp=$(mktemp -d)
+# (By its real path: a Mac's lies behind a link, through which the files of a workspace don't build, velt #8124.)
+tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
 cp -R "$source_dir" "$tmp/packages/$package"
