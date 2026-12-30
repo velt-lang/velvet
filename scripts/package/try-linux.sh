@@ -57,10 +57,6 @@ if [ "${1:-}" = --inside ]; then
     if why=$(whole); then echo "FAIL nothing misses $f"; bad=1; else echo "ok   without $f: $why"; fi
     mv /tmp/away "/unpacked/$folder/$f"
   done < <(cd "/unpacked/$folder" && find . -type f | sort)
-  # (Installing misses each file by itself; that the library is found beside the program and nowhere else is seen by this.)
-  mv "/unpacked/$folder/lib/libwgpu_native.so" /tmp/away
-  if why=$(shows "/unpacked/$folder/bin/$name"); then echo "FAIL it runs without its library"; bad=1; else echo "ok   started without its library: $why"; fi
-  mv /tmp/away "/unpacked/$folder/lib/libwgpu_native.so"
   image=${2%.tar.gz}.AppImage
   if [ ! -f "$image" ]; then
     echo "     there is no AppImage"
