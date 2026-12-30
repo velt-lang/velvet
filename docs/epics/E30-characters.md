@@ -266,7 +266,9 @@ Give one or more in-place clips. For each, mark one left and one right
 contact in seconds from the beginning of the file. The file may start
 mid-step. `metres` is the distance of **one** step, half the distance from
 left to left. At load time `findStride` can sample a cycle on level ground.
-It looks for one low, steady backward sweep per foot. Mark uncertain
+It looks for one low, steady backward sweep per foot. Follow the ball
+of the foot, estimated from the leg length, because the ankle can turn
+around a planted shoe. Mark uncertain
 contacts by hand. Trim several cycles to one and remove forward root
 travel first. For a borrowed clip, retarget first and measure on the
 wearer.
@@ -278,6 +280,13 @@ the blended step length to advance phase. Phase 0 to 1 goes from left
 to right contact in each clip and 1 to 2 returns to the left, wrapping
 through the file end when needed. A 1.1 second walk and a 0.7 second run
 therefore agree at both contacts even with unequal halves.
+
+An ankle moves in an arc when the thigh turns. At load time measure both
+ankles from contact to mid-stance for each neighbouring pair at a quarter,
+half and three quarters of the blend. Keep the difference from a straight
+blend of the two sweeps. Interpolate this correction between weights,
+leaving each supplied length unchanged at its own speed. This adjusts the
+forward pace. It cannot remove a sideways twist or a slide in the source.
 
 Below walking speed, the walking weight is the square root of the speed
 ratio. Below a quarter of walking speed, use twice the ratio to keep half
@@ -296,9 +305,12 @@ adding a layer. Figure states keep their own walk.
 Run `apps/dolls/tools/stride.velt` with a PNG path for five speeds and
 the last contacts, blue for left and red for right. Pass `measure` and
 the folder of fetched people for the ankle and ball of the foot on a
-plane, without `Feet`. The length of a blend is an approximation because
-it blends joint turns and positions. The ball is a point on the shoe
-estimated from the ankle. There is no toe joint requirement.
+plane, without `Feet`. Compare the walk played on its own at its supplied
+pace with twelve speeds through the blend. Measure horizontal displacement
+from landing to 64% of the step, when the runner takes off. For the ball
+start at 18% to leave out the heel strike. It is a point 13 cm forward and
+7 cm below the ankle on the reference body, scaled with the model.
+There is no toe joint requirement.
 
 Next, the moments of part 4 can report the crossings of 0 and 1 once
 per contact. Turning and sideways steps need directions as well as speed.
