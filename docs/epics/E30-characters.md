@@ -325,37 +325,41 @@ expect contacts to line up in normalised time.
 blends two neighbouring points and offers synchronised cycles. Here one
 phase driven by distance maps to the two contact intervals separately.
 
-### Holding the ball of the foot (proposal before the chart)
+### Holding the ball of the foot
 
-At 1.9 m/s the imported walk held the ankle in none of the 308 samples
-at the ball. It moved 14.75 mm. At 1.1 m/s all 457 samples were held,
-yet the ball moved 10.90 mm. Both the choice of contact and the point
-held matter.
+The ankle can roll over a planted shoe. In the twelve-speed trial above,
+ordinary Feet held the imported ankle for none of 308 samples at the
+ball at 1.9 m/s. At 1.1 m/s it held the ankle in all 457 samples but
+the ball still moved 10.90 mm.
 
-Opt in with `feet.follow(gait)` after adding both layers to the same
-animator, stride first. At load time measure when each ball comes down
-and lifts off relative to its marked step, using the low, backward sweep
-of the shoe. Allow explicit spans for uncertain clips. Blend their ends
-with the same weights as the pose. Each foot has its own interval so
-both may stand in a walk and neither in a run. At each fixed step read
-the current support from phase, also in reverse. Never take a new print
-from `show(t)`.
+```velt
+const feet = animator.add(new Feet(body)); // after adding gait
+feet.begin(ground);
+feet.follow(gait);
+```
+
+Call `follow` once with the stride earlier on this animator. It measures
+how long each shoe stays low and sweeps back from its contact mark.
+For a clip with known timing give the `StrideClip` a field such as
+`support: { left: 0.62, right: 0.67 }`. Each length is in steps from that
+foot's mark to lift-off, greater than zero and less than two. One step
+ends at the next foot's mark. Under one allows flight, over one lets
+both feet stand. Blend the lengths with the same weights as the pose.
+Read the current phase even in reverse.
 
 On contact keep the ball's world point on the moving support. Each step
-take the foot's turn with the ground, including the clip's heel roll.
-Subtract the turned ankle-to-ball vector from the print to get the ankle
-goal for the existing leg solve. Use a named ball joint when given,
-otherwise the same shoe estimate as `findStride`. Keep the knee limit.
-Release softly on lift, lost ground, an unreachable print or fading
-stride. Hand back to ordinary Feet on settling to stand. Keep today's
-path to the bit when no stride is linked.
+and picture, subtract the ankle-to-ball vector turned with the foot and
+the ground. That gives the ankle goal for the leg solve, so the heel
+can roll. By default the point is 13 cm forward and 7 cm below the
+ankle at rest, scaled by the model's units per metre. To use the rest
+position of a joint on each shoe, pass the names under the ankles in
+`feet.follow(gait, { left: "LeftToeBase", right: "RightToeBase" })`.
 
-Repeat the twelve speeds, six contacts and unchanged intervals on both
-figures. Require less than 10 mm total at the ball at every speed. Break
-the link, then pin the ankle instead. Test a heel roll, flight, a moving
-step and a stop separately. Check the old unlinked poses, the fade at
-`every > 1` and zero allocations after warm-up. Save both prints and the
-support flags with the state machine.
+The knee turn and reach limits still apply. Lift-off, losing the ground
+and fading the stride release the print. When the walker has settled,
+the ordinary ankle test takes over. Without `follow` it decides throughout.
+In `dolls`, `measure` shows the same intervals with the link as a third
+case, including how many samples held the foot.
 
 ## 6. A state machine in a file
 
@@ -381,6 +385,35 @@ the first piece can read this complete `walker.states.json`.
 ]}
 ```
 
+The game supplies a `Map<string, Clip>` called `moves`. The two entries
+here are `stand` and `walk`. To play the file in `apps/dolls/tools` use
+
+```velt
+const definition = readStates(name, text, moves);
+const machine = definition.bind(animator);
+const speed = machine.number("speed");
+// After moving the body, once per fixed step
+speed.set(metresPerSecond);
+machine.step(distanceAlongHeading, dt);
+animator.advance(dt);
+// For each picture
+animator.show(t);
+```
+
+In code, `StateMachine.make(rows, moves)` takes `StateRows` with the
+machine's `id`, `start`, `inputs`, `states` and `rules`. An input has an
+`id` and an `initial` number or boolean. A state has an `id` and a `clip`.
+Rules have the same fields as in the file, without `kind`. Bind once
+per actor. Resolve `number` and `flag` once and keep their handles.
+
+The player owns the base clips. Leave `play` and `stop` to it. Inspect
+`state`, `rule` (the last rule taken), `elapsed`, `weight` and `outgoing`
+after a step. An empty outgoing id means the current loop has full weight.
+The first version uses seconds and ignores the distance reserved for
+Stride. It accepts looping clips and uninterrupted fades only.
+
+### Later movements
+
 In the later `runner.states.json` the ground state covers standing, walking and
 running. The game has already bound the movements called `travel`, `leap`
 and `drop` to this model.
@@ -400,12 +433,12 @@ and `drop` to this model.
 ]}
 ```
 
-Use an optional `packages/characters` in row 3. It needs `scene3d`
-and `levels`. Neither needs it. In `src/machine.velt`, `StateMachine.make(rows, moves)`
-accepts typed rows in code. In `src/read.velt`, `readStates(name, text, moves)`
-uses `LevelFile.parse` and feeds the same checker. Keep each line number.
-Bind clip names, stride settings and input slots once. Share the checked,
-immutable table. Each actor has its own clocks, weights and layer instances.
+### Checking the definition
+
+The optional `packages/characters` in row 3 needs `scene3d` and `levels`.
+Neither needs it. The reader uses `LevelFile.parse` and feeds the same
+checker as code in `src/rows.velt`. The players share the checked table.
+Each actor has its own clocks and weights.
 
 Require one machine, a known version and start, unique ids, one movement
 per state, finite numbers, non-negative fades in seconds, integer ranks
@@ -417,10 +450,12 @@ Every comparison must pass. Booleans take `==` and `!=`. Numbers also take
 `<`, `<=`, `>` and `>=`. Reserve `elapsed` for seconds in the state and
 `ended` for the end of a non-looping clip. No expressions or calls.
 Report errors together, for example
-`runner.states.json:8 takeoff.when[1]: unknown input "raise", did you mean "rise"?`.
+`walker.states.json:6: go: "when[0]" unknown input "pace"`.
 A bad first load gives no player. Code gets the same errors by row id.
 
 ### One decision per fixed step
+
+For the later runner the same game loop sets two inputs.
 
 ```velt
 const machine = definition.bind(animator);
@@ -444,18 +479,19 @@ a take-off is possible.
    the previous step. Inputs keep their last values. Of the current state's
    true rules take the lowest rank (default 10), then the first rule id
    in byte order. No second hop even with zero fade. Reordering lines is safe.
-2. On entry the destination becomes current at time zero. During a fade
-   consider only its outgoing rules marked `interrupt` with a strictly
+2. On entry the destination becomes current at time zero. Finish a fade
+   before testing any more rules. Later, during a fade, consider only
+   outgoing rules marked `interrupt` with a strictly
    lower rank number than the rule being faded. Thus landing can cut a
    short jump, and wins over the apex. A blocked rule is tested afresh
    next step. There is no queue of old requests.
 3. Fade linearly from the weights actually reached. Keep outgoing clips
-   running as their shares fall to zero. On interruption take those shares
+   running as their shares fall to zero. Later, on interruption take those shares
    as the new start, with no reset to a full source pose. Zero seconds cuts
    at once. A one-shot holds its last pose until a rule wins. Use bounded
    storage allocated at bind time. Keep one slot per state and continue
    its clock if re-entered while still contributing to the pose.
-4. Advance the base clips, then the stride over them, then `Feet`, masked
+4. When stride states arrive, advance the base clips, then the stride over them, then `Feet`, masked
    arms and aim. Give `Stride.walked` the signed distance actually covered
    even while fading. Its weight is the ground share. Blend the base clips
    in proportion to their remaining shares. Return on the lower foot.
@@ -469,8 +505,14 @@ a take-off is possible.
 
 ### Restart at a step boundary
 
-After step N, `machine.save(into)` writes to reusable storage.
-`machine.restore(saved)` checks the format, machine revision, rig, clips and
+After `animator.advance(dt)` call `const saved = machine.save()`. Reuse
+its storage with `machine.save(saved)`. A player of the same definition,
+revision and model can call `machine.restore(saved)` before the next
+picture or step. Both clocks, fade, inputs, root and sampled poses travel
+together, including the schedule for `every > 1`. This is a local copy.
+Saving or restoring a player with pose layers throws.
+
+For a future file or network checkpoint, check the format, machine revision, rig, clips and
 layer order before changing anything. Use stable ids and exact number bits.
 A mismatch needs the original assets or a fresh agreed state. Restore after
 the body, before N+1, without entering a state again or firing a moment.
@@ -496,7 +538,14 @@ before promising the same bits there.
 
 ### A save while playing
 
-During development, expose the file watcher behind E26 through a small
+Pass the saved text to `definition.change(name, text)` between steps.
+It returns true on installation. False with empty `definition.trouble`
+means the text was unchanged. Otherwise the error explains what to mend.
+Rules can change while playing. Changing a state id, its clip, or the
+names or types of inputs needs a new binding. A new start or default
+applies to new players. Existing players keep their clocks and inputs.
+
+Later expose the file watcher behind E26 through a small
 public adapter. `followStates` reads each saved revision off the drawing
 thread. Validate and bind the whole replacement before the next fixed
 step takes it. A bad save leaves the last good machine running. Report its
@@ -547,7 +596,7 @@ wait for a revision with a deadline.
 - [XState guards](https://stately.ai/docs/guards) choose the first passing
   alternative. We make the order independent of file layout so two edits
   can be joined safely. Its [persistence](https://stately.ai/docs/persistence)
-  includes child state. Here a checkpoint likewise reaches every live layer.
+  includes child state. We plan to extend checkpoints to every live layer.
 
 ## 7. Hands and faces
 
