@@ -1,0 +1,323 @@
+// scene3d: a phase shared by forward movements. The game owns travel, even when a wall stops it.
+import { UP, Vec3 } from "velvet-math";
+import { Clip } from "./clip";
+import { BoneMask } from "./clip_layer";
+import { inPlace } from "./find_stride";
+import { Humanoid } from "./humanoid";
+import { Pose, PoseLayer, read, write } from "./pose";
+import { StrideLengths } from "./stride_length";
+import { AIR, PLANTED, Shoe, STANDING } from "./stride_support";
+import { between, checkCycle, problem, StrideClip, StridePose, timeAt } from "./stride_clip";
+
+export type StrideOptions = {
+  stand?: Clip;
+  bones?: BoneMask;
+  /** Initial influence and seconds to fade in. */
+  weight?: f64;
+  fade?: f64;
+};
+
+function pace(row: StrideClip): f64 {
+  return 2.0 * row.metres / row.clip.duration;
+}
+
+function check(body: Humanoid, pose: StridePose, row: StrideClip, previous: f64): void {
+  const { clip, metres, left, right } = row;
+  checkCycle(body, clip);
+  if (!(left >= 0.0 && left < clip.duration)) {
+    throw problem(clip, "left", "put the contact in seconds inside the cycle");
+  }
+  if (!(right >= 0.0 && right < clip.duration && left !== right)) {
+    throw problem(clip, "right", "mark a distinct contact in seconds inside the cycle");
+  }
+  if (!(metres > 0.0 && pace(row) > previous && pace(row) < Infinity)) {
+    throw problem(clip, "left and right", "give positive metres per step and distinct speeds");
+  }
+  inPlace(body, pose, clip);
+}
+
+/**
+ * Add before Feet and the arms. Once per fixed step, give walked the actual forward
+ * distance, or let step return the distance to move. Call Animator.advance afterwards.
+ * A stop holds the phase while both feet settle. A push backwards retraces the step.
+ * All clips are in place, in the same model units as the distance.
+ */
+export class Stride extends PoseLayer {
+  readonly #body: Humanoid;
+  readonly #forward: Vec3;
+  readonly #rows: readonly StrideClip[];
+  readonly #lengths: StrideLengths;
+  readonly #stand: Clip | null;
+  readonly #bones: BoneMask | null;
+  readonly #a: StridePose;
+  readonly #b: StridePose;
+  #before: f64[];
+  #now: f64[];
+  #phase: f64 = 0.0;
+  #idle: f64 = 0.0;
+  #index: i64 = 0;
+  #part: f64 = 0.0;
+  #blendSpeed: f64 = 0.0;
+  #started: bool = false;
+  #stopping: f64 = 0.0;
+  #behind: f64 = 0.0;
+  #amount: f64 = 1.0;
+  #last: f64 = 1.0;
+  #goal: f64 = 1.0;
+  #rate: f64 = 0.0;
+  #returning: bool = false;
+  #remove: bool = false;
+  #sample: i64 = 0;
+
+  constructor(body: Humanoid, clips: readonly StrideClip[], options: StrideOptions = {}) {
+    super();
+    if (clips.length === 0) {
+      throw new Error("scene3d: Stride needs a clip with left and right foot marks");
+    }
+    const a = new StridePose(body);
+    this.#body = body;
+    const { places, legs } = body;
+    this.#forward = UP.cross(places[legs[1].upper] - places[legs[0].upper]).normalized();
+    this.#rows = clips.toSorted((x, y) => pace(x) - pace(y));
+    let previous = 0.0;
+    for (const row of this.#rows) {
+      check(body, a, row, previous);
+      previous = pace(row);
+    }
+    this.#bones = options.bones ?? null;
+    if (this.#bones !== null && this.#bones.model !== body.model) {
+      throw problem(clips[0].clip, "left and right", "make the mask on this model");
+    }
+    this.#stand = options.stand ?? null;
+    if (this.#stand !== null) {
+      checkCycle(body, this.#stand);
+      inPlace(body, a, this.#stand);
+    }
+    this.#a = a;
+    this.#lengths = new StrideLengths(body, this.#rows, this.#stand, this.#forward);
+    this.#b = new StridePose(body);
+    this.#before = this.#b.data.slice();
+    this.#now = this.#b.data.slice();
+    this.#amount = (options.fade ?? 0.0) > 0.0 ? 0.0 : options.weight ?? 1.0;
+    this.#last = this.#amount;
+    this.fadeTo(options.weight ?? 1.0, options.fade ?? 0.0);
+    this.#returning = false;
+  }
+
+  /** In steps, from left contact (0) through right (1) to the next left (2). */
+  get phase(): f64 {
+    return this.#phase;
+  }
+
+  get weight(): f64 {
+    return this.#amount;
+  }
+
+  /** For Feet.follow. Measure only when a game asks for planted shoes. */
+  shoe(body: Humanoid, side: i64, metre: f64, name: string | null): Shoe {
+    const end = body.legs[side].end;
+    if (body.model !== this.#body.model || end !== this.#body.legs[side].end) {
+      throw new Error("scene3d: use the same model and ankles for Stride and Feet");
+    }
+    const masked = this.#bones !== null && this.#bones.weight(end) === 0.0;
+    // Each shoe reads once per pose. An immediate removal leaves the weight
+    // unchanged, but there is no new stride sample before Feet runs.
+    let seen = this.#sample;
+    return new Shoe(body, this.#rows, side, metre, name, (spans) => {
+      const advanced = seen !== this.#sample;
+      seen = this.#sample;
+      if (masked || this.finished || !advanced) {
+        return STANDING;
+      }
+      if (this.#amount !== this.#goal) {
+        return AIR;
+      }
+      if (this.#amount === 0.0) {
+        return STANDING;
+      }
+      if (this.#stopping >= 0.2 || !this.#started) {
+        return STANDING;
+      }
+      if (this.#stopping > 0.0) {
+        return AIR;
+      }
+      const i = this.#index;
+      const a = i === 0 ? spans[0] : spans[i - 1];
+      const b = i === (spans.length as i64) ? a : spans[i];
+      const end = a + (b - a) * this.#part;
+      const since = this.#phase - (side as f64);
+      return (since < 0.0 ? since + 2.0 : since) < end ? PLANTED : AIR;
+    });
+  }
+
+  /** Leave the layer on the animator during a jump. On return start on the lower foot. */
+  fadeTo(weight: f64, seconds: f64): void {
+    if (!(weight >= 0.0 && weight <= 1.0 && seconds >= 0.0 && seconds < Infinity)) {
+      throw problem(
+        this.#rows[0].clip,
+        "left and right",
+        "give weight 0 to 1 and non-negative seconds",
+      );
+    }
+    if (this.#goal === 0.0 && weight > 0.0) {
+      this.#returning = true;
+    }
+    this.#goal = weight;
+    this.#rate = seconds > 0.0 ? Math.abs(weight - this.#amount) / seconds : 0.0;
+    if (seconds === 0.0) {
+      this.#amount = weight;
+    }
+  }
+
+  override fadeOut(seconds: f64): void {
+    this.#remove = true;
+    this.fadeTo(0.0, seconds);
+  }
+
+  /** For a character moved by the game. Speeds are forward distances per second. */
+  step(speed: f64, dt: f64): f64 {
+    const metres = speed * dt;
+    this.walked(metres, dt);
+    return metres;
+  }
+
+  /** Signed distance along the body's forward axis. No travel settles the pose in 0.2 s. */
+  walked(metres: f64, dt: f64): void {
+    const speed = Math.abs(metres / dt);
+    if (!(dt > 0.0 && dt < Infinity && speed < Infinity)) {
+      throw problem(
+        this.#rows[0].clip,
+        "left and right",
+        "give finite distance and positive seconds",
+      );
+    }
+    if (this.#goal === 0.0 && this.#amount === 0.0) {
+      return;
+    }
+    this.#idle += dt;
+    if (speed === 0.0) {
+      this.#settle(dt);
+      return;
+    }
+    if (this.#stopping >= 0.2 && this.#started) {
+      this.#phase = this.#behind;
+    }
+    this.#stopping = 0.0;
+    // Ease only the choice of pose. The distance is never filtered.
+    const blend = this.#started ? Math.min(1.0, dt / 0.08) : 1.0;
+    this.#blendSpeed += (speed - this.#blendSpeed) * blend;
+    this.#started = true;
+    const length = this.#choose(this.#blendSpeed);
+    if (length > 0.0) {
+      const by = this.#phase + metres / length;
+      this.#phase = by - 2.0 * Math.floor(by * 0.5);
+    }
+  }
+
+  #settle(dt: f64): void {
+    if (!this.#started || this.#stopping >= 0.2) {
+      return;
+    }
+    if (this.#stopping === 0.0) {
+      // Take the last sampled stance before it disappears into idle. The foot
+      // behind swings first, so the opposite foot begins the next contact.
+      const { legs } = this.#body;
+      const [left, right] = [legs[0].end, legs[1].end];
+      const a = this.#a.at(left) - this.#a.at(right);
+      const b = this.#b.at(left) - this.#b.at(right);
+      this.#behind = this.#forward.dot(a.lerp(b, this.#part)) < 0.0 ? 1.0 : 0.0;
+    }
+    const left = 0.2 - this.#stopping;
+    this.#stopping = Math.min(0.2, this.#stopping + dt);
+    this.#blendSpeed *= (0.2 - this.#stopping) / left;
+    this.#choose(this.#blendSpeed);
+  }
+
+  #choose(speed: f64): f64 {
+    const rows = this.#rows;
+    const first = rows[0];
+    const walk = pace(first);
+    if (speed < walk) {
+      // Below a quarter of walking pace keep half the walking cadence.
+      const ratio = speed / walk;
+      this.#index = 0;
+      this.#part = Math.min(Math.sqrt(ratio), 2.0 * ratio);
+      return this.#lengths.at(0, this.#part, first.metres * this.#part);
+    }
+    let i: i64 = 1;
+    while (i < (rows.length as i64) && speed >= pace(rows[i])) {
+      i += 1;
+    }
+    this.#index = i;
+    const a = rows[i - 1];
+    if (i === (rows.length as i64)) {
+      this.#part = 0.0;
+      return a.metres;
+    }
+    const b = rows[i];
+    this.#part = (speed - pace(a)) / (pace(b) - pace(a));
+    const nominal = a.metres + (b.metres - a.metres) * this.#part;
+    return this.#lengths.at(i, this.#part, nominal);
+  }
+
+  #take(): void {
+    const [a, b, i, rows] = [this.#a, this.#b, this.#index, this.#rows];
+    if (i === 0) {
+      const stand = this.#stand;
+      a.take(stand, stand === null ? 0.0 : this.#idle % stand.duration);
+    } else {
+      a.take(rows[i - 1].clip, timeAt(rows[i - 1], this.#phase));
+    }
+    const part = this.#part;
+    if (part > 0.0) {
+      b.take(rows[i].clip, timeAt(rows[i], this.#phase));
+    }
+    const [one, two, to] = [a.data, b.data, this.#now];
+    for (let n: i64 = 0; n < (this.#body.model.nodes.length as i64); n++) {
+      const from = read(one, n);
+      write(to, n, part > 0.0 ? between(from, read(two, n), part) : from);
+    }
+  }
+
+  override advance(pose: Pose, dt: f64): void {
+    if (pose.model !== this.#body.model) {
+      throw problem(this.#rows[0].clip, "left and right", "retarget the stride to this model");
+    }
+    if (this.#returning) {
+      const legs = this.#body.legs;
+      const left = pose.modelPlace(legs[0].end).position.y;
+      const right = pose.modelPlace(legs[1].end).position.y;
+      this.#phase = left <= right ? 0.0 : 1.0;
+      this.#returning = false;
+    }
+    this.#sample += 1;
+    this.#last = this.#amount;
+    const change = this.#rate * dt;
+    this.#amount =
+      this.#amount < this.#goal
+        ? Math.min(this.#goal, this.#amount + change)
+        : Math.max(this.#goal, this.#amount - change);
+    if (this.#remove && this.#amount === 0.0) {
+      this.finished = true;
+    }
+    [this.#before, this.#now] = [this.#now, this.#before];
+    this.#take();
+    this.show(pose, 1.0);
+  }
+
+  override show(pose: Pose, t: f64): void {
+    const weight = this.#last + (this.#amount - this.#last) * t;
+    if (weight <= 0.0) {
+      return;
+    }
+    const [a, b, mask] = [this.#before, this.#now, this.#bones];
+    for (let n: i64 = 0; n < pose.length; n++) {
+      const w = mask === null ? weight : weight * mask.weight(n);
+      if (w > 0.0) {
+        const to = between(read(a, n), read(b, n), t);
+        const p = w === 1.0 ? to : between(pose.place(n), to, w);
+        pose.setPlace(n, p.position, p.rotation, p.scale);
+      }
+    }
+  }
+}
