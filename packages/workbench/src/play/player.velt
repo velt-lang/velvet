@@ -29,6 +29,39 @@ class Begun {
   }
 }
 
+/** What one look is about. */
+type Wish = {
+  /** Which one it is. */
+  readonly turn: i64;
+  /** The file that is shown; "": none. */
+  readonly path: string;
+  readonly roots: readonly string[];
+  readonly runners: readonly Runner[];
+};
+
+/** `own`: what the file belongs to, the best first. `others`: what is in the opened folders. */
+type Found = { readonly own: readonly Configuration[]; readonly others: readonly Configuration[] };
+
+/** (One that can't look has found nothing: the others' count.) */
+async function foundBy(
+  runner: Runner,
+  paths: readonly string[],
+): Promise<readonly (readonly Configuration[])[]> {
+  try {
+    return await runner.find(paths);
+  } catch (_) {
+    return [];
+  }
+}
+
+async function lookedFor({ path, roots, runners }: Wish): Promise<Found> {
+  const paths = path === "" ? roots : [path, ...roots];
+  const each = await Promise.all(runners.map((r) => foundBy(r, paths)));
+  const at = (i: i64): Configuration[] => each.flatMap((all) => [...(all.at(i) ?? [])]);
+  const first = path === "" ? 0 : 1;
+  return { own: path === "" ? [] : at(0), others: roots.flatMap((_, i) => at((i as i64) + first)) };
+}
+
 export class Player {
   readonly #bench: Bench;
   readonly #goings: Goings;
@@ -39,6 +72,13 @@ export class Player {
   /** The one that somebody chose; "": none, and the file that is shown decides. */
   #chosen: string = "";
   #last: Configuration | null = null;
+  #found: Found = { own: [], others: [] };
+  /** Counts the looks: only what the last one finds counts. */
+  #turn: i64 = 0;
+  #isLooking: bool = false;
+  #hasLooked: bool = false;
+  /** The look that comes after the one that goes on. */
+  #next: Wish | null = null;
 
   constructor(bench: Bench, marks: BuildMarks, failed: (run: Run) => void) {
     [this.#bench, this.#goings, this.#marks, this.#failed] = [bench, bench.goings, marks, failed];
@@ -46,29 +86,74 @@ export class Player {
 
   /**
    * Looks what there is to play: that of the file that is shown first. Next is the one that was chosen, that of the file, the last one, or
-   * the first there is. (It asks the disk; an effect calls it, when another file is shown.)
+   * the first there is. (The disk is asked on another thread. An effect calls this, when another file is shown.)
    */
   look(): void {
-    const bench = this.#bench;
-    const [path, runners] = [bench.group.value.shown.value, bench.runners.all];
-    const own = path === "" ? [] : runners.flatMap((r) => [...r.find(path)]);
+    this.#next = this.#wish();
+    if (!this.#isLooking) {
+      const _ = this.#looks();
+    }
+  }
+
+  /** (All that an effect is to hear of is read here.) */
+  #wish(): Wish {
+    const { group, roots, runners } = this.#bench;
+    this.#turn += 1;
+    return { turn: this.#turn, path: group.value.shown.value, roots, runners: runners.all };
+  }
+
+  /** One look at a time: of those that are asked for meanwhile only the last one comes. */
+  async #looks(): Promise<void> {
+    this.#isLooking = true;
+    for (let wish = this.#next; wish !== null; wish = this.#next) {
+      this.#next = null;
+      this.#take(wish, await lookedFor(wish));
+    }
+    this.#isLooking = false;
+  }
+
+  /** Until then what was found before stays. */
+  #take({ turn }: Wish, found: Found): void {
+    if (turn === this.#turn) {
+      [this.#found, this.#hasLooked] = [found, true];
+      this.#show();
+    }
+  }
+
+  #show(): void {
+    const { all, next } = this.#playable(this.#found);
+    this.#goings.runs.found(all, next);
+  }
+
+  /** `next`: what Play is about when nothing goes on; "": there is nothing. */
+  #playable({ others, own }: Found): { all: Configuration[]; next: string } {
     const all = [...own];
     const last = this.#last;
-    for (const c of [
-      ...bench.roots.flatMap((at) => runners.flatMap((r) => [...r.find(at)])),
-      ...(last === null ? [] : [last]),
-    ]) {
+    for (const c of [...others, ...(last === null ? [] : [last])]) {
       if (!all.some((f) => f.id === c.id)) {
         all.push(c);
       }
     }
     const wishes = [this.#chosen, own.at(0)?.id ?? "", last?.id ?? ""];
-    const next = wishes.find((w) => w !== "" && all.some((c) => c.id === w)) ?? "";
-    this.#goings.runs.found(all, next);
+    const next =
+      wishes.find((w) => w !== "" && all.some((c) => c.id === w)) ??
+      all.find((c) => c.wrong === "")?.id ??
+      "";
+    return { all, next };
+  }
+
+  /** The one with this id, or the one that Play is about ("" for `id`), as the disk has it now. */
+  async #foundNow(id: string): Promise<Configuration | null> {
+    const wish = this.#wish();
+    const found = await lookedFor(wish);
+    this.#take(wish, found);
+    const { all, next } = this.#playable(found);
+    return all.find((c) => c.id === (id === "" ? next : id)) ?? null;
   }
 
   choose(id: string): void {
     this.#chosen = id;
+    this.#show();
     this.look();
   }
 
@@ -86,11 +171,11 @@ export class Player {
       : this.#begun.get(run.id)?.what ?? null;
   }
 
-  /** Whether `play` would do something. (With nothing to play it says so.) */
+  /** Whether `play` would do something. (With nothing to play it says so. Before the first look came back nobody knows.) */
   plays(way: Way | null): bool {
     const [run, what] = [this.going, this.#what];
     if (what === null || way === null && run === null) {
-      return way === null;
+      return way === null || !this.#hasLooked;
     }
     const to = way ?? what.ways.at(0) ?? "run";
     return what.ways.includes(to) &&
@@ -102,12 +187,12 @@ export class Player {
    * once the yes is there. One that is paused goes on. `id`: "" is what Play is about.
    */
   async play(way: Way | null = null, id: string = ""): Promise<void> {
-    // (There may be one now where was none when it was looked.)
-    this.look();
+    const going = this.going;
+    // (There may be one now where was none when it was looked. What was meant is what belongs to the file that is shown now.)
     const what =
-      id === ""
-        ? this.#what
-        : this.#goings.runs.play.configurations.find((c) => c.id === id) ?? null;
+      id === "" && going !== null
+        ? this.#begun.get(going.id)?.what ?? null
+        : await this.#foundNow(id);
     if (what === null) {
       this.#bench.said.value = NONE;
       return;
