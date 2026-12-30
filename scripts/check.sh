@@ -32,6 +32,8 @@ step "Linux code in its place" linux
 step "breaks match the code" scripts/breaks.pl
 step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
+step "one wgpu-native for C and Rust" scripts/same-headers.sh
+step "other headers are told of" scripts/same-headers-test.sh
 step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
 step limits scripts/limit-test.sh
