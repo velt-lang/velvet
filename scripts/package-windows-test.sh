@@ -63,6 +63,13 @@ all() {
 }
 all || exit 1
 
+# The folder that package.sh builds in, made by its own line: nobody else's to write in, and Git Bash must be able to make it.
+line=$(grep -F '[ -d "$work" ] ||' scripts/package.sh)
+(set -e; work=$work/built; eval "$line"; ls -ld "$work") > "$work/said" 2>&1; code=$?
+case "$(uname -s)" in MINGW*|MSYS*) rights='^d' ;; *) rights='^drwx------' ;; esac # (Windows has rights of another kind)
+is "the folder it is built in can be made" 0 "$rights"
+[ $bad = 0 ] || exit 1
+
 missed=0
 without() {
   local file=$work/root/scripts/package/$1

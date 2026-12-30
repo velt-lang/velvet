@@ -27,7 +27,8 @@ for it in name version about title id category; do
 done
 [ -z "$(git status --porcelain)" ] || echo "package: what isn't committed doesn't go along"
 
-[ -d "$work" ] || mkdir -m 700 "$work"
+# (Not by mkdir -m: Git Bash makes the folder and then says that it may not give it rights.)
+[ -d "$work" ] || (umask 077; mkdir "$work")
 # (Windows may say that the administrators own what one of them made.)
 { [ -O "$work" ] || [ $system = win ]; } && [ ! -L "$work" ] || { echo "package: $work is somebody else's" >&2; exit 1; }
 source=$work/source
