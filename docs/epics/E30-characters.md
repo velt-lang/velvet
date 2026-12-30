@@ -325,6 +325,38 @@ expect contacts to line up in normalised time.
 blends two neighbouring points and offers synchronised cycles. Here one
 phase driven by distance maps to the two contact intervals separately.
 
+### Holding the ball of the foot (proposal before the chart)
+
+At 1.9 m/s the imported walk held the ankle in none of the 308 samples
+at the ball. It moved 14.75 mm. At 1.1 m/s all 457 samples were held,
+yet the ball moved 10.90 mm. Both the choice of contact and the point
+held matter.
+
+Opt in with `feet.follow(gait)` after adding both layers to the same
+animator, stride first. At load time measure when each ball comes down
+and lifts off relative to its marked step, using the low, backward sweep
+of the shoe. Allow explicit spans for uncertain clips. Blend their ends
+with the same weights as the pose. Each foot has its own interval so
+both may stand in a walk and neither in a run. At each fixed step read
+the current support from phase, also in reverse. Never take a new print
+from `show(t)`.
+
+On contact keep the ball's world point on the moving support. Each step
+take the foot's turn with the ground, including the clip's heel roll.
+Subtract the turned ankle-to-ball vector from the print to get the ankle
+goal for the existing leg solve. Use a named ball joint when given,
+otherwise the same shoe estimate as `findStride`. Keep the knee limit.
+Release softly on lift, lost ground, an unreachable print or fading
+stride. Hand back to ordinary Feet on settling to stand. Keep today's
+path to the bit when no stride is linked.
+
+Repeat the twelve speeds, six contacts and unchanged intervals on both
+figures. Require less than 10 mm total at the ball at every speed. Break
+the link, then pin the ankle instead. Test a heel roll, flight, a moving
+step and a stop separately. Check the old unlinked poses, the fade at
+`every > 1` and zero allocations after warm-up. Save both prints and the
+support flags with the chart.
+
 ## 6. The chart is a data file (proposal)
 
 The game decides whether a jump succeeded and moves the body. The chart
