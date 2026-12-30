@@ -1,14 +1,18 @@
-// Time the ordinary player alone, for comparison before and after a change to layers.
-// Build the same file against both revisions and run the two executables in turns.
-import { Quat, vec3 } from "velvet-math";
+// With no argument, time the ordinary player alone for comparison across revisions.
+// For three crowds in turns, on one revision, pass "stride" after the file name.
+import { Quat, UP, vec3 } from "velvet-math";
 import { dummy } from "velvet-ragdoll";
-import { Animator, World } from "velvet-scene3d";
+import { Animator, Feet, findBones, Stride, StrideClip, World } from "velvet-scene3d";
 import { FigureKind } from "../src/lib";
 
 const COUNT = 200;
 const DT = 1.0 / 60.0;
 
 function main() {
+  if ((process.argv[2] ?? "") === "stride") {
+    compare();
+    return;
+  }
   const { model, walk, pace } = new FigureKind(dummy());
   const world = new World();
   const crowd: Animator[] = [];
@@ -37,4 +41,93 @@ function main() {
   console.log(
     `${COUNT} walkers without layers, step and picture: best ${times[0]} ms, median ${mid} ms`,
   );
+}
+
+const WALKERS = 100;
+
+// Keep the same walk, speed and phase offsets. Only the source of the pose
+// and whether Feet reads the marks change. The ground is always a plane.
+class Crowd {
+  readonly world: World = new World();
+  readonly players: Animator[] = [];
+  readonly strides: Stride[] = [];
+  readonly times: f64[] = [];
+
+  constructor(kind: FigureKind, useStride: bool, follow: bool) {
+    const body = findBones(kind.model);
+    const { walk, pace } = kind;
+    // The two contacts in moves.velt are half a cycle apart.
+    const cycle: StrideClip = {
+      clip: walk,
+      left: 0.0,
+      right: walk.duration * 0.5,
+      metres: pace * walk.duration * 0.5,
+    };
+    for (let i = 0; i < WALKERS; i++) {
+      const player = new Animator(this.world, kind.model.addTo(this.world));
+      const from = walk.duration * i / WALKERS;
+      const feet = new Feet(body, kind.metre);
+      if (useStride) {
+        const gait = player.add(new Stride(body, [cycle], { stand: kind.stand }));
+        if (from > 0.0) {
+          gait.walked(pace * from, from);
+        }
+        if (follow) {
+          feet.follow(gait);
+        }
+        this.strides.push(gait);
+      } else {
+        const _ = player.play(walk, { from });
+      }
+      feet.begin((at) => ({ height: 0.0, normal: UP }));
+      const _ = player.add(feet);
+      this.players.push(player);
+    }
+  }
+
+  time(kind: FigureKind, tick: i64): f64 {
+    const distance = kind.pace * DT;
+    const z = -(tick as f64) * distance;
+    const start = performance.now();
+    for (const gait of this.strides) {
+      gait.walked(distance, DT);
+    }
+    for (const [j, player] of this.players.entries()) {
+      player.moveTo(vec3(j * 2.0, 0.0, z), kind.ahead);
+      player.advance(DT);
+      player.show(0.5);
+    }
+    const elapsed = performance.now() - start;
+    this.world.update();
+    return elapsed;
+  }
+
+  report(label: string): void {
+    const sorted = this.times.toSorted((a, b) => a - b);
+    const half = Math.floor(sorted.length / 2.0);
+    const mid = (sorted[half - 1] + sorted[half]) * 0.5;
+    console.log(`${WALKERS} walkers, ${label}: best ${sorted[0]} ms, median ${mid} ms`);
+  }
+}
+
+function compare(): void {
+  const kind = new FigureKind(dummy());
+  const plain = new Crowd(kind, false, false);
+  const gait = new Crowd(kind, true, false);
+  const linked = new Crowd(kind, true, true);
+  const crowds = [plain, gait, linked];
+  // All six orders, with each crowd at the same tick before moving on.
+  for (let i: i64 = 0; i < 660; i++) {
+    for (let j: i64 = 0; j < 3; j++) {
+      const crowd = crowds[(i + (i % 2 === 0 ? j : 2 * j)) % 3];
+      const elapsed = crowd.time(kind, i);
+      if (i >= 60) {
+        crowd.times.push(elapsed);
+      }
+    }
+  }
+  console.log("Plane, one step and one picture halfway between steps");
+  plain.report("walk clip + Feet");
+  gait.report("Stride + Feet");
+  linked.report("Stride + Feet.follow");
 }
