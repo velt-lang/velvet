@@ -13,7 +13,7 @@ mkdir -p "$tmp/packages" "$tmp/scripts/web"
 cp -R "$source_dir" "$tmp/packages/$package"
 cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 # (The version of all packages stands there, and each of them only says so.)
-sed 's|^  members: .*|  members: ["packages/*"],|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
+perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
   cp "$here/scripts/web/gpu-browser.test.velt" "$tmp/packages/$package/tests/gpu-browser.test.velt"
 fi

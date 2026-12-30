@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the people who walk in the city into apps/neon/people, checked against a SHA-256. Without them the city's own
+# Downloads the people who walk in the city into the folder people of the app, checked against a SHA-256. Without them the city's own
 # figures walk alone. They are made from Microsoft's Rocketbox (MIT, see LICENSE.md and NOTICE.txt beside them) by
 # people/convert.py. With a file as argument that is taken in place of the download.
 set -euo pipefail
