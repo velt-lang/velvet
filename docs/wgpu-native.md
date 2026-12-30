@@ -2,7 +2,8 @@
 
 Velvet draws through [wgpu-native](https://github.com/gfx-rs/wgpu-native), v29.0.1.1 on every system. Its source lies in
 `packages/gpu/native/wgpu-native`, a Rust crate that `packages/gpu/package.velt` names as one of the package's C libraries: Velt builds it
-with our C and puts it into the program. An app needs no library beside it, no variable and no download of ours.
+with our C. On macOS and Linux both are in the program, and an app needs no library beside it; on Windows they are DLLs that lie
+beside it, as Velt links C there. No system needs a variable or a download of ours.
 
 ## What it takes
 
