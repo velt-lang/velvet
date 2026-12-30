@@ -11,8 +11,10 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "linux.h"
 
@@ -191,7 +193,25 @@ static int connect_stream(vsnd_pipewire *p) {
                              &format, 1) >= 0;
 }
 
-vsnd_pipewire *vsnd_pipewire_open(vsnd_output *o) {
+// Where the library looks for the service: a socket by a name, in the user's folder or the system's.
+uint64_t vsnd_pipewire_place(void) {
+  const char *name = getenv("PIPEWIRE_REMOTE"), *own = getenv("PIPEWIRE_RUNTIME_DIR");
+  const char *const folders[] = {own ? own : getenv("XDG_RUNTIME_DIR"), "/run/pipewire"};
+  uint64_t place = 0;
+  for (int i = 0; i < 2; i++) {
+    char path[512];
+    struct stat s;
+    const int n = folders[i] ? snprintf(path, sizeof path, "%s/%s", folders[i], name ? name : "pipewire-0") : 0;
+    place *= 31;
+    if (n > 0 && n < (int)sizeof path && !stat(path, &s)) {
+      place += (uint64_t)s.st_ino * 1000003 + (uint64_t)s.st_ctim.tv_sec * 1000000007 + (uint64_t)s.st_ctim.tv_nsec + 1;
+    }
+  }
+  return place;
+}
+
+vsnd_pipewire *vsnd_pipewire_open(vsnd_output *o, int *answers) {
+  *answers = 0;
   static pthread_once_t once = PTHREAD_ONCE_INIT;
   pthread_once(&once, load);
   vsnd_pipewire *p = there ? calloc(1, sizeof *p) : NULL;
@@ -213,6 +233,7 @@ vsnd_pipewire *vsnd_pipewire_open(vsnd_output *o) {
   }
   f_pw_thread_loop_lock(p->loop);
   const int ok = find_sinks(p) && connect_stream(p);
+  *answers = p->answered;
   f_pw_thread_loop_unlock(p->loop);
   if (!ok) {
     vsnd_pipewire_close(p);
