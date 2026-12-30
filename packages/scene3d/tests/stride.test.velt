@@ -1,0 +1,261 @@
+// A small rig with keys at known contacts. Forward is -z. The feet are
+// translated so the distance travelled during a planted step is exact.
+import { describe, expect, it } from "velt/test";
+import { ONE, Quat, UP, vec3, Vec3, ZERO } from "velvet-math";
+import {
+  Animator, Between, BoneMask, Clip, clipLayer, findStride, Humanoid, Model, ModelNode, Moves,
+  Stride, StrideClip, Track, World,
+} from "../src/lib";
+
+const DT = 1.0 / 60.0;
+
+function node(name: string, parent: i64, position: Vec3): ModelNode {
+  return { name, parent, rotation: Quat.none, position, scale: ONE, parts: [], light: null, skin: -1 };
+}
+
+function person(): Humanoid {
+  const nodes = [node("hips", -1, UP)];
+  for (const x of [-0.1, 0.1]) {
+    const n = nodes.length as i64;
+    nodes.push(node("thigh", 0, vec3(x, 0.0, 0.0)));
+    nodes.push(node("shin", n, -UP * 0.45));
+    nodes.push(node("ankle", n + 1, -UP * 0.45));
+  }
+  const model = new Model(nodes);
+  const legs = [{ upper: 1 as i64, lower: 2 as i64, end: 3 as i64 },
+                { upper: 4 as i64, lower: 5 as i64, end: 6 as i64 }];
+  return {
+    model, legs, label: "walker", ambiguous: [], hips: 0, spine: [], neck: -1, head: -1, arms: [],
+    turns: nodes.map((_) => Quat.none),
+    places: [UP, UP - vec3(0.1, 0.0, 0.0), UP * 0.55, UP * 0.1, UP + vec3(0.1, 0.0, 0.0), UP * 0.55, UP * 0.1],
+  };
+}
+
+function movement(n: i64, times: f32[], values: f32[]): Track {
+  return { node: n, moves: Moves.Position, between: Between.Straight, times, values };
+}
+
+// left, swing, right, swing. A shifted start puts the first left contact at 3/4.
+function cycle(seconds: f64, metres: f64, start: i64 = 0, repeat: i64 = 1): StrideClip {
+  const tracks: Track[] = [];
+  for (const side of [0, 2] as i64[]) {
+    const [times, values]: [f32[], f32[]] = [[], []];
+    for (let i: i64 = 0; i <= 4 * repeat; i++) {
+      const part = (i + start + side) % 4;
+      const z = part === 0 ? -metres / 2.0 : part === 2 ? metres / 2.0 : 0.0;
+      times.push(((i as f64) * seconds * 0.25) as f32);
+      values.push(0.0, part === 3 ? -0.25 : -0.45, z as f32);
+    }
+    tracks.push(movement(side === 0 ? 3 : 6, times, values));
+  }
+  const clip = new Clip("stride", tracks);
+  return { clip, metres, left: seconds * (((4 - start) % 4) as f64) / 4.0,
+    right: seconds * (((6 - start) % 4) as f64) / 4.0 };
+}
+
+const slow = cycle(1.1, 0.55);
+const fast = cycle(0.7, 1.05, 1);
+
+class Walker {
+  readonly body: Humanoid = person();
+  readonly world: World = new World();
+  readonly player: Animator;
+  readonly gait: Stride;
+  distance: f64 = 0.0;
+
+  constructor(rows: StrideClip[] = [fast, slow]) {
+    this.player = new Animator(this.world, this.body.model.addTo(this.world));
+    this.gait = this.player.add(new Stride(this.body, rows));
+  }
+
+  move(speed: f64, blocked: bool = false): void {
+    if (blocked) {
+      this.gait.walked(0.0, DT);
+    } else {
+      this.distance += this.gait.step(speed, DT);
+    }
+    this.player.moveTo(vec3(0.0, 0.0, -this.distance), Quat.none);
+    this.player.advance(DT);
+  }
+
+  ankle(n: i64 = 3, t: f64 = 1.0): Vec3 {
+    this.player.show(t);
+    return this.world.worldPosition(this.player.instance.objects[n]);
+  }
+}
+
+describe("the distance clock", () => {
+  it("uses each clip's two contacts, including one across the seam", () => {
+    const w = new Walker();
+    // At 2 m/s the length is 0.8 m. Both clips have the same planted foot.
+    w.move(2.0);
+    const print = w.ankle();
+    for (let i = 1; i < 24; i++) {
+      w.move(2.0);
+      expect(print.distanceTo(w.ankle())).toBeLessThan(1e-5);
+    }
+    expect(Math.abs(w.gait.phase - 1.0)).toBeLessThan(1e-5);
+    expect(Math.abs(w.ankle(6).z + 1.2)).toBeLessThan(1e-5);
+  });
+
+  it("uses the nearest two of three, and keeps up above the run", () => {
+    const jog = cycle(0.7, 0.7);
+    for (const speed of [1.5, 2.5, 4.0]) {
+      const w = new Walker([slow, fast, jog]);
+      w.move(speed);
+      const length = speed < 2.0 ? 0.625 : speed < 3.0 ? 0.875 : 1.05;
+      expect(Math.abs(w.ankle().z + length * 0.5)).toBeLessThan(1e-5);
+    }
+  });
+
+  it("keeps phase at a speed change and eases only the reach", () => {
+    const w = new Walker();
+    w.move(1.0);
+    const first = w.ankle();
+    const phase = w.gait.phase;
+    w.move(3.0);
+    expect(w.gait.phase).toBeGreaterThan(phase);
+    expect(w.gait.phase - phase).toBeLessThan(0.1);
+    expect(w.ankle().distanceTo(first)).toBeLessThan(0.08);
+    expect(Math.abs(w.distance - DT * 4.0)).toBeLessThan(1e-7);
+  });
+
+  it("takes short steps at half cadence below a quarter of walking pace", () => {
+    const w = new Walker();
+    for (let i = 0; i < 33; i++) {
+      w.move(0.1);
+    }
+    expect(Math.abs(w.gait.phase - 0.5)).toBeLessThan(1e-5);
+    expect(Math.abs(w.ankle(6).y - 0.14)).toBeLessThan(1e-5);
+  });
+
+  it("stops against a wall or by choice and sets off with the rear foot", () => {
+    for (const wall of [true, false]) {
+      const w = new Walker();
+      for (let i = 0; i < 25; i++) {
+        w.move(1.0);
+      }
+      const phase = w.gait.phase;
+      const print = w.ankle();
+      expect(print.z + w.distance).toBeGreaterThan(0.1);
+      expect(w.ankle(6).y).toBeGreaterThan(0.15);
+      for (let i = 0; i < 18; i++) {
+        w.move(wall ? 3.0 : 0.0, wall);
+        expect(w.gait.phase).toBe(phase);
+        expect(w.ankle().distanceTo(print)).toBeLessThan(print.z + w.distance + 1e-5);
+      }
+      expect(Math.abs(w.ankle().y - 0.1)).toBeLessThan(1e-5);
+      expect(Math.abs(w.ankle(6).y - 0.1)).toBeLessThan(1e-5);
+      expect(Math.abs(w.ankle().z + w.distance)).toBeLessThan(1e-5);
+      w.move(1.0);
+      expect(w.gait.phase).toBeGreaterThan(1.0);
+      expect(w.ankle().y).toBeGreaterThan(w.ankle(6).y);
+    }
+  });
+
+  it("retraces half a step when pushed backwards, including through zero", () => {
+    const w = new Walker([slow]);
+    w.move(1.0);
+    const print = w.ankle();
+    const phase = w.gait.phase;
+    w.gait.walked(-0.275, 0.275);
+    expect(Math.abs(w.gait.phase - phase - 1.5)).toBeLessThan(1e-6);
+    w.gait.walked(0.275, 0.275);
+    w.player.advance(DT);
+    expect(print.distanceTo(w.ankle())).toBeLessThan(1e-6);
+  });
+});
+
+describe("contact marks", () => {
+  it("finds both sweeps when the clip starts mid-step", () => {
+    const m = findStride(person(), fast.clip);
+    expect(Math.abs(m.left - 0.525)).toBeLessThan(0.004);
+    expect(Math.abs(m.right - 0.175)).toBeLessThan(0.004);
+    expect(Math.abs(m.metres - 1.05)).toBeLessThan(0.001);
+  });
+
+  it("names the clip and foot for travel, several cycles and missing marks", () => {
+    const body = person();
+    const travel = movement(0, [0.0, 1.0], [0.0, 1.0, 0.0, 0.0, 1.0, -2.0]);
+    const moving = new Clip("travelling", [...slow.clip.tracks, travel]);
+    expect(() => findStride(body, moving)).toThrow("remove root travel");
+    expect(() => findStride(body, cycle(1.0, 0.5, 1, 2).clip)).toThrow("one full");
+    expect(() => findStride(body, new Clip("idle", [], 1.0))).toThrow("left foot");
+    expect(() => new Stride(body, [{ ...slow, right: slow.left }])).toThrow("right foot");
+    expect(() => new Stride(body, [slow, slow])).toThrow("distinct speeds");
+  });
+});
+
+describe("stride as a layer", () => {
+  it("uncovers a jump and comes back on the lower foot", () => {
+    const w = new Walker();
+    const jump = new Clip("jump", [movement(3, [0.0], [0.0, -0.25, 0.0])], 1.0);
+    w.move(1.0);
+    const _ = w.player.play(jump);
+    w.gait.fadeTo(0.0, 0.1);
+    w.move(1.0);
+    expect(w.ankle().y).toBeGreaterThan(0.1);
+    expect(w.ankle().y).toBeLessThan(0.2);
+    for (let i = 0; i < 7; i++) {
+      w.move(1.0);
+    }
+    expect(Math.abs(w.ankle().y - 0.3)).toBeLessThan(1e-5);
+    w.gait.fadeTo(1.0, 0.1);
+    w.move(1.0);
+    expect(w.gait.phase).toBe(1.0);
+    expect(w.gait.weight).toBeLessThan(0.2);
+    expect(w.player.remove(w.gait, { fade: 0.05 })).toBe(true);
+    for (let i = 0; i < 5; i++) {
+      w.move(1.0);
+    }
+    expect(w.player.remove(w.gait)).toBe(false);
+  });
+
+  it("respects the mask and passes the result to later layers", () => {
+    const body = person();
+    const world = new World();
+    const player = new Animator(world, body.model.addTo(world));
+    const bones = BoneMask.only(body.model, [3]);
+    const gait = player.add(new Stride(body, [slow], { bones }));
+    const push = new Clip("lift", [movement(3, [0.0], [0.0, 0.07, 0.0])], 1.0);
+    const _ = player.add(clipLayer(push, { bones, mode: "add", from: "rest" }));
+    gait.walked(0.1, 0.1);
+    player.update(0.1);
+    const left = world.position(player.instance.objects[3]);
+    expect(Math.abs(left.z + 0.175)).toBeLessThan(1e-5);
+    expect(Math.abs(left.y - 0.07)).toBeLessThan(1e-5);
+    expect(world.position(player.instance.objects[6]).z).toBe(0.0);
+  });
+
+  it("uses only fixed steps at three picture rates and interpolates a four-step window", () => {
+    for (const every of [1, 4] as i64[]) {
+      const w = new Walker();
+      w.player.every = every;
+      const a = new Walker();
+      a.player.every = every;
+      const b = new Walker();
+      b.player.every = every;
+      for (let i = 0; i < 120; i++) {
+        const speed = 1.8 + Math.sin(i / 16.0);
+        w.move(speed);
+        a.move(speed);
+        b.move(speed);
+        if (i % 2 === 0) {
+          const _ = w.ankle();
+        }
+        let t = Math.ceil(i * 2.4) / 2.4 - i;
+        while (t < 1.0) {
+          const _ = b.ankle(3, t);
+          t += 1.0 / 2.4;
+        }
+        expect(w.gait.phase).toBe(a.gait.phase);
+        expect(b.ankle(6)).toEqual(a.ankle(6));
+        expect(w.ankle()).toEqual(a.ankle());
+      }
+      const first = w.ankle(3, 0.0);
+      const last = w.ankle();
+      expect(first.distanceTo(last)).toBeGreaterThan(1e-5);
+      expect(first.lerp(last, 0.5).distanceTo(w.ankle(3, 0.5))).toBeLessThan(1e-6);
+    }
+  });
+});

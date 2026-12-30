@@ -1,4 +1,5 @@
 // A phase shared by forward movements. The game owns travel, even when a wall stops it.
+import { UP, Vec3 } from "velvet-math";
 import { Clip } from "./clip";
 import { BoneMask } from "./clip_layer";
 import { inPlace } from "./find_stride";
@@ -36,11 +37,12 @@ function check(body: Humanoid, pose: StridePose, row: StrideClip, previous: f64)
 /**
  * Add before Feet and the arms. Once per fixed step, give walked the actual forward
  * distance, or let step return the distance to move. Call Animator.advance afterwards.
- * A blocked body holds its last stance. step(0, dt) settles to standing instead.
+ * A stop holds the phase while both feet settle. A push backwards retraces the step.
  * All clips are in place, in the same model units as the distance.
  */
 export class Stride extends PoseLayer {
   readonly #body: Humanoid;
+  readonly #forward: Vec3;
   readonly #rows: readonly StrideClip[];
   readonly #stand: Clip | null;
   readonly #bones: BoneMask | null;
@@ -54,6 +56,8 @@ export class Stride extends PoseLayer {
   #part: f64 = 0.0;
   #blendSpeed: f64 = 0.0;
   #started: bool = false;
+  #stopping: f64 = 0.0;
+  #behind: f64 = 0.0;
   #amount: f64 = 1.0;
   #last: f64 = 1.0;
   #goal: f64 = 1.0;
@@ -68,6 +72,8 @@ export class Stride extends PoseLayer {
     }
     const a = new StridePose(body);
     this.#body = body;
+    const { places, legs } = body;
+    this.#forward = UP.cross(places[legs[1].upper] - places[legs[0].upper]).normalized();
     this.#rows = clips.toSorted((x, y) => pace(x) - pace(y));
     let previous = 0.0;
     for (const row of this.#rows) {
@@ -125,36 +131,56 @@ export class Stride extends PoseLayer {
   /** For a character moved by the game. Speeds are forward distances per second. */
   step(speed: f64, dt: f64): f64 {
     const metres = speed * dt;
-    this.#move(metres, dt, false);
+    this.walked(metres, dt);
     return metres;
   }
 
-  /** For a body. A blocked step moves neither the clock nor the planted foot. */
+  /** Signed distance along the body's forward axis. No travel settles the pose in 0.2 s. */
   walked(metres: f64, dt: f64): void {
-    this.#move(metres, dt, true);
-  }
-
-  #move(metres: f64, dt: f64, hold: bool): void {
-    if (!(dt > 0.0 && dt < Infinity && metres >= 0.0 && metres / dt < Infinity)) {
-      throw problem(this.#rows[0].clip, "left and right", "give forward distance and positive seconds");
+    const speed = Math.abs(metres / dt);
+    if (!(dt > 0.0 && dt < Infinity && speed < Infinity)) {
+      throw problem(this.#rows[0].clip, "left and right", "give finite distance and positive seconds");
     }
-    if (this.#goal === 0.0 || (hold && metres === 0.0 && this.#started)) {
+    if (this.#goal === 0.0) {
       return;
     }
-    const speed = metres / dt;
+    this.#idle += dt;
+    if (speed === 0.0) {
+      this.#settle(dt);
+      return;
+    }
+    if (this.#stopping >= 0.2 && this.#started) {
+      this.#phase = this.#behind;
+    }
+    this.#stopping = 0.0;
     // Ease only the choice of pose. The distance is never filtered.
     const blend = this.#started ? Math.min(1.0, dt / 0.08) : 1.0;
     this.#blendSpeed += (speed - this.#blendSpeed) * blend;
     this.#started = true;
-    if (speed === 0.0 && this.#blendSpeed < 0.001) {
-      this.#blendSpeed = 0.0;
-    }
-    this.#idle += dt;
     const length = this.#choose(this.#blendSpeed);
     if (length > 0.0) {
       const by = this.#phase + metres / length;
       this.#phase = by - 2.0 * Math.floor(by * 0.5);
     }
+  }
+
+  #settle(dt: f64): void {
+    if (!this.#started || this.#stopping >= 0.2) {
+      return;
+    }
+    if (this.#stopping === 0.0) {
+      // Take the last sampled stance before it disappears into idle. The foot
+      // behind swings first, so the opposite foot begins the next contact.
+      const { legs } = this.#body;
+      const [left, right] = [legs[0].end, legs[1].end];
+      const a = this.#a.at(left) - this.#a.at(right);
+      const b = this.#b.at(left) - this.#b.at(right);
+      this.#behind = this.#forward.dot(a.lerp(b, this.#part)) < 0.0 ? 1.0 : 0.0;
+    }
+    const left = 0.2 - this.#stopping;
+    this.#stopping = Math.min(0.2, this.#stopping + dt);
+    this.#blendSpeed *= (0.2 - this.#stopping) / left;
+    this.#choose(this.#blendSpeed);
   }
 
   #choose(speed: f64): f64 {
