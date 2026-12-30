@@ -14,6 +14,9 @@ git archive HEAD | tar -C "$copy" -xf -; scripts/take-graphics.sh "$copy"
 # (Its apps are to use the packages beside them: scripts/env.sh.)
 cp apps/package.local.velt "$copy/apps/"
 cp "$copy/apps/tune/tools/off-screen.velt" "$copy/apps/tune/src/live.velt"
+# (There it is part of the app, and what only the app's tools use is no longer for them alone.)
+perl -0pi -e 's/\n  devDependencies: \{(.*?)\n?\s*\},//s or die; my $tools = $1; s/(\n  dependencies: \{.*?),?\s*\},/$1,$tools },/s or die' \
+  "$copy/apps/tune/package.velt"
 rm -f "$out/app.txt" "$out/want" "$out/started"
 way=${2:-build}
 (cd "$copy/apps/code" && "$root/scripts/limit.pl" 1200 velt build --release --backend cranelift bench/chain.velt -o "$copy/chain")
