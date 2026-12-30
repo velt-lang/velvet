@@ -15,8 +15,8 @@
 //   x11 60 200 0: 8 of 10     x11 60 200 2: 9 of 10
 //   wayland, the same numbers alive (1, 2, 8, 60): 0 of 60. Intel UHD 630 (Mesa), x11 and wayland: 0 of 30 each.
 //
-// From packages/gpu, after scripts/fetch-native.sh; to run it: LD_LIBRARY_PATH=../../third_party/bin
-//   cc tests/linux/many_swapchains.c -o many_swapchains -Inative/include -L../../third_party/bin -lwgpu_native -lX11
+// From packages/gpu, after `velt native build`, with lib=$PWD/target/velt-native/x86_64-unknown-linux-gnu/shared:
+//   cc tests/linux/many_swapchains.c -o many_swapchains -Inative/include -L$lib -lvelt_c_velvet_gpu__wgpu -Wl,-rpath,$lib -lX11
 //      -lwayland-client
 #include <X11/Xlib.h>
 #include <signal.h>

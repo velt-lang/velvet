@@ -14,6 +14,8 @@ double vui_now(void) {
 void vui_wake(void *context) { (void)context; }
 static int told;
 void vui_told_wishes(void) { told++; }
+void vui_choose_take(DBusMessage *m) { (void)m; } // choose.c's test has these
+void vui_choose_bus(void) {}
 
 // A message: its values in a row, those inside a variant after a 'v'.
 typedef struct { int type; uint32_t number; const char *text; double much; } value;

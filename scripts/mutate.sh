@@ -33,7 +33,7 @@ failed() { fails "$1" | sort -u; }
 # The test files that lines of mutations.txt end with. A path to nothing is none: it is a part of the replacement.
 field() { perl -ne 'print "$1\n" if m{ \| *((?:packages|apps)/[^/| ]+/tests/[^| ]+\.velt)$} && -f "$ENV{ROOT}/$1"'; }
 # A copy of the repo in $1, without what was built.
-copy() { mkdir -p "$1"; tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$1" -xf -; ln -s "$ROOT/third_party" "$1/third_party"; }
+copy() { mkdir -p "$1"; tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$1" -xf -; "$ROOT/scripts/take-graphics.sh" "$1"; }
 # Takes copy $1 away, by its name in our own folder, unless all are kept.
 drop() {
   [ -n "${KEEP:-}" ] && return

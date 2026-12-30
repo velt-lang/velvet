@@ -110,6 +110,18 @@ void vui_drop_read(void);
 // portal.c: the desktop's settings, as the loop needs them.
 int vui_portal_fd(void);
 void vui_portal_read(void);
+// The session's bus. NULL: there is none, or, with `later` set to 1 (it may be NULL), it is still being opened.
+struct DBusConnection;
+struct DBusMessage;
+struct DBusConnection *vui_portal_bus(int *later);
+uint32_t vui_portal_send(struct DBusMessage *m); // on it; gives the message's number, 0: it can't be sent
+// choose.c: what portal.c tells it: a message, whoever's it is; and that there is a bus now, or none (any more).
+void vui_choose_take(struct DBusMessage *m);
+void vui_choose_bus(void);
+// `vui_system`'s, and with the portal's name for the window that the dialog is over.
+int vui_choose(vui_window *w, int32_t flags, const char *title, const char *from);
+int vui_choose_over(vui_window *w, int32_t flags, const char *title, const char *from, const char *parent);
+void vui_choose_closed(vui_window *w);
 
 // bar.c: the mouse over the title bar that the program drew. 1: the event was the bar's, and the program isn't told.
 int vui_bar_pointer(vui_window *w, double x, double y);

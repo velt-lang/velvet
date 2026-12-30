@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../../.."; source scripts/env.sh; root=$VELVET_ROOT
 tmp=${TMPDIR:-/tmp}; copy=$(cd "$(mktemp -d "${tmp%/}/live-chain.XXXXXX")" && pwd -P); trap 'rm -rf "$copy"' EXIT
 # (Git Bash: its programs take C:/…, and others nothing else.)
 if command -v cygpath > /dev/null; then copy=$(cygpath -m "$copy"); out=$(cygpath -m "$out"); fi
-git archive HEAD | tar -C "$copy" -xf -; ln -s "$root/third_party" "$copy/third_party"
+git archive HEAD | tar -C "$copy" -xf -; scripts/take-graphics.sh "$copy"
 cp "$copy/apps/tune/tools/off-screen.velt" "$copy/apps/tune/src/live.velt"
 rm -f "$out/app.txt" "$out/want" "$out/started"
 way=${2:-build}

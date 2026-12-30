@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # (internal) What scripts/package.sh makes on Linux of a built program: a folder that runs from anywhere, as .tar.gz, and the
 # same as an AppImage where mksquashfs is installed.
-#   bin/<name>  lib/libwgpu_native.so  share/<name>.desktop, .png  share/LICENCES.txt  install.sh
+#   bin/<name>  share/<name>.desktop, .png  share/LICENCES.txt  install.sh
 set -euo pipefail
 here=$root/scripts/package
 source "$here/common.sh"
@@ -18,7 +18,6 @@ fits() {
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }
 fits "$built"
-fits "$source/third_party/bin/libwgpu_native.so"
 names_no_folder
 
 # Our words for what an app is and opens, as freedesktop.org has them. Not here: m4a, which nothing decodes on Linux yet.
@@ -41,10 +40,8 @@ for kind in $opens; do
 done
 
 if [ -e "$made" ]; then rm -r "$made"; fi
-mkdir -p "$made/bin" "$made/lib" "$made/share"
+mkdir -p "$made/bin" "$made/share"
 install -m 755 "$built" "$made/bin/$name"
-install -m 755 "$source/third_party/bin/libwgpu_native.so" "$made/lib/"
-strip --strip-unneeded "$made/lib/libwgpu_native.so"
 install -m 644 "$source/apps/$app/icon.png" "$made/share/$name.png"
 # Called as the program is: by that name a desktop finds it for a window. install.sh writes whole paths into its copy.
 {

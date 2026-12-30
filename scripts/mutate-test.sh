@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 work=$(mktemp -d); copies=$(mktemp -d); trap 'rm -rf "$work" "$copies"' EXIT
 real=$(command -v velt); export real
-t=packages/tiny; mkdir -p "$work/$t/src" "$work/$t/tests" "$work/third_party" "$work/bin"
+t=packages/tiny; mkdir -p "$work/$t/src" "$work/$t/tests" "$work/bin"
 export TMPDIR=$copies counts=$work/counts
 cp -R scripts "$work/scripts"
 cat > "$work/velt.workspace.velt" << 'END'
