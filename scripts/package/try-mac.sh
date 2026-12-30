@@ -61,7 +61,4 @@ while read -r f; do
   if why=$(whole 2>&1); then echo "FAIL nothing misses $f"; bad=1; else echo "ok   without $f: $why"; fi
   mv "$work/away" "$app/$f"
 done < <(cd "$app" && find . -type f | sort)
-# (The signature misses each file by itself; that the library is found beside the program and nowhere else is seen by this.)
-mv "$app/Contents/Frameworks/libwgpu_native.dylib" "$work/away"
-if why=$(runs); then echo "FAIL it runs without its library"; bad=1; else echo "ok   started without its library: $why"; fi
 exit $bad

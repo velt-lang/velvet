@@ -15,7 +15,7 @@ my ($source, $test, $long) = (800, 1000, 60);
 my $list = 'scripts/long-files.txt';
 
 # What others wrote: libraries' headers, what wayland-scanner makes, and the older glue that is only there to look at.
-my $others = qr{(?:^|/)native/(?:.+/)?(?:include|protocols|dr_libs)/|^parked/};
+my $others = qr{(?:^|/)native/(?:.+/)?(?:include|protocols|dr_libs|wgpu-native)/|^parked/};
 my $tests = qr{(?:^|/)tests/|\.test\.velt$|-test\.sh$};
 
 open my $git, '-|', 'git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard' or die "file-sizes: no git: $!\n";

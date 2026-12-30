@@ -33,7 +33,7 @@ failed() { fails "$1" | sort -u; }
 # The test files that lines of mutations.txt end with. A path to nothing is none: it is a part of the replacement.
 field() { perl -ne 'print "$1\n" if m{ \| *((?:packages|apps)/[^/| ]+/tests/[^| ]+\.velt)$} && -f "$ENV{ROOT}/$1"'; }
 # A copy of the repo in $1, without what was built.
-copy() { mkdir -p "$1"; tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$1" -xf -; ln -s "$ROOT/third_party" "$1/third_party"; }
+copy() { mkdir -p "$1"; tar -C "$ROOT" --exclude target --exclude .git --exclude third_party -cf - . | tar -C "$1" -xf -; "$ROOT/scripts/take-graphics.sh" "$1"; }
 # Takes copy $1 away, by its name in our own folder, unless all are kept.
 drop() {
   [ -n "${KEEP:-}" ] && return
@@ -99,12 +99,12 @@ one() {
     if [ "$is" = noticed ]; then echo "ok    $what is noticed (by $test alone)"; return; fi
     [ "$is" = missed ] && by=", but not by $test"
   fi
-  cd "$d" || return
+  cd "$d/$dir" || return
   if [ "$is" != left ]; then
-    "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
+    "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test > "$d/log" 2>&1
     is=$(verdict "$d/log" "$WORK/$pkg.known" "$WORK/$pkg.unbuilt")
     if [ "$is" = none ]; then
-      "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
+      "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test > "$d/log" 2>&1
       is=$(verdict "$d/log" "$WORK/$pkg.known" "$WORK/$pkg.unbuilt")
     fi
   fi
@@ -152,7 +152,7 @@ for d in "$@"; do
   [ -f "$d/mutations.txt" ] || continue
   name=$(sed -n 's/^  name: "\(.*\)",/\1/p' "$d/package.velt")
   log=$WORK/$name.log
-  scripts/limit.pl "${LIMIT:-60}" velt test -p "$name" > "$log" 2>&1
+  (cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-60}" velt test) > "$log" 2>&1
   if grep -q 'limit: killed' "$log" || ! grep -q '^ok ' "$log"; then
     echo "BROKEN $name: none of its tests pass before any change, or not in time" >&2; touch "$WORK/bad"; continue
   fi

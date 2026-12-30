@@ -21,6 +21,9 @@ is "one below the limit isn't" 0 'has them' perl "$limit" 40 sh -c "$takes" 50 4
 if [ "$(uname -s)" = Darwin ]; then
   uses='perl -e '\''$x = q(x) x (2000 * 1048576); $n = length($x) / 4096; for ($e = time + shift; time < $e;) { substr($x, $_ * 4096, 8) = pack(q(d), rand) for 0 .. $n - 1 } print qq(has them\n)'\'' $0; exit $?'
   is "velvet-files' tests may take 2 GB" 0 'has them' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 6 test -p velvet-files
+  mkdir -p "$work/packages/files" "$work/packages/file"; own=$(cd "$(dirname "$limit")" && pwd)/${limit##*/}
+  is "also when they are started in its folder" 0 'has them' env -u VELVET_MEMORY sh -c 'cd "$0" && exec perl "$@"' "$work/packages/files" "$own" 60 sh -c "$uses" 6 test
+  is "in another package's folder they may not" 125 'too large' env -u VELVET_MEMORY sh -c 'cd "$0" && exec perl "$@"' "$work/packages/file" "$own" 60 sh -c "$uses" 20 test
   is "another package's may not" 125 'too large' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 20 test -p velvet-file
 fi
 is "a command's exit code comes through" 7 '' perl "$limit" 40 sh -c 'exit 7'
