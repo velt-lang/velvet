@@ -4,15 +4,13 @@
 # Signed for this purpose only ("ad hoc"): macOS asks whoever downloads it to allow it once. Without that
 # question it takes a Developer ID and Apple's notarization.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
 bin=$1 name=$2 id=$3 picture=$4 out=$5
 app=$out/$name.app tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 [ ! -e "$app" ] || { echo "there is a $app already" >&2; exit 1; }
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/$name"
 strip -x "$app/Contents/MacOS/$name" 2>/dev/null
-cp "$root/third_party/bin/libwgpu_native.dylib" "$app/Contents/Frameworks/"
 mkdir "$tmp/icon.iconset"
 side=$(sips -g pixelHeight "$picture" | awk '/pixelHeight/{print $2}')
 sips -c "$side" "$side" "$picture" --out "$tmp/square.png" >/dev/null
@@ -37,7 +35,6 @@ cat > "$app/Contents/Info.plist" <<P
 </dict></plist>
 P
 xattr -cr "$app"
-codesign --force -s - "$app/Contents/Frameworks/libwgpu_native.dylib"
 codesign --force -s - "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --keepParent "$app" "$out/$name.zip"

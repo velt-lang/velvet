@@ -15,12 +15,11 @@ fits() {
   local asks strange
   asks=$(otool -l "$1" | awk '$1 == "minos" { print $2; exit }')
   [ "${asks%%.*}" -le $oldest ] || { echo "package: $1 needs macOS $asks, more than $oldest" >&2; exit 1; }
-  # (The first line is the file, and a library names itself, too.)
-  strange=$(otool -L "$1" | sed '1d; s/^[[:space:]]*//; s/ (.*//' | grep -vE '^(/usr/lib/|/System/Library/)' | grep -v '/libwgpu_native\.dylib$') || return 0
+  # (The first line is the file.)
+  strange=$(otool -L "$1" | sed '1d; s/^[[:space:]]*//; s/ (.*//' | grep -vE '^(/usr/lib/|/System/Library/)') || return 0
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }
 fits "$built"
-fits "$source/third_party/bin/libwgpu_native.dylib"
 names_no_folder
 
 case "$category" in
@@ -32,10 +31,9 @@ case "$category" in
 esac
 
 if [ -e "$made" ]; then rm -r "$made"; fi
-mkdir -p "$app_folder/MacOS" "$app_folder/Frameworks" "$app_folder/Resources"
+mkdir -p "$app_folder/MacOS" "$app_folder/Resources"
 cp "$built" "$app_folder/MacOS/$name"
 strip -x "$app_folder/MacOS/$name" 2> /dev/null
-cp "$source/third_party/bin/libwgpu_native.dylib" "$app_folder/Frameworks/"
 licences "$app_folder/Resources/LICENCES.txt"
 
 icons=$built.iconset
@@ -71,7 +69,6 @@ plutil -lint -s "$app_folder/Info.plist"
 xattr -cr "$made/$title.app"
 how=(--force -s "${VELVET_SIGN:--}")
 if [ -n "${VELVET_SIGN:-}" ]; then how+=(--options runtime --timestamp); fi
-codesign "${how[@]}" "$app_folder/Frameworks/libwgpu_native.dylib"
 codesign "${how[@]}" "$made/$title.app"
 codesign --verify --deep --strict "$made/$title.app"
 

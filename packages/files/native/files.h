@@ -1,5 +1,5 @@
 // A file's bytes from any place in it, and a file that is written, on every system. Velt's `readAt` does the first on two of three
-// (velt #2755), and its `openRead` ends programs that hold certain closures (docs/velt-gaps.md): with both mended this can go.
+// (velt #2755, docs/velt-gaps.md): with the third this can go.
 //
 // Reading waits for the disk: not on the thread that draws. Any thread may use a file, one at a time; `vfiles_read` alone by several.
 #ifndef VFILES_H

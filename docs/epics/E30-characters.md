@@ -357,7 +357,9 @@ position of a joint on each shoe, pass the names under the ankles in
 
 The knee turn and reach limits still apply. Lift-off, losing the ground
 and fading the stride release the print. When the walker has settled,
-the ordinary ankle test takes over. Without `follow` it decides throughout.
+the ordinary ankle test takes over. It also takes over for the base
+clip once the stride reaches zero weight or leaves the animator.
+Without `follow` it decides throughout.
 In `dolls`, `measure` shows the same intervals with the link as a third
 case, including how many samples held the foot.
 

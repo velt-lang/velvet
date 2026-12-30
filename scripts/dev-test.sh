@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/packages" "$work/third_party"; cp -R scripts "$work/scripts"
+mkdir -p "$work/packages"; cp -R scripts "$work/scripts"
 cat > "$work/velt.workspace.velt" << 'END'
 import type { Workspace } from "velt/package";
 

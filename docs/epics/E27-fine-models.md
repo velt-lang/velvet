@@ -140,7 +140,7 @@ beside the same as plain meshes, with 1 and 4 samples. The large models are made
 
 `apps/carvings`: a walk through a field of 325 stones, 16 different ones of a million triangles each, made by code at the first start and
 read from files as one walks. From the root: `velt run --release --backend cranelift apps/carvings/src/main.velt`. A key shows the pieces in
-colours (`showFinePieces`), another says how many triangles are in the picture and how much is on the card (`fineNow`).
+colours (`showFinePieces`), another says how many triangles are in the picture and how much is on the card (`fineNow`). How the reading goes, for a loading bar or a bench, says `fineFetch`.
 
 ## Open
 

@@ -320,7 +320,7 @@ the disk, whose files the system has in memory; a quiet Mac is still to come). T
 |---|---|---|
 | On the disk, without models | 3 MB | 2.7 MB, of which the head 0.26 |
 | Head in memory, always | 2 MB | 1.9 MB on the heap for 5,600 cells; the program grew by 5 MB |
-| Things in the cells within 400 m, 3 % of the world | under 5 MB with bodies, without models and images | **missed:** 4,046 things take 1.5 MB in levels, and their bodies 13.9 MB in `physics`, 3.5 KB each, on the heap (`packages/heapcount/bench/world.velt`); the program grew by 18 MB |
+| Things in the cells within 400 m, 3 % of the world | under 5 MB with bodies, without models and images | **missed:** 4,046 things take 1.5 MB in levels, and their bodies 13.9 MB in `physics`, 3.5 KB each, on the heap (`apps/game/bench/world-memory.velt`); the program grew by 18 MB |
 | From the start to all within 400 m | 0.5 s, without models and images | 0.07 s the first time, a picture's work at a time; 0.04 s again in a warm program. The files were in the system's memory each time |
 | Flying through at 50 m/s | no picture more than 2 ms dearer than standing still | **missed:** the dearest of 216,000 pictures cost 2.1, 2.6, 4.3 and 5.4 ms in four runs, on a machine that others share; half of them cost nothing, 99 % at most 1.1 ms. That is `around`. What was read is taken over between two pictures, on the same thread: with that, and with the wait for the timer that gives it the turn, 99 % are at most 2.1 ms and the dearest is 5.8. Nothing within 360 m was ever missing |
 | In a picture in which no cell comes or goes | no memory made, under 0.05 ms | none (`packages/heapcount/tests/levels.test.velt`), 0.001 ms |

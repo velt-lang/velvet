@@ -14,10 +14,14 @@ fi
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 # Whether each program of tests in log $1 told something; it is named there where it didn't.
 told() { [ "$cmd" != test ] || { perl scripts/silent.pl "$1" > "$1.told"; local all=$?; mv "$1.told" "$1"; return $all; }; }
+# The folder of package $1. (An app that is no member of the workspace isn't found by its name, so all run in their own.)
+folder() { local f; f=$(grep -slxF "  name: \"$1\"," packages/*/package.velt apps/*/package.velt); [ -n "$f" ] && dirname "$f"; }
+# What velt says in the folder of package $1.
+says() { cd "$(folder "$1" || echo /nowhere)" && "$root/scripts/limit.pl" "${LIMIT:-90}" velt "$cmd"; }
 # One package: "ok", "FAIL", or "none" where no test ran, which `velt test` doesn't mind.
 one() {
   local p=$1 s=$SECONDS word=FAIL
-  if scripts/limit.pl "${LIMIT:-90}" velt "$cmd" -p "$p" > "$out/$p" 2>&1 && told "$out/$p"; then
+  if (says "$p") > "$out/$p" 2>&1 && told "$out/$p"; then
     word=ok
     if [ "$cmd" = test ] && ! grep -q "test result" "$out/$p"; then
       word=none
@@ -33,7 +37,7 @@ one() {
   cp "$out/$p" "$logs/$cmd-$p.log"
 }
 logs=target/logs; mkdir -p "$logs"
-export out cmd logs named; export -f told one
+root=$PWD; export root out cmd logs named; export -f told folder says one
 # (core, the kit and heapcount one after the other, in one job: the compiler takes 8 to 9 GB for each. limit.pl)
 jobs=(); large=()
 for p in "${names[@]}"; do case $p in velvet-core|velvet-kit|velvet-heapcount) large+=("$p") ;; *) jobs+=("$p") ;; esac; done

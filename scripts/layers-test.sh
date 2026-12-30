@@ -28,7 +28,7 @@ fresh() {
   package packages/gpu velvet-gpu ""; package packages/platform velvet-platform ""; package packages/golden velvet-golden ""
   package packages/scene velvet-scene "\"velvet-gpu\": $W" 'allowNative: ["velvet-gpu"],'
   package packages/core velvet-core "\"velvet-scene\": $W" 'allowNative: ["velvet-gpu"],'
-  package packages/game velvet-game "\"velvet-math\": $W"; package apps/hello hello "\"velvet-core\": $W, \"velvet-golden\": $W"
+  package packages/game velvet-game "\"velvet-math\": $W"; package apps/hello hello "\"velvet-core\": $W" "devDependencies: { \"velvet-golden\": $W },"
   echo 'void f(void);' > packages/gpu/src/gpu.c
   echo 'import { Vec } from "velvet-math";' | tee packages/ways/src/lib.velt > packages/game/src/lib.velt
   echo 'import { Gpu } from "velvet-gpu/device";' > packages/scene/src/lib.velt
@@ -82,6 +82,24 @@ echo 'const at = `${root}/apps/hello/files`;' >> packages/game/src/lib.velt
 is "a folder of the repository in src is refused" 1 'packages/game/src/lib.velt knows a folder'
 printf '%s\n' '// apps/hello/files' 'const at = "my-apps/one /shop/apps/till";' >> packages/game/src/lib.velt; echo 'const at = "apps/hello/files";' > packages/game/tests/a.test.velt
 is "in a comment, a test or another word it isn't" 0 ''
+package apps/hello hello "\"velvet-core\": $W, \"velvet-golden\": $W"
+is "what only an app's tests use is refused among what ships" 1 'apps/hello: only tests, benches or tools use velvet-golden'
+mkdir -p apps/hello/bench; echo 'import { cut } from "../../../packages/scene/src/cut";' > apps/hello/bench/cut.velt
+is "an app that takes a package's inner file is refused" 1 'apps/hello/bench/cut.velt reads what lies in another'
+mkdir -p apps/hello/bench; printf '%s\n' 'import { a } from "../src/main";' 'import { b } from "./b";' 'const said = "../../packages/kit/src/k.velt:3:7: error";' > apps/hello/bench/own.velt
+is "its own files, and a text that looks so, are not" 0 ''
+echo 'const file = `../../apps/hello/levels/${name}`;' > packages/game/tests/a.test.velt
+is "a package's test that reads an app's file is refused" 1 'packages/game/tests/a.test.velt reads what lies in another'
+echo 'import { main } from "../../../apps/hello/src/main";' > packages/game/tests/a.test.velt
+is "so is one that imports it" 1 'packages/game/tests/a.test.velt reads what lies in another'
+package packages/game velvet-game "\"velvet-math\": $W" "devDependencies: { hello: $W },"; echo 'import { main } from "hello/main";' > packages/game/tests/a.test.velt
+is "and one that names it" 1 'packages/game uses hello, which is an app'
+echo 'import { cut } from "../../scene/tests/cut";' > packages/game/tests/a.test.velt
+is "the tests of two packages may share a file" 0 ''
+package apps/hello hello "" "jsx: { importSource: \"velvet-core\" }, devDependencies: { \"velvet-core\": $W, \"velvet-golden\": $W },"; echo 'const n = 1;' > apps/hello/src/main.velt; echo 'const page = () => <view />;' >> apps/hello/tests/look.velt
+is "the package of the tags is for the tests when only they have tags" 0 ''
+package apps/hello hello "" "jsx: { importSource: \"velvet-core\" }, devDependencies: { \"velvet-core\": $W, \"velvet-golden\": $W },"; echo 'const page = () => <view />;' > apps/hello/src/main.velt
+is "and ships when what ships has some" 1 "apps/hello uses velvet-core, and its package.velt doesn't name it but for tests"
 package packages/new velvet-new ""
 is "a package without a place in the table is refused" 1 'packages/new has no place in the table'
 rm -r packages/platform

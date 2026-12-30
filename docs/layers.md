@@ -29,16 +29,18 @@ never in a circle.
 | **Users** | rows 1 to 4, `devtools`, `tune` | Published. A change that breaks somebody's code is told of |
 | **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs |
 | **Whoever builds an editor, or a plugin of ours** | `workbench`, `code-languages`, `level-view` | Published with the rest, and young: may change with each version |
-| **Us** | `heapcount` | Never published. It counts the memory of our packages and apps |
+| **Us** | `heapcount` | Not published yet. What ships of it is the counter alone, which an app takes into its tests; its own tests count our packages |
 
 ## Rules
 
 1. No dependency upward or to the other half of row 4, no circle. What only tests use is no circle: those of `text` use `golden`, and
    one day those of `core` may use `testkit`.
 2. What `package.velt` names is used, and what is used is named. `allowNative` names only packages with code of a system.
-3. What only tests, benches and tools use is no dependency of what ships. A type that `src` hands on counts as used by `src`.
+3. What only tests, benches and tools use is no dependency of what ships, also in an app: it stands in `devDependencies`. A type that `src` hands on counts as used by `src`.
 4. No `src` of a package or an app knows a folder of this repository. An app finds its files beside itself, or is told where they are.
-5. A new package gets its place in this table in the same commit.
+5. Nothing under `packages/`, tests and benches too, reads an app: what counts or measures an app stands in that app. And no file of an app
+   imports one by a path out of its folder: an app is a project that uses Velvet as anybody does.
+6. A new package gets its place in this table in the same commit.
 
 `scripts/layers.pl` reads the table and checks all of it, in `scripts/check.sh`. What was wrong when it came is in `scripts/layer-faults.txt`,
 each line with what takes it away. The list only gets shorter.

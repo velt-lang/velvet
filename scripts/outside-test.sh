@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in. In a new
 # folder outside this one it makes a project that names Velvet's packages in its own package.velt, with the first app of README.md, checks
-# it, builds it, and draws it off the screen. Nothing of scripts/env.sh is there. Some 30 seconds; the first time more, for our C.
+# it, builds it, and draws it off the screen. Nothing of scripts/env.sh is there. Some 30 seconds; the first time more, for our C and the graphics library, which takes Rust.
 # (By path, so it tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 if [ $# = 0 ]; then app=$(mktemp -d); trap 'rm -rf "$app"' EXIT; else mkdir "$1"; app=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
-  MINGW*|MSYS*) root=$(cygpath -m "$root") app=$(cygpath -m "$app") library=wgpu_native.dll ;;
-  Darwin) library=libwgpu_native.dylib ;;
-  *) library=libwgpu_native.so ;;
+  MINGW*|MSYS*) root=$(cygpath -m "$root") app=$(cygpath -m "$app") ;;
 esac
 case "$app/" in "$root"/*) echo "outside-test: $app lies in the checkout" >&2; exit 2 ;; esac
 for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p'); do unset "$name"; done
-# (The one thing that a user has to be told of today: the packages don't bring the graphics library yet.)
-export VELVET_WGPU_LIB=$root/third_party/bin/$library
 
 mkdir "$app/src"
 cat > "$app/package.velt" <<P
