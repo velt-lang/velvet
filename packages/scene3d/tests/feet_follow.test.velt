@@ -1,0 +1,195 @@
+// The stance slides on purpose. The ball should stay where it landed even as the heel rises.
+import { describe, expect, it } from "velt/test";
+import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { Animator, Between, Clip, Feet, Moves, Stride, StrideClip, Track, World } from "../src/lib";
+import { person } from "./stride_rig";
+
+const DT = 1.0 / 120.0;
+const BALL = vec3(0.0, -0.07, -0.13);
+
+function cycle(metres: f64 = 0.5): StrideClip {
+  const tracks: Track[] = [];
+  for (const n of [3, 6] as i64[]) {
+    const times: f32[] = [0.0, 0.25, 0.5, 0.75, 1.0];
+    const [positions, turns]: [f32[], f32[]] = [[], []];
+    for (let i: i64 = 0; i < 5; i++) {
+      const part = (i + (n === 3 ? 0 : 2)) % 4;
+      const z = part === 0 ? -0.2 : part === 2 ? 0.2 : 0.0;
+      positions.push(0.0, part === 3 ? -0.30 : -0.45, z as f32);
+      const half = part === 1 ? -0.2 : 0.0;
+      turns.push(Math.sin(half) as f32, 0.0, 0.0, Math.cos(half) as f32);
+    }
+    tracks.push({ node: n, moves: Moves.Position, between: Between.Straight, times, values: positions });
+    tracks.push({ node: n, moves: Moves.Rotation, between: Between.Straight, times, values: turns });
+  }
+  return { clip: new Clip("roll", tracks), left: 0.0, right: 0.5, metres };
+}
+
+function marked(span: f64, metres: f64 = 0.5): StrideClip {
+  return { ...cycle(metres), support: { left: span, right: span } };
+}
+
+class Walk {
+  readonly world = new World();
+  readonly player: Animator;
+  readonly feet: Feet;
+  readonly gait: Stride;
+  readonly ball: Vec3;
+  distance: f64 = 0.0;
+  calls: i64 = 0;
+  floor: bool = true;
+
+  constructor(rows: StrideClip[] = [cycle()], linked: bool = true, ball: Vec3 | null = null) {
+    const body = person(ball);
+    this.ball = ball ?? BALL;
+    this.player = new Animator(this.world, body.model.addTo(this.world));
+    this.gait = this.player.add(new Stride(body, rows));
+    this.feet = this.player.add(new Feet(body));
+    if (linked) {
+      if (ball === null) {
+        this.feet.follow(this.gait);
+      } else {
+        this.feet.follow(this.gait, { left: "toe", right: "toe" });
+      }
+    }
+    this.feet.begin((at) => {
+      this.calls += 1;
+      return this.floor ? { height: 0.0, normal: UP } : null;
+    });
+  }
+
+  move(speed: f64 = 1.0): void {
+    this.distance += this.gait.step(speed, DT);
+    this.player.moveTo(vec3(0.0, 0.0, -this.distance), Quat.none);
+    this.player.advance(DT);
+  }
+
+  at(offset: Vec3, t: f64 = 1.0): Vec3 {
+    this.player.show(t);
+    const ankle = this.player.instance.objects[3];
+    return this.world.worldPosition(ankle) + this.world.worldRotation(ankle).rotate(offset);
+  }
+}
+
+describe("Feet following a stride", () => {
+  it("keeps the ball still between steps and lets the heel rise", () => {
+    const w = new Walk();
+    w.move();
+    const first = w.at(BALL);
+    const ankle = w.at(ZERO);
+    for (let i = 0; i < 28; i++) {
+      w.move();
+      const queries = w.calls;
+      for (const t of [0.3, 1.0, 0.7]) {
+        expect(Math.abs(w.at(BALL, t).z - first.z)).toBeLessThan(0.001);
+      }
+      expect(w.calls).toBe(queries);
+    }
+    expect(w.at(ZERO).y - ankle.y).toBeGreaterThan(0.02);
+    expect(w.feet.planted(0)).toBe(true);
+    expect(w.feet.planted(1)).toBe(false);
+  });
+
+  it("uses the named point in each foot and refuses an unknown one", () => {
+    const w = new Walk([marked(0.9)], true, vec3(0.0, -0.03, -0.21));
+    w.move();
+    const at = w.at(w.ball);
+    for (let i = 0; i < 24; i++) {
+      w.move();
+    }
+    expect(Math.abs(w.at(w.ball).z - at.z)).toBeLessThan(0.001);
+    expect(() => w.feet.follow(w.gait, { left: "toe", right: "other" })).toThrow("other");
+    expect(() => w.feet.follow(new Walk().gait)).toThrow("same model");
+    expect(() => new Walk([marked(2.0)])).toThrow("left foot");
+  });
+
+  it("allows flight, reverse travel and two feet down", () => {
+    const run = new Walk([marked(0.55)]);
+    for (let i = 0; i < 40; i++) {
+      run.move();
+    }
+    expect(run.feet.planted(0)).toBe(false);
+    expect(run.feet.planted(1)).toBe(false);
+    for (let i = 0; i < 20; i++) {
+      run.move(-1.0);
+    }
+    expect(run.feet.planted(0)).toBe(true);
+    const slow = new Walk([marked(1.1)]);
+    slow.move();
+    expect(slow.feet.planted(0)).toBe(true);
+    expect(slow.feet.planted(1)).toBe(true);
+  });
+
+  it("blends lift-off between the neighbouring speeds", () => {
+    const w = new Walk([marked(0.9), marked(0.3, 0.55)]);
+    for (let i = 0; i < 45; i++) {
+      w.move(1.05);
+      if (i === 23) {
+        expect(w.feet.planted(0)).toBe(true);
+      }
+    }
+    expect(w.feet.planted(0)).toBe(false);
+  });
+
+  it("uses the measured lift-off and releases a print beyond reach", () => {
+    const walk = new Walk();
+    for (let i = 0; i < 58; i++) {
+      walk.move();
+    }
+    expect(walk.feet.planted(0)).toBe(false);
+    const other = new Walk();
+    other.move();
+    other.feet.carry(ZERO, vec3(0.25, 0.0, 0.0), 0.0);
+    other.move();
+    expect(other.feet.planted(0)).toBe(false);
+  });
+
+  it("takes the footprint with a moving floor, then releases it over a gap", () => {
+    const w = new Walk();
+    w.move();
+    const first = w.at(BALL);
+    w.feet.carry(ZERO, vec3(0.03, 0.0, 0.0), 0.0);
+    w.move();
+    expect(Math.abs(w.at(BALL).x - first.x - 0.03)).toBeLessThan(0.001);
+    w.floor = false;
+    w.move();
+    expect(w.feet.planted(0)).toBe(false);
+    expect(w.at(BALL).x - first.x).toBeGreaterThan(0.02);
+    for (let i = 0; i < 14; i++) {
+      w.move();
+    }
+    expect(Math.abs(w.at(BALL).x - first.x)).toBeLessThan(0.001);
+  });
+
+  it("lets go on fading or sampling less often and returns to both feet at rest", () => {
+    const w = new Walk();
+    w.move();
+    w.gait.fadeTo(0.0, 0.1);
+    w.move();
+    expect(w.feet.planted(0)).toBe(false);
+    const other = new Walk();
+    other.move();
+    other.player.every = 4;
+    const calls = other.calls;
+    for (let i = 0; i < 20; i++) {
+      other.move();
+    }
+    expect(other.calls).toBe(calls);
+    expect(other.feet.planted(0)).toBe(false);
+    other.player.every = 1;
+    for (let i = 0; i < 48; i++) {
+      other.move(0.0);
+    }
+    expect(other.feet.planted(0)).toBe(true);
+    expect(other.feet.planted(1)).toBe(true);
+  });
+
+  it("leaves an unlinked fast ankle alone", () => {
+    const w = new Walk([cycle()], false);
+    for (let i = 0; i < 20; i++) {
+      w.move();
+    }
+    expect(w.feet.planted(0)).toBe(false);
+    expect(Math.abs(w.at(ZERO).z + 0.2 + w.distance * 0.2)).toBeLessThan(1e-6);
+  });
+});

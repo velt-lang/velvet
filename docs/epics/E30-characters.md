@@ -325,6 +325,42 @@ expect contacts to line up in normalised time.
 blends two neighbouring points and offers synchronised cycles. Here one
 phase driven by distance maps to the two contact intervals separately.
 
+### Holding the ball of the foot
+
+The ankle can roll over a planted shoe. In the twelve-speed trial above,
+ordinary Feet held the imported ankle for none of 308 samples at the
+ball at 1.9 m/s. At 1.1 m/s it held the ankle in all 457 samples but
+the ball still moved 10.90 mm.
+
+```velt
+const feet = animator.add(new Feet(body)); // after adding gait
+feet.begin(ground);
+feet.follow(gait);
+```
+
+Call `follow` once with the stride earlier on this animator. It measures
+how long each shoe stays low and sweeps back from its contact mark.
+For a clip with known timing give the `StrideClip` a field such as
+`support: { left: 0.62, right: 0.67 }`. Each length is in steps from that
+foot's mark to lift-off, greater than zero and less than two. One step
+ends at the next foot's mark. Under one allows flight, over one lets
+both feet stand. Blend the lengths with the same weights as the pose.
+Read the current phase even in reverse.
+
+On contact keep the ball's world point on the moving support. Each step
+and picture, subtract the ankle-to-ball vector turned with the foot and
+the ground. That gives the ankle goal for the leg solve, so the heel
+can roll. By default the point is 13 cm forward and 7 cm below the
+ankle at rest, scaled by the model's units per metre. To use the rest
+position of a joint on each shoe, pass the names under the ankles in
+`feet.follow(gait, { left: "LeftToeBase", right: "RightToeBase" })`.
+
+The knee turn and reach limits still apply. Lift-off, losing the ground
+and fading the stride release the print. When the walker has settled,
+the ordinary ankle test takes over. Without `follow` it decides throughout.
+In `dolls`, `measure` shows the same intervals with the link as a third
+case, including how many samples held the foot.
+
 ## 6. The chart is a data file
 
 Character states belong in the same data-file rule as levels: one JSON thing
