@@ -46,7 +46,7 @@ my $quoted = qr/"(?:(?:[^"\\\n]++|\\.){1,9999}+)*+"/s;
 my $template = qr/`(?:(?:[^`\\]++|\\.){1,9999}+)*+`/s;
 
 # Every package and app: what it names, and what its files use.
-my (%of, %named, %later, %native, %src, %else, %has_c, %paths);
+my (%of, %named, %later, %native, %src, %else, %has_c, %paths, %leaves);
 for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt')) {
   my $folder = dirname $file;
   my $t = bare(text($file));
@@ -56,7 +56,8 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
   $later{$folder} = { map { $_ => 1 } names($t, 'devDependencies') };
   my ($allowed) = $t =~ /\ballowNative:\s*\[([^\]]*)\]/;
   $native{$folder} = [ ($allowed // '') =~ /"([^"]+)"/g ];
-  $src{$folder}{$_} = 1 for $t =~ /\bimportSource:\s*"([\w-]+)/g;
+  my ($tags) = $t =~ /\bimportSource:\s*"([\w-]+)/;
+  my $shows = 0;
   find({ no_chdir => 1, wanted => sub {
     if (-d && m{/(?:target|node_modules|velt_modules)$}) { $File::Find::prune = 1; return }
     return if !-f;
@@ -69,6 +70,19 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
     # (What stands in a template is a text that is shown, or a program that a test writes: no import of this file.)
     (my $plain = $code) =~ s/$template/``/gs;
     $into->{$folder}{$_} = 1 for $plain =~ /\b(?:from|import)\s*\(?\s*"([a-z][\w-]*)(?:\/[^"]*)?"/g, $all =~ /\@jsxImportSource\s+([a-z][\w-]*)/g;
+    # (A tag's end: only who has tags uses the package that they are from.)
+    $shows ||= $ships && $plain =~ m{</[\w>]|/>};
+    # An import of an app that leaves its folder; and what a package reads of an app, by an import or as a file. (The tests of packages
+    # may share a file with each other: they stay in one repository.)
+    my $here = dirname $_;
+    my %import = map { $_ => 1 } $plain =~ /\b(?:from|import)\s*\(?\s*"(\.\.?\/[^"]+)"/g;
+    for my $said (keys %import, $folder =~ m{^packages/} ? map { substr $_, 1, -1 } $code =~ /($quoted|$template)/g : ()) {
+      next if $said !~ m{^(?:\.\.?/)+[\w-]};
+      # (A program that is started reads from the folder of its package, an import from that of its file.)
+      my $to = under($import{$said} ? $here : $folder, $said);
+      next if !defined $to || $to =~ m{^\Q$folder\E(?:/|$)} || $to !~ m{^(apps|packages)/[\w-]};
+      $leaves{$folder}{substr $_, 1 + length $folder} //= $said if $1 eq 'apps' || $folder =~ m{^apps/};
+    }
     return if !$ships;
     while ($code =~ /($quoted|$template)/gs) {
       my $said = substr $1, 1, -1;
@@ -76,11 +90,19 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
         if $said =~ m~(?:^|[\s"]|\.\./|\}/)(?:apps|packages|third_party|native-libs)/[\w\$.]~;
     }
   } }, $folder);
+  ($shows ? \%src : \%else)->{$folder}{$tags} = 1 if defined $tags;
 }
 die "layers: no packages in $root\n" if !%of;
 # Without comments, texts stay.
 sub bare { my ($t) = @_; $t =~ s{($quoted|$template)|//[^\n]*|/\*.*?\*/}{$1 // ''}gse; $t }
 sub names { my ($t, $field) = @_; my ($in) = $t =~ /\b$field:\s*\{([^}]*)\}/ or return; $in =~ /(?:^|[,\s])"?([\w-]+)"?\s*:/g }
+# Where `way` leads from folder `at`, from the root on; nothing when that is outside of it.
+sub under {
+  my ($at, $way) = @_;
+  my @at = split m{/}, $at;
+  for (split m{/}, $way) { if ($_ eq '..') { return if !@at; pop @at } elsif ($_ ne '.') { push @at, $_ } }
+  join '/', @at;
+}
 sub short { my ($n) = @_; $n =~ s/^velvet-//; $n }
 sub row { my ($name) = @_; $of{$name} =~ m{^apps/} ? $apps : $row{short($name)} }
 
@@ -95,7 +117,9 @@ for my $name (sort keys %of) {
     my ($to, $s) = (row($n), short($n));
     next if !defined $to;
     my $ok = $may{$at}{$to} && !$may{$at}{"not $s"};
-    if ($to eq $tests && $at ne $tests) {
+    if ($folder =~ m{^packages/} && $of{$n} =~ m{^apps/}) {
+      fault("app $folder $n", "$folder uses $n, which is an app");
+    } elsif ($to eq $tests && $at ne $tests) {
       fault("ships $folder $n", "$folder: src uses $n, which is for tests") if $src->{$n};
     } elsif (!$ok) {
       fault("upward $folder $n", "$folder (row $at) uses $n (row $to), which is not below it");
@@ -106,13 +130,14 @@ for my $name (sort keys %of) {
   }
   for my $n (sort keys %{ { %$named, %$later } }) {
     if (!$src->{$n} && !$else->{$n}) { fault("unused $folder $n", "$folder names $n and doesn't use it") }
-    # (An app is nobody's dependency.)
-    elsif ($named->{$n} && !$src->{$n} && $may{$at} && !$may{$at}{$tests}) { fault("ships $folder $n", "$folder: only tests, benches or tools use $n, and whoever takes the package gets it") }
+    # (Those for tests may ship each other.)
+    elsif ($named->{$n} && !$src->{$n} && $at ne $tests) { fault("ships $folder $n", "$folder: only tests, benches or tools use $n, and it is among what ships") }
   }
   for my $n (grep { exists $of{$_} && !$has_c{$_} } @{ $native{$folder} }) {
     fault("native $folder $n", "$folder: allowNative names $n, which has no code of a system");
   }
   fault("path $folder $_", "$folder/$_ knows a folder of this repository: \"" . substr($paths{$folder}{$_}, 0, 60) . '"') for sort keys %{ $paths{$folder} // {} };
+  fault("leaves $folder $_", "$folder/$_ reads what lies in another's folder: \"" . substr($leaves{$folder}{$_}, 0, 60) . '"') for sort keys %{ $leaves{$folder} // {} };
 }
 for (sort keys %row) { push @wrong, "$page: there is no package $_" if !exists $of{"velvet-$_"} && !exists $of{$_} }
 

@@ -97,7 +97,7 @@ typedef struct vgpu_pass_target {
   double r, g, b, a;
 } vgpu_pass_target;
 
-// `library`: wgpu-native's path, or "" for the one beside the program or in its bundle. Opening again after it worked does nothing.
+// `library`: the path of another wgpu-native, or "" for the one that is linked. Opening again after it worked does nothing.
 int32_t vgpu_open(const char *library);
 // Instead of `vgpu_open`: no GPU and no library. What is asked for is checked and written down, nothing is
 // drawn, and every read back fails. `vgpu_calls`: what was asked since the last time, a line each.
