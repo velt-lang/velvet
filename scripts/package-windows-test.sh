@@ -34,51 +34,75 @@ program() {
 }
 packs() {
   program "$work/one.exe" "$1" "$2"
+  # (A library of ours that asks for another one, and that one asks for $3 and holds the text $4.)
+  program "$work/velt_c_near.dll" velt_c_far.dll ""; program "$work/velt_c_far.dll" "${3:-d3d12.dll}" "${4:-}"
+  program "$work/velt_c_velvet_gpu__wgpu.dll" "${3:-d3d12.dll}" ""
   env PATH="$work/tools:$PATH" SYSTEMROOT="$work/windows" HOME=/home/somebody root="$work/root" source="$work/source" built="$work/one.exe" \
     out="$work/out" app=one name=one version=1.2.3 about="Ett litet, för två" title=One category=music opens= \
     bash "$work/root/scripts/package/win.sh" > "$work/said" 2>&1
   code=$?
 }
 is() {
-  if [ $code = "$2" ] && grep -qE -- "$3" "$work/said"; then echo "ok   $1"; else echo "FAIL $1: exit $code, not $2"; cat "$work/said"; bad=1; fi
+  if [ $code = "$2" ] && grep -qE -- "$3" "$work/said"; then echo "ok   $1"; else echo "FAIL $1: exit $code, not $2"; cat "$work/said"; bad=1; [ -z "${broken:-}" ] || exit 1; fi
 }
 # The one that was packed last, as a file of Windows' tells of itself; $1: with which pe.pl.
 tells() { perl "$1" tell "$work/out/One-1.2.3-windows-x64/One.exe" > "$work/said" 2>&1; code=$?; }
-all() {
-  bad=0
+good() {
   rm -rf "$work/out/One-1.2.3-windows-x64" "$work/out/One-1.2.3-windows-x64.zip"
   packs KERNEL32.dll ""; is "a good one is packed" 0 'One-1.2.3-windows-x64.zip'
   tar -tf "$work/out/One-1.2.3-windows-x64.zip" 2>&1 | sort | tr '\n' ' ' > "$work/said"; is "with its licences" 0 'x64/LICENCES.txt .*x64/One.exe'
+  is "and no library that it doesn't ask for" 0 '^[^_]*$'
   tells scripts/package/pe.pl
   is "it opens no console window" 0 '^windowed$'
   is "it has the icon in each size" 0 '^icon 16x16$'; is "also the largest" 0 '^icon 256x256$'
   is "it says its version" 0 '^FileVersion: 1\.2\.3$'; is "and what it is, in any letters" 0 '^Comments: Ett litet, för två$'
   is "it still finds its libraries" 0 '^needs kernel32\.dll$'
+}
+refused() {
   packs VCRUNTIME140.dll ""; is "one that needs Visual Studio's library isn't packed" 1 'may not have: vcruntime140.dll'
   packs KERNEL32.dll "at /home/somebody/one.velt"; is "nor one that names a home folder" 1 'folder of this machine'
   packs KERNEL32.dll "at /Home/SomeBody/one.velt"; is "in any letters" 1 'folder of this machine'
   packs KERNEL32.dll "$(sed 's/./&\\0/g' <<< "at /home/somebody/one.velt")"; is "nor with two bytes a letter" 1 'folder of this machine'
-  return $bad
 }
-all || exit 1
+libraries() {
+  packs velt_c_near.dll ""; tar -tf "$work/out/One-1.2.3-windows-x64.zip" 2>&1 | sort | tr '\n' ' ' > "$work/said"
+  is "the libraries of our C go along, also one that only another asks for" 0 'x64/velt_c_far.dll .*x64/velt_c_near.dll'
+  packs velt_c_near.dll "" MSVCP140.dll; is "but none that needs Visual Studio's" 1 'velt_c_far.dll needs libraries .*msvcp140.dll'
+  packs velt_c_near.dll "" "" "at /home/somebody/one.c"; is "and none that names a home folder" 1 'velt_c_far.dll names a folder'
+  packs velt_c_velvet_gpu__wgpu.dll "" VCRUNTIME140.dll; is "the graphics library may, for now, and it is said" 0 'NOT for every Windows yet'
+  packs velt_c_velvet_gpu__wgpu.dll "" VCRUNTIME140_1.dll; is "but no other of them" 1 'may not have: vcruntime140_1.dll'
+  packs velt_c_near.dll "" VCRUNTIME140.dll; is "and no other library" 1 'velt_c_far.dll needs libraries .*vcruntime140.dll'
+  packs velt_c_gone.dll ""; is "nor is a program packed without one it needs" 1 "velt_c_gone.dll isn't beside"
+}
+bad=0; good; refused; libraries
+[ $bad = 0 ] || exit 1
 
 missed=0
+# without <group of cases that must notice> <file> <text> <what stands there instead>
 without() {
+  local cases=$1; shift
   local file=$work/root/scripts/package/$1
   cp "$file" "$work/kept"
   FROM=$2 TO=$3 perl -0pi -e '$n = s/\Q$ENV{FROM}\E/$ENV{TO}/; END { exit !$n }' "$file" || { echo "FAIL no \"$2\" in $1"; missed=1; }
-  if all > "$work/all" 2>&1; then echo "FAIL nothing notices $1 without $2"; missed=1; else echo "ok   noticed: $1 without $2"; fi
+  # (One that fails is enough, so it stops there.)
+  if (broken=1; $cases) > "$work/all" 2>&1; then echo "FAIL nothing notices $1 without $2"; missed=1; else echo "ok   noticed: $1 without $2"; fi
   cp "$work/kept" "$file"
 }
-without win.sh 'fits "$built"' ':'
-without win.sh 'names_no_folder' ':'
-without win.sh 'licences "$made' ': "$made'
-without common.sh 'lc <$f>' '<$f>'
-without common.sh ' && index($all, $wide) < 0' ''
-without common.sh 'exit(index(' 'exit 5; exit(index('
-without common.sh '0) echo "package: the program names' '9) echo "package: the program names'
-without pe.pl "pack 'v', WINDOWED" "pack 'v', CONSOLE"
-without pe.pl 'push @all, [ICON, $n, $png];' ''
-without pe.pl "decode('UTF-8', \$t)" '$t'
-without pe.pl '[VERSION, 1, version_of(%says)]' ''
+without refused win.sh 'fits "$built"' ':'
+without refused win.sh 'names_no_folder "$built"' ':'
+without libraries win.sh 'fits "$file"' ':'
+without libraries win.sh 'names_no_folder "$file"' ':'
+without libraries win.sh 'take "$file"' ':'
+without libraries win.sh '${1##*/} $(grep' '${allowed% *} $(grep'
+without libraries win.sh 'take "$built"' ':'
+without libraries win.sh '[ -f "$file" ]' 'true'
+without good win.sh 'licences "$made' ': "$made'
+without refused common.sh 'lc <$f>' '<$f>'
+without refused common.sh ' && index($all, $wide) < 0' ''
+without refused common.sh 'exit(index(' 'exit 5; exit(index('
+without refused common.sh '0) echo "package: ${1##*/} names' '9) echo "package: ${1##*/} names'
+without good pe.pl "pack 'v', WINDOWED" "pack 'v', CONSOLE"
+without good pe.pl 'push @all, [ICON, $n, $png];' ''
+without good pe.pl "decode('UTF-8', \$t)" '$t'
+without good pe.pl '[VERSION, 1, version_of(%says)]' ''
 exit $missed
