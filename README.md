@@ -90,7 +90,7 @@ velt run
 
 builds it and opens its window. The first build also makes [wgpu-native](docs/wgpu-native.md), the library that draws, from its source:
 half a minute to a minute, once for each clone, and Velt fetches the C compiler it takes. `velt dev` in place of `velt run` keeps the app
-open and brings in what you save, and `velt build --release` makes the program to ship.
+open and brings in what you save, and `velt build --release` makes the fast one.
 
 Velvet's other packages are named in the same way, `"velvet-kit": "^0.1.0"` for the components, and found by that one local file.
 `allowNative` lists those with code of the system's; `velt install` names what is missing there. `apps/hello` is such a project, as are most of
