@@ -111,11 +111,14 @@ Building Velt takes Rust (rustup) and:
 Then, in this repository:
 
 ```sh
-scripts/fetch-native.sh          # wgpu-native, checked against its sum
 source scripts/env.sh
 velt install
 cd apps/hello && velt run
 ```
+
+The first build also makes [wgpu-native](docs/wgpu-native.md), the library that draws, from its source in this repository: half a minute
+to a minute, once for each checkout. It takes Rust 1.93.1, which rustup fetches by itself. Without Rust the build ends with
+`building a Rust crate needs cargo (…): install Rust from https://rustup.rs, or use the package's published bundle`.
 
 `scripts/check.sh` runs every check. How the work is split and what comes next: `docs/epics/README.md`.
 

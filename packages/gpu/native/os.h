@@ -7,7 +7,7 @@
 
 #include "functions.h"
 
-// Loads a library by its path, in UTF-8; "": wgpu-native, from beside the program or its bundle. NULL: it can't,
+// Loads a library by its path, in UTF-8. NULL: it can't,
 // and `vgpu_os_why` says why, until the next call of either.
 void *vgpu_os_open(const char *path);
 void *vgpu_os_find(void *library, const char *name); // NULL: it has no such function

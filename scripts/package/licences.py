@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Writes the texts that go along with every package: scripts/package/licences/{wgpu-native,velt}.txt.
+"""Writes the texts that go along with every package: packages/gpu/LICENCES-wgpu-native.txt (it is a part
+of that package, as the source is) and scripts/package/licences/velt.txt.
 
     scripts/package/licences.py <wgpu-native's source> <Velt's source>
 
-Run once for each version that is pinned: of wgpu-native the tag that scripts/fetch-native.sh names, of Velt the commit in
+Run once for each version that is pinned: of wgpu-native the tag that scripts/wgpu-native/source.sh names, of Velt the commit in
 README.md. It takes cargo and the network. What is in each is read from its own Cargo.lock, for all systems together. A crate
 without a text of its own is named with its licence.
 """
@@ -14,7 +15,8 @@ import subprocess
 import sys
 
 SYSTEMS = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
-OUT = pathlib.Path(__file__).resolve().parent / "licences"
+HERE = pathlib.Path(__file__).resolve().parent
+OUT = {"wgpu-native": HERE.parents[1] / "packages/gpu/LICENCES-wgpu-native.txt", "velt": HERE / "licences/velt.txt"}
 
 
 def inside(source, root):
@@ -59,16 +61,15 @@ def write(name, head, own, crates):
             users.setdefault(text, []).append(f"{p['name']} {p['version']}")
     for text, of in users.items():
         lines += ["", "-" * 80, "Of " + ", ".join(of) + ":", "", text]
-    OUT.mkdir(exist_ok=True)
-    (OUT / f"{name}.txt").write_text("\n".join(lines) + "\n", "utf-8")
+    OUT[name].write_text("\n".join(lines) + "\n", "utf-8")
     bare = [p["name"] for p in crates if not texts(pathlib.Path(p["manifest_path"]).parent)]
-    print(f"{name}.txt: {len(crates)} crates, {len(users)} texts; without one: {', '.join(bare) or 'none'}")
+    print(f"{OUT[name].name}: {len(crates)} crates, {len(users)} texts; without one: {', '.join(bare) or 'none'}")
 
 
 def main():
     wgpu, velt = (pathlib.Path(a) for a in sys.argv[1:3])
     tag = subprocess.run(["git", "describe", "--tags", "--exact-match"], cwd=wgpu, check=True, stdout=subprocess.PIPE, text=True)
-    # (scripts/package/common.sh holds the version against that of the library that goes along.)
+    # (scripts/package/common.sh holds the version against that of the source.)
     write("wgpu-native", f"wgpu-native {tag.stdout.strip()}, https://github.com/gfx-rs/wgpu-native: MIT or Apache 2.0. It holds these crates:",
           texts(wgpu), inside(wgpu, "wgpu-native"))
     runtime = inside(velt, "velt_support")

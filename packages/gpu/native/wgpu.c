@@ -1,5 +1,5 @@
-// gpu.h on wgpu-native (v29), whose library is opened at run time: a package can't ship a prebuilt
-// library, so nothing is linked at build time.
+// gpu.h on wgpu-native (v29), which is built from its source beside this (wgpu-native/) and linked. Another one can be named when
+// the program starts, to compare the two (docs/wgpu-native.md).
 #include "gpu.h"
 
 #include <pthread.h>

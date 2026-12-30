@@ -18,7 +18,9 @@ mkdir -p "$tmp/kept/ffi/webgpu-headers"
 cp -R .gitignore Cargo.lock LICENSE.APACHE LICENSE.MIT build.rs rust-toolchain.toml src "$tmp/kept/"
 cp ffi/wgpu.h "$tmp/kept/ffi/"
 cp ffi/webgpu-headers/LICENSE ffi/webgpu-headers/webgpu.h "$tmp/kept/ffi/webgpu-headers/"
-# (Without its makers' addresses.)
+# (Without its makers' addresses. And the Rust by its whole number: rustup fetches another for "1.93", also where it has 1.93.1.)
+echo '[toolchain]
+channel = "1.93.1"' > "$tmp/kept/rust-toolchain.toml"
 sed '/^authors = \[$/,/^\]$/d' Cargo.toml > "$tmp/kept/Cargo.toml"
 if [ "${1:-}" = new ]; then rm -rf "$ours"; cp -R "$tmp/kept" "$ours"; fi
 diff -r "$tmp/kept" "$ours" && echo "as its makers' $version with small-blocks.patch"
