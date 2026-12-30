@@ -2,7 +2,8 @@
 
 import { Between, Clip, Moves, Track } from "./clip";
 import { ModelInstance } from "./model";
-import { PLACED, Pose, PoseLayer, read, write } from "./pose";
+import { Pose, PoseLayer, write } from "./pose";
+import { PoseWindow, Steps } from "./pose_window";
 import { Quat, Vec3, vec3 } from "velvet-math";
 import { World } from "./world";
 
@@ -64,49 +65,6 @@ const NODE: i64 = 13;
 /** Where each of `Moves` begins in them. */
 const AT: readonly i64[] = [0, 3, 7];
 
-/** What an Animator with layers, or one that goes on in steps, has beside its clips. */
-class Steps {
-  readonly pose: Pose;
-  /** What the clips want where a window begins, and where it ends: places as `write` of pose.velt has them. */
-  before: f64[];
-  now: f64[];
-  /** By node: a clip moved it then. */
-  movedBefore: bool[];
-  movedNow: bool[];
-  /** By node: it is in the world as a clip or a layer wants it. */
-  readonly put: bool[];
-  /** There is nothing to come from: at the start, and after `snap`. */
-  fresh: bool = true;
-  /** A window is so many steps, and the last was this one of it, from 0 on. */
-  window: i64 = 1;
-  at: i64 = 0;
-  /** All steps so far. */
-  steps: i64 = 0;
-  /** So many seconds is `now` further than the steps are. */
-  ahead: f64 = 0.0;
-  /** This window's one picture was drawn, where it has only one. */
-  shown: bool = false;
-  /** Where the model stood after the last step but one, and after the last; it is there because `moveTo` said so. */
-  stands: bool = false;
-  given: bool = false;
-  from: Vec3 = vec3(0.0, 0.0, 0.0);
-  to: Vec3 = vec3(0.0, 0.0, 0.0);
-  next: Vec3 = vec3(0.0, 0.0, 0.0);
-  turnFrom: Quat = Quat.none;
-  turnTo: Quat = Quat.none;
-  turnNext: Quat = Quat.none;
-
-  constructor(pose: Pose) {
-    const n = pose.length;
-    this.pose = pose;
-    this.before = new Array<f64>(n * PLACED).fill(0.0);
-    this.now = new Array<f64>(n * PLACED).fill(0.0);
-    this.movedBefore = new Array<bool>(n).fill(false);
-    this.movedNow = new Array<bool>(n).fill(false);
-    this.put = new Array<bool>(n).fill(false);
-  }
-}
-
 /**
  * Plays clips on one model in a world: `update` it once a frame. What neither a clip nor a layer moves stays where the
  * program puts it; what one did move goes back to its place in the model when that is over.
@@ -142,6 +100,7 @@ export class Animator {
   #steps: Steps | null = null;
   readonly #world: World;
   #now: Playing[] = [];
+  #bound: bool = false;
   #sums: f64[];
   /** The nodes that clips moved in the last update, and in this. */
   #before: i64[] = [];
@@ -197,8 +156,17 @@ export class Animator {
     return true;
   }
 
-  /** Plays a clip, by its name or itself; what is playing fades away in the same time. */
+  #requireFree(action: string): void {
+    if (this.#bound) {
+      throw new Error(
+        `scene3d: cannot ${action} because a controller already owns the animator's base clips`,
+      );
+    }
+  }
+
+  /** Plays a clip by name or value. Throws if a controller owns the base clips. */
   play(which: string | Clip, options: PlayOptions = {}): Playing {
+    this.#requireFree("play a clip");
     const { clips } = this.instance.model;
     const clip = typeof which === "string" ? clips.find((c) => c.name === which) : which;
     if (clip === undefined) {
@@ -212,14 +180,62 @@ export class Animator {
         `scene3d: this clip is another model's: it moves node ${strange.node}, and this one has ${all}`,
       );
     }
-    this.stop(options.fade ?? 0.0);
+    this.#fade(options.fade ?? 0.0);
     const made = new Playing(clip, options);
     this.#now.push(made);
     return made;
   }
 
-  /** Lets all that is playing fade away, back to the model's own pose. */
+  /** Check a controller's clips once. Select the current and outgoing clips
+   * by index (-1 for no outgoing clip) before advance. Layers still run on top.
+   * The controller owns the base for the life of this animator. */
+  bindBase(clips: readonly Playing[]): (current: i64, outgoing: i64) => void {
+    this.#requireFree("bind a second controller");
+    const all = clips.slice();
+    const count = this.instance.objects.length as i64;
+    for (const p of all) {
+      for (const track of p.clip.tracks) {
+        if (track.node < 0 || track.node >= count) {
+          throw new Error(`scene3d: retarget "${p.clip.name}" to this model`);
+        }
+      }
+    }
+    this.#bound = true;
+    const now = this.#now;
+    return (current, outgoing) => {
+      if (current < 0 || current >= all.length || outgoing < -1 || outgoing >= all.length) {
+        throw new RangeError("scene3d: select a bound clip");
+      }
+      while (now.length > 0) {
+        now.pop();
+      }
+      if (outgoing >= 0) {
+        now.push(all[outgoing]);
+      }
+      now.push(all[current]);
+    };
+  }
+
+  /** Save between steps. Clip clocks and any layers belong to the controller. */
+  saveWindow(into: PoseWindow): void {
+    into.copy(this.#stepping(), this.#number);
+  }
+
+  restoreWindow(saved: PoseWindow): void {
+    const s = this.#stepping();
+    s.copy(saved, -this.#number, true);
+    if (s.stands) {
+      this.#world.setPlace(this.instance.root, s.to, s.turnTo);
+    }
+  }
+
+  /** Fade back to the model's own pose. Throws if a controller owns the base clips. */
   stop(fade: f64 = 0.0): void {
+    this.#requireFree("stop the clips");
+    this.#fade(fade);
+  }
+
+  #fade(fade: f64): void {
     for (const p of this.#now) {
       // Each is gone at the same time, whatever there is of it: so together with a new one they stay one.
       p.growth = fade > 0.0 ? -p.weight / fade : 0.0;
