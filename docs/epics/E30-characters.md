@@ -364,6 +364,36 @@ Without `follow` it decides throughout.
 In `dolls`, `measure` shows the same intervals with the link as a third
 case, including how many samples held the foot.
 
+### Keeping the whole shoe above ground
+
+Measure once for each model and share the pair among walkers.
+
+```velt
+const soles = new Soles(body);
+// For each nearby walker, after adding Feet:
+feet.fit(soles);
+```
+
+Each shoe has a heel, ball and toe measured from the mesh at rest.
+Each step asks for ground at those three places, so one end can stand
+on a higher tread while the middle is over a gap. On a continuous plane
+use `feet.fit(soles, { plane: true })` to share one answer per foot.
+The usual look ahead on a swing can still ask once more. Pictures use
+the corrections from the steps. At `animator.every` above one the
+correction fades and the questions stop.
+
+The footprint still follows the same mark. Limit the turn around it
+when one end would cross the ground. Lift by any remaining overlap
+before solving the legs. Let the knee finish bending if the shin would
+otherwise force the shoe through the floor. Ease the correction away
+as the foot lifts. The shoe is rigid in the ankle's axes. A toe that
+bends on its own or a ridge between the three samples can still clip.
+
+The `measure` run compares the lowest corners of both shoes throughout
+each step, including the picture halfway through. It uses each corner's
+strongest joint. The ball still has the same contact interval as before.
+Run the walkers bench with `shoes` for the extra cost on 25 nearby walkers.
+
 ## 6. A state machine in a file
 
 The game decides whether a jump succeeded and moves the body. The machine
