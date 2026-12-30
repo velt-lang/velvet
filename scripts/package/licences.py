@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the texts that go along with every package: packages/gpu/LICENCES-wgpu-native.txt (it is a part
+"""Writes the texts that go along with every package: packages/gpu/LICENCE-wgpu-native.txt (it is a part
 of that package, as the source is) and scripts/package/licences/velt.txt.
 
     scripts/package/licences.py <wgpu-native's source> <Velt's source>
@@ -16,7 +16,7 @@ import sys
 
 SYSTEMS = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = {"wgpu-native": HERE.parents[1] / "packages/gpu/LICENCES-wgpu-native.txt", "velt": HERE / "licences/velt.txt"}
+OUT = {"wgpu-native": HERE.parents[1] / "packages/gpu/LICENCE-wgpu-native.txt", "velt": HERE / "licences/velt.txt"}
 
 
 def inside(source, root):

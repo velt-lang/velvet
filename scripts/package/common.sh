@@ -25,7 +25,7 @@ part() { printf '\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$1"; }
 # licences <file>: the licences of what every package holds. Refused when their list was made for another graphics library than
 # the one that goes along: then scripts/package/licences.py writes it anew.
 licences() {
-  local texts=$root/scripts/package/licences graphics=$source/packages/gpu/LICENCES-wgpu-native.txt has made
+  local texts=$root/scripts/package/licences graphics=$source/packages/gpu/LICENCE-wgpu-native.txt has made
   has=$(sed -n 's/^version=\([^ ]*\).*/\1/p' "$source/scripts/wgpu-native/source.sh")
   made=$(sed -n '1s/^wgpu-native \([^,]*\),.*/\1/p' "$graphics")
   [ "$has" = "$made" ] || { echo "package: the licences are those of wgpu-native $made, and $has goes along: run scripts/package/licences.py" >&2; exit 1; }

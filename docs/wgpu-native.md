@@ -54,8 +54,9 @@ fetch another one where it has just this. Their `Cargo.lock` is used as it is.
 
 - `scripts/wgpu-native/source.sh` fetches their tag and proves that the folder is this and nothing else; with `new` it writes the folder.
 - `scripts/same-headers.sh`, one of the checks, sees that our C reads the crate by the headers that it is built with.
-- Licences: the crate's own two lie in its folder, those of all that it is made of in `packages/gpu/LICENCES-wgpu-native.txt`
-  (`scripts/package/licences.py`). `scripts/package.sh` puts them beside each app.
+- Licences: the crate's own two lie in its folder, those of all that it is made of in `packages/gpu/LICENCE-wgpu-native.txt`
+  (`scripts/package/licences.py`). `velt publish` takes both along, the latter only by such a name (LICENCE, LICENSE, COPYING or NOTICE, then
+  "-" or "."). `scripts/package.sh` puts them beside each app.
 
 ## The test
 

@@ -6,7 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tools" "$work/out" "$work/root/scripts" "$work/source/apps/one"
-mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCES-wgpu-native.txt "$work/source/packages/gpu/"
+mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
 cp scripts/wgpu-native/source.sh "$work/source/scripts/wgpu-native/"
 cp -R scripts/package "$work/root/scripts/"
 echo '  allowNative: [],' > "$work/source/apps/one/package.velt"
