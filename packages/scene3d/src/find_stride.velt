@@ -1,0 +1,136 @@
+// scene3d: find one in-place cycle on level ground, once when loading.
+import { UP } from "velvet-math";
+import { Clip } from "./clip";
+import { Humanoid } from "./humanoid";
+import { checkCycle, problem, StrideClip, StridePose } from "./stride_clip";
+
+const N: i64 = 240;
+
+class Trace {
+  readonly along: f64[] = [];
+  readonly high: f64[] = [];
+  readonly side: string;
+  floor: f64 = Infinity;
+  before: f64 = -Infinity;
+  behind: f64 = Infinity;
+  peak: i64 = 0;
+
+  constructor(side: string) {
+    this.side = side;
+  }
+
+  note(d: f64, y: f64): void {
+    this.floor = Math.min(this.floor, y);
+    this.behind = Math.min(this.behind, d);
+    if (d > this.before) {
+      this.before = d;
+      this.peak = this.along.length as i64;
+    }
+    this.along.push(d);
+    this.high.push(y);
+  }
+
+  // Count complete sweeps across the middle third. Start at the foremost
+  // point so a file that starts halfway through a step works just like any other.
+  check(clip: Clip, leg: f64): void {
+    const span = this.before - this.behind;
+    if (!(span > 0.06 * leg)) {
+      throw problem(
+        clip,
+        this.side,
+        "no clear forward swing, supply contact times and step length",
+      );
+    }
+    let count = 0;
+    let back = false;
+    for (let k: i64 = 1; k <= N; k++) {
+      const d = this.along[(this.peak + k) % N] - this.behind;
+      if (d < span / 3.0 && !back) {
+        back = true;
+        count += 1;
+      } else if (d > 2.0 * span / 3.0) {
+        back = false;
+      }
+    }
+    if (count !== 1) {
+      throw problem(clip, this.side, "trim the movement to one full left-to-left cycle");
+    }
+  }
+
+  contact(clip: Clip, leg: f64): [f64, f64] {
+    this.check(clip, leg);
+    const velocities: f64[] = [];
+    const step = clip.duration / (N as f64);
+    const low = this.floor + 0.025 * leg;
+    for (let i: i64 = 0; i < N; i++) {
+      const back = (this.along[i] - this.along[(i + 1) % N]) / step;
+      if (this.high[i] <= low && back > 0.05 * leg) {
+        velocities.push(back);
+      }
+    }
+    if (velocities.length < 12) {
+      throw problem(clip, this.side, "no low backward sweep, mark the contact by hand");
+    }
+    velocities.sort((a, b) => a - b);
+    const pace = velocities[(velocities.length as i64) / 2];
+    let held: i64 = 0;
+    for (let k: i64 = 0; k < N; k++) {
+      const i = (this.peak + k) % N;
+      const back = (this.along[i] - this.along[(i + 1) % N]) / step;
+      const planted = this.high[i] <= low && Math.abs(back - pace) <= 0.18 * pace;
+      held = planted ? held + 1 : 0;
+      if (held === 12) {
+        return [(((i + N - 11) % N) as f64) * step, pace];
+      }
+    }
+    throw problem(clip, this.side, "no steady contact on a plane, mark the contact by hand");
+  }
+}
+
+export function legLength(body: Humanoid): f64 {
+  const { upper, lower, end } = body.legs[0];
+  const p = body.places;
+  return p[upper].distanceTo(p[lower]) + p[lower].distanceTo(p[end]);
+}
+
+export function inPlace(body: Humanoid, pose: StridePose, clip: Clip): void {
+  pose.take(clip, 0.0);
+  const a = pose.at(body.hips);
+  pose.take(clip, clip.duration);
+  const by = pose.at(body.hips) - a;
+  if (Math.sqrt(by.x * by.x + by.z * by.z) > 0.01 * legLength(body)) {
+    throw problem(clip, "left and right", "remove root travel before using this clip");
+  }
+}
+
+/** Measure a single forward cycle on a flat floor. Reject travel and uncertain contacts. */
+export function findStride(body: Humanoid, clip: Clip): StrideClip {
+  checkCycle(body, clip);
+  const pose = new StridePose(body);
+  inPlace(body, pose, clip);
+  const { legs, places } = body;
+  const front = UP.cross(places[legs[1].upper] - places[legs[0].upper]).normalized();
+  const traces = [new Trace("left"), new Trace("right")];
+  // The ankle rolls over a planted shoe. Estimate the ball from the leg
+  // length so the pace does not include that roll, even without toe joints.
+  const leg = legLength(body);
+  const offset = (front * 0.13 - UP * 0.07) * (leg / 0.9);
+  for (let i: i64 = 0; i < N; i++) {
+    pose.take(clip, (i as f64) * clip.duration / (N as f64));
+    for (let side: i64 = 0; side < 2; side++) {
+      const p = pose.sole(legs[side].end, offset);
+      traces[side].note(front.dot(p), p.y);
+    }
+  }
+  const [left, a] = traces[0].contact(clip, leg);
+  const [right, b] = traces[1].contact(clip, leg);
+  const gap = Math.abs(right - left) / clip.duration;
+  if (gap < 0.2 || gap > 0.8 || Math.abs(a - b) > 0.25 * Math.max(a, b)) {
+    throw problem(
+      clip,
+      "right",
+      "contacts disagree with the left foot, give both marks and metres",
+    );
+  }
+  return { clip, left, right, metres: (a + b) * 0.25 * clip.duration };
+}
