@@ -261,6 +261,7 @@ instead of calling `walked`. Use one call per fixed step. A blocked walker
 holds phase and settles to stand over 0.2 seconds. On starting again the
 foot that was behind swings first. When returning from a jump the lower
 ankle in the base pose takes the first contact. The left wins a tie.
+During a fade out, travel keeps advancing the step until the weight is zero.
 
 Give one or more in-place clips. For each, mark one left and one right
 contact in seconds from the beginning of the file. The file may start
@@ -305,7 +306,8 @@ adding a layer. Figure states keep their own walk.
 Run `apps/dolls/tools/stride.velt` with a PNG path for five speeds and
 the last contacts, blue for left and red for right. Pass `measure` and
 the folder of fetched people for the ankle and ball of the foot on a
-plane, without `Feet`. Compare the walk played on its own at its supplied
+plane, first without `Feet` and then with it after `Stride`. The held count
+shows how many samples had a planted ankle. Compare the walk at its supplied
 pace with twelve speeds through the blend. Measure horizontal displacement
 from landing to 64% of the step, when the runner takes off. For the ball
 start at 18% to leave out the heel strike. It is a point 13 cm forward and
