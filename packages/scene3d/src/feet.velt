@@ -2,6 +2,8 @@
 
 import { Chain, Humanoid } from "./humanoid";
 import { Pose, PoseLayer } from "./pose";
+import { Stride } from "./stride";
+import { PLANTED, Shoe, STANDING } from "./stride_support";
 import { Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
 
 /** Height in world coordinates and the normal pointing out of the ground. */
@@ -37,6 +39,8 @@ class Foot {
   readonly ankle: f64;
   down: bool = false;
   active: bool = false;
+  shoe: Shoe | null = null;
+  #guided: bool = false;
   #raw: Vec3 = ZERO;
   #height: f64 = 0.0;
   #floor: f64 = 0.0;
@@ -75,23 +79,32 @@ class Foot {
 
   advance(pose: Pose, ground: FootGround | null, base: f64, scale: f64, dt: f64): void {
     const foot = pose.modelPlace(this.leg.end);
-    const raw = pose.toWorld(foot.position);
-    const front = pose.toWorld(foot.position + foot.rotation.rotate(this.#forward)) - raw;
+    const shoe = this.shoe;
+    const state = shoe === null ? STANDING : shoe.advance(dt);
+    const guided = state !== STANDING;
+    const ankle = pose.toWorld(foot.position);
+    const raw =
+      shoe === null || !guided
+        ? ankle
+        : pose.toWorld(foot.position + shoe.offset(foot.rotation, 1.0));
+    const front = pose.toWorld(foot.position + foot.rotation.rotate(this.#forward)) - ankle;
     const heading = vec3(front.x, 0.0, front.z).normalized();
     // The leg goes back under the hips while the root goes forward. Both count, also in a fade.
     const delta = dt > 0.0 ? raw - this.#raw : ZERO;
     const flat = vec3(delta.x, 0.0, delta.z);
-    const high = raw.y - base - this.ankle * scale;
+    const high = raw.y - base - (shoe !== null && guided ? shoe.height : this.ankle) * scale;
     const rise = high - this.#height;
     const speed = dt > 0.0 ? Math.sqrt(flat.dot(flat) + rise * rise) / dt : 0.0;
     this.#height = high;
     this.#raw = raw;
-    const held = dt > 0.0 && this.down;
+    const held = dt > 0.0 && this.down && guided === this.#guided;
+    this.#guided = guided;
     const low = high <= (held ? 0.045 : 0.02) * scale;
     const slow = speed <= (held ? 0.15 : 0.06) * scale;
-    const keep = held && low && slow && this.#close(raw, heading, scale);
+    const support = guided ? state === PLANTED : low && slow;
+    const keep = held && support && this.#close(raw, heading, scale);
     // Finish releasing before accepting a new print, even during a very slow turn.
-    const land = !held && low && slow && (dt === 0.0 || this.#remaining === 0.0);
+    const land = !held && support && (dt === 0.0 || this.#remaining === 0.0);
     const point = keep ? this.#print : raw;
     const at = vec3(point.x, base, point.z);
     const hit = ground === null ? null : ground(at);
@@ -114,7 +127,8 @@ class Foot {
       this.#bearing = heading;
     }
     const yaw = keep ? Math.atan2(heading.cross(this.#bearing).y, heading.dot(this.#bearing)) : 0.0;
-    const lift = (floor - base - (down ? high : 0.0)) * terrain(floor - base, scale);
+    const lift =
+      (floor - base - (down ? high : 0.0)) * (guided && down ? 1.0 : terrain(floor - base, scale));
     const goal = vec3(at.x - raw.x, lift, at.z - raw.z);
     this.#aim(true, down, goal, down ? slope(hit.normal) : ZERO, yaw, dt);
   }
@@ -184,6 +198,10 @@ class Foot {
     const yaw = this.#oldYaw + (this.#yaw - this.#oldYaw) * t;
     const facing = Quat.fromAxisAngle(UP, yaw) * foot.rotation;
     this.turn = Quat.fromAxisAngle(axis, tilt.length()) * facing;
+    // Keep the ball still as the heel rolls. Use this picture's turn, including the slope.
+    if (this.shoe !== null) {
+      this.at = this.at - this.shoe.offset(this.turn, t);
+    }
     const length = hip.distanceTo(knee) + knee.distanceTo(foot.position);
     const way = this.at - hip;
     const reach = Math.sqrt(Math.max(0.0, length * length - way.x * way.x - way.z * way.z));
@@ -270,6 +288,7 @@ class Foot {
  */
 export class Feet extends PoseLayer {
   enabled: bool = true;
+  readonly #plan: Humanoid;
   readonly #hips: i64;
   readonly #front: Vec3;
   readonly #feet: Foot[];
@@ -280,6 +299,7 @@ export class Feet extends PoseLayer {
 
   constructor(plan: Humanoid, metre: f64 = 1.0) {
     super();
+    this.#plan = plan;
     this.#metre = metre;
     const { legs, hips, places } = plan;
     this.#hips = hips;
@@ -295,6 +315,15 @@ export class Feet extends PoseLayer {
 
   begin(ground: FootGround): void {
     this.#ground = ground;
+  }
+
+  /** Link once to the stride earlier on this animator. Give joint names for the
+   * balls of the feet, or use the estimate for a shoe on the reference body. */
+  follow(gait: Stride, balls?: { left: string; right: string }): void {
+    const left = gait.shoe(this.#plan, 0, this.#metre, balls?.left ?? null);
+    const right = gait.shoe(this.#plan, 1, this.#metre, balls?.right ?? null);
+    this.#feet[0].shoe = left;
+    this.#feet[1].shoe = right;
   }
 
   /** Motion of the support since the last step, around the root before it moved. */
