@@ -1,0 +1,177 @@
+// characters: one checker for the rows supplied by a game and by the text reader.
+import { Wrong } from "velvet-levels";
+import { Clip } from "velvet-scene3d";
+
+export type StateValue = f64 | bool;
+export type StateInput = { id: string; initial: StateValue };
+export type StateClip = { id: string; clip: string };
+export type StateRule = {
+  id: string;
+  from: string | string[];
+  to: string;
+  when: [string, string, StateValue][];
+  rank?: i64;
+  fade?: f64;
+};
+export type StateRows = {
+  id: string;
+  start: string;
+  inputs: StateInput[];
+  states: StateClip[];
+  rules: StateRule[];
+};
+
+export type Check = { slot: i64; op: string; value: f64 };
+export type Link = { id: string; target: i64; fade: f64; checks: Check[] };
+export type State = { id: string; clip: Clip; links: Link[] };
+export type Table = { id: string; start: i64; inputs: StateInput[]; states: State[] };
+
+export class Issues {
+  readonly lines = new Map<string, i64>();
+  readonly wrong: Wrong[] = [];
+  readonly #file: string;
+
+  constructor(name: string) {
+    this.#file = name;
+  }
+
+  add(id: string, field: string, message: string): void {
+    this.wrong.push(new Wrong(this.#file, this.lines.get(id) ?? 0, id, field, message));
+  }
+
+  check(): void {
+    if (this.wrong.length > 0) {
+      throw new Error(this.wrong.map((w) => w.toString()).join("\n"));
+    }
+  }
+}
+
+export function asNumber(v: StateValue): f64 {
+  return typeof v === "boolean" ? (v ? 1.0 : 0.0) : v;
+}
+
+function order(a: string, b: string): i64 {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function checkNames(rows: StateRows, issues: Issues): void {
+  const ids = new Set<string>();
+  const check = (id: string) => {
+    if (id.length === 0 || ids.has(id)) {
+      issues.add(id, "id", "give each row a distinct, non-empty id");
+    }
+    ids.add(id);
+  };
+  check(rows.id);
+  for (const input of rows.inputs) {
+    check(input.id);
+    if (input.id === "elapsed" || input.id === "ended") {
+      issues.add(input.id, "id", "reserved for the machine clock");
+    }
+    if (!Number.isFinite(asNumber(input.initial))) {
+      issues.add(input.id, "default", "give a finite value");
+    }
+  }
+  for (const state of rows.states) {
+    check(state.id);
+    if (state.id === "any") {
+      issues.add(state.id, "id", "any is reserved for rule sources");
+    }
+  }
+  for (const rule of rows.rules) {
+    check(rule.id);
+  }
+}
+
+function comparisons(rule: StateRule, inputs: StateInput[], issues: Issues): Check[] {
+  const out: Check[] = [];
+  if (rule.when.length === 0) {
+    issues.add(rule.id, "when", "give at least one comparison");
+  }
+  for (const [i, test] of rule.when.entries()) {
+    const [name, op, v] = test;
+    const field = `when[${i}]`;
+    const slot = inputs.findIndex((input) => input.id === name) as i64;
+    if (slot < 0 && name !== "elapsed") {
+      issues.add(rule.id, field, `unknown input "${name}"`);
+      continue;
+    }
+    const flag = slot >= 0 && typeof inputs[slot].initial === "boolean";
+    if (flag !== (typeof v === "boolean") || !Number.isFinite(asNumber(v))) {
+      issues.add(rule.id, field, flag ? "expected true or false" : "expected a finite number");
+    }
+    if (op !== "==" && op !== "!=" && (flag || !["<", "<=", ">", ">="].includes(op))) {
+      issues.add(rule.id, field, `invalid comparison "${op}" for "${name}"`);
+    }
+    out.push({ slot, op, value: asNumber(v) });
+  }
+  return out;
+}
+
+function link(table: Table, rule: StateRule, issues: Issues): void {
+  const { states } = table;
+  const target = states.findIndex((s) => s.id === rule.to) as i64;
+  const fade = rule.fade ?? 0.0;
+  if (target < 0) {
+    issues.add(rule.id, "to", `unknown state "${rule.to}"`);
+  }
+  if (!(fade >= 0.0 && fade < Infinity)) {
+    issues.add(rule.id, "fade", "give zero or a positive number of seconds");
+  }
+  const edge: Link = { id: rule.id, target, fade, checks: comparisons(rule, table.inputs, issues) };
+  const from = rule.from;
+  if (typeof from === "string" && from === "any") {
+    for (const state of states) {
+      if (state.id !== rule.to) {
+        state.links.push(edge);
+      }
+    }
+    return;
+  }
+  const sources = typeof from === "string" ? [from] : from;
+  if (sources.length === 0) {
+    issues.add(rule.id, "from", "give one or more states or any");
+  }
+  const seen = new Set<string>();
+  for (const name of sources) {
+    const index = states.findIndex((s) => s.id === name);
+    if (index < 0) {
+      issues.add(rule.id, "from", `unknown state "${name}"`);
+    } else if (name === rule.to || seen.has(name)) {
+      issues.add(rule.id, "from", `duplicate source or self-link "${name}"`);
+    } else {
+      states[index].links.push(edge);
+    }
+    seen.add(name);
+  }
+}
+
+export function compile(rows: StateRows, moves: Map<string, Clip>, issues: Issues): Table {
+  checkNames(rows, issues);
+  // Stable slots let a new rule table take over without moving any clock or input.
+  const inputs = rows.inputs.map((r): StateInput => ({ id: r.id, initial: r.initial }));
+  inputs.sort((a, b) => order(a.id, b.id));
+  const states: State[] = [];
+  for (const state of rows.states.toSorted((a, b) => order(a.id, b.id))) {
+    const clip = moves.get(state.clip);
+    if (clip == null || !(clip.duration > 0.0 && clip.duration < Infinity)) {
+      issues.add(state.id, "clip", `give a known loop of positive duration, got "${state.clip}"`);
+      continue;
+    }
+    states.push({ id: state.id, clip, links: [] });
+  }
+  const start = states.findIndex((s) => s.id === rows.start) as i64;
+  if (start < 0) {
+    issues.add(rows.id, "start", `unknown state "${rows.start}"`);
+  }
+  const table: Table = { id: rows.id, start, inputs, states };
+  const rules = rows.rules.toSorted((a, b) => {
+    const [x, y] = [a.rank ?? 10, b.rank ?? 10];
+    return x < y ? -1 : x > y ? 1 : order(a.id, b.id);
+  });
+  for (const rule of rules) {
+    link(table, rule, issues);
+  }
+  issues.check();
+  return table;
+}
