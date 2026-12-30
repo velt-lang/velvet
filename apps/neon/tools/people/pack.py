@@ -1,6 +1,6 @@
 """saltlight (tool): packs the people that convert.py made into the archive tools/fetch-people.sh fetches, and says its SHA-256.
 
-    python3 apps/neon/tools/people/pack.py <folder of the people> <archive.tar.gz>
+    python3 tools/people/pack.py <folder of the people> <archive.tar.gz>
 
 The same files give the same bytes: no times and no names of whoever packs them are in it.
 """
