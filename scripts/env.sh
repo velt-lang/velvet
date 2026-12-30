@@ -8,6 +8,15 @@ case "$(uname -s)" in
   *) pictures=linux ;;
 esac
 export VELVET_ROOT
+# The apps name Velvet's packages by version, as anybody's do. Here they are to be the ones beside them: one name leads all to this
+# checkout. (Never committed; velt reads it in every folder above an app, and the packages' workspace takes no notice.)
+[ ! -d "$VELVET_ROOT/apps" ] || [ -e "$VELVET_ROOT/apps/package.local.velt" ] || cat > "$VELVET_ROOT/apps/package.local.velt" << 'END'
+import type { LocalPackage } from "velt/package";
+
+export const local: LocalPackage = {
+  dependencies: { velvet: { path: "../packages/ui" } },
+};
+END
 # Its own pictures in tests, where it has any (packages/golden).
 if [ -n "$pictures" ]; then export VELVET_PICTURES="${VELVET_PICTURES-$pictures}"; fi
 # One set of fonts for them on Linux, where it is installed (docs/epics/E14-linux.md). To see an app in the desktop's own:

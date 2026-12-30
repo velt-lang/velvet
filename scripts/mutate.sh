@@ -99,12 +99,12 @@ one() {
     if [ "$is" = noticed ]; then echo "ok    $what is noticed (by $test alone)"; return; fi
     [ "$is" = missed ] && by=", but not by $test"
   fi
-  cd "$d" || return
+  cd "$d/$dir" || return
   if [ "$is" != left ]; then
-    "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
+    "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test > "$d/log" 2>&1
     is=$(verdict "$d/log" "$WORK/$pkg.known" "$WORK/$pkg.unbuilt")
     if [ "$is" = none ]; then
-      "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test -p "$pkg" > "$d/log" 2>&1
+      "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test > "$d/log" 2>&1
       is=$(verdict "$d/log" "$WORK/$pkg.known" "$WORK/$pkg.unbuilt")
     fi
   fi
@@ -152,7 +152,7 @@ for d in "$@"; do
   [ -f "$d/mutations.txt" ] || continue
   name=$(sed -n 's/^  name: "\(.*\)",/\1/p' "$d/package.velt")
   log=$WORK/$name.log
-  scripts/limit.pl "${LIMIT:-60}" velt test -p "$name" > "$log" 2>&1
+  (cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-60}" velt test) > "$log" 2>&1
   if grep -q 'limit: killed' "$log" || ! grep -q '^ok ' "$log"; then
     echo "BROKEN $name: none of its tests pass before any change, or not in time" >&2; touch "$WORK/bad"; continue
   fi
