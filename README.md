@@ -139,7 +139,7 @@ runs it on all three systems, where the table doesn't say otherwise.
 | Live editing: choose something in the running app, change its values, and they are written into its source | `velvet-tune` | works in the gallery; for any app on its way |
 | A code editor, made of these packages | `apps/code` | on its way |
 | Screen readers | `velvet-a11y` | Linux: works with Orca. Windows: buttons and menus are told, fields not yet, and no reader was tried. macOS: not there |
-| An app as one file to hand on | `scripts/package.sh` | Linux: works, tried on clean systems. Windows and macOS: written, not proved; nothing is signed |
+| An app as one file to hand on | `scripts/package.sh` | Linux: works, tried on clean systems. Windows: works, tried on one PC. macOS: written, not proved; nothing is signed |
 | In a browser | | a trial only: some pages ran, no package of it is ready |
 | Phones, online play, films in a game, graphics settings | | planned |
 
