@@ -406,7 +406,8 @@ machine's `id`, `start`, `inputs`, `states` and `rules`. An input has an
 Rules have the same fields as in the file, without `kind`. Bind once
 per actor. Resolve `number` and `flag` once and keep their handles.
 
-The player owns the base clips. Leave `play` and `stop` to it. Inspect
+The player owns the base clips for the life of the animator. A second
+binding, `play` or `stop` throws. Pose layers still run on top. Inspect
 `state`, `rule` (the last rule taken), `elapsed`, `weight` and `outgoing`
 after a step. An empty outgoing id means the current loop has full weight.
 The first version uses seconds and ignores the distance reserved for
@@ -509,7 +510,9 @@ After `animator.advance(dt)` call `const saved = machine.save()`. Reuse
 its storage with `machine.save(saved)`. A player of the same definition,
 revision and model can call `machine.restore(saved)` before the next
 picture or step. Both clocks, fade, inputs, root and sampled poses travel
-together, including the schedule for `every > 1`. This is a local copy.
+together, including the schedule for `every > 1`. A save lives only in
+the running program. Restore compares the table and model by identity,
+so a save cannot yet be sent to another player over the network.
 Saving or restoring a player with pose layers throws.
 
 For a future file or network checkpoint, check the format, machine revision, rig, clips and
