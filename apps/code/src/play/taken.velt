@@ -1,0 +1,150 @@
+// code-app (internal): `takenFrom`, the packages that an app is built from because a `package.local.velt` leads to them: the one that it
+// names, and of the workspace around that one all that the app needs. Before the user's yes only what lies in the app's own checkout or in
+// an opened folder is looked at.
+
+import { readDirEntriesSync } from "velt/fs";
+import { whereIs } from "velvet-workbench";
+import { LocalText, localTexts, upFrom } from "../live/locals";
+import { below, inOneWay, isFolder, isWhole, isWithin, parentOf, really } from "../servers/paths";
+import { isNamedIn, textIn } from "../servers/within";
+import { App } from "./apps-there";
+
+const WORKSPACE = "velt.workspace.velt";
+const MANIFEST = "package.velt";
+
+/** Where packages come from beside the app's own checkout. `isKnown` false: it is looked at only after the yes. */
+export type Source = { readonly path: string; readonly isKnown: bool };
+
+export type Taken = {
+  /** The manifests of all that is taken, and what says which packages their workspaces have. */
+  readonly text: string;
+  readonly folders: readonly string[];
+  readonly sources: readonly Source[];
+};
+
+type Taker = { readonly folder: string; readonly text: string };
+
+/** The nearest of `folder` and those above it that is a whole workspace; null: there is none. */
+export function workspaceAround(folder: string): string | null {
+  return upFrom(folder).find((at) => isNamedIn(`${at}/${WORKSPACE}`, at)) ?? null;
+}
+
+/** Each `path` that a local file says, as a whole one. (Read as text, as all manifests are before a yes.) */
+function pathsIn({ path, text }: LocalText): string[] {
+  const folder = parentOf(path);
+  return [...text.matchAll(/\bpath["']?\s*:\s*["'`]([^"'`]+)/g)].map((m) => {
+    const written = (m[1] ?? "").replaceAll("\\\\", "\\");
+    return inOneWay(isWhole(written) ? written : below(folder, written));
+  });
+}
+
+/** All that stands before a ":" in a manifest: what it needs is among them. */
+function keysOf(text: string): string[] {
+  return [...text.matchAll(/([\w-]+)["']?\s*:/g)].map((m) => m[1] ?? "");
+}
+
+/** The folders of `space` that its workspace file names. (Of "a/*" those in `a`; one with "!" is no folder: what it leaves out does no harm here.) */
+function foldersIn(space: string, text: string): string[] {
+  const said = text.match(/\bmembers["']?\s*:\s*\[([^\]]*)\]/)?.[1] ?? "";
+  const all: string[] = [];
+  for (const m of said.matchAll(/["'`]([^"'`]+)["'`]/g)) {
+    const pattern = m[1] ?? "";
+    const star = pattern.indexOf("*");
+    const at = below(space, star < 0 ? pattern : pattern.slice(0, star));
+    if (!isNamedIn(at, space)) {
+      continue;
+    }
+    if (whereIs(at, space).is === "outside") {
+      throw new Error(`${at} leads out of its folder`);
+    }
+    if (star < 0) {
+      all.push(at);
+    } else {
+      all.push(...readDirEntriesSync(at).filter((e) => e.isDirectory()).map((e) => `${at}/${e.name}`));
+    }
+  }
+  return all;
+}
+
+/** Puts the package in `folder` under its name. */
+function put(all: Map<string, Taker>, folder: string, root: string): void {
+  const { is, path: at } = whereIs(folder, root);
+  const text = is === "gone" ? "" : textIn(`${folder}/${MANIFEST}`, root);
+  const name = text.match(/\bname["']?\s*:\s*["'`]([^"'`]+)/)?.[1] ?? "";
+  if (name !== "") {
+    all.set(name, { folder: at, text });
+  }
+}
+
+/** `path` as it really is, when it lies in one of `known`; else null. */
+function knownAt(path: string, known: readonly string[]): string | null {
+  for (const root of known) {
+    const { is, path: at } = whereIs(path, root);
+    if (is === "inside") {
+      return at;
+    }
+  }
+  return null;
+}
+
+/** It is in one of `known`, or would be: it isn't there. */
+function isIn(path: string, known: readonly string[]): bool {
+  return known.some((root) => whereIs(path, root).is !== "outside");
+}
+
+/**
+ * `root`: the app's checkout, `opened`: the folders that the user opened, all as they really are. `texts`: the manifests of the app and of
+ * those of its packages that are known already. `isAgreed`: after the user's yes, all may be looked at. Throws what the disk throws.
+ */
+export function takenFrom(
+  { folder }: App,
+  root: string,
+  opened: readonly string[],
+  texts: readonly string[],
+  isAgreed: bool,
+): Taken {
+  const known = [root, ...opened];
+  const locals = localTexts(folder, root, isAgreed);
+  const [spaces, sources] = [new Set<string>(), new Map<string, Source>()];
+  const packages = new Map<string, Taker>();
+  let text = "";
+  for (const path of locals.flatMap(pathsIn)) {
+    const at = knownAt(path, known) ?? (isAgreed ? really(path) : "");
+    if (at === "" || !isFolder(at)) {
+      if (!isIn(path, known)) {
+        sources.set(path, { path, isKnown: false });
+      }
+      continue;
+    }
+    const space = workspaceAround(at);
+    const from = space ?? at;
+    if (!isWithin(from, root)) {
+      sources.set(from, { path: from, isKnown: true });
+    }
+    if (space !== null && !spaces.has(space)) {
+      spaces.add(space);
+      const said = textIn(`${space}/${WORKSPACE}`, space);
+      text += `${space} ${said.length}\n${said}\n`;
+      for (const f of foldersIn(space, said)) {
+        put(packages, f, space);
+      }
+    }
+    put(packages, at, from);
+  }
+  // (A local file beside the app may add a package that the app doesn't name.)
+  const own = locals.filter((l) => parentOf(l.path) === folder).map((l) => l.text);
+  const next = [...texts, ...own].flatMap(keysOf);
+  const found = new Set<string>();
+  for (let name = next.pop(); name !== undefined; name = next.pop()) {
+    const one = packages.get(name);
+    if (one !== undefined && !found.has(one.folder)) {
+      found.add(one.folder);
+      next.push(...keysOf(one.text));
+    }
+  }
+  const all = [...packages.values()].filter((p) => found.has(p.folder));
+  for (const p of all.toSorted((a, b) => (a.folder < b.folder ? -1 : 1))) {
+    text += `${p.folder} ${p.text.length}\n${p.text}\n`;
+  }
+  return { text, folders: [...found].toSorted(), sources: [...sources.values()] };
+}
