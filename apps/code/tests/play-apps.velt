@@ -10,7 +10,9 @@ import { Lives } from "../src/live/lives";
 import { toldOf, upFrom } from "../src/live/locals";
 import { velvetAppsOf } from "../src/live/plugin";
 import { AppRunner } from "../src/play/app-runner";
+import { placeSaid } from "../src/play/build-said";
 import { commandsOf, Runs } from "../src/play/commands";
+import { Taken, takenFrom } from "../src/play/taken";
 import { Machine, Step } from "../src/play/judged";
 import { Going } from "../src/play/row";
 import { inOneWay, parentOf, really } from "../src/servers/paths";
@@ -42,6 +44,52 @@ const FILES = {
   "packages/kit/src/lib.velt": "// It\n",
   "packages/other/src/lib.velt": "// It\n",
   "bin/make": "",
+};
+
+function byVersion(name: string, needs: string): string {
+  return manifest(name, needs).replace("workspace", "^0.1.0");
+}
+
+function localTo(name: string, path: string): string {
+  return `export const local: LocalPackage = { dependencies: { "${name}": { path: "${path}" } } };\n`;
+}
+
+/** An app that is no member, and names what it needs by version. The local file leads to one package, and the app names another. */
+const MOVED = {
+  "velt.workspace.velt":
+    'export const workspace: Workspace = { members: ["packages/*", "apps/*", "!apps/moved"] };\n',
+  "apps/moved/package.velt": byVersion("moved", "velvet-kit"),
+  "apps/moved/src/main.velt": "// It\n",
+  "packages/kit/package.velt": manifest("velvet-kit", "velvet-low"),
+  "packages/low/package.velt": manifest("velvet-low", "none"),
+  "packages/low/src/lib.velt": "// It\n",
+  "packages/ui/package.velt": manifest("velvet", "none"),
+  "packages/ui/src/lib.velt": "// It\n",
+};
+const LOCAL = "apps/package.local.velt";
+const MOVED_HERE: Record<string, string> = {
+  ...MOVED,
+  [LOCAL]: localTo("velvet", "../packages/ui"),
+};
+
+/** Another checkout beside the opened folder, whose packages lie in a folder of another name. */
+function checkoutBeside(d: Desk): string {
+  const lib = `${parentOf(d.app.path)}/lib`;
+  mkdirSync(`${lib}/libs/kit/src`, { recursive: true });
+  mkdirSync(`${lib}/libs/ui`, { recursive: true });
+  writeFileSync(
+    `${lib}/velt.workspace.velt`,
+    'export const w = { members: ["!libs/x", "libs/*"] };\n',
+  );
+  writeFileSync(`${lib}/libs/ui/package.velt`, manifest("velvet", "none"));
+  writeFileSync(`${lib}/libs/kit/package.velt`, manifest("velvet-kit", "none"));
+  writeFileSync(`${lib}/libs/kit/src/lib.velt`, "// It\n");
+  return lib;
+}
+
+const MOVED_OUT: Record<string, string> = {
+  ...MOVED,
+  [LOCAL]: localTo("velvet", "../../lib/libs/ui"),
 };
 
 /** One that was started, until the test ends it. */
@@ -87,9 +135,11 @@ class Desk {
   readonly app: Folder;
   readonly ran: Ran[] = [];
 
-  constructor(name: string, entries: string = "") {
-    const files: Record<string, string> =
-      entries === "" ? FILES : { ...FILES, ".velvet/play.json": `{ "play": [${entries}] }` };
+  constructor(name: string, entries: string = "", more: Record<string, string> = {}) {
+    const files: Record<string, string> = { ...FILES, ...more };
+    if (entries !== "") {
+      files[".velvet/play.json"] = `{ "play": [${entries}] }`;
+    }
     const { ran } = this;
     this.app = new Folder(`apps-${name}`, files, [
       play,
@@ -137,7 +187,7 @@ class Desk {
 
   /** Changes a file by hand, and saves it. */
   async change(file: string): Promise<void> {
-    const path = `${this.app.path}/${file}`;
+    const path = normalize(`${this.app.path}/${file}`);
     const _o = await this.app.bench.open(path);
     await this.app.until(() => this.app.bench.files.get(path) !== null);
     const document = this.app.bench.files.get(path)!;
@@ -279,6 +329,18 @@ describe("Velvet's apps", () => {
     d.app.end();
   });
 
+  it("lead from what they write to a line, with a column or without one", () => {
+    const app = new Folder("apps-said", { "a.velt": "// A\n" });
+    const at = (text: string): string => {
+      const place = placeSaid(text, app.path, (path) => path);
+      return place === null ? "none" : `${place.line}:${place.column}`;
+    };
+    expect(at("in a.velt:2")).toBe("1:0");
+    expect(at("in a.velt:2:5")).toBe("1:4");
+    expect(at("in b.velt:2")).toBe("none");
+    app.end();
+  });
+
   it("are asked for anew when they would be built from something else by then", async () => {
     const d = new Desk("other");
     await d.choose("clock");
@@ -368,6 +430,164 @@ describe("Velvet's apps", () => {
     const at = document.text.indexOf('"biuld"') as i64;
     const _ = document.edit([{ from: at, to: at, text: '"arsg": [], ' }]);
     await d.app.until(() => d.app.bench.goings.status.problems().warnings === 2);
+    d.app.end();
+  });
+});
+
+describe("an app that names its packages by version", () => {
+  it("is behind when one is saved that its package.local.velt brings, and no other", async () => {
+    const d = new Desk("moved", "", MOVED_HERE);
+    await d.choose("moved");
+    const _ = await d.runs();
+    const isBehind = (): bool => d.app.bench.goings.runs.play.runs[0].isBehind;
+    await d.change("packages/ui/src/lib.velt");
+    expect(isBehind()).toBe(false);
+    // (The app needs the kit, and only the kit needs this one.)
+    await d.change("packages/low/src/lib.velt");
+    expect(isBehind()).toBe(true);
+    d.app.end();
+  });
+
+  it("is asked for anew when the manifest of such a package is another by then", async () => {
+    const d = new Desk("moved-other", "", MOVED_HERE);
+    await d.choose("moved");
+    await d.asked();
+    expect(d.app.hears("It takes packages from ")).toBe(false);
+    writeFileSync(`${d.app.path}/packages/low/package.velt`, manifest("velvet-low", "more"));
+    d.yes();
+    await d.app.until(() => d.app.hears("is another than when you said yes"));
+    expect(d.ran.length).toBe(0);
+    d.app.end();
+  });
+
+  it("says where outside it takes them from, and looks there only after the yes", async () => {
+    const d = new Desk("moved-out/in", "", MOVED_OUT);
+    const lib = checkoutBeside(d);
+    try {
+      await d.choose("moved");
+      await d.asked();
+      const from = inQuotes(inOneWay(`${really(lib)}/libs/ui`));
+      expect(d.app.hears(`It takes packages from ${from}, `)).toBe(true);
+      expect(d.app.hears("What lies there is looked at only after your yes.")).toBe(true);
+      d.yes();
+      (await d.nth(1)).over(0);
+      const _ = await d.nth(2);
+      await d.app.until(() => d.app.hears("Running"));
+      await d.change("../lib/libs/kit/src/lib.velt");
+      expect(d.app.bench.goings.runs.play.runs[0].isBehind).toBe(true);
+    } finally {
+      d.app.end();
+      rmSync(parentOf(d.app.path), { recursive: true, force: true });
+    }
+  });
+
+  it("has a yes to the manifests outside too where that folder is opened as well", async () => {
+    const d = new Desk("moved-both/in", "", MOVED_OUT);
+    const lib = checkoutBeside(d);
+    try {
+      for (const isOpen of [true, false]) {
+        writeFileSync(`${lib}/libs/kit/package.velt`, manifest("velvet-kit", "none"));
+        const bench = benchOf(isOpen ? [d.app.path, lib] : [d.app.path], null, []);
+        const runner = new AppRunner(bench, { ...runsOf([]), velt: (_f) => VELT });
+        const [found] = await runner.find([d.app.path]);
+        const app = found.find((f) => f.name === "moved")!;
+        const first = await runner.wants(app);
+        expect(first.wrong).toBe("");
+        const says = first.does.filter((l) => l.startsWith("It takes packages from "));
+        expect(says.length).toBe(1);
+        expect(says[0].includes("only after your yes")).toBe(!isOpen);
+        writeFileSync(`${lib}/libs/kit/package.velt`, manifest("velvet-kit", "more"));
+        // What nobody may look at yet can't be part of it.
+        expect((await runner.wants(app)).print !== first.print).toBe(isOpen);
+        bench.end();
+      }
+    } finally {
+      d.app.end();
+      rmSync(parentOf(d.app.path), { recursive: true, force: true });
+    }
+  });
+
+  it("gets what only the file beside it names, and nothing from where nothing is", () => {
+    const d = new Desk("moved-beside", "", {
+      ...MOVED,
+      "apps/moved/package.local.velt": localTo("velvet", "../../packages/ui"),
+      [LOCAL]: localTo("velvet-gone", "../packages/gone"),
+    });
+    const root = really(d.app.path);
+    const folder = inOneWay(`${root}/apps/moved`);
+    const app = { name: "moved", folder, main: "src/main.velt" };
+    const { folders, sources } = takenFrom(app, root, [], [byVersion("moved", "none")], false);
+    expect([...folders]).toEqual([inOneWay(`${root}/packages/ui`)]);
+    expect(sources.length).toBe(0);
+    d.app.end();
+  });
+
+  it("is known however its local file is written, or the question says that it isn't", () => {
+    const d = new Desk("moved-written", "", MOVED);
+    const root = really(d.app.path);
+    const folder = inOneWay(`${root}/apps/moved`);
+    const app = { name: "moved", folder, main: "src/main.velt" };
+    const takenBy = (file: string, own: string = byVersion("moved", "velvet")): Taken => {
+      writeFileSync(`${d.app.path}/${LOCAL}`, file);
+      return takenFrom(app, root, [], [own], false);
+    };
+    const ui = inOneWay(`${root}/packages/ui`);
+    for (const said of [
+      `path: '../packages/ui'`,
+      `"path": "..\\/packages/ui"`,
+      `["path"]: "../packages/ui"`,
+      `path /* "a": */ : // b: "c"\n "../packages/ui"`,
+    ]) {
+      const { folders, sources } = takenBy(`export const local = { velvet: { ${said} } };`);
+      expect([...folders]).toEqual([ui]);
+      expect(sources.length).toBe(0);
+    }
+    const hidden = `{ velvet: { path: "\\u002e\\u002e/packages/ui" } }`;
+    expect(takenBy(hidden).sources.map((s) => `${s.is} ${s.path}`)).toEqual([
+      `hidden ${inOneWay(`${root}/${LOCAL}`)}`,
+    ]);
+    expect(takenBy("", `{ velvet: { path: "../../packages/ui" } }`).folders).toEqual([ui]);
+    d.app.end();
+  });
+
+  it("names in the question what is fetched, for itself and for what it takes", async () => {
+    const from = (name: string, how: string): string => `"${name}": { ${how} }`;
+    const d = new Desk("moved-fetched", "", {
+      ...MOVED,
+      "velt.workspace.velt": `export const workspace: Workspace = { members: ["packages/*"], dependencies: {
+        ${from("shared", 'git: "https://a.test/shared"')}, ${from("unused", 'git: "https://a.test/unused"')} } };\n`,
+      "apps/moved/package.velt": `export const pkg: Package = { name: "moved", repository: { url: "https://a.test/moved" },
+        dependencies: { "velvet": "^0.1.0", ${from("own", 'git: "https://a.test/own", rev: "1"')} },
+        devDependencies: { ${from("tools", 'url: "https://a.test/tools.zip"')} } };\n`,
+      "packages/ui/package.velt": `export const pkg: Package = { name: "velvet", dependencies: { "shared": "workspace",
+        ${from("deep", 'git: "https://a.test/deep"')} }, devDependencies: { ${from("bench", 'git: "https://a.test/bench"')} } };\n`,
+      [LOCAL]: `export const local: LocalPackage = { dependencies: { "velvet": { path: "../packages/ui" },
+        ${from("other", 'git: "https://a.test/other"')} } };\n`,
+    });
+    const bench = benchOf([d.app.path], null, []);
+    const runner = new AppRunner(bench, { ...runsOf([]), velt: (_f) => VELT });
+    const [found] = await runner.find([d.app.path]);
+    const { does } = await runner.wants(found.find((f) => f.name === "moved")!);
+    const said = does.filter((l) => l.startsWith("It fetches "));
+    expect(said.toSorted()).toEqual(
+      ["deep", "other", "own", "shared", "tools"].map(
+        (
+          n,
+        ) => `It fetches ${n} from https://a.test/${n}${n === "tools" ? ".zip" : ""}: its code is built and runs too.`,
+      ),
+    );
+    bench.end();
+    d.app.end();
+  });
+
+  it("says in the question that a file hides where it takes them from", async () => {
+    const d = new Desk("moved-hidden", "", {
+      ...MOVED,
+      [LOCAL]: localTo("velvet", "\\x2e./packages/ui"),
+    });
+    await d.choose("moved");
+    await d.asked();
+    expect(d.app.hears("takes packages can't be told")).toBe(true);
     d.app.end();
   });
 });
