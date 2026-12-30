@@ -293,6 +293,7 @@ Below walking speed, the walking weight is the square root of the speed
 ratio. Below a quarter of walking speed, use twice the ratio to keep half
 the walking cadence. The remaining weight is standing, by default at rest.
 Above running speed, keep the last stride and take steps more often.
+In a crowd, use `Stride` and linked `Feet` up close and save work by playing a plain walk clip farther away.
 A mask in `bones` works like a clip layer. The optional `weight` and
 `fade` set its initial influence and fade-in time. `fadeTo` keeps the
 layer available. `animator.remove(gait, { fade: 0.2 })` retires it.
