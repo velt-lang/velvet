@@ -355,25 +355,39 @@ figures. Require less than 10 mm total at the ball at every speed. Break
 the link, then pin the ankle instead. Test a heel roll, flight, a moving
 step and a stop separately. Check the old unlinked poses, the fade at
 `every > 1` and zero allocations after warm-up. Save both prints and the
-support flags with the chart.
+support flags with the state machine.
 
-## 6. The chart is a data file (proposal)
+## 6. A state machine in a file
 
-The game decides whether a jump succeeded and moves the body. The chart
+The game decides whether a jump succeeded and moves the body. The machine
 chooses a pose for what happened. It can show a fall after walking off
 a ledge even if nobody pressed jump. A game using Figure's states today
-keeps them. Only one controller drives a given animator.
+keeps them. The first machine controls the whole pose. A masked machine
+for the arms, such as a reload while running, comes later.
 
-### One chart for many people
+### One definition for many people
 
 Use E26's JSON envelope, one thing per line, links by stable id. For example,
-in `runner.states.json` the same ground state covers standing, walking and
+the first piece can read this complete `walker.states.json`.
+
+```json
+{"format":"velvet-level 1","things":[
+{"id":"walker","kind":"machine","version":1,"start":"rest"},
+{"id":"speed","kind":"input","type":"number","default":0},
+{"id":"rest","kind":"state","clip":"stand","loop":true},
+{"id":"moving","kind":"state","clip":"walk","loop":true},
+{"id":"go","kind":"rule","from":"rest","to":"moving","when":[["speed",">",0.1]],"fade":0.2},
+{"id":"stop","kind":"rule","from":"any","to":"rest","when":[["speed","<",0.05]],"fade":0.2}
+]}
+```
+
+In the later `runner.states.json` the ground state covers standing, walking and
 running. The game has already bound the movements called `travel`, `leap`
 and `drop` to this model.
 
 ```json
 {"format":"velvet-level 1","things":[
-{"id":"runner","kind":"chart","version":1,"start":"ground"},
+{"id":"runner","kind":"machine","version":1,"start":"ground"},
 {"id":"down","kind":"input","type":"bool","default":true},
 {"id":"rise","kind":"input","type":"number","default":0},
 {"id":"ground","kind":"state","stride":"travel"},
@@ -382,21 +396,23 @@ and `drop` to this model.
 {"id":"takeoff","kind":"rule","from":"ground","to":"jump","when":[["down","==",false],["rise",">",0]],"fade":0.1},
 {"id":"ledge","kind":"rule","from":"ground","to":"fall","when":[["down","==",false],["rise","<=",0]],"fade":0.1},
 {"id":"apex","kind":"rule","from":"jump","to":"fall","when":[["rise","<=",0]],"fade":0.08},
-{"id":"short","kind":"rule","from":"jump","to":"ground","when":[["down","==",true]],"rank":1,"interrupt":true,"fade":0.12},
-{"id":"land","kind":"rule","from":"fall","to":"ground","when":[["down","==",true]],"rank":1,"interrupt":true,"fade":0.12}
+{"id":"land","kind":"rule","from":["jump","fall"],"to":"ground","when":[["down","==",true]],"rank":1,"interrupt":true,"fade":0.12}
 ]}
 ```
 
-Propose an optional `packages/characters` in row 3. It needs `scene3d`
-and `levels`. Neither needs it. In `src/chart.velt`, `Chart.make(rows, moves)`
-accepts typed rows in code. In `src/read.velt`, `readChart(name, text, moves)`
+Use an optional `packages/characters` in row 3. It needs `scene3d`
+and `levels`. Neither needs it. In `src/machine.velt`, `StateMachine.make(rows, moves)`
+accepts typed rows in code. In `src/read.velt`, `readStates(name, text, moves)`
 uses `LevelFile.parse` and feeds the same checker. Keep each line number.
 Bind clip names, stride settings and input slots once. Share the checked,
 immutable table. Each actor has its own clocks, weights and layer instances.
 
-Require one chart, a known version and start, unique ids, one movement
+Require one machine, a known version and start, unique ids, one movement
 per state, finite numbers, non-negative fades in seconds, integer ranks
 and links of the right kind. Reject unknown fields and empty tests.
+A rule's `from` takes one state id, a non-empty list of distinct ids or
+`"any"` for every state except its destination. Reserve `any` as a state id.
+Reject an explicit self-link. All three forms use the same ordering.
 Every comparison must pass. Booleans take `==` and `!=`. Numbers also take
 `<`, `<=`, `>` and `>=`. Reserve `elapsed` for seconds in the state and
 `ended` for the end of a non-looping clip. No expressions or calls.
@@ -407,16 +423,22 @@ A bad first load gives no player. Code gets the same errors by row id.
 ### One decision per fixed step
 
 ```velt
-const actor = chart.bind(animator);
-const down = actor.flag("down");
-const rise = actor.number("rise");
+const machine = definition.bind(animator);
+const down = machine.flag("down");
+const rise = machine.number("rise");
 // After moving the body, once per fixed step
 down.set(onFloor);
 rise.set(verticalSpeed);
 animator.moveTo(position, turn);
-actor.step(distanceAlongHeading, dt);
+machine.step(distanceAlongHeading, dt);
+animator.advance(dt);
 animator.show(t); // only when drawing
 ```
+
+Inputs last until set again. Nothing is queued. For a jump press during
+a fade that cannot be interrupted, the game keeps `wantJump` true until
+the machine enters `jump`, then clears it. The game still decides whether
+a take-off is possible.
 
 1. In `src/player.velt` latch inputs and read the logical clocks left by
    the previous step. Inputs keep their last values. Of the current state's
@@ -439,15 +461,16 @@ animator.show(t); // only when drawing
    in proportion to their remaining shares. Return on the lower foot.
    Ground queries, targets, travel and physics stay in code. Release feet
    in the air. Let physics take the body on a fall into ragdoll.
-5. The player calls `Animator.advance` once. The chart clock runs every
+5. The game steps its machines and calls `animator.advance(dt)` once.
+   No machine calls it. The logical clock runs every
    fixed step even when `every > 1`. Never read the animator's predicted
    clip time to choose a rule. `show(t)` only interpolates. No text parsing,
    name lookup or allocation in a steady step or picture.
 
 ### Restart at a step boundary
 
-After step N, `actor.save(into)` writes to reusable storage.
-`actor.restore(saved)` checks the format, chart revision, rig, clips and
+After step N, `machine.save(into)` writes to reusable storage.
+`machine.restore(saved)` checks the format, machine revision, rig, clips and
 layer order before changing anything. Use stable ids and exact number bits.
 A mismatch needs the original assets or a fresh agreed state. Restore after
 the body, before N+1, without entering a state again or firing a moment.
@@ -474,15 +497,15 @@ before promising the same bits there.
 ### A save while playing
 
 During development, expose the file watcher behind E26 through a small
-public adapter. `followChart` reads each saved revision off the drawing
+public adapter. `followStates` reads each saved revision off the drawing
 thread. Validate and bind the whole replacement before the next fixed
-step takes it. A bad save leaves the last good chart running. Report its
+step takes it. A bad save leaves the last good machine running. Report its
 location and try the next save. Install a revision once for all its users.
 Keep compatible input slots, current state, clocks and weights by id.
 Let a fade already begun finish with its old duration. If a live movement
 is removed or changes kind, fade from the last pose to the new start in
 0.1 s and explain why. A changed threshold applies on the first new step.
-No build or restart. Close the watch with the chart.
+No build or restart. Close the watch with the machine.
 
 Ship the same checked table with a version, no watcher. In a recorded
 session pin the revision or record the replacement and its exact step
@@ -496,7 +519,7 @@ Read the file or build the same rows in code. Include a live text
 replacement and a save halfway through a fade. Refuse unsupported rows
 until their part lands. Show the state, winning rule and both weights
 beside one walker in `dolls`. Then add interruptions, one-shots, the stride
-and layer snapshots, disk following and the shipped form. The chart
+and layer snapshots, disk following and the shipped form. The state
 editor can use the same ids later.
 
 | Test | Break that must fail it |
@@ -505,7 +528,7 @@ editor can use the same ids later.
 | Two true rules still choose the same id with lines reversed. A zero fade takes one hop. | Choose by file order, then allow a second hop, separately. |
 | At 60 steps/s a 0.2 s fade has equal shares after six steps. | Use the destination at full weight on entry. |
 | Replace one threshold, repeat the save, then break a link. The last good revision keeps playing. | Reset clocks on every save, then install a bad revision. |
-| Restore mid-fade into another actor. Compare every joint at every step and between steps at 30, 60 and 144 pictures/s, with `every` 1 and 4. | Omit the source clock, then omit the sampling window. |
+| Restore mid-fade into another machine. Compare every joint at every step and between steps at 30, 60 and 144 pictures/s, with `every` 1 and 4. | Omit the source clock, then omit the sampling window. |
 | Count the heap after warm-up through repeated changes of state. | Allocate one playing slot per crossing. |
 
 With the next parts, force a landing mid-fade, replay a stop during an
@@ -565,7 +588,7 @@ must not fight a physics-owned pose.
   ordered pose layers and use the app's ground function instead of a rig graph.
 - [Godot AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html)
   provides blend trees, state machines and filtered tracks. We take masks and
-  data-driven transitions, but keep the chart in the E26 line format.
+  data-driven transitions, but keep the state machine in the E26 line format.
 - [Godot skeleton retargeting](https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/retargeting_3d_skeletons.html)
   uses bone names, rest poses and profiles, including scale normalisation. We
   take those validation rules and the named humanoid plan.
@@ -583,7 +606,7 @@ must not fight a physics-owned pose.
 3. Body-part layers: medium; masks, additive blending and ordering.
 4. Moments: small; authored crossings and event-list tests.
 5. Walk/run: medium; phase data and speed blend.
-6. Chart: medium; two clips first, then layers, replay and live files.
+6. State machine: medium; two clips first, then layers, replay and live files.
 7. Hands/faces: small contracts first; implementation follows the earlier layers.
 
 After each step one can look at: (1) a person walking up the valley path and
