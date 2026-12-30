@@ -14,6 +14,10 @@
 #define PIPEWIRE_BACK (10 * SECOND)
 // While ALSA plays: how often it is asked whether PipeWire runs by now.
 #define ASK (5 * SECOND)
+// A PipeWire that doesn't answer is asked again after half a second, and after twice as long each time from then on, up to
+// this: its library may be there and its service or its settings not, for as long as the program runs.
+#define FIRST (SECOND / 2)
+#define SELDOM (30 * SECOND)
 
 struct vsnd_device {
   vsnd_output *output;
@@ -24,13 +28,43 @@ struct vsnd_device {
 };
 static _Atomic int64_t last_seen; // when a PipeWire of ours last ran; 0: never
 
+// When PipeWire is asked next, for all outputs of the program.
+static struct {
+  pthread_mutex_t lock;
+  int64_t next, gap; // gap 0: it answered, or was never asked
+  uint64_t place;
+} asks = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+// PipeWire opened, if it is time to ask. At once when its service came or went since; and one that answers, and only has nothing to
+// play on, is asked as often as we are called: a device may be plugged in at any time, and such a PipeWire writes nothing.
+static vsnd_pipewire *ask(vsnd_output *o) {
+  const uint64_t place = vsnd_pipewire_place();
+  pthread_mutex_lock(&asks.lock);
+  if (place != asks.place) {
+    asks.place = place;
+    asks.gap = 0;
+  }
+  const int due = !asks.gap || vsnd_now() >= asks.next;
+  pthread_mutex_unlock(&asks.lock);
+  if (!due) {
+    return NULL;
+  }
+  int answers;
+  vsnd_pipewire *p = vsnd_pipewire_open(o, &answers);
+  pthread_mutex_lock(&asks.lock);
+  asks.gap = answers ? 0 : !asks.gap ? FIRST : asks.gap * 2 < SELDOM ? asks.gap * 2 : SELDOM;
+  asks.next = vsnd_now() + asks.gap;
+  pthread_mutex_unlock(&asks.lock);
+  return p;
+}
+
 vsnd_device *vsnd_device_open(vsnd_output *o) {
   vsnd_device *d = calloc(1, sizeof *d);
   if (!d) {
     return NULL;
   }
   d->output = o;
-  d->pipewire = vsnd_pipewire_open(o);
+  d->pipewire = ask(o);
   const int64_t seen = atomic_load(&last_seen);
   if (!d->pipewire && (!seen || vsnd_now() - seen > PIPEWIRE_BACK)) {
     d->alsa = vsnd_alsa_open(o);
@@ -52,7 +86,7 @@ int32_t vsnd_device_gone(vsnd_device *d) {
     return vsnd_pipewire_gone(d->pipewire);
   }
   if (now - d->asked > ASK) {
-    vsnd_pipewire *p = vsnd_pipewire_open(d->output);
+    vsnd_pipewire *p = ask(d->output);
     d->asked = vsnd_now();
     if (p) {
       vsnd_pipewire_close(p);
