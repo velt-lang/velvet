@@ -1,0 +1,342 @@
+// Sound on a page, as it is heard: the browser's audio thread (packages/sound/src/web/sound.mjs). scripts/web-package-test.sh copies this beside the package's tests:
+// WEB_BROWSER_TEST=1 WEB_TEST_FILES=sound-browser.test.velt scripts/web-package-test.sh sound
+// The browser is muted, and has a device that takes the sound as a real one would. What reaches it is looked at by the browser's own means.
+import { Mixer, Sound, Voice } from "../src/lib";
+import * as c from "#native";
+import { Ptr } from "velt/ffi";
+import { act, describe, expect, it } from "velt/test";
+import { peak, steady } from "./hear";
+
+async function page(code: string): Promise<string> {
+  return await act("Runtime.evaluate", JSON.stringify({ expression: code }));
+}
+
+/** The page's device, for `page`: `made`, its context, and `loud()`, the loudest sample that reached it lately. */
+async function watched(): Promise<void> {
+  const _ = await page(`(() => {
+    if (globalThis.loud) return;
+    globalThis.AudioContext = class extends AudioContext { constructor(...how) { super(...how); globalThis.made = this; } };
+    const connect = AudioWorkletNode.prototype.connect;
+    AudioWorkletNode.prototype.connect = function (to) {
+      const look = new AnalyserNode(this.context, { fftSize: 8192 });
+      connect.call(this, look);
+      const all = new Float32Array(8192);
+      globalThis.loud = () => (look.getFloatTimeDomainData(all), Math.max(...all.map(Math.abs)));
+      return connect.call(this, to);
+    };
+  })()`);
+}
+
+async function press(): Promise<void> {
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    const _ = await act(
+      "Input.dispatchMouseEvent",
+      `{"type":"${type}","x":20,"y":20,"button":"left","clickCount":1}`,
+    );
+  }
+}
+
+async function until(done: () => bool, seconds: f64 = 5.0): Promise<bool> {
+  const end = performance.now() + seconds * 1000.0;
+  while (!done() && performance.now() < end) {
+    await sleep(5);
+  }
+  return done();
+}
+
+/** Each frame is one step on from the one before, for some 21 s: what is heard tells its own time. */
+const STEP: f64 = 1.0 / 1048576.0;
+
+function ramp(): Sound {
+  const samples: f32[] = [];
+  for (let i: i64 = 0; i < 1048576; i++) {
+    samples.push((i as f64 * STEP) as f32);
+    samples.push((i as f64 * STEP) as f32);
+  }
+  return new Sound(samples, { channels: 2 });
+}
+
+/** So many seconds of the ramp are over by what `hear` gives now; -1: silence. */
+function heardAt(mixer: Mixer): f64 {
+  const last = new Array<f32>(2).fill(0.0);
+  mixer.hear(last, 1.0);
+  return last[0] === 0.0 ? -1.0 : (last[0] as f64) / STEP / 48000.0;
+}
+
+/** Two places in the ramp, which goes round. */
+function apart(a: f64, b: f64): f64 {
+  const round = 1048576.0 / 48000.0;
+  const off = Math.abs(a - b) % round;
+  return Math.min(off, round - off);
+}
+
+function near(a: f64, b: f64, by: f64): string {
+  return Math.abs(a - b) <= by ? "near" : `${a} and ${b}`;
+}
+
+describe("sound on a page", () => {
+  it("goes on unheard until the first press, and is heard from there on", async () => {
+    await watched();
+    const mixer = new Mixer();
+    const voice = mixer.play(ramp(), { loop: true });
+    mixer.start();
+    await sleep(400);
+    expect(mixer.heard).toBe(false);
+    expect(near(mixer.time, 0.4, 0.15)).toBe("near");
+    expect(near(voice.time, mixer.time, 0.05)).toBe("near");
+    const [time, clock] = [mixer.time, performance.now()];
+    await press();
+    expect(await until(() => mixer.heard)).toBe(true);
+    await sleep(500);
+    // No time is lost on the way, and none comes twice.
+    expect(near(mixer.time - time, (performance.now() - clock) / 1000.0, 0.08)).toBe("near");
+    expect(near(voice.time, mixer.time, 0.05)).toBe("near");
+    expect(near(heardAt(mixer), mixer.time, 0.05)).toBe("near");
+    expect(mixer.latency > 0.0 && mixer.latency < 0.5).toBe(true);
+    expect(JSON.parse<f64>(await page("loud()")) > 0.01).toBe(true);
+    mixer.close();
+  });
+
+  it("takes orders, those of one turn together, and tells what is over", async () => {
+    const mixer = new Mixer();
+    mixer.start();
+    const one = steady(0.2);
+    const _ = mixer.play(one);
+    expect(await until(() => mixer.playing === 0)).toBe(true);
+    // Sixteen that begin and end in one turn: nothing is left of them.
+    const quick: Voice[] = [];
+    for (let i = 0; i < 16; i++) {
+      const v = mixer.play(one, { loop: true, volume: 0.01 });
+      v.stop(0.0);
+      quick.push(v);
+    }
+    expect(await until(() => quick.every((v) => !v.playing))).toBe(true);
+    const v = mixer.play(one, { loop: true, volume: 0.1 });
+    await sleep(300);
+    const heard = new Array<f32>(2000).fill(0.0);
+    mixer.hear(heard, 1.0);
+    expect(near(peak(heard), 0.1, 0.001)).toBe("near");
+    v.fadeTo(0.4, 0.1);
+    mixer.all.volume = 0.5;
+    await sleep(300);
+    mixer.hear(heard, 1.0);
+    expect(near(peak(heard), 0.2, 0.001)).toBe("near");
+    v.pause();
+    await sleep(100);
+    const at = v.time;
+    await sleep(100);
+    expect(v.time).toBe(at);
+    mixer.close();
+  });
+
+  it("begins to the sample at its time", async () => {
+    const mixer = new Mixer();
+    mixer.start();
+    await sleep(100);
+    const at = Math.round((mixer.time + 0.2) * 48000.0) / 48000.0;
+    const _ = mixer.play(ramp(), { at });
+    await sleep(500);
+    const last = new Array<f32>(2).fill(0.0);
+    // Where the ramp is and how much was given out tell when it began.
+    let [frames, time] = [0.0, 0.0];
+    for (let i = 0; i < 20; i++) {
+      mixer.hear(last, 1.0);
+      frames = (last[0] as f64) / STEP;
+      time = mixer.time;
+      await sleep(3);
+    }
+    expect(near(time - frames / 48000.0, at, 0.025)).toBe("near");
+    mixer.close();
+  });
+
+  it("is silent when it is to be, though it plays", async () => {
+    const mixer = new Mixer();
+    mixer.start({ silent: true });
+    const _ = mixer.play(steady(0.1), { loop: true });
+    await sleep(500);
+    expect(mixer.heard).toBe(true);
+    const heard = new Array<f32>(2000).fill(0.0);
+    mixer.hear(heard, 1.0);
+    expect(peak(heard) > 0.5).toBe(true);
+    expect(JSON.parse<f64>(await page("loud()"))).toBe(0.0);
+    mixer.close();
+  });
+
+  it("stands still once it is left, and goes on from there", async () => {
+    const mixer = new Mixer();
+    mixer.start({ silent: true });
+    const voice = mixer.play(ramp());
+    await sleep(300);
+    mixer.stop();
+    await sleep(100);
+    const [time, at] = [mixer.time, voice.time];
+    await sleep(100);
+    expect(mixer.time).toBe(time);
+    expect(mixer.heard).toBe(false);
+    expect(heardAt(mixer)).toBe(-1.0);
+    mixer.start({ silent: true });
+    await sleep(300);
+    expect(near(voice.time - at, mixer.time - time, 0.03)).toBe("near");
+    expect(near(heardAt(mixer), voice.time, 0.03)).toBe("near");
+    mixer.close();
+  });
+
+  it(
+    "goes on unheard while the browser has stopped it, and is heard again after a press",
+    async () => {
+      const mixer = new Mixer();
+      mixer.start({ silent: true });
+      const voice = mixer.play(ramp());
+      await sleep(300);
+      const _ = await page("void made.suspend()");
+      expect(await until(() => !mixer.heard)).toBe(true);
+      const [time, at, clock] = [mixer.time, voice.time, performance.now()];
+      await sleep(500);
+      expect(near(mixer.time - time, (performance.now() - clock) / 1000.0, 0.06)).toBe("near");
+      expect(near(voice.time - at, mixer.time - time, 0.03)).toBe("near");
+      await press();
+      expect(await until(() => mixer.heard)).toBe(true);
+      await sleep(200);
+      expect(near(voice.time - at, mixer.time - time, 0.03)).toBe("near");
+      expect(near(heardAt(mixer), voice.time, 0.03)).toBe("near");
+      mixer.close();
+    },
+  );
+
+  it(
+    "has a stream that isn't held up by a busy page, and one that starves goes silent",
+    async () => {
+      const writer = new Writer();
+      await sleep(200);
+      const end = performance.now() + 3000.0;
+      while (performance.now() < end) {
+        writer.fill();
+        const busy = performance.now() + 400.0;
+        while (performance.now() < busy) {}
+        await sleep(16);
+      }
+      expect(writer.starved).toBe(0);
+      expect(writer.heard).toBe(1.0);
+      // It has a second and more: what comes after that is silence, and counted.
+      await sleep(2000);
+      expect(writer.starved).toBe(1);
+      expect(writer.heard).toBe(0.0);
+      writer.fill();
+      await sleep(300);
+      expect(writer.heard).toBe(1.0);
+      writer.close();
+    },
+  );
+
+  it("doesn't drift from what the page says of it, in a minute with many voices", async () => {
+    const mixer = new Mixer();
+    mixer.start({ silent: true });
+    await sleep(200);
+    const long = mixer.play(ramp(), { loop: true, volume: 0.5 });
+    const quiet = steady(0.13);
+    const [time, clock] = [mixer.time, performance.now()];
+    const begun = long.time;
+    let [worst, played, before] = [0.0, 0, time];
+    while (performance.now() < clock + 60000.0) {
+      for (let i = 0; i < 5; i++) {
+        const v = mixer.play(quiet, { volume: 0.0, pitch: 0.7 + (played % 7) as f64 * 0.1 });
+        played += 1;
+        if (played % 3 === 0) {
+          v.stop(0.02);
+        }
+      }
+      await sleep(20);
+      const now = mixer.time;
+      expect(now >= before).toBe(true);
+      before = now;
+      const heard = heardAt(mixer) * 2.0;
+      worst = Math.max(worst, apart(long.time, heard), apart(long.time - begun, now - time));
+    }
+    const clocks = (mixer.time - time) - (performance.now() - clock) / 1000.0;
+    console.log(
+      `${played} voices in a minute: ${worst} s off at most; ${clocks} s from the page's clock`,
+    );
+    expect(worst < 0.05).toBe(true);
+    expect(Math.abs(clocks) < 0.1).toBe(true);
+    expect(mixer.playing < 100).toBe(true);
+    expect(await until(() => mixer.playing === 1)).toBe(true);
+    mixer.close();
+  });
+
+  it("leaves nothing behind", async () => {
+    // SAFETY: a count.
+    expect(await until(() => unsafe { c.vsnd_test_living() } === 0)).toBe(true);
+  });
+});
+
+/** Plays a stream of ones, and keeps it full. */
+class Writer {
+  #mixer: Ptr<c.vsnd_mixer>;
+  #stream: Ptr<c.vsnd_stream>;
+  readonly #piece: f32[] = new Array<f32>(16384).fill(1.0);
+
+  constructor() {
+    // SAFETY: the number is in range.
+    const m = unsafe { c.vsnd_mixer_new(1) }!;
+    // SAFETY: as are these.
+    const s = unsafe { c.vsnd_stream_new(2, 48000.0) }!;
+    this.#mixer = m;
+    this.#stream = s;
+    this.fill();
+    const how: c.vsnd_how = {
+      volume: 1.0,
+      pitch: 1.0,
+      pan: 0.0,
+      x: 0.0,
+      y: 0.0,
+      z: 0.0,
+      full: 1.0,
+      gone: 100.0,
+      from: 0,
+      loop_from: 0,
+      loop_to: 0,
+      at: 0,
+      fade: 0.0,
+      placed: 0,
+      group: 0,
+      paused: 0,
+    };
+    // SAFETY: both are alive, and what `how` says is in range.
+    unsafe {
+      c.vsnd_start_output(m, c.VSND_SILENT, 0.0);
+      const _ = c.vsnd_play(m, null, s, how);
+    }
+  }
+
+  fill(): void {
+    // SAFETY: the stream lives until `close`; what is written has the room.
+    unsafe {
+      while (c.vsnd_stream_room(this.#stream) >= 8192) {
+        c.vsnd_stream_write(this.#stream, this.#piece, 8192);
+      }
+    }
+  }
+
+  get starved(): i64 {
+    // SAFETY: the mixer lives until `close`.
+    return unsafe { c.vsnd_starved(this.#mixer) };
+  }
+
+  /** The loudest of the last 20 ms. */
+  get heard(): f64 {
+    const last = new Array<f32>(2000).fill(9.0);
+    // SAFETY: as above, and `last` has the room.
+    unsafe {
+      c.vsnd_recent(this.#mixer, last, 1000, 0);
+    }
+    return peak(last);
+  }
+
+  close(): void {
+    // SAFETY: neither is used after this.
+    unsafe {
+      c.vsnd_mixer_free(this.#mixer);
+      c.vsnd_stream_free(this.#stream);
+    }
+  }
+}

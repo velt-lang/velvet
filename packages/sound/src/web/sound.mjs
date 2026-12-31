@@ -271,7 +271,6 @@ class Sounds {
   soundEnds(id) {
     this.sounds.get(id).freed = true;
     this.mixing.x.vsnd_data_free(id);
-    if (this.sounds.get(id).samples === null) this.device.order(["soundEnds", id]);
     this.sweep();
   }
 
@@ -280,6 +279,8 @@ class Sounds {
     const { x } = this.mixing;
     for (const [id, one] of this.sounds) {
       if (!one.freed || !x.vsnd_web_alone(id)) continue;
+      // (Not before: a voice may have to begin anew there.)
+      if (one.samples === null) this.device.order(["soundEnds", id]);
       if (one.full) x.vsnd_data_free(one.full);
       x.vsnd_data_free(id);
       this.sounds.delete(id);
@@ -407,6 +408,7 @@ class Sounds {
       if (it.playing === null || it.away) continue;
       const frames = Math.floor(Math.min((now - it.last) / 1000, LEAP) * RATE);
       it.last = now;
+      if (it.playing === PRETENDED) this.fill(m, it);
       const at = x.malloc(frames * 8);
       x.vsnd_mix(m, at, BigInt(frames));
       x.free(at);
@@ -427,11 +429,9 @@ class Sounds {
     return it.time;
   }
 
-  /** What is mixed into an array has to have the sounds' samples here. */
-  mix(m, to, frames) {
+  /** Its voices get the samples of their sounds here: for what is mixed into an array, and for tests. */
+  fill(m, it) {
     const { x } = this.mixing;
-    const it = this.mixers.get(m);
-    it.turn += 1; // a report that is still on its way comes too late
     for (let slot = 0; slot < it.voices; slot++) {
       const id = x.vsnd_web_data_at(m, slot);
       const one = id && this.sounds.get(id);
@@ -443,7 +443,13 @@ class Sounds {
       one.full ||= this.mixing.lent(one.samples, (at) => x.vsnd_data_new(at, BigInt(one.samples.length / one.channels), one.channels, one.rate));
       x.vsnd_web_sees(m, slot, one.full);
     }
-    this.given(to, Number(frames) * 2, (at) => x.vsnd_mix(m, at, frames));
+  }
+
+  mix(m, to, frames) {
+    const it = this.mixers.get(m);
+    it.turn += 1; // a report that is still on its way comes too late
+    this.fill(m, it);
+    this.given(to, Number(frames) * 2, (at) => this.mixing.x.vsnd_mix(m, at, frames));
     this.sweep();
   }
 
