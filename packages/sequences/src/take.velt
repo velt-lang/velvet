@@ -1,0 +1,227 @@
+// sequences: the controller keeps its own pose while the game draws the flight.
+import { Quat, Vec3 } from "velvet-math";
+import { Camera } from "velvet-scene3d";
+import { Sample, SequencePlayer } from "./player";
+
+/** World pose of a thing. Apply the shown pose to the model before drawing. */
+export type ThingPose = {
+  position: Vec3;
+  rotation: Quat;
+  visible: bool;
+  clip: string;
+};
+
+type Cameras = { game: Camera; shown: Camera };
+export type ThingPair = { game: ThingPose; shown: ThingPose };
+
+export type HandOver = {
+  /** Two separate perspective cameras in world space. */
+  camera?: Cameras;
+  /** A controller pose and a separate output for each thing, by level id. */
+  things?: Map<string, ThingPair>;
+  /** Seconds from the captured pose into the running flight. Zero cuts. */
+  enter?: f64;
+  /** Extra seconds to return to the game's current poses. Zero cuts. */
+  leave?: f64;
+};
+
+function seconds(value: f64): f64 {
+  if (!(value >= 0.0 && Number.isFinite(value))) {
+    throw new RangeError("a camera blend needs finite, non-negative seconds");
+  }
+  return value;
+}
+
+function ease(t: f64, duration: f64): f64 {
+  if (t >= duration) {
+    return 1.0;
+  }
+  const u = t / duration;
+  return u * u * (3.0 - 2.0 * u);
+}
+
+// Copy both endpoints exactly, especially on the first picture back in the game.
+function place(a: Vec3, b: Vec3, u: f64): Vec3 {
+  return u === 1.0 ? b : u === 0.0 ? a : a.lerp(b, u);
+}
+
+function turn(a: Quat, b: Quat, u: f64): Quat {
+  return u === 1.0 ? b : u === 0.0 ? a : a.slerp(b, u);
+}
+
+function mix(a: f64, b: f64, u: f64): f64 {
+  return u === 1.0 ? b : a + (b - a) * u;
+}
+
+class View {
+  readonly #pair: Cameras;
+  readonly #sample: Sample;
+  #place: Vec3;
+  #turn: Quat;
+  #lens: f64;
+  #exposure: f64;
+
+  constructor(pair: Cameras, sample: Sample) {
+    const { game, shown } = pair;
+    if (game === shown || game.parent !== null || shown.parent !== null ||
+        game.height !== null || shown.height !== null) {
+      throw new Error("give two separate perspective cameras in world space");
+    }
+    this.#pair = pair;
+    this.#sample = sample;
+    this.#place = game.position;
+    this.#turn = game.rotation;
+    this.#lens = game.fov;
+    this.#exposure = game.exposure;
+  }
+
+  capture(): void {
+    const { shown } = this.#pair;
+    this.#place = shown.position;
+    this.#turn = shown.rotation;
+    this.#lens = shown.fov;
+    this.#exposure = shown.exposure;
+  }
+
+  draw(u: f64, leaving: bool, skipped: bool): void {
+    const { game, shown } = this.#pair;
+    const s = this.#sample;
+    const last = leaving && !skipped;
+    shown.position = place(last ? s.place : this.#place, leaving ? game.position : s.place, u);
+    shown.rotation = turn(last ? s.turn : this.#turn, leaving ? game.rotation : s.turn, u);
+    shown.fov = mix(last ? s.lens : this.#lens, leaving ? game.fov : s.lens, u);
+    shown.exposure = mix(last ? s.exposure : this.#exposure, leaving ? game.exposure : s.exposure, u);
+  }
+}
+
+class Thing {
+  readonly #pair: ThingPair;
+  readonly #sample: Sample;
+  #place: Vec3;
+  #turn: Quat;
+  #visible: bool;
+  #clip: string;
+
+  constructor(pair: ThingPair, sample: Sample) {
+    const { game, shown } = pair;
+    if (game === shown) {
+      throw new Error(`give separate game and shown poses for "${sample.thing}"`);
+    }
+    this.#pair = pair;
+    this.#sample = sample;
+    this.#place = game.position;
+    this.#turn = game.rotation;
+    this.#visible = game.visible;
+    this.#clip = game.clip;
+  }
+
+  capture(): void {
+    const { shown } = this.#pair;
+    this.#place = shown.position;
+    this.#turn = shown.rotation;
+    this.#visible = shown.visible;
+    this.#clip = shown.clip;
+  }
+
+  draw(u: f64, leaving: bool, skipped: bool): void {
+    const { game, shown } = this.#pair;
+    const s = this.#sample;
+    const last = leaving && !skipped;
+    shown.position = place(last ? s.place : this.#place, leaving ? game.position : s.place, u);
+    shown.rotation = turn(last ? s.turn : this.#turn, leaving ? game.rotation : s.turn, u);
+    if (u < 0.5) {
+      shown.visible = last ? s.visible : this.#visible;
+      shown.clip = last ? s.clip : this.#clip;
+    } else {
+      shown.visible = leaving ? game.visible : s.visible;
+      shown.clip = leaving ? game.clip : s.clip;
+    }
+  }
+}
+
+/** One flight with a live return. The game decides whether to step its controllers. */
+export class Take {
+  readonly #player: SequencePlayer;
+  readonly #view: View | null;
+  readonly #things: Thing[] = [];
+  readonly #start: f64;
+  readonly #length: f64;
+  readonly #enter: f64;
+  readonly #leave: f64;
+  #previous: f64 = 0.0;
+  #now: f64 = 0.0;
+  #skipped: bool = false;
+  #leaving: bool = false;
+  #ended: bool = false;
+
+  /** Use Sequence.take. Captures all game poses before writing a picture. */
+  constructor(player: SequencePlayer, options: HandOver) {
+    this.#player = player;
+    this.#start = player.time;
+    this.#length = player.duration - player.time;
+    this.#enter = Math.min(this.#length, seconds(options.enter ?? 0.0));
+    this.#leave = seconds(options.leave ?? 0.0);
+    let view: View | null = null;
+    for (const sample of player.samples) {
+      if (sample.thing === "") {
+        if (options.camera === undefined) {
+          throw new Error("give the game and shown cameras for the flight");
+        }
+        view = new View(options.camera, sample);
+      } else {
+        const pair = options.things?.get(sample.thing);
+        if (pair === undefined) {
+          throw new Error(`missing game and shown poses for "${sample.thing}"`);
+        }
+        this.#things.push(new Thing(pair, sample));
+      }
+    }
+    this.#view = view;
+    this.draw(0.0);
+  }
+
+  /** True once the shown poses match the game. Stop calling draw then. */
+  get ended(): bool {
+    return this.#ended;
+  }
+
+  /** Give back from the last visible picture, even halfway through the entrance. */
+  skip(): void {
+    if (this.#leaving) {
+      return;
+    }
+    this.#view?.capture();
+    for (const thing of this.#things) {
+      thing.capture();
+    }
+    this.#skipped = true;
+    this.#previous = 0.0;
+    this.#now = 0.0;
+    this.draw(0.0);
+  }
+
+  step(dt: f64): void {
+    this.#previous = this.#now;
+    this.#now += seconds(dt);
+  }
+
+  /** Call after placing the game's camera and things for this picture. */
+  draw(t: f64): void {
+    if (!(t >= 0.0 && t <= 1.0)) {
+      throw new RangeError("give a picture fraction from zero to one");
+    }
+    const at = mix(this.#previous, this.#now, t);
+    const length = this.#skipped ? 0.0 : this.#length;
+    const leaving = at >= length;
+    const u = leaving ? ease(at - length, this.#leave) : ease(at, this.#enter);
+    if (!this.#skipped) {
+      this.#player.skip(leaving ? this.#player.duration : this.#start + at);
+    }
+    this.#view?.draw(u, leaving, this.#skipped);
+    for (const thing of this.#things) {
+      thing.draw(u, leaving, this.#skipped);
+    }
+    this.#leaving = leaving;
+    this.#ended = leaving && u === 1.0;
+  }
+}
