@@ -132,6 +132,8 @@ vsnd_stream *vsnd_web_stream_at(vsnd_mixer *m, int32_t slot) {
   const voice *v = slot_of(m, slot);
   return v ? v->stream : NULL;
 }
+// The frame of its sound that it is at.
+int64_t vsnd_web_place_at(vsnd_mixer *m, int32_t slot) { return m->voices[slot].place >> 32; }
 // The voice reads `full`'s samples, or none (NULL).
 void vsnd_web_sees(vsnd_mixer *m, int32_t slot, const vsnd_data *full) {
   voice *v = slot_of(m, slot);

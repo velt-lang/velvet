@@ -262,35 +262,39 @@ class Sounds {
 
   sound(at, frames, channels, rate) {
     const id = this.mixing.x.vsnd_web_light(frames, channels, rate);
-    // `there`: how many samples the audio thread has; -1: it doesn't know the sound.
-    const one = { samples: this.theirs(at, Number(frames) * channels).slice(), there: -1, channels, rate, full: 0, freed: false };
+    // `pieces`: where those begin that the audio thread has yet to get; null: it doesn't know the sound.
+    const one = { samples: this.theirs(at, Number(frames) * channels).slice(), pieces: null, channels, rate, full: 0, freed: false };
     this.sounds.set(id, one);
-    if (this.device?.node) this.hand(id, one);
+    if (this.device?.node) this.needs(id, 0);
     return id;
   }
 
-  /** It goes there piece by piece: the first is more than a second, so that it may play at once. */
+  /** It goes there piece by piece, from `from` on (a frame) and round: the first is more than a second, so that it may play at once. */
   hand(id, one) {
-    one.there = 0;
+    one.pieces = Array.from({ length: Math.ceil(one.samples.length / SOME) }, (_, i) => i * SOME);
     this.device.order(["sound", id, BigInt(one.samples.length / one.channels), one.channels, one.rate]);
-    this.some(id, one);
   }
 
-  some(id, one, all = false) {
+  some(id, one) {
     clearTimeout(one.next);
     do {
-      const piece = one.samples.slice(one.there, one.there + SOME);
-      this.device.order(["some", id, one.there, piece], piece.buffer);
-      one.there += piece.length;
-    } while (one.there < one.samples.length && (all || document.hidden));
-    if (one.there < one.samples.length) one.next = setTimeout(() => this.some(id, one), PAUSE);
+      const at = one.pieces.shift();
+      const piece = one.samples.slice(at, at + SOME);
+      this.device.order(["some", id, at, piece], piece.buffer);
+    } while (one.pieces.length > 0 && document.hidden); // (its timers come once a second)
+    if (one.pieces.length > 0) one.next = setTimeout(() => this.some(id, one), PAUSE);
     else one.samples = null;
   }
 
-  /** The audio thread plays it now: from its beginning on the pieces are far ahead, but not from anywhere else. */
+  /** The audio thread plays it from this frame on: what it needs first goes first. */
   needs(id, from) {
     const one = this.sounds.get(id);
-    if (one.samples !== null && from) this.some(id, one, true);
+    if (one.pieces === null) this.hand(id, one);
+    if (one.samples === null) return;
+    const at = Number(from) * one.channels;
+    const first = one.pieces.findIndex((piece) => piece + SOME > at);
+    if (first > 0) one.pieces.push(...one.pieces.splice(0, first));
+    this.some(id, one);
   }
 
   soundEnds(id) {
@@ -306,7 +310,7 @@ class Sounds {
       if (!one.freed || !x.vsnd_web_alone(id)) continue;
       // (Not before: a voice may have to begin anew there.)
       clearTimeout(one.next);
-      if (one.there >= 0) this.device.order(["soundEnds", id]);
+      if (one.pieces !== null) this.device.order(["soundEnds", id]);
       if (one.full) x.vsnd_data_free(one.full);
       x.vsnd_data_free(id);
       this.sounds.delete(id);
@@ -400,12 +404,12 @@ class Sounds {
   /** The audio thread's mixer goes on from here. */
   away(m, it) {
     const { x } = this.mixing;
-    for (const [id, one] of this.sounds) if (one.there < 0) this.hand(id, one);
+    for (const [id, one] of this.sounds) if (one.pieces === null) this.needs(id, 0);
     const playing = [];
     for (let slot = 0; slot < it.voices; slot++) {
       const [sound, stream] = [x.vsnd_web_data_at(m, slot), x.vsnd_web_stream_at(m, slot)];
       if (stream) this.handStream(stream);
-      if (sound) this.needs(sound, true);
+      if (sound) this.needs(sound, x.vsnd_web_place_at(m, slot));
       if (sound || stream) playing.push([slot, sound, stream]);
     }
     [it.away, it.turn] = [true, it.turn + 1];
@@ -545,7 +549,7 @@ export default function sound(host) {
       if (sound) x().vsnd_web_sees(m, Number(name & 0xffffffffn), 0);
       if (!all.mixers.get(m).away) return name;
       if (stream) all.handStream(stream);
-      else all.needs(sound, how[8] > 0n || how[10] > 0n);
+      else all.needs(sound, how[8]);
       all.device.order(["play", m, name, sound, stream, how]);
       return name;
     },
