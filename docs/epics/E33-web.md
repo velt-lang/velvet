@@ -253,7 +253,7 @@ Text must match the other platforms: shaping with ligatures, kerning and right-t
 **In which steps.**
 
 1. **Found and pressed.** `packages/platform/src/web/heard.mjs`: all of the tree by name, role, state and place, what changes, announcements, and pressing. Both halves only tell each other. The expectation is the browser's own tree of velvet-a11y's sample, which has every role and state.
-2. **The keyboard's focus:** what has it is said as it moves (`aria-activedescendant` of the canvas, where the keys are heard; the page's field for typing takes the name of the app's field). And Tab leaves the app after its last element, Shift+Tab before its first, to the rest of the page and the browser's own bar, and comes in again at that end. The program has the key first: where it finds nothing further on it says so in place of going round (`Window.tabsOut`), so what uses Tab itself keeps it, and nobody leaves a dialog by it.
+2. **The keyboard's focus:** what has it is said as it moves (`aria-activedescendant` of the canvas, where the keys are heard; the page's field for typing takes the name of the app's field). And Tab leaves the app after its last element, Shift+Tab before its first, to the rest of the page and the browser's own bar, and comes in again at that end. The program has the key first: where it finds nothing further on it says so in place of going round (velvet-platform's `tabOut`), so what uses Tab itself keeps it, and nobody leaves a dialog by it.
 3. **The rest of what can be asked:** sliders, fields with their caret and selection, opening and closing, scrolling, an element's own actions.
 4. **Real readers:** VoiceOver on a Mac and an iPhone, NVDA on Windows, TalkBack. None has been tried.
 
