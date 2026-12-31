@@ -51,7 +51,7 @@ try {
     await send("Runtime.addBinding", { name: "velvetAct" });
     await send("Page.enable");
     await send("Page.bringToFront"); // it has the keyboard, as the tab somebody looks at
-    await send("Page.navigate", { url: `${origin}/` });
+    await send("Page.navigate", { url: `${origin}/${process.env.VELVET_WEB_MESSAGES === "1" ? "?messages" : ""}` });
     await (leaves ? left(origin, send, evaluate) : ended(evaluate));
   });
 } catch (error) {
