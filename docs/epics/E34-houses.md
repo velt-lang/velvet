@@ -79,6 +79,8 @@ Judged by one picture: **the clubhouse in the last light from 60 m, with water b
 
 ## Open
 
+- A `House` can't leave the world again (its objects, lamps and shapes). That is enough for a fixed course; a large world that loads and lets go needs it.
+
 - Where they stand: E35 says where holes and paths are.
 - Whether a disc on a roof slides down: friction of the shingles, tried in step 1.
 - Snow, rain and smoke from the chimney: not now.
