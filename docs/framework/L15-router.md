@@ -31,14 +31,28 @@ above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.t
 **Budget:** an app that doesn't import it pays nothing, a page's script nor a server's program. For one that does there is no number yet: measure steps 3 and 4 and write a line for the script's size into `common/budgets.txt`. As a first
 mark: 3 KB with gzip, matching in one pass over the path's parts, and no pattern that is made anew for each request.
 
+## How the levels go
+
+A level is a small component of the router's own, without tags. `RouterView` shows the outermost one, and each layout's slot has the next one in it.
+
+- **Its setup asks for `out.begins()`.** So what is begun there sees all that the layouts around it provide. One for the whole router, at the top, would not do.
+- **A change** finds the outermost level that is another one, and that level begins what is new, once. What is further in is made plainly inside of it, and `ready` waits for the loads of all of it. When it is ready
+  the address, `Router.place` and what the level gives in its render change in one turn: the old one ends, the new one is in its place and mounted.
+- **Another change in the middle:** `end()` on what is under way, wherever it is, and the next is begun at its own level, which may be further out. What isn't shown yet also ends with the level that began it.
+- **A layout that doesn't show its slot yet** has no level in it: then nothing is begun, the change is at once, and the level shows what is current when it comes.
+- **What is begun has a component of the router's around the page,** without tags, for three things. It gives the page its props and follows them, as only the query may change later. It has the `errorScope` with the page's `failed`, so that the
+  layouts stay when the page fails. And it provides a `Router` of its own, which already stands at the next place: `router.place` of the app is still the old one, and a link or a key that reads `router.at(…)` would see the wrong page.
+  Going somewhere by that one goes there in the app's.
+- **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word.
+- **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
+- **A window's stack:** pages below stay given in the level's render, each through a component without tags and in a view of the window's that shows nothing. What a render no longer gives has ended. `RouterProvider` of the window brings that view.
+
 ## Traps
 
-- **The next page is begun before the old one ends.** The setups of the new one, the end of the old one, then the new one is shown and mounted, on every target: the exception to rule 4 of
-  the README, since the old page stays until the next one's data is there. A target must be able to
-  begin a component without showing it, and to end it when another change comes first. That isn't in `Out` today: ask L1 and L4 for it before step 3. Until then the new page may be shown at once; no type says otherwise.
+- **The next page is begun before the old one ends,** as the old one stays until the next one's data is there: the exception to rule 4 of the README. `Out.begins()` in `velvet/core` is for that, as said above.
 - At the change: the old one's cleanups and `onUnmounted`, the new one in its place, its `onMounted`. One that is given up unshown has its loads aborted, its cleanups and its `onUnmounted` run, or a timer from its setup would
   stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
-- With that, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
+- With the router, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
 - `route`, `page` and `pages` run when a module is loaded, and all requests share what they give: nothing in it may change, be counted or be a signal.
 - `decodeURIComponent` throws. An address comes from anybody.
 - A `:rest*` that begins with "/" would make `//host` of the route `/:path*`: `Place.of` throws.
