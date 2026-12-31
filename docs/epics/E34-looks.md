@@ -146,8 +146,13 @@ Its makers give [an example](https://github.com/KhronosGroup/3D-Formats-Guidelin
 - *A limit to know:* a surface with a mirror reads 15 textures and 16 with occlusion, which is all that every card has. The ground's materials have to be arrays, one place for all colours, one for all normals.
 - A repository isn't the place for hundreds of megabytes. The start fetches or a release carries them, as E12's people are; the valley must also start without them.
 
-**To be decided:** whether anything not made by code comes in at all (E28 says today: *"no model, image or sound from elsewhere"*, which is part of what
-it shows); which licences are allowed and who checks each file; whether sources are named although CC0 doesn't ask for it; and where the files lie. Step 1 is written so that it works either way.
+**Decided (31 December 2026): scanned materials come in too,** beside what is made by code: bark, forest floor, moss, rock. What holds for them:
+
+- Only CC0, and only from a page that says so of that very file. Nothing that asks for a name, an account or money. No scanned whole trees for now.
+- Each has a line in `apps/valley/assets/materials/SOURCES.md`: name, page, who made it, licence, the day it was fetched, and what was changed. CC0 doesn't ask for names; they are given all the same.
+- They are the valley's files: no package ships a picture. What the engine gets is what any game needs to use such materials.
+- In the repository at 1024 pixels and small, so that every checkout and every test has them. Larger ones for the upper levels come later, fetched by a script with a list of sums, once there are compressed textures.
+- What is made by code stays: for a game without files, and where a file is missing.
 
 ## The steps
 
@@ -161,7 +166,7 @@ samples alone were 7 to 9 ms on an M4 (E29), which smoothing over time may give 
 and earth that differ in structure, not only in colour. Steep rock without the smear.
 
 *How:* `Grass` in `velvet-plants` beside the fern: blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
-the ground's normal for its light, so that its end isn't seen. Places by `sow`, from the same rules as `earth.velt`. The ground gets four materials in an array, made by code first, scanned if that is decided.
+the ground's normal for its light, so that its end isn't seen. Places by `sow`, from the same rules as `earth.velt`. The ground gets four materials in an array, made by code first, then scanned ones in the same places.
 
 *Cost elsewhere:* placing 100,000 objects and more by rules took [about 0.25 ms](https://www.guerrilla-games.com/media/News/Files/GDC2017_VanMuijden_GPUBasedProceduralPlacementInHorizonZeroDawn.pdf) of a PlayStation 4's card. For drawing grass one finds
 2.5 ms for 83,000 blades there, but only [retold](https://hashnode.com/posts/what-we-can-learn-from-grass-in-ghost-of-tsushima-renders/69e130b2ffbb787634eb9ef4): a hint, not a source.
@@ -247,5 +252,4 @@ The same four views of the valley are drawn before and after each step from the 
 ## Open
 
 - By day, at dusk and at `highest`: pictures, and with them the order of 2 and 3.
-- What is to be decided under "Content". Step 1 doesn't wait for it.
 - Whether the grid of step 3 is the valley's own or `scene3d`'s. (By E28's second rule: a second game would need it, so `scene3d`'s, but not until the valley has proved it.)
