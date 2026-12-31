@@ -1,0 +1,148 @@
+// Links and the places of an app in a browser (packages/core/src/web/way.mjs): what a click there does by itself, and the browser's own list.
+// WEB_BROWSER_TEST=1 WEB_TEST_FILES=core-links.test.velt scripts/web-package-test.sh core
+import { history } from "../src/history";
+import { signal, Signal } from "velvet-reactive";
+import { Element, Stage } from "../src/lib";
+import { act, describe, expect, it } from "velt/test";
+
+async function page(code: string): Promise<string> {
+  const expression = `(async () => { ${code} })()`;
+  const said = await act(
+    "Runtime.evaluate",
+    JSON.stringify({ expression, returnByValue: true, awaitPromise: true, userGesture: true }),
+  );
+  return JSON.parse<string>(said);
+}
+
+/** Waits until the page, or the program, says so; at most five seconds. */
+async function until(what: string, now: () => Promise<string>): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (await now() === what) {
+      return;
+    }
+    const _ = await page(`await new Promise((go) => setTimeout(go, 10)); return ""`);
+  }
+  expect(await now()).toBe(what);
+}
+
+const place = (): string => `${history.address} ${history.canGoBack ? "back" : "-"} ${history.canGoForward ? "forward" : "-"}`;
+
+const BOX = { height: 40.0 };
+
+describe("a link under the pointer", () => {
+  const LISTEN = `globalThis.did = "";
+    for (const name of ["click", "auxclick", "contextmenu"]) document.addEventListener(name, (e) => {
+      const to = e.target.closest("a[href]")?.getAttribute("href");
+      did += name + (e.defaultPrevented ? " no" : " " + to) + ";"; e.preventDefault(); });
+    return ""`;
+  const HREF = `return document.querySelector("canvas").closest("a").getAttribute("href") ?? "none"`;
+
+  /** A click of the page's own at so far down, and what the browser would do by itself. */
+  async function click(y: i64, button: string, held: i64 = 0, to: i64 = y): Promise<string> {
+    for (const [type, at] of [
+      ["mousePressed", y],
+      ["mouseReleased", to],
+    ] as [string, i64][]) {
+      const _ = await act(
+        "Input.dispatchMouseEvent",
+        `{"type":"${type}","x":300,"y":${at},"button":"${button}","clickCount":1,"modifiers":${held}}`,
+      );
+    }
+    return await page(`const all = did; did = ""; return all`);
+  }
+
+  it("is the browser's for a new tab and its menu, and only there", async () => {
+    const own: Signal<bool> = signal(false);
+    const app = (): Element => (
+      <view>
+        <view href="https://velt.dev/a" label="out" style={BOX} />
+        <view href="/items/å" label="in" style={BOX} />
+        <view label="none" style={BOX} />
+        <view
+          href="/menu"
+          label="menu"
+          style={BOX}
+          onContextMenu={own.value ? () => {} : undefined}
+        />
+      </view>
+    );
+    const s = new Stage(1280.0, 720.0, 1.0, app);
+    s.frame();
+    const over = async (y: f64, href: string): Promise<void> => {
+      s.pointerMoved(300.0, y, 0);
+      s.update();
+      await until(href, async () => await page(HREF));
+    };
+    const _ = await page(LISTEN);
+    await over(20.0, "https://velt.dev/a");
+    expect(await click(20, "middle")).toBe("auxclick https://velt.dev/a;");
+    expect(await click(20, "left", 2)).toBe("click https://velt.dev/a;");
+    expect(await click(20, "left")).toBe("click no;");
+    // Dragged from one end of the link to the other it isn't a click for the browser either.
+    expect(await click(5, "middle", 0, 35)).toBe("auxclick no;");
+    await over(60.0, "#/items/å");
+    expect(await click(60, "middle")).toBe("auxclick #/items/å;");
+    await over(100.0, "none");
+    expect(await click(100, "middle")).toBe("auxclick undefined;");
+    expect(await page(`return document.querySelector("a").rel`)).toBe("noopener");
+    s.pointerLeft();
+    await over(140.0, "#/menu");
+    s.dispose();
+  });
+
+  it(
+    "is followed by the program for a plain click, and not when the browser opens a tab",
+    async () => {
+      const s = new Stage(1280.0, 720.0, 1.0, () => (
+        <view href="https://velt.dev/a" label="out" style={BOX} />
+      ));
+      s.frame();
+      for (const mods of [2, 0] as i32[]) {
+        s.pointerButton(true, 300.0, 20.0, mods);
+        s.pointerButton(false, 300.0, 20.0, mods);
+        expect(s.window.linked.length).toBe(mods === 0 ? 1 : 0);
+      }
+      s.dispose();
+    },
+  );
+});
+
+describe("the places of an app", () => {
+  it("are the browser's, there and back", async () => {
+    expect(place()).toBe("/ - -");
+    const before = Number(await page(`return "" + window.history.length`));
+    history.push("/a");
+    history.push("/å/b?c=d%20e");
+    expect(place()).toBe("/å/b?c=d%20e back -");
+    await until("#/%C3%A5/b?c=d%20e", async () => await page(`return location.hash`));
+    expect(Number(await page(`return "" + window.history.length`)) - before).toBe(2);
+
+    const _ = await page(`window.history.back(); return ""`);
+    await until("/a back forward", async () => place());
+    // The program's own way back is the same one.
+    expect(history.back()).toBe(true);
+    await until("/ - forward", async () => place());
+    expect(history.back()).toBe(false);
+    expect(history.forward()).toBe(true);
+    await until("/a back forward", async () => place());
+    await until("#/a", async () => await page(`return location.hash`));
+
+    expect(history.replace("/c")).toBe(true);
+    await until("#/c", async () => await page(`return location.hash`));
+    expect(history.forward()).toBe(true);
+    await until("/å/b?c=d%20e back -", async () => place());
+    expect(history.back()).toBe(true);
+    await until("/c back forward", async () => place());
+  });
+
+  it("are gone to by hand too, and what is no address of the app is its beginning", async () => {
+    const _ = await page(`location.hash = "#/by/hand"; return ""`);
+    await until("/by/hand back -", async () => place());
+    const __ = await page(`location.hash = "#//evil.example"; return ""`);
+    await until("/ back -", async () => place());
+    const ___ = await page(`location.hash = "#chapter"; return ""`);
+    await until("/ back -", async () => place());
+    const ____ = await page(`window.history.go(-2); return ""`);
+    await until("/by/hand back forward", async () => place());
+  });
+});
