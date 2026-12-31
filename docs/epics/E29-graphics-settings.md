@@ -48,7 +48,7 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 | `shadows` | `off`, `low`, `medium`, `high` | pixels of a map (1024, 2048), how many maps, a factor on the reach | card, memory; draw calls | at once |
 | `softShadows` | on, off | edges as wide as the light is large (`Light.size`) | card | when ready |
 | `occlusion` | `off`, `low`, `high` | ambient occlusion: `high` is today's, worked out at half the picture's size; `low` is new, with fewer looks around | card | when ready |
-| `mirrors` | `off` (the sky only), `low`, `high` | a factor on their size, and their samples | card; draw calls | when ready |
+| `mirrors` | `off` (the sky only), `low`, `medium`, `high` | a factor on their size: 0.5, 0.7, 1 | card; draw calls | at once |
 | `bloom` | on, off | the light around what is bright | card | when ready |
 | `plants` | 0.5 to 1.5 | how far leaves, ferns and grass are drawn, and how dense | triangles | at once |
 | `detail` | 0.5 to 2 | `fineError`, and where simpler forms begin | triangles | at once |
@@ -60,6 +60,16 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 - **What the game needs to be fair isn't a setting.** Mist that hides an enemy, or how far off people are seen, is the scene's. The mist
   of today costs nothing that could be measured; shafts of light in it, once there are any, get a setting.
 - Text and menus have no part in it: they are drawn at full size, always.
+
+**What is built** (piece 1, `packages/scene3d/src/graphics.velt`): `size`, `smoothing`, `occlusion`, `mirrors`, `bloom`, `detail`.
+
+- Graphics only take away. `size` is a factor on `Renderer.scale`, `detail` divides `fineError`, and a renderer with 1 sample keeps 1; a camera without bloom has none, whatever is chosen.
+- Nobody calls anything after a choice: each renderer made with the object sees it at its next picture. What needs no shader is in that picture: size, mirrors, detail, and all that is
+  only taken away. Smoothing, and bloom or occlusion that comes back, are there once their shaders are made; until then the picture has what it had, and nothing else waits for them.
+  So a size that moves by itself in every picture holds nothing up. The last choice wins.
+- `Graphics.now` is what is chosen, `Renderer.given` what the picture has, and `Renderer.waits` says that shaders are being made: a page then says "getting ready".
+- What can't be made is said once, and the old picture stays.
+- `Graphics.changes` counts the choices. `scene3d` knows no signals, so a page that is made of components keeps that number in one of its own.
 
 ## 2. Levels
 
