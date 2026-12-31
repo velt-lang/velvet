@@ -4,7 +4,7 @@
 // A canvas can't give the numbers of a file, as it keeps the colours with the alpha multiplied in. A texture of WebGL can.
 
 /** `state`: media.h's. */
-const [FINE, BROKEN, NO_DECODER] = [0, 1, 3];
+const [FINE, NO_DECODER] = [0, 3];
 
 // The worker's side.
 
@@ -46,8 +46,9 @@ async function isExact() {
 }
 
 async function answer({ data: { id, bytes } }) {
+  // (What it refuses ours looks at: it may only have lacked the memory, and what is wrong has one wording.)
   let made = { state: NO_DECODER };
-  if (await (exact ??= isExact().catch(() => false))) made = await decoded(bytes).catch(() => ({ state: BROKEN }));
+  if (await (exact ??= isExact().catch(() => false))) made = await decoded(bytes).catch(() => made);
   postMessage({ id, ...made }, made.pixels ? [made.pixels.buffer] : []);
 }
 
@@ -95,7 +96,7 @@ export default function media() {
     };
   };
   const imports = {
-    media_begin: (bytes) => (jobs.set(++last, { state: BROKEN, bytes: bytes.slice() }), last),
+    media_begin: (bytes) => (jobs.set(++last, { state: NO_DECODER, bytes: bytes.slice() }), last),
     async media_run(id) {
       const { bytes } = jobs.get(id);
       const made = await new Promise((done) => {

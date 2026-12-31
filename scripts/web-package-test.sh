@@ -16,7 +16,7 @@ bring() {
   [ -d "$tmp/packages/$1" ] || [ ! -d "$2" ] && return
   cp -R "$2" "$tmp/packages/$1"
   local other
-  for other in $(sed -n 's/.*"velvet-\([a-z0-9-]*\)": "workspace".*/\1/p' "$2/package.velt" 2>/dev/null); do
+  for other in $(grep -o '"velvet-[a-z0-9-]*": "workspace"' "$2/package.velt" 2>/dev/null | sed 's/"velvet-\([a-z0-9-]*\)".*/\1/'); do
     bring "$other" "$here/packages/$other"
   done
 }
