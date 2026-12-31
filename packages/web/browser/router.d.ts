@@ -4,5 +4,6 @@ import type { Part, Tag } from "velvet/core";
 import type { LinkProps as Common, RouterProviderProps } from "velvet/router";
 
 export type LinkProps = Common & { class?: string; id?: string; title?: string };
+export type ProviderProps = RouterProviderProps & { base?: string };
 export declare const Link: (props: Tag<LinkProps>) => Part;
-export declare const RouterProvider: (props: Tag<RouterProviderProps & { base?: string }>) => Part;
+export declare const RouterProvider: (props: Tag<ProviderProps>) => Part;

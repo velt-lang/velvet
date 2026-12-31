@@ -36,6 +36,7 @@ export const all = pages([
    the usual one, never an error. Params are texts: what they mean, the page knows.
 2. **Routes are shared, tables are not.** `Pages<O>` belongs to a target's `Out`. A component of the core fits in every table, `<div>` pages only in a page's:
    anything else is a compile error. A table of core components alone, `Pages<Out>`, is for all targets.
+   A page and a server share one table, `Pages<Html>`, in one file that imports `velvet/web` and `velvet/web/router` alone.
 3. **A level stands as long as its own params are the same.** Another page in a layout: the layout stays, with its state and its elements. Another
    book on the same route: the page is another one, with new state. Only the query is another: the page stays, its props change. (Vue, SvelteKit and SignalX
    keep the page and its state from book to book; Vue's and SvelteKit's guides say what to look out for then.)
@@ -103,6 +104,4 @@ its own. 3. The page: click, history, focus, scrolling, taking over a server's p
 
 ## Open
 
-1. **One file for page and server:** it names `velvet/web` and `velvet/web/router` alone, and a server's program is to get its half of them by the condition it is built with. How, is being tried for all of
-   the framework; until then a server takes `velvet/web/ssr/router`.
-2. **The checker:** four params at most, as a type can't refer to itself yet: a path with more is a type error that says so. `oneOf<"title" | "year">("title", "year")` says its type.
+- **The checker:** four params at most, as a type can't refer to itself yet: a path with more is a type error that says so. `oneOf<"title" | "year">("title", "year")` says its type.

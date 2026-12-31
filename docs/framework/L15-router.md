@@ -3,15 +3,16 @@
 **Goal.** An app's pages by their address, for every target from one file of routes: layouts that stay standing, links that can't be wrong, back and forward.
 Whoever comes to a page by a link, by its address or by back sees the same.
 
-**Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript). `Link` and `RouterProvider` have tags, so they are the targets': `src/router.velt` in
-`packages/web` and `packages/web-ssr`, `browser/router.ts` in `packages/web`; those files are yours, the rest of these packages isn't. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
+**Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript). What has tags lies in the targets' packages, and these files are yours, the rest of the packages isn't: `packages/web/src/router.velt` (`Link` and
+`RouterProvider`, written once for a page and a server), `src/history/page.velt` and `src/history/server.velt` (the one thing that differs), `src/page/router.velt`, `browser/router.ts`, and `packages/web-ssr/src/router.velt`. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
 and `common/types/check.sh` for the types.
 
 ## What is there
 
 The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
 above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
-`common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 15 programs `wrong/router_*.velt` that must not compile. No test runs yet, and no code.
+Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/page/router` and
+`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. No test runs yet, and no code.
 
 ## What to do
 
