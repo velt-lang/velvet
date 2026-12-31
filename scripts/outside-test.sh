@@ -129,6 +129,8 @@ if [ "${WEB:-}" = 1 ]; then
   LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
   step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
   grep -v '^web-test' "$said/$(log "hello, in a browser")"
+  node "$root/scripts/web/page-folder.mjs" . target/velt/hello-web target/velt/hello-page > /dev/null
+  step "hello, while it loads" node "$root/scripts/web/app-test.mjs" target/velt/hello-page "$root/scripts/web/loading-steps.mjs"
   cd "$top/apps/$one"
 fi
 # Can this fail? What the checkout would find beside the app isn't there.

@@ -1,5 +1,5 @@
 // web: app-test.mjs <built folder> <steps.mjs> [folder for pictures]: opens an app that `velt build --host velvet-web` made, in Chromium without
-// a window ($BROWSER), and takes `steps`, that file's default export, with what a user does (`Hand`). $LIMIT (30): seconds for each wait.
+// a window ($BROWSER), and takes `steps`, that file's default export, with what a user does (`Hand`); its `odd` is for the server (serve.mjs). $LIMIT (30): seconds for each wait.
 // Without a graphics card such a browser brings no canvas of WebGPU to the screen, so the picture is painted on a plain one (`copied`).
 
 import { writeFileSync } from "node:fs";
@@ -130,8 +130,8 @@ class Hand {
 }
 
 try {
-  const { default: take } = await import(pathToFileURL(resolve(steps)));
-  await withBrowser(folder, { path: process.env.BROWSER, flags }, async (tab) => {
+  const { default: take, odd } = await import(pathToFileURL(resolve(steps)));
+  await withBrowser(folder, { path: process.env.BROWSER, flags, odd }, async (tab) => {
     const hand = new Hand(tab);
     tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => hand.faults.push(e.exception?.description ?? e.text));
     tab.on("Runtime.consoleAPICalled", ({ type, args }) => type === "error" && hand.faults.push(args.map((a) => a.description ?? a.value).join(" ")));

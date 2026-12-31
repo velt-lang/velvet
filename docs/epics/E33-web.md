@@ -48,6 +48,12 @@ What `packages/platform` promises in a browser, and what not yet:
 - Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
 
+### While an app's program comes
+
+The page says "Starting …", and a bar shows how much of the program has come, once that takes longer than 0.4 s. Both stay until the first picture is handed over: before it the browser may take seconds to start its process for the graphics card. The program is compiled while it comes. What an app loads after that, it shows by itself, in its own way: the sizes of its files are known (below).
+
+A server that compresses says how large the packed program is, and a page sees the unpacked bytes. So `scripts/web/page-folder.mjs` writes the unpacked size into the served `page.mjs`; without that size, from such a server, the bar moves and shows no share. It is never past its end and never goes back (`scripts/web/loading-steps.mjs`; its breaks: `scripts/web/page-mutate.sh`). An `index.html` from before has no bar, and still works.
+
 ### An app's files in a browser
 
 `assets()` of `velvet-files` is the same seam on every system: the files in `assets` beside the app's `package.velt`, by names with "/", each read whole or as a piece, and awaited. On a page (`packages/files/src/web/`):
