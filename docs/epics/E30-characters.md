@@ -108,7 +108,7 @@ repeatable local transforms.
 The result is a normal `Clip` shared by all instances of the target. An
 untracked joint stays at rest. A missing finger can therefore be left out
 without shortening the clip. To see the same walk on two bodies, run
-`apps/dolls/tools/borrow.velt` with an output PNG path and a time in seconds.
+`tools/borrow.velt` in `apps/dolls` with an output PNG path and a time in seconds.
 The second walker has legs a quarter longer and covers a quarter more ground.
 
 ## 3. Layers by body part
@@ -156,7 +156,7 @@ and a fade shown at several fractions of a step. Count allocations after
 warm-up and compare 200 walkers with the player before this change.
 For local layers only masked tracks are sampled, once per full step.
 
-Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
+Run `tools/borrow.velt` in `apps/dolls` with an output PNG and `layers` to see
 one stride side by side with the aim and then with recoil over the aim.
 
 ### Aim through a walk
@@ -304,7 +304,7 @@ tables stay in place. The tests compare the steps at 30, 60 and 144
 pictures per second and count allocations. Existing games opt in by
 adding a layer. Figure states keep their own walk.
 
-Run `apps/dolls/tools/stride.velt` with a PNG path for five speeds and
+Run `tools/stride.velt` in `apps/dolls` with a PNG path for five speeds and
 the last contacts, blue for left and red for right. Pass `measure` and
 the folder of fetched people for the ankle and ball of the foot on a
 plane, first without `Feet` and then with it after `Stride`. The held count
