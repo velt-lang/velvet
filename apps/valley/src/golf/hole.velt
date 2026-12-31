@@ -1,0 +1,200 @@
+// valley golf: one release at a time. Neither pictures nor time spent aiming step the throw.
+import { Vec3 } from "velvet-math";
+import { Body, World } from "velvet-physics";
+import { windAt } from "./air";
+import { Basket } from "./basket";
+import { Disc } from "./disc";
+import { fly, launch, Release } from "./flight";
+
+export type Course = {
+  readonly tee: Vec3;
+  readonly pin: Vec3;
+  readonly practice: Vec3;
+  readonly wind: Vec3;
+  readonly ground: (x: f64, z: f64) => f64;
+  readonly shelter: (x: f64, z: f64) => f64;
+  readonly lost: (at: Vec3) => bool;
+  readonly fill: (world: World) => void;
+};
+
+export type Throw = { readonly disc: Disc; readonly release: Release };
+
+export class Green {
+  readonly world: World = new World({ threads: 1 });
+  readonly pin: Basket;
+  readonly practice: Basket;
+
+  constructor(course: Course) {
+    course.fill(this.world);
+    this.pin = new Basket(this.world, course.pin);
+    this.practice = new Basket(this.world, course.practice);
+  }
+
+  // Settle both rings in small pieces before accepting a release. Every replay starts here.
+  prepare(): bool {
+    for (let k: i64 = 0; k < 4 && this.world.awake > 0; k++) {
+      this.world.step(1.0 / 60.0);
+    }
+    return this.world.awake === 0;
+  }
+}
+
+export type Result = "playing" | "landed" | "in" | "penalty";
+
+export class Hole {
+  readonly course: Course;
+  green: Green;
+  lie: Vec3;
+  training: bool = false;
+  throws: i64 = 0;
+  penalties: i64 = 0;
+  last: Throw | null = null;
+  disc: Body | null = null;
+  ready: bool = false;
+  result: Result = "playing";
+  #from: Vec3;
+  #flying: bool = true;
+  #before: i64 = 0;
+  #queued: Throw | null = null;
+  #dry: i64 = 0;
+  impulse: f64 = 0.0;
+
+  constructor(course: Course) {
+    this.course = course;
+    this.lie = course.tee;
+    this.#from = course.tee;
+    this.green = new Green(course);
+  }
+
+  get target(): Vec3 {
+    return this.training ? this.course.practice : this.course.pin;
+  }
+
+  get score(): i64 {
+    return this.throws + this.penalties;
+  }
+
+  get moving(): bool {
+    return this.disc !== null && this.result === "playing";
+  }
+
+  get waiting(): bool {
+    return this.#queued !== null;
+  }
+
+  start(training: bool): void {
+    this.training = training;
+    this.throws = 0;
+    this.penalties = 0;
+    this.last = null;
+    this.#reset(this.course.tee);
+  }
+
+  #reset(at: Vec3): void {
+    this.lie = at;
+    this.green = new Green(this.course);
+    this.ready = false;
+    this.disc = null;
+    this.#queued = null;
+    this.result = "playing";
+  }
+
+  next(): void {
+    if (this.training || this.result === "in") {
+      this.start(this.training);
+    } else if (this.result !== "playing") {
+      this.#reset(this.lie);
+    }
+  }
+
+  // A replay replaces the throw on the card, including a possible penalty.
+  repeat(): void {
+    const shot = this.last;
+    if (shot === null || this.moving || this.waiting) {
+      return;
+    }
+    this.penalties = this.#before;
+    this.throws--;
+    this.#reset(this.#from);
+    this.#queued = shot;
+  }
+
+  release(shot: Throw): void {
+    if (!this.ready || this.disc !== null || this.waiting) {
+      return;
+    }
+    this.#from = this.lie;
+    this.last = shot;
+    this.disc = launch(this.green.world, shot.disc, shot.release);
+    this.#flying = true;
+    this.#before = this.penalties;
+    this.#dry = 0;
+    this.throws++;
+  }
+
+  step(): void {
+    this.impulse = 0.0;
+    if (!this.ready) {
+      this.ready = this.green.prepare();
+      const shot = this.#queued;
+      if (this.ready && shot !== null) {
+        this.#queued = null;
+        this.release(shot);
+      }
+      return;
+    }
+    const body = this.disc;
+    if (body === null || !this.moving) {
+      return;
+    }
+    const { world, pin, practice } = this.green;
+    const steps: i64 = this.#flying ? 16 : 2;
+    const dt = 1.0 / (60.0 * (steps as f64));
+    for (let i: i64 = 0; i < steps; i++) {
+      if (this.#flying) {
+        const p = world.position(body);
+        const above = p.y - this.course.ground(p.x, p.z);
+        const wind = windAt(this.course.wind, above, this.course.shelter(p.x, p.z));
+        fly(world, body, this.last!.disc, wind);
+      }
+      world.step(dt);
+      this.impulse += pin.strike(body) + practice.strike(body);
+      for (const e of world.events) {
+        if (e.begin && (e.a === body || e.b === body)) {
+          this.#flying = false;
+          this.#dry = 0;
+        }
+      }
+    }
+    const p = world.position(body);
+    if (!this.#flying) {
+      this.#afterImpact(body, p);
+    }
+    if (this.course.lost(p) || p.y < this.course.ground(p.x, p.z) - 2.0) {
+      this.penalties++;
+      this.result = "penalty";
+    } else if (world.awake === 0) {
+      const target = this.training ? practice : pin;
+      this.result = target.supports(body) ? "in" : "landed";
+      this.lie = { x: p.x, y: this.course.ground(p.x, p.z), z: p.z };
+    }
+  }
+
+  #afterImpact(body: Body, p: Vec3): void {
+    const w = this.green.world;
+    if (!w.isAwake(body)) {
+      return;
+    }
+    // A skip or a deflection can send it back into free flight. Do not wake a resting disc with lift.
+    let clear = true;
+    w.eachContact((c) => {
+      if (c.a === body || c.b === body) {
+        clear = false;
+      }
+    });
+    this.#dry = clear ? this.#dry + 1 : 0;
+    if (this.#dry >= 2 && p.y > this.course.ground(p.x, p.z) + 0.12) {
+      this.#flying = true;
+    }
+  }
+}
