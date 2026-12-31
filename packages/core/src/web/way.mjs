@@ -64,7 +64,6 @@ wayHost.page = (page, program) => {
   const a = document.createElement("a");
   a.style.display = "contents";
   a.rel = "noopener";
-  a.tabIndex = -1;
   a.draggable = false;
   canvas.before(a);
   a.append(canvas);
@@ -87,8 +86,11 @@ wayHost.page = (page, program) => {
     go: (by) => history.go(by),
     under(address, menu) {
       page.linkMenu = menu;
-      if (address === "") a.removeAttribute("href");
-      else a.href = address.startsWith("/") ? `#${address}` : address;
+      // (Without an address it is no link for anybody: one that can take the focus would be told to screen readers, around all of the app.)
+      for (const [name, value] of [["href", address.startsWith("/") ? `#${address}` : address], ["tabindex", -1]]) {
+        if (address === "") a.removeAttribute(name);
+        else a.setAttribute(name, value);
+      }
     },
   };
   return { address: here(), at };
