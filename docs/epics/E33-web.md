@@ -77,6 +77,7 @@ A server that compresses says how large the packed program is, and a page sees t
 What an app's author should know:
 
 - Nothing is heard before the user's first press or key: that is the browser's rule. Until then all goes on unheard, as on a desktop without a device, `mixer.heard` is false, and `hear` gives silence; sounds that began before are heard from where they are by then. The same when the browser stops the sound, as for a call; it comes back with the page or with the next press.
+- A page has sound only at an https address or on the machine itself, as with drawing: at `http://` and an address in the house, as one tries a page on a phone, all goes on unheard, and the console says why.
 - An app's sounds come by name, on every system alike: `await Track.open("theme.mp3", { from: assets()! })`, `await Sound.load("shot.wav", { from })`. On a page a track's file is loaded whole, packed as it is, and let go when neither the track nor a voice of it is there any more. One of an hour in pieces by `Range` can come later behind the same call. A path of a disk is an error there.
 - WAV, FLAC and MP3, as on Linux. AAC isn't read.
 - A track that isn't filled in time, after more than a second of a page that hangs, goes silent and is counted (`mixer.starved`); nothing is repeated.

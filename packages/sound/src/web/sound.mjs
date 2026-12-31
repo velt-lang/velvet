@@ -115,7 +115,7 @@ const heard = () => class Heard extends AudioWorkletProcessor {
   /** `state`: the page's as it told it; `voices`: of each its slot, and the sound or stream it plays. `turn` comes back with each report. */
   begin(id, voices, state, playing, silent, turn) {
     const { mixing: { x }, sounds, streams } = this;
-    if (this.mixers.has(id)) this.end(id);
+    this.end(id);
     const m = x.vsnd_mixer_new(voices);
     this.mixing.lent(state, (at) => {
       x.vsnd_web_adopt(m, at);
@@ -146,11 +146,18 @@ const heard = () => class Heard extends AudioWorkletProcessor {
     it.leaves = true;
   }
 
+  /** At once. (One that left may be gone already.) */
   end(id) {
+    if (!this.mixers.has(id)) return;
     const { m, seam } = this.mixers.get(id);
     this.mixers.delete(id);
     this.mixing.x.vsnd_mixer_free(m);
     this.mixing.x.free(seam);
+  }
+
+  /** Tests: how many there are here. */
+  count() {
+    this.port.postMessage({ count: `${this.mixers.size} mixers, ${this.streams.size} streams` });
   }
 
   tell(id, it) {
@@ -204,6 +211,7 @@ class Device {
   }
 
   async begin() {
+    if (!isSecureContext) return void console.warn("sound: a page has sound only over https or on localhost: it goes on unheard");
     await this.context.audioWorklet.addModule(import.meta.url);
     this.node = new AudioWorkletNode(this.context, "velvet-mixer", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { code: this.code } });
     this.node.port.onmessage = ({ data }) => this.told(data);
@@ -390,7 +398,7 @@ class Sounds {
   }
 
   changed(up) {
-    for (const one of this.streams.values()) one.there &&= up;
+    if (!up) this.back();
     for (const [m, it] of this.mixers) {
       if (it.playing === null || it.playing === PRETENDED) continue;
       if (up) this.away(m, it);
@@ -398,6 +406,15 @@ class Sounds {
         [it.away, it.last] = [false, performance.now()];
         this.mixing.x.vsnd_web_device(m, 0, 0);
       }
+    }
+  }
+
+  /** Nobody hears the audio thread any more: what it has of mixers and streams goes, or it would play on, whatever became of them here meanwhile. */
+  back() {
+    for (const [m, it] of this.mixers) if (it.away) this.device.order(["end", m]);
+    for (const [id, one] of this.streams) {
+      if (one.there) this.device.order(["streamEnds", id]);
+      one.there = false;
     }
   }
 
@@ -421,7 +438,7 @@ class Sounds {
   told({ id: m, turn, state, given }) {
     const it = this.mixers.get(m);
     // (After `stop` the last one still counts, unless the mixer began anew or was used since.)
-    if (it?.turn !== turn || (!it.away && it.playing !== null)) return;
+    if (!it || it.turn !== turn || (!it.away && it.playing !== null)) return;
     // (Once it is left there is silence, whatever came before.)
     const frames = it.away ? BigInt(given.length / 2) : 0n;
     this.mixing.lent(state, (at) => this.mixing.lent(given, (samples) => this.mixing.x.vsnd_web_told(m, at, state.length, samples, frames)));
@@ -431,7 +448,7 @@ class Sounds {
     this.sweep();
   }
 
-  /** The mixers that play and that nobody hears go on. */
+  /** The mixers that play and that nobody hears go on. (In a page that nobody sees this comes once a second or less: there they fall behind.) */
   tick() {
     const { x } = this.mixing;
     const now = performance.now();

@@ -271,5 +271,6 @@ int64_t vsnd_web_play(vsnd_mixer *m, int64_t name, vsnd_data *d, vsnd_stream *s,
 // The mix comes no more: what a device gets goes down to silence.
 void vsnd_web_leave(vsnd_mixer *m) { atomic_fetch_add(&m->turn, 1); }
 int32_t vsnd_web_out(vsnd_mixer *m, float seam[VSND_SEAM], float *out) {
-  return vsnd_mix_out(m, atomic_load(&m->turn), seam, out, VSND_BLOCK);
+  // (Its first turn is its only one: it is made anew each time that it begins.)
+  return vsnd_mix_out(m, 0, seam, out, VSND_BLOCK);
 }
