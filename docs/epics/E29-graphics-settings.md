@@ -167,6 +167,8 @@ leaves goes, and a smaller picture can be enlarged better than from one alone. I
 Known faults, each with a scene in the tests: trails behind what moves in front of leaves, thin twigs that come and go, a softer picture while walking, water and mirrors that smear.
 **One is ours alone:** Velvet draws only when something changes. A still picture isn't done after one: it goes on for some 8 to 16 and then rests, and a test counts them.
 
+How it is to be done, with the order of the work: [the design](E29-smoothing.md).
+
 It is our own code, the same on all three systems. MetalFX, DLSS, FSR 2 and XeSS want the same inputs (colour, depth, movement, the shift), so one of them can take the last step's place later; none is planned.
 
 ## 6. A game makes its own page
