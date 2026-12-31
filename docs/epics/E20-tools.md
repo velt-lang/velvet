@@ -10,15 +10,15 @@ nothing.
 
 | There | Missing |
 |---|---|
-| `velvet-devtools`: `StatsOverlay`, what frames cost, over any game's picture | Nothing shows the world itself |
-| `velvet-physics`: bodies, shapes, joints, contacts, `raycast`, and calls that change nearly all of them | No public way to go through bodies, joints and contacts, or to ask for a collider's shape and place |
-| `velvet-scene3d`: `Camera.ray`, `World.matrix`, skins whose bones are objects | The renderer drops its depth after each picture: nothing drawn later can tell what is behind something |
-| `velvet-game`: `Loop` with `paused`, `speed`, `redraw`; `Part` | A part says nothing of itself |
+| `velvet/devtools`: `StatsOverlay`, what frames cost, over any game's picture | Nothing shows the world itself |
+| `velvet/scene3d/physics`: bodies, shapes, joints, contacts, `raycast`, and calls that change nearly all of them | No public way to go through bodies, joints and contacts, or to ask for a collider's shape and place |
+| `velvet/scene3d`: `Camera.ray`, `World.matrix`, skins whose bones are objects | The renderer drops its depth after each picture: nothing drawn later can tell what is behind something |
+| `velvet/scene3d/game`: `Loop` with `paused`, `speed`, `redraw`; `Part` | A part says nothing of itself |
 
 ## How a game gets them
 
 ```ts
-import { SceneTools } from "velvet-devtools/scene";
+import { SceneTools } from "velvet/devtools/scene";
 
 const tools = new SceneTools({ scene, camera, bodies });
 const game = new Game({
@@ -35,13 +35,13 @@ tools.steer(game.loop);                             // to stop it, step by step,
 
 F4 shows and hides them, or `tools.shown = true`. Four lines instead of the one we wanted, each for a reason:
 
-- **`paint`:** a part's `draw` comes before the picture, as it must, and `velvet-game` knows no textures.
+- **`paint`:** a part's `draw` comes before the picture, as it must, and `velvet/scene3d/game` knows no textures.
 - **`steer`:** the loop holds the game's parts, so a part that held the loop would close a circle, which is never freed. `steer`
   keeps it weakly (`WeakRef`), so nobody has to know that.
 - **Keys** need no line: a `Part` gets `event(e)`, also while the game is paused (#100).
 
-**An entry of its own.** `velvet-devtools/scene` is the file `src/scene.velt` (tried: a path counts from a package's `src`). An
-app that only wants its frame figures imports `velvet-devtools`, and compiles neither the 3D engine nor the physics.
+**An entry of its own.** `velvet/devtools/scene` is the file `src/scene.velt` (tried: a path counts from a package's `src`). An
+app that only wants its frame figures imports `velvet/devtools`, and compiles neither the 3D engine nor the physics.
 
 ## What is seen
 
@@ -87,7 +87,7 @@ the panel says "changed by hand": this run is no longer what its input alone wou
 
 ## A part shows itself
 
-In `velvet-game`, as only a `Part` and its game know what is worth seeing:
+In `velvet/scene3d/game`, as only a `Part` and its game know what is worth seeing:
 
 ```ts
 export class Part {
@@ -121,7 +121,7 @@ class Wind extends Part {
 tools.look(wind);                                    // and tools.leave(wind)
 ```
 
-- **Neither knows the other.** A part's package needs `velvet-game` only, and the tools see functions. Labels are for reading:
+- **Neither knows the other.** A part's package needs `velvet/scene3d/game` only, and the tools see functions. Labels are for reading:
   nothing is looked up by them.
 - **What it costs when nobody looks: nothing.** `inspect` isn't called, so not even a label is built. While somebody looks it
   was called once, and only its functions run. That is why it takes functions and no values: with values each picture would build
@@ -130,8 +130,8 @@ tools.look(wind);                                    // and tools.leave(wind)
 - **No circle:** the tools hold a part's functions, and no part holds the tools. Who takes a part out of the game calls
   `tools.leave` for it first.
 
-**How a joint's limits become lines.** Not through `velvet-game`, which knows no physics. The tools are ours and know our engine:
-one viewer for `velvet-physics`, one for the bones of `velvet-scene3d`. Each only reads its world and writes into the same `Lines`
+**How a joint's limits become lines.** Not through `velvet/scene3d/game`, which knows no physics. The tools are ours and know our engine:
+one viewer for `velvet/scene3d/physics`, one for the bones of `velvet/scene3d`. Each only reads its world and writes into the same `Lines`
 that a foreign part gets. A ragdoll does nothing for it: its joints are in the `bodies` that the tools were given. What it adds
 in `inspect` is what only it knows, such as how strong its muscles are.
 
@@ -140,7 +140,7 @@ in `inspect` is what only it knows, such as how strong its muscles are.
 One line inside the view, in the same file as its other 3D tags:
 
 ```tsx
-import { ViewTools } from "velvet-devtools/view";
+import { ViewTools } from "velvet/devtools/view";
 
 <canvas3d world={world} onFrame={(_, passed) => bodies.step(passed)}>
   …
@@ -152,7 +152,7 @@ F4 shows and hides it, or the app does: `model={() => state.tools}`, a signal th
 besides.
 
 **What it needs of the view, and how it gets it.** It asks `useCanvas()`, as `<OrbitControls>` does: that gives `world` and
-`camera`. Three things are new in `velvet-canvas3d`, all general, and none knows of tools:
+`camera`. Three things are new in `velvet/canvas3d`, all general, and none knows of tools:
 
 | New | What for | Without anybody who uses it |
 |---|---|---|
@@ -163,8 +163,8 @@ besides.
 `speed` counts for `onFrame`, `useFrame`, the clips of models and all that is `Moving`, but not for controls: one can look around
 while the game stands. What an app moves by something else (a timer) goes on.
 
-**What it costs an app that doesn't use it: nothing.** `velvet-devtools/view` is an entry of its own, so nothing of it is
-compiled; `velvet-canvas3d` doesn't depend on `velvet-devtools`. Mounted and hidden it has its key and hears where the pointer
+**What it costs an app that doesn't use it: nothing.** `velvet/devtools/view` is an entry of its own, so nothing of it is
+compiled; `velvet/canvas3d` doesn't depend on `velvet/devtools`. Mounted and hidden it has its key and hears where the pointer
 is: no `addOver`, no buffer, no timer, and no part is asked for anything.
 
 **The panel is a part of the page,** no stage of its own: an absolute `<view>` in the canvas, at its upper right, as high as the
@@ -189,15 +189,15 @@ Nothing here is changed by this epic; each is a wish to its owner.
 
 | Package | What | Until then |
 |---|---|---|
-| `velvet-physics` | `eachBody`, `eachJoint`, `eachContact` with a function, so that nothing is allocated; `shape(collider)`, `place(collider, t)`; `joint(j)`, a struct with its kind, bodies, both frames and all limits, the new twist too; readers for what can only be set today: friction, restitution, damping, gravity scale, layers | One file of the tools reads the physics' tables, which can be reached but are its own; it writes nothing there, and a test fails plainly when they change. It goes when these are there. |
-| `velvet-scene3d` | `RendererOptions.keepDepth`, and `renderer.depth`, the depth of the last picture. Off it costs nothing; on, the depth is kept for the pass after it. | Lines are never fainter |
-| `velvet-game` | `inspect`, `Inspector`, `Lines`; task 1 brings them | |
+| `velvet/scene3d/physics` | `eachBody`, `eachJoint`, `eachContact` with a function, so that nothing is allocated; `shape(collider)`, `place(collider, t)`; `joint(j)`, a struct with its kind, bodies, both frames and all limits, the new twist too; readers for what can only be set today: friction, restitution, damping, gravity scale, layers | One file of the tools reads the physics' tables, which can be reached but are its own; it writes nothing there, and a test fails plainly when they change. It goes when these are there. |
+| `velvet/scene3d` | `RendererOptions.keepDepth`, and `renderer.depth`, the depth of the last picture. Off it costs nothing; on, the depth is kept for the pass after it. | Lines are never fainter |
+| `velvet/scene3d/game` | `inspect`, `Inspector`, `Lines`; task 1 brings them | |
 
 ## Tasks
 
 | Task | What | Test |
 |---|---|---|
-| 1 Lines | `inspect`, `Inspector`, `Lines` in `velvet-game`. `SceneTools` with bodies, joints and their limits, bones; on, off, `paint`. | Pictures: a hinge and a ball joint inside and past their limits, a body asleep and awake, a skeleton in a clip. A foreign part's lines. Nothing allocated in a picture once settled. Off: no buffer, no pass, no call into the world. |
+| 1 Lines | `inspect`, `Inspector`, `Lines` in `velvet/scene3d/game`. `SceneTools` with bodies, joints and their limits, bones; on, off, `paint`. | Pictures: a hinge and a ball joint inside and past their limits, a body asleep and awake, a skeleton in a clip. A foreign part's lines. Nothing allocated in a picture once settled. Off: no buffer, no pass, no call into the world. |
 | 2 Contacts and depth (needs `keepDepth`) | Contacts; fainter behind something; `reach` | A picture of a line that goes behind a box |
 | 3 Time | Stop, one step, slow, with keys | One step is one step at any rate of pictures; a picture still follows while it stands |
 | 4 Panel | Choosing by a click, numbers, changing them, those of foreign parts | Each number goes through the public call; a refused one changes nothing |
@@ -215,10 +215,10 @@ quiet Mac).
 - **Building scenes with the mouse.** That is an editor, another thing with another owner's decision.
 - **Going back in time.** The same input gives the same game, so a recording of the input would do it. Worth an epic of its own
   once saving a game exists.
-- **Views of the picture itself** (normals, overdraw, shadow maps): they belong into `velvet-scene3d`'s shaders.
+- **Views of the picture itself** (normals, overdraw, shadow maps): they belong into `velvet/scene3d`'s shaders.
 - **From another machine.** Nothing here prevents it: a panel in another process would use the same functions.
 
 ## Open question
 
-`Part` is also the name of what a frame's time is split into (`velvet`, exported by `velvet-devtools`). The new entry doesn't
+`Part` is also the name of what a frame's time is split into (`velvet/native`, exported by `velvet/devtools`). The new entry doesn't
 export it, so nobody gets both from one import; renaming the older one would be cleaner.

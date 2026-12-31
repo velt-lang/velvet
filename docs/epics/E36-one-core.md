@@ -7,17 +7,17 @@ of its own over it: native windows (Velvet as it is), the web (HTML from a serve
 **Status:** a plan. Nothing is moved. What is called **tried** below was built in trees that are thrown away; the web's side (names and types of the core in full, a
 server's state, its steps) is written by its own lane.
 
-**Names**, as `docs/layers.md` has them; the rename comes before step 1: `velvet/reactive`; `velvet/core`, the shared core, new; `velvet/native`, which is today's `packages/core` and what an app of windows imports;
-`velvet/server`, `velvet/web`, `velvet/terminal`. Below, **core** is the shared one and **native** today's `packages/core`.
+**Names**, as `docs/layers.md` has them; the rename comes before step 1: `velvet/reactive`; `velvet/core`, the shared core, new; `velvet/native`, which is today's `packages/native` and what an app of windows imports;
+`velvet/server`, `velvet/web`, `velvet/terminal`. Below, **core** is the shared one and **native** today's `packages/native`.
 
 ## 1. Where it is cut
 
-Tried (branch `core/cut-trial`, not to be merged): these files in a package of their own that needs `velvet-reactive` alone, 1,540 lines, with native over it. No app and no other package was changed. 1,027 of the
-1,028 tests of `packages/core` pass (the last one: section 6).
+Tried (branch `core/cut-trial`, not to be merged): these files in a package of their own that needs `velvet/reactive` alone, 1,540 lines, with native over it. No app and no other package was changed. 1,027 of the
+1,028 tests of `packages/native` pass (the last one: section 6).
 
 | File today | Lines | What ties it to native | How that is cut |
 |---|---:|---|---|
-| `hook`, `inject`, `life`, `model`, `mount`, `props` | 640 | nothing: they need `velvet-reactive` and each other | moved whole |
+| `hook`, `inject`, `life`, `model`, `mount`, `props` | 640 | nothing: they need `velvet/reactive` and each other | moved whole |
 | `component` | 150 | `Child`, `Children`, `Element` | moved whole, as those types move |
 | `slots` | 46 | `nodes.hold` and `letGo` | moved whole, as the table moves |
 | `errors` | 78 | JSX, but only a fragment and a component | moved whole; it is compiled with the core's own JSX |
@@ -70,7 +70,7 @@ as a type parameter this is refused as well, but only a function can have one, n
 
 ## 2. State
 
-One drawing thread has, as variables of modules: the graph and what it follows (`velvet-reactive`), the table of nodes, whose setup runs (`life`, `render`), the values of last resort
+One drawing thread has, as variables of modules: the graph and what it follows (`velvet/reactive`), the table of nodes, whose setup runs (`life`, `render`), the values of last resort
 (`inject`) and the loads under way (`data`). For windows that is right: one thread draws all of them, an app shares signals between two windows, and a call away is as near as can be. On
 a server a variable of a module is what all requests wait for, so the core may have none that a server reaches.
 
@@ -168,7 +168,7 @@ belongs to [E24](E24-phones.md).
 
 ## 5. The steps
 
-Each goes into a round by itself, leaves every app running with its code unchanged, and is one branch of one lane. For each: `scripts/check.sh`, all tests of `packages/core`, `kit`,
+Each goes into a round by itself, leaves every app running with its code unchanged, and is one branch of one lane. For each: `scripts/check.sh`, all tests of `packages/native`, `kit`,
 `tune`, `devtools` and `heapcount`, the window tests on the three systems, the golden pictures unchanged, and the bench below within the gate.
 
 0. **The bench.** `packages/heapcount/bench/rows.velt` (in this branch) builds one program; `rows plain` and `rows parts` (and `frame` behind either, with the layout) print the clock and the allocations. For instructions:
@@ -186,7 +186,7 @@ Each goes into a round by itself, leaves every app running with its code unchang
 
 **For 0.7.0 at least:** steps 0 to 4, and one example of a component package shown in a window and in a page. The terminal is a proof and may stay an example.
 
-**What of our apps must change: nothing.** They import `velvet/native`, which hands on the same names. Eleven places in other packages import a file of `packages/core` by its path (`jsx-runtime`, `swap`): both files stay. A package of
+**What of our apps must change: nothing.** They import `velvet/native`, which hands on the same names. Eleven places in other packages import a file of `packages/native` by its path (`jsx-runtime`, `swap`): both files stay. A package of
 components that is to work on the web as well takes `signal` and the rest from its context, and has no tags.
 
 ## 6. What we don't know
@@ -196,4 +196,4 @@ components that is to work on the web as well takes `signal` and the rest from i
 - **The other systems.** All figures are from Linux. Those of macOS and Windows, and a whole app with layout and pictures, are step 1's to count.
 - **The context as a struct**: fewer allocations are expected, as today's is an object of ten fields for each component. Not measured.
 - **Two targets in one program**: the types allow it. That both at once work, a window and a server with one core, is not tried; a server's context touches nothing of the graph, so nothing is known against it.
-- **Tools.** Whether `velvet-tune`, which wraps JSX to mark it, and the dev tools need anything of a target but native. Both stay native's for now.
+- **Tools.** Whether `velvet/tune`, which wraps JSX to mark it, and the dev tools need anything of a target but native. Both stay native's for now.
