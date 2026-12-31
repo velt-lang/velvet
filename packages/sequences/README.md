@@ -48,6 +48,70 @@ and turn use the same fraction. `ease` slows the motion to rest within
 that fraction of either adjacent span, at most half. Turns take the short
 arc, so a change of turning direction at a key can still be visible.
 
-This first part returns camera and thing samples. The game still owns its
-camera, loads the cells at `plan.around` and applies each sample itself.
-The later tracks and handover are in [the plan](../../docs/epics/E31-sequences.md).
+## Loading the route
+
+Before calling `take`, load the images and sounds and keep the cells along
+`plan.around` in reach. A level follows one eye. A new call to `around` can
+evict a previous place, so use one circle that covers the route and the
+player. For a short flight take the player's starting place as its centre.
+Find the largest horizontal distance to a route point once and add the
+viewing radius and room for the player to move.
+
+```velt
+// Once on request
+const deadline = performance.now() + 5000.0;
+const centre = game.position;
+let far = radius;
+for (const p of plan.around) {
+  const x = p.x - centre.x;
+  const z = p.z - centre.z;
+  far = Math.max(far, Math.sqrt(x * x + z * z) + radius);
+}
+const budget = { make: 2.0, release: 0.5 };
+
+// Once per loading picture, between physics steps
+level.around(centre, far, budget);
+if (level.missing(centre.x, centre.z, far) || performance.now() >= deadline) {
+  cancelFlight();
+} else if (assetsReady() && level.ready(centre.x, centre.z, far)) {
+  startFlight();
+}
+```
+
+Keep the game on screen while waiting. On failure report `level.wrong` or
+the timeout and keep control. Keep requesting the same circle during the
+flight and return to the usual eye after the last blend.
+
+## Giving control back
+
+Use two separate perspective cameras in world space. Keep the controller's
+camera and thing poses as the game would have drawn them. Draw the other
+camera and apply the shown thing poses to the models.
+
+```velt
+const things = new Map<string, ThingPair>();
+things.set("raft", { game: raft, shown: shownRaft });
+const take = plan.take({ camera: { game, shown }, things, enter: 0.4, leave: 0.6 }, { targets });
+
+// In a step, keep driving the controller or leave it where it is
+take.step(dt);
+
+// In a picture, after the game has set its camera, things and targets
+take.draw(t);
+// Draw shown and shownRaft. Once take.ended is true, use game and raft again.
+```
+
+Each `ThingPose` has `position`, `rotation`, `visible` and `clip`. The two
+poses must be distinct. A clip name and visibility switch halfway through
+a blend. The game handles the named clip. No input or physics changes.
+
+Entry captures the live poses once. The clock runs during entry, which can
+last at most the remaining flight. Return takes extra seconds after the last
+key and follows the game in each picture. Each duration defaults to zero,
+a cut. Both blends use a smooth S curve and take the short turn. Lens and
+exposure blend too. Set the other camera settings on `shown` before starting.
+
+Call `take.skip()` to return from the picture on screen, even during entry.
+Another skip during return has no effect. `take.ended` becomes true once
+the shown poses match the game exactly. Use `plan.play()` for raw samples
+and seeking in either direction.
