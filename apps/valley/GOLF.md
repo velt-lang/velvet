@@ -1,6 +1,6 @@
 # A golf disc in flight
 
-Run `velt run src/main.velt bits` here to report the first downward crossing of a
+Run `velt run src/golf/main.velt bits` here to report the first downward crossing of a
 level plane by the centre. The extra rows give the binary64 bits of time and both
 horizontal coordinates for comparing systems. Keep the compiler, backend and disc
 data the same. A different bit is a difference to investigate. The trial does not
