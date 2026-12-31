@@ -6,6 +6,12 @@
 // asking. A browser may tell of that late, as while the page lies in the cache for Back or a phone has stopped it. So a write names the text
 // that it was made of. Where another one stands by now nothing is written, the program gets that text, and does its change to it.
 
+/**
+ * A program in a worker waits no longer than this before it writes (ms): when the page is left for good a worker is stopped before it hears of it, and what
+ * it hasn't told by then is lost.
+ */
+const HURRIES = 30;
+
 /** What a write gives then, in place of what went wrong. */
 const AGAIN = "again";
 
@@ -56,11 +62,12 @@ export default function kept(host, page, start) {
         waits.delete(id);
         resolve();
       };
-      const timer = setTimeout(over, ms);
+      const timer = setTimeout(over, globalThis.document ? ms : Math.min(ms, HURRIES));
       waits.set(id, over);
     }),
     kept_unset: (id) => waits.get(id)?.(),
-    kept_hidden: () => hidden,
+    // (Beside a worker nothing says that it is time.)
+    kept_hidden: () => hidden || !globalThis.document,
   };
   return imports;
 }
