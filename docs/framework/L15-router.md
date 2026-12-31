@@ -18,8 +18,10 @@ above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.t
 1. **Paths, without any target:** a path taken apart, `Place.of`, the query's fields, which entry has an address, `resolve`, `MemoryHistory`. Tests first, among them: a fixed part before a param before
    `:rest*`, whatever the order; two entries for the same addresses and a page outside its layout's route throw and name both; what `to` writes `resolve` reads, for any text in a param; what can't be
    decoded is nobody's.
-2. **Nothing leads out of the app:** a list of all that is known to (`//host`, `/\host`, `/%5Chost`, `/\t/host`, `https:host`, `javascript:`, a host before an `@`, control characters, another origin), given to `resolve`, as params
-   to `to`, and through `moved`. For each: null, or an `href` that a browser's `URL` keeps on the same origin.
+2. **Nothing leads out of the app.** `ownPath(address)` of `velvet/core` is the one check, with its own tests: use it in `resolve`, and write no second one. Take the text that it gives, not the one it was given. A whole
+   address (`https://…`, a `Referer`) is compared with the app's own origin first, then what stands behind it goes to `ownPath`. It refuses `.` and `..` as parts, so a relative link is worked out before. It lets `/a//b` through:
+   the router's one form for an address decides about that. After `?` and `#` anything may stand, so an address in the query is asked for again. Yours to test is the way through the router: what `resolve`, a param in `to`, and `moved` give
+   passes `ownPath`, whatever text went in.
 3. **`Router` and `RouterView`** over `packages/core/tests/lines.velt`: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
 4. **The page:** the click, `popstate`, `base`, title, focus, scrolling, a tab that closes. Takeover: the first page's guards don't run again.
 5. **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
@@ -44,6 +46,7 @@ A level is a small component of the router's own, without tags. `RouterView` sho
   layouts stay when the page fails. (A page that fails while it is unseen ends at once: its `onUnmounted` comes before that of the page it would have replaced.) And it provides a `Router` of its own, which already stands at the next place: `router.place` of the app is still the old one, and a link or a key that reads `router.at(…)` would see the wrong page.
   Going somewhere by that one goes there in the app's.
 - **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word.
+- **On a page** the code for what is begun is behind a door of its own, `velvet/web/begun`. `velvet/web`'s half of the router (`browser/router.ts`, where `RouterProvider` is) imports it, so no app has to. `velvet/router` itself keeps to `velvet/core`.
 - **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
 - **A window's stack:** pages below stay given in the level's render, each through a component without tags and in a view of the window's that shows nothing. What a render no longer gives has ended. `RouterProvider` of the window brings that view.
 
