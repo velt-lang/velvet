@@ -1,0 +1,167 @@
+// rpc: `handle`, with which a server answers a line: who may call it, and what it does.
+
+import type { DataKey, Injectable, Last } from "velvet/core";
+import type { InjectFn } from "velvet/core/target";
+import type { Access } from "velvet/session";
+import type { Issue } from "./errors";
+import type { CallOptions, Route, ServerFn, ServerForm } from "./line";
+import { travels } from "./travels";
+
+/** What goes before the answer. (While a page is written it leads nowhere: the page has an answer of its own.) */
+export interface AnswerHead {
+  status: number;
+  /** For `session.write(response.headers, …)`. */
+  readonly headers: Headers;
+}
+
+/** What a function is given: taken apart, `({ input, who, inject }) => …`. The names are those of a component on a server. */
+export struct FnContext<I, W> {
+  readonly input: I;
+  /** Whom `authorize` found: a user, or null where strangers may ask too and one does. */
+  readonly who: W;
+  /** The request it came with; while a page is written, the page's. */
+  readonly request: Request;
+  readonly response: AnswerHead;
+  /** Aborted when nobody waits for the answer any more. */
+  readonly gone: AbortSignal;
+  readonly last: Last;
+
+  /** The stores of this request, those that the page's components find too. */
+  get inject(): InjectFn {
+    const { last } = this;
+    return <V>(what: Injectable<V>): V => last.inject(what);
+  }
+}
+
+/** Where `check` puts what it finds. */
+export class Issues<I> {
+  readonly all: Issue[] = [];
+
+  wrong(field: (keyof I) & string, says: string): void {
+    this.all.push({ field: `${field}`, says });
+  }
+  /** Of no field alone. */
+  whole(says: string): void {
+    this.all.push({ field: "", says });
+  }
+}
+
+export type FnOptions<I, O, W> = {
+  /** Who may call it: `everyone`, `users.signedIn`, `users.signedIn.only(…)`. Asked first; without it nothing compiles. */
+  authorize: Access<W>;
+  /** What the type can't say: `(book, issues) => { if (book.title === "") { issues.wrong("title", "A book has a title."); } }` */
+  check?: (input: I, issues: Issues<I>) => void;
+  /** Whether this one may do it to that thing: `({ input, who }) => who.id === input.owner`. No: 403. */
+  allows?: (context: FnContext<I, W>) => boolean | Promise<boolean>;
+  handler: (context: FnContext<I, W>) => Promise<O>;
+  /**
+   * What is another now: keys of `useData`, or their beginnings. `["book"]` is all keys that begin so, and a text alone is the list of it: `"books"` is
+   * `["books"]`, in a `useData` too. The caller asks for those again that it shows.
+   */
+  invalidates?: (input: I, result: O) => DataKey[];
+  /** The most that may be sent, in KB; 100 if nothing is said. */
+  largest?: number;
+};
+
+export type FormOptions<I, O, W> = {
+  authorize: Access<W>;
+  check?: (input: I, issues: Issues<I>) => void;
+  allows?: (context: FnContext<I, W>) => boolean | Promise<boolean>;
+  handler: (context: FnContext<I, W>) => Promise<O>;
+  invalidates?: (input: I, result: O) => DataKey[];
+  largest?: number;
+  /** Where a browser without the script goes when it went well: a path of this app, "/books/3". The page that the form is on, if
+   * nothing is said. What leads out of the app is refused, however it is written: the text may come from what was sent. */
+  next?: (result: O) => string;
+  /** Fields that a page written anew after a mistake has in it again. None if nothing is said: a password is never sent back. */
+  refill?: string[];
+};
+
+/** A line with its answer, for `createServerApp`. */
+export abstract class Handled {
+  readonly route: Route;
+
+  constructor(route: Route) {
+    this.route = route;
+  }
+}
+
+/** The same with its types, so that `handlers` sees when it stands in another line's place. */
+export abstract class HandledOf<I, O> extends Handled {
+  abstract get takes(): I | null;
+  abstract get gives(): O | null;
+}
+
+class Answers<I, O, W> extends HandledOf<I, O> {
+  private readonly options: FnOptions<I, O, W> | FormOptions<I, O, W>;
+
+  constructor(route: Route, options: FnOptions<I, O, W> | FormOptions<I, O, W>) {
+    super(route);
+    this.options = options;
+  }
+  // (Only for the types.)
+  get takes(): I | null {
+    return null;
+  }
+  get gives(): O | null {
+    return null;
+  }
+}
+
+/** An answer to a line of its type. */
+export type AnswerTo<L> = L extends ((input: infer I, options?: CallOptions) => Promise<infer O>) ? HandledOf<I, O> : never;
+
+/**
+ * The answers to a file of lines. It stands in a file that only the server's main program leads to, never one of a page:
+ *
+ *     export const bookHandlers = handlers(books, {
+ *       all: handle(books.all, { authorize: everyone, handler: async ({ inject }) => await inject(shelf).all() }),
+ *       add: handleForm(books.add, {
+ *         authorize: users.signedIn,
+ *         handler: async ({ input, who, inject }) => await inject(shelf).add(input, who.id),
+ *         invalidates: () => [["books"]],
+ *       }),
+ *     });
+ *
+ * A line without an answer, an answer without a line, and one to a line of another type don't compile. One to another line of the same type
+ * is refused when the server starts.
+ */
+export function handlers<L>(lines: L, answers: { [K in keyof L]: AnswerTo<L[K]> }): Handled[] {
+  const [all, asked]: [any, any] = [answers, lines];
+  return Object.keys(all).map((name) => {
+    const answer = all[name] as Handled;
+    const line = asked[name].route as Route;
+    if (answer.route.name !== line.name) {
+      throw new Error(
+        `handlers: \`${name}\` is the line "${line.name}", and its answer is one to "${answer.route.name}"`,
+      );
+    }
+    return answer;
+  });
+}
+
+/**
+ * Answers a line. What it takes and gives comes from the line; the type of `who` from `authorize`.
+ *
+ * Everybody on the network can call it, with whatever they like. In this order: who asks (`authorize`), whether what they sent is
+ * of the type and nothing more, `check`, `allows`, `handler`. The same happens when a page that is being written calls it; and there, too, the
+ * caller gets a thing of its own with the fields of the type, never the one that the server goes on with.
+ */
+export function handle<I, O, W>(
+  line: ServerFn<I, O>,
+  options: FnOptions<I, O, W>,
+): HandledOf<I, O> {
+  travels<I>();
+  travels<O>();
+  return new Answers<I, O, W>(line.route, options);
+}
+
+/** The same for a form's line. (A word of its own, so that the compiler shows the place of a mistake in the options and not the whole of them.) */
+export function handleForm<I, O, W>(
+  line: ServerForm<I, O>,
+  options: FormOptions<I, O, W>,
+): HandledOf<I, O> {
+  travels<I>();
+  travels<O>();
+  return new Answers<I, O, W>(line.route, options);
+}

@@ -1,0 +1,68 @@
+# L15: velvet/router
+
+**Goal.** An app's pages by their address, for every target from one file of routes: layouts that stay standing, links that can't be wrong, back and forward.
+Whoever comes to a page by a link, by its address or by back sees the same.
+
+**Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript). What has tags lies in the targets' packages, and these files are yours, the rest of the packages isn't: `packages/web/src/router.velt` (`Link` and
+`RouterProvider`, written once for a page and a server), `src/history/page.velt` and `src/history/server.velt` (the one thing that differs), `src/page/router.velt`, `browser/router.ts`, and `packages/web-ssr/src/router.velt`. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
+and `common/types/check.sh` for the types.
+
+## What is there
+
+The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
+above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
+Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/page/router` and
+`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 and 2 are done, with 26 tests and
+25 breaks: `path.velt` (a route's path taken apart, an address read), `field.velt` (the query), `entry.velt` and `table.velt` (which line has an address), `resolve.velt` (its `Place`), `MemoryHistory`. All else is a stub.
+
+## What to do
+
+1. (Done.) **Paths, without any target:** a path taken apart, `Place.of`, the query's fields, which entry has an address, `resolve`, `MemoryHistory`. Tests first, among them: a fixed part before a param before
+   `:rest*`, whatever the order; two entries for the same addresses and a page outside its layout's route throw and name both; what `to` writes `resolve` reads, for any text in a param; what can't be
+   decoded is nobody's.
+2. (Done.) **Nothing leads out of the app.** `ownPath(address)` of `velvet/core` is the one check, with its own tests: use it in `resolve`, and write no second one. Take the text that it gives, not the one it was given. A whole
+   address (`https://…`, a `Referer`) is compared with the app's own origin first, then what stands behind it goes to `ownPath`. It refuses `.` and `..` as parts, so a relative link is worked out before. It lets `/a//b` through:
+   the router's one form for an address decides about that. After `?` and `#` anything may stand, so an address in the query is asked for again. Yours to test is the way through the router: what `resolve`, a param in `to`, and `moved` give
+   passes `ownPath`, whatever text went in.
+3. **`Router` and `RouterView`** over `packages/core/tests/lines.velt`: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
+4. **The page:** the click, `popstate`, `base`, title, focus, scrolling, a tab that closes. Takeover: the first page's guards don't run again.
+5. **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
+6. **`common/apps/pages`** with this router in place of its own, on every target; its steps get a guard, a page that is missing and a question before leaving.
+7. **A window's stack** goes with the lane for the native target.
+
+**Common apps:** `pages`; `late` and `faults` have to stay green inside of one.
+
+**Budget:** an app that doesn't import it pays nothing, a page's script nor a server's program. For one that does there is no number yet: measure steps 3 and 4 and write a line for the script's size into `common/budgets.txt`. As a first
+mark: 3 KB with gzip, matching in one pass over the path's parts, and no pattern that is made anew for each request.
+
+## How the levels go
+
+A level is a small component of the router's own, without tags. `RouterView` shows the outermost one, and each layout's slot has the next one in it.
+
+- **Its setup asks for `out.begins()`.** So what is begun there sees all that the layouts around it provide. One for the whole router, at the top, would not do.
+- **A change** finds the outermost level that is another one, and that level begins what is new, once. What is further in is made plainly inside of it, and `ready` waits for the loads of all of it. When it is ready
+  the address, `Router.place` and what the level gives in its render change in one turn: the old one ends, the new one is in its place and mounted.
+- **Another change in the middle:** `end()` on what is under way, wherever it is, and the next is begun at its own level, which may be further out. What isn't shown yet also ends with the level that began it.
+- **A layout that doesn't show its slot yet** has no level in it: then nothing is begun, the change is at once, and the level shows what is current when it comes.
+- **What is begun has a component of the router's around the page,** without tags, for three things. It gives the page its props and follows them, as only the query may change later. It has the `errorScope` with the page's `failed`, so that the
+  layouts stay when the page fails. (A page that fails while it is unseen ends at once: its `onUnmounted` comes before that of the page it would have replaced.) And it provides a `Router` of its own, which already stands at the next place: `router.place` of the app is still the old one, and a link or a key that reads `router.at(…)` would see the wrong page.
+  Going somewhere by that one goes there in the app's.
+- **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word.
+- **On a page** the code for what is begun is behind a door of its own, `velvet/web/begun`. `velvet/web`'s half of the router (`browser/router.ts`, where `RouterProvider` is) imports it, so no app has to. `velvet/router` itself keeps to `velvet/core`.
+- **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
+- **A window's stack:** pages below stay given in the level's render, each through a component without tags and in a view of the window's that shows nothing. What a render no longer gives has ended. `RouterProvider` of the window brings that view.
+
+## Traps
+
+- **The next page is begun before the old one ends,** as the old one stays until the next one's data is there: the exception to rule 4 of the README. `Out.begins()` in `velvet/core` is for that, as said above.
+- At the change: the old one's cleanups and `onUnmounted`, the new one in its place, its `onMounted`. One that is given up unshown has its loads aborted, its cleanups and its `onUnmounted` run, or a timer from its setup would
+  stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
+- With the router, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
+- `route`, `page` and `pages` run when a module is loaded, and all requests share what they give: nothing in it may change, be counted or be a signal.
+- `decodeURIComponent` throws. An address comes from anybody.
+- A `:rest*` that begins with "/" would make `//host` of the route `/:path*`: `Place.of` throws.
+- A browser's back can't be stopped: the address has changed when one hears of it. So go forward again, ask, and then back once more, without anybody else hearing of these.
+- `scrollRestoration` is the browser's until it is set to `manual`; then a page that is loaded anew has to scroll by itself, too.
+- `beforeunload` is only listened to while something is unsaved: a page that always listens isn't kept by a browser for a quick back.
+- Two loads with the same key are one, also of a page that goes and one that comes.
+- In Velt: `found.match<Child>({ … })` when an arm gives a `Child`; `oneOf<"a" | "b">("a", "b")`; an abstract method has no type parameters, and neither has a rest parameter one that decides it.

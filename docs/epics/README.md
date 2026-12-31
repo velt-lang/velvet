@@ -31,6 +31,8 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E33 | Browser platform (a plan) | `packages/gpu`, `packages/platform`, `apps/*` | E2, E3, E7 | later |
 | E34 | Looks: what keeps the valley from looking like a modern game, and five steps (a plan) | `packages/plants`, `packages/scene3d`, `packages/water`, `apps/valley` | E28, E29 | later |
 | [E35](E35-disc-golf.md) | Disc golf in the valley (a plan) | `apps/golf`, `apps/valley` | E17, E26, E28 | later |
+| [E38](E38-router.md) | Pages by their address: routes, layouts, links (types and a plan) | `packages/router` | E7 | 4 |
+| [E39](E39-server-functions.md) | Functions of a server, called with their types from a page, a window or a phone; who is signed in | `packages/rpc`, `packages/session` | the framework's core | later |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
 performance; waves follow each other without a stop until there are powerful demos of both.

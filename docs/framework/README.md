@@ -26,7 +26,9 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `apps/shop` | | the web shop | [L10](L10-shop.md) |
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
-| `packages/router`, `packages/rpc` | `velvet/router`, `velvet/rpc` | pages by address; functions of a server | their types come first |
+| `packages/router` | `velvet/router` | pages by their address, layouts, links | [L15](L15-router.md) |
+| `packages/rpc`, `packages/session` | `velvet/rpc`, `velvet/session` | functions of a server, called from any target; who is signed in | [L16](L16-rpc.md) |
+| `apps/shelf`, `apps/shelf-window` | | forms, and a small whole app over a database, as a page and as a window | [L17](L17-forms-example.md) |
 
 ## Which import for what
 
@@ -53,7 +55,7 @@ A clone of what the framework needs takes seconds. (`apps/shop` has to be among 
 
 ```sh
 git clone --filter=blob:none --sparse --single-branch --branch <branch> https://github.com/velt-lang/velvet && cd velvet
-git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc} apps/shop common scripts docs
+git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc,session} apps/shop common scripts docs
 git config core.hooksPath scripts/hooks
 velt install && git update-index --assume-unchanged velt.lock.json
 ```
@@ -61,8 +63,8 @@ velt install && git update-index --assume-unchanged velt.lock.json
 `velt install` rewrites `velt.lock.json` to the packages that are there: the last line keeps that out of commits. Whoever adds a package or a dependency
 makes the lock file in a whole checkout. `packages/native` needs a whole checkout, Rust and a Vulkan driver (`mesa-vulkan-drivers` draws without a card).
 
-The compiler is the toolchain `velvet` (the repository's README.md says how it is built). **JSX that is written straight to an `Out` needs a Velt
-that has it;** without it the packages with JSX of their own (`web-ssr`) check their types, and their tests don't build.
+**The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
+the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
 
 ## Checking
 
@@ -81,8 +83,8 @@ A browser is found by its name, or named in `$BROWSER`. Nothing uses the network
 window were written apart and agree on them. A lane is done when they are green on its target, its own tests are green, it is within budget, and somebody
 who didn't write it has read it. `common/targets.txt` says in one line what a target runs on: when your package can take over, that line is yours to change.
 
-**`common/whole` is temporary:** a small page (TypeScript) in the agreed form, all green and not fast, and the small server that was there before
-`packages/web-ssr`. Take from it what you like. It goes when the packages are green.
+**`common/whole` is temporary:** the small server that was there before `packages/web-ssr`. It goes when nobody compares with it any more. (Its page has become
+`packages/web/browser`.)
 
 ## What holds for every target
 
@@ -119,3 +121,6 @@ who didn't write it has read it. `common/targets.txt` says in one line what a ta
 | a list written out isn't taken for a type that has `undefined` and lists of itself | name the inner list: `const inner: Child[] = […]` |
 | a generic method can't be taken out of an object | a getter that gives a generic arrow function |
 | `JSON.stringify` of a `T \| undefined` | keep the value in a list of none or one |
+| `const slots = { row: … }` can't be a tag's slots: an object made with less can't be spread as one that may have more | write it in the tag, or `const slots: Slots<P> = { row: … }` |
+| a type parameter's constraint isn't enough to make an empty object of it (`{} as S`) | through an `any`, once: `made` in `packages/core/src/slots.velt` |
+| a field assigned through an `any`, or one spread, anywhere in a program: nobody in it may hand on an object as one of a type with more | `propsOf` (a model given as a function) and `slotsOf` do both, so: write objects where they are used, or give them their type |
