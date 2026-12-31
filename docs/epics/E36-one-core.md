@@ -4,16 +4,16 @@
 of its own over it: native windows (Velvet as it is), the web (HTML from a server, and the page that takes it over), a terminal. A component is written one way:
 `component(({ props, signal, slots }) => () => <JSX />)`. A server's program never fetches the packages of the native target.
 
-**Status:** a plan. Nothing is moved. What is called **tried** below was built in trees that are thrown away; the web's side (names and types of the core in full, a
+**Status:** a plan. Nothing is moved. What is called **tried** below was built in trees that are not merged; the web's side (names and types of the core in full, a
 server's state, its steps) is written by its own lane.
 
-**Names**, as `docs/layers.md` has them; the rename comes before step 1: `velvet/reactive`; `velvet/core`, the shared core, new; `velvet/native`, which is today's `packages/native` and what an app of windows imports;
-`velvet/server`, `velvet/web`, `velvet/terminal`. Below, **core** is the shared one and **native** today's `packages/native`.
+**Names**, as `docs/layers.md` has them: `velvet/reactive`; `velvet/core`, the shared core, new; `velvet/native`, which was `velvet-core` and is what an app of windows imports;
+`velvet/server`, `velvet/web`, `velvet/terminal`. Below, **core** is the shared one and **native** is `packages/native`.
 
 ## 1. Where it is cut
 
-Tried (branch `core/cut-trial`, not to be merged): these files in a package of their own that needs `velvet/reactive` alone, 1,540 lines, with native over it. No app and no other package was changed. 1,027 of the
-1,028 tests of `packages/native` pass (the last one: section 6).
+Tried (branch `core/cut-trial`, not to be merged): these files in a package of their own that needs `velvet/reactive` alone, 1,540 lines, with native over it. No app and no other package was changed. All
+1,031 tests of `packages/native` pass, and those of the kit and of `velvet/tune`.
 
 | File today | Lines | What ties it to native | How that is cut |
 |---|---:|---|---|
@@ -30,7 +30,11 @@ Tried (branch `core/cut-trial`, not to be merged): these files in a package of t
 `data` (`useData`) can follow as it is: it needs only the type of an element. `action` can too, once its overload for `background`, which needs threads, is native's.
 Styles, events, layout, elements, text, focus, scrolling, motion, layers, windows, menus, `persist`, `background` and custom tags stay.
 
-What native does for the core is one abstract class, `Host`, of which there is one:
+**Two doors.** What every target needs lies in `packages/core/src`: components, their context, slots, models, provided values, error scopes, loads. What only a target needs that *keeps* what it shows lies in
+`packages/core/src/stays`: the table of nodes, `Instance`, `Props`, the comparing. A server imports only the first, so it gets no variable of a module and no proxy; native imports both, and so may a terminal.
+
+**`Out` and `Host` are two sides of that.** `Out` is what a component writes to and gets its context from: every target has a class of its own, one object for each window or request. `Host` is what the second door asks of the target
+behind it: there is one, an app never sees it, and a server has none. Native's `Out` puts what it is given into the table, and `Host` brings what is in the table onto the screen:
 
 ```ts
 abstract class Host {
@@ -42,7 +46,7 @@ abstract class Host {
 }
 ```
 
-`Definition`, `Props` and `Inside` stay as they are. Native's files that had them hand on the core's names, so nothing that imports them changes.
+`Definition`, `Props` and `Inside` stay as they are, behind the second door. Native's files that had them hand on the core's names, so nothing that imports them changes.
 
 ### What an element is
 
@@ -82,10 +86,10 @@ a server a variable of a module is what all requests wait for, so the core may h
 - A component for every target takes all of it from its context. The import of `signal` is for apps of native and of the page.
 - `props` and `slots` are proxies in native, made by the target too: a server gives the objects themselves, and has no proxy in its program. In a target that stays, a slot must be read late: a parent gives new functions with
   each render, and one that wasn't there at first may come.
-- A value of last resort belongs to a window's program or to a request, never to the core. What leans on it today: defaults (`useTint`, `useLabelled`, `useTitled`, the kit's
-  skin and locale, a field's error), and state that two windows share (`useToaster`, the kit's `useShown`, the tooltips' group). Native keeps one set for all windows, a server makes one for each request.
+- A value of last resort belongs to a `Last`, never to a module: native has one for all windows, a server makes one for each request. So do the loads of `useData`, by their key. What leans on it today: defaults (`useTint`, `useLabelled`, `useTitled`, the kit's
+  skin and locale, a field's error), and state that two windows share (`useToaster`, the kit's `useShown`, the tooltips' group).
   Such a value is made under an owner of its own, not under the component that asks first, and is given no window and no request.
-  The groups of tabs, radios and the like throw without a parent, everywhere. The loads of `useData` go the same way.
+  The groups of tabs, radios and the like throw without a parent, everywhere.
 
 ### What it costs native
 
@@ -107,8 +111,8 @@ A new member in the union `Element` costs rows as components 1.4 % and plain one
 The graph as an object in each signal also makes a ring: graph, effect, what the effect captures, signal, graph. It is freed when every scope in it has been ended, or by Velt's
 collector for such rings, which costs. That is one more reason to hand over functions.
 
-The gate for each step: the same allocations, and at most 3 % more instructions **in sum**, over all steps. The cut takes 2.2 of them on plain tags, nearly all of it for reading a node's values, whose type is asked for each
-time; how that is written made a third of it, so each step is counted as an app is shipped, not in a quick build (which said 1.1 where the shipped one said 3.1).
+The gate for each step: the same allocations, and at most 3 % more instructions **in sum**, over all steps. The cut takes 2.2 of them on plain tags, most of it, as far as a profile shows, for reading a node's values, whose type is
+asked for each time; how that is written made a third of the 3.1, so each step is counted as an app is shipped, not in a quick build (which said 1.1 where the shipped one said 3.1).
 
 ## 3. `onMounted` and the order of things
 
@@ -142,7 +146,7 @@ Nothing changes in native; this is what the core promises for every target that 
 
 ### One component library for the web and native
 
-A package without tags needs the core alone. Tried with the cut: this one, compiled against the core, shows native's texts in a stage. It holds the state, the life and the structure, and takes what is seen as slots; each app, or a small package for each target, gives those with its own tags:
+A package without tags needs the core alone. Tried with the cut: one like this, compiled against the core, shows native's texts in a stage. It holds the state, the life and the structure, and takes what is seen as slots; each app, or a small package for each target, gives those with its own tags:
 
 ```tsx
 // shared, compiled against the core: no tag in it
@@ -173,15 +177,14 @@ Each goes into a round by itself, leaves every app running with its code unchang
 
 0. **The bench.** `packages/heapcount/bench/rows.velt` (in this branch) builds one program; `rows plain` and `rows parts` (and `frame` behind either, with the layout) print the clock and the allocations. For instructions:
    `valgrind --tool=callgrind --callgrind-out-file=/dev/null <program> parts` on Linux, before and after; two runs differ by less than 0.01 %. *Write down the figures of the commit you start from.*
-1. **Cut in place**, still in one package. `node.velt`: `values` become `any`, with one function in native that reads them (null for a fragment: a release and an empty tag both have none). `ref.velt`, `same-child.velt` and
-   `jsx-runtime.velt` are split in two each, by the table in section 1. `Instance` goes out of `render.velt` into a file of its own over `Host`. After this step the files of the core import nothing of native's: `scripts/layers.pl` is
-   taught it, and broken once to see it fail.
-2. **The package.** The files move to the shared core's folder; native's old files hand on the names. The hook for components that are made anew after a save stays in the core
-   (`watch`, `setups`: a null check each); the work it does stays with whatever has a window. Tested by: a program that imports the core alone, with one component, compiles and its list of packages is the core and reactive.
+1. **Cut in place**, still in `packages/native`. `node.velt`: `values` become `any`. `ref.velt`, `same-child.velt` and `jsx-runtime.velt` are split in two each, by the table in section 1. `Instance` goes out of `render.velt`
+   into a file of its own over `Host`. `event.velt` imports `Place` as a type only (section 6). After this step the files of the second door import nothing of native's but each other.
+2. **The package.** Those files move to `packages/core/src/stays`; native's old files hand on the names. The hook for components that are made anew after a save stays with them (`watch`, `setups`: a null check each); the work it does stays with
+   whatever has a window. `scripts/layers.pl` knows the package, and is broken once to see it fail. Tested by: a program that imports the core alone, with one component, compiles, and its packages are the core and `velvet/reactive`.
 3. **The target makes the context.** The context becomes a struct with getters, made by the target; `props` and `slots` are given by it too. `Part`, `Made`, `Out` and `Placed`; native's `Out`, and its row for a `Made`.
    The compiler has to call a component with an `Out` from native's JSX as well, whose elements are values: this step waits for that, the ones before don't.
    Tested by: one component package without tags, shown in a stage and by a small target in the tests that writes text and keeps nothing; a file that must not compile for each wrong mix.
-4. **What a program has one of.** Values of last resort and the loads of `useData` are kept by the target; `useData` and then `useAction` move. Tested by: two windows share a toaster; two runs of the text target share nothing.
+4. **`Last`.** Values of last resort and the loads of `useData` go there; `useData` and then `useAction` move. Tested by: two windows share a toaster; two runs of the text target share nothing.
 5. **Proof with another target**: the terminal, small, over the core alone, with the package of step 3. The web's lanes go on from step 2 with their own steps.
 
 **For 0.7.0 at least:** steps 0 to 4, and one example of a component package shown in a window and in a page. The terminal is a proof and may stay an example.
@@ -191,8 +194,8 @@ components that is to work on the web as well takes `signal` and the rest from i
 
 ## 6. What we don't know
 
-- **The order of modules.** With the cut, one test file ends before it starts: `event.velt`'s first constant is read before it is made, as the new imports turn round who is loaded first. Native's files import each other in rings, so
-  any new import can do this. Step 1 finds it by running each test file by itself; the cure is to take `event.velt` out of its ring.
+- **The order of modules.** Native's files import each other in rings, so a new import can turn round who is loaded first, and a constant is then read before it is made. The cut did that once: a test file ended before it began, as
+  `input.velt` makes a `UiEvent` when it is loaded. An `import type` in `event.velt` takes it out of its ring, and that file passes. There may be more on other systems: only a run of all tests says so.
 - **The other systems.** All figures are from Linux. Those of macOS and Windows, and a whole app with layout and pictures, are step 1's to count.
 - **The context as a struct**: fewer allocations are expected, as today's is an object of ten fields for each component. Not measured.
 - **Two targets in one program**: the types allow it. That both at once work, a window and a server with one core, is not tried; a server's context touches nothing of the graph, so nothing is known against it.
