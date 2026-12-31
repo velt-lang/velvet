@@ -25,7 +25,7 @@ for p in reactive core rpc session web-html web web-ssr; do step "$p" scripts/qu
 step "the shop" scripts/dev.sh test shop
 for what in "$@"; do
   case $what in
-    --breaks) step "the common apps can fail" page_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core ;;
+    --breaks) step "the common apps can fail" page_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core packages/web-ssr ;;
     --budgets) step "what it costs" scripts/budgets.sh; tail -n 40 "$log" | grep -E '^(ok|RED|LEFT)' | sed 's/^/     /' ;;
     *) echo "framework.sh: what is $what?"; exit 2 ;;
   esac
