@@ -1,5 +1,6 @@
 // What is begun before it is shown: made beside the page, and moved into its place. The rules are in packages/core/src/begun.velt.
 
+import { begun } from "./cx";
 import { onError, told } from "./scopes";
 import { owned, Owner, page } from "./owner";
 import { Part, removeNodes, Self, type N, type R } from "./part";
@@ -100,8 +101,7 @@ class BegunPart extends Part {
   }
 }
 
-/** For the setup of `own`. */
-export const begins = (own: Owner) => (child: unknown): Begun => {
+begun.begin = (own, child) => {
   const who = readerNow();
   if (who instanceof Effect && who.renders) throw new Error("begins: something is begun in a handler, an effect or a setup, not in a render");
   return new Begun(child, own);
