@@ -18,6 +18,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+# (The compiler is the one that README.md's first block names, whatever was chosen before.)
 looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
 for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
 # (No package comes from a registry: one that isn't here is missed.)
@@ -78,7 +79,7 @@ step() { # <what> <command …>
 cd "$app"
 while read -r line; do
   case $line in
-    "export "*) eval "$line" ;;
+    "export "*) eval "$line"; echo "     outside: with $(velt --version)" ;;
     "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
     velt\ *) step "${line#velt }" $line < /dev/null ;;
     *) old "what is to be done with \"$line\"?" ;;

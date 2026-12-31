@@ -44,9 +44,26 @@ What `packages/platform` promises in a browser, and what not yet:
 - `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
-- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, screen readers (step 4).
 - Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
+
+### Typing: input methods and the keyboard of a phone
+
+**How others do it.** A page drawn on a canvas has nothing that a keyboard could type into, so everybody has a field of the page's own that nobody sees.
+
+- **Flutter** has an `<input>` or `<textarea>` with the whole text and the selection of its own field, puts it over that, and reads back what the browser made of it. It has a way of its own for each of Safari, iOS, Android and Firefox; on iOS letters have 16 px, or the page zooms in ([`text_editing.dart`](https://github.com/flutter/flutter/blob/master/engine/src/flutter/lib/web_ui/lib/src/engine/text_editing/text_editing.dart)).
+- **egui** has an `<input>` of 1 px at the caret, with only what was typed lately in it. It goes by `input` and not by `compositionupdate`, as the selection isn't there yet then. On Android and on an iPhone's Korean keyboard keys come without a number that means anything, and corrections come as a deletion and a text ([`text_agent.rs`](https://docs.rs/crate/eframe/latest/source/src/web/text_agent.rs)).
+- **EditContext** is the browsers' own answer: a canvas gets the keyboard without a field. Only Chrome and Edge have it, since 121 ([Chrome](https://developer.chrome.com/blog/introducing-editcontext-api), [MDN](https://developer.mozilla.org/en-US/docs/Web/API/EditContext_API)). When Safari and Firefox do, it can take the field's place behind the same messages.
+
+**Ours** (`packages/platform/src/web/typing.mjs`) keeps the promises of `Window.setTextInput` and of `Event`, so no app and no field of the kit changes. A field stands at the caret, with the paragraph that the program tells, so a phone corrects the word that is there and not only what was typed since. What the browser made of it is compared with what was there, and told as `text`, `compose` and `edit`.
+
+- The two sides speak in messages only, as a program in a worker can't answer at once (step 3). So the page has to give the field the focus while a finger is lifted, which is when a phone allows a keyboard, before it can know whether there is anything to type: after a tap the field always has the focus, and `inputmode` says whether a keyboard comes.
+- Keys without a place, as a phone's are, give no `key` event. What they do is told.
+- A text that the program doesn't tell, as a password's, isn't in the field: nothing is corrected there, and nothing learnt.
+- Where a program refuses a letter the field has the old text again after half a second.
+- Not there: the caret can't be moved by the phone's keyboard; the phone knows of no kinds of field, such as numbers or addresses, as an app can't say them yet on any system; and nothing moves an app's content above the keyboard but the browser itself.
+- **Not tried by hand: no phone, no real input method, no Safari or Firefox.** The tests drive Chromium's own composing, correcting and deleting (`scripts/web/platform-typing.test.velt`). Whether an iPhone shows its keyboard when `inputmode` changes after the tap is the first thing to look at.
 
 ### While an app's program comes
 
@@ -147,11 +164,71 @@ Before writing this step, map every synchronous-looking call in `gpu`, `media`, 
 
 The host must not hold a Velt lock across an `await`. The adapter copies or owns data until the promise resolves, and the docs record which calls can yield. The browser contract must be agreed before implementation.
 
-## Step 3: workers and the liquid measure
+## Step 3: an app on several cores
 
-Start only after Velt's Wasm threads land in 0.7.0. The page must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, and must be served from a context where `SharedArrayBuffer` is available. The build command checks those headers and says exactly what is missing.
+**Why.** The liquid's step, cut into pieces, is about three times as fast with four workers in our liquid, with every grain in the same place to the last bit. (Chromium, four cores; it needs Velt 0.7.0, which isn't released yet; Safari and Firefox are still to be tried by hand.) Physics and the making of a city's parts are cut into pieces already, for the desktops.
 
-Velt's 0.7.0 design is to put the whole program in a worker and draw through an `OffscreenCanvas`; additional workers run tasks. This is a plan, not a claim about today's browser. The page itself keeps input event collection, sound's user-gesture start, text fields and composition, and the screen-reader tree. The worker owns shared app state and rendering. The liquid is the measure: compare 10,000, 50,000 and 200,000 grains, one thread and workers, with the same seed and the same picture budget. Record best and median step time, frame time, memory, battery and heat. The result must show whether workers improve the liquid enough to justify their headers and startup cost; it must not be assumed from native figures.
+### How others do it
+
+- **Flutter** draws in a worker, on an `OffscreenCanvas`, when the page has the two headers, and on the page when it hasn't; the app's own code stays on the page. An app can switch it off ([Flutter: WebAssembly](https://docs.flutter.dev/platform-integration/web/wasm)).
+- **Godot** has two exports. The one without threads is the default since 4.3, as it runs on every host, itch.io among them; the one with threads doesn't run without the headers, and has always had trouble on macOS and iOS ([Godot: exporting for the web](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html)).
+- **Unity** runs its engine's C++ and Burst jobs on threads, and no C# ([Unity: technical overview](https://docs.unity.com/en-us/engine/current/manual/platform-specific/webgl/intro/technical-overview)).
+- **Emscripten** can put `main` into a worker (`PROXY_TO_PTHREAD`); calls to the page are sent there, and some are waited for. One file can't do with and without threads ([Emscripten: pthreads](https://emscripten.org/docs/porting/pthreads.html)).
+- **OffscreenCanvas with WebGPU**: Chrome, and Safari from 26; Firefox only in part ([caniuse](https://caniuse.com/mdn-api_offscreencanvas_getcontext_webgpu_context)).
+
+**We** go Emscripten's way without its waiting, as Velt does: the whole program is in a worker, and one file runs with and without the headers.
+
+### Who is where
+
+Each package's JavaScript becomes two halves with a port between them. The page's half has the document; the program's half answers the program at once from what it was last told. In a build without threads both are on the page, and the port is a call: so there is one code, and an app that asks for no threads stays as small and as quick as now.
+
+| Package | The page's half | The program's half | Between them |
+|---|---|---|---|
+| `platform` | size, density, visibility, title, cursor, clipboard, dark and less motion | the queue of events, the last known size and wishes | messages |
+| input, typing | listens, and decides at once which keys stay the browser's | the queue | messages, each with a number; the answer to typed text names the last one that it knows, so an older answer never undoes a newer letter |
+| `gpu` | hands the canvas over, once | all of it, on the `OffscreenCanvas` | nothing after the start |
+| settings (`core`) | `localStorage`, read before the program starts; writes what it was sent last, also as the page is hidden | the text as last known; another tab's change comes as a message | messages |
+| `sound` | makes the `AudioContext`, and starts it at a press | the page's mixer of today | a channel straight from the worker to the audio thread, past the page |
+| `text` | tells of the page's own fonts | all of it: a worker has a canvas to measure on | messages, at the start and when a font comes |
+| `files`, `media` | nothing | all of it | nothing |
+
+Shared memory is the program's own among its workers. The page never looks into it.
+
+Only the worker that runs `main` may ask the page's side for anything. Files, settings and a track's feeding do so from other threads today: in a browser they are given to that one.
+
+**What a browser allows only within a press**, while the program decides a moment later:
+
+| What | How |
+|---|---|
+| Copying | There today. The press's own handler promises the clipboard a text at once (`ClipboardItem` with a promise, which Safari asks for), and the program's answer keeps the promise; without one within half a second nothing is copied. Chrome also takes a text soon after a press |
+| Pasting | The browser's own `paste` brings the text, as today |
+| Opening a link, full screen, holding the pointer, choosing files | None is there on a page yet. The program tells beforehand which places do that, with the same tree that step 4 gives to screen readers, and the page acts within the press |
+| Sound | The page starts the context itself at any press, as today |
+
+**When something goes wrong.** A program that is busy for a second still gets every press, in their order, as the page goes on listening. A worker that ends by a panic ends the app: the page says the sentence that it says today. Both have a test in step 2. The sound's orders stay as they are: those of one turn together, straight to the audio thread, and when the browser stops the sound the mixers there are ended.
+
+### What it costs
+
+- **A press.** Measured with a page that only changes a colour, Chromium on Linux, a card in software, 160 presses each way: the program hears it 0.2 to 0.3 ms later than on the page, 0.4 at the latest; the new colour is there 2 to 4 ms later in the middle, and 1 to 2 ms at the latest. It doesn't wait a picture longer. To be measured again in `hello`.
+- **A new size** is drawn before it shows today. In a worker it can't be: the browser stretches the old picture until the next one is there. To be looked at by eye before it is called done.
+- **The first picture** waits for the workers to start. Not measured. No more than 50 ms over today in `hello`, or it is mended first.
+- One core is left for the browser: workers are the cores less one.
+
+### Without the two headers
+
+The same file runs in one worker, as the trial has shown, and the console says so. Nothing else differs, so an app needs no second build. The page needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. GitHub Pages can't send them ([discussion](https://github.com/orgs/community/discussions/13309)), Cloudflare Pages can by a [`_headers` file](https://developers.cloudflare.com/pages/configuration/headers/). `scripts/web/serve.mjs` will.
+
+### In which steps
+
+Each is a pull request of its own, after which everything runs.
+
+0. **From Velt:** a host package may name the target with threads itself, so there will be two, `velvet-web` and one beside it that shares all with it but the target, and an app has threads by the one it is built with. What a module may see of the running program comes with 0.7.0; step 2 waits for that. **And from Safari:** a page of its own shows whether it draws from a worker (`web/safari-trial`), before step 2.
+1. **The two halves**, both on the page: `platform`, input, typing, settings, sound, text. No app notices. All browser tests as before, and `hello` neither larger by more than 5 kB packed nor slower.
+2. **`hello` in a worker**, for apps that ask for threads: canvas, input, typing, first picture, with and without the headers. The browser tests run in both places from here on.
+3. **Settings, sound and the page's fonts** in a worker.
+4. **The gallery and the liquid**, with its step in pieces by safe code only, as physics does it.
+
+**When to stop:** Safari doesn't draw from a worker as it does from the page, or a press or the first picture gets slower than said above and can't be mended.
 
 ## Step 4: app behaviour
 
