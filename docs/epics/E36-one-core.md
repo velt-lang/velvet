@@ -108,8 +108,8 @@ varied by 10 % between runs of the same program and shows no difference between 
 
 A new member in the union `Element` costs rows as components 1.4 % and plain ones 2.1 %, and one more allocation for each component (counted in a quick build): hence the row for a `Made`.
 
-The graph as an object in each signal also makes a ring: graph, effect, what the effect captures, signal, graph. It is freed when every scope in it has been ended, or by Velt's
-collector for such rings, which costs. That is one more reason to hand over functions.
+The graph as an object in each signal also makes a ring: graph, effect, what the effect captures, signal, graph. It lasts until every
+scope in it has been ended. That is one more reason to hand over functions. A `Last` has the same, so whoever makes one ends it, a server on every way out of a request.
 
 The gate for each step: the same allocations, and at most 3 % more instructions **in sum**, over all steps. The cut takes 2.2 of them on plain tags, most of it, as far as a profile shows, for reading a node's values, whose type is
 asked for each time; how that is written made a third of the 3.1, so each step is counted as an app is shipped, not in a quick build (which said 1.1 where the shipped one said 3.1).
