@@ -58,9 +58,19 @@ rates by speed and offset are game design goals, not published measurements.
 Use the [target dimensions](https://www.pdga.com/technical-standards/guidelines)
 in E35. A strand's three joints carry two capsules. At draw time take the
 positions from `world.jointFrames` so the pictured links follow the impacts.
-Each row shares a sliding lower ring. The links do not collide with each other.
-The wire tray has a solid floor. Link mass, friction and restitution are trial
-values. Listen for new contacts only and use their impulse for the sound.
+Each row hangs from the top and carries a loose ring at the bottom. Eight
+capsules make the ring. It can lift, shift and tip until it meets the pole.
+The links do not collide with each other. The wire tray has a solid floor.
+Use the impulse at the start of each contact for the sound.
+
+The [Mach 2 Pro](https://discgolf.com/wp-content/uploads/DGA-Mach-2-Pro-Spec-Sheet-2025.pdf)
+has twelve inner and twelve outer chains. The [steel chain table](https://www.mostostal-met.com.pl/en/chains/technical)
+gives about 0.43 kg/m for 5 mm long links. We use that linear mass.
+We chose the rest without measurements of this basket. The outer and inner
+rings weigh 250 and 140 g. The middle of each strand starts 40 and 30 mm
+outside the straight line, respectively. Gravity takes up that slack. The
+chain's friction coefficient is 0.55 and its restitution is 0.03. The 11 mm
+capsule radius stands for the outer width of a link.
 
 The putt trial switches from aerodynamic loads to contact alone on the first
 hit. This is a short test from close up. For a full throw a skip or a deflection
