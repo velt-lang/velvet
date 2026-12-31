@@ -45,6 +45,7 @@ What `packages/platform` promises in a browser, and what not yet:
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before (step 2).
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
 - Not there, and said in one form ("…: not in a browser"): files and settings (step 2), choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
 
 ### Text in a browser, the first way
