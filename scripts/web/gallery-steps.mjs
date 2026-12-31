@@ -33,6 +33,12 @@ export default async function gallery(hand) {
   await hand.other(fields, ...title);
   hand.check("the wheel scrolls the heading away", true);
   await hand.keep("gallery-scrolled");
+  // As a screen reader does it.
+  await hand.pressHeard("button", "Slider, Progress");
+  await hand.heard('slider "Volume" value 30 orientation horizontal');
+  await hand.tab.evaluate(`(() => { const e = document.querySelector('input[aria-label="Volume"]'); e.value = 75; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  await hand.heard('slider "Volume" value 75 orientation horizontal');
+  hand.check("a screen reader sets a slider", true);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }
 

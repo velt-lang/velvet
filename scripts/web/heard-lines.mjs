@@ -2,7 +2,7 @@
 // what else is said, what is in it further in. For test.mjs (`Runner.heard`) and app-test.mjs.
 
 /** How the browser came to it, or what it says of nearly everything. */
-const QUIET = new Set(["focusable", "editable", "settable", "root", "autocomplete", "atomic", "relevant", "url", "describedby", "labelledby", "valuemin", "valuemax"]);
+const QUIET = new Set(["focusable", "editable", "settable", "root", "autocomplete", "atomic", "relevant", "url", "describedby", "labelledby", "valuemin", "valuemax", "valuetext"]);
 /** Whether these are so is said also when they aren't. */
 const EITHER = new Set(["checked", "expanded", "selected"]);
 
