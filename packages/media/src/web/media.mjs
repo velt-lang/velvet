@@ -52,7 +52,7 @@ async function answer({ data: { id, bytes } }) {
   postMessage({ id, ...made }, made.pixels ? [made.pixels.buffer] : []);
 }
 
-/** The worker's name: the program too may be in one, and loads this file there. */
+/** The worker's name: the program too may be in one, and loads this file there, where it would make a needless context of WebGL at each message. */
 const OURS = "velvet-media";
 if (!globalThis.document && globalThis.name === OURS) addEventListener("message", answer);
 

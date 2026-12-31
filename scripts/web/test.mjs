@@ -59,13 +59,15 @@ try {
   process.exitCode = 1;
 }
 
-/** The page is left while its program runs, which says so at its end (platform-leave.test.velt). */
+/** The page is left while its program runs, which says so at its end (platform-leave.test.velt), or said what is to be kept then (core-leave.test.velt). */
 async function left(origin, send, evaluate) {
   const said = (what) => until(what, () => evaluate(`sessionStorage.velvetSaid?.includes("${what}")`), limit);
   await said("READY");
   await send("Page.navigate", { url: `${origin}/elsewhere` });
   await until("another page", () => evaluate("location.pathname === '/elsewhere'"), limit);
-  await said("LEFT");
+  const wants = await evaluate(`/^WANTS (.*)$/m.exec(sessionStorage.velvetSaid)?.[1]`);
+  if (wants === undefined) await said("LEFT");
+  else await until(`${wants} in the page's storage`, () => evaluate(`Object.values(localStorage).some((text) => text.includes(${JSON.stringify(wants)}))`), 3000);
   console.log("the page was left, and its program was told\ntest result: 1 passed; 0 failed");
 }
 
