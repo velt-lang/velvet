@@ -17,7 +17,7 @@ ours=(); for p in reactive core router rpc web-html web web-ssr; do [ -d "packag
 step format velt fmt "${ours[@]}" common apps/shop --check
 # (In a sparse clone the packages that the table names aren't all here.)
 [ ! -d packages/native ] || step "packages in their layers" scripts/layers.pl
-step "file sizes" scripts/file-sizes.pl
+[ ! -d packages/native ] || step "file sizes" scripts/file-sizes.pl
 step "both readers of the steps" common/run/same-reader.sh
 for p in reactive core web-html web web-ssr; do step "$p" scripts/quick.sh "$p"; done
 [ ! -d packages/native ] || step "native" env LIMIT="${LIMIT:-600}" scripts/quick.sh native
