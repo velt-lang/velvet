@@ -194,6 +194,19 @@ Each package's JavaScript becomes two halves with a port between them. The page'
 
 Shared memory is the program's own among its workers. The page never looks into it.
 
+Only the worker that runs `main` may ask the page's side for anything. Files, settings and a track's feeding do so from other threads today: in a browser they are given to that one.
+
+**What a browser allows only within a press**, while the program decides a moment later:
+
+| What | How |
+|---|---|
+| Copying | There today. The press's own handler promises the clipboard a text at once (`ClipboardItem` with a promise, which Safari asks for), and the program's answer keeps the promise; without one within half a second nothing is copied. Chrome also takes a text soon after a press |
+| Pasting | The browser's own `paste` brings the text, as today |
+| Opening a link, full screen, holding the pointer, choosing files | None is there on a page yet. The program tells beforehand which places do that, with the same tree that step 4 gives to screen readers, and the page acts within the press |
+| Sound | The page starts the context itself at any press, as today |
+
+**When something goes wrong.** A program that is busy for a second still gets every press, in their order, as the page goes on listening. A worker that ends by a panic ends the app: the page says the sentence that it says today. Both have a test in step 2. The sound's orders stay as they are: those of one turn together, straight to the audio thread, and when the browser stops the sound the mixers there are ended.
+
 ### What it costs
 
 - **A press.** Measured with a page that only changes a colour, Chromium on Linux, a card in software, 160 presses each way: the program hears it 0.2 to 0.3 ms later than on the page, 0.4 at the latest; the new colour is there 2 to 4 ms later in the middle, and 1 to 2 ms at the latest. It doesn't wait a picture longer. To be measured again in `hello`.
@@ -209,7 +222,7 @@ The same file runs in one worker, as the trial has shown, and the console says s
 
 Each is a pull request of its own, after which everything runs.
 
-0. **Velt first:** `velt build --host` refuses `--threads` today, and leaves `wasm: { threads: true }` aside. Our pages are built with `--host`, so step 2 waits for that. Step 1 doesn't.
+0. **From Velt:** a host package may name the target with threads itself, so there will be two, `velvet-web` and one beside it that shares all with it but the target, and an app has threads by the one it is built with. What a module may see of the running program comes with 0.7.0; step 2 waits for that. **And from Safari:** a page of its own shows whether it draws from a worker (`web/safari-trial`), before step 2.
 1. **The two halves**, both on the page: `platform`, input, typing, settings, sound, text. No app notices. All browser tests as before, and `hello` neither larger by more than 5 kB packed nor slower.
 2. **`hello` in a worker**, for apps that ask for threads: canvas, input, typing, first picture, with and without the headers. The browser tests run in both places from here on.
 3. **Settings, sound and the page's fonts** in a worker.
