@@ -3,7 +3,7 @@
 import { Block, BlockPart } from "./block";
 import { ChildPart } from "./component";
 import { ListPart } from "./list";
-import { Child, removeNodes, TextPart, textOf, type Part, type R } from "./part";
+import { Child, removeNodes, Self, TextPart, textOf, type Part, type R } from "./part";
 import { Cursor } from "./renderer";
 
 /** Puts `v` into the page. */
@@ -11,6 +11,7 @@ export function part(v: unknown, at: Cursor): Part {
   if (v instanceof Block) return new BlockPart(v, at);
   if (v instanceof Child) return (v.c as any).part === undefined ? new ChildPart(v, at) : new (v.c as any).part(v, at);
   if (Array.isArray(v)) return new ListPart(v, at);
+  if (v instanceof Self) return v.place(at);
   return new TextPart(at.text(textOf(v)), v);
 }
 
