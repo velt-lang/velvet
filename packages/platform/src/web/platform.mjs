@@ -193,6 +193,7 @@ export default function platformHost(host, page, start) {
     window_scale: () => scale,
     window_resizing: () => (resizing ? 1 : 0),
     window_cursor: (name) => page.tell("cursor", name),
+    window_tab_out: (back) => page.tell("tabOut", back !== 0),
     window_frame: ask,
     window_surface: () => host.surface(),
     window_answers: (kind, a) => say({ kind, a }),
@@ -294,6 +295,7 @@ platformHost.page = (page, program) => {
       canvas.focus({ preventScroll: true });
       input.focused();
     },
+    tabOut: (back) => input.tabOut(back),
     cursor: (name) => void (canvas.style.cursor = name),
     copy(text) {
       const refused = () => cannot("the clipboard: not in a browser, or it refused");

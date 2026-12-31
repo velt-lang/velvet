@@ -135,6 +135,7 @@ function listen({ canvas, typing }, say, mac, signal) {
     // An input method's own, as are all keys of a phone's keyboard: they have no place. What they do is told by typing.mjs.
     const takes = typing.on && e.target === field;
     if (takes && (e.isComposing || e.keyCode === 229 || e.key === "Dead" || e.key === "Process" || e.key === "Unidentified" || !e.code || e.code === "Unidentified")) return;
+    if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) return tab(e);
     const letter = [...e.key].length === 1;
     const byAltGr = letter && e.getModifierState("AltGraph");
     const mods = byAltGr ? modsOf(e) & ~6 : modsOf(e);
@@ -150,6 +151,46 @@ function listen({ canvas, typing }, say, mac, signal) {
     say({ kind: KEY, a, b: e.repeat ? 2 : 1, c: mods, d: numberOf(e.code), x, y });
     if (means) say({ kind: EDIT, a: means });
     if (letter && !shortcut && !typing.on) say({ kind: TEXT, a: e.key.codePointAt(0) });
+  };
+  // Tab is the program's until it says that there is nothing further on: then it goes out of the app. To come in there are two stops that nobody sees, one
+  // before the app and one behind it, as long as the focus is elsewhere: so it is known from where it came, also from the browser's own bar.
+  const stops = ["before", "after"].map((where, i) => {
+    const stop = document.createElement("div");
+    stop.style.cssText = "position: absolute; width: 1px; height: 1px; outline: 0; overflow: hidden;";
+    (i === 0 ? canvas : field)[where](stop);
+    on(stop, "focus", () => {
+      from = i + 1;
+      canvas.focus({ preventScroll: true });
+    });
+    signal.addEventListener("abort", () => stop.remove());
+    return stop;
+  });
+  const open = (on) => stops.forEach((stop) => (stop.tabIndex = on ? 0 : -1));
+  /** `from`: 1, the focus came from before the app, 2: from behind it, 0: neither. `leaving`: while the program hears of a Tab, and what it said. */
+  let [from, leaving] = [0, null];
+  canvas.tabIndex = -1;
+  open(true);
+  const tab = (e) => {
+    const a = keyOf("Tab");
+    down.set(e.code, a);
+    leaving = { out: false };
+    const mods = modsOf(e);
+    say({ kind: KEY, a, b: e.repeat ? 2 : 1, c: mods, d: numberOf(e.code), x: 0, y: 0 });
+    if (typing.on && !leaving.out) say({ kind: EDIT, a: editOf("Tab", mods, mac) });
+    if (!leaving.out) e.preventDefault(); // else the browser goes on from here
+    leaving = null;
+  };
+  const tabOut = (back) => {
+    if (leaving) return void (leaving.out = true);
+    // Said later, by a program in a worker: the key is over. A script can go on to what is on the page; to the browser's bar only the next Tab goes.
+    const all = [...document.querySelectorAll("a[href], button, input, select, textarea, iframe, summary, [tabindex], [contenteditable]")]
+      .filter((one) => one === canvas || (one.tabIndex >= 0 && !one.disabled && one.getClientRects().length > 0));
+    const next = all[all.indexOf(canvas) + (back ? -1 : 1)];
+    if (next) return next.focus();
+    document.activeElement.blur();
+    open(false);
+    const again = () => setTimeout(() => open(!focused));
+    for (const name of ["keydown", "pointerdown"]) document.addEventListener(name, again, { signal, once: true });
   };
   for (const at of [canvas, field]) on(at, "keydown", keyDown);
   for (const at of [canvas, field]) on(at, "keyup", (e) => {
@@ -167,7 +208,9 @@ function listen({ canvas, typing }, say, mac, signal) {
     if (has === focused) return;
     focused = has;
     if (!has) for (const code of [...down.keys()]) keyUp(code, 0);
-    say({ kind: FOCUS, a: has ? 1 : 0 });
+    open(!has);
+    say({ kind: FOCUS, a: has ? 1 : 0, b: has ? from : 0 });
+    from = 0;
   };
   for (const at of [canvas, field]) {
     on(at, "focus", () => {
@@ -179,7 +222,7 @@ function listen({ canvas, typing }, say, mac, signal) {
   }
   on(document, "visibilitychange", () => document.hidden && cancel());
   // (It may have the focus already.)
-  return { focused: () => focus((document.activeElement === canvas || document.activeElement === field) && document.hasFocus()) };
+  return { tabOut, focused: () => focus((document.activeElement === canvas || document.activeElement === field) && document.hasFocus()) };
 }
 
 // What a key is called (velvet-platform's `Key`, GLFW's numbers), what it means to whoever edits text (vui.h's VUI_EDIT_…; as

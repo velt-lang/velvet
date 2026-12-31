@@ -45,7 +45,7 @@ What `packages/platform` promises in a browser, and what not yet:
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
 - Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, screen readers (step 4).
-- Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
+- Tab stayed in the app until step 4: who goes by the keyboard couldn't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
 
 ### Typing: input methods and the keyboard of a phone
@@ -253,7 +253,7 @@ Text must match the other platforms: shaping with ligatures, kerning and right-t
 **In which steps.**
 
 1. **Found and pressed.** `packages/platform/src/web/heard.mjs`: all of the tree by name, role, state and place, what changes, announcements, and pressing. Both halves only tell each other. The expectation is the browser's own tree of velvet-a11y's sample, which has every role and state.
-2. **The keyboard's focus:** what has it is said as it moves; and Tab leaves the app after its last element, for the rest of the page.
+2. **The keyboard's focus:** what has it is said as it moves (`aria-activedescendant` of the canvas, where the keys are heard; the page's field for typing takes the name of the app's field). And Tab leaves the app after its last element, Shift+Tab before its first, to the rest of the page and the browser's own bar, and comes in again at that end. The program has the key first: where it finds nothing further on it says so in place of going round (`Window.tabsOut`), so what uses Tab itself keeps it, and nobody leaves a dialog by it.
 3. **The rest of what can be asked:** sliders, fields with their caret and selection, opening and closing, scrolling, an element's own actions.
 4. **Real readers:** VoiceOver on a Mac and an iPhone, NVDA on Windows, TalkBack. None has been tried.
 
