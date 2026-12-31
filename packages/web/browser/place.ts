@@ -2,9 +2,7 @@
 
 import { effect, owned, owner } from "./owner";
 import { unread, type Place } from "./signal";
-
-/** What counts as a number: as velvet/core's `decimal`. */
-const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d{1,2})?$/i;
+import { decimal } from "./view";
 
 /** Two ways between an input and `model.value`. `found`: the server wrote it, and it may have been used before the script was there. */
 export function bindModel(el: HTMLInputElement, model: Place, found: boolean): void {
@@ -21,7 +19,7 @@ export function bindModel(el: HTMLInputElement, model: Place, found: boolean): v
       if (el.checked) model.value = el.value;
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
     else if (typeof now !== "number") model.value = el.value;
-    else if (DECIMAL.test(el.value.trim())) model.value = Number(el.value);
+    else model.value = decimal(el.value) ?? now;
   };
   const show = (): void => effect(() => {
     const now = shown();

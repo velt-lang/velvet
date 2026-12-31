@@ -1,99 +1,136 @@
-// Data that comes later: what the server's page brought, what it still sends, and what the page asks for itself.
+// Data that comes later: what a page asks for itself, or takes from what the server sent.
 
-import { page, take, waiting } from "./owner";
+import { awaited, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
-/** What to do when the late content with this number is in the page; null: its place has gone from the page. */
-export const late = new Map<string, (() => void) | null>();
-
-/** One load of one key. */
-export class Loaded<T> {
-  readonly state = new Signal<"pending" | "errored" | "ready">("pending");
-  readonly times = new Signal(0);
-  value: T | undefined = undefined;
-  error: Error | null = null;
-  constructor(readonly key: string, private start: (key: string) => Promise<T>, private told: () => void) {
-    if (this.took()) return;
-    if (page.wait !== undefined && key in page.wait) waiting.set(key, this);
-    else this.reload();
-  }
-
-  get there(): boolean {
-    return unread(() => this.state.value) !== "pending";
-  }
-
-  took(): boolean {
-    if (page.failed !== undefined && this.key in page.failed) {
-      this.error = new Error(String(page.failed[this.key]));
-      delete page.failed[this.key];
-      delete page.wait?.[this.key];
-      this.state.value = "errored";
-      return true;
-    }
-    if (!(this.key in page.data)) return false;
-    this.value = take(this.key) as T;
-    this.state.value = "ready";
-    return true;
-  }
-
-  /** Asks again; a value that is there stays until then. */
-  reload = (): void => {
-    if (unread(() => this.state.value) !== "ready") this.state.value = "pending";
-    unread(() => this.start(this.key)).then(
-      (v) => {
-        this.value = v;
-        this.state.value = "ready";
-        this.times.value += 1;
-        this.told();
-      },
-      (e) => {
-        this.error = e instanceof Error ? e : new Error(String(e));
-        this.state.value = "errored";
-        this.told();
-      },
-    );
-  };
+export type DataKey = string | (string | number | boolean | null)[] | null;
+export type Keyed = DataKey | (() => DataKey);
+type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
+interface Arms<T, R> {
+  idle?: () => R;
+  pending?: () => R;
+  error?: (error: Error, retry: () => void) => R;
+  ready: (value: T) => R;
 }
 
-interface Arms<T> {
-  idle?: () => any;
-  pending?: () => any;
-  error?: (error: Error, retry: () => void) => any;
-  ready: (value: T) => any;
+/** As a server writes it: the page finds its value by it. "": nothing to load yet. */
+function textOf(key: DataKey): string {
+  return key === null ? "" : typeof key === "string" ? key : JSON.stringify(key);
 }
 
-/** The load of the key of now: an answer to an older key is nobody's. */
-export class Data<T> {
-  readonly first: Loaded<T> | null;
-  private now: Signal<Loaded<T> | null>;
-  constructor(private key: () => string | null, private load: (key: string) => Promise<T>, private told: () => void) {
-    const key0 = unread(key);
-    this.first = key0 === null ? null : new Loaded(key0, load, told);
-    this.now = new Signal(this.first);
+/** The load of the key of now: an answer to an older key, or to an older question, is nobody's. */
+export class AsyncState<T> {
+  private key = "";
+  /** What is shown: a value that is asked for once more is shown until the new one is there. */
+  private shows = new Signal<"idle" | "pending" | "ready" | "errored">("idle");
+  private asks = new Signal(false);
+  /** The last answer; a new object for each, so that whoever shows the old one is told. */
+  private last = new Signal<{ value: T } | null>(null);
+  private why = new Signal<Error | null>(null);
+  /** Ends the question that is under way. */
+  private under: AbortController | null = null;
+
+  constructor(private keyed: Keyed, private load: Load<T>, private told: () => void) {
+    this.follow();
+  }
+
+  get state(): "idle" | "pending" | "ready" | "refreshing" | "errored" {
+    const is = this.shows.value;
+    return is === "ready" && this.asks.value ? "refreshing" : is;
+  }
+  get value(): T | undefined {
+    return this.last.value?.value;
+  }
+  get error(): Error | null {
+    return this.why.value;
   }
 
   /** Nothing is asked that has no answer yet. */
   get there(): boolean {
-    return this.now.peek()?.there ?? true;
+    return this.shows.peek() !== "pending";
   }
 
+  /** Run again when the key may be another one. */
   follow(): void {
-    const key = this.key(), old = this.now.peek();
-    if (key === (old?.key ?? null)) return;
-    unread(() => { this.now.value = key === null ? null : new Loaded(key, this.load, this.told); });
+    const { keyed } = this, key = textOf(typeof keyed === "function" ? keyed() : keyed);
+    if (key === this.key) return;
+    unread(() => {
+      this.end();
+      this.key = key;
+      this.last.value = null;
+      this.why.value = null;
+      this.shows.value = key === "" ? "idle" : "pending";
+      if (key === "" || this.took()) return;
+      if (awaited(key)) wait(this);
+      else this.ask();
+    });
   }
 
-  refresh(): void {
-    unread(() => this.now.value)?.reload();
+  /** Takes what the server sent, if it is there. */
+  took(): boolean {
+    const it = sent(this.key);
+    if (it === null) return false;
+    if (it.error !== undefined) this.failed(it.error);
+    else this.came(it.value as T);
+    return true;
   }
 
-  match(arms: Arms<T>): any {
-    const l = this.now.value;
-    if (l === null) return (arms.idle ?? arms.pending)?.();
-    const is = l.state.value;
-    if (l.times.value >= 0 && is === "ready") return arms.ready(l.value as T);
+  refresh = (): void => {
+    if (this.key === "") return;
+    waitNoMore(this);
+    if (this.shows.peek() !== "ready") this.shows.value = "pending";
+    this.ask();
+  };
+
+  private ask(): void {
+    this.under?.abort();
+    const mine = (this.under = new AbortController()), { signal } = mine;
+    this.asks.value = true;
+    const answer = (then: () => void): void => {
+      if (this.under !== mine) return;
+      this.under = null;
+      then();
+      this.told();
+    };
+    let asked: Promise<T>;
+    try {
+      asked = unread(() => this.load({ signal }));
+    } catch (e) {
+      asked = Promise.reject(e);
+    }
+    asked.then(
+      (v) => answer(() => this.came(v)),
+      (e) => answer(() => this.failed(e instanceof Error ? e : new Error(String(e)))),
+    );
+  }
+
+  private came(value: T): void {
+    this.last.value = { value };
+    this.why.value = null;
+    this.asks.value = false;
+    this.shows.value = "ready";
+  }
+  private failed(why: Error): void {
+    this.why.value = why;
+    this.asks.value = false;
+    this.shows.value = "errored";
+  }
+
+  /** Nobody wants an answer any more. */
+  end(): void {
+    waitNoMore(this);
+    const { under } = this;
+    this.under = null;
+    under?.abort();
+  }
+
+  match<R>(arms: Arms<T, R>): R | undefined {
+    const is = this.shows.value;
+    if (is === "idle") return (arms.idle ?? arms.pending)?.();
     if (is === "pending") return arms.pending?.();
-    if (arms.error === undefined) throw l.error;
-    return arms.error(l.error!, l.reload);
+    if (is === "ready") return arms.ready(this.last.value!.value);
+    const why = this.why.value!;
+    if (arms.error === undefined) throw why;
+    return arms.error(why, this.refresh);
   }
 }
