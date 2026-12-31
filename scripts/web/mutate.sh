@@ -7,7 +7,6 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export here work package=$1
-export VELT_WEB_GLUE=${VELT_WEB_GLUE:-$here/../toolchain/velt/crates/veltc/js/velt_web.mjs}
 one() {
   local row=$1 copy test
   test=${row##*| }

@@ -11,10 +11,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 velt build --release --target wasm32-unknown-unknown "$file" -o "$tmp/program.wasm"
 if [ "${VELVET_NO_WASM:-0}" = 1 ]; then rm "$tmp/program.wasm"; fi
-glue=${VELT_WEB_GLUE:-$here/../toolchain/velt/crates/veltc/js/velt_web.mjs}
-[ -f "$glue" ] || glue=$here/../../toolchain/velt/crates/veltc/js/velt_web.mjs
-[ -f "$glue" ] || { echo "web-test: set VELT_WEB_GLUE to Velt's velt_web.mjs" >&2; exit 2; }
-cp "$glue" "$tmp/velt_web.mjs"
+# (Never another than the compiler's own: they belong together, and a test with one of another version says nothing.)
+[ -f "$tmp/velt_web.mjs" ] || { echo "web-test: the compiler wrote no velt_web.mjs beside the module" >&2; exit 2; }
 cp "$here/apps/web/page/index.html" "$tmp/index.html"
 cp "$here/apps/web/page/runner.mjs" "$tmp/runner.mjs"
 cp "$here/packages/platform/src/web/"*.mjs "$here/packages/text/src/web/"*.mjs "$here/packages/core/src/web/"*.mjs \
