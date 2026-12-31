@@ -31,7 +31,7 @@ But the faults below are there at `highest` too: **no setting takes them away.**
 
 Half of most pictures is ground, and there is nothing on it: no blade, no twig, no stone smaller than a head, no edge to the path. `earth.velt` mixes
 needles, moss, grass, mud and rock by rules that are good, but each is **two colours and the same image of noise**, so all are one blurred brown.
-The ferns stand on it like things put on a table. On steep rock the noise becomes a smear.
+The ferns stand on it like things put on a table. On steep rock the noise becomes a smear. The land has a corner each metre, so a step in it beside the path is a straight, bare edge, and a shadow that goes on behind it looks cut off.
 
 ![The ground at one's feet, at `highest`](../images/looks/ground-close.jpg)
 
@@ -168,7 +168,7 @@ samples alone were 7 to 9 ms on an M4 (E29), which smoothing over time may give 
 
 ### Step 1. The ground is alive
 
-*What one sees:* grass in tufts that bends in the wind, thick in clearings and at the water, thin under spruces; twigs, cones and small stones; a path with an edge; and below it needles, moss
+*What one sees:* grass in tufts that bends in the wind, thick in clearings and at the water, thin under spruces; twigs, cones and small stones; a path with an edge; no bare straight edge where the land has a step; and below it needles, moss
 and earth that differ in structure, not only in colour. Steep rock without the smear.
 
 *How:* `Grass` in `velvet-plants` beside the fern (being written: a meadow around the eye whose blades the card puts on the ground): blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
