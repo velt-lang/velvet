@@ -46,12 +46,12 @@ owns a world per throw. A picture never leads the simulation.
 
 Use `velt run --release --backend cranelift bench/chains.velt` for one moving basket
 beside an empty green. The trials alternate order. A sample covers one 60 Hz
-tick with four contact steps. Report best and median for both and measure sleep
+tick with two contact searches and four solver steps. Report best and median for both and measure sleep
 separately. The budget for the difference is 0.5 ms. Test centre and offset putts
 from 24 directions. Record the count that stays, including the fast misses.
 
 Use the [target dimensions](https://www.pdga.com/technical-standards/guidelines)
-in E35. A strand's four joints carry three capsules. At draw time take the
+in E35. A strand's three joints carry two capsules. At draw time take the
 positions from `world.jointFrames` so the pictured links follow the impacts.
 Each row shares a sliding lower ring. The links do not collide with each other.
 The wire tray has a solid floor. Link mass, friction and restitution are trial
