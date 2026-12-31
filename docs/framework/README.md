@@ -63,8 +63,8 @@ velt install && git update-index --assume-unchanged velt.lock.json
 `velt install` rewrites `velt.lock.json` to the packages that are there: the last line keeps that out of commits. Whoever adds a package or a dependency
 makes the lock file in a whole checkout. `packages/native` needs a whole checkout, Rust and a Vulkan driver (`mesa-vulkan-drivers` draws without a card).
 
-The compiler is the toolchain `velvet` (the repository's README.md says how it is built). **JSX that is written straight to an `Out` needs a Velt
-that has it;** without it the packages with JSX of their own (`web-ssr`) check their types, and their tests don't build.
+**The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
+the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
 
 ## Checking
 
