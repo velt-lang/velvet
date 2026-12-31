@@ -36,7 +36,6 @@ packs() {
   program "$work/one.exe" "$1" "$2"
   # (A library of ours that asks for another one, and that one asks for $3 and holds the text $4.)
   program "$work/velt_c_near.dll" velt_c_far.dll ""; program "$work/velt_c_far.dll" "${3:-d3d12.dll}" "${4:-}"
-  program "$work/velt_c_velvet_gpu__wgpu.dll" "${3:-d3d12.dll}" ""
   env PATH="$work/tools:$PATH" SYSTEMROOT="$work/windows" HOME=/home/somebody root="$work/root" source="$work/source" built="$work/one.exe" \
     out="$work/out" app=one name=one version=1.2.3 about="Ett litet, för två" title=One category=music opens= \
     bash "$work/root/scripts/package/win.sh" > "$work/said" 2>&1
@@ -69,9 +68,7 @@ libraries() {
   is "the libraries of our C go along, also one that only another asks for" 0 'x64/velt_c_far.dll .*x64/velt_c_near.dll'
   packs velt_c_near.dll "" MSVCP140.dll; is "but none that needs Visual Studio's" 1 'velt_c_far.dll needs libraries .*msvcp140.dll'
   packs velt_c_near.dll "" "" "at /home/somebody/one.c"; is "and none that names a home folder" 1 'velt_c_far.dll names a folder'
-  packs velt_c_velvet_gpu__wgpu.dll "" VCRUNTIME140.dll; is "the graphics library may, for now, and it is said" 0 'NOT for every Windows yet'
-  packs velt_c_velvet_gpu__wgpu.dll "" VCRUNTIME140_1.dll; is "but no other of them" 1 'may not have: vcruntime140_1.dll'
-  packs velt_c_near.dll "" VCRUNTIME140.dll; is "and no other library" 1 'velt_c_far.dll needs libraries .*vcruntime140.dll'
+  packs velt_c_near.dll "" VCRUNTIME140.dll; is "nor the C runtime's part that comes with it" 1 'velt_c_far.dll needs libraries .*vcruntime140.dll'
   packs velt_c_gone.dll ""; is "nor is a program packed without one it needs" 1 "velt_c_gone.dll isn't beside"
 }
 bad=0; good; refused; libraries
@@ -100,7 +97,6 @@ without refused win.sh 'names_no_folder "$built"' ':'
 without libraries win.sh 'fits "$file"' ':'
 without libraries win.sh 'names_no_folder "$file"' ':'
 without libraries win.sh 'take "$file"' ':'
-without libraries win.sh '${1##*/} $(grep' '${allowed% *} $(grep'
 without libraries win.sh 'take "$built"' ':'
 without libraries win.sh '[ -f "$file" ]' 'true'
 without good win.sh 'licences "$made' ': "$made'
