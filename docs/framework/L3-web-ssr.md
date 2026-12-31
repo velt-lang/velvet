@@ -34,7 +34,7 @@ Needs a Velt that writes JSX to an `Out`. Until you have it, write what needs no
 ## Safety
 
 `foreign` has text that ends an attribute, a tag, a comment and a script, in every place it can stand. Besides: JSON in a script needs `<` as `\u003c`; an
-attribute's name from a spread may be no name (left out); `javascript:` in a link, with white space in it too (no `href`; a development build says why); a style value with
+attribute's name from a spread may be no name (left out); an address that would run a script (`links` has them all; a development build says why it was left out); a style value with
 `;` or `}`; a textarea's first line break, which the parser drops; the title. What went wrong is for the server's log, never for the page.
 
 ## Traps

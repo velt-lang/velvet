@@ -28,7 +28,8 @@ same file (`common/page/signals.mjs`), so when one seems wrong, look at `common/
 
 ## Traps
 
-- **Objects that refer to each other leak:** Velt has no cycle collector. That is why the graph is tables of numbers. Keep it so.
+- The graph is tables of numbers, so that nothing in it refers to itself; keep it so.
+- `untrack` is called on a server too (a model's `peek`), where nothing runs that could follow: it has to work there without a graph.
 - A computed value that comes out the same must not run what reads it. So there are three states (clean, look first, dirty), and "look first" asks the
   sources in the order they were read, or a guard (`if (a.value) b.value`) reads what is gone.
 - After an error the same value as before is news for whoever saw the error.

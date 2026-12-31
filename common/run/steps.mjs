@@ -1,6 +1,6 @@
 // common: reads a .steps file (README.md has its form) and says what must be seen after each step.
 
-const VERBS = new Set(["start", "end", "press", "type", "pick", "enter", "answer", "refuse", "mark", "kept"]);
+const VERBS = new Set(["start", "end", "press", "type", "pick", "enter", "leave", "answer", "refuse", "mark", "kept"]);
 
 /** One thing to do: `{ verb, id, text }`. */
 function deed(words, where) {
