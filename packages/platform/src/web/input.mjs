@@ -1,7 +1,7 @@
 // platform, in a browser: what the user does with mouse, wheel, fingers and keys on the canvas, as the events of native/vui.h (the same
 // promises: what was pressed is let go, a finger that began ends, focus is told last).
 
-const [KEY, TEXT, MOVE, BUTTON, SCROLL, FOCUS, LEAVE, COMMIT, EDIT, PINCH, TOUCH] = [1, 2, 3, 4, 5, 7, 10, 12, 23, 25, 28];
+const [KEY, TEXT, MOVE, BUTTON, SCROLL, FOCUS, LEAVE, EDIT, PINCH, TOUCH] = [1, 2, 3, 4, 5, 7, 10, 23, 25, 28];
 const [BEGIN, MOVED, END, CANCEL] = [1, 2, 3, 4];
 /** Button of ours by the browser's: left, middle, right, back, forward. */
 const BUTTONS = [0, 2, 1, 3, 4];
@@ -10,7 +10,7 @@ const PINCH_OVER = 200;
 
 /** Gives `host.listen` (platform.mjs says what `host` is), for one window after another. */
 export default function inputHost(host) {
-  host.listen = (say, typing, mac, signal) => listen(host.canvas, say, typing, mac, signal);
+  host.listen = (say, mac, signal) => listen(host, say, mac, signal);
   // (A page has only the modules that its program calls: so each window asks for this one.)
   const imports = {
     input_open: () => {},
@@ -18,13 +18,15 @@ export default function inputHost(host) {
   return imports;
 }
 
-/** `say(event)`: an event happened. `typing()`: the program takes text. `signal`: ends it all. */
-function listen(canvas, say, typing, mac, signal) {
+/** `say(event)`: an event happened. `signal`: ends it all. */
+function listen({ canvas, typing }, say, mac, signal) {
   const on = (target, name, fn) => target.addEventListener(name, fn, { signal, passive: false });
   const down = new Map(); // keys: the browser's code, and ours
   const pressed = new Map(); // buttons: the browser's number, and how it was told
   const fingers = []; // by our number: the browser's, and where it is
   const prints = new Map(); // by code: what it types alone and with Shift, as far as it was seen
+  typing.open(say);
+  const { field } = typing;
   let [at, focused, pinching] = [{ x: 0, y: 0 }, false, 0];
 
   const modsOf = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
@@ -41,7 +43,7 @@ function listen(canvas, say, typing, mac, signal) {
   };
   on(canvas, "mousedown", (e) => {
     if (e.button < 3) e.preventDefault();
-    canvas.focus({ preventScroll: true });
+    typing.pressed(false);
     const a = mac && e.button === 0 && e.ctrlKey ? 1 : BUTTONS[e.button] ?? 0;
     pressed.set(e.button, { a, d: e.detail });
     say({ kind: BUTTON, a, b: 1, c: modsOf(e), d: e.detail, ...place(e), z: when(e) });
@@ -68,7 +70,7 @@ function listen(canvas, say, typing, mac, signal) {
     canvas.setPointerCapture(e.pointerId);
     if (e.pointerType !== "touch") return;
     e.preventDefault(); // else the browser makes a mouse of it
-    canvas.focus({ preventScroll: true });
+    if (document.activeElement !== field) canvas.focus({ preventScroll: true });
     touch(e, BEGIN);
   });
   on(canvas, "pointermove", (e) => {
@@ -79,6 +81,8 @@ function listen(canvas, say, typing, mac, signal) {
     say({ kind: MOVE, c: modsOf(e), ...at, z: when(e) });
   });
   on(canvas, "pointerup", (e) => e.pointerType === "touch" && touch(e, END));
+  // (After `pointerup`, which the program knows by then: only here does a phone show its keyboard.)
+  on(canvas, "touchend", (e) => e.touches.length === 0 && typing.pressed(true));
   on(canvas, "pointercancel", (e) => {
     if (e.pointerType === "touch") return touch(e, CANCEL);
     for (const b of [...pressed.keys()]) letGo(b, e);
@@ -123,25 +127,28 @@ function listen(canvas, say, typing, mac, signal) {
     down.delete(code);
     say({ kind: KEY, a, b: 0, c, d: numberOf(code) });
   };
-  on(canvas, "keydown", (e) => {
-    if (e.isComposing) return;
+  const keyDown = (e) => {
+    // An input method's own, as are all keys of a phone's keyboard: they have no place. What they do is told by typing.mjs.
+    const takes = typing.on && e.target === field;
+    if (takes && (e.isComposing || e.keyCode === 229 || e.key === "Dead" || e.key === "Process" || e.key === "Unidentified" || !e.code || e.code === "Unidentified")) return;
     const letter = [...e.key].length === 1;
     const byAltGr = letter && e.getModifierState("AltGraph");
     const mods = byAltGr ? modsOf(e) & ~6 : modsOf(e);
-    if (!isBrowsers(e.code, mods)) e.preventDefault();
+    const shortcut = (mods & (mac ? 10 : 14)) !== 0;
+    // (A letter goes on into the field, and comes from there.)
+    const types = takes && letter && !shortcut;
+    if (!types && !isBrowsers(e.code, mods)) e.preventDefault();
     const a = keyOf(e.code);
     down.set(e.code, a);
     const plain = letter && !byAltGr && !(mac && e.altKey);
     const [x, y] = byAltGr ? [e.key.codePointAt(0), e.key.codePointAt(0)] : learn(e, plain);
+    const means = typing.on && !types ? editOf(e.key, mods, mac) : 0;
     say({ kind: KEY, a, b: e.repeat ? 2 : 1, c: mods, d: numberOf(e.code), x, y });
-    const shortcut = (mods & (mac ? 10 : 14)) !== 0;
-    const means = typing() && !(letter && !shortcut) ? editOf(e.key, mods, mac) : 0;
     if (means) say({ kind: EDIT, a: means });
-    if (!letter || shortcut) return;
-    if (typing()) say({ kind: COMMIT, c: -1, d: -1, text: e.key });
-    else say({ kind: TEXT, a: e.key.codePointAt(0) });
-  });
-  on(canvas, "keyup", (e) => {
+    if (letter && !shortcut && !typing.on) say({ kind: TEXT, a: e.key.codePointAt(0) });
+  };
+  for (const at of [canvas, field]) on(at, "keydown", keyDown);
+  for (const at of [canvas, field]) on(at, "keyup", (e) => {
     keyUp(e.code, modsOf(e));
     // A Mac's browsers tell no release of what went up while Command was held.
     if (e.code.startsWith("Meta")) for (const code of [...down.keys()]) if (keyOf(code) < 340) keyUp(code, modsOf(e));
@@ -158,11 +165,17 @@ function listen(canvas, say, typing, mac, signal) {
     if (!has) for (const code of [...down.keys()]) keyUp(code, 0);
     say({ kind: FOCUS, a: has ? 1 : 0 });
   };
-  on(canvas, "focus", () => focus(true));
-  on(canvas, "blur", () => focus(false));
+  for (const at of [canvas, field]) {
+    on(at, "focus", () => {
+      focus(true);
+      if (at === canvas && typing.on) typing.take();
+    });
+    // (From one to the other it stays the program's.)
+    on(at, "blur", (e) => e.relatedTarget !== canvas && e.relatedTarget !== field && focus(false));
+  }
   on(document, "visibilitychange", () => document.hidden && cancel());
   // (It may have the focus already.)
-  return { focused: () => focus(document.activeElement === canvas && document.hasFocus()) };
+  return { focused: () => focus((document.activeElement === canvas || document.activeElement === field) && document.hasFocus()) };
 }
 
 // What a key is called (velvet-platform's `Key`, GLFW's numbers), what it means to whoever edits text (vui.h's VUI_EDIT_…; as

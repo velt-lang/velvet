@@ -45,8 +45,13 @@ successive spans cover very different distances in the same time.
 The speed at a key belongs to both sides. A table of 64 distances per
 span maps a monotone cubic of time back to the path. Lens, exposure
 and turn use the same fraction. `ease` slows the motion to rest within
-that fraction of either adjacent span, at most half. Turns take the short
-arc, so a change of turning direction at a key can still be visible.
+that fraction of either adjacent span, at most half.
+
+Successive smooth camera turns share one angular velocity at a key.
+The slower neighbour limits it. A held direction stays still and a
+reversal comes to rest. A straight turn takes the short arc as before.
+A `look` target is aimed at in each picture and breaks the run of
+precomputed turns.
 
 ## Loading the route
 

@@ -18,6 +18,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+# (The compiler is the one that README.md's first block names, whatever was chosen before.)
 looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
 for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
 # (No package comes from a registry: one that isn't here is missed.)
@@ -78,7 +79,7 @@ step() { # <what> <command …>
 cd "$app"
 while read -r line; do
   case $line in
-    "export "*) eval "$line" ;;
+    "export "*) eval "$line"; echo "     outside: with $(velt --version)" ;;
     "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
     velt\ *) step "${line#velt }" $line < /dev/null ;;
     *) old "what is to be done with \"$line\"?" ;;
@@ -129,6 +130,8 @@ if [ "${WEB:-}" = 1 ]; then
   LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
   step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
   grep -v '^web-test' "$said/$(log "hello, in a browser")"
+  node "$root/scripts/web/page-folder.mjs" . target/velt/hello-web target/velt/hello-page > /dev/null
+  step "hello, while it loads" node "$root/scripts/web/app-test.mjs" target/velt/hello-page "$root/scripts/web/loading-steps.mjs"
   cd "$top/apps/$one"
 fi
 # Can this fail? What the checkout would find beside the app isn't there.

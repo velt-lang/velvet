@@ -9,21 +9,56 @@ const NO_START = "This app couldn't start. Load the page again; if that doesn't 
 const FAULT = "This app has stopped because of a fault. Load the page again to start it anew.";
 const ENDED = "This app has ended. Load the page again to start it anew.";
 
+/** The size of program.wasm, unpacked, which scripts/web/page-folder.mjs puts here; 0: not known. */
+const SIZE = 0;
+
 const canvas = document.querySelector("#app");
 const says = document.querySelector("#says");
+/** How much of the program has come. (An older index.html has no such bar.) */
+const loaded = document.querySelector("#loaded");
 
 /** In place of the app. */
 function say(sentence) {
+  loaded?.remove();
   canvas.hidden = true;
   says.hidden = false;
   says.textContent = sentence;
 }
 
+/**
+ * `answer`, compiled while it comes, and the bar goes along. A server that compresses tells the packed size, but gives a page the unpacked bytes:
+ * then only `SIZE` tells how many there will be, and without it the bar shows that something goes on, not how far it is.
+ */
+function compiled(answer) {
+  const packed = answer.headers.has("content-encoding");
+  const all = SIZE || (packed ? 0 : Number(answer.headers.get("content-length")));
+  let come = 0;
+  const count = async (pieces) => {
+    for (let next = await pieces.read(); !next.done; next = await pieces.read()) {
+      come += next.value.length;
+      if (loaded && all > 0) loaded.value = Math.min(come / all, 1);
+    }
+  };
+  count(answer.clone().body.getReader()).catch(() => {}); // what breaks off is told by the other
+  // The network's own answer, as a browser keeps the compiled program by that, for the next visit. (It takes no other type.)
+  const typed = answer.headers.get("content-type") === "application/wasm";
+  return WebAssembly.compileStreaming(typed ? answer : new Response(answer.body, { headers: { "content-type": "application/wasm" } }));
+}
+
 async function start() {
   let rt = null;
+  // The page's words stay until there is something to see.
+  const drawn = () => {
+    loaded?.remove();
+    says.hidden = true;
+    host.drawn = () => {};
+  };
   // (`velvetHost`: what a test wants to be otherwise.)
-  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, ...globalThis.velvetHost };
-  const code = fetch("./program.wasm");
+  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, drawn, ...globalThis.velvetHost };
+  const code = fetch("./program.wasm").then((answer) => {
+    if (!answer.ok) throw new Error(`program.wasm: HTTP ${answer.status}`);
+    return compiled(answer);
+  });
   code.catch(() => {}); // told below
   const imports = {};
   for (const [name, make] of Object.entries(modules)) {
@@ -31,11 +66,9 @@ async function start() {
     await make.ready?.(host);
     imports[name] = make(host);
   }
-  const answer = await code;
-  if (!answer.ok) throw new Error(`program.wasm: HTTP ${answer.status}`);
-  rt = await loadVelt(answer, { imports });
+  rt = await loadVelt(await code, { imports });
   for (const begin of host.starts) begin(rt);
-  says.hidden = true;
+  if (!("velvet:gpu" in modules)) drawn();
   rt.enter(() => rt.exports.velt_start());
   return rt;
 }

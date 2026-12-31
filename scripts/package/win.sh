@@ -8,15 +8,9 @@ folder=$title-$version-windows-x64 made=$out/$title-$version-windows-x64
 
 # What a file asks for must be a part of Windows itself: these come with Visual Studio or its redistributable.
 asks() { perl "$here/pe.pl" tell "$1" | sed -n 's/^needs //p'; }
-# But the graphics library may ask for this one until Velt links a crate without it (0.7.0): then these two lines go.
-allowed="velt_c_velvet_gpu__wgpu.dll vcruntime140.dll"
 fits() {
   local all strange
   all=$(asks "$1")
-  if [ "${1##*/} $(grep -x "${allowed#* }" <<< "$all")" = "$allowed" ]; then
-    echo "package: NOT for every Windows yet: ${allowed% *} needs ${allowed#* }, which comes with Visual Studio's redistributable"
-    all=$(grep -vx "${allowed#* }" <<< "$all" || true)
-  fi
   strange=$(grep -v '^velt_c_.*\.dll$' <<< "$all" | grep -E '^(vcruntime|msvcp|msvcr|concrt|vcomp|ucrtbased|velt)') || return 0
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }

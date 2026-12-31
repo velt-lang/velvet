@@ -8,6 +8,8 @@
 //     Deferred            of Velt's glue (velt_web.mjs)
 //     starts              functions called with the runtime before the program starts
 //     listen, surface()   what the user does on the canvas (input.mjs), and the number by which the GPU's side knows it (gpu's gpu.mjs)
+//     typing              what the user types by way of a field of the page (typing.mjs)
+//     drawn()             called for the first picture that is handed over: the page's own words go then
 //
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
@@ -31,7 +33,7 @@ export default function platformHost(host) {
   const [DARKER, STILLER] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce"];
   const queue = [];
   let [rt, window, windows, ending, input] = [null, 0, 0, null, null];
-  let [shown, typing, resizing] = [false, false, false];
+  let [shown, resizing] = [false, false];
 
   // The turns. The program's loop waits for one of these two: that there is something to do (`woken`), or that all else that was ready
   // has run (`settled`). Both are answered from here, on the browser's own stack.
@@ -168,7 +170,7 @@ export default function platformHost(host) {
     document.title = title;
     window = ++windows;
     canvas.style.visibility = "hidden";
-    input = host.listen(say, () => typing, mac(), signal);
+    input = host.listen(say, mac(), signal);
     listenToClipboard(signal);
     // (It tells the first size too, before the first picture.)
     const observer = new ResizeObserver(sized);
@@ -192,7 +194,7 @@ export default function platformHost(host) {
   };
   const close = () => {
     ending?.abort();
-    [window, ending, asked, typing, shown] = [0, null, false, false, false];
+    [window, ending, asked, shown] = [0, null, false, false];
     queue.length = 0;
     due();
     canvas.style.cursor = "";
@@ -230,7 +232,6 @@ export default function platformHost(host) {
     window_frame: ask,
     window_surface: () => host.surface(),
     window_answers: (kind, a) => say({ kind, a }),
-    window_types: (on) => void (typing = on !== 0),
     clipboard_set(text) {
       const refused = () => cannot("the clipboard: not in a browser, or it refused");
       if (!navigator.clipboard?.writeText) return refused();

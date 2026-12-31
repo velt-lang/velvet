@@ -16,7 +16,7 @@ bring() {
   [ -d "$tmp/packages/$1" ] || [ ! -d "$2" ] && return
   cp -R "$2" "$tmp/packages/$1"
   local other
-  for other in $(sed -n 's/.*"velvet-\([a-z0-9-]*\)": "workspace".*/\1/p' "$2/package.velt" 2>/dev/null); do
+  for other in $(grep -o '"velvet-[a-z0-9-]*": "workspace"' "$2/package.velt" 2>/dev/null | sed 's/"velvet-\([a-z0-9-]*\)".*/\1/'); do
     bring "$other" "$here/packages/$other"
   done
 }
@@ -26,8 +26,13 @@ cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
   cp "$here/scripts/web/$package-"*.velt "$tmp/packages/$package/tests/"
-  # (Files of an app, for tests that read some.)
-  [ ! -d "$here/scripts/web/$package-app" ] || export VELVET_WEB_ASSETS="$here/scripts/web/$package-app"
+  # (Files of an app, for tests that read some; or else what lies in folders beside the package's tests.)
+  app="$here/scripts/web/$package-app"
+  if [ ! -d "$app" ]; then
+    app="$tmp/app"; mkdir -p "$app/assets"
+    find "$source_dir/tests" -mindepth 1 -maxdepth 1 -type d -exec cp -R {} "$app/assets/" \;
+  fi
+  export VELVET_WEB_ASSETS="$app"
 fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"
