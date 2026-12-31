@@ -37,8 +37,8 @@ typingHost.page = (page, program) => {
   const { canvas } = page;
   const field = document.createElement("textarea");
   field.tabIndex = -1;
-  field.autocomplete = "off";
   field.setAttribute("aria-label", canvas.getAttribute("aria-label") ?? "");
+  field.autocomplete = "off";
   // (With letters under 16 px a phone zooms in on it.)
   field.style.cssText = "position: absolute; left: 0; top: 0; width: 1px; height: 20px; margin: 0; padding: 0; border: 0; outline: 0; opacity: 0; " +
     "color: transparent; background: transparent; caret-color: transparent; resize: none; overflow: hidden; white-space: pre; font-size: 16px; pointer-events: none";
@@ -142,12 +142,14 @@ typingHost.page = (page, program) => {
   };
   types(false);
 
-  /** Who has the focus: the field while there is something to type, and on a phone always. */
+  /** Who has the focus: the field while there is something to type, and on a phone always; else what the program means, or the canvas. */
   const take = () => {
     field.inputMode = typing ? "text" : "none";
-    (typing || byFinger ? field : canvas).focus({ preventScroll: true });
+    (typing || byFinger ? field : page.meant ?? canvas).focus({ preventScroll: true });
   };
-  const has = () => document.activeElement === canvas || document.activeElement === field;
+  /** Whether `e` is one of those that stand for the app. */
+  page.mine = (e) => e === canvas || e === field || (e !== null && page.heard?.contains(e) === true);
+  const has = () => page.mine(document.activeElement);
 
   page.typing = {
     field,

@@ -24,6 +24,17 @@ export default async function hello(hand) {
   await hand.pressHeard("button", "Add one");
   await hand.heard('text "1"');
   hand.check("and presses one, by which it hears what became of it", true);
+  // By the keyboard alone, from a button of the page's before the app to one behind it.
+  await hand.tab.evaluate(`for (const where of ["prepend", "append"]) { const b = document.createElement("button"); b.textContent = where; b.style.cssText = "position: fixed; left: 0; bottom: 0"; document.body[where](b); }
+    document.querySelector("button").focus(); 0`);
+  const at = [];
+  for (let i = 0; i < 3; i++) {
+    for (const type of ["rawKeyDown", "keyUp"]) await hand.tab.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+    if (i < 2) await hand.heard(`button "${["Take one", "Add one"][i]}" focused`);
+    else at.push(await hand.tab.evaluate("document.activeElement.textContent"));
+  }
+  hand.check(`Tab goes through its buttons, which a reader hears, and out again: to "${at}"`, at[0] === "append");
+  await hand.tab.evaluate(`document.querySelectorAll("button").forEach((b) => b.remove())`);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 
   await hand.open("Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined });");
