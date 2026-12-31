@@ -6,6 +6,8 @@
 // opened; the first picture doesn't wait for it.
 
 const [HEARD, ASK] = [31, 32];
+/** Most have no reader, and pay for one: while things go on changing the program tells of them only so often (seconds). */
+const EVERY = 0.2;
 /** What may be asked for (VUI_ASK_...). */
 const PRESS = 1;
 /** velvet-a11y's format (packages/a11y/src/bytes.velt), and its roles in their order (role.velt). */
@@ -64,8 +66,9 @@ heardHost.page = (page, program) => {
     const style = { left: `${it.x - x}px`, top: `${it.y - y}px`, width: `${it.width}px`, height: `${it.height}px` };
     for (const [name, value] of Object.entries(style)) if (e.style[name] !== value) e.style[name] = value;
   };
-  /** Those in it, in their order and where they are. */
+  /** Those in it, in their order and where they are. (One that isn't in it any more is told as gone, or is in another by now.) */
   const fill = ({ e, it }) => {
+    if (it.children.length > 0 && e.firstChild?.nodeType === Node.TEXT_NODE) e.firstChild.remove(); // it had a text before
     it.children.forEach((id, i) => {
       const child = nodes.get(id);
       if (!child) return;
@@ -117,7 +120,7 @@ heardHost.page = (page, program) => {
   page.hears = (tell, signal) => {
     say = tell;
     const idle = globalThis.requestIdleCallback ?? ((f) => setTimeout(f, 200));
-    idle(() => signal.aborted || say({ kind: HEARD, a: 1 }));
+    idle(() => signal.aborted || say({ kind: HEARD, a: 1, x: EVERY }));
     signal.addEventListener("abort", clear);
   };
 };
