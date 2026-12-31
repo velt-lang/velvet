@@ -9,7 +9,7 @@
 Two things side by side. The package as `velvet/native` uses it (`src/lib.velt` and beside it, 2,800 lines, 130 green tests): a graph in tables of numbers,
 in one variable of the module. And `src/frame.velt` with `src/frame/`: the form that `velvet/core` and the targets were agreed on. There `cells.velt` is
 written; `graph.velt` and `objects.velt` are stubs, and `tests/frame.test.velt` has 18 tests, 17 of them red. **The tests are right:** the page's signals pass the
-same file (`common/page/signals.mjs`), so when one seems wrong, look at `common/whole/web/signal.ts` first.
+same file (`common/page/signals.mjs`), so when one seems wrong, look at `packages/web/browser/signal.ts` first.
 
 ## What to do
 

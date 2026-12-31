@@ -5,7 +5,6 @@ import { guarded } from "./scopes";
 import { owned, Owner } from "./owner";
 import { Loaded, Data } from "./data";
 import { state } from "./state";
-import type { Element } from "./jsx-runtime";
 
 export interface Injectable<T> { name: string; make: (cx: any) => T }
 
@@ -18,7 +17,7 @@ const making: string[] = [];
 
 export class Context {
   /** What `errorScope` was told, for `component`. */
-  scope: { fallback?: (e: Error, retry: () => void) => Element } | null = null;
+  scope: { fallback?: (e: Error, retry: () => void) => unknown } | null = null;
   created: (() => void)[] = [];
   updated: (() => void)[] = [];
   late: Loaded<any>[] = [];
@@ -96,7 +95,7 @@ export class Context {
     }
     return defaults.get(what) as T;
   };
-  errorScope = (options: { fallback?: (e: Error, retry: () => void) => Element }): void => { this.scope = options; };
+  errorScope = (options: { fallback?: (e: Error, retry: () => void) => unknown }): void => { this.scope = options; };
   useData = <T>(key: () => string | null, load: () => Promise<T>, options: { late?: boolean } = {}): Data<T> => {
     const unseen = this.own.within;
     const data = new Data<T>(key, load, () => unseen?.look());

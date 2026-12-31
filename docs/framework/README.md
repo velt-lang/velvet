@@ -83,8 +83,8 @@ A browser is found by its name, or named in `$BROWSER`. Nothing uses the network
 window were written apart and agree on them. A lane is done when they are green on its target, its own tests are green, it is within budget, and somebody
 who didn't write it has read it. `common/targets.txt` says in one line what a target runs on: when your package can take over, that line is yours to change.
 
-**`common/whole` is temporary:** a small page (TypeScript) in the agreed form, all green and not fast, and the small server that was there before
-`packages/web-ssr`. Take from it what you like. It goes when the packages are green.
+**`common/whole` is temporary:** the small server that was there before `packages/web-ssr`. It goes when nobody compares with it any more. (Its page has become
+`packages/web/browser`.)
 
 ## What holds for every target
 

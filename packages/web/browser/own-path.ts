@@ -1,4 +1,4 @@
-// The page's: packages/core/src/own-path.velt has the reasons, and its tests run on this file too (../../page/signals.mjs).
+// The page's: packages/core/src/own-path.velt has the reasons, and its tests run on this file too (common/page/signals.mjs).
 
 /** What a browser takes away or reads otherwise, wherever it stands: control characters, line ends, a backslash. (A space only in front, where none can be.) */
 function odd(text: string): boolean {
