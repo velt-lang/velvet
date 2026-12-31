@@ -39,7 +39,7 @@ export function bindModel(el: HTMLInputElement, model: Place, found: boolean): v
   // What is no number is forgotten when the field is left.
   el.addEventListener("blur", () => {
     const now = unread(() => model.value);
-    if (!box && !one && typeof now === "number" && (el.value.trim() === "" || Number(el.value) !== now)) el.value = String(now);
+    if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
   });
 }
 
