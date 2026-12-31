@@ -6,26 +6,33 @@
 
 ## What is there
 
-Types and signatures (`src/`), 7 tests of answers (`tests/page.test.velt`), and in `common/whole/server/src` a server that has every common app green and is
-far over its budget, as it makes an object of each element. **Its JSX runtime isn't the way; its data, holes, scopes and stream are** (`cx`, `settle`, `render`,
-`scoped`, `component`: some 500 lines). The study these came from is `poc/ui-ssr/b/ui/src` in Velt's repository; it writes directly and is within budget.
+A server that writes: every common app is green on it (`common/ssr` starts them as a server would), and each page is the same, byte for byte, as that of the small server in
+`common/whole/server`, which was there first.
 
-Needs a Velt that writes JSX to an `Out`. Until you have it, write what needs no JSX: the texts, the stream, the head.
+| File | |
+|---|---|
+| `out.velt` | `ServerOut`: texts, children, attributes, a `model` on its input, what a setup asks for |
+| `attributes.velt`, `plain.velt` | names, addresses and styles as HTML; whether a text needs escaping, 16 bytes at once |
+| `jsx-runtime.velt` | what the compiler calls; `velvet/web` hands its own on to it |
+| `component.velt`, `both.velt` | a component for a server alone, and `velvet/web`'s on a server |
+| `special.velt`, `settle.velt`, `late.velt` | a setup that asked for data, a hook or an error scope; places in the page that wait |
+| `head.velt`, `render.velt` | title, meta, status, redirect; the answer at once or in parts, and the one place where a request ends |
 
-## What to do, in this order
+- **`jsxWriteMarkup` gets only what stands in the source:** tags, `a="text"`, text between tags. What a program works out comes through `text`, `child` and `attribute`, which
+  escape. Nothing else may call `html.append` with a value.
+- **A `model` is worked out at the end of its tag** (of a `<select>`, at `</select>`), since `type` and `value` may stand after it.
+- **An error's message** reaches the page's script only when a render had it to show.
 
-1. **The writer:** `text`, `child`, attributes, `model` on every kind of input (`value`, `checked`, `selected`, a textarea's text). `plain.velt` of the
-   study looks at 16 bytes at once whether a text needs escaping.
-2. **Change the line `server` in `common/targets.txt`** as soon as `counter` is green, and turn the others green.
-3. **Data and streaming.** What `useData` needs is waited for; with `{ late: true }` the page goes out first and each part after it in the same answer. All loads
-   start at once.
-4. **Error scopes,** also for what fails after its data has come, in the page and later.
-5. **Head and answer:** title, meta, status, headers, redirect; only until the first part is sent.
-6. **One function runs a request:** it makes the `Last`, writes, and ends it on every way out: sent, failed, thrown before anything was sent, left by the
-   browser in the middle, its last late part done. It is the only way to have a `Last` on a server. `common/server/many.velt` counts what 30,000 of them leave.
-7. **In development** the app may name a CSS tool, as a list of arguments (`["tailwindcss", "-i", "in.css", "-o", "out.css", "--watch"]`), never a line for a
+It needs a Velt that writes JSX to an `Out`.
+
+## What to do
+
+1. **In development** the app may name a CSS tool, as a list of arguments (`["tailwindcss", "-i", "in.css", "-o", "out.css", "--watch"]`), never a line for a
    shell. It is started once for each `velt dev`, not at each restart of the app, and ends with it; a `.css` file that changed reaches the page without a reload.
    Nothing of it is in a release. If "once" needs something of Velt, say what before building it.
+2. **A development build** says why an address or an attribute was left out.
+3. **A `<select model>` whose options come from a component that waits for data** isn't marked `selected` by the server; the page's script does it.
+4. `common/server/many.velt` counts what 30,000 requests leave that ended in every way: keep it at nothing.
 
 **Common apps:** all, `written`: the first tree, without a script. Then L4's `takeover` runs on your HTML.
 
