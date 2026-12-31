@@ -5,7 +5,7 @@ never in a circle.
 
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive`; later `velvet` `core` `html` | 1 |
+| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive`; later `velvet` `core` `web/html` | 1 |
 | 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
@@ -13,7 +13,7 @@ never in a circle.
 | 4a | **3D, the ground:** no window, no GPU | `scene3d/fine` `scene3d/physics` `scene3d/ways` `scene3d/levels` | 1, 2a, 4a |
 | 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `scene3d` `scene3d/materials` `scene3d/particles` `scene3d/plants` `scene3d/ragdoll` `scene3d/characters` `scene3d/sequences` `scene3d/level-view` | 1, 2a, 3a to 4b |
 | 4c | **Games** | `scene3d/game` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |
-| 5 | **Renderers:** what a tag is: an element in a window of ours, later one of a web page, of a server's answer, of a terminal | `native`; later `web` `server` `terminal` | 1 to 3b |
+| 5 | **Renderers:** what a tag is: an element in a window of ours, later one of a web page, of a server's answer, of a terminal | `native`; later `web` `web/server` `terminal` | 1 to 3b |
 | 6a | **On top, the ground:** what an editor knows, and no element of it | `code/json` `lsp` `textmate` | 1, 2a, 6a |
 | 6b | **On top** | `kit` `canvas3d` `code` `code/languages` | 1 to 4b, 5 to 6b |
 | 7 | **Tools:** look into a page or a game, or change it | `devtools` `tune` `workbench` | 1 to 7 |
@@ -23,7 +23,8 @@ never in a circle.
 A name in the table is what stands behind `velvet/`: `kit` is the package `velvet/kit`. Those after "later" have their place already, and no package yet.
 
 - **Renderers don't know each other,** and none is below another: an app for one fetches nothing of the others. What they share goes into the framework or the engine.
-- **`velvet/html`** will be types only: the tags of a page, their attributes and events, for `web` and `server`.
+- **`velvet/web/html`** will be types only: the tags of a page, their attributes and events, for `web` and `web/server`. **`velvet/web/server`** is a renderer beside `web`,
+  whatever its name begins with: it may use `core` and `web/html`, never `web`. So `velvet/web` can have no `src/server.velt`, no `src/html.velt` and no such folders.
 - **`velvet/web` and `velvet/wasm` are two things.** `web` will be a renderer, whose tags are the page's own elements. `wasm` is a platform: with it an app of `velvet/native` runs in a page, and draws itself.
 - **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
   it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.
