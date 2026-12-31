@@ -46,6 +46,11 @@ export class TextPart extends Part {
 
 export const edge = (p: Part | N, first: boolean): N => (p instanceof Part ? (first ? p.first : p.last) : p);
 
+/** Something shown that puts itself into its place. */
+export abstract class Self {
+  abstract place(at: Cursor): Part;
+}
+
 /** What JSX of a component gives. */
 export class Child {
   constructor(readonly c: (props: any) => any, readonly props: Record<string, unknown>, readonly key: Key) {}

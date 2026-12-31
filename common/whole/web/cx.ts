@@ -4,6 +4,7 @@ import { Computed, Effect, Signal, unread } from "./signal";
 import { guarded } from "./scopes";
 import { owned, Owner } from "./owner";
 import { Loaded, Data } from "./data";
+import { begins } from "./begun";
 import { state } from "./state";
 import type { Element } from "./jsx-runtime";
 
@@ -54,9 +55,14 @@ export class Context {
   onCreated = (f: () => void): void => { this.created.push(f); };
   onUpdated = (f: () => void): void => { this.updated.push(f); };
   onMounted = (f: () => void): void => {
-    const { own } = this;
-    queueMicrotask(guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false));
+    const { own } = this, run = guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false), unseen = own.within;
+    if (unseen === null) queueMicrotask(run);
+    else unseen.mounted(run);
   };
+  /** For a package such as a router. */
+  get out() {
+    return { begins: () => begins(this.own) };
+  }
   onUnmounted = (f: () => void): void => { this.own.onEnd(() => unread(f)); };
   expose = (api: unknown): void => {
     const { ref } = this.props;
@@ -87,7 +93,9 @@ export class Context {
   };
   errorScope = (options: { fallback?: (e: Error, retry: () => void) => Element }): void => { this.scope = options; };
   useData = <T>(key: () => string | null, load: () => Promise<T>, options: { late?: boolean } = {}): Data<T> => {
-    const data = new Data<T>(key, load);
+    const unseen = this.own.within;
+    const data = new Data<T>(key, load, () => unseen?.look());
+    if (!options.late) unseen?.load(() => data.there);
     if (data.first !== null) this.late.push(data.first);
     this.effect(() => data.follow());
     return data;

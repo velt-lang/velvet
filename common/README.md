@@ -16,6 +16,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `late` | data that comes later, fails, is asked for again, and belongs to a key that changes |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
+| `begun` | a page begun before it is shown, given up, failed |
 | `life` | an app is started, ended and started again |
 | `foreign` | text that others wrote, in every place it can stand |
 
