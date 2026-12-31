@@ -1,0 +1,293 @@
+// valley (internal): the triangles of parts. All that has one material becomes one shape.
+//
+// A corner carries, for the shaders in look.velt: `uv`, metres along and across the grain (at a cut end: from its middle), and as its
+// colour: weather, 1 at a cut end, a pattern (`PATTERN`), and a number of its own part from 0 to 1.
+
+import { Vec3, vec3 } from "velvet-math";
+import { GeometryData } from "velvet-scene3d";
+import { Chance } from "./chance";
+import { Part, Stuff } from "./parts";
+
+/** What stands for many parts far away. */
+export const PATTERN = { none: 0.0, roof: 0.5, wall: 1.0 };
+const SIDES: i64 = 12;
+const PIECES: i64 = 3;
+
+const X: Vec3 = vec3(1.0, 0.0, 0.0);
+const AXES: readonly Vec3[] = [X, vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)];
+
+function along(v: Vec3, axis: i64): f64 {
+  return axis === 0 ? v.x : axis === 1 ? v.y : v.z;
+}
+
+function placed(axis: i64, n: f64, second: f64, third: f64): Vec3 {
+  return axis === 0
+    ? vec3(n, second, third)
+    : axis === 1 ? vec3(third, n, second) : vec3(second, third, n);
+}
+
+/** How a corner looks: where on the grain it is, and whether that is a cut end. */
+type Skin = { readonly u: f64; readonly v: f64; readonly end: f64 };
+
+class Shaped {
+  readonly #positions: f32[] = [];
+  readonly #normals: f32[] = [];
+  readonly #uvs: f32[] = [];
+  readonly #colors: f32[] = [];
+  readonly #indices: u32[] = [];
+  #part: Part;
+  #pattern: f64 = 0.0;
+  #own: f64 = 0.0;
+
+  constructor(first: Part) {
+    this.#part = first;
+  }
+
+  begin(p: Part): void {
+    this.#part = p;
+    this.#pattern =
+      p.stuff === "wall" || p.stuff === "gable"
+        ? PATTERN.wall
+        : p.stuff === "roof" ? PATTERN.roof : PATTERN.none;
+    // (Far away all are in one, so that has the mean.)
+    this.#own = this.#pattern > 0.0 ? 0.5 : new Chance(p.seed).number(0.0, 1.0);
+  }
+
+  /** Where the part's own piece of grain begins, so that no two boards are the same. */
+  get shift(): f64 {
+    return this.#own * 37.0;
+  }
+
+  /** A corner at a place of the part, by its number. */
+  corner(at: Vec3, normal: Vec3, { u, v, end }: Skin): i64 {
+    const p = this.#part;
+    const [to, n] = [p.at + p.rotation.rotate(at), p.rotation.rotate(normal)];
+    this.#positions.push(to.x as f32, to.y as f32, to.z as f32);
+    this.#normals.push(n.x as f32, n.y as f32, n.z as f32);
+    this.#uvs.push(u as f32, v as f32);
+    this.#colors.push(p.weather as f32, end as f32, this.#pattern as f32, this.#own as f32);
+    return (this.#positions.length as i64) / 3 - 1;
+  }
+
+  #read(list: readonly f32[], i: i64): Vec3 {
+    return vec3(list[i * 3] as f64, list[i * 3 + 1] as f64, list[i * 3 + 2] as f64);
+  }
+
+  /** A triangle whose front is where its corners' normals point. */
+  triangle(a: i64, b: i64, c: i64): void {
+    const at = this.#read(this.#positions, a);
+    const across = (this.#read(this.#positions, b) - at).cross(this.#read(this.#positions, c) - at);
+    const out =
+      this.#read(this.#normals, a) + this.#read(this.#normals, b) + this.#read(this.#normals, c);
+    const right = across.dot(out) > 0.0;
+    this.#indices.push(a as u32, (right ? b : c) as u32, (right ? c : b) as u32);
+  }
+
+  /** Four corners in the order of two rows: a b, c d. */
+  square(a: i64, b: i64, c: i64, d: i64): void {
+    this.triangle(a, b, c);
+    this.triangle(b, d, c);
+  }
+
+  data(): GeometryData {
+    return {
+      positions: this.#positions,
+      normals: this.#normals,
+      uvs: this.#uvs,
+      colors: this.#colors,
+      indices: this.#indices,
+    };
+  }
+}
+
+/** Where on the grain a place of a box is: seen along `axis`, with the grain along `long`. */
+function skinOf(to: Shaped, p: Part, at: Vec3, axis: i64, long: i64): Skin {
+  if (p.stuff === "wall" || p.stuff === "gable") {
+    // Metres above the first joint between two logs, so that the lines of the far wall are where the logs are.
+    return { u: at.x + at.z, v: p.at.y + at.y - (p.seed as f64) * 0.001, end: 0.0 };
+  }
+  if (p.stuff === "roof") {
+    return { u: at.x, v: at.z + p.size.z * 0.5, end: 0.0 };
+  }
+  const [second, third] = [(axis + 1) % 3, (axis + 2) % 3];
+  if (axis === long) {
+    return { u: along(at, second), v: along(at, third), end: 1.0 };
+  }
+  const other = second === long ? third : second;
+  const side = (axis as f64) * 0.7;
+  return { u: along(at, long) + to.shift, v: along(at, other) + to.shift + side, end: 0.0 };
+}
+
+function longest(size: Vec3): i64 {
+  return size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+}
+
+/** A box; `edge` metres are taken off its edges, and `rough` moves its corners by up to that part of its size. */
+function box(to: Shaped, p: Part, edge: f64, rough: f64): void {
+  const chance = new Chance(p.seed + 77);
+  const long = longest(p.size);
+  const numbers: i64[] = [];
+  for (let k: i64 = 0; k < 8; k++) {
+    const sign = vec3(
+      k % 2 === 0 ? -1.0 : 1.0,
+      k / 2 % 2 === 0 ? -1.0 : 1.0,
+      k / 4 === 0 ? -1.0 : 1.0,
+    );
+    const moved = p.size * -rough;
+    const corner = vec3(
+      sign.x * (p.size.x * 0.5 + moved.x * chance.number(0.0, 1.0)),
+      sign.y * (p.size.y * 0.5 + moved.y * chance.number(0.0, 1.0)),
+      sign.z * (p.size.z * 0.5 + moved.z * chance.number(0.0, 1.0)),
+    );
+    for (let axis: i64 = 0; axis < 3; axis++) {
+      const out = AXES[axis] * along(sign, axis);
+      const at = corner - (sign - out) * edge;
+      numbers.push(to.corner(at, out, skinOf(to, p, at, axis, long)));
+    }
+  }
+  const number = (k: i64, axis: i64): i64 => numbers[k * 3 + axis];
+  const bits: readonly i64[] = [1, 2, 4];
+  for (let axis: i64 = 0; axis < 3; axis++) {
+    const [b, c] = [(axis + 1) % 3, (axis + 2) % 3];
+    const [own, second, third] = [bits[axis], bits[b], bits[c]];
+    for (const side of [0, own]) {
+      const [i, j, k, l] = [side, side + second, side + third, side + second + third];
+      to.square(number(i, axis), number(j, axis), number(k, axis), number(l, axis));
+      if (edge > 0.0) {
+        // The four edges that run along `axis`, each between two sides of the box.
+        const at = side === 0 ? 0 : second;
+        for (const more of [0, third]) {
+          const n = at + more;
+          to.square(number(n, b), number(n + own, b), number(n, c), number(n + own, c));
+        }
+      }
+    }
+  }
+  if (edge > 0.0) {
+    for (let k: i64 = 0; k < 8; k++) {
+      to.triangle(number(k, 0), number(k, 1), number(k, 2));
+    }
+  }
+}
+
+/** A shingle: its upper side, its lower end and its two sides; nobody sees the others. */
+function shingle(to: Shaped, p: Part): void {
+  const [x, y, z] = [p.size.x * 0.5, p.size.y * 0.5, p.size.z * 0.5];
+  const face = (axis: i64, sign: f64, second: f64, third: f64): void => {
+    const n = along(vec3(x, y, z), axis) * sign;
+    const all: i64[] = [];
+    for (const [s, t] of [
+      [-1.0, -1.0],
+      [1.0, -1.0],
+      [-1.0, 1.0],
+      [1.0, 1.0],
+    ] as [f64, f64][]) {
+      const at = placed(axis, n, s * second, t * third);
+      all.push(to.corner(at, AXES[axis] * sign, skinOf(to, p, at, axis, 2)));
+    }
+    to.square(all[0], all[1], all[2], all[3]);
+  };
+  face(1, 1.0, z, x);
+  face(2, 1.0, x, y);
+  face(0, 1.0, y, z);
+  face(0, -1.0, y, z);
+}
+
+/** A log along x: a little thinner at one end, and never quite straight. */
+function log(to: Shaped, p: Part): void {
+  const chance = new Chance(p.seed + 5);
+  const [bend, way, turn] = [
+    Math.min(0.012, p.size.x * 0.004),
+    chance.number(0.0, 6.28),
+    chance.number(0.0, 6.28),
+  ];
+  const rows: i64[] = [];
+  const ringAt = (i: i64, end: f64): i64 => {
+    const part = (i as f64) / (PIECES as f64);
+    const x = (part - 0.5) * p.size.x;
+    const radius = p.size.y * 0.5 * (1.03 - 0.06 * part);
+    const off = bend * Math.sin(part * Math.PI);
+    const middle = vec3(x, off * Math.cos(way), off * Math.sin(way));
+    let first: i64 = 0;
+    // (One corner more than sides, as the grain begins again there.)
+    for (let k: i64 = 0; k <= SIDES; k++) {
+      const angle = (k as f64) / (SIDES as f64) * 2.0 * Math.PI + turn;
+      const out = vec3(0.0, Math.cos(angle), Math.sin(angle));
+      const at = middle + out * radius;
+      const skin: Skin =
+        end === 0.0
+          ? { u: x + to.shift, v: (k as f64) / (SIDES as f64) * 0.7 + to.shift, end: 0.0 }
+          : { u: out.y * radius, v: out.z * radius, end: 1.0 };
+      const n = to.corner(at, end === 0.0 ? out : X * end, skin);
+      first = k === 0 ? n : first;
+    }
+    return first;
+  };
+  for (let i: i64 = 0; i <= PIECES; i++) {
+    rows.push(ringAt(i, 0.0));
+  }
+  for (let i: i64 = 0; i < PIECES; i++) {
+    for (let k: i64 = 0; k < SIDES; k++) {
+      to.square(rows[i] + k, rows[i] + k + 1, rows[i + 1] + k, rows[i + 1] + k + 1);
+    }
+  }
+  for (const [i, end] of [
+    [0.0, -1.0],
+    [PIECES as f64, 1.0],
+  ] as [f64, f64][]) {
+    const first = ringAt(i as i64, end);
+    for (let k: i64 = 1; k < SIDES - 1; k++) {
+      to.triangle(first, first + k, first + k + 1);
+    }
+  }
+}
+
+function gable(to: Shaped, p: Part): void {
+  const [a, b, c] = [p.size.x * 0.5, p.size.y * 0.5, p.size.z * 0.5];
+  // Its two faces alone: the others are below the roof and on the wall.
+  for (const side of [-1.0, 1.0]) {
+    const corner = (y: f64, z: f64): i64 => {
+      const at = vec3(side * a, y, z);
+      return to.corner(at, X * side, skinOf(to, p, at, 0, 2));
+    };
+    to.triangle(corner(-b, -c), corner(-b, c), corner(b, 0.0));
+  }
+}
+
+function add(to: Shaped, p: Part, far: bool): void {
+  to.begin(p);
+  if (p.stuff === "log") {
+    log(to, p);
+  } else if (p.stuff === "shingle") {
+    shingle(to, p);
+  } else if (p.stuff === "gable") {
+    gable(to, p);
+  } else if (p.stuff === "stone" && !far) {
+    box(to, p, Math.min(p.size.x, Math.min(p.size.y, p.size.z)) * 0.17, 0.05);
+  } else if (p.stuff === "board" && !far) {
+    box(to, p, Math.min(0.005, Math.min(p.size.x, Math.min(p.size.y, p.size.z)) * 0.2), 0.0);
+  } else {
+    box(to, p, 0.0, 0.0);
+  }
+}
+
+export type Look = "wood" | "stone" | "pane" | "dark";
+
+export const LOOKS: readonly Look[] = ["wood", "stone", "pane", "dark"];
+
+function lookOf(stuff: Stuff): Look {
+  return stuff === "stone" || stuff === "pane" || stuff === "dark" ? stuff : "wood";
+}
+
+/** The shape of all parts that look so, or null when there are none. `far`: without the small edges. */
+export function shapedOf(parts: readonly Part[], look: Look, far: bool): GeometryData | null {
+  const mine = parts.filter((p) => p.seen && lookOf(p.stuff) === look);
+  if (mine.length === 0) {
+    return null;
+  }
+  const to = new Shaped(mine[0]);
+  for (const p of mine) {
+    add(to, p, far);
+  }
+  return to.data();
+}

@@ -37,6 +37,8 @@ const cabin = house({ kind: "cabin", wide: 5.2, deep: 4.2, high: 2.4, seed: 7 })
 | Chimney | field stones, 0.6 m above the ridge |
 | Steps, terrace, railing | boards 0.14 m wide with a gap of 6 mm, on posts; a railing 0.95 m high |
 
+With the parts comes what the game (E35) must know to put a house somewhere: the ground it takes with its steps, from corner to corner, and the places where somebody can stand on it. The way onto the clubhouse's terrace is level, without a step, from one side.
+
 The bridge, the bench, the sign and the tee's mat are lists of the same parts. The clubhouse is the cabin's kit with a longer body, a terrace along one side and a porch roof.
 
 **From a level file** (E26): `{ "kind": "house", "at": [...], "turn": 30, "style": "cabin", "size": [5.2, 4.2], "seed": 7 }`. Nothing else, so that the kit may get better without a change in files. Each has a test that it stands: no log hangs in the air, no stone floats, the door can be reached.

@@ -1,0 +1,164 @@
+// valley (tool): pictures of what is built in the valley, off the screen, without a window or a sound. In the app's folder:
+//   velt run --release --backend cranelift tools/house.velt <folder> <width> <height> [view …]
+// A view: `near`, `far`, `day` (near by, at noon), `simple` (the far form, near by), `edge0` and `edge1` (one step before and behind the
+// distance where one goes over into the other), `tee`. Without one: the first three and `far` by day. LOOKS as in look.velt.
+
+import { openWrite } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Light, Quat, Renderer, rgb, Sky, Vec3, vec3 } from "velvet-scene3d";
+import { cabin } from "../src/houses/cabin";
+import { House, HousePlace, turnOf } from "../src/houses/house";
+import { Looked } from "../src/houses/look";
+import { Ground } from "../src/houses/parts";
+import { bench, mat, sign } from "../src/houses/tee";
+import { Land } from "../src/land";
+import { looksOf } from "../src/looks";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { toPool, toStream, toWay } from "../src/shape";
+import { Walk } from "../src/walk";
+
+/** Where the simple form begins. */
+const REACH: f64 = 40.0;
+const NOON: Vec3 = vec3(0.35, 0.80, 0.48).normalized();
+
+/** The most level place by the pool with no tree within 6 m: where the cabin stands, for its picture. */
+function clearing(scene: Scene): Vec3 {
+  const { land } = scene;
+  let [best, at] = [Infinity, vec3(0.0, 0.0, 0.0)];
+  for (let x = -120.0; x < 120.0; x += 3.0) {
+    for (let z = -60.0; z < 130.0; z += 3.0) {
+      const away = toPool(x, z);
+      const free = away > 12.0 && away < 60.0 && toWay(x, z) > 7.0 && toStream(x, z) > 9.0;
+      if (!free || scene.wood.some((t) => Math.hypot(t.at.x - x, t.at.z - z) < 6.0)) {
+        continue;
+      }
+      const all = [
+        land.at(x - 3.0, z - 3.0),
+        land.at(x + 3.0, z - 3.0),
+        land.at(x - 3.0, z + 3.0),
+        land.at(x + 3.0, z + 3.0),
+      ];
+      const high = all.reduce((a, b) => Math.max(a, b), -Infinity);
+      const low = all.reduce((a, b) => Math.min(a, b), Infinity);
+      if (high - low < best && low > 0.5) {
+        [best, at] = [high - low, vec3(x, high + 0.15, z)];
+      }
+    }
+  }
+  return at;
+}
+
+/** The ground around a place, as whoever builds there measures it: from the floor, along the house's own axes. */
+function groundAt(land: Land, at: Vec3, turn: f64): Ground {
+  const rotation = turnOf(turn);
+  return (x, z) => {
+    const to = rotation.rotate(vec3(x, 0.0, z));
+    return land.at(at.x + to.x, at.z + to.z) - at.y;
+  };
+}
+
+function noon(scene: Scene): void {
+  const { world } = scene;
+  world.sky = new Sky({
+    zenith: rgb(0x3f74c4),
+    horizon: rgb(0xbcd2e6),
+    ground: rgb(0x55584c),
+    intensity: 1.0,
+    sun: NOON,
+    sunIntensity: 9.0,
+  });
+  const light = Light.sun({ color: rgb(0xfff4e4), intensity: 4.5, shadows: true });
+  world.setLight(scene.air.sun, light);
+  world.setRotation(scene.air.sun, Quat.lookAlong(NOON * -1.0));
+}
+
+/** Where the eye is for a view, from the house's middle, along its own axes, and what it looks at. */
+function eyeOf(view: string): [Vec3, Vec3] {
+  if (view.startsWith("edge")) {
+    // (A step of a person: 0.7 m.)
+    const away = view === "edge0" ? REACH - 0.35 : REACH + 0.35;
+    return [vec3(0.5, 0.04, 0.865) * away, vec3(0.0, 1.6, 0.0)];
+  }
+  if (view === "far" || view === "farday") {
+    return [vec3(24.0, 0.0, 41.0), vec3(0.0, 1.6, 0.0)];
+  }
+  return view === "tee"
+    ? [vec3(9.6, 0.0, 9.5), vec3(6.8, 0.6, 5.0)]
+    : [vec3(4.6, 0.0, 7.6), vec3(-0.2, 1.7, 0.0)];
+}
+
+async function main() {
+  const [folder, width, height] = [
+    process.argv[2] ?? ".",
+    parseInt(process.argv[3] ?? "1280") as i32,
+    parseInt(process.argv[4] ?? "720") as i32,
+  ];
+  const asked = process.argv.slice(5);
+  const views = asked.length === 0 ? ["near", "far", "day", "farday"] : asked;
+  const target = Texture.create(width, height, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  const looks = looksOf(process.env.LOOKS);
+  const renderer = new Renderer({
+    format: Format.Rgba8,
+    samples: looks.samples,
+    fineError: looks.rocks,
+    scale: parseFloat(process.env.SCALE ?? "1"),
+  });
+  const scene = new Scene(new Land(), false, looks);
+  await scene.rocks({ fine: 24 });
+  new Pool(scene, new Walk(scene.land, [], [])).draw(1.0);
+  const { land, world, camera } = scene;
+  const at = clearing(scene);
+  // Its front looks at the pool's light.
+  const turn = Math.atan2(0.80, 0.52) - 0.5;
+  const looked = new Looked(scene.grain.rock);
+  const place: HousePlace = { at, turn, ground: at.y - 0.3 };
+  const house = new House(
+    world,
+    cabin({ seed: 7, ground: groundAt(land, at, turn) }),
+    looked,
+    place,
+  );
+  const { near, far } = house.triangles;
+  console.log(`a cabin at ${at}: ${near} triangles, ${far} far away`);
+  const rotation = turnOf(turn);
+  const beside = (x: f64, z: f64, up: f64): HousePlace => {
+    const to = at + rotation.rotate(vec3(x, 0.0, z));
+    const ground = land.at(to.x, to.z);
+    return { at: vec3(to.x, ground + up, to.z), turn, ground };
+  };
+  for (const p of [beside(6.8, 4.0, 0.2)]) {
+    new House(world, mat(3, groundAt(land, p.at, turn)), looked, p);
+  }
+  const [seat, board] = [beside(5.2, 6.4, 0.0), beside(8.6, 5.2, 0.0)];
+  new House(world, bench(3, groundAt(land, seat.at, turn)), looked, seat);
+  new House(world, sign(3, groundAt(land, board.at, turn)), looked, board);
+  for (const view of views) {
+    if (view.endsWith("day")) {
+      noon(scene);
+    }
+    const [from, to] = eyeOf(view);
+    const eye = at + rotation.rotate(from);
+    const position = vec3(eye.x, land.at(eye.x, eye.z) + 1.65, eye.z);
+    camera.position = position;
+    camera.rotation = Quat.lookAlong((at + rotation.rotate(to) - position).normalized());
+    house.draw(
+      position,
+      view === "simple"
+        ? 0.0
+        : view.startsWith("edge") ? REACH : view.startsWith("far") ? REACH : 1000.0,
+    );
+    await scene.ready(position);
+    scene.draw(position, 1.0 / 60.0);
+    await renderer.prepare(world, camera);
+    renderer.render(world, camera, target);
+    const png = encodePng({ width: width as i64, height: height as i64, pixels: target.read() });
+    const f = await openWrite(`${folder}/${view}.png`);
+    await f.writeBytes(png);
+    await f.close();
+    const s = renderer.stats;
+    console.log(`${view}: ${s.objects} objects, ${s.draws} draws, ${s.triangles} triangles`);
+  }
+  scene.dispose();
+}
