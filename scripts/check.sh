@@ -36,6 +36,8 @@ step "one wgpu-native for C and Rust" scripts/same-headers.sh
 step "other headers are told of" scripts/same-headers-test.sh
 step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
+step "a page has what is asked of it" scripts/web/host-modules.pl
+step "what it lacks is told of" scripts/web/host-modules-test.sh
 step "one number for Velvet" scripts/velvet-version.pl
 step "another number is told of" scripts/velvet-version-test.sh
 step "the docs' example is the one that runs" scripts/docs-example.sh
