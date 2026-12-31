@@ -58,9 +58,8 @@ if (typeof document === "undefined") addEventListener("message", answer);
 const PNG = 137;
 const four = (bytes, at) => new DataView(bytes.buffer, bytes.byteOffset).getUint32(at);
 
-/** Whether the browser would give something else than the file's numbers: 16 bits a colour, of which it takes the nearest 8, or a picture that it turns. */
-function isOdd(png) {
-  if (png[24] === 16) return true;
+/** Whether a browser may turn this one. */
+function isTurned(png) {
   for (let at = 8; at + 12 <= png.length; at += four(png, at) + 12) if (four(png, at + 4) === 0x65584966) return true; // eXIf
   return false;
 }
@@ -95,13 +94,13 @@ export default function media() {
       waiting.clear();
     };
   };
-  return {
+  const imports = {
     media_begin: (bytes) => (jobs.set(++last, { state: BROKEN, bytes: bytes.slice() }), last),
     async media_run(id) {
       const { bytes } = jobs.get(id);
       const made = await new Promise((done) => {
         if (worker === null) begin();
-        if (!worker || (bytes[0] === PNG && isOdd(bytes))) return void done({ state: NO_DECODER });
+        if (!worker || (bytes[0] === PNG && isTurned(bytes))) return void done({ state: NO_DECODER });
         waiting.set(id, done);
         worker.postMessage({ id, bytes: bytes[0] === PNG ? bytes : withoutTurn(bytes) });
       });
@@ -116,4 +115,5 @@ export default function media() {
       if (state === FINE) into.set(pixels);
     },
   };
+  return imports;
 }
