@@ -151,10 +151,10 @@ with other work: a frame of scrolling through 100,000 rows of unknown height tak
 
 ## Velt
 
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `966c62a3a0`, and an installed `velt` to link it with:
+Velvet needs a build of Velt newer than its last release (0.6.0), at commit `94c11af9d9`, and an installed `velt` to link it with:
 
 ```sh
-git clone https://github.com/velt-lang/velt && cd velt && git checkout 966c62a3a0
+git clone https://github.com/velt-lang/velt && cd velt && git checkout 94c11af9d9
 
 # macOS and Linux
 scripts/package.sh --no-bundled-linker --no-archive
