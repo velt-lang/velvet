@@ -2,8 +2,9 @@
 // of the page. So there is one, which nobody sees, where the program's caret is, and in it stands the program's text around the caret:
 // a keyboard reads there what it corrects.
 //
-// What the user does to that field is told as events, and the program's answer is what stands in the field next. The two speak in messages only: nothing is
-// asked for and waited for, as a program in a worker can't answer at once.
+// What the user does to that field is told as events, and the program's answer is what stands in the field next. An answer may come late, when the
+// user has typed on: so what is typed has numbers, and each answer goes with the last one that the program had taken. An older one doesn't touch the
+// field, or a letter would be gone from it that the program is about to get.
 //
 // A phone shows its keyboard only for a field that gets the focus while a finger is lifted, before the program could say whether there is
 // anything to type. So after each tap the field has the focus, and `inputmode` says whether there is a keyboard.
@@ -14,13 +15,26 @@ const [BACK, NEWLINE, UNDO, REDO] = [64, 80, 99, 100];
 const MEANS = { insertLineBreak: NEWLINE, insertParagraph: NEWLINE, historyUndo: UNDO, historyRedo: REDO };
 /** Done by the program, by its keys and the clipboard's events; or there is nothing of the kind. */
 const NOT_OURS = /^(insertFromPaste|insertFromDrop|insertFromYank|deleteByCut|deleteByDrag|format)/;
-/** So long may the program take to say what it made of a text (ms); after it the field has again what it said last. */
+/** So long may the program take to say what it made of a text, once it has taken it (ms); after it the field has again what it said last. */
 const ANSWER = 500;
 /** A sentence's first letter, corrections: only where the program tells its text. A password has none. */
 const HELPS = { autocapitalize: ["off", "sentences"], autocorrect: ["off", "on"], spellcheck: ["false", "true"] };
 
-export default function typingHost(host) {
-  const { canvas } = host;
+export default function typingHost(host, page) {
+  let taken = 0;
+  host.typed = (n) => {
+    taken = n;
+    page.tell("taken", n);
+  };
+  const imports = {
+    typing_set: (...given) => page.tell("set", taken, ...given),
+  };
+  return imports;
+}
+
+/** The page's half (platform.mjs says what that is): gives `page.typing`. */
+typingHost.page = (page, program) => {
+  const { canvas } = page;
   const field = document.createElement("textarea");
   field.tabIndex = -1;
   field.autocomplete = "off";
@@ -30,7 +44,10 @@ export default function typingHost(host) {
     "color: transparent; background: transparent; caret-color: transparent; resize: none; overflow: hidden; white-space: pre; font-size: 16px; pointer-events: none";
   canvas.after(field);
 
-  let [say, typing, byFinger] = [() => {}, false, false];
+  let [tell, typing, byFinger] = [() => {}, false, false];
+  /** How often something was typed. */
+  let sent = 0;
+  const say = (event) => tell({ ...event, typed: ++sent });
   /**
    * What the program said last, and what stands in the field with what the user did since. `lead`: 1 when a line break stands before the text: a keyboard says
    * nothing of a deletion where there is nothing to delete, but in the program there may be something. `start`: where `value` begins in the program's text;
@@ -70,12 +87,10 @@ export default function typingHost(host) {
     // (A line break that no `beforeinput` told.)
     const means = from < was.lead ? BACK : text === "\n" ? NEWLINE : 0;
     if (means) {
-      write(agreed);
+      write(was);
       return say({ kind: EDIT, a: means });
     }
     now = { ...was, value: field.value, from: field.selectionStart, to: field.selectionEnd };
-    clearTimeout(answer);
-    answer = setTimeout(() => base === null && write(agreed), ANSWER);
     if (was.start < 0 && text === "") return say({ kind: EDIT, a: BACK });
     say({ kind: COMMIT, text, ...places(from, to, was) });
   };
@@ -98,8 +113,6 @@ export default function typingHost(host) {
     const whole = first === from ? text : field.value.slice(first, field.value.length - (base.value.length - base.to));
     now = { ...base, value: field.value, from: field.selectionStart, to: field.selectionEnd };
     base = null;
-    clearTimeout(answer);
-    answer = setTimeout(() => base === null && write(agreed), ANSWER);
     say({ kind: COMPOSE, a: 0, b: 0, c: -1, d: -1, x: -1, y: -1, text: "" });
     if (whole !== "") say({ kind: COMMIT, c: -1, d: -1, text: whole });
   };
@@ -129,11 +142,11 @@ export default function typingHost(host) {
   };
   const has = () => document.activeElement === canvas || document.activeElement === field;
 
-  host.typing = {
+  page.typing = {
     field,
-    /** `tell(event)`: for one window after another. */
-    open(tell) {
-      [say, typing, byFinger, base] = [tell, false, false, null];
+    /** `say(event)`: for one window after another. */
+    open(say) {
+      [tell, typing, byFinger, base] = [say, false, false, null];
     },
     get on() {
       return typing;
@@ -148,8 +161,14 @@ export default function typingHost(host) {
     },
   };
 
-  const imports = {
-    typing_set(on, x, y, width, height, text, start, from, to) {
+  program.told = {
+    /** The program has all up to the n-th, and says what it made of it, or nothing. */
+    taken(n) {
+      clearTimeout(answer);
+      if (n === sent) answer = setTimeout(() => base === null && write(agreed), ANSWER);
+    },
+    /** `n`: the last that it knew of. */
+    set(n, on, x, y, width, height, text, start, from, to) {
       const was = typing;
       typing = on !== 0;
       if (!typing) {
@@ -166,12 +185,13 @@ export default function typingHost(host) {
       for (const [name, values] of Object.entries(HELPS)) if (field.getAttribute(name) !== values[tells]) field.setAttribute(name, values[tells]);
       const style = { left: `${canvas.offsetLeft + x}px`, top: `${canvas.offsetTop + y}px`, height: `${Math.max(height, 1)}px`, lineHeight: `${Math.max(height, 1)}px` };
       for (const [name, value] of Object.entries(style)) if (field.style[name] !== value) field.style[name] = value;
-      if (base === null) {
+      // (What was typed into a window before this one nobody takes any more.)
+      if (!was) sent = n;
+      if (base === null && n === sent) {
         clearTimeout(answer);
         write(agreed);
       }
       if (!was && has()) take();
     },
   };
-  return imports;
-}
+};

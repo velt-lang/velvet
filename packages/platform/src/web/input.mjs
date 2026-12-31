@@ -8,15 +8,19 @@ const BUTTONS = [0, 2, 1, 3, 4];
 /** After so many ms without a step two fingers on a trackpad are said to be lifted: no browser tells. */
 const PINCH_OVER = 200;
 
-/** Gives `host.listen` (platform.mjs says what `host` is), for one window after another. */
-export default function inputHost(host) {
-  host.listen = (say, mac, signal) => listen(host, say, mac, signal);
+/** All of it is the page's half (platform.mjs says what that is). */
+export default function inputHost() {
   // (A page has only the modules that its program calls: so each window asks for this one.)
   const imports = {
     input_open: () => {},
   };
   return imports;
 }
+
+/** Gives `page.listen`, for one window after another. */
+inputHost.page = (page) => {
+  page.listen = (say, mac, signal) => listen(page, say, mac, signal);
+};
 
 /** `say(event)`: an event happened. `signal`: ends it all. */
 function listen({ canvas, typing }, say, mac, signal) {

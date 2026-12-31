@@ -6,19 +6,31 @@ const lines = [];
 const decoders = new Map([[1, new TextDecoder()], [2, new TextDecoder()]]);
 const result = (globalThis.velvetWebTest = { lines, done: false, exit: null, error: null, canvas });
 
+const MESSAGES = location.search === "?messages";
+/** Messages between the halves that nobody has heard yet. */
+let onTheWay = 0;
+/** What a test did and what a browser did are heard on the other side before the next step, as without messages. */
+const told = async () => {
+  while (onTheWay > 0) await new Promise((go) => setTimeout(go));
+};
+
 // Each `act` of a test waits here for the runner's answer.
 const acts = new Map();
 let nextAct = 0;
-result.answered = ({ id, ok, value }) => {
+result.answered = async ({ id, ok, value }) => {
+  if (onTheWay > 0) await told();
   const { resolve, reject } = acts.get(id);
   acts.delete(id);
   if (ok) resolve(value);
   else reject(new Error(value));
 };
-const acted = (method, params) => new Promise((resolve, reject) => {
-  acts.set(++nextAct, { resolve, reject });
-  velvetAct(JSON.stringify({ id: nextAct, method, params: JSON.parse(params) }));
-});
+const acted = async (method, params) => {
+  if (onTheWay > 0) await told();
+  return new Promise((resolve, reject) => {
+    acts.set(++nextAct, { resolve, reject });
+    velvetAct(JSON.stringify({ id: nextAct, method, params: JSON.parse(params) }));
+  });
+};
 
 function say(text) {
   lines.push(text);
@@ -34,17 +46,40 @@ function draw() {
   context.fillRect(0, 0, canvas.width, canvas.height);
 }
 
+/**
+ * The ends between a module's two halves, as packages/web/src/page.mjs has them: a call. With `?messages` in the address each goes by the browser's
+ * messages instead, as to a worker. And while `velvetWebTest.held` is a list, what the program tells the page waits in it, for the test to let go.
+ */
+function ends() {
+  const [one, other] = [{ told: {} }, { told: {} }];
+  const over = (to) => {
+    if (!MESSAGES) return (what, ...given) => void to.told[what](...given);
+    const { port1, port2 } = new MessageChannel();
+    port2.onmessage = ({ data: [what, ...given] }) => {
+      onTheWay--;
+      to.told[what](...given);
+    };
+    return (...all) => ++onTheWay && port1.postMessage(all, all.filter((one) => one instanceof MessagePort));
+  };
+  const [toProgram, toPage] = [over(other), over(one)];
+  one.tell = toProgram;
+  other.tell = (...all) => void (result.held ? result.held.push(() => toPage(...all)) : toPage(...all));
+  return [one, other];
+}
+
 draw();
+if (MESSAGES) say("(The halves of each module speak by messages.)\n");
 import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
   let rt;
   const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
-  const made = {};
+  const [made, page] = [{}, { canvas }];
   for (const name of ["typing", "platform", "input", "text", "kept", "files", "media", "mixer", "sound"]) {
     const { default: make } = await import(`./${name}.mjs`);
     await make.ready?.(host);
-    made[`velvet:${name}`] = make(host);
+    const [toProgram, toPage] = ends();
+    made[`velvet:${name}`] = make(host, toPage, make.page?.(page, toProgram));
   }
   const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
