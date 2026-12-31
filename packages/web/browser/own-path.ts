@@ -1,4 +1,4 @@
-// The page's: packages/core/src/own-path.velt has the reasons, and its tests run on this file too (../../page/signals.mjs).
+// The page's: packages/core/src/own-path.velt has the reasons, and its tests run on this file too (common/page/signals.mjs).
 
 /** How often an address may be encoded, one in another's in another's. */
 const TURNS = 4;

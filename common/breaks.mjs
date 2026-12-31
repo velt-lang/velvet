@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
-const common = new URL("./", import.meta.url).pathname, work = `${resolve(process.argv[2])}/breaks`;
+const common = new URL("./", import.meta.url).pathname, root = new URL("../", import.meta.url).pathname, work = `${resolve(process.argv[2])}/breaks`;
 const lines = readFileSync(`${common}breaks.txt`, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#")).map((l) => l.split(" | "));
 const run = (args, env = {}) => new Promise((done) => {
   execFile(process.execPath, args, { env: { ...process.env, ...env }, timeout: 60000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: out + err }));
@@ -14,7 +14,7 @@ let bad = 0;
 async function one([file, text, instead, app], i) {
   const folder = dirname(file), copy = `${work}/${i}/${folder}`, at = `${copy}/${basename(file)}`;
   mkdirSync(copy, { recursive: true });
-  cpSync(`${common}whole/${folder}`, copy, { recursive: true });
+  cpSync(`${root}${folder}`, copy, { recursive: true });
   const was = readFileSync(at, "utf8");
   const tell = (word, why) => { if (word !== "ok  ") bad++; console.log(`${word} ${file}: ${text.slice(0, 70)} -> ${instead.slice(0, 40)}: ${why}`); };
   if (!was.includes(text)) return tell("STALE", "there is no such text");
