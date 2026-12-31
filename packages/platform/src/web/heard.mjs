@@ -56,7 +56,9 @@ heardHost.page = (page, program) => {
     for (const [name, value] of Object.entries(says)) if (value !== undefined && node.says?.[name] !== value) node.e.setAttribute(name, value);
     node.says = says;
     node.e.id = idOf(id);
-    if (node.it.children.length === 0 && node.e.textContent !== node.it.text) node.e.textContent = node.it.text;
+    // (What a combobox shows is what is in it, for the web.)
+    const text = node.it.role === "combobox" ? node.it.valueText ?? "" : node.it.text;
+    if (node.it.children.length === 0 && node.e.textContent !== text) node.e.textContent = text;
   };
   const place = ({ e, it }, x, y) => {
     const style = { left: `${it.x - x}px`, top: `${it.y - y}px`, width: `${it.width}px`, height: `${it.height}px` };

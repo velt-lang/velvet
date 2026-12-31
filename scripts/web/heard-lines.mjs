@@ -1,9 +1,10 @@
 // web: what a browser gives to screen readers, its own tree of the page (the protocol's `Accessibility.getFullAXTree`), as lines: each a role, a name and
 // what else is said, what is in it further in. For test.mjs (`Runner.heard`) and app-test.mjs.
 
-/** Said of nearly everything, or how the browser came to it. */
-const QUIET = new Set(["focusable", "editable", "settable", "root", "multiline", "readonly", "required", "invalid", "hasPopup", "level", "valuemin", "valuemax",
-  "autocomplete", "orientation", "multiselectable", "live", "atomic", "relevant", "url", "busy"]);
+/** How the browser came to it, or what it says of nearly everything. */
+const QUIET = new Set(["focusable", "editable", "settable", "root", "autocomplete", "atomic", "relevant", "url", "describedby", "labelledby", "valuemin", "valuemax"]);
+/** Whether these are so is said also when they aren't. */
+const EITHER = new Set(["checked", "expanded", "selected"]);
 
 /** `nodes`: the answer's. Boxes without a meaning are left out, and what is in them moves up; letters are told by who has them. */
 export function linesOf(nodes) {
@@ -15,9 +16,10 @@ export function linesOf(nodes) {
     const plain = node.ignored || ["generic", "none", "RootWebArea", "StaticText"].includes(role);
     const told = !plain || (role === "StaticText" && !node.ignored);
     if (told) {
-      const more = (node.properties ?? []).flatMap(({ name, value: { value } }) => {
-        if (value === undefined || value === "" || (QUIET.has(name) && (value === false || value === "false" || value === 0 || value === "off" || name === "focusable" || name === "atomic" || name === "relevant"))) return [];
-        return [value === true || value === "true" ? name : `${name} ${value}`];
+      const more = (node.properties ?? []).filter(({ name }) => !QUIET.has(name)).flatMap(({ name, value: { value } }) => {
+        if (value === true || value === "true") return [name];
+        if (value === false || value === "false") return EITHER.has(name) ? [`not ${name}`] : [];
+        return value === undefined || value === "" || value === 0 || value === "off" ? [] : [`${name} ${value}`];
       });
       const value = node.value?.value ?? "";
       const description = node.description?.value ?? "";
