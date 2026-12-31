@@ -35,7 +35,7 @@ function odd(path, body, request, response) {
 }
 
 try {
-  await withBrowser(root, { path, flags, odd }, async ({ origin, send, evaluate, on }) => {
+  await withBrowser(root, { path, flags, odd, limit }, async ({ origin, send, evaluate, on }) => {
     on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
       failed = true;
       console.error(exceptionDetails.exception?.description ?? "uncaught browser exception");
