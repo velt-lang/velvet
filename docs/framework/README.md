@@ -119,3 +119,6 @@ who didn't write it has read it. `common/targets.txt` says in one line what a ta
 | a list written out isn't taken for a type that has `undefined` and lists of itself | name the inner list: `const inner: Child[] = […]` |
 | a generic method can't be taken out of an object | a getter that gives a generic arrow function |
 | `JSON.stringify` of a `T \| undefined` | keep the value in a list of none or one |
+| `const slots = { row: … }` can't be a tag's slots: an object made with less can't be spread as one that may have more | write it in the tag, or `const slots: Slots<P> = { row: … }` |
+| a type parameter's constraint isn't enough to make an empty object of it (`{} as S`) | through an `any`, once: `made` in `packages/core/src/slots.velt` |
+| a field assigned through an `any`, or one spread, anywhere in a program: nobody in it may hand on an object as one of a type with more | `propsOf` (a model given as a function) and `slotsOf` do both, so: write objects where they are used, or give them their type |
