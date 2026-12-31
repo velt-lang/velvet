@@ -21,7 +21,7 @@ export abstract class History {
 /** In memory, for windows, phones and tests: `new MemoryHistory("/books")`. Going somewhere after going back forgets what was ahead, as a browser does. */
 export class MemoryHistory extends History {
   #all: string[];
-  #now: i64 = 0;
+  #now: number = 0;
   #heard: ((address: string) => void)[] = [];
 
   constructor(start: string = "/") {
@@ -43,8 +43,8 @@ export class MemoryHistory extends History {
   }
   /** At once. Beyond either end it does nothing, and nobody hears of it. */
   go(by: number): void {
-    const to = this.#now + (Math.trunc(by) as i64);
-    if (to < 0 || to >= (this.#all.length as i64) || to === this.#now) {
+    const to = this.#now + (Math.trunc(by));
+    if (to < 0 || to >= (this.#all.length) || to === this.#now) {
       return;
     }
     this.#now = to;

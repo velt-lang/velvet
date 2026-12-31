@@ -1,19 +1,18 @@
 // router (internal): `Table`, which line of an app's table has an address. It is made when the program starts, never changes after, and one is
 // enough for all requests.
 
-import type { Out } from "velvet/core";
-import { Entry, LayoutEntry, MovedEntry, PageEntry } from "./entry";
+import { LayoutLine, Line, MovedLine, PageLine } from "./entry";
 import { readPath } from "./path";
 import type { Address } from "./path";
 import type { AnyRoute } from "./route";
 
 /** What an address leads to. "moved": to `to`, for good. "missing": nobody has it; `layouts` is then what stands around that all the same. */
-export type Found<O extends Out> = {
+export type Found = {
   readonly kind: "page" | "moved" | "missing";
-  readonly page: PageEntry<O> | null;
+  readonly page: PageLine | null;
   readonly route: AnyRoute | null;
   /** The outermost first. */
-  readonly layouts: readonly LayoutEntry<O>[];
+  readonly layouts: readonly LayoutLine[];
   readonly params: Record<string, string>;
   readonly search: string;
   readonly hash: string;
@@ -21,21 +20,21 @@ export type Found<O extends Out> = {
 };
 
 /** A line with a route of its own, and the layouts around it. */
-type Line<O extends Out> = {
-  readonly entry: Entry<O>;
+type Spot = {
+  readonly entry: Line;
   readonly route: AnyRoute;
-  readonly layouts: readonly LayoutEntry<O>[];
+  readonly layouts: readonly LayoutLine[];
 };
 
 /** Where one is after some parts of a path: what may come next. */
-class Node<O extends Out> {
-  readonly #fixed: Map<string, Node<O>> = new Map<string, Node<O>>();
-  #one: Node<O> | null = null;
-  #rest: Line<O> | null = null;
-  #here: Line<O> | null = null;
+class Node {
+  readonly #fixed: Map<string, Node> = new Map<string, Node>();
+  #one: Node | null = null;
+  #rest: Spot | null = null;
+  #here: Spot | null = null;
 
   /** Only while the table is made. */
-  add(line: Line<O>, from: i64): void {
+  add(line: Spot, from: number): void {
     const { parts, path } = line.route.form;
     const part = from < parts.length ? parts[from] : null;
     const was = part === null ? this.#here : part.kind === "rest" ? this.#rest : null;
@@ -47,18 +46,18 @@ class Node<O extends Out> {
     } else if (part.kind === "rest") {
       this.#rest = line;
     } else if (part.kind === "one") {
-      const next = this.#one ?? new Node<O>();
+      const next = this.#one ?? new Node();
       this.#one = next;
       next.add(line, from + 1);
     } else {
-      const next = this.#fixed.get(part.text) ?? new Node<O>();
+      const next = this.#fixed.get(part.text) ?? new Node();
       this.#fixed.set(part.text, next);
       next.add(line, from + 1);
     }
   }
 
   /** A fixed part goes before a param, a param before the rest; where one leads nowhere the next is tried. */
-  find(parts: readonly string[], from: i64): Line<O> | null {
+  find(parts: readonly string[], from: number): Spot | null {
     if (from === parts.length) {
       return this.#here;
     }
@@ -68,25 +67,21 @@ class Node<O extends Out> {
   }
 }
 
-export class Table<O extends Out> {
-  readonly #root: Node<O> = new Node<O>();
+export class Table {
+  readonly #root: Node = new Node();
   /** The layouts that say what is missing in them, those with the longest paths first. */
-  readonly #missing: readonly Line<O>[];
+  readonly #missing: readonly Spot[];
 
   /** Throws for two lines with the same addresses, and for one outside of its layout's route. */
-  constructor(entries: readonly Entry<O>[]) {
-    const missing: Line<O>[] = [];
+  constructor(entries: readonly Line[]) {
+    const missing: Spot[] = [];
     this.#take(entries, [], missing);
     this.#missing = missing.sort((a, b) => b.route.form.parts.length - a.route.form.parts.length);
   }
 
-  #take(
-    entries: readonly Entry<O>[],
-    layouts: readonly LayoutEntry<O>[],
-    missing: Line<O>[],
-  ): void {
+  #take(entries: readonly Line[], layouts: readonly LayoutLine[], missing: Spot[]): void {
     for (const entry of entries) {
-      const route = routeOf(entry);
+      const { route } = entry;
       if (route !== null) {
         const outer = layouts.find((l) => l.route !== null && !route.form.begins(l.route.form));
         if (outer !== undefined) {
@@ -95,7 +90,7 @@ export class Table<O extends Out> {
           );
         }
       }
-      if (entry instanceof LayoutEntry) {
+      if (entry instanceof LayoutLine) {
         const inside = [...layouts, entry];
         if (route !== null && entry.options?.missing !== undefined) {
           missing.push({ entry, route, layouts: inside });
@@ -107,7 +102,7 @@ export class Table<O extends Out> {
     }
   }
 
-  find(address: string): Found<O> {
+  find(address: string): Found {
     const read = readPath(address);
     const line = read === null ? null : this.#root.find(read.parts, 0);
     if (read === null || line === null) {
@@ -116,9 +111,9 @@ export class Table<O extends Out> {
     const { entry, route, layouts } = line;
     const params = route.form.beginning(read.parts) ?? {};
     const { path, bent, search, hash } = read;
-    const found: Found<O> = {
+    const found: Found = {
       kind: "page",
-      page: entry instanceof PageEntry ? entry : null,
+      page: entry instanceof PageLine ? entry : null,
       route,
       layouts,
       params,
@@ -126,7 +121,7 @@ export class Table<O extends Out> {
       hash,
       to: "",
     };
-    if (entry instanceof MovedEntry) {
+    if (entry instanceof MovedLine) {
       const to = movedTo(entry, params, search);
       return to === null ? this.#lost(read) : { ...found, kind: "moved", to };
     }
@@ -135,8 +130,8 @@ export class Table<O extends Out> {
       : found;
   }
 
-  #lost(read: Address | null): Found<O> {
-    const nobody: Found<O> = {
+  #lost(read: Address | null): Found {
+    const nobody: Found = {
       kind: "missing",
       page: null,
       route: null,
@@ -158,22 +153,8 @@ export class Table<O extends Out> {
   }
 }
 
-function routeOf<O extends Out>(entry: Entry<O>): AnyRoute | null {
-  if (entry instanceof PageEntry) {
-    return entry.route;
-  }
-  if (entry instanceof MovedEntry) {
-    return entry.route;
-  }
-  return entry instanceof LayoutEntry ? entry.route : null;
-}
-
 /** Null: what the old address says can be no param of the new one. Somebody wrote it by hand, so nobody has it. */
-function movedTo<O extends Out>(
-  entry: MovedEntry<O>,
-  params: Record<string, string>,
-  search: string,
-): string | null {
+function movedTo(entry: MovedLine, params: Record<string, string>, search: string): string | null {
   try {
     return entry.to(params, search);
   } catch (e) {

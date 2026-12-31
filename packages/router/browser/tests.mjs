@@ -1,0 +1,51 @@
+// router: this package's tests on the page's half: the two promise the same. usage: node tests.mjs. $COMMON_NODE: the folder with esbuild
+// (scripts/quick.sh makes it).
+
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
+const here = new URL("./", import.meta.url).pathname, tests = resolve(here, "../tests"), core = resolve(here, "../../../common/whole/web/index.ts");
+const all = [];
+let around = "";
+const told = (seen, wanted) => ({ message: `seen ${JSON.stringify(seen)}, wanted ${JSON.stringify(wanted)}` });
+const kit = {
+  describe: (name, run) => { around = `${name} > `; run(); around = ""; },
+  it: (name, run) => all.push([`${around}${name}`, run]),
+  expect: (seen) => ({
+    toBe: (wanted) => assert.equal(seen, wanted),
+    toContain: (part) => assert.ok(seen.includes(part), told(seen, part).message),
+    toBeGreaterThan: (least) => assert.ok(seen > least, told(seen, least).message),
+    toThrow: (why) => assert.throws(seen, (e) => why === undefined || e.message.includes(why)),
+  }),
+};
+// (A test in Velt's words is TypeScript as well, but for how it names our own files.)
+const files = {
+  name: "files",
+  setup(b) {
+    b.onResolve({ filter: /^velvet\/core$/ }, () => ({ path: core }));
+    b.onResolve({ filter: /^\.\.\/src\/lib$/ }, () => ({ path: `${here}index.ts` }));
+    b.onResolve({ filter: /^\.\/router$/ }, () => ({ path: "router", namespace: "later" }));
+    b.onLoad({ filter: /.*/, namespace: "later" }, () => ({ contents: "export const router = null, RouterView = null;" }));
+  },
+};
+let red = 0;
+for (const file of readdirSync(tests).filter((f) => f.endsWith(".test.velt")).sort()) {
+  const { outputFiles } = await build({
+    stdin: { contents: readFileSync(`${tests}/${file}`, "utf8"), resolveDir: tests, loader: "ts" },
+    bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning", define: { __DEV__: "false" }, external: ["velt/test"], plugins: [files],
+  });
+  new Function("require", outputFiles[0].text)(() => kit);
+}
+for (const [name, run] of all) {
+  try {
+    await run();
+  } catch (e) {
+    red++;
+    console.log(`RED  ${name}\n     ${e.message.split("\n").slice(0, 6).join("\n     ")}`);
+  }
+}
+console.log(`the page's half, by the package's tests: ${all.length - red} green, ${red} red`);
+process.exit(red === 0 && all.length > 0 ? 0 : 1);
