@@ -98,7 +98,9 @@ try {
     console.log("the page was left, and its program was told\ntest result: 1 passed; 0 failed");
   } else {
     await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), programLimit).catch(async (late) => {
-      console.log(await evaluate("velvetWebTest.lines.join('')")); // how far it came
+      // How far it came. (One that never waits gives no answer to this either.)
+      const said = await until("its output", () => evaluate("velvetWebTest.lines.join('')"), 2000).catch(() => "");
+      console.log(said);
       throw late;
     });
     const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
