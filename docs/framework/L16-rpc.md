@@ -7,7 +7,7 @@
 
 ## What is there
 
-The types, frozen, and `common/types/rpc`: what compiles, thirteen programs that don't, and a component for `tsc` with the file of lines that the server has. Written already: `travels` (what can't go over the
+The types, frozen, and `common/types/rpc`: what compiles, seventeen programs that don't, and a component for `tsc` with the file of lines that the server has. Written already: `travels` (what can't go over the
 network, or couldn't be told apart there, is a compile error with the field that has it), and the lines. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
 those that say `lane forms` are L17's.
 
@@ -19,11 +19,14 @@ those that say `lane forms` are L17's.
    100,000 names; the same name twice; a number too large for its type; half a surrogate pair; `NaN` in the third thing of a list; a tree; a `Record` with a key `__proto__` that has a date.
 2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
    What `handle` gives reads what was sent itself, as only it knows the type: `Handled` gets the members for it.
-3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
+3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker, with its `gone`: a page that ends early stops the calls made in place. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
    `answer` makes a `Last` and ends it, on every way out (rule 9).
-4. **`velvet/session`:** the cookie's text, HMAC, several keys, the session's name and the time in it, `__Host-` with `secure`, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`.
+4. **`velvet/session`:** the cookie's text, HMAC, several keys, the session's name and the time in it, `__Host-` with `secure`, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`: an `Injectable` of it, and no
+   table beside it.
 5. **The call** (`src/ask.velt`): inside of `within`, or of a call that is being answered, the function runs in place, found by its name in the app's list, through the same checks; one that isn't there is an error that names it. The table
-   holds answers of many types, so what is found there is cast once, and checked when it runs: two lines with one name and different types give an error and never a wrong value. Elsewhere it goes to `connectTo`'s address,
+   holds answers of many types, so what is found there is cast once, in one file, and checked when it runs: two lines with one name and different types give an error and never a wrong value. The answer stands in the app's
+   table and not in the line: two apps in one program would share it. **The answer in place is a copy by the type.** Two tests: a component changes the list that it got, and the next call has the server's as it was; a row has a field that
+   the type hasn't, and the component's thing doesn't have it. A break for each. Elsewhere it goes to `connectTo`'s address,
    with the cookies, with patience; without an address an error, never a request to oneself. A page has a half of its own in TypeScript, `browser/ask.ts`, by a `#name` inside of the package: both export the same names. `OutOfDate`, `Unreachable`.
    `invalidates`: the loads in `Last.loads` whose key begins so are refreshed, for a page and for a window.
 6. **`TestAsker`,** and with it a page in the README for whoever writes functions.

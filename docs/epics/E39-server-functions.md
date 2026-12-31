@@ -8,31 +8,34 @@ The types are files, [packages/rpc](../../packages/rpc/src) and [packages/sessio
 
 ```tsx
 // books.ts: for everybody, the server, a page and a window. Types and lines, no code.
-export const books = serverFn<void, Book[]>("books/all");
-export const add = serverForm<NewBook, Book>("books/add");
+export const books = {
+  all: serverFn<void, Book[]>("books/all"),
+  add: serverForm<NewBook, Book>("books/add"),
+};
 
 // server/books.velt: the answers. Only the server's main program leads to this file.
-export const bookFunctions = [
-  handle(books, { authorize: everyone, handler: async ({ inject }) => await inject(shelf).all() }),
-  handleForm(add, {
+export const bookHandlers = handlers(books, {
+  all: handle(books.all, { authorize: everyone, handler: async ({ inject }) => await inject(shelf).all() }),
+  add: handleForm(books.add, {
     authorize: users.signedIn,
     check: (book, issues) => { if (book.title === "") { issues.wrong("title", "A book has a title."); } },
     handler: async ({ input, who, inject }) => await inject(shelf).add(input, who.id),
     invalidates: () => [["books"]],
   }),
-];
-const app = createServerApp({ functions: [...bookFunctions, ...userFunctions] });
+});
+const app = createServerApp({ functions: [...bookHandlers, ...userHandlers] });
 
 // Any component, for every target.
-import { add, books } from "./books";
-const all = useData(() => ["books"], () => books());
-const adding = useForm(add, { signal, inject });
+import { books } from "./books";
+const all = useData(() => ["books"], () => books.all());
+const adding = useForm(books.add, { signal, inject });
 <form {...adding.form}><input {...adding.field("title")} />{adding.issue("title")}<button>Add</button></form>
 ```
 
 ## Decided
 
-1. **The line is written once, and the server answers it.** Everybody has the same line, so nothing can be out of step and nothing is generated; `handle` takes the types from it, and another answer doesn't compile. No file of a page
+1. **The line is written once, and the server answers it.** Everybody has the same line, so nothing can be out of step and nothing is generated; `handle` takes the types from it, and another answer doesn't compile. `handlers` has a place for
+   each line of a file: one without an answer doesn't compile either. No file of a page
    names one of the server's, so nothing of a server can come into a page, whatever is built how. The price: from a call an editor leads to the line and not to the code behind it; a comment on the line says what it does.
    (Tried and left: two halves of one file, of which each program gets one. A package that several programs share gets the wrong one without a word.)
 2. **The line has the name,** `"books/add"`, which is the address, `/rpc/books/add`. Files and functions may be moved and renamed; an app that is installed somewhere goes on finding it.
@@ -43,7 +46,8 @@ const adding = useForm(add, { signal, inject });
 5. **Only what can travel compiles:** texts, numbers, `Date`, `bigint`, bytes, lists, `Map`, `Set` and objects of them, as long as one can tell them apart. What goes back has the fields of its type and no others: what a
    row of a database has besides stays where it is.
 6. **An error's text stays on the server,** unless it was thrown for the caller: `ServerFnError(status, text, code)`. All else is a 500 with a number that is in the server's log.
-7. **A plain call knows whose it is.** While a server writes a page, `books()` runs right there, as the one who asked for the page, without a network, and through all the same checks. A function that isn't in the server's list, or a call where nobody
+7. **A plain call knows whose it is.** While a server writes a page, `books.all()` runs right there, as the one who asked for the page, without a network, and through all the same checks; and what it
+   gets is its own, with the fields of the type, as if it had come over the network: a component that changes a list doesn't change the server's. A function that isn't in the server's list, or a call where nobody
    said which server, is an error that names it: never a request to oneself. In a page it goes to where the page came from, in a window or on a phone
    to the server that `connectTo` named. `app.within(out, …)` is all that a server says for it.
 8. **Data that is another now** is named by the function that changes it: `invalidates`. Whoever called asks for those keys again that it shows. A text alone is the list of it: `"books"` is `["books"]`.
@@ -80,16 +84,18 @@ asking first, and that is never allowed; its cookies count, as an app sent them 
 
 | Type | In JSON | |
 |---|---|---|
-| `Date`, `bigint`, `i64` and `u64`, `Uint8Array` | text: ISO 8601, digits, digits, base64 | a page reads 64 bits as a `bigint`: a number there would be rounded without a word |
+| `Date`, `bigint`, `Uint8Array` | text: ISO 8601, digits, base64 | a line that a page shares has no `i64`, as TypeScript has none: it says `bigint`, and the handler says so: `new BigInt(row.id)`, `input.toI64()`. Neither is taken for the other by itself. In a line of Velt programs alone `i64` and `u64` are digits, too |
 | `Set`, `Map` | a list, a list of pairs | |
 | `NaN`, an endless number, a date that is none | nothing | the writer throws and names the field: JSON would make it `null`, where no one looks for one. `-0` arrives as 0 |
 
 - **The server reads by the type,** which it has compiled in. It believes nothing that a caller says about the form.
 - **A page has no types when it runs.** So beside the data an answer has its shape, made from the type when compiling, and only for a type that isn't plain JSON already: `{"v": …, "s": …}`, both in the body. The page goes through the data by the shape. It isn't in the
-  data, so nothing that somebody wrote can look like it. Inwards the page writes by the value, and no shape.
+  data, so nothing that somebody wrote can look like it. Inwards the page writes by the value, and no shape. An
+  object with more fields than the type has goes out whole and is refused with 400, which in development names the field: better loud than a field that is dropped without a word.
 - **A type that holds itself,** a shelf in a shelf, has a part with a number in the shape, which it names again.
 - **What looks alike can't be told apart:** `Date | string`, a `Set` or a list, or `{ kind: "a"; at: Date } | { kind: "b"; at: string }`. That is a compile error with the field's name; `null` and `undefined` beside them are fine.
-- `useData` writes a page's data in the same way, by the same code, which lies below both.
+- `useData` writes a page's data in the same way, by the same code, which lies below both. There an object of a class is no compile error, as a window may load one; it throws, with the field's name, when a
+  server has to send it.
 
 An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
 
@@ -112,7 +118,7 @@ a new one. So: new fields are optional, and what means something else gets anoth
 | [SvelteKit](https://svelte.dev/docs/kit/remote-functions) | a form's `issues` by field, fields that aren't sent back; a check has to be there or be waived by a word | four kinds of function; ours are two. There fields are sent back unless they are marked, here only the marked ones |
 | [SolidStart](https://docs.solidjs.com/solid-start/v1/building-your-application/data-mutation) | what was changed is asked for anew by its key | all that a page shows is asked for again if nothing is said; `"use server"` inside any function |
 | [Blazor](https://learn.microsoft.com/en-us/aspnet/core/blazor/call-web-api) | what there is stands apart, an interface; on the server itself no way over the network | the author writes both sides of it, the calls as well |
-| [ts-rest](https://ts-rest.com/contract/overview) | the agreement first, one file for both sides | it is about addresses, methods and status codes of an interface that others use too; the server gives all answers as one object, and one that is missing is seen |
+| [ts-rest](https://ts-rest.com/contract/overview) | the agreement first, one file for both sides; a missing answer is seen | it is about addresses, methods and status codes of an interface that others use too; it is there that all answers stand in one object, as in `handlers` |
 | [oRPC](https://orpc.dev/docs/contract-first/define-contract) | what is agreed is written first, without any code; it is implemented elsewhere | a schema for what goes in and out. It can also say which errors there are; here what is to be expected belongs into the answer's type, `Book \| "taken"` |
 | [tRPC](https://trpc.io/docs/server/authorization) | who asks is narrowed by the type, from "somebody or nobody" to "somebody" | [an unexpected error's text](https://trpc.io/docs/server/error-handling) reaches the caller unless one changes that |
 
@@ -135,5 +141,3 @@ The order of the checks for another site follows [OWASP's sheet](https://cheatsh
 
 1. **A brake for signing in.** `middleware` has what one needs, the caller's address and how it ended; the counting is the app's. The example will show one; whether it belongs into the package is seen then.
 2. **`useData` with a `Date`** doesn't compile until the core writes as the calls do.
-3. **A line that nobody answers** is found when it is called, or by a test, `unanswered(functions, lines)`. One object with all answers by name would let the compiler see it; but then all of an app's
-   answers stand in one place, and the type of `who` has to be found for many at once. Not tried.

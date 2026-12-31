@@ -1,24 +1,24 @@
 // A page's component for tsc: what compiles and what must not. The lines are src/books.velt, the same file that the server has.
 import { component } from "velvet/web";
 import { InputError, useForm } from "velvet/rpc";
-import { add, book, books, remove } from "../../../../target/common/rpc/books";
+import { books } from "../../../../target/common/rpc/books";
 
 export const Page = component<{ id: number }>(({ props, signal, inject, useData }) => {
-  const all = useData(() => ["books"], () => books());
-  const one = useData(() => ["book", props.id], ({ signal }) => book(props.id, { signal }));
-  const adding = useForm(add, { signal, inject });
+  const all = useData(() => ["books"], () => books.all());
+  const one = useData(() => ["book", props.id], ({ signal }) => books.one(props.id, { signal }));
+  const adding = useForm(books.add, { signal, inject });
   const said = signal("");
   // @ts-expect-error: `year` is missing
-  const less = () => add({ title: "Kindred" });
+  const less = () => books.add({ title: "Kindred" });
   // @ts-expect-error: it takes a number
-  const none = () => book();
+  const none = () => books.one();
   // @ts-expect-error: no such field
   const other = () => adding.issue("titel");
   // @ts-expect-error: not for a form
-  const removing = () => useForm(remove, { signal, inject });
+  const removing = () => useForm(books.remove, { signal, inject });
   const press = async () => {
     try {
-      said.value = String(await remove(props.id));
+      said.value = String(await books.remove(props.id));
     } catch (e) {
       said.value = e instanceof InputError ? e.issues.map((i) => i.says).join() : "";
     }
