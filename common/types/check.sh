@@ -15,5 +15,5 @@ export -f refused
 wrong=$(printf '%s\n' wrong/*.velt | xargs -P 4 -I{} bash -c 'refused "$1"' _ {})
 [ -z "$wrong" ] || say "$wrong"
 "$COMMON_NODE/node_modules/.bin/tsc" -p both || say "both/ is wrong for tsc"
-grep -nE '^(export )?let ' ../../packages/reactive/src/frame/cells.velt ../../packages/{core,server,html}/src/*.velt && say "a variable of the module: on a server it puts all requests under one lock"
+grep -nE '^(export )?let ' ../../packages/reactive/src/frame/cells.velt ../../packages/{core,web-ssr,web-html}/src/*.velt && say "a variable of the module: on a server it puts all requests under one lock"
 exit $bad
