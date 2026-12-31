@@ -17,13 +17,14 @@ export function component(setup: (cx: any) => () => unknown): any {
   return Object.assign(() => null, { setup });
 }
 export const defineInjectable = <T>(name: string, make?: (cx: Context) => T): Injectable<T> => ({
+  name,
   make: make ?? (() => { throw new Error(`inject: nothing around this component provides "${name}"`); }),
 });
 export const untrack = unread;
 export const ref = (): { value: any } => ({ value: null });
 
 /** Shows `app` in `root`, or makes alive what a server wrote there. What it gives ends it. */
-export function start(app: any, root: HTMLElement): () => void {
+export function start(app: any, root: HTMLElement, props: Record<string, unknown> = {}): () => void {
   const found = root.firstChild !== null, own = new Owner(null);
   const put = page.late;
   if (put !== undefined) page.late = (id) => {
@@ -36,7 +37,7 @@ export function start(app: any, root: HTMLElement): () => void {
     arrived();
     if (!key.startsWith("e")) then?.();
   };
-  const all = build(() => owned(own, () => part(child(app, {}), new Cursor(renderer, root, root.firstChild, found))));
+  const all = build(() => owned(own, () => part(child(app, props), new Cursor(renderer, root, root.firstChild, found))));
   return () => {
     all.end();
     own.end();

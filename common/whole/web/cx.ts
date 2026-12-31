@@ -7,10 +7,12 @@ import { Loaded, Data } from "./data";
 import { state } from "./state";
 import type { Element } from "./jsx-runtime";
 
-export interface Injectable<T> { make: (cx: any) => T }
+export interface Injectable<T> { name: string; make: (cx: any) => T }
 
 /** The values that no component provides, one of each for the page. */
 const defaults = new Map<unknown, unknown>();
+/** The stores that are being made now. */
+const making: string[] = [];
 
 export class Context {
   /** What `errorScope` was told, for `component`. */
@@ -73,7 +75,13 @@ export class Context {
       // It is the whole app's: owned by it, and it sees what is provided there alone.
       let app = this.own;
       while (app.outer !== null) app = app.outer;
-      defaults.set(what, unread(() => what.make(new Context({}, app))));
+      if (making.includes(what.name)) throw new Error(`inject: stores that need each other: ${[...making, what.name].join(" → ")}`);
+      making.push(what.name);
+      try {
+        defaults.set(what, unread(() => what.make(new Context({}, app))));
+      } finally {
+        making.pop();
+      }
     }
     return defaults.get(what) as T;
   };

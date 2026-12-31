@@ -30,7 +30,7 @@ tools() {
 # The tests of velvet/reactive/frame, on the page's signals.
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
-# A program of the common apps on the server: $1 its folder under target/common, $2 its main file.
+# A program of the common apps on the server: $1 its folder under target/common, $2 its main file in common/.
 server_program() {
   local package folder; read -r package folder <<< "$(target server)"
   local to=$work/$1; mkdir -p "$to/src"
@@ -41,6 +41,7 @@ apps() { local modes=${MODES:-$1}; SERVER=${2:-} MODES=${modes// /,} node common
 written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
 types() { tools && common/types/check.sh; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
+if [ "$1" = tools ]; then tools; exit; fi
 for p in "$@"; do
   if [ -e "packages/$p/package.velt" ]; then
     step "$p: types" velt_in check "$p"
@@ -50,12 +51,13 @@ for p in "$@"; do
     web)
       step "web: its signals" signals
       step "web: the apps' script" script &&
-        step "web: the server's program" server_program server main.velt &&
+        step "web: the server's program" server_program server server/main.velt &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
     server)
-      step "server: its program" server_program server main.velt && step "server: the common apps" written "$work/server.program"
-      step "server: the program for many" server_program many many.velt && step "server: many requests at once" many ;;
+      step "server: its program" server_program server server/main.velt && step "server: the common apps" written "$work/server.program"
+      step "server: the program for many" server_program many server/many.velt && step "server: many requests at once" many ;;
     core)
+      step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: the types' promises" types ;;
   esac
 done
