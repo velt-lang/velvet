@@ -229,7 +229,13 @@ int64_t vsnd_web_play(vsnd_mixer *m, int64_t name, vsnd_data *d, vsnd_stream *s,
   const int32_t slot = (int32_t)(name & 0xffffffff);
   m->voices[slot].turn = (uint32_t)(name >> 32) - 1;
   m->next = slot;
-  return vsnd_play(m, d, s, how);
+  // Those that are over wait until they were told of.
+  const int over = atomic_exchange(&m->over, 0);
+  const int64_t gave = vsnd_play(m, d, s, how);
+  if (over) {
+    atomic_store(&m->over, 1);
+  }
+  return gave;
 }
 // The mix comes no more: what a device gets goes down to silence.
 void vsnd_web_leave(vsnd_mixer *m) { atomic_fetch_add(&m->turn, 1); }
