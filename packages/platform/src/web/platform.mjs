@@ -19,6 +19,7 @@
 //     canvas              the element
 //     listen              what the user does on it (input.mjs)
 //     typing              what the user types by way of a field of the page (typing.mjs)
+//     hears               asks for what screen readers hear (heard.mjs)
 //
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
@@ -276,6 +277,7 @@ platformHost.page = (page, program) => {
       canvas.style.visibility = "hidden";
       input = page.listen(say, mac(), signal);
       listenToClipboard(signal);
+      page.hears?.(say, signal); // (not there in a program that tells nothing)
       // (Anew, as it tells the size then too, before the first picture.)
       observer.disconnect();
       observer.observe(canvas);

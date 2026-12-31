@@ -1,6 +1,7 @@
 // web: runs one built Velt module in Chromium: test.mjs <folder> <browser> <seconds>.
 
 import { until, withBrowser } from "./browser.mjs";
+import { linesOf } from "./heard-lines.mjs";
 
 const [root, path, limitText = "60"] = process.argv.slice(2);
 const limit = Number(limitText) * 1000;
@@ -43,7 +44,11 @@ try {
     // What a test asks the browser itself for (`act` in test.velt): real input, another size, a permission. The answer goes back to it.
     on("Runtime.bindingCalled", async ({ payload }) => {
       const { id, method, params } = JSON.parse(payload);
-      const answer = await (method === "Runner.asked" ? Promise.resolve({ result: { value: asked.splice(0).join("; ") } }) : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
+      const own = {
+        "Runner.asked": async () => ({ result: { value: asked.splice(0).join("; ") } }),
+        "Runner.heard": async () => ({ result: { value: linesOf((await send("Accessibility.getFullAXTree")).nodes).join("\n") } }),
+      }[method];
+      const answer = await (own ? own() : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
         (error) => ({ id, ok: false, value: `${error.message}` }));
       await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`);
     });
