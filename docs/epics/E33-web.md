@@ -67,6 +67,10 @@ A server that compresses says how large the packed program is, and a page sees t
 - Velt's `--host` build takes no files along before a version after 0.7.0, so `scripts/web-app.sh` does it: it makes a folder with what a server has to give and nothing else (`scripts/web/page-folder.mjs`), `assets` and `assets.json` in it.
 - The files of a package that an app depends on will be found under the package's name. None has any yet, so only those names are kept free.
 
+### Pictures in a browser
+
+`decodeAside` of `velvet-media`, which glTF's textures come by too, lets the browser decode a PNG or JPEG, in a worker (`packages/media/src/web/media.mjs`): the page goes on meanwhile. The numbers are the file's own, as on every system: no colour profile applied, the alpha not multiplied in, a photograph not turned. A canvas can't give that; a texture of WebGL can. A browser that changes a small picture made for it, once at the start, isn't asked again: our own decoder takes all, on the page's thread. It also takes what lies in a PNG with a camera's data, and `decode`, whose answer is wanted at once.
+
 ### Text in a browser, the first way
 
 `packages/text` draws letters with the browser's own canvas there. Widths, lines, "…", emoji in colour, letters and words are right for text in Latin, Greek, Cyrillic and CJK letters. What it can't do until step 4 (shaping of our own):
