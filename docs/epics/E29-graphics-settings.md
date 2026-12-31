@@ -145,6 +145,7 @@ What `Pace` holds to:
   isn't tried again for twice as long each time: that, and a gap between the two limits, keeps it from swinging.
 - **A bad beginning is made up for in seconds.** The first second isn't judged, nor the one after a pause or a change of the window's size. After it had to get smaller
   it tries again soon, and while tries are kept two sizes at a time. Only a try that failed makes the next one wait longer, also one that was too much within 20 seconds.
+- **Straight back after a heavy moment:** to the size that had held before it, in one step and no further, as each change is a jolt through the whole picture.
 - **The card's own time counts, not the picture's.** When the processor is what is late, a smaller picture helps nobody.
 - **A card that rests runs slower.** With little to do its clock goes down and its times go up: half the size took an M4 13.5 ms with rests between the pictures and 9.5 without. So
   the card's times never say that there is no room for more. It gets larger only by trying, and back at the first late picture; its times count only once pictures are late, for then it is busy.
