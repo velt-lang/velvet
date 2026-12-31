@@ -64,7 +64,7 @@ export class Context {
   get out() {
     // (Asked for in vain it does no harm.)
     return { begins: () => (child: unknown) => {
-      if (begun.begin === null) throw new Error('begins: import "velvet/begun" where the page starts');
+      if (begun.begin === null) throw new Error('begins: import "velvet/web/begun" where the page starts');
       return begun.begin(this.own, child);
     } };
   }
