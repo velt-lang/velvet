@@ -1,0 +1,77 @@
+// scene3d (internal): how a surface that its shader moves, as leaves in the wind, tells the picture how far it moved since the last one. For smoothing over
+// several pictures (past.velt).
+
+import { COLUMNS, ROWS } from "./lamps";
+
+/** Where a view's shaders have the time of the last picture. */
+export const BEFORE = "view.before";
+
+/**
+ * What is solid covers all: its alpha is 1, and nobody has to be told. In a half float there are 16384 numbers from 1 to the largest: that is a way in
+ * x and y with 7 bits for each, and 1 is none. So a picture needs no second texture for it. The steps grow with the way: a hundredth of a pixel for
+ * what hardly moves, a tenth for a pixel, up to 32 of them.
+ */
+export const TOLD = `
+fn told_step(way: f32) -> i32 {
+  return i32(round(sign(way) * min(log2(1.0 + 16.0 * abs(way)) * 7.0, 63.0)));
+}
+// \`way\`: in pixels.
+fn told(way: vec2f) -> f32 {
+  let bits = (u32(told_step(way.x)) & 127u) << 7u | (u32(told_step(way.y)) & 127u);
+  return unpack2x16float(0x3c00u + bits).x;
+}
+fn told_way(alpha: f32) -> vec2f {
+  if (alpha <= 1.0) {
+    return vec2f(0.0);
+  }
+  let bits = (pack2x16float(vec2f(alpha, 0.0)) & 0xffffu) - 0x3c00u;
+  // (Seven bits with a sign.)
+  let steps = vec2f(vec2i(vec2u(bits << 18u, bits << 25u)) >> vec2u(25u));
+  return sign(steps) * (exp2(abs(steps) / 7.0) - 1.0) / 16.0;
+}
+`;
+
+function put(text: string, where: string, by: string): string {
+  const at = text.indexOf(where);
+  if (at < 0) {
+    throw new Error(`scene3d: a surface's shader has no "${where}" any more`);
+  }
+  return text.slice(0, at) + by + text.slice(at + where.length);
+}
+
+/** `text`: the whole shader of a solid surface that an own shader moves with the time. */
+export function telling(text: string): string {
+  const start = text.indexOf("let moved = vertex(");
+  const moved = text.slice(start, text.indexOf(";", start) + 1);
+  let out = put(text, "var<uniform> time: f32;", `var<uniform> own_time: f32;
+var<private> time: f32;`);
+  // Once more as it was: the same function with the time of the last picture.
+  out = put(out, moved, `${moved}
+  time = ${BEFORE};
+  ${moved.replace("let moved", "let earlier")}
+  time = own_time;`);
+  out = put(out, "let used = own_all();", "time = own_time;\n  let used = own_all();");
+  out = put(
+    out,
+    "side: f32,  // -1: mirrored",
+    "side: f32,\n  @location(10) @interpolate(linear) gone: vec2f,",
+  );
+  out = put(
+    out,
+    "u32(o.material), side",
+    "u32(o.material), side, gone(moved.position, earlier.position)",
+  );
+  out = put(out, "@vertex fn vs(", `${TOLD}
+fn gone(now: vec3f, before: vec3f) -> vec2f {
+  let a = view.to_clip * vec4f(now, 1.0);
+  let b = view.to_clip * vec4f(before, 1.0);
+  // (What is behind the eye is nowhere in the picture.)
+  if (min(a.w, b.w) < 1e-3) {
+    return vec2f(0.0);
+  }
+  return (a.xy / a.w - b.xy / b.w) * 0.5 * vec2f(${COLUMNS}.0, ${ROWS}.0) / view.cells.xy;
+}
+@vertex fn vs(`);
+  out = put(out, "-> P {", "-> P {\n  time = own_time;");
+  return put(out, "return P(done", "return P(vec4f(done.rgb, told(in.gone))");
+}

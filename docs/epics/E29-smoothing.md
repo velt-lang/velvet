@@ -25,7 +25,8 @@ Read in their documentation; none of their code was looked at.
 
 **The shifted camera.** Only the matrix that the main pass draws with. What chooses forms, shadows, lamps and picking go on with the plain one, or they would tremble. 8 places at full size, more for a smaller picture.
 
-**Movement,** a target more in the main pass (two half floats), by three kinds:
+**Movement,** in the alpha of what is solid: that is 1 always, and in a half float there are 16384 numbers from 1 up, 7 bits for each way of a pixel. So the main pass needs no second target, and the pipelines of it stay as
+they are. (More bits, and rounding by chance, changed nothing that could be measured.) By three kinds:
 
 | What | Where it was |
 |---|---|
@@ -79,6 +80,12 @@ thin strip of the map, so the nine looks were laid along that instead of over 5 
 | 100 % | 1.52 | 1.26 | - |
 
 A stronger one made it worse. So smoothing over time is what helps them, without a line about shadows.
+
+## The past lags a little
+
+It is read between its pixels, by a filter 4 wide. That can't move something as thin as a pixel by a tenth of one: it stays behind by some hundredths in each picture, and over ten pictures one measures it. On thin bars before a sky, that a
+camera passes slowly, most of the gain went by that; a filter 6 wide, or a past of 5 pictures instead of 10, brought half of it back. In the valley's wood the same two changed next to nothing in how near it is to the truth, and fewer
+pictures flicker more. So it stays at 4 wide and 10 pictures, which is the cheapest too. For a game of thin wires this is the place to look.
 
 ## When there is no past
 
