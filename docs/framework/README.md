@@ -27,7 +27,8 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
 | `packages/router` | `velvet/router` | pages by their address, layouts, links | [L15](L15-router.md) |
-| `packages/rpc` | `velvet/rpc` | functions of a server | its types come first |
+| `packages/rpc`, `packages/session` | `velvet/rpc`, `velvet/session` | functions of a server, called from any target; who is signed in | [L16](L16-rpc.md) |
+| `apps/shelf`, `apps/shelf-window` | | forms, and a small whole app over a database, as a page and as a window | [L17](L17-forms-example.md) |
 
 ## Which import for what
 
@@ -54,7 +55,7 @@ A clone of what the framework needs takes seconds. (`apps/shop` has to be among 
 
 ```sh
 git clone --filter=blob:none --sparse --single-branch --branch <branch> https://github.com/velt-lang/velvet && cd velvet
-git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc} apps/shop common scripts docs
+git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc,session} apps/shop common scripts docs
 git config core.hooksPath scripts/hooks
 velt install && git update-index --assume-unchanged velt.lock.json
 ```
@@ -62,8 +63,8 @@ velt install && git update-index --assume-unchanged velt.lock.json
 `velt install` rewrites `velt.lock.json` to the packages that are there: the last line keeps that out of commits. Whoever adds a package or a dependency
 makes the lock file in a whole checkout. `packages/native` needs a whole checkout, Rust and a Vulkan driver (`mesa-vulkan-drivers` draws without a card).
 
-The compiler is the toolchain `velvet` (the repository's README.md says how it is built). **JSX that is written straight to an `Out` needs a Velt
-that has it;** without it the packages with JSX of their own (`web-ssr`) check their types, and their tests don't build.
+**The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
+the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
 
 ## Checking
 

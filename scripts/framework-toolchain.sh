@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# scripts/framework-toolchain.sh [--full] [--again]: builds the Velt that the framework's packages need, from its public source, and links it under a name
+# of its own, `velvet-` and the commit's first four letters. The one called `velvet` stays as it is. When the right one is there it does nothing. scripts/env.sh takes it
+# from then on, on a branch that has this file; $VELVET_TOOLCHAIN names another.
+# It may run in the background while one works: it is built with the least priority, and nothing changes before it is ready.
+# --full: the compiler as Velt's releases have it; it checks and builds a little faster and takes longer to make. (The runtime, which goes into every program, is
+# always as in a release, so what is measured with it counts.) --again: builds it though it is there.
+# Needs: Linux or macOS, rustup, clang 16 or newer, git, 6 GB of room. $VELVET_BUILT: the folder where it is built and stays (~/.cache/velvet/toolchains).
+set -euo pipefail
+commit=f37eb87297836dc150ca2a330c075874cf78531c # the only line to change for another one
+source_of=https://github.com/velt-lang/velt
+name=velvet-${commit:0:4}
+root=$(cd "$(dirname "$0")/.." && pwd)
+full='' again=''
+for a in "$@"; do case $a in --full) full=1 ;; --again) again=1 ;; *) echo "framework-toolchain: what is $a?" >&2; exit 2 ;; esac; done
+say() { echo "framework-toolchain: $*"; }
+stop() { say "$*" >&2; exit 1; }
+begun=$SECONDS
+part=$SECONDS
+# <what>: says how long it took.
+done_with() { say "$1: $((SECONDS - part)) s"; part=$SECONDS; }
+version() { VELT_TOOLCHAIN=$name velt --version 2> /dev/null || true; }
+# (It says as many digits of it as git thinks fit, which are fewer in a small clone.)
+right() { local says; says=$(version | sed -n 's/.*(\([0-9a-f]\{7,\}\) .*/\1/p'); [ -n "$says" ] && [[ $commit == "$says"* ]]; }
+
+if [ -z "$again" ] && command -v velt > /dev/null && right; then say "$name is there: $(version)"; exit 0; fi
+for tool in git cargo rustup clang; do command -v $tool > /dev/null || stop "there is no $tool (README.md, \"Velt\", says what building it takes)"; done
+built=${VELVET_BUILT:-$HOME/.cache/velvet/toolchains}
+mkdir -p "$built"
+room=$(df -Pk "$built" | awk 'NR == 2 { print int($4 / 1048576) }')
+[ "$room" -ge 6 ] || stop "only $room GB of room in $built, and it takes 6"
+# (One at a time: whoever comes second waits for nothing and says so.)
+work=$built/$name.work
+mkdir "$work" 2> /dev/null || stop "$work is there: another one is building, or one was stopped; in that case delete it"
+trap 'rm -rf "$work"' EXIT
+log=$built/$name.log; : > "$log"
+# <command …>: its output is kept, and its end shown when it fails.
+quiet() { nice -n 19 "$@" >> "$log" 2>&1 || { tail -n 30 "$log" >&2; stop "that failed: $*; the whole output is in $log"; }; }
+
+say "building Velt ${commit:0:10} as $name, in $work"
+velt=$work/velt
+quiet git init -q "$velt"
+cd "$velt"
+quiet git remote add origin "$source_of"
+quiet git fetch -q --depth 1 origin "$commit"
+quiet git checkout -q --detach FETCH_HEAD
+[ "$(git rev-parse HEAD)" = "$commit" ] || stop "the source isn't at $commit"
+done_with "its source"
+quiet cargo fetch
+done_with "Rust and what it needs"
+quiet cargo build --release -p velt_support
+quiet cargo build --release -p velt_support --target wasm32-unknown-unknown
+done_with "the runtime"
+if [ -n "$full" ]; then
+  quiet cargo build --release -p veltc
+else
+  # Without the work across all of its parts at the end, and each part in many pieces side by side.
+  quiet env CARGO_TARGET_DIR="$velt/target/quick" CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --release -p veltc
+  cp target/quick/release/velt target/release/velt
+fi
+done_with "the compiler"
+quiet scripts/package.sh --skip-build --no-bundled-linker --no-archive
+done_with "its programs and std"
+
+rm -rf "${built:?}/$name"
+mv dist/velt-*-*/ "$built/$name"
+cd "$root"
+if ! command -v velt > /dev/null; then
+  mkdir -p "$HOME/.velt/bin"; cp "$built/$name/bin/velt-launcher" "$HOME/.velt/bin/velt"
+  export PATH="$HOME/.velt/bin:$PATH"
+  say "there was no velt: it is in ~/.velt/bin now, which has to be in \$PATH"
+fi
+quiet velt toolchain link "$name" "$built/$name"
+right || stop "\`velt --version\` says \"$(version)\", not ${commit:0:10}"
+say "$(version)"
+# What only this one can: JSX that is written straight to an \`Out\`.
+export VELVET_TOOLCHAIN=$name
+quiet bash -c 'source scripts/env.sh && velt install && cd packages/web-ssr && velt test'
+tests=$(grep '^test result' "$log" | tail -n 1)
+[[ $tests == "test result: ok"* ]] || stop "the tests of packages/web-ssr: ${tests:-none ran}"
+done_with "packages/web-ssr, ${tests#test result: }"
+say "$name is ready after $((SECONDS - begun)) s; scripts/env.sh takes it from now on"
