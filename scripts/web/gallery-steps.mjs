@@ -39,6 +39,21 @@ export default async function gallery(hand) {
   await hand.tab.evaluate(`(() => { const e = document.querySelector('input[aria-label="Volume"]'); e.value = 75; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await hand.heard('slider "Volume" value 75 orientation horizontal');
   hand.check("a screen reader sets a slider", true);
+  // One that counted twice would go back at once. A reader may hear of it in between, so each is looked at again after the next press.
+  await hand.pressHeard("button", "Checkbox, Switch");
+  await hand.heard('switch "Bluetooth" not checked');
+  await hand.tap("switch", "Bluetooth");
+  await hand.heard('switch "Bluetooth" checked');
+  await hand.tap("switch", "Wi-Fi");
+  const switches = await hand.heard('switch "Wi-Fi" not checked');
+  hand.check("a tap on a switch counts once, and it stays so", switches.some((line) => line.trim() === 'switch "Bluetooth" checked'));
+  await hand.pressHeard("button", "Accordion, Toggles");
+  await hand.heard('button "Where are my files?" not expanded');
+  await hand.tap("button", "Where are my files?");
+  await hand.heard('button "Where are my files?" expanded');
+  await hand.pressHeard("button", "Centre"); // (further down than the window reaches)
+  const opened = await hand.heard('text "center"');
+  hand.check("and one on an accordion opens it, for good", opened.some((line) => line.trim() === 'button "Where are my files?" expanded'));
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }
 
