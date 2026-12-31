@@ -238,6 +238,25 @@ Each is a pull request of its own, after which everything runs.
 
 Text must match the other platforms: shaping with ligatures, kerning and right-to-left scripts, rather than the trial's browser canvas letter-by-letter path. The keyboard adapter must handle phone keyboards and input methods, including composition. Clipboard operations are awaited and permission failures are ordinary results. Links go through the browser; back and zoom remain browser behaviour unless an app explicitly asks for a full-page view. The E10 accessibility adapter supplies a semantic tree and announcements for screen readers; a canvas-only picture is not considered accessible.
 
+### Screen readers
+
+**How others do it.** A canvas says nothing to a screen reader, so all of them put elements that nobody sees beside it.
+
+- **Flutter** makes them of its semantics tree, and only once the user has pressed an invisible button "Enable accessibility", or the app has asked for it: "for performance reasons" ([Flutter: web accessibility](https://docs.flutter.dev/ui/accessibility/web-accessibility)).
+- **Figma** mirrors its file as elements that lie just where the layers are drawn, turned and scaled as these, as magnifiers and voice control go by the place. The focus goes both ways ([Figma: accessibility in a canvas-based product](https://www.figma.com/blog/building-accessibility-into-a-canvas-based-product/)).
+- **Rive** lays `div`s with roles over the canvas, out of the order of Tab; its own focus stays with the picture ([Rive: semantics](https://rive.app/docs/runtimes/web/semantics)). It is off until the page asks.
+- **PixiJS** begins with the first Tab, by its defaults ([PixiJS: accessibility](https://pixijs.com/8.x/guides/components/accessibility)).
+- **Compose Multiplatform** has a first support, which lets a reader read labels and reach buttons ([Compose 1.9.0](https://kotlinlang.org/docs/multiplatform/whats-new-compose-190.html)).
+
+**We** have them always, as Figma does by place, and never ask the user first: who needs them would have to find the button that turns them on, and no browser tells that a reader is there. We can, as velvet-a11y's tree only sends what changed. They are asked for once the browser is idle after the window opened, so the first picture doesn't wait. The words are the web's own already: a role of velvet-a11y is an ARIA role.
+
+**In which steps.**
+
+1. **Found and pressed.** `packages/platform/src/web/heard.mjs`: all of the tree by name, role, state and place, what changes, announcements, and pressing. Both halves only tell each other. The expectation is the browser's own tree of velvet-a11y's sample, which has every role and state.
+2. **The keyboard's focus:** what has it is said as it moves; and Tab leaves the app after its last element, for the rest of the page.
+3. **The rest of what can be asked:** sliders, fields with their caret and selection, opening and closing, scrolling, an element's own actions.
+4. **Real readers:** VoiceOver on a Mac and an iPhone, NVDA on Windows, TalkBack. None has been tried.
+
 Each feature gets a small app-level example and a browser test: shaped text goldens, composition sequences, copy/paste permission denial, keyboard navigation, a link and back/forward, browser zoom, and a screen-reader tree. Test Safari, Chrome and Firefox, and test touch on iPad, iPhone and Android. Keep the native text, keyboard, clipboard, navigation and accessibility tests unchanged.
 
 ## Measurement and stopping rules

@@ -135,6 +135,13 @@ typingHost.page = (page, program) => {
   // The program copies, cuts and pastes; what stands here is only a part of its text.
   for (const name of ["copy", "cut", "paste"]) field.addEventListener(name, (e) => e.preventDefault());
 
+  /** A screen reader finds the field only while there is something to type. */
+  const types = (on) => {
+    typing = on;
+    field.ariaHidden = on ? null : "true";
+  };
+  types(false);
+
   /** Who has the focus: the field while there is something to type, and on a phone always. */
   const take = () => {
     field.inputMode = typing ? "text" : "none";
@@ -146,7 +153,8 @@ typingHost.page = (page, program) => {
     field,
     /** `say(event)`: for one window after another. */
     open(say) {
-      [tell, typing, byFinger, base] = [say, false, false, null];
+      [tell, byFinger, base] = [say, false, null];
+      types(false);
     },
     get on() {
       return typing;
@@ -170,7 +178,7 @@ typingHost.page = (page, program) => {
     /** `n`: the last that it knew of. */
     set(n, on, x, y, width, height, text, start, from, to) {
       const was = typing;
-      typing = on !== 0;
+      types(on !== 0);
       if (!typing) {
         clearTimeout(answer);
         base = null; // what was composed is forgotten: its end is told to nobody

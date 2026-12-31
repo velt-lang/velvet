@@ -19,6 +19,11 @@ export default async function hello(hand) {
   const clock = [24, 230, 200, 40];
   await hand.other(await hand.seen(...clock), ...clock);
   hand.check("its clock goes on by itself", true);
+  await hand.heard('button "Add one"');
+  hand.check("a screen reader finds its text and buttons", (await hand.heard('text "0"')).includes('text "Hello from TSX"'));
+  await hand.pressHeard("button", "Add one");
+  await hand.heard('text "1"');
+  hand.check("and presses one, by which it hears what became of it", true);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 
   await hand.open("Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined });");
