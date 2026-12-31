@@ -4,6 +4,20 @@ import { FootGround, FootSurface } from "./foot_ground";
 import { Pose } from "./pose";
 import { Sole } from "./soles";
 
+// In one joint's axes. Project the ground once, even when many corners share it.
+struct Plane {
+  readonly normal: Vec3;
+  readonly height: f64;
+
+  lowest(band: readonly Vec3[]): f64 {
+    let low = Infinity;
+    for (const p of band) {
+      low = Math.min(low, this.normal.dot(p));
+    }
+    return this.height - low;
+  }
+}
+
 // In model space, scaled so a unit along y adds one unit of clearance.
 class Patch {
   normal: Vec3 = ZERO;
@@ -31,12 +45,11 @@ class Patch {
     if (this.normal.y === 0.0 || band.length === 0) {
       return 0.0;
     }
-    const up = turn.inverse().rotate(this.normal);
-    let low = Infinity;
-    for (const p of band) {
-      low = Math.min(low, up.dot(p));
-    }
-    return this.height - ankle.dot(this.normal) - low;
+    return this.under(ankle, turn).lowest(band);
+  }
+
+  under(at: Vec3, turn: Quat): Plane {
+    return { normal: turn.inverse().rotate(this.normal), height: this.height - at.dot(this.normal) };
   }
 }
 
@@ -47,6 +60,7 @@ export class Clearance {
   readonly #heel: Patch = new Patch();
   readonly #ball: Patch = new Patch();
   readonly #toe: Patch = new Patch();
+  readonly #planes: Plane[] = [];
   #oldPitch: f64 = 0.0;
   #pitch: f64 = 0.0;
   #oldLift: f64 = 0.0;
@@ -59,6 +73,9 @@ export class Clearance {
     this.#sole = sole;
     this.#plane = plane;
     this.#metre = metre;
+    for (let i = 0; i < 3 * sole.sections.length; i++) {
+      this.#planes.push({ normal: ZERO, height: 0.0 });
+    }
   }
 
   #under(pose: Pose, at: Vec3, offset: Vec3): Vec3 {
@@ -135,8 +152,8 @@ export class Clearance {
     const sole = this.#sole;
     const foot = pose.modelPlace(sole.ankle);
     const change = turn * foot.rotation.inverse();
-    const back = this.#plane ? this.#ball : this.#heel;
-    const tip = this.#plane ? this.#ball : this.#toe;
+    const planes = this.#planes;
+    let slot: i64 = 0;
     let need = 0.0;
     for (const { node, bands } of sole.sections) {
       let at = ankle;
@@ -146,22 +163,22 @@ export class Clearance {
         at = ankle + change.rotate(p.position - foot.position);
         rotation = change * p.rotation;
       }
-      need = Math.max(
-        need,
-        back.need(at, rotation, bands[0]),
-        this.#ball.need(at, rotation, bands[1]),
-        tip.need(at, rotation, bands[2]),
-      );
-    }
-    for (const { band, parts } of sole.mixed) {
-      const patch = band === 0 ? back : band === 2 ? tip : this.#ball;
-      let offset = ZERO;
-      for (const { node, point, weight } of parts) {
-        const p = pose.modelPlace(node);
-        offset = offset + (p.position - foot.position + p.rotation.rotate(point)) * weight;
+      const mid = this.#ball.under(at, rotation);
+      planes[slot] = this.#plane ? mid : this.#heel.under(at, rotation);
+      planes[slot + 1] = mid;
+      planes[slot + 2] = this.#plane ? mid : this.#toe.under(at, rotation);
+      for (let i: i64 = 0; i < 3; i++) {
+        need = Math.max(need, planes[slot + i].lowest(bands[i]));
       }
-      const corner = ankle + change.rotate(offset);
-      need = Math.max(need, patch.height - patch.normal.dot(corner));
+      slot += 3;
+    }
+    for (const { parts } of sole.mixed) {
+      let depth = 0.0;
+      for (const part of parts) {
+        const plane = planes[part.slot];
+        depth += (plane.height - plane.normal.dot(part.point)) * part.weight;
+      }
+      need = Math.max(need, depth);
     }
     return need;
   }
