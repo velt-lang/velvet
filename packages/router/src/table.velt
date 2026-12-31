@@ -1,0 +1,188 @@
+// router (internal): `Table`, which line of an app's table has an address. It is made when the program starts, never changes after, and one is
+// enough for all requests.
+
+import type { Out } from "velvet/core";
+import { Entry, LayoutEntry, MovedEntry, PageEntry } from "./entry";
+import { readPath } from "./path";
+import type { Address } from "./path";
+import type { AnyRoute } from "./route";
+
+/** What an address leads to. "moved": to `to`, for good. "missing": nobody has it; `layouts` is then what stands around that all the same. */
+export type Found<O extends Out> = {
+  readonly kind: "page" | "moved" | "missing";
+  readonly page: PageEntry<O> | null;
+  readonly route: AnyRoute | null;
+  /** The outermost first. */
+  readonly layouts: readonly LayoutEntry<O>[];
+  readonly params: Record<string, string>;
+  readonly search: string;
+  readonly hash: string;
+  readonly to: string;
+};
+
+/** A line with a route of its own, and the layouts around it. */
+type Line<O extends Out> = {
+  readonly entry: Entry<O>;
+  readonly route: AnyRoute;
+  readonly layouts: readonly LayoutEntry<O>[];
+};
+
+/** Where one is after some parts of a path: what may come next. */
+class Node<O extends Out> {
+  readonly #fixed: Map<string, Node<O>> = new Map<string, Node<O>>();
+  #one: Node<O> | null = null;
+  #rest: Line<O> | null = null;
+  #here: Line<O> | null = null;
+
+  /** Only while the table is made. */
+  add(line: Line<O>, from: i64): void {
+    const { parts, path } = line.route.form;
+    const part = from < parts.length ? parts[from] : null;
+    const was = part === null ? this.#here : part.kind === "rest" ? this.#rest : null;
+    if (was !== null) {
+      throw new Error(`pages: "${was.route.path}" and "${path}" have the same addresses`);
+    }
+    if (part === null) {
+      this.#here = line;
+    } else if (part.kind === "rest") {
+      this.#rest = line;
+    } else if (part.kind === "one") {
+      const next = this.#one ?? new Node<O>();
+      this.#one = next;
+      next.add(line, from + 1);
+    } else {
+      const next = this.#fixed.get(part.text) ?? new Node<O>();
+      this.#fixed.set(part.text, next);
+      next.add(line, from + 1);
+    }
+  }
+
+  /** A fixed part goes before a param, a param before the rest; where one leads nowhere the next is tried. */
+  find(parts: readonly string[], from: i64): Line<O> | null {
+    if (from === parts.length) {
+      return this.#here;
+    }
+    return this.#fixed.get(parts[from])?.find(parts, from + 1) ??
+      this.#one?.find(parts, from + 1) ??
+      this.#rest;
+  }
+}
+
+export class Table<O extends Out> {
+  readonly #root: Node<O> = new Node<O>();
+  /** The layouts that say what is missing in them, those with the longest paths first. */
+  readonly #missing: readonly Line<O>[];
+
+  /** Throws for two lines with the same addresses, and for one outside of its layout's route. */
+  constructor(entries: readonly Entry<O>[]) {
+    const missing: Line<O>[] = [];
+    this.#take(entries, [], missing);
+    this.#missing = missing.sort((a, b) => b.route.form.parts.length - a.route.form.parts.length);
+  }
+
+  #take(
+    entries: readonly Entry<O>[],
+    layouts: readonly LayoutEntry<O>[],
+    missing: Line<O>[],
+  ): void {
+    for (const entry of entries) {
+      const route = routeOf(entry);
+      if (route !== null) {
+        const outer = layouts.find((l) => l.route !== null && !route.form.begins(l.route.form));
+        if (outer !== undefined) {
+          throw new Error(
+            `pages: "${route.path}" stands in the layout of "${outer.route?.path}", and doesn't begin as that does`,
+          );
+        }
+      }
+      if (entry instanceof LayoutEntry) {
+        const inside = [...layouts, entry];
+        if (route !== null && entry.options?.missing !== undefined) {
+          missing.push({ entry, route, layouts: inside });
+        }
+        this.#take(entry.inside, inside, missing);
+      } else if (route !== null) {
+        this.#root.add({ entry, route, layouts }, 0);
+      }
+    }
+  }
+
+  find(address: string): Found<O> {
+    const read = readPath(address);
+    const line = read === null ? null : this.#root.find(read.parts, 0);
+    if (read === null || line === null) {
+      return this.#lost(read);
+    }
+    const { entry, route, layouts } = line;
+    const params = route.form.beginning(read.parts);
+    if (params === null) {
+      return this.#lost(read);
+    }
+    const { path, bent, search, hash } = read;
+    const found: Found<O> = {
+      kind: "page",
+      page: entry instanceof PageEntry ? entry : null,
+      route,
+      layouts,
+      params,
+      search,
+      hash,
+      to: "",
+    };
+    if (entry instanceof MovedEntry) {
+      const to = movedTo(entry, params, search);
+      return to === null ? this.#lost(read) : { ...found, kind: "moved", to };
+    }
+    return bent
+      ? { ...found, kind: "moved", to: `${path}${search === "" ? "" : `?${search}`}${hash}` }
+      : found;
+  }
+
+  #lost(read: Address | null): Found<O> {
+    const nobody: Found<O> = {
+      kind: "missing",
+      page: null,
+      route: null,
+      layouts: [],
+      params: {},
+      search: read?.search ?? "",
+      hash: read?.hash ?? "",
+      to: "",
+    };
+    if (read !== null) {
+      for (const { route, layouts } of this.#missing) {
+        const params = route.form.beginning(read.parts);
+        if (params !== null) {
+          return { ...nobody, layouts, params };
+        }
+      }
+    }
+    return nobody;
+  }
+}
+
+function routeOf<O extends Out>(entry: Entry<O>): AnyRoute | null {
+  if (entry instanceof PageEntry) {
+    return entry.route;
+  }
+  if (entry instanceof MovedEntry) {
+    return entry.route;
+  }
+  return entry instanceof LayoutEntry ? entry.route : null;
+}
+
+/** Null: what the old address says can be no param of the new one. Somebody wrote it by hand, so nobody has it. */
+function movedTo<O extends Out>(
+  entry: MovedEntry<O>,
+  params: Record<string, string>,
+  search: string,
+): string | null {
+  try {
+    return entry.to(params, search);
+  } catch (e) {
+    if (e instanceof RangeError) {
+      return null;
+    }
+    throw e;
+  }
+}

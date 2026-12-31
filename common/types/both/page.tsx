@@ -1,5 +1,6 @@
 import { Define, numberOrNull, numeric } from "velvet/core";
-import { component } from "velvet/web";
+import { component } from "velvet/web/page";
+import { Frame, Link } from "common-link";
 import { List } from "./list";
 
 const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
@@ -15,7 +16,10 @@ export const App = component(({ signal, root, onMounted, useData }) => {
   return () => (
     <main>
       <List books={[{ id: 1, title: "Kindred" }]} slots={{ row: (b) => <b>{b.title}</b> }}>
-        <p>end</p>
+        <p>end <Link to="/books" label="Books" /></p>
+        <Frame title="a" slots={{ row: (n) => <u>{n * 10}</u> }}><em>one</em> two</Frame>
+        {/* @ts-expect-error: the slot's value is a number */}
+        <Frame title="a" slots={{ row: (n: string) => n }} />
       </List>
       <input model={numeric(year)} onInput={(e) => { form.name = e.currentTarget.value; }} />
       <input model={() => form.name} />

@@ -1,0 +1,275 @@
+// velvet/router: which entry of a table has an address, and what an address says. Without any target: the pages are never shown.
+
+import { describe, expect, it } from "velt/test";
+import { component, Out } from "velvet/core";
+import type { Child, Define } from "velvet/core";
+import {
+  flag,
+  layout,
+  moved,
+  number,
+  oneOf,
+  page,
+  pages,
+  Pages,
+  route,
+  text,
+  texts,
+} from "../src/lib";
+import type { LayoutProps } from "../src/lib";
+import { Form } from "../src/path";
+import { atOf } from "../src/route";
+
+const Any = component(() => (out) => out.text("any"));
+const Frame = component<Define.Slot<"default">>(
+  ({ slots }) => (out) => out.child(slots.default?.() ?? null),
+);
+
+const home = route("/");
+const books = route("/books", {
+  query: {
+    q: text(),
+    page: number(1),
+    sold: flag(),
+    tags: texts(),
+    sort: oneOf<"title" | "year">("title", "year"),
+  },
+});
+const newBook = route("/books/new");
+const book = route("/books/:id");
+const notes = route("/books/:id/notes");
+const files = route("/files/:path*");
+const about = route("/files/:name/about");
+const shelf = route("/shelves/:shelf");
+const shelfBook = route("/shelves/:shelf/books/:id");
+const swedish = route("/böcker/:id");
+const old = route("/b/:number");
+
+const ShelfFrame = component<LayoutProps<typeof shelf>>(
+  ({ slots }) => (out) => out.child(slots.default?.() ?? null),
+);
+const BookFrame = component<LayoutProps<typeof book>>(
+  ({ slots }) => (out) => out.child(slots.default?.() ?? null),
+);
+
+const TABLE: Pages<Out> = pages<Out>([
+  // (The general ones first: the order says nothing.)
+  page(files, Any),
+  page(about, Any),
+  page(book, Any),
+  page(notes, Any),
+  page(newBook, Any),
+  page(books, Any),
+  page(home, Any),
+  page(swedish, Any),
+  layout(Frame, [
+    layout(shelf, ShelfFrame, [page(shelf, Any), page(shelfBook, Any)], {
+      missing: (): Child => "no such book",
+    }),
+  ]),
+  moved(old, ({ params }) => book.to({ id: params.number })),
+]);
+
+/** The path of the route that has it, "" for none. */
+function has(address: string): string {
+  const found = TABLE.table.find(address);
+  return found.route?.path ?? "";
+}
+
+function params(address: string): string {
+  return JSON.stringify(TABLE.table.find(address).params);
+}
+
+function throwsFor(make: () => void): string {
+  try {
+    make();
+    return "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+describe("a table", () => {
+  it("has a page for an address, a fixed part before a param before the rest", () => {
+    const wanted: [string, string][] = [
+      ["/", "/"],
+      ["/books", "/books"],
+      ["/books?page=2#top", "/books"],
+      ["/books/new", "/books/new"],
+      ["/books/7", "/books/:id"],
+      ["/books/new/notes", "/books/:id/notes"],
+      ["/files/a", "/files/:path*"],
+      ["/files/a/b/c", "/files/:path*"],
+      ["/files/a/about", "/files/:name/about"],
+      ["/files/a/about/b", "/files/:path*"],
+      ["/shelves/a", "/shelves/:shelf"],
+      ["/shelves/a/books/7", "/shelves/:shelf/books/:id"],
+      ["/b%C3%B6cker/7", "/böcker/:id"],
+      ["/böcker/7", "/böcker/:id"],
+      ["/files", ""],
+      ["/Books", ""],
+      ["/books/7/8", ""],
+      ["/nowhere", ""],
+    ];
+    expect(
+      wanted
+        .filter(([a, path]) => has(a) !== path)
+        .map(([a]) => `${a}: ${has(a)}`)
+        .join(", "),
+    ).toBe("");
+  });
+
+  it("gives the params decoded, a \"/\" in one of them too", () => {
+    expect(params("/shelves/a%20b/books/x%2Fy")).toBe('{"shelf":"a b","id":"x/y"}');
+    expect(params("/files/a/b%20c/%C3%A5")).toBe('{"path":"a/b c/å"}');
+    expect(params("/books")).toBe("{}");
+  });
+
+  it("has nobody for what can't be decoded, or leads elsewhere", () => {
+    const bad = [
+      "/books/%zz",
+      "/books/%00",
+      "/books/%ff",
+      "//host",
+      "/\\host",
+      "/books/..",
+      "https://a/books",
+      "books",
+      "",
+    ];
+    expect(bad.filter((a) => TABLE.table.find(a).kind !== "missing").join(" ")).toBe("");
+  });
+
+  it("sends an address with other slashes on to its one form", () => {
+    const wanted: [string, string][] = [
+      ["/books/", "/books"],
+      ["/books//7?a=/b/#/c/", "/books/7?a=/b/#/c/"],
+      ["/files/a//b/", "/files/a/b"],
+      ["/b%C3%B6cker/x%2Fy/", "/b%C3%B6cker/x%2Fy"],
+    ];
+    expect(
+      wanted.map(([a]) => TABLE.table.find(a)).map((f) => `${f.kind} ${f.to}`).join(", "),
+    ).toBe(wanted.map(([, to]) => `moved ${to}`).join(", "));
+    // One that nobody has isn't sent anywhere.
+    expect(TABLE.table.find("/nowhere/").kind).toBe("missing");
+    expect(TABLE.table.find("/books").kind).toBe("page");
+  });
+
+  it("sends one that was on to the one that is", () => {
+    const { kind, to } = TABLE.table.find("/b/7");
+    expect(`${kind} ${to}`).toBe("moved /books/7");
+  });
+
+  it("knows the layouts around a page, the outermost first", () => {
+    const around = (a: string): string => TABLE.table
+      .find(a)
+      .layouts.map((l) => l.route?.path ?? "-")
+      .join(" ");
+    expect(around("/shelves/a/books/7")).toBe("- /shelves/:shelf");
+    expect(around("/books/7")).toBe("");
+    // The rest of a layout's address that no page has: the layout stands, with its own `missing`.
+    const lost = TABLE.table.find("/shelves/a/films/7");
+    expect(
+      `${lost.kind} ${lost.layouts.map((l) => l.route?.path ?? "-").join(" ")} ${JSON.stringify(lost.params)}`,
+    ).toBe('missing - /shelves/:shelf {"shelf":"a"}');
+  });
+
+  it("throws for two pages with the same addresses, and names both", () => {
+    const twice = throwsFor(() => {
+      pages<Out>([page(book, Any), layout(Frame, [page(route("/books/:number"), Any)])]);
+    });
+    expect(twice).toContain("/books/:id");
+    expect(twice).toContain("/books/:number");
+    expect(
+      throwsFor(() => {
+        pages<Out>([page(old, Any), moved(old, () => home.to())]);
+      }),
+    ).toContain("/b/:number");
+  });
+
+  it("throws for a page outside of its layout's route, and names both", () => {
+    const outside = throwsFor(() => {
+      pages<Out>([layout(shelf, ShelfFrame, [page(book, Any)])]);
+    });
+    expect(outside).toContain("/shelves/:shelf");
+    expect(outside).toContain("/books/:id");
+    // The same place under another name is no part of it either: its params would have another name.
+    expect(
+      throwsFor(() => {
+        pages<Out>([layout(shelf, ShelfFrame, [page(route("/shelves/:name/books"), Any)])]);
+      }),
+    ).toContain("/shelves/:name/books");
+    expect(
+      throwsFor(() => {
+        pages<Out>([layout(shelf, ShelfFrame, [layout(book, BookFrame, [])])]);
+      }),
+    ).toContain("/books/:id");
+  });
+});
+
+describe("a route's path", () => {
+  it("throws for what no path is", () => {
+    const bad = [
+      "",
+      "books",
+      "//books",
+      "/books/",
+      "/a//b",
+      "/a?b",
+      "/a#b",
+      "/a/../b",
+      "/./a",
+      "/a\\b",
+      "/a:b",
+      "/:",
+      "/:a-b",
+      "/:a*/b",
+      "/:a/:a",
+      "/*",
+      "/a b\n",
+    ];
+    expect(
+      bad
+        .filter(
+          (path) =>
+            throwsFor(() => {
+              const _ = new Form(path);
+            }) ===
+            "",
+        )
+        .join(" "),
+    ).toBe("");
+  });
+});
+
+it("a path with params that isn't written out in the call says so", () => {
+  const path: string = ["/books", ":id"].join("/");
+  expect(() => route(path)).toThrow("written out in the call");
+  expect(route(["", "books"].join("/")).path).toBe("/books");
+});
+
+describe("a query", () => {
+  /** What the page of `books` is given for it. */
+  const of = (search: string): string => {
+    const at = atOf(books, {}, search);
+    const { q, page, sold, tags, sort } = at.query;
+    return `${q}|${page}|${sold}|${tags.join("+")}|${sort}`;
+  };
+
+  it("gives each value its type, and the usual one where it isn't there", () => {
+    expect(of("")).toBe("|1|false||title");
+    expect(of("q=a+b%26c&page=3&sold=1&tags=x&tags=y&sort=year&other=1")).toBe(
+      "a b&c|3|true|x+y|year",
+    );
+    expect(of("page=-2.5&sold=true")).toBe("|-2.5|true||title");
+  });
+
+  it("gives the usual one for what can't be read, and never an error", () => {
+    expect(of("page=x&sold=maybe&sort=size")).toBe("|1|false||title");
+    expect(of("page=&page=2")).toBe("|1|false||title");
+    expect(of("page=Infinity")).toBe("|1|false||title");
+    expect(of("page=1e999")).toBe("|1|false||title");
+    expect(of("page=0x10")).toBe("|1|false||title");
+    expect(of("q=%zz&page=2")).toContain("|2|");
+  });
+});

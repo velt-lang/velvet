@@ -7,9 +7,9 @@
 
 ## What is there
 
-`browser/*.d.ts`: the types, for `tsc`. `src/`: the same in Velt's words. In `common/whole/web` a page of 1,900 lines in small files that has every common app
-green three ways. **Begin by moving it into `packages/web/browser`** and changing the line `web` in `common/targets.txt`: from then on it is always green. (`frame.ts`
-goes with it: it gives the page's signals the names of the shared tests.)
+`browser/*.d.ts`: the types, for `tsc` (`web.d.ts` is `velvet/web`, `page.d.ts` is `velvet/web/page`). `src/`: the same in Velt's words. `browser/*.ts`: the page itself, 1,900 lines in small files, with every
+common app green three ways, and so it stays. No file of it has the name of a `.d.ts` beside it: TypeScript would take the code for the types. (`lib.ts` is what
+`index.d.ts` describes; `frame.ts` gives the page's signals the names of the shared tests.)
 
 How it works: each JSX place is one template, made once and cloned, and an array of the values of its holes. A render gives a new array, and hole by hole
 the same value is passed over. No node is compared. `transform.mjs` makes that of the JSX, with esbuild; Velt will make the script itself one day, and then only
@@ -23,11 +23,12 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `list.ts`, `order.ts` | rows by key, the fewest moves |
 | `errors.ts`, `scopes.ts` | error scopes |
 | `data.ts` | loads, and what the server's page brought or still sends |
-| `renderer.ts`, `page.ts` | eleven functions that know nodes; the page's |
+| `place.ts`, `handler.ts`, `portal.ts` | an element's attributes and a `model`; its handlers; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
+| `renderer.ts`, `nodes.ts` | eleven functions that know nodes; the page's |
 
 ## What to do
 
-1. The move, then **types that are true:** every file under `tsc --strict` against `index.d.ts`, and `any` only where the types end.
+1. **Types that are true:** every file under `tsc --strict` against `index.d.ts`, and `any` only where the types end.
 2. **Takeover** where the page differs from the server's: one warning that names the component, the page mended, nothing thrown.
 3. **Speed:** `scripts/budgets.sh page`. Far from the version by hand are a signal that every row reads, every tenth row and a swap.
 4. **Development builds:** a list without keys, a signal written in a render, a prop that setup took out and that changed, a link that was left out.
