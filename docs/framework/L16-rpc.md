@@ -7,15 +7,16 @@
 
 ## What is there
 
-The types, frozen, and `common/types/rpc`: what compiles, ten programs that don't, both halves of a file, and a component for `tsc`. Written already: `travels` (what can't go over the
-network is a compile error with the field that has it) and `tools/calls.velt`, which writes the calls' half, with tests. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
+The types, frozen, and `common/types/rpc`: what compiles, twelve programs that don't, both halves of a file, and a component for `tsc`. Written already: `travels` (what can't go over the
+network, or couldn't be told apart there, is a compile error with the field that has it) and `tools/calls.velt`, which writes the calls' half, with tests. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
 those that say `lane forms` are L17's.
 
 ## What to do
 
-1. **What is written** (`src/wire.velt`, generated from the type as `travels` is; `browser/wire.ts` for a page, which goes by the value). The table in E39, "What is written". One list of cases, read by both:
-   each value there and back, and each wrong text with the error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class. Among the cases:
-   a field `__proto__`, at the top and further in; lists in lists, 100,000 deep; an object with 100,000 names; the same name twice; a number too large for its type; half a surrogate pair.
+1. **What is written:** the writer and the reader by the type, generated as `travels` is; the shape, generated too; for a page a reader by the shape and a writer by the value. The table in E39, "What is written". It lies below
+   `velvet/core` and `velvet/rpc`, as `useData` has it as well. The shape is JSON itself, so a page needs no parser for it. One list of cases, read by both sides: each value there and back, and each wrong text with the
+   error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class. Among the cases: a field `__proto__`, at the top and further in; lists in lists, 100,000 deep; an object with
+   100,000 names; the same name twice; a number too large for its type; half a surrogate pair; `NaN` in the third thing of a list; a tree; a `Record` with a key `__proto__` that has a date.
 2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
    A route without `serve` in the list, a call in place of a function, throws at the start and is named.
    `serverFn` and `serverForm` read what was sent themselves, from the `Exchange`: only they know the type.
@@ -35,6 +36,7 @@ and a window, against the same small server.
 
 - The functions are for everybody on the network, whatever the page shows. A test that goes through the page alone proves nothing: send by hand as well.
 - `JSON.stringify` writes what an object has, also what its type doesn't: a row of a database with a password's hash in it. The writer goes by the type. Test that.
+- A page's reader puts what it made into the object that `JSON.parse` gave. A key `__proto__` is set with `defineProperty`, or it changes what the object is.
 - `X-Forwarded-For` is written by whoever sends: only the last `proxies` names of it are ours. Without `proxies` it isn't read at all.
 - An error's text is a leak: the stack, a file's path, a query. Look at the whole answer in the test, headers too.
 - `Origin: null` is somebody else's, and `https://books.example.evil.example` begins like ours. Whole origins are compared.

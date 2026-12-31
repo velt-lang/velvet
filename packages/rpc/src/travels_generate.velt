@@ -1,73 +1,169 @@
 // rpc (internal): the generator of `travels`: goes once through all of a type and says what can't travel, and which field has it.
+//
+// What is written is plain JSON: a `Date`, a `bigint` and bytes are texts there, a `Set` and a `Map` are lists. Who reads goes by the type. So where a type says
+// "one of these", they have to look different: of `Date | string` nobody could tell which it was.
 
-import { InstanceRequest, Model, Output } from "velt/generate";
+import { InstanceRequest, Model, Output, Type } from "velt/generate";
 
 export function travels(request: InstanceRequest, out: Output): void {
-  look(request.model, out, request.args[0], "", new Set<i64>());
+  look({ model: request.model, out, seen: new Set<string>() }, [request.args[0]], "");
 }
 
-/** `at`: the fields that lead here, as in "lines.count". */
-function look(model: Model, out: Output, id: i64, at: string, seen: Set<i64>): void {
-  if (seen.has(id)) {
+type Walk = { model: Model; out: Output; seen: Set<string> };
+
+/** What may stand at one place: all of `ids`. `at`: the fields that lead here, as in "lines.count". */
+function look(walk: Walk, ids: i64[], at: string): void {
+  const all: i64[] = [];
+  for (const id of ids) {
+    flat(walk.model, id, all);
+  }
+  const key = all.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join();
+  if (walk.seen.has(key)) {
     return;
   }
-  seen.add(id);
+  walk.seen.add(key);
+  const [texts, lists, objects]: [Type[], Type[], Type[]] = [[], [], []];
+  for (const id of all) {
+    const t = walk.model.type(id);
+    const as = written(t);
+    if (as === "text") {
+      texts.push(t);
+    } else if (as === "list") {
+      lists.push(t);
+    } else if (as === "object") {
+      objects.push(t);
+    } else if (as !== "plain") {
+      tell(walk, at, as);
+    }
+  }
+  alike(walk, texts, at);
+  if (alike(walk, lists, at) && lists.length > 0) {
+    // A list's things, a map's keys and its values, a tuple's one by one.
+    for (let i = 0; i < lists[0].args.length; i++) {
+      look(walk, lists.map((t) => t.args[i]), at);
+    }
+  }
+  if (alike(walk, objects, at) && objects.length > 0) {
+    fields(walk, objects, at);
+  }
+}
+
+/** The types behind "one of these" and "or nothing". */
+function flat(model: Model, id: i64, to: i64[]): void {
   const t = model.type(id);
-  if (t.qualifiedName.endsWith("::Uint8Array") || t.qualifiedName.endsWith("::BigInt")) {
-    return;
+  if (t.kind === "union" || t.kind === "option") {
+    for (const a of t.kind === "union" ? t.arms : t.args) {
+      flat(model, a, to);
+    }
+  } else if (!to.includes(id)) {
+    to.push(id);
   }
+}
+
+/** What a thing of this type is in JSON; or why it is nothing there. */
+function written(t: Type): string {
   switch (t.kind) {
-    case "number":
     case "boolean":
-    case "string":
     case "void":
-    case "literal":
-    case "enum":
+      return "plain";
+    case "number":
+      // (A page reads a number of JSON with 53 bits.)
+      return wide(t) ? "text" : "plain";
+    case "string":
     case "date":
-      return;
+    case "enum":
+      return "text";
+    case "literal":
+      return t.literal.startsWith("\"") ? "text" : "plain";
     case "array":
-    case "option":
     case "set":
     case "tuple":
     case "map":
+      return "list";
     case "record":
-      for (const a of t.args) {
-        look(model, out, a, at, seen);
-      }
-      return;
-    case "union":
-      for (const a of t.arms) {
-        look(model, out, a, at, seen);
-      }
-      return;
-    // (An interface of fields alone is a struct here.)
     case "object":
     case "struct":
-      for (const f of t.fields) {
-        const there = at === "" ? f.name : `${at}.${f.name}`;
-        if (f.isPrivate || f.isEsPrivate) {
-          out.error(
-            `\`${there}\` can't travel between a server and who calls it: it is private`,
-            -1,
-          );
-        } else {
-          look(model, out, f.type, there, seen);
-        }
-      }
-      return;
+      // (An interface of fields alone is a struct here.)
+      return "object";
+    case "function":
+      return "it is a function";
+    case "class":
+      return `\`${t.display}\` is a class; give an object with what is needed of it`;
   }
-  const what = at === "" ? "this" : `\`${at}\``;
-  out.error(
-    `${what} can't travel between a server and who calls it: ${why(t.kind, t.display)}`,
-    -1,
-  );
+  return bytes(t) || big(t) ? "text" : `there is no form for \`${t.display}\``;
 }
 
-function why(kind: string, display: string): string {
-  if (kind === "function") {
-    return "it is a function";
+function wide(t: Type): bool {
+  return t.repr === "i64" || t.repr === "u64" || t.repr === "isize" || t.repr === "usize";
+}
+
+function bytes(t: Type): bool {
+  return t.qualifiedName.endsWith("::Uint8Array");
+}
+
+function big(t: Type): bool {
+  return t.qualifiedName.endsWith("::BigInt");
+}
+
+/** Things of one word are read in one way. */
+function word(t: Type): string {
+  if (t.kind === "string" || t.kind === "literal" || t.kind === "enum") {
+    return "text";
   }
-  return kind === "class"
-    ? `\`${display}\` is a class; give an object with what is needed of it`
-    : `there is no form for \`${display}\``;
+  if (t.kind === "object" || t.kind === "struct") {
+    return "object";
+  }
+  return t.kind === "tuple"
+    ? `tuple of ${t.args.length}`
+    : t.kind === "opaque" || t.kind === "number" ? t.display : t.kind;
+}
+
+/** False, and told, when two of them couldn't be told apart. */
+function alike(walk: Walk, all: Type[], at: string): bool {
+  for (const t of all) {
+    if (word(t) !== word(all[0])) {
+      tell(
+        walk,
+        at,
+        `\`${all[0].display}\` and \`${t.display}\` look the same there: give each a field of its own`,
+      );
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Each name once, with all that may stand there in any of them. */
+function fields(walk: Walk, all: Type[], at: string): void {
+  if (all[0].kind === "record") {
+    look(walk, all.map((t) => t.args[1]), at);
+    return;
+  }
+  const names: string[] = [];
+  for (const t of all) {
+    for (const f of t.fields) {
+      const there = at === "" ? f.name : `${at}.${f.name}`;
+      if (f.isPrivate || f.isEsPrivate) {
+        tell(walk, there, "it is private");
+      } else if (!names.includes(f.name)) {
+        names.push(f.name);
+      }
+    }
+  }
+  for (const name of names) {
+    const types: i64[] = [];
+    for (const t of all) {
+      for (const f of t.fields) {
+        if (f.name === name) {
+          types.push(f.type);
+        }
+      }
+    }
+    look(walk, types, at === "" ? name : `${at}.${name}`);
+  }
+}
+
+function tell(walk: Walk, at: string, why: string): void {
+  const what = at === "" ? "this" : `\`${at}\``;
+  walk.out.error(`${what} can't travel between a server and who calls it: ${why}`, -1);
 }

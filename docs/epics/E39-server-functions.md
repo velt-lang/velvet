@@ -39,7 +39,7 @@ const adding = useForm(add, { signal, inject });
    or null, or nothing. So no handler reads somebody who isn't there.
 4. **What comes in is of its type, or the function doesn't run.** Read by code that the compiler makes from the type, on the server: a missing field, another type, a field too many, more than 100 KB (`largest`): `InputError`
    with what is wrong where. `check` says what a type can't. No second description of the data in a library's words.
-5. **Only what can travel compiles:** texts, numbers, `Date`, `bigint`, bytes, lists, `Map`, `Set` and objects of them. What goes back has the fields of its type and no others: what a
+5. **Only what can travel compiles:** texts, numbers, `Date`, `bigint`, bytes, lists, `Map`, `Set` and objects of them, as long as one can tell them apart. What goes back has the fields of its type and no others: what a
    row of a database has besides stays where it is.
 6. **An error's text stays on the server,** unless it was thrown for the caller: `ServerFnError(status, text, code)`. All else is a 500 with a number that is in the server's log.
 7. **A plain call knows whose it is.** While a server writes a page, `books()` runs right there, as the one who asked for the page, without a network. In a page it goes to where the page came from, in a window or on a phone
@@ -74,8 +74,22 @@ A page that a server writes needs it without any call, and a server without func
 server), each if it is there; one that isn't is enough for 403, and `Origin: null` is another site. A call with neither is taken only with a header of our own, which no other site's page can send without
 asking first, and that is never allowed; its cookies count, as an app sent them itself. A form has no such header, so it needs one of the two. `origins` may call without cookies. `SameSite=Lax` stands behind all this, not in its place.
 
-**What is written.** JSON. An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. What it has no word for says what it is: `{"$date": …}`, `{"$map": …}`, `{"$set": …}`, `{"$bytes": …}`, `{"$int": …}`; an object of one's own whose first field begins with `$` is marked. The server reads by
-the type of the function alone, whatever a mark says; a page has no types when it runs, so it goes by the marks, in the answers of its own server. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
+**What is written.** Plain JSON. What it has no word for has one fixed form there:
+
+| Type | In JSON | |
+|---|---|---|
+| `Date`, `bigint`, `i64` and `u64`, `Uint8Array` | text: ISO 8601, digits, digits, base64 | a page reads 64 bits as a `bigint`: a number there would be rounded without a word |
+| `Set`, `Map` | a list, a list of pairs | |
+| `NaN`, an endless number, a date that is none | nothing | the writer throws and names the field: JSON would make it `null`, where no one looks for one. `-0` arrives as 0 |
+
+- **The server reads by the type,** which it has compiled in. It believes nothing that a caller says about the form.
+- **A page has no types when it runs.** So beside the data an answer has its shape, made from the type when compiling, and only for a type that isn't plain JSON already: `{"v": …, "s": …}`, both in the body. The page goes through the data by the shape. It isn't in the
+  data, so nothing that somebody wrote can look like it. Inwards the page writes by the value, and no shape.
+- **A type that holds itself,** a shelf in a shelf, has a part with a number in the shape, which it names again.
+- **What looks alike can't be told apart:** `Date | string`, a `Set` or a list, or `{ kind: "a"; at: Date } | { kind: "b"; at: string }`. That is a compile error with the field's name; `null` and `undefined` beside them are fine.
+- `useData` writes a page's data in the same way, by the same code, which lies below both.
+
+An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
 
 **Another version.** Caller and server say theirs. A call that fits is served, however old the caller is. One that doesn't, or a name that is gone, is 409 when the versions differ: a page loads itself anew, an app says that there is
 a new one. So: new fields are optional, and what means something else gets another name.
@@ -116,5 +130,5 @@ The order of the checks for another site follows [OWASP's sheet](https://cheatsh
 ## Open
 
 1. **A brake for signing in.** `middleware` has what one needs, the caller's address and how it ended; the counting is the app's. The example will show one; whether it belongs into the package is seen then.
-2. **`useData` and what JSON has no word for.** The core sends a page's data as plain JSON, so a function that gives a `Date` can be called and not be loaded. The core should write as the calls do: then the code for it belongs below both.
+2. **`useData` with a `Date`** doesn't compile until the core writes as the calls do.
 3. **A window's app that has pages of its own:** which half `#api` is, its package says. So for now a program is a package.
