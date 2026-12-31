@@ -8,6 +8,7 @@
 //     Deferred            of Velt's glue (velt_web.mjs)
 //     starts              functions called with the runtime before the program starts
 //     listen, surface()   what the user does on the canvas (input.mjs), and the number by which the GPU's side knows it (gpu's gpu.mjs)
+//     drawn()             called for the first picture that is handed over: the page's own words go then
 //
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
