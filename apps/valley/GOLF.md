@@ -63,7 +63,8 @@ resolve contact with the ground.
   undisturbed carries. A pitching moment can sustain a little wobble.
 - Compare with the **simulations** in figure 7 of the tunnel paper. These use
   20 m/s at 15° above level, no bank or initial incidence, and a spin ratio of
-  0.5. The ranges are 49, 54 and 63 m. The 15% tolerance is our first acceptance
+  0.5. Against 49, 54 and 63 m, the calculated carries of 45.86, 51.14 and 60.26 m
+  fall short by 6.4%, 5.3% and 4.3%. The 15% tolerance is our first acceptance
   bound. The two playing throws use [a short arm](https://blog.infinitediscs.com/best-lightweight-drivers-in-disc-golf/)
   and [an experienced drive](https://udisc.com/blog/post/discs-explained-how-when-to-throw-distance-drivers)
   as rough distance checks. Their release speeds and tolerances are our choices.
