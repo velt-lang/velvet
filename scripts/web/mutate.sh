@@ -12,7 +12,7 @@ one() {
   local row=$1 copy test
   test=${row##*| }
   copy=$(mktemp -d "$work/XXXXXX")
-  (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,gpu,core,layout,reactive,scene,threads,"$package"}) | tar xf - -C "$copy"
+  (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,gpu,core,layout,reactive,scene,threads,files,media,sound,"$package"}) | tar xf - -C "$copy"
   ROW=$row perl -e '
     my ($file, $old, $new, $test) = map { s/^\s+|\s+$//gr } split / \|(?= |$)/, $ENV{ROW};
     open(my $in, "<", "$ARGV[0]/$file") or die "STALE no $file\n"; local $/; my $text = <$in>; close $in;

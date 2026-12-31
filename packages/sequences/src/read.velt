@@ -1,0 +1,208 @@
+// sequences (internal): one E26 thing for the header, each track and each key.
+import { FileThing, LevelFile } from "velvet-levels";
+import { Vec3, vec3 } from "velvet-math";
+import { checked, Key, problem, Row, SMOOTH, STEP, STRAIGHT, Table } from "./table";
+
+class Line {
+  readonly file: string;
+  readonly id: string;
+  readonly line: i64;
+  readonly json: JsonValue;
+  readonly kind: string;
+
+  constructor(file: string, thing: FileThing) {
+    this.file = file;
+    this.id = thing.id;
+    this.line = thing.line;
+    this.json = thing.json;
+    this.kind = this.word("kind");
+  }
+
+  bad(why: string): Error {
+    return problem(this.file, this.line, this.id, why);
+  }
+
+  fields(allowed: string[]): void {
+    for (const key of this.json.keys()) {
+      if (key !== "id" && key !== "kind" && !allowed.includes(key)) {
+        throw this.bad(`unknown field "${key}"`);
+      }
+    }
+  }
+
+  word(field: string): string {
+    const s = this.json.get(field)?.asString() ?? "";
+    if (s === "") {
+      throw this.bad(`expected text in "${field}"`);
+    }
+    return s;
+  }
+
+  number(field: string): f64 {
+    const v = this.json.get(field)?.asNumber() ?? null;
+    if (v == null || !Number.isFinite(v)) {
+      throw this.bad(`expected a finite number in "${field}"`);
+    }
+    return v;
+  }
+
+  point(value: JsonValue | null, field: string): Vec3 {
+    if (value != null && value.isArray() && value.len() === 3) {
+      const x = value.at(0)?.asNumber() ?? null;
+      const y = value.at(1)?.asNumber() ?? null;
+      const z = value.at(2)?.asNumber() ?? null;
+      if (x != null && y != null && z != null) {
+        return vec3(x, y, z);
+      }
+    }
+    throw this.bad(`expected three coordinates in "${field}"`);
+  }
+}
+
+function key(row: Line, previous: Key | null): Key {
+  const { json, id, line } = row;
+  const camera = row.kind === "camera-key";
+  row.fields(
+    camera
+      ? ["in", "at", "place", "turn", "look", "lens", "exposure", "between", "ease"]
+      : ["in", "at", "place", "turn", "clip", "visible", "between", "ease"],
+  );
+  const place =
+    json.has("place") || previous === null ? row.point(json.get("place"), "place") : previous.place;
+  const k = new Key(id, line, row.number("at"), place);
+  const mode = json.has("between") ? row.word("between") : camera ? "smooth" : "straight";
+  k.between =
+    mode === "smooth" ? SMOOTH : mode === "straight" ? STRAIGHT : mode === "step" ? STEP : -1;
+  k.ease = json.has("ease") ? row.number("ease") : 0.0;
+  if (previous !== null) {
+    k.angles = previous.angles;
+    k.look = previous.look;
+    k.point = previous.point;
+    k.link = previous.link;
+    k.lens = previous.lens;
+    k.exposure = previous.exposure;
+    k.visible = previous.visible;
+    k.clip = previous.clip;
+  }
+  if (json.has("turn")) {
+    if (json.has("look")) {
+      throw row.bad("choose turn or look");
+    }
+    k.angles = row.point(json.get("turn"), "turn");
+    k.look = false;
+    k.link = "";
+  }
+  if (json.has("look")) {
+    const target = json.get("look");
+    k.look = true;
+    k.link = target?.asString() ?? "";
+    if (k.link === "") {
+      k.point = row.point(target, "look");
+    }
+  }
+  if (json.has("visible")) {
+    const visible = json.get("visible")?.asBool() ?? null;
+    if (visible == null) {
+      throw row.bad("visible must be true or false");
+    }
+    k.visible = visible;
+  }
+  k.lens = json.has("lens") ? row.number("lens") : k.lens;
+  k.exposure = json.has("exposure") ? row.number("exposure") : k.exposure;
+  k.clip = json.has("clip") ? row.word("clip") : k.clip;
+  return k;
+}
+
+function track(row: Line, lines: Line[]): Row {
+  const camera = row.kind === "camera-track";
+  row.fields(camera ? [] : ["thing"]);
+  const keys: Key[] = [];
+  let previous: Key | null = null;
+  lines.sort((a, b) => a.number("at") - b.number("at"));
+  for (const line of lines) {
+    if (line.kind !== (camera ? "camera-key" : "thing-key")) {
+      throw line.bad(`wrong kind of key for ${row.id}`);
+    }
+    previous = key(line, previous);
+    keys.push(previous);
+  }
+  return { id: row.id, line: row.line, thing: camera ? "" : row.word("thing"), keys };
+}
+
+function header(head: Line, tracks: Map<string, Line>, keys: Map<string, Line[]>): Table {
+  head.fields(["duration", "around", "tracks"]);
+  const { file, id, line, json } = head;
+  const around: Vec3[] = [];
+  const places = json.get("around");
+  if (places != null) {
+    if (!places.isArray()) {
+      throw head.bad("around must be a list of places");
+    }
+    for (let i: i64 = 0; i < places.len(); i++) {
+      around.push(head.point(places.at(i), `around[${i}]`));
+    }
+  }
+  const names = json.get("tracks");
+  if (names == null || !names.isArray()) {
+    throw head.bad("tracks must list track ids");
+  }
+  const rows: Row[] = [];
+  for (let i: i64 = 0; i < names.len(); i++) {
+    const name = names.at(i)?.asString() ?? "";
+    const row = tracks.get(name);
+    if (row === undefined) {
+      throw head.bad(`missing or repeated track "${name}"`);
+    }
+    rows.push(track(row, keys.get(name) ?? []));
+    tracks.delete(name);
+    keys.delete(name);
+  }
+  for (const row of tracks.values()) {
+    throw row.bad("track missing from the sequence");
+  }
+  for (const list of keys.values()) {
+    throw list[0].bad(`unknown track "${list[0].word("in")}"`);
+  }
+  return checked({ file, id, line, duration: head.number("duration"), around, rows });
+}
+
+export function read(file: string, text: string): Table {
+  const source = LevelFile.parse(file, text);
+  if (source.wrong.length > 0) {
+    throw new Error(source.wrong[0].toString());
+  }
+  const envelope = source.head;
+  if (envelope == null || envelope.get("format")?.asString() !== "velvet-level 1") {
+    throw new Error(`${file}:1: expected velvet-level 1`);
+  }
+  for (const name of envelope.keys()) {
+    if (name !== "format" && name !== "things") {
+      throw new Error(`${file}:1: unknown field "${name}"`);
+    }
+  }
+  let head: Line | null = null;
+  const tracks = new Map<string, Line>();
+  const keys = new Map<string, Line[]>();
+  for (const thing of source.things) {
+    const row = new Line(file, thing);
+    if (row.kind === "sequence") {
+      if (head !== null) {
+        throw row.bad("only one sequence per file");
+      }
+      head = row;
+    } else if (row.kind === "camera-track" || row.kind === "thing-track") {
+      tracks.set(row.id, row);
+    } else if (row.kind === "camera-key" || row.kind === "thing-key") {
+      const name = row.word("in");
+      const list = keys.get(name) ?? [];
+      list.push(row);
+      keys.set(name, list);
+    } else {
+      throw row.bad(`unknown kind "${row.kind}"`);
+    }
+  }
+  if (head === null) {
+    throw new Error(`${file}:1: missing sequence`);
+  }
+  return header(head, tracks, keys);
+}

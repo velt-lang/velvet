@@ -54,7 +54,7 @@ export async function openDevice(patience = 10000, least = false) {
 
 /** What package.velt's `hostModules` names (velvet-platform's platform.mjs says what `host` is). `copied`: as for `gpuHost`. */
 export default function gpu(host) {
-  const made = gpuHost(host.device, host.memory, { copied: host.copied, canvas: host.canvas });
+  const made = gpuHost(host.device, host.memory, { copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.() });
   let number = 0;
   host.surface = () => (number ||= made.surface());
   return made.imports;
@@ -93,7 +93,7 @@ export function lending(memory) {
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
  * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null } = {}) {
+export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null, drawn = () => {} } = {}) {
   let device = initialDevice;
   const things = new Map();
   let next = 0;
@@ -573,6 +573,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       drop(s.frame);
       s.frame = 0;
       shown();
+      drawn();
       if (copied) paint(s);
     },
     gpu_surface_free: (s) => void drop(s),

@@ -1,0 +1,180 @@
+// sequences: a fixed-step clock and a set of answers reused by every picture.
+import { Quat, Vec3, ZERO } from "velvet-math";
+import { Span, spanAt } from "./path";
+import { Key, problem, Row, Table } from "./table";
+
+/** A point supplied by the game. Update its place before drawing the sequence. */
+export type Target = { place: Vec3 };
+
+/** A track's latest answer. Read it before the next draw. */
+export class Sample {
+  readonly id: string;
+  /** Empty for the camera, otherwise the level id. */
+  readonly thing: string;
+  readonly target: Target = { place: ZERO };
+  get place(): Vec3 {
+    return this.target.place;
+  }
+  turn: Quat = Quat.none;
+  lens: f64 = 0.9;
+  exposure: f64 = 1.0;
+  visible: bool = true;
+  clip: string = "";
+
+  constructor(row: Row) {
+    this.id = row.id;
+    this.thing = row.thing;
+  }
+}
+
+// Bind once. An animated thing is sampled before any camera that looks at it.
+class Aim {
+  readonly #links: (Target | null)[] = [];
+
+  constructor(table: Table, row: Row, targets: Map<string, Target>) {
+    for (const k of row.keys) {
+      const link = targets.get(k.link);
+      if (k.link !== "" && link === undefined) {
+        throw problem(table.file, k.line, k.id, `missing look target "${k.link}"`);
+      }
+      this.#links.push(k.link === "" ? null : link ?? null);
+    }
+  }
+
+  #turn(k: Key, index: i64, at: Vec3): Quat {
+    if (!k.look) {
+      return k.turn;
+    }
+    const target = this.#links[index];
+    return Quat.lookAlong((target === null ? k.point : target.place) - at);
+  }
+
+  turn(span: Span, u: f64, at: Vec3): Quat {
+    const a = this.#turn(span.a, span.index, at);
+    if (u === 0.0) {
+      return a;
+    }
+    const b = this.#turn(span.b, span.index + 1, at);
+    return a.slerp(b, u);
+  }
+}
+
+class Channel {
+  readonly #out: Sample;
+  readonly #spans: readonly Span[];
+  readonly #aim: Aim | null;
+
+  constructor(sample: Sample, spans: readonly Span[], aim: Aim | null) {
+    this.#out = sample;
+    this.#spans = spans;
+    this.#aim = aim;
+  }
+
+  draw(time: f64): void {
+    const span = spanAt(this.#spans, time);
+    const u = span.fraction(time);
+    const { a, b } = span;
+    const out = this.#out;
+    out.target.place = span.position(u);
+    out.turn = this.#aim === null ? a.turn.slerp(b.turn, u) : this.#aim.turn(span, u, out.place);
+    out.lens = a.lens + (b.lens - a.lens) * u;
+    out.exposure = a.exposure + (b.exposure - a.exposure) * u;
+    out.visible = a.visible;
+    out.clip = a.clip;
+  }
+}
+
+/** One playing of a sequence. Only step advances its clock. */
+export class SequencePlayer {
+  readonly duration: f64;
+  readonly samples: readonly Sample[];
+  readonly #channels: Channel[] = [];
+  #previous: f64 = 0.0;
+  #now: f64 = 0.0;
+  #shown: f64 = 0.0;
+  #paused: bool = false;
+
+  /** Use Sequence.play. */
+  constructor(table: Table, spans: readonly Span[][], targets: Map<string, Target>, at: f64) {
+    this.duration = table.duration;
+    const samples = table.rows.map((row) => new Sample(row));
+    this.samples = samples;
+    for (const sample of samples) {
+      if (sample.thing !== "") {
+        targets.set(sample.thing, sample.target);
+      }
+    }
+    for (const [i, row] of table.rows.entries()) {
+      if (row.thing !== "") {
+        this.#channels.push(new Channel(samples[i], spans[i], null));
+      }
+    }
+    for (const [i, row] of table.rows.entries()) {
+      if (row.thing === "") {
+        this.#channels.push(new Channel(samples[i], spans[i], new Aim(table, row, targets)));
+      }
+    }
+    this.skip(at);
+  }
+
+  get time(): f64 {
+    return this.#now;
+  }
+
+  get ended(): bool {
+    return this.#now >= this.duration;
+  }
+
+  get paused(): bool {
+    return this.#paused;
+  }
+
+  set paused(value: bool) {
+    if (this.#paused && !value) {
+      this.#previous = this.#now;
+    }
+    this.#paused = value;
+  }
+
+  /** Go straight to a time, also backwards. There is no old pose left to blend. */
+  skip(seconds: f64): void {
+    if (!Number.isFinite(seconds)) {
+      throw new RangeError("sequence time must be finite");
+    }
+    this.#now = Math.min(this.duration, Math.max(0.0, seconds));
+    this.#previous = this.#now;
+    this.#sample(this.#now);
+  }
+
+  step(dt: f64): void {
+    if (!(dt >= 0.0 && Number.isFinite(dt))) {
+      throw new RangeError("a sequence step needs finite seconds from zero up");
+    }
+    if (!this.#paused) {
+      this.#previous = this.#now;
+      this.#now = Math.min(this.duration, this.#now + dt);
+    }
+  }
+
+  /** Fraction between the last two fixed steps. The samples stay in file track order. */
+  draw(t: f64): readonly Sample[] {
+    if (!(t >= 0.0 && t <= 1.0)) {
+      throw new RangeError("give a picture fraction from zero to one");
+    }
+    if (!this.#paused) {
+      this.#sample(t === 1.0 ? this.#now : this.#previous + (this.#now - this.#previous) * t);
+    }
+    return this.samples;
+  }
+
+  get shown(): f64 {
+    return this.#shown;
+  }
+
+  #sample(time: f64): void {
+    this.#shown = time;
+    for (const channel of this.#channels) {
+      channel.draw(time);
+    }
+  }
+}

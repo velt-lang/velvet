@@ -15,11 +15,23 @@ so the same steps produce the same picture at 30 or 144 pictures per second.
 only plays an object with `step` and `draw`. An app that never opens a
 sequence pays no reader, timeline or per-picture work.
 
-## A small complete file
+## Playing the first flight
 
-This is the first trial: a dawn flight from the valley to the player's own
-eyes. The lines are deliberately plain; the exact kind schemas are the next
-step of the implementation.
+The [first flight](../../packages/sequences/examples/dawn.sequence.json)
+uses the level envelope with one line per track and key. It plays for
+twelve seconds. The camera follows a moving raft and ends looking at a
+point supplied by the game. [The player](../../packages/sequences/README.md)
+returns the places, turns and lens. A game can also give the player a live
+camera and thing poses. The light, sound, words and moments below come later.
+
+Use `Sequence.read` for the text. Ship `plan.ship()` and load with
+`Sequence.open`. The two readers share the checks and the evaluator.
+Run `packages/heapcount/bench/sequences.velt` for the fifty-track trial.
+
+## The full file planned for dawn
+
+These are the rows to put in the level's `things` array, with its commas
+left out here. The additional kinds are sketches for the later tracks.
 
 ```json
 {"id":"intro","kind":"sequence","duration":12.0,"tracks":["flight","raft","dawn","music","words","finish"],"around":[[70,0,112],[52,0,95],[69,0,93]]}
@@ -70,10 +82,14 @@ change. A value not mentioned at `t` holds its last key. The evaluator advances
 once in `game.step(dt)` and is sampled by `draw(t)`; it never advances from the
 number of display pictures.
 
-Camera places use a cubic curve through the keyed places, re-parameterised for
-even distance along each segment; key times set each segment's duration. An
-ease at a key changes speed only in its declared neighbourhood. Turns use the
-shortest quaternion arc. A fixed `look` stays fixed; a linked `look` samples
+Camera places use a cubic curve through the keyed places. On smooth spans
+distance is a monotone cubic of time. A shared speed at each key, limited
+by the Fritsch–Carlson rule, keeps the flight moving forward without a
+sudden change of speed. An ease changes speed only near its key and
+brings it to rest there. Lens, exposure and turns follow the same fraction.
+Turns use the shortest quaternion arc. A change of angular direction at
+a turn key remains open for inspection on the valley flight.
+A fixed `look` stays fixed. A linked `look` samples
 the linked thing at the same sequence time, then the camera aims at that
 moving point. The test compares a flight with and without easing and a moving
 raft target, so a cheap straight path cannot pass as a cinematic curve.
@@ -95,25 +111,27 @@ once. It must fail if a track reads wall-clock time or allocates during draw.
 
 ## Handing control over
 
-The game writes a short API, through `packages/sequences`:
+The game gives each track a controller pose and a separate pose to show.
 
 ```velt
-const intro = Sequence.follow("intro.sequence", { level, camera, mixer })
-game.play(intro, { player, camera, returnTo: "player" })
+const intro = plan.take({ camera: { game, shown }, things, enter: 0.4, leave: 0.6 }, { targets });
+intro.step(dt);
+intro.draw(t);
 ```
 
-Before it starts, the sequence loads its images, sounds and all level cells it
-will see. `around` lists the flight's ahead places and becomes several E26
-`level.around` requests; loading by the player's current place alone would
-show empty hills when the camera flies away. Only after these resources are
-ready does the sequence capture the player's current body and camera and
-blend from those values to its first active keys. During the sequence it is
-the only writer of the camera and of any possessed level things. `player` may
-be hidden or have input disabled by an explicit track, never by an accidental
-side effect. At the final time it applies the final state, blends the camera
-and body back to the captured game controller, and then releases ownership.
-The game resumes from the visible pose, with its velocity and input state
-chosen by the hand-over policy, so neither side jumps.
+First the game [loads the route](../../packages/sequences/README.md#loading-the-route)
+with a deadline. One E26 `level.around` circle covers the places in
+`plan.around` and the player. A later request elsewhere could evict a hill
+the camera will see. If loading fails the game keeps control.
+
+Open for long flights in large worlds, where one circle holds too much at
+once, is support for several eyes that the level releases as the camera passes.
+
+`take` captures the game poses then blends into the moving flight. The game
+may keep stepping its controllers or hold them. On the last key the flight
+blends back to where they are now. A skip starts that same return from the
+last picture shown. Zero seconds cuts. When `intro.ended` is true the shown
+poses match the game exactly. Input and velocity stay with the game.
 
 `scene3d.Camera`, `Animator`, `Clip`, `LookAt` and `Effect` provide the values;
 `levels` supplies id lookup and live following; `sound` supplies `Track` and
@@ -195,10 +213,11 @@ binary has the same ids and keys, so editor and game share one reader table.
   arranges tracks and clips for cinematics, gameplay and audio. We take the
   multi-track timeline and clips, but store the source as E26 lines rather than
   an editor-only asset.
-- [Unity Cinemachine camera transitions](https://docs.unity.cn/Packages/com.unity.cinemachine@6.6/manual/concept-camera-control-transitions.html)
-  blends virtual cameras and lets Timeline override camera selection. We take
-  explicit camera cuts and blends, but keep one scene3d camera and an explicit
-  hand-over to the game.
+- [Unity Cinemachine blends](https://docs.unity3d.com/Packages/com.unity.cinemachine@3.1/manual/CinemachineBlending.html)
+  let each camera pair choose a curve and a duration. We keep the duration
+  and one smooth curve for cameras and things alike. Zero seconds gives a
+  direct switch like [Godot's current camera](https://docs.godotengine.org/en/stable/classes/class_camera3d.html#class-camera3d-method-make-current).
+  Holding the outgoing pose on a skip avoids a jump to an unseen final key.
 - [Godot AnimationPlayer](https://docs.godotengine.org/en/stable/tutorials/animation/introduction.html)
   stores animations that can change node transforms, materials, visibility and
   calls. We take property tracks and an editor playhead, but moments are data
