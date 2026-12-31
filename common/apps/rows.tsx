@@ -1,6 +1,6 @@
 // Common app: a list with keys. Rows come at both ends, move, are filtered and go; each has a number of its own.
 
-import { component } from "ui";
+import { component } from "velvet";
 import { say } from "./said";
 
 type Item = { id: number; name: string };

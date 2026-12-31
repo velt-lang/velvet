@@ -1,7 +1,7 @@
 // Common app: a value that a field shows and changes and its parent keeps, through one component and through two.
 
-import { component } from "ui";
-import type { Define } from "ui";
+import { component } from "velvet";
+import type { Define } from "velvet";
 
 const Field = component<{ id: string } & Define.Model<string>>(({ props }) => () => (
   <label>

@@ -1,7 +1,7 @@
 // Common app: in which order things run. A computed value runs when it is read and something it read has changed; effects and
 // renders run after the handler, once, parents first.
 
-import { component } from "ui";
+import { component } from "velvet";
 import { say } from "./said";
 
 const Child = component<{ n: number }>(({ props, effect, onMounted, onUpdated, onUnmounted }) => {
@@ -40,6 +40,7 @@ export const App = component(({ signal, computed, effect, onCreated, onMounted, 
   onMounted(() => say("mounted"));
   onUpdated(() => say("updated"));
   onUnmounted(() => say("gone"));
+  onUnmounted(() => say("gone, asked last"));
   return () => {
     say("render");
     return (
@@ -51,6 +52,7 @@ export const App = component(({ signal, computed, effect, onCreated, onMounted, 
         <button id="swap" onClick={() => { a.value += 1; b.value -= 1; }}>swap</button>
         <button id="read" onClick={() => { a.value += 1; say(`read ${sum.value}`); }}>read</button>
         <button id="quiet" onClick={() => { quiet.value += 1; }}>quiet</button>
+        <button id="back" onClick={() => { a.value = 1; }}>back</button>
         {a.value < 5 && <Child n={a.value} />}
       </main>
     );

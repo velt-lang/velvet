@@ -67,6 +67,12 @@ globalThis.common = (() => {
   let marked = null, before = [];
   return {
     act,
+    /** Resolves once the script at `src` has run. */
+    script: (src) => new Promise((done, failed) => {
+      const e = document.createElement("script");
+      Object.assign(e, { src, onload: () => done(), onerror: failed });
+      document.head.append(e);
+    }),
     look: () => lines(root(), "", []),
     mark: (id) => { marked = find(id); },
     kept: (id) => marked === find(id),

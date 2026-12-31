@@ -1,6 +1,6 @@
 // Common app: objects, arrays, a Map and a Set that are changed in place. Only who reads what changed renders.
 
-import { component } from "ui";
+import { component } from "velvet";
 import { say } from "./said";
 
 type Task = { id: number; title: string; done: boolean; tags: string[] };

@@ -1,10 +1,11 @@
 // Common app: errors in a setup, a render, an effect, a computed value and a handler. The nearest `errorScope` around shows something
 // else and can try again; what stands beside it goes on.
 
-import { component } from "ui";
+import { component } from "velvet";
+import type { Define } from "velvet";
 import { say } from "./said";
 
-const Scope = component<{ id: string }>(({ props, slots, errorScope }) => {
+const Scope = component<{ id: string } & Define.Slot<"default">>(({ props, slots, errorScope }) => {
   errorScope({
     fallback: (e, retry) => (
       <p id={props.id} class="failed">
@@ -50,6 +51,7 @@ const Shelf = component<{ at: number }>(({ props, signal, computed, effect, onUn
         {book.value} {own.value}
         <button id="own" onClick={() => { own.value += 1; }}>Own</button>
         <button id="throws" onClick={() => { throw new Error("handler failed"); }}>Throws</button>
+        <button id="later" onClick={async () => { await Promise.resolve(); throw new Error("handler failed later"); }}>Later</button>
       </p>
     );
   };

@@ -63,7 +63,7 @@ export function steps(text, file) {
       return;
     }
     if (now === null) throw new Error(`${where}: before the first step`);
-    const rest = line.slice(2), sign = /^([>+?*]) (.*)$/.exec(rest);
+    const rest = line.slice(2), sign = /^([>+?~*]) (.*)$/.exec(rest);
     if (sign?.[1] === "*") now.last = sign[2];
     else if (sign) now.said.push({ sign: sign[1], line: sign[2] });
     else if (rest === "=") now.same = true;

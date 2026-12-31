@@ -1,6 +1,6 @@
 // Common app: started, ended and started again, in the same place. Nothing of the first time is there the second.
 
-import { component } from "ui";
+import { component } from "velvet";
 import { say } from "./said";
 
 const Clock = component<{ name: string }>(({ props, signal, effect, onMounted, onUnmounted }) => {

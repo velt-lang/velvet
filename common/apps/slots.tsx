@@ -1,7 +1,7 @@
 // Common app: slots of all three kinds: between the tags, by name, and with a value; each with something to show when it isn't given.
 
-import { component } from "ui";
-import type { Define } from "ui";
+import { component } from "velvet";
+import type { Define } from "velvet";
 import { say } from "./said";
 
 type ListingProps = { id: string; items: string[] } & Define.Slot<"head"> & Define.Slot<"empty"> & Define.Slot<"row", string>;
@@ -14,7 +14,7 @@ const Listing = component<ListingProps>(({ props, slots }) => () => (
 ));
 
 /** What stands between its tags, twice or once. */
-const Twice = component<{ id: string; on: boolean }>(({ props, slots }) => () => (
+const Twice = component<{ id: string; on: boolean } & Define.Slot<"default">>(({ props, slots }) => () => (
   <div id={props.id}>
     {props.on && slots.default?.()}|{slots.default?.() ?? "none"}
   </div>

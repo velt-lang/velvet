@@ -1,6 +1,6 @@
 // Common app: props that change, defaults, functions as props, all of them passed on; and what the setup took out stays as it was.
 
-import { component } from "ui";
+import { component } from "velvet";
 import { say } from "./said";
 
 type LabelProps = { id: string; text: string; size?: number; onPick?: (text: string) => void };

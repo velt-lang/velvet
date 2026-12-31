@@ -23,7 +23,7 @@ const page = createServer((request, response) => {
   const [, mode, app] = request.url.split("/");
   if (mode === "apps.js" || mode === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(mode === "apps.js" ? code : look);
   if (app === undefined) return response.writeHead(404).end();
-  const head = `<!doctype html><meta charset="utf-8"><title>${app}</title><script src="/look.js"></script><script src="/apps.js"></script>`;
+  const head = `<!doctype html><meta charset="utf-8"><title>${app}</title><script src="/look.js"></script>`;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   if (mode === "fresh") return response.end(`${head}<body><div id="app"></div>`);
   response.write(`${head}<body>`);
@@ -64,8 +64,10 @@ console.log(`page: ${green} green, ${red} red`);
 process.exit(red === 0 ? 0 : 1);
 
 /** Whether a step can be done in a page without its script, and is still there when that comes. */
-const early = (step, tree) => step.deeds.every(({ verb, id }) => verb === "type" || verb === "pick" ||
-  (verb === "press" && tree.some((l) => l.trimStart().startsWith("input") && l.includes(`#${id} `) && /type="(checkbox|radio)"/.test(l))));
+function early(step, tree) {
+  const ticks = (id) => tree.some((l) => l.trimStart().startsWith(`input#${id} `) && /type="(checkbox|radio)"/.test(l));
+  return step.deeds.every(({ verb, id }) => verb === "type" || verb === "pick" || (verb === "press" && ticks(id)));
+}
 
 /** Runs one app; the lines that say what is wrong, null when this mode has nothing to do. */
 async function one(tab, ask, app, mode, all, heard, file) {
@@ -75,7 +77,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (from === 1) return null;
   }
   await tab.send("Page.navigate", { url: `${origin}/${mode === "fresh" ? "fresh" : "server"}/${app}` });
-  await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && globalThis.apps !== undefined && document.getElementById("app") !== null ? 1 : 0`));
+  await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
     server.said(app);
@@ -90,7 +92,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     await perform(tab, ask, step, app);
     if (step.tree !== null) {
       const want = i === 0 ? all[from - 1] : step;
-      const signs = mode === "fresh" ? ">+?" : i === 0 ? ">+" : ">+?";
+      const signs = mode !== "fresh" && i === 0 ? ">+~" : ">+?~";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
       await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");
@@ -111,7 +113,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
 
 async function perform(tab, ask, step, app) {
   const [{ verb, id }] = step.deeds;
-  if (verb === "start") return ask(`globalThis.stop = start(apps.${app}, document.getElementById("app")); 0`);
+  if (verb === "start") return ask(`(globalThis.apps ? Promise.resolve() : common.script("/apps.js")).then(() => { globalThis.stop = start(apps.${app}, document.getElementById("app")); })`);
   if (verb === "end") return ask("stop(); 0");
   if (verb === "mark") return ask(`common.mark(${JSON.stringify(id)}); 0`);
   if (verb === "kept") return;

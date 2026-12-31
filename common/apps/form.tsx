@@ -1,6 +1,6 @@
 // Common app: every kind of input, each bound to a value, with what is wrong said beside it.
 
-import { component } from "ui";
+import { component } from "velvet";
 
 export const App = component(({ signal, computed }) => {
   const name = signal("");

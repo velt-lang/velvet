@@ -1,7 +1,7 @@
 // Common app: what a component gives to all in it, however deep, and a store that two parts of the page share.
 
-import { component, defineInjectable } from "ui";
-import type { Signal } from "ui";
+import { component, defineInjectable } from "velvet";
+import type { Define, Signal } from "velvet";
 import { say } from "./said";
 
 type Theme = { name: string };
@@ -27,9 +27,9 @@ const Shows = component<{ id: string }>(({ props, inject }) => {
   return () => <i id={props.id}>{t.name}</i>;
 });
 
-const Middle = component(({ slots }) => () => <div>{slots.default?.()}</div>);
+const Middle = component<Define.Slot<"default">>(({ slots }) => () => <div>{slots.default?.()}</div>);
 
-const Dark = component(({ provide, slots }) => {
+const Dark = component<Define.Slot<"default">>(({ provide, slots }) => {
   provide(theme, { name: "dark" });
   return () => <section>{slots.default?.()}</section>;
 });

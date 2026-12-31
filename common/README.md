@@ -23,7 +23,7 @@ The apps are written in a few of HTML's tags (`main section div h1 h2 p ul li b 
 page and a server take them as they are. The native window and the terminal have a small JSX runtime **of these tests** that gives them a meaning
 there: that is for the tests alone, and no set of tags that is promised to anybody.
 
-An app imports the framework as `"ui"`. What that is, a target says in one line. Two files are the apps' own: `said.ts`, where they say what they
+An app imports the framework as `"velvet"`. What that is, a target says in one line. Two files are the apps' own: `said.ts`, where they say what they
 do, and `outside.ts`, a world outside that answers when a step says so.
 
 ## Steps
@@ -59,7 +59,8 @@ An element is `tag#id.class [what="is"]`, then its text on the same line when it
 JSON; two that stand side by side are one. A block may name only what changed: an element with an id takes the place of the one that had it.
 
 What was said begins with `>`; with `+` where only a page that stays says it (a server runs no effects); with `?` for a question to the outside,
-which a page that a server began doesn't ask again; with `*` when only the last thing said counts.
+which a page that a server began doesn't ask again; with `*` when only the last thing said counts; with
+`~` for renders that only a page promises, as another target may need more of them.
 
 ## Running them
 

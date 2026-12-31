@@ -1,6 +1,6 @@
 // Common app: a number, one made from it, and something that is there only above two.
 
-import { component } from "ui";
+import { component } from "velvet";
 import { say } from "./said";
 
 export const App = component(({ signal, computed }) => {

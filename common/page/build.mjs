@@ -15,12 +15,12 @@ const apps = new URL("../apps/", import.meta.url).pathname;
 const names = readdirSync(apps).filter((f) => f.endsWith(".tsx")).map((f) => basename(f, ".tsx"));
 const contents = [
   ...names.map((n) => `import { App as ${n} } from "./${n}.tsx";`),
-  'import { start } from "ui"; import { taken } from "./said"; import { answer, refuse } from "./outside";',
+  'import { start } from "velvet"; import { taken } from "./said"; import { answer, refuse } from "./outside";',
   `Object.assign(window, { apps: { ${names.join(", ")} }, start, taken, answer, refuse }); window.ready?.();`,
 ].join("\n");
 await build({
   stdin: { contents, resolveDir: apps, loader: "ts" }, outfile, bundle: true, minify: !process.env.PLAIN, format: "iife", target: "es2022", charset: "utf8",
-  logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks], alias: { "ui/block": `${ui}/block.ts`, ui: `${ui}/index.ts` },
+  logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks], alias: { "ui/block": `${ui}/block.ts`, velvet: `${ui}/index.ts` },
 });
 const js = readFileSync(outfile);
 console.log(`the common apps' script: ${js.length} bytes, ${gzipSync(js, { level: 9 }).length} with gzip`);
