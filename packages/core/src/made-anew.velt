@@ -12,7 +12,7 @@
 // the app's, nobody finds here: `velt dev` sees that old code is still in use, and starts the program again.
 
 import { NONE } from "velvet-layout";
-import { Made, onCleanup, scope, View, Watch, watched } from "velvet-reactive";
+import { Made, onCleanup, scope, Setup, View, Watch, watched } from "velvet-reactive";
 import { outdated, swaps } from "velt/dev";
 import { cycles } from "velt/mem";
 import { typeOf } from "velt/reflect";
@@ -34,31 +34,48 @@ function describe(one: any, first: any): string {
   }
   // (An object signal: each field for itself.)
   const fields = first as Record<string, any>;
-  return Object.keys(first as object).map((k) => `${k}: ${kindOf(fields[k])}`).join();
+  return Object.keys(first as object)
+    .map((k) => `${k}: ${kindOf(fields[k])}`)
+    .join();
 }
 
+/** Who says whether a function runs old code. */
+export type Old = { setup: (fn: Setup) => bool; made: (fn: Made) => bool };
+
 /** One run of a component's setup, and what it made. */
-class Setup implements Watch {
+class Run implements Watch {
   readonly instance: Instance;
-  readonly functions: Made[] = [];
+  /** What was made, and by what. */
+  readonly #functions: Made[] = [];
+  #setup: Setup | null = null;
   readonly signals: any[] = [];
   readonly #kinds: string[] = [];
   /** The run before, whose signals it is given. */
-  #before: Setup | null;
+  #before: Run | null;
   /** Who heard before this began. */
   readonly #outer: Watch | null;
   /** The signals of the run before were as many, and of the same kinds. */
   #same: bool = true;
   /** It provided what isn't one of its signals. */
   #provides: bool = false;
-  constructor(instance: Instance, before: Setup | null) {
+  constructor(instance: Instance, before: Run | null) {
     this.instance = instance;
     this.#before = before;
     this.#outer = watched(this);
   }
 
   made(fn: Made): void {
-    this.functions.push(fn);
+    this.#functions.push(fn);
+  }
+
+  setup(fn: Setup): void {
+    this.#setup = fn;
+  }
+
+  /** It has a function of which `old` says so. */
+  some(old: Old): bool {
+    const setup = this.#setup;
+    return (setup !== null && old.setup(setup)) || this.#functions.some((fn) => old.made(fn));
   }
 
   signal(one: any, first: any): any {
@@ -80,7 +97,7 @@ class Setup implements Watch {
   end(render: Render | null): void {
     const _ = watched(this.#outer);
     if (render !== null) {
-      this.functions.push(render);
+      this.#functions.push(render);
     }
     const before = this.#before;
     this.#same = this.#same && (before === null || before.signals.length === this.signals.length);
@@ -111,14 +128,14 @@ function viewAround(id: i32): View | null {
 /** Stands around every setup from when it is made until `end`. Before the first component, or it knows nothing of that. */
 export class MadeAnew {
   /** By the component's element. */
-  readonly #all: Map<i32, Setup> = new Map<i32, Setup>();
+  readonly #all: Map<i32, Run> = new Map<i32, Run>();
   /** Those whose setup threw, and who show nothing since: new code may be what they need. */
   #failed: Instance[] = [];
   /** Those whose setup runs, the innermost last; null: an app's root, which has none. */
-  readonly #running: (Setup | null)[] = [];
+  readonly #running: (Run | null)[] = [];
   /** The component that is made anew: its element, whose signals its next setup is given, and what it showed. */
   #element: i32 = NONE;
-  #before: Setup | null = null;
+  #before: Run | null = null;
   #held: View | null = null;
   /** What `velt dev` had counted when all were last looked at. */
   #seen: number = swaps();
@@ -144,13 +161,13 @@ export class MadeAnew {
     this.#failed = [];
   }
 
-  /** There may be new code: not while a component runs. All are asked first, as one says yes for as long as another like it is there. */
+  /** There may be new code: not while a component runs. All are asked before the first is made anew. */
   swapped(): void {
-    const now = swaps();
-    if (now === this.#seen) {
+    const [now, seen] = [swaps(), this.#seen];
+    if (now === seen) {
       return;
     }
-    if (this.mend((fn) => outdated(fn, this.#seen))) {
+    if (this.mend({ setup: (fn) => outdated(fn, seen), made: (fn) => outdated(fn, seen) })) {
       // What the old ones held only among themselves goes too, or `velt dev` takes it for old code that is in use.
       const _ = cycles.collect();
     }
@@ -158,10 +175,10 @@ export class MadeAnew {
   }
 
   /** Makes those anew of whose functions `old` says so. True: there were some. */
-  mend(old: (fn: Made) => bool): bool {
-    const all: Setup[] = [];
+  mend(old: Old): bool {
+    const all: Run[] = [];
     for (const one of this.#all.values()) {
-      if (one.functions.some(old)) {
+      if (one.some(old)) {
         all.push(one);
       }
     }
@@ -176,7 +193,7 @@ export class MadeAnew {
     return all.length > 0 || failed.length > 0;
   }
 
-  #again(old: Instance, before: Setup | null): void {
+  #again(old: Instance, before: Run | null): void {
     const id = old.element;
     const around = viewAround(id);
     // (It may have ended with one that was made anew before it.)
@@ -216,7 +233,7 @@ export class MadeAnew {
     return next;
   }
 
-  #start(next: Instance, before: Setup | null, held: View, around: View): void {
+  #start(next: Instance, before: Run | null, held: View, around: View): void {
     [this.#element, this.#before, this.#held] = [next.element, before, held];
     try {
       next.start();
@@ -227,7 +244,9 @@ export class MadeAnew {
         around.fail(also);
       }
     } finally {
-      [this.#element, this.#before, this.#held] = [NONE, null, null];
+      this.#element = NONE;
+      this.#before = null;
+      this.#held = null;
     }
   }
 
@@ -243,7 +262,7 @@ export class MadeAnew {
         this.#all.delete(element);
       }
     });
-    const one = new Setup(instance, element === this.#element ? this.#before : null);
+    const one = new Run(instance, element === this.#element ? this.#before : null);
     this.#all.set(element, one);
     this.#running.push(one);
   }
