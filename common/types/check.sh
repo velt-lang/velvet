@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# common/types/check.sh: the framework's types keep what they promise: right/ compiles, wrong/ is refused for the reason in its first line,
+# common/types/check.sh: the framework's types keep what they promise: right/ compiles, wrong/ is refused for the reason in its first line, written/ gives its text,
 # and both/ reads the same for tsc. $COMMON_NODE: the folder with typescript (scripts/quick.sh makes it).
 cd "$(dirname "$0")" || exit 1
 bad=0; say() { echo "     $*"; bad=1; }
 velt check right/main.velt || say "right/main.velt doesn't compile"
 velt run right/target.velt 2>&1 | diff - right/target.txt || say "right/target.velt shows something else (< seen, > wanted)"
+# A component out of a package, in a page and on a server. It is written in JSX, which not every Velt can write to an `Out`.
+out=$(velt run written/link.velt 2>&1)
+if grep -qF "cannot be used as a JSX component" <<< "$out"; then echo "     left out: written/link.velt, whose JSX this Velt can't write to an \`Out\`"
+else diff - written/link.txt <<< "$out" || say "written/link.velt shows something else (< seen, > wanted)"; fi
 for f in wrong/*.velt; do
   why=$(sed -n '1s,^// refused: ,,p' "$f")
   out=$(velt check "$f" 2>&1) && say "$f compiles, and must not" || grep -qF -- "$why" <<< "$out" || { say "$f isn't refused with: $why"; head -5 <<< "$out"; }

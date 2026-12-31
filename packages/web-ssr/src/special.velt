@@ -1,0 +1,120 @@
+// web/ssr: a component whose setup asked for more than signals: hooks, data, an error scope.
+
+import type { Hook } from "velvet/core";
+import { Catch, Hole } from "./late";
+import type { Ask, Render } from "./late";
+import type { ServerOut } from "./out";
+import { finish } from "./settle";
+
+export function special(render: Render, out: ServerOut): void {
+  const { asked, created, scope } = out;
+  out.asks = false;
+  out.asked = [];
+  out.created = [];
+  out.scope = null;
+  for (const hook of created) {
+    call(hook);
+  }
+  if (scope !== null) {
+    const c = new Catch(`e${out.nextHole}`, scope, out.offers, out.catches);
+    out.nextHole += 1;
+    scoped((out) => waiting(render, asked, out), c, out);
+  } else {
+    waiting(render, asked, out);
+  }
+}
+
+/** One that is async goes on by itself; what goes wrong there is for the server's log. */
+function call(hook: Hook): void {
+  const after: unknown = hook();
+  if (after instanceof Promise) {
+    void (after as Promise<void>).catch((e: unknown) => console.error(`onCreated: ${e}`));
+  }
+}
+
+/** What the page waits for holds back the component's place; for the rest it is written now, and once more when that is there. */
+function waiting(render: Render, asked: Ask[], out: ServerOut): void {
+  if (asked.length === 0) {
+    render(out);
+    return;
+  }
+  const needed = asked.filter((a) => !a.load.late);
+  const late = asked.filter((a) => a.load.late);
+  const now = needed.length > 0 ? needed : late;
+  const id = out.nextHole;
+  out.nextHole += 1;
+  const holds = needed.length > 0 || !out.streams;
+  const ready = async (): Promise<Render> => {
+    for (const a of now) {
+      await a.work;
+      const json = a.load.sent();
+      if (json === null) {
+        out.failed.push(a.load.key);
+      } else {
+        out.data.push(`${JSON.stringify(a.load.key)}:${json}`);
+      }
+    }
+    return needed.length > 0 ? (out) => waiting(render, late, out) : render;
+  };
+  out.holes.push(new Hole(id, now.map((a) => a.load.key), !holds, ready, out.offers, out.catches));
+  if (holds) {
+    out.parts.push(out.take());
+    return;
+  }
+  out.html.append(`<!--${id}-->`);
+  render(out);
+  out.html.append(`<!--/${id}-->`);
+}
+
+/** Writes `content`; what fails in it, now or after its data has come, is left out whole, and the fallback stands in its place. */
+export function scoped(content: Render, c: Catch, out: ServerOut): void {
+  const before = out.aside();
+  out.catches = c;
+  let late: Hole[] = [];
+  try {
+    content(out);
+  } catch (e) {
+    late = out.aside().holes;
+    c.write(e, out);
+  }
+  const now = out.back(before);
+  out.offers = c.offers;
+  out.catches = c.outer;
+  if (now.parts.length === 0) {
+    put(c, now.end, [...now.holes, ...late], out);
+    return;
+  }
+  // Something in it waits for its data, and may fail then: so the scope waits as a whole.
+  const ready = async (): Promise<Render> => {
+    const before = out.aside();
+    const late: Hole[] = [];
+    try {
+      await finish(now, out, late);
+    } catch (e) {
+      out.aside();
+      try {
+        c.write(e, out);
+      } catch (again) {
+        out.back(before);
+        throw again;
+      }
+    }
+    const html = out.back(before).end;
+    return (out) => put(c, html, late, out);
+  };
+  out.holes.push(new Hole(out.nextHole, [], false, ready, out.offers, out.catches));
+  out.nextHole += 1;
+  out.parts.push(out.take());
+}
+
+/** With marks around it where something may still come. */
+function put(c: Catch, html: string, late: Hole[], out: ServerOut): void {
+  if (late.length === 0) {
+    out.html.append(html);
+    return;
+  }
+  out.html.append(`<!--${c.id}-->${html}<!--/${c.id}-->`);
+  for (const hole of late) {
+    out.holes.push(hole.later());
+  }
+}

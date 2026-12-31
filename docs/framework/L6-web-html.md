@@ -3,7 +3,7 @@
 **Goal.** The types of HTML's tags, attributes and events, one text for the server, the page and `tsc`: what is wrong is refused where it is written, and a page that
 is written well can be read aloud.
 
-**Folder:** `packages/web-html`; no code in it. **Uses** `velvet/core`'s types. **Check:** `scripts/quick.sh web-html core` (`common/types` has what must be refused).
+**Folder:** `packages/web-html`; types, and the class `Html`. **Uses** `velvet/core`'s types. **Check:** `scripts/quick.sh web-html core` (`common/types` has what must be refused).
 
 ## What is there
 

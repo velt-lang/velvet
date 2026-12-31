@@ -1,5 +1,6 @@
 import { Define, numberOrNull, numeric } from "velvet/core";
-import { component } from "velvet/web";
+import { component } from "velvet/web/page";
+import { Link } from "common-link";
 import { List } from "./list";
 
 const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
@@ -15,7 +16,7 @@ export const App = component(({ signal, root, onMounted, useData }) => {
   return () => (
     <main>
       <List books={[{ id: 1, title: "Kindred" }]} slots={{ row: (b) => <b>{b.title}</b> }}>
-        <p>end</p>
+        <p>end <Link to="/books" label="Books" /></p>
       </List>
       <input model={numeric(year)} onInput={(e) => { form.name = e.currentTarget.value; }} />
       <input model={() => form.name} />
