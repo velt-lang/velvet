@@ -85,13 +85,15 @@ graphics.of("valley.trees");  // the game reads it, and does what it says
 
 - **Its name has a dot**, or making the object throws. The engine's names never have one, so a setting that the engine gets later can't be one of a game's.
 - Each level needs a value for it. `when: "ready"` says that it takes the game a while; when it is there the game knows, and `Renderer.waits` is about the renderer alone.
-- `graphics.kept` is the level and what was set by hand, plain data for `persist`. `restore` takes it back, and leaves out one by one what there isn't any more.
+- `graphics.kept` is the level and what was set by hand, plain data for `persist`. `restore` takes it back, and leaves out one by one what there isn't any more;
+  `Graphics.read` gives it from a file's text, also from a damaged one.
 
 ## 2. Levels
 
 `low`, `medium`, `high`, `highest`: each is a plain table with a value for every setting. A game gives its own instead, with names of its own
 (`new Graphics({ level: "fine", levels: { quick: {…}, fine: {…} } })`), in the order in which they are stepped through; one without a value for a setting doesn't compile. What is set by hand lies on top
-until a level is chosen, also the one that is on: that takes all of it back, as one change. (A game that wants the other keeps `graphics.kept.hand` and sets it again.) A first draft, to be looked at in both games before it holds:
+until a level is chosen, also the one that is on: that takes all of it back, as one change. (A game that wants the other keeps `graphics.kept.hand` and sets it again.) A first guess: neither is it measured on the Mac and the PC, nor looked at in both games.
+Until occlusion has a `low`, `medium` has none:
 
 | | `low` | `medium` | `high` | `highest` |
 |---|---|---|---|---|
