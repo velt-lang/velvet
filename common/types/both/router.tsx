@@ -1,5 +1,5 @@
 import { component } from "velvet/core";
-import { layout, page, pages, Place, router, RouterView, type LayoutProps, type PageProps } from "velvet/router";
+import { layout, page, pages, Place, route, router, RouterView, type LayoutProps, type PageProps } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
 import { book, books, files, home, shelf } from "./routes";
 
@@ -64,6 +64,8 @@ export const wrong = component(() => () => (
     <Link to={books.to({ sort: "size" })}>By size</Link>
   </p>
 ));
+// @ts-expect-error: five params
+export const five = route("/:a/:b/:c/:d/:e").to({ a: "1", b: "2", c: "3", d: "4", e: "5" });
 // @ts-expect-error: only a route makes a place
 export const out1 = new Place("javascript:alert(1)");
 // @ts-expect-error: and nothing that only looks like one is one

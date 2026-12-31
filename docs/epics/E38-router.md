@@ -54,6 +54,8 @@ export const all = pages([
 | `Link` | `<a href>`; a plain click stays here, one with a modifier key or another button is the browser's | `<a href>` | something to press, a link for readers |
 | the guards | at each change; not for the first page when it takes over a server's: they ran there | before anything is written | at each change, and for the first page |
 | while the next page loads | the old one stays until all is there that isn't `late`; `pending` is true | it is waited for | as in a browser |
+| `/books/`, `//books` | sent on to `/books`: one page has one address; capitals count | 308 | as in a browser |
+| `/books/%zz`, `%00` | the table's `missing` | 404 | as in a browser |
 | no such page, `missing()` | the table's `missing` | the same, 404 | the same |
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
 | back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: state, scrolling, focus |
@@ -96,10 +98,11 @@ The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/
 
 ## Steps
 
-1. Matching, `to`, `resolve`, `MemoryHistory`, with tests that need no target. 2. `Router` and `RouterView` over the core; `common/apps/pages` takes them in place of
-its own. 3. The page: click, history, focus, scrolling, taking over a server's page, and making the next page while the old one is still seen. 4. The server: status, title, redirect. 5. The window's stack; a phone's back.
+1. Matching, `to`, `resolve`, `MemoryHistory`, with tests that need no target: among them every way out of the app that is known, given to `resolve`, `to` and `moved`, and what can't be decoded. 2. `Router` and `RouterView` over the core; `common/apps/pages` takes them in place of
+its own. 3. The page: click, history, focus, scrolling, taking over a server's page, and making the next page while the old one is still seen. 4. The server: status, title, redirect; two requests at once, each with a slow guard, that never see the other's stores. 5. The window's stack; a phone's back.
 
 ## Open
 
-1. **One file for page and server:** `Link` comes from `velvet/web/router` in one and `velvet/web/ssr/router` in the other. That is so for `component`, too, and wants one answer for both.
-2. **The checker:** four params at most, as a type can't refer to itself yet; `oneOf<"title" | "year">("title", "year")` says its type.
+1. **One file for page and server:** it names `velvet/web` and `velvet/web/router` alone, and a server's program is to get its half of them by the condition it is built with. How, is being tried for all of
+   the framework; until then a server takes `velvet/web/ssr/router`.
+2. **The checker:** four params at most, as a type can't refer to itself yet: a path with more is a type error that says so. `oneOf<"title" | "year">("title", "year")` says its type.

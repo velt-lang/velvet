@@ -40,7 +40,9 @@ export declare class FixedRoute<Q> extends Route<{}, Q> {
 export declare class RouteWith<A, Q> extends Route<A, Q> {
   to(params: A, query?: SomeOf<Q>): Place;
 }
-export type RouteOf<P extends string, Q> = [Names<P>] extends [never] ? FixedRoute<Q> : RouteWith<Params<P>, Q>;
+export declare class PathWithMoreThanFourParams { private readonly __path: true }
+type Five<P extends string> = P extends `${string}:${string}:${string}:${string}:${string}:${string}` ? true : false;
+export type RouteOf<P extends string, Q> = Five<P> extends true ? PathWithMoreThanFourParams : [Names<P>] extends [never] ? FixedRoute<Q> : RouteWith<Params<P>, Q>;
 export declare function route<const P extends string, const Q = {}>(path: P, options?: { query: Q }): RouteOf<P, Q>;
 export type At<A, Q> = { readonly params: A; readonly query: QueryOf<Q> };
 export type PageProps<R> = R extends Route<infer A, infer Q> ? At<A, Q> : never;
