@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const here = new URL("./", import.meta.url).pathname, tests = resolve(here, "../tests"), core = resolve(here, "../../../common/whole/web/index.ts");
+const here = new URL("./", import.meta.url).pathname, tests = resolve(here, "../tests"), core = resolve(here, "../../web/browser/lib.ts");
 const all = [];
 let around = "";
 const told = (seen, wanted) => ({ message: `seen ${JSON.stringify(seen)}, wanted ${JSON.stringify(wanted)}` });
