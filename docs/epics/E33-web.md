@@ -44,9 +44,26 @@ What `packages/platform` promises in a browser, and what not yet:
 - `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
-- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, screen readers (step 4).
 - Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
+
+### Typing: input methods and the keyboard of a phone
+
+**How others do it.** A page drawn on a canvas has nothing that a keyboard could type into, so everybody has a field of the page's own that nobody sees.
+
+- **Flutter** has an `<input>` or `<textarea>` with the whole text and the selection of its own field, puts it over that, and reads back what the browser made of it. It has a way of its own for each of Safari, iOS, Android and Firefox; on iOS letters have 16 px, or the page zooms in ([`text_editing.dart`](https://github.com/flutter/flutter/blob/master/engine/src/flutter/lib/web_ui/lib/src/engine/text_editing/text_editing.dart)).
+- **egui** has an `<input>` of 1 px at the caret, with only what was typed lately in it. It goes by `input` and not by `compositionupdate`, as the selection isn't there yet then. On Android and on an iPhone's Korean keyboard keys come without a number that means anything, and corrections come as a deletion and a text ([`text_agent.rs`](https://docs.rs/crate/eframe/latest/source/src/web/text_agent.rs)).
+- **EditContext** is the browsers' own answer: a canvas gets the keyboard without a field. Only Chrome and Edge have it, since 121 ([Chrome](https://developer.chrome.com/blog/introducing-editcontext-api), [MDN](https://developer.mozilla.org/en-US/docs/Web/API/EditContext_API)). When Safari and Firefox do, it can take the field's place behind the same messages.
+
+**Ours** (`packages/platform/src/web/typing.mjs`) keeps the promises of `Window.setTextInput` and of `Event`, so no app and no field of the kit changes. A field stands at the caret, with the paragraph that the program tells, so a phone corrects the word that is there and not only what was typed since. What the browser made of it is compared with what was there, and told as `text`, `compose` and `edit`.
+
+- The two sides speak in messages only, as a program in a worker can't answer at once (step 3). So the page has to give the field the focus while a finger is lifted, which is when a phone allows a keyboard, before it can know whether there is anything to type: after a tap the field always has the focus, and `inputmode` says whether a keyboard comes.
+- Keys without a place, as a phone's are, give no `key` event. What they do is told.
+- A text that the program doesn't tell, as a password's, isn't in the field: nothing is corrected there, and nothing learnt.
+- Where a program refuses a letter the field has the old text again after half a second.
+- Not there: the caret can't be moved by the phone's keyboard; the phone knows of no kinds of field, such as numbers or addresses, as an app can't say them yet on any system; and nothing moves an app's content above the keyboard but the browser itself.
+- **Not tried by hand: no phone, no real input method, no Safari or Firefox.** The tests drive Chromium's own composing, correcting and deleting (`scripts/web/platform-typing.test.velt`). Whether an iPhone shows its keyboard when `inputmode` changes after the tap is the first thing to look at.
 
 ### While an app's program comes
 
