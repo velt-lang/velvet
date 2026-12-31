@@ -30,7 +30,7 @@ Read in their documentation; none of their code was looked at.
 |---|---|
 | stands still | from its depth and the last camera; nothing is written |
 | is moved, turned, or has bones | the objects' table and the bones keep the last picture's rows, only of what changed |
-| is moved by a shader: leaves, grass, water, a game's own | the same function a second time, with the last picture's `time` |
+| is moved by a shader: leaves, grass, a game's own | the same function a second time, with the last picture's `time` |
 
 The third is twice the work for each corner of a leaf: its cost is the first thing to measure. A shader of a game's gets it by itself when `time` is all that changes in it; one whose values change as well needs the
 last ones kept.
