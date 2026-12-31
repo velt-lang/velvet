@@ -164,11 +164,58 @@ Before writing this step, map every synchronous-looking call in `gpu`, `media`, 
 
 The host must not hold a Velt lock across an `await`. The adapter copies or owns data until the promise resolves, and the docs record which calls can yield. The browser contract must be agreed before implementation.
 
-## Step 3: workers and the liquid measure
+## Step 3: an app on several cores
 
-Start only after Velt's Wasm threads land in 0.7.0. The page must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, and must be served from a context where `SharedArrayBuffer` is available. The build command checks those headers and says exactly what is missing.
+**Why.** The liquid's step, cut into pieces, is about three times as fast with four workers in our liquid, with every grain in the same place to the last bit. (Chromium, four cores; it needs Velt 0.7.0, which isn't released yet; Safari and Firefox are still to be tried by hand.) Physics and the making of a city's parts are cut into pieces already, for the desktops.
 
-Velt's 0.7.0 design is to put the whole program in a worker and draw through an `OffscreenCanvas`; additional workers run tasks. This is a plan, not a claim about today's browser. The page itself keeps input event collection, sound's user-gesture start, text fields and composition, and the screen-reader tree. The worker owns shared app state and rendering. The liquid is the measure: compare 10,000, 50,000 and 200,000 grains, one thread and workers, with the same seed and the same picture budget. Record best and median step time, frame time, memory, battery and heat. The result must show whether workers improve the liquid enough to justify their headers and startup cost; it must not be assumed from native figures.
+### How others do it
+
+- **Flutter** draws in a worker, on an `OffscreenCanvas`, when the page has the two headers, and on the page when it hasn't; the app's own code stays on the page. An app can switch it off ([Flutter: WebAssembly](https://docs.flutter.dev/platform-integration/web/wasm)).
+- **Godot** has two exports. The one without threads is the default since 4.3, as it runs on every host, itch.io among them; the one with threads doesn't run without the headers, and has always had trouble on macOS and iOS ([Godot: exporting for the web](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html)).
+- **Unity** runs its engine's C++ and Burst jobs on threads, and no C# ([Unity: technical overview](https://docs.unity.com/en-us/engine/current/manual/platform-specific/webgl/intro/technical-overview)).
+- **Emscripten** can put `main` into a worker (`PROXY_TO_PTHREAD`); calls to the page are sent there, and some are waited for. One file can't do with and without threads ([Emscripten: pthreads](https://emscripten.org/docs/porting/pthreads.html)).
+- **OffscreenCanvas with WebGPU**: Chrome, and Safari from 26; Firefox only in part ([caniuse](https://caniuse.com/mdn-api_offscreencanvas_getcontext_webgpu_context)).
+
+**We** go Emscripten's way without its waiting, as Velt does: the whole program is in a worker, and one file runs with and without the headers.
+
+### Who is where
+
+Each package's JavaScript becomes two halves with a port between them. The page's half has the document; the program's half answers the program at once from what it was last told. In a build without threads both are on the page, and the port is a call: so there is one code, and an app that asks for no threads stays as small and as quick as now.
+
+| Package | The page's half | The program's half | Between them |
+|---|---|---|---|
+| `platform` | size, density, visibility, title, cursor, clipboard, dark and less motion | the queue of events, the last known size and wishes | messages |
+| input, typing | listens, and decides at once which keys stay the browser's | the queue | messages, each with a number; the answer to typed text names the last one that it knows, so an older answer never undoes a newer letter |
+| `gpu` | hands the canvas over, once | all of it, on the `OffscreenCanvas` | nothing after the start |
+| settings (`core`) | `localStorage`, read before the program starts; writes what it was sent last, also as the page is hidden | the text as last known; another tab's change comes as a message | messages |
+| `sound` | makes the `AudioContext`, and starts it at a press | the page's mixer of today | a channel straight from the worker to the audio thread, past the page |
+| `text` | tells of the page's own fonts | all of it: a worker has a canvas to measure on | messages, at the start and when a font comes |
+| `files`, `media` | nothing | all of it | nothing |
+
+Shared memory is the program's own among its workers. The page never looks into it.
+
+### What it costs
+
+- **A press.** Measured with a page that only changes a colour, Chromium on Linux, a card in software, 160 presses each way: the program hears it 0.2 to 0.3 ms later than on the page, 0.4 at the latest; the new colour is there 2 to 4 ms later in the middle, and 1 to 2 ms at the latest. It doesn't wait a picture longer. To be measured again in `hello`.
+- **A new size** is drawn before it shows today. In a worker it can't be: the browser stretches the old picture until the next one is there. To be looked at by eye before it is called done.
+- **The first picture** waits for the workers to start. Not measured. No more than 50 ms over today in `hello`, or it is mended first.
+- One core is left for the browser: workers are the cores less one.
+
+### Without the two headers
+
+The same file runs in one worker, as the trial has shown, and the console says so. Nothing else differs, so an app needs no second build. The page needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. GitHub Pages can't send them ([discussion](https://github.com/orgs/community/discussions/13309)), Cloudflare Pages can by a [`_headers` file](https://developers.cloudflare.com/pages/configuration/headers/). `scripts/web/serve.mjs` will.
+
+### In which steps
+
+Each is a pull request of its own, after which everything runs.
+
+0. **Velt first:** `velt build --host` refuses `--threads` today, and leaves `wasm: { threads: true }` aside. Our pages are built with `--host`, so step 2 waits for that. Step 1 doesn't.
+1. **The two halves**, both on the page: `platform`, input, typing, settings, sound, text. No app notices. All browser tests as before, and `hello` neither larger by more than 5 kB packed nor slower.
+2. **`hello` in a worker**, for apps that ask for threads: canvas, input, typing, first picture, with and without the headers. The browser tests run in both places from here on.
+3. **Settings, sound and the page's fonts** in a worker.
+4. **The gallery and the liquid**, with its step in pieces by safe code only, as physics does it.
+
+**When to stop:** Safari doesn't draw from a worker as it does from the page, or a press or the first picture gets slower than said above and can't be mended.
 
 ## Step 4: app behaviour
 
