@@ -94,6 +94,7 @@ asking first, and that is never allowed; its cookies count, as an app sent them 
   data, so nothing that somebody wrote can look like it. Inwards the page writes by the value, and no shape. An
   object with more fields than the type has goes out whole and is refused with 400, which in development names the field: better loud than a field that is dropped without a word.
 - **A type that holds itself,** a shelf in a shelf, has a part with a number in the shape, which it names again.
+- **Limits,** the same on all sides: 100 lists and objects in each other, 4,000 digits. What is written holds to them too, so nothing leaves that couldn't be read. A thing that holds itself ends there with an error.
 - **What looks alike can't be told apart:** `Date | string`, a `Set` or a list, or `{ kind: "a"; at: Date } | { kind: "b"; at: string }`. That is a compile error with the field's name; `null` and `undefined` beside them are fine.
 - `useData` writes a page's data in the same way, by the same code, which lies below both. There an object of a class is no compile error, as a window may load one; it throws, with the field's name, when a
   server has to send it.

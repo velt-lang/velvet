@@ -63,6 +63,7 @@ for p in "$@"; do
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     rpc) step "rpc: the types' promises" rpc_types ;;
     core)
+      step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: the types' promises" types ;;
   esac

@@ -13,10 +13,9 @@ those that say `lane forms` are L17's.
 
 ## What to do
 
-1. **What is written:** the writer and the reader by the type, generated as `travels` is; the shape, generated too; for a page a reader by the shape and a writer by the value. The table in E39, "What is written". It lies below
-   `velvet/core` and `velvet/rpc`, as `useData` has it as well. The shape is JSON itself, so a page needs no parser for it. One list of cases, read by both sides: each value there and back, and each wrong text with the
-   error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class. Among the cases: a field `__proto__`, at the top and further in; lists in lists, 100,000 deep; an object with
-   100,000 names; the same name twice; a number too large for its type; half a surrogate pair; `NaN` in the third thing of a list; an answer of the type `{ v: number; s: string }`, alone and in a `useData`; a tree; a `Record` with a key `__proto__` that has a date.
+1. **What is written: done,** `velvet/core/wire` (`packages/core/src/wire`, of this lane, and it names nothing else of the core). `readStrict<T>` for what a stranger sent, `writeShaped<T>` for a page, `read` and
+   `write` between two programs, `copy` for an answer in place. `packages/core/browser/wire.ts` is a page's half. `tests/wire-cases.json` has the values that both sides read; wrong texts and their errors are in `tests/wire.test.velt`.
+   What the types allow and a value can't be, throws a `WireError` with the field's name.
 2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
    What `handle` gives reads what was sent itself, as only it knows the type: `Handled` gets the members for it.
 3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker, with its `gone`: a page that ends early stops the calls made in place. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
@@ -40,7 +39,7 @@ and a window, against the same small server.
 
 - The functions are for everybody on the network, whatever the page shows. A test that goes through the page alone proves nothing: send by hand as well.
 - `JSON.stringify` writes what an object has, also what its type doesn't: a row of a database with a password's hash in it. The writer goes by the type. Test that.
-- A page's reader puts what it made into the object that `JSON.parse` gave. A key `__proto__` is set with `defineProperty`, or it changes what the object is.
+- A page's reader puts what it made into the object that `JSON.parse` gave, under names which that has of its own. Any other object that gets a name from outside changes what it is by `__proto__`.
 - Lines, answers and the app are constants that all threads read. So every field of theirs is `readonly`; the table by name is filled once, in the constructor of `ServerApp`, and never after; and a line's `route` and `action` are read when
   the server starts, as `handle` does. `useForm` reads the `action` once for each form of a page, in the setup, which on a server runs for every request; never for each field.
 - `X-Forwarded-For` is written by whoever sends: only the last `proxies` names of it are ours. Without `proxies` it isn't read at all.
