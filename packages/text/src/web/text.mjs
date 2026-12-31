@@ -1,11 +1,8 @@
 // text, in a browser: letters by the browser's own canvas: `native_web.velt` calls these. (docs/epics/E33-web.md; what it can't do stands in
 // native_web.velt.)
 //
-//     const text = textHost(() => memoryOfTheModule);
-//     loadVelt(module, { imports: { "velvet:text": text.imports } });
-//
-// A "glyph" is a grapheme, numbered in the order they come. `memory`: the module's, asked anew each time, as a view of it dies when it
-// grows.
+// Its default export is what `hostModules` of package.velt names. Of `host` (velvet-platform's platform.mjs) it takes `memory`, the program's.
+// A "glyph" is a grapheme, numbered in the order they come.
 
 /** Widths are measured at this size and taken in proportion: nothing is hinted. */
 const SIZE = 100;
@@ -18,7 +15,7 @@ const WIDE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 const COLOUR = /\p{Emoji_Presentation}|\ufe0f/u;
 const KINDS = { "": "system-ui, sans-serif", emoji: "sans-serif" };
 
-export function textHost(memory) {
+export default function textHost({ memory }) {
   const board = new OffscreenCanvas(8, 8);
   const pen = board.getContext("2d", { willReadFrequently: true });
   const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -245,5 +242,5 @@ export function textHost(memory) {
       return 1;
     },
   };
-  return { imports, get things() { return things.size; } };
+  return imports;
 }

@@ -14,7 +14,7 @@ one() {
   copy=$(mktemp -d "$work/XXXXXX")
   (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,gpu/src,"$package"}) | tar xf - -C "$copy"
   ROW=$row perl -e '
-    my ($file, $old, $new, $test) = map { s/^\s+|\s+$//gr } split / \|(?: |$)/, $ENV{ROW};
+    my ($file, $old, $new, $test) = map { s/^\s+|\s+$//gr } split / \|(?= |$)/, $ENV{ROW};
     open(my $in, "<", "$ARGV[0]/$file") or die "STALE no $file\n"; local $/; my $text = <$in>; close $in;
     my $n = () = $text =~ /\Q$old\E/g; die "STALE ($n times) $file: $old\n" if $n != 1;
     $text =~ s/\Q$old\E/$new/; open(my $out, ">", "$ARGV[0]/$file"); print $out $text;' "$copy" || return 1
