@@ -39,7 +39,9 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `velvet/web/page` | a page alone | and `root` |
 | `velvet/web/ssr` | a server alone | and `request`, `response`, `gone`; `pageResponse`, `pageText` |
 
-A component of `velvet/web` stands in one of the other two; the other way round is a type error, and so is `root` or `request` in a file for both.
+A component of `velvet/web` stands in one of the other two; the other way round is a type error, and so is `root` or `request` in a file for both. So is a tag of
+another target. **`Child` is one type everywhere,** the core's, as a slot gives it: a value that another target's JSX made is refused when it is shown, by an error
+that names it and both targets.
 
 `velvet/web` has two halves, and the program's target says which it is (`imports` in `packages/web/package.velt`): `src/both.velt` where the condition `browser` holds,
 else `src/server.velt`. Never `js`: a script on a server has that too. **The compiler we are pinned to sets `browser` for no build yet.** Until it does, a program that
@@ -81,8 +83,8 @@ A browser is found by its name, or named in `$BROWSER`. Nothing uses the network
 window were written apart and agree on them. A lane is done when they are green on its target, its own tests are green, it is within budget, and somebody
 who didn't write it has read it. `common/targets.txt` says in one line what a target runs on: when your package can take over, that line is yours to change.
 
-**`common/whole` is temporary:** a small page (TypeScript) and server (Velt) in the agreed form, all green and not fast. Take from it what you like. It goes
-when the packages are green.
+**`common/whole` is temporary:** a small page (TypeScript) in the agreed form, all green and not fast, and the small server that was there before
+`packages/web-ssr`. Take from it what you like. It goes when the packages are green.
 
 ## What holds for every target
 

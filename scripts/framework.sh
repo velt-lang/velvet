@@ -15,6 +15,7 @@ step() {
 page_breaks() { scripts/quick.sh tools && COMMON_NODE=$PWD/target/common/node node common/breaks.mjs target/common; }
 ours=(); for p in reactive core router rpc session web-html web web-ssr; do [ -d "packages/$p" ] && ours+=("packages/$p"); done
 step format velt fmt "${ours[@]}" common apps/shop --check
+step "no cast to a function type" scripts/function-casts.pl
 # (In a sparse clone the packages that the table names aren't all here.)
 [ ! -d packages/native ] || step "packages in their layers" scripts/layers.pl
 [ ! -d packages/native ] || step "file sizes" scripts/file-sizes.pl
