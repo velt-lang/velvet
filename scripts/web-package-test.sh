@@ -59,7 +59,8 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
   export VELVET_WEB_NO_LIST=0; [[ $name != *no-list* ]] || VELVET_WEB_NO_LIST=1
   export VELVET_WEB_LEAVE=0; [[ $name != *-leave.* ]] || VELVET_WEB_LEAVE=1
-  if [ "$needs_gpu" = 1 ]; then
+  # (Core tells the GPU of a layer that goes: so a test with a stage needs its side, though it draws nothing.)
+  if [ "$needs_gpu" = 1 ] || { [ "$package" = core ] && grep -q "Stage.*src/lib" "$source"; }; then
     output=$(VELVET_TEST_RESULT=1 VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   else
     output=$(VELVET_TEST_RESULT=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
