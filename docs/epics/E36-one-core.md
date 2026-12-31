@@ -46,23 +46,27 @@ abstract class Host {
 
 ### What an element is
 
-Each target has an `Element` of its own, so that `<view><div /></view>` doesn't compile:
+Each target has an `Element` of its own, so that `<view><div /></view>` doesn't compile. **The JSX import source of a file says which tags it has and which `Element`**: a file with native tags is compiled for
+native, a component package without tags once, against the core.
 
-- The core has `Part`, an abstract class, and `Made`, what a component of the core gives. Its props and slots take any `Part`, or a row of a table.
-- Native's `Element` stays what it is: a row of the table, a text, a number, a bool or nothing. The web's is its own class, a `Part`, or a `Made`.
-- **The JSX import source of a file says which tags it has and which `Element`.** A file with native tags is compiled for native, a component package without tags against
-  the core, once, for every target. Native's `jsxComponent` puts a `Made` into a row, so that native's own type doesn't grow.
-- Native's `component` and the web's are a few lines each over one `define` in the core, typed with their own `Element`.
+- What can be shown is, in the core, a `Part`, an abstract class; a `Made`, what a component of the core gives, is one, and so is the web's own class. A target's tags take its own elements and `Made`.
+- Native's elements stay rows of a table: as objects they would cost an allocation for each tag. So the core knows a second kind, a struct that says where in its target's table it lies:
 
-Tried with types alone: tags of two targets in each other are refused; a slot of a core component, `row={(n) => …}`, takes each target's elements. Two limits:
+  ```ts
+  export struct Placed { readonly id: i32; readonly turn: i32; readonly held: Held | null }
+  export type Here = Placed | string | i64 | f64 | boolean | null | undefined;     // what native's JSX gives, as today
+  export type Child = Part | Part[] | Child[] | Here | Here[];                     // what the core's props and slots take
+  ```
 
-1. **A mix through a slot of a core component passes the types**: a native list of the core with a `<div>` in its row. The target meets a `Part` that isn't its own and throws,
-   naming both. With the target as a type parameter this is refused as well (tried), but only a function can have one, not `const List = component<…>(…)`.
-2. **An array of native elements is no array of `Part`s** to Velt's checker. `<List>{rows.map(…)}</List>` for a list of the core must work as it is written, so the target's `jsxComponent` makes one element of
-   such an array, as a `<>…</>` around it would. How it does that without a copy is step 3's to find.
+- A component of native says so in its type: `(props, out: NativeOut) => Element`. Without the second parameter it would pass for a component of any other target, as a function may have fewer parameters than it is given.
+  Native's `component` does that; no app sees it.
+- Native's `jsxComponent` gets all kinds, its own, the core's and plain functions, and puts a `Made` into a row, so native's own type doesn't grow.
+- A component without tags writes to the `Out` it is given: a text, a child, a key, a component. Native's `Out` is a builder over the table. `Instance` asks its definition once which of the two it is; components with
+  native tags never go that way.
 
-A component without tags may write to an `Out` that the target gives (the web's side), where native's `Out` is a builder over the table. `Instance` asks its definition
-once which of the two it is; components with native tags never go that way.
+Tried together, with types and with small programs: tags of two targets in each other are refused, as is a component of one in another; a component of the core takes native's elements as children, from slot functions, and as what
+a `map` gives. **One limit:** a mix through a slot of a core component passes the types, a native list of the core with a `<div>` in its row. The target meets a `Part` that isn't its own and throws, naming both. With the target
+as a type parameter this is refused as well, but only a function can have one, not `const List = component<…>(…)`.
 
 ## 2. State
 
@@ -76,9 +80,11 @@ a server a variable of a module is what all requests wait for, so the core may h
 - *A server* hands over others: a signal is a plain field, `effect` and `onMounted` do nothing. It runs setup and render once, into text, and needs neither graph nor table nor views.
 - Velt can choose a generic function while the program runs and keep its type: `signal: once ? plain : live`, typed `typeof live` (tried).
 - A component for every target takes all of it from its context. The import of `signal` is for apps of native and of the page.
-- `props` and `slots` are proxies in native, made by the target too: a server gives the objects themselves, and has no proxy in its program.
+- `props` and `slots` are proxies in native, made by the target too: a server gives the objects themselves, and has no proxy in its program. In a target that stays, a slot must be read late: a parent gives new functions with
+  each render, and one that wasn't there at first may come.
 - A value of last resort belongs to a window's program or to a request, never to the core. What leans on it today: defaults (`useTint`, `useLabelled`, `useTitled`, the kit's
   skin and locale, a field's error), and state that two windows share (`useToaster`, the kit's `useShown`, the tooltips' group). Native keeps one set for all windows, a server makes one for each request.
+  Such a value is made under an owner of its own, not under the component that asks first, and is given no window and no request.
   The groups of tabs, radios and the like throw without a parent, everywhere. The loads of `useData` go the same way.
 
 ### What it costs native
@@ -172,7 +178,8 @@ Each goes into a round by itself, leaves every app running with its code unchang
    taught it, and broken once to see it fail.
 2. **The package.** The files move to the shared core's folder; native's old files hand on the names. The hook for components that are made anew after a save stays in the core
    (`watch`, `setups`: a null check each); the work it does stays with whatever has a window. Tested by: a program that imports the core alone, with one component, compiles and its list of packages is the core and reactive.
-3. **The target makes the context.** `component` in the core is `define`; the context becomes a struct with getters, made by the target; `props` and `slots` are given by it too. `Part`, `Made`, and native's row for a `Made`.
+3. **The target makes the context.** The context becomes a struct with getters, made by the target; `props` and `slots` are given by it too. `Part`, `Made`, `Out` and `Placed`; native's `Out`, and its row for a `Made`.
+   The compiler has to call a component with an `Out` from native's JSX as well, whose elements are values: this step waits for that, the ones before don't.
    Tested by: one component package without tags, shown in a stage and by a small target in the tests that writes text and keeps nothing; a file that must not compile for each wrong mix.
 4. **What a program has one of.** Values of last resort and the loads of `useData` are kept by the target; `useData` and then `useAction` move. Tested by: two windows share a toaster; two runs of the text target share nothing.
 5. **Proof with another target**: the terminal, small, over the core alone, with the package of step 3. The web's lanes go on from step 2 with their own steps.
