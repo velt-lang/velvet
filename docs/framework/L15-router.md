@@ -41,7 +41,7 @@ A level is a small component of the router's own, without tags. `RouterView` sho
 - **Another change in the middle:** `end()` on what is under way, wherever it is, and the next is begun at its own level, which may be further out. What isn't shown yet also ends with the level that began it.
 - **A layout that doesn't show its slot yet** has no level in it: then nothing is begun, the change is at once, and the level shows what is current when it comes.
 - **What is begun has a component of the router's around the page,** without tags, for three things. It gives the page its props and follows them, as only the query may change later. It has the `errorScope` with the page's `failed`, so that the
-  layouts stay when the page fails. And it provides a `Router` of its own, which already stands at the next place: `router.place` of the app is still the old one, and a link or a key that reads `router.at(…)` would see the wrong page.
+  layouts stay when the page fails. (A page that fails while it is unseen ends at once: its `onUnmounted` comes before that of the page it would have replaced.) And it provides a `Router` of its own, which already stands at the next place: `router.place` of the app is still the old one, and a link or a key that reads `router.at(…)` would see the wrong page.
   Going somewhere by that one goes there in the app's.
 - **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word.
 - **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
