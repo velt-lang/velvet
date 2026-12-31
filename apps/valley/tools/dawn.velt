@@ -1,0 +1,114 @@
+// valley (tool): the descent to the pool in eight pictures. In the app's folder:
+//   velt run --release --backend cranelift tools/dawn.velt <output folder>
+// No window or sound. The walk keeps its eye on the shore while the camera flies.
+
+import { readFileSync, writeFileSync } from "velt/fs";
+import { encodePng } from "velvet-golden";
+import { Format, Texture, TextureUse } from "velvet-gpu";
+import { degrees, Quat, Renderer, vec3, Vec3 } from "velvet-scene3d";
+import { Sequence } from "velvet-sequences";
+import { eyeOf } from "../src/eye";
+import { Kept } from "../src/kept";
+import { Land } from "../src/land";
+import { FINE } from "../src/looks";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { Walk } from "../src/walk";
+
+const FILE = "assets/dawn.sequence.json";
+const WIDTH: i64 = 1920;
+const HEIGHT: i64 = 1080;
+const HZ: i64 = 60;
+// Either side of the water key, leave just one picture between the two views.
+const FRAMES: i64[] = [0, 120, 240, 359, 361, 480, 600, 780];
+const KEYS: i64[] = [0, 180, 360, 540, 720];
+
+function save(name: string, pixels: u8[], height: i64): void {
+  writeFileSync(name, encodePng({ width: WIDTH, height, pixels }));
+}
+
+// Four across, two down. Each small pixel is the mean of sixteen.
+function add(sheet: u8[], index: i64, pixels: u8[]): void {
+  const x = (index % 4) * (WIDTH / 4);
+  const y = (index / 4) * (HEIGHT / 4);
+  for (let row: i64 = 0; row < HEIGHT / 4; row++) {
+    for (let column: i64 = 0; column < WIDTH / 4; column++) {
+      const out = ((y + row) * WIDTH + x + column) * 4;
+      for (let c: i64 = 0; c < 4; c++) {
+        let sum: i64 = 0;
+        for (let j: i64 = 0; j < 4; j++) {
+          const start = ((row * 4 + j) * WIDTH + column * 4) * 4;
+          for (let i: i64 = 0; i < 4; i++) {
+            sum += pixels[start + 4 * i + c] as i64;
+          }
+        }
+        sheet[out + c] = ((sum + 8) / 16) as u8;
+      }
+    }
+  }
+}
+
+function spin(before: Quat, after: Quat): Vec3 {
+  return (after * before.inverse()).turn() * (180.0 * (HZ as f64) / Math.PI);
+}
+
+// A change of direction can be felt even where the speed stays the same.
+function report(frame: i64, before: Vec3, after: Vec3): void {
+  const time = frame / HZ;
+  const change = before.distanceTo(after);
+  console.log(`${time}s: ${before.length().toFixed(3)} to ${after.length().toFixed(3)} deg/s, change of vector ${change.toFixed(3)} deg/s`);
+}
+
+async function main() {
+  const folder = process.argv[2] ?? ".";
+  const plan = Sequence.read(FILE, readFileSync(FILE));
+  const scene = new Scene(new Land(), false, FINE);
+  const walk = new Walk(scene.land, [], []);
+  const pool = new Pool(scene, walk);
+  pool.draw(1.0);
+  walk.goOn(vec3(70.0, 0.0, 93.0), { yaw: degrees(-82.0), pitch: degrees(-5.0), led: false, along: 0.0 });
+  const game = eyeOf(walk.draw(1.0, 0.0));
+  const shown = scene.camera;
+  await scene.rocks({ kept: new Kept(null) });
+  for (const point of plan.around) {
+    await scene.ready(point);
+  }
+  const renderer = new Renderer({ format: Format.Rgba8, samples: FINE.samples, fineError: FINE.rocks });
+  const target = Texture.create(WIDTH as i32, HEIGHT as i32, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  const sheet = new Array<u8>(WIDTH * (HEIGHT / 2) * 4).fill(0);
+  const take = plan.take({ camera: { game, shown }, leave: 1.0 });
+  let previous = shown.rotation;
+  let velocity = vec3(0.0, 0.0, 0.0);
+  let time = 0.0;
+  let picture: i64 = 0;
+  for (let frame: i64 = 0; frame <= FRAMES[FRAMES.length - 1]; frame++) {
+    const at = (frame as f64) / (HZ as f64);
+    take.step(at - time);
+    take.draw(1.0);
+    time = at;
+    const next = spin(previous, shown.rotation);
+    if (KEYS.includes(frame - 1)) {
+      report(frame - 1, velocity, next);
+    }
+    previous = shown.rotation;
+    velocity = next;
+    if (frame === FRAMES[picture]) {
+      await scene.ready(shown.position);
+      scene.world.time = at;
+      scene.draw(shown.position, 0.0);
+      await renderer.prepare(scene.world, shown);
+      renderer.render(scene.world, shown, target);
+      const pixels = target.read();
+      const name = `dawn-${picture + 1}.png`;
+      save(`${folder}/${name}`, pixels, HEIGHT);
+      add(sheet, picture, pixels);
+      console.log(`${name} at ${at.toFixed(3)} s`);
+      picture++;
+    }
+  }
+  if (!take.ended || shown.position.distanceTo(game.position) !== 0.0) {
+    throw new Error("The flight did not give the camera back to the walker");
+  }
+  save(`${folder}/dawn.png`, sheet, HEIGHT / 2);
+  scene.dispose();
+}
