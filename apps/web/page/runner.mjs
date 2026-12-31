@@ -41,7 +41,11 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   let rt;
   const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
   const made = {};
-  for (const name of ["platform", "input", "text", "kept"]) made[`velvet:${name}`] = (await import(`./${name}.mjs`)).default(host);
+  for (const name of ["platform", "input", "text", "kept", "files"]) {
+    const { default: make } = await import(`./${name}.mjs`);
+    await make.ready?.(host);
+    made[`velvet:${name}`] = make(host);
+  }
   const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
     if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);

@@ -33,6 +33,7 @@ esac
 if [ -e "$made" ]; then rm -r "$made"; fi
 mkdir -p "$app_folder/MacOS" "$app_folder/Resources"
 cp "$built" "$app_folder/MacOS/$name"
+if [ -d "$source/apps/$app/assets" ]; then cp -RL "$source/apps/$app/assets" "$app_folder/Resources/assets"; fi
 strip -x "$app_folder/MacOS/$name" 2> /dev/null
 licences "$app_folder/Resources/LICENCES.txt"
 

@@ -26,6 +26,8 @@ cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
   cp "$here/scripts/web/$package-"*.velt "$tmp/packages/$package/tests/"
+  # (Files of an app, for tests that read some.)
+  [ ! -d "$here/scripts/web/$package-app" ] || export VELVET_WEB_ASSETS="$here/scripts/web/$package-app"
 fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"

@@ -31,11 +31,11 @@ export async function until(what, ask, milliseconds) {
 }
 
 /**
- * Serves `folder` and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
+ * Serves `folder` (`odd`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
  * `send(method, params)`, a call of the protocol; `evaluate(code)`, a value of the page's; `on(method, fn)`, an event of the protocol.
  */
-export async function withBrowser(folder, { path, flags = [] }, use) {
-  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`));
+export async function withBrowser(folder, { path, flags = [], odd }, use) {
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd);
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
   const child = spawn(path || findBrowser(), ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
     "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
@@ -95,8 +95,13 @@ async function end(child) {
 }
 
 function findBrowser() {
+  const { PROGRAMFILES, "PROGRAMFILES(X86)": older, LOCALAPPDATA } = process.env;
+  const usual = process.platform === "win32"
+    ? [PROGRAMFILES, older, LOCALAPPDATA].filter(Boolean).flatMap((at) => [join(at, "Google/Chrome/Application/chrome.exe"), join(at, "Microsoft/Edge/Application/msedge.exe")])
+    : ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"];
+  for (const path of usual) if (existsSync(path)) return path;
   for (const name of ["chromium", "chromium-browser", "google-chrome", "chrome"]) {
     try { execFileSync("sh", ["-c", `command -v ${name}`], { stdio: "ignore" }); return name; } catch {}
   }
-  throw new Error("web-test: set BROWSER to Chromium");
+  throw new Error("web-test: no Chrome was found: set BROWSER to one");
 }

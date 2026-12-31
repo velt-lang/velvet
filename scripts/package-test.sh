@@ -39,6 +39,9 @@ all() {
   packs 2.35 libm.so.6 "" "$version"; is "a good one is packed" 0 'One-1.0.0-linux-x86_64.tar.gz'
   tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/one.desktop > "$work/said" 2>&1
   is "and says what it opens" 0 '^MimeType=audio/x-wav;$'
+  mkdir -p "$work/source/apps/one/assets/deep"; echo here > "$work/source/apps/one/assets/deep/a.txt"
+  packs 2.35 libm.so.6 "" "$version"; tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/assets/deep/a.txt > "$work/said" 2>&1; code=$?
+  is "the app's files go along" 0 '^here$'
   packs 2.36 libm.so.6 "" "$version"; is "one for newer systems isn't" 1 'needs glibc 2.36'
   packs 2.35 libsome.so.1 "" "$version"; is "one with a library that may be missing isn't" 1 'may not have: libsome.so.1'
   packs 2.35 libm.so.6 "at /home/somebody/code/one.velt" "$version"; is "one that names a home folder isn't" 1 'folder of this machine: /home/somebody/'
