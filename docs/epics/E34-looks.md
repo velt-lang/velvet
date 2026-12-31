@@ -8,11 +8,22 @@ valley is the first user. **Beside it:** E29 (graphics settings) decides how muc
 ## What was looked at, and what wasn't
 
 Stills at 1600 by 900 in the last light (27 December, before there were two looks: about what `fine` is now, the third of four levels; the crops are from these), at 1920 by 1080 at dawn in `fine`, and the golden pictures.
-Then thirteen at `highest`, 1920 by 1080 at full size (31 December), three of them from as near as one gets. **Not seen yet:** the valley by day, as it has one hour and no other; those pictures may change the order below. Flicker can't be seen in a still at all: that one is told from walking through it.
+Then thirteen at `highest`, 1920 by 1080 at full size (31 December), three of them from as near as one gets. And six at `highest` with the sun high (31 December), which a small tool sets, as the valley has one hour and no other. Not seen: dusk. Flicker can't be seen in a still at all: that one is told from walking through it.
 
 Part of a first impression isn't in this list, as it is the settings: `quick` begins at 0.6 of the width and height with one sample a pixel, no darkened
 corners, cards for trees from 45 m on and ferns to 60 m at most. On a good card that is the wrong place to begin. E29's first start (piece 5) mends it.
 But the faults below are there at `highest` too: **no setting takes them away.** All six were looked for in its pictures and are in them (but for the flicker, which no still shows); the order stays. What `highest` does show well are the rocks, soft shadows and the sun on the water.
+
+**By day** the same six faults are there, and the order stays:
+
+![By the pool, with the sun high](../images/looks/day-pool.jpg)
+
+- Bare ground is still the worst, and worse than in the evening: no warm light and no long shadow hides it. It is most of the picture, a blurred yellow and brown with flat spots.
+- Shade is better than in the evening: trunk, branch and ground can be told apart in it. What is wrong is the leaves' colour. Lit from above they are a strong, even green, and the undersides of ferns are black.
+- The stream is an opaque blue sheet that ends in a line, and stones at its edge are bluer than any stone.
+- Without clouds the sky is empty, and from the hill a grey band lies where the land ends.
+
+![From the hill, with the sun high](../images/looks/day-above.jpg)
 
 ## What gives it away, the worst first
 
@@ -238,7 +249,7 @@ What a sky that changes in each picture costs `World.sky` is known to be dear an
 ### Why this order
 
 1 changes half of every picture, needs nothing new in the engine, and E28 has wanted it all along. 2 is what one sees while moving, and its large part is under way in E29. 3 changes every picture, but
-grass and bark must be there first, or the light is set twice. 4 is one place in the valley, 5 is most of the work for a calm background. If the pictures by day show that shade is the worst there, 3(a) and (b) go before 2(c) to (e).
+grass and bark must be there first, or the light is set twice. 4 is one place in the valley, 5 is most of the work for a calm background. By day shade isn't the worst either, so 3 doesn't go before 2; but the leaves' colour, 2(e), can come early: it is little work, and shows most by day.
 
 Two things run through all of them. **Compressed textures** belong before the fifth scanned material, not before the first. And **each step is seen while walking**, every 60 m, as E28's first rule says: a still can be made pretty from one place.
 
@@ -257,5 +268,5 @@ The same four views of the valley are drawn before and after each step from the 
 
 ## Open
 
-- By day and at dusk: pictures, and with them the order of 2 and 3.
+- At dusk: pictures.
 - Whether the grid of step 3 is the valley's own or `scene3d`'s. (By E28's second rule: a second game would need it, so `scene3d`'s, but not until the valley has proved it.)
