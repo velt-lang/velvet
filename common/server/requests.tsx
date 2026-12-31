@@ -54,6 +54,34 @@ export const Requests = component<{ who: number }>(({ props }) => () => (
   </main>
 ));
 
+/** A store that keeps what it was made with, which knows the request: a ring, unless the request's end cuts it. */
+class Keeps {
+  readonly #visits: () => Visits;
+
+  constructor(visits: () => Visits) {
+    this.#visits = visits;
+  }
+  next(): number {
+    return this.#visits().next();
+  }
+}
+const keeps = defineInjectable<Keeps>("keeps", ({ inject }) => new Keeps(() => inject(visits)));
+
+/** A page to be left in every way: `fails` while it is written, or with a part that comes late. */
+export const Leaves = component<{ fails: boolean }>(({ props, inject, useData }) => {
+  const n = inject(keeps).next();
+  const data = useData(() => "late", async () => {
+    await sleep(0);
+    return "late";
+  }, { late: true });
+  return () => {
+    if (props.fails) {
+      throw new Error("this page fails");
+    }
+    return <p>{n} {data.match({ pending: () => "…", ready: (v) => v })}</p>;
+  };
+});
+
 /** What the page of request `n` says. */
 export function wanted(n: number): string {
   const line = (at: number, me: number, data: string): string => `${at}: ${me} ${me * 10 + 1} ${data}`;
