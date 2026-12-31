@@ -18,11 +18,15 @@ import {
   Effect,
   Geometry,
   Graphics,
+  GraphicsKept,
   GraphicsOptions,
   GraphicsSetting,
+  GraphicsValue,
+  GraphicsValues,
   Light,
   Material,
   Mirror,
+  OwnGraphics,
   Renderer,
   RendererOptions,
   rgb,
@@ -36,15 +40,23 @@ function setting(g: Graphics, name: string): GraphicsSetting {
   return g.settings.find((s) => s.name === name)!;
 }
 
+/** Every setting with its value, and a mark on what is by hand. */
+function told(g: Graphics): string {
+  return g.settings.map((s) => `${s.name}=${s.value}${s.byHand ? "!" : ""}`).join(" ");
+}
+
 describe("the choices", () => {
   it("say themselves what they are, and step to their ends", () => {
     const g = new Graphics();
-    const told = (): string => g.settings.map((s) => `${s.name}=${s.value}`).join(" ");
-    expect(told()).toBe("size=1 smoothing=samples occlusion=high mirrors=high bloom=true detail=1");
+    expect(told(g)).toBe(
+      "level=high size=1 smoothing=samples occlusion=high mirrors=high bloom=true detail=1",
+    );
     for (const s of g.settings) {
       s.step(-20);
     }
-    expect(told()).toBe("size=0.5 smoothing=off occlusion=off mirrors=off bloom=false detail=0.5");
+    expect(told(g)).toBe(
+      "level=low size=0.5! smoothing=off! occlusion=off mirrors=off bloom=false! detail=0.5!",
+    );
     // (A row that was asked for before steps on from what is chosen now.)
     const row = setting(g, "mirrors");
     row.step(1);
@@ -53,7 +65,9 @@ describe("the choices", () => {
     for (const s of g.settings) {
       s.step(20);
     }
-    expect(told()).toBe("size=1 smoothing=samples occlusion=high mirrors=high bloom=true detail=2");
+    expect(told(g)).toBe(
+      "level=highest size=1 smoothing=samples occlusion=high mirrors=high bloom=true detail=2!",
+    );
   });
 
   it("between two values go to the next one", () => {
@@ -68,24 +82,181 @@ describe("the choices", () => {
     expect(g.now.size).toBe(0.67);
   });
 
-  it("go back to the beginning by null, and leave alone what isn't named", () => {
-    const g = new Graphics({ size: 0.7, mirrors: "low" });
-    g.set({ size: 0.5, mirrors: "off", bloom: false });
-    g.set({ size: null, mirrors: null });
-    expect([g.now.size, g.now.mirrors === "low", g.now.bloom]).toEqual([0.7, true, false]);
-  });
-
   it("count the changes, and refuse what there isn't", () => {
     const g = new Graphics();
-    setting(g, "detail").choose(1.0);
+    setting(g, "detail").step(0);
     expect(g.changes).toBe(0);
     setting(g, "detail").choose(1.5);
     expect(g.changes).toBe(1);
-    expect(() => g.set({ size: 0.3 })).toThrow("0.5 to 1");
-    expect(() => new Graphics({ detail: 3.0 })).toThrow("0.5 to 2");
-    expect(() => setting(g, "mirrors").choose("huge")).toThrow('no mirrors "huge"');
-    expect(g.now.size).toBe(1.0);
+    expect(() => g.set({ bloom: false, size: 0.3 })).toThrow('no size "0.3"');
+    expect(() => new Graphics({ detail: 3.0 })).toThrow('no detail "3"');
+    expect(() => g.choose("mirrors", "huge")).toThrow('no mirrors "huge"');
+    expect(() => g.choose("beards", "on")).toThrow('no setting "beards"');
+    expect(() => {
+      g.level = "best";
+    }).toThrow('low, medium, high, highest, not "best"');
+    // Nothing of what was refused holds.
+    expect([told(g).includes("size=1 "), g.now.bloom, g.changes === 1]).toEqual([true, true, true]);
   });
+});
+
+/** Two levels, and a setting of the game's own. */
+function valley(): Graphics {
+  return new Graphics({
+    level: "fine",
+    levels: { quick: { ...FULL, smoothing: "off", mirrors: "low", detail: 0.5 }, fine: FULL },
+    own: [
+      {
+        name: "valley.trees",
+        values: ["near", "far", "farthest"],
+        costs: ["triangles"],
+        when: "ready",
+        levels: { quick: "near", fine: "far" },
+      },
+    ],
+  });
+}
+
+const FULL: GraphicsValues = {
+  size: 1.0,
+  smoothing: "samples",
+  occlusion: "high",
+  mirrors: "high",
+  bloom: true,
+  detail: 1.0,
+};
+
+describe("the levels", () => {
+  it(
+    "change all of it, a game's own too, in one change, and take back what was set by hand",
+    () => {
+      const g = valley();
+      g.set({ mirrors: "off", size: 0.7 });
+      g.choose("valley.trees", "farthest");
+      expect(told(g)).toBe(
+        "level=fine size=0.7! smoothing=samples occlusion=high mirrors=off! bloom=true detail=1 valley.trees=farthest!",
+      );
+      const before = g.changes;
+      g.level = "quick";
+      expect(told(g)).toBe(
+        "level=quick size=1 smoothing=off occlusion=high mirrors=low bloom=true detail=0.5 valley.trees=near",
+      );
+      expect([g.changes - before, g.settings.length as i64]).toEqual([1, 8]);
+      // Also the one that is on.
+      g.set({ size: 0.5 });
+      setting(g, "level").choose("quick");
+      expect(g.now.size).toBe(1.0);
+    },
+  );
+
+  it("are the lines that are stepped through as they are written", () => {
+    const g = valley();
+    expect(setting(g, "level").values).toEqual(["quick", "fine"]);
+    setting(g, "level").step(-1);
+    setting(g, "level").step(-1);
+    expect(g.level).toBe("quick");
+    for (const none of [1.0, true, "best"] as GraphicsValue[]) {
+      expect(() => setting(g, "level").choose(none)).toThrow(`not "${none}"`);
+    }
+    expect(g.level).toBe("quick");
+  });
+
+  it("say what null goes back to; what is chosen as they say is by hand all the same", () => {
+    const g = valley();
+    g.set({ mirrors: "high" });
+    expect([setting(g, "mirrors").byHand, setting(g, "size").byHand]).toEqual([true, false]);
+    g.set({ mirrors: null });
+    expect(setting(g, "mirrors").byHand).toBe(false);
+    g.choose("valley.trees", "near");
+    g.choose("valley.trees", null);
+    expect(g.of("valley.trees") === "far").toBe(true);
+  });
+
+  it("need a value for each setting, and names that no engine's can ever be", () => {
+    const own = (name: string, levels: Record<string, GraphicsValue>): OwnGraphics => ({
+      name,
+      values: ["a", "b"],
+      levels,
+    });
+    const all = { low: "a", medium: "a", high: "b", highest: "b" } as Record<string, GraphicsValue>;
+    expect(() => new Graphics({ own: [own("plants", all)] })).toThrow('as "game.plants"');
+    expect(() => new Graphics({ own: [own("g.a", all), own("g.a", all)] })).toThrow("two settings");
+    expect(() => new Graphics({ own: [own("g.a", { low: "a" })] })).toThrow("the level medium");
+    expect(() => new Graphics({ own: [own("g.a", { ...all, high: "c" })] })).toThrow(
+      "the level high",
+    );
+    expect(() => new Graphics({ levels: { one: { ...FULL, size: 0.1 } } })).toThrow('size "0.1"');
+    expect(new Graphics({ own: [own("g.a", all)] }).of("g.a") === "b").toBe(true);
+  });
+
+  it("leave renderers alone when only a game's own setting is chosen", () => {
+    const g = valley();
+    const now = g.now;
+    g.choose("valley.trees", "near");
+    expect([g.now === now, g.changes === 1]).toEqual([true, true]);
+  });
+});
+
+describe("what is kept", () => {
+  it("comes back as it was, by hand and all", () => {
+    const g = valley();
+    g.level = "quick";
+    g.set({ mirrors: "low", detail: 0.6, bloom: false });
+    g.choose("valley.trees", "farthest");
+    const text = JSON.stringify(g.kept);
+    const again = valley();
+    again.set({ size: 0.5 });
+    const before = again.changes;
+    again.restore(JSON.parse<GraphicsKept>(text));
+    expect(told(again)).toBe(told(g));
+    expect(JSON.stringify(again.kept)).toBe(text);
+    expect(again.changes - before).toBe(1);
+  });
+
+  it("is read from a file's text, whatever that is by now", () => {
+    const nothing: GraphicsKept = { level: "", hand: {} };
+    for (const text of ["", "{ no JSON", "3", "null", "[]", "{}"]) {
+      expect(Graphics.read(text)).toEqual(nothing);
+    }
+    for (const hand of ["", `, "hand": null`, `, "hand": 7`, `, "hand": ["low"]`]) {
+      const kept = Graphics.read(`{ "level": "quick"${hand} }`);
+      expect(kept).toEqual({ ...nothing, level: "quick" });
+    }
+    const odd = `{ "level": 4, "hand": { "size": { "x": 1 }, "bloom": false, "detail": [2] } }`;
+    expect(Graphics.read(odd)).toEqual({ level: "", hand: { bloom: false } });
+    // All the way: what is written, damaged in one place, and read again.
+    const g = valley();
+    g.level = "quick";
+    g.set({ mirrors: "off", detail: 1.5 });
+    const again = valley();
+    again.restore(Graphics.read(JSON.stringify(g.kept).replace("1.5", "null")));
+    expect(told(again)).toBe(told(g).replace("detail=1.5!", "detail=0.5"));
+  });
+
+  it(
+    "holds without what there isn't: a level, a setting, a value, or a number that is none",
+    () => {
+      const wrong: Record<string, GraphicsValue>[] = [
+        { beards: "on" },
+        { mirrors: "huge" },
+        { size: "large" },
+        { size: 7.0 },
+        { bloom: "yes" },
+        { smoothing: 4.0 },
+        { "valley.trees": "plenty" },
+        { level: "fine" },
+      ];
+      for (const one of wrong) {
+        const g = valley();
+        g.restore({ level: "quick", hand: { ...one, occlusion: "off" } });
+        expect(g.kept).toEqual({ level: "quick", hand: { occlusion: "off" } });
+      }
+      // A level that is gone: the one that is on, and what was by hand.
+      const g = valley();
+      g.restore({ level: "best", hand: { mirrors: "low" } });
+      expect(g.kept).toEqual({ level: "fine", hand: { mirrors: "low" } });
+    },
+  );
 });
 
 describe("what is given", () => {
@@ -421,6 +592,29 @@ describe("a renderer with graphics", () => {
       graphics.set({ smoothing: "off" });
       const off = await settled(room, renderer);
       expect(apart(off, room.by({ samples: 1 }))).toBe(0);
+      renderer.dispose();
+      room.dispose();
+    },
+  );
+
+  it(
+    "has a whole level in one picture, but for its shaders, which are asked for once",
+    async () => {
+      const room = new Room();
+      const graphics = valley();
+      const renderer = new Renderer({ graphics });
+      const _ = room.picture(renderer);
+      graphics.level = "quick";
+      const _ = room.picture(renderer);
+      expect([renderer.given.mirrors === "low", renderer.given.detail, renderer.waits]).toEqual([
+        true,
+        0.5,
+        true,
+      ]);
+      const quick = await settled(room, renderer);
+      expect(renderer.given).toEqual(graphics.now);
+      const plain = new Graphics({ smoothing: "off", mirrors: "low", detail: 0.5 });
+      expect(apart(quick, room.by({ graphics: plain }))).toBe(0);
       renderer.dispose();
       room.dispose();
     },
