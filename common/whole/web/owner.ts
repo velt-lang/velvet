@@ -10,6 +10,8 @@ interface Page {
   failed?: Record<string, string>;
   /** Puts late content in its place (the server's inline script). */
   late?: (id: number | string) => void;
+  /** While the server's elements are taken over. */
+  taking?: boolean;
 }
 export const page: Page = ((globalThis as any).__ui ??= { data: {} });
 
@@ -19,6 +21,8 @@ export class Owner {
   private inner: Set<Owner> | null = null;
   provided: Map<unknown, unknown> | null = null;
   readonly depth: number;
+  /** Set where something is begun that isn't shown yet (begun.ts). */
+  begun: { mounted(run: () => void): void; load(there: () => boolean): void; look(): void } | null = null;
   active = true;
   constructor(readonly outer: Owner | null) {
     this.depth = outer === null ? 0 : outer.depth + 1;
@@ -36,6 +40,12 @@ export class Owner {
   onEnd(run: () => void): void {
     this.link();
     (this.ends ??= []).push(run);
+  }
+
+  /** The nearest thing around that was begun by itself. */
+  get within(): Owner["begun"] {
+    for (let o: Owner | null = this; o !== null; o = o.outer) if (o.begun !== null) return o.begun;
+    return null;
   }
 
   /** An effect's end: before those of `onEnd`. */

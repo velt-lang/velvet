@@ -9,6 +9,7 @@ import { page as renderer } from "./page";
 import { Context, forgetDefaults, type Injectable } from "./cx";
 import { late } from "./data";
 
+export type { Begun } from "./begun";
 export { Signal, Computed } from "./signal";
 export type { Element } from "./jsx-runtime";
 
@@ -37,7 +38,9 @@ export function start(app: any, root: HTMLElement, props: Record<string, unknown
     arrived();
     if (!key.startsWith("e")) then?.();
   };
+  page.taking = found;
   const all = build(() => owned(own, () => part(child(app, props), new Cursor(renderer, root, root.firstChild, found))));
+  page.taking = false;
   return () => {
     all.end();
     own.end();
