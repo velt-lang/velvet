@@ -47,7 +47,7 @@ ground's colour hides. *Missing:* grass as a kind of plant, small things that li
 While one walks, trees farther off flicker: small places where one sees through them, that come and go. It happens in motion only, at a level with four samples too; close by, and while
 standing still, leaves are good. What was measured since, on a walk through the wood beside the same with 16 samples:
 
-- **A picture smaller than the window** is what counts most. At 0.6 of the width and height the wood flickers a fifth more than at full size, a birch close by nearly a third more. Each time that size changes by itself, the whole picture jolts once, the far wood too, which hardly flickers otherwise.
+- **A picture smaller than the window** is what counts most. At 0.6 of the width and height the wood flickers a fifth more than at full size, a birch close by nearly a third more. Each time that size changes by itself, the whole picture jolts once, the far wood too, which hardly flickers otherwise. That isn't the cause everywhere: on a PC the size was seen to go down once and stay there, and then it is the small picture alone.
 - **Leaves that are asked once a pixel.** With the alpha looked at in each of the four samples a birch close by flickers a fifth less, the whole wood a tenth less.
 - **Samples that are always the same ones.** `shader_holes.velt` turns the alpha at a leaf's edge into so many of the pixel's samples, but always counts from the first. Turning them by place gives about a tenth.
 - **Not the change of forms.** For 0.3 seconds a tree is there twice, and a hash of the pixel says which may draw there (`hidden` in `plants/src/materials.velt`). That was the first suspect when the code was read; taking the pattern away made no difference.
