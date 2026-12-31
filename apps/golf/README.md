@@ -12,6 +12,9 @@ resolve contact with the ground.
   Use the lift to drag ratio at zero incidence and the moment slope divided by
   the aerodynamic centre in diameters for the lift slope per degree. Estimate
   drag at zero, add a quadratic term and respect the reported peak efficiency.
+  The driver's zero-angle drag coefficient of 0.029 fits the lateral path in
+  figure 7. The resulting carry and turn are calibration checks. The extra
+  hyzer throw uses more bank and spin at the same speed as the long drive.
   Take the driver's trim at 4°, the others at 7.5° within the reported interval.
   Outside −5° to 15° blend towards a plate. Absolute drag, this continuation,
   rim inertia and wind shelter are assumptions. The ratings are descriptive.
