@@ -1,4 +1,4 @@
-# Source this: every script and agent uses the pinned compiler (toolchain/PIN), never the default one.
+# Source this: every script and agent uses the pinned compiler, never the default one.
 export VELT_TOOLCHAIN=velvet
 VELVET_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)
 case "$(uname -s)" in
@@ -8,6 +8,11 @@ case "$(uname -s)" in
   *) pictures=linux ;;
 esac
 export VELVET_ROOT
+# The framework's packages need a newer one, which scripts/framework-toolchain.sh builds under a name of its own. Where it is there it is the one. $VELVET_TOOLCHAIN: this one.
+framework=velvet-$(sed -n 's/^commit=\(....\).*/\1/p' "$VELVET_ROOT/scripts/framework-toolchain.sh" 2> /dev/null)
+[ ! -e "${VELT_HOME:-$HOME/.velt}/links/$framework" ] || export VELT_TOOLCHAIN=$framework
+[ -z "${VELVET_TOOLCHAIN:-}" ] || export VELT_TOOLCHAIN=$VELVET_TOOLCHAIN
+unset framework
 # The apps name Velvet's packages by version, as anybody's do. Here they are to be the ones beside them: one name leads all to this
 # checkout. (Never committed; velt reads it in every folder above an app, and the packages' workspace takes no notice.)
 [ ! -d "$VELVET_ROOT/apps" ] || [ -e "$VELVET_ROOT/apps/package.local.velt" ] || cat > "$VELVET_ROOT/apps/package.local.velt" << 'END'
