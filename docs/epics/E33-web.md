@@ -202,7 +202,8 @@ Only the worker that runs `main` may ask the page's side for anything. Files, se
 |---|---|
 | Copying | There today. The press's own handler promises the clipboard a text at once (`ClipboardItem` with a promise, which Safari asks for), and the program's answer keeps the promise; without one within half a second nothing is copied. Chrome also takes a text soon after a press |
 | Pasting | The browser's own `paste` brings the text, as today |
-| Opening a link, full screen, holding the pointer, choosing files | None is there on a page yet. The program tells beforehand which places do that, with the same tree that step 4 gives to screen readers, and the page acts within the press |
+| Opening a link | There: the page goes to it itself, which needs no press, and a new tab is the browser's own doing at an `<a>` |
+| Full screen, holding the pointer, choosing files | None is there on a page yet. The program tells beforehand which places do that, with the same tree that step 4 gives to screen readers, and the page acts within the press |
 | Sound | The page starts the context itself at any press, as today |
 
 **When something goes wrong.** A program that is busy for a second still gets every press, in their order, as the page goes on listening. A worker that ends by a panic ends the app: the page says the sentence that it says today. Both have a test in step 2. The sound's orders stay as they are: those of one turn together, straight to the audio thread, and when the browser stops the sound the mixers there are ended.
@@ -260,6 +261,18 @@ Text must match the other platforms: shaping with ligatures, kerning and right-t
    - Without those keys: Tab. It says "Take one, button", then "Add one, button", and the next one leaves the page for the browser's bar. Shift-Tab comes in again at "Add one". (Safari only stops at buttons where its settings say so: Advanced, "Press Tab to highlight each item on a webpage".)
    - On an iPhone, VoiceOver on: swipe right through the same things, and tap twice on "Add one".
    - In the gallery, "Field, Input": Tab into the first field. It says the field's name, and each letter as it is typed.
+
+### Links and the browser's back button
+
+- **Flutter** puts a real `<a>` over the drawing for each `Link` that is in sight, so that the browser's own menu and a click with Command work ([Flutter: Link on the web](https://www.github.com/flutter/packages/pull/6711)). **Compose Multiplatform** binds its navigation to the browser with one call and writes the route behind the "#" ([Compose: navigation and routing](https://kotlinlang.org/docs/multiplatform/compose-navigation-routing.html)).
+
+An app says `<view href="…">` and reads `history.address`, on every system (E10 has `href`; `packages/core/src/history.velt` says what `history` does). In a browser (`packages/core/src/web/way.mjs`):
+
+- **A place in the app stands behind the "#"** of the page's address, "#/items/7", so any server will do and a page can still have a "#chapter" of its own, which is the app's beginning. The browser's list is the only one: its back button, a bookmark and a reload lead to such a place, and before the first one the page is left. What stands there is text from outside: it goes through `linkKind`, and what is no address of an app is "/".
+- **The canvas stands in an `<a>`** which has the address of the link that the pointer is on, and none beside one. So a middle click, a click with Control or Command and the right button's menu are the browser's own there, and a plain click is the program's. Nothing lies over the canvas: a scroll or a drag that begins on a link goes on. A press that ends on another link than it began on opens nothing, and neither does one that moved.
+- An element with an `onContextMenu` keeps its own menu, on a link too.
+- **Back while a dialog is open** goes to the place before, and what becomes of the dialog is the app's matter: one that back is to close gets an address of its own.
+- **Not tried:** a long press on a real phone, Safari, Firefox. A new tab by Control and Enter isn't there.
 
 Each feature gets a small app-level example and a browser test: shaped text goldens, composition sequences, copy/paste permission denial, keyboard navigation, a link and back/forward, browser zoom, and a screen-reader tree. Test Safari, Chrome and Firefox, and test touch on iPad, iPhone and Android. Keep the native text, keyboard, clipboard, navigation and accessibility tests unchanged.
 
