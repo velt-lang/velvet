@@ -48,6 +48,14 @@ What `packages/platform` promises in a browser, and what not yet:
 - Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
 
+### Text in a browser, the first way
+
+`packages/text` draws letters with the browser's own canvas there. Widths, lines, "…", emoji in colour, letters and words are right for text in Latin, Greek, Cyrillic and CJK letters. What it can't do until step 4 (shaping of our own):
+
+- no ligatures and no kerning, as each grapheme stands by itself; Arabic letters don't join, and nothing reads from right to left;
+- lines break at white space, hyphens, dashes and between CJK letters only, not by all of UAX 14; soft hyphens part no word, nor does a language's rules;
+- a font file can't be added by its path; the fonts are the browser's and those of the page's own styles. One of these that is loaded after the first text is measured from then on, but what was laid out before keeps its old widths until it is laid out again. So the same text is as wide as on another system only with the same font.
+
 ## Design rules
 
 Shared Velvet code never asks which operating system it is on. `packages/gpu` and `packages/platform` expose the same contracts on all targets. Web-only code lives in `native/web` or the app's web host, and is selected by the target, as native files are selected today. The only browser-specific choices are in the host and the `native_web.velt` adapter.
