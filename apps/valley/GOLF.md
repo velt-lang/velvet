@@ -54,8 +54,8 @@ resolve contact with the ground.
   The pitching moment acts along the cross product of travel through the air
   and the top normal. A negative moment on a right-hand backhand tips the lift
   towards the right. Reversing the spin mirrors the flight. The rigid body
-  solver handles precession. Recompute loads sixteen times per game tick and
-  compare with twice that number.
+  solver handles precession. The carry trial takes sixteen steps per game tick to
+  compare with twice that number. The game uses the basket clock below.
 - [Gyroscope readings](https://doi.org/10.3390/proceedings2020049066) on a
   recreational flying disc show rapid damping of wobble and less spin loss
   as it subsides. We estimate the resisting torque separately across and along
@@ -79,16 +79,31 @@ owns a world per throw. A picture never leads the simulation.
 
 Use `velt run --release --backend cranelift bench/chains.velt` for one moving basket
 beside an empty green. The trials alternate order. A sample covers one 60 Hz
-tick with two contact searches and four solver steps. Report best and median for both and measure sleep
-separately. The budget for the difference is 0.5 ms. Test centre and offset putts
-from 24 directions. Record the count that stays, including the fast misses.
+tick. Report best and median for both and measure sleep separately. Aim for
+at most 1.5 ms per active tick. Test centre and offset putts from 24 directions.
+
+Catch rates belong to the clock used to measure them. The putt uses one solve
+per contact search at 480 Hz near the basket and 120 Hz elsewhere. Check at
+the start of each tick and allow for a fast disc reaching the rim during it.
+Only contact with the steel and chains can stop the disc. The desired catch
+rates by speed and offset are game design goals, not published measurements.
 
 Use the [target dimensions](https://www.pdga.com/technical-standards/guidelines)
 in E35. A strand's three joints carry two capsules. At draw time take the
 positions from `world.jointFrames` so the pictured links follow the impacts.
-Each row shares a sliding lower ring. The links do not collide with each other.
-The wire tray has a solid floor. Link mass, friction and restitution are trial
-values. Listen for new contacts only and use their impulse for the sound.
+Each row hangs from the top and carries a loose ring at the bottom. Eight
+capsules make the ring. It can lift, shift and tip until it meets the pole.
+The links do not collide with each other. The wire tray has a solid floor.
+Use the impulse at the start of each contact for the sound.
+
+The [Mach 2 Pro](https://discgolf.com/wp-content/uploads/DGA-Mach-2-Pro-Spec-Sheet-2025.pdf)
+has twelve inner and twelve outer chains. The [steel chain table](https://www.mostostal-met.com.pl/en/chains/technical)
+gives about 0.43 kg/m for 5 mm long links. We use that linear mass.
+We chose the rest without measurements of this basket. The outer and inner
+rings weigh 250 and 140 g. The middle of each strand starts 40 and 30 mm
+outside the straight line, respectively. Gravity takes up that slack. The
+chain's friction coefficient is 0.55 and its restitution is 0.03. The 11 mm
+capsule radius stands for the outer width of a link.
 
 The putt trial switches from aerodynamic loads to contact alone on the first
 hit. This is a short test from close up. For a full throw a skip or a deflection
