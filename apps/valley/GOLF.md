@@ -1,4 +1,34 @@
-# A golf disc in flight
+# The first hole
+
+Press **P** or the gamepad menu button to leave the walk for the tee.
+Press it again to return to the walk. The argument `play` starts on the tee.
+
+The gold basket is 62 m along the shore. A birch stands just off the line.
+The blue practice basket is about 8 m away. **T** or the top face button
+starts practice or returns to the first tee. This starts a new score.
+
+| Action | Mouse and keyboard | Gamepad |
+| --- | --- | --- |
+| Choose a disc | 1 putter, 2 midrange, 3 driver | Right shoulder cycles |
+| Aim and lift | Move the mouse | Left stick |
+| Tilt the disc | Hold the right button and move sideways | Hold left shoulder and move the left stick sideways |
+| Throw | Hold the left button, pull down and release | Hold the right trigger, pull back on the right stick and release the trigger |
+| Cancel a pull | Escape | Right face button |
+| Continue from the lie or start over after scoring | Enter | Bottom face button |
+| Replace the last throw with the same release | R | Left face button |
+
+Pull further to throw faster. Pull to one side to change the line. The dots
+show the initial direction only. The wind and spin decide where the disc goes.
+Only the chosen basket counts. Crossing the course boundary or hitting the pool
+costs a penalty throw. Play again from the previous lie. Repeating a release
+also replaces any penalty it incurred.
+
+The first version uses the ground and large rocks of the walk, solid trunks
+and a steady wind with shelter. It has no branch contacts, water skips or
+floating discs yet. The walk keeps its own place and the hole lasts until
+leaving play.
+
+## A golf disc in flight
 
 Run `velt run src/golf/main.velt bits` here to report the first downward crossing of a
 level plane by the centre. The extra rows give the binary64 bits of time and both
