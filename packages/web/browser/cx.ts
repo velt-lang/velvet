@@ -5,7 +5,6 @@ import { guarded } from "./scopes";
 import { owned, Owner } from "./owner";
 import { AsyncState, type Keyed } from "./data";
 import type { Ref } from "./ref";
-import { onMoment } from "./sleep";
 import { state } from "./state";
 
 /** Names something that components find through those around them. `make`: the value when none around provides one, made once for the app. */
@@ -79,11 +78,14 @@ export class Context {
     } };
   }
   onUnmounted = (f: () => void): void => { this.own.onEnd(() => unread(f)); };
-  onSleep = (f: Hook): void => this.moment("sleep", f);
-  onWake = (f: Hook): void => this.moment("wake", f);
-  private moment(which: "sleep" | "wake", f: Hook): void {
-    const { own } = this;
-    own.onEnd(onMoment(which, guarded(own, () => { unread(() => owned(own, f)); }, false)));
+  onSleep = (f: Hook): void => this.seen(true, f);
+  onWake = (f: Hook): void => this.seen(false, f);
+  /** A page that is left is hidden first, so one event says it all. */
+  private seen(hidden: boolean, f: Hook): void {
+    const { own } = this, run = guarded(own, () => { unread(() => owned(own, f)); }, false);
+    const turn = () => { if (document.hidden === hidden) run(); };
+    document.addEventListener("visibilitychange", turn);
+    own.onEnd(() => document.removeEventListener("visibilitychange", turn));
   }
   /** The element the page was started in. */
   get root(): HTMLElement {

@@ -111,10 +111,8 @@ test("sleep and wake: once each time, in their order, and never after the end", 
   });
   const end = await shown(App, root);
   hidden(true);
-  dispatchEvent(new Event("pagehide"));
   same(said, ["sleep 1", "sleep 2"]);
   hidden(false);
-  dispatchEvent(new Event("pageshow"));
   same(said, ["sleep 1", "sleep 2", "wake"]);
   end();
   hidden(true);

@@ -18,15 +18,20 @@ function textOf(key: DataKey): string {
   return key === null ? "" : typeof key === "string" ? key : JSON.stringify(key);
 }
 
+type Is = "idle" | "pending" | "ready" | "errored";
+/** A new object for each answer, so that whoever shows the old one is told. */
+interface Now<T> {
+  is: Is;
+  value?: T;
+  error: Error | null;
+}
+
 /** The load of the key of now: an answer to an older key, or to an older question, is nobody's. */
 export class AsyncState<T> {
   private key = "";
   /** What is shown: a value that is asked for once more is shown until the new one is there. */
-  private shows = new Signal<"idle" | "pending" | "ready" | "errored">("idle");
+  private now = new Signal<Now<T>>({ is: "idle", error: null });
   private asks = new Signal(false);
-  /** The last answer; a new object for each, so that whoever shows the old one is told. */
-  private last = new Signal<{ value: T } | null>(null);
-  private why = new Signal<Error | null>(null);
   /** Ends the question that is under way. */
   private under: AbortController | null = null;
 
@@ -34,20 +39,20 @@ export class AsyncState<T> {
     this.follow();
   }
 
-  get state(): "idle" | "pending" | "ready" | "refreshing" | "errored" {
-    const is = this.shows.value;
+  get state(): Is | "refreshing" {
+    const { is } = this.now.value;
     return is === "ready" && this.asks.value ? "refreshing" : is;
   }
   get value(): T | undefined {
-    return this.last.value?.value;
+    return this.now.value.value;
   }
   get error(): Error | null {
-    return this.why.value;
+    return this.now.value.error;
   }
 
   /** Nothing is asked that has no answer yet. */
   get there(): boolean {
-    return this.shows.peek() !== "pending";
+    return this.now.peek().is !== "pending";
   }
 
   /** Run again when the key may be another one. */
@@ -57,9 +62,7 @@ export class AsyncState<T> {
     unread(() => {
       this.end();
       this.key = key;
-      this.last.value = null;
-      this.why.value = null;
-      this.shows.value = key === "" ? "idle" : "pending";
+      this.put(key === "" ? "idle" : "pending");
       if (key === "" || this.took()) return;
       if (awaited(key)) wait(this);
       else this.ask();
@@ -69,51 +72,38 @@ export class AsyncState<T> {
   /** Takes what the server sent, if it is there. */
   took(): boolean {
     const it = sent(this.key);
-    if (it === null) return false;
-    if (it.error !== undefined) this.failed(it.error);
-    else this.came(it.value as T);
-    return true;
+    if (it !== null) this.put(it.error ? "errored" : "ready", it.value as T, it.error);
+    return it !== null;
   }
 
   refresh = (): void => {
     if (this.key === "") return;
     waitNoMore(this);
-    if (this.shows.peek() !== "ready") this.shows.value = "pending";
+    const { is, value, error } = this.now.peek();
+    if (is !== "ready") this.put("pending", value, error);
     this.ask();
   };
 
   private ask(): void {
     this.under?.abort();
-    const mine = (this.under = new AbortController()), { signal } = mine;
+    const mine = (this.under = new AbortController());
     this.asks.value = true;
-    const answer = (then: () => void): void => {
+    const answer = (is: Is, value?: T, error?: Error): void => {
       if (this.under !== mine) return;
       this.under = null;
-      then();
+      this.put(is, value, error);
       this.told();
     };
-    let asked: Promise<T>;
-    try {
-      asked = unread(() => this.load({ signal }));
-    } catch (e) {
-      asked = Promise.reject(e);
-    }
-    asked.then(
-      (v) => answer(() => this.came(v)),
-      (e) => answer(() => this.failed(e instanceof Error ? e : new Error(String(e)))),
+    // (What throws at once has failed as what is refused later.)
+    unread(async () => this.load({ signal: mine.signal })).then(
+      (v) => answer("ready", v),
+      (e) => answer("errored", this.now.peek().value, e instanceof Error ? e : new Error(String(e))),
     );
   }
 
-  private came(value: T): void {
-    this.last.value = { value };
-    this.why.value = null;
+  private put(is: Is, value?: T, error: Error | null = null): void {
+    this.now.value = { is, value, error };
     this.asks.value = false;
-    this.shows.value = "ready";
-  }
-  private failed(why: Error): void {
-    this.why.value = why;
-    this.asks.value = false;
-    this.shows.value = "errored";
   }
 
   /** Nobody wants an answer any more. */
@@ -125,12 +115,12 @@ export class AsyncState<T> {
   }
 
   match<R>(arms: Arms<T, R>): R | undefined {
-    const is = this.shows.value;
-    if (is === "idle") return (arms.idle ?? arms.pending)?.();
-    if (is === "pending") return arms.pending?.();
-    if (is === "ready") return arms.ready(this.last.value!.value);
-    const why = this.why.value!;
-    if (arms.error === undefined) throw why;
-    return arms.error(why, this.refresh);
+    const { is, value, error } = this.now.value;
+    if (is === "ready") return arms.ready(value as T);
+    if (is === "errored") {
+      if (arms.error === undefined) throw error;
+      return arms.error(error!, this.refresh);
+    }
+    return (is === "idle" && arms.idle ? arms.idle : arms.pending)?.();
   }
 }

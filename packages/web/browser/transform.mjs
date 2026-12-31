@@ -42,7 +42,7 @@ export function transform(path, text) {
     const holes = [], kinds = [];
     const spec = ts.isJsxFragment(n) ? ["", {}, [], children(n, holes, kinds)] : host(n, holes, kinds);
     const name = `_t${templates.length}`;
-    templates.push(`const ${name} = _tpl(${JSON.stringify(spec)}, ${JSON.stringify(kinds)});`);
+    templates.push(`const ${name} = _tpl(${JSON.stringify(spec)}, ${JSON.stringify(kinds)}${kinds.includes(MODEL) ? ", _m" : ""});`);
     const key = keyOf(n);
     return holes.length === 0 && !key ? `${name}.still` : `_b(${name}, [${holes.join(", ")}]${key ? `, ${key}` : ""})`;
   }
@@ -120,7 +120,9 @@ export function transform(path, text) {
   }
 
   const body = source(file);
-  return `import { block as _b, template as _tpl } from "ui/block"; import { child as _c } from "ui/part"; import { spread as _s } from "ui/props";\n${templates.join("\n")}\n${body}`;
+  // (A page without a `model` has nothing of them in its script.)
+  const model = templates.some((t) => t.endsWith(", _m);")) ? 'import { bindModel as _m } from "ui/model"; ' : "";
+  return `${model}import { block as _b, template as _tpl } from "ui/block"; import { child as _c } from "ui/part"; import { spread as _s } from "ui/props";\n${templates.join("\n")}\n${body}`;
 }
 
 /** JSX's rule for white space: lines are trimmed and joined with one space. */
