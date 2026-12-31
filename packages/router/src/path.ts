@@ -62,7 +62,7 @@ export class Form {
       );
   }
 
-  /** The params, when this path is the beginning of these parts; else null. */
+  /** The params, when this path is the beginning of these parts; else null, also for params that no address is written for. */
   beginning(of: readonly string[]): Record<string, string> | null {
     const found: Record<string, string> = {};
     for (let i = 0; i < this.parts.length; i++) {
@@ -71,7 +71,11 @@ export class Form {
         return null;
       }
       if (kind !== "fixed") {
-        found[text] = kind === "rest" ? of.slice(i).join("/") : of[i];
+        const value = kind === "rest" ? of.slice(i).join("/") : of[i];
+        if (piecesOf(kind, value) === null) {
+          return null;
+        }
+        found[text] = value;
       }
     }
     return found;
@@ -89,13 +93,13 @@ export class Form {
       if (typeof value !== "string" || value === "") {
         throw new RangeError(`route "${this.path}": its param "${text}" is empty`);
       }
-      const all = kind === "rest" ? (value as string).split("/") : [value as string];
-      if (all.includes("")) {
+      const pieces = piecesOf(kind, value as string);
+      if (pieces === null) {
         throw new RangeError(
           `route "${this.path}": "${text}" has a "/" at its begin or end, or two side by side`,
         );
       }
-      parts.push(...all.map((p) => encodeURIComponent(p)));
+      parts.push(...pieces.map((p) => encodeURIComponent(p)));
     }
     const path = `/${parts.join("/")}`;
     // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
@@ -105,6 +109,15 @@ export class Form {
     return path;
   }
 }
+
+/** A param as parts of a path; null: none can have it. One rule for reading and for writing, or an address would be read that `to` can't write. */
+function piecesOf(kind: string, value: string): string[] | null {
+  const pieces = kind === "rest" ? value.split("/") : [value];
+  return pieces.includes("") ? null : pieces;
+}
+
+/** What may stand nowhere in an address, after the "?" neither: it is sent on in a header, `Location`. */
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 /** An address in its pieces. `parts`: decoded. `path`: in its one form, with the signs encoded as they came. */
 export type Address = {
@@ -120,6 +133,9 @@ export type Address = {
 
 /** Null: it can't be decoded, or isn't an address of this app. */
 export function readPath(address: string): Address | null {
+  if (CONTROL.test(address)) {
+    return null;
+  }
   const cut = address.indexOf("#");
   const [before, hash] = cut < 0 ? [address, ""] : [address.slice(0, cut), address.slice(cut)];
   const ask = before.indexOf("?");

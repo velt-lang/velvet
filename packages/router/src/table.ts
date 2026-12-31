@@ -109,7 +109,10 @@ export class Table {
       return this.#lost(read);
     }
     const { entry, route, layouts } = line;
-    const params = route.form.beginning(read.parts) ?? {};
+    const params = route.form.beginning(read.parts);
+    if (params === null) {
+      return this.#lost(read);
+    }
     const { path, bent, search, hash } = read;
     const found: Found = {
       kind: "page",
