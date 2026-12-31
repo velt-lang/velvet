@@ -18,6 +18,7 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | File | |
 |---|---|
 | `signal.ts` | signals, computed values, effects and their turns |
+| `jsx.ts` | what the JSX of a page is written with, and its form |
 | `block.ts`, `part.ts`, `place-part.ts` | templates and their holes; what is shown |
 | `component.ts`, `props.ts`, `cx.ts` | a component's life, its props, its context |
 | `list.ts`, `order.ts` | rows by key, the fewest moves |
