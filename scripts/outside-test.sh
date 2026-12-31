@@ -7,6 +7,7 @@
 #   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
 #   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
 #   folder's name) it is that one, with all of them. An import by a path out of it is to be refused.
+# With $WEB=1 hello is also built for a browser and opened there.
 # Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
 # A minute or two; the first time more, for our C and the graphics library, which takes Rust.
 # (It tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
@@ -122,6 +123,14 @@ while read -r f; do
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
 done <<< "$(those tests/*.test.velt)"
+# In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
+if [ "${WEB:-}" = 1 ]; then
+  cd "$top/apps/hello"
+  LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
+  step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
+  grep -v '^web-test' "$said/$(log "hello, in a browser")"
+  cd "$top/apps/$one"
+fi
 # Can this fail? What the checkout would find beside the app isn't there.
 printf '%s\n' 'import { vec3 } from "../../../packages/math/src/vec3";' 'export const out = vec3(0.0, 0.0, 0.0);' > src/leaves.velt
 if "$root/scripts/limit.pl" "${LIMIT:-300}" velt check src/leaves.velt > "$said/leaves.txt" 2>&1; then
