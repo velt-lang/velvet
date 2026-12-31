@@ -35,14 +35,18 @@ The first key gives a place. Later keys inherit omitted values. Turns are
 XYZ angles in degrees. The lens is a vertical field of view in radians.
 A camera can look at a point or an id. A thing track for that id supplies its
 place at the same time. For other ids, update the target before drawing.
+When the target coincides with the camera the look rotation is `Quat.none`.
 Visibility and clip names change at the key.
 
 `between` is the way out of a key. Choose `straight`, `smooth` or `step` for
-a cut. Camera paths default to smooth and thing paths to straight. A smooth
-path uses a cubic through the places and a table of 32 distances per span
-to travel at nearly even speed. `ease` at a key slows the motion to rest
-within that fraction of either adjacent span, at most half. Turns take the
-short arc.
+a cut. Camera paths default to smooth and thing paths to straight.
+On a smooth path the camera passes the keys without a jerk even when
+successive spans cover very different distances in the same time.
+The speed at a key belongs to both sides. A table of 64 distances per
+span maps a monotone cubic of time back to the path. Lens, exposure
+and turn use the same fraction. `ease` slows the motion to rest within
+that fraction of either adjacent span, at most half. Turns take the short
+arc, so a change of turning direction at a key can still be visible.
 
 This first part returns camera and thing samples. The game still owns its
 camera, loads the cells at `plan.around` and applies each sample itself.

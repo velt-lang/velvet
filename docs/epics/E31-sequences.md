@@ -15,11 +15,23 @@ so the same steps produce the same picture at 30 or 144 pictures per second.
 only plays an object with `step` and `draw`. An app that never opens a
 sequence pays no reader, timeline or per-picture work.
 
-## A small complete file
+## Playing the first flight
 
-This is the first trial: a dawn flight from the valley to the player's own
-eyes. The lines are deliberately plain; the exact kind schemas are the next
-step of the implementation.
+The [first flight](../../packages/sequences/examples/dawn.sequence.json)
+uses the level envelope with one line per track and key. It plays for
+twelve seconds. The camera follows a moving raft and ends looking at a
+point supplied by the game. [The player](../../packages/sequences/README.md)
+returns the places, turns and lens. A game still applies the samples and
+hands the camera back. The light, sound, words and moments below come later.
+
+Use `Sequence.read` for the text. Ship `plan.ship()` and load with
+`Sequence.open`. The two readers share the checks and the evaluator.
+Run `packages/heapcount/bench/sequences.velt` for the fifty-track trial.
+
+## The full file planned for dawn
+
+These are the rows to put in the level's `things` array, with its commas
+left out here. The additional kinds are sketches for the later tracks.
 
 ```json
 {"id":"intro","kind":"sequence","duration":12.0,"tracks":["flight","raft","dawn","music","words","finish"],"around":[[70,0,112],[52,0,95],[69,0,93]]}
@@ -70,10 +82,14 @@ change. A value not mentioned at `t` holds its last key. The evaluator advances
 once in `game.step(dt)` and is sampled by `draw(t)`; it never advances from the
 number of display pictures.
 
-Camera places use a cubic curve through the keyed places, re-parameterised for
-even distance along each segment; key times set each segment's duration. An
-ease at a key changes speed only in its declared neighbourhood. Turns use the
-shortest quaternion arc. A fixed `look` stays fixed; a linked `look` samples
+Camera places use a cubic curve through the keyed places. On smooth spans
+distance is a monotone cubic of time. A shared speed at each key, limited
+by the Fritsch–Carlson rule, keeps the flight moving forward without a
+sudden change of speed. An ease changes speed only near its key and
+brings it to rest there. Lens, exposure and turns follow the same fraction.
+Turns use the shortest quaternion arc. A change of angular direction at
+a turn key remains open for inspection on the valley flight.
+A fixed `look` stays fixed. A linked `look` samples
 the linked thing at the same sequence time, then the camera aims at that
 moving point. The test compares a flight with and without easing and a moving
 raft target, so a cheap straight path cannot pass as a cinematic curve.
