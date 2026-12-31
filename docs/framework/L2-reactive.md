@@ -7,8 +7,8 @@
 ## What is there
 
 Two things side by side. The package as `velvet/native` uses it (`src/lib.velt` and beside it, 2,800 lines, 130 green tests): a graph in tables of numbers,
-in one variable of the module. And `src/frame.velt` with `src/frame/`: the form that `velvet/core` and the targets were agreed on. There `cells.velt` and
-`graph.velt` are written; `objects.velt` is a stub, and of the 18 tests in `tests/frame.test.velt` the 4 about objects are red. **The tests are right:** the
+in one variable of the module. And `src/frame.velt` with `src/frame/`: the form that `velvet/core` and the targets were agreed on. All of it is written, and the
+tests in `tests/frame.test.velt` are green. **The tests are right:** the
 page's signals pass the same file (`common/page/signals.mjs`), so when one seems wrong, look at `packages/web/browser/signal.ts` first.
 
 **One graph for both.** An effect of the frame is one more kind of node (`TURN`) in the same tables, and `flush` runs it: by its depth (`src/turns.velt`), before the
@@ -19,8 +19,9 @@ a component's render an effect in an owner of its own inside the component's: so
 ## What to do
 
 1. **`frame/graph.velt` over the tables that are there:** done.
-2. **`frame/objects.velt`:** who reads a field hears of it. A window compares objects instead (`object.velt`) and may go on doing so: the promise is that a
-   change is shown. A `Map` and a `Set` count as lists do; an object of a class is held as it is.
+2. **`frame/objects.velt`:** done, over the window's comparing (`object.velt`): Velt has no typed proxy of a list, so only the object that `signal({ … })` gives is a
+   proxy. The promise is that a change is shown; that a reader of one field alone runs is the page's, not this one's. A program that doesn't take this file in has neither
+   the proxy nor the comparing (`InPlace` in `src/tables.velt` is null there).
 3. **The two become one.** `velvet/native` moves to the frame's functions with the lane for the native target; then `src/frame` is the package's own form and the
    old names stay as thin functions over it. No app changes a line.
 4. **Doors.** A server's program takes in `cells.velt` and nothing of the graph. Test it: build a page of the server and look for the graph's names in it.
