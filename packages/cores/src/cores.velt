@@ -1,0 +1,148 @@
+// cores (trial): the liquid's step on one thread as it is (velvet-liquid), and the same cut into pieces for all workers there are.
+import { lendArray, Ptr } from "velt/ffi";
+import { workerCount } from "velt/task";
+import { Liquid } from "velvet-liquid";
+import * as p from "./pieces";
+import { REACH } from "./ranges";
+import { Team } from "./team";
+
+function where<T>(list: T[]): usize {
+  // SAFETY: the list is kept, and never gets longer.
+  return unsafe { lendArray(list, (at, _) => Ptr.addressOf(at)) };
+}
+
+class Many {
+  readonly #keep: f32[][] = [];
+  readonly #keepU: u32[][] = [];
+  readonly #team: Team;
+  #lists: p.Lists;
+  readonly #n: i64;
+  /** Of the last step, ms: what one thread does alone. */
+  alone: f64 = 0.0;
+
+  /** The grains of `from`, as `write` gives them, at rest but for `speeds`. */
+  constructor(from: f32[], speeds: f32[], width: f64, height: f64, team: Team) {
+    const n = (from.length as i64) / 4;
+    this.#n = n;
+    this.#team = team;
+    const fl = (size: i64): usize => {
+      const l = new Array<f32>(size).fill(0.0);
+      this.#keep.push(l);
+      return where(l);
+    };
+    const un = (size: i64): usize => {
+      const l = new Array<u32>(size).fill(0);
+      this.#keepU.push(l);
+      return where(l);
+    };
+    const across = (Math.ceil(width / (REACH as f64)) as u32) + 2;
+    const cells = across * ((Math.ceil(height / (REACH as f64)) as u32) + 2);
+    this.#lists = {
+      atA: fl(n * 2), wasA: fl(n * 2), speedA: fl(n * 2), nameA: un(n), atB: fl(n * 2), wasB: fl(n * 2), speedB: fl(n * 2), nameB: un(n),
+      press: fl(n * 2), shift: fl(n * 2), list: un(n * 64), many: un(n), full: fl(cells as i64), full2: fl(cells as i64),
+      starts: un((cells as i64) + 1), cell: un(n), tallies: un(((cells as i64) + 1) * team.count), pulls: fl(8),
+      count: n as u32, across, cells, width: width as f32, height: height as f32,
+    };
+    for (let i: i64 = 0; i < n; i++) {
+      for (let k: i64 = 0; k < 2; k++) {
+        this.#keep[0][i * 2 + k] = from[i * 4 + k];
+        this.#keep[1][i * 2 + k] = from[i * 4 + k];
+        this.#keep[2][i * 2 + k] = speeds[i * 2 + k];
+      }
+      this.#keepU[0][i] = i as u32;
+    }
+  }
+
+  step(): void {
+    const [l, team, n] = [this.#lists, this.#team, this.#n];
+    const cells = l.cells as i64;
+    const some = Math.max(256.0, (n / (team.count * 8)) as f64) as i64;
+    const part = (n + team.count - 1) / team.count;
+    const row = Math.max(1024.0, (cells / team.count + 1) as f64) as i64;
+    team.begin(l);
+    team.turn(p.CARRY, l, n, some);
+    team.turn(p.TALLY, l, n, part);
+    const before = performance.now();
+    p.begins(l, (n + part - 1) / part);
+    this.alone = performance.now() - before;
+    team.turn(p.MOVE, l, n, part);
+    team.turn(p.FILL, l, cells, row);
+    for (let i = 0; i < 2; i++) {
+      team.turn(p.ALONG, l, cells, row);
+      team.turn(p.DOWN, l, cells, row);
+    }
+    team.turn(p.GATHER, l, n, some);
+    team.turn(p.CROWD, l, n, some);
+    team.turn(p.SHOVE, l, n, some);
+    team.turn(p.SETTLE, l, n, some);
+    team.end();
+    this.#lists = {
+      ...l, atA: l.atB, wasA: l.wasB, speedA: l.speedB, nameA: l.nameB, atB: l.atA, wasB: l.wasA, speedB: l.speedA, nameB: l.nameA,
+    };
+  }
+
+  /** Where each grain was before the last step, by its own name: as `Liquid.write` has it when no time went by since. */
+  places(): f32[] {
+    const out = new Array<f32>(this.#n * 2).fill(0.0);
+    const [first, l] = [where(this.#keep[0]), this.#lists];
+    const first_ = l.atA === first;
+    const at = first_ ? this.#keep[1] : this.#keep[4];
+    const name = first_ ? this.#keepU[0] : this.#keepU[1];
+    for (let i: i64 = 0; i < this.#n; i++) {
+      out[(name[i] as i64) * 2] = at[i * 2];
+      out[(name[i] as i64) * 2 + 1] = at[i * 2 + 1];
+    }
+    return out;
+  }
+}
+
+function told(name: string, times: f64[]): string {
+  const t = times.toSorted((a, b) => a - b);
+  return `${name} best ${t[0].toFixed(2)} median ${t[(t.length as i64) / 2].toFixed(2)} late ${t[(t.length as i64) * 95 / 100].toFixed(2)} ms`;
+}
+
+async function main() {
+  const team = new Team();
+  console.log(`workers ${workerCount()}`);
+  for (const [count, rounds] of [[10000, 240], [50000, 120], [200000, 50]] as [i64, i64][]) {
+    const side = Math.sqrt(count as f64);
+    const [w, h] = [side * 2.4, side * 1.5];
+    // Two drops that fly at each other and at the walls; the same for both.
+    const make = () => {
+      const liquid = new Liquid({ most: count, width: w, height: h });
+      liquid.drop(side * 0.65, side * 0.7, count / 2);
+      liquid.drop(side * 1.7, side * 0.8, count - liquid.count);
+      return liquid;
+    };
+    const liquid = make();
+    const four = new Array<f32>(count * 4).fill(0.0);
+    liquid.write(four);
+    const speeds = new Array<f32>(count * 2).fill(0.0);
+    const many = new Many(four, speeds, w, h, team);
+    const [one, all, alone]: [f64[], f64[], f64[]] = [[], [], []];
+    for (let i: i64 = 0; i < rounds; i++) {
+      let t = performance.now();
+      liquid.step();
+      one.push(performance.now() - t);
+      await sleep(1);
+      t = performance.now();
+      many.step();
+      all.push(performance.now() - t);
+      alone.push(many.alone);
+      await sleep(1);
+    }
+    liquid.write(four);
+    const places = many.places();
+    let [other, worst]: [i64, f64] = [0, 0.0];
+    for (let i: i64 = 0; i < count; i++) {
+      const name = four[i * 4 + 2] as i64;
+      const d = Math.abs((places[name * 2] - four[i * 4]) as f64) + Math.abs((places[name * 2 + 1] - four[i * 4 + 1]) as f64);
+      other += d > 0.0 ? 1 : 0;
+      worst = Math.max(worst, d);
+    }
+    console.log(`${count}: ${told("as it is", one)}; ${told("in pieces", all)}; ${told("alone", alone)}; ${other} grains elsewhere, by ${worst} at most`);
+  }
+  team.close();
+}
+
+main();

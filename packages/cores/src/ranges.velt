@@ -1,0 +1,205 @@
+// cores (trial): the loops of packages/liquid's step, each over a range, on addresses that several workers may share. Written by gen.py.
+import { Ptr } from "velt/ffi";
+
+function rf32(p: Ptr<f32>, i: u32): f32 {
+  // SAFETY: the caller's ranges lie in the lists.
+  return unsafe { Ptr.read<f32>(p, i as usize) };
+}
+function ru32(p: Ptr<u32>, i: u32): u32 {
+  // SAFETY: as above.
+  return unsafe { Ptr.read<u32>(p, i as usize) };
+}
+function wf32(p: Ptr<f32>, i: u32, v: f32): void {
+  // SAFETY: as above, and nobody else has this place in this turn.
+  unsafe {
+    Ptr.write<f32>(p, i as usize, v);
+  }
+}
+function wu32(p: Ptr<u32>, i: u32, v: u32): void {
+  // SAFETY: as above.
+  unsafe {
+    Ptr.write<u32>(p, i as usize, v);
+  }
+}
+
+export const DT: f32 = 0.016666668;
+export const REACH: f32 = 2.2;
+const NEARER: f32 = 1.0 / REACH;
+export const ROOM: f32 = 0.74;
+const CALM: f32 = 3.4;
+const STIFF: f32 = 90.0;
+const NEAR: f32 = 190.0;
+const THICK: f32 = 6.0;
+const DRAG: f32 = 0.15;
+const PULL: f32 = 300.0;
+const FAR: f32 = 1.5;
+const ASIDE: f32 = 0.5;
+const EDGE: f32 = 7.0;
+const WALL: f32 = 14.0;
+const RIM: f32 = 0.01;
+export const LIST: u32 = 64;
+export const PULLS: u32 = 4;
+
+export function within(x: f32, most: f32): f32 {
+  return Math.min(Math.max(x, RIM), most - RIM);
+}
+
+function back(x: f32, most: f32): f32 {
+  return WALL * (Math.max(EDGE - x, 0.0) - Math.max(x - most + EDGE, 0.0));
+}
+
+export function cellOf(x: f32, y: f32, across: u32): u32 {
+  return (((y * NEARER) as u32) + 1) * across + ((x * NEARER) as u32) + 1;
+}
+
+export function carry(at: Ptr<f32>, was: Ptr<f32>, speed: Ptr<f32>, pulls: Ptr<f32>, many: u32, width: f32, height: f32, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    const x: f32 = rf32(at, i * 2);
+    const y: f32 = rf32(at, i * 2 + 1);
+    let ax: f32 = back(x, width);
+    let ay: f32 = back(y, height);
+    for (let p: u32 = 0; p < many; p++) {
+      const dx: f32 = rf32(pulls, p * PULLS) - x;
+      const dy: f32 = rf32(pulls, p * PULLS + 1) - y;
+      const far: f32 = rf32(pulls, p * PULLS + 3);
+      const share: f32 = 1.0 / (1.0 + (dx * dx + dy * dy) / (far * far));
+      const force: f32 = rf32(pulls, p * PULLS + 2) * share * share / far;
+      ax += dx * force;
+      ay += dy * force;
+    }
+    const kept: f32 = 1.0 - DRAG * DT;
+    let sx: f32 = (rf32(speed, i * 2) + ax * DT) * kept;
+    let sy: f32 = (rf32(speed, i * 2 + 1) + ay * DT) * kept;
+    const fast: f32 = Math.sqrt(sx * sx + sy * sy) * DT;
+    const slowed: f32 = fast > FAR ? FAR / fast : 1.0;
+    sx *= slowed;
+    sy *= slowed;
+    wf32(speed, i * 2, sx);
+    wf32(speed, i * 2 + 1, sy);
+    wf32(was, i * 2, x);
+    wf32(was, i * 2 + 1, y);
+    wf32(at, i * 2, within(x + sx * DT, width));
+    wf32(at, i * 2 + 1, within(y + sy * DT, height));
+  }
+}
+
+export function gather(list: Ptr<u32>, many: Ptr<u32>, at: Ptr<f32>, starts: Ptr<u32>, across: u32, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    const x: f32 = rf32(at, i * 2);
+    const y: f32 = rf32(at, i * 2 + 1);
+    const cell: u32 = cellOf(x, y, across);
+    let n: u32 = 0;
+    for (let row: u32 = 0; row < 3; row++) {
+      const first: u32 = cell + row * across - across - 1;
+      const end: u32 = ru32(starts, first + 3);
+      for (let j: u32 = ru32(starts, first); j < end; j++) {
+        const dx: f32 = rf32(at, j * 2) - x;
+        const dy: f32 = rf32(at, j * 2 + 1) - y;
+        wu32(list, i * LIST + n % LIST, j);
+        n += dx * dx + dy * dy < REACH * REACH ? 1 : 0;
+      }
+    }
+    wu32(many, i, n < LIST ? n : LIST);
+  }
+}
+
+export function crowd(press: Ptr<f32>, at: Ptr<f32>, list: Ptr<u32>, many: Ptr<u32>, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    const x: f32 = rf32(at, i * 2);
+    const y: f32 = rf32(at, i * 2 + 1);
+    // (It meets itself too, with 1 for each.)
+    let all: f32 = -1.0;
+    let near: f32 = -1.0;
+    const end: u32 = ru32(many, i);
+    for (let k: u32 = 0; k < end; k++) {
+      const j: u32 = ru32(list, i * LIST + k);
+      const dx: f32 = rf32(at, j * 2) - x;
+      const dy: f32 = rf32(at, j * 2 + 1) - y;
+      const q: f32 = Math.max(1.0 - Math.sqrt(dx * dx + dy * dy) * NEARER, 0.0);
+      const square: f32 = q * q;
+      all += square;
+      near += square * q;
+    }
+    wf32(press, i * 2, STIFF * (all - CALM));
+    wf32(press, i * 2 + 1, NEAR * near);
+  }
+}
+
+export function shove(shift: Ptr<f32>, at: Ptr<f32>, speed: Ptr<f32>, press: Ptr<f32>, full: Ptr<f32>, list: Ptr<u32>, many: Ptr<u32>, across: u32, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    const x: f32 = rf32(at, i * 2);
+    const y: f32 = rf32(at, i * 2 + 1);
+    const sx: f32 = rf32(speed, i * 2);
+    const sy: f32 = rf32(speed, i * 2 + 1);
+    const mine: f32 = rf32(press, i * 2);
+    const close: f32 = rf32(press, i * 2 + 1);
+    let ax: f32 = 0.0;
+    let ay: f32 = 0.0;
+    let bx: f32 = 0.0;
+    let by: f32 = 0.0;
+    const end: u32 = ru32(many, i);
+    for (let k: u32 = 0; k < end; k++) {
+      const j: u32 = ru32(list, i * LIST + k);
+      let dx: f32 = rf32(at, j * 2) - x;
+      const dy: f32 = rf32(at, j * 2 + 1) - y;
+      let square: f32 = dx * dx + dy * dy;
+      if (square < 1e-6) {
+        // Two in one place would stay there for ever: the first goes left. (Itself it doesn't move.)
+        dx = i === j ? 0.0 : i < j ? 0.001 : -0.001;
+        square = 1e-6;
+      }
+      const far: f32 = Math.sqrt(square);
+      const q: f32 = Math.max(1.0 - far * NEARER, 0.0);
+      const force: f32 = q * (mine + rf32(press, j * 2) + (close + rf32(press, j * 2 + 1)) * q) / far;
+      ax -= dx * force;
+      ay -= dy * force;
+      bx += (rf32(speed, j * 2) - sx) * q;
+      by += (rf32(speed, j * 2 + 1) - sy) * q;
+    }
+    // How full it is between the middles of four cells.
+    const u: f32 = x * NEARER + 0.5;
+    const v: f32 = y * NEARER + 0.5;
+    const p: f32 = u - Math.floor(u);
+    const r: f32 = v - Math.floor(v);
+    const c: u32 = (v as u32) * across + (u as u32);
+    const [a, b] = [rf32(full, c), rf32(full, c + 1)];
+    const [d, e] = [rf32(full, c + across), rf32(full, c + across + 1)];
+    ax = ax * 0.5 + bx * THICK + PULL * NEARER * ((b - a) * (1.0 - r) + (e - d) * r);
+    ay = ay * 0.5 + by * THICK + PULL * NEARER * ((d - a) * (1.0 - p) + (e - b) * p);
+    const way: f32 = Math.sqrt(ax * ax + ay * ay) * DT * DT;
+    const less: f32 = DT * DT * (way > ASIDE ? ASIDE / way : 1.0);
+    wf32(shift, i * 2, ax * less);
+    wf32(shift, i * 2 + 1, ay * less);
+  }
+}
+
+export function settle(at: Ptr<f32>, speed: Ptr<f32>, was: Ptr<f32>, shift: Ptr<f32>, width: f32, height: f32, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    const x: f32 = within(rf32(at, i * 2) + rf32(shift, i * 2), width);
+    const y: f32 = within(rf32(at, i * 2 + 1) + rf32(shift, i * 2 + 1), height);
+    wf32(speed, i * 2, (x - rf32(was, i * 2)) / DT);
+    wf32(speed, i * 2 + 1, (y - rf32(was, i * 2 + 1)) / DT);
+    wf32(at, i * 2, x);
+    wf32(at, i * 2 + 1, y);
+  }
+}
+
+export function fill(full: Ptr<f32>, starts: Ptr<u32>, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    wf32(full, i, ((ru32(starts, i + 1) - ru32(starts, i)) as f32) * ROOM / (REACH * REACH));
+  }
+}
+
+export function smooth(into: Ptr<f32>, full: Ptr<f32>, by: u32, count: u32, from: u32, to: u32): void {
+  for (let i: u32 = from; i < to; i++) {
+    // (At the ends there is nothing to take; the walls turn grains back before they are there.)
+    if (i >= by * 2 && i + by * 2 < count) {
+      const near: f32 = rf32(full, i - by) + rf32(full, i + by);
+      const far: f32 = rf32(full, i - by * 2) + rf32(full, i + by * 2);
+      wf32(into, i, (rf32(full, i) * 3.0 + near * 2.0 + far) / 9.0);
+    } else {
+      wf32(into, i, 0.0);
+    }
+  }
+}
+

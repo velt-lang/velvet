@@ -1,0 +1,107 @@
+// cores (trial): `Team`, workers that take part in one step of a liquid. A step is a row of turns; a turn is cut into pieces, which
+// whoever is free takes by an atomic number. Nobody takes a piece of a turn before all of the last are done.
+
+import { Channel, channel } from "velt/sync";
+import { workerCount } from "velt/task";
+import { Lists, piece } from "./pieces";
+
+export class Board {
+  /** The turn, and in its lower 32 bits the piece that is taken next. */
+  ticket: Atomic<i64> = new Atomic<i64>(0);
+  kind: Atomic<i64> = new Atomic<i64>(0);
+  /** Of the turn: how many grains or cells there are, and how many in a piece. */
+  all: Atomic<i64> = new Atomic<i64>(0);
+  each: Atomic<i64> = new Atomic<i64>(1);
+  done: Atomic<i64> = new Atomic<i64>(0);
+  /** The step that is made; 0: none is. */
+  step: Atomic<i64> = new Atomic<i64>(0);
+}
+
+struct Call {
+  readonly board: shared<Board>;
+  readonly lists: Lists;
+  readonly step: i64;
+}
+
+const LOW: i64 = 0xffffffff;
+
+/** Takes one piece; false: there is none now. */
+function take(board: shared<Board>, lists: Lists): bool {
+  const t = board.ticket.load();
+  const [kind, all, each] = [board.kind.load(), board.all.load(), board.each.load()];
+  const k = t & LOW;
+  if (k * each >= all || board.ticket.compareExchange(t, t + 1) !== t) {
+    return false;
+  }
+  const end = (k + 1) * each;
+  piece(kind, lists, k, (k * each) as u32, (end < all ? end : all) as u32);
+  board.done.add(1);
+  return true;
+}
+
+async function helps(calls: Channel<Call>): Promise<void> {
+  while (true) {
+    const call = await calls.receive();
+    if (call == null) {
+      return;
+    }
+    const { board, lists, step } = call;
+    while (board.step.load() === step) {
+      if (!take(board, lists)) {
+        Atomic.spinHint();
+      }
+    }
+  }
+}
+
+export class Team {
+  readonly count: i64;
+  readonly #board: shared<Board> = shared(new Board());
+  readonly #calls: Channel<Call>;
+  #turn: i64 = 0;
+  #step: i64 = 0;
+
+  constructor() {
+    this.count = workerCount();
+    this.#calls = channel<Call>(this.count);
+    for (let i: i64 = 1; i < this.count; i++) {
+      spawn(helps(this.#calls), { worker: i });
+    }
+  }
+
+  begin(lists: Lists): void {
+    this.#step += 1;
+    this.#board.step.store(this.#step);
+    for (let i: i64 = 1; i < this.count; i++) {
+      const _ = this.#calls.trySend({ board: this.#board.clone(), lists, step: this.#step });
+    }
+  }
+
+  /** A turn over `all`, in pieces of `each`. */
+  turn(kind: i64, lists: Lists, all: i64, each: i64): void {
+    const board = this.#board;
+    // (A piece of nothing: nobody takes one while the numbers change.)
+    this.#turn += 1;
+    board.ticket.store((this.#turn << 32) | LOW);
+    board.kind.store(kind);
+    board.all.store(all);
+    board.each.store(each);
+    board.done.store(0);
+    board.ticket.store(this.#turn << 32);
+    const pieces = (all + each - 1) / each;
+    while (take(board, lists)) {}
+    while (board.done.load() < pieces) {
+      if (!take(board, lists)) {
+        Atomic.spinHint();
+      }
+    }
+  }
+
+  end(): void {
+    this.#board.step.store(0);
+  }
+
+  close(): void {
+    this.#calls.close();
+  }
+}
