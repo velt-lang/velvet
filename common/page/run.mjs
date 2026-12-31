@@ -1,0 +1,157 @@
+// common: runs the common apps in Chromium and says what is red and where. usage: node run.mjs <script of build.mjs> [app …]
+//   fresh:    the app starts in an empty page.
+//   takeover: a server wrote the page ($SERVER, a program: ../run/server.mjs), and the script makes it alive.
+//   early:    the same, but what the first steps type, choose and tick is done before the script is there.
+// $MODES: some of them ("fresh,early"). $BROWSER: the browser. No network: everything comes from this program, at 127.0.0.1.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { basename } from "node:path";
+import { withBrowser } from "../../scripts/web/browser.mjs";
+import { faults, steps } from "../run/steps.mjs";
+import { startServer } from "../run/server.mjs";
+
+const DEADLINE = 1500;
+const [script, ...named] = process.argv.slice(2);
+const folder = new URL("../apps/", import.meta.url);
+const apps = named.length > 0 ? named : readdirSync(folder).filter((f) => f.endsWith(".steps")).map((f) => basename(f, ".steps"));
+const modes = (process.env.MODES ?? (process.env.SERVER ? "fresh,takeover,early" : "fresh")).split(",");
+const look = readFileSync(new URL("look.js", import.meta.url)), code = readFileSync(script);
+const server = modes.some((m) => m !== "fresh") ? await startServer(process.env.SERVER) : null;
+
+const page = createServer((request, response) => {
+  const [, mode, app] = request.url.split("/");
+  if (mode === "apps.js" || mode === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(mode === "apps.js" ? code : look);
+  if (app === undefined) return response.writeHead(404).end();
+  const head = `<!doctype html><meta charset="utf-8"><title>${app}</title><script src="/look.js"></script><script src="/apps.js"></script>`;
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  if (mode === "fresh") return response.end(`${head}<body><div id="app"></div>`);
+  response.write(`${head}<body>`);
+  server.page(app, (part) => response.write(part), () => response.end());
+});
+await new Promise((done) => page.listen(0, "127.0.0.1", done));
+const origin = `http://127.0.0.1:${page.address().port}`;
+
+let red = 0, green = 0;
+await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
+  const heard = [];
+  await tab.send("Runtime.enable");
+  await tab.send("Page.enable");
+  tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => heard.push((e.exception?.description ?? e.text).split("\n")[0]));
+  tab.on("Runtime.consoleAPICalled", ({ args }) => heard.push(args.map((a) => (a.value ?? a.description ?? "").toString().split("\n")[0]).join(" ")));
+  /** A value of the page's; what it throws is thrown here. */
+  const ask = async (expression) => {
+    const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (e) throw new Error((e.exception?.description ?? e.text).split("\n")[0]);
+    return result.value;
+  };
+  for (const app of apps) {
+    const file = `common/apps/${app}.steps`, all = steps(readFileSync(new URL(`${app}.steps`, folder), "utf8"), file);
+    for (const mode of modes) {
+      heard.length = 0;
+      const begun = Date.now(), wrong = await one(tab, ask, app, mode, all, heard, file).catch((e) => [`${file}: ${e.message}`]);
+      if (wrong === null) continue;
+      if (wrong.length === 0) green++;
+      else red++;
+      console.log(`${wrong.length === 0 ? "ok  " : "RED "} page ${app} ${mode} ${Date.now() - begun} ms`);
+      for (const line of wrong) console.log(line);
+    }
+  }
+});
+page.close();
+server?.stop();
+console.log(`page: ${green} green, ${red} red`);
+process.exit(red === 0 ? 0 : 1);
+
+/** Whether a step can be done in a page without its script, and is still there when that comes. */
+const early = (step, tree) => step.deeds.every(({ verb, id }) => verb === "type" || verb === "pick" ||
+  (verb === "press" && tree.some((l) => l.trimStart().startsWith("input") && l.includes(`#${id} `) && /type="(checkbox|radio)"/.test(l))));
+
+/** Runs one app; the lines that say what is wrong, null when this mode has nothing to do. */
+async function one(tab, ask, app, mode, all, heard, file) {
+  let from = 1;
+  if (mode === "early") {
+    while (from < all.length && early(all[from], all[0].tree)) from++;
+    if (from === 1) return null;
+  }
+  await tab.send("Page.navigate", { url: `${origin}/${mode === "fresh" ? "fresh" : "server"}/${app}` });
+  await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && globalThis.apps !== undefined && document.getElementById("app") !== null ? 1 : 0`));
+  const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
+  if (mode !== "fresh") {
+    server.said(app);
+    await until(() => ask(`common.look().length`));
+    tell(all[0], faults({ ...all[0], said: [] }, await ask("common.look()"), [], ""));
+    if (wrong.length > 0) return ["  what the server wrote:", ...wrong];
+    await ask("common.note()");
+    for (const step of all.slice(1, from)) for (const deed of step.deeds) await act(tab, ask, deed);
+  }
+  for (const [i, step] of all.entries()) {
+    if (i > 0 && i < from) continue;
+    await perform(tab, ask, step, app);
+    if (step.tree !== null) {
+      const want = i === 0 ? all[from - 1] : step;
+      const signs = mode === "fresh" ? ">+?" : i === 0 ? ">+" : ">+?";
+      // The condition, then once more after everything that was asked for has run: nothing may follow.
+      await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
+      await ask("new Promise((done) => setTimeout(done, 0))");
+      const seen = await ask("common.look()"), said = await ask("taken()");
+      tell(want, faults(i === 0 && from > 1 ? { ...want, said: [], last: said.at(-1) ?? null } : want, seen, said, signs));
+      if (mode !== "fresh" && i === 0) {
+        const lost = await ask("common.lost()");
+        if (lost > 0 && app !== "faults") tell(step, [`    ${lost} of the server's elements were made anew`]);
+      }
+    }
+    if (step.deeds[0].verb === "kept" && !(await ask(`common.kept(${JSON.stringify(step.deeds[0].id)})`))) tell(step, ["    it is another element than the marked one"]);
+    // After a step that went wrong the next ones say little.
+    if (wrong.length > 0) break;
+  }
+  if (heard.length > 0) wrong.push("  the page said:", ...heard.slice(0, 5).map((l) => `    ${l}`));
+  return wrong;
+}
+
+async function perform(tab, ask, step, app) {
+  const [{ verb, id }] = step.deeds;
+  if (verb === "start") return ask(`globalThis.stop = start(apps.${app}, document.getElementById("app")); 0`);
+  if (verb === "end") return ask("stop(); 0");
+  if (verb === "mark") return ask(`common.mark(${JSON.stringify(id)}); 0`);
+  if (verb === "kept") return;
+  const outside = step.deeds.filter((d) => d.verb === "answer" || d.verb === "refuse"), inside = step.deeds.filter((d) => !outside.includes(d));
+  if (inside.length === 1 && outside.length === 0) return act(tab, ask, inside[0]);
+  // All at once, with nothing shown between them.
+  const calls = [];
+  for (const d of step.deeds) {
+    if (inside.includes(d)) calls.push(`common.act(${JSON.stringify(d)})`);
+    // Whoever asked: the page, or the server that is still writing it.
+    else if (!server?.answer(app, d)) calls.push(`${d.verb}(${JSON.stringify(d.id)}, ${JSON.stringify(d.text)})`);
+  }
+  await ask(`${calls.join(";")}; 0`);
+}
+
+/** One step as a person does it, with the browser's own events. */
+async function act(tab, ask, deed) {
+  const { verb, id, text } = deed, name = JSON.stringify(id);
+  if (verb === "pick") return ask(`common.act(${JSON.stringify(deed)})`);
+  if (verb === "press") {
+    const at = await ask(`common.where(${name})`);
+    if (at === null) throw new Error(`#${id} can't be pressed: something is over it`);
+    for (const type of ["mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    return;
+  }
+  await ask(`common.choose(${name})`);
+  const key = async (name, code, text) => {
+    await tab.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code, text });
+    await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });
+  };
+  if (verb === "enter") return key("Enter", 13, "\r");
+  if (text === "") return key("Backspace", 8);
+  await tab.send("Input.insertText", { text });
+}
+
+/** Asks until the answer is something, for at most `DEADLINE` ms; then an error, or with `must` false nothing. */
+async function until(what, must = true) {
+  for (const end = Date.now() + DEADLINE; Date.now() < end;) {
+    if (await what().catch(() => null)) return;
+    await new Promise((done) => setTimeout(done, 5));
+  }
+  if (must) throw new Error("the page isn't there");
+}

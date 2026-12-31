@@ -1,0 +1,68 @@
+# Common apps
+
+What a target of the framework has to do, written as small apps. Every target shows the same sources and has to show the same things after the
+same steps: a server's HTML, a page, the native window, a terminal. They came before the code.
+
+| App | What it settles |
+|---|---|
+| `counter` | a signal, a value made from it, several writes in one handler, two presses at once |
+| `rows` | a list with keys: come, move, filter, go; the row's own state and its element stay |
+| `slots` | between the tags, by name, with a value; something else where one isn't given; one shown twice |
+| `props` | they change, have defaults, are functions, are passed on whole |
+| `model` | a value that a field changes and its parent keeps, through two components |
+| `order` | in which order setup, effects, renders and computed values run |
+| `inplace` | objects, arrays, a `Map` and a `Set` changed in place: who renders and who doesn't |
+| `inject` | what a component gives to all in it; one store for a page |
+| `late` | data that comes later, fails, is asked for again, and belongs to a key that changes |
+| `faults` | errors in a setup, a render, a computed value, an effect and a handler |
+| `form` | every kind of input, and what is wrong with it |
+| `life` | an app is started, ended and started again |
+| `foreign` | text that others wrote, in every place it can stand |
+
+The apps are written in a few of HTML's tags (`main section div h1 h2 p ul li b i em u span label form input textarea select option button a`). A
+page and a server take them as they are. The native window and the terminal have a small JSX runtime **of these tests** that gives them a meaning
+there: that is for the tests alone, and no set of tags that is promised to anybody.
+
+An app imports the framework as `"ui"`. What that is, a target says in one line. Two files are the apps' own: `said.ts`, where they say what they
+do, and `outside.ts`, a world outside that answers when a step says so.
+
+## Steps
+
+`<app>.steps`, beside the app:
+
+```
+// A comment. DECISION: … is what was chosen, where the rest follows from the rules.
+start
+  main                               the whole tree after this step
+    p#count "Count: 0"
+    button#more "More"
+  > render 0                         what the app said, in order
+press #more
+  p#count "Count: 1"                 only this element changed, nothing else on the page
+  > render 1
+press #same
+  =                                  the same tree, and nothing said
+```
+
+| Step | |
+|---|---|
+| `start`, `end` | the app begins in an empty place; it ends, and `nothing` is left |
+| `press #a`, `enter #a` | a press; the key Enter in a field |
+| `type #a "x"` | the field's whole text is replaced |
+| `pick #a "x"` | the option with this value |
+| `answer key "x"`, `refuse key "why"` | the outside answers the oldest open question |
+| `mark #a`, `kept #b` | `#b` is the very element that was marked |
+| `quickly press #a, type #b "x"` | all of it before anything is shown |
+
+An element is `tag#id.class [what="is"]`, then its text on the same line when it has nothing else. Of its attributes there are, in this order,
+`type` (of an input), `value`, `checked`, `disabled`, `hidden`, `href`, `title`, `style`, and then any other that shouldn't be there. Texts are
+JSON; two that stand side by side are one. A block may name only what changed: an element with an id takes the place of the one that had it.
+
+What was said begins with `>`; with `+` where only a page that stays says it (a server runs no effects); with `?` for a question to the outside,
+which a page that a server began doesn't ask again; with `*` when only the last thing said counts.
+
+## Running them
+
+`node common/page/run.mjs <script> [app …]` runs them in Chromium with the browser's own events, three ways: `fresh`, in an empty page;
+`takeover`, a server wrote the page and the script makes it alive, without making one element anew; `early`, the same, but the first typing and
+ticking is done before the script is there.
