@@ -1,0 +1,346 @@
+// Typing in a browser with input methods and as a phone's keyboard does it (packages/platform/src/web/typing.mjs): the browser composes, corrects and
+// deletes by its own means, and an editor that only knows what velvet-platform promises has the right text. scripts/web-package-test.sh copies this
+// beside the package's tests: WEB_BROWSER_TEST=1 WEB_TEST_FILES=platform-typing.test.velt scripts/web-package-test.sh platform
+import { Event, TextRange, Window } from "../src/lib";
+import { act, describe, expect, it } from "velt/test";
+import { inWindow, key, LEFT, mouse, page, touch } from "./platform-acts";
+
+/** An editor of one paragraph in a longer text, after the promises of `Event` and nothing else. */
+class Editor {
+  text: string;
+  from: i64;
+  to: i64;
+  /** What is composed, shown at the caret. */
+  marked: string = "";
+  readonly #start: i64;
+  /** It tells its text, or not, as for a password. */
+  readonly #tells: bool;
+  /** What it was told, for looking at. */
+  heard: string[] = [];
+
+  constructor(text: string, from: i64, to: i64, start: i64 = 0, tells: bool = true) {
+    [this.text, this.from, this.to] = [text, from, to];
+    this.#start = start;
+    this.#tells = tells;
+  }
+
+  show(win: Window): void {
+    const rect = { x: 30.0 + (this.from as f64), y: 40.0, width: 1.0, height: 20.0 };
+    if (!this.#tells) {
+      win.setTextInput(rect);
+      return;
+    }
+    const selection = { start: this.#start + this.from, end: this.#start + this.to };
+    win.setTextInput(rect, { text: this.text, start: this.#start, selection });
+  }
+
+  #put(text: string, replace: TextRange | undefined): void {
+    const [from, to] =
+      replace === undefined
+        ? [this.from, this.to]
+        : [replace.start - this.#start, replace.end - this.#start];
+    this.text = this.text.slice(0, from) + text + this.text.slice(to);
+    this.from = from + text.length;
+    this.to = this.from;
+  }
+
+  take(e: Event): void {
+    if (e.kind === "text") {
+      this.heard.push(
+        e.replace === undefined
+          ? `text ${e.text}`
+          : `text ${e.text} for ${e.replace.start}-${e.replace.end}`,
+      );
+      this.#put(e.text, e.replace);
+    } else if (e.kind === "compose") {
+      const instead = e.replace === undefined ? "" : ` for ${e.replace.start}-${e.replace.end}`;
+      this.heard.push(`compose ${e.text} ${e.selection.start}-${e.selection.end}${instead}`);
+      if (e.replace !== undefined || (e.text !== "" && this.from !== this.to)) {
+        this.#put("", e.replace);
+      }
+      this.marked = e.text;
+    } else if (e.kind === "edit") {
+      this.heard.push(`edit ${e.command}`);
+      if (e.command === "deleteBack") {
+        this.#put(
+          "",
+          this.from === this.to && this.from > 0
+            ? { start: this.#start + this.from - 1, end: this.#start + this.from }
+            : undefined,
+        );
+      } else if (e.command === "newline") {
+        this.#put("/", undefined);
+      }
+    } else if (e.kind === "key" && e.pressed) {
+      this.heard.push(`key ${e.key}`);
+    }
+  }
+
+  /** Takes all there is, and tells the window what became of it. */
+  read(win: Window): void {
+    while (true) {
+      const e = win.poll();
+      if (e === null) {
+        break;
+      }
+      this.take(e);
+    }
+    this.show(win);
+  }
+
+  /** What it was told since this was last asked, and what it shows: "|" is the caret, brackets what is composed. */
+  get now(): string {
+    const said = this.heard.join("; ");
+    this.heard = [];
+    const caret = this.from === this.to ? "|" : `<${this.text.slice(this.from, this.to)}>`;
+    const marked = this.marked === "" ? "" : `[${this.marked}]`;
+    return `${said} = ${this.text.slice(0, this.from)}${marked}${caret}${this.text.slice(this.to)}`;
+  }
+}
+
+/** `text`: the editor's, with "|" where the caret is, or "<" and ">" around what is selected. */
+async function inEditor(
+  text: string,
+  body: (editor: Editor, win: Window) => Promise<void>,
+  start: i64 = 0,
+  tells: bool = true,
+): Promise<void> {
+  const from = Math.max(text.indexOf("|") as f64, text.indexOf("<") as f64) as i64;
+  const to = text.includes("|") ? from : (text.indexOf(">") as i64) - 1;
+  const plain = text.replaceAll("|", "").replaceAll("<", "").replaceAll(">", "");
+  await inWindow(async (_, win) => {
+    const editor = new Editor(plain, from, to, start, tells);
+    editor.read(win);
+    editor.heard = [];
+    await body(editor, win);
+    win.setTextInput(null);
+  });
+}
+
+async function marks(text: string, caret: i64, replace: string = ""): Promise<void> {
+  const _ = await act(
+    "Input.imeSetComposition",
+    `{"text":${JSON.stringify(text)},"selectionStart":${caret},"selectionEnd":${caret}${replace}}`,
+  );
+}
+
+async function inserts(text: string): Promise<void> {
+  const _ = await act("Input.insertText", `{"text":${JSON.stringify(text)}}`);
+}
+
+/** What the field of the page has, "|" at its caret. */
+const FIELD = `(() => { const f = document.querySelector("textarea"); return f.value.slice(0, f.selectionStart).replace("\\n", "/") + "|" + f.value.slice(f.selectionEnd); })()`;
+
+async function field(code: string = FIELD): Promise<string> {
+  return JSON.parse<string>(await page(code));
+}
+
+/** The browser's own editing of the field, as its keyboards do it. */
+async function does(what: string, text: string = "", back: i64 = 0): Promise<void> {
+  const _ = await page(
+    `(() => { const f = document.querySelector("textarea"); const at = f.selectionStart; if (${back}) f.setSelectionRange(at - ${back}, at); document.execCommand("${what}", false, ${JSON.stringify(text)}); })()`,
+  );
+}
+
+describe("composing in a browser", () => {
+  it("shows what is composed, in the middle of a text, and then what it became", async () => {
+    await inEditor("ab|cd", async (editor, win) => {
+      await marks("k", 1);
+      editor.read(win);
+      expect(editor.now).toBe("compose k 1-1 = ab[k]|cd");
+      await marks("か", 1);
+      editor.read(win);
+      await marks("漢字", 1);
+      editor.read(win);
+      expect(editor.now).toBe("compose か 1-1; compose 漢字 1-1 = ab[漢字]|cd");
+      await inserts("漢字");
+      editor.read(win);
+      expect(editor.now).toBe("compose 漢字 2-2; compose  0-0; text 漢字 = ab漢字|cd");
+      expect(await field()).toBe("ab漢字|cd");
+      // And once more, with the text that is there now.
+      await marks("x", 1);
+      await inserts("y");
+      editor.read(win);
+      expect(editor.now).toBe("compose x 1-1; compose y 1-1; compose  0-0; text y = ab漢字y|cd");
+    });
+  });
+
+  it(
+    "takes what is selected away with the first letter, and gives nothing when it is given up",
+    async () => {
+      await inEditor("one <two> three", async (editor, win) => {
+        await marks("n", 1);
+        editor.read(win);
+        expect(editor.now).toBe("compose n 1-1 = one [n]| three");
+        await marks("", 0);
+        editor.read(win);
+        expect(editor.now).toContain(" = one | three");
+        expect(editor.marked).toBe("");
+        expect(await field()).toBe("one | three");
+      });
+    },
+  );
+
+  it("may take a word that stands there already, as a phone's keyboard does", async () => {
+    await inEditor(
+      "say tex| now",
+      async (editor, win) => {
+        // (Counted in the field, which has a line break before it.)
+        await marks("Texas", 5, `,"replacementStart":5,"replacementEnd":8`);
+        editor.read(win);
+        expect(editor.now).toBe("compose Texas 5-5 for 104-107 = say [Texas]| now");
+        await marks("Texan", 5);
+        editor.read(win);
+        await inserts("Texans");
+        editor.read(win);
+        expect(editor.now).toBe(
+          "compose Texan 5-5; compose Texans 6-6; compose  0-0; text Texans = say Texans| now",
+        );
+        expect(await field()).toBe("/say Texans| now");
+      },
+      100,
+    );
+  });
+
+  it("is forgotten when nothing is typed into any more", async () => {
+    await inEditor("ab|", async (editor, win) => {
+      await marks("か", 1);
+      editor.read(win);
+      const _ = editor.now;
+      win.setTextInput(null);
+      editor.marked = "";
+      expect(await field()).toBe("|");
+      expect(await field("document.activeElement.localName")).toBe("canvas");
+      expect(win.poll() === null).toBe(true);
+      editor.read(win);
+      expect(editor.now).toBe(" = ab|");
+      await inserts("c");
+      editor.read(win);
+      expect(editor.now).toBe("text c = abc|");
+    });
+  });
+});
+
+describe("a phone's keyboard in a browser", () => {
+  it("types, corrects and deletes without a key that anybody knows", async () => {
+    await inEditor(
+      "aa|a",
+      async (editor, win) => {
+        await inserts("a");
+        editor.read(win);
+        // (Where in a row of the same letters: at the caret.)
+        expect(editor.now).toBe("text a = aaa|a");
+        await inserts(" tex");
+        editor.read(win);
+        await does("insertText", "Texas", 3);
+        editor.read(win);
+        expect(editor.now).toBe("text  tex; text Texas for 104-107 = aaa Texas|a");
+        await does("delete");
+        editor.read(win);
+        expect(editor.now).toBe("text  for 108-109 = aaa Texa|a");
+        expect(await field()).toBe("/aaa Texa|a");
+        await does("insertLineBreak");
+        editor.read(win);
+        expect(editor.now).toBe("edit newline = aaa Texa/|a");
+        // Its keys come as such in some browsers, but nobody knows their place: what they do counts.
+        await key("keyDown", "Backspace", "", 0, `,"windowsVirtualKeyCode":8`);
+        await key("keyDown", "Enter", "", 0, `,"windowsVirtualKeyCode":13,"text":"\\r"`);
+        await key("keyDown", "b", "", 0, `,"windowsVirtualKeyCode":229,"text":"b"`);
+        editor.read(win);
+        expect(editor.now).toBe("text  for 108-109; edit newline; text b = aaa Texa/b|a");
+      },
+      100,
+    );
+  });
+
+  it("deletes over the beginning of what the program tells", async () => {
+    await inEditor(
+      "|next",
+      async (editor, win) => {
+        await does("delete");
+        editor.read(win);
+        expect(editor.now).toBe("edit deleteBack = |next");
+        expect(await field()).toBe("/|next");
+      },
+      100,
+    );
+    await inEditor("|first", async (editor, win) => {
+      await does("delete");
+      editor.read(win);
+      expect(editor.now).toBe(" = |first");
+    });
+  });
+
+  it("knows nothing of a text that isn't told, and corrects nothing there", async () => {
+    await inEditor(
+      "|",
+      async (editor, win) => {
+        await inserts("s");
+        editor.read(win);
+        await inserts("x");
+        editor.read(win);
+        await does("delete");
+        editor.read(win);
+        expect(editor.now).toBe("text s; text x; edit deleteBack = s|");
+        expect(await field()).toBe("/|");
+        expect(
+          await field(
+            `(() => { const f = document.querySelector("textarea"); return [f.getAttribute("autocorrect"), f.getAttribute("autocapitalize"), f.getAttribute("spellcheck"), f.autocomplete].join(); })()`,
+          ),
+        ).toBe("off,off,false,off");
+      },
+      0,
+      false,
+    );
+  });
+
+  it("has again what the program has, when that refuses a letter", async () => {
+    await inEditor("ab|", async (editor, win) => {
+      await inserts("7");
+      while (win.poll() !== null) {}
+      expect(await field()).toBe("ab7|");
+      await sleep(700);
+      expect(await field()).toBe("ab|");
+    });
+  });
+
+  it(
+    "is there after a tap, in time for the phone, and only where there is something to type",
+    async () => {
+      await inWindow(async (_, win) => {
+        const has = `(() => { const a = document.activeElement; return a.localName + " " + (a.inputMode ?? ""); })()`;
+        await touch("touchStart", `{"x":10,"y":10,"id":1}`);
+        await touch("touchEnd", "");
+        expect(await field(has)).toBe("textarea none");
+        expect(win.focused).toBe(true);
+        win.setTextInput({ x: 30.0, y: 40.0, width: 1.0, height: 20.0 });
+        expect(await field(has)).toBe("textarea text");
+        win.setTextInput(null);
+        expect(await field(has)).toBe("textarea none");
+        // A key of a real keyboard is a key all the same.
+        while (win.poll() !== null) {}
+        await key("keyDown", "a", "KeyA", 0, `,"text":"a"`);
+        const e = win.poll();
+        expect(e !== null && e.kind === "key").toBe(true);
+        expect(await field()).toBe("|");
+        await mouse("mousePressed", 20, 20, LEFT);
+        await mouse("mouseReleased", 20, 20, `,"button":"left","buttons":0,"clickCount":1`);
+        expect(await field("document.activeElement.localName")).toBe("canvas");
+        expect(win.focused).toBe(true);
+      });
+    },
+  );
+
+  it(
+    "is at the caret, for the window of an input method and so that the phone shows it",
+    async () => {
+      await inEditor("ab|", async (_, _win) => {
+        expect(
+          await field(
+            `(() => { const [f, c] = ["textarea", "canvas"].map((n) => document.querySelector(n).getBoundingClientRect()); return [f.left - c.left, f.top - c.top, f.height].join(); })()`,
+          ),
+        ).toBe("32,40,20");
+      });
+    },
+  );
+});

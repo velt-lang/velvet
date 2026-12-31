@@ -1,0 +1,272 @@
+// figure: actual shoe corners on the dummy, including steps with no ground under the middle.
+import { describe, expect, it } from "velt/test";
+import { degrees, Mat4, Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import {
+  Animator,
+  Between,
+  Clip,
+  Feet,
+  findBones,
+  FootGround,
+  FootSurface,
+  Geometry,
+  Material,
+  Model,
+  ModelNode,
+  Moves,
+  Soles,
+  Track,
+  World,
+} from "velvet-scene3d";
+import { KIND } from "./help";
+
+const DT = 1.0 / 120.0;
+const body = findBones(KIND.model);
+const soles = new Soles(body);
+
+class Pair {
+  readonly scene = new World();
+  readonly player: Animator;
+  readonly feet: Feet;
+  calls: i64 = 0;
+
+  constructor(ground: FootGround, plane: bool = false) {
+    this.player = new Animator(this.scene, KIND.model.addTo(this.scene));
+    this.feet = this.player.add(new Feet(body, KIND.metre));
+    this.feet.fit(soles, { plane });
+    this.feet.begin((at) => {
+      this.calls += 1;
+      return ground(at);
+    });
+    // Prime the extra sample Animator takes for the start of its first window.
+    this.player.advance(0.0);
+  }
+
+  step(root: Vec3 = ZERO): void {
+    this.calls = 0;
+    this.player.moveTo(root, Quat.none);
+    this.player.advance(DT);
+    this.player.show(1.0);
+  }
+
+  at(p: Vec3, side: i64 = 0): Vec3 {
+    const ankle = this.player.instance.objects[body.legs[side].end];
+    return this.scene.worldPosition(ankle) + this.scene.worldRotation(ankle).rotate(p);
+  }
+
+  lowest(side: i64, ground: FootGround): f64 {
+    let low = Infinity;
+    // Measure against the full skin, including corners the solver left out.
+    const node = KIND.model.nodes.length - 1;
+    const part = KIND.model.nodes[node];
+    const geometry = part.parts[0].geometry;
+    const skin = KIND.model.skins[part.skin];
+    const points: f64[] = [];
+    this.scene.update();
+    const _ = this.scene.bendCorners(this.player.instance.objects[node], geometry, points);
+    for (let k: i64 = 0; k < (points.length as i64); k += 3) {
+      if (skin.joints[geometry.boneOf(k / 3)] !== body.legs[side].end) {
+        continue;
+      }
+      const q = vec3(points[k], points[k + 1], points[k + 2]);
+      const hit = ground(q);
+      if (hit !== null) {
+        low = Math.min(low, q.y - hit.height);
+      }
+    }
+    return low;
+  }
+}
+
+function flat(at: Vec3): FootSurface {
+  return { height: 0.0, normal: UP };
+}
+
+// The ball is one centimetre below the toe joint. Only three quarters
+// of the toe movement reaches a corner with the other quarter on the ankle.
+function withSkin(nodes: ModelNode[], node: i64, tip: ModelNode): Model {
+  const skins = KIND.model.skins.slice();
+  const positions: f32[] = [];
+  const joints: u32[] = [];
+  const weights: f32[] = [];
+  // Two copies of the bottom triangle, one covered and one that bends differently.
+  for (const [i, toe] of [0.75, 0.75, 0.75, 0.5].entries()) {
+    const y = (Math.max(-1.0, i - 2.0) * 0.01) as f32;
+    positions.push(-0.01, y, -0.01, 0.01, y, -0.01, 0.0, y, 0.01);
+    for (let k = 0; k < 3; k++) {
+      joints.push(0, 1, 0, 0);
+      weights.push(toe as f32, (1.0 - toe) as f32, 0.0, 0.0);
+    }
+  }
+  const geometry = new Geometry({ positions, joints, weights });
+  nodes.push({
+    ...tip,
+    name: "sole",
+    parent: -1,
+    position: ZERO,
+    skin: skins.length as i64,
+    parts: [{ geometry, material: new Material() }],
+  });
+  skins.push({
+    joints: [node, tip.parent],
+    inverse: [
+      Mat4.compose(ZERO, Quat.none, tip.scale),
+      Mat4.compose(tip.position, Quat.none, tip.scale),
+    ],
+  });
+  return new Model(nodes, [], skins);
+}
+
+function curled(mixed: bool): f64 {
+  const nodes = KIND.model.nodes.slice();
+  const tip: ModelNode = {
+    name: "tip",
+    parent: body.legs[0].end,
+    position: vec3(0.0, -0.07, -0.16),
+    rotation: Quat.none,
+    scale: vec3(1.0, 1.0, 1.0),
+    parts: mixed ? [] : [{ geometry: Geometry.box(0.05, 0.02, 0.04), material: new Material() }],
+    skin: -1,
+    light: null,
+  };
+  const node = nodes.length as i64;
+  nodes.push(tip);
+  const model = mixed ? withSkin(nodes, node, tip) : new Model(nodes, [], KIND.model.skins);
+  const rig = findBones(model);
+  const scene = new World();
+  const player = new Animator(scene, model.addTo(scene));
+  const track: Track = {
+    node,
+    moves: Moves.Position,
+    between: Between.Straight,
+    times: [0.0],
+    values: [0.0, -0.116, -0.16],
+  };
+  const _ = player.play(new Clip("curl", [track]));
+  const feet = player.add(new Feet(rig));
+  feet.fit(new Soles(rig), { plane: true });
+  feet.begin(flat);
+  player.update(DT);
+  const toe = scene.worldPosition(player.instance.objects[node]);
+  const ankle = scene.worldPosition(player.instance.objects[tip.parent]);
+  const centre = mixed ? toe.y * 0.75 + (ankle.y - 0.07) * 0.25 : toe.y;
+  return centre - 0.01;
+}
+
+describe("whole shoes", () => {
+  it("measures the two ends of the dummy's real shoes in ankle space", () => {
+    const pair = new Pair((at) => null);
+    pair.step();
+    for (let side: i64 = 0; side < 2; side++) {
+      const sole = side === 0 ? soles.left : soles.right;
+      const heel = pair.at(sole.heel, side);
+      const toe = pair.at(sole.toe, side);
+      const ball = pair.at(sole.ball, side);
+      expect(heel.z).toBeGreaterThan(0.03);
+      expect(toe.z).toBeLessThan(-0.12);
+      expect(ball.z < heel.z && ball.z > toe.z).toBe(true);
+      expect(heel.y < 0.009 && toe.y < 0.009 && ball.y < 0.009).toBe(true);
+      expect(Math.abs(pair.lowest(side, flat) - 0.004)).toBeLessThan(0.001);
+    }
+  });
+
+  it("keeps the lower hull separately for each set of skin weights", () => {
+    const nodes = KIND.model.nodes.slice();
+    const parent = body.legs[0].end;
+    const node = nodes.length as i64;
+    const tip: ModelNode = {
+      ...nodes[parent],
+      name: "tip",
+      parent,
+      position: vec3(0.0, -0.07, -0.16),
+    };
+    nodes.push(tip);
+    const measured = new Soles(findBones(withSkin(nodes, node, tip)));
+    expect(measured.left.mixed.length).toBe(6);
+    expect(measured.right.mixed.length).toBe(0);
+    for (const foot of [soles.left, soles.right]) {
+      // Eight rings of fourteen corners plus both ends before fitting.
+      expect(foot.points.length).toBeLessThan(80);
+      expect(foot.points.length).toBeGreaterThan(10);
+    }
+  });
+
+  it("includes the toe's own movement below the rest of the shoe", () => {
+    expect(Math.abs(curled(false))).toBeLessThan(0.002);
+  });
+
+  it("follows both weights where a toe shares a corner with the ankle", () => {
+    expect(Math.abs(curled(true))).toBeLessThan(0.002);
+  });
+
+  it("keeps the downhill edges clear on a slope with one query per shoe", () => {
+    const slope = Math.tan(degrees(20.0));
+    const ramp = (at: Vec3): FootSurface => ({
+      height: slope * at.x,
+      normal: vec3(-slope, 1.0, 0.0).normalized(),
+    });
+    const pair = new Pair(ramp, true);
+    for (let i = 0; i < 30; i++) {
+      pair.step();
+      expect(pair.calls).toBe(2);
+      for (let side: i64 = 0; side < 2; side++) {
+        expect(pair.lowest(side, ramp)).toBeGreaterThan(-0.002);
+      }
+    }
+    pair.player.show(0.25);
+    pair.player.show(0.75);
+    expect(pair.calls).toBe(2);
+  });
+
+  it("sees a tread under the toe even when the ball is over a gap", () => {
+    const tread = (at: Vec3): FootSurface | null =>
+      at.z < -0.105 ? { height: 0.18, normal: UP } : null;
+    const pair = new Pair(tread);
+    pair.step();
+    expect(pair.calls).toBe(6);
+    const shin = pair.player.instance.objects[body.legs[0].lower];
+    const knee = pair.scene.worldPosition(shin);
+    const length = body.places[body.legs[0].lower].distanceTo(body.places[body.legs[0].end]);
+    expect(Math.abs(knee.distanceTo(pair.at(ZERO)) - length)).toBeLessThan(0.00001);
+    expect(pair.lowest(0, tread)).toBeGreaterThan(-0.002);
+    expect(pair.lowest(1, tread)).toBeGreaterThan(-0.002);
+  });
+
+  it("puts the heel on a higher step without raising the other foot", () => {
+    const stair = (at: Vec3): FootSurface => ({
+      height: at.x < 0.0 && at.z > 0.0 ? 0.18 : 0.0,
+      normal: UP,
+    });
+    const pair = new Pair(stair);
+    for (let i = 0; i < 12; i++) {
+      pair.step();
+    }
+    expect(pair.lowest(0, stair)).toBeGreaterThan(-0.002);
+    expect(pair.lowest(1, stair)).toBeLessThan(0.01);
+    expect(pair.at(soles.left.heel).y - pair.at(soles.left.toe).y).toBeGreaterThan(0.025);
+  });
+
+  it("eases the lift out across a gap and samples nothing far away", () => {
+    let edge = true;
+    const pair = new Pair((at) => edge && at.z < -0.105 ? { height: 0.06, normal: UP } : null);
+    pair.step();
+    let last = pair.at(soles.left.toe);
+    expect(last.y).toBeGreaterThan(0.058);
+    edge = false;
+    for (let i = 0; i < 48; i++) {
+      pair.step();
+      const now = pair.at(soles.left.toe);
+      expect(now.distanceTo(last)).toBeLessThan(0.012);
+      pair.player.show(0.0);
+      expect(pair.at(soles.left.toe).distanceTo(last)).toBeLessThan(0.00001);
+      last = now;
+    }
+    expect(last.y).toBeLessThan(0.01);
+    pair.player.every = 4;
+    edge = true;
+    for (let i = 0; i < 12; i++) {
+      pair.step();
+      expect(pair.calls).toBe(0);
+    }
+  });
+});

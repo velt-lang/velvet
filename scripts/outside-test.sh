@@ -7,6 +7,7 @@
 #   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
 #   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
 #   folder's name) it is that one, with all of them. An import by a path out of it is to be refused.
+# With $WEB=1 hello is also built for a browser and opened there.
 # Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
 # A minute or two; the first time more, for our C and the graphics library, which takes Rust.
 # (It tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
@@ -17,6 +18,7 @@ case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+# (The compiler is the one that README.md's first block names, whatever was chosen before.)
 looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
 for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
 # (No package comes from a registry: one that isn't here is missed.)
@@ -77,7 +79,7 @@ step() { # <what> <command …>
 cd "$app"
 while read -r line; do
   case $line in
-    "export "*) eval "$line" ;;
+    "export "*) eval "$line"; echo "     outside: with $(velt --version)" ;;
     "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
     velt\ *) step "${line#velt }" $line < /dev/null ;;
     *) old "what is to be done with \"$line\"?" ;;
@@ -122,6 +124,16 @@ while read -r f; do
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
 done <<< "$(those tests/*.test.velt)"
+# In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
+if [ "${WEB:-}" = 1 ]; then
+  cd "$top/apps/hello"
+  LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
+  step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
+  grep -v '^web-test' "$said/$(log "hello, in a browser")"
+  node "$root/scripts/web/page-folder.mjs" . target/velt/hello-web target/velt/hello-page > /dev/null
+  step "hello, while it loads" node "$root/scripts/web/app-test.mjs" target/velt/hello-page "$root/scripts/web/loading-steps.mjs"
+  cd "$top/apps/$one"
+fi
 # Can this fail? What the checkout would find beside the app isn't there.
 printf '%s\n' 'import { vec3 } from "../../../packages/math/src/vec3";' 'export const out = vec3(0.0, 0.0, 0.0);' > src/leaves.velt
 if "$root/scripts/limit.pl" "${LIMIT:-300}" velt check src/leaves.velt > "$said/leaves.txt" 2>&1; then
