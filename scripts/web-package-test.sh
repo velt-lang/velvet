@@ -11,12 +11,23 @@ source_dir="${WEB_PACKAGE_TEST_ROOT:-$here/packages}/$package"
 tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
-cp -R "$source_dir" "$tmp/packages/$package"
+# (With the packages of ours that it names, and those that they name.)
+bring() {
+  [ -d "$tmp/packages/$1" ] || [ ! -d "$2" ] && return
+  cp -R "$2" "$tmp/packages/$1"
+  local other
+  for other in $(sed -n 's/.*"velvet-\([a-z0-9-]*\)": "workspace".*/\1/p' "$2/package.velt" 2>/dev/null); do
+    bring "$other" "$here/packages/$other"
+  done
+}
+bring "$package" "$source_dir"
 cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 # (The version of all packages stands there, and each of them only says so.)
 perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
-  cp "$here/scripts/web/gpu-browser.test.velt" "$tmp/packages/$package/tests/gpu-browser.test.velt"
+  cp "$here/scripts/web/$package-"*.velt "$tmp/packages/$package/tests/"
+  # (Files of an app, for tests that read some.)
+  [ ! -d "$here/scripts/web/$package-app" ] || export VELVET_WEB_ASSETS="$here/scripts/web/$package-app"
 fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"
@@ -41,6 +52,7 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   sed 's|"velt/test"|"../../../scripts/web/test"|' "$source" > "$rewritten"
   mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
+  export VELVET_WEB_NO_LIST=0; [[ $name != *no-list* ]] || VELVET_WEB_NO_LIST=1
   if [ "$needs_gpu" = 1 ]; then
     output=$(VELVET_TEST_RESULT=1 VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   else

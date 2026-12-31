@@ -92,6 +92,15 @@ builds it and opens its window. The first build also makes [wgpu-native](docs/wg
 half a minute to a minute, once for each clone, and Velt fetches the C compiler it takes. `velt dev` in place of `velt run` keeps the app
 open and brings in what you save, and `velt build --release` makes the fast one.
 
+The app's own files, such as pictures and levels, lie in a folder `assets` beside `package.velt`, and `assets()` of `velvet-files` gives them by name, on
+every system.
+
+For a browser, `velt build --release --host velvet-web` makes a folder `target/velt/counter-web` with the page and its program, and no JavaScript is yours to
+write. It takes some minutes; Velt fetches what it needs for that, and uses an installed clang where it finds one. `scripts/web-app.sh <folder>` in the clone does the
+same, puts what belongs on a server into `target/velt/counter-page`, with the app's files, and shows it at an address of this machine. Without the script a server needs
+`index.html`, `page.mjs`, `velt_web.mjs`, `velt_modules.mjs`, `hosts` and `program.wasm`, and has to give `.wasm` as `application/wasm`. A page may draw only at an https
+address or on the machine itself, and takes a browser with WebGPU. `index.html` is written once: change it as you like.
+
 Velvet's other packages are named in the same way, `"velvet-kit": "^0.1.0"` for the components, and found by that one local file.
 `allowNative` lists those with code of the system's; `velt install` names what is missing there. `apps/hello` is such a project, as are most of
 `apps/`. Which package is for what: [docs/layers.md](docs/layers.md).
@@ -140,7 +149,7 @@ runs it on all three systems, where the table doesn't say otherwise.
 | A code editor, made of these packages | `apps/code` | on its way |
 | Screen readers | `velvet-a11y` | Linux: works with Orca. Windows: buttons and menus are told, fields not yet, and no reader was tried. macOS: not there |
 | An app as one file to hand on | `scripts/package.sh` | Linux: works, tried on clean systems. Windows: works, tried on one PC. macOS: written, not proved; nothing is signed |
-| In a browser | | a trial only: some pages ran, no package of it is ready |
+| In a browser: windows, input, text, 2D | `velvet-web` | new: `apps/hello` runs in Chromium on Linux, by its tests; no other browser and no phone was tried. No files, sound, input methods or screen readers yet |
 | Phones, online play, films in a game, graphics settings | | planned |
 
 `apps/` has what is made with it: *Lamplight* (the picture above) and *Hearth*, a music player, to be played, a city at night, a valley, and
