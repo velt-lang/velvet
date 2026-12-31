@@ -72,6 +72,11 @@ outside the straight line, respectively. Gravity takes up that slack. The
 chain's friction coefficient is 0.55 and its restitution is 0.03. The 11 mm
 capsule radius stands for the outer width of a link.
 
+At 8 m/s a level putt 15 cm off centre can stay in or come out, depending
+on where it meets the chains. The basket probably holds hard throws at
+14 m/s more often than a real one. We have no measurements of catch rates
+at known speeds and offsets for this target.
+
 The putt trial switches from aerodynamic loads to contact alone on the first
 hit. This is a short test from close up. For a full throw a skip or a deflection
 can send the disc into the air again. The game must resume the loads then.
