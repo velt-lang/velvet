@@ -23,8 +23,8 @@ my ($members) = $space =~ /\bmembers:\s*\[([^\]]*)\]/ or die "velvet-version: $l
 my %out = map { $_ => 1 } $members =~ m{"!(apps/[\w-]+)"}g;
 if (defined $set) { $space =~ s/^(  version: ")[^"]+/$1$set/m; put($list, $space); $number = $set }
 
-# One of Velvet's packages and what an app asks of it, unless that is the workspace's: `velvet: "^0.1.0"`, `"velvet/kit": "^0.1.0"`.
-my $asked = qr/(?<![\w"-])("?velvet(?:-[\w-]+)?"?\s*:\s*")(?!workspace")([^"]*)(?=")/;
+# One of Velvet's packages and what an app asks of it, unless that is the workspace's: `"velvet/native": "^0.1.0"`.
+my $asked = qr{(?<![\w"/-])("?velvet(?:/[\w/-]+)?"?\s*:\s*")(?!workspace")([^"]*)(?=")};
 my (@wrong, $apps);
 # (README.md shows such an app too.)
 if (-e 'README.md') {
