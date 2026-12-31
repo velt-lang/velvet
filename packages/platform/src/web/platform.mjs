@@ -217,7 +217,6 @@ platformHost.page = (page, program) => {
   let [window, ending, input] = [0, null, null];
   const say = (event) => program.tell("event", window, event);
 
-  // (A new one each time: Chrome tells no `change` of one that was asked for `matches` since.)
   const wants = (what) => matchMedia(`(${what})`);
   const wish = (what) => (wants(what).matches ? 1 : 0);
   const size = () => [canvas.clientWidth, canvas.clientHeight, devicePixelRatio];
@@ -234,12 +233,13 @@ platformHost.page = (page, program) => {
   // The clipboard. After the keys for it the browser gives the text by itself (`paste`), without asking the user; else it is asked.
   let [pasted, pasting, awaited] = [null, false, null];
   const askClipboard = () => {
+    const of = window; // it may be closed by the time there is an answer, and another be open
     const over = setTimeout(() => done(null), ANSWER);
     const done = (text) => {
       if (text === null) cannot("the clipboard: not in a browser, or it refused");
       clearTimeout(over);
       if (awaited === done) awaited = null;
-      done.gave ??= (say(text === null || text.length > MOST ? { kind: CLIPBOARD, a: 0 }
+      done.gave ??= (program.tell("event", of, text === null || text.length > MOST ? { kind: CLIPBOARD, a: 0 }
         : { kind: CLIPBOARD, a: 1, text: text.replaceAll("\r\n", "\n").replaceAll("\0", "") }), true);
     };
     const read = () => {
