@@ -26,7 +26,8 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `apps/shop` | | the web shop | [L10](L10-shop.md) |
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
-| `packages/router`, `packages/rpc` | `velvet/router`, `velvet/rpc` | pages by address; functions of a server | their types come first |
+| `packages/rpc`, `packages/session` | `velvet/rpc`, `velvet/session` | functions of a server, called from any target; who is signed in | [L16](L16-rpc.md) |
+| `packages/router` | `velvet/router` | pages by address | its types come first |
 
 ## Setting up
 
@@ -34,7 +35,7 @@ A clone of what the framework needs takes seconds. (`apps/shop` has to be among 
 
 ```sh
 git clone --filter=blob:none --sparse --single-branch --branch <branch> https://github.com/velt-lang/velvet && cd velvet
-git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc} apps/shop common scripts docs
+git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc,session} apps/shop common scripts docs
 git config core.hooksPath scripts/hooks
 velt install && git update-index --assume-unchanged velt.lock.json
 ```

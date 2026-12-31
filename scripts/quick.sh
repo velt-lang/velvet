@@ -40,6 +40,7 @@ apps() { local modes=${MODES:-$1}; SERVER=${2:-} MODES=${modes// /,} node common
 # (On a server alone $MODES says nothing.)
 written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
 types() { tools && common/types/check.sh; }
+rpc_types() { tools && common/types/rpc/check.sh; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
 for p in "$@"; do
@@ -60,6 +61,7 @@ for p in "$@"; do
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+    rpc) step "rpc: the types' promises" rpc_types ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: the types' promises" types ;;

@@ -1,0 +1,41 @@
+# L16: velvet/rpc and velvet/session
+
+**Goal.** A function on a server is called from a page, a window or a phone as if it stood beside the caller, and whoever isn't meant to call it can't. What is decided and why:
+[E39](../epics/E39-server-functions.md).
+
+**Folders:** `packages/rpc`, `packages/session`. **Uses** `velvet/core`, and std's `velt/crypto`. **Check:** `scripts/quick.sh rpc session`.
+
+## What is there
+
+The types, frozen, and `common/types/rpc`: what compiles, nine programs that don't, both halves of a file, and a component for `tsc`. Written already: `travels` (what can't go over the
+network is a compile error with the field that has it) and `tools/calls.velt`, which writes the calls' half, with tests. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
+those that say `lane forms` are L17's.
+
+## What to do
+
+1. **What is written** (`src/wire.velt`, generated from the type as `travels` is; `browser/wire.ts` for a page, which goes by the value). The table in E39, "What is written". One list of cases, read by both:
+   each value there and back, and each wrong text with the error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class.
+2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
+   `serverFn` and `serverForm` read what was sent themselves, from the `Exchange`: only they know the type.
+3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
+   `answer` makes a `Last` and ends it, on every way out (rule 9).
+4. **`velvet/session`:** the cookie's text, HMAC, several keys, the time in it, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`.
+5. **The call:** from a page `fetch` to where it came from; elsewhere to `connectTo`'s address, with the cookies, with patience. `OutOfDate`, `Unreachable`. `invalidates`: the loads in `Last.loads` whose key begins so are refreshed,
+   for a page and for a window.
+6. **`TestAsker`,** and with it a page in the README for whoever writes functions.
+
+**Common apps:** a new one, `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. The same steps for a page
+and a window, against the same small server.
+
+**Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB. A call without anything to do on the server costs less than a small page. Both go into `common/budgets.txt` when they are first measured.
+
+## Traps
+
+- The functions are for everybody on the network, whatever the page shows. A test that goes through the page alone proves nothing: send by hand as well.
+- `JSON.stringify` writes what an object has, also what its type doesn't: a row of a database with a password's hash in it. The writer goes by the type. Test that.
+- An error's text is a leak: the stack, a file's path, a query. Look at the whole answer in the test, headers too.
+- `Origin: null` is somebody else's, and `https://books.example.evil.example` begins like ours. Whole origins are compared.
+- An answer that was given isn't kept anywhere between: `Cache-Control: no-store`.
+- A redirect to another host must not get the cookies.
+- A constant that holds a closure is asked for by all threads. `connectTo`'s address is read out of its lock first and used afterwards.
+- `keyof` in the type of the options keeps the checker from finding the others: that is why `check` is given an object with a method, and `refill` is a list of texts, whose names `serverForm` looks at when it runs.

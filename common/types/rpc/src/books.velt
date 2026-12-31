@@ -1,0 +1,96 @@
+// The functions: only these and types stand in such a file.
+import { defineInjectable } from "velvet/core";
+import { serverFn, ServerFnError, serverForm } from "velvet/rpc/server";
+import type { ServerFn, ServerForm } from "velvet/rpc/server";
+import { everyone } from "velvet/session";
+import type { Book, NewBook, Shelf, SignIn, Visit } from "./types";
+import { session, users } from "./users";
+
+const db = defineInjectable("db", () => new Books());
+
+/** Takes nothing. */
+export const books: ServerFn<void, Book[]> = serverFn("books/all", {
+  authorize: everyone,
+  handler: async ({ inject }) => inject(db).all,
+});
+
+export const book: ServerFn<number, Book | null> = serverFn("books/one", {
+  authorize: users.anyone,
+  handler: async ({ input, who, inject }) =>
+    inject(db).all.find((b) => b.id === input && (who !== null || b.owner === "")) ?? null,
+});
+
+export const shelf: ServerFn<{ name: string }, Shelf> = serverFn("books/shelf", {
+  authorize: users.signedIn,
+  handler: async ({ input, inject }) => ({ name: input.name, books: inject(db).all, below: [] }),
+});
+
+export const visits: ServerFn<Date, Visit[]> = serverFn("visits/since", {
+  authorize: users.signedIn.only((user) => user.admin),
+  handler: async ({ input }) => [
+    {
+      at: input,
+      pages: new Map<string, number>(),
+      who: new Set<string>(),
+      picture: new Uint8Array(4),
+    },
+  ],
+});
+
+/** With all that an option can say. */
+export const add: ServerForm<NewBook, Book> = serverForm("books/add", {
+  authorize: users.signedIn,
+  check: (input, issues) => {
+    if (input.title.trim() === "") {
+      issues.wrong("title", "A book has a title.");
+    }
+    if (input.year > 2100) {
+      issues.wrong("year", "That is a while from now.");
+    }
+  },
+  allows: ({ who, inject }) => who.admin || inject(db).all.length < 100,
+  handler: async ({ input, who, inject, response, gone }) => {
+    if (inject(db).all.some((b) => b.title === input.title)) {
+      throw new ServerFnError(409, "We have this one already.", "taken");
+    }
+    response.status = 201;
+    gone.throwIfAborted();
+    return inject(db).add(input.title, who.id);
+  },
+  invalidates: (_, made) => [["books"], ["book", made.id]],
+  next: (made) => `/books/${made.id}`,
+  refill: ["title", "year"],
+});
+
+export const remove: ServerFn<number, boolean> = serverFn("books/remove", {
+  authorize: users.signedIn.only((user) => user.admin),
+  handler: async ({ input, inject }) => inject(db).remove(input),
+  invalidates: () => [["books"]],
+});
+
+export const signIn: ServerForm<SignIn, void> = serverForm("users/sign-in", {
+  authorize: everyone,
+  handler: async ({ input, response }) => {
+    if (input.password !== "secret") {
+      throw new ServerFnError(403, "The name or the password isn't right.");
+    }
+    session.write(response.headers, { user: input.name });
+  },
+  next: () => "/",
+  refill: ["name"],
+});
+
+class Books {
+  readonly all: Book[] = [];
+
+  add(title: string, owner: string): Book {
+    const made: Book = { id: this.all.length, title, owner };
+    this.all.push(made);
+    return made;
+  }
+  remove(id: number): boolean {
+    const at = this.all.findIndex((b) => b.id === id);
+    this.all.splice(at, at < 0 ? 0 : 1);
+    return at >= 0;
+  }
+}

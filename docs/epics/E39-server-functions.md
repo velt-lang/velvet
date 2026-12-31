@@ -1,0 +1,117 @@
+# E39: functions of a server
+
+`velvet/rpc`: a function that runs on a server and is called from a page, a window or a phone as if it stood beside the caller; and `velvet/session`: who is signed in.
+The types are files, [packages/rpc](../../packages/rpc/src) and [packages/session](../../packages/session/src), with bodies that say `stub`;
+[common/types/rpc](../../common/types/rpc) holds what must compile, what must not, and the same for `tsc`.
+
+## What one writes
+
+```tsx
+// api/books.velt: runs on the server alone. Nothing but functions and types stands in such a file.
+export const books: ServerFn<void, Book[]> = serverFn("books/all", {
+  authorize: everyone,
+  handler: async ({ inject }) => await inject(shelf).all(),
+});
+export const add: ServerForm<NewBook, Book> = serverForm("books/add", {
+  authorize: users.signedIn,
+  check: (book, issues) => { if (book.title === "") { issues.wrong("title", "A book has a title."); } },
+  handler: async ({ input, who, inject }) => await inject(shelf).add(input, who.id),
+  invalidates: () => [["books"]],
+});
+
+// package.velt: who gets which half.
+imports: { "#api": { js: "./src/api/books.calls.velt", default: "./src/api/books.velt" } }
+
+// Any component, for every target.
+import { add, books } from "#api";
+const all = useData(() => ["books"], () => books());
+const adding = useForm(add, { signal, inject });
+<form {...adding.form}><input {...adding.field("title")} />{adding.issue("title")}<button>Add</button></form>
+```
+
+## Decided
+
+1. **A file of their own, in two halves.** `#api` gives a server the functions and everybody else the calls: `export const add: ServerForm<NewBook, Book> = callForm("books/add");`. A small
+   program writes that file (`tools/calls.velt`, `--check` for a test). The compiler compares the halves of a `#name` and refuses a difference. Nothing is cut out of a component, so
+   nothing of a server can be forgotten in a page. The type of each function is written out: that one line is the whole agreement.
+2. **Its name is written, too:** `"books/add"` is the address, `/rpc/books/add`. Files and functions may be moved and renamed; an app that is installed somewhere goes on finding it.
+3. **Who may call it has to be said,** or it doesn't compile: `authorize: everyone`, `users.signedIn`, `users.signedIn.only((u) => u.admin)`. What it says is also the type of `who`: a user, a user
+   or null, or nothing. So no handler reads somebody who isn't there.
+4. **What comes in is of its type, or the function doesn't run.** Read by code that the compiler makes from the type, on the server: a missing field, another type, a field too many, more than 100 KB (`largest`): `InputError`
+   with what is wrong where. `check` says what a type can't. No second description of the data in a library's words.
+5. **Only what can travel compiles:** texts, numbers, `Date`, `bigint`, bytes, lists, `Map`, `Set` and objects of them. What goes back has the fields of its type and no others: what a
+   row of a database has besides stays where it is.
+6. **An error's text stays on the server,** unless it was thrown for the caller: `ServerFnError(status, text, code)`. All else is a 500 with a number that is in the server's log.
+7. **A plain call knows whose it is.** While a server writes a page, `books()` runs right there, as the one who asked for the page, without a network. In a page it goes to where the page came from, in a window or on a phone
+   to the server that `connectTo` named. `app.within(out, …)` is all that a server says for it.
+8. **Data that is another now** is named by the function that changes it: `invalidates`. Whoever called asks for those keys again that it shows.
+9. **A form works before the script is there.** `ServerForm` is a kind of its own, as only these take what a browser sends by itself.
+
+## Who is signed in: not a part of rpc
+
+A page that a server writes needs it without any call, and a server without functions as well. So `velvet/session` stands beside both and needs the core alone:
+
+- `defineSession<{ user: string }>({ keys })`: a cookie, `HttpOnly; Secure; SameSite=Lax`, signed (HMAC-SHA-256), with the time it ends in what is signed. Several keys: the first signs, all are taken, so a key
+  can be changed while people stay signed in. It is signed and not hidden, and can't be taken back before its time: it holds an id.
+- `defineAccess<User>(find)`: from a request to a user, once for each request. `users.of(out)` in a page, `users.signedIn` for a function: the same answer in both.
+
+## What happens to a call
+
+| | |
+|---|---|
+| 1. address, method | `POST /rpc/<name>` of a listed function, else 404. Never `GET`: a link must not do anything |
+| 2. from where | see below; 403 |
+| 3. length | more than `largest`: 413, before it is read |
+| 4. `middleware` | for counting and refusing; for each function |
+| 5. `authorize` | 401, 403. Until here nobody has looked at what was sent |
+| 6. the type, `check` | 400 `InputError`; from another version of the app 409 `OutOfDate` |
+| 7. `allows` | 403: this one may not do it to that thing |
+| 8. `handler` | its answer, or an error; 504 after `patience`. `gone` is aborted when the caller gave up |
+
+**From where.** A browser takes the cookie along to whoever it sends to, so another site could press our buttons. Taken is: `Sec-Fetch-Site: same-origin`; without that header an `Origin` that is ours (`known`, when something stands
+before the server); or one of `origins`, without cookies. An app outside of a browser has neither header and says so by one of its own, which another site's page can't send without asking first; and nobody answers that. A form,
+which has no such header, needs one of the first two. `SameSite=Lax` stands behind it, not in its place.
+
+**What is written.** JSON. What it has no word for says what it is: `{"$date": …}`, `{"$map": …}`, `{"$set": …}`, `{"$bytes": …}`, `{"$int": …}`; an object of one's own whose first field begins with `$` is marked. So a page,
+which has no types when it runs, reads it too. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
+
+**Another version.** Caller and server say theirs. A call that fits is served, however old the caller is. One that doesn't, or a name that is gone, is 409 when the versions differ: a page loads itself anew, an app says that there is
+a new one. So: new fields are optional, and what means something else gets another name.
+
+**A form without a script:** the same way, and then 303 to `next`; with something wrong in it the page is written again with what is wrong beside the fields, and only the fields in `refill` have their text again.
+
+**A window, a phone:** `connectTo({ url, cookies })` once at the start. https, but for the machine itself. The cookies go to that address alone, also after a redirect, and are kept by the app in the system's place for secrets.
+
+**In a test:** `await new TestAsker().as(users, ann).give(shelf, two).run(() => add({ … }))`: everything but the network.
+
+## How others do it
+
+| | Taken | Otherwise here |
+|---|---|---|
+| [SignalX](https://github.com/signalxjs/core/tree/main/packages/server) | most of it: files of their own, `serverFn` with one object of options, one input, `authorize`, closed when nothing is said, middleware apart from who asks, addresses that stay, 409 for another version, `invalidates`, forms, the call that runs in place while a page is written | the type is the check, in place of a [schema](https://standardschema.dev); `authorize` can't be left out, and gives `who` its type (there `requirePrincipal(rq)`); no form inside of a component's file; the name is written, there made of the file's; the handler gets the names that a component on a server has, there `rq` |
+| [TanStack Start](https://tanstack.com/start/latest/docs/framework/react/guide/server-functions) | only what can be written down compiles; `Sec-Fetch-Site`, `Origin` | a function is a `GET` by default; its errors go to the caller |
+| [Next.js](https://nextjs.org/docs/app/guides/data-security) | its advice: an action can be reached by anybody, whoever shows it; give back only what is shown | what a function closes over is sent to the page and back, encrypted. Here nothing is closed over |
+| [SvelteKit](https://svelte.dev/docs/kit/remote-functions) | a file of their own; a form's `issues` by field, fields that aren't sent back; a check has to be there or be waived by a word | four kinds of function; ours are two. There fields are sent back unless they are marked, here only the marked ones |
+| [SolidStart](https://docs.solidjs.com/solid-start/v1/building-your-application/data-mutation) | what was changed is asked for anew by its key | all that a page shows is asked for again if nothing is said; `"use server"` inside any function |
+| [Blazor](https://learn.microsoft.com/en-us/aspnet/core/blazor/call-web-api) | on the server itself no way over the network | the author writes an interface and both sides of it |
+| [tRPC](https://trpc.io/docs/server/authorization) | who asks is narrowed by the type, from "somebody or nobody" to "somebody" | [an unexpected error's text](https://trpc.io/docs/server/error-handling) reaches the caller unless one changes that |
+
+The order of the checks for another site follows [OWASP's sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
+
+## Later, and what keeps the way open
+
+- **Answers in parts, and ones that stay open:** packages of their own below `velvet/rpc`, with a kind of function each. `gone` is there already.
+- **Files in a form:** a type that travels only inwards.
+- **Answers that a browser or a server between keeps:** a kind of function that is read with `GET` and may change nothing.
+- **The new data in the answer to a change,** in place of asking again: `invalidates` has the keys.
+- **A server's function called by another server:** `connectTo` is one server for a program; that needs more than one.
+
+## Steps
+
+1. What is written: both ways, for every type, with the same cases for the page's script. 2. The server's way from the table above, a test for each line. 3. `velvet/session`. 4. The call from a page and from a window, `OutOfDate`,
+`invalidates`. 5. Forms, with and without a script. 6. The example: a small app with signing in, a list and a form over a database, as a page and as a window over one server. Somebody who didn't write it tries to break in, before anyone relies on it.
+
+## Open
+
+1. **`useData` and what JSON has no word for.** The core sends a page's data as plain JSON, so a function that gives a `Date` can be called and not be loaded. The core should write as the calls do: then the code for it belongs below both.
+2. **A window's app that has pages of its own:** which half `#api` is, its package says. How two programs out of one package get one half each is not settled.
