@@ -127,7 +127,7 @@ static const char *amiss(id e, id table) {
   }
   for (NSUInteger at = 0; at < many;) {
     NSRange r = [e accessibilityRangeForIndex:(NSInteger)at];
-    if (r.location != at || !r.length) return "wrong letter";
+    if (!NSEqualRanges(r, [all rangeOfComposedCharacterSequenceAtIndex:at])) return "wrong letter";
     // What isn't laid out, and the end of a line, is nowhere of its own.
     NSRect f = [e accessibilityFrameForRange:r];
     NSRange there = [e accessibilityRangeForPosition:NSMakePoint(NSMidX(f), NSMidY(f))];

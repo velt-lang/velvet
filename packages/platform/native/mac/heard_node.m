@@ -220,7 +220,11 @@ const vui_act_word vui_acts[VUI_MANY_ACTS] = {
 - (NSRange)accessibilityRangeForIndex:(NSInteger)i {
   if (![self textNode]) return NSMakeRange(NSNotFound, 0);
   heard_range r = heard_unit_at(w->heard->tree, node_id, i, HEARD_LETTER);
-  return NSMakeRange((NSUInteger)r.from, (NSUInteger)(r.to - r.from));
+  NSRange told = NSMakeRange((NSUInteger)r.from, (NSUInteger)(r.to - r.from));
+  // Letters are told of fields only: of any other text that is all of it, which a reader would spell as one.
+  NSString *all = self.accessibilityValue;
+  NSRange one = i >= 0 && (NSUInteger)i < all.length ? [all rangeOfComposedCharacterSequenceAtIndex:(NSUInteger)i] : told;
+  return one.length < told.length ? one : told;
 }
 - (NSRange)accessibilityStyleRangeForIndex:(NSInteger)i { return self.accessibilityVisibleCharacterRange; }
 - (NSRange)accessibilityRangeForPosition:(NSPoint)p {

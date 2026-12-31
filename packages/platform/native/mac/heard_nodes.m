@@ -184,7 +184,7 @@ id vui_named(vui_window *w, int64_t id, NSString *name) {
     uint32_t live = HEARD_STATE(n, LIVE);
     return live == 2 ? @"assertive" : live ? @"polite" : nil;
   }
-  // (As the web's aria-keyshortcuts has them: so WebKit and Chromium give them.)
+  // (As they are in the web's aria-keyshortcuts: https://w3c.github.io/core-aam/#ariaKeyshortcuts.)
   if ([name isEqual:@"AXKeyShortcutsValue"]) {
     uint32_t bytes;
     const char *keys = heard_text(n, HEARD_KEYS, &bytes);
