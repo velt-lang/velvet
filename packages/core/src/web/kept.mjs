@@ -3,13 +3,17 @@
 // forgets them when it is closed, and Safari forgets those of a page on which nobody pressed for seven days of its use.
 //
 // The page's half has the storage. It gives the program all there is at the start, and what another tab writes, so that the program reads without
-// asking.
+// asking. A browser may tell of that late, as while the page lies in the cache for Back or a phone has stopped it. So a write names the text
+// that it was made of. Where another one stands by now nothing is written, the program gets that text, and does its change to it.
+
+/** What a write gives then, in place of what went wrong. */
+const AGAIN = "again";
 
 const keyOf = (folder, what = "settings") => `velvet ${folder} ${what}`;
 
 /** The program's half (velvet-platform's platform.mjs says what that is). */
 export default function kept(host, page, start) {
-  const texts = new Map(start.texts); // as they stand in the page's storage
+  let texts = new Map(start.texts); // as they stand in the page's storage
   const waits = new Map(); // by number: what ends the wait
   let { hidden } = start;
   // The writes that the page hasn't answered yet, what went wrong with one, and who waits for that.
@@ -21,7 +25,7 @@ export default function kept(host, page, start) {
   };
   page.told = {
     text: (key, text) => void texts.set(key, text),
-    cleared: () => texts.clear(),
+    all: (now) => void (texts = new Map(now)),
     wrote(refused) {
       open--;
       wrong ||= refused;
@@ -37,12 +41,12 @@ export default function kept(host, page, start) {
     kept_read: (folder) => texts.get(keyOf(folder)) ?? "",
     kept_write(folder, text) {
       open++;
-      texts.set(keyOf(folder), text);
-      page.tell("write", keyOf(folder), text);
+      const key = keyOf(folder);
+      page.tell("write", key, text, texts.get(key) ?? "");
     },
     kept_aside(folder) {
       open++;
-      page.tell("aside", keyOf(folder), keyOf(folder, "broken"));
+      page.tell("aside", keyOf(folder, "broken"), texts.get(keyOf(folder)) ?? "");
     },
     kept_wrote: () => new Promise((resolve) => (asks.push(resolve), answer())),
     kept_wait: (id, ms) => new Promise((resolve) => {
@@ -64,11 +68,6 @@ export default function kept(host, page, start) {
 /** The page's half. */
 kept.page = (_, program) => {
   const hidden = () => document.visibilityState === "hidden";
-  document.addEventListener("visibilitychange", () => program.tell("hidden", hidden()));
-  addEventListener("storage", ({ key, newValue }) => {
-    if (key === null) program.tell("cleared");
-    else program.tell("text", key, newValue ?? "");
-  });
   const stands = (key) => {
     try {
       return localStorage.getItem(key) ?? "";
@@ -93,16 +92,27 @@ kept.page = (_, program) => {
       return []; // refused: the write says so
     }
   };
+  const anew = () => program.tell("all", all());
+  addEventListener("storage", anew);
+  // The page is back, and nobody told it what others wrote meanwhile.
+  addEventListener("pageshow", (e) => e.persisted && anew());
+  document.addEventListener("resume", anew);
+  document.addEventListener("visibilitychange", () => {
+    if (!hidden()) anew();
+    program.tell("hidden", hidden());
+  });
+
   /** Why a broken text couldn't be put aside: then nothing takes its place. */
   let stuck = "";
   program.told = {
-    aside(key, to) {
-      program.tell("wrote", (stuck = put(to, stands(key))));
+    aside(to, was) {
+      stuck = put(to, was);
+      program.tell("wrote", stuck);
     },
-    write(key, text) {
-      const wrong = stuck || put(key, text);
+    write(key, text, was) {
+      const wrong = stuck || (stands(key) === was ? put(key, text) : AGAIN);
       stuck = "";
-      if (wrong !== "") program.tell("text", key, stands(key));
+      program.tell("text", key, stands(key));
       program.tell("wrote", wrong);
     },
   };
