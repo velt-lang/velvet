@@ -49,6 +49,13 @@ export default function textHost({ memory }) {
     }
     return w;
   };
+  // A font of the page's own styles may come after the first text: what is laid out from then on is measured with it.
+  document.fonts.addEventListener("loadingdone", () => {
+    for (const f of faces) {
+      f.widths.clear();
+      f.metrics = null;
+    }
+  });
   const numberOf = (letter) => {
     let n = byLetter.get(letter);
     if (n === undefined) {
