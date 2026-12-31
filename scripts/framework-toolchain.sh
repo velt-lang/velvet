@@ -20,7 +20,8 @@ part=$SECONDS
 # <what>: says how long it took.
 done_with() { say "$1: $((SECONDS - part)) s"; part=$SECONDS; }
 version() { VELT_TOOLCHAIN=$name velt --version 2> /dev/null || true; }
-right() { [[ $(version) == *"(${commit:0:10}"* ]]; }
+# (It says as many digits of it as git thinks fit, which are fewer in a small clone.)
+right() { local says; says=$(version | sed -n 's/.*(\([0-9a-f]\{7,\}\) .*/\1/p'); [ -n "$says" ] && [[ $commit == "$says"* ]]; }
 
 if [ -z "$again" ] && command -v velt > /dev/null && right; then say "$name is there: $(version)"; exit 0; fi
 for tool in git cargo rustup clang; do command -v $tool > /dev/null || stop "there is no $tool (README.md, \"Velt\", says what building it takes)"; done
