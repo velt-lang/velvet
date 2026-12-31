@@ -1,0 +1,168 @@
+// sequences (internal): prepare the distance along each cubic once at load.
+import { Vec3 } from "velvet-math";
+import { Key, SMOOTH, STEP } from "./table";
+
+const STEPS: i64 = 64;
+
+// Keep a long neighbour from pulling a short span backwards.
+function tangent(v: Vec3, chord: Vec3): Vec3 {
+  const size = v.length();
+  const limit = chord.length();
+  return v.dot(chord) <= 0.0 ? v * 0.0 : size > limit ? v * (limit / size) : v;
+}
+
+// Hermite from zero to one with the two end speeds in units of this span.
+function cubic(t: f64, start: f64, end: f64): f64 {
+  const u = 1.0 - t;
+  return t * t * (3.0 - 2.0 * t) + t * u * (start * u - end * t);
+}
+
+// Reach zero speed at the key. Outside the requested fraction keep unit speed.
+function eased(u: f64, radius: f64): f64 {
+  if (radius === 0.0 || u >= radius) {
+    return u;
+  }
+  const v = u / radius;
+  return u * v * (2.0 - v);
+}
+
+export class Span {
+  readonly index: i64;
+  readonly a: Key;
+  readonly b: Key;
+  readonly #p: Vec3;
+  readonly #q: Vec3;
+  readonly #lengths: f64[] = [];
+  #total: f64 = 0.0;
+  #start: f64 = 1.0;
+  #end: f64 = 1.0;
+  #first: f64 = 1.0;
+  #last: f64 = 1.0;
+
+  constructor(keys: readonly Key[], i: i64) {
+    this.index = i;
+    const a = keys[i];
+    const b = keys[i + 1 < keys.length ? i + 1 : i];
+    this.a = a;
+    this.b = b;
+    // Do not bend the way into or out of a cut.
+    const from = i > 0 && keys[i - 1].between !== STEP ? keys[i - 1].place : a.place;
+    const to = i + 2 < keys.length && b.between !== STEP ? keys[i + 2].place : b.place;
+    this.#p = tangent((b.place - from) * 0.5, b.place - a.place);
+    this.#q = tangent((to - a.place) * 0.5, b.place - a.place);
+    if (a.between !== SMOOTH || a.place.distanceTo(b.place) === 0.0) {
+      return;
+    }
+    this.#lengths.push(0.0);
+    let at = a.place;
+    for (let j: i64 = 1; j <= STEPS; j++) {
+      const next = this.#curve((j as f64) / (STEPS as f64));
+      this.#total += next.distanceTo(at);
+      this.#lengths.push(this.#total);
+      at = next;
+    }
+    // At a key match the derivative of the curve itself, not the chord
+    // of the first or last cell of the distance table.
+    const n = STEPS as f64;
+    this.#first = Math.min(2.0, n * this.#lengths[1] / this.#p.length());
+    this.#last = Math.min(2.0, n * (this.#total - this.#lengths[STEPS - 1]) / this.#q.length());
+  }
+
+  get speed(): f64 {
+    return this.#total === 0.0 ? 0.0 : this.#total / (this.b.at - this.a.at);
+  }
+
+  pace(start: f64, end: f64): void {
+    if (this.speed > 0.0) {
+      this.#start = start / this.speed;
+      this.#end = end / this.speed;
+    }
+  }
+
+  #curve(t: f64): Vec3 {
+    const u = 1.0 - t;
+    return this.a.place.lerp(this.b.place, t * t * (3.0 - 2.0 * t)) +
+      (this.#p * u - this.#q * t) * (t * u);
+  }
+
+  fraction(time: f64): f64 {
+    if (this.a.between === STEP || time <= this.a.at || this.a.at === this.b.at) {
+      return 0.0;
+    }
+    const u = (time - this.a.at) / (this.b.at - this.a.at);
+    const t = u <= 0.5 ? eased(u, this.a.ease) : 1.0 - eased(1.0 - u, this.b.ease);
+    return this.#total === 0.0 ? t : cubic(t, this.#start, this.#end);
+  }
+
+  position(u: f64): Vec3 {
+    if (this.#total === 0.0) {
+      return this.a.place.lerp(this.b.place, u);
+    }
+    const d = u * this.#total;
+    const lengths = this.#lengths;
+    let low: i64 = 0;
+    let high: i64 = STEPS;
+    while (high - low > 1) {
+      const mid = (low + high) / 2;
+      if (lengths[mid] <= d) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    const width = lengths[high] - lengths[low];
+    let part = width === 0.0 ? 0.0 : (d - lengths[low]) / width;
+    if (low === 0) {
+      part = cubic(part, this.#first, 1.0);
+    } else if (high === STEPS) {
+      part = cubic(part, 1.0, this.#last);
+    }
+    return this.#curve(((low as f64) + part) / (STEPS as f64));
+  }
+}
+
+// A single slope belongs to both sides of each interior key. The
+// Fritsch-Carlson circle bound keeps distance monotone in each span.
+export function path(keys: readonly Key[]): Span[] {
+  const spans = keys.map((_, i) => new Span(keys, i as i64));
+  const slopes: f64[] = [];
+  const end = (keys.length as i64) - 1;
+  for (let i: i64 = 0; i <= end; i++) {
+    const left = i > 0 && keys[i - 1].between === SMOOTH;
+    const right = i < end && keys[i].between === SMOOTH;
+    const a = left ? spans[i - 1].speed : 0.0;
+    const b = right ? spans[i].speed : 0.0;
+    slopes.push(left && right ? (a + b) * 0.5 : a + b);
+  }
+  for (let i: i64 = 0; i < end; i++) {
+    if (keys[i].between !== SMOOTH) {
+      continue;
+    }
+    const limit = 3.0 * spans[i].speed;
+    const a = slopes[i];
+    const b = slopes[i + 1];
+    const length = Math.sqrt(a * a + b * b);
+    if (length > limit) {
+      slopes[i] = a * (limit / length);
+      slopes[i + 1] = b * (limit / length);
+    }
+  }
+  for (let i: i64 = 0; i < end; i++) {
+    spans[i].pace(slopes[i], slopes[i + 1]);
+  }
+  return spans;
+}
+
+export function spanAt(spans: readonly Span[], time: f64): Span {
+  let low: i64 = 0;
+  let high = spans.length as i64;
+  while (high - low > 1) {
+    const mid = (low + high) / 2;
+    if (spans[mid].a.at <= time) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return spans[low];
+}
