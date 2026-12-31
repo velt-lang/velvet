@@ -1,0 +1,219 @@
+// scene3d: the underside of both shoes, measured at load and shared by walkers.
+import { Mat4, UP, Vec3, vec3, ZERO } from "velvet-math";
+import { boneAt, boneShare } from "./geometry";
+import { Humanoid } from "./humanoid";
+import { Model } from "./model";
+import { lowerHull } from "./sole_hull";
+
+type Share = { joint: i64; node: i64; point: Vec3; weight: f64; slot: i64 };
+type Corner = { rest: Vec3; parts: Share[] };
+type Mixed = { band: i64; parts: Share[] };
+type Section = { node: i64; bands: Vec3[][] };
+
+// As for a ragdoll's fit, assign each corner to its strongest joint.
+// Express it in the ankle's axes, in model units, including any toe bones.
+function corners(body: Humanoid): Corner[][] {
+  const { model, legs, places, turns } = body;
+  const side: i64[] = [];
+  const scale: Vec3[] = [];
+  const rest: Mat4[] = [];
+  const result: Corner[][] = [[], []];
+  for (const [i, node] of model.nodes.entries()) {
+    const p = node.parent;
+    side.push(i === legs[0].end ? 0 : i === legs[1].end ? 1 : p < 0 ? -1 : side[p]);
+    scale.push(p < 0 ? node.scale : scale[p].scale(node.scale));
+    rest.push(Mat4.compose(places[i], turns[i], scale[i]));
+  }
+  for (const [i, node] of model.nodes.entries()) {
+    const skin = node.skin < 0 ? null : model.skins[node.skin];
+    if (skin === null && side[i] < 0) {
+      continue;
+    }
+    const ways = skin === null ? [] : skin.joints.map((j, k) => rest[j] * skin.inverse[k]);
+    for (const { geometry } of node.parts) {
+      const v = geometry.positions;
+      for (let k: i64 = 0; k < (v.length as i64); k += 3) {
+        const joint = geometry.boneOf(k / 3);
+        if (skin !== null && (joint < 0 || joint >= (skin.joints.length as i64))) {
+          continue;
+        }
+        const n = skin === null ? i as i64 : skin.joints[joint];
+        const foot = side[n];
+        if (foot < 0) {
+          continue;
+        }
+        const ankle = legs[foot].end;
+        const matrix = skin === null ? rest[i] : ways[joint];
+        const at = matrix.transformPoint(vec3(v[k] as f64, v[k + 1] as f64, v[k + 2] as f64));
+        const parts: Share[] = [];
+        if (skin === null) {
+          parts.push({
+            joint: n,
+            node: n,
+            point: turns[n].inverse().rotate(at - places[n]),
+            weight: 1.0,
+            slot: 0,
+          });
+        } else {
+          // A toe can share its corners with the ankle. Treat any small share
+          // above the ankle as rigid with the foot while solving the leg.
+          for (let b: i64 = 0; b < 4; b++) {
+            const j = boneAt(geometry.bends, k / 3, b);
+            if (j >= 0) {
+              const bone = skin.joints[j];
+              const node = side[bone] === foot ? bone : ankle;
+              const point = turns[node].inverse().rotate(at - places[node]);
+              parts.push({
+                joint: bone,
+                node,
+                point,
+                weight: boneShare(geometry.bends, k / 3, b),
+                slot: 0,
+              });
+            }
+          }
+        }
+        result[foot].push({ rest: turns[ankle].inverse().rotate(at - places[ankle]), parts });
+      }
+    }
+  }
+  return result;
+}
+
+// Only corners in the same ground patch with the very same skin weights
+// move together. Sort the shares as files can list the same joints in any order.
+function supports(mesh: readonly Corner[], up: Vec3, front: Vec3): Corner[] {
+  const groups = new Map<string, Corner[]>();
+  const seen = new Set<string>();
+  for (const corner of mesh) {
+    const parts = corner.parts;
+    parts.sort((a, b) => (a.joint - b.joint) as f64);
+    let key = "";
+    for (const part of parts) {
+      const share = Math.round(part.weight * 65535.0);
+      key += `/${part.joint}:${share}`;
+    }
+    // UV seams can repeat one corner many times. Drop exact doubles before
+    // clipping against neighbours, keeping separate patches and skin weights.
+    const p = corner.rest;
+    const mark = `${key}:${p.x.toBits()}:${p.y.toBits()}:${p.z.toBits()}`;
+    if (seen.has(mark)) {
+      continue;
+    }
+    seen.add(mark);
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = [];
+      groups.set(key, group);
+    }
+    group.push(corner);
+  }
+  const keep: Corner[] = [];
+  for (const group of groups.values()) {
+    const points = group.map((p) => p.rest);
+    for (const i of lowerHull(points, up, front)) {
+      keep.push(group[i]);
+    }
+  }
+  return keep;
+}
+
+/** The sole at rest, relative to the ankle, in its axes and in model units. */
+export class Sole {
+  readonly ankle: i64;
+  readonly sections: readonly Section[];
+  readonly mixed: Mixed[] = [];
+  readonly heel: Vec3;
+  readonly ball: Vec3;
+  readonly toe: Vec3;
+  readonly front: Vec3;
+  readonly points: readonly Vec3[];
+  readonly bands: readonly Vec3[][];
+
+  constructor(mesh: readonly Corner[], ankle: i64, front: Vec3, up: Vec3) {
+    this.ankle = ankle;
+    this.front = front;
+    let back = Infinity;
+    let tip = -Infinity;
+    for (const { rest: p } of mesh) {
+      back = Math.min(back, front.dot(p));
+      tip = Math.max(tip, front.dot(p));
+    }
+    if (!(tip > back)) {
+      throw new Error("scene3d: no shoe under the ankle, check the foot joints and skin");
+    }
+    // A heel can be higher than the ball. Find a low point in each part
+    // of the actual mesh, keeping the other corners for a tilted sole.
+    const areas: Corner[][] = [[], [], []];
+    for (const corner of mesh) {
+      const part = (front.dot(corner.rest) - back) / (tip - back);
+      const band: i64 = part < 0.4 ? 0 : part < 0.8 ? 1 : 2;
+      areas[band].push(corner);
+    }
+    const points: Vec3[] = [];
+    const bands: Vec3[][] = [[], [], []];
+    const sections: Section[] = [];
+    for (let band: i64 = 0; band < 3; band++) {
+      for (const { rest, parts } of supports(areas[band], up, front)) {
+        points.push(rest);
+        bands[band].push(rest);
+        for (const part of parts) {
+          let i = sections.findIndex((s) => s.node === part.node);
+          if (i < 0) {
+            i = sections.length;
+            sections.push({ node: part.node, bands: [[], [], []] });
+          }
+          part.slot = (i as i64) * 3 + band;
+        }
+        if (parts.length > 1) {
+          this.mixed.push({ band, parts });
+        } else {
+          const part = parts[0];
+          sections[part.slot / 3].bands[band].push(part.point);
+        }
+      }
+    }
+    this.points = points;
+    this.sections = sections;
+    this.heel = bottom(bands[0], up, -1.0, front);
+    this.toe = bottom(bands[2], up, 1.0, front);
+    this.ball =
+      bands[1].length > 0 ? bottom(bands[1], up, 0.0, front) : this.heel.lerp(this.toe, 0.7);
+    this.bands = bands;
+  }
+}
+
+// Prefer the outside end on a flat sole. On a rounded one keep the bottom of the roll.
+function bottom(points: readonly Vec3[], up: Vec3, end: f64, front: Vec3): Vec3 {
+  let best = Infinity;
+  let at = ZERO;
+  for (const p of points) {
+    const y = up.dot(p) - end * 0.15 * front.dot(p);
+    if (y < best) {
+      best = y;
+      at = p;
+    }
+  }
+  return at;
+}
+
+/** Measure once per model. The same pair can be used by every instance. */
+export class Soles {
+  readonly model: Model;
+  readonly left: Sole;
+  readonly right: Sole;
+
+  constructor(body: Humanoid) {
+    this.model = body.model;
+    const { places, legs, turns } = body;
+    if (legs[0].end < 0 || legs[1].end < 0) {
+      throw new Error("scene3d: measuring shoes needs both ankle joints");
+    }
+    const front = UP.cross(places[legs[1].upper] - places[legs[0].upper]).normalized();
+    const [left, right] = corners(body);
+    const a = turns[legs[0].end].inverse();
+    const b = turns[legs[1].end].inverse();
+    this.left = new Sole(left, legs[0].end, a.rotate(front), a.rotate(UP));
+    this.right = new Sole(right, legs[1].end, b.rotate(front), b.rotate(UP));
+  }
+}

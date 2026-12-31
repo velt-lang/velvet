@@ -122,8 +122,7 @@ no clean Windows was tried. What is known, and how:
   (`PrintWindow`). Somebody has to be logged on: without that no window can show anything.
 - A program without a console has no output. Whether Velt's `console.log` takes that calmly is to be seen too.
 - With `VELVET_PACKAGE_LINKER=system` Visual Studio's linker is taken. A program that then asks for `vcruntime140.dll` is refused, as not every
-  Windows has it. Of what Velt's own linker makes only the graphics library asks for it, until Velt 0.7.0: that one is let through, and both
-  scripts say so. Such a package runs only where Visual Studio's redistributable is there.
+  Windows has it. What Velt's own linker makes doesn't ask for it.
 
 ## Size
 

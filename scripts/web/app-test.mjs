@@ -128,6 +128,21 @@ class Hand {
     await this.tab.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.click(); }" });
   }
 
+  /** A tap in the middle of what a screen reader finds by this role and name; as in Safari, a mouse's press follows where nobody refuses one. */
+  async tap(role, name) {
+    await this.tab.evaluate(`globalThis.asSafari ??= (addEventListener("touchend", (e) => {
+      const { clientX, clientY } = e.changedTouches[0];
+      for (const type of e.defaultPrevented ? [] : ["mousedown", "mouseup"]) {
+        e.target.dispatchEvent(new MouseEvent(type, { clientX, clientY, detail: 1, bubbles: true, cancelable: true }));
+      }
+    }), true)`);
+    const { nodes } = await this.tab.send("Accessibility.getFullAXTree");
+    const { backendDOMNodeId: backendNodeId } = nodes.find((node) => node.role?.value === role && node.name?.value === name);
+    const { model: { content: [left, top, , , right, bottom] } } = await this.tab.send("DOM.getBoxModel", { backendNodeId });
+    await this.tab.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: (left + right) / 2, y: (top + bottom) / 2 }] });
+    await this.tab.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
+
   /** The sentence that the page shows in place of the app; waits for one. */
   async says() {
     await until("a sentence", () => this.tab.evaluate("document.querySelector('#app').hidden"), LIMIT);

@@ -24,6 +24,7 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `level` | `aria-level` | headings from 1, rows of a tree |
 | `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` is a `list` of `listitem`s, unless its `role` is "none". Its rows have no attributes for that, which would cost each that comes into view: `elements.roleOf` and `saysOf` ask the list |
 | `sorted` | `aria-sort` | "ascending", "descending" |
+| `orientation` | `aria-orientation` | "horizontal", "vertical", where it isn't what the role has by itself. The kit says it of its sliders, tabs, radio groups, dividers and the lines of a `Split` |
 | `href` | `<a href>` | a link: what has it and no `role` is a "link", and a press goes there. "https:", "http:" and "mailto:" lead out of the app, one that begins with a single "/" to a place in it (`history`), and any other is none |
 | `multiple` | `aria-multiselectable` | several of what is in it may be chosen |
 | `popup` | `aria-haspopup` | "menu", "listbox", "dialog", "tree", "grid" |
@@ -285,7 +286,7 @@ What no test shows is how it sounds. That is tried by hand with the owner: the g
 | 1 | **The format:** node, roles, comparing, as bytes and as text. No other package needed. | `packages/a11y` | – | 2 | **done** (#120) |
 | 2 | **The contract:** the functions and events below, a stand-in that keeps the bytes for tests | `vui.h`, `native/common` | – | 1 | **done** (#120; version 3 with the keys: #134) |
 | 3 | **The tree from core:** new attributes, notes of what changed, `heard()`, actions, `announce` | core: `says`, `element`, `stage`, new `heard.velt` | 1 | 4, 5, 6 | **done**: the attributes of section 1, `heard()`, `unnamed()`, what changed told to who listens, fields letter by letter, and all asks, `act()` for tests among them. `announce`, and lists make a page more while somebody listens. A list's row that doesn't exist yet can be shown. Not tried with a real reader (9) |
-| 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **half**: the adapter is written on the branch `a11y/plan`, and has no pull request yet; in the main branch the Mac's functions do nothing |
+| 4 | **Mac:** nodes (4a), then fields (4b), then long lists and tables (4c) | `native/mac` | 1, 2 | 3, 5, 6 | **done**: nodes, fields and tables, asked through AppKit in the tests (31 December); not tried with VoiceOver (9) |
 | 5a | **Windows: nodes.** Names, roles, states, focus, actions, notices: buttons and menus can be heard | `native/win` | 1, 2 | 3, 4, 6 | **done** (#120, the keys: #134); not tried with a real reader |
 | 5b | **Windows: fields,** then **5c long lists** and tables | `native/win` | 5a | 3, 4, 6 | nothing pushed yet |
 | 6a | **Linux: nodes,** as 5a | `native/linux` | 1, 2 | 3, 4, 5 | **done** (#109), tried with Orca |
