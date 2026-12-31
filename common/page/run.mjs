@@ -138,7 +138,7 @@ async function perform(tab, ask, step, app) {
 /** One step as a person does it, with the browser's own events. */
 async function act(tab, ask, deed) {
   const { verb, id, text } = deed, name = JSON.stringify(id);
-  if (verb === "pick") return ask(`common.act(${JSON.stringify(deed)})`);
+  if (verb === "pick" || verb === "leave") return ask(`common.act(${JSON.stringify(deed)})`);
   if (verb === "press") {
     const at = await ask(`common.where(${name})`);
     if (at === null) throw new Error(`#${id} can't be pressed: something is over it`);

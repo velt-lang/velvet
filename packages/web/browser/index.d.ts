@@ -55,7 +55,13 @@ export interface StoreContext {
 }
 export declare function defineInjectable<T>(name: string, make?: (cx: StoreContext) => T): Injectable<T>;
 
+/** Something begun and not shown yet; it is shown by being given in a render. The rules: packages/core/src/begun.velt. */
+export interface Begun extends Part { readonly ready: boolean; end(): void }
+/** What a component is given beside its names, for a package such as a router. */
+export interface Out { begins(): (child: Child) => Begun }
+
 export interface Context<P> extends StoreContext {
+  readonly out: Out;
   readonly props: Props<P>;
   readonly slots: Slots<P>;
   onCreated(run: Hook): void;
@@ -78,6 +84,8 @@ export declare function untrack<T>(read: () => T): T;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;
 export declare function numeric(of: Model<number>): Model<string>;
+/** A number that may be missing: an empty field is null. */
+export declare function numberOrNull(of: Model<number | null>): Model<string>;
 /** Takes over the server's page in `root`. */
 export declare function hydrate(app: (props: {}) => Part, root: HTMLElement): void;
 /** Shows `app` in an empty `root`; what is returned ends it. */

@@ -1,4 +1,4 @@
-import { Define, numeric } from "velvet/core";
+import { Define, numberOrNull, numeric } from "velvet/core";
 import { component } from "velvet/web";
 import { List } from "./list";
 
@@ -6,6 +6,7 @@ const Field = component<Define.Model<string>>(({ props }) => () => <input model=
 
 export const App = component(({ signal, root, onMounted, useData }) => {
   const year = signal(1969);
+  const maybe = signal<number | null>(null);
   const form = signal({ name: "", news: true });
   const ticks = signal(["tea"]);
   const more: Record<string, string> = { "data-x": "1" };
@@ -20,6 +21,9 @@ export const App = component(({ signal, root, onMounted, useData }) => {
       <input model={() => form.name} />
       <Field model={() => form.name} />
       <Field model={numeric(year)} />
+      <input model={numberOrNull(maybe)} />
+      {/* @ts-expect-error: an empty field could mean null or nothing: numberOrNull says it */}
+      <input model={maybe} />
       <input type="checkbox" model={() => form.news} />
       {late.match({ pending: () => <p>…</p>, ready: (all) => <p>{all.length}</p> })}
       <section {...more}><h2>Ticks</h2><input type="checkbox" value="tea" model={ticks} /><input type="number" model={year} /></section>

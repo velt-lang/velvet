@@ -74,6 +74,9 @@ when the packages are green.
 3. **At a change:** the component's effects, its render (components that are new in it are made then), `updated`, then the components in it that were there.
 4. **At the end:** what goes ends before what comes begins. Children before parents, those side by side the last first. In each, its effects' cleanups, then
    what `onUnmounted` was given, the last first. What it shows still stands there.
+   All of it is over before the `updated` of the component whose render dropped it. In which order rows end that go in one render is no promise.
+   (A router makes the new page while the old one stands: at the change the old one ends, then the new one takes its place, then it is mounted. A page given up
+   before it was shown ends as any other, with its cleanups and `onUnmounted`, and its loads are aborted; only `onMounted` never runs for it.)
 5. **An error** in a setup, a render, a computed value, an effect, a hook or a handler, also after an `await`, goes to the nearest `errorScope`. What failed is
    left out whole; `retry` makes it anew.
 6. **A change made in place is shown.** How many renders that takes is no promise. An object of a class is held as it is.

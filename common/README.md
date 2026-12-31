@@ -49,6 +49,7 @@ press #same
 | `start`, `end` | the app begins in an empty place; it ends, and `nothing` is left |
 | `press #a`, `enter #a` | a press; the key Enter in a field |
 | `type #a "x"` | the field's whole text is replaced |
+| `leave #a` | the focus leaves the field |
 | `pick #a "x"` | the option with this value |
 | `answer key "x"`, `refuse key "why"` | the outside answers the oldest open question |
 | `mark #a`, `kept #b` | `#b` is the very element that was marked |
