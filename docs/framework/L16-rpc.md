@@ -7,8 +7,8 @@
 
 ## What is there
 
-The types, frozen, and `common/types/rpc`: what compiles, twelve programs that don't, both halves of a file, and a component for `tsc`. Written already: `travels` (what can't go over the
-network, or couldn't be told apart there, is a compile error with the field that has it) and `tools/calls.velt`, which writes the calls' half, with tests. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
+The types, frozen, and `common/types/rpc`: what compiles, thirteen programs that don't, and a component for `tsc` with the file of lines that the server has. Written already: `travels` (what can't go over the
+network, or couldn't be told apart there, is a compile error with the field that has it), and the lines. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
 those that say `lane forms` are L17's.
 
 ## What to do
@@ -18,13 +18,14 @@ those that say `lane forms` are L17's.
    error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class. Among the cases: a field `__proto__`, at the top and further in; lists in lists, 100,000 deep; an object with
    100,000 names; the same name twice; a number too large for its type; half a surrogate pair; `NaN` in the third thing of a list; a tree; a `Record` with a key `__proto__` that has a date.
 2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
-   A route without `serve` in the list, a call in place of a function, throws at the start and is named.
-   `serverFn` and `serverForm` read what was sent themselves, from the `Exchange`: only they know the type.
+   What `handle` gives reads what was sent itself, as only it knows the type: `Handled` gets the members for it.
 3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
    `answer` makes a `Last` and ends it, on every way out (rule 9).
 4. **`velvet/session`:** the cookie's text, HMAC, several keys, the session's name and the time in it, `__Host-` with `secure`, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`.
-5. **The call:** from a page `fetch` to where it came from; elsewhere to `connectTo`'s address, with the cookies, with patience. `OutOfDate`, `Unreachable`. `invalidates`: the loads in `Last.loads` whose key begins so are refreshed,
-   for a page and for a window.
+5. **The call** (`src/ask.velt`): inside of `within`, or of a call that is being answered, the function runs in place, found by its name in the app's list, through the same checks; one that isn't there is an error that names it. The table
+   holds answers of many types, so what is found there is cast once, and checked when it runs: two lines with one name and different types give an error and never a wrong value. Elsewhere it goes to `connectTo`'s address,
+   with the cookies, with patience; without an address an error, never a request to oneself. A page has a half of its own in TypeScript, `browser/ask.ts`, by a `#name` inside of the package: both export the same names. `OutOfDate`, `Unreachable`.
+   `invalidates`: the loads in `Last.loads` whose key begins so are refreshed, for a page and for a window.
 6. **`TestAsker`,** and with it a page in the README for whoever writes functions.
 
 **Common apps:** a new one, `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. The same steps for a page
@@ -43,8 +44,7 @@ and a window, against the same small server.
 - An answer that was given isn't kept anywhere between: `Cache-Control: no-store`.
 - A redirect to another host must not get the cookies.
 - A constant that holds a closure is asked for by all threads. `connectTo`'s address is read out of its lock first and used afterwards.
-- `next` is an open door when it is written as it comes. The router's `resolve` has the same question, so there is to be one check for both, in `velvet/core`: ask its lane for it. What it has to say: only one `/` at its beginning and no other after it, no `\\`, no control character, and what `new URL` makes of it has our origin. A form has a field `next` sooner
-  or later.
+- `next` is an open door when it is written as it comes. `ownPath` of `velvet/core` is the one check: use what it gives and not what it was given. A form has a field `next` sooner or later, and one inside of it: that is asked again.
 - `"books"` and `["books"]` are two keys in `Last.loads`, and one for `invalidates`. A step of `calls` has both.
-- Which half a page gets is under `js` in `package.velt`, here and in E39's example. When there is a condition for a page alone, `browser`, both change to it.
-- `keyof` in the type of the options keeps the checker from finding the others: that is why `check` is given an object with a method, and `refill` is a list of texts, whose names `serverForm` looks at when it runs.
+- What a page takes in, `src/lib.velt` and the lines, takes nothing of `velvet/session` in, not even a constant. Only `velvet/rpc/server` does.
+- `keyof` in the type of the options keeps the checker from finding the others: that is why `check` is given an object with a method, and `refill` is a list of texts, whose names `handleForm` looks at when the server starts.

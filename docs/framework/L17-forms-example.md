@@ -16,15 +16,15 @@ The types of `useForm`, `FormState` and `serverForm`, with a component for both 
 2. **A form's fields to a value of the type** (generated, beside L16's reader): texts; numbers, dates and ticks out of their text; a name that is there more than once is a list. An empty text for a number is "missing", not 0. A type with an
    object in it doesn't compile for a form.
 3. **Without a script:** `answer` with a `page`: 303 to `next` when it went well; otherwise the page of the form is written again with status 422 and what was wrong, and `useForm` finds it there. Only the fields in `refill` have their text.
-   Which page it was stands in the request's `Referer`, taken only when it is ours, by the same check as `next`.
+   Which page it was stands in the request's `Referer`, a whole address: its origin is compared with ours first, then `ownPath` is asked for what stands behind it.
 4. **When the script comes** while somebody types: what stands in the fields stays (`form` in the common apps has the way). A form that the browser has sent already isn't sent again.
 5. **In a window:** `send(input)`, with the same `issue` and `error`.
 6. **The app.** A shelf of books that people lend each other:
    - `apps/shelf`: the server and its page. Sign in and out, the list with a filter, a form to add a book, lending one and taking it back. A table for people, books, and who has which; the schema in a file of its own, made at the first start.
    - `apps/shelf-window`: the same over the same server, in a window for a Mac, Windows and Linux: `connectTo`, the cookie in the system's place for secrets, "no network" said where it belongs.
-   - What both show without a tag of their own comes from one package that has `#api` as its calls.
-   - Passwords by PBKDF2-HMAC-SHA-256, 600,000 rounds and a salt for each, made of std's HMAC, behind two functions `hashPassword` and `verifyPassword` in a file of their own, so that
-     another hash is another import; and tested against the vectors of RFC 7914; it takes a moment, so it goes to a thread; an unknown name takes as long as a wrong password; a new session at each signing in; a wait after misses, by a `middleware`: counted by the caller's address and by
+   - The lines, and what both show without a tag of their own, come from one package, `packages` of the example's own or a copy; a file of it never names one of the server's.
+   - Passwords by PBKDF2-HMAC-SHA-256, 600,000 rounds and a salt for each, made of std's HMAC, behind two functions `hashPassword` and `verifyPassword` in a file of their own, as std will have them (Argon2id): then
+     it is another import; and tested against the vectors of RFC 7914; it takes a moment, so it goes to a thread; an unknown name takes as long as a wrong password; a new session at each signing in; a wait after misses, by a `middleware`: counted by the caller's address and by
      the name, before the function runs and not after, and taken back when it went well. For a name it is a wait that grows and never a lock, or anybody could lock somebody else out. A test sends a hundred at the same moment.
    - Somebody may take back only what they lent: `allows`, with a test that tries it by hand for another one's book.
 7. **How it looks:** ordinary `.css` files, no bundler and no plugin. The example takes Tailwind by its own program, which needs no Node: in development the server starts it from the app's own code, with a list of arguments and never a

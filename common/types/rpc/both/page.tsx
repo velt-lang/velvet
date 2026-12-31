@@ -1,7 +1,7 @@
-// A page's component for tsc: what compiles and what must not. `#books` is the file that tools/calls.velt wrote.
+// A page's component for tsc: what compiles and what must not. The lines are src/books.velt, the same file that the server has.
 import { component } from "velvet/web";
 import { InputError, useForm } from "velvet/rpc";
-import { add, book, books, remove } from "#books";
+import { add, book, books, remove } from "../../../../target/common/rpc/books";
 
 export const Page = component<{ id: number }>(({ props, signal, inject, useData }) => {
   const all = useData(() => ["books"], () => books());

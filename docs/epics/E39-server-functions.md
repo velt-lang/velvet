@@ -7,23 +7,24 @@ The types are files, [packages/rpc](../../packages/rpc/src) and [packages/sessio
 ## What one writes
 
 ```tsx
-// api/books.velt: runs on the server alone. Nothing but functions and types stands in such a file.
-export const books: ServerFn<void, Book[]> = serverFn("books/all", {
-  authorize: everyone,
-  handler: async ({ inject }) => await inject(shelf).all(),
-});
-export const add: ServerForm<NewBook, Book> = serverForm("books/add", {
-  authorize: users.signedIn,
-  check: (book, issues) => { if (book.title === "") { issues.wrong("title", "A book has a title."); } },
-  handler: async ({ input, who, inject }) => await inject(shelf).add(input, who.id),
-  invalidates: () => [["books"]],
-});
+// books.ts: for everybody, the server, a page and a window. Types and lines, no code.
+export const books = serverFn<void, Book[]>("books/all");
+export const add = serverForm<NewBook, Book>("books/add");
 
-// package.velt: who gets which half.
-imports: { "#api": { js: "./src/api/books.calls.velt", default: "./src/api/books.velt" } }
+// server/books.velt: the answers. Only the server's main program leads to this file.
+export const bookFunctions = [
+  handle(books, { authorize: everyone, handler: async ({ inject }) => await inject(shelf).all() }),
+  handleForm(add, {
+    authorize: users.signedIn,
+    check: (book, issues) => { if (book.title === "") { issues.wrong("title", "A book has a title."); } },
+    handler: async ({ input, who, inject }) => await inject(shelf).add(input, who.id),
+    invalidates: () => [["books"]],
+  }),
+];
+const app = createServerApp({ functions: [...bookFunctions, ...userFunctions] });
 
 // Any component, for every target.
-import { add, books } from "#api";
+import { add, books } from "./books";
 const all = useData(() => ["books"], () => books());
 const adding = useForm(add, { signal, inject });
 <form {...adding.form}><input {...adding.field("title")} />{adding.issue("title")}<button>Add</button></form>
@@ -31,10 +32,10 @@ const adding = useForm(add, { signal, inject });
 
 ## Decided
 
-1. **A file of their own, in two halves.** `#api` gives a server the functions and everybody else the calls: `export const add: ServerForm<NewBook, Book> = callForm("books/add");`. A small
-   program writes that file (`tools/calls.velt`, `--check` for a test). The compiler compares the halves of a `#name` and refuses a difference. Nothing is cut out of a component, so
-   nothing of a server can be forgotten in a page. The type of each function is written out: that one line is the whole agreement.
-2. **Its name is written, too:** `"books/add"` is the address, `/rpc/books/add`. Files and functions may be moved and renamed; an app that is installed somewhere goes on finding it.
+1. **The line is written once, and the server answers it.** Everybody has the same line, so nothing can be out of step and nothing is generated; `handle` takes the types from it, and another answer doesn't compile. No file of a page
+   names one of the server's, so nothing of a server can come into a page, whatever is built how. The price: from a call an editor leads to the line and not to the code behind it; a comment on the line says what it does.
+   (Tried and left: two halves of one file, of which each program gets one. A package that several programs share gets the wrong one without a word.)
+2. **The line has the name,** `"books/add"`, which is the address, `/rpc/books/add`. Files and functions may be moved and renamed; an app that is installed somewhere goes on finding it.
 3. **Who may call it has to be said,** or it doesn't compile: `authorize: everyone`, `users.signedIn`, `users.signedIn.only((u) => u.admin)`. What it says is also the type of `who`: a user, a user
    or null, or nothing. So no handler reads somebody who isn't there.
 4. **What comes in is of its type, or the function doesn't run.** Read by code that the compiler makes from the type, on the server: a missing field, another type, a field too many, more than 100 KB (`largest`): `InputError`
@@ -42,10 +43,11 @@ const adding = useForm(add, { signal, inject });
 5. **Only what can travel compiles:** texts, numbers, `Date`, `bigint`, bytes, lists, `Map`, `Set` and objects of them, as long as one can tell them apart. What goes back has the fields of its type and no others: what a
    row of a database has besides stays where it is.
 6. **An error's text stays on the server,** unless it was thrown for the caller: `ServerFnError(status, text, code)`. All else is a 500 with a number that is in the server's log.
-7. **A plain call knows whose it is.** While a server writes a page, `books()` runs right there, as the one who asked for the page, without a network. In a page it goes to where the page came from, in a window or on a phone
+7. **A plain call knows whose it is.** While a server writes a page, `books()` runs right there, as the one who asked for the page, without a network, and through all the same checks. A function that isn't in the server's list, or a call where nobody
+   said which server, is an error that names it: never a request to oneself. In a page it goes to where the page came from, in a window or on a phone
    to the server that `connectTo` named. `app.within(out, …)` is all that a server says for it.
 8. **Data that is another now** is named by the function that changes it: `invalidates`. Whoever called asks for those keys again that it shows. A text alone is the list of it: `"books"` is `["books"]`.
-9. **A form works before the script is there.** `ServerForm` is a kind of its own, as only these take what a browser sends by itself.
+9. **A form works before the script is there.** `serverForm` and `handleForm` are words of their own, as only these take what a browser sends by itself.
 
 ## Who is signed in: not a part of rpc
 
@@ -104,12 +106,14 @@ a new one. So: new fields are optional, and what means something else gets anoth
 
 | | Taken | Otherwise here |
 |---|---|---|
-| [SignalX](https://github.com/signalxjs/core/tree/main/packages/server) | most of it: files of their own, `serverFn` with one object of options, one input, `authorize`, closed when nothing is said, middleware apart from who asks, addresses that stay, 409 for another version, `invalidates`, forms, the call that runs in place while a page is written | the type is the check, in place of a [schema](https://standardschema.dev); `authorize` can't be left out, and gives `who` its type (there `requirePrincipal(rq)`); no form inside of a component's file; the name is written, there made of the file's; the handler gets the names that a component on a server has, there `rq` |
+| [SignalX](https://github.com/signalxjs/core/tree/main/packages/server) | most of it: `serverFn`, one object of options, one input, `authorize`, closed when nothing is said, middleware apart from who asks, addresses that stay, 409 for another version, `invalidates`, forms, the call that runs in place while a page is written | the type is the check, in place of a [schema](https://standardschema.dev); `authorize` can't be left out, and gives `who` its type (there `requirePrincipal(rq)`); the line stands apart from its answer, there the build makes the page's half out of the server's file; the name is written, there made of the file's; the handler gets the names that a component on a server has, there `rq` |
 | [TanStack Start](https://tanstack.com/start/latest/docs/framework/react/guide/server-functions) | only what can be written down compiles; `Sec-Fetch-Site`, `Origin` | a function is a `GET` by default; its errors go to the caller |
 | [Next.js](https://nextjs.org/docs/app/guides/data-security) | its advice: an action can be reached by anybody, whoever shows it; give back only what is shown | what a function closes over is sent to the page and back, encrypted. Here nothing is closed over |
-| [SvelteKit](https://svelte.dev/docs/kit/remote-functions) | a file of their own; a form's `issues` by field, fields that aren't sent back; a check has to be there or be waived by a word | four kinds of function; ours are two. There fields are sent back unless they are marked, here only the marked ones |
+| [SvelteKit](https://svelte.dev/docs/kit/remote-functions) | a form's `issues` by field, fields that aren't sent back; a check has to be there or be waived by a word | four kinds of function; ours are two. There fields are sent back unless they are marked, here only the marked ones |
 | [SolidStart](https://docs.solidjs.com/solid-start/v1/building-your-application/data-mutation) | what was changed is asked for anew by its key | all that a page shows is asked for again if nothing is said; `"use server"` inside any function |
-| [Blazor](https://learn.microsoft.com/en-us/aspnet/core/blazor/call-web-api) | on the server itself no way over the network | the author writes an interface and both sides of it |
+| [Blazor](https://learn.microsoft.com/en-us/aspnet/core/blazor/call-web-api) | what there is stands apart, an interface; on the server itself no way over the network | the author writes both sides of it, the calls as well |
+| [ts-rest](https://ts-rest.com/contract/overview) | the agreement first, one file for both sides | it is about addresses, methods and status codes of an interface that others use too; the server gives all answers as one object, and one that is missing is seen |
+| [oRPC](https://orpc.dev/docs/contract-first/define-contract) | what is agreed is written first, without any code; it is implemented elsewhere | a schema for what goes in and out. It can also say which errors there are; here what is to be expected belongs into the answer's type, `Book \| "taken"` |
 | [tRPC](https://trpc.io/docs/server/authorization) | who asks is narrowed by the type, from "somebody or nobody" to "somebody" | [an unexpected error's text](https://trpc.io/docs/server/error-handling) reaches the caller unless one changes that |
 
 The order of the checks for another site follows [OWASP's sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
@@ -131,4 +135,5 @@ The order of the checks for another site follows [OWASP's sheet](https://cheatsh
 
 1. **A brake for signing in.** `middleware` has what one needs, the caller's address and how it ended; the counting is the app's. The example will show one; whether it belongs into the package is seen then.
 2. **`useData` with a `Date`** doesn't compile until the core writes as the calls do.
-3. **A window's app that has pages of its own:** which half `#api` is, its package says. So for now a program is a package.
+3. **A line that nobody answers** is found when it is called, or by a test, `unanswered(functions, lines)`. One object with all answers by name would let the compiler see it; but then all of an app's
+   answers stand in one place, and the type of `who` has to be found for many at once. Not tried.
