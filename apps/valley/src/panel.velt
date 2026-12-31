@@ -1,0 +1,336 @@
+// valley (internal): `Panel`, the page of settings over the picture of the valley: it hears keys, the mouse and a gamepad while it is open, and is
+// drawn into a texture of its own only when something in it changed. Closed it does nothing and has nothing.
+
+import { meter, Part, Scope, scope, signal, Signal, SignalOf, Stage } from "velvet";
+import { frameStats, measureFrames } from "velvet-devtools";
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  Format,
+  gpuGeneration,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Event, Key, PadAxis, PadButton } from "velvet-platform";
+import { CLEAR, Renderer } from "velvet-scene";
+import { Live, NOTHING, SettingsPage, WIDTH } from "./page";
+import { Settings } from "./settings";
+
+const PUT = `
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> corner: vec4f;
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(v & 1u) * 2.0 - 1.0, 1.0 - f32(v >> 1u) * 2.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return textureLoad(image, vec2i(at.xy - corner.xy), 0);
+}`;
+
+/** Points: in a window wider than this the page isn't at its edge, but as far from the middle as in one that is so wide. */
+const REACH: f64 = 2200.0;
+/** Seconds from one look at the figures to the next. */
+const LOOKS: f64 = 0.25;
+/** How far a stick is pushed to count, and how far back it must come before it counts again. */
+const [PUSHED, BACK]: [f64, f64] = [0.6, 0.35];
+
+/** Which way a key or a button goes on the page. */
+type Way = { readonly down: i64; readonly right: i64; readonly round: bool };
+
+function way(down: i64, right: i64, round: bool = false): Way {
+  return { down, right, round };
+}
+
+function wayOfKey(key: i32): Way | null {
+  switch (key) {
+    case Key.Up:
+      return way(-1, 0);
+    case Key.Down:
+      return way(1, 0);
+    case Key.Left:
+      return way(0, -1);
+    case Key.Right:
+      return way(0, 1);
+    case Key.Enter:
+    case Key.Space:
+      return way(0, 1, true);
+    default:
+      return null;
+  }
+}
+
+function wayOfButton(button: i32): Way | null {
+  switch (button) {
+    case PadButton.Up:
+      return way(-1, 0);
+    case PadButton.Down:
+      return way(1, 0);
+    case PadButton.Left:
+      return way(0, -1);
+    case PadButton.Right:
+      return way(0, 1);
+    case PadButton.South:
+      return way(0, 1, true);
+    default:
+      return null;
+  }
+}
+
+export class Panel {
+  readonly #settings: Settings;
+  readonly #format: i32;
+  readonly #scope: Scope = scope();
+  readonly #row: Signal<i64>;
+  readonly #live: SignalOf<{ now: Live }>;
+  #open: bool = false;
+  /** Seconds until the figures are looked at. */
+  #soon: f64 = 0.0;
+  /** The stick is still pushed from the last step. */
+  #pushed: bool = false;
+  #stage: Stage | null = null;
+  #texture: Texture | null = null;
+  #renderer: Renderer | null = null;
+  #pipeline: Pipeline | null = null;
+  #bindings: Bindings | null = null;
+  #device: i32 = -1;
+  /** Where the page begins, in points from the window's left. */
+  #left: f64 = 0.0;
+  #place: Buffer | null = null;
+
+  constructor(settings: Settings, format: i32 = Format.Bgra8) {
+    [this.#settings, this.#format] = [settings, format];
+    this.#row = this.#scope.run(() => signal<i64>(0));
+    this.#live = this.#scope.run(() => signal<{ now: Live }>({ now: NOTHING }));
+  }
+
+  get open(): bool {
+    return this.#open;
+  }
+
+  /** The setting that the keys change. */
+  get row(): i64 {
+    return this.#row.value;
+  }
+
+  /** How often it was drawn anew (tests). */
+  painted: i64 = 0;
+
+  show(on: bool): void {
+    if (on === this.#open) {
+      return;
+    }
+    this.#open = on;
+    measureFrames(on);
+    if (on) {
+      this.#live.now = NOTHING;
+      [this.#soon, this.#pushed] = [LOOKS, false];
+    } else {
+      this.#drop();
+    }
+  }
+
+  /** Makes its shaders without keeping the thread, so that it is there at once when it is opened. */
+  async prepare(): Promise<void> {
+    try {
+      await Promise.all([Renderer.prepare(Format.Rgba8), Panel.#putter(this.#format)]);
+    } catch (_) {
+      // `draw` makes them itself then, and says why it can't.
+    }
+  }
+
+  static #options(format: i32) {
+    return { name: "valley/settings", format, strip: true };
+  }
+
+  static async #putter(format: i32): Promise<void> {
+    const _ = await Pipeline.renderAsync(PUT, Panel.#options(format));
+  }
+
+  /** Hears of an event while it is open; true: it was for the page, and for nobody else. */
+  event(e: Event): bool {
+    const stage = this.#stage;
+    switch (e.kind) {
+      case "key": {
+        const to = wayOfKey(e.key);
+        if (to !== null && e.pressed) {
+          this.#go(to);
+        }
+        // (Escape, F11 and what else holds everywhere is heard before or after it.)
+        return e.key !== Key.Escape;
+      }
+      case "gamepadButton": {
+        const to = wayOfButton(e.button);
+        if (to !== null && e.pressed) {
+          this.#go(to);
+        }
+        return true;
+      }
+      case "gamepadAxis":
+        this.#push(e.axis, e.value);
+        return true;
+      case "mouseMove":
+        stage?.pointerMoved(e.x - this.#left, e.y, e.mods);
+        return true;
+      case "mouseLeave":
+        stage?.pointerLeft();
+        return true;
+      case "mouseButton":
+        stage?.pointerButton(e.pressed, e.x - this.#left, e.y, e.mods, e.button, e.clicks);
+        return true;
+      case "scroll": {
+        const _ = stage?.scrolled({ ...e, x: e.x - this.#left });
+        return true;
+      }
+      case "touch":
+        stage?.touch(e.finger, e.phase, e.x - this.#left, e.y, e.mods);
+        return true;
+      case "mouseDelta":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  #push(axis: i32, value: f64): void {
+    if (axis !== PadAxis.LeftX && axis !== PadAxis.LeftY) {
+      return;
+    }
+    const far = Math.abs(value);
+    if (this.#pushed) {
+      this.#pushed = far > BACK;
+    } else if (far > PUSHED) {
+      this.#pushed = true;
+      const by: i64 = value > 0.0 ? 1 : -1;
+      this.#go(axis === PadAxis.LeftX ? way(0, by) : way(by, 0));
+    }
+  }
+
+  #go({ down, right, round }: Way): void {
+    const { all } = this.#settings;
+    const n = all.length as i64;
+    if (down !== 0) {
+      this.#row.value = (this.#row.value + down + n) % n;
+    } else {
+      all[this.#row.value].step(right, round);
+    }
+  }
+
+  /**
+   * Over the picture in `target`, and submits it. `scale`: the window's, pixels a point; `drawn`: how large the 3D picture is; `seconds` since the
+   * last time.
+   */
+  draw(target: Texture, scale: f64, drawn: [i32, i32], seconds: f64): void {
+    if (!this.#open) {
+      return;
+    }
+    const was = meter.enter(Part.Tool);
+    this.#look(drawn, seconds);
+    this.#paint(target, scale);
+    this.#put(target, Math.round(this.#left * scale) as i32);
+    meter.to(was);
+  }
+
+  #look(drawn: [i32, i32], seconds: f64): void {
+    this.#soon -= seconds;
+    if (this.#soon > 0.0) {
+      return;
+    }
+    this.#soon = LOOKS;
+    const { frame, cpu, gpu } = frameStats();
+    this.#live.now = {
+      middle: frame === null ? null : 1000.0 / frame.median,
+      slow: frame === null ? null : 1000.0 / frame.p95,
+      card: gpu === null ? null : gpu.ms,
+      program: cpu === null ? null : cpu.median,
+      drawn,
+    };
+  }
+
+  /** The page as it is now, drawn only when it changed. */
+  #paint(target: Texture, scale: f64): void {
+    const wide = Math.min(Math.ceil(WIDTH * scale), target.width as f64) as i32;
+    const high = target.height;
+    // (On a whole pixel, or its text would be soft.)
+    const free = Math.max((target.width as f64) - REACH * scale, 0.0);
+    this.#left = Math.round(free * 0.5) / scale;
+    if (this.#device !== gpuGeneration()) {
+      this.#drop();
+      this.#device = gpuGeneration();
+    }
+    const [width, height] = [(wide as f64) / scale, (high as f64) / scale];
+    let [stage, texture] = [this.#stage, this.#texture];
+    if (stage === null) {
+      const [settings, row, live] = [this.#settings, this.#row, this.#live];
+      stage = new Stage(width, height, scale, () => (
+        <SettingsPage
+          all={settings.all}
+          row={row.value}
+          live={live.now}
+          onRow={(to) => {
+            row.value = to;
+          }}
+        />
+      ));
+      this.#stage = stage;
+    }
+    stage.resize(width, height, scale);
+    const renderer = this.#renderer ?? new Renderer(Format.Rgba8);
+    this.#renderer = renderer;
+    let anew = false;
+    if (texture === null || texture.width !== wide || texture.height !== high) {
+      this.#bindings?.dispose();
+      this.#bindings = null;
+      texture?.dispose();
+      texture = Texture.create(wide, high, Format.Rgba8, TextureUse.Target | TextureUse.Sampled);
+      this.#texture = texture;
+      anew = true;
+    }
+    if (stage.update() || anew) {
+      stage.frame();
+      renderer.render(stage.scene, texture, CLEAR);
+      this.painted += 1;
+    }
+  }
+
+  #put(target: Texture, left: i32): void {
+    const texture = this.#texture!;
+    const pipeline = this.#pipeline ?? Pipeline.render(PUT, Panel.#options(this.#format));
+    this.#pipeline = pipeline;
+    const place = this.#place ?? new Buffer(16, BufferUse.Uniform);
+    this.#place = place;
+    const corner: f32[] = [left as f32, 0.0, 0.0, 0.0];
+    place.write(corner);
+    const bindings = this.#bindings ?? pipeline.bind(0, [texture, place]);
+    this.#bindings = bindings;
+    const pass = new Pass({ name: "valley/settings", color: target });
+    pass.pipeline(pipeline);
+    pass.bind(0, bindings);
+    pass.scissor(left, 0, texture.width, texture.height);
+    pass.draw(4);
+    pass.end();
+    submit();
+  }
+
+  #drop(): void {
+    this.#stage?.dispose();
+    this.#renderer?.dispose();
+    this.#bindings?.dispose();
+    this.#texture?.dispose();
+    this.#stage = null;
+    this.#renderer = null;
+    this.#bindings = null;
+    this.#texture = null;
+    this.#place?.dispose();
+    this.#place = null;
+    this.#pipeline = null;
+  }
+
+  dispose(): void {
+    this.show(false);
+    this.#drop();
+    this.#scope.dispose();
+  }
+}
