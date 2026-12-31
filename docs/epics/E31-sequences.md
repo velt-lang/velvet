@@ -87,8 +87,9 @@ distance is a monotone cubic of time. A shared speed at each key, limited
 by the Fritsch–Carlson rule, keeps the flight moving forward without a
 sudden change of speed. An ease changes speed only near its key and
 brings it to rest there. Lens, exposure and turns follow the same fraction.
-Turns use the shortest quaternion arc. A change of angular direction at
-a turn key remains open for inspection on the valley flight.
+At each smooth camera turn the player works out one angular velocity in
+world space for both sides. Each side converts it to the pace of its
+own span. A held turn stays held. A straight turn takes the short arc.
 A fixed `look` stays fixed. A linked `look` samples
 the linked thing at the same sequence time, then the camera aims at that
 moving point. The test compares a flight with and without easing and a moving
@@ -206,6 +207,12 @@ let the editor show the game event list without calling game code. The shipped
 binary has the same ids and keys, so editor and game share one reader table.
 
 ## How others do it
+
+- [glTF cubic animation](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#interpolation-cubic)
+  supplies tangents at each key and normalises the interpolated rotation.
+- [Godot animation tracks](https://docs.godotengine.org/en/stable/classes/class_animation.html#enum-animation-interpolationtype)
+  offer linear and cubic interpolation. We keep that choice and compute
+  the two tangents from the keys at load, so a file needs only the turns.
 
 - [Unity Timeline](https://docs.unity.com/en-us/engine/6000.6/manual/packages-list/packages-all/pack-core/com-unity-timeline)
   arranges tracks and clips for cinematics, gameplay and audio. We take the
