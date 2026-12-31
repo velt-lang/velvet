@@ -64,6 +64,7 @@ for p in "$@"; do
     rpc) step "rpc: the types' promises" rpc_types ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
+      step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
   esac
 done
