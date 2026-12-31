@@ -5,7 +5,7 @@ never in a circle.
 
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive`; later `velvet` `core` | 1 |
+| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive`; later `velvet` `core` `html` | 1 |
 | 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
@@ -23,6 +23,7 @@ never in a circle.
 A name in the table is what stands behind `velvet/`: `kit` is the package `velvet/kit`. Those after "later" have their place already, and no package yet.
 
 - **Renderers don't know each other,** and none is below another: an app for one fetches nothing of the others. What they share goes into the framework or the engine.
+- **`velvet/html`** will be types only: the tags of a page, their attributes and events, for `web` and `server`.
 - **`velvet/web` and `velvet/wasm` are two things.** `web` will be a renderer, whose tags are the page's own elements. `wasm` is a platform: with it an app of `velvet/native` runs in a page, and draws itself.
 - **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
   it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.
