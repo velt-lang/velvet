@@ -26,6 +26,12 @@ This section was checked against their current documentation, not remembered fro
 
 - **egui/eframe** has a platform-agnostic UI library and an integration that runs the same app natively and in Wasm. Its web runner receives a canvas, handles browser input and persists state in browser storage; its documentation also describes the JavaScript glue and renderer choice. We take the separation between shared UI and a platform adapter, plus a runner that owns focus and persistence. We do not copy its API or make Velvet immediate-mode. [egui README](https://github.com/emilk/egui), [eframe README](https://github.com/emilk/egui/blob/main/crates/eframe/README.md)
 
+### Who calls the program
+
+Checked for the platform's piece (2026-12-30), in their sources.
+
+- **The loop.** winit gives a browser its own way in, `spawn_app`, which returns at once and lets the page call the handlers, since `run_app` can't return there without an exception. Godot hands its frame function to the page's animation frames. We take that the page calls the program, and never block it. We do otherwise what a turn is: one text for all systems (`event_loop.velt`), and only who calls it is chosen by the target (`#hosting`). A page in which nothing happens has no turns; Godot's has one for each picture. [winit: web](https://docs.rs/winit/latest/winit/platform/web/trait.EventLoopExtWebSys.html), [Godot: web_main.cpp](https://github.com/godotengine/godot/blob/master/platform/web/web_main.cpp)
+
 ## Design rules
 
 Shared Velvet code never asks which operating system it is on. `packages/gpu` and `packages/platform` expose the same contracts on all targets. Web-only code lives in `native/web` or the app's web host, and is selected by the target, as native files are selected today. The only browser-specific choices are in the host and the `native_web.velt` adapter.
