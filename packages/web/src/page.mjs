@@ -33,14 +33,16 @@ function compiled(answer) {
   const packed = answer.headers.has("content-encoding");
   const all = SIZE || (packed ? 0 : Number(answer.headers.get("content-length")));
   let come = 0;
-  const count = new TransformStream({
-    transform(piece, on) {
-      come += piece.length;
+  const count = async (pieces) => {
+    for (let next = await pieces.read(); !next.done; next = await pieces.read()) {
+      come += next.value.length;
       if (loaded && all > 0) loaded.value = Math.min(come / all, 1);
-      on.enqueue(piece);
-    },
-  });
-  return WebAssembly.compileStreaming(new Response(answer.body.pipeThrough(count), { headers: { "content-type": "application/wasm" } }));
+    }
+  };
+  count(answer.clone().body.getReader()).catch(() => {}); // what breaks off is told by the other
+  // The network's own answer, as a browser keeps the compiled program by that, for the next visit. (It takes no other type.)
+  const typed = answer.headers.get("content-type") === "application/wasm";
+  return WebAssembly.compileStreaming(typed ? answer : new Response(answer.body, { headers: { "content-type": "application/wasm" } }));
 }
 
 async function start() {
