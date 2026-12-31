@@ -33,7 +33,8 @@ const server = createServer((request, response) => {
 });
 server.listen(port, "127.0.0.1");
 const child = spawn(browser, ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
+  // (A page that is left is gone then, and not kept for Back.)
+  ...(process.env.VELVET_WEB_LEAVE === "1" ? ["--disable-features=BackForwardCache"] : []), "--no-first-run", "--no-default-browser-check", "about:blank"], { stdio: "ignore" });
 let spawnError;
 child.on("error", (error) => { spawnError = error; });
 let socket;
@@ -59,6 +60,7 @@ try {
       failed = true;
       console.error(message.params.exceptionDetails.exception?.description ?? "uncaught browser exception");
     }
+    if (message.method === "Runtime.bindingCalled") act(message.params.payload);
     pending.get(message.id)?.(message);
   };
   let socketTimer;
@@ -74,16 +76,38 @@ try {
     socket.send(JSON.stringify({ id, method, params }));
   });
   const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result?.value;
+  // What a test asks the browser itself for (`act` in test.velt): real input, another size, a permission. The answer goes back to it.
+  const act = async (asked) => {
+    const { id, method, params } = JSON.parse(asked);
+    const answer = await send(method, params).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
+      (error) => ({ id, ok: false, value: `${error.message}` }));
+    await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`);
+  };
   await send("Runtime.enable");
+  await send("Runtime.addBinding", { name: "velvetAct" });
   await send("Page.enable");
+  await send("Page.bringToFront"); // it has the keyboard, as the tab somebody looks at
   await send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
-  await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), programLimit);
-  const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
-  console.log(state.lines.join(""));
-  if (process.env.VELVET_TEST_RESULT === "1" && !state.lines.some((line) => line.includes("test result:"))) {
-    throw new Error("web-test: no test result");
+  if (process.env.VELVET_WEB_LEAVE === "1") {
+    // The page is left while its program runs, which says so at its end (platform-leave.test.velt).
+    const said = (what) => until(what, () => evaluate(`sessionStorage.velvetSaid?.includes("${what}")`), programLimit);
+    await said("READY");
+    await send("Page.navigate", { url: `http://127.0.0.1:${port}/elsewhere` });
+    await until("another page", () => evaluate("location.pathname === '/elsewhere'"), programLimit);
+    await said("LEFT");
+    console.log("the page was left, and its program was told\ntest result: 1 passed; 0 failed");
+  } else {
+    await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), programLimit).catch(async (late) => {
+      console.log(await evaluate("velvetWebTest.lines.join('')")); // how far it came
+      throw late;
+    });
+    const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
+    console.log(state.lines.join(""));
+    if (process.env.VELVET_TEST_RESULT === "1" && !state.lines.some((line) => line.includes("test result:"))) {
+      throw new Error("web-test: no test result");
+    }
+    if (failed || state.error || state.exit !== 0) process.exitCode = 1;
   }
-  if (failed || state.error || state.exit !== 0) process.exitCode = 1;
 } catch (error) {
   console.error(error.stack ?? error);
   process.exitCode = 1;
@@ -93,7 +117,11 @@ try {
   if (child.pid > 1 && child.exitCode === null) {
     if (process.platform === "win32") {
       try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
-    } else child.kill();
+    } else {
+      const gone = new Promise((resolve) => child.once("exit", resolve));
+      child.kill();
+      await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 5000))]); // its folder is in use until then
+    }
   }
   try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (error) {
     console.error(`web-test: could not remove Chrome profile: ${error.message}`);
