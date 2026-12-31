@@ -26,7 +26,8 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `apps/shop` | | the web shop | [L10](L10-shop.md) |
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
-| `packages/router`, `packages/rpc` | `velvet/router`, `velvet/rpc` | pages by address; functions of a server | their types come first |
+| `packages/router` | `velvet/router` | pages by their address, layouts, links | [L15](L15-router.md) |
+| `packages/rpc` | `velvet/rpc` | functions of a server | its types come first |
 
 ## Which import for what
 
