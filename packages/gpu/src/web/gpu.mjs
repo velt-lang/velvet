@@ -492,9 +492,6 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       }));
     },
     job_compute: (code, entryPoint) => job(code, true, (module) => ({ compute: { module, entryPoint } })),
-    gpu_compute_new: (shader, entryPoint) => keep(pipeline(device.createComputePipeline({
-      layout: "auto", compute: { module: get(shader), entryPoint },
-    }))),
     gpu_job_run(id) {
       const j = get(id);
       j.made = j.compute ? device.createComputePipeline(j.desc) : device.createRenderPipeline(j.desc);
