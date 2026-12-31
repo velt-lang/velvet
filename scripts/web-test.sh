@@ -17,7 +17,10 @@ glue=${VELT_WEB_GLUE:-$here/../toolchain/velt/crates/veltc/js/velt_web.mjs}
 cp "$glue" "$tmp/velt_web.mjs"
 cp "$here/apps/web/page/index.html" "$tmp/index.html"
 cp "$here/apps/web/page/runner.mjs" "$tmp/runner.mjs"
-cp "$here/packages/platform/src/web/"*.mjs "$here/packages/text/src/web/"*.mjs "$here/packages/core/src/web/"*.mjs "$tmp/"
+cp "$here/packages/platform/src/web/"*.mjs "$here/packages/text/src/web/"*.mjs "$here/packages/core/src/web/"*.mjs \
+  "$here/packages/files/src/web/"*.mjs "$tmp/"
+# ($VELVET_WEB_ASSETS: the folder of an app, whose files the page has.)
+[ -z "${VELVET_WEB_ASSETS:-}" ] || node "$here/scripts/web/page-folder.mjs" "$VELVET_WEB_ASSETS" - "$tmp"
 if [ "${VELVET_WEB_GPU:-0}" = 1 ]; then
   cp "${VELVET_WEB_GPU_FILE:-$here/packages/gpu/src/web/gpu.mjs}" "$tmp/gpu.mjs"
 fi

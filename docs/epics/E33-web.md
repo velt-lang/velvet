@@ -44,9 +44,22 @@ What `packages/platform` promises in a browser, and what not yet:
 - `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
-- Not there, and said in one form ("…: not in a browser"): files (step 2), choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
 - Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
+
+### An app's files in a browser
+
+`assets()` of `velvet-files` is the same seam on every system: the files in `assets` beside the app's `package.velt`, by names with "/", each read whole or as a piece, and awaited. On a page (`packages/files/src/web/`):
+
+- The names and sizes are known before the program starts, from `assets.json` beside the page; a file is loaded when it is read. Nothing is kept: what is read twice is asked for twice, and the browser's own store answers as the server's headers let it.
+- A piece is asked for with `Range`. From a server that knows none, and sends the whole file, the piece is taken out of that: right, but as slow as the whole.
+- A file of another size than `assets.json` says is an error that asks to load the page again: a newer version of the app lies on the server then, and pieces of it would be wrong without a word.
+- A server that answers with its first page where there is nothing has no list: such an app has no files, and the console says so.
+- A file that is gone, one that is refused and one that broke off are told apart, and named by the app's name for it, never by an address.
+- `Folder`, and `Pack`s of folders, are the desktop's. A page has no folders.
+- Velt's `--host` build takes no files along before a version after 0.7.0, so `scripts/web-app.sh` does it: it makes a folder with what a server has to give and nothing else (`scripts/web/page-folder.mjs`), `assets` and `assets.json` in it.
+- The files of a package that an app depends on will be found under the package's name. None has any yet, so only those names are kept free.
 
 ### Text in a browser, the first way
 
@@ -99,7 +112,8 @@ Before writing this step, map every synchronous-looking call in `gpu`, `media`, 
 | Piece | Packages and files | App writer change | Test and failure | Risk |
 |---|---|---|---|---|
 | Sound | `packages/media`, `native_web`, an AudioWorklet host | Ask for the normal media API; await ready/stop | A worklet starts, plays a short buffer and stops after the promise. Break the ready promise and require a timeout error. | Browsers require a user gesture and have different sample rates. |
-| Images and files | `packages/media`, `packages/platform`, fetch/decode host | Give an asset URL; await `load` and handle an error | A local test server returns an image, a missing file and a slow file; assert success, named failure and cancellation. | CORS, MIME and cache policy; no filesystem paths in errors. |
+| Files | `packages/files`, the page's server | Put them in `assets`; await `read` and handle an error | Whole, a piece, a server without pieces, a slow one; gone, refused, broken off (`scripts/web/files-browser.test.velt`). | No path or address in errors; what a server compresses has another size on the way |
+| Images | `packages/media`, a decode host | Await the image and handle an error | Pixel for pixel as our own decoder gives it, alpha and colour profile too. | Where a browser can't be exact our own decoder stays. |
 | Saves | `packages/core` (`persist`), the page's `localStorage`; large ones, as of levels, IndexedDB later | Settings: none. Large saves: await `read` and `write` | Settings: started again, set in another tab, hidden, no room, refused, broken (`scripts/web/core-browser.test.velt`). | 5 MiB for each address, private windows, Safari's seven days (E7) |
 | World chunks | `packages/levels` and the app loader | `await world.part(name)`; draw a loading state | Serve parts in a different order, delay one and fail one; the city remains usable and reports the failed part. | A partial world may be visible before its dependencies are ready. |
 

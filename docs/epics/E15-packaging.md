@@ -31,12 +31,10 @@ id: io.github.velt_lang.Hearth
 icon: icon.png
 category: music
 opens: wav flac mp3 m4a
-files:
 ```
 
 - `icon`: a square PNG of 1024 pixels; the script makes each system's sizes. Neither app has one yet.
 - `category`, `opens`: words of our own; one table in `scripts/package/` turns them into each system's names.
-- `files`: folders that go along, such as the city's `people`. `hello` and Hearth have none.
 
 ## How it finds its files
 
@@ -44,8 +42,9 @@ files:
 |---|---|---|
 | Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
-| The city's people (`apps/neon/src/files.velt`) | `people`, seen from where it was *started* | A call in `platform`, `filesFolder()`: `../share/<app>`, `Resources`, or beside the `.exe`. Changes a C header, so it goes to the integrator |
-| glTF files with pictures beside them | By the path given | Follows from that call |
+| An app's files | In the folder `assets` beside its `package.velt`, always: `assets()` of `velvet-files` finds them beside the program where it is packed (`assets`, `../share/assets`, `../Resources/assets`), and else going up from the program to the folder with `package.velt`; never where it was started. `package.sh` takes them along by itself | Nothing. No line in `app.txt`, no function in `vui.h` |
+| The city's people (`apps/neon/src/files.velt`) | `assets/people`, fetched, not in Git | Nothing |
+| glTF files with pictures beside them | By the path given | By name, `loadGltf(name, { from: assets() })` |
 | Settings | The user's folder; `scripts/env.sh` turns them off here | Nothing |
 | Fonts, hyphenation, ICU | The system's | Nothing; see below |
 | Places in error messages | Whole paths of the machine that built it: 9,000 in Hearth, a home folder among them | Step 1 above. Better: Velt gets an option for it |
@@ -165,7 +164,7 @@ a SHA-256 beside the file will do. The script takes a certificate's name from th
 | 2 AppImage | The same folder in one file. Its start program is another project's, pinned by its sum | The same; and by hand a double click on GNOME and KDE |
 | 3 macOS | `.app` and `.dmg` from `app.txt`; `scripts/app.sh` goes | The same, on a Mac without the checkout's paths |
 | 4 Windows | `.zip`; no console window, icon, version | The same, on a hidden desktop |
-| 5 The app's folder | `filesFolder()`, then the city as a package | Started elsewhere, it has its people |
+| 5 The app's folder | `assets()` is there; the city as a package | Started elsewhere, it has its people |
 | 6 Opened files | macOS' event; one player, not two | A song opened while it runs plays in the same window |
 
 ## Decided
