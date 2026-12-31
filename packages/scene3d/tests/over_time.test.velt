@@ -1,0 +1,208 @@
+// scene3d: smoothing over several pictures (`RendererOptions.overTime`), for what stands still: it gets nearer to the truth than samples do, comes to
+// rest, and forgets the past at a cut. The truth is a picture that looks 64 times into each pixel.
+
+import { describe, expect, it } from "velt/test";
+import { hasGpu } from "velvet-gpu";
+import {
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Quat,
+  rgb,
+  Sky,
+  vec3,
+  World,
+} from "../src/lib";
+import { Canvas } from "./canvas";
+
+const [WIDE, HIGH]: [i32, i32] = [180, 120];
+const LOOKS: i32 = 8;
+
+type Picture = { width: i64; height: i64; pixels: u8[] };
+
+/** Bars thinner than a pixel at all angles before a sky, on a ground that goes far away. */
+function scene(): World {
+  const world = new World();
+  world.sky = new Sky({ sun: vec3(0.5, 0.6, 0.4) });
+  world.add({
+    light: Light.sun({ intensity: 2.0 }),
+    position: vec3(2.0, 4.0, 3.0),
+    lookAt: vec3(0.0, 0.0, 0.0),
+  });
+  const ground = new Material({ color: rgb(0x404650), roughness: 0.8 });
+  const position = vec3(0.0, -1.0, -8.0);
+  world.add({ geometry: Geometry.box(40.0, 0.1, 40.0), material: ground, position });
+  const paint = new Material({ color: rgb(0x302018), roughness: 0.6 });
+  for (let i = 0; i < 24; i++) {
+    const a = i * 0.26;
+    const place = vec3(i * 0.3 - 3.5, 0.4, -(i % 3) * 1.5);
+    const lookAt = place + vec3(Math.sin(a), Math.cos(a), 0.3);
+    world.add({
+      geometry: Geometry.box(0.025, 0.025, 2.4),
+      material: paint,
+      position: place,
+      lookAt,
+    });
+  }
+  return world;
+}
+
+function eye(): Camera {
+  return new Camera({ position: vec3(0.0, 0.6, 5.0), lookAt: vec3(0.0, 0.2, 0.0) });
+}
+
+function overTime(scale: f64 = 1.0): Canvas {
+  return new Canvas(WIDE, HIGH, 4, { overTime: true, scale });
+}
+
+/** What `camera` sees, each pixel the mean of 64 looks. */
+function truth(world: World, camera: Camera): Picture {
+  const much = new Canvas(WIDE * LOOKS, HIGH * LOOKS, 1).picture(world, camera);
+  const [n, wide, high] = [LOOKS as i64, WIDE as i64, HIGH as i64];
+  const pixels: u8[] = [];
+  for (let y: i64 = 0; y < high; y++) {
+    for (let x: i64 = 0; x < wide; x++) {
+      for (let c: i64 = 0; c < 4; c++) {
+        let sum = 0.0;
+        for (let j: i64 = 0; j < n; j++) {
+          for (let i: i64 = 0; i < n; i++) {
+            const at = ((y * n + j) * wide * n + x * n + i) * 4 + c;
+            sum += Math.pow((much.pixels[at] as f64) / 255.0, 2.2);
+          }
+        }
+        pixels.push(Math.round(Math.pow(sum / ((n * n) as f64), 1.0 / 2.2) * 255.0) as u8);
+      }
+    }
+  }
+  return { width: wide, height: high, pixels };
+}
+
+/** How far apart two pictures are, of 255. */
+function apart(a: Picture, b: Picture): f64 {
+  let sum = 0.0;
+  for (let i = 0; i < a.pixels.length; i++) {
+    sum += Math.abs((a.pixels[i] as f64) - (b.pixels[i] as f64));
+  }
+  return sum / a.pixels.length;
+}
+
+function same(a: Picture, b: Picture): bool {
+  return a.pixels.every((v, i) => v === b.pixels[i]);
+}
+
+describe("smoothing over several pictures", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) smoothing over several pictures");
+    return;
+  }
+
+  it(
+    "is nearer to the truth after 16 still pictures than 4 samples are, also in a smaller one",
+    () => {
+      const [world, camera] = [scene(), eye()];
+      const right = truth(world, camera);
+      for (const scale of [1.0, 0.6]) {
+        const [canvas, plain] = [
+          overTime(scale),
+          new Canvas(WIDE, HIGH, 4, { scale }).picture(world, camera),
+        ];
+        const first = canvas.picture(world, camera);
+        for (let i = 0; i < 14; i++) {
+          canvas.draw(world, camera);
+        }
+        const [far, was, now] = [
+          apart(plain, right),
+          apart(first, right),
+          apart(canvas.picture(world, camera), right),
+        ];
+        const told = `size ${scale}: 4 samples ${far.toFixed(2)}, one picture ${was.toFixed(2)}, 16 of them ${now.toFixed(2)}`;
+        console.log(told);
+        expect(now < far && now < was * 0.6 ? "" : told).toBe("");
+      }
+    },
+  );
+
+  it("is nearer to it while the camera walks, too, and nothing is left where something was", () => {
+    const [world, camera, walk, one] = [scene(), eye(), overTime(), new Canvas(WIDE, HIGH, 1)];
+    for (let i = 0; i < 30; i++) {
+      camera.position = vec3(i * 0.03, 0.6, 5.0);
+      walk.draw(world, camera);
+    }
+    const right = truth(world, camera);
+    const [now, far] = [
+      apart(walk.picture(world, camera), right),
+      apart(one.picture(world, camera), right),
+    ];
+    const told = `walking ${now.toFixed(2)}, 1 sample ${far.toFixed(2)}`;
+    console.log(told);
+    expect(now < far * 0.6 ? "" : told).toBe("");
+  });
+
+  it("comes to rest when nothing moves, and goes on when something does", () => {
+    const [world, camera, canvas] = [scene(), eye(), overTime()];
+    const count = (): i64 => {
+      let n: i64 = 0;
+      while (n < 50) {
+        canvas.draw(world, camera);
+        n += 1;
+        if (!canvas.renderer.settles) {
+          return n;
+        }
+      }
+      return n;
+    };
+    // The first, and 8 after it.
+    expect(count()).toBe(9);
+    expect(count()).toBe(1);
+    camera.position = vec3(0.1, 0.6, 5.0);
+    expect(count()).toBe(9);
+    const ball = world.add({
+      geometry: Geometry.sphere(0.4),
+      material: new Material({ color: rgb(0xff2010) }),
+      position: vec3(0.0, 0.5, 1.0),
+    });
+    expect(count()).toBe(9);
+    world.setPosition(ball, vec3(0.2, 0.5, 1.0));
+    expect(count()).toBe(9);
+    expect(new Canvas(WIDE, HIGH).renderer.settles).toBe(false);
+  });
+
+  it("forgets the past at a cut, after a leap and after a turn that nobody makes", () => {
+    const world = scene();
+    const fresh = (camera: Camera): Picture => overTime().picture(world, camera);
+    for (const how of ["cut", "leap", "turn", "none"]) {
+      const [camera, canvas] = [eye(), overTime()];
+      for (let i = 0; i < 5; i++) {
+        canvas.draw(world, camera);
+      }
+      if (how === "cut") {
+        camera.position = vec3(0.4, 0.6, 5.0);
+        camera.cut();
+      } else if (how === "leap") {
+        camera.position = vec3(0.4, 0.6, 8.2);
+      } else if (how === "turn") {
+        camera.rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), degrees(55.0)) * camera.rotation;
+      } else {
+        camera.position = vec3(0.4, 0.6, 5.0);
+      }
+      // To the bit what one sees that never drew anything else.
+      const now = canvas.picture(world, camera);
+      expect(`${how} ${same(now, fresh(camera))}`).toBe(`${how} ${how !== "none"}`);
+    }
+  });
+
+  it("begins anew for a target of another size, and leaves other renderers as they are", () => {
+    const [world, camera] = [scene(), eye()];
+    const [canvas, other] = [overTime(), new Canvas(90, 60, 4)];
+    const plain = other.picture(world, camera);
+    canvas.draw(world, camera);
+    canvas.draw(world, camera);
+    canvas.renderer.render(world, camera, other.target);
+    const small = other.target.read();
+    const first = new Canvas(90, 60, 4, { overTime: true }).picture(world, camera);
+    expect(apart({ width: 90, height: 60, pixels: small }, first) < 2.0).toBe(true);
+    expect(same(other.picture(world, camera), plain)).toBe(true);
+  });
+});
