@@ -39,7 +39,7 @@ export default async function gallery(hand) {
   await hand.tab.evaluate(`(() => { const e = document.querySelector('input[aria-label="Volume"]'); e.value = 75; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await hand.heard('slider "Volume" value 75 orientation horizontal');
   hand.check("a screen reader sets a slider", true);
-  // One that counted twice would go back at once, and nobody would hear of a change.
+  // One that counted twice would go back at once. A reader may hear of it in between, so each is looked at again after the next tap.
   await hand.pressHeard("button", "Checkbox, Switch");
   await hand.heard('switch "Bluetooth" not checked');
   await hand.tap("switch", "Bluetooth");
@@ -51,7 +51,9 @@ export default async function gallery(hand) {
   await hand.heard('button "Where are my files?" not expanded');
   await hand.tap("button", "Where are my files?");
   await hand.heard('button "Where are my files?" expanded');
-  hand.check("and one on an accordion opens it", true);
+  await hand.tap("button", "Centre");
+  const opened = await hand.heard('text "center"');
+  hand.check("and one on an accordion opens it, for good", opened.some((line) => line.trim() === 'button "Where are my files?" expanded'));
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }
 
