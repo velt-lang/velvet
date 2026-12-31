@@ -29,6 +29,8 @@ tools() {
 }
 # The tests of velvet/reactive/frame, on the page's signals.
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
+# The router's tests, on the page's half of it.
+routes() { tools && node packages/router/browser/tests.mjs; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
 # A program of the common apps: $1 its folder under target/common, $2 its main file in common/, $3 its target.
 program() {
@@ -62,6 +64,8 @@ for p in "$@"; do
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     rpc) step "rpc: the types' promises" rpc_types ;;
+    router)
+      step "router: the page's half" routes ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: the types' promises" types ;;

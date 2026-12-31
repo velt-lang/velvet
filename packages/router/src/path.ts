@@ -89,7 +89,8 @@ export class Form {
         parts.push(encodeURIComponent(text));
         continue;
       }
-      const value: any = params[text];
+      // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
+      const value: any = (params ?? {})[text];
       if (typeof value !== "string" || value === "") {
         throw new RangeError(`route "${this.path}": its param "${text}" is empty`);
       }
