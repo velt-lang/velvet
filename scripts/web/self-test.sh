@@ -36,6 +36,8 @@ expect_failure() {
 }
 
 expect_success "$root/good.velt"
+# The compiler's own velt_web.mjs is taken, whatever lies elsewhere.
+VELT_WEB_GLUE=$root/good.velt expect_success "$root/good.velt"
 expect_failure "$root/fail.velt"
 expect_failure "$root/panic.velt"
 LIMIT=5 expect_failure "$root/no-end.velt"
