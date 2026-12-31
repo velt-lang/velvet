@@ -37,6 +37,8 @@ button, opens a page over the picture (`src/page.velt`), on which one chooses a 
 pictures a second there are, and full screen; it is kept for the next start (`src/settings.velt`). The key L goes from `quick` to `fine` and back.
 No code asks for a system or a card.
 
+![The valley's page of settings](../images/valley-settings.png)
+
 | | `quick` | `medium` | `fine` | `highest` |
 |---|---|---|---|---|
 | Size of the 3D picture | 0.37 to 1, begins at 0.6 | 0.5 to 1, begins at 0.66 | 0.6 to 1, begins at 0.73 | 1 |

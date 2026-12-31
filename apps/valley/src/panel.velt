@@ -22,13 +22,16 @@ import { Settings } from "./settings";
 
 const PUT = `
 @group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> corner: vec4f;
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
   return vec4f(f32(v & 1u) * 2.0 - 1.0, 1.0 - f32(v >> 1u) * 2.0, 0.0, 1.0);
 }
 @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
-  return textureLoad(image, vec2i(at.xy), 0);
+  return textureLoad(image, vec2i(at.xy - corner.xy), 0);
 }`;
 
+/** Points: in a window wider than this the page isn't at its edge, but as far from the middle as in one that is so wide. */
+const REACH: f64 = 2200.0;
 /** Seconds from one look at the figures to the next. */
 const LOOKS: f64 = 0.25;
 /** How far a stick is pushed to count, and how far back it must come before it counts again. */
@@ -93,6 +96,9 @@ export class Panel {
   #pipeline: Pipeline | null = null;
   #bindings: Bindings | null = null;
   #device: i32 = -1;
+  /** Where the page begins, in points from the window's left. */
+  #left: f64 = 0.0;
+  #place: Buffer | null = null;
 
   constructor(settings: Settings, format: i32 = Format.Bgra8) {
     [this.#settings, this.#format] = [settings, format];
@@ -166,20 +172,20 @@ export class Panel {
         this.#push(e.axis, e.value);
         return true;
       case "mouseMove":
-        stage?.pointerMoved(e.x, e.y, e.mods);
+        stage?.pointerMoved(e.x - this.#left, e.y, e.mods);
         return true;
       case "mouseLeave":
         stage?.pointerLeft();
         return true;
       case "mouseButton":
-        stage?.pointerButton(e.pressed, e.x, e.y, e.mods, e.button, e.clicks);
+        stage?.pointerButton(e.pressed, e.x - this.#left, e.y, e.mods, e.button, e.clicks);
         return true;
       case "scroll": {
-        const _ = stage?.scrolled(e);
+        const _ = stage?.scrolled({ ...e, x: e.x - this.#left });
         return true;
       }
       case "touch":
-        stage?.touch(e.finger, e.phase, e.x, e.y, e.mods);
+        stage?.touch(e.finger, e.phase, e.x - this.#left, e.y, e.mods);
         return true;
       case "mouseDelta":
         return true;
@@ -223,7 +229,7 @@ export class Panel {
     const was = meter.enter(Part.Tool);
     this.#look(drawn, seconds);
     this.#paint(target, scale);
-    this.#put(target);
+    this.#put(target, Math.round(this.#left * scale) as i32);
     meter.to(was);
   }
 
@@ -247,6 +253,9 @@ export class Panel {
   #paint(target: Texture, scale: f64): void {
     const wide = Math.min(Math.ceil(WIDTH * scale), target.width as f64) as i32;
     const high = target.height;
+    // (On a whole pixel, or its text would be soft.)
+    const free = Math.max((target.width as f64) - REACH * scale, 0.0);
+    this.#left = Math.round(free * 0.5) / scale;
     if (this.#device !== gpuGeneration()) {
       this.#drop();
       this.#device = gpuGeneration();
@@ -275,12 +284,7 @@ export class Panel {
       this.#bindings?.dispose();
       this.#bindings = null;
       texture?.dispose();
-      texture = Texture.create(
-        wide,
-        high,
-        Format.Rgba8,
-        TextureUse.Target | TextureUse.Sampled,
-      );
+      texture = Texture.create(wide, high, Format.Rgba8, TextureUse.Target | TextureUse.Sampled);
       this.#texture = texture;
       anew = true;
     }
@@ -291,16 +295,20 @@ export class Panel {
     }
   }
 
-  #put(target: Texture): void {
+  #put(target: Texture, left: i32): void {
     const texture = this.#texture!;
     const pipeline = this.#pipeline ?? Pipeline.render(PUT, Panel.#options(this.#format));
     this.#pipeline = pipeline;
-    const bindings = this.#bindings ?? pipeline.bind(0, [texture]);
+    const place = this.#place ?? new Buffer(16, BufferUse.Uniform);
+    this.#place = place;
+    const corner: f32[] = [left as f32, 0.0, 0.0, 0.0];
+    place.write(corner);
+    const bindings = this.#bindings ?? pipeline.bind(0, [texture, place]);
     this.#bindings = bindings;
     const pass = new Pass({ name: "valley/settings", color: target });
     pass.pipeline(pipeline);
     pass.bind(0, bindings);
-    pass.scissor(0, 0, texture.width, texture.height);
+    pass.scissor(left, 0, texture.width, texture.height);
     pass.draw(4);
     pass.end();
     submit();
@@ -315,6 +323,8 @@ export class Panel {
     this.#renderer = null;
     this.#bindings = null;
     this.#texture = null;
+    this.#place?.dispose();
+    this.#place = null;
     this.#pipeline = null;
   }
 
