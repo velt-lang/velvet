@@ -80,6 +80,8 @@ export interface WebContext<P> extends Context<P> { readonly root: HTMLElement }
 
 export declare function component<P = {}>(setup: (context: Context<P>) => () => Child): (props: Tag<P>) => Part;
 export declare function webComponent<P = {}>(setup: (context: WebContext<P>) => () => Child): (props: Tag<P>) => Part;
+/** `address` itself when it is a path of this app, else null: for a `next`, a link, a Referer that somebody else wrote. */
+export declare function ownPath(address: string): string | null;
 export declare function untrack<T>(read: () => T): T;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;
