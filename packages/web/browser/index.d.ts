@@ -55,7 +55,13 @@ export interface StoreContext {
 }
 export declare function defineInjectable<T>(name: string, make?: (cx: StoreContext) => T): Injectable<T>;
 
+/** Something begun and not shown yet; it is shown by being given in a render. The rules: packages/core/src/begun.velt. */
+export interface Begun extends Part { readonly ready: boolean; end(): void }
+/** What a component is given beside its names, for a package such as a router. */
+export interface Out { begins(): (child: Child) => Begun }
+
 export interface Context<P> extends StoreContext {
+  readonly out: Out;
   readonly props: Props<P>;
   readonly slots: Slots<P>;
   onCreated(run: Hook): void;
