@@ -1,9 +1,11 @@
-# E34: houses for the valley, made from parts
+# Houses for the valley, made from parts (a part of E34)
+
+This is a part of [E34, looks](E34-looks.md), not an epic of its own.
 
 **Goal:** buildings that look as if somebody built them: a clubhouse with a terrace and lit windows, two or three cabins, a bridge, benches, a sign and a mat at each tee. In the
 evening their windows are what one comes back to.
 
-**Status:** a plan; nothing is built. **Folder:** `apps/valley/src/houses/`. It becomes a package when a second game wants it (E28, rule 2). It belongs to E34 (looks); the game that is played among them is E35.
+**Status:** cabin, clubhouse, bridge, mat, bench and sign are built as parts; none stands in the valley yet. **Folder:** `apps/valley/src/houses/`. It becomes a package when a second game wants it (E28, rule 2). The game that is played among them is E35.
 
 ## How others do it
 
@@ -22,11 +24,13 @@ parts is the source of the picture, of the simple form *and* of what stops a dis
 const cabin = house({ kind: "cabin", wide: 5.2, deep: 4.2, high: 2.4, seed: 7 });
 ```
 
-`house` returns **parts**, plain data: a log from here to there and so thick, a board, a pane, a stone. Three readers take them:
+`house` returns **parts**, plain data: a log from here to there and so thick, a board, a pane, a stone. Four readers take them:
 
 1. **Near:** logs with 12 sides that are cut at their ends, each a little crooked, thicker at one end and turned its own way; boards with a bevelled edge; shingles in rows, each a little askew. All that has one material becomes one geometry, so that a cabin is some 5 draws.
-2. **Far:** walls as one face a side, with the logs in the normal and the colour; the roof as two slabs with an edge. Same outline: eaves, chimney and corner ends stay.
-3. **Body:** one fixed body: a box for each log, board and post, two slabs for the roof. A disc that hits the end of a log glances off that end, as one sees it.
+2. **Some steps away,** from 15 m on: the same parts with fewer corners.
+3. **Far,** from 40 m on: walls as one face a side, with the logs in the normal and the colour; the roof as two slabs with an edge. Same outline: eaves, chimney and corner ends stay, and so do bars, railings and the rooms behind the panes, as one sees those change first.
+   One form goes over into the next within 0.3 seconds, as the trees' do.
+4. **Body:** one fixed body: a box for each log, board and post, two slabs for the roof. A disc that hits the end of a log glances off that end, as one sees it.
 
 | Part | Numbers (first guess, to be judged beside a person of 1.75 m) |
 |---|---|
