@@ -1,0 +1,218 @@
+// valley (internal): `House`, something that was built, where one sees it: all its parts near by, the same parts with fewer corners some
+// steps away, and a simple form from far away. One goes over into the next as the trees' forms do: for a moment each pixel has one of both.
+
+import {
+  degrees,
+  expectMaterial,
+  Geometry,
+  Light,
+  Object3D,
+  Quat,
+  rgb,
+  Vec3,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { Looked } from "./look";
+import { Built } from "./parts";
+import { Form, FORMS, Look, LOOKS, shapedOf } from "./shaped";
+
+/** Beyond a distance the simpler form comes; the other comes back so much nearer, or at the edge it would go to and fro. */
+const BACK: f64 = 0.9;
+/** Seconds that one form takes to go over into another. */
+const CHANGE: f64 = 0.3;
+
+/** From how many metres on a house has its middle and its far form. */
+export struct Reach {
+  readonly middle: f64;
+  readonly far: f64;
+}
+
+export const REACH: Reach = { middle: 15.0, far: 40.0 };
+
+export type HousePlace = {
+  /** Where the middle of its floor is. */
+  readonly at: Vec3;
+  /** Around y, in radians: 0 has its front towards +z. */
+  readonly turn: f64;
+  /** How high the land is there. */
+  readonly ground: f64;
+  /** So many of its windows throw light onto the ground, at most. Default: all. */
+  readonly lamps?: i64;
+};
+
+/** Of what falls out of a window: it reaches the ground some steps before the house, and has no edge. */
+const GLOW = { color: rgb(0xffa04c), intensity: 5.0, range: 9.0, angle: degrees(68.0) };
+
+export function turnOf(turn: f64): Quat {
+  return Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn);
+}
+
+/** One form in the world: a shape for each look, below one object. */
+type Shown = {
+  readonly all: Object3D;
+  readonly shapes: { readonly object: Object3D; readonly look: Look }[];
+  readonly triangles: i64;
+};
+
+export class House {
+  readonly #world: World;
+  readonly #looked: Looked;
+  readonly #at: Vec3;
+  /** Near, middle and far. */
+  readonly #forms: Shown[];
+  #level: i64 = 0;
+  /** The form that goes, and how much of it has gone. */
+  #from: i64 = 0;
+  #done: f64 = 1.0;
+  #drawn: bool = false;
+  readonly #lamps: Light[] = [];
+
+  constructor(world: World, built: Built, looked: Looked, place: HousePlace) {
+    this.#world = world;
+    this.#looked = looked;
+    this.#at = place.at;
+    this.#forms = FORMS.map((form) => shownOf(world, built, form, looked, place));
+    for (const { all } of this.#forms.slice(1)) {
+      world.setVisible(all, false);
+    }
+    // (Or the first change would hold up a picture until its shaders are there.)
+    for (const look of LOOKS) {
+      const faded = looked.changing(look);
+      if (faded !== null) {
+        expectMaterial(world, faded, true);
+      }
+    }
+    for (const { at, way } of built.lamps.slice(0, place.lamps ?? built.lamps.length)) {
+      const { color, range, angle } = GLOW;
+      const light = Light.spot({
+        color,
+        range,
+        angle,
+        intensity: 0.0,
+        softness: 1.0,
+        specular: false,
+      });
+      const from = place.at + turnOf(place.turn).rotate(at);
+      world.add({ light, position: from, lookAt: from + turnOf(place.turn).rotate(way) });
+      this.#lamps.push(light);
+    }
+  }
+
+  /** Of its near, its middle and its far form. */
+  get triangles(): i64[] {
+    return this.#forms.map((f) => f.triangles);
+  }
+
+  /** How much light falls out of its windows: 0 by day, 1 in the evening. (What is behind the panes: `Looked.evening`.) */
+  evening(part: f64): void {
+    for (const lamp of this.#lamps) {
+      lamp.intensity = GLOW.intensity * part;
+    }
+  }
+
+  get lamps(): readonly Light[] {
+    return this.#lamps;
+  }
+
+  /** 0 near by, 1 some steps away, 2 far away: what it shows, or is about to. */
+  get level(): i64 {
+    return this.#level;
+  }
+
+  /** Whether one form still goes over into another. */
+  get changes(): bool {
+    return this.#done < 1.0;
+  }
+
+  /** For an eye at a place, `seconds` after the last picture. The first one has the right form at once. */
+  draw(eye: Vec3, seconds: f64, reach: Reach = REACH): void {
+    if (this.changes) {
+      this.#done += seconds / CHANGE;
+      if (this.changes) {
+        this.#mix();
+        return;
+      }
+      this.#end();
+    }
+    const level = this.#wanted(eye.distanceTo(this.#at), reach);
+    if (level !== this.#level) {
+      this.#begin(level);
+      if (!this.#drawn) {
+        this.#done = 1.0;
+        this.#end();
+      }
+    }
+    this.#drawn = true;
+  }
+
+  #wanted(away: f64, { middle, far }: Reach): i64 {
+    const level: i64 = away >= far ? 2 : away >= middle ? 1 : 0;
+    const edge = this.#level === 2 ? far : middle;
+    return level < this.#level && away > edge * BACK ? this.#level : level;
+  }
+
+  #begin(level: i64): void {
+    [this.#from, this.#level, this.#done] = [this.#level, level, 0.0];
+    this.#world.setVisible(this.#forms[level].all, true);
+    this.#dress(true);
+    this.#mix();
+  }
+
+  #end(): void {
+    this.#dress(false);
+    this.#world.setVisible(this.#forms[this.#from].all, false);
+  }
+
+  /** What the two forms wear while they change, and after it. Looks without a material for that are the coming form's at once. */
+  #dress(changing: bool): void {
+    for (const level of [this.#from, this.#level]) {
+      for (const { object, look } of this.#forms[level].shapes) {
+        const faded = this.#looked.changing(look);
+        if (faded === null) {
+          this.#world.setVisible(object, !changing || level === this.#level);
+          continue;
+        }
+        this.#world.setMaterial(object, changing ? faded : this.#looked.of(look));
+        this.#world.setCustom(object, 0.0, 0.0);
+      }
+    }
+  }
+
+  /** Says to both how far the change is (`shown` in look.velt). */
+  #mix(): void {
+    for (const level of [this.#from, this.#level]) {
+      for (const { object, look } of this.#forms[level].shapes) {
+        if (this.#looked.changing(look) !== null) {
+          this.#world.setCustom(object, this.#done, level === this.#level ? 1.0 : 0.0);
+        }
+      }
+    }
+  }
+}
+
+function shownOf(
+  world: World,
+  built: Built,
+  form: Form,
+  looked: Looked,
+  { at, turn, ground }: HousePlace,
+): Shown {
+  const all = world.add({ position: at, rotation: turnOf(turn) });
+  const shapes: { readonly object: Object3D; readonly look: Look }[] = [];
+  let triangles: i64 = 0;
+  for (const look of LOOKS) {
+    const data = shapedOf(form === "far" ? built.far : built.near, look, form);
+    if (data !== null) {
+      const geometry = new Geometry(data);
+      triangles += geometry.triangles;
+      const object = world.add({ geometry, material: looked.of(look), parent: all });
+      if (look === "stone") {
+        // Earth lies against their feet.
+        world.setCustom(object, ground, 0.5);
+      }
+      shapes.push({ object, look });
+    }
+  }
+  return { all, shapes, triangles };
+}

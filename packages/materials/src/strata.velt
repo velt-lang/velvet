@@ -1,0 +1,272 @@
+// materials: `packStratum` and `strataImages`, what a ground of several materials is made of: images of each, laid into two arrays that a
+// shader reads by a number; and `stratumAt`, which reads them.
+
+import { gpu, Sampler, Texture2DArray, Vec2f, Vec3f, vec3f } from "velt/gpu";
+import { Format, Shape, Texture, TextureUse } from "velvet-gpu";
+import { Vec3, vec3 } from "velvet-math";
+
+/**
+ * A material as its images are: square, all of one size, a power of two, four bytes a pixel as `decode` gives them, repeating to all sides.
+ */
+export type StratumImages = {
+  /** sRGB, without light or shadow in it. */
+  colour: readonly u8[];
+  /** Which way it faces, y up, as in glTF. */
+  normal: readonly u8[];
+  /** Red: how open a place is. Green: roughness. Blue: height, from 0 to 1. */
+  orh: readonly u8[];
+};
+
+/** A material ready for the graphics card, with all of its levels, the largest first. */
+export type Stratum = {
+  size: i64;
+  /** Colour, and the height as its alpha. */
+  looks: u8[][];
+  /** Slope to x and to y, roughness, openness. */
+  faces: u8[][];
+};
+
+/** What a material is at a place. */
+export struct StratumHere {
+  readonly color: Vec3f;
+  readonly height: f32;
+  /** Which way it faces: x and y as in the image, z away from it. */
+  readonly normal: Vec3f;
+  readonly roughness: f32;
+  readonly open: f32;
+}
+
+/** Numbers that a pixel has while its levels are made: colour, height, normal, roughness, openness. */
+const NUMBERS: i64 = 9;
+
+function linearOf(byte: f64): f64 {
+  const c = byte / 255.0;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+function byteOf(x: f64): u8 {
+  return Math.round(Math.min(Math.max(x, 0.0), 1.0) * 255.0) as u8;
+}
+
+function srgbOf(x: f64): u8 {
+  return byteOf(x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1.0 / 2.4) - 0.055);
+}
+
+/**
+ * Lays a material's images together, on any thread: some tenths of a second for 1024 pixels, so not on the window's. Smaller
+ * levels are the mean of four pixels each time, colours as light and not as bytes. Where the normals of a pixel look all ways their mean is
+ * short: what is lost there comes back as roughness, or wet stones and leaves would glitter from afar.
+ */
+export function packStratum(size: i64, images: StratumImages): Stratum {
+  const { colour, normal, orh } = images;
+  const wanted = size * size * 4;
+  if (size < 1 || (size & (size - 1)) !== 0) {
+    throw new RangeError(`materials: images of ${size} pixels; it has to be a power of two`);
+  }
+  for (const [name, image] of [
+    ["colour", colour],
+    ["normal", normal],
+    ["orh", orh],
+  ] as [string, readonly u8[]][]) {
+    if (image.length as i64 !== wanted) {
+      throw new RangeError(
+        `materials: ${name} has ${image.length} bytes, and ${size} x ${size} pixels have ${wanted}`,
+      );
+    }
+  }
+  const made: Stratum = { size, looks: [wholeLooks(images)], faces: [wholeFaces(images)] };
+  if (size === 1) {
+    return made;
+  }
+  // (From the largest straight to the next: as numbers the largest alone would take 38 MB.)
+  let level = firstHalved(images, size);
+  for (let side = size / 2;; side /= 2) {
+    made.looks.push(looksOf(level));
+    made.faces.push(facesOf(level));
+    if (side === 1) {
+      return made;
+    }
+    level = halved(level, side);
+  }
+}
+
+function wholeLooks({ colour, orh }: StratumImages): u8[] {
+  const to: u8[] = Buffer.alloc(colour.length);
+  for (let i: i64 = 0; i < (colour.length as i64); i += 4) {
+    to[i] = colour[i];
+    to[i + 1] = colour[i + 1];
+    to[i + 2] = colour[i + 2];
+    to[i + 3] = orh[i + 2];
+  }
+  return to;
+}
+
+function wholeFaces({ normal, orh }: StratumImages): u8[] {
+  const to: u8[] = Buffer.alloc(normal.length);
+  for (let i: i64 = 0; i < (normal.length as i64); i += 4) {
+    const n = facing(normal, i);
+    to[i] = byteOf(n.x * 0.5 + 0.5);
+    to[i + 1] = byteOf(n.y * 0.5 + 0.5);
+    to[i + 2] = orh[i + 1];
+    to[i + 3] = orh[i];
+  }
+  return to;
+}
+
+/** 1 long: a JPEG's normals aren't quite, and that would count as rough. */
+function facing(normal: readonly u8[], i: i64): Vec3 {
+  return vec3(side(normal[i]), side(normal[i + 1]), side(normal[i + 2])).normalized();
+}
+
+/** The numbers of the level below the largest: the mean of four pixels each. */
+function firstHalved({ colour, normal, orh }: StratumImages, size: i64): f32[] {
+  const light: f64[] = [];
+  for (let b = 0.0; b < 256.0; b++) {
+    light.push(linearOf(b) * 0.25);
+  }
+  const half = size / 2;
+  const to: f32[] = new Array<f32>(half * half * NUMBERS).fill(0.0);
+  for (let y: i64 = 0; y < size; y++) {
+    for (let x: i64 = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const at = (y / 2 * half + x / 2) * NUMBERS;
+      const n = facing(normal, i);
+      to[at] += light[colour[i] as i64] as f32;
+      to[at + 1] += light[colour[i + 1] as i64] as f32;
+      to[at + 2] += light[colour[i + 2] as i64] as f32;
+      to[at + 3] += (orh[i + 2] as f32) / 1020.0;
+      to[at + 4] += (n.x * 0.25) as f32;
+      to[at + 5] += (n.y * 0.25) as f32;
+      to[at + 6] += (n.z * 0.25) as f32;
+      to[at + 7] += (orh[i + 1] as f32) / 1020.0;
+      to[at + 8] += (orh[i] as f32) / 1020.0;
+    }
+  }
+  return to;
+}
+
+function side(byte: u8): f64 {
+  return byte as f64 / 127.5 - 1.0;
+}
+
+function halved(from: readonly f32[], side: i64): f32[] {
+  const to: f32[] = [];
+  const row = side * NUMBERS;
+  for (let y: i64 = 0; y < side; y += 2) {
+    for (let x: i64 = 0; x < side; x += 2) {
+      const at = y * row + x * NUMBERS;
+      for (let n = at; n < at + NUMBERS; n++) {
+        to.push((from[n] + from[n + NUMBERS] + from[n + row] + from[n + row + NUMBERS]) * 0.25);
+      }
+    }
+  }
+  return to;
+}
+
+function looksOf(level: readonly f32[]): u8[] {
+  const to: u8[] = [];
+  for (let i: i64 = 0; i < (level.length as i64); i += NUMBERS) {
+    to.push(
+      srgbOf(level[i] as f64),
+      srgbOf(level[i + 1] as f64),
+      srgbOf(level[i + 2] as f64),
+      byteOf(level[i + 3] as f64),
+    );
+  }
+  return to;
+}
+
+function facesOf(level: readonly f32[]): u8[] {
+  const to: u8[] = [];
+  for (let i: i64 = 0; i < (level.length as i64); i += NUMBERS) {
+    const [x, y, z] = [level[i + 4] as f64, level[i + 5] as f64, level[i + 6] as f64];
+    const long = Math.min(Math.max(Math.hypot(x, y, z), 0.05), 1.0);
+    to.push(
+      byteOf(x / long * 0.5 + 0.5),
+      byteOf(y / long * 0.5 + 0.5),
+      byteOf(roughened(level[i + 7] as f64, long)),
+      byteOf(level[i + 8] as f64),
+    );
+  }
+  return to;
+}
+
+/**
+ * How rough a surface looks whose normals have a mean that is `long`. How wide they are spread is by a formula of Toksvig's; it adds to the
+ * width of what the surface mirrors, which goes with the fourth power of the roughness.
+ */
+export function roughened(roughness: f64, long: f64): f64 {
+  const spread = (1.0 - long) / long;
+  return Math.min(roughness ** 4.0 + 2.0 * spread, 1.0) ** 0.25;
+}
+
+/** Both arrays on the graphics card. Whoever made them disposes of them. */
+export struct Strata {
+  /** `Format.Rgba8Srgb` */
+  readonly looks: Texture;
+  readonly faces: Texture;
+}
+
+/**
+ * Lays materials into the arrays, the first as number 0. All need the same size: four of 1024 pixels take 45 MB. They go with a lost graphics
+ * card (`Material.imagesLost`): keep what `packStratum` gave, or make it again.
+ */
+export function strataImages(all: readonly Stratum[]): Strata {
+  const size = all.at(0)?.size ?? 0;
+  if (size === 0 || all.some((s) => s.size !== size)) {
+    throw new RangeError(
+      `materials: strata need one size, and these have ${all.map((s) => s.size).join(", ")}`,
+    );
+  }
+  return {
+    looks: arrayOf("materials/strata", Format.Rgba8Srgb, size, all.map((s) => s.looks)),
+    faces: arrayOf("materials/strata faces", Format.Rgba8, size, all.map((s) => s.faces)),
+  };
+}
+
+function arrayOf(name: string, format: i32, size: i64, all: readonly u8[][][]): Texture {
+  const made = Texture.make({
+    name,
+    width: size as i32,
+    height: size as i32,
+    format,
+    use: TextureUse.Sampled,
+    mips: 0,
+    layers: all.length as i32,
+    shape: Shape.Array,
+  });
+  for (const [layer, levels] of all.entries()) {
+    for (const [mip, pixels] of levels.entries()) {
+      const one = made.view({ layer: layer as i32, mip: mip as i32 });
+      one.write(0, 0, one.width, one.height, pixels);
+      one.dispose();
+    }
+  }
+  return made;
+}
+
+/**
+ * The material `layer` at `at`, where 1 is a side of its image. `level`: 0 for the largest, the logarithm to base 2 of how many of its pixels
+ * one of the picture covers; so it may stand under a condition. Two look-ups.
+ */
+@gpu
+export function stratumAt(
+  looks: Texture2DArray,
+  faces: Texture2DArray,
+  by: Sampler,
+  at: Vec2f,
+  layer: i32,
+  level: f32,
+): StratumHere {
+  const look = looks.sampleLevel(by, at, layer, level);
+  const face = faces.sampleLevel(by, at, layer, level);
+  const x: f32 = face.x * 2.0 - 1.0;
+  const y: f32 = face.y * 2.0 - 1.0;
+  return {
+    color: look.xyz,
+    height: look.w,
+    normal: vec3f(x, y, Math.sqrt(Math.max(1.0 - x * x - y * y, 0.0))),
+    roughness: face.z,
+    open: face.w,
+  };
+}

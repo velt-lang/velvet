@@ -1,6 +1,7 @@
 // Tests: input as the OS gives it, and a stand-in for the input method. Nothing here reaches other
 // apps, and nothing outside tests calls it.
 #import "mac.h"
+#include "../link.h"
 #import <objc/runtime.h>
 
 // The keys of a pair, left and right, and the flag's bit that is each one's own (IOLLEvent.h).
@@ -369,6 +370,7 @@ void vui_test_ghosts(int32_t on) {
     vui_play_clipboard(on);
   }
   ghosts = on;
+  vui_links_noted(on);
 }
 
 void vui_test_interrupt(vui_window *w, int32_t which, int32_t on) {

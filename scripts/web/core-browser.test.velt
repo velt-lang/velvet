@@ -1,0 +1,204 @@
+// An app's settings in a browser (`persist` of velvet-core): scripts/web-package-test.sh copies this beside the package's tests:
+// WEB_BROWSER_TEST=1 WEB_TEST_FILES=core-browser.test.velt scripts/web-package-test.sh core
+import { persist, saved } from "../src/persist";
+import { flush, scope, SignalOf } from "velvet-reactive";
+import { act, describe, expect, it } from "velt/test";
+
+type Kept = { look: string; volume: f64 };
+
+async function page(code: string): Promise<string> {
+  return await act(
+    "Runtime.evaluate",
+    JSON.stringify({ expression: code, returnByValue: true, awaitPromise: true }),
+  );
+}
+
+/** What the page keeps for the app `counter`, as the text it is. */
+async function text(what: string = "settings"): Promise<string> {
+  return JSON.parse<string>(
+    await page(`localStorage.getItem("velvet /counter ${what}") ?? "nothing"`),
+  );
+}
+
+/** The app from its start to its end, as after the page was loaded again. */
+async function started(use: (kept: SignalOf<Kept>) => Promise<void>): Promise<void> {
+  const life = scope();
+  const kept = life.run(() => persist<Kept>("counter", { look: "ember", volume: 0.7 }));
+  await use(kept);
+  life.dispose();
+  await saved();
+}
+
+/** Does something to the page's storage as another tab does, of which a browser tells this one. Once that is told, `code` is over. */
+async function elsewhere(code: string): Promise<void> {
+  const _ = await page(`(async () => {
+    const tab = document.body.appendChild(document.createElement("iframe")).contentWindow;
+    const heard = (key, value) => new Promise((go) => addEventListener("storage", function on(e) {
+      if (e.key === key && e.newValue === value) go(removeEventListener("storage", on));
+    }));
+    const all = heard("over", null);
+    tab.eval(${JSON.stringify(code)});
+    tab.localStorage.setItem("over", "1");
+    tab.localStorage.removeItem("over");
+    await all;
+    tab.frameElement.remove();
+  })()`);
+}
+
+async function empty(): Promise<void> {
+  await elsewhere("localStorage.clear()");
+  const _ = await page("globalThis.told = []; console.error = (t) => told.push(t); 0");
+}
+
+describe("settings in a browser", () => {
+  it("are there again at the next start, under the page's path and the app's name", async () => {
+    await empty();
+    await started(async (kept) => {
+      kept.look = "ice";
+    });
+    expect((await text()).replaceAll("\n", "")).toBe(`{  "look": "ice"}`);
+    await started(async (kept) => {
+      expect(kept.look).toBe("ice");
+      expect(kept.volume).toBe(0.7);
+    });
+    expect(await page("Object.keys(localStorage).join()")).toBe(`"velvet /counter settings"`);
+  });
+
+  it("keep what another tab has set meanwhile", async () => {
+    await empty();
+    await started(async (kept) => {
+      await elsewhere(
+        `localStorage.setItem("velvet /counter settings", '{"volume": 0.2, "later": 1}')`,
+      );
+      kept.look = "ice";
+      flush();
+    });
+    expect((await text()).replaceAll("\n", "")).toBe(
+      `{  "look": "ice",  "volume": 0.2,  "later": 1}`,
+    );
+  });
+
+  it("are written at once when the page is hidden", async () => {
+    await empty();
+    await started(async (kept) => {
+      kept.volume = 0.1;
+      flush();
+      expect(await text()).toBe("nothing");
+      const began = performance.now();
+      const _ = await act("Target.createTarget", `{"url":"about:blank"}`);
+      expect(await page("document.visibilityState")).toBe(`"hidden"`);
+      expect(await text()).toContain(`"volume": 0.1`);
+      expect(performance.now() - began < 450.0).toBe(true);
+      const __ = await act("Page.bringToFront", "{}");
+    });
+  });
+
+  it("let the app go on when the browser has no room, and say so once", async () => {
+    await empty();
+    const _ = await page(
+      `(() => { let part = "x".repeat(1 << 20); while (part) { try { localStorage.setItem("full " + part.length + Math.random(), part); }
+        catch { part = part.slice(0, part.length >> 1); } } })(); 0`,
+    );
+    await started(async (kept) => {
+      for (const volume of [0.1, 0.2, 0.3]) {
+        kept.volume = volume;
+        await saved();
+      }
+      expect(kept.volume).toBe(0.3);
+    });
+    expect(await text()).toBe("nothing");
+    // What wasn't written isn't there at the next start.
+    await started(async (kept) => {
+      expect(kept.volume).toBe(0.7);
+    });
+    expect(await page("told.join('').split('persist:').length - 1")).toBe("1");
+    expect(await page("told.join('')")).toContain(
+      "can't be written: the browser has no more room for this address",
+    );
+  });
+
+  it("let the app go on when the browser refuses, and say so once", async () => {
+    await empty();
+    const _ = await page(`const real = Object.getOwnPropertyDescriptor(window, "localStorage");
+       globalThis.giveBack = () => Object.defineProperty(window, "localStorage", real);
+       Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("no", "SecurityError"); } }); 0`);
+    // As the page begins it finds none, and begins all the same.
+    expect(
+      await page(
+        `import("./kept.mjs").then((kept) => kept.default.page({}, { tell() {} }).texts.length)`,
+      ),
+    ).toBe("0");
+    await started(async (kept) => {
+      expect(kept.look).toBe("ember");
+      kept.look = "ice";
+      await saved();
+      kept.look = "coal";
+      await saved();
+      expect(kept.look).toBe("coal");
+    });
+    expect(await page("told.join('').split('persist:').length - 1")).toBe("1");
+    expect(await page("told.join('')")).toContain(
+      "the browser lets this page keep nothing (SecurityError)",
+    );
+    const __ = await page("giveBack(); 0");
+  });
+
+  it("put a text that nobody can read aside", async () => {
+    await empty();
+    await elsewhere(`localStorage.setItem("velvet /counter settings", "{ half")`);
+    await started(async (kept) => {
+      expect(kept.look).toBe("ember");
+      kept.look = "ice";
+    });
+    expect(await text("broken")).toBe("{ half");
+    expect(await text()).toContain(`"ice"`);
+  });
+
+  it("leave a broken text where it is when it can't be put aside", async () => {
+    await empty();
+    await elsewhere(`localStorage.setItem("velvet /counter settings", "{ half")`);
+    const _ = await page(`const set = Storage.prototype.setItem;
+       globalThis.giveBack = () => (Storage.prototype.setItem = set);
+       Storage.prototype.setItem = function (key, text) { if (key.endsWith("broken")) throw new DOMException("no", "QuotaExceededError"); set.call(this, key, text); }; 0`);
+    await started(async (kept) => {
+      kept.look = "ice";
+      await saved();
+    });
+    expect(await text()).toBe("{ half");
+    expect(await page("told.join('')")).toContain("the browser has no more room for this address");
+    const __ = await page("giveBack(); 0");
+  });
+
+  it("keep what another tab has set, also when no browser told of it", async () => {
+    await empty();
+    const other = `localStorage.setItem("velvet /counter settings", '{"volume": 0.2}')`;
+    await started(async (kept) => {
+      // (The page's own writes are told to nobody, like another tab's while this page lies in the cache for Back.)
+      const _ = await page(`${other}; 0`);
+      kept.look = "ice";
+      await saved();
+      expect((await text()).replaceAll("\n", "")).toBe(`{  "look": "ice",  "volume": 0.2}`);
+      // A broken one too: it is put aside as it stands now.
+      const __ = await page(`localStorage.setItem("velvet /counter settings", "{ half"); 0`);
+      kept.look = "coal";
+    });
+    expect(await text("broken")).toBe("{ half");
+    expect((await text()).replaceAll("\n", "")).toBe(`{  "look": "coal"}`);
+  });
+
+  it("are read anew when the page comes back", async () => {
+    for (const back of [
+      `dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))`,
+      `document.dispatchEvent(new Event("resume"))`,
+      `document.dispatchEvent(new Event("visibilitychange"))`,
+    ]) {
+      await empty();
+      const _ = await page(
+        `localStorage.setItem("velvet /counter settings", '{"volume": 0.2}'); ${back}; 0`,
+      );
+      await started(async (kept) => {
+        expect(kept.volume).toBe(0.2);
+      });
+    }
+  });
+});

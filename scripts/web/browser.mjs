@@ -1,0 +1,123 @@
+// web: Chromium without a window, driven through its debugging WebSocket: what the runner of the packages' tests (test.mjs) and that of
+// whole apps (app-test.mjs) share.
+
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serve } from "./serve.mjs";
+
+const STARTUP = 30000;
+let spawnError;
+
+/** Asks until the answer is something, or throws after so many milliseconds. */
+export async function until(what, ask, milliseconds) {
+  const end = Date.now() + milliseconds;
+  for (;;) {
+    if (spawnError) throw new Error(`web-test: browser: ${spawnError.message}`);
+    const remaining = end - Date.now();
+    if (remaining <= 0) throw new Error(`web-test: deadline waiting for ${what}`);
+    let timer;
+    let value;
+    try {
+      value = await Promise.race([
+        Promise.resolve().then(ask).catch(() => null),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`web-test: deadline waiting for ${what}`)), remaining); }),
+      ]);
+    } finally { clearTimeout(timer); }
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** What a page is told that its user wants: light colours, and motion. */
+export const CALM = [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: "no-preference" }];
+
+/**
+ * Serves `folder` (`odd`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
+ * `send(method, params)`, a call of the protocol, which throws when there is no answer within `limit` ms; `evaluate(code)`, a value of the page's; `on(method, fn)`, an event of the protocol.
+ */
+export async function withBrowser(folder, { path, flags = [], odd, limit = 60000 }, use) {
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd);
+  const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
+  // (A stand-in for a browser is a script, which Windows doesn't start by its name.)
+  const [program, ...first] = path?.endsWith(".mjs") ? [process.execPath, path] : [path || findBrowser()];
+  const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
+    "--no-first-run", "--no-default-browser-check", "--mute-audio", "about:blank"], { stdio: "ignore" });
+  child.on("error", (error) => { spawnError = error; });
+  let socket;
+  try {
+    const debugging = await until("Chrome debugging port", () => {
+      const file = join(profile, "DevToolsActivePort");
+      if (!existsSync(file)) return null;
+      const [portText] = readFileSync(file, "utf8").trim().split(/\r?\n/);
+      const value = Number(portText);
+      return Number.isInteger(value) && value > 0 ? value : null;
+    }, STARTUP);
+    const page = await until("browser page", async () => {
+      const pages = await fetch(`http://127.0.0.1:${debugging}/json/list`).then((r) => r.json());
+      return pages.find((item) => item.type === "page");
+    }, STARTUP);
+    socket = new WebSocket(page.webSocketDebuggerUrl);
+    const [pending, heard] = [new Map(), new Map()];
+    let next = 0;
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      heard.get(message.method)?.(message.params);
+      pending.get(message.id)?.(message);
+      pending.delete(message.id);
+    };
+    let opened = false;
+    socket.onopen = () => { opened = true; };
+    await until("the browser's WebSocket", () => opened, STARTUP);
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++next;
+      const late = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`web-test: deadline waiting for the browser's answer to ${method}`));
+      }, limit);
+      pending.set(id, (message) => {
+        clearTimeout(late);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
+      });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+    const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.value;
+    // The same on every machine, whatever its user wants. (A test may set others.)
+    await send("Emulation.setEmulatedMedia", { features: CALM });
+    await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on: (method, fn) => heard.set(method, fn) });
+  } finally {
+    socket?.close();
+    server.close();
+    server.closeAllConnections(); // or this would go on for as long as somebody holds one
+    await end(child);
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (error) {
+      console.error(`web-test: could not remove Chrome profile: ${error.message}`);
+    }
+  }
+}
+
+/** Ends the browser that was started here, and waits until it is gone, as its folder is in use until then. */
+async function end(child) {
+  if (!(child.pid > 1) || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
+    return;
+  }
+  const gone = new Promise((resolve) => child.once("exit", resolve));
+  child.kill();
+  await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 5000))]);
+}
+
+function findBrowser() {
+  const { PROGRAMFILES, "PROGRAMFILES(X86)": older, LOCALAPPDATA } = process.env;
+  const usual = process.platform === "win32"
+    ? [PROGRAMFILES, older, LOCALAPPDATA].filter(Boolean).flatMap((at) => [join(at, "Google/Chrome/Application/chrome.exe"), join(at, "Microsoft/Edge/Application/msedge.exe")])
+    : ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"];
+  for (const path of usual) if (existsSync(path)) return path;
+  for (const name of ["chromium", "chromium-browser", "google-chrome", "chrome"]) {
+    try { execFileSync("sh", ["-c", `command -v ${name}`], { stdio: "ignore" }); return name; } catch {}
+  }
+  throw new Error("web-test: no Chrome was found: set BROWSER to one");
+}

@@ -110,6 +110,21 @@ const char *vui_settings_folder(void);
 In `velvet-platform`: `settingsFolder(): string | null`. It may be asked before the app begins, without a window: `persist` stands at
 the top of a module.
 
+## In a browser
+
+The same `persist`, and the same text: what is read, checked and merged is one code (`settings-file`), and only where the text lies has two
+sides, `#kept`: `kept-file` and `web/kept-page`. There it is the page's `localStorage`, under the page's path and the app's name, as several
+apps may stand at one address. (Not IndexedDB: that answers later, and `persist` reads while the program's modules load.)
+
+- A write is whole or not at all, and takes no lock. **Two tabs** are as two programs on a desktop: each changes only the fields that were set in
+  it, of the same field the last write stays, and neither hears of the other. Two writes in the very same moment may lose one of them, as the
+  browser runs tabs beside each other and has no lock that a page being closed could wait for.
+- What isn't written yet is written **when the page is hidden**, at once: a phone ends such a page and says nothing.
+- **No room** (5 MiB for each address), or a browser that **refuses**: the app goes on, its settings live until the page is closed, and the
+  console says so once.
+- **A private window** forgets them when it is closed. **Safari** forgets them after seven days in which it was used and nobody pressed
+  anything on that page. An app that must not lose something keeps it elsewhere.
+
 ## Tests, and runs that nobody should notice
 
 The folder is, in this order: `persist(app, defaults, { folder })`; the variable `VELVET_SETTINGS`; the system's.
