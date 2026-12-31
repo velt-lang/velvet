@@ -78,7 +78,8 @@ test("a load that throws at once has failed", async (root) => {
 });
 
 /** What a server's scripts write. */
-const page = (globalThis as unknown as { __ui: { data: Record<string, unknown>; failed?: Record<string, string> } }).__ui;
+interface Sent { data: Record<string, unknown>; wait?: Record<string, number>; late?: (id: number | string) => void }
+const page = (globalThis as unknown as { __ui: Sent }).__ui;
 
 test("what the server loaded isn't asked for again, by none of those that wanted it", async (root) => {
   const outside = new Outside();
@@ -100,4 +101,32 @@ test("a key with the name of something that every object has is a key as any oth
     return () => <p>{data.state}</p>;
   }), root);
   same([outside.asked.length, root.textContent], [1, "pending"]);
+});
+
+test("late content is taken over with all that is begun in it", async (root) => {
+  const outside = new Outside();
+  const Page = component(() => () => <b>begun</b>);
+  const View = component(({ out }) => {
+    const it = out.begins()(<Page />);
+    return () => <div>{it}</div>;
+  });
+  const App = component(({ useData }) => {
+    const data = useData("late", outside.ask, { late: true });
+    return () => data.match({ pending: () => <i>waits</i>, ready: (v): Child => <section>{v}<View /></section> });
+  });
+  root.innerHTML = "<!--7--><i>waits</i><!--/7-->";
+  page.wait = { late: 1 };
+  page.late = () => {
+    root.querySelector("i")!.remove();
+    root.firstChild!.after(document.createRange().createContextualFragment("<section>here<div><b>begun</b></div></section>"));
+  };
+  hydrate(App, root);
+  await settled();
+  page.data.late = "here";
+  page.late("7");
+  const b = root.querySelector("b");
+  await settled();
+  same([outside.asked.length, root.querySelectorAll("b").length, root.querySelector("b") === b, root.textContent], [0, 1, true, "herebegun"]);
+  delete page.wait;
+  delete page.late;
 });

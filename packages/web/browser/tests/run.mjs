@@ -14,7 +14,7 @@ const { withBrowser } = await import(here("scripts/web/browser.mjs"));
 
 const folder = fileURLToPath(new URL("./", import.meta.url)), work = mkdtempSync(join(tmpdir(), "velvet-web-tests-"));
 const files = readdirSync(folder).filter((f) => f.endsWith(".test.tsx")).sort();
-const contents = `${files.map((f) => `import "./${f}";`).join("\n")}\nimport { results } from "./kit";\nObject.assign(window, { results });`;
+const contents = `import "ui/begun";\n${files.map((f) => `import "./${f}";`).join("\n")}\nimport { results } from "./kit";\nObject.assign(window, { results });`;
 let red = 0, all = [];
 try {
   await bundle({ contents, folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "tests.js") });
