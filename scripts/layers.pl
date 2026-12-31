@@ -46,7 +46,8 @@ my $quoted = qr/"(?:(?:[^"\\\n]++|\\.){1,9999}+)*+"/s;
 my $template = qr/`(?:(?:[^`\\]++|\\.){1,9999}+)*+`/s;
 
 # Every package and app: what it names, and what its files use.
-my (%of, %named, %later, %native, %src, %else, %has_c, %paths, %leaves);
+# (`page`: it is for `velt build --host`, so whoever names it imports nothing of it.)
+my (%of, %page, %named, %later, %native, %src, %else, %has_c, %paths, %leaves);
 for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt')) {
   my $folder = dirname $file;
   my $t = bare(text($file));
@@ -55,6 +56,7 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
   $named{$folder} = { map { $_ => 1 } names($t, 'dependencies') };
   $later{$folder} = { map { $_ => 1 } names($t, 'devDependencies') };
   my ($allowed) = $t =~ /\ballowNative:\s*\[([^\]]*)\]/;
+  $page{$name} = 1 if $t =~ /^  host:\s*\{/m;
   $native{$folder} = [ ($allowed // '') =~ /"([^"]+)"/g ];
   my ($tags) = $t =~ /\bimportSource:\s*"([\w-]+)/;
   my $shows = 0;
@@ -129,7 +131,7 @@ for my $name (sort keys %of) {
     }
   }
   for my $n (sort keys %{ { %$named, %$later } }) {
-    if (!$src->{$n} && !$else->{$n}) { fault("unused $folder $n", "$folder names $n and doesn't use it") }
+    if (!$src->{$n} && !$else->{$n}) { fault("unused $folder $n", "$folder names $n and doesn't use it") if !$page{$n} }
     # (Those for tests may ship each other.)
     elsif ($named->{$n} && !$src->{$n} && $at ne $tests) { fault("ships $folder $n", "$folder: only tests, benches or tools use $n, and it is among what ships") }
   }

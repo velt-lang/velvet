@@ -6,7 +6,7 @@ never in a circle.
 | # | Layer | Packages | May use |
 |---|---|---|---|
 | 1 | **Ground:** no window, no GPU: works something out, reads files, starts programs | `math` `fine` `threads` `reactive` `layout` `a11y` `files` `packs` `physics` `ways` `levels` `lsp` `textmate` `code-json` | 1 |
-| 2 | **System:** what an operating system does, in Velt's words | `platform` `gpu` `text` `media` `sound` | 1, 2 |
+| 2 | **System:** what an operating system does, in Velt's words | `platform` `gpu` `text` `media` `sound` `web` | 1, 2 |
 | 3 | **Pictures:** draws, and knows no page and no game | `scene` `scene3d` `materials` `particles` `plants` `ragdoll` `characters` | 1 to 3, not `platform` |
 | 4a | **Pages** | `core` `velvet` `kit` `canvas3d` `code` `code-languages` | 1 to 3, 4a |
 | 4b | **Games** | `game` `crowd` `figure` `water` | 1 to 3, 4b |

@@ -1,0 +1,119 @@
+// web: app-test.mjs <built folder> <steps.mjs> [folder for pictures]: opens an app that `velt build --host velvet-web` made, in Chromium without
+// a window ($BROWSER), and takes `steps`, that file's default export, with what a user does (`Hand`). $LIMIT (30): seconds for each wait.
+// Without a graphics card such a browser brings no canvas of WebGPU to the screen, so the picture is painted on a plain one (`copied`).
+
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { until, withBrowser } from "./browser.mjs";
+
+const [folder, steps, pictures] = process.argv.slice(2);
+// (Chromium's own card in software, where there may be no other.)
+const flags = process.platform === "linux" ? ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"] : [];
+const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
+
+/** What a user does with a page, and sees of it. */
+class Hand {
+  constructor(tab) {
+    this.tab = tab;
+  }
+
+  /** Opens the page; `before` is code that runs in it first. */
+  async open(before = "") {
+    const { origin, send } = this.tab;
+    if (this.before) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.before });
+    const source = `globalThis.velvetHost = { copied: true }; const put = CanvasRenderingContext2D.prototype.putImageData;
+      CanvasRenderingContext2D.prototype.putImageData = function (...all) { put.apply(this, all); globalThis.velvetFirst ??= performance.now(); };
+      ${before}`;
+    this.before = (await send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
+    this.faults = [];
+    await send("Page.navigate", { url: `${origin}/` });
+    await until("the page", () => this.tab.evaluate("document.readyState === 'complete'"), LIMIT);
+  }
+
+  /** The app has drawn something: when the browser was given the first picture, in ms after the page began. */
+  async started() {
+    await until("the first picture", () => this.tab.evaluate("globalThis.velvetFirst"), LIMIT);
+    this.check("the picture has more than one colour", (await this.look(0, 0, 0, 0)).colours > 1);
+    return Math.round(await this.tab.evaluate("velvetFirst"));
+  }
+
+  /** Of a part of the canvas, in points (no width: all of it): how many colours it has, and a number for how it looks. */
+  async look(x, y, width, height) {
+    return await this.tab.evaluate(`(() => { const c = document.querySelector("#app"); const s = devicePixelRatio;
+      const { data } = c.getContext("2d").getImageData(${x} * s, ${y} * s, ${width} * s || c.width, ${height} * s || c.height);
+      const all = new Uint32Array(data.buffer); let sum = 7; for (const p of all) sum = Math.imul(sum ^ p, 16777619) >>> 0;
+      return { colours: new Set(all).size, sum }; })()`);
+  }
+
+  /** That part as a number: the same picture, the same number. */
+  async seen(x, y, width, height) {
+    this.last = (await this.look(x, y, width, height)).sum;
+    return this.last;
+  }
+
+  /** Waits until that part is another than `was`, and gives it. */
+  async other(was, x, y, width, height) {
+    await until("another picture", async () => (await this.seen(x, y, width, height)) !== was, LIMIT);
+    return this.last;
+  }
+
+  async press(x, y) {
+    const mouse = (type, buttons) => this.tab.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+    await this.tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await mouse("mousePressed", 1);
+    await mouse("mouseReleased", 0);
+  }
+
+  async type(text) {
+    for (const key of text) {
+      const code = /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : "Space";
+      await this.tab.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, text: key });
+      await this.tab.send("Input.dispatchKeyEvent", { type: "keyUp", key, code });
+    }
+  }
+
+  async wheel(x, y, deltaY) {
+    await this.tab.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
+  }
+
+  /** The sentence that the page shows in place of the app; waits for one. */
+  async says() {
+    await until("a sentence", () => this.tab.evaluate("document.querySelector('#app').hidden"), LIMIT);
+    return await this.tab.evaluate("document.querySelector('#says').innerText");
+  }
+
+  /** Keeps a picture of the whole page, when a folder is given for them. */
+  async keep(name) {
+    if (!pictures) return;
+    const { data } = await this.tab.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(resolve(pictures, `${name}.png`), Buffer.from(data, "base64"));
+  }
+
+  check(what, right) {
+    console.log(`${right ? "ok  " : "FAIL"} ${what}`);
+    if (!right) process.exitCode = 1;
+  }
+}
+
+try {
+  const { default: take } = await import(pathToFileURL(resolve(steps)));
+  await withBrowser(folder, { path: process.env.BROWSER, flags }, async (tab) => {
+    const hand = new Hand(tab);
+    tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => hand.faults.push(e.exception?.description ?? e.text));
+    tab.on("Runtime.consoleAPICalled", ({ type, args }) => type === "error" && hand.faults.push(args.map((a) => a.description ?? a.value).join(" ")));
+    await tab.send("Runtime.enable");
+    await tab.send("Page.enable");
+    await tab.send("Page.bringToFront");
+    try {
+      await take(hand);
+    } catch (error) {
+      console.error(`the page says: ${await tab.evaluate("document.body.innerText")}\nits faults: ${hand.faults.join("; ") || "none"}`);
+      await hand.keep("failed");
+      throw error;
+    }
+  });
+} catch (error) {
+  console.error(error.stack ?? error);
+  process.exitCode = 1;
+}

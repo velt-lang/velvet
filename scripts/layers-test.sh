@@ -64,6 +64,8 @@ package packages/math velvet-math "\"velvet-ways\": $W"; echo 'import { W } from
 is "a circle is refused" 1 'a circle: velvet-math > velvet-ways > velvet-math'
 package packages/game velvet-game "\"velvet-math\": $W, \"velvet-gpu\": $W"; printf '%s\n' '// import { G } from "velvet-gpu";' 'const t = `import { G } from "velvet-gpu";`;' >> packages/game/src/lib.velt
 is "what is named and only in a comment or a text is refused" 1 'packages/game names velvet-gpu and doesn'
+package packages/game velvet-game "\"velvet-math\": $W, \"velvet-gpu\": $W"; package packages/gpu velvet-gpu "" 'host: {},'
+is "a page for velt build --host is named and used by nobody" 0 ''
 echo 'import { G } from "velvet-gpu";' >> packages/game/src/lib.velt
 is "so is what is used and not named" 1 "packages/game uses velvet-gpu, and its package.velt doesn't name it"
 { printf 'const t = `'; printf 'a\\n%.0s' {1..70000}; printf '`;\nimport { G } from "velvet-gpu";\n'; } >> packages/game/src/lib.velt
