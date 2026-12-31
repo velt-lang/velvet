@@ -6,24 +6,27 @@ import { liveNodes } from "../src/graph";
 import { effect as ofWindow, flush, scope, signal, View } from "../src/lib";
 
 describe("turns", () => {
-  it("go by depth, not by who has read first; those of one depth as they were asked for, each time", () => {
-    const n = new Signal<i64>(0);
-    const log: string[] = [];
-    const all = root();
-    all.within(() => {
-      const render = owner();
-      render.within(() => effect(() => log.push(`render ${n.value}`)));
-      effect(() => log.push(`first ${n.value}`));
-      effect(() => log.push(`second ${n.value}`));
-    });
-    for (let i: i64 = 1; i < 3; i++) {
-      log.length = 0;
-      n.value = i;
-      const _ = flush();
-      expect(log.join("; ")).toBe(`first ${i}; second ${i}; render ${i}`);
-    }
-    all.end();
-  });
+  it(
+    "go by depth, not by who has read first; those of one depth as they were asked for, each time",
+    () => {
+      const n = new Signal<i64>(0);
+      const log: string[] = [];
+      const all = root();
+      all.within(() => {
+        const render = owner();
+        render.within(() => effect(() => log.push(`render ${n.value}`)));
+        effect(() => log.push(`first ${n.value}`));
+        effect(() => log.push(`second ${n.value}`));
+      });
+      for (let i: i64 = 1; i < 3; i++) {
+        log.length = 0;
+        n.value = i;
+        const _ = flush();
+        expect(log.join("; ")).toBe(`first ${i}; second ${i}; render ${i}`);
+      }
+      all.end();
+    },
+  );
 
   it("one further out that is asked for in the flush goes before those that wait already", () => {
     const [n, out] = [new Signal<i64>(0), new Signal<i64>(0)];
@@ -63,9 +66,11 @@ describe("turns", () => {
           a.value = b.value + 1;
         }
       });
-      owner().within(() => effect(() => {
-        seen = sum.value;
-      }));
+      owner().within(
+        () => effect(() => {
+          seen = sum.value;
+        }),
+      );
     });
     on.value = true;
     expect(() => flush()).toThrow("without end");
@@ -77,20 +82,77 @@ describe("turns", () => {
     expect(seen).toBe(1000 + b.value);
     all.end();
   });
+
+  it("one that was stopped hears of the next change through a computed value too", () => {
+    const [a, b] = [new Signal<i64>(0), new Signal<i64>(0)];
+    const same = new Computed<i64>(() => a.value, true);
+    let on = true;
+    const all = root();
+    all.within(() => {
+      effect(() => {
+        b.value = same.value + 1;
+      });
+      effect(() => {
+        const now = b.value;
+        if (on && now > 1) {
+          a.value = now + 1;
+        }
+      });
+    });
+    a.value = 1;
+    expect(() => flush()).toThrow("without end");
+    on = false;
+    a.value = 5000;
+    const _ = flush();
+    expect(b.value).toBe(5001);
+    all.end();
+  });
 });
 
 describe("the frame's effects and a window's views", () => {
+  it("a view runs once, after the effects that wait elsewhere, though one in it waits too", () => {
+    const [n, x] = [new Signal<i64>(0), new Signal<i64>(0)];
+    const log: string[] = [];
+    const all = scope();
+    const view = all.run(
+      () => new View(() => {
+        log.push(`view ${n.value} ${x.value}`);
+      }),
+    );
+    view.start();
+    view.within(() => effect(() => log.push(`in it ${n.value}`)));
+    all.run(() => {
+      // Further in than the one in the view: its turn comes later.
+      const out = owner();
+      out.within(
+        () => owner().within(
+          () => effect(() => {
+            x.value = n.value;
+            log.push(`elsewhere ${n.value}`);
+          }),
+        ),
+      );
+    });
+    log.length = 0;
+    n.value = 1;
+    const _ = flush();
+    expect(log.join("; ")).toBe("elsewhere 1; view 1 1; in it 1");
+    all.dispose();
+  });
+
   it("those in a view that waits run after it, or not at all when it ends them", () => {
     const n = signal<i64>(0);
     const log: string[] = [];
     const all = scope();
     let inner: Owner | null = null;
-    const view = all.run(() => new View(() => {
-      log.push(`view ${n.value}`);
-      if (n.value === 2) {
-        inner?.end();
-      }
-    }));
+    const view = all.run(
+      () => new View(() => {
+        log.push(`view ${n.value}`);
+        if (n.value === 2) {
+          inner?.end();
+        }
+      }),
+    );
     view.start();
     view.within(() => {
       const made = owner();
@@ -107,53 +169,61 @@ describe("the frame's effects and a window's views", () => {
     all.dispose();
   });
 
-  it("a view and a window's effect follow the frame's signals, and come after what its effects write", () => {
-    const [n, twice] = [new Signal<i64>(1), new Signal<i64>(2)];
-    const log: string[] = [];
-    const all = scope();
-    all.run(() => {
-      new View(() => {
-        log.push(`view ${twice.value}`);
-      }).start();
-      ofWindow(() => {
-        log.push(`window ${twice.value}`);
+  it(
+    "a view and a window's effect follow the frame's signals, and come after what its effects write",
+    () => {
+      const [n, twice] = [new Signal<i64>(1), new Signal<i64>(2)];
+      const log: string[] = [];
+      const all = scope();
+      all.run(() => {
+        new View(() => {
+          log.push(`view ${twice.value}`);
+        }).start();
+        ofWindow(() => {
+          log.push(`window ${twice.value}`);
+        });
+        effect(() => {
+          twice.value = n.value * 2;
+        });
       });
-      effect(() => {
-        twice.value = n.value * 2;
-      });
-    });
-    log.length = 0;
-    n.value = 5;
-    const _ = flush();
-    expect(log.join("; ")).toBe("window 10; view 10");
-    all.dispose();
-  });
+      log.length = 0;
+      n.value = 5;
+      const _ = flush();
+      expect(log.join("; ")).toBe("window 10; view 10");
+      all.dispose();
+    },
+  );
 });
 
 describe("what is left", () => {
-  it("nothing: signals that nobody reads, computed values that nobody holds, owners that have ended", () => {
-    const before = liveNodes();
-    const n = new Signal<i64>(1);
-    const all = root();
-    all.within(() => {
-      const twice = new Computed<i64>(() => n.value * 2, true);
-      effect(() => {
-        const _ = twice.value;
+  it(
+    "nothing: signals that nobody reads, computed values that nobody holds, owners that have ended",
+    () => {
+      const before = liveNodes();
+      const n = new Signal<i64>(1);
+      const all = root();
+      all.within(() => {
+        const twice = new Computed<i64>(() => n.value * 2, true);
+        effect(() => {
+          const _ = twice.value;
+        });
+        const inner = owner();
+        inner.within(() => onCleanup(() => {}));
       });
-      const inner = owner();
-      inner.within(() => onCleanup(() => {}));
-    });
-    expect(liveNodes() > before).toBe(true);
-    all.end();
-    expect(liveNodes()).toBe(before);
-  });
+      expect(liveNodes() > before).toBe(true);
+      all.end();
+      expect(liveNodes()).toBe(before);
+    },
+  );
 
   it("a signal whose number was given to another in between is followed anew", () => {
     const [a, b] = [new Signal<i64>(1), new Signal<i64>(1)];
     const first = root();
-    first.within(() => effect(() => {
-      const _ = a.value;
-    }));
+    first.within(
+      () => effect(() => {
+        const _ = a.value;
+      }),
+    );
     first.end();
     const log: string[] = [];
     const all = root();
@@ -201,10 +271,12 @@ describe("untrack of the frame", () => {
     const n = new Signal<i64>(1);
     let ran: i64 = 0;
     const all = scope();
-    all.run(() => new View(() => {
-      ran += 1;
-      const _ = untrack(() => n.value);
-    }).start());
+    all.run(
+      () => new View(() => {
+        ran += 1;
+        const _ = untrack(() => n.value);
+      }).start(),
+    );
     n.value = 2;
     const _ = flush();
     expect(ran).toBe(1);
