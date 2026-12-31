@@ -24,13 +24,13 @@ function prepare() {
     globalThis.velvetSeen = performance.now();
     all.disconnect();
   }).observe(document, { subtree: true, childList: true, attributes: true });
-  const [put, map, next, cancel] = [CanvasRenderingContext2D.prototype.putImageData, GPUBuffer.prototype.mapAsync, requestAnimationFrame, cancelAnimationFrame];
+}
+
+/** The brake itself: runs wherever the program does, on the page or in a worker. */
+function paced() {
+  const [map, next, cancel] = [GPUBuffer.prototype.mapAsync, requestAnimationFrame, cancelAnimationFrame];
   let [copying, last] = [0, 0];
   const waiting = new Map();
-  CanvasRenderingContext2D.prototype.putImageData = function (...all) {
-    put.apply(this, all);
-    globalThis.velvetFirst ??= performance.now();
-  };
   GPUBuffer.prototype.mapAsync = function (...all) {
     copying += 1;
     const done = map.apply(this, all);
@@ -59,7 +59,7 @@ function inWorkers(before) {
   globalThis.Worker = class extends Worker {
     constructor(address, how) {
       const code = `import ${JSON.stringify(first)}; import ${JSON.stringify(new URL(address, location.href).href)};`;
-      super(before ? URL.createObjectURL(new Blob([code], { type: "text/javascript" })) : address, how);
+      super(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), how);
     }
   };
 }
@@ -74,7 +74,7 @@ class Hand {
   async open(before = "") {
     const { origin, send } = this.tab;
     if (this.before) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.before });
-    const source = `(${prepare})(); (${inWorkers})(${JSON.stringify(before)}); ${before}`;
+    const source = `(${prepare})(); (${paced})(); (${inWorkers})(${JSON.stringify(`(${paced})(); ${before}`)}); ${before}`;
     this.before = (await send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
     this.faults = [];
     await send("Page.navigate", { url: `${origin}/` });

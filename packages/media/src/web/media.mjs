@@ -52,7 +52,9 @@ async function answer({ data: { id, bytes } }) {
   postMessage({ id, ...made }, made.pixels ? [made.pixels.buffer] : []);
 }
 
-if (globalThis.location?.href === import.meta.url) addEventListener("message", answer);
+/** The worker's name: the program too may be in one, and loads this file there. */
+const OURS = "velvet-media";
+if (!globalThis.document && globalThis.name === OURS) addEventListener("message", answer);
 
 // The page's side.
 
@@ -83,7 +85,7 @@ export default function media() {
   let worker = null;
 
   const begin = () => {
-    worker = new Worker(import.meta.url, { type: "module" });
+    worker = new Worker(import.meta.url, { type: "module", name: OURS });
     worker.onmessage = ({ data }) => {
       waiting.get(data.id)(data);
       waiting.delete(data.id);
