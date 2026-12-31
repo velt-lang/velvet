@@ -16,8 +16,18 @@ void vui_tell_heard(vui_window *w, int on) {
 }
 static void told(void *context, int64_t id, uint32_t changes, void **skin);
 void vui_deafen(vui_window *w) {
-  if (w->heard->tree) heard_close(w->heard->tree, told, w);
-  w->heard->tree = NULL;
+  if (!w->heard->tree) return;
+  @autoreleasepool {
+    NSHashTable *all = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    w->heard->going = all;
+    heard_close(w->heard->tree, told, w);
+    w->heard->tree = NULL;
+    w->heard->going = nil;
+    for (VuiNode *node in all) {
+      node->w = NULL;
+      [node release];
+    }
+  }
 }
 static void look(void) {
   for (NSWindow *n in NSApp.windows) {
@@ -62,9 +72,11 @@ void vui_heard_begin(void) {
   [all addObserver:watch forKeyPath:@"voiceOverEnabled" options:0 context:NULL];
   [all addObserver:watch forKeyPath:@"switchControlEnabled" options:0 context:NULL];
 }
-void vui_heard_opened(vui_window *w) {
+void vui_heard_made(vui_window *w) {
   w->heard = calloc(1, sizeof *w->heard);
   if (!w->heard) abort();
+}
+void vui_heard_opened(vui_window *w) {
   if (!w->ghost && (reader || asked)) vui_tell_heard(w, 1);
 }
 void vui_heard_closed(vui_window *w) {
@@ -134,6 +146,7 @@ static void told(void *context, int64_t id, uint32_t changes, void **skin) {
     vui_window *w = node->w;
     if (heard_get(w->heard->tree, id)->role == HEARD_ROLE_menu) notify(w, node, @"AXMenuClosed", nil);
     notify(w, node, NSAccessibilityUIElementDestroyedNotification, nil);
+    if (w->heard->going) return [w->heard->going addObject:node];
     node->w = NULL;
     *skin = NULL;
     [node autorelease];

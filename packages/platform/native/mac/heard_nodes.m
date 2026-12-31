@@ -77,6 +77,7 @@ id vui_node_of(vui_window *w, int64_t id) {
     made->w = w;
     made->node_id = id;
     *skin = made;
+    [w->heard->going addObject:made];
   }
   return (VuiNode *)*skin;
 }

@@ -386,6 +386,7 @@ vui_window *vui_window_open(const char *title, double x, double y, double width,
       [window standardWindowButton:NSWindowZoomButton].hidden = YES;
     }
     w->solids = -1;
+    vui_heard_made(w);
     VuiView *view = [[VuiView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     view.wantsLayer = YES;
     if (title_bar == 2 && (flags & VUI_WINDOW_CLEAR)) {

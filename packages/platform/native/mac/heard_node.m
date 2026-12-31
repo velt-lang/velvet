@@ -236,7 +236,7 @@ const vui_act_word vui_acts[VUI_MANY_ACTS] = {
   if (![self textNode] || r.location == NSNotFound) return NSZeroRect;
   uint32_t many;
   double *boxes = heard_range_boxes(w->heard->tree, node_id, (heard_range){(long)r.location, (long)NSMaxRange(r)}, &many);
-  if (!many) return self.accessibilityFrame;
+  if (!many) return self.accessibilityFrame; // (Then `boxes` is NULL.)
   // (NSUnionRect leaves out what has no width, as a caret.)
   double x = INFINITY, y = INFINITY, right = -INFINITY, bottom = -INFINITY;
   for (uint32_t i = 0; i < many; i++) {

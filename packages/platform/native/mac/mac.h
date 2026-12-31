@@ -139,8 +139,10 @@ void vui_watch_releases(void);
 void vui_watch_interruptions(void);
 void vui_look_again(void);
 void vui_no_menu(void);
-// heard.m: an app begins; a window is there; it goes, and its view has no window any more.
+// heard.m: an app begins; a window is made, whose view may be asked as soon as it has it; it is there; it goes, and its view has no
+// window any more.
 void vui_heard_begin(void);
+void vui_heard_made(vui_window *w);
 void vui_heard_opened(vui_window *w);
 void vui_heard_closed(vui_window *w);
 // What the user wants of all programs (wishes.m), as it is when an app begins.

@@ -9,6 +9,9 @@
 struct vui_heard {
   heard_tree *tree; // NULL: nobody listens, or the program gave nothing yet
   int listens;      // as the program was told
+  // While all of the tree goes: its nodes that somebody has. AppKit may ask any of them, and for more, whenever it is told of one:
+  // so all of them answer until it was told of the last.
+  NSHashTable *going;
   // Tests: what was announced, and what AppKit was told; a line each. Their last answers, which live until the next.
   heard_words announced, notices;
   char *answers[4];
