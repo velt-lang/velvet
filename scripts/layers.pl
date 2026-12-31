@@ -30,9 +30,11 @@ for (split /\n/, text($page)) {
   for ($names =~ /$called/g) { push @wrong, "$page: $_ stands in two rows" if exists $row{$_}; $row{$_} = $at }
 }
 die "layers: no table in $page, or no row in it for `apps/`\n" if !defined $apps;
-# "1 to 3, 4a, not `platform`" as what may be used; "all" is everything.
+# "1 to 3, 4a, not `platform`" as what may be used; "all" is everything. "`a` also `b`": that one of the row may use that one of any row.
+my %also;
 for my $at (@rows) {
   my ($says, %is) = ($may{$at});
+  $also{$1}{$2} = 1 while $says =~ s/,? *$called also $called//;
   $is{"not $_"} = 1 for $says =~ /not $called/g;
   $says =~ s/,? *not `.*//;
   for my $part (split /,\s*/, $says) {
@@ -130,7 +132,7 @@ for my $name (sort keys %of) {
   for my $n (sort grep { exists $of{$_} && $_ ne $name } keys %{ { %$src, %$else } }) {
     my ($to, $s) = (row($n), short($n));
     next if !defined $to;
-    my $ok = $may{$at}{$to} && !$may{$at}{"not $s"};
+    my $ok = $also{short($name)}{$s} || ($may{$at}{$to} && !$may{$at}{"not $s"});
     if ($page{$n}) {
       fault("page $folder $n", "$folder imports $n, which is a page for velt build --host");
     } elsif ($folder =~ m{^packages/} && $of{$n} =~ m{^apps/}) {

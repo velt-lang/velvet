@@ -7,7 +7,7 @@
 
 ## What is there
 
-`browser/*.d.ts`: the types, for `tsc`. `src/`: the same in Velt's words. In `common/whole/web` a page of 1,900 lines in small files that has every common app
+`browser/*.d.ts`: the types, for `tsc` (`web.d.ts` is `velvet/web`, `page.d.ts` is `velvet/web/page`). `src/`: the same in Velt's words. In `common/whole/web` a page of 1,900 lines in small files that has every common app
 green three ways. **Begin by moving it into `packages/web/browser`** and changing the line `web` in `common/targets.txt`: from then on it is always green. (`frame.ts`
 goes with it: it gives the page's signals the names of the shared tests.)
 
