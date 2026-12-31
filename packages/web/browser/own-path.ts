@@ -1,4 +1,7 @@
-// The page's: packages/core/src/own-path.velt has the reasons, and its tests run on this file too (../../page/signals.mjs).
+// The page's: packages/core/src/own-path.velt has the reasons, and its tests run on this file too (common/page/signals.mjs).
+
+/** How often an address may be encoded, one in another's in another's. */
+const TURNS = 4;
 
 /** What a browser takes away or reads otherwise, wherever it stands: control characters, line ends, a backslash. (A space only in front, where none can be.) */
 function odd(text: string): boolean {
@@ -30,7 +33,7 @@ function decoded(path: string): string {
 /**
  * `address` itself when it is a path of this app, "/books?page=2#top", else null. Refused, never mended: another origin, any scheme, `//host` and `/\host` and
  * whatever mix of slashes, a path that isn't from the root, control characters and backslashes, all of these also when they are written as `%2f`,
- * however often encoded, and a space that isn't encoded. After `?` and `#` anything goes that can stand in an address: it leads nowhere by itself.
+ * however often encoded (more than four times is refused by itself), and a space that isn't encoded. After `?` and `#` anything goes that can stand in an address: it leads nowhere by itself.
  */
 export function ownPath(address: string): string | null {
   if (!address.startsWith("/") || odd(address) || address.includes(" ")) {
@@ -41,8 +44,9 @@ export function ownPath(address: string): string | null {
   if (!sound(path)) {
     return null;
   }
-  // Decoded until nothing changes: somebody on the way may decode it once more. (Each turn makes it shorter.)
-  for (;;) {
+  // Decoded until nothing changes: somebody on the way may decode it once more. (Never oftener than an honest
+  // address takes: each turn reads all of it, and a stranger can write one that takes as many turns as it is long.)
+  for (let turn = 0; turn <= TURNS; turn++) {
     if (path.startsWith("//") || odd(path)) {
       return null;
     }
@@ -56,4 +60,5 @@ export function ownPath(address: string): string | null {
     }
     path = next;
   }
+  return null;
 }

@@ -1,18 +1,17 @@
-// The page's half: what apps import from "velvet" in a browser.
+// velvet/web: the page's half, what apps import in a browser. (Its types are index.d.ts, which tsc reads in its place.)
 
 import { arrived, owned, Owner, page } from "./owner";
 import { build, unread } from "./signal";
 import { child, removeNodes } from "./part";
 import { part } from "./place-part";
 import { Cursor } from "./renderer";
-import { page as renderer } from "./page";
+import { page as renderer } from "./nodes";
 import { Context, forgetDefaults, type Injectable } from "./cx";
 import { late } from "./data";
 
 export { ownPath } from "./own-path";
 export type { Begun } from "./begun";
 export { Signal, Computed } from "./signal";
-export type { Element } from "./jsx-runtime";
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */
 export function component(setup: (cx: any) => () => unknown): any {

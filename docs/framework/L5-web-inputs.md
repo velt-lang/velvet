@@ -2,12 +2,12 @@
 
 **Goal.** Forms as one expects them: every kind of input bound to a value, validation, focus, dialogs through a portal, SVG.
 
-**Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s, whose move has to be in first.
+**Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s.
 **Check:** `APPS="form model foreign" scripts/quick.sh web`.
 
 ## What is there
 
-`place.ts` of `common/whole/web`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea. `portal.ts`: content whose place is
+`place.ts`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea. `portal.ts`: content whose place is
 elsewhere, without a component for it yet.
 
 ## What to do
