@@ -42,6 +42,7 @@ if [ -e "$made" ]; then rm -r "$made"; fi
 mkdir -p "$made"
 perl "$here/pe.pl" dress "$built" "$made/$title.exe" "$pictures"/*.png
 for lib in $libraries; do cp "$(dirname "$built")/$lib" "$made/"; done
+assets "$made/assets"
 licences "$made/LICENCES.txt"
 if [ -e "$made.zip" ]; then rm "$made.zip"; fi
 (cd "$out" && "$SYSTEMROOT/System32/tar.exe" -a -c -f "$folder.zip" "$folder") # Windows' own; Git Bash has no zip

@@ -108,7 +108,7 @@ repeatable local transforms.
 The result is a normal `Clip` shared by all instances of the target. An
 untracked joint stays at rest. A missing finger can therefore be left out
 without shortening the clip. To see the same walk on two bodies, run
-`apps/dolls/tools/borrow.velt` with an output PNG path and a time in seconds.
+`tools/borrow.velt` in `apps/dolls` with an output PNG path and a time in seconds.
 The second walker has legs a quarter longer and covers a quarter more ground.
 
 ## 3. Layers by body part
@@ -156,7 +156,7 @@ and a fade shown at several fractions of a step. Count allocations after
 warm-up and compare 200 walkers with the player before this change.
 For local layers only masked tracks are sampled, once per full step.
 
-Run `apps/dolls/tools/borrow.velt` with an output PNG and `layers` to see
+Run `tools/borrow.velt` in `apps/dolls` with an output PNG and `layers` to see
 one stride side by side with the aim and then with recoil over the aim.
 
 ### Aim through a walk
@@ -304,7 +304,7 @@ tables stay in place. The tests compare the steps at 30, 60 and 144
 pictures per second and count allocations. Existing games opt in by
 adding a layer. Figure states keep their own walk.
 
-Run `apps/dolls/tools/stride.velt` with a PNG path for five speeds and
+Run `tools/stride.velt` in `apps/dolls` with a PNG path for five speeds and
 the last contacts, blue for left and red for right. Pass `measure` and
 the folder of fetched people for the ankle and ball of the foot on a
 plane, first without `Feet` and then with it after `Stride`. The held count
@@ -363,6 +363,47 @@ clip once the stride reaches zero weight or leaves the animator.
 Without `follow` it decides throughout.
 In `dolls`, `measure` shows the same intervals with the link as a third
 case, including how many samples held the foot.
+
+### Keeping the whole shoe above ground
+
+Measure once for each model and share the pair among walkers.
+
+```velt
+const soles = new Soles(body);
+// For each nearby walker, after adding Feet:
+feet.fit(soles);
+```
+
+Each shoe has a heel, ball and toe measured from the mesh at rest.
+For each part keep only corners that can be lowest within 80 degrees
+of upright. Only corners with the same joints and weights compete.
+Each step asks for ground at those three places, so one end can stand
+on a higher tread while the middle is over a gap. On a continuous plane
+use `feet.fit(soles, { plane: true })` to share one answer per foot.
+The usual look ahead on a swing can still ask once more. Pictures use
+the corrections from the steps. At `animator.every` above one the
+correction fades and the questions stop.
+
+The footprint still follows the same mark. Limit the turn around it
+when one end would cross the ground. Lift by any remaining overlap
+before solving the legs. Let the knee finish bending if the shin would
+otherwise force the shoe through the floor. Ease the correction away
+as the foot lifts. Where the toe and ankle share a corner, use both
+weights. A ridge between ground samples can still cross the surface.
+
+The `measure` run compares the lowest corners of both shoes throughout
+each step, including the picture halfway through. The strongest joint
+identifies each shoe and all the skin weights determine the height.
+The ball still has the same contact interval as before.
+Run the walkers bench with `shoes` for the extra cost on 25 nearby walkers.
+Give it a walker's `.glb` as the next argument to include that model.
+
+The hull is a load-time cost. Exact doubles are removed first, but the
+work can still grow with the square of the number of different corners
+in a group. A stress case with 5,000 distinct points on a convex bowl,
+all in one group and all kept, took about 2.54 seconds for that hull.
+Measure once before play and share the pair. The two shoes of the
+imported walker together took about 0.56 ms at the median.
 
 ## 6. A state machine in a file
 

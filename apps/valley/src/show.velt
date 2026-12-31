@@ -3,23 +3,26 @@
 import { frameStats, Part, StatsOverlay } from "velvet-devtools";
 import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
 import { Loop } from "velvet-game";
-import { App, Event, Key, Mods, Window } from "velvet-platform";
+import { App, Event, Key, Mods, PadButton, Window } from "velvet-platform";
 import { vec3 } from "velvet-scene3d";
 import { Mixer } from "velvet-sound";
+import { Beat } from "./beat";
 import { Curtain } from "./curtain";
 import { Ears } from "./ears";
-import { Play, togglesPlay } from "./golf/play";
+import { togglesPlay } from "./golf/controls";
+import { Play } from "./golf/play";
 import { Journal } from "./journal";
 import { Land } from "./land";
 import { Pool } from "./pool";
 import { Rest } from "./rest";
-import { Looks, QUICK } from "./looks";
+import { Panel } from "./panel";
 import { Scene } from "./scene";
+import { Settings } from "./settings";
 import { Sight } from "./sight";
 import { Walk } from "./walk";
 
 export type ShowOptions = {
-  /** Open on the first tee. P or the menu button switches back to the walk. */
+  /** Open on the first tee. P or the View button switches back to the walk. */
   golf?: bool;
   width?: f64;
   height?: f64;
@@ -30,14 +33,14 @@ export type ShowOptions = {
   bare?: bool;
   /** The file in which it is kept where one is; without it each start begins in the wood. */
   journal?: string | null;
-  /** What it looks like at first (`QUICK`); L shows the other one. */
-  looks?: Looks;
+  /** What somebody chose of its looks; Tab shows them on a page. Without it: the quick looks, and nothing is kept. */
+  settings?: Settings;
   /** With no sound: for tests. */
   silent?: bool;
   /** What of the valley is there now. */
   told?: (what: string) => void;
   /** After each picture. */
-  shown?: (win: Window, walk: Walk, scene: Scene) => void;
+  shown?: (win: Window, walk: Walk, scene: Scene, panel: Panel) => void;
 };
 
 /** Opens a window with the valley in it, until it is closed. */
@@ -51,11 +54,15 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     visible: options.visible ?? true,
   });
   app.useGamepads();
+  const settings = options.settings ?? new Settings();
+  if (settings.fullScreen) {
+    win.setFullScreen(true);
+  }
   const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
   const surface = options.offscreen === true ? null : new Surface(win.surfaceHandle);
   const told = options.told ?? ((_) => {});
   // (Pictures are asked for while it loads.)
-  const beat = setInterval(() => win.requestFrame(), 16);
+  const asks = setInterval(() => win.requestFrame(), 16);
   const curtain = new Curtain();
   // How much of the time what is done took, at a first start. The window is asked for its events between two pieces of work.
   const done = async (part: f64, what: string): Promise<void> => {
@@ -77,7 +84,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const rest = new Rest();
   const land = await Land.made(rest);
   await done(0.08, "the land");
-  const scene = await Scene.made(land, options.bare ?? false, rest, options.looks ?? QUICK);
+  const scene = await Scene.made(land, options.bare ?? false, rest, settings.looks);
   await done(0.2, "what grows on it");
   const walk = await Walk.made(scene.land, scene.stones, scene.wood, rest);
   const pool = new Pool(scene, walk);
@@ -99,22 +106,57 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const stats = new StatsOverlay({
     world: () => sight.renderer.stats,
     redraw: () => win.requestFrame(),
-    note: () => `looks: ${scene.looks.name} (L: the other)`,
+    note: () => `looks: ${scene.looks.name} (Tab: choose)`,
   });
-  const card = (): f64 | null => stats.shown ? frameStats().gpu?.ms ?? null : null;
+  const panel = new Panel(settings);
+  const card = (): f64 | null => stats.shown || panel.open ? frameStats().gpu?.ms ?? null : null;
   const sight: Sight = new Sight(scene, surface !== null, card);
   await sight.prepare();
+  await panel.prepare();
   await done(1.0, "the shaders");
   curtain.dispose();
-  clearInterval(beat);
+  clearInterval(asks);
   let play: Play | null = options.golf === true ? new Play(scene, walk, mixer) : null;
-  let interval = 1.0 / 60.0;
-  const shown = options.shown ?? ((_, _w, _s) => {});
+  const beat = new Beat(() => settings.every);
+  const shown = options.shown ?? ((_, _w, _s, _p) => {});
   let own: Texture | null = null;
+  // The choices that the picture follows already.
+  let followed = settings.changes;
+  const follow = (): void => {
+    if (followed !== settings.changes) {
+      followed = settings.changes;
+      if (sight.wants !== settings.looks) {
+        const _ = sight.wear(settings.looks);
+      }
+      if (settings.fullScreen !== win.fullScreen) {
+        win.setFullScreen(settings.fullScreen);
+      }
+    }
+    settings.sees(scene.looks);
+  };
   // (That the window has the keyboard is heard some pictures after it is so.)
   let greeting = 1.0;
+  // Who had the mouse has it again when the page is closed.
+  let had = false;
+  const open = (on: bool): void => {
+    if (on) {
+      had = win.pointerLocked || greeting > 0.0;
+      win.lockPointer(false);
+      // A key or trigger may be released while only the page can hear it.
+      walk.input.feed({ kind: "focus", focused: false });
+      play?.controls.cancel();
+    } else if (had && win.focused) {
+      win.lockPointer(true);
+    }
+    greeting = Math.min(greeting, 0.0);
+    panel.show(on);
+  };
   const loop = new Loop({
     step: (dt, _loop) => {
+      // The walk and the throw rest while somebody chooses.
+      if (panel.open) {
+        return;
+      }
       const match = play;
       if (match !== null) {
         scene.step(dt);
@@ -132,7 +174,12 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         pool.throwStone();
       }
     },
-    draw: (t, seconds) => {
+    draw: (t, passed) => {
+      follow();
+      const seconds = beat.takes(passed);
+      if (seconds === null) {
+        return true;
+      }
       try {
         const [width, height] = [pixels(win.width), pixels(win.height)];
         surface?.configure(width, height);
@@ -143,21 +190,25 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         if (target === null) {
           return false;
         }
+        const at = panel.open ? 1.0 : t;
         const match = play;
-        const pose = match === null ? walk.draw(t, seconds) : match.draw(t, seconds);
+        const pose = match === null ? walk.draw(at, seconds) : match.draw(at, panel.open ? 0.0 : seconds);
         camera.position = pose.position;
         camera.rotation = pose.rotation;
         ears.draw(pose.position, pose.rotation.rotate(vec3(0.0, 0.0, -1.0)));
         stats.part(Part.World);
         scene.lantern.draw(pose, seconds);
-        pool.draw(t);
-        scene.draw(pose.position, seconds, t);
+        pool.draw(at);
+        scene.draw(pose.position, seconds, at);
         sight.render(target);
-        match?.score(target, win.scale);
+        if (!panel.open) {
+          match?.score(target, win.scale);
+        }
+        panel.draw(target, win.scale, sight.drawn(width, height), seconds);
         stats.draw(target, win.scale);
         surface?.present();
         stats.end(true);
-        sight.shown(seconds, interval, (width * height) as i64);
+        sight.shown(seconds, beat.interval, (width * height) as i64);
         // Who waited in front of it looks around at once; who does something else meanwhile keeps their mouse, and clicks.
         if (greeting > 0.0) {
           greeting -= seconds;
@@ -166,7 +217,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
             win.lockPointer(true);
           }
         }
-        shown(win, walk, scene);
+        shown(win, walk, scene, panel);
         return true;
       } catch (e) {
         if (!(e instanceof DeviceLostError)) {
@@ -180,20 +231,42 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     },
   });
   const event = (e: Event): void => {
-    if (e.kind === "frame" && e.interval > 0.0) {
-      interval = e.interval;
+    if (e.kind === "frame") {
+      const due = beat.due(e.time, e.interval);
+      settings.shows(beat.rate);
+      if (due) {
+        // (As if the screen were as slow as it was asked to be: what is left out isn't late.)
+        stats.begin(e.time, beat.interval);
+      }
+      return;
     }
     if (stats.event(e)) {
       return;
     }
     if (asksFullScreen(e)) {
-      win.setFullScreen(!win.fullScreen);
+      settings.of("fullScreen").step(1, true);
+      return;
+    }
+    if (e.kind === "fullScreen") {
+      settings.isFull(e.on);
+      return;
+    }
+    if (asksPage(e, panel.open)) {
+      open(!panel.open);
       return;
     }
     if (e.kind === "key" && e.key === Key.L) {
-      if (e.pressed && !e.repeat) {
-        const _ = sight.turn();
+      // (While the one is got ready the key says nothing.)
+      if (e.pressed && !e.repeat && !sight.waits) {
+        settings.turn();
       }
+      return;
+    }
+    if (e.kind === "key" && e.pressed && e.key === Key.Escape) {
+      had = false;
+      win.lockPointer(false);
+    }
+    if (panel.open && panel.event(e)) {
       return;
     }
     // (The click that catches the mouse throws no stone.)
@@ -215,11 +288,8 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         play!.controls.event(e);
       }
     }
-    if (e.kind === "mouseButton" && e.pressed && !win.pointerLocked && win.focused) {
+    if (catches && win.focused) {
       win.lockPointer(true);
-    }
-    if (e.kind === "key" && e.pressed && e.key === Key.Escape) {
-      win.lockPointer(false);
     }
   };
   mixer.start({ silent: options.silent ?? false });
@@ -232,6 +302,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     ears.dispose();
     mixer.stop();
     stats.dispose();
+    panel.dispose();
     sight.dispose();
     scene.dispose();
     own?.dispose();
@@ -246,4 +317,13 @@ function asksFullScreen(e: Event): bool {
     e.pressed &&
     !e.repeat &&
     (e.key === Key.F11 || (e.key === Key.Enter && (e.mods & Mods.Alt) !== 0));
+}
+
+/** Tab, or the menu button of a gamepad; its right button only closes the page. */
+function asksPage(e: Event, open: bool): bool {
+  return e.kind === "key"
+    ? e.pressed && !e.repeat && e.key === Key.Tab
+    : e.kind === "gamepadButton" &&
+      e.pressed &&
+      (e.button === PadButton.Start || (open && e.button === PadButton.East));
 }

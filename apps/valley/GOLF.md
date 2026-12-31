@@ -1,7 +1,9 @@
 # The first hole
 
-Press **P** or the gamepad menu button to leave the walk for the tee.
+Press **P** or **View/Back** (the small button left of centre) to play.
 Press it again to return to the walk. The argument `play` starts on the tee.
+**Tab** or **Menu/Start** opens settings. The hole pauses and a pull in
+progress is cancelled. Close the page to resume a throw already in flight.
 
 The gold basket is 62 m along the shore. A birch stands just off the line.
 The blue practice basket is about 8 m away. **T** or the top face button
