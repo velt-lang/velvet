@@ -1,0 +1,47 @@
+# L15: velvet/router
+
+**Goal.** An app's pages by their address, for every target from one file of routes: layouts that stay standing, links that can't be wrong, back and forward.
+Whoever comes to a page by a link, by its address or by back sees the same.
+
+**Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript). `Link` and `RouterProvider` have tags, so they are the targets': `src/router.velt` in
+`packages/web` and `packages/web-ssr`, `browser/router.ts` in `packages/web`; those files are yours, the rest of these packages isn't. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
+and `common/types/check.sh` for the types.
+
+## What is there
+
+The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
+above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
+`common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 15 programs `wrong/router_*.velt` that must not compile. No test runs yet, and no code.
+
+## What to do
+
+1. **Paths, without any target:** a path taken apart, `Place.of`, the query's fields, which entry has an address, `resolve`, `MemoryHistory`. Tests first, among them: a fixed part before a param before
+   `:rest*`, whatever the order; two entries for the same addresses and a page outside its layout's route throw and name both; what `to` writes `resolve` reads, for any text in a param; what can't be
+   decoded is nobody's.
+2. **Nothing leads out of the app:** a list of all that is known to (`//host`, `/\host`, `/%5Chost`, `/\t/host`, `https:host`, `javascript:`, a host before an `@`, control characters, another origin), given to `resolve`, as params
+   to `to`, and through `moved`. For each: null, or an `href` that a browser's `URL` keeps on the same origin.
+3. **`Router` and `RouterView`** over `packages/core/tests/lines.velt`: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
+4. **The page:** the click, `popstate`, `base`, title, focus, scrolling, a tab that closes. Takeover: the first page's guards don't run again.
+5. **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
+6. **`common/apps/pages`** with this router in place of its own, on every target; its steps get a guard, a page that is missing and a question before leaving.
+7. **A window's stack** goes with the lane for the native target.
+
+**Common apps:** `pages`; `late` and `faults` have to stay green inside of one.
+
+**Budget:** an app that doesn't import it pays nothing, a page's script nor a server's program. For one that does there is no number yet: measure steps 3 and 4 and write a line for the script's size into `common/budgets.txt`. As a first
+mark: 3 KB with gzip, matching in one pass over the path's parts, and no pattern that is made anew for each request.
+
+## Traps
+
+- **The next page is begun before the old one ends.** The setups of the new one, the end of the old one, then the new one is shown and mounted, on every target: the exception to rule 4 of
+  the README, since the old page stays until the next one's data is there. A target must be able to
+  begin a component without showing it, and to end it when another change comes first. That isn't in `Out` today: ask L1 and L4 for it before step 3. Until then the new page may be shown at once; no type says otherwise.
+- With that, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
+- `route`, `page` and `pages` run when a module is loaded, and all requests share what they give: nothing in it may change, be counted or be a signal.
+- `decodeURIComponent` throws. An address comes from anybody.
+- A `:rest*` that begins with "/" would make `//host` of the route `/:path*`: `Place.of` throws.
+- A browser's back can't be stopped: the address has changed when one hears of it. So go forward again, ask, and then back once more, without anybody else hearing of these.
+- `scrollRestoration` is the browser's until it is set to `manual`; then a page that is loaded anew has to scroll by itself, too.
+- `beforeunload` is only listened to while something is unsaved: a page that always listens isn't kept by a browser for a quick back.
+- Two loads with the same key are one, also of a page that goes and one that comes.
+- In Velt: `found.match<Child>({ … })` when an arm gives a `Child`; `oneOf<"a" | "b">("a", "b")`; an abstract method has no type parameters, and neither has a rest parameter one that decides it.

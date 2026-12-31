@@ -26,7 +26,8 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `apps/shop` | | the web shop | [L10](L10-shop.md) |
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
-| `packages/router`, `packages/rpc` | `velvet/router`, `velvet/rpc` | pages by address; functions of a server | their types come first |
+| `packages/router` | `velvet/router` | pages by their address, layouts, links | [L15](L15-router.md) |
+| `packages/rpc` | `velvet/rpc` | functions of a server | its types come first |
 
 ## Setting up
 
@@ -73,6 +74,7 @@ when the packages are green.
 3. **At a change:** the component's effects, its render (components that are new in it are made then), `updated`, then the components in it that were there.
 4. **At the end:** what goes ends before what comes begins. Children before parents, those side by side the last first. In each, its effects' cleanups, then
    what `onUnmounted` was given, the last first. What it shows still stands there.
+   The router is the exception: the new page is made before the old one ends, as it must know its loads.
 5. **An error** in a setup, a render, a computed value, an effect, a hook or a handler, also after an `await`, goes to the nearest `errorScope`. What failed is
    left out whole; `retry` makes it anew.
 6. **A change made in place is shown.** How many renders that takes is no promise. An object of a class is held as it is.
