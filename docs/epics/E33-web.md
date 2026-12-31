@@ -26,11 +26,17 @@ This section was checked against their current documentation, not remembered fro
 
 - **egui/eframe** has a platform-agnostic UI library and an integration that runs the same app natively and in Wasm. Its web runner receives a canvas, handles browser input and persists state in browser storage; its documentation also describes the JavaScript glue and renderer choice. We take the separation between shared UI and a platform adapter, plus a runner that owns focus and persistence. We do not copy its API or make Velvet immediate-mode. [egui README](https://github.com/emilk/egui), [eframe README](https://github.com/emilk/egui/blob/main/crates/eframe/README.md)
 
-### Who calls the program
+### Who calls the program, and focus, fingers and keys
 
 Checked for the platform's piece (2026-12-30), in their sources.
 
 - **The loop.** winit gives a browser its own way in, `spawn_app`, which returns at once and lets the page call the handlers, since `run_app` can't return there without an exception. Godot hands its frame function to the page's animation frames. We take that the page calls the program, and never block it. We do otherwise what a turn is: one text for all systems (`event_loop.velt`), and only who calls it is chosen by the target (`#hosting`). A page in which nothing happens has no turns; Godot's has one for each picture. [winit: web](https://docs.rs/winit/latest/winit/platform/web/trait.EventLoopExtWebSys.html), [Godot: web_main.cpp](https://github.com/godotengine/godot/blob/master/platform/web/web_main.cpp)
+- **Keys the browser keeps.** Godot stops the browser's own doing for every key on the canvas, so reload and the developer tools don't work there. egui names those that it stops (Tab, Space, arrows, Backspace and a few with Control) and never copy, cut and paste, as no `paste` event would come. Flutter lets the app say whether it used the key. We stop all but a list: reload, full screen, tools, tabs, zoom, the address, copy, cut and paste. [Godot: library_godot_input.js](https://github.com/godotengine/godot/blob/master/platform/web/js/libs/library_godot_input.js), [egui: events.rs](https://github.com/emilk/egui/blob/main/crates/eframe/src/web/events.rs), [Flutter: keyboard_binding.dart](https://github.com/flutter/flutter/blob/master/engine/src/flutter/lib/web_ui/lib/src/engine/keyboard_binding.dart)
+- **Keys that never go up.** On a Mac no browser tells the release of a key while Command is held. egui lets all keys go when Command or Control goes up; Flutter lets one go that hasn't repeated for 2 seconds. We do as egui, for Command alone, and let everything go when the canvas loses the keyboard.
+- **Focus.** Godot and egui give the canvas the focus by themselves at a press or a touch, as a handled event doesn't. We do the same.
+- **Fingers.** Godot and egui hand on touches; egui also makes a mouse of the first one. We make none, as on the desktops, and stop the browser from making one.
+- **Two fingers on a trackpad** come as a wheel with a Control that nobody holds. egui tells that by the keys it saw go down, and takes the exponential of a hundredth of the way. We take both.
+- **Text.** egui and Flutter type into a hidden field, which brings phone keyboards and input methods. That is step 4 here; until then a real keyboard types, without composition.
 
 What `packages/platform` promises in a browser, and what not yet:
 
