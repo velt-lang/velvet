@@ -1,0 +1,236 @@
+// A component on a server: its setup, then its render function once, straight into the page's output.
+
+import { StringBuilder } from "velt/text";
+import { Hole, Scope } from "./cx";
+import type { Ask, Cx } from "./cx";
+import { AsyncState } from "./data";
+import type { Given, PropsOf, Slots } from "./define";
+import { Call } from "./element";
+import { Child, Element, writeChild } from "./jsx-runtime";
+import { scoped } from "./scoped";
+import { Computed, signal } from "./signal";
+
+export type Render = () => Child;
+export type ScopeOptions = { fallback?: (error: Error, retry: () => void) => Child };
+
+/** Something begun, on a server: ready at once. */
+export class Begun extends Element {
+  readonly #child: Child;
+  readonly #scope: Scope | null;
+  readonly ready: boolean = true;
+  #ended: boolean = false;
+
+  constructor(child: Child, scope: Scope | null) {
+    super();
+    this.#child = child;
+    this.#scope = scope;
+  }
+  end(): void {
+    this.#ended = true;
+  }
+  write(cx: Cx): void {
+    if (!this.#ended) {
+      const { scope } = cx;
+      cx.scope = this.#scope;
+      writeChild(cx, this.#child);
+      cx.scope = scope;
+    }
+  }
+}
+
+export class Injectable<T> {
+  readonly make: (cx: Injecting) => T;
+
+  constructor(make: (cx: Injecting) => T) {
+    this.make = make;
+  }
+}
+
+export function defineInjectable<T>(name: string, make: (cx: Injecting) => T): Injectable<T> {
+  return new Injectable<T>(make);
+}
+
+/** What the maker of an injected value is given. It is the page's own (`own`), whoever asked first. */
+export class Injecting {
+  readonly cx: Cx;
+  readonly #own: boolean;
+
+  constructor(cx: Cx, own: boolean) {
+    this.cx = cx;
+    this.#own = own;
+  }
+
+  get effect(): (run: (onCleanup: (end: () => void) => void) => void) => void {
+    return (run) => {};
+  }
+
+  get signal(): typeof signal {
+    return signal;
+  }
+
+  get computed(): <T>(make: () => T) => Computed<T> {
+    return <T>(make: () => T): Computed<T> => new Computed<T>(make);
+  }
+
+  get inject(): <T>(what: Injectable<T>) => T {
+    const cx = this.cx;
+    const own = this.#own;
+    return <T>(what: Injectable<T>): T =>
+      cx.use(what, () => what.make(new Injecting(cx, true)), own) as T;
+  }
+
+  get provide(): <T>(what: Injectable<T>, value: T) => void {
+    const { cx } = this;
+    return <T>(what: Injectable<T>, value: T): void => cx.provide(what, value);
+  }
+}
+
+/** What a setup is given. A getter each: a component pays for what it takes out. */
+export class Context<P> extends Injecting {
+  readonly #given: any;
+  options: ScopeOptions | null = null;
+
+  readonly #children: Child;
+
+  constructor(cx: Cx, given: any, children: Child) {
+    super(cx, false);
+    this.#children = children;
+    this.#given = given;
+  }
+
+  get props(): PropsOf<P> {
+    const given = this.#given;
+    let all: any = given;
+    for (const name of Object.keys(given as Record<string, any>)) {
+      if (name === "model" || name.startsWith("model:")) {
+        const of: any = given[name];
+        all = all === given ? { ...given } : all;
+        // What is written once reads it once.
+        all[name === "model" ? name : name.slice(6)] =
+          typeof of === "function" ? { value: of() } : of;
+      }
+    }
+    return all as PropsOf<P>;
+  }
+
+  get slots(): Slots<P> {
+    const given = this.#given;
+    const all: any = { ...(given.slots ?? {}) };
+    const children = this.#children;
+    if (children !== undefined) {
+      all.default = () => children;
+    }
+    return all as Slots<P>;
+  }
+
+  get useData(): <T>(key: () => string | null, load: () => Promise<T>, options?: {
+    late?: boolean;
+  }) => AsyncState<T> {
+    const { cx } = this;
+    return <T>(
+      key: () => string | null,
+      load: () => Promise<T>,
+      options?: { late?: boolean },
+    ): AsyncState<T> => {
+      const data = new AsyncState<T>();
+      const name = key();
+      if (name !== null) {
+        data.start(cx, name, load, options?.late ?? false);
+      }
+      return data;
+    };
+  }
+
+  get errorScope(): (options: ScopeOptions) => void {
+    return (options) => {
+      this.options = options;
+    };
+  }
+
+  /** For a package such as a router: here what is begun is written where it is given. */
+  get out(): { begins: () => (child: Child) => Begun } {
+    const { cx } = this;
+    return {
+      begins: () => {
+        const { scope } = cx;
+        return (child) => new Begun(child, scope);
+      },
+    };
+  }
+
+  // A page that is written once has no later: these never run.
+  get onCreated(): (run: () => void) => void {
+    return (run) => {};
+  }
+
+  get onMounted(): (run: () => void) => void {
+    return (run) => {};
+  }
+
+  get onUpdated(): (run: () => void) => void {
+    return (run) => {};
+  }
+
+  get onUnmounted(): (run: () => void) => void {
+    return (run) => {};
+  }
+}
+
+export function component<P = {}>(
+  setup: (context: Context<P>) => Render,
+): (props: Given<P>) => Element {
+  return (props: Given<P>) => new Call((cx) => {
+    const context = new Context<P>(cx, props, props.children);
+    const render = setup(context);
+    const { options } = context;
+    if (options === null) {
+      written(render, cx);
+      return;
+    }
+    const inner = new Call((cx) => written(render, cx));
+    scoped(inner, (error, retry, cx) => writeChild(cx, options.fallback?.(error, retry)), cx);
+  });
+}
+
+export function untrack<T>(read: () => T): T {
+  return read();
+}
+
+function written(render: Render, cx: Cx): void {
+  if (cx.asked.length === 0) {
+    writeChild(cx, render());
+  } else {
+    waiting(render, cx);
+  }
+}
+
+/** It asked for data in its setup. What the page waits for holds back its place; for the rest it is written now, and again when that is there. */
+function waiting(render: Render, cx: Cx): void {
+  const needed = cx.asked.filter((a) => !a.late);
+  const late = cx.asked.filter((a) => a.late);
+  cx.asked = [];
+  const id = cx.nextHole++;
+  const all = needed.length > 0 ? needed : late;
+  const holds = needed.length > 0 || !cx.stream;
+  const ready = async (): Promise<Element> => {
+    for (const a of all) {
+      await a.arrive(cx);
+    }
+    return new Call((cx) => {
+      if (needed.length > 0) {
+        cx.asked = late;
+      }
+      written(render, cx);
+    });
+  };
+  const keys = all.map((a: Ask) => a.key);
+  cx.holes.push(new Hole(id, keys, !holds, ready, cx.scope, cx.catches));
+  if (holds) {
+    cx.parts.push(cx.out);
+    cx.out = new StringBuilder(1024);
+    return;
+  }
+  cx.out.append(`<!--${id}-->`);
+  writeChild(cx, render());
+  cx.out.append(`<!--/${id}-->`);
+}

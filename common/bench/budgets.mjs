@@ -1,0 +1,28 @@
+// common: reads what the measurements print (lines of JSON) and says what is over ../budgets.txt. usage: … | node budgets.mjs
+
+import { readFileSync } from "node:fs";
+
+const seen = Object.assign({}, ...readFileSync(0, "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)));
+let red = 0;
+const show = (n) => (n >= 1000 ? Math.round(n).toLocaleString("en") : String(Math.round(n * 100) / 100));
+for (const line of readFileSync(new URL("../budgets.txt", import.meta.url), "utf8").split("\n")) {
+  if (line === "" || line.startsWith("#")) continue;
+  const [what, most, aim, unit] = line.split(" | "), got = seen[what];
+  if (got === undefined) continue;
+  delete seen[what];
+  const [ours, hand] = got;
+  const worth = (text) => {
+    const m = /^x ([\d.]+)(?: \+ ([\d.]+))?$/.exec(text), n = m ? m[1] * hand + Number(m[2] ?? 0) : Number(text);
+    if (Number.isNaN(n)) throw new Error(`budgets.txt: what is "${text}"?`);
+    return n;
+  };
+  const limit = worth(most), goal = aim.trim() === "" ? "" : ours > worth(aim) ? `, for 0.7.0 ${show(worth(aim))}: not yet` : ", as wanted for 0.7.0";
+  const over = ours > limit;
+  if (over) red++;
+  console.log(`${over ? "RED " : "ok  "} ${what.padEnd(33)} ${show(ours).padStart(11)} of ${show(limit).padStart(11)}  ${hand === null ? "" : `${(ours / hand).toFixed(2)} times by hand, `}${unit}${goal}`);
+}
+for (const what of Object.keys(seen)) {
+  red++;
+  console.log(`RED  ${what}: measured, and not in common/budgets.txt`);
+}
+process.exit(red === 0 ? 0 : 1);

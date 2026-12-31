@@ -1,0 +1,197 @@
+// web/ssr: an answer with a page: at once, or in parts when some of its data is late.
+
+import { utf8Encode } from "velt/encoding";
+import { BodyStream } from "velt/net/http";
+import type { ResponseInit } from "velt/net/http";
+import { Catch, Hole } from "./late";
+import { ServerOut } from "./out";
+import { settle } from "./settle";
+
+/** The document around a page: `</title>` and `<!--app-->` mark where the title and the content go. What the page's script needs is
+ * written before `</body>`. */
+export interface Shell {
+  html: string;
+}
+
+// Puts late content in its place, and hands a loaded value to the page's script, which may have the page already.
+const LATE =
+  "<script>__ui={data:{},wait:{},late(i){let t=document.getElementById('ui'+i),w=document.createTreeWalker(document,128),a;" +
+  "while((a=w.nextNode())&&a.data!=i);if(!a)return t&&t.remove();for(let n;(n=a.nextSibling).data!='/'+i;)n.remove();" +
+  "a.after(t.content);t.remove()}}</script>";
+const START = "<script>__ui={data:{}}</script>";
+
+/** JSON that may stand in a script: nothing in it ends that, or begins a comment. */
+function inScript(json: string): string {
+  return json.replaceAll("<", "\\u003c");
+}
+
+function takeData(out: ServerOut): string {
+  let failed = "";
+  for (const load of out.failed) {
+    const said = inScript(JSON.stringify(load.told ?? "this could not be loaded"));
+    failed += `(__ui.failed??={})[${inScript(JSON.stringify(load.key))}]=${said};`;
+  }
+  out.failed = [];
+  if (out.data.length === 0) {
+    return failed;
+  }
+  const json = inScript(out.data.join(","));
+  out.data = [];
+  return `${failed}Object.assign(__ui.data,{${json}});`;
+}
+
+function scriptOf(code: string): string {
+  return code === "" ? "" : `<script>${code}</script>`;
+}
+
+/** Tells the page which values are still coming, so that it doesn't ask for them itself. */
+function waits(late: Hole[]): string {
+  return late
+    .flatMap((hole) => hole.keys)
+    .map((key) => `__ui.wait[${inScript(JSON.stringify(key))}]=1;`)
+    .join("");
+}
+
+/**
+ * The answer with the page. What `useData` needs is waited for; with `late` data the page is sent first and each
+ * late part after it, in the same answer. An error that no scope takes: before anything is sent, status 500
+ * and `onError`; later, that part stays as it was, and `onError`. What went wrong is never written into the page.
+ */
+export async function pageResponse(
+  app: (out: ServerOut) => void,
+  out: ServerOut,
+  shell: Shell,
+  onError?: (error: Error) => void,
+): Promise<Response> {
+  const { response } = out;
+  const tell = (e: unknown): void => {
+    const error = e instanceof Error ? e : new Error(`${e}`);
+    if (onError !== undefined) {
+      onError(error);
+    } else {
+      console.error(`a page failed: ${error}`);
+    }
+  };
+  const late: Hole[] = [];
+  try {
+    await settle(app, out, late);
+    if (response.to !== null) {
+      response.headers.set("location", response.to);
+      out.end();
+      return new Response(null, { status: response.status, headers: response.headers });
+    }
+    const page = pageOf(out, shell, late);
+    if (!response.headers.has("content-type")) {
+      response.headers.set("content-type", "text/html; charset=utf-8");
+    }
+    const init: ResponseInit = { status: response.status, headers: response.headers };
+    if (late.length === 0) {
+      out.end();
+      return new Response(page, init);
+    }
+    return new Response(BodyStream.from(chunks(page, late, out, tell)), init);
+  } catch (e) {
+    tell(e);
+    out.end();
+    return new Response("<!doctype html><title>500</title><p>This page could not be made.</p>", {
+      status: 500,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+}
+
+/** The document with what is there, and the script that carries its data. */
+function pageOf(out: ServerOut, shell: Shell, late: Hole[]): string {
+  const [title, meta] = out.response.send();
+  const { html } = shell;
+  const at = html.indexOf("</title>");
+  const app = html.indexOf("<!--app-->");
+  const head =
+    at < 0
+      ? html.slice(0, app)
+      : `${html.slice(0, at)}${title}</title>${meta}${html.slice(at + 8, app)}`;
+  const data = scriptOf(takeData(out) + waits(late));
+  const rest = html.slice(app + 10);
+  const end = rest.lastIndexOf("</body>");
+  const upTo = end < 0 ? rest.length : end;
+  return `${head}${out.take()}${rest.slice(0, upTo)}${late.length > 0 ? LATE : START}${data}${rest.slice(upTo)}`;
+}
+
+async function* chunks(
+  page: string,
+  late: Hole[],
+  out: ServerOut,
+  tell: (e: unknown) => void,
+): AsyncGenerator<u8[]> {
+  try {
+    yield utf8Encode(page);
+    // In the page's order; every load has started already.
+    while (late.length > 0) {
+      const hole = late.shift()!;
+      const id = await fill(hole, late, out, tell);
+      // Without one its place is gone; what was loaded is still told, for who asks for it again.
+      const content = id === "" ? "" : `<template id="ui${id}">${out.take()}</template>`;
+      yield utf8Encode(`${content}${scriptOf(`${takeData(out)}__ui.late("${id}")`)}`);
+    }
+  } finally {
+    // Read to its end, or left by the reader.
+    out.end();
+  }
+}
+
+/** Writes late content; the number of the place it goes to, "" for none. */
+async function fill(
+  hole: Hole,
+  late: Hole[],
+  out: ServerOut,
+  tell: (e: unknown) => void,
+): Promise<string> {
+  try {
+    const content = await hole.ready();
+    if (hole.catches?.gone ?? false) {
+      return "";
+    }
+    out.offers = hole.offers;
+    out.catches = hole.catches;
+    await settle(content, out, late);
+    return `${hole.id}`;
+  } catch (e) {
+    const by = shownFor(hole.catches, e, out);
+    if (by === null) {
+      tell(e);
+      // Nobody showed it: the page isn't told why.
+      for (const load of out.failed) {
+        load.told = null;
+      }
+    }
+    return by?.id ?? "";
+  }
+}
+
+/** Writes the fallback of the nearest scope that has one that works; null: nobody took the error. */
+function shownFor(catches: Catch | null, e: unknown, out: ServerOut): Catch | null {
+  let why = e;
+  for (let c = catches; c !== null; c = c.outer) {
+    const _ = out.aside();
+    try {
+      c.write(why, out);
+      return c;
+    } catch (again) {
+      why = again;
+    }
+  }
+  const _ = out.aside();
+  return null;
+}
+
+/** The page as one text, late data waited for too: for static pages, mail and tests. */
+export async function pageText(app: (out: ServerOut) => void, out: ServerOut): Promise<string> {
+  out.streams = false;
+  const late: Hole[] = [];
+  try {
+    await settle(app, out, late);
+    return out.take();
+  } finally {
+    out.end();
+  }
+}

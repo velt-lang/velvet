@@ -1,0 +1,38 @@
+# L1: velvet/core
+
+**Goal.** Everything a component is, for any target and with no tag in it: `component` and its context, slots, models, stores, data, `ref` and `expose`.
+A server pays for none of what only a page needs.
+
+**Folder:** `packages/core`. **Uses** `velvet/reactive/frame` alone. **Check:** `scripts/quick.sh core`.
+
+## What is there
+
+The types are frozen and most of the code behind them is written: `component.velt` (the context as a struct with getters, slots, `Made`), `out.velt`
+(what a target supplies, ten members), `inject.velt` (stores, `Last`), `data.velt` (a load's steps), `model.velt`. Green: 20 tests on a target of lines
+(`tests/lines.velt`, all that a target has to be), 100,000 requests that leave nothing (`tests/blocks.velt`), and the types' promises (`common/types`).
+
+## What to do
+
+1. **What the kept targets share** lies in `src/stays`, moved there from the window with the lane for the native target: props as one object, a new function in an
+   `on…` prop, what `errorScope` does around a render, models that go on. Its variables of the module have to go into an `Out`, in small steps that keep
+   `scripts/quick.sh native` green.
+2. **`slots` without an `any`.** `slotsOf` goes through one, and that makes every read of a typed object in the program dearer. Measure first, on a server's page
+   with a Velt that writes JSX to an `Out`; if the types can't do it, say what Velt would need.
+3. **The end of a request** is a server's to see to (`pageResponse` and `pageText` end their `Last` on every way out, L3); the core has only to leave nothing then.
+
+`tests/kept.test.velt` has `watch`, a key that changes, models that write, and `expose`. It is red until `velvet/reactive/frame` has its graph; over a small graph made for
+the purpose it was green.
+
+**Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
+
+**Budget:** `server small` and `server deep` in `common/budgets.txt`. A component costs what it takes out of its context, nothing more: a new name in the
+context is a getter, never a field.
+
+## Traps
+
+- Two stores that need each other never end: `Last.inject` throws and names both. Keep that.
+- A store that keeps the `signal` it was made with makes a ring with its `Last`. `Last.end()` cuts it.
+- `new Proxy` anywhere in a program changes how all its objects are read. Nothing that a server imports may reach one: `frame/objects` is imported by
+  kept targets by themselves.
+- A struct can't extend a struct: a target's own context lists the 17 names, one line each (`target.velt`).
+- `async` methods: README, "Gaps in Velt".

@@ -1,0 +1,202 @@
+// Blocks: the same JSX place gives the same template, so only the values of its holes can differ. A render's result is compared
+// value by value, never node by node.
+
+import { Handler } from "./handler";
+import { edge, Part, textOf, TextPart, type Key, type N, type R } from "./part";
+import { part, patched } from "./place-part";
+import { Bound } from "./props";
+import { Cursor, shape, type Shape } from "./renderer";
+
+/** An element of a template: tag ("" for a fragment), fixed attributes, holes in attributes, children. */
+type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
+
+const TEXT = 1, HANDLER = 3, MODEL = 4;
+
+class Template {
+  readonly still: Block;
+  private made: Shape | null = null;
+  /** For each hole, the way to its node (its element, or the text that stands for it). */
+  private ways: number[][] = [];
+  /** For a hole without a text to stand for it: how many nodes are before it in its parent. */
+  private before: number[] = [];
+  readonly names: string[] = [];
+  constructor(readonly spec: Spec, readonly kinds: number[]) {
+    this.still = new Block(this, [], undefined);
+    this.name(spec);
+  }
+
+  private name([, , live, children]: Spec): void {
+    for (const [name, hole] of live) this.names[hole] = name;
+    for (const c of children) if (typeof c === "object") this.name(c);
+  }
+
+  /**
+   * New nodes, and for each hole its element, the text that stands for it, or (`next` not
+   * `undefined`) its parent and the node it comes before.
+   */
+  make(r: R, parent: N, values: unknown[]): { root: N; at: N[]; next: (N | null | undefined)[] } {
+    this.made ??= this.shape(this.spec, [], values);
+    const root = r.make(this.made, parent), next: (N | null | undefined)[] = [];
+    const at = this.ways.map((way) => { let n = root; for (const i of way) n = child_(r, n, i)!; return n; });
+    for (let i = 0; i < at.length; i++) next.push(this.before[i] === undefined ? undefined : child_(r, at[i], this.before[i]));
+    return { root, at, next };
+  }
+
+  // A hole that holds a text in the first block made gets a text in the shape; one that holds
+  // elements gets none.
+  private shape([tag, fixed, live, children]: Spec, way: number[], values: unknown[]): Shape {
+    const inner: (Shape | string)[] = [];
+    for (const [, hole] of live) this.ways[hole] = way;
+    for (const c of children) {
+      if (typeof c === "number" && typeof values[c] === "object" && values[c] !== null) {
+        this.ways[c] = way;
+        this.before[c] = inner.length;
+        continue;
+      }
+      if (typeof c === "number") this.ways[c] = [...way, inner.length];
+      inner.push(typeof c === "object" ? this.shape(c, [...way, inner.length], values) : typeof c === "string" ? c : "");
+    }
+    return shape(tag, fixed, inner);
+  }
+}
+
+function child_(r: R, parent: N, i: number): N | null {
+  let n = r.first(parent);
+  while (i-- > 0) n = r.next(n);
+  return n;
+}
+
+/** What JSX of elements gives: which template, and the values of its holes. */
+export class Block {
+  constructor(readonly t: Template, readonly values: unknown[], readonly key: Key) {}
+}
+export const template = (spec: Spec, kinds: number[]): Template => new Template(spec, kinds);
+export const block = (t: Template, values: unknown[], key?: Key): Block => new Block(t, values, key);
+
+export class BlockPart extends Part {
+  private t: Template;
+  private values: unknown[];
+  /** For each hole: its part, its handler, or its element. */
+  private holes: any[];
+  private one: N | null = null;
+  private edges: [Part | N, Part | N] | null = null;
+
+  constructor(b: Block, at: Cursor) {
+    super();
+    this.t = b.t;
+    this.key = b.key;
+    this.values = b.values;
+    this.holes = new Array(b.values.length);
+    if (at.hydrate) this.take(b.t.spec, at, true);
+    else this.make(at);
+  }
+
+  get first(): N {
+    return this.one ?? edge(this.edges![0], true);
+  }
+  get last(): N {
+    return this.one ?? edge(this.edges![1], false);
+  }
+
+  private make(at: Cursor): void {
+    const { values, holes, t } = this, { r, parent } = at;
+    const { root, at: nodes, next } = t.make(r, parent, values);
+    const whole = t.spec[0] !== "";
+    // The edges of several nodes, before they are taken out of what holds them.
+    const from = whole ? null : r.first(root);
+    let to = from;
+    if (!whole) for (let n = from; n !== null; n = r.next(n)) to = n;
+    let inner = false;
+    for (let i = 0; i < nodes.length; i++) {
+      const v = values[i], node = nodes[i];
+      if (t.kinds[i] > TEXT) this.attr(i, node, r, false);
+      else if (typeof v !== "object" || v === null) {
+        const s = textOf(v);
+        if (next[i] === undefined) {
+          if (s !== "") r.text(node, s);
+          holes[i] = new TextPart(node, v);
+        } else {
+          const text = r.make(s, node);
+          r.put(node, text, next[i]!);
+          holes[i] = new TextPart(text, v);
+        }
+      } else inner = true;
+    }
+    // First into its place, then what is inside it: a tree that is put in whole is walked again at
+    // every level above it.
+    at.put(root);
+    if (inner) {
+      for (let i = 0; i < nodes.length; i++) {
+        const v = values[i], node = nodes[i], before = next[i];
+        if (holes[i] !== undefined || t.kinds[i] > TEXT) continue;
+        // What stood beside others without a tag around them stands in `parent` now.
+        if (before !== undefined) {
+          const beside = node === root && !whole;
+          holes[i] = part(v, new Cursor(r, beside ? parent : node, before ?? (beside ? at.next : null), false));
+        } else {
+          const own = r.parent(node);
+          holes[i] = part(v, new Cursor(r, own, node, false));
+          r.remove(own, node);
+        }
+      }
+    }
+    if (whole) this.one = root;
+    else {
+      const kids = t.spec[3], a = kids[0], b = kids[kids.length - 1];
+      this.edges = [typeof a === "number" ? holes[a] : from!, typeof b === "number" ? holes[b] : to!];
+    }
+  }
+
+  /** The nodes that are there, in the order the server wrote them. */
+  private take([tag, fixed, live, children]: Spec, at: Cursor, top: boolean): N {
+    let inner = at, el: N = null;
+    if (tag !== "") {
+      const got = at.element(tag);
+      el = got.el;
+      if (top) this.one = el;
+      if (!got.found) for (const name in fixed) at.r.attr(el, name, fixed[name]);
+      inner = new Cursor(at.r, el, got.found ? at.r.first(el) : null, got.found);
+      for (const [, hole] of live) this.attr(hole, el, at.r, got.found);
+    }
+    let from: Part | N = null, to: Part | N = null;
+    for (const c of children) {
+      if (typeof c === "object") to = this.take(c, inner, false);
+      else if (typeof c === "string") to = inner.text(c);
+      else to = this.holes[c] = part(this.values[c], inner);
+      from ??= to;
+    }
+    if (tag === "") this.edges = [from, to];
+    return el;
+  }
+
+  private attr(i: number, el: N, r: R, found: boolean): void {
+    const v = this.values[i], kind = this.t.kinds[i];
+    if (kind === HANDLER) r.listen(el, this.t.names[i], (this.holes[i] = new Handler(v as any)));
+    else if (kind === MODEL) r.model(el, new Bound(v as any), found);
+    else {
+      this.holes[i] = el;
+      if (!found && v != null && v !== false) r.attr(el, this.t.names[i], v);
+    }
+  }
+
+  patch(v: unknown, r: R): boolean {
+    if (!(v instanceof Block) || v.t !== this.t || v.key !== this.key) return false;
+    const old = this.values, now = v.values, { kinds, names } = this.t;
+    if (old === now) return true;
+    this.values = now;
+    for (let i = 0; i < now.length; i++) {
+      const v = now[i];
+      if (v === old[i]) continue;
+      const kind = kinds[i];
+      if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v, r);
+      else if (kind === HANDLER) this.holes[i].f = v;
+      else if (kind !== MODEL) r.attr(this.holes[i], names[i], v);
+    }
+    return true;
+  }
+
+  end(): void {
+    const { kinds } = this.t;
+    for (let i = 0; i < kinds.length; i++) if (kinds[i] === 0) this.holes[i].end();
+  }
+}

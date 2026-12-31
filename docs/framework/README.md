@@ -1,0 +1,121 @@
+# The framework: one core, many targets
+
+An app is written once in components. What shows them is a target: a window (`velvet/native`), a page of a browser (`velvet/web`), a server's HTML
+(`velvet/web/ssr`), later a terminal. The model is SignalX's (https://github.com/signalxjs/core): a setup that runs once gives a render function that
+runs again when something it read has changed.
+
+```tsx
+const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, signal, onUnmounted }) => {
+  const likes = signal(props.book.likes);          // once for each place it stands in
+  return () => (                                    // again when something it read has changed; on a server once
+    <li>
+      {props.book.title} <button onClick={() => { likes.value += 1; }}>{likes.value}</button>
+      {slots.default?.()}
+    </li>
+  );
+});
+```
+
+| Folder | Package | What | Page |
+|---|---|---|---|
+| `packages/reactive` | `velvet/reactive` | signals, computed values, effects, objects changed in place | [L2](L2-reactive.md) |
+| `packages/core` | `velvet/core` | component, props, slots, models, stores, data; no tag, no screen | [L1](L1-core.md) |
+| `packages/web-ssr` | `velvet/web/ssr` | HTML from a server | [L3](L3-web-ssr.md) |
+| `packages/web` | `velvet/web` | a page: takeover, lists, events, inputs | [L4](L4-web.md), [L5](L5-web-inputs.md) |
+| `packages/web-html` | `velvet/web/html` | HTML's tags as types, and the `Html` both write to; not published | [L6](L6-web-html.md) |
+| `apps/shop` | | the web shop | [L10](L10-shop.md) |
+| `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
+| `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
+| `packages/router`, `packages/rpc` | `velvet/router`, `velvet/rpc` | pages by address; functions of a server | their types come first |
+
+## Which import for what
+
+| Import | For | Its context has |
+|---|---|---|
+| `velvet/core` | every target; no tags | props, slots, signals, stores, data |
+| `velvet/web` | **a page and a server: the usual one of a web app** | the same, and HTML's tags |
+| `velvet/web/page` | a page alone | and `root` |
+| `velvet/web/ssr` | a server alone | and `request`, `response`, `gone`; `pageResponse`, `pageText` |
+
+A component of `velvet/web` stands in one of the other two; the other way round is a type error, and so is `root` or `request` in a file for both. So is a tag of
+another target. **`Child` is one type everywhere,** the core's, as a slot gives it: a value that another target's JSX made is refused when it is shown, by an error
+that names it and both targets.
+
+`velvet/web` has two halves, and the program's target says which it is (`imports` in `packages/web/package.velt`): `src/both.velt` where the condition `browser` holds,
+else `src/server.velt`. Never `js`: a script on a server has that too. **The compiler we are pinned to sets `browser` for no build yet.** Until it does, a program that
+is built by Velt gets the server's half, which is right for every such program; the page's script is made by `common/page/bundle.mjs`, which names the page's half itself,
+in TypeScript. The page's half in Velt's words is compared with the other's signatures by `velt check`, and runs nowhere. Checked by itself, `packages/web` warns
+that `browser` is never chosen: that warning goes with the pin.
+
+## Setting up
+
+A clone of what the framework needs takes seconds. (`apps/shop` has to be among it: velt wants a member for every line of the workspace.)
+
+```sh
+git clone --filter=blob:none --sparse --single-branch --branch <branch> https://github.com/velt-lang/velvet && cd velvet
+git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc} apps/shop common scripts docs
+git config core.hooksPath scripts/hooks
+velt install && git update-index --assume-unchanged velt.lock.json
+```
+
+`velt install` rewrites `velt.lock.json` to the packages that are there: the last line keeps that out of commits. Whoever adds a package or a dependency
+makes the lock file in a whole checkout. `packages/native` needs a whole checkout, Rust and a Vulkan driver (`mesa-vulkan-drivers` draws without a card).
+
+The compiler is the toolchain `velvet` (the repository's README.md says how it is built). **JSX that is written straight to an `Out` needs a Velt
+that has it;** without it the packages with JSX of their own (`web-ssr`) check their types, and their tests don't build.
+
+## Checking
+
+| | |
+|---|---|
+| `scripts/quick.sh core web …` | one package's types, its tests and the common apps on its target; well under two minutes |
+| `APPS="rows late" MODES=fresh scripts/quick.sh web` | some apps, one way |
+| `scripts/framework.sh [--breaks] [--budgets]` | everything in one run |
+| `scripts/budgets.sh server` | what it costs, against `common/budgets.txt` |
+| `scripts/mutate.sh packages/core` | that the tests can fail |
+
+A browser is found by its name, or named in `$BROWSER`. Nothing uses the network but the first run, which fetches esbuild and typescript by the hashes in
+`common/page/package-lock.json`.
+
+**The common apps** (`common/README.md`) are the specification: small apps, and after each step the whole tree and what the app said. A page and today's
+window were written apart and agree on them. A lane is done when they are green on its target, its own tests are green, it is within budget, and somebody
+who didn't write it has read it. `common/targets.txt` says in one line what a target runs on: when your package can take over, that line is yours to change.
+
+**`common/whole` is temporary:** a small page (TypeScript) in the agreed form, all green and not fast, and the small server that was there before
+`packages/web-ssr`. Take from it what you like. It goes when the packages are green.
+
+## What holds for every target
+
+1. **When.** Effects and renders run after the code that is running has ended, once, parents first; in a component its effects before its render. The
+   target's clock says when: a page a microtask, a window its next frame, a terminal the end of the key. A computed value is right whenever it is read.
+2. **At the start:** setup (an effect runs at once in it), created, render, then the components in it; mounted when all is in place, in the order of the calls.
+3. **At a change:** the component's effects, its render (components that are new in it are made then), `updated`, then the components in it that were there.
+4. **At the end:** what goes ends before what comes begins. Children before parents, those side by side the last first. In each, its effects' cleanups, then
+   what `onUnmounted` was given, the last first. What it shows still stands there.
+   All of it is over before the `updated` of the component whose render dropped it. In which order rows end that go in one render is no promise.
+   (A router makes the new page while the old one stands: at the change the old one ends, then the new one takes its place, then it is mounted. A page given up
+   before it was shown ends as any other, with its cleanups and `onUnmounted`, and its loads are aborted; only `onMounted` never runs for it.)
+5. **An error** in a setup, a render, a computed value, an effect, a hook or a handler, also after an `await`, goes to the nearest `errorScope`. What failed is
+   left out whole; `retry` makes it anew.
+6. **A change made in place is shown.** How many renders that takes is no promise. An object of a class is held as it is.
+7. **A store belongs to the app, on a server to the request,** not to who asked first, and sees nothing that a component provides.
+8. **No variable of a module** in `reactive`'s cells, `core`, `web-html` and `web-ssr`: on a server it would put all requests under one lock.
+9. **Requests leave nothing.** Whoever makes a `Last` ends it, on every way out.
+
+## Rules
+
+- The types are frozen (`common/types` holds what they promise). A change is agreed with every lane first.
+- One lane, one folder. What is missing elsewhere is asked for, not written there.
+- The test comes first; break the code, see it fail, and add the break to the package's `mutations.txt`.
+- Files under 400 lines, one concern each. A new package gets its row in `docs/layers.md` in the same commit. The rest: `CLAUDE.md`.
+- Nothing is copied from SignalX or another library without naming its licence. Names and behaviour may be the same.
+
+## Gaps in Velt met so far
+
+| What | The way round |
+|---|---|
+| `cx.signal<Item[]>([])` on a getter that gives a generic function loses its type argument | take it out first: `({ signal }) => signal<Item[]>([])` |
+| an `async` method can't be called in a closure that is given to another method of the same object | a plain method that returns the promise |
+| a list written out isn't taken for a type that has `undefined` and lists of itself | name the inner list: `const inner: Child[] = […]` |
+| a generic method can't be taken out of an object | a getter that gives a generic arrow function |
+| `JSON.stringify` of a `T \| undefined` | keep the value in a list of none or one |

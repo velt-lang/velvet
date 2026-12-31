@@ -1,0 +1,34 @@
+# L5: velvet/web, inputs
+
+**Goal.** Forms as one expects them: every kind of input bound to a value, validation, focus, dialogs through a portal, SVG.
+
+**Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s, whose move has to be in first.
+**Check:** `APPS="form model foreign" scripts/quick.sh web`.
+
+## What is there
+
+`place.ts` of `common/whole/web`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea. `portal.ts`: content whose place is
+elsewhere, without a component for it yet.
+
+## What to do
+
+1. **All kinds:** `select multiple`, `date`, `time`, `range`, `color`, `file` (read only), and `contenteditable` left alone.
+2. **Views of a value:** `trimmed`, `numeric` and one's own (`view`) are in the core's types. New: later (`lazy`, on leaving the field) and `debounce`.
+3. **A form:** what is wrong and since when it is said (touched, tried), the whole form's state, sending once however often one presses, what a server answers
+   beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
+4. **Portal** as a component; on a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and comes back.
+5. **Focus:** `ref` to an element, focus on the first field that is wrong.
+6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too.
+
+**Common apps:** `form`, `model`, and new ones you add with their steps: `dialog`, `svg`, `many-kinds`. A step the runners can't do yet goes into
+`common/page/look.js` and `common/run/target.velt` together.
+
+**Budget:** a key in a form of 10 inputs renders only what shows it; the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
+
+## Traps
+
+- Somebody types "1." into a number: the number is 1, and what they typed must stay.
+- An input method writes in steps: between `compositionstart` and `compositionend` the field isn't the program's to change.
+- Setting `value` moves the cursor to the end: only set it when it differs.
+- A select's options may come later than its value.
+- A browser fills in what it remembers without a key being pressed, sometimes before the script is there.

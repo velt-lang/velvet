@@ -1,0 +1,373 @@
+// velvet/reactive/frame: what velvet/core and its targets count on. Red until src/frame/graph.velt and objects.velt are written.
+
+import { describe, expect, it } from "velt/test";
+import {
+  clock,
+  Computed,
+  effect,
+  flush,
+  onCleanup,
+  owner,
+  signal,
+  Signal,
+  untrack,
+} from "../src/frame";
+import { followed } from "../src/frame/objects";
+
+/** A signal that is followed, and an object that is. */
+const cell = <T>(value: T): Signal<T> => new Signal<T>(value, true);
+
+describe("not followed, as on a server", () => {
+  it(
+    "a signal is a field, an object itself, a computed value is made once at its first read",
+    () => {
+      const n = new Signal<number>(1, false);
+      let made = 0;
+      const twice = new Computed<number>(
+        () => {
+          made += 1;
+          return n.value * 2;
+        },
+        false,
+      );
+      expect(made).toBe(0);
+      n.value = 4;
+      expect(twice.value + twice.value).toBe(16);
+      expect(made).toBe(1);
+      const form = signal({ name: "Ada" }, null);
+      form.name = "Grace";
+      expect(form.name).toBe("Grace");
+    },
+  );
+});
+
+describe("effects", () => {
+  it(
+    "run at once, then after the flush, once for several writes, and not for the same value",
+    () => {
+      const n = cell(1);
+      const seen: number[] = [];
+      effect(() => {
+        seen.push(n.value);
+      });
+      expect(seen.join()).toBe("1");
+      n.value = 2;
+      n.value = 3;
+      expect(seen.join()).toBe("1");
+      flush();
+      expect(seen.join()).toBe("1,3");
+      n.value = 3;
+      flush();
+      expect(seen.join()).toBe("1,3");
+    },
+  );
+
+  it("follow what they read last time, and nothing read in untrack", () => {
+    const [on, a, b, quiet] = [cell(true), cell(1), cell(10), cell(0)];
+    const seen: number[] = [];
+    effect(() => {
+      seen.push((on.value ? a.value : b.value) + untrack(() => quiet.value));
+    });
+    b.value = 11;
+    quiet.value = 100;
+    flush();
+    expect(seen.join()).toBe("1");
+    on.value = false;
+    flush();
+    a.value = 2;
+    flush();
+    expect(seen.join()).toBe("1,111");
+  });
+
+  it("are not run again by what they write themselves", () => {
+    const n = cell(1);
+    let ran = 0;
+    effect(() => {
+      ran += 1;
+      if (n.value < 5) {
+        n.value += 1;
+      }
+    });
+    flush();
+    expect(ran).toBe(1);
+    expect(n.value).toBe(2);
+  });
+
+  it("nor when they write through a view that reads the old value on its way", () => {
+    const name = cell("Ada");
+    const trimmed = (text: string) => {
+      const old = name.value;
+      name.value = text.trim() === "" ? old : text.trim();
+    };
+    let ran = 0;
+    effect(() => {
+      ran += 1;
+      trimmed(`${name.value}! `);
+    });
+    flush();
+    expect(ran).toBe(1);
+    expect(name.value).toBe("Ada!");
+  });
+
+  it("that change each other without end are an error of the flush", () => {
+    const [a, b] = [cell(0), cell(0)];
+    const o = owner();
+    o.within(() => {
+      effect(() => {
+        b.value = a.value + 1;
+      });
+      effect(() => {
+        a.value = b.value + 1;
+      });
+    });
+    expect(() => flush()).toThrow();
+    o.end();
+    flush();
+  });
+
+  it("one that throws stops none of the others, and the flush throws its error", () => {
+    const n = cell(0);
+    const seen: number[] = [];
+    const o = owner();
+    o.within(() => {
+      effect(() => {
+        if (n.value === 1) {
+          throw new Error("broken");
+        }
+      });
+      effect(() => {
+        seen.push(n.value);
+      });
+    });
+    n.value = 1;
+    expect(() => flush()).toThrow("broken");
+    expect(seen.join()).toBe("0,1");
+    o.end();
+  });
+});
+
+describe("computed values", () => {
+  it("are right whenever they are read, and worked out only when something changed", () => {
+    const n = cell(1);
+    let made = 0;
+    const twice = new Computed<number>(
+      () => {
+        made += 1;
+        return n.value * 2;
+      },
+      true,
+    );
+    expect(made).toBe(0);
+    expect(twice.value + twice.value).toBe(4);
+    n.value = 5;
+    expect(twice.value).toBe(10);
+    expect(made).toBe(2);
+  });
+
+  it("that come out the same run nothing that reads them alone", () => {
+    const n = cell(1);
+    const big = new Computed<boolean>(() => n.value > 10, true);
+    let ran = 0;
+    effect(() => {
+      const _ = big.value;
+      ran += 1;
+    });
+    n.value = 5;
+    flush();
+    expect(ran).toBe(1);
+    n.value = 11;
+    flush();
+    expect(ran).toBe(2);
+  });
+
+  it("what they throw is thrown at each read, until something changes", () => {
+    const n = cell(1);
+    const one = new Computed<number>(
+      () => {
+        if (n.value === 1) {
+          throw new Error("one");
+        }
+        return n.value;
+      },
+      true,
+    );
+    expect(() => one.value).toThrow("one");
+    expect(() => one.value).toThrow("one");
+    n.value = 2;
+    expect(one.value).toBe(2);
+  });
+});
+
+describe("a computed value that failed", () => {
+  it("and gives the value again that it had before the error: who saw the error is told", () => {
+    const n = cell(1);
+    const same = new Computed<string>(
+      () => {
+        if (n.value === 2) {
+          throw new Error("two");
+        }
+        return "same";
+      },
+      true,
+    );
+    const seen: string[] = [];
+    effect(() => {
+      try {
+        seen.push(same.value);
+      } catch (e) {
+        seen.push("failed");
+      }
+    });
+    n.value = 2;
+    flush();
+    n.value = 3;
+    flush();
+    expect(seen.join()).toBe("same,failed,same");
+  });
+});
+
+describe("the end", () => {
+  it(
+    "cleanups run before the next run and at the end, those further in first, then the last made first",
+    () => {
+      const n = cell(1);
+      const log: string[] = [];
+      const outer = owner();
+      outer.within(() => {
+        onCleanup(() => log.push("outer, first"));
+        onCleanup(() => log.push("outer, last"));
+        const inner = owner();
+        inner.within(() => {
+          effect(() => {
+            const now = n.value;
+            onCleanup(() => log.push(`effect ${now}`));
+          });
+        });
+      });
+      n.value = 2;
+      flush();
+      expect(log.join("; ")).toBe("effect 1");
+      outer.end();
+      expect(log.join("; ")).toBe("effect 1; effect 2; outer, last; outer, first");
+      expect(outer.active).toBe(false);
+      n.value = 3;
+      flush();
+      expect(log.length).toBe(4);
+    },
+  );
+
+  it(
+    "a parent's effects run before those further in, and what a parent's run ends doesn't run",
+    () => {
+      const n = cell(1);
+      const log: string[] = [];
+      let inner = owner();
+      const fill = () => inner.within(() => {
+        effect(() => {
+          log.push(`inner ${n.value}`);
+        });
+      });
+      const outer = owner();
+      // The one further in is asked for first: its turn is after its parent's all the same.
+      outer.within(() => {
+        effect(() => {
+          const now = n.value;
+          inner.end();
+          if (now < 3) {
+            inner = owner();
+            fill();
+          }
+          log.push(`outer ${now}`);
+        });
+      });
+      log.length = 0;
+      n.value = 3;
+      flush();
+      expect(log.join("; ")).toBe("outer 3");
+      outer.end();
+    },
+  );
+});
+
+describe("the clock", () => {
+  it("is asked once when the first thing waits, and again after its flush", () => {
+    const waiting: (() => void)[] = [];
+    clock((run) => {
+      waiting.push(run);
+    });
+    const n = cell(0);
+    const seen: number[] = [];
+    effect(() => {
+      seen.push(n.value);
+    });
+    n.value = 1;
+    n.value = 2;
+    expect(waiting.length).toBe(1);
+    waiting[0]();
+    expect(seen.join()).toBe("0,2");
+    n.value = 3;
+    expect(waiting.length).toBe(2);
+    waiting[1]();
+    expect(seen.join()).toBe("0,2,3");
+  });
+});
+
+describe("objects changed in place", () => {
+  type Form = { name: string; tags: string[]; inner: { open: boolean } };
+  const form = (): Form => signal(
+    { name: "Ada", tags: ["a"], inner: { open: true } } as Form,
+    followed,
+  );
+
+  it("who reads a field hears of it, at any depth", () => {
+    const f = form();
+    const log: string[] = [];
+    effect(() => {
+      log.push(`${f.name} ${f.inner.open}`);
+    });
+    f.name = "Grace";
+    flush();
+    f.inner.open = false;
+    flush();
+    f.inner = { open: true };
+    flush();
+    expect(log.join("; ")).toBe("Ada true; Grace true; Grace false; Grace true");
+  });
+
+  it("an array that grows, is turned round or shorter", () => {
+    const f = form();
+    const log: string[] = [];
+    effect(() => {
+      log.push(f.tags.join("+"));
+    });
+    f.tags.push("b");
+    flush();
+    f.tags.reverse();
+    flush();
+    f.tags.splice(0, 1);
+    flush();
+    expect(log.join("; ")).toBe("a; a+b; b+a; a");
+  });
+
+  it("followed twice it is the same, and it is still equal to itself", () => {
+    const f = form();
+    const all: any = f;
+    expect(followed(all) === all).toBe(true);
+    expect(f.inner === f.inner).toBe(true);
+  });
+
+  it("a Map and a Set in it", () => {
+    const f = signal({ counts: new Map<string, number>(), chosen: new Set<string>() }, followed);
+    const log: string[] = [];
+    effect(() => {
+      log.push(`${f.counts.get("a") ?? 0} ${f.counts.size} ${f.chosen.has("x")}`);
+    });
+    f.counts.set("a", 1);
+    flush();
+    f.chosen.add("x");
+    flush();
+    f.counts.delete("a");
+    flush();
+    expect(log.join("; ")).toBe("0 0 false; 1 1 false; 1 1 true; 0 0 true");
+  });
+});

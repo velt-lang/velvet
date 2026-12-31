@@ -1,0 +1,137 @@
+import { root, untrack } from "velvet/reactive/frame";
+import type { Owner } from "velvet/reactive/frame";
+import type { Load } from "./data";
+import { computedOf, effectOf, signalOf, watchOf } from "./given";
+import type { ComputedFn, EffectFn, InjectFn, SignalFn, WatchFn } from "./given";
+import { Whose } from "./whose";
+
+/**
+ * What a store is made with, taken apart or whole: `({ signal }) => new Likes(signal(0))`. Nothing of a component, a window or a
+ * request is in it; `inject` finds other stores, never what a component provides, or a store would depend on who asked first.
+ */
+export struct StoreContext {
+  readonly last: Last;
+
+  get signal(): SignalFn {
+    return signalOf(this.last);
+  }
+  get computed(): ComputedFn {
+    return computedOf(this.last);
+  }
+  get effect(): EffectFn {
+    return effectOf(this.last);
+  }
+  get watch(): WatchFn {
+    return watchOf(this.last);
+  }
+  get inject(): InjectFn {
+    const { last } = this;
+    return <V>(what: Injectable<V>): V => last.inject(what);
+  }
+}
+
+/** Names something that components find through those around them. */
+export class Injectable<T> {
+  /** For messages. */
+  readonly name: string;
+  /** The value when no component around provides one: made at the first `inject`, once for each `Last`. */
+  readonly make: ((context: StoreContext) => T) | null;
+
+  constructor(name: string, make: ((context: StoreContext) => T) | null) {
+    this.name = name;
+    this.make = make;
+  }
+}
+
+/**
+ * `const likes = defineInjectable("likes", ({ signal }) => new Likes(signal(0)))`, at the top of a module; in a setup
+ * `inject(likes)`. A store so made is the request's on a server, the whole app's elsewhere, and outlives who asked first.
+ * Without `make` a component around must provide it, else `inject` throws and names it.
+ */
+export function defineInjectable<T>(
+  name: string,
+  make?: (context: StoreContext) => T,
+): Injectable<T> {
+  return new Injectable<T>(name, make ?? null);
+}
+
+/** One provided value; `outer` are those provided further out. */
+export class Offer {
+  readonly what: any;
+  readonly value: any;
+  readonly outer: Offer | null;
+
+  constructor(what: any, value: any, outer: Offer | null) {
+    this.what = what;
+    this.value = value;
+    this.outer = outer;
+  }
+
+  static find(from: Offer | null, what: any): Offer | null {
+    for (let o = from; o !== null; o = o.outer) {
+      if (o.what === what) {
+        return o;
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * What outlives the component that asked first: the values of last resort, and the loads under way by key. A server makes one for
+ * each request; elsewhere there is one for the app, and all its windows have it. What is made for a store belongs to it
+ * and ends with it, after all components.
+ */
+export class Last extends Whose {
+  readonly loads: Map<string, Load> = new Map<string, Load>();
+  private readonly objects: ((it: any) => any) | null;
+  private readonly own: Owner | null;
+  private made: Offer | null = null;
+  /** The stores that are being made now, by name: one of them asked for again would never end. */
+  private readonly making: string[] = [];
+
+  /** `follows`: as the target's `Out` has it. */
+  constructor(follows: ((it: any) => any) | null) {
+    super();
+    this.objects = follows;
+    this.own = follows === null ? null : root();
+  }
+  get follows(): ((it: any) => any) | null {
+    return this.objects;
+  }
+
+  inject<T>(what: Injectable<T>): T {
+    const found = Offer.find(this.made, what);
+    if (found !== null) {
+      return found.value as T;
+    }
+    const { make, name } = what;
+    if (make === null) {
+      throw new Error(`inject: nothing around this component provides "${name}"`);
+    }
+    if (this.making.includes(name)) {
+      throw new Error(`inject: stores that need each other: ${[...this.making, name].join(" → ")}`);
+    }
+    const values: T[] = [];
+    const run = (): void => {
+      values.push(make({ last: this }));
+    };
+    this.making.push(name);
+    try {
+      if (this.own === null) {
+        run();
+      } else {
+        this.own.within(() => untrack(run));
+      }
+    } finally {
+      this.making.pop();
+    }
+    this.made = new Offer(what, values[0], this.made);
+    return values[0];
+  }
+  end(): void {
+    this.own?.end();
+    // A store may keep the `signal` it was made with, which names this: without this they would hold each other for ever.
+    this.made = null;
+  }
+}

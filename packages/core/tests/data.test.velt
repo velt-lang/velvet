@@ -1,0 +1,148 @@
+// velvet/core: the steps of a load, as a target sees them. (What of it follows a key that changes is in common/apps/late.)
+
+import { describe, expect, it } from "velt/test";
+import { AsyncState, component, Last } from "../src/lib";
+import { keyText } from "../src/data";
+import { Lines } from "./lines";
+
+/** An answer that comes when the test says so. */
+class Later {
+  good: (value: string) => void = (value) => {};
+  bad: (error: Error) => void = (error) => {};
+  asked = 0;
+
+  ask(): Promise<string> {
+    this.asked += 1;
+    return new Promise<string>((good, bad) => {
+      this.good = good;
+      this.bad = bad;
+    });
+  }
+}
+
+const said = (s: AsyncState<string>): string =>
+  s.match<string>({
+    idle: () => "idle",
+    pending: () => "pending",
+    error: (e, retry) => `failed: ${e.message}`,
+    ready: (v) => `ready: ${v}`,
+  }) ??
+  "nothing";
+
+const never = (): AbortSignal => new AbortController().signal;
+
+describe("a key", () => {
+  it(
+    "is a text, parts, or a function that gives one; parts that differ are never the same text",
+    () => {
+      expect(keyText("a")).toBe("a");
+      expect(keyText(() => ["book", 1])).toBe(keyText(["book", 1]));
+      expect(keyText(["a", "b"]) === keyText(["a,b"])).toBe(false);
+      expect(keyText(["1"]) === keyText([1])).toBe(false);
+      expect(keyText(null)).toBe("");
+    },
+  );
+});
+
+describe("a load", () => {
+  it(
+    "is idle, pending, then ready; its answer goes to the page as JSON, and is taken there",
+    async () => {
+      const later = new Later();
+      const s = new AsyncState<string>("a", () => later.ask(), false, false);
+      expect(said(s)).toBe("idle");
+      const work = s.run(never());
+      expect(said(s)).toBe("pending");
+      later.good("</script>");
+      await work;
+      expect(said(s)).toBe("ready: </script>");
+      const other = new AsyncState<string>("a", () => later.ask(), false, false);
+      other.take(s.sent());
+      expect(said(other)).toBe("ready: </script>");
+      expect(later.asked).toBe(1);
+    },
+  );
+
+  it("that fails never rejects, says why, and is failed in the page too", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const work = s.run(never());
+    later.bad(new Error("no connection"));
+    await work;
+    expect(said(s)).toBe("failed: no connection");
+    expect(s.state).toBe("errored");
+    expect(s.sent()).toBe(null);
+    const other = new AsyncState<string>("a", () => later.ask(), false, false);
+    other.take(null);
+    expect(other.state).toBe("errored");
+  });
+
+  it("without an arm for it a failure is thrown, for the error scope", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const work = s.run(never());
+    later.bad(new Error("no connection"));
+    await work;
+    expect(() => s.match<string>({ ready: (v) => v })).toThrow("no connection");
+  });
+
+  it("asked again keeps its value until the new one is there; another key has none", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const first = s.run(never());
+    later.good("one");
+    await first;
+    const second = s.run(never());
+    expect(s.state).toBe("refreshing");
+    expect(said(s)).toBe("ready: one");
+    later.good("two");
+    await second;
+    expect(said(s)).toBe("ready: two");
+    s.rekey("b");
+    expect(s.key).toBe("b");
+    expect(said(s)).toBe("pending");
+    expect(s.value).toBe(undefined);
+  });
+
+  it("an answer to an older question is nobody's", async () => {
+    const [old, now] = [new Later(), new Later()];
+    let turn = 0;
+    const s = new AsyncState<string>(
+      "a",
+      () => {
+        turn += 1;
+        return turn === 1 ? old.ask() : now.ask();
+      },
+      false,
+      false,
+    );
+    const first = s.run(never());
+    s.rekey("b");
+    const second = s.run(never());
+    now.good("new");
+    await second;
+    old.good("old");
+    await first;
+    expect(said(s)).toBe("ready: new");
+  });
+});
+
+describe("useData", () => {
+  it("gives the target one load for each use, and none without a key", () => {
+    const later = new Later();
+    const Uses = component<{ id: number | null }>(({ props, useData }) => {
+      const book = useData(
+        () => (props.id === null ? null : ["book", props.id]),
+        () => later.ask(),
+        { late: true },
+      );
+      return (
+        out,
+      ) => out.text(book.match<string>({ idle: () => "idle", ready: (v) => v }) ?? "nothing");
+    });
+    const out = new Lines(new Last(null));
+    Uses({ id: 3 }, out);
+    Uses({ id: null }, out);
+    expect(out.loads.map((l) => `${l.key} ${l.late}`).join()).toBe("[\"book\",3] true");
+  });
+});
