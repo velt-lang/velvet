@@ -1,0 +1,40 @@
+# A golf disc in flight
+
+Run `velt run src/main.velt bits` here to report the first downward crossing of a
+level plane by the centre. The extra rows give the binary64 bits of time and both
+horizontal coordinates for comparing systems. Keep the compiler, backend and disc
+data the same. A different bit is a difference to investigate. The trial does not
+resolve contact with the ground.
+
+## Model and checks
+
+- [Wind tunnel measurements](https://shura.shu.ac.uk/14521/), figure 5 and table 1.
+  Use the lift to drag ratio at zero incidence and the moment slope divided by
+  the aerodynamic centre in diameters for the lift slope per degree. Estimate
+  drag at zero, add a quadratic term and respect the reported peak efficiency.
+  Take the driver's trim at 4°, the others at 7.5° within the reported interval.
+  Outside −5° to 15° blend towards a plate. Absolute drag, this continuation,
+  rim inertia and wind shelter are assumptions. The ratings are descriptive.
+- [Flight and measured throws](https://doi.org/10.1007/s12283-022-00390-5).
+  The pitching moment acts along the cross product of travel through the air
+  and the top normal. A negative moment on a right-hand backhand tips the lift
+  towards the right. Reversing the spin mirrors the flight. The rigid body
+  solver handles precession. Recompute loads sixteen times per game tick and
+  compare with twice that number.
+- [Gyroscope readings](https://doi.org/10.3390/proceedings2020049066) on a
+  recreational flying disc show rapid damping of wobble and less spin loss
+  as it subsides. We estimate the resisting torque separately across and along
+  the axis, proportional to density, radius to the fourth power, air speed at
+  the rim and angular speed. The coefficients in `resistance` are estimates
+  for this trial. Test a disturbed throw for a full second and also check the
+  undisturbed carries. A pitching moment can sustain a little wobble.
+- Compare with the **simulations** in figure 7 of the tunnel paper. These use
+  20 m/s at 15° above level, no bank or initial incidence, and a spin ratio of
+  0.5. The ranges are 49, 54 and 63 m. The 15% tolerance is our first acceptance
+  bound. The two playing throws use [a short arm](https://blog.infinitediscs.com/best-lightweight-drivers-in-disc-golf/)
+  and [an experienced drive](https://udisc.com/blog/post/discs-explained-how-when-to-throw-distance-drivers)
+  as rough distance checks. Their release speeds and tolerances are our choices.
+
+A game supplies wind and canopy cover at the disc, calls `fly` for each disc
+and advances the shared world once per small step. Only the numbers trial
+owns a world per throw. A picture never leads the simulation.
