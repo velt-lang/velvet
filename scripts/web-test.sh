@@ -17,6 +17,7 @@ glue=${VELT_WEB_GLUE:-$here/../toolchain/velt/crates/veltc/js/velt_web.mjs}
 cp "$glue" "$tmp/velt_web.mjs"
 cp "$here/apps/web/page/index.html" "$tmp/index.html"
 cp "$here/apps/web/page/runner.mjs" "$tmp/runner.mjs"
+cp "$here/packages/platform/src/web/"*.mjs "$tmp/"
 if [ "${VELVET_WEB_GPU:-0}" = 1 ]; then
   cp "${VELVET_WEB_GPU_FILE:-$here/packages/gpu/src/web/gpu.mjs}" "$tmp/gpu.mjs"
 fi

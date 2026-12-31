@@ -11,12 +11,21 @@ source_dir="${WEB_PACKAGE_TEST_ROOT:-$here/packages}/$package"
 tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
-cp -R "$source_dir" "$tmp/packages/$package"
+# (With the packages of ours that it names, and those that they name.)
+bring() {
+  [ -d "$tmp/packages/$1" ] || [ ! -d "$2" ] && return
+  cp -R "$2" "$tmp/packages/$1"
+  local other
+  for other in $(sed -n 's/.*"velvet-\([a-z0-9-]*\)": "workspace".*/\1/p' "$2/package.velt" 2>/dev/null); do
+    bring "$other" "$here/packages/$other"
+  done
+}
+bring "$package" "$source_dir"
 cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 # (The version of all packages stands there, and each of them only says so.)
 perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
-  cp "$here/scripts/web/gpu-browser.test.velt" "$tmp/packages/$package/tests/gpu-browser.test.velt"
+  cp "$here/scripts/web/$package-"*.velt "$tmp/packages/$package/tests/"
 fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"

@@ -32,6 +32,16 @@ Checked for the platform's piece (2026-12-30), in their sources.
 
 - **The loop.** winit gives a browser its own way in, `spawn_app`, which returns at once and lets the page call the handlers, since `run_app` can't return there without an exception. Godot hands its frame function to the page's animation frames. We take that the page calls the program, and never block it. We do otherwise what a turn is: one text for all systems (`event_loop.velt`), and only who calls it is chosen by the target (`#hosting`). A page in which nothing happens has no turns; Godot's has one for each picture. [winit: web](https://docs.rs/winit/latest/winit/platform/web/trait.EventLoopExtWebSys.html), [Godot: web_main.cpp](https://github.com/godotengine/godot/blob/master/platform/web/web_main.cpp)
 
+What `packages/platform` promises in a browser, and what not yet:
+
+- A window is the page's canvas, one at a time; its size and place are the browser's. A new size is told inside the browser's own change, so it is drawn before it shows.
+- `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
+- A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before (step 2).
+- The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
+- Not there, and said in one form ("…: not in a browser"): files and settings (step 2), choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
+- A wheel is told from a trackpad by a guess, as no browser says which it is.
+
 ## Design rules
 
 Shared Velvet code never asks which operating system it is on. `packages/gpu` and `packages/platform` expose the same contracts on all targets. Web-only code lives in `native/web` or the app's web host, and is selected by the target, as native files are selected today. The only browser-specific choices are in the host and the `native_web.velt` adapter.
