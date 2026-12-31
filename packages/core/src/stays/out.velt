@@ -1,0 +1,220 @@
+// core (internal): the `Out` of a target that keeps what it shows: a component without tags writes to it, and what it writes becomes nodes, as if JSX of
+// the target had made them. Components with the target's own tags never come here.
+
+import { injectable, onCleanup, placeOf, provide, provided } from "velvet/reactive";
+import type { Load } from "../data";
+import type { Kind, Made } from "../component";
+import { Child, Here, Key, Part } from "../element";
+import type { ErrorScopeOptions } from "../errors";
+import type { Offer } from "../inject";
+import { Out } from "../out";
+import type { Hook, Moment } from "../out";
+import { Definition } from "./component";
+import { errorScope } from "./errors";
+import { Child as Written, Children, Element, Fragment } from "./jsx";
+import { expose, onCreated, onUpdated } from "./life";
+import { onMounted } from "./mount";
+import { nodes } from "./node";
+import { live } from "./props";
+import { Inside } from "./slots";
+
+/** What is provided to the components in one: `Out.offers` while the setup of each runs. */
+const OFFERS = injectable<Offer | null>("what a component provides");
+
+export abstract class StaysOut extends Out {
+  /** What the render that runs now has written. */
+  #written: Written[] = [];
+  #key: string | null = null;
+  /** Of the setup that runs now. */
+  #inside: Inside | null = null;
+  readonly #definitions: Map<Kind, Definition> = new Map<Kind, Definition>();
+
+  override text(s: string): void {
+    this.#written.push(s);
+  }
+
+  /** One place, whatever is in it: so what comes and goes shifts nothing beside it. */
+  override child(c: Child): void {
+    this.#written.push(this.element(c));
+  }
+
+  override key(key: Key): void {
+    this.#key = `${key}`;
+  }
+
+  override component(c: Made): void {
+    const key = this.#key;
+    this.#key = null;
+    this.#written.push(this.made(c, key));
+  }
+
+  /**
+   * What the target's JSX makes of a component of the core: `write` calls it with this. Of one that is no such component, and writes nothing here,
+   * it is an empty place.
+   */
+  taken(write: () => void, key: string | null): Element {
+    const { before, own } = this.#begin();
+    this.#key = key;
+    try {
+      write();
+    } finally {
+      this.#written = before;
+      this.#key = null;
+    }
+    const only: Written = own.length === 1 ? own[0] : null;
+    return typeof only === "object" && only !== null && !Array.isArray(only)
+      ? only
+      : Fragment(own, key);
+  }
+
+  /** `c` as the target's JSX has it. */
+  element(c: Child): Element {
+    if (c instanceof Part) {
+      const outer = this.#begin();
+      try {
+        c.write(this);
+      } finally {
+        this.#written = outer.before;
+      }
+      return Fragment(outer.own, null);
+    }
+    if (Array.isArray(c)) {
+      const all: Written[] = [];
+      for (let i: i64 = 0; i < c.length; i++) {
+        const one: Child = c[i];
+        all.push(this.element(one));
+      }
+      return Fragment(all, null);
+    }
+    return c;
+  }
+
+  /** A component of the core as the target's JSX has it. */
+  made(c: Made, key: string | null): Element {
+    const tag: any = c.props;
+    const inside: Children =
+      tag.children === undefined ? undefined : this.element((tag as Within).children);
+    const more = tag.slots !== undefined || tag.ref !== undefined;
+    const node = nodes.component(this.#definitionOf(c), tag, inside, more);
+    nodes.key[node.id] = key;
+    return node;
+  }
+
+  #definitionOf(c: Made): Definition {
+    const kind = c.kind;
+    const known = this.#definitions.get(kind);
+    if (known !== undefined) {
+      return known;
+    }
+    const made = new Definition(
+      undefined,
+      (props, inside) => {
+        const [outer, around] = [this.#inside, this.offers];
+        const before = provided(OFFERS)?.value ?? null;
+        this.#inside = inside;
+        this.offers = before;
+        try {
+          const write = kind.start(this, live<any>(props));
+          if (this.offers !== before) {
+            provide(OFFERS, this.offers);
+          }
+          return () => this.#shown(write);
+        } finally {
+          this.#inside = outer;
+          this.offers = around;
+        }
+      },
+      (props, api, was) => kind.tell(props.ref, api, was),
+    );
+    this.#definitions.set(kind, made);
+    return made;
+  }
+
+  /** From here on what is written goes into a list of its own. */
+  #begin(): { before: Written[]; own: Written[] } {
+    const own: Written[] = [];
+    const before = this.#written;
+    this.#written = own;
+    return { before, own };
+  }
+
+  #shown(write: (out: Out) => void): Written {
+    const { before, own } = this.#begin();
+    try {
+      write(this);
+    } finally {
+      this.#written = before;
+    }
+    return Fragment(own, null);
+  }
+
+  /** The parent gives new ones with each render, and one may come that wasn't there: they are looked for when they are called. */
+  override slots(tag: any): any {
+    const inside = this.#inside!;
+    const first: any = {};
+    return new Proxy(first, {
+      get(first: any, key: string | symbol, receiver: any): any {
+        const named = inside.named;
+        const slot: any = named === undefined || named === null ? undefined : named[key as string];
+        if (key === "default" && slot === undefined && inside.children !== undefined) {
+          return (): Child => between(inside.children);
+        }
+        return slot;
+      },
+    });
+  }
+
+  override hook(moment: Moment, run: Hook): void {
+    switch (moment) {
+      case "created":
+        onCreated(run);
+        break;
+      case "mounted":
+        onMounted(run);
+        break;
+      case "updated":
+        onUpdated(run);
+        break;
+      case "unmounted":
+        onCleanup(() => {
+          const _ = run();
+        });
+        break;
+      default:
+        this.seen(moment, run);
+    }
+  }
+  /** `onSleep` and `onWake`: until the component ends. */
+  abstract seen(moment: Moment, run: Hook): void;
+
+  override errorScope(options: ErrorScopeOptions): void {
+    const { fallback, onError } = options;
+    errorScope({
+      fallback: fallback === undefined ? undefined : (e, retry) => this.element(fallback(e, retry)),
+      onError: (e) => onError?.(e),
+    });
+  }
+
+  override load(load: Load): void {
+    const abort = new AbortController();
+    onCleanup(() => abort.abort());
+    const _ = load.run(abort.signal);
+  }
+
+  override expose(api: any): void {
+    expose(api);
+  }
+
+  override writes(read: () => any): ((value: any) => void) | null {
+    const place = placeOf(() => {
+      const _: any = read();
+    });
+    return place === null ? null : place.write;
+  }
+}
+
+type Within = { children?: Child };
+
+function between(children: Children): Here {
+  return Array.isArray(children) ? Fragment([children], null) : children;
+}
