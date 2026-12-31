@@ -5,7 +5,7 @@
 cd "$(dirname "$0")" || exit 1
 root=$(cd ../../.. && pwd); source "$root/scripts/env.sh"
 bad=0; say() { echo "     $*"; bad=1; }
-velt check src/main.velt || say "src/main.velt doesn't compile"
+for f in main page; do velt check src/$f.velt || say "src/$f.velt doesn't compile"; done
 (cd "$root/packages/rpc" && velt run tools/calls.velt -- "$OLDPWD/src/books.velt" "$OLDPWD/src/books.calls.velt" --check) || bad=1
 # What is wrong with $1, or nothing.
 refused() {

@@ -4,7 +4,7 @@ import { InputError, useForm } from "velvet/rpc";
 import { add, book, books, remove } from "#books";
 
 export const Page = component<{ id: number }>(({ props, signal, inject, useData }) => {
-  const all = useData("books", () => books());
+  const all = useData(() => ["books"], () => books());
   const one = useData(() => ["book", props.id], ({ signal }) => book(props.id, { signal }));
   const adding = useForm(add, { signal, inject });
   const said = signal("");

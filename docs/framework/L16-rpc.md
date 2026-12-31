@@ -7,19 +7,21 @@
 
 ## What is there
 
-The types, frozen, and `common/types/rpc`: what compiles, nine programs that don't, both halves of a file, and a component for `tsc`. Written already: `travels` (what can't go over the
+The types, frozen, and `common/types/rpc`: what compiles, ten programs that don't, both halves of a file, and a component for `tsc`. Written already: `travels` (what can't go over the
 network is a compile error with the field that has it) and `tools/calls.velt`, which writes the calls' half, with tests. Bodies that say `stub: lane rpc` or `stub: lane session` are yours;
 those that say `lane forms` are L17's.
 
 ## What to do
 
 1. **What is written** (`src/wire.velt`, generated from the type as `travels` is; `browser/wire.ts` for a page, which goes by the value). The table in E39, "What is written". One list of cases, read by both:
-   each value there and back, and each wrong text with the error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class.
+   each value there and back, and each wrong text with the error it gives. The reader takes nothing that the type doesn't have, stops at a depth, and never makes an object of a class. Among the cases:
+   a field `__proto__`, at the top and further in; lists in lists, 100,000 deep; an object with 100,000 names; the same name twice; a number too large for its type; half a surrogate pair.
 2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
+   A route without `serve` in the list, a call in place of a function, throws at the start and is named.
    `serverFn` and `serverForm` read what was sent themselves, from the `Exchange`: only they know the type.
 3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
    `answer` makes a `Last` and ends it, on every way out (rule 9).
-4. **`velvet/session`:** the cookie's text, HMAC, several keys, the time in it, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`.
+4. **`velvet/session`:** the cookie's text, HMAC, several keys, the session's name and the time in it, `__Host-` with `secure`, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`.
 5. **The call:** from a page `fetch` to where it came from; elsewhere to `connectTo`'s address, with the cookies, with patience. `OutOfDate`, `Unreachable`. `invalidates`: the loads in `Last.loads` whose key begins so are refreshed,
    for a page and for a window.
 6. **`TestAsker`,** and with it a page in the README for whoever writes functions.
@@ -38,4 +40,8 @@ and a window, against the same small server.
 - An answer that was given isn't kept anywhere between: `Cache-Control: no-store`.
 - A redirect to another host must not get the cookies.
 - A constant that holds a closure is asked for by all threads. `connectTo`'s address is read out of its lock first and used afterwards.
+- `next` is an open door when it is written as it comes: only one `/` at its beginning and no other after it, no `\\`, no control character, and what `new URL` makes of it has our origin. A form has a field `next` sooner
+  or later.
+- `"books"` and `["books"]` are two keys in `Last.loads`, and one for `invalidates`. A step of `calls` has both.
+- Which half a page gets is under `js` in `package.velt`, here and in E39's example. When there is a condition for a page alone, `browser`, both change to it.
 - `keyof` in the type of the options keeps the checker from finding the others: that is why `check` is given an object with a method, and `refill` is a list of texts, whose names `serverForm` looks at when it runs.
