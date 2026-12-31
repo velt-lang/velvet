@@ -1,6 +1,7 @@
 # E29: smoothing over several pictures, the design
 
-Pieces 8 to 10 of [E29](E29-graphics-settings.md). Nothing of it is built. It begins with a rough try that may end it (see "The order").
+Pieces 8 to 10 of [E29](E29-graphics-settings.md). Of it the first part is built, for what stands still, as `RendererOptions.overTime`; it is in no level. The rest waits for
+what a rough try has shown (see "The order").
 
 **What it is.** Each picture is drawn with one sample a pixel and the camera a part of a pixel aside, and is mixed with what the pictures before had at the same place of the world. `smoothing` gets a third
 value: `off`, `samples`, `time`. It is for what samples don't help: leaves, needles, grass and everything else that is thinner than a pixel, and for a picture that is drawn smaller than it is shown.
@@ -35,6 +36,8 @@ Read in their documentation; none of their code was looked at.
 The third is twice the work for each corner of a leaf: its cost is the first thing to measure. A shader of a game's gets it by itself when `time` is all that changes in it; one whose values change as well needs the
 last ones kept.
 
+Only the picture asks for it: the shadows' maps and the depth that is drawn before the picture need no movement, and their shaders work out one place. (The rough try worked out both there too, and paid for it.)
+
 **Leaves** are cut by a plain test, which the shift makes smooth. Where a tree goes from one form to the next the pattern is another in each picture, so that it becomes a fading over.
 
 **What was hidden** a moment ago has no past: the old colour goes when its depth doesn't fit, and otherwise is held within the mean and the spread of the 3 by 3 pixels around. Too tight and leaves flicker again, too
@@ -63,6 +66,19 @@ So this step writes a second thing, **a steady depth,** as large as the target, 
 
 Its weakness: a leaf thinner than a drawn pixel is there or not there, while its colour is mixed. Behind it water may be seen a little too much or too little, but always the same. Edges of what is seen through are as with one
 sample; if that shows, it is drawn with samples of its own.
+
+## Shadows on the ground: no filter of their own
+
+Their edges shimmer while one walks, twice as much in a picture of 60 % as in a whole one: the picture's pixels are too coarse for them. A wider look into the shadow's map was tried and left. On flat ground a pixel covers a long
+thin strip of the map, so the nine looks were laid along that instead of over 5 by 5 of its pixels. How much the difference to a picture with 16 looks a pixel changes from one picture to the next, of 255, for the shadows alone
+(measured on a software card, `medium`'s sharp shadows, 16 pictures of the valley's walk, at one place and one hour):
+
+| | today | along the strip | rough smoothing over time |
+|---|---|---|---|
+| 60 % | 3.22 | 3.11 | 2.56 |
+| 100 % | 1.52 | 1.26 | - |
+
+A stronger one made it worse. So smoothing over time is what helps them, without a line about shadows.
 
 ## When there is no past
 
