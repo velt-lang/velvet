@@ -1,10 +1,10 @@
-// A page's tags, for tsc: made from html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
+// A page's tags, for tsc: made from web-html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
 import type { Bound, Child, Key, Part, Ref } from "./index";
 
 export interface UiEvent { readonly currentTarget: { value: string; checked: boolean }; readonly key: string; preventDefault(): void; stopPropagation(): void }
 export type Handler = (e: UiEvent) => void | Promise<void>;
 export type Style = Record<string, string | number>;
-// from html/src/lib.velt
+// from web-html/src/lib.velt
 /** One of these stands on every tag. An attribute that is `null`, `undefined` or `false` is left out. */
 export interface Attributes {
   key?: string | number;
