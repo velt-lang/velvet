@@ -12,10 +12,11 @@ import {
   ShaderFunction,
   World,
 } from "velvet-scene3d";
-import { APART, blade, blown, face, PATCH, REACH, SIMPLER, SIMPLEST, needed } from "./blade";
+import { APART, blade, blown, face, FROM, PATCH, REACH, shareAt } from "./blade";
 import { Chance } from "./chance";
 import { THROUGH } from "./materials";
-import { growPatch, USUAL } from "./patch";
+import { USUAL } from "./patch";
+import { detailOf, FORMS, Swaths } from "./swaths";
 import { around, AskTurf, Soils } from "./turf";
 
 export type GrassOptions = {
@@ -36,7 +37,7 @@ export type GrassOptions = {
   density?: f64;
   /**
    * How many blades a square metre has where they stand thickest: 300, up to 1200. More of them are more tufts near the eye, where one sees between
-   * them; from some 10 metres on there are 300 of them all the same, and fewer farther away.
+   * them; from 14 metres on there are 300 of them all the same, and fewer farther away.
    */
   blades?: f64;
   /** How high the lawn between the tufts is: 1, or less for one that is cut or trodden. */
@@ -47,13 +48,13 @@ export type GrassOptions = {
 
 /** Metres that one is wide at its foot. */
 const WIDE: f64 = 0.011;
-/** Other patches, so that nobody sees the same one twice beside itself: each is shown turned four ways, too. */
-const FORMS: i64 = 4;
-const DETAILS: i64 = 3;
-/** Places that one picture asks about: whoever leaps far off sees the meadow grow around him within half a second. */
-const ASKS: i64 = 400;
-/** The part of `far` that the eye may go before anybody looks which patches are near: less than a simpler form has to spare. */
-const STEP: f64 = 0.004;
+/**
+ * Places that one picture asks about: enough for one who flies at 30 metres a second. And after a leap: whoever leaps far off sees the meadow
+ * grow around him within half a second.
+ */
+const [ASKS, ASKS_AFTER_LEAP]: [i64, i64] = [120, 400];
+/** Metres that the eye may go before anybody looks which patches are near: less than a simpler form has to spare. */
+const MOST_STEP: f64 = 0.2;
 
 /** A square of the meadow, and what is shown there. */
 class Patch {
@@ -62,7 +63,9 @@ class Patch {
   pz: i64 = 0;
   /** The middle of the heights on it; NaN: nothing grows there. */
   y: f64 = NaN;
-  /** Of `#forms`, or -1. */
+  /** How thick the grass is where it is thickest. */
+  thick: f64 = 0.0;
+  /** Of `#swaths`, or -1. */
   shown: i64 = -1;
   form: i64 = 0;
   /** Its heights have to be looked at. */
@@ -76,11 +79,9 @@ class Patch {
 export class Grass {
   readonly world: World;
   readonly #o: GrassOptions;
-  readonly #forms: (Geometry | null)[] = [];
   /** To the square metre. */
   readonly #blades: f64;
-  /** How many of them each form has. */
-  #have: f64[];
+  readonly #swaths: Swaths;
   #far: f64;
   #density: f64;
   #soils: Soils;
@@ -101,12 +102,9 @@ export class Grass {
     this.#density = within("density", options.density ?? 1.0, 0.0, 1.0);
     const _ = within("height", options.height ?? 0.22, 0.02, 0.6);
     this.#blades = within("blades", options.blades ?? USUAL, 1.0, 1200.0);
-    this.#have = needed(this.#far, this.#rest);
     const _ = within("lawn", options.lawn ?? 1.0, 0.1, 1.0);
     const _ = within("least", options.least ?? 0.0009, 0.0, 0.1);
-    for (let n: i64 = 0; n < FORMS * DETAILS; n++) {
-      this.#forms.push(null);
-    }
+    this.#swaths = new Swaths(this.#blades, options.lawn ?? 1.0, this.#rest);
     this.#soils = new Soils(this.#far, options.ground, null);
     this.#material = this.#makeMaterial();
     this.#layOut();
@@ -122,12 +120,6 @@ export class Grass {
       return;
     }
     this.#far = far;
-    const have = needed(far, this.#rest);
-    // (A shorter way has its simpler forms nearer, where more blades stand. Those that have too many do as well.)
-    if (have.some((h, i) => h > this.#have[i])) {
-      this.#have = have;
-      this.#forms.fill(null);
-    }
     if (!this.#gone && !gpuLost()) {
       this.#begin();
     }
@@ -145,6 +137,7 @@ export class Grass {
   set density(density: f64) {
     this.#density = within("density", density, 0.0, 1.0);
     this.#material.setValue("dense", density);
+    this.#again = true;
   }
 
   /** The wind turns, for a meadow that was made with one. */
@@ -159,14 +152,23 @@ export class Grass {
 
   /** How many patches there are to be drawn, by detail (0: the near ones). */
   shownAt(detail: i64): i64 {
-    return this.#patches.filter((p) => p.shown >= 0 && p.shown % DETAILS === detail).length as i64;
+    return this.#patches.filter((p) => p.shown >= 0 && detailOf(p.shown) === detail).length as i64;
+  }
+
+  /** Triangles all around the eye, whoever looks where. */
+  get triangles(): i64 {
+    let n: i64 = 0;
+    for (const p of this.#patches) {
+      n += this.#swaths.triangles(p.shown);
+    }
+    return n;
   }
 
   /** All that `eye` sees is there when this is done: for while a game loads, or behind a dark picture. */
   async ready(eye: Vec3): Promise<void> {
     while (!this.#gone && !gpuLost()) {
       this.update(eye);
-      if (this.#soils.done && this.#forms.every((f) => f !== null)) {
+      if (this.#soils.done && this.#swaths.done) {
         this.update(eye);
         return;
       }
@@ -184,22 +186,13 @@ export class Grass {
     }
     this.#checkDevice();
     this.#material.setValue("eye", eye);
-    const missing = this.#forms.findIndex((f) => f === null) as i64;
-    if (missing >= 0) {
-      this.#forms[missing] = new Geometry(
-        growPatch(1 + missing / DETAILS, {
-          blades: this.#blades,
-          detail: missing % DETAILS,
-          have: this.#have[missing % DETAILS],
-          lawn: this.#o.lawn,
-        }),
-      );
+    if (this.#swaths.make()) {
       this.#again = true;
     }
     this.#soils.move(eye);
-    this.#soils.work(ASKS);
+    this.#soils.work(this.#soils.leapt ? ASKS_AFTER_LEAP : ASKS);
     this.#hear();
-    if (this.#again || eye.distanceTo(this.#eye) > STEP * this.#far) {
+    if (this.#again || eye.distanceTo(this.#eye) > MOST_STEP) {
       this.#look(eye);
     }
   }
@@ -321,7 +314,7 @@ export class Grass {
         if (p.old) {
           this.#stand(p);
         }
-        this.#show(p, this.#detailAt(p, eye));
+        this.#show(p, this.#shapeFor(p, eye));
       }
     }
   }
@@ -340,12 +333,14 @@ export class Grass {
     p.old = false;
     const places = Math.round(PATCH / APART) as i64;
     let [low, high] = [Infinity, -Infinity];
+    p.thick = 0.0;
     for (let k: i64 = 0; k <= places; k++) {
       for (let i: i64 = 0; i <= places; i++) {
         const y = this.#soils.heightAt(p.px * places + i, p.pz * places + k);
         if (!Number.isNaN(y)) {
           low = Math.min(low, y);
           high = Math.max(high, y);
+          p.thick = Math.max(p.thick, this.#soils.thickAt(p.px * places + i, p.pz * places + k));
         }
       }
     }
@@ -356,28 +351,30 @@ export class Grass {
     }
   }
 
-  /** By the patch's nearest place, so that all of its blades have what the form shows; -1: none of them is there. */
-  #detailAt(p: Patch, eye: Vec3): i64 {
+  /** The shape that has all the blades that can stand on a patch, by its nearest place and its thickest; -1: none can. */
+  #shapeFor(p: Patch, eye: Vec3): i64 {
     if (Number.isNaN(p.y)) {
       return -1;
     }
     const [x, z] = [p.px as f64 * PATCH, p.pz as f64 * PATCH];
-    const [dx, dy, dz] = [
+    const away = Math.hypot(
       Math.max(x - eye.x, eye.x - x - PATCH, 0.0),
       Math.max(Math.abs(eye.y - p.y) - REACH, 0.0),
       Math.max(z - eye.z, eye.z - z - PATCH, 0.0),
-    ];
-    const way = Math.hypot(dx, dy, dz) / this.#far;
-    return way >= 1.0 ? -1 : way >= SIMPLEST ? 2 : way >= SIMPLER ? 1 : 0;
+    );
+    // (Whoever looks has gone a little since: `MOST_STEP`.)
+    const near = Math.max(away - MOST_STEP, 0.0);
+    const share = shareAt((near / this.#far) as f32, near as f32, this.#rest as f32) as f64;
+    const detail: i64 = away >= FROM[2] ? 2 : away >= FROM[1] ? 1 : 0;
+    return this.#swaths.find(p.form, detail, share * p.thick * this.#density);
   }
 
-  #show(p: Patch, detail: i64): void {
-    const shape = detail < 0 ? null : this.#forms[p.form * DETAILS + detail];
-    const shown = shape === null ? -1 : p.form * DETAILS + detail;
+  #show(p: Patch, shown: i64): void {
     if (shown === p.shown) {
       return;
     }
     p.shown = shown;
+    const shape = this.#swaths.shape(shown);
     if (shape !== null) {
       this.world.setGeometry(p.object, shape);
     }
@@ -434,6 +431,8 @@ function shaderOf(name: string, vertex: ShaderFunction): Shader {
     surface: gpuCode(face),
     light: LIT,
     wideShadows: false,
+    // (The ground below is in it, and blades are too thin to darken anything.)
+    occludes: false,
   });
 }
 
