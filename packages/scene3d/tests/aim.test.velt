@@ -1,299 +1,316 @@
-// scene3d: `Graphics.aim`: the 3D picture is as large as there is time for, by `Renderer.shown`; it holds the pictures a second that are chosen, and
-// time that isn't the game's makes nothing smaller. With a screen, a clock and a card of the test's own.
-
+// Model-space rotations, followed by two chains that can share a parent.
 import { describe, expect, it } from "velt/test";
-import { Format, hasGpu, takeGpuTimes, Texture, TextureUse } from "velvet-gpu";
-import { Camera, Graphics, GraphicsStart, GraphicsValues, Renderer, World } from "../src/lib";
+import { ONE, Quat, UP, Vec3, vec3, ZERO } from "velvet-math";
+import {
+  Animator,
+  Between,
+  BoneMask,
+  Clip,
+  clipLayer,
+  LookAt,
+  Model,
+  ModelNode,
+  Moves,
+  Track,
+  World,
+} from "../src/lib";
 
-/** What a picture takes the card, in ms, by the size it is drawn at. */
-type Card = (size: f64) => f64;
+const X = vec3(1.0, 0.0, 0.0);
+const Z = vec3(0.0, 0.0, 1.0);
+const DT = 1.0 / 60.0;
 
-/** A renderer before a screen of so many pictures a second, that draws as `Graphics.every` says. */
-class Game {
-  readonly graphics: Graphics;
-  readonly renderer: Renderer;
-  readonly #told: { ms: f64 };
-  card: Card;
-  rate: f64;
-
-  constructor(start: GraphicsStart, card: Card, rate: f64 = 60.0) {
-    const told = { ms: 0.0 };
-    [this.#told, this.card, this.rate] = [told, card, rate];
-    this.graphics = new Graphics(start);
-    this.renderer = new Renderer({ graphics: this.graphics, card: () => told.ms });
-  }
-
-  get size(): f64 {
-    return this.renderer.given.size as f64;
-  }
-
-  /** Plays for so many seconds; gives the sizes it had, each once as it came. */
-  go(seconds: f64): f64[] {
-    const sizes: f64[] = [];
-    const interval = 1.0 / this.rate;
-    for (let now = 0.0; now < seconds;) {
-      const every = this.graphics.every(interval) as f64;
-      const ms = this.card(this.size);
-      const beats = Math.max(Math.ceil(ms / 1000.0 / interval - 1.0e-9), every);
-      // (A card that rests runs slower: it takes nearly all the time there is.)
-      this.#told.ms = Math.max(ms, beats * interval * 950.0);
-      now += beats * interval;
-      const before = this.size;
-      this.renderer.shown(beats * interval, interval);
-      if (this.size !== before) {
-        sizes.push(this.size);
-      }
-    }
-    return sizes;
-  }
+function node(name: string, parent: i64, rotation: Quat = Quat.none): ModelNode {
+  return { name, parent, rotation, position: ZERO, scale: ONE, parts: [], light: null, skin: -1 };
 }
 
-/** Takes `full` ms at full size, and a fifth of that whatever the size. */
-function costs(full: f64): Card {
-  return (size) => full * (0.2 + 0.8 * size * size);
-}
-
-const FULL: GraphicsValues = new Graphics().now;
-
-describe("the size by itself", () => {
-  it("gets smaller until its pictures come in time, and larger when there is time again", () => {
-    const game = new Game({}, costs(30.0));
-    expect([game.graphics.now.size === "auto", game.size === 1.0]).toEqual([true, true]);
-    const _ = game.go(30.0);
-    const small = game.size;
-    expect(small < 0.75 && small >= 0.6 ? "" : `${small}`).toBe("");
-    game.card = costs(8.0);
-    const _ = game.go(200.0);
-    expect(game.size).toBe(1.0);
-  });
-
-  it("stays where it begins for a game that never says that a picture was shown", () => {
-    const renderer = new Renderer({ graphics: new Graphics({ auto: { start: 0.73 } }) });
-    expect(renderer.given.size === 0.73).toBe(true);
-  });
-
-  it(
-    "is over when one is chosen by hand, which stays though pictures are late; and begins anew",
-    () => {
-      const game = new Game({ auto: { start: 0.81 } }, costs(60.0));
-      const _ = game.go(10.0);
-      expect(game.size).toBe(0.6);
-      game.graphics.set({ size: 0.9 });
-      // (Without a card nobody draws: the choice is taken as before a picture.)
-      game.renderer.shown(0.0, 1.0 / 60.0);
-      follow(game);
-      expect(game.go(20.0)).toEqual([]);
-      expect(game.size).toBe(0.9);
-      game.graphics.set({ size: null });
-      follow(game);
-      expect(game.size).toBe(0.81);
-    },
-  );
-
-  it(
-    "moves as far as the level lets it, and goes on from where it is within the same bounds",
-    () => {
-      const game = new Game(
-        {
-          level: "quick",
-          levels: { quick: FULL, fine: { ...FULL, bloom: false }, other: FULL },
-          auto: { from: 0.6, start: 0.6 },
-          autos: { quick: { from: 0.37, start: 0.5 } },
-        },
-        costs(120.0),
-      );
-      const _ = game.go(10.0);
-      expect(game.size).toBe(0.37);
-      game.graphics.level = "fine";
-      follow(game);
-      const _ = game.go(5.0);
-      expect(game.size).toBe(0.6);
-      game.card = costs(1.0);
-      const _ = game.go(60.0);
-      game.graphics.level = "other";
-      follow(game);
-      expect(game.size).toBe(1.0);
-    },
-  );
-
-  it("is each renderer's own", () => {
-    const graphics = new Graphics();
-    const [one, two] = [
-      new Renderer({ graphics, card: () => 40.0 }),
-      new Renderer({ graphics, card: () => 40.0 }),
-    ];
-    for (let i = 0; i < 300; i++) {
-      one.shown(3.0 / 60.0, 1.0 / 60.0);
-      two.shown(1.0 / 60.0, 1.0 / 60.0);
-    }
-    expect([one.given.size === 0.6, two.given.size === 1.0]).toEqual([true, true]);
-  });
-});
-
-/** Has the renderer take what is chosen, as before a picture. */
-function follow(game: Game): void {
-  if (hasGpu()) {
-    const target = Texture.create(8, 8, Format.Bgra8, TextureUse.Target);
-    game.renderer.render(new World(), new Camera(), target);
-    target.dispose();
+function key(node: i64, from: Quat, to: Quat): Track {
+  const values: f32[] = [];
+  for (const q of [from, to]) {
+    values.push(q.x as f32, q.y as f32, q.z as f32, q.w as f32);
   }
+  return { node, moves: Moves.Rotation, between: Between.Straight, times: [0.0, 1.0], values };
 }
 
-describe("the aim", () => {
-  it("is 60 at first, and one's own choice that no level takes back", () => {
-    const g = new Graphics();
-    expect([g.aim === 60.0, g.settings.find((s) => s.name === "aim")!.values.length]).toEqual([
-      true,
-      3,
+function distance(a: Quat, b: Quat): f64 {
+  return (a * b.inverse()).turn().length();
+}
+
+class Rig {
+  readonly world: World = new World();
+  readonly model: Model;
+  readonly player: Animator;
+
+  constructor(rest: Quat = Quat.none) {
+    this.model = new Model([
+      node("hips", -1),
+      node("back", 0, rest),
+      node("neck", 1),
+      node("head", 2),
+      node("shoulder", 1),
+      node("elbow", 4),
     ]);
-    g.choose("aim", "screen");
-    g.level = "low";
-    expect(g.aim === "screen").toBe(true);
-    const again = new Graphics();
-    again.restore(Graphics.read(JSON.stringify(g.kept)));
-    expect([again.aim === "screen", again.level === "low"]).toEqual([true, true]);
-    for (const aim of ["fast", 3.0, true] as (string | f64 | bool)[]) {
-      again.restore({ level: "high", hand: {}, aim });
-      expect(again.aim === "screen").toBe(true);
-      expect(() => again.choose("aim", aim)).toThrow("10 to 1000");
+    this.player = new Animator(this.world, this.model.addTo(this.world));
+  }
+
+  rotation(n: i64): Quat {
+    return this.world.worldRotation(this.player.instance.objects[n]);
+  }
+
+  sample(n: i64, t: f64): Quat {
+    this.player.show(t);
+    return this.rotation(n);
+  }
+}
+
+describe("turns in model space", () => {
+  it("uses the clip's ancestors and the pose left by the preceding layer", () => {
+    const rest = Quat.fromAxisAngle(X, 0.3);
+    const r = new Rig(rest);
+    const hips = Quat.fromAxisAngle(Z, 0.55);
+    const base = new Clip("rock", [key(0, Quat.none, hips)]);
+    const under = r.player.add(
+      clipLayer(base, { bones: BoneMask.only(r.model, [0]), mode: "replace" }),
+    );
+    const heading = Quat.fromAxisAngle(UP, 0.65);
+    const aim = new Clip("hold", [key(3, Quat.none, Quat.none), key(0, heading, heading)]);
+    const bones = BoneMask.only(r.model, [3]);
+    const hold = r.player.add(clipLayer(aim, { bones, mode: "replace", space: "model" }));
+    r.player.advance(0.5);
+    for (const t of [0.0, 0.25, 0.75, 1.0]) {
+      expect(distance(r.sample(3, t), heading * rest)).toBeLessThan(1e-5);
     }
-    again.choose("aim", null);
-    expect(again.aim === 60.0).toBe(true);
+    expect(distance(r.rotation(1), hips.slerp(Quat.none, 0.5) * rest)).toBeLessThan(1e-5);
+    expect(r.player.remove(under)).toBe(true);
+    expect(r.player.remove(hold)).toBe(true);
   });
 
-  it(
-    "says how many of the screen's pictures are drawn: a whole part, and never fewer than wished",
-    () => {
-      const g = new Graphics();
-      const of = (aim: f64 | "screen", rates: f64[]): string => {
-        g.aim = aim;
-        return rates.map((r) => `${g.every(1.0 / r)}`).join(" ");
-      };
-      expect(of(60.0, [59.94, 60.0, 75.0, 119.88, 120.0, 144.0, 165.0, 240.0, 50.0, 48.0])).toBe(
-        "1 1 1 2 2 2 2 4 1 1",
+  it("adds the model delta once even with two keys separated by an unkeyed joint", () => {
+    const base = Quat.fromAxisAngle(X, 0.32);
+    const first = Quat.fromAxisAngle(UP, 0.28);
+    const by = Quat.fromAxisAngle(Z, 0.8);
+    for (const rest of [false, true]) {
+      const r = new Rig();
+      const _ = r.player.play(new Clip("walk", [key(0, base, base)]));
+      const bones = BoneMask.below(r.model, [1]);
+      const hit = new Clip("hit", [key(3, Quat.none, Quat.none), key(1, first, by * first)]);
+      const layer = r.player.add(
+        clipLayer(hit, { bones, space: "model", mode: "add", from: rest ? "rest" : "first" }),
       );
-      expect(of(30.0, [60.0, 120.0, 144.0, 50.0])).toBe("2 4 4 1");
-      expect(of("screen", [60.0, 144.0, 240.0])).toBe("1 1 1");
-      expect(g.every(0.0)).toBe(1);
-    },
-  );
+      layer.playing.weight = 0.5;
+      r.player.update(0.5);
+      const half = Quat.none.slerp(by, 0.5);
+      const expected = base.slerp((rest ? half * first : half) * base, 0.5);
+      expect(distance(r.rotation(1), expected)).toBeLessThan(1e-5);
+      expect(distance(r.rotation(3), expected)).toBeLessThan(1e-5);
+    }
+  });
 
-  it("of 60 on a screen of 120 lets the size be, as long as 60 are held", () => {
-    // 12 ms: too much for 120, and enough for 60.
-    const game = new Game({}, costs(12.0), 120.0);
-    expect(game.go(30.0)).toEqual([]);
-    game.graphics.aim = "screen";
-    const _ = game.go(30.0);
-    expect(game.size < 0.85 ? "" : `${game.size}`).toBe("");
+  it("interpolates the aim at every picture of a four-step window", () => {
+    const r = new Rig();
+    r.player.every = 4;
+    const turn = Quat.fromAxisAngle(UP, 0.8);
+    const clip = new Clip("sweep", [key(3, Quat.none, turn)]);
+    const bones = BoneMask.only(r.model, [3]);
+    const layer = r.player.add(clipLayer(clip, { bones, space: "model", mode: "replace" }));
+    const gaze = r.player.add(new LookAt([5], { up: UP, ease: 0.0, speed: 0.5 }));
+    gaze.at = X;
+    for (let i = 0; i < 8; i++) {
+      r.player.advance(0.0625);
+      const half = r.sample(3, 0.5);
+      const elapsed = (i + 0.5) * 0.0625;
+      expect(Math.abs(half.turn().y - 0.8 * elapsed)).toBeLessThan(0.001);
+      expect(Math.abs(r.rotation(5).turn().y - 0.5 * elapsed)).toBeLessThan(1e-5);
+      const _ = r.sample(3, 1.0);
+      expect(distance(half, r.sample(3, 0.5))).toBeLessThan(1e-8);
+    }
+    expect(layer.playing.time).toBe(0.5);
   });
 });
 
-describe("time that isn't the game's", () => {
-  /** A game that is in time, then something else for a while, and then two seconds as before. */
-  function after(what: (r: Renderer) => void): f64[] {
-    // (Whoever asked the card would hear that it is too slow: so nobody may ask.)
-    const renderer = new Renderer({ graphics: new Graphics(), card: () => 90.0 });
-    const sizes: f64[] = [];
-    const play = (): void => {
-      for (let i = 0; i < 180; i++) {
-        renderer.shown(1.0 / 60.0, 1.0 / 60.0);
-        sizes.push(renderer.given.size as f64);
+describe("a chain aimed at a point", () => {
+  it("aims a hanging arm by its local axis without inventing a roll", () => {
+    const r = new Rig();
+    const swing = Quat.fromAxisAngle(Z, 0.21);
+    const _ = r.player.play(new Clip("swing", [key(4, swing.inverse(), swing)]));
+    const arm = r.player.add(new LookAt([5], { axis: -UP, speed: 4.0, ease: 0.0, limit: 1.57 }));
+    arm.at = vec3(0.35, -0.5, 1.0);
+    let before = Quat.none;
+    for (let i = 0; i < 59; i++) {
+      r.player.update(DT);
+      const shoulder = r.rotation(4);
+      const aim = Quat.between(shoulder.rotate(-UP), vec3(0.35, -0.5, 1.0));
+      const q = r.rotation(5) * shoulder.inverse();
+      expect(distance(before, q)).toBeLessThan(4.0 * DT + 1e-5);
+      if (i > 20) {
+        expect(distance(aim, q)).toBeLessThan(1e-5);
       }
-    };
-    play();
-    for (let i = 0; i < 5; i++) {
-      what(renderer);
-      sizes.push(renderer.given.size as f64);
+      before = q;
     }
-    play();
-    return [...new Set(sizes)];
-  }
-
-  it("makes nothing smaller: a window that nobody sees, for a minute", () => {
-    // (It hears four times a second that it could draw.)
-    expect(
-      after((r) => {
-        for (let i = 0; i < 48; i++) {
-          r.shown(0.25, 0.25);
-        }
-      }),
-    ).toEqual([1.0]);
+    expect(() => new LookAt([5], { axis: X, front: Z })).toThrow("either axis or front");
+    expect(() => new LookAt([5], { axis: ZERO })).toThrow("non-zero axis");
+    expect(() => new LookAt([3], { up: ZERO })).toThrow("non-zero up");
   });
 
-  it("nor larger, as nobody saw that they were in time", () => {
-    const renderer = new Renderer({
-      graphics: new Graphics({ auto: { start: 0.6 } }),
-      card: () => 1.0,
-    });
-    for (let i = 0; i < 240; i++) {
-      renderer.shown(0.25, 0.25);
-    }
-    expect(renderer.given.size === 0.6).toBe(true);
-  });
-
-  it("nor a level that is loaded, again and again", () => {
-    expect(after((r) => r.shown(3.0, 1.0 / 60.0))).toEqual([1.0]);
-  });
-
-  it("nor a machine that was asleep", () => {
-    expect(after((r) => r.shown(28800.0, 1.0 / 60.0))).toEqual([1.0]);
-  });
-
-  it("nor shaders that are made", () => {
-    if (!hasGpu()) {
-      console.log("skipped (no GPU) nor shaders that are made");
-      return;
-    }
-    const graphics = new Graphics({ smoothing: "off" });
-    const renderer = new Renderer({ graphics, card: () => 90.0 });
-    const target = Texture.create(8, 8, Format.Bgra8, TextureUse.Target);
-    const [world, camera] = [new World(), new Camera()];
-    renderer.render(world, camera, target);
-    for (let i = 0; i < 180; i++) {
-      renderer.shown(1.0 / 60.0, 1.0 / 60.0);
-    }
-    graphics.set({ smoothing: "samples" });
-    renderer.render(world, camera, target);
-    expect(renderer.waits).toBe(true);
-    for (let i = 0; i < 60; i++) {
-      renderer.shown(4.0 / 60.0, 1.0 / 60.0);
-    }
-    expect(renderer.given.size === 1.0).toBe(true);
-    renderer.dispose();
-    target.dispose();
-  });
-});
-
-describe("a size that moves, on the card", () => {
-  if (!hasGpu()) {
-    console.log("skipped (no GPU) a size that moves, on the card");
-    return;
-  }
-
-  it(
-    "makes few textures anew in a minute of up and down, and lets go of the card's clock",
-    async () => {
-      const game = new Game({ auto: { from: 0.37 } }, costs(30.0));
-      const { renderer, graphics } = game;
-      const target = Texture.create(200, 120, Format.Bgra8, TextureUse.Target);
-      const [world, camera] = [new World(), new Camera()];
-      graphics.set({ smoothing: "off" });
-      let sizes = 0.0;
-      for (let second = 0; second < 60; second++) {
-        // (Every ten seconds something heavy comes or goes.)
-        game.card = costs(second / 10 % 2 === 0 ? 40.0 : 12.0);
-        const had = game.go(1.0);
-        sizes += had.length;
-        renderer.render(world, camera, target);
-        await sleep(0);
+  it("fades roll as the incoming pose or the target passes through a pole", () => {
+    for (const overhead of [true, false]) {
+      const r = new Rig();
+      const swing = Quat.fromAxisAngle(X, 0.3);
+      const axis = overhead ? Z : -UP;
+      if (!overhead) {
+        const _ = r.player.play(new Clip("swing", [key(4, swing.inverse(), swing)]));
       }
-      // Smoothing arrived though the size moved by itself.
-      expect([renderer.waits, renderer.given.smoothing === "off"]).toEqual([false, true]);
-      expect(sizes > 3.0 && sizes < 40.0 ? "" : `${sizes} sizes`).toBe("");
-      expect(renderer.stagesMade <= 24 ? "" : `${renderer.stagesMade} times`).toBe("");
-      renderer.dispose();
-      expect(takeGpuTimes().length).toBe(0);
-      target.dispose();
-    },
-  );
+      const arm = r.player.add(
+        new LookAt([5], { axis, up: UP, ease: 0.0, speed: 3.0, limit: 1.57 }),
+      );
+      let before = Quat.none;
+      for (let i = 0; i < 120; i++) {
+        const side = (i - 60.0) * 0.005;
+        const point = overhead ? vec3(side, 1.0, 0.02) : vec3(0.3, -0.5, 1.0);
+        arm.at = point;
+        r.player.update(1.0 / 120.0);
+        const parent = r.rotation(4);
+        const q = r.rotation(5) * parent.inverse();
+        expect(distance(before, q)).toBeLessThan(0.02501);
+        before = q;
+      }
+      // Settle just off the pole, to one side. The two choices of roll differ here.
+      const vertical = vec3(0.04, 1.0, 0.02);
+      if (overhead) {
+        arm.at = vertical;
+      } else {
+        r.player.playing[0].time = 0.45;
+        r.player.playing[0].speed = 0.0;
+      }
+      r.player.update(1.0);
+      const parent = r.rotation(4);
+      const shortest = Quat.between(
+        parent.rotate(axis),
+        overhead ? vertical : vec3(0.3, -0.5, 1.0),
+      );
+      expect(distance(r.rotation(5), shortest * parent)).toBeLessThan(1e-5);
+    }
+  });
+
+  it("takes part of the roll ten degrees from the pole", () => {
+    const r = new Rig();
+    const look = r.player.add(new LookAt([3], { up: UP, ease: 0.0, speed: 6.0, limit: 1.57 }));
+    const direction = vec3(0.12, 0.985, 0.12).normalized();
+    look.at = direction;
+    r.player.update(1.0);
+    const shortest = Quat.between(Z, direction);
+    const actual = r.rotation(3);
+    expect(distance(actual, shortest)).toBeGreaterThan(0.05);
+    expect(Math.abs(actual.rotate(X).y)).toBeGreaterThan(0.015);
+  });
+
+  it("keeps the head upright high to one side, even at the stop", () => {
+    const r = new Rig();
+    // The stride tilts the body. Keep the rig's own horizontal axis at rest.
+    const tilt = Quat.fromAxisAngle(Z, 0.17);
+    const _ = r.player.play(new Clip("lean", [key(1, tilt, tilt)]));
+    const look = r.player.add(new LookAt([2, 3], { up: UP, ease: 0.0, speed: 10.0, limit: 1.55 }));
+    const where = vec3(0.8, 0.9, 1.0).normalized();
+    look.at = where;
+    r.player.update(1.0);
+    expect(r.rotation(3).rotate(Z).distanceTo(where)).toBeLessThan(1e-5);
+    expect(Math.abs(r.rotation(3).rotate(X).y)).toBeLessThan(1e-5);
+    look.limit = 0.47;
+    r.player.update(1.0);
+    expect(Math.abs(r.rotation(3).rotate(X).y)).toBeLessThan(1e-5);
+    expect(Math.abs(look.angle - 0.47)).toBeLessThan(0.001);
+  });
+
+  it("uses the chosen model up and the last joint's local aim axis together", () => {
+    const r = new Rig(Quat.fromAxisAngle(UP, -Math.PI / 2.0));
+    const up = vec3(0.2, 1.0, 0.0).normalized();
+    const look = r.player.add(new LookAt([3], { axis: X, up, speed: 5.0, ease: 0.0 }));
+    const target = vec3(0.4, 0.7, 1.0).normalized();
+    look.at = target;
+    r.player.update(1.0);
+    const at = r.rotation(3);
+    expect(at.rotate(X).distanceTo(target)).toBeLessThan(1e-5);
+    const roll = Quat.lookAlong(target, up) * Quat.lookAlong(Z, up).inverse();
+    expect(distance(at, roll * Quat.fromAxisAngle(UP, -Math.PI / 2.0))).toBeLessThan(1e-5);
+  });
+
+  it("keeps a side across the seam until the point is clearly past it", () => {
+    const r = new Rig();
+    const look = r.player.add(new LookAt([3], { up: UP, speed: 2.0, ease: 0.0, limit: 0.8 }));
+    look.at = -Z;
+    r.player.update(1.0);
+    expect(r.rotation(3).turn().y).toBeGreaterThan(0.79);
+    for (const side of [1.0, -1.0]) {
+      look.at = vec3(side * 0.4, 0.0, -1.0);
+      r.player.update(1.0);
+      for (let i = 0; i < 40; i++) {
+        look.at = vec3(Math.sin(i) * 0.08, 0.0, -1.0);
+        r.player.update(DT);
+        expect(r.rotation(3).turn().y * side).toBeGreaterThan(0.79);
+      }
+    }
+  });
+
+  it("bounds the spring when the target jumps across the back every tenth of a second", () => {
+    const r = new Rig();
+    const look = r.player.add(new LookAt([3], { up: UP, speed: 3.0, ease: 0.12, limit: 0.55 }));
+    let last = Quat.none;
+    let peak = 0.0;
+    for (let i: i64 = 0; i < 240; i++) {
+      look.at = vec3(i % 12 < 6 ? 0.45 : -0.45, Math.sin((i as f64) * 0.09), -1.0);
+      r.player.update(DT);
+      const q = r.rotation(3);
+      peak = Math.max(peak, distance(last, q));
+      expect(look.angle).toBeLessThan(0.55001);
+      last = q;
+    }
+    expect(peak).toBeGreaterThan(0.01);
+    expect(peak).toBeLessThan(3.0 * DT + 1e-5);
+    // Even the spring's snap to a very close goal must obey a newly reduced speed.
+    look.at = null;
+    r.player.update(3.0);
+    look.speed = 0.00001;
+    look.at = vec3(0.00005, 0.0, 1.0);
+    r.player.update(DT);
+    expect(look.angle).toBeLessThan(0.000001);
+  });
+
+  it("does not restart the return on repeated nulls", () => {
+    const a = new Rig();
+    const b = new Rig();
+    const x = a.player.add(new LookAt([3], { up: UP }));
+    const y = b.player.add(new LookAt([3], { up: UP }));
+    x.at = X;
+    y.at = X;
+    a.player.update(1.0);
+    b.player.update(1.0);
+    x.at = null;
+    for (let i = 0; i < 120; i++) {
+      y.at = null;
+      a.player.update(DT);
+      b.player.update(DT);
+      expect(x.angle).toBe(y.angle);
+      if (i === 0) {
+        expect(y.angle).toBeGreaterThan(1.0);
+      }
+    }
+    expect(y.angle).toBe(0.0);
+  });
+
+  it("uses the pose after the previous chain in either order", () => {
+    for (const first of [true, false]) {
+      const r = new Rig();
+      const head = new LookAt([1, 3], { up: UP, speed: 9.0, ease: 0.0 });
+      const arm = new LookAt([1, 4, 5], { axis: Z, speed: 9.0, ease: 0.0 });
+      head.at = vec3(1.0, 0.0, 2.0);
+      arm.at = vec3(-1.0, 0.0, 2.0);
+      const _a = r.player.add(first ? head : arm);
+      const _b = r.player.add(first ? arm : head);
+      r.player.update(1.0);
+      const expected = Math.atan2(1.0, 2.0);
+      const last = first ? r.rotation(5) : r.rotation(3);
+      const early = first ? r.rotation(3) : r.rotation(5);
+      expect(Math.abs(last.turn().y - (first ? -expected : expected))).toBeLessThan(1e-5);
+      expect(Math.abs(early.turn().y)).toBeLessThan(expected - 0.05);
+    }
+  });
 });
