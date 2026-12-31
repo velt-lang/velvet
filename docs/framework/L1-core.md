@@ -8,7 +8,7 @@ A server pays for none of what only a page needs.
 ## What is there
 
 The types are frozen and most of the code behind them is written: `component.velt` (the context as a struct with getters, slots, `Made`), `out.velt`
-(what a target supplies, ten members), `inject.velt` (stores, `Last`), `data.velt` (a load's steps), `model.velt`. Green: 20 tests on a target of lines
+(what a target supplies, ten members), `inject.velt` (stores, `Last`), `data.velt` (a load's steps), `model.velt`. Green: its tests on a target of lines
 (`tests/lines.velt`, all that a target has to be), 100,000 requests that leave nothing (`tests/blocks.velt`), and the types' promises (`common/types`).
 
 ## What to do
@@ -16,8 +16,8 @@ The types are frozen and most of the code behind them is written: `component.vel
 1. **What the kept targets share** lies in `src/stays`, moved there from the window with the lane for the native target: props as one object, a new function in an
    `on…` prop, what `errorScope` does around a render, models that go on. Its variables of the module have to go into an `Out`, in small steps that keep
    `scripts/quick.sh native` green.
-2. **`slots` without an `any`.** `slotsOf` goes through one, and that makes every read of a typed object in the program dearer. Measure first, on a server's page
-   with a Velt that writes JSX to an `Out`; if the types can't do it, say what Velt would need.
+2. **`slots` for a target that stays.** One that shows once has them typed (`slotsOnce`), by the bounds of the context's type parameters; `slotsOf` still goes through
+   an `any`, and so does `propsOf` for a model given as a function. Both list or assign fields of an `any`: README, "Gaps".
 3. **The end of a request** is a server's to see to (`pageResponse` and `pageText` end their `Last` on every way out, L3); the core has only to leave nothing then.
 
 `tests/kept.test.velt` has `watch`, a key that changes, models that write, and `expose`. It is red until `velvet/reactive/frame` has its graph; over a small graph made for
@@ -25,7 +25,7 @@ the purpose it was green.
 
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 
-**Budget:** `server small` and `server deep` in `common/budgets.txt`. A component costs what it takes out of its context, nothing more: a new name in the
+**Budget:** what `velvet/native` uses of it costs nothing against today's window, in sum with L2 and the window's own lane. `server small` and `server deep` in `common/budgets.txt`. A component costs what it takes out of its context, nothing more: a new name in the
 context is a getter, never a field.
 
 ## Traps

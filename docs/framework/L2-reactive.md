@@ -27,7 +27,7 @@ a component's render an effect in an owner of its own inside the component's: so
 
 **Common apps:** `counter`, `order`, `inplace`, `held`, `life`.
 
-**Budget:** a window with 10,000 rows, `heapcount` and the window tests may get at most 3 % dearer in sum. Measure before each step.
+**Budget:** a window with 10,000 rows, `heapcount` and the window tests may not get dearer in sum, by nothing at all, against today's `velvet/native`: that is for L1, L2 and the window's own lane together. Measure before each step.
 
 ## Traps
 
