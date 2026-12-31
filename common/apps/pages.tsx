@@ -1,5 +1,6 @@
 // Common app: two pages in a layout that stays standing when the page changes. (Which page is shown is a store here, with a list of the addresses one
-// was at; velvet/router takes its place as soon as its types are there.)
+// was at; velvet/router takes its place as soon as its types are there. That one makes the new page while the old one stands; a page given up before it was
+// shown ends with its cleanups and onUnmounted, and onMounted never runs for it.)
 
 import { component, defineInjectable } from "velvet";
 import type { Define, Signal } from "velvet";

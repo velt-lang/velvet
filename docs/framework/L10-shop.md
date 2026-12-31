@@ -24,6 +24,7 @@ The basket (`src/basket.velt`), a store with its tests, and a `main` that says w
 
 ## Traps
 
+- Plain `.css`. A CSS tool such as Tailwind is tried in another example, so that not both do it.
 - No way round a gap of the framework in the shop: tell the lane whose it is, and leave a comment with the date.
 - Prices in the smallest coin.
 - What a reader may see is decided on the server, not by what the page hides.

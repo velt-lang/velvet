@@ -28,7 +28,8 @@ export interface Attributes {
   onBlur?: Handler;
 }
 
-/** `model`: two ways between the input and a signal, or a view of one (`trimmed`, `numeric`). What was typed before the page came alive is kept. */
+/** `model`: two ways between the input and a signal, or a view of one (`trimmed`, `numeric`). A number that may be null is refused as it is: an empty
+ * field could mean null or nothing, and `numberOrNull(age)` says which. What was typed before the page came alive is kept. */
 export interface InputAttributes extends Attributes {
   name?: string;
   type?: string;

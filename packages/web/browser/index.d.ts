@@ -78,6 +78,8 @@ export declare function untrack<T>(read: () => T): T;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;
 export declare function numeric(of: Model<number>): Model<string>;
+/** A number that may be missing: an empty field is null. */
+export declare function numberOrNull(of: Model<number | null>): Model<string>;
 /** Takes over the server's page in `root`. */
 export declare function hydrate(app: (props: {}) => Part, root: HTMLElement): void;
 /** Shows `app` in an empty `root`; what is returned ends it. */

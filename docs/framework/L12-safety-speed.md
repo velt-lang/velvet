@@ -18,7 +18,8 @@ nothing), 18 breaks that the common apps notice, budgets against the same pages 
 5. **Requests at once** for an hour, with stores, provided values, error scopes and late data; under the checking build of Velt too.
 6. **Random apps:** a tree of components, lists and slots changed at random. The page after the changes has to be what a new one with the same state shows.
    `packages/native/tests/random.velt` does it for a window.
-7. **Budgets:** bring down the numbers in `common/budgets.txt` after every improvement, so that nobody loses it again. Find out where the time goes before anybody changes code.
+7. **Budgets:** the aim is to be close to the version by hand. First look where the time goes; then fill in the third column of `common/budgets.txt`, what
+   0.7.0 is to reach, and tell each lane its line. Bring the ceiling down after every improvement, so that nobody loses it again.
 
 **As reader:** run the checks yourself, break one thing the change is about and see a test fail, look for what the tests don't say. Write down what must change and what may.
 
