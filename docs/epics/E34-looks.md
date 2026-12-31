@@ -7,7 +7,7 @@ valley is the first user. **Beside it:** E29 (graphics settings) decides how muc
 
 ## What was looked at, and what wasn't
 
-Stills at 1600 by 900 in the last light (27 December, before there were two looks: about what `fine` is now; the crops are from these), at 1920 by 1080 at dawn in `fine`, and the golden pictures.
+Stills at 1600 by 900 in the last light (27 December, before there were two looks: about what `fine` is now, the third of four levels; the crops are from these), at 1920 by 1080 at dawn in `fine`, and the golden pictures.
 **Not seen yet:** the valley by day (it has one hour, and no other), and the new level `highest`. Pictures of both are to come; what they show may
 change the order below. Flicker can't be seen in a still at all: that one is told from walking through it.
 
@@ -41,13 +41,19 @@ ground's colour hides. *Missing:* grass as a kind of plant, small things that li
 
 ![Spruces against the sky](../images/looks/leaves.jpg)
 
-While one walks, leaves flicker. A leaf is cut out by "alpha above a half": a yes or no for each pixel, which changes as the eye moves. Four samples a
-pixel don't help inside such a card, as all four get the same answer; a smaller picture makes it worse. Against the sky a spruce is made of few, large
-fans of needles, so that its outline is spikes. The far wood repeats a few cones, and its cards know the tree from eight sides at the eye's height only: from above
+While one walks, trees farther off flicker: small places where one sees through them, that come and go. It happens in motion only, at a level with four samples too; close by, and while
+standing still, leaves are good. What the code says about that (read, not yet measured):
+
+- **The change of one form for another** is the first suspect. For 0.3 seconds a tree is there twice, and a hash of the pixel says which of the two may draw there (`hidden` in `plants/src/materials.velt`). Where both have a leaf that leaves no hole. Where
+  only one has, its share of pixels is missing, and one looks through. It begins only when the eye moves, for up to 40 trees at once, at the distances where forms change; and the pattern stays on the screen while the tree moves under it.
+- **Samples that are always the same ones.** `shader_holes.velt` turns the alpha at a leaf's edge into so many of the pixel's samples, but always counts from the first. Two half-covered leaves behind each other cover the same two of four, and what is behind both shows.
+- **One sample** has no edge between yes and no: at `quick` every fine leaf is one or the other, and a smaller picture makes it worse.
+
+Against the sky a spruce is made of few, large fans of needles, so that its outline is spikes. The far wood repeats a few cones, and its cards know the tree from eight sides at the eye's height only: from above
 they are wrong. Sunlit green is so strong that it leaves the picture.
 
-*There already:* smaller images that keep how much is cut out (`cutout.velt`), light through leaves, fading between a tree and its card. *In work:* smoothing over time (E29, pieces 8 to 10).
-*Missing:* alpha to coverage (the graphics library has it, `velvet-gpu` doesn't pass it on), finer branches, cards that can be seen from above.
+*There already:* edges that cover some of a pixel's samples (alpha to coverage, worked out in the shader, for leaves and cards alike), smaller images that keep how much is cut out (`cutout.velt`), light through leaves, a change between forms. *In work:* the flicker's cause, and smoothing over time (E29, pieces 8 to 10).
+*Missing:* a change of forms without holes, samples that differ from leaf to leaf, finer branches, cards that can be seen from above.
 
 ### 3. Shade without light in it
 
@@ -92,8 +98,8 @@ rocks has hard edges. All of these are images of some 256 pixels drawn by code. 
 | | What they offer or advise | Velvet |
 |---|---|---|
 | **Grass** | [Unity](https://docs.unity3d.com/6000.0/Documentation/Manual/terrain-Grass.html) recommends instanced meshes for what grows on a terrain, spread by a density. Godot draws many of one thing as a [MultiMesh](https://docs.godotengine.org/en/stable/tutorials/3d/using_multi_mesh_instance.html) and ends it by [distance](https://docs.godotengine.org/en/stable/tutorials/3d/visibility_ranges.html). A [talk on *Ghost of Tsushima*](https://gdcvault.com/play/1027214/) makes each blade on the card, near the eye only. [*Horizon Zero Dawn*](https://www.guerrilla-games.com/media/News/Files/GDC2017_VanMuijden_GPUBasedProceduralPlacementInHorizonZeroDawn.pdf) places all its nature by rules on the card | instances and places by rules, for ferns |
-| **Leaves far away** | [Godot](https://docs.godotengine.org/en/stable/tutorials/3d/3d_antialiasing.html): samples alone don't smooth cut-out leaves; alpha to coverage does, at a moderate cost and without blur; smoothing over time does too, with some blur and trails. Without samples alpha to coverage is only a [fixed pattern](https://docs.godotengine.org/en/stable/tutorials/3d/standard_material_3d.html). [A common write-up](https://bgolus.medium.com/anti-aliased-alpha-test-the-esoteric-alpha-to-coverage-8b177335ae4f) adds a sharper edge and alpha that grows with the image's level | levels that keep coverage; the rest is missing |
-| **Trees far away** | [Unity's tree format](https://docs.unity3d.com/speedtree-runtime-sdk/manual/level-of-detail.html) goes over into a card smoothly by alpha to coverage. [Octahedral cards](https://www.alanzucconi.com/2018/08/25/shader-showcase-saturday-7/) hold pictures from all over the upper half and mix the nearest three | eight sides at one height |
+| **Leaves far away** | [Godot](https://docs.godotengine.org/en/stable/tutorials/3d/3d_antialiasing.html): samples alone don't smooth cut-out leaves; alpha to coverage does, at a moderate cost and without blur; smoothing over time does too, with some blur and trails. Without samples alpha to coverage is only a [fixed pattern](https://docs.godotengine.org/en/stable/tutorials/3d/standard_material_3d.html). [A common write-up](https://bgolus.medium.com/anti-aliased-alpha-test-the-esoteric-alpha-to-coverage-8b177335ae4f) adds a sharper edge and alpha that grows with the image's level | coverage by samples, worked out in the shader, and levels that keep it; over time: E29 |
+| **Trees far away** | [Unity's tree format](https://docs.unity3d.com/speedtree-runtime-sdk/manual/level-of-detail.html) goes over into a card by alpha to coverage: each has a part of a pixel's samples. [Unity](https://docs.unity3d.com/6000.2/Documentation/Manual/lod/lod-transitions-lod-group.html) fades between forms with a pattern as well, over a distance or a time. [Octahedral cards](https://www.alanzucconi.com/2018/08/25/shader-showcase-saturday-7/) hold pictures from all over the upper half and mix the nearest three | eight sides at one height; forms change by a pattern of whole pixels |
 | **Light by place** | [Godot](https://docs.godotengine.org/en/stable/tutorials/3d/global_illumination/introduction_to_global_illumination.html) has six ways, from baked to live; it calls the live one for large scenes ([SDFGI](https://docs.godotengine.org/en/stable/tutorials/3d/global_illumination/using_sdfgi.html)) one of its most demanding. [Unity](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.0/manual/probevolumes-concept.html) bakes probes, which can keep how much sky each place sees, so that the sky may change later. [Bevy](https://bevy.org/news/bevy-0-13/) reads baked volumes | one light for all places |
 | **Contact shadows** | [Unity](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.0/manual/Override-Contact-Shadows.html), [Bevy](https://bevy.org/news/bevy-0-19/) and [Filament](https://github.com/google/filament/blob/main/filament/include/filament/Options.h) follow a short ray through the picture's depth | missing |
 | **Light through leaves** | [Filament](https://google.github.io/filament/main/materials.html) names leaves as a case for light that passes through a thin thing | the same idea (`through`) |
@@ -101,7 +107,7 @@ rocks has hard edges. All of these are images of some 256 pixels drawn by code. 
 | **Water** | [Unity](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.0/manual/water-capabilities-of-the-water-system.html) has foam, currents and caustics, and says that waves breaking on a shore are not supported | foam, ripples, a mirror |
 | **Sky** | [Bevy](https://bevy.org/news/bevy-0-16/) and [Unity](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.0/manual/create-a-physically-based-sky.html) work out the air from the sun's height; Unity has [clouds with a volume](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@14.0/manual/Override-Volumetric-Clouds.html), whose cost grows with the steps | three colours |
 
-**Taken:** instances with an end by distance; alpha to coverage where there are samples and smoothing over time where there are none; pictures of trees from
+**Taken:** instances with an end by distance; a change of forms by samples where there are some, and smoothing over time where there are none; pictures of trees from
 above; sky seen from each place, kept apart from the sky's colour; short rays for contact; a coarse volume for the mist.
 **Different:** no live light from all sides (the dearest thing on the list, for a land that doesn't change); and no baking by hand, as our land is made by rules: what each place sees
 of the sky is worked out at the first start and kept in a file, as the rocks are.
@@ -140,7 +146,7 @@ Its makers give [an example](https://github.com/KhronosGroup/3D-Formats-Guidelin
 - *A limit to know:* a surface with a mirror reads 15 textures and 16 with occlusion, which is all that every card has. The ground's materials have to be arrays, one place for all colours, one for all normals.
 - A repository isn't the place for hundreds of megabytes. The start fetches or a release carries them, as E12's people are; the valley must also start without them.
 
-**Not decided here, for the owner:** whether anything not made by code comes in at all (E28 says today: *"no model, image or sound from elsewhere"*, which is part of what
+**To be decided:** whether anything not made by code comes in at all (E28 says today: *"no model, image or sound from elsewhere"*, which is part of what
 it shows); which licences are allowed and who checks each file; whether sources are named although CC0 doesn't ask for it; and where the files lie. Step 1 is written so that it works either way.
 
 ## The steps
@@ -169,12 +175,12 @@ the ground's normal for its light, so that its end isn't seen. Places by `sow`, 
 *What one sees:* walking through the wood without flicker. Spruces that are soft at their edges, a far wood of trees that differ, also from the hill. Bark with relief, birches that are grey-white and darker in the
 shade, and a foot with roots. Green that belongs in the picture.
 
-*How:* in this order, each worth something alone. (a) Alpha to coverage, with an edge a pixel wide, passed through `velvet-gpu` for cut-out materials with samples. (b) Smoothing over time, **which is E29's pieces 8 and 9 and stays there**: the only cure for levels with
+*How:* in this order, each worth something alone. (a) The flicker's cause, once it is measured. If it is the change of forms: the new one is there whole before the old one goes, so that there is no hole at any time, or both share a pixel's samples. And the samples of a leaf's edge begin elsewhere for each leaf and depth. (b) Smoothing over time, **which is E29's pieces 8 and 9 and stays there**: the only cure for levels with
 one sample or a smaller picture. (c) Twig images with more and thinner needles, three or four per kind. (d) Cards with pictures from above as well. (e) Bark, and the leaves' colours.
 
-*Cost elsewhere:* Godot calls alpha to coverage "moderate" and gives no figure. Cards from more sides take memory, not time: 24 pictures where there are 8 are three times as much.
+*Cost elsewhere:* two forms at once for 0.3 seconds are paid already; both whole draw more pixels, for at most 40 trees. For edges by samples, which we have, Godot says "moderate" and gives no figure. Cards from more sides take memory, not time: 24 pictures where there are 8 are three times as much.
 
-*Levels:* (a) wherever `smoothing` is samples; (b) by E29; the rest on all.
+*Levels:* (a) on all, and what concerns samples wherever `smoothing` has them; (b) by E29; the rest on all.
 
 *Judged by:* a picture made of two: **the view out of the wood, and the same a sixtieth of a second later, one step on; what differs between them is shown bright.** Measured against the same pair drawn with 64 samples. That is a number, so a test can hold it.
 
@@ -241,5 +247,5 @@ The same four views of the valley are drawn before and after each step from the 
 ## Open
 
 - By day, at dusk and at `highest`: pictures, and with them the order of 2 and 3.
-- The owner's questions under "Content".
+- What is to be decided under "Content". Step 1 doesn't wait for it.
 - Whether the grid of step 3 is the valley's own or `scene3d`'s. (By E28's second rule: a second game would need it, so `scene3d`'s, but not until the valley has proved it.)
