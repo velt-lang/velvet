@@ -38,3 +38,27 @@ resolve contact with the ground.
 A game supplies wind and canopy cover at the disc, calls `fly` for each disc
 and advances the shared world once per small step. Only the numbers trial
 owns a world per throw. A picture never leads the simulation.
+
+## At the basket
+
+Use `velt run --release --backend cranelift bench/chains.velt` for one moving basket
+beside an empty green. The trials alternate order. A sample covers one 60 Hz
+tick with four contact steps. Report best and median for both and measure sleep
+separately. The budget for the difference is 0.5 ms. Test centre and offset putts
+from 24 directions. Record the count that stays, including the fast misses.
+
+Use the [target dimensions](https://www.pdga.com/technical-standards/guidelines)
+in E35. A strand's four joints carry three capsules. At draw time take the
+positions from `world.jointFrames` so the pictured links follow the impacts.
+Each row shares a sliding lower ring. The links do not collide with each other.
+The wire tray has a solid floor. Link mass, friction and restitution are trial
+values. Listen for new contacts only and use their impulse for the sound.
+
+The putt trial switches from aerodynamic loads to contact alone on the first
+hit. This is a short test from close up. For a full throw a skip or a deflection
+can send the disc into the air again. The game must resume the loads then.
+Call `supports` for a released disc once it settles, following
+[rule 807](https://www.pdga.com/rules/official-rules-disc-golf/807). A passing
+disc, the pole and the top cannot score. The first check uses the upward
+component of contact normals. A wedge held by friction alone needs a separate
+check if the normal has no upward component.
