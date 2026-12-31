@@ -1,0 +1,138 @@
+// sequences: one flight, two readers and independent playheads. No window.
+import { readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { Vec3, vec3 } from "velvet-math";
+import { Sequence, SequencePlayer, Target } from "../src/lib";
+
+const FILE = "examples/dawn.sequence.json";
+const AHEAD = vec3(0.0, 0.0, -1.0);
+
+function play(plan: Sequence, at: f64 = 0.0): SequencePlayer {
+  const targets = new Map<string, Target>();
+  targets.set("player", { place: vec3(68.6, 1.6, 82.0) });
+  return plan.play({ at, targets });
+}
+
+function path(player: SequencePlayer, rate: i64): Vec3[] {
+  const result: Vec3[] = [];
+  let picture: i64 = 1;
+  for (let tick: i64 = 1; tick <= 1440; tick++) {
+    player.step(1.0 / 120.0);
+    while (picture * 120 <= tick * rate) {
+      const t = (picture * 120 - (tick - 1) * rate) as f64 / (rate as f64);
+      const samples = player.draw(t);
+      if (picture % rate === 0) {
+        result.push(samples[0].place, samples[0].turn.rotate(AHEAD), samples[1].place);
+      }
+      picture++;
+    }
+  }
+  return result;
+}
+
+describe("the dawn flight", () => {
+  it("samples identical poses at each second from text and shipped bytes at three rates", () => {
+    const plan = Sequence.read(FILE, readFileSync(FILE));
+    const shipped = Sequence.open("dawn", plan.ship());
+    expect(shipped.duration).toBe(12.0);
+    expect(shipped.around.length).toBe(3);
+    expect(shipped.around[1].x).toBe(52.0);
+    const first = play(plan);
+    const second = play(shipped);
+    const a = path(first, 30);
+    expect(second.time).toBe(0.0);
+    const b = path(second, 144);
+    const c = path(play(plan), 60);
+    expect(a.length).toBe(36);
+    for (const [i, v] of a.entries()) {
+      expect(v.distanceTo(b[i])).toBe(0.0);
+      expect(v.distanceTo(c[i])).toBe(0.0);
+    }
+    expect(a[33].distanceTo(vec3(69.0, 1.7, 93.0))).toBeLessThan(1e-8);
+  });
+
+  it("samples the moving raft before turning the camera and takes the short turn", () => {
+    const p = play(Sequence.read(FILE, readFileSync(FILE)), 6.0);
+    const camera = p.samples[0];
+    const raft = p.samples[1];
+    expect(camera.place.x).toBe(52.0);
+    expect(raft.place.z).toBe(85.0);
+    expect(raft.turn.rotate(AHEAD).z).toBeGreaterThan(0.99999);
+    p.step(4.0);
+    p.draw(0.5);
+    expect(p.time).toBe(10.0);
+    expect(p.shown).toBe(8.0);
+    expect(raft.place.z).toBe(86.0);
+    expect(camera.turn.rotate(AHEAD).distanceTo((raft.place - camera.place).normalized())).toBeLessThan(1e-8);
+    expect(Math.abs(camera.lens - 0.895)).toBeLessThan(1e-10);
+  });
+
+  it("freezes the last picture and skips either way without an old pose", () => {
+    const p = play(Sequence.read(FILE, readFileSync(FILE)));
+    p.step(8.0);
+    p.draw(0.75);
+    p.paused = true;
+    p.step(9.0);
+    expect(p.draw(1.0)[0].place.x).toBe(52.0);
+    expect(p.time).toBe(8.0);
+    p.skip(18.0);
+    expect(p.ended).toBe(true);
+    expect(p.samples[0].lens).toBe(0.95);
+    p.paused = false;
+    p.skip(0.0);
+    expect(p.draw(0.1)[0].place.z).toBe(112.0);
+    expect(p.ended).toBe(false);
+    p.step(40.0);
+    expect(p.draw(1.0)[0].place.z).toBe(93.0);
+    expect(p.time).toBe(12.0);
+  });
+
+  it("curves through the keys at even distances and eases only near the last key", () => {
+    const p = play(Sequence.read(FILE, readFileSync(FILE)));
+    let last = p.samples[0].place;
+    let shortest = Infinity;
+    let longest = 0.0;
+    for (let i = 1; i <= 30; i++) {
+      p.skip(6.0 * i / 30.0);
+      const now = p.samples[0].place;
+      shortest = Math.min(shortest, now.distanceTo(last));
+      longest = Math.max(longest, now.distanceTo(last));
+      if (i === 15) {
+        expect(now.distanceTo(vec3(61.0, 15.0, 103.5))).toBeGreaterThan(0.4);
+      }
+      last = now;
+    }
+    expect(longest / shortest).toBeLessThan(1.05);
+    p.skip(11.9);
+    const end = vec3(69.0, 1.7, 93.0);
+    expect(p.samples[0].place.distanceTo(end)).toBeLessThan(0.09);
+  });
+
+  it("orders the lines by links and holds through a cut until the next key", () => {
+    const s = readFileSync(FILE).replace('"lens":0.72', '"lens":0.72,"between":"step"');
+    const lines = s.split("\n");
+    const high = lines[3];
+    lines[3] = lines[4];
+    lines[4] = high;
+    const p = play(Sequence.read(FILE, lines.join("\n")), 5.99);
+    expect(p.samples[0].place.x).toBe(70.0);
+    p.skip(6.0);
+    expect(p.samples[0].place.x).toBe(52.0);
+  });
+
+  it("names the file, line and key for a broken link, time or field", () => {
+    const s = readFileSync(FILE);
+    expect(() => Sequence.read(FILE, s.replace('"at":10', '"at":6'))).toThrow(FILE + ":6: low");
+    expect(() => Sequence.read(FILE, s.replace('"at":10', '"at":13'))).toThrow(FILE + ":6: low");
+    expect(() => Sequence.read(FILE, s.replace('"lens":0.84', '"lans":0.84'))).toThrow(FILE + ":5: shore");
+    expect(() => Sequence.read(FILE, s.replace('"in":"boat"', '"in":"lost"'))).toThrow(FILE + ":9: up");
+    expect(() => Sequence.read(FILE, s).play()).toThrow(FILE + ":7: home");
+  });
+
+  it("rejects corruption and short input before playing", () => {
+    const bytes = Sequence.read(FILE, readFileSync(FILE)).ship();
+    expect(() => Sequence.open("short", bytes.slice(0, 13))).toThrow("short:");
+    bytes[bytes.length - 1] = bytes[bytes.length - 1] ^ 1;
+    expect(() => Sequence.open("broken", bytes)).toThrow("sum");
+  });
+});
