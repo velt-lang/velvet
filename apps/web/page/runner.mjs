@@ -70,6 +70,8 @@ async function hosts({ canvas, starts, withGpu }, { end, listen }, running) {
   // A test looks at the page's console.
   if (!globalThis.document) for (const how of ["warn", "error"]) console[how] = (...all) => runner.tell("console", how, all.join(" "));
   const acted = (method, params) => new Promise((resolve, reject) => {
+    // (What is to be otherwise where the program is, and not on the page.)
+    if (method === "Runner.beside") return resolve(JSON.stringify((0, eval)(JSON.parse(params).expression) ?? null));
     acts.set(++next, { resolve, reject });
     runner.tell("act", next, method, params);
   });

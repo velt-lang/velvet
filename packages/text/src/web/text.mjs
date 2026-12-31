@@ -15,7 +15,7 @@ const WIDE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 const COLOUR = /\p{Emoji_Presentation}|\ufe0f/u;
 const KINDS = { "": "system-ui, sans-serif", emoji: "sans-serif" };
 
-export default function textHost({ memory }, page) {
+export default function textHost({ memory }, page, start) {
   const board = new OffscreenCanvas(8, 8);
   const pen = board.getContext("2d", { willReadFrequently: true });
   const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -38,7 +38,9 @@ export default function textHost({ memory }, page) {
   };
   face("", 400, 0);
   const faceOf = (n) => faces[n] ?? faces[0];
-  const use = (f, size) => (pen.font = f.name.replace("SIZE", size));
+  /** Chromium keeps what a font's text once meant in a worker, also when a font of that name comes: then the text gets another end, a name that nobody has. */
+  let [come, end] = [0, ""];
+  const use = (f, size) => (pen.font = f.name.replace("SIZE", size) + end);
   const widthOf = (n, letter) => {
     const f = faceOf(n);
     let w = f.widths.get(letter);
@@ -50,14 +52,27 @@ export default function textHost({ memory }, page) {
     return w;
   };
   // A font of the page's own styles may come after the first text: what is laid out from then on is measured with it.
-  page.told = {
-    fonts() {
-      for (const f of faces) {
-        f.widths.clear();
-        f.metrics = null;
-      }
-    },
+  const forget = () => {
+    if (!globalThis.document) end = `, "none ${++come}"`;
+    for (const f of faces) {
+      f.widths.clear();
+      f.metrics = null;
+    }
   };
+  // A worker has none of the page's fonts: it makes its own of the page's rules for them.
+  const has = new Set();
+  const bring = (rules) => {
+    for (const { family, source, more } of rules) {
+      const key = JSON.stringify([family, source, more]);
+      if (has.has(key)) continue;
+      has.add(key);
+      const one = new FontFace(family, source, more);
+      fonts.add(one);
+      one.load().then(forget, () => console.warn(`text: the page's font ${family} can't be loaded`));
+    }
+  };
+  page.told = { fonts: globalThis.document ? forget : bring };
+  if (!globalThis.document) bring(start);
   const numberOf = (letter) => {
     let n = byLetter.get(letter);
     if (n === undefined) {
@@ -254,5 +269,31 @@ export default function textHost({ memory }, page) {
   return imports;
 }
 
+/** What a rule says of a font besides its name and where it is, and what `FontFace` calls that. */
+const SAYS = { "font-weight": "weight", "font-style": "style", "font-stretch": "stretch", "unicode-range": "unicodeRange", "font-feature-settings": "featureSettings" };
+
+/** The rules for fonts in `sheet` and what it brings in. One of another address may refuse to be read: its fonts aren't there in a worker. */
+function rulesOf(sheet) {
+  let rules = [];
+  try {
+    rules = [...sheet.cssRules];
+  } catch {
+    console.warn(`text: ${sheet.href} can't be read: an app in a worker has none of its fonts`);
+  }
+  return rules.flatMap((rule) => {
+    if (rule.styleSheet || rule.cssRules) return rulesOf(rule.styleSheet ?? rule);
+    if (!(rule instanceof CSSFontFaceRule)) return [];
+    const base = rule.parentStyleSheet.href ?? document.baseURI;
+    const says = (name) => rule.style.getPropertyValue(name).trim();
+    const source = says("src").replace(/url\((["']?)(.*?)\1\)/g, (_, __, address) => `url("${new URL(address, base).href}")`);
+    const more = Object.fromEntries(Object.entries(SAYS).map(([name, called]) => [called, says(name)]).filter(([, value]) => value));
+    return [{ family: says("font-family").replace(/^(["'])(.*)\1$/, "$2"), source, more }];
+  });
+}
+
 /** The page's half (platform.mjs says what that is). */
-textHost.page = (_, program) => document.fonts.addEventListener("loadingdone", () => program.tell("fonts"));
+textHost.page = (_, program) => {
+  const rules = () => [...document.styleSheets].flatMap(rulesOf);
+  document.fonts.addEventListener("loadingdone", () => program.tell("fonts", rules()));
+  return rules();
+};
