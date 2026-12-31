@@ -61,7 +61,7 @@ export const all = pages([
 | back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: state, scrolling, focus |
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
 
-A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target. A second change
+A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target; one that is given up before it was shown ends with its cleanups and `onUnmounted`, without an `onMounted`. A second change
 while the first is under way takes its place. To where one is: nothing. Guards that send on and on: after ten an error with the last two places.
 
 **Nothing leads out of the app.** A `Place` comes only from a route, by `to` or by `resolve`, which gives null for another origin or scheme, `//host`, `/\host` and control characters. So

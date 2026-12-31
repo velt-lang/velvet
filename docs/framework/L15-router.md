@@ -36,6 +36,8 @@ mark: 3 KB with gzip, matching in one pass over the path's parts, and no pattern
 - **The next page is begun before the old one ends.** The setups of the new one, the end of the old one, then the new one is shown and mounted, on every target: the exception to rule 4 of
   the README, since the old page stays until the next one's data is there. A target must be able to
   begin a component without showing it, and to end it when another change comes first. That isn't in `Out` today: ask L1 and L4 for it before step 3. Until then the new page may be shown at once; no type says otherwise.
+- At the change: the old one's cleanups and `onUnmounted`, the new one in its place, its `onMounted`. One that is given up unshown has its loads aborted, its cleanups and its `onUnmounted` run, or a timer from its setup would
+  stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
 - With that, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
 - `route`, `page` and `pages` run when a module is loaded, and all requests share what they give: nothing in it may change, be counted or be a signal.
 - `decodeURIComponent` throws. An address comes from anybody.
