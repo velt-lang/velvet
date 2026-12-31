@@ -375,6 +375,8 @@ feet.fit(soles);
 ```
 
 Each shoe has a heel, ball and toe measured from the mesh at rest.
+For each part keep only corners that can be lowest within 80 degrees
+of upright. Only corners with the same joints and weights compete.
 Each step asks for ground at those three places, so one end can stand
 on a higher tread while the middle is over a gap. On a continuous plane
 use `feet.fit(soles, { plane: true })` to share one answer per foot.
@@ -394,6 +396,7 @@ each step, including the picture halfway through. The strongest joint
 identifies each shoe and all the skin weights determine the height.
 The ball still has the same contact interval as before.
 Run the walkers bench with `shoes` for the extra cost on 25 nearby walkers.
+Give it a walker's `.glb` as the next argument to include that model.
 
 ## 6. A state machine in a file
 

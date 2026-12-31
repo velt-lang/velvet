@@ -3,8 +3,9 @@ import { Mat4, UP, Vec3, vec3, ZERO } from "velvet-math";
 import { boneAt, boneShare } from "./geometry";
 import { Humanoid } from "./humanoid";
 import { Model } from "./model";
+import { lowerHull } from "./sole_hull";
 
-type Share = { node: i64; point: Vec3; weight: f64 };
+type Share = { joint: i64; node: i64; point: Vec3; weight: f64 };
 type Corner = { rest: Vec3; parts: Share[] };
 type Mixed = { band: i64; parts: Share[] };
 type Section = { node: i64; bands: Vec3[][] };
@@ -46,7 +47,7 @@ function corners(body: Humanoid): Corner[][] {
         const at = matrix.transformPoint(vec3(v[k] as f64, v[k + 1] as f64, v[k + 2] as f64));
         const parts: Share[] = [];
         if (skin === null) {
-          parts.push({ node: n, point: turns[n].inverse().rotate(at - places[n]), weight: 1.0 });
+          parts.push({ joint: n, node: n, point: turns[n].inverse().rotate(at - places[n]), weight: 1.0 });
         } else {
           // A toe can share its corners with the ankle. Treat any small share
           // above the ankle as rigid with the foot while solving the leg.
@@ -56,7 +57,7 @@ function corners(body: Humanoid): Corner[][] {
               const bone = skin.joints[j];
               const node = side[bone] === foot ? bone : ankle;
               const point = turns[node].inverse().rotate(at - places[node]);
-              parts.push({ node, point, weight: boneShare(geometry.bends, k / 3, b) });
+              parts.push({ joint: bone, node, point, weight: boneShare(geometry.bends, k / 3, b) });
             }
           }
         }
@@ -65,6 +66,35 @@ function corners(body: Humanoid): Corner[][] {
     }
   }
   return result;
+}
+
+// Only corners in the same ground patch with the very same skin weights
+// move together. Sort the shares as files can list the same joints in any order.
+function supports(mesh: readonly Corner[], up: Vec3, front: Vec3): Corner[] {
+  const groups = new Map<string, Corner[]>();
+  for (const corner of mesh) {
+    const parts = corner.parts;
+    parts.sort((a, b) => (a.joint - b.joint) as f64);
+    let key = "";
+    for (const part of parts) {
+      const share = Math.round(part.weight * 65535.0);
+      key += `/${part.joint}:${share}`;
+    }
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = [];
+      groups.set(key, group);
+    }
+    group.push(corner);
+  }
+  const keep: Corner[] = [];
+  for (const group of groups.values()) {
+    const points = group.map((p) => p.rest);
+    for (const i of lowerHull(points, up, front)) {
+      keep.push(group[i]);
+    }
+  }
+  return keep;
 }
 
 /** The sole at rest, relative to the ankle, in its axes and in model units. */
@@ -82,11 +112,9 @@ export class Sole {
   constructor(mesh: readonly Corner[], ankle: i64, front: Vec3, up: Vec3) {
     this.ankle = ankle;
     this.front = front;
-    const points = mesh.map((p) => p.rest);
-    this.points = points;
     let back = Infinity;
     let tip = -Infinity;
-    for (const p of points) {
+    for (const { rest: p } of mesh) {
       back = Math.min(back, front.dot(p));
       tip = Math.max(tip, front.dot(p));
     }
@@ -95,12 +123,19 @@ export class Sole {
     }
     // A heel can be higher than the ball. Find a low point in each part
     // of the actual mesh, keeping the other corners for a tilted sole.
+    const areas: Corner[][] = [[], [], []];
+    for (const corner of mesh) {
+      const part = (front.dot(corner.rest) - back) / (tip - back);
+      const band: i64 = part < 0.4 ? 0 : part < 0.8 ? 1 : 2;
+      areas[band].push(corner);
+    }
+    const points: Vec3[] = [];
     const bands: Vec3[][] = [[], [], []];
     const sections: Section[] = [];
-    for (const { rest, parts } of mesh) {
-      const part = (front.dot(rest) - back) / (tip - back);
-      const band: i64 = part < 0.4 ? 0 : part < 0.8 ? 1 : 2;
-      bands[band].push(rest);
+    for (let band: i64 = 0; band < 3; band++) {
+      for (const { rest, parts } of supports(areas[band], up, front)) {
+        points.push(rest);
+        bands[band].push(rest);
       if (parts.length > 1) {
         this.mixed.push({ band, parts });
         continue;
@@ -112,7 +147,9 @@ export class Sole {
         sections.push(section);
       }
       section.bands[band].push(point);
+      }
     }
+    this.points = points;
     this.sections = sections;
     this.heel = bottom(bands[0], up, -1.0, front);
     this.toe = bottom(bands[2], up, 1.0, front);
