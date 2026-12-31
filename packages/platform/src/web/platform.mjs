@@ -1,15 +1,16 @@
 // platform, in a browser: what native/vui.h asks of a system, answered by the page: `native_web.velt` calls these. (Plan:
 // docs/epics/E33-web.md.)
 //
-//     const platform = platformHost(canvas, { surface });
-//     const rt = await loadVelt(module, { imports: { "velvet:platform": platform.imports } });
-//     platform.begin(rt);
-//     rt.enter(() => rt.exports.velt_start());
+// Its default export is what `hostModules` of package.velt names: a function that makes the module's functions of `host`, which the page
+// gives and all of Velvet's modules share:
+//
+//     canvas, memory()    the page's canvas, and the program's memory, asked anew each time, as a view of it dies when it grows
+//     Deferred            of Velt's glue (velt_web.mjs)
+//     starts              functions called with the runtime before the program starts
+//     listen, surface()   what the user does on the canvas (input.mjs), and the number by which the GPU's side knows it (gpu's gpu.mjs)
 //
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
-import { listen } from "./input.mjs";
-import { Deferred } from "./velt_web.mjs";
 
 const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK] = [6, 8, 9, 20, 24, 26];
 const PAGE = 65536;
@@ -21,8 +22,8 @@ const LATE = 250;
 const [ANSWER, PASTE] = [2000, 100];
 const MOST = 64 << 20;
 
-/** `surface()`: the number by which the GPU's side knows the canvas. */
-export function platformHost(canvas, { surface = () => 0 } = {}) {
+export default function platformHost(host) {
+  const { canvas, Deferred } = host;
   const mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
   // (A new one each time: Chrome tells no `change` of one that was asked for `matches` since.)
   const wants = (what) => matchMedia(`(${what})`);
@@ -162,7 +163,7 @@ export function platformHost(canvas, { surface = () => 0 } = {}) {
     document.title = title;
     window = ++windows;
     canvas.style.visibility = "hidden";
-    input = listen(canvas, say, () => typing, mac(), signal);
+    input = host.listen(say, () => typing, mac(), signal);
     listenToClipboard(signal);
     // (It tells the first size too, before the first picture.)
     const observer = new ResizeObserver(sized);
@@ -222,7 +223,7 @@ export function platformHost(canvas, { surface = () => 0 } = {}) {
     window_resizing: () => (resizing ? 1 : 0),
     window_cursor: (name) => void (canvas.style.cursor = name),
     window_frame: ask,
-    window_surface: () => surface(),
+    window_surface: () => host.surface(),
     window_answers: (kind, a) => say({ kind, a }),
     window_types: (on) => void (typing = on !== 0),
     clipboard_set(text) {
@@ -232,8 +233,8 @@ export function platformHost(canvas, { surface = () => 0 } = {}) {
     },
     clipboard_ask: askClipboard,
   };
-  /** Before the program starts. From then on each call into it, also one of its timers, is followed by the end of a turn. */
-  const begin = (program) => {
+  // From its start on each call into the program, also one of its timers, is followed by the end of a turn.
+  host.starts.push((program) => {
     rt = program;
     const enter = rt.enter;
     rt.enter = (f) => {
@@ -241,6 +242,6 @@ export function platformHost(canvas, { surface = () => 0 } = {}) {
       enter(f);
       if (outermost && !turning) turn(true);
     };
-  };
-  return { imports, begin };
+  });
+  return imports;
 }

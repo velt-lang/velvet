@@ -35,12 +35,13 @@ function draw() {
 }
 
 draw();
-import("./velt_web.mjs").then(async ({ loadVelt }) => {
+import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
-  const platform = (await import("./platform.mjs")).platformHost(canvas);
-  const { textHost } = await import("./text.mjs");
   let rt;
+  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
+  const made = {};
+  for (const name of ["platform", "input", "text"]) made[`velvet:${name}`] = (await import(`./${name}.mjs`)).default(host);
   const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
     if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);
@@ -51,10 +52,9 @@ import("./velt_web.mjs").then(async ({ loadVelt }) => {
       say(text);
       (stream === 2 ? console.error : console.log)(text);
     },
-    imports: { "velvet:runner": { acted }, "velvet:platform": platform.imports, "velvet:text": textHost(() => rt.memory).imports,
-      ...(gpu === null ? {} : { "velvet:gpu": gpu.imports }) },
+    imports: { "velvet:runner": { acted }, ...made, ...(gpu === null ? {} : { "velvet:gpu": gpu.imports }) },
   });
-  platform.begin(rt);
+  for (const start of host.starts) start(rt);
   rt.enter(() => rt.exports.velt_start());
   return rt.done;
 }).then((exit) => {
