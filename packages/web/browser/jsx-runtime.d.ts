@@ -1,10 +1,10 @@
-// A page's tags, for tsc: made from html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
+// A page's tags, for tsc: made from web-html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
 import type { Bound, Child, Key, Part, Ref } from "./index";
 
 export interface UiEvent { readonly currentTarget: { value: string; checked: boolean }; readonly key: string; preventDefault(): void; stopPropagation(): void }
 export type Handler = (e: UiEvent) => void | Promise<void>;
 export type Style = Record<string, string | number>;
-// from html/src/lib.velt
+// from web-html/src/lib.velt
 /** One of these stands on every tag. An attribute that is `null`, `undefined` or `false` is left out. */
 export interface Attributes {
   key?: string | number;
@@ -28,7 +28,8 @@ export interface Attributes {
   onBlur?: Handler;
 }
 
-/** `model`: two ways between the input and a signal, or a view of one (`trimmed`, `numeric`). What was typed before the page came alive is kept. */
+/** `model`: two ways between the input and a signal, or a view of one (`trimmed`, `numeric`). A number that may be null is refused as it is: an empty
+ * field could mean null or nothing, and `numberOrNull(age)` says which. What was typed before the page came alive is kept. */
 export interface InputAttributes extends Attributes {
   name?: string;
   type?: string;

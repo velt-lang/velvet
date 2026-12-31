@@ -55,6 +55,7 @@ globalThis.common = (() => {
   function act({ verb, id, text }) {
     if (verb === "press") return find(id).click();
     if (verb === "enter") return find(id).form.requestSubmit();
+    if (verb === "leave") return find(id).blur();
     const e = find(id);
     e.focus();
     e.value = text;

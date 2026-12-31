@@ -10,5 +10,5 @@ for f in wrong/*.velt; do
   out=$(velt check "$f" 2>&1) && say "$f compiles, and must not" || grep -qF -- "$why" <<< "$out" || { say "$f isn't refused with: $why"; head -5 <<< "$out"; }
 done
 "$COMMON_NODE/node_modules/.bin/tsc" -p both || say "both/ is wrong for tsc"
-grep -nE '^(export )?let ' ../../packages/reactive/src/frame/cells.velt ../../packages/{core,server,html}/src/*.velt && say "a variable of the module: on a server it puts all requests under one lock"
+grep -nE '^(export )?let ' ../../packages/reactive/src/frame/cells.velt ../../packages/{core,web-ssr,web-html}/src/*.velt && say "a variable of the module: on a server it puts all requests under one lock"
 exit $bad

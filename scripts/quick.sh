@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/quick.sh <reactive|core|html|web|server|native …>: the quick check of one of the framework's packages: its types, its tests, and the
+# scripts/quick.sh <reactive|core|web-html|web|web-ssr|router|native …>: the quick check of one of the framework's packages: its types, its tests, and the
 # common apps on its target (common/README.md). It says what is red and where. Under 2 minutes on 4 cores, without network but for the first time,
 # when it fetches two tools of the page's script. $APPS: only these common apps ("rows late"). $MODES: only these ways ("fresh takeover").
 # $BROWSER: the Chromium to use. $WEB, $SERVER: another implementation than common/targets.txt says ("velvet/web packages/web/browser").
@@ -53,9 +53,9 @@ for p in "$@"; do
       step "web: the apps' script" script &&
         step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
-    server)
-      step "server: its program" program server server/main.velt server && step "server: the common apps" written "$work/server.program"
-      step "server: the program for many" program many server/many.velt server && step "server: many requests at once" many ;;
+    web-ssr)
+      step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
+      step "web-ssr: the program for many" program many server/many.velt server && step "web-ssr: many requests at once" many ;;
     native)
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&

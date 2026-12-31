@@ -35,11 +35,14 @@ export const App = component(({ signal }) => {
   const pick = (t: string) => {
     picked.value = `${t} at ${other.value}`;
   };
+  // One that isn't there at all, which is another thing than one that is undefined.
+  const some = (): { size?: number } => (size.value === undefined ? {} : { size: size.value });
   return () => (
     <main>
       <Label id="a" text={text.value} size={size.value} onPick={pick} />
       <Label id="b" text="fixed" onPick={(t) => { picked.value = `${t} at ${other.value} too`; }} />
       <Outer id="c" text={text.value} size={7} />
+      <Label id="d" text="some" {...some()} />
       <Plain n={other.value} />
       <p id="picked">{picked.value}</p>
       <button id="text" onClick={() => { text.value = text.value === "one" ? "three" : "one"; }}>Text</button>
