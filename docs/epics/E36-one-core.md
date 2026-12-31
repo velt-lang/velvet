@@ -8,12 +8,12 @@ of its own over it: native windows (Velvet as it is), the web (HTML from a serve
 server's state, its steps) is written by its own lane.
 
 **Names**, as `docs/layers.md` has them: `velvet/reactive`; `velvet/core`, the shared core, new; `velvet/native`, which was `velvet-core` and is what an app of windows imports;
-`velvet/server`, `velvet/web`, `velvet/terminal`. Below, **core** is the shared one and **native** is `packages/native`.
+`velvet/web` for a page, `velvet/web/server` for its HTML, `velvet/web/html` for the types of the tags of both (packages of their own: the server never depends on `velvet/web`); `velvet/terminal`. Below, **core** is the shared one and **native** is `packages/native`.
 
 ## 1. Where it is cut
 
 Tried (branch `core/cut-trial`, not to be merged): these files in a package of their own that needs `velvet/reactive` alone, 1,540 lines, with native over it. No app and no other package was changed. All
-1,031 tests of `packages/native` pass, and those of the kit and of `velvet/tune`.
+1,031 tests of `packages/native` pass, and those of `kit`, `tune`, `a11y`, `canvas3d`, `code` and `heapcount`; of `devtools` one couldn't be tried, as it opens a window.
 
 | File today | Lines | What ties it to native | How that is cut |
 |---|---:|---|---|
