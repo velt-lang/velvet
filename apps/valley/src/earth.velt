@@ -1,10 +1,24 @@
-// valley (internal): `earth`, what the ground looks like: needles and earth in the wood, moss where it is damp, grass that has been bent
-// down in the open, bare rock where it is steep, a trodden way, and wet stones at the water. Its unevenness is read from an image (`Grain`).
+// valley (internal): `earth`, what the ground looks like: needles and earth in the wood, moss where it is damp, a green tone in the
+// open, bare rock where it is steep, a trodden way, and wet stones at the water. The four materials are images (`Floor`); which lies where, and
+// what is larger than they are, comes from rules and from noise (`Grain`).
 
-import { gpu, gpuCode, Sampler, Texture2D, Vec3f, vec3f, Vec4f, vec4f } from "velt/gpu";
+import {
+  gpu,
+  gpuCode,
+  Sampler,
+  Texture2D,
+  Texture2DArray,
+  vec2f,
+  Vec3f,
+  vec3f,
+  Vec4f,
+  vec4f,
+} from "velt/gpu";
 import { Texture } from "velvet-gpu";
-import { layersAbove, layersAround } from "velvet-materials";
+import { Vec4 } from "velvet-math";
+import { layersAbove, layersAround, Strata, stratumAt } from "velvet-materials";
 import { Material, Pixel, rgb, Shader, ShaderFunction, Surface } from "velvet-scene3d";
+import { KINDS } from "./floor";
 import { FINE, Looks } from "./looks";
 
 @gpu
@@ -13,11 +27,30 @@ function step2(a: f32, b: f32, x: f32): f32 {
   return t * t * (3.0 - 2.0 * t);
 }
 
-/** Metres from the eye from which on the ground has the ferns' colour, and where it has all of it: they end between. */
-struct Ferny {
+struct Ground {
+  /** Metres from the eye from which on the ground has the ferns' colour, and where it has all of it: they end between. */
   readonly begin: f32;
   readonly whole: f32;
+  /** Metres that a side of each material covers: `KINDS`. */
+  readonly sides: Vec4f;
 }
+
+/** A material as it lies there. `slope`: how it rises, along the world's axes. */
+struct Laid {
+  readonly color: Vec3f;
+  readonly height: f32;
+  readonly slope: Vec3f;
+  readonly roughness: f32;
+  readonly open: f32;
+}
+
+const NOTHING: Laid = {
+  color: vec3f(0.0, 0.0, 0.0),
+  height: 0.0,
+  slope: vec3f(0.0, 0.0, 0.0),
+  roughness: 0.0,
+  open: 0.0,
+};
 
 /**
  * The noise in `grain` at `at`, turned by `turn`: its slope along the axes and its value, with `size` cells to a metre. A `steep` place reads it
@@ -49,96 +82,183 @@ function noise(
   return vec4f(n.x * c + n.z * s, n.y, n.z * c - n.x * s, n.w);
 }
 
+/** The material `layer` seen from above, turned by `turn`: each has its own, or their repeats would fall together. */
 @gpu
-function look(s: Surface, p: Pixel, my: Ferny, grain: Texture2D, repeating: Sampler): Surface {
+function above(
+  looks: Texture2DArray,
+  faces: Texture2DArray,
+  by: Sampler,
+  p: Pixel,
+  pixel: f32,
+  layer: i32,
+  side: f32,
+  turn: f32,
+): Laid {
+  const c: f32 = Math.cos(turn);
+  const s: f32 = Math.sin(turn);
+  const at = vec2f(p.position.x * c - p.position.z * s, p.position.x * s + p.position.z * c) / side;
+  const m = stratumAt(looks, faces, by, at, layer, levelOf(pixel, side));
+  // How it rises to the image's right and downwards.
+  const x: f32 = -m.normal.x / Math.max(m.normal.z, 0.2);
+  const z: f32 = m.normal.y / Math.max(m.normal.z, 0.2);
+  return {
+    color: m.color,
+    height: m.height,
+    slope: vec3f(x * c + z * s, 0.0, z * c - x * s),
+    roughness: m.roughness,
+    open: m.open,
+  };
+}
+
+/** Which level has pixels as large as the picture's there: from 1024 to a side. */
+@gpu
+function levelOf(pixel: f32, side: f32): f32 {
+  return Math.log2(Math.max(pixel * 1024.0 / side, 1.0));
+}
+
+/** Rock, from above and from the sides, from each as far as the ground faces there: or it would have streaks where it is steep. */
+@gpu
+function rocks(
+  looks: Texture2DArray,
+  faces: Texture2DArray,
+  by: Sampler,
+  p: Pixel,
+  pixel: f32,
+  side: f32,
+): Laid {
+  const level: f32 = levelOf(pixel, side);
+  let w = vec3f(
+    Math.max(Math.abs(p.normal.x) - 0.35, 0.0),
+    Math.max(Math.abs(p.normal.y) - 0.35, 0.0),
+    Math.max(Math.abs(p.normal.z) - 0.35, 0.0),
+  );
+  w = w / (w.x + w.y + w.z);
+  const at = p.position / side;
+  let color = vec3f(0.0, 0.0, 0.0);
+  let slope = vec3f(0.0, 0.0, 0.0);
+  let height: f32 = 0.0;
+  let roughness: f32 = 0.0;
+  let open: f32 = 0.0;
+  for (let k: i32 = 0; k < 3; k++) {
+    const much: f32 = k === 0 ? w.x : k === 1 ? w.y : w.z;
+    if (much > 0.0) {
+      const uv =
+        k === 0 ? vec2f(at.z, -at.y) : k === 1 ? vec2f(at.x, at.z) : vec2f(at.x + 0.37, -at.y);
+      const m = stratumAt(looks, faces, by, uv, 3, level);
+      const x: f32 = -m.normal.x / Math.max(m.normal.z, 0.2);
+      const y: f32 = -m.normal.y / Math.max(m.normal.z, 0.2);
+      const rises = k === 0 ? vec3f(0.0, y, x) : k === 1 ? vec3f(x, 0.0, -y) : vec3f(x, y, 0.0);
+      color = color + m.color * much;
+      slope = slope + rises * much;
+      height += m.height * much;
+      roughness += m.roughness * much;
+      open += m.open * much;
+    }
+  }
+  return { color, height, slope, roughness, open };
+}
+
+/**
+ * How much of a material shows whose share is `share`: where two meet, what is high in the one comes out of the other, instead of both being
+ * mixed to a smear. `top`: the highest of all there.
+ */
+@gpu
+export function shows(share: f32, height: f32, top: f32): f32 {
+  return share <= 0.0 ? 0.0 : Math.max(share + height * 0.5 - top + 0.2, 0.0);
+}
+
+@gpu
+function look(
+  s: Surface,
+  p: Pixel,
+  my: Ground,
+  grain: Texture2D,
+  looks: Texture2DArray,
+  faces: Texture2DArray,
+  repeating: Sampler,
+): Surface {
   // How many metres a pixel covers, about: more where the ground is seen from the side.
   const pixel: f32 = p.distance * 0.0011 / Math.sqrt(Math.max(p.toEye.dot(p.normal), 0.04));
   const cliff: bool = p.normal.y < 0.92;
   // (Each size has a turn of its own, or their repeats would fall together and show as tiles from above.)
   const wide = noise(grain, repeating, p, false, pixel, 0.11, 0.4);
   const small = noise(grain, repeating, p, cliff, pixel, 1.7, 0.0);
-  const fine = noise(grain, repeating, p, cliff, pixel, 14.0, 0.63);
+  const hollows = noise(grain, repeating, p, cliff, pixel, 0.75, 2.3);
   // Its edge is ragged.
-  const trodden: f32 = step2(0.35, 0.75, p.color.y + small.w * 0.7 + fine.w * 0.25);
+  const trodden: f32 = step2(0.35, 0.75, p.color.y + small.w * 0.8);
   const steep: f32 = 1.0 - p.normal.y;
   const damp: f32 = p.color.x;
   const under: f32 = p.color.w;
   // Wet up to some 8 cm above the water, which on these banks is a strip of 20 to 40 cm.
-  const wet: f32 = step2(0.80, 0.90, p.color.z + small.w * 0.10 + fine.w * 0.03);
-  // Old leaves, and in places the grey earth below them.
-  const leaves = vec3f(0.062, 0.049, 0.034).mix(
-    vec3f(0.180, 0.140, 0.092),
-    0.5 + fine.w * 1.1 + small.w * 0.5,
-  );
-  const soil = vec3f(0.050, 0.045, 0.039).mix(
-    vec3f(0.140, 0.124, 0.104),
-    0.5 + fine.w * 0.8 + small.w * 0.8,
-  );
-  const litter = leaves.mix(soil, step2(0.02, 0.24, small.w * 0.6 - wide.w * 0.7 + steep * 0.6));
-  // Needles: one brown, close and even.
-  const needles = vec3f(0.050, 0.037, 0.026).mix(
-    vec3f(0.124, 0.091, 0.062),
-    0.5 + fine.w * 1.3 + small.w * 0.2,
-  );
-  const moss = vec3f(0.030, 0.052, 0.012).mix(
-    vec3f(0.130, 0.180, 0.040),
-    0.45 + fine.w * 0.8 + small.w * 0.7,
-  );
-  const grass = vec3f(0.095, 0.100, 0.034).mix(
-    vec3f(0.215, 0.208, 0.092),
-    0.5 + fine.w * 1.2 + wide.w * 0.7,
-  );
-  const stone = vec3f(0.110, 0.108, 0.104).mix(
-    vec3f(0.330, 0.318, 0.300),
-    0.5 + small.w * 0.8 + fine.w * 0.5,
-  );
-  const mud = vec3f(0.040, 0.032, 0.024).mix(
-    vec3f(0.118, 0.096, 0.072),
-    0.5 + small.w * 0.7 + fine.w * 0.4,
-  );
+  const wet: f32 = step2(0.80, 0.90, p.color.z + small.w * 0.11);
   const open: f32 = step2(0.02, 0.2, wide.w + 0.1 - damp * 0.05);
   const green: f32 = step2(
-    0.28,
-    0.56,
-    0.30 + damp * 0.42 + small.w * 0.55 + wide.w * 0.35 - under * 0.12,
+    0.18,
+    0.72,
+    0.32 + damp * 0.42 + small.w * 0.55 + wide.w * 0.35 - under * 0.12,
   );
-  let color = litter.mix(grass, open * (1.0 - under * 0.9));
-  color = color.mix(needles, step2(0.25, 0.75, under + small.w * 0.5));
-  color = color.mix(moss, green * (1.0 - open * 0.55));
-  const bare: f32 = step2(0.16, 0.30, steep + small.w * 0.14 + wide.w * 0.06);
-  color = color.mix(stone, bare);
-  color = color.mix(mud, trodden * 0.85 * (1.0 - bare));
-  // Leaves and twigs lie about: pale ones and dark ones, none on the way or on rock.
-  const lies = noise(grain, repeating, p, false, pixel, 31.0, 1.1).w;
-  const about: f32 = (1.0 - trodden * 0.8) * (1.0 - bare) * (1.0 - wet);
-  color = color.mix(vec3f(0.290, 0.215, 0.120), step2(0.17, 0.24, lies) * 0.75 * about);
-  color = color.mix(vec3f(0.040, 0.026, 0.015), step2(0.16, 0.24, -lies) * 0.65 * about);
+  // How much of each there is: rock before all others, then the way, then moss; needles are what is left.
+  const rock: f32 = step2(0.16, 0.30, steep + small.w * 0.14 + wide.w * 0.06);
+  const bare: f32 =
+    step2(0.10, 0.34, small.w * 0.6 - wide.w * 0.7 + steep * 0.6) * (1.0 - under * 0.7);
+  const earth: f32 = (1.0 - rock) * Math.max(trodden * 0.95, bare * 0.8);
+  const moss: f32 = (1.0 - rock) * (1.0 - trodden) * green;
+  const needles: f32 = Math.max(1.0 - rock - earth - moss, 0.0);
+  // What hardly shows isn't read.
+  const a =
+    needles > 0.03 ? above(looks, faces, repeating, p, pixel, 0, my.sides.x, 0.63) : NOTHING;
+  const b = moss > 0.03 ? above(looks, faces, repeating, p, pixel, 1, my.sides.y, 1.9) : NOTHING;
+  const c = earth > 0.03 ? above(looks, faces, repeating, p, pixel, 2, my.sides.z, 2.7) : NOTHING;
+  const d = rock > 0.03 ? rocks(looks, faces, repeating, p, pixel, my.sides.w) : NOTHING;
+  const top: f32 = Math.max(
+    Math.max(needles + a.height * 0.5, moss + b.height * 0.5),
+    Math.max(earth + c.height * 0.5, rock + d.height * 0.5),
+  );
+  let w = vec4f(
+    needles > 0.03 ? shows(needles, a.height, top) : 0.0,
+    moss > 0.03 ? shows(moss, b.height, top) : 0.0,
+    earth > 0.03 ? shows(earth, c.height, top) : 0.0,
+    rock > 0.03 ? shows(rock, d.height, top) : 0.0,
+  );
+  w = w / Math.max(w.x + w.y + w.z + w.w, 1.0e-4);
+  // (The last light is orange and would make moss as brown as needles: so it has less red and blue than was scanned.)
+  let color =
+    a.color * w.x +
+    b.color * vec3f(0.84, 1.04, 0.70) * w.y +
+    c.color * vec3f(0.92, 1.0, 1.06) * w.z +
+    d.color * w.w;
+  // In the open the ground is green between the blades, moss and needles alike.
+  const lawn: f32 = open * (1.0 - under * 0.9) * (w.x + w.z * 0.5 * (1.0 - trodden));
+  color = color.mix(color * vec3f(0.95, 1.45, 0.65), lawn * 0.8);
+  // What is larger than the images: else one would find their repeats.
+  color = color * (1.0 + small.w * 0.55 + wide.w * 0.35);
   // Ferns that are too far away to be drawn: dark between their fronds.
   const ferny: f32 = p.uv.x * step2(my.begin, my.whole, p.distance);
-  color = color.mix(
-    vec3f(0.050, 0.062, 0.018) * (1.0 + small.w * 0.9 + fine.w * 0.6),
-    ferny * 0.85,
-  );
+  color = color.mix(vec3f(0.050, 0.062, 0.018) * (1.0 + small.w * 1.2), ferny * 0.85);
   // Wet things are darker and shine.
   color = color.mix(color * 0.25, wet);
   // (No smoother: the whole bank would shine like the water.)
-  const rough: f32 = 0.96 - 0.36 * wet;
+  const dry: f32 = a.roughness * w.x + b.roughness * w.y + c.roughness * w.z + d.roughness * w.w;
+  const rough: f32 = dry - 0.32 * wet;
   // Uneven where nobody treads.
-  const bump: f32 = 0.10 * (1.0 - wet * 0.5) * (1.0 - trodden * 0.5) + 0.12 * bare;
-  const hollows = noise(grain, repeating, p, cliff, pixel, 0.75, 2.3);
+  const bump: f32 = 0.08 * (1.0 - wet * 0.5) * (1.0 - trodden * 0.5) + 0.08 * w.w;
   const slope =
     vec3f(small.x, small.y, small.z) * bump +
-    vec3f(fine.x, fine.y, fine.z) * 0.022 +
-    vec3f(hollows.x, hollows.y, hollows.z) * (0.16 * (1.0 - trodden * 0.8));
+    vec3f(hollows.x, hollows.y, hollows.z) * (0.16 * (1.0 - trodden * 0.8)) +
+    a.slope * w.x +
+    b.slope * w.y +
+    c.slope * w.z +
+    d.slope * w.w;
   // Along the surface only.
   const along = slope - p.normal * slope.dot(p.normal);
+  const shut: f32 = a.open * w.x + b.open * w.y + c.open * w.z + d.open * w.w;
   return {
     ...s,
     color: vec4f(color, 1.0),
     roughness: rough,
     normal: (p.normal - along).normalize(),
     occlusion: Math.min(
-      Math.max((0.78 + small.w * 0.6 + fine.w * 0.4 + hollows.w * 0.4) * (1.0 - under * 0.35), 0.0),
+      Math.max((0.9 + small.w * 0.4 + hollows.w * 0.4) * (1.0 - under * 0.35) * shut, 0.0),
       1.0,
     ),
   };
@@ -146,19 +266,21 @@ function look(s: Surface, p: Pixel, my: Ferny, grain: Texture2D, repeating: Samp
 
 const LOOK: ShaderFunction = gpuCode(look);
 
-/** One for all tiles. `grain`: `layersImage`. */
-export function earth(grain: Texture): Material {
+/** One for all tiles. `grain`: `layersImage`; `strata`: `Floor`'s. */
+export function earth(grain: Texture, { looks, faces }: Strata): Material {
   const [begin, whole] = fernsEnd(FINE);
+  const [n, m, e, r] = KINDS.map((k) => k.side);
+  const sides: Vec4 = { x: n, y: m, z: e, w: r };
   return new Material({
     color: rgb(0xffffff),
     roughness: 1.0,
     shader: new Shader({
       name: "valley/earth",
       surface: LOOK,
-      values: { begin, whole },
-      textures: { grain: "2d" },
+      values: { begin, whole, sides },
+      textures: { grain: "2d", looks: "array", faces: "array" },
     }),
-    textures: { grain },
+    textures: { grain, looks, faces },
   });
 }
 

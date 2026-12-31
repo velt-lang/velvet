@@ -1,0 +1,182 @@
+// valley (internal): `Floor`, the four materials that the ground is made of, on the graphics card: scans from the app's files (their list:
+// assets/materials/SOURCES.md), and until those are there, or where there are none, the same four drawn by code.
+
+import { vec3f, vec3i } from "velt/gpu";
+import { assets, Files } from "velvet-files";
+import {
+  layers,
+  packStratum,
+  Strata,
+  strataImages,
+  Stratum,
+  StratumImages,
+} from "velvet-materials";
+import { decode } from "velvet-media";
+import { chooseThread } from "velvet-threads";
+
+/** One of the four. */
+type Kind = {
+  name: string;
+  /** Metres that a side of its image covers: for `needles` and `rock` a guess, to be judged beside a fern and a boot. */
+  side: f64;
+  /** By code: its darkest and its palest colour, as bytes. */
+  dark: [f64, f64, f64];
+  pale: [f64, f64, f64];
+  /** How rough it is, and how steep its bumps are. */
+  rough: f64;
+  steep: f64;
+};
+
+/** By their number in the shader (earth.velt). */
+export const KINDS: readonly Kind[] = [
+  {
+    name: "needles",
+    side: 1.2,
+    dark: [62.0, 50.0, 40.0],
+    pale: [116.0, 98.0, 80.0],
+    rough: 0.92,
+    steep: 0.5,
+  },
+  {
+    name: "moss",
+    side: 2.1,
+    dark: [48.0, 66.0, 26.0],
+    pale: [106.0, 122.0, 62.0],
+    rough: 0.95,
+    steep: 0.6,
+  },
+  {
+    name: "earth",
+    side: 2.1,
+    dark: [58.0, 50.0, 42.0],
+    pale: [120.0, 106.0, 90.0],
+    rough: 0.92,
+    steep: 0.4,
+  },
+  {
+    name: "rock",
+    side: 3.0,
+    dark: [88.0, 86.0, 82.0],
+    pale: [150.0, 148.0, 142.0],
+    rough: 0.8,
+    steep: 0.8,
+  },
+];
+
+/** Pixels along a side of one that is drawn by code. */
+const DRAWN: i64 = 256;
+
+export class Floor {
+  /** What the graphics card has now. */
+  images: Strata;
+  /** What `keep` lays onto another card. */
+  #all: Stratum[];
+  #scanned: bool = false;
+
+  constructor() {
+    this.#all = KINDS.map((_, i) => packStratum(1, plain(i as i64)));
+    this.images = strataImages(this.#all);
+  }
+
+  /** Whether the ground is that of the files. */
+  get scanned(): bool {
+    return this.#scanned;
+  }
+
+  /** Has the real ones made, on other threads; true: `images` are others now. `files`: the app's own; null: none, all is drawn. */
+  async load(files: Files | null = assets()): Promise<bool> {
+    if (this.#all[0].size > 1) {
+      return false;
+    }
+    let made: Stratum[] | null = null;
+    if (files !== null) {
+      try {
+        made = await Promise.all(KINDS.map((k) => read(files, k.name)));
+        this.#scanned = true;
+      } catch (e) {
+        // (A walk through a valley of simpler ground is better than none.)
+        console.error(`valley: the scanned ground can't be read, so it is drawn: ${e}`);
+      }
+    }
+    this.#all = made ?? (await Promise.all(KINDS.map((_, i) => aside(() => drawn(i as i64)))));
+    this.again();
+    return true;
+  }
+
+  /** Lays them onto the graphics card once more: after it was lost. */
+  again(): void {
+    this.dispose();
+    this.images = strataImages(this.#all);
+  }
+
+  dispose(): void {
+    this.images.looks.dispose();
+    this.images.faces.dispose();
+  }
+}
+
+async function read(files: Files, name: string): Promise<Stratum> {
+  const [colour, normal, orh] = await Promise.all(
+    ["colour", "normal", "orh"].map((part) => files.read(`materials/${name}-${part}.jpg`)),
+  );
+  return await aside(() => unpacked(colour, normal, orh));
+}
+
+function unpacked(colour: readonly u8[], normal: readonly u8[], orh: readonly u8[]): Stratum {
+  const [a, b, c] = [decode(colour), decode(normal), decode(orh)];
+  return packStratum(a.width, { colour: a.pixels, normal: b.pixels, orh: c.pixels });
+}
+
+async function aside(work: () => Stratum): Promise<Stratum> {
+  const { worker, runs } = chooseThread();
+  try {
+    return await spawn((async () => work())(), { worker });
+  } finally {
+    runs.add(-1);
+  }
+}
+
+/** A single pixel of the mean colour, for as long as the others are made. */
+function plain(i: i64): StratumImages {
+  const { dark, pale, rough } = KINDS[i];
+  const colour = [0, 1, 2].map((c) => byte((dark[c] + pale[c]) * 0.5));
+  return {
+    colour: [...colour, 255],
+    normal: [128, 128, 255, 255],
+    orh: [255, byte(rough * 255.0), 128, 255],
+  };
+}
+
+/** Noise of five sizes as a ground: its high places are pale and open. */
+function drawn(i: i64): Stratum {
+  const { dark, pale, rough, steep } = KINDS[i];
+  const [colour, normal, orh]: [u8[], u8[], u8[]] = [[], [], []];
+  const cells: i32 = 8;
+  const step = (cells as f64) / (DRAWN as f64);
+  for (let y: i64 = 0; y < DRAWN; y++) {
+    for (let x: i64 = 0; x < DRAWN; x++) {
+      const at = vec3f(((x as f64) * step) as f32, 0.5, ((y as f64) * step) as f32);
+      const n = layers(at, 5, step as f32, (40 + i) as u32, vec3i(cells, 0, cells));
+      const high = Math.min(Math.max(0.5 + (n.w as f64) * 0.9, 0.0), 1.0);
+      for (let c: i64 = 0; c < 3; c++) {
+        colour.push(byte(dark[c] + (pale[c] - dark[c]) * high));
+      }
+      const [nx, ny] = [-(n.x as f64) * steep * 0.3, (n.z as f64) * steep * 0.3];
+      const long = Math.hypot(nx, ny, 1.0);
+      normal.push(
+        byte((nx / long + 1.0) * 127.5),
+        byte((ny / long + 1.0) * 127.5),
+        byte((1.0 / long + 1.0) * 127.5),
+      );
+      orh.push(byte((0.6 + 0.4 * high) * 255.0), byte(rough * 255.0), byte(high * 255.0));
+      for (const image of [colour, normal, orh]) {
+        image.push(255);
+      }
+    }
+  }
+  return packStratum(DRAWN, { colour, normal, orh });
+}
+
+function byte(x: f64): u8 {
+  return Math.round(Math.min(Math.max(x, 0.0), 255.0)) as u8;
+}
