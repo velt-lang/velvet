@@ -9,7 +9,7 @@ never in a circle.
 | 2 | **System:** what an operating system does, in Velt's words | `platform` `gpu` `text` `media` `sound` | 1, 2 |
 | 3 | **Pictures:** draws, and knows no page and no game | `scene` `scene3d` `materials` `particles` `plants` `ragdoll` `characters` | 1 to 3, not `platform` |
 | 4a | **Pages** | `core` `velvet` `kit` `canvas3d` `code` `code-languages` | 1 to 3, 4a |
-| 4b | **Games** | `game` `crowd` `figure` `water` | 1 to 3, 4b |
+| 4b | **Games** | `game` `crowd` `figure` `water` `sequences` | 1 to 3, 4b |
 | 5 | **Tools:** look into a page or a game, or change it | `devtools` `tune` `workbench` `level-view` | 1 to 5 |
 | 6 | **Apps** | everything in `apps/`, and `heapcount` | all |
 | T | **For tests:** what they draw into and compare with | `golden` `testkit` | 1 to 4a, T |
