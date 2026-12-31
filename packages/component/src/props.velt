@@ -1,0 +1,261 @@
+// component (internal): `Props`, what a component is given, as one object that is always up to date.
+
+import { attributeOf, Binding, modelOf, runs } from "./model";
+import { hand, reading, reporter, Scope, signal, Signal, View } from "velvet-reactive";
+
+/** Not a prop: children and slots reach a component as its `slots`, the `ref` is its parent's. */
+function isSlot(key: string): bool {
+  return key === "children" || key === "slots" || key === "ref";
+}
+
+/**
+ * The names in `props`. As a record, since a program that lists the keys of an `any` may not pass a
+ * wider object where a narrower one is expected.
+ */
+function names(props: any): string[] {
+  return Object.keys(props as Record<string, any>);
+}
+
+/**
+ * In `Props`' lists of what was read: which props there are. It is the empty text, and nothing else in them has no length:
+ * no attribute of a tag has a name without a letter.
+ */
+const NAMES: string = "";
+
+/** The names of the props in `given`, `title` for a `model:title`. */
+function propsIn(given: any): string[] {
+  const all: string[] = [];
+  for (const name of names(given)) {
+    const key = name.startsWith("model:") ? name.slice(6) : name;
+    if (!isSlot(key) && !all.includes(key)) {
+      all.push(key);
+    }
+  }
+  return all;
+}
+
+/** Do two components' props say the same? What is between their tags is not looked at. */
+export function sameProps(a: any, b: any): bool {
+  const all = names(b);
+  return all.length === names(a).length && all.every((k) => k === "children" || a[k] === b[k]);
+}
+
+/** `onPress`, but not `only`. */
+function isHandlerName(key: string): bool {
+  const third = key.charAt(2);
+  return key.startsWith("on") && third >= "A" && third <= "Z";
+}
+
+/**
+ * Both handlers: one is written anew at each render, and called when something happens. Only a render that
+ * passes it on, `onPress={props.onPress}`, has to run again, or the old one would be called.
+ */
+function sameHandler(key: string, was: any, is: any): bool {
+  return typeof was === "function" && typeof is === "function" && isHandlerName(key);
+}
+
+class Bound {
+  /** Null when Velt can't call the function: then there is no model. */
+  readonly binding: Binding | null;
+  readonly model: any;
+
+  constructor(binding: Binding | null, model: any) {
+    this.binding = binding;
+    this.model = model;
+  }
+}
+
+/**
+ * The props of one component. `object` is what its setup is given: it reads the newest values, so the
+ * setup may keep it. An effect or computed value that reads a prop follows that prop; the component
+ * itself is told by `take`'s result.
+ */
+export class Props {
+  #now: any;
+  readonly #owner: Scope;
+  /** The names any use of this component ever read: no other prop can make a difference. */
+  readonly #used: string[];
+  /** Those of them that a render read itself. */
+  readonly #shown: string[];
+  /** What was read by anything but the component's own render: seldom. */
+  #read: Map<string, Signal<i64>> | null = null;
+  /** Its `model`s that were read, by the prop's name. */
+  #models: Map<string, Bound> | null = null;
+  /** The component's render, once there is one. */
+  view: View | null = null;
+
+  constructor(now: any, owner: Scope, used: string[], shown: string[]) {
+    this.#now = now;
+    this.#owner = owner;
+    this.#used = used;
+    this.#shown = shown;
+  }
+
+  /** What was given last, all of it. */
+  get given(): any {
+    return this.#now;
+  }
+
+  get(key: string): any {
+    if (!this.#used.includes(key)) {
+      this.#used.push(key);
+    }
+    if (reading()) {
+      if (!(this.view?.running ?? false)) {
+        this.#follow(key);
+      } else if (!this.#shown.includes(key)) {
+        this.#shown.push(key);
+      }
+    }
+    const v: any = this.#now[key];
+    if (v === undefined || key === "model") {
+      return this.#model(key, v);
+    }
+    if (!isSlot(key)) {
+      hand(v);
+    }
+    return v;
+  }
+
+  has(key: string): bool {
+    const _ = this.get(key);
+    return key in this.#now || attributeOf(key) in this.#now;
+  }
+
+  /** Of all there are now, as `{ ...props }` asks: who does follows which there are. What isn't a prop isn't among them. */
+  keys(): string[] {
+    const _ = this.get(NAMES);
+    return propsIn(this.#now);
+  }
+
+  /** The `Model` of the prop `key`, when the tag has such an attribute; else `v`. */
+  #model(key: string, v: any): any {
+    const fn: any = this.#now[attributeOf(key)];
+    if (typeof fn !== "function") {
+      // One that is passed on is there already.
+      return fn ?? v;
+    }
+    const models = this.#models ?? new Map<string, Bound>();
+    this.#models = models;
+    const had = models.get(key);
+    if (had !== undefined) {
+      return had.model;
+    }
+    let made = new Bound(null, undefined);
+    let failed = new Error(`${attributeOf(key)}: Velt can't call what is given as its type says`);
+    let works = false;
+    try {
+      works = runs(fn);
+    } catch (e) {
+      failed = e;
+    }
+    if (works) {
+      const binding = new Binding(fn);
+      made = new Bound(binding, modelOf(binding));
+    } else {
+      // (Not thrown at who reads the prop, which may be a handler: it is the component's.)
+      reporter()(failed);
+    }
+    models.set(key, made);
+    return made.model;
+  }
+
+  /**
+   * The prop `key`, a `model` or nothing, is about the same place in `next` as in `now`. (Which props there are is asked
+   * here too: `NAMES` is never there, and those that are shouldn't wait for it.)
+   */
+  #sameModel(key: string, now: any, next: any): bool {
+    // (`NAMES`, told by its length: most props aren't there, and each comes by here at each render.)
+    if (key.length === 0) {
+      return propsIn(now).join() === propsIn(next).join();
+    }
+    const attribute = attributeOf(key);
+    const fn: any = next[attribute];
+    if (now[attribute] === fn) {
+      return true;
+    }
+    const had = this.#models?.get(key);
+    if (had !== undefined && typeof fn === "function" && (had.binding?.again(fn) ?? true)) {
+      return true;
+    }
+    this.#models?.delete(key);
+    return false;
+  }
+
+  #follow(key: string): void {
+    const read = this.#read ?? new Map<string, Signal<i64>>();
+    this.#read = read;
+    let version = read.get(key);
+    if (version === undefined) {
+      if (!this.#owner.active) {
+        return;
+      }
+      version = this.#owner.run(() => signal<i64>(0));
+      read.set(key, version);
+    }
+    const _ = version.value;
+  }
+
+  /** `next` is what the parent gives now. Does the component have to render for it? */
+  take(next: any): bool {
+    const now = this.#now;
+    this.#now = next;
+    let differs = false;
+    // By index: another use of the component may read a new one meanwhile.
+    for (let i: i64 = 0; i < this.#used.length; i++) {
+      const k = this.#used[i];
+      const [was, is]: any[] = [now[k], next[k]];
+      // Only one that isn't there under its own name can be a `model:name`.
+      const other = k === "model" || (was === undefined && is === undefined);
+      if (
+        other ? !this.#sameModel(k, now, next) : was !== is && !Object.is(was, is) && !isSlot(k)
+      ) {
+        differs = differs || other || this.#shown.includes(k);
+        if (!sameHandler(k, was, is)) {
+          // (An effect that calls it, and so makes the parent render, would go round for ever.)
+          this.#changed(k);
+        }
+      }
+    }
+    return differs;
+  }
+
+  #changed(key: string): void {
+    const version = this.#read?.get(key);
+    if (version !== undefined) {
+      version.value += 1;
+    }
+  }
+}
+
+// What the proxy for `props` seldom needs: `in`, and the names, for a spread. (No functions in `live`: each would be a block
+// more for each component.)
+function hasIn(props: any, key: string | symbol): bool {
+  return (props as Props).has(key as string);
+}
+
+function namesOf(props: any): (string | symbol)[] {
+  const names: (string | symbol)[] = [];
+  for (const key of (props as Props).keys()) {
+    names.push(key);
+  }
+  return names;
+}
+
+function describe(props: any, key: string | symbol): PropertyDescriptor | undefined {
+  return { value: undefined, writable: false, enumerable: true, configurable: true };
+}
+
+/** `props` as the type the component declares. */
+export function live<P>(props: Props): P {
+  const all: any = props;
+  return new Proxy(all, {
+    // (Not from `all`: that would cost a third more at each read.)
+    get(all: any, key: string | symbol, receiver: any): any {
+      return props.get(key as string);
+    },
+    has: hasIn,
+    ownKeys: namesOf,
+    getOwnPropertyDescriptor: describe,
+  }) as P;
+}
