@@ -27,6 +27,7 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
 | `packages/rpc`, `packages/session` | `velvet/rpc`, `velvet/session` | functions of a server, called from any target; who is signed in | [L16](L16-rpc.md) |
+| `apps/shelf`, `apps/shelf-window` | | forms, and a small whole app over a database, as a page and as a window | [L17](L17-forms-example.md) |
 | `packages/router` | `velvet/router` | pages by address | its types come first |
 
 ## Setting up
