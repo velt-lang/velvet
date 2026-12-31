@@ -77,7 +77,8 @@ export default function platformHost(host) {
   let [at, size, nothing] = [0, 0, 0];
   const room = (bytes) => {
     if (bytes > size) {
-      const pages = Math.ceil(bytes / PAGE);
+      // (At least twice as much as before: memory only grows, and the old piece stays unused.)
+      const pages = Math.ceil(Math.max(bytes, size * 2) / PAGE);
       [at, size] = [rt.memory.grow(pages) * PAGE, pages * PAGE];
     }
     return at;
@@ -89,7 +90,11 @@ export default function platformHost(host) {
     const to = room(TEXT + (text?.length ?? 0) + 1);
     const fields = [e.kind, e.a, e.b, e.c, e.d, e.x, e.y, e.z, e.at_x, e.at_y, e.w, text === null ? 0 : to + TEXT, window];
     new Float64Array(rt.memory.buffer, to, FIELDS).set(fields.map((v) => v ?? 0));
-    if (text !== null) new Uint8Array(rt.memory.buffer, to + TEXT, text.length + 1).set([...text, 0]);
+    if (text !== null) {
+      const at = new Uint8Array(rt.memory.buffer, to + TEXT, text.length + 1);
+      at.set(text);
+      at[text.length] = 0;
+    }
     return to;
   };
 

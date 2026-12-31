@@ -47,7 +47,9 @@ async function left(origin, send, evaluate) {
 /** The program ends by itself, and what it said is told. */
 async function ended(evaluate) {
   await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), limit).catch(async (late) => {
-    console.log(await evaluate("velvetWebTest.lines.join('')")); // how far it came
+    // How far it came. (One that never waits gives no answer to this either.)
+    const said = await until("its output", () => evaluate("velvetWebTest.lines.join('')"), 2000).catch(() => "");
+    console.log(said);
     throw late;
   });
   const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
