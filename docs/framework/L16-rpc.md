@@ -35,12 +35,13 @@ and a window, against the same small server.
 
 - The functions are for everybody on the network, whatever the page shows. A test that goes through the page alone proves nothing: send by hand as well.
 - `JSON.stringify` writes what an object has, also what its type doesn't: a row of a database with a password's hash in it. The writer goes by the type. Test that.
+- `X-Forwarded-For` is written by whoever sends: only the last `proxies` names of it are ours. Without `proxies` it isn't read at all.
 - An error's text is a leak: the stack, a file's path, a query. Look at the whole answer in the test, headers too.
 - `Origin: null` is somebody else's, and `https://books.example.evil.example` begins like ours. Whole origins are compared.
 - An answer that was given isn't kept anywhere between: `Cache-Control: no-store`.
 - A redirect to another host must not get the cookies.
 - A constant that holds a closure is asked for by all threads. `connectTo`'s address is read out of its lock first and used afterwards.
-- `next` is an open door when it is written as it comes: only one `/` at its beginning and no other after it, no `\\`, no control character, and what `new URL` makes of it has our origin. A form has a field `next` sooner
+- `next` is an open door when it is written as it comes. The router's `resolve` has the same question, so there is to be one check for both, in `velvet/core`: ask its lane for it. What it has to say: only one `/` at its beginning and no other after it, no `\\`, no control character, and what `new URL` makes of it has our origin. A form has a field `next` sooner
   or later.
 - `"books"` and `["books"]` are two keys in `Last.loads`, and one for `invalidates`. A step of `calls` has both.
 - Which half a page gets is under `js` in `package.velt`, here and in E39's example. When there is a condition for a page alone, `browser`, both change to it.

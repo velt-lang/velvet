@@ -63,19 +63,19 @@ A page that a server writes needs it without any call, and a server without func
 | 1. address, method | `POST /rpc/<name>` of a listed function, else 404. Never `GET`: a link must not do anything |
 | 2. from where | see below; 403 |
 | 3. length | more than `largest`: 413, before it is read |
-| 4. `middleware` | for counting and refusing, by the caller's address if the server says it (`from`); for each function |
+| 4. `middleware` | around each function: refuses by the caller's address before anything else, and learns how the call ended |
 | 5. `authorize` | 401, 403. Until here nobody has looked at what was sent |
 | 6. the type, `check` | 400 `InputError`; from another version of the app 409 `OutOfDate` |
 | 7. `allows` | 403: this one may not do it to that thing |
-| 8. `handler` | its answer, or an error; 504 after `patience`. `gone` is aborted when the caller gave up |
+| 8. `handler` | its answer, or an error; 504 after `patience`. `gone` is aborted then, and when the caller gave up; what was written stays, and no caller sends it again by itself |
 | a form's `next` | a path of this app, or the function's error: `//host`, `/\host`, another scheme, a line break lead out |
 
-**From where.** A browser takes the cookie along to whoever it sends to, so another site could press our buttons. Taken is: `Sec-Fetch-Site: same-origin`; without that header an `Origin` that is ours (`known`, when something stands
-before the server); or one of `origins`, without cookies. An app outside of a browser has neither header and says so by one of its own, which another site's page can't send without asking first; and nobody answers that. A form,
-which has no such header, needs one of the first two. `SameSite=Lax` stands behind it, not in its place.
+**From where.** A browser takes the cookie along to whoever it sends to, so another site could press our buttons. `Sec-Fetch-Site` has to be `same-origin` and `Origin` ours (`known`, when something stands before the
+server), each if it is there; one that isn't is enough for 403, and `Origin: null` is another site. A call with neither is taken only with a header of our own, which no other site's page can send without
+asking first, and that is never allowed; its cookies count, as an app sent them itself. A form has no such header, so it needs one of the two. `origins` may call without cookies. `SameSite=Lax` stands behind all this, not in its place.
 
-**What is written.** JSON. An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. What it has no word for says what it is: `{"$date": …}`, `{"$map": …}`, `{"$set": …}`, `{"$bytes": …}`, `{"$int": …}`; an object of one's own whose first field begins with `$` is marked. So a page,
-which has no types when it runs, reads it too. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
+**What is written.** JSON. An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. What it has no word for says what it is: `{"$date": …}`, `{"$map": …}`, `{"$set": …}`, `{"$bytes": …}`, `{"$int": …}`; an object of one's own whose first field begins with `$` is marked. The server reads by
+the type of the function alone, whatever a mark says; a page has no types when it runs, so it goes by the marks, in the answers of its own server. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
 
 **Another version.** Caller and server say theirs. A call that fits is served, however old the caller is. One that doesn't, or a name that is gone, is 409 when the versions differ: a page loads itself anew, an app says that there is
 a new one. So: new fields are optional, and what means something else gets another name.
@@ -115,6 +115,6 @@ The order of the checks for another site follows [OWASP's sheet](https://cheatsh
 
 ## Open
 
-1. **A brake for signing in.** `middleware` has the caller's address, but the app counts by itself. The example will show one; whether it belongs into the package is seen then.
+1. **A brake for signing in.** `middleware` has what one needs, the caller's address and how it ended; the counting is the app's. The example will show one; whether it belongs into the package is seen then.
 2. **`useData` and what JSON has no word for.** The core sends a page's data as plain JSON, so a function that gives a `Date` can be called and not be loaded. The core should write as the calls do: then the code for it belongs below both.
 3. **A window's app that has pages of its own:** which half `#api` is, its package says. So for now a program is a package.
