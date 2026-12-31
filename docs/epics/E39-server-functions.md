@@ -89,7 +89,8 @@ asking first, and that is never allowed; its cookies count, as an app sent them 
 | `NaN`, an endless number, a date that is none | nothing | the writer throws and names the field: JSON would make it `null`, where no one looks for one. `-0` arrives as 0 |
 
 - **The server reads by the type,** which it has compiled in. It believes nothing that a caller says about the form.
-- **A page has no types when it runs.** So beside the data an answer has its shape, made from the type when compiling, and only for a type that isn't plain JSON already: `{"v": …, "s": …}`, both in the body. The page goes through the data by the shape. It isn't in the
+- **A page has no types when it runs.** So each answer has the same outer form in its body, `{"v": …}`, and beside the data its shape, `{"v": …, "s": …}`, when the type isn't plain JSON
+  already; it is made from the type when compiling. The outer form is never left out: an answer of the type `{ v: number; s: string }` would look like one. The page goes through the data by the shape. It isn't in the
   data, so nothing that somebody wrote can look like it. Inwards the page writes by the value, and no shape. An
   object with more fields than the type has goes out whole and is refused with 400, which in development names the field: better loud than a field that is dropped without a word.
 - **A type that holds itself,** a shelf in a shelf, has a part with a number in the shape, which it names again.
