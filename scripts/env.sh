@@ -1,5 +1,5 @@
 # Source this: every script and agent uses the pinned compiler (toolchain/PIN), never the default one.
-export VELT_TOOLCHAIN=velvet
+export VELT_TOOLCHAIN=${VELVET_TOOLCHAIN:-velvet}
 VELVET_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)
 case "$(uname -s)" in
   # Git Bash. Programs that aren't its own take C:/…, not /c/…, and it takes both.

@@ -13,19 +13,28 @@ const ENDED = "This app has ended. Load the page again to start it anew.";
 /** The size of program.wasm, unpacked, which scripts/web/page-folder.mjs puts here; 0: not known. */
 const SIZE = 0;
 
-/** One end of the way between two halves: `tell(what, ...given)` calls that function of the other's `told`. */
-function end(port) {
-  const it = { told: {}, tell: (...all) => port.postMessage(all, all.filter((one) => one instanceof MessagePort)) };
-  port.onmessage = ({ data: [what, ...given] }) => it.told[what](...given);
-  return it;
+/**
+ * The ends of the ways between two halves, by the module's name: `tell(what, ...given)` calls that function of the other's `told`. All go by one port,
+ * so what is told is heard in the order in which it was told. `listen`: all are there; what was told before waits until then.
+ */
+function over(port) {
+  const ends = new Map();
+  const listen = () => (port.onmessage = ({ data: [name, what, ...given] }) => ends.get(name).told[what](...given));
+  const end = (name) => {
+    const it = { told: {}, tell: (...all) => port.postMessage([name, ...all], all.filter((one) => one instanceof MessagePort)) };
+    ends.set(name, it);
+    return it;
+  };
+  return { end, listen };
 }
 
 // Beside the program.
 
 /** Gives the program's host functions, by module. `running`: the program, once there is one, before it begins. */
-export default async function hosts({ canvas, ports, starts, more }, running) {
+export default async function hosts({ canvas, port, starts, more }, running) {
+  const { end, listen } = over(port);
   let rt = null;
-  const page = end(ports.page);
+  const page = end("page");
   const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, drawn: () => {
     page.tell("drawn");
     host.drawn = () => {};
@@ -34,12 +43,13 @@ export default async function hosts({ canvas, ports, starts, more }, running) {
   try {
     for (const [name, make] of Object.entries(modules)) {
       await make.ready?.(host);
-      imports[name] = make(host, end(ports[name]), starts[name]);
+      imports[name] = make(host, end(name), starts[name]);
     }
   } catch (error) {
     if (error.plain) page.tell("plain", error.plain); // (an error's own fields don't come over)
     throw error;
   }
+  listen();
   running.then((program) => {
     rt = program;
     for (const begin of host.starts) begin(rt);
@@ -86,13 +96,9 @@ function open() {
       return compiled(answer);
     });
     code.catch(() => {}); // told below
-    const [ports, starts, page] = [{}, {}, { canvas }];
-    const way = (name) => {
-      const { port1, port2 } = new MessageChannel();
-      ports[name] = port2;
-      return end(port1);
-    };
-    way("page").told = {
+    const [starts, page, { port1, port2 }] = [{}, { canvas }, new MessageChannel()];
+    const { end, listen } = over(port1);
+    end("page").told = {
       drawn() {
         began = true;
         loaded?.remove();
@@ -100,17 +106,15 @@ function open() {
       },
       plain: (sentence) => void (plain = sentence),
     };
-    for (const [name, make] of Object.entries(modules)) {
-      const toProgram = way(name);
-      starts[name] = make.page?.(page, toProgram);
-    }
+    for (const [name, make] of Object.entries(modules)) starts[name] = make.page?.(page, end(name));
+    listen();
     const offscreen = canvas.transferControlToOffscreen();
     const { runVelt } = await import("./velt_threads.mjs");
     // (`velvetHost`: what a test wants to be otherwise.)
     return await runVelt(await code, {
       host: import.meta.url,
-      data: { canvas: offscreen, ports, starts, more: globalThis.velvetHost },
-      transfer: [offscreen, ...Object.values(ports)],
+      data: { canvas: offscreen, port: port2, starts, more: globalThis.velvetHost },
+      transfer: [offscreen, port2],
     });
   };
 

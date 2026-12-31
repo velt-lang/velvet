@@ -28,13 +28,18 @@ export function odd(path, body, _, response) {
 
 /** Runs in the page before its own code: keeps each state of the bar, and whether the words were there still when the program took the canvas. */
 function watch() {
+  if (!globalThis.document) return; // in a worker
   globalThis.bar = [];
   const note = () => {
     const at = document.querySelector("#loaded");
     if (at?.hasAttribute("value")) bar.push(at.value);
   };
   new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["value"] });
-  const get = HTMLCanvasElement.prototype.getContext;
+  const { getContext: get, transferControlToOffscreen: give } = HTMLCanvasElement.prototype;
+  HTMLCanvasElement.prototype.transferControlToOffscreen = function (...all) {
+    globalThis.words ??= !document.querySelector("#says").hidden;
+    return give.apply(this, all);
+  };
   HTMLCanvasElement.prototype.getContext = function (...all) {
     if (this.id === "app") globalThis.words ??= !document.querySelector("#says").hidden;
     return get.apply(this, all);

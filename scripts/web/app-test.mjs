@@ -53,6 +53,17 @@ function prepare() {
   };
 }
 
+/** Runs in the page too: the workers that it makes run `before` first, as the page does. */
+function inWorkers(before) {
+  const first = `data:text/javascript,${encodeURIComponent(before)}`;
+  globalThis.Worker = class extends Worker {
+    constructor(address, how) {
+      const code = `import ${JSON.stringify(first)}; import ${JSON.stringify(new URL(address, location.href).href)};`;
+      super(before ? URL.createObjectURL(new Blob([code], { type: "text/javascript" })) : address, how);
+    }
+  };
+}
+
 /** What a user does with a page, and sees of it. */
 class Hand {
   constructor(tab) {
@@ -63,7 +74,7 @@ class Hand {
   async open(before = "") {
     const { origin, send } = this.tab;
     if (this.before) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.before });
-    const source = `(${prepare})(); ${before}`;
+    const source = `(${prepare})(); (${inWorkers})(${JSON.stringify(before)}); ${before}`;
     this.before = (await send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
     this.faults = [];
     await send("Page.navigate", { url: `${origin}/` });

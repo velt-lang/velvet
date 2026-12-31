@@ -21,10 +21,14 @@ export default async function hello(hand) {
   hand.check("its clock goes on by itself", true);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 
-  await hand.open("Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined });");
+  await hand.open("Object.defineProperty((globalThis.Navigator ?? WorkerNavigator).prototype, 'gpu', { get: () => undefined });");
   const without = await hand.says();
   hand.check(`without WebGPU the page says so: ${without}`, without.includes("draws with WebGPU, which this browser doesn't give"));
   await hand.keep("hello-no-webgpu");
+  await hand.open("setTimeout(() => (GPUQueue.prototype.submit = () => { throw new Error('broken on purpose'); }), 2500);");
+  await hand.started();
+  const stopped = await hand.says();
+  hand.check(`and when it breaks later: ${stopped}`, stopped.startsWith("This app has stopped because of a fault."));
   await hand.open("const get = globalThis.fetch; globalThis.fetch = (what, ...more) => get(`${what}`.replace('program', 'nothing'), ...more);");
   const broken = await hand.says();
   hand.check(`and when it can't start: ${broken}`, broken.startsWith("This app couldn't start."));
