@@ -23,8 +23,10 @@ export type QueryOf<Q> = { readonly [K in keyof Q]: Q[K] extends Field<infer T> 
 export type SomeOf<Q> = { readonly [K in keyof Q]?: Q[K] extends Field<infer T> ? T : never };
 
 export declare class Place {
-  private constructor();
+  private constructor(href: string);
+  private readonly __place: true;
   readonly href: string;
+  static of<A, Q>(route: Route<A, Q>, params: A, query?: SomeOf<Q>): Place;
   at(id: string): Place;
 }
 export declare abstract class Route<A, Q> {

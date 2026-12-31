@@ -52,18 +52,23 @@ export const all = pages([
 |---|---|---|---|
 | the address | the browser's; `base` in front | the request's | none is seen; a stack |
 | `Link` | `<a href>`; a plain click stays here, one with a modifier key or another button is the browser's | `<a href>` | something to press, a link for readers |
+| the guards | at each change; not for the first page when it takes over a server's: they ran there | before anything is written | at each change, and for the first page |
+| while the next page loads | the old one stays until all is there that isn't `late`; `pending` is true | it is waited for | as in a browser |
 | no such page, `missing()` | the table's `missing` | the same, 404 | the same |
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
 | back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: state, scrolling, focus |
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
 
-A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the address and the page at once, what goes before what comes; `afterEach`, title, focus, scrolling. A second change
-while the first waits takes its place. To where one is: nothing.
+A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target. A second change
+while the first is under way takes its place. To where one is: nothing. Guards that send on and on: after ten an error with the last two places.
+
+**Nothing leads out of the app.** A `Place` comes only from a route, by `to` or by `resolve`, which gives null for another origin or scheme, `//host`, `/\host` and control characters. So
+"back to where one was before signing in" may read its address from the query.
 
 **After a change, in a browser:** the title is set and read out, the focus goes to the beginning of the outermost level that is new or to what has `autofocus`, the page is
 scrolled to its top or to the `#id`. When only the query changed: none of these. A menu's current link has `aria-current="page"`.
 
-**Not saved yet:** `onUnmounted(r.beforeLeave(() => form.changed, () => ask("Leave without saving?")))`. Two functions, because a tab that closes can only be asked at once;
+**Not saved yet:** `r.beforeLeave(() => form.changed, () => ask("Leave without saving?"))` in the setup; it ends with the component. Two functions, because a tab that closes can only be asked at once;
 an own question is for a change within the app. A browser's back can't be stopped, so it is undone and asked about.
 
 ## How others do it
@@ -92,12 +97,9 @@ The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/
 ## Steps
 
 1. Matching, `to`, `resolve`, `MemoryHistory`, with tests that need no target. 2. `Router` and `RouterView` over the core; `common/apps/pages` takes them in place of
-its own. 3. The page: click, history, focus, scrolling, and taking over a server's page. 4. The server: status, title, redirect. 5. The window's stack; a phone's back.
+its own. 3. The page: click, history, focus, scrolling, taking over a server's page, and making the next page while the old one is still seen. 4. The server: status, title, redirect. 5. The window's stack; a phone's back.
 
 ## Open
 
-1. **While the next page loads,** in a browser: does the old one stay until all is there that isn't `late`, as after a click on a plain link, or is the new one shown at once with its
-   `pending`? The first is better to look at and gives `late` one meaning everywhere; it needs a target that can make a page without showing it. The types serve both: `Router.pending`.
-2. **One file for page and server:** `Link` comes from `velvet/web/router` in one and `velvet/web/ssr/router` in the other. That is so for `component`, too, and wants one answer for both.
-3. **The checker:** four params at most, as a type can't refer to itself yet; `oneOf<"title" | "year">("title", "year")` says its type.
-4. **How many pages** a window keeps on its stack: 10 is a guess.
+1. **One file for page and server:** `Link` comes from `velvet/web/router` in one and `velvet/web/ssr/router` in the other. That is so for `component`, too, and wants one answer for both.
+2. **The checker:** four params at most, as a type can't refer to itself yet; `oneOf<"title" | "year">("title", "year")` says its type.

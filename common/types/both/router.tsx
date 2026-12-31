@@ -1,5 +1,5 @@
 import { component } from "velvet/core";
-import { layout, page, pages, router, RouterView, type LayoutProps, type PageProps } from "velvet/router";
+import { layout, page, pages, Place, router, RouterView, type LayoutProps, type PageProps } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
 import { book, books, files, home, shelf } from "./routes";
 
@@ -18,11 +18,11 @@ const Books = component<PageProps<typeof books>>(({ props, inject }) => {
   );
 });
 
-const Book = component<PageProps<typeof book>>(({ props, inject, useData, signal, onUnmounted }) => {
+const Book = component<PageProps<typeof book>>(({ props, inject, useData, signal }) => {
   const r = inject(router);
   const note = signal("");
   const found = useData(() => ["book", props.params.id], async () => ({ title: "Kindred" }));
-  onUnmounted(r.beforeLeave(() => note.value !== "", () => confirm("Leave without saving?")));
+  r.beforeLeave(() => note.value !== "", () => confirm("Leave without saving?"));
   return () => found.match({
     pending: () => <p>…</p>,
     ready: (b) => (b === null ? r.missing() : <article><h1>{b.title}</h1><textarea model={note} /></article>),
@@ -64,5 +64,9 @@ export const wrong = component(() => () => (
     <Link to={books.to({ sort: "size" })}>By size</Link>
   </p>
 ));
+// @ts-expect-error: only a route makes a place
+export const out1 = new Place("javascript:alert(1)");
+// @ts-expect-error: and nothing that only looks like one is one
+export const out2: Place = { href: "//elsewhere.example", at: () => home.to() };
 // @ts-expect-error: the page of a book, for a route without one
 export const other = page(books, Book);
