@@ -1,4 +1,4 @@
-// common: the script of all common apps for a page, in one file. usage: node build.mjs <the framework's half for a page> <out>
+// common: the script of all common apps for a page, in one file. usage: node build.mjs <folder of the framework's half for a page> <out>
 // It is a stand-in for what Velt will make of the same sources, and the only file that would change then.
 // $COMMON_NODE: a folder with the packages esbuild and typescript (scripts/common.sh makes it).
 

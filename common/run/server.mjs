@@ -1,6 +1,7 @@
 // common: talks to a server's program, which writes the common apps as HTML. It is told lines and answers with lines, both JSON, so that it needs no
 // network:   {"do":"page","id":1,"app":"late"}   {"do":"answer","id":1,"key":"book-1","text":"…"}   {"do":"refuse", …}
-// It says    {"id":1,"part":"<div id=\"app\">…"}  as often as it has something, {"id":1,"said":[…]} once the first part is out, {"id":1,"end":true}.
+// It says    {"id":1,"part":"<div id=\"app\">…"}  as often as it has something, {"id":1,"said":[…]} once the first part is out, {"id":1,"end":true}, and before
+// that {"id":1,"failed":"…"} when the page could not be written.
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -12,8 +13,9 @@ export async function startServer(program) {
   let next = 0;
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (!line.startsWith("{")) return console.error(`the server's program says: ${line}`);
-    const { id, part, said, open, end } = JSON.parse(line), p = pages.get(id);
+    const { id, part, said, open, failed, end } = JSON.parse(line), p = pages.get(id);
     if (p === undefined) return;
+    if (failed !== undefined) p.write(`<div id="app">the server failed: ${failed.replace(/</g, "&lt;")}</div>`);
     if (part !== undefined) p.write(part);
     if (said !== undefined) p.said.push(...said);
     if (open !== undefined) p.open = new Set(open);

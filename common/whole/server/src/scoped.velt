@@ -1,0 +1,69 @@
+// Error scopes on a server: what fails is left out whole, and something else stands in its place.
+
+import { StringBuilder } from "velt/text";
+import { Catch, Hole } from "./cx";
+import type { Cx } from "./cx";
+import { Call } from "./element";
+import type { Element } from "./element";
+import { finish } from "./settle";
+
+/**
+ * What fails in `children` is left out whole, and `fallback` stands in its place: also when it fails
+ * after its data has come, in a page that waits as in one that is sent in parts.
+ */
+export function scoped(
+  children: Element,
+  fallback: (error: Error, retry: () => void, cx: Cx) => void,
+  cx: Cx,
+): void {
+  const c = new Catch(`e${cx.nextHole++}`, fallback, cx);
+  const before = cx.aside();
+  cx.catches = c;
+  let late: Hole[] = [];
+  try {
+    children.write(cx);
+  } catch (e) {
+    late = cx.aside().holes;
+    c.write(e, cx);
+  }
+  const now = cx.back(before);
+  cx.scope = c.scope;
+  cx.catches = c.outer;
+  if (now.parts.length === 0) {
+    put(c, now.out.take(), [...now.holes, ...late], cx);
+    return;
+  }
+  // Something in it waits for its data, and may fail then: so the scope waits as a whole.
+  const ready = async () => {
+    const before = cx.aside();
+    const late: Hole[] = [];
+    try {
+      await finish(now, cx, late);
+    } catch (e) {
+      cx.aside();
+      try {
+        c.write(e, cx);
+      } catch (again) {
+        cx.back(before);
+        throw again;
+      }
+    }
+    const html = cx.back(before).out.take();
+    return new Call((cx) => put(c, html, late, cx));
+  };
+  cx.holes.push(new Hole(cx.nextHole++, [], false, ready, cx.scope, cx.catches));
+  cx.parts.push(cx.out);
+  cx.out = new StringBuilder(1024);
+}
+
+/** With marks around it where something may still come. */
+function put(c: Catch, html: string, late: Hole[], cx: Cx): void {
+  if (late.length === 0) {
+    cx.out.append(html);
+    return;
+  }
+  cx.out.append(`<!--${c.id}-->${html}<!--/${c.id}-->`);
+  for (const hole of late) {
+    cx.holes.push(hole.later());
+  }
+}

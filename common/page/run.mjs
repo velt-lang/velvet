@@ -1,7 +1,8 @@
 // common: runs the common apps in Chromium and says what is red and where. usage: node run.mjs <script of build.mjs> [app …]
 //   fresh:    the app starts in an empty page.
 //   takeover: a server wrote the page ($SERVER, a program: ../run/server.mjs), and the script makes it alive.
-//   early:    the same, but what the first steps type, choose and tick is done before the script is there.
+//   written:  only what the server wrote is looked at, without any script.
+//   early:    the same as takeover, but what the first steps type, choose and tick is done before the script is there.
 // $MODES: some of them ("fresh,early"). $BROWSER: the browser. No network: everything comes from this program, at 127.0.0.1.
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -80,10 +81,14 @@ async function one(tab, ask, app, mode, all, heard, file) {
   await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
-    server.said(app);
     await until(() => ask(`common.look().length`));
     tell(all[0], faults({ ...all[0], said: [] }, await ask("common.look()"), [], ""));
+    if (mode === "written") {
+      const said = server.said(app), wanted = all[0].said.filter((s) => ">?~".includes(s.sign)).map((s) => s.line);
+      if (said.join("\n") !== wanted.join("\n")) tell(all[0], [`    said:   ${said.join(" / ") || "nothing"}`, `    wanted: ${wanted.join(" / ") || "nothing"}`]);
+    }
     if (wrong.length > 0) return ["  what the server wrote:", ...wrong];
+    if (mode === "written") return wrong;
     await ask("common.note()");
     for (const step of all.slice(1, from)) for (const deed of step.deeds) await act(tab, ask, deed);
   }
@@ -107,6 +112,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     // After a step that went wrong the next ones say little.
     if (wrong.length > 0) break;
   }
+  if (await ask("globalThis.bad !== undefined")) wrong.push(`${file}: somebody else's text ran as a script`);
   if (heard.length > 0) wrong.push("  the page said:", ...heard.slice(0, 5).map((l) => `    ${l}`));
   return wrong;
 }
