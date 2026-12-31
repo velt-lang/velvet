@@ -94,7 +94,7 @@ open and brings in what you save, and `velt build --release` makes the fast one.
 
 For a browser, `velt build --release --host velvet-web` makes a folder `target/velt/counter-web` with the page and all it needs, and no
 JavaScript is yours to write. It takes minutes, and clang. A page may draw only at an https address or on the machine itself, and takes a
-browser with WebGPU; `scripts/web-app.sh <folder>` in the clone builds an app and serves it there. `index.html` is written once: change it as you like.
+browser with WebGPU; any server of files will do that gives `.wasm` as `application/wasm`; `scripts/web-app.sh <folder>` in the clone builds an app and serves it to this machine. `index.html` is written once: change it as you like.
 
 Velvet's other packages are named in the same way, `"velvet-kit": "^0.1.0"` for the components, and found by that one local file.
 `allowNative` lists those with code of the system's; `velt install` names what is missing there. `apps/hello` is such a project, as are most of

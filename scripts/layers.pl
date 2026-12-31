@@ -46,7 +46,7 @@ my $quoted = qr/"(?:(?:[^"\\\n]++|\\.){1,9999}+)*+"/s;
 my $template = qr/`(?:(?:[^`\\]++|\\.){1,9999}+)*+`/s;
 
 # Every package and app: what it names, and what its files use.
-# (`page`: it is for `velt build --host`, so whoever names it imports nothing of it.)
+# (`page`: it is for `velt build --host`: it is named, and never imported.)
 my (%of, %page, %named, %later, %native, %src, %else, %has_c, %paths, %leaves);
 for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt')) {
   my $folder = dirname $file;
@@ -119,7 +119,9 @@ for my $name (sort keys %of) {
     my ($to, $s) = (row($n), short($n));
     next if !defined $to;
     my $ok = $may{$at}{$to} && !$may{$at}{"not $s"};
-    if ($folder =~ m{^packages/} && $of{$n} =~ m{^apps/}) {
+    if ($page{$n}) {
+      fault("page $folder $n", "$folder imports $n, which is a page for velt build --host");
+    } elsif ($folder =~ m{^packages/} && $of{$n} =~ m{^apps/}) {
       fault("app $folder $n", "$folder uses $n, which is an app");
     } elsif ($to eq $tests && $at ne $tests) {
       fault("ships $folder $n", "$folder: src uses $n, which is for tests") if $src->{$n};

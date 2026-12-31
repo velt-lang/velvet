@@ -10,9 +10,10 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript", 
 export function serve(folder, port, told = () => {}) {
   const base = resolve(folder);
   const server = createServer((request, response) => {
-    const path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-    const file = resolve(base, path === "/" ? "index.html" : `.${path}`);
+    let path = request.url;
     try {
+      path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+      const file = resolve(base, path === "/" ? "index.html" : `.${path}`);
       if (relative(base, file).startsWith("..")) throw new Error("outside");
       const body = readFileSync(file);
       // Always the newest build.
