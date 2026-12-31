@@ -41,6 +41,9 @@ Only the picture asks for it: the shadows' maps and the depth that is drawn befo
 
 **Leaves** are cut by a plain test, which the shift makes smooth. Where a tree goes from one form to the next the pattern is another in each picture, so that it becomes a fading over.
 
+**Images** are read finer than a pixel's distance says, by `log2(shown / drawn) + 1` halvings: several places of a pixel are looked at, and the target has more pixels than are drawn. It is done on the finished text of a shader, so a game's own
+ones have it without a word.
+
 **What was hidden** a moment ago has no past: the old colour goes when its depth doesn't fit, and otherwise is held within the mean and the spread of the 3 by 3 pixels around. Too tight and leaves flicker again, too
 loose and there are ghosts: this is the one knob that matters, and it is set by numbers and by eye.
 
