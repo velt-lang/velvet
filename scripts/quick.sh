@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/quick.sh <reactive|core|html|web|server …>: the quick check of one of the framework's packages: its types, its tests, and the
+# scripts/quick.sh <reactive|core|html|web|server|native …>: the quick check of one of the framework's packages: its types, its tests, and the
 # common apps on its target (common/README.md). It says what is red and where. Under 2 minutes on 4 cores, without network but for the first time,
 # when it fetches two tools of the page's script. $APPS: only these common apps ("rows late"). $MODES: only these ways ("fresh takeover").
 # $BROWSER: the Chromium to use. $WEB, $SERVER: another implementation than common/targets.txt says ("velvet/web packages/web/browser").
@@ -30,9 +30,9 @@ tools() {
 # The tests of velvet/reactive/frame, on the page's signals.
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
-# A program of the common apps on the server: $1 its folder under target/common, $2 its main file in common/.
-server_program() {
-  local package folder; read -r package folder <<< "$(target server)"
+# A program of the common apps: $1 its folder under target/common, $2 its main file in common/, $3 its target.
+program() {
+  local package folder; read -r package folder <<< "$(target "$3")"
   local to=$work/$1; mkdir -p "$to/src"
   node common/run/gather.mjs "$package" "$folder" "$to" "$2" && (cd "$to" && "$root/scripts/limit.pl" "${LIMIT:-90}" velt build -o "$work/$1.program")
 }
@@ -43,7 +43,7 @@ types() { tools && common/types/check.sh; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
 for p in "$@"; do
-  if [ -e "packages/$p/package.velt" ]; then
+  if [ -e "packages/$p/package.velt" ] && [ "$p" != native ]; then
     step "$p: types" velt_in check "$p"
     ! ls "packages/$p"/tests/*.test.velt > /dev/null 2>&1 || step "$p: tests" velt_in test "$p"
   fi
@@ -51,11 +51,15 @@ for p in "$@"; do
     web)
       step "web: its signals" signals
       step "web: the apps' script" script &&
-        step "web: the server's program" server_program server server/main.velt &&
+        step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
     server)
-      step "server: its program" server_program server server/main.velt && step "server: the common apps" written "$work/server.program"
-      step "server: the program for many" server_program many server/many.velt && step "server: many requests at once" many ;;
+      step "server: its program" program server server/main.velt server && step "server: the common apps" written "$work/server.program"
+      step "server: the program for many" program many server/many.velt server && step "server: many requests at once" many ;;
+    native)
+      # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
+      step "native: the program of the common apps" program native native/main.velt native &&
+        step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: the types' promises" types ;;

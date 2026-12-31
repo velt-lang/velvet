@@ -1,0 +1,180 @@
+// common: runs the common apps in a window that is never shown (velvet/native's Stage). usage: main <folder of the apps> [app …]
+
+import { elements, Stage } from "velvet/native";
+import { Field } from "velvet/native/field";
+import { flush } from "velvet/reactive";
+import { NONE } from "velvet/layout";
+import { readDir, readFile } from "velt/fs";
+import { args } from "velt/process";
+import { form, picks } from "velvet/jsx-runtime";
+import { appOf } from "./apps";
+import { answer, refuse } from "./src/outside";
+import { taken } from "./src/said";
+import type { Deed } from "./steps";
+import { check, Target, textLine, withInner } from "./target";
+
+const [folder, ...named] = args();
+
+class Window extends Target {
+  private stage: Stage | null = null;
+  private marked: i32 = NONE;
+
+  start(name: string): void {
+    this.stage = new Stage(1200.0, 6000.0, 1.0, () => appOf(name));
+    this.stage?.frame();
+  }
+  end(): void {
+    this.stage?.dispose();
+    this.stage = null;
+  }
+  look(): string[] {
+    const { stage } = this;
+    return stage === null ? [] : inside(stage.root, 0);
+  }
+  act(deed: Deed): void {
+    const stage = this.stage!;
+    if (deed.verb === "pick") {
+      picks.get(deed.id)?.(deed.text);
+    } else if (deed.verb === "enter") {
+      form.send?.();
+    } else {
+      this.press(stage, deed.id);
+      if (deed.verb === "type") {
+        stage.edit("selectAll");
+        if (deed.text === "") {
+          stage.edit("deleteBack");
+        } else {
+          stage.text(deed.text);
+        }
+      }
+    }
+  }
+  /** The main button in the middle of it. */
+  private press(stage: Stage, id: string): void {
+    const at = found(stage.root, id);
+    if (at === NONE) {
+      throw new Error(`there is no #${id}`);
+    }
+    const t = elements.tree;
+    let [x, y] = [t.width[at] / 2.0, t.height[at] / 2.0];
+    for (let n = at; n !== NONE; n = t.parent[n]) {
+      x += t.x[n];
+      y += t.y[n];
+    }
+    stage.pointerButton(true, x, y, 0);
+    stage.pointerButton(false, x, y, 0);
+  }
+  async settle(): Promise<void> {
+    // What was answered has its turn first, then a frame, as often as there is something new.
+    for (let i = 0; i < 4; i++) {
+      await sleep(0);
+      this.stage?.update();
+      this.stage?.frame();
+    }
+  }
+  mark(id: string): void {
+    this.marked = found(this.stage!.root, id);
+  }
+  kept(id: string): boolean {
+    return found(this.stage!.root, id) === this.marked;
+  }
+}
+
+/** The element whose line begins with this id. */
+function found(id: i32, wanted: string): i32 {
+  const name = elements.label[id].split(" ")[0].split(".")[0];
+  if (name.endsWith(`#${wanted}`)) {
+    return id;
+  }
+  const t = elements.tree;
+  for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+    const at = found(c, wanted);
+    if (at !== NONE) {
+      return at;
+    }
+  }
+  return NONE;
+}
+
+/** The lines of what is in `id`; texts side by side are one. */
+function inside(id: i32, depth: number): string[] {
+  const out: string[] = [];
+  let text = "";
+  const t = elements.tree;
+  const flushText = () => {
+    if (text !== "") {
+      out.push(textLine(depth, text));
+    }
+    text = "";
+  };
+  const walk = (parent: i32): void => {
+    for (let c = t.first[parent]; c !== NONE; c = t.next[c]) {
+      if (t.contents[c]) {
+        walk(c);
+      } else if (elements.isText[c]) {
+        text += elements.text(c);
+      } else {
+        flushText();
+        out.push(...lines(c, depth));
+      }
+    }
+  };
+  walk(id);
+  flushText();
+  return out;
+}
+
+/** The field that `id` is, or that is in it. */
+function fieldIn(id: i32): Field | null {
+  const own = elements.fields.get(id);
+  if (own !== undefined) {
+    return own;
+  }
+  const t = elements.tree;
+  for (let c = t.first[id]; c !== NONE; c = t.next[c]) {
+    const inner = fieldIn(c);
+    if (inner !== null) {
+      return inner;
+    }
+  }
+  return null;
+}
+
+function lines(id: i32, depth: number): string[] {
+  const head = elements.label[id];
+  const field = head.startsWith("input") || head.startsWith("textarea") ? fieldIn(id) : null;
+  if (field !== null) {
+    const value = `value=${JSON.stringify(field.editor.text)}`;
+    const line = head.endsWith("]") ? `${head.slice(0, -1)} ${value}]` : `${head} [${value}]`;
+    return ["  ".repeat(depth) + line];
+  }
+  return withInner("  ".repeat(depth) + head, inside(id, depth + 1));
+}
+
+async function main() {
+  const files = (await readDir(folder)).filter((f) => f.endsWith(".steps")).map((f) => f.slice(0, -6));
+  files.sort();
+  const without = JSON.parse<Record<string, string>>(await readFile("target/common/native/without.json"));
+  let red = 0;
+  const apps = named.length > 0 ? named : files;
+  for (const name of apps) {
+    if (name in without) {
+      console.log(`left out native ${name}: ${without[name]}`);
+      continue;
+    }
+    const window = new Window();
+    const _ = taken();
+    const wrong = await check(name, await readFile(`${folder}/${name}.steps`), `common/apps/${name}.steps`, window, { taken, answer, refuse });
+    if (wrong.length > 0) {
+      red += 1;
+      window.end();
+      flush();
+    }
+    console.log(`${wrong.length === 0 ? "ok  " : "RED "} native ${name}`);
+    for (const line of wrong) {
+      console.log(line);
+    }
+  }
+  console.log(`native: ${apps.filter((a) => !(a in without)).length - red} green, ${red} red`);
+  process.exit(red === 0 ? 0 : 1);
+}

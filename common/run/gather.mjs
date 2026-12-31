@@ -1,5 +1,5 @@
 // common: puts a program of the common apps together. usage: node gather.mjs <package> <its folder> <to> <main file, "server/main.velt">
-// The files are copied, since the package a file lies in says whose JSX it is; `velvet` becomes the target's name in the copies.
+// common/run/steps.velt and target.velt go with it, for a target written in Velt. The files are copied, since the package a file lies in says whose JSX it is; `velvet` becomes the target's name in the copies.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -14,9 +14,12 @@ function put(file, text) {
 }
 const copy = (from, file) => put(file, readFileSync(from, "utf8").replace(/from "velvet(\/[\w/]+)?"/g, (_, sub) => `from "${name}${sub ?? ""}"`));
 
-const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f));
+// What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json.
+const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {};
+const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
 for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
+for (const f of ["steps.velt", "target.velt"]) copy(`${common}run/${f}`, `${to}/${f}`);
 if (existsSync(`${folder}/drive.velt`)) copyFileSync(`${folder}/drive.velt`, `${to}/drive.velt`);
 
 const names = apps.filter((f) => f.endsWith(".tsx")).map((f) => basename(f, ".tsx")), upper = (n) => n[0].toUpperCase() + n.slice(1);
@@ -33,13 +36,19 @@ ${names.map((n) => `    case "${n}":\n      return <${upper(n)} />;`).join("\n")
   }
 }
 `);
+const at = (path) => relative(resolve(to), resolve(path));
+const needs = { [name]: at(folder), ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, at(`${common}../${path}`)])) };
 put(`${to}/package.velt`, `import type { Package } from "velt/package";
 
 export const pkg: Package = {
   name: "common-${basename(to)}",
   version: "0.0.1",
   entry: "${basename(main)}",
-  dependencies: { "${name}": { path: "${relative(resolve(to), resolve(folder))}" } },
+  allowNative: ${JSON.stringify(more.allowNative ?? [])},
+  dependencies: {
+${Object.entries(needs).map(([n, path]) => `    "${n}": { path: "${path}" },`).join("\n")}
+  },
   jsx: { importSource: "${name}" },
 };
 `);
+put(`${to}/without.json`, JSON.stringify(more.without ?? {}));

@@ -18,8 +18,9 @@ export function part(v: unknown, at: Cursor): Part {
 export function patched(p: Part, v: unknown, r: R): Part {
   if (p.patch(v, r)) return p;
   const { first } = p;
-  const made = part(v, new Cursor(r, r.parent(first), first, false));
+  // What goes ends before what comes begins.
   p.end();
+  const made = part(v, new Cursor(r, r.parent(first), first, false));
   removeNodes(p, r);
   return made;
 }

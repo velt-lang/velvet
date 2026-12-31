@@ -54,7 +54,7 @@ export class Owner {
     this.active = false;
     const { effects, ends, inner } = this;
     this.effects = this.inner = this.ends = null;
-    for (const o of inner ?? []) o.close();
+    for (const o of [...(inner ?? [])].reverse()) o.close();
     // One that fails keeps none of the others from ending.
     for (const run of [...(effects ?? []).reverse(), ...(ends ?? []).reverse()]) {
       try {

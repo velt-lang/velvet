@@ -70,6 +70,7 @@ export class ListPart extends Part {
     } else {
       const gone: Part[] = [];
       for (let i = same; i < stop; i++) if (used[i] === 0) gone.push(old[i]);
+      for (const row of gone) row.end();
       const rows = next.slice(same);
       const seat = rows.map((r, i) => r ?? ({ first: null, last: null, i } as any));
       order(r, seat, was, parent, tail > 0 ? old[stop].first : end, (s: any, i, before) => {
@@ -77,7 +78,7 @@ export class ListPart extends Part {
         next[same + i] = made;
         s.first = made.first;
       });
-      for (const row of gone) { row.end(); removeNodes(row, r); }
+      for (const row of gone) removeNodes(row, r);
       for (let i = stop; i < old.length; i++) next.push(old[i]);
     }
     this.rows = next;
