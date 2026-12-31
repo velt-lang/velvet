@@ -46,9 +46,14 @@ owns a world per throw. A picture never leads the simulation.
 
 Use `velt run --release --backend cranelift bench/chains.velt` for one moving basket
 beside an empty green. The trials alternate order. A sample covers one 60 Hz
-tick with two contact searches and four solver steps. Report best and median for both and measure sleep
-separately. The budget for the difference is 0.5 ms. Test centre and offset putts
-from 24 directions. Record the count that stays, including the fast misses.
+tick. Report best and median for both and measure sleep separately. Aim for
+at most 1.5 ms per active tick. Test centre and offset putts from 24 directions.
+
+Catch rates belong to the clock used to measure them. The putt uses one solve
+per contact search at 480 Hz near the basket and 120 Hz elsewhere. Check at
+the start of each tick and allow for a fast disc reaching the rim during it.
+Only contact with the steel and chains can stop the disc. The desired catch
+rates by speed and offset are game design goals, not published measurements.
 
 Use the [target dimensions](https://www.pdga.com/technical-standards/guidelines)
 in E35. A strand's three joints carry two capsules. At draw time take the
