@@ -30,25 +30,28 @@ code: no model, image or sound from elsewhere.
 | Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet-physics`, `velvet-game` |
 | Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet-scene3d` |
 
-## Two looks
+## Four looks
 
-What a picture costs is said in one place, `src/looks.velt`: plain numbers in two sets. The valley begins with `quick`; the key L shows `fine` and goes
-back, and the figures (F3) say which one is on. No code asks for a system or a card.
+What a picture costs is said in one place, `src/looks.velt`: plain numbers in four sets. The valley begins with `quick`. Tab, or a gamepad's menu
+button, opens a page over the picture (`src/page.velt`), on which one chooses a level, single values by hand on top of it, how many
+pictures a second there are, and full screen; it is kept for the next start (`src/settings.velt`). The key L goes from `quick` to `fine` and back.
+No code asks for a system or a card.
 
-| | `quick` | `fine` |
-|---|---|---|
-| Size of the 3D picture | 0.37 to 1, begins at 0.6 | 0.6 to 1, begins at 0.73 |
-| Smooth edges | none (1 sample) | 4 samples |
-| Darker corners | no | yes |
-| Edges of shadows | all as sharp | softer the farther from what throws them |
-| Shadows end at | 90 m | 170 m |
-| Trees have all twigs to, and are cards from | 14 m, 45 m | 25 m, 70 m |
-| Ferns end at | 35 to 60 m | 75 to 110 m |
-| The pool's mirror | 0.35 of the picture | 0.75 |
-| Rocks may be off by | 2 pixels | 1 pixel |
+| | `quick` | `medium` | `fine` | `highest` |
+|---|---|---|---|---|
+| Size of the 3D picture | 0.37 to 1, begins at 0.6 | 0.5 to 1, begins at 0.66 | 0.6 to 1, begins at 0.73 | 1 |
+| Smooth edges | none (1 sample) | 4 samples | 4 samples | 4 samples |
+| Darker corners | no | no | yes | yes |
+| Edges of shadows | all as sharp | all as sharp | softer the farther from what throws them | as `fine` |
+| Shadows end at | 90 m | 130 m | 170 m | 240 m |
+| Trees have all twigs to, and are cards from | 14 m, 45 m | 19 m, 57 m | 25 m, 70 m | 40 m, 110 m |
+| Ferns end at | 35 to 60 m | 55 to 85 m | 75 to 110 m | 105 to 150 m |
+| The pool's mirror | 0.35 of the picture | 0.5 | 0.75 | 1 |
+| Rocks may be off by | 2 pixels | 1.5 | 1 pixel | 0.5 |
 
-`Pace` finds the size, by the screen's own rate; words and figures over the picture stay sharp. Other samples need another renderer: it is made ready
-while pictures go on (`src/sight.velt`).
+`Pace` finds the size, by the screen's own rate or the part of it that was chosen; words and figures over the picture stay sharp. Other samples need
+another renderer, and other shadows or corners other shaders: they are made ready while pictures go on in the old looks (`src/sight.velt`). Half or a third of
+the screen's pictures are those that the window says are due, each second or third one (`src/beat.velt`): nothing waits by a clock of its own.
 
 ## Steps
 
@@ -63,7 +66,7 @@ while pictures go on (`src/sight.velt`).
 | 7 | Saving: where one is, where the lantern and the raft are (done), the hour (with 8) | closing and opening goes on at the same place |
 | 8 | The evening goes on into night while one walks | sky, sun, mist and exposure move, and no shadow jumps |
 | 9 | The land in cells that come and go, from level files (E26) and not from code: this is the game for large worlds | the same walk in a valley four times as wide, with the same memory |
-| 10 | Quiet edges: a title, a pause, settings, less motion for those who ask for it | someone who never saw it can begin, stop and come back |
+| 10 | Quiet edges: a title, a pause, settings (done), less motion for those who ask for it | someone who never saw it can begin, stop and come back |
 
 4 comes first, as it is what the eye misses most. 5, 6 and 7 don't touch each other. 9 waits for levels that move things from
 one cell to the next.
@@ -75,7 +78,7 @@ of the game: under 0.5 ms. A Mac (M4) took 82 ms for a picture in the middle of 
 dearest view, out of the wood, draws in 167 calls and 3.1 million triangles, without rocks and shadows (`tools/count.velt` leaves
 out one kind after the other). It was 11.8 million while each fern was drawn however far away; now they end at some 110 m, each at a place of
 its own, and beyond the ground has their colour. From some 25 m on a fern has 4 triangles a frond instead of 24, from some 55 m on 2.
-All of these are from before there were two looks, and hold for `fine`.
+All of these are from before there were several looks, and hold for `fine`.
 
 ## What is missing in the packages
 

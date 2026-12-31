@@ -3,7 +3,7 @@
 **Goal:** a game looks as good as the card it runs on allows, and runs as fast as its screen, without its author measuring cards and
 without the player having to know what a shadow map is. Who wants to choose by hand can choose each thing.
 
-**Status:** a plan; nothing is built. Names may change until piece 1 is merged. **Folder:** `packages/scene3d`; plants read the same
+**Status:** the valley has a page of its own with levels, values by hand and `most` (`apps/valley/src/settings.velt`); of the engine's part nothing is merged. Names may change until piece 1 is. **Folder:** `packages/scene3d`; plants read the same
 object. **First users:** the valley (E28) and the city (`apps/neon`).
 
 **Why now:** at 2560 by 1440 and 4 samples the valley takes about 41 to 43 ms a picture on an M4, where 60 a second leave 16.7. No single
