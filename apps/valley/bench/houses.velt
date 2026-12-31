@@ -1,0 +1,115 @@
+// valley (bench): what the houses cost in a picture: the same places with them and without them, in turns, in one program. From the root:
+//   velt run --release --backend cranelift bench/houses.velt [width, 2560] [height, 1440] [looks, highest] [turns, 12]
+//
+// For each place, best and median in ms with and without: "render", what this program does for a picture; "card", all passes of it by the
+// card's own clock. "more" is the difference of the medians. A turn has 12 pictures, of which the first 4 don't count: things that come or
+// go make shadows anew.
+
+import {
+  adapterName,
+  Format,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { degrees, Quat, Renderer, vec3 } from "velvet-scene3d";
+import { Land } from "../src/land";
+import { looksOf } from "../src/looks";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { Walk } from "../src/walk";
+
+const STEP = 1.0 / 60.0;
+const PICTURES: i64 = 12;
+const FIRST: i64 = 4;
+
+/** Where the eye is: its x and z, how high above the ground, and where it looks, in degrees (as in tools/look.velt). */
+type Place = {
+  readonly name: string;
+  readonly x: f64;
+  readonly z: f64;
+  readonly high: f64;
+  readonly yaw: f64;
+};
+
+const PLACES: readonly Place[] = [
+  { name: "before the clubhouse", x: 8.0, z: 98.0, high: 1.65, yaw: -17.0 },
+  { name: "on the tee", x: 5.5, z: 95.0, high: 1.9, yaw: -111.0 },
+  { name: "over the water", x: 66.0, z: 118.0, high: 1.65, yaw: 58.6 },
+  { name: "at the cabins", x: 2.0, z: 68.0, high: 1.65, yaw: 46.0 },
+  { name: "away from all", x: -146.0, z: -78.0, high: 1.65, yaw: -112.0 },
+];
+
+type Times = { readonly render: f64[]; readonly card: f64[] };
+
+function middleOf(times: readonly f64[]): f64 {
+  return times.toSorted((a, b) => a - b)[Math.floor(times.length / 2.0)];
+}
+
+function told(times: readonly f64[]): string {
+  const best = times.reduce((a, b) => Math.min(a, b), Infinity);
+  return `${best.toFixed(2)} ${middleOf(times).toFixed(2)}`;
+}
+
+async function main() {
+  const [width, height, turns] = [
+    parseInt(process.argv[2] ?? "2560") as i32,
+    parseInt(process.argv[3] ?? "1440") as i32,
+    parseInt(process.argv[5] ?? "12") as i64,
+  ];
+  const looks = looksOf(process.argv[4] ?? "highest");
+  const scene = new Scene(new Land(), false, looks);
+  await scene.rocks();
+  new Pool(scene, new Walk(scene.land, [], [])).draw(1.0);
+  const { world, camera, houses } = scene;
+  const renderer = new Renderer({ samples: looks.samples, fineError: looks.rocks, scale: 1.0 });
+  const target = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+  const timed = timeGpu(true);
+  console.log(`${adapterName()} | ${looks.name}, ${width} by ${height}, ${turns} turns each`);
+  for (const { name, x, z, high, yaw } of PLACES) {
+    const eye = vec3(x, scene.land.at(x, z) + high, z);
+    camera.position = eye;
+    camera.rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), degrees(yaw));
+    await scene.ready(eye);
+    await renderer.prepare(world, camera);
+    const [on, off]: [Times, Times] = [{ render: [], card: [] }, { render: [], card: [] }];
+    let [draws, triangles]: [i64, i64] = [0, 0];
+    for (let turn: i64 = 0; turn < turns * 2; turn++) {
+      // With, without, without, with: what gets slower as it gets warm is the same for both.
+      const there = turn % 4 === 0 || turn % 4 === 3;
+      for (const house of houses) {
+        house.show(there);
+      }
+      scene.evening(there ? 1.0 : 0.0);
+      for (let i: i64 = 0; i < PICTURES; i++) {
+        const from = performance.now();
+        scene.draw(eye, STEP);
+        renderer.render(world, camera, target);
+        const ms = performance.now() - from;
+        waitForGpu();
+        const card = takeGpuTimes().reduce((sum, t) => sum + t.ms, 0.0);
+        if (i >= FIRST && turn >= 2) {
+          const to = there ? on : off;
+          to.render.push(ms);
+          to.card.push(card);
+        }
+        await sleep(0);
+      }
+      const { draws: d, triangles: t } = renderer.stats;
+      if (turn % 4 < 2) {
+        [draws, triangles] = there ? [d, t] : [draws - d, triangles - t];
+      }
+    }
+    const more = (a: f64[], b: f64[]): string => (middleOf(a) - middleOf(b)).toFixed(2);
+    console.log(
+      `${name} | render ${told(on.render)}, without ${told(off.render)}, more ${more(on.render, off.render)}`,
+    );
+    const card = `${told(on.card)}, without ${told(off.card)}, more ${more(on.card, off.card)}`;
+    console.log(`${name} | card ${timed ? card : "has no clock"}`);
+    console.log(`${name} | ${draws} draws and ${triangles} triangles more`);
+  }
+  renderer.dispose();
+  scene.dispose();
+}
