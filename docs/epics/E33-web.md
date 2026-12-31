@@ -54,6 +54,8 @@ What `packages/platform` promises in a browser, and what not yet:
 
 - The names and sizes are known before the program starts, from `assets.json` beside the page; a file is loaded when it is read. Nothing is kept: what is read twice is asked for twice, and the browser's own store answers as the server's headers let it.
 - A piece is asked for with `Range`. From a server that knows none, and sends the whole file, the piece is taken out of that: right, but as slow as the whole.
+- A file of another size than `assets.json` says is an error that asks to load the page again: a newer version of the app lies on the server then, and pieces of it would be wrong without a word.
+- A server that answers with its first page where there is nothing has no list: such an app has no files, and the console says so.
 - A file that is gone, one that is refused and one that broke off are told apart, and named by the app's name for it, never by an address.
 - `Folder`, and `Pack`s of folders, are the desktop's. A page has no folders.
 - Velt's `--host` build takes no files along before a version after 0.7.0, so `scripts/web-app.sh` does it: it makes a folder with what a server has to give and nothing else (`scripts/web/page-folder.mjs`), `assets` and `assets.json` in it.

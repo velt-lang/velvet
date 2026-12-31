@@ -42,7 +42,7 @@ done
 if [ -e "$made" ]; then rm -r "$made"; fi
 mkdir -p "$made/bin" "$made/share"
 install -m 755 "$built" "$made/bin/$name"
-if [ -d "$source/apps/$app/assets" ]; then cp -RL "$source/apps/$app/assets" "$made/share/assets"; fi
+assets "$made/share/assets"
 install -m 644 "$source/apps/$app/icon.png" "$made/share/$name.png"
 # Called as the program is: by that name a desktop finds it for a window. install.sh writes whole paths into its copy.
 {
