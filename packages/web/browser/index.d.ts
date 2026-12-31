@@ -55,7 +55,13 @@ export interface StoreContext {
 }
 export declare function defineInjectable<T>(name: string, make?: (cx: StoreContext) => T): Injectable<T>;
 
+/** Something begun and not shown yet; it is shown by being given in a render. The rules: packages/core/src/begun.velt. */
+export interface Begun extends Part { readonly ready: boolean; end(): void }
+/** What a component is given beside its names, for a package such as a router. */
+export interface Out { begins(): (child: Child) => Begun }
+
 export interface Context<P> extends StoreContext {
+  readonly out: Out;
   readonly props: Props<P>;
   readonly slots: Slots<P>;
   onCreated(run: Hook): void;
@@ -74,6 +80,8 @@ export interface WebContext<P> extends Context<P> { readonly root: HTMLElement }
 
 export declare function component<P = {}>(setup: (context: Context<P>) => () => Child): (props: Tag<P>) => Part;
 export declare function webComponent<P = {}>(setup: (context: WebContext<P>) => () => Child): (props: Tag<P>) => Part;
+/** `address` itself when it is a path of this app, else null: for a `next`, a link, a Referer that somebody else wrote. */
+export declare function ownPath(address: string): string | null;
 export declare function untrack<T>(read: () => T): T;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;

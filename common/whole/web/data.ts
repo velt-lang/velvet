@@ -12,7 +12,7 @@ export class Loaded<T> {
   readonly times = new Signal(0);
   value: T | undefined = undefined;
   error: Error | null = null;
-  constructor(readonly key: string, private start: (key: string) => Promise<T>) {
+  constructor(readonly key: string, private start: (key: string) => Promise<T>, private told: () => void) {
     if (this.took()) return;
     if (page.wait !== undefined && key in page.wait) waiting.set(key, this);
     else this.reload();
@@ -44,10 +44,12 @@ export class Loaded<T> {
         this.value = v;
         this.state.value = "ready";
         this.times.value += 1;
+        this.told();
       },
       (e) => {
         this.error = e instanceof Error ? e : new Error(String(e));
         this.state.value = "errored";
+        this.told();
       },
     );
   };
@@ -64,16 +66,21 @@ interface Arms<T> {
 export class Data<T> {
   readonly first: Loaded<T> | null;
   private now: Signal<Loaded<T> | null>;
-  constructor(private key: () => string | null, private load: (key: string) => Promise<T>) {
+  constructor(private key: () => string | null, private load: (key: string) => Promise<T>, private told: () => void) {
     const key0 = unread(key);
-    this.first = key0 === null ? null : new Loaded(key0, load);
+    this.first = key0 === null ? null : new Loaded(key0, load, told);
     this.now = new Signal(this.first);
+  }
+
+  /** Nothing is asked that has no answer yet. */
+  get there(): boolean {
+    return this.now.peek()?.there ?? true;
   }
 
   follow(): void {
     const key = this.key(), old = this.now.peek();
     if (key === (old?.key ?? null)) return;
-    unread(() => { this.now.value = key === null ? null : new Loaded(key, this.load); });
+    unread(() => { this.now.value = key === null ? null : new Loaded(key, this.load, this.told); });
   }
 
   refresh(): void {

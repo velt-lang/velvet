@@ -11,6 +11,8 @@ export interface Injectable<T> { name: string; make: (cx: any) => T }
 
 /** The values that no component provides, one of each for the page. */
 const defaults = new Map<unknown, unknown>();
+/** What begun.ts puts here when a page imports it, so that no other page has its code. */
+export const begun: { begin: ((own: Owner, child: unknown) => unknown) | null } = { begin: null };
 /** The stores that are being made now. */
 const making: string[] = [];
 
@@ -54,9 +56,18 @@ export class Context {
   onCreated = (f: () => void): void => { this.created.push(f); };
   onUpdated = (f: () => void): void => { this.updated.push(f); };
   onMounted = (f: () => void): void => {
-    const { own } = this;
-    queueMicrotask(guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false));
+    const { own } = this, run = guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false), unseen = own.within;
+    if (unseen === null) queueMicrotask(run);
+    else unseen.mounted(run);
   };
+  /** For a package such as a router. */
+  get out() {
+    // (Asked for in vain it does no harm.)
+    return { begins: () => (child: unknown) => {
+      if (begun.begin === null) throw new Error('begins: import "velvet/web/begun" where the page starts');
+      return begun.begin(this.own, child);
+    } };
+  }
   onUnmounted = (f: () => void): void => { this.own.onEnd(() => unread(f)); };
   expose = (api: unknown): void => {
     const { ref } = this.props;
@@ -87,7 +98,9 @@ export class Context {
   };
   errorScope = (options: { fallback?: (e: Error, retry: () => void) => Element }): void => { this.scope = options; };
   useData = <T>(key: () => string | null, load: () => Promise<T>, options: { late?: boolean } = {}): Data<T> => {
-    const data = new Data<T>(key, load);
+    const unseen = this.own.within;
+    const data = new Data<T>(key, load, () => unseen?.look());
+    if (!options.late) unseen?.load(() => data.there);
     if (data.first !== null) this.late.push(data.first);
     this.effect(() => data.follow());
     return data;

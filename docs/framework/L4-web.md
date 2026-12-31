@@ -32,7 +32,9 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 3. **Speed:** `scripts/budgets.sh page`. Far from the version by hand are a signal that every row reads, every tenth row and a swap.
 4. **Development builds:** a list without keys, a signal written in a render, a prop that setup took out and that changed, a link that was left out.
 5. **Sleep and wake:** `visibilitychange`, and what a page is told before it is frozen.
-6. **Two starts on one page,** and an app that ends while data is on its way.
+6. **What is begun unseen** (`packages/core/src/begun.velt`, `begun.ts`) stays behind an import of its own, `velvet/web/begun`: the page's half of the router
+   imports it, so an app with the router never writes it, and a page without one doesn't have its code. New there: loads that are given up are aborted.
+7. **Two starts on one page,** and an app that ends while data is on its way.
 
 **Common apps:** all, `fresh`, `takeover` and `early`.
 

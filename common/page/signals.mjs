@@ -1,4 +1,4 @@
-// common: the tests of velvet/reactive/frame, run on the page's signals: the two halves promise the same. usage: node signals.mjs <folder of the
+// common: the tests of velvet/reactive/frame and of velvet/core's `ownPath`, run on the page's half: the two promise the same. usage: node signals.mjs <folder of the
 // framework's half for a page, with frame.ts>. $COMMON_NODE as in build.mjs.
 
 import { createRequire } from "node:module";
@@ -7,9 +7,11 @@ import { resolve } from "node:path";
 import assert from "node:assert/strict";
 
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const ui = resolve(process.argv[2]), tests = new URL("../../packages/reactive/tests/frame.test.velt", import.meta.url).pathname;
+const ui = resolve(process.argv[2]), packages = new URL("../../packages/", import.meta.url).pathname;
+const read = (file) => readFileSync(`${packages}${file}`, "utf8");
+const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace("../src/own-path", "./own-path").replace(/^import .*"velt\/test";$/m, "");
 const { outputFiles } = await build({
-  stdin: { contents: readFileSync(tests, "utf8").replace(/"\.\.\/src\/frame(\/objects)?"/g, '"./frame"'), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",
+  stdin: { contents: `${tests}\n${paths}`.replace(/"\.\.\/src\/frame(\/objects)?"/g, '"./frame"'), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",
   define: { __DEV__: "false" }, external: ["velt/test"],
 });
 const all = [];
@@ -33,5 +35,5 @@ for (const [name, run] of all) {
     console.log(`RED  ${name}\n     ${e.message.split("\n").slice(0, 6).join("\n     ")}`);
   }
 }
-console.log(`signals of the page: ${all.length - red} green, ${red} red`);
+console.log(`the page's half, by the packages' tests: ${all.length - red} green, ${red} red`);
 process.exit(red === 0 ? 0 : 1);
