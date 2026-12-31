@@ -1,0 +1,136 @@
+// The quick flight without a window. Redirect stdout to a file. No sound or input.
+// Each row ends after the card finishes that picture. No earlier work can leak into the next row.
+import { readLine } from "velt/process";
+import {
+  adapterName,
+  Format,
+  gpuTiming,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import { Dawn } from "../src/dawn";
+import { Land } from "../src/land";
+import { QUICK } from "../src/looks";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { Sight } from "../src/sight";
+import { Walk } from "../src/walk";
+
+const WIDTH: i32 = 1440;
+const HEIGHT: i32 = 900;
+const STEP = 1.0 / 60.0;
+const WARM: i64 = 60;
+const PICTURES: i64 = 720;
+
+const HEADER = "frame,seconds,epoch_ms,scale,x,y,z,maps,whole,copies,movers,mirror_maps," +
+  "passes,shadow_ms,gpu_ms,span_ms,frame_ms,step_ms,scene_ms,render_ms,world_ms," +
+  "waiting,mirrors,objects,triangles,bytes,pass_ms";
+
+function times(): { total: f64; shadow: f64; world: f64; span: f64; maps: string[] } {
+  const maps: string[] = [];
+  let [total, shadow, world, span] = [0.0, 0.0, 0.0, 0.0];
+  const passes = takeGpuTimes();
+  const clock = gpuTiming();
+  if (passes.length === 0 || clock.untimed !== 0 || clock.answered < clock.submits) {
+    throw new Error(`Incomplete times: ${clock.answered}/${clock.submits}, lost ${clock.untimed}`);
+  }
+  for (const p of passes) {
+    total += p.ms;
+    span = Math.max(span, p.end - passes[0].begin);
+    if (p.name === "scene3d/shadow") {
+      shadow += p.ms;
+      maps.push(p.ms.toFixed(5));
+    }
+    if (p.name === "scene3d/world") {
+      world += p.ms;
+    }
+  }
+  return { total, shadow, world, span, maps };
+}
+
+async function main() {
+  const scene = new Scene(new Land(), false, QUICK);
+  const walk = new Walk(scene.land, scene.stones, scene.wood);
+  const pool = new Pool(scene, walk);
+  const camera = scene.camera;
+  const dawn = new Dawn(camera, (why) => {
+    if (why !== "") {
+      throw new Error(why);
+    }
+  });
+  camera.position = walk.seen.position;
+  camera.rotation = walk.seen.rotation;
+  await scene.rocks();
+  await scene.ready(camera.position);
+  let cost = 0.0;
+  const sight = new Sight(scene, true, () => cost);
+  await sight.prepare();
+  const target = Texture.create(WIDTH, HEIGHT, Format.Bgra8, TextureUse.Target);
+  const paced = process.argv.includes("paced");
+  console.log(`# ${adapterName()}, quick, ${WIDTH}x${HEIGHT}, paced=${paced}`);
+  waitForGpu();
+  if (!timeGpu(true)) {
+    throw new Error("The card has no pass timestamps");
+  }
+  const _ = takeGpuTimes();
+  console.log(HEADER);
+  for (let frame: i64 = -WARM; frame < PICTURES; frame++) {
+    // The flight starts on the first draw after the file arrives, at t = 0.
+    if (frame === 0) {
+      if (process.argv.includes("gate")) {
+        console.log("# ready");
+        if ((await readLine()) !== "go") {
+          throw new Error("No start signal after warm-up");
+        }
+      }
+      await dawn.toggle();
+    }
+    const start = performance.now();
+    const epoch = performance.timeOrigin + start;
+    const scale = sight.renderer.scale;
+    pool.step(STEP);
+    walk.step(STEP, dawn.playing);
+    dawn.step(STEP);
+    const pose = walk.draw(1.0, STEP, dawn.playing);
+    dawn.draw(pose, 1.0);
+    if (frame >= 0 && !dawn.playing) {
+      throw new Error("The flight stopped before the end of the descent");
+    }
+    const drawn = performance.now();
+    scene.lantern.draw(pose, STEP);
+    pool.draw(1.0);
+    const eye = camera.position;
+    scene.draw(eye, STEP, 1.0);
+    const render = performance.now();
+    sight.render(target);
+    const sent = performance.now();
+    waitForGpu();
+    const ms = performance.now() - start;
+    const gpu = times();
+    const s = sight.renderer.stats;
+    const m = s.mirrors;
+    if (m.shadows === 0 && gpu.maps.length !== s.shadowsWhole + s.shadowMovers) {
+      throw new Error(`Picture ${frame}: shadow passes disagree with the renderer`);
+    }
+    const seconds = (frame as f64) * STEP;
+    const view = `${frame},${seconds},${epoch},${scale},${eye.x},${eye.y},${eye.z}`;
+    const counts = `${s.shadows},${s.shadowsWhole},${s.shadowCopies},${s.shadowMovers},${m.shadows}`;
+    const card = `${gpu.maps.length},${gpu.shadow},${gpu.total},${gpu.span}`;
+    const cpu = `${ms},${drawn - start},${render - drawn},${sent - render}`;
+    const work = `${gpu.world},${s.waiting},${m.pictures},${s.objects},${s.triangles},${s.sent}`;
+    console.log(`${view},${counts},${card},${cpu},${work},${gpu.maps.join("|")}`);
+    if (paced) {
+      cost = gpu.total;
+      sight.shown(Math.max(STEP, ms * 0.001), STEP, (WIDTH * HEIGHT) as i64);
+    }
+    // Let the same background work arrive as in the walk. Outside the measurement.
+    await sleep(0);
+  }
+  timeGpu(false);
+  sight.dispose();
+  target.dispose();
+  scene.dispose();
+}
