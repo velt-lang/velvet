@@ -1,0 +1,321 @@
+// valley (internal): `cabin`, a small house of logs by rules: a few numbers and a seed give all its parts, on whatever slope it stands.
+
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { Chance } from "./chance";
+import { Bounds, boundsOf, Built, Ground, Part, part, whole } from "./parts";
+import { RAFTER, roof, roofFar, RoofShape } from "./roof";
+import { fittings, jointNear, lampsOf, LOG, logs, Opening, RISE, Wall, wallFar } from "./walls";
+
+export type CabinOptions = {
+  /** From corner to corner in metres: along the ridge, and across it. The door is in front, towards z. */
+  wide?: f64;
+  deep?: f64;
+  /** Of the walls, to the nearest log. */
+  high?: f64;
+  seed?: i64;
+  /** Default: level, 0.15 m below the floor. */
+  ground?: Ground;
+  /** Where the middles of the front's and the back's windows are, from -1 at one corner to 1 at the other. */
+  front?: f64[];
+  back?: f64[];
+  /** Where the door's is. */
+  door?: f64;
+  /** Whether the gable to the left has a window, too. */
+  left?: bool;
+  /** False: no steps before the door, as something else is there. */
+  steps?: bool;
+};
+
+const PITCH: f64 = Math.PI * 35.0 / 180.0;
+/** How far the roof goes beyond the walls: at the eaves, and at the gables. */
+export const EAVES: f64 = 0.5;
+const GABLES: f64 = 0.7;
+/** The walls inside, which nobody sees but as the dark in a gap, stand so far in from the logs' middles. */
+const INSIDE: f64 = 0.06;
+const CHIMNEY: Vec3 = vec3(0.55, 0.0, 0.6);
+/** Of a step: how high, how deep, how wide; and how deep the place before the door is. */
+const STEP = { high: 0.17, deep: 0.32, wide: 1.3, landing: 0.9 };
+/** A foot goes up so much without a step. */
+const FOOT: f64 = 0.2;
+
+/** What all parts of one house share. */
+export class Plan {
+  readonly half: Vec3;
+  readonly courses: i64;
+  readonly shape: RoofShape;
+  readonly walls: Wall[];
+  readonly #ground: Ground;
+  /** The middle of the door along the front. */
+  readonly door: f64;
+  /** Where the chimney's middle is, from its foot in the roof to its top. */
+  readonly chimney: Vec3;
+  readonly #tall: f64;
+  readonly #stepped: bool;
+
+  constructor(options: CabinOptions) {
+    const half = vec3((options.wide ?? 5.2) * 0.5, 0.0, (options.deep ?? 4.2) * 0.5);
+    this.half = half;
+    this.courses = Math.max(8.0, Math.round(((options.high ?? 2.4) - LOG) / RISE) + 1.0) as i64;
+    this.#ground = options.ground ?? ((_x, _z) => -0.15);
+    const top = LOG * 0.5 + ((this.courses - 1) as f64) * RISE;
+    // The rafters are let into the uppermost log a little.
+    const under = top + (LOG * 0.5 - 0.03) / Math.cos(PITCH) + half.z * Math.tan(PITCH);
+    this.shape = {
+      pitch: PITCH,
+      ridge: under + RAFTER / Math.cos(PITCH),
+      wide: (half.x + GABLES) * 2.0,
+      long: (half.z + LOG * 0.5 + EAVES) / Math.cos(PITCH),
+    };
+    this.#stepped = options.steps ?? true;
+    this.door = half.x * (options.door ?? -0.385);
+    this.walls = this.#wallsOf(options);
+    const [x, z] = [half.x * 0.55, -half.z * 0.25];
+    const foot = this.shape.ridge - (Math.abs(z) + CHIMNEY.z * 0.5) * Math.tan(PITCH) - 0.15;
+    this.#tall = this.shape.ridge + 0.6 - foot;
+    this.chimney = vec3(x, foot + this.#tall * 0.5, z);
+  }
+
+  #wallsOf(options: CabinOptions): Wall[] {
+    const { x, z } = this.half;
+    const crossing = RISE * 0.5;
+    const window = (along: f64, lower: f64): Opening => ({
+      along,
+      low: jointNear(lower, 0.95),
+      high: jointNear(lower, 1.75),
+      wide: 0.7,
+      door: false,
+    });
+    const door: Opening = {
+      along: this.door,
+      low: jointNear(0.0, 0.0),
+      high: jointNear(0.0, 2.0),
+      wide: 0.98,
+      door: true,
+    };
+    const quarter = Math.PI * 0.5;
+    const front = [door, ...(options.front ?? [0.5]).map((at) => window(x * at, 0.0))];
+    const back = (options.back ?? [0.0]).map((at) => window(x * at, 0.0));
+    const left = options.left ?? false ? [window(0.0, crossing)] : [];
+    return [
+      { at: vec3(0.0, 0.0, z), turn: 0.0, half: x, lower: 0.0, openings: front },
+      { at: vec3(0.0, 0.0, -z), turn: Math.PI, half: x, lower: 0.0, openings: back },
+      {
+        at: vec3(x, 0.0, 0.0),
+        turn: quarter,
+        half: z,
+        lower: crossing,
+        openings: [window(0.0, crossing)],
+      },
+      { at: vec3(-x, 0.0, 0.0), turn: -quarter, half: z, lower: crossing, openings: left },
+    ];
+  }
+
+  /** How long, from its middle, a log of a gable can be at a height, so that its upper edge is below the roof. */
+  gableAt(high: f64): f64 {
+    return (this.shape.ridge - high - LOG * 0.5) / Math.tan(this.shape.pitch);
+  }
+
+  /** How high the ground is at a place, from the floor. (A function in a field, called as `plan.ground()`, is a method to Velt.) */
+  groundAt(x: f64, z: f64): f64 {
+    const ground = this.#ground;
+    return ground(x, z);
+  }
+
+  /** The lowest ground below the walls. */
+  lowest(): f64 {
+    let low = 0.0;
+    for (const [x, z] of [
+      [-1.0, -1.0],
+      [1.0, -1.0],
+      [-1.0, 1.0],
+      [1.0, 1.0],
+    ] as [f64, f64][]) {
+      low = Math.min(low, this.groundAt(x * this.half.x, z * this.half.z));
+    }
+    return low - 0.1;
+  }
+
+  /** The chimney as one box: what stops a disc, and what one sees from far away. */
+  stack(seen: bool): Part {
+    const size = vec3(CHIMNEY.x, this.#tall, CHIMNEY.z);
+    return part("stone", this.chimney, size, { seen, weather: 1.0 });
+  }
+
+  /** The dark inside: no light comes through between two logs or under the eaves, and nothing gets in. */
+  inside(): Part {
+    const low = this.lowest();
+    const high = this.shape.ridge - this.half.z * Math.tan(this.shape.pitch) - 0.02;
+    const { x, z } = this.half;
+    const size = vec3((x - INSIDE) * 2.0, high - low, (z - INSIDE) * 2.0);
+    return part("dark", vec3(0.0, (low + high) * 0.5, 0.0), size);
+  }
+
+  /** The tops of the steps from the door down to the ground: the middle of each, and how deep it is. */
+  steps(): { at: Vec3; deep: f64 }[] {
+    if (!this.#stepped) {
+      return [];
+    }
+    const x = this.door;
+    let front = this.half.z + LOG * 0.5 + 0.02;
+    let y = -0.05;
+    const all = [{ at: vec3(x, y, front + STEP.landing * 0.5), deep: STEP.landing }];
+    front += STEP.landing;
+    while (y - this.groundAt(x, front + STEP.deep) > FOOT && all.length < 16) {
+      y -= STEP.high;
+      all.push({ at: vec3(x, y, front + STEP.deep * 0.5), deep: STEP.deep });
+      front += STEP.deep;
+    }
+    const gap = y - this.groundAt(x, front);
+    if (gap > FOOT + 0.05) {
+      throw new RangeError(
+        `cabin: its steps end ${gap.toFixed(2)} m above the ground: turn it, or put it where the land is more level`,
+      );
+    }
+    return all;
+  }
+}
+
+/** Field stones below a wall, one on the other from the lowest log down into the ground. */
+function footing(plan: Plan, wall: Wall, chance: Chance, to: Part[]): void {
+  const rotation = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), wall.turn);
+  let along = -wall.half - 0.12;
+  while (along < wall.half) {
+    const wide = chance.number(0.38, 0.6);
+    const place = wall.at + rotation.rotate(vec3(along + wide * 0.5, 0.0, 0.0));
+    const ground = plan.groundAt(place.x, place.z) - 0.1;
+    let top = 0.02 - wall.lower;
+    while (top > ground) {
+      const high = Math.max(Math.min(chance.number(0.24, 0.36), top - ground + 0.06), 0.16);
+      const size = vec3(wide + 0.03, high + 0.03, chance.number(0.34, 0.42));
+      const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), chance.number(-0.08, 0.08));
+      const seed = chance.number(0.0, 1.0e6) as i64;
+      const at = place + vec3(0.0, top - high * 0.5, 0.0);
+      to.push(part("stone", at, size, { rotation: rotation * turn, seed, weather: 0.7 }));
+      top -= high;
+    }
+    along += wide;
+  }
+}
+
+/** The chimney's stones, four to a row, around its flue. */
+function chimney(plan: Plan, chance: Chance, to: Part[]): void {
+  const stack = plan.stack(false);
+  to.push(stack);
+  const rows = Math.round(stack.size.y / 0.18) as i64;
+  const high = stack.size.y / (rows as f64);
+  const low = stack.at.y - stack.size.y * 0.5;
+  for (let row: i64 = 0; row < rows; row++) {
+    const y = low + ((row as f64) + 0.5) * high;
+    // No joint is above another.
+    const [u, v] = [chance.number(-0.07, 0.07), chance.number(-0.07, 0.07)];
+    for (const [i, k] of [
+      [-1.0, -1.0],
+      [1.0, -1.0],
+      [-1.0, 1.0],
+      [1.0, 1.0],
+    ] as [f64, f64][]) {
+      const size = vec3(CHIMNEY.x * 0.5 - i * u, high + 0.01, CHIMNEY.z * 0.5 - k * v);
+      const at = vec3(
+        stack.at.x + i * (CHIMNEY.x - size.x) * 0.5,
+        y,
+        stack.at.z + k * (CHIMNEY.z - size.z) * 0.5,
+      );
+      const seed = chance.number(0.0, 1.0e6) as i64;
+      to.push(part("stone", at, size, { seed, solid: false, weather: 1.0 }));
+    }
+  }
+  const flue = vec3(stack.at.x, stack.at.y + stack.size.y * 0.5 + 0.004, stack.at.z);
+  to.push(part("dark", flue, vec3(0.26, 0.012, 0.3), { solid: false }));
+}
+
+/** Boards to tread on, each step on three stones. */
+function stairs(plan: Plan, chance: Chance, to: Part[]): void {
+  for (const { at, deep } of plan.steps()) {
+    const count = Math.round(deep / 0.16) as i64;
+    const each = deep / (count as f64);
+    for (let i: i64 = 0; i < count; i++) {
+      const z = at.z - deep * 0.5 + ((i as f64) + 0.5) * each;
+      const seed = chance.number(0.0, 1.0e6) as i64;
+      const size = vec3(STEP.wide, 0.045, each - 0.006);
+      to.push(
+        part("board", vec3(at.x, at.y - 0.0225, z), size, { seed, solid: false, weather: 0.9 }),
+      );
+    }
+    to.push(whole(vec3(at.x, at.y - 0.0225, at.z), vec3(STEP.wide, 0.045, deep)));
+    const low = Math.min(plan.groundAt(at.x, at.z + deep * 0.5) - 0.1, at.y - 0.1);
+    const high = at.y - 0.045;
+    for (const i of [-1.0, 0.0, 1.0]) {
+      const wide = STEP.wide / 3.0 - 0.02;
+      const size = vec3(wide + 0.01, high - low, deep - chance.number(0.04, 0.08));
+      const seed = chance.number(0.0, 1.0e6) as i64;
+      const middle = vec3(at.x + i * wide, (high + low) * 0.5, at.z - 0.01);
+      to.push(part("stone", middle, size, { seed, weather: 0.7 }));
+    }
+  }
+}
+
+/** All parts of the house itself, as one sees it near by. */
+export function nearOf(plan: Plan, seed: i64): Part[] {
+  const chance = new Chance(seed);
+  const parts: Part[] = [plan.inside()];
+  for (const [i, wall] of plan.walls.entries()) {
+    const gable = i >= 2;
+    const count = gable ? 64 : plan.courses;
+    const halfAt = (high: f64): f64 => gable ? plan.gableAt(high) : Infinity;
+    parts.push(...logs(wall, count, halfAt, chance));
+    parts.push(...fittings(wall, chance));
+    footing(plan, wall, chance, parts);
+  }
+  parts.push(...roof(plan.shape, plan.half.x, chance));
+  // Between the uppermost log and the roof, where the rafters lie on it.
+  const top = plan.shape.ridge - plan.half.z * Math.tan(plan.shape.pitch);
+  for (const side of [-1.0, 1.0]) {
+    const at = vec3(0.0, top - 0.12, side * plan.half.z);
+    parts.push(part("board", at, vec3(plan.half.x * 2.0, 0.24, 0.03), { seed: 31, weather: 0.1 }));
+  }
+  chimney(plan, chance, parts);
+  stairs(plan, chance, parts);
+  return parts;
+}
+
+export function farOf(plan: Plan): Part[] {
+  const parts: Part[] = [];
+  for (const wall of plan.walls) {
+    parts.push(...wallFar(wall, plan.courses));
+  }
+  // The gables begin where the walls below them end.
+  const low = LOG + ((plan.courses - 1) as f64) * RISE - RISE * 0.5;
+  const tall = plan.shape.ridge - low;
+  const size = vec3(LOG * 0.9, tall, tall / Math.tan(plan.shape.pitch) * 2.0);
+  const joint = Math.round((LOG * 0.5 - RISE) * 1000.0) as i64;
+  for (const side of [-1.0, 1.0]) {
+    const at = vec3(side * plan.half.x, low + tall * 0.5, 0.0);
+    parts.push(part("gable", at, size, { seed: joint, weather: 0.4 }));
+  }
+  parts.push(...roofFar(plan.shape, plan.half.x));
+  parts.push(plan.stack(true));
+  const under = plan.lowest();
+  const foot = vec3(plan.half.x * 2.0 + 0.36, -under, plan.half.z * 2.0 + 0.36);
+  parts.push(part("stone", vec3(0.0, under * 0.5, 0.0), foot, { weather: 0.7 }));
+  for (const { at, deep } of plan.steps()) {
+    const bottom = Math.min(plan.groundAt(at.x, at.z + deep * 0.5) - 0.1, at.y - 0.1);
+    const step = vec3(STEP.wide, at.y - bottom, deep);
+    parts.push(part("board", vec3(at.x, (at.y + bottom) * 0.5, at.z), step, { weather: 0.9 }));
+  }
+  return parts;
+}
+
+/** A cabin around the middle of its floor. The same options give the same cabin. */
+export function cabin(options: CabinOptions = {}): Built {
+  const plan = new Plan(options);
+  const near = nearOf(plan, options.seed ?? 1);
+  const { low, high }: Bounds = boundsOf(near);
+  return {
+    near,
+    far: farOf(plan),
+    low,
+    high,
+    stands: plan.steps().map((s) => s.at),
+    lamps: plan.walls.flatMap((w) => lampsOf(w)),
+  };
+}
