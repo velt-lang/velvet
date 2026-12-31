@@ -1,0 +1,192 @@
+// scene3d (rough try, never to be merged): smoothing over several pictures. VELVET_ROUGH=1, for a renderer with one sample.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  Format,
+  Pass,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet-gpu";
+import { Mat4 } from "velvet-math";
+
+export const ROUGH: bool = process.env.VELVET_ROUGH !== undefined;
+
+/** How much finer images are read than their distance says. */
+export const BIASED: string = process.env.BIAS === undefined ? "" : "Bias";
+export const BIAS: string =
+  process.env.BIAS === undefined ? "" : `, ${parseFloat(process.env.BIAS ?? "0").toFixed(2)}`;
+
+/** A leaf's own movement since the last picture, in what a solid thing has for its alpha: 1 is none. An eighth of a pixel of 1280. */
+export const DRIFTED = `
+fn drifted(d: vec2f) -> f32 {
+  let c = vec2i(clamp(round(d * vec2f(5120.0, 2880.0)), vec2f(-63.0), vec2f(63.0))) + 64;
+  return unpack2x16float(u32(c.x * 128 + c.y + 0x1BC0)).x;
+}
+`;
+
+const SHADER = `
+struct How { back: mat4x4f, drawn: vec2f, shown: vec2f, shift: vec2f, fresh: f32, part: f32, wide: f32, a: f32, b: f32, c: f32 }
+@group(0) @binding(0) var<uniform> how: How;
+@group(0) @binding(1) var light: texture_2d<f32>;
+@group(0) @binding(2) var depth: texture_depth_2d;
+@group(0) @binding(3) var past: texture_2d<f32>;
+@group(0) @binding(4) var smoothly: sampler;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+fn less(c: vec3f) -> vec3f { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+fn more(c: vec3f) -> vec3f { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+fn split(c: vec3f) -> vec3f { return vec3f(dot(c, vec3f(0.25, 0.5, 0.25)), dot(c, vec3f(0.5, 0.0, -0.5)), dot(c, vec3f(-0.25, 0.5, -0.25))); }
+fn joined(c: vec3f) -> vec3f { return vec3f(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+fn drift(a: f32) -> vec2f {
+  if (a <= 0.0) { return vec2f(0.0); }
+  let c = clamp(i32(pack2x16float(vec2f(a, 0.0)) & 0xffffu) - 0x1BC0, 0, 16383);
+  return vec2f(f32(c / 128 - 64), f32(c % 128 - 64)) / vec2f(5120.0, 2880.0);
+}
+// Catmull-Rom by five looks.
+fn before(uv: vec2f) -> vec3f {
+  let at = uv * how.shown;
+  let m = floor(at - 0.5) + 0.5;
+  let f = at - m;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  let p0 = (m - 1.0) / how.shown;
+  let p3 = (m + 2.0) / how.shown;
+  let p12 = (m + w2 / w12) / how.shown;
+  let c = textureSampleLevel(past, smoothly, vec2f(p12.x, p0.y), 0.0).rgb * (w12.x * w0.y)
+    + textureSampleLevel(past, smoothly, vec2f(p0.x, p12.y), 0.0).rgb * (w0.x * w12.y)
+    + textureSampleLevel(past, smoothly, p12, 0.0).rgb * (w12.x * w12.y)
+    + textureSampleLevel(past, smoothly, vec2f(p3.x, p12.y), 0.0).rgb * (w3.x * w12.y)
+    + textureSampleLevel(past, smoothly, vec2f(p12.x, p3.y), 0.0).rgb * (w12.x * w3.y);
+  let all = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(c / all, vec3f(0.0));
+}
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let uv = pos.xy / how.shown;
+  let s = uv * how.drawn + how.shift;
+  let c = vec2i(floor(s));
+  let last = vec2i(how.drawn) - 1;
+  let ratio = how.shown / how.drawn;
+  var sum = vec3f(0.0); var all = 0.0; var soft = vec3f(0.0); var softly = 0.0; var best = 0.0;
+  var m1 = vec3f(0.0); var m2 = vec3f(0.0); var near = -1.0; var a = 1.0;
+  for (var y = -1; y <= 1; y++) {
+    for (var x = -1; x <= 1; x++) {
+      let p = clamp(c + vec2i(x, y), vec2i(0), last);
+      let l = textureLoad(light, p, 0);
+      let t = split(less(l.rgb));
+      let d = vec2f(c + vec2i(x, y)) + 0.5 - s;
+      let w = exp(-2.29 * dot(d * ratio, d * ratio));
+      let v = exp(-2.29 * dot(d, d));
+      sum += t * w; all += w; soft += t * v; softly += v; best = max(best, w);
+      m1 += t; m2 += t * t;
+      let z = textureLoad(depth, p, 0);
+      if (z > near) { near = z; a = l.a; }
+    }
+  }
+  let ndc = (uv * 2.0 - 1.0) * vec2f(1.0, -1.0);
+  let q = how.back * vec4f(ndc, near, 1.0);
+  let was = q.xy / q.w - drift(a);
+  let place = was * vec2f(0.5, -0.5) + 0.5;
+  if (how.fresh > 0.0 || q.w <= 0.0 || any(place < vec2f(0.0)) || any(place > vec2f(1.0))) {
+    return vec4f(more(joined(soft / softly)), 1.0);
+  }
+  let now = mix(soft / softly, sum / max(all, 1e-6), clamp(best * 2.0, 0.0, 1.0));
+  let mean = m1 / 9.0;
+  let spread = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0))) * how.wide + 1e-4;
+  let old = split(less(before(place)));
+  let off = old - mean;
+  let far = abs(off) / spread;
+  let most = max(far.x, max(far.y, far.z));
+  let held = select(old, mean + off / most, most > 1.0);
+  return vec4f(more(joined(mix(held, now, how.part * clamp(best, 0.15, 1.0)))), 1.0);
+}`;
+
+function halton(i: i64, base: i64): f64 {
+  let [f, r, n] = [1.0, 0.0, i];
+  while (n > 0) {
+    f /= base as f64;
+    r += f * ((n % base) as f64);
+    n /= base;
+  }
+  return r;
+}
+
+export class Rough {
+  /** Drawn pixels aside, -0.5 to 0.5. */
+  x: f64 = 0.0;
+  y: f64 = 0.0;
+  #n: i64 = 0;
+  #was: Mat4 = Mat4.identity;
+  #past: Texture[] = [];
+  #fresh: bool = true;
+  /** Held until the picture is sent. */
+  holds: Bindings[] = [];
+  readonly #how: Buffer = new Buffer(128, BufferUse.Uniform);
+  readonly #pipeline: Pipeline = Pipeline.render(SHADER, {
+    format: Format.Rgba16f,
+    blend: Blend.None,
+    name: "scene3d/rough",
+  });
+
+  /** Before the picture: where the camera is shifted to. */
+  next(scale: f64): void {
+    const round = Math.ceil(8.0 / (scale * scale)) as i64;
+    this.#n = this.#n % round + 1;
+    [this.x, this.y] = [halton(this.#n, 2) - 0.5, halton(this.#n, 3) - 0.5];
+  }
+
+  /** The past with this picture in it, as large as the target. `toClip`: without the shift. */
+  run(
+    light: Texture,
+    depth: Texture,
+    toClip: Mat4,
+    width: i32,
+    height: i32,
+    smoothly: Sampler,
+  ): Texture {
+    if (
+      this.#past.length === 0 || this.#past[0].width !== width || this.#past[0].height !== height
+    ) {
+      this.#past.forEach((t) => t.dispose());
+      const use = TextureUse.Target | TextureUse.Sampled;
+      this.#past = [0, 1].map((_) => Texture.create(width, height, Format.Rgba16f, use));
+      this.#fresh = true;
+    }
+    const back = this.#was * (toClip.inverse() ?? Mat4.identity);
+    this.#was = toClip;
+    const d: f32[] = [];
+    for (const c of [back.x, back.y, back.z, back.w]) {
+      d.push(c.x as f32, c.y as f32, c.z as f32, c.w as f32);
+    }
+    d.push(
+      light.width as f32,
+      light.height as f32,
+      width as f32,
+      height as f32,
+      this.x as f32,
+      this.y as f32,
+    );
+    d.push(this.#fresh ? 1.0 : 0.0, parseFloat(process.env.PART ?? "0.1") as f32);
+    d.push(parseFloat(process.env.WIDE ?? "1.25") as f32, 0.0, 0.0, 0.0);
+    this.#how.write(d);
+    this.#fresh = false;
+    const [old, into] = [this.#past[0], this.#past[1]];
+    this.#past = [into, old];
+    const bound: Bindings = this.#pipeline.bind(0, [this.#how, light, depth, old, smoothly]);
+    this.holds = [bound];
+    const pass = new Pass({ name: "scene3d/rough", color: into });
+    pass.pipeline(this.#pipeline);
+    pass.bind(0, bound);
+    pass.draw(3);
+    pass.end();
+    return into;
+  }
+}

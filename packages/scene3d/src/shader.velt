@@ -1,5 +1,6 @@
 // scene3d (internal): the shaders. Parts first, by the names other shaders `#include` them with.
 
+import { DRIFTED, ROUGH } from "./rough";
 import { shaderPart } from "velvet-gpu";
 import { bentBy, castFrom, goesDown, keepsOff, sinks, sunken } from "./height";
 import { isOccluded, Kind } from "./kind";
@@ -564,6 +565,27 @@ const NO_LEANS = "let flat_n = vec3f(0.0);\n  let bend = 0.0;";
 const WHOLE = `
 struct P { @location(0) color: vec4f }`;
 
+/** (Rough try.) What a leaf moved by goes to the picture. */
+function roughly(text: string, own: bool, solid: bool): string {
+  if (!ROUGH || !own) {
+    return text;
+  }
+  const out = text.replace(
+    "@fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {",
+    `${DRIFTED}fn drift_of(at: vec3f) -> vec2f {
+  if (!drifts) {
+    return vec2f(0.0);
+  }
+  let now = view.to_clip * vec4f(at, 1.0);
+  let was = view.to_clip * vec4f(was_at, 1.0);
+  return select(vec2f(0.0), now.xy / now.w - was.xy / was.w, now.w > 0.05 && was.w > 0.05);
+}
+@fragment fn fs(in: V, @builtin(front_facing) front: bool) -> P {
+  time = own_time;`,
+  );
+  return !solid ? out : out.replace("  RESULT\n", "  let done_a = drifted(in.drift);\n  RESULT\n");
+}
+
 /** The shader of a surface with this `Look`, in a picture of this `Kind`. (In short chains: Velt's check of one doubles with each link.) */
 export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
   const occluded = isOccluded(look, kind);
@@ -585,23 +607,49 @@ export function surfaceShader(look: i64, samples: i32, kind: i64 = 0): string {
     .replace("OPEN_MAP", (look & Look.OpenMap) !== 0 ? "true" : "false")
     .replace("GLOW_MAP", (look & Look.GlowMap) !== 0 ? "true" : "false");
   const owned = turned
-    .replace("MORE", own === null ? "" : OWN_MORE)
+    .replace(
+      "MORE",
+      own === null
+        ? ""
+        : `${OWN_MORE}${ROUGH ? "\n  @location(13) @interpolate(linear) drift: vec2f," : ""}`,
+    )
     .replace("MOVED", own === null ? "" : movedBy(own, "at", "n"))
-    .replace(" BESIDES", own === null ? "" : ", custom, p.xyz, vec2f(o.spare_z, o.spare_w)")
+    .replace(
+      " BESIDES",
+      own === null
+        ? ""
+        : `, custom, p.xyz, vec2f(o.spare_z, o.spare_w)${ROUGH ? ", drift_of(at)" : ""}`,
+    )
     .replace("OWN", own === null ? "" : ownSurface(own, look))
     .replace("LOOKS", own === null ? looks : `owned(${looks}, in, v, flat_n, bend)`);
   const others = free + (worn || (look & Look.Bones) !== 0 ? 1 : 0);
-  return samplerAt(inGroups(owned, look), others)
+  const solid = (look & (Look.Adds | Look.Blend)) === 0;
+  const rough = ROUGH && own !== null && solid;
+  return samplerAt(inGroups(roughly(owned, own !== null, solid), look), others)
     .replace("SHINES", shines(look, own?.lights ?? false, occluded))
     .replace("SENT", sentTo(worn && !occluded))
-    .replace("HOLES", holes ? holesFirst(samples, own) : "")
+    .replace(
+      "HOLES",
+      holes
+        ? holesFirst(samples, own, (from) => {
+          const seen = `looks(m, ${from}, flat_n, select(-in.side, in.side, front))`;
+          return own === null ? seen : `owned(${seen}, ${from}, v, flat_n, bend)`;
+        })
+        : "",
+    )
     .replace("CUT", cut ? cutPart(samples) : "")
     .replace("WORN", worn ? "\n  glass_far = m.away;" : "")
     .replace("PIXEL", `${holes || cut ? HOLED : WHOLE}${worn ? glassPart(free, deep) : ""}`)
     .replace("OBJECT", inGroups(objectOf((look & Look.Bones) !== 0, free), look))
     .replace("UNLIT", unlit ? "true" : "false")
     .replaceAll("ADDS", (look & Look.Adds) !== 0 ? "true" : "false")
-    .replace("RESULT", holes ? HOLED_RESULT : cut ? "return P(done, kept);" : "return P(done);")
+    .replace(
+      "RESULT",
+      (holes ? HOLED_RESULT : cut ? "return P(done, kept);" : "return P(done);").replace(
+        "P(done",
+        rough ? "P(vec4f(done.rgb, done_a)" : "P(done",
+      ),
+    )
     .replace(" KEPT", cut ? " & kept" : "");
 }
 
