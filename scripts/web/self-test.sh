@@ -36,9 +36,21 @@ expect_failure() {
 }
 
 expect_success "$root/good.velt"
+# The compiler's own velt_web.mjs is taken, whatever lies elsewhere.
+VELT_WEB_GLUE=$root/good.velt expect_success "$root/good.velt"
 expect_failure "$root/fail.velt"
 expect_failure "$root/panic.velt"
 LIMIT=5 expect_failure "$root/no-end.velt"
+# A browser that answers nothing holds nobody up, also when the page is to be left. (perl's alarm: macOS has no `timeout`.)
+for leave in 0 1; do
+  run=$((run + 1))
+  output=$(VELVET_WEB_LEAVE=$leave perl -e 'alarm 60; exec @ARGV' node "$here/scripts/web/test.mjs" "$here/apps/web/page" "$root/silent-browser.mjs" 3 2>&1)
+  status=$?
+  if [ "$status" != 1 ] || ! grep -Fq "deadline waiting for the browser's answer" <<<"$output"; then
+    echo "self-test: a silent browser gave $status: $output" >&2
+    failed=1
+  fi
+done
 VELVET_NO_WASM=1 expect_failure "$root/good.velt"
 expect_failure "$root/wrong.velt"
 expect_failure "$root/async-wrong.velt"

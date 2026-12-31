@@ -1,16 +1,14 @@
-// platform (internal): the loop that owns the first thread while an `App` runs
-// (`ForeignLoop.run`'s loop). The OS's own loop runs, and calls the turn whenever there is input
-// or the executor has work: also from inside a live resize or an open menu, where the OS keeps
-// the thread. A turn hands input to the windows' inboxes, then runs the program's tasks.
+// platform (internal): what a turn of an `App`'s loop does, the same wherever it runs: it hands input to the windows' inboxes, the
+// program's tasks run, then comes `App.onTurn`'s function, and the end if the app quits. Who calls the turns is `#hosting`'s
+// (hosting.velt, web/hosting.velt).
 
-import { NativeCallback, Ptr } from "velt/ffi";
-import { ForeignLoop } from "velt/task";
+import { Ptr } from "velt/ffi";
 import * as c from "#native";
 import { answerOf, toEvent } from "./convert";
 import { Inbox } from "./inbox";
 import { Hosted } from "./route";
 
-type Routes = Map<u64, Inbox>;
+export type Routes = Map<u64, Inbox>;
 
 /** `App.onTurn`'s, touched on the first thread only. */
 let turned: (() => void) | null = null;
@@ -19,22 +17,8 @@ export function onTurn(fn: (() => void) | null): void {
   turned = fn;
 }
 
-/**
- * Runs until `state.quit`; every window is then closed for the program, and nobody sees it any more. The result is
- * those windows: what is made from one, as a GPU's surface, is freed before it is destroyed, and only the app's body
- * knows of that. So they wait for the body (`destroy`).
- */
-export function eventLoop(state: shared<Hosted>): u64[] {
-  // A mutex because the callback's closure may be called from any thread as far as its type
-  // says; only the first thread calls it, so nothing ever waits for it.
-  const routes = shared(new Mutex(new Map<u64, Inbox>()));
-  using turn = new NativeCallback<c.Turn>(() => {
-    step(state, routes);
-  });
-  // SAFETY: on the first thread, after `vui_begin`; the callback outlives the loop.
-  unsafe {
-    c.vui_run(turn.fn, turn.context);
-  }
+/** The windows still open: what `hosted` gives once the app has quit. */
+export function left(routes: shared<Mutex<Routes>>): u64[] {
   return routes.with((r) => {
     const left: u64[] = [];
     for (const [window, _] of r) {
@@ -44,7 +28,7 @@ export function eventLoop(state: shared<Hosted>): u64[] {
   });
 }
 
-/** Destroys the windows that `eventLoop` left. */
+/** Destroys the windows that were `left`. */
 export function destroy(windows: readonly u64[]): void {
   for (const window of windows) {
     // SAFETY: a window the program opened and has not closed (closing takes its route away), on the first thread,
@@ -55,29 +39,30 @@ export function destroy(windows: readonly u64[]): void {
   }
 }
 
-/** One turn: input to the windows, then the tasks of the first thread (the handlers of it). */
-function step(state: shared<Hosted>, routes: shared<Mutex<Routes>>): void {
+/** The first half of a turn: input to the windows. The tasks of the first thread (the handlers of it) run next. False: the app is over. */
+export function hear(state: shared<Hosted>, routes: shared<Mutex<Routes>>): bool {
   if (state.ended.load()) {
-    return;
+    return false;
   }
   routes.with((r) => {
     take(state, r);
     deliver(state, r);
   });
-  // Timers, sockets and tasks; std wakes the loop again when the next of them is due.
-  ForeignLoop.runReady();
-  // Not in a task: waking one from here would ask for the next turn, for ever.
+  return true;
+}
+
+/** The second half, once those tasks ran. True: the app quits, and its loop has to stop. */
+export function settle(state: shared<Hosted>, routes: shared<Mutex<Routes>>): bool {
+  // (On a desktop in no task: waking one from here would ask for the next turn, for ever.)
   turned?.();
-  if (state.quit.load()) {
-    routes.with((r) => {
-      take(state, r);
-      end(state, r);
-    });
-    // SAFETY: on the first thread, inside the loop it stops.
-    unsafe {
-      c.vui_stop();
-    }
+  if (!state.quit.load()) {
+    return false;
   }
+  routes.with((r) => {
+    take(state, r);
+    end(state, r);
+  });
+  return true;
 }
 
 /** The app's end: every inbox is closed. Windows that wait for the body are hidden; the others go at once. */

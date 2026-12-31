@@ -1,0 +1,308 @@
+// platform, in a browser: what native/vui.h asks of a system, answered by the page: `native_web.velt` calls these. (Plan:
+// docs/epics/E33-web.md.)
+//
+// Its default export is what `hostModules` of package.velt names: a function that makes the module's functions of `host`, which the page
+// gives and all of Velvet's modules share:
+//
+//     canvas, memory()    the page's canvas, and the program's memory, asked anew each time, as a view of it dies when it grows
+//     Deferred            of Velt's glue (velt_web.mjs)
+//     starts              functions called with the runtime before the program starts
+//     surface()           the number by which the GPU's side knows the canvas (gpu's gpu.mjs)
+//     typed(n)            the program took what was typed as the n-th (typing.mjs)
+//     drawn()             called for the first picture that is handed over: the page's own words go then
+//
+// A program may run where there is no document, in a worker. So a module that needs the document has two halves. `make.page(page, program)`
+// is the other one, made first, on the page; what it gives is how things stand at the start, and `make(host, page, start)` gets that. The two only
+// tell each other: `page.tell("title", "Hello")` calls `title` of what the other put into `told`. Nobody gets an answer, as it would come later;
+// what is told are numbers, texts, lists and objects of these. What the pages' halves share, `page`:
+//
+//     canvas              the element
+//     listen              what the user does on it (input.mjs)
+//     typing              what the user types by way of a field of the page (typing.mjs)
+//     hears               asks for what screen readers hear (heard.mjs)
+//
+// The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
+// event (`turn`): so what it draws for a new size is on the screen with that size.
+
+const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK] = [6, 8, 9, 20, 24, 26];
+const PAGE = 65536;
+/** An event for the program: so many numbers, then its text. */
+const [FIELDS, TEXT] = [13, 104];
+/** A page that nobody sees gets no pictures from the browser: one asked for comes this late then (ms), as on the desktops. */
+const LATE = 250;
+/** The clipboard's answer comes within this (ms), or there is none; and so long is a `paste` waited for after its key. */
+const [ANSWER, PASTE] = [2000, 100];
+const MOST = 64 << 20;
+const [DARKER, STILLER] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce"];
+
+const mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
+
+const told = new Set();
+/** Once for each: the console says what a browser doesn't do. */
+function cannot(what) {
+  if (told.has(what)) return;
+  told.add(what);
+  console.warn(`velvet: ${what}`);
+}
+
+/** The program's half. `start`: what the page's gave. */
+export default function platformHost(host, page, start) {
+  const { Deferred } = host;
+  let { size: [width, height, scale], seen, dark, still } = start;
+  const queue = [];
+  let [rt, window, windows] = [null, 0, 0];
+  let [shown, resizing] = [false, false];
+
+  // The turns. The program's loop waits for one of these two: that there is something to do (`woken`), or that all else that was ready
+  // has run (`settled`). Both are answered from here, on the browser's own stack.
+  const waits = { woken: null, settled: null };
+  const answer = (name) => {
+    const wait = waits[name];
+    waits[name] = null;
+    if (wait) wait.resolve();
+    return wait !== null;
+  };
+  const wait = (name) => () => (waits[name] = new Deferred());
+  /** After every call into the program, whoever made it: a timer, an answer from the network, or `turn`. */
+  let turning = false;
+  const turn = (begins) => {
+    if (turning || rt === null || rt.depth > 0) return;
+    turning = true;
+    try {
+      for (let due = begins; ;) {
+        if (answer("settled")) continue;
+        if (!due && queue.length === 0) return;
+        due = false;
+        if (!answer("woken")) return;
+      }
+    } finally {
+      turning = false;
+    }
+  };
+  const say = (event) => {
+    if (window === 0) return;
+    queue.push(event);
+    turn(false);
+  };
+
+  // A piece of the module's own memory, which Velt's allocator never had, for the event taken last.
+  let [at, most, nothing] = [0, 0, 0];
+  const room = (bytes) => {
+    if (bytes > most) {
+      // (At least twice as much as before: memory only grows, and the old piece stays unused.)
+      const pages = Math.ceil(Math.max(bytes, most * 2) / PAGE);
+      [at, most] = [rt.memory.grow(pages) * PAGE, pages * PAGE];
+    }
+    return at;
+  };
+  const next = () => {
+    const e = queue.shift();
+    if (e === undefined) return 0;
+    if (e.typed) host.typed(e.typed);
+    const text = e.text === undefined ? null : new TextEncoder().encode(e.text);
+    const to = room(TEXT + (text?.length ?? 0) + 1);
+    const fields = [e.kind, e.a, e.b, e.c, e.d, e.x, e.y, e.z, e.at_x, e.at_y, e.w, text === null ? 0 : to + TEXT, window];
+    new Float64Array(rt.memory.buffer, to, FIELDS).set(fields.map((v) => v ?? 0));
+    if (text !== null) {
+      const at = new Uint8Array(rt.memory.buffer, to + TEXT, text.length + 1);
+      at.set(text);
+      at[text.length] = 0;
+    }
+    return to;
+  };
+
+  // The clock of pictures: one for each that was asked for.
+  let [asked, picture, timer, last, gaps] = [false, 0, 0, 0, []];
+  const interval = () => (gaps.length === 0 ? 1 / 60 : gaps.toSorted((a, b) => a - b)[gaps.length >> 1]);
+  const frame = (ms) => {
+    asked = false;
+    const gap = (ms - last) / 1000;
+    last = ms;
+    if (gap > 0.001 && gap < 0.1) gaps = [...gaps.slice(-8), gap];
+    say({ kind: FRAME, x: ms / 1000 + interval(), y: interval() });
+  };
+  const due = () => {
+    cancelAnimationFrame(picture);
+    clearTimeout(timer);
+    if (!asked) return;
+    if (!seen) timer = setTimeout(() => frame(performance.now()), LATE);
+    else picture = requestAnimationFrame(frame);
+  };
+  const ask = () => {
+    if (asked) return;
+    asked = true;
+    due();
+  };
+
+  page.told = {
+    /** What the user did. (In a window that is closed by now it means nothing.) */
+    event: (of, event) => of === window && say(event),
+    size(...now) {
+      [width, height, scale] = now;
+      resizing = true;
+      say({ kind: RESIZE, a: 0, x: width, y: height, z: scale });
+      resizing = false;
+    },
+    seen(is) {
+      seen = is;
+      if (window === 0) return;
+      if (seen) asked = true; // one that nobody asked for, as it comes into sight
+      due();
+    },
+    dark: (on) => say({ kind: DARK, a: (dark = on) }),
+    still: (on) => say({ kind: LESS_MOTION, a: (still = on) }),
+  };
+
+  const open = (title) => {
+    window = ++windows;
+    page.tell("open", window, title);
+    return window;
+  };
+  const close = () => {
+    [window, asked, shown] = [0, false, false];
+    queue.length = 0;
+    due();
+    page.tell("close");
+  };
+  const show = (on) => {
+    shown = on !== 0;
+    page.tell("show", shown);
+  };
+
+  const imports = {
+    woken: wait("woken"),
+    settled: wait("settled"),
+    next_event: next,
+    no_text: () => (nothing ||= rt.memory.grow(1) * PAGE),
+    cannot,
+    now: () => performance.now() / 1000,
+    less_motion: () => still,
+    dark: () => dark,
+    main_modifier: () => (mac() ? 8 : 2),
+    window_open: (title) => (window === 0 ? open(title) : 0),
+    window_close: close,
+    window_title: (title) => page.tell("title", title),
+    window_show: show,
+    window_visible: () => (shown && seen ? 1 : 0),
+    window_focus() {
+      show(1);
+      page.tell("focus");
+    },
+    window_width: () => width,
+    window_height: () => height,
+    window_scale: () => scale,
+    window_resizing: () => (resizing ? 1 : 0),
+    window_cursor: (name) => page.tell("cursor", name),
+    window_tab_out: (back) => page.tell("tabOut", back !== 0),
+    window_frame: ask,
+    window_surface: () => host.surface(),
+    window_answers: (kind, a) => say({ kind, a }),
+    clipboard_set: (text) => page.tell("copy", text),
+    clipboard_ask: () => page.tell("paste"),
+  };
+  // From its start on each call into the program, also one of its timers, is followed by the end of a turn.
+  host.starts.push((program) => {
+    rt = program;
+    const enter = rt.enter;
+    rt.enter = (f) => {
+      const outermost = rt.depth === 0;
+      enter(f);
+      if (outermost && !turning) turn(true);
+    };
+  });
+  return imports;
+}
+
+/** The page's half. */
+platformHost.page = (page, program) => {
+  const { canvas } = page;
+  let [window, ending, input] = [0, null, null];
+  const say = (event) => program.tell("event", window, event);
+
+  const wants = (what) => matchMedia(`(${what})`);
+  const wish = (what) => (wants(what).matches ? 1 : 0);
+  const size = () => [canvas.clientWidth, canvas.clientHeight, devicePixelRatio];
+  const sized = () => program.tell("size", ...size());
+  const observer = new ResizeObserver(sized);
+  observer.observe(canvas);
+  const density = () => wants(`resolution: ${devicePixelRatio}dppx`).addEventListener("change", () => (sized(), density()), { once: true });
+  density();
+  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"]]) {
+    wants(what).addEventListener("change", (e) => program.tell(name, e.matches ? 1 : 0));
+  }
+  document.addEventListener("visibilitychange", () => program.tell("seen", !document.hidden));
+
+  // The clipboard. After the keys for it the browser gives the text by itself (`paste`), without asking the user; else it is asked.
+  let [pasted, pasting, awaited] = [null, false, null];
+  const askClipboard = () => {
+    const of = window; // it may be closed by the time there is an answer, and another be open
+    const over = setTimeout(() => done(null), ANSWER);
+    const done = (text) => {
+      if (text === null) cannot("the clipboard: not in a browser, or it refused");
+      clearTimeout(over);
+      if (awaited === done) awaited = null;
+      done.gave ??= (program.tell("event", of, text === null || text.length > MOST ? { kind: CLIPBOARD, a: 0 }
+        : { kind: CLIPBOARD, a: 1, text: text.replaceAll("\r\n", "\n").replaceAll("\0", "") }), true);
+    };
+    const read = () => {
+      if (done.gave) return;
+      if (!navigator.clipboard?.readText) return done(null);
+      navigator.clipboard.readText().then(done, () => done(null));
+    };
+    if (pasted !== null) return done(pasted);
+    if (!pasting) return read();
+    awaited = done;
+    setTimeout(read, PASTE);
+  };
+  const listenToClipboard = (signal) => {
+    const on = (target, name, fn, more) => target.addEventListener(name, fn, { signal, ...more });
+    const anew = (e) => {
+      pasted = null;
+      pasting = (e.code === "KeyV" && (mac() ? e.metaKey : e.ctrlKey)) || (e.code === "Insert" && e.shiftKey);
+    };
+    on(document, "keydown", anew, { capture: true });
+    on(document, "pointerdown", anew, { capture: true });
+    on(document, "paste", (e) => {
+      pasted = e.clipboardData?.getData("text/plain") ?? null;
+      if (pasted !== null) awaited?.(pasted);
+    });
+  };
+
+  program.told = {
+    open(id, title) {
+      ending = new AbortController();
+      [pasted, pasting, awaited] = [null, false, null];
+      const { signal } = ending;
+      document.title = title;
+      window = id;
+      canvas.style.visibility = "hidden";
+      input = page.listen(say, mac(), signal);
+      listenToClipboard(signal);
+      page.hears?.(say, signal); // (not there in a program that tells nothing)
+      // (Anew, as it tells the size then too, before the first picture.)
+      observer.disconnect();
+      observer.observe(canvas);
+      // The page goes for good. (One that is kept may come back, and goes on then.)
+      addEventListener("pagehide", (e) => e.persisted || say({ kind: CLOSE, a: 1 }), { signal });
+    },
+    close() {
+      ending?.abort();
+      canvas.style.cursor = "";
+    },
+    title: (title) => void (document.title = title),
+    show: (on) => void (canvas.style.visibility = on ? "" : "hidden"),
+    focus() {
+      canvas.focus({ preventScroll: true });
+      input.focused();
+    },
+    tabOut: (back) => input.tabOut(back),
+    cursor: (name) => void (canvas.style.cursor = name),
+    copy(text) {
+      const refused = () => cannot("the clipboard: not in a browser, or it refused");
+      if (!navigator.clipboard?.writeText) return refused();
+      navigator.clipboard.writeText(text).catch(refused);
+    },
+    paste: askClipboard,
+  };
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER) };
+};

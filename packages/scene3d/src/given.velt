@@ -1,0 +1,166 @@
+// scene3d (internal): `Given`, how much of what a scene wants a renderer gives it, and `Following`, by which that goes after a `Graphics`.
+
+import { DeviceLostError } from "velvet-gpu";
+import { Kit, kitFrom } from "./kit";
+import { Graphics } from "./graphics";
+import { ALL, GraphicsValues } from "./graphics_kinds";
+
+/** Read in each picture, so these are plain numbers. Without a `Graphics` it is what the renderer was made with, for good. */
+export class Given {
+  /** Samples a pixel. */
+  samples: i32;
+  /** Factors on `Renderer.scale` and on what fine models may be off. */
+  size: f64 = 1.0;
+  error: f64 = 1.0;
+  /** A factor on the size of mirrors' pictures; 0: there are none. */
+  mirrors: f64 = 1.0;
+  bloom: bool = true;
+  occlusion: bool = true;
+  /** Which values these are of. */
+  chosen: GraphicsValues = ALL;
+
+  constructor(samples: i32) {
+    this.samples = samples;
+  }
+
+  /** What `values` give of a renderer with `samples`: never more than it has. */
+  static of(values: GraphicsValues, samples: i32): Given {
+    const g = new Given(values.smoothing === "off" ? 1 : samples);
+    g.chosen = values;
+    [g.size, g.error] = [values.size, 1.0 / values.detail];
+    const { mirrors } = values;
+    g.mirrors =
+      mirrors === "off" ? 0.0 : mirrors === "low" ? 0.5 : mirrors === "medium" ? 0.7 : 1.0;
+    [g.bloom, g.occlusion] = [values.bloom, values.occlusion !== "off"];
+    return g;
+  }
+
+  /** Whether something of `to` needs shaders that this may not have. */
+  lacks(to: Given): bool {
+    return to.samples !== this.samples ||
+      (to.bloom && !this.bloom) ||
+      (to.occlusion && !this.occlusion);
+  }
+
+  /** Whether both are drawn by the same shaders. */
+  like(to: Given): bool {
+    return !this.lacks(to) && !to.lacks(this);
+  }
+
+  /** Has at once what of `to` needs no shader: numbers, and what is only taken away. */
+  ease(to: Given): void {
+    [this.size, this.error, this.mirrors] = [to.size, to.error, to.mirrors];
+    this.chosen = to.chosen;
+    [this.bloom, this.occlusion] = [this.bloom && to.bloom, this.occlusion && to.occlusion];
+  }
+
+  /** The shaders of `made` are there: has of them what `to`, chosen by now, still wants. */
+  gain(made: Given, to: Given): void {
+    this.samples = made.samples;
+    [this.bloom, this.occlusion] = [made.bloom && to.bloom, made.occlusion && to.occlusion];
+  }
+}
+
+/** One renderer's way after a `Graphics`: how far it has come, and whether somebody makes shaders for it. */
+export class Following {
+  readonly graphics: Graphics;
+  readonly #samples: i32;
+  /** The choice that the picture has, but for what waits for shaders; null: it is to be looked at anew. */
+  #seen: GraphicsValues | null;
+  #busy: bool = false;
+  /** Couldn't be made: nobody tries these shaders again until others are chosen. */
+  #failed: Given | null = null;
+  /** For another number of samples than the picture has, while some are at work on it. */
+  #next: Kit | null = null;
+  #making: i64 = 0;
+
+  constructor(graphics: Graphics, samples: i32) {
+    [this.graphics, this.#samples] = [graphics, samples];
+    this.#seen = graphics.now;
+  }
+
+  /** Something is to be done before the next picture. */
+  get due(): bool {
+    return this.#seen !== this.graphics.now;
+  }
+
+  /** What is chosen, for this renderer. */
+  get wanted(): Given {
+    return Given.of(this.graphics.now, this.#samples);
+  }
+
+  /** The picture has what is chosen now, as far as it can; `lacks`: not all. True: somebody is to make the rest. */
+  sees(lacks: bool): bool {
+    this.#seen = this.graphics.now;
+    return lacks && !this.#busy && !this.#hopeless;
+  }
+
+  get #hopeless(): bool {
+    return this.#failed?.like(this.wanted) ?? false;
+  }
+
+  /** Whether something is still to come that a renderer with `given` lacks: not what couldn't be made. */
+  waits(given: Given): bool {
+    return given.lacks(this.wanted) && !this.#hopeless;
+  }
+
+  /** `work` makes shaders for what is chosen now, beside the pictures. When the card goes meanwhile the next picture begins again. */
+  async run(work: Promise<void>): Promise<void> {
+    const { wanted } = this;
+    this.#busy = true;
+    try {
+      await work;
+      this.#failed = null;
+    } catch (e) {
+      if (!(e instanceof DeviceLostError)) {
+        this.#failed = wanted;
+        const { message } = e as Error;
+        console.error(`scene3d: these graphics can't be had, the old ones stay: ${message}`);
+      }
+    } finally {
+      this.#busy = false;
+      // (Others may have been chosen since.)
+      this.#seen = null;
+    }
+  }
+
+  begins(): void {
+    this.#making += 1;
+  }
+
+  /** What nobody took goes with the last who was at work. */
+  ends(): void {
+    this.#making -= 1;
+    if (this.#making === 0) {
+      this.rest();
+    }
+  }
+
+  kit(format: i32, samples: i32, linear: bool): Kit {
+    const kit = kitFrom(this.#next, format, samples, linear);
+    this.#next = kit;
+    return kit;
+  }
+
+  /** The kit, which is the renderer's from now on. */
+  take(): Kit | null {
+    const kit = this.#next;
+    this.#next = null;
+    return kit;
+  }
+
+  rest(): void {
+    this.#next?.dispose();
+    this.#next = null;
+  }
+}
+
+/** What pictures have that are drawn with `given`. */
+export function valuesOf(given: Given): GraphicsValues {
+  return {
+    ...given.chosen,
+    smoothing: given.samples === 1 ? "off" : "samples",
+    occlusion: given.occlusion ? "high" : "off",
+    bloom: given.bloom,
+  };
+}

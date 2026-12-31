@@ -52,6 +52,25 @@ export async function openDevice(patience = 10000, least = false) {
   return device;
 }
 
+/** What package.velt's `hostModules` names (velvet-platform's platform.mjs says what `host` is). `copied`: as for `gpuHost`. */
+export default function gpu(host) {
+  const made = gpuHost(host.device, host.memory, { copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.() });
+  let number = 0;
+  host.surface = () => (number ||= made.surface());
+  return made.imports;
+}
+
+/** Before the program begins: asks for the card. */
+gpu.ready = async (host) => {
+  try {
+    host.device = await openDevice();
+  } catch (error) {
+    error.plain = "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
+      + "at an address that begins with https.";
+    throw error;
+  }
+};
+
 /**
  * A piece of the module's own memory, which Velt's allocator never had, for what is told in one call: the function gives where
  * room for so many bytes is. The same piece each time, a larger one when that is needed.
@@ -74,7 +93,7 @@ export function lending(memory) {
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
  * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null } = {}) {
+export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null, drawn = () => {} } = {}) {
   let device = initialDevice;
   const things = new Map();
   let next = 0;
@@ -324,6 +343,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
   let painted = null;
   /** The picture of `s` as it is now, one at a time: what comes while one is on its way isn't shown. */
   const paint = (s) => {
+    // (One that comes meanwhile is painted after it: the last picture always is.)
+    s.late = s.painting;
     if (s.painting) return;
     s.painting = true;
     let done = null;
@@ -346,6 +367,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     }, () => {}).then(() => {
       s.painting = false;
       done();
+      if (s.late && s.own && !lost) paint(s);
     });
   };
 
@@ -470,9 +492,6 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       }));
     },
     job_compute: (code, entryPoint) => job(code, true, (module) => ({ compute: { module, entryPoint } })),
-    gpu_compute_new: (shader, entryPoint) => keep(pipeline(device.createComputePipeline({
-      layout: "auto", compute: { module: get(shader), entryPoint },
-    }))),
     gpu_job_run(id) {
       const j = get(id);
       j.made = j.compute ? device.createComputePipeline(j.desc) : device.createRenderPipeline(j.desc);
@@ -554,6 +573,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       drop(s.frame);
       s.frame = 0;
       shown();
+      drawn();
       if (copied) paint(s);
     },
     gpu_surface_free: (s) => void drop(s),
@@ -672,10 +692,13 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
   imports.gpu_test_least = (on) => { least = on !== 0; };
   imports.gpu_test_no_adapter = (on) => { testNoAdapter = on !== 0; };
   imports.gpu_test_held = (kind) => kind === 0 ? held.buffers : held.textures;
-  imports.gpu_test_surface = () => canvas === null ? 0 : keep({ canvas, hostCanvas: true });
+  const surface = () => canvas === null ? 0 : keep({ canvas, hostCanvas: true });
+  imports.gpu_test_surface = surface;
   for (const name of ["gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) imports[name] = no(name);
   return {
     imports,
+    /** The number by which a program names the page's canvas. */
+    surface,
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     /** Bytes of the card's memory in its textures and its buffers. (Not the pictures of the canvas itself.) */

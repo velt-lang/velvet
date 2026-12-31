@@ -1,0 +1,358 @@
+// scene3d: `Graphics`, how much of what a scene wants is given to it: a level, and single values by hand on top of it. Chosen by whoever plays, read
+// by the renderers that are made with it.
+
+import {
+  ALL,
+  fits,
+  GraphicsCost,
+  GraphicsKind,
+  GraphicsOptions,
+  GraphicsSetting,
+  GraphicsValue,
+  GraphicsValues,
+  KINDS,
+  stepped,
+  valueOf,
+  valuesFrom,
+} from "./graphics_kinds";
+
+/** What the engine's settings have at each level that a game doesn't say otherwise. `high` is all that a scene shows. */
+const LEVELS: Record<string, GraphicsValues> = {
+  low: {
+    size: 0.67,
+    smoothing: "samples",
+    occlusion: "off",
+    mirrors: "off",
+    bloom: true,
+    detail: 0.6,
+  },
+  medium: {
+    size: 0.75,
+    smoothing: "samples",
+    occlusion: "off",
+    mirrors: "low",
+    bloom: true,
+    detail: 0.8,
+  },
+  high: ALL,
+  highest: { ...ALL, detail: 1.5 },
+};
+
+/** A setting of a game's own, in the same list: the game reads it by `Graphics.of`, and does what it says. */
+export type OwnGraphics = {
+  /** With a dot in it, as "valley.trees": the engine's own names never have one, so none that comes later is the same. */
+  readonly name: string;
+  /** From the least to the most. */
+  readonly values: readonly GraphicsValue[];
+  readonly costs?: readonly GraphicsCost[];
+  /** "ready": it takes the game a while. When it is there the game alone knows; `Renderer.waits` isn't about it. */
+  readonly when?: "now" | "ready";
+  /** What each level has. */
+  readonly levels: Record<string, GraphicsValue>;
+};
+
+export type GraphicsStart = GraphicsOptions & {
+  /** The level at first: "high" without it, or the first of `levels`. */
+  level?: string;
+  /** The levels there are, in this order from the least to the most: without it low, medium, high and highest. */
+  levels?: Record<string, GraphicsValues>;
+  own?: readonly OwnGraphics[];
+};
+
+/** What was chosen, for the game to keep: plain data. */
+export type GraphicsKept = { level: string; hand: Record<string, GraphicsValue> };
+
+/**
+ * The choices of whoever plays, for any number of renderers:
+ *
+ *     const graphics = new Graphics();
+ *     const renderer = new Renderer({ graphics });
+ *     graphics.level = "medium";
+ *     graphics.set({ mirrors: "off", size: 0.7 }); // by hand, until a level is chosen
+ *     graphics.set({ size: null }); // as the level says
+ *
+ * The scene still says what it wants, and nothing here changes it: a camera without bloom has none, whatever is chosen. A renderer goes after a
+ * change by itself, from its next picture on; what needs shaders is in the picture once they are made, and nothing else waits for that.
+ */
+export class Graphics {
+  readonly #levels: Record<string, GraphicsValues>;
+  readonly #names: readonly string[];
+  readonly #own: readonly OwnGraphics[];
+  readonly #kinds: readonly GraphicsKind[];
+  #level: string;
+  /** By hand: also what is as the level says. */
+  #hand: Map<string, GraphicsValue> = new Map<string, GraphicsValue>();
+  #now: GraphicsValues = ALL;
+  #changes: i64 = 0;
+
+  constructor(start: GraphicsStart = {}) {
+    const { level, levels, own = [], ...hand } = start;
+    this.#levels = levels ?? LEVELS;
+    this.#names = Object.keys(this.#levels);
+    this.#own = [...own];
+    this.#kinds = [
+      ...KINDS,
+      ...own.map(
+        ({ name, values, costs, when }): GraphicsKind => ({
+          name,
+          values,
+          costs: costs ?? [],
+          when: when ?? "now",
+        }),
+      ),
+    ];
+    this.#level = level ?? (levels === undefined ? "high" : this.#names[0] ?? "");
+    checkLevels(this.#names, this.#levels, this.#level);
+    checkOwn(this.#own, this.#names);
+    this.set(hand);
+    this.#changes = 0;
+  }
+
+  /** What is chosen of the engine's settings. (The same object until one is chosen.) */
+  get now(): GraphicsValues {
+    return this.#now;
+  }
+
+  /** Another number after each choice: a page that is drawn only when something changed looks at it. */
+  get changes(): i64 {
+    return this.#changes;
+  }
+
+  get level(): string {
+    return this.#level;
+  }
+
+  /** All as that level says: what was set by hand goes, also by the level that is on. One change, whatever is in it. */
+  set level(name: string) {
+    if (!this.#names.includes(name)) {
+      throw new RangeError(
+        `scene3d: graphics have the levels ${this.#names.join(", ")}, not "${name}"`,
+      );
+    }
+    this.#level = name;
+    this.#hand.clear();
+    this.#changed();
+  }
+
+  /** Some of the engine's settings by hand, in one change. */
+  set(values: GraphicsOptions): void {
+    const { size, smoothing, occlusion, mirrors, bloom, detail } = values;
+    const all: [string, GraphicsValue | null | undefined][] = [
+      ["size", size],
+      ["smoothing", smoothing],
+      ["occlusion", occlusion],
+      ["mirrors", mirrors],
+      ["bloom", bloom],
+      ["detail", detail],
+    ];
+    for (const [name, value] of all) {
+      if (value !== null && value !== undefined) {
+        this.#check(name, value);
+      }
+    }
+    for (const [name, value] of all) {
+      if (value !== undefined) {
+        this.#put(name, value);
+      }
+    }
+    this.#changed();
+  }
+
+  /** The value of any setting by its name, the game's own among them. */
+  of(name: string): GraphicsValue {
+    return this.#hand.get(name) ?? this.#said(this.#kind(name).name);
+  }
+
+  /** Sets any setting by hand; null: as the level says. */
+  choose(name: string, value: GraphicsValue | null): void {
+    if (value !== null) {
+      this.#check(name, value);
+    }
+    this.#put(this.#kind(name).name, value);
+    this.#changed();
+  }
+
+  /**
+   * All that can be chosen, in the order in which one reads it: the level, the engine's settings, the game's. A row is of the moment: ask again
+   * after a change.
+   */
+  get settings(): GraphicsSetting[] {
+    const level: GraphicsSetting = {
+      name: "level",
+      values: this.#names,
+      value: this.#level,
+      byHand: false,
+      costs: ["card", "memory", "triangles"],
+      when: "ready",
+      step: (by) => {
+        const to = stepped(this.#names, this.#level, by);
+        if (to !== this.#level) {
+          this.level = `${to}`;
+        }
+      },
+      choose: (value) => {
+        this.level = `${value}`;
+      },
+    };
+    const rest = this.#kinds.map(
+      ({ name, values, costs, when }): GraphicsSetting => ({
+        name,
+        values,
+        value: this.of(name),
+        byHand: this.#hand.has(name),
+        costs,
+        when,
+        step: (by) => {
+          const to = stepped(values, this.of(name), by);
+          if (to !== this.of(name)) {
+            this.choose(name, to);
+          }
+        },
+        choose: (value) => this.choose(name, value),
+      }),
+    );
+    return [level, ...rest];
+  }
+
+  /** What is chosen, to be kept for the next start (`persist`). */
+  get kept(): GraphicsKept {
+    // (Not name by name into a record: that made arrays of the whole program slower, `scripts/no-views.sh`.)
+    return { level: this.#level, hand: Object.fromEntries<GraphicsValue>([...this.#hand]) };
+  }
+
+  /**
+   * What `JSON.stringify(graphics.kept)` once wrote, for `restore`; never throws. What isn't what it was is left out by itself: of a text that is no
+   * JSON nothing holds, and of one without `hand` the level.
+   *
+   *     graphics.restore(Graphics.read(readFileSync(file)));
+   */
+  static read(text: string): GraphicsKept {
+    let level = "";
+    const hold: [string, GraphicsValue][] = [];
+    try {
+      const all = JSON.parseValue(text);
+      level = all.get("level")?.asString() ?? "";
+      const hand = all.get("hand");
+      if (hand !== null) {
+        for (const name of hand.keys()) {
+          const one = hand.get(name);
+          const value: GraphicsValue | null =
+            one?.asString() ?? one?.asNumber() ?? one?.asBool() ?? null;
+          if (value !== null) {
+            hold.push([name, value]);
+          }
+        }
+      }
+    } catch (_) {
+      // (Nobody can read it.)
+    }
+    // (As in `kept`.)
+    return { level, hand: Object.fromEntries<GraphicsValue>(hold) };
+  }
+
+  /**
+   * What `kept` was, in one change. It may be of another version, or somebody's own work: a level, a setting or a value that there isn't is left out by
+   * itself, and the rest holds. Without a level that there is it stays at the one that is on.
+   */
+  restore(kept: GraphicsKept): void {
+    if (this.#names.includes(kept.level)) {
+      this.#level = kept.level;
+    }
+    this.#hand.clear();
+    for (const kind of this.#kinds) {
+      const value = kept.hand[kind.name];
+      if (value !== undefined && fits(kind, value, this.#isEngines(kind.name))) {
+        this.#hand.set(kind.name, value);
+      }
+    }
+    this.#changed();
+  }
+
+  #isEngines(name: string): bool {
+    return !name.includes(".");
+  }
+
+  #kind(name: string): GraphicsKind {
+    const kind = this.#kinds.find((k) => k.name === name);
+    if (kind === undefined) {
+      throw new RangeError(`scene3d: graphics have no setting "${name}"`);
+    }
+    return kind;
+  }
+
+  #check(name: string, value: GraphicsValue): void {
+    const kind = this.#kind(name);
+    if (!fits(kind, value, this.#isEngines(name))) {
+      throw new RangeError(
+        `scene3d: graphics have no ${name} "${value}": ${kind.values.join(", ")}`,
+      );
+    }
+  }
+
+  #put(name: string, value: GraphicsValue | null): void {
+    if (value === null) {
+      const _ = this.#hand.delete(name);
+    } else {
+      this.#hand.set(name, value);
+    }
+  }
+
+  /** What the level says. */
+  #said(name: string): GraphicsValue {
+    const own = this.#own.find((o) => o.name === name);
+    return own !== undefined ? own.levels[this.#level]! : valueOf(this.#levels[this.#level]!, name);
+  }
+
+  #changed(): void {
+    this.#changes += 1;
+    const next = valuesFrom((name) => this.of(name));
+    // (A choice of the game's own leaves renderers alone.)
+    if (KINDS.some((k) => valueOf(next, k.name) !== valueOf(this.#now, k.name))) {
+      this.#now = next;
+    }
+  }
+}
+
+function checkLevels(
+  names: readonly string[],
+  levels: Record<string, GraphicsValues>,
+  first: string,
+): void {
+  if (!names.includes(first)) {
+    throw new RangeError(`scene3d: graphics have the levels ${names.join(", ")}, not "${first}"`);
+  }
+  for (const name of names) {
+    for (const kind of KINDS) {
+      const value = valueOf(levels[name]!, kind.name);
+      if (!fits(kind, value, true)) {
+        throw new RangeError(
+          `scene3d: the level ${name} has ${kind.name} "${value}": ${kind.values.join(", ")}`,
+        );
+      }
+    }
+  }
+}
+
+function checkOwn(own: readonly OwnGraphics[], names: readonly string[]): void {
+  const seen = new Set<string>();
+  for (const { name, values, costs, when, levels } of own) {
+    if (!name.includes(".")) {
+      throw new Error(
+        `scene3d: a game's own setting "${name}" needs a dot in its name, as "game.${name}": the engine's have none`,
+      );
+    }
+    if (seen.has(name)) {
+      throw new Error(`scene3d: two settings are called "${name}"`);
+    }
+    seen.add(name);
+    const kind: GraphicsKind = { name, values, costs: costs ?? [], when: when ?? "now" };
+    for (const level of names) {
+      const value = levels[level];
+      if (value === undefined || !fits(kind, value, false)) {
+        throw new Error(
+          `scene3d: the setting "${name}" has no value of its own for the level ${level}`,
+        );
+      }
+    }
+  }
+}

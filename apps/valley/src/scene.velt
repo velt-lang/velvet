@@ -1,6 +1,6 @@
 // valley (internal): `Scene`, all that one sees of the valley.
 
-import { Forest } from "velvet-plants";
+import { Forest, Grass } from "velvet-plants";
 import {
   AmbientOcclusion,
   Camera,
@@ -19,12 +19,13 @@ import { eyeOf } from "./eye";
 import { Grain } from "./grain";
 import { House } from "./houses/house";
 import { Looked } from "./houses/look";
-import { isTaken, Standing, standingOn } from "./houses/places";
+import { awayFrom, isTaken, Standing, standingOn } from "./houses/places";
 import { Land, Tile } from "./land";
 import { Looks, QUICK } from "./looks";
 import { brook } from "./brook";
 import { Lantern } from "./lantern";
 import { FernPlace, Ferns, fernsMade, fernsOf } from "./low";
+import { meadowOf } from "./meadow";
 import { Rest } from "./rest";
 import { POOL } from "./shape";
 import { placeRocks, RockOptions, RockPlace, rocksOf } from "./rocks";
@@ -79,6 +80,8 @@ export class Scene {
   readonly built: Standing[];
   readonly houses: House[];
   readonly under: Under;
+  /** The grass; none in a bare valley. */
+  readonly meadow: Grass | null;
   readonly ferns: Ferns;
   /** What is in the world of the rocks. */
   rocky: Object3D[] = [];
@@ -100,6 +103,8 @@ export class Scene {
     around: 0.1,
   });
   #looks: Looks;
+  /** The wood of the looks that are being got ready. */
+  #next: Forest | null = null;
 
   /** `bare`: without what grows and without rocks, for tests. `grown` is `made`'s, which does the rest itself. */
   constructor(
@@ -115,7 +120,7 @@ export class Scene {
     this.air = new Air(world);
     this.#looks = looks;
     this.ferns = new Ferns(world, low, looks);
-    this.under = new Under(wood, low);
+    this.under = new Under(wood, low, (x, z) => awayFrom(built, x, z, 3.0));
     if (grown === null) {
       for (const tile of land.tiles()) {
         this.#lay(tile);
@@ -140,6 +145,7 @@ export class Scene {
       material: { color: rgb(0x07130f), roughness: 0.045, mirror: this.#mirror },
     });
     this.forest = trees(world, this.wood, looks);
+    this.meadow = bare ? null : meadowOf(world, land, this.under, looks);
     const looked = new Looked(this.grain.rock);
     looked.evening(1.0);
     this.houses = built.map((b) => new House(world, b.built, looked, b.place));
@@ -154,12 +160,52 @@ export class Scene {
     return this.#looks;
   }
 
-  /** Other looks from the next picture on. The trees are cards until `ready`: which of them have twigs is said when a forest is made. */
+  /**
+   * What takes a while for other looks, begun while the old ones still show: another wood, if its trees have twigs to another distance. It
+   * stands in the same places as the old one, so nobody sees that for some pictures there are two.
+   */
+  async grow(looks: Looks): Promise<void> {
+    const { twigs, trees: middle, shadows } = this.#looks;
+    if (looks.twigs === twigs && looks.trees === middle && looks.shadows === shadows) {
+      return;
+    }
+    const next = trees(this.world, this.wood, looks);
+    this.#next = next;
+    await next.ready(this.camera.position);
+  }
+
+  /** What `grow` began isn't wanted any more. */
+  forgo(): void {
+    this.#next?.dispose();
+    this.#next = null;
+  }
+
+  /** Does `what` as if the light were already that of `looks`: for a renderer that is to know what it will need. */
+  tried<T>(looks: Looks, what: () => T): T {
+    const { camera } = this;
+    const had = camera.ambientOcclusion;
+    this.air.wear(looks);
+    camera.ambientOcclusion = looks.corners ? had ?? new AmbientOcclusion() : null;
+    try {
+      return what();
+    } finally {
+      this.air.wear(this.#looks);
+      camera.ambientOcclusion = had;
+    }
+  }
+
+  /** Other looks from the next picture on, with the wood that `grow` made for them. */
   wear(looks: Looks): void {
     this.#looks = looks;
-    this.forest.dispose();
-    this.forest = trees(this.world, this.wood, looks);
+    if (this.#next !== null) {
+      this.forest.dispose();
+      this.forest = this.#next;
+      this.#next = null;
+    }
     this.ferns.wear(looks);
+    if (this.meadow !== null) {
+      this.meadow.far = looks.grass;
+    }
     this.#wear(looks);
   }
 
@@ -205,7 +251,7 @@ export class Scene {
 
   /** Until all is there that is seen from `eye`. */
   async ready(eye: Vec3): Promise<void> {
-    await this.forest.ready(eye);
+    await Promise.all([this.grain.ready(), this.forest.ready(eye), this.meadow?.ready(eye)]);
     await this.ripples.ready();
   }
 
@@ -223,12 +269,14 @@ export class Scene {
     this.world.time += seconds;
     this.forest.update(eye, seconds);
     this.ferns.look(eye);
+    this.meadow?.update(eye);
     for (const house of this.houses) {
       house.draw(eye, seconds);
     }
   }
 
   dispose(): void {
+    this.forgo();
     this.forest.dispose();
     this.#sheet.dispose();
     this.ripples.dispose();

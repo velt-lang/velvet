@@ -3,7 +3,7 @@
 **Goal:** a game looks as good as the card it runs on allows, and runs as fast as its screen, without its author measuring cards and
 without the player having to know what a shadow map is. Who wants to choose by hand can choose each thing.
 
-**Status:** a plan; nothing is built. Names may change until piece 1 is merged. **Folder:** `packages/scene3d`; plants read the same
+**Status:** the valley has a page of its own with levels, values by hand and `most` (`apps/valley/src/settings.velt`); of the engine's part nothing is merged. Names may change until piece 1 is. **Folder:** `packages/scene3d`; plants read the same
 object. **First users:** the valley (E28) and the city (`apps/neon`).
 
 **Why now:** at 2560 by 1440 and 4 samples the valley takes about 41 to 43 ms a picture on an M4, where 60 a second leave 16.7. No single
@@ -34,7 +34,7 @@ const wood = new Forest(world, { graphics, … });
 
 graphics.level = "medium";                        // all of it
 graphics.set({ shadows: "low", mirrors: "off" }); // these by hand, on top of the level
-graphics.set({ shadows: null });                  // as the level says again
+graphics.set({ shadows: null });                  // as the level says
 graphics.now.shadows;                             // what holds
 ```
 
@@ -48,7 +48,7 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 | `shadows` | `off`, `low`, `medium`, `high` | pixels of a map (1024, 2048), how many maps, a factor on the reach | card, memory; draw calls | at once |
 | `softShadows` | on, off | edges as wide as the light is large (`Light.size`) | card | when ready |
 | `occlusion` | `off`, `low`, `high` | ambient occlusion: `high` is today's, worked out at half the picture's size; `low` is new, with fewer looks around | card | when ready |
-| `mirrors` | `off` (the sky only), `low`, `high` | a factor on their size, and their samples | card; draw calls | when ready |
+| `mirrors` | `off` (the sky only), `low`, `medium`, `high` | a factor on their size: 0.5, 0.7, 1 | card; draw calls | at once |
 | `bloom` | on, off | the light around what is bright | card | when ready |
 | `plants` | 0.5 to 1.5 | how far leaves, ferns and grass are drawn, and how dense | triangles | at once |
 | `detail` | 0.5 to 2 | `fineError`, and where simpler forms begin | triangles | at once |
@@ -61,11 +61,39 @@ So its values are steps or factors, and never the scene's own metres. A renderer
   of today costs nothing that could be measured; shafts of light in it, once there are any, get a setting.
 - Text and menus have no part in it: they are drawn at full size, always.
 
+**What is built** (piece 1, `packages/scene3d/src/graphics.velt`): `size`, `smoothing`, `occlusion`, `mirrors`, `bloom`, `detail`.
+
+- Graphics only take away. `size` is a factor on `Renderer.scale`, `detail` divides `fineError`, and a renderer with 1 sample keeps 1; a camera without bloom has none, whatever is chosen.
+- Nobody calls anything after a choice: each renderer made with the object sees it at its next picture. What needs no shader is in that picture: size, mirrors, detail, and all that is
+  only taken away. Smoothing, and bloom or occlusion that comes back, are there once their shaders are made; until then the picture has what it had, and nothing else waits for them.
+  So a size that moves by itself in every picture holds nothing up. The last choice wins.
+- `Graphics.now` is what is chosen, `Renderer.given` what the picture has, and `Renderer.waits` says that shaders are being made: a page then says "getting ready".
+- What can't be made is said once, and the old picture stays.
+- `Graphics.changes` counts the choices. `scene3d` knows no signals, so a page that is made of components keeps that number in one of its own.
+
+## 1b. A game's own settings
+
+How far ferns reach, how many people walk in a street: only the game knows. It puts such a setting into the same object, and then a level sets it, the page shows it, and
+what is kept has it, all in one list.
+
+```ts
+const graphics = new Graphics({
+  own: [{ name: "valley.trees", values: ["near", "far"], costs: ["triangles"], levels: { low: "near", medium: "near", high: "far", highest: "far" } }],
+});
+graphics.of("valley.trees");  // the game reads it, and does what it says
+```
+
+- **Its name has a dot**, or making the object throws. The engine's names never have one, so a setting that the engine gets later can't be one of a game's.
+- Each level needs a value for it. `when: "ready"` says that it takes the game a while; when it is there the game knows, and `Renderer.waits` is about the renderer alone.
+- `graphics.kept` is the level and what was set by hand, plain data for `persist`. `restore` takes it back, and leaves out one by one what there isn't any more;
+  `Graphics.read` gives it from a file's text, also from a damaged one.
+
 ## 2. Levels
 
-`low`, `medium`, `high`, `highest`: each is a plain table with a value for every setting. A game changes some values
-(`new Graphics({ levels: { low: { plants: 0.7 } } })`) or adds a level with a name of its own. What is set by hand lies on top and stays when the
-level changes. A first draft, to be looked at in both games before it holds:
+`low`, `medium`, `high`, `highest`: each is a plain table with a value for every setting. A game gives its own instead, with names of its own
+(`new Graphics({ level: "fine", levels: { quick: {…}, fine: {…} } })`), in the order in which they are stepped through; one without a value for a setting doesn't compile. What is set by hand lies on top
+until a level is chosen, also the one that is on: that takes all of it back, as one change. (A game that wants the other keeps `graphics.kept.hand` and sets it again.) A first guess: neither is it measured on the Mac and the PC, nor looked at in both games.
+Until occlusion has a `low`, `medium` has none:
 
 | | `low` | `medium` | `high` | `highest` |
 |---|---|---|---|---|
