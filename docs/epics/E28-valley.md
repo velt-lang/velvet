@@ -52,7 +52,7 @@ No code asks for a system or a card.
 | The pool's mirror | 0.35 of the picture | 0.5 | 0.75 | 1 |
 | Rocks may be off by | 2 pixels | 1.5 | 1 pixel | 0.5 |
 
-`Pace` finds the size, by the screen's own rate or the part of it that was chosen; words and figures over the picture stay sharp. What needs other shaders or
+The renderer finds the size, for 60 pictures a second or as many as were chosen; words and figures over the picture stay sharp. What needs other shaders or
 another wood is made ready while pictures go on in the old looks (by the renderer, and in `src/sight.velt`). Half or a third of
 the screen's pictures are those that the window says are due, each second or third one (`src/beat.velt`): nothing waits by a clock of its own.
 
