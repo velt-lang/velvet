@@ -20,7 +20,7 @@ const contents = [
 ].join("\n");
 await build({
   stdin: { contents, resolveDir: apps, loader: "ts" }, outfile, bundle: true, minify: !process.env.PLAIN, format: "iife", target: "es2022", charset: "utf8",
-  logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks], alias: { "ui/block": `${ui}/block.ts`, velvet: `${ui}/index.ts` },
+  logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks], alias: { "ui/block": `${ui}/block.ts`, "ui/part": `${ui}/part.ts`, "ui/props": `${ui}/props.ts`, velvet: `${ui}/index.ts` },
 });
 const js = readFileSync(outfile);
 console.log(`the common apps' script: ${js.length} bytes, ${gzipSync(js, { level: 9 }).length} with gzip`);

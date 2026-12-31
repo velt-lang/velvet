@@ -5,7 +5,7 @@ import type { Define, Signal } from "velvet";
 import { say } from "./said";
 
 type Theme = { name: string };
-const theme = defineInjectable<Theme>(() => ({ name: "light" }));
+const theme = defineInjectable<Theme>("theme", () => ({ name: "light" }));
 
 /** What each page has one of, and each request of a server: made when it is first asked for. */
 class Basket {
@@ -20,7 +20,7 @@ class Basket {
     this.things.value = [...this.things.value, thing];
   }
 }
-const basket = defineInjectable<Basket>((cx) => new Basket(cx.signal<string[]>(["book"])));
+const basket = defineInjectable<Basket>("basket", ({ signal }) => new Basket(signal<string[]>(["book"])));
 
 const Shows = component<{ id: string }>(({ props, inject }) => {
   const t = inject(theme);

@@ -19,7 +19,7 @@ const Book = component<{ id: number }>(({ props, useData }) => {
         ready: (title) => (
           <h2>
             {title}
-            <button id="refresh" onClick={() => { void book.refresh(); }}>Refresh</button>
+            <button id="refresh" onClick={() => book.refresh()}>Refresh</button>
           </h2>
         ),
       })}
