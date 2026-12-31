@@ -136,6 +136,8 @@ function listen(page, say, mac, signal) {
   };
   const keyDown = (e) => {
     // An input method's own, as are all keys of a phone's keyboard: they have no place. What they do is told by typing.mjs.
+    // (A reader may send a key to what it is at.)
+    if (page.heard?.contains(e.target) && e.target !== page.meant) page.wants(e.target);
     const takes = typing.on && e.target === field;
     if (takes && (e.isComposing || e.keyCode === 229 || e.key === "Dead" || e.key === "Process" || e.key === "Unidentified" || !e.code || e.code === "Unidentified")) return;
     if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) return tab(e);

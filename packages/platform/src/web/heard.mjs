@@ -9,7 +9,7 @@ const [HEARD, ASK] = [31, 32];
 /** Most have no reader, and pay for one: while things go on changing the program tells of them only so often (seconds). */
 const EVERY = 0.2;
 /** What may be asked for (VUI_ASK_...). */
-const PRESS = 1;
+const [PRESS, FOCUS, STEP, SET_NUMBER, OPEN, CLOSE, SHOW, MENU] = [1, 2, 4, 8, 64, 128, 256, 1024];
 /** velvet-a11y's format (packages/a11y/src/bytes.velt), and its roles in their order (role.velt). */
 const VERSION = 3;
 const ROLES = ("alert alertdialog application article button cell checkbox columnheader combobox dialog document form grid gridcell group heading img " +
@@ -48,6 +48,15 @@ heardHost.page = (page, program) => {
   canvas.after(all, ...spoken);
   page.heard = all;
 
+  /** Its element: one that can be set to a number is a slider of the browser's, as each reader knows how to move that. */
+  const made = (it) => {
+    if (!(it.can & (STEP | SET_NUMBER))) return box("");
+    const e = document.createElement("input");
+    e.style.cssText = box("").style.cssText;
+    e.type = "range";
+    return e;
+  };
+
   let say = () => {};
   /** By their numbers: `e`, its element; `it`, what was told of it last; `says`, its attributes. */
   const nodes = new Map();
@@ -59,6 +68,9 @@ heardHost.page = (page, program) => {
     for (const [name, value] of Object.entries(says)) if (value !== undefined && node.says?.[name] !== value) node.e.setAttribute(name, value);
     node.says = says;
     node.e.id = idOf(id);
+    if (node.it.can & FOCUS || node.e === page.meant) node.e.tabIndex = -1;
+    else node.e.removeAttribute("tabindex");
+    if (node.e.type === "range") return range(node.e, node.it);
     // (What a combobox shows is what is in it, for the web.)
     const text = node.it.role === "combobox" ? node.it.valueText ?? "" : node.it.text;
     if (node.it.children.length === 0 && node.e.textContent !== text) node.e.textContent = text;
@@ -87,15 +99,14 @@ heardHost.page = (page, program) => {
   const focus = (id) => {
     const node = nodes.get(id);
     const types = ["textbox", "searchbox", "combobox"].includes(node?.it.role);
-    const before = page.meant;
-    page.meant = node && !types ? node.e : null;
+    // (In a list the one in question.)
+    page.meant = node && !types ? (nodes.get(node.it.active) ?? node).e : null;
     if (page.meant) page.meant.tabIndex = -1;
     if (page.has) page.typing.take();
-    if (before !== page.meant) before?.removeAttribute("tabindex");
     const { field } = page.typing ?? {};
     if (!field) return;
     const plain = { "aria-label": canvas.getAttribute("aria-label") ?? undefined };
-    for (const name of ["aria-label", "aria-labelledby", "aria-description", "aria-describedby", "aria-invalid", "aria-required"]) {
+    for (const name of NAMED) {
       const value = (types ? node.says : plain)[name];
       if (value === undefined) field.removeAttribute(name);
       else if (field.getAttribute(name) !== value) field.setAttribute(name, value);
@@ -112,7 +123,13 @@ heardHost.page = (page, program) => {
     take(bytes) {
       const update = read(bytes);
       if (update === null) return void console.error("velvet: what screen readers are to hear is of another version of velvet-a11y");
-      for (const [id, it] of update.nodes) nodes.set(id, { e: box(""), ...nodes.get(id), it });
+      for (const [id, it] of update.nodes) {
+        const old = nodes.get(id);
+        const e = made(it);
+        const same = old?.e.localName === e.localName;
+        if (old && !same) old.e.remove();
+        nodes.set(id, same ? { ...old, it } : { e, it });
+      }
       // (What has the focus may go now, or move in the tree, which takes the focus from it: that is no matter of the program's.)
       page.moving = true;
       for (const id of update.gone) {
@@ -137,14 +154,58 @@ heardHost.page = (page, program) => {
     },
   };
 
-  // A reader presses the element itself. (One that touches the screen there instead touches the canvas.)
-  all.addEventListener("click", (event) => {
-    for (let e = event.target; e !== all; e = e.parentNode) {
+  // What a reader does with the elements is asked of the program. (One that touches the screen there instead touches the canvas.)
+  /** The number of `e`, or of the nearest around it that can one of these (all: any). */
+  const idAt = (e, can = -1) => {
+    for (; e && e !== all; e = e.parentNode) {
       const id = [...nodes].find(([, node]) => node.e === e)?.[0];
-      if (id === undefined || !(nodes.get(id).it.can & PRESS)) continue;
-      return say({ kind: ASK, a: PRESS, c: Number(BigInt.asIntN(32, id)), d: Number(id >> 32n) });
+      if (id !== undefined && (can === -1 || nodes.get(id).it.can & can)) return id;
     }
+  };
+  const ask = (id, a, more) => say({ kind: ASK, a, c: Number(BigInt.asIntN(32, id)), d: Number(id >> 32n), ...more });
+  all.addEventListener("click", (event) => {
+    const id = idAt(event.target, PRESS | OPEN | CLOSE);
+    if (id === undefined || isOff(nodes.get(id).it)) return;
+    const { can } = nodes.get(id).it;
+    ask(id, [PRESS, OPEN, CLOSE].find((one) => can & one));
   });
+  all.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    const id = idAt(event.target, MENU);
+    if (id !== undefined && !isOff(nodes.get(id).it)) ask(id, MENU);
+  });
+  all.addEventListener("focusin", ({ target }) => {
+    if (target !== page.meant) page.wants(target);
+  });
+  /** A reader is at `e`, and the program's focus elsewhere: it is to go there. */
+  page.wants = (e) => {
+    const id = idAt(e, FOCUS);
+    if (id !== undefined) ask(id, FOCUS);
+  };
+  all.addEventListener("input", ({ target }) => {
+    const id = idAt(target);
+    const { it } = nodes.get(id);
+    if (sets(it)) ask(id, SET_NUMBER, { x: Number(target.value) });
+    else ask(id, STEP, { b: Number(target.value) > 1 ? 1 : -1 });
+    range(target, it); // until the program says what it is now
+  });
+  // A reader brings what it comes to into view, by which the box around it scrolls here. That is the program's to do: it hears of the one that was meant.
+  all.addEventListener("scroll", ({ target: e }) => {
+    const [x, y] = [e.scrollLeft, e.scrollTop];
+    if (x === 0 && y === 0) return;
+    [e.scrollLeft, e.scrollTop] = [0, 0];
+    const around = e.getBoundingClientRect();
+    /** How far from where a browser puts one: at the edge that it came over, or in the middle. */
+    const off = (one) => {
+      const r = one.getBoundingClientRect();
+      const [left, top] = [r.left - around.left - x, r.top - around.top - y];
+      const way = (at, size, all, by) => (by === 0 ? 0 : Math.min(Math.abs(by > 0 ? at + size - all : at), Math.abs(at + size / 2 - all / 2)));
+      return way(left, r.width, around.width, x) + way(top, r.height, around.height, y);
+    };
+    const within = [...nodes].filter(([, node]) => node.it.can & SHOW && node.e !== e && e.contains(node.e));
+    const [id] = within.reduce((best, [id, node]) => (off(node.e) < best[1] ? [id, off(node.e)] : best), [undefined, Infinity]);
+    if (id !== undefined) ask(id, SHOW);
+  }, { capture: true });
 
   page.hears = (tell, signal) => {
     say = tell;
@@ -155,6 +216,23 @@ heardHost.page = (page, program) => {
 };
 
 const idOf = (id) => `velvet-${id}`;
+const isOff = ({ states }) => ((states >> 7) & 1) === 1;
+
+/** What the page's field for typing takes over from the field of the app. */
+const NAMED = ["role", "aria-label", "aria-labelledby", "aria-description", "aria-describedby", "aria-placeholder", "aria-invalid", "aria-required",
+  "aria-readonly", "aria-expanded", "aria-haspopup", "aria-activedescendant"];
+
+/** It can be set to a number, and not only made more or less. */
+const sets = (it) => (it.can & SET_NUMBER) !== 0 && it.min !== undefined && it.max !== undefined && it.value !== undefined;
+/** The browser's slider as the program has it; where that only knows more and less it stands in the middle of three. */
+function range(e, it) {
+  const [min, max, step, value] = sets(it) ? [it.min, it.max, it.step ?? "any", it.value] : [0, 2, 1, 1];
+  Object.assign(e, { min, max, step });
+  e.value = value;
+  if (!sets(it) && !it.valueText && it.value !== undefined) e.setAttribute("aria-valuetext", it.value);
+  // (Else a browser says that it lies.)
+  Object.assign(e.style, (it.states >> 22) & 2 ? { writingMode: "vertical-lr", direction: "rtl" } : { writingMode: "", direction: "" });
+}
 
 /** The attributes of a node; undefined: it has none of that name. */
 function saysOf(it, named) {
@@ -190,6 +268,7 @@ function saysOf(it, named) {
     "aria-sort": word(SORTS, 20),
     "aria-orientation": word(TURNS, 22),
     "aria-keyshortcuts": some(it.keys),
+    "aria-activedescendant": it.active === undefined ? undefined : named([it.active]),
     "aria-labelledby": some(named(it.labelledBy)),
     "aria-describedby": some(named(it.describedBy)),
   };
@@ -243,7 +322,7 @@ function read(bytes) {
     part(5, () => (it.value = f64()));
     part(6, () => (it.min = f64()));
     part(7, () => (it.max = f64()));
-    part(8, f64); // the step
+    part(8, () => (it.step = f64()));
     part(9, () => (it.level = whole()));
     part(10, () => (it.count = whole()));
     part(11, () => (it.index = whole()));
@@ -251,7 +330,7 @@ function read(bytes) {
     part(13, () => (it.children = list(id)));
     part(14, () => (it.labelledBy = list(id)));
     part(15, () => (it.describedBy = list(id)));
-    part(16, id); // the one in question
+    part(16, () => (it.active = id()));
     part(17, () => (at += 24)); // the selection
     part(18, () => (it.text = text()));
     for (const bit of [19, 20, 21, 22, 23]) part(bit, () => list(i32)); // where its letters, words and lines are
