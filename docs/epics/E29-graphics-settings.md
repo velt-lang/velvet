@@ -133,6 +133,9 @@ renderer.shown(seconds, interval);           // after each picture that was show
 - **What isn't drawn is left out evenly.** `every` says how many of the screen's pictures there are to one of the game's: 2 for 60 on a screen of 120. Where the aim is no whole part of the
   screen's rate it is the next that is more: 72 for 60 on a screen of 144. On a slower screen than the aim it is the screen's own.
 - **A size chosen by hand stays,** also when the aim is missed.
+- **The bounds go with what is chosen.** Something set by hand to more than the level has moves the least size up to that of the first level that has as much: the shadows of a high
+  level aren't drawn in the coarse picture of a low one. The size goes on from where it is.
+- **It says when it is too much.** `renderer.tooMuch`: pictures were late for two seconds, the card is why, and the size can't get smaller, or was chosen. A page of settings says so.
 - **Time that isn't the game's says nothing:** a window that nobody sees, a level that is loaded, a machine that slept, shaders that are made. Nor does the second after it.
 - The city doesn't use it yet: it draws into a smaller picture of its own and colours that, with a `Pace` of its own.
 
