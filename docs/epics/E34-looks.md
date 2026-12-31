@@ -8,12 +8,11 @@ valley is the first user. **Beside it:** E29 (graphics settings) decides how muc
 ## What was looked at, and what wasn't
 
 Stills at 1600 by 900 in the last light (27 December, before there were two looks: about what `fine` is now, the third of four levels; the crops are from these), at 1920 by 1080 at dawn in `fine`, and the golden pictures.
-**Not seen yet:** the valley by day (it has one hour, and no other), and the new level `highest`. Pictures of both are to come; what they show may
-change the order below. Flicker can't be seen in a still at all: that one is told from walking through it.
+Then thirteen at `highest`, 1920 by 1080 at full size (31 December), three of them from as near as one gets. **Not seen yet:** the valley by day, as it has one hour and no other; those pictures may change the order below. Flicker can't be seen in a still at all: that one is told from walking through it.
 
 Part of a first impression isn't in this list, as it is the settings: `quick` begins at 0.6 of the width and height with one sample a pixel, no darkened
 corners, cards for trees from 45 m on and ferns to 60 m at most. On a good card that is the wrong place to begin. E29's first start (piece 5) mends it.
-But the faults below are there in `fine` too: **no setting takes them away.**
+But the faults below are there at `highest` too: **no setting takes them away.** All six were looked for in its pictures and are in them (but for the flicker, which no still shows); the order stays. What `highest` does show well are the rocks, soft shadows and the sun on the water.
 
 ## What gives it away, the worst first
 
@@ -34,6 +33,10 @@ Half of most pictures is ground, and there is nothing on it: no blade, no twig, 
 needles, moss, grass, mud and rock by rules that are good, but each is **two colours and the same image of noise**, so all are one blurred brown.
 The ferns stand on it like things put on a table. On steep rock the noise becomes a smear.
 
+![The ground at one's feet, at `highest`](../images/looks/ground-close.jpg)
+
+At one's feet, at the highest level: flat spots with sharp edges on a blurred brown. Nothing has a height, and the fern has no middle: one sees the ground through it.
+
 *There already:* the rules for what lies where, wet strips at the water, `sow` for placing by rules, wind, ferns with three forms and an end that the
 ground's colour hides. *Missing:* grass as a kind of plant, small things that lie about, and materials with a structure of their own.
 
@@ -42,18 +45,19 @@ ground's colour hides. *Missing:* grass as a kind of plant, small things that li
 ![Spruces against the sky](../images/looks/leaves.jpg)
 
 While one walks, trees farther off flicker: small places where one sees through them, that come and go. It happens in motion only, at a level with four samples too; close by, and while
-standing still, leaves are good. What the code says about that (read, not yet measured):
+standing still, leaves are good. What was measured since, on a walk through the wood beside the same with 16 samples:
 
-- **The change of one form for another** is the first suspect. For 0.3 seconds a tree is there twice, and a hash of the pixel says which of the two may draw there (`hidden` in `plants/src/materials.velt`). Where both have a leaf that leaves no hole. Where
-  only one has, its share of pixels is missing, and one looks through. It begins only when the eye moves, for up to 40 trees at once, at the distances where forms change; and the pattern stays on the screen while the tree moves under it.
-- **Samples that are always the same ones.** `shader_holes.velt` turns the alpha at a leaf's edge into so many of the pixel's samples, but always counts from the first. Two half-covered leaves behind each other cover the same two of four, and what is behind both shows.
+- **A picture smaller than the window** is what counts most. At 0.6 of the width and height the wood flickers a fifth more than at full size, a birch close by nearly a third more. Each time that size changes by itself, the whole picture jolts once, the far wood too, which hardly flickers otherwise.
+- **Leaves that are asked once a pixel.** With the alpha looked at in each of the four samples a birch close by flickers a fifth less, the whole wood a tenth less.
+- **Samples that are always the same ones.** `shader_holes.velt` turns the alpha at a leaf's edge into so many of the pixel's samples, but always counts from the first. Turning them by place gives about a tenth.
+- **Not the change of forms.** For 0.3 seconds a tree is there twice, and a hash of the pixel says which may draw there (`hidden` in `plants/src/materials.velt`). That was the first suspect when the code was read; taking the pattern away made no difference.
 - **One sample** has no edge between yes and no: at `quick` every fine leaf is one or the other, and a smaller picture makes it worse.
 
 Against the sky a spruce is made of few, large fans of needles, so that its outline is spikes. The far wood repeats a few cones, and its cards know the tree from eight sides at the eye's height only: from above
 they are wrong. Sunlit green is so strong that it leaves the picture.
 
-*There already:* edges that cover some of a pixel's samples (alpha to coverage, worked out in the shader, for leaves and cards alike), smaller images that keep how much is cut out (`cutout.velt`), light through leaves, a change between forms. *In work:* the flicker's cause, and smoothing over time (E29, pieces 8 to 10).
-*Missing:* a change of forms without holes, samples that differ from leaf to leaf, finer branches, cards that can be seen from above.
+*There already:* edges that cover some of a pixel's samples (alpha to coverage, worked out in the shader, for leaves and cards alike), smaller images that keep how much is cut out (`cutout.velt`), light through leaves, a change between forms. *In work:* smoothing over time (E29, pieces 8 to 10).
+*Missing:* alpha asked at each sample, a size that changes seldom, samples that differ from leaf to leaf, finer branches, cards that can be seen from above.
 
 ### 3. Shade without light in it
 
@@ -90,7 +94,9 @@ above there is a grey band where sky and land should meet. A third of most pictu
 
 ![A birch by the pool](../images/looks/birch.jpg)
 
-A birch is a white post that shines in the shade, with small dashes at even distances; the trunk goes into the ground without a root. Moss on
+![A birch from a metre away, at `highest`](../images/looks/birch-close.jpg)
+
+A birch is a white post that shines in the shade, with small dashes at even distances; the trunk goes into the ground without a root. From a metre away its marks come again every few hand's breadths, and a fine net of squares lies over the bark. Moss on
 rocks has hard edges. All of these are images of some 256 pixels drawn by code. The shapes of the rocks are good, and are not the problem.
 
 ## How others do it
@@ -165,7 +171,7 @@ samples alone were 7 to 9 ms on an M4 (E29), which smoothing over time may give 
 *What one sees:* grass in tufts that bends in the wind, thick in clearings and at the water, thin under spruces; twigs, cones and small stones; a path with an edge; and below it needles, moss
 and earth that differ in structure, not only in colour. Steep rock without the smear.
 
-*How:* `Grass` in `velvet-plants` beside the fern: blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
+*How:* `Grass` in `velvet-plants` beside the fern (being written: a meadow around the eye whose blades the card puts on the ground): blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
 the ground's normal for its light, so that its end isn't seen. Places by `sow`, from the same rules as `earth.velt`. The ground gets four materials in an array, made by code first, then scanned ones in the same places.
 
 *Cost elsewhere:* placing 100,000 objects and more by rules took [about 0.25 ms](https://www.guerrilla-games.com/media/News/Files/GDC2017_VanMuijden_GPUBasedProceduralPlacementInHorizonZeroDawn.pdf) of a PlayStation 4's card. For drawing grass one finds
@@ -180,10 +186,10 @@ the ground's normal for its light, so that its end isn't seen. Places by `sow`, 
 *What one sees:* walking through the wood without flicker. Spruces that are soft at their edges, a far wood of trees that differ, also from the hill. Bark with relief, birches that are grey-white and darker in the
 shade, and a foot with roots. Green that belongs in the picture.
 
-*How:* in this order, each worth something alone. (a) The flicker's cause, once it is measured. If it is the change of forms: the new one is there whole before the old one goes, so that there is no hole at any time, or both share a pixel's samples. And the samples of a leaf's edge begin elsewhere for each leaf and depth. (b) Smoothing over time, **which is E29's pieces 8 and 9 and stays there**: the only cure for levels with
+*How:* in this order, each worth something alone. (a) What was measured under 2: the alpha asked at each sample, a size that tries to grow seldom, and samples of a leaf's edge that begin elsewhere for each leaf and depth. (b) Smoothing over time, **which is E29's pieces 8 and 9 and stays there**: the only cure for levels with
 one sample or a smaller picture. (c) Twig images with more and thinner needles, three or four per kind. (d) Cards with pictures from above as well. (e) Bark, and the leaves' colours.
 
-*Cost elsewhere:* two forms at once for 0.3 seconds are paid already; both whole draw more pixels, for at most 40 trees. For edges by samples, which we have, Godot says "moderate" and gives no figure. Cards from more sides take memory, not time: 24 pictures where there are 8 are three times as much.
+*Cost elsewhere:* alpha at each sample is four reads where there is one, at leaves only: to be measured. For edges by samples, which we have, Godot says "moderate" and gives no figure. Cards from more sides take memory, not time: 24 pictures where there are 8 are three times as much.
 
 *Levels:* (a) on all, and what concerns samples wherever `smoothing` has them; (b) by E29; the rest on all.
 
@@ -251,5 +257,5 @@ The same four views of the valley are drawn before and after each step from the 
 
 ## Open
 
-- By day, at dusk and at `highest`: pictures, and with them the order of 2 and 3.
+- By day and at dusk: pictures, and with them the order of 2 and 3.
 - Whether the grid of step 3 is the valley's own or `scene3d`'s. (By E28's second rule: a second game would need it, so `scene3d`'s, but not until the valley has proved it.)
