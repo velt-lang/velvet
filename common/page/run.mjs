@@ -17,7 +17,7 @@ const [script, ...named] = process.argv.slice(2);
 const folder = new URL("../apps/", import.meta.url);
 const apps = named.length > 0 ? named : readdirSync(folder).filter((f) => f.endsWith(".steps")).map((f) => basename(f, ".steps"));
 const modes = (process.env.MODES ?? (process.env.SERVER ? "fresh,takeover,early" : "fresh")).split(",");
-const look = readFileSync(new URL("look.js", import.meta.url)), code = readFileSync(script);
+const look = readFileSync(new URL("look.js", import.meta.url)), code = modes.join() === "written" ? "" : readFileSync(script);
 const server = modes.some((m) => m !== "fresh") ? await startServer(process.env.SERVER) : null;
 
 const page = createServer((request, response) => {

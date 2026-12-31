@@ -1,0 +1,151 @@
+// velvet/server: what an answer is made of, beside what common/apps show: its head, its parts, and what happens when something fails.
+
+import { describe, expect, it } from "velt/test";
+import { component, pageResponse, pageText, ServerOut } from "../src/lib";
+import type { Shell } from "../src/lib";
+
+const SHELL: Shell = { html: "<!doctype html><title></title><body><!--app--></body>" };
+
+const out = (path: string): ServerOut => new ServerOut(
+  new Request(`http://x${path}`),
+  new AbortController().signal,
+);
+
+/** The answer's parts, as they came. */
+async function parts(r: Response): Promise<string[]> {
+  const all: string[] = [];
+  const text = new TextDecoder();
+  if (r.body !== null) {
+    for await (const chunk of r.body) {
+      all.push(text.decode(chunk));
+    }
+  }
+  return all;
+}
+
+/** Answers when the test says so. */
+class Later {
+  good: (value: string) => void = (value) => {};
+  bad: (error: Error) => void = (error) => {};
+  readonly answer: Promise<string>;
+
+  constructor() {
+    this.answer = new Promise<string>((good, bad) => {
+      this.good = good;
+      this.bad = bad;
+    });
+  }
+}
+
+const Loads = component<{ from: Later; late: boolean }>(({ props, useData }) => {
+  const data = useData("k", () => props.from.answer, { late: props.late });
+  return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+});
+
+describe("the head", () => {
+  it("status, title, headers and meta are the component's to say, and are escaped", async () => {
+    const App = component(({ request, response }) => {
+      response.status = 404;
+      response.title = `</title><script>${new URL(request.url).pathname}`;
+      response.headers.set("x-own", "1");
+      response.meta("description", "first");
+      response.meta("description", "a \"b\" <c>");
+      return () => <p>no</p>;
+    });
+    const o = out("/none");
+    const r = await pageResponse((out) => App({}, out), o, SHELL);
+    expect(r.status).toBe(404);
+    expect(r.headers.get("x-own")).toBe("1");
+    expect((r.headers.get("content-type") ?? "").toLowerCase()).toBe("text/html; charset=utf-8");
+    const html = await r.text();
+    expect(html.includes("<title>&lt;/title&gt;&lt;script&gt;/none</title>")).toBe(true);
+    expect(html.includes("<meta name=\"description\" content=\"a &quot;b&quot; &lt;c&gt;\">")).toBe(
+      true,
+    );
+    expect(html.includes("first")).toBe(false);
+  });
+
+  it("a redirect sends nothing of the page", async () => {
+    const App = component(({ response }) => {
+      response.redirect("/login");
+      return () => <p>secret</p>;
+    });
+    const r = await pageResponse((out) => App({}, out), out("/"), SHELL);
+    expect(r.status).toBe(303);
+    expect(r.headers.get("location")).toBe("/login");
+    expect((await r.text()).includes("secret")).toBe(false);
+  });
+});
+
+describe("data", () => {
+  it("that the page needs is waited for; the page is one part", async () => {
+    const from = new Later();
+    const work = pageResponse((out) => Loads({ from, late: false }, out), out("/"), SHELL);
+    from.good("here");
+    const all = await parts(await work);
+    expect(all.length).toBe(1);
+    expect(all[0].includes("<p>here</p>")).toBe(true);
+    expect(all[0].includes("…")).toBe(false);
+  });
+
+  it("that is late comes after the page, in the same answer", async () => {
+    const from = new Later();
+    const r = await pageResponse((out) => Loads({ from, late: true }, out), out("/"), SHELL);
+    from.good("</script><b>");
+    const all = await parts(r);
+    expect(all.length).toBe(2);
+    expect(all[0].includes("<p>…</p>")).toBe(true);
+    expect(all[0].includes("</body>")).toBe(true);
+    // As an element's text, and as a value for the page's script: neither ends the script.
+    expect(all[1].includes("&lt;/script&gt;&lt;b&gt;")).toBe(true);
+    expect(all[1].includes("</script><b>")).toBe(false);
+  });
+
+  it("pageText waits for all of it", async () => {
+    const from = new Later();
+    const work = pageText((out) => Loads({ from, late: true }, out), out("/"));
+    from.good("here");
+    expect((await work).includes("<p>here</p>")).toBe(true);
+  });
+});
+
+describe("what fails, and no scope takes", () => {
+  const Broken = component(
+    () => () => {
+      throw new Error("a secret");
+    },
+  );
+
+  it("before anything is sent: status 500, and the reader isn't told why", async () => {
+    const heard: string[] = [];
+    const r = await pageResponse((out) => Broken({}, out), out("/"), SHELL, (e) => {
+      heard.push(e.message);
+    });
+    expect(r.status).toBe(500);
+    expect((await r.text()).includes("a secret")).toBe(false);
+    expect(heard.join()).toBe("a secret");
+  });
+
+  it("later: that part stays as it was, and the answer ends well", async () => {
+    const heard: string[] = [];
+    const Fails = component<{ from: Later }>(({ props, useData }) => {
+      const data = useData("k", () => props.from.answer, { late: true });
+      return () => {
+        if (data.value !== undefined) {
+          throw new Error("a secret");
+        }
+        return <p>waits</p>;
+      };
+    });
+    const from = new Later();
+    const r = await pageResponse((out) => Fails({ from }, out), out("/"), SHELL, (e) => {
+      heard.push(e.message);
+    });
+    from.good("x");
+    const html = (await parts(r)).join("");
+    expect(r.status).toBe(200);
+    expect(html.includes("<p>waits</p>")).toBe(true);
+    expect(html.includes("a secret")).toBe(false);
+    expect(heard.join()).toBe("a secret");
+  });
+});

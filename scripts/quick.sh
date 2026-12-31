@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."; source scripts/env.sh
 root=$PWD; work=$root/target/common; mkdir -p "$work"
 [ $# -gt 0 ] || { sed -n '2,3p' "$0"; exit 2; }
 bad=0; begun=$SECONDS
-step() { local name=$1 t=$SECONDS; shift; if "$@"; then echo "ok   $name $((SECONDS-t))s"; else echo "RED  $name $((SECONDS-t))s"; bad=1; fi; }
+step() { local name=$1 t=$SECONDS; shift; if "$@"; then echo "ok   $name $((SECONDS-t))s"; else echo "RED  $name $((SECONDS-t))s"; bad=1; return 1; fi; }
 # The package and the folder of target $1.
 target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 # velt $1 in package $2, whose output is shown when it isn't well.
@@ -27,6 +27,8 @@ tools() {
   cp common/page/package.json common/page/package-lock.json "$COMMON_NODE/"
   (cd "$COMMON_NODE" && npm ci --silent --no-audit --no-fund --ignore-scripts) && cp common/page/package-lock.json "$COMMON_NODE/done"
 }
+# The tests of velvet/reactive/frame, on the page's signals.
+signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
 # A program of the common apps on the server: $1 its folder under target/common, $2 its main file.
 server_program() {
@@ -37,6 +39,7 @@ server_program() {
 apps() { local modes=${MODES:-$1}; SERVER=${2:-} MODES=${modes// /,} node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
 # (On a server alone $MODES says nothing.)
 written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
+types() { tools && common/types/check.sh; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 for p in "$@"; do
   if [ -e "packages/$p/package.velt" ]; then
@@ -45,15 +48,15 @@ for p in "$@"; do
   fi
   case $p in
     web)
-      step "web: the apps' script" script
-      step "web: the server's program" server_program server main.velt
-      step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
+      step "web: its signals" signals
+      step "web: the apps' script" script &&
+        step "web: the server's program" server_program server main.velt &&
+        step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
     server)
-      step "server: its program" server_program server main.velt
-      touch "$work/apps.js"
-      step "server: the common apps" written "$work/server.program"
-      step "server: the program for many" server_program many many.velt
-      step "server: many requests at once" many ;;
+      step "server: its program" server_program server main.velt && step "server: the common apps" written "$work/server.program"
+      step "server: the program for many" server_program many many.velt && step "server: many requests at once" many ;;
+    core)
+      step "core: the types' promises" types ;;
   esac
 done
 echo "$([ $bad = 0 ] && echo green || echo RED): $* in $((SECONDS-begun))s"

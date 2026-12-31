@@ -69,7 +69,12 @@ export class Context {
   };
   inject = <T>(what: Injectable<T>): T => {
     for (let o: Owner | null = this.own; o !== null; o = o.outer) if (o.provided?.has(what)) return o.provided.get(what) as T;
-    if (!defaults.has(what)) defaults.set(what, unread(() => what.make(this)));
+    if (!defaults.has(what)) {
+      // It is the whole app's: owned by it, and it sees what is provided there alone.
+      let app = this.own;
+      while (app.outer !== null) app = app.outer;
+      defaults.set(what, unread(() => what.make(new Context({}, app))));
+    }
     return defaults.get(what) as T;
   };
   errorScope = (options: { fallback?: (e: Error, retry: () => void) => Element }): void => { this.scope = options; };

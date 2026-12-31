@@ -164,6 +164,10 @@ export class Effect implements Reader {
   state: State = CLEAN;
   waits = false;
   private ended = false;
+  private runs = false;
+  /** How often it had its turn in the flush of now. */
+  private times = 0;
+  private flush = 0;
   /** `depth`: of its owner, parents run first; `renders`: a component's render function, which runs after its effects. */
   constructor(private run: () => void, readonly depth = 0, readonly renders = false, made?: (e: Effect) => void) {
     made?.(this);
@@ -175,18 +179,27 @@ export class Effect implements Reader {
     if (this.ended) return;
     forget(this);
     this.state = CLEAN;
-    reading(this, this.run);
+    this.runs = true;
+    try {
+      reading(this, this.run);
+    } finally {
+      this.runs = false;
+    }
   }
 
-  /** Its turn has come. */
-  turn(): void {
+  /** Its turn has come, in the flush with this number. */
+  turn(flush: number): void {
     if (!this.waits) return;
     this.waits = false;
+    this.times = this.flush === flush ? this.times + 1 : 1;
+    this.flush = flush;
+    if (this.times > ROUNDS) throw new Error("effects change each other without end");
     if (!this.ended && changed(this)) this.go();
   }
 
   stale(how: State): void {
-    if (this.ended) return;
+    // What it writes itself doesn't run it again.
+    if (this.ended || this.runs) return;
     if (how > this.state) this.state = how;
     if (this.waits) return;
     this.waits = true;
@@ -202,7 +215,19 @@ export class Effect implements Reader {
 
 /** What waits, by its turn: parents before children, and in a component the effects before the render. */
 const turns: Effect[][] = [];
-let lowest = 0, asked = false;
+let lowest = 0, asked = false, flushes = 0;
+const ROUNDS = 100;
+let clockOf: (flush: () => void) => void = (run) => queueMicrotask(() => {
+  try {
+    run();
+  } catch (error) {
+    reportError(error);
+  }
+});
+/** `later` is given `flush` when the first thing starts to wait, and calls it once. */
+export function clock(later: (flush: () => void) => void): void {
+  clockOf = later;
+}
 
 function later(e: Effect): void {
   const turn = e.depth * 2 + (e.renders ? 1 : 0);
@@ -211,11 +236,13 @@ function later(e: Effect): void {
   if (turn < lowest) lowest = turn;
   if (asked) return;
   asked = true;
-  queueMicrotask(flush);
+  clockOf(flush);
 }
 
-/** After the running code has ended, once; what an effect makes stale runs in the same flush. */
-function flush(): void {
+/** Runs what waits; what that makes stale runs in the same flush. The first error that nobody took is thrown when all have run. */
+export function flush(): void {
+  const errors: unknown[] = [];
+  flushes++;
   lowest = 0;
   while (lowest < turns.length) {
     const at = lowest, now = turns[at];
@@ -230,13 +257,15 @@ function flush(): void {
         break;
       }
       try {
-        now[i].turn();
+        now[i].turn(flushes);
       } catch (error) {
-        reportError(error);
+        errors.push(error);
       }
     }
   }
   asked = false;
+  for (const error of errors.slice(1)) reportError(error);
+  if (errors.length > 0) throw errors[0];
 }
 
 export const signal = <T>(value: T): Signal<T> => new Signal(value);
