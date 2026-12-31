@@ -4,11 +4,13 @@
 cd "$(dirname "$0")" || exit 1
 bad=0; say() { echo "     $*"; bad=1; }
 for f in main router; do velt check right/$f.velt || say "right/$f.velt doesn't compile"; done
-velt run right/target.velt 2>&1 | diff - right/target.txt || say "right/target.velt shows something else (< seen, > wanted)"
-# A component out of a package, in a page and on a server. It is written in JSX, which not every Velt can write to an `Out`.
-out=$(velt run written/link.velt 2>&1)
-if grep -qF "cannot be used as a JSX component" <<< "$out"; then echo "     left out: written/link.velt, whose JSX this Velt can't write to an \`Out\`"
-else diff - written/link.txt <<< "$out" || say "written/link.velt shows something else (< seen, > wanted)"; fi
+for f in right/*.txt; do velt run "${f%.txt}.velt" 2>&1 | diff - "$f" || say "${f%.txt}.velt shows something else (< seen, > wanted)"; done
+# Slots, and a component out of a package, in a page and on a server. They are written in JSX, which not every Velt can write to an `Out`.
+for f in written/*.txt; do
+  out=$(velt run "${f%.txt}.velt" 2>&1)
+  if grep -qF "cannot be used as a JSX component" <<< "$out"; then echo "     left out: ${f%.txt}.velt, whose JSX this Velt can't write to an \`Out\`"
+  else diff - "$f" <<< "$out" || say "${f%.txt}.velt shows something else (< seen, > wanted)"; fi
+done
 # What is wrong with $1, or nothing.
 refused() {
   local why out; why=$(sed -n '1s,^// refused: ,,p' "$1")
