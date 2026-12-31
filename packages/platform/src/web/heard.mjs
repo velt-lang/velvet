@@ -46,6 +46,8 @@ heardHost.page = (page, program) => {
     return e;
   });
   canvas.after(all, ...spoken);
+  // Its keys are the program's, also those by which a reader goes through a page.
+  canvas.setAttribute("role", "application");
 
   let say = () => {};
   /** By their numbers: `e`, its element; `it`, what was told of it last; `says`, its attributes. */
@@ -78,8 +80,27 @@ heardHost.page = (page, program) => {
     });
   };
 
+  /**
+   * A reader hears where the program's focus is. The page's own stays on the canvas, where the keys are heard, and says which element is meant; in a
+   * field for text it is on the page's field for typing, which then has that one's name.
+   */
+  const focus = (id) => {
+    const node = nodes.get(id);
+    const { field } = page.typing ?? {};
+    const types = ["textbox", "searchbox", "combobox"].includes(node?.it.role);
+    if (node && !types) canvas.setAttribute("aria-activedescendant", idOf(id));
+    else canvas.removeAttribute("aria-activedescendant");
+    if (!field) return;
+    for (const name of ["aria-label", "aria-labelledby", "aria-description", "aria-describedby", "aria-invalid", "aria-required"]) {
+      const value = types ? node.says[name] : undefined;
+      if (value === undefined) field.removeAttribute(name);
+      else if (field.getAttribute(name) !== value) field.setAttribute(name, value);
+    }
+  };
+
   const clear = () => {
     nodes.clear();
+    focus(0n);
     all.replaceChildren();
     for (const e of spoken) e.textContent = "";
   };
@@ -98,6 +119,7 @@ heardHost.page = (page, program) => {
       const top = nodes.get(root);
       if (top && all.firstChild !== top.e) all.replaceChildren(top.e);
       if (top) place(top, 0, 0);
+      focus(update.focus);
       const rect = { left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.clientWidth}px`, height: `${canvas.clientHeight}px` };
       Object.assign(all.style, rect);
     },
@@ -196,8 +218,7 @@ function read(bytes) {
   if (u32() !== VERSION) return null;
   const [count, gone] = [u32(), u32()];
   at += 4; // its number: for what is put into a text
-  const update = { nodes: [], gone: [], root: id() };
-  at += 8; // the focus: not told yet
+  const update = { nodes: [], gone: [], root: id(), focus: id() };
   for (let n = 0; n < count; n++) {
     const end = at + u32();
     const role = ROLES[u32()];
