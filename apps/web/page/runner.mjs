@@ -39,6 +39,7 @@ import("./velt_web.mjs").then(async ({ loadVelt }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
   const platform = (await import("./platform.mjs")).platformHost(canvas);
+  const { textHost } = await import("./text.mjs");
   let rt;
   const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
@@ -50,7 +51,8 @@ import("./velt_web.mjs").then(async ({ loadVelt }) => {
       say(text);
       (stream === 2 ? console.error : console.log)(text);
     },
-    imports: { "velvet:runner": { acted }, "velvet:platform": platform.imports, ...(gpu === null ? {} : { "velvet:gpu": gpu.imports }) },
+    imports: { "velvet:runner": { acted }, "velvet:platform": platform.imports, "velvet:text": textHost(() => rt.memory).imports,
+      ...(gpu === null ? {} : { "velvet:gpu": gpu.imports }) },
   });
   platform.begin(rt);
   rt.enter(() => rt.exports.velt_start());
