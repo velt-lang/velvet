@@ -12,14 +12,15 @@ and `common/types/check.sh` for the types.
 The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
 above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
 Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/page/router` and
-`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. No test runs yet, and no code.
+`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 and 2 are done, with 24 tests and
+23 breaks: `path.velt` (a route's path taken apart, an address read), `field.velt` (the query), `entry.velt` and `table.velt` (which line has an address), `resolve.velt` (its `Place`), `MemoryHistory`. All else is a stub.
 
 ## What to do
 
-1. **Paths, without any target:** a path taken apart, `Place.of`, the query's fields, which entry has an address, `resolve`, `MemoryHistory`. Tests first, among them: a fixed part before a param before
+1. (Done.) **Paths, without any target:** a path taken apart, `Place.of`, the query's fields, which entry has an address, `resolve`, `MemoryHistory`. Tests first, among them: a fixed part before a param before
    `:rest*`, whatever the order; two entries for the same addresses and a page outside its layout's route throw and name both; what `to` writes `resolve` reads, for any text in a param; what can't be
    decoded is nobody's.
-2. **Nothing leads out of the app.** `ownPath(address)` of `velvet/core` is the one check, with its own tests: use it in `resolve`, and write no second one. Take the text that it gives, not the one it was given. A whole
+2. (Done.) **Nothing leads out of the app.** `ownPath(address)` of `velvet/core` is the one check, with its own tests: use it in `resolve`, and write no second one. Take the text that it gives, not the one it was given. A whole
    address (`https://…`, a `Referer`) is compared with the app's own origin first, then what stands behind it goes to `ownPath`. It refuses `.` and `..` as parts, so a relative link is worked out before. It lets `/a//b` through:
    the router's one form for an address decides about that. After `?` and `#` anything may stand, so an address in the query is asked for again. Yours to test is the way through the router: what `resolve`, a param in `to`, and `moved` give
    passes `ownPath`, whatever text went in.
