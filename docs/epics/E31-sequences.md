@@ -124,6 +124,9 @@ with a deadline. One E26 `level.around` circle covers the places in
 `plan.around` and the player. A later request elsewhere could evict a hill
 the camera will see. If loading fails the game keeps control.
 
+Open for long flights in large worlds, where one circle holds too much at
+once, is support for several eyes that the level releases as the camera passes.
+
 `take` captures the game poses then blends into the moving flight. The game
 may keep stepping its controllers or hold them. On the last key the flight
 blends back to where they are now. A skip starts that same return from the
