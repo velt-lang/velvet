@@ -45,6 +45,17 @@ function compiled(answer) {
   return WebAssembly.compileStreaming(typed ? answer : new Response(answer.body, { headers: { "content-type": "application/wasm" } }));
 }
 
+/**
+ * The ends between the two halves of a module, the page's and the program's (velvet-platform's platform.mjs says what they are). Both are on this page:
+ * so what one tells the other is a call, in the browser's own event.
+ */
+function ends() {
+  const [one, other] = [{ told: {} }, { told: {} }];
+  one.tell = (what, ...given) => void other.told[what](...given);
+  other.tell = (what, ...given) => void one.told[what](...given);
+  return [one, other];
+}
+
 async function start() {
   let rt = null;
   // The page's words stay until there is something to see.
@@ -60,11 +71,12 @@ async function start() {
     return compiled(answer);
   });
   code.catch(() => {}); // told below
-  const imports = {};
+  const [imports, page] = [{}, { canvas }];
   for (const [name, make] of Object.entries(modules)) {
     // A module may have to ask the browser for something before the program begins, as nothing in it can wait.
     await make.ready?.(host);
-    imports[name] = make(host);
+    const [toProgram, toPage] = ends();
+    imports[name] = make(host, toPage, make.page?.(page, toProgram));
   }
   rt = await loadVelt(await code, { imports });
   for (const begin of host.starts) begin(rt);

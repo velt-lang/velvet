@@ -1,0 +1,270 @@
+// plants (internal): `blade`, what the graphics card does with a corner of grass: puts it on the ground, and lets it go long before one could see its
+// end. It runs on the processor as well, which is how the tests see that nothing changes where it must not.
+
+import { gpu, Vec3f, vec3f, Vec4f, vec4f } from "velt/gpu";
+import { Pixel, Surface, Vertex } from "velvet-scene3d";
+
+/** Metres between two places that the ground is asked at, and metres along a patch's side. */
+export const APART: f64 = 0.5;
+export const PATCH: f64 = 2.0;
+/** How far a corner may be from its patch: up or down a bank. What would be farther isn't drawn. */
+export const REACH: f64 = 2.2;
+/** Numbers for each place: `soilAt`. */
+export const NUMBERS: i64 = 4;
+
+/** Metres from the eye where the two simpler forms begin: 7 triangles a blade before the first, then 3, then 1. */
+export const FROM: readonly f64[] = [0.0, 3.2, 9.0];
+
+/** What all blades of a `Grass` have in common. */
+export struct Sward {
+  /** Around whom it stands: not who looks, or a mirror would show another meadow. */
+  readonly eye: Vec3f;
+  readonly far: f32;
+  readonly dense: f32;
+  /** Metres that a pixel covers a metre away. */
+  readonly least: f32;
+  readonly tall: f32;
+  readonly wide: f32;
+  /** Places along a side of `ground`. */
+  readonly side: f32;
+  /** How much of the light behind a blade comes through (`LIGHT`). */
+  readonly through: f32;
+  /** Metres a second, as the trees have it (wind.velt). */
+  readonly windX: f32;
+  readonly windZ: f32;
+  /** The colour of the tips; and in `w`, `rest`: how many of the blades there are from 14 metres on, the others only make it close near by. */
+  readonly tip: Vec4f;
+}
+
+/** The ground at a place, as the graphics card has it. `thick`: 0, nothing grows there. */
+export struct Soil {
+  readonly y: f32;
+  readonly up: Vec3f;
+  readonly color: Vec3f;
+  readonly thick: f32;
+}
+
+@gpu
+export function smooth(a: f32, b: f32, x: f32): f32 {
+  const t: f32 = Math.min(Math.max((x - a) / (b - a), 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+/** How many of the blades there would be `away` metres from the eye, if they went on for ever. They get wider by nearly as much. */
+@gpu
+function thinned(away: f32): f32 {
+  return Math.pow(7.0 / Math.max(away, 7.0), 1.8);
+}
+
+/** How many of them are left there, `away` metres from the eye. */
+@gpu
+export function shareAt(part: f32, away: f32, rest: f32): f32 {
+  const near: f32 = 1.0 - (1.0 - rest) * smooth(7.0, 14.0, away);
+  return thinned(away) * near * (1.0 - smooth(0.6, 1.0, part));
+}
+
+/** The number of a place's cell in a square that goes along with the eye: what leaves on one side comes in on the other. */
+@gpu
+function around(i: i32, side: i32): i32 {
+  return (i % side + side) % side;
+}
+
+/** What place it is, so that nobody takes what is still there of another for it. */
+@gpu
+export function nameOf(i: i32, k: i32): u32 {
+  return (around(i, 65536) as u32) + (around(k, 65536) as u32) * (65536 as u32);
+}
+
+@gpu
+function part(bits: u32, shift: u32, most: u32): f32 {
+  return ((bits >> shift) & most) as f32;
+}
+
+/** The ground between the four places about it. A place that isn't known yet counts as bare: better no grass than grass in the air. */
+@gpu
+export function soilAt(ground: readonly u32[], side: i32, x: f32, z: f32): Soil {
+  const u: f32 = x / 0.5;
+  const w: f32 = z / 0.5;
+  const i0: i32 = Math.floor(u) as i32;
+  const k0: i32 = Math.floor(w) as i32;
+  const s: f32 = u - Math.floor(u);
+  const t: f32 = w - Math.floor(w);
+  let y: f32 = 0.0;
+  let up = vec3f(0.0, 0.0, 0.0);
+  let color = vec3f(0.0, 0.0, 0.0);
+  let thick: f32 = 0.0;
+  let known: f32 = 0.0;
+  let land: f32 = 0.0;
+  for (let n: i32 = 0; n < 4; n++) {
+    const di: i32 = n % 2;
+    const dk: i32 = n / 2;
+    const much: f32 = (di === 1 ? s : 1.0 - s) * (dk === 1 ? t : 1.0 - t);
+    const i: i32 = i0 + di;
+    const k: i32 = k0 + dk;
+    const at: i32 = (around(k, side) * side + around(i, side)) * 4;
+    if (ground[at + 3] === nameOf(i, k)) {
+      const high = ground[at];
+      const way = ground[at + 1];
+      const look = ground[at + 2];
+      known += much;
+      // (Where there is no ground its height would pull the grass beside it down.)
+      if (way !== 0) {
+        const nx: f32 = part(way, 0, 65535) / 32767.0 - 1.0;
+        const nz: f32 = part(way, 16, 65535) / 32767.0 - 1.0;
+        y += much * (part(high, 16, 65535) - 32768.0 + part(high, 0, 65535) / 65536.0);
+        up = up + vec3f(nx, Math.sqrt(Math.max(1.0 - nx * nx - nz * nz, 0.0)), nz) * much;
+        const c = vec3f(part(look, 0, 255), part(look, 8, 255), part(look, 16, 255)) / 255.0;
+        color = color + c * c * much;
+        thick += much * part(look, 24, 255) / 255.0;
+        land += much;
+      }
+    }
+  }
+  if (known < 0.999 || land < 0.001) {
+    return { y: 0.0, up: vec3f(0.0, 1.0, 0.0), color, thick: 0.0 };
+  }
+  return { y: y / land, up: up.normalize(), color: color / land, thick };
+}
+
+/** A blade on its way up: where it is at `t` of its length, how far from its middle its edge is there. */
+@gpu
+function along(foot: Vec3f, lean: Vec3f, across: Vec3f, tall: f32, half: f32, t: f32): Vec3f {
+  // It bends over, and gets no longer by that.
+  const low: f32 = 0.5 * lean.dot(lean) * t * t;
+  return foot +
+    lean * (tall * t * t) +
+    vec3f(0.0, tall * (t - low), 0.0) +
+    across * (half * (1.0 - t * t));
+}
+
+/**
+ * How a blade leans in the wind, that leans as `own` by itself. The gusts are those that go over the trees; between them small waves go
+ * over the meadow, and each blade trembles by itself. Which way the waves go doesn't hang on the wind's: when that turns, a meadow far
+ * from the middle of the world would have all of them at once.
+ */
+@gpu
+function blownLean(
+  own: Vec3f,
+  x: f32,
+  z: f32,
+  chance: f32,
+  wind: Vec3f,
+  calm: f32,
+  time: f32,
+): Vec3f {
+  const speed: f32 = wind.length();
+  if (speed < 0.001) {
+    return own;
+  }
+  const way = wind / speed;
+  const gust: f32 =
+    0.55 + 0.25 * Math.sin(time * 0.53 - x * 0.11) + 0.2 * Math.sin(time * 0.91 - z * 0.17 + 1.7);
+  const wave: f32 =
+    0.6 * Math.sin(time * 1.9 - x * 1.1 - z * 0.4) + 0.4 * Math.sin(time * 2.7 + x * 0.7 - z * 1.6);
+  const push: f32 = Math.min(speed, 20.0) * gust;
+  const shiver: f32 = Math.sin(time * (6.0 + 3.0 * chance) + chance * 40.0) * (1.0 - calm);
+  const to =
+    own +
+    way * (push * 0.045 * (1.0 + 0.45 * wave)) +
+    vec3f(-way.z, 0.0, way.x) * (push * 0.008 * shiver);
+  // (A blade that lies flat goes no farther down, or it would be in the ground.)
+  const long: f32 = to.length();
+  return to * Math.min(1.0, 1.05 / Math.max(long, 1.0e-4));
+}
+
+/**
+ * A corner of a patch: `position` has the blade's foot, `local.y` how far up the blade it is; `uv` on which side, and the blade's number, by which
+ * it goes: the highest first. `color` is chance, `normal` the way it leans, where no wind goes.
+ */
+@gpu
+export function blade(v: Vertex, my: Sward, ground: readonly u32[]): Vertex {
+  return stand(v, my, ground, vec3f(v.normal.x, 0.0, v.normal.z));
+}
+
+/** The same in the wind. */
+@gpu
+export function blown(v: Vertex, my: Sward, ground: readonly u32[], time: f32): Vertex {
+  const x: f32 = v.position.x;
+  const z: f32 = v.position.z;
+  // (What moves by less than a pixel only glitters.)
+  const calm: f32 = smooth(0.1, 0.4, (v.position - my.eye).length() / my.far);
+  const wind = vec3f(my.windX, 0.0, my.windZ);
+  return stand(
+    v,
+    my,
+    ground,
+    blownLean(vec3f(v.normal.x, 0.0, v.normal.z), x, z, v.color.z, wind, calm, time),
+  );
+}
+
+@gpu
+function stand(v: Vertex, my: Sward, ground: readonly u32[], lean: Vec3f): Vertex {
+  const base: f32 = v.position.y - v.local.y;
+  const soil = soilAt(ground, my.side as i32, v.position.x, v.position.z);
+  const foot = vec3f(v.position.x, soil.y - 0.02 - 0.12 * (1.0 - soil.up.y), v.position.z);
+  const away: f32 = (foot - my.eye).length();
+  const way: f32 = away / my.far;
+  const left: f32 = shareAt(way, away, my.tip.w);
+  const limit: f32 = left * my.dense * soil.thick;
+  // (The last ones before the limit are the small ones: so none comes or goes at once.)
+  const much: f32 = Math.min(
+    Math.max((limit - v.uv.y) / Math.max(limit * 0.3, 0.012 * my.tip.w), 0.0),
+    1.0,
+  );
+  if (much <= 0.0 || Math.abs(foot.y - base) > 1.4) {
+    return { ...v, position: vec3f(v.position.x, base, v.position.z) };
+  }
+  const tall: f32 = my.tall * 1.3 * v.color.y * much;
+  const turn: f32 = v.color.x * 6.2831853;
+  const across = vec3f(Math.cos(turn), 0.0, Math.sin(turn));
+  // One that is seen from its edge would be nothing: it is as much wider.
+  const seen = (my.eye - foot).normalize();
+  const edge: f32 = across.dot(seen);
+  const own: f32 =
+    my.wide * (0.7 + 0.6 * v.color.z) * (1.0 + 0.8 * edge * edge) / Math.pow(thinned(away), 0.7);
+  // (One that is about to go is as narrow as it is short, or a crumb would be left of it.)
+  const half: f32 =
+    Math.max(Math.min(own, tall * 0.25), my.least * away * 1.5) * 0.5 * (v.uv.x * 2.0 - 1.0);
+  const t: f32 = v.local.y;
+  // (All of it done a little before the form changes: it does so for a whole patch, by the eye's last place but one.)
+  const flat: f32 = smooth(1.6, 2.9, away);
+  // Towards where a simpler form begins, the corners that it lacks go to the straight line between those it has: first the quarters, then
+  // the middle, and the quarters with it.
+  const low = along(foot, lean, across, tall, half, 0.0);
+  const high = along(foot, lean, across, tall, half, 1.0);
+  const middle = along(foot, lean, across, tall, half, 0.5).mix(
+    (low + high) * 0.5,
+    smooth(5.5, 8.7, away),
+  );
+  let at = along(foot, lean, across, tall, half, t);
+  if (t > 0.1 && t < 0.4) {
+    at = at.mix((low + middle) * 0.5, flat);
+  } else if (t > 0.6 && t < 0.9) {
+    at = at.mix((middle + high) * 0.5, flat);
+  } else if (t > 0.4 && t < 0.6) {
+    at = middle;
+  }
+  // Far away it has the ground's light and colour: there is no line where it ends, and nothing that glitters.
+  const far: f32 = smooth(0.25, 0.85, way);
+  const round = soil.up + (across * (v.uv.x - 0.5) + lean * 0.6) * (1.0 - far);
+  const top = my.tip.xyz * (0.75 + 0.5 * v.color.z);
+  const color = soil.color.mix(top, t * (1.0 - far));
+  const open: f32 = (0.55 + 0.45 * t) * (1.0 - far) + far;
+  return {
+    ...v,
+    position: at,
+    normal: soil.up,
+    color: vec4f(color, 1.0),
+    custom: vec4f(round.normalize(), open),
+  };
+}
+
+/** Both sides of a blade have the light of the side that is up, as a leaf's have the crown's. */
+@gpu
+export function face(s: Surface, p: Pixel): Surface {
+  return {
+    ...s,
+    normal: vec3f(p.custom.x, p.custom.y, p.custom.z).normalize(),
+    occlusion: s.occlusion * p.custom.w,
+  };
+}

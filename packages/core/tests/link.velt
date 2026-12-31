@@ -1,0 +1,252 @@
+// core: links, and where in the app the user is: what is one, what follows it, and the way back.
+import { AppWindow, Element, history, Key, signal, Stage, UiEvent } from "../src/lib";
+import { NONE } from "velvet-layout";
+import { effect, flush, scope } from "velvet-reactive";
+import { describe, expect, it } from "velt/test";
+import { leavesNothing } from "./help";
+
+const row = { height: 20.0 };
+
+/** What came of `then` on a stage with `app`: where it led out, and where in the app the user is then. */
+function led(app: () => Element, then: (s: Stage) => void): string {
+  history.resetForTest();
+  let said = "";
+  leavesNothing(() => {
+    const s = new Stage(100.0, 100.0, 1.0, app);
+    s.frame();
+    then(s);
+    said = `${s.window.linked.join(" ")} ${history.address}`;
+    s.dispose();
+  });
+  history.resetForTest();
+  return said;
+}
+
+function click(s: Stage, y: f64): void {
+  s.pointerButton(true, 5.0, y, 0);
+  s.pointerButton(false, 5.0, y, 0);
+  s.update();
+}
+
+function key(s: Stage, name: string, which: i32): void {
+  s.act("link", name, "focus");
+  s.keyDown(which, false, 0);
+  s.keyUp();
+}
+
+describe("a link", () => {
+  const both = (): Element => (
+    <view>
+      <view href="https://velt.dev/a?b=c" label="out" style={row} />
+      <view href="/items/7" style={row}>
+        <text>in</text>
+      </view>
+    </view>
+  );
+
+  it("is heard as one, has the focus, and leads out of the app or to a place in it", () => {
+    expect(led(both, (s) => click(s, 5.0))).toBe("https://velt.dev/a?b=c /");
+    expect(led(both, (s) => click(s, 25.0))).toBe(" /items/7");
+    expect(led(both, (s) => key(s, "out", Key.Enter))).toBe("https://velt.dev/a?b=c /");
+    expect(led(both, (s) => key(s, "in", Key.Enter))).toBe(" /items/7");
+    const asked = led(both, (s) => {
+      expect(s.act("link", "out", "press") && s.act("link", "in", "press")).toBe(true);
+      expect(s.heard()).toBe('link "out"\nlink "in"');
+    });
+    expect(asked).toBe("https://velt.dev/a?b=c /items/7");
+  });
+
+  it("leads nowhere when it isn't pressed: let go beside it, or disabled", () => {
+    const beside = led(both, (s) => {
+      s.pointerButton(true, 5.0, 5.0, 0);
+      s.pointerButton(false, 5.0, 25.0, 0);
+    });
+    expect(beside).toBe(" /");
+    const off = (): Element => (
+      <view disabled>
+        <view href="/a" label="a" style={row} />
+      </view>
+    );
+    expect(led(off, (s) => click(s, 5.0))).toBe(" /");
+  });
+
+  it("is none with an address that no link may lead to", () => {
+    for (const href of ["javascript:alert(1)", "//evil.example", "file:///a", ""]) {
+      const app = (): Element => <view href={href} label="a" style={row} />;
+      const nowhere = led(app, (s) => {
+        expect(s.heard()).toBe('group "a"');
+        expect(s.act("group", "a", "press")).toBe(false);
+        click(s, 5.0);
+      });
+      expect(nowhere).toBe(" /");
+    }
+  });
+
+  it("calls its own onPress first, which may keep the user here", () => {
+    const [here, seen] = [signal(false), signal("")];
+    const app = (): Element => (
+      <view
+        href="/there"
+        label="a"
+        style={row}
+        onPress={(e: UiEvent) => {
+          seen.value = history.address;
+          if (here.value) {
+            e.stop();
+          }
+        }}
+      />
+    );
+    expect(led(app, (s) => click(s, 5.0))).toBe(" /there");
+    expect(seen.value).toBe("/");
+    here.value = true;
+    expect(led(app, (s) => click(s, 5.0))).toBe(" /");
+  });
+
+  it(
+    "isn't followed by what else can be pressed in it, but goes on by itself without its onPress",
+    () => {
+      const [button, own] = [signal(true), signal(true)];
+      const app = (): Element => (
+        <view href="/card" label="card" onPress={own.value ? () => {} : undefined}>
+          <view label="save" onPress={button.value ? () => {} : undefined} style={row} />
+        </view>
+      );
+      expect(led(app, (s) => click(s, 5.0))).toBe(" /");
+      button.value = false;
+      expect(led(app, (s) => click(s, 5.0))).toBe(" /card");
+      own.value = true;
+      const without = led(app, (s) => {
+        own.value = false;
+        s.update();
+        click(s, 5.0);
+      });
+      expect(without).toBe(" /card");
+    },
+  );
+
+  it(
+    "is none any more once its address is gone, and leads to the new one when that changes",
+    () => {
+      const to = signal<string | undefined>("/a");
+      const pressed = signal(false);
+      let own = 0.0;
+      const app = (): Element => (
+        <view
+          onPress={pressed.value ? () => own++ : undefined}
+          href={to.value}
+          label="a"
+          style={row}
+        />
+      );
+      const changed = led(app, (s) => {
+        to.value = "/b";
+        s.update();
+        click(s, 5.0);
+      });
+      expect(changed).toBe(" /b");
+      const gone = led(app, (s) => {
+        to.value = undefined;
+        s.update();
+        expect(s.heard()).toBe('group "a"');
+        click(s, 5.0);
+        expect(s.focused).toBe(NONE);
+        pressed.value = true;
+        to.value = "/c";
+        s.update();
+        to.value = undefined;
+        s.update();
+        expect(s.heard()).toBe('button "a"');
+        to.value = "/c";
+        s.update();
+        expect(s.heard()).toBe('link "a"');
+        // (Its own onPress was there before the address.)
+        click(s, 5.0);
+        expect(own).toBe(1.0);
+      });
+      expect(gone).toBe(" /c");
+    },
+  );
+
+  it("is opened by the window where there is one, which says whether it could", () => {
+    const asked: string[] = [];
+    const window = new AppWindow({
+      close: () => {},
+      minimize: () => {},
+      setTitle: (_) => {},
+      setAlwaysOnTop: (on) => on,
+      drag: () => {},
+      openLink: (url) => {
+        asked.push(url);
+        return url.endsWith("a");
+      },
+    });
+    expect(`${window.openLink("https://a")} ${window.openLink("https://b")}`).toBe("true false");
+    expect(`${window.openLink("/a")} ${window.openLink("data:a")}`).toBe("false false");
+    expect(asked.join(" ")).toBe("https://a https://b");
+    expect(window.linked.length).toBe(0);
+  });
+});
+
+describe("history", () => {
+  const now = (): string => `${history.address} ${history.canGoBack ? "back" : "-"} ${history.canGoForward ? "forward" : "-"}`;
+
+  it("goes back and forward, and forgets what was ahead when the user goes elsewhere", () => {
+    history.resetForTest();
+    expect(now()).toBe("/ - -");
+    expect(history.back() || history.forward()).toBe(false);
+    expect(history.push("/a") && history.push("/b")).toBe(true);
+    expect(now()).toBe("/b back -");
+    expect(history.back()).toBe(true);
+    expect(now()).toBe("/a back forward");
+    expect(history.back()).toBe(true);
+    expect(now()).toBe("/ - forward");
+    expect(history.forward()).toBe(true);
+    expect(now()).toBe("/a back forward");
+    // Where the user is already is no new place, and what is ahead stays.
+    expect(history.push("/a")).toBe(true);
+    expect(now()).toBe("/a back forward");
+    history.push("/c");
+    expect(now()).toBe("/c back -");
+    expect(history.back()).toBe(true);
+    expect(now()).toBe("/a back forward");
+    history.resetForTest();
+    expect(now()).toBe("/ - -");
+  });
+
+  it("puts another in the place of this one, and takes only addresses of the app", () => {
+    history.resetForTest();
+    history.push("/sign-in");
+    expect(history.replace("/home")).toBe(true);
+    expect(now()).toBe("/home back -");
+    history.back();
+    expect(now()).toBe("/ - forward");
+    history.forward();
+    expect(now()).toBe("/home back -");
+    for (const bad of ["https://a", "a", "//a", ""]) {
+      expect(history.push(bad) || history.replace(bad)).toBe(false);
+    }
+    expect(now()).toBe("/home back -");
+    history.resetForTest();
+  });
+
+  it("tells who reads it, once for each step", () => {
+    history.resetForTest();
+    const seen: string[] = [];
+    const s = scope();
+    s.run(() => {
+      effect(() => {
+        seen.push(now());
+      });
+    });
+    history.push("/a");
+    flush();
+    history.back();
+    flush();
+    s.dispose();
+    history.push("/b");
+    flush();
+    expect(seen.join(", ")).toBe("/ - -, /a back -, / - forward");
+    history.resetForTest();
+  });
+});

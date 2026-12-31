@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { until, withBrowser } from "./browser.mjs";
+import { linesOf } from "./heard-lines.mjs";
 
 const [folder, steps, pictures] = process.argv.slice(2);
 // (Chromium's own card in software, where there may be no other.)
@@ -108,6 +109,38 @@ class Hand {
 
   async wheel(x, y, deltaY) {
     await this.tab.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
+  }
+
+  /** What the browser gives to screen readers of the page, once `has` is a line of it. */
+  async heard(has) {
+    const tree = async () => linesOf((await this.tab.send("Accessibility.getFullAXTree")).nodes);
+    return await until(`${has}, heard`, async () => {
+      const lines = await tree();
+      return lines.some((line) => line.trim() === has) && lines;
+    }, LIMIT);
+  }
+
+  /** Presses as a screen reader does: the element that has this role and name in the browser's tree. */
+  async pressHeard(role, name) {
+    const { nodes } = await this.tab.send("Accessibility.getFullAXTree");
+    const { backendDOMNodeId: backendNodeId } = nodes.find((node) => node.role?.value === role && node.name?.value === name);
+    const { object } = await this.tab.send("DOM.resolveNode", { backendNodeId });
+    await this.tab.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { this.click(); }" });
+  }
+
+  /** A tap in the middle of what a screen reader finds by this role and name; as in Safari, a mouse's press follows where nobody refuses one. */
+  async tap(role, name) {
+    await this.tab.evaluate(`globalThis.asSafari ??= (addEventListener("touchend", (e) => {
+      const { clientX, clientY } = e.changedTouches[0];
+      for (const type of e.defaultPrevented ? [] : ["mousedown", "mouseup"]) {
+        e.target.dispatchEvent(new MouseEvent(type, { clientX, clientY, detail: 1, bubbles: true, cancelable: true }));
+      }
+    }), true)`);
+    const { nodes } = await this.tab.send("Accessibility.getFullAXTree");
+    const { backendDOMNodeId: backendNodeId } = nodes.find((node) => node.role?.value === role && node.name?.value === name);
+    const { model: { content: [left, top, , , right, bottom] } } = await this.tab.send("DOM.getBoxModel", { backendNodeId });
+    await this.tab.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: (left + right) / 2, y: (top + bottom) / 2 }] });
+    await this.tab.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   }
 
   /** The sentence that the page shows in place of the app; waits for one. */

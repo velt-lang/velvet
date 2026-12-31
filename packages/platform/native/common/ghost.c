@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../link.h"
 #include "common.h"
 
 vui_played vui_ghost_pointer = {.x = 7, .y = 9};
@@ -119,11 +120,12 @@ const vui_system vui_ghosts = {.open = open, .close = close, .show = show, .focu
                                .set_clipboard = set_clipboard, .ask_clipboard = ask_clipboard, .choose = choose};
 
 static int ghosts;
+const vui_system *vui_system_now(void) { return ghosts ? &vui_ghosts : vui_os_system(); }
 void vui_test_ghosts(int32_t on) {
   if (on && !ghosts) {
     vui_ghost_pointer = (vui_played){.x = 7, .y = 9};
     set_clipboard(NULL);
   }
   ghosts = on;
+  vui_links_noted(vui_system_now() == &vui_ghosts); // (also where there is no screen at all)
 }
-const vui_system *vui_system_now(void) { return ghosts ? &vui_ghosts : vui_os_system(); }

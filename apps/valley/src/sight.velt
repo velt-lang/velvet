@@ -1,88 +1,117 @@
-// valley (internal): `Sight`, what draws the valley in the looks it has: the renderer, and how large it draws. Other looks may need another one.
+// valley (internal): `Sight`, what draws the valley in the looks it has: the renderer, which follows what is chosen of the engine's settings, how large it draws
+// too; what is the scene's own is made ready here, while pictures go on.
 
 import { DeviceLostError, Texture } from "velvet-gpu";
-import { Pace, Renderer } from "velvet-scene3d";
-import { FINE, Looks, QUICK } from "./looks";
+import { Graphics, Renderer } from "velvet-scene3d";
+import { Looks } from "./looks";
 import { Scene } from "./scene";
 
 export class Sight {
   readonly #scene: Scene;
-  /** Whether it finds its size by itself; else it is as large as what it draws into. */
-  readonly #paced: bool;
-  readonly #card: () => f64 | null;
-  #renderer: Renderer;
-  #pace: Pace;
-  /** The looks that are being got ready. */
-  #next: Looks | null = null;
+  readonly renderer: Renderer;
+  /** The looks that were asked for last, and whether somebody is at work on them. */
+  #wanted: Looks;
+  #busy: bool = false;
+  /** Those that couldn't be made, until somebody hears of it. */
+  #failed: bool = false;
   #gone: bool = false;
 
-  /** `card`: what the card took for a picture, from whoever measures it anyway (`PaceOptions.card`). */
-  constructor(scene: Scene, paced: bool, card: () => f64 | null = () => null) {
+  /** `card`: what the card took for a picture, from whoever measures it anyway. */
+  constructor(scene: Scene, graphics: Graphics, card: () => f64 | null = () => null) {
     this.#scene = scene;
-    this.#paced = paced;
-    this.#card = card;
-    this.#renderer = this.#rendererFor(scene.looks);
-    this.#pace = this.#paceFor(scene.looks);
+    this.#wanted = scene.looks;
+    this.renderer = new Renderer({ graphics, card: () => card(), fineError: scene.looks.rocks });
   }
 
-  get renderer(): Renderer {
-    return this.#renderer;
+  /** The looks that were asked for last. */
+  get wants(): Looks {
+    return this.#wanted;
   }
 
-  #rendererFor({ samples, start, rocks }: Looks): Renderer {
-    return new Renderer({ samples, scale: this.#paced ? start : 1.0, fineError: rocks });
+  /** Whether something is asked for that one doesn't see yet. */
+  get waits(): bool {
+    return this.#wanted !== this.#scene.looks || this.renderer.waits;
   }
 
-  #paceFor({ start, least }: Looks): Pace {
-    return new Pace({ start, from: least, card: this.#card });
+  /** The looks asked for last couldn't be made, and the old ones stay: true once. */
+  get failed(): bool {
+    const failed = this.#failed;
+    this.#failed = false;
+    return failed;
+  }
+
+  /** Pixels of the 3D picture, in a window that has so many. */
+  drawn(width: i32, height: i32): [i32, i32] {
+    const size = this.renderer.given.size as f64;
+    return [Math.round((width as f64) * size) as i32, Math.round((height as f64) * size) as i32];
   }
 
   /** Makes the shaders without keeping the thread. */
   async prepare(): Promise<void> {
-    await this.#renderer.prepare(this.#scene.world, this.#scene.camera);
+    await this.renderer.prepare(this.#scene.world, this.#scene.camera);
   }
 
   render(target: Texture): void {
-    this.#renderer.render(this.#scene.world, this.#scene.camera, target);
+    this.renderer.render(this.#scene.world, this.#scene.camera, target);
   }
 
-  /** After each picture that was shown, `seconds` after the one before: how large is the next? */
-  shown(seconds: f64, interval: f64, pixels: i64): void {
-    if (this.#paced) {
-      this.#renderer.scale = this.#pace.picture(seconds, interval, pixels);
-    }
-  }
-
-  /** From `quick` to `fine` and back. Pictures go on meanwhile, in the old way until all is there for the new one. */
-  async turn(): Promise<void> {
-    if (this.#next !== null || this.#gone) {
+  /**
+   * Other looks. Pictures go on meanwhile in the old ones, until all is there for the new: what needs nothing new is in the next picture. When
+   * others are asked for before that, the last ones win, and what was begun goes. What can't be made is said once (`failed`).
+   */
+  async wear(looks: Looks): Promise<void> {
+    this.#wanted = looks;
+    if (this.#busy) {
       return;
     }
-    const to = this.#scene.looks === QUICK ? FINE : QUICK;
-    this.#next = to;
-    this.#scene.wear(to);
-    const made = this.#rendererFor(to);
+    this.#busy = true;
     try {
-      await made.prepare(this.#scene.world, this.#scene.camera);
+      while (!this.#gone && this.#wanted !== this.#scene.looks) {
+        const to = this.#wanted;
+        if (this.#takesTime(to)) {
+          await this.#ready(to);
+        }
+        if (this.#gone || this.#wanted !== to) {
+          this.#scene.forgo();
+        } else {
+          this.#scene.wear(to);
+        }
+      }
     } catch (e) {
-      // (With another card it makes itself what it lacks, as the one before would.)
+      console.error(`valley: these looks can't be had, the old ones stay: ${(e as Error).message}`);
+      this.#scene.forgo();
+      [this.#wanted, this.#failed] = [this.#scene.looks, true];
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /** Whether `to` needs other shaders or another wood than there are. */
+  #takesTime(to: Looks): bool {
+    const now = this.#scene.looks;
+    return to.sun > 0.0 !== now.sun > 0.0 ||
+      to.twigs !== now.twigs ||
+      to.trees !== now.trees ||
+      to.shadows !== now.shadows;
+  }
+
+  async #ready(to: Looks): Promise<void> {
+    const scene = this.#scene;
+    // (What it needs it finds out before it waits for the first time: so the old looks are back before the next picture.)
+    const shaders =
+      to.sun > 0.0 !== scene.looks.sun > 0.0 ? scene.tried(to, () => this.prepare()) : null;
+    try {
+      await Promise.all([scene.grow(to), ...(shaders === null ? [] : [shaders])]);
+    } catch (e) {
+      // (With another card it makes itself what it lacks.)
       if (!(e instanceof DeviceLostError)) {
         throw e;
       }
     }
-    this.#next = null;
-    if (this.#gone) {
-      made.dispose();
-      return;
-    }
-    this.#pace.stop();
-    this.#renderer.dispose();
-    [this.#renderer, this.#pace] = [made, this.#paceFor(to)];
   }
 
   dispose(): void {
     this.#gone = true;
-    this.#pace.stop();
-    this.#renderer.dispose();
+    this.renderer.dispose();
   }
 }

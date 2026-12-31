@@ -15,7 +15,7 @@ const WIDE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 const COLOUR = /\p{Emoji_Presentation}|\ufe0f/u;
 const KINDS = { "": "system-ui, sans-serif", emoji: "sans-serif" };
 
-export default function textHost({ memory }) {
+export default function textHost({ memory }, page) {
   const board = new OffscreenCanvas(8, 8);
   const pen = board.getContext("2d", { willReadFrequently: true });
   const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -50,12 +50,14 @@ export default function textHost({ memory }) {
     return w;
   };
   // A font of the page's own styles may come after the first text: what is laid out from then on is measured with it.
-  document.fonts.addEventListener("loadingdone", () => {
-    for (const f of faces) {
-      f.widths.clear();
-      f.metrics = null;
-    }
-  });
+  page.told = {
+    fonts() {
+      for (const f of faces) {
+        f.widths.clear();
+        f.metrics = null;
+      }
+    },
+  };
   const numberOf = (letter) => {
     let n = byLetter.get(letter);
     if (n === undefined) {
@@ -251,3 +253,6 @@ export default function textHost({ memory }) {
   };
   return imports;
 }
+
+/** The page's half (platform.mjs says what that is). */
+textHost.page = (_, program) => document.fonts.addEventListener("loadingdone", () => program.tell("fonts"));

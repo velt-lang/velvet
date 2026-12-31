@@ -372,6 +372,11 @@ void vui_window_ask_clipboard(vui_window *w);
 enum { VUI_CHOOSE_FOLDER = 1, VUI_CHOOSE_MANY = 2 };
 int32_t vui_window_choose(vui_window *w, int32_t flags, const char *title, const char *from);
 
+// Opens the address in what the user has for it, their browser or mail program, and waits for neither. UTF-8, http, https or mailto: the caller has
+// checked it (src/link.velt); one that begins otherwise is refused here too. It goes to the system as an address, never through a shell. 1: handed
+// to the system, which doesn't promise that a page came up. 0: refused, or the system said at once that it can't. Ghosts open nothing. First thread.
+int32_t vui_open_link(const char *url);
+
 // The queue. The oldest event, taken off it (VUI_NONE: empty). A full queue drops new events
 // (counted), except a close.
 vui_event vui_next_event(void);
@@ -410,6 +415,9 @@ void vui_test_drop(vui_window *w, int32_t what, double x, double y, const char *
 // that one may have a \n in it. 0: it wasn't asked for one.
 enum { VUI_TEST_PATH_END = 0x1E };
 int32_t vui_test_choose(vui_window *w, int32_t chosen, const char *paths);
+// Tests: the address asked for last since ghosts were switched on, "" when none was: with ghosts on a link is noted, never opened. Valid until
+// the next.
+const char *vui_test_link(void);
 // Tests: the mouse moved to there; or by so much, with `raw_x`, `raw_y` as the device measured it.
 void vui_test_mouse_move(vui_window *w, double x, double y);
 void vui_test_mouse_delta(vui_window *w, double x, double y, double raw_x, double raw_y);

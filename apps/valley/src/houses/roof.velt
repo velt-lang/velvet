@@ -1,0 +1,159 @@
+// valley (internal): the roof of a house with its ridge along x: rafters, boards, rows of shingles, and two slabs of it for far away.
+
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { Chance } from "./chance";
+import { Part, part } from "./parts";
+
+/** Of a shingle: how wide, how long, how thick, and how much of its length the next row leaves free. */
+const WIDE: f64 = 0.14;
+const LONG: f64 = 0.45;
+const THICK: f64 = 0.014;
+export const FREE: f64 = 0.2;
+/** A shingle lies on the two below it, so its lower end is so much further out, as an angle. */
+export const LIFTED: f64 = 0.07;
+/** How thick all above the rafters is, together. */
+export const COVER: f64 = 0.085;
+export const RAFTER: f64 = 0.12;
+
+export type RoofShape = {
+  /** How steep, in radians. */
+  readonly pitch: f64;
+  /** How high the boards' lower sides meet, over the middle of the house. */
+  readonly ridge: f64;
+  /** Along the ridge, from edge to edge. */
+  readonly wide: f64;
+  /** From the ridge down to the eaves, along the slope. */
+  readonly long: f64;
+  /** For a roof with one side, which leans on a house: how far before the middle it begins. Without it there are two, back to back. */
+  readonly from?: f64;
+};
+
+function sidesOf(shape: RoofShape): i64[] {
+  return shape.from === undefined ? [0, 1] : [0];
+}
+
+/** One side of a roof: `u` metres along the ridge, `v` down from it, `h` out of it. */
+class Slope {
+  readonly rotation: Quat;
+  readonly #ridge: Vec3;
+
+  constructor(shape: RoofShape, side: i64) {
+    const lean = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), shape.pitch);
+    const back = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI);
+    this.rotation = side === 0 ? lean : back * lean;
+    this.#ridge = vec3(0.0, shape.ridge, shape.from ?? 0.0);
+  }
+
+  at(u: f64, v: f64, h: f64): Vec3 {
+    return this.#ridge + this.rotation.rotate(vec3(u, h, v));
+  }
+}
+
+function shingles(shape: RoofShape, slope: Slope, chance: Chance, to: Part[]): void {
+  const rows = Math.ceil(shape.long / FREE) as i64;
+  const turned = slope.rotation * Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), -LIFTED);
+  const half = shape.wide * 0.5;
+  for (let row: i64 = 0; row < rows; row++) {
+    const end = shape.long + 0.03 - (row as f64) * FREE;
+    // (The upper rows would stick out over the ridge.)
+    const long = Math.min(LONG, end + 0.02);
+    let u = -half;
+    while (u < half - 0.03) {
+      const wide = Math.min(chance.number(WIDE * 0.7, WIDE * 1.3), half - u);
+      const askew = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), chance.number(-0.012, 0.012));
+      const v = end + chance.number(-0.012, 0.012) - long * 0.5;
+      to.push(
+        part("shingle", slope.at(u + wide * 0.5, v, 0.06), vec3(wide - 0.004, THICK, long), {
+          rotation: turned * askew,
+          seed: chance.number(0.0, 1.0e6) as i64,
+          solid: false,
+          weather: chance.number(0.75, 1.0),
+        }),
+      );
+      u += wide;
+    }
+  }
+}
+
+/** Rafters, and the boards on them. `gable`: that wall's x. */
+function carried(shape: RoofShape, slope: Slope, gable: f64, chance: Chance, to: Part[]): void {
+  const { rotation } = slope;
+  const { wide, long } = shape;
+  const middle = long * 0.5;
+  const each = 0.75;
+  const count = Math.round((gable * 2.0 - 0.6) / each) as i64;
+  for (let i: i64 = 0; i <= count; i++) {
+    const u = ((i as f64) / (count as f64) - 0.5) * (gable * 2.0 - 0.6);
+    const size = vec3(0.08, RAFTER, long - 0.04);
+    const seed = chance.number(0.0, 1.0e6) as i64;
+    to.push(
+      part("board", slope.at(u, middle, -RAFTER * 0.5), size, { rotation, seed, weather: 0.1 }),
+    );
+  }
+  const boards = vec3(wide, 0.03, long);
+  to.push(
+    part("board", slope.at(0.0, middle, 0.015), boards, { rotation, solid: false, weather: 0.1 }),
+  );
+}
+
+/** At both ends of a side the board at its edge, and the one that hides where the logs of the gable stop. */
+function edges(shape: RoofShape, slope: Slope, gable: f64): Part[] {
+  const { rotation } = slope;
+  const { wide, long } = shape;
+  const middle = long * 0.5;
+  const parts: Part[] = [];
+  for (const side of [-1.0, 1.0]) {
+    const cover = slope.at(side * (gable + 0.13), middle, -0.13);
+    const edge = slope.at(side * (wide * 0.5 - 0.015), middle, -0.05);
+    // (One that leans on a house has no gable below it.)
+    if (shape.from === undefined) {
+      parts.push(
+        part("board", cover, vec3(0.04, 0.26, long - 0.04), { rotation, seed: 11, weather: 0.4 }),
+      );
+    }
+    parts.push(part("board", edge, vec3(0.035, 0.16, long), { rotation, seed: 12, weather: 0.8 }));
+  }
+  return parts;
+}
+
+/** All of a roof as one sees it near by. `gable`: how far from the middle the walls under its two ends are. */
+export function roof(shape: RoofShape, gable: f64, chance: Chance): Part[] {
+  const parts: Part[] = [];
+  const { wide, long } = shape;
+  for (const side of sidesOf(shape)) {
+    const slope = new Slope(shape, side);
+    carried(shape, slope, gable, chance, parts);
+    parts.push(...edges(shape, slope, gable));
+    shingles(shape, slope, chance, parts);
+    // One slab stops a disc in place of a thousand shingles.
+    const slab = vec3(wide, COVER, long);
+    const { rotation } = slope;
+    parts.push(
+      part("board", slope.at(0.0, long * 0.5, COVER * 0.5), slab, { rotation, seen: false }),
+    );
+    if (shape.from !== undefined) {
+      continue;
+    }
+    parts.push(
+      part("board", slope.at(0.0, 0.05, COVER + 0.01), vec3(wide, 0.024, 0.17), {
+        rotation,
+        seed: 20 + side,
+        weather: 1.0,
+      }),
+    );
+  }
+  return parts;
+}
+
+/** The same outline from two slabs, with the boards at their edges. */
+export function roofFar(shape: RoofShape, gable: f64): Part[] {
+  return sidesOf(shape).flatMap((side) => {
+    const slope = new Slope(shape, side);
+    // As thick as the shingles and the board at the edge are together.
+    // (And not as wide as they reach: two sides in one place flicker.)
+    const size = vec3(shape.wide - 0.04, COVER + 0.13, shape.long + 0.03);
+    const at = slope.at(0.0, size.z * 0.5, COVER - size.y * 0.5);
+    const slab = part("roof", at, size, { rotation: slope.rotation, weather: 0.875 });
+    return [slab, ...edges(shape, slope, gable)];
+  });
+}

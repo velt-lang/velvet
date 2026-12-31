@@ -45,7 +45,7 @@ What `packages/platform` promises in a browser, and what not yet:
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
 - Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, screen readers (step 4).
-- Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
+- Tab stayed in the app until step 4: who goes by the keyboard couldn't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
 
 ### Typing: input methods and the keyboard of a phone
@@ -224,6 +224,10 @@ Each is a pull request of its own, after which everything runs.
 
 0. **From Velt:** a host package may name the target with threads itself, so there will be two, `velvet-web` and one beside it that shares all with it but the target, and an app has threads by the one it is built with. What a module may see of the running program comes with 0.7.0; step 2 waits for that. **And from Safari:** a page of its own shows whether it draws from a worker (`web/safari-trial`), before step 2.
 1. **The two halves**, both on the page: `platform`, input, typing, settings, sound, text. No app notices. All browser tests as before, and `hello` neither larger by more than 5 kB packed nor slower.
+   Done as follows. `packages/platform/src/web/platform.mjs` says what a half is: `make.page(page, program)` on the page gives how things stand at the start, `make(host, page, start)` beside the program gets it, and from then on the two only `tell` each other. An app's page makes a call of that. The tests' page can also send it by real messages (`VELVET_WEB_MESSAGES=1`), or hold back what the program says until a test lets it go. What differs from before: the program knows of dark colours, less motion and another tab's settings when the browser tells of them, not a moment sooner.
+   Two tabs: the program has a copy of the settings, which may be older than what another tab has just written, or much older when the page comes back from the browser's cache. So a write names the text that it was made of, and the page compares and writes in one step, as it did before: where another text stands, the program does its change anew to that one. That takes no lock. One case is left: a setting put to just what the old copy has isn't written, until the page tells the copy anew.
+   Left for step 2: a page that is left for good tells the program so in its last event, which a worker may not hear in time.
+   Left for step 3: a change of the settings waits a moment beside the program before it is written, where a page that is closed at once would lose it.
 2. **`hello` in a worker**, for apps that ask for threads: canvas, input, typing, first picture, with and without the headers. The browser tests run in both places from here on.
 3. **Settings, sound and the page's fonts** in a worker.
 4. **The gallery and the liquid**, with its step in pieces by safe code only, as physics does it.
@@ -233,6 +237,29 @@ Each is a pull request of its own, after which everything runs.
 ## Step 4: app behaviour
 
 Text must match the other platforms: shaping with ligatures, kerning and right-to-left scripts, rather than the trial's browser canvas letter-by-letter path. The keyboard adapter must handle phone keyboards and input methods, including composition. Clipboard operations are awaited and permission failures are ordinary results. Links go through the browser; back and zoom remain browser behaviour unless an app explicitly asks for a full-page view. The E10 accessibility adapter supplies a semantic tree and announcements for screen readers; a canvas-only picture is not considered accessible.
+
+### Screen readers
+
+**How others do it.** A canvas says nothing to a screen reader, so all of them put elements that nobody sees beside it.
+
+- **Flutter** makes them of its semantics tree, and only once the user has pressed an invisible button "Enable accessibility", or the app has asked for it: "for performance reasons" ([Flutter: web accessibility](https://docs.flutter.dev/ui/accessibility/web-accessibility)).
+- **Figma** mirrors its file as elements that lie just where the layers are drawn, turned and scaled as these, as magnifiers and voice control go by the place. The focus goes both ways ([Figma: accessibility in a canvas-based product](https://www.figma.com/blog/building-accessibility-into-a-canvas-based-product/)).
+- **Rive** lays `div`s with roles over the canvas, out of the order of Tab; its own focus stays with the picture ([Rive: semantics](https://rive.app/docs/runtimes/web/semantics)). It is off until the page asks.
+- **PixiJS** begins with the first Tab, by its defaults ([PixiJS: accessibility](https://pixijs.com/8.x/guides/components/accessibility)).
+- **Compose Multiplatform** has a first support, which lets a reader read labels and reach buttons ([Compose 1.9.0](https://kotlinlang.org/docs/multiplatform/whats-new-compose-190.html)).
+
+**We** have them always, as Figma does by place, and never ask the user first: who needs them would have to find the button that turns them on, and no browser tells that a reader is there. We can, as velvet-a11y's tree only sends what changed. They are asked for once the browser is idle after the window opened, so the first picture doesn't wait. The words are the web's own already: a role of velvet-a11y is an ARIA role.
+
+**In which steps.**
+
+1. **Found and pressed.** `packages/platform/src/web/heard.mjs`: all of the tree by name, role, state and place, what changes, announcements, and pressing. Both halves only tell each other. The expectation is the browser's own tree of velvet-a11y's sample, which has every role and state.
+2. **The keyboard's focus:** what has it is said as it moves (the page's own focus goes to its element, and the keys pressed there are the program's; the page's field for typing takes the name of the app's field. `aria-activedescendant` would leave it on the canvas, but Safari with VoiceOver often says nothing then: [WebKit 269026](https://bugs.webkit.org/show_bug.cgi?id=269026)). And Tab leaves the app after its last element, Shift+Tab before its first, to the rest of the page and the browser's own bar, and comes in again at that end. The program has the key first: where it finds nothing further on it says so in place of going round (velvet-platform's `tabOut`), so what uses Tab itself keeps it, and nobody leaves a dialog by it.
+3. **The rest of what can be asked,** by what a reader does on the web: it presses, opens and closes by a click; sets the focus; moves a slider, which is the browser's own here, as each reader knows that; asks for a menu; and brings into view what it comes to. That scrolls the elements, which don't stay so: the program is asked to show the one that was meant. It types into the page's own field, so text, caret and selection need nothing more. Not there: an element's own named actions, for which the web has no word yet, and scrolling by a page.
+4. **Real readers:** VoiceOver on a Mac and an iPhone, NVDA on Windows, TalkBack. None has been tried: that the browser's own tree is right doesn't say that a reader speaks it well, so a person has to hear it. With `hello`:
+   - On a Mac, in Safari and in Chrome: turn VoiceOver on (Command-F5) and load the page. Control-Option-Right goes on from one thing to the next: "Hello from TSX", "0", "Take one, button", "Add one, button". Control-Option-Space on "Add one": the number is 1 then, and going back to it says so.
+   - Without those keys: Tab. It says "Take one, button", then "Add one, button", and the next one leaves the page for the browser's bar. Shift-Tab comes in again at "Add one". (Safari only stops at buttons where its settings say so: Advanced, "Press Tab to highlight each item on a webpage".)
+   - On an iPhone, VoiceOver on: swipe right through the same things, and tap twice on "Add one".
+   - In the gallery, "Field, Input": Tab into the first field. It says the field's name, and each letter as it is typed.
 
 Each feature gets a small app-level example and a browser test: shaped text goldens, composition sequences, copy/paste permission denial, keyboard navigation, a link and back/forward, browser zoom, and a screen-reader tree. Test Safari, Chrome and Firefox, and test touch on iPad, iPhone and Android. Keep the native text, keyboard, clipboard, navigation and accessibility tests unchanged.
 

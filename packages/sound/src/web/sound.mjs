@@ -6,6 +6,8 @@
 //
 // A browser plays nothing before the user's first press, and stops when a call comes in or the phone is locked. Meanwhile the page's mixer goes on by the clock,
 // unheard, as on a desktop without a device; when there is sound, the other begins from how that one stands.
+//
+// The page itself (`sound.page`) only has the browser's device, which a press has to start; the program and the audio thread speak past it.
 
 const RATE = 48000;
 /** Blocks of 128 frames between two reports. */
@@ -72,9 +74,17 @@ const heard = () => class Heard extends AudioWorkletProcessor {
     this.streams = new Map();
     this.mixers = new Map();
     this.out = this.mixing.x.malloc(1024);
-    this.port.onmessage = ({ data }) => {
-      for (const [what, ...given] of data) this[what](...given);
-    };
+    this.port.onmessage = ({ data }) => this.take(data);
+  }
+
+  take(orders) {
+    for (const [what, ...given] of orders) this[what](...given);
+  }
+
+  /** The program's end: orders come by it from now on, and reports go there. */
+  program(port) {
+    this.reports = port;
+    port.onmessage = ({ data }) => this.take(data);
   }
 
   sound(id, frames, channels, rate) {
@@ -163,7 +173,7 @@ const heard = () => class Heard extends AudioWorkletProcessor {
   tell(id, it) {
     const state = this.mixing.told(it.m);
     const given = it.given.slice(0, it.blocks * 256);
-    this.port.postMessage({ id, turn: it.turn, state, given }, [state.buffer, given.buffer]);
+    this.reports.postMessage({ id, turn: it.turn, state, given }, [state.buffer, given.buffer]);
     it.blocks = 0;
   }
 
@@ -186,48 +196,27 @@ const heard = () => class Heard extends AudioWorkletProcessor {
 
 if (typeof AudioWorkletProcessor !== "undefined") registerProcessor("velvet-mixer", heard());
 
-// In the page.
+// Beside the program.
 
 /** The browser's device, as far as there is one: asked for by the first mixer that plays, and one for all. */
 class Device {
-  /** `changed`: there is sound now, or none any more. `told`: a report came. */
-  constructor(code, changed, told) {
-    [this.code, this.changed, this.told, this.node, this.up, this.orders] = [code, changed, told, null, false, []];
-    try {
-      this.context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
-    } catch {
-      return void console.warn("sound: this browser gives none: it goes on unheard");
-    }
-    this.context.onstatechange = () => this.look();
-    // Only a press may start it, on a phone also again after a call.
-    for (const press of ["pointerdown", "pointerup", "touchend", "keydown"]) addEventListener(press, () => this.wake(), { capture: true, passive: true });
-    document.addEventListener("visibilitychange", () => document.hidden || this.wake());
-    this.wake();
-    this.begin().catch((error) => console.warn(`sound: the browser's audio thread doesn't start: it goes on unheard (${error.message})`));
-  }
-
-  wake() {
-    if (this.context.state !== "running") this.context.resume().catch(() => {});
-  }
-
-  async begin() {
-    if (!isSecureContext) return void console.warn("sound: a page has sound only over https or on localhost: it goes on unheard");
-    await this.context.audioWorklet.addModule(import.meta.url);
-    this.node = new AudioWorkletNode(this.context, "velvet-mixer", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { code: this.code } });
-    this.node.port.onmessage = ({ data }) => this.told(data);
-    this.node.connect(this.context.destination);
-    this.look();
-  }
-
-  look() {
-    const up = this.node !== null && this.context.state === "running";
-    if (up === this.up) return;
-    this.up = up;
-    this.changed(up);
-  }
-
-  get latency() {
-    return this.context.baseLatency + (this.context.outputLatency || 0);
+  /** `changed`: there is sound now, or none any more. `reported`: a report came. */
+  constructor(page, code, changed, reported) {
+    // `there`: the audio thread is. `latency`: from there to the ear, in seconds.
+    [this.there, this.up, this.latency, this.orders] = [false, false, 0, []];
+    const { port1, port2 } = new MessageChannel();
+    this.port = port1;
+    port1.onmessage = ({ data }) => reported(data);
+    page.told = {
+      there: () => void (this.there = true),
+      latency: (seconds) => void (this.latency = seconds),
+      up(up) {
+        device.up = up;
+        changed(up);
+      },
+    };
+    const device = this;
+    page.tell("begin", code, port2);
   }
 
   /** Those of one turn go together. `moved`: a buffer that goes there, and is gone here. */
@@ -238,15 +227,15 @@ class Device {
   }
 
   send() {
-    if (this.orders.length > 0) this.node.port.postMessage(this.orders, this.moved ?? []);
+    if (this.orders.length > 0) this.port.postMessage(this.orders, this.moved ?? []);
     [this.orders, this.moved] = [[], undefined];
   }
 }
 
 /** What the program made, by the numbers that the page's C gave: a mixer, a sound, a stream. */
 class Sounds {
-  constructor(host, code) {
-    [this.host, this.code, this.mixing] = [host, code, new Mixing(new WebAssembly.Module(code))];
+  constructor(host, page, code) {
+    [this.host, this.page, this.code, this.mixing] = [host, page, code, new Mixing(new WebAssembly.Module(code))];
     [this.mixers, this.sounds, this.streams, this.lowers, this.device, this.clock] = [new Map(), new Map(), new Map(), new Map(), null, 0];
   }
 
@@ -273,7 +262,7 @@ class Sounds {
     // `pieces`: where those begin that the audio thread has yet to get; null: it doesn't know the sound.
     const one = { samples: this.theirs(at, Number(frames) * channels).slice(), pieces: null, channels, rate, full: 0, freed: false };
     this.sounds.set(id, one);
-    if (this.device?.node) this.needs(id, 0);
+    if (this.device?.there) this.needs(id, 0);
     return id;
   }
 
@@ -289,7 +278,7 @@ class Sounds {
       const at = one.pieces.shift();
       const piece = one.samples.slice(at, at + SOME);
       this.device.order(["some", id, at, piece], piece.buffer);
-    } while (one.pieces.length > 0 && document.hidden); // (its timers come once a second)
+    } while (one.pieces.length > 0 && globalThis.document?.hidden); // (a page's timers come once a second then)
     if (one.pieces.length > 0) one.next = setTimeout(() => this.some(id, one), PAUSE);
     else one.samples = null;
   }
@@ -384,7 +373,7 @@ class Sounds {
     this.mixing.x.vsnd_start_output(m, how, 0);
     this.clock ||= setInterval(() => this.tick(), CLOCK);
     if (how === PRETENDED) return void this.mixing.x.vsnd_web_device(m, 1, 0.02);
-    this.device ??= new Device(this.code, (up) => this.changed(up), (report) => this.told(report));
+    this.device ??= new Device(this.page, this.code, (up) => this.changed(up), (report) => this.told(report));
     if (this.device.up) this.away(m, it);
   }
 
@@ -508,9 +497,9 @@ class Sounds {
   }
 }
 
-export default function sound(host) {
+export default function sound(host, page) {
   let all = null;
-  const it = () => (all ??= new Sounds(host, host.mixerCode()));
+  const it = () => (all ??= new Sounds(host, page, host.mixerCode()));
   const x = () => it().mixing.x;
   /** Files that are loaded, by their paths: where they lie here, and how many hold them. */
   const files = new Map();
@@ -622,3 +611,46 @@ export default function sound(host) {
   };
   return imports;
 }
+
+/** The page's half (platform.mjs says what that is): the browser's device. */
+sound.page = (_, program) => {
+  /** So often it is looked whether the way to the ear became longer: with other headphones (ms). */
+  const LOOKS = 1000;
+  let [context, node, up, latency] = [null, null, false, 0];
+  const wake = () => context.state !== "running" && context.resume().catch(() => {});
+  const measure = () => {
+    const now = context.baseLatency + (context.outputLatency || 0);
+    if (now !== latency) program.tell("latency", (latency = now));
+  };
+  const look = () => {
+    if (up === (node !== null && context.state === "running")) return;
+    up = !up;
+    measure();
+    program.tell("up", up);
+  };
+  const thread = async (code, port) => {
+    if (!isSecureContext) return void console.warn("sound: a page has sound only over https or on localhost: it goes on unheard");
+    await context.audioWorklet.addModule(import.meta.url);
+    node = new AudioWorkletNode(context, "velvet-mixer", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { code } });
+    node.port.postMessage([["program", port]], [port]);
+    node.connect(context.destination);
+    program.tell("there");
+    setInterval(() => up && measure(), LOOKS);
+    look();
+  };
+  program.told = {
+    begin(code, port) {
+      try {
+        context = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+      } catch {
+        return void console.warn("sound: this browser gives none: it goes on unheard");
+      }
+      context.onstatechange = look;
+      // Only a press may start it, on a phone also again after a call.
+      for (const press of ["pointerdown", "pointerup", "touchend", "keydown"]) addEventListener(press, wake, { capture: true, passive: true });
+      document.addEventListener("visibilitychange", () => document.hidden || wake());
+      wake();
+      thread(code, port).catch((error) => console.warn(`sound: the browser's audio thread doesn't start: it goes on unheard (${error.message})`));
+    },
+  };
+};
