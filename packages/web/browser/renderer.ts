@@ -1,4 +1,4 @@
-// What a renderer is: eleven functions on nodes only it knows. A page's are in ../page.ts.
+// What a renderer is: eleven functions on nodes only it knows. A page's are in nodes.ts.
 
 /** The part of JSX that never changes. A text is a string; `tag` is "" for several nodes without one around them. */
 export interface Shape {
