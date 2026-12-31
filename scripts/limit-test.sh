@@ -17,10 +17,10 @@ is() {
 takes='sh -c "perl -e '\''\$x = q(x) x (shift() * 1048576); print qq(has them\n); \$n = length(\$x) / 4096; for (\$e = time + shift; time < \$e; select(undef, undef, undef, 0.1)) { substr(\$x, \$_ * 4096, 1) = q(y) for 0 .. \$n - 1 }'\'' $0 $1; exit \$?"'
 is "a program that takes too much is ended" 125 'too large: [23][0-9]+ MB \(.*perl' perl "$limit" 40 sh -c "$takes" 300 30
 is "one below the limit isn't" 0 'has them' perl "$limit" 40 sh -c "$takes" 50 4
-# The Mac's tests of velvet-files need more for a moment, and nobody else's.
+# The Mac's tests of velvet/files need more for a moment, and nobody else's.
 if [ "$(uname -s)" = Darwin ]; then
   uses='perl -e '\''$x = q(x) x (2000 * 1048576); $n = length($x) / 4096; for ($e = time + shift; time < $e;) { substr($x, $_ * 4096, 8) = pack(q(d), rand) for 0 .. $n - 1 } print qq(has them\n)'\'' $0; exit $?'
-  is "velvet-files' tests may take 2 GB" 0 'has them' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 6 test -p velvet-files
+  is "velvet/files' tests may take 2 GB" 0 'has them' env -u VELVET_MEMORY perl "$limit" 60 sh -c "$uses" 6 test -p velvet/files
   mkdir -p "$work/packages/files" "$work/packages/file"; own=$(cd "$(dirname "$limit")" && pwd)/${limit##*/}
   is "also when they are started in its folder" 0 'has them' env -u VELVET_MEMORY sh -c 'cd "$0" && exec perl "$@"' "$work/packages/files" "$own" 60 sh -c "$uses" 6 test
   is "in another package's folder they may not" 125 'too large' env -u VELVET_MEMORY sh -c 'cd "$0" && exec perl "$@"' "$work/packages/file" "$own" 60 sh -c "$uses" 20 test

@@ -1,0 +1,333 @@
+// native (internal): `useData`, a value that is waited for.
+
+import { effect, hand, onCleanup, reporter, Signal, signal, untrack } from "velvet/reactive";
+import { Element } from "./jsx-runtime";
+
+export type AsyncStateName = "idle" | "pending" | "ready" | "refreshing" | "errored";
+
+/** What `match` gives in each state: something to show, or another value. */
+export type MatchArms<T, R = Element> = {
+  /** There is no key yet. As `pending` when not given. */
+  idle?: () => R;
+  /** There is nothing to show yet. */
+  pending?: () => R;
+  /** It failed. `stale` is the last value of this key. Without this arm the `errorScope` has it. */
+  error?: (error: Error, retry: () => void, stale: T | null) => R;
+  /** There is a value, maybe while a newer one is loaded. */
+  ready: (value: T) => R;
+};
+
+export type FetchContext = {
+  /** Aborted when nobody wants the answer any more: another key, a `refresh`, the component's end. */
+  signal: AbortSignal;
+};
+
+type Load<T> = (context: FetchContext) => Promise<T>;
+
+/** A load under way, for all who want its key. */
+class Shared {
+  readonly key: string;
+  readonly serial: i64;
+  readonly abort: AbortController = new AbortController();
+  users: i64 = 0;
+  work: Promise<any> | null = null;
+
+  constructor(key: string, serial: i64) {
+    this.key = key;
+    this.serial = serial;
+  }
+}
+
+/** The newest load of each key, until it is answered: nothing is kept after that. */
+const loads = new Map<string, Shared>();
+let serial: i64 = 0;
+
+/** It names its entry by number: the entry holds it, so it must not hold the entry. */
+async function answer<T>(
+  key: string,
+  serial: i64,
+  signal: AbortSignal,
+  load: Load<T>,
+): Promise<any> {
+  try {
+    return await untrack(() => load({ signal }));
+  } finally {
+    forget(key, serial);
+  }
+}
+
+function forget(key: string, serial: i64): void {
+  if (loads.get(key)?.serial === serial) {
+    loads.delete(key);
+  }
+}
+
+/** The load of `key` under way, or a new one. */
+function join<T>(key: string, load: Load<T>): Shared {
+  const had = loads.get(key);
+  if (had !== undefined) {
+    had.users += 1;
+    return had;
+  }
+  serial += 1;
+  const made = new Shared(key, serial);
+  made.users = 1;
+  loads.set(key, made);
+  made.work = answer<T>(key, made.serial, made.abort.signal, load);
+  return made;
+}
+
+/** One who wanted it doesn't any more: with the last of them it is aborted. */
+function leave(shared: Shared): void {
+  shared.users -= 1;
+  if (shared.users === 0) {
+    forget(shared.key, shared.serial);
+    shared.abort.abort();
+  }
+}
+
+/** What `useData` gives. Read it in the render: that follows it. */
+export class AsyncState<T> {
+  /** One for all of it: each step changes the state. */
+  readonly #steps: Signal<i64> = signal<i64>(0);
+  #state: AsyncStateName = "idle";
+  #value: T | null = null;
+  #error: Error | null = null;
+  #stale: T | null = null;
+  #load: Load<T> | null = null;
+  #key: string = "";
+  #shared: Shared | null = null;
+  /** The load whose answer counts. */
+  #turn: i64 = 0;
+
+  get state(): AsyncStateName {
+    const _ = this.#steps.value;
+    return this.#state;
+  }
+
+  /** The last answer for this key; null before the first, and after a failure. */
+  get value(): T | null {
+    const _ = this.#steps.value;
+    hand(this.#value);
+    return this.#value;
+  }
+
+  get error(): Error | null {
+    const _ = this.#steps.value;
+    return this.#error;
+  }
+
+  /** There is nothing to show yet. While a value is loaded again, `state` is "refreshing". */
+  get loading(): bool {
+    return this.state === "pending";
+  }
+
+  /**
+   * What the arm for its state gives; `undefined` when there is none. A `0` written out is an `f64`: with an `i64` beside it
+   * say so, `match<i64>({ pending: () => 0, ready: (all) => all.length as i64 })`.
+   */
+  match<R>(arms: MatchArms<T, R>): R | undefined;
+  /** The same for arms that give different kinds of what can be shown. */
+  match(arms: MatchArms<T>): Element;
+  match<R>(arms: MatchArms<T, R>): R | undefined {
+    switch (this.state) {
+      case "idle":
+        return arms.idle !== undefined ? arms.idle() : arms.pending?.();
+      case "pending":
+        return arms.pending?.();
+      case "errored": {
+        const error = this.#error ?? new Error("useData: no error");
+        const retry = () => {
+          const work = this.refresh();
+        };
+        if (arms.error !== undefined) {
+          return arms.error(error, retry, this.#stale);
+        }
+        reporter()(error);
+        return undefined;
+      }
+      default:
+        return arms.ready(this.value as T);
+    }
+  }
+
+  /**
+   * Loads again, whoever loads it already, and shows the old value till then. Never rejects: a failure
+   * is in `error`.
+   */
+  async refresh(): Promise<void> {
+    if (this.#load === null) {
+      // Nobody waits for it here, but others may for their own.
+      return;
+    }
+    loads.delete(this.#key);
+    await this.#run();
+  }
+
+  async #run(): Promise<void> {
+    const load = this.#load;
+    if (load === null) {
+      return;
+    }
+    this.#leave();
+    const shared = join<T>(this.#key, load);
+    this.#shared = shared;
+    const work = shared.work;
+    if (work === null) {
+      return;
+    }
+    this.#turn += 1;
+    const turn = this.#turn;
+    this.#step(this.#value === null ? "pending" : "refreshing", this.#value, null);
+    try {
+      const value = (await work) as T;
+      if (turn === this.#turn) {
+        // Answered: there is nothing left to abort.
+        this.#shared = null;
+        this.#stale = value;
+        this.#step("ready", value, null);
+      }
+    } catch (e) {
+      if (turn === this.#turn) {
+        this.#shared = null;
+        this.#step("errored", null, e);
+      }
+    }
+  }
+
+  /** `load` is for another key: nothing of the old one stays. Null: there is none. */
+  point(key: string, load: Load<T> | null): void {
+    this.end();
+    this.#key = key;
+    this.#load = load;
+    this.#stale = null;
+    this.#step("idle", null, null);
+    if (load !== null) {
+      const work = this.#run();
+    }
+  }
+
+  /** No answer counts any more. */
+  end(): void {
+    this.#turn += 1;
+    this.#load = null;
+    this.#leave();
+  }
+
+  #leave(): void {
+    const shared = this.#shared;
+    if (shared !== null) {
+      this.#shared = null;
+      leave(shared);
+    }
+  }
+
+  #step(state: AsyncStateName, value: T | null, error: Error | null): void {
+    this.#state = state;
+    this.#value = value;
+    this.#error = error;
+    this.#steps.value = this.#steps.peek() + 1;
+  }
+}
+
+/** What says which data it is: text, or a function that gives it. Anything but text is no key yet. */
+export type DataKey = string | (() => string | bool | null | undefined);
+
+/** A part of a key that has several. */
+export type KeyPart = string | f64 | i64 | i32 | bool | null | undefined;
+
+/** Gives no key yet. */
+type Falsy = null | undefined | false | "";
+
+type Fetch<T, K> = (key: K, context: FetchContext) => Promise<T>;
+
+/** What a key is made of: its text, or its parts; nothing when there is none yet. */
+function partsOf(key: any): any[] {
+  if (typeof key === "string") {
+    return key === "" ? [] : [key];
+  }
+  const parts: any[] = [];
+  if (Array.isArray(key)) {
+    for (let i: i64 = 0; i < key.length; i++) {
+      parts.push(key[i]);
+    }
+  }
+  return parts;
+}
+
+/** `key` is made of `parts`. (Those of one `useData` are always as many. Each look into it takes memory: one for each.) */
+function isOf(key: any, parts: any[]): bool {
+  if (!Array.isArray(key)) {
+    return typeof key === "string" && key !== ""
+      ? parts.length === 1 && key === parts[0]
+      : parts.length === 0;
+  }
+  for (let i: i64 = 0; i < parts.length; i++) {
+    const part: any = key[i];
+    // (NaN is no other part than NaN.)
+    if (part !== parts[i] && !Object.is(part, parts[i])) {
+      return false;
+    }
+  }
+  return parts.length > 0;
+}
+
+/** Its name among all loads: no two keys that differ have the same, a text beside parts neither. */
+function nameOf(parts: any[]): string {
+  if (parts.length === 1) {
+    return `text ${parts[0]}`;
+  }
+  return parts
+    .map((part) => typeof part === "string" ? `${part.length}:${part}` : `${part}`)
+    .join(" ");
+}
+
+/**
+ * In a setup: `const user = useData(() => ["user", props.id], ([, id]) => fetchUser(id))`; in the render
+ *
+ * ```tsx
+ * user.match({ pending: () => <Spinner />, ready: (u) => <text>{u.name}</text> })
+ * const name = user.match({ ready: (u) => u.name }) ?? "nobody yet";
+ * ```
+ *
+ * The key names the data for the whole program: whoever wants the same key while it is loaded gets that
+ * load's answer. So say what it is, `["user", 7]` or `user 7`, not `7` alone. It is a text, or two to four parts:
+ * texts, numbers, `true` and `false`, or nothing. An answer isn't kept: a later component loads again.
+ *
+ * It loads now, and again when the key is another one. While there is no key (`null`, `false`, an empty text) nothing is
+ * loaded: `() => id.value !== null ? ["user", id.value] : null`. What `fetch` reads is not followed: what it needs belongs
+ * in the key. Only the newest load's answer counts, whatever the order they come in, and none does
+ * once the component ended.
+ */
+export function useData<T, A extends KeyPart, B extends KeyPart>(
+  key: () => [A, B] | Falsy,
+  fetch: Fetch<T, [A, B]>,
+): AsyncState<T>;
+export function useData<T, A extends KeyPart, B extends KeyPart, C extends KeyPart>(
+  key: () => [A, B, C] | Falsy,
+  fetch: Fetch<T, [A, B, C]>,
+): AsyncState<T>;
+export function useData<T, A extends KeyPart, B extends KeyPart, C extends KeyPart, D extends KeyPart>(
+  key: () => [A, B, C, D] | Falsy,
+  fetch: Fetch<T, [A, B, C, D]>,
+): AsyncState<T>;
+export function useData<T>(key: DataKey, fetch: Fetch<T, string>): AsyncState<T>;
+export function useData<T>(key: any, fetch: Fetch<T, any>): AsyncState<T> {
+  const cell = new AsyncState<T>();
+  onCleanup(() => {
+    cell.end();
+  });
+  let last: any[] = [];
+  effect(() => {
+    const now: any = typeof key === "string" ? key : key();
+    if (isOf(now, last)) {
+      return;
+    }
+    last = partsOf(now);
+    const name = nameOf(last);
+    untrack(() => {
+      cell.point(name, last.length === 0 ? null : (context) => fetch(now, context));
+    });
+  });
+  return cell;
+}

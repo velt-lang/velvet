@@ -39,7 +39,7 @@ readme 3 | sed "s#\"\.\./velvet/#\"$root/#" > package.local.velt; grep -qF "\"$r
 awk '/^```tsx/ { on = 1; next } /^```/ { if (on) exit } on' "$root/README.md" > "$app/src/main.velt"
 grep -q 'const Counter = component' "$app/src/main.velt" || { echo "outside-test: README.md has no Counter any more" >&2; exit 1; }
 {
-  printf '%s\n' 'import { encodePng, picture } from "velvet-testkit";' 'import { writeFileSync } from "velt/fs";'
+  printf '%s\n' 'import { encodePng, picture } from "velvet/testkit";' 'import { writeFileSync } from "velt/fs";'
   sed '/^async function main/,$d' "$app/src/main.velt" | sed 's/, run,/,/'
   cat <<'V'
 async function main() {
@@ -87,7 +87,7 @@ while read -r line; do
 done <<< "$(readme 4)"
 [ -n "${ran:-}" ] || old "the app isn't started"
 # (What draws without a window is a package more, which only this test takes.)
-sed -i.bak 's/^  dependencies: { /&"velvet-testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", /' package.velt
+sed -i.bak 's/^  dependencies: { /&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", /' package.velt
 step "a picture" velt run src/drawn.velt
 
 cd "$root"
@@ -100,7 +100,7 @@ mkdir "$top/apps"
 cat > "$top/apps/package.local.velt" <<P
 import type { LocalPackage } from "velt/package";
 
-export const local: LocalPackage = { dependencies: { velvet: { path: "$root/packages/ui" } } };
+export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
 P
 for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
 of() { (cd "$top/apps/$1" && step "$1, install" velt install && step "$1, check" velt check); }
@@ -127,7 +127,7 @@ done <<< "$(those tests/*.test.velt)"
 # In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
 if [ "${WEB:-}" = 1 ]; then
   cd "$top/apps/hello"
-  LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
+  LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet/wasm
   step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
   grep -v '^web-test' "$said/$(log "hello, in a browser")"
   node "$root/scripts/web/page-folder.mjs" . target/velt/hello-web target/velt/hello-page > /dev/null

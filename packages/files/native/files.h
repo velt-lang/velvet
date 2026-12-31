@@ -58,7 +58,7 @@ void vfiles_end(vfiles_job *job, uint8_t *into);
 
 // A file, or a part of one, that is open: for the C of another package, which can't call this one's by name (on Windows each package's is
 // a library of its own). It is handed over by value, by Velt. Whoever has it closes it, once; `read` and `size` are as above, and are
-// called by one at a time, on any thread. The functions live as long as the program. velvet-sound has the same struct, `vsnd_source`.
+// called by one at a time, on any thread. The functions live as long as the program. velvet/sound has the same struct, `vsnd_source`.
 typedef struct vfiles_source {
   void *of;
   int64_t (*size)(void *of);
@@ -69,7 +69,7 @@ _Static_assert(sizeof(vfiles_source) == 4 * sizeof(void *) && offsetof(vfiles_so
                    offsetof(vfiles_source, size) == sizeof(void *) &&
                    offsetof(vfiles_source, read) == 2 * sizeof(void *) &&
                    offsetof(vfiles_source, close) == 3 * sizeof(void *),
-               "as velvet-sound has it");
+               "as velvet/sound has it");
 // `length` bytes from byte `from` on, or as many of them as there are, of which nothing else of the file is seen; below 0: all that
 // follow, also those that are written later. NULL: as `vfiles_open`.
 vfiles_source *vfiles_source_open(const char *path, int64_t from, int64_t length);
