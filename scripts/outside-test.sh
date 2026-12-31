@@ -126,7 +126,8 @@ done <<< "$(those tests/*.test.velt)"
 # In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
 if [ "${WEB:-}" = 1 ]; then
   cd "$top/apps/hello"
-  LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
+  # (LLVM's `opt` is no compiler to limit.pl, which would give it 1.5 GB; so much a compiler may take.)
+  VELVET_MEMORY=10 LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
   step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
   grep -v '^web-test' "$said/$(log "hello, in a browser")"
   cd "$top/apps/$one"
