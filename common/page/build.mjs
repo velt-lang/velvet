@@ -9,7 +9,7 @@ const folder = new URL("../apps/", import.meta.url).pathname;
 const names = readdirSync(folder).filter((f) => f.endsWith(".tsx")).map((f) => basename(f, ".tsx"));
 const contents = [
   ...names.map((n) => `import { App as ${n} } from "./${n}.tsx";`),
-  'import { start } from "velvet"; import { taken } from "./said"; import { answer, refuse } from "./outside";',
+  'import "ui/begun"; import { start } from "velvet"; import { taken } from "./said"; import { answer, refuse } from "./outside";',
   `Object.assign(window, { apps: { ${names.join(", ")} }, start, taken, answer, refuse });`,
 ].join("\n");
 const { bytes, gzip } = await bundle({ contents, folder, ui, outfile });

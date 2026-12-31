@@ -4,7 +4,6 @@ import { Computed, Effect, Signal, unread } from "./signal";
 import { guarded } from "./scopes";
 import { owned, Owner } from "./owner";
 import { Loaded, Data } from "./data";
-import { begins } from "./begun";
 import { state } from "./state";
 import type { Element } from "./jsx-runtime";
 
@@ -12,6 +11,8 @@ export interface Injectable<T> { name: string; make: (cx: any) => T }
 
 /** The values that no component provides, one of each for the page. */
 const defaults = new Map<unknown, unknown>();
+/** What begun.ts puts here when a page imports it, so that no other page has its code. */
+export const begun: { begin: ((own: Owner, child: unknown) => unknown) | null } = { begin: null };
 /** The stores that are being made now. */
 const making: string[] = [];
 
@@ -61,7 +62,11 @@ export class Context {
   };
   /** For a package such as a router. */
   get out() {
-    return { begins: () => begins(this.own) };
+    // (Asked for in vain it does no harm.)
+    return { begins: () => (child: unknown) => {
+      if (begun.begin === null) throw new Error('begins: import "velvet/begun" where the page starts');
+      return begun.begin(this.own, child);
+    } };
   }
   onUnmounted = (f: () => void): void => { this.own.onEnd(() => unread(f)); };
   expose = (api: unknown): void => {
