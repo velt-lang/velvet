@@ -25,6 +25,12 @@ Only the chosen basket counts. Crossing the course boundary or hitting the pool
 costs a penalty throw. Play again from the previous lie. Repeating a release
 also replaces any penalty it incurred.
 
+A throw ends when everything settles or after 16 seconds of play. At that
+limit the last contact counts. The tray or chains must still support the
+disc on that step. A touch earlier in the throw earns nothing.
+
+The tee is the top of the mat. The pin is where the tee sign shows it.
+Buildings, the bench and the sign stop a disc just as they stop the walker.
 The first version uses the ground and large rocks of the walk, solid trunks
 and a steady wind with shelter. It has no branch contacts, water skips or
 floating discs yet. The walk keeps its own place and the hole lasts until
