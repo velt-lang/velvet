@@ -30,6 +30,9 @@ export struct Sward {
   readonly side: f32;
   /** How much of the light behind a blade comes through (`LIGHT`). */
   readonly through: f32;
+  /** Metres a second, as the trees have it (wind.velt). */
+  readonly windX: f32;
+  readonly windZ: f32;
   readonly tip: Vec4f;
 }
 
@@ -134,11 +137,49 @@ function along(foot: Vec3f, lean: Vec3f, across: Vec3f, tall: f32, half: f32, t:
 }
 
 /**
+ * How a blade leans in the wind, that leans as `own` by itself. The gusts are those that go over the trees; between them small waves go
+ * over the meadow, and each blade trembles by itself. Which way the waves go doesn't hang on the wind's: when that turns, a meadow far
+ * from the middle of the world would have all of them at once.
+ */
+@gpu
+function blownLean(own: Vec3f, x: f32, z: f32, chance: f32, wind: Vec3f, calm: f32, time: f32): Vec3f {
+  const speed: f32 = wind.length();
+  if (speed < 0.001) {
+    return own;
+  }
+  const way = wind / speed;
+  const gust: f32 = 0.55 + 0.25 * Math.sin(time * 0.53 - x * 0.11) + 0.2 * Math.sin(time * 0.91 - z * 0.17 + 1.7);
+  const wave: f32 = 0.6 * Math.sin(time * 1.9 - x * 1.1 - z * 0.4) + 0.4 * Math.sin(time * 2.7 + x * 0.7 - z * 1.6);
+  const push: f32 = Math.min(speed, 20.0) * gust;
+  const shiver: f32 = Math.sin(time * (6.0 + 3.0 * chance) + chance * 40.0) * (1.0 - calm);
+  const to = own + way * (push * 0.045 * (1.0 + 0.45 * wave)) + vec3f(-way.z, 0.0, way.x) * (push * 0.008 * shiver);
+  // (A blade that lies flat goes no farther down, or it would be in the ground.)
+  const long: f32 = to.length();
+  return to * Math.min(1.0, 1.05 / Math.max(long, 1.0e-4));
+}
+
+/**
  * A corner of a patch: `position` has the blade's foot, `local.y` how far up the blade it is; `uv` on which side, and the blade's number, by which
- * it goes: the highest first. `color` is chance, `normal` the way it leans.
+ * it goes: the highest first. `color` is chance, `normal` the way it leans, where no wind goes.
  */
 @gpu
 export function blade(v: Vertex, my: Sward, ground: readonly u32[]): Vertex {
+  return stand(v, my, ground, vec3f(v.normal.x, 0.0, v.normal.z));
+}
+
+/** The same in the wind. */
+@gpu
+export function blown(v: Vertex, my: Sward, ground: readonly u32[], time: f32): Vertex {
+  const x: f32 = v.position.x;
+  const z: f32 = v.position.z;
+  // (What moves by less than a pixel only glitters.)
+  const calm: f32 = smooth(0.1, 0.4, (v.position - my.eye).length() / my.far);
+  const wind = vec3f(my.windX, 0.0, my.windZ);
+  return stand(v, my, ground, blownLean(vec3f(v.normal.x, 0.0, v.normal.z), x, z, v.color.z, wind, calm, time));
+}
+
+@gpu
+function stand(v: Vertex, my: Sward, ground: readonly u32[], lean: Vec3f): Vertex {
   const base: f32 = v.position.y - v.local.y;
   const soil = soilAt(ground, my.side as i32, v.position.x, v.position.z);
   const foot = vec3f(v.position.x, soil.y - 0.02 - 0.12 * (1.0 - soil.up.y), v.position.z);
@@ -151,7 +192,7 @@ export function blade(v: Vertex, my: Sward, ground: readonly u32[]): Vertex {
   if (much <= 0.0 || Math.abs(foot.y - base) > 3.2) {
     return { ...v, position: vec3f(v.position.x, base, v.position.z) };
   }
-  const tall: f32 = my.tall * (0.55 + 0.75 * v.color.y) * much;
+  const tall: f32 = my.tall * (0.35 + 0.95 * v.color.y) * much;
   const turn: f32 = v.color.x * 6.2831853;
   const across = vec3f(Math.cos(turn), 0.0, Math.sin(turn));
   // One that is seen from its edge would be nothing: it is as much wider.
@@ -159,8 +200,8 @@ export function blade(v: Vertex, my: Sward, ground: readonly u32[]): Vertex {
   const edge: f32 = across.dot(seen);
   const own: f32 =
     my.wide * (0.7 + 0.6 * v.color.z) * (1.0 + 0.8 * edge * edge) / Math.pow(thinned(way), 0.8);
-  const half: f32 = Math.max(own, my.least * away * 1.5) * 0.5 * (v.uv.x * 2.0 - 1.0);
-  const lean = vec3f(v.normal.x, 0.0, v.normal.z);
+  // (One that is about to go is as narrow as it is short, or a crumb would be left of it.)
+  const half: f32 = Math.max(Math.min(own, tall * 0.25), my.least * away * 1.5) * 0.5 * (v.uv.x * 2.0 - 1.0);
   const t: f32 = v.local.y;
   // Towards where a simpler form begins, the corners that it lacks go to the straight line between those it has: first the quarters, then
   // the middle, and the quarters with it.

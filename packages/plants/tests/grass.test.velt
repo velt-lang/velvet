@@ -4,7 +4,7 @@ import { describe, expect, it } from "velt/test";
 import { vec2f, Vec3f, vec3f, vec4f } from "velt/gpu";
 import { Vec3, vec3 } from "velvet-math";
 import { rgb, Vertex, World } from "velvet-scene3d";
-import { APART, blade, HAVE, PATCH, shareAt, SIMPLER, SIMPLEST, soilAt, Sward } from "../src/blade";
+import { APART, blade, blown, HAVE, PATCH, shareAt, SIMPLER, SIMPLEST, soilAt, Sward } from "../src/blade";
 import { Grass, MeshData, Turf } from "../src/lib";
 import { growPatch } from "../src/patch";
 import { Soils } from "../src/turf";
@@ -36,22 +36,24 @@ function known(ground: (x: f64, z: f64) => Turf | null, eye: Vec3): Soils {
   return soils;
 }
 
-function sward(eye: Vec3f, soils: Soils, dense: f64 = 1.0): Sward {
+function sward(eye: Vec3f, soils: Soils, wind: f64 = 0.0): Sward {
   return {
     eye,
     far: FAR as f32,
-    dense: dense as f32,
+    dense: 1.0,
     least: 0.0009,
     tall: 0.22,
     wide: 0.007,
     side: soils.side as f32,
     through: 0.45,
+    windX: wind as f32,
+    windZ: 0.0,
     tip: vec4f(0.3, 0.4, 0.1, 1.0),
   };
 }
 
-/** Where each corner of a patch at 0, 0 is, `dy` up. */
-function corners(m: MeshData, my: Sward, soils: Soils, dy: f64): Vec3f[] {
+/** Where each corner of a patch at 0, 0 is, `dy` up; with a `time`: in the wind. */
+function corners(m: MeshData, my: Sward, soils: Soils, dy: f64, time: f64 = -1.0): Vec3f[] {
   const out: Vec3f[] = [];
   for (let c: i64 = 0; c < (m.positions.length as i64) / 3; c++) {
     const [p, n, u, k] = [c * 3, c * 3, c * 2, c * 4];
@@ -65,7 +67,8 @@ function corners(m: MeshData, my: Sward, soils: Soils, dy: f64): Vec3f[] {
       custom: vec4f(0.0, 0.0, 0.0, 0.0),
       object: vec2f(0.0, 0.0),
     };
-    out.push(blade(v, my, soils.data).position);
+    const to = time < 0.0 ? blade(v, my, soils.data) : blown(v, my, soils.data, time as f32);
+    out.push(to.position);
   }
   return out;
 }
@@ -133,9 +136,9 @@ describe("a patch of grass", () => {
     ];
     for (const [d, at] of [SIMPLER, SIMPLEST].entries()) {
       // The eye is as far from the patch as it is when the forms change; all of its blades are farther.
-      const my = sward(vec3f((-PATCH / 2.0 - at * FAR) as f32, 0.0, 0.0), soils);
-      const fine = corners(growPatch(1, 50.0, d as i64), my, soils, 0.0);
-      const rough = corners(growPatch(1, 50.0, d as i64 + 1), my, soils, 0.0);
+      const my = sward(vec3f((-PATCH / 2.0 - at * FAR) as f32, 0.0, 0.0), soils, 6.0);
+      const fine = corners(growPatch(1, 50.0, d as i64), my, soils, 0.0, 3.0);
+      const rough = corners(growPatch(1, 50.0, d as i64 + 1), my, soils, 0.0, 3.0);
       const [a, b] = [sizes[d], sizes[d + 1]];
       const [all, left] = [fine.length as i64 / a, rough.length as i64 / b];
       let most = 0.0;
@@ -236,6 +239,56 @@ describe("a patch of grass", () => {
     expect(shareAt(1.0) as f64).toBe(0.0);
     expect(shareAt(SIMPLER as f32) as f64).toBeLessThan(HAVE[1]);
     expect(shareAt(SIMPLEST as f32) as f64).toBeLessThan(HAVE[2]);
+  });
+});
+
+describe("grass in the wind", () => {
+  const m = growPatch(1, 20.0, 0);
+  const near = vec3f(0.0, 1.7, 0.0);
+
+  it("leans with it, the more the stronger it is, and holds on to its foot", () => {
+    const soils = known(level, vec3(0.0, 0.0, 0.0));
+    const still = corners(m, sward(near, soils), soils, 0.0);
+    // (Without a wind it is as it is without all this.)
+    expect(corners(m, sward(near, soils), soils, 0.0, 7.0).every((p, i) => off(p, still[i]) === 0.0)).toBe(true);
+    const leans: f64[] = [];
+    for (const wind of [-8.0, 2.0, 8.0, 20.0, 500.0]) {
+      const now = corners(m, sward(near, soils, wind), soils, 0.0, 7.0);
+      let [sum, lowest] = [0.0, Infinity];
+      for (let i: i64 = 0; i < (now.length as i64); i += 9) {
+        expect(off(now[i], still[i])).toBe(0.0);
+        sum += (now[i + 8].x - still[i + 8].x) as f64;
+        lowest = Math.min(lowest, (now[i + 8].y - now[i].y) as f64);
+      }
+      leans.push(sum);
+      // Not even a storm lays it into the ground.
+      expect(lowest).toBeGreaterThan(0.04);
+    }
+    expect(leans[0]).toBeLessThan(-leans[1]);
+    expect(leans[1]).toBeGreaterThan(0.0);
+    expect(leans[2]).toBeGreaterThan(leans[1] * 2.0);
+    expect(leans[3]).toBeGreaterThan(leans[2]);
+    expect(leans[4]).toBe(leans[3]);
+  });
+
+  it("moves smoothly, and not all of it alike", () => {
+    const soils = known(level, vec3(0.0, 0.0, 0.0));
+    const my = sward(near, soils, 6.0);
+    let before = corners(m, my, soils, 0.0, 20.0);
+    let [fastest, alike] = [0.0, true];
+    for (let n: i64 = 1; n < 40; n++) {
+      const now = corners(m, my, soils, 0.0, 20.0 + n as f64 / 60.0);
+      const first = now[8].x - before[8].x;
+      for (let i: i64 = 8; i < (now.length as i64); i += 9) {
+        fastest = Math.max(fastest, off(now[i], before[i]));
+        alike = alike && Math.abs((now[i].x - before[i].x - first) as f64) < 1.0e-4;
+      }
+      before = now;
+    }
+    // Metres in a picture.
+    expect(fastest).toBeGreaterThan(0.0005);
+    expect(fastest).toBeLessThan(0.01);
+    expect(alike).toBe(false);
   });
 });
 

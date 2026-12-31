@@ -1,0 +1,123 @@
+// bench/grass: what the meadow of tests/grass_pictures.test.velt costs while one walks through it, in a picture of 3420 x 2214 with 4 samples:
+// without it, up to 15 and to 30 metres, with half and with all of its blades. `VELVET_GPU=none` for the processor's part alone.
+//   scripts/limit.pl 200 velt run --release --backend cranelift packages/plants/bench/grass.velt
+
+import {
+  Format,
+  openGpu,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet-gpu";
+import {
+  Camera,
+  degrees,
+  Geometry,
+  Light,
+  Material,
+  Renderer,
+  rgb,
+  Sky,
+  Vec3,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { Grass, Turf } from "../src/lib";
+
+const PICTURES: i64 = 300;
+const STEP = 1.0 / 60.0;
+const SOIL = rgb(0x4d5a2c);
+
+function told(all: f64[]): string {
+  const s = all.toSorted((a, b) => a - b);
+  return `best ${s[0].toFixed(3)}, median ${s[Math.floor((s.length - 1.0) * 0.5)].toFixed(3)} ms`;
+}
+
+function meadow(x: f64, z: f64): Turf | null {
+  const path = Math.abs(x - Math.sin(z * 0.2) * 2.0);
+  const thick = Math.min(Math.max(path - 0.5, 0.0), 1.0);
+  return { y: 0.0, up: vec3(0.0, 1.0, 0.0), color: SOIL, thick };
+}
+
+/** `far` 0: no grass. */
+async function measure(far: f64, density: f64, target: Texture, card: bool): Promise<void> {
+  const world = new World();
+  const sun = vec3(-0.6, 0.8, 0.7);
+  world.sky = new Sky({ sun });
+  world.add({ light: Light.sun({ shadows: true }), position: sun, lookAt: vec3(0.0, 0.0, 0.0) });
+  const soil = new Material({ color: SOIL, roughness: 1.0 });
+  world.add({ geometry: Geometry.ground(300.0, 300.0), material: soil });
+  const least = 2.0 * Math.tan(degrees(26.0)) / 2214.0;
+  const grass =
+    far === 0.0
+      ? null
+      : new Grass(world, { ground: meadow, far, density, least, wind: vec3(4.0, 0.0, 1.0) });
+  // At a walk of 1.5 metres a second.
+  const eye = (i: i64): Vec3 => vec3(0.0, 1.7, -(i as f64) * STEP * 1.5);
+  await grass?.ready(eye(0));
+  const camera = new Camera({
+    position: eye(0),
+    lookAt: eye(0) + vec3(1.0, -0.8, -8.0),
+    fov: degrees(52.0),
+  });
+  const renderer = new Renderer({ samples: 4 });
+  // (The shaders are made with the first pictures.)
+  for (let i: i64 = 0; i < 20; i++) {
+    renderer.render(world, camera, target);
+    waitForGpu();
+    await sleep(0);
+  }
+  const [moves, draws, cards]: [f64[], f64[], f64[]] = [[], [], []];
+  timeGpu(card);
+  for (let i: i64 = 0; i < PICTURES; i++) {
+    camera.position = eye(i);
+    world.time += STEP;
+    const begin = performance.now();
+    grass?.update(eye(i));
+    const between = performance.now();
+    renderer.render(world, camera, target);
+    draws.push(performance.now() - between);
+    moves.push(between - begin);
+    if (card) {
+      waitForGpu();
+      let sum = 0.0;
+      for (const t of takeGpuTimes()) {
+        sum += t.ms;
+      }
+      cards.push(sum);
+    }
+    await sleep(0);
+  }
+  timeGpu(false);
+  const { triangles, draws: calls, waiting } = renderer.stats;
+  console.log(
+    far === 0.0 ? "no grass" : `far ${far.toFixed(0)}, density ${density}`,
+    `: ${triangles} triangles in ${calls} draws${waiting > 0 ? `, ${waiting} WAITING` : ""}`,
+  );
+  // A blade near the eye has 9 corners for its 7 triangles, one in the middle 5 for 3, a far one 3 for 1.
+  if (grass !== null) {
+    console.log(`  patches all around, near to far: ${grass.shownAt(0)}, ${grass.shownAt(1)}, ${grass.shownAt(2)}`);
+  }
+  console.log(`  update ${told(moves)}`);
+  console.log(`  render, on the processor ${told(draws)}`);
+  if (card) {
+    console.log(`  the card, all passes ${told(cards)}`);
+  }
+  grass?.dispose();
+}
+
+async function main() {
+  openGpu();
+  const target = Texture.create(3420, 2214, Format.Bgra8, TextureUse.Target);
+  const card = process.env.VELVET_GPU !== "none";
+  // (Twice without: how much one run differs from another by itself.)
+  await measure(0.0, 0.0, target, card);
+  for (const far of [15.0, 30.0]) {
+    for (const density of [0.5, 1.0]) {
+      await measure(far, density, target, card);
+    }
+  }
+  await measure(0.0, 0.0, target, card);
+}
