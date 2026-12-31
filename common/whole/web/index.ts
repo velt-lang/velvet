@@ -9,6 +9,7 @@ import { page as renderer } from "./page";
 import { Context, forgetDefaults, type Injectable } from "./cx";
 import { late } from "./data";
 
+export { ownPath } from "./own-path";
 export type { Begun } from "./begun";
 export { Signal, Computed } from "./signal";
 export type { Element } from "./jsx-runtime";
