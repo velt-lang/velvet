@@ -18,6 +18,12 @@ const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
  */
 function prepare() {
   globalThis.velvetHost = { copied: true };
+  // (Where the program is in a worker the page only sees that its own words go.)
+  new MutationObserver((_, all) => {
+    if (!document.querySelector("#says")?.hidden || document.querySelector("#app")?.hidden) return;
+    globalThis.velvetSeen = performance.now();
+    all.disconnect();
+  }).observe(document, { subtree: true, childList: true, attributes: true });
   const [put, map, next, cancel] = [CanvasRenderingContext2D.prototype.putImageData, GPUBuffer.prototype.mapAsync, requestAnimationFrame, cancelAnimationFrame];
   let [copying, last] = [0, 0];
   const waiting = new Map();
@@ -66,15 +72,18 @@ class Hand {
 
   /** The app has drawn something: when the browser was given the first picture, in ms after the page began. */
   async started() {
-    await until("the first picture", () => this.tab.evaluate("globalThis.velvetFirst"), LIMIT);
-    this.check("the picture has more than one colour", (await this.look(0, 0, 0, 0)).colours > 1);
-    return Math.round(await this.tab.evaluate("velvetFirst"));
+    await until("the first picture", () => this.tab.evaluate("globalThis.velvetSeen"), LIMIT);
+    await until("more than one colour", async () => (await this.look(0, 0, 0, 0)).colours > 1, LIMIT);
+    this.check("the picture has more than one colour", true);
+    return Math.round(await this.tab.evaluate("velvetSeen"));
   }
 
   /** Of a part of the canvas, in points (no width: all of it): how many colours it has, and a number for how it looks. */
   async look(x, y, width, height) {
     return await this.tab.evaluate(`(() => { const c = document.querySelector("#app"); const s = devicePixelRatio;
-      const { data } = c.getContext("2d").getImageData(${x} * s, ${y} * s, ${width} * s || c.width, ${height} * s || c.height);
+      const copy = new OffscreenCanvas(c.width, c.height).getContext("2d");
+      copy.drawImage(c, 0, 0);
+      const { data } = copy.getImageData(${x} * s, ${y} * s, ${width} * s || c.width, ${height} * s || c.height);
       const all = new Uint32Array(data.buffer); let sum = 7; for (const p of all) sum = Math.imul(sum ^ p, 16777619) >>> 0;
       return { colours: new Set(all).size, sum }; })()`);
   }

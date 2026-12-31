@@ -52,7 +52,7 @@ async function answer({ data: { id, bytes } }) {
   postMessage({ id, ...made }, made.pixels ? [made.pixels.buffer] : []);
 }
 
-if (typeof document === "undefined") addEventListener("message", answer);
+if (globalThis.location?.href === import.meta.url) addEventListener("message", answer);
 
 // The page's side.
 

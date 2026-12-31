@@ -15,7 +15,7 @@ name=$(sed -n 's/^  name: "\(.*\)",.*/\1/p' "$app/package.velt")
 built=$app/target/velt/$name-web out=$app/target/velt/$name-page
 cd "$app"
 from=$SECONDS
-velt build --release --host velvet-web -o "$built"
+velt build --release --host "${VELVET_WEB_HOST:-velvet-web}" -o "$built"
 node "$here/scripts/web/page-folder.mjs" "$app" "$built" "$out"
 size() { wc -c < "$1" | tr -d ' '; }
 echo "$name: $(size "$out/program.wasm") bytes, $(gzip -9 -c "$out/program.wasm" | wc -c | tr -d ' ') with gzip, built in $((SECONDS - from)) s"

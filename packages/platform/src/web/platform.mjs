@@ -49,6 +49,8 @@ export default function platformHost(host, page, start) {
   const { Deferred } = host;
   let { size: [width, height, scale], seen, dark, still } = start;
   const queue = [];
+  /** The page's clock, by which events are told, began earlier than a worker's (ms). */
+  const since = performance.timeOrigin - start.origin;
   let [rt, window, windows] = [null, 0, 0];
   let [shown, resizing] = [false, false];
 
@@ -118,7 +120,7 @@ export default function platformHost(host, page, start) {
     const gap = (ms - last) / 1000;
     last = ms;
     if (gap > 0.001 && gap < 0.1) gaps = [...gaps.slice(-8), gap];
-    say({ kind: FRAME, x: ms / 1000 + interval(), y: interval() });
+    say({ kind: FRAME, x: (ms + since) / 1000 + interval(), y: interval() });
   };
   const due = () => {
     cancelAnimationFrame(picture);
@@ -174,7 +176,7 @@ export default function platformHost(host, page, start) {
     next_event: next,
     no_text: () => (nothing ||= rt.memory.grow(1) * PAGE),
     cannot,
-    now: () => performance.now() / 1000,
+    now: () => (performance.now() + since) / 1000,
     less_motion: () => still,
     dark: () => dark,
     main_modifier: () => (mac() ? 8 : 2),
@@ -300,5 +302,5 @@ platformHost.page = (page, program) => {
     },
     paste: askClipboard,
   };
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER) };
+  return { origin: performance.timeOrigin, size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER) };
 };

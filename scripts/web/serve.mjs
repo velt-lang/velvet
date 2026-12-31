@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 
+/** What a page of several threads needs. (VELVET_WEB_ISOLATED=0: a server that can't send them.) */
+const ISOLATED = process.env.VELVET_WEB_ISOLATED === "0" ? {} : { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
+
 /** `body`, or the piece of it that the header `Range` asks for; what such a server says of it. */
 function pieceOf(body, range) {
   const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(range ?? "") ?? [];
@@ -31,7 +34,7 @@ export function serve(folder, port, told = () => {}, odd = () => false) {
       if (odd(path, whole, request, response)) return;
       const { status, body, headers } = pieceOf(whole, request.headers.range);
       // Always the newest build.
-      response.writeHead(status, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-store", "content-length": body.length, ...headers });
+      response.writeHead(status, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-store", "content-length": body.length, ...ISOLATED, ...headers });
       response.end(body);
     } catch {
       told(path);

@@ -16,7 +16,7 @@ if (built !== "-") {
     rmSync(out, { recursive: true });
   }
   mkdirSync(out, { recursive: true });
-  for (const name of SERVED) cpSync(join(built, name), join(out, name), { recursive: true });
+  for (const name of [...SERVED, ...(existsSync(join(built, "velt_threads.mjs")) ? ["velt_threads.mjs"] : [])]) cpSync(join(built, name), join(out, name), { recursive: true });
   // What a server that compresses doesn't tell (packages/web/src/page.mjs).
   const page = readFileSync(join(out, "page.mjs"), "utf8");
   const sized = page.replace(/^const SIZE = \d+;$/m, `const SIZE = ${statSync(join(out, "program.wasm")).size};`);
