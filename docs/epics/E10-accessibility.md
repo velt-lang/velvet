@@ -25,6 +25,7 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` is a `list` of `listitem`s, unless its `role` is "none". Its rows have no attributes for that, which would cost each that comes into view: `elements.roleOf` and `saysOf` ask the list |
 | `sorted` | `aria-sort` | "ascending", "descending" |
 | `orientation` | `aria-orientation` | "horizontal", "vertical", where it isn't what the role has by itself. The kit says it of its sliders, tabs, radio groups, dividers and the lines of a `Split` |
+| `href` | `<a href>` | a link: what has it and no `role` is a "link", and a press goes there. "https:", "http:" and "mailto:" lead out of the app, one that begins with a single "/" to a place in it (`history`), and any other is none |
 | `multiple` | `aria-multiselectable` | several of what is in it may be chosen |
 | `popup` | `aria-haspopup` | "menu", "listbox", "dialog", "tree", "grid" |
 | `activeItem` | `aria-activedescendant` | a `ref`: the item in question while the focus stays in the field. What has it is looked up when a reader is told, so a `ref` that moves from item to item will do |
