@@ -22,11 +22,30 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `packages/core` | `velvet/core` | component, props, slots, models, stores, data; no tag, no screen | [L1](L1-core.md) |
 | `packages/web-ssr` | `velvet/web/ssr` | HTML from a server | [L3](L3-web-ssr.md) |
 | `packages/web` | `velvet/web` | a page: takeover, lists, events, inputs | [L4](L4-web.md), [L5](L5-web-inputs.md) |
-| `packages/web-html` | `velvet/web/html` | the types of HTML's tags; no code, not published | [L6](L6-web-html.md) |
+| `packages/web-html` | `velvet/web/html` | HTML's tags as types, and the `Html` both write to; not published | [L6](L6-web-html.md) |
 | `apps/shop` | | the web shop | [L10](L10-shop.md) |
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |
 | `packages/router`, `packages/rpc` | `velvet/router`, `velvet/rpc` | pages by address; functions of a server | their types come first |
+
+## Which import for what
+
+| Import | For | Its context has |
+|---|---|---|
+| `velvet/core` | every target; no tags | props, slots, signals, stores, data |
+| `velvet/web` | **a page and a server: the usual one of a web app** | the same, and HTML's tags |
+| `velvet/web/page` | a page alone | and `root` |
+| `velvet/web/ssr` | a server alone | and `request`, `response`, `gone`; `pageResponse`, `pageText` |
+
+A component of `velvet/web` stands in one of the other two; the other way round is a type error, and so is `root` or `request` in a file for both. So is a tag of
+another target. **`Child` is one type everywhere,** the core's, as a slot gives it: a value that another target's JSX made is refused when it is shown, by an error
+that names it and both targets.
+
+`velvet/web` has two halves, and the program's target says which it is (`imports` in `packages/web/package.velt`): `src/both.velt` where the condition `browser` holds,
+else `src/server.velt`. Never `js`: a script on a server has that too. **The compiler we are pinned to sets `browser` for no build yet.** Until it does, a program that
+is built by Velt gets the server's half, which is right for every such program; the page's script is made by `common/page/bundle.mjs`, which names the page's half itself,
+in TypeScript. The page's half in Velt's words is compared with the other's signatures by `velt check`, and runs nowhere. Checked by itself, `packages/web` warns
+that `browser` is never chosen: that warning goes with the pin.
 
 ## Setting up
 
@@ -62,8 +81,8 @@ A browser is found by its name, or named in `$BROWSER`. Nothing uses the network
 window were written apart and agree on them. A lane is done when they are green on its target, its own tests are green, it is within budget, and somebody
 who didn't write it has read it. `common/targets.txt` says in one line what a target runs on: when your package can take over, that line is yours to change.
 
-**`common/whole` is temporary:** a small page (TypeScript) and server (Velt) in the agreed form, all green and not fast. Take from it what you like. It goes
-when the packages are green.
+**`common/whole` is temporary:** a small page (TypeScript) in the agreed form, all green and not fast, and the small server that was there before
+`packages/web-ssr`. Take from it what you like. It goes when the packages are green.
 
 ## What holds for every target
 

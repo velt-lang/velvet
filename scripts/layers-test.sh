@@ -15,6 +15,7 @@ cat > docs/layers.md <<'PAGE'
 | 3 | Pictures | `scene` | 1 to 3, not `platform` |
 | 4a | Pages | `native` | 1 to 3, 4a |
 | 4b | Games | `scene3d/game` | 1 to 3, 4b |
+| 4c | Side by side | `left` `right` | 1, `left` also `right` |
 | 5 | Apps | `apps/` | all |
 | T | For tests | `golden` | 1 to 4a, T |
 PAGE
@@ -35,6 +36,7 @@ fresh() {
   echo 'import { Scene } from "velvet/scene";' > packages/native/src/lib.velt
   echo '/** @jsxImportSource velvet/native */' > apps/hello/src/main.velt
   echo 'import { golden } from "velvet/golden";' > apps/hello/tests/look.velt
+  package packages/left velvet/left "\"velvet/right\": $W"; package packages/right velvet/right ""; echo 'import { R } from "velvet/right";' > packages/left/src/lib.velt
   listed
 }
 listed() { printf '%s\n' '# The list' "$@" > scripts/layer-faults.txt; }
@@ -64,6 +66,8 @@ package packages/math velvet/math "\"velvet/scene3d/ways\": $W"; echo 'import { 
 is "a circle is refused" 1 'a circle: velvet/math > velvet/scene3d/ways > velvet/math'
 package packages/game velvet/scene3d/game "\"velvet/math\": $W, \"velvet/gpu\": $W"; printf '%s\n' '// import { G } from "velvet/gpu";' 'const t = `import { G } from "velvet/gpu";`;' >> packages/game/src/lib.velt
 is "what is named and only in a comment or a text is refused" 1 'packages/game names velvet/gpu and doesn'
+package packages/left velvet/left ""; echo > packages/left/src/lib.velt; package packages/right velvet/right "\"velvet/left\": $W"; echo 'import { L } from "velvet/left";' > packages/right/src/lib.velt
+is "one that may use its neighbour isn't used by it" 1 'packages/right \(row 4c\) uses velvet/left \(row 4c\)'
 page() { package packages/game velvet/scene3d/game "\"velvet/math\": $W, \"velvet/scene3d/ways\": $W"; package packages/ways velvet/scene3d/ways "\"velvet/math\": $W" 'host: {},'; }
 page
 is "a page for velt build --host is named and used by nobody" 0 ''

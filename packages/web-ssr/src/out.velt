@@ -1,14 +1,55 @@
-import { Last, Made, Out } from "velvet/core";
+// web/ssr: where a request's page is written.
+
+import { Last, Made, Part } from "velvet/core";
+import { Html } from "velvet/web/html";
 import type { Child, ErrorScopeOptions, Hook, Key, Load, Moment } from "velvet/core";
+import { misplaced, shows } from "velvet/core/target";
 import { StringBuilder } from "velt/text";
+import { escapeHtml } from "velt/text";
+import { cssOf, escaped, isName, leads, runs, withChosen, withModel } from "./attributes";
+import { ResponseHead } from "./head";
+import { Catch, Hole, Pieces } from "./late";
+import type { Ask, Render } from "./late";
+import { plain } from "./plain";
+import { special } from "./special";
+
+/** This target's name, in an error. */
+export const HERE = "velvet/web/ssr";
+
+// What `ServerOut.open` says: which tag's `model` waits, until its end or until `</select>`.
+const NOTHING = 0;
+const FIELD = 1;
+const CHOICE = 2;
 
 /** One request's page: a new one for each, on whatever thread. Nothing in it is shared with another. */
-export class ServerOut extends Out {
-  readonly html: StringBuilder = new StringBuilder(16384);
+export class ServerOut extends Html {
+  /** What is written now; what stands before it is in `sealed`. */
+  html: StringBuilder = new StringBuilder(16384);
   readonly request: Request;
   readonly response: ResponseHead = new ResponseHead();
   /** Aborted when the browser has gone, or the page is sent. */
   readonly gone: AbortSignal;
+
+  // (All of what follows is the package's own.)
+  sealed: string[] = [];
+  /** What the setup that ran last asked for besides signals; `asks`: anything at all. */
+  asks: boolean = false;
+  asked: Ask[] = [];
+  created: Hook[] = [];
+  scope: ErrorScopeOptions | null = null;
+  /** What was written before each place that waits, those places, and the scope around. */
+  parts: string[] = [];
+  holes: Hole[] = [];
+  catches: Catch | null = null;
+  nextHole = 0;
+  /** `"key":json` of each value that has come and isn't sent yet, and the loads that failed. */
+  data: string[] = [];
+  failed: Load[] = [];
+  /** Whether late data may follow the page. */
+  streams = true;
+  /** A tag whose `model` waits for the tag's end (FIELD), or for `</select>` (CHOICE). */
+  private open = NOTHING;
+  private model: any = null;
 
   constructor(request: Request, gone: AbortSignal) {
     super(new Last(null));
@@ -20,44 +61,186 @@ export class ServerOut extends Out {
     return null;
   }
   text(s: string): void {
-    throw new Error("stub: lane web/ssr");
+    // (Appended from where it is: a text of data that several cores read isn't counted.)
+    if (plain(s)) {
+      this.html.append(s);
+    } else {
+      this.html.append(escapeHtml(s));
+    }
   }
   child(c: Child): void {
-    throw new Error("stub: lane web/ssr");
+    if (typeof c === "string") {
+      this.text(c);
+    } else if (typeof c === "number") {
+      this.html.append(`${c}`);
+    } else if (c instanceof Part) {
+      if (!shows(HERE, c)) {
+        throw misplaced(c, HERE);
+      }
+      c.write(this);
+    } else if (Array.isArray(c)) {
+      for (const one of c) {
+        this.child(one);
+      }
+    } else if (typeof c === "object" && c !== null) {
+      throw misplaced(c, HERE);
+    }
+  }
+  /** Markup that is finished. */
+  markup(s: string): void {
+    if (this.open === NOTHING) {
+      this.html.append(s);
+    } else {
+      this.closing(s);
+    }
+  }
+  attribute(name: string, value: any): void {
+    if (typeof value === "string") {
+      if (!isName(name) || (leads(name) && this.refused(value))) {
+        return;
+      }
+      this.html.append(" ");
+      this.html.append(name);
+      this.html.append("=\"");
+      this.text(value);
+      this.html.append("\"");
+    } else if (typeof value === "number") {
+      if (isName(name)) {
+        this.html.append(` ${name}="${value}"`);
+      }
+    } else if (value === true) {
+      if (isName(name)) {
+        this.html.append(` ${name}`);
+      }
+    } else if (name === "model") {
+      this.model = typeof value === "function" ? value() : value.value;
+      this.unseal();
+      this.open = this.html.length > 0 && this.startsWith("<select") ? CHOICE : FIELD;
+    } else if (name === "style" && typeof value === "object" && value !== null) {
+      const css = cssOf(value as Record<string, string | number>);
+      if (css !== "") {
+        this.html.append(` style="${escaped(css)}"`);
+      }
+    }
   }
   /** A server has no use for it. */
   key(key: Key): void {}
   component(c: Made): void {
     const { offers } = this;
-    c.start(this)(this);
+    this.run(c.start(this));
     this.offers = offers;
   }
+  /** Writes what a setup gave, after what that setup asked for. */
+  run(render: Render): void {
+    if (this.asks) {
+      special(render, this);
+    } else {
+      render(this);
+    }
+  }
   hook(moment: Moment, run: Hook): void {
-    throw new Error("stub: lane web/ssr");
+    if (moment === "created") {
+      this.created.push(run);
+      this.asks = true;
+    }
   }
   errorScope(options: ErrorScopeOptions): void {
-    throw new Error("stub: lane web/ssr");
+    this.scope = options;
+    this.asks = true;
   }
   load(load: Load): void {
-    throw new Error("stub: lane web/ssr");
+    // All start at once, wherever they stand.
+    this.asked.push({ load, work: load.run(this.gone) });
+    this.asks = true;
   }
   expose(api: any): void {}
   writes(read: () => any): null {
     return null;
   }
-}
 
-/** What goes before the page: to be set before the first part of it is sent, else it throws. */
-export class ResponseHead {
-  status = 200;
-  title = "";
-  readonly headers: Headers = new Headers();
-  /** `<meta name content>`; the same name again replaces it. */
-  meta(name: string, content: string): void {
-    throw new Error("stub: lane web/ssr");
+  /** All that was written since the last time. */
+  take(): string {
+    if (this.sealed.length === 0) {
+      return this.html.take();
+    }
+    this.sealed.push(this.html.take());
+    const all = this.sealed.join("");
+    this.sealed = [];
+    return all;
   }
-  /** Ends the page here: nothing of it is sent. */
-  redirect(to: string, status: number = 303): void {
-    throw new Error("stub: lane web/ssr");
+  /** Leaves in `html` only the tag that is written now. */
+  private unseal(): void {
+    const all = this.html.take();
+    const from = all.lastIndexOf("<");
+    this.sealed.push(all.slice(0, from));
+    this.html.append(all.slice(from));
+  }
+  private startsWith(tag: string): boolean {
+    return this.html.toString().startsWith(tag);
+  }
+  /** An address that isn't written. */
+  private refused(address: string): boolean {
+    const is = runs(address);
+    if (is !== "data") {
+      return is === "yes";
+    }
+    this.unseal();
+    return !this.startsWith("<img");
+  }
+  /** Markup while a tag's `model` waits. */
+  private closing(s: string): void {
+    const mark = this.open === FIELD ? ">" : "</select>";
+    const end = s.indexOf(mark);
+    if (end < 0) {
+      this.html.append(s);
+      return;
+    }
+    const is = this.open;
+    this.open = NOTHING;
+    if (is === FIELD) {
+      this.sealed.push(withModel(this.html.take() + s.slice(0, end), this.model));
+    } else {
+      this.sealed.push(withChosen(this.html.take() + s.slice(0, end), this.model));
+      this.html.append(mark);
+    }
+    this.model = null;
+    // (More of the kind may stand in the same piece only behind an attribute, so not in this one.)
+    this.html.append(s.slice(end + mark.length));
+  }
+
+  /** Takes away what is written so far; what is written then stands by itself until `back`. */
+  aside(): Pieces {
+    const was = new Pieces(this.parts, this.take(), this.holes, this.open, this.model);
+    this.parts = [];
+    this.holes = [];
+    this.open = NOTHING;
+    this.model = null;
+    // (A setup that threw may have asked for something.)
+    this.asks = false;
+    this.asked = [];
+    this.created = [];
+    this.scope = null;
+    return was;
+  }
+  /** Goes on after `before`; gives what was written since `aside`. */
+  back(before: Pieces): Pieces {
+    const now = new Pieces(this.parts, this.take(), this.holes, NOTHING, null);
+    this.parts = before.parts;
+    this.holes = before.holes;
+    this.open = before.open;
+    this.model = before.model;
+    this.html.append(before.end);
+    return now;
+  }
+
+  /** The request is over, however it ended. */
+  end(): void {
+    this.last.end();
+    this.offers = null;
+    this.asked = [];
+    this.created = [];
+    this.scope = null;
+    this.holes = [];
+    this.catches = null;
   }
 }
