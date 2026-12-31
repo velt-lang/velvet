@@ -67,6 +67,23 @@ A server that compresses says how large the packed program is, and a page sees t
 - Velt's `--host` build takes no files along before a version after 0.7.0, so `scripts/web-app.sh` does it: it makes a folder with what a server has to give and nothing else (`scripts/web/page-folder.mjs`), `assets` and `assets.json` in it.
 - The files of a package that an app depends on will be found under the package's name. None has any yet, so only those names are kept free.
 
+### Sound in a browser
+
+`velvet-sound` plays on a page what it plays elsewhere: the mixer is the very C of the desktops (`mix.c`, `control.c`, `lower.c`, our FLAC and MP3), built once by `scripts/sound-web.sh` into a small WebAssembly module (46 kB packed) that lies in the repository as text; `scripts/check.sh` holds it to its sources. It runs twice (`packages/sound/src/web/sound.mjs`):
+
+- **In the browser's audio thread**, which a busy page doesn't hold up. It is what is heard. Orders of one turn reach it together, and it tells every 20 ms how it stands: `mixer.time`, `voice.time` and `mixer.hear` come from that.
+- **In the page**, so that `play`, `time` or a mix into an array are answered at once. It has no samples of the sounds while the other plays: a sound costs its samples, 4 bytes each, once, in the audio thread's memory, and some hundred bytes here.
+
+What an app's author should know:
+
+- Nothing is heard before the user's first press or key: that is the browser's rule. Until then all goes on unheard, as on a desktop without a device, `mixer.heard` is false, and `hear` gives silence; sounds that began before are heard from where they are by then. The same when the browser stops the sound, as for a call; it comes back with the page or with the next press.
+- An app's sounds come by name, on every system alike: `await Track.open("theme.mp3", { from: assets()! })`, `await Sound.load("shot.wav", { from })`. On a page a track's file is loaded whole, packed as it is, and let go when neither the track nor a voice of it is there any more. One of an hour in pieces by `Range` can come later behind the same call. A path of a disk is an error there.
+- WAV, FLAC and MP3, as on Linux. AAC isn't read.
+- A track that isn't filled in time, after more than a second of a page that hangs, goes silent and is counted (`mixer.starved`); nothing is repeated.
+- A mix into an array has no sounds that the audio thread has already: make it before the first `start`, or of tracks.
+- A page that nobody sees plays on, as a program does that is minimised. A game that wants to be quiet then stops its mixer, on every system.
+- Not tried: iPhone and iPad (a press starts the sound and starts it again after a call, by the same rule; the switch on the side mutes a page), Safari, Firefox, Android, a real sound card.
+
 ### Pictures in a browser
 
 `decodeAside` of `velvet-media`, which glTF's textures come by too, lets the browser decode a PNG or JPEG, in a worker (`packages/media/src/web/media.mjs`): the page goes on meanwhile. The numbers are the file's own, as on every system: no colour profile applied, the alpha not multiplied in, a photograph not turned. A canvas can't give that; a texture of WebGL can. A browser that changes a small picture made for it, once at the start, isn't asked again: our own decoder takes all, on the page's thread. It also takes what lies in a PNG with a camera's data, and `decode`, whose answer is wanted at once.
@@ -121,7 +138,7 @@ Before writing this step, map every synchronous-looking call in `gpu`, `media`, 
 
 | Piece | Packages and files | App writer change | Test and failure | Risk |
 |---|---|---|---|---|
-| Sound | `packages/media`, `native_web`, an AudioWorklet host | Ask for the normal media API; await ready/stop | A worklet starts, plays a short buffer and stops after the promise. Break the ready promise and require a timeout error. | Browsers require a user gesture and have different sample rates. |
+| Sound | `packages/sound`: the C of all systems as a module of its own, in the page and in an AudioWorklet | An app's files by name: `Track.open`, `Sound.load` with `from` | The package's own tests of the mixer, and what is heard: before a press, after a call, with a busy page, for a minute (`scripts/web/sound-browser.test.velt`). | A phone's own rules; not tried there |
 | Files | `packages/files`, the page's server | Put them in `assets`; await `read` and handle an error | Whole, a piece, a server without pieces, a slow one; gone, refused, broken off (`scripts/web/files-browser.test.velt`). | No path or address in errors; what a server compresses has another size on the way |
 | Images | `packages/media`, a decode host | Await the image and handle an error | Pixel for pixel as our own decoder gives it, alpha and colour profile too. | Where a browser can't be exact our own decoder stays. |
 | Saves | `packages/core` (`persist`), the page's `localStorage`; large ones, as of levels, IndexedDB later | Settings: none. Large saves: await `read` and `write` | Settings: started again, set in another tab, hidden, no room, refused, broken (`scripts/web/core-browser.test.velt`). | 5 MiB for each address, private windows, Safari's seven days (E7) |
