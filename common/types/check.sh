@@ -3,12 +3,17 @@
 # and both/ reads the same for tsc. $COMMON_NODE: the folder with typescript (scripts/quick.sh makes it).
 cd "$(dirname "$0")" || exit 1
 bad=0; say() { echo "     $*"; bad=1; }
-velt check right/main.velt || say "right/main.velt doesn't compile"
+for f in main router; do velt check right/$f.velt || say "right/$f.velt doesn't compile"; done
 velt run right/target.velt 2>&1 | diff - right/target.txt || say "right/target.velt shows something else (< seen, > wanted)"
-for f in wrong/*.velt; do
-  why=$(sed -n '1s,^// refused: ,,p' "$f")
-  out=$(velt check "$f" 2>&1) && say "$f compiles, and must not" || grep -qF -- "$why" <<< "$out" || { say "$f isn't refused with: $why"; head -5 <<< "$out"; }
-done
+# What is wrong with $1, or nothing.
+refused() {
+  local why out; why=$(sed -n '1s,^// refused: ,,p' "$1")
+  if out=$(velt check "$1" 2>&1); then echo "$1 compiles, and must not"; elif [ -z "$why" ] || ! grep -qF -- "$why" <<< "$out"; then echo "$1 isn't refused with: $why"; head -5 <<< "$out"; fi
+}
+export -f refused
+# (Four at a time.)
+wrong=$(printf '%s\n' wrong/*.velt | xargs -P 4 -I{} bash -c 'refused "$1"' _ {})
+[ -z "$wrong" ] || say "$wrong"
 "$COMMON_NODE/node_modules/.bin/tsc" -p both || say "both/ is wrong for tsc"
 grep -nE '^(export )?let ' ../../packages/reactive/src/frame/cells.velt ../../packages/{core,server,html}/src/*.velt && say "a variable of the module: on a server it puts all requests under one lock"
 exit $bad
