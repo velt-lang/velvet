@@ -155,24 +155,26 @@ heardHost.page = (page, program) => {
   };
 
   // What a reader does with the elements is asked of the program. (One that touches the screen there instead touches the canvas.)
-  /** The number of `e`, or of the nearest around it that can one of these (all: any). */
-  const idAt = (e, can = -1) => {
+  /** The number of what `e` stands for, if that can one of these and isn't disabled; of a text or a picture that can't: of what has it as its name. */
+  const idAt = (e, can) => {
     for (; e && e !== all; e = e.parentNode) {
-      const id = [...nodes].find(([, node]) => node.e === e)?.[0];
-      if (id !== undefined && (can === -1 || nodes.get(id).it.can & can)) return id;
+      const [id, node] = [...nodes].find(([, node]) => node.e === e) ?? [];
+      if (id === undefined) continue;
+      if (node.it.can & can) return isOff(node.it) ? undefined : id;
+      if (!["text", "paragraph", "img"].includes(node.it.role)) return undefined;
     }
   };
   const ask = (id, a, more) => say({ kind: ASK, a, c: Number(BigInt.asIntN(32, id)), d: Number(id >> 32n), ...more });
   all.addEventListener("click", (event) => {
     const id = idAt(event.target, PRESS | OPEN | CLOSE);
-    if (id === undefined || isOff(nodes.get(id).it)) return;
+    if (id === undefined) return;
     const { can } = nodes.get(id).it;
     ask(id, [PRESS, OPEN, CLOSE].find((one) => can & one));
   });
   all.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     const id = idAt(event.target, MENU);
-    if (id !== undefined && !isOff(nodes.get(id).it)) ask(id, MENU);
+    if (id !== undefined) ask(id, MENU);
   });
   all.addEventListener("focusin", ({ target }) => {
     if (target !== page.meant) page.wants(target);
@@ -183,7 +185,8 @@ heardHost.page = (page, program) => {
     if (id !== undefined) ask(id, FOCUS);
   };
   all.addEventListener("input", ({ target }) => {
-    const id = idAt(target);
+    const id = idAt(target, SET_NUMBER | STEP);
+    if (id === undefined) return;
     const { it } = nodes.get(id);
     if (sets(it)) ask(id, SET_NUMBER, { x: Number(target.value) });
     else ask(id, STEP, { b: Number(target.value) > 1 ? 1 : -1 });
