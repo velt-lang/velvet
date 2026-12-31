@@ -2,8 +2,18 @@
 
 const FOCUS = 7;
 
+/** Gives `host.listen` (platform.mjs says what `host` is), for one window after another. */
+export default function inputHost(host) {
+  host.listen = (say, typing, mac, signal) => listen(host.canvas, say, typing, mac, signal);
+  // (A page has only the modules that its program calls: so each window asks for this one.)
+  const imports = {
+    input_open: () => {},
+  };
+  return imports;
+}
+
 /** `say(event)`: an event happened. `signal`: ends it all. */
-export function listen(canvas, say, _typing, _mac, signal) {
+function listen(canvas, say, _typing, _mac, signal) {
   let focused = false;
   const focus = (has) => {
     if (has === focused) return;
