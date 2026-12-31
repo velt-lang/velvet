@@ -14,6 +14,8 @@ const TELLS = 8;
 const [AUDIBLE, SILENT, PRETENDED] = [0, 1, 2];
 /** So often the mixers that nobody hears go on (ms), and so much at most at once (s). */
 const [CLOCK, LEAP] = [20, 1];
+/** Samples of a sound that go to the audio thread at once, 0.4 ms of its time, and how long until the next (ms). */
+const [SOME, PAUSE] = [1 << 17, 4];
 
 /** One of the two: the module's functions, and its memory. */
 class Mixing {
@@ -75,13 +77,16 @@ const heard = () => class Heard extends AudioWorkletProcessor {
     };
   }
 
-  sound(id, samples, channels, rate) {
-    const { mixing } = this;
-    this.sounds.set(id, mixing.lent(samples, (at) => mixing.x.vsnd_data_new(at, BigInt(samples.length / channels), channels, rate)));
+  sound(id, frames, channels, rate) {
+    this.sounds.set(id, this.mixing.x.vsnd_web_empty(frames, channels, rate));
+  }
+
+  some(id, from, samples) {
+    if (this.sounds.get(id)) this.mixing.lent(samples, (at) => this.mixing.x.vsnd_web_some(this.sounds.get(id), from, at, samples.length));
   }
 
   soundEnds(id) {
-    this.mixing.x.vsnd_data_free(this.sounds.get(id));
+    if (this.sounds.get(id)) this.mixing.x.vsnd_data_free(this.sounds.get(id));
     this.sounds.delete(id);
   }
 
@@ -257,15 +262,35 @@ class Sounds {
 
   sound(at, frames, channels, rate) {
     const id = this.mixing.x.vsnd_web_light(frames, channels, rate);
-    const one = { samples: this.theirs(at, Number(frames) * channels).slice(), channels, rate, full: 0, freed: false };
+    // `there`: how many samples the audio thread has; -1: it doesn't know the sound.
+    const one = { samples: this.theirs(at, Number(frames) * channels).slice(), there: -1, channels, rate, full: 0, freed: false };
     this.sounds.set(id, one);
     if (this.device?.node) this.hand(id, one);
     return id;
   }
 
+  /** It goes there piece by piece: the first is more than a second, so that it may play at once. */
   hand(id, one) {
-    this.device.order(["sound", id, one.samples, one.channels, one.rate], one.samples.buffer);
-    one.samples = null;
+    one.there = 0;
+    this.device.order(["sound", id, BigInt(one.samples.length / one.channels), one.channels, one.rate]);
+    this.some(id, one);
+  }
+
+  some(id, one, all = false) {
+    clearTimeout(one.next);
+    do {
+      const piece = one.samples.slice(one.there, one.there + SOME);
+      this.device.order(["some", id, one.there, piece], piece.buffer);
+      one.there += piece.length;
+    } while (one.there < one.samples.length && (all || document.hidden));
+    if (one.there < one.samples.length) one.next = setTimeout(() => this.some(id, one), PAUSE);
+    else one.samples = null;
+  }
+
+  /** The audio thread plays it now: from its beginning on the pieces are far ahead, but not from anywhere else. */
+  needs(id, from) {
+    const one = this.sounds.get(id);
+    if (one.samples !== null && from) this.some(id, one, true);
   }
 
   soundEnds(id) {
@@ -280,7 +305,8 @@ class Sounds {
     for (const [id, one] of this.sounds) {
       if (!one.freed || !x.vsnd_web_alone(id)) continue;
       // (Not before: a voice may have to begin anew there.)
-      if (one.samples === null) this.device.order(["soundEnds", id]);
+      clearTimeout(one.next);
+      if (one.there >= 0) this.device.order(["soundEnds", id]);
       if (one.full) x.vsnd_data_free(one.full);
       x.vsnd_data_free(id);
       this.sounds.delete(id);
@@ -374,11 +400,12 @@ class Sounds {
   /** The audio thread's mixer goes on from here. */
   away(m, it) {
     const { x } = this.mixing;
-    for (const [id, one] of this.sounds) if (one.samples !== null) this.hand(id, one);
+    for (const [id, one] of this.sounds) if (one.there < 0) this.hand(id, one);
     const playing = [];
     for (let slot = 0; slot < it.voices; slot++) {
       const [sound, stream] = [x.vsnd_web_data_at(m, slot), x.vsnd_web_stream_at(m, slot)];
       if (stream) this.handStream(stream);
+      if (sound) this.needs(sound, true);
       if (sound || stream) playing.push([slot, sound, stream]);
     }
     [it.away, it.turn] = [true, it.turn + 1];
@@ -464,7 +491,26 @@ export default function sound(host) {
   let all = null;
   const it = () => (all ??= new Sounds(host, host.mixerCode()));
   const x = () => it().mixing.x;
+  /** Files that are loaded, by their paths: where they lie here, and how many hold them. */
+  const files = new Map();
+  const opened = (path, open) => (files.has(path) ? x()[open](files.get(path).at) : 0);
   const imports = {
+    sound_hold(path, bytes) {
+      const one = files.get(path) ?? { at: it().mixing.lent(bytes, (at) => x().vsnd_web_hold(at, bytes.length)), holds: 0 };
+      if (!one.at) return 0;
+      one.holds++;
+      files.set(path, one);
+      return one.at;
+    },
+    sound_let_go(path) {
+      const one = files.get(path);
+      if (--one.holds > 0) return;
+      files.delete(path);
+      x().vsnd_web_let_go(one.at);
+    },
+    sound_open_bytes: (path) => opened(path, "vsnd_web_bytes"),
+    sound_open_file: (path) => opened(path, "vsnd_web_file"),
+
     sound_data_new: (at, frames, channels, rate) => it().sound(at, frames, channels, rate),
     sound_data_free: (id) => it().soundEnds(id),
 
@@ -499,6 +545,7 @@ export default function sound(host) {
       if (sound) x().vsnd_web_sees(m, Number(name & 0xffffffffn), 0);
       if (!all.mixers.get(m).away) return name;
       if (stream) all.handStream(stream);
+      else all.needs(sound, how[8] > 0n || how[10] > 0n);
       all.device.order(["play", m, name, sound, stream, how]);
       return name;
     },

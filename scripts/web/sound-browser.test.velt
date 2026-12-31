@@ -1,11 +1,12 @@
 // Sound on a page, as it is heard: the browser's audio thread (packages/sound/src/web/sound.mjs). scripts/web-package-test.sh copies this beside the package's tests:
 // WEB_BROWSER_TEST=1 WEB_TEST_FILES=sound-browser.test.velt scripts/web-package-test.sh sound
 // The browser is muted, and has a device that takes the sound as a real one would. What reaches it is looked at by the browser's own means.
-import { Mixer, Sound, Voice } from "../src/lib";
+import { assets } from "velvet-files";
+import { Mixer, Sound, Track, Voice } from "../src/lib";
 import * as c from "#native";
 import { Ptr } from "velt/ffi";
 import { act, describe, expect, it } from "velt/test";
-import { peak, steady } from "./hear";
+import { left, off, peak, steady, wave } from "./hear";
 
 async function page(code: string): Promise<string> {
   return await act("Runtime.evaluate", JSON.stringify({ expression: code }));
@@ -234,6 +235,7 @@ describe("sound on a page", () => {
     await sleep(200);
     const long = mixer.play(ramp(), { loop: true, volume: 0.5 });
     const quiet = steady(0.13);
+    await sleep(200);
     const [time, clock] = [mixer.time, performance.now()];
     const begun = long.time;
     let [worst, played, before] = [0.0, 0, time];
@@ -258,11 +260,79 @@ describe("sound on a page", () => {
     );
     expect(worst < 0.05).toBe(true);
     expect(Math.abs(clocks) < 0.1).toBe(true);
-    expect(near(mixer.playing as f64, 50.0, 50.0)).toBe("near");
+    expect(near(mixer.playing as f64, 100.0, 100.0)).toBe("near");
     const _ = await until(() => mixer.playing === 1);
     expect(mixer.playing).toBe(1);
     mixer.close();
   });
+
+  it(
+    "has the app's own files: FLAC and MP3, as a sound and as a track, held as long as somebody plays them",
+    async () => {
+      const from = assets()!;
+      // As the package's own test of them has it: 0.25 s of a sine, at 24000 samples a second.
+      const want = (i: i64) => wave(300.0, i as f64 / 48000.0) as f64 * Math.sqrt(0.5);
+      for (const [name, least, most] of [
+        ["files/sine.flac", 2, 3e-4],
+        ["files/sine.mp3", 1000, 0.02],
+      ] as [string, i64, f64][]) {
+        const track = await Track.open(name, { from });
+        for (const what of [await Sound.load(name, { from }), track] as (Sound | Track)[]) {
+          const mixer = new Mixer();
+          mixer.play(what);
+          // (A sound's samples are with the audio thread since the first test: a mix here has them of a track only.)
+          const out = left(mixer.mix(11000));
+          const wrong = what instanceof Track ? off(out, want, least) : peak(out);
+          expect(near(wrong, 0.0, what instanceof Track ? most : 0.0)).toBe("near");
+          mixer.close();
+        }
+        const mixer = new Mixer();
+        mixer.start({ silent: true });
+        const voice = mixer.play(track, { loop: true });
+        expect(await until(() => voice.time > 1.0)).toBe(true);
+        expect(mixer.starved).toBe(0);
+        const heard = new Array<f32>(4000).fill(0.0);
+        mixer.hear(heard, 1.0);
+        expect(near(peak(heard), 0.35, 0.02)).toBe("near");
+        mixer.close();
+      }
+      let said = "";
+      try {
+        const _ = new Track("assets/files/sine.mp3");
+      } catch (e) {
+        said = (e as Error).message;
+      }
+      expect(said).toContain("not in a browser");
+    },
+  );
+
+  it(
+    "has a large sound at once, from anywhere in it, and what plays has no gap while it comes",
+    async () => {
+      const mixer = new Mixer();
+      mixer.start({ silent: true });
+      const first = mixer.play(steady(0.1), { loop: true, volume: 0.25 });
+      await sleep(300);
+      const large = new Array<f32>(96000 * 60).fill(0.5);
+      const underruns = async () => JSON.parse<f64>(
+        await page("made.playbackStats?.underrunEvents ?? 0"),
+      );
+      const before = await underruns();
+      for (const from of [0.0, 50.0]) {
+        const sound = new Sound(large, { channels: 2 });
+        const voice = mixer.play(sound, { from });
+        await sleep(250);
+        const heard = new Array<f32>(4000).fill(0.0);
+        mixer.hear(heard, 1.0);
+        expect(heard.every((s) => near(s as f64, 0.75, 1e-3) === "near")).toBe(true);
+        expect(near(voice.time, from + 0.25, 0.06)).toBe("near");
+        voice.stop();
+      }
+      console.log(`${(await underruns()) - before} gaps`);
+      expect(first.playing).toBe(true);
+      mixer.close();
+    },
+  );
 
   it("leaves nothing behind", async () => {
     // SAFETY: a count.

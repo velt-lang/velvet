@@ -3,6 +3,7 @@
 // both are this very module.
 //
 // The page's has no samples of the sounds while it plays: as a voice reads what isn't there it gets silence, and its time goes on.
+#include <math.h>
 #include <stdlib.h>
 
 #include "../mixer.h"
@@ -47,11 +48,25 @@ int64_t vsnd_os_file_read(vsnd_os_file *f, float *samples, int64_t frames) { ret
 int32_t vsnd_os_file_seek(vsnd_os_file *f, int64_t frame) { return (void)f, (void)frame, 0; }
 void vsnd_os_file_close(vsnd_os_file *f) { (void)f; }
 
-// A file whose bytes are all in memory: what velvet-files hands in elsewhere. `bytes` are its own from here on.
+// A file whose bytes are all in memory: a page can't read a piece of one while somebody waits for it. Whoever reads it has a hold of it, and the page.
 typedef struct {
   int64_t size;
-  uint8_t *bytes;
+  int32_t users;
+  uint8_t bytes[];
 } loaded;
+loaded *vsnd_web_hold(const uint8_t *bytes, int32_t size) {
+  loaded *l = malloc(sizeof *l + (size_t)size);
+  if (l) {
+    *l = (loaded){size, 1};
+    memcpy(l->bytes, bytes, (size_t)size);
+  }
+  return l;
+}
+void vsnd_web_let_go(loaded *l) {
+  if (--l->users == 0) {
+    free(l);
+  }
+}
 static int64_t loaded_size(void *of) { return ((loaded *)of)->size; }
 static int64_t loaded_read(void *of, int64_t at, uint8_t *into, int64_t count) {
   const loaded *l = of;
@@ -59,21 +74,17 @@ static int64_t loaded_read(void *of, int64_t at, uint8_t *into, int64_t count) {
   memcpy(into, l->bytes + at, (size_t)n);
   return n;
 }
-static void loaded_close(void *of) {
-  free(((loaded *)of)->bytes);
-  free(of);
-}
-static vsnd_source source_of(uint8_t *bytes, int64_t size) {
-  loaded *l = malloc(sizeof *l);
-  *l = (loaded){size, bytes};
+static void loaded_close(void *of) { vsnd_web_let_go(of); }
+static vsnd_source source_of(loaded *l) {
+  l->users++;
   return (vsnd_source){l, loaded_size, loaded_read, loaded_close};
 }
-vsnd_bytes *vsnd_web_bytes(uint8_t *bytes, int64_t size) {
-  const vsnd_source from = source_of(bytes, size);
+vsnd_bytes *vsnd_web_bytes(loaded *l) {
+  const vsnd_source from = source_of(l);
   return vsnd_bytes_open(&from);
 }
-vsnd_file *vsnd_web_file(uint8_t *bytes, int64_t size) {
-  const vsnd_source from = source_of(bytes, size);
+vsnd_file *vsnd_web_file(loaded *l) {
+  const vsnd_source from = source_of(l);
   return vsnd_file_open(&from);
 }
 
@@ -87,6 +98,24 @@ vsnd_data *vsnd_web_light(int64_t frames, int32_t channels, double rate) {
     atomic_fetch_add(&d->users, 1); // the page's own, for as long as a voice may play it
   }
   return d;
+}
+// In the audio thread: room for a sound that comes piece by piece, as a large one at once would take longer than the device waits. What isn't there
+// yet is silence.
+vsnd_data *vsnd_web_empty(int64_t frames, int32_t channels, double rate) {
+  vsnd_data *d = vsnd_data_new(hush, 0, channels, rate);
+  vsnd_data *all = d ? realloc(d, sizeof *d + sizeof(float) * (size_t)(frames * channels)) : NULL;
+  if (all) {
+    memset(all->samples, 0, sizeof(float) * (size_t)(frames * channels));
+    all->frames = frames;
+  }
+  return all;
+}
+void vsnd_web_some(vsnd_data *d, int32_t at, const float *samples, int32_t count) {
+  for (int32_t i = 0; i < count; i++) {
+    // As control.c's `clean`.
+    const float s = samples[i];
+    d->samples[at + i] = isfinite(s) && fabsf(s) >= 1e-15f ? fmaxf(-1e6f, fminf(1e6f, s)) : 0;
+  }
 }
 // Whether nobody but the page has it.
 int32_t vsnd_web_alone(const vsnd_data *d) { return atomic_load(&d->users) == 1; }
