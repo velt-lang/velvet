@@ -89,9 +89,12 @@ export async function pageResponse(
       out.end();
       return new Response(page, init);
     }
-    return new Response(BodyStream.from(chunks(page, late, out, tell)), init);
+    return new Response(BodyStream.from(new Parts(chunks(page, late, out, tell), out)), init);
   } catch (e) {
-    tell(e);
+    // (Whatever failed because the reader left is no fault.)
+    if (!out.left) {
+      tell(e);
+    }
     out.end();
     return new Response("<!doctype html><title>500</title><p>This page could not be made.</p>", {
       status: 500,
@@ -117,6 +120,27 @@ function pageOf(out: ServerOut, shell: Shell, late: Hole[]): string {
   return `${head}${out.take()}${rest.slice(0, upTo)}${late.length > 0 ? LATE : START}${data}${rest.slice(upTo)}`;
 }
 
+/** The parts of a page. A reader that leaves while the next part waits for its data ends that wait, which a generator alone wouldn't hear of. */
+class Parts implements AsyncIterable<u8[]>, AsyncIterator<u8[]> {
+  private readonly parts: AsyncGenerator<u8[]>;
+  private readonly out: ServerOut;
+
+  constructor(parts: AsyncGenerator<u8[]>, out: ServerOut) {
+    this.parts = parts;
+    this.out = out;
+  }
+  [Symbol.asyncIterator](): AsyncIterator<u8[]> {
+    return this;
+  }
+  next(): Promise<IteratorResult<u8[]>> {
+    return this.parts.next();
+  }
+  return(): Promise<IteratorResult<u8[]>> {
+    this.out.leave();
+    return this.parts.return();
+  }
+}
+
 async function* chunks(
   page: string,
   late: Hole[],
@@ -129,6 +153,9 @@ async function* chunks(
     while (late.length > 0) {
       const hole = late.shift()!;
       const id = await fill(hole, late, out, tell);
+      if (out.left) {
+        return;
+      }
       // Without one its place is gone; what was loaded is still told, for who asks for it again.
       const content = id === "" ? "" : `<template id="ui${id}">${out.take()}</template>`;
       yield utf8Encode(`${content}${scriptOf(`${takeData(out)}__ui.late("${id}")`)}`);
@@ -156,6 +183,9 @@ async function fill(
     await settle(content, out, late);
     return `${hole.id}`;
   } catch (e) {
+    if (out.left) {
+      return "";
+    }
     const by = shownFor(hole.catches, e, out);
     if (by === null) {
       tell(e);
