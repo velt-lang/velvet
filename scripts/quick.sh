@@ -30,7 +30,7 @@ tools() {
 # The tests of velvet/reactive/frame, on the page's signals.
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
 # The page's code against the types that apps are checked with, and its own tests, where it has them.
-page_types() { local folder; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
+page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
 page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
 # A program of the common apps: $1 its folder under target/common, $2 its main file in common/, $3 its target.
