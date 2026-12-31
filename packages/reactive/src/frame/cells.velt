@@ -1,6 +1,6 @@
 // Signals and computed values. `followed` false: plain fields, for a program that shows everything once.
 
-import { changed, follow, upToDate, work } from "./graph";
+import { changed, dropped, follow, UNREAD, upToDate, work } from "./graph";
 
 /** A value to be shown and changed. A signal is one, and so is what a component gets for `model`. */
 export interface Model<T> {
@@ -9,12 +9,14 @@ export interface Model<T> {
   peek(): T;
 }
 
+/** Not followed: a plain field. */
+const PLAIN: i64 = -2;
+
 /** Reading `value` follows it; writing another value (`Object.is`) tells those who do. */
 export class Signal<T> implements Model<T> {
   private now: T;
-  private readonly followed: bool;
-  /** Its number in the graph, once something has read it. */
-  private id: i32 = -1;
+  /** Its place in the graph, once something has read it. */
+  private place: i64;
 
   /**
    * For files of a window or a page alone. One that a server runs too takes `signal`, which knows whose it is: a followed
@@ -22,12 +24,12 @@ export class Signal<T> implements Model<T> {
    */
   constructor(now: T, followed: bool = true) {
     this.now = now;
-    this.followed = followed;
+    this.place = followed ? UNREAD : PLAIN;
   }
 
   get value(): T {
-    if (this.followed) {
-      this.id = follow(this.id);
+    if (this.place !== PLAIN) {
+      this.place = follow(this.place);
     }
     return this.now;
   }
@@ -35,8 +37,8 @@ export class Signal<T> implements Model<T> {
   set value(next: T) {
     if (!Object.is(this.now, next)) {
       this.now = next;
-      if (this.id >= 0) {
-        changed(this.id);
+      if (this.place !== PLAIN) {
+        changed(this.place);
       }
     }
   }
@@ -46,46 +48,80 @@ export class Signal<T> implements Model<T> {
   }
 }
 
-/**
- * A value made from others. It is right whenever it is read, in the handler too, and made again only when one of
- * them has changed. What `make` throws is thrown at every read, until then.
- */
-export class Computed<T> {
-  private readonly make: () => T;
-  private made: T[] = [];
-  private failed: Error | null = null;
-  private readonly id: i32;
+/** The result, apart from `Computed`: the graph's function holds it, and nothing holds the graph. */
+class Result<T> {
+  readonly make: () => T;
+  value: T | undefined = undefined;
+  ready: bool = false;
+  failed: Error | null = null;
 
-  /** Not followed: made at the first read, once. */
-  constructor(make: () => T, followed: bool) {
+  constructor(make: () => T) {
     this.make = make;
-    this.id = followed ? work(() => this.again()) : -1;
   }
 
-  get value(): T {
-    if (this.id >= 0) {
-      upToDate(this.id);
-    } else if (this.made.length === 0) {
-      this.made = [this.make()];
-    }
-    if (this.failed !== null) {
-      throw this.failed;
-    }
-    return this.made[0];
-  }
-
-  private again(): bool {
-    const had = this.made;
-    const hadFailed = this.failed !== null;
+  /** Says whether it differs from before. */
+  again(): bool {
+    let next: T | undefined = undefined;
     try {
-      this.made = [this.make()];
-      this.failed = null;
+      next = this.make();
     } catch (e) {
       this.failed = e instanceof Error ? e : new Error(`${e}`);
+      this.ready = true;
       return true;
     }
     // After an error the same value is news for those who saw the error.
-    return hadFailed || had.length === 0 || !Object.is(had[0], this.made[0]);
+    const differs = !this.ready || this.failed !== null || !Object.is(this.value, next);
+    this.failed = null;
+    this.value = next;
+    this.ready = true;
+    return differs;
+  }
+}
+
+/** Held by a `Computed` that is followed: tells the graph when that goes. */
+class Hold {
+  readonly place: i64;
+
+  constructor(place: i64) {
+    this.place = place;
+  }
+
+  /** Called when nothing holds it any more. */
+  [Symbol.dispose](): void {
+    dropped(this.place);
+  }
+}
+
+/**
+ * A value made from others. It is right whenever it is read, in the handler too, and made again only when one of
+ * them has changed. What `make` throws is thrown at every read, until then. As a signal it belongs to nobody: it lasts as long as something
+ * holds it.
+ */
+export class Computed<T> {
+  private readonly result: Result<T>;
+  private readonly hold: Hold | null;
+
+  /** Not followed: made at the first read, once. */
+  constructor(make: () => T, followed: bool) {
+    const result = new Result<T>(make);
+    this.result = result;
+    this.hold = followed ? new Hold(work(() => result.again())) : null;
+  }
+
+  get value(): T {
+    const { result, hold } = this;
+    if (hold !== null) {
+      upToDate(hold.place);
+      if (!result.ready) {
+        throw new Error("computed: its value is made from itself");
+      }
+    } else if (!result.ready) {
+      const _ = result.again();
+    }
+    if (result.failed !== null) {
+      throw result.failed;
+    }
+    return result.value as T;
   }
 }
 
