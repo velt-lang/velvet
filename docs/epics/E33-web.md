@@ -42,9 +42,9 @@ What `packages/platform` promises in a browser, and what not yet:
 
 - A window is the page's canvas, one at a time; its size and place are the browser's. A new size is told inside the browser's own change, so it is drawn before it shows.
 - `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
-- A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before (step 2).
+- A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
-- Not there, and said in one form ("…: not in a browser"): files and settings (step 2), choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Not there, and said in one form ("…: not in a browser"): files (step 2), choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
 - Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
 
@@ -100,7 +100,7 @@ Before writing this step, map every synchronous-looking call in `gpu`, `media`, 
 |---|---|---|---|---|
 | Sound | `packages/media`, `native_web`, an AudioWorklet host | Ask for the normal media API; await ready/stop | A worklet starts, plays a short buffer and stops after the promise. Break the ready promise and require a timeout error. | Browsers require a user gesture and have different sample rates. |
 | Images and files | `packages/media`, `packages/platform`, fetch/decode host | Give an asset URL; await `load` and handle an error | A local test server returns an image, a missing file and a slow file; assert success, named failure and cancellation. | CORS, MIME and cache policy; no filesystem paths in errors. |
-| Saves | `packages/core` persistence adapter, browser IndexedDB host | Use the existing settings/save API; await `read` and `write` | Reload a page, recover a setting, corrupt a record and assert the default plus an error. | Quota, private browsing and version upgrades. |
+| Saves | `packages/core` (`persist`), the page's `localStorage`; large ones, as of levels, IndexedDB later | Settings: none. Large saves: await `read` and `write` | Settings: started again, set in another tab, hidden, no room, refused, broken (`scripts/web/core-browser.test.velt`). | 5 MiB for each address, private windows, Safari's seven days (E7) |
 | World chunks | `packages/levels` and the app loader | `await world.part(name)`; draw a loading state | Serve parts in a different order, delay one and fail one; the city remains usable and reports the failed part. | A partial world may be visible before its dependencies are ready. |
 
 The host must not hold a Velt lock across an `await`. The adapter copies or owns data until the promise resolves, and the docs record which calls can yield. The browser contract must be agreed before implementation.

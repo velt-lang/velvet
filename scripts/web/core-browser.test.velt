@@ -1,0 +1,123 @@
+// An app's settings in a browser (`persist` of velvet-core): scripts/web-package-test.sh copies this beside the package's tests:
+// WEB_BROWSER_TEST=1 WEB_TEST_FILES=core-browser.test.velt scripts/web-package-test.sh core
+import { persist, saved } from "../src/persist";
+import { flush, scope, SignalOf } from "velvet-reactive";
+import { act, describe, expect, it } from "velt/test";
+
+type Kept = { look: string; volume: f64 };
+
+async function page(code: string): Promise<string> {
+  return await act(
+    "Runtime.evaluate",
+    JSON.stringify({ expression: code, returnByValue: true, awaitPromise: true }),
+  );
+}
+
+/** What the page keeps for the app `counter`, as the text it is. */
+async function text(what: string = "settings"): Promise<string> {
+  return JSON.parse<string>(await page(`localStorage.getItem("velvet /counter ${what}") ?? "nothing"`));
+}
+
+/** The app from its start to its end, as after the page was loaded again. */
+async function started(use: (kept: SignalOf<Kept>) => Promise<void>): Promise<void> {
+  const life = scope();
+  const kept = life.run(() => persist<Kept>("counter", { look: "ember", volume: 0.7 }));
+  await use(kept);
+  life.dispose();
+  await saved();
+}
+
+async function empty(): Promise<void> {
+  const _ = await page("localStorage.clear(); globalThis.told = []; console.error = (t) => told.push(t); 0");
+}
+
+describe("settings in a browser", () => {
+  it("are there again at the next start, under the page's path and the app's name", async () => {
+    await empty();
+    await started(async (kept) => {
+      kept.look = "ice";
+    });
+    expect((await text()).replaceAll("\n", "")).toBe(`{  "look": "ice"}`);
+    await started(async (kept) => {
+      expect(kept.look).toBe("ice");
+      expect(kept.volume).toBe(0.7);
+    });
+    expect(await page("Object.keys(localStorage).join()")).toBe(`"velvet /counter settings"`);
+  });
+
+  it("keep what another tab has set meanwhile", async () => {
+    await empty();
+    await started(async (kept) => {
+      const _ = await page(`localStorage.setItem("velvet /counter settings", '{"volume": 0.2, "later": 1}'); 0`);
+      kept.look = "ice";
+      flush();
+    });
+    expect((await text()).replaceAll("\n", "")).toBe(
+      `{  "look": "ice",  "volume": 0.2,  "later": 1}`,
+    );
+  });
+
+  it("are written at once when the page is hidden", async () => {
+    await empty();
+    await started(async (kept) => {
+      kept.volume = 0.1;
+      flush();
+      expect(await text()).toBe("nothing");
+      const began = performance.now();
+      const _ = await act("Target.createTarget", `{"url":"about:blank"}`);
+      expect(await page("document.visibilityState")).toBe(`"hidden"`);
+      expect(await text()).toContain(`"volume": 0.1`);
+      expect(performance.now() - began < 450.0).toBe(true);
+      const __ = await act("Page.bringToFront", "{}");
+    });
+  });
+
+  it("let the app go on when the browser has no room, and say so once", async () => {
+    await empty();
+    const _ = await page(
+      `(() => { let part = "x".repeat(1 << 20); while (part) { try { localStorage.setItem("full " + part.length + Math.random(), part); }
+        catch { part = part.slice(0, part.length >> 1); } } })(); 0`,
+    );
+    await started(async (kept) => {
+      for (const volume of [0.1, 0.2, 0.3]) {
+        kept.volume = volume;
+        await saved();
+      }
+      expect(kept.volume).toBe(0.3);
+    });
+    expect(await text()).toBe("nothing");
+    expect(await page("told.join('').split('persist:').length - 1")).toBe("1");
+    expect(await page("told.join('')")).toContain("can't be written: the browser has no more room for this address");
+  });
+
+  it("let the app go on when the browser refuses, and say so once", async () => {
+    await empty();
+    const _ = await page(
+      `const real = Object.getOwnPropertyDescriptor(window, "localStorage");
+       globalThis.giveBack = () => Object.defineProperty(window, "localStorage", real);
+       Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("no", "SecurityError"); } }); 0`,
+    );
+    await started(async (kept) => {
+      expect(kept.look).toBe("ember");
+      kept.look = "ice";
+      await saved();
+      kept.look = "coal";
+      await saved();
+      expect(kept.look).toBe("coal");
+    });
+    expect(await page("told.join('').split('persist:').length - 1")).toBe("1");
+    expect(await page("told.join('')")).toContain("the browser lets this page keep nothing (SecurityError)");
+    const __ = await page("giveBack(); 0");
+  });
+
+  it("put a text that nobody can read aside", async () => {
+    await empty();
+    const _ = await page(`localStorage.setItem("velvet /counter settings", "{ half"); 0`);
+    await started(async (kept) => {
+      expect(kept.look).toBe("ember");
+      kept.look = "ice";
+    });
+    expect(await text("broken")).toBe("{ half");
+    expect(await text()).toContain(`"ice"`);
+  });
+});
