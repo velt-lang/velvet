@@ -2,7 +2,7 @@
 // a page takes such a module in.)
 
 /** Why not: src/native.velt's. */
-const [NONE, FAILED, DENIED] = [-1, -2, -3];
+const [NONE, FAILED, DENIED, CHANGED] = [-1, -2, -3, -6];
 let there = "";
 let sizes = {};
 
@@ -14,14 +14,20 @@ export default function files() {
   const bytesOf = async (path, at, count) => {
     const address = path.split("/").map(encodeURIComponent).join("/");
     // One that is wanted whole is asked for as such: then the server may pack it, and the browser keep it.
-    const whole = at === 0 && sizes[path.replace(/^assets\//, "")] === count;
+    const size = sizes[path.replace(/^assets\//, "")];
+    const whole = at === 0 && size === count;
     try {
       const answer = await fetch(address, whole ? {} : { headers: { Range: `bytes=${at}-${at + count - 1}` } });
-      if (answer.status === 416) return new Uint8Array(0); // it ends before
+      if (answer.status === 416) return CHANGED; // it ends before
       if (!answer.ok) return answer.status === 404 || answer.status === 410 ? NONE : answer.status === 401 || answer.status === 403 ? DENIED : FAILED;
       const all = new Uint8Array(await answer.arrayBuffer());
+      // Another size than the list says: a newer version of the app lies there, and its pieces aren't where this one looks for them.
+      if (answer.status === 206) {
+        const now = /\/(\d+)$/.exec(answer.headers.get("content-range") ?? "")?.[1] ?? size;
+        return Number(now) === size && all.length === count ? all : CHANGED;
+      }
       // Not every server knows pieces: one that doesn't sends all of it, and says so by a 200.
-      return answer.status === 206 ? all.subarray(0, count) : all.subarray(at, at + count);
+      return all.length === size ? all.subarray(at, at + count) : CHANGED;
     } catch {
       return FAILED; // no connection, or it broke off
     }
@@ -51,6 +57,13 @@ export default function files() {
 files.ready = async () => {
   const answer = await fetch("assets.json");
   if (!answer.ok) return; // an app without files
-  there = await answer.text();
-  sizes = JSON.parse(there);
+  const text = await answer.text();
+  try {
+    const list = JSON.parse(text);
+    if (list === null || typeof list !== "object" || Array.isArray(list)) throw new Error("no list");
+    [there, sizes] = [text, list];
+  } catch {
+    // Many a server answers with its first page where there is nothing.
+    console.warn("files: assets.json is no list of files: the app has none");
+  }
 };
