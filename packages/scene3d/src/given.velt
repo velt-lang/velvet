@@ -1,0 +1,102 @@
+// scene3d (internal): `Given`, how much of what a scene wants a renderer gives it, and `Following`, by which that goes after a `Graphics`.
+
+import { DeviceLostError } from "velvet-gpu";
+import { ALL, Graphics, GraphicsValues } from "./graphics";
+
+/** Read in each picture, so these are plain numbers. Without a `Graphics` it is what the renderer was made with, for good. */
+export class Given {
+  /** Samples a pixel. */
+  samples: i32;
+  /** Factors on `Renderer.scale` and on what fine models may be off. */
+  size: f64 = 1.0;
+  error: f64 = 1.0;
+  /** A factor on the size of mirrors' pictures; 0: there are none. */
+  mirrors: f64 = 1.0;
+  bloom: bool = true;
+  occlusion: bool = true;
+
+  constructor(samples: i32) {
+    this.samples = samples;
+  }
+
+  /** What `values` give of a renderer with `samples`: never more than it has. */
+  static of(values: GraphicsValues, samples: i32): Given {
+    const g = new Given(values.smoothing === "off" ? 1 : samples);
+    [g.size, g.error] = [values.size, 1.0 / values.detail];
+    const { mirrors } = values;
+    g.mirrors =
+      mirrors === "off" ? 0.0 : mirrors === "low" ? 0.5 : mirrors === "medium" ? 0.7 : 1.0;
+    [g.bloom, g.occlusion] = [values.bloom, values.occlusion !== "off"];
+    return g;
+  }
+
+  /** Whether something of `to` needs shaders that this may not have. (`whole`: the renderer's own `scale` is 1, so nothing was enlarged.) */
+  lacks(to: Given, whole: bool): bool {
+    return to.samples !== this.samples ||
+      (to.bloom && !this.bloom) ||
+      (to.occlusion && !this.occlusion) ||
+      (whole && to.size < 1.0 && this.size === 1.0);
+  }
+
+  /** From now on the same as `to`. */
+  take(to: Given): void {
+    [this.samples, this.size, this.error, this.mirrors] = [
+      to.samples,
+      to.size,
+      to.error,
+      to.mirrors,
+    ];
+    [this.bloom, this.occlusion] = [to.bloom, to.occlusion];
+  }
+}
+
+/** One renderer's way after a `Graphics`: what it has of it, and what it is getting ready. */
+export class Following {
+  readonly graphics: Graphics;
+  /** What the picture has. */
+  has: GraphicsValues;
+  readonly #samples: i32;
+  #busy: bool = false;
+  /** Couldn't be made: nobody tries it again until something else is chosen. */
+  #failed: GraphicsValues | null = null;
+
+  constructor(graphics: Graphics, samples: i32) {
+    [this.graphics, this.#samples] = [graphics, samples];
+    this.has = graphics.now;
+  }
+
+  /** Something was chosen that nobody works on yet. */
+  get due(): bool {
+    const { now } = this.graphics;
+    return this.has !== now && !this.#busy && this.#failed !== now;
+  }
+
+  /** What is chosen, for this renderer. */
+  get wanted(): Given {
+    return Given.of(this.graphics.now, this.#samples);
+  }
+
+  /** `work` gets ready what is chosen now, beside the pictures. When the card goes meanwhile the next picture begins again. */
+  async run(work: Promise<void>): Promise<void> {
+    const { now } = this.graphics;
+    // (What needed nothing new is there already, and the next choice needn't wait for this promise.)
+    this.#busy = this.has !== now;
+    try {
+      await work;
+    } catch (e) {
+      if (!(e instanceof DeviceLostError)) {
+        this.#failed = now;
+        console.error(
+          `scene3d: these graphics can't be had, the old ones stay: ${(e as Error).message}`,
+        );
+      }
+    } finally {
+      this.#busy = false;
+    }
+  }
+}
+
+/** What the picture of a renderer without a `Graphics` has. */
+export function valuesWith(samples: i32): GraphicsValues {
+  return samples === 1 ? { ...ALL, smoothing: "off" } : ALL;
+}

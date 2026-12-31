@@ -1,182 +1,321 @@
-// scene3d: graphics settings are shared data and do not alter a scene.
+// scene3d: `Graphics`: each value gives the very picture of a renderer that was made that way, a change makes no picture wait and shows no half
+// of itself, and nothing in between is left behind.
 
 import { describe, expect, it } from "velt/test";
-import { Format, Texture, TextureUse } from "velvet-gpu";
+import { Format, gpuMemory, hasGpu, Texture, TextureUse, waitForGpu } from "velvet-gpu";
 import {
-  Camera,
+  AmbientOcclusion,
   Bloom,
+  Camera,
   Geometry,
   Graphics,
+  GraphicsOptions,
+  GraphicsSetting,
   Light,
   Material,
   Mirror,
   Renderer,
+  RendererOptions,
   rgb,
   Sky,
   vec3,
   World,
 } from "../src/lib";
 
-function setting(graphics: Graphics, name: string) {
-  const found = graphics.settings.find((s) => s.name === name);
-  if (found === undefined) {
-    throw new Error(`missing setting ${name}`);
+function setting(g: Graphics, name: string): GraphicsSetting {
+  return g.settings.find((s) => s.name === name)!;
+}
+
+describe("the choices", () => {
+  it("say themselves what they are, and step to their ends", () => {
+    const g = new Graphics();
+    const told = (): string => g.settings.map((s) => `${s.name}=${s.value}`).join(" ");
+    expect(told()).toBe("size=1 smoothing=samples occlusion=high mirrors=high bloom=true detail=1");
+    for (const s of g.settings) {
+      s.step(-20);
+    }
+    expect(told()).toBe("size=0.5 smoothing=off occlusion=off mirrors=off bloom=false detail=0.5");
+    // (A row that was asked for before steps on from what is chosen now.)
+    const row = setting(g, "mirrors");
+    row.step(1);
+    row.step(1);
+    expect(g.now.mirrors).toBe("medium");
+    for (const s of g.settings) {
+      s.step(20);
+    }
+    expect(told()).toBe("size=1 smoothing=samples occlusion=high mirrors=high bloom=true detail=2");
+  });
+
+  it("between two values go to the next one", () => {
+    const g = new Graphics({ size: 0.67 });
+    setting(g, "size").step(1);
+    expect(g.now.size).toBe(0.7);
+    g.set({ size: 0.67 });
+    setting(g, "size").step(-1);
+    expect(g.now.size).toBe(0.6);
+  });
+
+  it("go back to the beginning by null, and leave alone what isn't named", () => {
+    const g = new Graphics({ size: 0.7, mirrors: "low" });
+    g.set({ size: 0.5, mirrors: "off", bloom: false });
+    g.set({ size: null, mirrors: null });
+    expect([g.now.size, g.now.mirrors === "low", g.now.bloom]).toEqual([0.7, true, false]);
+  });
+
+  it("count the changes, and refuse what there isn't", () => {
+    const g = new Graphics();
+    setting(g, "detail").choose(1.0);
+    expect(g.changes).toBe(0);
+    setting(g, "detail").choose(1.5);
+    expect(g.changes).toBe(1);
+    expect(() => g.set({ size: 0.3 })).toThrow("0.5 to 1");
+    expect(() => new Graphics({ detail: 3.0 })).toThrow("0.5 to 2");
+    expect(() => setting(g, "mirrors").choose("huge")).toThrow('no mirrors "huge"');
+    expect(g.now.size).toBe(1.0);
+  });
+});
+
+const [WIDE, HIGH]: [i32, i32] = [96, 64];
+
+/** A red ball on a floor that is a mirror, with all that can be chosen: bloom, darker corners, edges. */
+class Room {
+  readonly world: World = new World();
+  readonly camera: Camera = new Camera({
+    position: vec3(0.0, 1.4, 4.0),
+    lookAt: vec3(0.0, 0.5, 0.0),
+  });
+  readonly target: Texture = Texture.create(
+    WIDE,
+    HIGH,
+    Format.Bgra8,
+    TextureUse.Target | TextureUse.Read,
+  );
+
+  constructor(mirror: Mirror | undefined = new Mirror({ size: 1.0 })) {
+    const { world, camera } = this;
+    world.sky = new Sky({ intensity: 0.5 });
+    world.add({
+      light: Light.sun({ intensity: 6.0 }),
+      position: vec3(1.0, 2.0, 2.0),
+      lookAt: vec3(0.0, 0.0, 0.0),
+    });
+    world.add({
+      geometry: Geometry.ground(6.0, 6.0),
+      material: new Material({ color: rgb(0x404040), roughness: 0.1, mirror }),
+    });
+    world.add({
+      geometry: Geometry.sphere(0.6),
+      material: new Material({ color: rgb(0xff3020), roughness: 0.2 }),
+      position: vec3(0.0, 0.7, 0.0),
+    });
+    camera.bloom = new Bloom({ threshold: 0.4, strength: 0.6 });
+    camera.ambientOcclusion = new AmbientOcclusion({ radius: 1.0 });
   }
-  return found;
+
+  picture(renderer: Renderer): u8[] {
+    renderer.render(this.world, this.camera, this.target);
+    return this.target.read();
+  }
+
+  /** Of a new renderer. */
+  by(options: RendererOptions): u8[] {
+    using renderer = new Renderer(options);
+    return this.picture(renderer);
+  }
+
+  dispose(): void {
+    this.world[Symbol.dispose]();
+    this.target.dispose();
+  }
 }
 
-function picture(graphics: Graphics, world: World, camera: Camera, scale: f64 = 1.0): u8[] {
-  using renderer = new Renderer({ graphics, scale });
-  const target = Texture.create(40, 40, Format.Bgra8, TextureUse.Target | TextureUse.Read);
-  renderer.render(world, camera, target);
-  const pixels = target.read();
-  target.dispose();
-  return pixels;
+/** How many bytes of two pictures differ. */
+function apart(a: readonly u8[], b: readonly u8[]): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < (a.length as i64); i++) {
+    n += a[i] === b[i] ? 0 : 1;
+  }
+  return n;
 }
 
-function sphere(mirror: Mirror | null = null): [World, Camera] {
-  const world = new World();
-  world.sky = new Sky({ intensity: 0.3 });
-  world.add({
-    light: Light.sun({ shadows: true }),
-    position: vec3(1.0, 2.0, 2.0),
-    lookAt: vec3(0.0, 0.0, 0.0),
-  });
-  world.add({
-    geometry: Geometry.ground(4.0, 4.0),
-    material: new Material({ color: rgb(0x303030), mirror }),
-  });
-  world.add({
-    geometry: Geometry.sphere(0.7),
-    material: new Material({ color: rgb(0xd02020) }),
-    position: vec3(0.0, 0.7, 0.0),
-  });
-  return [world, new Camera({ position: vec3(0.0, 1.5, 4.0), lookAt: vec3(0.0, 0.5, 0.0) })];
-}
+/** What each choice is without any `Graphics`: the same scene, said otherwise. */
+const SAME: [string, GraphicsOptions, (room: Room) => RendererOptions][] = [
+  ["nothing", {}, (_) => ({})],
+  ["size", { size: 0.5 }, (_) => ({ scale: 0.5 })],
+  ["smoothing", { smoothing: "off" }, (_) => ({ samples: 1 })],
+  [
+    "occlusion",
+    { occlusion: "off" },
+    (room) => {
+      room.camera.ambientOcclusion = null;
+      return {};
+    },
+  ],
+  [
+    "bloom",
+    { bloom: false },
+    (room) => {
+      room.camera.bloom = null;
+      return {};
+    },
+  ],
+];
 
-describe("graphics settings", () => {
-  it("describes the six piece-one choices", () => {
-    const graphics = new Graphics();
-    expect(graphics.settings.map((s) => s.name)).toEqual([
-      "size",
-      "smoothing",
-      "occlusion",
-      "mirrors",
-      "bloom",
-      "detail",
-    ]);
-    expect(setting(graphics, "occlusion").values).toEqual(["off", "high"]);
-    expect(setting(graphics, "smoothing").possible).toBe(true);
-    expect(setting(graphics, "smoothing").why).toBe(null);
-  });
-
-  it("steps values and restores the starting values with null", () => {
-    const graphics = new Graphics({ size: 0.75, detail: 1.5, mirrors: "low" });
-    setting(graphics, "size").step(1);
-    setting(graphics, "detail").step(-1);
-    graphics.set({ mirrors: "off" });
-    expect([graphics.now.size, graphics.now.detail, graphics.now.mirrors]).toEqual([
-      0.8,
-      1.45,
-      "off",
-    ]);
-    graphics.set({ size: null, detail: null, mirrors: null });
-    expect([graphics.now.size, graphics.now.detail, graphics.now.mirrors]).toEqual([
-      0.75,
-      1.5,
-      "low",
-    ]);
-  });
-
-  it("uses more detail for a larger factor", () => {
-    const graphics = new Graphics({ detail: 0.5 });
-    expect(graphics.now.detail).toBe(0.5);
-    graphics.set({ detail: 2.0 });
-    expect(graphics.now.detail).toBe(2.0);
-  });
-
-  it("reports the value held by a renderer, separately from the chosen value", () => {
-    const graphics = new Graphics({ detail: 2.0 });
-    using renderer = new Renderer({ graphics, fineError: 2.0 });
-    expect([graphics.now.detail, renderer.given.detail, renderer.given.fineError]).toEqual([
-      2.0,
-      2.0,
-      1.0,
-    ]);
-  });
+describe("a renderer with graphics", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) a renderer with graphics");
+    return;
+  }
 
   it(
-    "keeps the old smoothing generation until preparation finishes, with the last choice winning",
+    "draws what one without them draws that was made so, from the start and after a change",
     async () => {
-      const [graphics, renderer] = [new Graphics(), new Renderer({ graphics })];
-      graphics.set({ smoothing: "off" });
-      graphics.set({ smoothing: "samples" });
-      expect(renderer.samples).toBe(4);
-      await renderer.prepare(new World(), new Camera());
-      expect(renderer.samples).toBe(4);
-      graphics.set({ smoothing: "off" });
-      expect(renderer.samples).toBe(4);
-      await renderer.prepare(new World(), new Camera());
-      expect(renderer.samples).toBe(1);
+      for (const [name, chosen, plainly] of SAME) {
+        const room = new Room();
+        const all = room.by({});
+        const made = room.by({ graphics: new Graphics(chosen) });
+        const graphics = new Graphics();
+        const renderer = new Renderer({ graphics });
+        expect(apart(room.picture(renderer), all)).toBe(0);
+        graphics.set(chosen);
+        const changed = await settled(room, renderer, graphics);
+        graphics.set({ size: null, smoothing: null, occlusion: null, bloom: null });
+        const back = await settled(room, renderer, graphics);
+        const wanted = room.by(plainly(room));
+        expect(
+          `${name}: ${apart(made, wanted)} ${apart(changed, wanted)} ${apart(back, all)}`,
+        ).toBe(`${name}: 0 0 0`);
+        expect(`${name}: ${apart(wanted, all) > 0}`).toBe(`${name}: ${name !== "nothing"}`);
+        renderer.dispose();
+        room.dispose();
+      }
     },
   );
 
-  it("follows a change without another prepare call", async () => {
-    const [graphics, renderer, world, camera] = [
-      new Graphics(),
-      new Renderer({ graphics }),
-      new World(),
-      new Camera(),
-    ];
-    const target = Texture.create(8, 8, Format.Bgra8, TextureUse.Target);
-    renderer.render(world, camera, target);
+  it("has mirrors as large as is chosen, and without them the sky alone", async () => {
+    for (const [value, size] of [
+      ["low", 0.5],
+      ["medium", 0.7],
+    ] as ["low" | "medium", f64][]) {
+      const [room, less] = [new Room(), new Room(new Mirror({ size }))];
+      const graphics = new Graphics();
+      const renderer = new Renderer({ graphics });
+      const _ = room.picture(renderer);
+      graphics.set({ mirrors: value });
+      expect(apart(await settled(room, renderer, graphics), less.by({}))).toBe(0);
+      renderer.dispose();
+      room.dispose();
+      less.dispose();
+    }
+    // A mirror that shows an empty world: what is in it is the sky, as with none.
+    const [room, empty] = [new Room(), new Room(new Mirror({ size: 1.0, world: new World() }))];
+    const graphics = new Graphics({ mirrors: "off" });
+    const renderer = new Renderer({ graphics });
+    const off = room.picture(renderer);
+    expect(renderer.stats.mirrors.pictures).toBe(0);
+    expect(apart(off, empty.by({}))).toBe(0);
+    graphics.set({ mirrors: "high" });
+    expect(apart(await settled(room, renderer, graphics), room.by({}))).toBe(0);
+    renderer.dispose();
+    room.dispose();
+    empty.dispose();
+  });
+
+  it("only takes away: what the renderer or the scene has not isn't there", () => {
+    const room = new Room();
+    room.camera.bloom = null;
+    const graphics = new Graphics();
+    expect(apart(room.by({ graphics, samples: 1 }), room.by({ samples: 1 }))).toBe(0);
+    room.dispose();
+  });
+
+  it(
+    "keeps the old picture whole until the new one is ready, and the last choice wins",
+    async () => {
+      const room = new Room();
+      const graphics = new Graphics();
+      const renderer = new Renderer({ graphics });
+      await renderer.prepare(room.world, room.camera);
+      const before = room.picture(renderer);
+      // Bloom could go at once, but it was chosen with the edges.
+      graphics.set({ smoothing: "off", bloom: false });
+      expect(apart(room.picture(renderer), before)).toBe(0);
+      expect(renderer.given.smoothing === "samples" && renderer.given.bloom).toBe(true);
+      graphics.set({ smoothing: "samples", bloom: true });
+      graphics.set({ smoothing: "off", size: 0.7 });
+      const seen = new Set<string>();
+      while (renderer.given !== graphics.now) {
+        const _ = room.picture(renderer);
+        seen.add(`${renderer.given.smoothing} ${renderer.given.bloom} ${renderer.given.size}`);
+        await sleep(0);
+      }
+      seen.add(`${renderer.given.smoothing} ${renderer.given.bloom} ${renderer.given.size}`);
+      expect([...seen].join("; ")).toBe("samples true 1; off true 0.7");
+      expect(renderer.held).toBe(0);
+      renderer.dispose();
+      room.dispose();
+    },
+  );
+
+  it("has at once what needs no shader, while nothing else is chosen with it", () => {
+    const room = new Room();
+    const graphics = new Graphics();
+    const renderer = new Renderer({ graphics, scale: 0.9 });
+    const _ = room.picture(renderer);
+    graphics.set({ size: 0.6, bloom: false, occlusion: "off", detail: 0.5, mirrors: "low" });
+    const _ = room.picture(renderer);
+    expect(renderer.given === graphics.now).toBe(true);
+    renderer.dispose();
+    room.dispose();
+  });
+
+  it("is one of several that follow the same choices", async () => {
+    const room = new Room();
+    const graphics = new Graphics();
+    const [one, two] = [new Renderer({ graphics }), new Renderer({ graphics, samples: 1 })];
+    const _ = room.picture(one);
+    const _ = room.picture(two);
     graphics.set({ smoothing: "off" });
-    for (let tries = 0; tries < 200 && renderer.samples !== 1; tries++) {
-      renderer.render(world, camera, target);
-      await Promise.resolve();
+    const a = await settled(room, one, graphics);
+    const b = await settled(room, two, graphics);
+    expect(apart(a, b)).toBe(0);
+    one.dispose();
+    two.dispose();
+    room.dispose();
+  });
+
+  it("takes no more memory after many changes", async () => {
+    const room = new Room();
+    const graphics = new Graphics();
+    const renderer = new Renderer({ graphics });
+    const sizes: i64[] = [];
+    for (let i = 0; i < 5; i++) {
+      graphics.set({ smoothing: "off", mirrors: "low" });
+      const _ = room.picture(renderer);
+      graphics.set({ smoothing: "samples", bloom: false });
+      graphics.set({ smoothing: "off", mirrors: "off" });
+      const _ = await settled(room, renderer, graphics);
+      graphics.set({ smoothing: null, mirrors: null, bloom: null });
+      const _ = await settled(room, renderer, graphics);
+      waitForGpu();
+      sizes.push(gpuMemory());
     }
-    expect(renderer.samples).toBe(1);
-    target.dispose();
-  });
-
-  it("keeps the no-Graphics path stable over repeated pictures", () => {
-    const [renderer, world, camera] = [new Renderer(), new World(), new Camera()];
-    const target = Texture.create(8, 8, Format.Bgra8, TextureUse.Target);
-    for (let i = 0; i < 20; i++) {
-      renderer.render(world, camera, target);
-    }
-    expect([renderer.stagesMade, renderer.chainsMade]).toEqual([1, 0]);
-    target.dispose();
-  });
-
-  it("applies size once and smoothing changes edge samples", () => {
-    const [world, camera] = sphere();
-    const half = picture(new Graphics({ size: 0.5 }), world, camera, 1.0);
-    const same = picture(new Graphics({ size: 1.0 }), world, camera, 0.5);
-    expect(half).toEqual(same);
-    const off = picture(new Graphics({ smoothing: "off" }), world, camera);
-    const on = picture(new Graphics({ smoothing: "samples" }), world, camera);
-    expect(off).not.toEqual(on);
-  });
-
-  it("binds a transparent mirror picture when mirrors are off", () => {
-    const [world, camera] = sphere(new Mirror({ size: 1.0 }));
-    const without = sphere()[0];
-    const off = picture(new Graphics({ mirrors: "off" }), world, camera);
-    const plain = picture(new Graphics({ mirrors: "off" }), without, camera);
-    expect(off).toEqual(plain);
-  });
-
-  it("uses a smaller mirror at low and disables bloom without a scene bloom", () => {
-    const [world, camera] = sphere(new Mirror({ size: 1.0 }));
-    const low = picture(new Graphics({ mirrors: "low" }), world, camera);
-    const high = picture(new Graphics({ mirrors: "high" }), world, camera);
-    expect(low).not.toEqual(high);
-    const [litWorld, litCamera] = sphere();
-    litCamera.bloom = new Bloom();
-    const withBloomOff = picture(new Graphics({ bloom: false }), litWorld, litCamera);
-    const [plainWorld, plainCamera] = sphere();
-    const withoutBloom = picture(new Graphics({ bloom: false }), plainWorld, plainCamera);
-    expect(withBloomOff).toEqual(withoutBloom);
+    expect(sizes[4] - sizes[1] < 65536 ? "" : `${sizes}`).toBe("");
+    renderer.dispose();
+    room.dispose();
   });
 });
+
+/** The picture once it has what is chosen. */
+async function settled(room: Room, renderer: Renderer, graphics: Graphics): Promise<u8[]> {
+  const until = performance.now() + 60000.0;
+  let picture = room.picture(renderer);
+  while (renderer.given !== graphics.now) {
+    if (performance.now() > until) {
+      throw new Error("the choice never came into the picture");
+    }
+    await sleep(1);
+    picture = room.picture(renderer);
+  }
+  return picture;
+}

@@ -1,0 +1,89 @@
+// scene3d (internal): `Needs`, the pipelines that a world, as it is now, is drawn with: asked for all at once, and then put into a `Kit`.
+
+import { Pipeline } from "velvet-gpu";
+import { prepareBloom } from "./bloom";
+import { Camera } from "./camera";
+import { prepareEnlarging } from "./enlarging";
+import { looksOf, prepareFine } from "./fine";
+import { Given } from "./given";
+import { Kind } from "./kind";
+import { Kit, lastShader, splitting } from "./kit";
+import { Look } from "./material";
+import { Within } from "./mirrors";
+import { prepareOcclusion } from "./occlusion";
+import { Unready } from "./renderer_options";
+import { shaderParts, SKY_SHADER } from "./shader";
+import { finishOptions, skyOptions } from "./stage";
+import { aside, casterOf, depthOf, kindsOf, plainOf, surfaceOf } from "./surfaces";
+import { prepareSurroundings } from "./surroundings";
+import { World } from "./world";
+
+export class Needs {
+  readonly #samples: i32;
+  readonly #sky: bool;
+  readonly #bloom: bool;
+  readonly #occlusion: bool;
+  readonly #kinds: i64[];
+  /** The same with those that are cut at a mirror's plane. */
+  readonly #all: i64[];
+  readonly #looks: Set<i64>;
+  readonly #casters: Set<i64>;
+  readonly #depths: Set<i64>;
+  readonly #plain: i64[];
+
+  /** `mirror`: for a renderer that draws what that shows; `cards`: the card chooses what is drawn of fine models; `unready`: of `Unready`. */
+  constructor(
+    world: World,
+    camera: Camera | null,
+    mirror: Within | null,
+    given: Given,
+    cards: bool,
+    unready: i32,
+  ) {
+    shaderParts();
+    this.#samples = given.samples;
+    const kinds = kindsOf(world, given.occlusion ? camera : null, mirror?.wide ?? true);
+    this.#kinds = kinds;
+    this.#occlusion = kinds.some((k) => (k & Kind.Occlusion) !== 0);
+    const { looks, casters, depths } = looksOf(world, cards, this.#occlusion);
+    [this.#looks, this.#casters, this.#depths] = [looks, casters, depths];
+    this.#all = mirror !== null ? kinds.flatMap((k) => [k, k | Kind.Cut]) : kinds;
+    this.#sky = world.sky !== null;
+    this.#bloom = given.bloom && (camera?.bloom ?? null) !== null;
+    this.#plain =
+      unready === Unready.Plain ? [...new Set<i64>([...looks].map((l) => l & Look.Bones))] : [];
+  }
+
+  /**
+   * All are asked for at once, so that they are made beside each other. A pipeline is made once for the program: these are what a kit, made
+   * after them, then finds.
+   */
+  async ask(format: i32, linear: bool, enlarges: bool): Promise<void> {
+    const [samples, kinds, looks] = [this.#samples, this.#kinds, this.#looks];
+    await Promise.all([
+      ...this.#all.flatMap((k) => [...looks].map((l) => aside(surfaceOf(l, samples, k)))),
+      ...[...this.#casters].map((l) => aside(casterOf(l, kinds[0]))),
+      ...[...this.#depths].map((l) => aside(depthOf(l, kinds[0]))),
+      ...(this.#occlusion ? prepareOcclusion() : []),
+      ...this.#plain.map((l) => aside(plainOf(l, samples))),
+      ...(this.#sky ? prepareSurroundings() : []),
+      Pipeline.renderAsync(lastShader(samples, linear), finishOptions(format)),
+      Pipeline.renderAsync(SKY_SHADER, skyOptions(samples)),
+      splitting().ready(),
+      ...prepareFine(looks),
+      ...(enlarges ? [prepareEnlarging(format)] : []),
+      ...(this.#bloom ? prepareBloom(samples, finishOptions(format)) : []),
+    ]);
+  }
+
+  async fill(kit: Kit): Promise<void> {
+    const [kinds, looks] = [this.#kinds, this.#looks];
+    await Promise.all([
+      ...this.#all.flatMap((k) => [...looks].map((l) => kit.surfaces.of(l, k).prepare(l))),
+      ...[...this.#casters].map((l) => kit.casters.of(l, kinds[0]).prepare(l)),
+      ...[...this.#depths].map((l) => kit.depths.of(l, kinds[0]).prepare(l)),
+      ...(this.#occlusion ? [kit.occluders.prepare()] : []),
+      ...this.#plain.map((l) => kit.plain.prepare(l)),
+    ]);
+  }
+}

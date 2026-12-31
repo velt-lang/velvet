@@ -48,7 +48,7 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 | `shadows` | `off`, `low`, `medium`, `high` | pixels of a map (1024, 2048), how many maps, a factor on the reach | card, memory; draw calls | at once |
 | `softShadows` | on, off | edges as wide as the light is large (`Light.size`) | card | when ready |
 | `occlusion` | `off`, `low`, `high` | ambient occlusion: `high` is today's, worked out at half the picture's size; `low` is new, with fewer looks around | card | when ready |
-| `mirrors` | `off` (the sky only), `low`, `high` | a factor on their size, and their samples | card; draw calls | when ready |
+| `mirrors` | `off` (the sky only), `low`, `medium`, `high` | a factor on their size: 0.5, 0.7, 1 | card; draw calls | at once |
 | `bloom` | on, off | the light around what is bright | card | when ready |
 | `plants` | 0.5 to 1.5 | how far leaves, ferns and grass are drawn, and how dense | triangles | at once |
 | `detail` | 0.5 to 2 | `fineError`, and where simpler forms begin | triangles | at once |
@@ -60,6 +60,15 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 - **What the game needs to be fair isn't a setting.** Mist that hides an enemy, or how far off people are seen, is the scene's. The mist
   of today costs nothing that could be measured; shafts of light in it, once there are any, get a setting.
 - Text and menus have no part in it: they are drawn at full size, always.
+
+**What is built** (piece 1, `packages/scene3d/src/graphics.velt`): `size`, `smoothing`, `occlusion`, `mirrors`, `bloom`, `detail`.
+
+- Graphics only take away. `size` is a factor on `Renderer.scale`, `detail` divides `fineError`, and a renderer with 1 sample keeps 1; a camera without bloom has none, whatever is chosen.
+- Nobody calls anything after a choice: each renderer made with the object sees it at its next picture. What needs no shader is in that picture. If one thing of a choice needs
+  shaders, all of it waits for them, so that no picture is half of each; meanwhile the last choice wins. `Graphics.now` is what is chosen, `Renderer.given` what the picture has: where
+  they differ a page says "getting ready".
+- What can't be made is said once, and the old picture stays.
+- `Graphics.changes` counts the choices. `scene3d` knows no signals, so a page that is made of components keeps that number in one of its own.
 
 ## 2. Levels
 
@@ -156,12 +165,6 @@ large buffers, and for memory that is refused. A phone (E24) starts at `low` wit
 
 1 and 2 give the most for the least work: on the M4 they are what brings the valley near 30 a second at full quality otherwise, and 60 takes less waste, `low`, or 9 and 10. That is a reckoning from the table above, not a
 measurement. 8 to 10 are the largest part, and wait until 1 to 5 are used in both games.
-
-Piece 1 applies `size` as a factor on the renderer's existing `scale`: `Renderer.scale * graphics.now.size`, clamped by the renderer's existing bounds. The scene's scale therefore remains its request and Graphics supplies only the card's share. `detail` divides the scene's `fineError`, so 2 means twice the detail and 0.5 means half the triangles' detail. Graphics never writes to a scene: a missing bloom, ambient occlusion or mirror remains missing at every setting, and the renderer passes the scene's object unchanged when the setting is on. A renderer made without `Graphics` takes the existing path exactly.
-
-`settings` reports the selected value immediately, and `set({ size: null })` (and the same form for every setting) restores the value supplied as the starting option. `revision` is the small observable counter for a game's own reactive page: the game reads it, then reads `settings`; scene3d does not depend on velvet-reactive. `Renderer.given` reports the value in the current picture; it changes only after preparation, while `settings` remains the selected value. Mirror inner renderers share the same Graphics object and follow its settings, except that their target's already-selected mirror size is not scaled again.
-
-Piece 1 asks no card-name guess: WebGPU guarantees four samples for the renderable formats scene3d uses, so smoothing and the simpler fine-model fallback report `possible: true` and no `why`. A mirror set to `off` does not call its draw callback; the existing empty, transparent mirror picture is bound, so `glass_over` contributes only the scene's sky and a clear pane still uses the ordinary through-glass path. `low` uses half the mirror picture. Bloom and occlusion keep their old effective state until `prepare` has made the requested pipelines; turning either off takes effect immediately.
 
 **Risky:** samples that change while it runs (every pipeline depends on them); 2 on a Mac without a fan, whose card changes its speed by itself; 8, which touches every kind of surface, and every shader a game wrote itself.
 
