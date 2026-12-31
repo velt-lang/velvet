@@ -42,7 +42,7 @@ and a window, against the same small server.
 - `JSON.stringify` writes what an object has, also what its type doesn't: a row of a database with a password's hash in it. The writer goes by the type. Test that.
 - A page's reader puts what it made into the object that `JSON.parse` gave. A key `__proto__` is set with `defineProperty`, or it changes what the object is.
 - Lines, answers and the app are constants that all threads read. So every field of theirs is `readonly`; the table by name is filled once, in the constructor of `ServerApp`, and never after; and a line's `route` and `action` are read when
-  the server starts, as `handle` does, or once in a setup, as `useForm` does, and not for each request.
+  the server starts, as `handle` does. `useForm` reads the `action` once for each form of a page, in the setup, which on a server runs for every request; never for each field.
 - `X-Forwarded-For` is written by whoever sends: only the last `proxies` names of it are ours. Without `proxies` it isn't read at all.
 - An error's text is a leak: the stack, a file's path, a query. Look at the whole answer in the test, headers too.
 - `Origin: null` is somebody else's, and `https://books.example.evil.example` begins like ours. Whole origins are compared.

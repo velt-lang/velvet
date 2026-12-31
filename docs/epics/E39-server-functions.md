@@ -35,7 +35,7 @@ const adding = useForm(books.add, { signal, inject });
 ## Decided
 
 1. **The line is written once, and the server answers it.** Everybody has the same line, so nothing can be out of step and nothing is generated; `handle` takes the types from it, and another answer doesn't compile. `handlers` has a place for
-   each line of a file: one without an answer doesn't compile either. No file of a page
+   each line of a file: one without an answer doesn't compile either, and an answer to another line is refused, by the compiler or, when both have the same types, as the server starts. No file of a page
    names one of the server's, so nothing of a server can come into a page, whatever is built how. The price: from a call an editor leads to the line and not to the code behind it; a comment on the line says what it does.
    (Tried and left: two halves of one file, of which each program gets one. A package that several programs share gets the wrong one without a word.)
 2. **The line has the name,** `"books/add"`, which is the address, `/rpc/books/add`. Files and functions may be moved and renamed; an app that is installed somewhere goes on finding it.
