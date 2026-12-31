@@ -16,7 +16,8 @@ $SIG{CHLD} = 'DEFAULT'; # a caller that ignores it would leave nothing to wait f
 $SIG{PIPE} = 'IGNORE';
 my $windows = $^O =~ /^(?:msys|cygwin)$/; my ($told, $tell); # what limit-windows says, and is told
 # (velt-compile: veltc's thread, whose name a program that it starts has for a moment, with all of veltc's memory.)
-my $compilers = 'veltc?|velt-compile|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
+# (opt and llc: LLVM's, in a release build.)
+my $compilers = 'veltc?|velt-compile|opt|llc|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
 # What runs, and of which package: by its name, or by the folder where it is started.
 my $what = "@ARGV" . (Cwd::getcwd() =~ m{/packages/([\w-]+)$} ? " -p velvet-$1" : '');
 # (On the Mac a test of velvet-files reads 2 GB at once and has them twice for a moment.)

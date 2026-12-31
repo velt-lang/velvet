@@ -26,6 +26,49 @@ This section was checked against their current documentation, not remembered fro
 
 - **egui/eframe** has a platform-agnostic UI library and an integration that runs the same app natively and in Wasm. Its web runner receives a canvas, handles browser input and persists state in browser storage; its documentation also describes the JavaScript glue and renderer choice. We take the separation between shared UI and a platform adapter, plus a runner that owns focus and persistence. We do not copy its API or make Velvet immediate-mode. [egui README](https://github.com/emilk/egui), [eframe README](https://github.com/emilk/egui/blob/main/crates/eframe/README.md)
 
+### Who calls the program, and focus, fingers and keys
+
+Checked for the platform's piece (2026-12-30), in their sources.
+
+- **The loop.** winit gives a browser its own way in, `spawn_app`, which returns at once and lets the page call the handlers, since `run_app` can't return there without an exception. Godot hands its frame function to the page's animation frames. We take that the page calls the program, and never block it. We do otherwise what a turn is: one text for all systems (`event_loop.velt`), and only who calls it is chosen by the target (`#hosting`). A page in which nothing happens has no turns; Godot's has one for each picture. [winit: web](https://docs.rs/winit/latest/winit/platform/web/trait.EventLoopExtWebSys.html), [Godot: web_main.cpp](https://github.com/godotengine/godot/blob/master/platform/web/web_main.cpp)
+- **Keys the browser keeps.** Godot stops the browser's own doing for every key on the canvas, so reload and the developer tools don't work there. egui names those that it stops (Tab, Space, arrows, Backspace and a few with Control) and never copy, cut and paste, as no `paste` event would come. Flutter lets the app say whether it used the key. We stop all but a list: reload, full screen, tools, tabs, zoom, the address, copy, cut and paste. [Godot: library_godot_input.js](https://github.com/godotengine/godot/blob/master/platform/web/js/libs/library_godot_input.js), [egui: events.rs](https://github.com/emilk/egui/blob/main/crates/eframe/src/web/events.rs), [Flutter: keyboard_binding.dart](https://github.com/flutter/flutter/blob/master/engine/src/flutter/lib/web_ui/lib/src/engine/keyboard_binding.dart)
+- **Keys that never go up.** On a Mac no browser tells the release of a key while Command is held. egui lets all keys go when Command or Control goes up; Flutter lets one go that hasn't repeated for 2 seconds. We do as egui, for Command alone, and let everything go when the canvas loses the keyboard.
+- **Focus.** Godot and egui give the canvas the focus by themselves at a press or a touch, as a handled event doesn't. We do the same.
+- **Fingers.** Godot and egui hand on touches; egui also makes a mouse of the first one. We make none, as on the desktops, and stop the browser from making one.
+- **Two fingers on a trackpad** come as a wheel with a Control that nobody holds. egui tells that by the keys it saw go down, and takes the exponential of a hundredth of the way. We take both.
+- **Text.** egui and Flutter type into a hidden field, which brings phone keyboards and input methods. That is step 4 here; until then a real keyboard types, without composition.
+
+What `packages/platform` promises in a browser, and what not yet:
+
+- A window is the page's canvas, one at a time; its size and place are the browser's. A new size is told inside the browser's own change, so it is drawn before it shows.
+- `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
+- A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
+- The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
+- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, input methods and phone keyboards, screen readers (step 4).
+- Tab stays in the app: who goes by the keyboard can't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
+- A wheel is told from a trackpad by a guess, as no browser says which it is.
+
+### An app's files in a browser
+
+`assets()` of `velvet-files` is the same seam on every system: the files in `assets` beside the app's `package.velt`, by names with "/", each read whole or as a piece, and awaited. On a page (`packages/files/src/web/`):
+
+- The names and sizes are known before the program starts, from `assets.json` beside the page; a file is loaded when it is read. Nothing is kept: what is read twice is asked for twice, and the browser's own store answers as the server's headers let it.
+- A piece is asked for with `Range`. From a server that knows none, and sends the whole file, the piece is taken out of that: right, but as slow as the whole.
+- A file of another size than `assets.json` says is an error that asks to load the page again: a newer version of the app lies on the server then, and pieces of it would be wrong without a word.
+- A server that answers with its first page where there is nothing has no list: such an app has no files, and the console says so.
+- A file that is gone, one that is refused and one that broke off are told apart, and named by the app's name for it, never by an address.
+- `Folder`, and `Pack`s of folders, are the desktop's. A page has no folders.
+- Velt's `--host` build takes no files along before a version after 0.7.0, so `scripts/web-app.sh` does it: it makes a folder with what a server has to give and nothing else (`scripts/web/page-folder.mjs`), `assets` and `assets.json` in it.
+- The files of a package that an app depends on will be found under the package's name. None has any yet, so only those names are kept free.
+
+### Text in a browser, the first way
+
+`packages/text` draws letters with the browser's own canvas there. Widths, lines, "…", emoji in colour, letters and words are right for text in Latin, Greek, Cyrillic and CJK letters. What it can't do until step 4 (shaping of our own):
+
+- no ligatures and no kerning, as each grapheme stands by itself; Arabic letters don't join, and nothing reads from right to left;
+- lines break at white space, hyphens, dashes and between CJK letters only, not by all of UAX 14; soft hyphens part no word, nor does a language's rules;
+- a font file can't be added by its path; the fonts are the browser's and those of the page's own styles. One of these that is loaded after the first text is measured from then on, but what was laid out before keeps its old widths until it is laid out again. So the same text is as wide as on another system only with the same font.
+
 ## Design rules
 
 Shared Velvet code never asks which operating system it is on. `packages/gpu` and `packages/platform` expose the same contracts on all targets. Web-only code lives in `native/web` or the app's web host, and is selected by the target, as native files are selected today. The only browser-specific choices are in the host and the `native_web.velt` adapter.
@@ -50,7 +93,7 @@ The trial has 25 commits. The cut below comes from `git diff --stat origin/main.
 | 8. City images | `apps/neon/src/web/host.velt` (86), `main.velt` (106), `scale.velt` (85), city image/scale tests (119), image-size edits | `9b6a9e17`, `2bafa14e`, `611f965a`, `3ce5baf6`, `ed80a8f4` | No shader change and no city page shell. | The runner starts a fixed city view, checks progress, image choice and resize. |
 | 9. City shader and page | shader edits in `brush.velt` (69), `grow.velt` (6), `jelly.velt` (5), `kit.velt` (14), `making.velt` (5), `skins.velt` (10), plus `apps/web/page/neon.html` (26), `neon.mjs` (146) | `08246747`, `9b6a9e17`, `d788a5fb`, `014b679f`, `dd9e5f07` | Isolate the shader because it can cost all three native systems; reports are not runtime code. | The runner checks the city page and fixed image. Native scene tests run unchanged before and after the shader PR; the runner records both city size points and the shrink cause. |
 
-The command proposed for an app author is `velt build --release --target wasm32-unknown-unknown <app-entry> -o <web-dir>` followed by our `scripts/web-serve <web-dir>`. The first already exists in the trial; the second is ours. Once entries are stable, propose one combined `scripts/web <app>` command. Compiler work for target selection, dead-code elimination or browser tests is a request to Velt, not hidden work here.
+The command for an app's author is `velt build --release --host velvet-web` in the app's folder: Velt's own way for a JavaScript host. The page, its entry and `index.html` are the package `velvet-web` (`packages/web`), which `velvet` names, so an app needs no line for it. Each package brings the JavaScript of its own functions (`hostModules` in its `package.velt`, one file for each module; `scripts/web/host-modules.pl` holds the two together). `scripts/web-app.sh <app>` builds an app that way, says how large it is and serves it to this machine. `scripts/web/app-test.mjs` opens such a folder in Chromium and does what a user does; `WEB=1 scripts/outside-test.sh` takes both with `hello`, outside this checkout. `velt check` of any app reads the browser's side of each package too, also where the app is only for the desktop, and wants both sides of a conditional import (`#native`) to export the same names with the same signatures: what only one side has stands in a file of its own. What a browser's page can't be told by Velt: the app's language (`index.html` has no `lang`; the author sets it).
 
 The runner adds an estimated 2–4 minutes to a round: 30–60 seconds to start the browser and compile small fixtures, 60–120 seconds for package smoke tests and goldens, and 30–60 seconds for four app starts on a warm build. This estimate comes from the trial's six-minute web build and four app start measurements; the first round must time it.
 
@@ -69,8 +112,9 @@ Before writing this step, map every synchronous-looking call in `gpu`, `media`, 
 | Piece | Packages and files | App writer change | Test and failure | Risk |
 |---|---|---|---|---|
 | Sound | `packages/media`, `native_web`, an AudioWorklet host | Ask for the normal media API; await ready/stop | A worklet starts, plays a short buffer and stops after the promise. Break the ready promise and require a timeout error. | Browsers require a user gesture and have different sample rates. |
-| Images and files | `packages/media`, `packages/platform`, fetch/decode host | Give an asset URL; await `load` and handle an error | A local test server returns an image, a missing file and a slow file; assert success, named failure and cancellation. | CORS, MIME and cache policy; no filesystem paths in errors. |
-| Saves | `packages/core` persistence adapter, browser IndexedDB host | Use the existing settings/save API; await `read` and `write` | Reload a page, recover a setting, corrupt a record and assert the default plus an error. | Quota, private browsing and version upgrades. |
+| Files | `packages/files`, the page's server | Put them in `assets`; await `read` and handle an error | Whole, a piece, a server without pieces, a slow one; gone, refused, broken off (`scripts/web/files-browser.test.velt`). | No path or address in errors; what a server compresses has another size on the way |
+| Images | `packages/media`, a decode host | Await the image and handle an error | Pixel for pixel as our own decoder gives it, alpha and colour profile too. | Where a browser can't be exact our own decoder stays. |
+| Saves | `packages/core` (`persist`), the page's `localStorage`; large ones, as of levels, IndexedDB later | Settings: none. Large saves: await `read` and `write` | Settings: started again, set in another tab, hidden, no room, refused, broken (`scripts/web/core-browser.test.velt`). | 5 MiB for each address, private windows, Safari's seven days (E7) |
 | World chunks | `packages/levels` and the app loader | `await world.part(name)`; draw a loading state | Serve parts in a different order, delay one and fail one; the city remains usable and reports the failed part. | A partial world may be visible before its dependencies are ready. |
 
 The host must not hold a Velt lock across an `await`. The adapter copies or owns data until the promise resolves, and the docs record which calls can yield. The browser contract must be agreed before implementation.

@@ -13,11 +13,10 @@ const web = [whole, ...parts.map((part) => readFileSync(join(folder, `${part}.ve
 const c = new Map(functions(header, /\b(vgpu_[A-Za-z0-9_]+)\s*\(([\s\S]*?)\)\s*;/g).map(({ name, args }) => [name, args]));
 const browser = functions(web, /export\s+unsafe\s+function\s+(vgpu_[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)?)\s*\(([\s\S]*?)\)\s*[:{]/g);
 const leftOut = new Map([
+  ["vgpu_buffer_write", "native.velt calls the forms of vgpu_buffer_write_from"],
+  ["vgpu_compute_new", "browser uses the supported asynchronous job path"],
   ["vgpu_pipeline_new", "browser uses the supported asynchronous job path"],
   ["vgpu_test_remove", "native-only device removal test hook"],
-  ["vgpu_test_no_adapter", "browser-only adapter failure test hook"],
-  ["vgpu_test_held", "browser-only memory accounting test hook"],
-  ["vgpu_test_surface", "browser-only canvas test hook"],
 ]);
 const errors = [];
 if (c.size < 80) errors.push(`gpu.h: only found ${c.size} functions`);

@@ -1,0 +1,45 @@
+// platform (internal): `hosted`, who calls the turns of an app's loop (event_loop.velt) on a desktop: the OS. Its own loop owns the first
+// thread while an `App` runs (`ForeignLoop.run`'s loop), and calls the turn whenever there is input or the executor has work: also
+// from inside a live resize or an open menu, where the OS keeps the thread.
+
+import { NativeCallback } from "velt/ffi";
+import { ForeignLoop, ForeignLoopWake } from "velt/task";
+import * as c from "#native";
+import { hear, left, settle } from "./event_loop";
+import { Inbox } from "./inbox";
+import { Hosted } from "./route";
+
+/**
+ * Runs until `state.quit`; every window is then closed for the program, and nobody sees it any more. The result is
+ * those windows: what is made from one, as a GPU's surface, is freed before it is destroyed, and only the app's body
+ * knows of that. So they wait for the body (`destroy`).
+ */
+export async function hosted(state: shared<Hosted>): Promise<u64[]> {
+  // SAFETY: `vui_wake` is safe on any thread.
+  const wake = ForeignLoopWake.callback(unsafe { c.vui_wake_fn() }, null);
+  return await ForeignLoop.run(() => eventLoop(state), wake);
+}
+
+function eventLoop(state: shared<Hosted>): u64[] {
+  // A mutex because the callback's closure may be called from any thread as far as its type
+  // says; only the first thread calls it, so nothing ever waits for it.
+  const routes = shared(new Mutex(new Map<u64, Inbox>()));
+  using turn = new NativeCallback<c.Turn>(() => {
+    if (!hear(state, routes)) {
+      return;
+    }
+    // Timers, sockets and tasks; std wakes the loop again when the next of them is due.
+    ForeignLoop.runReady();
+    if (settle(state, routes)) {
+      // SAFETY: on the first thread, inside the loop it stops.
+      unsafe {
+        c.vui_stop();
+      }
+    }
+  });
+  // SAFETY: on the first thread, after `vui_begin`; the callback outlives the loop.
+  unsafe {
+    c.vui_run(turn.fn, turn.context);
+  }
+  return left(routes);
+}
