@@ -9,7 +9,7 @@
 Two things side by side. The package as `velvet/native` uses it (`src/lib.velt` and beside it, 2,800 lines, 130 green tests): a graph in tables of numbers,
 in one variable of the module. And `src/frame.velt` with `src/frame/`: the form that `velvet/core` and the targets were agreed on. There `cells.velt` and
 `graph.velt` are written; `objects.velt` is a stub, and of the 18 tests in `tests/frame.test.velt` the 4 about objects are red. **The tests are right:** the
-page's signals pass the same file (`common/page/signals.mjs`), so when one seems wrong, look at `common/whole/web/signal.ts` first.
+page's signals pass the same file (`common/page/signals.mjs`), so when one seems wrong, look at `packages/web/browser/signal.ts` first.
 
 **One graph for both.** An effect of the frame is one more kind of node (`TURN`) in the same tables, and `flush` runs it: by its depth (`src/turns.velt`), before the
 views, and after a view around it that waits. So a window's view may read a signal of the frame, and a component of the core may stand in a window. Tests of the two

@@ -1,9 +1,7 @@
-# Temporary: a small whole implementation
+# Temporary: a small whole server
 
-A page (`web/`, TypeScript) and a server (`server/`, Velt) in the form that the framework's types give, small and complete enough to have every
-common app green, `fresh`, `takeover` and `early`. It is here for two reasons: it proves the common apps and their steps, and whoever writes
-`packages/web`, `packages/web-ssr` or `packages/core` may take from it. Nobody uses it otherwise, and **it is deleted as soon as the packages are
-green by themselves** (`common/targets.txt` has none of its lines left).
+`server/` (Velt) is small and complete enough to have every common app green, in the form that the framework's types give. It was here before
+`packages/web-ssr`, whose pages are compared with its own, and whoever writes that package or `packages/core` may take from it. Nobody uses it otherwise,
+and **it is deleted as soon as nobody compares with it any more.** The page that lay beside it is `packages/web/browser` now.
 
-What it lacks: `watch` with what it was, `expose` on a server, portals, SVG on a server, text inputs' `debounce`, several `select`s, a head, sleep and
-wake, and all care for speed. On a server its JSX makes objects and writes them, where the package's is to write straight to its output.
+What it lacks: `expose`, SVG, a head, and all care for speed. Its JSX makes objects and writes them, where the package's writes straight to its output.

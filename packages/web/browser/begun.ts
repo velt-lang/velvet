@@ -6,7 +6,7 @@ import { owned, Owner, page } from "./owner";
 import { Part, removeNodes, Self, type N, type R } from "./part";
 import { part } from "./place-part";
 import { Cursor } from "./renderer";
-import { page as renderer } from "./page";
+import { page as renderer } from "./nodes";
 import { build, readerNow, Effect, Signal, unread } from "./signal";
 
 export class Begun extends Self {

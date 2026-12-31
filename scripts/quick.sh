@@ -2,7 +2,7 @@
 # scripts/quick.sh <reactive|core|web-html|web|web-ssr|router|native …>: the quick check of one of the framework's packages: its types, its tests, and the
 # common apps on its target (common/README.md). It says what is red and where. Under 2 minutes on 4 cores, without network but for the first time,
 # when it fetches two tools of the page's script. $APPS: only these common apps ("rows late"). $MODES: only these ways ("fresh takeover").
-# $BROWSER: the Chromium to use. $WEB, $SERVER: another implementation than common/targets.txt says ("velvet/web packages/web/browser").
+# $BROWSER: the Chromium to use. $WEB, $SERVER: another implementation than common/targets.txt says ("velvet <a folder>").
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 root=$PWD; work=$root/target/common; mkdir -p "$work"
