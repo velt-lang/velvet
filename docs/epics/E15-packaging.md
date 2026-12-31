@@ -111,18 +111,19 @@ packed there yet.** What is still to be seen there:
 ## Making one on Windows
 
 The folder holds the program and, as Velt links the C of packages as libraries on Windows, our `velt_c_*.dll` that it needs.
-In Git Bash, `scripts/package.sh hello`, then `scripts/package/try-windows.sh target/package/Hello-0.1.0-windows-x64.zip`. **Written without a
-Windows machine, so no app has been packed there yet.** What is known, and how:
+In Git Bash, `scripts/package.sh hello`, then `scripts/package/try-windows.sh target/package/Hello-0.1.0-windows-x64.zip`. **`hello` was packed so and tried on
+one PC with Windows 11: it runs from another folder, and without any one of its files `try-windows.sh` says so.** That PC has our tools on it;
+no clean Windows was tried. What is known, and how:
 
 - `scripts/package/pe.pl` puts icon and version into a finished program and makes it one without a console window. A small program
   so changed was read rightly by Windows' own functions as Wine has them, and by two other tools.
 - A window has the icon of its program (`packages/platform/native/win/window.c`); the test of it passes in Wine.
-- `icons.ps1`, which makes the icon's sizes, was never run.
-- `try-windows.sh` starts the program on a desktop that nobody sees. Whether Windows gives a picture of what the graphics card drew there
-  (`PrintWindow`) is to be seen; if not, somebody must look at a window once.
+- `icons.ps1` makes the icon's eight sizes, and the finished program has them.
+- `try-windows.sh` starts the program on a desktop that nobody sees, and Windows gives a picture of what the graphics card drew there
+  (`PrintWindow`). Somebody has to be logged on: without that no window can show anything.
 - A program without a console has no output. Whether Velt's `console.log` takes that calmly is to be seen too.
 - With `VELVET_PACKAGE_LINKER=system` Visual Studio's linker is taken. A program that then asks for `vcruntime140.dll` is refused, as not every
-  Windows has it; Velt's own linker makes none that does.
+  Windows has it. What Velt's own linker makes doesn't ask for it.
 
 ## Size
 
