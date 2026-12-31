@@ -43,30 +43,49 @@ export function takeover<T>(run: () => T): T {
 
 /** What the server has for `key`: its value, or why it failed; null: nothing. It is there for the takeover it was sent for, and later for the first who asks. */
 export function sent(key: string): { value?: unknown; error?: Error } | null {
-  const { data, failed } = page;
-  const it = failed !== undefined && Object.hasOwn(failed, key) ? { error: new Error(String(failed[key])) } : Object.hasOwn(data, key) ? { value: data[key] } : null;
-  if (it !== null) {
+  const { data, failed = {} } = page;
+  const it = Object.hasOwn(failed, key) ? { error: new Error(String(failed[key])) } : Object.hasOwn(data, key) ? { value: data[key] } : null;
+  if (it) {
     if (taking) taken.add(key);
     else forget(key);
   }
   return it;
 }
 
+interface Waits {
+  key: string;
+  took(): boolean;
+  refresh(): void;
+}
 /** Loads whose answer the server still sends. */
-const waiting = new Set<{ took(): boolean }>();
-export const awaited = (key: string): boolean => page.wait !== undefined && Object.hasOwn(page.wait, key);
-export const wait = (load: { took(): boolean }): void => void waiting.add(load);
-export const waitNoMore = (load: { took(): boolean }): void => void waiting.delete(load);
+const waiting = new Set<Waits>();
+/** Keys that a load has stopped waiting for: when their answer comes and nobody else wants it, it isn't kept, or it would be old when somebody asks. */
+const left = new Set<string>();
+/** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
+export const awaited = (key: string): boolean => document.readyState === "loading" && Object.hasOwn(page.wait ?? {}, key);
+export function wait(load: Waits): void {
+  waiting.add(load);
+}
+export function waitNoMore(load: Waits): void {
+  if (waiting.delete(load)) left.add(load.key);
+}
 
 function arrived(): void {
   for (const load of [...waiting]) if (load.took()) waiting.delete(load);
 }
 
+/** The server has sent all it will, or its answer broke off: whoever still waits asks for itself. */
+function ended(): void {
+  // (Each stops waiting by that.)
+  for (const load of waiting) load.refresh();
+}
+
+let heard: Page["late"];
 /** From now on what comes late is taken over by whoever waits for it. */
 export function listen(): void {
   const put = page.late;
-  if (put === undefined || (put as any).heard) return;
-  page.late = Object.assign((id: number | string) => {
+  if (put === undefined || put === heard) return;
+  page.late = heard = (id) => {
     const key = String(id), then = late.get(key);
     late.delete(key);
     if (then === null) document.getElementById(`ui${id}`)?.remove();
@@ -78,5 +97,7 @@ export function listen(): void {
       arrived();
       if (!scope) then?.();
     });
-  }, { heard: true });
+    for (const key of left) if (sent(key)) left.delete(key);
+  };
+  document.addEventListener("DOMContentLoaded", ended);
 }

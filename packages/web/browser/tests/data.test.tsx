@@ -103,6 +103,67 @@ test("a key with the name of something that every object has is a key as any oth
   same([outside.asked.length, root.textContent], [1, "pending"]);
 });
 
+/** A page of which the server still writes, and how it says that it is through. */
+function writing(): () => void {
+  Object.defineProperty(document, "readyState", { value: "loading", configurable: true });
+  return () => {
+    delete (document as unknown as { readyState?: string }).readyState;
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+  };
+}
+/** A list of loads, each shown by its state and its value. */
+const Waits = component<{ keys: string[]; outside: Outside; seen: AsyncState<string>[] }>(({ props, useData }) => {
+  const all = props.keys.map((key) => useData(key, props.outside.ask, { late: true }));
+  props.seen.push(...all);
+  return () => <p>{all.map((a) => `${a.state} ${a.value ?? "-"}`).join(", ")}</p>;
+});
+
+test("a load whose answer never came asks for itself once the page is read to its end", async (root) => {
+  const outside = new Outside(), through = writing();
+  page.wait = { a: 1, b: 1 };
+  page.late = () => {};
+  root.innerHTML = "<p>pending -, pending -</p>";
+  hydrate(component(() => () => <Waits keys={["a", "b"]} outside={outside} seen={[]} />), root);
+  page.data.a = "A";
+  page.late("");
+  await settled();
+  same([root.textContent, outside.asked.length], ["ready A, pending -", 0]);
+  through();
+  await settled();
+  same(outside.asked.length, 1);
+  outside.asked[0].answer("B");
+  await settled();
+  same(root.textContent, "ready A, ready B");
+  // And nobody waits for the server from now on.
+  await shown(component(() => () => <Waits keys={["b"]} outside={outside} seen={[]} />), root.appendChild(document.createElement("div")));
+  same(outside.asked.length, 2);
+  delete page.wait;
+  delete page.late;
+});
+
+test("an answer that is asked for anew before the server's came isn't kept for later", async (root) => {
+  const outside = new Outside(), through = writing(), seen: AsyncState<string>[] = [];
+  page.wait = { a: 1 };
+  page.late = () => {};
+  root.innerHTML = "<p>pending -</p>";
+  hydrate(component(() => () => <Waits keys={["a"]} outside={outside} seen={seen} />), root);
+  seen[0].refresh();
+  page.data.a = "old";
+  page.late("");
+  same([outside.asked.length, Object.keys(page.data)], [1, []]);
+  through();
+  delete page.wait;
+  delete page.late;
+});
+
+test("after the end a refresh asks nothing", async (root) => {
+  const outside = new Outside(), seen: AsyncState<string>[] = [];
+  const end = await shown(component(() => () => <Waits keys={["a"]} outside={outside} seen={seen} />), root);
+  end();
+  seen[0].refresh();
+  same(outside.asked.length, 1);
+});
+
 test("late content is taken over with all that is begun in it", async (root) => {
   const outside = new Outside();
   const Page = component(() => () => <b>begun</b>);
@@ -120,12 +181,14 @@ test("late content is taken over with all that is begun in it", async (root) => 
     root.querySelector("i")!.remove();
     root.firstChild!.after(document.createRange().createContextualFragment("<section>here<div><b>begun</b></div></section>"));
   };
+  const through = writing();
   hydrate(App, root);
   await settled();
   page.data.late = "here";
   page.late("7");
   const b = root.querySelector("b");
   await settled();
+  through();
   same([outside.asked.length, root.querySelectorAll("b").length, root.querySelector("b") === b, root.textContent], [0, 1, true, "herebegun"]);
   delete page.wait;
   delete page.late;

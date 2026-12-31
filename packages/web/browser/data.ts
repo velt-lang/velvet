@@ -28,7 +28,8 @@ interface Now<T> {
 
 /** The load of the key of now: an answer to an older key, or to an older question, is nobody's. */
 export class AsyncState<T> {
-  private key = "";
+  /** Of the question of now; "": none, also after the end. */
+  key = "";
   /** What is shown: a value that is asked for once more is shown until the new one is there. */
   private now = new Signal<Now<T>>({ is: "idle", error: null });
   private asks = new Signal(false);
@@ -72,7 +73,7 @@ export class AsyncState<T> {
   /** Takes what the server sent, if it is there. */
   took(): boolean {
     const it = sent(this.key);
-    if (it !== null) this.put(it.error ? "errored" : "ready", it.value as T, it.error);
+    if (it) this.put(it.error ? "errored" : "ready", it.value as T, it.error);
     return it !== null;
   }
 
@@ -109,6 +110,7 @@ export class AsyncState<T> {
   /** Nobody wants an answer any more. */
   end(): void {
     waitNoMore(this);
+    this.key = "";
     const { under } = this;
     this.under = null;
     under?.abort();
