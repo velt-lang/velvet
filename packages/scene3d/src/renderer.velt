@@ -16,7 +16,8 @@ import { Camera } from "./camera";
 import { linear, within } from "./color";
 import { Chain } from "./effect";
 import { cardChooses, chosenLook, drawnLook, piecesFor, planFine, runsFor } from "./fine";
-import { callOf, PIECE_BYTES } from "./choosing";
+import { callOf } from "./choosing";
+import { Inners } from "./inners";
 import { isOccluded, Kind } from "./kind";
 import { Runs } from "./levels";
 import { DRAW, DrawList } from "./list";
@@ -29,7 +30,7 @@ import { Mirror } from "./mirror";
 import { Mirrors, shownBy, shownIn, Within } from "./mirrors";
 import { Needs } from "./needs";
 import { nameOf } from "./formats";
-import { Following, Given, valuesWith } from "./given";
+import { Following, Given, valuesOf } from "./given";
 import { GraphicsValues } from "./graphics";
 import { Overlays } from "./overlays";
 import { Glass, prepareLast } from "./reflection";
@@ -107,8 +108,6 @@ export class Renderer {
   /** What the renderers of what mirrors show have of this one. (An object for them: they may not hold on to all of it.) */
   readonly #told: { error: f64 } = { error: 1.0 };
   #kit: Kit | null = null;
-  /** For another number of samples, until all of it is ready. */
-  #next: Kit | null = null;
   #frame: i64 = 0;
   /** The same one for all, so that a picture takes no memory. */
   #pass: Pass | null = null;
@@ -118,7 +117,7 @@ export class Renderer {
   /** What mirrors show, */
   #mirrors: Mirrors | null = null;
   /** and what draws that. */
-  readonly #inner: Renderer[] = [];
+  readonly #inner: Inners;
   /** The mirror that this is the picture of. */
   #glass: Mirror | null = null;
 
@@ -133,6 +132,7 @@ export class Renderer {
     this.scale = options.scale ?? 1.0;
     this.fineError = options.fineError ?? 1.0;
     this.#finePieces = piecesFor(options);
+    this.#inner = new Inners(this.#unready, this.#finePieces);
     if (samples !== 1 && samples !== 4) {
       throw new RangeError(`scene3d: ${samples} samples a pixel: there can be 1 or 4`);
     }
@@ -168,7 +168,7 @@ export class Renderer {
     if (!gpuLost()) {
       const follows = this.#follows;
       if (follows !== null && follows.due) {
-        const _ = follows.run(this.#follow(follows, world, camera, false));
+        this.#follow(follows, world, camera);
       }
       this.#into(world, camera, target, null);
       this.#mirrors?.ended(this.stats.mirrors);
@@ -348,50 +348,66 @@ export class Renderer {
     await (
       follows === null
         ? this.#prepareFor(world, camera ?? null, this.#given)
-        : this.#follow(follows, world, camera ?? null, true)
+        : this.#make(follows, world, camera ?? null)
     );
   }
 
   async #prepareFor(world: World, camera: Camera | null, given: Given): Promise<void> {
     world.update();
-    const { samples } = given;
     await Promise.all([
       this.#prepareOwn(world, camera, null, given),
-      world.drawers.ready(samples),
-      ...shownIn(world, samples).map((s) => this.#prepareWithin(s)),
+      world.drawers.ready(given.samples),
+      ...shownIn(world, given.samples).map((s) => this.#prepareWithin(s)),
     ]);
   }
 
-  /** The picture gets what is chosen now: at once, or when its shaders are made, if nothing else is chosen by then. `all`: make them in any case. */
-  async #follow(by: Following, world: World, camera: Camera | null, all: bool): Promise<void> {
-    const [{ now }, to] = [by.graphics, by.wanted];
-    if (all || this.#given.lacks(to, this.scale >= 1.0)) {
-      await this.#prepareFor(world, camera, to);
-    }
-    if (by.graphics.now === now) {
-      this.#take(to);
-      by.has = now;
+  /** The next picture has what is chosen now, but for what it has no shaders for: they are made beside the pictures. */
+  #follow(by: Following, world: World, camera: Camera): void {
+    this.#ease(by.wanted);
+    if (by.sees(this.#given.lacks(by.wanted))) {
+      const _ = by.run(this.#make(by, world, camera));
     }
   }
 
-  #take(to: Given): void {
-    const { samples, error, mirrors } = this.#given;
-    const next = this.#next;
-    this.#next = null;
-    if (to.samples === samples) {
-      next?.dispose();
-    } else {
+  /** Makes the shaders for what is chosen now, those of mirrors also when there are none: then they are there at once when they are wanted. */
+  async #make(by: Following, world: World, camera: Camera | null): Promise<void> {
+    const made = by.wanted;
+    by.begins();
+    try {
+      await this.#prepareFor(world, camera, made);
+      const to = by.wanted;
+      // (Of other samples nothing would do: then all is made anew.)
+      if (to.samples === made.samples) {
+        this.#gain(by, made, to);
+      }
+    } finally {
+      by.ends();
+    }
+  }
+
+  #ease(to: Given): void {
+    if (to.error !== this.#given.error || to.mirrors !== this.#given.mirrors) {
+      this.#forgetMirrors();
+    }
+    this.#given.ease(to);
+  }
+
+  #gain(by: Following, made: Given, to: Given): void {
+    const { samples } = this.#given;
+    if (made.samples !== samples) {
       this.#kit?.dispose();
-      this.#kit = next;
+      this.#kit = by.take();
       this.#kept = null;
-      this.#inner.filter((r) => r.#given.samples === samples).forEach((r) => r.dispose());
+      this.#inner.rest(samples);
+      this.#forgetMirrors();
     }
-    if (to.samples !== samples || to.error !== error || to.mirrors !== mirrors) {
-      // (Where nothing moves they would go on showing what they have.)
-      this.#mirrors?.dispose();
-      this.#mirrors = null;
-    }
-    this.#given.take(to);
+    this.#given.gain(made, to);
+  }
+
+  /** Where nothing moves they would go on showing what they have. */
+  #forgetMirrors(): void {
+    this.#mirrors?.dispose();
+    this.#mirrors = null;
   }
 
   /** `prepare` without what the mirrors in `world` take, and what draws itself; `mirror`: for one that draws what that shows. */
@@ -401,12 +417,15 @@ export class Renderer {
     mirror: Within | null,
     given: Given,
   ): Promise<void> {
-    const { samples } = given;
     const needs = new Needs(world, camera, mirror, given, this.#finePieces > 0, this.#unready);
-    await needs.ask(this.#format, this.#linear, this.scale * given.size < 1.0);
+    await needs.ask(
+      this.#format,
+      this.#linear,
+      this.scale * given.size < 1.0 || this.#follows !== null,
+    );
     if (!gpuLost()) {
-      const kit = samples === this.#given.samples ? this.#ready() : this.#coming(samples);
-      await needs.fill(kit);
+      const by = given.samples === this.#given.samples ? null : this.#follows;
+      await needs.fill(by?.kit(this.#format, given.samples, this.#linear) ?? this.#ready());
     }
   }
 
@@ -422,30 +441,13 @@ export class Renderer {
   async #prepareWithin(what: Within): Promise<void> {
     const { world, samples, deep, particles } = what;
     world.update();
-    const inner = Renderer.#within(this.#inner, samples, this.#unready, this.#finePieces);
+    const inner = this.#inner.of(samples);
     // (One wait for all: when the card goes each of them fails, and one that nobody waits for would end the program.)
     await Promise.all([
       inner.#prepareOwn(world, null, what, inner.#given),
       prepareLast(samples, deep),
       ...(particles ? [world.drawers.ready(samples)] : []),
     ]);
-  }
-
-  /** Of `all`, what draws a mirror's picture with so many samples; a new one if there is none. */
-  static #within(all: Renderer[], samples: i32, unready: i32, pieces: i64): Renderer {
-    const have = all.find((r) => r.#given.samples === samples);
-    if (have !== undefined) {
-      return have;
-    }
-    const made = new Renderer({
-      linear: true,
-      samples,
-      unready,
-      fineOnCard: pieces > 0,
-      fineMemory: (pieces * PIECE_BYTES) as f64,
-    });
-    all.push(made);
-    return made;
   }
 
   #ready(): Kit {
@@ -457,23 +459,17 @@ export class Renderer {
     return kit;
   }
 
-  #coming(samples: i32): Kit {
-    this.#next = kitFrom(this.#next, this.#format, samples, this.#linear);
-    return this.#next!;
-  }
-
   #reflecting(): Mirrors {
     const have = this.#mirrors;
     if (have !== null && !have.lost) {
       return have;
     }
     have?.dispose();
-    const [inners, given, unready] = [this.#inner, this.#given, this.#unready];
-    const [pieces, by] = [this.#finePieces, this.#told];
+    const [inners, given, by] = [this.#inner, this.#given, this.#told];
     const made = new Mirrors(
       (told, world, camera, into, glass) => {
         const samples = told ?? given.samples;
-        const inner = Renderer.#within(inners, samples, unready, pieces);
+        const inner = inners.of(samples);
         inner.fineError = by.error;
         inner.#into(world, camera, into, glass);
         const { draws, triangles, shadows, sent, waiting } = inner.stats;
@@ -834,19 +830,23 @@ export class Renderer {
     return pass;
   }
 
-  /** What its pictures have of what is chosen: other than `Graphics.now` while shaders are made. */
+  /** What its pictures have now: other than `Graphics.now` where shaders are still made, or there is less to give. */
   get given(): GraphicsValues {
-    return this.#follows?.has ?? valuesWith(this.#given.samples);
+    return valuesOf(this.#given);
+  }
+
+  /** Something is chosen that its next picture has not, as shaders are made for it. */
+  get waits(): bool {
+    return this.#follows !== null && this.#given.lacks(this.#follows!.wanted);
   }
 
   /** Frees its memory now, not when nothing uses it any more; the next `render` makes it again. */
   dispose(): void {
     this.#kit?.dispose();
     this.#kit = null;
-    this.#next?.dispose();
-    this.#next = null;
+    this.#follows?.rest();
     this.#mirrors?.dispose();
-    this.#inner.forEach((r) => r.dispose());
+    this.#inner.rest();
     this.#kept = null;
     this.#steps.length = 0;
     this.#overlays.forget();
