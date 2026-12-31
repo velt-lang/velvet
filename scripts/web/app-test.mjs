@@ -12,6 +12,41 @@ const [folder, steps, pictures] = process.argv.slice(2);
 const flags = process.platform === "linux" ? ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"] : [];
 const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
 
+/**
+ * Runs in the page before its own code: pictures are copied to a plain canvas, and the next one waits until the last is there. (A card in
+ * software is slower than the app: without that it had more and more to do, and what was copied came minutes late.)
+ */
+function prepare() {
+  globalThis.velvetHost = { copied: true };
+  const [put, map, next, cancel] = [CanvasRenderingContext2D.prototype.putImageData, GPUBuffer.prototype.mapAsync, requestAnimationFrame, cancelAnimationFrame];
+  let [copying, last] = [0, 0];
+  const waiting = new Map();
+  CanvasRenderingContext2D.prototype.putImageData = function (...all) {
+    put.apply(this, all);
+    globalThis.velvetFirst ??= performance.now();
+  };
+  GPUBuffer.prototype.mapAsync = function (...all) {
+    copying += 1;
+    const done = map.apply(this, all);
+    done.catch(() => {}).then(() => setTimeout(() => { copying -= 1; }));
+    return done;
+  };
+  globalThis.requestAnimationFrame = (f) => {
+    const id = ++last;
+    const ask = (ms) => {
+      if (copying > 0) return void waiting.set(id, next(ask));
+      waiting.delete(id);
+      f(ms);
+    };
+    waiting.set(id, next(ask));
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    cancel(waiting.get(id));
+    waiting.delete(id);
+  };
+}
+
 /** What a user does with a page, and sees of it. */
 class Hand {
   constructor(tab) {
@@ -22,9 +57,7 @@ class Hand {
   async open(before = "") {
     const { origin, send } = this.tab;
     if (this.before) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.before });
-    const source = `globalThis.velvetHost = { copied: true }; const put = CanvasRenderingContext2D.prototype.putImageData;
-      CanvasRenderingContext2D.prototype.putImageData = function (...all) { put.apply(this, all); globalThis.velvetFirst ??= performance.now(); };
-      ${before}`;
+    const source = `(${prepare})(); ${before}`;
     this.before = (await send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
     this.faults = [];
     await send("Page.navigate", { url: `${origin}/` });
