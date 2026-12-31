@@ -1,0 +1,448 @@
+// plants: `Grass`, a meadow around the eye: blades that the graphics card puts on the ground, wherever an app says that some grows.
+
+import { gpuCode, gpuGeneration, gpuLost } from "velvet-gpu";
+import { Quat, Vec3, vec3, ZERO } from "velvet-math";
+import {
+  Color,
+  Geometry,
+  Material,
+  Object3D,
+  rgb,
+  Shader,
+  ShaderFunction,
+  World,
+} from "velvet-scene3d";
+import { APART, blade, blown, face, FROM, PATCH, REACH, shareAt } from "./blade";
+import { Chance } from "./chance";
+import { THROUGH } from "./materials";
+import { USUAL } from "./patch";
+import { detailOf, FORMS, Swaths } from "./swaths";
+import { around, AskTurf, Soils } from "./turf";
+
+export type GrassOptions = {
+  /**
+   * The ground at a place, or `null` where nothing grows. It is asked every half metre around the eye, a little in each picture and each
+   * place once, until the eye has been elsewhere or `renew` is called: it may take some microseconds.
+   */
+  ground: AskTurf;
+  /** Metres that a tuft is high (0.22): some of its blades are a third higher, and those between the tufts have half of it. */
+  height?: f64;
+  /** The colour of their tips. What they have at the foot is the ground's. */
+  tip?: Color;
+  /** As in `TreeLook`, whose gusts go over the meadow too. Without it the grass stands still, and `world.time` is nothing to it. */
+  wind?: Vec3;
+  /** Up to so many metres from the eye there is grass (30). It gets fewer and wider blades long before. */
+  far?: f64;
+  /** Of all blades: 0 to 1. It may change at any time. */
+  density?: f64;
+  /**
+   * How many blades a square metre has where they stand thickest: 300, up to 1200. More of them are more tufts near the eye, where one sees between
+   * them; from 14 metres on there are 300 of them all the same, and fewer farther away.
+   */
+  blades?: f64;
+  /** How high the lawn between the tufts is: 1, or less for one that is cut or trodden. */
+  lawn?: f64;
+  /** Metres that a pixel covers, a metre away (0.0009): no blade gets thinner than one and a half of them, or it would flicker. */
+  least?: f64;
+};
+
+/** Metres that one is wide at its foot. */
+const WIDE: f64 = 0.011;
+/**
+ * Places that one picture asks about: enough for one who flies at 30 metres a second. And after a leap: whoever leaps far off sees the meadow
+ * grow around him within half a second.
+ */
+const [ASKS, ASKS_AFTER_LEAP]: [i64, i64] = [120, 400];
+/** Metres that the eye may go before anybody looks which patches are near: less than a simpler form has to spare. */
+const MOST_STEP: f64 = 0.2;
+
+/** A square of the meadow, and what is shown there. */
+class Patch {
+  readonly object: Object3D;
+  px: i64 = 0;
+  pz: i64 = 0;
+  /** The middle of the heights on it; NaN: nothing grows there. */
+  y: f64 = NaN;
+  /** How thick the grass is where it is thickest. */
+  thick: f64 = 0.0;
+  /** Of `#swaths`, or -1. */
+  shown: i64 = -1;
+  form: i64 = 0;
+  /** Its heights have to be looked at. */
+  old: bool = true;
+
+  constructor(object: Object3D) {
+    this.object = object;
+  }
+}
+
+export class Grass {
+  readonly world: World;
+  readonly #o: GrassOptions;
+  /** To the square metre. */
+  readonly #blades: f64;
+  readonly #swaths: Swaths;
+  #far: f64;
+  #density: f64;
+  #soils: Soils;
+  #material: Material;
+  /** In a square as `Soils`' places are. */
+  #patches: Patch[] = [];
+  #across: i64 = 0;
+  #eye: Vec3 = vec3(Infinity, 0.0, 0.0);
+  /** Another look is due wherever the eye is. */
+  #again: bool = true;
+  #device: i32 = gpuGeneration();
+  #gone: bool = false;
+
+  constructor(world: World, options: GrassOptions) {
+    this.world = world;
+    this.#o = { ...options };
+    this.#far = within("far", options.far ?? 30.0, 4.0, 100.0);
+    this.#density = within("density", options.density ?? 1.0, 0.0, 1.0);
+    const _ = within("height", options.height ?? 0.22, 0.02, 0.6);
+    this.#blades = within("blades", options.blades ?? USUAL, 1.0, 1200.0);
+    const _ = within("lawn", options.lawn ?? 1.0, 0.1, 1.0);
+    const _ = within("least", options.least ?? 0.0009, 0.0, 0.1);
+    this.#swaths = new Swaths(this.#blades, options.lawn ?? 1.0, this.#rest);
+    this.#soils = new Soils(this.#far, options.ground, null);
+    this.#material = this.#makeMaterial();
+    this.#layOut();
+  }
+
+  get far(): f64 {
+    return this.#far;
+  }
+
+  /** At once: what is known of the ground is kept. */
+  set far(far: f64) {
+    if (within("far", far, 4.0, 100.0) === this.#far) {
+      return;
+    }
+    this.#far = far;
+    if (!this.#gone && !gpuLost()) {
+      this.#begin();
+    }
+  }
+
+  /** `Sward.tip`'s `w`. */
+  get #rest(): f64 {
+    return Math.min(USUAL / this.#blades, 1.0);
+  }
+
+  get density(): f64 {
+    return this.#density;
+  }
+
+  set density(density: f64) {
+    this.#density = within("density", density, 0.0, 1.0);
+    this.#material.setValue("dense", density);
+    this.#again = true;
+  }
+
+  /** The wind turns, for a meadow that was made with one. */
+  setWind(wind: Vec3): void {
+    if (this.#o.wind === undefined) {
+      throw new TypeError("plants: this grass was made without `wind`: it stands still");
+    }
+    this.#o.wind = wind;
+    this.#material.setValue("windX", wind.x);
+    this.#material.setValue("windZ", wind.z);
+  }
+
+  /** How many patches there are to be drawn, by detail (0: the near ones). */
+  shownAt(detail: i64): i64 {
+    return this.#patches.filter((p) => p.shown >= 0 && detailOf(p.shown) === detail).length as i64;
+  }
+
+  /** Triangles all around the eye, whoever looks where. */
+  get triangles(): i64 {
+    let n: i64 = 0;
+    for (const p of this.#patches) {
+      n += this.#swaths.triangles(p.shown);
+    }
+    return n;
+  }
+
+  /** All that `eye` sees is there when this is done: for while a game loads, or behind a dark picture. */
+  async ready(eye: Vec3): Promise<void> {
+    while (!this.#gone && !gpuLost()) {
+      this.update(eye);
+      if (this.#soils.done && this.#swaths.done) {
+        this.update(eye);
+        return;
+      }
+      await Promise.resolve();
+    }
+  }
+
+  /**
+   * To be called before each picture: the grass is around `eye`, whoever else looks. After a leap there is none at first, and it comes
+   * from the near to the far within half a second; `ready` spares one that.
+   */
+  update(eye: Vec3): void {
+    if (this.#gone || gpuLost()) {
+      return;
+    }
+    this.#checkDevice();
+    this.#material.setValue("eye", eye);
+    if (this.#swaths.make()) {
+      this.#again = true;
+    }
+    this.#soils.move(eye);
+    this.#soils.work(this.#soils.leapt ? ASKS_AFTER_LEAP : ASKS);
+    this.#hear();
+    if (this.#again || eye.distanceTo(this.#eye) > MOST_STEP) {
+      this.#look(eye);
+    }
+  }
+
+  /** The ground between two corners has changed, or what grows there: it is asked about again. */
+  renew(from: Vec3, to: Vec3): void {
+    const [x0, x1] = [Math.min(from.x, to.x), Math.max(from.x, to.x)];
+    const [z0, z1] = [Math.min(from.z, to.z), Math.max(from.z, to.z)];
+    // (A place says what is half a metre around it.)
+    this.#soils.renew(x0 - APART, z0 - APART, x1 + APART, z1 + APART);
+  }
+
+  dispose(): void {
+    this.#gone = true;
+    this.#clear();
+    this.#soils.buffer.dispose();
+  }
+
+  #makeMaterial(): Material {
+    const o = this.#o;
+    return new Material({
+      roughness: 1.0,
+      doubleSided: true,
+      shader: o.wind === undefined ? STILL : WINDY,
+      buffers: { ground: this.#soils.buffer },
+      values: {
+        far: this.#far,
+        dense: this.#density,
+        least: o.least ?? 0.0009,
+        tall: o.height ?? 0.22,
+        wide: WIDE,
+        side: this.#soils.side as f64,
+        windX: o.wind?.x ?? 0.0,
+        windZ: o.wind?.z ?? 0.0,
+        tip: { ...(o.tip ?? rgb(0x8fa04a)), a: this.#rest },
+      },
+    });
+  }
+
+  #layOut(): void {
+    this.#across = Math.ceil(this.#far * 2.0 / PATCH) as i64 + 2;
+    for (let n: i64 = 0; n < this.#across * this.#across; n++) {
+      const object = this.world.add({
+        material: this.#material,
+        visible: false,
+        castsShadow: false,
+      });
+      const patch = new Patch(object);
+      // (Nobody's: so it is taken for the first one that belongs there.)
+      patch.px = NOWHERE;
+      this.#patches.push(patch);
+    }
+    this.#again = true;
+  }
+
+  #clear(): void {
+    for (const p of this.#patches) {
+      this.world.remove(p.object);
+    }
+    this.#patches = [];
+  }
+
+  #checkDevice(): void {
+    if (this.#device === gpuGeneration()) {
+      return;
+    }
+    this.#device = gpuGeneration();
+    this.#begin();
+  }
+
+  /** Another buffer for the ground, with all that was known. */
+  #begin(): void {
+    this.#clear();
+    const before = this.#soils;
+    this.#soils = new Soils(this.#far, this.#o.ground, before);
+    before.buffer.dispose();
+    this.#material = this.#makeMaterial();
+    this.#layOut();
+  }
+
+  #at(px: i64, pz: i64): Patch {
+    return this.#patches[around(pz, this.#across) * this.#across + around(px, this.#across)];
+  }
+
+  /** Patches whose ground has just become known have to look at it. */
+  #hear(): void {
+    const news = this.#soils.news;
+    const places = Math.round(PATCH / APART) as i64;
+    for (let n: i64 = 0; n < (news.length as i64); n += 2) {
+      const [i, k] = [news[n], news[n + 1]];
+      // (A place on the border belongs to the patches on both sides.)
+      for (const [x, z] of [
+        [i, k],
+        [i - 1, k],
+        [i, k - 1],
+        [i - 1, k - 1],
+      ] as [i64, i64][]) {
+        const [px, pz] = [floorOf(x, places), floorOf(z, places)];
+        const p = this.#at(px, pz);
+        if (p.px === px && p.pz === pz) {
+          p.old = true;
+          this.#again = true;
+        }
+      }
+    }
+  }
+
+  #look(eye: Vec3): void {
+    this.#eye = eye;
+    this.#again = false;
+    const half = this.#across / 2;
+    const [cx, cz] = [Math.floor(eye.x / PATCH) as i64, Math.floor(eye.z / PATCH) as i64];
+    for (let pz = cz - half; pz < cz - half + this.#across; pz++) {
+      for (let px = cx - half; px < cx - half + this.#across; px++) {
+        const p = this.#at(px, pz);
+        if (p.px !== px || p.pz !== pz) {
+          this.#move(p, px, pz);
+        }
+        if (p.old) {
+          this.#stand(p);
+        }
+        this.#show(p, this.#shapeFor(p, eye));
+      }
+    }
+  }
+
+  #move(p: Patch, px: i64, pz: i64): void {
+    p.px = px;
+    p.pz = pz;
+    p.old = true;
+    const chance = new Chance(px as u64).of(pz);
+    p.form = Math.floor(chance.number(0.0, FORMS as f64)) as i64;
+    const turn = Math.floor(chance.number(0.0, 4.0)) * Math.PI / 2.0;
+    this.world.setRotation(p.object, Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), turn));
+  }
+
+  #stand(p: Patch): void {
+    p.old = false;
+    const places = Math.round(PATCH / APART) as i64;
+    let [low, high] = [Infinity, -Infinity];
+    p.thick = 0.0;
+    for (let k: i64 = 0; k <= places; k++) {
+      for (let i: i64 = 0; i <= places; i++) {
+        const y = this.#soils.heightAt(p.px * places + i, p.pz * places + k);
+        if (!Number.isNaN(y)) {
+          low = Math.min(low, y);
+          high = Math.max(high, y);
+          p.thick = Math.max(p.thick, this.#soils.thickAt(p.px * places + i, p.pz * places + k));
+        }
+      }
+    }
+    p.y = low <= high ? (low + high) / 2.0 : NaN;
+    if (low <= high) {
+      const [x, z] = [(p.px as f64 + 0.5) * PATCH, (p.pz as f64 + 0.5) * PATCH];
+      this.world.setPosition(p.object, vec3(x, p.y, z));
+    }
+  }
+
+  /** The shape that has all the blades that can stand on a patch, by its nearest place and its thickest; -1: none can. */
+  #shapeFor(p: Patch, eye: Vec3): i64 {
+    if (Number.isNaN(p.y)) {
+      return -1;
+    }
+    const [x, z] = [p.px as f64 * PATCH, p.pz as f64 * PATCH];
+    const away = Math.hypot(
+      Math.max(x - eye.x, eye.x - x - PATCH, 0.0),
+      Math.max(Math.abs(eye.y - p.y) - REACH, 0.0),
+      Math.max(z - eye.z, eye.z - z - PATCH, 0.0),
+    );
+    // (Whoever looks has gone a little since: `MOST_STEP`.)
+    const near = Math.max(away - MOST_STEP, 0.0);
+    const share = shareAt((near / this.#far) as f32, near as f32, this.#rest as f32) as f64;
+    const detail: i64 = away >= FROM[2] ? 2 : away >= FROM[1] ? 1 : 0;
+    return this.#swaths.find(p.form, detail, share * p.thick * this.#density);
+  }
+
+  #show(p: Patch, shown: i64): void {
+    if (shown === p.shown) {
+      return;
+    }
+    p.shown = shown;
+    const shape = this.#swaths.shape(shown);
+    if (shape !== null) {
+      this.world.setGeometry(p.object, shape);
+    }
+    this.world.setVisible(p.object, shape !== null);
+  }
+}
+
+const NOWHERE: i64 = (1 as i64) << 40;
+
+/**
+ * As leaves have it (`LIGHT`), but for the shadows: the engine turns a surface's normal to the eye's side, and what faces away from the sun then has
+ * none of it. A blade is lit on both sides, so it asks with the normal that it has.
+ */
+const LIT = `
+fn light(s: Surface, p: Pixel, my: Values) -> vec3f {
+  var up = p;
+  up.normal = s.normal;
+  let front = s.color.rgb / 3.14159;
+  let back = front * vec3f(1.0, 1.1, 0.5) * my.through;
+  // The ground has a little of the sky's own light on it, seen as flat as this: without it the meadow would be yellower.
+  var sum = (s.color.rgb + 0.04) * sky(s.normal, 1.0) * s.occlusion;
+  for (var i = 0u; i < lamps(p); i++) {
+    let l = lamp(up, i);
+    let faces = dot(s.normal, l.way);
+    sum += l.light * select(back * -faces, front * faces, faces > 0.0) * s.occlusion;
+  }
+  return sum;
+}`;
+
+const [STILL, WINDY] = [
+  shaderOf("grass", gpuCode(blade)),
+  shaderOf("grass in the wind", gpuCode(blown)),
+];
+
+function shaderOf(name: string, vertex: ShaderFunction): Shader {
+  return new Shader({
+    name,
+    values: {
+      eye: ZERO,
+      far: 30.0,
+      dense: 1.0,
+      least: 0.0009,
+      tall: 0.22,
+      wide: WIDE,
+      side: 128.0,
+      through: THROUGH,
+      windX: 0.0,
+      windZ: 0.0,
+      tip: rgb(0x8fa04a),
+    },
+    buffers: { ground: "array<u32>" },
+    reach: REACH,
+    vertex,
+    surface: gpuCode(face),
+    light: LIT,
+    wideShadows: false,
+    // (The ground below is in it, and blades are too thin to darken anything.)
+    occludes: false,
+  });
+}
+
+function floorOf(x: i64, n: i64): i64 {
+  return (x - around(x, n)) / n;
+}
+
+function within(name: string, x: f64, low: f64, high: f64): f64 {
+  if (!(x >= low && x <= high)) {
+    throw new RangeError(`plants: ${name} of grass is ${x}, not from ${low} to ${high}`);
+  }
+  return x;
+}
