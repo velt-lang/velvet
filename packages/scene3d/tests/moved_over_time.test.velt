@@ -1,0 +1,357 @@
+// scene3d: smoothing over several pictures, for things that move and that bones bend: they take their past with them, and leave none where they were.
+
+import { describe, expect, it } from "velt/test";
+import { hasGpu } from "velvet-gpu";
+import {
+  AmbientOcclusion,
+  Camera,
+  Frustum,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  rgb,
+  Shader,
+  Skin,
+  Sky,
+  Unready,
+  vec3,
+  Vec3,
+  World,
+} from "../src/lib";
+import { Earlier } from "../src/earlier";
+import { DrawList } from "../src/list";
+import { Canvas, solid } from "./canvas";
+import { dented } from "./dented";
+import { apart, eye, HIGH, overTime, Picture, same, truth, WIDE } from "./truth";
+import { inverses, tube } from "./tube";
+
+const PICTURES = 20;
+
+function before(): World {
+  const world = new World();
+  world.sky = new Sky({ sun: vec3(0.5, 0.6, 0.4) });
+  world.add({ light: Light.sun({ intensity: 2.0 }), position: vec3(2.0, 4.0, 3.0), lookAt: vec3(0.0, 0.0, 0.0) });
+  return world;
+}
+
+/** Bars thinner than a pixel, that hang on one thing. */
+function rake(world: World, shader?: Shader): Object3D {
+  const all = world.add({});
+  const material = new Material({ color: rgb(0x302018), shader });
+  for (let i = 0; i < 24; i++) {
+    const place = vec3(i * 0.2 - 2.4, 0.4, 0.0);
+    const a = i * 0.26;
+    const lookAt = place + vec3(Math.sin(a), Math.cos(a), 0.0);
+    world.add({ geometry: Geometry.box(0.025, 0.025, 1.6), material, position: place, lookAt, parent: all });
+  }
+  return all;
+}
+
+/** A thin arm with 3 bones, and its bones. */
+function arm(world: World): Object3D[] {
+  const bones: Object3D[] = [];
+  for (let i = 0; i < 3; i++) {
+    bones.push(world.add({ position: vec3(0.0, i === 0 ? -1.0 : 1.0, 0.0), parent: i === 0 ? undefined : bones[i - 1] }));
+  }
+  const skin = new Skin(bones, inverses(3));
+  world.add({ geometry: new Geometry(tube(3, 0.03)), material: new Material({ color: rgb(0x302018) }), skin });
+  return bones;
+}
+
+/** How far the smoothed picture is from the truth after `step` has moved `world` some times, and one with one sample. */
+function compare(world: World, step: (i: f64) => void, name: string): [f64, f64] {
+  const [camera, canvas] = [eye(), overTime()];
+  for (let i = 0; i < PICTURES; i++) {
+    step(i);
+    canvas.draw(world, camera);
+  }
+  step(PICTURES);
+  const [now, one] = [canvas.picture(world, camera), new Canvas(WIDE, HIGH, 1).picture(world, camera)];
+  const right = truth(world, camera);
+  const [near, far] = [apart(now, right), apart(one, right)];
+  console.log(`${name}: ${near.toFixed(2)}, 1 sample ${far.toFixed(2)}`);
+  return [near, far];
+}
+
+/** The most that a pixel of the two is apart, but for those beside an edge: there each picture has looked at another place. */
+function most(a: Picture, b: Picture): f64 {
+  let far = 0.0;
+  const at = (p: Picture, x: i64, y: i64, c: i64): f64 => p.pixels[(y * b.width + x) * 4 + c] as f64;
+  for (let y: i64 = 2; y < b.height - 2; y++) {
+    for (let x: i64 = 2; x < b.width - 2; x++) {
+      for (let c: i64 = 0; c < 3; c++) {
+        let [low, high] = [255.0, 0.0];
+        for (let k: i64 = 0; k < 25; k++) {
+          const v = at(b, x + k % 5 - 2, y + k / 5 - 2, c);
+          [low, high] = [Math.min(low, v), Math.max(high, v)];
+        }
+        if (high - low < 20.0) {
+          far = Math.max(far, Math.abs(at(a, x, y, c) - at(b, x, y, c)));
+        }
+      }
+    }
+  }
+  return far;
+}
+
+/** A red ball before the sky. */
+function ball(world: World, position: Vec3): Object3D {
+  const material = new Material({ color: rgb(0xe02010), unlit: true });
+  return world.add({ geometry: Geometry.sphere(0.4), material, position });
+}
+
+/** `picture`s of `world`, one after `each` of the steps; gives the last. */
+function after(world: World, camera: Camera, steps: ((i: i64) => void)[]): Picture {
+  const canvas = overTime();
+  for (const [i, step] of steps.entries()) {
+    step(i as i64);
+    if ((i as i64) < (steps.length as i64) - 1) {
+      canvas.draw(world, camera);
+    }
+  }
+  return canvas.picture(world, camera);
+}
+
+describe("where things were in the last picture", () => {
+  it("is known of what moved, and of nothing that is new, hidden, exchanged or at the same place", () => {
+    const [world, camera, list, earlier] = [new World(), new Camera(), new DrawList(), new Earlier()];
+    const everything = Frustum.of(camera.projection(1.0) * camera.view());
+    const look = (): i64 => {
+      world.update();
+      list.fill(world, everything, camera.position, vec3(0.0, 0.0, -1.0));
+      earlier.look(world, list);
+      return earlier.moved;
+    };
+    const [shape, material] = [Geometry.box(), new Material()];
+    const at = (x: f64): Vec3 => vec3(x, 0.0, -20.0);
+    const things = [0.0, 2.0, 4.0].map((x) => world.add({ geometry: shape, material, position: at(x) }));
+    expect([look(), look()]).toEqual([0, 0]);
+    world.setPosition(things[0], at(0.5));
+    world.setPosition(things[1], at(2.0));
+    expect([look(), look()]).toEqual([1, 0]);
+    // Hidden, moved, and shown again: it was nowhere. After that it is as others are.
+    world.setVisible(things[0], false);
+    expect(look()).toBe(0);
+    world.setVisible(things[0], true);
+    world.setPosition(things[0], at(1.0));
+    expect(look()).toBe(0);
+    world.setPosition(things[0], at(1.5));
+    expect(look()).toBe(1);
+    // Another thing in the place of one that is gone, and one of another shape.
+    world.remove(things[2]);
+    world.add({ geometry: shape, material, position: at(5.0) });
+    expect(look()).toBe(0);
+    world.setGeometry(things[1], Geometry.sphere());
+    world.setPosition(things[1], at(2.5));
+    expect(look()).toBe(0);
+    earlier.dispose();
+  });
+});
+
+describe("smoothing over several pictures, of what moves", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) smoothing over several pictures, of what moves");
+    return;
+  }
+
+  it("follows what is moved and turned", () => {
+    const world = before();
+    const all = rake(world);
+    const [near, far] = compare(world, (i) => {
+      world.setPosition(all, vec3(i * 0.06 - 0.6, i * 0.02, 0.0));
+      world.setRotation(all, Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), i * 0.01));
+    }, "moved");
+    expect(near < far * 0.75).toBe(true);
+  });
+
+  it("follows what bones bend", () => {
+    const world = before();
+    const arms: Object3D[][] = [];
+    for (let i = 0; i < 12; i++) {
+      const root = world.add({ position: vec3(i * 0.5 - 2.8, 0.0, 0.0) });
+      const bones = arm(world);
+      world.setParent(bones[0], root);
+      arms.push(bones);
+    }
+    const [near, far] = compare(world, (i) => {
+      for (const bones of arms) {
+        for (const b of bones) {
+          world.setRotation(b, Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), Math.sin(i * 0.08) * 0.3));
+        }
+      }
+    }, "bent");
+    expect(near < far * 0.75).toBe(true);
+  });
+
+  it("follows what is moved and has a shader of its own that moves it too, with the time or without", () => {
+    for (const how of ["sin(v.position.y * 9.0)", "sin(time * 5.0 + v.position.y)", "place(vec3f(0.0)).x"]) {
+      const world = before();
+      const shader = new Shader({ name: "bows", reach: 1.0, vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.position.x += 0.1 * ${how};
+  return to;
+}` });
+      const all = rake(world, shader);
+      const [near, far] = compare(world, (i) => {
+        world.time = 1.0 + i / 60.0;
+        world.setPosition(all, vec3(i * 0.06 - 0.6, i * 0.02, 0.0));
+      }, how);
+      expect(near < far * 0.8).toBe(true);
+    }
+  });
+
+  it("leaves no trail behind what goes by, and none when it stops", () => {
+    const [world, camera] = [before(), eye()];
+    const thing = ball(world, vec3(-2.0, 0.4, 0.0));
+    const steps: ((i: i64) => void)[] = [];
+    for (let i = 0; i < 24; i++) {
+      steps.push((n: i64) => {
+        world.setPosition(thing, vec3(Math.min(n as f64, 16.0) * 0.1 - 2.0, 0.4, 0.0));
+      });
+    }
+    // Going, just stopped, and 7 pictures later; beside one that was there all the time.
+    for (const many of [12, 18, 24]) {
+      const now = after(world, camera, steps.slice(0, many));
+      const stood = after(world, camera, steps.slice(0, many).map(() => (_: i64) => {}));
+      const told = `after ${many}: ${apart(now, stood).toFixed(3)}, at most ${most(now, stood)}`;
+      console.log(told);
+      expect(apart(now, stood) < 0.2 && most(now, stood) < 6.0 ? "" : told).toBe("");
+    }
+  });
+
+  it("smears nothing between two places when a thing is set down elsewhere", () => {
+    const [world, camera] = [before(), eye()];
+    const thing = ball(world, vec3(-1.5, 0.4, 0.0));
+    const stay = (_: i64): void => {};
+    const now = after(world, camera, [stay, stay, stay, stay, stay, (_: i64) => {
+      world.setPosition(thing, vec3(1.2, 0.4, 0.0));
+    }]);
+    const fresh = overTime().picture(world, camera);
+    const told = `set down: at most ${most(now, fresh)}`;
+    console.log(told);
+    expect(most(now, fresh) < 6.0 ? "" : told).toBe("");
+  });
+
+  it("knows no place of what was hidden", () => {
+    const [world, camera] = [before(), eye()];
+    const thing = ball(world, vec3(-0.5, 0.4, 0.0));
+    const stay = (_: i64): void => {};
+    const now = after(world, camera, [stay, stay, (_: i64) => world.setVisible(thing, false), stay, stay, (_: i64) => {
+      world.setVisible(thing, true);
+      world.setPosition(thing, vec3(-0.2, 0.4, 0.0));
+    }]);
+    const fresh = overTime().picture(world, camera);
+    const told = `shown again: at most ${most(now, fresh)}`;
+    console.log(told);
+    expect(most(now, fresh) < 6.0 ? "" : told).toBe("");
+  });
+
+  it("has a last picture for each camera, also when one draws less often than the other", () => {
+    const both = (alone: bool): Picture[] => {
+      const world = before();
+      const all = rake(world);
+      const [left, right] = [eye(), new Camera({ position: vec3(1.0, 0.8, 4.0), lookAt: vec3(0.0, 0.2, 0.0) })];
+      const one = overTime();
+      const other = alone ? overTime() : one;
+      const out: Picture[] = [];
+      for (let i = 0; i < 9; i++) {
+        world.setPosition(all, vec3(i * 0.05, 0.0, 0.0));
+        out.push(one.picture(world, left));
+        if (i % 2 === 0) {
+          out.push(other.picture(world, right));
+        }
+      }
+      return out;
+    };
+    const [together, alone] = [both(false), both(true)];
+    expect(together.every((p, i) => same(p, alone[i]))).toBe(true);
+  });
+
+  it("draws every kind of thing while it moves: with images, holes, bones, mirrored, seen through, chosen in pieces", async () => {
+    const world = before();
+    world.add({ light: Light.sun({ shadows: true, size: 0.02 }), position: vec3(-2.0, 4.0, 3.0), lookAt: vec3(0.0, 0.0, 0.0) });
+    world.add({ light: Light.point({ range: 6.0 }), position: vec3(1.0, 1.0, 2.0) });
+    const map = solid(200, 120, 60);
+    const shader = new Shader({ name: "sways", reach: 0.2, textures: { shown: "2d" }, vertex: `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  to.position += (place(v.local * 0.5) - v.position) * 0.1 * sin(time);
+  return to;
+}`, surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var out = s;
+  out.color = textureSample(shown, clamped, p.uv);
+  return out;
+}` });
+    const materials = [
+      new Material(),
+      new Material({ map }),
+      new Material({ map, alphaTest: 0.5, doubleSided: true }),
+      new Material({ map, transparent: true }),
+      new Material({ shader, textures: { shown: map } }),
+    ];
+    const all = world.add({});
+    const [flat, round] = [Geometry.box(0.4, 0.4, 0.4), new Geometry(tube(3, 0.1))];
+    for (const [i, material] of materials.entries()) {
+      const x = i * 0.7 - 1.6;
+      world.add({ geometry: flat, material, position: vec3(x, -0.4, 0.0), parent: all });
+      world.add({ geometry: flat, material, position: vec3(x, 0.2, 0.0), scale: vec3(-1.0, 1.0, 1.0), parent: all });
+      const bones = [0, 1, 2].map((_) => world.add({ position: vec3(x, 0.5, 0.0), parent: all }));
+      world.add({ geometry: round, material, skin: new Skin(bones, inverses(3)) });
+    }
+    const pieces = world.add({ geometry: (await dented(80)).fine, material: materials[1], position: vec3(0.0, 0.0, -3.0) });
+    for (const occluded of [false, true]) {
+      const camera = eye();
+      camera.ambientOcclusion = occluded ? new AmbientOcclusion() : null;
+      const canvas = overTime(0.7);
+      for (let i = 0; i < 4; i++) {
+        world.time = i / 60.0;
+        world.setPosition(all, vec3(i * 0.02, 0.0, 0.0));
+        world.setPosition(pieces, vec3(i * 0.02, 0.0, -3.0));
+        // (It throws what the card finds wrong.)
+        canvas.draw(world, camera);
+      }
+    }
+  });
+
+  it("sends the last places of what moves only", () => {
+    const [world, camera, canvas] = [before(), eye(), overTime()];
+    const things = [0.0, 1.0, 2.0].map((x) => ball(world, vec3(x - 1.0, 0.4, 0.0)));
+    const sent = (): i64 => {
+      const _ = canvas.draw(world, camera);
+      return canvas.renderer.stats.sent;
+    };
+    for (let i = 0; i < 3; i++) {
+      sent();
+    }
+    const still = sent();
+    world.setPosition(things[1], vec3(0.0, 0.5, 0.0));
+    const moving = sent();
+    const after = sent();
+    // Its own rows, and those it had: 16 numbers each. The list says which it is, and once more when it stands.
+    console.log(`still ${still}, one moves ${moving}, and stands ${after}`);
+    expect(moving - still < 1024 && after - still < 64 && sent() === still).toBe(true);
+  });
+
+  it("draws what moves in its plain colour, where it is, while its shader isn't ready", () => {
+    const world = new World();
+    // (What a number less than 0 would be taken for.)
+    world.add({ position: vec3(50.0, 0.0, 0.0) });
+    const shader = new Shader({ name: "late", surface: `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  return Surface(s.color * 0.987, s.metalness, s.roughness, s.normal, s.emissive, s.occlusion);
+}` });
+    const material = new Material({ color: rgb(0xff0000), shader });
+    const thing = world.add({ geometry: Geometry.box(), material });
+    const canvas = new Canvas(WIDE, HIGH, 4, { overTime: true, unready: Unready.Plain });
+    for (let i = 0; i < 3; i++) {
+      world.setPosition(thing, vec3(i * 0.02, 0.0, 0.0));
+      const p = canvas.picture(world, eye());
+      const red = p.pixels[(60 * p.width + 90) * 4] as i64;
+      expect([red > 60, canvas.renderer.stats.waiting > 0]).toEqual([true, true]);
+    }
+  });
+});

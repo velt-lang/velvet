@@ -32,6 +32,9 @@ fn told_way(alpha: f32) -> vec2f {
 }
 `;
 
+/** Pixels across or down: what is told as more than this may have gone any way. (The last step but one is 28.9, the last 31.9.) */
+export const LONGEST = "31.0";
+
 const PLAIN = "textureSample(";
 
 function put(text: string, where: string, by: string): string {
@@ -65,37 +68,81 @@ function finer(text: string): string {
   }
 }
 
-/** The whole shader `text` of a surface for a picture that is mixed with those before; `tells`: it says how far it moved. */
-export function overTime(text: string, tells: bool): string {
-  const lines = (tells ? telling(text) : text).split("\n").map((line) => {
+/** What `overTime` has to know of a surface: whether it is solid; whether its own shader moves it, and with the time; whether the card chose its pieces. */
+export type Telling = {
+  readonly solid: bool;
+  readonly moves: bool;
+  readonly timed: bool;
+  readonly chosen: bool;
+};
+
+/** The whole shader `text` of a surface for a picture that is mixed with those before. */
+export function overTime(text: string, how: Telling): string {
+  // (What the card chose has a list of its own, which says nothing of what moved.)
+  const listed = how.chosen ? text : marked(text);
+  const told =
+    how.solid && (!how.chosen || (how.moves && how.timed)) ? telling(listed, how) : listed;
+  const lines = told.split("\n").map((line) => {
     const name = /^#include "([^"]*)"$/.exec(line)?.[1];
     return name === undefined ? line : `#include "${changedPart(name, "read finer", finer)}"`;
   });
   return finer(lines.join("\n"));
 }
 
-/** `text`: the whole shader of a solid surface that an own shader moves with the time. */
-function telling(text: string): string {
-  const start = text.indexOf("let moved = vertex(");
-  const moved = text.slice(start, text.indexOf(";", start) + 1);
-  let out = put(text, "var<uniform> time: f32;", `var<uniform> own_time: f32;
-var<private> time: f32;`);
-  // Once more as it was: the same function with the time of the last picture.
-  out = put(out, moved, `${moved}
-  time = ${BEFORE};
-  ${moved.replace("let moved", "let earlier")}
-  time = own_time;`);
-  out = put(out, "let used = own_all();", "time = own_time;\n  let used = own_all();");
+/** Has it read the list of `Earlier`, where what moved has a number less than 0: so far on are the rows that it had. */
+export function marked(text: string): string {
+  const bent = text.includes("fn object_of(v: u32, i: u32) -> Object {\n");
+  const rows = bent ? `let first = u32(seen[k + 13u]);
+  let b = bends[v];
+  let which = vec4u(b.x & 65535u, b.x >> 16u, b.y & 65535u, b.y >> 16u);
+  var much = vec4f(unpack2x16unorm(b.z), unpack2x16unorm(b.w));
+  much /= dot(much, vec4f(1.0));
+  var was = mat3x4f();
+  for (var j = 0; j < 4; j++) {
+    was += rows_at(first + which[j] * 12u) * much[j];
+  }
+  return was;` : "return rows_at(k);";
+  const own = `fn number_of(i: u32) -> u32 {
+  if (seen[i] < 0.0) {
+    return u32(seen[u32(-seen[i]) + 12u]);
+  }
+  return u32(seen[i]);
+}
+fn row_at(k: u32) -> vec4f {
+  return vec4f(seen[k], seen[k + 1u], seen[k + 2u], seen[k + 3u]);
+}
+fn rows_at(k: u32) -> mat3x4f {
+  return mat3x4f(row_at(k), row_at(k + 4u), row_at(k + 8u));
+}
+// The rows of the matrix that a corner had in the last picture, if it moved since then.
+fn rows_before(v: u32, i: u32) -> mat3x4f {
+  let k = u32(-seen[i]);
+  ${rows}
+}
+`;
+  const all = text.replaceAll("objects[u32(seen[i])]", "objects[number_of(i)]");
+  return put(all, "@vertex fn vs(", `${own}@vertex fn vs(`);
+}
+
+/** `text`: the whole shader of a solid surface. */
+function telling(text: string, { moves, timed, chosen }: Telling): string {
+  const place = "var at = vec3f(dot(o.x, p), dot(o.y, p), dot(o.z, p));";
+  const was = chosen ? "" : `
+  var rows = mat3x4f(o.x, o.y, o.z);
+  if (seen[i] < 0.0) {
+    rows = rows_before(v, i);
+    was = p * rows;
+  }`;
+  let out = put(text, place, `${place}\n  var was = at;${was}`);
+  if (moves) {
+    out = movedBefore(out, timed, chosen);
+  }
   out = put(
     out,
     "side: f32,  // -1: mirrored",
     "side: f32,\n  @location(10) @interpolate(linear) gone: vec2f,",
   );
-  out = put(
-    out,
-    "u32(o.material), side",
-    "u32(o.material), side, gone(moved.position, earlier.position)",
-  );
+  out = put(out, "u32(o.material), side", "u32(o.material), side, gone(at, was)");
   out = put(out, "@vertex fn vs(", `${TOLD}
 fn gone(now: vec3f, before: vec3f) -> vec2f {
   let a = view.to_clip * vec4f(now, 1.0);
@@ -107,6 +154,36 @@ fn gone(now: vec3f, before: vec3f) -> vec2f {
   return (a.xy / a.w - b.xy / b.w) * 0.5 * vec2f(${COLUMNS}.0, ${ROWS}.0) / view.cells.xy;
 }
 @vertex fn vs(`);
-  out = put(out, "-> P {", "-> P {\n  time = own_time;");
   return put(out, "return P(done", "return P(vec4f(done.rgb, told(in.gone))");
+}
+
+/** Has what `vertex` moves moved once more as it was: from its old place, and with the time of the last picture. */
+function movedBefore(text: string, timed: bool, chosen: bool): string {
+  const start = text.indexOf("let moved = vertex(");
+  const moved = text.slice(start, text.indexOf(";", start) + 1);
+  const again = moved
+    .replace("let moved =", "was =")
+    .replace("Vertex(at,", "Vertex(was,")
+    .replace(/;$/, ".position;");
+  // (Its shader may ask for places of its own on the thing.)
+  const placed = !chosen && text.includes("own_rows = mat3x4f(o.x, o.y, o.z);");
+  const [from, back] =
+    placed ? ["own_rows = rows;\n    ", "\n    own_rows = mat3x4f(o.x, o.y, o.z);"] : ["", ""];
+  if (!timed) {
+    return put(text, moved, `${moved}
+  if (seen[i] < 0.0) {
+    ${from}${again}${back}
+  } else {
+    was = moved.position;
+  }`);
+  }
+  let out = put(text, moved, `${moved}
+  {
+    time = ${BEFORE};
+    ${from}${again}${back}
+    time = own_time;
+  }`);
+  out = put(out, "var<uniform> time: f32;", "var<uniform> own_time: f32;\nvar<private> time: f32;");
+  out = put(out, "let used = own_all();", "time = own_time;\n  let used = own_all();");
+  return put(out, "-> P {", "-> P {\n  time = own_time;");
 }
