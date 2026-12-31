@@ -40,7 +40,9 @@ export const CALM = [{ name: "prefers-color-scheme", value: "light" }, { name: "
 export async function withBrowser(folder, { path, flags = [], odd, limit = 60000 }, use) {
   const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd);
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
-  const child = spawn(path || findBrowser(), ["--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
+  // (A stand-in for a browser is a script, which Windows doesn't start by its name.)
+  const [program, ...first] = path?.endsWith(".mjs") ? [process.execPath, path] : [path || findBrowser()];
+  const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
     "--no-first-run", "--no-default-browser-check", "--mute-audio", "about:blank"], { stdio: "ignore" });
   child.on("error", (error) => { spawnError = error; });
   let socket;

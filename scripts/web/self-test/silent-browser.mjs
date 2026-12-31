@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // A browser that opens its door and then answers nothing (scripts/web/self-test.sh): whoever tests with it has to give up in time.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
