@@ -7,7 +7,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
 step() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; bad=1; fi; }
-format() { velt fmt packages apps --check; }
+format() { velt fmt packages apps common --check; }
 # Apple's headers and frameworks belong in native/mac folders and package manifests only.
 # (The grammars of the editor's languages, which a script makes, name their own parts so: "#import-declaration".)
 apple() { ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \

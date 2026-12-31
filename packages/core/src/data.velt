@@ -1,0 +1,148 @@
+import { Signal } from "velvet/reactive/frame";
+import type { Child } from "./element";
+
+/** What tells one load from another: a text, or parts. Null: nothing to load yet. */
+export type DataKey = string | (string | number | boolean | null)[] | null;
+/** `() => ["book", props.id]`: followed as a `computed` is; another key is another load. A key that never changes may stand by itself. */
+export type Keyed = DataKey | (() => DataKey);
+export type FetchContext = {
+  /** Aborted when nobody wants the answer any more: another key, the component's end, the request's end. */
+  signal: AbortSignal;
+};
+export type AsyncStateName = "idle" | "pending" | "ready" | "refreshing" | "errored";
+
+export type MatchArms<T, R> = {
+  idle?: () => R;
+  pending?: () => R;
+  /** Without it a failed load is thrown in the render, for the error scope. */
+  error?: (error: Error, retry: () => void) => R;
+  ready: (value: T) => R;
+};
+
+export function keyText(keyed: Keyed): string {
+  if (typeof keyed === "function") {
+    return textOf(keyed());
+  }
+  return textOf(keyed);
+}
+
+function textOf(key: DataKey): string {
+  return key === null ? "" : typeof key === "string" ? key : JSON.stringify(key);
+}
+
+/** A load, whatever it gives, for a target. */
+export abstract class Load {
+  /** "": nothing to load yet. */
+  key: string;
+  /** The page is sent before it. */
+  readonly late: bool;
+
+  constructor(key: string, late: bool) {
+    this.key = key;
+    this.late = late;
+  }
+  /** Asks; done when the state has the answer or the error. Never rejects. */
+  abstract run(signal: AbortSignal): Promise<void>;
+  /** For the page's script: the answer as JSON, null when it failed. */
+  abstract sent(): string | null;
+  /** The other way: what the server sent. */
+  abstract take(json: string | null): void;
+}
+
+/** A value that is waited for. What the server loaded is in the page; the browser doesn't ask for it again. */
+export class AsyncState<T> extends Load {
+  private readonly ask: (context: FetchContext) => Promise<T>;
+  private readonly steps: Signal<number>;
+  private name: AsyncStateName = "idle";
+  /** The last answer, or none. (A `T | undefined` can't be made JSON.) */
+  private last: T[] = [];
+  private failed: Error | null = null;
+  /** Which question's answer counts: the newest. */
+  private turn: i64 = 0;
+
+  constructor(key: string, ask: (context: FetchContext) => Promise<T>, late: bool, followed: bool) {
+    super(key, late);
+    this.ask = ask;
+    this.steps = new Signal<number>(0, followed);
+  }
+
+  get state(): AsyncStateName {
+    const _ = this.steps.value;
+    return this.name;
+  }
+  /** The last answer for this key; with a new key none, and `state` is "pending". */
+  get value(): T | undefined {
+    const _ = this.steps.value;
+    return this.last.length === 0 ? undefined : this.last[0];
+  }
+  get error(): Error | null {
+    const _ = this.steps.value;
+    return this.failed;
+  }
+  /** The key is another one now: no value, "pending", and what was asked before is aborted. */
+  rekey(key: string): void {
+    this.key = key;
+    this.last = [];
+    this.failed = null;
+    this.turn += 1;
+    this.become(key === "" ? "idle" : "pending");
+  }
+  /** Asks again; the old value stays until the answer is there. */
+  refresh(): void {
+    void this.run(new AbortController().signal);
+  }
+  match<R = Child>(arms: MatchArms<T, R>): R | undefined {
+    switch (this.state) {
+      case "idle":
+        return arms.idle !== undefined ? arms.idle() : arms.pending?.();
+      case "pending":
+        return arms.pending?.();
+      case "errored": {
+        const error = this.failed ?? new Error("useData: no error");
+        if (arms.error === undefined) {
+          throw error;
+        }
+        return arms.error(error, () => this.refresh());
+      }
+      default:
+        return arms.ready(this.last[0]);
+    }
+  }
+
+  run(signal: AbortSignal): Promise<void> {
+    this.turn += 1;
+    const { turn } = this;
+    this.become(this.name === "ready" || this.name === "refreshing" ? "refreshing" : "pending");
+    return this.ask({ signal }).then(
+      (value) => {
+        if (turn === this.turn) {
+          this.last = [value];
+          this.become("ready");
+        }
+      },
+      (e: unknown) => {
+        if (turn === this.turn) {
+          this.failed = e instanceof Error ? e : new Error(`${e}`);
+          this.become("errored");
+        }
+      },
+    );
+  }
+  sent(): string | null {
+    return this.name === "ready" ? JSON.stringify(this.last[0]) : null;
+  }
+  take(json: string | null): void {
+    if (json === null) {
+      this.failed = new Error("this could not be loaded");
+      this.become("errored");
+    } else {
+      this.last = [JSON.parse<T>(json)];
+      this.become("ready");
+    }
+  }
+
+  private become(name: AsyncStateName): void {
+    this.name = name;
+    this.steps.value = this.steps.peek() + 1;
+  }
+}

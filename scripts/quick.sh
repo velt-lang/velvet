@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# scripts/quick.sh <reactive|core|html|web|server|native …>: the quick check of one of the framework's packages: its types, its tests, and the
+# common apps on its target (common/README.md). It says what is red and where. Under 2 minutes on 4 cores, without network but for the first time,
+# when it fetches two tools of the page's script. $APPS: only these common apps ("rows late"). $MODES: only these ways ("fresh takeover").
+# $BROWSER: the Chromium to use. $WEB, $SERVER: another implementation than common/targets.txt says ("velvet/web packages/web/browser").
+set -uo pipefail
+cd "$(dirname "$0")/.."; source scripts/env.sh
+root=$PWD; work=$root/target/common; mkdir -p "$work"
+[ $# -gt 0 ] || { sed -n '2,3p' "$0"; exit 2; }
+bad=0; begun=$SECONDS
+step() { local name=$1 t=$SECONDS; shift; if "$@"; then echo "ok   $name $((SECONDS-t))s"; else echo "RED  $name $((SECONDS-t))s"; bad=1; return 1; fi; }
+# The package and the folder of target $1.
+target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+# velt $1 in package $2, whose output is shown when it isn't well.
+velt_in() {
+  local log=$work/$1-$2.log
+  (cd "packages/$2" && "$root/scripts/limit.pl" "${LIMIT:-90}" velt "$1") > "$log" 2>&1
+  local code=$?
+  if [ $code = 0 ]; then grep "test result" "$log" | sed 's/^/     /'; else grep -vE '^(ok|running) ' "$log" | head -60; fi
+  return $code
+}
+# esbuild and typescript, by the lock file's hashes.
+tools() {
+  export COMMON_NODE=$work/node
+  mkdir -p "$COMMON_NODE"
+  cmp -s common/page/package-lock.json "$COMMON_NODE/done" && return
+  cp common/page/package.json common/page/package-lock.json "$COMMON_NODE/"
+  (cd "$COMMON_NODE" && npm ci --silent --no-audit --no-fund --ignore-scripts) && cp common/page/package-lock.json "$COMMON_NODE/done"
+}
+# The tests of velvet/reactive/frame, on the page's signals.
+signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
+script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
+# A program of the common apps: $1 its folder under target/common, $2 its main file in common/, $3 its target.
+program() {
+  local package folder; read -r package folder <<< "$(target "$3")"
+  local to=$work/$1; mkdir -p "$to/src"
+  node common/run/gather.mjs "$package" "$folder" "$to" "$2" && (cd "$to" && "$root/scripts/limit.pl" "${LIMIT:-90}" velt build -o "$work/$1.program")
+}
+apps() { local modes=${MODES:-$1}; SERVER=${2:-} MODES=${modes// /,} node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
+# (On a server alone $MODES says nothing.)
+written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
+types() { tools && common/types/check.sh; }
+many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
+if [ "$1" = tools ]; then tools; exit; fi
+for p in "$@"; do
+  if [ -e "packages/$p/package.velt" ] && [ "$p" != native ]; then
+    step "$p: types" velt_in check "$p"
+    ! ls "packages/$p"/tests/*.test.velt > /dev/null 2>&1 || step "$p: tests" velt_in test "$p"
+  fi
+  case $p in
+    web)
+      step "web: its signals" signals
+      step "web: the apps' script" script &&
+        step "web: the server's program" program server server/main.velt server &&
+        step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
+    server)
+      step "server: its program" program server server/main.velt server && step "server: the common apps" written "$work/server.program"
+      step "server: the program for many" program many server/many.velt server && step "server: many requests at once" many ;;
+    native)
+      # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
+      step "native: the program of the common apps" program native native/main.velt native &&
+        step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+    core)
+      step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
+      step "core: the types' promises" types ;;
+  esac
+done
+echo "$([ $bad = 0 ] && echo green || echo RED): $* in $((SECONDS-begun))s"
+exit $bad
