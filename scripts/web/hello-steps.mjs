@@ -30,7 +30,7 @@ export default async function hello(hand) {
   const at = [];
   for (let i = 0; i < 3; i++) {
     for (const type of ["rawKeyDown", "keyUp"]) await hand.tab.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
-    if (i < 2) await hand.heard(`application "hello" focused on button "${["Take one", "Add one"][i]}"`);
+    if (i < 2) await hand.heard(`button "${["Take one", "Add one"][i]}" focused`);
     else at.push(await hand.tab.evaluate("document.activeElement.textContent"));
   }
   hand.check(`Tab goes through its buttons, which a reader hears, and out again: to "${at}"`, at[0] === "append");

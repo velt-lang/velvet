@@ -23,7 +23,8 @@ inputHost.page = (page) => {
 };
 
 /** `say(event)`: an event happened. `signal`: ends it all. */
-function listen({ canvas, typing }, say, mac, signal) {
+function listen(page, say, mac, signal) {
+  const { canvas, typing } = page;
   const on = (target, name, fn) => target.addEventListener(name, fn, { signal, passive: false });
   const down = new Map(); // keys: the browser's code, and ours
   const pressed = new Map(); // buttons: the browser's number, and how it was told
@@ -31,6 +32,8 @@ function listen({ canvas, typing }, say, mac, signal) {
   const prints = new Map(); // by code: what it types alone and with Shift, as far as it was seen
   typing.open(say);
   const { field } = typing;
+  /** Where the page's focus may be while the program has the keyboard. */
+  const all = [canvas, field, page.heard].filter(Boolean);
   let [at, focused, pinching] = [{ x: 0, y: 0 }, false, 0];
 
   const modsOf = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
@@ -183,17 +186,17 @@ function listen({ canvas, typing }, say, mac, signal) {
   const tabOut = (back) => {
     if (leaving) return void (leaving.out = true);
     // Said later, by a program in a worker: the key is over. A script can go on to what is on the page; to the browser's bar only the next Tab goes.
-    const all = [...document.querySelectorAll("a[href], button, input, select, textarea, iframe, summary, [tabindex], [contenteditable]")]
+    const every = [...document.querySelectorAll("a[href], button, input, select, textarea, iframe, summary, [tabindex], [contenteditable]")]
       .filter((one) => one === canvas || (one.tabIndex >= 0 && !one.disabled && one.getClientRects().length > 0));
-    const next = all[all.indexOf(canvas) + (back ? -1 : 1)];
+    const next = every[every.indexOf(canvas) + (back ? -1 : 1)];
     if (next) return next.focus();
     document.activeElement.blur();
     open(false);
     const again = () => setTimeout(() => open(!focused));
     for (const name of ["keydown", "pointerdown"]) document.addEventListener(name, again, { signal, once: true });
   };
-  for (const at of [canvas, field]) on(at, "keydown", keyDown);
-  for (const at of [canvas, field]) on(at, "keyup", (e) => {
+  for (const at of all) on(at, "keydown", keyDown);
+  for (const at of all) on(at, "keyup", (e) => {
     keyUp(e.code, modsOf(e));
     // A Mac's browsers tell no release of what went up while Command was held.
     if (e.code.startsWith("Meta")) for (const code of [...down.keys()]) if (keyOf(code) < 340) keyUp(code, modsOf(e));
@@ -207,22 +210,23 @@ function listen({ canvas, typing }, say, mac, signal) {
   const focus = (has) => {
     if (has === focused) return;
     focused = has;
+    page.has = has;
     if (!has) for (const code of [...down.keys()]) keyUp(code, 0);
     open(!has);
     say({ kind: FOCUS, a: has ? 1 : 0, b: has ? from : 0 });
     from = 0;
   };
-  for (const at of [canvas, field]) {
-    on(at, "focus", () => {
+  for (const at of all) {
+    on(at, "focusin", () => {
       focus(true);
-      if (at === canvas && typing.on) typing.take();
+      if (at === canvas && (typing.on || page.meant)) typing.take();
     });
     // (From one to the other it stays the program's.)
-    on(at, "blur", (e) => e.relatedTarget !== canvas && e.relatedTarget !== field && focus(false));
+    on(at, "focusout", (e) => page.moving || page.mine(e.relatedTarget) || focus(false));
   }
   on(document, "visibilitychange", () => document.hidden && cancel());
   // (It may have the focus already.)
-  return { tabOut, focused: () => focus((document.activeElement === canvas || document.activeElement === field) && document.hasFocus()) };
+  return { tabOut, focused: () => focus(page.mine(document.activeElement) && document.hasFocus()) };
 }
 
 // What a key is called (velvet-platform's `Key`, GLFW's numbers), what it means to whoever edits text (vui.h's VUI_EDIT_…; as

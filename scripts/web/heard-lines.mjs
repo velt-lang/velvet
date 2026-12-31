@@ -16,8 +16,6 @@ export function linesOf(nodes) {
     const plain = node.ignored || ["generic", "none", "RootWebArea", "StaticText"].includes(role);
     const told = !plain || (role === "StaticText" && !node.ignored);
     if (told) {
-      const meant = node.properties?.find(({ name }) => name === "activedescendant")?.value.relatedNodes?.[0]?.backendDOMNodeId;
-      const on = nodes.find((other) => meant && other.backendDOMNodeId === meant);
       const more = (node.properties ?? []).filter(({ name }) => !QUIET.has(name)).flatMap(({ name, value: { value } }) => {
         if (value === true || value === "true") return [name];
         if (value === false || value === "false") return EITHER.has(name) ? [`not ${name}`] : [];
@@ -26,7 +24,7 @@ export function linesOf(nodes) {
       const value = node.value?.value ?? "";
       const description = node.description?.value ?? "";
       lines.push(["  ".repeat(depth) + (role === "StaticText" ? "text" : role), JSON.stringify(node.name?.value ?? ""), value === "" ? "" : `value ${JSON.stringify(value)}`,
-        description === "" ? "" : `described ${JSON.stringify(description)}`, ...more.toSorted(), on ? `on ${on.role?.value} ${JSON.stringify(on.name?.value)}` : ""].filter((word) => word !== "").join(" "));
+        description === "" ? "" : `described ${JSON.stringify(description)}`, ...more.toSorted()].filter((word) => word !== "").join(" "));
     }
     for (const id of node.childIds ?? []) if (all.has(id)) go(all.get(id), told ? depth + 1 : depth);
   };
