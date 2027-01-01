@@ -9,12 +9,12 @@
 // The loops are in rows.velt; what touches and hangs together may go through them on another thread than the rest (lanes.velt).
 
 import { Fields } from "./fields";
-import { Contacts } from "./contacts";
+import { Contacts, LEFT } from "./contacts";
 import { Frame, Quat, Vec3, ZERO } from "velvet/math";
 import { Joints } from "./joints";
 import { go } from "./lane";
 import { Lanes } from "./lanes";
-import { pushes, Rows, Softs } from "./rows";
+import { pushes, Row, Rows, Softs } from "./rows";
 import { Soft } from "./soft";
 import { DYNAMIC, NONE, Store, TARGET } from "./store";
 import { Sym3 } from "./sym3";
@@ -35,6 +35,11 @@ const HEAPED: f64 = 4.0;
 /** What rubs with less than this part of the most there can be sticks. */
 const HOLDS: f64 = 0.999;
 
+/** How much of the inverse mass and inertia to use against pushes. */
+function fraction(pressed: f64, light: f64): f64 {
+  return Math.min(1.0, CARRIES / Math.max(pressed * light, 1.0e-300));
+}
+
 export class Solver {
   /** All awake bodies, and what pushes those that no lane has. */
   readonly #own: Rows = new Rows();
@@ -43,6 +48,9 @@ export class Solver {
   #shared: bool = false;
   /** The length of the small steps when the pushes were found. */
   #before: f64 = 0.0;
+  #dt: f64 = 0.0;
+  /** Slots that will be lighter against the same push next step. */
+  #lighter: i32[] = [];
   /** What pushed each row's body in the last small step: all together, and what was left of it. */
   #sum: f64[] = [];
   #net: Vec3[] = [];
@@ -70,6 +78,7 @@ export class Solver {
     // A longer step takes a longer push.
     const scale = this.#before > 0.0 ? h / this.#before : 1.0;
     this.#before = h;
+    this.#dt = dt;
     this.#load(s, gravity, dt, h, steps);
     const own = this.#own;
     joints.prepare(s, own, dt, h, scale);
@@ -126,7 +135,7 @@ export class Solver {
       // Pushes find their way through a light body between heavy ones only slowly: too slowly to keep them
       // apart. So one that is pressed has more mass against pushes, but not for gravity and forces: what
       // stands still stands still the same, and what is free is as light as it is.
-      const less = Math.min(1.0, CARRIES / Math.max(s.pressed[b] * light, 1.0e-300));
+      const less = fraction(s.pressed[b], light);
       const pull = (gravity * s.gravity[b] + s.force[b] * light) * h;
       const twist = easy.times(s.torque[b]) * h;
       // What it takes on moves like the points that press it: else a light thing that is caught flying would
@@ -175,6 +184,9 @@ export class Solver {
       }
     }
     this.#carry(s, joints, gravity.length(), h);
+    for (const i of this.#lighter) {
+      this.#reduce(s, contacts, i);
+    }
   }
 
   /** The same for row `i` of the lane `at`; NONE: of all, which nobody shares. */
@@ -191,22 +203,22 @@ export class Solver {
         this.#fastest = Math.max(this.#fastest, -rows.points[q].speed);
       }
     }
-    // Where the two stick together that is all of what one point still slips on the other, and it steadies high
-    // piles; where they slide, only what brings them together: along the surface nothing holds them.
-    const [a, b, speed] = [r.a * 2, r.b * 2, rows.speed];
-    const slip = speed[b] + speed[b + 1].cross(r.toB) - speed[a] - speed[a + 1].cross(r.toA);
-    const [rubU, rubV, most] = [rows.rubU[i], rows.rubV[i], r.friction * whole * HOLDS];
-    const sticks = rubU * rubU + rubV * rubV < most * most;
-    const by = (sticks ? slip : r.n * slip.dot(r.n)) * whole;
-    const x = at === NONE ? r.a : this.#lanes.all[at].names[r.a];
-    const y = at === NONE ? r.b : this.#lanes.all[at].names[r.b];
-    const [sum, net, lent] = [this.#sum, this.#net, this.#lent];
-    sum[x] += whole;
-    sum[y] += whole;
-    lent[x] = lent[x] + by;
-    lent[y] = lent[y] - by;
-    net[x] = net[x] - r.n * whole;
-    net[y] = net[y] + r.n * whole;
+    const [rubU, rubV] = [rows.rubU[i], rows.rubV[i]];
+    if (whole > 0.0 && stays(rows, r, this.#dt)) {
+      const [a, b, speed] = [r.a * 2, r.b * 2, rows.speed];
+      const slip = speed[b] + speed[b + 1].cross(r.toB) - speed[a] - speed[a + 1].cross(r.toA);
+      const sticks = holds(r, slip, rubU, rubV, r.friction * whole * HOLDS);
+      const by = (sticks ? slip : r.n * slip.dot(r.n)) * whole;
+      const x = at === NONE ? r.a : this.#lanes.all[at].names[r.a];
+      const y = at === NONE ? r.b : this.#lanes.all[at].names[r.b];
+      const [sum, net, lent] = [this.#sum, this.#net, this.#lent];
+      sum[x] += whole;
+      sum[y] += whole;
+      lent[x] = lent[x] + by;
+      lent[y] = lent[y] - by;
+      net[x] = net[x] - r.n * whole;
+      net[y] = net[y] + r.n * whole;
+    }
     contacts.rub[p] = r.u * rubU + r.v * rubV;
     contacts.twist[p] = rows.twist[i];
     this.#hard += rows.whole[i];
@@ -224,6 +236,7 @@ export class Solver {
    * make more mass, without end. But what a body carries hangs together with it, and there is only so much.
    */
   #carry(s: Store, joints: Joints, gravity: f64, h: f64): void {
+    this.#lighter.length = 0;
     const [groups, mass, { light, rows }] = [this.#lanes.groups, this.#mass, this.#own];
     mass.length = 0;
     for (let i: i64 = 0; i <= (s.awake.length as i64); i++) {
@@ -252,7 +265,44 @@ export class Solver {
       const all = mass[groups.top((i + 1) as i32)];
       // What hangs on joints is left alone: they hold it well enough, and heaps of them would build up.
       const free = gravity > 0.0 && s.joint[s.awake[i]] === NONE;
-      s.pressed[s.awake[i]] = free ? Math.min(force / gravity, all * HEAPED) : 0.0;
+      const b = s.awake[i];
+      s.pressed[b] = free ? Math.min(force / gravity, all * HEAPED) : 0.0;
+      const real = s.light[b];
+      if (light[i + 1] < real && real * fraction(s.pressed[b], real) > light[i + 1]) {
+        this.#lighter.push((i + 1) as i32);
+      }
+    }
+  }
+
+  /** At the next warm start a lighter pair would get more relative speed from the same impulse.
+   * Reduce the whole guess together, once per pair even when both bodies lost weight. */
+  #reduce(s: Store, c: Contacts, i: i32): void {
+    const light = this.#own.light;
+    const b = s.awake[i - 1];
+    const now = s.light[b] * fraction(s.pressed[b], s.light[b]);
+    for (let e = s.contact[b]; e !== NONE; e = c.next[e]) {
+      const k = e >> 1;
+      if (!pushes(c, k)) {
+        continue;
+      }
+      const other = s.body[(e & 1) === 0 ? c.b[k] : c.a[k]];
+      const j = s.slot[other] + 1;
+      const next = j === 0 ? 0.0 : s.light[other] * fraction(s.pressed[other], s.light[other]);
+      if (j < i && next > light[j]) {
+        continue;
+      }
+      const was = light[i] + light[j];
+      if (was >= now + next) {
+        continue;
+      }
+      const scale = was / (now + next);
+      for (let p = c.patch[k]; p !== NONE; p = c.nextPatch[p]) {
+        for (let q = p * 4; q < p * 4 + c.points[p]; q++) {
+          c.push[q] *= scale;
+        }
+        c.rub[p] = c.rub[p] * scale;
+        c.twist[p] *= scale;
+      }
     }
   }
 
@@ -291,6 +341,32 @@ export class Solver {
     f.table("solver");
     this.#before = f.number("before", this.#before);
   }
+}
+
+/** Only points still within contact distance one step ahead can lend weight and speed. */
+function stays(rows: Rows, r: Row, dt: f64): bool {
+  const [a, b, moved, speed] = [r.a * 2, r.b * 2, rows.moved, rows.speed];
+  const d = (moved[b] - moved[a] + (speed[b] - speed[a]) * dt).dot(r.n);
+  const turnA = moved[a + 1] + speed[a + 1] * dt;
+  const turnB = moved[b + 1] + speed[b + 1] * dt;
+  for (let q = r.from; q < r.to; q++) {
+    const p = rows.points[q];
+    if (p.gap + d + turnB.dot(p.armB) - turnA.dot(p.armA) < LEFT) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A push below the friction limit can still leave the points sliding. Would cancelling the remaining slip fit too? */
+function holds(r: Row, slip: Vec3, u: f64, v: f64, most: f64): bool {
+  if (u * u + v * v >= most * most) {
+    return false;
+  }
+  const [su, sv] = [slip.dot(r.u), slip.dot(r.v)];
+  const x = u - r.uu * su - r.uv * sv;
+  const y = v - r.uv * su - r.vv * sv;
+  return x * x + y * y < most * most;
 }
 
 function atMost(v: Vec3, most: f64): Vec3 {
