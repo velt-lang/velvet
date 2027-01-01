@@ -4,26 +4,22 @@
 
 import { Handler } from "./handler";
 import { bindModel } from "./model";
-import { owned, Owner, owner } from "./owner";
 import { LINKS, more, setAttr } from "./place";
-import type { Bound, Model } from "./props";
+import type { Model } from "./props";
 
 declare const __DEV__: boolean;
 
 type Fields = Record<string, unknown>;
 
-/** The name to set for one out of a spread, where it may be anything: "" for one that can't stand in a tag, or whose text a browser would run. (As the server's.) */
-function safe(name: string): string {
-  const small = name.toLowerCase();
-  return !/^[^\s"'<>/=\u0000-\u001f]+$/.test(name) || small.startsWith("on") || small === "srcdoc" ? "" : LINKS.has(small) ? small : name;
-}
+/** The names out of a spread, where there may be any, that can't stand in a tag, or whose text a browser would run. (As the server's.) */
+const UNSAFE = /^on|^srcdoc$|^$|[\s"'<>/=\u0000-\u001f]/i;
 
 /** The handlers of an element with a spread, by their names. Each stays for good and does what the last render gave it. */
 const handlers = new WeakMap<HTMLElement, Record<string, Handler>>();
 
 function setHandlers(el: HTMLElement, now: Fields): void {
   const all = handlers.get(el) ?? {};
-  for (const key in now) if (ON.test(key) && !Object.hasOwn(all, key)) {
+  for (const key in now) if (ON.test(key) && !all[key]) {
     handlers.set(el, all);
     el.addEventListener(key.slice(2).toLowerCase(), (all[key] = new Handler(null)));
   }
@@ -31,19 +27,17 @@ function setHandlers(el: HTMLElement, now: Fields): void {
 }
 const ON = /^on[A-Z]/;
 
-/** The inputs whose `model` came out of a spread. `type`: what the input was then. `own` ends the two ways between them. */
-const bounds = new WeakMap<HTMLElement, { bound: Bound; type: string; own: Owner }>();
+/** The inputs whose `model` came out of a spread. `type`: what the input was then. */
+const bounds = new WeakMap<HTMLElement, { bound: ReturnType<typeof bindModel>; type: string }>();
 
 function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
   const is = Object(model) === model, { type } = el, was = bounds.get(el);
   if (was !== undefined) {
     if (is && was.type === type) return was.bound.give(model as Model);
-    was.own.end();
+    was.bound.end();
     bounds.delete(el);
   }
-  if (!is) return;
-  const own = new Owner(owner);
-  bounds.set(el, { bound: owned(own, () => bindModel(el, model as Model, found)), type, own });
+  if (is) bounds.set(el, { bound: bindModel(el, model as Model, found), type });
 }
 
 const STYLE = "style: a spread holds a style as an object, and no script of this page writes the word `style`: it is left out. Write style={…} on the tag, or the name where the object is made";
@@ -56,12 +50,11 @@ export function setAll(el: HTMLElement, value: unknown, was: unknown = {}, found
   const now = value as Fields, old = was as Fields;
   if (__DEV__ && now.ref != null) throw new Error("ref: write it on the tag itself, ref={…}: one out of a spread isn't taken");
   if (!found) for (const key in { ...old, ...now }) {
-    const name = safe(key);
-    if (now[key] !== old[key] && name !== "") {
-      if (name !== "style") setAttr(el, name, now[key]);
-      else if (more.style) more.style(el, now[key], old[key]);
+    const value = now[key], small = key.toLowerCase();
+    if (value !== old[key] && !UNSAFE.test(key)) {
+      if (key === "style" && more.style) more.style(el, value, old[key]);
       // A style as an object, and nothing in the page's script that makes one of it: no script of the page writes the word. (A text is an attribute as any.)
-      else if (typeof now[key] !== "object" || now[key] === null) setAttr(el, name, now[key]);
+      else if (key !== "style" || typeof value !== "object" || value === null) setAttr(el, LINKS.has(small) ? small : key, value);
       else if (__DEV__) console.warn(STYLE);
     }
   }
