@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Called by outside-test.sh --start: the app of docs/start.md, as somebody has it who begins. Velvet's packages and Velt's server are published to a
+# folder of the trial's own and installed by version; then each step of the page is checked, and the server is run and asked. No registry server, nothing
+# of the user's cache, no path into the checkout. (The window's step comes with outside-test.sh --packages, which publishes what a window needs.)
+set -euo pipefail
+root=$1
+top=$2
+export VELT_REGISTRY="$top/registry" VELT_BUILD_CACHE="$top/cache" VELT_HOME="$top/home"
+readonly VELT_REGISTRY VELT_HOME
+mkdir "$VELT_REGISTRY" "$VELT_HOME" "$top/said" "$top/publish"
+[ -n "${VELT_PACKAGES:-}" ] || { echo "start: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)" >&2; exit 2; }
+
+perl "$root/scripts/outside/guide.pl" "$root/docs/start.md"
+
+step() {
+  local log="$top/said/$1.txt"; shift
+  if "$root/scripts/limit.pl" "${LIMIT:-900}" velt "$@" > "$log" 2>&1; then echo "ok   start: ${log##*/}"
+  else echo "FAIL start: $log" >&2; tail -n 40 "$log" >&2; return 1; fi
+}
+copy_inputs() {
+  local from=$1 to=$2; shift 2
+  mkdir "$to"
+  (cd "$from" && git ls-files -z -- "$@" | tar --null -T - -cf -) | tar -xf - -C "$to"
+}
+cd "$root"
+version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
+# With $WINDOW=1 also what a window needs, and step 7: its graphics library is built for this machine, which takes ten minutes more.
+names="reactive core web-html web-ssr web router web-router session rpc"
+steps="1 2 3 4"
+if [ -n "${WINDOW:-}" ]; then
+  names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 7"
+  case "$(uname -s)/$(uname -m)" in
+    MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
+    Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
+    Darwin/arm64) host=aarch64-apple-darwin ;;
+    *) echo "start: no window's packages for this machine" >&2; exit 2 ;;
+  esac
+fi
+for name in $names; do
+  dest="$top/publish/$name"
+  copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
+  (
+    cd "$dest"
+    sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt
+    step "install-$name" install
+    step "publish-$name" publish
+  )
+done
+# Velt's server, which is in no registry before Velt 0.7.0: into the trial's own, as the app will find it then.
+mkdir "$top/publish/http-server"
+cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src" "$top/publish/http-server/"
+(cd "$top/publish/http-server" && step install-http-server install && step publish-http-server publish)
+
+(bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
+# Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
+bad=0
+for n in $steps; do
+  copy_inputs "$root/scripts/outside/start/$n" "$top/step$n" package.velt src
+  cd "$top/step$n"
+  if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
+  step "$n-install" install
+  for file in src/*.velt; do step "$n-check-$(basename "$file" .velt)" check "$file" || bad=1; done
+  [ "$bad" = 0 ] || exit 1
+  if [ "$n" = 1 ]; then
+    step 1-run run src/main.velt && grep -qF '<button id="count">Pressed 0 times</button>' "$top/said/1-run.txt" || { echo "FAIL start: step 1 didn't write its button" >&2; exit 1; }
+    continue
+  fi
+  if [ "$n" = 7 ]; then
+    # The window's half without a screen: what it shows is made, its button pressed, and the shared component counts.
+    step 7-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/7-window.txt" || { echo "FAIL start: step 7's window" >&2; tail -n 20 "$top/said/7-window.txt" >&2; bad=1; }
+  fi
+  # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
+  port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+  sed -i.bak "s/3000/$port/g" src/server.velt
+  step "$n-build" build src/server.velt -o "$top/step$n.program"
+  if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/start-page.mjs" "$top/step$n" "$VELT_HOME/cache" "$top/step$n.program" "http://127.0.0.1:$port" "$n" > "$top/said/$n-page.txt" 2>&1; then
+    echo "ok   start: $n-page.txt"; grep '^start: ' "$top/said/$n-page.txt"
+  else
+    echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
+  fi
+done
+exit "$bad"
