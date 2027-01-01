@@ -250,7 +250,7 @@ platformHost.page = (page, program) => {
   document.documentElement.append(chosen);
   const sizeOf = () => Math.min(Math.max((parseFloat(getComputedStyle(chosen).width) || USUAL) / USUAL, LEAST), LARGEST);
   let times = sizeOf();
-  // (It is told for the first time too, where nothing is another.)
+  // (Not where it is the same: as it is looked at first, and past what is the most.)
   new ResizeObserver(() => times !== (times = sizeOf()) && program.tell("times", times)).observe(chosen);
   document.addEventListener("visibilitychange", () => program.tell("seen", !document.hidden));
 
