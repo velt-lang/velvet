@@ -50,5 +50,7 @@ words needs both writers to join one); a form's `method` is a text until `velvet
 - Velt and `tsc` have to agree: put each case into `common/types/both` and `common/types/wrong`.
 - `IntrinsicElements` has to stay an `interface`, or nobody can add to it.
 - A type made of `Omit` and `&` for each of 110 tags is slow to check: written out it is quick.
+- `url(...)` in `fill`, `stroke`, `mask`, `clip-path`, `filter`, `marker-start`, `marker-mid`, `marker-end` and `cursor` of an SVG loads from that address: the server and
+  the page write it as it stands, so a value that somebody else chose is checked by the app before it goes there, the same as with `style`.
 - **Names are HTML's** on a page's tags, in small letters as the standard has them: `class`, `for`, `tabindex`, `readonly`, `maxlength`, `colspan`; an event's handler is
   `onClick`. Who writes `tabIndex` gets an error that names `tabindex`. (A window's tags and the props of components aren't HTML: they stay in camelCase.)
