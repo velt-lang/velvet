@@ -1,7 +1,7 @@
 # E9: looks that adapt to where an app runs (a plan)
 
 **Folder:** `packages/kit` (the provider and the kit's own defaults), a few lines of `packages/native` (what the window knows) and one word of
-`velvet/platform`. **Status:** a plan; nothing is built. **First user:** the rows of menus, lists and calendars, which are too low for a finger
+`velvet/platform`. **Status:** a plan whose shape is agreed; nothing is built. **First user:** the rows of menus, lists and calendars, which are too low for a finger
 (E24, measured: 28 to 34 points, where the systems ask for 44 to 48).
 
 **Goal:** an app says in one place how its theme and its looks differ by where it runs, and no component ever asks. **Done when:** the kit's own
@@ -46,7 +46,7 @@ const MINE: Adapt = {
 - **A package brings a whole look as a value:** `export const CUPERTINO: Adapt`, or a theme and looks with it. Nothing registers itself.
 - **Not in every `Style`, in this step.** A style has `hover`, `pressed`, `focus` and `disabled` today; `touch` and `narrow` could stand beside
   them, and the same machinery would carry them. But then each element is looked at when the window changes, where here one skin is made. So:
-  the provider first, and the states of a style as a second step if apps miss them (open, below).
+  the provider first, and the states of a style as a later step if apps miss them (settled, below).
 
 ## Who knows where it runs
 
@@ -100,8 +100,8 @@ Touch sizes: [Apple asks for 44 by 44 points](https://developer.apple.com/design
 
 The larger reach of a finger around what is drawn (E24) is apart from this and doesn't wait for it: it changes no look.
 
-## Open, for the owner
+## Settled (1 January 2027)
 
-1. The order when two fit: system, `narrow`, `touch`, the last winning. Or the other way round?
-2. Is the provider enough at first, or are `touch` and `narrow` wanted in every style from the start?
-3. May an app's own component read the system's name, or only `touch` and `narrow`? The plan says only those two.
+1. When two fit they are laid over each other in the order system, `narrow`, `touch`, and the last wins.
+2. `adapt` is said at the provider only. `touch` and `narrow` as states of a `Style` are step 4, and built only if they are missed.
+3. An app's own component may read `touch` and `narrow`, never the system's name.
