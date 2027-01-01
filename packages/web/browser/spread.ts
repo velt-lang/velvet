@@ -48,11 +48,11 @@ export function setAll(el: HTMLElement, value: unknown, was: unknown = {}, found
   const now = value as Fields, old = was as Fields;
   if (__DEV__ && now.ref != null) throw new Error("ref: write it on the tag itself, ref={…}: one out of a spread isn't taken");
   if (!found) for (const key in { ...old, ...now }) {
-    const value = now[key], small = key.toLowerCase();
+    const value = now[key];
     if (value !== old[key] && !UNSAFE.test(key)) {
       if (key === "style" && more.style) more.style(el, value, old[key]);
       // A style as an object, and nothing in the page's script that makes one of it: no script of the page writes the word. (A text is an attribute as any.)
-      else if (key !== "style" || typeof value !== "object" || value === null) setAttr(el, LINKS.has(small) ? small : key, value);
+      else if (key !== "style" || Object(value) !== value) setAttr(el, LINKS.has(key.toLowerCase()) ? key.toLowerCase() : key, value);
       else if (__DEV__) console.warn(STYLE);
     }
   }

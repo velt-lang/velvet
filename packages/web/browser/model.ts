@@ -59,7 +59,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     const now = shown(), value = model.peek();
     if (composing || waits) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof value === "number" && +el.value === value && el.value !== "") return;
+    if (typeof value === "number" && el.value && +el.value === value) return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
       else if (many) options((o) => (o.selected = listed(value).includes(o.value)));
@@ -110,7 +110,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     on("input", typed);
     on("change", now);
     // (At the key itself: a handler of Enter on the field finds the value as it was typed. `change` comes after it.)
-    on("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") now(); });
+    on("keydown", (e) => (e as KeyboardEvent).key === "Enter" && now());
     by.onEnd(now);
   }
   on("compositionstart", () => { composing = true; });
@@ -125,7 +125,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     end: () => by.end(),
     give(next: Model): void {
       // (What was typed for the model that was there is its own: taken before another one comes.)
-      if (waits) now();
+      now();
       Bound.prototype.give.call(model, (given = next));
     },
   });

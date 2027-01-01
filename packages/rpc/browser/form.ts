@@ -85,8 +85,7 @@ export const useForm = (c: Context, to: Line, start: Start = {}) => {
   return form(c, { ...start, first: start.first && again.values, send: (input: unknown) => to(input, { led }) }, {
     action: actionOf(to.action),
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
-    issues: fault?.issues,
-    error: fault?.error,
+    ...fault,
     texts: again.texts,
   });
 };
