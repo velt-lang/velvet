@@ -15,6 +15,9 @@ import { answer } from "./src/outside";
 const KNOWN = "http://serving.test";
 const SHELL: Shell = { html: "<div id=\"app\"><!--app--></div>" };
 const FORM = "application/x-www-form-urlencoded";
+const JSON_TYPE = "application/json";
+// How long an answer may take, in milliseconds: a server that holds one back is named by the step that waited, not by the run's limit.
+const PATIENCE: i64 = 10000;
 
 // (A constant of the module, and nothing that the listener's function captures: what that captures is copied to each worker.)
 const APP = serverApp(KNOWN);
@@ -60,29 +63,36 @@ class Asker {
   }
 
   async get(path: string): Promise<Asked> {
-    const got = await fetch(`${this.at}${path}`);
+    const got = await fetch(`${this.at}${path}`, { signal: AbortSignal.timeout(PATIENCE) });
     return new Asked(got.status, got.headers, await got.text());
   }
 
-  /** As a page of this server sends it; `from`: the origin the sender says it has. */
-  async post(path: string, type: string, body: string, from: string = KNOWN): Promise<Asked> {
+  /** As a browser sends it: `from` is the origin it names, `site` what it says of the sender's site. A page of this server: the two defaults. */
+  async post(
+    path: string,
+    type: string,
+    body: string,
+    from: string = KNOWN,
+    site: string = "same-origin",
+  ): Promise<Asked> {
     const got = await fetch(`${this.at}${path}`, {
       method: "POST",
       redirect: "manual",
       headers: {
         "content-type": type,
         origin: from,
-        "sec-fetch-site": from === KNOWN ? "same-origin" : "cross-site",
+        "sec-fetch-site": site,
         referer: `${from}/send`,
       },
       body,
+      signal: AbortSignal.timeout(PATIENCE),
     });
     return new Asked(got.status, got.headers, await got.text());
   }
 
   /** The page's parts as they arrive; after the first one `then` runs. */
   async parts(path: string, then: () => void): Promise<string[]> {
-    const got = await fetch(`${this.at}${path}`);
+    const got = await fetch(`${this.at}${path}`, { signal: AbortSignal.timeout(PATIENCE) });
     const parts: string[] = [];
     if (got.body === null) {
       return parts;
@@ -103,6 +113,15 @@ class Asker {
     } else {
       this.failed += 1;
       console.log(`RED  ${what}: ${saw.slice(0, 300)}`);
+    }
+  }
+
+  /** One step; what it throws, a deadline too, is red under its name and the next step still runs. */
+  async step(what: string, asked: () => Promise<void>): Promise<void> {
+    try {
+      await asked();
+    } catch (e) {
+      this.expect(what, false, `${e}`);
     }
   }
 }
@@ -143,9 +162,8 @@ async function form(asks: Asker): Promise<void> {
   );
 }
 
-async function refused(asks: Asker): Promise<void> {
-  const json = "application/json";
-  const books = await asks.post("/rpc/calls/books", json, "{\"v\":null}");
+async function called(asks: Asker): Promise<void> {
+  const books = await asks.post("/rpc/calls/books", JSON_TYPE, "{\"v\":null}");
   asks.expect(
     "a call is answered",
     books.status === 200 &&
@@ -153,18 +171,36 @@ async function refused(asks: Asker): Promise<void> {
       books.text.includes("Kindred"),
     `${books.status} ${books.text}`,
   );
-  const mine = await asks.post("/rpc/calls/mine", json, "{\"v\":null}");
+  const mine = await asks.post("/rpc/calls/mine", JSON_TYPE, "{\"v\":null}");
   asks.expect("a stranger's call is refused", mine.status === 401, `${mine.status} ${mine.text}`);
-  const foreign = await asks.post(
+}
+
+/** Each with one thing wrong alone, so that each check is the one that refuses. */
+async function foreign(asks: Asker): Promise<void> {
+  const ask = (from: string, site: string): Promise<Asked> => asks.post(
     "/rpc/calls/books",
-    json,
+    JSON_TYPE,
     "{\"v\":null}",
-    "http://elsewhere.test",
+    from,
+    site,
   );
+  const origin = await ask("http://elsewhere.test", "same-origin");
   asks.expect(
-    "a call from another site is refused",
-    foreign.status === 403,
-    `${foreign.status} ${foreign.text}`,
+    "a call that names another origin is refused",
+    origin.status === 403,
+    `${origin.status} ${origin.text}`,
+  );
+  const alike = await ask(`${KNOWN}.elsewhere.test`, "same-origin");
+  asks.expect(
+    "a call from an origin that begins like ours is refused",
+    alike.status === 403,
+    `${alike.status} ${alike.text}`,
+  );
+  const site = await ask(KNOWN, "cross-site");
+  asks.expect(
+    "a call that the browser says is from another site is refused",
+    site.status === 403,
+    `${site.status} ${site.text}`,
   );
 }
 
@@ -174,10 +210,14 @@ async function main() {
     (request, info) => answered(request, info.remoteAddr.hostname),
   );
   const asks = new Asker(server.port);
-  await inPlace(asks);
-  await late(asks);
-  await form(asks);
-  await refused(asks);
-  server.close();
+  try {
+    await asks.step("the page in place", () => inPlace(asks));
+    await asks.step("the part that comes late", () => late(asks));
+    await asks.step("the form without a script", () => form(asks));
+    await asks.step("the calls", () => called(asks));
+    await asks.step("the calls from elsewhere", () => foreign(asks));
+  } finally {
+    server.close();
+  }
   process.exit(asks.failed === 0 ? 0 : 1);
 }
