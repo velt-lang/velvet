@@ -1,10 +1,11 @@
 // velvet/rpc, a page's half: `useForm`, the form of velvet/use over a server's function. Explained in src/form.velt, whose names and rules these are.
 
+import { ownPath } from "velvet/core";
 import { useForm as form } from "velvet/use";
 import type { Issue } from "velvet/use";
 import { InputError } from "./errors";
 
-type Line = ((input: unknown) => Promise<unknown>) & { action: string; route: { name: string } };
+type Line = ((input: unknown, options?: { led: (n: unknown) => void }) => Promise<unknown>) & { action: string; route: { name: string } };
 type Context = Parameters<typeof form>[1];
 type Values = Record<string, unknown>;
 interface Start {
@@ -50,10 +51,19 @@ function refilled(first: Values, { refill, fields }: Fault) {
   return { values, texts };
 }
 
+/**
+ * Where the form's function leads, as the server said it with the answer. Another page of this site: a whole new document in place of this one, as after a form
+ * that the browser sent by itself: nothing of who was here before stays, and going back doesn't send again. The page it stands on stays. Anything else is nowhere.
+ */
+const led = (n: unknown) => {
+  const to = typeof n === "string" ? ownPath(n) : null;
+  if (to !== null && to !== location.pathname + location.search) location.replace(to);
+};
+
 export const useForm = (to: Line, context: Context, start: Start = {}) => {
   const fault = carried(to.route.name);
   const again = fault && start.first ? refilled(start.first, fault) : null;
-  return form({ ...start, first: again?.values ?? start.first, send: to }, context, {
+  return form({ ...start, first: again?.values ?? start.first, send: (input: unknown) => to(input, { led }) }, context, {
     action: to.action,
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
     issues: fault?.issues ?? null,

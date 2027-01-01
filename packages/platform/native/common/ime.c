@@ -235,6 +235,26 @@ void vui_told_unmark(vui_window *w) {
   free(text);
 }
 
+// A place of the program's text that is known and cuts no letter in two: one in the middle goes to the letter's start.
+static int64_t whole(const vui_ime *m, int64_t at) {
+  int64_t i = most(least(at, m->start + m->context.n), m->start) - m->start;
+  const uint16_t *u = m->context.at;
+  if (i > 0 && i < m->context.n && u[i - 1] >= 0xD800 && u[i - 1] < 0xDC00 && u[i] >= 0xDC00 && u[i] < 0xE000) i--;
+  return m->start + i;
+}
+void vui_told_select(vui_window *w, vui_span r) {
+  vui_ime *m = of(w);
+  if (!m->on || !m->knows || r.from < 0 || r.to < 0) return;
+  vui_told_unmark(w);
+  vui_span s = {whole(m, r.from), whole(m, r.to)};
+  // (Here at once, so that the system is answered with it before the program has read the event.)
+  m->selection = (vui_span){least(s.from, s.to), most(s.from, s.to)};
+  vui_event e = vui_event_of(w, VUI_SELECT);
+  e.c = (int32_t)s.from;
+  e.d = (int32_t)s.to;
+  emit(e);
+}
+
 // The place `n` steps before (`n` < 0) or after `at` in what is known of the text, and never between the two halves of a letter.
 static int64_t stepped(const vui_ime *m, int64_t at, int64_t n, int points) {
   const uint16_t *u = m->context.at;
