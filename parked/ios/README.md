@@ -18,6 +18,7 @@ Not part of the product. The system's side of `packages/platform/native/host.h` 
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
 | `app.sh <program> <Name.app> <identifier>` | makes an .app of a program that is built for the simulator already |
+| `device.sh <program> <Name.app> <identifier> <icon.png> [<identity> <profile>]`, `device/` | the same for a phone itself: refuses a program that is not for arm64 and iOS from 17.4, or is bound to more than Apple's frameworks; an opaque icon and the launch colour through the asset catalogue; the device's Info.plist. Signs only with an identity and a profile given: that last part has never run |
 
 `native/ios/` is `packages/platform/native/ios`: the host. What breaks it and the test of its copy stay here in `host/`. Of the gpu package iOS takes `native/mac/metal.m` unchanged, with
 `native/phone/handle.c` in place of `native/desktop.c`.
