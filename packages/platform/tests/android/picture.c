@@ -173,10 +173,11 @@ static void key(const vui_event *e) {
   }
   if (e->a == 'Q') over = 1;
 }
-// --- What a screen reader hears of it: the app, a text and a button that brings the triangle back to the middle. By hand, as
+// --- What a screen reader hears of it: the app, a text, a button that brings the triangle back to the middle, and a text far below what is
+// seen, which has words for its state. By hand, as
 // native/common/heard.h has the bytes (an app of Velt's has packages/a11y for it).
 // (Not HEARD_…: those are heard.h's.)
-enum { NODE_APP = 1, NODE_WORDS, NODE_CENTRE };
+enum { NODE_APP = 1, NODE_WORDS, NODE_CENTRE, NODE_FAR };
 static _Alignas(8) char told_tree[1024];
 static size_t told_length;
 static void told(const void *what, size_t length) {
@@ -190,24 +191,26 @@ static void told_text(const char *text) {
   memcpy(padded + 4, text, length);
   told(padded, 4 + length + 1);
 }
-// One node with a label, and those in it.
-static void told_node(int64_t id, uint32_t role, int32_t can, float y, const char *label, const int64_t *in, uint32_t many) {
+// One node with a label, those in it, and the words for its state (NULL: none).
+static void told_node(int64_t id, uint32_t role, int32_t can, float y, const char *label, const int64_t *in, uint32_t many, const char *state) {
   size_t start = told_length;
   heard_node n = {.id = id, .role = role, .can = can, .x = 40, .y = y, .width = 240, .height = 60,
-                  .parts = HEARD_LABEL | (many ? HEARD_CHILDREN : 0)};
+                  .parts = HEARD_LABEL | (many ? HEARD_CHILDREN : 0) | (state ? HEARD_STATES_TEXT : 0)};
   told(&n, sizeof n);
   told_text(label);
   if (many) told((uint32_t[]){many, 0}, 8), told(in, 8 * many);
+  if (state) told_text(state);
   n.size = (uint32_t)(told_length - start);
   memcpy(told_tree + start, &n, sizeof n);
 }
 static void tell_tree(void) {
   told_length = sizeof(heard_update);
   memset(told_tree, 0, sizeof told_tree);
-  told_node(NODE_APP, HEARD_ROLE_application, 0, 0, "Picture", (int64_t[]){NODE_WORDS, NODE_CENTRE}, 2);
-  told_node(NODE_WORDS, HEARD_ROLE_text, 0, 120, "A triangle", NULL, 0);
-  told_node(NODE_CENTRE, HEARD_ROLE_button, HEARD_CAN_PRESS, 200, "Centre", NULL, 0);
-  heard_update u = {.version = HEARD_VERSION, .nodes = 3, .number = 1, .root = NODE_APP};
+  told_node(NODE_APP, HEARD_ROLE_application, 0, 0, "Picture", (int64_t[]){NODE_WORDS, NODE_CENTRE, NODE_FAR}, 3, NULL);
+  told_node(NODE_WORDS, HEARD_ROLE_text, 0, 120, "A triangle", NULL, 0, NULL);
+  told_node(NODE_CENTRE, HEARD_ROLE_button, HEARD_CAN_PRESS, 200, "Centre", NULL, 0, NULL);
+  told_node(NODE_FAR, HEARD_ROLE_text, HEARD_CAN_SHOW, 4000, "Far below", NULL, 0, "out of sight");
+  heard_update u = {.version = HEARD_VERSION, .nodes = 4, .number = 1, .root = NODE_APP};
   memcpy(told_tree, &u, sizeof u);
   vui_window_heard(window, told_tree, (int64_t)told_length);
 }

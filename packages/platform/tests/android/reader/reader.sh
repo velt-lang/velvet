@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # packages/platform/tests/android/reader/reader.sh <SDK> [adb]: a screen reader's own actions on apps/hello, on an EMULATOR that has the app
 # (made with NO_CARD=1 it does): a press and the reader's focus go to the node itself (java/velvet/reader/Reader.java), with no
-# finger, and the count must follow. It takes a JDK (17 or later) and <SDK>'s platforms/android-36 and build-tools.
+# finger, and the count must follow. Where the picture of host.sh is installed too, the reader goes to a text far below what is seen: the app
+# must be asked to show it, and its state be said in the app's words. It takes a JDK (17 or later) and <SDK>'s platforms/android-36 and build-tools.
 # Seen failing with Heard.java's performAction deaf to ACTION_CLICK: the count stays, and each press says so.
 set -uo pipefail
 [ $# -ge 1 ] && [ -d "$1/platforms/android-36" ] || { echo "usage: reader.sh <SDK> [adb]" >&2; exit 2; }
@@ -53,4 +54,17 @@ presses Take_one -1
 focuses Add_one
 focuses Hello_from_TSX
 presses Take_one -1
+
+if [ -n "$("$adb" shell pm path velvet.picture)" ]; then
+  "$adb" shell "am force-stop velvet.picture; am start -W -n velvet.picture/velvet.host.VelvetActivity" > /dev/null
+  "$adb" logcat -c
+  focuses Far_below
+  until=$((SECONDS + ${DEADLINE:-40}))
+  # (256 is VUI_ASK_SHOW, 4 the text's number in picture.c.)
+  until "$adb" logcat -d -v raw -s velvet | grep -q 'a reader asks 256 of 4'; do [ $SECONDS -lt $until ] || break; sleep 0.3; done
+  if "$adb" logcat -d -v raw -s velvet | grep -q 'a reader asks 256 of 4'; then echo "ok   what the reader goes to is brought into sight"
+  else echo "FAIL the app isn't asked to show what the reader goes to"; failed=1; fi
+  if [ "$("$adb" shell getprop ro.build.version.sdk | tr -d '\r')" -lt 30 ] || [ "$(said state)" = "out of sight" ]; then echo "ok   its state is said in the app's words"
+  else echo "FAIL its state: '$(said state)'"; failed=1; fi
+fi
 exit $failed
