@@ -90,7 +90,16 @@ changed. The next ordinary refresh must also find it.
    to collect a result. If the user opens the app during a job, attach the
    view to the same program and read committed data. Closing the view
    releases no job twice.
-3. Give the worker its input and return to the system immediately. When
+3. For `finish` on a phone, record the request and **ask the system for
+   a one-off fallback before starting the foreground worker**. Use a
+   refresh request on iOS and a job on Android. If refused, tell the app
+   that only a later launch can recover a lost attempt. If granted, keep
+   the request until the result and acknowledgement are safely stored.
+   Withdraw it then only if no newer revision needs it. A wake racing
+   the worker checks the same claim. A wake after acknowledgement finds
+   nothing left to send.
+
+   Give the worker its input and return to the system immediately. When
    work or a timer is ready, post a turn to the first thread even with no
    display callback. Deliver completion, cancellation and expiry there,
    in order. Never wait for a worker inside a lifecycle callback.
@@ -98,7 +107,8 @@ changed. The next ordinary refresh must also find it.
    install the expiration handler before starting work. Cancel promptly
    on expiry. Complete a scheduled task with `setTaskCompleted` and end
    a short extension with `endBackgroundTask`, each on its own path.
-   Submit the next refresh request with the earliest useful date.
+   For periodic work, submit the next refresh after the scheduled turn
+   with the earliest useful date.
    On Android return true from `onStartJob` for continuing work. Call
    `jobFinished` on normal completion. If `onStopJob` wins, signal stop
    and return whether to retry instead. Ignore a late completion. Reusing
@@ -200,6 +210,7 @@ on a phone.
 | Test | Change that must make it fail |
 |---|---|
 | A cold refresh finishes with zero windows and zero GPU calls | Start the view with the process, or deliver work only on a frame |
+| Accept the fallback, kill the process midway through a foreground send and let the scheduler alone relaunch it. The edit arrives once without a user launch. | Submit only on completion or cancel before committing the result |
 | Expiry races a result, then the user opens the app | Answer twice or register the handlers again |
 | Stop a job, start another and deliver the old answer | Clear the pending record by name alone |
 | Kill after delivery but before acknowledgement, then open the notebook | Give the edit a new id on retry |
