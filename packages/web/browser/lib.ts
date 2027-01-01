@@ -12,6 +12,7 @@ export type { Begun } from "./begun";
 export { refreshLoads } from "./data";
 export { ownPath } from "./own-path";
 export { Ref, ref } from "./ref";
+export { replace } from "./replace";
 export { Computed, Signal } from "./signal";
 export { defineInjectable, Injectable } from "./stores";
 export { numberOrNull, numeric, trimmed, view } from "./view";
