@@ -493,7 +493,11 @@ A page fetches it by a rule, which the app puts into a `<style>` once, with the 
 **`scripts/outside/glyphs-web/src/lib.velt`**
 ```ts
 export function face(address: string): string {
-  return `@font-face { font-family: "${FAMILY}"; src: url(${JSON.stringify(address)}) format("truetype"); font-display: block; }`;
+  const at = encodeURI(address)
+    .replaceAll("(", "%28")
+    .replaceAll(")", "%29")
+    .replaceAll("'", "%27");
+  return `@font-face { font-family: ${FAMILY}; src: url(${at}); font-display: block; }`;
 }
 ```
 

@@ -53,7 +53,7 @@ await withBrowser(work, { path: process.env.BROWSER, flags: process.platform ===
   await wait(tab, "the ring as the font's letter: its hole, its band and the corner", `(() => {
     const pen = new OffscreenCanvas(240, 240).getContext("2d");
     pen.font = '240px "glyphs"';
-    pen.fillText("\\u{E005}", 0, 192);
+    pen.fillText("\\u{E005}", 0, 240);
     const ink = (x, y) => pen.getImageData(x * 10 + 5, y * 10 + 5, 1, 1).data[3];
     return [ink(12, 12), ink(12, 4), ink(0, 0)].join() === "0,255,0";
   })()`);
