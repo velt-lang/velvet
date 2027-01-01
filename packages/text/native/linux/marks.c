@@ -39,9 +39,10 @@ static bool icu(void) {
   static int there = -1;
   if (there >= 0) return there;
   there = 0;
-  // Only the newest: another one may be of a program's own.
-  void *lib = NULL;
-  int version = 120;
+  // Android's own, from 12 on, whose functions have no number in their names; before that it gives an app none. Then, on Linux, only
+  // the newest: another one may be of a program's own.
+  void *lib = dlopen("libicu.so", RTLD_NOW | RTLD_LOCAL);
+  int version = 120, numbered = !lib;
   for (; version >= 50 && !lib; version--) {
     char file[32];
     snprintf(file, sizeof file, "libicuuc.so.%d", version);
@@ -54,10 +55,10 @@ static bool icu(void) {
   snprintf(name, sizeof name, "%s_%d", #it, version); \
   if (lib && !(*(void **)&x_##it = dlsym(lib, name)) && !(*(void **)&x_##it = dlsym(lib, #it))) missing = #it;
   FUNCTIONS(FIND)
-  if (!lib) fputs("velvet: this system has no ICU (libicuuc.so): words, line ends and mixed directions of text are "
+  if (!lib) fputs("velvet: this system has no ICU (libicuuc.so, libicu.so): words, line ends and mixed directions of text are "
                   "guessed\n", stderr);
-  else if (missing) fprintf(stderr, "velvet: libicuuc.so.%d has no %s: words, line ends and mixed directions of text "
-                            "are guessed\n", version, missing);
+  else if (missing) fprintf(stderr, "velvet: libicu%s.so.%d has no %s: words, line ends and mixed directions of text "
+                            "are guessed\n", numbered ? "uc" : "", numbered ? version : 0, missing);
   else there = 1;
   return there;
 }
