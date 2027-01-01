@@ -103,7 +103,12 @@ missing, empty or outside its package stops the pack. Velvet's own two
 licences and Velt's come with `velvet/app`, the graphics library's with
 `velvet/gpu`, those of Wayland's protocols with `velvet/platform` and the
 sound decoders' with `velvet/sound`; a test holds each against the file it
-was made from. What is reached goes along: a package has no way to say
+was made from, and that each of our packages names what it holds of
+somebody else's. A package that names none has the licences beside its
+`package.velt` taken along whole, those that Velt publishes with it
+(`LICENSE`, `COPYING`, `NOTICE` and the like), and the pack says so in a
+line; one without any is named once, and the pack goes on. What is reached
+goes along: a package has no way to say
 "only sometimes", so Wayland's stand in every system's package.
 
 ## What it needs of Velt

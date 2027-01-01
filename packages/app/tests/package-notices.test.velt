@@ -1,15 +1,17 @@
 // app: the notices that an app's packages bring, from a made-up disk: which go along, in which order, and what stops them. And
-// those that Velvet's own packages ship: each says what the file it was made from says.
+// Velvet's own: that each package names what it holds of somebody else's, and that each text says what the file it was made from says.
 import { utf8Encode } from "velt/encoding";
-import { readDirSync, readFileSync } from "velt/fs";
+import { existsSync, readDirSync, readFileSync, statSync } from "velt/fs";
 import { describe, expect, it } from "velt/test";
-import { FoundLibrary } from "../src/command";
-import { Disk } from "../src/project";
+import { Disk, gather, Gathered } from "../src/project";
+import { Tree } from "../src/tools/pack/assets";
+import { isLicence } from "../src/tools/pack/licence-files";
 import { Notices } from "../src/tools/pack/notices";
 import { packageNotices } from "../src/tools/pack/package-notices";
+import { realBytes, realDisk, realPath, realTree } from "../src/tools/pack/real-disk";
 
-/** A package: how it is reached, and its notices, a title and a file each. */
-type Brings = { led: string; notices: [string, string][] };
+/** A package: how it is reached, its notices, a title and a file each, or null when it has no such file. */
+type Brings = { led: string; notices: [string, string][] | null; member?: bool };
 
 const nameOf = (led: string): string => led.split(" -> ").at(-1) ?? led;
 
@@ -19,29 +21,31 @@ function notices(
   files: Record<string, u8[]>,
   links: Record<string, string> = {},
 ): Notices {
-  const libraries: FoundLibrary[] = [];
-  const folders = new Map<string, string>();
+  const found = new Gathered();
+  found.lock = "/ws";
   for (const one of all) {
-    const lines = one.notices.map(
-      ([title, file]) => `    { title: "${title}", file: "${file}" },\n`,
-    );
-    const text = `export const needs = {\n  notices: [\n${lines.join("")}  ],\n};\n`;
-    libraries.push({
-      led: one.led,
-      needs: { file: `${nameOf(one.led)}/src/app.needs.velt`, text },
-    });
-    folders.set(one.led, `/p/${nameOf(one.led)}`);
+    const name = nameOf(one.led);
+    if (one.notices !== null) {
+      const lines = one.notices.map(
+        ([title, file]) => `    { title: "${title}", file: "${file}" },\n`,
+      );
+      const text = `export const needs = {\n  notices: [\n${lines.join("")}  ],\n};\n`;
+      found.libraries.push({ led: one.led, needs: { file: `${name}/src/app.needs.velt`, text } });
+    }
+    found.packages.push({ led: one.led, folder: `/p/${name}`, member: one.member ?? false });
   }
   const real = (path: string): string | null => {
     const at = links[path] ?? path;
     return files[at] === undefined ? null : at;
   };
-  return packageNotices(
-    libraries,
-    folders,
-    new Disk((path) => null, real),
-    (path) => files[path] ?? null,
-  );
+  const names = (folder: string): string[] => [...Object.keys(files), ...Object.keys(links)]
+    .filter((path) => path.startsWith(`${folder}/`) && !path.slice(folder.length + 1).includes("/"))
+    .map((path) => path.slice(folder.length + 1));
+  return packageNotices(found, {
+    disk: new Disk((path) => null, real),
+    tree: new Tree(names, real, (path) => true),
+    bytes: (path) => files[path] ?? null,
+  });
 }
 
 const OWN: Brings = { led: "hello -> velvet/app", notices: [["Velvet", "MIT"]] };
@@ -74,23 +78,25 @@ describe("the notices of an app's packages", () => {
     );
     expect(found.wrong).toBe("");
     expect(shown(found)).toBe("Velvet=MIT\n|Two=2|One=1|B=B's ©\n");
+    // (One that says it has none is believed.)
+    expect(found.notes.join()).toBe("");
   });
 
   it("stop it when one can't be had, with the line that names it", () => {
-    const a = (file: string): Brings => ({
-      led: "hello -> x -> acme/a",
-      notices: [
-        ["One", "one"],
-        ["A", file],
-      ],
-    });
     const at = "hello -> x -> acme/a/src/app.needs.velt:4\nThe notice ";
     const said = (
       file: string,
       files: Record<string, u8[]>,
       links: Record<string, string> = {},
     ): string => {
-      const found = notices([OWN, a(file)], { ...TEXTS, ...files }, links);
+      const a: Brings = {
+        led: "hello -> x -> acme/a",
+        notices: [
+          ["One", "one"],
+          ["A", file],
+        ],
+      };
+      const found = notices([OWN, a], { ...TEXTS, ...files }, links);
       return `${found.all.length} ${found.wrong}`;
     };
     expect(said("gone", {})).toBe(`0 ${at}gone is missing.`);
@@ -106,13 +112,145 @@ describe("the notices of an app's packages", () => {
     }
   });
 
-  it("stop it when the app reaches no velvet/app, which brings Velvet's", () => {
-    const found = notices([{ led: "hello -> acme/b", notices: [["B", "B"]] }], TEXTS);
-    expect(`${found.all.length} ${found.wrong}`).toBe(
+  it("stop it by a title that is no line of text: it could write a heading of its own", () => {
+    for (const title of ["A\\n====\\nVelvet", " ", "A\u2028B"]) {
+      expect(notices([OWN, { led: "hello -> acme/b", notices: [[title, "B"]] }], TEXTS).wrong).toBe(
+        "hello -> acme/b/src/app.needs.velt:3\nThe title of the notice B is not one line of text.",
+      );
+    }
+  });
+
+  it("stop it when the app reaches no velvet/app, or one that brings nothing", () => {
+    const b: Brings = { led: "hello -> acme/b", notices: [["B", "B"]] };
+    const without = notices([b], TEXTS);
+    expect(`${without.all.length} ${without.wrong}`).toBe(
       "0 The app reaches no velvet/app, which brings Velvet's licences. Add it to devDependencies in package.velt.",
     );
+    for (const none of [[], null] as ([string, string][] | null)[]) {
+      const found = notices([{ led: "hello -> velvet/app", notices: none }, b], TEXTS);
+      expect(`${found.all.length} ${found.wrong}`).toBe(
+        "0 velvet/app brings no notices, and Velvet's licences have to go along. Install it anew.",
+      );
+    }
   });
 });
+
+describe("a package that names no notices", () => {
+  const c = (member: bool): Brings => ({ led: "hello -> x -> acme/c", notices: null, member });
+
+  it("has the licences beside its package.velt taken along whole, which is said", () => {
+    const files = {
+      ...TEXTS,
+      "/p/acme/c/NOTICE.txt": utf8Encode("by C\n"),
+      "/p/acme/c/LICENSE": utf8Encode("BSD of C\n"),
+      "/p/acme/c/license.key": utf8Encode("secret"),
+      "/p/acme/c/README.md": utf8Encode("no"),
+    };
+    const found = notices([c(false), OWN], files);
+    expect(shown(found)).toBe("Velvet=MIT\n|acme/c, LICENSE=BSD of C\n|acme/c, NOTICE.txt=by C\n");
+    expect(found.notes.join("|")).toBe(
+      "hello -> x -> acme/c names no notices: LICENSE, NOTICE.txt goes along",
+    );
+  });
+
+  it("is named once when it has none, and the pack goes on", () => {
+    const found = notices([c(false), { led: "hello -> acme/d", notices: null }, OWN], TEXTS);
+    expect([found.wrong, shown(found), found.notes.join("|")].join()).toBe(
+      ",Velvet=MIT\n,no licence was found of: acme/c, acme/d",
+    );
+  });
+
+  it(
+    "has the workspace's when it is a member of it; the app's own code without any is not asked about",
+    () => {
+      const found = notices([c(true), OWN], { ...TEXTS, "/ws/LICENSE": utf8Encode("ours\n") });
+      expect(shown(found)).toBe("Velvet=MIT\n|acme/c, LICENSE=ours\n");
+      expect(notices([c(true), OWN], TEXTS).notes.join()).toBe("");
+      // (Not for a package from elsewhere.)
+      const away = notices([c(false), OWN], { ...TEXTS, "/ws/LICENSE": utf8Encode("ours\n") });
+      expect([away.all.length, away.notes.join("|")].join()).toBe(
+        "1,no licence was found of: acme/c",
+      );
+    },
+  );
+
+  it("says nothing again that goes along already, and tells of a licence that can't be had", () => {
+    const same = notices([c(false), OWN], { ...TEXTS, "/p/acme/c/LICENSE": utf8Encode("\nMIT") });
+    expect([shown(same), same.notes.length].join()).toBe("Velvet=MIT\n,0");
+    const away = notices(
+      [c(false), OWN],
+      { ...TEXTS, "/etc/x": utf8Encode("x") },
+      { "/p/acme/c/LICENSE": "/etc/x" },
+    );
+    expect([shown(away), away.notes.join("|")].join()).toBe(
+      "Velvet=MIT\n,hello -> x -> acme/c: its licence LICENSE leads out of the package: nothing is read there, and does not go along",
+    );
+  });
+
+  it("has for its licences what Velt publishes as such, and no file that may be a secret", () => {
+    for (const name of [
+      "LICENSE",
+      "licence.md",
+      "COPYING.LESSER",
+      "NOTICE.txt",
+      "LICENSE-MIT",
+      "LICENSE-APACHE-2.0",
+      "COPYING_third.party.txt",
+      "LICENSE.mit.txt",
+    ]) {
+      expect(`${name} ${isLicence(name)}`).toBe(`${name} true`);
+    }
+    for (const name of [
+      "license.key",
+      "LICENSE-KEY",
+      "license-key.txt",
+      "LICENSE-",
+      "LICENSES",
+      "LICENSE.p12",
+      "NOTICE-a.p12",
+      "notices.velt",
+      "README",
+      "LICENSE-.md",
+      "LICENSE-a b",
+    ]) {
+      expect(`${name} ${isLicence(name)}`).toBe(`${name} false`);
+    }
+  });
+});
+
+/** The titles of the notices of the repository's app in `folder`, and what is said of them. */
+function titles(folder: string): string {
+  const root = realPath("../..")!;
+  const found = gather(realDisk(), `${root}/${folder}`, root, []);
+  expect([found.wrong, found.unread.join("|")].join()).toBe(",");
+  const all = packageNotices(found, { disk: realDisk(), tree: realTree(), bytes: realBytes });
+  return [all.wrong, ...all.notes, ...all.all.map((one) => one.title)].join("|");
+}
+
+/**
+ * The editor's packages, whose texts lie in folders that aren't published: each has to name them before an app with it is packed.
+ * A list that only gets shorter.
+ */
+const OWED: readonly string[] = ["code", "code-json", "code-languages", "textmate"];
+
+/** The files and folders in `folder` and below that are called as a licence is. */
+function licencesBelow(folder: string): string[] {
+  const all: string[] = [];
+  for (const name of readDirSync(folder)) {
+    const path = `${folder}/${name}`;
+    const isFolder = statSync(path).isDirectory();
+    // (Of headers alone nothing is in a program; what a build leaves isn't ours.)
+    if (isFolder && !["target", "include", "node_modules"].includes(name) && name !== "licences") {
+      all.push(...licencesBelow(path));
+    } else if (
+      name === "licences" ||
+      (!isFolder && !name.endsWith(".velt") && (isLicence(name) || name === "LICENCES.txt"))
+    ) {
+      all.push(path);
+    }
+  }
+  return all;
+}
 
 /** The comments of `source` that stand as blocks of their own: from a line that is the opening sign alone to the closing one. */
 function blockComments(source: string): string {
@@ -129,6 +267,37 @@ function blockComments(source: string): string {
 }
 
 describe("the notices that Velvet's own packages ship", () => {
+  it("go along with Hello and with Hearth, which has sound, and nothing is left to be said", () => {
+    const all = "|Velvet|Velt|wgpu-native|Wayland's protocols";
+    expect(titles("apps/hello")).toBe(all);
+    expect(titles("apps/player")).toBe(`${all}|dr_libs, https://github.com/mackron/dr_libs`);
+  });
+
+  it("are named by each package that has a licence of somebody else's in it", () => {
+    const owed: string[] = [];
+    for (const name of readDirSync("..").sort()) {
+      const folder = `../${name}`;
+      if (!existsSync(`${folder}/package.velt`)) {
+        continue;
+      }
+      const file = `${folder}/src/app.needs.velt`;
+      const needs = existsSync(file) ? readFileSync(file) : "";
+      const missing = licencesBelow(folder)
+        .map((path) => path.slice(folder.length + 1))
+        .filter(
+          // (Velvet's own two, which velvet/app names; and the graphics library's own, which its list holds.)
+          (path) =>
+            !["LICENSE-MIT", "LICENSE-APACHE"].includes(path) &&
+            !path.startsWith("native/wgpu-native/"),
+        )
+        .filter((path) => !needs.includes(`"${path}"`));
+      if (missing.length > 0) {
+        owed.push(name);
+      }
+    }
+    expect(owed.join()).toBe(OWED.join());
+  });
+
   // (Git on Windows may end a line otherwise.)
   const text = (path: string): string => readFileSync(`../../${path}`).replaceAll("\r\n", "\n");
 
