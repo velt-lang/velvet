@@ -5,7 +5,7 @@ never in a circle.
 
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive` `core` `router` `rpc` `session` `web/html` `headless`; later `velvet` | 1 |
+| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive` `core` `use` `router` `rpc` `session` `web/html` `headless`; later `velvet` | 1 |
 | 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
