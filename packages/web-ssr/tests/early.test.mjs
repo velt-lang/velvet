@@ -29,7 +29,7 @@ function same(what, is, wanted) {
 /** In the page: what each way of being at a field does. */
 function kinds(script) {
   const FIELDS = `<input><input type="checkbox"><input type="checkbox" checked><input type="radio" name="r"><input type="radio" name="r" checked><input type="range"><input type="color">
-    <input type="number" value="abc"><input type="date"><input type="file"><input type="password"><input type="submit"><input type="hidden" value="h"><input value="a&#10;b"><input name="reset">
+    <input type="number" value="abc"><input type="date"><input type="file"><input type="password"><input type="submit"><input type="hidden" value="h"><input value="a&#10;b"><input name="reset"><input name="__proto__">
     <textarea>\n\nx</textarea><textarea></textarea><select><option>a<option>b</select><select><option>a<option selected>b</select><select multiple><option>a<option selected>b<option>c</select><select></select>
     <button value="v">b</button><ol><li value="3">c</li></ol>`;
   const TOUCHES = {
@@ -47,6 +47,7 @@ function kinds(script) {
     "one more option": (at) => { at("select", 2).options[0].selected = true; },
     "one more after that, which its value doesn't say": (at) => { at("select", 2).options[2].selected = true; },
     "a field called reset": (at) => { at("[name=reset]").value = "n"; },
+    "a field called __proto__": (at) => { at("[name=__proto__]").value = "n"; },
     "the focus alone": (at) => at("input").focus(),
   };
   const late = (id, html) => {
@@ -67,6 +68,38 @@ function kinds(script) {
     const stays = one.contains(section) && all() === before, said = [stays, two.textContent, document.querySelectorAll("template").length];
     __ui.kept && __ui.kept();
     return [name, ...said, one.innerHTML];
+  });
+}
+
+/** In the page: places that somebody's names, a text or a picture stand in the way of. What the place holds in the end. */
+function places(script) {
+  const late = (html) => {
+    const t = document.createElement("template");
+    t.id = "ui0";
+    t.innerHTML = html;
+    document.body.append(t);
+    __ui.late("0");
+  };
+  const CASES = [
+    ...["remove", "contains", "nextSibling", "parentNode", "matches", "querySelectorAll"].map((name) => [`a form with a button called ${name}`, `<div><!--0--><form><button name="${name}">b</button></form><p>old</p><!--/0--></div>`, "<b>new</b>"]),
+    ...["querySelectorAll", "namespaceURI", "insertBefore"].map((name) => [`inside of a form with a field called ${name}`, `<div><form><input name="${name}"><!--0-->old<!--/0--></form></div>`, "<b>new</b>"]),
+    ["a text that looks like the closing mark", "<div><!--0-->/0<p>old</p><!--/0--></div>", "<b>new</b>"],
+    ["the focus around the place", '<div tabindex="0"><!--0-->old<!--/0--></div>', "<b>new</b>", "div"],
+    ["a picture", "<div><svg><!--0--><rect></rect><!--/0--></svg></div>", '<circle r="1"></circle><linearGradient gradientUnits="userSpaceOnUse"></linearGradient>'],
+  ];
+  return CASES.map(([name, before, html, focus]) => {
+    document.body.innerHTML = before;
+    (0, eval)(script);
+    if (focus) document.querySelector(focus).focus();
+    let wrong = "";
+    try {
+      late(html);
+    } catch (e) {
+      wrong = e.message;
+    }
+    const all = document.querySelector("div").innerHTML, place = all.slice(all.indexOf("<!--0-->") + 8, all.indexOf("<!--/0-->"));
+    const other = [...document.querySelectorAll("svg *")].filter((e) => e.namespaceURI !== "http://www.w3.org/2000/svg").length;
+    return [name, wrong, place, other, html];
   });
 }
 
@@ -103,9 +136,13 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 try {
   await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
     await tab.send("Page.enable");
-    const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `(${kinds})(${JSON.stringify(script)})`, returnByValue: true });
-    if (e) throw new Error(e.exception?.description ?? e.text);
-    for (const [name, ...is] of result.value) same(`a place where somebody was at: ${name}`, is, [name !== "nobody", "one", 0, "<!--0--><b>zero</b><!--/0-->"]);
+    const inPage = async (run) => {
+      const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `(${run})(${JSON.stringify(script)})`, returnByValue: true });
+      if (e) throw new Error(e.exception?.description ?? e.text);
+      return result.value;
+    };
+    for (const [name, wrong, place, other, html] of await inPage(places)) same(`a place: ${name}`, [wrong, place, other], ["", html, 0]);
+    for (const [name, ...is] of await inPage(kinds)) same(`a place where somebody was at: ${name}`, is, [name !== "nobody", "one", 0, "<!--0--><b>zero</b><!--/0-->"]);
     const whole = ["oneinner []", "two []"];
     same("nobody was there: all is put in at once", await page(tab, server, "0"), [whole, whole, 0]);
     same("typed in the first: it stays, and the second is there; then the script is known not to come", await page(tab, server, "document.querySelector('input').value = 'Kin'; 0"), [["… [Kin]", "two []"], whole, 0]);
