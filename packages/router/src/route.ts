@@ -72,8 +72,11 @@ export abstract class AnyRoute {
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
-  /** It says the type of its params, and is never read. */
-  protected readonly kind: A | null = null;
+  /**
+   * It says the type of its params, and is never there. (No field: a route is a constant of a module that every request of a server reads, and a
+   * field whose type is a parameter keeps such a constant from being read without a lock.)
+   */
+  protected kindOf?(): A;
   readonly query: Q;
 
   constructor(path: string, query: Q) {
