@@ -54,7 +54,8 @@ else {
     "Terminal=false" "Categories=$categories" "StartupWMClass=$name"
   if [ -n "$types" ]; then echo "MimeType=$types"; fi
 } > "$made/share/$name.desktop"; fi
-sed "s/@NAME@/$name/g; s/@TITLE@/$title/g" "$here/install.sh" > "$made/install.sh"
+# (Its line for the variant's name only where the package has one.)
+sed "s/@NAME@/$name/g; s/@TITLE@/$title/g; ${written:+s/^@VARIANT@ //;} /^@VARIANT@ /d" "$here/install.sh" > "$made/install.sh"
 chmod 755 "$made/install.sh"
 
 licences "$made/share/LICENCES.txt"

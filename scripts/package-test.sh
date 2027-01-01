@@ -51,6 +51,10 @@ all() {
   is "with the plan's own desktop file" 0 '^Name=From the plan$'
   tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/velvet-variant > "$work/said" 2>&1; code=$?
   is "and the name of its copy" 0 '^staging$'
+  tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/install.sh > "$work/said" 2>&1; code=$?
+  is "which its install.sh takes along" 0 '^install -m 644 "\$from/share/velvet-variant" "\$to/share/"$'
+  packs 2.35 libm.so.6 "" "$version"; tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/install.sh > "$work/said" 2>&1
+  ! grep -q 'VARIANT\|velvet-variant" "\$to' "$work/said"; code=$?; is "one without a plan installs no such name" 0 '^install -m 755'
   packs 2.36 libm.so.6 "" "$version"; is "one for newer systems isn't" 1 'needs glibc 2.36'
   packs 2.35 libsome.so.1 "" "$version"; is "one with a library that may be missing isn't" 1 'may not have: libsome.so.1'
   packs 2.35 libm.so.6 "at /home/somebody/code/one.velt" "$version"; is "one that names a home folder isn't" 1 'folder of this machine: /home/somebody/'
@@ -78,6 +82,8 @@ without linux.sh 'names_no_folder' ':'
 without linux.sh 'm4a) ;;' 'm4a) types+="audio/mp4;" ;;'
 without linux.sh '"$written/share/velvet-variant" "$made/share/"' '"$made/share/"'
 without linux.sh 'if [ -n "${written:-}" ]; then' 'if false; then'
+without linux.sh '${written:+s/^@VARIANT@ //;} ' ''
+without linux.sh ' /^@VARIANT@ /d' ''
 without common.sh '[ "$has" = "$made" ]' 'true'
 without common.sh 'cat "$graphics"' ':'
 without common.sh 'with one later change of their own' ''

@@ -17,8 +17,8 @@ case "$to" in *[\"\`\$\\%]*) echo "install.sh: can't write $to into a .desktop f
 mkdir -p "$to/bin" "$to/share" "${entry%/*}"
 install -m 755 "$from/bin/@NAME@" "$to/bin/"
 install -m 644 "$from/share/@NAME@.png" "$from/share/LICENCES.txt" "$to/share/"
-# (Which copy of the app this is: the program reads it there.)
-if [ -f "$from/share/velvet-variant" ]; then install -m 644 "$from/share/velvet-variant" "$to/share/"; fi
+# Which copy of the app this is: the program reads it there. (The line is there in a package whose app has an app.config.velt.)
+@VARIANT@ install -m 644 "$from/share/velvet-variant" "$to/share/"
 rm -rf "$to/share/assets"
 if [ -d "$from/share/assets" ]; then cp -R "$from/share/assets" "$to/share/"; fi
 sed "s|^Exec=@NAME@|Exec=\"$to/bin/@NAME@\"|; s|^Icon=.*|Icon=$to/share/@NAME@.png|" "$from/share/@NAME@.desktop" > "$entry.new"
