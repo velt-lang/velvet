@@ -43,7 +43,8 @@ export class Issues {
 const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
 
 export const useForm = (options: Options, { signal }: Context, over: Over | null = null) => {
-  const values = signal<Values | undefined>(options.first && { ...options.first });
+  // (None or one, in a list: a signal of an object is that object itself in a page, and has no `value` to put another in.)
+  const values = signal<Values[]>(options.first ? [{ ...options.first }] : []);
   const told = signal<Issue[]>(over?.issues ?? []);
   const typed = signal<Typed[]>(over?.texts ?? []);
   const touched = signal<string[]>([]);
@@ -54,12 +55,13 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   };
   const tried = signal(!!over && (!!over.issues || over.error !== null));
   const dirty = signal(false);
-  const error = signal<Error | null>(over?.error == null ? null : new Error(over.error));
+  // (In a list as well: an error is an object.)
+  const error = signal<Error[]>(over?.error == null ? [] : [new Error(over.error)]);
   const pending = signal(false);
   const result = signal<unknown[]>([]);
   const all = () => {
-    if (!values.value) throw new Error(NO_FIELDS);
-    return values.value;
+    if (!values.value.length) throw new Error(NO_FIELDS);
+    return values.value[0];
   };
   const check = (of: Values) => {
     const issues = new Issues();
@@ -71,7 +73,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   // (Counts the resets: an answer that comes after one is thrown away.)
   let round = 0;
   const rules = () => {
-    const now = values.value;
+    const now = values.value[0];
     if (now && now !== checked) found = check(now);
     checked = now;
     return found;
@@ -86,7 +88,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     set value(next: unknown) {
       unread(name, null, "");
       if (Object.is(all()[name], next)) return;
-      values.value = { ...all(), [name]: next };
+      values.value = [{ ...all(), [name]: next }];
       dirty.value = true;
       if (told.value.some((i) => i.field === name)) told.value = told.value.filter((i) => i.field !== name);
     },
@@ -97,13 +99,10 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     tried.value = true;
     if (pending.value) return;
     if (input === undefined && typed.value.length) return;
-    if (input === undefined && !values.value) {
-      error.value = new Error(NO_FIELDS);
-      return;
-    }
     const at = round;
-    const sent = input === undefined ? all() : input;
-    const wrong = check(sent as Values);
+    // (A page has no types when it runs: without fields and without an input it may be a button alone, which sends nothing, and whoever takes it says whether that will do.)
+    const sent = input === undefined ? values.value[0] : input;
+    const wrong = sent ? check(sent as Values) : [];
     if (wrong.length) {
       told.value = input === undefined ? [] : wrong;
       return;
@@ -114,13 +113,13 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       if (at !== round) return;
       result.value = [got];
       told.value = [];
-      error.value = null;
+      error.value = [];
     } catch (e) {
       if (at !== round) return;
       const issues = over?.issuesOf(e) ?? null;
       const whole = issues?.find((i) => i.field === "");
       told.value = issues ?? [];
-      error.value = issues ? (whole ? new Error(whole.says) : null) : e instanceof Error ? e : new Error(`${e}`);
+      error.value = issues ? (whole ? [new Error(whole.says)] : []) : [e instanceof Error ? e : new Error(`${e}`)];
     }
     pending.value = false;
   };
@@ -159,7 +158,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     },
     get error() {
       const whole = tried.value ? rules().find((i) => i.field === "") : undefined;
-      return whole ? new Error(whole.says) : error.value;
+      return whole ? new Error(whole.says) : error.value[0] ?? null;
     },
     get result() {
       return result.value[0];
@@ -168,13 +167,13 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     send,
     reset(first?: Values) {
       const again = first ?? options.first;
-      values.value = again && { ...again };
+      values.value = again ? [{ ...again }] : [];
       told.value = [];
       typed.value = [];
       touched.value = [];
       tried.value = false;
       dirty.value = false;
-      error.value = null;
+      error.value = [];
       pending.value = false;
       round += 1;
       result.value = [];
