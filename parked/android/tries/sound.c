@@ -24,6 +24,7 @@ int main(void) {
   if (AAudio_createStreamBuilder(&b)) return 1;
   AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
   AAudioStreamBuilder_setChannelCount(b, 2);
+  AAudioStreamBuilder_setSampleRate(b, 48000); // what we mix in: the system turns it into the device's
   AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
   AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
   AAudioStreamBuilder_setDataCallback(b, fill, NULL);

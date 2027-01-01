@@ -45,6 +45,10 @@ Android 12 on (`libicu.so`).
 | `marks.c` | with ICU: the 20 or so functions it takes are C and stay as they are. `libicu.so` from Android 12; for 10 and 11 the same rules by `java.text`/`android.icu` through the host, or an ICU of our own (its data alone is some MB). Hyphens: no library of the system's for C; none at first |
 | `desktop.c` | not needed: the system's font is `sans-serif`; the user's size comes from the configuration (`fontScale`, not linear since Android 14) |
 
+Tried with `tries/fonts.c`: the list takes 0.2 s in an emulator, so it is made once and aside; the choice for a text takes 0.05 to 0.9 ms, looks at the
+language (the same Chinese character from the Japanese or the Chinese font of one file), says how many units of the text it holds for, and works only in an app:
+a bare process without Java's fonts ends in it.
+
 The alternative, drawing glyphs by Java's `Canvas` and measuring by `TextRunShaper` (Android 12), leaves out 10 and 11 and crosses to Java for each run. Not
 taken. FreeType here and HarfBuzz there give the same pictures as on Linux, so its golden images can be compared.
 
@@ -59,6 +63,9 @@ AAudio, in the system since Android 8.1. `device.h` fits it one for one:
 | `vsnd_device_gone` | the error callback (`AAUDIO_ERROR_DISCONNECTED`: headphones were pulled out) sets it, and rings `vsnd_output_look`; closing happens on another thread, never in the callback |
 | `vsnd_device_latency` | `AAudioStream_getTimestamp` |
 | thread, clock, bell | the lower half of `linux/device.c` as it is |
+
+Tried with `tries/sound.c` on Android 11 in an emulator whose device has 44,100: a stream of 48,000 opens, its callback gets 960 frames at a time, and the time
+stamp is there. How late it is can be said of a real phone only.
 
 Of Linux stay thread, clock, bell and `file.c`; `pipewire.c` and `alsa.c` go. On "paused" the stream is stopped, or it holds the processor awake.
 
