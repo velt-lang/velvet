@@ -22,7 +22,9 @@ const WGPUBlendState *vgpu_blend_of(int32_t blend) {
   static const WGPUBlendState blends[] = {{MIX(One, OneMinusSrcAlpha), MIX(One, OneMinusSrcAlpha)},
                                           {MIX(One, OneMinusSrcAlpha), MIX(One, OneMinusSrcAlpha)},
                                           {MIX(One, One), MIX(One, One)},
-                                          {MIX(Dst, OneMinusSrcAlpha), MIX(One, OneMinusSrcAlpha)}};
+                                          {MIX(Dst, OneMinusSrcAlpha), MIX(One, OneMinusSrcAlpha)},
+                                          {MIX(One, OneMinusSrcAlpha),
+                                           {WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One}}};
 #undef MIX
   return blend ? &blends[blend] : NULL;
 }
