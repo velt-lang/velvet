@@ -259,7 +259,7 @@ program serves every variant.** The packer writes the chosen name beside
 it, as a small file in the packed app, and `appVariant()` reads that once,
 before a window exists. On Android a packed file is none on disk, so our
 Java host hands the name over at the start. The platform passes it on
-with `packedBy` of `velvet/app/running` as it is loaded. `appVariant()`
+with `packedBy` of `velvet/app/packed` as it is loaded. `appVariant()`
 asks that first and looks elsewhere only when no name was packed. A packed
 name that is none is an error and never a reason to look elsewhere. Under
 `velt dev` and `velt run` it is an environment variable, and `dev` without
