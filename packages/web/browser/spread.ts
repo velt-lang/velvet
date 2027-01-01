@@ -63,6 +63,8 @@ export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = f
       else if (__DEV__) console.warn(STYLE);
     }
   }
+  // (What a server wrote stays as it is, a style too that the page has no code for; a development build says that no later change of it will show.)
+  else if (__DEV__ && !more.style && typeof now.style === "object" && now.style !== null) console.warn(STYLE);
   setHandlers(el, now);
   // (After the others: what an input is, its `type` says.)
   setModel(el as HTMLInputElement, now.model, found);

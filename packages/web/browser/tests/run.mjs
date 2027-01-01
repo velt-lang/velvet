@@ -51,6 +51,8 @@ const SPREADS = [
   ["spread", false, false, '<p title="a title" lang="en">x</p>', "a spread that holds no style: nothing of a style is in the page's script"],
   ["spread-look", false, true, '<p title="a title" style="color: red; padding-left: 2px;">x</p>', "a spread whose style another file made and named: the page has the code, and the style"],
   ["spread-made-up", false, false, '<p title="a title">x</p><i style="color: blue">y</i> ', "a spread whose style has a name that is put together: an object is left out, a text is an attribute"],
+  ["spread-data", false, false, '<p title="a title" style="color: red;">x</p> 0 <p title="another" style="color: red;">x</p> ', "a spread whose style came as data, in a server's page: what the server wrote stays at the takeover, and a later change of it does nothing"],
+  ["spread-data", true, false, `<p title="a title" style="color: red;">x</p> 1 <p title="another" style="color: red;">x</p> ${WARNS}|${WARNS}`, "the same in a development build: said at the takeover, and at the change"],
   ["spread-made-up", true, false, `<p title="a title">x</p><i style="color: blue">y</i> ${WARNS}`, "the same in a development build: it is left out, and said why"],
 ];
 async function spreading() {
