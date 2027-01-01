@@ -392,7 +392,9 @@ BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt 
 
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 
-What this step leaves open, on purpose, until step 5: nothing slows somebody down who tries a thousand passwords.
+`BOOKS_PEOPLE` is for trying alone: its people are parted by blanks, so no password has one, and a password on a command line stays in the shell's
+history. What this step leaves open, on purpose, until [the second part](full-stack-more.md): nothing slows somebody down who tries a thousand
+passwords.
 
 More: [`defineSession`](../packages/session/src/session.velt), [`defineAccess`](../packages/session/src/access.velt); what the shelf does beyond
 this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/shelf/README.md).
