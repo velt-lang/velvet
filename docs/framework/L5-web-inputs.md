@@ -7,7 +7,7 @@
 
 ## What is there
 
-`place.ts`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea. `portal.ts`: content whose place is
+`model.ts`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea. `portal.ts`: content whose place is
 elsewhere, without a component for it yet.
 
 ## What to do
