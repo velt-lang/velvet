@@ -22,7 +22,7 @@ export class ChildPart extends Part {
     const c = (this.c = v.c as any);
     this.key = v.key;
     const Class: PropsClass = (c.props ??= propsClass());
-    const given = bound(c, v.props);
+    const given = bound(v.props);
     fieldsOf(Class, given);
     const props = (this.props = new Class(given));
     const setup = c.setup as ((cx: Context) => () => unknown) | undefined;
@@ -75,7 +75,7 @@ export class ChildPart extends Part {
 
   patch(v: unknown): boolean {
     if (!(v instanceof Child) || v.c !== this.c || v.key !== this.key) return false;
-    const { props } = this, old = props.$now, now = bound(this.c, v.props, old);
+    const { props } = this, old = props.$now, now = bound(v.props, old);
     let same = true;
     // A new function in an `on…` prop is there for who calls it, and no reason to render.
     for (const name in now) if (now[name] !== old[name] && !(ON.test(name) && typeof now[name] === "function" && typeof old[name] === "function")) same = false;

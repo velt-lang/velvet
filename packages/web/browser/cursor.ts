@@ -6,7 +6,7 @@ import type { N } from "./part";
 /** Whether it was said that a page isn't what the app makes: one line is enough, as one thing that is wrong brings others. */
 export const said = { once: false };
 export function differs(found: N, wanted: string): void {
-  if (!said.once) console.warn("takeover: the page has", found, "where the app makes", wanted);
+  if (!said.once) console.warn("takeover: the page has", found, "instead of", wanted);
   said.once = true;
 }
 

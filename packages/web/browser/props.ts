@@ -1,10 +1,10 @@
-// The props that a component sees, and the models among them.
+// The props that a component sees, and the model among them.
 
 import { placeOf, readerNow, track, type Effect, type Place, type Readers } from "./signal";
 
 /** `model={() => state.name}`, or one that is passed on, as something with a value. */
 export class Bound implements Place {
-  constructor(private of: Place | (() => unknown)) {}
+  constructor(public of: Place | (() => unknown)) {}
   get value(): any {
     return typeof this.of === "function" ? this.of() : this.of.value;
   }
@@ -53,19 +53,11 @@ export function fieldsOf(c: PropsClass, props: Record<string, unknown>): void {
 /** What `<Row {...props} />` passes on. */
 export const spread = (v: any): object => (v instanceof Props ? v.$now : v);
 
-/** The props with their `model`s as something with a value: the same one as long as the component is there. */
-export function bound(c: any, given: Record<string, unknown>, old?: Record<string, unknown>): Record<string, unknown> {
-  let out = given;
-  for (const name in given) {
-    if (name !== "model" && !name.startsWith("model:")) continue;
-    if (out === given) out = { ...given };
-    const to = name === "model" ? name : name.slice(6), was = old?.[to], v = given[name];
-    if (to !== name) delete out[name];
-    // A function that is written anew in each render reads the same place, or another: asked each time.
-    if (was instanceof Bound) {
-      (was as any).of = v;
-      out[to] = was;
-    } else out[to] = new Bound(v as any);
-  }
-  return out;
+/** The props with their `model` as something with a value: the same one as long as the component is there. */
+export function bound(given: Record<string, unknown>, old?: Record<string, unknown>): Record<string, unknown> {
+  const { model } = given as { model?: any }, was = old?.model;
+  if (model === undefined) return given;
+  // (A function that is written anew in each render reads the same place, or another: asked each time.)
+  if (was instanceof Bound) was.of = model;
+  return { ...given, model: was instanceof Bound ? was : new Bound(model) };
 }

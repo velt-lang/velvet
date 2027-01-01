@@ -1,10 +1,10 @@
 // web: the page isn't what the app would write: a browser's extension or a translator has been at it, or the server knew something else. It is mended, what fits
 // is kept, one line says so, and nothing is thrown.
 
-import { type Child, hydrate } from "velvet/core";
+import { type Child, type Define, hydrate } from "velvet/core";
 import { component } from "velvet/web/page";
 import { said } from "../cursor";
-import { html, press, same, settled, test } from "./kit";
+import { html, press, same, settled, shown, test } from "./kit";
 
 const Row = component<{ of: string }>(({ props }) => () => <li class="row">{props.of}</li>);
 const App = component(({ signal }) => {
@@ -93,4 +93,29 @@ test("takeover: what was typed and opened before the script came counts, and isn
   hydrate(Box, root);
   await settled();
   same([root.querySelector("details")!.open, root.querySelector("textarea")!.value, root.querySelector("i")!.textContent], [true, "typed", "typed"]);
+});
+
+test("a model given to a component may be another one in the next render", async (root) => {
+  const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
+  const Box = component(({ signal }) => {
+    const a = signal("a"), b = signal("b"), first = signal(true);
+    return () => <p><Field model={first.value ? a : b} /><button onClick={() => { first.value = false; }} /></p>;
+  });
+  await shown(Box, root);
+  press(root);
+  await settled();
+  same([root.querySelector("input")!.title, root.querySelector("input")!.value], ["b", "b"]);
+});
+
+test("takeover of the page's own body leaves what follows the app", async (root) => {
+  const was = [...document.body.childNodes], line = document.createElement("hr");
+  document.body.replaceChildren(document.createElement("p"), line);
+  const warn = console.warn;
+  console.warn = () => {};
+  hydrate(component(() => () => <p>app</p>), document.body);
+  console.warn = warn;
+  await settled();
+  const seen = html(document.body);
+  document.body.replaceChildren(...was);
+  same([seen, root.isConnected], ["<p>app</p><hr>", true]);
 });

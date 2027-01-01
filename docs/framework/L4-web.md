@@ -30,12 +30,13 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `sent.ts` | what the server's page brought and still sends |
 | `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts` | `inject` and `provide`, `watch`, `onSleep` and `onWake`, `expose` of a context |
 | `view.ts` | `numeric`, `trimmed` … |
-| `nodes.ts`, `cursor.ts` | nodes made from JSX; where something goes, and the server's node that is there. The page's files work on nodes themselves, without a layer between |
+| `nodes.ts`, `cursor.ts` | nodes made from JSX; where something goes, and the server's node that is there. The page's files work on nodes themselves, without a layer between. `Cursor` mends a page that isn't what the app makes |
 
 ## What to do
 
 1. **Types that are true** (there): `browser/types` compares the code with `index.d.ts`, `browser/tests` are the page's own tests, in a browser. Every new name in both.
-2. **Takeover** where the page differs from the server's: one warning that names the component, the page mended, nothing thrown.
+2. **Takeover** where the page differs from the server's (there): what fits is kept, what is in between or left over goes, a text and an attribute are set, and one line in the
+   console says where it began. Left: the component's name in that line, which the page doesn't know yet.
 3. **Speed:** `scripts/budgets.sh page`. Far from the version by hand are a signal that every row reads, every tenth row and a swap.
 4. **Development builds:** a list without keys, a signal written in a render, a prop that setup took out and that changed, a link that was left out.
 5. **Sleep and wake:** they are there, by `visibilitychange`; left is what a page is told before it is frozen.
