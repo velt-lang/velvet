@@ -221,6 +221,8 @@ over.leave = (why) => (why === "escape" ? asked?.escape() ?? false : why === "ou
 - `escape()` and `outside()` say whether it closed: false when it isn't open or is to be kept open. `press(name)` is true for Escape while it is
   open, also when it stays open: the key is the dialog's then, and the page does nothing else with it.
 - Closing one that is closed says nothing; `onClose` hears each closing once.
+- `show()`, `close()`, `escape()`, `outside()` and `press()` read the model without following it: an effect that calls one of them is not
+  run again because the dialog opened or closed.
 - **What it leaves to the target:** being above all else, the focus going in, staying in and coming back, and what a reader is told (a name by
   `aria-labelledby` or `label`). The part never moves the focus.
 
