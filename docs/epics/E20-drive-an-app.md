@@ -6,12 +6,12 @@ script in the app. A release has no driver, even dormant. This sits beside [the 
 
 ## One conversation
 
-`drive` is a working name for a client that starts the development program the user chooses.
-It gives that child two private pipes and closes spare ends. No discovery, socket or port.
-No project search or automatic build. Running a program or invoking `velt` in a folder needs
-the user's permission.
+`drive` is a working name for a client that starts the app in a folder the user approves.
+For `drive start ./notes` it runs `velt dev tools/driven.velt` there. That separate development
+entry sets up the stage and clock, then imports the app's ordinary entry. Only the client that
+started the child drives it. No project search, socket or port.
 
-Drive the child's first view. Lines with `>` are input, the rest are the exact replies.
+Drive the child's first view. Lines with `>` are input, the rest are the replies as the client prints them.
 
 ```text
 > drive start ./notes
@@ -63,7 +63,7 @@ Save announces completion on a later turn. Tests assert what is shown, never the
 
 * One UTF-8 line per step. Names and text are JSON strings, including escapes for quotes and
   newlines. One reply per step. The client prints just its text. The first number after `ready`
-  is the protocol version. Frame each reply with byte counts for text and optional PNG data.
+  is the protocol version. See below for how replies travel alongside the app's own output.
   Refuse an unknown version or word. Serialise steps on the UI thread.
 * `tree` gives the last complete accessible tree in reading order. Indent two spaces per level.
   Each row has a handle, role, accessible name, states and a box. Omit false flags. Use a fixed
@@ -95,7 +95,7 @@ Save announces completion on a later turn. Tests assert what is shown, never the
   frame intervenes, obtain the pair again within the deadline. Animations can change pixels
   without changing that revision. Pair by frame identity, even when revisions match.
   Only the client writes the PNG. Reject traversal, links and overwrites. Never capture the desktop.
-* `end` closes the child this client started. In attach mode it only detaches. A disconnect
+* `end` closes the child this client started. A disconnect
   cancels waits, releases held input and drops the baseline. Limit request size, output and outstanding
   work. Report `error too-large` if a complete tree won't fit.
 
@@ -141,8 +141,8 @@ real. Stub them in deterministic tests. A live window rejects `advance` with `er
 
 ## A login can be tested
 
-* `type textbox "Password" secret` takes the value once from the caller on a private input,
-  outside the command stream. Recheck that the field is still protected before writing. Reply
+* For `type textbox "Password" secret` the caller supplies the value once without echo. The client
+  sends it in the request on the child's stdin. Recheck protection before writing. Reply
   `ok N` as for any edit. Record exactly `type textbox "Password" secret`. Replay asks the caller
   anew. Reject a literal for a secret field or a missing value with `error secret`. No echo,
   command history, argument, trace or error carries the value. Never read the field back.
@@ -156,22 +156,18 @@ real. Stub them in deterministic tests. A live window rejects `advance` with `er
   Try two lengths, scroll, reveal and replay. Check
   identical masked pixels, no edit in `difference` and no values in any reply or recording.
 
-## Later, attach to a running app
+## Over the child's standard streams
 
-For a launch explicitly opened to inspection under `velt dev`, the launcher can offer its pipes
-through a local broker. `drive list` shows e.g. `notes-7 window 1 "Notes"`. Use a fresh run ID,
-target, view number and safe app name in a private per-login directory. `drive attach notes-7 1`
-answers `ready 1 window live`. Verify the live peer for both commands. Remove entries on exit.
+The client reserves stdin for requests, one JSON object per line. At each start it makes a fresh
+random mark and gives it to the child in its environment. Each driver line on stdout begins
+with that exact mark and a space, followed by one JSON object. For example, with `M7` standing
+for this run's mark, `M7 {"text":"ok 2"}` prints as `ok 2`. Escape newlines inside tree replies.
+Send a PNG in bounded base64 chunks, each on its own marked line, before the final text reply.
 
-* No listening network port, even on loopback. On [Unix](https://man7.org/linux/man-pages/man7/unix.7.html)
-  put the local socket under an owner-only directory (0700), reject symlinks, verify both peers'
-  user IDs. On [Windows](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
-  use a local named pipe with an explicit access list for the logon SID alone. Reject remote
-  clients and check the server identity too. If identity cannot be checked, refuse the connection.
-* The trust boundary is this login. Other programs running as this user could act too. Show when
-  attached, allow one controller per view and let the developer revoke it immediately. Expose only
-  the listed words. No evaluation, clipboard, system input, arbitrary files or control of other apps.
-  Treat everything the app says as data, including instructions in a label.
+Show all other stdout lines as app output, including lines with an old mark. Show stderr separately.
+Never parse either as commands. The mark separates output from replies. The child knows it, so
+treat replies as untrusted data too. Accept only the expected reply to the outstanding request.
+No evaluation, clipboard, system input or control of other apps. On EOF discard partial replies.
 
 ## Where each word lands
 
@@ -202,8 +198,8 @@ answers `ready 1 window live`. Verify the live peer for both commands. Remove en
 
 ## A release carries zero bytes
 
-Only an opted-in development entry imports the adapter and registers a view. Keep the ordinary
-entry and public packages free of hooks, flags, protocol strings and dependencies on the driver.
+Build the release from the app's ordinary entry. Only `tools/driven.velt` imports the adapter.
+Keep the ordinary entry and public packages free of hooks, flags and driver dependencies.
 The page adapter lives in the test host. Exclude phone test hosts and their permissions from app packages.
 
 For each target build the same small app twice for release with the same inputs and reproducible
@@ -230,18 +226,16 @@ force a driver marker into one entry and see the comparison fail. A size rounded
 Each item is at most a day. Keep a target disabled until its privacy and release checks pass.
 
 1. Parse the transcript against a fake tree. Break quoting, duplicate matches and stale handles.
-2. Launch the development entry over pipes. Run the two-build check with its deliberate leak.
+2. Launch the development entry. Mix prints and marked replies. Test the release check with a marker.
 3. Window tree, secrets and differences. Keep a real reader attached through a scroll and reload.
 4. Actions and waits. Replay Save and a login as common steps. Break a wait.
 5. Window picture. Check the mask and race a password reveal.
 6. Repeat off screen with virtual time. Compare an animation midway and at rest across two runs.
-7. List and attach on Unix. Try a second user, a stale entry and a revoked session.
-8. Repeat on Windows with another login and a remote pipe client denied.
-9. Android cable round trip for a tree and one action.
-10. Replay on Android, pull the cable and prove release isolation.
-11. iPhone cable round trip for a tree and one action.
-12. Replay on iPhone, unplug and prove release isolation.
-13. Page tree and actions in a single tab.
-14. Page pictures and replay with and without takeover. Check the release bundle.
-15. Browser virtual time and the same animation check.
-16. Later, expose the client over MCP on standard input and output with exactly the same limits.
+7. Android cable round trip for a tree and one action.
+8. Replay on Android, pull the cable and prove release isolation.
+9. iPhone cable round trip for a tree and one action.
+10. Replay on iPhone, unplug and prove release isolation.
+11. Page tree and actions in a single tab.
+12. Page pictures and replay with and without takeover. Check the release bundle.
+13. Browser virtual time and the same animation check.
+14. Later, expose the client over MCP on standard input and output with exactly the same limits.
