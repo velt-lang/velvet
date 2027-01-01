@@ -105,31 +105,33 @@ export class Form {
 
   /** The path for these params, encoded. Throws where another address, or none, would come of it. */
   write(params: any): string {
-    const parts: string[] = [];
+    let path = "";
     for (const { kind, text } of this.parts) {
       if (kind === "fixed") {
-        parts.push(encodeURIComponent(text));
-        continue;
+        path += `/${encodeURIComponent(text)}`;
+      } else {
+        // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
+        const value: any = params?.[text];
+        if (typeof value !== "string" || value === "") {
+          throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
+        }
+        const pieces = piecesOf(kind, value as string);
+        if (pieces === null) {
+          throw this.#wrong(
+            DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
+          );
+        }
+        const written = pieces.map(encodeURIComponent).join("/");
+        path += `/${written}`;
+        // ("." and "..", a backslash, a control character: no browser leaves them as they are. Asked of the path as far as it is written: what is fixed in it
+        // was asked when the route was made. A param that the encoding left as it was, without a dot, is letters, digits and signs that nobody reads
+        // otherwise: most are so, and they aren't asked.)
+        if ((written !== value || written.includes(".")) && ownPath(path) === null) {
+          throw this.#wrong(DEV ? "no address can have these params" : "8");
+        }
       }
-      // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
-      const value: any = (params ?? {})[text];
-      if (typeof value !== "string" || value === "") {
-        throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
-      }
-      const pieces = piecesOf(kind, value as string);
-      if (pieces === null) {
-        throw this.#wrong(
-          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
-        );
-      }
-      parts.push(...pieces.map((p) => encodeURIComponent(p)));
     }
-    const path = `/${parts.join("/")}`;
-    // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
-    if (ownPath(path) === null) {
-      throw this.#wrong(DEV ? "no address can have these params" : "8");
-    }
-    return path;
+    return path || "/";
   }
 
   #wrong(what: string): RangeError {
@@ -170,7 +172,7 @@ export function readPath(address: string): Address | null {
   const raw = given.split("/").filter((p) => p !== "");
   const path = `/${raw.join("/")}`;
   const to = path === given ? "" : path + ask + hash;
-  return { parts: raw.map((p) => decodeURIComponent(p)), to, search: ask.slice(1), hash };
+  return { parts: raw.map(decodeURIComponent), to, search: ask.slice(1), hash };
 }
 
 /** What stands before the first `sign`, and the rest with it. */
