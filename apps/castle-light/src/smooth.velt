@@ -1,0 +1,193 @@
+// castle-light: few rays a pixel made smooth: over the pictures before, where the same place of the same stone was, and then along the surface.
+
+import {
+  gpu,
+  GpuCode,
+  gpuCode,
+  Texture2D,
+  vec2i,
+  Vec2i,
+  Vec3f,
+  vec3f,
+  vec4f,
+  Vec4f,
+  WritableTexture2D,
+} from "velt/gpu";
+import type { Eye } from "./camera";
+import { turnedBack } from "./segment";
+import { POSE } from "./tree";
+
+/** So many pictures count at most. */
+const LONGEST: f32 = 32.0;
+/** After the light has changed at a place, what was there before counts as no more than this. */
+const SHORT: f32 = 4.0;
+
+function turned(x: f32, y: f32, z: f32, w: f32, v: Vec3f): Vec3f {
+  return turnedBack(-x, -y, -z, w, v.x, v.y, v.z);
+}
+
+/** Where the place `at` of the stone with the number `n` (from 1; 0: the ground) was before the stones moved. */
+function before(at: Vec3f, n: f32, poses: readonly f32[], was: readonly f32[]): Vec3f {
+  if (n < 1.0) {
+    return at;
+  }
+  const k = ((n as u32) - 1) * POSE;
+  const own = turnedBack(
+    poses[k + 4],
+    poses[k + 5],
+    poses[k + 6],
+    poses[k + 7],
+    at.x - poses[k],
+    at.y - poses[k + 1],
+    at.z - poses[k + 2],
+  );
+  return turned(was[k + 4], was[k + 5], was[k + 6], was[k + 7], own) +
+    vec3f(was[k], was[k + 1], was[k + 2]);
+}
+
+function inside(at: Vec2i, size: Vec2i): bool {
+  return at.x >= 0 && at.y >= 0 && at.x < size.x && at.y < size.y;
+}
+
+/** Whether `other` lies on the surface through `at` that looks along `facing`. */
+function sameSurface(at: Vec3f, facing: Vec3f, other: Vec4f, way: Vec4f): bool {
+  return way.w > 0.0 && way.xyz.dot(facing) > 0.9 && Math.abs((other.xyz - at).dot(facing)) < 0.05;
+}
+
+/**
+ * The new light mixed with that of the pictures before. Of each pixel: the light, how many pictures are in it, and how far (squared) it may be off. What
+ * was there before isn't believed further than the new light of the pixels around allows: so a lamp that is suddenly seen is there at once.
+ */
+@gpu
+export function overTime(
+  fresh: Texture2D,
+  where: Texture2D,
+  facing: Texture2D,
+  had: Texture2D,
+  whereWas: Texture2D,
+  into: WritableTexture2D,
+  eyeWas: Eye,
+  poses: readonly f32[],
+  posesWas: readonly f32[],
+): void {
+  for (let y: i32 = 0; y < into.size().y; y++) {
+    for (let x: i32 = 0; x < into.size().x; x++) {
+      const size = into.size();
+      const p = vec2i(x, y);
+      const at = where.load(p, 0);
+      const way = facing.load(p, 0);
+      if (way.w <= 0.0) {
+        into.store(p, vec4f(0.0, 0.0, 0.0, 0.0));
+        continue;
+      }
+      // The new light around, and how much it jumps.
+      let sum: f32 = 0.0;
+      let squares: f32 = 0.0;
+      let count: f32 = 0.0;
+      for (let b: i32 = -3; b <= 3; b++) {
+        for (let a: i32 = -3; a <= 3; a++) {
+          const q = vec2i(x + a, y + b);
+          if (
+            inside(q, size) && sameSurface(at.xyz, way.xyz, where.load(q, 0), facing.load(q, 0))
+          ) {
+            const one = fresh.load(q, 0).x;
+            sum += one;
+            squares += one * one;
+            count += 1.0;
+          }
+        }
+      }
+      const mean = sum / count;
+      const jumps = Math.max(squares / count - mean * mean, 0.0);
+      // Where that place was.
+      const old = before(at.xyz, at.w, poses, posesWas);
+      const o = vec4f(old.x, old.y, old.z, 1.0);
+      const far = eyeWas.far.dot(o);
+      const u = (eyeWas.across.dot(o) / far * 0.5 + 0.5) * (size.x as f32) - 0.5;
+      const v = (0.5 - eyeWas.up.dot(o) / far * 0.5) * (size.y as f32) - 0.5;
+      const [left, top] = [Math.floor(u), Math.floor(v)];
+      let kept: f32 = 0.0;
+      let pictures: f32 = 0.0;
+      let weight: f32 = 0.0;
+      for (let b: i32 = 0; b < 2 && far > 0.0; b++) {
+        for (let a: i32 = 0; a < 2; a++) {
+          const q = vec2i((left as i32) + a, (top as i32) + b);
+          if (!inside(q, size)) {
+            continue;
+          }
+          const there = whereWas.load(q, 0);
+          const d = there.xyz - old;
+          if (there.w >= 0.0 && d.dot(d) < 0.001 + far * far * 0.0001) {
+            const part =
+              (a === 1 ? u - left : 1.0 - u + left) * (b === 1 ? v - top : 1.0 - v + top);
+            const h = had.load(q, 0);
+            kept += h.x * part;
+            pictures += h.y * part;
+            weight += part;
+          }
+        }
+      }
+      let light = fresh.load(p, 0).x;
+      let n: f32 = 1.0;
+      if (weight > 0.01) {
+        kept /= weight;
+        const room = 1.5 * Math.sqrt(jumps / count) + 0.005;
+        const held = Math.min(Math.max(kept, mean - room), mean + room);
+        n = Math.min(pictures / weight + 1.0, LONGEST);
+        if (Math.abs(held - kept) > room * 0.5) {
+          n = Math.min(n, SHORT);
+        }
+        light = held + (light - held) / n;
+      }
+      into.store(p, vec4f(light, n, jumps / n, 1.0));
+    }
+  }
+}
+
+/** The light along the surface, by pixels that lie `step` apart: run with 1, then 2. (A third time with 4 changed next to nothing.) It spreads less where the light is sure of itself. */
+@gpu
+export function alongSurface(
+  from: Texture2D,
+  where: Texture2D,
+  facing: Texture2D,
+  into: WritableTexture2D,
+  step: i32,
+): void {
+  for (let y: i32 = 0; y < into.size().y; y++) {
+    for (let x: i32 = 0; x < into.size().x; x++) {
+      const p = vec2i(x, y);
+      const size = into.size();
+      const at = where.load(p, 0);
+      const way = facing.load(p, 0);
+      const mine = from.load(p, 0);
+      if (way.w <= 0.0) {
+        into.store(p, mine);
+        continue;
+      }
+      const room = 3.0 * Math.sqrt(mine.z) + 0.002;
+      let sum: f32 = 0.0;
+      let sure: f32 = 0.0;
+      let weight: f32 = 0.0;
+      for (let b: i32 = -2; b <= 2; b++) {
+        for (let a: i32 = -2; a <= 2; a++) {
+          const q = vec2i(x + a * step, y + b * step);
+          if (
+            !inside(q, size) || !sameSurface(at.xyz, way.xyz, where.load(q, 0), facing.load(q, 0))
+          ) {
+            continue;
+          }
+          const other = from.load(q, 0);
+          const near: f32 = ((9 - a * a * 2) * (9 - b * b * 2)) as f32;
+          const part = near * Math.exp(-Math.abs(other.x - mine.x) / room);
+          sum += other.x * part;
+          sure += other.z * part * part;
+          weight += part;
+        }
+      }
+      into.store(p, vec4f(sum / weight, mine.y, sure / (weight * weight), 1.0));
+    }
+  }
+}
+
+export const OVER_TIME: GpuCode<typeof overTime> = gpuCode(overTime);
+export const ALONG_SURFACE: GpuCode<typeof alongSurface> = gpuCode(alongSurface);

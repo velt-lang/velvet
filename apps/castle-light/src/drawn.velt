@@ -1,0 +1,105 @@
+// castle-light: `Drawn`, what of the stones and the ground is seen: for each pixel its place in the world with the stone's number, and where it looks.
+
+import { Blend, Compare, Format, Pass, Pipeline, Texture, TextureUse } from "velvet/gpu";
+import type { GpuArray } from "velvet/gpu";
+import type { StoneTree } from "./stones";
+
+const SHADER = `
+@group(0) @binding(0) var<storage, read> stones: array<f32>;
+@group(0) @binding(1) var<storage, read> order: array<u32>;
+@group(0) @binding(2) var<storage, read> eye: array<vec4f>;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec3f, @location(1) @interpolate(flat) facing: vec3f, @location(2) @interpolate(flat) number: f32 }
+fn turned(q: vec4f, v: vec3f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V {
+  let corner = array<vec2f, 6>(vec2f(-1., -1.), vec2f(1., -1.), vec2f(1., 1.), vec2f(-1., -1.), vec2f(1., 1.), vec2f(-1., 1.))[v % 6u];
+  var out: V;
+  if (i == arrayLength(&order)) {
+    // (The ground: one side of a cube that would be there.)
+    let on = select(vec2f(0.), corner * 60., v < 6u);
+    out.at = vec3f(on.x, 0., on.y);
+    out.facing = vec3f(0., 1., 0.);
+    out.number = 0.;
+  } else {
+    let k = i * 10u;
+    let side = v / 6u;
+    let sign = select(1., -1., (side & 1u) == 1u);
+    var p = vec3f(sign, corner.x, corner.y);
+    var n = vec3f(sign, 0., 0.);
+    if (side / 2u == 1u) { p = p.zxy; n = n.zxy; } else if (side / 2u == 2u) { p = p.yzx; n = n.yzx; }
+    let q = vec4f(stones[k + 4u], stones[k + 5u], stones[k + 6u], stones[k + 7u]);
+    out.at = vec3f(stones[k], stones[k + 1u], stones[k + 2u]) + turned(q, p * vec3f(stones[k + 8u], stones[k + 3u], stones[k + 9u]));
+    out.facing = turned(q, n);
+    out.number = f32(order[i] + 1u);
+  }
+  let at = vec4f(out.at, 1.);
+  let far = dot(eye[2], at);
+  // (Near is 1 and far away 0, which keeps a float's depth even.)
+  out.pos = vec4f(dot(eye[0], at), dot(eye[1], at), 0.05, far);
+  return out;
+}
+struct P { @location(0) where_: vec4f, @location(1) facing: vec4f }
+@fragment fn fs(in: V) -> P { return P(vec4f(in.at, in.number), vec4f(in.facing, 1.)); }`;
+
+const USE: i32 = TextureUse.Target | TextureUse.Sampled | TextureUse.Read;
+
+/** The two pictures of one look. */
+export class Look {
+  /** The place, and the stone's number from 1; 0: the ground, -1: nothing is there. */
+  readonly where: Texture;
+  /** Where the surface looks; its last number is 0 where nothing is. */
+  readonly facing: Texture;
+
+  constructor(width: i32, height: i32) {
+    this.where = Texture.create(width, height, Format.Rgba32f, USE);
+    this.facing = Texture.create(width, height, Format.Rgba16f, USE);
+  }
+
+  dispose(): void {
+    this.where.dispose();
+    this.facing.dispose();
+  }
+}
+
+export class Drawn {
+  readonly #pipeline: Pipeline = Pipeline.render(SHADER, {
+    vertex: "vs",
+    fragment: "fs",
+    name: "stones seen",
+    targets: [
+      { format: Format.Rgba32f, blend: Blend.None },
+      { format: Format.Rgba16f, blend: Blend.None },
+    ],
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: true,
+  });
+  readonly #depth: Texture;
+
+  constructor(width: i32, height: i32) {
+    this.#depth = Texture.create(width, height, Format.Depth32f, TextureUse.Target);
+  }
+
+  /** `eye`: the numbers of an `Eye`. */
+  draw(into: Look, tree: StoneTree, eye: GpuArray<f32>): void {
+    const given = this.#pipeline.bind(0, [tree.stones, tree.order, eye]);
+    const nothing = { r: 0.0, g: 0.0, b: 0.0, a: -1.0 };
+    const pass = new Pass({
+      name: "stones seen",
+      targets: [
+        { texture: into.where, clear: nothing },
+        { texture: into.facing, clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } },
+      ],
+      depth: this.#depth,
+      clearDepth: 0.0,
+      dropDepth: true,
+    });
+    pass.pipeline(this.#pipeline);
+    pass.bind(0, given);
+    pass.draw(36, (tree.count + 1) as i32);
+    pass.end();
+  }
+
+  dispose(): void {
+    this.#depth.dispose();
+  }
+}
