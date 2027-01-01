@@ -26,6 +26,17 @@ the purpose it was green.
 **Data that is another one now:** `refreshLoads(["books"])` (`refresh.velt`) asks anew for what is shown and covered by a key. A target that keeps what it shows tells it of each
 load with `addLive`; a server tells it of none. Two components with one key still ask twice: sharing a question by its key is the next piece, for all targets, and `Last.loads` waits for it.
 
+**Whose JSX a file is.** What a component is made with says for whom it is, and the JSX source (`jsx.importSource` of the package, or `/** @jsxImportSource … */` at the top of a
+file) says which components may be tags in it:
+
+| Source | Tags | Components that may be tags |
+|---|---|---|
+| `velvet/core` | none | the core's |
+| `velvet/web` | HTML's | the core's, `velvet/web`'s: for a page and a server |
+| `velvet/web/page` | HTML's | these, and a page's own, `velvet/web/page`'s |
+| `velvet/web/ssr` | HTML's | the core's, `velvet/web`'s, and a server's own |
+| `velvet/native` | a window's | the core's and a window's |
+
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 
 **Budget:** what `velvet/native` uses of it costs nothing against today's window, in sum with L2 and the window's own lane. `server small` and `server deep` in `common/budgets.txt`. A component costs what it takes out of its context, nothing more: a new name in the
