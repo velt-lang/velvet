@@ -1,6 +1,7 @@
 // router (internal): a route's path taken apart, and an address's path beside it.
 
 import { ownPath } from "velvet/core";
+import { DEV } from "velvet/core/target";
 
 /** `text`: what stands there, or the param's name. "rest": all that is left, one part at least. */
 export type Part = { readonly kind: "fixed" | "one" | "rest"; readonly text: string };
@@ -15,27 +16,32 @@ export class Form {
   /** Throws for what no route's path may be. */
   constructor(path: string) {
     this.path = path;
+    // (The numbers, for a page's script that is released, which has no long texts: docs/epics/E38-router.md.)
     const why = (what: string): Error => new Error(`route: "${path}" ${what}`);
     if (!path.startsWith("/") || path.startsWith("//")) {
-      throw why("has to begin with one \"/\"");
+      throw why(DEV ? "has to begin with one \"/\"" : "1");
     }
     if (/[?#%]/.test(path) || ownPath(path.replaceAll(" ", "%20")) === null) {
       throw why(
-        "has something in it that no path has; it is written as one reads it, without a query",
+        DEV
+          ? "has something in it that no path has; it is written as one reads it, without a query"
+          : "2",
       );
     }
     const parts: Part[] = [];
     for (const part of path === "/" ? [] : path.slice(1).split("/")) {
       if (part === "") {
-        throw why("has an empty part, or a \"/\" at its end");
+        throw why(DEV ? "has an empty part, or a \"/\" at its end" : "3");
       }
       if (parts.at(-1)?.kind === "rest") {
-        throw why("has something after what takes all the rest");
+        throw why(DEV ? "has something after what takes all the rest" : "4");
       }
       if (!part.startsWith(":")) {
         if (/[:*]/.test(part)) {
           throw why(
-            "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
+            DEV
+              ? "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest"
+              : "5",
           );
         }
         parts.push({ kind: "fixed", text: part });
@@ -44,10 +50,10 @@ export class Form {
       const rest = part.endsWith("*");
       const name = rest ? part.slice(1, -1) : part.slice(1);
       if (!NAME.test(name)) {
-        throw why(`has a param whose name can't be: "${part}"`);
+        throw why(DEV ? `has a param whose name can't be: "${part}"` : "6");
       }
       if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
-        throw why(`has two params "${name}"`);
+        throw why(DEV ? `has two params "${name}"` : "7");
       }
       parts.push({ kind: rest ? "rest" : "one", text: name });
     }
@@ -92,12 +98,12 @@ export class Form {
       // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
       const value: any = (params ?? {})[text];
       if (typeof value !== "string" || value === "") {
-        throw new RangeError(`route "${this.path}": its param "${text}" is empty`);
+        throw this.#wrong(DEV ? `its param "${text}" is empty` : "8");
       }
       const pieces = piecesOf(kind, value as string);
       if (pieces === null) {
-        throw new RangeError(
-          `route "${this.path}": "${text}" has a "/" at its begin or end, or two side by side`,
+        throw this.#wrong(
+          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "9",
         );
       }
       parts.push(...pieces.map((p) => encodeURIComponent(p)));
@@ -105,9 +111,13 @@ export class Form {
     const path = `/${parts.join("/")}`;
     // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
     if (ownPath(path) === null) {
-      throw new RangeError(`route "${this.path}": no address can have these params`);
+      throw this.#wrong(DEV ? "no address can have these params" : "10");
     }
     return path;
+  }
+
+  #wrong(what: string): RangeError {
+    return new RangeError(`route "${this.path}": ${what}`);
   }
 }
 

@@ -1,6 +1,7 @@
 // router (internal): `Table`, which line of an app's table has an address. It is made when the program starts, never changes after, and one is
 // enough for all requests.
 
+import { DEV } from "velvet/core/target";
 import { LayoutLine, Line, MovedLine, PageLine } from "./entry";
 import { readPath } from "./path";
 import type { Address } from "./path";
@@ -39,7 +40,9 @@ class Node {
     const part = from < parts.length ? parts[from] : null;
     const was = part === null ? this.#here : part.kind === "rest" ? this.#rest : null;
     if (was !== null) {
-      throw new Error(`pages: "${was.route.path}" and "${path}" have the same addresses`);
+      throw new Error(
+        `pages: "${was.route.path}" and "${path}" ${DEV ? "have the same addresses" : "12"}`,
+      );
     }
     if (part === null) {
       this.#here = line;
@@ -86,7 +89,9 @@ export class Table {
         const outer = layouts.find((l) => l.route !== null && !route.form.begins(l.route.form));
         if (outer !== undefined) {
           throw new Error(
-            `pages: "${route.path}" stands in the layout of "${outer.route?.path}", and doesn't begin as that does`,
+            DEV
+              ? `pages: "${route.path}" stands in the layout of "${outer.route?.path}", and doesn't begin as that does`
+              : `pages: "${route.path}" 13`,
           );
         }
       }

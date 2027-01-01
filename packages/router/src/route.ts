@@ -4,6 +4,7 @@
 import { Field, readQuery, writeQuery } from "./field";
 import type { QueryOf, SomeOf } from "./field";
 import { ownPath } from "velvet/core";
+import { DEV } from "velvet/core/target";
 import { Form } from "./path";
 
 /**
@@ -123,6 +124,10 @@ export function route<const P extends string, const Q = {}>(
   const query = (options === undefined ? {} : options.query) as any as Q;
   const made: any =
     path.includes(":") ? new RouteWith<Params<P>, Q>(path, query) : new FixedRoute<Q>(path, query);
+  if (!DEV) {
+    // (In a page nothing is looked at here: there it is a developer's error, and `to` says it.)
+    return made as any;
+  }
   try {
     return made as RouteOf<P, Q>;
   } catch {

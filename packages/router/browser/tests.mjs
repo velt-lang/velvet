@@ -26,6 +26,7 @@ const files = {
   name: "files",
   setup(b) {
     b.onResolve({ filter: /^velvet\/core$/ }, () => ({ path: core }));
+    b.onResolve({ filter: /^velvet\/core\/target$/ }, () => ({ path: resolve(core, "../dev.ts") }));
     b.onResolve({ filter: /^\.\.\/src\/lib$/ }, () => ({ path: `${here}index.ts` }));
     // (What a guard finds stores with is a page's own; nothing in these tests asks for one.)
     b.onResolve({ filter: /^\.\/finds$/ }, () => ({ path: "finds", namespace: "page" }));
@@ -36,7 +37,7 @@ let red = 0;
 for (const file of readdirSync(tests).filter((f) => f.endsWith(".test.velt") && f !== "view.test.velt").sort()) {
   const { outputFiles } = await build({
     stdin: { contents: readFileSync(`${tests}/${file}`, "utf8"), resolveDir: tests, loader: "ts" },
-    bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning", define: { __DEV__: "false" }, resolveExtensions: [".ts", ".velt"], loader: { ".velt": "ts" }, external: ["velt/test"], plugins: [files],
+    bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning", define: { __DEV__: "true" }, resolveExtensions: [".ts", ".velt"], loader: { ".velt": "ts" }, external: ["velt/test"], plugins: [files],
   });
   new Function("require", outputFiles[0].text)(() => kit);
 }

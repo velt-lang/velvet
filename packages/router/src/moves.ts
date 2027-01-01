@@ -2,6 +2,7 @@
 // It knows no target: `Half` is what each half gives it.
 
 import { Signal, untrack } from "velvet/core";
+import { DEV } from "velvet/core/target";
 import type { Child } from "velvet/core";
 import type { Guard, Move, Way } from "./guard";
 import type { History } from "./history";
@@ -358,7 +359,9 @@ export class Moves {
       }
     }
     throw new Error(
-      `router: guards send on without an end, from "${last.place.href}" to "${to.place.href}"`,
+      DEV
+        ? `router: guards send on without an end, from "${last.place.href}" to "${to.place.href}"`
+        : `router: "${to.place.href}" 14`,
     );
   }
 
