@@ -1,7 +1,7 @@
 # E9: scaling: the person's text size, zoom, and fit for games (a plan)
 
 **Folder:** `packages/native` (where a style's numbers become layout's, and `Scale`), one word of `velvet/platform`, and the kit's controls
-where they name a fixed height. **Status:** a plan; nothing is built. **Beside:** [looks that adapt](E9-adapt.md), which reads the room that is
+where they name a fixed height. **Status:** steps 1 to 5 are built and run on Linux; 6 and 7 are not begun. **Beside:** [looks that adapt](E9-adapt.md), which reads the room that is
 left after all of this.
 
 **Goal:** three things that are kept apart, and none of them stretches an ordinary app by the size of its screen: a larger screen shows more,
@@ -92,8 +92,9 @@ theme is the very object that was given. The widths of whole panels (a dialog, a
 ### The highest size
 
 - At a text or any element, in its `Style`: `textSizeMost: 1.5`. It is inherited, and the lowest wins.
-- At a part of an app: `<Scale textMost={1.5}>`.
-- The whole can't be switched off in passing: there is no word for "off", only `textMost={1.0}` written around the app, where a reader of the
+- At a part of an app the same word: in the style of a `<view>` around it for elements of one's own, and at the kit's provider,
+  `<ThemeProvider textSizeMost={1.5}>`, for its controls too, as a style holds their text and not their height. Nothing of it is on `Scale`.
+- The whole can't be switched off in passing: there is no word for "off", only `textSizeMost: 1.0` written around the app, where a reader of the
   code, devtools and the accessibility check of E10 all see it. The kit uses it for nothing by default.
 
 ### A page for a browser
@@ -105,9 +106,11 @@ size divided by 16.
 
 ## 2. Zoom
 
-`<Scale zoom={1.25}>…</Scale>`: inside it a point means 1.25 of the window's points. It is **not** a picture made larger, and it is not a
+`<Scale zoom={1.25}>…</Scale>` around an app, `<ScalePart zoom={1.25}>…</ScalePart>` around a part: inside it a point means 1.25 of the points
+around it. It is **not** a picture made larger, and it is not a
 number at every element either: a stage already takes a width, a height and a scale, and all in it is right in its own points. So there
-are two cases of one component.
+are two cases, and two components: with one, an app that only zooms its window would be 1.6 % larger for a part's code. `ScalePart` is imported
+from `velvet/native/scale-part`, so that only who writes one pays for it.
 
 - **Around the whole app it costs nothing.** The window's stage is laid out at the window's width and height divided by the zoom, and
   drawn at the screen's scale times the zoom, as Ctrl + in a browser is a scale of the device. The pointer's place, the caret's place for the
@@ -130,9 +133,11 @@ Why not a factor at every length of a style, as this plan said first: it would b
 `velvet/native`, and painting, hit, scrolling and the heard frames each multiplied or divided: a change of every element in every app for what
 a stage does already.
 
-**Keys** are something an app turns on, never there by themselves: `const zoom = useZoomKeys()` (second name: `zoomKeys()`) gives a signal
-that Ctrl or Cmd with +, - and 0 change in steps of 0.1 from 0.5 to 3, to be written into `<Scale zoom={zoom.value}>` and kept by the app where
-it keeps its settings.
+A finger that comes down on a part, in which nothing scrolls its way, scrolls the page around it; a phone's "back" closes what is open in a
+part; Tab passes one by that has nothing for it.
+
+**Keys** are something an app turns on, never there by themselves: `zoomKeys(() => kept.zoom, (zoom) => { kept.zoom = zoom; })` gives a handler
+for `onKey`, by which Ctrl or Cmd with +, - and 0 change the number in steps of 0.1 from 0.5 to 3. The app keeps it, where it keeps its settings.
 
 ## 3. Fit, for games
 
@@ -143,11 +148,12 @@ wholly seen. Which side counts when the shape differs, in the fewest words:
 |---|---|---|
 | `fit={{ width: 1280, height: 720 }}` | nothing is cut, no bars: the side with room to spare gets more points, and the layout fills them | expand |
 | `… side: "width"` or `"height"` | that side always counts; the other shows more or less | match 0 or 1; keep width, keep height |
-| `… bars: true` | exactly this shape, in the middle, the rest is the ground behind it | keep |
+| `… bars: true` | exactly this size, in the middle, the rest is the ground behind it, whatever `side` says | keep |
 
-No mode stretches the two sides differently. On a phone the room is what the system doesn't cover (the notch, the home bar): `Scale` is
-given that room as any element is, and the game's picture behind it goes to the edges. The person's text size still holds inside a fit; a
-game that has drawn its menu to the point says `textMost` there, in writing.
+No mode stretches the two sides differently. On a phone the room is what the system doesn't cover (the notch, the home bar), without the
+keyboard, which comes and goes: all of the size is seen there, and the game's picture behind it goes to the edges. With bars the app is told that
+nothing of it is covered, as its frame keeps off that already. The person's text size still holds inside a fit; a
+game that has drawn its menu to the point says `textSizeMost` there, in writing.
 
 ## Cost
 
@@ -185,8 +191,8 @@ sessions have.
 | 1 | The header's word and its test word on every system (Linux reads the portal; the others answer 1 until their sessions build theirs), the event, the stage's number | a test: the platform tells a change, the window hears it |
 | 2 | The curve, and the fields that grow; `textSizeMost`; the kit's `height` to `minHeight` | the gallery at 1, 1.3 and 2 in pictures; at 1 every old picture and cost unchanged; no text cut at 2 |
 | 3 | `<Scale zoom>` and `fit` around the whole app: the window's stage at another scale, and what is converted at the window's edge | one page at 1 and at a zoom of 2 in a window twice as large: the same picture; presses, scrolling, caret and heard frames at their places |
-| 3b | `<Scale>` around a part: a stage of its own | a part at 2 beside one at 1; a menu opened in it |
-| 4 | `textMost` at a part; the keys | |
+| 3b | `<ScalePart>`: a stage of its own | a part at 2 beside one at 1; a menu opened in it |
+| 4 | `textSizeMost` at the kit's provider; the keys | a control, its letter and free text in a provider in a provider |
 | 5 | `fit` with `side` and `bars`; a phone's covered room | a menu for 1280 by 720 on `PhoneStage` tall and wide, and on a desktop |
 | 6 | Windows, iOS, Android: their reading of the setting, by their sessions | each system's own change, seen in a running app |
 | 7 | A page: the kit's sizes as `rem` | with the web target, when it takes the kit |
@@ -196,7 +202,7 @@ sessions have.
 1. The header's word is `vui_text_scale`, with `VUI_TEXT_SCALE` and `vui_test_text_scale`.
 2. What grows goes by the field, and beside text only `minHeight` does; the kit's controls and symbols grow through the theme's `unit`
    (above), agreed with pictures.
-3. The highest size is `textSizeMost` in a `Style` and `textMost` on `Scale`.
+3. The highest size is `textSizeMost`, in a `Style` and at the kit's `ThemeProvider`.
 4. The factor lives in the stage alone; no look asks for it.
 5. At 1 and without a `Scale`, heapcount, native's cost and the desktop's pictures are the same: a step that changes one of them stops.
 
