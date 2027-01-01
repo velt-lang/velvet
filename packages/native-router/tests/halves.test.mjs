@@ -8,6 +8,12 @@ import { test } from "node:test";
 function both(refuses = () => "") {
   const list = [{ state: null, url: "/" }];
   let [now, pop] = [0, () => {}];
+  /** A step, which a browser tells of a moment after. */
+  const moved = (by) => {
+    now += by;
+    show();
+    pop();
+  };
   const show = () => {
     const { hash, pathname, search, href } = new URL(list[now].url, "http://page");
     Object.assign(globalThis.location, { hash, pathname, search, href });
@@ -23,7 +29,7 @@ function both(refuses = () => "") {
     show();
   };
   globalThis.location = {};
-  globalThis.history = { state: null, replaceState: (state, _, url) => write(state, url, false), pushState: (state, _, url) => write(state, url, true) };
+  globalThis.history = { state: null, go: (by) => queueMicrotask(() => moved(by)), replaceState: (state, _, url) => write(state, url, false), pushState: (state, _, url) => write(state, url, true) };
   globalThis.addEventListener = (_, run) => void (pop = run);
   const element = { style: {}, addEventListener() {}, append() {}, before() {}, setAttribute() {}, removeAttribute() {}, getAttribute: () => null };
   globalThis.document = { createElement: () => ({ ...element }) };
@@ -36,11 +42,7 @@ function both(refuses = () => "") {
     return {
       program,
       /** The user's own step. */
-      step(by) {
-        now += by;
-        show();
-        pop();
-      },
+      step: moved,
       pageHears: () => toPage.splice(0).forEach(([what, ...all]) => programEnd.told[what](...all)),
       programHears: () => toProgram.splice(0).forEach(([what, ...all]) => pageEnd.told[what](...all)),
     };
@@ -163,7 +165,7 @@ for (const how of ["throws", "drops"]) {
     t.mock.timers.tick(1000);
     assert.equal(location.hash, "#/d");
 
-    // Owed, and the browser's own back comes first: what was owed is dropped.
+    // Another address for this place is owed, and the browser's own back comes first: what was owed is dropped, and the step is the browser's.
     refused = how;
     program.way_put("#/f", true);
     pageHears();
@@ -174,5 +176,45 @@ for (const how of ["throws", "drops"]) {
     assert.equal(location.hash, "#/a");
     assert.equal(program.way_address(), "/a");
     assert.equal(program.way_at(), 1);
+
+    // A NEW place is owed, and the browser's own back comes first: the person steps from the app's place to the browser's, and no further.
+    program.way_put("#/g", false);
+    pageHears();
+    programHears();
+    assert.equal(location.hash, "#/g");
+    refused = how;
+    program.way_put("#/h", false);
+    pageHears();
+    assert.equal(program.way_address(), "/h");
+    refused = "";
+    step(-1);
+    assert.equal(location.hash, "#/a");
+    programHears();
+    assert.equal(program.way_address(), "/h", "not told of the place it was stepped past");
+    await new Promise((go) => queueMicrotask(go));
+    programHears();
+    assert.equal(location.hash, "#/g");
+    assert.equal(program.way_address(), "/g");
+    assert.equal(program.way_at(), 2);
+    t.mock.timers.tick(1000);
+    assert.equal(location.hash, "#/g");
+  });
+
+  test(`an app that ends owes the browser nothing (it ${how})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let refused = "";
+    const { program, pageHears, programHears } = await both(() => refused);
+    program.way_put("#/a", false);
+    pageHears();
+    refused = how;
+    program.way_put("#/b", false);
+    pageHears();
+    program.way_end();
+    pageHears();
+    refused = "";
+    t.mock.timers.tick(3000);
+    assert.equal(location.hash, "#/a");
+    programHears();
+    assert.equal(program.way_at(), 2, "and is told nothing");
   });
 }
