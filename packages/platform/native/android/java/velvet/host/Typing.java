@@ -19,6 +19,9 @@ final class Typing {
   private int start; // where in the program's whole text ours begins
   private int kind, flags;
   private final int[] numbers = new int[Native.FIELD_NUMBERS];
+  // Which field the keyboard types into: another with each that is of another kind or text, and when the keyboard goes. A connection is
+  // for the one it was made for; what it says later, as keyboards do from their own thread's queue, reaches nothing.
+  private int field;
 
   Typing(HostView v) {
     view = v;
@@ -35,8 +38,12 @@ final class Typing {
     start = numbers[0];
     kind = numbers[3];
     flags = numbers[4];
-    if (other) text = Editable.Factory.getInstance().newEditable(now);
-    else BaseInputConnection.removeComposingSpans(text);
+    if (other) {
+      field++;
+      text = Editable.Factory.getInstance().newEditable(now);
+    } else {
+      BaseInputConnection.removeComposingSpans(text);
+    }
     int from = Math.max(0, Math.min(numbers[1] - start, text.length()));
     Selection.setSelection(text, from, Math.max(from, Math.min(numbers[2] - start, text.length())));
     return other;
@@ -44,6 +51,11 @@ final class Typing {
 
   void fresh() {
     read();
+  }
+
+  // The keyboard goes: nothing is typed into.
+  void gone() {
+    field++;
   }
 
   // The program changed the text, the caret or the field itself: what the keyboard thinks is there holds no longer.
@@ -85,23 +97,31 @@ final class Typing {
     if (secret()) info.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
     info.initialSelStart = Selection.getSelectionStart(text);
     info.initialSelEnd = Selection.getSelectionEnd(text);
-    return new Connection(secret());
+    return new Connection(secret(), field);
   }
 
   // Each change is made in our text first, as the keyboard may ask for it at once, and then told. In a secret field it is told only:
   // nothing is made in a text here, there are no places, and deleting is a command.
   private final class Connection extends BaseInputConnection {
     private final boolean secret;
+    private final int mine;
     private boolean composes; // in a secret field, where no text of ours says so
+    private final Editable nothing = Editable.Factory.getInstance().newEditable("");
 
-    Connection(boolean isSecret) {
+    Connection(boolean isSecret, int of) {
       super(view, true);
       secret = isSecret;
+      mine = of;
+    }
+
+    // Whether this one's field is typed into no longer: then it changes nothing, tells nothing, and has nothing to read.
+    private boolean late() {
+      return mine != field;
     }
 
     @Override
     public Editable getEditable() {
-      return text;
+      return late() || secret ? nothing : text;
     }
 
     // Places are ours here, and the program's when told; -1: none.
@@ -114,6 +134,7 @@ final class Typing {
 
     @Override
     public boolean commitText(CharSequence typed, int caret) {
+      if (late()) return false;
       if (!secret) super.commitText(typed, caret);
       composes = false;
       tell(Native.TEXT_INSERT, typed.toString(), -1, -1, -1);
@@ -122,6 +143,7 @@ final class Typing {
 
     @Override
     public boolean setComposingText(CharSequence typed, int caret) {
+      if (late()) return false;
       if (!secret) super.setComposingText(typed, caret);
       composes = typed.length() > 0;
       tell(Native.TEXT_MARK, typed.toString(), typed.length(), -1, -1);
@@ -130,6 +152,7 @@ final class Typing {
 
     @Override
     public boolean finishComposingText() {
+      if (late()) return false;
       boolean composed = secret ? composes : getComposingSpanStart(text) >= 0;
       if (!secret) super.finishComposingText();
       composes = false;
@@ -140,13 +163,20 @@ final class Typing {
     // `before` and `after` the selection, which itself stays: two ranges, the later one first, so that the other holds.
     @Override
     public boolean deleteSurroundingText(int before, int after) {
-      if (secret) return (after <= 0 || edit(Native.EDIT_DELETE_FORWARD)) && (before <= 0 || edit(Native.EDIT_DELETE_BACK));
+      if (late()) return false;
+      if (secret) return delete(before, after, 0);
       int from = Selection.getSelectionStart(text), to = Selection.getSelectionEnd(text);
       if (from < 0 || to < 0) return false;
       int first = Math.min(from, to), last = Math.max(from, to);
       int begin = Math.max(0, first - before), end = Math.min(text.length(), last + after);
       if (end > last) remove(last, end);
       if (begin < first) remove(begin, first);
+      return true;
+    }
+
+    // Of a secret there is no text here to count in: the program's side finds the places (vui_host_delete).
+    private boolean delete(int before, int after, int points) {
+      if (view.current()) Host.next(Native.delete(0, Math.max(before, 0), Math.max(after, 0), points));
       return true;
     }
 
@@ -158,7 +188,8 @@ final class Typing {
     // The same, counted in whole characters: an emoji is two units of a text.
     @Override
     public boolean deleteSurroundingTextInCodePoints(int before, int after) {
-      if (secret) return deleteSurroundingText(before, after);
+      if (late()) return false;
+      if (secret) return delete(before, after, 1);
       int from = Math.min(Selection.getSelectionStart(text), Selection.getSelectionEnd(text));
       int to = Math.max(Selection.getSelectionStart(text), Selection.getSelectionEnd(text));
       if (from < 0) return false;
@@ -170,6 +201,7 @@ final class Typing {
 
     @Override
     public boolean setSelection(int from, int to) {
+      if (late()) return false;
       if (secret || from < 0 || to < 0 || from > text.length() || to > text.length()) return true;
       super.setSelection(from, to);
       if (view.current()) Host.next(Native.text(0, Native.TEXT_SELECT, "", from + start, to + start, -1, -1, -1, -1));
@@ -184,6 +216,7 @@ final class Typing {
     // Some keyboards send deleting and Return as keys, also where nothing of ours is before the caret: as in every secret field.
     @Override
     public boolean sendKeyEvent(KeyEvent e) {
+      if (late()) return false;
       int code = e.getKeyCode();
       boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
       if (code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_FORWARD_DEL) {
@@ -201,7 +234,7 @@ final class Typing {
 
     @Override
     public boolean performEditorAction(int action) {
-      return edit(Native.EDIT_NEWLINE);
+      return !late() && edit(Native.EDIT_NEWLINE);
     }
 
     @Override

@@ -118,6 +118,8 @@ static void tell(const vui_life_event *e, const given *g, int turns) {
     else vui_wake(NULL);
   }
 }
+// The field is of another kind than the one the view last asked for: what it types until it asks was meant for that one.
+static int unread;
 // What the program said since: its functions only note it.
 static void hear_program(void) {
   static const given NOTHING;
@@ -130,6 +132,7 @@ static void hear_program(void) {
   int32_t now, is = vui_text_kind(window, &now);
   int other = is != kind || now != flags;
   kind = is, flags = now;
+  unread |= other;
   if (vui_ime_wrote(window) || other) tell(&(vui_life_event){.kind = VUI_LIFE_WROTE}, &NOTHING, 0);
 }
 
@@ -232,6 +235,7 @@ typedef struct {
 static void write_text(const void *what) {
   const written *t = what;
   const vui_places *p = t->at;
+  if (unread) return;
   vui_span replace = {p->replace_from, p->replace_to};
   // The view has no text of a secret field, and so no places in it: what it types goes where the program's caret is.
   int32_t flags;
@@ -257,11 +261,24 @@ static void edit(const void *what) {
 }
 vui_next vui_host_edit(int32_t n, int32_t command) { return known(n) ? typed(edit, &command) : as_it_is(); }
 
+typedef struct {
+  int64_t before, after;
+  int32_t points;
+} taken;
+static void take(const void *what) {
+  const taken *t = what;
+  if (!unread) vui_told_delete(window, t->before, t->after, t->points);
+}
+vui_next vui_host_delete(int32_t n, int64_t before, int64_t after, int32_t points) {
+  return known(n) ? typed(take, &(taken){before, after, points}) : as_it_is();
+}
+
 const vui_host_field *vui_host_field_now(int32_t n) {
   static vui_host_field f;
   static char *text;
   free(text);
   text = NULL;
+  if (n == 0) unread = 0;
   if (n != 0 || !window || !vui_ime_on(window)) return NULL;
   f = (vui_host_field){.text = "", .x = window->caret[0], .y = window->caret[1], .width = window->caret[2], .height = window->caret[3]};
   f.kind = vui_text_kind(window, &f.flags);

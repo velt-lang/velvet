@@ -155,6 +155,10 @@ static jlong host_edit(JNIEnv *e, jclass c, jint window, jint edit) {
   (void)e; (void)c;
   return packed(vui_host_edit(window, edit));
 }
+static jlong host_delete(JNIEnv *e, jclass c, jint window, jint before, jint after, jint points) {
+  (void)e; (void)c;
+  return packed(vui_host_delete(window, before, after, points));
+}
 // A text of ours for Java: UTF-8 that is right, as native/common gives it.
 static jstring java_text(JNIEnv *e, const char *text) {
   size_t n = strlen(text), count = 0;
@@ -218,6 +222,7 @@ static const JNINativeMethod calls[] = {
     {"key", "(IIIIILjava/lang/String;)J", (void *)host_key},
     {"text", "(IILjava/lang/String;IIIIII)J", (void *)host_text},
     {"edit", "(II)J", (void *)host_edit},
+    {"delete", "(IIII)J", (void *)host_delete},
     {"field", "(I[I)Ljava/lang/String;", (void *)host_field},
     {"keyboard", "(IDD)J", (void *)host_keyboard},
     {"front", "(II)J", (void *)host_front},

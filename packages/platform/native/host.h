@@ -81,14 +81,19 @@ typedef struct {
 vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui_places *at);
 // A command of the system's menu, its gestures or the keyboard's return key: a VUI_EDIT_….
 vui_next vui_host_edit(int32_t window, int32_t edit);
+// The system's input takes away so much before and after what is selected: UTF-16 units, or with `points` not 0 whole code points.
+// For a view that has no text to count in, as of a secret field: the places are found on the program's side, and half a letter is
+// never left.
+vui_next vui_host_delete(int32_t window, int64_t before, int64_t after, int32_t points);
 // What the system asks and can't wait for: the field that is typed into, as the last call left it. A plain function of C that answers
 // at once from a copy on this side, which takes in what the system types as it types it. It calls nobody: no Velt code runs in it.
 // Good until the next call of the host; NULL: nothing is typed into. Asked for when the keyboard comes, and after a call that said
-// VUI_WANTS_TEXT, which another kind of field says too.
+// VUI_WANTS_TEXT, which another kind of field says too. After another kind of field the view must ask before it types again: what
+// `vui_host_text` and `vui_host_delete` bring before that was meant for the field before, and is let go without a word.
 typedef struct {
   // What the program told of its text, with what is composed in it, and where in the whole text that begins. Of a secret field ""
   // and 0, always: what is typed there goes to the program and is kept nowhere on this side, so the system has nothing to ask
-  // for, to learn or to suggest from. Deleting in one is a command for that reason (`vui_host_edit`), never a place.
+  // for, to learn or to suggest from. Deleting in one is `vui_host_edit` or `vui_host_delete` for that reason, never a place.
   const char *text;
   int64_t start;
   int64_t from, to;           // selected, in the whole text; in a secret field 0

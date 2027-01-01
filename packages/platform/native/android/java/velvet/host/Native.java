@@ -32,6 +32,8 @@ final class Native {
   static native long text(int window, int what, String text, int selectedFrom, int selectedTo, int clauseFrom, int clauseTo,
                           int replaceFrom, int replaceTo);
   static native long edit(int window, int edit);
+  // So many units, or with `points` 1 code points, go before and after the caret: where the view has no text to count in.
+  static native long delete(int window, int before, int after, int points);
   // The field that is typed into, as the last call left it (vui_host_field_now): its text, "" of a secret one; null: none is.
   static native String field(int window, int[] numbers);
   static native long keyboard(int window, double height, double seconds);
