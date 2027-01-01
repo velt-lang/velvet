@@ -6,11 +6,11 @@ import { readFileSync } from "node:fs";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
 /** What a hole is: the library needs no look at the value to know how to write it. */
-export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6, REF = 8;
+export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6, REF = 8, MODAL = 12;
 /** What does the kinds above 3, by its name in jsx.ts: a template is given those that it has, so that a page has no more in its script. */
 // What a text is in a <script> or a <style>: the rule that a server has, read from the one file of it. ($VELVET_ROOT: a copy with a break is tried from elsewhere.)
 const { rawKind, RUNS } = await import(`data:text/javascript,${encodeURIComponent(ts.transpileModule(readFileSync(process.env.VELVET_ROOT ? `${process.env.VELVET_ROOT}/packages/web-html/src/raw.ts` : new URL("../../web-html/src/raw.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText)}`);
-const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp", [REF]: "_r" };
+const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp", [REF]: "_r", [MODAL]: "_d" };
 
 export const blocks = {
   name: "blocks",
@@ -61,6 +61,8 @@ export function transform(path, text) {
 
   function host(n, holes, kinds) {
     const fixed = {}, live = [], all = [], spreads = attributes(n).some((a) => ts.isJsxSpreadAttribute(a)), first = holes.length;
+    // A `<dialog modal>`: its `open` isn't HTML's attribute but the browser's `showModal()`, also where it is written without a value.
+    const modal = parts(n).tagName.getText(file) === "dialog" && attributes(n).some((a) => a.name?.getText(file) === "modal");
     // The first of its holes: a `type` or a `value` out of a spread is there before a `model` is bound to the input.
     if (spreads) {
       live.push(["...", first]);
@@ -74,6 +76,12 @@ export function transform(path, text) {
       }
       const name = a.name.getText(file);
       if (name === "key") continue;
+      if (modal && name === "open") {
+        live.push([name, holes.length]);
+        kinds.push(MODAL);
+        holes.push(value(a));
+        continue;
+      }
       // Beside a spread what comes later wins, so they are one object.
       if (spreads && name !== "model" && name !== "ref") {
         all.push(`${JSON.stringify(name)}: ${value(a)}`);
@@ -147,7 +155,7 @@ export function transform(path, text) {
   }
 
   const body = source(file);
-  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "raw as _raw"];
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "raw as _raw"];
   return `import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`;
 }
 

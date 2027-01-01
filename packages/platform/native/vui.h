@@ -119,7 +119,13 @@ enum {
   VUI_BACK = 37,
   // text: the address that opened the app, or that came while it ran. Each comes, in order, the first ones once there is a window.
   // It is from outside, from anybody: nothing of it is checked, and it goes into no log. At most VUI_LINK_MOST bytes.
-  VUI_LINK = 38
+  VUI_LINK = 38,
+  // The system's input puts the caret, as a keyboard on the screen does when its own cursor is moved: c, d: the selection's two ends
+  // in the program's text, UTF-16 units, counted as a VUI_COMMIT's. d is where the caret is drawn and typing goes on, which is all
+  // a program may count on; c is the other end, c == d: nothing is selected. Only while text input is on and the program told its
+  // text: both are in what it told, and cut no letter of two units. What was composed counted as typed before it. Never of a secret
+  // field. The program sets its caret and tells its text again, as after a VUI_COMMIT.
+  VUI_SELECT = 39
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
@@ -162,13 +168,21 @@ enum {
 };
 // A longer address is let go, with a line in the log that doesn't say it.
 enum { VUI_LINK_MOST = 8 << 10 };
-// What is typed into a field, and the rest that a keyboard on the screen goes by (`vui_window_set_text_kind`). Of the last five one
-// at most: what its return key says.
-enum { VUI_KIND_TEXT = 0, VUI_KIND_MAIL = 1, VUI_KIND_ADDRESS = 2, VUI_KIND_NUMBER = 3, VUI_KIND_PHONE = 4, VUI_KIND_SEARCH = 5 };
+// What is typed into a field, and the rest that a keyboard on the screen goes by (`vui_window_set_text_kind`). Of GO, FIND, SEND, NEXT
+// and DONE one at most: what its return key says.
+// NUMBER: digits alone; DECIMAL: with the sign between whole and parts; CODE: one that was sent to the user, for this one time.
 enum {
-  VUI_FIELD_SECRET = 1, // it is shown as dots: nothing of it is learnt, suggested or said
+  VUI_KIND_TEXT = 0, VUI_KIND_MAIL = 1, VUI_KIND_ADDRESS = 2, VUI_KIND_NUMBER = 3, VUI_KIND_PHONE = 4, VUI_KIND_SEARCH = 5,
+  VUI_KIND_DECIMAL = 6, VUI_KIND_CODE = 7
+};
+enum {
+  // It is shown as dots: nothing of it is learnt, suggested or said, and the system's side keeps no copy of it.
+  VUI_FIELD_SECRET = 1,
   VUI_FIELD_LINES = 2,  // it has several lines: return begins another
-  VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64
+  VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64,
+  // A secret that is made now, not one the user has: the system may offer one, where it does. Never without SECRET: who says FRESH
+  // alone has said both.
+  VUI_FIELD_FRESH = 128
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
@@ -232,6 +246,16 @@ int32_t vui_main_modifier(void);
 // be there yet. NULL: the system names none. The text is the platform's, and lives until the next call. On the first thread;
 // also before `vui_begin`, without a window or an application: a program's modules ask for it as they are loaded.
 const char *vui_settings_folder(void);
+// Which copy of the app this is ("store", "staging" …), where the system's view was given that name with the packed app, as on a phone.
+// "": none was given; a desktop's app reads it from the file beside the program instead. The one program is the same in every copy.
+// Lives as long as the process, and is there before `vui_run`.
+const char *vui_app_variant(void);
+// 1: a name was given with the packed app and is none, so the app was packed wrongly: `vui_app_variant` is "" then, which must not be
+// taken for "none was given": the program says so, and doesn't look for the name elsewhere.
+int32_t vui_app_variant_wrong(void);
+// Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
+// and for who reads.
+int32_t vui_is_variant_name(const char *name);
 
 // Files that are kept whole. On any thread, and before `vui_begin` too. `path`: whole, in UTF-8. `error` and what comes back
 // of `vui_file_replace`: 0, or the system's number for what went wrong, of which `vui_file_error` gives the text.
@@ -449,6 +473,8 @@ void vui_test_memory(vui_window *w);
 void vui_test_covered(vui_window *w, const double all[5], double seconds);
 int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge);
 void vui_test_link_in(vui_window *w, const char *url);
+// Tests: the name that a phone's view was given with the packed app, as its host tells it: once in a process, before anything asks.
+void vui_test_variant(const char *name);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
 // Tests: the shape the pointer would have over the content, by CSS's name.
@@ -503,6 +529,8 @@ const char *vui_test_resize_times(void);
 // Tests: a stand-in for the input method. `vui_test_ime` puts it in place and gives it one more call
 // to make: 0 mark, 1 insert, 2 unmark, 3 a command (-1: none), with `text` and the ranges selected,
 // replaced and converted (from -1: none). It makes them at the next key, or at `vui_test_ime_run`.
+// 4: the caret is put at the selected range, as a phone's input does; only the stand-in that all systems share
+// (native/common/test.c) knows it, as no desktop's own input has such a call.
 void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, int64_t to,
                   int64_t replace_from, int64_t replace_to, int64_t clause_from, int64_t clause_to);
 void vui_test_ime_run(vui_window *w);
