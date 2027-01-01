@@ -24,3 +24,27 @@ test("a Set and a Map can all that they can without being followed", async (root
   same([await step(() => { all.tags.add("d"); all.by.delete("nobody"); }), await step(() => all.tags.clear()), (seen.at(-1) as unknown[])[2]], [0, 1, ""]);
   same([await step(() => all.tags.clear()), await step(() => { all.by.clear(); }), (seen.at(-1) as unknown[])[7]], [0, 1, 0]);
 });
+
+test("arrays in a Set, and as the values of a Map, come out as themselves, followed", async (root) => {
+  let all!: { pairs: Set<number[]>; by: Map<string, number[]> };
+  const seen: unknown[] = [];
+  await shown(component(({ signal }) => {
+    all = signal({ pairs: new Set([[1, 2]]), by: new Map([["x", [3]]]) });
+    return () => {
+      const sums: number[] = [];
+      for (const p of all.pairs) sums.push(p[0]);
+      for (const [, v] of all.by) sums.push(v[0]);
+      for (const v of all.by.values()) sums.push(v[0]);
+      for (const [p, q] of all.pairs.entries()) sums.push(p[0] + q[0]);
+      seen.push(sums);
+      return <p />;
+    };
+  }), root);
+  const [pair] = all.pairs, [[, value]] = all.by, [[key, again]] = all.pairs.entries();
+  same([all.pairs.has(pair), pair === key, key === again, value === all.by.get("x")], [true, true, true, true]);
+  pair[0] = 5;
+  await settled();
+  value[0] = 7;
+  await settled();
+  same(seen, [[1, 3, 3, 2], [5, 3, 3, 10], [5, 7, 7, 10]]);
+});
