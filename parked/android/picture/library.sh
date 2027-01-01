@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # parked/android/picture/library.sh <NDK> <what ../library.sh made> <folder>: libpicture.so for each target that is there, in
 # <folder>/<Android's name of the processor>: the host, our packages/gpu/native as it is, its Android part and the picture.
-# TRY=1: with tries/fonts.c, which writes into the log as the app begins.
+# TRY=1: with tries/fonts.c, which writes into the log as the app begins. NO_CARD=1: with the gpu package's "none", which draws nothing,
+# to try the host where an emulator has no Vulkan that works.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# = 3 ] || { echo "usage: picture/library.sh <NDK> <folder of library.sh> <folder>" >&2; exit 2; }
@@ -14,6 +15,7 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   mkdir -p "$out/$name"
   more=(-Wl,--as-needed)
   [ -z "${TRY:-}" ] || more+=(-DIN_APP "$here/../tries/fonts.c")
+  [ -z "${NO_CARD:-}" ] || more+=(-DNO_CARD)
   [ "$name" != x86_64 ] || more+=("$here/../gpu/emulator.c" -Wl,--wrap=dlsym)
   # (The list of packages/gpu/package.velt, with android.c in the place of linux/vulkan.c.)
   "$tools/${target}29-clang" -shared -fPIC -std=gnu11 -O2 -g -Wall -Wextra -Werror -fvisibility=hidden -ffile-prefix-map="$here/../../.."=/velvet \

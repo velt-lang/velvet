@@ -1,6 +1,6 @@
 // parked/android (not part of the product): a small app behind host.h, drawn by our own packages/gpu/native as it is: a colour that goes round
-// with time and a triangle that turns, from a storage buffer. A finger takes the triangle along, and the colour with it. A second finger
-// shows the keyboard, or hides it. What is covered is drawn darker at its edge: bars, camera, keyboard. While the triangle is away from the
+// with time and a triangle that turns, from a storage buffer. A finger takes the triangle along, and the colour with it. A second finger,
+// or the key K, shows the keyboard, or hides it; the key Q ends the app. What is covered is drawn darker at its edge: bars, camera, keyboard. While the triangle is away from the
 // middle "back" is the app's, and takes it there. All else that the host says goes into the log, but never what is typed: lengths only.
 #include <android/log.h>
 #include <math.h>
@@ -61,7 +61,11 @@ static vgpu_bindings *bound(vgpu_pipeline *p) {
   return vgpu_bindings_new(p, 0, &b, 1);
 }
 static int open_card(void) {
+#ifdef NO_CARD
+  if (vgpu_open_none()) return failed("open"), 0;
+#else
   if (vgpu_open("")) return failed("open"), 0;
+#endif
   SAY("%s, %d storage buffers a shader, %d textures", vgpu_adapter_name(), vgpu_most_buffers(), vgpu_most_textures());
   vgpu_shader *s = vgpu_shader_new(shader, strlen(shader));
   if (!s) return failed("shader"), 0;
@@ -172,7 +176,9 @@ vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count, 
 }
 vui_next vui_host_key(int32_t window, int32_t key, int32_t action, int32_t mods, int32_t code, const char *text) {
   (void)window;
-  (void)key; (void)code;
+  (void)code;
+  if (key == 'K' && action == 1) wants ^= VUI_WANTS_KEYBOARD;
+  if (key == 'Q' && action == 1) wants |= VUI_WANTS_END;
   SAY("a key: %d, mods %d, types %zu bytes", action, mods, text ? strlen(text) : 0);
   return next();
 }
