@@ -1,0 +1,249 @@
+// velvet/native/router: an app that an address from outside opens: its page, the pages under it that one would have come by, what nobody has, and who
+// is asked.
+
+import { describe, expect, it } from "velt/test";
+import { component, signal, Stage, useData } from "velvet/native";
+import { endApp, NativeOut } from "velvet/native/out";
+import { handle } from "velvet/native/turn";
+import type { Event } from "velvet/platform";
+import { moved, page, PageProps, pages, Place, Router, route, router } from "velvet/router";
+import { RouterProvider } from "../src/lib";
+import { cameBy } from "../src/opened";
+
+const home = route("/");
+const shelf = route("/shelf");
+const books = route("/books");
+const book = route("/books/:id");
+const note = route("/books/:id/notes/:n");
+const old = route("/old");
+const account = route("/account");
+const signIn = route("/sign-in");
+const slow = route("/slow");
+const back: Event = { kind: "back", phase: "end", far: 0.0, from: null };
+
+/** An app that addresses from outside open, and what it made. */
+class Opened {
+  readonly made: string[] = [];
+  /** Whether somebody is signed in: the account's guard asks. */
+  signed: bool = false;
+  r: Router | null = null;
+  readonly s: Stage;
+
+  constructor(urls: readonly string[], start: Place | undefined = undefined) {
+    const named = (name: string) => component(({ inject }) => {
+      this.made.push(name);
+      this.r = inject(router);
+      return () => <text>{name}</text>;
+    });
+    const Book = component<PageProps<typeof book>>(({ props, inject }) => {
+      this.made.push(`book ${props.params.id}`);
+      this.r = inject(router);
+      return () => <text>{`book ${props.params.id}`}</text>;
+    });
+    const Slow = component(({ inject }) => {
+      this.made.push("slow");
+      this.r = inject(router);
+      const d = useData<string>(() => "slow", (key) => new Promise<string>((done) => {}));
+      return () => <text>{d.value ?? "…"}</text>;
+    });
+    const all = pages<NativeOut>(
+      [
+        page(home, named("home")),
+        page(shelf, named("shelf")),
+        page(books, named("books")),
+        page(book, Book),
+        page(note, named("note")),
+        moved(old, () => books.to()),
+        page(signIn, named("sign in")),
+        page(account, named("account"), { beforeEnter: () => (this.signed ? null : signIn.to()) }),
+        page(slow, Slow),
+      ],
+      { missing: named("nobody has it") },
+    );
+    const open = signal(false);
+    this.s = new Stage(200.0, 200.0, 1.0, () => (
+      <view>{open.value && <RouterProvider pages={all} start={start} links={["shop:"]} />}</view>
+    ));
+    // (Before the app is there: nobody listens yet, and the window keeps them.)
+    for (const url of urls) {
+      const _ = handle({ kind: "link", url }, this.s);
+    }
+    open.value = true;
+  }
+  frames(): void {
+    this.s.frame();
+    for (let i = 0; i < 6 && this.s.update(); i++) {
+      this.s.frame();
+    }
+  }
+  async settled(): Promise<void> {
+    this.frames();
+    await this.r?.settled();
+    this.frames();
+  }
+  async back(): Promise<string> {
+    const _ = handle(back, this.s);
+    await this.settled();
+    return this.seen;
+  }
+  async link(url: string): Promise<string> {
+    const _ = handle({ kind: "link", url }, this.s);
+    await this.settled();
+    return this.seen;
+  }
+  /** Where the router is, and whether back is the app's. */
+  get seen(): string {
+    return `${this.r?.place.href ?? "?"}${this.s.window.goesBack ? " <" : ""}`;
+  }
+  end(): void {
+    this.s.dispose();
+    endApp();
+  }
+}
+
+/** The app as it stands after `urls` opened it. */
+async function opened(...urls: string[]): Promise<Opened> {
+  const w = new Opened(urls);
+  await w.settled();
+  return w;
+}
+
+describe("an app that an address opens", () => {
+  it(
+    "shows its page, and back leads by the beginnings of its path to where the app begins",
+    async () => {
+      const w = await opened("shop:/books/7/notes/2?x=1#top");
+      expect(w.seen).toBe("/books/7/notes/2 <");
+      // Only that page was made.
+      expect(w.made.join()).toBe("note");
+      expect(await w.back()).toBe("/books/7 <");
+      expect(await w.back()).toBe("/books <");
+      expect(await w.back()).toBe("/");
+      expect(w.made.join()).toBe("note,book 7,books,home");
+      w.end();
+    },
+  );
+
+  it("has the page it would have begun at under all of them, when that isn't \"/\"", async () => {
+    const w = new Opened(["shop:/books/7"], shelf.to());
+    await w.settled();
+    expect(w.seen).toBe("/books/7 <");
+    expect(await w.back()).toBe("/books <");
+    expect(await w.back()).toBe("/ <");
+    expect(await w.back()).toBe("/shelf");
+    w.end();
+  });
+
+  it("begins as ever when the address is where it begins", async () => {
+    const w = await opened("shop:/");
+    expect(w.seen).toBe("/");
+    expect(w.made.join()).toBe("home");
+    w.end();
+  });
+
+  it("shows what says that nobody has it, with where the app begins under it", async () => {
+    for (const url of [
+      "shop:/nowhere/at/all",
+      "shop:/books/%zz",
+      "shop:/books/../books/9",
+      "shop:////elsewhere.example",
+    ]) {
+      const w = await opened(url);
+      expect(`${url}: ${w.made.join()}`).toBe(`${url}: nobody has it`);
+      expect(w.s.window.goesBack).toBe(true);
+      expect(await w.back()).toBe("/");
+      w.end();
+    }
+  });
+
+  it("begins as ever for an address that isn't its own, or is too long to be read", async () => {
+    const w = await opened("other:/books/7", "/books/7", `shop:/books/${"7".repeat(2000)}`);
+    expect(w.seen).toBe("/");
+    expect(w.made.join()).toBe("home");
+    w.end();
+  });
+
+  it(
+    "asks the guard of the page that is opened, and of a page under it when one gets there",
+    async () => {
+      const w = await opened("shop:/account");
+      // Not signed in: sent to where one signs in, in the place of the page that was asked for, with the pages under it as they would be.
+      expect(w.seen).toBe("/sign-in <");
+      expect(w.made.join()).toBe("sign in");
+      expect(await w.back()).toBe("/");
+      w.end();
+      const in1 = new Opened(["shop:/account"]);
+      in1.signed = true;
+      await in1.settled();
+      expect(in1.seen).toBe("/account <");
+      in1.end();
+      // A page under the one that is opened: nobody is asked before one goes there.
+      const under = await opened("shop:/account/more");
+      expect(under.made.join()).toBe("nobody has it");
+      expect(await under.back()).toBe("/sign-in <");
+      expect(await under.back()).toBe("/");
+      under.end();
+    },
+  );
+
+  it(
+    "goes to a second address that comes while the first page still loads, from that page",
+    async () => {
+      const w = await opened("shop:/slow");
+      expect(w.made.join()).toBe("slow");
+      expect(await w.link("shop:/books/7")).toBe("/books/7 <");
+      expect(w.made.join()).toBe("slow,book 7");
+      expect(w.s.heard()).toContain("book 7");
+      w.end();
+    },
+  );
+});
+
+describe("an address that comes while the app runs", () => {
+  it("is gone to from where one is: nothing is put under it", async () => {
+    const w = await opened();
+    expect(await w.link("shop:/books/7/notes/2")).toBe("/books/7/notes/2 <");
+    expect(await w.back()).toBe("/");
+    w.end();
+  });
+
+  it("shows what says that nobody has it, and back leads to where one was", async () => {
+    const w = await opened();
+    const _ = await w.link("shop:/nowhere/at/all");
+    expect(w.made.join()).toBe("home,nobody has it");
+    expect(w.s.heard()).toContain("nobody has it");
+    expect(await w.back()).toBe("/");
+    expect(w.s.heard()).toContain("home");
+    w.end();
+  });
+});
+
+describe("the pages one would have come by", () => {
+  const Any = component(() => () => <text>a page</text>);
+  const all =
+    pages<NativeOut>([
+      page(home, Any),
+      page(shelf, Any),
+      page(books, Any),
+      page(book, Any),
+      page(note, Any),
+      moved(old, () => books.to()),
+    ]).table;
+
+  it("are the start and each beginning of the path that a page has, the lowest first", () => {
+    expect(cameBy(all, "/", "/books/7/notes/2?x=1#top").join()).toBe("/,/books,/books/7");
+    expect(cameBy(all, "/shelf", "/books/7").join()).toBe("/shelf,/,/books");
+    // Nobody has "/books/7/notes": it is left out.
+    expect(cameBy(all, "/", "/books/7/notes/2").includes("/books/7/notes")).toBe(false);
+    expect(cameBy(all, "/", "/nowhere/at/all").join()).toBe("/");
+  });
+
+  it("have no page twice, nor the one that the address leads to", () => {
+    expect(cameBy(all, "/", "/").join()).toBe("");
+    expect(cameBy(all, "/books", "/books/7").join()).toBe("/books,/");
+    expect(cameBy(all, "/books", "/books").join()).toBe("/");
+    // One that was moved counts as where it leads.
+    expect(cameBy(all, "/old", "/books/7").join()).toBe("/books,/");
+    expect(cameBy(all, "/", "/old").join()).toBe("/");
+  });
+});
