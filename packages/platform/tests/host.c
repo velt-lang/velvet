@@ -263,8 +263,9 @@ int main(void) {
   vui_window_ask_clipboard(win);
   OK(vui_host_turn().due == 1.5);
   clock_now += 2;
+  OK(vui_host_turn().due == 0); // that is over, and makes a turn more
   OK(vui_host_turn().due < 0);
-  IS("[24 0;][]");
+  IS("[24 0;][][]");
   clock_now = 110;
 
   // "Back" is the program's as soon as it says so.
