@@ -2,9 +2,9 @@
 
 import { Signal } from "velvet/core";
 import type { LayoutLine, PageLine } from "./entry";
-import { MOST, placeOf } from "./resolve";
+import { placeOf } from "./resolve";
 import { Place } from "./route";
-import type { Found, Table } from "./table";
+import type { Found } from "./table";
 
 /** A layout or a page with the params of its own route: it stands as long as the next address has the same one in the same place. */
 export class Level {
@@ -40,10 +40,10 @@ export class Spot {
   readonly title: Signal<string | null>;
 
   /** `before`: where one is. What stays of it keeps what it was given, so that nobody hears of a change that is none. */
-  constructor(place: Place, found: Found, before: Spot | null = null) {
+  constructor(found: Found, before: Spot | null = null) {
     const { route, params, search, layouts, page } = found;
     const levels: Level[] = [...layouts.map((l) => new Level(l, params)), new Level(page, params)];
-    this.place = place;
+    this.place = placeOf(found) ?? Place.lost(found.address);
     this.found = found;
     this.levels = levels;
     const at: any = route === null ? { params, query: {} } : route.said(params, search);
@@ -69,23 +69,4 @@ export class Spot {
       ? title
       : typeof title === "function" ? `${title(this.at)}` : "";
   }
-}
-
-/** What an address comes to, by way of all that were. An address that nobody has, or that is sent on and on, is a spot too: the one that says so. */
-export function spotAt(table: Table, address: string, before: Spot | null): Spot {
-  let now = address;
-  for (let i: number = 0; i <= MOST; i++) {
-    const found = table.find(now);
-    if (found.kind === "moved") {
-      now = found.to;
-      continue;
-    }
-    return new Spot(placeOf(found) ?? Place.lost(now), found, before);
-  }
-  return lostAt(table, address, before);
-}
-
-/** The same address, as if nobody had it. */
-export function lostAt(table: Table, address: string, before: Spot | null): Spot {
-  return new Spot(Place.lost(address), table.lost(address), before);
 }

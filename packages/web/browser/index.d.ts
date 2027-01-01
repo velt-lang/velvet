@@ -45,6 +45,8 @@ export interface AsyncState<T> {
   refresh(): void;
   match<R = Child>(arms: { idle?: () => R; pending?: () => R; error?: (error: Error, retry: () => void) => R; ready: (value: T) => R }): R | undefined;
 }
+/** Each load that is shown and that one of `keys` covers asks anew: "books" covers "books" and ["books", 7], whose own text is its JSON. */
+export declare function refreshLoads(keys: string[]): void;
 export declare class Injectable<T> { readonly name: string }
 export interface StoreContext {
   signal<T>(value: T): SignalOf<T>;

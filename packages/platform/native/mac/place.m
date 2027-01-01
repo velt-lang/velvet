@@ -1,6 +1,8 @@
 // A window's place, size limits, visibility, focus, maximising and full screen; the screens.
 #import "mac.h"
 
+#include "../phone.h"
+
 // AppKit counts from the main display's bottom left corner, up; the package from its top left, down.
 double vui_main_height(void) {
   NSArray<NSScreen *> *all = NSScreen.screens;
@@ -142,7 +144,8 @@ void vui_window_focus(vui_window *w) {
   }
 }
 
-int32_t vui_window_visible(vui_window *w) { return w->window.visible; }
+int32_t vui_window_visible(vui_window *w) { return w->window.visible && !vui_is_paused(w); }
+void vui_os_paused(vui_window *w) { (void)w; }
 void vui_window_set_visible(vui_window *w, int32_t visible) {
   @autoreleasepool {
     w->hide = !visible;

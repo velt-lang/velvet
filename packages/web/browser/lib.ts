@@ -8,6 +8,7 @@ import { Cursor } from "./cursor";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begun";
+export { refreshLoads } from "./data";
 export { ownPath } from "./own-path";
 export { Ref, ref } from "./ref";
 export { Computed, Signal } from "./signal";
