@@ -13,7 +13,7 @@ import { isAttr, setAttr } from "./place";
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
 const TEXT = 1, ATTR = 2, HANDLER = 3, SPREAD = 6;
-/** The kinds that are bound to their element once, and given each later value: a `model` is 4, a `ref` 8, and no other kind is a multiple of it. */
+/** The kinds that are bound to their element once, and given each later value: a `model` is 4, a `ref` 8, `open` of a modal dialog 12, and no other kind is a multiple of it. */
 const BOUND = 4;
 /** What does the holes of one kind: to an element, the value of now and that of the last render. A bound one is told instead whether the element was there. */
 type Does = (el: any, now: any, was: any, found?: boolean) => any;
@@ -221,7 +221,7 @@ export class BlockPart extends Part {
 
   end(): void {
     const { kinds } = this.t;
-    // (What JSX shows, and what is bound to an element: 0, 4 and 8.)
+    // (What JSX shows, and what is bound to an element: 0, 4, 8 and 12.)
     for (let i = 0; i < kinds.length; i++) if (kinds[i] % BOUND === 0) this.holes[i].end();
   }
 }

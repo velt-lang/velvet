@@ -37,6 +37,12 @@ enum {
 // the app lives on, and the next view finds it, tells its surface and goes on. `wake(context)` asks for `vui_host_turn` soon, on
 // the first thread; it is called on any thread, also within a turn, and never waits.
 vui_next vui_host_begin(void (*wake)(void *context), void *context);
+// Which copy of the app was packed: the name that the packer wrote beside the program, which on a phone only the view can read. Before
+// `vui_host_begin`, once; not at all where none was packed. The program asks for it with `vui_app_variant`. What is no name (1 to
+// 64 letters of a to z and A to Z, digits, "-" and "_"; NULL too) is a packing error, which the program is told and the log has a
+// line of; a second telling is let go. Nothing that comes from outside the packed app, as a link or what started it, is ever given
+// here.
+void vui_host_variant(const char *name);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
 void vui_host_end(void);
@@ -81,9 +87,29 @@ typedef struct {
 vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui_places *at);
 // A command of the system's menu, its gestures or the keyboard's return key: a VUI_EDIT_….
 vui_next vui_host_edit(int32_t window, int32_t edit);
-// (To come, with the input of text: what the system asks and can't wait for, as the text around the caret, what is selected and where
-// it stands on the screen. Each is a plain function of C that answers at once from a copy on this side, which takes in what the system
-// types as it types it. None calls the program: no Velt code runs in it.)
+// The system's input takes away so much before and after what is selected: UTF-16 units, or with `points` not 0 whole code points.
+// For a view that has no text to count in, as of a secret field: the places are found on the program's side, and half a letter is
+// never left.
+vui_next vui_host_delete(int32_t window, int64_t before, int64_t after, int32_t points);
+// What the system asks and can't wait for: the field that is typed into, as the last call left it. A plain function of C that answers
+// at once from a copy on this side, which takes in what the system types as it types it. It calls nobody: no Velt code runs in it.
+// Good until the next call of the host; NULL: nothing is typed into. Asked for when the keyboard comes, and after a call that said
+// VUI_WANTS_TEXT, which another kind of field says too. After another kind of field the view must ask before it types again: what
+// `vui_host_text`, `vui_host_edit` and `vui_host_delete` bring before that was meant for the field before, and is let go without a
+// word.
+typedef struct {
+  // What the program told of its text, with what is composed in it, and where in the whole text that begins. Of a secret field ""
+  // and 0, always: what is typed there goes to the program and is kept nowhere on this side, so the system has nothing to ask
+  // for, to learn or to suggest from. Deleting in one is `vui_host_edit` or `vui_host_delete` for that reason, never a place.
+  const char *text;
+  int64_t start;
+  int64_t from, to;           // selected, in the whole text; in a secret field 0
+  double x, y, width, height; // the caret, in points
+  // A VUI_KIND_… and VUI_FIELD_… as bits (vui.h). The view gives the keyboard for it, and with VUI_FIELD_SECRET tells the system
+  // that nothing of it is learnt.
+  int32_t kind, flags;
+} vui_host_field;
+const vui_host_field *vui_host_field_now(int32_t window);
 
 // The keyboard on the screen: how high it will stand from the window's bottom edge, 0: gone, and in how many seconds it gets
 // there, 0: it is there. Told as it begins to move, where the system says so. While the phone is turned some systems tell several

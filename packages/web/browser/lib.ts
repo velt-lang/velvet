@@ -7,6 +7,7 @@ import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { ErrorPart } from "./errors";
+import { gone } from "./late";
 import { Scoped } from "./scope";
 import { onSeen } from "./sleep";
 import { page } from "./sent";
@@ -29,7 +30,7 @@ Object.assign(target, {
   beside: () => new Cursor(document.createDocumentFragment(), null, false),
   seen: onSeen,
   loading: () => document.readyState === "loading",
-  gone: (id: string | number) => document.getElementById(`ui${id}`)?.remove(),
+  gone,
   atEnd: (run: () => void) => document.addEventListener("DOMContentLoaded", run),
 });
 Scoped.part = ErrorPart;
