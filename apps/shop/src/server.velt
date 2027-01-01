@@ -2,11 +2,13 @@
 // tests call it themselves.
 
 import { getCookies, setCookie } from "velt/net/http";
+import { createServerApp } from "velvet/rpc/server";
 import { pageResponse, ServerOut } from "velvet/web/ssr";
 import type { Shell } from "velvet/web/ssr";
 import { Basket, basket, kept, wanted } from "./basket";
 import { catalogue } from "./catalogue";
 import type { Catalogue } from "./catalogue";
+import { shopHandlers } from "./orders";
 import { inBasket } from "./routes";
 import { Shelf } from "./shelf";
 import { App } from "./site";
@@ -74,18 +76,41 @@ async function put(request: Request, out: ServerOut): Promise<Response> {
   return new Response(null, { status: 303, headers });
 }
 
+/** The functions of the shop's server that a page or a form may call. (Made once; every request reads it.) */
+const calls = createServerApp({
+  functions: [...shopHandlers],
+  version: "1",
+  onError: (error, name, id) => console.error(id, name, error.message),
+});
+
+/** The page for a request, whatever its address; also the order's page written again when its form had something wrong in it. */
+async function page(request: Request, gone: AbortSignal, from: Catalogue): Promise<Response> {
+  const out = new ServerOut(request, gone);
+  out.provide(catalogue, from);
+  const _ = await basketOf(request, out);
+  // (`within`: what the page's components call of the server runs right here, and the order's form finds what was wrong with it.)
+  return await calls.within(
+    out,
+    () => pageResponse((out) => App({}, out), out, SHELL, (error) => console.error(error.message)),
+  );
+}
+
 /**
- * The answer to a request: a page, or what comes of the basket's form. `gone`: ends when whoever asked has gone. `from`: who has the books; a test
- * gives one that fails, or that waits until it is told.
+ * The answer to a request: what a function of the server says (the order), what comes of the basket's form, or a page. `gone`: ends when whoever
+ * asked has gone. `from`: who has the books; a test gives one that fails, or that waits until it is told.
  */
 export async function answer(
   request: Request,
   gone: AbortSignal,
   from: Catalogue = new Shelf(2),
 ): Promise<Response> {
-  const out = new ServerOut(request, gone);
-  out.provide(catalogue, from);
+  const called = await calls.answer(request, { page: (again) => page(again, gone, from) });
+  if (called !== null) {
+    return called;
+  }
   if (request.method === "POST") {
+    const out = new ServerOut(request, gone);
+    out.provide(catalogue, from);
     try {
       // (Compared as a text: right at the root, and for this one address.)
       return new URL(request.url).pathname === inBasket.to().href
@@ -96,11 +121,5 @@ export async function answer(
       out.end();
     }
   }
-  const _ = await basketOf(request, out);
-  return await pageResponse(
-    (out) => App({}, out),
-    out,
-    SHELL,
-    (error) => console.error(error.message),
-  );
+  return await page(request, gone, from);
 }
