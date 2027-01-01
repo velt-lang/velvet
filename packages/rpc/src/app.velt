@@ -1,15 +1,16 @@
 // rpc: `createServerApp`, what a server does with the calls that come to it.
 
+import { utf8Length } from "velt/encoding";
 import { Last } from "velvet/core";
 import type { Asker } from "velvet/session";
 import { longer, textOf, tooLong } from "./body";
-import { OutOfDate, ServerFnError } from "./errors";
+import { InputError, OutOfDate, ServerFnError } from "./errors";
 import type { Issue } from "./errors";
 import { callerOf, fromWhere, misnamed, OURS } from "./from";
 import type { Handled } from "./handle";
 import { Here, HERE } from "./here";
 import type { AnswerOptions, ServerAppOptions } from "./options";
-import { otherVersion, runCall } from "./run";
+import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
 import type { Ended } from "./run";
 import { tell } from "./told";
 
@@ -32,6 +33,16 @@ export class ServerApp {
   readonly #told: shared<Mutex<Told>> = shared(new Mutex<Told>(new Told()));
 
   constructor(options: ServerAppOptions) {
+    const { patience = 1, proxies = 0 } = options;
+    // (Each of them would be a limit that isn't there: a timer of `NaN` seconds ends at once, or never.)
+    if (!Number.isFinite(patience) || patience <= 0) {
+      throw new Error(`createServerApp: patience can't be ${patience}: say seconds, more than 0`);
+    }
+    if (!Number.isSafeInteger(proxies) || proxies < 0) {
+      throw new Error(
+        `createServerApp: proxies can't be ${proxies}: say how many servers, 0 or more`,
+      );
+    }
     for (const handled of options.functions) {
       const { name } = handled.route;
       if (this.#functions.has(name)) {
@@ -40,6 +51,11 @@ export class ServerApp {
       this.#functions.set(name, handled);
     }
     this.options = options;
+    if (options.known === undefined) {
+      console.error(
+        "createServerApp: say `known`, the address by which this server is known outside; without it every name that leads here is taken for the app's own",
+      );
+    }
   }
   /** The answer to a call; null when it is no address of ours (`/rpc/…`). */
   async answer(request: Request, options?: AnswerOptions): Promise<Response | null> {
@@ -90,7 +106,7 @@ export class ServerApp {
           from: callerOf(headers, options?.from ?? "", this.options.proxies ?? 0),
           version,
           response,
-          sent: () => textOf(request, handled.largest),
+          sent: () => textOf(request, handled.largest, asker.gone),
           shaped: true,
         },
         stop,
@@ -100,7 +116,10 @@ export class ServerApp {
     // (Headers that the function had set before its error tell of something that didn't happen.)
     return ended.error !== null
       ? refused(ended.error, site)
-      : new Response(withKeys(ended), { status: response.status, headers: response.headers });
+      : new Response(BARE.includes(response.status) ? null : withKeys(ended), {
+        status: response.status,
+        headers: response.headers,
+      });
   }
   /**
    * Whatever `run` does and waits for may call server functions, as the one who asks: a page's components, while the page is written.
@@ -157,14 +176,20 @@ class Place extends Here {
         version: null,
         // (It leads nowhere: the page has an answer of its own.)
         response: { status: 200, headers: new Headers() },
-        sent: async () => sent,
+        // (In place as well: what works while the page is written has to work from the page.)
+        sent: async () => {
+          if (utf8Length(sent) > handled.largest) {
+            throw tooLong(handled.largest);
+          }
+          return sent;
+        },
         shaped: false,
       },
       stop,
       () => {},
     );
     if (error !== null) {
-      throw error;
+      throw error instanceof InputError ? new MistakeOfOurs(error.issues) : error;
     }
     return text;
   }

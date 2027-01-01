@@ -1,6 +1,6 @@
 // rpc (internal): what was sent, and no more of it than a function takes.
 
-import { utf8Decode, utf8Length } from "velt/encoding";
+import { EncodingError, utf8Decode } from "velt/encoding";
 import { InputError, ServerFnError } from "./errors";
 
 export function tooLong(most: number): ServerFnError {
@@ -14,33 +14,44 @@ export function longer(headers: Headers, most: number): bool {
 }
 
 /**
- * The whole text. A server reads no more than the sender said, which was looked at (`longer`), so that is taken at once. Who doesn't say how long it is, as they needn't,
- * has it counted piece by piece.
+ * The whole text, counted as it comes, as nobody has to say how long it is. It is listened to no longer than until `gone`: who sends slowly would keep the call for as long as
+ * they like.
  */
-export async function textOf(request: Request, most: number): Promise<string> {
-  if (request.headers.has("content-length")) {
-    const text = await request.text();
-    if (utf8Length(text) > most) {
-      throw tooLong(most);
-    }
-    return text;
-  }
+export async function textOf(request: Request, most: number, gone: AbortSignal): Promise<string> {
   const { body } = request;
   if (body === null) {
     return "";
   }
+  const chunks = body[Symbol.asyncIterator]();
+  const over = gone.whenAborted().then((): IteratorResult<u8[] | Uint8Array> | null => null);
   const bytes: u8[] = [];
-  for await (const chunk of body) {
-    if (bytes.length + chunk.length > most) {
-      throw tooLong(most);
-    }
-    for (const b of chunk) {
-      bytes.push(b as u8);
-    }
-  }
   try {
-    return utf8Decode(bytes);
-  } catch {
-    throw new InputError([{ field: "", says: "it is no text" }]);
+    for (;;) {
+      const next = await Promise.race([chunks.next(), over]);
+      if (next === null) {
+        throw new ServerFnError(408, "What was sent didn't come to an end.");
+      }
+      if (next.done) {
+        return utf8Decode(bytes);
+      }
+      const piece = next.value;
+      if (bytes.length + piece.length > most) {
+        throw tooLong(most);
+      }
+      if (piece instanceof Uint8Array) {
+        for (const b of piece) {
+          bytes.push(b as u8);
+        }
+      } else {
+        bytes.push(...piece);
+      }
+    }
+  } catch (e) {
+    // (Not waited for: a piece that never comes may be asked for still.)
+    void chunks.return?.();
+    if (e instanceof EncodingError) {
+      throw new InputError([{ field: "", says: "it is no text" }]);
+    }
+    throw e;
   }
 }

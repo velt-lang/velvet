@@ -1,12 +1,14 @@
 // velvet/rpc/server: what happens to a call, line by line as in docs/epics/E39-server-functions.md. Each is sent by hand: what a page shows proves nothing.
 
 import { Last } from "velvet/core";
+import { everyone } from "velvet/session";
 import type { Asker } from "velvet/session";
+import { BodyStream } from "velt/net/http";
 import { describe, expect, it } from "velt/test";
 import { InputError, ServerFnError } from "../src/lib";
 import type { Middleware } from "../src/server";
 import { misnamed } from "../src/from";
-import { Went } from "../src/server";
+import { handle, Went } from "../src/server";
 import { appOf, error, HOME, lines, post, says } from "./asked";
 import type { Book } from "./asked";
 
@@ -195,6 +197,134 @@ describe("3. the length", () => {
   });
 });
 
+describe("the status that a function sets", () => {
+  const of = async (name: string, status: number): Promise<string> => (await says(
+    app,
+    post(name, `{"v":${status}}`),
+  )).replace(/as [0-9a-f]{8}/, "as 1");
+  const noted = `500 ${error("Something went wrong here. It is noted as 1.")}`;
+
+  it("may be one without a body when there is nothing to say", async () => {
+    expect(await of("status", 202)).toBe("202 {}");
+    expect(await of("status", 204)).toBe("204 ");
+    expect(await of("status", 205)).toBe("205 ");
+    expect(await of("status/with", 201)).toBe('201 {"v":"a"}');
+  });
+
+  it(
+    "is an error like any other when no answer can have it, and ends nothing but this call",
+    async () => {
+      for (const status of [0, 99, 100, 101, 199, 300, 304, 404, 500, 600, 1000, 200.5]) {
+        expect(await of("status", status)).toBe(noted);
+      }
+      expect(await of("status/with", 204)).toBe(noted);
+    },
+  );
+});
+
+/** Sends one sign after the other, as many as it is told, then none; and never comes to an end by itself. */
+class Slow implements AsyncIterable<u8[]>, AsyncIterator<u8[]> {
+  readonly stopped: Promise<void>;
+  #stop: () => void = () => {};
+  #left: number;
+
+  constructor(pieces: number) {
+    this.#left = pieces;
+    this.stopped = new Promise<void>((done) => {
+      this.#stop = done;
+    });
+  }
+  [Symbol.asyncIterator](): AsyncIterator<u8[]> {
+    return this;
+  }
+  async next(): Promise<IteratorResult<u8[]>> {
+    this.#left -= 1;
+    await new Promise<void>((done) => {
+      if (this.#left >= 0) {
+        setTimeout(done, 2);
+      }
+    });
+    return { done: false, value: [32] };
+  }
+  async return(): Promise<IteratorResult<u8[]>> {
+    this.#stop();
+    return { done: true, value: undefined };
+  }
+}
+
+describe("a sender who never ends", () => {
+  /** `ended` is told when the function's call is really over, which the 504 doesn't say. */
+  const sends = async (sender: Slow): Promise<number> => {
+    const ended: ((status: number) => void)[] = [];
+    const end = new Promise<number>((done) => {
+      ended.push(done);
+    });
+    const quick = appOf((o) => {
+      o.patience = 0.03;
+      o.middleware = [
+        async (_, go) => {
+          const went = await go();
+          ended[0](went.status);
+          return went;
+        },
+      ];
+    });
+    const request = new Request(`${HOME}/rpc/counts`, {
+      method: "POST",
+      headers: { origin: HOME, "content-type": "application/json" },
+      body: BodyStream.from(sender),
+    });
+    expect(await says(quick, request)).toBe(`504 ${error("That took too long.")}`);
+    return await end;
+  };
+
+  it("is heard no longer than the function's time, and told so", async () => {
+    const sender = new Slow(1000);
+    expect(await sends(sender)).toBe(408);
+    await sender.stopped;
+  });
+
+  it("who says nothing any more doesn't keep the call either", async () => {
+    expect(await sends(new Slow(3))).toBe(408);
+  });
+});
+
+describe("a function that calls another one", () => {
+  it(
+    "has made the mistake itself: the caller isn't told of a field that they never sent",
+    async () => {
+      const answer = await says(app, post("outer", "{}", ANN));
+      expect(answer).toContain("500 ");
+      expect(answer).not.toContain("title");
+    },
+  );
+});
+
+describe("limits that are none", () => {
+  it("are refused when the server starts", () => {
+    const line = lines.counts;
+    for (const largest of [NaN, Infinity, 0, -1]) {
+      expect(() => handle(line, { authorize: everyone, handler: async () => 1, largest })).toThrow(
+        '"counts" can\'t take',
+      );
+    }
+    for (const patience of [NaN, Infinity, 0, -1]) {
+      expect(
+        () => appOf((o) => {
+          o.patience = patience;
+        }),
+      ).toThrow("patience");
+    }
+    for (const proxies of [NaN, -1, 1.5]) {
+      expect(
+        () => appOf((o) => {
+          o.proxies = proxies;
+        }),
+      ).toThrow("proxies");
+    }
+  });
+});
+
 describe("4. the middleware", () => {
   it("knows who calls what before anybody else does, and how it ended", async () => {
     const said: string[] = [];
@@ -273,6 +403,8 @@ describe("4. the middleware", () => {
     // Fewer names than servers of ours: nobody came that way.
     expect(await of(2, "1.1.1.1")).toBe("10.0.0.1");
     expect(await of(1, "")).toBe("10.0.0.1");
+    expect(await of(1, ", 1.2.3.4")).toBe("1.2.3.4");
+    expect(await of(2, "1.2.3.4, , 2.2.2.2")).toBe("10.0.0.1");
   });
 });
 
@@ -484,6 +616,13 @@ describe("a page that is being written", () => {
     expect(taken instanceof ServerFnError ? taken.code : "").toBe("taken");
     await expect(app.within(page, () => lines.secret("a"))).rejects.toThrow("isn't allowed");
     await expect(app.within(page, () => lines.fails("k3y"))).rejects.toThrow("It is noted as");
+  });
+
+  it("may send no more than from outside", async () => {
+    const many = new Array<number>(600).fill(1);
+    await expect(app.within(asker(""), () => lines.counts(many))).rejects.toThrow(
+      "more than the 1 KB",
+    );
   });
 
   it("gets things of its own: what it changes in them changes nothing for the next", async () => {
