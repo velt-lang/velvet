@@ -25,18 +25,9 @@ export class ChildPart extends Part {
     const given = bound(v.props);
     fieldsOf(Class, given);
     const props = (this.props = new Class(given));
-    const setup = c.setup as ((cx: Context) => () => unknown) | undefined;
-    // One without a setup has no life of its own, but its turn is after its parent's.
     const own = (this.own = new Owner(owner));
-    if (setup === undefined) {
-      this.effect = new Effect(guarded(own, () => {
-        const v = c(props);
-        build(() => owned(own, () => this.show(v)));
-      }), own.depth, true, (e) => this.made(e));
-      return;
-    }
     const cx = new Context(props, own);
-    const render = build(() => owned(own, () => setup(cx)));
+    const render = build(() => owned(own, () => (c.setup ? c.setup(cx) : () => c(props)) as () => unknown));
     unread(() => { for (const f of cx.created) f(); });
     const more = cx.loads?.halves(at);
     let first = true;
