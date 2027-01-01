@@ -55,7 +55,7 @@ A clone of what the framework needs takes seconds. (`apps/shop` has to be among 
 
 ```sh
 git clone --filter=blob:none --sparse --single-branch --branch <branch> https://github.com/velt-lang/velvet && cd velvet
-git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,router,rpc,session} apps/shop common scripts docs
+git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,web-router,router,rpc,session} apps/shop common scripts docs
 git config core.hooksPath scripts/hooks
 velt install && git update-index --assume-unchanged velt.lock.json
 ```
