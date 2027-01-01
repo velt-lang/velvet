@@ -42,8 +42,8 @@ static double width, height, scale, covered[5]; // points
 static double x = 0.5, y = 0.5, began, last;
 static int started, over, writes, held = -1, working; // working: 1 the card is there, -1 it isn't
 static long pictures;
-static char typed[256]; // one byte for each UTF-16 unit, as only their number matters here
-static int64_t from, to;
+static char typed[256];
+static int64_t from, to; // what is chosen in it, in UTF-16 units
 
 static void failed(const char *what) { __android_log_print(ANDROID_LOG_ERROR, "velvet", "%s: %s", what, vgpu_error()); }
 
@@ -84,15 +84,27 @@ static void write_or_not(void) {
   writes = !writes;
   tell_text();
 }
+// The byte at which the unit `at` of UTF-16 begins in UTF-8 text; and how many units there are in so many bytes.
+static size_t byte_at(const char *text, int64_t at) {
+  const char *c = text;
+  while (at > 0 && *c) {
+    at -= (*c & 0xF8) == 0xF0 ? 2 : 1;
+    do c++; while ((*c & 0xC0) == 0x80);
+  }
+  return (size_t)(c - text);
+}
+static int64_t units_in(const char *text) {
+  int64_t n = 0;
+  for (; *text; text++) n += (*text & 0xC0) == 0x80 ? 0 : (*text & 0xF8) == 0xF0 ? 2 : 1;
+  return n;
+}
 static void replace(int64_t a, int64_t b, const char *text) {
-  int64_t has = (int64_t)strlen(typed), units = 0;
   if (a < 0) a = from, b = to;
-  if (a > b || b > has) return;
-  for (const char *c = text; *c; c++) units += (*c & 0xC0) != 0x80 ? 1 + ((*c & 0xF8) == 0xF0) : 0;
-  if (has - (b - a) + units >= (int64_t)sizeof typed) return;
-  memmove(typed + a + units, typed + b, (size_t)(has - b) + 1);
-  memset(typed + a, '.', (size_t)units);
-  from = to = a + units;
+  size_t first = byte_at(typed, a), last = byte_at(typed, b), has = strlen(typed), more = strlen(text);
+  if (first > last || has - (last - first) + more >= sizeof typed) return;
+  memmove(typed + first + more, typed + last, has - last + 1);
+  memcpy(typed + first, text, more);
+  from = to = a + units_in(text);
 }
 
 static void draw(double time) {
@@ -165,7 +177,7 @@ static void hear(const vui_event *e) {
     case VUI_KEY: key(e); break;
     case VUI_COMMIT:
       replace(e->c, e->d, e->text);
-      SAY("typed %zu bytes in place of %d to %d: %zu in all", strlen(e->text), e->c, e->d, strlen(typed));
+      SAY("typed %zu bytes in place of %d to %d: %lld in all", strlen(e->text), e->c, e->d, (long long)units_in(typed));
       tell_text();
       break;
     case VUI_COMPOSE: SAY("composed %zu bytes, %d to %d chosen", strlen(e->text), e->a, e->b); break;
@@ -209,7 +221,10 @@ int64_t velt_run_ready(void) {
   vui_window_request_frame(window);
   return -1;
 }
-void velt_end(void) { SAY("end"); }
+int32_t velt_end(void) {
+  SAY("end");
+  return 0;
+}
 int32_t velvet_hear(void) {
   if (!window) return 0;
   for (vui_event e = vui_next_event(); e.kind != VUI_NONE; e = vui_next_event()) hear(&e);

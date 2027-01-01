@@ -26,10 +26,10 @@ once() {
   n=$(say | grep -c '^size')
   if [ "$n" = 1 ]; then echo "ok   $1: told once"; else echo "FAIL $1: told $n times"; say | sed 's/^/     /'; failed=1; fi
 }
-# No picture in 3 seconds (a time to look, not a wait for something).
+# No picture after the pause, in 8 seconds (a time to look, not a wait for something: 300 pictures take 5).
 quiet() {
-  "$adb" logcat -c; sleep 3
-  if say | grep -q pictures; then echo "FAIL $1"; failed=1; else echo "ok   $1"; fi
+  sleep 8
+  if say | sed '1,/^paused 1/d' | grep -q pictures; then echo "FAIL $1"; failed=1; else echo "ok   $1"; fi
 }
 # A camera in the glass is played where the system can, so that there is an edge. (It looks again when the display changes: hence the pixels a point.)
 camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
