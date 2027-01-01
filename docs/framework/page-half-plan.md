@@ -1,7 +1,7 @@
 # The page's half: where each file goes
 
 A plan, before anything moves. Today the page's half of the framework is TypeScript in `packages/web/browser` (37 files, 2,768 lines, beside the `.d.ts` for `tsc`) and `packages/router/browser`
-(4 files), joined by esbuild through a list of aliases (`common/page/bundle.mjs`). `velt build --js` joins nothing by aliases: a package's half for a page is the
+(4 files), joined by esbuild through a list of aliases (`common/page/bundle.mjs`). `velt build --js` (it needs a coming Velt) joins nothing by aliases: a package's half for a page is the
 `browser` file of a `#name` in its own `package.velt`, below its own `src/`, with the same signatures as the server's half. So each package brings both of its halves.
 
 Decided: the page's signals go to `packages/reactive/src`, what else knows no DOM to `packages/core/src`; what makes or finds elements goes to `packages/web/src`; core may not import web, and where the page's core needs
