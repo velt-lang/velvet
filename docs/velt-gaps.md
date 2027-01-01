@@ -157,7 +157,7 @@ fields, and nothing in an idle window. What differs:
 - Who reads `state.user.name` hears of `state.user.age` too, and who shows a list renders when a field of a row changes.
 - After `const user = state.user` in a setup, the render, and the effects and computed values made after it, hear of any
   change in `user`, whether they use it or not.
-- A copy of the object that `signal` itself gave needs its type: `const copy: State = { ...state }` (above). `state.$set({ … })`
+- A copy of the object that `signal` itself gave needs its type: `const copy: State = { ...state }` (above). `replace(state, { … })`
   sets all of it.
 - `signal([1, 2])` has a `.value`.
 - `const user = state.user` outside a setup, in a module say, and read by a render through that variable alone: nobody
