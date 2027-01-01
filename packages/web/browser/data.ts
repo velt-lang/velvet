@@ -125,9 +125,21 @@ export class AsyncState<T> {
       if (arms.error === undefined) throw error;
       return arms.error(error!, this.refresh);
     }
-    return (is === "idle" && arms.idle ? arms.idle : arms.pending)?.();
+    return ((is === "idle" && arms.idle) || arms.pending)?.();
   }
 }
+
+/** Every load of what the page shows, or has begun. */
+export const live = new Set<AsyncState<any>>();
+/** What the texts of all keys begin with that `key` covers, by whole parts; a text alone is the list of it. */
+const begins = (key: string): string => `${(/^\[.*\]$/s.test(key) ? key : JSON.stringify([key])).slice(0, -1)},`;
+
+/** The rules: packages/core/src/refresh.velt. */
+export function refreshLoads(keys: string[]): void {
+  // (A load that has no key asks for nothing.)
+  for (const data of [...live]) if (keys.some((key) => key !== "" && begins(data.key).startsWith(begins(key)))) data.refresh();
+}
+
 /** The loads of one component. */
 export class Loads {
   private all: AsyncState<any>[] = [];
@@ -138,7 +150,9 @@ export class Loads {
     const data = new AsyncState<T>(key, load, () => unseen?.look());
     if (!late) unseen?.load(() => data.there);
     if (data.state !== "idle") this.all.push(data);
+    live.add(data);
     own.onEnd(() => {
+      live.delete(data);
       data.end();
       // (What is begun waits for it no longer: its component has failed, or went.)
       unseen?.look();
