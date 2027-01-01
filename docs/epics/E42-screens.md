@@ -1,0 +1,199 @@
+# E42: screens: how one page follows another, and what stands around them (a plan)
+
+**Folder:** `packages/native-router` (how a window shows the router's levels), one file of `packages/native` (following a finger), later
+`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** a plan; nothing is built. **Stands on:** the router in a window and its
+kept pages ([E38](E38-router.md)), and the looks that adapt to where an app runs ([E9](E9-adapt.md)).
+
+**The question:** a phone has screens that slide, a swipe that leads back, a bar with a title, tabs. Is that something the phone's target has, or
+something everybody uses? **The answer:** everybody uses one and the same. A screen is a page of `velvet/router`, on every target. What a phone adds
+is how it feels, and that is said once, where the app runs, never in a component.
+
+**Done when:** the shop's window and the shelf go from a list to a book and back with the system's own movement on a phone, with none on a desk,
+and not one line of either app names a system or a movement.
+
+## The parts, in this order
+
+1. **The movement between two pages, with the swipe that leads back.** This plan in full, below.
+2. **A page's title and a bar with "back"**, in `velvet/kit`. Outline below.
+3. **Tabs**, each with its own pages behind it. Outline below.
+4. **A list beside its detail** where there is room, one after the other where there is none. Outline below.
+
+## 1. The movement
+
+### What an app writes
+
+Nothing. `<RouterProvider pages={all} />` is the whole of it, and a page moves as its system moves pages.
+
+One wish a page may have, said in the table beside its title, since it is a fact about the page and not about a system:
+
+```tsx
+page(book, BookPage, { title: "A book" })                  // comes as pages come here
+page(compose, ComposePage, { comes: "over" })              // something one does and puts away: it rises over the page, which stays seen behind it
+page(signIn, SignInPage, { comes: "at once" })             // no movement, wherever it runs
+```
+
+`comes` is one of `"beside"` (the usual one: forward and back), `"over"`, `"at once"`. It is a type alone in `velvet/router`: a page's script and a
+server read nothing of it today and pay nothing for it.
+
+### How it feels, and who says so
+
+The movement is a small value, the way a page comes and the way the one under it makes room, and it is chosen by what E9 already knows, in E9's
+order: the system, then `narrow`, then `touch`. So it is one more part of `Adapt`, beside `theme` and `looks`:
+
+```tsx
+const MINE: Adapt = { ...ADAPT, ios: { ...ADAPT.ios, pages: SLIDE }, touch: { pages: SLIDE } };
+```
+
+| Where | `beside` | `over` |
+|---|---|---|
+| a phone of Apple's | the new page slides in from the far edge over the old one, which moves a third of the way and darkens a little; back is the same the other way | rises from below; the page behind it stays, a little smaller |
+| a phone of Android's | the system's own: the new page fades in and moves a short way; back follows its "predictive back", where the page shrinks a little and shows what is under it | rises from below |
+| a desk (no touch, wide) | none | a short fade |
+| a page of a browser | none by us: what a browser offers is named under "A page for a browser" | |
+
+The kit's `ADAPT` carries these, so an app with the kit has them by itself. An app without the kit has none and may give its own. No component
+and no page asks which system it is: the provider is the only reader, as in E9. The names of the systems stand in E9's step 3; until that is
+built, `touch` alone chooses, and a phone of either kind slides.
+
+**Less motion:** where the user asked the system for less, a page comes at once, and the swipe still follows the finger (that is the user's own
+movement) but ends at once instead of gliding. The window knows `lessMotion` today.
+
+### Where it happens
+
+In a window every level of the router already stands in a view of its own, of which one is shown (`packages/native-router/src/levels.velt`). That view
+is what moves. So:
+
+- **Forward.** The new level's view has what it is at first (`enter`) and glides to its place; the one that goes under glides to where it rests
+  while it is under, and is taken out of sight when it has arrived, not before. Both are styles with a spring, which the window follows without a
+  render for each frame. Readers are told of the new page at once, keys go to it at once, and presses on what is still moving away do nothing.
+- **Back.** The level under is shown again at its resting place and glides home; the one that goes glides out and ends when it has arrived.
+- **`replace`, and a page that was made anew** (beyond `keep`, or after a link from outside): as forward, since nothing was under it.
+- **A layout that stays** doesn't move. Only the outermost level that is another one does: a list of tabs or a frame with a menu stands still while
+  the page in it changes.
+
+`velvet/router`'s own code doesn't change for this: a seat gives its levels with which is under, and the window sees by comparing with what it
+was given before whether one came on top, one went, or one took another's place. (`Kept` gets the page's `comes`; nothing else.)
+
+### The swipe that leads back
+
+The window already hears it: the event `back` with `begin`, `move`, `cancel`, `end`, how far it is (`far`) and which edge it comes from. Today only
+its end is acted on. With this:
+
+- **begin:** if the router has a page to go back to and the page that is seen doesn't say `"at once"`, the level under is shown behind the one that
+  is seen, at its resting place. It is the very page one left, alive, with its state: that is what the kept pages are for. If it isn't kept (beyond
+  `keep`), it is begun now, unseen, and stands behind as soon as it is ready; until then what is behind is the window's background.
+- **move:** both views follow the finger, by one value that the window follows; no render, no layout.
+- **cancel**, or let go before it is far enough: both glide back, the level under is taken out of sight again. Nobody was asked, nothing changed.
+- **end**, far enough or fast enough: the router goes back, and the movement goes on from where the finger left it, as fast as it was. The guards
+  and `beforeLeave` are asked at that moment as for any back; if one says no, it glides back as after a cancel, and the question is shown over the
+  page that stays.
+- **A dialog or a menu that is open** takes the swipe first, as it takes "back" today, and the page doesn't move.
+
+### Following a finger: one piece for the router and the kit
+
+A sheet that is pulled up, a drawer that is pulled in and a page that is swiped back are the same thing: something follows a finger along one line
+and, when it is let go, goes on to one of a few places. So it is one piece, in `velvet/native` (both need it, and the kit can't stand under the
+router): one file, one class for one pull. Agreed with the kit's lane:
+
+- **It is given** begin, move, end and cancel, each with a place and a time (from a finger on an element for a sheet, from the window's `back` for a
+  page), the length in points that counts as 1, which way counts, and its stops (`[0, 1]` for back; closed, half and full for a sheet).
+- **It gives** how far it is (0 to 1, a little beyond with resistance), how fast (lengths a second, with its sign), and at the end one answer: the
+  stop it goes to. Then it glides there by the window's spring, so a style follows it without a render for each move.
+- **"Far enough" is its own**, so that a page and a drawer feel the same: through when it is half way, or faster than a threshold that way; two
+  constants in one place. Less motion is its own too: it follows the finger and ends at once.
+
+Whoever needs it first builds it; the other reads it. The router needs it for this part, so it comes with it.
+
+### What it costs
+
+- **When nothing moves: nothing.** No effect and no timer waits for a change, no element is there that wasn't (each level has its view already), and
+  a style without a movement is the style of today. The state of a movement lives from its begin to its end. Checked before it is merged: no row of
+  `packages/heapcount` and none of native's cost rows gets dearer, and going forward and back a thousand times leaves as many blocks as it found.
+- **While something moves:** two views are drawn, each moved as a whole; nothing in them is laid out or rendered for the movement. Measured on a
+  phone's size with a list of a thousand rows under and over: the frames of a push and of a swipe, best and median, before it counts as done.
+- **A desk** has no movement, so no picture of a desktop app changes.
+- **A page's script and a server** get nothing: `comes` is a type.
+
+### Tests first
+
+On a stage whose clock the test sets, and on `PhoneStage`:
+
+- forward: both views are there while it lasts, each where it should be at a quarter, a half and the end; readers hear the new page alone from the
+  first frame; a key goes to the new page; a press on the one that leaves does nothing; at the end the one under is out of sight;
+- back by the key and back by the swipe end in the same picture;
+- the swipe: begin shows the page under with its state (a counter, a field's text, where it was scrolled); half way both are where the finger is;
+  cancel and a short pull glide back and ask nobody; far enough goes back, and so does a short, fast one; a guard or an unsaved page that says no
+  glides back; a second swipe during the glide takes over from where it is;
+- the page under was dropped beyond `keep`: it is begun at the swipe's begin, and nothing of it is seen before it is ready;
+- a dialog is open: the swipe closes it, and the page hasn't moved;
+- less motion: at once, and the swipe follows and ends at once;
+- a desk: no frame between the two pages; `"at once"` and `"over"` on each;
+- a layout that stays doesn't move; only the level in it does;
+- the end of the router during a movement leaves nothing: no view, no spring, no listener;
+- pictures of a half-way push and of a half-way swipe, on a phone's size.
+
+Each with its break in `mutations.txt`, and `chance.test.velt`'s changes by chance with movements under way.
+
+### The pieces, each a pull request that is green by itself
+
+1. Following a finger (`velvet/native`), with its own tests and no user yet.
+2. Forward and back with a movement, chosen by a value given to the provider; the tests above without the swipe.
+3. The swipe, on the window's `back`.
+4. `pages` in `Adapt` and the kit's own values, when E9's step that carries it is in; until then the provider's value.
+5. `comes: "over"` and `"at once"`.
+
+## 2. A title and a bar (outline)
+
+A page has a title already (`title` in the table, `router.title`), and the router knows whether back leads anywhere (`canGoBack`). A bar is a
+component of `velvet/kit` that shows the two and goes back: `<PageBar />` in a layout, or around each page. On a phone the title moves with its
+page and the bar stays; its look, its height and whether "back" has a word beside its arrow are looks, adapted as all looks are. What stands at its
+other end (a page's own button) the page says through a slot of the layout. On a desk an app may leave it out: a window has its own title.
+Nothing of the router changes for it.
+
+## 3. Tabs (outline)
+
+Tabs are several lists of pages side by side, of which one is seen: each keeps the pages one came by in it, so that coming back to a tab is coming
+back to where one was in it. E38 names it under "Later" as a second `RouterProvider`; the plan is one router with several histories instead, so
+that a link and an address from outside can lead into any of them: `tabs([tab(home, HomeTab), tab(search, SearchTab)])` in the table, a kept
+history for each, and "back" that first leads back within a tab and then to the tab one came from. Where they stand is a look: at the bottom when
+narrow, a list at the side when wide. On a page of a browser a tab is an address like any other. To be planned in its own step, with how others do
+it (UIKit's tab bar controller, Material's navigation bar and rail, React Navigation's bottom tabs).
+
+## 4. A list beside its detail (outline)
+
+Where there is room, a list and the thing chosen in it stand side by side; where there is none, the thing is a page of its own that one goes to
+and comes back from. In the router that is one layout with its slot: the list is the layout, the detail is the page in it. Wide: the layout shows
+its slot beside itself, and choosing another row changes the page in the slot without any movement. Narrow: the same layout shows either the list
+or the slot, and the change between them moves as pages move. So an app writes one table and one layout from the kit (`<ListDetail>`), and `narrow`
+decides, as it changes while the window is resized or a phone is turned. What is new for the router: a layout must be able to say that its slot
+stands *instead* of itself, so that "back" from the detail leads to the list when narrow. To be planned in its own step.
+
+## A page for a browser
+
+None of this is built for a page now. A browser has its own way, [view transitions](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API),
+and a swipe back that is the browser's own and can't be followed. When the web target takes it: the same `comes` chooses a class on the root while
+a change is shown, and the movement is CSS; the router's script gets one call around its change, and its size is counted then.
+
+## How others do it
+
+From their documentation, not their source.
+
+| Who | What they do | We |
+|---|---|---|
+| [UIKit](https://developer.apple.com/documentation/uikit/uinavigationcontroller) | a stack of screens; a push slides in from the side, and a swipe from the edge follows the finger and can be let go either way (`interactivePopGestureRecognizer`); a sheet is another kind of coming (`modalPresentationStyle`) | take all three: the slide, the swipe that can be taken back, and `over` as a second kind |
+| [SwiftUI](https://developer.apple.com/documentation/swiftui/navigationstack) | `NavigationStack` with a path of values; the movement is the system's and a view says nothing of it; [`NavigationSplitView`](https://developer.apple.com/documentation/swiftui/navigationsplitview) is columns when wide and a stack when narrow | take: an app says nothing; and part 4 is their split view, decided by room |
+| [Android](https://developer.android.com/guide/navigation/custom-back/predictive-back-gesture) | the predictive back: the gesture shows what is under before it is let go, and may be cancelled; [Material's motion](https://m3.material.io/styles/motion/transitions/transition-patterns) names forward and backward, and top level changes that don't slide | take: what is under is shown while the finger is down, and a layout that stays doesn't move |
+| [Flutter](https://api.flutter.dev/flutter/material/PageTransitionsTheme-class.html) | a theme holds one page transition for each system, and a test can name the system; `CupertinoPageRoute` follows the finger | take the place: in the theme's adapting, by system; otherwise: no route class for each kind, one wish in the table |
+| [React Navigation](https://reactnavigation.org/docs/native-stack-navigator/) | the native stack has `animation` (`default`, `fade`, `slide_from_bottom`, `none`) and `presentation` (`card`, `modal`) for each screen, and `gestureEnabled` | take: a page's own wish is small and named by what it is for; otherwise: not a list of movements to choose from in each app |
+| [.NET MAUI Shell](https://learn.microsoft.com/dotnet/maui/fundamentals/shell/navigation) | `PresentationMode` on a page: animated or not, modal or not | take: that it is the page's own fact |
+| [The web](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API) | view transitions between two states of a page, by CSS | later, for the web target, under the same wish |
+
+## To decide
+
+1. **`comes` in the table, or at the provider?** Proposed: the table, beside `title`: it belongs to a page, every target reads the same table, and
+   it is a type alone for those that don't move.
+2. **The movement's values: in `Adapt`, or a prop of the window's provider?** Proposed: `Adapt` (`pages`), so that a whole look for a system is
+   one value; a prop of the provider until E9 carries it, and for an app without the kit.
+3. **Who builds following a finger?** Proposed: the router's lane with piece 1, read by the kit's lane, which builds the drawer on it.
+4. **A page under that was dropped beyond `keep`:** begun at the swipe's begin (proposed), or no swipe for it?
+5. **Tabs as several histories in one router** (proposed), or several providers as E38 wrote?
