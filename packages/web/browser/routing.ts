@@ -2,7 +2,7 @@
 // elements with, and the code for what is begun unseen, which no other page has.
 
 import { ASKED, baseOf, type Item, type Move, Moves, PageHalf, Router, router, RouterView } from "velvet/router/page";
-import type { History, Pages } from "velvet/router/page";
+import type { History, Pages, Tabled } from "velvet/router/page";
 import { BrowserHistory } from "./address";
 import { Arrival } from "./arrival";
 import "./begun";
@@ -54,7 +54,7 @@ class Half extends PageHalf {
 
 /** `cx`: of the component that provides it, whose app's stores the guards are given, and with which the router ends. Nothing of the browser's is touched: for tests, and a page in a page. */
 export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }, half: Half = new Half()): Router => {
-  const moves = new Moves(pages, history, half, cx);
+  const moves = new Moves(pages as unknown as Tabled, history, half, cx);
   cx.onUnmounted(() => moves.end());
   return new Router(moves);
 };
