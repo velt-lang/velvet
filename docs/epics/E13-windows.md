@@ -4,6 +4,8 @@
 games run on Windows 11 (x64) from the same source, and feel like Windows apps. **Done when:** every package's tests pass
 there, and the showcase and Lamplight run.
 
+A Windows computer with a touch screen, its keyboard on the screen and its pen: [the plan](E13-touch.md).
+
 The rule that makes this possible: Velt code never asks which OS it is on. What differs lives behind the C headers in
 `packages/*/native/*.h`, whose macOS side in `native/mac` is the model. A header that turns out to think in Mac terms is
 changed for all, through the integrator, with both sides in one change.

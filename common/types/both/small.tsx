@@ -3,3 +3,5 @@
 import { component } from "velvet/web";
 
 export const Both = component<{ name: string }>(({ props }) => () => <i>{props.name}</i>);
+/** One that needs no props: an app. */
+export const Whole = component(() => () => <Both name="whole" />);
