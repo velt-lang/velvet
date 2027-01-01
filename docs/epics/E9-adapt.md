@@ -52,7 +52,7 @@ const MINE: Adapt = {
 
 Our rule stays: Velt code never asks which system it is on. `velvet/platform` has one word, the system's name, in its shared header for all
 systems at once (`vui_built_for`, `systemName()`), and each system's folder answers it with one line. The window has it beside `touch` and
-`narrow` (`win.system`), and the provider is the only reader of it. An app's own
+`narrow` (`win.systemBuiltFor`), and the provider is the only reader of it. An app's own
 components may read `touch` and `narrow` from `useWindow()`, as they read the width today; the system's name is not given to them.
 
 For tests it is told: `new PhoneStage("tall", app)` says `touch` and, by its width, `narrow`; a stage can be given a system's name, so a look
