@@ -164,7 +164,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     get result() {
       return result.value[0];
     },
-    form: over ? { action: over.action, method: "post", onSubmit } : { onSubmit },
+    form: over ? { action: over.action, method: "post" as const, onSubmit } : { onSubmit },
     send,
     reset(first?: Values) {
       const again = first ?? options.first;

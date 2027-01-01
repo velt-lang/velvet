@@ -10,7 +10,7 @@ export declare class Issues<I> {
 export type Rules<I> = (values: I, issues: Issues<I>) => void;
 
 export interface FormContext { signal: <V>(value: V) => SignalOf<V>; inject: <V>(what: Injectable<V>) => V }
-export interface FormProps { action?: string; method?: string; onSubmit: (event: { preventDefault(): void }) => Promise<void> }
+export interface FormProps { action?: string; method?: "post"; onSubmit: (event: { preventDefault(): void }) => Promise<void> }
 export interface FieldProps<V> { name: string; model: Model<V> & Unread; "aria-invalid": boolean; onBlur: () => void }
 export interface FormOptions<I, O> { first?: I; rules?: Rules<I>; send: (values: I) => Promise<O> }
 export interface Over {
