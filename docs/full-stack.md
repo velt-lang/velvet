@@ -247,3 +247,199 @@ velt test
 More: [`TestAsker`](../packages/rpc/src/testing.velt); how the shelf keeps people, books and sessions behind one lock:
 [`apps/shelf/src/server/store.velt`](../apps/shelf/src/server/store.velt).
 
+
+## 3. Signing in
+
+*After this step somebody signs in with a name and a password, only who is signed in adds a book, and signing out ends it at once, in every browser.*
+
+Two lines more, forms both, and one function that says who asks. They get a file of their own, for the page and for the server:
+
+**`scripts/outside/full/3/src/people.velt`**
+```tsx
+import { serverFn, serverForm } from "velvet/rpc";
+
+export type SignIn = { name: string; password: string };
+
+export const people = {
+  /** The name of whoever asks; "" for a stranger. */
+  me: serverFn<void, string>("people/me"),
+  /** Its error is one sentence, whether the name is unknown or the password wrong. */
+  signIn: serverForm<SignIn, void>("people/sign-in"),
+  signOut: serverForm<void, void>("people/sign-out"),
+};
+```
+
+A cookie says who somebody is. `defineSession` signs it, so nobody can write one; it is not hidden, so it holds an id and never a secret. Its key comes
+from the surroundings. The id names a session that the store keeps, and `defineAccess` says how a request's person is found from it. `velvet/session` is
+in `package.velt` since the first hour.
+
+**`scripts/outside/full/3/src/users.velt`**
+```tsx
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { defineAccess, defineSession } from "velvet/session";
+import { store } from "./store";
+import type { Person } from "./store";
+
+// What the cookies are signed with: from the surroundings, never from the source. Without it a key for this run alone: whoever is signed in is
+// signed out when the server starts again.
+const KEY: string = process.env.BOOKS_KEY ?? hexEncode(randomBytes(32));
+
+/** The cookie holds the id of a session that the store keeps, and no more: so signing out ends it at once, also for whoever kept a copy of it. */
+export const session = defineSession<{ id: string }>({ keys: () => [KEY] });
+
+/** Who a request comes from; null: a stranger. It is looked for once in a request, however many ask. */
+export const users = defineAccess<Person>(async ({ request, last }) => {
+  const kept = session.read(request);
+  return kept === null ? null : last.inject(store).who(kept.id);
+});
+```
+
+The store keeps, for each name, what `hashPassword` made of the password, and the sessions; a session that is taken out of it is over, whoever still
+has its cookie:
+
+**`scripts/outside/full/3/src/store.velt`**
+```tsx
+  /** A new session for somebody: its id, which is chance and what the cookie holds. */
+  begin(name: string): string {
+    const id = hexEncode(randomBytes(16));
+    this.#rows.with((rows) => {
+      rows.sessions.push(id);
+      rows.signed.push(name);
+    });
+    return id;
+  }
+  /** Whose session it is; null: it has ended, or never was. */
+  who(session: string): Person | null {
+    const name = this.#rows.with((rows): string | null => {
+      const at = rows.sessions.indexOf(session);
+      return at < 0 ? null : rows.signed[at];
+    });
+    return name === null ? null : { name };
+```
+
+A password is never kept, and never compared by `===`. Until Velt's own `hashPassword` and `verifyPassword` are in your version, copy
+[`passwords.velt`](../scripts/outside/full/3/src/passwords.velt) into `src`: the same two names, a salt for each password, and a comparison that
+doesn't tell by its time how much was right.
+
+Signing in is a form like the one for a book. Three things in it are there on purpose. Its error is one sentence, whether nobody has the name or the
+password is wrong, and an unknown name costs the same work as a wrong password: a stranger learns nothing of who is here. Every signing in begins a new
+session and ends the one that the browser came with. And `refill` names the name alone.
+
+**`scripts/outside/full/3/src/answers.velt`**
+```tsx
+  signIn: handleForm(people.signIn, {
+    authorize: everyone,
+    check: (input, issues) => {
+      if (input.name === "" || input.name.length > LONGEST) {
+        issues.wrong("name", "A name, please.");
+      }
+      if (input.password === "" || input.password.length > LONGEST) {
+        issues.wrong("password", "A password, please.");
+      }
+    },
+    handler: async ({ input, request, response, inject }) => {
+      const kept = inject(store);
+      const password = kept.passwordOf(input.name);
+      const right = await verifyPassword(input.password, password ?? NOBODY);
+      if (!right || password === null) {
+        throw new ServerFnError(403, NOT_RIGHT);
+      }
+      // A new session at each signing in, and the one that the browser came with ends: what somebody else may have put there is nobody's.
+      const old = session.read(request);
+      if (old !== null) {
+        kept.end(old.id);
+      }
+      session.write(response.headers, { id: kept.begin(input.name) });
+    },
+    invalidates: () => ["me"],
+    next: () => "/",
+    // (Not the password: it is nowhere in the answer.)
+    refill: ["name"],
+  }),
+```
+
+`authorize` is where a function says who may call it, and it is the only place that counts: everybody on the network can send the form for a new book,
+whatever a page shows. `users.signedIn` answers a stranger with 401, and hands the function its `who`; `users.anyone` lets everybody in and says `null`
+for a stranger.
+
+**`scripts/outside/full/3/src/answers.velt`**
+```tsx
+  add: handleForm(books.add, {
+    // Whatever the page shows, everybody on the network can send this form: who may is said here.
+    authorize: users.signedIn,
+```
+
+**`scripts/outside/full/3/src/answers.velt`**
+```tsx
+  me: handle(people.me, {
+    authorize: users.anyone,
+    handler: async ({ who }) => who?.name ?? "",
+  }),
+```
+
+The page asks who is signed in as it asks for the books. A page that was written for somebody says of itself that no cache between may keep it for
+the next one; that comes with asking. Signing out is a form without fields: its line says where it is sent.
+
+**`scripts/outside/full/3/src/pages.velt`**
+```tsx
+const Frame = component<LayoutProps>((c) => {
+  // Who is signed in is asked of the server like any other data: the server writes it into the page, a page's script has it from there.
+  const me = c.useData("me", () => people.me());
+  return () => (
+    <main>
+      <nav>
+        <Link id="home" to={home.to()}>
+          All books
+        </Link>
+        {(me.value ?? "") === "" ? (
+          <Link id="to-sign-in" to={signIn.to()}>
+            Sign in
+          </Link>
+        ) : (
+          <form id="sign-out" action={people.signOut.action} method="post">
+            <span id="who">{me.value}</span> <button>Sign out</button>
+          </form>
+        )}
+      </nav>
+      {c.slots.default?.()}
+      <Count />
+    </main>
+  );
+});
+```
+
+The page for signing in is one more `route` and one more `page`, with a form written as the one for a book. When it went well the browser is led to
+`next` as a whole new page, with the script and without: nothing that the page held of a stranger is kept for who is signed in now.
+
+The server's program is given both lists of answers, `[...bookAnswers, ...peopleAnswers]`, and says who is there at the start:
+
+**`scripts/outside/full/3/src/server.velt`**
+```tsx
+  for (const pair of (process.env.BOOKS_PEOPLE ?? "").split(" ")) {
+    const at = pair.indexOf(":");
+    if (at > 0) {
+      KEPT.addPerson(pair.slice(0, at), await hashPassword(pair.slice(at + 1)));
+```
+
+```sh
+BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct horse battery" velt run src/server.velt
+```
+
+In a test somebody is signed in by `as`, without a cookie:
+
+**`scripts/outside/full/3/tests/store.test.velt`**
+```tsx
+  it("lets only who is signed in add a book", async () => {
+    const kept = new Store();
+    const stranger = new TestAsker(bookAnswers).give(store, kept);
+    await expect(stranger.run(() => books.add({ title: "Emma", year: 1815 }))).rejects.toThrow();
+    expect(kept.all().length).toBe(0);
+  });
+```
+
+What this step leaves open, on purpose, until step 5: nothing slows somebody down who tries a thousand passwords.
+
+More: [`defineSession`](../packages/session/src/session.velt), [`defineAccess`](../packages/session/src/access.velt); what the shelf does beyond
+this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/shelf/README.md).
+

@@ -66,7 +66,7 @@ class Plain {
       if (pair.slice(cut + 1) === "") this.cookies.delete(pair.slice(0, cut));
       else this.cookies.set(pair.slice(0, cut), pair.slice(cut + 1));
     }
-    return { status: answer.status, to: answer.headers.get("location"), type: answer.headers.get("content-type") ?? "", text: await answer.text() };
+    return { status: answer.status, to: answer.headers.get("location"), cookie: answer.headers.getSetCookie().join("\n"), cache: answer.headers.get("cache-control") ?? "", type: answer.headers.get("content-type") ?? "", text: await answer.text() };
   }
 }
 
@@ -86,8 +86,42 @@ async function formByItself(plain, said) {
   said.push("a form sent by the browser itself: wrong, the page again; mended, led back; the book is there");
 }
 
+/** From step 3 on somebody signs in: what a stranger gets, by hand, then ann with a wrong password and with hers. She stays signed in. */
+async function signingIn(plain, said) {
+  const first = await plain.ask("/");
+  must(first.status === 200 && !first.text.includes('id="add"') && first.text.includes('id="to-sign-in"'), `a stranger's page: ${first.status} ${first.text}`);
+  const refused = await plain.ask("/rpc/books/add?from=%2F", { title: "Emma", year: "1815" });
+  must(refused.status === 401 && !(await plain.ask("/")).text.includes("Emma"), `a stranger's book, sent by hand: ${refused.status}`);
+  const page = await plain.ask("/sign-in");
+  must(page.text.includes('action="/rpc/people/sign-in?from=%2Fsign-in" method="post"'), `the form for signing in: ${page.text}`);
+  for (const [name, password] of [["ann", "a guess"], ["nobody", "a guess"]]) {
+    const wrong = await plain.ask("/rpc/people/sign-in?from=%2Fsign-in", { name, password }, "/sign-in");
+    must(wrong.status === 403 && wrong.text.includes("The name or the password isn&#39;t right.") || wrong.status === 403 && wrong.text.includes("The name or the password isn't right."), `${name} with a wrong password: ${wrong.status} ${wrong.text}`);
+    must(wrong.text.includes(`value="${name}"`) && !wrong.text.includes("a guess") && plain.cookies.size === 0, `the page after a wrong password has the password or a cookie: ${wrong.text}`);
+  }
+  const right = await plain.ask("/rpc/people/sign-in?from=%2Fsign-in", { name: "ann", password: PASSWORD }, "/sign-in");
+  must(right.status === 303 && right.to === "/" && plain.cookies.size === 1, `signing in: ${right.status} to ${right.to}, ${plain.cookies.size} cookies`);
+  must(/; HttpOnly/i.test(right.cookie) && /; SameSite=(Lax|Strict)/i.test(right.cookie) && !right.cookie.includes("ann"), `the cookie: ${right.cookie}`);
+  const hers = await plain.ask("/");
+  must(hers.text.includes('<span id="who">ann</span>') && hers.text.includes('id="add"'), `ann's page: ${hers.text}`);
+  must(/private|no-store/.test(hers.cache), `ann's page may be kept for the next one: cache-control "${hers.cache}"`);
+  said.push("a stranger sees no form and can't send one; one sentence for a wrong password and an unknown name; signed in by a form the browser sent");
+}
+
+/** Signing out ends the session on the server: a copy of the cookie that somebody kept is a stranger's. */
+async function signingOut(plain, said) {
+  const copy = new Plain();
+  for (const [name, value] of plain.cookies) copy.cookies.set(name, value);
+  must((await copy.ask("/")).text.includes('<span id="who">ann</span>'), "a second browser with the same cookie isn't ann");
+  const out = await plain.ask("/rpc/people/sign-out", {});
+  must(out.status === 303 && plain.cookies.size === 0, `signing out: ${out.status}, ${plain.cookies.size} cookies left`);
+  must(!(await copy.ask("/")).text.includes('id="who"'), "a kept copy of the cookie is still ann after she signed out");
+  said.push("signed out, and a kept copy of the cookie opens nothing");
+}
+
+const PASSWORD = "correct horse battery";
 const said = [];
-const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"] });
+const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD}` } });
 try {
   await new Promise((done, failed) => {
     createInterface({ input: server.stdout }).once("line", done);
@@ -96,7 +130,9 @@ try {
     setTimeout(() => failed(new Error("full: the server didn't say where it is")), LIMIT).unref();
   });
   const plain = new Plain();
+  if (step >= 3) await signingIn(plain, said);
   await formByItself(plain, said);
+  if (step >= 3) await signingOut(plain, said);
   await withBrowser(app, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
     const errors = [];
     let loads = 0;
@@ -116,6 +152,18 @@ try {
       await tab.evaluate(`(() => { const field = document.querySelector(${JSON.stringify(selector)}); field.focus(); field.select(); document.execCommand("delete"); })()`);
       await tab.send("Input.insertText", { text });
     };
+    if (step >= 3) {
+      await tab.send("Page.navigate", { url: `${at}/sign-in` });
+      await wait("the page for signing in and its script", 'document.readyState === "complete" && document.querySelector("#enter") !== null');
+      await fill("#name", "ann");
+      await fill("#password", "a guess");
+      await tab.evaluate('document.querySelector("#enter").click()');
+      await wait("a wrong password said in place", `document.querySelector("#sign-in-error").textContent === "The name or the password isn't right."`);
+      await fill("#password", PASSWORD);
+      await tab.evaluate('document.querySelector("#enter").click()');
+      await wait("ann led to her page after signing in", 'location.pathname === "/" && document.querySelector("#who")?.textContent === "ann"');
+      said.push("with the script: signed in in place, and led on");
+    }
     await tab.send("Page.navigate", { url: `${at}/` });
     await wait("the page and its script", 'document.readyState === "complete" && document.querySelector("#send") !== null');
     const before = loads;
