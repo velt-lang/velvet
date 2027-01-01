@@ -29,16 +29,18 @@ import { Memory } from "./memory";
 import { WIDEST } from "./penumbra";
 import { Bound, Seen } from "./seen";
 import { Uniforms } from "./uniforms";
+import { around, split } from "./sun_slices";
+import { ALL_SHADOWS, CASCADES, ShadowGrade, SPOT_SIDE, SUN_SIDE } from "./shadow_grades";
 import { SHADOWS, World } from "./world";
 
-/** A sun's maps, and the pixels along their sides. */
-export const CASCADES: i64 = 4;
-const SUN_SIDE: i32 = 2048;
-const SPOT_SIDE: i32 = 1024;
 /** Numbers a shadow takes in the GPU's memory (shader.velt `Shadow`). */
 const SHADOW: i64 = 48;
-/** How many pixels a map moves at once, of `SUN_SIDE`. */
-const STEP = 256.0;
+/** How far a map moves at once, of its side. */
+const STEP = 0.125;
+/** Nearer to the sun than anything: a map that begins there has no place, and the shader passes by it. */
+const NOTHING: f64 = 1e30;
+/** So much of the way is where shadows fade that end before the light says. */
+const FADE: f64 = 0.25;
 /** How much of a map's half is sure to be of use: the rest is half a step, and what the sum reaches. */
 const SURE = 0.86;
 /** Limit the loss of detail as the view narrows. Leave room only for a growing view. */
@@ -134,12 +136,17 @@ export class ShadowMap {
     return this.#activeFine;
   }
 
-  /** It shows nothing any more: its texture is another. */
-  forget(target: Texture): void {
+  /** Pixels along its side. */
+  #side: f64 = 1.0;
+
+  /** It shows nothing any more: its texture is another, or there is none for it. */
+  forget(target: Texture | null): void {
     this.target?.dispose();
     this.kept?.dispose();
     this.kept = null;
     this.target = target;
+    this.#side = target?.width ?? 1;
+    this.looked = 0;
     this.#place = NOWHERE;
     this.#needed = 0.0;
     this.#widening = false;
@@ -191,13 +198,13 @@ export class ShadowMap {
     this.glance = {
       frustum,
       eye: c,
-      pixels: (SUN_SIDE as f64) / (2.0 * r),
+      pixels: this.#side / (2.0 * r),
       perspective: false,
       near: 1.0,
       error: FINE_ERROR,
     };
     // What is smaller than a pixel would only flicker.
-    this.list.cast(world, frustum, r / (SUN_SIDE as f64));
+    this.list.cast(world, frustum, r / this.#side);
     this.#classify(world);
     // As deep as what is in it, so that nothing is cut off.
     let top = c.dot(z) + r;
@@ -235,7 +242,7 @@ export class ShadowMap {
     this.toClip = lens * turned(place.turn, place.eye);
     const frustum = Frustum.of(this.toClip);
     // (Its map has more pixels for a metre the farther from its middle: at the edge of a wide one far more.)
-    const pixels = (SPOT_SIDE as f64) / (2.0 * place.size) * (1.0 + place.size * place.size);
+    const pixels = this.#side / (2.0 * place.size) * (1.0 + place.size * place.size);
     this.glance = { frustum, eye: place.eye, pixels, perspective: true, near, error: FINE_ERROR };
     this.list.cast(world, frustum, 0.0);
     this.#classify(world);
@@ -535,6 +542,8 @@ export class Shadows {
   readonly nearer: Sampler = new Sampler({ compare: Compare.GreaterEqual });
   /** Another number when one of the textures is another. */
   epoch: i64 = 0;
+  /** How much is given of what the lights ask for, as in the last `prepare`. */
+  grade: ShadowGrade = ALL_SHADOWS;
   #table: Uniforms = new Uniforms(SHADOW * (SHADOWS - 1));
 
   /** What the shader knows of them. */
@@ -551,7 +560,9 @@ export class Shadows {
   }
 
   /** Finds out what the lights with shadows see, and which maps are to be drawn. */
-  prepare(world: World, sight: Sight, far: f64): void {
+  prepare(world: World, sight: Sight, far: f64, grade: ShadowGrade): void {
+    this.grade = grade;
+    this.#fit(grade);
     for (const m of this.maps) {
       m.used = false;
     }
@@ -566,7 +577,7 @@ export class Shadows {
       const turn = Quat.lookAlong(-back);
       const more = lights[k + 11] as f64;
       if ((lights[k + 7] as i32) === SUN) {
-        this.#sun(world, sight, turn, Math.min(far, sight.near + more));
+        this.#sun(world, sight, turn, Math.min(far, sight.near + more * grade.reach));
       } else {
         const end = lights[k + 3] as f64;
         this.#spot(world, shadow, { eye: at, turn, size: more, far: 1.0 / end });
@@ -581,23 +592,31 @@ export class Shadows {
   }
 
   #sun(world: World, sight: Sight, turn: Quat, far: f64): void {
-    if (this.sunMaps.width !== SUN_SIDE) {
+    const { maps, sun: side, reach } = this.grade;
+    if (maps > 0 && this.sunMaps.width === 1) {
+      const all = layers(side, maps);
       this.sunMaps.dispose();
-      const all = layers(SUN_SIDE, CASCADES);
       this.sunMaps = all;
       this.epoch += 1;
       this.#share(0, CASCADES, all);
     }
+    // As wide in all maps as in the largest.
+    const widest = WIDEST * (side as f64) / (SUN_SIDE as f64);
     const { x, y, z } = axes(turn);
+    // From where on they fade, and 1 over how many metres: a shorter way than the light's own mustn't be seen to end. All of it is as it was: the
+    // last map goes over into light at its edge.
+    const less = reach < 1.0;
+    const fades = less ? sight.near + (far - sight.near) * (1.0 - FADE) : 0.0;
+    const gone = less ? 1.0 / Math.max((far - sight.near) * FADE, 1e-6) : 0.0;
     const d = this.#table.data();
     column(d, 0, { x: x.x, y: x.y, z: x.z, w: world.throwers.offsets[1] });
-    column(d, 4, { x: y.x, y: y.y, z: y.z, w: 0.0 });
-    column(d, 8, { x: z.x, y: z.y, z: z.z, w: 0.0 });
+    column(d, 4, { x: y.x, y: y.y, z: y.z, w: fades });
+    column(d, 8, { x: z.x, y: z.y, z: z.z, w: gone });
     const ahead = sight.turn.rotate(vec3(0.0, 0.0, -1.0));
     const tangent = Math.tan(Math.min(world.throwers.sizes[1], 1.4));
-    let [from, finest] = [sight.near, 0.0];
-    for (let i: i64 = 0; i < CASCADES; i++) {
-      const to = split(sight, far, ((i + 1) as f64) / (CASCADES as f64));
+    let [from, finest, last] = [sight.near, 0.0, 0.0];
+    for (let i: i64 = 0; i < maps; i++) {
+      const to = split(sight, far, ((i + 1) as f64) / (maps as f64));
       const { middle, radius } = around(sight, from, to);
       from = to;
       // Where the part of the view ends that this map is for, as a distance from the camera.
@@ -605,14 +624,14 @@ export class Shadows {
       const map = this.maps[i];
       const size = map.sunSize(radius / SURE, turn);
       const c = sight.eye + ahead * middle;
-      const step = 2.0 * size / (SUN_SIDE as f64) * STEP;
+      const step = 2.0 * size * STEP;
       const snap = (a: f64) => Math.round(a / step) * step;
       const eye = x * snap(c.dot(x)) + y * snap(c.dot(y)) + z * snap(c.dot(z));
       map.sun(world, { eye, turn, size, far: 0.0 });
       // The shader has the way to a map in parts, as the first is the same for all.
       const [k, m] = [16 + i * 8, map.toClip];
       const deep = Math.sqrt(m.x.z * m.x.z + m.y.z * m.y.z + m.z.z * m.z.z);
-      const pixel = 2.0 * size / (SUN_SIDE as f64);
+      const pixel = 2.0 * size / (side as f64);
       const [ex, ey] = [snap(c.dot(x)), snap(c.dot(y))];
       column(d, k, { x: ex, y: ey, z: 1.0 / size, w: pixel });
       // Of a sun with a size: how many pixels its shadow's edge takes to a side for each 1 of depth, and at most. That
@@ -622,20 +641,33 @@ export class Shadows {
         x: -m.w.z / deep,
         y: deep,
         z: tangent / (deep * pixel),
-        w: WIDEST * finest / pixel,
+        w: widest * finest / pixel,
       });
+      last = pixel;
+    }
+    // Those that there aren't have no place, and end where the last one does, with its pixels: how far off a surface a place is looked up goes
+    // by them.
+    for (let i: i64 = maps; i < CASCADES; i++) {
+      d[12 + i] = from as f32;
+      column(d, 16 + i * 8, { x: 0.0, y: 0.0, z: 0.0, w: last });
+      column(d, 20 + i * 8, { x: NOTHING, y: 0.0, z: 0.0, w: 0.0 });
     }
   }
 
   #spot(world: World, shadow: i64, place: Place): void {
-    const n = shadow - 2;
-    if (n >= (this.spotMaps.layers as i64) || this.spotMaps.width !== SPOT_SIDE) {
+    const [n, side] = [shadow - 2, this.grade.spot];
+    if (this.grade.maps === 0) {
+      // A place has nothing of it before it: it is behind the spot.
+      this.#table.data().fill(0.0 as f32, (shadow - 1) * SHADOW, shadow * SHADOW);
+      return;
+    }
+    if (n >= (this.spotMaps.layers as i64) || this.spotMaps.width === 1) {
       let room: i64 = 1;
       while (room <= n) {
         room *= 2;
       }
       this.spotMaps.dispose();
-      const all = layers(SPOT_SIDE, room);
+      const all = layers(side, room);
       this.spotMaps = all;
       this.epoch += 1;
       this.#share(CASCADES, room, all);
@@ -647,26 +679,45 @@ export class Shadows {
     const map = this.maps[CASCADES + n];
     map.spot(world, { eye: place.eye, turn: place.turn, size: wide, far: place.far });
     const [d, k, m] = [this.#table.data(), (shadow - 1) * SHADOW, map.toClip];
+    const widest = WIDEST * (side as f64) / (SPOT_SIDE as f64);
     column(d, k, { x: m.x.x, y: m.y.x, z: m.z.x, w: m.w.x });
     column(d, k + 4, { x: m.x.y, y: m.y.y, z: m.z.y, w: m.w.y });
     column(d, k + 8, { x: m.x.z, y: m.y.z, z: m.z.z, w: m.w.z });
     column(d, k + 12, { x: m.x.w, y: m.y.w, z: m.z.w, w: m.w.w });
-    d[k + 16] = (2.0 * wide / (SPOT_SIDE as f64)) as f32;
+    d[k + 16] = (2.0 * wide / (side as f64)) as f32;
     d[k + 17] = world.throwers.offsets[shadow] as f32;
     // As for a sun. The depth in the map is so much over the distance, and a bit (`Mat4.perspective`).
     const over = nearOf(place) / (1.0 - nearOf(place) / place.far);
     d[k + 18] = (large / (over * (d[k + 16] as f64))) as f32;
-    d[k + 19] = WIDEST as f32;
+    d[k + 19] = widest as f32;
   }
 
-  /** Gives each map from `first` on a layer of `all`. */
-  #share(first: i64, count: i64, all: Texture): void {
+  /** Lets go of maps of another size, or of another number. */
+  #fit({ maps, sun, spot }: ShadowGrade): void {
+    const { sunMaps, spotMaps } = this;
+    if (sunMaps.width !== 1 && (sunMaps.width !== sun || (sunMaps.layers as i64) !== maps)) {
+      sunMaps.dispose();
+      this.sunMaps = layers(1, 1);
+      this.epoch += 1;
+      this.#share(0, CASCADES, null);
+    }
+    if (spotMaps.width !== 1 && spotMaps.width !== spot) {
+      spotMaps.dispose();
+      this.spotMaps = layers(1, 1);
+      this.epoch += 1;
+      this.#share(CASCADES, this.maps.length as i64 - CASCADES, null);
+    }
+  }
+
+  /** Gives each map from `first` on a layer of `all`, as far as there are some. */
+  #share(first: i64, count: i64, all: Texture | null): void {
     while ((this.maps.length as i64) < first + count) {
       const m = new ShadowMap();
       this.maps.push(m);
     }
     for (let i: i64 = 0; i < count; i++) {
-      this.maps[first + i].forget(all.view({ layer: i as i32 }));
+      const some = i < ((all?.layers ?? 0) as i64);
+      this.maps[first + i].forget(some ? all?.view({ layer: i as i32 }) ?? null : null);
     }
   }
 
@@ -728,36 +779,6 @@ function axes(turn: Quat): Axes {
 function turned(turn: Quat, eye: Vec3): Mat4 {
   const back = turn.inverse();
   return Mat4.compose(back.rotate(-eye), back, ONE);
-}
-
-/** Where a part of what is seen ends: between equal lengths and equal ratios, which look alike. */
-function split(sight: Sight, far: f64, part: f64): f64 {
-  const near = sight.near;
-  const even = near + (far - near) * part;
-  if (!sight.perspective || !(far > near)) {
-    return even;
-  }
-  const first = Math.max(near, far / 200.0);
-  return even * 0.2 + first * (far / first) ** part * 0.8;
-}
-
-/** (No `[f64, f64]`: lamps.velt, `Between`.) */
-struct Around {
-  readonly middle: f64;
-  readonly radius: f64;
-}
-
-/** The sphere around what is seen between two depths: how far away its middle is, and its radius. */
-function around(sight: Sight, near: f64, far: f64): Around {
-  const [x, y] = [1.0 / sight.wide, 1.0 / sight.high];
-  const corner = x * x + y * y;
-  if (!sight.perspective) {
-    const half = (far - near) * 0.5;
-    return { middle: near + half, radius: Math.max(Math.sqrt(half * half + corner), 1e-3) };
-  }
-  const middle = Math.min((near + far) * 0.5 * (1.0 + corner), far);
-  const beyond = far - middle;
-  return { middle, radius: Math.max(Math.sqrt(beyond * beyond + corner * far * far), 1e-3) };
 }
 
 function column(d: f32[], at: i64, v: Vec4): void {
