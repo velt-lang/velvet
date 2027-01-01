@@ -1,14 +1,14 @@
 // rpc: `createServerApp`, what a server does with the calls that come to it.
 
 import { utf8Length } from "velt/encoding";
-import { Last } from "velvet/core";
+import { Last, ownPath } from "velvet/core";
 import type { Asker } from "velvet/session";
 import { SERVER } from "./ask";
 import { longer, textOf, tooLong } from "./body";
 import { InputError, OutOfDate, ServerFnError } from "./errors";
 import { callerOf, fromWhere, misnamed, OURS, SIGN } from "./from";
 import type { Handled } from "./handle";
-import { Here, HERE } from "./here";
+import { FUNCTIONS, Here, HERE } from "./here";
 import type { FormFault } from "./here";
 import type { AnswerOptions, ServerAppOptions } from "./options";
 import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
@@ -16,6 +16,7 @@ import type { Ended } from "./run";
 import { tell } from "./told";
 import {
   again,
+  backTo,
   cameFrom,
   CARRIED,
   carriedOf,
@@ -46,7 +47,7 @@ class Wrong {
 }
 
 /** All addresses of functions begin so. */
-const AT = "/rpc/";
+const AT = FUNCTIONS;
 
 /**
  *     const app = createServerApp({ functions: [...bookHandlers, ...userHandlers] });
@@ -94,6 +95,12 @@ export class ServerApp {
       return null;
     }
     const { headers, method } = request;
+    if (
+      (method === "GET" || method === "HEAD") &&
+      this.find(pathname.slice(AT.length))?.route.form === true
+    ) {
+      return backTo(request);
+    }
     const from = fromWhere(headers, this.options.known ?? origin, this.options.origins ?? []);
     const site = from === "bare" ? headers.get("origin") : null;
     if (site !== null && method === "OPTIONS") {
@@ -131,11 +138,15 @@ export class ServerApp {
       gone: AbortSignal.any([request.signal, stop.signal]),
     };
     const response = { status: 200, headers: plain(site) };
-    const kept = new Kept();
+    // (Behind a lock: the function that reads it may run on another thread than the one that answers.)
+    const kept = shared(new Mutex<Kept>(new Kept()));
     const whole = (): Promise<string> => textOf(request, handled.largest, asker.gone);
     const fields = async (): Promise<string> => {
-      kept.body = await whole();
-      return handled.fields(kept.body);
+      const body = await whole();
+      kept.with((now) => {
+        now.body = body;
+      });
+      return handled.fields(body);
     };
     const ended = await HERE.run(
       new Place(this, asker, null),
@@ -155,12 +166,12 @@ export class ServerApp {
       ),
     );
     if (form) {
-      const back = cameFrom(headers, this.options.known ?? origin);
+      const back = cameFrom(request, this.options.known ?? origin);
       const { error } = ended;
       if (error === null) {
         return onwards(this.options, handled, ended, response.headers, back);
       }
-      const fault = faultOf(handled, error, kept.body);
+      const fault = faultOf(handled, error, kept.with((now): string | null => now.body));
       const page = options?.page ?? null;
       return await again(this.options, handled, request, error, back, page, (write, asked) => {
         const written: Asker = { request: asked, last: new Last(null), gone: asker.gone };
@@ -225,6 +236,15 @@ class Place extends Here {
     this.#app = app;
     this.#asker = asker;
     this.wrong = wrong;
+  }
+  override stands(): string | null {
+    const { method, url } = this.#asker.request;
+    if (method !== "GET" && method !== "HEAD") {
+      return null;
+    }
+    const { pathname, search } = new URL(url);
+    const own = ownPath(`${pathname}${search}`);
+    return own === null || own.startsWith(AT) ? null : own;
   }
   override fault(name: string): FormFault | null {
     const { wrong } = this;

@@ -7,6 +7,7 @@ import { ownPath } from "velvet/core";
 import { InputError, ServerFnError } from "./errors";
 import { fieldsOf } from "./fields";
 import type { Handled } from "./handle";
+import { FUNCTIONS, STANDS } from "./here";
 import type { FormFault } from "./here";
 import type { Page, ServerAppOptions } from "./options";
 import type { Ended } from "./run";
@@ -19,17 +20,44 @@ export function sentAsForm(headers: Headers): bool {
   return kind === FORM || kind.startsWith(`${FORM};`);
 }
 
+/** `path` when it is a path of this app where a page can stand: none does under the functions' own path. */
+function pageAt(path: string): string | null {
+  const own = ownPath(path);
+  return own === null || own.startsWith(FUNCTIONS) ? null : own;
+}
+
+/** What the form itself says of where it stands, in its own address (`useForm` writes it there); null: nothing, or nothing that can be believed. */
+function stoodOn(request: Request): string | null {
+  const said = new URL(request.url).searchParams.get(STANDS);
+  return said === null ? null : pageAt(said);
+}
+
 /**
- * The page that the form was on, as a path of this app; null when nothing says so that can be believed. It stands in `Referer`, a whole address that anybody
- * may write: its origin is compared with ours first, whole, and what stands behind it is asked once more.
+ * The page that the form was on, as a path of this app; null when nothing says so that can be believed. First what the form says itself: after a mistake its
+ * page is written again at the function's address, and a browser that sends it once more names that address as where it comes from. Else `Referer`, a whole
+ * address that anybody may write: its origin is compared with ours first, whole, and what stands behind it is asked once more.
  */
-export function cameFrom(headers: Headers, ours: string): string | null {
-  const said = headers.get("referer") ?? "";
+export function cameFrom(request: Request, ours: string): string | null {
+  const stood = stoodOn(request);
+  if (stood !== null) {
+    return stood;
+  }
+  const said = request.headers.get("referer") ?? "";
   if (!URL.canParse(said)) {
     return null;
   }
   const { origin, pathname, search } = new URL(said);
-  return origin === ours ? ownPath(`${pathname}${search}`) : null;
+  return origin === ours ? pageAt(`${pathname}${search}`) : null;
+}
+
+/**
+ * Somebody asks for a form's own address: loaded anew after the form was answered there, or kept. No function runs for that: back to the page the form stands
+ * on, or to the first one.
+ */
+export function backTo(request: Request): Response {
+  const headers = bare(new Headers());
+  headers.set("location", stoodOn(request) ?? "/");
+  return new Response(null, { status: 303, headers });
 }
 
 /** What goes with every answer here: nothing of it is kept anywhere between. */
@@ -155,13 +183,30 @@ export function faultOf(handled: Handled, error: ServerFnError, body: string | n
   };
 }
 
+/** A page as it was written, or why it wasn't. */
+type Shown = { answer: Response; text: string; failed: Error | null };
+
+/** Waits for a page and its whole text; never rejects. */
+async function pageOf(writing: Promise<Response>): Promise<Shown> {
+  try {
+    const answer = await writing;
+    return { answer, text: await answer.text(), failed: null };
+  } catch (e) {
+    return {
+      answer: new Response(null),
+      text: "",
+      failed: e instanceof Error ? e : new Error(`${e}`),
+    };
+  }
+}
+
 /**
  * Something was wrong: the page of the form once more, with 422 for a mistake in the fields and the error's own status otherwise. `written` writes the page for that
  * address while its forms find `fault`. Where no page can be written, because nothing says which it was, the server gave none or writing it failed, the error of the
  * form stands there as a text: that is what somebody needs then, and the page's own error is for the log. A page that leads elsewhere, as one does whose reader's
  * signing in has run out, is followed there with 303, as asking for that page would have led; nothing of the form is in that address.
  */
-export async function again(
+export function again(
   options: ServerAppOptions,
   handled: Handled,
   request: Request,
@@ -172,33 +217,35 @@ export async function again(
 ): Promise<Response> {
   const status = error instanceof InputError ? 422 : error.status;
   if (page === null || back === null) {
-    return plain(status, error.message, bare(new Headers()));
+    return Promise.resolve(plain(status, error.message, bare(new Headers())));
   }
   // (As the browser would ask for it: with its cookies, and nothing of what it sent.)
   const headers = new Headers(request.headers);
-  for (const name of ["content-type", "content-length"]) {
-    headers.delete(name);
+  headers.delete("content-type");
+  headers.delete("content-length");
+  const asked = new Request(`${new URL(request.url).origin}${back}`, { headers });
+  return shownAgain(options, handled, status, error.message, written(page, asked));
+}
+
+/** The page once it is written, with the form's status; or the form's error as a text when it couldn't be. */
+async function shownAgain(
+  options: ServerAppOptions,
+  handled: Handled,
+  status: number,
+  says: string,
+  writing: Promise<Response>,
+): Promise<Response> {
+  const shown = await pageOf(writing);
+  if (shown.failed !== null) {
+    failed(options, handled, shown.failed);
+    return plain(status, says, bare(new Headers()));
   }
-  const { origin } = new URL(request.url);
-  let text = "";
-  const answer = await written(page, new Request(`${origin}${back}`, { headers }))
-    .then(async (given): Promise<Response | null> => {
-      text = await given.text();
-      return given;
-    })
-    .catch((e: unknown): Response | null => {
-      failed(options, handled, e);
-      return null;
-    });
-  if (answer === null) {
-    return plain(status, error.message, bare(new Headers()));
-  }
-  const given = new Headers(answer.headers);
+  const given = new Headers(shown.answer.headers);
   given.set("cache-control", "no-store");
   const elsewhere = given.get("location");
-  if (answer.status >= 300 && answer.status <= 399 && elsewhere !== null) {
+  if (shown.answer.status >= 300 && shown.answer.status <= 399 && elsewhere !== null) {
     given.delete("content-type");
     return new Response(null, { status: 303, headers: given });
   }
-  return new Response(text, { status, headers: given });
+  return new Response(shown.text, { status, headers: given });
 }
