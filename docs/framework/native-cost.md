@@ -24,7 +24,8 @@ commits that changed nothing for a window. So less than that says nothing, in ei
 **Blocks.** One control more on a page takes no more blocks than before, also when it is drawn again. Left are three rows of `heapcount` (`row`, `row, styled`, `stack`), which
 `red.txt` names with what they wait for.
 
-**Not reached: the size of an app.** `apps/hello`, as shipped, is nearly 5 % larger than before the cut. Nearly all of it came with the step in bold: from a window's `out`
-a program now reaches much of the core that it never calls. It has to come back to what it was before this goes to `main`.
+**Not reached: the size of an app.** `apps/hello`, as shipped, is nearly 5 % larger than before the cut. Nearly all of it came with the step in bold. What `provide` and
+`inject` of the core hold is kept without its type, and each type that goes through them brings code of its own into the program. It has to come back to what it was before this
+goes to `main`.
 
 **Whoever changes `core`, `reactive` or `native`** counts the four rows before and after, and an app's size. What adds more than a thousandth to the size says why.
