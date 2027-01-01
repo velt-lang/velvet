@@ -58,6 +58,7 @@ last ones kept.
 The card copies their rows behind the draw indices in the same buffer. It moves the saved rows when that buffer grows. A surface with bones and two buffers of a game's own still needs only eight storage buffers.
 One bit per object tells a corner whether to read the old rows. A new object, one returning after it was hidden, or one given another shape or material has no old place to read.
 The first picture saves all rows. After that, if the same group keeps moving, even the list of groups stays on the card.
+With smoothing and a visible sky, the buffer takes about 52 bytes per object and 48 per bone, with a quarter to grow. In a very large world that can exceed the size a card allows for one binding.
 
 **Set down elsewhere:** a way of more than about 30 drawn pixels across or down counts as none that is known, and the thing begins anew there. So nobody has to say it.
 
