@@ -35,17 +35,17 @@ export class Form {
     const parts: Part[] = [];
     for (const part of path === "/" ? [] : path.slice(1).split("/")) {
       if (part === "") {
-        throw why(DEV ? "has an empty part, or a \"/\" at its end" : "3");
+        throw why(DEV ? "has an empty part, or a \"/\" at its end" : "2");
       }
       if (parts.at(-1)?.kind === "rest") {
-        throw why(DEV ? "has something after what takes all the rest" : "4");
+        throw why(DEV ? "has something after what takes all the rest" : "3");
       }
       const param = PARAM.exec(part);
       if (param === null) {
         if (/[:*]/.test(part)) {
           throw why(
             !DEV
-              ? "5"
+              ? "4"
               : part.startsWith(":")
                 ? `has a param whose name can't be: "${part}"`
                 : "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
@@ -56,7 +56,7 @@ export class Form {
       }
       const name = param[1];
       if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
-        throw why(DEV ? `has two params "${name}"` : "7");
+        throw why(DEV ? `has two params "${name}"` : "5");
       }
       parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
     }
@@ -79,15 +79,19 @@ export class Form {
    * some after it.
    */
   read(of: readonly string[], more: boolean): Record<string, string> | null {
-    if (!more && of.length > this.parts.length && this.parts.at(-1)?.kind !== "rest") {
+    const { parts } = this;
+    if (!more && of.length > parts.length && parts.at(-1)?.kind !== "rest") {
       return null;
     }
-    const found: Record<string, string> = {};
-    for (let i = 0; i < this.parts.length; i++) {
-      const { kind, text } = this.parts[i];
-      if (i >= of.length || (kind === "fixed" && of[i] !== text)) {
+    // (A loop of its own, without an object: a server asks many lines of the table that don't fit.)
+    for (let i: number = 0; i < parts.length; i++) {
+      if (i >= of.length || parts[i].kind === "fixed" && parts[i].text !== of[i]) {
         return null;
       }
+    }
+    const found: Record<string, string> = {};
+    for (let i: number = 0; i < parts.length; i++) {
+      const { kind, text } = parts[i];
       if (kind !== "fixed") {
         const value = kind === "rest" ? of.slice(i).join("/") : of[i];
         if (piecesOf(kind, value) === null) {
@@ -110,12 +114,12 @@ export class Form {
       // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
       const value: any = (params ?? {})[text];
       if (typeof value !== "string" || value === "") {
-        throw this.#wrong(DEV ? `its param "${text}" is empty` : "8");
+        throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
       }
       const pieces = piecesOf(kind, value as string);
       if (pieces === null) {
         throw this.#wrong(
-          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "9",
+          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
         );
       }
       parts.push(...pieces.map((p) => encodeURIComponent(p)));
@@ -123,7 +127,7 @@ export class Form {
     const path = `/${parts.join("/")}`;
     // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
     if (ownPath(path) === null) {
-      throw this.#wrong(DEV ? "no address can have these params" : "10");
+      throw this.#wrong(DEV ? "no address can have these params" : "8");
     }
     return path;
   }

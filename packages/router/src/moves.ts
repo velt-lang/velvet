@@ -345,7 +345,7 @@ export class Moves {
     throw new Error(
       DEV
         ? `router: guards send on without an end, from "${last.place.href}" to "${to.place.href}"`
-        : `router: "${to.place.href}" 13`,
+        : `router: "${to.place.href}" 11`,
     );
   }
 
