@@ -59,6 +59,21 @@ int main(void) {
   IS(!*all());
   free(text);
 
+  // The packed copy's name: a word that could be a folder's, told once. What isn't is let go, and the log doesn't repeat it.
+  char long_one[66];
+  memset(long_one, 'x', 65);
+  long_one[65] = 0;
+  IS(!vui_is_variant_name(long_one) && !vui_is_variant_name("") && !vui_is_variant_name("xxx/store") && !vui_is_variant_name("xxx store"));
+  IS(!vui_is_variant_name("xxx.") && !vui_is_variant_name("st\xC3\xB6re"));
+  long_one[64] = 0;
+  IS(vui_is_variant_name(long_one) && vui_is_variant_name("Dev_1") && vui_is_variant_name("007") && vui_is_variant_name("staging-2"));
+  // One that was packed and is no name is not "none": the program hears that it is wrong, and a right one after it comes too late.
+  IS(!*vui_app_variant() && !vui_app_variant_wrong());
+  vui_told_variant("xxx/store");
+  IS(!*vui_app_variant() && vui_app_variant_wrong());
+  vui_told_variant("store");
+  IS(!*vui_app_variant() && vui_app_variant_wrong());
+
   rewind(log);
   char line[256];
   int lines = 0;
@@ -68,7 +83,7 @@ int main(void) {
   }
   fclose(log);
   remove("phone-log.tmp");
-  IS(lines == 5); // four that were too many, and the long one
+  IS(lines == 7); // four links that were too many, and the long one; a variant that is no name, and the second telling
 
   // A window's end forgets what was said of it: the next may have its address.
   vui_told_paused(a, 1);

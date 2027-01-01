@@ -85,6 +85,12 @@ static int rung(int fd, int events, void *data) {
   return 1; // goes on listening. What Java threw is thrown on by the looper
 }
 
+static void host_variant(JNIEnv *e, jclass c, jstring name) {
+  (void)c;
+  char *n = vui_utf8_of(e, name);
+  vui_host_variant(n);
+  free(n);
+}
 static jlong host_begin(JNIEnv *e, jclass c) {
   (void)c;
   vui_system_begin(e);
@@ -225,6 +231,7 @@ static jlong host_wishes(JNIEnv *e, jclass c) {
 
 // By a table and not by their names: so a wrong one is found as the library is loaded, and no name has to be seen from outside.
 static const JNINativeMethod calls[] = {
+    {"variant", "(Ljava/lang/String;)V", (void *)host_variant},
     {"begin", "()J", (void *)host_begin},
     {"turn", "()J", (void *)host_turn},
     {"surface", "(ILandroid/view/Surface;DDDDDDD)J", (void *)host_surface},

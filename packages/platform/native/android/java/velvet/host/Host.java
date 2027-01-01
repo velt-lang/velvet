@@ -17,13 +17,14 @@ final class Host {
   private static VelvetActivity activity;
 
   // The newest activity has the window; what an older one still has to say counts no longer.
-  static void enter(VelvetActivity a, String library) {
+  static void enter(VelvetActivity a, String library, String variant) {
     if (activity != null) activity.view.letGo(); // (its own word that the surface is gone would come too late)
     activity = a;
     if (begun) return;
     Asks.app = a.getApplicationContext();
     System.loadLibrary(library);
     begun = true;
+    if (variant != null) Native.variant(variant);
     next(Native.begin());
   }
 
