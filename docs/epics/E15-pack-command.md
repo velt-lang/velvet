@@ -27,17 +27,11 @@ app. It uses
 Velt's library and `velvet/app`'s own modules alone, no other package:
 a tool's own dependencies don't come along with a package.
 
-**Until the packages say their notices themselves** the program that is
-started is `packages/app/tools/velvet-pack.velt`, beside the package's
-other small programs, with `tools/repository-notices.velt`: the licences
-are still read from this repository's own folders, and a published
-package's `src/` may not know those (`scripts/layers.pl`). Everything
-else is under `src/tools/pack/` already; `packing.velt` there is the
-steps in their order, on a machine that is handed in, so that a test
-gives its own. When the notices come from the packages, the program
-moves to `src/tools/pack.velt` and the two files in `tools/` go.
+`packing.velt` there is the steps in their order, on a machine that is
+handed in, so that a test gives its own; `pack.velt` hands it the real
+one.
 
-`velvet-pack.velt` is the one place in Velvet's Velt code that asks
+`pack.velt` is the one place in Velvet's Velt code that asks
 which system it runs on: a packer is about systems, and `velt pack` with
 nothing named means this one. All below it takes the system as a value.
 
@@ -93,10 +87,9 @@ needed.
 
 ## Licences without this repository
 
-Today their texts are read from files of this checkout. Outside it the
-only source is the packages an app has. Proposed: a package that brings
-something with a notice of its own says so in its `app.needs.velt`, and
-ships the text:
+The only source is the packages an app has. A package that brings
+something with a notice of its own says so in its `src/app.needs.velt`,
+and ships the text:
 
 ```ts
 export const needs = {
@@ -106,9 +99,12 @@ export const needs = {
 
 Read as data like the rest of that file, for every package the lock
 reaches, also those that come through another. A named file that is
-missing stops the pack. Velvet's own two licences and Velt's come with
-`velvet/app`. What is reached goes along: a package has no way to say
-"only sometimes". The line in `app.needs.velt` is agreed.
+missing, empty or outside its package stops the pack. Velvet's own two
+licences and Velt's come with `velvet/app`, the graphics library's with
+`velvet/gpu`, those of Wayland's protocols with `velvet/platform` and the
+sound decoders' with `velvet/sound`; a test holds each against the file it
+was made from. What is reached goes along: a package has no way to say
+"only sometimes", so Wayland's stand in every system's package.
 
 ## What it needs of Velt
 
@@ -157,11 +153,11 @@ program serves every copy.
 
 1. The readers and the writer of the archive (`elf`, `paths-inside`,
    `assets`, `tar`), each with tests and breaks. No program is built.
-2. `pack.velt` for Linux inside this repository: Hello and Hearth,
+2. **Done.** `pack.velt` for Linux inside this repository: Hello and Hearth,
    compared entry by entry with what `linux.sh` makes, then
    `try-linux.sh` on a clean system. `package.sh` calls it; `linux.sh`
    goes.
-3. The notices from packages, once the line in `app.needs.velt` is agreed.
+3. **Done.** The notices from packages.
 4. An app in an empty folder outside the checkout, when Velt has what
    points 1 and 2 above ask: both spellings of the command, a stray file
    beside the program that must stay behind, a path from

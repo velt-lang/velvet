@@ -1,0 +1,166 @@
+// app: the notices that an app's packages bring, from a made-up disk: which go along, in which order, and what stops them. And
+// those that Velvet's own packages ship: each says what the file it was made from says.
+import { utf8Encode } from "velt/encoding";
+import { readDirSync, readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { FoundLibrary } from "../src/command";
+import { Disk } from "../src/project";
+import { Notices } from "../src/tools/pack/notices";
+import { packageNotices } from "../src/tools/pack/package-notices";
+
+/** A package: how it is reached, and its notices, a title and a file each. */
+type Brings = { led: string; notices: [string, string][] };
+
+const nameOf = (led: string): string => led.split(" -> ").at(-1) ?? led;
+
+/** The notices of `all`, each package in /p/<name>; `files`: what is there; `links`: where a path leads instead. */
+function notices(
+  all: Brings[],
+  files: Record<string, u8[]>,
+  links: Record<string, string> = {},
+): Notices {
+  const libraries: FoundLibrary[] = [];
+  const folders = new Map<string, string>();
+  for (const one of all) {
+    const lines = one.notices.map(
+      ([title, file]) => `    { title: "${title}", file: "${file}" },\n`,
+    );
+    const text = `export const needs = {\n  notices: [\n${lines.join("")}  ],\n};\n`;
+    libraries.push({
+      led: one.led,
+      needs: { file: `${nameOf(one.led)}/src/app.needs.velt`, text },
+    });
+    folders.set(one.led, `/p/${nameOf(one.led)}`);
+  }
+  const real = (path: string): string | null => {
+    const at = links[path] ?? path;
+    return files[at] === undefined ? null : at;
+  };
+  return packageNotices(
+    libraries,
+    folders,
+    new Disk((path) => null, real),
+    (path) => files[path] ?? null,
+  );
+}
+
+const OWN: Brings = { led: "hello -> velvet/app", notices: [["Velvet", "MIT"]] };
+const TEXTS: Record<string, u8[]> = {
+  "/p/velvet/app/MIT": utf8Encode("MIT\n"),
+  "/p/acme/b/B": utf8Encode("B's ©\n"),
+  "/p/acme/a/one": utf8Encode("1"),
+  "/p/acme/a/two": utf8Encode("2"),
+  "/p/acme/a-not/one": utf8Encode("another's"),
+};
+
+const shown = (of: Notices): string => of.all.map((one) => `${one.title}=${one.text}`).join("|");
+
+describe("the notices of an app's packages", () => {
+  it("are Velvet's own first, then each package's by its name, in the order it gives", () => {
+    const found = notices(
+      [
+        { led: "hello -> acme/b", notices: [["B", "B"]] },
+        {
+          led: "hello -> x -> acme/a",
+          notices: [
+            ["Two", "two"],
+            ["One", "one"],
+          ],
+        },
+        { led: "hello -> acme/none", notices: [] },
+        OWN,
+      ],
+      TEXTS,
+    );
+    expect(found.wrong).toBe("");
+    expect(shown(found)).toBe("Velvet=MIT\n|Two=2|One=1|B=B's ©\n");
+  });
+
+  it("stop it when one can't be had, with the line that names it", () => {
+    const a = (file: string): Brings => ({
+      led: "hello -> x -> acme/a",
+      notices: [
+        ["One", "one"],
+        ["A", file],
+      ],
+    });
+    const at = "hello -> x -> acme/a/src/app.needs.velt:4\nThe notice ";
+    const said = (
+      file: string,
+      files: Record<string, u8[]>,
+      links: Record<string, string> = {},
+    ): string => {
+      const found = notices([OWN, a(file)], { ...TEXTS, ...files }, links);
+      return `${found.all.length} ${found.wrong}`;
+    };
+    expect(said("gone", {})).toBe(`0 ${at}gone is missing.`);
+    expect(said("blank", { "/p/acme/a/blank": utf8Encode(" \n") })).toBe(`0 ${at}blank is empty.`);
+    expect(said("odd", { "/p/acme/a/odd": [0xff, 0xfe, 65] })).toBe(
+      `0 ${at}odd is no text in UTF-8.`,
+    );
+    // (By a link; and into a folder whose name only begins like the package's.)
+    for (const to of ["/etc/secret", "/p/acme/a-not/one"]) {
+      expect(said("link", { [to]: utf8Encode("x") }, { "/p/acme/a/link": to })).toBe(
+        `0 ${at}link leads out of the package: nothing is read there.`,
+      );
+    }
+  });
+
+  it("stop it when the app reaches no velvet/app, which brings Velvet's", () => {
+    const found = notices([{ led: "hello -> acme/b", notices: [["B", "B"]] }], TEXTS);
+    expect(`${found.all.length} ${found.wrong}`).toBe(
+      "0 The app reaches no velvet/app, which brings Velvet's licences. Add it to devDependencies in package.velt.",
+    );
+  });
+});
+
+/** The comments of `source` that stand as blocks of their own: from a line that is the opening sign alone to the closing one. */
+function blockComments(source: string): string {
+  const kept: string[] = [];
+  let inside = false;
+  for (const line of source.split("\n")) {
+    inside = inside || line === "/*";
+    if (inside) {
+      kept.push(`${line}\n`);
+    }
+    inside = inside && line !== " */";
+  }
+  return kept.join("");
+}
+
+describe("the notices that Velvet's own packages ship", () => {
+  // (Git on Windows may end a line otherwise.)
+  const text = (path: string): string => readFileSync(`../../${path}`).replaceAll("\r\n", "\n");
+
+  it("are the repository's two licences", () => {
+    expect(
+      text("packages/app/src/tools/notices/velvet.txt") ===
+        `${text("LICENSE-MIT")}\n${text("LICENSE-APACHE")}`,
+    ).toBe(true);
+  });
+
+  it(
+    "are those of the graphics library that is built: else run scripts/package/licences.py",
+    () => {
+      const version = text("scripts/wgpu-native/source.sh")
+        .split("\n")
+        .find((line) => line.startsWith("version="))!;
+      const built = version.slice(8, version.indexOf(" "));
+      const graphics = text("packages/gpu/LICENCE-wgpu-native.txt");
+      expect(graphics.slice(0, graphics.indexOf(","))).toBe(`wgpu-native ${built}`);
+      expect(
+        graphics.includes(`from their source of ${built} with one later change of their own`),
+      ).toBe(true);
+    },
+  );
+
+  it("are the comments of each of Wayland's protocols", () => {
+    const folder = "packages/platform/native/linux/protocols";
+    const names = readDirSync(`../../${folder}`).filter((name) => name.endsWith(".c")).sort();
+    expect(names.length > 0).toBe(true);
+    const all = names
+      .map((name) => `${name}:\n${blockComments(text(`${folder}/${name}`))}`)
+      .join("");
+    expect(text(`${folder}/LICENCES.txt`) === all).toBe(true);
+  });
+});

@@ -1,19 +1,28 @@
 // app: `velt pack` from its words to the archive, on a made-up machine: what is read, built and written at each end, and the one
 // message with its exit code for each way it stops.
-import { utf8Encode } from "velt/encoding";
+import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { gunzip } from "velt/compress";
 import { describe, expect, it } from "velt/test";
 import { Disk } from "../src/project";
 import { Tree } from "../src/tools/pack/assets";
 import { Done, Machine, packing, projectOf } from "../src/tools/pack/packing";
-import { Notices } from "../src/tools/pack/notices";
 import { heldInGz } from "../src/tools/pack/tar";
 import { program } from "./made-program";
 
 const APP = "/work/ws/apps/hello";
 const PACKAGE =
   `import type { Package } from "velt/package";\n\nexport const pkg: Package = {\n  name: "hello",\n  version: "0.1.0",\n` +
-  `  description: "Says hello.",\n  dependencies: {},\n};\n`;
+  `  description: "Says hello.",\n  dependencies: { "velvet/app": "^1.0.0" },\n};\n`;
+const entry = (
+  name: string,
+  needs: string,
+): string => `{ "name": "${name}", "version": "1.0.0", "source": "workspace+packages/${name}", "dependencies": [${needs}] }`;
+const LOCK = (entries: string): string => `{ "lockfileVersion": 1, "packages": [${entries}] }`;
+const OWN = entry("velvet/app", "");
 const FILES: Record<string, string> = {
+  "/work/ws/velt.lock.json": LOCK(OWN),
+  "/work/ws/packages/velvet/app/src/app.needs.velt": `export const needs = { notices: [{ title: "Velvet", file: "MIT" }] };\n`,
+  "/work/ws/packages/velvet/app/MIT": "MIT\n",
   "/work/ws/velt.workspace.velt": `export const workspace = { members: ["apps/*"], version: "2.3.0" };\n`,
   [`${APP}/app.config.velt`]: `export const app = { title: "Hello", id: "org.example.hello", icon: "icon.png", category: "utility" };\n`,
   [`${APP}/package.velt`]: PACKAGE,
@@ -59,11 +68,6 @@ function machine(
       log.built.push(`${folder} -> ${out}`);
       return code;
     },
-    notices: (project, packages) => {
-      const found = new Notices();
-      found.all.push({ title: "Velvet", text: `MIT, for ${project.length} letters\n` });
-      return found;
-    },
     write: (path, bytes) => {
       log.written.push(path);
       log.bytes = bytes;
@@ -93,37 +97,30 @@ describe("velt pack on Linux", () => {
     );
   });
 
-  it(
-    "asks for the notices of every package the app reaches, also of one that has no app.needs.velt",
-    () => {
-      const entry = (
-        name: string,
-        needs: string,
-      ): string => `{ "name": "${name}", "version": "1.0.0", "source": "workspace+packages/${name}", "dependencies": [${needs}] }`;
-      const files: Record<string, string> = {
-        ...FILES,
-        [`${APP}/package.velt`]: PACKAGE.replace(
-          "dependencies: {}",
-          `dependencies: { "deck": "^1.0.0" }`,
-        ),
-        "/work/ws/velt.lock.json": `{ "lockfileVersion": 1, "packages": [${entry("deck", `"sound"`)}, ${entry("sound", "")}, ${entry("other", "")}] }`,
-        "/work/ws/packages/deck/src/app.needs.velt": "export const needs = {};\n",
-        "/work/ws/packages/sound/package.velt": "",
-        "/work/ws/packages/other/package.velt": "",
-      };
-      const asked: string[] = [];
-      const all = machine(new Log(), files);
-      const notices = all.notices;
-      all.notices = (project, packages) => {
-        asked.push(...packages);
-        return notices(project, packages);
-      };
-      expect(said(packing([], all))).toBe(
-        "0\nMade target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz",
-      );
-      expect(asked.join()).toBe("hello -> deck,hello -> deck -> sound");
-    },
-  );
+  it("has the notices of every package the app reaches in its licences, and of no other", () => {
+    const log = new Log();
+    const files: Record<string, string> = {
+      ...FILES,
+      "/work/ws/velt.lock.json": LOCK(
+        `${OWN}, ${entry("deck", `"sound"`)}, ${entry("sound", "")}, ${entry("other", "")}`,
+      ),
+      [`${APP}/package.velt`]: PACKAGE.replace(
+        `"velvet/app": "^1.0.0"`,
+        `"velvet/app": "^1.0.0", "deck": "^1.0.0"`,
+      ),
+      "/work/ws/packages/deck/package.velt": "",
+      "/work/ws/packages/sound/src/app.needs.velt": `export const needs = { notices: [{ title: "Decoder", file: "native/LICENSE" }] };\n`,
+      "/work/ws/packages/sound/native/LICENSE": "dr\n",
+      "/work/ws/packages/other/src/app.needs.velt": `export const needs = { notices: [{ title: "Other", file: "no" }] };\n`,
+    };
+    expect(said(packing([], machine(log, files)))).toBe(
+      "0\nMade target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz",
+    );
+    const text = utf8DecodeLossy(gunzip(log.bytes));
+    expect(text.includes(`${"=".repeat(80)}\nVelvet\n\nMIT\n`)).toBe(true);
+    expect(text.includes(`${"=".repeat(80)}\nDecoder\n\ndr\n`)).toBe(true);
+    expect(text.includes("\nOther\n")).toBe(false);
+  });
 
   it("packs the same when the system is named", () => {
     const log = new Log();
@@ -191,14 +188,10 @@ describe("velt pack stops", () => {
 
   it("when a notice of what goes along is missing, before anything is built", () => {
     const log = new Log();
-    const without = machine(log);
-    without.notices = (project, packages) => {
-      const found = new Notices();
-      found.wrong = "The licence of wgpu-native is missing.";
-      return found;
-    };
-    expect(said(packing([], without))).toBe(
-      "1\nThe licence of wgpu-native is missing. No package made.",
+    const files: Record<string, string> = { ...FILES };
+    delete files["/work/ws/packages/velvet/app/MIT"];
+    expect(said(packing([], machine(log, files)))).toBe(
+      "1\nhello -> velvet/app/src/app.needs.velt:1\nThe notice MIT is missing. No package made.",
     );
     expect(log.built.length).toBe(0);
   });

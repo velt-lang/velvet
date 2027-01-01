@@ -31,7 +31,7 @@ if [ $system = linux ]; then
   source scripts/env.sh
   export VELT_TOOLCHAIN=${VELVET_PACKAGE_TOOLCHAIN:-$VELT_TOOLCHAIN}
   velt install > /dev/null
-  said=$(cd "apps/$app"; velt run ../../packages/app/tools/velvet-pack.velt -- linux --variant "$variant")
+  said=$(cd "apps/$app"; velt run ../../packages/app/src/tools/pack.velt -- linux --variant "$variant")
   archive=$(sed -n 's/^Made //p' <<< "$said")
   [ -n "$archive" ] && [ -f "apps/$app/$archive" ] || { echo "package: the packer named no archive: $said" >&2; exit 1; }
   # (The store's copy where it always was; another one apart, so that none is taken for it.)
