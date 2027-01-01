@@ -3,14 +3,15 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
+const entry = fileURLToPath(new URL("../browser/lib.ts", import.meta.url));
 // (`velvet/core` is the page's half of the framework, whose `refreshLoads` the page's own tests try: here it says what it was given.)
 const alias = {
-  "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname,
-  "velvet/core": new URL("./refreshed.mjs", import.meta.url).pathname,
-  "velvet/use": new URL("../../use/browser/lib.ts", import.meta.url).pathname,
+  "velvet/core/wire": fileURLToPath(new URL("../../core/browser/wire.ts", import.meta.url)),
+  "velvet/core": fileURLToPath(new URL("./refreshed.mjs", import.meta.url)),
+  "velvet/use": fileURLToPath(new URL("../../use/browser/lib.ts", import.meta.url)),
 };
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, alias, write: false, format: "esm", target: "es2022" });
 const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable, useForm } = await import(

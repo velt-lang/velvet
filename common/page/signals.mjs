@@ -5,9 +5,10 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const ui = resolve(process.argv[2]), packages = new URL("../../packages/", import.meta.url).pathname;
+const ui = resolve(process.argv[2]), packages = fileURLToPath(new URL("../../packages/", import.meta.url));
 const read = (file) => readFileSync(`${packages}${file}`, "utf8");
 const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace("../src/own-path", "./own-path").replace(/^import .*"velt\/test";$/m, "");
 const { outputFiles } = await build({

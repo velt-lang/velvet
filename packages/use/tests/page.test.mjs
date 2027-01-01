@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
+const entry = fileURLToPath(new URL("../browser/lib.ts", import.meta.url));
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, write: false, format: "esm", target: "es2022" });
 const { useForm } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 

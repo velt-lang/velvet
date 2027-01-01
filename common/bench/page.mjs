@@ -7,10 +7,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { withBrowser } from "../../scripts/web/browser.mjs";
 import { bundle } from "../page/bundle.mjs";
+import { fileURLToPath } from "node:url";
 
 const [ui, work] = process.argv.slice(2).map((p) => resolve(p));
 const rounds = Number(process.env.ROUNDS ?? 7);
-const folder = new URL("./", import.meta.url).pathname;
+const folder = fileURLToPath(new URL("./", import.meta.url));
 const bench = `${work}/bench.js`, hello = `${work}/hello.js`;
 await bundle({ contents: 'import { start } from "velvet"; import { Rows } from "./rows.tsx"; Object.assign(window, { start, Rows });', folder, ui, outfile: bench, });
 const size = await bundle({ contents: 'import { start } from "velvet"; import { App } from "../apps/counter.tsx"; start(App, document.getElementById("app"));', folder, ui, outfile: hello });

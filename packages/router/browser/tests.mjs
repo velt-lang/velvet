@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const here = new URL("./", import.meta.url).pathname, tests = resolve(here, "../tests"), core = resolve(here, "../../web/browser/lib.ts");
+const here = fileURLToPath(new URL("./", import.meta.url)), tests = resolve(here, "../tests"), core = resolve(here, "../../web/browser/lib.ts");
 const all = [];
 let around = "";
 const told = (seen, wanted) => ({ message: `seen ${JSON.stringify(seen)}, wanted ${JSON.stringify(wanted)}` });

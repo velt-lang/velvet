@@ -3,9 +3,10 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const [name, folder, to, main] = process.argv.slice(2);
-const common = new URL("../", import.meta.url).pathname;
+const common = fileURLToPath(new URL("../", import.meta.url));
 mkdirSync(`${to}/src`, { recursive: true });
 
 /** Only written when it is another one, so that a build that has nothing to do stays quick. */
