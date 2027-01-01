@@ -9,9 +9,13 @@ export { useForm } from "./form";
 export interface CallOptions {
   signal?: AbortSignal;
 }
+/** What a form of this package adds for itself. */
+interface More extends CallOptions {
+  led?: (n: unknown) => void;
+}
 
 const line = (name: string, form: boolean) =>
-  Object.assign((input?: unknown, options?: CallOptions) => ask(name, input, options?.signal), { route: { name, form } });
+  Object.assign((input?: unknown, options?: More) => ask(name, input, options?.signal, options?.led), { route: { name, form } });
 
 export const serverFn = (name: string) => line(name, false);
 export const serverForm = (name: string) => Object.assign(line(name, true), { action: `/rpc/${name}` });

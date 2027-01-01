@@ -70,6 +70,40 @@ test("it is sent once while one is under way, and has the answer", async () => {
   assert.deepEqual([it.calls, adding.pending, adding.result, it.last.title, adding.error], [1, false, "kept Emma", "Emma", null]);
 });
 
+test("it says when an answer is here, until it is sent anew or begun again, and not by typing", async () => {
+  const it = taker();
+  const adding = made(it);
+  adding.model("title").value = "Emma";
+  const sent = adding.send();
+  assert.equal(adding.done, false);
+  it.open();
+  await sent;
+  assert.equal(adding.done, true);
+  adding.model("title").value = "Persuasion";
+  assert.equal(adding.done, true);
+  it.fails = new Error("No network.");
+  const again = adding.send();
+  assert.equal(adding.done, false);
+  it.open();
+  await again;
+  assert.equal(adding.done, false);
+  it.fails = null;
+  const third = adding.send();
+  it.open();
+  await third;
+  assert.equal(adding.done, true);
+  adding.model("title").value = " ";
+  await adding.send();
+  assert.deepEqual([it.calls, adding.done, adding.shown("title")], [3, false, "A book has a title."]);
+  adding.model("title").value = "Emma";
+  const fourth = adding.send();
+  it.open();
+  await fourth;
+  assert.equal(adding.done, true);
+  adding.reset();
+  assert.equal(adding.done, false);
+});
+
 test("it never rejects, and is as at first after a reset", async () => {
   const it = taker();
   const adding = made(it);

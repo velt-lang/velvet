@@ -1,0 +1,165 @@
+// velvet/headless: a dialog, on a target that shows once (the core's lines.velt): what opens and closes it, what it says of why it closed, and
+// when Escape and a press outside may not close it.
+
+import { describe, expect, it } from "velt/test";
+import { Last, Signal } from "velvet/core";
+import type { Tag } from "velvet/core";
+import { effect, flush, root } from "velvet/reactive/frame";
+import { Lines } from "../../core/tests/lines";
+import { Dialog } from "../src/lib";
+import type { DialogLeft, DialogProps, DialogState } from "../src/lib";
+
+/** The dialog shown once: its lines, its state, and what `onClose` was told. */
+function once(open: Signal<boolean>, keepOpen: boolean = false): {
+  lines: string;
+  dialog: DialogState;
+  closed: DialogLeft[];
+} {
+  const out = new Lines(new Last(null));
+  const states: DialogState[] = [];
+  const closed: DialogLeft[] = [];
+  const tag: Tag<DialogProps> = {
+    model: open,
+    keepOpen,
+    onClose: (why) => {
+      closed.push(why);
+    },
+    slots: {
+      trigger: (d) => {
+        states.push(d);
+        return `button${d.open ? " (open)" : ""}`;
+      },
+      content: (d) => (d.open ? "dialog" : "dialog, closed"),
+    },
+  };
+  Dialog(tag, out);
+  return { lines: out.lines.join(" | "), dialog: states[0], closed };
+}
+
+describe("a dialog", () => {
+  it("shows what opens it and what is in it, each told whether it is open", () => {
+    const open = new Signal<boolean>(false, false);
+    expect(once(open).lines).toBe("button | dialog, closed");
+    open.value = true;
+    expect(once(open).lines).toBe("button (open) | dialog");
+  });
+
+  it("shows nothing without slots", () => {
+    const out = new Lines(new Last(null));
+    Dialog({ model: new Signal<boolean>(true, false) }, out);
+    expect(out.lines.join(" | ")).toBe("");
+  });
+
+  it("is opened and closed through its model, and says once why it closed", () => {
+    const open = new Signal<boolean>(false, false);
+    const { dialog, closed } = once(open);
+    // Closing one that is closed says nothing.
+    dialog.close();
+    expect([open.value, closed.length]).toEqual([false, 0]);
+    dialog.show();
+    expect([open.value, dialog.open]).toEqual([true, true]);
+    dialog.close();
+    expect([open.value, closed.join()]).toEqual([false, "button"]);
+    dialog.close();
+    expect(closed.join()).toBe("button");
+    // Opened again and closed from outside: nobody closed it by a way of its own, and nobody is told.
+    dialog.show();
+    open.value = false;
+    expect([dialog.open, closed.join()]).toEqual([false, "button"]);
+    // Opened from outside, it is open, and its button closes it again.
+    open.value = true;
+    expect(dialog.open).toBe(true);
+    dialog.close();
+    expect([open.value, closed.join()]).toEqual([false, "button,button"]);
+  });
+
+  it("keeps no reason from an earlier closing: what is told is told once, when it closes", () => {
+    const open = new Signal<boolean>(true, false);
+    const { dialog, closed } = once(open);
+    dialog.escape();
+    open.value = true;
+    open.value = false;
+    expect([dialog.open, closed.join()]).toEqual([false, "escape"]);
+  });
+
+  it("closes at Escape and at a press outside, and says which", () => {
+    const open = new Signal<boolean>(true, false);
+    const { dialog, closed } = once(open);
+    expect(dialog.escape()).toBe(true);
+    expect([open.value, closed.join()]).toEqual([false, "escape"]);
+    // Not open: Escape is not the dialog's.
+    expect([dialog.escape(), dialog.press("Escape")]).toEqual([false, false]);
+    dialog.show();
+    expect(dialog.outside()).toBe(true);
+    expect([open.value, closed.join()]).toEqual([false, "escape,outside"]);
+  });
+
+  it(
+    "stays open at Escape and at a press outside when it is to be kept open, and closes by its own button",
+    () => {
+      const open = new Signal<boolean>(true, false);
+      const { dialog, closed } = once(open, true);
+      expect([dialog.escape(), dialog.outside(), open.value, closed.length]).toEqual([
+        false,
+        false,
+        true,
+        0,
+      ]);
+      // The key is the dialog's all the same: the page does nothing else with it.
+      expect([dialog.press("Escape"), open.value]).toEqual([true, true]);
+      dialog.close();
+      expect([open.value, closed.join()]).toEqual([false, "button"]);
+    },
+  );
+
+  it("takes Escape by the name a page gives it, and no other key", () => {
+    const open = new Signal<boolean>(true, false);
+    const { dialog } = once(open);
+    expect([dialog.press("Enter"), dialog.press("Tab"), open.value]).toEqual([false, false, true]);
+    expect([dialog.press("Escape"), open.value]).toEqual([true, false]);
+  });
+
+  it(
+    "ties nobody who closes it to the model: an effect that closes it runs once, also when it opens again",
+    () => {
+      // A signal that is followed, as an app's is: the others here are not, since nothing reads them twice.
+      const open = new Signal<boolean>(true);
+      const { dialog } = once(open);
+      /** How often an effect that does `does` ran, whether that closed it, and whether it is open after it was opened again. */
+      const again = (does: () => void): string => {
+        let ran = 0;
+        const all = root();
+        all.within(() => {
+          effect(() => {
+            ran += 1;
+            does();
+          });
+        });
+        const closed = !open.value;
+        open.value = true;
+        flush();
+        all.end();
+        return `ran ${ran}, ${closed ? "closed" : "open"}, then ${open.value ? "open" : "closed"}`;
+      };
+      // The harness itself: an effect that reads the model is run again.
+      expect(
+        again(() => {
+          if (open.value) {
+            open.value = false;
+          }
+        }),
+      ).toBe("ran 2, closed, then closed");
+      open.value = true;
+      expect(again(() => dialog.close())).toBe("ran 1, closed, then open");
+      expect(again(() => dialog.escape())).toBe("ran 1, closed, then open");
+      expect(again(() => dialog.press("Escape"))).toBe("ran 1, closed, then open");
+    },
+  );
+
+  it("follows a model that is closed from outside: it has closed, and nobody is told why", () => {
+    const open = new Signal<boolean>(true, false);
+    const { dialog, closed } = once(open);
+    open.value = false;
+    expect([dialog.open, closed.length]).toEqual([false, 0]);
+  });
+});
