@@ -1,0 +1,62 @@
+# The page's half: where each file goes
+
+A plan, before anything moves. Today the page's half of the framework is TypeScript in `packages/web/browser` (37 files, 2,768 lines, beside the `.d.ts` for `tsc`) and `packages/router/browser`
+(4 files), joined by esbuild through a list of aliases (`common/page/bundle.mjs`). `velt build --js` joins nothing by aliases: a package's half for a page is the
+`browser` file of a `#name` in its own `package.velt`, below its own `src/`, with the same signatures as the server's half. So each package brings both of its halves.
+
+Decided: what knows no DOM goes to `packages/core/src`; what makes or finds elements goes to `packages/web/src`; core may not import web, and where the page's core needs
+an element made, the web half gives itself to the core, as a target does in Velt. One pull request that only moves (L3+L4); the `#name`s follow when the pin knows them.
+
+## Each file
+
+| To | Files (lines) | What has to change in them |
+|---|---|---|
+| `packages/core/src/page/` as they are | `signal` (274), `state` (130), `frame` (62), `view` (37), `own-path` (64), `props` (77), `scopes` (30), `stores` (32), `watch` (14), `ref` (17), `dev` (5) | nothing: they import each other and `owner`, `cx` |
+| core, one type less | `owner` (108): its `root: HTMLElement` becomes the core's own type for a target's root (`unknown` to the core). `data` (199): `import type { Cursor }` becomes that same opaque type | two lines |
+| core, with the DOM taken out | `sent` (88): what a server sent, by key. Its three lines of `document` (whether the answer has ended, a late part's template, `DOMContentLoaded`) go to web and are given. `cx` (115): `onSeen` of `sleep`, `errorScope` of `errors` and `root` come from what is given | see "what web gives" |
+| core and web, split in two | `component` (81), `begun` (111), `errors` (145): each is one class that is both the thing (an instance with its setup, effects and render; a page begun; an error's scope) and a `Part` that stands in the page. The thing goes to core, the `Part` stays in web and holds it | the split is the only change that is more than a move: it is a pull request of its own BEFORE the move, in `packages/web/browser`, where today's tests and the common apps hold it |
+| `packages/web/src/page/` as they are | `nodes` (33), `cursor` (85), `part` (67), `place-part` (27), `place` (24), `order` (54), `list` (107), `block` (223), `handler` (20), `model` (50), `style` (76), `portal` (32), `jsx` (22), `sleep` (10), `transform.mjs` | imports of the files above become `velvet/core/…` |
+| web | `lib` (57): `start` stays (it makes the first cursor); what it hands on of the core (`Signal`, `ref`, `numeric` …) is the core's own export then | the list of names shrinks |
+| `packages/web-router/src/page/` | `address` (101), `arrival` (85), `link` (24), `routing` (82) | they are `velvet/web/router`'s half, and import `velvet/router/page` already |
+| `packages/router/src/page/` | `packages/router/browser`: `index`, `page`, `pages`, `view` | none |
+| stay, for `tsc` | `index.d.ts`, `web.d.ts`, `page.d.ts`, `router.d.ts`, `page-router.d.ts`, `jsx-runtime.d.ts`, `tags/` | they describe the halves to `tsc`; their paths in the `tsconfig.json` of `common/types` and of the tests |
+| stay | `tests/`, `types/` | their imports |
+
+## What web gives to the core
+
+Seven imports cross from a file that goes to core into one that stays in web. One object takes their place, made by `start` and kept by the first owner, so that
+the core names no module of web:
+
+| Today | Used by | In the object |
+|---|---|---|
+| `part(value, at)`, `patched(part, value)` of `place-part` | `component`, `begun`, `errors` | `show(value, at)`, `shown(part, value)`: put what a render gave into the page, or change what is there |
+| `removeNodes` of `part`, `document.createDocumentFragment()` | `begun`, `errors` | `aside()`: a place that isn't on the page yet; `take(part)`: take a part out |
+| `put` of `nodes` | `errors` | goes with the `Part` that stays in web: not needed |
+| `onSeen` of `sleep` | `cx` | `seen(owner, run, hidden)` |
+| `document.readyState`, `getElementById("ui" + id)`, `DOMContentLoaded` | `sent` | `ended()`: whether the server's answer has ended; `late(id)`; `atEnd(run)` |
+| the types `Cursor`, `Part`, `N` | `component`, `begun`, `errors`, `data` | opaque to the core |
+
+The server's half has the same shape already: the core writes to an `Out` that a target gives it.
+
+## What it costs in the two limits
+
+Moving files costs nothing: the same modules in another folder. The object costs: a name that crosses modules is written out where it is defined and at each use, and no
+tool of ours shortens it. Nine names, some twenty uses: **150 to 250 bytes plain, 80 to 150 with gzip, an estimate** until the split is written and `scripts/budgets.sh page`
+has measured it.
+
+| | today | most | room |
+|---|---|---|---|
+| page script, with gzip | 9,671 (9,698 with #751) | 9,800 | 102 bytes |
+| what a router adds | 7,800 | 7,800 | none |
+
+So the split doesn't fit the page's limit by what is there, and the router's has no byte left whatever is done. Either the split pays for itself (the three classes
+lose their double role: `begun` and `errors` each keep a cursor and a fragment that only the `Part` needs), or the limits are the coordinator's to move, with the figure
+of the split as the reason. The order that shows it soonest: the split first, alone, measured; then the move, which must measure the same to the byte.
+
+## In which order
+
+1. The split of `component`, `begun` and `errors` in `packages/web/browser`, with the object that web gives: one pull request, today's tests, both limits measured.
+2. The move, which changes no line but imports: one pull request by L3+L4 at the hour the coordinator names.
+3. The `#name`s in `packages/core`, `packages/web`, `packages/router`, `packages/web-router`, and the fronts in Velt with the server's signatures (`unknown` in the stubs where
+   the compiler takes it), when the pin has `velt build --js`. `velvet/web/jsx-runtime` gives the checked provider and all seven of `template`, `block`, `child`, `spread`,
+   `model`, `style`, `attributes`. From then on `common/page/bundle.mjs` and its aliases are for the two limits alone.
