@@ -86,7 +86,7 @@ an own question is for a change within the app. Nobody is asked for another quer
 | 6 | `to`: a param is empty. |
 | 7 | `to`: what is given for `:name*` has a "/" at its begin or end, or two side by side. |
 | 8 | `to`: no address can have these params: ".." for one, or a control character. |
-| 9 | `pages`: both paths have the same addresses. |
+| 9 | `pages`: the path has the same addresses as one before it. |
 | 10 | `pages`: the path stands in a layout's list and doesn't begin as the layout's does. |
 | 11 | Guards send on without an end; the address is the last one. |
 
