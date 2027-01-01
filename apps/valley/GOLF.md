@@ -4,6 +4,8 @@ Press **P** or **View/Back** (the small button left of centre) to play.
 Press it again to return to the walk. The argument `play` starts on the tee.
 **Tab** or **Menu/Start** opens settings. The hole pauses and a pull in
 progress is cancelled. Close the page to resume a throw already in flight.
+Starting a round cancels the dawn flight, including one still loading.
+Return to the walk before pressing **C** to fly again.
 
 The gold basket is 62 m along the shore. A birch stands just off the line.
 The blue practice basket is about 8 m away. **T** or the top face button
@@ -31,6 +33,10 @@ disc on that step. A touch earlier in the throw earns nothing.
 
 The tee is the top of the mat. The pin is where the tee sign shows it.
 Buildings, the bench and the sign stop a disc just as they stop the walker.
+Play from the height where the disc came to rest, even on a terrace or roof.
+If a trunk or wall is in the way, step to the nearest place with room to
+stand. If there is none nearby, throw from the previous lie.
+The raft keeps floating while you aim. A disc lost in the pool makes one splash.
 The first version uses the ground and large rocks of the walk, solid trunks
 and a steady wind with shelter. It has no branch contacts, water skips or
 floating discs yet. The walk keeps its own place and the hole lasts until
