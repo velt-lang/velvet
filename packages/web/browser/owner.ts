@@ -13,6 +13,8 @@ export class Owner {
   /** Set where something is begun that isn't shown yet (begun.ts). */
   begun: { mounted(run: () => void): void; load(there: () => boolean): void; look(): void } | null = null;
   active = true;
+  /** Of an app: what its loads ask now (data.ts). */
+  asked: Map<string, any> | null = null;
   /** Of an app: the element it was started in. */
   root: HTMLElement | null = null;
   constructor(readonly outer: Owner | null) {

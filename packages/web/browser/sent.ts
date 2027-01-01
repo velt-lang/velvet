@@ -32,10 +32,11 @@ interface Waits {
   key: string;
   took(): boolean;
   refresh(): void;
+  ask(): void;
 }
 /** Loads whose answer the server still sends. */
 const waiting = new Set<Waits>();
-/** Keys that a load has stopped waiting for: when their answer comes and nobody else wants it, it isn't kept, or it would be old when somebody asks. */
+/** Keys that a load has waited for: an answer that comes when nobody does, or a second time for another place, isn't kept, or it would be old when somebody asks. */
 const left = new Set<string>();
 /** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
 export const awaited = (key: string): boolean => document.readyState === "loading" && Object.hasOwn(page.wait ?? {}, key);
@@ -43,17 +44,24 @@ export function wait(load: Waits): void {
   listen();
   waiting.add(load);
 }
-export function waitNoMore(load: Waits): void {
+export function leave(load: Waits): void {
   if (waiting.delete(load)) left.add(load.key);
+}
+/** The page asks for `key` itself: gives who waited for the server's answer. */
+export function waitNoMore(key: string): Waits[] {
+  const all = [...waiting].filter((load) => load.key === key);
+  for (const load of all) leave(load);
+  delete page.wait?.[key];
+  return all;
 }
 
 function arrived(): void {
-  for (const load of [...waiting]) if (load.took()) waiting.delete(load);
+  for (const load of [...waiting]) if (load.took()) leave(load);
 }
 
 /** The server has sent all it will, or its answer broke off: whoever still waits asks for itself. */
 function ended(): void {
-  // (Each stops waiting by that.)
+  // (All of one key stop waiting by that.)
   for (const load of waiting) load.refresh();
 }
 
@@ -69,10 +77,7 @@ function listen(): void {
     document.getElementById(`ui${id}`)?.remove();
     arrived();
     flush();
-    for (const key of left) if (sent(key)) {
-      forget(key);
-      left.delete(key);
-    }
+    for (const key of left) forget(key);
   };
   document.addEventListener("DOMContentLoaded", ended);
 }
