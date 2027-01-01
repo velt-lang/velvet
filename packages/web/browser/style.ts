@@ -12,16 +12,18 @@ export function setStyle(el: HTMLElement, value: unknown, was?: unknown): void {
   if (typeof value !== "object" || value === null) return setAttr(el, "style", value);
   if (typeof was === "string") el.removeAttribute("style");
   const now = fields(value), old = fields(was), { style } = el;
-  for (const name in { ...old, ...now }) {
-    if (now[name] === old[name]) continue;
-    // (`--gapX` is another one than `--gap-x`.)
-    const css = name.startsWith("--") ? name : name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
-    const text = String(now[name] ?? ""), plain = text.replace(/\s*!important$/, "");
-    // First away: what a browser doesn't understand would leave the old one.
-    style.removeProperty(css);
-    if (isProperty(name) && isWhole(text)) style.setProperty(css, plain, plain === text ? "" : "important");
+  const names = Object.keys({ ...old, ...now });
+  if (names.every((name) => now[name] === old[name])) return;
+  // All of them anew, in their order: `padding` takes `paddingLeft` with it, also when that is the same as before.
+  for (const name of Object.keys(old)) style.removeProperty(cssName(name));
+  for (const name in now) {
+    const text = String(now[name] ?? ""), plain = text.replace(/\s*!\s*important$/i, "");
+    if (isProperty(name) && isWhole(text)) style.setProperty(cssName(name), plain, plain === text ? "" : "important");
   }
 }
+
+/** (`--gapX` is another one than `--gap-x`.) */
+const cssName = (name: string): string => (name.startsWith("--") ? name : name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`));
 
 /** The name to set for one out of a spread, where it may be anything: "" for one that can't stand in a tag, or whose text a browser would run. (As the server's.) */
 function safe(name: string): string {

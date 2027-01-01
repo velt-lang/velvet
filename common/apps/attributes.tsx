@@ -9,6 +9,15 @@ const second: Any = { title: "two", HREF: "/books", OnClick: "window.bad=5" };
 
 const none: Any = {};
 
+/** A property that is a part of another, before and after one of them has changed. */
+const parts: Record<string, string>[][] = [
+  [{ padding: "1px", paddingLeft: "9px" }, { padding: "3px", paddingLeft: "9px" }],
+  [{ padding: "1px", paddingLeft: "9px" }, { paddingLeft: "9px" }],
+  [{ padding: "1px", paddingLeft: "9px" }, { padding: "1px" }],
+  [{ borderColor: "red" }, { border: "1px solid blue", borderColor: "red" }],
+  [{ color: "red" }, { color: "blue ! IMPORTANT" }],
+];
+
 /** Hands on all that it is given. */
 const Handed = component<{ title: string; lang: string }>(({ props }) => () => <i id="handed" {...props}>handed</i>);
 
@@ -26,6 +35,7 @@ export const App = component(({ signal }) => {
       <a id="before" title="mine" {...(turn.value === 2 ? none : second)}>before</a>
       <Handed title={`turn ${turn.value}`} lang="en" />
       <p id="style" style={styles()[turn.value]}>style</p>
+      {parts.map((two, i) => <b key={i} id={`part-${i}`} style={two[turn.value > 0 ? 1 : 0]}>part</b>)}
       <button id="turn" onClick={() => { turn.value += 1; }}>Turn</button>
     </main>
   );
