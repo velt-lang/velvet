@@ -54,4 +54,6 @@ else
 fi
 "$tools/apksigner" sign --min-sdk-version 29 --ks "$key" --ks-pass "$word" --out "$apk" "$work/aligned.apk"
 "$tools/apksigner" verify --min-sdk-version 29 "$apk"
+# (Looked at once more: a signer that lays the libraries at another place, for smaller pages, would undo step 4 without a word.)
+"$tools/zipalign" -c -P 16 4 "$apk" || { echo "pack.sh: signed, and no longer laid out for pages of 16 KB: take newer build-tools than $tools" >&2; exit 1; }
 ls -l "$apk"
