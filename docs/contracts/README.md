@@ -36,7 +36,7 @@ A 3D canvas, a video or a chart is an element of its own package, not of core. T
 4. **A JSX runtime**, `src/jsx-runtime.velt`, with core's `jsxWithTags` as its `jsx`. A file that uses the tags
    begins with `/** @jsxImportSource velvet/canvas3d */`, or its package says it for all (`jsx: { importSource }`).
 
-A file has one runtime. An app's is `velvet/native`, which is core's: its tags' attributes keep their types, and it knows
+A file has one runtime. An app's is `velvet/native` (core, as this page calls it): its tags' attributes keep their types, and it knows
 nothing of other packages: their tags are an error there, "Property 'canvas3d' does not exist on type
 'JSX.IntrinsicElements'", until the file begins with their package's line. In such a file core's tags are the same and
 cost more, as each attribute goes through an `any` at each render: 200 elements with four attributes take memory 2,416
