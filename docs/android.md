@@ -12,6 +12,7 @@ Vulkan. An app of Velt's needs a coming Velt, which makes the library; until the
 | `packages/gpu/native/android/vulkan.c` | `os.h` of the gpu package |
 | `scripts/android/graphics.sh` | the graphics library for arm64 and x86_64, from the crate in the gpu package |
 | `scripts/android/library.sh` | our C and the app behind it as one library |
+| `scripts/android/classes.sh` | the host's Java as `classes.dex`; beside the Java, with the sums of what it is made of, it is in Git |
 | `scripts/android/pack.sh` | the `.apk`, by the SDK's own tools |
 | `packages/platform/tests/android` | the app in C, `host.sh`, which turns, leaves, enters and types into an emulator, and a keyboard for it |
 
@@ -67,5 +68,7 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
   library that opens files by itself) is not supported: there is none. A bundle for a store packs what is under `assets/`
   smaller unless it is told not to (`uncompressedGlob` for `assets/**` in the bundle's configuration): who builds one says so there, or
   every read is refused with its line.
+- **The finished `classes.dex` is in Git**, so that `velt pack android` needs no Java compiler and no `d8`. Whoever changes the Java runs
+  `scripts/android/classes.sh <SDK>` and commits `classes.dex` and `classes.sums` with it; `velvet/platform`'s tests say when that was forgotten.
 - **Java and not Kotlin**: the host is some 850 lines over the system's own classes, and Kotlin would bring a compiler and a library for nothing
   that is used here.
