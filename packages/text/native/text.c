@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "brought.h"
 #include "common.h"
 
 // The faces asked for: a table with open places, never more than half full.
@@ -63,7 +64,8 @@ static int32_t first_of(const char *families, int32_t weight, int32_t italic) {
     if (n > 0 && n < sizeof name) {
       memcpy(name, at, n);
       name[n] = 0;
-      int32_t face = vtext_find(name, weight, italic);
+      int32_t face = vtext_brought(name, weight, italic);
+      if (face < 0) face = vtext_find(name, weight, italic);
       if (face >= 0) return face;
     }
     at = next;
@@ -86,15 +88,28 @@ int32_t vtext_face(const char *families, int32_t weight, int32_t italic) {
   return face;
 }
 
-int32_t vtext_add_font(const char *path) {
-  vtext_lock();
-  int32_t added = vtext_add(path);
-  // A family that wasn't there may be now.
-  for (uint32_t i = 0; added && i < table_size; i++) {
+// A family that wasn't there may be now.
+static void ask_again(void) {
+  for (uint32_t i = 0; i < table_size; i++) {
     free(table[i].families);
     table[i].families = NULL;
   }
-  if (added) table_count = 0;
+  table_count = 0;
+}
+
+int32_t vtext_add_font(const char *path) {
+  vtext_lock();
+  int32_t added = vtext_add(path);
+  if (added) ask_again();
+  vtext_unlock();
+  return added;
+}
+
+int32_t vtext_add_font_bytes(const uint8_t *bytes, int64_t size, int32_t index, const char *family, int32_t weight, int32_t least, int32_t most,
+                             int32_t italic) {
+  vtext_lock();
+  int32_t added = vtext_bring(bytes, size, index, family, weight, least, most, italic != 0);
+  if (added == 1) ask_again();
   vtext_unlock();
   return added;
 }

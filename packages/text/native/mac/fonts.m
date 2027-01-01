@@ -150,6 +150,17 @@ static NSFont *of_family(NSString *family, CGFloat weight) {
   return is_named((CTFontRef)f, family) ? f : nil;
 }
 
+// (No bold and no slant is made up, as for the fonts of files.)
+int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic) {
+  @autoreleasepool {
+    NSData *bytes = [NSData dataWithBytesNoCopy:(void *)font->bytes length:(NSUInteger)font->size freeWhenDone:NO];
+    NSArray *all = [(NSArray *)CTFontManagerCreateFontDescriptorsFromData((CFDataRef)bytes) autorelease];
+    if (font->index < 0 || (NSUInteger)font->index >= all.count) return -1;
+    CTFontRef f = (CTFontRef)[(id)CTFontCreateWithFontDescriptor((CTFontDescriptorRef)all[(NSUInteger)font->index], USUAL, NULL) autorelease];
+    return f ? vtext_face_of((CTFontRef)[(id)weighted(f, weight) autorelease]) : -1;
+  }
+}
+
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   @autoreleasepool {
     CGFloat w = weight_of(weight);
