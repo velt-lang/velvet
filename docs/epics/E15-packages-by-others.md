@@ -378,6 +378,26 @@ For the first proof use precomputed coverage at one size in `imageFor`. Repeat w
    including a transitive file and a page under a URL prefix. Test a file change, a duplicate version,
    name clashes, two fonts of the same family and a phone reader without a path.
 
+### What the proof found
+
+Rows 1 to 4, 6 and 7 stand as programs under `scripts/outside`, run by `scripts/outside-test.sh --packages`; the guide made of them is
+[docs/extending.md](../extending.md). `machine`, `machine/web` and `machine/native` are D without a permission: C of a package's own beside a page's half
+that has none. Where the plan above and what is there differ:
+
+- **A missing system is told late.** The plan wants "no implementation for Linux" with the way to the package, before linking. The install and
+  `velt check --target` are silent and the build ends with the linker's undefined reference. A browser is told at check time, by the C function's name.
+  The words need a coming Velt.
+- **`targets` is no list of what it runs on.** A system that it leaves out gets the C built from the published sources when the app is: that is the rule, and
+  only a missing file is a refusal.
+- **C needs one source for all systems.** A library with files for each system alone is refused in the manifest, so the shared file is there always.
+- **Page or server, in one package.** The condition `browser` works for the page's script and is called "never chosen" by Velt, as no package it knows
+  brings it. So `icons/web` and the like shouldn't need two files: better ask once the component is shown, which a server's never is.
+- **The size of a set.** One mark of 200 letters is some 250 bytes in a page's script, fifty are 12.6 KB (5.6 KB packed). None that the app doesn't
+  name is in the script or in a server's program (`scripts/outside/many.mjs`). Not measured in a window.
+
+Row 5 (`Custom.textColor()`) isn't built: the outside icons take the colour by `elements.color`, as written above. Of the proof's point 3 the
+thousands of marks, the eviction and the lost device are open.
+
 ## Order
 
 Each row is at most a day. Start with a failing case and keep the proof outside the checkout.
