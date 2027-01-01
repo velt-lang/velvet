@@ -8,17 +8,6 @@ cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
 step() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; bad=1; fi; }
 format() { velt fmt packages apps common --check; }
-# Apple's headers and frameworks belong in native/mac folders and package manifests only.
-# (The grammars of the editor's languages, which a script makes, name their own parts so: "#import-declaration".)
-apple() { ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
-  --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target \
-  | grep -v '^packages/code-languages/src/grammars/'; }
-# So do Windows' in native/win folders.
-windows() { ! grep -rniE '#include +<(windows|windowsx|winuser|dwrite|d3d1[12]|dxgi[0-9_]*|dwmapi|imm|mmdeviceapi|wincodec|xinput)\.h>' \
-  packages apps --include='*.velt' --include='*.c' --include='*.h' --exclude-dir=win --exclude-dir=target; }
-# As are Linux's in native/linux.
-linux() { ! grep -rnE '#include <(wayland-|X11/|xcb/|sys/(epoll|eventfd|timerfd)|linux/|ft2build|hb|fontconfig/|alsa/|pipewire/)' \
-  packages apps --include='*.c' --include='*.h' --exclude-dir=linux --exclude-dir=target --exclude-dir=webgpu; }
 # In the built programs too: the small one that has the app's end, an app, and the code editor, which has the other end.
 no_editor() {
   LIMIT="${LIMIT:-1200}" scripts/dev.sh build code || return 1
@@ -26,9 +15,10 @@ no_editor() {
   scripts/no-editor.sh target/live-app apps/hello/target/velt/hello apps/code/target/velt/code
 }
 step format format
-step "macOS code in its place" apple
-step "Windows code in its place" windows
-step "Linux code in its place" linux
+step "macOS code in its place" scripts/os-code.sh mac
+step "Windows code in its place" scripts/os-code.sh windows
+step "Linux code in its place" scripts/os-code.sh linux
+step "code out of its place is found" scripts/os-code-test.sh
 step "breaks match the code" scripts/breaks.pl
 step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
