@@ -33,7 +33,15 @@ mv "$out/objects/lib$app.a" "$program/$name/"
 step "its library, with our C"
 TEXT=$out/text "$here/library.sh" "$ndk" "$out/graphics" "$library" "$program"
 step "the .apk"
-sed -e "s/@id@/velvet.$app/" -e "s/@label@/$label/" -e "s/@library@/$app/" "$here/AndroidManifest.xml" > "$out/AndroidManifest.xml"
-"$here/pack.sh" "$sdk" "$out/AndroidManifest.xml" "$library" "$out/$app.apk" "$tree/apps/$app/assets"
+# What the system knows of the app: its id, the name under its icon and the icon, from the app's app.config.velt where it has one (a line each,
+# as they are written there); else the folder's name, the name given here, and no icon.
+id=velvet.$app icon='' config=$tree/apps/$app/app.config.velt
+said() { [ ! -f "$config" ] || sed -n "s/^ *$1: \"\([^\"]*\)\",\{0,1\}\$/\1/p" "$config" | head -1; }
+[ -z "$(said id)" ] || id=$(said id)
+[ -z "$(said title)" ] || label=$(said title)
+[ -z "$(said icon)" ] || icon=$tree/apps/$app/$(said icon)
+[ -z "$icon" ] || [ -f "$icon" ] || { echo "app.sh: $config names an icon that isn't there: $icon" >&2; exit 1; }
+sed -e "s/@id@/$id/" -e "s/@label@/$label/" -e "s/@library@/$app/" -e "s|@icon@|${icon:+ android:icon=\"@mipmap/icon\"}|" "$here/AndroidManifest.xml" > "$out/AndroidManifest.xml"
+"$here/pack.sh" "$sdk" "$out/AndroidManifest.xml" "$library" "$out/$app.apk" "$tree/apps/$app/assets" "$icon"
 "$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)/aapt2" dump badging "$out/$app.apk" | grep -E "^(package|application:|uses-permission|native-code)"
 step "ready: $out/$app.apk"
