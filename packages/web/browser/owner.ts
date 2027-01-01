@@ -16,7 +16,7 @@ export class Owner {
   /** Of an app: what its loads ask now (data.ts). */
   asked: Map<string, any> | null = null;
   /** Of an app: the element it was started in. */
-  root: HTMLElement | null = null;
+  root: unknown = null;
   constructor(readonly outer: Owner | null) {
     this.depth = outer === null ? 0 : outer.depth + 1;
   }

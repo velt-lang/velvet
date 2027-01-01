@@ -23,6 +23,7 @@ step "a server takes in no proxy" scripts/server-needs.pl
 [ ! -d packages/native ] || step "packages in their layers" scripts/layers.pl
 [ ! -d packages/native ] || step "file sizes" scripts/file-sizes.pl
 step "both readers of the steps" common/run/same-reader.sh
+step "every page in one program" common/run/one-program.sh
 for p in reactive core use router rpc session headless web-html web web-ssr web-router native-router; do step "$p" scripts/quick.sh "$p"; done
 [ ! -d packages/native ] || step "native" env LIMIT="${LIMIT:-600}" scripts/quick.sh native
 step "a server that listens, asked over HTTP" common/run/serving.sh
