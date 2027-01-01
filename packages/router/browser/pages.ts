@@ -4,7 +4,7 @@
 import type { Child, Define, Part, Tag } from "velvet/core";
 import { Line } from "../src/entry";
 import type { Guard } from "../src/guard";
-import { AnyRoute, atOf } from "../src/route";
+import { AnyRoute } from "../src/route";
 import type { At, Place, Route } from "../src/route";
 import { Table } from "../src/table";
 
@@ -34,7 +34,7 @@ export function layout(first: any, second: any, third?: any, fourth?: any): Entr
   return first instanceof AnyRoute ? new Line(first, second, fourth, third) : new Line(null, first, third, second);
 }
 export function moved<A, Q>(from: Route<A, Q>, to: (at: At<A, Q>) => Place): Entry {
-  return new Line(from, null, null, null, (params, search) => to(atOf(from, params, search)).href);
+  return new Line(from, null, null, null, (params, search) => to(from.said(params, search)).href);
 }
 export type PagesOptions = { missing?: Shows<{}>; failed?: Failed };
 export class Pages {
@@ -50,4 +50,5 @@ export class Pages {
 export function pages(entries: readonly Entry[], options?: PagesOptions): Pages {
   return new Pages(entries, options ?? {});
 }
-
+/** (For tests: as src/pages.velt has it, where an app's table says less than it holds.) */
+export const tableOf = (pages: Pages): Pages => pages;

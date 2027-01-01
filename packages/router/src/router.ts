@@ -61,8 +61,7 @@ export class Router {
   }
   /** Whether it is this place; `within`: or one whose path goes on from it. (The query doesn't count.) */
   isAt(place: Place, within: boolean = false): boolean {
-    const [here, there] = [this.place.path, place.path];
-    return here === there || within && here.startsWith(there === "/" ? "/" : `${there}/`);
+    return this.place.isAt(place, within);
   }
   /** A change is under way: a guard is waited for, or something that a new level loads and that isn't `late`. For a bar at the top, say. */
   get pending(): boolean {
