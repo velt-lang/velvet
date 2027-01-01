@@ -25,7 +25,7 @@ if (existsSync(own)) {
 }
 const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
-for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
+for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx?)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
 for (const f of ["steps.velt", "target.velt"]) copy(`${common}run/${f}`, `${to}/${f}`);
 if (existsSync(`${folder}/drive.velt`)) copyFileSync(`${folder}/drive.velt`, `${to}/drive.velt`);
 
