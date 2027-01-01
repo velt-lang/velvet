@@ -11,7 +11,7 @@
 typedef struct phone {
   struct phone *next;
   vui_window *w;
-  int32_t paused, takes_back, kind, flags;
+  int32_t paused, takes_back, kind, flags, asks;
   int32_t going; // a "back" that it takes is on its way
   double covered[5];
 } phone;
@@ -121,6 +121,13 @@ void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags) {
   p->kind = kind;
   p->flags = flags;
 }
+void vui_window_ask_keyboard(vui_window *w) { of(w)->asks = 1; }
+int32_t vui_asked_keyboard(vui_window *w) {
+  phone *p = known(w);
+  const int32_t asks = p && p->asks;
+  if (p) p->asks = 0;
+  return asks;
+}
 
 // Which copy of the app was packed. A name is a word that a folder could have, and the log has nothing of what was told.
 enum { VARIANT_MOST = 64 };
@@ -176,6 +183,7 @@ void vui_test_memory(vui_window *w) { vui_told_memory(w); }
 void vui_test_covered(vui_window *w, const double all[5], double seconds) { vui_told_covered(w, all, seconds); }
 int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge) { return vui_told_back(w, what, how_far, edge); }
 void vui_test_link_in(vui_window *w, const char *url) { vui_told_link(w, url); }
+int32_t vui_test_asked_keyboard(vui_window *w) { return vui_asked_keyboard(w); }
 int32_t vui_test_takes_back(vui_window *w) { return vui_takes_back(w); }
 int32_t vui_test_text_kind(vui_window *w) {
   int32_t flags, kind = vui_text_kind(w, &flags);
