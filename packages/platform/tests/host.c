@@ -344,6 +344,12 @@ int main(void) {
   vui_failed("Error: early");
   OK(!faults && !failures);
   OK(!vui_types_on_screen());
+  // Its system's part says what the program was built for (phone_os.h), before it begins too; a test may play another, and take it back.
+  OK(vui_built_for() == VUI_FOR_ANDROID);
+  vui_test_built_for(VUI_FOR_IOS);
+  OK(vui_built_for() == VUI_FOR_IOS);
+  vui_test_built_for(0);
+  OK(vui_built_for() == VUI_FOR_ANDROID);
   vui_host_begin(wake, NULL);
   OK(begun == 1);
   // A phone's host: one types on the screen here.

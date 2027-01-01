@@ -271,6 +271,11 @@ int32_t vui_app_variant_wrong(void);
 // desktop. So what is typed into and has no text of its own (VUI_FIELD_BARE) turns text input on only where that brings its keyboard:
 // elsewhere its keys come as they are, and no input method holds them back.
 int32_t vui_types_on_screen(void);
+// Which system the program was built for, a VUI_FOR_…, never 0: for looks that differ by it and for nothing else, as the program does the
+// same on every system. An iPad is IOS, and a page is WEB, whatever its browser runs on. It stays as long as the process lives. On any
+// thread, and before `vui_begin` too.
+enum { VUI_FOR_MAC = 1, VUI_FOR_WINDOWS = 2, VUI_FOR_LINUX = 3, VUI_FOR_IOS = 4, VUI_FOR_ANDROID = 5, VUI_FOR_WEB = 6 };
+int32_t vui_built_for(void);
 // Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
 // and for who reads.
 int32_t vui_is_variant_name(const char *name);
@@ -505,6 +510,8 @@ void vui_test_link_in(vui_window *w, const char *url);
 void vui_test_variant(const char *name);
 // Tests: as if one typed on the screen here (1), or by keys (0).
 void vui_test_types_on_screen(int32_t on);
+// Tests: as if it were built for that one, a VUI_FOR_…; 0: as it is.
+void vui_test_built_for(int32_t as);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
 int32_t vui_test_asked_keyboard(vui_window *w); // 1: asked for since the last call
