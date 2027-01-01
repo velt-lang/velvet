@@ -269,6 +269,7 @@ int32_t velt_start(void (*wake)(void *context), void *context) {
 }
 int64_t velt_run_ready(void) {
   if (window) return -1;
+  SAY("packed as %s, yes to %s", vui_app_variant(), vui_app_allows());
   SAY("begin, settings in a folder: %d, dark %d, less motion %d, text %.2f times", vui_settings_folder() != NULL, vui_dark(), vui_less_motion(),
       vui_text_scale());
   if (vui_begin() || !(window = vui_window_open("Picture", NAN, NAN, 400, 800, 0, 0))) {

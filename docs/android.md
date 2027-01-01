@@ -48,6 +48,8 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
 - **The app outlives its activity.** `Host` is the process's: the library is loaded and `vui_host_begin` called once. The manifest lists every
   change that would make the activity anew (turning, size, language, font, dark colours), so it stays; and should the system end it
   all the same, the next one goes on with the running app.
+- **What was packed** stands in the manifest beside the activity: `velvet.variant`, which copy this is, and `velvet.allows`, what the app said yes to
+  (`appAllows`). The host tells both before the program begins.
 - **No loop of ours.** Each call gives back when the next turn is due and what is wanted, in one number (`Native`): a turn becomes a
   message to the first thread, a picture a call of the `Choreographer`, asked for one at a time. Who wants none gets none.
 - **`wake` from any thread** writes to an eventfd that the first thread's looper listens to. So no thread of the app's needs to be known to Java.
