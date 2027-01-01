@@ -1,0 +1,211 @@
+// shop: what its server answers to an address, asked as a listener would ask: a request in, an answer out.
+
+import { describe, expect, it } from "velt/test";
+import { answer } from "../src/app";
+import { kept, wanted } from "../src/basket";
+import { Shelf } from "../src/books";
+import type { Book, Catalogue, Review } from "../src/books";
+
+/** The shop's shelf, which counts what it is asked, fails where a test says so, and keeps what readers said until it is told. */
+class Watched implements Catalogue {
+  readonly #shelf: Shelf = new Shelf(1);
+  readonly asked: string[] = [];
+  /** An id, or words, for which it can't be reached. */
+  broken: string = "";
+  /** Ends the wait for what readers said; null: there is none. */
+  release: (() => void) | null = null;
+
+  #ask(what: string, of: string): void {
+    this.asked.push(what);
+    if (of === this.broken) {
+      throw new Error("no connection to the books");
+    }
+  }
+  async list(words: string): Promise<Book[]> {
+    this.#ask("list", words);
+    return await this.#shelf.list(words);
+  }
+  async one(id: string): Promise<Book | null> {
+    this.#ask("one", id);
+    return await this.#shelf.one(id);
+  }
+  async some(ids: string[]): Promise<Book[]> {
+    this.#ask("some", ids.join());
+    return await this.#shelf.some(ids);
+  }
+  async reviews(id: string): Promise<Review[]> {
+    this.#ask("reviews", id);
+    if (this.release !== null) {
+      await new Promise<void>((done) => {
+        this.release = () => done();
+      });
+    }
+    return await this.#shelf.reviews(id);
+  }
+}
+
+type Page = { status: number; title: string; body: string };
+
+/** The answer to `path`, with what a browser kept of a basket. */
+async function page(path: string, basket: string = "", books: Catalogue = new Shelf(1)): Promise<Page> {
+  const headers = new Headers();
+  if (basket !== "") {
+    headers.set("cookie", `basket=${basket}`);
+  }
+  const r = await answer(new Request(`http://shop.example${path}`, { headers }), new AbortController().signal, books);
+  const whole = await r.text();
+  const [from, to] = [whole.indexOf("<title>") + 7, whole.indexOf("</title>")];
+  return { status: r.status, title: whole.slice(from, to), body: whole.slice(whole.indexOf("<body>") + 6) };
+}
+
+describe("the list", () => {
+  it("has every book with its link and its price, in the frame with an empty basket", async () => {
+    const p = await page("/");
+    expect(`${p.status} ${p.title}`).toBe("200 Books");
+    expect(p.body).toContain("<a href=\"/basket\" id=\"basket\">Basket (0)</a>");
+    expect(p.body.split("<li>").length - 1).toBe(5);
+    expect(p.body).toContain(
+      "<li><a href=\"/books/kindred\">Kindred</a> <span class=\"by\">Octavia E. Butler</span> <span class=\"price\">12.90</span></li>",
+    );
+    expect(p.body).toContain("Arkady &amp; Boris Strugatsky");
+  });
+
+  it("is searched by a form that a browser sends by itself, and keeps what was looked for", async () => {
+    const p = await page("/?q=butler+dawn");
+    expect(`${p.status} ${p.title}`).toBe("200 Books: butler dawn");
+    expect(p.body).toContain("<form method=\"get\" action=\"/\" role=\"search\">");
+    // (Its name stays beside it, whatever stands in it.)
+    expect(p.body).toContain("<label>Title or author <input name=\"q\" type=\"search\" value=\"butler dawn\"></label>");
+    expect(p.body.split("<li>").length - 1).toBe(1);
+    expect(p.body).toContain("/books/dawn");
+  });
+
+  it("says when nothing is found, in the reader's own words, which run nothing", async () => {
+    const p = await page("/?q=%3Cscript%3Ealert(1)%3C/script%3E");
+    expect(p.status).toBe(200);
+    expect(p.body).toContain("Nothing for &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;.");
+    expect(p.body.includes("<script>alert(1)")).toBe(false);
+    expect(p.title.includes("<script>")).toBe(false);
+  });
+});
+
+describe("one book", () => {
+  it("is there at once, and what readers said comes after it in the same answer", async () => {
+    const p = await page("/books/kindred");
+    expect(`${p.status} ${p.title}`).toBe("200 Kindred, Octavia E. Butler");
+    const [book, waits, said] = [p.body.indexOf("<h1>Kindred</h1>"), p.body.indexOf("class=\"waits\""), p.body.indexOf("Couldn't put it down.")];
+    expect(book >= 0 && waits > book && said > waits).toBe(true);
+    expect(p.body).toContain("<b>&lt;Bo&gt;</b> ★★★★ Hard &amp; good.");
+  });
+
+  it("is sent before what readers said is there: whoever waits for the reviews has the book meanwhile", async () => {
+    const from = new Watched();
+    from.release = () => {};
+    const r = await answer(new Request("http://shop.example/books/kindred"), new AbortController().signal, from);
+    const text = new TextDecoder();
+    let seen = "";
+    let released = false;
+    if (r.body !== null) {
+      for await (const chunk of r.body) {
+        seen += text.decode(chunk);
+        if (!released && seen.includes("class=\"waits\"")) {
+          // The book and the place where the reviews will stand have come, and nobody has said a word yet.
+          expect(seen).toContain("<h1>Kindred</h1>");
+          expect(seen.includes("Couldn't put it down.")).toBe(false);
+          released = true;
+          from.release();
+        }
+      }
+    }
+    expect(released).toBe(true);
+    expect(seen).toContain("Couldn't put it down.");
+  });
+
+  it("that can't be asked for is no book that isn't there: the page says that the shop can't reach its books, and not 404", async () => {
+    const from = new Watched();
+    from.broken = "kindred";
+    const p = await page("/books/kindred", "", from);
+    // 2027-01-01, a gap (L3, L15): it is a 200 today, as a page that shows its `failed` is an answer like any other; wanted: the server's status
+    // for an error, which a component for a page and a server both can't set.
+    expect(p.status === 404).toBe(false);
+    expect(p.body).toContain("<h1>The shop can&#39;t reach its books</h1>");
+    expect(p.body.includes("No such page")).toBe(false);
+    expect(p.body).toContain("Basket (0)");
+    from.broken = "lem";
+    const list = await page("/?q=lem", "", from);
+    expect(`${list.status === 404} ${list.body.includes("Nothing for")}`).toBe("false false");
+    expect(list.body).toContain("<h1>The shop can&#39;t reach its books</h1>");
+  });
+
+  it("that nobody has said anything of says so", async () => {
+    expect((await page("/books/dawn")).body).toContain("Nobody has said anything yet.");
+  });
+
+  it("that isn't there is an address that nobody has, and so is any other", async () => {
+    for (const path of ["/books/none", "/nowhere", "/books/kindred/more"]) {
+      const p = await page(path);
+      expect(`${path} ${p.status}`).toBe(`${path} 404`);
+      expect(p.body).toContain("<h1>No such page</h1>");
+    }
+  });
+});
+
+describe("the basket", () => {
+  it("is what the browser kept of it, with the shop's own names and prices, in the frame too", async () => {
+    const p = await page("/basket", "kindred.2_dawn.1");
+    expect(`${p.status} ${p.title}`).toBe("200 Basket");
+    expect(p.body).toContain("Basket (3)");
+    expect(p.body).toContain("2 × <a href=\"/books/kindred\">Kindred</a> <span class=\"price\">25.80</span>");
+    expect(p.body).toContain("<p id=\"total\">Total 37.70</p>");
+  });
+
+  it("takes nothing that it can't read, and no book that the shop hasn't", async () => {
+    const p = await page("/basket", "none.3_kindred.0_kindred.x_solaris.1_._dawn.100_x_first_dawn.1e1");
+    expect(p.body).toContain("Basket (1)");
+    expect(p.body).toContain("<p id=\"total\">Total 9.90</p>");
+    expect((await page("/basket")).body).toContain("<p id=\"empty\">Nothing in it yet.</p>");
+  });
+
+  it("is kept as ids and counts, and read back as the same books", () => {
+    const read = (text: string): string => wanted(text).map((l) => `${l.id}:${l.count}`).join();
+    const lines = [
+      { id: "the-dispossessed", name: "x", price: 1, count: 2 },
+      { id: "b2", name: "y", price: 2, count: 99 },
+    ];
+    expect(kept(lines)).toBe("the-dispossessed.2_b2.99");
+    expect(read(kept(lines))).toBe("the-dispossessed:2,b2:99");
+    // An id with one of the signs in it is never written: read back, it would be another book.
+    const odd = [
+      { id: "first_dawn", name: "x", price: 1, count: 1 },
+      { id: "a.b", name: "y", price: 2, count: 1 },
+      { id: "", name: "z", price: 3, count: 1 },
+      { id: "Dawn", name: "z", price: 3, count: 1 },
+      { id: "dawn", name: "z", price: 3, count: 4 },
+    ];
+    expect(kept(odd)).toBe("dawn.4");
+    expect(read("a.b.1_A.1_.1_dawn.1.1_dawn.1e1_dawn.0x10_dawn.-1_dawn.01")).toBe("dawn:1");
+  });
+
+  it("reads an id that stands twice as one line with the sum, and never more than 99 of one, again and again", () => {
+    const read = (text: string): string => wanted(text).map((l) => `${l.id}:${l.count}`).join();
+    expect(read("dawn.2_kindred.1_dawn.3")).toBe("dawn:5,kindred:1");
+    expect(read("dawn.99_dawn.5")).toBe("dawn:99");
+    expect(read("dawn.60_dawn.60_dawn.60")).toBe("dawn:99");
+    expect(wanted("a.1_".repeat(60)).length).toBe(1);
+    expect(wanted("a.1_".repeat(60))[0].count).toBe(50);
+    // Read, written and read: what came out once comes out again.
+    const once = wanted("dawn.99_dawn.5_kindred.1");
+    const again = wanted(once.map((l) => `${l.id}.${l.count}`).join("_"));
+    expect(again.map((l) => `${l.id}:${l.count}`).join()).toBe("dawn:99,kindred:1");
+  });
+
+  it("asks the shop once for all of its books, not once for each", async () => {
+    const from = new Watched();
+    const p = await page("/basket", "kindred.2_dawn.1_solaris.1_none.1", from);
+    expect(p.body).toContain("Basket (4)");
+    expect(from.asked.join(" ")).toBe("some");
+    const none = new Watched();
+    const _ = await page("/basket", "", none);
+    expect(none.asked.length).toBe(0);
+  });
+});
