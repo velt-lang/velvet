@@ -54,6 +54,7 @@ typedef struct vui_system {
   // while it is open.
   int (*choose)(vui_window *w, int32_t flags, const char *title, const char *from);
   void (*choose_front)(vui_window *w);
+  int paced; // it draws only when it asks for a picture itself: none comes late without it
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -212,6 +213,8 @@ vui_span vui_ime_selected(vui_window *w);
 // is told of the key only if it is not the input method's, before the text it types. Gives 1 then.
 int vui_key_through(vui_window *w, int32_t code, int32_t action, int32_t mods, int (*ask)(vui_window *w));
 void vui_ime_closed(vui_window *w);
+// Whether the program said another text, caret or field since the last call than what the input method knows by what it typed itself.
+int vui_ime_wrote(vui_window *w);
 
 // --- edit.c, clipboard.c
 
