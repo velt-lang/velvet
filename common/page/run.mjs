@@ -28,14 +28,18 @@ const calls = (app) => /from "velvet\/rpc"|from "\.\/lines"/.test(readFileSync(n
 
 /** What stands before every page of a run: the tree's reader. */
 const HEAD = '<!doctype html><meta charset="utf-8"><title>common</title><script src="/look.js"></script>';
+/** How the pages that are asked for now are written: "fresh", an empty one; "server", by the server; "held", by the server, and not ended before the run says so. */
+let way = "fresh";
 /** Ends a page that waits for its script. */
 let held = null;
 const page = createServer((request, response) => {
   // (An app lies at the same address whichever way it runs, as its links say where they lead.)
   if (request.url.startsWith("/rpc/")) return void passOn(request, response);
-  const [, app, mode] = /^\/([^/?]*)\??(.*)$/.exec(request.url) ?? [];
+  const [, app] = /^\/([^/?]*)/.exec(request.url) ?? [];
+  // (How the page is written is the run's to say, and no part of the address: an app sees the address a visitor would have.)
+  const mode = way;
   if (app === "apps.js" || app === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(app === "apps.js" ? code : look);
-  if (!mode) return response.writeHead(404).end();
+  if (!apps.includes(app)) return response.writeHead(404).end();
   const head = HEAD;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   if (mode === "fresh") return response.end(`${head}<body><div id="app"></div>`);
@@ -115,7 +119,8 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (!all.slice(1, from).some((step) => step.deeds.some(answers))) return null;
   }
   held = null;
-  await tab.send("Page.navigate", { url: `${origin}/${app}?${mode === "fresh" ? "fresh" : mode === "answered" ? "held" : "server"}` });
+  way = mode === "fresh" ? "fresh" : mode === "answered" ? "held" : "server";
+  await tab.send("Page.navigate", { url: `${origin}/${app}` });
   await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
@@ -170,7 +175,8 @@ async function plain(tab, ask, app, heard) {
   const source = new URL(`${app}.plain`, folder), file = `common/apps/${app}.plain`;
   if (server === null || !existsSync(source)) return null;
   const all = steps(readFileSync(source, "utf8"), file), wrong = [];
-  await tab.send("Page.navigate", { url: `${origin}/${app}?server` });
+  way = "server";
+  await tab.send("Page.navigate", { url: `${origin}/${app}` });
   for (const [i, step] of all.entries()) {
     const [{ verb }] = step.deeds;
     if (i > 0 && verb === "start") {
