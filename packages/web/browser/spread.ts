@@ -11,7 +11,6 @@ import type { Bound, Model } from "./props";
 declare const __DEV__: boolean;
 
 type Fields = Record<string, unknown>;
-const fields = (v: unknown): Fields => (typeof v === "object" && v !== null ? (v as Fields) : {});
 
 /** The name to set for one out of a spread, where it may be anything: "" for one that can't stand in a tag, or whose text a browser would run. (As the server's.) */
 function safe(name: string): string {
@@ -36,7 +35,7 @@ const ON = /^on[A-Z]/;
 const bounds = new WeakMap<HTMLElement, { bound: Bound; type: string; own: Owner }>();
 
 function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
-  const is = model !== null && (typeof model === "object" || typeof model === "function"), { type } = el, was = bounds.get(el);
+  const is = Object(model) === model, { type } = el, was = bounds.get(el);
   if (was !== undefined) {
     if (is && was.type === type) return was.bound.give(model as Model);
     was.own.end();
@@ -52,9 +51,9 @@ const STYLE = "style: a spread holds a style as an object, and no script of this
 type Made = { into(el: HTMLElement, now: unknown, found: boolean): void };
 const into = (v: unknown): boolean => typeof (v as Made | null)?.into === "function";
 
-/** `found`: a server wrote all of it, and only handlers and a `model` are still to be bound. */
-export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
-  const now = fields(value), old = fields(was);
+/** `value`, `was`: an object each, as transform.mjs writes it; `was` is none at first. `found`: a server wrote all of it, and only handlers and a `model` are still to be bound. */
+export function setAll(el: HTMLElement, value: unknown, was: unknown = {}, found = false): void {
+  const now = value as Fields, old = was as Fields;
   if (__DEV__ && now.ref != null) throw new Error("ref: write it on the tag itself, ref={…}: one out of a spread isn't taken");
   if (!found) for (const key in { ...old, ...now }) {
     const name = safe(key);
