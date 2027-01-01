@@ -5,8 +5,11 @@ export interface UiEvent { readonly currentTarget: { value: string; checked: boo
 export type Handler = (e: UiEvent) => void | Promise<void>;
 export type Style = Record<string, string | number>;
 // from web-html/src/lib.velt
-/** One of these stands on every tag. An attribute that is `null`, `undefined` or `false` is left out. */
-export interface Attributes {
+/**
+ * One of these stands on every tag. An attribute that is `null`, `undefined` or `false` is left out. `E`: the tag's element, which a `ref` on it has:
+ * `const box = ref<UiDialog>();` … `<dialog ref={box}>` … `box.current?.showModal()`. In a file for a page alone a `ref<HTMLDialogElement>()` is one too.
+ */
+export interface Attributes<E> {
   key?: string | number;
   id?: string;
   class?: string;
@@ -21,16 +24,16 @@ export interface Attributes {
   inert?: boolean;
   popover?: string;
   tabIndex?: number;
-  ref?: Ref<any>;
+  ref?: Ref<E>;
   onClick?: Handler;
   onKeyDown?: Handler;
   onFocus?: Handler;
   onBlur?: Handler;
 }
 
-/** `model`: two ways between the input and a signal, or a view of one (`trimmed`, `numeric`). A number that may be null is refused as it is: an empty
+/** What an `<input>`, a `<textarea>` and a `<select>` may have. `model`: two ways between the input and a signal, or a view of one (`trimmed`, `numeric`). A number that may be null is refused as it is: an empty
  * field could mean null or nothing, and `numberOrNull(age)` says which. What was typed before the page came alive is kept. */
-export interface InputAttributes extends Attributes {
+export interface Fields<E> extends Attributes<E> {
   name?: string;
   type?: string;
   placeholder?: string;
@@ -62,11 +65,68 @@ export interface InputAttributes extends Attributes {
   onChange?: Handler;
 }
 
+/** An `<input>`'s attributes. */
+export interface InputAttributes extends Fields<UiInput> {}
+
+/**
+ * An element of the page, as far as a file for a page and a server may name it: what a `ref` on a tag has once the page shows it. In a browser it is the
+ * element itself, and a file for a page alone may take all of it (`ref<HTMLInputElement>()`). On a server a ref stays empty.
+ */
+export interface UiElement {
+  readonly tagName: string;
+  focus(): void;
+  blur(): void;
+  scrollIntoView(): void;
+}
+
+/** What says whether a field holds what it may. */
+export interface UiChecked extends UiElement {
+  readonly validationMessage: string;
+  checkValidity(): boolean;
+  reportValidity(): boolean;
+  /** "": nothing is wrong with it. */
+  setCustomValidity(wrong: string): void;
+}
+
+export interface UiInput extends UiChecked {
+  value: string;
+  checked: boolean;
+  /** Marks all of its text. */
+  select(): void;
+}
+
+export interface UiTextarea extends UiChecked {
+  value: string;
+  select(): void;
+}
+
+export interface UiSelect extends UiChecked {
+  value: string;
+}
+
+export interface UiForm extends UiElement {
+  checkValidity(): boolean;
+  reportValidity(): boolean;
+  /** As a press on its button: checked first, and its `onSubmit` runs. */
+  requestSubmit(): void;
+  reset(): void;
+}
+
+export interface UiDialog extends UiElement {
+  readonly open: boolean;
+  /** What `close` was given. */
+  returnValue: string;
+  show(): void;
+  /** Above all else on the page, which can't be used until it is closed. */
+  showModal(): void;
+  close(returnValue?: string): void;
+}
+
 /**
  * What every element of a picture may have. The names are SVG's own, as they stand in a file of it: `viewBox`, `stroke-width`, and no `strokeWidth`. A style's are
  * taken too, `style={{ strokeWidth: 2 }}`. What begins to move by itself (`animate`, `set`) isn't among the tags: it can turn a link into a script.
  */
-export interface Drawn extends Attributes {
+export interface Drawn extends Attributes<UiElement> {
   fill?: string;
   stroke?: string;
   color?: string;
@@ -113,73 +173,73 @@ export interface DrawnText extends Drawn {
  * here, `data-…` and `aria-…` need none.
  */
 export interface Tags<C> {
-  html: Attributes & { children?: C };
-  head: Attributes & { children?: C };
-  body: Attributes & { children?: C };
-  title: Attributes & { children?: C };
-  article: Attributes & { children?: C };
-  section: Attributes & { children?: C };
-  nav: Attributes & { children?: C };
-  aside: Attributes & { children?: C };
-  h1: Attributes & { children?: C };
-  h2: Attributes & { children?: C };
-  h3: Attributes & { children?: C };
-  h4: Attributes & { children?: C };
-  h5: Attributes & { children?: C };
-  h6: Attributes & { children?: C };
-  hgroup: Attributes & { children?: C };
-  header: Attributes & { children?: C };
-  footer: Attributes & { children?: C };
-  address: Attributes & { children?: C };
-  main: Attributes & { children?: C };
-  search: Attributes & { children?: C };
-  p: Attributes & { children?: C };
-  pre: Attributes & { children?: C };
-  figure: Attributes & { children?: C };
-  figcaption: Attributes & { children?: C };
-  div: Attributes & { children?: C };
-  dl: Attributes & { children?: C };
-  dt: Attributes & { children?: C };
-  dd: Attributes & { children?: C };
-  ul: Attributes & { children?: C };
-  menu: Attributes & { children?: C };
-  em: Attributes & { children?: C };
-  strong: Attributes & { children?: C };
-  small: Attributes & { children?: C };
-  s: Attributes & { children?: C };
-  cite: Attributes & { children?: C };
-  dfn: Attributes & { children?: C };
-  abbr: Attributes & { children?: C };
-  ruby: Attributes & { children?: C };
-  rt: Attributes & { children?: C };
-  rp: Attributes & { children?: C };
-  code: Attributes & { children?: C };
-  var: Attributes & { children?: C };
-  samp: Attributes & { children?: C };
-  kbd: Attributes & { children?: C };
-  sub: Attributes & { children?: C };
-  sup: Attributes & { children?: C };
-  i: Attributes & { children?: C };
-  b: Attributes & { children?: C };
-  u: Attributes & { children?: C };
-  mark: Attributes & { children?: C };
-  bdi: Attributes & { children?: C };
-  bdo: Attributes & { children?: C };
-  span: Attributes & { children?: C };
-  picture: Attributes & { children?: C };
-  noscript: Attributes & { children?: C };
-  table: Attributes & { children?: C };
-  caption: Attributes & { children?: C };
-  colgroup: Attributes & { children?: C };
-  tbody: Attributes & { children?: C };
-  thead: Attributes & { children?: C };
-  tfoot: Attributes & { children?: C };
-  tr: Attributes & { children?: C };
-  legend: Attributes & { children?: C };
-  datalist: Attributes & { children?: C };
-  summary: Attributes & { children?: C };
-  template: Attributes & { children?: C };
-  a: Attributes & {
+  html: Attributes<UiElement> & { children?: C };
+  head: Attributes<UiElement> & { children?: C };
+  body: Attributes<UiElement> & { children?: C };
+  title: Attributes<UiElement> & { children?: C };
+  article: Attributes<UiElement> & { children?: C };
+  section: Attributes<UiElement> & { children?: C };
+  nav: Attributes<UiElement> & { children?: C };
+  aside: Attributes<UiElement> & { children?: C };
+  h1: Attributes<UiElement> & { children?: C };
+  h2: Attributes<UiElement> & { children?: C };
+  h3: Attributes<UiElement> & { children?: C };
+  h4: Attributes<UiElement> & { children?: C };
+  h5: Attributes<UiElement> & { children?: C };
+  h6: Attributes<UiElement> & { children?: C };
+  hgroup: Attributes<UiElement> & { children?: C };
+  header: Attributes<UiElement> & { children?: C };
+  footer: Attributes<UiElement> & { children?: C };
+  address: Attributes<UiElement> & { children?: C };
+  main: Attributes<UiElement> & { children?: C };
+  search: Attributes<UiElement> & { children?: C };
+  p: Attributes<UiElement> & { children?: C };
+  pre: Attributes<UiElement> & { children?: C };
+  figure: Attributes<UiElement> & { children?: C };
+  figcaption: Attributes<UiElement> & { children?: C };
+  div: Attributes<UiElement> & { children?: C };
+  dl: Attributes<UiElement> & { children?: C };
+  dt: Attributes<UiElement> & { children?: C };
+  dd: Attributes<UiElement> & { children?: C };
+  ul: Attributes<UiElement> & { children?: C };
+  menu: Attributes<UiElement> & { children?: C };
+  em: Attributes<UiElement> & { children?: C };
+  strong: Attributes<UiElement> & { children?: C };
+  small: Attributes<UiElement> & { children?: C };
+  s: Attributes<UiElement> & { children?: C };
+  cite: Attributes<UiElement> & { children?: C };
+  dfn: Attributes<UiElement> & { children?: C };
+  abbr: Attributes<UiElement> & { children?: C };
+  ruby: Attributes<UiElement> & { children?: C };
+  rt: Attributes<UiElement> & { children?: C };
+  rp: Attributes<UiElement> & { children?: C };
+  code: Attributes<UiElement> & { children?: C };
+  var: Attributes<UiElement> & { children?: C };
+  samp: Attributes<UiElement> & { children?: C };
+  kbd: Attributes<UiElement> & { children?: C };
+  sub: Attributes<UiElement> & { children?: C };
+  sup: Attributes<UiElement> & { children?: C };
+  i: Attributes<UiElement> & { children?: C };
+  b: Attributes<UiElement> & { children?: C };
+  u: Attributes<UiElement> & { children?: C };
+  mark: Attributes<UiElement> & { children?: C };
+  bdi: Attributes<UiElement> & { children?: C };
+  bdo: Attributes<UiElement> & { children?: C };
+  span: Attributes<UiElement> & { children?: C };
+  picture: Attributes<UiElement> & { children?: C };
+  noscript: Attributes<UiElement> & { children?: C };
+  table: Attributes<UiElement> & { children?: C };
+  caption: Attributes<UiElement> & { children?: C };
+  colgroup: Attributes<UiElement> & { children?: C };
+  tbody: Attributes<UiElement> & { children?: C };
+  thead: Attributes<UiElement> & { children?: C };
+  tfoot: Attributes<UiElement> & { children?: C };
+  tr: Attributes<UiElement> & { children?: C };
+  legend: Attributes<UiElement> & { children?: C };
+  datalist: Attributes<UiElement> & { children?: C };
+  summary: Attributes<UiElement> & { children?: C };
+  template: Attributes<UiElement> & { children?: C };
+  a: Attributes<UiElement> & {
     href?: string;
     target?: string;
     rel?: string;
@@ -187,15 +247,15 @@ export interface Tags<C> {
     hreflang?: string;
     children?: C;
   };
-  blockquote: Attributes & { cite?: string; children?: C };
-  q: Attributes & { cite?: string; children?: C };
-  del: Attributes & { cite?: string; datetime?: string; children?: C };
-  ins: Attributes & { cite?: string; datetime?: string; children?: C };
-  ol: Attributes & { start?: number; reversed?: boolean; type?: string; children?: C };
-  li: Attributes & { value?: number; children?: C };
-  data: Attributes & { value: string; children?: C };
-  time: Attributes & { datetime?: string; children?: C };
-  iframe: Attributes & {
+  blockquote: Attributes<UiElement> & { cite?: string; children?: C };
+  q: Attributes<UiElement> & { cite?: string; children?: C };
+  del: Attributes<UiElement> & { cite?: string; datetime?: string; children?: C };
+  ins: Attributes<UiElement> & { cite?: string; datetime?: string; children?: C };
+  ol: Attributes<UiElement> & { start?: number; reversed?: boolean; type?: string; children?: C };
+  li: Attributes<UiElement> & { value?: number; children?: C };
+  data: Attributes<UiElement> & { value: string; children?: C };
+  time: Attributes<UiElement> & { datetime?: string; children?: C };
+  iframe: Attributes<UiElement> & {
     src?: string;
     name?: string;
     width?: number | string;
@@ -205,14 +265,14 @@ export interface Tags<C> {
     sandbox?: string;
     children?: C;
   };
-  object: Attributes & {
+  object: Attributes<UiElement> & {
     data?: string;
     type?: string;
     width?: number | string;
     height?: number | string;
     children?: C;
   };
-  video: Attributes & {
+  video: Attributes<UiElement> & {
     src?: string;
     poster?: string;
     controls?: boolean;
@@ -225,7 +285,7 @@ export interface Tags<C> {
     height?: number | string;
     children?: C;
   };
-  audio: Attributes & {
+  audio: Attributes<UiElement> & {
     src?: string;
     controls?: boolean;
     autoplay?: boolean;
@@ -234,10 +294,19 @@ export interface Tags<C> {
     preload?: string;
     children?: C;
   };
-  map: Attributes & { name?: string; children?: C };
-  canvas: Attributes & { width?: number | string; height?: number | string; children?: C };
-  td: Attributes & { colspan?: number; rowspan?: number; headers?: string; children?: C };
-  th: Attributes & {
+  map: Attributes<UiElement> & { name?: string; children?: C };
+  canvas: Attributes<UiElement> & {
+    width?: number | string;
+    height?: number | string;
+    children?: C;
+  };
+  td: Attributes<UiElement> & {
+    colspan?: number;
+    rowspan?: number;
+    headers?: string;
+    children?: C;
+  };
+  th: Attributes<UiElement> & {
     colspan?: number;
     rowspan?: number;
     scope?: string;
@@ -245,7 +314,7 @@ export interface Tags<C> {
     abbr?: string;
     children?: C;
   };
-  form: Attributes & {
+  form: Attributes<UiForm> & {
     action?: string;
     method?: string;
     enctype?: string;
@@ -257,8 +326,8 @@ export interface Tags<C> {
     onReset?: Handler;
     children?: C;
   };
-  label: Attributes & { for?: string; children?: C };
-  button: Attributes & {
+  label: Attributes<UiElement> & { for?: string; children?: C };
+  button: Attributes<UiElement> & {
     type?: "button" | "submit" | "reset";
     disabled?: boolean;
     name?: string;
@@ -268,17 +337,17 @@ export interface Tags<C> {
     popovertarget?: string;
     children?: C;
   };
-  optgroup: Attributes & { label?: string; disabled?: boolean; children?: C };
-  option: Attributes & {
+  optgroup: Attributes<UiElement> & { label?: string; disabled?: boolean; children?: C };
+  option: Attributes<UiElement> & {
     value?: string;
     label?: string;
     disabled?: boolean;
     selected?: boolean;
     children?: C;
   };
-  output: Attributes & { for?: string; name?: string; form?: string; children?: C };
-  progress: Attributes & { value?: number; max?: number; children?: C };
-  meter: Attributes & {
+  output: Attributes<UiElement> & { for?: string; name?: string; form?: string; children?: C };
+  progress: Attributes<UiElement> & { value?: number; max?: number; children?: C };
+  meter: Attributes<UiElement> & {
     value?: number;
     min?: number;
     max?: number;
@@ -287,10 +356,27 @@ export interface Tags<C> {
     optimum?: number;
     children?: C;
   };
-  fieldset: Attributes & { disabled?: boolean; name?: string; form?: string; children?: C };
-  details: Attributes & { open?: boolean; name?: string; onToggle?: Handler; children?: C };
-  dialog: Attributes & { open?: boolean; onClose?: Handler; onCancel?: Handler; children?: C };
-  script: Attributes & {
+  fieldset: Attributes<UiElement> & {
+    disabled?: boolean;
+    name?: string;
+    form?: string;
+    children?: C;
+  };
+  details: Attributes<UiElement> & {
+    open?: boolean;
+    name?: string;
+    onToggle?: Handler;
+    children?: C;
+  };
+  /** `modal`: no attribute of HTML. A page opens such a dialog with `showModal()`, above all else, where it would show one that is `open`. */
+  dialog: Attributes<UiDialog> & {
+    open?: boolean;
+    modal?: boolean;
+    onClose?: Handler;
+    onCancel?: Handler;
+    children?: C;
+  };
+  script: Attributes<UiElement> & {
     src?: string;
     type?: string;
     async?: boolean;
@@ -298,10 +384,10 @@ export interface Tags<C> {
     nonce?: string;
     children?: C;
   };
-  style: Attributes & { media?: string; nonce?: string; children?: C };
-  slot: Attributes & { name?: string; children?: C };
-  base: Attributes & { href?: string; target?: string };
-  link: Attributes & {
+  style: Attributes<UiElement> & { media?: string; nonce?: string; children?: C };
+  slot: Attributes<UiElement> & { name?: string; children?: C };
+  base: Attributes<UiElement> & { href?: string; target?: string };
+  link: Attributes<UiElement> & {
     rel?: string;
     href?: string;
     as?: string;
@@ -311,12 +397,17 @@ export interface Tags<C> {
     crossorigin?: string;
     integrity?: string;
   };
-  meta: Attributes & { name?: string; content?: string; charset?: string; property?: string };
-  hr: Attributes;
-  br: Attributes;
-  wbr: Attributes;
-  col: Attributes & { span?: number };
-  img: Attributes & {
+  meta: Attributes<UiElement> & {
+    name?: string;
+    content?: string;
+    charset?: string;
+    property?: string;
+  };
+  hr: Attributes<UiElement>;
+  br: Attributes<UiElement>;
+  wbr: Attributes<UiElement>;
+  col: Attributes<UiElement> & { span?: number };
+  img: Attributes<UiElement> & {
     src?: string;
     alt?: string;
     srcset?: string;
@@ -328,30 +419,30 @@ export interface Tags<C> {
     onLoad?: Handler;
     onError?: Handler;
   };
-  source: Attributes & {
+  source: Attributes<UiElement> & {
     src?: string;
     srcset?: string;
     type?: string;
     media?: string;
     sizes?: string;
   };
-  track: Attributes & {
+  track: Attributes<UiElement> & {
     src?: string;
     kind?: string;
     srclang?: string;
     label?: string;
     default?: boolean;
   };
-  embed: Attributes & {
+  embed: Attributes<UiElement> & {
     src?: string;
     type?: string;
     width?: number | string;
     height?: number | string;
   };
-  area: Attributes & { href?: string; alt?: string; coords?: string; shape?: string };
+  area: Attributes<UiElement> & { href?: string; alt?: string; coords?: string; shape?: string };
   input: InputAttributes;
-  textarea: InputAttributes;
-  select: InputAttributes & { children?: C };
+  textarea: Fields<UiTextarea>;
+  select: Fields<UiSelect> & { children?: C };
   svg: Drawn & {
     viewBox?: string;
     width?: number | string;

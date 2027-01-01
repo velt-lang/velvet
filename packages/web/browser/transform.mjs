@@ -6,9 +6,9 @@ import { readFileSync } from "node:fs";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
 /** What a hole is: the library needs no look at the value to know how to write it. */
-export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6;
+export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6, REF = 8;
 /** What does the kinds above 3, by its name in jsx.ts: a template is given those that it has, so that a page has no more in its script. */
-const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp" };
+const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp", [REF]: "_r" };
 
 export const blocks = {
   name: "blocks",
@@ -73,15 +73,16 @@ export function transform(path, text) {
       const name = a.name.getText(file);
       if (name === "key") continue;
       // Beside a spread what comes later wins, so they are one object.
-      if (spreads && name !== "model") {
+      if (spreads && name !== "model" && name !== "ref") {
         all.push(`${JSON.stringify(name)}: ${value(a)}`);
         continue;
       }
-      if (a.initializer === undefined) fixed[name] = "";
+      // (A bare `aria-…` is "true", as place.ts writes a truth there.)
+      if (a.initializer === undefined) fixed[name] = /^aria-./i.test(name) ? "true" : "";
       else if (ts.isStringLiteral(a.initializer)) fixed[name] = decode(a.initializer.text);
       else {
         live.push([name, holes.length]);
-        kinds.push(name === "model" ? MODEL : name === "style" ? STYLE : /^on[A-Z]/.test(name) ? HANDLER : ATTR);
+        kinds.push(name === "model" ? MODEL : name === "ref" ? REF : name === "style" ? STYLE : /^on[A-Z]/.test(name) ? HANDLER : ATTR);
         holes.push(value(a));
       }
     }
@@ -133,7 +134,7 @@ export function transform(path, text) {
   }
 
   const body = source(file);
-  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp"];
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r"];
   return `import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`;
 }
 

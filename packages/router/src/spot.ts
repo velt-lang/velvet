@@ -39,8 +39,8 @@ export class Spot {
   /** The title that the page has set. One that stays takes it along. */
   readonly title: Signal<string | null>;
 
-  /** `before`: where one is. What stays of it keeps what it was given, so that nobody hears of a change that is none. */
-  constructor(found: Found, before: Spot | null = null) {
+  /** `before`: where one is. What stays of it keeps what it was given, so that nobody hears of a change that is none. `followed`: see `Moves`. */
+  constructor(found: Found, before: Spot | null, followed: boolean) {
     const { route, params, search, layouts, page } = found;
     const levels: Level[] = [...layouts.map((l) => new Level(l, params)), new Level(page, params)];
     this.place = placeOf(found) ?? Place.lost(found.address);
@@ -49,7 +49,7 @@ export class Spot {
     const at: any = route === null ? { params, query: {} } : route.said(params, search);
     const stays = before !== null && before.common(this) === levels.length;
     this.at = stays ? { params: before!.at.params, query: at.query } : at;
-    this.title = stays ? before!.title : new Signal<string | null>(null);
+    this.title = stays ? before!.title : new Signal<string | null>(null, followed);
   }
 
   /** How many levels are the same in `next`, from the outermost on. */

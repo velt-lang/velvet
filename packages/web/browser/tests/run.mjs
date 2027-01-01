@@ -21,8 +21,16 @@ async function script(ending, dev) {
   await bundle({ contents, folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile, dev });
   return readFileSync(outfile);
 }
+/** What only a page that asks for it has in its script: a `model`, a `style` or a spread on a tag, a view, a portal. The others pay nothing for them. */
+const ASKED_FOR = ["model.ts", "style.ts", "view.ts", "portal.ts"];
+async function plain() {
+  const { files } = await bundle({ contents: 'import { component, start } from "velvet"; start(component(() => () => "x"), document.body);', folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "plain.js") });
+  const there = ASKED_FOR.filter((f) => files.some((name) => name.endsWith(`/${f}`)));
+  return ["a page that asks for none of them has nothing of a model, a style, a view or a portal in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
+}
 let red = 0, all = [];
 try {
+  all.push(await plain());
   const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true) };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
