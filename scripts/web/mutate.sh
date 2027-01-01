@@ -14,7 +14,7 @@ one() {
   local row=$1 copy test
   test=${row##*| }
   copy=$(mktemp -d "$work/XXXXXX")
-  (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,gpu,core,layout,reactive,scene,threads,files,media,sound,"$package"}) | tar xf - -C "$copy"
+  (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,gpu,native,layout,reactive,scene,threads,files,media,sound,wasm,"$package"}) | tar xf - -C "$copy"
   ROW=$row perl -e '
     my ($file, $old, $new, $test) = map { s/^\s+|\s+$//gr } split / \|(?= |$)/, $ENV{ROW};
     open(my $in, "<", "$ARGV[0]/$file") or die "STALE no $file\n"; local $/; my $text = <$in>; close $in;
@@ -24,6 +24,8 @@ one() {
   if said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="$test" "$copy/scripts/web-package-test.sh" "$package" 2>&1); then
     echo "MISSED $row"; return 1
   fi
+  # (What doesn't build proves nothing.)
+  if ! grep -qE '^(ok|FAILED) ' <<<"$said" && grep -E '\.velt:[0-9]+:[0-9]+: error:' <<<"$said" | head -1 | cut -c1-250 | sed "s#^#UNBUILT ${row%% |*}: #" | grep .; then return 1; fi
   failed=$(grep -E '^FAILED|deadline|error:' <<<"$said" | head -1 | cut -c1-150)
   echo "noticed ${row:0:110} -> ${failed:-$(tail -1 <<<"$said")}"
   rm -rf "$copy"
