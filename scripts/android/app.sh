@@ -23,15 +23,17 @@ mkdir -p "$tree"
 python3 "$here/tree.py" "$tree"
 
 step "$app, by $("$velt/bin/velt" --version)"
-mkdir -p "$out/program/$name" "$out/library" "$out/objects"
+# (Each app has its own two folders: library.sh takes the one archive that lies there.)
+program=$out/program-$app library=$out/library-$app
+mkdir -p "$program/$name" "$library" "$out/objects"
 unset VELT_TOOLCHAIN VELT_STD
 (cd "$tree/apps/$app" && "$velt/bin/velt" install && "$velt/bin/velt" build --release --emit staticlib --target "$ONLY" -o "$out/objects/lib$app.a" src/main.velt)
-mv "$out/objects/lib$app.a" "$out/program/$name/"
+mv "$out/objects/lib$app.a" "$program/$name/"
 
 step "its library, with our C"
-TEXT=$out/text "$here/library.sh" "$ndk" "$out/graphics" "$out/library" "$out/program"
+TEXT=$out/text "$here/library.sh" "$ndk" "$out/graphics" "$library" "$program"
 step "the .apk"
 sed -e "s/@id@/velvet.$app/" -e "s/@label@/$label/" -e "s/@library@/$app/" "$here/AndroidManifest.xml" > "$out/AndroidManifest.xml"
-"$here/pack.sh" "$sdk" "$out/AndroidManifest.xml" "$out/library" "$out/$app.apk"
+"$here/pack.sh" "$sdk" "$out/AndroidManifest.xml" "$library" "$out/$app.apk"
 "$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)/aapt2" dump badging "$out/$app.apk" | grep -E "^(package|application:|uses-permission|native-code)"
 step "ready: $out/$app.apk"

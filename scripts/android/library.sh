@@ -21,7 +21,10 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   [ -f "$wgpu/$target/libwgpu_native.a" ] || continue
   if [ -d "$app" ]; then
     [ -d "$app/$name" ] || continue
-    program=("$app/$name"/lib*.a "${with[@]}"); so=$(basename "${program[0]}" .a).so
+    archives=("$app/$name"/lib*.a)
+    # (Two would be two apps: the second one's .apk would hold the first.)
+    [ ${#archives[@]} = 1 ] && [ -f "${archives[0]}" ] || { echo "library.sh: $app/$name must hold one lib<app>.a, and has: ${archives[*]}" >&2; exit 1; }
+    program=("${archives[0]}" "${with[@]}"); so=$(basename "${program[0]}" .a).so
     program+=("${TEXT:?the folder that text.sh made}/$target"/libtext.a -lz)
   else program=("$app"); so=lib$(basename "$app" .c).so; fi
   mkdir -p "$out/$name"
@@ -35,11 +38,11 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
     "$gpu"/android/vulkan.c "$gpu"/phone/handle.c "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,window_format,wgsl}.c "$gpu"/none/*.c)
   graphics=("$wgpu/$target/libwgpu_native.a")
   # (What Velt has built by itself is in the app's archive: tree.py.)
-  case " ${VELT_DOES:-} " in *" c "*) ours=() program=("$app/$name"/lib*.a "$TEXT/$target/libtext.a" -lz) ;; esac
+  case " ${VELT_DOES:-} " in *" c "*) ours=() program=("${archives[0]}" "$TEXT/$target/libtext.a" -lz) ;; esac
   case " ${VELT_DOES:-} " in *" crate "*) graphics=() ;; esac
   echo '{ global: JNI_OnLoad; local: *; };' > "$out/seen"
   "$tools/${target}29-clang" -shared -fPIC -std=gnu11 -O2 -g -Wall -Wextra -Werror -fvisibility=hidden -ffile-prefix-map="$root"=/velvet \
     "${program[@]}" "${more[@]}" ${ours[@]+"${ours[@]}"} ${graphics[@]+"${graphics[@]}"} \
-    -landroid -llog -lmediandk -ldl -lm -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-u,JNI_OnLoad -Wl,--version-script="$out/seen" \
+    -landroid -laaudio -llog -lmediandk -ldl -lm -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-u,JNI_OnLoad -Wl,--version-script="$out/seen" \
     -Wl,--no-undefined -Wl,-soname,"$so" -o "$out/$name/$so"
 done

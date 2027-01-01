@@ -60,9 +60,7 @@ final class Sound {
       if (!behind) ask();
     } else {
       Asks.app.unregisterReceiver(noisy);
-      if (request != null) audio().abandonAudioFocusRequest(request);
-      request = null;
-      ours = false;
+      giveBack();
       Native.soundRest(OTHER | LOUD, false);
     }
   }
@@ -81,6 +79,11 @@ final class Sound {
     Native.soundRest(OTHER, answer != AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
   }
 
+  private static void giveBack() {
+    if (ours) audio().abandonAudioFocusRequest(request);
+    ours = false;
+  }
+
   // The person is at the app again: a finger on it, or it came to the front. What headphones pulled out silenced sounds again.
   static void back() {
     if (!wanted) return;
@@ -88,10 +91,13 @@ final class Sound {
     ask();
   }
 
-  // Behind another app it rests; the sound itself is kept, as the system takes it when another app wants it.
+  // Behind another app it rests, and gives the sound back to the system: what the person listened to before may go on. Seen again,
+  // it asks anew.
   static void front(int how) {
     behind = how == Native.FRONT_BEHIND;
     Native.soundRest(BEHIND, behind);
-    if (how == Native.FRONT_INPUT) back();
+    if (behind) giveBack();
+    else if (how == Native.FRONT_INPUT) back();
+    else if (wanted) ask();
   }
 }
