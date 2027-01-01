@@ -25,21 +25,38 @@ import { nodes } from "./node";
 
 const NONE: i32 = -1;
 
+/** How many that are begun wait to look whether they are ready. */
+class Looking {
+  #now: i64 = 0;
+
+  get now(): i64 {
+    return this.#now;
+  }
+  add(n: i64): void {
+    this.#now += n;
+  }
+}
+
+const looking = new Looking();
+
 /** In something that is begun: its number. (Not itself: what is provided is kept as an `any`, and a class there has code made for all it has.) */
 const BEGUN = injectable<i64>("something that is begun");
 const all: Map<i64, BegunApart> = new Map<i64, BegunApart>();
 
 /**
- * What is begun here isn't ready before `done` is. Null: nothing is, so nobody waits. Else call it once nobody wants the answer any more, as the
- * component has gone or has another key: it may never come.
+ * For one who loads, in its setup: who it has to tell. Null: nothing is begun here, so nobody waits. Call it with each question, also later, from a
+ * handler: what is begun isn't ready before the newest has its answer. With null nobody wants one any more, as the component has gone or has another
+ * key: it may never come.
  */
-export function waited(done: Promise<void>): (() => void) | null {
+export function unseen(): ((done: Promise<void> | null) => void) | null {
   const of = provided(BEGUN);
-  return of === null ? null : all.get(of.value)?.waits(done) ?? null;
+  return of === null ? null : all.get(of.value)?.waits() ?? null;
 }
 
-/** A load whose answer isn't there. */
-class Waits {}
+/** One who loads: the newest question counts. */
+class Waits {
+  turn: i64 = 0;
+}
 
 /** What `Out.begins` gives: it makes things as if in the setup that it was called in. */
 export function begins(): (child: Child) => Begun {
@@ -79,6 +96,7 @@ export class BegunApart extends Begun {
   readonly #report: (error: Error) => void;
   /** Looks whether it is ready, when all in it has rendered. */
   #looks: View | null = null;
+  #looking: bool = false;
 
   constructor(child: Child, by: Owner, later: Mounts | null, report: (error: Error) => void) {
     super();
@@ -162,22 +180,51 @@ export class BegunApart extends Begun {
     throw new Error("begins: what is begun is shown by the target that it was begun in");
   }
 
-  /** (`waited`.) */
-  waits(done: Promise<void>): () => void {
+  /** (`unseen`.) */
+  waits(): (done: Promise<void> | null) => void {
     const one = new Waits();
-    this.#loads.push(one);
-    const through = (): void => {
-      const at = this.#loads.indexOf(one);
-      if (at >= 0) {
-        const _ = this.#loads.splice(at, 1);
-        this.#looks?.invalidate();
+    return (done) => {
+      one.turn += 1;
+      const { turn } = one;
+      if (done === null) {
+        this.#through(one);
+        return;
       }
+      if (!this.#loads.includes(one)) {
+        this.#loads.push(one);
+      }
+      void done.then(() => {
+        if (one.turn === turn) {
+          this.#through(one);
+        }
+      });
     };
-    void done.then(through);
-    return through;
+  }
+
+  #through(one: Waits): void {
+    const at = this.#loads.indexOf(one);
+    if (at >= 0) {
+      const _ = this.#loads.splice(at, 1);
+      this.#lookAgain();
+    }
+  }
+
+  #lookAgain(): void {
+    if (!this.#looking && this.#looks !== null) {
+      this.#looking = true;
+      looking.add(1);
+      this.#looks?.invalidate();
+    }
+  }
+  #looked(): void {
+    if (this.#looking) {
+      this.#looking = false;
+      looking.add(-1);
+    }
   }
 
   #look(): void {
+    this.#looked();
     if (this.#ended || this.#ready.peek()) {
       return;
     }
@@ -189,9 +236,9 @@ export class BegunApart extends Begun {
     if (this.#loads.length > 0) {
       return;
     }
-    if (viewsWait()) {
-      // They may show others, which load too.
-      this.#looks?.invalidate();
+    if (viewsWait(looking.now)) {
+      // They may show others, which load too. (Not so those that only look, as this does: two would wait for each other.)
+      this.#lookAgain();
       return;
     }
     this.#ready.value = true;
@@ -205,13 +252,14 @@ export class BegunApart extends Begun {
     }
     // (Not ended here: that may be in the middle of showing it.)
     this.#failed = this.#failed ?? error;
-    this.#looks?.invalidate();
+    this.#lookAgain();
   }
 
   /** All in it has ended, whoever ended it. */
   #over(): void {
     const at = this.#root;
     this.#ended = true;
+    this.#looked();
     this.#looks = null;
     this.#root = NONE;
     const _ = all.delete(this.#number);

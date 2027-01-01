@@ -23,6 +23,9 @@ The types are frozen and most of the code behind them is written: `component.vel
 `tests/kept.test.velt` has `watch`, a key that changes, models that write, and `expose`. It is red until `velvet/reactive/frame` has its graph; over a small graph made for
 the purpose it was green.
 
+**Data that is another one now:** `refreshLoads(["books"])` (`refresh.velt`) asks anew for what is shown and covered by a key. A target that keeps what it shows tells it of each
+load with `addLive`; a server tells it of none. Two components with one key still ask twice: sharing a question by its key is the next piece, for all targets, and `Last.loads` waits for it.
+
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 
 **Budget:** what `velvet/native` uses of it costs nothing against today's window, in sum with L2 and the window's own lane. `server small` and `server deep` in `common/budgets.txt`. A component costs what it takes out of its context, nothing more: a new name in the
