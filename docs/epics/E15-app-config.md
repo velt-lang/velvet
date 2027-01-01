@@ -341,12 +341,18 @@ prompt, use the app's sentence to explain the request beforehand.
    show the extra candidates and warn that the list is conservative. Visit
    each resolved package once. Keep all paths that led to a request.
    A missing declared file gives its path and package. A library with no
-   `needs.velt` asks for nothing.
+   `needs.velt` asks for nothing. Until Velt hands over its list, the
+   plan reads `velt.lock.json` and each `needs.velt` itself, as data and
+   only inside the project. A package that lies elsewhere or comes from
+   a registry is named and stops the plan until its file is given by hand.
 2. Collect package requests by key before applying the app. Show even
    equal requests with both origins. One required request makes the
    permission required. Different values for the same key need an
    explicit app choice. If two requirements cannot both hold, stop.
-   The order in which packages were found never decides.
+   The order in which packages were found never decides. Android
+   features are collected the same way. An optional feature leaves with
+   the permissions the app removed when every package naming it asked
+   for nothing else. A required feature stays.
 3. Apply the common app fields, then the chosen system. Follow `extends`
    from the oldest parent to the chosen variant. At each level apply its
    common fields then its system fields. Reject loops and missing parents

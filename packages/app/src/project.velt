@@ -1,0 +1,173 @@
+// app: finds the libraries of an app for its plan: the packages of the nearest `velt.lock.json`, and the `needs.velt` of each that
+// lies inside the project. All of it is read as data: no velt and no git is called there. The files are a stranger's: a folder or
+// a link that leads out of the project is not followed, and what wasn't looked at stops the plan, for it may ask for something.
+
+import { FoundLibrary } from "./command";
+import { lockedIn, reached, Reached } from "./packages";
+import { read, readValue } from "./read";
+
+/** How files are looked at: the tool gives the disk, a test its own. Paths have `/` between their parts. */
+export class Disk {
+  /** A file's text; null when it isn't there or is larger than a file of settings may be. */
+  readonly text: (path: string) => string | null;
+  /** Where a path really leads, every link followed, from the root; null when nothing is there. */
+  readonly real: (path: string) => string | null;
+
+  constructor(text: (path: string) => string | null, real: (path: string) => string | null) {
+    this.text = text;
+    this.real = real;
+  }
+}
+
+/** What `gather` gives. */
+export class Gathered {
+  readonly libraries: FoundLibrary[] = [];
+  /** What wasn't looked at: how it is reached, why not, and what to do, on a line each. Each stops the plan. */
+  readonly unread: string[] = [];
+  readonly notes: string[] = [];
+  /** What is wrong with the project itself, when no plan can be made; else "". */
+  wrong: string = "";
+}
+
+/** The folders a lock is looked for in above the app's: a workspace is seldom deeper. */
+const ABOVE: i64 = 8;
+
+const inside = (root: string, path: string): bool => path === root || path.startsWith(`${root}/`);
+const parent = (path: string): string => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+
+/** The names an app's `package.velt` depends on; `dev`: those only its tests use. */
+class Named {
+  name: string = "";
+  direct: string[] = [];
+  dev: string[] = [];
+}
+
+function named(disk: Disk, folder: string, into: Gathered): Named | null {
+  const text = disk.text(`${folder}/package.velt`);
+  if (text === null) {
+    into.wrong = `No package.velt in ${folder}: an app's folder has one.`;
+    return null;
+  }
+  const got = read(text, "package.velt", "pkg");
+  if (got.data === null) {
+    into.wrong = got.faults.map((f) => f.text).join("\n");
+    return null;
+  }
+  const all = new Named();
+  all.name = got.data.at("name")?.text ?? "";
+  all.direct = [...(got.data.at("dependencies")?.names ?? [])];
+  all.dev = [...(got.data.at("devDependencies")?.names ?? [])];
+  return all;
+}
+
+/** The folder of the nearest lock from `folder` upwards, not above `within` when that is given; "" when there is none. */
+function lockAbove(disk: Disk, folder: string, within: string | null): string {
+  let at = folder;
+  for (let i: i64 = 0; i <= ABOVE && at !== ""; i++) {
+    if (within !== null && !inside(within, at)) {
+      return "";
+    }
+    if (disk.real(`${at}/velt.lock.json`) !== null) {
+      return at;
+    }
+    at = parent(at);
+  }
+  return "";
+}
+
+/** Looks at one package that is reached: its `needs.velt` into `into`, or why it wasn't looked at. */
+function look(disk: Disk, one: Reached, lock: string, project: string, into: Gathered): void {
+  const of = one.package;
+  const byHand = `Give its needs.velt by hand: --needs "${one.led}=<file>" (an empty one when it asks for nothing).`;
+  if (of.folder === "") {
+    into.unread.push(
+      `${one.led}\n${of.name} comes from ${of.source === "" ? "an unnamed source" : of.source}: ` +
+        `only packages in the project are looked at yet.\n${byHand}`,
+    );
+    return;
+  }
+  const folder = disk.real(`${lock}/${of.folder}`);
+  if (folder === null) {
+    into.unread.push(
+      `${one.led}\n${of.name} has no folder ${of.folder} (${of.source}).\nInstall the project's packages, then ask again.`,
+    );
+    return;
+  }
+  const file = inside(project, folder) ? disk.real(`${folder}/needs.velt`) : "";
+  if (file === null) {
+    // (A library without the file asks for nothing.)
+    return;
+  }
+  if (file === "" || !inside(project, file)) {
+    into.unread.push(
+      `${one.led}\n${of.name} lies outside the project (${of.source}): nothing is read there.\n` +
+        `Name the folder that holds both with --within, when it is yours. ${byHand}`,
+    );
+    return;
+  }
+  const text = disk.text(file);
+  if (text === null) {
+    into.unread.push(
+      `${one.led}\n${of.name}/needs.velt can't be read, or is too large.\n${byHand}`,
+    );
+    return;
+  }
+  into.libraries.push({ led: one.led, needs: { file: `${of.name}/needs.velt`, text } });
+}
+
+/**
+ * The libraries of the app in `folder`. `within`: the folder nothing is read outside of, when the project is larger than the
+ * lock's folder (a repository that holds the app beside its packages); both as `disk.real` gives them. `given`: the packages
+ * whose file the caller has by hand: those aren't looked for.
+ */
+export function gather(
+  disk: Disk,
+  folder: string,
+  within: string | null,
+  given: readonly string[],
+): Gathered {
+  const all = new Gathered();
+  const app = named(disk, folder, all);
+  if (app === null) {
+    return all;
+  }
+  const lock = lockAbove(disk, folder, within);
+  if (lock === "") {
+    if (app.direct.length > 0) {
+      all.wrong =
+        `No velt.lock.json in ${folder} or above it, and package.velt names ${app.direct.join(", ")}: ` +
+        "install the project's packages, then ask again.";
+    }
+    return all;
+  }
+  const project = within ?? lock;
+  const got = readValue(disk.text(`${lock}/velt.lock.json`) ?? "", "velt.lock.json");
+  if (got.data === null) {
+    all.wrong = got.faults.map((f) => f.text).join("\n");
+    return all;
+  }
+  const packages = lockedIn(got.data);
+  if (app.dev.length > 0) {
+    all.notes.push(
+      "the libraries are the lock file's, with those that only the tests use: the list may hold more than the program",
+    );
+  }
+  // (A workspace's lock has its other members' packages too: only what this app's names lead to is its own.)
+  const direct = [...app.direct, ...app.dev];
+  for (const name of direct) {
+    // (What Velt has taken into its own library since is in no lock.)
+    const known = packages.some((p) => p.name === name) || name.startsWith("velt/");
+    if (!known && !given.includes(name)) {
+      all.unread.push(
+        `${app.name} -> ${name}\n${name} isn't in velt.lock.json, which is older than package.velt.\n` +
+          "Install the project's packages, then ask again.",
+      );
+    }
+  }
+  for (const one of reached(app.name, direct, packages)) {
+    if (!given.includes(one.package.name)) {
+      look(disk, one, lock, project, all);
+    }
+  }
+  return all;
+}

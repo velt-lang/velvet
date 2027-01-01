@@ -1,0 +1,243 @@
+// app: what libraries bring beside permissions: Android's features, and Apple's reasons for the APIs they call, joined with the app's.
+import { describe, expect, it } from "velt/test";
+import { Found, FoundLibrary, plan as planned } from "../src/command";
+import { Data } from "../src/data";
+import { appFields, needsFields } from "../src/fields";
+import { read } from "../src/read";
+import { Library } from "../src/requests";
+import { Plan, resolve } from "../src/resolve";
+import { check } from "../src/shape";
+
+function checked(text: string, file: string, name: string): Data {
+  const got = read(text, file, name);
+  const faults =
+    got.data === null
+      ? got.faults
+      : check(got.data, name === "app" ? appFields() : needsFields(), file);
+  if (got.data === null || faults.length > 0) {
+    throw new Error(faults.map((f) => f.text).join("\n"));
+  }
+  return got.data;
+}
+
+const APP = (
+  more: string,
+): string => `export const app = {\n  title: "Hello",\n  id: "org.example.hello",\n  build: 3,\n  ${more}\n};`;
+const NEEDS = (lines: string[]): string => `export const needs = {\n  ${lines.join("\n  ")}\n};`;
+const library = (led: string, lines: string[]): Library => new Library(
+  led.split(" -> ").at(-1)!,
+  led,
+  checked(NEEDS(lines), "needs.velt", "needs"),
+);
+const plan = (
+  system: string,
+  more: string,
+  libraries: Library[],
+  variant: string = "store",
+): Plan => resolve(
+  checked(APP(more), "app.config.velt", "app"),
+  "app.config.velt",
+  system,
+  variant,
+  libraries,
+);
+
+const CAMERA = [
+  `permissions: { camera: "optional" },`,
+  `android: { features: { "android.hardware.camera": { required: false } } },`,
+];
+const WHY = `permissions: { camera: "To scan a page." },`;
+
+/** "android.hardware.camera optional [hello -> camera/needs.velt:3]", and " out with camera" when it is left out. */
+function features(of: Plan): string {
+  return of.features
+    .map(
+      (f) =>
+        `${f.name} ${f.required ? "required" : "optional"} [${f.places.join(", ")}]` +
+        (f.out ? ` out with ${f.outWith.join(", ")}` : ""),
+    )
+    .join("\n");
+}
+
+describe("a library's Android features", () => {
+  it("are in the plan for Android with the place that names each, and in no other system's", () => {
+    const camera = [library("hello -> camera", CAMERA)];
+    expect(features(plan("android", WHY, camera))).toBe(
+      "android.hardware.camera optional [hello -> camera/needs.velt:3]",
+    );
+    expect(plan("ios", WHY, camera).features.length).toBe(0);
+    expect(plan("android", WHY, []).features.length).toBe(0);
+  });
+
+  it(
+    "are required when one library says so, whichever is found first, and keep every place",
+    () => {
+      const aim = library("hello -> aim", [
+        `permissions: { camera: "required" },`,
+        `android: { features: { "android.hardware.camera": { required: true } } },`,
+      ]);
+      const camera = library("hello -> camera", CAMERA);
+      const want =
+        "android.hardware.camera required [hello -> aim/needs.velt:3, hello -> camera/needs.velt:3]";
+      expect(features(plan("android", WHY, [aim, camera]))).toBe(want);
+      expect(features(plan("android", WHY, [camera, aim]))).toBe(want);
+    },
+  );
+
+  it("go out with the permission that the app leaves out, when nothing else needs them", () => {
+    const out = plan("android", "permissions: { camera: false },", [
+      library("hello -> camera", CAMERA),
+    ]);
+    expect(out.whole).toBe(true);
+    expect(features(out)).toBe(
+      "android.hardware.camera optional [hello -> camera/needs.velt:3] out with camera",
+    );
+  });
+
+  it("stay when another library names them that asks for no permission, or still has one", () => {
+    const camera = library("hello -> camera", CAMERA);
+    const bulb = library("hello -> bulb", [
+      `android: { features: { "android.hardware.camera": { required: false } } },`,
+    ]);
+    expect(features(plan("android", "permissions: { camera: false },", [camera, bulb]))).toBe(
+      "android.hardware.camera optional [hello -> bulb/needs.velt:2, hello -> camera/needs.velt:3]",
+    );
+    const film = library("hello -> film", [
+      `permissions: { camera: "optional", microphone: "optional" },`,
+      `android: { features: { "android.hardware.camera": { required: false } } },`,
+    ]);
+    const half = plan(
+      "android",
+      `permissions: { camera: false, microphone: "To record what is said." },`,
+      [film],
+    );
+    expect(features(half)).toBe("android.hardware.camera optional [hello -> film/needs.velt:3]");
+  });
+
+  it("stay when they are required, though the permission beside them is left out", () => {
+    const lens = library("hello -> lens", [
+      `permissions: { camera: "optional" },`,
+      `android: { features: { "android.hardware.camera": { required: true } } },`,
+    ]);
+    expect(features(plan("android", "permissions: { camera: false },", [lens]))).toBe(
+      "android.hardware.camera required [hello -> lens/needs.velt:3]",
+    );
+  });
+});
+
+const FILES = "NSPrivacyAccessedAPICategoryFileTimestamp";
+const BOOT = "NSPrivacyAccessedAPICategorySystemBootTime";
+
+/** "<category>: C617.1 [app.ios.privacy.accessed.<category>, hello -> disk/needs.velt:2]; …", a line for each category. */
+function reasons(of: Plan): string {
+  return of.accessed
+    .map(
+      (c) =>
+        `${c.category}: ` + c.reasons.map((r) => `${r.code} [${r.places.join(", ")}]`).join("; "),
+    )
+    .join("\n");
+}
+
+const disk = (): Library => library("hello -> disk", [
+  `ios: { privacy: { accessed: { ${FILES}: ["C617.1", "3B52.1"], ${BOOT}: ["35F9.1"] } } },`,
+  `mac: { privacy: { accessed: { ${FILES}: ["C617.1"] } } },`,
+]);
+const OWN = `ios: { privacy: { accessed: { ${FILES}: ["C617.1"] } } },`;
+
+describe("Apple's reasons for the APIs that are called", () => {
+  it("are the app's and the libraries' joined by category, each reason with every place", () => {
+    const both = plan("ios", OWN, [disk()]);
+    expect(both.whole).toBe(true);
+    expect(reasons(both)).toBe(
+      `${FILES}: 3B52.1 [hello -> disk/needs.velt:2]; C617.1 [app.ios.privacy.accessed.${FILES}, hello -> disk/needs.velt:2]\n` +
+        `${BOOT}: 35F9.1 [hello -> disk/needs.velt:2]`,
+    );
+    // (A writer finds them in one place.)
+    expect(both.settings.under(["ios", "privacy", "accessed"]).length).toBe(0);
+  });
+
+  it("are each system's own: the Mac's part for the Mac, none for Android", () => {
+    expect(reasons(plan("mac", OWN, [disk()]))).toBe(
+      `${FILES}: C617.1 [hello -> disk/needs.velt:3]`,
+    );
+    expect(plan("android", OWN, [disk()]).accessed.length).toBe(0);
+  });
+
+  it("of a library stay when a variant replaces the app's list", () => {
+    const beta = plan(
+      "ios",
+      `${OWN}\n  variants: { beta: { ios: { privacy: { accessed: { ${FILES}: ["DDA9.1"] } } } } },`,
+      [disk()],
+      "beta",
+    );
+    expect(reasons(beta).split("\n")[0]).toBe(
+      `${FILES}: 3B52.1 [hello -> disk/needs.velt:2]; C617.1 [hello -> disk/needs.velt:2]; ` +
+        `DDA9.1 [beta.ios.privacy.accessed.${FILES}]`,
+    );
+  });
+
+  it("are the same in whichever order the libraries are found", () => {
+    const clock = (): Library => library("hello -> clock", [
+      `ios: { privacy: { accessed: { ${BOOT}: ["35F9.1"], ${FILES}: ["C617.1"] } } },`,
+    ]);
+    const one = reasons(plan("ios", "", [disk(), clock()]));
+    expect(reasons(plan("ios", "", [clock(), disk()]))).toBe(one);
+    expect(one.split("\n")[0].startsWith(`${FILES}: `)).toBe(true);
+    expect(one).toContain(
+      `${BOOT}: 35F9.1 [hello -> clock/needs.velt:2, hello -> disk/needs.velt:2]`,
+    );
+  });
+
+  it("stop where a category is named without one: a library's reason isn't the app's", () => {
+    const bare = plan("ios", `ios: { privacy: { accessed: { ${FILES}: [] } } },`, [disk()]);
+    expect(bare.whole).toBe(false);
+    expect(bare.stops.join()).toBe(
+      `ios / store   app.config.velt app.ios.privacy.accessed.${FILES}\n${FILES} is named without a reason.\n` +
+        "Give Apple's code for what it is used for, or take the category out.",
+    );
+    const quiet = library("hello -> quiet", [`ios: { privacy: { accessed: { ${BOOT}: [] } } },`]);
+    expect(plan("ios", OWN, [quiet, disk()]).stops.join()).toContain(
+      `ios / store   hello -> quiet/needs.velt:2\n${BOOT} is named without a reason.`,
+    );
+  });
+});
+
+describe("a plan's text", () => {
+  const found = (led: string, lines: string[]): FoundLibrary => ({
+    led,
+    needs: { file: `${led.split(" -> ").at(-1)}/needs.velt`, text: NEEDS(lines) },
+  });
+  /** With one blank for each run of them. */
+  const lines = (text: string): string[] => text.split("\n").map(
+    (line) => line
+      .split(" ")
+      .filter((w) => w !== "")
+      .join(" "),
+  );
+
+  it("has a line for each feature, and says what it went out with", () => {
+    const app: Found = { file: "app.config.velt", text: APP(WHY) };
+    expect(lines(planned(app, "android", null, [found("hello -> camera", CAMERA)]).text)).toContain(
+      "android.features.android.hardware.camera optional hello -> camera/needs.velt:3",
+    );
+    const without: Found = {
+      file: "app.config.velt",
+      text: APP("permissions: { camera: false },"),
+    };
+    const said = planned(without, "android", null, [found("hello -> camera", CAMERA)]);
+    expect(lines(said.text)).toContain(
+      "android.features.android.hardware.camera optional, left out hello -> camera/needs.velt:3; with camera",
+    );
+    expect(said.code).toBe(0);
+  });
+
+  it("has a line for each reason with its places", () => {
+    const app: Found = { file: "app.config.velt", text: APP(OWN) };
+    const said = planned(app, "ios", null, [
+      found("hello -> disk", [`ios: { privacy: { accessed: { ${FILES}: ["C617.1"] } } },`]),
+    ]);
+    expect(lines(said.text)).toContain(
+      `ios.privacy.accessed.${FILES} C617.1 app.ios.privacy.accessed.${FILES}, hello -> disk/needs.velt:2`,
+    );
+  });
+});
