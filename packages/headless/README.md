@@ -6,7 +6,9 @@ tag (`jsxImportSource` is `velvet/core`), so the same component stands in a wind
 **`velvet/kit` doesn't stand on these classes, on purpose.** Its Tabs and seven more controls stand on `velvet/native`'s own `Choice`, which goes
 by the order of the elements in the window, asks the window which of them can be used, moves the focus, and renders only the two options that
 change. `TabsList` would take over some thirty of its lines and be fed all that at every key. What keeps the two the same is one table of keys,
-`tests/keys-table.velt`, run against these classes and against the kit's controls (`packages/kit/tests/same-keys.velt`).
+`tests/keys-table.velt`, run against these classes and against the kit's controls (`packages/kit/tests/same-keys.velt`): the tabs step by
+step, and a list as walks that end with Enter, which is as far as the kit's Select can be walked, since it closes as it chooses. (A
+space chooses here and is a letter to a Select, which finds an item by what is typed: that difference is meant.)
 
 **The keys don't know a writing direction yet.** Right is the next and left the one before in every language, here and in the kit; in a page
 written from right to left the tabs stand the other way round and the arrows then go against the eye. Proposed, not built: a prop
