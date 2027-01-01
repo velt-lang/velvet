@@ -87,3 +87,18 @@ which a page that a server began doesn't ask again; with `*` when only the last 
 `node common/page/run.mjs <script> [app …]` runs them in Chromium with the browser's own events, four ways: `fresh`, in an empty page;
 `takeover`, a server wrote the page and the script makes it alive, without making one element anew; `early`, the same, but the first typing and
 ticking is done before the script is there; `answered`, as `early`, and what the outside answers next comes before the script too.
+
+## What a page costs
+
+`scripts/budgets.sh` measures what `common/budgets.txt` allows; the programs and pages it counts are in `bench/`. For a server's pages
+(`bench/pages.tsx`, and `bench/shop.tsx`, a page as an app has it) it counts instructions, the framework's beside the same page written by hand.
+
+`bench/profile/` says where a page's instructions go, from a callgrind file of that program. The program has to be built with its functions' names,
+which the one of `budgets.sh` hasn't: in `target/common/bench`, after one `scripts/budgets.sh server`,
+
+    velt build --release -g -o b
+    VELT_THREADS=1 valgrind --tool=callgrind --dump-instr=no --callgrind-out-file=cg ./b shop velvet 100
+
+and then, with the number of pages as the divisor: `causes.py cg 100` (by what the instructions are for), `functions.py cg 100` (by function),
+`inclusive.py cg 100 <part of a name>` (a function with all it calls), `callers.py cg 100 <part of a name>` (who calls it), `lines.py cg <part of a
+name> 100` (line by line).

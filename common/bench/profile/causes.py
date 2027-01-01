@@ -1,6 +1,12 @@
 # causes.py <callgrind file> <divisor>: a page's own instructions per unit, gathered by what they are for. The first kind whose
 # pattern a function's name has takes it; what none takes is "the rest" (the program's start is in there).
+# The file has to have the functions' NAMES: the program that scripts/budgets.sh builds has none, and then nearly all of a page is "the rest". Build one
+# with them first, in target/common/bench (which `scripts/budgets.sh server` has made): velt build --release -g -o b, then
+# VELT_THREADS=1 valgrind --tool=callgrind --dump-instr=no --callgrind-out-file=cg ./b shop velvet 100, and causes.py cg 100. (common/README.md, "What a page costs".)
 import re, sys
+
+if len(sys.argv) != 3:
+    sys.exit("usage: causes.py <callgrind file> <divisor: the pages that were written>")
 
 KINDS = [
     ("router: places, paths, links", r"P6routerP|P3webP6router|own_2dpath|encodeURIComponent|P3netP3url|stringP5split|stringM5split|array__join|P6searchN|stringM8includes|stringM7indexOf|byte__scan|needle__scan|stringM5slice|byte__slice|stringM10startsWith|T_5b_5dM8includes|text__parts|well__formed"),

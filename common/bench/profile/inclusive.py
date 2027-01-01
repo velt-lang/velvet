@@ -1,6 +1,10 @@
 # inclusive.py <callgrind file> <divisor> <part of a name> …: for each function whose name has one of the parts, its own
 # instructions, those of all it calls, and its calls, per unit. (A function that calls itself counts what it calls more than once.)
+# The file has to have the functions' names: causes.py says how such a program is built.
 import re, sys
+
+if len(sys.argv) < 4:
+    sys.exit("usage: inclusive.py <callgrind file> <divisor: the pages that were written> <part of a name> …")
 
 names = {}; fn = None; callee = None; own = {}; below = {}; calls = {}; pending = False
 for l in open(sys.argv[1]):
