@@ -224,6 +224,11 @@ void vui_end(void);
 typedef void (*vui_turn)(void *context);
 void vui_run(vui_turn turn, void *context);
 void vui_stop(void);
+// The app's own code failed, and its loop is about to be stopped for it: `message` is the error as the app worded it, which is the
+// app's to keep free of what a user typed. Where the loop is the system's and never comes back to the program, as on a phone, nobody
+// would hear of the error after: there the line goes to the system's log and the process ends as one that failed. Elsewhere this does
+// nothing, and the program says it itself.
+void vui_failed(const char *message);
 // Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape). Before the first `vui_begin` it does
 // nothing; `vui_run` begins with a turn anyway.
 void vui_wake(void *context);
@@ -466,6 +471,9 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
 void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods);
 // Tests: a finger; `id` is the test's own for it, not the number it gets.
 void vui_test_touch(vui_window *w, int32_t id, int32_t what, double x, double y);
+// Tests: the error that `vui_failed` was given while no phone's host listened, as a host that begins now would be told it; "" when
+// there is none. It is forgotten with this.
+const char *vui_test_failed(void);
 // Tests: what a phone tells, as the events have it. `all`: top, right, bottom, left, the keyboard. `vui_test_back` gives 0 when the
 // window doesn't take it, `vui_test_text_kind` the kind, and the flags 8 bits higher.
 void vui_test_paused(vui_window *w, int32_t on);
