@@ -39,12 +39,15 @@ static bool icu(void) {
   static int there = -1;
   if (there >= 0) return there;
   there = 0;
-  // Android's own, from 12 on, whose functions have no number in their names; before that it gives an app none. Then, on Linux, only
-  // the newest: another one may be of a program's own.
-  void *lib = dlopen("libicu.so", RTLD_NOW | RTLD_LOCAL);
-  int version = 120, numbered = !lib;
+  void *lib = NULL;
+  int version = 120;
+  char file[32] = "libicu.so";
+#ifdef __ANDROID__
+  // Its own, from 12 on, whose functions have no number in their names; before that it gives an app none.
+  lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+#endif
+  // Only the newest: another one may be of a program's own.
   for (; version >= 50 && !lib; version--) {
-    char file[32];
     snprintf(file, sizeof file, "libicuuc.so.%d", version);
     lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
     if (lib) break;
@@ -55,10 +58,8 @@ static bool icu(void) {
   snprintf(name, sizeof name, "%s_%d", #it, version); \
   if (lib && !(*(void **)&x_##it = dlsym(lib, name)) && !(*(void **)&x_##it = dlsym(lib, #it))) missing = #it;
   FUNCTIONS(FIND)
-  if (!lib) fputs("velvet: this system has no ICU (libicuuc.so, libicu.so): words, line ends and mixed directions of text are "
-                  "guessed\n", stderr);
-  else if (missing) fprintf(stderr, "velvet: libicu%s.so.%d has no %s: words, line ends and mixed directions of text "
-                            "are guessed\n", numbered ? "uc" : "", numbered ? version : 0, missing);
+  if (!lib) fputs("velvet: this system has no ICU: words, line ends and mixed directions of text are guessed\n", stderr);
+  else if (missing) fprintf(stderr, "velvet: %s has no %s: words, line ends and mixed directions of text are guessed\n", file, missing);
   else there = 1;
   return there;
 }
