@@ -53,6 +53,7 @@ A level is a small component of the router's own, without tags. `RouterView` sho
   Going somewhere by that one goes there in the app's.
 - **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word. Who is writing in a field of a layout when the page changes, as in a search that goes along with
   each letter, keeps the focus: only the title is read out.
+- **Not done:** after a page is loaded anew it is scrolled when its layout is there. Where a `late` part makes it longer only after that, it stands higher than it was.
 - **On a page** the code for what is begun is behind a door of its own, `velvet/web/begun`. `velvet/web`'s half of the router (`browser/router.ts`, where `RouterProvider` is) imports it, so no app has to. `velvet/router` itself keeps to `velvet/core`.
 - **On a server** the guards are a load of `RouterView`'s (`Moves.ask`), so the page waits for them as for any other, and what they said is sent to the page's script with the other loads' values (`ASKED`). Status, place and title go through the `History` (`answer`, `named`), which knows the request.
 - **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.

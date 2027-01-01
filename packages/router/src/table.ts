@@ -2,7 +2,7 @@
 // enough for all requests.
 
 import { DEV } from "velvet/core/target";
-import { LayoutLine, Line, MovedLine, PageLine } from "./entry";
+import type { Line, To } from "./entry";
 import { readPath } from "./path";
 import type { AnyRoute } from "./route";
 
@@ -14,11 +14,11 @@ export type Found = {
   /** As it was asked for. */
   readonly address: string;
   /** Null: nobody has the address, or it is another one now. */
-  readonly page: PageLine | null;
+  readonly page: Line | null;
   /** Null: nobody has it; `layouts` is then what stands around that all the same. */
   readonly route: AnyRoute | null;
   /** The outermost first. */
-  readonly layouts: readonly LayoutLine[];
+  readonly layouts: readonly Line[];
   readonly params: Record<string, string>;
   readonly search: string;
   readonly hash: string;
@@ -27,14 +27,13 @@ export type Found = {
 };
 
 /** A line with a route of its own, and the layouts around it. A layout: what is missing in it. */
-type Row = {
-  readonly entry: Line;
-  readonly route: AnyRoute;
-  readonly layouts: readonly LayoutLine[];
-};
+type Row = { readonly entry: Line; readonly route: AnyRoute; readonly layouts: readonly Line[] };
 
 export class Table {
-  /** The first one that fits has the address. What is missing in a layout comes after all else, the longest paths first. */
+  /**
+   * The first one that fits has the address. What is missing in a layout comes after all else, the longest paths first.
+   * (Each that doesn't fit takes about 40 ns. From some thousand pages on, a list for each first part is worth its code.)
+   */
   readonly #rows: readonly Row[];
 
   /** Throws for two lines with the same addresses, and for one outside of its layout's route. */
@@ -75,7 +74,7 @@ export class Table {
     }
     const { parts, search } = read;
     for (const { entry, route, layouts } of this.#rows) {
-      const isLayout = entry instanceof LayoutLine;
+      const isLayout = entry.inside !== null;
       const params = lost && !isLayout ? null : route.form.read(parts, isLayout);
       if (params === null) {
         continue;
@@ -83,11 +82,11 @@ export class Table {
       if (isLayout) {
         return { ...nobody, layouts, params };
       }
-      const to = entry instanceof MovedLine ? movedTo(entry, params, search) : read.to;
+      const to = entry.to === null ? read.to : movedTo(entry.to, params, search);
       if (to === null) {
         return this.find(address, true);
       }
-      const page = entry instanceof PageLine ? entry : null;
+      const page = entry.to === null ? entry : null;
       return { ...nobody, page, route, layouts, params, to };
     }
     return nobody;
@@ -96,12 +95,12 @@ export class Table {
 
 function take(
   entries: readonly Line[],
-  layouts: readonly LayoutLine[],
+  layouts: readonly Line[],
   rows: Row[],
   missing: Row[],
 ): void {
   for (const entry of entries) {
-    const { route } = entry;
+    const { route, inside } = entry;
     if (route !== null) {
       const { form, path } = route;
       const outer = layouts.find((l) => l.route !== null && !form.begins(l.route.form));
@@ -112,7 +111,7 @@ function take(
             : `pages: "${path}" 10`,
         );
       }
-      if (!(entry instanceof LayoutLine)) {
+      if (inside === null) {
         const was = rows.find((r) => r.route.form.order === form.order);
         if (was !== undefined) {
           throw new Error(
@@ -124,20 +123,20 @@ function take(
         rows.push({ entry, route, layouts });
       }
     }
-    if (entry instanceof LayoutLine) {
-      const inside = [...layouts, entry];
+    if (inside !== null) {
+      const around = [...layouts, entry];
       if (route !== null && entry.options?.missing !== undefined) {
-        missing.push({ entry, route, layouts: inside });
+        missing.push({ entry, route, layouts: around });
       }
-      take(entry.inside, inside, rows, missing);
+      take(inside, around, rows, missing);
     }
   }
 }
 
 /** Null: what the old address says can be no param of the new one. Somebody wrote it by hand, so nobody has it. */
-function movedTo(entry: MovedLine, params: Record<string, string>, search: string): string | null {
+function movedTo(line: To, params: Record<string, string>, search: string): string | null {
   try {
-    return entry.to(params, search);
+    return line(params, search);
   } catch (e) {
     if (e instanceof RangeError) {
       return null;
