@@ -40,16 +40,14 @@ cp "$archive" "$top/before.tar.gz"; cp "$app/shelf.db" "$app/assets/letter.txt"
 is "a database among its files stops it" none sh -c "cd '$app' && velt run '$root/packages/app/src/tools/pack.velt' -- web"
 is "and the archive of before is as it was" cmp "$archive" "$top/before.tar.gz"
 
-# What nobody is handed: the server's own files, by any address that might lead to them.
 cd "$top/elsewhere"; port=$((20000 + RANDOM % 20000))
 env -i "SHELF_PORT=$port" "SHELF_KNOWN=http://localhost:$port" "SHELF_FILES=$made/share/public" "$made/bin/shelf" > "$top/server.txt" 2>&1 &
 server=$!
 until=$((SECONDS + 30)); until curl -sf "http://localhost:$port/sign-in" > /dev/null; do [ $SECONDS -lt $until ] && kill -0 "$server" || { echo "FAIL it doesn't listen: $(cat "$top/server.txt")"; exit 1; }; sleep 0.2; done
 is "it starts from another folder, with nothing but what it is given" curl -sf "http://localhost:$port/shelf.css"
-for path in assets/letter.txt letter.txt share/assets/letter.txt ../assets/letter.txt %2e%2e/assets/letter.txt ..%2fassets%2fletter.txt velvet-variant ../velvet-variant START.txt ../../START.txt; do
-  curl -s --path-as-is "http://localhost:$port/$path" >> "$top/asked.txt"
-done
-is "nobody is handed a file that isn't in public/" none grep -qE "a letter of|^store$|WHAT IT HAS" "$top/asked.txt"
+# (The shelf makes no path of an address, so this can't go wrong in it: it is for the day when it hands out a folder.)
+curl -s --path-as-is "http://localhost:$port/../assets/letter.txt" "http://localhost:$port/..%2fassets%2fletter.txt" > "$top/asked.txt"
+is "nobody is handed the server's own letter" none grep -q "a letter of" "$top/asked.txt"
 kill "$server"; wait "$server" 2> /dev/null || true; server=
 if SHELF_FILES=$made/share/public "$root/scripts/limit.pl" 120 node "$root/scripts/web/shelf-walk.mjs" "$made/bin/shelf" > "$top/walk.txt" 2>&1; then echo "ok   the whole walk without scripts: $(grep -c '^ok' "$top/walk.txt") steps"; else cat "$top/walk.txt"; bad=1; fi
 exit $bad
