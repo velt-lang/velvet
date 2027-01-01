@@ -4,6 +4,7 @@
 #include <android/font_matcher.h>
 #include <android/system_fonts.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,8 +35,7 @@ static int32_t chosen(const char *kind, int32_t weight, int32_t italic, const ch
   AFontMatcher *m = AFontMatcher_create();
   AFontMatcher_setStyle(m, (uint16_t)(weight < 1 ? 1 : weight > 1000 ? 1000 : weight), italic != 0);
   if (language[0]) AFontMatcher_setLocales(m, language);
-  uint32_t run;
-  AFont *a = AFontMatcher_match(m, kind, text, length, &run);
+  AFont *a = AFontMatcher_match(m, kind, text, length, NULL); // (how much of the text it is for isn't asked)
   const vt_found f = {.file = AFont_getFontFilePath(a), .index = (int32_t)AFont_getCollectionIndex(a), .light = AFont_getWeight(a) < 550,
                       .upright = !AFont_isItalic(a), .place = place, .of = a};
   int32_t face = vt_face_new(&f, weight, italic, kind);
@@ -72,6 +72,7 @@ static const list *system_fonts(void) {
   if (tried) return &all;
   tried = true;
   ASystemFontIterator *i = ASystemFontIterator_open();
+  if (!i) return &all; // then no family is there by its name
   for (AFont *a; (a = ASystemFontIterator_next(i)); AFont_close(a))
     enter(&all, AFont_getFontFilePath(a), (int32_t)AFont_getCollectionIndex(a), AFont_getWeight(a), AFont_isItalic(a));
   ASystemFontIterator_close(i);
@@ -104,13 +105,21 @@ int32_t vtext_add(const char *given) {
   return brought.count > before;
 }
 
+// One of the system's kinds, which is always there (system.h): without FreeType, or with a font that it can't open, it is face 0.
+static int32_t always(const char *kind, int32_t weight, int32_t italic, const uint16_t *text, uint32_t length) {
+  static bool said;
+  const int32_t face = vt_freetype() ? chosen(kind, weight, italic, "", text, length) : -1;
+  if (face < 0 && !vt_face_count() && !said) fputs("velvet: no text can be drawn: none of this system's fonts can be opened\n", stderr), said = true;
+  return face < 0 ? 0 : face;
+}
+
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
-  static const uint16_t letter[] = {'a'}, face[] = {0xD83D, 0xDE00};
-  if (!vt_freetype()) return family[0] ? -1 : 0;
-  if (!family[0] || !strcasecmp(family, "sans-serif")) return chosen("sans-serif", weight, italic, "", letter, 1);
-  if (!strcasecmp(family, "serif")) return chosen("serif", weight, italic, "", letter, 1);
-  if (!strcasecmp(family, "monospace")) return chosen("monospace", weight, italic, "", letter, 1);
-  if (!strcasecmp(family, "emoji")) return chosen("sans-serif", weight, italic, "", face, 2);
+  static const uint16_t letter[] = {'a'}, smile[] = {0xD83D, 0xDE00};
+  if (!family[0] || !strcasecmp(family, "sans-serif")) return always("sans-serif", weight, italic, letter, 1);
+  if (!strcasecmp(family, "serif")) return always("serif", weight, italic, letter, 1);
+  if (!strcasecmp(family, "monospace")) return always("monospace", weight, italic, letter, 1);
+  if (!strcasecmp(family, "emoji")) return always("sans-serif", weight, italic, smile, 2);
+  if (!vt_freetype()) return -1;
   int32_t found = in(&brought, family, weight, italic);
   return found >= 0 ? found : in(system_fonts(), family, weight, italic);
 }
@@ -130,6 +139,8 @@ static struct {
   char language[32];
 } lately[1024];
 
+// The system is asked for all of a grapheme and decides itself what matters more, a letter or its accent: only that the font has the first
+// of them is looked at here. (On Linux, where each font is asked by us, one that has them all goes first.)
 int32_t vt_face_for(int32_t face, const uint32_t *characters, int32_t count, bool plain, const char *language) {
   const vt_face *f = vt_face_at(face);
   if (!f) return -1;
