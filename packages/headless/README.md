@@ -212,10 +212,12 @@ over.leave = (why) => (why === "escape" ? asked?.escape() ?? false : why === "ou
 | `model` | whether it is open: a signal, or a function that reads one field |
 | `keepOpen` | Escape and a press outside don't close it: only something in it does. For a question that must be answered |
 | `onClose` | it closed by one of its own ways: `"escape"`, `"outside"` or `"button"`. Not called when the model is closed from outside |
-| slots `trigger`, `content` | both are given the dialog: `open`, `left` (why it closed, while it is closed), `show()`, `close(why?)`, `escape()`, `outside()`, `press(name)` |
+| slots `trigger`, `content` | both are given the dialog: `open`, `show()`, `close(why?)`, `escape()`, `outside()`, `press(name)` |
 
 - Both slots are shown whether it is open or not, and told which: a page's `<dialog>` stays in the page and gets `open`; a window writes
-  `d.open && …`.
+  `d.open && …`. What is heavy in a page's dialog is written the same way, inside the `<dialog>`: `{d.open && <Form />}`.
+- Why it closed is told to `onClose` alone, once, as it closes: the part keeps no reason, since a model that is opened and closed from outside
+  would leave an old one standing. An app that shows the reason later keeps it itself.
 - `escape()` and `outside()` say whether it closed: false when it isn't open or is to be kept open. `press(name)` is true for Escape while it is
   open, also when it stays open: the key is the dialog's then, and the page does nothing else with it.
 - Closing one that is closed says nothing; `onClose` hears each closing once.
