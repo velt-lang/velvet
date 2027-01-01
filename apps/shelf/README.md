@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 39 tests, none needs a network
+velt test                                   # 40 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -22,8 +22,14 @@ of your own each of those lines names the framework's version, `"velvet/web": "0
 because it is in no registry before Velt 0.7.0; after that it is a version too.
 
 **What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no page's script, no stylesheet, and no window beside it. There is no router either: two pages are told apart
+it goes into a database); there is no page's script and no window beside it. There is no router either: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
+
+## How it looks
+
+`public/shelf.css`, an ordinary stylesheet: no bundler, no plugin, nothing made by a program. The server reads it once when it starts and hands it
+out at `/shelf.css` (`SHELF_FILES` names another folder than `public`); after a change to it the server is started again. What is wrong with a
+field has its place beside the field also while it says nothing, so that no button moves under the mouse that presses it.
 
 ## The order in which it was written
 
@@ -38,7 +44,8 @@ by hand in `src/server/site.velt`, which shows how little is needed; a third pag
 6. **The pages** (`src/pages.velt`): components with `useForm` for each form and `useData` for the list. They ask the server's functions as if those
    stood there.
 7. **The site** (`src/server/site.velt`): which address is which page, who is led where, and the headers of every page.
-8. **The main program** (`src/server/main.velt`) last: it reads the surroundings and listens. The app (`createServerApp`) is a constant of the module.
+8. **The stylesheet** (`public/shelf.css`), when every step worked without it.
+9. **The main program** (`src/server/main.velt`) last: it reads the surroundings and listens. The app (`createServerApp`) is a constant of the module.
 
 The tests came in the same order, and each was seen failing once (`mutations.txt`).
 
@@ -61,10 +68,9 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
 - **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
   the shelf goes on answering. One of the four is kept for browsers that signed in before.
-- **What this doesn't solve.** Somebody with many addresses can keep the other three busy with guesses, and then a person in a new browser is told
-  to come again as often as they are. They can make a name wait for everybody new, as said above. And a table of the brake that holds nothing but
-  such as wait tells a new address to wait a minute. Each of these slows strangers and the people they aim at alike; what tells them apart is a
-  service before the server that knows the networks a flood comes from, and nothing in here.
+- **What this doesn't solve.** Somebody with very many addresses can keep signing in closed for browsers that have never signed in here, while
+  browsers that have still get in. Nothing in an app tells such a flood from its people: what stands before the server, a proxy or the host, has to
+  help there.
 - **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
