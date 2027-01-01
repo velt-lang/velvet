@@ -72,6 +72,8 @@ way.page = (page, program) => {
   const a = document.createElement("a");
   a.style.display = "contents";
   a.rel = "noopener";
+  // (Never one for screen readers: they have the app's own links, and this would be told around all of it.)
+  a.setAttribute("role", "none");
   a.draggable = false;
   canvas.before(a);
   a.append(canvas);
