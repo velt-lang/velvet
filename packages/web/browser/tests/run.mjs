@@ -22,7 +22,7 @@ async function script(ending, dev) {
   return readFileSync(outfile);
 }
 /** What only a page that asks for it has in its script: a `model`, a `style` or a spread on a tag, a view, a portal, a modal dialog, `useData`. The others pay nothing for them. */
-const ASKED_FOR = ["model.ts", "style.ts", "view.ts", "portal.ts", "dialog.ts", "data.ts"];
+const ASKED_FOR = ["model.ts", "style.ts", "view.ts", "portal.ts", "dialog.ts", "wrong.ts", "data.ts"];
 async function plain() {
   const { files } = await bundle({ contents: 'import { component, start } from "velvet"; start(component(() => () => "x"), document.body);', folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "plain.js") });
   const there = ASKED_FOR.filter((f) => files.some((name) => name.endsWith(`/${f}`)));
