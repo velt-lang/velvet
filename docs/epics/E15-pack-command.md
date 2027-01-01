@@ -7,6 +7,25 @@ lives, what it is made of, what moves out of `scripts/package.sh`, what
 it needs of Velt, and the order of the work. Linux comes first; the other
 systems follow its shape.
 
+## What it makes, and what has really run
+
+`velt pack` itself needs a coming Velt; until then the same program is
+started by `velt run` ([below](#the-scripts-afterwards)).
+
+| Command | Makes | Packed on | Really run | Not run yet |
+|---|---|---|---|---|
+| `velt pack linux` | `.tar.gz` | Linux | Hello and Hearth, unpacked and started on a bare Debian 13; an app outside this repository | another processor than x86-64 |
+| `velt pack windows` | `.zip` | Windows | its parts by tests, with made-up programs | the whole pack, on Windows |
+| `velt pack mac` | `.dmg` | a Mac | its parts by tests, with made-up programs | the whole pack, on a Mac; Apple's signature and its check of the file |
+| `velt pack web`, a window in a page | a folder, `site/` | any; tried on Linux | Hello and the gallery in Chromium; an app outside this repository, and its second version laid over an open first one | Safari, Firefox; packed on Windows or a Mac |
+| `velt pack web`, a server that writes its pages | `.tar.gz` for Linux | Linux | the shelf, on a bare Ubuntu 22.04, walked through from a browser | the page's own script: needs a coming Velt |
+| `velt pack android --variant …` | `.apk` to try | any; tried on Linux | Google's tools take the file, with a made-up library in it | with a real library, in an emulator, on a phone: needs a coming Velt, and the host's `classes.dex` |
+| `velt pack android`, for the store | nothing: it says so | | | the bundle |
+| `velt pack ios` | nothing: it says so | | `--plan`, and its files by tests | all of it |
+
+`--plan` works for each of them on any machine. A file that holds a
+private key stops all of them.
+
 ## Today, and what is wrong with it
 
 `scripts/package.sh <app>` packs an app of `apps/`. It is Bash with Perl
@@ -329,6 +348,116 @@ server.
   what is said at the start. **Otherwise:** it writes packed copies (`.br`,
   `.gz`) of each file; ours leaves that to the server in front until somebody
   measures that it should be ours.
+
+## Android, the next part
+
+**Agreed; the order of work below says what is there.** Today `scripts/android/` makes an
+app from this checkout, by shell and Python. [Android](E15-pack.md#android)
+says what the finished command must prove; this is how we get there.
+
+### What it makes
+
+| | `velt pack android --variant staging` | `velt pack android` (store) |
+|---|---|---|
+| For | A phone in the hand, a tester | Google Play |
+| File | `Hello-0.1.0-staging.apk` | `Hello-0.1.0.aab` |
+| Processors | arm64 | arm64; the store makes what each phone gets |
+| Key | One for tries, made once for this user, outside every project | The app's own, named by `--keystore` and `--alias`. Without it nothing is made |
+| Goes onto a phone by | `adb install`, or a tap on the file | The store alone: [a bundle can't be installed](https://developer.android.com/build/building-cmdline#build_bundle) |
+
+The store's file is a bundle and no `.apk`, otherwise than the other page
+says: Play has asked new apps for
+[its own signing](https://developer.android.com/studio/publish/app-signing#app-signing-google-play)
+since August 2021, which goes with bundles. Each copy but `store` is a
+try, as everywhere. An emulator on a PC wants x86_64: with the first try
+there, as a second folder of libraries in the same `.apk`.
+
+### What it needs on the machine
+
+| | A try | The store | Said when it is missing |
+|---|---|---|---|
+| A Velt that builds for Android | yes | yes | Needs a coming Velt |
+| A JDK, 17 or later (`JAVA_HOME`, else the path) | `keytool`, and Java for `apksigner` | `jarsigner`, and Java for `bundletool` | `Android needs Java. Install JDK 17 or later.` |
+| The SDK (`ANDROID_HOME`): platform 36, build tools | `aapt2`, `apksigner` | `aapt2` | `Android needs build-tools and platforms;android-36. Install them with Google's sdkmanager.` |
+| `bundletool` (`--bundletool file`) | no | yes | `A bundle for the store needs bundletool. Download it from Google's page and name it with --bundletool.` |
+
+The pack fetches none of these and accepts nobody's licence for them.
+Any of the three desktops can do it. What we spare people:
+
+- **No `javac` and no `d8`.** The host's Java is ours and the same in every
+  app, so `velvet/platform` brings it as a finished `classes.dex`. A test
+  holds the list of its sources' sums beside it: who changes the Java and
+  forgets the file sees red.
+- **No `zip`, no `zipalign`.** `zip.velt` learns to leave an entry as it is
+  and to begin it at a multiple of 16 KB, as the libraries want it.
+- **No NDK**, if Velt links for Android by itself. To be seen; else it is
+  one line more in the table.
+- **FreeType and HarfBuzz**, which `text.sh` fetches today, have to come
+  with `velvet/text`, or no app outside this repository can be packed.
+
+### The steps
+
+1. The plan and its files: manifest, names by language, icon in its
+   layers. All there since step 3, and none seen by `aapt2` yet.
+2. `velt build --release` for `aarch64-linux-android`, as a library.
+3. `elf.velt` learns arm64: only libraries that
+   [every Android lets an app open](https://developer.android.com/ndk/guides/stable_apis),
+   and pages of 16 KB.
+4. `aapt2 compile` and `link`: our files become the manifest and the
+   table of resources.
+5. The archive, by `zip.velt`: `classes.dex`, `lib/arm64-v8a/`, `assets/`,
+   `package-assets/` and LICENCES.txt at its root. Libraries and files are left
+   as they are: the host reads them where they lie. A name that
+   `velvet/files` can't be asked for is refused.
+6. Signed, last: `apksigner` for an `.apk`; `bundletool build-bundle`, then
+   `jarsigner` for a bundle, as
+   [`apksigner` can't sign one](https://developer.android.com/build/building-cmdline#sign_cmdline).
+   The bundle's configuration says
+   `uncompressedGlob: ["assets/**", "package-assets/**"]`, or a store
+   would pack the app's files smaller and no read would work.
+7. Looked at again: our reader against the list, `apksigner verify`, and
+   `aapt2 dump badging` against the plan (id, version, build).
+
+A password is read from standard input alone (`--passwords-stdin`) and
+handed on the same way: never a word of a command, which others on the
+machine can see. The key for tries protects nothing, so its password is
+no secret either; it lies in the user's own data folder, and `store`
+refuses it even when it is named.
+
+### How others do it, for Android
+
+- [Flutter](https://docs.flutter.dev/deployment/android): `flutter build
+  appbundle` for the store, `flutter build apk` beside it, both by Gradle;
+  the key's password stands in a file of the project that one must keep
+  out of Git. **We take** the bundle for the store and one file to
+  install for a try. **Otherwise:** no Gradle, and no file with a
+  password.
+- [Google's own page](https://developer.android.com/build/building-cmdline#build_bundle)
+  has the way without Gradle: `aapt2`, a zip for the one module,
+  `bundletool`, `jarsigner`. **We take** it as it is. It warns that
+  the SDK's `aapt2` doesn't go with `bundletool` and names another
+  download. Whether that is still so has to be tried; if it is, the
+  table above gets a line.
+
+### Order of work
+
+1. **Done.** `zip.velt` with entries as they are and at their places,
+   `elf.velt` for arm64, the tools' commands as lists of words: on any
+   machine, with made-up files.
+2. **Written, not started on a phone yet.** Google's tools take the file of
+   a try that has a made-up library. Still to come: a try of Hello,
+   compared with what `scripts/android/pack.sh` makes, and started in an
+   emulator.
+3. The `classes.dex` and the text libraries with their packages: an app
+   outside the repository.
+4. The bundle; `bundletool` makes the `.apk` of it that is then started.
+
+### Decided, for Android
+
+- The `classes.dex` is in Git, with a test of its sources' sums and the
+  command that makes it written beside it.
+- The store gets the bundle. An `.apk` for other stores would be an
+  option later.
 
 ## How others do it
 
