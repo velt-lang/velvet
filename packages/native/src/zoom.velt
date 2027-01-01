@@ -2,7 +2,8 @@
 // how a window does that: its stage is laid out at the window's size divided by the zoom and drawn at the screen's scale times
 // it, and what crosses the window's edge in points is converted there. An app without a `Scale` pays one look at a flag.
 
-import { Event } from "velvet/platform";
+import { Event, Rect, TitleButtons } from "velvet/platform";
+import { effect } from "velvet/reactive";
 import { AppWindow, useWindow } from "./app-window";
 import { component } from "./component";
 import { Stage } from "./stage";
@@ -32,6 +33,8 @@ class Zoomed {
   root: i32 = -1;
   /** Nobody asks any more. */
   gone: bool = false;
+  /** Which `Scale` asks: a window has one. */
+  asker: i64 = 0;
 
   constructor(window: AppWindow) {
     this.window = window;
@@ -53,12 +56,19 @@ class Zooms {
   /** Some app has a `Scale`: until then nothing of this is looked at. */
   any: bool = false;
   readonly #all: Zoomed[] = [];
+  #askers: i64 = 0;
+
+  /** A number for one `Scale`, by which it asks and is forgotten. */
+  asker(): i64 {
+    this.#askers += 1;
+    return this.#askers;
+  }
 
   of(window: AppWindow): Zoomed | null {
     return this.#all.find((z) => z.window === window) ?? null;
   }
 
-  ask(window: AppWindow, zoom: f64, fit: ScaleFit | null): void {
+  ask(window: AppWindow, asker: i64, zoom: f64, fit: ScaleFit | null): void {
     if (!(zoom === zoom) || (fit !== null && !(fit.width > 0.0 && fit.height > 0.0))) {
       throw new Error(
         "Scale: a zoom is a number, and a size to fit has a width and a height above 0",
@@ -69,16 +79,21 @@ class Zooms {
       z = new Zoomed(window);
       this.#all.push(z);
       this.any = true;
+    } else if (!z.gone && z.asker !== asker) {
+      throw new Error(
+        "Scale: this window has a Scale already, and a window has one: put it around the whole app",
+      );
     }
+    z.asker = asker;
     z.zoom = zoom;
     z.fit = fit;
     z.gone = false;
   }
 
   /** Its `Scale` has gone: it asks for 1 until its window is laid out so again, at the end of this turn, and is dropped then. */
-  forget(window: AppWindow): void {
+  forget(window: AppWindow, asker: i64): void {
     const z = this.of(window);
-    if (z !== null) {
+    if (z !== null && z.asker === asker) {
       z.zoom = 1.0;
       z.fit = null;
       z.gone = true;
@@ -103,8 +118,11 @@ class Zooms {
 /** Read and written on the drawing thread only. */
 export const zooms = new Zooms();
 
-/** The window is `width` by `height` points, at `scale` pixels a point: its stage is laid out and drawn for the zoom that was asked for. */
-export function zoomTo(stage: Stage, width: f64, height: f64, scale: f64): void {
+/**
+ * The window is `width` by `height` points, at `scale` pixels a point: its stage is laid out and drawn for the zoom that was
+ * asked for, which it gives back.
+ */
+export function zoomTo(stage: Stage, width: f64, height: f64, scale: f64): f64 {
   const z = zooms.of(stage.window);
   const by = z === null ? 1.0 : z.at(width, height);
   if (z !== null) {
@@ -115,6 +133,7 @@ export function zoomTo(stage: Stage, width: f64, height: f64, scale: f64): void 
   if (z !== null && z.gone) {
     zooms.drop(stage.window);
   }
+  return by;
 }
 
 /** How many of the window's points one of `stage`'s is. */
@@ -154,6 +173,18 @@ export function inStage(e: Event, by: f64): Event {
   }
 }
 
+/** A box of a stage that is zoomed `by`, in the window's points: what the system is told of a caret or of a solid part. */
+export function windowBox(x: f64, y: f64, width: f64, height: f64, by: f64): Rect {
+  return { x: x * by, y: y * by, width: width * by, height: height * by };
+}
+
+/** The room that the system's buttons take of the window, in the points of a stage that is zoomed `by`. */
+export function buttonsIn(room: TitleButtons, by: f64): TitleButtons {
+  return by === 1.0
+    ? room
+    : { left: room.left / by, right: room.right / by, height: room.height / by };
+}
+
 /**
  * Around a whole app: all in it is larger or smaller by one number, or is drawn for one size and fitted to the window.
  *
@@ -164,16 +195,15 @@ export function inStage(e: Event, by: f64): Event {
  *
  * It is laid out anew in fewer or more points, so text wraps, is shaped and is drawn at its real size, and a press, the
  * caret and a screen reader find everything where it is seen. Both together multiply. It holds for the window it is in,
- * wherever in it it stands, and a window has one: of two, the one that rendered last counts.
+ * wherever in it it stands, and a window has one: a second one is refused with an error. (It asks in an effect: a render
+ * that is thrown away has asked for nothing.)
  */
 export const Scale = component<ScaleProps>(
   ({ props, slots, onUnmounted }) => {
-    const window = useWindow();
-    onUnmounted(() => zooms.forget(window));
-    return () => {
-      zooms.ask(window, props.zoom ?? 1.0, props.fit ?? null);
-      return slots.default?.();
-    };
+    const [window, asker] = [useWindow(), zooms.asker()];
+    effect(() => zooms.ask(window, asker, props.zoom ?? 1.0, props.fit ?? null));
+    onUnmounted(() => zooms.forget(window, asker));
+    return () => slots.default?.();
   },
   { name: "Scale" },
 );
