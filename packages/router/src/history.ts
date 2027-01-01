@@ -10,8 +10,15 @@ export abstract class History {
   abstract replace(address: string): void;
   /** `by` steps, back when it is less than 0. The answer comes through `listen`. */
   abstract go(by: number): void;
-  /** Somebody else changed it: the browser's buttons, a phone's back, a link from outside. What is returned ends it. */
-  abstract listen(run: (address: string) => void): () => void;
+  /**
+   * The address is another one already: the browser's buttons, a phone's back, a link from outside, and after `go`. `by`: how many steps, less than 0 for
+   * back. What is returned ends it.
+   */
+  abstract listen(run: (address: string, by: number) => void): () => void;
+  /** An address from outside as this app's own: without its origin and `base`. Null: it is somebody else's. */
+  own(address: string): string | null {
+    return address;
+  }
   /** How a link names it: with `base` in front. */
   abstract href(address: string): string;
   /** For a server: 404 for a page that is missing, 303 or 308 with the address one is sent to. Elsewhere nothing. */
@@ -22,7 +29,7 @@ export abstract class History {
 export class MemoryHistory extends History {
   #all: string[];
   #now: number = 0;
-  #heard: ((address: string) => void)[] = [];
+  #heard: ((address: string, by: number) => void)[] = [];
 
   constructor(start: string = "/") {
     super();
@@ -48,14 +55,15 @@ export class MemoryHistory extends History {
     if (!(to >= 0 && to < this.#all.length) || to === this.#now) {
       return;
     }
+    const steps = to - this.#now;
     this.#now = to;
     for (const run of [...this.#heard]) {
-      run(this.address);
+      run(this.address, steps);
     }
   }
-  listen(run: (address: string) => void): () => void {
+  listen(run: (address: string, by: number) => void): () => void {
     // (A function of its own, so that the same one may listen twice and end once.)
-    const one = (address: string): void => run(address);
+    const one = (address: string, by: number): void => run(address, by);
     this.#heard = [...this.#heard, one];
     return () => {
       this.#heard = this.#heard.filter((x) => x !== one);
