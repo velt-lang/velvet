@@ -162,13 +162,21 @@ enum {
 };
 // A longer address is let go, with a line in the log that doesn't say it.
 enum { VUI_LINK_MOST = 8 << 10 };
-// What is typed into a field, and the rest that a keyboard on the screen goes by (`vui_window_set_text_kind`). Of the last five one
-// at most: what its return key says.
-enum { VUI_KIND_TEXT = 0, VUI_KIND_MAIL = 1, VUI_KIND_ADDRESS = 2, VUI_KIND_NUMBER = 3, VUI_KIND_PHONE = 4, VUI_KIND_SEARCH = 5 };
+// What is typed into a field, and the rest that a keyboard on the screen goes by (`vui_window_set_text_kind`). Of GO, FIND, SEND, NEXT
+// and DONE one at most: what its return key says.
+// NUMBER: digits alone; DECIMAL: with the sign between whole and parts; CODE: one that was sent to the user, for this one time.
 enum {
-  VUI_FIELD_SECRET = 1, // it is shown as dots: nothing of it is learnt, suggested or said
+  VUI_KIND_TEXT = 0, VUI_KIND_MAIL = 1, VUI_KIND_ADDRESS = 2, VUI_KIND_NUMBER = 3, VUI_KIND_PHONE = 4, VUI_KIND_SEARCH = 5,
+  VUI_KIND_DECIMAL = 6, VUI_KIND_CODE = 7
+};
+enum {
+  // It is shown as dots: nothing of it is learnt, suggested or said, and the system's side keeps no copy of it.
+  VUI_FIELD_SECRET = 1,
   VUI_FIELD_LINES = 2,  // it has several lines: return begins another
-  VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64
+  VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64,
+  // A secret that is made now, not one the user has: the system may offer one, where it does. Never without SECRET: who says FRESH
+  // alone has said both.
+  VUI_FIELD_FRESH = 128
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
@@ -232,6 +240,16 @@ int32_t vui_main_modifier(void);
 // be there yet. NULL: the system names none. The text is the platform's, and lives until the next call. On the first thread;
 // also before `vui_begin`, without a window or an application: a program's modules ask for it as they are loaded.
 const char *vui_settings_folder(void);
+// Which copy of the app this is ("store", "staging" …), where the system's view was given that name with the packed app, as on a phone.
+// "": none was given; a desktop's app reads it from the file beside the program instead. The one program is the same in every copy.
+// Lives as long as the process, and is there before `vui_run`.
+const char *vui_app_variant(void);
+// 1: a name was given with the packed app and is none, so the app was packed wrongly: `vui_app_variant` is "" then, which must not be
+// taken for "none was given": the program says so, and doesn't look for the name elsewhere.
+int32_t vui_app_variant_wrong(void);
+// Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
+// and for who reads.
+int32_t vui_is_variant_name(const char *name);
 
 // Files that are kept whole. On any thread, and before `vui_begin` too. `path`: whole, in UTF-8. `error` and what comes back
 // of `vui_file_replace`: 0, or the system's number for what went wrong, of which `vui_file_error` gives the text.
