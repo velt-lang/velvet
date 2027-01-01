@@ -2,10 +2,10 @@
 
 import { Context } from "./cx";
 import { owned, Owner, owner } from "./owner";
-import { Child, Part, type N, type R } from "./part";
+import { Child, Part, type N } from "./part";
 import { part, patched } from "./place-part";
 import { bound, fieldsOf, Props, propsClass, type PropsClass } from "./props";
-import type { Cursor } from "./renderer";
+import type { Cursor } from "./cursor";
 import { guarded } from "./scopes";
 import { build, Effect, tell, unread } from "./signal";
 
@@ -16,11 +16,9 @@ export class ChildPart extends Part {
   private inner: Part | null = null;
   private effect: Effect;
   private own: Owner;
-  private r: R;
 
   constructor(v: Child, private at: Cursor) {
     super();
-    this.r = at.r;
     const c = (this.c = v.c as any);
     this.key = v.key;
     const Class: PropsClass = (c.props ??= propsClass());
@@ -40,7 +38,7 @@ export class ChildPart extends Part {
     const cx = new Context(props, own);
     const render = build(() => owned(own, () => setup(cx)));
     unread(() => { for (const f of cx.created) f(); });
-    const more = cx.halves?.(at);
+    const more = cx.loads?.halves(at);
     let first = true;
     const show = cx.around?.(render) ?? render;
     this.effect = new Effect(guarded(own, () => {
@@ -65,7 +63,7 @@ export class ChildPart extends Part {
   }
 
   private show(v: unknown): void {
-    this.inner = this.inner === null ? part(v, this.at) : patched(this.inner, v, this.r);
+    this.inner = this.inner === null ? part(v, this.at) : patched(this.inner, v);
   }
 
   get first(): N {

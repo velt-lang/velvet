@@ -1,19 +1,18 @@
 // What is shown: a part has at least one node, and takes over what the next render gives in its place.
 
 import type { Row } from "./order";
-import type { Cursor, Renderer } from "./renderer";
+import type { Cursor } from "./cursor";
 
 export type N = any;
-export type R = Renderer<N>;
 export type Key = string | number | undefined;
 
 /** Something that is shown: it has at least one node. */
-export abstract class Part implements Row<N> {
+export abstract class Part implements Row {
   key: Key = undefined;
   abstract get first(): N;
   abstract get last(): N;
   /** Takes over `v` if it is the same kind of thing; false: put another in its place. */
-  abstract patch(v: unknown, r: R): boolean;
+  abstract patch(v: unknown): boolean;
   /** Ends what is alive in it; its nodes are the caller's. */
   abstract end(): void;
 }
@@ -32,10 +31,10 @@ export class TextPart extends Part {
   get last(): N {
     return this.node;
   }
-  patch(v: unknown, r: R): boolean {
+  patch(v: unknown): boolean {
     if (typeof v === "object" && v !== null) return false;
     if (v !== this.now) {
-      r.text(this.node, textOf(v));
+      this.node.data = textOf(v);
       this.now = v;
     }
     return true;
@@ -57,11 +56,11 @@ export class Child {
 
 export const child = (c: any, props: Record<string, unknown>, key?: Key): Child => new Child(c, props, key);
 
-export function removeNodes(p: Part, r: R): void {
-  const { last } = p, parent = r.parent(last);
+export function removeNodes(p: Part): void {
+  const { last } = p, parent = last.parentNode;
   for (let n = p.first; ; ) {
-    const next = r.next(n);
-    r.remove(parent, n);
+    const next = n.nextSibling;
+    n.remove();
     if (n === last) return;
     n = next;
   }

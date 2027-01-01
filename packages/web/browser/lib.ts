@@ -1,11 +1,10 @@
 // velvet/web: the page's half, what apps import in a browser. (Its types are index.d.ts, which tsc reads in its place.)
 
 import type { Context } from "./cx";
-import { page as renderer } from "./nodes";
 import { owned, Owner, takeover } from "./owner";
 import { child, removeNodes } from "./part";
 import { part } from "./place-part";
-import { Cursor } from "./renderer";
+import { Cursor } from "./cursor";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begun";
@@ -27,12 +26,12 @@ export const untrack = unread;
 export function start(app: any, root: HTMLElement, props: Record<string, unknown> = {}): () => void {
   const found = root.firstChild !== null, own = new Owner(null);
   own.root = root;
-  const show = () => build(() => owned(own, () => part(child(app, props), new Cursor(renderer, root, root.firstChild, found))));
+  const show = () => build(() => owned(own, () => part(child(app, props), new Cursor(root, root.firstChild, found))));
   const all = found ? takeover(show) : show();
   return () => {
     all.end();
     own.end();
-    removeNodes(all, renderer);
+    removeNodes(all);
   };
 }
 

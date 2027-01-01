@@ -3,8 +3,6 @@
 // parser; esbuild calls it for .tsx. The library's side is block.ts.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
 /** What a hole is: the library needs no look at the value to know how to write it. */
@@ -13,24 +11,9 @@ export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4;
 export const blocks = {
   name: "blocks",
   setup(build) {
-    const own = dirname(fileURLToPath(import.meta.url));
-    build.onLoad({ filter: /\.tsx?$/ }, ({ path }) => {
-      // (The page's half itself has all of its names in hand.)
-      if (dirname(path) === own) return undefined;
-      const text = readFileSync(path, "utf8"), used = uses(text);
-      return { contents: used + (path.endsWith(".tsx") ? transform(path, text) : text), loader: "ts" };
-    });
+    build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
   },
 };
-
-/** The names of a context that only some pages need: the second part of jsx.ts. */
-const SOME = ["useData", "errorScope", "expose", "onSleep", "onWake", "inject", "provide", "watch"];
-
-/** The line that gives a file those of them that stand in it. */
-function uses(text) {
-  const names = SOME.filter((name) => new RegExp(`\\b${name}\\b`).test(text));
-  return names.length === 0 ? "" : `import { uses as _u, ${names.map((n) => `${n} as _${n}`).join(", ")} } from "ui/jsx"; _u({ ${names.map((n) => `${n}: _${n}`).join(", ")} });\n`;
-}
 
 export function transform(path, text) {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);

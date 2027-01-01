@@ -1,11 +1,16 @@
-// What a component's setup is given in a page. Each name is a getter, so that a component costs only what it takes out. What only some pages need is
-// no part of this: those names come with `uses`, which the transform writes into the files that have them (jsx.ts).
+// What a component's setup is given in a page. Each name is a getter, so that a component costs only what it takes out.
 
 import type { Begun } from "./begun";
+import { Loads, type AsyncState, type Keyed, type Load } from "./data";
+import { errorScope, type ErrorScope } from "./errors";
 import { owned, Owner } from "./owner";
+import { expose } from "./ref";
 import { guarded } from "./scopes";
 import { Computed, Effect, Signal, unread } from "./signal";
+import { onSeen } from "./sleep";
 import { state } from "./state";
+import { inject, provide, type Injectable } from "./stores";
+import { watch } from "./watch";
 
 type Hook = () => unknown;
 type Cleanups = (onCleanup: (end: () => void) => void) => void;
@@ -19,8 +24,8 @@ const computed = <T>(make: () => T): Computed<T> => new Computed(make);
 export class Context {
   /** What stands around what it shows: an error scope. */
   around: ((render: () => unknown) => () => unknown) | null = null;
-  /** For what a server sent in two parts: looks at where the component is taken over, and is given later how it is taken over anew. */
-  halves: ((at: any) => ((again: (at: any) => void) => void) | null) | null = null;
+  /** What it loads; for a component that loads nothing null. */
+  loads: Loads | null = null;
   created: Hook[] = [];
   updated: Hook[] = [];
 
@@ -68,6 +73,30 @@ export class Context {
   get onUnmounted(): (run: () => void) => void {
     return (f) => this.own.onEnd(() => unread(f));
   }
+  get onSleep(): (run: Hook) => void {
+    return (f) => onSeen(this.own, true, f);
+  }
+  get onWake(): (run: Hook) => void {
+    return (f) => onSeen(this.own, false, f);
+  }
+  get watch(): <T>(source: () => T, run: (now: T, before: T) => void) => void {
+    return watch(this);
+  }
+  get provide(): <T>(what: Injectable<T>, value: T) => void {
+    return provide(this.own);
+  }
+  get inject(): <T>(what: Injectable<T>) => T {
+    return inject(this.own);
+  }
+  get errorScope(): (options: ErrorScope) => void {
+    return errorScope(this);
+  }
+  get useData(): <T>(key: Keyed, load: Load<T>, options?: { late?: boolean }) => AsyncState<T> {
+    return (key, load, options) => (this.loads ??= new Loads(this)).add(key, load, options?.late);
+  }
+  get expose(): (api: any) => void {
+    return expose(this);
+  }
   /** The element the page was started in. */
   get root(): HTMLElement {
     return this.own.app.root!;
@@ -84,8 +113,3 @@ export class Context {
 
 /** `f` at some later time: for its component, if that is still there; an error goes to the scope around it. */
 export const later = (own: Owner, f: Hook): (() => void) => guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false);
-
-/** Gives every context these names: each function makes what stands under its name there. */
-export function uses(names: Record<string, (cx: Context) => unknown>): void {
-  for (const name in names) Object.defineProperty(Context.prototype, name, { configurable: true, get(this: Context) { return names[name](this); } });
-}
