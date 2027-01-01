@@ -20,6 +20,7 @@ cp "$here/play/Info.plist" "$app/Info.plist"
 cp "$here/play/PrivacyInfo.xcprivacy" "$app/PrivacyInfo.xcprivacy"
 # (As a packer writes it for a copy of an app; the tour asks the program for it.)
 plutil -insert VelvetVariant -string tour "$app/Info.plist"
+plutil -insert VelvetAllows -string "camera photos" "$app/Info.plist"
 plutil -lint -s "$app/Info.plist" "$app/PrivacyInfo.xcprivacy"
 codesign --force --sign - "$app"
 du -sh "$app"
