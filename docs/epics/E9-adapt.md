@@ -1,7 +1,7 @@
 # E9: looks that adapt to where an app runs (a plan)
 
 **Folder:** `packages/kit` (the provider and the kit's own defaults), a few lines of `packages/native` (what the window knows) and one word of
-`velvet/platform`. **Status:** a plan whose shape is agreed; nothing is built. **First user:** the rows of menus, lists and calendars, which are too low for a finger
+`velvet/platform`. **Status:** steps 1 to 3 are built; the iPhone's line of step 3 goes with its folder. **First user:** the rows of menus, lists and calendars, which are too low for a finger
 (E24, measured: 28 to 34 points, where the systems ask for 44 to 48).
 
 **Goal:** an app says in one place how its theme and its looks differ by where it runs, and no component ever asks. **Done when:** the kit's own
@@ -15,7 +15,7 @@ Three things, in this order of worth. Most of what is called "platform" is the f
 | Key | When it holds | Changes while the app runs |
 |---|---|---|
 | `touch` | the pointer that pressed last was a finger | yes: an iPad with a mouse, a laptop with a touch screen |
-| `narrow` | the window, without what is covered, is less than 600 points wide | yes: the window is resized, the phone turned |
+| `narrow` | the window, without what is covered, is less than 600 points wide, or so many more as the person wants text larger (twice at most) | yes: the window is resized, the phone turned, the system's text size changed |
 | `ios`, `android`, `mac`, `windows`, `linux`, `web` | the system the app was built for | no |
 
 `touch` follows presses, not moves: a mouse that is only pushed aside doesn't turn a tablet's look over. 600 is where the gallery already goes from
@@ -50,12 +50,15 @@ const MINE: Adapt = {
 
 ## Who knows where it runs
 
-Our rule stays: Velt code never asks which system it is on. `velvet/platform` gets one word, the system's name, in its shared header for all
-systems at once. The window keeps the three things as one small value, and the provider is the only reader of the system's name. An app's own
+Our rule stays: Velt code never asks which system it is on. `velvet/platform` has one word, the system's name, in its shared header for all
+systems at once (`vui_built_for`, `systemName()`), and each system's folder answers it with one line. The window has it beside `touch` and
+`narrow` (`win.systemBuiltFor`), and the provider is the only reader of it. An app's own
 components may read `touch` and `narrow` from `useWindow()`, as they read the width today; the system's name is not given to them.
 
 For tests it is told: `new PhoneStage("tall", app)` says `touch` and, by its width, `narrow`; a stage can be given a system's name, so a look
-for iOS has its picture on Linux.
+for iOS has its picture on Linux: `new AppWindow(null, { system: "ios" })` for a stage, `systemNameForTest("ios")` for all of a test. A phone that
+is played has one of its own: "small" is an Android, "tall" an iPhone, "tablet" an iPad, and `VELVET_PHONE=tall:android` shows the tall one
+with Android's looks.
 
 ## Cost
 

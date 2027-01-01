@@ -5,6 +5,7 @@ import { Pace } from "./pace";
 import { Kit, kitFrom } from "./kit";
 import { Graphics } from "./graphics";
 import { ALL, GraphicsAuto, GraphicsValues, LEAST } from "./graphics_kinds";
+import { ALL_SHADOWS, gradeOf, ShadowGrade } from "./shadow_grades";
 
 /** Seconds after which a picture wasn't late, but nobody drew; and an interval that no screen has, but a window that isn't seen. */
 const [AWAY, UNSEEN]: [f64, f64] = [0.5, 0.05];
@@ -18,6 +19,10 @@ export class Given {
   error: f64 = 1.0;
   /** A factor on the size of mirrors' pictures; 0: there are none. */
   mirrors: f64 = 1.0;
+  /** The maps of shadows, in mirrors too. */
+  shadows: ShadowGrade = ALL_SHADOWS;
+  /** Edges as wide as the light is large: other shaders, either way. */
+  soft: bool = true;
   bloom: bool = true;
   occlusion: bool = true;
   /** How far `size` moves by itself; null: it was chosen. */
@@ -25,13 +30,16 @@ export class Given {
   /** Which values these are of. */
   chosen: GraphicsValues = ALL;
 
-  constructor(samples: i32) {
-    this.samples = samples;
+  /** Smoothing over several pictures: for good, as the renderer is made. */
+  readonly overTime: bool;
+
+  constructor(samples: i32, overTime: bool = false) {
+    [this.samples, this.overTime] = [samples, overTime];
   }
 
   /** What `values` give of a renderer with `samples`: never more than it has. */
-  static of(values: GraphicsValues, samples: i32, auto: GraphicsAuto): Given {
-    const g = new Given(values.smoothing === "off" ? 1 : samples);
+  static of(values: GraphicsValues, samples: i32, auto: GraphicsAuto, overTime: bool): Given {
+    const g = new Given(values.smoothing === "off" ? 1 : samples, overTime);
     g.chosen = values;
     const { size, detail } = values;
     if (size === "auto") {
@@ -44,6 +52,7 @@ export class Given {
     const { mirrors } = values;
     g.mirrors =
       mirrors === "off" ? 0.0 : mirrors === "low" ? 0.5 : mirrors === "medium" ? 0.7 : 1.0;
+    [g.shadows, g.soft] = [gradeOf(values.shadows), values.softShadows];
     [g.bloom, g.occlusion] = [values.bloom, values.occlusion !== "off"];
     return g;
   }
@@ -51,6 +60,7 @@ export class Given {
   /** Whether something of `to` needs shaders that this may not have. */
   lacks(to: Given): bool {
     return to.samples !== this.samples ||
+      to.soft !== this.soft ||
       (to.bloom && !this.bloom) ||
       (to.occlusion && !this.occlusion);
   }
@@ -60,18 +70,27 @@ export class Given {
     return !this.lacks(to) && !to.lacks(this);
   }
 
+  /** Whether what a mirror shows, where nothing moves, is the same with both. */
+  mirrorsLike(to: Given): bool {
+    return to.error === this.error && to.mirrors === this.mirrors && to.shadows === this.shadows;
+  }
+
   /** Has at once what of `to` needs no shader: numbers, and what is only taken away. */
   ease(to: Given): void {
     // (A size that moves within the same bounds stays where it is, also when only the least is another.)
     this.size = alike(this.auto, to.auto) ? Math.max(this.size, to.auto?.from ?? LEAST) : to.size;
     this.auto = to.auto;
-    [this.error, this.mirrors] = [to.error, to.mirrors];
+    [this.error, this.mirrors, this.shadows] = [to.error, to.mirrors, to.shadows];
     this.chosen = to.chosen;
     [this.bloom, this.occlusion] = [this.bloom && to.bloom, this.occlusion && to.occlusion];
   }
 
   /** The shaders of `made` are there: has of them what `to`, chosen by now, still wants. */
   gain(made: Given, to: Given): void {
+    // (Of other samples there are only those that were made with them.)
+    if (made.samples !== this.samples || made.soft === to.soft) {
+      this.soft = made.soft;
+    }
     this.samples = made.samples;
     [this.bloom, this.occlusion] = [made.bloom && to.bloom, made.occlusion && to.occlusion];
   }
@@ -99,13 +118,18 @@ export class Following {
   #pace: Pace | null = null;
   #from: f64 = 0.0;
   #to: f64 = 0.0;
+  /** `Graphics.changes` of the last picture that was judged. */
+  #judged: i64;
   readonly #card: (() => f64 | null) | undefined;
   /** Of the target that was drawn into last. */
   pixels: i64 = 0;
 
-  constructor(graphics: Graphics, samples: i32, card?: () => f64 | null) {
+  readonly #overTime: bool;
+
+  constructor(graphics: Graphics, samples: i32, card?: () => f64 | null, overTime: bool = false) {
+    this.#overTime = overTime;
     [this.graphics, this.#samples, this.#card] = [graphics, samples, card];
-    this.#seen = graphics.now;
+    [this.#seen, this.#judged] = [graphics.now, graphics.changes];
   }
 
   /** A picture was shown: `Renderer.shown`. `given` gets the size of the next one. */
@@ -120,8 +144,11 @@ export class Following {
       [this.#pace, this.#from, this.#to] = [pace, from, to];
     }
     // Time that isn't the card's says nothing, nor does the second after it: nobody saw the window, the program was elsewhere or the machine
-    // asleep, or shaders are made.
-    const odd = seconds > AWAY || interval > UNSEEN || this.waits(given);
+    // asleep, or shaders are made. Nor do pictures from before a choice: a game that goes a level down when it is too much would go down again at once.
+    const { changes } = this.graphics;
+    const chosen = changes !== this.#judged;
+    this.#judged = changes;
+    const odd = chosen || seconds > AWAY || interval > UNSEEN || this.waits(given);
     const goal = interval * (this.graphics.every(interval) as f64);
     given.size = pace.picture(odd ? 0.0 : seconds, goal, this.pixels);
   }
@@ -144,7 +171,7 @@ export class Following {
 
   /** What is chosen, for this renderer. */
   get wanted(): Given {
-    return Given.of(this.graphics.now, this.#samples, this.graphics.auto);
+    return Given.of(this.graphics.now, this.#samples, this.graphics.auto, this.#overTime);
   }
 
   /** The picture has what is chosen now, as far as it can; `lacks`: not all. True: somebody is to make the rest. */
@@ -227,5 +254,6 @@ export function valuesOf(given: Given): GraphicsValues {
     smoothing: given.samples === 1 ? "off" : "samples",
     occlusion: given.occlusion ? "high" : "off",
     bloom: given.bloom,
+    softShadows: given.soft,
   };
 }

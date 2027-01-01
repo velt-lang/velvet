@@ -115,7 +115,7 @@ export class Router {
   lost(): Child {
     const { half, all: { options } } = this.#moves;
     const { levels } = this.spot();
-    const missing: any = nearest(levels, levels.length - 2, "missing");
+    const missing = nearest(levels, levels.length - 2, (said) => said.missing);
     if (missing !== undefined) {
       return half.says(missing());
     }

@@ -3,14 +3,15 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
+const entry = fileURLToPath(new URL("../browser/lib.ts", import.meta.url));
 // (`velvet/core` is the page's half of the framework, whose `refreshLoads` the page's own tests try: here it says what it was given.)
 const alias = {
-  "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname,
-  "velvet/core": new URL("./refreshed.mjs", import.meta.url).pathname,
-  "velvet/use": new URL("../../use/browser/lib.ts", import.meta.url).pathname,
+  "velvet/core/wire": fileURLToPath(new URL("../../core/browser/wire.ts", import.meta.url)),
+  "velvet/core": fileURLToPath(new URL("./refreshed.mjs", import.meta.url)),
+  "velvet/use": fileURLToPath(new URL("../../use/browser/lib.ts", import.meta.url)),
 };
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, alias, write: false, format: "esm", target: "es2022" });
 const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable, useForm } = await import(
@@ -32,6 +33,10 @@ const fails = async (call, kind, more) => {
     return true;
   });
 };
+
+/** Where the page stands, unless a test says another place. */
+const HERE = { pathname: "/", search: "" };
+globalThis.location = HERE;
 
 const add = serverForm("books/add");
 const all = serverFn("books/all");
@@ -159,7 +164,7 @@ const FIRST = { title: "", year: 2027 };
 
 test("a form is the form of velvet/use over the line: its address, its fields, and after sending the answer", async () => {
   const adding = useForm(context, add, { first: FIRST });
-  assert.deepEqual([adding.form.action, adding.form.method], ["/rpc/books/add", "post"]);
+  assert.deepEqual([adding.form.action, adding.form.method], ["/rpc/books/add?from=%2F", "post"]);
   const title = adding.field("title");
   assert.deepEqual([title.name, title.model.value, title["aria-invalid"], adding.model("year").value], ["title", "", false, 2027]);
   assert.deepEqual([adding.tried, adding.error, adding.pending, adding.result], [false, null, false, undefined]);
@@ -217,7 +222,7 @@ test("a form that is a button alone takes nothing", async () => {
 });
 
 test("a form begins with what the server found wrong when a browser had sent it by itself, and takes that once", () => {
-  const fault = { issues: [{ field: "year", says: "it should be a number" }], error: "Not now.", refill: ["title", "year", "lent", "tags"], fields: [["title", ["Emma"]], ["year", ["18x5"]], ["tags", ["old", "dear"]], ["secret", ["never"]]] };
+  const fault = { issues: [{ field: "year", says: "it should be a number" }], error: "Not now.", fields: [["title", ["Emma"]], ["year", ["18x5"]], ["lent", []], ["tags", ["old", "dear"]], ["other", ["never"]]] };
   globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify(fault), "velvet/rpc form other": "{" } };
   const first = { title: "", year: 2027, lent: true, tags: [], secret: "" };
   const adding = useForm(context, add, { first });
@@ -255,19 +260,35 @@ test("a form goes where its function leads when that is another page of this sit
   answers(200, "{}");
   await signing.send();
   assert.equal(went.length, 2);
-  delete globalThis.location;
+  globalThis.location = HERE;
 });
 
 test("a form goes nowhere that is no path of this site, whatever the answer says", async () => {
   const went = [];
   globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
   const signing = useForm(context, serverForm("people/sign-in"), { first: { name: "ann" } });
-  for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "javascript:alert(1)", "/a\r\nb", "evil", "", 7, null, ["/"], { to: "/" }]) {
+  for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "/%5Cevil.example", "/\t/evil.example", "javascript:alert(1)", "/a\r\nb", "evil", "", 7, null, ["/"], { to: "/" }]) {
     answers(200, JSON.stringify({ n: out }));
     await signing.send();
     assert.deepEqual([went, signing.done], [[], true], JSON.stringify(out));
   }
-  delete globalThis.location;
+  globalThis.location = HERE;
+});
+
+test("what a form follows is this site's for the browser too, whatever signs are in it", async () => {
+  const went = [];
+  const home = "https://shop.example";
+  globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
+  const signing = useForm(context, serverForm("people/sign-in"), { first: { name: "ann" } });
+  const signs = ["/", "/", "\\", "\t", "\n", "\r", "\0", " ", "\u00a0", "\u2028", "@", ":", ".", "..", "?", "#", "%2f", "%5C", "%09", "evil.example", "é"];
+  for (let i = 0; i < 20000; i++) {
+    let to = "/";
+    for (let n = i; n > 0; n = Math.floor(n / signs.length)) to += signs[n % signs.length];
+    answers(200, JSON.stringify({ n: to }));
+    await signing.send();
+    if (went.length > 0) assert.equal(new URL(went.pop(), home).origin, home, JSON.stringify(to));
+  }
+  globalThis.location = HERE;
 });
 
 test("a call that is no form hears nothing of where anything leads", async () => {
@@ -277,7 +298,7 @@ test("a call that is no form hears nothing of where anything leads", async () =>
   assert.equal(await all(), 1);
   assert.equal(await add({ title: "Emma" }), 1);
   assert.deepEqual(went, []);
-  delete globalThis.location;
+  globalThis.location = HERE;
 });
 
 test("a form says in its address on which page it stands, as the server wrote it", () => {
@@ -289,9 +310,8 @@ test("a form says in its address on which page it stands, as the server wrote it
   assert.equal(actionAt("/", ""), "/rpc/books/add?from=%2F");
   // The page that was written again stands at the function's address, and says there where it stood.
   assert.equal(actionAt("/rpc/books/add", "?from=%2Fshelf%3Fpage%3D2"), "/rpc/books/add?from=%2Fshelf%3Fpage%3D2");
-  for (const said of ["", "?from=%2F%2Fevil.example", "?from=https%3A%2F%2Fevil.example", "?from=%2Frpc%2Fbooks%2Fadd", "?other=1"]) {
-    assert.equal(actionAt("/rpc/books/add", said), "/rpc/books/add", said);
-  }
-  delete globalThis.location;
-  assert.equal(useForm(context, add, { first: FIRST }).form.action, "/rpc/books/add");
+  for (const said of ["", "?from=", "?other=1"]) assert.equal(actionAt("/rpc/books/add", said), "/rpc/books/add", said);
+  // What somebody wrote there is one text in the address, whatever it is: the server looks at it, and leads nobody to another site (unscripted.test.velt).
+  assert.equal(actionAt("/rpc/books/add", "?from=%2F%2Fevil.example%26a%3D1"), "/rpc/books/add?from=%2F%2Fevil.example%26a%3D1");
+  globalThis.location = HERE;
 });

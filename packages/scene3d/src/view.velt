@@ -11,10 +11,12 @@ import { COLUMNS, Lamps, ROWS, Sight } from "./lamps";
 import { Glance, NO_GLANCE } from "./piece_levels";
 import { DrawList } from "./list";
 import { Memory } from "./memory";
+import { Past, shifted } from "./past";
 import type { Glass } from "./reflection";
 import { isSame, Part, partly, WHOLE } from "./part";
 import { Bound, Seen } from "./seen";
 import { Shadows } from "./shadows";
+import { ALL_SHADOWS, ShadowGrade } from "./shadow_grades";
 import { Sky, SKY } from "./sky";
 import { Uniforms } from "./uniforms";
 import { World } from "./world";
@@ -27,7 +29,8 @@ const AHEAD = 40;
 const GRID = 44;
 const AIR = 48;
 const TINTS = 56;
-const VIEW: i64 = 56 + 16;
+const [BEFORE, FINER]: [i64, i64] = [72, 73];
+const VIEW: i64 = 72 + 4;
 
 /** Where a `Sky` has its colours, in the order of `parts_at`: zenith, horizon, ground, glow. */
 const TINT: readonly i64[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19];
@@ -76,6 +79,9 @@ export class View implements Holds {
   #open: Texture | null = null;
   #openEpoch: i64 = 0;
   #lens: Mat4 = Mat4.identity;
+  /** The camera's, as it is without the shift of smoothing over time; and that, if there is any. */
+  steady: Mat4 = Mat4.identity;
+  #past: Past | null = null;
   /** Where somebody looks at it, if it is what a mirror shows. */
   part: Part = WHOLE;
   /** By what a mirror shows. */
@@ -105,7 +111,7 @@ export class View implements Holds {
 
   /**
    * Finds out what is seen, and sends what changed. `light`: what it is drawn into first, as large or smaller. `error`: how many
-   * pixels a fine model may be wrong. `glass`: it is what a mirror shows.
+   * pixels a fine model may be wrong. `glass`: it is what a mirror shows. `grade`: how much there is of the shadows that are its own.
    */
   prepare(
     target: Texture,
@@ -114,6 +120,7 @@ export class View implements Holds {
     sky: Sky | null,
     error: f64,
     glass: Glass | null = null,
+    grade: ShadowGrade = ALL_SHADOWS,
   ): void {
     const [camera, world] = [this.camera, this.world];
     const [width, height] = [light.width as f64, light.height as f64];
@@ -144,10 +151,13 @@ export class View implements Holds {
     // (Not what the shaders have: all is where it would be in the whole picture.)
     const inSight = Frustum.of(isSame(part, WHOLE) ? toClip : partly(part, toClip));
     this.#sight = { eye: position, turn, frustum: inSight };
-    column(d, 0, toClip.x);
-    column(d, 4, toClip.y);
-    column(d, 8, toClip.z);
-    column(d, 12, toClip.w);
+    this.steady = toClip;
+    // (Only what is drawn is shifted. What is seen, lit and chosen would tremble.)
+    const drawn = this.#past === null ? toClip : shifted(toClip, this.#past.shift);
+    column(d, 0, drawn.x);
+    column(d, 4, drawn.y);
+    column(d, 8, drawn.z);
+    column(d, 12, drawn.w);
     const perspective = camera.height === null;
     const pixels = whole.y.y * height * 0.5;
     d[LENS + 2] = (error / Math.max(pixels, 1e-9)) as f32;
@@ -193,12 +203,19 @@ export class View implements Holds {
       this.#lightVersion = world.lightVersion;
       this.#sort(sight);
     }
+    // (The last picture's time; and with nothing before it, any.)
+    d[BEFORE] = this.#past === null ? 0.0 : this.#time as f32;
+    d[FINER] = (this.#past?.finer ?? 0.0) as f32;
+    const epoch = this.#seen.epoch;
+    this.#past?.earlier.prepare(world, memory, this.#seen, sky !== null, d);
     this.#view.send();
     // (A material's holes are in the maps.)
     const holes = this.#materialVersion !== world.materialVersion;
     this.#materialVersion = world.materialVersion;
     const time = world.batches.timed ? world.time : 0.0;
-    const moved = this.#ownVersion !== world.ownVersion || this.#time !== time;
+    // (Or other maps are wanted than there are.)
+    const moved =
+      this.#ownVersion !== world.ownVersion || this.#time !== time || this.shadows.grade !== grade;
     [this.#ownVersion, this.#time] = [world.ownVersion, time];
     const from = glass?.shadows ?? this.shadows;
     const another = from !== this.#from;
@@ -211,13 +228,15 @@ export class View implements Holds {
     if (
       own && (another || changed || others || holes || moved || this.#version !== world.version)
     ) {
-      this.shadows.prepare(world, sight, within(camera.far, near, Infinity));
+      this.shadows.prepare(world, sight, within(camera.far, near, Infinity), grade);
     }
     if (changed || elsewhere || this.#version !== world.version) {
       this.#version = world.version;
       this.filled += 1;
       const all = cut === null ? inSight : { ...inSight, near: cut };
       this.list.fill(world, all, position, forward, cut);
+      this.#seen.send(this.list.seen, this.list.count);
+    } else if (epoch !== this.#seen.epoch) {
       this.#seen.send(this.list.seen, this.list.count);
     }
     if (sky !== null) {
@@ -509,7 +528,20 @@ export class View implements Holds {
     return made;
   }
 
+  /** What its pictures have had so far, for smoothing over time. */
+  over(): Past {
+    const past = this.#past ?? new Past();
+    this.#past = past;
+    return past;
+  }
+
+  /** Whether a picture drawn again would be better, though nothing moved. */
+  get settles(): bool {
+    return this.#past?.settles ?? false;
+  }
+
   dispose(): void {
+    this.#past?.dispose();
     this.fine.dispose();
     this.#bound.dispose();
     for (const g of this.#glasses) {

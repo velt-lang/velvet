@@ -25,7 +25,9 @@ final class Host {
     System.loadLibrary(library);
     begun = true;
     if (variant != null) Native.variant(variant);
+    Native.packed(a.getPackageCodePath());
     next(Native.begin());
+    Sound.look();
   }
 
   static void leave(VelvetActivity a) {
@@ -55,6 +57,7 @@ final class Host {
       Choreographer.getInstance().postFrameCallback(frame);
     }
     activity.view.keyboard(wants(Native.WANTS_KEYBOARD), wants(Native.WANTS_TEXT));
+    if (wants(Native.WANTS_HEARD)) activity.view.heard.changed();
     activity.back.wanted(wants(Native.WANTS_BACK));
   }
 
@@ -62,6 +65,7 @@ final class Host {
   static void front(int how) {
     boolean before = seen;
     seen = how != Native.FRONT_BEHIND;
+    Sound.front(how);
     if (!seen) stopFrames();
     next(Native.front(0, how));
     if (seen && !before && !over) next(Native.turn());

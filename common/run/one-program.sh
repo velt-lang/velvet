@@ -7,11 +7,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 source scripts/env.sh
-target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+target() { local v; v=$(printf %s "$1" | tr a-z A-Z); [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 read -r package server <<< "$(target server)"
 root=$PWD
 work=$PWD/target/common/one; mkdir -p "$work"
-if [ $# -gt 0 ]; then names=("$@"); else mapfile -t names < <(grep -l 'from "./lines"' common/apps/*.tsx | sed 's|.*/||; s|\.tsx$||'); fi
+if [ $# -gt 0 ]; then names=("$@"); else names=(); while read -r name; do names+=("$name"); done < <(grep -l 'from "./lines"' common/apps/*.tsx | sed 's|.*/||; s|\.tsx$||'); fi
 # <folder's name> [the only apps it has] [the apps it hasn't]
 program() {
   ONLY=${2:-} LEFT_OUT=${3:-} node common/run/gather.mjs "$package" "$server" "$work/$1" server/main.velt || return 1
@@ -21,9 +21,9 @@ program all || exit 1
 for name in "${names[@]}"; do program "only-$name" "$name" && program "without-$name" "" "$name" || exit 1; done
 bad=0
 node common/run/one-program.mjs "$work" "${names[@]}" || bad=1
-# The program that measures a server (common/bench/server.velt), built for release as it is measured, with the app `send` in it though its list
-# leaves that out: each of its pages has to be the one written by hand, the shop's too, whose products come by useData.
-WITH=send node common/run/gather.mjs "$package" "$server" "$work/bench" bench/server.velt || exit 1
+# The program that measures a server (common/bench/server.velt), built for release as it is measured, every common app in it: each of its pages has to be
+# the one written by hand, the shop's too, whose products come by useData.
+node common/run/gather.mjs "$package" "$server" "$work/bench" bench/server.velt || exit 1
 (cd "$work/bench" && "$root/scripts/limit.pl" "${LIMIT_RELEASE:-1200}" velt build --release -o "$work/bench.program") > "$work/bench.txt" 2>&1 || { tail -n 20 "$work/bench.txt"; exit 1; }
 for page in list small deep shop; do
   said=$("$root/scripts/limit.pl" 60 "$work/bench.program" "$page" same 1 2>&1)

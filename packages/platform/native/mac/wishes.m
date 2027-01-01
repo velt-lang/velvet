@@ -1,5 +1,6 @@
 // What the user wants of all programs: less motion, dark colours, a colour for what is chosen. Each window is
 // told when one of them changes.
+#include "../built_for.h"
 #import "mac.h"
 
 // `played`: as a test has it (REALLY: as the user does). `told`: as the windows know it.
@@ -90,6 +91,8 @@ void vui_wishes_begin(void) {
                                            object:nil];
   [NSApp addObserver:watch forKeyPath:@"effectiveAppearance" options:0 context:NULL];
 }
+
+int32_t vui_os_built_for(void) { return VUI_FOR_MAC; }
 
 int32_t vui_less_motion(void) { return now(0); }
 int32_t vui_dark(void) { return now(1); }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the texts that go along with every package: packages/gpu/LICENCE-wgpu-native.txt (it is a part
-of that package, as the source is) and scripts/package/licences/velt.txt.
+of that package, as the source is) and packages/app/src/tools/notices/velt.txt.
 
     scripts/package/licences.py <wgpu-native's source> <Velt's source>
 
@@ -16,7 +16,7 @@ import sys
 
 SYSTEMS = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 HERE = pathlib.Path(__file__).resolve().parent
-OUT = {"wgpu-native": HERE.parents[1] / "packages/gpu/LICENCE-wgpu-native.txt", "velt": HERE / "licences/velt.txt"}
+OUT = {"wgpu-native": HERE.parents[1] / "packages/gpu/LICENCE-wgpu-native.txt", "velt": HERE.parents[1] / "packages/app/src/tools/notices/velt.txt"}
 
 
 def inside(source, root):
@@ -69,8 +69,12 @@ def write(name, head, own, crates):
 def main():
     wgpu, velt = (pathlib.Path(a) for a in sys.argv[1:3])
     tag = subprocess.run(["git", "describe", "--tags", "--exact-match"], cwd=wgpu, check=True, stdout=subprocess.PIPE, text=True)
-    # (scripts/package/common.sh holds the version against that of the source.)
-    write("wgpu-native", f"wgpu-native {tag.stdout.strip()}, https://github.com/gfx-rs/wgpu-native: MIT or Apache 2.0. It holds these crates:",
+    # (scripts/package/common.sh and a test of packages/app hold the version against that of the source.)
+    version = tag.stdout.strip()
+    write("wgpu-native", f"wgpu-native {version}, https://github.com/gfx-rs/wgpu-native: MIT or Apache 2.0.\n"
+          f"Not as its makers released it: built for Velvet from their source of {version} with one later change of their own,\n"
+          "https://github.com/gfx-rs/wgpu-native/pull/619, by which a program can ask for small blocks of memory.\n\n"
+          "It holds these crates:",
           texts(wgpu), inside(wgpu, "wgpu-native"))
     runtime = inside(velt, "velt_support")
     write("velt", "Velt's runtime and standard library, https://github.com/velt-lang/velt: MIT or Apache 2.0. They hold these crates:",

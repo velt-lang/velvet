@@ -7,6 +7,9 @@ import { decimal, type Later } from "./view";
 
 declare const __DEV__: boolean;
 
+/** What the tag furthest out was given, where components handed their own model on: only that says when a field is to write, and wants to be told of it. */
+const first = (of: Model): Later & { unread?(text: string | null, says?: string): void; wasAt?(): void } => (of instanceof Bound ? first(of.of.peek()) : (of as Later));
+
 /** Two ways between an input and `model`, a signal or what reads one. `found`: the server wrote it, and it may have been used before the script was there. What it gives takes the one of the next render. */
 export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound & { end(): void } {
   if (__DEV__ && el.type === "file") throw new Error("model: a file's input has none, a browser lets nobody set it: read its files in onChange");
@@ -42,7 +45,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     else {
       const n = decimal(el.value);
       // A form's model (velvet/use) is told when what stands in the field is no number, in the browser's words where it has some, and when it is one again.
-      if (n === null || unreadable) (given as { unread?(text: string | null, says?: string): void }).unread?.(n === null ? el.value : null, el.validationMessage || undefined);
+      if (n === null || unreadable) first(given).unread?.(n === null ? el.value : null, el.validationMessage || undefined);
       unreadable = n === null;
       if (n !== null) model.value = n;
     }
@@ -51,7 +54,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   let composing = false;
   // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes. While it
   // waits the field is its writer's too: what the value becomes meanwhile is shown when the typed text has been taken, if it is still another.
-  let wait = (of as Later).wait, waits = false, timer = 0;
+  let waits = false, timer = 0;
   const put = (): void => {
     const now = shown(), value = unread(() => model.value);
     if (composing || waits) return;
@@ -76,10 +79,10 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // (What was typed into a field that writes later waits there, as it would have with the script: it is taken when the field is left.)
   if (found) queueMicrotask(() => {
     if (unread(shown) !== is()) {
-      wait ? (waits = true) : take();
+      first(given).wait ? (waits = true) : take();
       // A form's model (velvet/use) is told that somebody was at this field before the script came: nobody saw it left, and the form would take it for untouched.
       // (One that somebody is still in isn't left: that it is comes later, as with the script, and until then nothing is said of it.)
-      if (document.activeElement !== el) (given as { wasAt?(): void }).wasAt?.();
+      if (document.activeElement !== el) first(given).wasAt?.();
     }
     queueMicrotask(() => { if (by.active) owned(by, show); });
   });
@@ -97,6 +100,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   const typed = (): void => {
     waits = true;
     clearTimeout(timer);
+    // (Asked at each key: a component that hands its model on may have been given another.)
+    const { wait } = first(given);
     if (!wait) now();
     else if (wait > 0) timer = setTimeout(now, wait);
   };
@@ -121,7 +126,6 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     give(next: Model): void {
       // (What was typed for the model that was there is its own: taken before another one comes.)
       if (waits) now();
-      wait = (next as Later).wait;
       Bound.prototype.give.call(model, (given = next));
     },
   });

@@ -4,7 +4,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 root=$PWD; work=$root/target/common; bad=0
-target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+# (No ${1^^}: a Mac has bash 3.2 alone.)
+target() { local v; v=$(printf %s "$1" | tr a-z A-Z); [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 read -r package server <<< "$(target server)"; read -r _ web <<< "$(target web)"
 mkdir -p "$work/bench"
 [ $# -gt 0 ] || set -- server workers page hello shelf

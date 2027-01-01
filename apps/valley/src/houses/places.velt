@@ -1,0 +1,198 @@
+// valley (internal): where somebody built something in the valley: a few numbers for each, and from them what stands there, for the picture,
+// for feet and discs, and for what grows around it.
+
+import { Vec3, vec3 } from "velvet/math";
+import { World } from "velvet/scene3d/physics";
+import { Land } from "../land";
+import { bridge } from "./bridge";
+import { cabin } from "./cabin";
+import { clubhouse } from "./clubhouse";
+import { HousePlace, turnOf } from "./house";
+import { Built, cornersOf, Ground } from "./parts";
+import { solidOf } from "./solid";
+import { bench, mat, MAT, sign } from "./tee";
+
+export type HouseKind = "clubhouse" | "cabin" | "bridge" | "mat" | "bench" | "sign";
+
+/** One line of the list: what, where its middle is, and which way it looks: a way in x and z, of any length but a mat's. */
+export type HouseRow = {
+  readonly kind: HouseKind;
+  readonly x: f64;
+  readonly z: f64;
+  /** Its front looks there. From a mat one throws that way, so many metres in x and z, and a bridge goes across it. */
+  readonly to: readonly [f64, f64];
+  readonly seed: i64;
+  /** Of a bridge, from bank to bank. */
+  readonly long?: f64;
+};
+
+/** The first hole goes from (8, 96) to (66, 118): beside its tee nothing stands to the right, or before the hand to the left. */
+export const PLACES: readonly HouseRow[] = [
+  // Between the tee and the big birch at the pool, which keeps its 6 m.
+  { kind: "clubhouse", x: 12.0, z: 85.7, to: [0.0, 1.0], seed: 5 },
+  { kind: "mat", x: 8.0, z: 96.0, to: [58.0, 22.0], seed: 3 },
+  { kind: "sign", x: 7.9, z: 93.6, to: [-0.3, 1.0], seed: 3 },
+  { kind: "bench", x: 5.1, z: 96.2, to: [58.0, 22.0], seed: 3 },
+  // One beyond the last basket, whose window one sees over the water from the tee, and two in the wood just before the
+  // path comes out at the pool: none of them stands in the view there.
+  { kind: "cabin", x: 99.0, z: 99.0, to: [-41.0, -37.0], seed: 11 },
+  { kind: "cabin", x: -13.0, z: 44.0, to: [-0.87, 0.5], seed: 7 },
+  { kind: "cabin", x: -24.0, z: 54.0, to: [0.76, -0.65], seed: 23 },
+  // Over the stream above the pool, to the northern shore, where both banks are equally high.
+  { kind: "bridge", x: 11.1, z: 33.5, to: [0.88, 0.48], seed: 2, long: 8.2 },
+];
+
+/** A piece of the ground, from corner to corner. */
+struct Patch {
+  readonly left: f64;
+  readonly right: f64;
+  readonly back: f64;
+  readonly front: f64;
+}
+
+export type Standing = {
+  readonly row: HouseRow;
+  readonly built: Built;
+  readonly place: HousePlace;
+  /** What it covers, along its own axes from its middle. */
+  readonly covers: Patch[];
+  /** Nothing of it is farther from its middle. */
+  readonly reach: f64;
+};
+
+/** So far a floor is above the highest ground below it. */
+const OVER = { house: 0.15, mat: 0.12 };
+/** So many windows of a house throw light: the first is the one at the door. */
+const LAMPS: i64 = 2;
+
+/** How a thing is turned so that its own z looks along a way. */
+function turnTo([x, z]: readonly [f64, f64]): f64 {
+  return Math.atan2(x, z);
+}
+
+/** The highest ground below a floor so wide and so deep. */
+function highest(land: Land, { x, z }: HouseRow, turn: f64, wide: f64, deep: f64): f64 {
+  const rotation = turnOf(turn);
+  let high = -Infinity;
+  for (const i of [-0.5, -0.25, 0.0, 0.25, 0.5]) {
+    for (const k of [-0.5, -0.25, 0.0, 0.25, 0.5]) {
+      const to = rotation.rotate(vec3(i * wide, 0.0, k * deep));
+      high = Math.max(high, land.at(x + to.x, z + to.z));
+    }
+  }
+  return high;
+}
+
+function floorOf(land: Land, row: HouseRow, turn: f64): f64 {
+  switch (row.kind) {
+    case "clubhouse":
+      return highest(land, row, turn, 9.4, 6.4) + OVER.house;
+    case "cabin":
+      return highest(land, row, turn, 5.6, 4.6) + OVER.house;
+    case "bridge":
+      return highest(land, row, turn, row.long ?? 6.0, 1.4) + 0.06;
+    case "mat":
+      return highest(land, row, turn, MAT.wide, MAT.long) + OVER.mat;
+    default:
+      return land.at(row.x, row.z);
+  }
+}
+
+function builtFor({ kind, seed, long }: HouseRow, ground: Ground): Built {
+  switch (kind) {
+    case "clubhouse":
+      return clubhouse({ seed, ground });
+    case "cabin":
+      return cabin({ seed, ground });
+    case "bridge":
+      return bridge({ seed, ground, long: long ?? 6.0 });
+    case "mat":
+      return mat(seed, ground);
+    case "bench":
+      return bench(seed, ground);
+    default:
+      return sign(seed, ground);
+  }
+}
+
+function standing(land: Land, row: HouseRow): Standing {
+  // (From a mat one throws towards its own -z.)
+  const turn = turnTo(row.to) + (row.kind === "mat" ? Math.PI : 0.0);
+  const rotation = turnOf(turn);
+  const y = floorOf(land, row, turn);
+  const ground: Ground = (x, z) => {
+    const to = rotation.rotate(vec3(x, 0.0, z));
+    return land.at(row.x + to.x, row.z + to.z) - y;
+  };
+  const built = builtFor(row, ground);
+  const place: HousePlace = {
+    at: vec3(row.x, y, row.z),
+    turn,
+    ground: land.at(row.x, row.z),
+    lamps: LAMPS,
+  };
+  // (The simple form has the same outline from few parts.)
+  const covers = built.far.map((p): Patch => {
+    const all = cornersOf(p);
+    const low = all.reduce((a, b) => a.min(b), all[0]);
+    const high = all.reduce((a, b) => a.max(b), all[0]);
+    return { left: low.x, right: high.x, back: low.z, front: high.z };
+  });
+  const reach = covers.reduce(
+    (most, { left, right, back, front }) => Math.max(
+      most,
+      Math.hypot(Math.max(-left, right), Math.max(-back, front)),
+    ),
+    0.0,
+  );
+  return { row, built, place, covers, reach };
+}
+
+/** All that stands in the valley. */
+export function standingOn(land: Land, rows: readonly HouseRow[] = PLACES): Standing[] {
+  return rows.map((row) => standing(land, row));
+}
+
+/** How many metres a place is from what stands nearest, 0 on it; `most`: farther than that nobody asks. */
+export function awayFrom(all: readonly Standing[], x: f64, z: f64, most: f64): f64 {
+  let least = most;
+  for (const { place, covers, reach } of all) {
+    const off = vec3(x - place.at.x, 0.0, z - place.at.z);
+    if (off.length() > reach + least) {
+      continue;
+    }
+    const own = turnOf(-place.turn).rotate(off);
+    for (const { left, right, back, front } of covers) {
+      const aside = Math.max(left - own.x, 0.0, own.x - right);
+      const before = Math.max(back - own.z, 0.0, own.z - front);
+      least = Math.min(least, Math.hypot(aside, before));
+    }
+  }
+  return least;
+}
+
+/** Whether something of `room` metres around itself would touch what stands there. */
+export function isTaken(all: readonly Standing[], x: f64, z: f64, room: f64): bool {
+  return awayFrom(all, x, z, room) < room;
+}
+
+/** Puts one fixed body for each thing into a world of the physics: what one sees near by is what stops a disc. */
+export function addBodies(world: World, all: readonly Standing[]): void {
+  for (const { built, place } of all) {
+    world.add({
+      type: "fixed",
+      colliders: solidOf(built.near),
+      position: place.at,
+      rotation: turnOf(place.turn),
+    });
+  }
+}
+
+/** Where one stands to throw: the middle of the first mat's upper side. */
+export function teeOf(all: readonly Standing[]): Vec3 {
+  const found = all.find((s) => s.row.kind === "mat");
+  if (found === undefined) {
+    throw new Error("valley: no mat to throw from");
+  }
+  return found.place.at;
+}

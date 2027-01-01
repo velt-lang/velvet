@@ -11,6 +11,7 @@ static int its_clock(clockid_t which, struct timespec *t) {
 }
 #define clock_gettime its_clock
 #include "../../native/linux/device.c"
+#include "../../native/linux/thread.c"
 #undef clock_gettime
 
 struct vsnd_pipewire { int one; };

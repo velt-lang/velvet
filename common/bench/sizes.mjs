@@ -3,9 +3,10 @@
 
 import { resolve } from "node:path";
 import { bundle } from "../page/bundle.mjs";
+import { fileURLToPath } from "node:url";
 
 const [ui, work] = process.argv.slice(2).map((p) => resolve(p));
-const folder = new URL("./", import.meta.url).pathname;
+const folder = fileURLToPath(new URL("./", import.meta.url));
 const start = (from) => `import { start } from "velvet"; import { App } from "${from}"; start(App, document.getElementById("app"));`;
 const size = async (from, name) => (await bundle({ contents: start(from), folder, ui, outfile: `${work}/${name}.js` })).gzip;
 const [counter, routed, unrouted] = await Promise.all([size("../apps/counter.tsx", "hello"), size("./routed.tsx", "routed"), size("./unrouted.tsx", "unrouted")]);

@@ -130,6 +130,7 @@ static void hear_program(void) {
   if (!window) return;
   tell(&(vui_life_event){.kind = VUI_LIFE_TAKES_BACK, .a = vui_takes_back(window)}, &NOTHING, 0);
   tell(&(vui_life_event){.kind = VUI_LIFE_TYPES, .a = vui_ime_on(window)}, &NOTHING, 0);
+  if (vui_asked_keyboard(window)) tell(&(vui_life_event){.kind = VUI_LIFE_ASKS_KEYBOARD}, &NOTHING, 0);
   // Another kind of field is another field to the system, also where the texts of both are the same: the keyboard of a name must
   // not go on, and go on learning, under a password.
   static int32_t kind, flags;

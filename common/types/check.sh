@@ -3,7 +3,7 @@
 # and both/ reads the same for tsc. $COMMON_NODE: the folder with typescript (scripts/quick.sh makes it).
 cd "$(dirname "$0")" || exit 1
 bad=0; say() { echo "     $*"; bad=1; }
-for f in right/main.velt right/router.velt both/page-source.tsx both/page-entry.tsx both/refs.tsx both/events.tsx both/aria.tsx both/own-tag.tsx; do velt check $f || say "$f doesn't compile"; done
+for f in right/main.velt right/router.velt both/page-source.tsx both/page-entry.tsx both/refs.tsx both/events.tsx both/aria.tsx both/own-tag.tsx both/svg-more.tsx; do velt check $f || say "$f doesn't compile"; done
 for f in right/*.txt; do velt run "${f%.txt}.velt" 2>&1 | diff - "$f" || say "${f%.txt}.velt shows something else (< seen, > wanted)"; done
 # Slots, and a component out of a package, in a page and on a server. They are written in JSX, which not every Velt can write to an `Out`.
 for f in written/*.txt; do
