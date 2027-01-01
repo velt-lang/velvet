@@ -325,6 +325,39 @@ test("a server's page is taken over: its guards have run there, and its elements
   history.replaceState(null, "", "/");
 });
 
+for (const said of ["in", "missing", "asks"]) test(`an app's pages in late content ask their guards again and show nothing before: the server said ${said}`, async (root) => {
+  // (Its word is for the address of then, and nobody knows that it still is that one.)
+  let lets!: () => void, times = 0;
+  const guarded = pages([page(shut, component(() => () => <p>secret</p>), { beforeEnter: () => { times++; return new Promise((done) => { lets = () => done(null); }); } })]);
+  Object.defineProperty(document, "readyState", { value: "loading", configurable: true });
+  page_.wait = { menu: 1 };
+  page_.late = () => {};
+  root.innerHTML = "<!--7-->waits<!--/7-->";
+  history.replaceState(null, "", "/shop/shut");
+  const Late = component(({ useData }) => {
+    const menu = useData("menu", () => new Promise<string>(() => {}), { late: true });
+    return () => (menu.state === "ready" ? <RouterProvider pages={guarded} base="/shop" /> : "waits");
+  });
+  const end = start(Late, root);
+  await settled();
+  Object.assign(page_.data, { menu: "there", "velvet/router": said });
+  page_.late("7");
+  const first = root.textContent;
+  await settled();
+  const before = [first, root.textContent, times];
+  lets();
+  await settled();
+  const after = [root.textContent, times];
+  end();
+  delete (document as unknown as { readyState?: string }).readyState;
+  document.dispatchEvent(new Event("DOMContentLoaded"));
+  delete page_.wait;
+  delete page_.late;
+  delete page_.data["velvet/router"];
+  history.replaceState(null, "", "/");
+  same([before, after], [["", "", 1], ["secret", 1]]);
+});
+
 for (const [what, sends] of [
   ["its guard failed there", () => { page_.failed = { "velvet/router": "no connection" }; }],
   ["it sends elsewhere, too late for the server", () => { page_.data["velvet/router"] = "asks"; }],

@@ -1,8 +1,8 @@
 // Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
 import type { Context } from "./cx";
-import { Cursor } from "./cursor";
-import { awaited, gone, late, sent, wait, waitNoMore } from "./sent";
+import type { Cursor } from "./cursor";
+import { awaited, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
@@ -161,20 +161,11 @@ export class Loads {
     return data;
   }
 
-  /**
-   * Around what waits for late data the server put marks. Once the data has come what stands between them is another, and is taken over as the rest was:
-   * what this gives is called when the first is taken over, with how to take over anew.
-   */
-  halves(at: Cursor): ((again: (at: Cursor) => void) => void) | null {
+  /** Around what waits for late data the server put marks: goes past the first, and gives what goes past the other. */
+  marks(at: Cursor): (() => void) | null {
     const id = this.all.length > 0 ? at.mark : null;
     if (id === null) return null;
-    const mark = at.skip();
-    return (again) => {
-      if (at.mark !== `/${id}`) return;
-      at.skip();
-      if (this.all.every((a) => a.there)) return;
-      late.set(id, () => again(new Cursor(mark.parentNode, mark.nextSibling, true)));
-      this.cx.own.onEnd(() => gone(id));
-    };
+    at.skip();
+    return () => void (at.mark === `/${id}` && at.skip());
   }
 }
