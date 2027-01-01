@@ -26,7 +26,7 @@
   self.backgroundColor = UIColor.blackColor;
   _text = [[PhoneText alloc] initWithView:self];
   [self addSubview:_text];
-  [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ] withTarget:self action:@selector(wishes)];
+  [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class ] withTarget:self action:@selector(wishes)];
   return self;
 }
 - (void)dealloc {

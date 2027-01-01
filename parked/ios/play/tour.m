@@ -98,7 +98,7 @@ static void turn(UIInterfaceOrientationMask way) {
 }
 
 static const step *steps(size_t *count) {
-  static step all[48];
+  static step all[64];
   size_t n = 0;
   const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
 #define STEP(name, does, holds) \
@@ -107,6 +107,10 @@ static const step *steps(size_t *count) {
   if (!pad) STEP("upright", turn(UIInterfaceOrientationMaskPortrait), play.width > 0 && play.width < play.height);
   STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
   STEP("the program knows which copy was packed", , !strcmp(vui_app_variant(), "tour") && !vui_app_variant_wrong());
+  // (The user's setting for all apps, put on this window alone as the system allows an app to try itself.)
+  STEP("the user wants text larger, and the program hears how much", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryAccessibilityLarge,
+       play.scale > 1.5 && fabs(play.scale - vui_text_scale()) < 0.001);
+  STEP("and as usual again", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge, play.scale == 1 && vui_text_scale() == 1);
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
     CACurrentMediaTime() - since > 1;

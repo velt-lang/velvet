@@ -52,6 +52,11 @@ int32_t vui_os_dark(void) {
 int32_t vui_os_accent(void) {
   return -1; // the user has none for all apps
 }
+// How much larger the system makes its own running text (the body style, 17 points as a rule) for this user.
+double vui_os_text_scale(void) {
+  UITraitCollection *t = host_view.window ? host_view.traitCollection : UIScreen.mainScreen.traitCollection;
+  return [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledValueForValue:17 compatibleWithTraitCollection:t] / 17;
+}
 
 int32_t vui_link_out(const char *url) {
   @autoreleasepool {
