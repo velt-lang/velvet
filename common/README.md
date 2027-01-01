@@ -20,6 +20,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `samekey` | a key that is worked out again and is the same: its load goes on |
 | `named` | the slot between the tags, given by name too |
 | `life` | an app is started, ended and started again |
+| `record` | a `Record` as state is itself: names come, change and go |
 | `shared` | a signal is a signal, whoever made it: a component, its parent or the store |
 | `gone` | what a cleanup reads of a computed value whose source is gone |
 | `foreign` | text that others wrote, in every place it can stand |
