@@ -179,6 +179,7 @@ static vui_next as_it_is(void) { return (vui_next){over ? -1 : due(), over ? VUI
 // --- host.h
 
 void vui_host_variant(const char *name) { vui_told_variant(name ? name : ""); }
+void vui_host_allows(const char *names) { vui_told_allows(names ? names : ""); }
 // The system's loop never gives the program its turn back, so an error that ends the app is told here or nowhere.
 static void failed(const char *message) {
   char line[600];

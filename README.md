@@ -131,18 +131,18 @@ runs it on all three systems, where the table doesn't say otherwise.
 | See-through windows, dropped files, the system's dialog for a folder, settings that are kept | `velvet/native` | works |
 | Component kit: buttons, fields, tables, trees, dates, colours, toasts, in light and dark | `velvet/kit` | works |
 | Layout (flexbox and grid), text, 2D drawing, PNG and JPEG pictures | `velvet/layout`, `velvet/text`, `velvet/scene`, `velvet/media` | works |
-| 3D: lamps, shadows, fog, bloom, sky, mirrors, glTF with animation | `velvet/scene3d` | works |
+| 3D: lamps, shadows, fog, bloom, sky, mirrors, glTF with animation | `velvet/3d` | works |
 | 3D as elements in TSX | `velvet/canvas3d` | works |
-| Shaders of your own on 3D things, in Velt or WGSL | `velvet/scene3d` | works |
+| Shaders of your own on 3D things, in Velt or WGSL | `velvet/3d` | works |
 | Work of your own on the GPU, in Velt; the same function runs on the processor too | `velvet/gpu` | works |
-| Particles: rain, sparks, steam, dust | `velvet/scene3d/particles` | works |
-| Trees, wood, rock and moss made by rules; water that things float in | `velvet/scene3d/plants`, `velvet/scene3d/materials`, `velvet/scene3d/water` | works |
-| Models of millions of triangles | `velvet/scene3d/fine` | works |
-| Physics: bodies, joints, characters, cars, landscapes | `velvet/scene3d/physics` | works |
-| People: feet on the ground, borrowed movements, falling and getting up | `velvet/scene3d`, `velvet/scene3d/figure`, `velvet/scene3d/ragdoll` | works |
-| Crowds that find their ways | `velvet/scene3d/ways`, `velvet/scene3d/crowd` | works |
-| Games: actions for keys, mouse and gamepads, cameras, a steady loop | `velvet/scene3d/game` | works |
-| Levels as data files, seen in the running game when they are saved | `velvet/scene3d/levels` | works; an editor for them is on its way |
+| Particles: rain, sparks, steam, dust | `velvet/3d/particles` | works |
+| Trees, wood, rock and moss made by rules; water that things float in | `velvet/3d/plants`, `velvet/3d/materials`, `velvet/3d/water` | works |
+| Models of millions of triangles | `velvet/3d/fine` | works |
+| Physics: bodies, joints, characters, cars, landscapes | `velvet/3d/physics` | works |
+| People: feet on the ground, borrowed movements, falling and getting up | `velvet/3d`, `velvet/3d/figure`, `velvet/3d/ragdoll` | works |
+| Crowds that find their ways | `velvet/3d/ways`, `velvet/3d/crowd` | works |
+| Games: actions for keys, mouse and gamepads, cameras, a steady loop | `velvet/3d/game` | works |
+| Levels as data files, seen in the running game when they are saved | `velvet/3d/levels` | works; an editor for them is on its way |
 | Sound: mixer, places in 3D, long files streamed, spectrum | `velvet/sound` | works |
 | What a frame costs and what the engine sees, shown over the app | `velvet/devtools` | works |
 | Live editing: choose something in the running app, change its values, and they are written into its source | `velvet/tune` | works in the gallery; for any app on its way |
@@ -160,10 +160,10 @@ with other work: a frame of scrolling through 100,000 rows of unknown height tak
 
 ## Velt
 
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `437bbfc29c`, and an installed `velt` to link it with:
+Velvet needs a build of Velt newer than its last release (0.6.0), at commit `42d93977c2`, and an installed `velt` to link it with:
 
 ```sh
-git clone https://github.com/velt-lang/velt && cd velt && git checkout 437bbfc29c
+git clone https://github.com/velt-lang/velt && cd velt && git checkout 42d93977c2
 
 # macOS and Linux
 scripts/package.sh --no-bundled-linker --no-archive

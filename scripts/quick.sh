@@ -20,6 +20,12 @@ velt_in() {
   if [ $code = 0 ]; then grep "test result" "$log" | sed 's/^/     /'; else grep -vE '^(ok|running) ' "$log" | head -60; fi
   return $code
 }
+# (Its second half is left out where Node itself reads names wrongly, and that is said.)
+script_told() {
+  local out code; out=$(node --test --test-reporter=spec packages/core/tests/script.test.mjs 2>&1); code=$?
+  if [ $code = 0 ]; then sed -n 's/^﹣ \(.*\) ([^)]*) # /     SKIPPED \1: /p' <<< "$out"; else cut -c1-300 <<< "$out" | head -60; fi
+  return $code
+}
 # esbuild and typescript, by the lock file's hashes.
 tools() {
   export COMMON_NODE=$work/node
@@ -63,6 +69,7 @@ native_apps() {
   [ -n "${VELT_PACKAGES:-}" ] || { "${run[@]}"; return; }
   program listen server/listen.velt server && node common/run/beside.mjs "$work/listen.program" "${run[@]}"
 }
+headless_page() { tools && node scripts/web/headless.mjs; }
 use_page() { tools && node --test --test-reporter=dot packages/use/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
@@ -93,6 +100,7 @@ for p in "$@"; do
         step "native: the common apps" native_apps ;;
     app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     use) step "use: a page's form" use_page ;;
+    headless) step "headless: each component in a page" headless_page ;;
     native-router) step "native-router: the two halves of its page" node --test --test-reporter=dot packages/native-router/tests/halves.test.mjs ;;
     rpc)
       step "rpc: a page's calls" rpc_page
@@ -103,7 +111,7 @@ for p in "$@"; do
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
-      step "core: what a page's script is told" node --test --test-reporter=dot packages/core/tests/script.test.mjs
+      step "core: what a page's script is told" script_told
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;

@@ -17,7 +17,7 @@ and 10,000 rectangles stay within budget (1 ms CPU to fill and submit, release).
 unless it needs its own target. `INSTANCE` in `scene.velt` and `Item` in `shader.velt` change together.
 
 Whoever makes a `Stage`, a `Scene` or this package's `Renderer` disposes it: textures and buffers are not freed by
-themselves. `run` does so for its window. (A `Renderer` of scene3d also goes when nothing holds it any more.)
+themselves. `run` does so for its window. (A `Renderer` of velvet/3d also goes when nothing holds it any more.)
 
 **Later:** an atlas makes its pages (4 MB for letters, 16 MB for what has colours) and sends its glyphs as soon as
 something is painted, though nobody may ever draw it. If it kept the glyphs until a renderer asks for its textures, a

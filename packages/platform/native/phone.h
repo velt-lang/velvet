@@ -16,6 +16,8 @@ void vui_told_links(vui_window *w);
 // `vui_app_variant` is `name` from now on: once, before the program begins; what comes after the first is let go. What is no name
 // (`vui_is_variant_name`) is none, and `vui_app_variant_wrong` says so.
 void vui_told_variant(const char *name);
+// `vui_app_allows` is `names` from now on: once, before the program begins; what comes after the first is let go, and one that is too long too.
+void vui_told_allows(const char *names);
 // One types on the screen here (`vui_types_on_screen`): a phone's host says so as it begins.
 void vui_told_types_on_screen(int32_t on);
 

@@ -1,0 +1,126 @@
+// app (internal): what a program of a Mac, an iPhone or an iPad asks of the system it is started on, read from the program itself: the
+// oldest system it starts on and the libraries it loads. By it the packer refuses one that can't start where it is promised. The format:
+// https://github.com/apple-oss-distributions/xnu/blob/main/EXTERNAL_HEADERS/mach-o/loader.h names its numbers.
+
+import { Bytes } from "./bytes";
+import { newer } from "./elf";
+
+/** What a program asks for. `minimum`: a version as 11.0. */
+export type AskedOfMac = { minimum: string; libraries: string[] };
+/**
+ * The same of one whose system isn't known before: `system` is the format's number for it, 0 when it doesn't say. `own`: its bytes before its
+ * signature.
+ */
+type Asked = AskedOfMac & { system: i64; own: i64 };
+
+/** A program of 64 bits, for Apple's chips. */
+const [SIGN, ARM64, PROGRAM]: i64[] = [0xfeedfacf, 0x0100000c, 2];
+/** The commands that say the oldest system (the newer and the older way), and those that load a library: also weakly, lazily, upward. */
+const [BUILT_FOR, OLDEST]: i64[] = [0x32, 0x24];
+/** The command that says where in the file a part of the program lies. */
+const SEGMENT: i64 = 0x19;
+/** And the one that says where its signature begins. */
+const SIGNATURE: i64 = 0x1d;
+const LOADS: readonly i64[] = [0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023];
+const [MACOS, IOS, SIMULATOR]: i64[] = [1, 2, 7];
+/** More commands than any program has. */
+const MOST: i64 = 4096;
+
+/** What the program `bytes` asks for; throws for anything but a program for Apple's chips, called `whose`, and for a broken one. */
+function askedBy(bytes: u8[], whose: string): Asked {
+  const program = new Bytes(bytes);
+  const known =
+    program.length >= 32 &&
+    program.number(0, 4) === SIGN &&
+    program.number(4, 4) === ARM64 &&
+    program.number(12, 4) === PROGRAM;
+  const count = known ? program.number(16, 4) : 0;
+  if (!known || count > MOST) {
+    throw new Error(`app: that is no program for ${whose} with Apple's chips`);
+  }
+  const asked: Asked = { minimum: "", libraries: [], system: 0, own: program.length };
+  let at: i64 = 32;
+  for (let i: i64 = 0; i < count; i += 1) {
+    const [command, size] = [program.number(at, 4), program.number(at + 4, 4)];
+    if (size < 8) {
+      throw new Error("app: the program ends inside one of its tables");
+    }
+    if (command === BUILT_FOR || command === OLDEST) {
+      asked.system = command === BUILT_FOR ? program.number(at + 8, 4) : MACOS;
+      // (16 bits, then 8 and 8: 11.0.0 is 0x000b0000.)
+      const version = program.number(at + (command === BUILT_FOR ? 12 : 8), 4);
+      const last = version % 256;
+      asked.minimum = `${version / 65536}.${(version / 256) % 256}${last === 0 ? "" : `.${last}`}`;
+    } else if (command === SIGNATURE) {
+      asked.own = program.number(at + 8, 4);
+    } else if (command === SEGMENT) {
+      // (Compared so that no sum runs over.)
+      const [from, count] = [program.number(at + 40, 8), program.number(at + 48, 8)];
+      if (from < 0 || count < 0 || count > program.length || from > program.length - count) {
+        throw new Error("app: the program is cut off: a part of it reaches past its end");
+      }
+    } else if (LOADS.includes(command)) {
+      asked.libraries.push(program.text(at + program.number(at + 8, 4)));
+    }
+    at += size;
+  }
+  return asked;
+}
+
+/** What the program `bytes` of a Mac asks for; throws when it is none. */
+export function askedOfMac(bytes: u8[]): AskedOfMac {
+  const asked = askedBy(bytes, "Macs");
+  if (asked.system !== MACOS && asked.system !== 0) {
+    throw new Error("app: that is no program for macOS");
+  }
+  return { minimum: asked.minimum, libraries: asked.libraries };
+}
+
+/** What the program `bytes` of an iPhone and iPad asks for, or of their `simulator`, which is another system; throws when it is none. */
+export function askedOfPhone(bytes: u8[], simulator: bool): AskedOfMac {
+  const asked = askedBy(bytes, "iPhones");
+  if (asked.system !== (simulator ? SIMULATOR : IOS)) {
+    throw new Error(`app: that is no program for ${simulator ? "the simulator" : "a device"}`);
+  }
+  return { minimum: asked.minimum, libraries: asked.libraries };
+}
+
+/**
+ * How many bytes of an iPhone's program are its own and not its signature's. Apple's linker signs by itself, and who signs anew puts a signature
+ * of another length in the place of that one.
+ */
+export const ownLength = (bytes: u8[]): i64 => askedBy(bytes, "iPhones").own;
+
+/** What the packer says of a program that iOS `least` can't start, or that loads what no app is given: a sentence each. */
+export function unfitForPhone(asked: AskedOfMac, least: string, name: string): string[] {
+  const wrong = asked.libraries
+    .filter(
+      (one) =>
+        one.split("/").includes("..") ||
+        (!one.startsWith("/usr/lib/") && !one.startsWith("/System/Library/Frameworks/")),
+    )
+    .map((one) => `${name} needs ${one}, which iOS gives no app`);
+  if (asked.minimum === "" || newer(asked.minimum, least)) {
+    const needs = asked.minimum === "" ? "of no age it tells" : asked.minimum;
+    wrong.unshift(`${name} needs iOS ${needs}, more than ${least}`);
+  }
+  return wrong;
+}
+
+/** What the packer says of a program that asks for more than macOS `most` has: a sentence each. `most` is as 11. */
+export function unfitForMac(asked: AskedOfMac, most: i64, name: string): string[] {
+  const wrong: string[] = [];
+  const needs = Number.parseInt(asked.minimum.split(".")[0]);
+  if (asked.minimum === "" || !(needs <= (most as f64))) {
+    wrong.push(
+      `${name} needs macOS ${asked.minimum === "" ? "of no age it tells" : asked.minimum}, more than ${most}`,
+    );
+  }
+  for (const one of asked.libraries) {
+    const own = one.startsWith("/usr/lib/") || one.startsWith("/System/Library/");
+    if (!own || one.split("/").includes("..")) {
+      wrong.push(`${name} needs ${one}, which macOS does not have`);
+    }
+  }
+  return wrong;
+}

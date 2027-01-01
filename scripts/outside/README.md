@@ -7,7 +7,14 @@ publishing on the current host, a graphics device for the off-screen picture and
 Perl with JSON::PP. It starts no registry server, and has a home of
 the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
-The script publishes copies of the Velvet dependencies to a fresh directory
+`scripts/outside/pack-web.sh <new folder>` tries `velt pack web` in the same way, with `web-app`, an
+app of its own: a quarter of an hour, and Chromium.
+
+`scripts/outside/asks.sh <new folder>` tries what a package may ask of an app: `microphones`, with C of its own, wishes for the
+microphone, and the app `hears` is packed with its reason, with `false` and with no word. They are counted, none is opened. A minute
+or two. `LAID=1`, on Linux, is for a Velt without its own linker: then the packed app is laid out from the plan's files, and the archive isn't tried.
+
+`--packages` publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
 and building native libraries just for this host. It then installs and publishes
 the caption, root label and three icon packages by version alone. The shared

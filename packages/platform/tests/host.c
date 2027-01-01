@@ -339,11 +339,22 @@ int main(void) {
   vui_host_variant("007");
   vui_host_variant("store");
   OK(!strcmp(vui_app_variant(), "007") && !vui_app_variant_wrong());
+  // And what the app said yes to, once too.
+  OK(!*vui_app_allows());
+  vui_host_allows("camera photos");
+  vui_host_allows("microphone");
+  OK(!strcmp(vui_app_allows(), "camera photos"));
   // What the system tells before the program is there is kept.
   // An error of the app's own before there is a host waits for it. With one: a line in the system's log, and the process ends as failed.
   vui_failed("Error: early");
   OK(!faults && !failures);
   OK(!vui_types_on_screen());
+  // Its system's part says what the program was built for (phone_os.h), before it begins too; a test may play another, and take it back.
+  OK(vui_built_for() == VUI_FOR_ANDROID);
+  vui_test_built_for(VUI_FOR_IOS);
+  OK(vui_built_for() == VUI_FOR_IOS);
+  vui_test_built_for(0);
+  OK(vui_built_for() == VUI_FOR_ANDROID);
   vui_host_begin(wake, NULL);
   OK(begun == 1);
   // A phone's host: one types on the screen here.

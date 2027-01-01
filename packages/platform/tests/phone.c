@@ -83,6 +83,15 @@ int main(void) {
   vui_told_variant("store");
   IS(!*vui_app_variant() && vui_app_variant_wrong());
 
+  // What the app said yes to: one that is too long is nothing, and not a part of it; one after it comes too late.
+  char names[VUI_ALLOWS_MOST + 2];
+  memset(names, 'x', sizeof names - 1);
+  names[sizeof names - 1] = 0;
+  vui_told_allows(names);
+  IS(!*vui_app_allows());
+  vui_told_allows("camera");
+  IS(!*vui_app_allows());
+
   // An app's own error: to nobody where nobody asked for it, as on a desktop; else to the one who did, and never a NULL.
   vui_failed("Error: before anybody");
   vui_failed("Error: and a second");
@@ -109,7 +118,7 @@ int main(void) {
   }
   fclose(log);
   remove("phone-log.tmp");
-  IS(lines == 7); // four links that were too many, and the long one; a variant that is no name, and the second telling
+  IS(lines == 9); // four links that were too many, and the long one; a variant that is no name, and the second telling; the same two of the yeses
 
   // A window's end forgets what was said of it: the next may have its address.
   vui_told_paused(a, 1);

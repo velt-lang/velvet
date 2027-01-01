@@ -211,6 +211,7 @@ the systems' rules.
 | `launch.image`, `.background`, `.darkBackground` | First for the initial native frame. Use a centred mark and solid colours within the [Android splash](https://developer.android.com/develop/ui/views/launch/splash-screen) and [Apple launch](https://developer.apple.com/documentation/bundleresources/information-property-list/uilaunchscreen) rules. | Use the system launch screen and ordinary icon. If only a light colour is supplied, use it for both. Animation belongs to the running app. |
 | `icon`, `android.icons.{foreground,background,monochrome}`, `ios.icons.{dark,tinted}` | First. Keep the plain PNG. Android takes [separate layers](https://developer.android.com/guide/practices/ui_guidelines/icon_design_adaptive) and an optional mask. Apple takes [appearances](https://developer.apple.com/documentation/xcode/configuring-your-app-icon). Badge each applicable variant. | From one image make the ordinary sizes. Leave extra appearances to the system. Reject half an adaptive pair. Without any icon use the default for a try and require artwork for a store submission. |
 | `share.send` and `web.{id,shortName,scope,startUrl,display,themeColor,backgroundColor,icons}` | First with the corresponding share and web writers. Declare exported types and the installed page. | No declared share formats. An ordinary page without install metadata remains a page. |
+| `permissions.<name>` on a Mac | Written, by text alone: **no Mac has signed one yet**. The app's sentence goes into `Info.plist` under the Mac's own key (the place is [`NSLocationUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nslocationusagedescription) there, the calendar has a second name for a macOS before 14). Under the [hardened runtime](https://developer.apple.com/documentation/security/hardened-runtime), which Apple's notarization wants, the camera, the microphone, the place, the contacts, the calendar and the photos each need a right as well: the packer signs with those. | No sentence and no right, and no file of rights where there is none. A sentence in `mac.plist` is refused: it would come without its right. |
 | `rights.push`, `rights.groups`, `ios.entitlements`, `mac.entitlements` | Later with the owning feature. Check [push](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) and [shared groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) against the signed app and profile. A declaration cannot grant a right. | No such rights. If requested without a matching account capability, stop before delivery. Ask for user consent separately. |
 | `parts.<name>.{kind,idSuffix,entry,rights}` | Later. A widget, share extension or watch app has a separate entry, identity, manifest and signing checks. Derive its id from the **resolved** parent id and its suffix. Reject duplicate ids. | One app. Share out without another target. Never inherit all the parent's permissions into a part. |
 | Signing credentials, account enrolment, server addresses, log levels and store uploads | Outside. Keep secrets out of the product and keep run-time choices independent of packaging. | No credentials invented for distribution and no upload. |
@@ -287,6 +288,36 @@ name that is none is an error and never a reason to look elsewhere. Under
 `velt dev` and `velt run` it is an environment variable, and `dev` without
 one. What was tried in staging is then the very program that goes to the
 store.
+
+The same small file has a second line, `allows: camera microphone`: what
+the app said yes to. `appAllows("camera")` reads it, so that a package
+which wishes for the camera shows no button where the app left it out. A
+package has it from `velvet/platform`, as a library never imports
+`velvet/app`. A file without the line says no to all, and where nobody
+packed the app it says yes. A phone and a page have it where they have the
+name: `velvet.allows` in Android's manifest and in the page's head,
+`VelvetAllows` in an iPhone's `Info.plist`. The host tells it with
+`vui_host_allows`. It is a hint for what to show and protects nothing.
+
+**Not built: asking the person.** When the first package of ours needs it,
+one function in `velvet/platform`:
+
+```ts
+const camera = permission("camera");
+camera.state;        // "granted" | "denied" | "ask" | "off"
+await camera.ask();  // the state after it; shows something only when the state was "ask"
+```
+
+"off" is one word for two things, as a package does the same in both: the
+app left it out, or there is no such thing here. The plan says which of
+the two it was, to whoever builds. A system that has no such question
+says "granted". Where only the use itself tells, as on Windows, the state
+is "ask" and the use decides. Velvet never asks by itself. The states are
+those of the web's
+[Permissions API](https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API)
+and the two functions those of .NET MAUI's
+[permissions](https://learn.microsoft.com/en-us/dotnet/maui/platform-integration/appmodel/permissions),
+without its six states.
 
 Use `velt dev` to run the app and `velt build` to build it. The proposed
 package command `velt pack` makes the archive. `velt pack --plan` prints

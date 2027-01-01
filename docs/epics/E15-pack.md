@@ -37,7 +37,7 @@ Made target/android/staging/notes-1.0.0-android-arm64.apk
 $ velt pack --help
 Make a release package in target/<system>/<variant>/.
 Usage  velt pack [system] [--variant name] [--plan] [signing options]
-       velt tool velvet pack [system] [--variant name] [--plan] [signing options]
+       velt tool velvet/app pack [system] [--variant name] [--plan] [signing options]
 System  windows, mac, linux, android, ios or web. Default is this computer.
 Variant  store unless named.
 Android  --keystore file --alias name [--passwords-stdin]
@@ -120,7 +120,7 @@ name missing Apple options. A complete plan cannot prove the key works.
 
 ## One copy of the command
 
-Both `velt pack` and the explicit `velt tool velvet pack` run the same
+Both `velt pack` and the explicit `velt tool velvet/app pack` run the same
 entry. Put it at `packages/native/src/tools/pack.velt` in `velvet/native`,
 already a direct dependency of Hello, Hearth and the valley. Keep its
 parts and data under `src/tools/pack/` too. Only `src/` travels in the

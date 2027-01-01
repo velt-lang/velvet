@@ -1,0 +1,281 @@
+// app: an iPhone's app as its files: the program it takes, the catalogue that Apple's compiler is given, and what is in the `.app` and what is
+// refused. All of it with made-up programs and pictures, on any system.
+import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { PackedFile } from "../src/command";
+import { phoneBundle, phoneCatalogue, PhoneParts, Shown } from "../src/tools/pack/ios";
+import { askedOfPhone, unfitForPhone } from "../src/tools/pack/macho";
+import { Place } from "../src/tools/pack/paths-inside";
+import { plistOf } from "../src/tools/pack/plist";
+import { listOf } from "./made-phone";
+import { pictureOf, pngOf } from "../src/tools/pack/png";
+import { Entry } from "../src/tools/pack/tar";
+import { heldInZip, zipOf } from "../src/tools/pack/zip";
+import { macProgramOf } from "./made-mac";
+
+const METAL = "/System/Library/Frameworks/Metal.framework/Metal";
+const DEVICE = macProgramOf([METAL], "17.4", { platform: 2 });
+
+describe("an iPhone's program", () => {
+  it("is for a device or for the simulator, which are two systems, and never a Mac's", () => {
+    const simulator = macProgramOf([], "17.4", { platform: 7 });
+    expect(askedOfPhone(DEVICE, false).libraries.join()).toBe(
+      `/usr/lib/libSystem.B.dylib,${METAL}`,
+    );
+    expect(askedOfPhone(simulator, true).minimum).toBe("17.4");
+    expect(() => askedOfPhone(DEVICE, true)).toThrow("that is no program for the simulator");
+    expect(() => askedOfPhone(simulator, false)).toThrow("that is no program for a device");
+    for (const other of [macProgramOf([], "17.4"), macProgramOf([], "17.4", { older: true })]) {
+      expect(() => askedOfPhone(other, false)).toThrow("that is no program for a device");
+    }
+    expect(() => askedOfPhone(utf8Encode("no"), false)).toThrow(
+      "that is no program for iPhones with Apple's chips",
+    );
+  });
+
+  it(
+    "doesn't fit when it needs a newer iOS than is promised, or loads what no app is given",
+    () => {
+      const all = (minimum: string, libraries: string[]): string => unfitForPhone(
+        { minimum, libraries },
+        "17.4",
+        "one",
+      ).join("|");
+      expect(all("17.4", ["/usr/lib/a.dylib", METAL])).toBe("");
+      expect(all("17.10", ["@rpath/b.dylib", "/System/Library/PrivateFrameworks/C"])).toBe(
+        "one needs iOS 17.10, more than 17.4|one needs @rpath/b.dylib, which iOS gives no app|" +
+          "one needs /System/Library/PrivateFrameworks/C, which iOS gives no app",
+      );
+      expect(all("", [])).toBe("one needs iOS of no age it tells, more than 17.4");
+      expect(all("17.4", ["/usr/lib/../../private/x.dylib"])).toContain(
+        "x.dylib, which iOS gives no app",
+      );
+      // (To the last of its numbers.)
+      const later = askedOfPhone(macProgramOf([], "17.4", { platform: 2, last: 9 }), false);
+      expect(all(later.minimum, [])).toBe("one needs iOS 17.4.9, more than 17.4");
+    },
+  );
+
+  it("is refused when it is cut off: a part of it would reach past its end", () => {
+    const length = macProgramOf([], "17.4", { platform: 2, part: [0, 0] }).length as i64;
+    const asked = (part: [i64, i64]) => () => askedOfPhone(
+      macProgramOf([], "17.4", { platform: 2, part }),
+      false,
+    );
+    expect(asked([0, length])().minimum).toBe("17.4");
+    expect(asked([length, 0])().minimum).toBe("17.4");
+    for (const part of [
+      [0, length + 1],
+      [1, length],
+      [-1, 1],
+      [1, -1],
+      [0x7fffffffffffffff, 1],
+    ] as [i64, i64][]) {
+      expect(asked(part)).toThrow("the program is cut off");
+    }
+  });
+});
+
+/** A picture of one colour. `clear`: how solid its first pixel is. */
+function square(side: i64, solid: u8 = 255, height: i64 = side): u8[] {
+  const pixels: u8[] = [];
+  for (let i: i64 = 0; i < side * height; i += 1) {
+    pixels.push(200, 100, 0, i === 0 ? solid : 255);
+  }
+  return pngOf({ width: side, height, pixels });
+}
+
+const WHOLE = square(1024);
+const shown: Shown = { icon: WHOLE, background: "", dark: "", image: null };
+const textOf = (all: readonly Entry[], path: string): string => utf8DecodeLossy(
+  all.find((one) => one.path === `Assets.xcassets/${path}`)!.bytes,
+);
+
+describe("the catalogue of an iPhone's app", () => {
+  it(
+    "has the icon as it is when it is full, and no colour or picture that the app doesn't name",
+    () => {
+      const all = phoneCatalogue(shown);
+      expect(all.map((one) => one.path).join()).toBe(
+        "Assets.xcassets/Contents.json,Assets.xcassets/AppIcon.appiconset/Contents.json,Assets.xcassets/AppIcon.appiconset/icon.png",
+      );
+      expect(all[2].bytes === WHOLE || all[2].bytes.every((byte, i) => byte === WHOLE[i])).toBe(
+        true,
+      );
+      const icon = JSON.parseValue(textOf(all, "AppIcon.appiconset/Contents.json"));
+      expect(icon.stringify()).toBe(
+        `{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}`,
+      );
+    },
+  );
+
+  it("has the first frame's colour, its dark one and its picture", () => {
+    const all = phoneCatalogue({ ...shown, background: "#FF0033", dark: "#000000", image: [1, 2] });
+    const colour = JSON.parseValue(
+      textOf(all, "LaunchBackground.colorset/Contents.json"),
+    ).stringify();
+    expect(colour).toContain(`"red":"1.000","green":"0.000","blue":"0.200","alpha":"1.000"`);
+    expect(colour).toContain(
+      `{"appearances":[{"appearance":"luminosity","value":"dark"}],"idiom":"universal","color":`,
+    );
+    expect(textOf(all, "LaunchImage.imageset/image.png").length).toBe(2);
+    expect(textOf(all, "LaunchImage.imageset/Contents.json")).toContain(`"filename": "image.png"`);
+    expect(
+      textOf(
+        phoneCatalogue({ ...shown, background: "#ff0033" }),
+        "LaunchBackground.colorset/Contents.json",
+      ),
+    ).not.toContain("dark");
+    expect(() => phoneCatalogue({ ...shown, background: "red" })).toThrow(
+      "launch's red is no colour",
+    );
+    expect(() => phoneCatalogue({ ...shown, background: "#12345g" })).toThrow("is no colour");
+  });
+
+  it(
+    "lays an icon that one can see through on the first frame's colour, and refuses it without one",
+    () => {
+      const icon = square(1024, 51);
+      expect(() => phoneCatalogue({ ...shown, icon })).toThrow("one can see through the icon");
+      const all = phoneCatalogue({ ...shown, icon, background: "#0064FF" });
+      const made = pictureOf(all[2].bytes).pixels;
+      // (A fifth of 200, 100, 0 and four fifths of 0, 100, 255.)
+      expect(made.slice(0, 8).join()).toBe("40,100,204,255,200,100,0,255");
+    },
+  );
+
+  it("makes a larger icon the right size, and refuses a small one or one that is no square", () => {
+    const made = pictureOf(phoneCatalogue({ ...shown, icon: square(1030) })[2].bytes);
+    expect(`${made.width} ${made.height}`).toBe("1024 1024");
+    expect(() => phoneCatalogue({ ...shown, icon: square(64) })).toThrow(
+      "the icon has 64 x 64 pixels: a square of at least 1024 is wanted",
+    );
+    expect(() => phoneCatalogue({ ...shown, icon: square(1024, 255, 1030) })).toThrow(
+      "1024 x 1030",
+    );
+  });
+});
+
+const file = (path: string, text: string): PackedFile => ({ path, text });
+const entry = (path: string): Entry => ({ path, starts: false, bytes: utf8Encode(path) });
+const FILES: PackedFile[] = [
+  file("packed.txt", "no"),
+  file("hello.entitlements", "no"),
+  file("Info.plist", listOf(["<key>CFBundleName</key><string>Hello</string>"])),
+  file("PrivacyInfo.xcprivacy", "<plist/>"),
+  file("sv.lproj/InfoPlist.strings", "hej"),
+];
+const PLACES: Place[] = [{ kind: "your own folder", path: "/Users/someone" }];
+const PARTS: PhoneParts = {
+  name: "hello",
+  title: "Hello: There",
+  program: DEVICE,
+  simulator: false,
+  least: "17.4",
+  kit: "26.1",
+  files: FILES,
+  pictures: [entry("Assets.car"), entry("AppIcon60x60@2x.png")],
+  lines: plistOf(listOf(["<key>CFBundleIcons</key><dict><key>a</key><true/></dict>"])),
+  profile: [1],
+  assets: [entry("assets/a.txt"), entry("package-assets/acme.chimes/tap.wav")],
+  licences: "MIT\n",
+};
+
+describe("the app of an iPhone", () => {
+  it(
+    "has the program, which alone may be started, among its files, and what the build adds to its Info.plist",
+    () => {
+      const made = phoneBundle(PARTS, PLACES);
+      expect(made.wrong.join()).toBe("");
+      expect(
+        made.entries
+          .map((one) => `${one.path.replace("Hello- There.app/", "")}${one.starts ? "*" : ""}`)
+          .toSorted()
+          .join(),
+      ).toBe(
+        "AppIcon60x60@2x.png,Assets.car,Info.plist,LICENCES.txt,PrivacyInfo.xcprivacy,assets/a.txt,embedded.mobileprovision,hello*," +
+          "package-assets/acme.chimes/tap.wav,sv.lproj/InfoPlist.strings",
+      );
+      const info = plistOf(
+        utf8DecodeLossy(made.entries.find((one) => one.path.endsWith("/Info.plist"))!.bytes),
+      );
+      expect(info.names.join()).toBe(
+        "CFBundleName,LSRequiresIPhoneOS,DTPlatformName,DTPlatformVersion,DTSDKName,CFBundleIcons",
+      );
+      expect([info.textAt("DTPlatformName"), info.textAt("DTSDKName")].join()).toBe(
+        "iphoneos,iphoneos26.1",
+      );
+      expect(info.at("CFBundleIcons")!.isSet("a")).toBe(true);
+    },
+  );
+
+  it("for the simulator has no profile, and says that it is for that", () => {
+    const program = macProgramOf([], "17.4", { platform: 7 });
+    const made = phoneBundle({ ...PARTS, simulator: true, profile: null, program }, PLACES);
+    expect(made.wrong.join()).toBe("");
+    expect(made.entries.some((one) => one.path.endsWith("mobileprovision"))).toBe(false);
+    expect(
+      utf8DecodeLossy(made.entries.find((one) => one.path.endsWith("/Info.plist"))!.bytes),
+    ).toContain("<string>iphonesimulator26.1</string>");
+  });
+
+  it(
+    "is none when something is missing, said twice, in another's place, or names a folder of the machine",
+    () => {
+      const wrong = (other: PhoneParts): string => {
+        const made = phoneBundle(other, PLACES);
+        expect(made.entries.length).toBe(0);
+        return made.wrong.join("|");
+      };
+      expect(wrong({ ...PARTS, files: [], pictures: [] })).toBe(
+        "the plan wrote no Info.plist: nothing is packed|the plan wrote no PrivacyInfo.xcprivacy: nothing is packed|actool made no Assets.car: nothing is packed",
+      );
+      expect(wrong({ ...PARTS, program: macProgramOf([], "18.0", { platform: 2 }) })).toBe(
+        "hello needs iOS 18.0, more than 17.4",
+      );
+      expect(wrong({ ...PARTS, program: utf8Encode("no") })).toContain("hello: that is no program");
+      expect(wrong({ ...PARTS, name: "Assets" })).toBe(
+        "Assets can't be the program's name: something else in the app has it",
+      );
+      const twice = FILES.map(
+        (one) =>
+          one.path !== "Info.plist"
+            ? one
+            : file("Info.plist", listOf(["<key>DTSDKName</key><string>x</string>"])),
+      );
+      expect(wrong({ ...PARTS, files: twice })).toBe(
+        "DTSDKName is the build's to say: take it out of ios.plist",
+      );
+      const other = FILES.map(
+        (one) => one.path !== "Info.plist" ? one : file("Info.plist", "<plist/>"),
+      );
+      expect(wrong({ ...PARTS, files: other })).toContain("doesn't end as it is written here");
+      const text = "at /Users/someone/one.velt";
+      expect(wrong({ ...PARTS, program: macProgramOf([], "17.4", { platform: 2, text }) })).toBe(
+        "hello names your own folder of this machine. A build path remains.",
+      );
+      expect(wrong({ ...PARTS, assets: [entry("assets/../x")] })).toContain("is no path inside");
+    },
+  );
+});
+
+describe("a zip file that says who may start what", () => {
+  it(
+    "says it of each entry, as made on a system that has such rights, and is the same file otherwise",
+    () => {
+      const entries: Entry[] = [{ path: "a", starts: true, bytes: [1] }, entry("b")];
+      const all = zipOf(entries, (path) => 0, true);
+      expect(heldInZip(all).map((one) => one.path).join()).toBe("a,b");
+      // (Each line of the list: who made it in its sixth byte, and the rights in its last four before the place.)
+      const from = (all.length as i64) - 22 - 47 * 2;
+      const rights = [0, 47].map((at) => {
+        const line = all.slice((from + (at as i64)) as f64, (from + (at as i64) + 47) as f64);
+        return `${line[5]} ${((line[40] as i64) + (line[41] as i64) * 256).toString(8)}`;
+      });
+      expect(rights.join()).toBe("3 100755,3 100644");
+      const plain = zipOf(entries);
+      expect(plain.length).toBe(all.length);
+      expect([plain[from + 5], plain[from + 40], plain[from + 41]].join()).toBe("0,0,0");
+    },
+  );
+});

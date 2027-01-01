@@ -1,7 +1,7 @@
 // router (internal): `Spot`, all that one address of the app comes to: its place, and the layouts and the page that show it, level by level.
 
 import { Signal } from "velvet/core";
-import type { Line } from "./entry";
+import type { Line, Said } from "./entry";
 import { placeOf } from "./resolve";
 import { Place } from "./route";
 import type { Found } from "./table";
@@ -64,15 +64,20 @@ export class Spot {
 
   /** The title that the table says. */
   get usual(): string {
-    const title: any = this.found.page?.options?.title;
-    return `${typeof title === "function" ? title(this.at) : title ?? ""}`;
+    const title = this.found.page?.options?.title;
+    return title === undefined ? "" : typeof title === "string" ? title : title(this.at);
   }
 }
 
-/** What the nearest of these levels says for `what`, from the one at `from` outwards: an option of its line. `undefined`: none does. */
-export function nearest(levels: readonly Level[], from: number, what: string): any {
+/** What the nearest of these levels says, from the one at `from` outwards: of its line's options what `of` gives. `undefined`: none does. */
+export function nearest<T>(
+  levels: readonly Level[],
+  from: number,
+  of: (said: Said) => T | undefined,
+): T | undefined {
   for (let i = from; i >= 0; i--) {
-    const said: any = levels[i].line?.options?.[what];
+    const all = levels[i].line?.options;
+    const said = all === undefined ? undefined : of(all);
     if (said !== undefined) {
       return said;
     }

@@ -1,5 +1,5 @@
 // native, in a browser: an app's settings in the page's localStorage: `kept-page.velt` calls these. (velvet/platform's platform.mjs says how a page
-// takes such a module in.) The key has the page's path and the app's name. A browser keeps 5 MiB for each address; a private window
+// takes such a module in.) The key has the app's folder on its site, whichever address in it was opened, and the app's name. A browser keeps 5 MiB for each address; a private window
 // forgets them when it is closed, and Safari forgets those of a page on which nobody pressed for seven days of its use.
 //
 // The page's half has the storage. It gives the program all there is at the start, and what another tab writes, so that the program reads without
@@ -116,5 +116,6 @@ kept.page = (_, program) => {
       program.tell("wrote", wrong);
     },
   };
-  return { home: location.pathname.replace(/\/index\.html$/, "/").replace(/\/$/, ""), texts: all(), hidden: hidden() };
+  // (Where the page says its folder, by `<base>`, that is it: who opens the app by a link into it has the same settings.)
+  return { home: new URL(document.baseURI).pathname.replace(/\/index\.html$/, "/").replace(/\/$/, ""), texts: all(), hidden: hidden() };
 };

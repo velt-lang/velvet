@@ -9,7 +9,7 @@ let packed;
 
 /** The program in eight pieces, one after the other. */
 export function odd(path, body, _, response) {
-  if (path !== "/program.wasm") return false;
+  if (!path.endsWith("/program.wasm")) return false;
   const headers = { "content-type": "application/wasm", "cache-control": "no-store" };
   const sent = way === "gzip" ? (packed ??= gzipSync(body, { level: 1 })) : body;
   if (way === "gzip") headers["content-encoding"] = "gzip";

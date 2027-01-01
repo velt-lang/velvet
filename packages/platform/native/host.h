@@ -46,6 +46,10 @@ vui_next vui_host_begin(void (*wake)(void *context), void *context);
 // line of; a second telling is let go. Nothing that comes from outside the packed app, as a link or what started it, is ever given
 // here.
 void vui_host_variant(const char *name);
+// What the app said yes to (the camera, the microphone …), as the packer wrote it beside that name: the names of app.config.velt with a blank
+// between them, "" for none. Before `vui_host_begin`, once. Not called, or NULL: it said yes to nothing, which is right for a package
+// that was packed before this was there. The program asks for it with `vui_app_allows`.
+void vui_host_allows(const char *names);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
 void vui_host_end(void);

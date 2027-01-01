@@ -2,7 +2,8 @@
 # scripts/check.sh [--full]: what a change must pass before it is merged: format, no OS's code outside
 # its place, no file too long, every package's tests (they build and type-check it), the apps' builds.
 # --full: also proves the tests can fail (scripts/mutate.sh), looks into built programs, and checks the types of whole packages, with what
-# no test and no app reaches (velt check, some half an hour). Whoever makes a round runs that once.
+# no test and no app reaches (velt check, some half an hour). Whoever makes a round runs that once. With WEB=1 it also builds a game for a browser
+# and has it played there.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
@@ -20,6 +21,8 @@ step "Windows code in its place" scripts/os-code.sh windows
 step "Linux code in its place" scripts/os-code.sh linux
 step "code out of its place is found" scripts/os-code-test.sh
 step "breaks match the code" scripts/breaks.pl
+step "each break once" scripts/rows-once.pl
+step "one that stands twice is found" scripts/rows-once-test.sh
 step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
 step "scripts that an old bash reads" scripts/old-bash.sh
@@ -30,6 +33,8 @@ step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
 step "no cast to a function type in the framework" scripts/function-casts.pl
 step "such casts are found" scripts/function-casts-test.sh
+step "no code asks which system it is on" scripts/asks-system.pl
+step "who asks is found" scripts/asks-system-test.sh
 step "no new any in the packages" scripts/any.pl
 step "a new one is found" scripts/any-test.sh
 step "a server takes in no proxy" scripts/server-needs.pl
@@ -65,6 +70,8 @@ if [ "${1:-}" = --full ]; then
   step "the code editor starts" scripts/starts.sh apps/code/target/velt/code
   # (After tune.sh, which makes files that one of them needs.)
   step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
+  # (In a browser, as the apps of outside-test.sh: with WEB=1.)
+  [ "${WEB:-}" != 1 ] || step "a game's page, played by fingers" scripts/web/lamplight-page.sh
   step mutations scripts/mutate.sh
 fi
 exit $bad

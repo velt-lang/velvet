@@ -156,6 +156,21 @@ void vui_told_variant(const char *name) {
   }
 }
 
+// What the app said yes to. Nobody is asked for what isn't in it, so what can't be kept is nothing.
+static char allows[VUI_ALLOWS_MOST + 1];
+static int allows_told;
+const char *vui_app_allows(void) { return allows; }
+void vui_told_allows(const char *names) {
+  size_t n = strlen(names);
+  if (allows_told || n > VUI_ALLOWS_MOST) {
+    fprintf(stderr, "velvet: what the packed app said yes to was %s\n", allows_told ? "told twice: the first holds" : "too long: it counts as nothing");
+    allows_told = 1;
+    return;
+  }
+  allows_told = 1;
+  memcpy(allows, names, n + 1);
+}
+
 // What came before there was a window.
 enum { KEPT = 16 };
 static char *kept[KEPT];
@@ -187,6 +202,7 @@ void vui_test_covered(vui_window *w, const double all[5], double seconds) { vui_
 int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge) { return vui_told_back(w, what, how_far, edge); }
 void vui_test_link_in(vui_window *w, const char *url) { vui_told_link(w, url); }
 void vui_test_variant(const char *name) { vui_told_variant(name); }
+void vui_test_allows(const char *names) { vui_told_allows(names); }
 void vui_test_types_on_screen(int32_t on) { vui_told_types_on_screen(on); }
 int32_t vui_test_asked_keyboard(vui_window *w) { return vui_asked_keyboard(w); }
 int32_t vui_test_takes_back(vui_window *w) { return vui_takes_back(w); }

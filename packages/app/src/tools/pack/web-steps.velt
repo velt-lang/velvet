@@ -1,0 +1,177 @@
+// app (internal): the steps by which an app is packed for the web: which of the two it is, a window in a page or a server that writes its pages, and
+// each of them built, looked through and put in its place.
+
+import { gzip } from "velt/compress";
+import { Gathered } from "../../project";
+import { MANIFEST_FILE } from "../../web-manifest";
+import { filesIn, Job } from "./job";
+import { Done, Machine, NONE } from "./machine";
+import { licencesText } from "./notices";
+import { doubtful, notForOthers, privateKey } from "./not-for-others";
+import { serving, webFolder } from "./web";
+import { Entry } from "./tar";
+import { webIcons } from "./web-icons";
+import { readsOf, serverArchive, serverFolder } from "./web-server";
+
+/** What an app on the web is, by the packages that it has; `wrong`: why neither. */
+type OnWeb = { said: string; server: bool; wrong: string };
+
+/** Nothing is guessed from the app's files: a window and a server are two programs, and a package has one. */
+export function onWeb(found: Gathered): OnWeb {
+  const has = (name: string): bool => found.packages.some(
+    (one) => one.ships && one.led.endsWith(` -> ${name}`),
+  );
+  const [window, server] = [has("velvet/native"), has("velvet/web/ssr")];
+  const wrong =
+    window && server
+      ? "This package has a window and a server. Pack them from a package each."
+      : window || server
+        ? ""
+        : "Web needs velvet/native or velvet/web/ssr. Install the app's dependencies.";
+  return { said: server ? "pages that a server writes" : "a window in a page", server, wrong };
+}
+
+/** So many bytes, as one reads it. */
+function inMegabytes(bytes: i64): string {
+  return `${((bytes as f64) / 1000000.0).toFixed(1)} MB`;
+}
+
+/** Builds a window in a page and puts its folder in the place of the last one. */
+export function page(machine: Machine, job: Job, done: Done): Done {
+  const { plan, program } = job;
+  const head = `Web ${plan.variant}`;
+  const inside = `target/web/${plan.variant}`;
+  const built = `${machine.folder}/${inside}/work/page`;
+  // (Before the build, which takes minutes.)
+  const icons = webIcons(plan, (path) => machine.bytes(`${machine.folder}/${path}`));
+  if (icons.wrong.length > 0) {
+    done.err.push(...icons.wrong);
+    return done.stop(1, NONE);
+  }
+  const code = machine.build(machine.folder, built, "web");
+  if (code !== 0) {
+    return done.stop(1, `${head} stopped at velt build (exit ${code}). ${NONE}`);
+  }
+  // (By its real path: `target/` may be a link, to a larger disk, and it is ours and not a folder that somebody filled.)
+  const [of, own] = [
+    filesIn(machine, machine.tree.real(built) ?? built, "", {
+      said: "the built page",
+      whose: "the page's",
+    }),
+    filesIn(machine, `${machine.folder}/assets`, "assets/"),
+  ];
+  if (typeof of === "string" || typeof own === "string") {
+    return done.stop(1, `${typeof of === "string" ? of : own} ${NONE}`);
+  }
+  const licences = licencesText(plan.settings.text(["title"]) ?? program.name, job.notices);
+  const parts = {
+    plan,
+    name: program.name,
+    built: of,
+    assets: [...own, ...job.brought],
+    icons: icons.entries,
+    manifest: job.files.find((one) => one.path === MANIFEST_FILE)?.text ?? "",
+    licences,
+  };
+  const keys = parts.assets.map(privateKey).filter((why) => why !== "");
+  if (keys.length > 0) {
+    done.err.push(...keys);
+    return done.stop(1, NONE);
+  }
+  const site = webFolder(parts, machine.places);
+  if (site.wrong.length > 0) {
+    done.err.push(...site.wrong);
+    return done.stop(1, NONE);
+  }
+  const why = machine.put(`${machine.folder}/${inside}/site`, site.entries);
+  if (why !== "") {
+    return done.stop(1, `Cannot write ${inside}/site: ${why}. ${NONE}`);
+  }
+  const wasm = site.entries.find((one) => one.path === `${site.folder}/program.wasm`)!.bytes;
+  const sizes = [wasm.length as i64, gzip(wasm).length as i64].map(inMegabytes);
+  done.out.push(
+    `Made ${inside}/site/`,
+    `The program has ${sizes[0]}, ${sizes[1]} with gzip.`,
+    ...serving(plan.settings.text(["web", "scope"])),
+  );
+  return done;
+}
+
+/** The one folder with a point before its name that a site hands out (RFC 8615): an app's links and where to report a hole are looked for there. */
+const WELL_KNOWN = ".well-known";
+
+/** What anybody may fetch: the visible files of `public/`, and those of its `.well-known/`; or why not, as a text. */
+function openFiles(machine: Machine): Entry[] | string {
+  const whose = "the app's public";
+  const seen = filesIn(machine, `${machine.folder}/public`, "public/", { said: "public", whose });
+  if (typeof seen === "string") {
+    return seen;
+  }
+  const said = `public/${WELL_KNOWN}`;
+  const known = filesIn(machine, `${machine.folder}/${said}`, `${said}/`, { said, whose });
+  return typeof known === "string" ? known : [...seen, ...known];
+}
+
+/** What begins with a point right in `assets/` or `public/`, and so stays behind: whoever put it there may miss it. */
+function leftBehind(machine: Machine): string[] {
+  return ["assets", "public"].flatMap(
+    (folder) => (machine.tree.names(`${machine.folder}/${folder}`) ?? [])
+      .filter((name) => name.startsWith(".") && `${folder}/${name}` !== `public/${WELL_KNOWN}`)
+      .toSorted()
+      .map((name) => `${folder}/${name} begins with a point and stays behind`),
+  );
+}
+
+/** Builds an app whose server writes its pages, and writes its archive for a machine with Linux. */
+export function server(machine: Machine, job: Job, done: Done): Done {
+  const { plan, program } = job;
+  const head = `Web ${plan.variant}`;
+  const inside = `target/web/${plan.variant}`;
+  const built = `${machine.folder}/${inside}/work/${program.name}`;
+  // (Before the build, which takes minutes. Whatever else lies beside the app, a folder with its data too, is never looked at.)
+  const own = filesIn(machine, `${machine.folder}/assets`, "assets/");
+  const open = openFiles(machine);
+  if (typeof own === "string" || typeof open === "string") {
+    return done.stop(1, `${typeof own === "string" ? own : open} ${NONE}`);
+  }
+  const assets = [...own, ...job.brought];
+  const held = [...assets, ...open].map(notForOthers).filter((why) => why !== "");
+  if (held.length > 0) {
+    done.err.push(...held);
+    return done.stop(1, NONE);
+  }
+  const notes = [...leftBehind(machine), ...[...assets, ...open].map(doubtful)].filter(
+    (one) => one !== "",
+  );
+  done.err.push(...notes.map((one) => `note: ${one}`));
+  const code = machine.build(machine.folder, built, "linux");
+  if (code !== 0) {
+    return done.stop(1, `${head} stopped at velt build (exit ${code}). ${NONE}`);
+  }
+  const bytes = machine.bytes(built);
+  if (bytes === null) {
+    return done.stop(1, `${head} stopped: the program velt build made can't be read. ${NONE}`);
+  }
+  const licences = licencesText(plan.settings.text(["title"]) ?? program.name, job.notices);
+  const made = serverArchive(
+    { plan, program, built: bytes, assets, open, licences },
+    machine.places,
+    machine.time,
+  );
+  const file = `${inside}/${serverFolder(program)}.tar.gz`;
+  const why = made.wrong.length > 0 ? "" : machine.write(`${machine.folder}/${file}`, made.bytes);
+  if (made.wrong.length > 0 || why !== "") {
+    done.err.push(...made.wrong, ...(why === "" ? [] : [`Cannot write ${file}: ${why}.`]));
+    return done.stop(1, NONE);
+  }
+  const reads = readsOf(plan).map((one) => one.name);
+  done.out.push(
+    `Made ${file}`,
+    reads.length === 0
+      ? "web.environment in app.config.velt names nothing: START.txt can't say what the server has to be given where it runs."
+      : `Where it runs the server has to be given ${reads.join(", ")}: START.txt in it says what for.`,
+    `It has ${open.length} ${open.length === 1 ? "file" : "files"} in public/, which everybody can read, and ${assets.length} of its own.`,
+    "It speaks http: https and compressing are the business of the server before it.",
+  );
+  return done;
+}
