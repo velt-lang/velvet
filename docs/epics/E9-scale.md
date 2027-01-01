@@ -66,16 +66,16 @@ sized(s, f) = s × (1 + (f − 1) × w(s))      w(s) = 1 up to 20 points, fallin
 At 2: 14 becomes 28, 20 becomes 40, 28 becomes 53.2, 40 becomes 70, 60 becomes 90. Below 1 it is the same function. The factor is held
 between 0.5 and 3.5; the order of sizes is kept for every factor below 5 (a fall to 0.5 at 40 already would turn it over at 3, below the iPhone's
 3.1), and a test says so for every size at 3.1 and 3.5. WCAG 1.4.4 asks that text can be
-made twice as large without loss; it is met for all text up to 20 points, and what is larger is large text already. A line height given as a
-multiple follows by itself; one given in points goes through the curve with its text's size, so the proportion is kept.
+made twice as large without loss; it is met for all text up to 20 points, and what is larger is large text already. A line height is a
+multiple of its text's size here, so it follows by itself.
 
 ### What grows, and how a `Style` says it
 
 Nothing is said at an element. It goes by the field, in the one place where a style's numbers become layout's:
 
-| Grows as its text (`sized`) | Grows beside it: by `sized(s, f) / s` of the element's own font size | Never |
+| Grows as its text (`sized`) | Grows beside it: as running text does, by the factor itself, and never below what is written | Never |
 |---|---|---|
-| `fontSize`, a `lineHeight` in points, `letterSpacing` | `minHeight`, a symbol's size (`<Icon>`, a check, a caret's arrow) | `padding…`, `gap`, `margin…`, `minWidth`, `width`, `height`, `maxWidth`, lines and borders, radii, shadows, pictures, offsets, everything in a canvas or a 3D view |
+| `fontSize`, `letterSpacing` | `minHeight`, a symbol's size (`<Icon>`, a check, a caret's arrow) | `padding…`, `gap`, `margin…`, `minWidth`, `width`, `height`, `maxWidth`, lines and borders, radii, shadows, pictures, offsets, everything in a canvas or a 3D view |
 
 Room doesn't grow: at 2, and at the iPhone's 3.1, it would eat the width of a phone that the words need. A row is higher all the same, by
 its text and its `minHeight`, and a column that was written as 320 wide stays 320 and shows fewer words to a
