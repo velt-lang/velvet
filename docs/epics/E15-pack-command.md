@@ -232,7 +232,8 @@ icon, no `install.sh`).
   remember which file is private: what
   the app has in `public/` beside its `package.velt` goes to `share/public/`,
   `assets/` stays the program's. A name that begins with a point goes along
-  in neither, and a link that leads out stops the pack, as today: it is the
+  in neither, which the pack says, but for `public/.well-known/`, where others
+  look for an app's links and a security address, and a link that leads out stops the pack, as today: it is the
   same walk as for `assets/`.
 - **Where the secrets are not.** Not in the archive, and not in the plan or in
   a message. A key, a password or a database's address is read by the
@@ -289,14 +290,14 @@ machine: each is one line of somebody else's tool around this archive.
    with the gallery. `web-app.sh` and `page-folder.mjs` go when each app
    that is opened in a browser has an `app.config.velt`, and the pinned
    Velt starts `velt pack`; `told.mjs` goes then too.
-4. **Done, but for a clean system.** Pages with a server, by the shelf, without
-   a script: `web-server.velt` names the entries, `not-for-others.velt` says
-   what stops a pack. `scripts/web/shelf-packed.sh` leaves a key, a database,
-   a folder of data and an `.env` beside the app and looks that none of it
-   is in the archive; unpacks that elsewhere, starts the program from another
-   folder with an empty environment, asks for what nobody may have, and walks
-   through it with scripts off. A system with nothing of ours on it is still
-   to come: that takes a container.
+4. **Done.** Pages with a server, by the shelf, without a script:
+   `web-server.velt` names the entries, `not-for-others.velt` says what stops
+   a pack. `scripts/web/shelf-packed.sh` leaves a key, a database, a folder of
+   data and an `.env` beside the app and looks that none of it is in the
+   archive; unpacks that elsewhere, starts the program from another folder with
+   an empty environment, and walks through it with scripts off. Once by hand
+   the same archive ran in a bare Ubuntu 22.04, in a container with nothing
+   of ours: glibc 2.35, no user's rights, a disk that can't be written.
 5. The script, with the shelf, when the compiler writes one.
 6. A small server of files for trying a folder on one's own machine, so that
    nobody needs another program to look at their page. Proposed as a second
