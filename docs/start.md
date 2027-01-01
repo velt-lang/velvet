@@ -5,7 +5,17 @@ server that are called with their types, and the same app in a window. Each step
 `scripts/outside-test.sh --start` installs each step by version from a registry in a folder of its own, checks every file, runs it, and opens its page
 in a browser. `scripts/outside/guide.pl docs/start.md` fails when this page and those files differ.
 
-You need Velt, and a folder. The folder's `package.velt` names what the app uses, and whose tags its JSX has: a page's.
+You need Velt (https://github.com/velt-lang/velt says how it is installed; `velt --version` says which one you have) and an empty folder. Three things
+to know before the first step:
+
+- **Where a file goes.** A block's heading names the file in this repository. In your folder it is what follows the step's number:
+  `scripts/outside/start/1/src/count.velt` is `src/count.velt`.
+- **Each step goes on in the folder of the one before.** A file that a step doesn't show is as it was. Where a block shows a part of a file, the text
+  before it says so, and the whole file is in the step's folder here.
+- **Until Velvet's packages are in Velt's registry** (with Velt 0.7.0), `velt install` finds them only where somebody has published them: the trial
+  above does that for itself, in a checkout of this repository. That is how the steps run today.
+
+The folder's `package.velt` names what the app uses, each with the versions it takes, and whose tags its JSX has (`jsx`): here HTML's, a page's.
 
 ## 1. A component
 
@@ -24,8 +34,9 @@ export const pkg: Package = {
 };
 ```
 
-A component is a function that is set up once and returns what it shows. `signal` holds a value; whatever reads `pressed.value` is shown anew when it
-changes, and nothing else is.
+A component is a function that is set up once and returns what it shows, as a function: the outer one runs once, the inner one whenever something it
+read has changed. The outer one is handed what a component may use, of which this one takes `signal`. `signal` holds a value; whatever reads
+`pressed.value` is shown anew when it changes, and nothing else is. Between `<` and `>` stands the type of the component's props: this one has none.
 
 **`scripts/outside/start/1/src/count.velt`**
 ```tsx
@@ -41,7 +52,9 @@ export const Count = component<{}>(({ signal }) => {
 });
 ```
 
-A server can write it as it is. This one writes it once and ends:
+A server can write it as it is. This one writes it once and ends. Velt runs a program's `main` by itself. A page is always written for a request, which
+says who asks and for what, and a `ServerOut` is that request's page while it is written; here a request is made up. A component is called with its props
+and where it is written to:
 
 **`scripts/outside/start/1/src/main.velt`**
 ```tsx
@@ -75,7 +88,7 @@ export const App = component<{}>(() => () => (
 ```
 
 The server answers every address with the page: a document around the app (`<!--app-->` is where it goes), and the script that makes it alive. Velt's own
-web server is a package, `velt/net/http/server`, and stands in `package.velt` beside Velvet's.
+web server is a package, `velt/net/http/server`, and stands in `package.velt` beside Velvet's, as one more line of `dependencies` under that name.
 (Until it is in Velt's registry, with Velt 0.7.0, that line names it in Velt's repository at the compiler's own commit: `{ git: "https://github.com/velt-lang/velt", rev: "<the commit>", path: "packages/http-server" }`. The trial publishes it to its own registry and installs it by version.)
 
 **`scripts/outside/start/2/src/server.velt`**
@@ -104,11 +117,13 @@ async function main() {
 }
 ```
 
-`velt run src/server.velt`, and `http://127.0.0.1:3000` shows the heading and the button, written by the server, readable without any script.
+`velt run src/server.velt`, and `http://127.0.0.1:3000` shows the heading and the button, written by the server, readable without any script. The program
+runs until it is stopped (Ctrl+C). `page.js` is read from the folder the program is started in; while there is none, the page still shows and the button
+counts nothing.
 
 The page's script is made from the same `src/app.velt`. When it has loaded, it takes over what the server wrote: no element is made anew, and a press
 counts. The command that builds it comes with Velt's next compiler and is named here then; until then the trial builds it with a stand-in out of this
-repository. The script tag says `defer`: what the server knows for the page is written after it, and has to be there first.
+repository, so outside of a checkout the steps up to 4 show what the server writes, and not yet a page that lives. The script tag says `defer`: what the server knows for the page is written after it, and has to be there first.
 
 How it looks is an ordinary stylesheet: a `.css` file beside the app, named in the document's head (`<link rel="stylesheet" href="/books.css">`) and
 handed out by the server as the script is, with `text/css`. No bundler and no plugin has a part in it; `apps/shelf/public/shelf.css` is one to read.
@@ -160,7 +175,8 @@ export const all = pages([
 ]);
 ```
 
-The app is the table of pages. `velvet/router` and `velvet/web/router` are two more lines in `package.velt`.
+The app is the table of pages. `velvet/router` and `velvet/web/router` are two more lines in `package.velt`, with `"^0.1.0"` as the others, and
+`velt install` once more. (`slots.default` is what stands inside the layout: the page. `key` says which row is which when the list changes.)
 
 **`scripts/outside/start/3/src/app.velt`**
 ```tsx
@@ -177,8 +193,8 @@ changes the page without a new document: the count in the layout stays what it w
 
 ## 4. Functions on the server
 
-What the app keeps is on the server. A page calls it by a function with its types. One file has a line for each function, for everybody; the text in
-quotes is its address.
+What the app keeps is on the server. A page calls it by a function with its types. One file has a line for each function, for everybody: between `<`
+and `>` what is sent and what comes back, and the text in quotes is its address. `velvet/rpc` and `velvet/session` are two more lines in `package.velt`.
 
 **`scripts/outside/start/4/src/books.velt`**
 ```tsx
@@ -195,7 +211,8 @@ export const books = {
 
 The answers are in a file that only the server's program has. Who may call is said first, and can't be left out: here `everyone`. What is sent is of its
 type, or the function doesn't run. An error that is meant for the caller is thrown as a `ServerFnError`; of any other the caller learns nothing.
-`invalidates` names what is another now.
+`invalidates` names what is no longer what it was: whoever shows something under that key asks for it again. (`shared` and `Mutex` are Velt's own and
+need no import.)
 
 **`scripts/outside/start/4/src/answers.velt`**
 ```tsx
@@ -244,7 +261,8 @@ export const bookAnswers = handlers(books, {
 
 A component asks with `useData`, under a key. On the server the function runs right there while the page is written, and its answer goes along with the
 page, so the script doesn't ask again. A press on the button calls the server over the network; the function names `"books"`, and the list, which is
-shown under that key, asks anew by itself.
+shown under that key, asks anew by itself. Until an answer is there, `.value` is `undefined`. These are the two components of `src/pages.velt` that
+change; the file also imports `books` from `./books` now, and the rest is step 3's.
 
 **`scripts/outside/start/4/src/pages.velt`**
 ```tsx
@@ -272,7 +290,8 @@ const One = component<PageProps<typeof book>>(({ props, useData }) => {
 ```
 
 The server gives each request to the functions first, and writes its pages inside of them. `known` is the address by which the server is known outside:
-say it on every server that others reach.
+say it on every server that others reach. Two parts of `src/server.velt`; the first also needs `createServerApp` from `velvet/rpc/server` among the
+imports.
 
 **`scripts/outside/start/4/src/server.velt`**
 ```tsx
@@ -299,9 +318,12 @@ async function answer(request: Request): Promise<Response> {
 
 ## 7. The same app in a window
 
+(Steps 5 and 6 are still to come: see the end of this page.)
+
 A page has HTML's tags and a window has its own (`<view>`, `<text>`), so a component that writes a tag belongs to one of them. What an app shares
 between the two is what has no tag: its state, what it works out, and the file of the server's functions. Here the counter's state moves into a
-component of its own, on `velvet/core`. It takes the button from whoever uses it, as a function.
+component of its own, on `velvet/core`. It takes the button from whoever uses it, as a function. The comment on a file's first line says whose tags
+the JSX of that one file has, where it isn't the folder's own.
 
 **`scripts/outside/start/7/src/counting.velt`**
 ```tsx
@@ -363,7 +385,9 @@ async function main() {
 }
 ```
 
-`package.velt` names `velvet/core` and `velvet/native` now, and says which packages may bring a library of the system along (`allowNative`).
+`package.velt` names `velvet/core` and `velvet/native` now, and says which packages may bring a library of the system along:
+`allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"]`. A window's sizes are numbers with a point (`24.0`): Velt tells whole numbers from
+others. The first build also makes the graphics library, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
 `velt run src/window.velt` opens the window; `velt run src/server.velt` is the page, as before. One folder, two programs, and the counter written once.
 
 What a window can't do yet: call the server. `books.all()` is the same line for a window, which says once where its server is (`connectTo` of
