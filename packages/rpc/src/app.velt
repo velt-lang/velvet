@@ -6,17 +6,23 @@ import type { Asker } from "velvet/session";
 import { SERVER } from "./ask";
 import { longer, textOf, tooLong } from "./body";
 import { InputError, OutOfDate, ServerFnError } from "./errors";
-import type { Issue } from "./errors";
 import { callerOf, fromWhere, misnamed, OURS, SIGN } from "./from";
 import type { Handled } from "./handle";
 import { Here, HERE } from "./here";
+import type { FormFault } from "./here";
 import type { AnswerOptions, ServerAppOptions } from "./options";
 import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
 import type { Ended } from "./run";
 import { tell } from "./told";
+import { again, cameFrom, faultOf, onwards, sentAsForm } from "./unscripted";
 
 class Told {
   already: bool = false;
+}
+
+/** What a browser sent as a form, once it is read: the fields that may be filled in again are taken from it. */
+class Kept {
+  body: string | null = null;
 }
 
 /** All addresses of functions begin so. */
@@ -86,7 +92,12 @@ export class ServerApp {
         site,
       );
     }
-    if (!/^application\/json *(;|$)/i.test(headers.get("content-type") ?? "")) {
+    // (A browser that sends a form by itself: no script, so no JSON, and nothing of ours in its headers.)
+    const form = handled.route.form && sentAsForm(headers);
+    if (form && site !== null) {
+      return refused(new ServerFnError(403, "This site may not send a form here."), site);
+    }
+    if (!form && !/^application\/json *(;|$)/i.test(headers.get("content-type") ?? "")) {
       return refused(new ServerFnError(415, "What is sent here is JSON."), site);
     }
     if (longer(headers, handled.largest)) {
@@ -100,8 +111,14 @@ export class ServerApp {
       gone: AbortSignal.any([request.signal, stop.signal]),
     };
     const response = { status: 200, headers: plain(site) };
+    const kept = new Kept();
+    const whole = (): Promise<string> => textOf(request, handled.largest, asker.gone);
+    const fields = async (): Promise<string> => {
+      kept.body = await whole();
+      return handled.fields(kept.body);
+    };
     const ended = await HERE.run(
-      new Place(this, asker),
+      new Place(this, asker, null),
       () => runCall(
         this.options,
         {
@@ -110,13 +127,28 @@ export class ServerApp {
           from: callerOf(headers, options?.from ?? "", this.options.proxies ?? 0),
           version,
           response,
-          sent: () => textOf(request, handled.largest, asker.gone),
-          shaped: true,
+          sent: form ? fields : whole,
+          shaped: !form,
         },
         stop,
         () => last.end(),
       ),
     );
+    if (form) {
+      const back = cameFrom(headers, this.options.known ?? origin);
+      const { error } = ended;
+      if (error === null) {
+        return onwards(this.options, handled, ended, response.headers, back);
+      }
+      const fault = faultOf(handled, error, kept.body);
+      const page = options?.page ?? null;
+      return await again(this.options, handled, request, error, back, page, (write, asked) => {
+        const written: Asker = { request: asked, last: new Last(null), gone: asker.gone };
+        return HERE.run(new Place(this, written, fault), () => write(asked)).finally(
+          () => written.last.end(),
+        );
+      });
+    }
     // (Headers that the function had set before its error tell of something that didn't happen.)
     return ended.error !== null
       ? refused(ended.error, site)
@@ -130,7 +162,9 @@ export class ServerApp {
    * They run right here, without a network, and one that the list doesn't have is an error that names it: `app.within(out, () => pageResponse(App, out, shell))`.
    */
   within<T>(asker: Asker, run: () => Promise<T>): Promise<T> {
-    return HERE.run(new Place(this, asker), run);
+    // (The page of a form that had something wrong in it is written inside of that form's answer, and stays so.)
+    const outer = HERE.getStore();
+    return HERE.run(new Place(this, asker, outer instanceof Place ? outer.wrong : null), run);
   }
   /** In the log and once: whoever runs the server has to know it, and nobody outside. */
   private misnamed(headers: Headers, ours: string): void {
@@ -157,11 +191,17 @@ export class ServerApp {
 class Place extends Here {
   readonly #app: ServerApp;
   readonly #asker: Asker;
+  /** What was wrong with a form, while its page is written again. */
+  readonly wrong: FormFault | null;
 
-  constructor(app: ServerApp, asker: Asker) {
+  constructor(app: ServerApp, asker: Asker, wrong: FormFault | null) {
     super();
     this.#app = app;
     this.#asker = asker;
+    this.wrong = wrong;
+  }
+  override fault(name: string): FormFault | null {
+    return this.wrong?.name === name ? this.wrong : null;
   }
   async call(name: string, sent: string, signal: AbortSignal | null): Promise<string> {
     const handled = this.#app.find(name);
@@ -244,11 +284,3 @@ function withKeys({ text, anew }: Ended): string {
     ? text
     : `${text.slice(0, -1)}${text === "{}" ? "" : ","}"k":${JSON.stringify(anew)}}`;
 }
-
-/** What was wrong with a form that a page has to show anew; the page's `useForm` finds it. */
-export type FormFault = {
-  name: string;
-  issues: Issue[];
-  error: string | null;
-  fields: Map<string, string>;
-};
