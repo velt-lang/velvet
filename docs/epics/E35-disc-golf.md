@@ -21,6 +21,26 @@ the bridge to the last three, with a safe way round the pool or a long throw ove
 Finish back on the terrace. Compare the nine scores with par and the best round. Play
 again against the ghost of that round, or just walk home.
 
+## A short round before nine
+
+Play three holes from [one level](../../apps/valley/assets/shore.level.json).
+The file names the first tee, the bounds and the practice basket. Each hole
+gives the mat, pin, par, advice from the tee and the next hole by name.
+Reordering lines cannot change the route.
+
+1. **Shore** goes from the clubhouse past the birch. Choose a side of the
+   trunk before the long drive.
+2. **Cabin** is shorter. The cabin at the far end of the way stands on the
+   direct line. Go wide of the corner or lift the disc over the roof.
+3. **Home** looks back across the pool. Try to carry the water with the
+   driver or make two shorter throws along the south bank.
+
+After the chains settle, show the throws and penalties for this hole beside
+the earlier scores. Point to the next mat and give the distance. Enter or
+the bottom button takes the player there. Until then a repeat replaces the
+last result. Keep the final card in view until the player starts another
+round. Practice beside the clubhouse leaves the round alone.
+
 ## What decides a throw
 
 - The game records the release step, pose, velocity, spin, disc and wind. Use metres,
@@ -110,6 +130,15 @@ the legal metre from the last point in bounds under
    builds, let the server settle the lie and send the result.
 
 ## How others do it
+
+- [Disc choice in a valley](https://discgolfvalley.se/news/swzfaqod99hizqopcwiu)
+  remembers a player's choice at a tee or distance and otherwise uses range.
+  Start with range alone. Show the selected disc and let the player change
+  it before pulling. A repeat keeps the exact release.
+- [A golf round on screen](https://www.sky-trak.com/pdf/e6golf.pdf#page=8)
+  shows distance, wind and score and offers a flyover and the next hole.
+  Give the next tee a direction and distance while the player reads the card.
+  Let them choose when to go, with no timer.
 
 - [Wind tunnel study, figures 5 and 7](https://shura.shu.ac.uk/14521/) measured lift,
   drag and moment from −5° to 15°. Its *simulation* launches at 20 m/s, 15° up,
