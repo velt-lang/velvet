@@ -14,28 +14,35 @@ framework=velvet-$(sed -n 's/^commit=\(....\).*/\1/p' "$VELVET_ROOT/scripts/fram
 # Velt's own packages of that commit, where that script has kept them beside the compiler: velt/net/http/server is in no registry before Velt 0.7.0.
 # $VELT_PACKAGES is their folder, and unset where they aren't: then scripts/framework-toolchain.sh fetches them.
 unset VELT_PACKAGES
-velt_packages=$(cat "${VELT_HOME:-$HOME/.velt}/links/$framework" 2> /dev/null)/packages
+# (A shell that ends at the first failure sources this too: a link that isn't there is no failure.)
+velt_packages=$(cat "${VELT_HOME:-$HOME/.velt}/links/$framework" 2> /dev/null || true)
 velt_packages=${velt_packages//\\//}
-[ ! -d "$velt_packages/http-server" ] || export VELT_PACKAGES=$velt_packages
+[ -z "$velt_packages" ] || [ ! -d "$velt_packages/packages/http-server" ] || export VELT_PACKAGES=$velt_packages/packages
 [ -z "${VELVET_TOOLCHAIN:-}" ] || export VELT_TOOLCHAIN=$VELVET_TOOLCHAIN
 unset framework velt_packages
 # The apps name Velvet's packages by version, as anybody's do. Here they are to be the ones beside them: one name leads all to this
 # checkout. (Never committed; velt reads it in every folder above an app, and the packages' workspace takes no notice.)
-# Velt's server goes by the same file, where its packages are here; a file from before they were is written anew.
+# Velt's server goes by the same file, as an entry of its own at the front: put there where its packages are here, taken out where they aren't (a pin without them
+# must not go on naming the one before), and all else in the file left as it is.
 if [ -d "$VELVET_ROOT/apps" ]; then
   local_file=$VELVET_ROOT/apps/package.local.velt
-  server=''
-  [ -z "${VELT_PACKAGES:-}" ] || server=", \"velt/net/http/server\": { path: \"$VELT_PACKAGES/http-server\" }"
-  if [ ! -e "$local_file" ] || { [ -n "$server" ] && ! grep -qF "$VELT_PACKAGES/http-server" "$local_file"; }; then
-    cat > "$local_file" << END
+  if [ ! -e "$local_file" ]; then
+    cat > "$local_file" << 'END'
 import type { LocalPackage } from "velt/package";
 
 export const local: LocalPackage = {
-  dependencies: { "velvet/native": { path: "../packages/native" }$server },
+  dependencies: { "velvet/native": { path: "../packages/native" } },
 };
 END
   fi
-  unset local_file server
+  had=$(grep -o '"velt/net/http/server": { path: "[^"]*" }' "$local_file" || true)
+  want=''
+  [ -z "${VELT_PACKAGES:-}" ] || want="\"velt/net/http/server\": { path: \"$VELT_PACKAGES/http-server\" }"
+  if [ "$had" != "$want" ]; then
+    sed -e 's# "velt/net/http/server": { path: "[^"]*" },##' -e 's#, "velt/net/http/server": { path: "[^"]*" }##' \
+      -e "s#dependencies: {#dependencies: {${want:+ $want,}#" "$local_file" > "$local_file.new" && mv "$local_file.new" "$local_file"
+  fi
+  unset local_file had want
 fi
 # Its own pictures in tests, where it has any (packages/golden).
 if [ -n "$pictures" ]; then export VELVET_PICTURES="${VELVET_PICTURES-$pictures}"; fi
