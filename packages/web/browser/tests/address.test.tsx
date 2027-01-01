@@ -2,6 +2,7 @@
 
 import { component } from "velvet/core";
 import { start } from "../lib";
+import { page as page_ } from "../sent";
 import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
 import { html, press, same, settled, shown, test } from "./kit";
@@ -295,6 +296,16 @@ test("a server's page is taken over: its guards have run there, and its elements
   await settled();
   same([seen(root), document.title], ["book 1", "Book 1"]);
   end();
+  // Where a guard said on the server that there is no such page, its script hears of it.
+  root.innerHTML = "";
+  asked = [];
+  page_.data["velvet/router"] = "missing";
+  history.replaceState(null, "", "/shop/shut");
+  root.append("");
+  const other = start(component(() => () => <RouterProvider pages={pages([page(shut, Form, { beforeEnter: () => { asked.push("shut"); return null; } })], { missing: component(() => () => "nobody") })} base="/shop" />), root);
+  await settled();
+  same([root.textContent, asked, Object.hasOwn(page_.data, "velvet/router")], ["nobody", [], false]);
+  other();
   history.replaceState(null, "", "/");
 });
 

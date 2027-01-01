@@ -55,6 +55,10 @@ echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.ts
 is "an import in a .ts of src counts" 1 'packages/scene uses velvet/math, and its package.velt'
 mkdir -p packages/scene/browser; echo 'import { G } from "velvet/math/more";' > packages/scene/browser/index.ts
 is "one in a page's own .ts doesn't" 0 ''
+echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.tsx
+is "one in a .tsx does" 1 'packages/scene uses velvet/math, and its package.velt'
+mkdir -p packages/scene/browser/tests; echo 'import { G } from "velvet/math/more";' > packages/scene/browser/tests/look.test.tsx
+is "but not in the tests of a page's script" 0 ''
 package packages/ways velvet/scene3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
 listed 'upward packages/ways velvet/gpu: a reason'
 is "a listed one is let be" 0 ''
