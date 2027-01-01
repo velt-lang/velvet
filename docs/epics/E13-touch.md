@@ -45,7 +45,7 @@ From their documentation alone; "not said" is what the pages leave open, and we 
 | Flutter, [the swipe back](https://api.flutter.dev/flutter/cupertino/CupertinoRouteTransitionMixin/popGestureEnabled.html) | A route can be left by an "edge-swipe"; who finds the swipe and where it may begin: not said | we say both, below |
 | .NET MAUI, [idiom](https://learn.microsoft.com/en-us/dotnet/maui/platform-integration/device/information) | Phone, Tablet, Desktop, TV, Watch: the kind of device. What a touched Windows laptop is: not said | **otherwise**: no such word in Velvet |
 | .NET MAUI, [Entry](https://learn.microsoft.com/en-us/dotnet/maui/user-interface/controls/entry), [Android](https://learn.microsoft.com/en-us/dotnet/maui/android/platform-specifics/soft-keyboard-input-mode) | An app can show and hide the keyboard and ask whether it is there; a covered field is scrolled to on iOS, panned or resized on Android. For Windows: not said | an app of ours never shows or hides it; the field's focus does |
-| .NET MAUI, [swipe](https://learn.microsoft.com/en-us/dotnet/maui/fundamentals/gestures/swipe) | A swipe is something an app hangs on an element (100 units far). A swipe that leads back on Windows: not said | **otherwise**: the window finds it once, for every app |
+| .NET MAUI, [swipe](https://learn.microsoft.com/en-us/dotnet/maui/fundamentals/gestures/swipe) | A swipe is something an app hangs on an element (100 units far). A swipe that leads back on Windows: not said | **otherwise**: Velvet finds it once, for every app |
 
 ## 1. The keyboard on the screen
 
@@ -90,21 +90,21 @@ finger's press asks and a mouse's doesn't is counted at the same seam. All of it
 ## 2. The swipe that leads back
 
 Windows has no "back" for a finger in a window, and the screen's own edges are the system's: from the left come the widgets, from the right the
-notices ([Microsoft's list](https://support.microsoft.com/en-us/windows/touch-gestures-for-windows-a9d28305-4818-a5df-4e2b-e5590f850741)). So the window
+notices ([Microsoft's list](https://support.microsoft.com/en-us/windows/touch-gestures-for-windows-a9d28305-4818-a5df-4e2b-e5590f850741)). So Velvet
 finds the swipe itself, and **what it tells is the `back` event as a phone's host tells it**: begin, move with how far (0 to 1 of the window's width),
 cancel or end, and the edge. E42's movement between pages hears no difference, nor does a dialog or a menu that takes "back" first.
 
-**One piece for every desktop, none for Windows.** It stands on the shared fingers (`platform/native/touch.c`), which the Mac, Linux and Windows
-feed alike, and tells through the shared `vui_told_back`, which already refuses a window that takes no "back". A phone's host doesn't use it: there
-the system finds the swipe.
+**One piece for every desktop, none for Windows, and in Velt.** It lives in `velvet/native`, on the fingers that every system tells alike, and not in
+the shared C: only there is it known which element holds a finger, and rule 2 below needs that. It is built with E42's third piece, by the screens'
+lane. Where the system leads back itself (a phone) none begins: that is a fact the host tells of itself, never a question of the system's name.
 
 - **It begins** when the window takes "back" and a single finger goes down within 20 points of the window's left edge (of its content: a title bar
   of ours isn't part of it), then moves inwards by more than 10 points before it has moved 10 up or down. Until then the finger is an ordinary one.
-- **From then on it is nobody else's:** the program is told that this finger was cancelled, as when the system takes one, so what was pressed lets go.
+- **From then on it is nobody else's:** what was pressed is told that this finger was cancelled, as when the system takes one, and lets go.
 - **A second finger**, or the window losing its input, cancels it.
 - **It ends** where the finger is lifted; whether that was far or fast enough to go back is E42's to say, as for a phone.
 
-Proposed, and to agree with the screens' and the kit's lanes before anything is built:
+Agreed with the coordinator; the kit's part of rule 2 is settled with its lane when the piece is built:
 1. The left edge alone. The right one when a language that is read from the right comes.
 2. The swipe wins over a list that scrolls sideways at that edge; it loses to what is itself dragged there (a slider's knob, a handle that
    chooses text, a drawer's own edge): such an element says that it holds a finger, and then none begins on it.
@@ -114,8 +114,9 @@ Proposed, and to agree with the screens' and the kit's lanes before anything is 
    a button and a key like any other.
 5. The sentence "no effect on a desktop" at `vui_window_set_takes_back` is no longer so: a change of words in the header, through the integrator.
 
-**Tests**, by played fingers (`vui_test_touch`) in a window nobody sees, on all three desktops: each row of the list above, a window that takes no
-"back" (the finger stays an ordinary one), a swipe that begins 21 points in, one that goes up first, and that every begin has one end or one cancel.
+**Tests**, by played fingers on a stage, the same on every system: each row of the list above, a window that takes no "back" (the finger stays an
+ordinary one), a host that leads back itself (none begins), a swipe that begins 21 points in, one that goes up first, and that every begin has
+one end or one cancel.
 
 ## 3. Changes while the app runs
 
@@ -171,13 +172,13 @@ Each green by itself; the first two disturb no desktop picture.
 | | What | Where | Runs on |
 |---|---|---|---|
 | 1 | The changes of 3. as played tests, without the keyboard's row; what they find is mended where it lies | tests of `platform` and `native` | all systems, Windows' messages on the PC |
-| 2 | The swipe that leads back, and the button and the key; after E42's first piece (following a finger) is agreed | `platform/native/touch.c`, shared | all three desktops |
+| 2 | The swipe that leads back, and the button and the key: with E42's third piece, by the screens' lane | `velvet/native`, in Velt | every system |
 | 3 | The keyboard: `pane.c` with its seam, `covered` told, the field in sight in a desktop's window | `platform/native/win` | the Windows PC |
 | 4 | The list of 5. by a person; what it finds | | a real touch screen |
 | later | The field's kind and the keyboard's suggestions (TSF); a pen of its own | | |
 
-## Open
+## Decided, and open
 
-1. The swipe in shared C of `platform` (proposed: one place that tells `back`, played the same on each desktop) or in `velvet/native`.
-2. Whether a pen's tap calls the keyboard as a finger's does (proposed: yes; Windows then shows what the user has chosen for a pen).
-3. Whether there is a computer with Windows and a touch screen to try on, for a moment.
+- The swipe lives in `velvet/native`, in Velt (above).
+- A pen's tap calls the keyboard as a finger's does; Windows then shows what the user has chosen for a pen.
+- Open: whether there is a computer with Windows and a touch screen to try on, for a moment. The owner is asked.
