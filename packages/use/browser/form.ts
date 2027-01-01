@@ -40,6 +40,34 @@ export class Issues {
   }
 }
 
+// A field that a press leaves says what is wrong with it only when that press is over. The press moves the focus before it is released, and a
+// message that came at once would move the button away from under it: the press would miss. Left by the keyboard, a field speaks at once.
+let pressing = false;
+let waiting: (() => void)[] = [];
+let hearing = false;
+const over = () => {
+  pressing = false;
+  const all = waiting;
+  waiting = [];
+  for (const run of all) run();
+};
+/** Once for all forms of a page, at the first one. */
+const hear = () => {
+  const page = (globalThis as { document?: { addEventListener(name: string, heard: () => void, first: boolean): void } }).document;
+  if (hearing || !page) return;
+  hearing = true;
+  const begun = () => {
+    over();
+    pressing = true;
+  };
+  // (One task later: the click that belongs to the release has been handed out by then.)
+  const ended = () => setTimeout(over);
+  // A finger's tap is over as a pointer before the focus moves: the mouse's events that follow it are the press then.
+  for (const name of ["pointerdown", "mousedown"]) page.addEventListener(name, begun, true);
+  for (const name of ["pointerup", "mouseup", "click"]) page.addEventListener(name, ended, true);
+  page.addEventListener("pointercancel", over, true);
+};
+
 const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
 
 export const useForm = ({ signal }: Context, options: Options, over: Over | null = null) => {
@@ -48,6 +76,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
   const told = signal<Issue[]>(over?.issues ?? []);
   const typed = signal<Typed[]>(over?.texts ?? []);
   const touched = signal<string[]>([]);
+  hear();
   const unread = (name: string, text: string | null, says: string) => {
     const others = typed.value.filter((t) => t.field !== name);
     if (text !== null) typed.value = [...others, { field: name, text, says }];
@@ -80,6 +109,9 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     return found;
   };
   const said = (name: string) => typed.value.find((t) => t.field === name && t.says)?.says ?? (rules().find((i) => i.field === name) ?? told.value.find((i) => i.field === name))?.says ?? null;
+  const wasAt = (name: string) => {
+    if (!touched.value.includes(name)) touched.value = [...touched.value, name];
+  };
   const shown = (name: string) => (tried.value || touched.value.includes(name) ? said(name) : null);
   // (That there are no fields is said where one is asked for, and not when somebody types into it.)
   const model = (name: string) => (all() && {
@@ -95,6 +127,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     },
     peek: () => all()[name],
     unread: (text: string | null, says = "it isn't what this field takes") => unread(name, text, says),
+    wasAt: () => wasAt(name),
   });
   const send = async (input?: unknown) => {
     tried.value = true;
@@ -140,7 +173,10 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
       model: model(name),
       "aria-invalid": shown(name) !== null,
       onBlur: () => {
-        if (!touched.value.includes(name)) touched.value = [...touched.value, name];
+        const at = round;
+        // (A form that was reset meanwhile begins anew: nobody was at its fields.)
+        if (pressing) waiting.push(() => at === round && wasAt(name));
+        else wasAt(name);
       },
     }),
     issue: said,

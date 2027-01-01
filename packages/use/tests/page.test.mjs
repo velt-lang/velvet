@@ -191,3 +191,70 @@ test("a field that holds no value of its type says so, keeps the text, and nothi
   adding.reset();
   assert.equal(adding.text("year"), null);
 });
+
+/** A document's stand-in, which hears as one does; `fire` is what a browser does. The form's page half finds it at the first form after it is there. */
+const heard = new Map();
+const fire = (name) => { for (const run of heard.get(name) ?? []) run(); };
+const nextTask = () => new Promise((done) => setTimeout(done));
+
+test("a field that a press leaves speaks when the press is over, and one left by the keyboard at once", async () => {
+  globalThis.document = { addEventListener: (name, run, first) => { assert.equal(first, true); heard.set(name, [...(heard.get(name) ?? []), run]); } };
+  const it = taker();
+  const adding = made(it);
+  // By the keyboard: no press is under way.
+  adding.field("title").onBlur();
+  assert.equal(adding.shown("title"), "A book has a title.");
+  adding.reset();
+  // A mouse: the press moves the focus, then it is released on the button, and the click is handed out before anything moves.
+  fire("pointerdown");
+  fire("mousedown");
+  adding.field("title").onBlur();
+  assert.deepEqual([adding.touched("title"), adding.shown("title")], [false, null]);
+  fire("pointerup");
+  fire("mouseup");
+  assert.equal(adding.shown("title"), null);
+  fire("click");
+  assert.equal(adding.shown("title"), null);
+  await nextTask();
+  assert.deepEqual([adding.touched("title"), adding.shown("title")], [true, "A book has a title."]);
+  adding.reset();
+  // A finger's tap: it is over as a pointer, and a task later the mouse's events move the focus.
+  fire("pointerdown");
+  fire("pointerup");
+  await nextTask();
+  fire("mousedown");
+  adding.field("title").onBlur();
+  assert.equal(adding.shown("title"), null);
+  fire("mouseup");
+  fire("click");
+  assert.equal(adding.shown("title"), null);
+  await nextTask();
+  assert.equal(adding.shown("title"), "A book has a title.");
+  adding.reset();
+  // A press that the system took away is over at once; and what a reset form was left with before doesn't count.
+  fire("pointerdown");
+  adding.field("title").onBlur();
+  fire("pointercancel");
+  assert.equal(adding.touched("title"), true);
+  fire("pointerdown");
+  adding.field("year").onBlur();
+  adding.reset();
+  fire("pointerup");
+  await nextTask();
+  assert.deepEqual([adding.touched("year"), adding.touched("title")], [false, false]);
+  // The next press doesn't wait for the one before.
+  fire("pointerdown");
+  adding.field("title").onBlur();
+  fire("pointerdown");
+  assert.equal(adding.touched("title"), true);
+  fire("pointercancel");
+  delete globalThis.document;
+});
+
+test("a field that somebody was at before the script came says what is wrong, and nothing else changes", () => {
+  const adding = made(taker());
+  const title = adding.field("title").model;
+  title.wasAt();
+  title.wasAt();
+  assert.deepEqual([adding.touched("title"), adding.shown("title"), adding.dirty, adding.tried, adding.touched("year")], [true, "A book has a title.", false, false, false]);
+});
