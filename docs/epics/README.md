@@ -22,6 +22,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E13 | Windows | `native/win` folders | E3, a Windows machine | 4 |
 | E14 | Linux | `native/linux` folders, `parked/linux` | E3, a Linux machine | 4 |
 | E15 | Packaging | `scripts/package`, `apps/*/app.txt` | E12 | 4 |
+| E15 | [Packages that extend Velvet](E15-packages-by-others.md) (a plan) | `packages/core`, `packages/native`, `packages/web`, `packages/files` | E15, E16, the framework | later |
 | E20 | Tools to look into a running scene | `packages/devtools` | E8, E17, E19's `Part` | 4 |
 | E24 | iPhone, iPad and Android, side by side (a plan) | `native/ios` and `native/android` folders | steps 0 and 1: E1; then Velt's targets for them | later |
 | E25 | Code editor | `packages/code`, `packages/textmate`, `packages/lsp`, `apps/code` | E7, E9 | 4 |

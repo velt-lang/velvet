@@ -55,7 +55,7 @@ export const all = pages([
 | `Link` | `<a href>`; a plain click stays here, one with a modifier key or another button is the browser's | `<a href>` | something to press, a link for readers |
 | the guards | at each change; not for the first page when it takes over a server's: they ran there | before anything is written | at each change, and for the first page |
 | while the next page loads | the old one stays until all is there that isn't `late`; `pending` is true | it is waited for | as in a browser |
-| `/books/`, `/books//7` | sent on to `/books`, `/books/7`: one page has one address; capitals count. `//books` is missing, as it reads as another host | 308 | as in a browser |
+| `/books/`, `/books//7` | sent on to `/books`, `/books/7`: one page has one address; capitals count. `//books` is missing, as it reads as another host. What a route doesn't know of the query stays in the address while one is there | 308 | as in a browser |
 | `/books/%zz`, `%00` | the table's `missing` | 404 | as in a browser |
 | no such page, `missing()` | the table's `missing` | the same, 404 | the same |
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
