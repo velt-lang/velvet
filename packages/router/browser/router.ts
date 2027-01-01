@@ -1,5 +1,7 @@
-// What of velvet/router the page's half has as types alone, until its code is there: the same words and rules as src/router.velt and src/view.velt.
+// velvet/router (internal): the page's `router` and `RouterView`, in the same words and by the same rules as src/router.velt and src/view.velt. The
+// view is a stub, and nothing provides a `Router` yet.
 
+import { defineInjectable } from "velvet/core";
 import type { Child, Define, Injectable, Part } from "velvet/core";
 import type { At, Place, Route } from "../src/route";
 import type { Guard, Pages } from "./pages";
@@ -25,7 +27,10 @@ export interface Router {
   beforeEach(guard: Guard<Move>): () => void;
   afterEach(run: (move: Move) => void): () => void;
 }
-export declare const router: Injectable<Router>;
-export declare const RouterView: (props: {}) => Part;
+/** A target's `RouterProvider` provides it; without one `inject(router)` throws and says so. */
+export const router: Injectable<Router> = defineInjectable<Router>("router");
+export const RouterView = (_props: {}): Part => {
+  throw new Error("stub: lane router");
+};
 export type LinkProps = { to: Place; replace?: boolean; scroll?: boolean; within?: boolean } & Define.Slot<"default">;
 export type RouterProviderProps = { pages: Pages } & Define.Slot<"default">;

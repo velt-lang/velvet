@@ -27,8 +27,6 @@ const files = {
   setup(b) {
     b.onResolve({ filter: /^velvet\/core$/ }, () => ({ path: core }));
     b.onResolve({ filter: /^\.\.\/src\/lib$/ }, () => ({ path: `${here}index.ts` }));
-    b.onResolve({ filter: /^\.\/router$/ }, () => ({ path: "router", namespace: "later" }));
-    b.onLoad({ filter: /.*/, namespace: "later" }, () => ({ contents: "export const router = null, RouterView = null;" }));
   },
 };
 let red = 0;
