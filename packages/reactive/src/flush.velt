@@ -1,14 +1,14 @@
 // reactive (internal): the flush: when what waits runs, in which order, and what becomes of its errors.
 
 import { tidy, within } from "./ends";
-import { CLEAN, DIRTY, EFFECT, FREE, g, VIEW } from "./graph";
+import { CLEAN, DIRTY, FREE, g, VIEW } from "./graph";
 import { lookNow } from "./looks";
 import { handlerAt } from "./offers";
 import { mark, runEffect } from "./runs";
 import { NONE } from "./tables";
 import { runTurns, takeTurns, turnAgain } from "./turns";
 
-/** How often there may be something more to run in one flush: a limit for what is made anew each time (`MAX_RUNS` is for one node). */
+/** How often views may come in anew in one flush: a limit for what is made anew each time (`MAX_RUNS` is for one node). */
 const MAX_ROUNDS: i64 = 100000;
 
 /** `id`, a source, changed: marks what depends on it, and asks for a flush. */
@@ -40,20 +40,13 @@ function unpark(): void {
   if (g.flushing) {
     return;
   }
-  move(g.parked, g.queue);
-  move(g.parkedViews, g.views);
-}
-
-/** Puts all of `from` behind what is in `to`. */
-function move(from: i32[], to: i32[]): void {
-  for (const id of from) {
-    to.push(id);
+  for (let id = g.parkedViews.shift(); id !== undefined; id = g.parkedViews.shift()) {
+    g.views.push(id);
   }
-  from.length = 0;
 }
 
 export function waits(): bool {
-  return g.queue.length > 0 || g.views.length > 0 || g.waiting > 0;
+  return g.views.length > 0 || g.waiting > 0;
 }
 
 /**
@@ -66,7 +59,7 @@ export function viewsWait(but: i64 = 0): bool {
     const id = g.views[i];
     others += g.kind[id] === VIEW && g.state[id] !== CLEAN ? 1 : 0;
   }
-  return others > but || g.queueAt < g.queue.length;
+  return others > but || g.waiting > 0;
 }
 
 export function ask(): void {
@@ -122,7 +115,7 @@ export function batch<T>(fn: () => T): T {
 }
 
 /**
- * Runs the effects whose sources changed, then the views, the outer ones before those in them, and
+ * Runs the effects whose sources changed, the outer ones before those in them (turns.velt), then one view, and
  * so on with what those change; how many ran. An error goes to the `onError` around what threw it;
  * one without is thrown, the first of them, when all have run.
  *
@@ -137,51 +130,27 @@ export function flush(whole: bool = true): i64 {
   g.ran = 0;
   g.flushes += 1;
   g.endless = false;
-  // Times all views that waited had their turn, and times effects made effects run since a view did.
-  let rounds: i64 = 0;
-  let waves: i64 = 0;
+  let rounds: i64 = 0; // times all views that waited had their turn
   let views: i64 = 0; // up to where the views have their turn before those that came in since
   if (g.toLook || !g.told) {
     lookNow();
   }
   for (;;) {
-    if (g.waiting > 0) {
-      runTurns();
-    }
-    if (g.toLook && g.queueAt === g.queue.length) {
+    runTurns();
+    if (g.toLook) {
+      // An effect may have changed an object.
       lookNow();
     }
-    while (g.queueAt < g.queue.length && !g.endless && waves <= MAX_ROUNDS) {
-      waves += 1;
-      const end = g.queue.length;
-      while (g.queueAt < end) {
-        const id = g.queue[g.queueAt];
-        g.queueAt += 1;
-        // An effect disposed since it was queued is CLEAN; so is a new one with its index.
-        if (g.kind[id] !== EFFECT || g.state[id] === CLEAN) {
-          continue;
-        }
-        if (waitingAbove(id) !== NONE) {
-          g.later.push(id);
-        } else {
-          runEffect(id);
-        }
-      }
-    }
-    if (g.waiting > 0 && !g.endless && waves <= MAX_ROUNDS) {
+    if (g.waiting > 0) {
       continue;
     }
     if (g.viewsAt === views && g.views.length > views) {
       rounds += 1;
       views = g.views.length;
     }
-    if (g.queueAt < g.queue.length || g.endless || rounds > MAX_ROUNDS) {
+    if (g.endless || rounds > MAX_ROUNDS) {
       // They still wait, and follow what they read; but each flush going round again helps nobody.
-      for (let i = g.queueAt; i < g.queue.length; i++) {
-        g.parked.push(g.queue[i]);
-      }
       turnAgain();
-      move(g.later, g.parked);
       for (let i = g.viewsAt; i < g.views.length; i++) {
         g.parkedViews.push(g.views[i]);
       }
@@ -189,8 +158,8 @@ export function flush(whole: bool = true): i64 {
       break;
     }
     if (g.viewsAt === views) {
-      if (g.toLook || (whole && g.drew)) {
-        // An effect, one of the views or a setup in it may have changed an object.
+      if (whole && g.drew) {
+        // One of the views or a setup in it may have changed an object.
         lookNow();
         continue;
       }
@@ -207,15 +176,11 @@ export function flush(whole: bool = true): i64 {
         runEffect(id);
       }
     }
-    waves = 0;
     if (g.later.length > 0) {
       turnAgain();
-      move(g.later, g.queue);
     }
   }
-  g.queue.length = 0;
   g.views.length = 0;
-  g.queueAt = 0;
   g.viewsAt = 0;
   g.flushing = false;
   tidy();
