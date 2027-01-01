@@ -104,17 +104,18 @@ const STEPS = {
     await u.is("round", `[${FOCUS}, document.querySelector("[role=tabpanel]").textContent]`, ["tab-said", "what is said"]);
   },
   "Dialog: opens, closes by its button and by Escape, and the focus is back": async (u) => {
+    // (The page tells of a dialog's end a moment after the key, so that is waited for too: what it is told twice comes with it.)
+    await u.see('window.ends = 0; document.addEventListener("close", () => { window.ends++; }, true)');
     await u.click("ask");
     await u.is("it is open and modal, with the focus in it", `[document.getElementById("dialog").matches(":modal"), ${FOCUS}]`, [true, "keep"]);
     await u.click("keep");
     await u.is("closed by its button", `[document.getElementById("dialog").open, ${FOCUS}, ${u.told()}]`, [false, "ask", "dialog button"]);
+    await u.is("the page told of its end", "window.ends", 1);
     await u.key("Enter");
     await u.is("open again", 'document.getElementById("dialog").open', true);
     await u.key("Escape");
     await u.is("closed by Escape, told once", `[document.getElementById("dialog").open, ${FOCUS}, ${u.told()}]`, [false, "ask", "dialog button,dialog escape"]);
-    // (The page tells of a dialog's end a moment after the key: by the time it is open again that has come too.)
-    await u.key("Enter");
-    await u.is("and once more", `[document.getElementById("dialog").matches(":modal"), ${FOCUS}]`, [true, "keep"]);
+    await u.is("the page told of both ends", "window.ends", 2);
     await u.is("nothing was told twice", u.told(), "dialog button,dialog escape");
   },
   "Disclosure: a press and the keys of its button open and close it": async (u) => {
