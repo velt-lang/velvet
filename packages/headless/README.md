@@ -404,7 +404,9 @@ item: (i) => i.id === "share" ? (
 - **A press** on its item is `i.choose()`, as on any other: it opens it. `m.show()` opens it with the keys on none: for a pointer that has
   rested on the item, after as long as the target likes.
 - Only one is open in a menu at a time, and it closes when the keys or the pointer come to another item. So the way of a pointer across the
-  items to the open menu closes it, unless the target calls `point()` a little later; the window's own Menu waits there by itself.
+  items to the open menu closes it, unless the target calls `point()` a little later; the window's own Menu waits there by itself. A pointer
+  that comes back to its item leaves it open and has the keys there again: after `point()` the target gives that item the focus.
+- Escape closes the innermost that is open, also one that no key has come to yet.
 - What is chosen in it closes all of them, from within, each told `"chosen"`; then the `onChoose` of the menu it was in is told, no other's. Tab
   closes them all too, and so does `close("outside")` of the outermost.
 - **In a page** its list lies in the other's: a key that `press` took goes no further (`stopPropagation`), or the other would hear it too.
