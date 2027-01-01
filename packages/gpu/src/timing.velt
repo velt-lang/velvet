@@ -2,11 +2,11 @@
 
 import { CString } from "velt/ffi";
 import * as c from "#native";
-import { openGpu } from "./device";
+import { gpuGeneration, openGpu } from "./device";
 
 /**
- * How long a pass kept the GPU: `ms`, without the time it only waited for the pass before it. `begin` and
- * `end` are the GPU's clock, in ms from any moment; one pass often begins before the one before it ends.
+ * Add `ms` to count overlapping passes only once. `end - begin` is this pass's own span
+ * on the GPU clock in ms, including any time it shared with another pass.
  * `submit`: which one it was in, as `gpuTiming` counts them.
  */
 export type PassTime = { name: string; ms: f64; begin: f64; end: f64; submit: i64 };
@@ -18,8 +18,24 @@ export type PassTime = { name: string; ms: f64; begin: f64; end: f64; submit: i6
  */
 export type GpuTiming = { submits: i64; answered: i64; untimed: i64 };
 
-/** When the last pass that was told of ended. */
-let ended: f64 = 0.0;
+/** Passes are reported in submission order. A compute pass can finish before the draw ahead of it. */
+export class PassClock {
+  #device: i32 = -1;
+  #through: f64 = 0.0;
+
+  take(device: i32, name: string, begin: f64, end: f64, submit: i64): PassTime {
+    if (device !== this.#device) {
+      this.#device = device;
+      this.#through = 0.0;
+    }
+    const ms = Math.max(end - Math.max(begin, this.#through), 0.0);
+    this.#through = Math.max(this.#through, end);
+    return { name, ms, begin, end, submit };
+  }
+}
+
+// A later call can collect more times from the same clock.
+const clock = new PassClock();
 
 /**
  * Begins to time every pass that follows (`takeGpuTimes`), or ends it. False when this GPU can't, or there
@@ -37,7 +53,7 @@ export function timeGpu(on: bool): bool {
  * four frames later, or after `waitForGpu`.
  */
 export function takeGpuTimes(): PassTime[] {
-  openGpu();
+  const device = gpuGeneration();
   const times: PassTime[] = [];
   const at: f64[] = [0.0, 0.0];
   // SAFETY: `at` has room for the two it writes.
@@ -47,8 +63,7 @@ export function takeGpuTimes(): PassTime[] {
     const name = unsafe { c.textOf(c.vgpu_timed_name()) };
     // SAFETY: reads a number, of the pass told of last.
     const submit = unsafe { c.vgpu_timed_submit() };
-    times.push({ name, ms: Math.max(end - Math.max(begin, ended), 0.0), begin, end, submit });
-    ended = end;
+    times.push(clock.take(device, name, begin, end, submit));
   }
   return times;
 }

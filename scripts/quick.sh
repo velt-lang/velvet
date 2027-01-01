@@ -10,13 +10,20 @@ root=$PWD; work=$root/target/common; mkdir -p "$work"
 bad=0; begun=$SECONDS
 step() { local name=$1 t=$SECONDS; shift; if "$@"; then echo "ok   $name $((SECONDS-t))s"; else echo "RED  $name $((SECONDS-t))s"; bad=1; return 1; fi; }
 # The package and the folder of target $1.
-target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+# (No ${1^^}: a Mac has bash 3.2 alone.)
+target() { local v; v=$(printf %s "$1" | tr a-z A-Z); [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 # velt $1 in package $2, whose output is shown when it isn't well.
 velt_in() {
   local log=$work/$1-$2.log
   (cd "packages/$2" && "$root/scripts/limit.pl" "${LIMIT:-90}" velt "$1") > "$log" 2>&1
   local code=$?
   if [ $code = 0 ]; then grep "test result" "$log" | sed 's/^/     /'; else grep -vE '^(ok|running) ' "$log" | head -60; fi
+  return $code
+}
+# (Its second half is left out where Node itself reads names wrongly, and that is said.)
+script_told() {
+  local out code; out=$(node --test --test-reporter=spec packages/core/tests/script.test.mjs 2>&1); code=$?
+  if [ $code = 0 ]; then sed -n 's/^﹣ \(.*\) ([^)]*) # /     SKIPPED \1: /p' <<< "$out"; else cut -c1-300 <<< "$out" | head -60; fi
   return $code
 }
 # esbuild and typescript, by the lock file's hashes.
@@ -34,6 +41,8 @@ routes() { tools && node packages/router/browser/tests.mjs && node packages/rout
 # The page's code against the types that apps are checked with, and its own tests, where it has them.
 page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
 page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
+# The tags for tsc. (On Windows Python is called python; a python3 there may be one that only opens the shop.)
+tags() { local py=python3; python3 -c '' 2> /dev/null || py=python; "$py" packages/web-html/for_tsc.py --check; }
 # Random values of a style, as a server writes them.
 styles() { tools && node common/page/styles.mjs; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
@@ -64,7 +73,7 @@ for p in "$@"; do
   fi
   case $p in
     web-html)
-      step "web-html: the tags for tsc are up to date" python3 packages/web-html/for_tsc.py --check
+      step "web-html: the tags for tsc are up to date" tags
       step "web-html: styles in a browser" styles ;;
     web)
       step "web: the page's types" page_types
@@ -94,7 +103,7 @@ for p in "$@"; do
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
-      step "core: what a page's script is told" node --test --test-reporter=dot packages/core/tests/script.test.mjs
+      step "core: what a page's script is told" script_told
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
@@ -102,6 +111,8 @@ for p in "$@"; do
 done
 # (All packages at once: it takes two seconds, and a place that went has to leave the list in the same change.)
 step "no new any" scripts/any.pl
+# (A Mac has bash 3.2 alone, and its run comes last.)
+step "scripts that an old bash reads" scripts/old-bash.sh
 # (The check above takes the list as it is: a number raised by hand is seen only against what the list was. $ANY_SINCE: another commit.)
 since=${ANY_SINCE:-origin/framework/next}
 ! git rev-parse -q --verify "$since^{commit}" > /dev/null 2>&1 || step "the list of any allows no more than at $since" scripts/any.pl --since "$since"
