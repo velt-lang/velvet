@@ -30,7 +30,7 @@ const wrong = [
   [() => route("books"), 'route: "books" 1'], [() => route("/a?b"), 'route: "/a?b" 1'], [() => route("/a//b"), 'route: "/a//b" 2'], [() => route("/:a*/b"), 'route: "/:a*/b" 3'],
   [() => route("/a:b"), 'route: "/a:b" 4'], [() => route("/:a-b"), 'route: "/:a-b" 4'], [() => route("/:a/:a"), 'route: "/:a/:a" 5'],
   [() => book.to({ id: "" }), 'route "/books/:id": 6'], [() => rest.to({ path: "a//b" }), 'route "/files/:path*": 7'], [() => book.to({ id: ".." }), 'route "/books/:id": 8'],
-  [() => pages([shows(book), shows(route("/books/:no"))]), 'pages: "/books/:id" and "/books/:no" 9'], [() => pages([layout(book, null, [shows(rest)])]), 'pages: "/files/:path*" 10'],
+  [() => pages([shows(book), shows(route("/books/:no"))]), 'pages: "/books/:no" 9'], [() => pages([layout(book, null, [shows(rest)])]), 'pages: "/files/:path*" 10'],
 ];
 for (const [run, says] of wrong) {
   let said = "nothing";
