@@ -164,7 +164,7 @@ where the focus belongs, the target puts it there.
 
 Something that is asked above all else. It has whether it is open, why it closed, and whether Escape and a press outside may close it.
 Showing it above the rest and keeping the focus in it is the target's own, and each target has it: a page the browser's modal `<dialog>`, a
-window a view that traps the focus.
+window a layer that is modal.
 
 ```tsx
 // In a page and in a server's HTML (velvet/web). The browser's modal dialog keeps the focus in and gives it back; it is told here what
@@ -185,16 +185,25 @@ window a view that traps the focus.
 ```
 
 ```tsx
-// In a window (velvet/native). The view traps the focus while it is there; Escape is a key of its own.
+// In a window (velvet/native): a `Layer` that is modal. Nothing below it can be used, the focus goes to its first element, and it says when
+// Escape or a press outside want it closed. Made once, in the setup; it asks the dialog of the newest render (apps/shop-window/src/emptying.velt).
+let asked: DialogState | null = null;
+const over = new Layer();
+over.modal = true;
+over.leave = (why) => (why === "escape" ? asked?.escape() ?? false : why === "outside" ? asked?.outside() ?? false : false);
+
 <Dialog model={asks} slots={{
   trigger: (d) => <view role="button" label="Empty the basket" focusable onPress={() => d.show()} />,
-  content: (d) => d.open && (
-    <view role="dialog" label="Empty the basket?" focusTrap layer={above} onKey={keys({ escape: () => d.escape() })}>
-      <text>Empty the basket?</text>
-      <view role="button" label="Empty it" focusable autoFocus onPress={() => { mine.empty(); d.close(); }} />
-      <view role="button" label="Keep it" focusable onPress={() => d.close()} />
-    </view>
-  ),
+  content: (d) => {
+    asked = d;
+    return d.open && (
+      <view role="dialog" label="Empty the basket?" layer={over}>
+        <text>Empty the basket?</text>
+        <view role="button" label="Keep it" focusable onPress={() => d.close()} />
+        <view role="button" label="Empty it" focusable onPress={() => { mine.empty(); d.close(); }} />
+      </view>
+    );
+  },
 }} />
 ```
 
