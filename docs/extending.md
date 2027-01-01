@@ -276,7 +276,7 @@ class MarkElement extends CustomElement<MarkProps> {
   override paint(on: Painting): void {
     const image = this.#image;
     if (image === null) return;
-    const tint = elements.color(this.place.id);
+    const tint = this.textColor();
     on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
   }
 
@@ -378,7 +378,7 @@ not to one element: a hundred rows with the same mark hold one, and the last to 
     }
     const image = this.#image;
     if (image !== null) {
-      const tint = elements.color(this.place.id);
+      const tint = this.textColor();
       on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
     }
   }
@@ -396,7 +396,7 @@ function take(key: string, outline: Outline, px: i64): Image {
 }
 ```
 
-What it took of Velvet is public, all of it: `Image`, `Painting` with its `scale`, `Scene.image` with a `tint`, `elements.color`, and the
+What it took of Velvet is public, all of it: `Image`, `Painting` with its `scale`, `Scene.image` with a `tint`, `textColor()`, and the
 typed element above.
 
 **How others do it.** A page's browser fills a path by the rule the file names, non-zero unless it says otherwise
