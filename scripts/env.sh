@@ -39,10 +39,12 @@ END
   want=''
   [ -z "${VELT_PACKAGES:-}" ] || want="\"velt/net/http/server\": { path: \"$VELT_PACKAGES/http-server\" }"
   if [ "$had" != "$want" ]; then
+    # (A folder's name may have a sign in it that means something where sed puts a text in.)
+    put=$(printf '%s' "${want:+ $want,}" | sed -e 's/[\\&#]/\\&/g')
     sed -e 's# "velt/net/http/server": { path: "[^"]*" },##' -e 's#, "velt/net/http/server": { path: "[^"]*" }##' \
-      -e "s#dependencies: {#dependencies: {${want:+ $want,}#" "$local_file" > "$local_file.new" && mv "$local_file.new" "$local_file"
+      -e "s#dependencies: {#dependencies: {$put#" "$local_file" > "$local_file.new" && mv "$local_file.new" "$local_file"
   fi
-  unset local_file had want
+  unset local_file had want put
 fi
 # Its own pictures in tests, where it has any (packages/golden).
 if [ -n "$pictures" ]; then export VELVET_PICTURES="${VELVET_PICTURES-$pictures}"; fi
