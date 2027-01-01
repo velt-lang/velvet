@@ -178,7 +178,7 @@ test("a layout that shows its slot later has the page that is the one by then", 
   said = [];
   last.push(on.to({ shelf: "a", id: "1" }));
   await settled();
-  same([place.textContent, last.place.href, told()], ["closed", "/shelves/a/1", []]);
+  same([place.textContent, last.place.href, told(), seen], ["closed", "/shelves/a/1", [], ["/shelves/a/1"]]);
   open.value = true;
   await settled();
   same([place.textContent, told(), seen], ["on 1", ["on 1 setup", "on 1 in"], ["/shelves/a/1"]]);
@@ -187,9 +187,11 @@ test("a layout that shows its slot later has the page that is the one by then", 
   same(place.textContent, "home");
   open.value = false;
   await settled();
+  told();
   last.push(on.to({ shelf: "a", id: "1" }));
   await settled();
-  same([place.textContent, last.place.href, last.pending], ["closed", "/shelves/a/1", false]);
+  // (Nothing is set up where nobody would show it.)
+  same([place.textContent, last.place.href, last.pending, told()], ["closed", "/shelves/a/1", false, []]);
   off();
   end();
 });
