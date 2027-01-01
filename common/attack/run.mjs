@@ -11,7 +11,7 @@ import { texts } from "./texts.mjs";
 // (A copy with a break in it is tried from the repository's folder.)
 const root = process.env.VELVET_ROOT ?? fileURLToPath(new URL("../../", import.meta.url));
 const { withBrowser } = await import(pathToFileURL(`${root}/scripts/web/browser.mjs`));
-const [program, seed = "7", many = "1500"]= process.argv.slice(2);
+const [program, seed = "7", many = "1500"] = process.argv.slice(2);
 if (!program) {
   console.error("usage: node run.mjs <the program of main.velt> [seed] [so many random texts]");
   process.exit(2);
@@ -32,8 +32,16 @@ for (const line of answer.stdout.split("\n")) {
   }
 }
 
-const found = [];
-const say = (text, what) => found.push(`${JSON.stringify(text)}: ${what}`);
+/** What is wrong, by its kind: the texts it is wrong with, and all that was said of the first. */
+const kinds = new Map();
+let faults = 0;
+function say(text, what) {
+  faults++;
+  const kind = what.replace(/ is .*| has .*|(?<!scripts): .*/s, "");
+  const had = kinds.get(kind) ?? { texts: [], what };
+  had.texts.push(text);
+  kinds.set(kind, had);
+}
 await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [], limit: 120000 }, async (tab) => {
   let shape = null;
   // Some at a time, so that no message to the browser is too long for it.
@@ -54,13 +62,10 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
   }
 });
 
-// The same fault with many texts is said once, with the shortest of them.
-const kinds = new Map();
-for (const line of found) {
-  const at = line.indexOf(": "), kind = line.slice(at + 2).replace(/ is .*| has .*|(?<!scripts): .*/s, "");
-  const had = kinds.get(kind);
-  kinds.set(kind, { count: (had?.count ?? 0) + 1, line: had !== undefined && had.line.length <= line.length ? had.line : line });
+// The same fault with many texts is said once, with the shortest of them first.
+for (const [kind, { texts: with_, what }] of kinds) {
+  const shortest = with_.toSorted((a, b) => a.length - b.length).slice(0, 6).map((t) => JSON.stringify(t)).join(", ");
+  console.log(`RED  ${kind} (${with_.length} texts), as ${shortest}: ${what.slice(0, 400)}`);
 }
-for (const [kind, { count, line }] of kinds) console.log(`RED  ${kind} (${count} texts), as ${line.slice(0, 600)}`);
-console.log(`${found.length === 0 ? "ok  " : "RED "} ${all.length} texts, each in every place of a server's page: ${found.length} faults of ${kinds.size} kinds`);
-process.exit(found.length === 0 ? 0 : 1);
+console.log(`${faults === 0 ? "ok  " : "RED "} ${all.length} texts, each in every place of a server's page: ${faults} faults of ${kinds.size} kinds`);
+process.exit(faults === 0 ? 0 : 1);

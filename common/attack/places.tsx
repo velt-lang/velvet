@@ -120,6 +120,17 @@ const Fails = component<{ text: string }>(({ props, useData, errorScope }) => {
   return () => <p id="fails">{data.match({ pending: () => "", ready: (v) => v })}</p>;
 });
 
+/**
+ * An id and a form's name of somebody else, as a heading's anchor is: a browser finds such an element by that name on the window, and a form or a
+ * picture by it on the document, before what these have themselves. (Last in the page, so that every other place is still found by its id.)
+ */
+const Anchors = component<{ text: string }>(({ props }) => () => (
+  <div id="anchors">
+    <h2 id={props.text}>-</h2>
+    <form name={props.text} />
+  </div>
+));
+
 export const Places = component<{ text: string }>(({ props }) => () => (
   <main id="places">
     <Head text={props.text} />
@@ -130,5 +141,6 @@ export const Places = component<{ text: string }>(({ props }) => () => (
     <Late text={props.text} />
     <Fails text={props.text} />
     <p id="last">last</p>
+    <Anchors text={props.text} />
   </main>
 ));
