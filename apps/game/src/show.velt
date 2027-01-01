@@ -1,14 +1,25 @@
 // lamplight: `show`, the game in a window.
 
 import { Notice } from "velvet/devtools";
-import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet/gpu";
+import {
+  adapterKind,
+  DeviceLostError,
+  Format,
+  reopenGpu,
+  Surface,
+  Texture,
+  TextureUse,
+  windowFormat,
+} from "velvet/gpu";
 import { Loop } from "velvet/scene3d/game";
-import { App, Window } from "velvet/platform";
+import { Thumbs } from "velvet/scene3d/game/thumbs";
+import { App, coveredOf, Window } from "velvet/platform";
 import { Renderer } from "velvet/scene3d";
 import { Mixer } from "velvet/sound";
 import { Game } from "./game";
 import { followGarden, readGarden } from "./kinds";
 import { Garden } from "./yard";
+import { Quality } from "./quality";
 import { Tools } from "./tools";
 
 export type ShowOptions = {
@@ -21,8 +32,8 @@ export type ShowOptions = {
   offscreen?: bool;
   /** The garden's file is followed: whoever saves it sees it at once. */
   follow?: bool;
-  /** After each picture. */
-  shown?: (win: Window, game: Game, tools: Tools) => void;
+  /** After each picture, with what it was drawn into. */
+  shown?: (win: Window, game: Game, tools: Tools, target: Texture) => void;
 };
 
 /** Opens a window with the game in it, until it is closed. */
@@ -40,9 +51,22 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   mixer.start({ silent: options.silent ?? false });
   const canvas = new Canvas(options.offscreen === true ? null : new Surface(win.surfaceHandle));
   const garden: Garden = options.follow === true ? await followGarden() : await readGarden();
-  const [renderer, game] = [new Renderer(), new Game(mixer, garden)];
-  const shown = options.shown ?? ((_, _g, _t) => {});
+  // How much the card is asked for: by its kind and by fingers at first, then by whether its pictures come in time.
+  const quality = new Quality(
+    Math.round(win.width * win.scale) * Math.round(win.height * win.scale),
+    adapterKind(),
+    false,
+  );
+  const [renderer, game] = [new Renderer({ graphics: quality.graphics }), new Game(mixer, garden)];
+  /** Seconds between two pictures of the screen, as its frames say. */
+  let screens = 1.0 / 60.0;
+  const shown = options.shown ?? ((_, _g, _t, _p) => {});
   const notice = new Notice();
+  // On a touch screen: where the fingers' controls stand, and their picture.
+  game.input.fit(win.width, win.height, coveredOf(win));
+  const thumbs = new Thumbs({ symbols: { jump: "up", pause: "pause" } });
+  // Now, and not at the first touch, whose picture would wait for it.
+  thumbs.prepare(options.offscreen === true ? Format.Bgra8 : windowFormat());
   // (They hold the loop, whose functions need them: so they come after it, and are let go of at the end.)
   const kept: Tools[] = [];
   let speed = 1.0;
@@ -66,11 +90,17 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
           game.draw(t, seconds);
           renderer.render(game.play.stage.world, game.play.camera, target);
           kept[0].paint(target, win.scale, t, seconds);
+          thumbs.draw(target, win.scale, game.input.thumbs(), seconds);
           if (options.follow === true) {
             notice.draw(target, win.scale, game.play.level.word);
           }
           canvas.show();
-          shown(win, game, kept[0]);
+          renderer.shown(seconds, screens);
+          if (game.input.touch) {
+            quality.played();
+          }
+          const _ = quality.after(renderer.tooMuch);
+          shown(win, game, kept[0], target);
         }
         return target !== null;
       } catch (e) {
@@ -88,6 +118,9 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   kept.push(tools);
   try {
     await loop.run(win, (e) => {
+      if (e.kind === "frame" && e.interval > 0.0) {
+        screens = e.interval;
+      }
       const [before, paused] = [game.play, game.paused];
       if (!tools.event(e)) {
         game.feed(e);
@@ -100,8 +133,9 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         // The tools let it go on.
         game.paused = false;
       }
-      // The mouse belongs to the game while it is played, and to nobody while it is not, or while the tools need it.
-      const wanted = !game.paused && win.focused && !tools.shown;
+      // The mouse belongs to the game while it is played, and to nobody while it is not, or while the tools need it, or
+      // while fingers play.
+      const wanted = !game.paused && win.focused && !tools.shown && !game.input.touch;
       if (
         win.open && wanted !== win.pointerLocked && e.kind !== "frame" && e.kind !== "pointerLock"
       ) {
@@ -112,6 +146,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     // Also when something in the game threw.
     tools.dispose();
     notice.dispose();
+    thumbs.dispose();
     kept.length = 0;
     mixer.close();
     renderer.dispose();
@@ -141,7 +176,7 @@ class Canvas {
       return have;
     }
     have?.dispose();
-    const made = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+    const made = Texture.create(width, height, Format.Bgra8, TextureUse.Target | TextureUse.Read);
     this.#texture = made;
     return made;
   }
