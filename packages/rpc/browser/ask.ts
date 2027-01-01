@@ -38,6 +38,8 @@ export async function ask(name: string, input: unknown, signal?: AbortSignal): P
     throw new Unreachable(late.aborted ? "No answer came in time." : "The server can't be reached.", { cause: e });
   }
   const strange = (): Unreachable => new Unreachable(`Something else than the app's server answered, with status ${answer.status}.`);
+  // (Nothing was to be said.)
+  if (answer.status === 204 || answer.status === 205) return undefined;
   if (!text.startsWith("{")) throw strange();
   if (answer.ok) {
     try {

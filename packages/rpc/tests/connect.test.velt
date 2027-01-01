@@ -1,0 +1,76 @@
+// velvet/rpc/connect through a real socket: what goes over the line, and the cookies between two calls.
+
+import { listen } from "velt/net";
+import type { TcpStream } from "velt/net";
+import { describe, expect, it } from "velt/test";
+import { connectTo } from "../src/connect";
+import { lines } from "./asked";
+
+/** One request as it came: the head, an empty line and the body. */
+async function heard(line: TcpStream): Promise<string> {
+  let text = "";
+  for (;;) {
+    const cut = text.indexOf("\r\n\r\n");
+    if (cut >= 0) {
+      const said = /content-length: *(\d+)/i.exec(text);
+      if (text.length - cut - 4 >= parseInt(said?.[1] ?? "0")) {
+        return text;
+      }
+    }
+    const more = await line.readString();
+    if (more === "") {
+      return text;
+    }
+    text += more;
+  }
+}
+
+describe("connectTo", () => {
+  it("sends a call to its server, keeps its cookies, and sends them along", async () => {
+    const answers = [
+      "set-cookie: __Host-session=a.b.c; Path=/; Max-Age=60; HttpOnly; Secure\r\n",
+      "set-cookie: __Host-session=; Path=/; Max-Age=0\r\n",
+      "",
+    ];
+    const server = await listen("127.0.0.1:0");
+    const asked: string[] = [];
+    const serve = async (): Promise<void> => {
+      for (const head of answers) {
+        const line = await server.accept();
+        asked.push((await heard(line)).toLowerCase());
+        const body = '{"v":"ann"}';
+        await line.write(
+          `HTTP/1.1 200 OK\r\n${head}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+        );
+        line.close();
+      }
+    };
+    const served = serve();
+    const kept: (string | null)[] = [];
+    connectTo({
+      url: `http://127.0.0.1:${server.port}`,
+      version: "7",
+      cookies: {
+        read: () => "theme=dark",
+        write: (text) => {
+          kept.push(text);
+        },
+      },
+    });
+    for (let i = 0; i < 3; i++) {
+      expect(await lines.me()).toBe("ann");
+    }
+    await served;
+    server.close();
+    expect(asked[0].startsWith("post /rpc/me http/1.1\r\n")).toBe(true);
+    expect(asked[0]).toContain("\r\nx-velvet-rpc: 7\r\n");
+    expect(asked[0].endsWith("\r\n\r\n{}")).toBe(true);
+    const cookie = (text: string): string => /\r\ncookie: ([^\r]*)/.exec(text)?.[1] ?? "none";
+    expect(asked.map(cookie).join(" | ")).toBe(
+      "theme=dark | theme=dark; __host-session=a.b.c | theme=dark",
+    );
+    expect(kept.join(" | ")).toBe("theme=dark; __Host-session=a.b.c | theme=dark");
+    // Nobody is there any more.
+    await expect(lines.me()).rejects.toThrow("The server can't be reached");
+  });
+});
