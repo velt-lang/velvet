@@ -128,3 +128,19 @@ test("somebody who is in a field of a server's open dialog is there still when t
   await settled();
   same([modal(root), active()], [true, "two"]);
 });
+
+test("an open modal dialog in a row that another order moves stays above the page", async (root) => {
+  document.body.append(root);
+  const order = new Signal(["a", "b", "c"]);
+  const end = await shown(component(() => () => (
+    <ul>{order.value.map((k) => <li key={k}>{k === "b" ? <dialog modal open><input id="kept" /></dialog> : k}</li>)}</ul>
+  )), root);
+  const dialog = root.querySelector("dialog")!;
+  same([modal(root), active()], [true, "kept"]);
+  order.value = ["b", "c", "a"];
+  await settled();
+  order.value = ["c", "a", "b"];
+  await settled();
+  same([root.querySelector("dialog") === dialog, root.textContent, modal(root), active()], [true, "ca", true, "kept"]);
+  end();
+});

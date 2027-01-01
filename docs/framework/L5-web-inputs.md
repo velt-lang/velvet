@@ -34,7 +34,9 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    `dialog`): `<dialog modal open={asks.value} onClose={…}>`. Beside `modal`, `open` is the browser's own `showModal()`: above all else, the focus goes
    in, stays in, and comes back when it closes or goes. One that a server wrote open becomes modal when the script has it, and whoever was in one of
    its fields is there still. Another value that is as true as the last leaves an open one alone. Somebody may close it
-   (Esc): `onClose` has to tell the state, or it can't be opened again. Written on the tag itself, not in a spread.
+   (Esc): `onClose` has to tell the state, or it can't be opened again. `modal` and `open` are written on the tag itself: out of a spread `open` is HTML's attribute. `modal` is the bare word: the tag is modal
+   whatever value stands beside it. A row that another order moves keeps its open dialog above the page where the browser can move an element
+   (`moveBefore`); elsewhere it falls out of the top layer, as such a row loses its focus ([L4](L4-web.md), traps).
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Left: focus on the first field that is wrong,
    which waits for the form.
