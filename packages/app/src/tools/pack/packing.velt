@@ -1,57 +1,32 @@
 // app (internal): the steps of `velt pack` in their order, from the words that were typed to the archive that is written, and each
 // refusal as one message with its exit code: 2 for a wrong call, 1 for a plan or a step that stops, 0 when it is made. The
-// machine is handed in: the tool gives the real one, a test its own. Linux is the system that is packed so far.
+// machine is handed in: the tool gives the real one, a test its own. The three desktops are packed here,
+// what is for the web in web-steps.velt and an Android's app to try in android-pack.velt.
 
-import { Program, PackedFile, planOf } from "../../command";
-import { packedFiles } from "../../packed-files";
+import { PackedFile, planOf } from "../../command";
+import { Packed, packedFiles } from "../../packed-files";
 import { planText } from "../../plan";
 import { Disk, gather } from "../../project";
-import { Around, Plan } from "../../resolve";
+import { Around } from "../../resolve";
+import { webWrong } from "../../web-manifest";
+import { packedForAndroid } from "./android-pack";
 import { argumentsOf, HELP_LINES } from "./arguments";
-import { assetsIn, Tree } from "./assets";
-import { linuxArchive, linuxFolder, LinuxParts } from "./linux";
-import { licencesText, Notice } from "./notices";
+import { filesIn, Job } from "./job";
+import { linuxArchive, linuxFolder } from "./linux";
+import { macBundle, macFolder, macImage, stripped } from "./mac";
+import { Done, Machine, NONE } from "./machine";
+import { licencesText } from "./notices";
+import { privateKey } from "./not-for-others";
+import { packageFiles } from "./package-files";
 import { packageNotices } from "./package-notices";
-import { Place, tooShort } from "./paths-inside";
+import { tooShort } from "./paths-inside";
 import { Entry } from "./tar";
-
-/** What the steps ask of the machine they run on. Paths have `/` between their parts. */
-export type Machine = {
-  /** This computer's system, as the settings name one. */
-  system: string;
-  /** The folder it was started in, which is the app's, as `disk.real` gives it. */
-  folder: string;
-  disk: Disk;
-  tree: Tree;
-  /** A file's bytes; null when it can't be read. */
-  bytes: (path: string) => u8[] | null;
-  /** Builds the app in `folder` for release as the file `out`, and gives the exit code of `velt build`. */
-  build: (folder: string, out: string) => i64;
-  /** Writes a file, its folders made; "" or why it couldn't. */
-  write: (path: string, bytes: u8[]) => string;
-  /** The folders of the machine that no packed file may name. */
-  places: readonly Place[];
-  /** The seconds since 1970 that every entry of the archive gets. */
-  time: i64;
-};
-
-/** What was said and how it ended. `out`: lines for the one who asked; `err`: what stopped it, and notes. */
-export class Done {
-  readonly out: string[] = [];
-  readonly err: string[] = [];
-  code: i64 = 0;
-
-  /** Ends with `line` as the reason. */
-  stop(code: i64, line: string): Done {
-    this.err.push(line);
-    this.code = code;
-    return this;
-  }
-}
+import { serverWrong } from "./web-server";
+import { onWeb, page, server } from "./web-steps";
+import { windowsArchive, windowsFolder } from "./windows";
 
 /** The folders a workspace is looked for in above the app's. */
 const ABOVE: i64 = 8;
-const NONE = "No package made.";
 
 /** The folder of the nearest `velt.workspace.velt` above `folder`, or `folder` itself: nothing is read outside of it. */
 export function projectOf(disk: Disk, folder: string): string {
@@ -65,40 +40,81 @@ export function projectOf(disk: Disk, folder: string): string {
   return folder;
 }
 
-/** The app's own files as entries, or why not, as a text. */
-function ownFiles(machine: Machine): Entry[] | string {
-  const folder = `${machine.folder}/assets`;
-  const assets = assetsIn(machine.tree, folder);
-  if (assets.wrong !== "") {
-    return assets.wrong;
+/** The systems that are packed so far, and how a message calls each. */
+const PACKED: Record<string, string> = {
+  linux: "Linux",
+  windows: "Windows",
+  mac: "Mac",
+  android: "Android",
+};
+
+/** What every desktop packs, read already. */
+type Parts = {
+  name: string;
+  title: string;
+  program: u8[];
+  icon: u8[];
+  files: readonly PackedFile[];
+  assets: Entry[];
+  licences: string;
+};
+
+/** Packs `parts` on a Mac into the image `file`, both below the app's folder; the reasons why not, none when it is made. */
+function onMac(machine: Machine, job: Job, parts: Parts, work: string, file: string): string[] {
+  const made = macBundle(parts, machine.places);
+  if (made.wrong.length > 0) {
+    return made.wrong;
   }
-  const all: Entry[] = [];
-  for (const path of assets.files) {
-    const bytes = machine.bytes(`${folder}/${path}`);
-    if (bytes === null) {
-      return `assets/${path} can't be read.`;
-    }
-    all.push({ path, starts: false, bytes });
-  }
-  return all;
+  const image = `${work}/image.dmg`;
+  const why = macImage(machine, parts.title, made.entries, `${work}/stage`, image, job.identity);
+  const moved = why === "" ? machine.run(["mv", "-f", image, `${machine.folder}/${file}`]) : why;
+  return moved === "" ? [] : [moved];
 }
 
-/** Builds and packs for Linux; `files`: what the plan wrote. */
-function linux(
+/** Packs `parts` into the archive `file` for Linux or Windows; the reasons why not, none when it is made. */
+function asArchive(
   machine: Machine,
-  plan: Plan,
-  program: Program,
-  files: readonly PackedFile[],
-  notices: readonly Notice[],
-  done: Done,
-): Done {
-  const head = `Linux ${plan.variant}`;
+  job: Job,
+  parts: Parts,
+  work: string,
+  folder: string,
+  file: string,
+): string[] {
+  const { about, version } = job.program;
+  const made =
+    job.plan.system === "windows"
+      ? windowsArchive(
+        { ...parts, about, version, beside: (name) => machine.bytes(`${work}/${name}`) },
+        folder,
+        machine.places,
+      )
+      : linuxArchive(parts, folder, machine.places, machine.time);
+  if (made.wrong.length > 0) {
+    return made.wrong;
+  }
+  const why = machine.write(`${machine.folder}/${file}`, made.bytes);
+  return why === "" ? [] : [`Cannot write ${file}: ${why}.`];
+}
+
+/** Builds and packs for a desktop of `PACKED`. */
+function desktop(machine: Machine, job: Job, done: Done): Done {
+  const { plan, program } = job;
+  const system = plan.system;
+  const head = `${PACKED[system]} ${plan.variant}`;
   const title = plan.settings.text(["title"]) ?? program.name;
-  const inside = `target/linux/${plan.variant}`;
-  const built = `${machine.folder}/${inside}/work/${program.name}`;
-  const code = machine.build(machine.folder, built);
+  const inside = `target/${system}/${plan.variant}`;
+  const work = `${machine.folder}/${inside}/work`;
+  let built = `${work}/${program.name}${system === "windows" ? ".exe" : ""}`;
+  const code = machine.build(machine.folder, built, system);
   if (code !== 0) {
     return done.stop(1, `${head} stopped at velt build (exit ${code}). ${NONE}`);
+  }
+  if (system === "mac") {
+    const why = stripped(machine, built, `${work}/stripped`);
+    if (why !== "") {
+      return done.stop(1, `${head} stopped at strip: ${why}. ${NONE}`);
+    }
+    built = `${work}/stripped`;
   }
   const icon = plan.settings.text(["icon"]) ?? "";
   const bytes = [
@@ -109,30 +125,38 @@ function linux(
     const what = bytes[0] === null ? `the program velt build made` : `the icon ${icon}`;
     return done.stop(1, `${head} stopped: ${what} can't be read. ${NONE}`);
   }
-  const assets = ownFiles(machine);
+  const assets = filesIn(machine, `${machine.folder}/assets`, "assets/");
   if (typeof assets === "string") {
     return done.stop(1, `${assets} ${NONE}`);
   }
-  const parts: LinuxParts = {
+  const licences = licencesText(title, job.notices);
+  const parts: Parts = {
     name: program.name,
     title,
     program: bytes[0],
     icon: bytes[1],
-    files,
-    assets,
-    licences: licencesText(title, notices),
+    files: job.files,
+    assets: [...assets, ...job.brought],
+    licences,
   };
-  const folder = linuxFolder(title, program.version);
-  const made = linuxArchive(parts, folder, machine.places, machine.time);
-  if (made.wrong.length > 0) {
-    done.err.push(...made.wrong);
+  const version = program.version;
+  const folder =
+    system === "windows"
+      ? windowsFolder(title, version)
+      : system === "mac" ? macFolder(title, version) : linuxFolder(title, version);
+  const file = `${inside}/${folder}${system === "windows" ? ".zip" : system === "mac" ? ".dmg" : ".tar.gz"}`;
+  const keys = parts.assets.map(privateKey).filter((why) => why !== "");
+  const wrong =
+    keys.length > 0
+      ? keys
+      : system === "mac"
+        ? onMac(machine, job, parts, work, file)
+        : asArchive(machine, job, parts, work, folder, file);
+  if (wrong.length > 0) {
+    done.err.push(...wrong);
     return done.stop(1, NONE);
   }
-  const why = machine.write(`${machine.folder}/${inside}/${folder}.tar.gz`, made.bytes);
-  if (why !== "") {
-    return done.stop(1, `Cannot write ${inside}/${folder}.tar.gz: ${why}. ${NONE}`);
-  }
-  done.out.push(`Made ${inside}/${folder}.tar.gz`);
+  done.out.push(`Made ${file}`);
   return done;
 }
 
@@ -149,7 +173,7 @@ export function packing(words: readonly string[], machine: Machine): Done {
   }
   const system = asked.system === "" ? machine.system : asked.system;
   const project = projectOf(machine.disk, machine.folder);
-  const found = gather(machine.disk, machine.folder, project, []);
+  const found = gather(machine.disk, machine.folder, project, [], machine.told);
   if (found.wrong !== "" || found.app === null) {
     return done.stop(1, found.wrong);
   }
@@ -159,16 +183,39 @@ export function packing(words: readonly string[], machine: Machine): Done {
   if (planned.plan === null) {
     return done.stop(planned.instead.code, planned.instead.text.trimEnd());
   }
-  const plan = planned.plan;
+  const web = system === "web" ? onWeb(found) : null;
+  const stop =
+    web === null
+      ? ""
+      : web.wrong !== ""
+        ? web.wrong
+        : web.server ? serverWrong(planned.plan) : webWrong(planned.plan);
+  const plan = stop === "" ? planned.plan : planned.plan.stoppedBy(stop);
+  const brought = packageFiles(found, machine.tree, machine.bytes);
+  if (brought.wrong !== "") {
+    return done.stop(1, `${brought.wrong} ${NONE}`);
+  }
   if (asked.plan) {
-    done.out.push(planText(plan).trimEnd(), `project  ${project}`);
+    const is = web === null || web.wrong !== "" ? [] : [`is       ${web.said}`];
+    done.out.push(planText(plan).trimEnd(), ...is, `project  ${project}`, ...brought.lines);
+    done.err.push(...brought.notes.map((note) => `note: ${note}`));
     done.code = plan.whole ? 0 : 1;
     return done;
   }
-  if (system !== "linux") {
+  if (web !== null && web.wrong !== "") {
+    return done.stop(1, `${web.wrong} ${NONE}`);
+  }
+  if (web === null && PACKED[system] === undefined) {
     return done.stop(1, `Packing for ${system} is not available yet. ${NONE}`);
   }
-  if (machine.system !== system) {
+  if (web !== null && web.server && machine.system !== "linux") {
+    const see = "Use velt pack web --plan to inspect the plan here.";
+    return done.stop(
+      1,
+      `A server for the web is packed on Linux: its program is built there. ${see}`,
+    );
+  }
+  if (web === null && system !== "android" && machine.system !== system) {
     const see = `Use velt pack ${system} --plan to inspect the plan here.`;
     return done.stop(
       1,
@@ -182,7 +229,9 @@ export function packing(words: readonly string[], machine: Machine): Done {
       `The path of ${short.kind} is too short to be looked for in the program. Pack from a folder with a longer one. ${NONE}`,
     );
   }
-  const packed = packedFiles(plan, found.program);
+  // (A server's pages are its own: no manifest is written for it.)
+  const packed =
+    web !== null && web.server && plan.whole ? new Packed() : packedFiles(plan, found.program);
   if (packed.wrong !== "") {
     done.err.push(planText(plan).trimEnd());
     return done.stop(1, `${packed.wrong}. ${NONE}`);
@@ -196,7 +245,23 @@ export function packing(words: readonly string[], machine: Machine): Done {
     return done.stop(1, `${notices.wrong} ${NONE}`);
   }
   done.err.push(
-    ...[...plan.notes, ...packed.notes, ...notices.notes].map((note) => `note: ${note}`),
+    ...[...plan.notes, ...packed.notes, ...notices.notes, ...brought.notes].map(
+      (note) => `note: ${note}`,
+    ),
   );
-  return linux(machine, plan, found.program, packed.files, notices.all, done);
+  const identity = asked.signing.find((one) => one.option === "--identity")?.value ?? "";
+  const job: Job = {
+    plan,
+    program: found.program,
+    files: packed.files,
+    pictures: packed.pictures,
+    notices: notices.all,
+    brought: brought.entries,
+    packages: found.packages,
+    identity,
+  };
+  if (web !== null) {
+    return web.server ? server(machine, job, done) : page(machine, job, done);
+  }
+  return system === "android" ? packedForAndroid(machine, job, done) : desktop(machine, job, done);
 }

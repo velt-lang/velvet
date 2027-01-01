@@ -1,5 +1,5 @@
 // web: app-test.mjs <built folder> <steps.mjs> [folder for pictures]: opens an app that `velt build --host velvet/wasm` made, in Chromium without
-// a window ($BROWSER), and takes `steps`, that file's default export, with what a user does (`Hand`); its `odd` is for the server (serve.mjs). $LIMIT (30): seconds for each wait.
+// a window ($BROWSER), and takes `steps`, that file's default export, with what a user does (`Hand`); its `odd` and `below` are for the server (serve.mjs). $LIMIT (30): seconds for each wait.
 // Without a graphics card such a browser brings no canvas of WebGPU to the screen, so the picture is painted on a plain one (`copied`).
 
 import { writeFileSync } from "node:fs";
@@ -11,6 +11,7 @@ import { linesOf } from "./heard-lines.mjs";
 const [folder, steps, pictures] = process.argv.slice(2);
 // (Chromium's own card in software, where there may be no other.)
 const flags = process.platform === "linux" ? ["--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"] : [];
+let below = "/";
 const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
 
 /**
@@ -54,14 +55,14 @@ class Hand {
     this.tab = tab;
   }
 
-  /** Opens the page; `before` is code that runs in it first. */
-  async open(before = "") {
+  /** Opens the page, at `address` in its folder; `before` is code that runs in it first. */
+  async open(before = "", address = "") {
     const { origin, send } = this.tab;
     if (this.before) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.before });
     const source = `(${prepare})(); ${before}`;
     this.before = (await send("Page.addScriptToEvaluateOnNewDocument", { source })).identifier;
     this.faults = [];
-    await send("Page.navigate", { url: `${origin}/` });
+    await send("Page.navigate", { url: `${origin}${below}${address}` });
     await until("the page", () => this.tab.evaluate("document.readyState === 'complete'"), LIMIT);
   }
 
@@ -163,8 +164,9 @@ class Hand {
 }
 
 try {
-  const { default: take, odd } = await import(pathToFileURL(resolve(steps)));
-  await withBrowser(folder, { path: process.env.BROWSER, flags, odd }, async (tab) => {
+  const { default: take, odd, below: at } = await import(pathToFileURL(resolve(steps)));
+  below = at ?? below;
+  await withBrowser(folder, { path: process.env.BROWSER, flags, odd, below }, async (tab) => {
     const hand = new Hand(tab);
     tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => hand.faults.push(e.exception?.description ?? e.text));
     tab.on("Runtime.consoleAPICalled", ({ type, args }) => type === "error" && hand.faults.push(args.map((a) => a.description ?? a.value).join(" ")));

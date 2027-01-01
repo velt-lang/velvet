@@ -1,0 +1,68 @@
+// app (internal): what a Mac's program asks of the system it is started on, read from the program itself: the oldest macOS it
+// starts on and the libraries it loads. By it the packer refuses one that a Mac of the promised age can't start. The format:
+// https://github.com/apple-oss-distributions/xnu/blob/main/EXTERNAL_HEADERS/mach-o/loader.h names its numbers.
+
+import { Bytes } from "./bytes";
+
+/** What a program asks for. `minimum`: a version as 11.0. */
+export type AskedOfMac = { minimum: string; libraries: string[] };
+
+/** A program of 64 bits, for Apple's chips. */
+const [SIGN, ARM64, PROGRAM]: i64[] = [0xfeedfacf, 0x0100000c, 2];
+/** The commands that say the oldest system (the newer and the older way), and those that load a library: also weakly, lazily, upward. */
+const [BUILT_FOR, OLDEST]: i64[] = [0x32, 0x24];
+const LOADS: readonly i64[] = [0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023];
+const MACOS: i64 = 1;
+/** More commands than any program has. */
+const MOST: i64 = 4096;
+
+/** What the program `bytes` asks for; throws for anything but a program for Macs with Apple's chips, and for a broken one. */
+export function askedOfMac(bytes: u8[]): AskedOfMac {
+  const program = new Bytes(bytes);
+  const known =
+    program.length >= 32 &&
+    program.number(0, 4) === SIGN &&
+    program.number(4, 4) === ARM64 &&
+    program.number(12, 4) === PROGRAM;
+  const count = known ? program.number(16, 4) : 0;
+  if (!known || count > MOST) {
+    throw new Error("app: that is no program for Macs with Apple's chips");
+  }
+  const asked: AskedOfMac = { minimum: "", libraries: [] };
+  let at: i64 = 32;
+  for (let i: i64 = 0; i < count; i += 1) {
+    const [command, size] = [program.number(at, 4), program.number(at + 4, 4)];
+    if (size < 8) {
+      throw new Error("app: the program ends inside one of its tables");
+    }
+    if (command === BUILT_FOR || command === OLDEST) {
+      if (command === BUILT_FOR && program.number(at + 8, 4) !== MACOS) {
+        throw new Error("app: that is no program for macOS");
+      }
+      // (16 bits, then 8 and 8: 11.0.0 is 0x000b0000.)
+      const version = program.number(at + (command === BUILT_FOR ? 12 : 8), 4);
+      asked.minimum = `${version / 65536}.${(version / 256) % 256}`;
+    } else if (LOADS.includes(command)) {
+      asked.libraries.push(program.text(at + program.number(at + 8, 4)));
+    }
+    at += size;
+  }
+  return asked;
+}
+
+/** What the packer says of a program that asks for more than macOS `most` has: a sentence each. `most` is as 11. */
+export function unfitForMac(asked: AskedOfMac, most: i64, name: string): string[] {
+  const wrong: string[] = [];
+  const needs = Number.parseInt(asked.minimum.split(".")[0]);
+  if (asked.minimum === "" || !(needs <= (most as f64))) {
+    wrong.push(
+      `${name} needs macOS ${asked.minimum === "" ? "of no age it tells" : asked.minimum}, more than ${most}`,
+    );
+  }
+  for (const one of asked.libraries) {
+    if (!one.startsWith("/usr/lib/") && !one.startsWith("/System/Library/")) {
+      wrong.push(`${name} needs ${one}, which macOS does not have`);
+    }
+  }
+  return wrong;
+}
