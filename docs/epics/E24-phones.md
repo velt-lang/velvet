@@ -16,7 +16,7 @@ gives it a window like any other system. So there is no new package for an app t
 | | |
 |---|---|
 | `velvet`, `velvet/router`, `velvet/rpc`, `velvet/session` | unchanged, as on every target |
-| `velvet/native`, `velvet/kit`, `velvet/3d` | unchanged names; they learn about edges, fingers and a keyboard on the screen |
+| `velvet/native`, `velvet/kit`, `velvet/scene3d` | unchanged names; they learn about edges, fingers and a keyboard on the screen |
 | `velvet/platform` | `native/ios` and `native/android` beside `mac`, `win`, `linux`; its header changes for all systems at once |
 | `velvet/gpu`, `/text`, `/sound`, `/media` | on iOS mostly the Mac's folders, on Android mostly Linux's |
 
@@ -91,7 +91,8 @@ a small thing in Velt's linking, and the same for our own build of the graphics 
 New in the shared header, for all systems: paused, resumed, short of memory, the covered edges, the keyboard's height, `takesBack` with its
 event, and a link that opened the app. A desktop answers "never" and "none" but for the link, so the apps of today go on as they are.
 
-What only a phone has (a tap that is felt, sharing, photos, notices, paying) becomes small packages of its own when somebody needs it. An
+What only a phone has (a tap that is felt, sharing, photos, notices, paying) becomes small packages of its own when somebody needs it, and the first of them
+gets its row in `docs/layers.md`, as they have code of a system. An
 app that doesn't use one has nothing of it, nor its permission.
 
 ## Steps
