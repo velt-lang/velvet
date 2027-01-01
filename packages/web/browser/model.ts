@@ -78,7 +78,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     if (unread(shown) !== is()) {
       wait ? (waits = true) : take();
       // A form's model (velvet/use) is told that somebody was at this field before the script came: nobody saw it left, and the form would take it for untouched.
-      (given as { wasAt?(): void }).wasAt?.();
+      // (One that somebody is still in isn't left: that it is comes later, as with the script, and until then nothing is said of it.)
+      if (document.activeElement !== el) (given as { wasAt?(): void }).wasAt?.();
     }
     queueMicrotask(() => { if (by.active) owned(by, show); });
   });

@@ -5,8 +5,8 @@ import { component } from "velvet";
 import { useForm } from "velvet/rpc";
 import { forms, joinRules } from "./lines";
 
-export const App = component(({ signal, inject }) => {
-  const joining = useForm(forms.join, { signal, inject }, {
+export const App = component((c) => {
+  const joining = useForm(c, forms.join, {
     first: { name: "", age: 36, about: "Two\nlines & <more>", plan: "small", country: "", news: true, likes: ["tea"] },
     rules: joinRules,
   });

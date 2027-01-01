@@ -10,8 +10,8 @@ FILES = ["aria", "element", "event", "handlers", "global", "content", "embedded"
 def for_tsc(name):
     first, rest = open(f"{here}/src/{name}.velt").read().split("\n", 1)
     assert first.startswith("//"), name
-    # The core's types are the page's own there, and `Html` is nothing that a page's script has.
-    rest = rest.replace('from "velvet/core"', 'from "../index"').replace('export { Html } from "./out";\n', "")
+    # The core's types are the page's own there, and `Html` is nothing that a page's script has. (`TrustedHtml` is the page's own class: trusted.ts.)
+    rest = rest.replace('from "velvet/core"', 'from "../index"').replace('from "./trusted"', 'from "../trusted"').replace('export { Html } from "./out";\n', "")
     return f"// Made from packages/web-html/src/{name}.velt by packages/web-html/for_tsc.py: change it there.\n{rest}"
 
 
