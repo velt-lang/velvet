@@ -88,11 +88,13 @@ export function owned<T>(by: Owner, run: () => T): T {
 /** Whether a server's elements are taken over now. */
 export let taking = false;
 export function takeover<T>(run: () => T): T {
+  // (A setup may hydrate another app.)
+  const outer = taking;
   taking = true;
   try {
     return run();
   } finally {
-    taking = false;
+    taking = outer;
   }
 }
 

@@ -2,7 +2,7 @@
 // no `Out` is in these types: that is why they are written twice, and nothing else of the table is.
 
 import type { Child, Define, Part, Tag } from "velvet/core";
-import { LayoutLine, Line, MovedLine, PageLine } from "../src/entry";
+import { Line } from "../src/entry";
 import type { Guard } from "../src/guard";
 import { AnyRoute, atOf } from "../src/route";
 import type { At, Place, Route } from "../src/route";
@@ -15,17 +15,11 @@ export type PageOptions<A, Q> = {
   beforeEnter?: Guard<At<A, Q>>;
   failed?: Failed;
 };
-/** A line of the table. */
-export class Entry {
-  /** (This package only.) */
-  readonly line: Line;
-
-  constructor(line: Line) {
-    this.line = line;
-  }
-}
+/** A line of the table. (In src/pages.velt it has one: there its type also says the target.) */
+export { Line as Entry };
+type Entry = Line;
 export function page<A, Q>(route: Route<A, Q>, show: Shows<{}> | Shows<At<A, Q>>, options?: PageOptions<A, Q>): Entry {
-  return new Entry(new PageLine(route, show, options));
+  return new Line(route, show, options);
 }
 export type LayoutProps<R = null> = Define.Slot<"default"> & (R extends Route<infer A, infer _> ? { readonly params: A } : {});
 export type LayoutOptions = { failed?: Failed; missing?: () => Child };
@@ -37,13 +31,10 @@ export function layout<A, Q>(
   options?: LayoutOptions,
 ): Entry;
 export function layout(first: any, second: any, third?: any, fourth?: any): Entry {
-  const lines = (inside: readonly Entry[]): Line[] => inside.map((e) => e.line);
-  return new Entry(
-    first instanceof AnyRoute ? new LayoutLine(first, second, lines(third), fourth) : new LayoutLine(null, first, lines(second), third),
-  );
+  return first instanceof AnyRoute ? new Line(first, second, fourth, third) : new Line(null, first, third, second);
 }
 export function moved<A, Q>(from: Route<A, Q>, to: (at: At<A, Q>) => Place): Entry {
-  return new Entry(new MovedLine(from, (params, search) => to(atOf(from, params, search)).href));
+  return new Line(from, null, null, null, (params, search) => to(atOf(from, params, search)).href);
 }
 export type PagesOptions = { missing?: Shows<{}>; failed?: Failed };
 export class Pages {
@@ -52,7 +43,7 @@ export class Pages {
   readonly table: Table;
 
   constructor(entries: readonly Entry[], options: PagesOptions) {
-    this.table = new Table(entries.map((e) => e.line));
+    this.table = new Table(entries);
     this.options = options;
   }
 }

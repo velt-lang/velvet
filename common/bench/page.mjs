@@ -14,7 +14,9 @@ const folder = new URL("./", import.meta.url).pathname;
 const bench = `${work}/bench.js`, hello = `${work}/hello.js`;
 await bundle({ contents: 'import { start } from "velvet"; import { Rows } from "./rows.tsx"; Object.assign(window, { start, Rows });', folder, ui, outfile: bench, });
 const size = await bundle({ contents: 'import { start } from "velvet"; import { App } from "../apps/counter.tsx"; start(App, document.getElementById("app"));', folder, ui, outfile: hello });
-const routed = await bundle({ contents: 'import { start } from "velvet"; import { App } from "./routed.tsx"; start(App, document.getElementById("app"));', folder, ui, outfile: bench.replace(/\.js$/, "-routed.js") });
+/** The same app with a router and without. */
+const [routed, unrouted] = await Promise.all(["routed", "unrouted"].map((app) =>
+  bundle({ contents: `import { start } from "velvet"; import { App } from "./${app}.tsx"; start(App, document.getElementById("app"));`, folder, ui, outfile: `${work}/${app}.js` })));
 
 /** Runs in the page. */
 async function round(who, n) {
@@ -98,6 +100,6 @@ await withBrowser(".", { path: process.env.BROWSER, flags: ["--js-flags=--expose
 });
 server.close();
 const median = (all) => all.sort((a, b) => a - b)[Math.floor(all.length / 2)];
-const out = { "page script KB": [size.gzip / 1000, null], "page script with a router KB": [routed.gzip / 1000, null] };
+const out = { "page script KB": [size.gzip / 1000, null], "router script KB": [(routed.gzip - unrouted.gzip) / 1000, null] };
 for (const [name, { velvet, hand }] of Object.entries(times)) out[name] = [median(velvet), median(hand)];
 console.log(JSON.stringify(out));

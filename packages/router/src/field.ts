@@ -72,7 +72,9 @@ export function readQuery(fields: any, search: string): Record<string, any> {
   for (const name of Object.keys(fields)) {
     const field: any = fields[name];
     const all = given.getAll(name);
-    found[name] = (all.length === 0 ? undefined : field.read(all)) ?? field.usual;
+    // (Not `??`: a field's value may be null.)
+    const value: any = all.length === 0 ? undefined : field.read(all);
+    found[name] = value === undefined ? field.usual : value;
   }
   return found;
 }

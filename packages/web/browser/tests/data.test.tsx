@@ -208,6 +208,18 @@ test("what is begun and shown at once is taken over from the server's page", asy
   same([root.querySelector("b") === b, html(root)], [true, "<div><b>begun</b></div>"]);
 });
 
+test("an app that hydrates another in its setup is taken over to its end", async (root) => {
+  const other = document.createElement("div");
+  other.innerHTML = "<i>other</i>";
+  const Hydrates = component(() => { hydrate(component(() => () => <i>other</i>), other); return () => <u>hydrates</u>; });
+  const Begins = component(({ out }) => { const it = out.begins()(<b>begun</b>); return () => <div>{it}</div>; });
+  root.innerHTML = "<section><u>hydrates</u><div><b>begun</b></div></section>";
+  const b = root.querySelector("b");
+  hydrate(component(() => () => <section><Hydrates /><Begins /></section>), root);
+  await settled();
+  same([root.querySelector("b") === b, root.textContent], [true, "hydratesbegun"]);
+});
+
 test("what is begun waits for no load of a component that has failed in it, or gone", async (root) => {
   const outside = new Outside();
   const Two = component(({ useData }) => {
