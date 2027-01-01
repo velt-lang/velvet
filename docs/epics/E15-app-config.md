@@ -206,7 +206,7 @@ the systems' rules.
 | `build`, optionally replaced by `android.build` or `ios.build` | First on phones. A positive integer becomes [versionCode](https://developer.android.com/studio/publish/versioning) and the decimal [CFBundleVersion](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion). The publisher or its release job advances it per installed id. Keep the display version from the package. | Require it for a phone store build. Use 1 for a local try. Packing twice never increments it. Validate the target's range and report the number. Only the publisher knows the last upload. |
 | `links[].host`, `.paths` | First with verified links. Generate the matching site entries and app declarations together. Test copies need their own hosts or disjoint paths. | No claim on HTTPS links. An ordinary scheme still works where supported. |
 | `orientation`, `gamepad` | First on phones. A preference for portrait or landscape must still allow for resizing. Advertise [controller support](https://developer.android.com/games/sdk/game-controller/visibility) only when selected. Distinguish optional from required hardware. | Follow the system. No controller requirement or store claim. The game handles input in code. |
-| `ios.privacy`, `mac.privacy` in the app and each package | First for Apple delivery. A permission prompt and a [privacy manifest](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files) answer different questions. | Missing means undeclared. Do not infer “collects nothing”. Refuse known uses missing a required reason. Require review of the app's own collection declaration for store delivery. |
+| `ios.privacy`, `mac.privacy` in the app and each package | First for Apple delivery. A permission prompt and a [privacy manifest](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files) answer different questions. | Missing means undeclared. Do not infer “collects nothing”. Refuse known uses missing a required reason. Require review of the app's own collection declaration for store delivery: an iPhone's plan for the store stops while the file says nothing of `collected` or of `tracking`, and a copy for one's own device does not. |
 | `mac.minimum`, `windows.minimum`, `linux.minimum`, `ios.minimum`, `android.minimum` | First. Apple OS versions and Windows versions are text, Android uses an API number, Linux a glibc version. Keep the SDK used to compile outside the file. | Start with the target's supported floor, raised by dependencies. Print each cause. Refuse an explicit lower request or a binary needing more than advertised. |
 | `launch.image`, `.background`, `.darkBackground` | First for the initial native frame. Use a centred mark and solid colours within the [Android splash](https://developer.android.com/develop/ui/views/launch/splash-screen) and [Apple launch](https://developer.apple.com/documentation/bundleresources/information-property-list/uilaunchscreen) rules. | Use the system launch screen and ordinary icon. If only a light colour is supplied, use it for both. Animation belongs to the running app. |
 | `icon`, `android.icons.{foreground,background,monochrome}`, `ios.icons.{dark,tinted}` | First. Keep the plain PNG. Android takes [separate layers](https://developer.android.com/guide/practices/ui_guidelines/icon_design_adaptive) and an optional mask. Apple takes [appearances](https://developer.apple.com/documentation/xcode/configuring-your-app-icon). Badge each applicable variant. | From one image make the ordinary sizes. Leave extra appearances to the system. Reject half an adaptive pair. Without any icon use the default for a try and require artwork for a store submission. |
@@ -247,6 +247,19 @@ in their bundles. Write the app's `PrivacyInfo.xcprivacy` from its
 declarations and code shipped as part of the app. A library's reasons
 cannot excuse the app's own use. An app setting cannot erase a library's
 disclosure. If code still ships, removing its declaration is an error.
+
+Apple asks for these reasons on iOS, iPadOS, tvOS, visionOS and watchOS,
+and [not on the Mac](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+Velvet itself reads the times of files and the time since the system
+began in every app. An iPhone's plan therefore always holds those two
+reasons with the origin "what Velvet itself needs". A Mac's holds none.
+
+**The network on Android.** Android asks nobody before an app opens a
+connection, but none opens unless the manifest says so. It is therefore
+a flag without a sentence. A library that talks to the network says
+`android: { network: true }` in its `needs.velt`. An app that does so
+itself says the same in its file's Android part. The copy that
+`velt dev` runs always has it. Hello says nothing and gets none.
 
 ## Choosing a copy
 
