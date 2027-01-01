@@ -1,50 +1,107 @@
 // An input's two ways to a value. Only a page with a `model` on a tag has this in its script: transform.mjs gives it to the templates that need it.
 
-import { effect, owned, owner } from "./owner";
+import { effect, owned, owner, Owner } from "./owner";
 import { Bound, type Model } from "./props";
 import { unread } from "./signal";
-import { decimal } from "./view";
+import { decimal, type Later } from "./view";
+
+declare const __DEV__: boolean;
 
 /** Two ways between an input and `model`, a signal or what reads one. `found`: the server wrote it, and it may have been used before the script was there. What it gives takes the one of the next render. */
-export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound {
+export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound & { end(): void } {
+  if (__DEV__ && el.type === "file") throw new Error("model: a file's input has none, a browser lets nobody set it: read its files in onChange");
   const model = new Bound(of);
-  // A checkbox holds true or false, or is one text of a list; a radio button is one text of several.
-  const box = el.type === "checkbox", one = el.type === "radio", by = owner;
+  // A checkbox holds true or false, or is one text of a list; a radio button is one text of several; a select of several is a list.
+  const box = el.type === "checkbox", one = el.type === "radio", select = el.localName === "select", many = select && el.multiple;
+  // What is between the two ends with the field: with its component, or before it when its block goes by itself.
+  const by = new Owner(owner);
+  const options = <T>(f: (o: HTMLOptionElement) => T): T[] => [...(el as unknown as HTMLSelectElement).options].map(f);
+  // (Of several: which of the options, one after the other. The list's own order is the program's.)
   const shown = (): unknown => {
     const now = model.value;
-    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : String(now);
+    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => now.includes(o.value))}` : String(now);
   };
-  const is = (): unknown => (box || one ? el.checked : el.value);
+  const is = (): unknown => (box || one ? el.checked : many ? `${options((o) => o.selected)}` : el.value);
   const take = (): void => {
     const now = unread(() => model.value);
     if (one) {
       if (el.checked) model.value = el.value;
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
+    else if (many) {
+      // What of the list has no option yet stays in it, after those that are chosen: it is chosen when its option comes.
+      const all = options((o) => o.value);
+      model.value = [...options((o) => o).filter((o) => o.selected).map((o) => o.value), ...now.filter((v: string) => !all.includes(v))];
+    }
     else if (typeof now !== "number") model.value = el.value;
     else model.value = decimal(el.value) ?? now;
   };
-  const show = (): void => effect(() => {
-    const now = shown();
+  // An input method writes in steps, and between them the field isn't the program's to change.
+  let composing = false;
+  // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes. While it
+  // waits the field is its writer's too: what the value becomes meanwhile is shown when the typed text has been taken, if it is still another.
+  let wait = (of as Later).wait, waits = false, timer = 0;
+  const put = (): void => {
+    const now = shown(), value = unread(() => model.value);
+    if (composing || waits) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof unread(() => model.value) === "number" && Number(el.value) === Number(now) && el.value !== "") return;
+    if (typeof value === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
+      else if (many) options((o) => (o.selected = value.includes(o.value)));
       else el.value = now as string;
     }
-  });
+  };
+  const show = (): void => {
+    effect(put);
+    if (!select) return;
+    // A select's options may come later than its value, in the same render or in a later one; and one that stays may get another value.
+    const late = new MutationObserver(put);
+    late.observe(el, { childList: true, subtree: true, attributeFilter: ["value"] });
+    by.onEnd(() => late.disconnect());
+  };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
+  // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
-  else show();
-  const on = (name: string, run: () => void): void => {
+  else owned(by, show);
+  const on = (name: string, run: (e: Event) => void): void => {
     // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
     el.addEventListener(name, run, true);
     by.onEnd(() => el.removeEventListener(name, run, true));
   };
-  on(box || one || el.localName === "select" ? "change" : "input", take);
+  // (A timer that is still on its way finds nothing that waits.)
+  const now = (): void => {
+    if (waits) take();
+    waits = false;
+  };
+  const typed = (): void => {
+    waits = true;
+    clearTimeout(timer);
+    if (!wait) now();
+    else if (wait > 0) timer = setTimeout(now, wait);
+  };
+  if (box || one || select) on("change", take);
+  else {
+    on("input", typed);
+    on("change", now);
+    // (At the key itself: a handler of Enter on the field finds the value as it was typed. `change` comes after it.)
+    on("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") now(); });
+    by.onEnd(now);
+  }
+  on("compositionstart", () => { composing = true; });
+  // (What was composed is what somebody wrote last: it counts, and then it is shown as the program sees it, unless it still waits to be taken.)
+  on("compositionend", () => { composing = false; typed(); if (!waits) put(); });
   // What is no number is forgotten when the field is left.
   on("blur", () => {
     const now = unread(() => model.value);
     if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
   });
-  return model;
+  return Object.assign(model, {
+    end: () => by.end(),
+    give(next: Model): void {
+      // (What was typed for the model that was there is its own: taken before another one comes.)
+      if (waits) now();
+      wait = (next as Later).wait;
+      Bound.prototype.give.call(model, next);
+    },
+  });
 }
