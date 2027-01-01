@@ -55,7 +55,8 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   };
   const tried = signal(!!over && (!!over.issues || over.error !== null));
   const dirty = signal(false);
-  const error = signal<Error | null>(over?.error == null ? null : new Error(over.error));
+  // (In a list as well: an error is an object.)
+  const error = signal<Error[]>(over?.error == null ? [] : [new Error(over.error)]);
   const pending = signal(false);
   const result = signal<unknown[]>([]);
   const all = () => {
@@ -112,13 +113,13 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       if (at !== round) return;
       result.value = [got];
       told.value = [];
-      error.value = null;
+      error.value = [];
     } catch (e) {
       if (at !== round) return;
       const issues = over?.issuesOf(e) ?? null;
       const whole = issues?.find((i) => i.field === "");
       told.value = issues ?? [];
-      error.value = issues ? (whole ? new Error(whole.says) : null) : e instanceof Error ? e : new Error(`${e}`);
+      error.value = issues ? (whole ? [new Error(whole.says)] : []) : [e instanceof Error ? e : new Error(`${e}`)];
     }
     pending.value = false;
   };
@@ -157,7 +158,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     },
     get error() {
       const whole = tried.value ? rules().find((i) => i.field === "") : undefined;
-      return whole ? new Error(whole.says) : error.value;
+      return whole ? new Error(whole.says) : error.value[0] ?? null;
     },
     get result() {
       return result.value[0];
@@ -172,7 +173,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       touched.value = [];
       tried.value = false;
       dirty.value = false;
-      error.value = null;
+      error.value = [];
       pending.value = false;
       round += 1;
       result.value = [];

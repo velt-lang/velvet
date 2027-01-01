@@ -21,7 +21,7 @@ export async function bundle({ contents, folder, ui, outfile }) {
     tsconfigRaw: { compilerOptions: { useDefineForClassFields: false } }, define: { __DEV__: "false" }, plugins: [blocks],
     alias: { "ui/jsx": `${ui}/jsx.ts`, "ui/begun": `${ui}/begun.ts`, velvet: `${ui}/lib.ts`, "velvet/core": `${ui}/lib.ts`, "velvet/core/target": `${ui}/dev.ts`, "velvet/web/page": `${ui}/lib.ts`,
       "velvet/web/html/style": new URL("../../packages/web-html/src/style.ts", import.meta.url).pathname, "velvet/web/router": `${ui}/routing.ts`, "velvet/router": `${router}/index.ts`, "velvet/router/page": `${router}/page.ts`,
-      "velvet/rpc": `${packages}/rpc/browser/lib.ts`, "velvet/core/wire": `${packages}/core/browser/wire.ts` },
+      "velvet/rpc": `${packages}/rpc/browser/lib.ts`, "velvet/use": `${packages}/use/browser/lib.ts`, "velvet/core/wire": `${packages}/core/browser/wire.ts` },
   });
   const js = readFileSync(outfile);
   return { bytes: js.length, gzip: gzipSync(js, { level: 9 }).length };
