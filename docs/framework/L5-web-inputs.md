@@ -40,7 +40,9 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
 **Common apps:** `form`, `model`, `kinds`, `portal`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
-**Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`); the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
+**Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.
+What shows a field is what renders: a form that shows `{form.name}` itself beside `model={() => form.name}` renders at each key, rightly, and none of
+the components in it does); the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
 
 ## Traps
 
