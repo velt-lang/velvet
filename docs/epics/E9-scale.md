@@ -36,7 +36,7 @@ One word in `packages/platform/native/vui.h`, for all systems at once, shaped as
 double vui_text_scale(void);
 VUI_TEXT_SCALE = …,  // x: as `vui_text_scale` now
 // Tests: as if the user had set it so; 0: as it really is.
-void vui_test_text_size(double times);
+void vui_test_text_scale(double times);
 ```
 
 It is one number, the factor at the size of running text; the curve
