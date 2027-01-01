@@ -3,15 +3,33 @@
 import { ownPath } from "velvet/core";
 import { DEV } from "velvet/core/target";
 
-/** `text`: what stands there, or the param's name. "rest": all that is left, one part at least. */
-export type Part = { readonly kind: "fixed" | "one" | "rest"; readonly text: string };
+/**
+ * One part of a route's path, and the one after it. `kind`: "fixed", "one" or "rest" (all that is left, one part at least); `text`: what stands
+ * there, or the param's name. A chain and no list, with nothing but texts in it: a route is a constant of a module that every request of a server
+ * reads, and such a one is read by many at once only when all that it holds is of this kind.
+ */
+export class Part {
+  readonly kind: string;
+  readonly text: string;
+  readonly next: Part | null;
+
+  constructor(kind: string, text: string, next: Part | null) {
+    this.kind = kind;
+    this.text = text;
+    this.next = next;
+  }
+}
 
 const PARAM = /^:([A-Za-z_][A-Za-z0-9_]*)(\*?)$/;
 
 /** A route's path. It is made once, when the program starts, and never changes. */
 export class Form {
   readonly path: string;
-  readonly parts: readonly Part[];
+  /** Its parts in their order; null: the path is "/". */
+  readonly first: Part | null;
+  /** How many they are, and whether the last takes all the rest. */
+  readonly count: number;
+  readonly open: boolean;
   /**
    * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
    * addresses.
@@ -32,7 +50,7 @@ export class Form {
             : "has to begin with one \"/\"",
       );
     }
-    const parts: Part[] = [];
+    const parts: { kind: string; text: string }[] = [];
     for (const part of path === "/" ? [] : path.slice(1).split("/")) {
       if (part === "") {
         throw why(DEV ? "has an empty part, or a \"/\" at its end" : "2");
@@ -60,7 +78,13 @@ export class Form {
       }
       parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
     }
-    this.parts = parts;
+    let first: Part | null = null;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      first = new Part(parts[i].kind, parts[i].text, first);
+    }
+    this.first = first;
+    this.count = parts.length;
+    this.open = parts.at(-1)?.kind === "rest";
     this.order = parts
       .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
       .join("/");
@@ -68,10 +92,14 @@ export class Form {
 
   /** Whether each part of `outer` stands here in the same place, a param under the same name. */
   begins(outer: Form): boolean {
-    return outer.parts.length <= this.parts.length &&
-      outer.parts.every(
-        ({ kind, text }, i) => this.parts[i].kind === kind && this.parts[i].text === text,
-      );
+    let own = this.first;
+    for (let part = outer.first; part !== null; part = part.next) {
+      if (own === null || own.kind !== part.kind || own.text !== part.text) {
+        return false;
+      }
+      own = own.next;
+    }
+    return true;
   }
 
   /**
@@ -79,19 +107,20 @@ export class Form {
    * some after it.
    */
   read(of: readonly string[], more: boolean): Record<string, string> | null {
-    const { parts } = this;
-    if (!more && of.length > parts.length && parts.at(-1)?.kind !== "rest") {
+    if (!more && of.length > this.count && !this.open) {
       return null;
     }
     // (A loop of its own, without an object: a server asks many lines of the table that don't fit.)
-    for (let i: number = 0; i < parts.length; i++) {
-      if (i >= of.length || parts[i].kind === "fixed" && parts[i].text !== of[i]) {
+    let i: number = 0;
+    for (let part = this.first; part !== null; part = part.next, i++) {
+      if (i >= of.length || part.kind === "fixed" && part.text !== of[i]) {
         return null;
       }
     }
     const found: Record<string, string> = {};
-    for (let i: number = 0; i < parts.length; i++) {
-      const { kind, text } = parts[i];
+    i = 0;
+    for (let part = this.first; part !== null; part = part.next, i++) {
+      const { kind, text } = part;
       if (kind !== "fixed") {
         const value = kind === "rest" ? of.slice(i).join("/") : of[i];
         if (piecesOf(kind, value) === null) {
@@ -106,7 +135,8 @@ export class Form {
   /** The path for these params, encoded. Throws where another address, or none, would come of it. */
   write(params: any): string {
     const parts: string[] = [];
-    for (const { kind, text } of this.parts) {
+    for (let part = this.first; part !== null; part = part.next) {
+      const { kind, text } = part;
       if (kind === "fixed") {
         parts.push(encodeURIComponent(text));
         continue;

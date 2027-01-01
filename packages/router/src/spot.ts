@@ -15,9 +15,9 @@ export class Level {
 
   constructor(line: Line | null, all: Record<string, string>) {
     const own: Record<string, string> = {};
-    for (const { kind, text } of line?.route?.form.parts ?? []) {
-      if (kind !== "fixed") {
-        own[text] = all[text];
+    for (let part = line?.route?.form.first ?? null; part !== null; part = part.next) {
+      if (part.kind !== "fixed") {
+        own[part.text] = all[part.text];
       }
     }
     this.line = line;
