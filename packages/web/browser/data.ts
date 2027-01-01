@@ -1,8 +1,8 @@
 // Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
 import type { Context } from "./cx";
-import { Cursor } from "./cursor";
-import { awaited, gone, late, sent, wait, waitNoMore } from "./sent";
+import type { Cursor } from "./cursor";
+import { awaited, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
@@ -53,9 +53,9 @@ export class AsyncState<T> {
     return this.now.value.error;
   }
 
-  /** Nothing is asked that has no answer yet, or nobody wants one any more. */
+  /** Nothing is asked that has no answer yet, also not once more, or nobody wants one any more. */
   get there(): boolean {
-    return this.key === "" || this.now.peek().is !== "pending";
+    return this.key === "" || (this.now.peek().is !== "pending" && !this.asks.peek());
   }
 
   /** Run again when the key may be another one. */
@@ -125,9 +125,21 @@ export class AsyncState<T> {
       if (arms.error === undefined) throw error;
       return arms.error(error!, this.refresh);
     }
-    return (is === "idle" && arms.idle ? arms.idle : arms.pending)?.();
+    return ((is === "idle" && arms.idle) || arms.pending)?.();
   }
 }
+
+/** Every load of what the page shows, or has begun. */
+export const live = new Set<AsyncState<any>>();
+/** What the texts of all keys begin with that `key` covers, by whole parts; a text alone is the list of it. */
+const begins = (key: string): string => `${(/^\[.*\]$/s.test(key) ? key : JSON.stringify([key])).slice(0, -1)},`;
+
+/** The rules: packages/core/src/refresh.velt. */
+export function refreshLoads(keys: string[]): void {
+  // (A load that has no key asks for nothing.)
+  for (const data of [...live]) if (keys.some((key) => key !== "" && begins(data.key).startsWith(begins(key)))) data.refresh();
+}
+
 /** The loads of one component. */
 export class Loads {
   private all: AsyncState<any>[] = [];
@@ -138,7 +150,9 @@ export class Loads {
     const data = new AsyncState<T>(key, load, () => unseen?.look());
     if (!late) unseen?.load(() => data.there);
     if (data.state !== "idle") this.all.push(data);
+    live.add(data);
     own.onEnd(() => {
+      live.delete(data);
       data.end();
       // (What is begun waits for it no longer: its component has failed, or went.)
       unseen?.look();
@@ -147,20 +161,11 @@ export class Loads {
     return data;
   }
 
-  /**
-   * Around what waits for late data the server put marks. Once the data has come what stands between them is another, and is taken over as the rest was:
-   * what this gives is called when the first is taken over, with how to take over anew.
-   */
-  halves(at: Cursor): ((again: (at: Cursor) => void) => void) | null {
+  /** Around what waits for late data the server put marks: goes past the first, and gives what goes past the other. */
+  marks(at: Cursor): (() => void) | null {
     const id = this.all.length > 0 ? at.mark : null;
     if (id === null) return null;
-    const mark = at.skip();
-    return (again) => {
-      if (at.mark !== `/${id}`) return;
-      at.skip();
-      if (this.all.every((a) => a.there)) return;
-      late.set(id, () => again(new Cursor(mark.parentNode, mark.nextSibling, true)));
-      this.cx.own.onEnd(() => gone(id));
-    };
+    at.skip();
+    return () => void (at.mark === `/${id}` && at.skip());
   }
 }

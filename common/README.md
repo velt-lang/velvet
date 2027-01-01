@@ -14,10 +14,12 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `inplace` | objects, arrays, a `Map` and a `Set` changed in place: who renders and who doesn't |
 | `inject` | what a component gives to all in it; one store for a page |
 | `late` | data that comes later, fails, is asked for again, and belongs to a key that changes |
+| `typing` | a field beside data that is still on its way: what is typed meanwhile stays |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
+| `anew` | what a change concerns is asked for anew, by its keys |
 | `parcel` | a load with dates, a Set, a Map, bytes and a big number in it |
 | `anykey` | loads under keys that are names of every object, or have quotes in them |
 | `halfway` | a page begun of which a part fails, or goes, before all its loads have answers |

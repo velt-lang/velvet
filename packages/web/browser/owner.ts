@@ -85,15 +85,16 @@ export function owned<T>(by: Owner, run: () => T): T {
   }
 }
 
-/** While a server's elements are taken over: what is to be done once they are. Else null. */
-export let taking: (() => void)[] | null = null;
+/** Whether a server's elements are taken over now. */
+export let taking = false;
 export function takeover<T>(run: () => T): T {
-  const outer = taking, after = (taking = outer ?? []);
+  // (A setup may hydrate another app.)
+  const outer = taking;
+  taking = true;
   try {
     return run();
   } finally {
     taking = outer;
-    if (outer === null) for (const f of after) f();
   }
 }
 

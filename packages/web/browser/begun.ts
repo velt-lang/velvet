@@ -32,7 +32,7 @@ export class Begun extends Self {
     };
     this.own.onEnd(() => {});
     this.own.fails = (e) => this.fail(e);
-    if (taking !== null) {
+    if (taking) {
       // The server's elements are there: made when it is written, over them.
       this.is.value = true;
       return;

@@ -1,7 +1,8 @@
 // web: loads: their states, who asks, what is given up, and what a server sent.
 
-import { type AsyncState, type Begun, type Child, type Context, hydrate, type Signal } from "velvet/core";
+import { type AsyncState, type Begun, type Child, type Context, hydrate, refreshLoads, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
+import { live } from "../data";
 import { html, Outside, press, same, settled, shown, test } from "./kit";
 
 const states = (of: AsyncState<string>): string => `${of.state} ${of.value ?? "-"} ${of.error?.message ?? "-"}`;
@@ -164,7 +165,7 @@ test("after the end a refresh asks nothing", async (root) => {
   same(outside.asked.length, 1);
 });
 
-test("late content is taken over with all that is begun in it", async (root) => {
+test("late content is shown with all that is begun in it", async (root) => {
   const outside = new Outside();
   const Page = component(() => () => <b>begun</b>);
   const View = component(({ out }) => {
@@ -192,6 +193,31 @@ test("late content is taken over with all that is begun in it", async (root) => 
   same([outside.asked.length, root.querySelectorAll("b").length, root.querySelector("b") === b, root.textContent], [0, 1, true, "herebegun"]);
   delete page.wait;
   delete page.late;
+});
+
+test("what is begun and shown at once is taken over from the server's page", async (root) => {
+  const Page = component(() => () => <b>begun</b>);
+  const View = component(({ out }) => {
+    const it = out.begins()(<Page />);
+    return () => <div>{it}</div>;
+  });
+  root.innerHTML = "<div><b>begun</b></div>";
+  const b = root.querySelector("b");
+  hydrate(View, root);
+  await settled();
+  same([root.querySelector("b") === b, html(root)], [true, "<div><b>begun</b></div>"]);
+});
+
+test("an app that hydrates another in its setup is taken over to its end", async (root) => {
+  const other = document.createElement("div");
+  other.innerHTML = "<i>other</i>";
+  const Hydrates = component(() => { hydrate(component(() => () => <i>other</i>), other); return () => <u>hydrates</u>; });
+  const Begins = component(({ out }) => { const it = out.begins()(<b>begun</b>); return () => <div>{it}</div>; });
+  root.innerHTML = "<section><u>hydrates</u><div><b>begun</b></div></section>";
+  const b = root.querySelector("b");
+  hydrate(component(() => () => <section><Hydrates /><Begins /></section>), root);
+  await settled();
+  same([root.querySelector("b") === b, root.textContent], [true, "hydratesbegun"]);
 });
 
 test("what is begun waits for no load of a component that has failed in it, or gone", async (root) => {
@@ -271,6 +297,149 @@ for (const whole of [false, true]) test(`late content beside a load that is ther
   through();
   press(root);
   same([clicks, root.querySelectorAll("button").length, root.textContent, outside.asked.length], [1, 1, "LT", 0]);
+  delete page.wait;
+  delete page.late;
+});
+
+test("refreshLoads: whole parts of a key cover a load, and nothing is kept of one that went", async (root) => {
+  // (The same cases as packages/core/tests/refresh.test.velt.)
+  const loads: (string | (string | number | boolean | null)[] | null)[] = ["books", ["books"], ["books", 7], ["books", 7, null], ["books", 71], ["books", "7"], "bookshop", ["new", "books"], 'a","b', ['a","b', 1], ["", 1], "", null];
+  let asked: number[] = [];
+  const before = live.size;
+  const end = await shown(component(({ useData }) => {
+    loads.forEach((key, i) => useData(key, async () => { asked.push(i); return ""; }));
+    return () => null;
+  }), root);
+  const covered = (...keys: string[]): number[] => {
+    asked = [];
+    refreshLoads(keys);
+    return asked;
+  };
+  const json = JSON.stringify;
+  same([covered("books"), covered(json(["books"]))], [[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]]);
+  same([covered(json(["books", 7])), covered("book"), covered('a","b'), covered(json(["a", "b"]))], [[2, 3], [], [8, 9], []]);
+  same([covered(""), covered(), covered("bookshop", "books", json(["books", 7]))], [[], [], [0, 1, 2, 3, 4, 5, 6]]);
+  same(live.size - before, loads.length);
+  end();
+  same([live.size - before, covered("books")], [0, []]);
+});
+
+test("refreshLoads: what the server still loads is asked for here, and its answer counts no more", async (root) => {
+  const outside = new Outside(), through = writing();
+  page.wait = { a: 1, b: 1 };
+  page.late = () => {};
+  root.innerHTML = "<p>pending -, pending -</p>";
+  hydrate(component(() => () => <Waits keys={["a", "b"]} outside={outside} seen={[]} />), root);
+  refreshLoads(["a"]);
+  same(outside.asked.length, 1);
+  outside.asked[0].answer("new");
+  await settled();
+  page.data.a = "old";
+  page.data.b = "B";
+  page.late("");
+  await settled();
+  same([root.textContent, outside.asked.length, Object.keys(page.data)], ["ready new, ready B", 1, []]);
+  through();
+  delete page.wait;
+  delete page.late;
+});
+
+test("refreshLoads: what is begun isn't ready while a load in it that had its answer is asked for anew", async (root) => {
+  const first = new Outside(), second = new Outside();
+  const Two = component(({ useData }) => {
+    const one = useData("one", first.ask), two = useData("two", second.ask);
+    return () => <p>{one.value} {two.value}</p>;
+  });
+  let it!: Begun;
+  const end = await shown(component(({ out }) => { it = out.begins()(<Two />); return () => it.ready && it; }), root);
+  first.asked[0].answer("old");
+  await settled();
+  refreshLoads(["one"]);
+  second.asked[0].answer("2");
+  await settled();
+  same([it.ready, html(root)], [false, ""]);
+  first.asked[1].answer("new");
+  await settled();
+  same([it.ready, html(root)], [true, "<p>new 2</p>"]);
+  end();
+});
+
+test("late content is made from the values that came with it: once for two of one key, and the server's own goes", async (root) => {
+  const outside = new Outside(), through = writing();
+  const Inner = component(({ useData }) => { const data = useData("inner", outside.ask); return () => <i>{data.value}</i>; });
+  const App = component(({ useData }) => {
+    const data = useData("late", outside.ask, { late: true });
+    return () => <p>{data.match({ pending: () => "waits", ready: (v): Child => <b>{v}<Inner /><Inner /></b> })}</p>;
+  });
+  root.innerHTML = "<!--7--><p>waits</p><!--/7-->";
+  const wrote = document.body.appendChild(document.createElement("template"));
+  wrote.id = "ui7";
+  page.wait = { late: 1 };
+  page.late = () => {};
+  hydrate(App, root);
+  Object.assign(page.data, { late: "here", inner: "in" });
+  page.late("7");
+  // At once: what the next script of the server brings finds its places.
+  same([html(root), wrote.isConnected], ["<!--7--><p><b>here<i>in</i><i>in</i></b></p><!--/7-->", false]);
+  await settled();
+  same([outside.asked.length, Object.keys(page.data)], [0, []]);
+  through();
+  delete page.wait;
+  delete page.late;
+});
+
+test("late data that failed on the server is for the scope around it, which hears of it once", async (root) => {
+  const outside = new Outside(), through = writing(), heard: string[] = [], sent = page as Sent & { failed?: Record<string, string> };
+  const Needs = component(({ useData }) => {
+    const data = useData("late", outside.ask, { late: true });
+    return () => <p>{data.match({ pending: () => "waits", ready: (v): Child => v })}</p>;
+  });
+  const Scope = component(({ errorScope }) => {
+    errorScope({ fallback: (e) => <em>{e.message}</em>, onError: (e) => heard.push(e.message) });
+    return () => <Needs />;
+  });
+  root.innerHTML = "<div><!--e3--><!--7--><p>waits</p><!--/7--><!--/e3--><u>after</u></div>";
+  const after = root.querySelector("u");
+  sent.wait = { late: 1 };
+  sent.late = () => {};
+  hydrate(component(() => () => <div><Scope /><u>after</u></div>), root);
+  same([heard, root.querySelector("u") === after], [[], true]);
+  sent.failed = { late: "no books" };
+  sent.late("e3");
+  await settled();
+  same([heard, root.textContent, root.querySelector("em")?.textContent, outside.asked.length], [["no books"], "no booksafter", "no books", 0]);
+  through();
+  delete sent.failed;
+  delete sent.wait;
+  delete sent.late;
+});
+
+test("a field beside late data keeps what is typed, the focus and the caret when the data comes", async (root) => {
+  const outside = new Outside(), through = writing();
+  let text!: Signal<string>;
+  const Search = component(({ signal, useData }) => {
+    text = signal("");
+    const data = useData("late", outside.ask, { late: true });
+    useData(null, outside.ask);
+    return () => <section><input model={text} /><b>{data.value ?? "waits"}</b></section>;
+  });
+  root.innerHTML = '<!--7--><section><input value=""><b>waits</b></section><!--/7-->';
+  page.wait = { late: 1 };
+  // (As the server's own script does it, for a page whose script isn't there.)
+  page.late = () => { root.querySelector("section")!.outerHTML = '<section><input value=""><b>here</b></section>'; };
+  hydrate(Search, root);
+  await settled();
+  const input = root.querySelector("input")!;
+  input.focus();
+  input.value = "Kindred";
+  input.dispatchEvent(new Event("input"));
+  input.setSelectionRange(2, 4);
+  page.data.late = "here";
+  page.late("7");
+  await settled();
+  const now = root.querySelector("input")!;
+  same([now === input, now.value, text.peek(), document.activeElement === now, now.selectionStart, now.selectionEnd, root.textContent], [true, "Kindred", "Kindred", true, 2, 4, "here"]);
+  through();
   delete page.wait;
   delete page.late;
 });
