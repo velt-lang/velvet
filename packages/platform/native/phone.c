@@ -55,6 +55,11 @@ void vui_fails_by(void (*tell_it)(const char *message)) {
   early = 0;
   fails_by(fell_early);
 }
+const char *vui_test_failed(void) {
+  if (!early) return "";
+  early = 0;
+  return fell_early;
+}
 void vui_failed(const char *message) {
   if (fails_by) fails_by(message ? message : "");
   else if (!early) early = 1, snprintf(fell_early, sizeof fell_early, "%s", message ? message : "");

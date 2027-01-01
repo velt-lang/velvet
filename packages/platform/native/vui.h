@@ -464,6 +464,9 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
 void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods);
 // Tests: a finger; `id` is the test's own for it, not the number it gets.
 void vui_test_touch(vui_window *w, int32_t id, int32_t what, double x, double y);
+// Tests: the error that `vui_failed` was given while no phone's host listened, as a host that begins now would be told it; "" when
+// there is none. It is forgotten with this.
+const char *vui_test_failed(void);
 // Tests: what a phone tells, as the events have it. `all`: top, right, bottom, left, the keyboard. `vui_test_back` gives 0 when the
 // window doesn't take it, `vui_test_text_kind` the kind, and the flags 8 bits higher.
 void vui_test_paused(vui_window *w, int32_t on);
