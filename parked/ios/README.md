@@ -12,8 +12,8 @@ Not part of the product. The system's side of `packages/platform/native/host.h` 
 | `native/ios/keyboard.m`, `native/ios/keys.m` | how high the keyboard on the screen stands; a real keyboard's keys |
 | `native/ios/system.m` | what `packages/platform/native/common` wants of a system: the loop, the user's wishes, clipboard, links, the settings' folder |
 | `host/breaks.txt` | what of the host can be broken, and which step of the tour notices it: all 21 tried in the simulator |
-| `sound/device.m` | the sound device, as it would lie in `packages/sound/native/ios` |
-| `sound/try.sh <folder>`, `sound/try.m` | a silent trial of it behind `packages/sound`, as an app of its own. In the simulator: 48,000 frames a second, and a new device a tenth of a second after a call took the old one |
+| `sound/try.sh <folder>`, `sound/try.m` | a silent trial of `packages/sound/native/ios` (the device and the app's audio session) behind `packages/sound`, as an app of its own. In the simulator: 48,000 frames a second; the sound rests and the session is given back for a call, behind another app and when headphones are pulled out, and a device takes it again a tenth of a second after each is over |
+| `sound/breaks.txt` | what of those two files can be broken, and which step of the trial notices it |
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
 | `app.sh <program> <Name.app> <identifier>` | makes an .app of a program that is built for the simulator already |
@@ -108,6 +108,6 @@ Each file by itself, for the simulator, with all warnings: 46 files of ours need
 | | What stands in the way | Proposal |
 |---|---|---|
 | `text/native/mac` `fonts.m`, `marks.m`, `shape.m` | `Cocoa.h` alone. With UIKit, CoreText and eight names (`NSFont` is `UIFont`, `NSFontDescriptor` and its constants likewise) there is no fault and no changed line | one small header with the eight names, for both systems; the folder is called `apple` once both use it |
-| `sound/native/mac/device.c` | `CoreAudio.h` with its `AudioObject…`: the desktop's devices and how late each is | `sound/device.m` here: `kAudioUnitSubType_RemoteIO` with an `AVAudioSession`, and a new unit after a call or an alarm. The thread, the clock and the bell of `mac/device.c` are the same: they go to a file of their own for both. `file.c` stays. Open: whether an app may say that it plays music (then the phone's silent switch doesn't count) |
+| `sound/native/mac/device.c` | `CoreAudio.h` with its `AudioObject…`: the desktop's devices and how late each is | `sound/native/ios/device.m`: `kAudioUnitSubType_RemoteIO` with an `AVAudioSession`, and `session.m`, which turns what the system says of the session into the output's rests. The thread, the clock and the bell are the same: `mac/thread.c`, for both. `file.c` stays. Open: whether an app may say that it plays music (then the phone's silent switch doesn't count) |
 | `media/native/mac/decode.m`, all of `gpu`, `files`, and the C of `text`, `sound` and `platform/native/common` | nothing | taken as they are |
 | `platform/native/mac/*.m` | AppKit's from end to end | new, in `native/ios`: this host, and what an app asks of the system. Of `folder.m` the body stays (`NSSearchPathForDirectoriesInDomains`), of `pads.m` all about `GameController`, once neither needs `mac.h`. `link.m` becomes `openURL:`; wishes, clipboard and the folder are there in `native/ios/system.m`; dialogs (`UIDocumentPickerViewController`), gamepads and what a screen reader hears (`UIAccessibility`) are to be written |

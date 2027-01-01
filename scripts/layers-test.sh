@@ -119,6 +119,11 @@ package packages/deep velvet/scene/deep ""; sed 's/| `scene` |/| `scene` `scene\
 echo 'import { D } from "velvet/scene/deep";' >> packages/native/src/lib.velt
 is "a name that begins with another's is its own package's" 1 "packages/native uses velvet/scene/deep, and its package.velt doesn't name it"
 mv kept docs/layers.md
+theirs() { package apps/hello hello "\"velvet/native\": $W, \"velt/net/http/server\": { git: \"https://example.invalid/velt\", rev: \"0123abc\", path: \"packages/http-server\" }" "devDependencies: { \"velvet/golden\": $W },"; }
+theirs; echo 'import { serve } from "velt/net/http/server";' > apps/hello/src/server.velt
+is "a package of others that is named by an object and used is let be" 0 ''
+theirs
+is "one that nobody uses is refused, and what stands in its object is no name" 1 "apps/hello names velt/net/http/server and doesn't use it"
 rm -r packages/platform
 is "so is a place without a package" 1 'there is no package platform'
 exit $bad
