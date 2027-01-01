@@ -4,7 +4,6 @@ import { defineInjectable, onCleanup, Signal } from "velvet/core";
 import type { Child, Injectable } from "velvet/core";
 import type { Guard, Move } from "./guard";
 import type { Half, Leaving, Moves } from "./moves";
-import { cutAt } from "./path";
 import { placeOf } from "./resolve";
 import type { At, Place, Route } from "./route";
 import { nearest, type Spot } from "./spot";
@@ -184,7 +183,8 @@ function added<T>(all: Signal<readonly T[]>, one: T, { stays }: Half): () => voi
   return end;
 }
 
-/** Without what stands after the path. (No regular expression: each link on a server asks it, and Velt compiles one anew each time.) */
+/** Without what stands after the path. */
 function pathOf({ href }: Place): string {
-  return cutAt(cutAt(href, "#")[0], "?")[0];
+  // (No regular expression: each link on a server asks it, and Velt compiles one anew each time.)
+  return href.split("#")[0].split("?")[0];
 }

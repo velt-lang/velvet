@@ -16,7 +16,9 @@ is written well can be read aloud.
    numbers, truths as truths. `data-*` and `aria-*` are open.
 2. **Events:** the type of each by its name, `currentTarget` by its tag (`e.currentTarget.value` on an input, not on a `div`).
 3. **ARIA:** `role` as a choice, `aria-…` by name with their values.
-4. **SVG's tags** in a type of their own.
+4. **More of SVG,** when somebody needs it: `foreignObject`, `pattern`, `marker`, filters. `animate`, `set`, `animateMotion` and `animateTransform` stay out: they write into another
+   element's attribute, and `<a><animate attributeName="href" values="javascript:…"></a>` runs at a click in Chromium, `<set … to="…">`, `from` and `by` too. Who adds them has to refuse an
+   `attributeName` that is an address, also out of a spread.
 5. **What only reading finds,** as a check in development builds, by L4: an image without `alt`, a button without a name, a label that is nobody's. Write the list and the
    reason for each.
 6. **What another package adds:** a tag of its own (`<my-map>`) by `declare module`, tried for Velt and `tsc`.

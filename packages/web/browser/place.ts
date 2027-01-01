@@ -1,6 +1,6 @@
 // What a page does with one attribute of an element.
 
-export const LINKS = new Set(["href", "src", "action", "formaction", "xlink:href"]);
+export const LINKS = new Set(["href", "src", "action", "formaction", "data", "xlink:href"]);
 
 /** Whether an address would run a script instead of leading somewhere, after what a browser takes away itself. (html.velt of the server has the same.) */
 function runs(el: Element, address: string): boolean {

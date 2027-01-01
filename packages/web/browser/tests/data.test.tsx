@@ -3,6 +3,7 @@
 import { type AsyncState, type Begun, type Child, type Context, hydrate, mount, refreshLoads, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { live } from "../data";
+import { start } from "../lib";
 import { html, Outside, press, same, settled, shown, test } from "./kit";
 
 const states = (of: AsyncState<string>): string => `${of.state} ${of.value ?? "-"} ${of.error?.message ?? "-"}`;
@@ -577,6 +578,33 @@ test("what the server sends a second time, for another place that wanted the sam
   through();
   delete page.wait;
   delete page.late;
+});
+
+test("where the server's script held late content back, as somebody is at a field there, nothing is said of it and the app shows it", async (root) => {
+  let text!: Signal<string>;
+  const held = page as Sent & { kept?: () => void };
+  const App = component(({ signal, useData }) => {
+    text = signal("");
+    const data = useData("held", () => new Promise<string>(() => {}), { late: true });
+    return () => <section>{data.state === "ready" && <h1>new</h1>}<input model={text} /><b>{data.value ?? "waits"}</b></section>;
+  });
+  root.innerHTML = '<!--7--><section><input value=""><b>waits</b></section><!--/7-->';
+  const input = root.querySelector("input")!, said: unknown[] = [], { warn } = console;
+  input.focus();
+  input.value = "Kindred";
+  input.setSelectionRange(2, 4);
+  page.data.held = "here";
+  held.kept = () => {};
+  const end = start(App, root);
+  await settled();
+  same([root.querySelector("input") === input, input.value, text.peek(), document.activeElement === input, input.selectionStart, root.textContent, held.kept === undefined], [true, "Kindred", "Kindred", true, 2, "newhere", true]);
+  end();
+  // What is wrong afterwards is said as ever.
+  root.innerHTML = "<p>other</p>";
+  console.warn = (...what: unknown[]) => { said.push(what[0]); };
+  start(component(() => () => <p>mine</p>), root)();
+  console.warn = warn;
+  same(said, ["takeover: the page has"]);
 });
 
 test("two apps in one page each ask for themselves", async (root) => {
