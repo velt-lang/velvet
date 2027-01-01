@@ -155,6 +155,9 @@ const STEPS = {
     await u.is("open, with the keys on none", MENUS, "things-menu");
     await u.click("share");
     await u.is("a press on the item", `[${FOCUS}, ${MENUS}]`, ["mail", "things-menu,share-menu"]);
+    await u.over("");
+    await u.over("share");
+    await u.is("back on the item: it has the focus, and the menu stays", `[${FOCUS}, ${MENUS}]`, ["share", "things-menu,share-menu"]);
     await u.over("copy");
     await u.is("a pointer on another", `[${FOCUS}, ${MENUS}]`, ["copy", "things-menu"]);
     await u.key("Escape");

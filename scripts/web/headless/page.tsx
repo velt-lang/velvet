@@ -93,7 +93,7 @@ const Line = component<{ item: MenuItem; id: string; opens?: boolean; ticked?: b
   watch(() => props.item.active, (active) => take(active));
   return () => (
     <div id={props.id} role={props.ticked === undefined ? "menuitem" : "menuitemcheckbox"} aria-checked={props.ticked} aria-expanded={props.opens}
-      tabIndex={props.item.active ? 0 : -1} onClick={() => props.item.choose()} onPointerEnter={() => props.item.point()}>{props.id}</div>
+      tabIndex={props.item.active ? 0 : -1} onClick={() => props.item.choose()} onPointerEnter={() => { props.item.point(); take(!props.item.off); }}>{props.id}</div>
   );
 });
 
