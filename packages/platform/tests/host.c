@@ -149,6 +149,23 @@ static void takes_surface(void) {
 static void wakes_itself(void) { vui_wake(NULL); }
 static void writes(void) { vui_window_set_text_input(win, 1, 0, 0, 1, 20, "ab", 0, 2, 2); }
 static void writes_same(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "abc", 0, 3, 3); }
+static void mail(void) { vui_window_set_text_kind(win, VUI_KIND_MAIL, VUI_FIELD_NEXT); }
+static void secret(void) {
+  vui_window_set_text_kind(win, VUI_KIND_TEXT, VUI_FIELD_SECRET);
+  vui_window_set_text_input(win, 1, 7, 0, 1, 20, "hunter", 0, 6, 6);
+}
+// "a", a face of two units, "b", a face: the caret after the first face.
+static void secret_faces(void) { vui_window_set_text_input(win, 1, 7, 0, 1, 20, "a\xF0\x9F\x98\x80" "b\xF0\x9F\x98\x80", 0, 3, 3); }
+static void secret_before_face(void) { vui_window_set_text_input(win, 1, 7, 0, 1, 20, "a\xF0\x9F\x98\x80" "b", 0, 1, 1); }
+static void secret_untold(void) { vui_window_set_text_input(win, 1, 7, 0, 1, 20, "", -1, 0, 0); }
+static void fresh_alone(void) {
+  vui_window_set_text_kind(win, VUI_KIND_TEXT, VUI_FIELD_FRESH);
+  vui_window_set_text_input(win, 1, 7, 0, 1, 20, "hunter", 0, 2, 5);
+}
+static void plain_again(void) {
+  vui_window_set_text_kind(win, VUI_KIND_TEXT, 0);
+  vui_window_set_text_input(win, 1, 5, 0, 1, 20, "ax", 0, 1, 2);
+}
 static void stops(void) { vui_stop(); }
 
 int main(void) {
@@ -290,14 +307,91 @@ int main(void) {
   IS("[commit '' 1 3;]");
   at.replace_from = at.replace_to = -1;
   vui_host_text(0, VUI_TEXT_MARK, "x", &at);
+  // The field as the system may ask for it between two calls: the text with what is composed, the caret, the kind.
+  const vui_host_field *f = vui_host_field_now(0);
+  OK(f && !strcmp(f->text, "ax") && f->start == 0 && f->from == 2 && f->to == 2);
+  OK(f && f->x == 5 && f->y == 0 && f->width == 1 && f->height == 20 && f->kind == VUI_KIND_TEXT && !f->flags);
+  OK(!vui_host_field_now(1));
   vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
   IS("[compose 'x';][compose '';commit 'x' -1 -1;]");
+  // Another kind of field is told as another text is, though its text is the same; the same kind once more is not.
+  in_turn = mail;
+  OK(vui_host_turn().wants & VUI_WANTS_TEXT);
+  f = vui_host_field_now(0);
+  OK(f && f->kind == VUI_KIND_MAIL && f->flags == VUI_FIELD_NEXT && !strcmp(f->text, "ax"));
+  in_turn = mail;
+  OK(!(vui_host_turn().wants & VUI_WANTS_TEXT));
+  // Of a secret nothing is on the system's side, its length neither. What is typed reaches the program all the same, at its
+  // own caret whatever places a view gives, and deleting is a command.
+  in_turn = secret;
+  OK(vui_host_turn().wants & VUI_WANTS_TEXT);
+  f = vui_host_field_now(0);
+  OK(f && f->flags == VUI_FIELD_SECRET && !f->text[0] && !f->start && !f->from && !f->to && f->x == 7);
+  at.replace_from = 0, at.replace_to = 6;
+  vui_host_text(0, VUI_TEXT_INSERT, "7", &at);
+  at.replace_from = at.replace_to = -1;
+  f = vui_host_field_now(0);
+  OK(f && !f->text[0] && !f->from && !f->to);
+  vui_host_edit(0, VUI_EDIT_DELETE_BACK);
+  IS("[][][][commit '7' -1 -1;][edit 64;]");
+  // A view that has no text can't count in it: so much before and after the caret goes, found in what the program has. (The
+  // program of this test leaves its text as it told it: "hunter" and the 7.)
+  vui_host_delete(0, 2, 0, 0);
+  IS("[commit '' 5 7;]");
+  // Half a letter is never left, in units; and in code points a letter of two units is one.
+  in_turn = secret_faces;
+  vui_host_turn();
+  vui_host_delete(0, 1, 1, 0);
+  IS("[][commit '' 3 4;commit '' 1 3;]");
+  in_turn = secret_faces;
+  vui_host_turn();
+  vui_host_delete(0, 2, 1, 1);
+  IS("[][commit '' 3 4;commit '' 0 3;]");
+  vui_host_delete(0, 5, 5, 1);
+  IS("[commit '' 0 2;]");
+  in_turn = secret_before_face;
+  vui_host_turn();
+  vui_host_delete(0, 0, 2, 1);
+  IS("[][commit '' 1 4;]");
+  // Where the program tells nothing of its text each is a command.
+  in_turn = secret_untold;
+  vui_host_turn();
+  vui_host_delete(0, 2, 1, 0);
+  IS("[][edit 65;edit 64;edit 64;]");
+  // A secret that is made now is one, also when only that was said.
+  in_turn = fresh_alone;
+  OK(vui_host_turn().wants & VUI_WANTS_TEXT);
+  f = vui_host_field_now(0);
+  OK(f && f->flags == (VUI_FIELD_SECRET | VUI_FIELD_FRESH) && !f->text[0] && !f->from && !f->to);
+  IS("[]");
+  // What a view types after another kind of field came, and before it asked for that: it was meant for the field before, and goes
+  // nowhere. So what a keyboard still had to say to a name never reaches the password after it.
+  in_turn = plain_again;
+  OK(vui_host_turn().wants & VUI_WANTS_TEXT);
+  f = vui_host_field_now(0);
+  in_turn = secret;
+  OK(vui_host_turn().wants & VUI_WANTS_TEXT);
+  vui_host_text(0, VUI_TEXT_INSERT, "late", &at);
+  vui_host_text(0, VUI_TEXT_MARK, "late", &at);
+  vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
+  vui_host_delete(0, 1, 0, 0);
+  vui_host_edit(0, VUI_EDIT_DELETE_BACK);
+  IS("[][][][][][][]");
+  f = vui_host_field_now(0);
+  vui_host_text(0, VUI_TEXT_INSERT, "8", &at);
+  IS("[commit '8' -1 -1;]");
+  in_turn = plain_again;
+  OK(vui_host_turn().wants & VUI_WANTS_TEXT);
+  f = vui_host_field_now(0);
+  OK(f && !f->flags && !strcmp(f->text, "ax") && f->from == 1 && f->to == 2);
+  IS("[]");
   vui_host_key(0, 259, 1, 0, 67, "b"); // a real keyboard's: the key alone, as the system says the rest
   vui_host_key(0, 259, 0, 0, 67, NULL);
   IS("[key 259 1;][key 259 0;]");
   vui_host_edit(0, VUI_EDIT_NEWLINE);
   IS("[edit 80;]");
   vui_window_set_text_input(win, 0, 0, 0, 0, 0, "", -1, 0, 0);
+  OK(!vui_host_field_now(0));
   OK(!(vui_host_edit(0, VUI_EDIT_NEWLINE).wants & VUI_WANTS_KEYBOARD));
   IS("[]");
   vui_host_key(0, 65, 1, 0, 29, "a");

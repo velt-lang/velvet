@@ -95,6 +95,7 @@ int32_t vui_text_kind(const vui_window *w, int32_t *flags) {
 }
 void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags) {
   int32_t now;
+  if (flags & VUI_FIELD_FRESH) flags |= VUI_FIELD_SECRET;
   if (vui_text_kind(w, &now) == kind && now == flags) return;
   phone *p = of(w);
   p->kind = kind;

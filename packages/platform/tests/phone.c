@@ -77,8 +77,12 @@ int main(void) {
   vui_window_set_takes_back(a, 1);
   vui_window_set_text_kind(a, VUI_KIND_MAIL, VUI_FIELD_SECRET);
   vui_told_covered(a, (double[]){1, 2, 3, 4, 5}, 0);
-  vui_forget(a);
   int32_t flags;
+  // A secret that is made now is a secret, also when only that is said.
+  vui_window_set_text_kind(b, VUI_KIND_TEXT, VUI_FIELD_FRESH);
+  IS(vui_text_kind(b, &flags) == VUI_KIND_TEXT && flags == (VUI_FIELD_FRESH | VUI_FIELD_SECRET));
+  vui_window_set_text_kind(b, VUI_KIND_TEXT, 0);
+  vui_forget(a);
   double covered[5];
   vui_window_covered(a, covered);
   IS(!vui_is_paused(a) && !vui_takes_back(a) && vui_text_kind(a, &flags) == VUI_KIND_TEXT && !flags && !covered[4]);

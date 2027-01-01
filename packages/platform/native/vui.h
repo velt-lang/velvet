@@ -162,13 +162,21 @@ enum {
 };
 // A longer address is let go, with a line in the log that doesn't say it.
 enum { VUI_LINK_MOST = 8 << 10 };
-// What is typed into a field, and the rest that a keyboard on the screen goes by (`vui_window_set_text_kind`). Of the last five one
-// at most: what its return key says.
-enum { VUI_KIND_TEXT = 0, VUI_KIND_MAIL = 1, VUI_KIND_ADDRESS = 2, VUI_KIND_NUMBER = 3, VUI_KIND_PHONE = 4, VUI_KIND_SEARCH = 5 };
+// What is typed into a field, and the rest that a keyboard on the screen goes by (`vui_window_set_text_kind`). Of GO, FIND, SEND, NEXT
+// and DONE one at most: what its return key says.
+// NUMBER: digits alone; DECIMAL: with the sign between whole and parts; CODE: one that was sent to the user, for this one time.
 enum {
-  VUI_FIELD_SECRET = 1, // it is shown as dots: nothing of it is learnt, suggested or said
+  VUI_KIND_TEXT = 0, VUI_KIND_MAIL = 1, VUI_KIND_ADDRESS = 2, VUI_KIND_NUMBER = 3, VUI_KIND_PHONE = 4, VUI_KIND_SEARCH = 5,
+  VUI_KIND_DECIMAL = 6, VUI_KIND_CODE = 7
+};
+enum {
+  // It is shown as dots: nothing of it is learnt, suggested or said, and the system's side keeps no copy of it.
+  VUI_FIELD_SECRET = 1,
   VUI_FIELD_LINES = 2,  // it has several lines: return begins another
-  VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64
+  VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64,
+  // A secret that is made now, not one the user has: the system may offer one, where it does. Never without SECRET: who says FRESH
+  // alone has said both.
+  VUI_FIELD_FRESH = 128
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
