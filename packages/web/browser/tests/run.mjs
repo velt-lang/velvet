@@ -21,20 +21,45 @@ async function script(ending, dev) {
   await bundle({ contents, folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile, dev });
   return readFileSync(outfile);
 }
-/** What only a page that asks for it has in its script: a `model`, a `style` or a spread on a tag, a view, a portal, a modal dialog. The others pay nothing for them. */
-const ASKED_FOR = ["model.ts", "style.ts", "view.ts", "portal.ts", "dialog.ts"];
+/** What only a page that asks for it has in its script: a `model`, a `style` or a spread on a tag, a view, a portal, a modal dialog, `useData`. The others pay nothing for them. */
+const ASKED_FOR = ["model.ts", "style.ts", "view.ts", "portal.ts", "dialog.ts", "data.ts"];
 async function plain() {
   const { files } = await bundle({ contents: 'import { component, start } from "velvet"; start(component(() => () => "x"), document.body);', folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "plain.js") });
   const there = ASKED_FOR.filter((f) => files.some((name) => name.endsWith(`/${f}`)));
-  return ["a page that asks for none of them has nothing of a model, a style, a view, a portal or a modal dialog in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
+  return ["a page that asks for none of them has nothing of a model, a style, a view, a portal, a modal dialog or of what loads in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
+}
+/** Pages of their own (takes/), so that what one writes brings nothing into another: what loads is in a page where a file of it writes `useData`, whose file ever that is. */
+const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word" };
+const SENTENCE = "useData: write its name out, so that the page takes in what loads";
+const takes = {};
+async function taking() {
+  const rows = [], ui = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+  for (const file of [...Object.keys(TAKES), "made-up"]) {
+    const outfile = join(work, `${file}.js`), { files } = await bundle({ contents: `import "./takes/${file}";`, folder, ui, outfile });
+    takes[`/${file}.js`] = readFileSync(outfile);
+    const has = files.some((name) => name.endsWith("/data.ts"));
+    rows.push(file in TAKES ? [`${TAKES[file]}: what loads is in the page's script`, has ? null : "data.ts is not in it"] : ["a page that makes the name up has nothing of what loads in its script", has ? "data.ts is in it" : null]);
+  }
+  return rows;
+}
+/** What each of those pages said of its load, in the browser. */
+async function said(tab, open) {
+  const rows = [];
+  for (const file of [...Object.keys(TAKES), "made-up"]) {
+    await open(file);
+    const { result } = await tab.send("Runtime.evaluate", { expression: "globalThis.said", returnByValue: true });
+    const wanted = file in TAKES ? "pending" : SENTENCE;
+    rows.push([file in TAKES ? `${TAKES[file]}: it loads` : "a page that makes the name up is told so in a sentence", result.value === wanted ? null : `it said ${JSON.stringify(result.value)}, wanted ${JSON.stringify(wanted)}`]);
+  }
+  return rows;
 }
 let red = 0, all = [];
 try {
-  all.push(await plain());
-  const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true) };
+  all.push(await plain(), ...(await taking()));
+  const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
-    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? `<!doctype html><title>tests</title><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`);
+    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
@@ -42,10 +67,14 @@ try {
     await tab.send("Page.enable");
     let loaded = () => {};
     tab.on("Page.loadEventFired", () => loaded());
-    for (const page of ["", "dev"]) {
+    const open = async (page) => {
       const there = new Promise((done) => { loaded = done; });
       await tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${page}` });
       await there;
+    };
+    all.push(...(await said(tab, open)));
+    for (const page of ["", "dev"]) {
+      await open(page);
       const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `results(${JSON.stringify(process.argv[2] ?? "")})`, returnByValue: true, awaitPromise: true });
       if (e) throw new Error(e.exception?.description ?? e.text);
       all.push(...result.value);

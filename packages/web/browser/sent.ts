@@ -79,11 +79,11 @@ let heard: Page["late"];
 function listen(): void {
   const put = page.late;
   if (put === undefined || put === heard) return;
+  const gone = target.heard(ended);
   page.late = heard = (id) => {
-    target.gone(id);
+    gone(id);
     arrived();
     flush();
     for (const key of left) forget(key);
   };
-  target.atEnd(ended);
 }

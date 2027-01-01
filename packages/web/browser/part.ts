@@ -41,15 +41,13 @@ export const child = (c: any, props: Record<string, unknown>, key?: Key): Child 
  * in later). `seen`: `f` when the page is hidden, or shown again.
  */
 export interface Target {
-  part(v: unknown, at: Place): Part;
-  patched(p: Part, v: unknown): Part;
+  /** What shows `v`: `was` itself when it can take the new value, else a new part in its place; at `at` where nothing was. */
+  shown(was: Part | null, v: unknown, at: Place): Part;
   beside(): Place;
   seen(own: unknown, hidden: boolean, f: () => unknown): void;
   /** Whether the server's answer is still on its way. */
   loading(): boolean;
-  /** A late part's template, which has done its work. */
-  gone(id: string | number): void;
-  /** `run` when the answer has ended. */
-  atEnd(run: () => void): void;
+  /** From now on `ended` runs when the answer has ended. Gives what takes a late part's template away, once it has done its work. */
+  heard(ended: () => void): (id: string | number) => void;
 }
 export const target = {} as Target;

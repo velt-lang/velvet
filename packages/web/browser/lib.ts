@@ -7,14 +7,13 @@ import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { ErrorPart } from "./errors";
-import { gone } from "./late";
 import { Scoped } from "./scope";
 import { onSeen } from "./sleep";
 import { page } from "./sent";
 import { build, unread } from "./signal";
 
-export type { Begun } from "./begun";
-export { refreshLoads } from "./data";
+export type { Begun } from "./begins";
+export { refreshLoads } from "./refresh";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
 export { Ref, ref } from "./ref";
@@ -24,15 +23,8 @@ export { defineInjectable, Injectable } from "./stores";
 export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view";
 
 // What the files that know no element take from a page (part.ts).
-Object.assign(target, {
-  part,
-  patched,
-  beside: () => new Cursor(document.createDocumentFragment(), null, false),
-  seen: onSeen,
-  loading: () => document.readyState === "loading",
-  gone,
-  atEnd: (run: () => void) => document.addEventListener("DOMContentLoaded", run),
-});
+target.shown = patched;
+target.seen = onSeen;
 Scoped.part = ErrorPart;
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */
