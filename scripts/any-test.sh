@@ -83,13 +83,21 @@ git init -q . && git config user.email a@b.invalid && git config user.name a || 
 printf '%s\n' "# The list." "$F 2" "packages/kit/src/k.velt 1: a prop of an app" > $L
 git add $L && git commit -q -m first && git branch -q base || exit 1
 since() {
-  printf '%s' "$4" > $L; git commit -q -a -m next
+  printf '%s' "$4" > $L; git commit -q -a -m next > /dev/null
   perl "$check" --since base . > out.log 2>&1; local got=$?
   if [ $got = "$2" ] && { { [ -z "$3" ] && [ ! -s out.log ]; } || { [ -n "$3" ] && [ "$(wc -l < out.log)" -eq 1 ] && grep -qF -- "$3" out.log; }; }; then echo "ok   $1"
   else echo "FAIL $1: exit $got"; cat out.log; bad=1; fi
 }
+# (A file that git has and the folder hasn't, as in a checkout of some folders: its line would go.)
+printf '%s\n' 'let x: any = 1;' > $F; git add $F && git commit -q -m file && rm $F
+whole "nor is one with a file that git has and the folder hasn't" "$F isn't in this checkout" "$F 1"$'\n'
+git commit -q -a -m gone
 since "a list that got shorter says nothing" 0 '' "$F 1"$'\n'
 since "a number raised by hand is refused" 1 "$F: the list allows 3, and 2 at base" "$F 3"$'\n'"packages/kit/src/k.velt 1: a prop of an app"$'\n'
 since "a new line without a why is refused" 1 "packages/kit/src/n.velt: the list allows 1, and none at base" "$F 2"$'\n'"packages/kit/src/n.velt 1"$'\n'
 since "one with a why is named for the reader" 0 "for the reader: packages/kit/src/n.velt: the list allows 1, and none at base, because: JSON of an app" "$F 2"$'\n'"packages/kit/src/n.velt 1: JSON of an app"$'\n'
+git checkout -q -f -b none base && : > $L && git commit -q -a -m none && git checkout -q -b after && printf '%s\n' "$F 1" > $L && git commit -q -a -m after
+perl "$check" --since none . > out.log 2>&1
+if [ $? = 1 ] && grep -qF "$F: the list allows 1, and none at none" out.log; then echo "ok   an empty list before is a list that allowed nothing"
+else echo "FAIL an empty list before is a list that allowed nothing"; cat out.log; bad=1; fi
 exit $bad
