@@ -56,8 +56,8 @@ cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src"
 
 (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
-bad=0
-for n in $steps; do
+one_step() {
+  local n=$1 bad=0 file port
   copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
@@ -68,7 +68,7 @@ for n in $steps; do
   [ ! -d tests ] || step "$n-test" test || exit 1
   if [ "$guide$n" = start1 ]; then
     step 1-run run src/main.velt && grep -qF '<button id="count">Pressed 0 times</button>' "$top/said/1-run.txt" || { echo "FAIL start: step 1 didn't write its button" >&2; exit 1; }
-    continue
+    exit 0
   fi
   if [ "$guide$n" = start7 ]; then
     # The window's half without a screen: what it shows is made, its button pressed, and the shared component counts.
@@ -83,5 +83,17 @@ for n in $steps; do
   else
     echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
   fi
+  exit "$bad"
+}
+# The steps know nothing of each other, so they run side by side, as many as limit.pl has places; what each said is shown in the page's order.
+running=()
+for n in $steps; do
+  (one_step "$n") > "$top/said/step$n.txt" 2>&1 &
+  running+=("$n:$!")
+done
+bad=0
+for one in "${running[@]}"; do
+  wait "${one#*:}" || bad=1
+  cat "$top/said/step${one%%:*}.txt"
 done
 exit "$bad"

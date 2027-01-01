@@ -13,8 +13,9 @@ It is written for somebody who knows TypeScript and React. Three things are othe
 - **A server's function is a line with two types**, and the page calls it as if it stood there. Nothing is generated, and no route is written.
 - **A page works before its script is there.** The server writes it whole; a form in it is sent by the browser itself when it has to be.
 
-As in the first hour: a block's heading names the file in this repository, in your folder it is what follows the step's number; a file that a step
-doesn't show is as it was.
+As in the first hour: a block's heading names the file in this repository, in your folder it is what follows the step's number. A block is often a
+part of its file, and some changes are only told of, a page's tags or the store's plain calls: the whole files are in the step's folder, take them
+from there. After a change of `package.velt` run `velt install`; each step runs with `velt run src/server.velt`, at `http://127.0.0.1:3000`.
 
 ## 1. A form, and how it looks
 
@@ -295,7 +296,8 @@ export const users = defineAccess<Person>(async ({ request, last }) => {
 });
 ```
 
-The store keeps, for each name, what `hashPassword` made of the password, and the sessions (`begin`, `who`, `end`, as plain as its books); a session
+[The store](../scripts/outside/full/3/src/store.velt) keeps, for each name, what `hashPassword` made of the password, and the sessions (`begin`,
+`who`, `end`, as plain as its books); a session
 that is taken out of it is over, whoever still has its cookie.
 
 A password is never kept, and never compared by `===`. Until Velt's own `hashPassword` and `verifyPassword` are in your version, copy
@@ -373,7 +375,8 @@ the next one; that comes with asking. Signing out is a form without fields: its 
           </form>
 ```
 
-The page for signing in is one more `route` and one more `page`, with a form written as the one for a book. When it went well the browser is led to
+The page for signing in is one more `route` and one more `page`, with a form written as the one for a book
+([`pages.velt`](../scripts/outside/full/3/src/pages.velt)). When it went well the browser is led to
 `next` as a whole new page, with the script and without: nothing that the page held of a stranger is kept for who is signed in now.
 
 The server's program is given both lists of answers, `[...bookAnswers, ...peopleAnswers]`, and says who is there at the start:
@@ -398,7 +401,6 @@ passwords.
 
 More: [`defineSession`](../packages/session/src/session.velt), [`defineAccess`](../packages/session/src/access.velt); what the shelf does beyond
 this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/shelf/README.md).
-
 
 ## 4. Each person's own things
 
