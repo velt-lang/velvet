@@ -331,7 +331,7 @@ static int by_chance(uint32_t first) {
     HOLDS(life.how == VUI_LIFE_NEW || app.links == app.told);
     int32_t wants = vui_life_wants(&life);
     HOLDS(!(wants & VUI_WANTS_PICTURE) || (vui_life_draws(&life) && life.asks));
-    HOLDS(!(wants & (VUI_WANTS_KEYBOARD | VUI_WANTS_BACK)) || app.focused);
+    HOLDS(!(wants & (VUI_WANTS_KEYBOARD | VUI_WANTS_KEYBOARD_ANEW | VUI_WANTS_BACK)) || app.focused);
   }
   return 0;
 }
