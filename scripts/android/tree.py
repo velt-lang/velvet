@@ -1,9 +1,25 @@
 # scripts/android/tree.py <folder>: makes of a copy of this repository one that a coming Velt builds for Android as it is today (app.sh calls it). Our C
 # isn't Velt's to build there, as library.sh links it: so package.velt says that the system has it. The app's turns are a phone's, and the
 # numbers that Velt reads from C's headers elsewhere stand in the text. Nothing of it is for the repository itself.
-import glob, re, subprocess, sys
+import glob, os, re, subprocess, sys
 
 root = sys.argv[1] + "/packages/"
+# What this Velt does by itself already, of "numbers", "c" and "crate": then it isn't done here ($VELT_DOES, words with a space between).
+does = os.environ.get("VELT_DOES", "").split()
+
+# Our C for Android, where Velt builds it.
+COMMON = "app window input ghost test pads wishes ime edit clipboard choose heard heard_text heard_table life"
+ANDROID = {
+    "files": (["native/posix/file.c"], []),
+    "media": (["native/linux/decode.c"], []),
+    "gpu": (["native/android/vulkan.c", "native/phone/handle.c"], ["android", "mediandk", "dl", "m"]),
+    "text": ([f"native/linux/{n}.c" for n in ("faces", "shape", "raster", "colour", "marks")] + ["native/android/fonts.c", "native/android/libs.c"], ["android", "dl", "m"]),
+    "platform": (
+        [f"native/common/{n}.c" for n in COMMON.split()] + ["native/phone/host.c", "native/phone/library.c", "native/linux/file.c"]
+        + ["native/android/host.c", "native/android/system.c"],
+        ["android", "log", "m"],
+    ),
+}
 
 
 def cut(text, key, opens, closes):
@@ -21,6 +37,18 @@ for file in glob.glob(root + "*/package.velt"):
     text = open(file).read()
     if "native: {" not in text:
         continue
+    name = file.split("/")[-2]
+    if "c" in does and name in ANDROID:
+        sources, links = ANDROID[name]
+        entry = f"android: {{ sources: {sources}, links: {links} }},".replace("'", '"')
+        text = text.replace("platforms: {", "platforms: {\n          " + entry, 1)
+        if name == "text":
+            text = text.replace(entry, entry.replace("sources:", 'includes: ["native/linux/include"], defines: { VTEXT_LIBS_OWN: "1" }, sources:'))
+        if "crate" not in does:
+            text = re.sub(r'crate: "[^"]*",', 'system: { default: "m" },', text)
+        text = text.replace('default: "./src/hosting.velt"', 'default: "./src/phone/hosting.velt"')
+        open(file, "w").write(text)
+        continue
     text = cut(cut(cut(cut(text, "platforms:", "{", "}"), "sources:", "[", "]"), "links:", "[", "]"), "targets:", "[", "]")
     text = re.sub(r'\n\s*crate: "[^"]*",', "", text)
     text = re.sub(r'(\n      \w+: \{)(?! headers: \["<)', r'\1 system: { default: "m" },', text)
@@ -29,7 +57,7 @@ for file in glob.glob(root + "*/package.velt"):
 
 headers = {"platform": "platform/native/vui.h", "sound": "sound/native/sound.h"}
 known = re.compile(r"(export )?declare c(?:\([^)]*\))? const (\w+): (\w+);")
-for name, header in headers.items():
+for name, header in ({} if "numbers" in does else headers).items():
     file = f"{root}{name}/src/native.velt"
     text = open(file).read()
     asks = "".join(f'printf("{n} %lld\\n", (long long){n});' for _, n, _ in known.findall(text))

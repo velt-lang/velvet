@@ -28,10 +28,15 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   [ -z "${NO_CARD:-}" ] || more+=(-DNO_CARD)
   [ "$name" != x86_64 ] || more+=("$root/packages/platform/tests/android/emulator.c" -Wl,--wrap=dlsym)
   # (The lists of the two packages' package.velt, with Android's files in the place of Linux's.)
+  ours=("$platform"/android/*.c "$platform"/common/*.c "$platform"/phone/*.c "$platform"/*.c "$platform/linux/file.c"
+    "$gpu"/android/vulkan.c "$gpu"/phone/handle.c "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,window_format,wgsl}.c "$gpu"/none/*.c)
+  graphics=("$wgpu/$target/libwgpu_native.a")
+  # (What Velt has built by itself is in the app's archive: tree.py.)
+  case " ${VELT_DOES:-} " in *" c "*) ours=() program=("$app/$name"/lib*.a "$TEXT/$target/libtext.a" -lz) ;; esac
+  case " ${VELT_DOES:-} " in *" crate "*) graphics=() ;; esac
+  echo '{ global: JNI_OnLoad; local: *; };' > "$out/seen"
   "$tools/${target}29-clang" -shared -fPIC -std=gnu11 -O2 -g -Wall -Wextra -Werror -fvisibility=hidden -ffile-prefix-map="$root"=/velvet \
-    "${program[@]}" "${more[@]}" "$platform"/android/*.c "$platform"/common/*.c "$platform"/phone/*.c "$platform"/*.c "$platform/linux/file.c" \
-    "$gpu"/android/vulkan.c "$gpu"/phone/handle.c "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,window_format,wgsl}.c "$gpu"/none/*.c \
-    "$wgpu/$target/libwgpu_native.a" \
-    -landroid -llog -lmediandk -ldl -lm -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--no-undefined \
-    -Wl,-soname,"$so" -o "$out/$name/$so"
+    "${program[@]}" "${more[@]}" ${ours[@]+"${ours[@]}"} ${graphics[@]+"${graphics[@]}"} \
+    -landroid -llog -lmediandk -ldl -lm -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-u,JNI_OnLoad -Wl,--version-script="$out/seen" \
+    -Wl,--no-undefined -Wl,-soname,"$so" -o "$out/$name/$so"
 done
