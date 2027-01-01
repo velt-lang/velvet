@@ -1,7 +1,7 @@
 # E9: scaling: the person's text size, zoom, and fit for games (a plan)
 
 **Folder:** `packages/native` (where a style's numbers become layout's, and `Scale`), one word of `velvet/platform`, and the kit's controls
-where they name a fixed height. **Status:** steps 1 to 5 are built and run on Linux; 6 and 7 are not begun. **Beside:** [looks that adapt](E9-adapt.md), which reads the room that is
+where they name a fixed height. **Status:** steps 1 to 5 are built and run on Linux, and of 7 a page that draws by itself; 6 is its systems'. **Beside:** [looks that adapt](E9-adapt.md), which reads the room that is
 left after all of this.
 
 **Goal:** three things that are kept apart, and none of them stretches an ordinary app by the size of its screen: a larger screen shows more,
@@ -49,7 +49,7 @@ below is ours and the same on every system, as we draw the text ourselves.
 | Windows | `UISettings.TextScaleFactor` | `TextScaleFactorChanged` | 1 to 2.25 |
 | Linux | the settings portal, `org.gnome.desktop.interface` `text-scaling-factor` (where `portal.c` reads the colours today) | its `SettingChanged` | 0.5 to 3; without a portal: 1 |
 | macOS | 1. Apple's pages name no text size for all apps that another app may read: the one in Accessibility is for Apple's own apps | none | 1 |
-| A page | the browser does it: see below | | |
+| A page | the browser's own text size: see below | the same, while it is open | 0.5 to 3.5, where we hold it |
 
 Android's pages say `fontScale` is for information only since 14, because their own views no longer use one factor. We take it as the person's
 wish and apply our own curve, which does the same thing theirs does.
@@ -99,10 +99,22 @@ theme is the very object that was given. The widths of whole panels (a dialog, a
 
 ### A page for a browser
 
-The browser does it, and we build nothing that reads a factor. The kit's sizes are written as `rem`, a sixteenth each: 14 points is
+**A page of elements:** the browser does it, and we build nothing that reads a factor. No such page takes the kit yet; when one does, the kit's sizes are written as `rem`, a sixteenth each: 14 points is
 `0.875rem`, and so are the fields of the middle column above; those of the right column stay `px`. Then the browser's own text size and
-its zoom both work, as WCAG asks. A page that draws in a canvas (`packages/platform/src/web`) answers `vui_text_scale` with the root's font
-size divided by 16.
+its zoom both work, as WCAG asks.
+
+**A page that draws by itself** (`packages/platform/src/web/platform.mjs`) answers `vui_text_scale` with the text size that the person chose in
+the browser, divided by 16, and tells each change while it is open. It is read off a hidden element with `font: medium serif`, and not off the
+root: a page's own sheet often sets that (`html { font-size: 62.5% }`), and would make all text small. The browser's zoom is another thing, the
+window's scale, and works as ever.
+
+![The gallery's first page in a browser whose text size is twice the usual: texts and buttons are twice as large, the room between them is as it was](../images/scale/page-200.png)
+
+| Browser | What the element gives |
+|---|---|
+| Chrome, Edge, Firefox on a computer | the browser's own text size. Seen in Chromium on Linux |
+| Chrome on Android | the system's, by [`env(preferred-text-scale)`](https://drafts.csswg.org/css-env-1/explainers/env-preferred-text-scale.html), where the browser knows it; 1 elsewhere. Not seen yet. A page with `<meta name="text-scale">` would count it twice: ours doesn't write that |
+| Safari on an iPhone or iPad | always 1: there "medium" is [16 whatever the person chose](https://bugs.webkit.org/show_bug.cgi?id=260880). It needs a second element with `font: -apple-system-body`, which follows them and is 17 as a rule, used only where one points with a finger first, as on a Mac it is [13](https://bugs.webkit.org/show_bug.cgi?id=230348). Written once an iPad can show it |
 
 ## 2. Zoom
 
@@ -195,7 +207,7 @@ sessions have.
 | 4 | `textSizeMost` at the kit's provider; the keys | a control, its letter and free text in a provider in a provider |
 | 5 | `fit` with `side` and `bars`; a phone's covered room | a menu for 1280 by 720 on `PhoneStage` tall and wide, and on a desktop |
 | 6 | Windows, iOS, Android: their reading of the setting, by their sessions | each system's own change, seen in a running app |
-| 7 | A page: the kit's sizes as `rem` | with the web target, when it takes the kit |
+| 7 | A page that draws by itself: the browser's text size. A page of elements: the kit's sizes as `rem`, when one takes the kit | the gallery in a browser at 200 % |
 
 ## Settled (1 January 2027)
 
