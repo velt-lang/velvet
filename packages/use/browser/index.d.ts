@@ -35,6 +35,8 @@ export interface Form<I, O> {
   readonly tried: boolean;
   readonly pending: boolean;
   readonly error: Error | null;
+  /** An answer is here: it went well. No more once it is sent anew or begun again. */
+  readonly done: boolean;
   readonly result: O | undefined;
   readonly form: FormProps;
   send(input?: I): Promise<void>;
