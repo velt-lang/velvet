@@ -1,7 +1,7 @@
 // web: what a field tells a form (velvet/use) beyond its value: that what stands in it is no value of its kind; and the focus on the first field
 // that is wrong. (The form here is a stand-in with the few names that a page asks of one.)
 
-import { focusWrong, Signal } from "velvet/core";
+import { focusWrong, hydrate, Signal, whenLeft } from "velvet/core";
 import { component } from "velvet/web/page";
 import { same, settled, shown, test } from "./kit";
 
@@ -78,5 +78,65 @@ test("focusWrong puts the focus into the first field, as the page has them, whos
   // Only what is within is looked at.
   wrong.add("name");
   same(focusWrong(form, root.querySelector("select")), false);
+  end();
+});
+
+/** A form's model for a text or a list, which counts how often it was told that somebody was at its field before the script came. */
+class Seen<T> {
+  at = 0;
+  private of: Signal<T>;
+  constructor(first: T) {
+    this.of = new Signal(first);
+  }
+  get value(): T {
+    return this.of.value;
+  }
+  set value(next: T) {
+    this.of.value = next;
+  }
+  peek(): T {
+    return this.of.peek();
+  }
+  wasAt(): void {
+    this.at += 1;
+  }
+}
+
+test("at the takeover a form's model is told of each field that somebody was at before the script came, and of no other", async (root) => {
+  const name = new Seen("Ada"), city = new Seen("Lund"), plan = new Seen("small"), likes = new Seen(["tea"]), news = new Seen(true);
+  root.innerHTML = '<form><input value="Ada"><input value="Lund"><input type="radio" name="plan" value="small" checked><input type="radio" name="plan" value="large"><input type="checkbox" value="tea" checked><input type="checkbox" checked></form>';
+  const [first, , , large, tea] = root.querySelectorAll("input");
+  first.value = "Ada L";
+  large.checked = true;
+  tea.checked = false;
+  hydrate(component(() => () => (
+    <form>
+      <input model={name} /><input model={city} />
+      <input type="radio" name="plan" value="small" model={plan} /><input type="radio" name="plan" value="large" model={plan} />
+      <input type="checkbox" value="tea" model={likes} /><input type="checkbox" model={news} />
+    </form>
+  )), root);
+  await settled();
+  // (One of two: each of its buttons is another than the model says, so it is told by both.)
+  same([name.peek(), name.at, city.at, plan.peek(), plan.at, likes.peek(), likes.at, news.at], ["Ada L", 1, 0, "large", 2, [], 1, 0]);
+  // What is typed once the script is there is no news of that kind: the field's own leaving tells the form.
+  keyed(first, "Ada Lo");
+  same([name.peek(), name.at], ["Ada Lo", 1]);
+});
+
+test("a field that writes later is told of too, though what was typed still waits; and a fresh page tells of none", async (root) => {
+  const note = new Seen("a");
+  root.innerHTML = '<input value="a">';
+  const input = root.querySelector("input")!;
+  input.value = "ab";
+  hydrate(component(() => () => <input model={whenLeft(note)} />), root);
+  await settled();
+  same([note.peek(), note.at], ["a", 1]);
+  // (Left: a browser says `change` then.)
+  input.dispatchEvent(new Event("change"));
+  same([note.peek(), note.at], ["ab", 1]);
+  const fresh = new Seen("x"), place = document.createElement("div");
+  const end = await shown(component(() => () => <input model={fresh} />), place);
+  same(fresh.at, 0);
   end();
 });
