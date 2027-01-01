@@ -130,6 +130,10 @@ test("out of a spread it is the same: what trustedHtml made is HTML, a text is a
   more.value = { html: trustedHtml("<b>three</b>") };
   await settled();
   same(html(root), "<article><b>three</b></article>");
+  // Straight from a made one to a text: the content goes, and the text is the attribute.
+  more.value = { html: "<b>" };
+  await settled();
+  same(html(root), '<article html="&lt;b&gt;"></article>');
   end();
 });
 

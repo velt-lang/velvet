@@ -12,7 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = (path) => pathToFileURL(join(process.env.VELVET_ROOT ?? fileURLToPath(new URL("../../../../", import.meta.url)), path));
 const { bundle } = await import(here("common/page/bundle.mjs"));
 const { withBrowser } = await import(here("scripts/web/browser.mjs"));
-const { transform } = await import(here("packages/web/browser/transform.mjs"));
+// (The one beside these tests: in a copy with a break in it, the copy's.)
+const { transform } = await import(new URL("../transform.mjs", import.meta.url));
 
 const folder = fileURLToPath(new URL("./", import.meta.url)), work = mkdtempSync(join(tmpdir(), "velvet-web-tests-"));
 /** The script of the tests whose names end so. */
