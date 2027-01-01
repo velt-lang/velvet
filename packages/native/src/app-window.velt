@@ -4,11 +4,13 @@
 import { elements } from "./element";
 import { inject, injectable, Signal, signal } from "velvet/reactive";
 import {
+  BackFrom,
   Chosen,
   ChooseOptions,
   Covered,
   linkKind,
   TitleButtons,
+  TouchPhase,
   WindowPlace,
 } from "velvet/platform";
 import { Free } from "./position";
@@ -40,6 +42,20 @@ export type WindowState = {
   titleButtons?: TitleButtons;
 };
 
+/** What hears of a finger on its way back: `AppWindow.onBack`. */
+export type BackWay = (phase: TouchPhase, far: f64, from: BackFrom) => void;
+
+/** Who would go back, and who of them follows the way. */
+class Back {
+  readonly go: () => void;
+  readonly follows: BackWay | null;
+
+  constructor(go: () => void, follows: BackWay | null) {
+    this.go = go;
+    this.follows = follows;
+  }
+}
+
 /** Of a stage without a window: nowhere. */
 const NOWHERE: WindowPlace = { width: 0.0, height: 0.0, maximized: false, at: null };
 
@@ -66,8 +82,10 @@ export class AppWindow {
   #covered: f64[] | null = null;
   /** Only once somebody asks, or the system tells. */
   #paused: Signal<bool> | null = null;
-  /** Who would go back. (As `#asked`, which every app has; the answer means nothing.) */
-  #backs: (() => bool)[] = [];
+  /** Who would go back. */
+  #backs: Back[] = [];
+  /** A finger is on its way back, and the last of them is told of it. */
+  #followed: Back | null = null;
   /** Who takes links, and those that wait for somebody. */
   #follows: ((url: string) => void)[] = [];
   #links: string[] = [];
@@ -342,15 +360,20 @@ export class AppWindow {
    * `go` is called when the user goes back, by the phone's gesture or its button. Say it while there is somewhere to go, and take it away
    * with what this gives once there isn't: then "back" leaves the app. Of several, the last one is called. An open dialog or menu comes
    * first, and needs nothing of this.
+   *
+   * `follows`: where the system shows a finger on its way back, it hears each step of that way, "begin", "move" and then "end" or "cancel", with how
+   * `far` it is (0 to 1) and `from` which edge, so that a page can go along under the finger. After "end" `go` is called; after "cancel" nothing
+   * is. A back without a way (a button) is `go` alone.
    */
-  onBack(go: () => void): () => void {
-    const one = (): bool => {
-      go();
-      return true;
-    };
+  onBack(go: () => void, follows: BackWay | null = null): () => void {
+    const one = new Back(go, follows);
     this.#backs = [...this.#backs, one];
     return () => {
       this.#backs = this.#backs.filter((b) => b !== one);
+      // (One that goes while a finger is on its way hears no more of it.)
+      if (this.#followed === one) {
+        this.#followed = null;
+      }
     };
   }
 
@@ -387,8 +410,33 @@ export class AppWindow {
   goBack(): void {
     const all = this.#backs;
     if (all.length > 0) {
-      const _ = all[all.length - 1]();
+      all[all.length - 1].go();
     }
+  }
+
+  /**
+   * (Core's own.) A finger is on its way back. `free`: no layer is in front that the gesture is for. Who is told of its beginning is told of
+   * all of it and goes at its end, whatever opens meanwhile, unless it took its word back. True: somebody follows it, and nothing else is to be done.
+   */
+  backGoes(phase: TouchPhase, far: f64, from: BackFrom, free: bool): bool {
+    if (phase === "begin") {
+      const all = this.#backs;
+      const last = free && all.length > 0 ? all[all.length - 1] : null;
+      this.#followed = last !== null && last.follows !== null ? last : null;
+    }
+    const one = this.#followed;
+    if (phase === "end" || phase === "cancel") {
+      this.#followed = null;
+    }
+    if (one === null || one.follows === null) {
+      return false;
+    }
+    one.follows(phase, far, from);
+    // Who followed the way is the one that goes at its end, whoever else would by now.
+    if (phase === "end") {
+      one.go();
+    }
+    return true;
   }
 
   /** (Core's own.) `transparent` for each picture: following a signal takes memory. */
