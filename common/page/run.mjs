@@ -4,6 +4,7 @@
 //   written:  only what the server wrote is looked at, without any script.
 //   early:    the same as takeover, but what the first steps type, choose and tick is done before the script is there.
 //   answered: the same as early, and what the outside answers to the server next comes before the script too.
+// The apps' server functions (/rpc/…) are answered by the same program, also for a fresh page; without $SERVER an app that calls one is left out.
 // $MODES: some of them ("fresh,early"). $BROWSER: the browser. No network: everything comes from this program, at 127.0.0.1.
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -19,12 +20,15 @@ const folder = new URL("../apps/", import.meta.url);
 const apps = named.length > 0 ? named : readdirSync(folder).filter((f) => f.endsWith(".steps")).map((f) => basename(f, ".steps"));
 const modes = (process.env.MODES ?? (process.env.SERVER ? "fresh,takeover,early,answered" : "fresh")).split(",");
 const look = readFileSync(new URL("look.js", import.meta.url)), code = modes.join() === "written" ? "" : readFileSync(script);
-const server = modes.some((m) => m !== "fresh") ? await startServer(process.env.SERVER) : null;
+const server = process.env.SERVER ? await startServer(process.env.SERVER) : null;
+/** Whether an app calls functions of a server. */
+const calls = (app) => /from "velvet\/rpc"|from "\.\/lines"/.test(readFileSync(new URL(`${app}.tsx`, folder), "utf8"));
 
 /** Ends a page that waits for its script. */
 let held = null;
 const page = createServer((request, response) => {
   // (An app lies at the same address whichever way it runs, as its links say where they lead.)
+  if (request.url.startsWith("/rpc/")) return void passOn(request, response);
   const [, app, mode] = /^\/([^/?]*)\??(.*)$/.exec(request.url) ?? [];
   if (app === "apps.js" || app === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(app === "apps.js" ? code : look);
   if (!mode) return response.writeHead(404).end();
@@ -37,6 +41,16 @@ const page = createServer((request, response) => {
 });
 await new Promise((done) => page.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${page.address().port}`;
+server?.known(origin);
+
+/** A call of a server function goes to the server's program as it came, and its answer back as that gave it. */
+async function passOn(request, response) {
+  if (server === null) return response.writeHead(502).end();
+  const body = [];
+  for await (const piece of request) body.push(piece);
+  const { status, headers, text } = await server.call(`${origin}${request.url}`, request.method, Object.entries(request.headers), Buffer.concat(body).toString());
+  response.writeHead(status, headers).end(text);
+}
 
 const answers = ({ verb }) => verb === "answer" || verb === "refuse";
 let red = 0, green = 0;
@@ -54,8 +68,13 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
   };
   for (const app of apps) {
     const file = `common/apps/${app}.steps`, all = steps(readFileSync(new URL(`${app}.steps`, folder), "utf8"), file);
+    if (server === null && calls(app)) {
+      console.log(`left out page ${app}: it calls a server, and none was started`);
+      continue;
+    }
     for (const mode of modes) {
       heard.length = 0;
+      server?.forget();
       const begun = Date.now(), wrong = await one(tab, ask, app, mode, all, heard, file).catch((e) => [`${file}: ${e.message}`]);
       if (wrong === null) continue;
       if (wrong.length === 0) green++;
