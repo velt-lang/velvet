@@ -12,7 +12,7 @@ export interface Later {
 export const WHEN_LEFT = -1;
 
 /** A view of one that writes later writes later too. */
-function seen<A, B>(of: Model<A> & Later, get: (a: A) => B, set: (b: B, old: A) => A, wait = of.wait): Model<B> & Later {
+function seen<A, B>(of: Model<A> & Later, get: (a: A) => B, set: (b: B, old: A) => A, wait = of.wait): Model<B> & Later & { wasAt(): void } {
   return {
     get value() {
       return get(of.value);
@@ -23,6 +23,8 @@ function seen<A, B>(of: Model<A> & Later, get: (a: A) => B, set: (b: B, old: A) 
     },
     peek: () => get(of.peek()),
     wait,
+    // (A form's model is told through its views that somebody was at the field before the script came: model.ts.)
+    wasAt: () => (of as { wasAt?(): void }).wasAt?.(),
   };
 }
 
