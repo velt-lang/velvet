@@ -71,8 +71,6 @@ function ended(): void {
 }
 
 let heard: Page["late"];
-/** `document.currentScript`, whatever in the page has that name. */
-const running: (this: Document) => HTMLOrSVGScriptElement | null = Object.getOwnPropertyDescriptor(Document.prototype, "currentScript")!.get!;
 /**
  * From now on what comes late is a load's answer like any other: who waits for it renders, and so keeps what is there, a field with what somebody has typed
  * above all. What the server wrote for it is for a page whose script isn't there yet.
@@ -80,9 +78,14 @@ const running: (this: Document) => HTMLOrSVGScriptElement | null = Object.getOwn
 function listen(): void {
   const put = page.late;
   if (put === undefined || put === heard) return;
+  // `document.currentScript`, whatever in the page has that name. (Asked for here: only a page has a document.)
+  const running: (this: Document) => Element | null = Object.getOwnPropertyDescriptor(Document.prototype, "currentScript")!.get!;
   page.late = heard = (id) => {
-    // The server's template stands right before the script that says so. (Found by its place, not by an id: a page has ids and names of its own.)
-    if (id !== "") running.call(document)?.previousElementSibling?.remove();
+    // The server's template is the nearest one before the script that says so; what something else put between the two is not ours. (Found by its place, not by
+    // an id: a page has ids and names of its own.)
+    let wrote = id === "" ? null : running.call(document);
+    while (wrote && (wrote = wrote.previousElementSibling) && wrote.localName !== "template");
+    wrote?.remove();
     arrived();
     flush();
     for (const key of left) forget(key);

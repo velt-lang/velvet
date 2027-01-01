@@ -389,11 +389,14 @@ test("late content is made from the values that came with it: once for two of on
   const theirs = document.body.appendChild(document.createElement("form"));
   theirs.id = "ui7";
   theirs.name = "currentScript";
+  const kept = document.body.appendChild(document.createElement("template"));
   // As the server sends it: the template, and right behind it the script that says it is there; a part whose place is gone has the script alone.
+  // (`between`: what something else put into the page before the script came.)
+  const between = document.createElement("div");
   const says = (id: string): HTMLTemplateElement => {
     const wrote = document.createElement("template"), script = document.createElement("script");
     script.text = `__ui.late(${JSON.stringify(id)})`;
-    document.body.append(...(id === "" ? [script] : [wrote, script]));
+    document.body.append(...(id === "" ? [script] : [wrote, between, script]));
     script.remove();
     return wrote;
   };
@@ -403,10 +406,14 @@ test("late content is made from the values that came with it: once for two of on
   Object.assign(page.data, { late: "here", inner: "in" });
   const wrote = says("7");
   // At once: what the next script of the server brings finds its places.
-  same([html(root), wrote.isConnected], ["<!--7--><p><b>here<i>in</i><i>in</i></b></p><!--/7-->", false]);
+  same([html(root), wrote.isConnected, between.isConnected], ["<!--7--><p><b>here<i>in</i><i>in</i></b></p><!--/7-->", false, true]);
   says("");
-  same(theirs.isConnected, true);
+  // (Nor does a call that no script of the page makes take anything.)
+  page.late("7");
+  same([theirs.isConnected, between.isConnected, kept.isConnected], [true, true, true]);
   theirs.remove();
+  kept.remove();
+  between.remove();
   await settled();
   same([outside.asked.length, Object.keys(page.data)], [0, []]);
   through();

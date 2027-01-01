@@ -30,12 +30,12 @@ function same(what, is, wanted) {
  * In the page: a late part as the server sends it, a template and right behind it the script that puts it in its place. (Made by the document's own functions, which a
  * name in the page may hide.)
  */
-const LATE = `(id, html) => {
+const LATE = `(id, html, between) => {
   const make = (tag) => Document.prototype.createElement.call(document, tag), t = make("template"), s = make("script");
   t.innerHTML = html;
   s.text = "__ui.late(" + JSON.stringify(id) + ")";
-  // (A part whose place is gone comes without a template.)
-  document.body.append(...(id === "" ? [s] : [t, s]));
+  // (A part whose place is gone comes without a template. \`between\`: something has put an element of its own behind the template before the script came.)
+  document.body.append(...(id === "" ? [s] : between ? [t, make("p"), s] : [t, s]));
 }`;
 
 /** In the page: what each way of being at a field does. */
@@ -82,7 +82,8 @@ function places(script, late) {
   const OWN = ["getElementById", "createTreeWalker", "createRange", "querySelectorAll", "createElement", "currentScript", "activeElement"];
   const CASES = [
     ["an element before it with an id like a late part's", '<p id="ui0">theirs</p><div><!--0-->old<!--/0--></div>', "<b>new</b>"],
-    ["a part whose place is gone, behind something of theirs", "<div><!--0-->old<!--/0--></div><p>theirs</p>", "old", "", ""],
+    ["a part whose place is gone, behind a template of theirs", "<div><!--0-->old<!--/0--></div><template>theirs</template>", "old", "", ""],
+    ["an element between the template and its script", "<div><!--0-->old<!--/0--></div>", "<b>new</b>", "", "0", true],
     ...OWN.map((name) => [`a form called ${name}`, `<form name="${name}"></form><div><!--0--><input>old<!--/0--></div>`, "<b>new</b>"]),
     ...OWN.map((name) => [`a picture called ${name}`, `<img name="${name}"><div><!--0-->old<!--/0--></div>`, "<b>new</b>"]),
     ...OWN.map((name) => [`a picture called ${name} in the place`, `<div><!--0--><img name="${name}">old<!--/0--></div>`, "<b>new</b>"]),
@@ -94,7 +95,7 @@ function places(script, late) {
   ];
   // What is theirs and stays: all beside the place, the scripts and a template.
   const beside = () => Document.prototype.querySelectorAll.call(document, "body > :not(div, script)").length;
-  return CASES.map(([name, before, html, focus, id = "0"]) => {
+  return CASES.map(([name, before, html, focus, id = "0", between = false]) => {
     document.body.innerHTML = before;
     (0, eval)(script);
     if (focus) document.querySelector(focus).focus();
@@ -102,11 +103,11 @@ function places(script, late) {
     let wrong = "";
     // (What a script of the page throws goes to the window.)
     onerror = (message) => { wrong = message; };
-    late(id, html);
+    late(id, html, between);
     onerror = null;
     const all = document.querySelector("div").innerHTML, place = all.slice(all.indexOf("<!--0-->") + 8, all.indexOf("<!--/0-->"));
     const other = [...Document.prototype.querySelectorAll.call(document, "svg *")].filter((e) => e.namespaceURI !== "http://www.w3.org/2000/svg").length;
-    return [name, wrong, place, other, html, beside(), theirs];
+    return [name, wrong, place, other, html, beside(), theirs + (between ? 1 : 0)];
   });
 }
 
