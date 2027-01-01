@@ -7,7 +7,7 @@ import { unread } from "./signal";
 export function replace<T extends object>(state: T, next: T): void {
   const to = state as Record<string, unknown>, from = next as Record<string, unknown>;
   unread(() => {
-    for (const key of Object.keys(to)) if (!(key in from)) delete to[key];
+    for (const key of Object.keys(to)) if (!Object.hasOwn(from, key)) delete to[key];
     for (const key of Object.keys(from)) to[key] = from[key];
   });
 }

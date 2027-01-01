@@ -72,7 +72,7 @@ const setup = (cx: Context) => {
   // Only while something isn't saved: a page that always listens isn't kept by a browser for a quick back.
   effect((onCleanup) => {
     if (!moves.unsaved) return;
-    const asks = (e: Event): void => e.preventDefault();
+    const asks = (e: Event): void => { if (moves.unsaved) e.preventDefault(); };
     addEventListener("beforeunload", asks);
     onCleanup(() => removeEventListener("beforeunload", asks));
   });
