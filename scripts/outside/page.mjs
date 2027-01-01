@@ -31,6 +31,13 @@ await withBrowser(work, { path: process.env.BROWSER, flags: process.platform ===
   const errors = [];
   await tab.send("Runtime.enable");
   tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => errors.push((e.exception?.description ?? e.text).split("\n")[0]));
+  // The font's file is held back until the page was looked at without it.
+  // (A browser may ask for it a second time: all that come after are let through.)
+  const held = [];
+  let free = false;
+  const letGo = (requestId) => tab.send("Fetch.continueRequest", { requestId });
+  tab.on("Fetch.requestPaused", ({ requestId }) => { if (free) letGo(requestId).catch((e) => errors.push(e.message)); else held.push(requestId); });
+  await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*/marks.ttf" }] });
   await tab.send("Page.navigate", { url: `${tab.origin}/` });
   await wait(tab, "the caption, escaped by the page", 'document.querySelector("main")?.textContent.includes("Fly & land")');
   await wait(tab, "the kite's thirteen squares", 'document.querySelectorAll("main .ink").length === 13');
@@ -49,6 +56,10 @@ await withBrowser(work, { path: process.env.BROWSER, flags: process.platform ===
   // A letter of the package's font: its box is as large before the font is there as after it, and what the browser draws by that name is the ring.
   const box = 'document.querySelector("#letter span")?.getBoundingClientRect().width === 20';
   await wait(tab, "the letter in its box", `${box} && document.querySelector("#letter span").textContent === "\\u{E005}"`);
+  await until("the page asks for the font by its rule", () => held.length > 0, LIMIT);
+  await wait(tab, "no font of the package while its file is held", `![...document.fonts].some((f) => f.status === "loaded") && ${box}`);
+  free = true;
+  for (const requestId of held) await letGo(requestId);
   await wait(tab, "the package's font, by the page's rule", `[...document.fonts].some((f) => f.family.replaceAll('"', "") === "glyphs" && f.status === "loaded")`);
   await wait(tab, "the ring as the font's letter: its hole, its band and the corner", `(() => {
     const pen = new OffscreenCanvas(240, 240).getContext("2d");

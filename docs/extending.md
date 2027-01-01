@@ -462,7 +462,8 @@ async function ask(): Promise<void> {
 ```
 
 ```tsx
-// A letter as large as its box, in the colour of the text around it. Until the font is there the box is empty and as large, so nothing moves.
+// A letter as large as its box, in the colour of the text around it and in nothing else like it: not slanted, no line under it, and no larger where the
+// person wants larger text, for its box isn't either. Until the font is there the box is empty and as large, so nothing moves.
 export const Icon = component<GlyphProps>(({ props }) => {
   if (!asked) {
     asked = true;
@@ -477,6 +478,10 @@ export const Icon = component<GlyphProps>(({ props }) => {
             fontSize: props.size,
             fontWeight: 400,
             lineHeight: 1,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            textSizeMost: 1,
             textWrap: "nowrap",
           }}
         >
@@ -493,7 +498,11 @@ A page fetches it by a rule, which the app puts into a `<style>` once, with the 
 **`scripts/outside/glyphs-web/src/lib.velt`**
 ```ts
 export function face(address: string): string {
-  const at = encodeURI(address)
+  // (What is encoded already stays as it is.)
+  const at = address
+    .split("%")
+    .map((part) => encodeURI(part))
+    .join("%")
     .replaceAll("(", "%28")
     .replaceAll(")", "%29")
     .replaceAll("'", "%27");
@@ -505,7 +514,7 @@ export function face(address: string): string {
 ```ts
 async function marks(): Promise<Response> {
   return new Response(await font(), {
-    headers: { "content-type": "font/ttf", "cache-control": "max-age=31536000" },
+    headers: { "content-type": "font/ttf", "cache-control": "max-age=86400" },
   });
 }
 ```
@@ -516,7 +525,12 @@ async function marks(): Promise<Response> {
   seen until the font is there, and read out. Keep the icon `silent`, or `aria-hidden`; the button it stands on has the name.
 - **Sharp edges:** let a font for icons count its size in parts that the drawing's box divides (960 for a box of 24), and let all of a letter lie above
   the line. Then an edge that is whole in the drawing is whole on the screen, at every size that is a multiple of the box.
-- **Which files:** `.ttf` and `.otf`, in a window also `.ttc`, but in a browser. Bring as small a font as your icons need: all of it goes into the app.
+- **How long a browser keeps the file:** a day here, for the address stays the same when the package's next version has one more icon. Give it a year
+  only at an address that changes with the file, by a version or a sum of its bytes.
+- **A file that is slow or missing:** in a page `block` shows nothing for some seconds, and then the sign that the browser has for a letter of no font,
+  until the file comes. In a window the box stays empty, and the log says why.
+- **An icon's size is its own.** It doesn't grow with the person's text size, as its box doesn't: who wants that makes `size` larger.
+- **Which files:** `.ttf` and `.otf`, and in a window `.ttc` too. A `.woff2` is for pages alone: a window doesn't read it. Bring as small a font as your icons need: all of it goes into the app.
 - **The font's licence**, where it is somebody else's, goes with the package: `export const needs = { notices: [{ title: "…", file: "…" }] };` in
   `src/app.needs.velt`, and a packed app has it among its notices.
 
@@ -525,7 +539,7 @@ async function marks(): Promise<Response> {
 package's name for the family. **Not taken:** the app's list. [.NET MAUI](https://learn.microsoft.com/en-us/dotnet/maui/user-interface/fonts) lets
 who adds a font name it. **Taken.** [Expo's](https://docs.expo.dev/develop/user-interface/fonts/) icons are invisible until their font is there.
 **Taken**, with their place kept. [Material Symbols](https://developers.google.com/fonts/docs/material_symbols) are words that the font turns into pictures.
-**Not taken**, as said above. A page's [`font-display`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@font-face/font-display) says what is shown before. **Taken:** `block`.
+**Not taken**, as said above. A page's [`font-display`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@font-face/font-display) says what is shown before. **Taken:** `block`, nothing at first and the browser's own sign after some seconds.
 
 ## D. Something the system knows, with C of its own
 

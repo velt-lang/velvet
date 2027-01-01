@@ -30,7 +30,7 @@ No path into the checkout is available to the app.
 * Icons that are letters of a font the package brings (`glyphs`, `glyphs/web`, `glyphs/font`, `glyphs/native`). The font is made from the same five
   marks by `marks-font.velt`; the trial asks first whether the file is what that makes. The window's half tests itself by pixels: empty and in its place
   before the font is there, then the mark, sharp at two scales. An app shows it in a window (`glyph-window.velt`), writes it on a server
-  (`glyph-server.velt`) and gives the file (`glyph-font.velt`). In the browser's page the letter's box is 20 wide before and after, and what the
+  (`glyph-server.velt`) and gives the file (`glyph-font.velt`). In the browser's page the file is held back until the letter's box was seen to be 20 wide; it is so after it too, and what the
   browser draws by the package's name is the ring.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
   a regular expression for the error message. Every error must match it
