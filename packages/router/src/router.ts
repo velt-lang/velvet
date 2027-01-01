@@ -82,6 +82,10 @@ export class Router {
   push(to: Place): void {
     this.#moves.go(to.href, "push");
   }
+  /** (For a target's `Link`.) `still`: the page stays scrolled as it is. */
+  go(to: Place, replace: boolean, still: boolean): void {
+    this.#moves.go(to.href, replace ? "replace" : "push", still);
+  }
   /** The same, in the place of the page one is at: back leads past it. */
   replace(to: Place): void {
     this.#moves.go(to.href, "replace");
@@ -148,9 +152,9 @@ export class Router {
    */
   beforeLeave(unsaved: () => boolean, may: () => boolean | Promise<boolean>): () => void {
     const [all, one] = [this.#moves, { unsaved: () => unsaved(), may: () => may() }];
-    all.leaving = [...all.leaving, one];
+    all.leaving.value = [...all.leaving.peek(), one];
     return ended(all.half.stays, () => {
-      all.leaving = all.leaving.filter((x) => x !== one);
+      all.leaving.value = all.leaving.peek().filter((x) => x !== one);
     });
   }
   /** For every change but a page's first, when it takes over what a server wrote: there they have run on the server. What is returned ends it earlier. */
