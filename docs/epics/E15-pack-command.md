@@ -266,9 +266,10 @@ machine: each is one line of somebody else's tool around this archive.
 
 ### Order
 
-1. `web.velt` for a window: today's folder first, compared file by file with
-   what `scripts/web/page-folder.mjs` makes of Hello and the gallery. Then
-   the folder for each build, with the two changes it needs.
+1. **Begun.** `web.velt` for a window: today's folder first, compared file by
+   file with what `scripts/web/page-folder.mjs` makes of Hello: the same,
+   and `LICENCES.txt` beside it. The gallery next. Then the folder for each
+   build, with the two changes it needs.
 2. Title, language, icons, manifest, `web.scope`, the variant.
 3. Hello from outside the repository: packed twice with the
    same result, served by a plain server of
