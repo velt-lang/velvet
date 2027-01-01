@@ -15,10 +15,10 @@ basket with its form, 404); which address has which page (`src/site.velt`); `src
 
 **A server's alone:** the books in memory, which wait as a database would (`src/shelf.velt`); the answer to a request (`src/server.velt`,
 `answer(request, gone)`: a page, or what comes of the basket's form, `POST /basket`, which only the shop's own pages may send); the stylesheet by hand
-(`assets/shop.css`) and what serves it (`src/files.velt`); a `main` that listens with Velt's own server, a dependency by git at the compiler's commit.
+(`assets/shop.css`) and what serves it (`src/files.velt`, for GET and HEAD alone); what the listener is given (`src/handle.velt`: a file's, or a
+page's and the form's); a `main` that listens with Velt's own server, a dependency by git at the compiler's commit.
 
-`tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off (`velt build -o
-<program>` in `apps/shop`, then `node tools/way.mjs <program>`): come in, search, a book, two into the basket, one more, one fewer.
+`tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off (in `apps/shop`: `velt build -o ./shop-server`, then `node tools/way.mjs ./shop-server`): come in, the stylesheet at work, search, a book, two into the basket, one more, one fewer, and a narrow screen.
 
 ## Found so far
 
@@ -44,7 +44,7 @@ framework lets an app's author get wrong without a word: the shop did, and a rea
 | **Unseen.** A page that shows its `failed` answers with 200: a search engine keeps "can't reach its books" as the book's page. A component for a page and a server both can't set a status | L3, L15 | the server's status for an error by itself, or `failed: (error, retry, answer) => …` with `answer.status` |
 | **Unseen.** What failed is sent to the page's script by its message (`__ui.failed[…]="no connection to the books"`), though the shop's `failed` shows none of it: a message with an address or a name of the shop's inside would go to every reader | L3 | nothing sent that no render showed; or the message only where a development build asks |
 | **Unseen.** `new ServerOut(request, new AbortController().signal)` compiles and runs: nothing hears that a reader has gone, and a comment beside it claimed otherwise | L3 | a `ServerOut` that takes the request's own signal, so that there is none to make up |
-| **Unseen.** A form's body is read whole with `request.text()`: nothing of the framework bounds it, and whether the listener does isn't said where one writes the handler. The shop asks `content-length` first and refuses above 256 bytes, or without one | the framework as a whole | `await form(request, { most: 256 })`, which bounds, reads and gives the fields; and the listener's own limit named in its docs |
+| **Unseen.** A form's body is read whole with `request.text()`, and nothing where one writes the handler says what bounds it. Velt's server does, with `maxBodySize`, 8 MiB unless one says less: for a form of twenty bytes that is the default nobody chose. The shop asks `content-length` first (256 bytes at most, and it must be said) and gives the listener 4096 | the framework as a whole | `await form(request, { most: 256 })`, which bounds, reads and gives the fields; and a word in `docs/start.md` on `maxBodySize` |
 | A handler beside the pages has no router: where the form is sent and where its answer leads are compared and written as plain texts (`inBasket.to().href`), right at the root only, and `/basket/` is no form while it is a page | L15 | `router.of(request)` outside of a page's answer: `r.isAt(inBasket)`, `r.href(inBasket.to())` |
 | `found.match({ ready })` without `pending` shows nothing while it waits, and that is right on a server; on a page the list flickers away at each key of a search | L1, L4 | to be tried in step 2: the data of the key before, shown until the next is there |
 
