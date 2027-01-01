@@ -32,7 +32,8 @@ those that say `lane forms` are L17's.
 `common/apps/lines.ts`, the answers `common/server/answers.velt`; another app's functions go into the same two. A page has it in every way it runs: `common/page/run.mjs` gives each request for `/rpc/…` to the
 server's program, which answers it with `app.answer` and writes its pages inside of `app.within`. **Left:** the same steps in a window, whose server has to be reached over the network.
 
-**Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB. A call without anything to do on the server costs less than a small page. Both go into `common/budgets.txt` when they are first measured. Reading what was sent is the largest single part of a small call (`packages/rpc/bench/answer.velt`), a third of it: it makes a tree of the whole JSON and
+**Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB, `calls script KB` in `common/budgets.txt`, measured as what `common/bench/called.tsx` weighs more than the same app with its
+functions in it (1.54 KB at first). A call without anything to do on the server costs less than a small page: not measured yet. Reading what was sent is the largest single part of a small call (`packages/rpc/bench/answer.velt`), a third of it: it makes a tree of the whole JSON and
 then the things out of the tree, and a list's or an object's names are looked up in it one by one. To be looked at when the lane is through: reading straight into the things needs a reader of JSON that std doesn't give outside yet.
 
 ## Traps
