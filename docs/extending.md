@@ -164,6 +164,7 @@ import type { Package } from "velt/package";
 export const pkg: Package = {
   name: "icons/native",
   version: "1.0.0",
+  jsx: { importSource: "velvet/native" },
   allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
   dependencies: {
     "icons": "^1.0.0",
@@ -172,24 +173,26 @@ export const pkg: Package = {
 };
 ```
 
-An element of one's own is a class that extends `Custom`: it is given its attributes by name and paints into its box. A `Tag` with the package's
-name in it makes it known, and a component with the shared props is what an app sees. (`silent`: assistive technology isn't told of it; the
-caption beside it says what it is.)
+An element of one's own is a class that extends `CustomElement` of its props' type. It has `this.props`, typed, and is told by `given` when
+one of them is another value than before (as `Object.is` compares: a function or an object written in the render is a new one each time, so keep
+those where they last). What it paints goes into its box.
 
 **`scripts/outside/icons-native/src/lib.velt`**
 ```ts
-class Mark extends Custom {
+type MarkProps = { shape: Shape };
+
+class MarkElement extends CustomElement<MarkProps> {
   #image: Image | null = null;
 
-  constructor(place: Place) {
-    super(place);
+  constructor(seat: Seat<MarkProps>) {
+    super(seat);
   }
 
-  override set(name: string, value: any): bool {
-    if (name !== "shape") return false;
-    this.#image?.dispose();
-    this.#image = value === undefined ? null : coverage(value as Shape);
-    return true;
+  override given(before: Tagged<MarkProps> | null): void {
+    if (this.props.shape !== before?.shape) {
+      this.#image?.dispose();
+      this.#image = coverage(this.props.shape);
+    }
   }
 
   override paint(on: Painting): void {
@@ -203,13 +206,26 @@ class Mark extends Custom {
     this.#image?.dispose();
   }
 }
+```
 
-const MARK = new Tag("icons-mark", (place: Place) => new Mark(place));
+`element` makes its tag, with a name that has the package's in it. The tag takes the element's own props and all that a `<view>` takes: a
+style, handlers, a label, children. A prop that is misspelt, or missing, doesn't compile; nor does a props' type with a name that a `<view>`
+has too, since that prop would be the view's. (`silent` is a view's: assistive technology isn't told of the mark; the caption beside it says
+what it is.)
 
-export const Icon = component<IconProps>(({ props }) => () => {
-  const style: Style = { width: props.size, height: props.size };
-  return customElement(MARK, ["style", "shape", "silent"], [style, props.shape, true], [], null);
-});
+```tsx
+export const Mark = element<MarkProps>("icons-mark", (seat) => new MarkElement(seat));
+
+export const Icon = component<IconProps>(({ props }) => () => (
+  <Mark shape={props.shape} silent style={{ width: props.size, height: props.size }} />
+));
+```
+
+They come from a module of their own, so that an app without such an element has nothing of it:
+
+```ts
+import { CustomElement, element } from "velvet/native/custom-element";
+import type { Seat, Tagged } from "velvet/native/custom-element";
 ```
 
 ## What an app's author writes
@@ -249,7 +265,7 @@ A file's JSX is its package's (`jsx.importSource`), unless its first line says a
 ## Before you publish
 
 - Name each of Velvet's packages you import, by the lowest version you tested with (`^0.1.0`).
-- Check the refusals too: a file that must not compile, with the error you expect. `scripts/outside/app/wrong` has six, each with the words
+- Check the refusals too: a file that must not compile, with the error you expect. `scripts/outside/app/wrong` has seven, each with the words
   of its error in its first line.
 - A package for a window names `allowNative` as `velvet/native` does; one of kind A or for a page names none, and an app that takes it fetches no
   native library.
