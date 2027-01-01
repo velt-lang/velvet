@@ -150,8 +150,13 @@ double vsnd_latency(vsnd_mixer *m);
 enum {
   VSND_REST_BEHIND = 1, // the app is behind another
   VSND_REST_OTHER = 2, // a call, or another app that the system gave the sound to
-  VSND_REST_LOUD = 4, // headphones were pulled out: until the person is back at the app
+  // Headphones were pulled out. Over at the person's next touch or key in the app, or when the app comes to the front again: on
+  // every system the same, as the going on is the person's.
+  VSND_REST_LOUD = 4,
 };
+// A reason said twice is said once, and taking one off that isn't on does nothing: so a host may take a reason off whenever it
+// knows that it is over, also where the system never said so (a call that the person left for another app). `on` 0 is the host's
+// promise that a device can be opened: where the system still refuses that, the host leaves the reason on and tries at its next word.
 void vsnd_rest(int32_t why, int32_t on);
 // Whether the app has an output, at rest or not: only then is the system asked for the sound, so that an app that plays
 // nothing never stops the person's music. `tell` is called when that changes, on any thread, and at once when it is 1 already;
