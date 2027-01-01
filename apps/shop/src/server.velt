@@ -1,15 +1,19 @@
 // shop: a server's answer to a request: a page of the app, or what comes of the basket's form. Whoever listens gives `answer` the requests; the
 // tests call it themselves.
 
-import { getCookies, setCookie } from "velt/net/http";
+import { getCookies } from "velt/net/http";
+import { createServerApp } from "velvet/rpc/server";
+import type { ServerApp } from "velvet/rpc/server";
 import { pageResponse, ServerOut } from "velvet/web/ssr";
 import type { Shell } from "velvet/web/ssr";
-import { Basket, basket, kept, wanted } from "./basket";
-import { catalogue } from "./catalogue";
-import type { Catalogue } from "./catalogue";
-import { inBasket } from "./routes";
-import { Shelf } from "./shelf";
+import { Basket, basket, kept, wanted } from "shop/core/basket";
+import { catalogue } from "shop/core/catalogue";
+import type { Catalogue } from "shop/core/catalogue";
+import { shopHandlers } from "./orders";
+import { inBasket } from "shop/core/routes";
+import { Shelf } from "shop/core/shelf";
 import { App } from "./site";
+import { Where } from "./where";
 
 const SHELL: Shell = {
   html:
@@ -40,9 +44,10 @@ async function basketOf(request: Request, out: ServerOut): Promise<Basket> {
  * The basket's form was sent: one more of a book, or one fewer. The answer is where to go next, and what the browser is to keep from now on. Only
  * what the form's own two buttons say changes anything: a form that says something else, or nothing, leaves the basket as it was.
  */
-async function put(request: Request, out: ServerOut): Promise<Response> {
-  // Only the shop's own pages may send it: another site's form would come with the reader's basket.
-  if ((request.headers.get("origin") ?? "") !== new URL(request.url).origin) {
+async function put(request: Request, out: ServerOut, at: Where): Promise<Response> {
+  // Only the shop's own pages may send it: another site's form would come with the reader's basket. (Compared with where the shop is known, and not
+  // with the name this request came by: anybody can have a name of theirs lead here.)
+  if ((request.headers.get("origin") ?? "") !== at.known) {
     return new Response("Not from here.", { status: 403 });
   }
   // Asked before a byte of it is read: whoever says more, or doesn't say how much, is told so. This bounds what the request SAYS of its length. That
@@ -64,43 +69,71 @@ async function put(request: Request, out: ServerOut): Promise<Response> {
   }
   // (`.href` of a place is its address while the shop lies at the root, with no base: a handler has no router to ask.)
   const headers = new Headers({ location: inBasket.to().href });
-  setCookie(headers, {
-    name: "basket",
-    value: kept(mine.lines),
-    path: "/",
-    httpOnly: true,
-    sameSite: "Lax",
-  });
+  at.keep(headers, kept(mine.lines));
   return new Response(null, { status: 303, headers });
 }
 
-/**
- * The answer to a request: a page, or what comes of the basket's form. `gone`: ends when whoever asked has gone. `from`: who has the books; a test
- * gives one that fails, or that waits until it is told.
- */
-export async function answer(
+/** The page for a request, whatever its address. `calls`: the functions of the shop's server, within which the order's form finds what was wrong with it. */
+async function page(
   request: Request,
   gone: AbortSignal,
-  from: Catalogue = new Shelf(2),
+  from: Catalogue,
+  calls: ServerApp,
 ): Promise<Response> {
   const out = new ServerOut(request, gone);
   out.provide(catalogue, from);
-  if (request.method === "POST") {
-    try {
-      // (Compared as a text: right at the root, and for this one address.)
-      return new URL(request.url).pathname === inBasket.to().href
-        ? await put(request, out)
-        : new Response("No such form.", { status: 404 });
-    } finally {
-      // (A page's answer ends its request itself; here nobody else does.)
-      out.end();
-    }
-  }
   const _ = await basketOf(request, out);
-  return await pageResponse(
-    (out) => App({}, out),
+  // (`within`: what the page's components call of the server runs right here.)
+  return await calls.within(
     out,
-    SHELL,
-    (error) => console.error(error.message),
+    () => pageResponse((out) => App({}, out), out, SHELL, (error) => console.error(error.message)),
   );
+}
+
+/** The shop's server, at the address by which it is known outside. (Made once; every request asks it.) */
+export class Shop {
+  private at: Where;
+  /** The functions that a page or a form may call. */
+  private calls: ServerApp;
+
+  constructor(readonly known: string) {
+    this.at = new Where(known);
+    this.calls = createServerApp({
+      functions: [...shopHandlers(this.at)],
+      known,
+      version: "1",
+      onError: (error, name, id) => console.error(id, name, error.message),
+    });
+  }
+
+  /**
+   * The answer to a request: what a function of the server says (the order), what comes of the basket's form, or a page. `gone`: ends when whoever
+   * asked has gone. `from`: who has the books; a test gives one that fails, or that waits until it is told.
+   */
+  async answer(
+    request: Request,
+    gone: AbortSignal,
+    from: Catalogue = new Shelf(2),
+  ): Promise<Response> {
+    const calls = this.calls;
+    // (The page to write again: the order's, when its form had something wrong in it.)
+    const called = await calls.answer(request, { page: (again) => page(again, gone, from, calls) });
+    if (called !== null) {
+      return called;
+    }
+    if (request.method === "POST") {
+      const out = new ServerOut(request, gone);
+      out.provide(catalogue, from);
+      try {
+        // (Compared as a text: right at the root, and for this one address.)
+        return new URL(request.url).pathname === inBasket.to().href
+          ? await put(request, out, this.at)
+          : new Response("No such form.", { status: 404 });
+      } finally {
+        // (A page's answer ends its request itself; here nobody else does.)
+        out.end();
+      }
+    }
+    return await page(request, gone, from, calls);
+  }
 }
