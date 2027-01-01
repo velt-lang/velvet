@@ -1,0 +1,161 @@
+// app (internal): an Android's app file (`.apk`), as the entries of its archive: what `aapt2` made of the manifest and the resources, the
+// host's classes, the app as a library, its own files and the licences. The libraries and the files lie in it as they are, where the
+// system and the host read them without taking them out. Nothing is opened or started here (android-steps.velt).
+
+import { utf8Encode } from "velt/encoding";
+import { AskedOfAndroid, askedOfAndroid } from "./elf";
+import { onePart } from "./linux";
+import { machinePath, Place } from "./paths-inside";
+import { Picture, pictureOf, pngOf, sized } from "./png";
+import { Entry, unfit } from "./tar";
+import { heldInZip, unlikeEntries, Zipped, zipOf } from "./zip";
+
+/** What goes into the file. `name`: the program's, and its library's `lib<name>.so`; `linked`: what `aapt2` made; `classes`: the host. */
+export type AndroidParts = {
+  name: string;
+  library: u8[];
+  linked: u8[];
+  classes: u8[];
+  assets: readonly Entry[];
+  licences: string;
+};
+
+/** A phone's processor, as Android calls it. */
+const PROCESSOR = "arm64-v8a";
+/** A library is laid into memory by pages, of 16 KB on newer phones; the table of resources is read by words. */
+const [PAGE, WORD]: i64[] = [16384, 4];
+
+/** What every Android from 10 on lets an app open (https://developer.android.com/ndk/guides/stable_apis). */
+const OPEN: readonly string[] = [
+  "c",
+  "m",
+  "dl",
+  "log",
+  "android",
+  "z",
+  "vulkan",
+  "mediandk",
+  "aaudio",
+  "EGL",
+  "GLESv2",
+  "GLESv3",
+  "jnigraphics",
+  "nativewindow",
+];
+
+/** The file's name before its `.apk`. A copy that isn't the store's says which it is. */
+export function androidFile(title: string, version: string, variant: string): string {
+  return `${onePart(title)}-${onePart(version)}${variant === "store" ? "" : `-${variant}`}`;
+}
+
+/** The densities of a screen, and how many pixels the 48 of a picture and the 108 of a layer are there. */
+const DENSITIES: readonly [string, i64, i64][] = [
+  ["mdpi", 48, 108],
+  ["hdpi", 72, 162],
+  ["xhdpi", 96, 216],
+  ["xxhdpi", 144, 324],
+  ["xxxhdpi", 192, 432],
+];
+
+/**
+ * The PNG `picture` in the sizes that Android asks for, as files of the resources called `name`. `layer`: it is one of an icon's layers, which
+ * are larger, as the system cuts their edges. Throws, with what is wrong, for one that is no square or too small.
+ */
+export function androidPictures(picture: u8[], name: string, layer: bool): Entry[] {
+  const whole = pictureOf(picture);
+  const least: i64 = layer ? 432 : 192;
+  if (whole.width !== whole.height || whole.width < least) {
+    throw new Error(
+      `app: the picture for ${name} has ${whole.width} x ${whole.height} pixels: a square of at least ${least} is wanted`,
+    );
+  }
+  // (By way of one size in between: each of them over the whole picture would take long.)
+  const near: Picture = whole.width > 864 ? sized(whole, 864) : whole;
+  return DENSITIES.map(
+    ([density, plain, large]): Entry => ({
+      path: `res/mipmap-${density}/${name}.png`,
+      starts: false,
+      bytes: pngOf(sized(near, layer ? large : plain)),
+    }),
+  );
+}
+
+/** What the packer says of a library that not every Android can load: a sentence each. */
+export function unfitForAndroid(asked: AskedOfAndroid, name: string): string[] {
+  const wrong = asked.libraries
+    .filter(
+      (one) => !(one.startsWith("lib") && one.endsWith(".so") && OPEN.includes(one.slice(3, -3))),
+    )
+    .map((one) => `${name} needs ${one}, which Android lets no app open`);
+  if (asked.page < PAGE) {
+    wrong.push(
+      `${name} is laid out for pages of ${asked.page} bytes, and newer phones have ${PAGE}`,
+    );
+  }
+  return wrong;
+}
+
+/** Where the bytes of an entry begin: 0 packs it smaller. What the system or the host reads in its place lies there as it is. */
+export function placeOf(path: string): i64 {
+  const own = path.startsWith("assets/") || path.startsWith("package-assets/");
+  return path.startsWith("lib/") ? PAGE : own || path === "resources.arsc" ? WORD : 0;
+}
+
+/** What is made, or each reason why nothing is, a sentence each. */
+export class Apk {
+  bytes: u8[] = [];
+  readonly entries: Entry[] = [];
+  readonly wrong: string[] = [];
+}
+
+/**
+ * The file before it is signed, checked: its library must load on every Android from 10 on, no entry may name one of `places`, every path
+ * must be one, and what was written is read back and compared with its list, and where each thing begins. Nothing is given when anything is wrong.
+ */
+export function unsignedApk(parts: AndroidParts, places: readonly Place[]): Apk {
+  const made = new Apk();
+  const library = `lib/${PROCESSOR}/lib${parts.name}.so`;
+  let linked: Zipped[] = [];
+  try {
+    made.wrong.push(...unfitForAndroid(askedOfAndroid(parts.library), library));
+    linked = heldInZip(parts.linked);
+  } catch (e) {
+    made.wrong.push((e as Error).message.replace("app: ", ""));
+    return made;
+  }
+  const entries: Entry[] = [
+    ...linked.map((one): Entry => ({ path: one.path, starts: false, bytes: one.bytes })),
+    { path: "classes.dex", starts: false, bytes: parts.classes },
+    { path: library, starts: false, bytes: parts.library },
+    { path: "LICENCES.txt", starts: false, bytes: utf8Encode(parts.licences) },
+    ...parts.assets.map((one): Entry => ({ path: one.path, starts: false, bytes: one.bytes })),
+  ];
+  if (!linked.some((one) => one.path === "AndroidManifest.xml")) {
+    made.wrong.push("aapt2 made no manifest: nothing is packed");
+  }
+  for (const entry of entries) {
+    const why = [machinePath(entry.path, entry.bytes, places), unfit(entry.path)];
+    made.wrong.push(...why.filter((one) => one !== ""));
+  }
+  if (made.wrong.length > 0) {
+    return made;
+  }
+  const bytes = zipOf(entries, placeOf);
+  const held = heldInZip(bytes);
+  made.wrong.push(...unlikeEntries(held, entries), ...misplaced(held));
+  if (made.wrong.length === 0) {
+    made.bytes = bytes;
+    made.entries.push(...entries);
+  }
+  return made;
+}
+
+/** The entries of an app's file that don't lie as the system or the host reads them, a sentence each. */
+export function misplaced(held: readonly Zipped[]): string[] {
+  return held
+    .filter((one) => {
+      const place = placeOf(one.path);
+      return place > 0 && (!one.asItIs || one.from % place !== 0);
+    })
+    .map((one) => `${one.path} doesn't lie in the file as it has to be read there`);
+}

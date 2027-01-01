@@ -4,6 +4,7 @@
 import { Signal, untrack } from "velvet/core";
 import { DEV } from "velvet/core/target";
 import type { Child } from "velvet/core";
+import type { Usual } from "./entry";
 import type { Guard, Move, Way } from "./guard";
 import type { History } from "./history";
 import type { Item, Seat, Started } from "./seat";
@@ -40,7 +41,7 @@ export abstract class Half {
 }
 
 /** An app's table, as it is without types. */
-export type All = { readonly table: Table; readonly options: any };
+export type All = { readonly table: Table; readonly options: Usual };
 
 /** Somebody who has to be asked before one leaves. */
 export type Leaving = {
@@ -260,7 +261,7 @@ export class Moves {
   guards(to: Spot, from: Spot | null, way: Way): (() => any)[] {
     const { stores } = this;
     const move: Move = { to: to.place, from: from?.place ?? null, way };
-    const enter: any = ends(from, to) ? to.found.page?.options?.beforeEnter : undefined;
+    const enter = ends(from, to) ? to.found.page?.options?.beforeEnter : undefined;
     const all = this.before.peek().map((guard) => (): any => guard(move, stores));
     return enter === undefined ? all : [...all, () => enter(to.at, stores)];
   }

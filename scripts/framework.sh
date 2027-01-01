@@ -17,6 +17,7 @@ headless_breaks() { COMMON_NODE=$PWD/target/common/node node scripts/web/headles
 ours=(); for p in reactive core use router rpc session headless web-html web web-ssr web-router native-router; do [ -d "packages/$p" ] && ours+=("packages/$p"); done
 step format velt fmt "${ours[@]}" common apps/shop apps/shop-window apps/shelf apps/shelf-window --check
 step "no cast to a function type" scripts/function-casts.pl
+step "each break once" scripts/rows-once.pl
 step "a server takes in no proxy" scripts/server-needs.pl
 step "one commit for Velt" scripts/velt-rev.pl
 [ ! -d apps/hello ] || step "an app takes in what it uses" scripts/app-needs.sh

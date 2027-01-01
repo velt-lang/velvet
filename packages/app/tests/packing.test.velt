@@ -5,9 +5,15 @@ import { gunzip } from "velt/compress";
 import { describe, expect, it } from "velt/test";
 import { Disk } from "../src/project";
 import { Tree } from "../src/tools/pack/assets";
-import { Done, Machine, packing, projectOf } from "../src/tools/pack/packing";
+import { Done, Machine } from "../src/tools/pack/machine";
+import { packing, projectOf } from "../src/tools/pack/packing";
 import { heldInGz } from "../src/tools/pack/tar";
+import { heldInZip } from "../src/tools/pack/zip";
+import { saidBy } from "../src/tools/pack/pe";
 import { program } from "./made-program";
+import { macProgramOf } from "./made-mac";
+import { PAGE } from "./made-page";
+import { pictureOfSide, windowsProgramOf } from "./made-windows";
 
 const APP = "/work/ws/apps/hello";
 const PACKAGE =
@@ -37,6 +43,7 @@ const FITS = program(["libc.so.6"], [["GLIBC_2.34"]]);
 class Log {
   readonly built: string[] = [];
   readonly written: string[] = [];
+  readonly ran: string[] = [];
   bytes: u8[] = [];
 }
 
@@ -60,6 +67,7 @@ function machine(
   const all: Machine = {
     system,
     folder: APP,
+    told: null,
     disk: new Disk((path) => files[path] ?? null, real),
     tree: new Tree(names, real, (path) => true),
     bytes: (path) =>
@@ -73,6 +81,26 @@ function machine(
       log.bytes = bytes;
       return "";
     },
+    lay: (folder, entries) => {
+      log.ran.push(
+        `lay ${folder}: ${entries.map((one) => `${one.path}${one.starts ? "*" : ""}`).join()}`,
+      );
+      return "";
+    },
+    put: (folder, entries) => {
+      log.ran.push(`put ${folder}: ${entries.map((one) => one.path).join()}`);
+      return "";
+    },
+    link: (path, to) => {
+      log.ran.push(`link ${path} -> ${to}`);
+      return "";
+    },
+    run: (words) => {
+      log.ran.push(words.join(" "));
+      return "";
+    },
+    hear: (words) => null,
+    surrounding: (name) => "",
     places: [{ kind: "the project's folder", path: "/work/ws/" }],
     time: 0,
   };
@@ -114,7 +142,7 @@ describe("velt pack on Linux", () => {
       "/work/ws/packages/other/src/app.needs.velt": `export const needs = { notices: [{ title: "Other", file: "no" }] };\n`,
     };
     expect(said(packing([], machine(log, files)))).toBe(
-      "0\nMade target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz\nnote: hello -> deck names no notices: LICENSE goes along",
+      "0\nMade target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz\nnote: hello -> deck does not name LICENSE: it goes along",
     );
     const text = utf8DecodeLossy(gunzip(log.bytes));
     expect(text.includes(`${"=".repeat(80)}\nVelvet\n\nMIT\n`)).toBe(true);
@@ -122,6 +150,39 @@ describe("velt pack on Linux", () => {
     expect(text.includes(`${"=".repeat(80)}\ndeck, LICENSE\n\nof the deck\n`)).toBe(true);
     expect(text.includes("\nOther\n")).toBe(false);
   });
+
+  it(
+    "takes along what the program's packages bring, each in a room of its own, and nothing of the tests' alone",
+    () => {
+      const files: Record<string, string> = {
+        ...FILES,
+        "/work/ws/velt.lock.json": LOCK(
+          `${OWN}, ${entry("deck", `"acme/chimes"`)}, ${entry("acme/chimes", "")}, ${entry("tries", "")}`,
+        ),
+        [`${APP}/package.velt`]: PACKAGE.replace(
+          `"velvet/app": "^1.0.0" }`,
+          `"velvet/app": "^1.0.0", "deck": "^1.0.0" },\n  devDependencies: { "tries": "^1.0.0" }`,
+        ),
+        "/work/ws/packages/deck/src/assets/a.txt": "the deck's",
+        "/work/ws/packages/acme/chimes/src/assets/sounds/tap.wav": "ding",
+        "/work/ws/packages/acme/chimes/src/assets/.draft": "no",
+        "/work/ws/packages/acme/chimes/assets/astray": "no",
+        "/work/ws/packages/tries/src/assets/b.txt": "no",
+      };
+      const log = new Log();
+      expect(packing([], machine(log, files)).code).toBe(0);
+      const held = heldInGz(log.bytes)
+        .filter((one) => one.size >= 0 && one.path.includes("assets/"))
+        .map((one) => one.path.slice(25));
+      expect(held.join()).toBe(
+        "share/assets/a.txt,share/assets/deep/b.txt,share/package-assets/acme.chimes/sounds/tap.wav," +
+          "share/package-assets/deck/a.txt",
+      );
+      const plan = said(packing(["--plan"], machine(new Log(), files)));
+      expect(plan).toContain("\nfiles    1 file, 4 bytes, from hello -> deck -> acme/chimes\n");
+      expect(plan).toContain("\nfiles    1 file, 10 bytes, from hello -> deck");
+    },
+  );
 
   it("packs the same when the system is named", () => {
     const log = new Log();
@@ -147,6 +208,119 @@ describe("velt pack on Linux", () => {
   });
 });
 
+describe("velt pack on Windows", () => {
+  const exe = `${APP}/target/windows/store/work/hello.exe`;
+  const on = (log: Log): Machine => {
+    const all = machine(log, FILES, "windows");
+    const bytes = all.bytes;
+    all.bytes = (path) =>
+      path === exe
+        ? windowsProgramOf(["velt_c_text.dll"])
+        : path === exe.replace("hello.exe", "velt_c_text.dll")
+          ? windowsProgramOf(["KERNEL32.dll"])
+          : path.endsWith("/icon.png") ? pictureOfSide(256) : bytes(path);
+    return all;
+  };
+
+  it("builds the app and packs it with the library that lies beside the program", () => {
+    const log = new Log();
+    expect(said(packing([], on(log)))).toBe(
+      "0\nMade target/windows/store/Hello-0.1.0-windows-x64.zip",
+    );
+    expect(log.built.join()).toBe(`${APP} -> ${exe}`);
+    expect(log.written.join()).toBe(`${APP}/target/windows/store/Hello-0.1.0-windows-x64.zip`);
+    const held = heldInZip(log.bytes);
+    expect(held.map((one) => one.path.slice(24)).join()).toBe(
+      "Hello.exe,LICENCES.txt,assets/a.txt,assets/deep/b.txt,velt_c_text.dll,velvet-variant",
+    );
+    expect(saidBy(held[0].bytes).shown.includes("Comments: Says hello.")).toBe(true);
+  });
+
+  it("is done on Windows alone, and says a build that fails by that name", () => {
+    expect(said(packing(["windows"], machine(new Log())))).toContain(
+      "Packing for windows is done on windows",
+    );
+    expect(said(packing([], machine(new Log(), FILES, "windows", 4)))).toBe(
+      "1\nWindows store stopped at velt build (exit 4). No package made.",
+    );
+  });
+});
+
+describe("velt pack on a Mac", () => {
+  const work = `${APP}/target/mac/store/work`;
+  const on = (log: Log, program: u8[] = macProgramOf([], "11.0")): Machine => {
+    const all = machine(log, FILES, "mac");
+    const bytes = all.bytes;
+    all.bytes = (path) =>
+      path === `${work}/stripped`
+        ? program
+        : path.endsWith("/icon.png") ? pictureOfSide(512) : bytes(path);
+    return all;
+  };
+
+  it(
+    "strips the program, lays the app out, signs it for no one, and makes an image that it checks",
+    () => {
+      const log = new Log();
+      expect(said(packing([], on(log)))).toBe(
+        "0\nMade target/mac/store/Hello-0.1.0-macos-arm64.dmg",
+      );
+      expect(log.built.join()).toBe(`${APP} -> ${work}/hello`);
+      const app = `${work}/stage/Hello.app`;
+      expect(log.ran.join("\n")).toBe(
+        [
+          `strip -x -o ${work}/stripped ${work}/hello`,
+          `lay ${work}/stage: Hello.app/Contents/Info.plist,Hello.app/Contents/Resources/velvet-variant,Hello.app/Contents/Resources/icon.icns,` +
+            "Hello.app/Contents/MacOS/hello*,Hello.app/Contents/Resources/LICENCES.txt,Hello.app/Contents/Resources/assets/a.txt," +
+            "Hello.app/Contents/Resources/assets/deep/b.txt",
+          `link ${work}/stage/Applications -> /Applications`,
+          `plutil -lint -s ${app}/Contents/Info.plist`,
+          `codesign --force -s - ${app}`,
+          `codesign --verify --deep --strict ${app}`,
+          `hdiutil create -quiet -ov -volname Hello -srcfolder ${work}/stage -format UDZO ${work}/image.dmg`,
+          `hdiutil verify -quiet ${work}/image.dmg`,
+          `mv -f ${work}/image.dmg ${APP}/target/mac/store/Hello-0.1.0-macos-arm64.dmg`,
+        ].join("\n"),
+      );
+    },
+  );
+
+  it("signs for whom it is told, as Apple's notarization wants it", () => {
+    const log = new Log();
+    expect(packing(["--identity", "Developer ID: One"], on(log)).code).toBe(0);
+    expect(log.ran.filter((one) => one.startsWith("codesign --force")).join()).toBe(
+      `codesign --force -s Developer ID: One --options runtime --timestamp ${work}/stage/Hello.app`,
+    );
+  });
+
+  it("stops at the step that fails, says which, and moves no image into its place", () => {
+    for (const step of ["strip", "plutil", "codesign", "hdiutil", "mv"]) {
+      const log = new Log();
+      const all = on(log);
+      const run = all.run;
+      all.run = (words) => words[0] === step ? "it has no wish to" : run(words);
+      const done = packing([], all);
+      expect(done.code).toBe(1);
+      expect(said(done)).toContain("it has no wish to");
+      expect(said(done)).toContain("No package made.");
+      expect(log.ran.some((one) => one.startsWith("mv"))).toBe(false);
+    }
+  });
+
+  it(
+    "stops before anything is laid out for a program that a Mac of the promised age can't start",
+    () => {
+      const log = new Log();
+      expect(
+        said(packing([], on(log, macProgramOf(["/opt/homebrew/lib/libz.dylib"], "14.2")))),
+      ).toBe(
+        "1\nhello needs macOS 14.2, more than 11\nhello needs /opt/homebrew/lib/libz.dylib, which macOS does not have\nNo package made.",
+      );
+      expect(log.ran.length).toBe(1);
+    },
+  );
+});
+
 describe("velt pack stops", () => {
   it("at a wrong word with 2, before anything is read", () => {
     const done = packing(["andriod"], machine(new Log(), {}));
@@ -161,8 +335,8 @@ describe("velt pack stops", () => {
 
   it("for a system that isn't packed yet, and for Linux on another system", () => {
     const log = new Log();
-    expect(said(packing(["mac"], machine(log)))).toBe(
-      "1\nPacking for mac is not available yet. No package made.",
+    expect(said(packing(["ios"], machine(log)))).toBe(
+      "1\nPacking for ios is not available yet. No package made.",
     );
     expect(said(packing(["linux"], machine(log, FILES, "mac")))).toBe(
       "1\nPacking for linux is done on linux: its program is built there. Use velt pack linux --plan to inspect the plan here.",
@@ -201,7 +375,7 @@ describe("velt pack stops", () => {
     const full = machine(new Log());
     full.write = (path, bytes) => "the disk is full";
     expect(said(packing([], full))).toBe(
-      "1\nCannot write target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz: the disk is full. No package made.",
+      "1\nCannot write target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz: the disk is full.\nNo package made.",
     );
   });
 
@@ -259,5 +433,302 @@ describe("the project of an app", () => {
     expect(projectOf(disk(two), APP)).toBe("/work/ws");
     // (One in the app's own folder is not above it.)
     expect(projectOf(disk({ [`${APP}/velt.workspace.velt`]: "" }), APP)).toBe(APP);
+  });
+});
+
+describe("velt pack web", () => {
+  const SITE = `${APP}/target/web/store/work/page`;
+  /** An app that has `packages` beside the packer, and what was built of it. */
+  const files = (
+    packages: string[],
+    page: Record<string, string> = PAGE,
+  ): Record<string, string> => {
+    const all: Record<string, string> = {
+      ...FILES,
+      "/work/ws/velt.lock.json": LOCK([OWN, ...packages.map((name) => entry(name, ""))].join()),
+      [`${APP}/package.velt`]: PACKAGE.replace(
+        `"velvet/app": "^1.0.0"`,
+        ["velvet/app", ...packages].map((name) => `"${name}": "^1.0.0"`).join(", "),
+      ),
+    };
+    for (const name of packages) {
+      all[`/work/ws/packages/${name}/package.velt`] = "";
+    }
+    for (const path of Object.keys(page)) {
+      all[`${SITE}/${path}`] = page[path];
+    }
+    return all;
+  };
+  /** The machine, with an icon of `side` pixels a side. */
+  const onPage = (
+    log: Log,
+    files: Record<string, string>,
+    system: string = "linux",
+    code: i64 = 0,
+    side: i64 = 512,
+  ): Machine => {
+    const all = machine(log, files, system, code);
+    const bytes = all.bytes;
+    all.bytes = (path) => path.endsWith("/icon.png") ? pictureOfSide(side) : bytes(path);
+    return all;
+  };
+
+  it(
+    "builds a window for a page on any desktop, and puts its folder in the last one's place",
+    () => {
+      for (const system of ["linux", "windows", "mac"]) {
+        const log = new Log();
+        const done = packing(["web"], onPage(log, files(["velvet/native"]), system));
+        expect(done.out.slice(0, 2).join("|")).toBe(
+          "Made target/web/store/site/|The program has 0.0 MB, 0.0 MB with gzip.",
+        );
+        expect([done.code, done.err.join()].join()).toBe("0,");
+        expect(done.out.join("\n")).toContain("application/wasm");
+        expect(log.built.join()).toBe(`${APP} -> ${SITE}`);
+        expect(log.ran.join("|").replaceAll(/app-[0-9a-f]{12}/g, "B")).toBe(
+          `put ${APP}/target/web/store/site: LICENCES.txt,B/assets.json,B/assets/a.txt,B/assets/deep/b.txt,B/hosts/velvet.gpu/web/gpu.mjs,` +
+            "B/page.mjs,B/program.wasm,B/velt_modules.mjs,B/velt_web.mjs,app.webmanifest,icon-180.png,icon-192.png,icon-512.png,index.html",
+        );
+      }
+    },
+  );
+
+  it("says in the plan which of the two it is, and stops where it is neither or both", () => {
+    const plan = (packages: string[]): string => packing(
+      ["web", "--plan"],
+      onPage(new Log(), files(packages)),
+    ).out.join("\n");
+    expect(plan(["velvet/native"])).toContain("\nis       a window in a page\n");
+    expect(plan(["velvet/web/ssr"])).toContain("\nis       pages that a server writes\n");
+    const stops = (packages: string[]): string => {
+      const log = new Log();
+      const done = packing(["web"], onPage(log, files(packages)));
+      return [done.code, log.built.length, log.ran.length, done.err.join("|")].join();
+    };
+    expect(stops([])).toBe(
+      "1,0,0,Web needs velvet/native or velvet/web/ssr. Install the app's dependencies. No package made.",
+    );
+    expect(stops(["velvet/native", "velvet/web/ssr"])).toBe(
+      "1,0,0,This package has a window and a server. Pack them from a package each. No package made.",
+    );
+    // The plan says it too, and ends as the packing would.
+    const both = packing(
+      ["web", "--plan"],
+      onPage(new Log(), files(["velvet/native", "velvet/web/ssr"])),
+    );
+    expect(both.code).toBe(1);
+    expect(both.out.join("\n")).toContain(
+      "\n\nThis package has a window and a server. Pack them from a package each.\n\nNot packed: 1 to mend first.\n",
+    );
+  });
+
+  it("stops before the build for an address outside of its folder, and for a small icon", () => {
+    const config = (web: string): Record<string, string> => {
+      const all = files(["velvet/native"]);
+      const path = `${APP}/app.config.velt`;
+      all[path] = all[path].replace(`category: "utility"`, `web: { ${web} }`);
+      return all;
+    };
+    const log = new Log();
+    const why = `app.config.velt app.web.scope is "tides": the folder the page lies in, from the site's root, as /tides/`;
+    const plan = packing(["web", "--plan"], onPage(log, config(`scope: "tides"`)));
+    expect(plan.code).toBe(1);
+    expect(plan.out.join("\n")).toContain(`\n\n${why}\n\nNot packed: 1 to mend first.\n`);
+    const packed = packing(["web"], onPage(log, config(`scope: "tides"`)));
+    expect(packed.code).toBe(1);
+    expect(packed.err.join("\n")).toContain(why);
+    const small = packing(["web"], onPage(log, files(["velvet/native"]), "linux", 0, 256));
+    expect(small.err.join("\n")).toBe(
+      "The icon icon.png: it has 256 x 256 pixels: a square of at least 512 is wanted.\nNo package made.",
+    );
+    expect(log.built.length + log.ran.length).toBe(0);
+    // Said at the end: where the folder belongs.
+    const made = packing(["web"], onPage(log, config(`scope: "/tides/"`)));
+    expect([made.code, made.err.join()].join()).toBe("0,");
+    expect(made.out.join("\n")).toContain(
+      "\nIt is for /tides/ on its site, and for every address below",
+    );
+  });
+
+  it("is made also where target/ is a link to another disk", () => {
+    const log = new Log();
+    const all: Record<string, string> = {};
+    const at = files(["velvet/native"]);
+    const moved = (path: string): string => path.replace(`${APP}/target/`, "/disk/target/");
+    for (const path of Object.keys(at)) {
+      all[moved(path)] = at[path];
+    }
+    const here = onPage(log, all);
+    const { names, real, plain } = here.tree;
+    here.tree = new Tree((path) => names(moved(path)), (path) => real(moved(path)), plain);
+    const done = packing(["web"], here);
+    expect([done.code, done.err.join()].join()).toBe("0,");
+    expect(log.ran.length).toBe(1);
+  });
+
+  it("takes no private key along", () => {
+    const log = new Log();
+    const key = { [`${APP}/assets/tls.pem`]: "-----BEGIN PRIVATE KEY-----\n" };
+    const done = packing(["web"], onPage(log, { ...files(["velvet/native"]), ...key }));
+    expect(said(done)).toBe(
+      "1\nassets/tls.pem holds a private key. Nobody gets that with an app.\nNo package made.",
+    );
+    expect(log.ran.length).toBe(0);
+  });
+
+  it("leaves the last folder where it is when the build fails or the page isn't whole", () => {
+    const log = new Log();
+    const failed = packing(["web"], onPage(log, files(["velvet/native"]), "linux", 3));
+    expect(said(failed)).toBe("1\nWeb store stopped at velt build (exit 3). No package made.");
+    const { ["index.html"]: _, ...without } = PAGE;
+    const less = packing(["web"], onPage(log, files(["velvet/native"], without)));
+    expect(said(less)).toBe("1\nvelt build made no index.html\nNo package made.");
+    expect(log.ran.length).toBe(0);
+  });
+});
+
+describe("velt pack web of an app with a server", () => {
+  const HERE: Record<string, string> = {
+    ...FILES,
+    "/work/ws/velt.lock.json": LOCK([OWN, entry("velvet/web/ssr", "")].join()),
+    [`${APP}/package.velt`]: PACKAGE.replace(
+      `"velvet/app": "^1.0.0"`,
+      `"velvet/app": "^1.0.0", "velvet/web/ssr": "^1.0.0"`,
+    ),
+    "/work/ws/packages/velvet/web/ssr/package.velt": "",
+    "/work/ws/packages/velvet/web/ssr/src/assets/ok.svg": "<svg/>",
+    [`${APP}/public/hello.css`]: "a{}",
+  };
+  const BUILT = `${APP}/target/web/store/work/hello`;
+  const KEY = "-----BEGIN PRIVATE KEY-----\nMIIE\n";
+  /** Packs the app with `more` beside its files, and a program that fits. */
+  const packed = (
+    log: Log,
+    more: Record<string, string> = {},
+    system: string = "linux",
+    code: i64 = 0,
+  ): Done => {
+    const all = machine(log, { ...HERE, ...more }, system, code);
+    const bytes = all.bytes;
+    all.bytes = (path) => path === BUILT ? FITS : bytes(path);
+    return packing(["web"], all);
+  };
+  /** The files of the archive, by their paths in its folder. */
+  const held = (log: Log): string => {
+    const all = heldInGz(log.bytes).map((one) => one.path);
+    return all
+      .filter((path) => !all.some((other) => other.startsWith(`${path}/`)))
+      .map((path) => path.slice(path.indexOf("/") + 1))
+      .join();
+  };
+
+  it("makes an archive for Linux of it, and says what the server has to be given", () => {
+    const log = new Log();
+    const config = HERE[`${APP}/app.config.velt`].replace(
+      `category: "utility"`,
+      `web: { environment: { HELLO_KEYS: "what the cookies are signed with", HELLO_AT: "its address" } }`,
+    );
+    const done = packed(log, { [`${APP}/app.config.velt`]: config });
+    expect([done.code, done.err.join()].join()).toBe(
+      "0,note: assets/.hidden begins with a point and stays behind",
+    );
+    expect(done.out.join("\n")).toBe(
+      "Made target/web/store/hello-0.1.0-web-linux-x86_64.tar.gz\n" +
+        "Where it runs the server has to be given HELLO_KEYS, HELLO_AT: START.txt in it says what for.\n" +
+        "It has 1 file in public/, which everybody can read, and 3 of its own.\n" +
+        "It speaks http: https and compressing are the business of the server before it.",
+    );
+    expect(log.built.join()).toBe(`${APP} -> ${BUILT}`);
+    expect(log.written.join()).toBe(`${APP}/target/web/store/hello-0.1.0-web-linux-x86_64.tar.gz`);
+    expect(held(log)).toBe(
+      "START.txt,bin/hello,share/LICENCES.txt,share/assets/a.txt,share/assets/deep/b.txt,share/package-assets/velvet.web.ssr/ok.svg,share/public/hello.css,share/velvet-variant",
+    );
+    const silent = packed(new Log());
+    expect(silent.out[1]).toContain("web.environment in app.config.velt names nothing");
+  });
+
+  it(
+    "has no secret, no database and no folder of data in it, wherever somebody left one beside the app",
+    () => {
+      const log = new Log();
+      const SECRET = "hunter2-hunter2";
+      const done = packed(log, {
+        [`${APP}/.env`]: SECRET,
+        [`${APP}/production.env`]: SECRET,
+        [`${APP}/site.key`]: `${KEY}${SECRET}`,
+        [`${APP}/shelf.db`]: `SQLite format 3\0${SECRET}`,
+        [`${APP}/data/books.json`]: SECRET,
+        [`${APP}/target/old.txt`]: SECRET,
+        [`${APP}/notes.txt`]: SECRET,
+        [`${APP}/assets/.env`]: SECRET,
+        [`${APP}/public/.env`]: SECRET,
+        [`${APP}/public/.git/config`]: SECRET,
+      });
+      expect(done.code).toBe(0);
+      expect(utf8DecodeLossy(gunzip(log.bytes))).not.toContain(SECRET);
+      expect(held(log)).toBe(
+        "START.txt,bin/hello,share/LICENCES.txt,share/assets/a.txt,share/assets/deep/b.txt,share/package-assets/velvet.web.ssr/ok.svg,share/public/hello.css,share/velvet-variant",
+      );
+    },
+  );
+
+  it(
+    "hands out .well-known, and says what else with a point stays behind, and what to look at",
+    () => {
+      const log = new Log();
+      const done = packed(log, {
+        [`${APP}/public/.well-known/security.txt`]: "Contact: a page",
+        [`${APP}/public/.htaccess`]: "no",
+        [`${APP}/assets/.DS_Store`]: "no",
+        [`${APP}/assets/tables.sql`]: "create table books",
+      });
+      expect(done.err.join("|")).toBe(
+        "note: assets/.DS_Store begins with a point and stays behind|note: assets/.hidden begins with a point and stays behind|note: public/.htaccess begins with a point and stays behind|" +
+          "note: assets/tables.sql goes along: see that it has no data of people in it",
+      );
+      expect(done.code).toBe(0);
+      expect(held(log)).toContain("share/public/.well-known/security.txt");
+      expect(held(log)).not.toContain(".htaccess");
+      // A key is found there too.
+      const key = packed(new Log(), { [`${APP}/public/.well-known/a.txt`]: KEY });
+      expect(key.err.join("|")).toContain("public/.well-known/a.txt holds a private key");
+    },
+  );
+
+  it("stops before the build where one lies among the files that go along", () => {
+    for (const [path, text, says] of [
+      ["assets/tls.pem", KEY, "assets/tls.pem holds a private key"],
+      ["public/tls.txt", KEY, "public/tls.txt holds a private key"],
+      ["public/production.env", "A=1", "public/production.env has the settings of one machine"],
+      ["assets/books.bin", "SQLite format 3\0", "assets/books.bin is a database"],
+      ["public/shelf.db", "", "public/shelf.db is a database"],
+    ]) {
+      const log = new Log();
+      const done = packed(log, { [`${APP}/${path}`]: text });
+      expect(done.code).toBe(1);
+      expect(done.err.join("|")).toContain(says);
+      expect(log.built.length + log.written.length).toBe(0);
+    }
+  });
+
+  it("is made on Linux alone, and not when its build fails", () => {
+    const log = new Log();
+    expect(said(packed(log, {}, "mac"))).toBe(
+      "1\nA server for the web is packed on Linux: its program is built there. Use velt pack web --plan to inspect the plan here.",
+    );
+    expect(log.built.length).toBe(0);
+    expect(said(packed(log, {}, "linux", 3))).toBe(
+      "1\nnote: assets/.hidden begins with a point and stays behind\nWeb store stopped at velt build (exit 3). No package made.",
+    );
+    expect(log.written.length).toBe(0);
+  });
+
+  it("no system's app takes a private key along", () => {
+    const log = new Log();
+    const done = packing([], machine(log, { ...FILES, [`${APP}/assets/tls.pem`]: KEY }));
+    expect(said(done)).toBe(
+      "1\nassets/tls.pem holds a private key. Nobody gets that with an app.\nNo package made.",
+    );
+    expect(log.written.length).toBe(0);
   });
 });

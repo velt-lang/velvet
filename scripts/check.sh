@@ -21,6 +21,8 @@ step "Windows code in its place" scripts/os-code.sh windows
 step "Linux code in its place" scripts/os-code.sh linux
 step "code out of its place is found" scripts/os-code-test.sh
 step "breaks match the code" scripts/breaks.pl
+step "each break once" scripts/rows-once.pl
+step "one that stands twice is found" scripts/rows-once-test.sh
 step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
 step "scripts that an old bash reads" scripts/old-bash.sh
