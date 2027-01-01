@@ -25,6 +25,7 @@ step "a server takes in no proxy" scripts/server-needs.pl
 step "both readers of the steps" common/run/same-reader.sh
 for p in reactive core use router rpc session headless web-html web web-ssr web-router native-router; do step "$p" scripts/quick.sh "$p"; done
 [ ! -d packages/native ] || step "native" env LIMIT="${LIMIT:-600}" scripts/quick.sh native
+step "a server that listens, asked over HTTP" common/run/serving.sh
 step "the shop" scripts/dev.sh test shop
 step "the shop in a window" scripts/dev.sh test shop-window
 [ ! -d apps/shelf ] || step "the shelf" scripts/dev.sh test shelf
