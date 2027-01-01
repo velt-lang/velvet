@@ -74,8 +74,8 @@ the components in it does); the script may grow by 1 KB with gzip, and by nothin
 - **Where.** On ordinary tags of HTML. Not on `script`, `style`, `textarea`, `title`, `template`, `noscript`, `iframe`, nor on a tag without an end
   (`img`, `br`, …): the types have no `html` there, and a tag that gets one all the same is refused when it is written. Not beside children (refused when
   a page's script is built, and when a server writes it), and not beside a `model`.
-- **A spread.** Out of a spread it is the same rule: what `trustedHtml` made is HTML, another object is refused (on a server with an error; a page for
-  readers writes nothing, a development build says why), and a text is an attribute like any other, escaped, which means nothing to a browser.
+- **A spread.** Out of a spread it is the same rule: what `trustedHtml` made is HTML; another object, as a request's JSON may bring
+  one, is left out and the page stands (a server tells its log once, a development build of the page says why); and a text is an attribute like any other, escaped, which means nothing to a browser.
 - **A `<pre>`.** A line feed at the start of the text stays on both halves (the server doubles it, as a browser drops the first).
 - **Bytes.** A page without `html` and without a spread has the same script as before, byte for byte in size (the runner's check: nothing of
   `trusted.ts`). A page with a spread pays 123 bytes (45 with gzip) for looking whether its spread has one.
