@@ -20,9 +20,9 @@ interface Options {
 export interface Over {
   action: string;
   issuesOf: (error: unknown) => Issue[] | null;
-  issues: Issue[] | null;
-  error: string | null;
-  texts: Typed[] | null;
+  issues?: Issue[] | null;
+  error?: string | null;
+  texts?: Typed[] | null;
 }
 export interface Typed {
   field: string;
@@ -77,11 +77,16 @@ const hear = () => {
   (globalThis as Partial<Hears>).addEventListener?.("blur", over, false);
 };
 
-const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
+const NO_FIELDS = "useForm: no `first` values, so no fields";
+
+const at = <T extends { field: string }>(all: T[], name: string) => all.find((i) => i.field === name);
+/** What is wrong with the form as a whole, each as an error. */
+const wholes = (all: Issue[]) => all.filter((i) => i.field === "").map((i) => new Error(i.says));
 
 export const useForm = ({ signal }: Context, options: Options, over: Over | null = null) => {
   // (None or one, in a list: a signal of an object is that object itself in a page, and has no `value` to put another in.)
-  const values = signal<Values[]>(options.first ? [{ ...options.first }] : []);
+  const begun = (first = options.first): Values[] => (first ? [{ ...first }] : []);
+  const values = signal(begun());
   const told = signal<Issue[]>(over?.issues ?? []);
   const typed = signal<Typed[]>(over?.texts ?? []);
   const touched = signal<string[]>([]);
@@ -91,7 +96,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     if (text !== null) typed.value = [...others, { field: name, text, says }];
     else if (others.length !== typed.value.length) typed.value = others;
   };
-  const tried = signal(!!over && (!!over.issues || over.error !== null));
+  const tried = signal(!!over?.issues || over?.error != null);
   const dirty = signal(false);
   // (In a list as well: an error is an object.)
   const error = signal<Error[]>(over?.error == null ? [] : [new Error(over.error)]);
@@ -117,7 +122,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     checked = now;
     return found;
   };
-  const said = (name: string) => typed.value.find((t) => t.field === name && t.says)?.says ?? (rules().find((i) => i.field === name) ?? told.value.find((i) => i.field === name))?.says ?? null;
+  const said = (name: string) => (at(typed.value, name)?.says || (at(rules(), name) ?? at(told.value, name))?.says) ?? null;
   const wasAt = (name: string) => {
     if (!touched.value.includes(name)) touched.value = [...touched.value, name];
   };
@@ -132,7 +137,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
       if (Object.is(all()[name], next)) return;
       values.value = [{ ...all(), [name]: next }];
       dirty.value = true;
-      if (told.value.some((i) => i.field === name)) told.value = told.value.filter((i) => i.field !== name);
+      if (at(told.value, name)) told.value = told.value.filter((i) => i.field !== name);
     },
     peek: () => all()[name],
     unread: (text: string | null, says = "it isn't what this field takes") => unread(name, text, says),
@@ -143,7 +148,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     done.value = false;
     if (pending.value) return;
     if (input === undefined && typed.value.length) return;
-    const at = round;
+    const mine = round;
     // (A page has no types when it runs: without fields and without an input it may be a button alone, which sends nothing, and whoever takes it says whether that will do.)
     const sent = input === undefined ? values.value[0] : input;
     const wrong = sent ? check(sent as Values) : [];
@@ -154,17 +159,16 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     pending.value = true;
     try {
       const got = await options.send(sent);
-      if (at !== round) return;
+      if (mine !== round) return;
       result.value = [got];
       done.value = true;
       told.value = [];
       error.value = [];
     } catch (e) {
-      if (at !== round) return;
+      if (mine !== round) return;
       const issues = over?.issuesOf(e) ?? null;
-      const whole = issues?.find((i) => i.field === "");
       told.value = issues ?? [];
-      error.value = issues ? (whole ? [new Error(whole.says)] : []) : [e instanceof Error ? e : new Error(`${e}`)];
+      error.value = issues ? wholes(issues) : [e instanceof Error ? e : new Error(`${e}`)];
     }
     pending.value = false;
   };
@@ -191,7 +195,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     issue: said,
     shown,
     touched: (name: string) => touched.value.includes(name),
-    text: (name: string) => typed.value.find((t) => t.field === name)?.text ?? null,
+    text: (name: string) => at(typed.value, name)?.text ?? null,
     get valid() {
       return !rules().length && !typed.value.length;
     },
@@ -205,8 +209,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
       return pending.value;
     },
     get error() {
-      const whole = tried.value ? rules().find((i) => i.field === "") : undefined;
-      return whole ? new Error(whole.says) : error.value[0] ?? null;
+      return (tried.value && wholes(rules())[0]) || (error.value[0] ?? null);
     },
     get done() {
       return done.value;
@@ -217,8 +220,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     form: over ? { action: over.action, method: "post" as const, onSubmit } : { onSubmit },
     send,
     reset(first?: Values) {
-      const again = first ?? options.first;
-      values.value = again ? [{ ...again }] : [];
+      values.value = begun(first);
       told.value = [];
       typed.value = [];
       touched.value = [];
