@@ -6,7 +6,7 @@
 //   What captured it (`e.capture()`) has it from the start. A list whose rows are dragged needs a handle in them.
 // - Two fingers scroll by their mean. A second one beside a drag does nothing, nor does a third.
 //
-// No system makes a glide of it, so it is made here.
+// No system makes a glide of it, so it is made here. A finger on what glides stops it, and presses only what was nearly at rest (`RUSH`).
 
 import { elements, Place } from "./element";
 import { PointerButton, UiEvent } from "./event";
@@ -14,7 +14,8 @@ import { Layers } from "./layers";
 import { lengthOf } from "./length";
 import { Pointer } from "./pointer";
 import { Scrolling } from "./scroll";
-import { NEAR, SLACK, TWICE } from "./touch-limits";
+import { Scroller } from "./scroller";
+import { NEAR, RUSH, SLACK, TWICE } from "./touch-limits";
 import { ScrollPhase, TouchPhase } from "velvet/platform";
 
 /** A glide keeps so much of its speed in a second: 0.998 of it in each thousandth, as on a phone. */
@@ -24,6 +25,9 @@ const SLOWEST: f64 = 50.0;
 const OVER: f64 = 10.0;
 /** The speed is that of so long (s) before the finger was lifted. */
 const LATELY: f64 = 0.1;
+
+/** Over so long (s) at least its speed is taken. */
+const SHORTEST: f64 = 0.004;
 
 /** What the touch is. */
 const NOTHING: i32 = 0;
@@ -58,14 +62,33 @@ class Glide {
   across: f64;
   down: f64;
   time: f64;
+  /** How fast it is seen to go, and where it was: at an end it only swings back, however fast it came there. */
+  seen: f64;
+  left: f64;
+  top: f64;
+  at: f64;
 
-  constructor(on: Place[], x: f64, y: f64, across: f64, down: f64, time: f64) {
+  /** `s`: what scrolls by it. */
+  constructor(on: Place[], x: f64, y: f64, across: f64, down: f64, time: f64, s: Scroller | null) {
     this.on = on;
     this.x = x;
     this.y = y;
     this.across = across;
     this.down = down;
     this.time = time;
+    this.seen = lengthOf(across, down);
+    [this.left, this.top, this.at] = [s?.x.shown ?? 0.0, s?.y.shown ?? 0.0, time];
+  }
+
+  /** At `now` `s` is where it is. */
+  sees(s: Scroller | null, now: f64): void {
+    const took = now - this.at;
+    // (Two pictures at nearly one time say nothing of a speed.)
+    if (took >= SHORTEST) {
+      const [left, top] = [s?.x.shown ?? 0.0, s?.y.shown ?? 0.0];
+      this.seen = lengthOf(left - this.left, top - this.top) / took;
+      [this.left, this.top, this.at] = [left, top, now];
+    }
   }
 }
 
@@ -79,7 +102,7 @@ export class Touches {
   /** Where the first came down, and what is there. */
   #from: [f64, f64] = [0.0, 0.0];
   #on: Place[] = [];
-  /** It stopped a glide: it presses nothing, and the pointer hears nothing of it. */
+  /** It stopped a fast glide: it presses nothing, and the pointer hears nothing of it. */
   #quiet: bool = false;
   #clicks: i32 = 0;
   /** The last tap. */
@@ -145,6 +168,13 @@ export class Touches {
     return this.#glide !== null;
   }
 
+  /** It glides so fast that a finger on it means to stop it, and nothing else. */
+  get rushing(): bool {
+    const g = this.#glide;
+    // (Both: what a list adds above its rows moves it far in one picture, and isn't seen.)
+    return g !== null && Math.min(g.seen, lengthOf(g.across, g.down)) >= RUSH;
+  }
+
   /** `time`: when it was; `now`: the stage's time. */
   tell(id: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64, now: f64): void {
     if (phase === "begin") {
@@ -177,12 +207,13 @@ export class Touches {
     if (this.#pointer.busy) {
       return;
     }
+    const rushed = this.rushing;
     const stopped = this.halt();
     this.#free = false;
     this.#fingers = [new Finger(id, x, y)];
     this.#from = [x, y];
     this.#on = this.#pointer.at(x, y);
-    this.#quiet = stopped !== null && this.#on.includes(stopped);
+    this.#quiet = rushed && stopped !== null && this.#on.includes(stopped);
     const e = new UiEvent();
     [e.x, e.y, e.mods, e.button] = [x, y, mods, PointerButton.Main];
     e.pointerType = "touch";
@@ -331,9 +362,16 @@ export class Touches {
     const took = last.time - first.time;
     const [across, down] = [(last.x - first.x) / took, (last.y - first.y) / took];
     if (lengthOf(across, down) >= SLOWEST) {
-      this.#glide = new Glide(this.#on, this.#from[0], this.#from[1], across, down, now);
+      const [x, y] = this.#from;
+      this.#glide = new Glide(this.#on, x, y, across, down, now, this.#scrolled());
       elements.dirty = true;
     }
+  }
+
+  /** What the finger scrolls, or scrolled. */
+  #scrolled(): Scroller | null {
+    const p = this.#scrolling.owner;
+    return p !== null && elements.alive(p) ? elements.scroller(p.id) : null;
   }
 
   /** In each frame. */
@@ -351,6 +389,7 @@ export class Touches {
     const [left, fades] = [Math.pow(KEEPS, now - g.time), -Math.log(KEEPS)];
     const far = (1.0 - left) / fades;
     const went = this.#wheel(g.on, "glide", g.across * far, g.down * far, now);
+    g.sees(this.#scrolled(), now);
     [g.across, g.down, g.time] = [g.across * left, g.down * left, now];
     if ((!went && far > 0.0) || lengthOf(g.across, g.down) < OVER) {
       const _ = this.halt();
