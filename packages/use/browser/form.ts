@@ -34,6 +34,8 @@ export class Issues {
   }
 }
 
+const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
+
 export const useForm = (options: Options, { signal }: Context, over: Over | null = null) => {
   const values = signal<Values | undefined>(options.first && { ...options.first });
   const told = signal<Issue[]>(over?.issues ?? []);
@@ -44,7 +46,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   const pending = signal(false);
   const result = signal<unknown[]>([]);
   const all = () => {
-    if (!values.value) throw new Error("this form has no fields: useForm was given no `first` values");
+    if (!values.value) throw new Error(NO_FIELDS);
     return values.value;
   };
   const check = (of: Values) => {
@@ -54,6 +56,8 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   };
   // (The values are another object after each change, so a render that read them runs again, and the rules run once for each.)
   let [checked, found]: [unknown, Issue[]] = [null, []];
+  // (Counts the resets: an answer that comes after one is thrown away.)
+  let round = 0;
   const rules = () => {
     const now = values.value;
     if (now && now !== checked) found = check(now);
@@ -78,6 +82,11 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   const send = async (input?: unknown) => {
     tried.value = true;
     if (pending.value) return;
+    if (input === undefined && !values.value) {
+      error.value = new Error(NO_FIELDS);
+      return;
+    }
+    const at = round;
     const sent = input === undefined ? all() : input;
     const wrong = check(sent as Values);
     if (wrong.length) {
@@ -86,10 +95,13 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     }
     pending.value = true;
     try {
-      result.value = [await options.send(sent)];
+      const got = await options.send(sent);
+      if (at !== round) return;
+      result.value = [got];
       told.value = [];
       error.value = null;
     } catch (e) {
+      if (at !== round) return;
       const issues = over?.issuesOf(e) ?? null;
       const whole = issues?.find((i) => i.field === "");
       told.value = issues ?? [];
@@ -146,6 +158,8 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       tried.value = false;
       dirty.value = false;
       error.value = null;
+      pending.value = false;
+      round += 1;
       result.value = [];
     },
   };

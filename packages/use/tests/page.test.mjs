@@ -82,6 +82,14 @@ test("it never rejects, and is as at first after a reset", async () => {
   assert.deepEqual([adding.error.message, adding.pending, adding.result], ["No network.", false, undefined]);
   adding.reset();
   assert.deepEqual([adding.values.title, adding.dirty, adding.tried, adding.touched("title"), adding.error], ["", false, false, false, null]);
+  adding.model("title").value = "Late";
+  it.fails = null;
+  const late = adding.send();
+  adding.reset();
+  assert.equal(adding.pending, false);
+  it.open();
+  await late;
+  assert.deepEqual([adding.result, adding.pending, adding.error], [undefined, false, null]);
   adding.reset({ ...FIRST, title: "Persuasion" });
   assert.deepEqual([adding.values.title, adding.valid], ["Persuasion", true]);
 });
@@ -90,6 +98,9 @@ test("without first values it has no fields, and takes an input that is checked 
   const it = taker();
   const bare = useForm({ rules, send: it.take }, context);
   assert.throws(() => bare.field("title"), /no `first` values/);
+  await bare.form.onSubmit({ preventDefault() {} });
+  assert.match(bare.error.message, /no `first` values/);
+  assert.equal(it.calls, 0);
   await bare.send({ title: " ", year: 1, lent: false, tags: [] });
   assert.deepEqual([it.calls, bare.issue("title")], [0, "A book has a title."]);
   const sent = bare.send({ title: "Emma", year: 1, lent: false, tags: [] });
