@@ -22,13 +22,10 @@ those that say `lane forms` are L17's.
 3. **Whose call it is: done.** `here.velt` has the asker in an `AsyncLocalStorage`; `within` and `answer` run in it. `answer` makes a `Last` and ends it when the function has really ended, which may be after the caller was told that it took too long.
 4. **`velvet/session`: done.** The cookie's text is in `signed.velt`: when it ends, what it holds (written by `velvet/core/wire`), and the signature of both with the cookie's whole name. Nothing of it is looked at before the signature is right.
    `People.of` finds a user once for a `Last`; `People.set` says who it is after signing in or out. In the server's way call `set` nowhere: only the app knows.
-5. **The call** (`src/ask.velt`): inside of `within`, or of a call that is being answered, the function runs in place, found by its name in the app's list, through the same checks; one that isn't there is an error that names it. The table
-   holds answers of many types, so what is found there is cast once, in one file, and checked when it runs: two lines with one name and different types give an error and never a wrong value. The answer stands in the app's
-   table and not in the line: two apps in one program would share it. **The answer in place is a copy by the type.** Two tests: a component changes the list that it got, and the next call has the server's as it was; a row has a field that
-   the type hasn't, and the component's thing doesn't have it. A break for each. Elsewhere it goes to `connectTo`'s address,
-   with the cookies, with patience; without an address an error, never a request to oneself. A page has a half of its own in TypeScript, `browser/ask.ts`, by a `#name` inside of the package: both export the same names. `OutOfDate`, `Unreachable`.
-   `invalidates`: the loads in `Last.loads` whose key begins so are refreshed, for a page and for a window.
-6. **`TestAsker`,** and with it a page in the README for whoever writes functions.
+5. **The call: done but for what is asked again.** `ask.velt`: in place inside of `within` or of a call that is being answered (`here.velt`), elsewhere over the network (`network.velt`, `connect.velt`, and `jar.velt` with the cookies). A page
+   has `browser/ask.ts`. An answer that isn't the app's, a redirect too, is `Unreachable`; nothing is sent a second time by itself. **Left:** `invalidates`: the keys arrive as `"k"` and nobody reads them yet. The loads in `Last.loads`
+   whose key begins so have to be refreshed, for a page and for a window, and a call knows no `Last` there. The page's version comes from the server that wrote it (`__ui.version`), which that has to write.
+6. **`TestAsker`: done** (`testing.velt`). Left: a page in the README for whoever writes functions.
 
 **Common apps:** a new one, `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. The same steps for a page
 and a window, against the same small server.

@@ -36,12 +36,10 @@ export function order(rows: Row[], was: number[], parent: N, end: N, add: (row: 
 /** The positions of a longest rising run of `was` (without the -1). */
 function rising(was: number[]): number[] {
   const tails: number[] = [], back = new Array<number>(was.length);
-  let sorted = true, last = -1;
-  for (const w of was) if (w >= 0) { if (w < last) { sorted = false; break; } last = w; }
-  if (sorted) return was.flatMap((w, i) => (w < 0 ? [] : [i]));
   for (let i = 0; i < was.length; i++) {
     if (was[i] < 0) continue;
     let lo = 0, hi = tails.length;
+    // (Nearly all of them come after the last one.)
     if (hi > 0 && was[tails[hi - 1]] < was[i]) lo = hi;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;

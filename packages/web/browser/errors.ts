@@ -6,7 +6,6 @@ import { Child, child, Part, removeNodes, type N } from "./part";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { put } from "./nodes";
-import { onError } from "./scopes";
 import { gone, late } from "./sent";
 import { build } from "./signal";
 
@@ -48,7 +47,7 @@ export class ErrorPart extends Part {
     const { parent } = at;
     this.failed = false;
     const own = (this.own = new Owner(this.own.outer));
-    onError(own, (e) => this.fail(e));
+    own.fails = (e) => this.fail(e);
     if (at.mark === "!") return this.takeFailed(at);
     const start = new Text(), { next } = at;
     put(parent, start, next);

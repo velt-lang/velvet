@@ -24,7 +24,8 @@ try {
     response.writeHead(200, { "content-type": `text/${script ? "javascript" : "html"}; charset=utf-8` }).end(script ? code : '<!doctype html><title>tests</title><script src="/tests.js"></script><body>');
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
+  // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
+  await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox", "--disable-ipc-flooding-protection"] : [] }, async (tab) => {
     await tab.send("Page.enable");
     const loaded = new Promise((done) => tab.on("Page.loadEventFired", done));
     await tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });

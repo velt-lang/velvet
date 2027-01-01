@@ -1,6 +1,6 @@
 // The queue of input events, every platform's: filled by the OS's callbacks and read by the Velt
 // side on the same thread, so it needs no lock. The number of swaps is the exception: any thread counts it, so it is atomic.
-#include "vui.h"
+#include "phone.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +26,8 @@ static int matters(const vui_event *e) {
       return e->b == VUI_PHASE_END || e->b == VUI_PHASE_STOP;
     case VUI_TOUCH:
       return e->b == VUI_TOUCH_END || e->b == VUI_TOUCH_CANCEL;
+    case VUI_BACK:
+      return e->a == VUI_TOUCH_END || e->a == VUI_TOUCH_CANCEL;
     case VUI_TEXT:
     case VUI_COMMIT:
     case VUI_COMPOSE:
@@ -57,12 +59,15 @@ static int grow(void) {
 }
 
 void vui_push(vui_event e) {
+  // (The first after it is vui_told_paused's.)
+  if (e.kind == VUI_FRAME && vui_is_paused(e.window)) return;
   if (count > 0) {
     // Only the newest position or size matters while nothing else happened since. (The window's own isn't swallowed by one
     // that it has for a while.)
     vui_event *last = &queue[(head + count - 1) % size];
     if (last->window == e.window && last->kind == e.kind &&
-        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_FRAME ||
+        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_FRAME || e.kind == VUI_COVERED || e.kind == VUI_MEMORY ||
+         (e.kind == VUI_BACK && e.a == VUI_TOUCH_MOVE && last->a == VUI_TOUCH_MOVE) ||
          ((e.kind == VUI_RESIZE || e.kind == VUI_MOVE) && e.a == last->a))) {
       *last = e;
       return;
@@ -154,7 +159,10 @@ static void sweep(vui_window *w, int closed) {
   }
   count = kept;
 }
-void vui_forget(vui_window *w) { sweep(w, 1); }
+void vui_forget(vui_window *w) {
+  sweep(w, 1);
+  vui_phone_forget(w);
+}
 void vui_forget_text(vui_window *w) { sweep(w, 0); }
 
 int64_t vui_dropped(void) {
