@@ -66,6 +66,12 @@ makes the lock file in a whole checkout. `packages/native` needs a whole checkou
 **The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
 the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
 
+**Velt's own packages** of the same commit lie beside that compiler, fetched by the same script where they are missing: `velt/net/http/server` is in no registry before Velt 0.7.0.
+`$VELT_PACKAGES` is their folder, for the programs of the common apps, which name one in their `program.json` (`"velt": { "velt/net/http/server": "http-server" }`).
+**An app names the server in its own `package.velt`, by git at the pinned commit**, until Velt 0.7.0:
+`"velt/net/http/server": { git: "https://github.com/velt-lang/velt", rev: "<the commit in scripts/framework-toolchain.sh>", path: "packages/http-server" }`. Not by a version
+with a path in `apps/package.local.velt`: that holds under `apps/` alone, and every command elsewhere in the workspace then fails for want of the package.
+
 ## Checking
 
 | | |
