@@ -1,29 +1,30 @@
 // Puts rows in their new order with as few moves as there can be.
 
-import type { Renderer } from "./renderer";
+import { put } from "./nodes";
+import type { N } from "./part";
 
-export interface Row<N> {
+export interface Row {
   first: N;
   last: N;
 }
 
 /**
  * `rows` in their new order, `was[i]` the old position of `rows[i]`, -1 for one that isn't there
- * yet (`put` puts it before the node it is given). `end`: the node after them all.
+ * yet (`add` puts it before the node it is given). `end`: the node after them all.
  */
-export function order<N, R extends Row<N>>(r: Renderer<N>, rows: R[], was: number[], parent: N, end: N | null, put: (row: R, i: number, before: N | null) => void): void {
+export function order(rows: Row[], was: number[], parent: N, end: N, add: (row: Row, i: number, before: N) => void): void {
   const stay = rising(was);
   let k = stay.length - 1;
   let before = end;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
-    if (was[i] < 0) put(row, i, before);
+    if (was[i] < 0) add(row, i, before);
     else if (k >= 0 && stay[k] === i) k--;
     else {
       const { last } = row;
       for (let n = row.first; ; ) {
-        const next = r.next(n)!;
-        r.put(parent, n, before);
+        const next = n.nextSibling;
+        put(parent, n, before);
         if (n === last) break;
         n = next;
       }

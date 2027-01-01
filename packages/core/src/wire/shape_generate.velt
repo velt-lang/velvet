@@ -1,0 +1,195 @@
+// wire (internal): the generator of `shape<T>()`: what a page, which has no types when it runs, has to know of an answer to read it. It is JSON itself:
+//
+//     0                    as it is
+//     "d" "n" "b"          a text that is a Date, a bigint, bytes
+//     "u", as in ["u", S]  null is `undefined` here (in a list, a tuple, a Map or a Set, where nothing can be left out)
+//     ["a", S]             a list          ["s", S]  a Set          ["m", K, V]  a Map          ["t", A, B, C]  a tuple
+//     ["r", V]             a Record
+//     ["o", "at", S, …]    an object: the fields that aren't as they are, by name
+//     ["|", S, S]          one of these: whichever fits, a text, a list or an object
+//     3                    the third part, counted from 1
+//
+// The whole is a list of parts, and the first is where one begins; the others are types that hold themselves. "": all of it is as it is.
+
+import { InstanceRequest, Model, Output, Type } from "velt/generate";
+import { flat, hidden, kindOf, mayBeAbsent, mayBeNull } from "./kinds";
+
+export function shape(request: InstanceRequest, out: Output): void {
+  const { model, args } = request;
+  if (!special(model, [args[0]], new Set<string>())) {
+    out.line(`return "";`);
+    return;
+  }
+  const walk: Walk = { model, out, open: new Map<string, i64>(), parts: [""] };
+  walk.open.set(keyOf(model, [args[0]]), 1);
+  walk.parts[0] = built(walk, [args[0]]);
+  out.line(`return ${out.literal(`[${walk.parts.join()}]`)};`);
+}
+
+type Walk = {
+  model: Model;
+  out: Output;
+  /** The places that are being gone through, with 0, and those that are a part, with its number. */
+  open: Map<string, i64>;
+  parts: string[];
+};
+
+/** All that may stand at one place, which is written as one shape: what looks alike there means the same (rpc's `travels`). */
+function all(model: Model, ids: i64[]): Type[] {
+  const found: i64[] = [];
+  for (const id of ids) {
+    flat(model, id, found);
+  }
+  return found.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((id) => model.type(id));
+}
+
+function keyOf(model: Model, ids: i64[]): string {
+  return all(model, ids).map((t) => `${t.id}`).join();
+}
+
+/** Is anything at this place or further in not as it is? */
+function special(model: Model, ids: i64[], seen: Set<string>): bool {
+  const key = keyOf(model, ids);
+  if (seen.has(key)) {
+    return false;
+  }
+  seen.add(key);
+  for (const t of all(model, ids)) {
+    switch (kindOf(t)) {
+      case "date":
+      case "big":
+      case "i64":
+      case "u64":
+      case "bytes":
+      case "set":
+      case "map":
+        return true;
+      case "object":
+        if (t.fields.some((f) => !hidden(f) && special(model, [f.type], seen))) {
+          return true;
+        }
+        break;
+      case "record":
+        if (special(model, [t.args[1]], seen)) {
+          return true;
+        }
+        break;
+      case "list":
+      case "tuple":
+        if (t.args.some((a) => vanishes(model, [a]) || special(model, [a], seen))) {
+          return true;
+        }
+        break;
+      default:
+    }
+  }
+  return false;
+}
+
+/** Is null here the way to write `undefined`? */
+function vanishes(model: Model, ids: i64[]): bool {
+  return ids.some((id) => mayBeAbsent(model.type(id))) &&
+    !ids.some((id) => mayBeNull(model.type(id)));
+}
+
+function place(walk: Walk, ids: i64[]): string {
+  const { model, open, parts } = walk;
+  if (!special(model, ids, new Set<string>())) {
+    return "0";
+  }
+  const key = keyOf(model, ids);
+  const met = open.get(key);
+  if (met !== undefined) {
+    if (met > 0) {
+      return `${met}`;
+    }
+    parts.push("");
+    open.set(key, parts.length as i64);
+    return `${parts.length}`;
+  }
+  open.set(key, 0);
+  const text = built(walk, ids);
+  const number = open.get(key) ?? 0;
+  if (number === 0) {
+    open.delete(key);
+    return text;
+  }
+  parts[(number - 1) as usize] = text;
+  return `${number}`;
+}
+
+/** The place of a list's thing. */
+function thing(walk: Walk, ids: i64[]): string {
+  const text = place(walk, ids);
+  return vanishes(walk.model, ids) ? `["u",${text}]` : text;
+}
+
+function built(walk: Walk, ids: i64[]): string {
+  const these = all(walk.model, ids);
+  const shapes: string[] = [];
+  let [word, args]: [string, i64[][]] = ["", []];
+  const objects: Type[] = [];
+  for (const t of these) {
+    const kind = kindOf(t);
+    const text =
+      kind === "date"
+        ? `"d"`
+        : kind === "big" || kind === "i64" || kind === "u64"
+          ? `"n"`
+          : kind === "bytes" ? `"b"` : "";
+    if (text !== "" && shapes.length === 0) {
+      shapes.push(text);
+    }
+    if (
+      kind === "list" || kind === "set" || kind === "map" || kind === "tuple" || kind === "record"
+    ) {
+      word = kind === "list" ? "a" : kind.charAt(0);
+      const own = kind === "record" ? [t.args[1]] : t.args;
+      for (let i = 0; i < own.length; i++) {
+        if (i === args.length) {
+          args.push([]);
+        }
+        args[i].push(own[i]);
+      }
+    } else if (kind === "object") {
+      objects.push(t);
+    }
+  }
+  if (word !== "") {
+    // (In a Record nothing stands where a name isn't.)
+    const inner = args.map((a) => (word === "r" ? place(walk, a) : thing(walk, a)));
+    shapes.push(`["${word}"${inner.map((s) => `,${s}`).join("")}]`);
+  }
+  if (objects.length > 0) {
+    shapes.push(fields(walk, objects));
+  }
+  return shapes.length === 1 ? shapes[0] : `["|",${shapes.join()}]`;
+}
+
+/** Each name once, with all that may stand there in any of them. */
+function fields(walk: Walk, objects: Type[]): string {
+  const names: string[] = [];
+  for (const t of objects) {
+    for (const f of t.fields) {
+      if (!hidden(f) && !names.includes(f.name)) {
+        names.push(f.name);
+      }
+    }
+  }
+  let text = `["o"`;
+  for (const name of names) {
+    const types: i64[] = [];
+    for (const t of objects) {
+      for (const f of t.fields) {
+        if (f.name === name) {
+          types.push(f.type);
+        }
+      }
+    }
+    const inner = place(walk, types);
+    if (inner !== "0") {
+      text += `,${walk.out.literal(name)},${inner}`;
+    }
+  }
+  return `${text}]`;
+}

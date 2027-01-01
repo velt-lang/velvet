@@ -27,8 +27,9 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `place.ts`, `handler.ts` | an element's attributes; its handlers |
 | `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
 | `sent.ts` | what the server's page brought and still sends |
-| `view.ts`, `ref.ts` | `numeric`, `trimmed` …; a component's `ref` |
-| `renderer.ts`, `nodes.ts` | ten functions that know nodes; the page's |
+| `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts` | `inject` and `provide`, `watch`, `onSleep` and `onWake`, `expose` of a context |
+| `view.ts` | `numeric`, `trimmed` … |
+| `nodes.ts`, `cursor.ts` | nodes made from JSX; where something goes, and the server's node that is there. The page's files work on nodes themselves, without a layer between |
 
 ## What to do
 
@@ -43,7 +44,7 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 
 **Common apps:** all, `fresh`, `takeover` and `early`.
 
-**Budget:** `page …` in `common/budgets.txt`; the script's size with gzip. Times are compared with `common/bench/hand.js` in the same browser, in turn.
+**Budget:** `page …` in `common/budgets.txt`; the script's size with gzip, with all names of a context in it. Times are compared with `common/bench/hand.js` in the same browser, in turn.
 
 ## Traps
 

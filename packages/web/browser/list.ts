@@ -2,9 +2,10 @@
 
 import { Block } from "./block";
 import { order } from "./order";
-import { Child, Part, removeNodes, TextPart, type Key, type N, type R } from "./part";
+import { Child, Part, removeNodes, TextPart, type Key, type N } from "./part";
 import { part } from "./place-part";
-import { Cursor } from "./renderer";
+import { Cursor } from "./cursor";
+import { put } from "./nodes";
 
 declare const __DEV__: boolean;
 
@@ -25,7 +26,7 @@ export class ListPart extends Part {
     return this.rows[this.rows.length - 1].last;
   }
 
-  patch(v: unknown, r: R): boolean {
+  patch(v: unknown): boolean {
     if (v === this.old) return true;
     if (!Array.isArray(v)) return false;
     this.old = v;
@@ -34,12 +35,12 @@ export class ListPart extends Part {
     // The usual cases first: the same rows, more or fewer at the end.
     let same = 0;
     const both = Math.min(old.length, v.length);
-    while (same < both && old[same].key === keyOf(v[same]) && old[same].patch(v[same], r)) same++;
+    while (same < both && old[same].key === keyOf(v[same]) && old[same].patch(v[same])) same++;
     if (same === v.length && same === old.length) return true;
-    const parent = r.parent(old[0].first), end = r.next(this.last);
+    const parent = old[0].first.parentNode, end = this.last.nextSibling;
     // And the same at the end.
     let tail = 0;
-    while (tail < both - same && old[old.length - 1 - tail].key === keyOf(v[v.length - 1 - tail]) && old[old.length - 1 - tail].patch(v[v.length - 1 - tail], r)) tail++;
+    while (tail < both - same && old[old.length - 1 - tail].key === keyOf(v[v.length - 1 - tail]) && old[old.length - 1 - tail].patch(v[v.length - 1 - tail])) tail++;
     const next = old.slice(0, same), was: number[] = [];
     const wanted = v.slice(same, v.length - tail), stop = old.length - tail;
     const used = new Uint8Array(old.length);
@@ -55,17 +56,17 @@ export class ListPart extends Part {
         }
         at = byKey.get(key);
       }
-      const row = at !== undefined && used[at] === 0 && old[at].patch(wanted[i], r) ? old[at] : null;
+      const row = at !== undefined && used[at] === 0 && old[at].patch(wanted[i]) ? old[at] : null;
       if (row !== null) used[at!] = 1;
       was.push(row === null ? -1 : at!);
       next.push(row ?? (null as any));
     }
     if (v.length === 0) {
-      const only = end === null && r.first(parent) === this.first;
-      for (const row of old) { row.end(); if (!only) removeNodes(row, r); }
-      const empty = r.make("", parent);
-      if (only) r.empty(parent);
-      r.put(parent, empty, end);
+      const only = end === null && parent.firstChild === this.first;
+      for (const row of old) { row.end(); if (!only) removeNodes(row); }
+      const empty = new Text();
+      if (only) parent.textContent = "";
+      put(parent, empty, end);
       next.push(new TextPart(empty, null));
     } else {
       const gone: Part[] = [];
@@ -73,12 +74,12 @@ export class ListPart extends Part {
       for (const row of gone) row.end();
       const rows = next.slice(same);
       const seat = rows.map((r, i) => r ?? ({ first: null, last: null, i } as any));
-      order(r, seat, was, parent, tail > 0 ? old[stop].first : end, (s: any, i, before) => {
-        const made = part(wanted[i], new Cursor(r, parent, before, false));
+      order(seat, was, parent, tail > 0 ? old[stop].first : end, (s: any, i, before) => {
+        const made = part(wanted[i], new Cursor(parent, before, false));
         next[same + i] = made;
         s.first = made.first;
       });
-      for (const row of gone) removeNodes(row, r);
+      for (const row of gone) removeNodes(row);
       for (let i = stop; i < old.length; i++) next.push(old[i]);
     }
     this.rows = next;
