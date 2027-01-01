@@ -1,14 +1,22 @@
-// What the JSX of a page is written with: transform.mjs makes calls of these four, and of `model` where a tag has one.
+// What the JSX of a page is written with: transform.mjs makes calls of `block`, `template`, `child` and `spread`.
 //
 //     const _t0 = template(["p", { class: "a" }, [["title", 0]], ["Hello ", 1]], [2, 0]);
 //     block(_t0, [title, name], key)          `_t0.still` where nothing in it can change
 //     child(Row, { ...spread(props), id: 1 }, key)
 //
 // An element is [tag ("" for a fragment), its fixed attributes, [name, hole] of the others ("..." is a spread), its children: a text, a hole's number or an
-// element]. For each hole its kind: 0 anything that JSX shows, 1 a text, 2 an attribute, 3 a handler, 4 a `model`; a template with one of kind 4 is given `model`
-// as its third argument, so that a page without any has nothing of them in its script.
+// element]. For each hole its kind: 0 anything that JSX shows, 1 a text, 2 an attribute, 3 a handler, 4 a `model`, 5 a `style`, 6 a spread. What does the last
+// three is given to the templates that have one, by its kind, so that a page without any has nothing of them in its script:
+//
+//     template(["input", {}, [["...", 0], ["model", 1]], []], [6, 4], { 4: model, 6: attributes })
+//
+// A tag with a spread has one hole of kind 6 for all of its attributes but `key`, `model` and handlers, an object in the order of the source, so that what
+// stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. It is the
+// first of the tag's holes, so that an input has its `type` and its `value` before its `model` is bound. A `style` is of kind 5 only when its value is an
+// expression; a text is a fixed attribute as any.
 
 export { block, template } from "./block";
 export { bindModel as model } from "./model";
 export { child } from "./part";
 export { spread } from "./props";
+export { setAll as attributes, setStyle as style } from "./style";

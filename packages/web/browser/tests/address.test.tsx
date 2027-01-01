@@ -348,7 +348,7 @@ test("by chance: the page, its place and the browser's address agree once all is
       done.push(name);
       act();
       if (dice(3) === 0) await settled();
-      if (dice(5) > 0) continue;
+      if (i < 13 && dice(5) > 0) continue;
       for (let quiet = 0, tries = 0; quiet < 3; tries++) {
         if (tries > 300) throw new Error(`${seed}: still pending after ${done.join(", ")}`);
         await new Promise((next) => setTimeout(next, 4));
@@ -361,9 +361,8 @@ test("by chance: the page, its place and the browser's address agree once all is
       for (let tries = 0; tries < 100 && !agree(); tries++) await new Promise((next) => setTimeout(next, 5));
       if (!agree()) throw new Error(`${seed}: ${root.querySelector("h1")?.textContent} at ${r.place.href}, the browser at ${here()}, after ${done.join(", ")}`);
     }
+    // (All is quiet: it has told the browser nothing that is still to come.)
     end();
-    // (What it told the browser last is still to come.)
-    await new Promise((next) => setTimeout(next, 30));
   }
   history.replaceState(null, "", "/");
 });
