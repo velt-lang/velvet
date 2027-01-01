@@ -1,0 +1,365 @@
+// app: an app's settings are resolved once for a system and a variant: the rules of docs/epics/E15-app-config.md, each with its case.
+import { readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { Data } from "../src/data";
+import { appFields, needsFields } from "../src/fields";
+import { read } from "../src/read";
+import { IN, Library, OUT, REFUSED, UNANSWERED } from "../src/requests";
+import { Plan, resolve } from "../src/resolve";
+import { check } from "../src/shape";
+
+/** A file's data, which must have nothing wrong. */
+function checked(text: string, file: string, name: string): Data {
+  const got = read(text, file, name);
+  const faults =
+    got.data === null
+      ? got.faults
+      : check(got.data, name === "app" ? appFields() : needsFields(), file);
+  if (got.data === null || faults.length > 0) {
+    throw new Error(faults.map((f) => f.text).join("\n"));
+  }
+  return got.data;
+}
+
+const app = (text: string): Data => checked(text, "app.config.velt", "app");
+const notes = (): Data => app(readFileSync("tests/files/right/field-notes.velt"));
+const least = (more: string): Data => app(
+  `export const app = {\n  title: "Hello",\n  id: "org.example.hello",\n  ${more}\n};`,
+);
+
+/** The page's camera, as the notebook of Field Notes brings it in. */
+const CAMERA = `export const needs = {\n  permissions: { camera: "optional" },\n  android: { features: { "android.hardware.camera": { required: false } } },\n};`;
+const library = (led: string, text: string = CAMERA): Library => new Library(
+  led.split(" -> ").at(-1)!,
+  led,
+  checked(text, "needs.velt", "needs"),
+);
+const camera = (): Library[] => [library("notes -> notebook -> camera")];
+
+/** The value at a name, as text, and where it came from: "Field Notes (Preview) <- app.title + staging.nameSuffix". */
+function at(plan: Plan, name: string): string {
+  const entry = plan.settings.at(name.split("."));
+  if (entry === null) {
+    return "none";
+  }
+  const v = entry.value;
+  const value =
+    v.items.length > 0 || v.kind === 3
+      ? `[${v.items.map((i) => i.text).join()}]`
+      : v.kind === 2 ? `${v.flag}` : v.kind === 1 ? `${v.number}` : v.text;
+  return `${value} <- ${entry.origin}`;
+}
+
+describe("three copies of Field Notes", () => {
+  it("the store's is the app as it stands, and alone claims the site's links", () => {
+    const store = resolve(notes(), "app.config.velt", "ios", "store", camera());
+    expect(store.whole).toBe(true);
+    expect(at(store, "title")).toBe("Field Notes <- app.title");
+    expect(at(store, "id")).toBe("org.example.notes <- app.id");
+    expect(at(store, "scheme")).toBe("fieldnotes <- app.scheme");
+    expect(store.settings.at(["links"])!.origin).toBe("store.links");
+    expect(at(store, "iconBadge")).toBe("none");
+    for (const other of ["staging", "dev"]) {
+      expect(
+        resolve(notes(), "app.config.velt", "ios", other, camera()).settings.at(["links"]),
+      ).toBe(null);
+    }
+  });
+
+  it("staging has its suffixes, each put on once, with both origins", () => {
+    const staging = resolve(notes(), "app.config.velt", "ios", "staging", camera());
+    expect(at(staging, "title")).toBe("Field Notes (Preview) <- app.title + staging.nameSuffix");
+    expect(at(staging, "id")).toBe("org.example.notes.staging <- app.id + staging.idSuffix");
+    expect(at(staging, "scheme")).toBe("fieldnotes-preview <- app.scheme + staging.schemeSuffix");
+    expect(at(staging, "iconBadge")).toBe("TEST <- staging.iconBadge");
+    expect(at(staging, "icon")).toBe("assets/icon.png <- app.icon");
+  });
+
+  it(
+    "dev extends staging: its suffix replaces the other and doesn't follow it, in Swedish too",
+    () => {
+      const dev = resolve(notes(), "app.config.velt", "android", "dev", camera());
+      expect(at(dev, "id")).toBe("org.example.notes.dev <- app.id + dev.idSuffix");
+      expect(at(dev, "title")).toBe("Field Notes (Dev) <- app.title + dev.nameSuffix");
+      expect(at(dev, "scheme")).toBe("fieldnotes-dev <- app.scheme + dev.schemeSuffix");
+      expect(at(dev, "locales.sv.title")).toBe(
+        "Fältanteckningar (Dev) <- app.locales.sv.title + dev.nameSuffix",
+      );
+      expect(at(dev, "iconBadge")).toBe("DEV <- dev.iconBadge");
+      expect(dev.settings.at(["idSuffix"])!.replaced.join()).toBe("staging.idSuffix");
+    },
+  );
+});
+
+describe("a system's part", () => {
+  it(
+    "says a common field otherwise for that system alone, and the plan knows what it replaced",
+    () => {
+      const mac = resolve(notes(), "app.config.velt", "mac", "store", []);
+      expect(at(mac, "category")).toBe("productivity <- app.mac.category");
+      expect(mac.settings.at(["category"])!.replaced.join()).toBe("app.category");
+      expect(at(resolve(notes(), "app.config.velt", "linux", "store", []), "category")).toBe(
+        "utility <- app.category",
+      );
+      expect(at(resolve(notes(), "app.config.velt", "windows", "store", []), "icon")).toBe(
+        "assets/tile.png <- app.windows.icon",
+      );
+    },
+  );
+
+  it("keeps its own fields under its name: a web id is not the app's", () => {
+    const tides = resolve(
+      app(readFileSync("tests/files/right/tide-table.velt")),
+      "app.config.velt",
+      "web",
+      "store",
+      [],
+    );
+    expect(at(tides, "id")).toBe("org.example.tides <- app.id");
+    expect(at(tides, "web.id")).toBe("/tides/ <- app.web.id");
+    expect(at(tides, "web.display")).toBe("standalone <- app.web.display");
+    const ios = resolve(notes(), "app.config.velt", "ios", "store", camera());
+    expect(at(ios, "ios.minimum")).toBe("17.4 <- app.ios.minimum");
+    expect(at(ios, "ios.plist.UISupportsDocumentBrowser")).toBe(
+      "true <- app.ios.plist.UISupportsDocumentBrowser",
+    );
+    expect(at(ios, "android.minimum")).toBe("none");
+    expect(at(ios, "web.display")).toBe("none");
+  });
+
+  it("false in a manifest is a value, not a removal", () => {
+    const android = resolve(notes(), "app.config.velt", "android", "store", camera());
+    expect(at(android, "android.manifest.application.allowBackup")).toBe(
+      "false <- app.android.manifest.application.allowBackup",
+    );
+    expect(at(android, "android.minimum")).toBe("29 <- app.android.minimum");
+  });
+});
+
+describe("a list replaces the whole earlier list", () => {
+  it("so Linux names both endings, and one alone loses the other", () => {
+    expect(at(resolve(notes(), "app.config.velt", "linux", "store", []), "opens")).toBe(
+      "[notes,md] <- app.linux.opens",
+    );
+    expect(at(resolve(notes(), "app.config.velt", "mac", "store", []), "opens")).toBe(
+      "[notes] <- app.opens",
+    );
+    const one = least(`opens: ["notes"],\n  linux: { opens: ["md"] },`);
+    expect(at(resolve(one, "app.config.velt", "linux", "store", []), "opens")).toBe(
+      "[md] <- app.linux.opens",
+    );
+  });
+
+  it("and an empty one clears it", () => {
+    const none = least(`opens: ["notes"],\n  variants: { dev: { opens: [] } },`);
+    expect(at(resolve(none, "app.config.velt", "mac", "dev", []), "opens")).toBe("[] <- dev.opens");
+    expect(at(resolve(none, "app.config.velt", "mac", "store", []), "opens")).toBe(
+      "[notes] <- app.opens",
+    );
+  });
+});
+
+describe("a variant", () => {
+  it("needn't be declared when it is store or dev: it is the app as it stands", () => {
+    for (const name of ["store", "dev"]) {
+      const plan = resolve(least(""), "app.config.velt", "mac", name, []);
+      expect([plan.whole, at(plan, "id")].join()).toBe("true,org.example.hello <- app.id");
+    }
+  });
+
+  it("that isn't there lists those there are", () => {
+    const plan = resolve(notes(), "app.config.velt", "mac", "beta", []);
+    expect(plan.whole).toBe(false);
+    expect(plan.faults[0].text).toContain(
+      `variants: no variant is called "beta". There are: store, staging, dev`,
+    );
+    expect(resolve(least(""), "app.config.velt", "mac", "beta", []).faults[0].text).toContain(
+      "There are: store, dev",
+    );
+  });
+
+  it(
+    "may change the id or the title outright, and is laid with its own system's part after its common fields",
+    () => {
+      const own = least(
+        `mac: { title: "Hello for Mac" },\n  variants: { beta: { id: "org.example.beta", title: "Beta", mac: { title: "Beta for Mac" }, idSuffix: ".b" } },`,
+      );
+      const plan = resolve(own, "app.config.velt", "mac", "beta", []);
+      expect(at(plan, "id")).toBe("org.example.beta.b <- beta.id + beta.idSuffix");
+      expect(at(plan, "title")).toBe("Beta for Mac <- beta.mac.title");
+      expect(plan.settings.at(["title"])!.replaced.join()).toBe(
+        "app.title,app.mac.title,beta.title",
+      );
+      expect(at(resolve(own, "app.config.velt", "linux", "beta", []), "title")).toBe(
+        "Beta <- beta.title",
+      );
+    },
+  );
+
+  it(
+    "that extends itself in a ring, or one that isn't there, is refused with the chain of names",
+    () => {
+      const ring = least(
+        `variants: { a: { extends: "b" }, b: { extends: "c" }, c: { extends: "a" } },`,
+      );
+      expect(resolve(ring, "app.config.velt", "mac", "a", []).faults[0].text).toBe(
+        "app.config.velt:4 variants.c.extends: extends itself in a ring: a -> b -> c -> a",
+      );
+      const self = least(`variants: { a: { extends: "a" } },`);
+      expect(resolve(self, "app.config.velt", "mac", "a", []).faults[0].text).toContain(
+        "in a ring: a -> a",
+      );
+      const gone = least(`variants: { a: { extends: "b" }, b: { extends: "z" } },`);
+      expect(resolve(gone, "app.config.velt", "mac", "a", []).faults[0].text).toContain(
+        `variants.b.extends: no variant is called "z" (a -> b -> z)`,
+      );
+    },
+  );
+
+  it("can't be called as a system or as the app", () => {
+    const bad = least(`variants: { ios: { idSuffix: ".i" }, app: {} },`);
+    const texts = resolve(bad, "app.config.velt", "mac", "store", [])
+      .faults.map((f) => f.text)
+      .join("\n");
+    expect(texts).toContain(
+      "variants.ios: a variant can't be called app, mac, windows, linux, ios, android, web",
+    );
+    expect(texts).toContain("variants.app: a variant can't be called");
+  });
+
+  it("is told of when it has the id or the scheme of another", () => {
+    const twins = least(
+      `scheme: "hello",\n  variants: { a: { idSuffix: ".t" }, b: { idSuffix: ".t", schemeSuffix: "-b" }, c: { extends: "a" } },`,
+    );
+    const plan = resolve(twins, "app.config.velt", "ios", "a", []);
+    expect(plan.notes.join("\n")).toBe(
+      [
+        "a and b have one id, org.example.hello.t: they can't stand beside each other",
+        "a and c have one id, org.example.hello.t: they can't stand beside each other",
+        "a and c have one scheme, hello: they can't stand beside each other",
+        "b and c have one id, org.example.hello.t: they can't stand beside each other",
+      ].join("\n"),
+    );
+    expect(resolve(notes(), "app.config.velt", "ios", "store", camera()).notes.length).toBe(0);
+  });
+});
+
+describe("what a library asks for", () => {
+  it("is in when the app says why, with the places that ask and the sentence's own place", () => {
+    const plan = resolve(notes(), "app.config.velt", "ios", "staging", camera());
+    expect(plan.asked.length).toBe(1);
+    const one = plan.asked[0];
+    expect([one.name, one.state === IN, one.required, one.byLibraries].join()).toBe(
+      "camera,true,false,true",
+    );
+    expect(one.places.join()).toBe("notes -> notebook -> camera/needs.velt:2");
+    expect([one.sentence, one.origin].join(" <- ")).toBe(
+      "Take a picture to put on the open page. <- app.permissions.camera",
+    );
+    expect(at(plan, "locales.sv.permissions.camera")).toBe(
+      "Ta en bild till den öppna sidan. <- app.locales.sv.permissions.camera",
+    );
+  });
+
+  it("stops the packing when the sentence is taken out, in the page's words", () => {
+    const silent = app(
+      readFileSync("tests/files/right/field-notes.velt").replace(
+        `camera: "Take a picture to put on the open page."`,
+        "",
+      ),
+    );
+    const plan = resolve(silent, "app.config.velt", "ios", "staging", camera());
+    expect(plan.whole).toBe(false);
+    expect(plan.asked[0].state === UNANSWERED).toBe(true);
+    expect(plan.stops.join()).toBe(
+      "ios / staging   notes -> notebook -> camera/needs.velt:2\n" +
+        "Missing app.config.velt permissions.camera.\n" +
+        "Say why Field Notes (Preview) needs the camera, or set camera to false to leave it out.",
+    );
+    // A translation alone fills no sentence that the base lacks, and doesn't stay behind.
+    expect(at(plan, "locales.sv.permissions.camera")).toBe("none");
+  });
+
+  it("takes blanks for no sentence", () => {
+    const blank = least(`permissions: { camera: "  " },`);
+    expect(resolve(blank, "app.config.velt", "ios", "store", camera()).stops.length).toBe(1);
+  });
+
+  it(
+    "is left out by false where it is only wished for: on the web in dev, in both languages",
+    () => {
+      const dev = resolve(notes(), "app.config.velt", "web", "dev", camera());
+      expect([dev.whole, dev.asked[0].state === OUT, dev.asked[0].origin].join()).toBe(
+        "true,true,dev.web.permissions.camera",
+      );
+      expect(at(dev, "locales.sv.permissions.camera")).toBe("none");
+      expect(dev.notes.join()).toBe(
+        "camera is left out (dev.web.permissions.camera): notes -> notebook -> camera/needs.velt:2 must do without it",
+      );
+      const staging = resolve(notes(), "app.config.velt", "web", "staging", camera());
+      expect(staging.asked[0].state === IN).toBe(true);
+      expect(
+        resolve(notes(), "app.config.velt", "ios", "dev", camera()).asked[0].state === IN,
+      ).toBe(true);
+    },
+  );
+
+  it("is required when one of them requires it, whatever the order they were found in", () => {
+    const scanner = `export const needs = {\n  permissions: {\n    camera: "required",\n  },\n};`;
+    const both = [library("notes -> notebook -> camera"), library("notes -> scanner", scanner)];
+    for (const libraries of [both, [both[1], both[0]]]) {
+      const one = resolve(notes(), "app.config.velt", "ios", "store", libraries).asked[0];
+      expect([one.required, one.places.join(" and ")].join()).toBe(
+        "true,notes -> notebook -> camera/needs.velt:2 and notes -> scanner/needs.velt:3",
+      );
+    }
+  });
+
+  it("can't be refused when it is required: the path and the choice are said", () => {
+    const scanner = `export const needs = { permissions: { camera: "required" } };`;
+    const no = least(`permissions: { camera: false },`);
+    const plan = resolve(no, "app.config.velt", "android", "store", [
+      library("hello -> scanner", scanner),
+    ]);
+    expect(plan.asked[0].state === REFUSED).toBe(true);
+    expect(plan.stops.join()).toBe(
+      "android / store   hello -> scanner/needs.velt:1\n" +
+        "app.config.velt app.permissions.camera is false, and camera is required there.\n" +
+        "Say why Hello needs the camera, or take out the package that can't be without it.",
+    );
+  });
+
+  it("nothing when it has no needs, and the app's own permission stands without a library", () => {
+    const own = least(`permissions: { location: "Show the tide where you are." },`);
+    const plan = resolve(own, "app.config.velt", "ios", "store", [
+      library("hello -> plain", "export const needs = {};"),
+    ]);
+    expect(
+      [plan.whole, plan.asked.length, plan.asked[0].name, plan.asked[0].byLibraries].join(),
+    ).toBe("true,1,location,false");
+  });
+});
+
+describe("translations", () => {
+  it("need the language of the texts outside them", () => {
+    const plan = resolve(
+      least(`locales: { sv: { title: "Hej" } },`),
+      "app.config.velt",
+      "mac",
+      "store",
+      [],
+    );
+    expect(plan.faults[0].text).toBe(
+      "app.config.velt:4 language is missing: with `locales`, say which language the texts outside them are in",
+    );
+    expect(
+      resolve(
+        least(`language: "en",\n  locales: { sv: { title: "Hej" } },`),
+        "app.config.velt",
+        "mac",
+        "store",
+        [],
+      ).whole,
+    ).toBe(true);
+  });
+});
