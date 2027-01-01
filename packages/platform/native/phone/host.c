@@ -2,9 +2,7 @@
 // what that says is done here with what native/common has. The system's own part is its view, `vui_run`, and the `vui_os_…` of common.h.
 #include "../host.h"
 
-#include <math.h>
 #include <stdatomic.h>
-#include <stdio.h>
 
 #include "../common/common.h"
 #include "../common/life.h"
@@ -56,10 +54,8 @@ static void fingers(const given *g) {
     else vui_told_touch_at(window, f->id, f->what, f->x, f->y, f->width, g->mods, f->time);
   }
 }
-static void let_go(void) {
-  if (handle.going) handle.going(handle.of);
-  handle.surface = NULL;
-}
+// packages/gpu sends what it has and waits until the card is done with it.
+static void rest(void) { if (handle.going) handle.going(handle.of); }
 static void frame(const given *g) {
   window->frame_asked = 0;
   vui_event e = vui_event_of(window, VUI_FRAME);
@@ -70,7 +66,10 @@ static void frame(const given *g) {
 // Gives whether the program is to have a turn.
 static int carry_out(const vui_step *s, const given *g) {
   switch (s->what) {
-    case VUI_DO_LET_GO: let_go(); break;
+    case VUI_DO_LET_GO:
+      rest();
+      handle.surface = NULL;
+      break;
     case VUI_DO_TAKE:
       handle.surface = g->surface;
       handle.number++;
@@ -88,9 +87,8 @@ static int carry_out(const vui_step *s, const given *g) {
     case VUI_DO_TELL_FRAME: frame(g); break;
     case VUI_DO_TELL_CLOSE: vui_told_lost(window); break;
     case VUI_DO_TURN: return 1;
-    // The view hides the keyboard, as it isn't wanted any more; and the card is given something within a picture only.
-    case VUI_DO_HIDE_KEYBOARD:
-    case VUI_DO_REST: break;
+    case VUI_DO_HIDE_KEYBOARD: break; // the view does, as it isn't wanted any more
+    case VUI_DO_REST: rest(); break;
   }
   return 0;
 }
@@ -137,7 +135,7 @@ static vui_next plain(int32_t kind) { return call(&(vui_life_event){.kind = kind
 // Whether there is such a window. Else the answer says what is so, and nothing has changed.
 static int known(int32_t number) {
   if (number == 0) return 1;
-  fprintf(stderr, "velvet: the system tells of window %d, and an app has one only until now\n", (int)number);
+  vui_host_fault("velvet: the system tells of a second window, and an app has one only until now");
   return 0;
 }
 static vui_next as_it_is(void) { return (vui_next){over ? -1 : vui_due(), over ? VUI_WANTS_END : vui_life_wants(&life)}; }
@@ -174,8 +172,14 @@ typedef struct {
 static void press(const void *what) {
   const pressed *p = what;
   // (A key is its own code here: `vui_key_of` and `vui_code_of` below.)
-  if (p->key >= 0) vui_told_key(window, p->key, p->action, p->mods, p->text);
-  else if (p->action && !(p->mods & VUI_SHORTCUT)) vui_told_text(window, p->text);
+  if (vui_ime_on(window)) {
+    // The system's input says by itself what it types there, and what it does.
+    vui_told_key_only(window, p->key, p->action, p->mods);
+  } else if (p->key >= 0) {
+    vui_told_key(window, p->key, p->action, p->mods, p->text);
+  } else if (p->action && !(p->mods & VUI_SHORTCUT)) {
+    vui_told_text(window, p->text);
+  }
 }
 int32_t vui_key_of(int32_t code) { return code; }
 int32_t vui_code_of(int32_t key) { return key; }
@@ -241,7 +245,7 @@ vui_next vui_host_wishes(void) {
 
 static int open_window(vui_window *w) {
   if (window) {
-    fprintf(stderr, "velvet: an app on a phone has one window until now\n");
+    vui_host_fault("velvet: an app on a phone has one window until now");
     return 0;
   }
   window = w;

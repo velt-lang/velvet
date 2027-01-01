@@ -1,6 +1,6 @@
 // What a phone's system calls (native/host.h), down to the events that a program reads, without a phone: this file is the system and the
 // program. native/phone/host.c with all of native/common. It says nothing when all is well. tests/chosen.test.velt builds it, with the
-// compiler's checks of addresses, and of threads where it has them.
+// compiler's checks of addresses where it has them.
 #include "../native/host.h"
 
 #include <math.h>
@@ -8,6 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+#include <stdatomic.h>
 
 #include "../native/common/common.h"
 #include "../native/phone.h"
@@ -51,6 +57,8 @@ static vui_phone_surface *on;
 static int wakes, pictures, drew_on, asks_again;
 static void (*in_turn)(void); // once, in its next turn
 static void wake(void *context) { (void)context, wakes++; }
+static int faults;
+void vui_host_fault(const char *line) { (void)line, faults++; }
 static void going(void *of) { (void)of, say("going;"); }
 
 static void program(void *context) {
@@ -84,6 +92,54 @@ static void program(void *context) {
   say("]");
 }
 
+// --- Other threads that leave work for the program and wake it: the last of it must not lie there without a turn to come.
+static atomic_int left_there, view_asked;
+static int found;
+static void ask_view(void *context) { (void)context, atomic_store(&view_asked, 1); }
+static void finds(void *context) {
+  (void)context;
+  while (vui_next_event().kind) {
+  }
+  found = atomic_load(&left_there);
+}
+#ifndef _WIN32
+static void *leaves(void *context) {
+  for (int i = 0; i < 20000; i++) {
+    atomic_fetch_add(&left_there, 1);
+    vui_wake(NULL);
+  }
+  return context;
+}
+static void by_threads(int32_t how) {
+  pthread_t all[3];
+  vui_host_begin(ask_view, NULL);
+  vui_host_front(0, how);
+  vui_turn_begin(finds, NULL);
+  atomic_store(&left_there, 0);
+  for (int i = 0; i < 3; i++) pthread_create(&all[i], NULL, leaves, NULL);
+  int soon = 0, joined = 0;
+  time_t late = time(NULL) + 20;
+  for (;;) {
+    if (time(NULL) > late) {
+      printf("FAILED it never rests\n");
+      exit(1); // with threads that may still run
+    }
+    // As the view does: a turn when it was asked for one, or when a call said that one is due, but for that not behind another app.
+    if (atomic_exchange(&view_asked, 0) || soon) {
+      soon = vui_host_turn().due == 0 && how != VUI_HOST_BEHIND;
+    } else if (joined) {
+      break;
+    } else if (atomic_load(&left_there) == 60000) {
+      for (int i = 0; i < 3; i++) pthread_join(all[i], NULL);
+      joined = 1;
+    }
+  }
+  OK(found == 60000);
+}
+#else
+static void by_threads(int32_t how) { (void)how; }
+#endif
+
 static const double EDGES[4] = {50, 0, 30, 0}, FLAT[4];
 static int first, second; // surfaces: only their addresses count
 static vui_next next;
@@ -99,8 +155,6 @@ static void writes_same(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "
 static void stops(void) { vui_stop(); }
 
 int main(void) {
-  FILE *log = freopen("host-log.tmp", "w+", stderr);
-  if (!log) return printf("FAILED no log\n");
   // What the system tells before the program is there is kept.
   vui_host_begin(wake, NULL);
   vui_host_surface(0, &first, 400, 800, 3, EDGES);
@@ -162,7 +216,7 @@ int main(void) {
   IS("[finger 0 1 1,2 at 99.5 mods 0;]");
   wakes = 0;
   vui_host_front(0, VUI_HOST_BEHIND);
-  IS("[finger 0 4 1,2 at 110 mods 0;focus 0;paused 1;]");
+  IS("[finger 0 4 1,2 at 110 mods 0;focus 0;paused 1;]going;");
   OK(!vui_window_visible(win) && !wakes);
   // A wake is the only way to a turn there: what asks for one within a call isn't lost with its `due`.
   in_turn = wakes_itself;
@@ -214,6 +268,9 @@ int main(void) {
   vui_host_text(0, VUI_TEXT_MARK, "x", &at);
   vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
   IS("[compose 'x';][compose '';commit 'x' -1 -1;]");
+  vui_host_key(0, 259, 1, 0, 67, "b"); // a real keyboard's: the key alone, as the system says the rest
+  vui_host_key(0, 259, 0, 0, 67, NULL);
+  IS("[key 259 1;][key 259 0;]");
   vui_host_edit(0, VUI_EDIT_NEWLINE);
   IS("[edit 80;]");
   vui_window_set_text_input(win, 0, 0, 0, 0, 0, "", -1, 0, 0);
@@ -229,6 +286,12 @@ int main(void) {
   vui_host_memory();
   IS("[35 0;]");
 
+  for (int i = 0; i < 20; i++) by_threads(i % 2 ? VUI_HOST_BEHIND : VUI_HOST_FRONT);
+  vui_turn_begin(program, NULL);
+  vui_host_begin(wake, NULL);
+  vui_host_front(0, VUI_HOST_FRONT);
+  said[0] = 0;
+
   // Another window is refused in words, and changes nothing.
   next = vui_host_front(1, VUI_HOST_BEHIND);
   OK(next.wants == (VUI_WANTS_BACK | VUI_WANTS_PICTURE) && vui_window_visible(win));
@@ -243,12 +306,6 @@ int main(void) {
   IS("[]");
   vui_window_close(win);
   vui_end();
-  rewind(log);
-  char line[256];
-  int lines = 0;
-  while (fgets(line, sizeof line, log)) lines++;
-  fclose(log);
-  remove("host-log.tmp");
-  OK(lines == 2);
+  OK(faults == 2);
   return failed != 0;
 }
