@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 
 #include "../common/common.h"
 #include "../common/life.h"
@@ -123,7 +124,13 @@ static void hear_program(void) {
   if (!window) return;
   tell(&(vui_life_event){.kind = VUI_LIFE_TAKES_BACK, .a = vui_takes_back(window)}, &NOTHING, 0);
   tell(&(vui_life_event){.kind = VUI_LIFE_TYPES, .a = vui_ime_on(window)}, &NOTHING, 0);
-  if (vui_ime_wrote(window)) tell(&(vui_life_event){.kind = VUI_LIFE_WROTE}, &NOTHING, 0);
+  // Another kind of field is another field to the system, also where the texts of both are the same: the keyboard of a name must
+  // not go on, and go on learning, under a password.
+  static int32_t kind, flags;
+  int32_t now, is = vui_text_kind(window, &now);
+  int other = is != kind || now != flags;
+  kind = is, flags = now;
+  if (vui_ime_wrote(window) || other) tell(&(vui_life_event){.kind = VUI_LIFE_WROTE}, &NOTHING, 0);
 }
 
 static vui_next call(const vui_life_event *e, const given *g) {
@@ -226,6 +233,10 @@ static void write_text(const void *what) {
   const written *t = what;
   const vui_places *p = t->at;
   vui_span replace = {p->replace_from, p->replace_to};
+  // The view has no text of a secret field, and so no places in it: what it types goes where the program's caret is.
+  int32_t flags;
+  vui_text_kind(window, &flags);
+  if (flags & VUI_FIELD_SECRET) replace = (vui_span){-1, -1};
   if (t->what == VUI_TEXT_MARK) {
     vui_told_mark(window, t->text, (vui_span){p->from, p->to}, (vui_span){p->clause_from, p->clause_to}, replace);
   } else if (t->what == VUI_TEXT_INSERT) {
@@ -245,6 +256,23 @@ static void edit(const void *what) {
   vui_push(e);
 }
 vui_next vui_host_edit(int32_t n, int32_t command) { return known(n) ? typed(edit, &command) : as_it_is(); }
+
+const vui_host_field *vui_host_field_now(int32_t n) {
+  static vui_host_field f;
+  static char *text;
+  free(text);
+  text = NULL;
+  if (n != 0 || !window || !vui_ime_on(window)) return NULL;
+  f = (vui_host_field){.text = "", .x = window->caret[0], .y = window->caret[1], .width = window->caret[2], .height = window->caret[3]};
+  f.kind = vui_text_kind(window, &f.flags);
+  // Of a secret nothing is copied, its length least of all.
+  if (f.flags & VUI_FIELD_SECRET) return &f;
+  vui_span got, selected = vui_ime_selected(window);
+  text = vui_ime_text(window, (vui_span){0, INT64_MAX}, &got);
+  if (text) f.text = text;
+  f.start = got.from, f.from = selected.from, f.to = selected.to;
+  return &f;
+}
 
 vui_next vui_host_keyboard(int32_t n, double height, double seconds) {
   return known(n) ? call(&(vui_life_event){.kind = VUI_LIFE_KEYBOARD, .x = height, .y = seconds}, &NONE) : as_it_is();

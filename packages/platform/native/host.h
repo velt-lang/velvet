@@ -81,9 +81,23 @@ typedef struct {
 vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui_places *at);
 // A command of the system's menu, its gestures or the keyboard's return key: a VUI_EDIT_….
 vui_next vui_host_edit(int32_t window, int32_t edit);
-// (To come, with the input of text: what the system asks and can't wait for, as the text around the caret, what is selected and where
-// it stands on the screen. Each is a plain function of C that answers at once from a copy on this side, which takes in what the system
-// types as it types it. None calls the program: no Velt code runs in it.)
+// What the system asks and can't wait for: the field that is typed into, as the last call left it. A plain function of C that answers
+// at once from a copy on this side, which takes in what the system types as it types it. It calls nobody: no Velt code runs in it.
+// Good until the next call of the host; NULL: nothing is typed into. Asked for when the keyboard comes, and after a call that said
+// VUI_WANTS_TEXT, which another kind of field says too.
+typedef struct {
+  // What the program told of its text, with what is composed in it, and where in the whole text that begins. Of a secret field ""
+  // and 0, always: what is typed there goes to the program and is kept nowhere on this side, so the system has nothing to ask
+  // for, to learn or to suggest from. Deleting in one is a command for that reason (`vui_host_edit`), never a place.
+  const char *text;
+  int64_t start;
+  int64_t from, to;           // selected, in the whole text; in a secret field 0
+  double x, y, width, height; // the caret, in points
+  // A VUI_KIND_… and VUI_FIELD_… as bits (vui.h). The view gives the keyboard for it, and with VUI_FIELD_SECRET tells the system
+  // that nothing of it is learnt.
+  int32_t kind, flags;
+} vui_host_field;
+const vui_host_field *vui_host_field_now(int32_t window);
 
 // The keyboard on the screen: how high it will stand from the window's bottom edge, 0: gone, and in how many seconds it gets
 // there, 0: it is there. Told as it begins to move, where the system says so. While the phone is turned some systems tell several

@@ -7,6 +7,7 @@
 #include <jni.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 
@@ -154,6 +155,31 @@ static jlong host_edit(JNIEnv *e, jclass c, jint window, jint edit) {
   (void)e; (void)c;
   return packed(vui_host_edit(window, edit));
 }
+// A text of ours for Java: UTF-8 that is right, as native/common gives it.
+static jstring java_text(JNIEnv *e, const char *text) {
+  size_t n = strlen(text), count = 0;
+  jchar *units = malloc((n + 1) * sizeof *units);
+  if (!units) abort();
+  for (const uint8_t *s = (const uint8_t *)text; *s;) {
+    int more = *s < 0x80 ? 0 : *s < 0xE0 ? 1 : *s < 0xF0 ? 2 : 3;
+    uint32_t c = more ? *s & (0x3Fu >> more) : *s;
+    for (s++; more > 0 && (*s & 0xC0) == 0x80; more--) c = c << 6 | (*s++ & 0x3F);
+    if (c > 0xFFFF) units[count++] = (jchar)(0xD800 + ((c - 0x10000) >> 10));
+    units[count++] = (jchar)(c > 0xFFFF ? 0xDC00 + (c & 0x3FF) : c);
+  }
+  jstring made = (*e)->NewString(e, units, (jsize)count);
+  free(units);
+  return made;
+}
+enum { FIELD_NUMBERS = 5 }; // Native.FIELD_NUMBERS
+static jstring host_field(JNIEnv *e, jclass c, jint window, jintArray numbers) {
+  (void)c;
+  const vui_host_field *f = vui_host_field_now(window);
+  if (!f) return NULL;
+  const jint all[FIELD_NUMBERS] = {(jint)f->start, (jint)f->from, (jint)f->to, f->kind, f->flags};
+  (*e)->SetIntArrayRegion(e, numbers, 0, FIELD_NUMBERS, all);
+  return java_text(e, f->text);
+}
 static jlong host_keyboard(JNIEnv *e, jclass c, jint window, jdouble height, jdouble seconds) {
   (void)e; (void)c;
   return packed(vui_host_keyboard(window, height, seconds));
@@ -192,6 +218,7 @@ static const JNINativeMethod calls[] = {
     {"key", "(IIIIILjava/lang/String;)J", (void *)host_key},
     {"text", "(IILjava/lang/String;IIIIII)J", (void *)host_text},
     {"edit", "(II)J", (void *)host_edit},
+    {"field", "(I[I)Ljava/lang/String;", (void *)host_field},
     {"keyboard", "(IDD)J", (void *)host_keyboard},
     {"front", "(II)J", (void *)host_front},
     {"back", "(IIDI)J", (void *)host_back},

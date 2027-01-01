@@ -1,6 +1,6 @@
-// velvet/platform (internal), Android: what the keyboard on the screen says to the field that has the focus, and what it asks of it. A first one,
-// for letters, deleting and composing. It answers from a text of its own, which holds what was typed since the field got the focus; the
-// copy that is the app's own text (native/common) takes its place.
+// velvet/platform (internal), Android: what the keyboard on the screen says to the field that has the focus, and what it asks of it: letters,
+// deleting, composing, the caret, and which keyboard it is. It answers from a text of its own, which is the program's (`Native.field`) with
+// what was typed since. Of a secret field that text is empty, always: the keyboard is told that it is one, and finds nothing to read.
 package velvet.host;
 
 import android.os.Bundle;
@@ -16,34 +16,87 @@ import android.view.inputmethod.InputMethodManager;
 final class Typing {
   private final HostView view;
   private Editable text = Editable.Factory.getInstance().newEditable("");
+  private int start; // where in the program's whole text ours begins
+  private int kind, flags;
+  private final int[] numbers = new int[Native.FIELD_NUMBERS];
 
   Typing(HostView v) {
     view = v;
   }
 
-  void fresh() {
-    text = Editable.Factory.getInstance().newEditable("");
-    Selection.setSelection(text, 0);
+  // The program's field in the place of what is here. Gives whether its text or its kind is another: then the keyboard begins anew.
+  private boolean read() {
+    String now = Native.field(0, numbers);
+    if (now == null) {
+      now = "";
+      java.util.Arrays.fill(numbers, 0);
+    }
+    boolean other = kind != numbers[3] || flags != numbers[4] || start != numbers[0] || !now.contentEquals(text);
+    start = numbers[0];
+    kind = numbers[3];
+    flags = numbers[4];
+    if (other) text = Editable.Factory.getInstance().newEditable(now);
+    else BaseInputConnection.removeComposingSpans(text);
+    int from = Math.max(0, Math.min(numbers[1] - start, text.length()));
+    Selection.setSelection(text, from, Math.max(from, Math.min(numbers[2] - start, text.length())));
+    return other;
   }
 
-  // The app changed the text or the caret itself: what the keyboard thinks is there holds no longer.
+  void fresh() {
+    read();
+  }
+
+  // The program changed the text, the caret or the field itself: what the keyboard thinks is there holds no longer.
   void changed(InputMethodManager all) {
-    fresh();
-    all.restartInput(view);
+    if (read()) all.restartInput(view);
+    else all.updateSelection(view, Selection.getSelectionStart(text), Selection.getSelectionEnd(text), -1, -1);
+  }
+
+  private boolean secret() {
+    return (flags & Native.FIELD_SECRET) != 0;
+  }
+
+  // A secret is a password to the keyboard whatever else it is: that alone keeps it from learning and suggesting it. (A secret that is
+  // made now, FIELD_FRESH, is nothing else to a keyboard of Android's.)
+  private int type() {
+    boolean digits = kind == Native.KIND_NUMBER || kind == Native.KIND_CODE || kind == Native.KIND_DECIMAL;
+    if (secret() && (digits || kind == Native.KIND_PHONE)) return InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+    if (secret()) return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+    if (digits) return InputType.TYPE_CLASS_NUMBER | (kind == Native.KIND_DECIMAL ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0);
+    if (kind == Native.KIND_PHONE) return InputType.TYPE_CLASS_PHONE;
+    int type = InputType.TYPE_CLASS_TEXT | ((flags & Native.FIELD_LINES) != 0 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0);
+    if (kind == Native.KIND_MAIL) return type | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
+    if (kind == Native.KIND_ADDRESS) return type | InputType.TYPE_TEXT_VARIATION_URI;
+    return kind == Native.KIND_TEXT ? type | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES : type;
+  }
+
+  private int action() {
+    if ((flags & Native.FIELD_GO) != 0) return EditorInfo.IME_ACTION_GO;
+    if ((flags & Native.FIELD_FIND) != 0) return EditorInfo.IME_ACTION_SEARCH;
+    if ((flags & Native.FIELD_SEND) != 0) return EditorInfo.IME_ACTION_SEND;
+    if ((flags & Native.FIELD_NEXT) != 0) return EditorInfo.IME_ACTION_NEXT;
+    if ((flags & Native.FIELD_DONE) != 0) return EditorInfo.IME_ACTION_DONE;
+    return kind == Native.KIND_SEARCH ? EditorInfo.IME_ACTION_SEARCH : EditorInfo.IME_ACTION_NONE;
   }
 
   InputConnection begin(EditorInfo info) {
-    info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
-    info.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_NONE;
+    info.inputType = type();
+    info.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI | action();
+    if (secret()) info.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
     info.initialSelStart = Selection.getSelectionStart(text);
     info.initialSelEnd = Selection.getSelectionEnd(text);
-    return new Connection();
+    return new Connection(secret());
   }
 
-  // Each change is made in our text first, as the keyboard may ask for it at once, and then told.
+  // Each change is made in our text first, as the keyboard may ask for it at once, and then told. In a secret field it is told only:
+  // nothing is made in a text here, there are no places, and deleting is a command.
   private final class Connection extends BaseInputConnection {
-    Connection() {
+    private final boolean secret;
+    private boolean composes; // in a secret field, where no text of ours says so
+
+    Connection(boolean isSecret) {
       super(view, true);
+      secret = isSecret;
     }
 
     @Override
@@ -51,30 +104,35 @@ final class Typing {
       return text;
     }
 
+    // Places are ours here, and the program's when told; -1: none.
     private void tell(int what, String typed, int selected, int replaceFrom, int replaceTo) {
-      if (view.current()) Host.next(Native.text(0, what, typed, selected, selected, -1, -1, replaceFrom, replaceTo));
+      int from = replaceFrom < 0 ? -1 : replaceFrom + start, to = replaceFrom < 0 ? -1 : replaceTo + start;
+      if (view.current()) Host.next(Native.text(0, what, typed, selected, selected, -1, -1, from, to));
       view.getContext().getSystemService(InputMethodManager.class).updateSelection(view, Selection.getSelectionStart(text),
           Selection.getSelectionEnd(text), getComposingSpanStart(text), getComposingSpanEnd(text));
     }
 
     @Override
     public boolean commitText(CharSequence typed, int caret) {
-      super.commitText(typed, caret);
+      if (!secret) super.commitText(typed, caret);
+      composes = false;
       tell(Native.TEXT_INSERT, typed.toString(), -1, -1, -1);
       return true;
     }
 
     @Override
     public boolean setComposingText(CharSequence typed, int caret) {
-      super.setComposingText(typed, caret);
+      if (!secret) super.setComposingText(typed, caret);
+      composes = typed.length() > 0;
       tell(Native.TEXT_MARK, typed.toString(), typed.length(), -1, -1);
       return true;
     }
 
     @Override
     public boolean finishComposingText() {
-      boolean composed = getComposingSpanStart(text) >= 0;
-      super.finishComposingText();
+      boolean composed = secret ? composes : getComposingSpanStart(text) >= 0;
+      if (!secret) super.finishComposingText();
+      composes = false;
       if (composed) tell(Native.TEXT_UNMARK, "", -1, -1, -1);
       return true;
     }
@@ -82,12 +140,13 @@ final class Typing {
     // `before` and `after` the selection, which itself stays: two ranges, the later one first, so that the other holds.
     @Override
     public boolean deleteSurroundingText(int before, int after) {
+      if (secret) return (after <= 0 || edit(Native.EDIT_DELETE_FORWARD)) && (before <= 0 || edit(Native.EDIT_DELETE_BACK));
       int from = Selection.getSelectionStart(text), to = Selection.getSelectionEnd(text);
       if (from < 0 || to < 0) return false;
       int first = Math.min(from, to), last = Math.max(from, to);
-      int start = Math.max(0, first - before), end = Math.min(text.length(), last + after);
+      int begin = Math.max(0, first - before), end = Math.min(text.length(), last + after);
       if (end > last) remove(last, end);
-      if (start < first) remove(start, first);
+      if (begin < first) remove(begin, first);
       return true;
     }
 
@@ -99,6 +158,7 @@ final class Typing {
     // The same, counted in whole characters: an emoji is two units of a text.
     @Override
     public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+      if (secret) return deleteSurroundingText(before, after);
       int from = Math.min(Selection.getSelectionStart(text), Selection.getSelectionEnd(text));
       int to = Math.max(Selection.getSelectionStart(text), Selection.getSelectionEnd(text));
       if (from < 0) return false;
@@ -110,9 +170,9 @@ final class Typing {
 
     @Override
     public boolean setSelection(int from, int to) {
-      if (from < 0 || to < 0 || from > text.length() || to > text.length()) return true;
+      if (secret || from < 0 || to < 0 || from > text.length() || to > text.length()) return true;
       super.setSelection(from, to);
-      if (view.current()) Host.next(Native.text(0, Native.TEXT_SELECT, "", from, to, -1, -1, -1, -1));
+      if (view.current()) Host.next(Native.text(0, Native.TEXT_SELECT, "", from + start, to + start, -1, -1, -1, -1));
       return true;
     }
 
@@ -121,7 +181,7 @@ final class Typing {
       return true;
     }
 
-    // Some keyboards send deleting and Return as keys, also where nothing of ours is before the caret.
+    // Some keyboards send deleting and Return as keys, also where nothing of ours is before the caret: as in every secret field.
     @Override
     public boolean sendKeyEvent(KeyEvent e) {
       int code = e.getKeyCode();
