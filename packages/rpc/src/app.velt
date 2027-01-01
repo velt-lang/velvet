@@ -14,7 +14,17 @@ import type { AnswerOptions, ServerAppOptions } from "./options";
 import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
 import type { Ended } from "./run";
 import { tell } from "./told";
-import { again, cameFrom, faultOf, onwards, sentAsForm } from "./unscripted";
+import {
+  again,
+  cameFrom,
+  CARRIED,
+  carriedOf,
+  faultOf,
+  ledTo,
+  onwards,
+  sentAsForm,
+} from "./unscripted";
+import type { Led } from "./unscripted";
 
 class Told {
   already: bool = false;
@@ -23,6 +33,16 @@ class Told {
 /** What a browser sent as a form, once it is read: the fields that may be filled in again are taken from it. */
 class Kept {
   body: string | null = null;
+}
+
+/** What was wrong with a form, and whether the page's script has been told of it. */
+class Wrong {
+  readonly fault: FormFault;
+  told: bool = false;
+
+  constructor(fault: FormFault) {
+    this.fault = fault;
+  }
 }
 
 /** All addresses of functions begin so. */
@@ -111,11 +131,15 @@ export class ServerApp {
       gone: AbortSignal.any([request.signal, stop.signal]),
     };
     const response = { status: 200, headers: plain(site) };
-    const kept = new Kept();
+    // (Behind a lock: the function that reads it may run on another thread than the one that answers.)
+    const kept = shared(new Mutex<Kept>(new Kept()));
     const whole = (): Promise<string> => textOf(request, handled.largest, asker.gone);
     const fields = async (): Promise<string> => {
-      kept.body = await whole();
-      return handled.fields(kept.body);
+      const body = await whole();
+      kept.with((now) => {
+        now.body = body;
+      });
+      return handled.fields(body);
     };
     const ended = await HERE.run(
       new Place(this, asker, null),
@@ -140,19 +164,25 @@ export class ServerApp {
       if (error === null) {
         return onwards(this.options, handled, ended, response.headers, back);
       }
-      const fault = faultOf(handled, error, kept.body);
+      const fault = faultOf(handled, error, kept.with((now): string | null => now.body));
       const page = options?.page ?? null;
       return await again(this.options, handled, request, error, back, page, (write, asked) => {
         const written: Asker = { request: asked, last: new Last(null), gone: asker.gone };
-        return HERE.run(new Place(this, written, fault), () => write(asked)).finally(
+        return HERE.run(new Place(this, written, new Wrong(fault)), () => write(asked)).finally(
           () => written.last.end(),
         );
       });
     }
     // (Headers that the function had set before its error tell of something that didn't happen.)
-    return ended.error !== null
-      ? refused(ended.error, site)
-      : new Response(BARE.includes(ended.status) ? null : withKeys(ended), {
+    if (ended.error !== null) {
+      return refused(ended.error, site);
+    }
+    // (A form that a script sent: where it leads goes with the answer, and the page's half goes there.)
+    const led: Led =
+      handled.route.form ? ledTo(this.options, handled, ended) : { to: null, error: null };
+    return led.error !== null
+      ? refused(led.error, site)
+      : new Response(BARE.includes(ended.status) ? null : withKeys(ended, led.to), {
         status: ended.status,
         headers: response.headers,
       });
@@ -192,16 +222,25 @@ class Place extends Here {
   readonly #app: ServerApp;
   readonly #asker: Asker;
   /** What was wrong with a form, while its page is written again. */
-  readonly wrong: FormFault | null;
+  readonly wrong: Wrong | null;
 
-  constructor(app: ServerApp, asker: Asker, wrong: FormFault | null) {
+  constructor(app: ServerApp, asker: Asker, wrong: Wrong | null) {
     super();
     this.#app = app;
     this.#asker = asker;
     this.wrong = wrong;
   }
   override fault(name: string): FormFault | null {
-    return this.wrong?.name === name ? this.wrong : null;
+    const { wrong } = this;
+    if (wrong === null || wrong.fault.name !== name) {
+      return null;
+    }
+    if (!wrong.told) {
+      // For the page's script, which takes the page over and has to begin with the same. (Once: a page may show a form in two places.)
+      wrong.told = true;
+      this.#asker.last.carry(`${CARRIED}${name}`, carriedOf(wrong.fault));
+    }
+    return wrong.fault;
   }
   async call(name: string, sent: string, signal: AbortSignal | null): Promise<string> {
     const handled = this.#app.find(name);
@@ -278,9 +317,20 @@ function withoutCookies(request: Request): Request {
   return new Request(request.url, { method: request.method, headers });
 }
 
-/** The keys of what is another now stand beside the answer, as "k". */
-function withKeys({ text, anew }: Ended): string {
-  return anew.length === 0
-    ? text
-    : `${text.slice(0, -1)}${text === "{}" ? "" : ","}"k":${JSON.stringify(anew)}}`;
+/**
+ * The keys of what is another now stand beside the answer, as "k": each as the text that `refreshLoads` takes, a list as its JSON, so that no caller has to make
+ * it. One that is null names nothing.
+ */
+function withKeys({ text, anew }: Ended, next: string | null): string {
+  const keys = anew
+    .map((key) => (key === null ? "" : typeof key === "string" ? key : JSON.stringify(key)))
+    .filter((key) => key !== "");
+  const keyed = keys.length === 0 ? text : beside(text, "k", JSON.stringify(keys));
+  // Where a form's function leads, as "n".
+  return next === null ? keyed : beside(keyed, "n", JSON.stringify(next));
+}
+
+/** The answer's text with one more name beside its value. */
+function beside(text: string, name: string, json: string): string {
+  return `${text.slice(0, -1)}${text === "{}" ? "" : ","}"${name}":${json}}`;
 }
