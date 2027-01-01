@@ -1,6 +1,5 @@
 // What is begun before it is shown: made beside the page, and moved into its place. The rules are in packages/core/src/begun.velt.
 
-import { DEV } from "./dev";
 import { begun } from "./cx";
 import { told } from "./scopes";
 import { owned, Owner, taking } from "./owner";
@@ -8,6 +7,8 @@ import { Part, removeNodes, Self, type N } from "./part";
 import { part } from "./place-part";
 import { Cursor } from "./cursor";
 import { build, readerNow, Effect, Signal, unread } from "./signal";
+
+declare const __DEV__: boolean;
 
 export class Begun extends Self {
   /** (For apps alone: what is shown.) */
@@ -106,6 +107,6 @@ class BegunPart extends Part {
 
 begun.begin = (own, child) => {
   const who = readerNow();
-  if (who instanceof Effect && who.renders) throw new Error(DEV ? "begins: something is begun in a handler, an effect or a setup, not in a render" : "begins");
+  if (who instanceof Effect && who.renders) throw new Error(__DEV__ ? "begins: something is begun in a handler, an effect or a setup, not in a render" : "begins");
   return new Begun(child, own);
 };

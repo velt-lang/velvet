@@ -1,7 +1,7 @@
 // router (internal): `Table`, which line of an app's table has an address. It is made when the program starts, never changes after, and one is
 // enough for all requests.
 
-import { DEV } from "velvet/core/target";
+import { DEV } from "#dev";
 import type { Line, To } from "./entry";
 import { readPath } from "./path";
 import type { AnyRoute } from "./route";

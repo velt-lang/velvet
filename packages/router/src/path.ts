@@ -1,7 +1,7 @@
 // router (internal): a route's path taken apart, and an address's path beside it.
 
 import { ownPath } from "velvet/core";
-import { DEV } from "velvet/core/target";
+import { DEV } from "#dev";
 
 /** `text`: what stands there, or the param's name. "rest": all that is left, one part at least. */
 export type Part = { readonly kind: "fixed" | "one" | "rest"; readonly text: string };

@@ -4,7 +4,7 @@
 import { Field, readQuery, writeQuery } from "./field";
 import type { QueryOf, SomeOf } from "./field";
 import { ownPath } from "velvet/core";
-import { DEV } from "velvet/core/target";
+import { DEV } from "#dev";
 import { Form } from "./path";
 
 /**

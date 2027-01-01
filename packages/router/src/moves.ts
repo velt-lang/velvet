@@ -2,7 +2,7 @@
 // It knows no target: `Half` is what each half gives it.
 
 import { Signal, untrack } from "velvet/core";
-import { DEV } from "velvet/core/target";
+import { DEV } from "#dev";
 import type { Child } from "velvet/core";
 import type { Guard, Move, Way } from "./guard";
 import type { History } from "./history";
