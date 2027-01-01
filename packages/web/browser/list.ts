@@ -2,7 +2,8 @@
 
 import { Block } from "./block";
 import { order } from "./order";
-import { Child, Part, removeNodes, TextPart, type Key, type N } from "./part";
+import { Child, Part, type Key, type N } from "./part";
+import { removeNodes, TextPart } from "./text";
 import { part } from "./place-part";
 import { Cursor } from "./cursor";
 import { put } from "./nodes";
