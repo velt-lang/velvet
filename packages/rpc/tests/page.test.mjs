@@ -235,6 +235,51 @@ test("a form begins with what the server found wrong when a browser had sent it 
   delete globalThis.__ui;
 });
 
+test("a form goes where its function leads when that is another page of this site, in place of this one; the same page stays", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/sign-in", search: "?from=shelf", replace: (to) => went.push(to) };
+  const signing = useForm(serverForm("people/sign-in"), context, { first: { name: "ann" } });
+  answers(200, '{"n":"/"}');
+  await signing.send();
+  assert.deepEqual([went, signing.done, signing.error], [["/"], true, null]);
+  answers(200, '{"v":7,"k":["books"],"n":"/books?page=2#top"}');
+  globalThis.refreshed = [];
+  await signing.send();
+  assert.deepEqual([went, globalThis.refreshed, signing.result], [["/", "/books?page=2#top"], [["books"]], 7]);
+  // The page it stands on: nothing goes, and what is another now was asked anew.
+  answers(200, '{"k":["books"],"n":"/sign-in?from=shelf"}');
+  await signing.send();
+  assert.equal(went.length, 2);
+  assert.equal(globalThis.refreshed.length, 2);
+  // Nothing said: nothing goes.
+  answers(200, "{}");
+  await signing.send();
+  assert.equal(went.length, 2);
+  delete globalThis.location;
+});
+
+test("a form goes nowhere that is no path of this site, whatever the answer says", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
+  const signing = useForm(serverForm("people/sign-in"), context, { first: { name: "ann" } });
+  for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "javascript:alert(1)", "/a\r\nb", "evil", "", 7, null, ["/"], { to: "/" }]) {
+    answers(200, JSON.stringify({ n: out }));
+    await signing.send();
+    assert.deepEqual([went, signing.done], [[], true], JSON.stringify(out));
+  }
+  delete globalThis.location;
+});
+
+test("a call that is no form hears nothing of where anything leads", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/", search: "", replace: (to) => went.push(to) };
+  answers(200, '{"v":1,"n":"/elsewhere"}');
+  assert.equal(await all(), 1);
+  assert.equal(await add({ title: "Emma" }), 1);
+  assert.deepEqual(went, []);
+  delete globalThis.location;
+});
+
 test("a form says in its address on which page it stands, as the server wrote it", () => {
   const actionAt = (pathname, search) => {
     globalThis.location = { pathname, search };
