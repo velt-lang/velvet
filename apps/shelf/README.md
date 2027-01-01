@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 36 tests, none needs a network
+velt test                                   # 39 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -59,8 +59,12 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   rightly takes back that one try, never what the place missed before: that only ages. Who misses in somebody's name from many places can still make
   that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. That is
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
-- **Work.** A password costs a core for a moment. So many are compared at one time and no more; who comes then is told to come again, and the rest
-  of the shelf goes on answering.
+- **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
+  the shelf goes on answering. One of the four is kept for browsers that signed in before.
+- **What this doesn't solve.** Somebody with many addresses can keep the other three busy with guesses, and then a person in a new browser is told
+  to come again as often as they are. They can make a name wait for everybody new, as said above. And a table of the brake that holds nothing but
+  such as wait tells a new address to wait a minute. Each of these slows strangers and the people they aim at alike; what tells them apart is a
+  service before the server that knows the networks a flood comes from, and nothing in here.
 - **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
