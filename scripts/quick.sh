@@ -35,6 +35,8 @@ routes() { tools && node packages/router/browser/tests.mjs && node packages/rout
 # The page's code against the types that apps are checked with, and its own tests, where it has them.
 page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
 page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
+# The tags for tsc. (On Windows Python is called python; a python3 there may be one that only opens the shop.)
+tags() { local py=python3; python3 -c '' 2> /dev/null || py=python; "$py" packages/web-html/for_tsc.py --check; }
 # Random values of a style, as a server writes them.
 styles() { tools && node common/page/styles.mjs; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
@@ -65,7 +67,7 @@ for p in "$@"; do
   fi
   case $p in
     web-html)
-      step "web-html: the tags for tsc are up to date" python3 packages/web-html/for_tsc.py --check
+      step "web-html: the tags for tsc are up to date" tags
       step "web-html: styles in a browser" styles ;;
     web)
       step "web: the page's types" page_types
