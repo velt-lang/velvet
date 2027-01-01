@@ -514,6 +514,8 @@ async function marks(): Promise<Response> {
   its slope is its place, and `fontWeight` and `italic` choose among them. A variable font is all of its weights.
 - **Letters for icons** are those that Unicode leaves free (from `\u{E000}` on), not the words that some fonts turn into a picture: a word would be
   seen until the font is there, and read out. Keep the icon `silent`, or `aria-hidden`; the button it stands on has the name.
+- **Sharp edges:** let a font for icons count its size in parts that the drawing's box divides (960 for a box of 24), and let all of a letter lie above
+  the line. Then an edge that is whole in the drawing is whole on the screen, at every size that is a multiple of the box.
 - **Which files:** `.ttf` and `.otf`, in a window also `.ttc`, but in a browser. Bring as small a font as your icons need: all of it goes into the app.
 - **The font's licence**, where it is somebody else's, goes with the package: `export const needs = { notices: [{ title: "…", file: "…" }] };` in
   `src/app.needs.velt`, and a packed app has it among its notices.
