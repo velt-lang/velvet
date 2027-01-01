@@ -17,6 +17,8 @@ if (!program) {
   process.exit(2);
 }
 
+// ($ATTACK_NONCE: the program writes its pages with that nonce and a policy for it, main.velt: then the policy is looked at as well.)
+const policy = (process.env.ATTACK_NONCE ?? "") !== "";
 const all = texts(Number(seed), Number(many));
 const asked = all.map((text, id) => JSON.stringify({ id, text })).join("\n");
 const answer = spawnSync(program, [], { input: `${asked}\n`, encoding: "utf8", maxBuffer: 1 << 30 });
@@ -44,7 +46,7 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
       if (page === undefined || page.status !== 200) say(all[id], `no page, but ${page?.status}: ${page?.html.slice(0, 300)}`);
       else some.push([all[id], page.html]);
     }
-    const code = `(async () => { const out = []; for (const [T, html] of ${JSON.stringify(some)}) out.push(await (${look})(html, T, ${JSON.stringify(shape)}, true)); return out; })()`;
+    const code = `(async () => { const out = []; for (const [T, html] of ${JSON.stringify(some)}) out.push(await (${look})(html, T, ${JSON.stringify(shape)}, true, ${policy})); return out; })()`;
     const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: code, returnByValue: true, awaitPromise: true });
     if (e) throw new Error(e.exception?.description ?? e.text);
     result.value.forEach((one, i) => {
