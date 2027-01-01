@@ -28,7 +28,7 @@ const app = createServerApp({ functions: [...bookHandlers, ...userHandlers] });
 // Any component, for every target.
 import { books } from "./books";
 const all = useData(() => ["books"], () => books.all());
-const adding = useForm(books.add, { signal, inject });
+const adding = useForm(c, books.add);   // c: the setup's context, whole
 <form {...adding.form}><input {...adding.field("title")} />{adding.issue("title")}<button>Add</button></form>
 ```
 
