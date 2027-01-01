@@ -1,5 +1,6 @@
 // velvet/rpc, a page's half: a call goes to where the page came from. What it means is explained in src/ask.velt and src/network.velt.
 
+import { refreshLoads } from "velvet/core";
 import { readTrusted, write, WireError } from "velvet/core/wire";
 import { InputError, OutOfDate, ServerFnError, Unreachable } from "./errors";
 import type { Issue } from "./errors";
@@ -45,7 +46,11 @@ export async function ask(name: string, input: unknown, signal?: AbortSignal): P
   if (error === true) {
     try {
       // (204: nothing was to be said.)
-      return [204, 205].includes(answer.status) ? undefined : readTrusted(text);
+      const value = [204, 205].includes(answer.status) ? undefined : readTrusted(text);
+      // (The keys of what is another now; a value's own field may be called so as well. Before the caller goes on.)
+      const k = text.includes('"k":') && (JSON.parse(text) as { k?: string[] }).k;
+      if (k) refreshLoads(k);
+      return value;
     } catch (e) {
       if (!(e instanceof WireError)) throw e;
     }
