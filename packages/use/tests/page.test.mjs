@@ -1,0 +1,118 @@
+// velvet/use, a page's half: node --test. The same steps as tests/form.test.velt has for the other half. $COMMON_NODE: the folder with esbuild.
+
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+
+const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
+const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
+const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, write: false, format: "esm", target: "es2022" });
+const { useForm } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
+
+/** As a setup gives it: a cell for each value. */
+const context = { signal: (value) => ({ value }) };
+const FIRST = { title: "", year: 2027, lent: false, tags: ["new"] };
+const rules = (book, issues) => {
+  if (book.title.trim() === "") issues.wrong("title", "A book has a title.");
+  if (book.year > 2100) issues.wrong("year", "That is a while from now.");
+  if (book.lent && !book.tags.length) issues.whole("A book that is lent has a tag.");
+};
+/** Who takes the form, and when it answers. */
+function taker() {
+  const it = { calls: 0, last: null, fails: null, open: () => {} };
+  it.take = (book) => {
+    it.calls += 1;
+    it.last = book;
+    const { fails } = it;
+    return new Promise((done, failed) => (it.open = () => (fails ? failed(fails) : done(`kept ${book.title}`))));
+  };
+  return it;
+}
+const made = (it, over = null) => useForm({ first: FIRST, rules, send: it.take }, context, over);
+
+test("fields have the first values and change through their models; the app's own stay", () => {
+  const adding = made(taker());
+  const title = adding.field("title");
+  assert.deepEqual([title.name, title.model.value, adding.model("year").value, adding.dirty], ["title", "", 2027, false]);
+  title.model.value = "Emma";
+  adding.model("tags").value = ["old"];
+  assert.deepEqual([adding.values, adding.dirty, title.model.peek()], [{ title: "Emma", year: 2027, lent: false, tags: ["old"] }, true, "Emma"]);
+  assert.deepEqual(FIRST, { title: "", year: 2027, lent: false, tags: ["new"] });
+});
+
+test("a rule's word is shown once the field was left or sending was tried", async () => {
+  const it = taker();
+  const adding = made(it);
+  assert.deepEqual([adding.issue("title"), adding.shown("title"), adding.field("title")["aria-invalid"], adding.valid], ["A book has a title.", null, false, false]);
+  adding.field("title").onBlur();
+  assert.deepEqual([adding.touched("title"), adding.shown("title"), adding.field("title")["aria-invalid"]], [true, "A book has a title.", true]);
+  adding.model("year").value = 3000;
+  assert.deepEqual([adding.issue("year"), adding.shown("year")], ["That is a while from now.", null]);
+  adding.model("lent").value = true;
+  adding.model("tags").value = [];
+  assert.equal(adding.error, null);
+  await adding.send();
+  assert.deepEqual([it.calls, adding.tried, adding.pending, adding.shown("year"), adding.error.message], [0, true, false, "That is a while from now.", "A book that is lent has a tag."]);
+});
+
+test("it is sent once while one is under way, and has the answer", async () => {
+  const it = taker();
+  const adding = made(it);
+  adding.model("title").value = "Emma";
+  let prevented = 0;
+  const first = adding.form.onSubmit({ preventDefault: () => (prevented += 1) });
+  await adding.send();
+  assert.deepEqual([prevented, it.calls, adding.pending, adding.result], [1, 1, true, undefined]);
+  it.open();
+  await first;
+  assert.deepEqual([it.calls, adding.pending, adding.result, it.last.title, adding.error], [1, false, "kept Emma", "Emma", null]);
+});
+
+test("it never rejects, and is as at first after a reset", async () => {
+  const it = taker();
+  const adding = made(it);
+  adding.model("title").value = "Emma";
+  adding.field("title").onBlur();
+  it.fails = new Error("No network.");
+  const sent = adding.send();
+  it.open();
+  await sent;
+  assert.deepEqual([adding.error.message, adding.pending, adding.result], ["No network.", false, undefined]);
+  adding.reset();
+  assert.deepEqual([adding.values.title, adding.dirty, adding.tried, adding.touched("title"), adding.error], ["", false, false, false, null]);
+  adding.reset({ ...FIRST, title: "Persuasion" });
+  assert.deepEqual([adding.values.title, adding.valid], ["Persuasion", true]);
+});
+
+test("without first values it has no fields, and takes an input that is checked as well", async () => {
+  const it = taker();
+  const bare = useForm({ rules, send: it.take }, context);
+  assert.throws(() => bare.field("title"), /no `first` values/);
+  await bare.send({ title: " ", year: 1, lent: false, tags: [] });
+  assert.deepEqual([it.calls, bare.issue("title")], [0, "A book has a title."]);
+  const sent = bare.send({ title: "Emma", year: 1, lent: false, tags: [] });
+  it.open();
+  await sent;
+  assert.deepEqual([it.calls, bare.issue("title"), bare.result], [1, null, "kept Emma"]);
+});
+
+test("over something of its own it has the address, and the issues of whoever took it until the field is changed", async () => {
+  class Refused extends Error {}
+  const issuesOf = (e) => (e instanceof Refused ? e.issues : null);
+  const it = taker();
+  const adding = made(it, { action: "/rpc/books/add", issuesOf, issues: null, error: null });
+  assert.deepEqual([adding.form.action, adding.form.method, adding.tried], ["/rpc/books/add", "post", false]);
+  assert.deepEqual(Object.keys(made(taker()).form), ["onSubmit"]);
+  adding.model("title").value = "Kindred";
+  it.fails = Object.assign(new Refused(), { issues: [{ field: "title", says: "We have this one already." }, { field: "", says: "Nothing was kept." }] });
+  const sent = adding.send();
+  it.open();
+  await sent;
+  assert.deepEqual([adding.shown("title"), adding.error.message, adding.valid], ["We have this one already.", "Nothing was kept.", true]);
+  adding.model("year").value = 1979;
+  assert.equal(adding.issue("title"), "We have this one already.");
+  adding.model("title").value = "Kindred, again";
+  assert.equal(adding.issue("title"), null);
+  const begun = made(taker(), { action: "/a", issuesOf, issues: [{ field: "year", says: "it should be a number" }], error: "Not now." });
+  assert.deepEqual([begun.tried, begun.shown("year"), begun.error.message, begun.shown("title")], [true, "it should be a number", "Not now.", "A book has a title."]);
+});
