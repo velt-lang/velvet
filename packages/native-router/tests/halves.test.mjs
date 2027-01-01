@@ -60,8 +60,12 @@ test("a place written while a step back is on its way gets the number after wher
   programHears();
   assert.equal(program.way_at(), 3);
   assert.equal(program.way_address(), "/d");
-  // Told as a new place, with how many places the program had written: its router takes it.
-  assert.equal(await program.way_came(), "3 1 4\n/d\n/\n#/d");
+  // Told once, as a new place: its router asks where that is, and hears of nothing older.
+  assert.equal(await program.way_came(), "1");
+  let more = false;
+  void program.way_came().then(() => (more = true));
+  await new Promise((go) => setTimeout(go));
+  assert.equal(more, false);
 });
 
 test("a step that is heard in time is told with the places written by then, and another address for a place keeps its number", async () => {
@@ -70,7 +74,8 @@ test("a step that is heard in time is told with the places written by then, and 
   pageHears();
   step(-1);
   programHears();
-  assert.equal(await program.way_came(), "0 0 1\n\n/\n");
+  assert.equal(await program.way_came(), "0");
+  assert.equal(program.way_address(), "");
   assert.equal(program.way_at(), 0);
   program.way_put("#/b", true);
   pageHears();

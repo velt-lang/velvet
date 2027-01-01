@@ -39,7 +39,7 @@ export default function way(_, page, start) {
     came(now, place, fresh, had) {
       if (had < puts) return;
       [where, at] = [place, now];
-      came.push([`${now} ${fresh ? 1 : 0} ${puts}`, ...place].join("\n"));
+      came.push(fresh ? "1" : "0");
       answer();
     },
   };
