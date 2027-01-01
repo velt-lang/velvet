@@ -22,7 +22,7 @@ row stayed below what it had been before the cut.
 commits that changed nothing for a window. So less than that says nothing, in either direction.
 
 **Blocks.** One control more on a page takes no more blocks than before, also when it is drawn again. Three rows of `heapcount` (`row`, `row, styled`, `stack`) took ten
-blocks more than a `<view>` until the kit handed on what stands between the tags by index: a `for…of` takes memory for each item of a list whose items may be a struct.
+blocks more than a `<view>` until the kit handed on what stands between the tags by index: a `for…of` takes memory for each item of a list that `Array.isArray` told from a single child.
 
 **Not reached: the size of an app.** `apps/hello`, as shipped, is nearly 5 % larger than before the cut, and nearly all of it came with the step in bold. About half is from
 two lines in `propsOf` that handle a component's props without their types: with them comes code for every type in the program that such a value could be, also in an app that
