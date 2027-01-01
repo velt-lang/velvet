@@ -1,4 +1,5 @@
-// web: runs the page's own tests (*.test.tsx beside this) in a browser, and those of a development build (*.dev.tsx) in a script built as one.
+// web: runs the page's own tests (*.page.tsx beside this) in a browser, and those of a development build (*.dev.tsx) in a script built as one.
+// (Not *.test.tsx: `velt test` looks for these, builds each as a program of Velt and finds no page.)
 // usage: node run.mjs [a part of a test's name]
 // $COMMON_NODE: a folder with esbuild and typescript (scripts/quick.sh makes it). $BROWSER: the Chromium to use. No network: all comes from here.
 
@@ -105,7 +106,7 @@ try {
   all.push(await plain(), ...(await taking()), ...(await spreading()));
   all.push(refusals());
   all.push(lists());
-  const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
+  const scripts = { "/tests.js": await script(".page.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
     response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><i id="__ui"></i><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));
