@@ -11,9 +11,9 @@ import { isAttr, setAttr } from "./place";
 /** An element of a template: tag ("" for a fragment), fixed attributes, holes in attributes, children. */
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
-const TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4;
+const TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, SPREAD = 6;
 /** What does the holes of one kind: to an element, the value of now and that of the last render. A `model` is told instead whether the element was there. */
-type Does = (el: any, now: any, was: any) => void;
+type Does = (el: any, now: any, was: any, found?: boolean) => any;
 
 class Template {
   readonly still: Block;
@@ -188,7 +188,8 @@ export class BlockPart extends Part {
     else if (kind === MODEL) this.holes[i] = this.t.more[kind](el, v, found);
     else {
       this.holes[i] = el;
-      if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && v !== false) this.set(i, v, undefined);
+      if (found && kind === SPREAD) this.t.more[kind](el, v, undefined, true);
+      else if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && v !== false) this.set(i, v, undefined);
     }
   }
 
