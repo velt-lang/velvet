@@ -46,23 +46,24 @@ static int covers(vui_life *l) {
   return 1;
 }
 
-// Tells the program what it doesn't know. Gives whether it has another size. `seconds`: the keyboard's.
-static int settle(vui_life *l, out *o, double seconds) {
-  if (!l->open) return 0;
+// Tells the program what it doesn't know. `seconds`: the keyboard's.
+static void settle(vui_life *l, out *o, double seconds) {
+  if (!l->open) return;
   if (l->how == VUI_HOST_BEHIND) {
     // Until it is back it hears of nothing else: a phone turned over while the app is stopped is no work for it.
-    if (l->paused) return 0;
+    if (l->paused) return;
     if (l->focused) interrupt(l, o);
     else add(o, VUI_DO_CANCEL_FINGERS, 0, 0, 0);
     l->paused = 1;
     add(o, VUI_DO_TELL_PAUSED, 1, 0, 0);
-    return 0;
+    return;
   }
   if (l->focused && l->how != VUI_HOST_FRONT) interrupt(l, o);
-  int sized = l->size[0] > 0 && (!l->sized || memcmp(l->size, l->told_size, sizeof l->size));
-  if (sized) {
+  if (l->size[0] > 0 && (!l->sized || memcmp(l->size, l->told_size, sizeof l->size))) {
+    // The picture there is has another size.
     l->sized = 1;
     memcpy(l->told_size, l->size, sizeof l->size);
+    l->asks = 1;
     add(o, VUI_DO_TELL_SIZE, 0, 0, 0);
   }
   if (covers(l)) add(o, VUI_DO_TELL_COVERED, 0, 0, seconds);
@@ -78,7 +79,6 @@ static int settle(vui_life *l, out *o, double seconds) {
     l->links = 0;
     add(o, VUI_DO_TELL_LINKS, 0, 0, 0);
   }
-  return sized;
 }
 
 static void surface(vui_life *l, const vui_life_event *e, out *o) {
@@ -171,6 +171,7 @@ int32_t vui_life_told(vui_life *l, const vui_life_event *e, vui_step steps[VUI_S
     return o.n;
   }
   int32_t was = l->how, drew = vui_life_draws(l), before;
+  const void *had = l->surface;
   double seconds = 0;
   if (e->kind == VUI_LIFE_SURFACE) surface(l, e, &o);
   if (e->kind == VUI_LIFE_HOW) l->how = e->a;
@@ -180,18 +181,21 @@ int32_t vui_life_told(vui_life *l, const vui_life_event *e, vui_step steps[VUI_S
     seconds = e->y > 0 ? e->y : 0;
   }
   before = o.n;
-  int sized = settle(l, &o, seconds);
+  int sizes = l->sized && !memcmp(l->size, l->told_size, sizeof l->size);
+  settle(l, &o, seconds);
   if (e->kind == VUI_LIFE_BACK) back(l, e, &o);
   if (e->kind == VUI_LIFE_MEMORY && l->open) add(&o, VUI_DO_TELL_MEMORY, 0, 0, 0);
   if (e->kind == VUI_LIFE_FINGERS && l->open && l->how >= VUI_HOST_SEEN) add(&o, VUI_DO_TELL_FINGERS, 0, 0, 0);
   if (e->kind == VUI_LIFE_TYPED && l->open && l->how == VUI_HOST_FRONT) add(&o, VUI_DO_TELL_TYPED, 0, 0, 0);
   // It may have been away for long, and what the display shows of it then is the system's affair.
   if (!drew && vui_life_draws(l)) l->asks = 1;
-  if (e->kind == VUI_LIFE_PICTURE && vui_life_draws(l)) {
+  // The system shows what is there as soon as it is told: so a new surface, or another size, has its picture by then.
+  int now = e->kind == VUI_LIFE_PICTURE || (e->kind == VUI_LIFE_SURFACE && (l->surface != had || !sizes));
+  if (now && vui_life_draws(l)) {
     l->asks = 0;
     add(&o, VUI_DO_TELL_FRAME, 0, 0, 0);
   }
-  if (o.n > before || e->kind == VUI_LIFE_TURN) add(&o, VUI_DO_TURN, sized && vui_life_draws(l), 0, 0);
+  if (o.n > before || e->kind == VUI_LIFE_TURN) add(&o, VUI_DO_TURN, 0, 0, 0);
   if (was != VUI_HOST_BEHIND && l->how == VUI_HOST_BEHIND) add(&o, VUI_DO_REST, 0, 0, 0);
   return o.n;
 }

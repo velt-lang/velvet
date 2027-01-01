@@ -57,7 +57,7 @@ enum {
   VUI_DO_TELL_FRAME,
   VUI_DO_TELL_CLOSE,     // the window is lost
   VUI_DO_HIDE_KEYBOARD,
-  VUI_DO_TURN,           // the program's. a: 1 a new size shows once this is done: it draws in it
+  VUI_DO_TURN,           // the program's
   VUI_DO_REST            // nothing is given to the graphics card from here on
 };
 typedef struct {
