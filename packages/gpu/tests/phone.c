@@ -96,6 +96,18 @@ int main(int count, char **words) {
   HOLDS(!vgpu_reopen() && !configure(s, 24) && !there);
   comes(layers[0]);
   HOLDS(picture(s) && there == 1 && made == 6);
+
+  // A program makes another surface for the window, and lets the old one go only then: it is the new one that hears of it.
+  vgpu_surface *old = s;
+  s = vgpu_surface_new(&phone);
+  HOLDS(s && !there && !configure(s, 24));
+  HOLDS(picture(s) && there == 1);
+  vgpu_surface_free(old);
+  HOLDS(phone.going && there == 1);
+  goes();
+  HOLDS(!there);
+  comes(layers[1]);
+  HOLDS(picture(s) && there == 1);
   HOLDS(vgpu_error_count() == errors);
 
   vgpu_surface_free(s);
