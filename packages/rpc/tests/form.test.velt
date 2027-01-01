@@ -1,0 +1,293 @@
+// velvet/rpc: a form's state, and a form's fields to a value of the line's type.
+
+import { describe, expect, it } from "velt/test";
+import { Last } from "velvet/core";
+import type { Injectable } from "velvet/core";
+import { signalOf } from "velvet/core/target";
+import { read } from "velvet/core/wire";
+import { everyone } from "velvet/session";
+import { fieldsText } from "../src/fields";
+import { InputError, serverForm, ServerFnError, useForm } from "../src/lib";
+import type { FormContext } from "../src/lib";
+import { handleForm, handlers } from "../src/server";
+import { TestAsker } from "../src/testing";
+
+type NewBook = { title: string; year: number };
+type Book = { id: number; title: string };
+
+/** What the answers wait for, so that a test says when one comes. */
+class Gate {
+  open: () => void = () => {};
+  calls: i64 = 0;
+
+  wait(): Promise<void> {
+    return new Promise<void>((done) => {
+      this.open = done;
+    });
+  }
+}
+const gate = new Gate();
+
+const lines = {
+  add: serverForm<NewBook, Book>("books/add"),
+  slow: serverForm<NewBook, Book>("books/slow"),
+  out: serverForm<void, void>("users/sign-out"),
+};
+const answers = handlers(lines, {
+  add: handleForm(lines.add, {
+    authorize: everyone,
+    check: (book, issues) => {
+      if (book.title === "") {
+        issues.wrong("title", "A book has a title.");
+      }
+      if (book.year > 2100) {
+        issues.wrong("year", "That is a while from now.");
+        issues.whole("Nothing of it was kept.");
+      }
+    },
+    handler: async ({ input }) => {
+      if (input.title === "Kindred") {
+        throw new ServerFnError(409, "We have this one already.", "taken");
+      }
+      if (input.title === "Broken") {
+        throw new Error("the disk at /var/db is full");
+      }
+      return { id: 7, title: input.title };
+    },
+  }),
+  slow: handleForm(lines.slow, {
+    authorize: everyone,
+    handler: async ({ input }) => {
+      gate.calls += 1;
+      await gate.wait();
+      return { id: gate.calls as number, title: input.title };
+    },
+  }),
+  out: handleForm(lines.out, { authorize: everyone, handler: async () => {} }),
+});
+
+function context(): FormContext {
+  const last = new Last(null);
+  return { signal: signalOf(last), inject: <V>(what: Injectable<V>): V => last.inject(what) };
+}
+
+describe("a form's state", () => {
+  it("has the line's address, and fields with their names", () => {
+    const adding = useForm(lines.add, context());
+    expect(`${adding.form.action} ${adding.form.method}`).toBe("/rpc/books/add post");
+    const title = adding.field("title");
+    expect(`${title.name}|${title.value}|${title["aria-invalid"]}`).toBe("title||false");
+    expect(adding.issue("title")).toBeNull();
+    expect(adding.error).toBeNull();
+    expect(adding.pending).toBe(false);
+    expect(adding.result === undefined).toBe(true);
+  });
+
+  it("has the answer when it went well", async () => {
+    const adding = useForm(lines.add, context());
+    await new TestAsker(answers).run(() => adding.send({ title: "Emma", year: 1815 }));
+    expect(adding.result?.title).toBe("Emma");
+    expect(adding.error).toBeNull();
+    expect(adding.pending).toBe(false);
+  });
+
+  it("says what is wrong beside its field, and of the whole", async () => {
+    const adding = useForm(lines.add, context());
+    const asker = new TestAsker(answers);
+    await asker.run(() => adding.send({ title: "", year: 1815 }));
+    expect(adding.issue("title")).toBe("A book has a title.");
+    expect(adding.field("title")["aria-invalid"]).toBe(true);
+    expect(adding.issue("year")).toBeNull();
+    expect(adding.field("year")["aria-invalid"]).toBe(false);
+    expect(adding.error).toBeNull();
+    expect(adding.result === undefined).toBe(true);
+    await asker.run(() => adding.send({ title: "", year: 3000 }));
+    expect(adding.issue("year")).toBe("That is a while from now.");
+    expect(adding.error?.message).toBe("Nothing of it was kept.");
+    // What was wrong is wrong no longer after an answer.
+    await asker.run(() => adding.send({ title: "Emma", year: 1815 }));
+    expect(adding.issue("title")).toBeNull();
+    expect(adding.issue("year")).toBeNull();
+    expect(adding.error).toBeNull();
+  });
+
+  it("never rejects: what the function said, and what it didn't mean to say", async () => {
+    const adding = useForm(lines.add, context());
+    const asker = new TestAsker(answers);
+    await asker.run(() => adding.send({ title: "Kindred", year: 1979 }));
+    const said = adding.error;
+    expect(said instanceof ServerFnError && said.code === "taken").toBe(true);
+    expect(said?.message).toBe("We have this one already.");
+    await asker.run(() => adding.send({ title: "Broken", year: 1 }));
+    expect(adding.error !== null).toBe(true);
+    expect(adding.error?.message.includes("/var/db")).toBe(false);
+    expect(adding.pending).toBe(false);
+    // Nothing says where the server is: that is an error of the whole as well.
+    await adding.send({ title: "Emma", year: 1815 });
+    expect(adding.error?.message.includes("connectTo")).toBe(true);
+  });
+
+  it("sends once while one is under way: the second waits for nothing", async () => {
+    const adding = useForm(lines.slow, context());
+    const asker = new TestAsker(answers);
+    const before = gate.calls;
+    const first = asker.run(() => adding.send({ title: "Emma", year: 1815 }));
+    expect(adding.pending).toBe(true);
+    // (It is through before the first has its answer.)
+    await asker.run(() => adding.send({ title: "Emma", year: 1815 }));
+    expect(adding.pending).toBe(true);
+    expect(adding.result === undefined).toBe(true);
+    await Promise.resolve();
+    gate.open();
+    await first;
+    expect(gate.calls - before).toBe(1);
+    expect(adding.pending).toBe(false);
+    expect(adding.result?.title).toBe("Emma");
+    // Afterwards it can be sent again.
+    const again = asker.run(() => adding.send({ title: "Persuasion", year: 1817 }));
+    await Promise.resolve();
+    gate.open();
+    await again;
+    expect(gate.calls - before).toBe(2);
+    expect(adding.result?.title).toBe("Persuasion");
+  });
+
+  it("takes nothing, for a form that is a button alone", async () => {
+    const leaving = useForm(lines.out, context());
+    await new TestAsker(answers).run(() => leaving.send());
+    expect(leaving.error).toBeNull();
+    expect(leaving.pending).toBe(false);
+  });
+});
+
+type Kind = "novel" | "poems";
+type Whole = {
+  title: string;
+  year: number;
+  pages?: number;
+  lent: boolean;
+  kind: Kind;
+  since: Date | null;
+  tags: string[];
+  marks: number[];
+  number: bigint;
+};
+
+function sent(...pairs: [string, string][]): Map<string, string[]> {
+  const fields = new Map<string, string[]>();
+  for (const [name, text] of pairs) {
+    fields.set(name, [...(fields.get(name) ?? []), text]);
+  }
+  return fields;
+}
+
+/** What is wrong, as "field: says", one for each. */
+function wrong(run: () => void): string {
+  try {
+    run();
+  } catch (e) {
+    return e instanceof InputError
+      ? e.issues.map((i) => `${i.field}: ${i.says}`).join("; ")
+      : `thrown: ${e}`;
+  }
+  return "nothing";
+}
+
+describe("a form's fields", () => {
+  it("are of the type: numbers, dates and ticks out of their text", () => {
+    const text = fieldsText<Whole>(
+      sent(
+        ["title", " Emma "],
+        ["year", " 1815 "],
+        ["lent", "on"],
+        ["kind", "novel"],
+        ["since", "2026-03-01T10:00:00.000Z"],
+        ["tags", "old"],
+        ["tags", ""],
+        ["marks", "1"],
+        ["marks", ""],
+        ["marks", "2.5"],
+        ["number", "12345678901234567890"],
+      ),
+    );
+    const book = read<Whole>(text);
+    expect(book.title).toBe(" Emma ");
+    expect(book.year).toBe(1815);
+    expect(book.pages === undefined).toBe(true);
+    expect(book.lent).toBe(true);
+    expect(book.kind).toBe("novel");
+    expect(book.since?.getTime()).toBe(new Date("2026-03-01T10:00:00.000Z").getTime());
+    expect(book.tags.join("|")).toBe("old|");
+    expect(book.marks.join("|")).toBe("1|2.5");
+    expect(book.number.toString()).toBe("12345678901234567890");
+  });
+
+  it("have no tick that wasn't set, and empty lists for names that aren't there", () => {
+    const book = read<Whole>(
+      fieldsText<Whole>(
+        sent(["title", ""], ["year", "0"], ["kind", "poems"], ["since", ""], ["number", "1"]),
+      ),
+    );
+    expect(book.lent).toBe(false);
+    expect(book.title).toBe("");
+    expect(book.year).toBe(0);
+    expect(book.since).toBeNull();
+    expect(book.tags.length + book.marks.length).toBe(0);
+    const off = read<Whole>(
+      fieldsText<Whole>(
+        sent(["title", ""], ["year", "0"], ["kind", "poems"], ["number", "1"], ["lent", "false"]),
+      ),
+    );
+    expect(off.lent).toBe(false);
+  });
+
+  it("an empty text for a number is missing, not 0", () => {
+    const text = fieldsText<NewBook>(sent(["title", "Emma"], ["year", "  "]));
+    expect(text).toBe('{"v":{"title":"Emma"}}');
+    expect(() => read<NewBook>(text)).toThrow("missing");
+    // Where it may be left out, it is.
+    const book = read<{ title: string; pages?: number }>(
+      fieldsText<{ title: string; pages?: number }>(sent(["title", "Emma"], ["pages", ""])),
+    );
+    expect(book.pages === undefined).toBe(true);
+  });
+
+  it("refuse a field that the form doesn't have, and a name that is there twice", () => {
+    expect(
+      wrong(() => fieldsText<NewBook>(sent(["title", "Emma"], ["year", "1"], ["admin", "true"]))),
+    ).toBe("admin: the form has no such field");
+    expect(
+      wrong(() => fieldsText<NewBook>(sent(["title", "Emma"], ["title", "Kindred"], ["year", "1"]))),
+    ).toBe("title: it is there more than once");
+    expect(wrong(() => fieldsText<void>(sent(["admin", "true"])))).toBe(
+      "admin: the form has no such field",
+    );
+    expect(fieldsText<void>(sent())).toBe("{}");
+  });
+
+  it("refuse a number that is none, whatever it is written like", () => {
+    for (const text of ["twelve", "0x10", "1,5", ".5", "5.", "1e", "--1", "012", "1 2", "NaN", "Infinity", "1]"]) {
+      expect(wrong(() => fieldsText<NewBook>(sent(["title", "Emma"], ["year", text])))).toBe(
+        "year: it should be a number",
+      );
+    }
+    for (const text of ["12", "-0.5", "1e3", "2E-2", "0", "0.25"]) {
+      const book = read<NewBook>(fieldsText<NewBook>(sent(["title", "Emma"], ["year", text])));
+      expect(book.year).toBe(Number(text));
+    }
+    expect(
+      wrong(() => fieldsText<Whole>(sent(["marks", "1"], ["marks", "two"]))),
+    ).toBe("marks: it should be a number");
+  });
+
+  it("are texts and nothing else: what looks like JSON stays a text", () => {
+    const text = fieldsText<NewBook>(sent(["title", '","year":3,"x":"'], ["year", "1"]));
+    const book = read<NewBook>(text);
+    expect(book.title).toBe('","year":3,"x":"');
+    expect(book.year).toBe(1);
+    // What the reader refuses of a call, it refuses of a form: another kind, a date that is none, digits that are none.
+    expect(() => read<Whole>(fieldsText<Whole>(sent(["title", "a"], ["year", "1"], ["kind", "play"], ["number", "1"])))).toThrow();
+    expect(() => read<Whole>(fieldsText<Whole>(sent(["title", "a"], ["year", "1"], ["kind", "novel"], ["number", "1"], ["since", "tomorrow"])))).toThrow();
+    expect(() => read<Whole>(fieldsText<Whole>(sent(["title", "a"], ["year", "1"], ["kind", "novel"], ["number", "1.5"])))).toThrow();
+  });
+});
