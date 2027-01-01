@@ -3,7 +3,8 @@
 import { Block, BlockPart } from "./block";
 import { ChildPart } from "./component";
 import { ListPart } from "./list";
-import { Child, removeNodes, Self, TextPart, textOf, type Part } from "./part";
+import { Child, Self, type Part } from "./part";
+import { removeNodes, TextPart, textOf } from "./text";
 import { Cursor } from "./cursor";
 
 /** Puts `v` into the page. */

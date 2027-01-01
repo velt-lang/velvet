@@ -4,16 +4,14 @@ import { DEV } from "./dev";
 import { begun } from "./cx";
 import { told } from "./scopes";
 import { owned, Owner, taking } from "./owner";
-import { Part, removeNodes, Self, type N } from "./part";
-import { part } from "./place-part";
-import { Cursor } from "./cursor";
+import { Part, Self, target, type N, type Place } from "./part";
 import { build, readerNow, Effect, Signal, unread } from "./signal";
 
 export class Begun extends Self {
   /** (For apps alone: what is shown.) */
   declare readonly __part: true;
   private own: Owner;
-  private aside: Node | null = null;
+  private aside: Place | null = null;
   private inner: Part | null = null;
   private failed: { error: unknown } | null = null;
   private is = new Signal(false);
@@ -37,9 +35,9 @@ export class Begun extends Self {
       this.is.value = true;
       return;
     }
-    this.aside = document.createDocumentFragment();
+    this.aside = target.beside();
     try {
-      this.inner = this.make(new Cursor(this.aside, null, false));
+      this.inner = this.make(this.aside);
     } catch (error) {
       this.fail(error);
     }
@@ -50,8 +48,8 @@ export class Begun extends Self {
     return this.is.value;
   }
 
-  private make(at: Cursor): Part {
-    return build(() => owned(this.own, () => part(this.child, at)));
+  private make(at: Place): Part {
+    return build(() => owned(this.own, () => target.part(this.child, at)));
   }
   private look(): void {
     // (Given up, its loads end and look again: it isn't ready by that.)
@@ -67,13 +65,13 @@ export class Begun extends Self {
     this.is.value = true;
   }
 
-  place(at: Cursor): Part {
+  place(at: Place): Part {
     if (this.failed !== null) throw this.failed.error;
     // It lives once, in one place.
-    if (this.shown || !this.own.active) return part(null, at);
+    if (this.shown || !this.own.active) return target.part(null, at);
     this.shown = true;
     if (this.aside === null) this.inner = this.make(at);
-    else at.put(this.aside);
+    else at.put(this.aside.parent);
     this.aside = null;
     for (const run of this.mounts.splice(0)) queueMicrotask(run);
     return new BegunPart(this, this.inner!);

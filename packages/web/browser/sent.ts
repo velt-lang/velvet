@@ -1,5 +1,6 @@
 // What the server's page brought: the values it loaded, those it still sends, and the late content that comes with them.
 
+import { target } from "./part";
 import { flush } from "./signal";
 
 /** What the server's inline scripts write to. */
@@ -44,7 +45,7 @@ const waiting = new Set<Waits>();
 /** Keys that a load has waited for: an answer that comes when nobody does, or a second time for another place, isn't kept, or it would be old when somebody asks. */
 const left = new Set<string>();
 /** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
-export const awaited = (key: string): boolean => document.readyState === "loading" && Object.hasOwn(page.wait ?? {}, key);
+export const awaited = (key: string): boolean => target.loading() && Object.hasOwn(page.wait ?? {}, key);
 export function wait(load: Waits): void {
   listen();
   waiting.add(load);
@@ -78,17 +79,11 @@ let heard: Page["late"];
 function listen(): void {
   const put = page.late;
   if (put === undefined || put === heard) return;
-  // `document.currentScript`, whatever in the page has that name. (Asked for here: only a page has a document.)
-  const running: (this: Document) => Element | null = Object.getOwnPropertyDescriptor(Document.prototype, "currentScript")!.get!;
   page.late = heard = (id) => {
-    // The server's template is the nearest one before the script that says so; what something else put between the two is not ours. (Found by its place, not by
-    // an id: a page has ids and names of its own.)
-    let wrote = id === "" ? null : running.call(document);
-    while (wrote && (wrote = wrote.previousElementSibling) && wrote.localName !== "template");
-    wrote?.remove();
+    target.gone(id);
     arrived();
     flush();
     for (const key of left) forget(key);
   };
-  document.addEventListener("DOMContentLoaded", ended);
+  target.atEnd(ended);
 }
