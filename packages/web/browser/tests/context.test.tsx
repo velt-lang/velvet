@@ -143,3 +143,20 @@ test("an error in onSleep goes to the scope, and the others hear of it all the s
   same([said, root.textContent], [["app"], "no room"]);
   end();
 });
+
+test("a style with the same values in a new object leaves the element alone, and what somebody else gave it", async (root) => {
+  const App = component(({ signal }) => {
+    const n = signal(0);
+    return () => <p style={{ padding: "1px", color: n.value > 1 ? "blue" : "red" }}>{n.value}<button onClick={() => { n.value += 1; }} /></p>;
+  });
+  await shown(App, root);
+  const p = root.querySelector("p")!, { style } = p;
+  style.width = "5px";
+  style.color = "green";
+  press(root);
+  await settled();
+  same([p.textContent, style.color, style.width], ["1", "green", "5px"]);
+  press(root);
+  await settled();
+  same([style.color, style.padding, style.width], ["blue", "1px", "5px"]);
+});

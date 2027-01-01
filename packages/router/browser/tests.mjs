@@ -38,7 +38,7 @@ for (const file of readdirSync(tests).filter((f) => f.endsWith(".test.velt") && 
     stdin: { contents: readFileSync(`${tests}/${file}`, "utf8"), resolveDir: tests, loader: "ts" },
     bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning", define: { __DEV__: "false" }, resolveExtensions: [".ts", ".velt"], loader: { ".velt": "ts" }, external: ["velt/test"], plugins: [files],
   });
-  new Function("require", "sleep", outputFiles[0].text)(() => kit, (ms) => new Promise((done) => setTimeout(done, ms)));
+  new Function("require", outputFiles[0].text)(() => kit);
 }
 for (const [name, run] of all) {
   try {
