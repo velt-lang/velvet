@@ -63,7 +63,12 @@ nothing and needs no picture to work: it is tested with events alone, and a game
 
 - **A finger belongs to what it began on**, until it is lifted: first a button, else its half. Sliding onto a button presses nothing, and a
   thumb that jumps doesn't turn the camera.
-- **"cancel"** and a window that loses the input let go, as keys are let go: a press can't be undone, so it ends.
+- **A "cancel" is no release.** A finger that the system takes ends what it held, and nothing counts as `released` by it: what acts when
+  it is let go (a shot that was charged) doesn't. A window that loses the input lets fingers go as it lets keys go.
+- **The window comes first: one finger, one owner.** A game inside a window of `velvet/native` gets its fingers from its picture's element
+  (`Custom.touched`), not from the window's events: each finger that came down on the picture, from begin to end or cancel, in the picture's
+  points. A finger that came down on an element over it (a button, a drawer, a sheet) never reaches the input map, and the stage sends
+  "cancel" when it takes a finger for itself or the picture ends. A game without elements feeds the window's events as before.
 - **Free of covered edges.** `Input` reads `resize` and `covered`: a corner is the corner of what is free. Before the first of them a game says
   it once, `input.fit(width, height, covered)`.
 - **`input.touch`**: whether the last press was a finger's, by the same rule as the window's `touch` of the plan for looks that adapt (E9): a key, a
@@ -75,7 +80,7 @@ nothing and needs no picture to work: it is tested with events alone, and a game
 ## The picture
 
 `velvet/scene3d/game` stays without a GPU: it gives the places. A small class draws them over a picture, as `Notice` does
-(`thumbs.draw(target, scale, input.thumbs())`): rounds of the 2D renderer, a stick that is only seen while it is held, a button that is
+(`thumbs.draw(target, scale, input.thumbs())`): rounds of a shader of its own, a stick that is only seen while it is held, a button that is
 lighter while down and fades when nothing was touched for a while. Its symbols are given by the game, by the action's name.
 It is a package of its own (point 1 below).
 
@@ -100,7 +105,7 @@ Steps 1 to 3 need no device. 4 and 5 are asked for before they begin.
 ## Open points
 
 1. **Where the picture lives** (decided): a package of its own beside the game's (`packages/thumbs`, `velvet/scene3d/game/thumbs`, standing on
-   `game`, `scene` and `gpu`), so that `game` keeps needing only `math` and `platform`, and a shipped game doesn't need the tools.
+   `game` and `gpu`), so that `game` keeps needing only `math` and `platform`, and a shipped game doesn't need the tools.
 2. **Left-handed players** and places the player moves: the bindings are data, so a page of settings can write others; none is built here.
 3. **Haptics** on a press (Apple advises it): the platform has none yet. Not in this plan.
 4. **Two fingers in the looking half** both turn the camera (their ways add up). A pinch there means nothing in Lamplight.
