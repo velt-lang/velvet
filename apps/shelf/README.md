@@ -22,7 +22,7 @@ of your own each of those lines names the framework's version, `"velvet/web": "0
 because it is in no registry before Velt 0.7.0; after that it is a version too.
 
 **What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no page's script and no window beside it. There is no router either: two pages are told apart
+it goes into a database); there is no window beside it. There is no router either: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
 
 ## How it looks
@@ -31,9 +31,19 @@ by hand in `src/server/site.velt`, which shows how little is needed; a third pag
 out at `/shelf.css` (`SHELF_FILES` names another folder than `public`); after a change to it the server is started again. What is wrong with a
 field has its place beside the field also while it says nothing, so that no button moves under the mouse that presses it.
 
+## With the page's script
+
+Every step works without a script, and is pleasanter with one: what is wrong is said while one types, a form is sent without the page being
+loaded anew, and the list is asked for again by itself. The same components do both: `src/lines.ts` and `src/pages.tsx` are one source for the
+server and for the script, which begins in `page/start.ts` and makes alive what the server wrote.
+
+The server hands out `shelf.js` when the folder of files has one, and writes its tag into the pages then. Making that file is the one thing this
+folder can't do by itself yet: the compiler that this repository is pinned to builds no script for a browser, so the repository has a stand-in
+(`scripts/web/shelf-script.mjs` fills a folder with the stylesheet and the script; `SHELF_FILES` names it).
+
 ## The order in which it was written
 
-1. **The lines** (`src/lines.velt`): every function of the server as one line with the type of what goes in and what comes out, and the rules a type
+1. **The lines** (`src/lines.ts`): every function of the server as one line with the type of what goes in and what comes out, and the rules a type
    can't say (`bookRules`). The page and the server both import this file, and it imports nothing of the server.
 2. **The store** (`src/server/store.velt`) with its tests: people, books, who has which. No request, no session: plain calls. A filter is a text and
    nothing else; `%` and `_` in it find themselves.
@@ -41,7 +51,7 @@ field has its place beside the field also while it says nothing, so that no butt
 4. **Who it is** (`src/server/users.velt`): the session and what `users.signedIn` means.
 5. **The answers** (`src/server/answers.velt`): for each line who may call it (`authorize`), what a caller may do to this very thing (`allows`), the
    rules again (`check`), and what is done. Tested by hand-made requests before any page existed.
-6. **The pages** (`src/pages.velt`): components with `useForm` for each form and `useData` for the list. They ask the server's functions as if those
+6. **The pages** (`src/pages.tsx`): components with `useForm` for each form and `useData` for the list. They ask the server's functions as if those
    stood there.
 7. **The site** (`src/server/site.velt`): which address is which page, who is led where, and the headers of every page.
 8. **The stylesheet** (`public/shelf.css`), when every step worked without it.
