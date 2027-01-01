@@ -108,6 +108,8 @@ the browser, divided by 16, and tells each change while it is open. It is read o
 root: a page's own sheet often sets that (`html { font-size: 62.5% }`), and would make all text small. The browser's zoom is another thing, the
 window's scale, and works as ever.
 
+![The gallery's first page in a browser whose text size is twice the usual: texts and buttons are twice as large, the room between them is as it was](../images/scale/page-200.png)
+
 | Browser | What the element gives |
 |---|---|
 | Chrome, Edge, Firefox on a computer | the browser's own text size. Seen in Chromium on Linux |
