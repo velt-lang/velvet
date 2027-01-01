@@ -1,6 +1,6 @@
 // An input's two ways to a value. Only a page with a `model` on a tag has this in its script: transform.mjs gives it to the templates that need it.
 
-import { effect, owned, owner } from "./owner";
+import { effect, owned, owner, Owner } from "./owner";
 import { Bound, type Model } from "./props";
 import { unread } from "./signal";
 import { decimal } from "./view";
@@ -8,11 +8,13 @@ import { decimal } from "./view";
 declare const __DEV__: boolean;
 
 /** Two ways between an input and `model`, a signal or what reads one. `found`: the server wrote it, and it may have been used before the script was there. What it gives takes the one of the next render. */
-export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound {
+export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound & { end(): void } {
   if (__DEV__ && el.type === "file") throw new Error("model: a file's input has none, a browser lets nobody set it: read its files in onChange");
   const model = new Bound(of);
   // A checkbox holds true or false, or is one text of a list; a radio button is one text of several; a select of several is a list.
-  const box = el.type === "checkbox", one = el.type === "radio", select = el.localName === "select", many = select && el.multiple, by = owner;
+  const box = el.type === "checkbox", one = el.type === "radio", select = el.localName === "select", many = select && el.multiple;
+  // What is between the two ends with the field: with its component, or before it when its block goes by itself.
+  const by = new Owner(owner);
   const options = <T>(f: (o: HTMLOptionElement) => T): T[] => [...(el as unknown as HTMLSelectElement).options].map(f);
   // (Of several: which of the options, one after the other. The list's own order is the program's.)
   const shown = (): unknown => {
@@ -55,8 +57,9 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     by.onEnd(() => late.disconnect());
   };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
+  // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
-  else show();
+  else owned(by, show);
   const on = (name: string, run: () => void): void => {
     // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
     el.addEventListener(name, run, true);
@@ -71,5 +74,5 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     const now = unread(() => model.value);
     if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
   });
-  return model;
+  return Object.assign(model, { end: () => by.end() });
 }

@@ -21,7 +21,9 @@ that doesn't change what the app itself put there. `portal.ts`: content whose pl
 3. **A form:** what is wrong and since when it is said (touched, tried), the whole form's state, sending once however often one presses, what a server answers
    beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
 4. **Portal** as a component; on a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and comes back.
-5. **Focus:** `ref` to an element, focus on the first field that is wrong.
+5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
+   tag itself, one out of a spread isn't taken). Left: a common app for it, which waits for `ref` and the element's type in the server's half; focus on the
+   first field that is wrong, which waits for the form.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too.
 
 **Common apps:** `form`, `model`, `kinds`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
