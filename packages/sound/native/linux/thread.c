@@ -6,8 +6,6 @@
 
 #include "../device.h"
 
-#define SECOND ((int64_t)1000000000)
-
 typedef struct {
   void (*run)(void *);
   void *context;

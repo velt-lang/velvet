@@ -2,8 +2,10 @@
 // native/linux/thread.c.) The system turns our 48000 frames a second into what the device wants, and goes to another device by
 // itself only where the stream says so: else it says that this one is gone, and another is opened.
 #include <aaudio/AAudio.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "../device.h"
@@ -13,21 +15,34 @@
 struct vsnd_device {
   vsnd_output *output;
   AAudioStream *stream;
-  atomic_int gone, closed;
+  atomic_int gone;
+  // Held while the system's threads are in the output, and while `closed` is set: so once it is set none of them is there, or comes
+  // again. (That AAudioStream_close waits for a call that runs is written nowhere that we know of.)
+  pthread_mutex_t lock;
+  int closed;
 };
 
 // On the system's thread of real-time priority.
 static aaudio_data_callback_result_t fill(AAudioStream *s, void *of, void *into, int32_t frames) {
   (void)s;
-  vsnd_output_take(((vsnd_device *)of)->output, into, frames);
-  return AAUDIO_CALLBACK_RESULT_CONTINUE;
+  vsnd_device *d = of;
+  // (It waits for nobody. Who has the lock is closing it or says that it is lost: then it is silent.)
+  const int ours = !pthread_mutex_trylock(&d->lock);
+  const int open = ours && !d->closed;
+  if (open) vsnd_output_take(d->output, into, frames);
+  else memset(into, 0, (size_t)frames * 2 * sizeof(float));
+  const aaudio_data_callback_result_t next = ours && !open ? AAUDIO_CALLBACK_RESULT_STOP : AAUDIO_CALLBACK_RESULT_CONTINUE;
+  if (ours) pthread_mutex_unlock(&d->lock);
+  return next;
 }
 // Headphones were pulled out, or the system took the device. Closing is the output's thread's, never done here.
 static void lost(AAudioStream *s, void *of, aaudio_result_t why) {
   (void)s, (void)why;
   vsnd_device *d = of;
   atomic_store(&d->gone, 1);
-  if (!atomic_load(&d->closed)) vsnd_output_look(d->output);
+  pthread_mutex_lock(&d->lock);
+  if (!d->closed) vsnd_output_look(d->output);
+  pthread_mutex_unlock(&d->lock);
 }
 
 vsnd_device *vsnd_device_open(vsnd_output *o) {
@@ -38,6 +53,7 @@ vsnd_device *vsnd_device_open(vsnd_output *o) {
     return NULL;
   }
   d->output = o;
+  pthread_mutex_init(&d->lock, NULL);
   AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
   AAudioStreamBuilder_setChannelCount(b, 2);
   AAudioStreamBuilder_setSampleRate(b, VSND_RATE);
@@ -74,7 +90,9 @@ double vsnd_device_latency(vsnd_device *d) {
   return ahead > 0 ? ahead : 0;
 }
 void vsnd_device_close(vsnd_device *d) {
-  atomic_store(&d->closed, 1);
+  pthread_mutex_lock(&d->lock);
+  d->closed = 1;
+  pthread_mutex_unlock(&d->lock);
   AAudioStream_requestStop(d->stream);
-  AAudioStream_close(d->stream); // comes back when `fill` is called no more
+  AAudioStream_close(d->stream);
 }
