@@ -14,8 +14,27 @@ export const blocks = {
   name: "blocks",
   setup(build) {
     build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
+    // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it: a `.ts`, or a script as a package that comes built has it.
+    build.onLoad({ filter: /\.(?:ts|[cm]?jsx?)$/ }, (args) => {
+      // (The page's half itself, the files beside this one, takes it in by its own imports.)
+      if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE) return undefined;
+      const text = readFileSync(args.path, "utf8");
+      // (Nor is the framework's own file of a style's rules a script that writes the word: it comes with the code it would ask for.)
+      const contents = args.path.endsWith("/web-html/src/style.ts") ? text : withStyle(text, withData(text));
+      return contents !== text ? { contents, loader: args.path.endsWith(".ts") ? "ts" : args.path.endsWith("x") ? "jsx" : "js" } : undefined;
+    });
   },
 };
+
+const HERE = new URL(".", import.meta.url).pathname;
+/** A file that writes `useData` anywhere takes in what loads; no other does, so a page without data has none of its code. */
+export const withData = (text) => (text.includes("useData") ? `import "ui/data";\n${text}` : text);
+/**
+ * A file that writes the word `style` takes in what does a style as an object out of a spread (styled.ts): an object with a style in it is written with that
+ * word somewhere, in an app or in a package, so a spread that holds one finds the code; a page where nobody writes the word has none of it. `source`: the
+ * file as it was written (what is made of a `.tsx` names `style` itself); `out`: what is built.
+ */
+export const withStyle = (source, out) => (/\bstyle\b/.test(source) ? `import "ui/style";\n${out}` : out);
 
 export function transform(path, text) {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
@@ -154,7 +173,7 @@ export function transform(path, text) {
 
   const body = source(file);
   const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "rawHtml as _h"];
-  return `import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`;
+  return withStyle(text, withData(`import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`));
 }
 
 /** JSX's rule for white space: lines are trimmed and joined with one space. */
