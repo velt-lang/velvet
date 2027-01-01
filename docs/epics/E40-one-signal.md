@@ -19,22 +19,27 @@ other is refused. The lane: [L2](../framework/L2-reactive.md).
 |---|---|---|
 | a signal from a store, for a prop `Signal<T>` | refused in a window | taken |
 | `signal(record)`, a `Record<string, T>` | a window and a page give the record itself, the framework's Velt half a `Signal` around it | the record itself |
-| `signal({ … }).$set(next)` | a window alone | open, see below |
+| all fields of an object at once | `state.$set(next)`, in a window alone | `replace(state, next)` |
 | `signal([ … ])` | a `Signal`, `.value` | the same |
-| a list in a `Signal` that is changed in place, `rows.value.push(x)` | shown by a window, not by a page | open, see below |
+| a list in a `Signal` that is changed in place, `rows.value.push(x)` | shown by a window, not by a page | shown |
 | `computed` made in an owner | a window's ends with its owner, the framework's lasts as long as it is held | ends with its owner; where there is none it lasts as long as it is held |
 
 **`computed` keeps the window's promise,** as an app may count on it: made under a condition, `if (user.value !== null) { name = computed(() => user.value!.name); }` in an
 effect, it is never worked out while that effect waits to run again. One that only lasts as long as it is held would read what is gone; the trial showed it.
 
-## To decide
+**In a cleanup or `onUnmounted`** a computed value is worked out from what is there then, in every target, today and afterwards: one that reads what is gone has to take that
+into account.
 
-1. **`$set` on a server.** A plain object has no such function, and Velt refuses to call it one that has: an object's form is fixed. Each `signal({ … })` of a request would be
-   copied into another object with a function in it, which holds that object in turn (a ring, which has to be collected), and `$set` stood among its keys. So not for
-   nothing. Proposal: **a function for all targets, `replace(state, next)`,** which sets every field and takes away what isn't there any more; `$set` stays in a window, as
-   a short word for it. No app and no package of ours calls `$set` today.
-2. **A list in a `Signal`, changed in place.** The README says "a change made in place is shown". A page's `Signal` doesn't keep that. Proposal: the page follows lists, Maps
-   and Sets in a `Signal` too, as it does in an object; that is the page's lane, and has its size in the script to mind.
+## Decided
+
+1. **`replace(state, next)` in every target,** from `velvet/reactive` and given on by `velvet`: it sets every field and takes away what isn't there any more. `$set` goes, in a window
+   too; no app and no package of ours calls it. A plain object of a server has no such function, and Velt's objects have a fixed form: each `signal({ … })` of a request would be copied
+   into another object with a function in it that holds that object in turn, and `$set` stood among its keys. So one word for all, that costs nothing.
+2. **Lists, Maps and Sets stay in a `Signal`,** `.value`, in every target.
+3. **A page follows a list in a `Signal` that is changed in place,** as a window does: one file has to behave the same. That is the page's lane, and its script may not grow past
+   its budget; if it would, it stands in a file that only a page with such a list takes in. A common app shows it on all targets.
+
+For who comes from SignalX, a line in the docs: `state.$set(next)` is `replace(state, next)` here, and a list, a `Map` or a `Set` has `.value`.
 
 ## How others do it
 
@@ -61,7 +66,7 @@ Not before the window shows components of the core and the two changes of `useDa
 3. **One `Signal`:** the hook hands out what is held, `src/signal.velt` keeps `signal()` alone. `Dep` stays for the fields of objects.
 4. **One `Computed`,** with the window's promise. Tried: cheaper to read and to keep up to date, a little dearer to make, as the hook for objects puts a second function around the
    first. The step takes that away (the hook runs the function and doesn't wrap it); if a window still pays in sum, there stay two, and this page says why.
-5. **`replace`,** when 1 above is decided, and then the old names as thin functions: `src/frame` is the package's form (step 3 of L2's page).
+5. **`replace`,** with its tests and a place in a common app, and `$set` goes. Then the old names as thin functions: `src/frame` is the package's form (step 3 of L2's page).
 
 **What it may cost:** a window nothing in sum, in instructions, in what is taken from memory and in what stays there: 10,000 rows as plain tags and as components, and `heapcount`.
 `heapcount` has limits that are to be lowered with step 3, as controls take less. Lists that are changed in place get a little dearer by the hook. To try there: to ask for
