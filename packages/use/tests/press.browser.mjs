@@ -58,14 +58,13 @@ await withBrowser(folder, { path: process.env.BROWSER, flags: process.platform =
   // (A browser without a window hands out blur only to a page that is told it has the focus.)
   await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await open("");
+  // By the keyboard the field speaks at once, in the same turn: the focus goes on, and no press is under way.
+  const atOnce = await tab.evaluate('(() => { window.again(); document.querySelector("#other").focus(); return document.querySelector("#wrong").textContent; })()');
+  must(atOnce === "A book has a title.", `left by the keyboard, the field said "${atOnce}" at once`);
+
   await mouse();
   await said();
   must((await state()).submits === 1, `a mouse's press on the button under the field reached it ${(await state()).submits} times, not once`);
-
-  // By the keyboard the field speaks at once: the focus goes on, and no press is under way.
-  await tab.evaluate("window.again()");
-  await tab.evaluate('document.querySelector("#other").focus()');
-  must((await state()).says === "A book has a title.", "left by the keyboard, the field said nothing at once");
 
   await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await tab.send("Emulation.setEmitTouchEventsForMouse", { enabled: false });
