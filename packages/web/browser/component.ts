@@ -29,7 +29,7 @@ export class ChildPart extends Part {
     const cx = new Context(props, own);
     const render = build(() => owned(own, () => (c.setup ? c.setup(cx) : () => c(props)) as () => unknown));
     unread(() => { for (const f of cx.created) f(); });
-    const more = cx.loads?.halves(at);
+    const more = cx.loads?.marks(at);
     let first = true;
     const show = cx.around?.(render) ?? render;
     this.effect = new Effect(guarded(own, () => {
@@ -38,13 +38,7 @@ export class ChildPart extends Part {
       if (!first) unread(() => { for (const f of cx.updated) f(); });
       first = false;
     }), own.depth, true, (e) => this.made(e));
-    more?.((at) => {
-      this.inner!.end();
-      this.inner = null;
-      this.at = at;
-      first = true;
-      this.effect.go();
-    });
+    more?.();
   }
 
   /** The owner ends it too: what is half made when something fails has no part that would. */

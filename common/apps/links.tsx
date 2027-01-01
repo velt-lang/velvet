@@ -23,6 +23,7 @@ export const App = component(({ signal }) => {
       <img id="picture" src={PICTURE} />
       <img id="script" src={now.value} />
       <iframe id="frame" src={now.value} />
+      <object id="object" data={now.value} />
       <form id="form" action={now.value}>
         <button id="send" type="button" formaction={now.value}>Send</button>
       </form>

@@ -9,7 +9,7 @@ import type { History } from "./history";
 import type { Item, Seat, Started } from "./seat";
 import { Spot } from "./spot";
 import { Steps } from "./steps";
-import { MOST, type Table } from "./table";
+import { MOST, type Found, type Table } from "./table";
 
 /** What a page's half and Velt's do each in their way. */
 export abstract class Half {
@@ -23,6 +23,13 @@ export abstract class Half {
   abstract around(item: Item): Child;
   /** What a layout has in its slot: the next level. */
   abstract inside(): Child;
+  /**
+   * What a server's guards said of the first page, which is taken over now: "in" or "missing". Anything else is no answer, and they are asked here: there was no
+   * server, they failed there, or they sent elsewhere when the page was on its way already.
+   */
+  told(): any {
+    return null;
+  }
   /** The page one is at is about to change; what is on the screen is still the old one. */
   leaves(): void {}
   /**
@@ -36,7 +43,10 @@ export abstract class Half {
 export type All = { readonly table: Table; readonly options: any };
 
 /** Somebody who has to be asked before one leaves. */
-type Leaving = { readonly unsaved: () => boolean; readonly may: () => boolean | Promise<boolean> };
+export type Leaving = {
+  readonly unsaved: () => boolean;
+  readonly may: () => boolean | Promise<boolean>;
+};
 
 /** What is begun and waits for its data. `show`: once it has them. */
 type Under = { readonly seat: Seat; readonly begun: Started; readonly show: () => void };
@@ -50,17 +60,15 @@ export class Moves {
   /** Where one is. */
   readonly now: Signal<Spot>;
   /** A change is under way. */
-  readonly under: Signal<boolean> = new Signal<boolean>(false);
+  readonly under: Signal<boolean>;
   /** What a guard threw: for the error scope around the pages. */
-  readonly fault: Signal<Error | null> = new Signal<Error | null>(null);
+  readonly fault: Signal<Error | null>;
   /** Where the outermost level is shown; null: nowhere yet. */
   root: Seat | null = null;
-  before: Guard<Move>[] = [];
+  readonly before: Signal<readonly Guard<Move>[]>;
   /** (Followed, for who wants to know whether something isn't saved.) */
-  readonly leaving: Signal<readonly Leaving[]> = new Signal<readonly Leaving[]>([]);
-  after: ((move: Move) => void)[] = [];
-  /** A server has asked for the first page already, and wrote what is taken over now. */
-  taken: boolean = false;
+  readonly leaving: Signal<readonly Leaving[]>;
+  readonly after: Signal<readonly ((move: Move) => void)[]>;
   #ended: boolean = false;
   /** Whether the first page has been let in. */
   isOpen: boolean = false;
@@ -83,7 +91,18 @@ export class Moves {
     this.#steps = new Steps(history);
     this.half = half;
     this.stores = stores;
-    this.now = new Signal<Spot>(new Spot(all.table.reach(history.address)));
+    // (A server shows once: nothing there follows a signal, so these are plain fields there.)
+    const { stays } = half;
+    this.now = new Signal<Spot>(this.#spot(all.table.reach(history.address), null), stays);
+    this.under = new Signal<boolean>(false, stays);
+    this.fault = new Signal<Error | null>(null, stays);
+    this.before = new Signal<readonly Guard<Move>[]>([], stays);
+    this.leaving = new Signal<readonly Leaving[]>([], stays);
+    this.after = new Signal<readonly ((move: Move) => void)[]>([], stays);
+  }
+
+  #spot(found: Found, before: Spot | null): Spot {
+    return new Spot(found, before, this.half.stays);
   }
 
   /** The first page may be shown: who stands around the pages has been set up, and has said what it asks. True: now. */
@@ -91,15 +110,16 @@ export class Moves {
     if (this.isOpen) {
       return true;
     }
-    if (this.half.stays && this.#unheard === null) {
-      this.#unheard = listened(this.history, this);
-    }
-    const first = this.now.peek();
-    if (!this.taken && this.guards(first, null, "start").length > 0) {
+    this.#unheard ??= listened(this.history, this);
+    const told = this.half.told();
+    if (told === "missing") {
+      this.now.value = this.#spot(this.all.table.find(this.history.address, true), null);
+    } else if (told !== "in" && this.guards(this.now.peek(), null, "start").length > 0) {
+      // (Nothing of a page is shown that only might have been let in.)
       void this.#change(this.history.address, "start", false);
       return false;
     }
-    this.#show(first, "start", false);
+    this.#show(this.now.peek(), "start", false);
     return true;
   }
 
@@ -145,10 +165,8 @@ export class Moves {
   /** What is begun has its data. */
   arrived(): void {
     const waits = this.#waits;
-    if (waits !== null) {
-      this.#waits = null;
-      waits.show();
-    }
+    this.#waits = null;
+    waits?.show();
   }
 
   /** What is new stands in its place: `item`, where a level is. */
@@ -156,9 +174,7 @@ export class Moves {
     this.#say(item);
     const next = this.#next;
     this.#next = null;
-    if (next !== null) {
-      next();
-    }
+    next?.();
   }
 
   #say(item: Item | null): void {
@@ -170,7 +186,7 @@ export class Moves {
     this.half.arrives(move, item, this.#still);
     this.#telling = true;
     try {
-      for (const run of [...this.after]) {
+      for (const run of this.after.peek()) {
         run(move);
       }
     } finally {
@@ -182,8 +198,7 @@ export class Moves {
   giveUp(): void {
     this.#turn += 1;
     this.#drop();
-    this.#home();
-    this.#rest();
+    this.#stay();
   }
 
   /** The app has ended: it listens to nobody any more, and goes nowhere. */
@@ -193,9 +208,9 @@ export class Moves {
     this.#unheard?.();
     this.#unheard = null;
     this.root = null;
-    this.before = [];
+    this.before.value = [];
     this.leaving.value = [];
-    this.after = [];
+    this.after.value = [];
   }
 
   #drop(): void {
@@ -231,8 +246,9 @@ export class Moves {
   }
 
   /** A change comes to nothing: the history goes back to the page that is shown, when it has left it. */
-  #home(): void {
+  #stay(): void {
     void this.#walk(0, this.#turn);
+    this.#rest();
   }
 
   /** Whether something isn't saved, whoever says so. */
@@ -245,7 +261,7 @@ export class Moves {
     const { stores } = this;
     const move: Move = { to: to.place, from: from?.place ?? null, way };
     const enter: any = ends(from, to) ? to.found.page?.options?.beforeEnter : undefined;
-    const all = this.before.map((guard) => (): any => guard(move, stores));
+    const all = this.before.peek().map((guard) => (): any => guard(move, stores));
     return enter === undefined ? all : [...all, () => enter(to.at, stores)];
   }
 
@@ -258,18 +274,20 @@ export class Moves {
     this.#turn += 1;
     const turn = this.#turn;
     const from = this.isOpen ? this.now.peek() : null;
-    const first = new Spot(this.all.table.reach(address), from);
+    const first = this.#spot(this.all.table.reach(address), from);
     if (!gone) {
       // (Steps that the history has still to tell of were asked for before this. After one of them they are the newer ones.)
       this.#steps.overtaken();
     }
-    if (from !== null && from.place.href === first.place.href) {
+    if (from?.place.href === first.place.href) {
       // (Two entries with one address: then it is the page of this one as well.)
       if (gone) {
         this.#steps.shown();
+        // (Each was scrolled in its own way all the same.)
+        this.half.leaves();
+        this.half.arrives({ to: first.place, from: from!.place, way }, null, false);
       }
-      this.#home();
-      this.#rest();
+      this.#stay();
       return;
     }
     this.under.value = true;
@@ -299,14 +317,13 @@ export class Moves {
     } catch (e) {
       if (turn === this.#turn) {
         this.fault.value = e instanceof Error ? e : new Error(`${e}`);
-        this.#home();
-        this.#rest();
+        this.#stay();
       }
     }
   }
 
   async #mayLeave(turn: number): Promise<boolean> {
-    for (const { unsaved, may } of [...this.leaving.peek()]) {
+    for (const { unsaved, may } of this.leaving.peek()) {
       if (unsaved()) {
         const said: any = may();
         const yes: any = said instanceof Promise ? await said : said;
@@ -329,11 +346,11 @@ export class Moves {
         return to;
       }
       if (answer === "missing") {
-        return new Spot(table.find(to.place.href, true), from);
+        return this.#spot(table.find(to.found.address, true), from);
       }
       last = to;
-      to = new Spot(table.reach(answer.place.href), from);
-      if (from !== null && to.place.href === from.place.href) {
+      to = this.#spot(table.reach(answer.href), from);
+      if (to.place.href === from?.place.href) {
         return to;
       }
     }
@@ -344,13 +361,13 @@ export class Moves {
     );
   }
 
-  /** What the first guard says that has something against it. (A place in an object: a class is no part of a union with texts here.) */
+  /** What the first guard says that has something against it. "missing", or a place; null: nobody has. */
   async #answer(to: Spot, from: Spot | null, way: Way, turn: number): Promise<any> {
     for (const asks of this.guards(to, from, way)) {
       const said: any = asks();
       const answer: any = said instanceof Promise ? await said : said;
       if (answer !== null || turn !== this.#turn) {
-        return answer === "missing" || answer === null ? answer : { place: answer };
+        return answer;
       }
     }
     return null;
@@ -358,9 +375,8 @@ export class Moves {
 
   /** The outermost level that is another one begins what is new. Where nobody shows that level nothing is begun, and it finds its own when it comes. */
   #begin(to: Spot, way: Way, from: Spot | null, still: boolean): void {
-    if (from !== null && from.place.href === to.place.href) {
-      this.#home();
-      this.#rest();
+    if (from?.place.href === to.place.href) {
+      this.#stay();
       return;
     }
     const same = from === null ? 0 : from.common(to);
@@ -401,11 +417,12 @@ export class Moves {
     if (from !== null) {
       this.half.leaves();
     }
-    const { href } = to.place;
+    // (Not the place's own: what the route doesn't know of the query may be for somebody else, who reads it later.)
+    const { address } = to.found;
     if (way === "push") {
-      this.history.push(href);
-    } else if (this.history.address !== href && href !== "") {
-      this.history.replace(href);
+      this.history.push(address);
+    } else if (this.history.address !== address) {
+      this.history.replace(address);
     }
     this.isOpen = true;
     this.#steps.shown();

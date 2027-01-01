@@ -59,13 +59,14 @@ in one turn; ours does too.
 
 Not before the window shows components of the core and the two changes of `useData` are in: they touch the same lines.
 
-1. **Tests first** (done)**.** Common apps, on the server, the page and the window: `shared` (a store's signal and a component's own, each given to the same component), and `record` (a `Record`
+1. **Tests first (done).** Common apps, on the server, the page and the window: `shared` (a store's signal and a component's own, each given to the same component), and `record` (a `Record`
    as state: a name comes, changes, goes; its keys walked), which doesn't compile in the framework's Velt half before step 2 and comes with it. `shared` is green in a window
    already, as an app there has one import and so one class. What is refused today is a file with `velvet/core`'s signal beside one with `velvet/native`'s: a test in the window's package.
 2. **`signal(record)`** (done) gives the record itself in the framework's half: its type and `isLiteral` in `frame/cells.velt`; the types' promises in `common/types`.
-3. **One `Signal`** (done)**:** the hook hands out what is held, `src/signal.velt` keeps `signal()` alone. `Dep` stays for the fields of objects.
-4. **One `Computed`,** with the window's promise. Tried: cheaper to read and to keep up to date, a little dearer to make, as the hook for objects puts a second function around the
-   first. The step takes that away (the hook runs the function and doesn't wrap it); if a window still pays in sum, there stay two, and this page says why.
+3. **One `Signal` (done):** the hook hands out what is held, `src/signal.velt` keeps `signal()` alone. `Dep` stays for the fields of objects.
+4. **One `Computed` (done),** with the window's promise: it ends with what it was made in, and keeps its last value (`docs/framework/L2-reactive.md` says what a page does). The hook
+   for objects is told where the work on a value begins and ends, and puts no second function around it. What makes a value is with the graph alone, never with the
+   `Computed`: an object that holds a value made from itself would never go. Cheaper to make, to read and to keep up to date than the window's was.
 5. **`replace`,** with its tests and a place in a common app, and `$set` goes. Then the old names as thin functions: `src/frame` is the package's form (step 3 of L2's page).
 
 **What it may cost:** a window nothing in sum, in instructions, in what is taken from memory and in what stays there: 10,000 rows as plain tags and as components, and `heapcount`.

@@ -1,6 +1,7 @@
 import { Signal } from "velvet/reactive/frame";
 import type { Child } from "./element";
-import { hasShape, readTrusted, writeShaped } from "./wire";
+import { Questions, Running } from "./question";
+import { writeScript } from "./wire";
 
 /** What tells one load from another: a text, or parts. Null: nothing to load yet. */
 export type DataKey = string | (string | number | boolean | null)[] | null;
@@ -46,12 +47,12 @@ export abstract class Load {
   }
   /** Asks; done when the state has the answer or the error. Never rejects. */
   abstract run(signal: AbortSignal): Promise<void>;
-  /** For the page's script: the answer as `velvet/core/wire` writes it, null when it failed. One that can't be written has failed by that, so it is asked before a render. */
+  /** What is asked about its key is another one now: who of those that are shown runs next asks it anew, for all. */
+  abstract spoil(): void;
+  /** Nobody wants the answer for it any more; `run` begins it again. For a target that keeps what it shows. */
+  abstract leave(): void;
+  /** For the page's script: the answer as an expression in it, null when it failed. One that can't be written has failed by that, so it is asked before a render. */
   abstract sent(): string | null;
-  /** Whether what is sent has things in it that JSON has no word for: then its shape stands beside it. */
-  abstract get shaped(): bool;
-  /** The other way: what the server sent. `signal`, as `run` would be given it: what is asked later ends with that. */
-  abstract take(json: string | null, signal?: AbortSignal): void;
 }
 
 /** A value that is waited for. What the server loaded is in the page; the browser doesn't ask for it again. */
@@ -62,19 +63,30 @@ export class AsyncState<T> extends Load {
   /** The last answer, or none. (A `T | undefined` can't be made JSON.) */
   private last: T[] = [];
   private failed: Error | null = null;
-  /** Which question's answer counts: the newest. */
+  /** Whose answer counts: that of who waited last. */
   private turn: i64 = 0;
-  /** Whose the questions are: aborted when nobody wants an answer any more. */
-  private wanted: AbortSignal | null = null;
-  /** Ends the question that is under way. Only where it can be asked again: a target that shows once asks once. */
-  private under: AbortController | null = null;
+  /** The question it waits for, and its part in that. Only where one may leave before the answer: a target that shows once asks once. */
+  private asks: Running<T> | null = null;
+  private work: Promise<void> | null = null;
   private readonly again: bool;
+  private readonly shared: Questions;
+  /** Nobody wants an answer any more: the request is over, or the component has ended. */
+  private wanted: AbortSignal | null = null;
+  private gone: bool = false;
 
-  constructor(key: string, ask: (context: FetchContext) => Promise<T>, late: bool, followed: bool) {
+  /** `shared`: the questions under way of its request or app. */
+  constructor(
+    key: string,
+    ask: (context: FetchContext) => Promise<T>,
+    late: bool,
+    followed: bool,
+    shared: Questions = new Questions(),
+  ) {
     super(key, late);
     this.ask = ask;
     this.steps = new Signal<number>(0, followed);
     this.again = followed;
+    this.shared = shared;
   }
 
   get state(): AsyncStateName {
@@ -91,35 +103,36 @@ export class AsyncState<T> extends Load {
     this.told = this.failed?.message ?? null;
     return this.failed;
   }
-  /** The question `turn` has its answer: is it the newest? Then nothing is under way any more, and the next has nothing to abort. */
-  private through(turn: i64): bool {
-    if (turn !== this.turn) {
-      return false;
-    }
-    this.under = null;
-    return true;
-  }
   /** The key is another one now: no value, "pending", and what was asked before is aborted. */
   rekey(key: string): void {
+    this.leaves();
     this.key = key;
     this.last = [];
     this.failed = null;
     this.told = null;
-    this.turn += 1;
-    this.under?.abort();
-    this.under = null;
     this.become(key === "" ? "idle" : "pending");
   }
   /**
-   * Asks again; the old value, or why the last question failed, stays until the answer is there, and a question that is under way is
-   * aborted. Without a key it asks nothing, nor after the end of who asked.
+   * Asks again, for all who wait for the same; the old value, or why the last question failed, stays until the answer is there, and a question that is
+   * under way is aborted. Without a key it asks nothing, nor after the end of who asked.
    */
   refresh(): void {
     const { wanted } = this;
-    if (this.key === "" || (wanted !== null && wanted.aborted)) {
+    if (this.key === "" || this.gone || (wanted !== null && wanted.aborted)) {
       return;
     }
+    this.spoil();
     void this.run(wanted ?? new AbortController().signal);
+  }
+  spoil(): void {
+    const asks = this.shared.find<T>(this.key);
+    if (asks !== null) {
+      asks.stale = true;
+    }
+  }
+  leave(): void {
+    this.gone = true;
+    this.leaves();
   }
   match<R = Child>(arms: MatchArms<T, R>): R | undefined {
     switch (this.state) {
@@ -142,37 +155,70 @@ export class AsyncState<T> extends Load {
   }
 
   run(signal: AbortSignal): Promise<void> {
-    this.turn += 1;
-    const { turn } = this;
+    const { key, shared } = this;
     this.wanted = signal;
-    let own = signal;
-    if (this.again) {
-      this.under?.abort();
-      const under = new AbortController();
-      this.under = under;
-      own = AbortSignal.any([signal, under.signal]);
+    this.gone = false;
+    const found = shared.find<T>(key);
+    const asks = found ?? new Running<T>();
+    if (found === null) {
+      shared.add(key, asks);
     }
+    if (found === null || found.stale) {
+      const { ask } = this;
+      asks.put(
+        (context) => ask(context),
+        this.again ? null : signal,
+        () => shared.forget(key, asks),
+      );
+    }
+    if (this.work !== null && this.asks === asks) {
+      // It waits for that already.
+      return this.work;
+    }
+    this.leaves();
+    const { turn } = this;
+    asks.join();
     this.become(this.name === "ready" || this.name === "refreshing" ? "refreshing" : "pending");
-    return this.question(own).then(
+    const work = asks.answer.then(
       (value) => {
-        if (this.through(turn)) {
+        if (turn === this.turn) {
+          this.through();
           this.last = [value];
           this.answered();
         }
       },
       (e: unknown) => {
-        if (this.through(turn)) {
+        if (turn === this.turn) {
+          this.through();
           this.fails(e);
         }
       },
     );
+    if (this.again) {
+      this.asks = asks;
+      this.work = work;
+    }
+    return work;
+  }
+  private through(): void {
+    this.asks = null;
+    this.work = null;
+  }
+  /** What it waits for is for the others who do; with the last of them it is aborted. */
+  private leaves(): void {
+    const { asks } = this;
+    this.turn += 1;
+    this.through();
+    if (asks !== null && asks.leave()) {
+      this.shared.forget(this.key, asks);
+    }
   }
   sent(): string | null {
     if (this.name !== "ready") {
       return null;
     }
     try {
-      return writeShaped<T>(this.last[0]);
+      return writeScript<T>(this.last[0]);
     } catch (e) {
       // (The page will have no value either.)
       this.last.pop();
@@ -180,28 +226,7 @@ export class AsyncState<T> extends Load {
       return null;
     }
   }
-  get shaped(): bool {
-    return hasShape<T>();
-  }
-  take(json: string | null, signal?: AbortSignal): void {
-    this.wanted = signal ?? null;
-    if (json === null) {
-      this.failed = new Error("this could not be loaded");
-      this.become("errored");
-    } else {
-      this.last = [readTrusted<T>(json)];
-      this.answered();
-    }
-  }
 
-  /** One that throws at once has failed, as one that is refused later. */
-  private question(signal: AbortSignal): Promise<T> {
-    try {
-      return this.ask({ signal });
-    } catch (e) {
-      return Promise.reject(e);
-    }
-  }
   private fails(e: unknown): void {
     this.failed = e instanceof Error ? e : new Error(`${e}`);
     this.become("errored");

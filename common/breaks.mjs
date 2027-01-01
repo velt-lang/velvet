@@ -1,5 +1,6 @@
 // common: proves that the common apps can fail: makes each break of breaks.txt in a copy, and the app it names has to be red then
-// ("signals": the shared tests of the page's signals; "tests": the page's own, packages/web/browser/tests).
+// ("signals": the shared tests of the page's signals; "tests": the page's own, packages/web/browser/tests; "before": what the server's small script does
+// before the page's own is there, packages/web-ssr/tests/early.test.mjs, which breaks it in the page).
 // usage: node breaks.mjs <a folder to work in> [a part of the lines to try]. $COMMON_NODE and $BROWSER as for page/run.mjs.
 
 import { execFile } from "node:child_process";
@@ -19,6 +20,11 @@ async function one([file, text, instead, app], i) {
   const was = readFileSync(at, "utf8");
   const tell = (word, why) => { if (word !== "ok  ") bad++; console.log(`${word} ${file}: ${text.slice(0, 70)} -> ${instead.slice(0, 40)}: ${why}`); };
   if (!was.includes(text)) return tell("STALE", "there is no such text");
+  if (app === "before") {
+    const { out } = await run([`${root}packages/web-ssr/tests/early.test.mjs`], { BREAK: JSON.stringify([text, instead]) });
+    rmSync(`${work}/${i}`, { recursive: true });
+    return / [1-9]\d* red$/m.test(out) ? tell("ok  ", "it is red") : tell("BAD ", `it isn't red: ${out.slice(0, 200)}`);
+  }
   writeFileSync(at, was.replaceAll(text, instead));
   const script = `${work}/${i}/apps.js`;
   const steps = app === "signals" ? [[`${common}page/signals.mjs`, copy]] : app === "tests" ? [[`${copy}/tests/run.mjs`]] : [[`${common}page/build.mjs`, copy, script], [`${common}page/run.mjs`, script, app]];

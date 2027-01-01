@@ -1,6 +1,6 @@
 // What the server's page brought: the values it loaded, those it still sends, and the late content that comes with them.
 
-import { takeover, taking } from "./owner";
+import { flush } from "./signal";
 
 /** What the server's inline scripts write to. */
 interface Page {
@@ -11,16 +11,13 @@ interface Page {
   failed?: Record<string, string>;
   /** Puts late content in its place. */
   late?: (id: number | string) => void;
+  /**
+   * There while late content is held back, as somebody has been at a field in its place: puts it in. The server's script calls it when the page has loaded and no
+   * script of the app has come.
+   */
+  kept?: () => void;
 }
 export const page: Page = ((globalThis as any).__ui ??= { data: {} });
-
-/** What to do when the late content with this number is in the page; null: its place has gone from the page. */
-export const late = new Map<string, (() => void) | null>();
-
-/** Late content that comes for a place that is gone is for nobody. */
-export function gone(mark: string | null): void {
-  if (mark !== null && late.has(mark)) late.set(mark, null);
-}
 
 function forget(key: string): void {
   delete page.data[key];
@@ -28,15 +25,11 @@ function forget(key: string): void {
   delete page.wait?.[key];
 }
 
-/** What the server has for `key`: its value, or why it failed; null: nothing. It is there for the takeover it was sent for, and later for the first who asks. */
+/** What the server has for `key`: its value, or why it failed; null: nothing. It is there for all who ask in the same turn: two components may want the same. */
 export function sent(key: string): { value?: unknown; error?: Error } | null {
   const { data, failed = {} } = page;
   const it = Object.hasOwn(failed, key) ? { error: new Error(String(failed[key])) } : Object.hasOwn(data, key) ? { value: data[key] } : null;
-  // (Two components may have asked for the same.)
-  if (it) {
-    if (taking) taking.push(() => forget(key));
-    else forget(key);
-  }
+  if (it) queueMicrotask(() => forget(key));
   return it;
 }
 
@@ -44,10 +37,11 @@ interface Waits {
   key: string;
   took(): boolean;
   refresh(): void;
+  ask(): void;
 }
 /** Loads whose answer the server still sends. */
 const waiting = new Set<Waits>();
-/** Keys that a load has stopped waiting for: when their answer comes and nobody else wants it, it isn't kept, or it would be old when somebody asks. */
+/** Keys that a load has waited for: an answer that comes when nobody does, or a second time for another place, isn't kept, or it would be old when somebody asks. */
 const left = new Set<string>();
 /** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
 export const awaited = (key: string): boolean => document.readyState === "loading" && Object.hasOwn(page.wait ?? {}, key);
@@ -55,38 +49,40 @@ export function wait(load: Waits): void {
   listen();
   waiting.add(load);
 }
-export function waitNoMore(load: Waits): void {
+export function leave(load: Waits): void {
   if (waiting.delete(load)) left.add(load.key);
+}
+/** The page asks for `key` itself: gives who waited for the server's answer. */
+export function waitNoMore(key: string): Waits[] {
+  const all = [...waiting].filter((load) => load.key === key);
+  for (const load of all) leave(load);
+  delete page.wait?.[key];
+  return all;
 }
 
 function arrived(): void {
-  for (const load of [...waiting]) if (load.took()) waiting.delete(load);
+  for (const load of [...waiting]) if (load.took()) leave(load);
 }
 
 /** The server has sent all it will, or its answer broke off: whoever still waits asks for itself. */
 function ended(): void {
-  // (Each stops waiting by that.)
+  // (All of one key stop waiting by that.)
   for (const load of waiting) load.refresh();
 }
 
 let heard: Page["late"];
-/** From now on what comes late is taken over by whoever waits for it. */
+/**
+ * From now on what comes late is a load's answer like any other: who waits for it renders, and so keeps what is there, a field with what somebody has typed
+ * above all. What the server wrote for it is for a page whose script isn't there yet.
+ */
 function listen(): void {
   const put = page.late;
   if (put === undefined || put === heard) return;
   page.late = heard = (id) => {
-    const key = String(id), then = late.get(key);
-    late.delete(key);
-    if (then === null) document.getElementById(`ui${id}`)?.remove();
-    else put(id);
-    // An error scope makes what is in it anew, which takes the values that came.
-    const scope = key.startsWith("e");
-    takeover(() => {
-      if (scope) then?.();
-      arrived();
-      if (!scope) then?.();
-    });
-    for (const key of left) if (sent(key)) left.delete(key);
+    document.getElementById(`ui${id}`)?.remove();
+    arrived();
+    flush();
+    for (const key of left) forget(key);
   };
   document.addEventListener("DOMContentLoaded", ended);
 }

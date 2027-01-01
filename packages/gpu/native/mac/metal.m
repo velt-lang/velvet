@@ -22,6 +22,7 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
   return w->InstanceCreateSurface(instance, &d);
 }
 
+int32_t vgpu_os_window_format(void) { return VGPU_FORMAT_BGRA8; }
 // wgpu's word for a layer that isn't opaque. macOS takes the colours in one as premultiplied all the same.
 WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Unpremultiplied; }
 

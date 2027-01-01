@@ -5,7 +5,7 @@ import { Signal } from "velvet/core";
 import type { Begun, Child } from "velvet/core";
 import type { Moves } from "./moves";
 import { Router } from "./router";
-import type { Level, Spot } from "./spot";
+import { nearest, type Level, type Spot } from "./spot";
 
 /** What `Out.begins()` gives for something, as far as a change needs it. */
 export type Started = {
@@ -43,9 +43,11 @@ export class Item {
     this.level = spot.levels[depth];
     this.depth = depth;
     this.router = router;
-    this.at = new Signal<any>(spot.at);
+    this.at = new Signal<any>(spot.at, moves.half.stays);
     this.isPage = depth === spot.levels.length - 1;
-    this.failed = failedOf(spot.levels, depth, moves.all.options.failed);
+    // (What a layout says is for what is in it, not for itself.)
+    this.failed =
+      nearest(spot.levels, this.isPage ? depth : depth - 1, "failed") ?? moves.all.options.failed;
   }
 
   /** The app is at `to`: this level stays there, or ends in this same turn. */
@@ -59,7 +61,7 @@ export class Item {
 
   /** What it shows, with its props. */
   shown(): Child {
-    const { level: { line, params }, moves: { half, all } } = this;
+    const { level: { line, params }, moves: { half } } = this;
     if (line === null) {
       return this.router.lost();
     }
@@ -70,20 +72,6 @@ export class Item {
   }
 }
 
-function failedOf(levels: readonly Level[], depth: number, last: any): any {
-  const own: any = depth === levels.length - 1 ? levels[depth].line?.options?.failed : undefined;
-  if (own !== undefined) {
-    return own;
-  }
-  for (let i = depth - 1; i >= 0; i--) {
-    const around: any = levels[i].line?.options?.failed;
-    if (around !== undefined) {
-      return around;
-    }
-  }
-  return last;
-}
-
 export class Seat {
   readonly moves: Moves;
   readonly depth: number;
@@ -92,12 +80,14 @@ export class Seat {
   /** What `Out.begins()` gave where it stands. */
   readonly begins: Begins;
   item: Item | null = null;
-  readonly shows: Signal<Child> = new Signal<Child>(null);
+  readonly shows: Signal<Child>;
   /** What is begun here and isn't ready yet. */
-  readonly waits: Signal<Started | null> = new Signal<Started | null>(null);
+  readonly waits: Signal<Started | null>;
 
   constructor(moves: Moves, router: Router, depth: number, begins: Begins) {
     this.moves = moves;
+    this.shows = new Signal<Child>(null, moves.half.stays);
+    this.waits = new Signal<Started | null>(null, moves.half.stays);
     this.router = router;
     this.depth = depth;
     this.begins = begins;

@@ -74,6 +74,7 @@ the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until 
 | `APPS="rows late" MODES=fresh scripts/quick.sh web` | some apps, one way |
 | `scripts/framework.sh [--breaks] [--budgets]` | everything in one run |
 | `scripts/budgets.sh server workers` | what it costs, and what more workers bring, against `common/budgets.txt` |
+| [native-cost.md](native-cost.md) | what a window pays for the shared core, and what to count after a change of `core`, `reactive` or `native` |
 | `scripts/mutate.sh packages/core` | that the tests can fail |
 
 A browser is found by its name, or named in `$BROWSER`. Nothing uses the network but the first run, which fetches esbuild and typescript by the hashes in
@@ -123,4 +124,4 @@ who didn't write it has read it. `common/targets.txt` says in one line what a ta
 | `JSON.stringify` of a `T \| undefined` | keep the value in a list of none or one |
 | `const slots = { row: … }` can't be a tag's slots: an object made with less can't be spread as one that may have more | write it in the tag, or `const slots: Slots<P> = { row: … }` |
 | a type parameter's constraint isn't enough to make an empty object of it (`{} as S`) | through an `any`, once: `made` in `packages/core/src/slots.velt` |
-| a field assigned through an `any`, or one spread, anywhere in a program: nobody in it may hand on an object as one of a type with more | `propsOf` (a model given as a function) and `slotsOf` do both, so: write objects where they are used, or give them their type |
+| a field assigned by its name through an `any` (`x.model = …`), or an `any` spread (`{ ...x }`), anywhere in a program, also where nothing calls it: nobody in it may hand on an object as one of a type with more, and the program has code for every type that the `any` could be, also those of components it doesn't use (350 KB in a window's app) | go through `Object.keys`, and set by a name that is only known then, as `propsOf` does. `scripts/app-needs.sh` looks whether one has come in |

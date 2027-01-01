@@ -45,7 +45,7 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
    imports it, so an app with the router never writes it, and a page without one doesn't have its code. New there: loads that are given up are aborted.
 7. **Two starts on one page,** and an app that ends while data is on its way.
 
-**Common apps:** all, `fresh`, `takeover` and `early`.
+**Common apps:** all, `fresh`, `takeover`, `early` and `answered` (`common/README.md`).
 
 **Budget:** `page …` in `common/budgets.txt`; the script's size with gzip, with all names of a context in it. Times are compared with `common/bench/hand.js` in the same browser, in turn.
 

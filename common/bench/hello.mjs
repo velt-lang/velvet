@@ -8,9 +8,10 @@ import { fileURLToPath } from "node:url";
 
 const [name, folder, work] = process.argv.slice(2).map((p, i) => (i === 0 ? p : resolve(p)));
 const manifest = (called, more) => `import type { Package } from "velt/package";\n\nexport const pkg: Package = { name: "${called}", version: "0.0.1", entry: "main.velt"${more} };\n`;
-// What the program needs beside the package itself, as for the common apps (common/run/gather.mjs).
+// What the program needs beside the package itself: of what the common apps need (common/run/gather.mjs) only what it names, as an app would.
+const drive = readFileSync(`${folder}/hello-drive.velt`, "utf8");
 const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {}, root = fileURLToPath(new URL("../../", import.meta.url));
-const needs = { [name]: folder, ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, resolve(root, path)])) };
+const needs = { [name]: folder, ...Object.fromEntries(Object.entries(more.dependencies ?? {}).filter(([n]) => drive.includes(`"${n}"`) || drive.includes(`"${n}/`)).map(([n, path]) => [n, resolve(root, path)])) };
 const dependencies = Object.entries(needs).map(([n, path]) => `"${n}": { path: ${JSON.stringify(relative(`${work}/hello`, path))} }`).join(", ");
 const programs = {
   hello: [`, dependencies: { ${dependencies} }, jsx: { importSource: "${name}" }`,
@@ -27,7 +28,7 @@ for (const [who, [more, main]] of Object.entries(programs)) {
   const at = `${work}/${who}`;
   mkdirSync(at, { recursive: true });
   writeFileSync(`${at}/package.velt`, manifest(who, more));
-  if (who === "hello") writeFileSync(`${at}/drive.velt`, readFileSync(`${folder}/hello-drive.velt`));
+  if (who === "hello") writeFileSync(`${at}/drive.velt`, drive);
   for (let i = 0; i < 6; i++) {
     writeFileSync(`${at}/main.velt`, main(`${process.pid}-${i}`));
     const check = velt(at, "check"), build = velt(at, "build", "--release", "-o", "program");

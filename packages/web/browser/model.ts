@@ -36,8 +36,9 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else show();
   const on = (name: string, run: () => void): void => {
-    el.addEventListener(name, run);
-    by.onEnd(() => el.removeEventListener(name, run));
+    // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
+    el.addEventListener(name, run, true);
+    by.onEnd(() => el.removeEventListener(name, run, true));
   };
   on(box || one || el.localName === "select" ? "change" : "input", take);
   // What is no number is forgotten when the field is left.

@@ -11,14 +11,31 @@ import { settle } from "./settle";
  * written before `</body>`. */
 export interface Shell {
   html: string;
+  /**
+   * Which version of the app this is: the same text as `version` of `createServerApp`. The page's script says it with each call, so that a page that stayed open while the
+   * server went on hears `OutOfDate`, and not that it made a mistake.
+   */
+  version?: string;
 }
 
 // Puts late content in its place, and hands a loaded value to the page's script, which may have the page already.
 // (Any text may be a load's key, also a name that objects have of their own: these inherit nothing.)
+//
+// Where somebody has been at a field already, `x` is none and the page's script isn't there yet: then what stands there stays, with the text, the focus and the
+// caret. The page's script, when it comes, shows the value and keeps them, and takes `__ui.kept` away. Where none comes, as it was blocked or failed, `kept` puts in all
+// that was held back once the page has loaded, in the order it came: what came late inside of something finds its place then. (What a field was as the server wrote it
+// says a copy in a form of its own that is reset: `defaultValue` isn't what an untouched checkbox or colour has.)
+// A field's name hides what a form has by that name, `remove` or `contains`: so nothing here is asked of an element that may be a form with fields in it. A range knows
+// its place by the marks. In a picture the content is read once more, as SVG: a template reads `<circle>` as an element of HTML, which nobody would see.
 const LATE =
-  "<script>__ui={data:{__proto__:null},wait:{__proto__:null},late(i){let t=document.getElementById('ui'+i),w=document.createTreeWalker(document,128),a;" +
-  "while((a=w.nextNode())&&a.data!=i);if(!a)return t&&t.remove();for(let n;(n=a.nextSibling).data!='/'+i;)n.remove();" +
-  "a.after(t.content);t.remove()}}</script>";
+  "<script>__ui={data:{__proto__:null},wait:{__proto__:null},late:function f(i,t=document.getElementById('ui'+i),x){" +
+  "let d=document,w=d.createTreeWalker(d,128),p=d.createRange(),k=__ui.kept,v=e=>[e.value,e.checked,...[...e.options||[]].map(o=>o.selected)]+'',a,b;if(!t)return;" +
+  "while((a=w.nextNode())&&a.data!=i);if(a){while((b=w.nextNode()).data!='/'+i);p.setStartAfter(a);p.setEndBefore(b)}" +
+  "if(!x&&(a?[d.activeElement,...d.querySelectorAll('input,textarea,select')].some((e,j)=>{if(!e||p.comparePoint(e,0))return;" +
+  "let r=d.createElement('form'),c=e.cloneNode(1),z=r.reset;r.append(c);z.call(r);return!j||v(e)!=v(c)}):k))" +
+  "__ui.kept=()=>{k&&k();f(i,t,1)};else if(a){p.deleteContents();" +
+  "p.insertNode(/svg$/.test(a.parentNode.namespaceURI)?p.createContextualFragment(t.innerHTML):t.content)}t.remove()}};" +
+  "addEventListener('load',()=>{let k=__ui.kept;__ui.kept=0;k&&k()})</script>";
 const START = "<script>__ui={data:{__proto__:null}}</script>";
 
 /** Values for a script: nothing in them ends that, or begins a comment. (A `<` is never outside of a text there.) */
@@ -112,7 +129,7 @@ function keepPrivate(out: ServerOut, comes: bool): void {
   const { last, response: { headers } } = out;
   const said = headers.get("cache-control") ?? "";
   // (What stands between quotes is another word's: `private="set-cookie"` is private in that header alone. A quote that doesn't end makes all of it unreadable.)
-  const bare = said.replace(/"(\\.|[^"\\])*"/g, "=");
+  const bare = said.includes("\"") ? said.replace(/"(\\.|[^"\\])*"/g, "=") : said;
   const words = bare.split(",").map((word) => word.trim().toLowerCase());
   const kept = !bare.includes("\"") && (words.includes("private") || words.includes("no-store"));
   // (Some caches have a word of their own, which counts more for them.)
@@ -136,14 +153,15 @@ function keepPrivate(out: ServerOut, comes: bool): void {
 /** The document with what is there, and the script that carries its data. */
 function pageOf(out: ServerOut, shell: Shell, late: Hole[]): string {
   const [title, meta] = out.response.send();
-  const { html } = shell;
+  const { html, version } = shell;
   const at = html.indexOf("</title>");
   const app = html.indexOf("<!--app-->");
   const head =
     at < 0
       ? html.slice(0, app)
       : `${html.slice(0, at)}${title}</title>${meta}${html.slice(at + 8, app)}`;
-  const data = scriptOf(takeData(out) + waits(late));
+  const from = version === undefined ? "" : `__ui.version=${inScript(JSON.stringify(version))};`;
+  const data = scriptOf(from + takeData(out) + waits(late));
   const rest = html.slice(app + 10);
   const end = rest.lastIndexOf("</body>");
   const upTo = end < 0 ? rest.length : end;
@@ -182,13 +200,16 @@ async function* chunks(
     // In the page's order; every load has started already.
     while (late.length > 0) {
       const hole = late.shift()!;
+      const known = late.length;
       const id = await fill(hole, late, out, tell);
       if (out.left) {
         return;
       }
       // Without one its place is gone; what was loaded is still told, for who asks for it again.
       const content = id === "" ? "" : `<template id="ui${id}">${out.take()}</template>`;
-      yield utf8Encode(`${content}${scriptOf(`${takeData(out)}__ui.late("${id}")`)}`);
+      // (What is late in this again: told before the page makes it, or the page would ask for that itself.)
+      const code = `${takeData(out)}${waits(late.slice(known))}__ui.late("${id}")`;
+      yield utf8Encode(`${content}${scriptOf(code)}`);
     }
   } finally {
     // Read to its end, or left by the reader.
