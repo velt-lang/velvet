@@ -18,8 +18,10 @@ const CULLS = ["none", "back", "front"];
 const SHAPES = 3;
 const mix = (srcFactor, dstFactor) => ({ operation: "add", srcFactor, dstFactor });
 const OVER = mix("one", "one-minus-src-alpha");
+const LARGER = { operation: "max", srcFactor: "one", dstFactor: "one" };
 const BLENDS = [undefined, { color: OVER, alpha: OVER }, { color: mix("one", "one"), alpha: mix("one", "one") },
-  { color: mix("dst", "one-minus-src-alpha"), alpha: OVER }];
+  { color: mix("dst", "one-minus-src-alpha"), alpha: OVER },
+  { color: OVER, alpha: LARGER }, { color: mix("one", "one"), alpha: LARGER }];
 /** What the program may have copied through the lent piece at once. */
 const MOST = 256 << 20;
 const PAGE = 65536;
