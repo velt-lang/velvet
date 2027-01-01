@@ -43,6 +43,7 @@ export class Part {
 }
 
 class Wind extends Part {
+  override title(): string { return "Wind"; } // its name in an error and in the tools
   override before(dt: f64): void { … }
 }
 
