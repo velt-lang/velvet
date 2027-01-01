@@ -13,6 +13,9 @@ int32_t vui_told_back(vui_window *w, int32_t what, double how_far, int32_t edge)
 // `w` NULL: no window is there yet, and the address is kept for `vui_told_links`, which gives `w` all that are.
 void vui_told_link(vui_window *w, const char *url);
 void vui_told_links(vui_window *w);
+// `vui_app_variant` is `name` from now on: once, before the program begins; what comes after the first is let go. What is no name
+// (`vui_is_variant_name`) is none, and `vui_app_variant_wrong` says so.
+void vui_told_variant(const char *name);
 
 int vui_is_paused(const vui_window *w);
 // Whether `w` takes "back", and the field that is typed into: a VUI_KIND_…, `flags` its VUI_FIELD_…
