@@ -11,6 +11,7 @@ root=$work/root source=$work/source
 mkdir -p "$work/tools" "$root/scripts" "$root/apps/one" "$root/apps/old" "$source/scripts/wgpu-native" "$source/packages/gpu" \
   "$source/apps/one/assets/deep" "$source/packages/sound/native/common/dr_libs" "$work/app/One-1.0.0-linux-x86_64/share"
 cp -R scripts/package scripts/package.sh "$root/scripts/"
+mkdir -p "$root/packages/app/src/tools"; cp -R packages/app/src/tools/notices "$root/packages/app/src/tools/"
 echo 'export VELT_TOOLCHAIN=pinned' > "$root/scripts/env.sh"
 touch "$root/apps/one/app.config.velt" "$root/apps/old/app.txt"
 git -C "$root" init -q; git -C "$root" add .; git -C "$root" -c user.name=x -c user.email=x commit -qm x
@@ -46,7 +47,7 @@ there() { ls "$root/$1" > "$work/said" 2>&1; code=$?; }
 
 packages() {
   package one; is "an app is packed" 0 'target/package/One-1.0.0-linux-x86_64.tar.gz'
-  calls; is "by the packer, in the app's folder, with the pinned Velt" 0 '^pinned in one: run .*/velvet-pack.velt -- linux --variant store$'
+  calls; is "by the packer, in the app's folder, with the pinned Velt" 0 '^pinned in one: run .*/src/tools/pack.velt -- linux --variant store$'
   there target/package; is "and lies where it always did" 0 '^One-1.0.0-linux-x86_64.tar.gz$'
   variant=staging package one; calls; is "another copy is asked for by its name" 0 '--variant staging$'
   there target/package/staging; is "and lies apart" 0 '^One-1.0.0-linux-x86_64.tar.gz$'
@@ -127,7 +128,6 @@ without images package/appimage.sh 'cat "$here/licences/appimage.txt"; } >> "$im
 without images package/appimage.sh '/bin/%s' '/bin/it%s'
 without shared package/common.sh '[ "$has" = "$made" ]' true
 without shared package/common.sh 'cat "$graphics"' :
-without shared package/common.sh "with one later change of their own" ""
 without shared package/common.sh '-exec rm -r {} +' ""
 without shared package/common.sh "0) echo \"package: \${1##*/} names" "9) echo \"package: \${1##*/} names"
 without shared package/common.sh "cat \"\$source/packages/sound/native/common/dr_libs/LICENSE\"" :
