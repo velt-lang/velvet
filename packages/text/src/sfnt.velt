@@ -60,18 +60,31 @@ function tableOf(r: Reader, font: i64, tag: i64): Table | null {
   return null;
 }
 
-/** All tables of the font at `font` lie in the file: one that was cut off on its way is none. (Nor do they say more together than the file has.) */
+/** All tables of the font at `font` lie in the file: one that was cut off on its way is none. */
 function isWhole(r: Reader, font: i64): bool {
   const count = r.u16(font + 4);
-  let all: i64 = 0;
   for (let i: i64 = 0; i < count; i++) {
     const [at, length] = [r.u32(font + 12 + i * 16 + 8), r.u32(font + 12 + i * 16 + 12)];
     if (at < 0 || length < 0 || at + length > r.length) {
       return false;
     }
-    all += length;
   }
-  return count > 0 && all <= r.length;
+  return count > 0;
+}
+
+/**
+ * The font at `font`, one of several in its file, can be cut out: it begins as a file does, no table is there twice, and together they are no more than the file. (Asked of
+ * those alone: an old font by itself may name one table by two tags.)
+ */
+function isCuttable(r: Reader, font: i64): bool {
+  const count = r.u16(font + 4);
+  const tags = new Set<i64>();
+  let all: i64 = 0;
+  for (let i: i64 = 0; i < count; i++) {
+    tags.add(r.u32(font + 12 + i * 16));
+    all += r.u32(font + 12 + i * 16 + 12);
+  }
+  return ONE.includes(r.u32(font)) && (tags.size as i64) === count && all <= r.length;
 }
 
 /** A weight that fonts can have. (Some old ones count from 1 to 9.) */
@@ -113,6 +126,8 @@ function memberAt(r: Reader, font: i64, index: i32): Member | null {
   return { index, weight, least, most, italic };
 }
 
+/** What a font begins with: outlines of TrueType, "OTTO", or an old Mac's "true". */
+const ONE: readonly i64[] = [0x00010000, 0x4f54544f, 0x74727565];
 /** What a file of several fonts begins with: "ttcf". */
 const SEVERAL: i64 = 0x74746366;
 
@@ -129,13 +144,13 @@ export function membersOf(bytes: readonly u8[]): Member[] {
     for (let i: i64 = 0; i < count; i++) {
       fonts.push(r.u32(12 + i * 4));
     }
-  } else if (kind === 0x00010000 || kind === 0x4f54544f || kind === 0x74727565) {
+  } else if (ONE.includes(kind)) {
     fonts.push(0);
   }
   const all: Member[] = [];
   for (let i: i64 = 0; i < fonts.length; i++) {
     const member = fonts[i] < 0 ? null : memberAt(r, fonts[i], i as i32);
-    if (member === null) {
+    if (member === null || (kind === SEVERAL && !isCuttable(r, fonts[i]))) {
       return [];
     }
     all.push(member);
@@ -150,6 +165,32 @@ function put(into: u8[], at: i64, number: i64): void {
   }
 }
 
+/** How long the font at `font` is as a file of its own. */
+function lengthAlone(r: Reader, font: i64): i64 {
+  const count = r.u16(font + 4);
+  let size = 12 + count * 16;
+  for (let i: i64 = 0; i < count; i++) {
+    size += (r.u32(font + 12 + i * 16 + 12) + 3) & ~3;
+  }
+  return size;
+}
+
+/**
+ * How many times the file's own length all of `members` are, each as a file of its own. The fonts of one file may share their tables, as those for
+ * Chinese, Japanese and Korean do, and each has them for itself once it is cut out.
+ */
+export function timesAlone(bytes: readonly u8[], members: readonly Member[]): f64 {
+  const r = new Reader(bytes);
+  if (r.u32(0) !== SEVERAL) {
+    return 1.0;
+  }
+  const all = members.reduce(
+    (sum: i64, m) => sum + lengthAlone(r, r.u32(12 + (m.index as i64) * 4)),
+    0,
+  );
+  return (all as f64) / (r.length as f64);
+}
+
 /**
  * The font `member` of `bytes`, which `membersOf` gave, as a file of its own. Every system gets one font at a time: they count those of a collection
  * in ways of their own (a Mac has one for each named weight of a variable font, and a browser takes the first).
@@ -162,10 +203,7 @@ export function alone(bytes: readonly u8[], member: Member): readonly u8[] {
   const font = r.u32(12 + (member.index as i64) * 4);
   const count = r.u16(font + 4);
   const start = 12 + count * 16;
-  let size = start;
-  for (let i: i64 = 0; i < count; i++) {
-    size += (r.u32(font + 12 + i * 16 + 12) + 3) & ~3;
-  }
+  const size = lengthAlone(r, font);
   const out = new Array<u8>(size).fill(0);
   for (let i: i64 = 0; i < start; i++) {
     out[i] = bytes[font + i];
