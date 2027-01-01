@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # parked/ios/phone.sh <program> <folder> <identifier> <icon.png> [go [seconds]]: a program built for aarch64-apple-ios onto the one iPhone or iPad that
-# is connected to this Mac, signed with the Apple account that its user has put into Xcode.
+# is connected to this Mac ($ONLY: iPhone or iPad, when one of each is), signed with the Apple account that its user has put into Xcode.
 #
 # Without `go` everything is made that needs neither account nor phone, and it ends there. With `go`, which is the user's to say:
 #   1. Xcode's tools build device/Stub for the phone under the app's name, and for that make what is missing: a certificate and its key in this
@@ -42,9 +42,10 @@ import json, os, plistlib, sys
 private = sys.argv[1]
 devices = [d for d in json.load(open(private + "/devices.json")).get("result", {}).get("devices", [])
            if d.get("connectionProperties", {}).get("tunnelState") == "connected" and d.get("hardwareProperties", {}).get("platform") == "iOS"
-           and d.get("hardwareProperties", {}).get("reality") == "physical"]
+           and d.get("hardwareProperties", {}).get("reality") == "physical"
+           and os.environ.get("ONLY", d.get("hardwareProperties", {}).get("deviceType")) == d.get("hardwareProperties", {}).get("deviceType")]
 if len(devices) != 1:
-    sys.exit(f"phone: {len(devices)} phones are connected and unlocked; it takes exactly one (cable in, unlocked, trusted, prepared by Xcode)")
+    sys.exit(f"phone: {len(devices)} devices are connected and unlocked; it takes exactly one (cable in, unlocked, trusted, prepared by Xcode). ONLY=iPhone or ONLY=iPad takes that kind alone")
 d = devices[0]
 if d.get("deviceProperties", {}).get("developerModeStatus") not in (None, "enabled"):
     sys.exit("phone: Developer Mode is off on the phone (Settings > Privacy & Security > Developer Mode)")
