@@ -124,16 +124,14 @@ export function route<const P extends string, const Q = {}>(
   const query = (options === undefined ? {} : options.query) as any as Q;
   const made: any =
     path.includes(":") ? new RouteWith<Params<P>, Q>(path, query) : new FixedRoute<Q>(path, query);
-  if (!DEV) {
-    // (In a page nothing is looked at here: there it is a developer's error, and `to` says it.)
-    return made as any;
-  }
   try {
     return made as RouteOf<P, Q>;
   } catch {
     // A path of the type `string` has no params for the checker, whatever stands in it.
     throw new Error(
-      `route: "${path}" has params, which only a path that is written out in the call can have`,
+      DEV
+        ? `route: "${path}" has params, which only a path that is written out in the call can have`
+        : `route: "${path}" 2`,
     );
   }
 }

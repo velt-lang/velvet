@@ -12,20 +12,24 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export class Form {
   readonly path: string;
   readonly parts: readonly Part[];
+  /**
+   * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
+   * addresses.
+   */
+  readonly order: string;
 
   /** Throws for what no route's path may be. */
   constructor(path: string) {
     this.path = path;
     // (The numbers, for a page's script that is released, which has no long texts: docs/epics/E38-router.md.)
     const why = (what: string): Error => new Error(`route: "${path}" ${what}`);
-    if (!path.startsWith("/") || path.startsWith("//")) {
-      throw why(DEV ? "has to begin with one \"/\"" : "1");
-    }
     if (/[?#%]/.test(path) || ownPath(path.replaceAll(" ", "%20")) === null) {
       throw why(
-        DEV
-          ? "has something in it that no path has; it is written as one reads it, without a query"
-          : "2",
+        !DEV
+          ? "1"
+          : path.startsWith("/") && !path.startsWith("//")
+            ? "has something in it that no path has; it is written as one reads it, without a query"
+            : "has to begin with one \"/\"",
       );
     }
     const parts: Part[] = [];
@@ -58,6 +62,9 @@ export class Form {
       parts.push({ kind: rest ? "rest" : "one", text: name });
     }
     this.parts = parts;
+    this.order = parts
+      .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
+      .join("/");
   }
 
   /** Whether each part of `outer` stands here in the same place, a param under the same name. */
@@ -68,8 +75,14 @@ export class Form {
       );
   }
 
-  /** The params, when this path is the beginning of these parts; else null, also for params that no address is written for. */
-  beginning(of: readonly string[]): Record<string, string> | null {
+  /**
+   * The params that these parts of an address say; null when they aren't of this path, also for params that no address is written for. `more`: there may be
+   * some after it.
+   */
+  read(of: readonly string[], more: boolean): Record<string, string> | null {
+    if (!more && of.length > this.parts.length && this.parts.at(-1)?.kind !== "rest") {
+      return null;
+    }
     const found: Record<string, string> = {};
     for (let i = 0; i < this.parts.length; i++) {
       const { kind, text } = this.parts[i];
