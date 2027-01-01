@@ -1,7 +1,8 @@
 // velvet/router: `route`, the address of a page, with what is variable in it. An app's routes stand in a file without tags, which all its targets
 // share; which page shows one says each target's own table (pages.velt).
 
-import { Field, readQuery, writeQuery } from "./field";
+import { Field } from "./field";
+import { Fields } from "#fields";
 import type { QueryOf, SomeOf } from "./field";
 import { ownPath } from "velvet/core";
 import { DEV } from "velvet/core/target";
@@ -39,7 +40,7 @@ export class Place {
   /** What `to` calls. It throws where another address, or none, would come of a param: for an empty one, "." and "..", one for `:rest*` that
    * has a "/" at its begin or end, a backslash or a control character. */
   static of<A, Q>(route: Route<A, Q>, params: A, query?: SomeOf<Q>): Place {
-    const search = query === undefined ? "" : writeQuery(route.query, query);
+    const search = query === undefined ? "" : route.fields.write(query);
     return new Place(route.form.write(params) + (search === "" ? "" : `?${search}`));
   }
   /** Where one is when nobody has the address (this package only). "": it isn't one of this app, so no link leads there. */
@@ -72,11 +73,12 @@ export abstract class AnyRoute {
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
-  readonly query: Q;
+  /** Its query's fields, as what reads and writes them; their types are `Q`, which no field here names. */
+  readonly fields: Fields;
 
   constructor(path: string, query: Q) {
     super(path);
-    this.query = query;
+    this.fields = new Fields(query);
   }
   /**
    * (Its type is what says a route's params to the checkers: nothing else of a route names `A`, and no field may, as a route is a constant of a
@@ -148,6 +150,6 @@ export function atOf<A, Q>(
   params: Record<string, string>,
   search: string,
 ): At<A, Q> {
-  const at: any = { params, query: readQuery(route.query, search) };
+  const at: any = { params, query: route.fields.read(search) };
   return at as At<A, Q>;
 }
