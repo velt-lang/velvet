@@ -9,6 +9,7 @@ import { page } from "./sent";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begun";
+export { carried } from "./carried";
 export { refreshLoads } from "./data";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
