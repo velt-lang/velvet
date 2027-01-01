@@ -1,7 +1,9 @@
-// wire (internal): the generator of `take<T>(from, strict)`, which makes a `T` out of JSON, and of `misfits<T>(from)`, by which one of several objects is chosen.
-// It takes nothing that the type doesn't say. An object of a class is never made. `strict`: more fields than the type has are an error, as they are for a server;
+// wire (internal): the generator of `take<T>(from, reading)`, which makes a `T` out of JSON, and of `misfits<T>(from)`, by which one of several objects is chosen.
+// It takes nothing that the type doesn't say. An object of a class is never made. `reading` counts what is made, as the
+// objects of a type with many fields take far more room than their text. Its `strict`: more fields than the type has are an error, as they are for a server;
 // who gets an answer overlooks them, as the server may be newer.
 
+import { checkApart, checkKey } from "./apart";
 import { InstanceRequest, Model, Output, Type } from "velt/generate";
 import {
   givenNames,
@@ -18,9 +20,9 @@ import {
 
 export function take(request: InstanceRequest, out: Output): void {
   const { model, args, params } = request;
-  const [from, strict] = params;
+  const [from, reading] = params;
   const t = model.type(args[0]);
-  const hand: Hand = { model, out, from, strict };
+  const hand: Hand = { model, out, from, reading };
   switch (kindOf(t)) {
     case "literal":
       out.line(`if (${looks(hand, t.id, from)}) { return ${t.literal}; }`);
@@ -40,11 +42,15 @@ export function take(request: InstanceRequest, out: Output): void {
       );
       break;
     case "union":
+      checkApart(model, t, out);
       union(hand, t);
       break;
-    case "list":
     case "set":
     case "map":
+      checkKey(model, t.args[0], out);
+      list(hand, t);
+      break;
+    case "list":
       list(hand, t);
       break;
     case "tuple":
@@ -61,21 +67,21 @@ export function take(request: InstanceRequest, out: Output): void {
   }
 }
 
-/** `takeWhole<T>(outer, strict)`: out of `{"v": …}`. `undefined` has no "v". */
+/** `takeWhole<T>(outer, reading)`: out of `{"v": …}`. `undefined` has no "v". */
 export function takeWhole(request: InstanceRequest, out: Output): void {
   const { model, args, params } = request;
-  const [outer, strict] = params;
+  const [outer, reading] = params;
   const t = model.type(args[0]);
   const absent = mayBeAbsent(t);
   const id = absent && !mayBeNull(t) ? t.args[0] : t.id;
-  const hand: Hand = { model, out, from: outer, strict };
+  const hand: Hand = { model, out, from: outer, reading };
   const none =
     t.kind === "void" ? "return;" : absent ? "return undefined;" : `throw missing().within("v");`;
   out.line(`if (!${outer}.has("v")) { ${none} }`);
   out.line(`return ${one(hand, id, `${outer}.get("v")!`)};`);
 }
 
-type Hand = { model: Model; out: Output; from: string; strict: string };
+type Hand = { model: Model; out: Output; from: string; reading: string };
 
 /** Source of the value that `from` holds, of type `id`. */
 function one(hand: Hand, id: i64, from: string): string {
@@ -86,7 +92,7 @@ function one(hand: Hand, id: i64, from: string): string {
     case "bool":
       return `takeBool(${from})`;
     case "number":
-      return t.repr === "f32" ? `(takeNumber(${from}) as f32)` : `takeNumber(${from})`;
+      return t.repr === "f32" ? `takeF32(${from})` : `takeNumber(${from})`;
     case "whole":
       return `(takeInteger(${from}, ${range(t.repr)}) as ${t.repr})`;
     case "i64":
@@ -105,7 +111,7 @@ function one(hand: Hand, id: i64, from: string): string {
       return `takeNone<${t.spelling}>(${hand.out.literal(whyNot(t))})`;
     default:
   }
-  return `${hand.out.instance("take", [id])}(${from}, ${hand.strict})`;
+  return `${hand.out.instance("take", [id])}(${from}, ${hand.reading})`;
 }
 
 /** Does the JSON value `from` equal this source of a text, a number, true or false? */
@@ -147,7 +153,8 @@ function looks(hand: Hand, id: i64, from: string): string {
     case "union":
       return `(${t.arms.map((a) => looks(hand, a, from)).join(" || ")})`;
     case "none":
-      return "true";
+      // (`never`: of a field that is null and nothing else.)
+      return t.kind === "never" ? "false" : "true";
     default:
   }
   return `${from}.isString()`;
@@ -240,7 +247,7 @@ function union(hand: Hand, t: Type): void {
 /** `misfits<T>(from)`: how many names of the object the type doesn't have; -1 if it can't be one. */
 export function misfits(request: InstanceRequest, out: Output): void {
   const { model, args, params } = request;
-  const hand: Hand = { model, out, from: params[0], strict: "false" };
+  const hand: Hand = { model, out, from: params[0], reading: "" };
   out.line(`let known: i64 = 0;`);
   for (const f of model.type(args[0]).fields) {
     const absent = leftOut(model, f);
@@ -260,10 +267,10 @@ function ended(out: Output, where: string): void {
 }
 
 function list(hand: Hand, t: Type): void {
-  const { model, out, from } = hand;
+  const { model, out, from, reading } = hand;
   const kind = kindOf(t);
   const element = (i: i64): string => out.typeName(t.args[i]);
-  out.line(`const n = listOf(${from}, -1); let i: i64 = 0;`);
+  out.line(`const n = listOf(${from}, -1); ${reading}.spend(n); let i: i64 = 0;`);
   out.line(
     kind === "list"
       ? `const all: ${element(0)}[] = [];`
@@ -286,8 +293,8 @@ function list(hand: Hand, t: Type): void {
 }
 
 function tuple(hand: Hand, t: Type): void {
-  const { out, from } = hand;
-  out.line(`listOf(${from}, ${t.args.length}); let i = 0;`);
+  const { out, from, reading } = hand;
+  out.line(`listOf(${from}, ${t.args.length}); ${reading}.spend(${t.args.length}); let i = 0;`);
   out.line(`try {`);
   for (let i = 0; i < t.args.length; i++) {
     out.line(`i = ${i}; const x${i} = ${one(hand, t.args[i], `${from}.at(${i})!`)};`);
@@ -297,13 +304,15 @@ function tuple(hand: Hand, t: Type): void {
 }
 
 function record(hand: Hand, t: Type): void {
-  const { model, out, from } = hand;
+  const { model, out, from, reading } = hand;
   const given = givenNames(model, t);
   if (given.length > 0) {
     recordOf(hand, t, given);
     return;
   }
-  out.line(`objectOf(${from}, "an object"); const all: ${t.spelling} = {}; let at = "";`);
+  out.line(
+    `objectOf(${from}, "an object"); ${reading}.spend(${from}.len()); const all: ${t.spelling} = {}; let at = "";`,
+  );
   out.line(`try {`);
   out.line(`const names = ${from}.keys();`);
   out.line(`for (let i = 0; i < names.length; i++) { at = names[i];`);
@@ -314,8 +323,8 @@ function record(hand: Hand, t: Type): void {
 
 /** One with given names: they are all there, and no other. */
 function recordOf(hand: Hand, t: Type, given: string[]): void {
-  const { out, from, strict } = hand;
-  out.line(`objectOf(${from}, "an object"); let at = "";`);
+  const { out, from, reading } = hand;
+  out.line(`objectOf(${from}, "an object"); ${reading}.spend(${given.length}); let at = "";`);
   out.line(`try {`);
   for (let i = 0; i < given.length; i++) {
     const name = given[i];
@@ -323,16 +332,18 @@ function recordOf(hand: Hand, t: Type, given: string[]): void {
     out.line(`const f${i} = ${one(hand, t.args[1], `${from}.get(at)!`)};`);
   }
   out.line(
-    `if (${strict} && ${from}.len() > ${given.length}) { at = stranger(${from}, [${given.join(", ")}]); throw unknown(); }`,
+    `if (${reading}.strict && ${from}.len() > ${given.length}) { at = stranger(${from}, [${given.join(", ")}]); throw unknown(); }`,
   );
   out.line(`return { ${given.map((name, i) => `${name}: f${i}`).join(", ")} };`);
   ended(out, "at");
 }
 
 function object(hand: Hand, t: Type): void {
-  const { model, out, from, strict } = hand;
+  const { model, out, from, reading } = hand;
   const names = t.fields.map((f) => out.literal(f.name));
-  out.line(`objectOf(${from}, "an object"); let at = "";`);
+  out.line(
+    `objectOf(${from}, "an object"); ${reading}.spend(${t.fields.length + 1}); let at = "";`,
+  );
   const [now, later]: [string[], string[]] = [[], []];
   out.line(`try {`);
   // (Counted first: names are looked at one by one only when there are too many.)
@@ -362,7 +373,7 @@ function object(hand: Hand, t: Type): void {
     }
   }
   out.line(
-    `if (${strict} && ${from}.len() > known) { at = stranger(${from}, [${names.join(", ")}]); throw unknown(); }`,
+    `if (${reading}.strict && ${from}.len() > known) { at = stranger(${from}, [${names.join(", ")}]); throw unknown(); }`,
   );
   const made = `{ ${now.join(", ")} }`;
   out.line(
