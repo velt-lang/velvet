@@ -130,6 +130,8 @@ step outlines run src/outline.velt && grep -F "outlines: every command in both c
 step outlines-server run src/outline-server.velt && grep -F "outlines: the ring as a picture of the page" "$top/said/outlines-server.txt" || bad=1
 step outlines-window run src/outline-window.velt && grep -F "outlines: sharp at two scales, one picture for the same mark, none new for a colour" "$top/said/outlines-window.txt" || bad=1
 
+step outlines-many run src/outline-many.velt && grep -F "come back after a full card and a lost one" "$top/said/outlines-many.txt" || bad=1
+
 # A timeout, a failure in a dependency or a different error is never a pass.
 for file in wrong/*.velt; do
   report="$top/said/${file##*/}.json"
