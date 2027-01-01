@@ -60,11 +60,23 @@ const led = (n: unknown) => {
   if (to !== null && to !== location.pathname + location.search) location.replace(to);
 };
 
+/**
+ * The form's address with the page it stands on in it, as the server writes it: a browser that sends the form by itself is led back there. A page that was
+ * written again after a mistake stands at the function's own address, and says there where it stood.
+ */
+const actionOf = (action: string) => {
+  if (typeof location === "undefined") return action;
+  const { pathname, search } = location;
+  const at = pathname.startsWith("/rpc/") ? new URLSearchParams(search).get("from") : pathname + search;
+  const own = at === null ? null : ownPath(at);
+  return own === null || own.startsWith("/rpc/") ? action : `${action}?from=${encodeURIComponent(own)}`;
+};
+
 export const useForm = (c: Context, to: Line, start: Start = {}) => {
   const fault = carried(to.route.name);
   const again = fault && start.first ? refilled(start.first, fault) : null;
   return form(c, { ...start, first: again?.values ?? start.first, send: (input: unknown) => to(input, { led }) }, {
-    action: to.action,
+    action: actionOf(to.action),
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
     issues: fault?.issues ?? null,
     error: fault?.error ?? null,
