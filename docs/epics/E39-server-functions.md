@@ -94,11 +94,16 @@ asking first, and that is never allowed; its cookies count, as an app sent them 
   data, so nothing that somebody wrote can look like it. Inwards the page writes by the value, and no shape. An
   object with more fields than the type has goes out whole and is refused with 400, which in development names the field: better loud than a field that is dropped without a word.
 - **A type that holds itself,** a shelf in a shelf, has a part with a number in the shape, which it names again.
+- **Limits,** the same on all sides: 100 lists and objects in each other, 4,000 digits. What is written holds to them too, so nothing leaves that couldn't be read. A thing that holds itself ends there with an error.
+  A server also makes no more than 100,000 things of one text, fields, things in lists and entries together, which is a thousand for each of the 100 KB that it takes: 1 MB of `{},{},` would be hundreds of MB of objects with
+  many fields. A function that takes more (`largest`) gets more of them by the same measure.
 - **What looks alike can't be told apart:** `Date | string`, a `Set` or a list, or `{ kind: "a"; at: Date } | { kind: "b"; at: string }`. That is a compile error with the field's name; `null` and `undefined` beside them are fine.
+  So are `string[] | number[]`, `i32 | f64`, and objects that differ only further in, `{ p: { a?: number } } | { p: { b?: string } }`: who reads looks at the word of JSON and at an object's own fields. A
+  field that only one has, or a given one, `kind: "a"`, tells them apart. A given text may stand beside any text, and not beside bytes, a date or digits: `"none"` is base64, too. The wire itself refuses them, so `useData` does too. In a Set, and in a Map's keys, a server doesn't read a `bigint`, a tuple or a struct yet.
 - `useData` writes a page's data in the same way, by the same code, which lies below both. There an object of a class is no compile error, as a window may load one; it throws, with the field's name, when a
   server has to send it.
 
-An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
+An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. The caller overlooks fields that it doesn't know (`readTrusted`): a new server may say more to an old app. The server doesn't (`read`; the short name is the safe one).
 
 **Another version.** Caller and server say theirs. A call that fits is served, however old the caller is. One that doesn't, or a name that is gone, is 409 when the versions differ: a page loads itself anew, an app says that there is
 a new one. So: new fields are optional, and what means something else gets another name.
