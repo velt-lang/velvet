@@ -7,7 +7,10 @@ import { changedNumbers, Seen } from "./seen";
 import { BONE } from "./skins";
 import { World } from "./world";
 
-/** Grow in groups of 64 so four masks of 16 bits always fill a row. */
+// Two bits per slot, eight slots per mask. The shader reads the same layout in shader_moves.velt.
+const PER_MASK: i64 = 8;
+
+/** Grow in groups of 64 so the masks always fill whole rows. */
 function room(n: i64): i64 {
   return ((n + n / 4 + 63) / 64) * 64;
 }
@@ -41,11 +44,11 @@ export class Earlier {
     const next = objects > n ? room(objects) : n;
     this.#places = next;
     this.#bones = bones > b ? room(bones) : b;
-    const start = next + next / 16;
+    const start = next + next / PER_MASK;
     const old = seen.replace(start + (next + this.#bones) * 12);
     this.#sent.length = 0;
     if (this.#version >= 0) {
-      const was = (n + n / 16) / 4;
+      const was = (n + n / PER_MASK) / 4;
       const copy = new SaveRows();
       copy.add(was, start / 4, n, false);
       copy.add(was + n * 3, start / 4 + next * 3, b, false);
@@ -82,10 +85,10 @@ export class Earlier {
   }
 
   #firstBone(): i64 {
-    return this.#places + this.#places / 16 + this.#places * 12;
+    return this.#places + this.#places / PER_MASK + this.#places * 12;
   }
 
-  /** A bit says the vertex needs to compare with the saved pose. Identical poses give zero displacement. */
+  /** A still object can move by its shader alone. Keep it distinct from one with no previous pose. */
   look(world: World): void {
     this.#rows.clear();
     this.#next = this.#version;
@@ -95,7 +98,7 @@ export class Earlier {
     while ((this.#there.length as i64) < count) {
       this.#there.push(0);
     }
-    while ((masks.length as i64) * 16 < count) {
+    while ((masks.length as i64) * PER_MASK < count) {
       masks.push(0.0);
     }
     this.#from = masks.length as i64;
@@ -140,20 +143,27 @@ export class Earlier {
 
   #group(world: World, first: i64, end: i64): void {
     const size = world.tables.sphereR();
-    const to = (this.#places + this.#places / 16) / 4 + first * 3;
+    const to = (this.#places + this.#places / PER_MASK) / 4 + first * 3;
     this.#rows.add(first * 4, to, end - first, true);
     for (let s = first; s < end; s++) {
       if (world.changedAt[s] <= this.#version) {
         continue;
       }
       const stamp = size[s] > -Infinity ? world.objectAt(s as i32).stamp : 0;
-      if (stamp > 0 && world.alteredAt[s] <= this.#version && this.#there[s] === stamp) {
-        const i = s / 16;
+      if (stamp > 0) {
+        const same = this.#there[s] === stamp;
+        // An altered object uses its current rows but still replays the previous time (pose 0).
+        if (same && world.alteredAt[s] > this.#version) {
+          continue;
+        }
+        const i = s / PER_MASK;
         if (this.#masks[i] === 0.0) {
           this.#touch(i);
           this.#marked.push(i);
         }
-        this.#masks[i] += (1 << (s % 16)) as f32;
+        // 1: use saved rows, 2: no history, even for a timed shader.
+        const pose: i64 = same ? 1 : 2;
+        this.#masks[i] += (pose << (2 * (s % PER_MASK))) as f32;
       }
       if (this.#there[s] !== stamp) {
         this.#changes.push(s, stamp);
@@ -174,7 +184,7 @@ export class Earlier {
   get moved(): i64 {
     let count: i64 = 0;
     for (const i of this.#marked) {
-      for (let bits = this.#masks[i] as i64; bits > 0; bits = bits >> 1) {
+      for (let bits = this.#masks[i] as i64; bits > 0; bits = bits >> 2) {
         count += bits & 1;
       }
     }
