@@ -70,7 +70,8 @@ for p in "$@"; do
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     rpc) step "rpc: the types' promises" rpc_types ;;
     router)
-      step "router: the page's half" routes ;;
+      step "router: the page's half" routes
+      step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt

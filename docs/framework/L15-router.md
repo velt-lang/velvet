@@ -9,13 +9,13 @@ and `common/types/check.sh` for the types.
 
 ## What is there
 
-The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
-above it), `history.velt`, `view.velt`. What the page has as a stub is in `browser/router.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
+What an app asks for: `route.ts` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.ts` (`Router`; how a change goes stands
+above it), `history.ts`, `view.velt` (`RouterView`), `create.velt`. `Link` and the targets' `RouterProvider` still throw `stub: lane router`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
 Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/page/router` and
-`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 and 2 are done, with 26 tests and
-25 breaks: `path.ts` (a route's path taken apart, an address read), `field.ts` (the query), `route.ts`, `entry.ts` and `table.ts` (which line has an address), `resolve.ts` (its `Place`), `history.ts`.
+`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 to 3 are done. 1 and 2: `path.ts` (a route's path taken apart, an address read), `field.ts` (the query), `route.ts`, `entry.ts` and `table.ts` (which line has an address), `resolve.ts` (its `Place`), `history.ts`. 3: `spot.ts` (what an address comes to, level by level), `moves.ts` (how one gets to the next: who is asked, what is begun, when it is shown), `seat.ts` (a place for a level, and the level in it).
 **A `.ts` file in `src` is one source for both halves:** Velt compiles it, and `tsc` and the page's bundler read the same file. So it says `number` and `boolean`, has no `i64`, no `Out`, and nothing of Velt's own. `browser/tests.mjs` runs the package's tests on the page's half.
-Only `pages.velt` is written twice (`browser/pages.ts`), as a page's types have no `Out`. All else is a stub.
+Written twice are `pages.velt` (`browser/pages.ts`), as a page's types have no `Out`, and the components, `view.velt` (`browser/view.ts`), as a page's render gives what Velt's writes. Keep these two small: what can be decided without a target belongs in `moves.ts`.
+**Tests:** `tests/moves.test.velt` with a screen of a few lines, on both halves; `tests/view.test.velt` in a target that shows once; `packages/web/browser/tests/router.test.tsx` in a browser, with `packages/web/browser/routing.ts`, which makes a page's router; `tests/blocks.velt`, that requests leave nothing.
 
 ## What to do
 
@@ -26,7 +26,7 @@ Only `pages.velt` is written twice (`browser/pages.ts`), as a page's types have 
    address (`https://…`, a `Referer`) is compared with the app's own origin first, then what stands behind it goes to `ownPath`. It refuses `.` and `..` as parts, so a relative link is worked out before. It lets `/a//b` through:
    the router's one form for an address decides about that. After `?` and `#` anything may stand, so an address in the query is asked for again. Yours to test is the way through the router: what `resolve`, a param in `to`, and `moved` give
    passes `ownPath`, whatever text went in.
-3. **`Router` and `RouterView`** over `packages/core/tests/lines.velt`: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
+3. (Done.) **`Router` and `RouterView`**: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
 4. **The page:** the click, `popstate`, `base`, title, focus, scrolling, a tab that closes. Takeover: the first page's guards don't run again.
 5. **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
 6. **`common/apps/pages`** with this router in place of its own, on every target; its steps get a guard, a page that is missing and a question before leaving.
@@ -60,6 +60,8 @@ A level is a small component of the router's own, without tags. `RouterView` sho
 - At the change: the old one's cleanups and `onUnmounted`, the new one in its place, its `onMounted`. One that is given up unshown has its loads aborted, its cleanups and its `onUnmounted` run, or a timer from its setup would
   stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
 - With the router, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
+- Nothing may hold what holds it: a server's request has no end that would take a ring apart. `Moves` has the seats only where they stay, and a `Seat` and `Moves.end()` let go.
+- `beforeLeave` is asked when a level ends; not for another query or `#id`, where nobody leaves. It is asked where one was: after a browser's back `Moves` goes forward again first, and its history says by how many steps (`listen`).
 - `route`, `page` and `pages` run when a module is loaded, and all requests share what they give: nothing in it may change, be counted or be a signal.
 - `decodeURIComponent` throws. An address comes from anybody.
 - A `:rest*` that begins with "/" would make `//host` of the route `/:path*`: `Place.of` throws.

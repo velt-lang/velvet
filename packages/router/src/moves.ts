@@ -218,7 +218,7 @@ export class Moves {
         return;
       }
       const to = this.#asks(first, from) ? await this.#asked(first, from, way, turn) : first;
-      if (to === null || turn !== this.#turn) {
+      if (turn !== this.#turn) {
         return;
       }
       if (walk !== null) {
@@ -246,16 +246,13 @@ export class Moves {
     return true;
   }
 
-  /** Where the guards let one go; null: another change came first. */
-  async #asked(first: Spot, from: Spot | null, way: Way, turn: number): Promise<Spot | null> {
+  /** Where the guards let one go. (When another change came first nobody wants to know.) */
+  async #asked(first: Spot, from: Spot | null, way: Way, turn: number): Promise<Spot> {
     let to = first;
     let last = first;
     for (let sent: number = 0; sent <= MOST; sent++) {
       const answer = await this.#answer(to, from, way, turn);
-      if (turn !== this.#turn) {
-        return null;
-      }
-      if (answer === null) {
+      if (answer === null || turn !== this.#turn) {
         return to;
       }
       if (answer === "missing") {
@@ -308,6 +305,9 @@ export class Moves {
     }
     if (seat === null) {
       this.#show(to, way, null, null);
+      if (this.#nobodyTells(to)) {
+        this.tell();
+      }
       return;
     }
     if (from === null) {
@@ -346,9 +346,6 @@ export class Moves {
     }
     this.#told = { to: to.place, from: from?.place ?? null, way };
     this.#rest();
-    if (seat === null && this.half.stays && this.#nobodyTells(to)) {
-      this.tell();
-    }
   }
 
   /** Whether no level is there that says when the change has been shown. */

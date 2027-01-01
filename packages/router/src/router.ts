@@ -1,6 +1,6 @@
 // velvet/router: `Router`, where one is and how one gets elsewhere.
 
-import { defineInjectable, onCleanup, ownPath, Signal } from "velvet/core";
+import { defineInjectable, onCleanup, Signal } from "velvet/core";
 import type { Child, Injectable } from "velvet/core";
 import type { Guard, Move } from "./guard";
 import type { Moves } from "./moves";
@@ -138,7 +138,7 @@ export class Router {
    */
   resolve(address: string): Place | null {
     const own = this.#moves.history.own(address);
-    return own === null || ownPath(own) === null ? null : placeIn(this.#moves.all.table, own);
+    return own === null ? null : placeIn(this.#moves.all.table, own);
   }
 
   /**
