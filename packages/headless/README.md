@@ -37,6 +37,7 @@ A list one chooses from with the keys.
 
 ```tsx
 // In a window (velvet/native). The chosen row has the app's colour, the row the keys are on is raised: two looks, as they are two things.
+// A row is no stop for Tab (`focusable={false}`): the list has the focus, and what can be pressed would be a stop by itself.
 <Choice ids={books.map((b) => b.id)} model={chosen} slots={{
   frame: (f) => (
     <view role="listbox" label="Books" focusable onKey={keys({
@@ -49,6 +50,7 @@ A list one chooses from with the keys.
       role="option"
       label={title(r.id)}
       selected={r.chosen}
+      focusable={false}
       style={{ background: r.chosen ? theme.primary : r.active ? theme.raised : undefined }}
       onPress={() => r.choose()}
     >
@@ -86,3 +88,74 @@ A list one chooses from with the keys.
   class of its own (`ChoiceList`) that can be tested without showing anything. No machine: four moves need none.
 - **Not here yet:** typing a letter to go to a row, choosing several, rows that can't be chosen. Each needs something of the rows that an id
   doesn't say.
+
+## Tabs
+
+One of several panels, opened by its tab. One tab is always open: the model's, or the first where the model names none that is there.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). The tab the keys are on is the one stop for Tab; the arrows reach the others.
+<Tabs ids={["said", "about"]} model={open} slots={{
+  list: (f) => (
+    <div role="tablist" aria-label="The book" onKeyDown={(e) => { if (f.list.press(e.key)) e.preventDefault(); }}>{f.tabs}</div>
+  ),
+  tab: (t) => (
+    <button role="tab" id={`tab-${t.id}`} aria-selected={t.selected} aria-controls={`panel-${t.id}`} tabindex={t.tabStop} onClick={() => t.choose()}>
+      {names[t.id]}
+    </button>
+  ),
+  panel: (p) => <div role="tabpanel" id={`panel-${p.id}`} aria-labelledby={`tab-${p.id}`} tabindex={0}>{pages[p.id]}</div>,
+}} />
+```
+
+After a key the page puts the focus on the tab the keys are on (`document.getElementById(`tab-${f.list.active}`)?.focus()`): the part says
+where the focus belongs, the target puts it there.
+
+```tsx
+// In a window (velvet/native). The row of tabs has the focus, and the tabs are no stops of their own.
+<Tabs ids={["said", "about"]} model={open} slots={{
+  list: (f) => (
+    <view role="tablist" label="The book" focusable style={{ direction: "row" }} onKey={keys({
+      right: () => f.list.next(), left: () => f.list.previous(), home: () => f.list.first(), end: () => f.list.last(),
+      enter: () => f.list.choose(), space: () => f.list.choose(),
+    })}>{f.tabs}</view>
+  ),
+  tab: (t) => (
+    <view role="tab" label={names[t.id]} selected={t.selected} focusable={false} style={t.selected ? on : t.active ? near : off} onPress={() => t.choose()}>
+      <text>{names[t.id]}</text>
+    </view>
+  ),
+  panel: (p) => <view role="tabpanel" label={names[p.id]}>{pages[p.id]}</view>,
+}} />
+```
+
+| | |
+|---|---|
+| `ids` | the tabs, by a name each that stays its own when they change, in the order they are shown in: the arrows go by it |
+| `off` | `(id) => boolean`: a tab that can't be used now. The arrows, Home and End pass it by and a press on it does nothing; it is still there, and open if the model names it |
+| `model` | the open tab's id: a signal, or a function that reads one field. Never null: one is always open, the first that can be used where the model names none |
+| `vertical` | the tabs stand one under the other: up and down move, not left and right |
+| `manual` | the arrows only move, Enter or a space opens: for panels that take a while. Else the tab the keys come to is opened at once |
+| `wrap` | the arrows go round at the ends; true when not said |
+| `keepPanels` | every panel is shown and told whether it is the open one (`selected`), so that what was typed or scrolled in it stays: hide the others |
+| slot `tab` | one tab: `id`, `index`, `selected` (it is open), `active` (the keys are on it), `tabStop` (0 or -1), `off`, `choose()` for a press |
+| slot `list` | `tabs`, to stand in the element that is the row of them, and `list`: `next`, `previous`, `first`, `last`, `choose`, `press(name)`, `open`, `active`, `tabStop(id)` |
+| slot `panel` | a panel: `id`, `selected` |
+
+- `press` takes the two arrows of the tabs' direction alone; the other two it leaves to the page, to scroll with.
+- A press that comes late, on a tab that has gone, does nothing. When the open tab goes, the first is open; the model is left as it is.
+- No effect keeps any of it right, so a server's HTML has the open panel and the right stop for Tab.
+- **What it leaves to the target:** the elements and their roles, the ids that tie a tab to its panel, putting the focus on a tab, and hiding
+  a kept panel.
+
+### How others do it
+
+- The [tabs pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/): the arrows of the tabs' direction move and
+  go round, Home and End, one stop for Tab; tabs open as the focus comes ('automatic') unless a panel is slow to show. **Taken:** all of it,
+  with `manual` for the slow ones.
+- [Radix's Tabs](https://www.radix-ui.com/primitives/docs/components/tabs) has Root, List, Trigger and Content as components, and
+  `activationMode`. **Taken:** the three parts, as slots; its `forceMount` is our `keepPanels`.
+- [React Aria's `useTabList`](https://react-spectrum.adobe.com/react-aria/useTabList.html) keeps the state apart from what is shown
+  (`useTabListState`). **Taken:** `TabsList` is that state, and can be used without the component.
+- [Headless UI's Tabs](https://headlessui.com/react/tabs) gives each tab `selected` to draw by, and has `manual` and `vertical`. **Taken:** those
+  two words, and the values of the slot `tab`.
