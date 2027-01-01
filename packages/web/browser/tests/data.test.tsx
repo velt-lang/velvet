@@ -1,6 +1,6 @@
 // web: loads: their states, who asks, what is given up, and what a server sent.
 
-import { type AsyncState, type Begun, type Child, type Context, hydrate, refreshLoads, type Signal } from "velvet/core";
+import { type AsyncState, type Begun, type Child, type Context, hydrate, mount, refreshLoads, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { live } from "../data";
 import { html, Outside, press, same, settled, shown, test } from "./kit";
@@ -218,6 +218,18 @@ test("an app that hydrates another in its setup is taken over to its end", async
   hydrate(component(() => () => <section><Hydrates /><Begins /></section>), root);
   await settled();
   same([root.querySelector("b") === b, root.textContent], [true, "hydratesbegun"]);
+});
+
+test("an app that is started in an empty place during a takeover isn't one that a server wrote", async (root) => {
+  const outside = new Outside(), other = document.createElement("div");
+  let it!: Begun;
+  const Needs = component(({ useData }) => { const data = useData("own", outside.ask); return () => <b>{data.state}</b>; });
+  const Begins = component(({ out }) => { it = out.begins()(<Needs />); return () => it.ready && it; });
+  const Mounts = component(() => { mount(Begins, other); return () => <u>mounts</u>; });
+  root.innerHTML = "<u>mounts</u>";
+  hydrate(Mounts, root);
+  await settled();
+  same([it.ready, other.textContent, outside.asked.length], [false, "", 1]);
 });
 
 test("what is begun waits for no load of a component that has failed in it, or gone", async (root) => {
