@@ -20,7 +20,7 @@ started by `velt run` ([below](#the-scripts-afterwards)).
 | `velt pack web`, a window in a page | a folder, `site/` | any; tried on Linux | Hello and the gallery in Chromium; an app outside this repository, and its second version laid over an open first one | Safari, Firefox; packed on Windows or a Mac |
 | `velt pack web`, a server that writes its pages | `.tar.gz` for Linux | Linux | the shelf, on a bare Ubuntu 22.04, walked through from a browser | the page's own script: needs a coming Velt |
 | `velt pack android --variant …` | `.apk` to try | any; tried on Linux | Google's tools take the file, with a made-up library in it | with a real library, in an emulator, on a phone: needs a coming Velt, and the host's `classes.dex` |
-| `velt pack android`, for the store | nothing: it says so | | | the bundle |
+| `velt pack android`, for the store | `.aab` | any; tried on Linux | the key: a JDK's own `keytool` and `jarsigner`, with a made-up bundle | `aapt2` and `bundletool` for it, a real library, Play: needs a coming Velt |
 | `velt pack ios --simulator` | the `.app`, signed for nobody | a Mac with Xcode | its parts by tests, with made-up programs and tools | on a Mac: needs a coming Velt |
 | `velt pack ios` | `.ipa`, and the `.app` too where it isn't the store's | a Mac with Xcode | the same, and with made-up profiles | on a Mac, on a device; the store |
 
@@ -451,7 +451,35 @@ refuses it even when it is named.
    emulator.
 3. The `classes.dex` and the text libraries with their packages: an app
    outside the repository.
-4. The bundle; `bundletool` makes the `.apk` of it that is then started.
+4. **The bundle is written, and `bundletool` has never seen it.** A JDK's own
+   `keytool` and `jarsigner` took the password by the standard input, and
+   the file they signed was read rightly. Still to come: `bundletool` makes
+   the `.apk` of it that is then started.
+
+### What the store's bundle needs, to be tried
+
+- [`bundletool`](https://github.com/google/bundletool/releases), a `.jar` of
+  Google's with a free licence. Nobody here has downloaded it. It is named
+  with `--bundletool`, and started by the same Java as the rest.
+- Perhaps another `aapt2`: Google's page
+  [says](https://developer.android.com/build/building-cmdline#build_bundle) that
+  the one in the SDK's build tools doesn't go with `bundletool`, and names one in its
+  Maven repository. We start the SDK's. If `bundletool build-bundle` refuses
+  what that makes, the other needs an option of its own here.
+- The words of `BundleConfig.json` are from Google's
+  [page](https://developer.android.com/build/building-cmdline#bundleconfig) and its
+  format: whether the files of `assets/` and `package-assets/` come out as
+  they are, and a library at 16 KB, is seen in the `.apk` that
+  `bundletool build-apks --mode=universal` makes.
+- The app's own key:
+  `velt pack android --keystore ../keys/app.p12 --alias my --passwords-stdin --bundletool ../bundletool.jar`,
+  with the keystore's password on the first line of the standard input and
+  the key's on the second, where it has its own. Before the build the key
+  signs a small file, which alone shows that both are right, and its
+  certificate has to hold
+  [until after 22 October 2033](https://developer.android.com/studio/publish/app-signing#considerations).
+  A key that lies in the project is refused, as it would go along with the
+  source.
 
 ### Decided, for Android
 
