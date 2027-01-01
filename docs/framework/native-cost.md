@@ -21,8 +21,8 @@ row stayed below what it had been before the cut.
 **How sure the figures are.** The same program gives the same count to a fraction of a thousandth. But another order of the same code moves it, by up to 0.3 % between
 commits that changed nothing for a window. So less than that says nothing, in either direction.
 
-**Blocks.** One control more on a page takes no more blocks than before, also when it is drawn again. Left are three rows of `heapcount` (`row`, `row, styled`, `stack`), which
-`red.txt` names with what they wait for.
+**Blocks.** One control more on a page takes no more blocks than before, also when it is drawn again. Three rows of `heapcount` (`row`, `row, styled`, `stack`) took ten
+blocks more than a `<view>` until the kit handed on what stands between the tags by index: a `for…of` takes memory for each item of a list whose items may be a struct.
 
 **Not reached: the size of an app.** `apps/hello`, as shipped, is nearly 5 % larger than before the cut, and nearly all of it came with the step in bold. About half is from
 two lines in `propsOf` that handle a component's props without their types: with them comes code for every type in the program that such a value could be, also in an app that
