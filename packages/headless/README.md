@@ -11,10 +11,10 @@ A list one chooses from with the keys.
 // In a page and in a server's HTML (velvet/web)
 <Choice ids={books.map((b) => b.id)} model={chosen} slots={{
   frame: (f) => (
-    <ul role="listbox" tabindex={0} onKeyDown={(e) => { if (f.list.press(e.key)) e.preventDefault(); }}>{f.rows}</ul>
+    <ul role="listbox" tabIndex={0} onKeyDown={(e) => { if (f.list.press(e.key)) e.preventDefault(); }}>{f.rows}</ul>
   ),
   row: (r) => (
-    <li role="option" aria-selected={r.chosen} class={r.active ? "active" : undefined} onClick={() => r.choose()}>{title(r.id)}</li>
+    <li role="option" aria-selected={r.chosen ? "true" : "false"} class={r.active ? "active" : undefined} onClick={() => r.choose()}>{title(r.id)}</li>
   ),
 }} />
 ```
@@ -35,7 +35,7 @@ A list one chooses from with the keys.
 | | |
 |---|---|
 | `ids` | the rows, by a name each that stays its own when the list changes |
-| `model` | the chosen id, or null: a signal, or a function that reads one field |
+| `model` | the chosen id, or `NONE` (an empty text): a signal, or a function that reads one field |
 | slot `row` | one row: `id`, `index`, `active` (the keys are on it), `chosen`, `choose()` for a press |
 | slot `frame` | `rows`, to stand in the element that takes the keys, and `list`: `next`, `previous`, `first`, `last`, `choose`, `press(name)`, `active` |
 
