@@ -2,8 +2,8 @@
 # scripts/package.sh <app>: makes what somebody without Velt and without this repository can start, for the system it runs on:
 # target/package/<Title>-<version>-<system> and its archives. <app> is a folder of apps/. Nothing is uploaded. The plan:
 # docs/epics/E15-packaging.md.
-# It takes Rust, for the graphics library (docs/wgpu-native.md). It packs the current commit, not what is only in the checkout, and builds it in one fixed folder outside anybody's home:
-# a program of Velt's holds the whole paths of its sources. VELVET_PACKAGE_TOOLCHAIN (velvet) must have Velt's own linker, as on
+# It takes Rust, for the graphics library (docs/wgpu-native.md). It packs the current commit, not what is only in the checkout, and builds it in one fixed folder outside anybody's home.
+# VELVET_PACKAGE_TOOLCHAIN (velvet) must have Velt's own linker, as on
 # Linux the system's makes a program for that system and newer ones only; VELVET_PACKAGE_LINKER=system takes that one all the same.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"

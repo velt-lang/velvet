@@ -1,0 +1,129 @@
+// app (internal): looks through a file that goes into a packed app for a folder of the machine it was made on: such a path tells
+// who made it. Each folder is looked for as bytes of UTF-8 and with two bytes a letter, as Windows keeps names, with `/` and
+// with `\` between its parts, and capitals of ASCII don't count. It is found where the name ends there: a compiler writes the
+// folder it worked in with a zero byte after it, not with a `/`. What is said is the kind of folder, never the path.
+
+import { utf8Encode } from "velt/encoding";
+
+/** A folder that must not be named: what it is ("the project's folder"), and its whole path. */
+export type Place = { kind: string; path: string };
+
+/** A path shorter than this names too little to be looked for: nearly every file holds `/` or `C:\`. */
+const LEAST: i64 = 4;
+
+function folded(byte: i64): i64 {
+  return byte >= 65 && byte <= 90 ? byte + 32 : byte;
+}
+
+function lowered(bytes: u8[]): u8[] {
+  return bytes.map((byte) => folded(byte as i64) as u8);
+}
+
+/** One way the bytes of a file may say a path. `wide`: with two bytes a letter. `single`: it has one part alone. Folded already. */
+type Way = { bytes: u8[]; wide: bool; single: bool };
+
+/** What a name may go on with, capitals folded: after anything else, or at the file's end, the name is over. */
+const NAMED = "abcdefghijklmnopqrstuvwxyz0123456789-_.";
+
+/**
+ * Whether the name that ends before `at` goes on there, so that it is another, longer one. It errs to the careful side: a blank or a
+ * letter beyond ASCII after it counts as the name's end, so `/work/Hello World` and `/work/HelloÄ` are found as `/work/Hello`.
+ */
+function goesOn(all: u8[], at: i64, wide: bool): bool {
+  const n = all.length as i64;
+  if (at >= n) {
+    return false;
+  }
+  if (wide && at + 1 < n && all[at + 1] !== 0) {
+    return false;
+  }
+  return NAMED.includes(String.fromCharCode(folded(all[at] as i64) as f64));
+}
+
+/**
+ * Whether what begins at `at` is the end of a longer path, as `/root` is in `/accessible/root`. It is asked for a folder of one part
+ * alone (`/root`, `/work`: a container's), whose name is a word that other paths have too. A longer one is refused wherever it stands.
+ */
+function endsAnother(all: u8[], at: i64, wide: bool): bool {
+  const step: i64 = wide ? 2 : 1;
+  let before = at - step;
+  while (before >= 0 && goesOn(all, before, wide)) {
+    before -= step;
+  }
+  return before >= 0 && before < at - step && (all[before] === 47 || all[before] === 92);
+}
+
+/** Whether `all` holds the path of `way` somewhere as a whole name, capitals of ASCII not counted. */
+function holds(all: u8[], way: Way): bool {
+  const part = way.bytes;
+  const n = all.length as i64;
+  const m = part.length as i64;
+  const first = part[0] as i64;
+  for (let at: i64 = 0; at + m <= n; at += 1) {
+    if (folded(all[at] as i64) === first) {
+      let same: i64 = 1;
+      while (same < m && folded(all[at + same] as i64) === (part[same] as i64)) {
+        same += 1;
+      }
+      if (same === m && !goesOn(all, at + m, way.wide)) {
+        if (!way.single || !endsAnother(all, at, way.wide)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** `text` with two bytes a letter, the lower first. */
+function wide(text: string): u8[] {
+  const all: u8[] = [];
+  for (let i: i64 = 0; i < (text.length as i64); i += 1) {
+    const unit = text.charCodeAt(i as f64) as i64;
+    all.push((unit % 256) as u8, (unit / 256) as u8);
+  }
+  return all;
+}
+
+/** `path` without the sign a folder's path may end in. */
+function bared(path: string): string {
+  const ends = path.endsWith("/") || path.endsWith("\\");
+  return ends ? path.slice(0, path.length - 1) : path;
+}
+
+/** The ways the bytes of a file may say `path`, each without the sign a folder's path may end in. */
+function spellings(path: string): Way[] {
+  const bare = bared(path);
+  const back = bare.replaceAll("/", "\\");
+  // (The third: as JSON and source text write a path of Windows, each `\` twice.)
+  const ways = [bare.replaceAll("\\", "/"), back, back.replaceAll("\\", "\\\\")];
+  const single = ways[0].lastIndexOf("/") === 0;
+  const all: Way[] = [];
+  for (const way of ways) {
+    all.push({ bytes: lowered(utf8Encode(way)), wide: false, single });
+    all.push({ bytes: lowered(wide(way)), wide: true, single });
+  }
+  return all;
+}
+
+/**
+ * The kind of the first of `places` that `bytes` name, or "" when they name none. Throws for a place too short to be looked
+ * for: a caller leaves such a folder out knowingly, or not at all.
+ */
+export function folderIn(bytes: u8[], places: readonly Place[]): string {
+  for (const place of places) {
+    if ((bared(place.path).length as i64) < LEAST) {
+      throw new Error(`app: ${place.kind} is too short a path to be looked for`);
+    }
+    if (spellings(place.path).some((way) => holds(bytes, way))) {
+      return place.kind;
+    }
+  }
+  return "";
+}
+
+/** What the packer says of the entry `name` whose bytes name a folder of the machine, or "". */
+export function machinePath(name: string, bytes: u8[], places: readonly Place[]): string {
+  const kind = folderIn(bytes, places);
+  return kind === "" ? "" : `${name} names ${kind} of this machine. A build path remains.`;
+}

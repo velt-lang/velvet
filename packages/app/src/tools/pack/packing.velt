@@ -1,0 +1,190 @@
+// app (internal): the steps of `velt pack` in their order, from the words that were typed to the archive that is written, and each
+// refusal as one message with its exit code: 2 for a wrong call, 1 for a plan or a step that stops, 0 when it is made. The
+// machine is handed in: the tool gives the real one, a test its own. Linux is the system that is packed so far.
+
+import { Program, PackedFile, planOf } from "../../command";
+import { packedFiles } from "../../packed-files";
+import { planText } from "../../plan";
+import { Disk, gather } from "../../project";
+import { Around, Plan } from "../../resolve";
+import { argumentsOf, HELP_LINES } from "./arguments";
+import { assetsIn, Tree } from "./assets";
+import { linuxArchive, linuxFolder, LinuxParts } from "./linux";
+import { licencesText, Notice, Notices } from "./notices";
+import { Place } from "./paths-inside";
+import { Entry } from "./tar";
+
+/** What the steps ask of the machine they run on. Paths have `/` between their parts. */
+export type Machine = {
+  /** This computer's system, as the settings name one. */
+  system: string;
+  /** The folder it was started in, which is the app's, as `disk.real` gives it. */
+  folder: string;
+  disk: Disk;
+  tree: Tree;
+  /** A file's bytes; null when it can't be read. */
+  bytes: (path: string) => u8[] | null;
+  /** Builds the app in `folder` for release as the file `out`, and gives the exit code of `velt build`. */
+  build: (folder: string, out: string) => i64;
+  /** The notices of what goes along with an app of the project `project` that reaches `packages`. */
+  notices: (project: string, packages: readonly string[]) => Notices;
+  /** Writes a file, its folders made; "" or why it couldn't. */
+  write: (path: string, bytes: u8[]) => string;
+  /** The folders of the machine that no packed file may name. */
+  places: readonly Place[];
+  /** The seconds since 1970 that every entry of the archive gets. */
+  time: i64;
+};
+
+/** What was said and how it ended. `out`: lines for the one who asked; `err`: what stopped it, and notes. */
+export class Done {
+  readonly out: string[] = [];
+  readonly err: string[] = [];
+  code: i64 = 0;
+
+  /** Ends with `line` as the reason. */
+  stop(code: i64, line: string): Done {
+    this.err.push(line);
+    this.code = code;
+    return this;
+  }
+}
+
+/** The folders a workspace is looked for in above the app's. */
+const ABOVE: i64 = 8;
+const NONE = "No package made.";
+
+/** The folder of the nearest `velt.workspace.velt` above `folder`, or `folder` itself: nothing is read outside of it. */
+export function projectOf(disk: Disk, folder: string): string {
+  let at = folder;
+  for (let i: i64 = 0; i < ABOVE && at.includes("/"); i += 1) {
+    at = at.slice(0, at.lastIndexOf("/"));
+    if (at !== "" && disk.text(`${at}/velt.workspace.velt`) !== null) {
+      return at;
+    }
+  }
+  return folder;
+}
+
+/** The app's own files as entries, or why not, as a text. */
+function ownFiles(machine: Machine): Entry[] | string {
+  const folder = `${machine.folder}/assets`;
+  const assets = assetsIn(machine.tree, folder);
+  if (assets.wrong !== "") {
+    return assets.wrong;
+  }
+  const all: Entry[] = [];
+  for (const path of assets.files) {
+    const bytes = machine.bytes(`${folder}/${path}`);
+    if (bytes === null) {
+      return `assets/${path} can't be read.`;
+    }
+    all.push({ path, starts: false, bytes });
+  }
+  return all;
+}
+
+/** Builds and packs for Linux; `files`: what the plan wrote. */
+function linux(
+  machine: Machine,
+  plan: Plan,
+  program: Program,
+  files: readonly PackedFile[],
+  notices: readonly Notice[],
+  done: Done,
+): Done {
+  const head = `Linux ${plan.variant}`;
+  const title = plan.settings.text(["title"]) ?? program.name;
+  const inside = `target/linux/${plan.variant}`;
+  const built = `${machine.folder}/${inside}/work/${program.name}`;
+  const code = machine.build(machine.folder, built);
+  if (code !== 0) {
+    return done.stop(1, `${head} stopped at velt build (exit ${code}). ${NONE}`);
+  }
+  const icon = plan.settings.text(["icon"]) ?? "";
+  const bytes = [
+    machine.bytes(built),
+    icon === "" ? null : machine.bytes(`${machine.folder}/${icon}`),
+  ];
+  if (bytes[0] === null || bytes[1] === null) {
+    const what = bytes[0] === null ? `the program velt build made` : `the icon ${icon}`;
+    return done.stop(1, `${head} stopped: ${what} can't be read. ${NONE}`);
+  }
+  const assets = ownFiles(machine);
+  if (typeof assets === "string") {
+    return done.stop(1, `${assets} ${NONE}`);
+  }
+  const parts: LinuxParts = {
+    name: program.name,
+    title,
+    program: bytes[0],
+    icon: bytes[1],
+    files,
+    assets,
+    licences: licencesText(title, notices),
+  };
+  const folder = linuxFolder(title, program.version);
+  const made = linuxArchive(parts, folder, machine.places, machine.time);
+  if (made.wrong.length > 0) {
+    done.err.push(...made.wrong);
+    return done.stop(1, NONE);
+  }
+  const why = machine.write(`${machine.folder}/${inside}/${folder}.tar.gz`, made.bytes);
+  if (why !== "") {
+    return done.stop(1, `Cannot write ${inside}/${folder}.tar.gz: ${why}. ${NONE}`);
+  }
+  done.out.push(`Made ${inside}/${folder}.tar.gz`);
+  return done;
+}
+
+/** `velt pack` with `words` after it, on `machine`. */
+export function packing(words: readonly string[], machine: Machine): Done {
+  const done = new Done();
+  const asked = argumentsOf(words);
+  if (asked.wrong !== "") {
+    return done.stop(2, asked.wrong);
+  }
+  if (asked.help) {
+    done.out.push(...HELP_LINES);
+    return done;
+  }
+  const system = asked.system === "" ? machine.system : asked.system;
+  const project = projectOf(machine.disk, machine.folder);
+  const found = gather(machine.disk, machine.folder, project, []);
+  if (found.wrong !== "" || found.app === null) {
+    return done.stop(1, found.wrong);
+  }
+  const variant = asked.variant === "" ? null : asked.variant;
+  const around = new Around(found.unread, found.notes);
+  const planned = planOf(found.app, system, variant, found.libraries, around);
+  if (planned.plan === null) {
+    return done.stop(planned.instead.code, planned.instead.text.trimEnd());
+  }
+  const plan = planned.plan;
+  if (asked.plan) {
+    done.out.push(planText(plan).trimEnd(), `project  ${project}`);
+    done.code = plan.whole ? 0 : 1;
+    return done;
+  }
+  if (system !== "linux") {
+    return done.stop(1, `Packing for ${system} is not available yet. ${NONE}`);
+  }
+  if (machine.system !== system) {
+    const see = `Use velt pack ${system} --plan to inspect the plan here.`;
+    return done.stop(
+      1,
+      `Packing for ${system} is done on ${system}: its program is built there. ${see}`,
+    );
+  }
+  const packed = packedFiles(plan, found.program);
+  if (packed.wrong !== "") {
+    done.err.push(planText(plan).trimEnd());
+    return done.stop(1, `${packed.wrong}. ${NONE}`);
+  }
+  const notices = machine.notices(project, found.reached);
+  if (notices.wrong !== "") {
+    return done.stop(1, `${notices.wrong} ${NONE}`);
+  }
+  done.err.push(...[...plan.notes, ...packed.notes].map((note) => `note: ${note}`));
+  return linux(machine, plan, found.program, packed.files, notices.all, done);
+}

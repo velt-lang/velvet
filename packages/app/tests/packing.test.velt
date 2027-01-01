@@ -1,0 +1,260 @@
+// app: `velt pack` from its words to the archive, on a made-up machine: what is read, built and written at each end, and the one
+// message with its exit code for each way it stops.
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Disk } from "../src/project";
+import { Tree } from "../src/tools/pack/assets";
+import { Done, Machine, packing, projectOf } from "../src/tools/pack/packing";
+import { Notices } from "../src/tools/pack/notices";
+import { heldInGz } from "../src/tools/pack/tar";
+import { program } from "./made-program";
+
+const APP = "/work/ws/apps/hello";
+const PACKAGE =
+  `import type { Package } from "velt/package";\n\nexport const pkg: Package = {\n  name: "hello",\n  version: "0.1.0",\n` +
+  `  description: "Says hello.",\n  dependencies: {},\n};\n`;
+const FILES: Record<string, string> = {
+  "/work/ws/velt.workspace.velt": `export const workspace = { members: ["apps/*"], version: "2.3.0" };\n`,
+  [`${APP}/app.config.velt`]: `export const app = { title: "Hello", id: "org.example.hello", icon: "icon.png", category: "utility" };\n`,
+  [`${APP}/package.velt`]: PACKAGE,
+  [`${APP}/icon.png`]: "PNG",
+  [`${APP}/assets/a.txt`]: "a",
+  [`${APP}/assets/deep/b.txt`]: "bb",
+  [`${APP}/assets/.hidden`]: "no",
+};
+const FITS = program(["libc.so.6"], [["GLIBC_2.34"]]);
+
+/** What a made-up machine was asked to do. */
+class Log {
+  readonly built: string[] = [];
+  readonly written: string[] = [];
+  bytes: u8[] = [];
+}
+
+/** A machine with `files` on its disk, whose `velt build` ends with `code` and makes `made`. */
+function machine(
+  log: Log,
+  files: Record<string, string> = FILES,
+  system: string = "linux",
+  code: i64 = 0,
+  made: u8[] = FITS,
+): Machine {
+  const paths = Object.keys(files);
+  const real = (path: string): string | null =>
+    paths.some((one) => one === path || one.startsWith(`${path}/`)) ? path : null;
+  const names = (folder: string): string[] | null => {
+    const below = paths.filter((one) => one.startsWith(`${folder}/`));
+    const all = below.map((one) => one.slice(folder.length + 1).split("/")[0]);
+    return below.length === 0 ? null : all.filter((name, i) => all.indexOf(name) === i);
+  };
+  const built = `${APP}/target/linux/store/work/hello`;
+  const all: Machine = {
+    system,
+    folder: APP,
+    disk: new Disk((path) => files[path] ?? null, real),
+    tree: new Tree(names, real, (path) => true),
+    bytes: (path) =>
+      path === built ? made : files[path] === undefined ? null : utf8Encode(files[path]),
+    build: (folder, out) => {
+      log.built.push(`${folder} -> ${out}`);
+      return code;
+    },
+    notices: (project, packages) => {
+      const found = new Notices();
+      found.all.push({ title: "Velvet", text: `MIT, for ${project.length} letters\n` });
+      return found;
+    },
+    write: (path, bytes) => {
+      log.written.push(path);
+      log.bytes = bytes;
+      return "";
+    },
+    places: [{ kind: "the project's folder", path: "/work/ws/" }],
+    time: 0,
+  };
+  return all;
+}
+
+const said = (done: Done): string => [`${done.code}`, ...done.out, ...done.err].join("\n");
+
+describe("velt pack on Linux", () => {
+  it("builds the app, packs it with its own files and says what it made", () => {
+    const log = new Log();
+    const done = packing([], machine(log));
+    expect(said(done)).toBe("0\nMade target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz");
+    expect(log.built.join()).toBe(`${APP} -> ${APP}/target/linux/store/work/hello`);
+    expect(log.written.join()).toBe(`${APP}/target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz`);
+    const held = heldInGz(log.bytes)
+      .filter((one) => one.size >= 0)
+      .map((one) => one.path.slice(25));
+    expect(held.join()).toBe(
+      "bin/hello,install.sh,share/LICENCES.txt,share/assets/a.txt,share/assets/deep/b.txt,share/hello.desktop," +
+        "share/hello.png,share/velvet-variant",
+    );
+  });
+
+  it(
+    "asks for the notices of every package the app reaches, also of one that has no needs.velt",
+    () => {
+      const entry = (
+        name: string,
+        needs: string,
+      ): string => `{ "name": "${name}", "version": "1.0.0", "source": "workspace+packages/${name}", "dependencies": [${needs}] }`;
+      const files: Record<string, string> = {
+        ...FILES,
+        [`${APP}/package.velt`]: PACKAGE.replace(
+          "dependencies: {}",
+          `dependencies: { "deck": "^1.0.0" }`,
+        ),
+        "/work/ws/velt.lock.json": `{ "lockfileVersion": 1, "packages": [${entry("deck", `"sound"`)}, ${entry("sound", "")}, ${entry("other", "")}] }`,
+        "/work/ws/packages/deck/needs.velt": "export const needs = {};\n",
+        "/work/ws/packages/sound/package.velt": "",
+        "/work/ws/packages/other/package.velt": "",
+      };
+      const asked: string[] = [];
+      const all = machine(new Log(), files);
+      const notices = all.notices;
+      all.notices = (project, packages) => {
+        asked.push(...packages);
+        return notices(project, packages);
+      };
+      expect(said(packing([], all))).toBe(
+        "0\nMade target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz",
+      );
+      expect(asked.join()).toBe("hello -> deck,hello -> deck -> sound");
+    },
+  );
+
+  it("packs the same when the system is named", () => {
+    const log = new Log();
+    expect(packing(["linux"], machine(log)).code).toBe(0);
+    expect(log.written.length).toBe(1);
+  });
+
+  it("prints the plan and the project's folder for --plan, and builds and writes nothing", () => {
+    const log = new Log();
+    const done = packing(["--plan"], machine(log));
+    expect(done.code).toBe(0);
+    expect(done.out.at(-1)).toBe("project  /work/ws");
+    expect(done.out[0].includes("org.example.hello")).toBe(true);
+    expect([log.built.length, log.written.length].join()).toBe("0,0");
+    // (Another system's plan is printed on this one too.)
+    const other = packing(["mac", "--plan"], machine(new Log()));
+    expect(other.out[0].includes("org.example.hello")).toBe(true);
+  });
+
+  it("prints the help without a look at the app", () => {
+    const done = packing(["--help"], machine(new Log(), {}));
+    expect([done.code, done.out.length, done.err.length].join()).toBe("0,9,0");
+  });
+});
+
+describe("velt pack stops", () => {
+  it("at a wrong word with 2, before anything is read", () => {
+    const done = packing(["andriod"], machine(new Log(), {}));
+    expect(said(done)).toBe("2\nUnknown system andriod. Try android. See velt pack --help.");
+  });
+
+  it("where there is no app, with 1", () => {
+    const done = packing([], machine(new Log(), {}));
+    expect(done.code).toBe(1);
+    expect(done.err.length).toBe(1);
+  });
+
+  it("for a system that isn't packed yet, and for Linux on another system", () => {
+    const log = new Log();
+    expect(said(packing(["mac"], machine(log)))).toBe(
+      "1\nPacking for mac is not available yet. No package made.",
+    );
+    expect(said(packing(["linux"], machine(log, FILES, "mac")))).toBe(
+      "1\nPacking for linux is done on linux: its program is built there. Use velt pack linux --plan to inspect the plan here.",
+    );
+    expect([log.built.length, log.written.length].join()).toBe("0,0");
+  });
+
+  it("when velt build fails, with its exit code, and writes nothing", () => {
+    const log = new Log();
+    expect(said(packing([], machine(log, FILES, "linux", 3)))).toBe(
+      "1\nLinux store stopped at velt build (exit 3). No package made.",
+    );
+    expect(log.written.length).toBe(0);
+  });
+
+  it("when the program asks for more than a system of the promised age has", () => {
+    const log = new Log();
+    const newer = program(["libc.so.6"], [["GLIBC_2.39"]]);
+    expect(said(packing([], machine(log, FILES, "linux", 0, newer)))).toBe(
+      "1\nhello needs glibc 2.39, more than 2.35\nNo package made.",
+    );
+    expect(log.written.length).toBe(0);
+  });
+
+  it("when a notice of what goes along is missing, before anything is built", () => {
+    const log = new Log();
+    const without = machine(log);
+    without.notices = (project, packages) => {
+      const found = new Notices();
+      found.wrong = "The licence of wgpu-native is missing.";
+      return found;
+    };
+    expect(said(packing([], without))).toBe(
+      "1\nThe licence of wgpu-native is missing. No package made.",
+    );
+    expect(log.built.length).toBe(0);
+  });
+
+  it("when the archive can't be written", () => {
+    const full = machine(new Log());
+    full.write = (path, bytes) => "the disk is full";
+    expect(said(packing([], full))).toBe(
+      "1\nCannot write target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz: the disk is full. No package made.",
+    );
+  });
+
+  it("at a plan that isn't whole: with 1 for --plan too, and before anything is built", () => {
+    const log = new Log();
+    const asked = packing(["--variant", "stage", "--plan"], machine(log));
+    expect(asked.code).toBe(1);
+    expect(asked.out[0].includes('no variant is called "stage"')).toBe(true);
+    expect(asked.out.at(-1)).toBe("project  /work/ws");
+    const done = packing(["--variant", "stage"], machine(log));
+    expect(done.code).toBe(1);
+    expect(done.err[0].includes('no variant is called "stage"')).toBe(true);
+    expect(done.err.at(-1)).toBe(
+      "linux / stage is not whole: nothing is written of a plan that something stops. No package made.",
+    );
+    expect([done.out.length, log.built.length, log.written.length].join()).toBe("0,0,0");
+  });
+
+  it("when one of the app's own files can't be read", () => {
+    const log = new Log();
+    const closed = machine(log);
+    const bytes = closed.bytes;
+    closed.bytes = (path) => path.endsWith("/deep/b.txt") ? null : bytes(path);
+    expect(said(packing([], closed))).toBe("1\nassets/deep/b.txt can't be read. No package made.");
+    expect(log.written.length).toBe(0);
+  });
+
+  it("when the icon can't be read", () => {
+    const files: Record<string, string> = { ...FILES };
+    delete files[`${APP}/icon.png`];
+    expect(said(packing([], machine(new Log(), files)))).toBe(
+      "1\nLinux store stopped: the icon icon.png can't be read. No package made.",
+    );
+  });
+});
+
+describe("the project of an app", () => {
+  it("is the folder of the nearest workspace above it, or its own", () => {
+    const disk = (files: Record<string, string>): Disk => new Disk(
+      (path) => files[path] ?? null,
+      (path) => path,
+    );
+    expect(projectOf(disk(FILES), APP)).toBe("/work/ws");
+    expect(projectOf(disk({}), APP)).toBe(APP);
+    const two = { "/work/velt.workspace.velt": "", "/work/ws/velt.workspace.velt": "" };
+    expect(projectOf(disk(two), APP)).toBe("/work/ws");
+    // (One in the app's own folder is not above it.)
+    expect(projectOf(disk({ [`${APP}/velt.workspace.velt`]: "" }), APP)).toBe(APP);
+  });
+});
